@@ -77,6 +77,8 @@ export interface HostCoordinatorContext {
   /** The scheduler bridge, assembled after the coordinator; read when a port runs. */
   scheduleBridge(): Pick<ReturnType<typeof createSchedulerQueueBridge>, 'onPersistedSendRejected' | 'recoverySourceClientId'>;
   assertCurrent(): void;
+  withGroupDispatch?(id: string, clientId: string | undefined, autoResume: boolean, send: () => ReturnType<Deps['sendToAgent']>): ReturnType<Deps['sendToAgent']>;
+  onGroupDispatchRejected?(id: string, item: AgentInputQueuedMessage): void;
   mayStartQueuedDispatch(id: string): boolean;
   /** Starts an abort and remembers it, so a stop can wait for it (input-queue.mjs stop). */
   noteAborting(sessionId: string, aborting: Promise<void>): void;
@@ -84,6 +86,7 @@ export interface HostCoordinatorContext {
   persist: NonNullable<Deps['persistQueueSnapshot']>;
   flushed: NonNullable<Deps['awaitQueuePersistence']>;
   loadQueueSnapshot: Deps['loadQueueSnapshot'];
+  restoreQueueAttachments: Deps['restoreQueueAttachments'];
   sealDiscardedInput(sessionId: string, item: AgentInputQueuedMessage): void;
   /** Runs once the coordinator's next snapshot is durable (input-queue.mjs afterSnapshot). */
   afterSnapshot(sessionId: string, action: () => unknown): void;
@@ -134,7 +137,8 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
           const mode = await deps.readModelGroupAutoSwitchMode(id, createOpts as { agentKind?: string | null; providerId?: string | null; model?: string | null }).catch(() => null);
           ctx.markModelGroupInput?.(createOpts, mode);
         }
-        const result = await executor.send(id, message, createOpts, sendOpts);
+        const send = () => executor.send(id, message, createOpts, sendOpts);
+        const result = await (ctx.withGroupDispatch ? ctx.withGroupDispatch(id, clientId, sendOpts.persistUserMessage?.autoResume === true, send) : send());
         await ctx.acceptedCallbacks.settle(id, sendOpts, result);
         await deps.getOrca?.()?.dispatcher.settleQueuedOrcaInterAgentAcceptedCallback(id, sendOpts, result);
         return result;
@@ -180,6 +184,8 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     persistQueueSnapshot: ctx.persist,
     awaitQueuePersistence: ctx.flushed,
     loadQueueSnapshot: ctx.loadQueueSnapshot,
+    getQueueAttachmentReceipts: (id, clientId) => ctx.attachmentOwnership.getCurrentReceipts(id, clientId),
+    restoreQueueAttachments: ctx.restoreQueueAttachments,
     loadClearBoundary: deps.loadClearBoundary,
     getPersistedClientIds: deps.getPersistedClientIds,
     onUserMessagePersisting: (id, item) => ctx.attachmentOwnership.markPersistenceStarted(id, item.clientId),
@@ -199,6 +205,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     // Then, as register.ts, the auto-resume that item carried hands its error back (exactly once).
     onUndispatchedUserTurn: (id, item, disposition) => {
       executor.onUndispatchedUserTurn(id, item, disposition);
+      if (disposition === 'failed') ctx.onGroupDispatchRejected?.(id, item);
       ctx.autoResume.autoResumeBookkeeping.rollbackReplacementPreview(id, item.clientId);
       const autoResume = item.autoResume === true;
       if (autoResume) ctx.autoResume.settleUndispatchedInterruptedAutoResume(id, item);
@@ -244,7 +251,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
       await deps.getOrca?.()?.dispatcher.runQueuedOrcaInterAgentAcceptedCallback(id, item, restoredFromSnapshot, recoverySourceId);
     },
     onDiscardedQueuedMessage: (id, item, opts) => {
-      if (item.durableDelivery === true && !opts?.mergedInto && !opts?.admissionFailed) {
+      if ((item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed) {
         ctx.sealDiscardedInput(id, item);
       }
       // As register.ts: settle a task-action input that will not run.

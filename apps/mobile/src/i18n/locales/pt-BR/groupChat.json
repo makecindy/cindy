@@ -35,7 +35,10 @@
   "list": {
     "noMessages": "Nenhuma mensagem ainda",
     "empty": "Nenhuma conversa em grupo ainda. Toque em + para reunir alguns amigos.",
-    "running": "Um amigo está trabalhando"
+    "running": "Um amigo está trabalhando",
+    "preview": "{{name}}: {{text}}",
+    "previewYou": "Você: {{text}}",
+    "task": "[Tarefa] {{text}}"
   },
   "create": {
     "cloudBuddyReplyLimit": "Os amigos que funcionam em um computador na nuvem podem entrar no grupo, mas ainda não podem responder na conversa.",
@@ -267,7 +270,16 @@
       "failed": "Falhou",
       "cancelled": "Cancelado",
       "timed-out": "Tempo limite esgotado"
-    }
+    },
+    "live": {
+      "running": "Em andamento",
+      "waiting": "Aguardando resposta",
+      "idle": "Ocioso",
+      "failed": "Com erro"
+    },
+    "askedBy": "Pedida por {{requester}}",
+    "untitled": "Tarefa sem título",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "Estes arquivos estão no seu computador. Abra-os lá.",
@@ -668,6 +680,7 @@
     "resetAvatar": "Usar foto da conta",
     "avatarFailed": "Não foi possível alterar sua foto neste grupo. Tente novamente.",
     "inviteLinkNote": "Envie o link a um amigo. Essa pessoa entra depois de confirmar.",
+    "publicAddressHint": "Este é o link público do grupo. Todos os membros compartilham o mesmo.",
     "copy": "Copiar",
     "close": "Fechar",
     "copied": "Link de convite copiado",
@@ -683,6 +696,7 @@
     "inviteLink": "Link de convite",
     "pasteLink": "Colar link de convite",
     "invitedBy": "Convidado por {{name}}",
+    "publicGroup": "Grupo público: qualquer pessoa com este link pode entrar",
     "accept": "Aceitar e entrar",
     "previewInvite": "Continuar",
     "loadingInvite": "Carregando convite…",

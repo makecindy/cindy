@@ -16,6 +16,7 @@ import { createHostIdleRelease } from './idle-release.ts';
 import { createAppMessageSender } from '../../../desktop/src/main/mcp-apps/messageSender.ts';
 import { MCP_APP_MESSAGE_GUARD } from '../../../desktop/src/main/mcp-apps/message.ts';
 import { randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createSchedulerQueueBridge } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
 import { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
 import { bindTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
@@ -26,9 +27,12 @@ import { isSessionErrorSuppressed } from '../../../desktop/src/main/maker-ipc/se
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
 import { hasInputDeliveryCancellation, readInputDeliveryReceipts, saveCancelledInputDelivery } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { readUnsentInputMutation } from '@cindy/device-link';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { normalizeAgentInputClearBoundaryMs } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { WORKTREE_PROVISIONING_LOCK_ID } from '../../../desktop/src/shared/worktreeProvisioning.ts';
+import { queuedInputBelongsTo, stopOwnedSessionInput } from '../../../desktop/src/main/maker-ipc/sessionExecutionOwnership.ts';
+import { toGroupTaskFile } from '../../../desktop/src/main/maker-ipc/groupTaskFiles.ts';
 
 const settlementLog = createLogger('host-turn-settlement');
 const attachmentLog = createLogger('host-attachments');
@@ -172,6 +176,32 @@ export function createInputQueue(deps) {
     const scheduleDiscardWatchers = new Map();
     const scheduleAdmissions = new Map();
     const acceptedCallbacks = createQueuedAcceptedCallbacks();
+    const groupRuns = new Map();
+    const groupDispatch = new AsyncLocalStorage();
+    const getGroupRun = (id, clientId) => groupRuns.get(id)?.get(clientId);
+    const forgetGroupInput = (id, clientId) => {
+      const runs = groupRuns.get(id);
+      if (runs?.delete(clientId) && runs.size === 0) groupRuns.delete(id);
+    };
+    const groupInput = (id, clientId) => {
+      const active = coordinator.getAcceptedInputProvenance(id);
+      return getGroupRun(id, clientId) ??
+        (active?.clientId === clientId ? getGroupRun(id, active.retrySourceClientId) : undefined);
+    };
+    const withGroupInput = (id, run, send) => {
+      run.assertCurrent();
+      return groupDispatch.run({ id, run }, send);
+    };
+    function finishGroupInput(terminal) {
+      const id = terminal.sessionId;
+      const run = groupInput(id, terminal.activeInputClientId);
+      if (!run) {
+        void deps.onGroupTerminal?.(terminal);
+        return;
+      }
+      forgetGroupInput(id, run.clientId);
+      void deps.onGroupTerminal?.({ ...terminal, activeInputClientId: run.clientId });
+    }
     let closing = false;
     let owner;
     const isCurrent = () => !deps.getOwner || (owner !== undefined && owner != null && deps.getOwner() === owner);
@@ -184,6 +214,13 @@ export function createInputQueue(deps) {
     const attachmentOwnership = new QueuedAttachmentOwnershipRegistry(({ sessionId, clientId, error }) => {
       attachmentLog.warn('attachment cleanup failed', { sessionId, clientId, error: errorText(error) });
     });
+    function restoreQueueAttachments(id, clientId, receipts) {
+      if (attachmentOwnership.getCurrentOwnerId(id, clientId)) return;
+      const parts = attachments?.restoreQueuedParts?.(id, receipts);
+      if (!parts?.length) return;
+      const ownerId = attachmentOwnership.register(id, clientId, undefined, { parts });
+      if (ownerId) attachmentOwnership.activateCurrentOwner(id, clientId, ownerId);
+    }
     // Discard callbacks precede the coordinator's new snapshot. Wait until
     // that snapshot is queued and durable before releasing recoverable files.
     function afterSnapshot(id, action) {
@@ -256,8 +293,12 @@ export function createInputQueue(deps) {
     }
     function stateFor(id) {
       if (!states.has(id)) states.set(id, { commands: Promise.resolve(), writing: Promise.resolve(),
-        admission: 0, closed: false, deleted: false, snapshot: [], persistenceError: null });
+        admission: 0, removalHolds: 0, closed: false, deleted: false, snapshot: [], persistenceError: null });
       return states.get(id);
+    }
+    function assertTaskNotBeingRemoved(id) {
+      // Use the existing pre-acceptance refusal so clients can discard an optimistic send.
+      if (states.get(id)?.removalHolds) throwIpcError('PRECONDITION_FAILED', 'Session is not active');
     }
     function project(value) {
       const error = states.get(value.sessionId)?.persistenceError;
@@ -366,6 +407,8 @@ export function createInputQueue(deps) {
       const history = executor.autoResumeHistory(id);
       void history.drain().then(() => {
         if (history.hasFailedWrites() || !isCurrent()) return;
+        if (getGroupRun(id, origin)) finishGroupInput({ sessionId: id, activeInputClientId: origin,
+          outcome: 'error', resultText: '', failureCode: 'RUNTIME_ERROR' });
         deps.hub?.publish({
           type: 'input_receipt', sessionId: id, inputClientId: origin, clientId: origin, status: 'interrupted',
           ...(reason === 'error-surfaced' ? { autoResumeErrorSurfaced: true } : {}),
@@ -416,13 +459,26 @@ export function createInputQueue(deps) {
       isStoppingRuntime: () => closing,
       persistMessage: deps.persistMessage ?? (async () => {}),
       onPersistenceError: persistenceFailed,
+      assertGroupLaneAdmission(id, row) {
+        const scope = groupDispatch.getStore();
+        if (!row.groupLane || scope?.id !== id || getGroupRun(id, scope.run.clientId) !== scope.run) return false;
+        scope.run.assertCurrent();
+        return true;
+      },
+      groupInput(id) {
+        const scope = groupDispatch.getStore();
+        return scope?.id === id ? scope.run : undefined;
+      },
+      onGroupRecoveryFailed: finishGroupInput,
+      groupCardsActive: deps.groupCardsActive,
       // When a terminal arrives (turn-executor.mjs handTerminalToCoordinator), as on the desktop.
       handTerminal: (id, type, error, signals, meta) => coordinator.onTurnEvent(id, type, error, signals, meta),
       isSessionErrorSuppressed: (id, event) => isSessionErrorSuppressed(coordinator, id, event),
       // Once the turn's rows settle: the coordinator already has the terminal when it arrived as an
       // event, so it is only woken; a turn that ended without one (a stop that only went idle, a
       // closed or replaced runtime, a silent-stop done) hands it here, once.
-      onTerminal: (id, type, error, meta, direct, handedOver) => {
+      onTerminal: (id, type, error, meta, direct, handedOver, terminal) => {
+        if (terminal && resumeOrigins.get(id) !== terminal.activeInputClientId) finishGroupInput(terminal);
         if (direct || handedOver) coordinator.wakeSession(id, 'host-turn-settled');
         else coordinator.onTurnEvent(id, type, error, undefined, meta);
         retryTurnSettlement(id, true);
@@ -431,9 +487,19 @@ export function createInputQueue(deps) {
     // The coordinator's ports (coordinator-deps.ts, every optional port written out).
     const coordinator = new AgentInputCoordinator(hostCoordinatorDeps({
       deps, executor, coordinator: () => coordinator, scheduleBridge: () => scheduleBridge, assertCurrent,
-      mayStartQueuedDispatch: id => !closing && !ownerStopping && !profileHold && deps.mayStartCompanionDispatch?.(id) !== false,
+      withGroupDispatch(id, clientId, autoResume, send) {
+        const run = groupInput(id, autoResume ? resumeOrigins.get(id) ?? clientId : clientId);
+        return run ? withGroupInput(id, run, send) : send();
+      },
+      onGroupDispatchRejected(id, item) {
+        finishGroupInput({ sessionId: id, activeInputClientId: item.clientId, outcome: 'error',
+          resultText: '', failureCode: 'RUNTIME_ERROR', undispatched: true });
+      },
+      mayStartQueuedDispatch: id => !closing && !ownerStopping && !profileHold
+        && !states.get(id)?.removalHolds && deps.mayStartCompanionDispatch?.(id) !== false,
       noteAborting: (id, aborting) => { stateFor(id).aborting = aborting; },
-      publish, persist, flushed, loadQueueSnapshot, sealDiscardedInput, afterSnapshot, attachmentOwnership, acceptedCallbacks,
+      publish, persist, flushed, loadQueueSnapshot, sealDiscardedInput, afterSnapshot, attachmentOwnership,
+      restoreQueueAttachments, acceptedCallbacks,
       schedulePreparations, scheduleDiscardWatchers, autoResume, rollover: () => rollover,
       markModelGroupInput: (createOpts, mode) => {
         if (mode) modelGroupInputs.set(createOpts, mode);
@@ -494,7 +560,8 @@ export function createInputQueue(deps) {
         }
       },
     });
-    function command(id, fn, { restoreQueue = true } = {}) {
+    async function command(id, fn, { restoreQueue = true } = {}) {
+      assertTaskNotBeingRemoved(id);
       const state = stateFor(id);
       const admission = state.admission;
       const result = state.commands.catch(() => {}).then(async () => {
@@ -504,6 +571,7 @@ export function createInputQueue(deps) {
         if (restoreQueue) await coordinator.ensureQueueRestored(id);
         assertCurrent();
         holdIfHeld(id);
+        assertTaskNotBeingRemoved(id);
         if (state.admission !== admission) throw new Error('input cancelled before acceptance');
         return fn(state, admission);
       });
@@ -551,7 +619,12 @@ export function createInputQueue(deps) {
     if (deps.createContextRecoveryRollover) {
       rollover = deps.createContextRecoveryRollover({
         assertCurrent,
-        replay: (...args) => executor.replay(...args),
+        replay: async (id, ...args) => {
+          const clientId = executor.recoveryGroupInputId(id);
+          if (!clientId) return executor.replay(id, ...args);
+          const run = getGroupRun(id, clientId);
+          return run ? withGroupInput(id, run, () => executor.replay(id, ...args)) : { accepted: false };
+        },
         drainHistories: () => executor.drainHistories(),
         behindDurableWrites: (...args) => executor.behindDurableWrites(...args),
         resetWireNotes: id => executor.resetWireNotes(id),
@@ -559,6 +632,7 @@ export function createInputQueue(deps) {
         noteRebuilt: id => executor.noteRecoveryRebuilt(id),
         coordinator: {
           hasPendingQueuedWork: id => coordinator.hasPendingQueuedWork(id),
+          hasInFlightPreSendAutoResume: id => coordinator.hasInFlightPreSendAutoResume(id),
           getInputAbortSignal: id => coordinator.getInputAbortSignal(id),
           skippedOversizedInputClientId: (id, claim) =>
             closing || stateFor(id).closed || !isCurrent() ? undefined : coordinator.skippedOversizedInputClientId(id, claim),
@@ -583,6 +657,7 @@ export function createInputQueue(deps) {
       async beginImTurnUnderSendLock(id) {
         refuseWhileHeld();
         assertCurrent();
+        assertTaskNotBeingRemoved(id);
         if (closing || stateFor(id).closed) throw new Error('session is closed');
         return executor.beginHostTurn(id);
       },
@@ -619,6 +694,17 @@ export function createInputQueue(deps) {
       isTurnRecovering: executor.isRecovering,
       /** Closes a task's idle runtime with the executor letting go of it first (turn-executor.mjs). */
       closeRuntime: id => { assertCurrent(); return executor.closeRuntime(id); },
+      /** No input can enter while companion removal stops the task and commits its final status. */
+      async withTaskInputSuspended(ids, work) {
+        assertCurrent();
+        const targets = ids.map(stateFor);
+        for (const state of targets) {
+          state.removalHolds += 1;
+          state.admission += 1;
+        }
+        try { return await work(); }
+        finally { for (const state of targets) state.removalHolds -= 1; }
+      },
       /** This runtime's context recovery rollover (null when recovery is not assembled). */
       contextRecoveryRollover: () => rollover,
       rebuildCompanionContext: (id, assertHome) => commandWithRouteLock(id, async (_state, _admission, signal) => {
@@ -786,9 +872,107 @@ export function createInputQueue(deps) {
           throw error;
         }
       },
+      /** Only the in-process Chat executor can create this input and bind its live lease. */
+      async dispatchGroup(input, assertCurrentRun) {
+        const id = input.targetSessionId;
+        const clientId = input.clientId;
+        return runOutsideDeviceLinkInvokeContext(() => command(id, async (state, admission) => {
+          const assertLive = () => {
+            api.assertOrcaDispatchAllowed();
+            assertCurrentRun();
+            input.assertDispatchCurrent?.();
+            if (state.closed || state.admission !== admission) throw new Error('STALE_EXECUTOR');
+          };
+          assertLive();
+          const row = await deps.readSession(id);
+          assertLive();
+          const groupTask = input.groupAssistantTask || (input.origin?.kind === 'session' && input.origin.groupThread);
+          if (!row.groupLane && !groupTask) throw new Error('LANE_UNAVAILABLE');
+          assertHostTaskExecutionSupported(row, Boolean(deps.getOrca?.()), row.groupLane === true || row.companionReady === true);
+          if (coordinator.hasKnownClientId(id, clientId) || (await deps.getPersistedClientIds?.(id, [clientId]))?.has(clientId)) {
+            assertLive();
+            await input.onAccepted();
+            return { ok: true, targetSessionId: id, wakeKind: 'already-active' };
+          }
+          const queued = composeInput({
+            clientId, text: input.message, persistedContent: input.persistedContent,
+            files: input.attachments?.map(toGroupTaskFile),
+          }, row, {
+            origin: input.origin, autoReviewUserText: input.autoReviewUserText, inheritTargetPlanMode: !input.toolsDisabled,
+          });
+          if (input.toolsDisabled) queued.toolsDisabled = true;
+          bindTaskActionInput(id, queued, async () => { assertLive(); });
+          const prepared = await prepareAttachments(id, queued, admission);
+          const run = { clientId, assertCurrent: assertLive, toolsDisabled: input.toolsDisabled === true };
+          const runs = groupRuns.get(id) ?? new Map();
+          runs.set(clientId, run);
+          groupRuns.set(id, runs);
+          const removeAccepted = acceptedCallbacks.registerOwned(clientId, input.onAccepted);
+          let accepted = false;
+          try {
+            assertLive();
+            await input.onQueued?.(clientId);
+            assertLive();
+            // Keep the inner durable admission locked until file ownership also reaches disk.
+            coordinator.setExecutionPaused(id, true);
+            await coordinator.enqueueDurably(id, prepared.item, () => { assertLive(); return true; }, () => {
+              if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, clientId, prepared.ownerId);
+            });
+            await attachmentOwnership.markDurable(id, clientId, prepared.ownerId ?? undefined);
+            accepted = true;
+            return { ok: true, targetSessionId: id, wakeKind: 'queued' };
+          } finally {
+            if (!accepted) {
+              removeAccepted();
+              if (runs.get(clientId) === run) forgetGroupInput(id, clientId);
+              if (coordinator.hasPendingQueueItem(id, clientId)) {
+                coordinator.remove(id, clientId);
+                await flushed(id);
+              }
+              if (prepared.ownerId) await attachmentOwnership.discardSpecific(id, clientId, prepared.ownerId);
+            }
+            if (!state.persistenceError) unpause(id);
+          }
+        }));
+      },
+      isGroupInputLive: (id, clientId) => executor.isInputRunning(id, clientId)
+        || executor.isInputRecovering(id, clientId) || resumeOrigins.get(id) === clientId
+        || coordinator.hasQueuedItemWhere(id, item => queuedInputBelongsTo(item, value => value === clientId)),
+      groupLaneAdmission(id) {
+        const scope = groupDispatch.getStore();
+        if (scope?.id !== id || getGroupRun(id, scope.run.clientId) !== scope.run) return null;
+        scope.run.assertCurrent();
+        return scope.run.assertCurrent;
+      },
+      activeGroupInput(id) {
+        const active = coordinator.getAcceptedInputProvenance(id);
+        return active ? groupInput(id, active.clientId)?.clientId : undefined;
+      },
+      async stopGroupInput(id, clientId) {
+        const owns = value => isCurrent() && value === clientId;
+        await stopOwnedSessionInput({ sessionId: id, owns,
+          queue: {
+            ensureQueueRestored: task => coordinator.ensureQueueRestored(task),
+            getQueueControlSnapshot: task => coordinator.getQueueControlSnapshot(task),
+            remove: (task, key) => coordinator.remove(task, key),
+          },
+          activeInput: () => coordinator.getAcceptedInputProvenance(id),
+          withSessionLock: withSessionRouteLock,
+          flush: flushed,
+          stopTurn: async stillOwned => {
+            if (!stillOwned()) return;
+            // The check and stop are synchronous. Later user input keeps its queue.
+            coordinator.stop(id, { keepQueue: true });
+            await stateFor(id).aborting;
+            await flushed(id);
+          },
+        });
+        forgetGroupInput(id, clientId);
+      },
       // The optional third argument is supplied only by the in-process handoff adapter.
       // HTTP/IPC input still goes through composeInput's untrusted-field filter.
       async enqueue(id, item, handoff, userInputOptions, schedulerContinuation, assertCompanionInput) {
+        assertTaskNotBeingRemoved(id);
         const continuationNotQueued = () => throwIpcError(
           'PRECONDITION_FAILED', 'Interrupted scheduled continuation was not queued; please continue again',
         );
@@ -1103,6 +1287,28 @@ export function createInputQueue(deps) {
         });
       },
       remove(id, clientId, options) {
+        let mutation;
+        try { mutation = readUnsentInputMutation(clientId, options); }
+        catch { throwIpcError('INVALID_PARAMS', 'Invalid unsent input mutation'); }
+        const caller = getDeviceLinkInvokeContext();
+        if (mutation) {
+          if (caller && (!caller.supportsUnsentInputs || !caller.assertInputDeliveryAccess))
+            throwIpcError('PERMISSION_DENIED', 'Retained input requires a compatible same-account controller');
+          const expected = readExpectedClearBoundary(options);
+          return command(id, async () => {
+            const row = await deps.readSession(id, { forUserInput: true });
+            assertCurrent();
+            refuseWhileHeld();
+            caller?.assertInputDeliveryAccess?.();
+            assertExpectedClearBoundary(id, expected);
+            assertHostTaskExecutionSupported(row, Boolean(deps.getOrca?.()), row.companionReady === true);
+            if (row.companionReady && deps.mayStartCompanionDispatch?.(id) === false)
+              throwIpcError('PRECONDITION_FAILED', 'Companion changed computers');
+            const result = await coordinator.mutateUnsentInput(id, mutation);
+            caller?.assertInputDeliveryAccess?.();
+            return project(result);
+          });
+        }
         const removeInput = () => {
           const res = coordinator.remove(id, clientId);
           if (!coordinator.hasPendingQueuedWork(id) && isCurrent()) {
@@ -1111,7 +1317,6 @@ export function createInputQueue(deps) {
           return res;
         };
         if (options?.durableDelivery !== true) return mutate(id, removeInput);
-        const caller = getDeviceLinkInvokeContext();
         if (caller && !caller.assertInputDeliveryAccess)
           throwIpcError('PERMISSION_DENIED', 'Same-account controller required');
         const expectedClearBoundary = readExpectedClearBoundary(options);
@@ -1198,15 +1403,16 @@ export function createInputQueue(deps) {
       readAutoReviewHistory: id => executor.readAutoReviewHistory(id),
       activeInputClientIds: id => coordinator.getActiveInputClientIds(id),
       isActiveInputAccountScoped: id => coordinator.isActiveInputAccountScoped(id),
-      async inputDelivery(id, deliveryClientIds) {
+      async inputDelivery(id, deliveryClientIds, supportsUnsentInputs) {
         const row = await deps.readSession(id, { allowInactive: true });
         assertCurrent();
+        if (supportsUnsentInputs) await flushed(id);
         if (!supportsInputDelivery(row)) return undefined;
         if (!deliveryClientIds) return { inputDeliveryVersion: 1 };
         await coordinator.ensureQueueRestored(id);
         await flushed(id);
         assertCurrent();
-        const deliveryReceipts = await readInputDeliveryReceipts(id, deliveryClientIds, { readOnly: true });
+        const deliveryReceipts = await readInputDeliveryReceipts(id, deliveryClientIds, { readOnly: true, supportsUnsentInputs });
         assertCurrent();
         return { inputDeliveryVersion: 1, deliveryReceipts,
           dispatchedInput: coordinator.getDispatchedInput(id, deliveryClientIds) };

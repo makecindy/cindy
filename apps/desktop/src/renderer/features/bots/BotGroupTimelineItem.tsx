@@ -270,7 +270,7 @@ function BotGroupMessageText({ content, mentionLabels, members, mentions, server
       <SessionQuickSendProvider value={authorKind === 'bot' ? sender : null}>
         {folded ? <InlineReferenceChip icon={<FileText aria-hidden />} label={t('newChat.pastedText.chipLabel', { lines: countPasteLines(content) })}
           onClick={() => setTextPreview(true)} /> : <MarkdownRenderer workingDir="" content={content} allowPrivilegedLinks={false} readableBareLinks={readableLinks}
-          renderRichAnswers={authorKind === 'bot'} streamFadeKey={messageKey} />}
+          preserveGroupMessageLines={authorKind === 'user'} renderRichAnswers={authorKind === 'bot'} streamFadeKey={messageKey} />}
       </SessionQuickSendProvider>
       {textPreview && <ToolPayloadLightbox payload={{ kind: 'text', title: t('newChat.pastedText.previewTitle'), text: content }}
         onClose={() => setTextPreview(false)} />}
@@ -519,7 +519,12 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
     if (isBotGroupRuntimeFailureCode(message.runtimeFailureCode)) {
       return (
         <Row {...rowProps} block="system">
-          <BotGroupRuntimeFailureNotice name={name} code={message.runtimeFailureCode} reason={message.runtimeFailureReason} />
+          <BotGroupRuntimeFailureNotice
+            name={name}
+            code={message.runtimeFailureCode}
+            reason={message.runtimeFailureReason}
+            diagnostic={message.runtimeFailureDiagnostic}
+          />
         </Row>
       );
     }
@@ -625,7 +630,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                       className="flex flex-col gap-2"
                     >
                       {quote}
-                      {hasText ? <BotGroupMessageText content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} readTail={hasReadMark && !hasAttachments} /> : null}
+                      {hasText ? <BotGroupMessageText authorKind={message.authorKind} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} readTail={hasReadMark && !hasAttachments} /> : null}
                       <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} />
                       {hasReadMark && hasAttachments ? <ReadTailRow /> : null}
                       {readMark}

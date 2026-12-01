@@ -71,8 +71,8 @@ import { toast } from '@/lib/toast';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import { useCCSessions, useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
 import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
-import { refreshPendingAlerts } from '@/hooks/usePendingAlertAttention';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
+import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
 import { useModifierHold } from '@/hooks/useModifierHold';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { getAppShortcutCombos, getAppShortcutPlatform } from '@/lib/appShortcutStore';
@@ -139,7 +139,6 @@ import {
 import { isReviewSessionSource } from '../../../shared/sessionSource';
 import type { Session } from '@/lib/ccAgent.types';
 import {
-  clearSessionAttentionMany,
   clearSystemSessionAttention,
   useSessionAttentionSnapshot,
   useViewedSessionSource,
@@ -168,9 +167,10 @@ import { useProjectAliases } from './hooks/useProjectAliases';
 import { useCollapsedProjects } from './hooks/useCollapsedProjects';
 import { useSessionDisplayRunningState } from './hooks/useSessionDisplayRunningState';
 import { useOrcaWorkerAttentionWatcher } from './hooks/useOrcaWorkerAttentionWatcher';
-import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
-import { readRemoteScheduleIndex } from '../device-link/refreshRemoteSessions';
+import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
+import { shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
+import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
 import { useSidebarFilter, useSidebarFilterGc, type UseSidebarFilterReturn } from './hooks/useSidebarFilter';
 import { useHiddenProjects, type UseHiddenProjectsReturn } from './hooks/useHiddenProjects';
@@ -227,7 +227,7 @@ import { ProjectSettingsDialog } from './sidebar/ProjectSettingsDialog';
 import { ProjectNode as ProjectNodeView } from './sidebar/sections/ProjectNode';
 import { compareDialogueSessions, type DialogueSortBy } from './sidebar/sections/DialogueSection';
 import { hasSettledOnlineDeviceSection } from './lib/mainListModel';
-import { sidebarPriorityContext } from './lib/sidebarPriorityContext';
+import { sidebarPriorityContext, useRemoteSidebarWaitingRows } from './lib/sidebarPriorityContext';
 import {
   holdSidebarViewedPriority,
   ProjectsSection,
@@ -253,6 +253,7 @@ import {
   getSessionDeviceId,
   remoteProjectsStore,
   useRemoteScheduleIndex,
+  useRemoteUnreadScheduleRows,
 } from '@/features/device-link/remoteProjectsStore';
 import {
   getRemoteSessionActivity,
@@ -285,6 +286,7 @@ import {
   railPanelStore,
 } from './sidebar/railPanelStore';
 import { SessionEntryList } from './sidebar/SessionEntryList';
+import { sessionRowKey } from './sidebar/sessionRowKey';
 import { useInboxUnread } from './sidebar/useInboxUnread';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import {
@@ -373,7 +375,6 @@ import {
   type DeletedScheduleGeneratedSessionResult,
 } from '@/features/scheduler/hooks/useDeleteScheduleWithSessions';
 import {
-  loadActiveBoundScheduleNames,
   loadActiveBoundSchedules,
 } from '@/features/scheduler/lib/archiveScheduleWarning';
 import { resolveDialogueDeviceTarget, type DialogueDeviceTarget } from './lib/dialogueCreateTarget';
@@ -973,6 +974,7 @@ export function CCAgentSidebarUpper() {
             <CollapsedView
               navigate={navigate}
               allSearchProjects={visibleSearchProjects}
+              pinnedSearchSessions={searchProjectGroups.pinned}
               searchableSessionIds={visibleSearchSessionIds}
               pluginSources={filter.pluginSources}
               hiddenProjectKeys={hiddenProjectKeys}
@@ -1150,51 +1152,7 @@ function ExpandedView({
     };
   }, []);
 
-  // Marks tasks read: clears their attention, dismisses pending alerts and marks unread
-  // automation runs read on the computer that owns them. `announce` shows the read count.
-  const markSessionsRead = useCallback(
-    async (sessionIds: readonly string[], deviceId: string | undefined, { announce }: { announce: boolean }) => {
-      // 远程任务拿不到被控端的 pending-alerts 处置通道，用户显式标已读即按 explicit
-      // 清除（对错误提醒同样生效），并经既有已读回执桥接到所属电脑。
-      clearSessionAttentionMany([...sessionIds], deviceId ? { intent: 'explicit' } : undefined);
-      if (!deviceId) {
-        try {
-          const { processed, failed } =
-            await window.electronAPI.localDb.sessions.dismissPendingAlerts([...sessionIds]);
-          clearSessionAttentionMany(processed, { intent: 'explicit' });
-          if (failed.length > 0) log.warn('some pending alerts were not dismissed', failed);
-        } catch (e) {
-          log.warn('dismiss pending alerts failed', e);
-        }
-        void refreshPendingAlerts();
-      }
-      let index = scheduleSessionIndex;
-      if (deviceId) {
-        try {
-          index = await readRemoteScheduleIndex(deviceId);
-        } catch (error) {
-          toast.error(t('ccAgent.layout.markAllReadFailed', { error: String(error) }));
-          return false;
-        }
-      }
-      const unreadRunIds = sessionIds.flatMap(id => index.get(id)?.unreadRunIds ?? []);
-      if (!deviceId && unreadRunIds.length === 0) return true;
-      // Refresh the remote mirror even on a no-op: another device may already have read the run.
-      const { processed, failed, firstError } = await markScheduleRunsReadAndSync(unreadRunIds, deviceId);
-      if (announce && processed.length > 0 && firstError === undefined) {
-        toast.success(t('ccAgent.layout.markedAsRead', { count: processed.length }));
-      }
-      if (failed.length > 0 || firstError !== undefined) {
-        toast.error(
-          t('ccAgent.layout.markAllReadFailed', {
-            error: firstError ?? String(failed.length),
-          }),
-        );
-      }
-      return failed.length === 0 && firstError === undefined;
-    },
-    [scheduleSessionIndex, t],
-  );
+  const markSessionsRead = useMarkSessionsRead();
 
   const handleAutomationScheduleAction = useCallback(
     async (group: AutomationSessionGroup, action: Exclude<AutomationScheduleAction, 'archive-all'>) => {
@@ -1206,6 +1164,7 @@ function ExpandedView({
           : localCall();
 
       if (action === 'mark-read') {
+        // The shared read action owns this success announcement: t('ccAgent.layout.markedAsRead', { count: processed.length }).
         await markSessionsRead(group.sessions.map((session) => session.id), deviceId, { announce: true });
         return;
       }
@@ -1475,6 +1434,8 @@ function ExpandedView({
     },
   );
   const remoteScheduleIndex = useRemoteScheduleIndex();
+  const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
+  const remoteWaitingRows = useRemoteSidebarWaitingRows();
   // Lead 的 kind / 未读已并入其 Worker 的出错 / 等待确认(lib/orcaLeadWorkerAttention.ts)。
   const attentionKinds = useSessionAttentionKindsWithOrcaLeads();
   const orcaLeadWorkerAttention = useOrcaLeadWorkerAttention();
@@ -1898,7 +1859,7 @@ function ExpandedView({
   // query 非空时同一份顶部导航 sticky 钉住,结果替换下方列表,不再用 overlay 盖输入框。
   const { search, openSignal } = useConversationSearchContext();
   // 伙伴 / 群聊并入侧栏总搜索,命中排在会话结果之前。
-  const teammateMatches = useTeammateSearchMatches(search.trimmed, search.lockedSessionGroupName);
+  const teammateMatches = useTeammateSearchMatches(search.pinnedOnly ? '' : search.trimmed, search.lockedSessionGroupName);
   const gcProjectKeys = useMemo(
     () => projectUniverse.projects.map((p) => p.projectKey),
     [projectUniverse.projects],
@@ -2242,6 +2203,8 @@ function ExpandedView({
       runningSessionIds: displayRunningSessionIds,
       attentionSessionIds: sidebarNotifications,
       waitingSessionIds: waiting,
+      remoteUnreadScheduleRows,
+      remoteWaitingRows,
     };
     const natural = sidebarPriorityContext(
       base,
@@ -2276,6 +2239,8 @@ function ExpandedView({
     attentionKinds,
     displayRunningSessionIds,
     remoteActivityRevision,
+    remoteUnreadScheduleRows,
+    remoteWaitingRows,
     sidebarNotifications,
     urgentSet,
     viewedSessionId,
@@ -2355,12 +2320,52 @@ function ExpandedView({
   }, [inboxGroups, teammatesElsewhere, hiddenProjectKeys, localPlatform,
     inboxFilter]);
 
+  const inboxLocalUrgentSessionIds = useMemo(() => new Set(
+    [...scheduleSessionIndex].filter(([, info]) => info.hasUnreadFailedRun).map(([id]) => id),
+  ), [scheduleSessionIndex]);
+  const inboxPriorityContext = useMemo(() => {
+    const base = projectPriorityProjection.context;
+    const attention = new Set(mergeOrcaLeadNotifications(notifications, orcaLeadWorkerAttention));
+    const waiting = new Set(inboxLocalUrgentSessionIds);
+    for (const [id, kind] of attentionKinds) {
+      if (kind === 'awaiting' || kind === 'error') waiting.add(id);
+    }
+    for (const [id, info] of scheduleSessionIndex) {
+      if (info.hasUnreadRun) attention.add(id);
+    }
+    const seen = new Set<string>();
+    const held = new Map(base.heldPriorityRanks);
+    for (const { id } of inboxSessions) {
+      // A hold keyed only by task ID cannot identify a row when IDs collide.
+      if (seen.has(id)) held.delete(id);
+      seen.add(id);
+    }
+    return {
+      ...base,
+      runningSessionIds: displayRunningSessionIds,
+      attentionSessionIds: attention,
+      waitingSessionIds: waiting,
+      heldPriorityRanks: held,
+    };
+  }, [projectPriorityProjection.context, notifications, orcaLeadWorkerAttention,
+    attentionKinds, scheduleSessionIndex, inboxSessions, displayRunningSessionIds, inboxLocalUrgentSessionIds]);
   const { now: inboxNow, hasUnread } = useInboxUnread(
-    inboxSessions, projectPriorityProjection.base, isInboxTeammateTask,
+    inboxSessions, inboxPriorityContext, isInboxTeammateTask,
   );
+  const inboxErrorSessionIds = useMemo(() => {
+    if (taskListMode !== 'inbox') return undefined;
+    const ids = new Set<string>();
+    for (const [sessionId, kind] of attentionKinds) {
+      if (kind === 'error') ids.add(sessionId);
+    }
+    return ids;
+  }, [taskListMode, attentionKinds]);
+
   const inboxEnvironmentHealth = useEnvironmentHealthAlerts({
     enabled: taskListMode === 'inbox',
     localSessions: inboxSessions,
+    scheduleSessions: sessions,
+    errorSessionIds: inboxErrorSessionIds,
   });
   const reportUnread = useContext(InboxUnreadReporter);
   useLayoutEffect(() => {
@@ -2478,6 +2483,8 @@ function ExpandedView({
   runningSessionIdsRef.current = displayRunningSessionIds;
   const sidebarNotificationsRef = useRef(sidebarNotifications);
   sidebarNotificationsRef.current = sidebarNotifications;
+  const remoteWaitingRowsRef = useRef(remoteWaitingRows);
+  remoteWaitingRowsRef.current = remoteWaitingRows;
   // viewedSessionId 同理:handleActionClick 只在触发归档那一刻用它算重定向目标。
   const viewedSessionIdRef = useRef(viewedSessionId);
   viewedSessionIdRef.current = viewedSessionId;
@@ -2605,8 +2612,9 @@ function ExpandedView({
   // 搜索结果替换同一滚动容器里的列表:打开 / 换词 / 换筛选时滚回顶部;
   // 清查询时还原搜索前记下的列表位置。
   const wasSearchActiveRef = useRef(false);
-  const searchProjectKey =
-    search.projectSelection === 'all' ? 'all' : search.projectSelection.join('\0');
+  const searchProjectKey = Array.isArray(search.projectSelection)
+    ? search.projectSelection.join('\0')
+    : search.projectSelection;
   useLayoutEffect(() => {
     const el = sidebarScrollRef.current;
     if (!el) return;
@@ -2845,6 +2853,7 @@ function ExpandedView({
             runningSessionIds: runningSessionIdsRef.current,
             attentionSessionIds: sidebarNotificationsRef.current,
             waitingSessionIds: waiting,
+            remoteWaitingRows: remoteWaitingRowsRef.current,
           },
           target ? [target] : [],
           (session) => getRemoteSessionActivity(session.id, session.deviceLinkDeviceId)?.phase,
@@ -3391,6 +3400,9 @@ function ExpandedView({
     ) => {
       const session = sessionOverride ?? sessionsByIdRef.current.get(sessionId);
       const offlineDeviceId = session?.deviceLinkDeviceId;
+      const statusWriteTarget: sessionService.SessionStatusWriteTarget | undefined = sessionOverride
+        ? (offlineDeviceId ? { kind: 'device-link', deviceId: offlineDeviceId } : { kind: 'local' })
+        : undefined;
       const canHandleOfflineInbox =
         Boolean(offlineDeviceId) &&
         isRemoteSessionWriteBlocked(session) &&
@@ -3473,9 +3485,7 @@ function ExpandedView({
       };
       // For a pinned task or an active automation, Done settles this round without archiving.
       if (action === 'complete') {
-        const keepActive = session?.pinnedAt || await loadActiveBoundScheduleNames([
-          { id: sessionId, deviceLinkDeviceId: session?.deviceLinkDeviceId, orcaRole: session?.orcaRole },
-        ]).then(names => !!names.get(sessionId)?.length, () => false);
+        const keepActive = await shouldKeepCompletedTaskActive(sessionId, session);
         if (keepActive) {
           if (await blockedByAttachment()) return;
           const read = await markSessionsRead([sessionId], session?.deviceLinkDeviceId ?? undefined, { announce: false });
@@ -3492,6 +3502,7 @@ function ExpandedView({
       if (isArchiveLike) {
         const archived = await runSessionAction(sessionId, 'archive', {
           activeSessionId: inbox ? null : viewedSessionIdRef.current,
+          ...(statusWriteTarget && { statusWriteTarget }),
           prepareArchive: async (isCurrent) => {
             // 接管拦截先结算:被接管时不该弹任何归档确认。
             if (await blockedByAttachment()) return false;
@@ -3561,7 +3572,7 @@ function ExpandedView({
         }
         return;
       }
-      await unarchiveSession(sessionId);
+      await unarchiveSession(sessionId, statusWriteTarget);
     },
     [
       closeOwnedSharedTask,
@@ -3575,6 +3586,85 @@ function ExpandedView({
       t,
     ],
   );
+
+  const handleInboxAction = useCallback(
+    (id: string, action: Parameters<typeof handleActionClick>[1], session: Session) =>
+      handleActionClick(id, action, undefined, session),
+    [handleActionClick],
+  );
+
+  const taskListModeRef = useRef(taskListMode);
+  taskListModeRef.current = taskListMode;
+  useEffect(() => {
+    if (isSecondaryWindow()) return;
+    return subscribeDesktopShortcutCommand(
+      (command) => {
+        if (command.type === 'archive-or-complete-task') {
+          const sessionId = viewedSessionIdRef.current ?? activeSessionIdRef.current;
+          if (!sessionId) return false;
+          const session = sessionsByIdRef.current.get(sessionId);
+          if (session?.status === 'archived') return false;
+          const isInbox = taskListModeRef.current === 'inbox';
+          const action = isInbox ? 'complete' : 'archive';
+          void handleActionClick(sessionId, action, undefined, session).then((result) => {
+            if (result === 'handled') {
+              toast.info(
+                t(
+                  isInbox
+                    ? 'shortcuts.toast.taskCompleted'
+                    : 'shortcuts.toast.taskArchived',
+                ),
+                {
+                  duration: 5000,
+                  action: {
+                    label: t('shortcuts.toast.undo'),
+                    onClick: () => {
+                      void handleActionClick(sessionId, 'unarchive', undefined, session).then(
+                        () => {
+                          void handleSessionClick(sessionId);
+                        },
+                      );
+                    },
+                  },
+                },
+              );
+            } else if (result === 'marked-read') {
+              toast.info(t('shortcuts.toast.taskMarkedDone'));
+            }
+          });
+          return true;
+        }
+        if (command.type === 'session-next-attention') {
+          const hasAttention = (session: Session) =>
+            urgentSetRef.current.has(session.id) ||
+            sidebarNotificationsRef.current.has(session.id) ||
+            remoteWaitingRowsRef.current.has(sessionRowKey(session));
+          const sessionsById = sessionsByIdRef.current;
+          const visibleIds = getVisibleSidebarSessionIds(sidebarScrollRef.current);
+          let candidates = visibleIds.filter((id) => {
+            const session = sessionsById.get(id);
+            return session && hasAttention(session);
+          });
+          if (candidates.length === 0) {
+            candidates = [...sessionsById.values()]
+              .filter((session) => session.status !== 'archived' && hasAttention(session))
+              .map((session) => session.id);
+          }
+          if (candidates.length === 0) {
+            toast.info(t('shortcuts.toast.noAttentionTasks'));
+            return true;
+          }
+          const activeId = activeSessionIdRef.current;
+          const currentIdx = activeId ? candidates.indexOf(activeId) : -1;
+          const nextId = candidates[(currentIdx + 1) % candidates.length];
+          if (nextId) void handleSessionClick(nextId);
+          return true;
+        }
+        return false;
+      },
+      { priority: 'primary' },
+    );
+  }, [handleActionClick, handleSessionClick, t]);
 
   useLayoutEffect(() => {
     const pinIfRemote = (session?: Session) => {
@@ -3622,6 +3712,9 @@ function ExpandedView({
         : null;
     await runSessionAction(sessionId, action, {
       activeSessionId: viewedSessionId,
+      ...(confirmSession && { statusWriteTarget: confirmSession.deviceLinkDeviceId
+        ? { kind: 'device-link', deviceId: confirmSession.deviceLinkDeviceId } as const
+        : { kind: 'local' } as const }),
       deleteRedirectRoute,
       deleteTarget:
         action === 'delete'
@@ -4194,6 +4287,9 @@ function ExpandedView({
                 <ProjectsSection
                   inboxSessions={inboxSessions}
                   inboxNow={inboxNow}
+                  inboxLocalUrgentSessionIds={inboxLocalUrgentSessionIds}
+                  inboxPriorityContext={inboxPriorityContext}
+                  onInboxAction={handleInboxAction}
                   isInboxTeammateTask={isInboxTeammateTask}
                   inboxHealthAlerts={inboxEnvironmentHealth.alerts}
                   onInboxHealthAlertAction={inboxEnvironmentHealth.onAction}
@@ -4354,6 +4450,7 @@ interface CollapsedProps {
   navigate: ReturnType<typeof useNavigate>;
   /** 全量项目(供 rail 搜索图标钮的 ConversationSearchBox 用)。 */
   allSearchProjects: ProjectNode[];
+  pinnedSearchSessions: readonly Session[];
   searchableSessionIds: string[];
   pluginSources?: UseSidebarFilterReturn['pluginSources'];
   hiddenProjectKeys: ReadonlySet<string>;
@@ -4383,6 +4480,7 @@ interface CollapsedProps {
 function CollapsedView({
   navigate,
   allSearchProjects,
+  pinnedSearchSessions,
   searchableSessionIds,
   pluginSources,
   hiddenProjectKeys,
@@ -4483,6 +4581,7 @@ function CollapsedView({
           <ConversationSearchBox
             navigate={navigate}
             allKnownProjects={allSearchProjects}
+            pinnedSessions={pinnedSearchSessions}
             allowedSessionIds={searchableSessionIds}
             pluginSources={pluginSources}
             hiddenProjectKeys={hiddenProjectKeys}

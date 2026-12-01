@@ -93,7 +93,6 @@ it('follows the system auxiliary model by default, without previewing a new-task
   expect(screen.getByTestId('model').textContent).toBe('settings.ghosts.detail.errandPrefs.followAuxiliary:Grok 4.6');
   expect(screen.getByText('settings.ghosts.detail.errandPrefs.title')).toBeTruthy();
   expect(screen.getByText('settings.ghosts.detail.errandPrefs.desc')).toBeTruthy();
-  expect(screen.queryByText('settings.ghosts.detail.errandPrefs.restoreModel')).toBeNull();
   expect(screen.getByTestId('permission').textContent).toBe('ask');
   // Following the default is already the state; selecting it again writes nothing.
   fireEvent.click(screen.getByTestId('follow'));
@@ -112,7 +111,6 @@ it('saves the complete selected combination as the plugin model', async () => {
     permissionMode: 'auto', agentKind: 'codex', providerId: 'openai', model: 'chosen', agentDeviceId: null, effort: 'high', fastMode: false,
   }));
   expect(screen.getByTestId('model').textContent).toBe('codex/openai/chosen');
-  expect(screen.getByText('settings.ghosts.detail.errandPrefs.restoreModel')).toBeTruthy();
 });
 // Rule (2026-11-16, model-selector-unified.md): a task-creating plugin lists other computers and
 // shares like an ordinary task, and a row there is saved with its run location. tier: unit.
@@ -207,12 +205,10 @@ it('preserves legacy permissions until the user explicitly chooses an ordinary m
   await waitFor(() => expect(state.save).toHaveBeenCalledWith('plugin', { permissionMode: 'ask' }));
   expect(screen.queryByText('settings.ghosts.detail.errandPrefs.legacyPermissionHint')).toBeNull();
 });
-it.each(['restoreModel', 'follow'])('resetting the model via %s preserves explicitly selected permissions and directory', async (control) => {
+it('resetting the model via the follow row preserves explicitly selected permissions and directory', async () => {
   state.config = { agentKind: 'codex', model: 'old', providerId: 'old-connection', permissionMode: 'auto', workingDir: '/selected' };
   render(<PluginTaskPrefs ghostId="plugin" />);
-  fireEvent.click(control === 'follow'
-    ? screen.getByTestId('follow')
-    : screen.getByText('settings.ghosts.detail.errandPrefs.restoreModel'));
+  fireEvent.click(screen.getByTestId('follow'));
   await waitFor(() => expect(state.save).toHaveBeenCalledWith('plugin', { permissionMode: 'auto', workingDir: '/selected' }));
   expect(screen.getByTestId('model').textContent).toBe('settings.ghosts.detail.errandPrefs.followAuxiliary:Grok 4.6');
 });

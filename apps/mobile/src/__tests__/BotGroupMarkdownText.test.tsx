@@ -99,6 +99,13 @@ beforeEach(() => {
   root = createRoot(node);
 });
 
+// #14110: exercise the peer's selectable Markdown body, including a longer blank-line gap.
+it('preserves the authored line spacing in a human group message', async () => {
+  const content = '一、甲\n二、乙\n\n三、丙\n\n\n**四、丁**';
+  await act(async () => root.render(createElement(BotGroupMarkdownText, { content, authorKind: 'user' })));
+  expect(node.textContent).toBe(content.replaceAll('**', ''));
+});
+
 // Unit / A04：补齐完整群正文的链接覆盖；HTTP(S) 可打开，本机及任务链接保持不可操作。
 // 裸链接显示两端共用的短标签（externalLinkLabel），点开仍是完整地址；作者写的文字不变。
 it('opens HTTP(S) links in rich group bodies while local and task links stay inert', async () => {

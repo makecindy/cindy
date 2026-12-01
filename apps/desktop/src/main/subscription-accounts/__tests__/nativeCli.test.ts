@@ -250,6 +250,7 @@ describe('official Codex profiles', () => {
       else await expect(read).resolves.toMatchObject({
         identity: { email: profile + '@example.test', accountId: 'fixture-account' },
       });
+      expect(h.spawn.mock.calls[0][1]).toEqual(['app-server', '--disable', 'plugins', '--disable', 'remote_plugin']);
       expect(children).toHaveLength(1);
       const requests = children[0].stdin.write.mock.calls.map(([line]) => JSON.parse(line).method);
       expect(requests).toEqual(replace
@@ -261,6 +262,13 @@ describe('official Codex profiles', () => {
     }
   });
 
+  // #14236: this control connection also discovers models. Keep the ordinary catalog enabled there.
+  it('returns the model list with the ordinary app-server startup', async () => {
+    h.accountResult = { data: [{ id: 'fixture-model' }], nextCursor: null };
+    await expect(codexAccountRpc('/fixture/second', 'model/list', {})).resolves.toEqual(h.accountResult);
+    expect(h.spawn.mock.calls[0][1]).toEqual(['app-server']);
+  });
+
   // #10110 review, unit: legacy auth has no plan. Keep the plan returned by the
   // selected profile's quota RPC; the old test fixtures only read account/read.
   it('preserves the selected profile plan alongside its sanitized Codex quota', async () => {
@@ -270,6 +278,7 @@ describe('official Codex profiles', () => {
     expect(await readNativeAccountUsage('openai', '/fixture/legacy')).toMatchObject({
       codexPlan: 'pro', codexUsage: { appServerBuckets: { __default__: { primary: { usedPercent: 20 } } } },
     });
+    expect(h.spawn.mock.calls[0][1]).toEqual(['app-server', '--disable', 'plugins', '--disable', 'remote_plugin']);
     expect(h.spawn.mock.calls[0][2].env.CODEX_HOME).toBe('/fixture/legacy');
   });
   // Upgrade 2026-11-11, standard: a revoked imported login cannot be resurrected
