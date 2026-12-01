@@ -21,7 +21,10 @@ function mapResult(result, project) {
 export function resolve(specifier, context, nextResolve) {
   // createRequire (including frozen CommonJS migration companions) must stay
   // on tsx's require path, rather than acquiring the ESM identity used below.
-  if (context.conditions?.includes('require')) return nextResolve(specifier, context);
+  // Node prepends its built-in loader kind before user --conditions. A user
+  // condition named require/import must not change which path this hook takes.
+  const loaderKind = context.conditions?.find(condition => condition === 'require' || condition === 'import');
+  if (loaderKind === 'require') return nextResolve(specifier, context);
   if (specifier.startsWith('.') && /\.(?:ts|tsx|js)$/.test(specifier)) {
     const target = new URL(specifier, context.parentURL);
     if (target.protocol === 'file:' && target.pathname.includes('/apps/desktop/')) {

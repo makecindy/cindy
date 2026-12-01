@@ -16,7 +16,9 @@ let results;
 // require() companions. The frozen companion below must keep CommonJS resolution
 // and run (database-and-migrations.md). No real profile/database is opened.
 // A quoted typed NODE_OPTIONS preload covers #14564's missed import parsing
-// branch: the real default registrar must choose compatibility mode. Unit tier:
+// branch: the real default registrar must choose compatibility mode. Custom
+// import/require conditions also exercise ESM and createRequire without allowing
+// a user condition to change the loader kind. Unit tier:
 // one shared fixture, one child per hook API, no source-string checks.
 before(async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cindy raw-'));
@@ -68,7 +70,7 @@ before(async () => {
         assert.equal(globalThis.cindyLoaderPreloaded, true);` : script;
       const env = { ...process.env, CINDY_HOST_REGION: 'cn',
         ...(optionsPreload && { NODE_OPTIONS: '--import tsx --import ' + JSON.stringify(pathToFileURL(preload).href.replaceAll('%20', ' ')) }) };
-      const { stdout } = await exec(process.execPath, ['--import', 'tsx', '--import', loader, '--input-type=module', '-e', preloadedScript], { env });
+      const { stdout } = await exec(process.execPath, ['--conditions=require', '-C', 'import', '--import', 'tsx', '--import', loader, '--input-type=module', '-e', preloadedScript], { env });
       results.push(JSON.parse(stdout));
     }
   } finally { await rm(root, { recursive: true, force: true }); }
