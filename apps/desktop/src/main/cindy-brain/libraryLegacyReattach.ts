@@ -31,6 +31,11 @@ interface LegacyDirectoryIdentity {
   ino: number;
 }
 
+interface PreciseDirectoryIdentities {
+  newLibrary: DirectoryIdentity | null;
+  newStaging: DirectoryIdentity | null;
+}
+
 interface ReattachJournalFields {
   /** 旧库所在的裸 id。 */
   fromId: string;
@@ -42,8 +47,14 @@ interface ReattachJournalFields {
 
 /** 动手前的新库与暂存区身份；只有身份仍一致的目录才会被移入回收站。 */
 export type LegacyLibraryReattachJournal = ReattachJournalFields & (
-  | { version: 1; newLibrary: LegacyDirectoryIdentity | null; newStaging: LegacyDirectoryIdentity | null }
-  | { version: 2; newLibrary: DirectoryIdentity | null; newStaging: DirectoryIdentity | null }
+  | {
+    version: 1;
+    newLibrary: LegacyDirectoryIdentity | null;
+    newStaging: LegacyDirectoryIdentity | null;
+    /** v1 readers ignore this field and retain the owner IDs for scoped recovery. */
+    precise?: PreciseDirectoryIdentities;
+  }
+  | ({ version: 2 } & PreciseDirectoryIdentities)
 );
 
 export interface LegacyLibraryReattachDeps {
@@ -102,6 +113,12 @@ function isJournal(value: unknown): value is LegacyLibraryReattachJournal {
     (journal.oldLocation === 'default' || journal.oldLocation === 'custom') &&
     (journal.newLibrary === null || isIdentity(journal.newLibrary, journal.version)) &&
     (journal.newStaging === null || isIdentity(journal.newStaging, journal.version)) &&
+    (journal.version !== 1 || journal.precise === undefined || (
+      journal.newLibrary === null && journal.newStaging === null &&
+      journal.precise !== null && typeof journal.precise === 'object' &&
+      (journal.precise.newLibrary === null || isIdentity(journal.precise.newLibrary, 2)) &&
+      (journal.precise.newStaging === null || isIdentity(journal.precise.newStaging, 2))
+    )) &&
     typeof journal.trashName === 'string' && /^[A-Za-z0-9_.-]+$/.test(journal.trashName) &&
     journal.trashName !== '.' && journal.trashName !== '..';
 }
@@ -164,12 +181,19 @@ export async function startLegacyLibraryReattach(
   }
   deps.assertCurrent();
   const journal: LegacyLibraryReattachJournal = {
-    version: 2,
+    version: 1,
     fromId: input.fromId,
     toId: input.toId,
     oldLocation: input.oldLocation,
-    newLibrary: await directoryIdentity(deps.defaultRoot(input.toId)),
-    newStaging: await directoryIdentity(deps.stagingRoot(input.toId)),
+    // A rollback must still parse the owner IDs. Null legacy identities keep old
+    // clients from trashing either directory using a rounded numeric identity;
+    // an occupied destination stops their recovery while preserving the journal.
+    newLibrary: null,
+    newStaging: null,
+    precise: {
+      newLibrary: await directoryIdentity(deps.defaultRoot(input.toId)),
+      newStaging: await directoryIdentity(deps.stagingRoot(input.toId)),
+    },
     trashName: `${input.toId}-${input.now}-replaced`,
   };
   deps.assertCurrent();
@@ -219,10 +243,11 @@ export async function finishLegacyLibraryReattach(
   // cannot make the final removal hit another account's journal.
   const journalFile = deps.journalFile();
   const trash = path.join(deps.trashRoot(), journal.trashName);
+  const identities = journal.version === 1 ? journal.precise ?? journal : journal;
   deps.assertCurrent();
-  await trashIfSame(deps.defaultRoot(toId), journal.newLibrary, trash);
+  await trashIfSame(deps.defaultRoot(toId), identities.newLibrary, trash);
   deps.assertCurrent();
-  await trashIfSame(deps.stagingRoot(toId), journal.newStaging, `${trash}-staging`);
+  await trashIfSame(deps.stagingRoot(toId), identities.newStaging, `${trash}-staging`);
   deps.assertCurrent();
   if (journal.oldLocation === 'custom') {
     await deps.relocateCustomBinding(fromId, toId);

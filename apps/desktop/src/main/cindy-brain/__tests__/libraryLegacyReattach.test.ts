@@ -201,11 +201,13 @@ describe('legacy library reattach', () => {
       const written = await readLegacyLibraryReattachJournal(file);
       const expectedIno = scenario === 'rounded library' ? (2n ** 60n).toString()
         : scenario === 'signed exact' ? '-41' : '41';
-      expect(written).toMatchObject({ version: 2, newLibrary: { ino: expectedIno } });
+      expect(written).toMatchObject({ version: 1, precise: { newLibrary: { ino: expectedIno } } });
+      if (written?.version !== 1 || !written.precise) throw new Error('expected precise v1 envelope');
+      const { precise, ...envelope } = written;
       const legacy = {
-        ...written, version: 1,
-        newLibrary: { dev: Number(written!.newLibrary!.dev), ino: Number(written!.newLibrary!.ino) },
-        newStaging: { dev: Number(written!.newStaging!.dev), ino: Number(written!.newStaging!.ino) },
+        ...envelope,
+        newLibrary: { dev: Number(precise.newLibrary!.dev), ino: Number(precise.newLibrary!.ino) },
+        newStaging: { dev: Number(precise.newStaging!.dev), ino: Number(precise.newStaging!.ino) },
       };
       const raw = JSON.stringify(legacy);
       fs.writeFileSync(file, raw);
@@ -225,16 +227,57 @@ describe('legacy library reattach', () => {
     },
   );
 
+  // Rollback contract, unit tier: the released v1 reader must recover the owner
+  // IDs before trying any moves. Its projection ignores unknown precise fields;
+  // null legacy identities prevent it from recycling either current directory.
+  // The new reader must then resume the same disk journal without data loss.
+  it.each([4, 5])('keeps the v1 rollback envelope usable after stopping at check %i', async (stopAt) => {
+    plantDefaultPair();
+    let checks = 0;
+    await expect(startLegacyLibraryReattach(
+      { fromId: FROM, toId: TO, oldLocation: 'default', now: 7 },
+      deps({ assertCurrent: () => { if (++checks === stopAt) throw new Error('stopped'); } }),
+    )).rejects.toThrow('stopped');
+    const file = path.join(root, 'library-reattach.json');
+    const raw = fs.readFileSync(file, 'utf8');
+    const journal = await readLegacyLibraryReattachJournal(file);
+    expect(journal).toMatchObject({ version: 1, fromId: FROM, toId: TO, newLibrary: null, newStaging: null });
+    const legacy = {
+      version: 1 as const,
+      fromId: journal!.fromId, toId: journal!.toId, oldLocation: journal!.oldLocation,
+      trashName: journal!.trashName, newLibrary: null, newStaging: null,
+    };
+    await expect(finishLegacyLibraryReattach(legacy, deps())).rejects.toThrow('destination already exists');
+    expect(fs.readFileSync(path.join(root, 'libraries', stopAt === 4 ? FROM : TO, 'marker.txt'), 'utf8')).toBe('old');
+    expect(fs.readFileSync(path.join(root, 'library-staging', FROM, 'marker.txt'), 'utf8')).toBe('old-staging');
+    expect(fs.readFileSync(path.join(root, 'library-staging', TO, 'marker.txt'), 'utf8')).toBe('new-staging');
+    expect(fs.existsSync(path.join(root, 'libraries-trash', `${TO}-7-replaced-staging`))).toBe(false);
+    expect(fs.readFileSync(file, 'utf8')).toBe(raw);
+    await finishLegacyLibraryReattach((await readLegacyLibraryReattachJournal(file))!, deps());
+    expectReattached();
+  });
+
   // Node uses BigInt64Array for stat data: inode bit 63 can produce a negative
   // bigint. Its own persisted journal must remain readable after interruption.
-  it.each([2n ** 60n + 1n, BigInt.asIntN(64, 9223372036854776191n)])(
-    'replays an unchanged full-precision journal after a stop (inode %s)', async (ino) => {
+  // Also retain the earlier v2 reader for interrupted pre-release upgrades.
+  it.each([
+    [1, 2n ** 60n + 1n], [1, BigInt.asIntN(64, 9223372036854776191n)],
+    [2, 2n ** 60n + 1n], [2, BigInt.asIntN(64, 9223372036854776191n)],
+  ] as const)(
+    'replays a full-precision v%i journal after a stop (inode %s)', async (version, ino) => {
       plantDefaultPair();
       simulateDirectoryInodes((dir) => [path.join(root, 'libraries', TO), path.join(root, 'library-staging', TO)].includes(dir)
         ? ino : undefined, ino < 0n ? -11n : undefined);
       await interruptBeforeMoves();
-      const journal = await readLegacyLibraryReattachJournal(path.join(root, 'library-reattach.json'));
-      expect(journal).toMatchObject({ version: 2, newLibrary: { ino: ino.toString() }, newStaging: { ino: ino.toString() } });
+      const file = path.join(root, 'library-reattach.json');
+      const written = await readLegacyLibraryReattachJournal(file);
+      expect(written).toMatchObject({ version: 1, precise: { newLibrary: { ino: ino.toString() }, newStaging: { ino: ino.toString() } } });
+      if (version === 2) {
+        if (written?.version !== 1 || !written.precise) throw new Error('expected precise v1 envelope');
+        const { precise, ...envelope } = written;
+        fs.writeFileSync(file, JSON.stringify({ ...envelope, version: 2, ...precise }));
+      }
+      const journal = await readLegacyLibraryReattachJournal(file);
       await finishLegacyLibraryReattach(journal!, deps());
       expectReattached();
     },
@@ -366,6 +409,10 @@ describe('legacy library reattach', () => {
     { version: 2, newLibrary: { dev: '1', ino: '-01' } },
     { version: 2, newStaging: { dev: 1, ino: 2 } },
     { version: 1, newLibrary: { dev: 1, ino: 1.5 } },
+    { version: 1, precise: null },
+    { version: 1, precise: { newLibrary: null } },
+    { version: 1, precise: { newLibrary: null, newStaging: { dev: '1', ino: '1e18' } } },
+    { version: 1, newLibrary: { dev: 1, ino: 1 }, precise: { newLibrary: null, newStaging: null } },
   ])('retains an invalid identity journal: %j', async (change) => {
     const file = path.join(root, 'library-reattach.json');
     const raw = JSON.stringify({
