@@ -893,6 +893,13 @@ export interface AgentStatus {
   isRunning: boolean;
   startedAt: number | null;
   /**
+   * A context compaction is running right now (harness-reported, not inferred
+   * from the status text). Idle manual compaction is background work that
+   * deliberately keeps `isRunning` false, so this is the only signal the
+   * context ring can use to show that it is working.
+   */
+  compacting?: boolean;
+  /**
    * Start clock of the turn that is current. Written to that turn's own
    * `startedAt` every time a turn begins (stream start, continuation, reconnect
    * recovery) and never copied forward from the previous turn. Unlike
@@ -3225,6 +3232,7 @@ function createInitialState(): SessionChatState {
       isRunning: false,
       startedAt: null,
       lastStartedAt: null,
+      compacting: false,
     },
     error: null,
     usageLimitRecovery: null,
@@ -3314,6 +3322,7 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
     isRunning: false,
     startedAt: null,
     lastStartedAt: null,
+    compacting: false,
   },
   error: null,
   usageLimitRecovery: null,
@@ -7957,6 +7966,11 @@ export function handleStreamEvent(
         event.turnScope === 'background' ? state : finalizeStreamingInState(state);
       return {
         ...nextState,
+        // A boundary means compaction finished. Clear the busy flag here as
+        // well, so a status lost in transit cannot keep the ring spinning.
+        agentStatus: nextState.agentStatus.compacting
+          ? { ...nextState.agentStatus, compacting: false }
+          : nextState.agentStatus,
         messages: [
           ...nextState.messages,
           {
@@ -8250,6 +8264,11 @@ function applyBackgroundStatus(
       contextTokens,
       contextWindow,
       contextWindowFromRuntime,
+      // Background compaction never opens a product turn, so the busy flag is
+      // the only thing the context ring can observe for it.
+      compacting: typeof data.compacting === 'boolean'
+        ? data.compacting
+        : state.agentStatus.compacting,
     },
   };
 }
@@ -8295,6 +8314,7 @@ function handleStatusUpdate(
         startedAt,
         lastStartedAt,
         sideTaskRunning: update.isRunning,
+        compacting: update.compacting ?? state.agentStatus.compacting,
       },
       isStreaming: update.isRunning
         ? true
@@ -8310,6 +8330,13 @@ function handleStatusUpdate(
   const isTurnComplete = !update.isRunning && update.status === 'Done';
   // Detect new turn start: isRunning flips from false → true.
   const isTurnStart = update.isRunning && !state.agentStatus.isRunning;
+  // Harness-reported compaction busy flag. A turn boundary clears it so a lost
+  // compaction_end (or an idle failure) cannot leave the ring spinning forever.
+  const compacting = update.compacting === true
+    ? true
+    : update.compacting === false || isTurnStart || !update.isRunning
+      ? false
+      : state.agentStatus.compacting;
 
   // On turn start, reset per-turn metrics to 0 so the status bar
   // doesn't briefly flash the previous turn's values.
@@ -8388,6 +8415,7 @@ function handleStatusUpdate(
       isRunning: update.isRunning,
       startedAt,
       lastStartedAt,
+      compacting,
       ...mergeLiveGenerationStatus(isTurnStart, update, state.agentStatus),
     },
     activeTurnRetryText: isTurnComplete ? null : state.activeTurnRetryText,
@@ -20873,6 +20901,14 @@ export const makerChatStore = {
     }
     setState(sessionId, (s) => handleStatusUpdate(s, update));
     scheduleWakeBridgeReconciliation(sessionId);
+  },
+  /**
+   * Exposed for tests only: feed a status whose event carried
+   * `turnScope: 'background'` (idle manual compaction) the same way the live
+   * IPC listener does.
+   */
+  __applyBackgroundStatusForTest: (sessionId: string, data: Record<string, unknown>): void => {
+    setState(sessionId, (s) => applyBackgroundStatus(s, data));
   },
   /** Exposed for tests only: apply a main input projection without IPC wiring. */
   __applyInputProjectionForTest: (projection: AgentInputProjection): void => {

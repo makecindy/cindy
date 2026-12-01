@@ -406,6 +406,7 @@ import { useGhostCardTaskArchive } from './hooks/useGhostCardTaskArchive';
 import { isRemoteSessionWriteBlocked } from './lib/remoteSessionWriteGuard';
 import { getModelById, getDefaultModelForVendor } from '@/lib/modelDefinitions';
 import { resolveDisplayContextWindow } from '@/lib/contextWindow';
+import { compactFailureMessageKey } from '@/lib/compactFailureMessage';
 import { resolveSessionContextWindow } from '../../../shared/sessionContextWindow';
 import {
   formatRecentOutputTokenRate,
@@ -5069,7 +5070,7 @@ function CCAgentSessionContent({
           return !!result;
         } catch (err) {
           log.warn('ACP /compact failed', err);
-          toast.warning(t('ccAgent.sidebar.sessionMenu.compactFailed'));
+          toast.warning(t(compactFailureMessageKey(err)));
           return false;
         }
       }
@@ -5104,7 +5105,7 @@ function CCAgentSessionContent({
             return !!result;
           } catch (err) {
             log.warn('Bot /new compact-session failed', err);
-            toast.warning(t('ccAgent.sidebar.sessionMenu.compactFailed'));
+            toast.warning(t(compactFailureMessageKey(err)));
             return false;
           }
         } else {
@@ -5702,9 +5703,7 @@ function CCAgentSessionContent({
           if (!compactRequestGuard.isCurrent(sourceSessionId, begun.epoch)) return;
           // 失败给可理解提示,不泄漏裸 IPC 错误。
           log.warn('context ring compact-session failed', err);
-          toast.warning(t(extractIpcError(err)?.code === 'NOT_FOUND'
-            ? 'ccAgent.sidebar.sessionMenu.compactResumeFirst'
-            : 'ccAgent.sidebar.sessionMenu.compactFailed'));
+          toast.warning(t(compactFailureMessageKey(err)));
         }
         return;
       }
@@ -7788,15 +7787,21 @@ function CCAgentSessionContent({
                         // pi 回合运行中会拒绝压缩 → compact-session 通道在 running 时禁用
                         // (与 SessionContentHeader 的 runningSessionIds 一致,codex P1);
                         // claude-input 保留旧行为(turn 中可走 inputCoordinator)。
+                        // 已归档任务不开放:host 会以 PRECONDITION_FAILED 拒绝,点了也不会有任何反应。
+                        // 压缩进行中(含后台手动压缩)同理:Pi 会卡在同一把会话锁上白等一轮,
+                        // 圆环自己已在正常呼吸。
                         !readOnly &&
                         compactChannel !== null &&
                         !(compactChannel === 'compact-session' && !!session?.remoteHostId) &&
                         session != null &&
+                        session.status !== 'archived' &&
                         agentStatus.contextTokens > 0 &&
+                        !agentStatus.compacting &&
                         !(compactChannel === 'compact-session' && agentStatus.isRunning)
                           ? handleCompactRequest
                           : undefined
                       }
+                      compacting={agentStatus.compacting === true}
                     />
                   </div>
                 </div>

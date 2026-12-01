@@ -906,6 +906,13 @@ interface CCAgentStatusUpdate {
   /** Host-measured live tok/s; old hosts omit it. */
   tokenSpeed?: import('@cindy/maker-shared/usage-format').TokenSpeedSnapshot;
   isRunning: boolean;
+  /**
+   * Harness-reported "a context compaction is running". Idle manual compaction
+   * runs as background work and deliberately leaves `isRunning` false, so this
+   * is the only signal the context ring can show progress from. Absent on old
+   * hosts: unknown, not "not compacting".
+   */
+  compacting?: boolean;
   /** Host-owned SDK boundary claim; a claimed `status(false)` is not product idle. */
   turnContinuationId?: number;
   /**

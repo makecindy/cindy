@@ -1571,6 +1571,9 @@ describe('pi translator', () => {
     );
     expect(startStatus).toBeDefined();
     expect(startStatus?.turnScope).toBe('background');
+    // Idle compaction is background work: isRunning stays false for the product
+    // turn, so the ring reads this flag instead of the status text.
+    expect((startStatus!.data as { compacting?: boolean }).compacting).toBe(true);
 
     translatePiEvent(
       ev({ type: 'compaction_end', reason: 'manual', result: { tokensBefore: 100, estimatedTokensAfter: 20 } }),
@@ -1583,9 +1586,10 @@ describe('pi translator', () => {
       (e) => e.type === 'status' && (e.data as { isRunning?: boolean }).isRunning === false,
     );
     expect(endStatus).toBeDefined();
-    const endData = endStatus!.data as { status: string; contextTokens?: number };
+    const endData = endStatus!.data as { status: string; contextTokens?: number; compacting?: boolean };
     expect(endData.status).toBe('Done');
     expect(endData.contextTokens).toBe(20);
+    expect(endData.compacting).toBe(false);
     expect(endStatus?.turnScope).toBe('background');
   });
 
@@ -1724,6 +1728,9 @@ describe('pi translator', () => {
     const start = events.find((e) => e.type === 'status');
     expect(start).toBeDefined();
     expect(start?.turnScope).toBeUndefined();
+    // In-turn compaction keeps the turn running; the flag still tells the ring
+    // that the model is summarizing rather than answering.
+    expect((start!.data as { compacting?: boolean }).compacting).toBe(true);
   });
 
   it('keeps idle compact_boundary background after a new turn starts mid-compact', () => {

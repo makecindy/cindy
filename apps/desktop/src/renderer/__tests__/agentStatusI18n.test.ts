@@ -32,6 +32,8 @@ describe('localizeAgentStatus', () => {
     expect(status(null)).toBe('正在思考…');
     expect(status('remote-device', false, 'Done')).toBe('已完成');
     expect(status('remote-device', true, 'Compacting...')).toBe('正在压缩上下文…');
+    // Pi and ACP report the longer form; it must localize too, not leak English.
+    expect(status('remote-device', true, 'Compacting context…')).toBe('正在压缩上下文…');
     expect(status('remote-device', true, 'Waiting on approval')).toBe(localizeAgentStatus('Waiting on approval', i18n.t));
   });
 

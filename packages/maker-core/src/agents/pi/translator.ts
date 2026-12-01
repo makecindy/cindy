@@ -525,7 +525,7 @@ function pushStatus(
   ctx: PiTranslateContext,
   text: string,
   isRunning: boolean,
-  extras?: Pick<AgentEvent, 'turnScope'> & { contextSnapshotAuthoritative?: true },
+  extras?: Pick<AgentEvent, 'turnScope'> & { contextSnapshotAuthoritative?: true; compacting?: boolean },
 ): void {
   if (isRunning) ctx.lastRunningStatus = text;
   queue.push({
@@ -533,6 +533,7 @@ function pushStatus(
     data: {
       status: text, ...usageSnapshotOf(ctx), isRunning,
       ...(extras?.contextSnapshotAuthoritative ? { contextSnapshotAuthoritative: true } : {}),
+      ...(extras?.compacting !== undefined ? { compacting: extras.compacting } : {}),
     },
     source: 'pi',
     ...(extras?.turnScope ? { turnScope: extras.turnScope } : {}),
@@ -1563,7 +1564,13 @@ function translatePiEventInternal(
       // Latch the scope at start because a new turn may begin before end arrives.
       const background = !ctx.isStreaming;
       ctx.activeCompaction = { generation: ctx.turnGeneration, background, model: ctx.currentModel };
-      pushStatus(queue, ctx, 'Compacting context…', true, background ? { turnScope: 'background' } : undefined);
+      // `compacting` is the renderer's only reliable "a compaction is running"
+      // signal: the background scope deliberately leaves `isRunning` false, so
+      // the status bar stays hidden and the text below never renders anywhere.
+      pushStatus(queue, ctx, 'Compacting context…', true, {
+        ...(background ? { turnScope: 'background' as const } : {}),
+        compacting: true,
+      });
       return;
     }
 
@@ -1578,7 +1585,7 @@ function translatePiEventInternal(
       if (isFailedOrAbortedPiCompaction(event)) {
         // 失败/取消不是压缩边界。手动压缩仍要收口 Compacting 状态，避免圆环卡 running。
         if (belongsToCurrentTurn && event.reason === 'manual' && !ctx.isStreaming) {
-          pushStatus(queue, ctx, 'Done', false, compactScope);
+          pushStatus(queue, ctx, 'Done', false, { ...compactScope, compacting: false });
         }
         return;
       }
@@ -1685,11 +1692,11 @@ function translatePiEventInternal(
       // 且若压缩期间用户已开始新 turn(ctx.isStreaming)也不能收口,否则会误杀新 turn。
       // idle compact 的 status 带 turnScope=background，产品 turn 位不再闪。
       if (belongsToCurrentTurn && event.reason === 'manual' && !ctx.isStreaming) {
-        pushStatus(queue, ctx, 'Done', false, compactScope);
+        pushStatus(queue, ctx, 'Done', false, { ...compactScope, compacting: false });
       } else if (hasCurrentSnapshot && appendToTurn) {
         // A compaction is not a turn terminal. Publish the lower watermark now,
         // using the applied runtime window and keeping subsequent tools alive.
-        pushStatus(queue, ctx, 'Working…', true, { contextSnapshotAuthoritative: true });
+        pushStatus(queue, ctx, 'Working…', true, { contextSnapshotAuthoritative: true, compacting: false });
       }
       return;
     }

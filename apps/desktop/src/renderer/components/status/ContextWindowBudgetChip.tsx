@@ -56,6 +56,8 @@ export interface ContextWindowBudgetChipProps {
   details?: React.ReactNode;
   onInspect?: () => void;
   onCompact?: () => void;
+  /** 压缩进行中：圆环己在转圈，浮层里给一句话而不是再给一个按钮。 */
+  compacting?: boolean;
   sessionId: string;
   /** 运行期上下文占用，用于「换小档位会立刻触发压缩」的提示。 */
   contextTokens: number;
@@ -94,6 +96,7 @@ export function ContextWindowBudgetChip({
   details,
   onInspect,
   onCompact,
+  compacting = false,
   sessionId,
   contextTokens,
   model,
@@ -526,6 +529,7 @@ export function ContextWindowBudgetChip({
           // 都做不到；落档能力由档位行自己 disabled 拦住（与 TodaySpendChip 同一套
           // 「可聚焦、可展开」的底栏卡片语义）。
           aria-disabled={isDisabled || undefined}
+          aria-busy={compacting || undefined}
           data-context-window-budget-chip
           onPointerDown={() => { openedByPointerRef.current = true; }}
           onKeyDown={() => { openedByPointerRef.current = false; }}
@@ -608,7 +612,14 @@ export function ContextWindowBudgetChip({
             {details}
           </div>
         )}
-        {onCompact && (
+        {compacting && (
+          <div className="mt-4 border-t border-[var(--border-default)] pt-3">
+            <p className="text-12 font-medium text-[var(--text-primary)]">
+              {t('ccAgent.agentStatus.compacting')}
+            </p>
+          </div>
+        )}
+        {onCompact && !compacting && (
           <div className="mt-4 border-t border-[var(--border-default)] pt-3">
             <button
               type="button"

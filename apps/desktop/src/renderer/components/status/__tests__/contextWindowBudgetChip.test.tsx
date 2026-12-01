@@ -384,8 +384,31 @@ describe('ContextWindowBudgetChip', () => {
     await waitFor(() => expect(screen.queryByRole('radiogroup')).toBeNull());
   });
 
-  it('keeps the card open when the trigger is clicked after hover opened it', async () => {
-    // 与底栏用量 chip（TodaySpendChip）一致：展开/收起只由 hover、焦点与 outside-click
+  it('marks the ring busy instead of offering compaction while one is running', async () => {
+    // Idle manual compaction is background work: isRunning stays false and the
+    // composer status bar stays hidden, so the ring is the only place that can
+    // show the user anything is happening.
+    const compact = vi.fn();
+    render(<ContextCapacityRing
+      sessionId={SESSION_ID}
+      contextTokens={120_000}
+      sdkContextWindow={1_000_000}
+      model="grok-4.6"
+      providerId="xd"
+      vendorKey="cc"
+      providers={routeCatalog}
+      onCompact={compact}
+      compacting
+    />);
+    const trigger = document.querySelector('[data-context-window-budget-chip]')!;
+    expect(trigger.getAttribute('aria-busy')).toBe('true');
+    fireEvent.click(trigger);
+    expect(await screen.findByText('ccAgent.agentStatus.compacting')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'ccAgent.contextRingPanel.compact' })).toBeNull();
+    expect(compact).not.toHaveBeenCalled();
+  });
+
+  it('keeps the card open when the trigger is clicked after hover opened it', async () => {    // 与底栏用量 chip（TodaySpendChip）一致：展开/收起只由 hover、焦点与 outside-click
     // 驱动，点击不当作开关。用户实测：左边卡片悬浮展开后点击不会收起，本卡却会 —— 两张
     // 底栏卡片的交互必须一样。
     renderChip();
