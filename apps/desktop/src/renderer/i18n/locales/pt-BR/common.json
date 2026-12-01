@@ -10,7 +10,7 @@
     "nativeHooksUnsupported": "Os hooks de ferramentas são compatíveis apenas com Claude Code e Pi locais.",
     "title": "Plugins da tarefa",
     "description": "Selecione os plugins desta tarefa. As alterações valem a partir da próxima mensagem.",
-    "unsupported": "O processamento de cada solicitação só está disponível com Pi local. O mecanismo desta tarefa não oferece suporte.",
+    "unsupported": "O processamento de cada solicitação é compatível com Pi, Claude Code e Codex locais. O mecanismo ou o local desta tarefa não oferece suporte.",
     "failed": "Não foi possível carregar ou salvar as configurações. Reabra este painel para tentar novamente."
   },
   "sharedTaskRecovery": {
@@ -9354,7 +9354,13 @@
         "localOidcUnavailable": "Esta cópia de desenvolvimento não pode usar a identidade da organização. Para testar, instale-a explicitamente na sua organização atual pelo Forge.",
         "personalTarget": "Pessoal",
         "sourceChanged": "Esta atualização muda para uma fonte local. As contas e os dados existentes são arquivados separadamente. Conecte suas contas novamente após atualizar.",
-        "otherCopies": "Há {{count}} outras cópias deste plugin. Elas permanecerão instaladas e manterão o estado de ativação atual. Uma cópia separada precisa de suas próprias conexões de conta."
+        "otherCopies": "Há {{count}} outras cópias deste plugin. Elas permanecerão instaladas e manterão o estado de ativação atual. Uma cópia separada precisa de suas próprias conexões de conta.",
+        "originRepository": "Repositório {{repository}}",
+        "originRepositoryRef": "Repositório {{repository}} ({{ref}})",
+        "originLocalFolder": "Pasta local",
+        "originSourceChanged": "Esta atualização vem de uma origem diferente da versão instalada. As contas e os dados existentes são arquivados separadamente; conecte suas contas novamente após atualizar. Continue apenas se você confiar no repositório mostrado acima.",
+        "sourceChangedIsolated": "Esta atualização vem de uma origem diferente da versão instalada. As contas e os dados existentes são arquivados separadamente; conecte suas contas novamente após atualizar.",
+        "marketSourceChanged": "Esta atualização muda para a versão do marketplace de plugins. As contas e os dados existentes são arquivados separadamente. Conecte suas contas novamente após atualizar."
       },
       "trust": {
         "official": "Plugin oficial do Cindy",
@@ -9523,11 +9529,11 @@
         "subscribeStartTurn": "Pode escolher um modelo antes de cada resposta nas tarefas selecionadas",
         "subscribeStartTurnDetail": "Somente as tarefas em que você seleciona este plugin compartilham a mensagem atual com ele. Ele pode escolher um modelo conectado, o esforço de raciocínio e Fast. Os erros seguem a configuração da tarefa; ele não pode aprovar ações por você.",
         "subscribeModelRequest": "Pode processar cada solicitação ao modelo nas tarefas selecionadas",
-        "subscribeModelRequestDetail": "Somente as tarefas em que você seleciona este plugin compartilham com ele as solicitações ao modelo. Ele pode ajustar modelos, parâmetros e conteúdo. Atualmente, apenas o Pi local é compatível; os erros seguem a configuração da tarefa. As credenciais de conexão não são incluídas.",
+        "subscribeModelRequestDetail": "Somente as tarefas em que você seleciona este plugin compartilham com ele as solicitações ao modelo. Ele pode ler e reescrever o contexto completo da conversa, saídas de ferramentas e parâmetros enviados ao modelo (incluindo grandes volumes de dados) no Pi, Claude Code e Codex locais. Os erros seguem a configuração da tarefa. As credenciais de conexão não são incluídas.",
         "subscribeToolCall": "Pode processar chamadas de ferramentas nas tarefas selecionadas",
         "subscribeToolCallDetail": "Pode ler, alterar ou rejeitar parâmetros conforme os recursos do motor. Não pode aprovar operações por você.",
         "subscribeToolResult": "Pode processar resultados de ferramentas nas tarefas selecionadas",
-        "subscribeToolResultDetail": "Pode ler resultados e adicionar contexto ou substituir resultados se o motor permitir. Não desfaz operações já executadas.",
+        "subscribeToolResultDetail": "Pode ler resultados completos de ferramentas (incluindo saídas grandes) e adicionar contexto ou substituir resultados se o motor permitir. Não desfaz operações já executadas.",
         "subscribeStartTask": "Pode escolher o modelo de novas tarefas",
         "subscribeStartTaskDetail": "Quando uma nova tarefa usa um modelo oferecido por ele, ele lê a primeira mensagem e escolhe um dos seus modelos conectados. Esta etapa é executada apenas antes da primeira mensagem.",
         "card": "Renderiza cartões de mensagens",
@@ -16224,6 +16230,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "Mecanismo alterado, mas o novo mecanismo não iniciou; haverá uma nova tentativa quando você enviar uma mensagem",
+        "waitingForCompaction": "Aguardando o fim da compactação do contexto para trocar de modelo…",
         "failed": "Falha ao trocar o mecanismo; troca não aplicada",
         "deferred": "Troca agendada: mudará para {{agent}} · {{model}} quando sua próxima mensagem for enviada"
       }
@@ -19377,6 +19384,7 @@
           }
         },
         "unresolved": "Discussões de revisão não resolvidas: {{count}}",
+        "checksFailed": "Verificações com falha: {{count}}",
         "summaryAria": "Ver resumo do PR #{{number}}",
         "unresolvedLabel": "Discussões de revisão não resolvidas",
         "checks": "Verificações",
@@ -20100,7 +20108,8 @@
         "onFailure": {
           "allow": "Executar normalmente",
           "skip": "Pular esta execução",
-          "block": "Parar e marcar como falha"
+          "block": "Parar e marcar como falha",
+          "skip-optimization": "Pular otimização e continuar"
         }
       },
       "validation": {
@@ -22064,6 +22073,19 @@
     },
     "rolePill": {
       "unread": "Atualização não lida",
+      "identifier": "ID do Worker",
+      "copyIdentifier": "Copiar ID do Worker",
+      "identifierCopied": "ID do Worker copiado",
+      "identifierCopyFailed": "Não foi possível copiar o ID do Worker.",
+      "deviceLabel": "Dispositivo de execução",
+      "modelLabel": "Modelo",
+      "statusAwaiting": "Requer ação",
+      "status": {
+        "idle": "Inativo",
+        "running": "Em execução",
+        "done": "Concluído",
+        "error": "Erro"
+      },
       "worker": "Worker",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} em execução",
@@ -22082,9 +22104,8 @@
       "scrollWorkersRight": "Rolar para mais Workers",
       "scrollWorkersLeftEdge": "Já está no primeiro Worker",
       "scrollWorkersRightEdge": "Já está no último Worker",
-      "errorBadge": "ERR",
       "errorBadgeAria": "Um Worker está com erro",
-      "awaitingBadgeAria": "Um Worker está aguardando sua resposta",
+      "awaitingBadgeAria": "Um Worker requer uma ação",
       "executionDevice": "Executa em {{device}}",
       "deviceUnreachable": "Status indisponível",
       "unknownDevice": "Outro computador",

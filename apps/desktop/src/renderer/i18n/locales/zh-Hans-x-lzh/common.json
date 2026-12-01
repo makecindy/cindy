@@ -10,7 +10,7 @@
     "nativeHooksUnsupported": "工具钩子惟本机 Claude Code、Pi 可用。",
     "title": "差事法器",
     "description": "为此差事择法器，改动自下一讯起生效。",
-    "unsupported": "逐次请求前处置仅本机 Pi 可用，此差事引擎不支持。",
+    "unsupported": "逐次请求前处置支持本机 Pi、Claude Code 与 Codex，此差事引擎或处所不支持。",
     "failed": "设置未能读取或保存，请重开此页再试。"
   },
   "sharedTaskRecovery": {
@@ -9234,7 +9234,13 @@
         "localOidcUnavailable": "此开发副本不得企业身份。欲自测，请以 Forge 明确装入当前企业。",
         "personalTarget": "私",
         "sourceChanged": "此次更新将改为此机来源。旧名籍与数据隔离保留，须重新连接名籍。",
-        "otherCopies": "已有同名法器 {{count}} 份；彼等不被覆盖或禁用。另纳之法器须各自连接名籍。"
+        "otherCopies": "已有同名法器 {{count}} 份；彼等不被覆盖或禁用。另纳之法器须各自连接名籍。",
+        "originRepository": "仓库 {{repository}}",
+        "originRepositoryRef": "仓库 {{repository}}（{{ref}}）",
+        "originLocalFolder": "此机卷匣",
+        "originSourceChanged": "此番更新所出之源，与已装之版不同。旧名籍与数据隔离保留，须重新连接名籍。唯信上列之仓库，方可续之。",
+        "sourceChangedIsolated": "此番更新所出之源，与已装之版不同。旧名籍与数据隔离保留，须重新连接名籍。",
+        "marketSourceChanged": "此次更新将改为法器坊之版。旧名籍与数据隔离保留，须重新连接名籍。"
       },
       "trust": {
         "official": "Cindy 官方法器",
@@ -9544,11 +9550,11 @@
         "subscribeStartTurn": "可于所选差事每次回复前择模型",
         "subscribeStartTurnDetail": "仅在差事选用此法器时，彼可阅本条消息，择已连之模型、思之深浅及 Fast。出错依差事所设处理，不得代君批准操作。",
         "subscribeModelRequest": "可处理所选差事之每次模型请求",
-        "subscribeModelRequestDetail": "仅在差事选用此法器时，彼可阅并调整模型请求之内容、模型及参数。现仅支持本机 Pi；出错依差事所设处理，不含连接凭证。",
+        "subscribeModelRequestDetail": "唯于差事选此法器时，方可阅改发予模型之完整对话上下文、工具输出与参数（含大载荷），适用于本机 Pi、Claude Code 与 Codex；有失则依差事之设处置，不含连接凭证。",
         "subscribeToolCall": "可处理所选任务的工具调用",
         "subscribeToolCallDetail": "可读取、修改或拒绝工具参数，实际支持随引擎而异；不能替你批准操作。",
         "subscribeToolResult": "可处理所选任务的工具结果",
-        "subscribeToolResultDetail": "可读取结果，按引擎能力补充上下文或改写结果；不会撤销已执行的操作。",
+        "subscribeToolResultDetail": "可读取完整工具结果（含大载荷输出），按引擎能力补充上下文或改写结果；不会撤销已执行的操作。",
         "subscribeStartTask": "可为新差事择模型",
         "subscribeStartTaskDetail": "新任务择其所供之模型时，彼阅首条消息，于汝已连之模型中择一。此节唯于首条消息发出前行一次。",
         "agentChecks": "可验诸源有无新增",
@@ -16038,6 +16044,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "引擎已切换，然新引擎启动未成；遣讯时将自再试",
+        "waitingForCompaction": "俟上下文压缩毕，再登记切换模型…",
         "failed": "引擎切换未成，未生效",
         "deferred": "已登记切换：下则讯遣出时，将切换至 {{agent}} · {{model}}"
       }
@@ -19097,6 +19104,7 @@
           }
         },
         "unresolved": "{{count}} 条未决之 review 评论",
+        "checksFailed": "{{count}} 项查验未成",
         "summaryAria": "览 PR #{{number}} 摘要",
         "unresolvedLabel": "未决之 review 评论",
         "checks": "查验",
@@ -19825,7 +19833,8 @@
         "onFailure": {
           "allow": "照常运行",
           "block": "止之并录为未成",
-          "skip": "略此番"
+          "skip": "略此番",
+          "skip-optimization": "略优化而续行"
         },
         "onFailureLabel": "法器有失时",
         "source": {
@@ -21763,6 +21772,19 @@
     },
     "rolePill": {
       "unread": "新报未读",
+      "identifier": "Worker 识别码",
+      "copyIdentifier": "录 Worker 识别码",
+      "identifierCopied": "已录 Worker 识别码",
+      "identifierCopyFailed": "未能录 Worker 识别码。",
+      "deviceLabel": "执行之装置",
+      "modelLabel": "模型",
+      "statusAwaiting": "待处置",
+      "status": {
+        "idle": "闲",
+        "running": "方行",
+        "done": "已毕",
+        "error": "有误"
+      },
       "worker": "Worker",
       "workersHeader": "Workers",
       "workerCountSummary_other": "{{totalCount}} 个 Worker · {{activeCount}} 方行",
@@ -21780,9 +21802,8 @@
       "scrollWorkersRight": "右观更多 Worker",
       "scrollWorkersLeftEdge": "已至最左之 Worker",
       "scrollWorkersRightEdge": "已至最右之 Worker",
-      "errorBadge": "谬",
       "errorBadgeAria": "有 Worker 出谬",
-      "awaitingBadgeAria": "有 Worker 待君回复",
+      "awaitingBadgeAria": "有 Worker 待处置",
       "executionDevice": "行于 {{device}}",
       "deviceUnreachable": "暂不得其状",
       "unknownDevice": "他机",

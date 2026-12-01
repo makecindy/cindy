@@ -10,7 +10,7 @@
     "nativeHooksUnsupported": "工具钩子仅支持本机 Claude Code 和 Pi。",
     "title": "任务插件",
     "description": "为这个任务选择插件。修改从下一条消息起生效。",
-    "unsupported": "每次请求前处理仅支持本机 Pi，当前任务的引擎不支持。",
+    "unsupported": "每次请求前处理支持本机 Pi、Claude Code 与 Codex，当前任务的引擎或运行位置不支持。",
     "failed": "未能读取或保存设置，请重新打开此面板重试。"
   },
   "sharedTaskRecovery": {
@@ -9234,7 +9234,13 @@
         "localOidcUnavailable": "此开发副本不会获得企业身份。需要自测时，请通过 Forge 明确安装到当前企业。",
         "personalTarget": "个人",
         "sourceChanged": "这次更新会改为本地来源。旧账号和数据会隔离保存，需要重新连接账号。",
-        "otherCopies": "还有 {{count}} 份该插件的其他副本；它们会继续保留，启用状态不变。另装的副本需要单独连接账号。"
+        "otherCopies": "还有 {{count}} 份该插件的其他副本；它们会继续保留，启用状态不变。另装的副本需要单独连接账号。",
+        "originRepository": "仓库 {{repository}}",
+        "originRepositoryRef": "仓库 {{repository}}（{{ref}}）",
+        "originLocalFolder": "本地文件夹",
+        "originSourceChanged": "这次更新的来源与已安装的版本不同。旧账号和数据会隔离保存，需要重新连接账号。请确认你信任上面显示的仓库后再继续。",
+        "sourceChangedIsolated": "这次更新的来源与已安装的版本不同。旧账号和数据会隔离保存，需要重新连接账号。",
+        "marketSourceChanged": "这次更新会改为插件市场里的版本。旧账号和数据会隔离保存，需要重新连接账号。"
       },
       "trust": {
         "official": "Cindy 官方插件",
@@ -9403,11 +9409,11 @@
         "subscribeStartTurn": "可在选定任务的每次回复前选择模型",
         "subscribeStartTurnDetail": "仅在你为任务选择此插件时，读取本条消息并选择已连接的模型、推理强度及 Fast。出错按该任务的设置处理，不能替你批准操作。",
         "subscribeModelRequest": "可在选定任务中处理每次模型请求",
-        "subscribeModelRequestDetail": "仅在你为任务选择此插件时，读取并处理发送给模型的请求内容，调整模型和参数。目前仅支持本机 Pi；出错按任务设置处理，不包含连接凭证。",
+        "subscribeModelRequestDetail": "仅在你为任务选择此插件时，读取并改写发送给模型的完整对话上下文、工具输出与参数（含大载荷），支持本机 Pi、Claude Code 与 Codex；出错按任务设置处理，不包含连接凭证。",
         "subscribeToolCall": "可处理所选任务的工具调用",
         "subscribeToolCallDetail": "可读取、修改或拒绝工具参数，实际支持随引擎而异；不能替你批准操作。",
         "subscribeToolResult": "可处理所选任务的工具结果",
-        "subscribeToolResultDetail": "可读取结果，按引擎能力补充上下文或改写结果；不会撤销已执行的操作。",
+        "subscribeToolResultDetail": "可读取完整工具结果（含大载荷输出），按引擎能力补充上下文或改写结果；不会撤销已执行的操作。",
         "subscribeStartTask": "可为新任务选模型",
         "subscribeStartTaskDetail": "新任务选了它提供的模型时，它会看第一条消息，从你已连接的模型里选一个。这个节点只在第一条消息发出前运行一次。",
         "card": "渲染消息卡片",
@@ -16038,6 +16044,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "引擎已切换，但新引擎启动失败；发送消息时会自动重试",
+        "waitingForCompaction": "正在等待上下文压缩完成，随后登记模型切换…",
         "failed": "引擎切换失败，未生效",
         "deferred": "已登记切换：下一条消息发出时将切换到 {{agent}} · {{model}}"
       }
@@ -19097,6 +19104,7 @@
           }
         },
         "unresolved": "{{count}} 条未解决的 review 评论",
+        "checksFailed": "{{count}} 项检查失败",
         "summaryAria": "查看 PR #{{number}} 汇总",
         "unresolvedLabel": "未解决的 review 评论",
         "checks": "检查",
@@ -19817,7 +19825,8 @@
         "onFailure": {
           "allow": "照常运行",
           "skip": "跳过本次",
-          "block": "停止并记为失败"
+          "block": "停止并记为失败",
+          "skip-optimization": "跳过优化并继续"
         }
       },
       "validation": {
@@ -21763,6 +21772,19 @@
     },
     "rolePill": {
       "unread": "未读更新",
+      "identifier": "Worker 标识",
+      "copyIdentifier": "复制 Worker 标识",
+      "identifierCopied": "已复制 Worker 标识",
+      "identifierCopyFailed": "未能复制 Worker 标识。",
+      "deviceLabel": "执行设备",
+      "modelLabel": "模型",
+      "statusAwaiting": "待处理",
+      "status": {
+        "idle": "空闲",
+        "running": "运行中",
+        "done": "已完成",
+        "error": "出错"
+      },
       "worker": "Worker",
       "workersHeader": "Workers",
       "workerCountSummary_other": "{{totalCount}} 个 Worker · {{activeCount}} 运行中",
@@ -21780,9 +21802,8 @@
       "scrollWorkersRight": "向右查看更多 Worker",
       "scrollWorkersLeftEdge": "已是最左侧的 Worker",
       "scrollWorkersRightEdge": "已是最右侧的 Worker",
-      "errorBadge": "错误",
       "errorBadgeAria": "有 Worker 出错",
-      "awaitingBadgeAria": "有 Worker 等待你回复",
+      "awaitingBadgeAria": "有 Worker 待处理",
       "executionDevice": "在 {{device}} 运行",
       "deviceUnreachable": "暂时无法获取状态",
       "unknownDevice": "另一台电脑",
