@@ -2972,6 +2972,7 @@ it('tracks transient precheck outage duration in SQLite, skips session bump for 
       readAt: 10_500,
       failureRecovered: false,
       failureKind: 'rate-limit',
+      preRunTransientQuiet: true,
       prCheckDiagnosis: { kind: 'rate-limit', device: 'Dash的Mac Studio', failures: 1, retryAt: 50_000 },
     });
 
@@ -3023,6 +3024,15 @@ it('tracks transient precheck outage duration in SQLite, skips session bump for 
       updatedAt: new Date(escalatedAt + 500).toISOString(),
     });
     expect(await storage.getUnreadRunCount()).toBe(1);
+    const indexAfterEscalation = await storage.listSidebarIndexRuns();
+    const escalatedRow = indexAfterEscalation.find((r) => r.runId === 'rl-24h');
+    expect(escalatedRow).toMatchObject({
+      runId: 'rl-24h',
+      status: 'failed',
+      failureRecovered: false,
+      failureKind: 'rate-limit',
+    });
+    expect(escalatedRow?.preRunTransientQuiet).toBeUndefined();
     expect(await storage.getTransientPrecheckOutageState('sch-1', 'rl-after')).toEqual({
       firstUnrecoveredFiredAt: 10_000,
       lastEscalatedFiredAt: escalatedAt,
@@ -3085,6 +3095,67 @@ it('tracks transient precheck outage duration in SQLite, skips session bump for 
       preRunHookResult: { ...rateLimitHook, status: 'skipped', decision: 'skip', exitCode: 2, checkSucceeded: true },
     });
     expect(await storage.getTransientPrecheckOutageState('sch-1', 'rl-fresh')).toEqual({
+      firstUnrecoveredFiredAt: null,
+      lastEscalatedFiredAt: null,
+    });
+
+    // 6) Non-PR transient stderr tokens (truncated JSON / EAI_AGAIN) track outages in SQL
+    //    identically to JS without SQLite LIKE wildcard false positives on `_`.
+    await storage.insertRun({
+      id: 'json-glitch',
+      scheduleId: 'sch-1',
+      firedAt: escalatedAt + 30_000,
+      finishedAt: escalatedAt + 30_500,
+      readAt: escalatedAt + 30_500,
+      status: 'failed',
+      errorMsg: 'pre-run hook failed with exit code 1: main-scan failed (status 1): unexpected end of JSON input',
+      preRunHookResult: {
+        status: 'failed',
+        decision: 'block',
+        exitCode: 1,
+        durationMs: 25,
+        stdout: '',
+        stderr: 'main-scan failed (status 1): unexpected end of JSON input',
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        timedOut: false,
+        aborted: false,
+        transientQuiet: true,
+      },
+    });
+    expect(await storage.getTransientPrecheckOutageState('sch-1', 'json-next')).toEqual({
+      firstUnrecoveredFiredAt: escalatedAt + 30_000,
+      lastEscalatedFiredAt: null,
+    });
+    await storage.insertRun({
+      id: 'skip-ok-2',
+      scheduleId: 'sch-1',
+      firedAt: escalatedAt + 35_000,
+      status: 'skipped',
+      readAt: escalatedAt + 35_000,
+      preRunHookResult: { ...rateLimitHook, status: 'skipped', decision: 'skip', exitCode: 2, checkSucceeded: true },
+    });
+    await storage.insertRun({
+      id: 'non-transient-underscore',
+      scheduleId: 'sch-1',
+      firedAt: escalatedAt + 40_000,
+      finishedAt: escalatedAt + 40_500,
+      status: 'failed',
+      errorMsg: 'pre-run hook failed',
+      preRunHookResult: {
+        status: 'failed',
+        decision: 'block',
+        exitCode: 1,
+        durationMs: 10,
+        stdout: '',
+        stderr: 'custom EAIXAGAIN error',
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        timedOut: false,
+        aborted: false,
+      },
+    });
+    expect(await storage.getTransientPrecheckOutageState('sch-1', 'after-underscore')).toEqual({
       firstUnrecoveredFiredAt: null,
       lastEscalatedFiredAt: null,
     });

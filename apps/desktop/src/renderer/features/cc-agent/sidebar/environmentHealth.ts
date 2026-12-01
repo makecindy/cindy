@@ -1,6 +1,6 @@
 import {
   activeScheduleFailures,
-  isAutoResumeFailureSupersededBySession,
+  isScheduleFailureSupersededBySession,
   isScheduleModelOverloaded,
   type ScheduleSessionProgress,
 } from '@cindy/maker-shared/schedule-model';
@@ -247,8 +247,9 @@ export function buildEnvironmentHealthAlerts(
     });
   }
 
-  // 5. Active automations blocked / failing (exclude transient rate limits / model overloads,
-  // app-restart interruptions, superseded auto-resume failures, and recovered runs).
+  // 5. Active automations blocked / failing (exclude transient rate limits, 24h quiet
+  // transient prechecks, upstream model overloads, app-restart interruptions, execution
+  // failures superseded by newer clean session progress, and recovered runs).
   const scheduleRuns = inputs.scheduleRuns ?? [];
   if (scheduleRuns.length > 0) {
     const activeFailureIds = activeScheduleFailures(
@@ -265,6 +266,7 @@ export function buildEnvironmentHealthAlerts(
       if (!activeFailureIds.has(run.runId)) continue;
       if (run.status === 'interrupted') continue;
       if (run.failureKind === 'rate-limit') continue;
+      if (run.preRunTransientQuiet === true) continue;
       if (
         (!run.failureKind || run.failureKind === 'execution') &&
         !run.preRunBlocked &&
@@ -275,7 +277,7 @@ export function buildEnvironmentHealthAlerts(
       if (
         run.sessionId &&
         scheduleSessionById &&
-        isAutoResumeFailureSupersededBySession(run, scheduleSessionById.get(run.sessionId))
+        isScheduleFailureSupersededBySession(run, scheduleSessionById.get(run.sessionId))
       ) {
         continue;
       }
