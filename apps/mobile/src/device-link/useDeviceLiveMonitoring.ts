@@ -99,13 +99,28 @@ export function useMultiDeviceLiveMonitoring(
     };
   }, [canProbeNow, link.connectionEpoch, link.invoke, statusTargetKey, updateTargetKey]);
 
-  const refreshLive = useCallback(async () => {
-    if (link.status !== 'online') return;
-    await probeDeviceListLive(link.invoke, statusTargetsRef.current, updateTargetsRef.current, {
+  const refreshLive = useCallback(async (overrideRows?: readonly DeviceListItem<DeviceView>[]) => {
+    if (!canProbeNowRef.current) return;
+    const nextStatusTargets = overrideRows
+      ? overrideRows
+          .filter((row) => row.canOpen && isDesktopDevicePlatform(row.device.platform))
+          .map((row) => row.device.deviceId)
+      : statusTargetsRef.current;
+    const nextUpdateTargets = overrideRows
+      ? overrideRows
+          .filter((row) => canProbeMobilePeerUpdate(row.device, row.canOpen))
+          .map((row) => ({ deviceId: row.device.deviceId, observedVersion: row.device.appVersion }))
+      : updateTargetsRef.current;
+    if (overrideRows) {
+      for (const row of overrideRows) {
+        syncMobilePeerUpdateVersion(row.device.deviceId, row.device.appVersion);
+      }
+    }
+    await probeDeviceListLive(link.invoke, nextStatusTargets, nextUpdateTargets, {
       force: true,
       shouldContinue: () => canProbeNowRef.current,
     });
-  }, [link.invoke, link.status]);
+  }, [link.invoke]);
 
   const startUpdate = useCallback(
     (
@@ -153,6 +168,8 @@ export function useSingleDeviceLiveMonitoring(
   }, [device?.appVersion, deviceId]);
 
   const activeOnline = focused && foreground && link.status === 'online';
+  const activeOnlineRef = useRef(activeOnline);
+  activeOnlineRef.current = activeOnline;
 
   useEffect(() => {
     if (!activeOnline || !statusEligible || !deviceId) return;
@@ -193,15 +210,28 @@ export function useSingleDeviceLiveMonitoring(
     });
   }, [device?.appVersion, deviceId, link.invoke, link.status, updateEligible]);
 
-  const refreshAll = useCallback(async () => {
-    if (!deviceId || link.status !== 'online') return;
+  const refreshAll = useCallback(async (overrideDevice?: DeviceView, overrideCanOpen?: boolean) => {
+    const targetDevice = overrideDevice ?? device;
+    const targetDeviceId = targetDevice?.deviceId ?? deviceId;
+    const targetCanOpen = overrideCanOpen ?? canOpen;
+    if (!targetDeviceId || !activeOnlineRef.current) return;
+    if (targetDevice) {
+      syncMobilePeerUpdateVersion(targetDeviceId, targetDevice.appVersion);
+    }
+    const nextStatusEligible = Boolean(
+      targetDevice && targetDevice.online && targetCanOpen && isDesktopDevicePlatform(targetDevice.platform),
+    );
+    const nextUpdateEligible = Boolean(targetDevice && canProbeMobilePeerUpdate(targetDevice, targetCanOpen));
     await Promise.all([
-      statusEligible ? probeMachineStatus(link.invoke, deviceId, { force: true }) : Promise.resolve(),
-      updateEligible
-        ? probeMobilePeerUpdate(link.invoke, deviceId, { force: true, observedVersion: device?.appVersion })
+      nextStatusEligible ? probeMachineStatus(link.invoke, targetDeviceId, { force: true }) : Promise.resolve(),
+      nextUpdateEligible
+        ? probeMobilePeerUpdate(link.invoke, targetDeviceId, {
+            force: true,
+            observedVersion: targetDevice?.appVersion,
+          })
         : Promise.resolve(),
     ]);
-  }, [device?.appVersion, deviceId, link.invoke, link.status, statusEligible, updateEligible]);
+  }, [canOpen, device, deviceId, link.invoke]);
 
   const startUpdate = useCallback(
     (

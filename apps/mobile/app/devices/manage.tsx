@@ -1,6 +1,6 @@
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { useIsFocused, useRouter } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, AppState, Linking, Pressable, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -33,42 +33,9 @@ import { useGuardedPush } from '@/utils/useGuardedPush';
 import { useTheme, useThemedStyles, iconSize, iconStroke, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
-/** 下拉刷新的兜底时长:刷新被跳过(如编辑中)时也要收起转圈。 */
-const PULL_REFRESH_TIMEOUT_MS = 10_000;
-
 export default function DeviceManagementScreen() {
   const { accountGeneration } = useAuth();
   return <DeviceManagementContent key={accountGeneration} />;
-}
-
-/**
- * 把 manager.refresh()(无返回值)包成「本次刷新结束才 resolve」的 Promise,
- * 供 iOS refreshable / Android RefreshControl 收起转圈。
- */
-function useRefreshPromise(manager: ReturnType<typeof useDeviceManagement>) {
-  const pending = useRef<{ resolve(): void; sawLoading: boolean; timer: ReturnType<typeof setTimeout> } | null>(null);
-  const loadingRef = useRef(manager.loading);
-  loadingRef.current = manager.loading;
-  const finish = useCallback(() => {
-    const current = pending.current;
-    if (!current) return;
-    pending.current = null;
-    clearTimeout(current.timer);
-    current.resolve();
-  }, []);
-  useEffect(() => {
-    const current = pending.current;
-    if (!current) return;
-    if (manager.loading) current.sawLoading = true;
-    else if (current.sawLoading) finish();
-  }, [finish, manager.loading]);
-  useEffect(() => finish, [finish]);
-  const { refresh } = manager;
-  return useCallback(() => new Promise<void>((resolve) => {
-    finish();
-    pending.current = { resolve, sawLoading: loadingRef.current, timer: setTimeout(finish, PULL_REFRESH_TIMEOUT_MS) };
-    refresh();
-  }), [finish, refresh]);
 }
 
 function peerUpdateErrorMessage(
@@ -160,7 +127,6 @@ function DeviceManagementContent() {
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
   const guardedPush = useGuardedPush();
-  const refreshDevices = useRefreshPromise(manager);
   const rows = toDeviceListItems(manager.devices, Date.now(), revoked);
   const monitoring = useMultiDeviceLiveMonitoring(rows, focused);
 
@@ -170,8 +136,10 @@ function DeviceManagementContent() {
   const [backgroundNotice, setBackgroundNotice] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
-    await Promise.all([refreshDevices(), monitoring.refreshLive()]);
-  }, [monitoring.refreshLive, refreshDevices]);
+    const freshDevices = await manager.refresh();
+    const freshRows = freshDevices ? toDeviceListItems(freshDevices, Date.now(), revoked) : undefined;
+    await monitoring.refreshLive(freshRows);
+  }, [manager, monitoring, revoked]);
 
   const onRequestPeerUpdate = useCallback((target: PeerUpdateConfirmTarget) => {
     setUpdateError(null);

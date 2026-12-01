@@ -1,7 +1,7 @@
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION } from '@cindy/device-link';
 import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -151,21 +151,32 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
     ? channels.value?.result?.value?.officialTelegram : undefined;
 
   const [pullRefreshing, setPullRefreshing] = useState(false);
+  const pullSeqRef = useRef(0);
   const [updateTarget, setUpdateTarget] = useState<PeerUpdateConfirmTarget | null>(null);
   const [updateSubmitting, setUpdateSubmitting] = useState(false);
   const [updateModalError, setUpdateModalError] = useState<string | null>(null);
   const [updateFeedback, setUpdateFeedback] = useState<string | null>(null);
 
-  const onPullRefresh = useCallback(() => {
-    setPullRefreshing(true);
-    manager.refresh();
-    void monitoring.refreshAll().finally(() => setPullRefreshing(false));
-  }, [manager, monitoring]);
-  // iOS 原生列表的 refreshable 自己显示转圈,等 Promise 结束后收起。
+  // 先拉取最新设备列表,再按最新在线态和版本号探测实时状态与更新;
+  // Android RefreshControl 与 iOS refreshable 共用同一等待周期,直到两步全部结束才收起转圈。
   const onNativeRefresh = useCallback(async () => {
-    manager.refresh();
+    const freshDevices = await manager.refresh();
+    if (freshDevices) {
+      const freshDevice = freshDevices.find((item) => item.deviceId === deviceId);
+      if (!freshDevice) return;
+      const freshCanOpen = toDeviceListItem(freshDevice, Date.now(), revoked).canOpen === true;
+      await monitoring.refreshAll(freshDevice, freshCanOpen);
+      return;
+    }
     await monitoring.refreshAll();
-  }, [manager, monitoring]);
+  }, [deviceId, manager, monitoring, revoked]);
+  const onPullRefresh = useCallback(() => {
+    const seq = ++pullSeqRef.current;
+    setPullRefreshing(true);
+    void onNativeRefresh().finally(() => {
+      if (pullSeqRef.current === seq) setPullRefreshing(false);
+    });
+  }, [onNativeRefresh]);
 
   const onRequestUpdate = useCallback(() => {
     if (!device || monitoring.updateEntry?.kind !== 'available') return;
