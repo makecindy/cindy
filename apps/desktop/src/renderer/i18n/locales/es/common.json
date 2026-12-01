@@ -12010,6 +12010,7 @@
       "scanToOpen": "Escanea para abrir la aplicación Cindy e iniciar sesión con la misma cuenta",
       "scanAnother": "Escanear otro dispositivo",
       "scanAnotherHint": "Abrir Cindy en otro teléfono",
+      "scanAnotherToLogin": "Iniciar sesión en otro dispositivo",
       "myDevices": "Mis dispositivos",
       "deviceOffline": "Sin conexión",
       "allowControl": "Permitir que los dispositivos de la misma cuenta controlen esta computadora",

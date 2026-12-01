@@ -11870,6 +11870,7 @@
       "scanToOpen": "扫码打开 Cindy App，并登录同一账号",
       "scanAnother": "扫码添加另一台设备",
       "scanAnotherHint": "在另一台手机上打开 Cindy",
+      "scanAnotherToLogin": "扫码登录另一台设备",
       "myDevices": "我的设备",
       "deviceOffline": "离线",
       "allowControl": "允许同账号设备控制本机",

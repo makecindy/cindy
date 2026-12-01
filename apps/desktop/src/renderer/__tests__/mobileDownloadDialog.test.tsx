@@ -489,6 +489,41 @@ describe('MobileDownloadDialog', () => {
     expect(onOpenRemoteSettings).toHaveBeenCalledTimes(1);
   });
 
+  // 依据：2026-12-01 产品要求——已经连过设备也要能继续扫码登录新设备，界面要说清楚扫这张码能直接登录。
+  it('keeps offering scan-to-login with the login code when a phone is already linked', async () => {
+    Object.assign(window.electronAPI, {
+      authQrHandoffCreate: vi.fn(async () => ({
+        success: true as const,
+        handoffId: 'handoff-linked',
+        payload: 'https://cindy.cn/download/?cindy_login=linked',
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+      })),
+      authQrHandoffState: vi.fn(async () => ({ success: true as const, status: 'pending' as const })),
+      authQrHandoffDecide: vi.fn(async () => ({ success: true as const })),
+    });
+    toDataURL.mockImplementation(async (...args: unknown[]) =>
+      String(args[0]).includes('cindy_login=') ? 'data:image/png;base64,login-code' : 'data:image/png;base64,mobile-download',
+    );
+    render(
+      <MobileDownloadDialog
+        open
+        onOpenChange={vi.fn()}
+        remoteAvailable
+        onOpenRemoteSettings={vi.fn()}
+        onOpenDevices={vi.fn()}
+        triggerRef={detachedTriggerRef}
+      />,
+    );
+
+    // 出码、生成二维码与读设备列表都是异步的，负载高时会超过默认 1 秒。
+    expect(await screen.findByText('sidebar.mobileDownload.scanAnotherToLogin', {}, { timeout: 5_000 })).toBeTruthy();
+    expect(screen.getByText('sidebar.mobileDownload.scanToLogin')).toBeTruthy();
+    expect(screen.queryByText('sidebar.mobileDownload.scanAnother')).toBeNull();
+    expect(screen.getByTestId('mobile-download-qr-card').dataset.compact).toBe('true');
+    expect(screen.getByAltText('sidebar.mobileDownload.qrAlt').getAttribute('src')).toBe('data:image/png;base64,login-code');
+    toDataURL.mockImplementation(async () => 'data:image/png;base64,mobile-download');
+  });
+
   it('preserves the linked layout when a later device-list refresh fails', async () => {
     render(
       <MobileDownloadDialog

@@ -11870,6 +11870,7 @@
       "scanToOpen": "スキャンして Cindy アプリを開き、同じアカウントでログイン",
       "scanAnother": "別のデバイスをスキャン",
       "scanAnotherHint": "別のスマートフォンで Cindy を開く",
+      "scanAnotherToLogin": "別のデバイスでログイン",
       "myDevices": "自分のデバイス",
       "deviceOffline": "オフライン",
       "allowControl": "同じアカウントのデバイスによるこのマシンの操作を許可",
