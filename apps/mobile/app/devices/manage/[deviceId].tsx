@@ -526,9 +526,11 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
                   <Text style={rowStyles.rowLabel}>
                     {label ?? t(`devices.management.fields.${key}`)}
                   </Text>
+                  {/* Android 上 selectable 会让 numberOfLines 的省略失效，长 ID 换行后被行高裁掉一半；
+                      设备 ID 改为中间省略，首尾都能看到。 */}
                   <Text
+                    ellipsizeMode={key === 'deviceId' ? 'middle' : 'tail'}
                     numberOfLines={key === 'deviceId' ? 1 : 2}
-                    selectable={key === 'deviceId'}
                     style={rowStyles.rowValue}
                   >
                     {value}
