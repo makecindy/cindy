@@ -1182,7 +1182,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       }
       if (!deps.inputQueue.isHeldForDesktop() && !options?.scheduled) await recoverRenamedSessionModelOnSend(sessionId);
       await contextWindowBudgetReconcile.replayPendingSessionContextWindowBudgetUnderLock(sessionId);
-      if (!intent && !options?.scheduled && !deps.inputQueue.isHeldForDesktop() && deps.modelGroups) {
+      if (!intent && !deps.inputQueue.isHeldForDesktop() && deps.modelGroups) {
         const modelGroups = deps.modelGroups;
         await runModelGroupBeforeSend(
           {

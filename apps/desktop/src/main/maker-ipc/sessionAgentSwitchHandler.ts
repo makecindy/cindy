@@ -1426,6 +1426,7 @@ export async function performSessionAgentSwitch(
         ? { localAutomationSwitch: true } : {}),
       ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
       ...(params.configStaged === true ? { configStaged: true } : {}),
+      ...(params.preserveModelGroupBinding === true ? { preserveModelGroupBinding: true } : {}),
       ...(params.routeChangeAttribution ? { routeChangeAttribution: params.routeChangeAttribution } : {}),
       targetAgentKind,
       model,

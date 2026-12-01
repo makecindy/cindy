@@ -553,6 +553,63 @@ describe('runtime harness selection', () => {
     });
     expect(onExplicitRouteSelected).toHaveBeenCalledTimes(1);
     expect(onExplicitRouteSelected).toHaveBeenCalledWith('writer-s1');
+
+    // 2026-12-01 回归：只改 effort / fast（含已有暂存选择）或显式 preserveModelGroupBinding: true
+    // 时，applySessionRuntimeSelection 与 performSessionAgentSwitch 均须保留模型组绑定，防止误脱管。
+    const applySelection = vi.fn(async () => ({ deferred: false, superseded: false, generation: 2 }));
+    const writerForPreserve = createSessionControlRuntimeWriter({
+      agentSwitchPending: pending,
+      agentSwitchDeps: switchDeps,
+      assertModelRouteUsable: vi.fn(async () => undefined),
+      getDesktopProviderService: () => ({ listProviders: vi.fn(async () => [providerView] as never) }),
+      reconcileBotModelRoute: { acceptTaskChoice },
+      updateScheduledPreference,
+      readSessionRuntimeProfiles: vi.fn(async () => ({
+        baseline: effective,
+        effective,
+        control: { generation: 1, effectiveOverride: null, pending: null, fallbackHop: 0, visitedRoutes: [], coolingRoutes: [], lastRouteChange: null },
+        pendingMutation: null,
+      })),
+      readUsableAgentDeviceProviders: vi.fn(async () => [providerView] as never),
+      shouldApplyExclusiveProviderRerouteLive: () => false,
+      applySessionRuntimeSelection: applySelection,
+      runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      isSelfDeviceId: (id) => id === 'self-mac',
+      onExplicitRouteSelected,
+    });
+    // Staged selection exists from movedLocal above: revising effort only must preserve model-group binding.
+    expect(await writerForPreserve({
+      targetSessionId: 'writer-s1',
+      expectedGeneration: 0,
+      patch: { effort: 'low' },
+    })).toMatchObject({ ok: true, status: 'deferred' });
+    expect(pending.get('writer-s1')?.preserveModelGroupBinding).toBe(true);
+
+    // Without a staged selection, effort-only or preserveModelGroupBinding=true passes preserveModelGroupBinding: true.
+    await pending.clear('writer-s1');
+    expect(await writerForPreserve({
+      targetSessionId: 'writer-s1',
+      patch: { effort: 'low' },
+    })).toMatchObject({ ok: true, status: 'applied' });
+    expect(applySelection).toHaveBeenLastCalledWith(
+      'writer-s1',
+      'gpt-6-astra',
+      'remote-prov',
+      expect.anything(),
+      expect.objectContaining({ preserveModelGroupBinding: true, routeExplicit: false }),
+    );
+    expect(await writerForPreserve({
+      targetSessionId: 'writer-s1',
+      preserveModelGroupBinding: true,
+      patch: { model: 'gpt-6-astra', providerId: 'openai' },
+    })).toMatchObject({ ok: true, status: 'applied' });
+    expect(applySelection).toHaveBeenLastCalledWith(
+      'writer-s1',
+      'gpt-6-astra',
+      'openai',
+      expect.anything(),
+      expect.objectContaining({ preserveModelGroupBinding: true, routeExplicit: true }),
+    );
     clearAllSessionRuntimeControlStates();
   });
 });

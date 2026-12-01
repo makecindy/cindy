@@ -150,7 +150,9 @@ export async function runModelGroupBeforeSend(
     signal?: AbortSignal;
   } = {},
 ): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> {
-  if (options.signal?.aborted || options.scheduled) return { switched: false };
+  // 定时任务发到已有任务且未临时覆盖模型时，同样按任务自己的模型组做发前预检(model-groups.md §6.3)；
+  // 存在临时模型覆盖的任务由宿主 readSession 读到 scheduledModelBaseline 后返回 null 跳过。
+  if (options.signal?.aborted) return { switched: false };
 
   let applyingDeferredChoice = false;
   const execute = async (): Promise<{ switched: boolean; decision?: ModelGroupTurnDecisionSwitch }> => {
@@ -200,6 +202,7 @@ export async function runModelGroupBeforeSend(
           ...(keepTaskEffort ? { taskEffort: true } : {}),
           fastMode: deferred.options.fastMode || undefined,
           ...(options.hasImages ? { hasImages: true } : {}),
+          ...(options.scheduled ? { scheduled: true } : {}),
         },
       });
       options.signal?.throwIfAborted();
@@ -235,6 +238,7 @@ export async function runModelGroupBeforeSend(
       decision = await ports.evaluateTurnRouting(sessionId, current, {
         hasImages: options.hasImages === true,
         autoResume: options.autoResume === true,
+        scheduled: options.scheduled === true,
         overrideSelection,
       });
     }

@@ -1,5 +1,6 @@
 import { effectiveSourceIdForModel, findCatalogModel } from '@cindy/model-providers';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
+import { markModelGroupSessionTaskEffort, unbindModelGroupSession } from '../model-groups/sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
 import { performSessionAgentSwitch } from './sessionAgentSwitchHandler.js';
@@ -38,7 +39,7 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
     reconcileBotModelRoute, updateScheduledPreference, readSessionRuntimeProfiles, readUsableAgentDeviceProviders,
     shouldApplyExclusiveProviderRerouteLive, applySessionRuntimeSelection, runtimeSelectionRequiresModelWindowConfirmation,
     isSelfDeviceId, onExplicitRouteSelected, settlePendingRuntimeControlIfIdle } = ports;
-  return async ({ targetSessionId, expectedGeneration, patch, beforeMutation }) => {
+  return async ({ targetSessionId, expectedGeneration, patch, beforeMutation, preserveModelGroupBinding }) => {
     const normalizedAgentDeviceId =
       typeof patch.agentDeviceId === 'string' && isSelfDeviceId?.(patch.agentDeviceId)
         ? null
@@ -50,11 +51,20 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
       normalizedPatch.agentDeviceId !== undefined ||
       normalizedPatch.model !== undefined ||
       normalizedPatch.providerId !== undefined;
+    // 只调 effort / fast(不改路线)或由模型组选路发起时，保留模型组托管绑定，防止误脱管。
+    const keepModelGroupBinding = !changesRoute || preserveModelGroupBinding === true;
     // A deliberate model choice becomes the task's own, like a choice in the composer:
     // an earlier automation's saved route must not restore over it on the next run.
     const keepAsTaskChoice = async <T extends { ok: boolean }>(result: T): Promise<T> => {
       if (result.ok) {
-        if (changesRoute) onExplicitRouteSelected?.(targetSessionId);
+        if (changesRoute) {
+          onExplicitRouteSelected?.(targetSessionId);
+          if (!preserveModelGroupBinding) {
+            unbindModelGroupSession(targetSessionId);
+          }
+        } else if (normalizedPatch.effort !== undefined) {
+          markModelGroupSessionTaskEffort(targetSessionId);
+        }
         await updateScheduledPreference(targetSessionId, null).catch(() => false);
         await reconcileBotModelRoute.acceptTaskChoice(targetSessionId).catch(() => {});
       }
@@ -99,6 +109,7 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
             sessionId: id, targetAgentKind: profile.agentKind, model: profile.model,
             providerId: profile.providerId, effort: profile.effort, fastMode: profile.fastMode,
             ...(profile.agentDeviceId !== undefined ? { agentDeviceId: profile.agentDeviceId } : {}),
+            ...(keepModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
             runtimeSource: source === 'user' ? undefined : 'agent',
             routeChangeAttribution: { by: source === 'user' ? 'user' : 'agent', reason: 'explicit' },
             assertSelectionCurrent, beforeMutation,
@@ -136,6 +147,7 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
           effortExplicit: patch.effort !== undefined,
           fastExplicit: patch.fastMode !== undefined,
           routeExplicit,
+          ...(keepModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
           routeChangeAttribution: { by: 'agent', reason: 'explicit' },
         },
       );

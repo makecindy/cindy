@@ -1561,11 +1561,19 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         agentKind,
         model,
         providerId,
+        modelGroup,
         effort,
         fast,
         agentDeviceId,
       }) => {
         if (!targetSessionId && device && device !== 'local' && device !== getDeviceId()) {
+          if (modelGroup !== undefined) {
+            return {
+              ok: false,
+              errorCode: 'UNSUPPORTED_CAPABILITY',
+              message: 'model_group 仅支持在本机新建任务时使用，暂不支持搭配跨电脑 device。',
+            };
+          }
           // Checked here so a malformed baseline fails without contacting the other computer;
           // the destination checks again.
           const checkedBaseRef = checkWorktreeBaseRefArg(baseRef, useWorktree);
@@ -1656,6 +1664,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
                 }
               : {}),
             ...(agentDeviceId !== undefined ? { agentDeviceId } : {}),
+            ...(modelGroup !== undefined ? { modelGroup } : {}),
           }, true);
           const localCreated = result.ok && (result.wakeKind === 'created' || result.wakeKind === 'provisioning');
           if (localCreated && dispatcherSessionId)
