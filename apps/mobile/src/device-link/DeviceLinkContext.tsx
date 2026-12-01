@@ -70,6 +70,7 @@ import {
   decodeModelSpeedPayload,
   MetadataContinuityReader,
   isProviderAccessDeniedError,
+  normalizeAgentNetReportedName,
 } from '@cindy/device-link';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
@@ -1425,7 +1426,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const connectionOptions: Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'> = {
       getHello: () => ({
         capabilities: [SHARED_TASK_CAPABILITY],
-        deviceName: mobileDeviceName(),
+        deviceName: normalizeAgentNetReportedName(mobileDeviceName(), `Cindy ${Platform.OS}`),
         platform: Platform.OS,
         app: 'cindy',
         appVersion: Constants.expoConfig?.version ?? '0.0.0',

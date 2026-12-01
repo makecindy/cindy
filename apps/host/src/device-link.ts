@@ -111,6 +111,7 @@ import type { BotSettingsOpHandler } from '../../desktop/src/main/localDb/ipc/bo
 import type { createHostDiscord } from './discord.js';
 import type { BotImAdoptablePersonalBotsPayload } from '../../desktop/src/shared/botImConnection.js';
 import { readHostDeviceInfo, readHostDeviceName as deviceName } from './platform/machine-status.js';
+import { normalizeAgentNetReportedName } from '@cindy/device-link';
 
 /**
  * What each port the Host hands the shared inbound dispatch (dispatch.ts InboundDispatchPorts) can do
@@ -1460,7 +1461,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const relayOptions: DeviceLinkClientOptions = {
     getWsUrl: deps.getWsUrl,
     getToken: () => readRelayToken(issue),
-    getHello: () => ({ platform: process.platform, deviceName: deviceName(),
+    getHello: () => ({ platform: process.platform, deviceName: normalizeAgentNetReportedName(deviceName()),
       appVersion: deps.version, remoteControlEnabled: current() && settings.readDeviceLinkSettings().remoteControlEnabled,
       remoteDesktopEnabled: false,
       busy: pending.size > 0, capabilities: [], deviceInfo }),
