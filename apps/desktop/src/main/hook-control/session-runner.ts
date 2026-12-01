@@ -42,6 +42,7 @@ import { getSessionRowSnapshot, getSessionRowSnapshotStrict } from '../localDb/s
 import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory.js';
 import { isUnsafeLocalTaskImagePath, localTaskImagePath, rewriteTaskImageReferences } from '../cindy-media/taskImageMarkdown';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
+import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { MAIN_OWNED_SEND_CONTEXT } from '@cindy/maker-core';
 
 import type {
@@ -125,6 +126,11 @@ import {
 } from '../im/shared/overloadAutoRetry.js';
 import { resolveSessionErrorContext } from '../im/shared/sessionProviderLabel.js';
 import { unlinkLocalFileLinks } from '../im/shared/localFileLinks.js';
+import {
+  EXTERNAL_IM_RENDER_CAPABILITIES,
+  projectRichAnswerForCapabilities,
+  type ClientRenderCapabilities,
+} from '../im/shared/outboundRichAnswer.js';
 import { fingerprintImDefaultSettings } from '../im/shared/channelDefaultRoute.js';
 import { createDefaultRouteFollower } from '../im/shared/channelDefaultRouteSync.js';
 import { isHookDefaultRouteRow, writeHookDefaultRouteRecord } from './defaultRouteFollow.js';
@@ -880,10 +886,12 @@ async function collectOutboundForFinalText(
   log: { warn(msg: string): void },
   provider?: string,
   relayXVideo?: HookRunRequest['relayXVideo'],
+  renderCapabilities: ClientRenderCapabilities = EXTERNAL_IM_RENDER_CAPABILITIES,
 ): Promise<{ finalText: string; attachments?: HookRunOutcome['attachments']; xMediaIds?: string[] }> {
-  // Defense in depth for X/Slack/Telegram: live Codex traffic is normalized in
-  // maker-core, but older persisted/continuation text and future adapters must
-  // never forward private Web citation delimiters to an external channel.
+  // Defense in depth for all external IM hooks (Telegram/Slack/Feishu/Discord/X):
+  // degrade Cindy-native cindy-ui blocks into readable Markdown before image
+  // materialization/attachment collection, and never forward internal web
+  // citation delimiters to external channels. Session persistence keeps raw events.
   // Remote runtimes do not grant access to this host's files or media cache.
   // Still run the shared caption/warning projection without granting local IO.
   const canReadLocal = allowedFileRoots.length > 0;
@@ -891,7 +899,24 @@ async function collectOutboundForFinalText(
   // once so a temporary source changing cannot split the body from its attachment.
   // 按工作目录写的相对路径图片先补成绝对路径, 再与绝对路径的图片一起导入(否则它们不会被发出,
   // 引用还会原样留在正文里)。
-  const sourceScanText = stripInternalWebCitations(texts.wholeTurn);
+  const projectedWholeTurn = projectRichAnswerForCapabilities(
+    texts.wholeTurn,
+    renderCapabilities,
+    { final: true },
+  );
+  const projectedPublicText = texts.wholeTurn === texts.publicText
+    ? projectedWholeTurn
+    : projectRichAnswerForCapabilities(texts.publicText, renderCapabilities, { final: true });
+  const sourceScanText = stripInternalWebCitations(projectedWholeTurn);
+  const sourcePublicText = texts.wholeTurn === texts.publicText
+    ? sourceScanText
+    : stripInternalWebCitations(projectedPublicText);
+  // Check before outbound image stripping so an image-only cindy-ui block with
+  // empty alt does not emit an "incomplete" fallback after its image becomes an attachment.
+  const publicNeedsIncompleteFallback =
+    !renderCapabilities.supportsCindyUi
+    && !sourcePublicText.trim()
+    && hasRichAnswer(texts.publicText);
   const relativeImages = canReadLocal
     ? await resolveRelativeImageRefs(sourceScanText, allowedFileRoots)
     : new Map<string, string>();
@@ -910,11 +935,16 @@ async function collectOutboundForFinalText(
     } catch { /* 文件已不在: 按普通的未能发送提示 */ }
   }
   // Recipients cannot open this computer's files: links to local paths keep only their label.
-  const publicText = unlinkLocalFileLinks(texts.wholeTurn === texts.publicText ? wholeTurn
-    : rewriteTaskImageReferences(
-      rewriteTaskImageReferences(stripInternalWebCitations(texts.publicText), relativeImages),
-      materialized.replacements,
-    ));
+  const publicText = publicNeedsIncompleteFallback
+    ? ports.translate('richAnswer.incomplete')
+    : unlinkLocalFileLinks(
+      texts.wholeTurn === texts.publicText
+        ? wholeTurn
+        : rewriteTaskImageReferences(
+            rewriteTaskImageReferences(sourcePublicText, relativeImages),
+            materialized.replacements,
+          ),
+    );
   if (!hasOutboundRefs(wholeTurn) && extraImageAbsPaths.length === 0) {
     return { finalText: publicText };
   }
@@ -1601,6 +1631,7 @@ export function createMakerHookSessionRunner(
       // 过程区步骤与正文，并在重试退避窗内维持过程区状态行与耗时 ticker。
       const sharedPresenter = createTurnPresenter({
         mode: 'finalized-segments',
+        renderCapabilities: EXTERNAL_IM_RENDER_CAPABILITIES,
         ...(req.onProgress ? { onProgress: req.onProgress } : {}),
         ...(useTelegramProgressParity ? { progressBodyMode: 'whole' as const } : {}),
       });
@@ -2438,6 +2469,7 @@ function beginContinuationWatch(
   const useTelegramProgressParity = req.source?.im === 'telegram';
   const observer = observeHookTurn(session, {
     onTurnTerminal: req.onSettling,
+    renderCapabilities: EXTERNAL_IM_RENDER_CAPABILITIES,
     // 与 run() 同一呈现；Telegram 续跑同样累计正文并在 done 冲刷最后一帧。
     onProgress: (text) => {
       // 认领之前不发进度: 那时 server 还没把这条消息挂到新 requestId 上。

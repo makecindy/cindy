@@ -127,17 +127,33 @@ function renderInline(text: string): string {
         return `<code>${escapeHtml(part.slice(1, -1))}</code>`;
       }
       let out = escapeHtml(part);
-      // 网络图片语法 ![alt](http…) 降级为链接(Telegram 文本消息内嵌不了图),
+      // 网络图片语法 ![alt](http…) / ![alt](<http…>) 降级为链接(Telegram 文本消息内嵌不了图),
       // 先于普通链接处理避免残留孤儿 '!'。label/url 用有界量词(CodeQL
       // polynomial-redos): 超界的病态输入按原文放行, 不构造链接。
       out = out.replace(
-        /!\[([^\]]{1,512})\]\((https?:\/\/[^)\s]{1,2048})\)/g,
-        (_m, label: string, url: string) => `<a href="${url.replace(/"/g, '&quot;')}">${label}</a>`,
+        /!\[([^\]]{0,512})\]\((&lt;)?(https?:\/\/[^)\s]{1,2048})\)/g,
+        (m, label: string, lt: string | undefined, rawUrl: string) => {
+          let url = rawUrl;
+          if (lt) {
+            if (!rawUrl.endsWith('&gt;')) return m;
+            url = rawUrl.slice(0, -4);
+            if (!url || url.includes('&lt;') || url.includes('&gt;')) return m;
+          }
+          return `<a href="${url.replace(/"/g, '&quot;')}">${label || url}</a>`;
+        },
       );
-      // [text](url) — 只放行 http(s), 其它 scheme 保留原文(不构造可点链接)。
+      // [text](url) / [text](<url>) — 只放行 http(s), 其它 scheme 保留原文(不构造可点链接)。
       out = out.replace(
-        /\[([^\]]{1,512})\]\((https?:\/\/[^)\s]{1,2048})\)/g,
-        (_m, label: string, url: string) => `<a href="${url.replace(/"/g, '&quot;')}">${label}</a>`,
+        /\[([^\]]{1,512})\]\((&lt;)?(https?:\/\/[^)\s]{1,2048})\)/g,
+        (m, label: string, lt: string | undefined, rawUrl: string) => {
+          let url = rawUrl;
+          if (lt) {
+            if (!rawUrl.endsWith('&gt;')) return m;
+            url = rawUrl.slice(0, -4);
+            if (!url || url.includes('&lt;') || url.includes('&gt;')) return m;
+          }
+          return `<a href="${url.replace(/"/g, '&quot;')}">${label}</a>`;
+        },
       );
       out = out.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
       out = out.replace(/__([^_]+)__/g, '<b>$1</b>');
@@ -174,28 +190,38 @@ function extractImageTokens(
     }
     const altEnd = knownAltEnd;
     const urlStart = altEnd + 2;
+    let angled = false;
+    let schemeStart = urlStart;
     let schemeLen = 0;
     if (line.charCodeAt(altEnd + 1) === 0x28 /* ( */) {
-      if (line.startsWith('xdt-image://', urlStart)) schemeLen = 'xdt-image://'.length;
-      else if (line.startsWith('cindy-media://', urlStart)) schemeLen = 'cindy-media://'.length;
+      if (line.charCodeAt(urlStart) === 0x3c /* < */) {
+        angled = true;
+        schemeStart = urlStart + 1;
+      }
+      if (line.startsWith('xdt-image://', schemeStart)) schemeLen = 'xdt-image://'.length;
+      else if (line.startsWith('cindy-media://', schemeStart)) schemeLen = 'cindy-media://'.length;
     }
     if (schemeLen === 0) {
       out += line.slice(i, start + 2);
       i = start + 2;
       continue;
     }
-    if (knownClose < urlStart + schemeLen) knownClose = line.indexOf(')', urlStart + schemeLen);
+    if (knownClose < schemeStart + schemeLen) knownClose = line.indexOf(')', schemeStart + schemeLen);
     if (knownClose === -1) {
       out += line.slice(i);
       break;
     }
-    if (knownClose === urlStart + schemeLen) {
+    const urlEnd = angled ? knownClose - 1 : knownClose;
+    if (
+      urlEnd <= schemeStart + schemeLen ||
+      (angled && line.charCodeAt(urlEnd) !== 0x3e /* > */)
+    ) {
       out += line.slice(i, start + 2);
       i = start + 2;
       continue;
     }
     out += line.slice(i, start);
-    onUrl(line.slice(urlStart, knownClose));
+    onUrl(line.slice(schemeStart, urlEnd));
     found = true;
     i = knownClose + 1;
   }
