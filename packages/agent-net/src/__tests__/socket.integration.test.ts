@@ -1278,17 +1278,27 @@ it('measures both direct and relay RTTs and symmetrically switches a live peer b
 it.each(['normal', 'closed-before-admission'] as const)('rediscovers certified peers on the LAN after both nodes restart without any server (%s)', async mode => {
   const f = await network(true), directory = await f.a.directory();
   f.host.stop(); f.controller.stop(); await f.relay.close();
-  const incoming = new Map<string, () => void>();
+  const incoming = new Map<string, { channel: PeerChannel; admit(): void }>();
   const outgoing = new Map<string, { channel: PeerChannel; admit(): void }>();
   let holdAdmission = true;
+  let resumeHostDiscovery: (() => void) | undefined;
   if (mode === 'closed-before-admission') {
     const open = AgentNetSocket.openWithBindings;
     const intercepted = vi.spyOn(AgentNetSocket, 'openWithBindings').mockImplementation(function (options) {
       return open.call(AgentNetSocket, { ...options, bindings: { ...options.bindings,
+        createDiscovery: request => options.bindings.createDiscovery!({ ...request,
+          onCandidate(id, address) {
+            // Start the guest's first dial before allowing the host to dial.
+            // Real LAN discovery need not complete two simultaneous handshakes.
+            if (holdAdmission && options.client.identity.deviceId === 'a-host') {
+              resumeHostDiscovery = () => request.onCandidate(id, address);
+            } else request.onCandidate(id, address);
+          },
+        }),
         createTransport: async request => {
           const transport = await options.bindings.createTransport({ ...request,
             onIncoming(channel) {
-              if (holdAdmission) incoming.set(options.client.identity.deviceId, () => request.onIncoming(channel));
+              if (holdAdmission) incoming.set(options.client.identity.deviceId, { channel, admit: () => request.onIncoming(channel) });
               else request.onIncoming(channel);
             },
           });
@@ -1318,22 +1328,25 @@ it.each(['normal', 'closed-before-admission'] as const)('rediscovers certified p
   host.onFrame(frame => { if (frame.kind === 'link-open' && frame.id) receivedOpens.push(frame.id); });
   await Promise.all([host.waitUntilOnline(3000), guest.waitUntilOnline(3000)]);
   if (mode === 'closed-before-admission') {
-    await vi.waitFor(() => expect(outgoing.size).toBe(2), { timeout: 8000 });
+    await vi.waitFor(() => {
+      expect(outgoing.has('b-controller')).toBe(true);
+      expect(incoming.has('a-host')).toBe(true);
+    }, { timeout: 8000 });
     const firstOpening = guest.openLink('a-host', openPayload);
     const rejected = expect(firstOpening).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
-    // Both handshakes completed, but their connections closed before the
-    // asynchronous connect result was admitted by the application socket.
+    // Both ends of the guest's handshake completed; close them before either
+    // application socket admits the channel. A reverse dial is not required.
     outgoing.get('b-controller')!.channel.close({ drain: false });
-    outgoing.get('a-host')!.channel.close({ drain: false });
-    outgoing.get('a-host')!.admit();
+    incoming.get('a-host')!.channel.close({ drain: false });
     outgoing.get('b-controller')!.admit();
-    for (const admit of incoming.values()) admit();
-    holdAdmission = false;
+    incoming.get('a-host')!.admit();
     await rejected;
     expect(receivedOpens).toEqual([]);
     // Only after the failed request settled, establish an independent route:
     // the old request must not be delivered when that route appears.
-    await opened.find(socket => socket.deviceId === 'a-host')!.dial('b-controller');
+    holdAdmission = false;
+    expect(resumeHostDiscovery).toBeDefined();
+    resumeHostDiscovery!();
   }
   await vi.waitFor(() => expect(opened.some((s) => s.pathTo('a-host') === 'direct')).toBe(true), { timeout: 8000 });
   await guest.openLink('a-host', openPayload);
