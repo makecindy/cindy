@@ -8,6 +8,7 @@ import { loadWindowsTaskbarNative } from '../windowsTaskbarNative';
 import { scheduleMainAppPresenceRestore } from '../appPresence';
 import { configureMacPrivacyMask } from '../macosDesktopBlur';
 import { setLocalPrivacyScreenActive } from './privacyScreenPresence';
+import { handleCindyMediaRequest } from '../cindy-media/cindyMediaProtocol';
 
 /** Below 1 so windows behind stay "visible" to macOS; high enough to hide them from people. */
 const AWAY_MASK_OPACITY = 0.99;
@@ -26,6 +27,9 @@ const WAKE_INTERVAL_MS = 8_000;
 
 const log = createLogger('remote-desktop:privacy');
 
+/** Both mask instances share `cindy-desktop-privacy`; configure it once per session. */
+const configuredPartitions = new WeakSet<Electron.Session>();
+
 /** Ephemeral physical-screen masks, not reusable tool windows.
  * No preload or persistent state. Destroy on
  * every lease end; native physical input opens the local disconnect confirmation.
@@ -35,7 +39,6 @@ export class PrivacyScreen {
   private generation = 0;
   private inputGeneration = 0;
   private windowGeneration = 0;
-  private partitionConfigured = false;
   private confirming = false;
   private disconnecting = false;
   private holdingInput = false;
@@ -167,15 +170,19 @@ export class PrivacyScreen {
     };
     const created: BrowserWindow[] = [];
     const partition = session.fromPartition('cindy-desktop-privacy', { cache: false });
-    if (!this.partitionConfigured) {
+    if (!configuredPartitions.has(partition)) {
       partition.setPermissionCheckHandler(() => false);
       partition.setPermissionRequestHandler((_webContents, _permission, callback) =>
         callback(false),
       );
+      // The cover may show the user's own image from the verified client-wallpaper store.
+      partition.protocol.handle('cindy-media', handleCindyMediaRequest);
       partition.webRequest.onBeforeRequest((details, callback) =>
-        callback({ cancel: !details.url.startsWith('data:') }),
+        callback({
+          cancel: !details.url.startsWith('data:') && !details.url.startsWith('cindy-media:'),
+        }),
       );
-      this.partitionConfigured = true;
+      configuredPartitions.add(partition);
     }
     const html =
       this.options.html?.() ?? privacyScreenHtml(t('privacyExit.status'), t('privacyExit.hint'));

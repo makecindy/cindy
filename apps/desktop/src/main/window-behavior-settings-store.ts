@@ -19,6 +19,7 @@ import { validateAdditionalSettingsOverrides } from '../shared/settingsEditableC
  */
 
 import { app } from 'electron';
+import fs from 'node:fs';
 import path from 'node:path';
 
 import { desktopMakerLogger } from './maker-host/logger-adapter.js';
@@ -29,11 +30,20 @@ import {
   type LinuxCloseBehavior,
   type WindowsCloseBehavior,
 } from '../shared/windowBehavior.js';
-import { isAwayGuardDelaySeconds, type AwayGuardDelaySeconds } from '../shared/awayGuard.js';
+import {
+  formatPrivacyScreenImage,
+  isAwayGuardDelaySeconds,
+  isPrivacyScreenWallpaper,
+  normalizePrivacyScreenImageUrl,
+  type AwayGuardDelaySeconds,
+  type PrivacyScreenImage,
+} from '../shared/awayGuard.js';
 
 import { inspectSettingsFile, isSettingBoolean, validateOptionalSettingsFields } from './maker-host/settings-inspection.js';
+import { readBoundedFileNoFollowSync } from './utils/readBoundedFile.js';
 
 const log = desktopMakerLogger.child('window-behavior-settings-store');
+const MAX_REFERENCE_BYTES = 64 * 1024;
 
 export function inspectWindowBehaviorSettings() {
   return inspectSettingsFile({ filePath: settingsFilePath, defaults: DEFAULTS, normalize,
@@ -43,6 +53,9 @@ export function inspectWindowBehaviorSettings() {
       linuxCloseBehavior: (value) => value === null || isLinuxCloseBehavior(value),
       awayGuard: isSettingBoolean,
       awayGuardDelaySeconds: (value) => value === null || isAwayGuardDelaySeconds(value),
+      privacyScreenImage: isPrivacyScreenImageSetting,
+      privacyScreenImageUrl: (value) => normalizePrivacyScreenImageUrl(value) === value,
+      privacyScreenCustomImageUrl: (value) => normalizePrivacyScreenImageUrl(value) === value,
     }),
   });
 }
@@ -53,6 +66,12 @@ export interface WindowBehaviorSettings {
   linuxCloseBehavior: LinuxCloseBehavior | null;
   awayGuard: boolean;
   awayGuardDelaySeconds: AwayGuardDelaySeconds | null;
+  /** 'default' | 'custom' | 'wallpaper:<id>'; local cover artwork. */
+  privacyScreenImage: string;
+  /** Active cindy-media URL; empty for the bundled default. */
+  privacyScreenImageUrl: string;
+  /** Last imported image, kept referenced while the user switches between choices. */
+  privacyScreenCustomImageUrl: string;
 }
 
 const DEFAULTS: WindowBehaviorSettings = {
@@ -61,6 +80,9 @@ const DEFAULTS: WindowBehaviorSettings = {
   linuxCloseBehavior: null,
   awayGuard: false,
   awayGuardDelaySeconds: null,
+  privacyScreenImage: 'default',
+  privacyScreenImageUrl: '',
+  privacyScreenCustomImageUrl: '',
 };
 
 function settingsFilePath(): string {
@@ -85,7 +107,21 @@ function normalize(raw: unknown): WindowBehaviorSettings {
     awayGuardDelaySeconds: isAwayGuardDelaySeconds(r.awayGuardDelaySeconds)
       ? r.awayGuardDelaySeconds
       : DEFAULTS.awayGuardDelaySeconds,
+    privacyScreenImage: isPrivacyScreenImageSetting(r.privacyScreenImage)
+      ? r.privacyScreenImage
+      : DEFAULTS.privacyScreenImage,
+    privacyScreenImageUrl: normalizePrivacyScreenImageUrl(r.privacyScreenImageUrl),
+    privacyScreenCustomImageUrl: normalizePrivacyScreenImageUrl(r.privacyScreenCustomImageUrl),
   };
+}
+
+function isPrivacyScreenImageSetting(value: unknown): value is string {
+  if (value === 'default' || value === 'custom') return true;
+  return (
+    typeof value === 'string' &&
+    value.startsWith('wallpaper:') &&
+    isPrivacyScreenWallpaper(value.slice('wallpaper:'.length))
+  );
 }
 
 const store = createOverrideSettingsFile<WindowBehaviorSettings>({
@@ -126,13 +162,69 @@ export function writeAwayGuardDelay(awayGuardDelaySeconds: AwayGuardDelaySeconds
   log.info('away guard delay written', { awayGuardDelaySeconds });
 }
 
+/** Cover artwork is local media, like the away guard switch itself. */
+export async function writePrivacyScreenImage(image: PrivacyScreenImage, url: string): Promise<void> {
+  // Another Cindy instance may share this userData; merge into its latest disk state.
+  await store.writePatchAtomic({
+    privacyScreenImage: formatPrivacyScreenImage(image),
+    privacyScreenImageUrl: normalizePrivacyScreenImageUrl(url),
+  });
+  log.info('privacy screen image written', { image: formatPrivacyScreenImage(image) });
+}
+
+export async function writePrivacyScreenCustomImage(url: string): Promise<void> {
+  const normalized = normalizePrivacyScreenImageUrl(url);
+  await store.writePatchAtomic({
+    privacyScreenImage: 'custom',
+    privacyScreenImageUrl: normalized,
+    privacyScreenCustomImageUrl: normalized,
+  });
+  log.info('privacy screen custom image written');
+}
+
+/**
+ * Recycling reads references from disk, not the normalized snapshot: a corrupt or
+ * unreadable preferences file must defer cleanup instead of making its media look
+ * unreferenced (the same contract as custom-wallpaper-settings.ts).
+ */
+export function readPrivacyScreenImageReferences(): string[] {
+  let exists = true;
+  try {
+    fs.lstatSync(settingsFilePath());
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    exists = false;
+  }
+  if (!exists) return [];
+  const bytes = readBoundedFileNoFollowSync(settingsFilePath(), MAX_REFERENCE_BYTES);
+  if (!bytes) throw new Error('Cannot read privacy screen image references');
+  const raw: unknown = JSON.parse(bytes.toString('utf8'));
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+    throw new Error('Invalid privacy screen image references');
+  const record = raw as Record<string, unknown>;
+  return [record.privacyScreenImageUrl, record.privacyScreenCustomImageUrl]
+    .map((value) => {
+      const url = normalizePrivacyScreenImageUrl(value);
+      if (value !== undefined && value !== '' && !url)
+        throw new Error('Invalid privacy screen image reference');
+      return url;
+    })
+    .filter(Boolean);
+}
+
 export const __testing = { normalize };
 
 /** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
 // The away guard needs this computer's own Accessibility grant, like remote desktop,
 // so neither the toggle nor its per-computer delay is copied over.
 export const windowBehaviorPortableSettings = portableOverrideSettings(store, {
-  omitKeys: ['awayGuard', 'awayGuardDelaySeconds'],
+  omitKeys: [
+    'awayGuard',
+    'awayGuardDelaySeconds',
+    'privacyScreenImage',
+    'privacyScreenImageUrl',
+    'privacyScreenCustomImageUrl',
+  ],
 });
 /** Internal Host settings adapter; no new IPC or persistence location. */
 export function getWindowBehaviorSettingsStore() { return store; }

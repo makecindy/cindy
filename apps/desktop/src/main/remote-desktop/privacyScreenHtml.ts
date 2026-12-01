@@ -23,13 +23,19 @@ const DRIFT: Array<[number, number]> = [
   [6, 2],
 ];
 
-function driftKeyframes(reducedMotion: boolean): string {
-  const step = 100 / DRIFT.length;
+/** Only the media the app itself published for this setting; never a renderer path. */
+const COVER_URL = /^cindy-media:\/\/client-wallpaper\/[0-9a-f]{64}\.webp$/;
+
+function driftKeyframes(
+  reducedMotion: boolean,
+  positions: Array<[number, number]> = DRIFT,
+): string {
+  const step = 100 / positions.length;
   // Moves take about a tenth of a step: slow enough to read as drifting, not jumping.
   const move = step / 9;
   const at = ([x, y]: [number, number]) => `transform:translate(${x}vw,${y}vh)`;
   const frames: string[] = [];
-  DRIFT.forEach((position, index) => {
+  positions.forEach((position, index) => {
     const start = index * step;
     const hold = start + step - move;
     if (!reducedMotion) {
@@ -37,16 +43,21 @@ function driftKeyframes(reducedMotion: boolean): string {
       return;
     }
     // Reduced motion: fade out, change place while invisible, fade in. No sliding.
-    const next = DRIFT[(index + 1) % DRIFT.length];
+    const next = positions[(index + 1) % positions.length];
     frames.push(
       `${start.toFixed(2)}%,${hold.toFixed(2)}%{${at(position)};opacity:1}`,
       `${(hold + move / 2).toFixed(2)}%{${at(position)};opacity:0}`,
       `${(hold + move / 2 + 0.01).toFixed(2)}%{${at(next)};opacity:0}`,
     );
   });
-  frames.push(`100%{${at(DRIFT[0])}${reducedMotion ? ';opacity:1' : ''}}`);
+  frames.push(`100%{${at(positions[0])}${reducedMotion ? ';opacity:1' : ''}}`);
   return frames.join('');
 }
+
+/** Photo mode keeps the text away from the padded edges (see body.photo .drift). */
+const PHOTO_DRIFT: Array<[number, number]> = DRIFT.map(
+  ([x, y]) => [x / 4, y / 4] as [number, number],
+);
 
 /**
  * The privacy screen, the same in every scene (away, after a remote session, during
@@ -58,11 +69,13 @@ function driftKeyframes(reducedMotion: boolean): string {
  * Functional pixels, independent of the light / dark theme. Bundled artwork only: the
  * privacy partition never needs file or network access, and the page runs no script.
  */
-export function privacyScreenHtml(status: string, hint: string): string {
+export function privacyScreenHtml(status: string, hint: string, background?: string): string {
   const total = DRIFT_STEP_S * DRIFT.length;
   const brightS = PRIVACY_SCREEN_BRIGHT_MS / 1000;
+  const cover = background && COVER_URL.test(background) ? background : '';
+  const photo = Boolean(cover);
   return `<!doctype html><html><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: cindy-media:; style-src 'unsafe-inline'">
 <style>
 :root{color-scheme:dark}
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000;color:#e5e5e5}
@@ -80,7 +93,23 @@ p{font-size:14px;line-height:1.8;color:#a3a3a3;margin:16px 0 0;text-wrap:balance
 @keyframes hop{${driftKeyframes(true)}}
 @media(prefers-reduced-motion:reduce){.drift{animation-name:hop;animation-timing-function:linear}}
 @media(max-aspect-ratio:1/1){main{flex-direction:column;gap:16px;text-align:center}.hero{width:min(60vw,40vh)}.wordmark{margin:0 auto 20px}.copy{max-width:80vw}h1{font-size:20px}}
-</style></head><body><div class="dim"><div class="drift"><main>
+body.photo{display:block;padding:0}
+body.photo .art{display:block;position:absolute;inset:-7vh -7vw;background-position:center;background-size:cover;background-repeat:no-repeat;animation:art 240s ease-in-out infinite}
+body.photo .scrim{display:block;position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,.34) 0%,rgba(0,0,0,.10) 42%,rgba(0,0,0,.76) 100%)}
+body.photo .dim{position:fixed;inset:0;overflow:hidden}
+body.photo .drift{position:absolute;inset:0;display:flex;align-items:flex-end;padding:min(9vh,72px) min(9vw,96px)}
+body.photo main{width:min(560px,72vw);flex-direction:column;align-items:flex-start;gap:0;text-align:left}
+body.photo .hero{display:none}
+body.photo .wordmark{margin:0 0 22px}
+body.photo .copy{max-width:none}
+body.photo h1{font-size:clamp(22px,2.4vw,32px);text-shadow:0 1px 12px rgba(0,0,0,.5)}
+body.photo p{color:#d4d4d4;text-shadow:0 1px 10px rgba(0,0,0,.5)}
+@keyframes art{0%,100%{transform:scale(1.1) translate(0,0)}25%{transform:scale(1.1) translate(1.5vw,-1vh)}50%{transform:scale(1.12) translate(-1vw,1.2vh)}75%{transform:scale(1.1) translate(-1.4vw,-.8vh)}}
+@keyframes photodrift{${driftKeyframes(false, PHOTO_DRIFT)}}
+@keyframes photohop{${driftKeyframes(true, PHOTO_DRIFT)}}
+body.photo .drift{animation-name:photodrift}
+@media(prefers-reduced-motion:reduce){body.photo .drift{animation-name:photohop}body.photo .art{animation-name:hop;animation-timing-function:linear}}
+</style></head><body${photo ? ' class="photo"' : ''}><div class="dim">${photo ? `<div class="art" style="background-image:url('${cover}')"></div><div class="scrim"></div>` : ''}<div class="drift"><main>
 <img class="hero" src="${illustration}" alt="">
 <section class="copy"><img class="wordmark" src="${wordmark}" alt="Cindy">
 <h1>${escapeHtml(status)}</h1><p>${escapeHtml(hint)}</p></section>

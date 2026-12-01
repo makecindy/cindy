@@ -20,18 +20,24 @@ import { watchAwayGuardInput, type AwayGuardInputMonitor } from './privacyInput'
 import { keepAwakeController } from '../device-link/power-blocker';
 import { PrivacyScreen } from './privacyScreen';
 import { privacyScreenHtml } from './privacyScreenHtml';
+import { privacyScreenBackgroundUrl } from './privacyScreenBackground';
 import { macPermissionAppPath } from '../../shared/macControlPermission';
 import {
   AWAY_GUARD_GET_STATE_CHANNEL,
+  AWAY_GUARD_IMPORT_IMAGE_CHANNEL,
   AWAY_GUARD_PREVIEW_CHANNEL,
   AWAY_GUARD_PREVIEW_DELAY_MS,
   AWAY_GUARD_SET_DELAY_CHANNEL,
   AWAY_GUARD_SET_ENABLED_CHANNEL,
+  AWAY_GUARD_SET_IMAGE_CHANNEL,
   isAwayGuardDelaySeconds,
+  isPrivacyScreenWallpaper,
+  parsePrivacyScreenImage,
   type AwayGuardDelaySeconds,
   type AwayGuardFailure,
   type AwayGuardPreviewResult,
   type AwayGuardState,
+  type PrivacyScreenImage,
 } from '../../shared/awayGuard';
 
 const log = createLogger('remote-desktop:away-guard');
@@ -311,6 +317,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
       .replacePage(privacyScreenHtml(
         t('awayGuard.lockFailed.status'),
         t(process.platform === 'win32' ? 'awayGuard.lockFailed.hintWindows' : 'awayGuard.lockFailed.hint'),
+        privacyScreenBackgroundUrl(),
       ))
       .catch(() => {});
     void verifyOwnerOrRetry();
@@ -369,6 +376,7 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
       html: () => privacyScreenHtml(
         t('awayGuard.status'),
         t(process.platform === 'win32' ? 'awayGuard.hintWindows' : 'awayGuard.hint'),
+        privacyScreenBackgroundUrl(),
       ),
       nonActivating: true,
       // No new UI or native permission: the held mask already catches local clicks.
@@ -469,6 +477,9 @@ export function startAwayGuard(deps: AwayGuardServiceDeps): void {
 interface AwayGuardSettings {
   enabled: boolean;
   delaySeconds: AwayGuardDelaySeconds | null;
+  privacyScreenImage: string;
+  privacyScreenImageUrl: string;
+  privacyScreenCustomImageUrl: string;
 }
 
 export async function readAwayGuardState(
@@ -476,14 +487,26 @@ export async function readAwayGuardState(
   knownPermission?: DesktopPermissionStatus,
 ): Promise<AwayGuardState> {
   if (!privacyScreenAvailable())
-    return { available: false, enabled: false, delaySeconds: null, permission: 'unknown' };
+    return {
+      available: false,
+      enabled: false,
+      delaySeconds: null,
+      permission: 'unknown',
+      image: { kind: 'default' },
+    };
   const status = knownPermission ?? await readDesktopInputPermission();
+  const chosen = parsePrivacyScreenImage(settings.privacyScreenImage);
   return {
     available: true,
     enabled: settings.enabled,
     permissionAppPath: macPermissionAppPath(process.platform, process.execPath),
     backgroundFailure: settings.enabled ? controller?.backgroundFailure : undefined,
     delaySeconds: settings.delaySeconds,
+    // A selection whose media disappeared falls back to the bundled cover.
+    image: chosen.kind !== 'default' && !settings.privacyScreenImageUrl
+      ? { kind: 'default' }
+      : chosen,
+    customImageUrl: settings.privacyScreenCustomImageUrl || undefined,
     // Windows needs no Accessibility-style grant for the input guard.
     permission:
       status === 'granted' || status === 'notRequired'
@@ -509,6 +532,8 @@ export function registerAwayGuardIpc(settings: {
   read(): AwayGuardSettings;
   writeEnabled(enabled: boolean): void;
   writeDelay(delaySeconds: AwayGuardDelaySeconds | null): void;
+  setImage(image: PrivacyScreenImage): Promise<void>;
+  importImage(parent: BrowserWindow): Promise<void>;
 }): void {
   ipcMain.handle(AWAY_GUARD_GET_STATE_CHANNEL, (event) => {
     assertTrustedAppRendererEvent(event);
@@ -532,6 +557,21 @@ export function registerAwayGuardIpc(settings: {
     settings.writeDelay(delaySeconds);
     return readAwayGuardState(settings.read());
   });
+  ipcMain.handle(AWAY_GUARD_SET_IMAGE_CHANNEL, async (event, image: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const choice = requirePrivacyScreenImage(image);
+    if (!privacyScreenAvailable()) return readAwayGuardState(settings.read());
+    await settings.setImage(choice);
+    return readAwayGuardState(settings.read());
+  });
+  ipcMain.handle(AWAY_GUARD_IMPORT_IMAGE_CHANNEL, async (event) => {
+    assertTrustedAppRendererEvent(event);
+    if (!privacyScreenAvailable()) return readAwayGuardState(settings.read());
+    const parent = BrowserWindow.fromWebContents(event.sender);
+    if (!parent) throwIpcError('INVALID_PARAMS', 'No window to open the image picker');
+    await settings.importImage(parent);
+    return readAwayGuardState(settings.read());
+  });
   ipcMain.handle(AWAY_GUARD_PREVIEW_CHANNEL, async (event): Promise<AwayGuardPreviewResult> => {
     assertTrustedAppRendererEvent(event);
     if (!supportsAwayGuard() || !controller) return { ok: false, reason: 'unavailable' };
@@ -548,4 +588,15 @@ export function registerAwayGuardIpc(settings: {
       return { ok: false, reason: awayGuardFailure(error) };
     }
   });
+}
+
+function requirePrivacyScreenImage(value: unknown): PrivacyScreenImage {
+  if (!value || typeof value !== 'object')
+    throwIpcError('INVALID_PARAMS', 'image must be an object');
+  const image = value as { kind?: unknown; id?: unknown };
+  if (image.kind === 'default') return { kind: 'default' };
+  if (image.kind === 'custom') return { kind: 'custom' };
+  if (image.kind === 'wallpaper' && isPrivacyScreenWallpaper(image.id))
+    return { kind: 'wallpaper', id: image.id };
+  throwIpcError('INVALID_PARAMS', 'Unsupported privacy screen image');
 }

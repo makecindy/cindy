@@ -2632,7 +2632,22 @@
         "hintLinux": "Enquanto estiver ativada, este computador não desliga o ecrã nem se bloqueia automaticamente. Um ecrã de privacidade cobre-o na sua ausência para que a IA possa trabalhar por trás a qualquer momento. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com a sua palavra-passe. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
         "permissionMissing": "O ecrã de privacidade está desativado. A Cindy precisa de autorização para bloquear o Mac quando alguém clica ou prime uma tecla.",
         "checkFailed": "O Cindy não conseguiu verificar as permissões do ecrã de privacidade neste computador.",
-        "saveFailed": "Não foi possível guardar a definição do ecrã de privacidade."
+        "saveFailed": "Não foi possível guardar a definição do ecrã de privacidade.",
+        "image": {
+          "label": "Imagem do ecrã de privacidade",
+          "hint": "Utilize um fundo Cindy ou a sua própria imagem como cobertura. Tocar no computador bloqueia-o de imediato.",
+          "choose": "Escolher imagem",
+          "defaultOption": "Ilustração Cindy",
+          "customOption": "A sua imagem",
+          "pickFile": "Escolher ficheiro…",
+          "replaceFile": "Substituir imagem…",
+          "preparing": "A preparar a imagem…",
+          "failed": "Não foi possível utilizar esta imagem. Tente novamente.",
+          "done": "Concluído",
+          "pickerHeading": "Imagem do ecrã de privacidade",
+          "pickerBody": "Escolha um fundo Cindy ou a sua própria imagem. O texto de estado mantém-se por cima.",
+          "invalidImage": "Escolha uma imagem PNG, JPEG ou WebP até 20 MB e 40 megapíxeis."
+        }
       }
     },
     "agentIsland": {

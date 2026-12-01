@@ -754,6 +754,7 @@ import {
 } from './remote-desktop';
 import { registerLocalNetworkIpc } from './local-network/index.js';
 import { isAwayCoverUp, registerAwayGuardIpc, startAwayGuard } from './remote-desktop/awayGuardService';
+import { importPrivacyScreenImage, setPrivacyScreenImage } from './remote-desktop/privacyScreenImage';
 import { DisplayDemand } from './remote-desktop/displayDemand';
 import {
   isDesktopScreenLocked,
@@ -3243,10 +3244,18 @@ registerMenubarIpc(async () => {
 registerAwayGuardIpc({
   read: () => {
     const settings = readWindowBehaviorSettings();
-    return { enabled: settings.awayGuard, delaySeconds: settings.awayGuardDelaySeconds };
+    return {
+      enabled: settings.awayGuard,
+      delaySeconds: settings.awayGuardDelaySeconds,
+      privacyScreenImage: settings.privacyScreenImage,
+      privacyScreenImageUrl: settings.privacyScreenImageUrl,
+      privacyScreenCustomImageUrl: settings.privacyScreenCustomImageUrl,
+    };
   },
   writeEnabled: writeAwayGuard,
   writeDelay: writeAwayGuardDelay,
+  setImage: setPrivacyScreenImage,
+  importImage: importPrivacyScreenImage,
 });
 
 // ── 资源用量面板 IPC ─────────────────────────────────────────────────

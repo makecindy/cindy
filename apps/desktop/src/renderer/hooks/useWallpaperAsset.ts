@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { WallpaperId } from '@/../shared/appearanceSettings';
-import type { DownloadRetryReason } from '@/../shared/downloadProgress';
+import type { DownloadProgress, DownloadRetryReason } from '@/../shared/downloadProgress';
 import { isCdnWallpaper } from '@/lib/wallpaper';
 import manifest from '@/../shared/wallpaper-video-manifest.json';
 
@@ -11,6 +11,8 @@ type AssetState = {
   loaded: number;
   /** Set while Main is waiting to retry this transfer; explains a bar that restarted. */
   retryReason?: DownloadRetryReason;
+  /** Standard phase/speed/ETA from Main; feeds the shared DownloadMeter. */
+  download?: DownloadProgress;
 };
 
 /** Only selected media is requested. Main owns durable caching and cross-window deduplication. */
@@ -22,6 +24,11 @@ export function useWallpaperAsset(id: WallpaperId, kind: 'image' | 'video', enab
   const readyUrls = useRef(new Map<string, string>());
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((value) => value + 1), []);
+  /** Drop a previous failure before selecting the same media again. */
+  const reset = useCallback(() => {
+    setState(null);
+    setAttempt((value) => value + 1);
+  }, []);
   const entry = isCdnWallpaper(id) ? manifest[id] : null;
   const videoBytes = entry && 'bytes' in entry && typeof entry.bytes === 'number' ? entry.bytes : 0;
   const total = kind === 'image' ? (entry?.image.bytes ?? 0) : videoBytes;
@@ -54,6 +61,7 @@ export function useWallpaperAsset(id: WallpaperId, kind: 'image' | 'video', enab
                 progress.download?.phase === 'retrying'
                   ? (progress.download.retryReason ?? 'network')
                   : undefined,
+              download: progress.download,
             }
           : previous,
       );
@@ -109,6 +117,8 @@ export function useWallpaperAsset(id: WallpaperId, kind: 'image' | 'video', enab
     loaded: active ? (url ? total : state?.key === key ? state.loaded : 0) : 0,
     total: active ? total : 0,
     retryReason: active && !url && state?.key === key ? state.retryReason : undefined,
+    download: active && !url && state?.key === key ? state.download : undefined,
     retry,
+    reset,
   };
 }

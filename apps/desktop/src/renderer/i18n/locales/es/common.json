@@ -2632,7 +2632,22 @@
         "hintLinux": "Mientras está activada, esta computadora no apaga la pantalla ni se bloquea automáticamente. Una pantalla de privacidad la cubre cuando no estás para que la IA pueda trabajar detrás en cualquier momento. Al presionar una tecla o hacer clic se bloquea de inmediato; desbloquéala con tu contraseña. Al terminar un control remoto, la pantalla de privacidad también protege esta computadora.",
         "permissionMissing": "La pantalla de privacidad está desactivada. Cindy necesita permiso para bloquear el Mac cuando alguien haga clic o pulse una tecla.",
         "checkFailed": "Cindy no pudo comprobar los permisos de la pantalla de privacidad en este equipo.",
-        "saveFailed": "No se pudo guardar el ajuste de la pantalla de privacidad."
+        "saveFailed": "No se pudo guardar el ajuste de la pantalla de privacidad.",
+        "image": {
+          "label": "Imagen de la pantalla de privacidad",
+          "hint": "Usa un fondo predeterminado de Cindy o tu propia imagen como cobertura. Si alguien toca el equipo, se bloquea al instante.",
+          "choose": "Elegir imagen",
+          "defaultOption": "Ilustración de Cindy",
+          "customOption": "Tu imagen",
+          "pickFile": "Elegir archivo…",
+          "replaceFile": "Cambiar imagen…",
+          "preparing": "Preparando la imagen…",
+          "failed": "No se pudo usar esa imagen. Inténtalo de nuevo.",
+          "done": "Listo",
+          "pickerHeading": "Imagen de la pantalla de privacidad",
+          "pickerBody": "Elige un fondo de Cindy o tu propia imagen. El texto de estado se mantiene encima.",
+          "invalidImage": "Elige una imagen PNG, JPEG o WebP de hasta 20 MB y 40 megapíxeles."
+        }
       }
     },
     "agentIsland": {

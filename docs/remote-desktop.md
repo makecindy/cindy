@@ -49,7 +49,10 @@ older sections below differ, this section wins.
   setting for such hosts and keep sending the old default to older hosts.
 - **Same picture everywhere.** `privacyScreenHtml` is black with the illustration, white
   wordmark and status; full brightness for 10 s after load, then 30 %, drifting among eight
-  positions every 90 s (fade-and-move under reduced motion). Helpers report physical
+  positions every 90 s (fade-and-move under reduced motion). The optional background comes
+  from `privacyScreenBackgroundUrl()`: a local `cindy-media://client-wallpaper` WebP that the
+  privacy partition serves through the shared media handler (same assets and cache as the
+  application wallpaper), under a bottom-weighted dark scrim. Helpers report physical
   pointer movement as the fixed word `pointer` (at most every 2 s; macOS and Windows);
   `PrivacyScreen.wake()` reloads the page to restart the bright period. Every macOS mask is
   99 % opaque. Hyprland's plugin renders the same layout natively, jumps between positions

@@ -48,7 +48,7 @@ vi.mock('../privacyInput', () => ({
   },
 }));
 vi.mock('electron', () => ({
-  app: { focus: vi.fn() },
+  app: { focus: vi.fn(), getPath: () => '/tmp/cindy-privacy-screen-test' },
   powerMonitor: new EventEmitter(),
   powerSaveBlocker: { start: () => 1, stop: vi.fn() },
   ipcMain: { handle: vi.fn() },
@@ -115,6 +115,7 @@ vi.mock('electron', () => ({
     fromPartition: () => ({
       setPermissionCheckHandler() {},
       setPermissionRequestHandler() {},
+      protocol: { handle: vi.fn() },
       webRequest: { onBeforeRequest() {} },
     }),
   },
@@ -564,7 +565,17 @@ it('recovers away-guard failure masks after OS unlock, including late lock failu
     // Unit regression, same service lifetime: a preflight grant used to report
     // preview success even when there were no displays to cover three seconds later.
     registerAwayGuardIpc({
-      read: () => ({ enabled, delaySeconds: 30 }), writeEnabled: vi.fn(), writeDelay: vi.fn(),
+      read: () => ({
+        enabled,
+        delaySeconds: 30,
+        privacyScreenImage: 'default',
+        privacyScreenImageUrl: '',
+        privacyScreenCustomImageUrl: '',
+      }),
+      writeEnabled: vi.fn(),
+      writeDelay: vi.fn(),
+      setImage: vi.fn(async () => {}),
+      importImage: vi.fn(async () => {}),
     });
     const preview = vi.mocked(ipcMain.handle).mock.calls.find(([key]) => key === AWAY_GUARD_PREVIEW_CHANNEL)![1];
     const event = {} as Electron.IpcMainInvokeEvent;

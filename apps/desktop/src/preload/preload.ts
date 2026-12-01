@@ -153,12 +153,15 @@ import {
 } from '../shared/menubarQuota';
 import {
   AWAY_GUARD_GET_STATE_CHANNEL,
+  AWAY_GUARD_IMPORT_IMAGE_CHANNEL,
   AWAY_GUARD_PREVIEW_CHANNEL,
   AWAY_GUARD_SET_DELAY_CHANNEL,
   AWAY_GUARD_SET_ENABLED_CHANNEL,
+  AWAY_GUARD_SET_IMAGE_CHANNEL,
   type AwayGuardDelaySeconds,
   type AwayGuardPreviewResult,
   type AwayGuardState,
+  type PrivacyScreenImage,
 } from '../shared/awayGuard';
 import {
   CODEX_MICRO_GUARD_GET_STATE_CHANNEL,
@@ -2443,6 +2446,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(AWAY_GUARD_SET_ENABLED_CHANNEL, enabled),
     setAwayGuardDelay: (delaySeconds: AwayGuardDelaySeconds | null): Promise<AwayGuardState> =>
       ipcRenderer.invoke(AWAY_GUARD_SET_DELAY_CHANNEL, delaySeconds),
+    setPrivacyScreenImage: (image: PrivacyScreenImage): Promise<AwayGuardState> =>
+      ipcRenderer.invoke(AWAY_GUARD_SET_IMAGE_CHANNEL, image),
+    importPrivacyScreenImage: (): Promise<AwayGuardState> =>
+      ipcRenderer.invoke(AWAY_GUARD_IMPORT_IMAGE_CHANNEL),
     previewAwayGuard: (): Promise<AwayGuardPreviewResult> => ipcRenderer.invoke(AWAY_GUARD_PREVIEW_CHANNEL),
     // 通知 main 落盘"首次点击是否吞掉"。仅落盘,不改变已创建窗口的行为——macOS
     // acceptFirstMouse 是 BrowserWindow 构造参数,需要下次启动才读到新值。Windows

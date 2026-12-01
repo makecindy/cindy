@@ -10,6 +10,7 @@ const m = vi.hoisted(() => ({
   download: vi.fn(),
   endpoint: vi.fn(),
   recycle: vi.fn(),
+  readRefs: vi.fn(),
   hash: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
 }));
 vi.mock('electron', () => ({ app: { getPath: () => m.dir, getVersion: () => m.version } }));
@@ -45,8 +46,7 @@ vi.mock('../cindy-media/ingest.js', async () => {
 });
 vi.mock('../cindy-media/recycler.js', () => ({ recycleClientWallpapers: m.recycle }));
 vi.mock('../custom-wallpaper-settings.js', () => ({
-  readReferencedClientWallpaperUrls: () =>
-    ['.mp4', '.webp'].map((ext) => `cindy-media://client-wallpaper/${m.hash}${ext}`),
+  readReferencedClientWallpaperUrls: m.readRefs,
 }));
 import { ensureWallpaperVideo, ensureWallpaperImage, __testing } from '../wallpaper-video';
 import { resolveHashRef, readClientWallpaperFile } from '../cindy-media/blobStore.desktop';
@@ -62,6 +62,9 @@ beforeEach(() => {
     return { path: targetPath };
   });
   m.recycle.mockResolvedValue(undefined);
+  m.readRefs.mockReturnValue(
+    ['.mp4', '.webp'].map((ext) => `cindy-media://client-wallpaper/${m.hash}${ext}`),
+  );
 });
 afterEach(() => fs.rmSync(m.dir, { recursive: true, force: true }));
 
@@ -107,6 +110,13 @@ describe('official wallpaper downloads', () => {
     expect((await readClientWallpaperFile(url(ext))).buffer.toString()).toBe('abc');
     expect(fs.existsSync(path.dirname(options.targetPath))).toBe(false);
     expect(m.recycle).toHaveBeenCalledWith([url('.mp4'), url('.webp')], ext);
+  });
+  it('returns published media when reference reading fails', async () => {
+    m.readRefs.mockImplementationOnce(() => {
+      throw new Error('unreadable references');
+    });
+    await expect(ensureWallpaperImage('cindy-whisper')).resolves.toBe(url('.webp'));
+    expect(m.recycle).not.toHaveBeenCalled();
   });
   it('reuses a still-only image offline and never requests a video for it', async () => {
     expect(await ensureWallpaperVideo('cindy-whisper')).toBeNull();

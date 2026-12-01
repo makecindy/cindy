@@ -1,4 +1,19 @@
-import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
+import { PRIVACY_SCREEN_WALLPAPERS } from '../../../shared/awayGuard';
+import {
+  defineSettings,
+  type SettingsSearchEntry,
+  type SettingsSearchModule,
+} from './settingsSearchTypes';
+
+/** One list feeds the picker and the search index, including every option label. */
+export const privacyScreenImageOptions = [
+  { value: 'default', labelKey: 'settings.windowBehavior.awayGuard.image.defaultOption' },
+  ...PRIVACY_SCREEN_WALLPAPERS.map((id) => ({
+    value: id,
+    labelKey: `settings.appearance.wallpaper.options.${id}`,
+  })),
+  { value: 'custom', labelKey: 'settings.windowBehavior.awayGuard.image.customOption' },
+] satisfies NonNullable<SettingsSearchEntry['options']>;
 
 /** Search entries owned by AwayFromComputerSection (docs/product-rules/privacy-screen.md). */
 export const awayFromComputerSettings = defineSettings({
@@ -40,6 +55,25 @@ export const awayFromComputerSettings = defineSettings({
       { value: 'system', labelKey: 'settings.windowBehavior.awayGuard.delay.system' },
     ],
     isVisible: ({ platform }) => ['darwin', 'linux'].includes(platform),
+  },
+  awayGuardImage: {
+    id: 'settings.windowBehavior.awayGuard.image.label',
+    fallbackTargetId: 'settings-away-from-computer',
+    tab: 'general',
+    targetId: 'settings-search-away-guard-image',
+    titleKey: 'settings.windowBehavior.awayGuard.image.label',
+    sectionKey: 'settings.awayFromComputer.title',
+    descriptionKey: 'settings.windowBehavior.awayGuard.image.hint',
+    options: privacyScreenImageOptions,
+    aliases: [
+      '隐私屏图片',
+      '隐私画面图片',
+      '自定义图片',
+      '壁纸',
+      'privacy screen image',
+      'cover image',
+    ],
+    isVisible: ({ platform }) => platform === 'darwin',
   },
 });
 

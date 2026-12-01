@@ -112,6 +112,9 @@ import {
 import { LinuxDesktopMute, supportsLinuxMute } from './linuxMute';
 import { readLinuxX11PrivacyInputSupport } from './privacyInput';
 import { PrivacyScreen } from './privacyScreen';
+import { privacyScreenBackgroundUrl } from './privacyScreenBackground';
+import { privacyScreenHtml } from './privacyScreenHtml';
+import { t } from '../i18n.desktop';
 import {
   coverDesktopLockFailure,
   coverRemoteDesktopExit,
@@ -324,6 +327,12 @@ const privacyScreen = new PrivacyScreen(
       .catch((error) => console.error('[remote-desktop] privacy exit lock failed', error));
   },
   pauseInputForPrivacy,
+  undefined,
+  {
+    // Same cover artwork as the away guard (docs/product-rules/privacy-screen.md).
+    html: () =>
+      privacyScreenHtml(t('privacyExit.status'), t('privacyExit.hint'), privacyScreenBackgroundUrl()),
+  },
 );
 let linuxAwayAwake: number | null = null;
 const setLinuxAwayAwake = (awake: boolean) => {

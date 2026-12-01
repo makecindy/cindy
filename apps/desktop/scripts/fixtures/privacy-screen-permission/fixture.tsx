@@ -1,13 +1,15 @@
 import { AwayFromComputerSection } from '../../../src/renderer/components/settings/AwayFromComputerSection';
 import type { AwayGuardState } from '../../../src/shared/awayGuard';
-import { mountPage, subscription } from '../../ui-page/harness';
+import { ctx, mountPage, subscription } from '../../ui-page/harness';
 
+const artwork = ctx.case === 'artwork';
 const state: AwayGuardState = {
   available: true,
-  enabled: false,
-  delaySeconds: null,
-  permission: 'missing',
+  enabled: artwork,
+  delaySeconds: artwork ? 60 : null,
+  permission: artwork ? 'granted' : 'missing',
   permissionAppPath: '/Applications/Cindy Personal.app',
+  image: artwork ? { kind: 'wallpaper', id: 'cindy-whisper' } : { kind: 'default' },
 };
 
 // Simulate the owner's separate decision in System Settings. Opening the pane

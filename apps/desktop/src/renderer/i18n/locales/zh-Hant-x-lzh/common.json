@@ -2558,7 +2558,22 @@
         "hintLinux": "既啟此項，此機不自熄屏，亦不自鎖，離席後以隱私畫面覆之，AI 隨時可於其後作業；有人按鍵或點按即鎖屏，以密碼解之。遠端控制既畢，亦以隱私畫面護此機。",
         "permissionMissing": "隱私畫面未開啟。Cindy 需要系統授權，才能在有人按鍵或點按時鎖定 Mac。",
         "checkFailed": "目前無法確認這台電腦的隱私畫面權限。",
-        "saveFailed": "無法儲存隱私畫面設定。"
+        "saveFailed": "無法儲存隱私畫面設定。",
+        "image": {
+          "label": "隱私畫面之圖",
+          "hint": "以 Cindy 桌布預設或己圖覆之；有人觸機仍即鎖屏。",
+          "choose": "擇圖",
+          "defaultOption": "Cindy 插畫",
+          "customOption": "己圖",
+          "pickFile": "擇檔…",
+          "replaceFile": "易圖…",
+          "preparing": "方備其圖…",
+          "failed": "此圖不可用，請再試。",
+          "done": "畢",
+          "pickerHeading": "隱私畫面之圖",
+          "pickerBody": "擇 Cindy 桌布預設，或用己圖。畫面說明文字仍存。",
+          "invalidImage": "請擇不大於 20 MB、四千萬像素之 PNG、JPEG 或 WebP 圖。"
+        }
       }
     },
     "agentIsland": {
