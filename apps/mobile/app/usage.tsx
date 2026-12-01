@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Stack, useRouter } from 'expo-router';
+import { Stack, useIsFocused, useRouter } from 'expo-router';
 import { Platform, ScrollView } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -17,6 +17,7 @@ export default function UsageScreen() {
   const { colors } = useTheme();
   const router = useRouter();
   const state = useAutomaticUsage();
+  const focused = useIsFocused();
   const title = t('devices.usageTitle');
   const iosVersion = Platform.OS === 'ios' ? Number.parseInt(String(Platform.Version), 10) : 0;
   const canShowWidgetGuide = usageWidgetsSupported && (iosVersion >= 17 || Platform.OS === 'android');
@@ -40,7 +41,7 @@ export default function UsageScreen() {
         ) : undefined} />
       <ScrollView {...simpleScrollInsetProps} contentContainerStyle={{ padding: spacing.lg, gap: spacing.lg }}>
         {state?.kind === 'snapshot'
-          ? <UsageDashboard snapshot={state.snapshot} name={state.deviceName} />
+          ? <UsageDashboard snapshot={state.snapshot} name={state.deviceName} deviceId={state.deviceId} focused={focused} />
           : state?.kind === 'update-desktop'
             ? <MainWindowEmptyState testID="usage.updateDesktop"
                 title={t('devices.usageUpdateDesktopTitle')} copy={t('devices.usageUpdateDesktopCopy')} />

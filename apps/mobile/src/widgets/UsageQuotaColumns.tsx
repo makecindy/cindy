@@ -1,6 +1,9 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useMemo, useState, type ReactElement } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { ANTIGRAVITY_MARK_DATA_URL, isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import { findPluginEngine, isPluginEngineProviderId, usePluginEngines } from '@/session/pluginEngines';
 import { PluginEngineMark } from '@/session/PluginEngineMark';
 import Svg, { ClipPath, Defs, G, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
 import { useTranslation } from 'react-i18next';
@@ -14,6 +17,39 @@ import { fontWeight, iconStroke, spacing, textStyles } from '@/theme/tokens';
 
 type Strings = MobileUsageWidgetSnapshot['strings'];
 const providerMarks = { claude: 'anthropic', codex: 'openai', grok: 'xai', cindy: 'cindy', kimi: undefined };
+
+function PluginQuotaMark({ deviceId, providerId, focused, fallback }: {
+  deviceId: string; providerId: string; focused: boolean; fallback: ReactElement;
+}) {
+  const { invoke, status, getPresenceAvailability } = useDeviceLink();
+  const reader = useMemo(() => createMobileMakerTransport({ deviceId, invoke }), [deviceId, invoke]);
+  const { engines } = usePluginEngines(
+    reader, deviceId, true, focused && status === 'online' && getPresenceAvailability(deviceId) !== false,
+  );
+  const icon = findPluginEngine(engines, providerId)?.iconDataUrl;
+  return icon ? <PluginEngineMark iconDataUrl={icon} /> : fallback;
+}
+
+function QuotaSourceMark({ source, deviceId, focused }: {
+  source: Source; deviceId?: string | null; focused: boolean;
+}) {
+  const { colors } = useTheme();
+  const fallback = <MobileProviderMark name={source.monogram || source.name} color={colors.textPrimary}
+    logoKind={source.logo ? providerMarks[source.logo] : undefined} providerId={source.logo === 'kimi' ? 'kimi-coding' : undefined} />;
+  if (isAntigravityProviderId(source.id, source.detail?.title) || isAntigravityProviderId(source.id, source.name)) {
+    return <PluginEngineMark iconDataUrl={ANTIGRAVITY_MARK_DATA_URL} tint={colors.textPrimary} />;
+  }
+  if (source.logo) return fallback;
+
+  // Desktop quota IDs prefix other computers and suffix pooled accounts. The
+  // reporting computer owns unprefixed sources, even in an all-computers snapshot.
+  const remote = /^remote:([^:]+):(.+)$/.exec(source.id);
+  const owner = remote?.[1] ?? deviceId;
+  const providerId = (remote?.[2] ?? source.id).split(':account:', 1)[0];
+  return owner && isPluginEngineProviderId(providerId)
+    ? <PluginQuotaMark deviceId={owner} providerId={providerId} focused={focused} fallback={fallback} />
+    : fallback;
+}
 
 function resetLabel(source: Source, now: number, strings: Strings, compact: boolean, expired: string) {
   if (source.stale || source.resetsAtMs == null) return source.when;
@@ -73,11 +109,10 @@ function QuotaTube({ source, small, stale, panel, opening }: {
  * `opening` plays the menu bar panel's opening once: rising liquid and numbers counting up,
  * read in the snapshot's `locale`.
  */
-export function UsageQuotaColumns({ sources, strings, compact = false, stale = false, palette = 'widget', opening = false, locale = 'en-US' }: {
-  sources: Source[]; strings: Strings; compact?: boolean; stale?: boolean; palette?: 'widget' | 'panel'; opening?: boolean; locale?: string;
+export function UsageQuotaColumns({ sources, strings, compact = false, stale = false, palette = 'widget', opening = false, locale = 'en-US', deviceId, focused = true }: {
+  sources: Source[]; strings: Strings; compact?: boolean; stale?: boolean; palette?: 'widget' | 'panel'; opening?: boolean; locale?: string; deviceId?: string | null; focused?: boolean;
 }) {
   const { t } = useTranslation();
-  const { colors } = useTheme();
   const s = useThemedStyles(styles);
   const [now, setNow] = useState(Date.now);
   const [availableWidth, setAvailableWidth] = useState(320);
@@ -109,10 +144,7 @@ export function UsageQuotaColumns({ sources, strings, compact = false, stale = f
         {hasCreditUnit && <Text numberOfLines={1} style={s.unit}>{source.reserve ? unit : ' '}</Text>}
         <QuotaTube source={source} small={compact} stale={stale || !!source.stale} panel={palette === 'panel'} opening={opening ? index : undefined} />
         <View style={[s.identity, compact && s.stackedIdentity]}>
-          {isAntigravityProviderId(source.id, source.detail?.title) || isAntigravityProviderId(source.id, source.name)
-            ? <PluginEngineMark iconDataUrl={ANTIGRAVITY_MARK_DATA_URL} tint={colors.textPrimary} />
-            : <MobileProviderMark name={source.monogram || source.name} color={colors.textPrimary}
-                logoKind={source.logo ? providerMarks[source.logo] : undefined} providerId={source.logo === 'kimi' ? 'kimi-coding' : undefined} />}
+          <QuotaSourceMark source={source} deviceId={deviceId} focused={focused} />
           <Text numberOfLines={compact ? 1 : 2} style={[s.name, compact && s.centerName]}>{source.name}</Text>
         </View>
         {!!when && <Text numberOfLines={compact ? 1 : 2} style={[s.when, level === 'crit' && s.quotaResetCrit, level === 'warn' && s.quotaResetWarn]}>{when}</Text>}

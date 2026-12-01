@@ -14,7 +14,8 @@ import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale } from '@/
 export function useAutomaticUsage() {
   const { user, isAuthenticated } = useAuth();
   const store = useSyncExternalStore(subscribeUsageWidgetStore, readUsageWidgetStore, () => null);
-  return automaticUsageState(store, isAuthenticated ? user?.id : undefined);
+  const state = automaticUsageState(store, isAuthenticated ? user?.id : undefined);
+  return state?.kind === 'snapshot' ? { ...state, deviceId: store?.autoDeviceId } : state;
 }
 
 /** Like the widgets: readings an hour old are shown as old, whatever the computer last reported. */
@@ -133,7 +134,7 @@ export function DrawerUsage({ onOpen }: { onOpen(): void }) {
           {staleNotice && <Text style={s.stale} numberOfLines={1}>{staleNotice}</Text>}
           {accounts.length > preview.length && <Text style={s.meta}>+{accounts.length - preview.length}</Text>}
         </View></View>
-      <UsageQuotaColumns sources={preview} strings={snapshot.strings} compact stale={!!staleNotice} palette="panel"
+      <UsageQuotaColumns deviceId={state?.kind === 'snapshot' ? state.deviceId : undefined} sources={preview} strings={snapshot.strings} compact stale={!!staleNotice} palette="panel"
         opening={opening} locale={snapshot.locale} />
     </View> : null}
     {day && state?.kind === 'snapshot' ? <View style={preview.length > 0 ? s.usageDivider : undefined}>
@@ -152,7 +153,9 @@ export function DrawerUsage({ onOpen }: { onOpen(): void }) {
   </Pressable>;
 }
 
-export function UsageDashboard({ snapshot, name }: { snapshot: Snapshot; name?: string }) {
+export function UsageDashboard({ snapshot, name, deviceId, focused = true }: {
+  snapshot: Snapshot; name?: string; deviceId?: string | null; focused?: boolean;
+}) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const s = useThemedStyles(styles);
@@ -171,7 +174,7 @@ export function UsageDashboard({ snapshot, name }: { snapshot: Snapshot; name?: 
       {accounts.length > 0 && <View style={s.card}>
         <View style={s.between}><Text style={s.section}>{t('devices.usagePlans')}</Text>
           {staleNotice && <Text style={s.stale} numberOfLines={1}>{staleNotice}</Text>}</View>
-        <UsageQuotaColumns sources={accounts} strings={strings} stale={!!staleNotice} />
+        <UsageQuotaColumns deviceId={deviceId} focused={focused} sources={accounts} strings={strings} stale={!!staleNotice} />
       </View>}
     <View style={s.card}>
       <View style={s.between}><Text style={s.section}>{usageDayLabel(snapshot, t('session.menu.usage.today'))}</Text>

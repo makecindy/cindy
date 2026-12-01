@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import type { ReactNode } from 'react';
+import { act, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, it, expect, vi } from 'vitest';
 import { ANTIGRAVITY_MARK_PATH } from '@cindy/maker-shared/branding';
 import type { MobileUsageWidgetSnapshot as Snapshot, MobileUsageWidgetSource as Source } from '@cindy/maker-shared/device-link-contract';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { UsageQuotaColumns } from '@/widgets/UsageQuotaColumns';
 import { DrawerUsage, UsageDashboard } from '@/widgets/UsageDashboard';
 
@@ -13,7 +15,13 @@ const sync = vi.hoisted(() => ({ state: null as unknown }));
 vi.mock('@/widgets/usageWidgetSync', () => ({
   automaticUsageState: () => sync.state, readUsageWidgetStore: () => null, subscribeUsageWidgetStore: () => () => {},
 }));
-vi.mock('@/session/MobileProviderMark', () => ({ MobileProviderMark: () => null }));
+const deviceLink = vi.hoisted(() => ({
+  invoke: vi.fn(), status: 'online', getPresenceAvailability: () => true,
+}));
+vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => deviceLink }));
+vi.mock('@/session/MobileProviderMark', () => ({
+  MobileProviderMark: ({ name }: { name: string }) => <span data-monogram={name} />,
+}));
 // Reduce Motion as the phone last reported it; null is "not known yet".
 const motion = vi.hoisted(() => ({ reduced: true as boolean | null }));
 vi.mock('@/hooks/useReduceMotion', () => ({ getCachedReduceMotionEnabled: () => motion.reduced }));
@@ -41,12 +49,14 @@ vi.mock('react-native', () => ({
   View: ({ children, style }: { children?: ReactNode; style?: { backgroundColor?: string } }) =>
     <div data-fill={style?.backgroundColor}>{children}</div>,
   Pressable: ({ children }: { children?: ReactNode }) => <button>{children}</button>,
+  Image: ({ source }: { source: { uri: string } }) => <img alt="" src={source.uri} />,
+  AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
   StyleSheet: { create: (styles: unknown) => styles },
 }));
 // Every theme color resolves to its own token name, so assertions can name colors.
 vi.mock('@/theme', () => ({
   useTheme: () => ({ colors: new Proxy({}, { get: (_, token) => token }) }), useThemedStyles: () => ({}),
-  iconSize: { sm: 16 },
+  iconSize: { sm: 16 }, radius: { micro: 2 },
 }));
 
 const subscription: Source = { id: 'plan', kind: 'subscription', name: 'Claude Pro', logo: null,
@@ -86,6 +96,44 @@ describe('usage overview for different account types', () => {
     expect(html).not.toContain('Cindy balance');
     expect(render('org', [subscription])).not.toContain('devices.usageBudget');
   });
+});
+
+// Unit regression: the card previously ignored the device catalogue. A minimal
+// catalogue reply distinguishes the same engine on two computers and a same-name sibling.
+it('shows the reporting computers’ plugin icons and falls back for a missing image', async () => {
+  const providerId = 'acp-plugin:_ns__local__cindy-qoder-acp:qoder';
+  const icon = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNgAAIAAAUAATHoqMYAAAAASUVORK5CYII=';
+  const remoteIcon = 'data:image/png;base64,AA==';
+  const siblingId = 'acp-plugin:another-qoder:qoder';
+  const entry = { providerId, name: 'Qoder', iconDataUrl: icon };
+  deviceLink.invoke.mockImplementation(async (deviceId: string) => deviceId === 'reporter'
+    ? [entry, { providerId: siblingId, name: 'Qoder' }]
+    : [{ ...entry, iconDataUrl: remoteIcon }]);
+  setMobileAuthOwner('quota-test');
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const source = { ...subscription, name: 'Qoder', monogram: 'Q', value: '93' };
+  try {
+    await act(async () => {
+      root.render(<UsageDashboard deviceId="reporter" snapshot={snapshotOf([
+        { ...source, id: providerId },
+        { ...source, id: `remote:other:${providerId}:account:second` },
+        { ...source, id: siblingId },
+      ])} />);
+    });
+    expect(Array.from(host.querySelectorAll('img'), image => image.getAttribute('src'))).toEqual([icon, remoteIcon]);
+    expect(host.querySelectorAll('[data-monogram="Q"]')).toHaveLength(1);
+    expect(host.textContent).toContain('93%');
+    expect(deviceLink.invoke.mock.calls).toEqual([
+      ['reporter', 'maker:list-plugin-engines', []], ['other', 'maker:list-plugin-engines', []],
+    ]);
+  } finally {
+    await act(async () => root.unmount());
+    setMobileAuthOwner(null);
+    deviceLink.invoke.mockReset();
+    vi.unstubAllGlobals();
+  }
 });
 
 describe('widget quota countdowns', () => {
