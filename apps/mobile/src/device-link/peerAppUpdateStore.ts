@@ -461,6 +461,8 @@ export async function startMobilePeerUpdate(
   if (!reply.ok) {
     const code = peerAppUpdateErrorCode(reply.message);
     if (code === 'PEER_APP_UPDATE_VERSION_CHANGED' || code === 'PEER_APP_UPDATE_NO_UPDATE') {
+      // 目标版本已过期:作废可能还在途的旧查询,确保恢复探测发出新请求而不是复用旧 Promise。
+      dropInflightProbe(deviceId);
       void probeMobilePeerUpdate(invoke, deviceId, { force: true });
     }
     return { ok: false, code: code ?? 'UNREACHABLE' };
@@ -468,6 +470,7 @@ export async function startMobilePeerUpdate(
   const accepted = parsePeerAppUpdateInstallAccepted(reply.result);
   if (!accepted) return { ok: false, code: 'UNREACHABLE' };
 
+  dropInflightProbe(deviceId);
   setEntry(deviceId, {
     kind: 'updating',
     phase: accepted.state,

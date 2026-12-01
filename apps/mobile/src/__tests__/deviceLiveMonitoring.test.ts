@@ -418,6 +418,47 @@ describe('peerAppUpdateStore', () => {
       expect(peerAppUpdateStore.getSnapshot().entries.get(`mac-missing-${state}`)).toEqual({ kind: 'unavailable' });
     },
   );
+
+  // PR #14415 r4760742535: install 返回 VERSION_CHANGED/NO_UPDATE 时若已有在途 status 探测,
+  // 必须作废旧探测并发起新请求,旧探测迟到返回不得覆盖新缓存。
+  it('supersedes an in-flight status probe when install fails with a stale target version', async () => {
+    let resolveStaleProbe!: (value: unknown) => void;
+    const staleProbe = new Promise((resolve) => {
+      resolveStaleProbe = resolve;
+    });
+    const invoke = vi.fn()
+      .mockReturnValueOnce(staleProbe)
+      .mockRejectedValueOnce(new Error('[PEER_APP_UPDATE_VERSION_CHANGED] target changed'))
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'available',
+        currentVersion: '2.3.1',
+        targetVersion: '2.5.0',
+      });
+
+    const firstProbe = probeMobilePeerUpdate(invoke, 'mac-stale-race');
+    const installResult = await startMobilePeerUpdate(invoke, 'mac-stale-race', '2.4.0', '2.3.1');
+    expect(installResult).toEqual({ ok: false, code: 'PEER_APP_UPDATE_VERSION_CHANGED' });
+    // 恢复探测已重新发出新 RPC,而不是复用还在途的 firstProbe。
+    expect(invoke).toHaveBeenCalledTimes(3);
+    await Promise.resolve();
+    expect(peerAppUpdateStore.getSnapshot().entries.get('mac-stale-race')).toMatchObject({
+      kind: 'available',
+      targetVersion: '2.5.0',
+    });
+
+    resolveStaleProbe({
+      version: PEER_APP_UPDATE_VERSION,
+      state: 'available',
+      currentVersion: '2.3.1',
+      targetVersion: '2.4.0',
+    });
+    await firstProbe;
+    expect(peerAppUpdateStore.getSnapshot().entries.get('mac-stale-race')).toMatchObject({
+      kind: 'available',
+      targetVersion: '2.5.0',
+    });
+  });
 });
 
 describe('machineStatusPresentation', () => {
