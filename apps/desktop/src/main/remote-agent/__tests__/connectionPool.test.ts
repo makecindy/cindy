@@ -1704,6 +1704,187 @@ describe('remote connection pool with a real host', () => {
     expect(scenario.started).toHaveLength(3);
   });
 
+  // Reconnect-upgrade/downgrade regression (unit): real Session + beforeTurn +
+  // startRemoteAgentSession + createRemoteAgentHost across idle release and
+  // reconnect when the peer gains or loses setWritableDirs.
+  it('keeps beforeTurn writableDirs working after idle reconnect to an upgraded peer and skips removed methods on downgrade', async () => {
+    limits = { perDevice: 16, total: 64 };
+    const pool = newPool();
+    let peerSupportsWritableDirs = false;
+    const baseCapabilities = {
+      switchModel: { supported: false, reason: 'sdk-missing' as const },
+      availableModels: [],
+      hasFastMode: false,
+      effort: { supported: false, reason: 'sdk-missing' as const },
+      effortLevels: [],
+      reasoningDisplay: [],
+      permissionModes: [],
+      setPermissionModeMidSession: { supported: true as const },
+      multimodal: { text: { supported: true as const }, image: { supported: false as const, reason: 'sdk-missing' as const }, file: { supported: true as const } },
+      fork: { supported: false as const, reason: 'sdk-missing' as const },
+      rewind: { supported: false as const, reason: 'sdk-missing' as const },
+      abort: { supported: true as const },
+      sameTurnSteer: { supported: false as const, reason: 'sdk-missing' as const },
+      memory: { supported: { supported: false as const, reason: 'sdk-missing' as const } },
+      extraDirs: { supported: false as const, reason: 'not-implemented' as const },
+      writableDirs: { supported: false as const, reason: 'not-implemented' as const },
+    };
+    const hostWithUpgrade = createRemoteAgentHost({
+      readLimits: () => limits,
+      isAgentAvailable: () => true,
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: hostRoot,
+      startHosted: async (input) => fakeAgent(input),
+      pluginEngines: {
+        isOffered: (providerId) => providerId === 'acp-plugin:p:h',
+        start: async (input) => {
+          const inner = fakeAgent({ ...input, kind: 'pi' });
+          const caps = {
+            ...baseCapabilities,
+            writableDirs: peerSupportsWritableDirs
+              ? { supported: true as const }
+              : { supported: false as const, reason: 'not-implemented' as const },
+          };
+          return {
+            ...inner,
+            agentKind: 'acp' as const,
+            get negotiatedCapabilities() {
+              return caps;
+            },
+            ...(peerSupportsWritableDirs
+              ? {
+                  async setWritableDirs(dirs: string[]) {
+                    scenario.calls.push({ method: 'setWritableDirs', args: [dirs] });
+                  },
+                }
+              : {}),
+          };
+        },
+      },
+    });
+    const prevHost = host;
+    host = hostWithUpgrade;
+    const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const extraWritable = path.join(root, 'writable-extra');
+    fs.mkdirSync(extraWritable, { recursive: true });
+    let appliedWritableDirs: string[] = [];
+    const handle = await startRemoteAgentSession('acp', {
+      sessionId: randomUUID(),
+      workingDir: project,
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:p:h',
+    } as StartSessionOptions, deps(pool));
+    opened.push(handle);
+    const session = new Session({
+      id: 'acp-upgrade-reconnect',
+      agentKind: 'acp',
+      agentDeviceId: 'provider-device',
+      workDir: project,
+      handle,
+      capabilities: baseCapabilities,
+      logger,
+      turnStallMs: 0,
+      beforeTurn: async (sess) => {
+        if (sess.capabilities.writableDirs?.supported) {
+          await sess.setWritableDirs(appliedWritableDirs);
+        }
+      },
+    });
+    try {
+      // Turn 1: old peer without setWritableDirs.
+      expect(session.capabilities.writableDirs?.supported).toBe(false);
+      expect(await session.send('turn-1')).toMatchObject({ accepted: true });
+      await vi.waitFor(() => expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done' }));
+
+      // Idle release, then peer upgrades to advertise writableDirs + setWritableDirs.
+      await sleep(5);
+      expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
+      peerSupportsWritableDirs = true;
+
+      // Turn 2 triggers reconnect and updates capabilities + handle methods.
+      expect(await session.send('turn-2')).toMatchObject({ accepted: true });
+      await vi.waitFor(() => expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done' }));
+      expect(session.capabilities.writableDirs?.supported).toBe(true);
+
+      // Turn 3: beforeTurn sees writableDirs.supported === true and must succeed.
+      appliedWritableDirs = [extraWritable];
+      expect(await session.send('turn-3')).toMatchObject({ accepted: true });
+      await vi.waitFor(() => expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done' }));
+      expect(scenario.calls.filter((call) => call.method === 'setWritableDirs')).toHaveLength(1);
+
+      // Idle release again, then peer downgrades (loses setWritableDirs):
+      // capability flips back to false so beforeTurn skips setWritableDirs.
+      await sleep(5);
+      expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
+      peerSupportsWritableDirs = false;
+      expect(await session.send('turn-4')).toMatchObject({ accepted: true });
+      await vi.waitFor(() => expect(session.getObservedCurrentTurnTerminal()).toMatchObject({ kind: 'done' }));
+      expect(session.capabilities.writableDirs?.supported).toBe(false);
+      expect(scenario.calls.filter((call) => call.method === 'setWritableDirs')).toHaveLength(1);
+    } finally {
+      await session.close();
+      await hostWithUpgrade.dispose();
+      host = prevHost;
+    }
+  });
+
+  // PR #13354 review (unit): when the initial connection advertised
+  // setWritableDirs (firstStarted.methods contains it), updating writableDirs
+  // and reconnecting to a downgraded peer lacking setWritableDirs must use the
+  // reconnected peer's methods in reapply() instead of calling setWritableDirs
+  // on the older peer and failing reconnect.
+  it('skips setWritableDirs in reapply when initial peer supported it but reconnected peer does not', async () => {
+    limits = { perDevice: 16, total: 64 };
+    const pool = newPool();
+    let peerSupportsWritableDirs = true;
+    const hostWithDowngrade = createRemoteAgentHost({
+      readLimits: () => limits,
+      isAgentAvailable: () => true,
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot: hostRoot,
+      startHosted: async (input) => {
+        const inner = fakeAgent(input);
+        return {
+          ...inner,
+          ...(peerSupportsWritableDirs
+            ? {
+                async setWritableDirs(dirs: string[]) {
+                  scenario.calls.push({ method: 'setWritableDirs', args: [dirs] });
+                },
+              }
+            : {}),
+        };
+      },
+    });
+    const prevHost = host;
+    host = hostWithDowngrade;
+    const extraWritable = path.join(root, 'writable-downgrade');
+    fs.mkdirSync(extraWritable, { recursive: true });
+    try {
+      const a = await start(pool);
+      const events = watch(a);
+      await ask(a, events, 'first');
+      // Mutate writableDirs while connected so writableDirs !== openedDirs.writableDirs.
+      await a.setWritableDirs!([extraWritable]);
+      expect(scenario.calls.filter((call) => call.method === 'setWritableDirs')).toHaveLength(1);
+
+      // Idle release, then reconnect to a downgraded peer without setWritableDirs.
+      await sleep(5);
+      expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
+      peerSupportsWritableDirs = false;
+      expect(await ask(a, events, 'after-downgrade')).toBe('ok:after-downgrade');
+      expect(a.setWritableDirs).toBeUndefined();
+      expect(scenario.calls.filter((call) => call.method === 'setWritableDirs')).toHaveLength(1);
+    } finally {
+      await hostWithDowngrade.dispose();
+      host = prevHost;
+    }
+  });
+
   // #12552: real controller + host admission, unit. #6483 covered a lost
   // close but expected the old host's limit rejection. A new host can finish
   // this exact idle session before replacing it, even if every close RPC drops.
@@ -1964,6 +2145,76 @@ describe('remote connection pool with a real host', () => {
     return dir;
   };
   const lastExtraDirs = () => scenario.calls.filter((call) => call.method === 'setExtraDirs').at(-1)!.args[0] as string[];
+
+  it('deduplicates confirmed extraDirs only on the live connection and retries after failure', async () => {
+    const pool = newPool();
+    const handle = await start(pool);
+    const events = watch(handle);
+    const first = dirWith('first');
+    const second = dirWith('second');
+    const library = dirWith('library');
+    const otherLibrary = dirWith('other-library');
+    const calls = () => scenario.calls.filter(({ method }) => method === 'setExtraDirs');
+
+    await handle.setExtraDirs!([first], library);
+    await handle.setExtraDirs!([first], library);
+    expect(calls()).toHaveLength(1);
+
+    const changes = [
+      { dirs: [first, second], root: library },
+      { dirs: [second, first], root: library },
+      { dirs: [first], root: library },
+      { dirs: [first], root: otherLibrary },
+      { dirs: [first], root: null },
+    ];
+    for (const [index, change] of changes.entries()) {
+      await handle.setExtraDirs!(change.dirs, change.root);
+      await handle.setExtraDirs!(change.dirs, change.root);
+      expect(calls()).toHaveLength(index + 2);
+    }
+
+    scenario.failSetExtraDirs = 1;
+    await expect(handle.setExtraDirs!([second], null)).rejects.toThrow();
+    await handle.setExtraDirs!([first], null);
+    await handle.setExtraDirs!([second], null);
+    await handle.setExtraDirs!([second], null);
+    expect(calls()).toHaveLength(9);
+    await handle.setExtraDirs!([second], null, undefined, { rollback: true });
+    expect(calls()).toHaveLength(10);
+
+    await sleep(5);
+    expect(await pool.releaseForRetry(member('other', 0, false))).toBe(true);
+    await ask(handle, events, 'reconnect');
+    const before = calls().length;
+    await handle.setExtraDirs!([second], null);
+    await handle.setExtraDirs!([second], null);
+    expect(calls()).toHaveLength(before + 1);
+  });
+
+  it('does not use an extraDirs confirmation after overlapping updates', async () => {
+    const handle = await start(undefined);
+    const first = dirWith('first');
+    const second = dirWith('second');
+    let releaseFirst: (() => void) | undefined;
+    intercept = (request) => {
+      if (releaseFirst || request.op !== 'call' || request.method !== 'setExtraDirs') return undefined;
+      return new Promise((resolve) => {
+        releaseFirst = () => resolve(host.handle(CONTROLLER, request).then((value) => value ?? null));
+      });
+    };
+    const older = handle.setExtraDirs!([first]);
+    await vi.waitFor(() => expect(releaseFirst).toBeDefined());
+    try {
+      await handle.setExtraDirs!([second]);
+    } finally {
+      releaseFirst!();
+      await older;
+    }
+    await handle.setExtraDirs!([second]);
+    const calls = scenario.calls.filter(({ method }) => method === 'setExtraDirs');
+    expect(calls).toHaveLength(3);
+    expect(calls[2].args).toEqual(calls[0].args);
+  });
   /** 让对方 Agent 按虚拟路径读文件。 */
   const readVirtual = (handle: AgentSessionHandle, watcher: ReturnType<typeof watch>, file: string) => {
     catTarget = file;
@@ -2040,5 +2291,57 @@ describe('remote connection pool with a real host', () => {
     await sleep(5);
     await start(pool);
     expect(a.getUsageSnapshot()).toEqual(usage);
+  });
+
+  // 生产入口：真实 startRemoteAgentSession ↔ createRemoteAgentHost 经 /mcp/cindy_exec 启动后台命令。
+  // 2026-11-30 事故回归：后台工作命令自然退出后自动通过 backgroundContinuation 唤醒会话，
+  // 且用户调用 abort() 后停止前启动的旧作业不再误唤醒。
+  it('auto-wakes the session when a cindy_exec background job exits and suppresses pre-abort jobs after abort()', async () => {
+    const sessionId = randomUUID();
+    const dispatched: Array<{ sessionId: string; clientId: string; message: string }> = [];
+    const handle = await startRemoteAgentSession('claude-code', {
+      sessionId,
+      workingDir: project,
+      model: 'm1',
+    } as StartSessionOptions, {
+      ...deps(undefined),
+      backgroundContinuation: {
+        dispatch: async (input) => {
+          input.assertDispatchCurrent?.();
+          dispatched.push({ sessionId: input.sessionId, clientId: input.clientId, message: input.message });
+          return { ok: true, queuedMessageId: input.clientId };
+        },
+      },
+    });
+    opened.push(handle);
+    const events = watch(handle);
+    const goFile = path.join(project, 'bg.go');
+    fs.rmSync(goFile, { force: true });
+
+    const startedText = await ask(handle, events, 'bg');
+    const firstId = /ID: (bash_[0-9a-f]+)/.exec(startedText)?.[1];
+    expect(firstId).toBeTruthy();
+    expect(startedText).toContain('notified automatically when it finishes');
+
+    fs.writeFileSync(goFile, 'go');
+    await vi.waitFor(() => {
+      expect(dispatched).toHaveLength(1);
+    }, { timeout: 5_000 });
+    expect(dispatched[0]).toMatchObject({ sessionId });
+    expect(dispatched[0]!.message).toContain(firstId!);
+    expect(dispatched[0]!.message).toContain('exit code 0');
+
+    // Start a second background job, then abort before it finishes: it must NOT wake the session.
+    fs.rmSync(goFile, { force: true });
+    const secondText = await ask(handle, events, 'bg');
+    const secondId = /ID: (bash_[0-9a-f]+)/.exec(secondText)?.[1];
+    expect(secondId).toBeTruthy();
+    await handle.abort();
+    fs.writeFileSync(goFile, 'go');
+    await vi.waitFor(async () => {
+      const output = await ask(handle, events, `read ${secondId}`);
+      expect(output).toContain('<status>completed</status>');
+    }, { timeout: 5_000 });
+    expect(dispatched).toHaveLength(1);
   });
 });

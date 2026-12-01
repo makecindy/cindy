@@ -10,6 +10,7 @@ const fake = vi.hoisted(() => ({
   windows: [] as any[],
   sessions: [] as any[],
   loadFailure: false,
+  loadStalled: false,
   info: vi.fn(),
   warn: vi.fn(),
 }));
@@ -59,6 +60,8 @@ vi.mock('electron', () => ({
     loadURL = vi.fn(async (url: string) => {
       this.webContents.mainFrame.url = url;
       if (fake.loadFailure) throw new Error('load failed');
+      if (fake.loadStalled) return new Promise<void>(() => {});
+      this.webContents.emit('did-finish-load');
     });
     isDestroyed() {
       return this.destroyed;
@@ -83,6 +86,7 @@ const event = (window: any) =>
 beforeEach(() => {
   fake.windows.length = fake.sessions.length = 0;
   fake.loadFailure = false;
+  fake.loadStalled = false;
   fake.info.mockReset();
   fake.warn.mockReset();
   vi.stubGlobal('DESKTOP_CAPTURE_VITE_DEV_SERVER_URL', 'http://localhost:9988/');
@@ -273,6 +277,42 @@ it.each(['timeout', 'load'])('bounds %s failure without recreating a process', a
   expect(vi.getTimerCount()).toBe(0);
 });
 
+// #14019 / unit: start the real file host with a hanging navigation or a loaded
+// renderer that never registers. The existing timeout test only sees a generic
+// stop and cannot diagnose which wait consumed the 10-second budget.
+it.each([
+  { stage: 'load-page', loadStalled: true },
+  { stage: 'register-renderer', loadStalled: false },
+])('reports the file transfer window timeout at $stage', async ({ stage, loadStalled }) => {
+  vi.useFakeTimers();
+  fake.loadStalled = loadStalled;
+  const failed = vi.fn();
+  const owner = new DesktopCaptureWindow(failed, 'files');
+  const outcome = owner.start().then(() => 'ready', (error: Error) => error.message);
+  if (!loadStalled) {
+    fake.windows[0].webContents.emit('preload-error', {}, '/fixture/private/preload.js',
+      new Error('Failed to read file:///fixture/private/transfer.cindy'));
+    expect(fake.warn).toHaveBeenCalledExactlyOnceWith('file transfer window preload failed', {
+      id: fake.windows[0].id, stage, elapsedMs: expect.any(Number),
+    });
+  }
+  await vi.advanceTimersByTimeAsync(9_999);
+  expect(owner.contents).toBe(fake.windows[0].webContents);
+  expect(failed).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await outcome).toBe(`FILE_PEER_WINDOW_READY_TIMEOUT stage=${stage}`);
+  expect(fake.warn).toHaveBeenCalledWith('file transfer window startup failed', {
+    id: fake.windows[0].id,
+    stage,
+    reason: 'timeout',
+    elapsedMs: expect.any(Number),
+  });
+  expect(fake.windows).toHaveLength(1);
+  expect(fake.windows[0].destroyed).toBe(true);
+  expect(failed).toHaveBeenCalledTimes(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it('denies app display/legacy capture while preserving physical microphone and camera', () => {
   const ses = {
     setDisplayMediaRequestHandler: vi.fn(),
@@ -403,6 +443,14 @@ it.each(['files', 'direct'] as const)('keeps %s transport separate and denies ca
   expect(win.webContents.mainFrame.url).toBe(`http://localhost:9988/index.html?mode=${mode}`);
   owner.registered(event(win));
   await ready;
+  if (mode === 'files') {
+    expect(fake.info.mock.calls.filter(([message]) => message.startsWith('file transfer'))).toEqual([
+      ['file transfer window starting', { stage: 'create-window' }],
+      ['file transfer window loading', { id: win.id, stage: 'load-page', elapsedMs: expect.any(Number) }],
+      ['file transfer window page loaded', { id: win.id, stage: 'load-page', elapsedMs: expect.any(Number) }],
+      ['file transfer window ready', { id: win.id, stage: 'register-renderer', elapsedMs: expect.any(Number) }],
+    ]);
+  }
   const check = ses.setPermissionCheckHandler.mock.calls[0][0];
   expect(check(win.webContents, 'media', '', {})).toBe(false);
   expect(check(win.webContents, 'display-capture', '', {})).toBe(false);

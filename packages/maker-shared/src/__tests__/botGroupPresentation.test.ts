@@ -7,6 +7,7 @@ import {
   botGroupNoticeVariant,
   botGroupPlanFollowUp,
   botGroupPlanStepState,
+  canMentionAllInBotGroup,
   canSkipBotGroupPlanStep,
   isBotGroupDivisionBlocked,
   mergeBotGroupMessages,
@@ -16,11 +17,15 @@ import {
   chatGroupHumanDisplayName,
   chatGroupMemberName,
   chatGroupMembership,
+  groupAssistantComputerOptions,
   chatGroupOwnerName,
   botGroupNewMessageCount,
+  findFirstUnreadBotGroupMessageId,
+  hasUnreadBotGroupMessages,
   botGroupActivityAt,
   collapseBotGroupMemberJoined,
-  latestBotGroupMessage,
+  botGroupListMessage,
+  botGroupListTaskTitle,
   botGroupCodeRefLabel,
   describeBotGroupThreadRootFallback,
   extractBotGroupThreadCodeRefsFromMessages,
@@ -35,6 +40,16 @@ import { buildBotGroupQuoteCard } from '../botGroupQuote.js';
 import { buildBotGroupLiveTaskCard } from '../botGroupTask.js';
 import { chatGroupTalkRouteKey, groupLaneOfRouteKey, isChatOnlyGroupLane, BOT_GROUP_RUNTIME_FAILURE_CODES, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
 
+// Unit: the settings selector used to display ID-only legacy rows verbatim. Resolve only
+// the eligible IDs and keep unnamed choices distinguishable even when the snapshot reorders.
+it('labels eligible group computers from the directory without changing their routing IDs', () => {
+  const computers = ['c', 'a', 'b'].map(id => ({ id, name: id }));
+  const directory = [{ deviceId: 'b', name: 'Studio' }, { deviceId: 'other', name: 'Laptop' }];
+  const expected = [{ id: 'c', name: 'Computer (2)' }, { id: 'a', name: 'Computer (1)' }, { id: 'b', name: 'Studio' }];
+  expect(groupAssistantComputerOptions(computers, directory, 'Computer')).toEqual(expected);
+  expect(groupAssistantComputerOptions(computers.reverse(), directory, 'Computer')).toEqual(expected.reverse());
+});
+
 describe('group list activity', () => {
   it('keeps creation as a floor without treating settings edits as activity', () => {
     const group = { createdAt: 20, updatedAt: 100, lastMessage: null };
@@ -45,16 +60,37 @@ describe('group list activity', () => {
     expect(botGroupActivityAt({ createdAt: 20, lastMessage: { createdAt: NaN } })).toBe(20);
   });
 
-  it('selects topics and shared notices by exact server position without mutating the snapshot', () => {
-    const main = { seq: '9007199254740992', deleted: false, threadRootId: null };
-    const topic = { ...main, seq: '9007199254740993', threadRootId: 'root' };
-    const joined = { ...main, seq: '9007199254740994', origin: 'system' };
-    const deleted = { ...main, seq: '9007199254740995', deleted: true };
-    const messages = Object.freeze([main, deleted, topic]);
-    expect(latestBotGroupMessage(messages)).toBe(topic);
-    expect(latestBotGroupMessage([joined, ...messages])).toBe(joined);
-    expect(latestBotGroupMessage([deleted])).toBeUndefined();
-    expect(latestBotGroupMessage([])).toBeUndefined();
+  // Rule: bot-group-chat.md「群里显示什么」第 1–2 条. Regression: a teammate's English task reply inside a
+  // topic became an external group's row (2026-12-01). Each row below is newer than the human message and
+  // must not replace it; the reader sees what was said to the group.
+  it('quotes the newest thing said to the group, never topic replies, task progress or private notices', () => {
+    const human = { seq: '9007199254740992', deleted: false, threadRootId: null, author: { kind: 'human' },
+      content: [{ type: 'text', text: '周五前能合吗' }] };
+    const at = (seq: number, extra: object) => ({ ...human, seq: String(9007199254740992n + BigInt(seq)), author: { kind: 'bot' }, ...extra });
+    const notSaid = {
+      topicReply: at(1, { threadRootId: 'card', content: [{ type: 'text', text: "Bobo hasn't answered about the Firebase setup yet" }] }),
+      workRecordOnly: at(2, { content: [{ type: 'card', namespace: 'cindy.work-record', schemaRevision: 1, fallback: '',
+        data: { groupId: 'g', executionId: 'e', sessionId: 's', clientId: 'c' } }] }),
+      capabilityNotice: at(3, { content: [{ type: 'card', namespace: 'cindy.capability-notice', schemaRevision: 1, fallback: '附件下载失败',
+        data: { code: 'ATTACHMENTS_DOWNLOAD_FAILED' } }] }),
+      assistantNotice: at(4, { origin: 'bot', content: [{ type: 'card', namespace: 'cindy.group-assistant', schemaRevision: 1, fallback: 'x',
+        data: { type: 'executor_unavailable', requesterId: 'someone-else' } }] }),
+      replyFailed: at(5, { origin: 'integration', content: [{ type: 'card', namespace: 'cindy.group-notice', schemaRevision: 1,
+        fallback: '阿布 没有回复成功', data: { noticeCode: 'member-failed' } }] }),
+      deleted: at(6, { deleted: true }),
+    };
+    for (const [name, message] of Object.entries(notSaid)) {
+      expect(botGroupListMessage(Object.freeze([human, message])), name).toBe(human);
+    }
+    const task = at(7, { content: [{ type: 'card', namespace: 'cindy.task', schemaRevision: 2, fallback: '[任务] 修登录 · 进行中 · English progress',
+      data: { taskId: 'task-1', deviceId: null, title: '修登录', state: 'running', requesterName: '小满', botName: '阿布' } }] });
+    const joined = at(8, { origin: 'system', author: { kind: 'system' }, content: [{ type: 'card', namespace: 'cindy.membership', schemaRevision: 1,
+      fallback: '', data: { type: 'member.joined', actorId: 'a', displayName: 'Taylor' } }] });
+    expect(botGroupListMessage([human, task, notSaid.topicReply])).toBe(task);
+    expect(botGroupListTaskTitle(task)).toBe('修登录');
+    expect(botGroupListMessage([task, joined, notSaid.replyFailed])).toBe(joined);
+    expect(botGroupListMessage(Object.values(notSaid))).toBeUndefined();
+    expect(botGroupListMessage([])).toBeUndefined();
   });
 });
 
@@ -92,6 +128,60 @@ it.each([undefined, 'root'])('counts delayed capability notices in their lane (%
     { ...notice, threadRootId: threadRootId ? undefined : 'other' },
   ] as BotGroupMessageView[];
   expect(botGroupNewMessageCount(excluded, 10, threadRootId)).toBe(0);
+});
+
+describe('group main timeline unread boundary', () => {
+  const row = (id: string, sequence: number, overrides: Partial<BotGroupMessageView> & { pending?: boolean } = {}) => ({
+    id, sequence, kind: 'message' as const, authorKind: 'bot' as const, authorBotId: 'mimi', authorName: 'Mimi',
+    content: id, mentions: { all: false, botIds: [] }, noticeCode: null, planId: null, files: [], attachments: [],
+    createdAt: sequence * 1000, ...overrides,
+  });
+
+  it('finds the first incoming message after a sequence or time boundary only when earlier real messages exist', () => {
+    const messages = [
+      row('sys', 1, { kind: 'notice', authorKind: 'system' }),
+      row('read', 2, { authorKind: 'user', isSelf: true, createdAt: 2000 }),
+      row('deleted', 3, { deleted: true, createdAt: 3000 }),
+      row('mine', 4, { authorKind: 'user', isSelf: true, createdAt: 4000 }),
+      row('first-unread', 5, { authorKind: 'user', isSelf: false, createdAt: 5000 }),
+      row('second-unread', 6, { createdAt: 6000 }),
+    ];
+    expect(hasUnreadBotGroupMessages(messages, { kind: 'sequence', sequence: '2', throughSequence: 6n })).toBe(true);
+    expect(findFirstUnreadBotGroupMessageId(messages, { kind: 'sequence', sequence: '2', throughSequence: 6n })).toBe('first-unread');
+    expect(findFirstUnreadBotGroupMessageId(messages, { kind: 'time', at: 2000, throughSequence: 6n })).toBe('first-unread');
+    expect(findFirstUnreadBotGroupMessageId(messages, { kind: 'sequence', sequence: '6', throughSequence: 6n })).toBeNull();
+    expect(findFirstUnreadBotGroupMessageId(messages, null)).toBeNull();
+  });
+
+  it('omits the divider when no earlier real message sits above the first unread row', () => {
+    const onlyUnread = [
+      row('sys', 1, { kind: 'notice', authorKind: 'system' }),
+      row('u1', 2, { createdAt: 2000 }),
+      row('u2', 3, { createdAt: 3000 }),
+    ];
+    expect(hasUnreadBotGroupMessages(onlyUnread, { kind: 'sequence', sequence: '0', throughSequence: 3n })).toBe(true);
+    expect(findFirstUnreadBotGroupMessageId(onlyUnread, { kind: 'sequence', sequence: '0', throughSequence: 3n })).toBeNull();
+
+    // Once an earlier read page is prepended, the true boundary appears above u1.
+    const withEarlier = [row('old', 1, { createdAt: 1000 }), row('u1', 2, { createdAt: 2000 })];
+    expect(findFirstUnreadBotGroupMessageId(withEarlier, { kind: 'sequence', sequence: '1', throughSequence: 2n })).toBe('u1');
+  });
+
+  it('supports BigInt server sequences, plan cards, capability notices, and ignores pending/thread/malformed inputs', () => {
+    const messages = [
+      row('read', 1, { serverSequence: '9007199254740992' }),
+      row('thread-reply', 2, { serverSequence: '9007199254740993', threadRootId: 'read' }),
+      row('optimistic', 3, { serverSequence: '9007199254740994', pending: true }),
+      row('plan', 4, { serverSequence: '9007199254740995', kind: 'plan', planId: 'p1' }),
+    ];
+    expect(findFirstUnreadBotGroupMessageId(messages, { kind: 'sequence', sequence: '9007199254740992', throughSequence: 9007199254740995n })).toBe('plan');
+    expect(findFirstUnreadBotGroupMessageId(messages, { kind: 'sequence', sequence: 'not-a-seq', throughSequence: 9007199254740995n })).toBeNull();
+    const withCapability = [
+      row('read', 1),
+      row('cap', 2, { kind: 'notice', authorKind: 'bot', capabilityNoticeCode: 'GROUP_AUTHORIZATION_REQUIRED' }),
+    ];
+    expect(findFirstUnreadBotGroupMessageId(withCapability, { kind: 'sequence', sequence: '1', throughSequence: 2n })).toBe('cap');
+  });
 });
 
 describe('server group membership affordances', () => {
@@ -167,6 +257,9 @@ describe('execution failures are a projection of the current snapshot', () => {
     expect(projectBotGroupExecutionFailures([source], [])).toEqual([source]);
     expect(projectBotGroupExecutionFailures([source], [{ ...failure, epoch: 2, code: 'QUOTA_EXCEEDED' }])[1])
       .toMatchObject({ id: 'execution-failure:run:2', runtimeFailureCode: 'QUOTA_EXCEEDED' });
+    const diagnostic = { stage: 'runtime' as const, httpStatus: 400, errorCode: 'context_length_exceeded', summary: 'context too long', recordedAt: 100 };
+    expect(projectBotGroupExecutionFailures([source], [{ ...failure, localDiagnostic: diagnostic }])[1])
+      .toMatchObject({ runtimeFailureDiagnostic: diagnostic });
     expect(projectBotGroupExecutionFailures([], [failure])).toEqual([]);
   });
 });
@@ -261,9 +354,24 @@ describe('bot group copy variants (shared by desktop and phone)', () => {
   it('names only the refusals the user can act on', () => {
     expect(botGroupErrorVariant('PLAN_OPEN')).toBe('planOpen');
     expect(botGroupErrorVariant('MENTION_UNAVAILABLE')).toBe('mentionUnavailable');
+    expect(botGroupErrorVariant('ALL_HUMANS_MENTION_FORBIDDEN')).toBe('allHumansMentionForbidden');
     expect(botGroupErrorVariant('INTERNAL')).toBeNull();
     expect(botGroupErrorVariant('constructor' as BotGroupErrorCode)).toBeNull();
     expect(botGroupErrorVariant(undefined)).toBeNull();
+  });
+
+  it('defaults @everyone to owners and admins and allows all members when enabled', () => {
+    const member = (role: 'owner' | 'admin' | 'member'): BotGroupMemberView => ({
+      botId: 'me', actorId: 'me', actorKind: 'human', isSelf: true, isOwned: true, role,
+      name: 'Me', avatar: '', avatarColor: '', status: 'active',
+    });
+    expect(canMentionAllInBotGroup({ serverBacked: false, members: [member('member')] })).toBe(true);
+    expect(canMentionAllInBotGroup({ serverBacked: true, supportsMemberMentionAll: false, allowMemberMentionAll: false, members: [member('member')] })).toBe(true);
+    expect(canMentionAllInBotGroup({ serverBacked: true, supportsMemberMentionAll: true, members: [member('member')] })).toBe(false);
+    expect(canMentionAllInBotGroup({ serverBacked: true, supportsMemberMentionAll: true, allowMemberMentionAll: false, members: [member('member')] })).toBe(false);
+    expect(canMentionAllInBotGroup({ serverBacked: true, supportsMemberMentionAll: true, allowMemberMentionAll: true, members: [member('member')] })).toBe(true);
+    expect(canMentionAllInBotGroup({ serverBacked: true, supportsMemberMentionAll: true, allowMemberMentionAll: false, members: [member('admin')] })).toBe(true);
+    expect(canMentionAllInBotGroup({ serverBacked: true, supportsMemberMentionAll: true, allowMemberMentionAll: false, members: [member('owner')] })).toBe(true);
   });
 });
 
@@ -615,11 +723,11 @@ describe('in-group thread index filtering and quiet unread projection', () => {
             taskId: 'task-1',
             deviceId: 'dev-1',
             title: 'Ship fix',
-            state: 'done',
+            state: 'idle',
             requesterName: 'Alice',
             botName: 'Cindy',
             prUrl: 'https://github.com/makecindy/cindy/pull/13097',
-          }, { task: 'Task', untitled: 'Task', states: { running: 'Running', waiting: 'Waiting', done: 'Done', failed: 'Failed', stopped: 'Stopped' } }),
+          }, { task: 'Task', untitled: 'Task', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
         ],
       },
       // Older reply: quoted link is ignored, real older PR & issue are collected.

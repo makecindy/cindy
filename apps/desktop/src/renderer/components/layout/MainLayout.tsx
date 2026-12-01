@@ -1,4 +1,5 @@
 import { useRightSidebarMaximizeEscape } from './useRightSidebarMaximizeEscape';
+import { useRememberedPluginMaximize } from './useRememberedPluginMaximize';
 import { toast } from '@/lib/toast';
 import { openSettingsNavigation } from '@/lib/settingsNavigation';
 import { FirstRunGuide } from '@/features/first-run-guide/FirstRunGuide';
@@ -7,8 +8,9 @@ import { PerformanceTrace, openPerformanceTrace } from '@/components/performance
 import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
 import { usePluginUiWindowCandidates, PluginUiSlotControls } from '@/cindy-brain/PluginUiContributions';
 import { installedGhostStoragePart, resolvePluginInstanceQuery } from '../../../shared/pluginIdentity';
+import { pluginEngineSettingsPath } from '../../../shared/pluginEngines';
 import { drainPendingDeepLinks } from '@/lib/pendingDeepLinks';
-import { ChatInviteHost, reportMalformedChatInvite, requestChatInvite } from '@/features/bots/ChatInviteHost';
+import { ChatInviteHost, reportMalformedChatInvite, requestChatInvite, requestPublicGroup } from '@/features/bots/ChatInviteHost';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { buildSharedTaskInvitationLink, isSharedTaskPeer } from '@cindy/device-link';
 import { JoinSharedTaskDialog } from '@/features/device-link/JoinSharedTaskDialog';
@@ -447,28 +449,7 @@ export function MainLayout() {
   // 经 Outlet context 下发给聊天视图 —— 折叠态的展开入口要留守面板消失的那一侧。
   const rightSidebarSide: 'left' | 'right' = rightResizeEdge === 'left' ? 'right' : 'left';
 
-  // host 端 resize 期间(左栏 / RSB resize handle 被拖)给 document.body 挂
-  // `resizing-pane` class,globals.css 据此让所有 RSB 内置 webview wrapper
-  // (`#browser-webview-pool` + `[data-pool-tab-id]`)pointer-events: none。
-  //
-  // 必要原因:Electron `<webview>` 是独立 webContents,host 端的 pointer 移到
-  // webview 区域后,guest 接管 mousemove,host 全局 document pointermove 监听
-  // 收不到事件 → resize handler 卡住(2026-07-01 用户实测:RSB 浏览器 tab
-  // 拖不动 resize handle)。pointer-events: none 让 host 端事件穿过 webview
-  // 不命中,guest 也不收,host pointermove 能正常拿到。
-  //
-  // 用 useEffect 同步 body class —— 不直接 inline 写,因为 MainLayout 不直接
-  // 渲染 webview wrapper(pool 是 vanilla DOM,React 跟它没引用);CSS 规则在
-  // globals.css 里基于 body class 选 wrapper 是最简单的路径。
-  useEffect(() => {
-    // 左栏拖宽期间 webview 指针穿透;内容区缝把手/拖面板期间的同款 class 由
-    // 引擎(LayoutRoot RootDivider / PanelDragController)自己挂,不经这里。
-    if (isDragging) {
-      document.body.classList.add('resizing-pane');
-      return () => document.body.classList.remove('resizing-pane');
-    }
-    return undefined;
-  }, [isDragging]);
+  // 左栏拖宽期间 webview 指针穿透(body.resizing-pane)由 useHorizontalResize 自己挂。
   const isMac = window.electronAPI?.platform === 'darwin';
   const { isFullscreen } = useMacFullscreen();
   const {
@@ -784,12 +765,14 @@ export function MainLayout() {
         | { type: 'shared-task-join'; invitation: string; server: string; link?: string }
         | { type: 'chat-invite'; token: string }
         | { type: 'chat-invite-malformed' }
+        | { type: 'public-group'; address: string }
         | { type: 'provider-share-join'; link: string }
         | { type: 'plugin'; pluginId: string }
         | { type: 'local-plugin-share'; snapshotId: string }
         | { type: 'installed-plugin'; ghostId?: string }
         | { type: 'gift-card'; code: string }
         | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget }
+        | { type: 'plugin-engine-settings'; engineKey: string }
         | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal' },
     ) => {
       if (payload.type === 'chat-message') {
@@ -805,6 +788,10 @@ export function MainLayout() {
       }
       if (payload.type === 'chat-invite-malformed') {
         reportMalformedChatInvite();
+        return;
+      }
+      if (payload.type === 'public-group') {
+        requestPublicGroup(payload.address);
         return;
       }
       if (payload.type === 'provider-share-join') {
@@ -878,6 +865,11 @@ export function MainLayout() {
         void openSettingsNavigation(payload.target, navigate).catch(() => toast.error(t('settings.navigation.unavailable')));
         return;
       }
+      if (payload.type === 'plugin-engine-settings') {
+        // 插件设置页请宿主打开自己引擎的供应商页；ProvidersSection 消费一次性参数并选中它。
+        navigate(pluginEngineSettingsPath(payload.engineKey));
+        return;
+      }
       if (payload.type === 'settings') {
         // connect 透传给 ProvidersSection 已有的 ?connect=<providerId> 消费逻辑
         // (可指向内置 provider 或 preset;providers 就绪后一次性消费、消费即从
@@ -913,7 +905,8 @@ export function MainLayout() {
 
   useEffect(() => {
     const unsubscribe = window.electronAPI.onDeepLinkNavigate((payload) => {
-      if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed') {
+      // Main queues every invitation (public addresses included); take it from there so a closed dialog never returns.
+      if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed' || payload.type === 'public-group') {
         void pullChatInvitations();
         return;
       }
@@ -1140,11 +1133,10 @@ export function MainLayout() {
   // - true:`<main>` 加 hidden(display:none),RSB 走 flex-1 占满整个非左栏区
   // - 全局 Esc 拦截退出 maximize(只在 maximize 态绑监听,避免抢占其它 Esc 行为)
   // - 折叠 RSB 时自动退出(否则 maximize 状态下点折叠会导致主区 hidden + RSB 也 0 宽 → 全黑)
-  // - 不持久化:刷新 / 切 session 默认非 maximize,跟"临时聚焦视图"语义一致
+  // - 不持久化:刷新 / 切 session 默认非 maximize,跟"临时聚焦视图"语义一致;
+  //   例外是插件页签:用户亲手最大化过的插件,其页签再成为当前页签时自动最大化
+  //   (useRememberedPluginMaximize,记忆存在插件放置记忆里)
   const [isRightSidebarMaximized, setIsRightSidebarMaximized] = useState(false);
-  const handleMaximizeRightSidebar = useCallback(() => {
-    setIsRightSidebarMaximized((v) => !v);
-  }, []);
   // 左 / 上 / 下边页签组:按「组里有没有可见页签」注册 / 注销 pane,并保证树里有它。
   const globalRightViewAvailable = useTabGroupPanes({
     sessionId: rightSidebarSessionId,
@@ -1174,7 +1166,21 @@ export function MainLayout() {
       loaded: rsbWindow.loaded,
       detached: rsbDetached,
     });
-  const exitRightSidebarMaximize = useCallback(() => setIsRightSidebarMaximized(false), []);
+  const {
+    onActiveTabChange: handleRightSidebarActiveTabChange,
+    toggleMaximize: handleMaximizeRightSidebar,
+    exitMaximize: exitRightSidebarMaximize,
+  } = useRememberedPluginMaximize({
+    sessionId: rightSidebarSessionId,
+    maximized: isRightSidebarMaximized,
+    setMaximized: setIsRightSidebarMaximized,
+    canMaximize:
+      rightSidebarMounted &&
+      rightSidebarPaneAvailable &&
+      !rightSidebarForceCollapsed &&
+      !isRightSidebarCollapsed &&
+      !rsbDetached,
+  });
   useRightSidebarMaximizeEscape(isRightSidebarMaximized, exitRightSidebarMaximize);
   // 折叠 RSB / session 切换 / 主路由切走聊天视图 → 自动退出 maximize。
   useEffect(() => {
@@ -1867,7 +1873,8 @@ export function MainLayout() {
                 data-panel-drag-root="chat-main"
                 className={cn(
                   'relative flex flex-1 flex-col overflow-hidden bg-content-area',
-                  isSettingsRoute ? 'min-w-0' : 'min-w-[400px]',
+                  // 宽窗保持 400px 聊天最小宽以挤压侧栏，窄窗(<400px 或多面板)由 LayoutRoot 的 --layout-chat-min 按余量让步，避免挤没兄弟或裁切。
+                  isSettingsRoute ? 'min-w-0' : 'min-w-[var(--layout-chat-min,min(400px,100%))]',
                   // RSB Maximize(Phase 6):主区彻底 display:none,把整个非左栏空间让给 RSB。
                   isRightSidebarMaximized && 'hidden',
                 )}
@@ -2040,6 +2047,7 @@ export function MainLayout() {
                   // 面板自属的分离、最大化和关闭按钮随面板停靠位置移动。
                   panelSide={rightSidebarSide}
                   onAllTabsClosed={handleRightSidebarEmptied}
+                  onActiveTabChange={handleRightSidebarActiveTabChange}
                 />
               ) : null,
           }}

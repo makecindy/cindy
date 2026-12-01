@@ -158,6 +158,7 @@ export function adoptChannelPrefs(channel: HookPrefsChannel): boolean {
         workspace,
         route?.providerId ?? null,
         route?.agentDeviceId ?? null,
+        route?.modelGroup ?? null,
       );
     }
     setSharedPrefOrigin(workspace, channel);
@@ -187,6 +188,17 @@ export function adoptReadyChannels(): HookPrefsChannel[] {
     if (isWorkspacePrefsMigrated(channel) && adoptChannelPrefs(channel)) adopted.push(channel);
   }
   return adopted;
+}
+
+/** Fold the first mirror, or a later server edit, into the current owner's shared preferences. */
+export function settleSharedProjectPrefs(
+  channel: HookPrefsChannel,
+  snapshot: { before: HookWorkspacePrefs[]; server: HookWorkspacePrefs[] } | null,
+): boolean {
+  if (!isSharedPrefsAdopted(channel)) return adoptReadyChannels().length > 0;
+  if (!snapshot) return false;
+  const rows = rowsAfterServerSnapshot(listWorkspacePrefs(channel), snapshot.server);
+  return absorbChannelChange(snapshot.before, rows).length > 0;
 }
 
 /**

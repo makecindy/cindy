@@ -41,6 +41,23 @@ const validManifest = {
   tools: [{ name: 'help', description: 'Help with Acme tasks' }],
 } as const;
 
+// Unit: explicit Node environment inheritance must survive both manifest schemas;
+// malformed opt-ins must not silently become capability declarations.
+it.each([2, 3])('validates Node environment inheritance in schema v%s', schemaVersion => {
+  const base = { ...validManifest, schemaVersion, minCindyVersion: '0.1.0',
+    slots: schemaVersion === 2 ? ['tool', 'node'] : undefined };
+  const node = { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio' };
+  for (const inheritEnv of [undefined, false, true]) {
+    const declaration = { ...node, ...(inheritEnv !== undefined ? { inheritEnv } : {}) };
+    expect(validateGhostManifest({ ...base, node: declaration })).toMatchObject({
+      ok: true, manifest: { node: declaration },
+    });
+  }
+  for (const inheritEnv of ['true', 1, null, {}]) {
+    expect(validateGhostManifest({ ...base, node: { ...node, inheritEnv } }).ok).toBe(false);
+  }
+});
+
 // 测试价值：validateGhostManifest 的主视图图标提示须在安装解析后保留，
 // 依据 plugin-security-and-authoring §6 的双解析器契约；既有 icon 用例未覆盖 preferredIcon。
 // 最小输入：mainView.preferredIcon='future-icon'；非字符串应忽略而保留兼容 icon。
@@ -2432,6 +2449,23 @@ describe('interactive page declarations', () => {
       contributions: [{ id: 'open', title: 'Open workspace', position: 'composer.toolbar', view: 'workspace' }],
     } };
     expect(validateGhostManifest({ ...base, mcpApps })).toMatchObject({ ok: true, manifest: { mcpApps } });
+  });
+  // Review P1, unit: authoring validates the opt-in while installed manifests
+  // and their existing authority can retain older unknown metadata.
+  it('validates task-only document readiness without changing approval subjects', () => {
+    const page = { id: 'page', title: 'Page', resourceUri: 'ui://planner', scope: 'task' as const };
+    const view = { ...page, readyWhen: 'document-load' as const };
+    const manifestWith = (declaration: unknown) => ({ ...base,
+      mcpApps: { ...base.mcpApps, host: { views: [declaration] } } });
+    expect(validateGhostManifest(manifestWith(view))).toMatchObject({
+      ok: true, manifest: { mcpApps: { host: { views: [view] } } },
+    });
+    expect(hostUiApprovalSubjects({ views: [view] })).toEqual(hostUiApprovalSubjects({ views: [page] }));
+    expect(validateGhostManifest(manifestWith({ ...view, scope: 'global' })).ok).toBe(false);
+    const legacy = manifestWith({ ...page, readyWhen: 'vendor-value' });
+    expect(validateGhostManifest(legacy).ok).toBe(false);
+    expect(validateStoredGhostManifest(legacy)).toMatchObject({ ok: true });
+    expect(hostUiApprovalSubjects(getPluginHostUi(legacy)!)).toEqual(hostUiApprovalSubjects({ views: [page] }));
   });
   it('includes a declared message menu action in explicit host approval', () => {
     const host = { contributions: [{ id: 'help-menu', title: 'Help', position: 'message.menu', tool: 'help' }] };

@@ -77,7 +77,7 @@ export interface PluginEngineModelRow {
 
 export function isPluginEngineSelectable(engine: PluginEngineView): boolean {
   // 'unknown' = the plugin never published a status: allowed, the entry process reports failures.
-  return engine.availability.state !== 'unavailable';
+  return engine.availability.state !== 'unavailable' && engine.suspended !== true;
 }
 
 /**
@@ -311,6 +311,11 @@ export function controlledPluginEngineSources(
   });
 }
 
+export interface RemotePluginEngineDisableState {
+  isDisabled(deviceId: string, providerId: string): boolean;
+  isHidden(deviceId: string, providerId: string): boolean;
+}
+
 /**
  * The engines other computers of this account or received provider shares offer, as picker choices.
  * `catalogues` holds what each computer/share last answered (null = not read yet or unreachable: it
@@ -322,6 +327,7 @@ export function remotePluginEngineChoices(
   catalogues: ReadonlyMap<string, readonly PluginEngineView[] | null>,
   displayName: (deviceId: string, name?: string | null) => string,
   _installedEngines?: readonly Pick<PluginEngineView, 'providerId'>[],
+  remoteDisable?: RemotePluginEngineDisableState,
 ): PluginEngineChoice[] {
   return devices.flatMap((device) =>
     (catalogues.get(device.catalogueKey ?? device.deviceId) ?? [])
@@ -334,8 +340,13 @@ export function remotePluginEngineChoices(
           ...engine, deviceId: device.deviceId, deviceName: displayName(device.deviceId, device.name),
         };
         // Hiding an engine is its owner's choice for the pickers of tasks on that computer; an
-        // engine offered to this computer's tasks is listed here either way.
+        // engine offered to this computer's tasks follows this computer's own remote disable / hide
+        // overrides instead.
         delete choice.hidden;
+        if (remoteDisable && !device.catalogueKey && !isProviderShareAgentDeviceId(device.deviceId)) {
+          if (remoteDisable.isDisabled(device.deviceId, engine.providerId)) choice.suspended = true;
+          if (remoteDisable.isHidden(device.deviceId, engine.providerId)) choice.hidden = true;
+        }
         return choice;
       }));
 }

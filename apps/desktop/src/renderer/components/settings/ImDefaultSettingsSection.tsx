@@ -16,6 +16,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useTranslation } from 'react-i18next';
 
 import { ModelSelector } from '@/components/new-chat/ModelSelector';
+import { previewModelGroup, useModelGroups } from '@/features/model-groups/modelGroupsClient';
+import type { ModelGroupSelection } from '../../../shared/modelGroups';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { PermissionSelector } from '@/components/new-chat/PermissionSelector';
 import { type ModelDescriptor, useAgentCapabilities } from '@/hooks/useAgentCapabilities';
@@ -46,7 +48,6 @@ import {
 } from '../../../shared/pluginEngines';
 import type { PluginEngineSelection } from '@/lib/pluginEngineSelection';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
-import { Button } from '@/components/ui/button';
 import { buildAgentSettingsPatch, mergeSettingsPatch } from './imDefaultSettingsLogic';
 import { useSettingsPluginEngines } from './useSettingsPluginEngines';
 
@@ -62,12 +63,25 @@ function agentKindOfVendor(vendor: string): ImDefaultBuiltinAgentKind {
 export interface ImDefaultSettingsSummary {
   agentKind: ImDefaultAgentKind;
   model: string;
+  providerId?: string | null;
+  agentDeviceId?: string | null;
+}
+
+/** 机器人页「新任务默认」里一格：小标签 + 表单字段（与群设置的三格同形）。 */
+export function ImBotDefaultsField({ label, children }: { label: ReactNode; children: ReactNode }) {
+  return (
+    <div className="grid min-w-0 content-start gap-1.5">
+      <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{label}</span>
+      {children}
+    </div>
+  );
 }
 
 export function ImDefaultSettingsSection({
   channel,
   descriptionChannel = channel,
   embedded = false,
+  variant = 'section',
   onSummaryChange,
 }: {
   /** Omit to edit the global defaults used by official hook channels. */
@@ -82,6 +96,12 @@ export function ImDefaultSettingsSection({
    */
   descriptionChannel?: ImDefaultSettingsChannel;
   embedded?: boolean;
+  /**
+   * section = 完整的「新对话配置」区块；fields = 机器人页「新任务默认」里的「模型」「权限」两格
+   * （2026-11-30 主人定稿：项目 / 模型 / 权限并排，模型永远显示具体名字）；group-permission = 飞书
+   * 「更多设置」里的「群里新建任务的权限」（原在「新对话配置」里）。
+   */
+  variant?: 'section' | 'fields' | 'group-permission';
   onSummaryChange?: (summary: ImDefaultSettingsSummary | null) => void;
 }) {
   const { t } = useTranslation();
@@ -100,6 +120,8 @@ export function ImDefaultSettingsSection({
   const pi = useAgentCapabilities('pi', builtinAgentDeviceId ?? undefined);
   const routeDevices = useModelRouteDevices({ controlledDeviceId: null, leadAgentDeviceId: builtinAgentDeviceId });
   const settingsPluginEngines = useSettingsPluginEngines(isPluginEngineRoute ? agentDeviceId : null);
+  const { config: modelGroupsConfig } = useModelGroups();
+  const lastUnifiedRef = useRef<ImDefaultSettingsPatch | null>(null);
 
   const pickerAgents = useModelPickerAgents(
     settings?.agentKind === 'acp' ? 'claude-code' : (settings?.agentKind ?? 'claude-code'),
@@ -129,9 +151,13 @@ export function ImDefaultSettingsSection({
 
   useEffect(() => {
     if (!settings) return;
+    const active = activeImDefaultAgentSettings(settings);
     onSummaryChange?.({
       agentKind: settings.agentKind,
-      model: activeImDefaultAgentSettings(settings).model,
+      model: active.model,
+      ...(settings.agentKind === 'acp'
+        ? { providerId: active.providerId, agentDeviceId: active.agentDeviceId ?? null }
+        : {}),
     });
   }, [onSummaryChange, settings]);
 
@@ -253,6 +279,17 @@ export function ImDefaultSettingsSection({
     };
   }, [automaticMode, channel, local.loading, local.providers, pending]);
 
+  if (!settings && variant === 'fields') {
+    return (
+      <>
+        <ImBotDefaultsField label={t('settings.imBot.rows.model')}>
+          <span className="flex min-h-8 items-center text-13 text-[var(--text-tertiary)]">{t('settings.imBot.defaults.loading')}</span>
+        </ImBotDefaultsField>
+        <ImBotDefaultsField label={t('settings.imBot.rows.permission')}>{null}</ImBotDefaultsField>
+      </>
+    );
+  }
+
   if (!settings) {
     return (
       <div
@@ -307,14 +344,15 @@ export function ImDefaultSettingsSection({
     reconciledEffort?: Effort,
   ) => {
     if (settings.agentKind === 'acp') {
-      return persist(
-        buildAgentSettingsPatch('acp', {
+      return persist({
+        ...(settings.modelGroup ? { modelGroup: null } : {}),
+        ...buildAgentSettingsPatch('acp', {
           ...activeSettings,
           model,
           providerId,
           effort: isImDefaultEffort(reconciledEffort) ? reconciledEffort : activeSettings.effort,
         }),
-      );
+      });
     }
     const nextProviderId = builtinAgentDeviceId
       ? providerId
@@ -322,14 +360,15 @@ export function ImDefaultSettingsSection({
     const effort = isImDefaultEffort(reconciledEffort)
       ? reconciledEffort
       : resolveEffort(settings.agentKind, model, activeSettings.effort);
-    return persist(
-      buildAgentSettingsPatch(settings.agentKind, {
+    return persist({
+      ...(settings.modelGroup ? { modelGroup: null } : {}),
+      ...buildAgentSettingsPatch(settings.agentKind, {
         ...settings.agents[settings.agentKind],
         model,
         providerId: nextProviderId,
         effort,
       }),
-    );
+    });
   };
 
   const changeEffort = (effort: Effort) => {
@@ -350,7 +389,197 @@ export function ImDefaultSettingsSection({
     );
   };
 
+  const selectModelGroup = async (selection: ModelGroupSelection) => {
+    const group = modelGroupsConfig.routes.find((route) => route.id === selection.id);
+    const preview = await previewModelGroup(selection);
+    if (preview?.outcome !== 'routed') {
+      toast.warning(t('modelGroups.picker.chooseUnavailable', { name: group?.name ?? '' }));
+      return;
+    }
+    if (preview.route.agentKind === 'acp') {
+      if (channel && isUnconditionalTurnPolicyChannel(channel)) {
+        toast.warning(t('modelGroups.picker.chooseUnavailable', { name: group?.name ?? '' }));
+        return;
+      }
+      await persist({
+        agentKind: 'acp',
+        modelGroup: selection.id,
+        ...buildAgentSettingsPatch('acp', {
+          providerId: preview.route.providerId,
+          model: preview.route.model || PLUGIN_ENGINE_DEFAULT_MODEL,
+          effort: isImDefaultEffort(preview.route.effort) ? preview.route.effort : '',
+          agentDeviceId: preview.route.agentDeviceId ?? null,
+        }),
+      });
+      return;
+    }
+    const agentKind: ImDefaultBuiltinAgentKind =
+      preview.route.agentKind === 'cc' ? 'claude-code' : preview.route.agentKind;
+    if (channel && isUnconditionalTurnPolicyChannel(channel) && agentKind === 'pi') {
+      toast.warning(t('modelGroups.picker.chooseUnavailable', { name: group?.name ?? '' }));
+      return;
+    }
+    const effort = isImDefaultEffort(preview.route.effort)
+      ? preview.route.effort
+      : resolveEffort(agentKind, preview.route.model, settings.agents[agentKind].effort);
+    await persist({
+      agentKind,
+      modelGroup: selection.id,
+      ...buildAgentSettingsPatch(agentKind, {
+        ...settings.agents[agentKind],
+        model: preview.route.model,
+        providerId: preview.route.providerId,
+        agentDeviceId: preview.route.agentDeviceId ?? null,
+        effort,
+      }),
+    });
+  };
+
   const showPluginEngines = settingsPluginEngines.hasSources || isPluginEngineRoute;
+
+  const applyAutomatic = () =>
+    persist({
+      agentKind: IM_DEFAULT_SETTINGS.agentKind,
+      ...(settings.modelGroup ? { modelGroup: null } : {}),
+      agents:
+        settings.agentKind === 'acp' || settings.agents.acp
+          ? {
+              ...IM_DEFAULT_SETTINGS.agents,
+              acp: IM_DEFAULT_PLUGIN_ENGINE_SETTINGS,
+            }
+          : IM_DEFAULT_SETTINGS.agents,
+    });
+
+  const modelPicker = (
+    <ModelSelector
+      purpose="im-config"
+      // 列表首行「自动选择」:选中 = 不固定模型，用当前可用的推荐模型(§1.2)。
+      fallbackOption={{
+        active: automaticModel && !settings.modelGroup,
+        label: t('newChat.modelSelector.follow.automatic'),
+        badge: t('newChat.modelSelector.follow.badgeAuto'),
+        onSelect: () => applyAutomatic(),
+      }}
+      remoteAgent={routeDevices.devices && { devices: routeDevices.devices, selectedDeviceId: builtinAgentDeviceId }}
+      // 字段上的模型名 / 来源图标按已存路由所在的目录解析(另一台电脑或分享的供应商),
+      // 只传 remoteAgent 时 trigger 只查本机目录,远程模型显示成「模型信息暂不可用」。
+      deviceId={builtinAgentDeviceId ?? undefined}
+      agentDevice={
+        builtinAgentDeviceId
+          ? {
+              deviceId: builtinAgentDeviceId,
+              name:
+                routeDevices.devices?.find((device) => device.deviceId === builtinAgentDeviceId)?.name ?? null,
+            }
+          : null
+      }
+      fastModeConfigurable={false}
+      unifiedAgents={pickerAgents}
+      modelGroups={{
+        config: modelGroupsConfig,
+        active: settings.modelGroup && modelGroupsConfig.routes.some((r) => r.id === settings.modelGroup)
+          ? { type: 'route', id: settings.modelGroup }
+          : null,
+        onSelect: (selection) => { void selectModelGroup(selection); },
+        onAttach: (selection) => {
+          const last = lastUnifiedRef.current;
+          lastUnifiedRef.current = null;
+          void persist({ ...(last ?? {}), modelGroup: selection.id });
+        },
+        onManage: () => { window.location.hash = '#/settings?tab=model-groups'; },
+      }}
+      pluginEngines={showPluginEngines ? {
+        engines: settingsPluginEngines.engines,
+        active: isPluginEngineRoute && activeSettings.model
+          ? {
+              providerId: activeSettings.providerId!,
+              ...(agentDeviceId ? { deviceId: agentDeviceId } : {}),
+              modelId: activeSettings.model,
+              ...(isPluginEngineEffort(activeSettings.effort) ? { effort: activeSettings.effort } : {}),
+            }
+          : null,
+        readCatalogue: settingsPluginEngines.readCatalogue,
+        onSelect: (selection: PluginEngineSelection) => {
+          void persist({
+            agentKind: 'acp',
+            ...(settings.modelGroup ? { modelGroup: null } : {}),
+            ...buildAgentSettingsPatch('acp', {
+              providerId: selection.providerId,
+              model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
+              effort: selection.effort ?? '',
+              ...(selection.deviceId ? { agentDeviceId: selection.deviceId } : {}),
+            }),
+          });
+        },
+      } : undefined}
+      onUnifiedSelect={({ engine, modelId, providerId, effort, agentDevice }) => {
+        const agentKind = agentKindOfVendor(engine);
+        const patch: ImDefaultSettingsPatch = {
+          agentKind,
+          ...(settings.modelGroup ? { modelGroup: null } : {}),
+          ...buildAgentSettingsPatch(agentKind, {
+            ...settings.agents[agentKind],
+            model: modelId,
+            providerId,
+            agentDeviceId: agentDevice?.deviceId ?? null,
+            effort: isImDefaultEffort(effort) ? effort : resolveEffort(agentKind, modelId, ''),
+          }),
+        };
+        lastUnifiedRef.current = patch;
+        return persist(patch);
+      }}
+      modelId={activeSettings.model}
+      effort={activeSettings.effort}
+      onModelChange={(modelId) => changeModel(modelId)}
+      onEffortChange={changeEffort}
+      vendorKey={vendorKeyFor(settings.agentKind)}
+      currentProviderId={isPluginEngineRoute ? null : activeSettings.providerId}
+      onProviderChange={(providerId, modelId, reconciledEffort) => {
+        changeModel(modelId ?? activeSettings.model, providerId, reconciledEffort);
+      }}
+      switching={pending}
+      triggerVariant="field"
+      popoverSide="bottom"
+    />
+  );
+
+  if (variant === 'group-permission') {
+    return (
+      <div className="flex flex-col gap-2">
+        <PermissionSelector
+          permissionMode={settings.groupPermissionMode}
+          vendorKey={vendorKeyFor(settings.agentKind)}
+          triggerVariant="field"
+          disabled={pending}
+          ariaContext={t('settings.imBot.defaults.groupPermissionLabel')}
+          onPermissionModeChange={(mode) => {
+            if (isImDefaultPermissionMode(mode) && mode !== settings.groupPermissionMode) void persist({ groupPermissionMode: mode });
+          }}
+        />
+        <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t('settings.imBot.defaults.groupPermissionDescription')}</p>
+      </div>
+    );
+  }
+
+  if (variant === 'fields') {
+    return (
+      <>
+        <ImBotDefaultsField label={t('settings.imBot.rows.model')}>{modelPicker}</ImBotDefaultsField>
+        <ImBotDefaultsField label={t('settings.imBot.rows.permission')}>
+          <PermissionSelector
+            permissionMode={settings.permissionMode}
+            vendorKey={vendorKeyFor(settings.agentKind)}
+            triggerVariant="field"
+            disabled={pending}
+            ariaContext={t('settings.imBot.rows.permission')}
+            onPermissionModeChange={(mode) => {
+              if (isImDefaultPermissionMode(mode) && mode !== settings.permissionMode) void persist({ permissionMode: mode });
+            }}
+          />
+        </ImBotDefaultsField>
+      </>
+    );
+  }
 
   return (
     <ImDefaultSettingsSectionView
@@ -360,90 +589,12 @@ export function ImDefaultSettingsSection({
       embedded={embedded}
       pending={pending}
       reset={reset}
-      automaticModel={automaticModel}
+      automaticModel={automaticModel && !settings.modelGroup}
       activeModel={activeSettings.model}
       turnPolicyWarning={turnPolicyWarning}
       modeUnsupportedAfterSwitch={modeUnsupportedAfterSwitch}
-      useAutomatic={() =>
-        persist({
-          agentKind: IM_DEFAULT_SETTINGS.agentKind,
-          agents:
-            settings.agentKind === 'acp' || settings.agents.acp
-              ? {
-                  ...IM_DEFAULT_SETTINGS.agents,
-                  acp: IM_DEFAULT_PLUGIN_ENGINE_SETTINGS,
-                }
-              : IM_DEFAULT_SETTINGS.agents,
-        })
-      }
       onGroupPermissionChange={(groupPermissionMode) => persist({ groupPermissionMode })}
-      modelPicker={
-        <ModelSelector
-          remoteAgent={routeDevices.devices && { devices: routeDevices.devices, selectedDeviceId: builtinAgentDeviceId }}
-          // 字段上的模型名 / 来源图标按已存路由所在的目录解析(另一台电脑或分享的供应商),
-          // 只传 remoteAgent 时 trigger 只查本机目录,远程模型显示成「模型信息暂不可用」。
-          deviceId={builtinAgentDeviceId ?? undefined}
-          agentDevice={
-            builtinAgentDeviceId
-              ? {
-                  deviceId: builtinAgentDeviceId,
-                  name:
-                    routeDevices.devices?.find((device) => device.deviceId === builtinAgentDeviceId)?.name ?? null,
-                }
-              : null
-          }
-          fastModeConfigurable={false}
-          unifiedAgents={pickerAgents}
-          pluginEngines={showPluginEngines ? {
-            engines: settingsPluginEngines.engines,
-            active: isPluginEngineRoute && activeSettings.model
-              ? {
-                  providerId: activeSettings.providerId!,
-                  ...(agentDeviceId ? { deviceId: agentDeviceId } : {}),
-                  modelId: activeSettings.model,
-                  ...(isPluginEngineEffort(activeSettings.effort) ? { effort: activeSettings.effort } : {}),
-                }
-              : null,
-            readCatalogue: settingsPluginEngines.readCatalogue,
-            onSelect: (selection: PluginEngineSelection) => {
-              void persist({
-                agentKind: 'acp',
-                ...buildAgentSettingsPatch('acp', {
-                  providerId: selection.providerId,
-                  model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
-                  effort: selection.effort ?? '',
-                  ...(selection.deviceId ? { agentDeviceId: selection.deviceId } : {}),
-                }),
-              });
-            },
-          } : undefined}
-          onUnifiedSelect={({ engine, modelId, providerId, effort, agentDevice }) => {
-            const agentKind = agentKindOfVendor(engine);
-            return persist({
-              agentKind,
-              ...buildAgentSettingsPatch(agentKind, {
-                ...settings.agents[agentKind],
-                model: modelId,
-                providerId,
-                agentDeviceId: agentDevice?.deviceId ?? null,
-                effort: isImDefaultEffort(effort) ? effort : resolveEffort(agentKind, modelId, ''),
-              }),
-            });
-          }}
-          modelId={activeSettings.model}
-          effort={activeSettings.effort}
-          onModelChange={(modelId) => changeModel(modelId)}
-          onEffortChange={changeEffort}
-          vendorKey={vendorKeyFor(settings.agentKind)}
-          currentProviderId={isPluginEngineRoute ? null : activeSettings.providerId}
-          onProviderChange={(providerId, modelId, reconciledEffort) => {
-            changeModel(modelId ?? activeSettings.model, providerId, reconciledEffort);
-          }}
-          switching={pending}
-          triggerVariant="field"
-          popoverSide="bottom"
-        />
-      }
+      modelPicker={modelPicker}
     />
   );
 }
@@ -509,7 +660,6 @@ export function ImDefaultSettingsSectionView({
   automaticModel,
   activeModel,
   modelPicker,
-  useAutomatic,
   onGroupPermissionChange,
   turnPolicyWarning = null,
   modeUnsupportedAfterSwitch = false,
@@ -525,7 +675,6 @@ export function ImDefaultSettingsSectionView({
   automaticModel: boolean;
   activeModel: string;
   modelPicker: ReactNode;
-  useAutomatic(): unknown;
   onGroupPermissionChange(mode: ImDefaultSettingsState['groupPermissionMode']): unknown;
   turnPolicyWarning?: 'agent' | 'mode' | null;
   modeUnsupportedAfterSwitch?: boolean;
@@ -549,21 +698,6 @@ export function ImDefaultSettingsSectionView({
           <span className="text-12 font-medium text-[var(--text-secondary)]">
             {t('settings.imBot.defaults.modelLabel')}
           </span>
-          <div className="flex flex-wrap items-center justify-between gap-2 text-12 text-[var(--text-secondary)]">
-            <span>
-              {t(
-                automaticModel
-                  ? 'settings.imBot.defaults.automatic'
-                  : 'settings.imBot.defaults.fixed',
-              )}
-            </span>
-            {!automaticModel && (
-              <Button data-settings-search-action="Return the default IM model to automatic selection"
-                size="sm" tone="quiet" disabled={pending} onClick={() => void useAutomatic()}>
-                {t('settings.imBot.defaults.useAutomatic')}
-              </Button>
-            )}
-          </div>
           {automaticModel && !activeModel && showAutomaticUnavailable && (
             <p className="text-12 text-[var(--text-secondary)]">
               {t('settings.imBot.defaults.automaticUnavailable')}

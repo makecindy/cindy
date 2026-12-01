@@ -9,6 +9,7 @@ import { groupFastPolicyStore } from '../provider-group/fastPolicyStore.js';
 import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
 import { notifySubscriptionFastPolicyChanged } from '../maker-host/subscription-fast-policy.js';
 import { agentNetProviderExecutorProof } from './agentNetSharing.js';
+import { linkedProviderShareExecutorProof } from './agentNetLinkedShares.js';
 import { remoteModelAccess } from './remoteModelAccess.js';
 import { remoteControlAccessGeneration } from './remoteControlAccess.js';
 
@@ -18,12 +19,24 @@ const MAX_LEASES = 512;
 const RECEIPT_GRACE_MS = 5 * 60_000;
 const MAX_RECEIPT_AUTHORITIES = 20_000;
 const MAX_BLOCKED_PEERS = 20_000;
+const MAX_DENIAL_HISTORY = 2_048;
+
+/** Diagnostic reason a delegated guest peer was refused on this executor (logs only, never sent over the wire). */
+export type DelegatedProviderShareGuestDenial =
+  | 'delegation-blocked'
+  | 'delegation-expired'
+  | 'delegation-revoked'
+  | 'delegation-pending'
+  | 'delegation-owner-revoked'
+  | 'delegation-missing'
+  | 'remote-control-off'
+  | 'provider-not-remote';
 
 type Delegate = Extract<RemoteAgentRequest, { op: 'delegate' }>;
 type StandbyAdmit = Extract<RemoteAgentRequest, { op: 'standby-admit' }>;
 type Access = { shareId: string; memberId: string; providerId: string };
 type Lease = { ownerScope: string; ownerDeviceId: string; access: Access; model: string;
-  generation: string; availability?: boolean; cleanupEpoch: number; wallUntil: number; monoUntil: number; nonce: string;
+  generation: string; availability?: boolean; linkedShareAgentNet?: true; cleanupEpoch: number; wallUntil: number; monoUntil: number; nonce: string;
   standby?: NonNullable<Delegate['standby']> & { providerEpoch: string; controlEpoch: number; token: string; proofId: string };
   standbySource?: { sessionId: string; token: string; agentKind: StandbyAdmit['agentKind']; receiptGeneration: string } };
 type ReceiptAuthority = Pick<Lease, 'ownerScope' | 'ownerDeviceId' | 'generation' | 'availability' | 'wallUntil' | 'monoUntil' | 'standbySource'>;
@@ -34,9 +47,19 @@ const receiptOnlyAuthorities = new Map<string, ReceiptAuthority>();
 const pending = new Map<string, { mark: symbol; generation: string; ownerDeviceId: string;
   cleanupEpoch: number }>();
 const blockedPeers = new Map<string, { ownerScope: string; ownerDeviceId: string }>();
+const peerDenialHistory = new Map<string, { ownerScope: string; reason: 'expired' | 'revoked' }>();
 const standbyReservations = new Map<string, { providerId: string; until: number; active?: true }>();
 let standbyRunningGeneration = 0;
 const receiptKey = (peer: string, sessionId: string) => JSON.stringify([peer, sessionId]);
+
+function notePeerDenial(peer: string, ownerScope: string, reason: 'expired' | 'revoked'): void {
+  if (ownerScope !== providerShareOwnerKey() || leases.get(peer)?.size) return;
+  peerDenialHistory.delete(peer);
+  peerDenialHistory.set(peer, { ownerScope, reason });
+  while (peerDenialHistory.size > MAX_DENIAL_HISTORY) {
+    peerDenialHistory.delete(peerDenialHistory.keys().next().value!);
+  }
+}
 
 function retainReceiptAuthority(peer: string, sessionId: string, lease: Lease,
   wall = Date.now(), mono = performance.now()): void {
@@ -58,17 +81,28 @@ function retainReceiptAuthority(peer: string, sessionId: string, lease: Lease,
 function prune(): void {
   const wall = Date.now(), mono = performance.now(), scope = providerShareOwnerKey();
   for (const [peer, tasks] of leases) {
+    let expired = false;
+    let scopeMismatch = false;
     for (const [sessionId, lease] of tasks) {
       if (lease.ownerScope !== scope) {
         tasks.delete(sessionId);
         releaseAgentNetStandbyReservation(peer, sessionId);
+        scopeMismatch = true;
       } else if (lease.wallUntil <= wall || lease.monoUntil <= mono) {
         tasks.delete(sessionId);
         releaseAgentNetStandbyReservation(peer, sessionId);
         retainReceiptAuthority(peer, sessionId, lease, wall, mono);
+        expired = true;
       }
     }
-    if (!tasks.size) leases.delete(peer);
+    if (!tasks.size) {
+      leases.delete(peer);
+      if (expired) notePeerDenial(peer, scope, 'expired');
+      else if (scopeMismatch) peerDenialHistory.delete(peer);
+    }
+  }
+  for (const [peer, entry] of peerDenialHistory) {
+    if (entry.ownerScope !== scope) peerDenialHistory.delete(peer);
   }
   for (const [key, authority] of receiptOnlyAuthorities) {
     if (authority.ownerScope !== scope || authority.wallUntil <= wall
@@ -90,11 +124,11 @@ function validTask(peer: string, sessionId: string): Lease | null {
     ? lease : null;
 }
 
-function executorProof(peer: string) {
+function executorProof(peer: string, linkedShareAgentNet?: boolean) {
   const guest = parseProviderSharePeer(peer), executorDeviceId = getDeviceId();
-  return guest?.role === 'guest' && executorDeviceId
-    ? agentNetProviderExecutorProof({ shareId: guest.shareId, memberId: guest.memberId, guestDeviceId: guest.deviceId, executorDeviceId })
-    : null;
+  if (guest?.role !== 'guest' || !executorDeviceId) return null;
+  const input = { shareId: guest.shareId, memberId: guest.memberId, guestDeviceId: guest.deviceId, executorDeviceId };
+  return linkedShareAgentNet ? linkedProviderShareExecutorProof(input) : agentNetProviderExecutorProof(input);
 }
 
 /** A standby task is authorized by a previously confirmed scoped grant on this executor. */
@@ -104,7 +138,7 @@ function standbyAnchor(peer: string, sessionId: string): Lease | null {
     || !leaseAllowed(lease) || remoteProviderAccessEpoch(lease.access.providerId) !== lease.standby.providerEpoch
     || remoteControlAccessGeneration() !== lease.standby.controlEpoch
     || !remoteModelAccess.allows(lease.access.providerId, lease.model)) return null;
-  const proof = executorProof(peer);
+  const proof = executorProof(peer, lease.linkedShareAgentNet);
   if (!proof || proof.ownerDeviceId !== lease.ownerDeviceId || proof.expiresAt <= Date.now()
     || lease.standby.proofId !== proof.delegation.id) return null;
   return lease;
@@ -246,7 +280,10 @@ export async function applyProviderShareDelegation(ownerDeviceId: string, reques
       retainReceiptAuthority(peer, request.sessionId, lease);
       tasks.delete(request.sessionId);
       releaseAgentNetStandbyReservation(peer, request.sessionId);
-      if (!tasks.size) leases.delete(peer);
+      if (!tasks.size) {
+        leases.delete(peer);
+        notePeerDenial(peer, lease.ownerScope, 'revoked');
+      }
       return true;
     }
     return false;
@@ -267,7 +304,8 @@ export async function applyProviderShareDelegation(ownerDeviceId: string, reques
   let approved: Awaited<ReturnType<typeof check>>;
   try {
     approved = await check({ shareId: request.shareId, memberId: request.memberId,
-      guestDeviceId: request.guestDeviceId, executorDeviceId: getDeviceId()! }, request.generation);
+      guestDeviceId: request.guestDeviceId, executorDeviceId: getDeviceId()! }, request.generation,
+      request.linkedShareAgentNet ? { linkedShareAgentNet: true } : undefined);
   } catch (error) {
     if (pending.get(key)?.mark === mark) pending.delete(key);
     throw error;
@@ -331,6 +369,7 @@ export async function applyProviderShareDelegation(ownerDeviceId: string, reques
       ownerScope: scope, ownerDeviceId,
       access: { shareId: request.shareId, memberId: request.memberId, providerId: request.providerId },
       model: request.model, generation: request.generation, availability,
+      ...(request.linkedShareAgentNet ? { linkedShareAgentNet: true as const } : {}),
       cleanupEpoch: request.cleanupEpoch ?? 0,
       wallUntil: Date.now() + duration, monoUntil: performance.now() + duration,
       nonce: randomUUID(),
@@ -338,6 +377,7 @@ export async function applyProviderShareDelegation(ownerDeviceId: string, reques
     });
     leases.set(peer, next);
     blockedPeers.delete(peer);
+    peerDenialHistory.delete(peer);
     return false;
   } finally {
     if (pending.get(key)?.mark === mark) pending.delete(key);
@@ -365,7 +405,10 @@ export function invalidateProviderShareDelegation(peer: string, sessionId: strin
   retainReceiptAuthority(peer, sessionId, lease);
   tasks.delete(sessionId);
   releaseAgentNetStandbyReservation(peer, sessionId);
-  if (!tasks.size) leases.delete(peer);
+  if (!tasks.size) {
+    leases.delete(peer);
+    notePeerDenial(peer, lease.ownerScope, 'revoked');
+  }
 }
 
 export function delegatedProviderShareGuestAccess(controller: string): Access | null {
@@ -373,6 +416,35 @@ export function delegatedProviderShareGuestAccess(controller: string): Access | 
   for (const lease of leases.get(controller)?.values() ?? []) {
     if (leaseAllowed(lease)) return lease.access;
   }
+  return null;
+}
+
+/** Diagnostic reason a delegated guest peer was refused on this executor, or null when admitted or unknown. */
+export function delegatedProviderShareGuestDenial(controller: string): DelegatedProviderShareGuestDenial | null {
+  const peer = parseProviderSharePeer(controller);
+  if (!peer || peer.role !== 'guest') return null;
+  prune();
+  const tasks = leases.get(controller);
+  if (tasks?.size) {
+    const values = [...tasks.values()];
+    if (values.some(leaseAllowed)) return null;
+    const settings = readDeviceLinkSettings();
+    if (!settings.remoteControlEnabled) return 'remote-control-off';
+    if (values.every((lease) => settings.revokedControllers?.includes(lease.ownerDeviceId))) {
+      return 'delegation-owner-revoked';
+    }
+    return 'provider-not-remote';
+  }
+  if (guestBlocked(controller)) return 'delegation-blocked';
+  const prefix = `[${JSON.stringify(controller)},`;
+  for (const key of pending.keys()) {
+    if (key.startsWith(prefix)) return 'delegation-pending';
+  }
+  const history = peerDenialHistory.get(controller);
+  if (history && history.ownerScope === providerShareOwnerKey()) {
+    return history.reason === 'expired' ? 'delegation-expired' : 'delegation-revoked';
+  }
+  if (executorProof(controller) || executorProof(controller, true)) return 'delegation-missing';
   return null;
 }
 
@@ -461,6 +533,7 @@ export function revokeDelegatedProviderShareGuest(ownerDeviceId: string, peer: s
     }
   }
   if (!matched && !confirmedOwnership) return true;
+  peerDenialHistory.delete(peer);
   blockedPeers.delete(peer);
   blockedPeers.set(peer, { ownerScope: scope, ownerDeviceId });
   while (blockedPeers.size > MAX_BLOCKED_PEERS) blockedPeers.delete(blockedPeers.keys().next().value!);
@@ -468,5 +541,5 @@ export function revokeDelegatedProviderShareGuest(ownerDeviceId: string, peer: s
 }
 
 export function clearProviderShareDelegations(): void {
-  leases.clear(); receiptOnlyAuthorities.clear(); pending.clear(); blockedPeers.clear(); standbyReservations.clear();
+  leases.clear(); receiptOnlyAuthorities.clear(); pending.clear(); blockedPeers.clear(); peerDenialHistory.clear(); standbyReservations.clear();
 }

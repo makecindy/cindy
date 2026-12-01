@@ -44,6 +44,7 @@ import {
   Hammer,
   MessagesSquare,
   MonitorSmartphone,
+  Puzzle,
   SquarePen,
   Timer,
 } from 'lucide-react';
@@ -94,6 +95,7 @@ import {
 import {
   AUTOMATIONS_GROUP_KEY,
   CINDY_MAKE_GROUP_KEY,
+  PLUGINS_GROUP_KEY,
   dialogueGroupActionSessions,
   getMainListEntrySessions,
   holdViewedPriorityRank,
@@ -121,10 +123,15 @@ import {
 import { absorbSessionStarting, useStartingSessionIds } from '@/lib/sessionStartingStore';
 import type { DialogueDeviceTarget } from '../../lib/dialogueCreateTarget';
 import { MainListScopeHeader } from '../MainListScopeHeader';
+import type { SidebarPluginHarness } from '../SidebarFilterPopover';
 import { DeviceSectionHeader } from '../DeviceSectionHeader';
 import { SectionCollapse } from '../SectionCollapse';
 import { SessionEntryList, SessionEntryRows } from '../SessionEntryList';
 import { TaskInbox, type TaskInboxProps } from '../TaskInbox';
+import type {
+  EnvironmentHealthAction,
+  EnvironmentHealthAlert,
+} from '../environmentHealth';
 import { sessionRowKey } from '../sessionRowKey';
 import { useCollapsibleShowAll } from '../hooks/useCollapsibleShowAll';
 import { useAutomationGroupsCollapsed } from '../../hooks/useAutomationGroupCollapsed';
@@ -196,9 +203,16 @@ export interface ProjectsSectionProps {
   /** Same device/content scope, including archived tasks, for the standalone inbox mode. */
   inboxSessions?: readonly Session[];
   inboxNow?: number;
-  inboxTeammates?: TaskInboxProps['teammates'];
   /** Inbox: whether a task belongs to a teammate (the task list's teammate-filter test). */
   isInboxTeammateTask?: (session: Session) => boolean;
+  /** Inbox: aggregated environment health alerts rendered at the top of TaskInbox. */
+  inboxLocalUrgentSessionIds?: ReadonlySet<string>;
+  inboxPriorityContext?: MainListPriorityContext;
+  onInboxAction?: TaskInboxProps['onAction'];
+  inboxHealthAlerts?: readonly EnvironmentHealthAlert[];
+  onInboxHealthAlertAction?: (action: EnvironmentHealthAction, alert: EnvironmentHealthAlert) => void;
+  onDismissInboxHealthAlert?: (fingerprint: string) => void;
+  inboxHealthAlertsDefaultExpanded?: boolean;
   /** 已经按 filter.projects 过滤后、仅会被渲染的 Project 子集。 */
   projects: ProjectNodeData[];
   /**
@@ -215,6 +229,8 @@ export interface ProjectsSectionProps {
   allKnownProjects: ProjectNodeData[];
   /** 项目筛选前的无项目任务数,供菜单「对话」选项用。 */
   dialogueCount?: number;
+  /** 当前范围内任务用到的插件 Harness,供菜单的 Harness 筛选列出。 */
+  pluginHarnesses?: readonly SidebarPluginHarness[];
   /**
    * 原始项目全集的规范 key。手动排序以此为 baseline，保证隐藏项目的
    * 位置记忆不会因用户拖动其它可见项目而被 GC。
@@ -292,13 +308,20 @@ export function ProjectsSection({
   unclassified,
   inboxSessions,
   inboxNow,
-  inboxTeammates,
   isInboxTeammateTask,
+  inboxLocalUrgentSessionIds,
+  inboxPriorityContext,
+  onInboxAction,
+  inboxHealthAlerts,
+  onInboxHealthAlertAction,
+  onDismissInboxHealthAlert,
+  inboxHealthAlertsDefaultExpanded,
   projects,
   dialogues,
   dialogueActionSessions = dialogues,
   allKnownProjects,
   dialogueCount = 0,
+  pluginHarnesses,
   allProjectKeysForOrder,
   filter,
   collapsed,
@@ -656,6 +679,7 @@ export function ProjectsSection({
     groupBy: filter.groupBy,
     groupDialogue: filter.groupDialogue,
     groupAutomation: filter.groupAutomation,
+    groupPlugin: filter.groupPlugin,
     sortBy: filter.sortBy,
     projectOrder: displayedProjectOrder.projectOrder,
     manualProjectOrder: displayedProjectOrder.manualProjectOrder,
@@ -808,12 +832,13 @@ export function ProjectsSection({
   // 组层 = 项目行 + 自动任务组 + 「对话」组行。项目侧复用 ProjectNode 折叠状态,
   // 自动任务组复用 owner-scoped 持久化状态,对话组沿用本地显示偏好。
   const hasGroupLayer = mixedEntries.some((entry) => entry.kind !== 'session');
-  // 对话与 Cindy Make 分组按各自命名空间、设备段记忆折叠。
+  // 会话分组按各自命名空间、设备段记忆折叠。
   // 「收起/展开所有分组」只作用于这些可见 key,不动其它模式下的记忆。
   const visibleSessionGroupKeys = useMemo<string[]>(() => {
     const keysFor = (entries: readonly MainListEntry[], scope: string) =>
       entries.flatMap((entry) => {
         if (entry.kind === 'dialogue-group') return [scope];
+        if (entry.kind === 'plugin-group') return [`${PLUGINS_GROUP_KEY}:${scope}`];
         if (entry.kind === 'cindy-make-group') return [`${CINDY_MAKE_GROUP_KEY}:${scope}`];
         if (entry.kind === 'automations-group') return [`${AUTOMATIONS_GROUP_KEY}:${scope}`];
         return [];
@@ -1026,8 +1051,10 @@ export function ProjectsSection({
         />
       );
     }
-    if (entry.kind === 'automations-group') {
-      const groupKey = `${AUTOMATIONS_GROUP_KEY}:${dialogueGroupKey}`;
+    if (entry.kind === 'automations-group' || entry.kind === 'plugin-group') {
+      const isPlugin = entry.kind === 'plugin-group';
+      const GroupIcon = isPlugin ? Puzzle : Timer;
+      const groupKey = `${isPlugin ? PLUGINS_GROUP_KEY : AUTOMATIONS_GROUP_KEY}:${dialogueGroupKey}`;
       const isCollapsed = collapsedDialogueGroups.has(groupKey);
       return (
         <SessionGroupNode
@@ -1035,8 +1062,8 @@ export function ProjectsSection({
           sessions={entry.sessions}
           lamp={lampAgg(entry.sessions)}
           foldExemptSessionIds={lampFoldExemptIds}
-          groupTitle={t('ccAgent.layout.automations')}
-          groupIcon={<Timer size={15} strokeWidth={1.8} className="shrink-0" aria-hidden />}
+          groupTitle={t(isPlugin ? 'sidebar.tabs.plugins' : 'ccAgent.layout.automations')}
+          groupIcon={<GroupIcon size={15} strokeWidth={1.8} className="shrink-0" aria-hidden />}
           collapsed={isCollapsed}
           onToggle={() => setDialogueCollapsed([groupKey], !isCollapsed)}
           isCreateDisabled={false}
@@ -1154,6 +1181,7 @@ export function ProjectsSection({
         filter={filter}
         allKnownProjects={allKnownProjects}
         dialogueCount={dialogueCount}
+        pluginHarnesses={pluginHarnesses}
         hasRemoteDevices={deviceGroupingAvailable}
         fold={
           taskListMode === 'tasks' && hasMainListContent && foldState !== null
@@ -1421,18 +1449,22 @@ export function ProjectsSection({
       {taskListMode === 'inbox' && inboxSessions && (
         <TaskInbox
           now={inboxNow}
-          teammates={inboxTeammates}
           sessions={inboxSessions}
           contentFiltered={sidebarContentFilterCount(filter) > 0}
           isTeammateTask={isInboxTeammateTask}
-          priorityContext={priorityContext}
+          healthAlerts={inboxHealthAlerts}
+          onHealthAlertAction={onInboxHealthAlertAction}
+          onDismissHealthAlert={onDismissInboxHealthAlert}
+          healthAlertsDefaultExpanded={inboxHealthAlertsDefaultExpanded}
+          localUrgentSessionIds={inboxLocalUrgentSessionIds}
+          priorityContext={inboxPriorityContext ?? priorityContext}
           activeSessionId={activeSessionId}
           runningSessionIds={runningSessionIds}
           attachedSessionIds={attachedSessionIds}
-          notifications={notifications}
+          notifications={inboxPriorityContext?.attentionSessionIds ?? notifications}
           selectedSessionIds={selectedSessionIds}
           onSessionClick={onSessionClick}
-          onAction={onAction}
+          onAction={onInboxAction ?? onAction}
           onRename={onRename}
           onTogglePin={onTogglePin}
           onMoveSession={onMoveSession}

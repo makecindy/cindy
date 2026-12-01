@@ -19,7 +19,7 @@
  * - tier：unit，两个真实的 SessionPeer 在内存里相连，真实的 Node 压缩编码器。 */
 import { describe, expect, it, vi } from 'vitest';
 import { AgentNetSessionLinks, SESSION_INVOKE_REPLAY, SessionPeer, agentNetSessionLane, routeSessionPeers, type AgentNetSessionLinksOptions, type SessionLane } from '@cindy/agent-net';
-import { DeviceLinkError, DeviceLinkUnsentInvokeError, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, providerShareGuestPeer, providerShareHostPeer, DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope,
+import { DeviceLinkError, DeviceLinkUnsentInvokeError, DL_VOICE_CALL_CHANNEL, DL_VOICE_CALL_EVENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, providerShareGuestPeer, providerShareHostPeer, DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope,
   type InvokePayload, type InvokeResultPayload } from '@cindy/device-link';
 import WebSocket from 'ws';
 import { createRelayFixture } from '../../../../../../scripts/device-link/relayFixture';
@@ -1133,6 +1133,47 @@ describe('AgentNetSessionLinks', () => {
     expect(dialed).toBe(1);
   });
 
+  // 迁移接管（2026-11-27）：旧 V1 分享登记迁移时已在 Device Link 上建了可靠链路（isLinkReady=true）；在途任务未结束时不中途换路，
+  // 空闲后下一次 openLink 先按需拨通分享连接并切到 Agent-Net 会话，后续调用不再粘在旧 Device Link 上。
+  it('upgrades an already-open Device Link provider share onto its Agent-Net session once pending requests drain', async () => {
+    const hostKey = providerShareHostPeer('share-1', 'a-host'), guestKey = providerShareGuestPeer('share-1', 'member-1', 'g-guest');
+    const connectedAt = new Map<string, number>();
+    let dialed = 0, pending = true;
+    const { links, connect } = pair({
+      connected: false, hostKey, controllerKey: guestKey,
+      connectedAt: (id) => connectedAt.get(id) ?? null,
+      agentNetPeer: (id) => (id === hostKey ? 'online' : null),
+      connect: async (id) => { dialed++; connectedAt.set(id, performance.now()); queueMicrotask(connect); return true; },
+    });
+    links.host.onFrame((env) => {
+      if (env.kind === 'link-open') links.host.sendLinkAccept(env.src!, env.id!, { appVersion: 'session-host', allowlistHash: 'hash' });
+      if (env.kind === 'invoke') links.host.sendInvokeResult(env.src!, env.id!, { ok: true, result: 'agent-net-session' });
+    });
+    const calls: string[] = [];
+    const deviceLink = {
+      onPresenceChanged: () => () => {},
+      isLinkReady: (id: string) => id === hostKey,
+      needsLinkRecovery: () => false,
+      hasPendingRequestsTo: (id: string) => id === hostKey && pending,
+      getReliableSendQueueDepth: () => 0,
+      openLink: async () => { calls.push('device-link:openLink'); return { appVersion: 'dl', allowlistHash: 'dl' }; },
+      invoke: async () => { calls.push('device-link:invoke'); return { ok: true, result: 'device-link' }; },
+      connectionFor: () => deviceLink,
+    } as unknown as DeviceLinkClient;
+    const guest = routeSessionPeers(deviceLink, links.controller);
+    // 旧链路上仍有在途 poll/请求时不拨号、不换路。
+    await expect(guest.openLink(hostKey, openPayload)).resolves.toMatchObject({ appVersion: 'dl' });
+    await expect(guest.invoke(hostKey, { channel: 'maker:remote-agent:v1', args: [{ op: 'caps' }] })).resolves.toEqual({ ok: true, result: 'device-link' });
+    expect(dialed).toBe(0);
+    expect(calls).toEqual(['device-link:openLink', 'device-link:invoke']);
+    // 在途请求排空后，下一次建链自动拨通并切到 Agent-Net 会话。
+    pending = false;
+    await expect(guest.openLink(hostKey, openPayload)).resolves.toMatchObject({ appVersion: 'session-host' });
+    expect(dialed).toBe(1);
+    await expect(guest.invoke(hostKey, { channel: 'maker:remote-agent:v1', args: [{ op: 'caps' }] })).resolves.toEqual({ ok: true, result: 'agent-net-session' });
+    expect(calls).toEqual(['device-link:openLink', 'device-link:invoke']);
+  });
+
   // Unit: one body starts before the timeout, completes after it, and serves both listing callers.
   it('lets coalesced Agent-Net listing callers receive a slowly arriving body', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
@@ -1298,5 +1339,86 @@ describe('AgentNetSessionLinks', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('routes mobile companion voice call live ops on the control lane, delivers audio pushes, and skips replay for ephemeral frames on break', async () => {
+    const { links, sessions, controllerLanes } = pair();
+    const receivedPushes: Envelope[] = [];
+    links.controller.onFrame((env) => {
+      if (env.kind === 'push') receivedPushes.push(env);
+    });
+
+    let holdAudioInvoke = false;
+    links.host.onFrame((env) => {
+      if (env.kind === 'link-open') {
+        links.host.sendLinkAccept(env.src!, env.id!, { appVersion: 'host', allowlistHash: 'hash' });
+      }
+      if (env.kind === 'invoke') {
+        const payload = env.payload as InvokePayload;
+        const req = payload.args?.[0] as { op?: string } | undefined;
+        if (payload.channel === DL_VOICE_CALL_CHANNEL && req?.op === 'audio' && holdAudioInvoke) {
+          return; // Keep in flight so we can break the session and test non-replay.
+        }
+        links.host.sendInvokeResult(env.src!, env.id!, { ok: true, result: { op: req?.op ?? null } });
+      }
+    });
+
+    await links.controller.openLink('a-host', openPayload);
+    controllerLanes.length = 0;
+
+    // Live ops (`start`, `audio`, `interrupt`, `ping`, `end`) must route on Agent-Net's highest-priority `control` lane.
+    for (const req of [
+      { op: 'start', callId: 'call-1', botId: 'bot-1', sessionId: 'sess-1' },
+      { op: 'audio', callId: 'call-1', inputGeneration: 1, pcmBase64: 'AAAA' },
+      { op: 'interrupt', callId: 'call-1', position: { itemId: 'item-1', playedMs: 250 } },
+      { op: 'ping', callId: 'call-1' },
+    ]) {
+      const res = await links.controller.invoke('a-host', {
+        channel: DL_VOICE_CALL_CHANNEL,
+        args: [req],
+      });
+      expect(res.ok).toBe(true);
+    }
+    expect(controllerLanes.length).toBeGreaterThanOrEqual(4);
+    expect(controllerLanes.every((lane) => lane === 'control')).toBe(true);
+
+    // Downlink realtime-audio-chunk push arrives cleanly over Agent-Net without push compression corruption.
+    const pcmBase64 = Buffer.alloc(4800, 0x2a).toString('base64');
+    links.host.sendPush('b-controller', DL_VOICE_CALL_EVENT_CHANNEL, {
+      callId: 'call-1',
+      event: {
+        type: 'realtime-audio-chunk',
+        itemId: 'item-1',
+        pcmBase64,
+        sampleRate: 24_000,
+        done: false,
+      },
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(receivedPushes).toHaveLength(1);
+    expect(receivedPushes[0]!.payload).toMatchObject({
+      channel: DL_VOICE_CALL_EVENT_CHANNEL,
+      payload: {
+        callId: 'call-1',
+        event: { type: 'realtime-audio-chunk', itemId: 'item-1', pcmBase64, sampleRate: 24_000, done: false },
+      },
+    });
+
+    // When the session breaks while an ephemeral `audio` frame is in flight, it must fail as DEVICE_OFFLINE
+    // rather than being replayed across a reconnected session (never replaying stale PCM frames).
+    holdAudioInvoke = true;
+    const inFlightAudio = links.controller
+      .invoke('a-host', {
+        channel: DL_VOICE_CALL_CHANNEL,
+        args: [{ op: 'audio', callId: 'call-1', inputGeneration: 1, pcmBase64: 'BBBB' }],
+      }, 2_000)
+      .catch((err) => err);
+    await new Promise((r) => setTimeout(r, 10));
+    sessions.controller!.dispose('DEVICE_OFFLINE');
+    sessions.host!.dispose('DEVICE_OFFLINE');
+    const audioErr = await inFlightAudio;
+    expect(audioErr).toBeInstanceOf(DeviceLinkError);
+    expect((audioErr as DeviceLinkError).code).toBe('DEVICE_OFFLINE');
+    expect((audioErr as Record<symbol, unknown>)[SESSION_INVOKE_REPLAY]).not.toBe(true);
   });
 });

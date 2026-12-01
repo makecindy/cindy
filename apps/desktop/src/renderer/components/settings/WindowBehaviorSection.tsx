@@ -8,8 +8,9 @@ import { windowBehaviorSettings } from './WindowBehaviorSection.settings-search'
  *  「保持电脑唤醒」与「用隐私屏代替锁屏」已移到「离开电脑时」分组(AwayFromComputerSection,
  *  见 docs/product-rules/privacy-screen.md)。
  *  2. 「关闭主窗口时」:Windows 选择退出或收起到托盘,Linux 选择退出或最小化。
- *  3. 「后台窗口首次左键点击仅激活不透传」(swallowActivationClick,PR #446):仅
- *     macOS + Windows 有实际效果,Linux 上两条底层路径均 no-op,故该行在 Linux 隐藏。
+ *  3. 「后台窗口首次左键点击仅激活不透传」(swallowActivationClick,PR #446):
+ *     macOS 通过原生 `acceptFirstMouse: false` 生效,Windows 与 Linux 通过
+ *     renderer DOM guard 即时生效。
  *
  * 各项放在同一张 SettingsCard 里、以分割线隔开,与「协同」「Agent 资源占用」同一套设置行
  * (settings-rows)。平台不支持的行不渲染,分割线只出现在可见行之间。
@@ -41,12 +42,11 @@ export function WindowBehaviorSection() {
   const { t } = useTranslation();
   // macOS 上 acceptFirstMouse 是 Cocoa 级参数、只在 BrowserWindow 构造时读一次,
   // 用户切完开关下次启动才生效——单独渲染一行"需要重启应用"避免和主 hint 混在
-  // 同一段落里被忽略。Windows 上是 renderer JS 即时生效,不加提示。
+  // 同一段落里被忽略。Windows 与 Linux 上是 renderer JS 即时生效,不加提示。
   const isMac = window.electronAPI?.platform === 'darwin';
-  // swallowActivationClick 仅 mac/win 有效,Linux 上隐藏该行;keepAwake 跨平台常驻。
-  const showsSwallowActivationClick = isMac || window.electronAPI?.platform === 'win32';
   const isWindows = window.electronAPI?.platform === 'win32';
   const isLinux = window.electronAPI?.platform === 'linux';
+  const showsSwallowActivationClick = isMac || isWindows || isLinux;
   const [closeBehavior, setCloseBehaviorState] = useState<DesktopCloseBehavior | null>(null);
 
   useEffect(() => {
@@ -109,6 +109,8 @@ export function WindowBehaviorSection() {
                 <p role="alert">{t(`settings.windowBehavior.loginItem.${loginItem.error}`)}</p>
               ) : loginItem.state?.requiresApproval ? (
                 <p>{t('settings.windowBehavior.loginItem.requiresApproval')}</p>
+              ) : loginItem.state?.unavailableReason === 'installation' ? (
+                <p>{t('settings.windowBehavior.loginItem.installation')}</p>
               ) : loginItem.busy && !loginItem.state ? (
                 <p>{t('settings.windowBehavior.loginItem.loading')}</p>
               ) : null}

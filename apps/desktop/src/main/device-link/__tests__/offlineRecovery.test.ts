@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { DeviceLinkError } from '@cindy/device-link';
+import { DeviceLinkError, isProviderSharePeer, providerShareHostPeer } from '@cindy/device-link';
 import { ensureInvokeLinkReady } from '../linkRecovery';
 
 // Execute the production probe adapter without starting Electron or a real relay.
@@ -28,8 +28,12 @@ function harness() {
     return { ok: true, result: [] };
   });
   const dependencies = {
-    DeviceLinkError, ensureInvokeLinkReady,
-    client: { needsLinkRecovery: (peer: string) => peer === 'recovering', invoke },
+    DeviceLinkError, ensureInvokeLinkReady, isProviderSharePeer,
+    client: {
+      needsLinkRecovery: (peer: string) => peer === 'recovering',
+      isLinkReady: (peer: string) => peer === 'healthy',
+      invoke,
+    },
     parseSharedTaskPeer: () => null,
     activeOwnerScopeKey: () => scope,
     linkTornDown: false,
@@ -77,4 +81,19 @@ it('does not reopen a peer whose access was already revoked', async () => {
   await expect(h.run('recovering', 'local-db:sessions:list', [])).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
   expect(h.reopen).not.toHaveBeenCalled();
   expect(h.invoke).not.toHaveBeenCalled();
+});
+
+// Unit regression (2026-11-30): after a peer closes a provider-share link with 'user',
+// client.needsLinkRecovery() is false because peer.reliable was cleared; probeInvoke must
+// still reopen the closed provider-share link before invoking caps.
+it('reopens a closed provider-share host link before sending a caps probe', async () => {
+  const h = harness();
+  const target = providerShareHostPeer('share-1', 'exec-m');
+  const pending = h.run(target, 'maker:remote-agent:v1', [{ op: 'caps' }]);
+  expect(h.invoke).not.toHaveBeenCalled();
+  expect(h.reopen).toHaveBeenCalledExactlyOnceWith(target, { observed: false });
+  h.release();
+  await expect(pending).resolves.toEqual({ ok: true, result: [] });
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+  expect(h.invoke.mock.calls[0]?.[0]).toBe(target);
 });

@@ -4,7 +4,9 @@ import { Select } from '@/components/ui/select';
 import { duplicateSubscriptionProviders, listedSourceFolds } from '@cindy/model-providers';
 import { isProviderConnectionIcon, isProviderLogoKind } from '@cindy/model-providers/branding';
 import { useSettingsSubpageBack } from './useSettingsEscape';
+import { useRoutingReturn } from './useRoutingReturn';
 import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
+import { hasSmartRoutes, useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { providersSettings } from './ProvidersSection.settings-search';
 import {
   BorrowedProviderModels,
@@ -43,6 +45,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useRemoteControlEnabled } from '@/hooks/useRemoteControlEnabled';
 import {
+  ArrowLeft,
   Copy,
   Gift,
   GripVertical,
@@ -53,8 +56,8 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Sparkles,
   Trash2,
-  Waypoints,
 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
@@ -116,7 +119,7 @@ import { BILLING_CURRENCY, formatBillingAmount } from '@/features/billing/money'
 import { canAccessBillingSettings } from './billingVisibility';
 import { resolveXdAssetModuleState } from './providerAssetModule';
 import { useProviderSubscriptionCard } from './useProviderSubscriptionCard';
-import { OpenSmartRoutingContext } from './RouteStrategyNote';
+import { OpenSmartRoutingContext } from './RouteStrategyControl';
 import { SubscriptionAccountsSection, SubscriptionPoolViewCache } from './SubscriptionAccountsSection';
 import { OpenAiAccountGroupSection, useOpenAiAccountGroup } from './OpenAiAccountGroupSection';
 import { MergeProviderButton } from './SubscriptionPlacement';
@@ -140,6 +143,7 @@ import {
   OwnRemotePluginEngineDetail,
   OwnRemotePluginEngineRows,
   useOwnRemotePluginEngines,
+  type OwnRemotePluginEngine,
 } from './OwnRemotePluginEngines';
 import { LlamaCppProviderDetail } from './LlamaCppProviderDetail';
 import {
@@ -166,8 +170,9 @@ import { CindyMark } from '@/components/icons/CindyMark';
 import { CustomProviderIcon } from '@/components/icons/CustomProviderIcon';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { hasProviderLogo, ProviderLogoMark } from '@/components/icons/ProviderLogoMark';
-import { usePluginEngines } from '@/hooks/usePluginEngines';
-import { pluginEngineKeyFromProviderId, type PluginEngineView } from '../../../shared/pluginEngines';
+import { usePluginEngines, usePluginEnginesSettled } from '@/hooks/usePluginEngines';
+import { PLUGIN_ENGINE_SETTINGS_PARAM, pluginEngineKeyFromProviderId, type PluginEngineView } from '../../../shared/pluginEngines';
+import { providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
 import { SortableList } from '@/components/sidebar/SortableList';
 import { ProviderShareEntryButton } from '@/features/provider-share/ProviderShareEntryButton';
 import { useLocalProviderGroupsState } from '@/features/provider-group/useLocalProviderGroups';
@@ -2641,13 +2646,19 @@ function SuggestionRow({
 // Section
 // ---------------------------------------------------------------------------
 
+/** 这次打开模型供应商页指名要看什么的地址参数：带着其中任何一个，就不先落在智能路由。 */
+const PROVIDER_PAGE_TARGET_PARAMS = [
+  'connect', 'wizard', 'import', 'model', 'agent', 'section',
+  PROVIDER_SHARE_MANAGE_PARAM, PROVIDER_SHARE_RECEIVED_PARAM, PLUGIN_ENGINE_SETTINGS_PARAM,
+] as const;
+
 export function ProvidersSection({ routing = false, onRoutingChange }: {
   /** 右栏显示「智能路由」（原模型组设置）而不是某个供应商；地址是 `?tab=model-groups`。 */
   routing?: boolean;
   onRoutingChange?: (routing: boolean) => void;
 } = {}) {
   const { t } = useTranslation();
-  // 从供应商页的「调整」过来：带着是哪个供应商，智能路由页落到它的账号或电脑那一行。
+  // 从供应商页的「在智能路由里查看」过来：带着是哪个供应商，智能路由页落到它那一行。
   const [routingFocus, setRoutingFocus] = useState<{ providerId: string; at: number } | null>(null);
   const openSmartRouting = useCallback((providerId?: string) => {
     if (providerId) setRoutingFocus({ providerId, at: Date.now() });
@@ -2695,11 +2706,13 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   );
   const [shareManageProviderId, setShareManageProviderId] = useState<string | null>(null);
   const [shareManageRemote, setShareManageRemote] = useState<OwnRemoteProvider | null>(null);
+  const [shareManageRemoteEngine, setShareManageRemoteEngine] = useState<OwnRemotePluginEngine | null>(null);
   const { entry: searchEntry, activation: searchActivation } = useSettingsSearchNavigation();
   useEffect(() => {
     if (searchEntry?.tab === 'providers') {
       setShareManageProviderId(null);
       setShareManageRemote(null);
+      setShareManageRemoteEngine(null);
     }
   }, [searchEntry, searchActivation]);
   const openaiReconnectRequired = codexAuth.state.kind === 'reconnect-required';
@@ -2721,6 +2734,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     ownedShares,
     devices: controllableDevices,
   } = useOwnRemoteProviderList();
+  // 自己其他电脑开放的插件引擎：与本机引擎共用选中态，键带前缀不会撞上；那台电脑离线或关掉开放后
+  // 从列表里消失，选中的那一行同样落回普通供应商。
+  const offeredRemotePluginEngines = useOwnRemotePluginEngines(controllableDevices, shareManageProviderId === null);
   const remoteDisable = useRemoteProviderDisable();
   const ownRemoteProviders = useMemo(() => offeredRemoteProviders.map(entry => remoteDisable.isDisabled(entry.deviceId, entry.provider.id)
     ? { ...entry, provider: { ...entry.provider, suspended: true } } : entry), [offeredRemoteProviders, remoteDisable]);
@@ -2734,9 +2750,13 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const selectedEngine = selectedEngineKey
     ? pluginEngines.find((engine) => engine.key === selectedEngineKey) ?? null
     : null;
-  // 自己其他电脑开放的插件引擎：与本机引擎共用选中态，键带前缀不会撞上；那台电脑离线或关掉开放后
-  // 从列表里消失，选中的那一行同样落回普通供应商。
-  const remotePluginEngines = useOwnRemotePluginEngines(controllableDevices, shareManageProviderId === null);
+  const remotePluginEngines = useMemo(
+    () => offeredRemotePluginEngines.map((entry): OwnRemotePluginEngine =>
+      remoteDisable.isDisabled(entry.deviceId, entry.engine.providerId)
+        ? { ...entry, engine: { ...entry.engine, suspended: true } }
+        : entry),
+    [offeredRemotePluginEngines, remoteDisable],
+  );
   const selectedRemoteEngine = selectedEngineKey
     ? remotePluginEngines.find((entry) => entry.key === selectedEngineKey) ?? null
     : null;
@@ -3093,6 +3113,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     if (!target) return;
     setShareManageProviderId(target);
     setShareManageRemote(null);
+    setShareManageRemoteEngine(null);
     const next = new URLSearchParams(searchParams);
     next.delete(PROVIDER_SHARE_MANAGE_PARAM);
     setSearchParams(next, { replace: true });
@@ -3102,6 +3123,61 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   // 会先推一份空列表表示「暂时读不到」(providerShareStore 同一口径)，这时保留参数，等列表回来再选中；
   // 等待期间用户自己改选了别的，就放弃这次跳转，不在列表回来时把右栏切走。
   const selectionKey = `${selectedId ?? ''}\n${selectedShareId ?? ''}\n${selectedRemoteKey ?? ''}\n${selectedEngineKey ?? ''}`;
+  // 从智能路由点某个供应商进来(2026-11-28 用户裁决)：右栏换成它的详情，上方给一个「返回智能路由」，回到路由页原来的位置
+  // (那一格一直留着，打开的路由详情与滚动位置都在)。记下点进来时选中的是谁：之后用户自己在左栏换了别的，
+  // 就不再是「从智能路由进来的那一页」，返回入口随之消失。
+  const routingReturn = useRoutingReturn(routing, selectionKey);
+  // 打开模型供应商页时，智能路由里有路由就先落在智能路由(2026-11-29 用户裁决)。只在这次打开没指名要看什么时这样做：
+  // 带着连接、导入、分享、插件引擎等深链，或设置搜索指向本页的某一项，照旧去那里。在页面里来回切换不算打开。
+  // 路由配置通常早已读到(任务页就在用)；还没读到就等读到再定，在此之前用户已经在页面上点过或按过键，就不再替他换。
+  const [openOnRouting, setOpenOnRouting] = useState(() => !routing && searchEntry?.tab !== 'providers'
+    && !PROVIDER_PAGE_TARGET_PARAMS.some((key) => searchParams.has(key)));
+  const { config: openRoutingConfig, loaded: openRoutingLoaded } = useModelGroups(openOnRouting);
+  useEffect(() => {
+    if (!openOnRouting || !openRoutingLoaded) return;
+    setOpenOnRouting(false);
+    if (!routing && hasSmartRoutes(openRoutingConfig)) onRoutingChange?.(true);
+  }, [openOnRouting, openRoutingLoaded, openRoutingConfig, routing, onRoutingChange]);
+  const userActedOnOpen = useCallback(() => setOpenOnRouting(false), []);
+  const routingReturnShown = routingReturn.shown;
+  const endRoutingReturn = routingReturn.end;
+  const beginRoutingReturn = routingReturn.begin;
+  const backToRouting = useCallback(() => {
+    endRoutingReturn();
+    onRoutingChange?.(true);
+  }, [endRoutingReturn, onRoutingChange]);
+  /** 智能路由里的一个来源在这一页有没有详情可看：有就返回打开它的函数。本机的供应商与插件引擎、自己其他电脑上的、别人分享来的各有各的详情。 */
+  const providerOpener = useCallback((source: { providerId: string; agentDeviceId?: string }): (() => void) | null => {
+    if (!onRoutingChange) return null;
+    let open: (() => string) | null = null;
+    const shareId = providerShareIdOfAgentDeviceId(source.agentDeviceId);
+    if (!source.agentDeviceId) {
+      const engineKey = pluginEngineKeyFromProviderId(source.providerId);
+      if (engineKey) {
+        if (!pluginEngines.some((engine) => engine.key === engineKey)) return null;
+        open = () => { selectEngine(engineKey); return `${selectedId ?? ''}\n\n\n${engineKey}`; };
+      } else {
+        if (!byId.has(source.providerId)) return null;
+        open = () => { selectProvider(source.providerId); return `${source.providerId}\n\n\n`; };
+      }
+    } else if (shareId) {
+      if (!receivedShares.some((share) => share.shareId === shareId)) return null;
+      open = () => { selectShare(shareId); return `${selectedId ?? ''}\n${shareId}\n\n`; };
+    } else if (pluginEngineKeyFromProviderId(source.providerId)) {
+      const entry = remotePluginEngines.find((item) => item.deviceId === source.agentDeviceId && item.engine.providerId === source.providerId);
+      if (!entry) return null;
+      open = () => { selectEngine(entry.key); return `${selectedId ?? ''}\n\n\n${entry.key}`; };
+    } else {
+      const entry = ownRemoteProviders.find((item) => item.deviceId === source.agentDeviceId && item.provider.id === source.providerId);
+      if (!entry) return null;
+      open = () => { selectRemote(entry.key); return `${selectedId ?? ''}\n\n${entry.key}\n`; };
+    }
+    return () => {
+      setFocusedModel(null);
+      beginRoutingReturn(open());
+      onRoutingChange(false);
+    };
+  }, [beginRoutingReturn, byId, onRoutingChange, ownRemoteProviders, pluginEngines, receivedShares, remotePluginEngines, selectEngine, selectProvider, selectRemote, selectShare, selectedId]);
   const receivedShareWaitRef = useRef<string | null>(null);
   useEffect(() => {
     const target = searchParams.get(PROVIDER_SHARE_RECEIVED_PARAM);
@@ -3118,6 +3194,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     receivedShareWaitRef.current = null;
     if (!userMoved && receivedShares.some((share) => share.shareId === target)) {
       setShareManageProviderId(null);
+      setShareManageRemote(null);
+      setShareManageRemoteEngine(null);
       setFocusedModel(null);
       selectShare(target);
     }
@@ -3125,6 +3203,34 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     next.delete(PROVIDER_SHARE_RECEIVED_PARAM);
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams, receivedSharesLoaded, receivedShares, selectShare, selectionKey]);
+  // 插件引擎深链(?pluginEngine=<引擎 key>，来自插件设置页的「在模型供应商里管理」)：等本次读到的引擎列表到了
+  // 再消费并从 URL 摘除；这个引擎不在列表里(插件刚停用)时只停在供应商页。列表仓在没人订阅时保留上次的列表，
+  // 所以进页面那一刻看到的可能是旧的(刚启用的引擎不在里面)，也可能本来就是空的——两种都不能凭长度判断，
+  // 以 usePluginEnginesSettled 为准。等待期间用户自己改选了别的，就放弃这次跳转。
+  const pluginEnginesSettled = usePluginEnginesSettled();
+  const pluginEngineWaitRef = useRef<string | null>(null);
+  useEffect(() => {
+    const target = searchParams.get(PLUGIN_ENGINE_SETTINGS_PARAM);
+    if (!target) {
+      pluginEngineWaitRef.current = null;
+      return;
+    }
+    const waiting = !pluginEnginesSettled;
+    const userMoved = pluginEngineWaitRef.current !== null && pluginEngineWaitRef.current !== selectionKey;
+    if (waiting && !userMoved) {
+      pluginEngineWaitRef.current ??= selectionKey;
+      return;
+    }
+    pluginEngineWaitRef.current = null;
+    if (!userMoved && pluginEngines.some((engine) => engine.key === target)) {
+      setShareManageProviderId(null);
+      setFocusedModel(null);
+      selectEngine(target);
+    }
+    const next = new URLSearchParams(searchParams);
+    next.delete(PLUGIN_ENGINE_SETTINGS_PARAM);
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams, pluginEngines, pluginEnginesSettled, selectEngine, selectionKey]);
   useEffect(() => {
     if (loading) return;
     const connect = searchParams.get('connect');
@@ -3140,6 +3246,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     // 这些深链要显示供应商主页或弹窗：先离开分享管理页，不能被它挡住。
     setShareManageProviderId(null);
     setShareManageRemote(null);
+    setShareManageRemoteEngine(null);
     // 不用一次性 ref:消费后立即删参(下方 replace)即防重放;组件常驻期间
     // 再次带参导航(如二次深链)仍应生效(review 反馈)。
     if (importId) {
@@ -3608,21 +3715,26 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   // 下方的添加 / 编辑 / 导入弹窗层保持挂载，不会因打开管理页而丢失正在填写的内容。
   const shareManageIsPluginEngine = Boolean(shareManageProviderId && pluginEngineKeyFromProviderId(shareManageProviderId));
   const shareManagePluginEngine = shareManageIsPluginEngine && shareManageProviderId
-    ? pluginEngines.find((engine) => engine.providerId === shareManageProviderId) ?? null
+    ? shareManageRemoteEngine?.engine ?? pluginEngines.find((engine) => engine.providerId === shareManageProviderId) ?? null
     : null;
   const shareManageProvider = shareManageRemote?.provider ?? (shareManageProviderId ? byId.get(shareManageProviderId) ?? null : null);
+  const shareManageDeviceId = shareManageRemoteEngine?.deviceId ?? shareManageRemote?.deviceId;
+  const shareManageDeviceName = shareManageRemoteEngine?.deviceName ?? shareManageRemote?.deviceName;
   const backFromSharing = () => {
     if (shareManageRemote) setSelectedRemoteKey(shareManageRemote.key);
+    else if (shareManageRemoteEngine) selectEngine(shareManageRemoteEngine.key);
     else if (shareManagePluginEngine) selectEngine(shareManagePluginEngine.key);
     else if (!shareManageIsPluginEngine) setSelectedId(shareManageProviderId);
     setShareManageProviderId(null);
     setShareManageRemote(null);
+    setShareManageRemoteEngine(null);
   };
-  useSettingsSubpageBack(shareManageProviderId ? backFromSharing : null);
+  // 分享管理页盖在详情上面，先退它；没有它时，从智能路由进来的详情页按 Esc 回到智能路由。
+  useSettingsSubpageBack(shareManageProviderId ? backFromSharing : routingReturnShown ? backToRouting : null);
   const shareManagePage = shareManageProviderId ? (
     <Suspense fallback={<div role="status" className="px-4 py-6 text-13 leading-[1.5] text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
     <ProviderShareManagePage
-      key={`${shareManageRemote?.deviceId ?? 'local'}:${shareManageProviderId}`}
+      key={`${shareManageDeviceId ?? 'local'}:${shareManageProviderId}`}
       providerId={shareManageProviderId}
       providerName={
         shareManageIsPluginEngine
@@ -3634,15 +3746,17 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           ? <PluginEngineIcon size={18} iconDataUrl={shareManagePluginEngine?.iconDataUrl} />
           : (shareManageProvider ? providerIcon(shareManageProvider, 18) : null)
       }
-      deviceId={shareManageRemote?.deviceId}
-      deviceName={shareManageRemote?.deviceName}
+      deviceId={shareManageDeviceId}
+      deviceName={shareManageDeviceName}
       initialGroup={shareManageRemote?.group}
       remoteProvider={shareManageRemote?.provider}
       // 供应商还没加载出来时不判「未开放」；生成链接时 main 会再校验。
       gate={providerShareGate({
-        remoteControlEnabled: shareManageRemote ? true : remoteControlEnabled,
+        remoteControlEnabled: shareManageDeviceId ? true : remoteControlEnabled,
         invocationEnabled: shareManageIsPluginEngine
-          ? (!shareManagePluginEngine || shareManagePluginEngine.remoteUse?.enabled === true)
+          ? (shareManageRemoteEngine
+              ? shareManageRemoteEngine.engine.remoteUse?.enabled !== false
+              : (!shareManagePluginEngine || shareManagePluginEngine.remoteUse?.enabled === true))
           : (!shareManageProvider || shareManageProvider.remoteInvocationEnabled === true),
       })}
       onBack={backFromSharing}
@@ -3654,18 +3768,28 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   // 常规列表只留还在模型选择器里出现的供应商;「我分享的供应商」保持原样(那是管理分享的入口)。
   const remoteHidden = (entry: OwnRemoteProvider) =>
     !entry.provider.suspended && remoteDisable.isHidden(entry.deviceId, entry.provider.id);
+  const remoteEngineHidden = (entry: OwnRemotePluginEngine) =>
+    !entry.engine.suspended && remoteDisable.isHidden(entry.deviceId, entry.engine.providerId);
   const activeLocalProviders = ordinaryLocalProviders.filter(provider => !provider.suspended && !provider.hidden);
   const hiddenLocalProviders = ordinaryLocalProviders.filter(provider => !provider.suspended && provider.hidden);
   const suspendedLocalProviders = ordinaryLocalProviders.filter(provider => provider.suspended);
   const activeRemoteProviders = ordinaryRemoteProviders.filter(entry => !entry.provider.suspended && !remoteHidden(entry));
   const hiddenRemoteProviders = ordinaryRemoteProviders.filter(remoteHidden);
   const suspendedRemoteProviders = ordinaryRemoteProviders.filter(entry => entry.provider.suspended);
-  // 插件供应商的分享与本机供应商同一口径：已有人加入的放进「我分享的供应商」，不再留在常规列表或隐藏／停用分组。
+  // 插件供应商的分享与本机／远程普通供应商同一口径：已有人加入的放进「我分享的供应商」，不再留在常规列表或隐藏／停用分组。
   const sharedEngines = pluginEngines.filter(engine => ownedShares.get(null)?.has(engine.providerId));
   const ordinaryEngines = pluginEngines.filter(engine => !ownedShares.get(null)?.has(engine.providerId));
   const activeEngines = ordinaryEngines.filter(engine => pluginEngineRailGroup(engine) === 'active');
   const hiddenEngines = ordinaryEngines.filter(engine => pluginEngineRailGroup(engine) === 'hidden');
   const suspendedEngines = ordinaryEngines.filter(engine => pluginEngineRailGroup(engine) === 'suspended');
+  // 自己其他电脑上的插件供应商同一口径：那台电脑已有人加入分享的，也放进「我分享的供应商」。
+  const remoteEngineShared = (entry: OwnRemotePluginEngine) =>
+    ownedShares.get(entry.deviceId)?.has(entry.engine.providerId) === true;
+  const sharedRemoteEngines = remotePluginEngines.filter(remoteEngineShared);
+  const ordinaryRemoteEngines = remotePluginEngines.filter(entry => !remoteEngineShared(entry));
+  const activeRemoteEngines = ordinaryRemoteEngines.filter(entry => !entry.engine.suspended && !remoteEngineHidden(entry));
+  const hiddenRemoteEngines = ordinaryRemoteEngines.filter(remoteEngineHidden);
+  const suspendedRemoteEngines = ordinaryRemoteEngines.filter(entry => entry.engine.suspended);
   const [railGroupOpen, setRailGroupOpen] = useState<{ hidden: boolean; suspended: boolean }>(
     { hidden: false, suspended: false },
   );
@@ -3678,14 +3802,16 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const selectedRailGroup: 'hidden' | 'suspended' | null =
     selectedEngineRailGroup === 'hidden' ||
     hiddenLocalProviders.some(provider => provider.id === selectedLocalId) ||
-    hiddenRemoteProviders.some(entry => entry.key === selectedRemote?.key)
+    hiddenRemoteProviders.some(entry => entry.key === selectedRemote?.key) ||
+    hiddenRemoteEngines.some(entry => entry.key === selectedRemoteEngine?.key)
       ? 'hidden'
       : selectedEngineRailGroup === 'suspended' ||
           suspendedLocalProviders.some(provider => provider.id === selectedLocalId) ||
-          suspendedRemoteProviders.some(entry => entry.key === selectedRemote?.key)
+          suspendedRemoteProviders.some(entry => entry.key === selectedRemote?.key) ||
+          suspendedRemoteEngines.some(entry => entry.key === selectedRemoteEngine?.key)
         ? 'suspended'
         : null;
-  const selectedRailKey = selectedRemote?.key ?? selectedEngine?.key ?? selectedLocalId;
+  const selectedRailKey = selectedRemote?.key ?? selectedEngine?.key ?? selectedRemoteEngine?.key ?? selectedLocalId;
   // biome-ignore lint/correctness/useExhaustiveDependencies: selectedRailKey 让「换了一个同组的供应商」也触发一次展开。
   useEffect(() => {
     if (!selectedRailGroup) return;
@@ -3750,14 +3876,26 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     />
   );
 
+  const renderRemoteEngineRows = (entries: readonly OwnRemotePluginEngine[]) => (
+    <OwnRemotePluginEngineRows
+      entries={entries}
+      selectedKey={routing ? null : selectedRemoteEngine?.key ?? null}
+      onSelect={key => {
+        setFocusedModel(null);
+        selectEngine(key);
+      }}
+    />
+  );
+
   /** 「已隐藏 / 已停用」折叠分组:标题即开关,带数量;没有成员时整组不出现。 */
   const renderRailStateGroup = (
     group: 'hidden' | 'suspended',
     locals: ProviderView[],
     remotes: readonly OwnRemoteProvider[],
     engines: readonly PluginEngineView[],
+    remoteEngines: readonly OwnRemotePluginEngine[],
   ) => {
-    const count = locals.length + remotes.length + engines.length;
+    const count = locals.length + remotes.length + engines.length + remoteEngines.length;
     if (count === 0) return null;
     const open = railGroupOpen[group];
     const label = t(group === 'hidden' ? 'settings.providers.pill.hidden' : 'settings.providers.pill.suspended');
@@ -3781,13 +3919,15 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
         {open && renderLocalProviderList(locals, false)}
         {open && renderEngineRows(engines)}
         {open && renderRemoteProviderRows(remotes)}
+        {open && renderRemoteEngineRows(remoteEngines)}
       </div>
     );
   };
 
   return (
     <SubscriptionPoolViewCache.Provider value={subscriptionPoolViews}>
-    <div className="flex h-full min-h-0 flex-col gap-6">
+    <div className="flex h-full min-h-0 flex-col gap-6" onPointerDownCapture={openOnRouting ? userActedOnOpen : undefined}
+      onKeyDownCapture={openOnRouting ? userActedOnOpen : undefined}>
       {shareManagePage}
       {/* Preserve both scroll panes and their filters while their subscriptions are paused. */}
       <Activity mode={shareManagePage ? 'hidden' : 'visible'}>
@@ -3847,7 +3987,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                     color: 'var(--settings-integration-avatar-icon)',
                   }}
                 >
-                  <Waypoints size={14} aria-hidden />
+                  <Sparkles size={14} aria-hidden />
                 </span>
                 <span className="min-w-0 flex-1 truncate text-13 font-medium" style={{ color: 'var(--settings-section-title)' }}>
                   {t('modelGroups.title')}
@@ -3878,15 +4018,9 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               {/* 自己其他电脑上能用的供应商：接在本机供应商后面，图标带远程角标。 */}
               {renderRemoteProviderRows(activeRemoteProviders)}
               {/* 自己其他电脑开放的插件引擎：接在远程供应商后面，图标带远程角标、名字后带「插件」标识。 */}
-              <OwnRemotePluginEngineRows
-                entries={remotePluginEngines}
-                selectedKey={routing ? null : selectedRemoteEngine?.key ?? null}
-                onSelect={key => {
-                  setFocusedModel(null);
-                  selectEngine(key);
-                }}
-              />
-              {(sharedLocalProviders.length > 0 || sharedEngines.length > 0 || sharedRemoteProviders.length > 0) && (
+              {renderRemoteEngineRows(activeRemoteEngines)}
+              {(sharedLocalProviders.length > 0 || sharedEngines.length > 0 || sharedRemoteProviders.length > 0
+                || sharedRemoteEngines.length > 0) && (
                 <div
                   data-testid="provider-share-owned"
                   role="group"
@@ -3899,6 +4033,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                   {renderLocalProviderList(sharedLocalProviders)}
                   {renderEngineRows(sharedEngines)}
                   {renderRemoteProviderRows(sharedRemoteProviders)}
+                  {renderRemoteEngineRows(sharedRemoteEngines)}
                 </div>
               )}
               {/* 分享给我的供应商(受邀者)：单独成组，没有分享时不显示。 */}
@@ -3911,8 +4046,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                 }}
               />
               {/* 不在模型选择器里出现的供应商收在列表末尾:先是只隐藏的,再是停用的。 */}
-              {renderRailStateGroup('hidden', hiddenLocalProviders, hiddenRemoteProviders, hiddenEngines)}
-              {renderRailStateGroup('suspended', suspendedLocalProviders, suspendedRemoteProviders, suspendedEngines)}
+              {renderRailStateGroup('hidden', hiddenLocalProviders, hiddenRemoteProviders, hiddenEngines, hiddenRemoteEngines)}
+              {renderRailStateGroup('suspended', suspendedLocalProviders, suspendedRemoteProviders, suspendedEngines, suspendedRemoteEngines)}
               {suggestions.length > 0 && (
                 <>
                   <span
@@ -3966,7 +4101,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               <div ref={routingPaneRef} id="settings-panel-model-groups" data-testid="provider-routing-pane" className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-5">
                 <Suspense fallback={<div role="status" className="py-1 text-13 leading-[1.5] text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
                   {/* 滚动的是这一格：进出某条路由的详情时，回到列表要落在原来的位置。 */}
-                  <ModelGroupsSection scrollRef={routingPaneRef} focusProvider={routingFocus} />
+                  <ModelGroupsSection scrollRef={routingPaneRef} focusProvider={routingFocus} providerOpener={providerOpener} />
                 </Suspense>
               </div>
             </Activity>
@@ -3986,6 +4121,15 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             }
             className="flex min-h-0 min-w-0 flex-1 flex-col"
           >
+            {routingReturnShown && (
+              <div className="shrink-0 px-3 pt-3">
+                <Button data-testid="provider-back-to-routing" data-settings-search-action="Returns from a provider opened in Smart routing to the Smart routing page"
+                  variant="secondary" tone="quiet" size="sm" onClick={backToRouting}>
+                  <ArrowLeft size={14} aria-hidden />
+                  {t('modelGroups.settings.back')}
+                </Button>
+              </div>
+            )}
             {selectedShare ? (
               <ProviderShareReceivedDetail share={selectedShare} />
             ) : retryCatalogShareId ? (
@@ -3996,6 +4140,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                 pendingShareRequests={pendingShareRequests.filter((item) =>
                   item.hostDeviceId === selectedRemote.deviceId && item.share.providerId === selectedRemote.provider.id).length}
                 onManage={() => {
+                  setShareManageRemoteEngine(null);
                   setShareManageRemote(selectedRemote);
                   setShareManageProviderId(selectedRemote.provider.id);
                 }}
@@ -4005,10 +4150,28 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                 engine={selectedEngine}
                 remoteControlEnabled={remoteControlEnabled}
                 pendingShareRequests={pendingShareCounts.get(selectedEngine.providerId) ?? 0}
-                onManageShare={() => { setShareManageRemote(null); setShareManageProviderId(selectedEngine.providerId); }}
+                onManageShare={() => {
+                  setShareManageRemote(null);
+                  setShareManageRemoteEngine(null);
+                  setShareManageProviderId(selectedEngine.providerId);
+                }}
               />
             ) : selectedRemoteEngine ? (
-              <OwnRemotePluginEngineDetail entry={selectedRemoteEngine} />
+              <OwnRemotePluginEngineDetail
+                entry={selectedRemoteEngine}
+                pendingShareRequests={pendingShareRequests.filter((item) =>
+                  item.hostDeviceId === selectedRemoteEngine.deviceId && item.share.providerId === selectedRemoteEngine.engine.providerId).length}
+                onManage={
+                  selectedRemoteEngine.engine.remoteUse?.shareSupported === true
+                    || ownedShares.get(selectedRemoteEngine.deviceId)?.has(selectedRemoteEngine.engine.providerId)
+                    ? () => {
+                        setShareManageRemote(null);
+                        setShareManageRemoteEngine(selectedRemoteEngine);
+                        setShareManageProviderId(selectedRemoteEngine.engine.providerId);
+                      }
+                    : undefined
+                }
+              />
             ) : cindySigninActive ? (
               /* 登录引导是 brand-scale surface(DESIGN §3):48px 标识 → 24px 名字 →
                  一行价值主张 → 赠送余额徽标 → 黑 CTA,间距走 8px 系统。底部留白比
@@ -4183,6 +4346,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                         onManageShare={() => {
                           setFocusedModel(null);
                           setShareManageRemote(null);
+                          setShareManageRemoteEngine(null);
                           setShareManageProviderId(effectiveSelected.id);
                         }}
                         {...(effectiveSelected.subscriptionPoolAlias ? { poolName: providers.find(p => p.id === (effectiveSelected.subscriptionPoolTarget ?? 'openai'))?.name ?? 'OpenAI' } : {})}

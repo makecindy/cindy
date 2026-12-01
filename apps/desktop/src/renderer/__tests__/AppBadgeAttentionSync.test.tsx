@@ -98,6 +98,10 @@ vi.mock('@/lib/sessionAttentionStore', () => ({
 }));
 vi.mock('@/state/agentIslandActivity', () => ({ useAgentIslandActivityMap: () => state.empty }));
 vi.mock('@/lib/orcaSessionIdentity', () => ({ isOrcaWorkerSession: () => false }));
+// The island payload carries localized fallbacks; tests only need the key back.
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key, i18n: { resolvedLanguage: 'en' } }),
+}));
 
 import { AppBadgeAttentionSync } from '../components/layout/AppBadgeAttentionSync';
 import { useSessionDisplayRunningState } from '../features/cc-agent/hooks/useSessionDisplayRunningState';
@@ -166,6 +170,39 @@ describe('app badge projection lifecycle', () => {
     view.rerender(<AppBadgeAttentionSync />);
     expect(set.mock.calls.at(-1)![0].chats[0].unread).toBe(false);
   });
+  // 测试价值
+  // - 生产入口与可观察结果：`AppBadgeAttentionSync` → `useCompanionIslandChats` 把 preview 推给
+  //   灵动岛卡片；空串/空白会在岛卡片上留一条空行。
+  // - Bug 依据：`lastMessageRole !== 'assistant'` 时直接给 `''`，远程行直接透传 `bot.preview`，
+  //   与侧栏伙伴行是同一处空白（2026-11 用户反馈）。
+  // - 现有覆盖缺口：相邻用例只断言 sessionId/visible/unread，没有断言第二行内容。
+  // - 最小失败输入：最后一条还是主人发言且无描述的伙伴；远程 preview 为 `' \u200B '`。
+  // - tier：unit（jsdom，真实组件入口）；单文件实测约 2.4s。
+  it('never sends a blank second line to the island card', () => {
+    // A first-turn chat (last message from the user) and a whitespace-only remote preview used to
+    // travel as ''/'   ', which the island renders as an empty detail line.
+    const set = vi.fn<(input: AgentIslandCompanionChatsInput) => Promise<{ ok: true }>>().mockResolvedValue({ ok: true });
+    vi.stubGlobal('electronAPI', { notificationSetAppAttentionCount: state.publish,
+      agentIsland: { setCompanionChats: set } });
+    const companion = { avatar: '', avatarColor: 'blue', createdAt: 1, lastMessageAt: 100 };
+    botState.bots = [
+      { ...companion, id: 'user-turn', name: 'Waiting', lastMessageRole: 'user',
+        lastMessagePreview: 'my question', description: '', sessions: [{ id: 'user-turn-chat', role: 'canonical' }] },
+      { ...companion, id: 'blank-preview', name: 'Blank', lastMessageRole: 'assistant',
+        lastMessagePreview: '   ', description: 'Delivery steward', sessions: [{ id: 'blank-chat', role: 'canonical' }] },
+    ];
+    botState.remote = [{ id: 'remote', sessionId: 'remote-chat', deviceId: 'other-computer', name: 'Remote',
+      avatar: '', avatarColor: 'blue', activityAt: 100, lastReplyAt: 100, description: '',
+      preview: ' \u200B ', online: false }];
+    render(<AppBadgeAttentionSync />);
+    const chats = set.mock.calls.at(-1)![0].chats;
+    expect(chats.map(chat => [chat.sessionId, chat.preview])).toEqual([
+      ['user-turn-chat', 'bots.list.startChat'],
+      ['blank-chat', 'Delivery steward'],
+      ['remote-chat', 'bots.list.startChat'],
+    ]);
+  });
+
   it.each(['done', 'awaiting', 'error'])('excludes hidden Make tasks with %s attention while retaining notification deduplication IDs', (kind) => {
     vi.stubGlobal('electronAPI', { notificationSetAppAttentionCount: state.publish });
     state.sessions = [

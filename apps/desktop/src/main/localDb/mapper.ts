@@ -15,6 +15,8 @@ import { hasPendingSessionInterruption } from '@cindy/maker-shared/session-activ
 import { DESKTOP_VISIBLE_SESSION_SOURCES } from '../../shared/sessionSource.js';
 import { getSessionInterruptionBootAt } from './sessionInterruptionBoot';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
+import { parsePluginSessionSource } from '@cindy/maker-shared/mcp-apps';
+import { PLUGIN_PAGE_ACTIVITY_PHASES, PLUGIN_PAGE_LIST_TEXT_MAX_CHARS, type PluginPageActivityPhase } from '@cindy/plugin-protocol';
 import { projectMcpAppHistory } from '../mcp-apps/history.js';
 import { markdownPreviewText } from '../../shared/markdownPreviewText.js';
 import {
@@ -115,6 +117,7 @@ type ScheduleRunInsert = typeof scheduleRuns.$inferInsert;
 
 type SessionRuntimeFields = Pick<Session, 'id' | 'agentKind' | 'agentDeviceId' | 'model' | 'providerId' | 'effort' | 'fastMode'> & {
   scheduledModelBaseline?: string | null;
+  pendingModelChoice?: string | null;
 };
 export type SessionRuntimeProjector = (session: SessionRuntimeFields) => Partial<Session>;
 let sessionRuntimeProjector: SessionRuntimeProjector | null = null;
@@ -143,6 +146,7 @@ export function projectSessionRuntimeFields(session: SessionRuntimeFields): Part
  */
 export type SessionRowWithCount = SessionRow & {
   orcaLeadSessionId?: string | null;
+  pluginSessionJson?: string | null;
   companion?: Session['companion'];
   tags?: import('@cindy/maker-shared').TaskTag[];
   messageCount: number;
@@ -283,8 +287,16 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
   // (device-link v1 / 手机端)在全量 reseed 后才不会丢本构建新增的 USD 花费。
   const legacyUsdProjection =
     row.totalCostUsd + (row.totalCostCurrency === 'USD' ? row.totalCostAmount : 0);
+  const pageMetadata = row.source === 'plugin-page' && row.pluginSessionJson
+    ? JSON.parse(row.pluginSessionJson) as { hoverText?: unknown; phase?: unknown } : null;
+  const pluginSession = parsePluginSessionSource(pageMetadata);
   const base: Session = {
     id: row.id,
+    ...(pluginSession ? { pluginSession } : {}),
+    ...(typeof pageMetadata?.hoverText === 'string' && pageMetadata.hoverText.length <= PLUGIN_PAGE_LIST_TEXT_MAX_CHARS
+      ? { pluginPageHoverText: pageMetadata.hoverText } : {}),
+    ...((PLUGIN_PAGE_ACTIVITY_PHASES as readonly unknown[]).includes(pageMetadata?.phase)
+      ? { pluginPageActivityPhase: pageMetadata?.phase as PluginPageActivityPhase } : {}),
     ...(row.companion ? { companion: row.companion } : {}),
     ...(row.tags ? { tags: row.tags } : {}),
     userId: '', // 本地 db 已按 user 隔离，无需冗余存储
@@ -310,6 +322,7 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     pinnedAt: msToIso(row.pinnedAt),
     snoozedUntil: msToIso(row.snoozedUntil),
     snoozedAt: msToIso(row.snoozedAt),
+    archivedAt: msToIso(row.archivedAt),
     hiddenAt: msToIso(row.hiddenAt),
     notificationsMuted: !!row.notificationsMuted,
     userSendAt: msToIso(row.userSendAt),
@@ -360,7 +373,8 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     hasPendingSessionInterruption(candidate)
       ? base.activeTurnStartedAt
       : null;
-  return { ...base, ...projectSessionRuntimeFields({ ...base, scheduledModelBaseline: row.scheduledModelBaseline }) };
+  if (row.source === 'plugin-page') return base;
+  return { ...base, ...projectSessionRuntimeFields({ ...base, scheduledModelBaseline: row.scheduledModelBaseline, pendingModelChoice: row.pendingModelChoice }) };
 }
 
 function importedReplyText(content: unknown): unknown {
@@ -557,7 +571,7 @@ export function sessionPatchToRow(
     extraDirs?: string[];
     writableDirs?: string[];
   },
-  opts?: { bumpUpdatedAt?: boolean; allowEmptyEffort?: boolean },
+  opts?: { bumpUpdatedAt?: boolean; allowEmptyEffort?: boolean; archivedAt?: number | null },
 ): Partial<SessionInsert> {
   const out: Partial<SessionInsert> = {};
   if (patch.title !== undefined) out.title = patch.title;
@@ -597,6 +611,9 @@ export function sessionPatchToRow(
     out.status = patch.status;
     out.snoozedUntil = null;
     out.snoozedAt = null;
+    out.archivedAt = patch.status === 'archived'
+      ? (opts?.archivedAt !== undefined ? opts.archivedAt : Date.now())
+      : null;
   }
   if (patch.orcaRole !== undefined) out.orcaRole = patch.orcaRole;
   if (patch.extraDirs !== undefined) out.extraDirs = safeStringify(patch.extraDirs);
@@ -838,7 +855,15 @@ function parseWebhookTrigger(raw: string | null): ScheduleWebhookTrigger | undef
     const events = Array.isArray(value.events)
       ? value.events.filter((event): event is string => typeof event === 'string')
       : [];
-    return { endpointId: value.endpointId, ...(events.length ? { events } : {}), ...parseWebhookSource(value.source) };
+    const maxRuns = typeof value.maxRuns === 'number' && Number.isInteger(value.maxRuns) && value.maxRuns >= 1
+      ? value.maxRuns
+      : undefined;
+    return {
+      endpointId: value.endpointId,
+      ...(events.length ? { events } : {}),
+      ...parseWebhookSource(value.source),
+      ...(maxRuns !== undefined ? { maxRuns } : {}),
+    };
   } catch {
     return undefined;
   }
@@ -906,6 +931,7 @@ export function scheduleToCamel(row: ScheduleRow): Schedule {
     status: row.status as ScheduleStatus,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
+    scheduleRevision: row.scheduleRevision,
     lastFiredAt: row.lastFiredAt ?? undefined,
     lastFinishedAt: row.lastFinishedAt ?? undefined,
     nextFireAt: row.nextFireAt ?? undefined,

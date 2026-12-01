@@ -170,6 +170,26 @@ describe('FallbackAsrProvider', () => {
     expect(retry.activeProviderKind).toBe('litellm-volcengine-sauc-asr');
   });
 
+  // PR #13807: a managed-account quota can stop other cloud candidates, but
+  // must not prevent the user's ready on-device fallback from starting.
+  it('tries only the on-device last resort after a shared account rate limit', async () => {
+    const error = accountRateLimit();
+    const cloudBackup = vi.fn(async () => makeMockProvider());
+    const offline = makeMockProvider();
+    const fallback = new FallbackAsrProvider([
+      candidate('litellm-volcengine-sauc-asr', makeMockProvider({ startError: error })),
+      candidate('litellm-qwen3-asr-flash-realtime', cloudBackup),
+      { ...candidate('local-sherpa-onnx', offline), lastResort: true },
+    ], { hedgeDelayMs: null, sharedAccountRateLimit: true });
+
+    await fallback.start();
+    expect(fallback.activeProviderKind).toBe('local-sherpa-onnx');
+    expect(offline.start).toHaveBeenCalledOnce();
+    expect(cloudBackup).not.toHaveBeenCalled();
+    expect(isVoiceInputProviderCoolingDown('asr', 'litellm-volcengine-sauc-asr')).toBe(false);
+    await fallback.dispose();
+  });
+
   it('preserves earlier real failures but surfaces the later account rate limit unchanged', async () => {
     const error = accountRateLimit();
     const third = vi.fn(async () => makeMockProvider());
@@ -521,6 +541,27 @@ describe('FallbackAsrProvider', () => {
     expect(primary.dispose).toHaveBeenCalled();
     releasePrimary();
     await startPromise;
+  });
+
+  // Offline voice input is the last resort: a slow-but-alive cloud connection
+  // must win, and the on-device recognizer only takes over once it failed.
+  it('never hedges into a last-resort candidate and uses it only after the cloud fails', async () => {
+    let failPrimary!: (error: Error) => void;
+    const primaryStarted = new Promise<void>((_resolve, reject) => { failPrimary = reject; });
+    const primary = makeMockProvider({ startGate: primaryStarted });
+    const offline = makeMockProvider();
+    const fallback = new FallbackAsrProvider([
+      candidate('litellm-volcengine-sauc-asr', primary),
+      { ...candidate('local-sherpa-onnx', offline), lastResort: true },
+    ], { hedgeDelayMs: 10 });
+
+    const startPromise = fallback.start();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(offline.start).not.toHaveBeenCalled();
+    failPrimary(new Error('network unreachable'));
+    await startPromise;
+    expect(offline.start).toHaveBeenCalledTimes(1);
+    expect(fallback.activeProviderKind).toBe('local-sherpa-onnx');
   });
 
   it('launches the next candidate immediately after an explicit start failure', async () => {
