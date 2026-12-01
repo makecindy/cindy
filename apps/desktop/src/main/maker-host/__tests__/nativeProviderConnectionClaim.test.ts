@@ -88,6 +88,9 @@ vi.mock('../claude-native-cli.desktop.js', () => ({
     return { loggedIn: h.claudeCredentialPresent };
   },
 }));
+vi.mock('../claude-native-cli-status.js', () => ({
+  peekClaudeCliLoginStatus: () => ({ loggedIn: h.claudeCredentialPresent, email: 'claude@example.test' }),
+}));
 vi.mock('../grok-oauth-login.desktop.js', () => ({
   grokAccountIdentity: () => 'grok@example.test',
   hasGrokOAuthLoginUnbound: () => h.grokCredentialPresent,
@@ -245,7 +248,7 @@ describe('native provider connection claim on read', () => {
     expect(h.codexLoginWithSideEffects).not.toHaveBeenCalled();
     await service.listProviders({ allowSideEffects: false });
     expect(h.readClaudeStatus).toHaveBeenCalledTimes(1);
-    expect(h.readNativeLogin).toHaveBeenCalledTimes(1);
+    expect(h.readNativeLogin).not.toHaveBeenCalled();
   });
   it('read-only service acquisition skips legacy migration even for eligible cloud owners', async () => {
     h.legacyCloudOwner = true;
