@@ -222,6 +222,16 @@ it('useSelectionBalance scopes expanded merged routes strictly to that model and
     },
   } as unknown as SubscriptionAccountView;
 
+  // 一个账号只在本路由关闭，另一个没有进入 Opus 的展开路由；两者都能读到余额。
+  const otherAgyAccount = (id: string): SubscriptionAccountView => ({
+    ...agyAccount,
+    id,
+    identity: id + '@example.com',
+    usage: { plugin: { updatedAt: Date.now(), windows: [
+      { label: 'Claude', remainingPercent: 94, resetsAt: Date.now() + 4 * HOUR * 1000, windowMinutes: 10080, models: ['claude-opus-4-7-thinking'] },
+    ] } },
+  });
+
   mockState.providers = [
     { id: 'anthropic', name: 'Anthropic', connected: true, subscriptionAccountPool: 'anthropic' },
   ];
@@ -230,7 +240,7 @@ it('useSelectionBalance scopes expanded merged routes strictly to that model and
   ];
   mockState.pools = new Map<string, SubscriptionPoolView>([
     ['anthropic', { providerId: 'anthropic', configured: true, strategy: 'expiring', accounts: [anthropicA, anthropicB] } as unknown as SubscriptionPoolView],
-    ['acp-plugin:antigravity:agy', { providerId: 'acp-plugin:antigravity:agy', configured: true, strategy: 'expiring', accounts: [agyAccount] } as unknown as SubscriptionPoolView],
+    ['acp-plugin:antigravity:agy', { providerId: 'acp-plugin:antigravity:agy', configured: true, strategy: 'expiring', accounts: [agyAccount, otherAgyAccount('agy-off'), otherAgyAccount('agy-not-in-model')] } as unknown as SubscriptionPoolView],
   ]);
 
   const sourceRoute: ModelGroupSourceRoute = {
@@ -241,7 +251,9 @@ it('useSelectionBalance scopes expanded merged routes strictly to that model and
     sources: [
       { providerId: 'anthropic', accountId: 'acc-a' },
       { providerId: 'anthropic', accountId: 'acc-b' },
-      { providerId: 'acp-plugin:antigravity:agy', sameModelsOnly: true },
+      { providerId: 'acp-plugin:antigravity:agy', accountId: 'agy-1' },
+      { providerId: 'acp-plugin:antigravity:agy', accountId: 'agy-off', off: true },
+      { providerId: 'acp-plugin:antigravity:agy', accountId: 'agy-not-in-model' },
     ],
   };
   const fableRoute: ModelGroupRoute = {
@@ -263,7 +275,8 @@ it('useSelectionBalance scopes expanded merged routes strictly to that model and
     candidates: [
       { agentKind: 'cc', providerId: 'anthropic', accountId: 'acc-a', model: 'claude-opus-4-7' },
       { agentKind: 'cc', providerId: 'anthropic', accountId: 'acc-b', model: 'claude-opus-4-7' },
-      { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: 'claude-opus-4-7-thinking' },
+      { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', accountId: 'agy-1', model: 'claude-opus-4-7-thinking' },
+      { agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', accountId: 'agy-off', model: 'claude-opus-4-7-thinking', off: true },
     ],
   };
   const customWithMerged: ModelGroupRoute = {
@@ -312,10 +325,21 @@ it('useSelectionBalance scopes expanded merged routes strictly to that model and
     ['Anthropic', 75],
     ['Antigravity', 42],
   ]);
+  expect(opus.result.current?.usageCard?.expiring ?? []).toEqual([]);
 
   // 3) 自定义路由引用合并供应商的 Fable 5.2：按 Fable 5.2 展开算(10%)，同样不混入 Antigravity。
   const custom = renderHook(() => useSelectionBalance(config, { routeId: 'custom:fable', providerId: 'anthropic' }));
   expect(custom.result.current?.left).toBe(10);
+  const customOpus: ModelGroupRoute = {
+    ...customWithMerged,
+    id: 'custom:opus',
+    candidates: [{ ...opusRoute.candidates[0]!, merged: { id: sourceRoute.id, model: 'claude-opus-4-7' } }],
+  };
+  const customOpusBalance = renderHook(() => useSelectionBalance(
+    { ...config, routes: [...config.routes, customOpus] }, { routeId: customOpus.id, providerId: 'anthropic' },
+  ));
+  expect(customOpusBalance.result.current?.left).toBe(59);
+  expect(customOpusBalance.result.current?.usageCard?.expiring ?? []).toEqual([]);
 
   // 4) 未绑路由的多账号本机供应商：选 Opus 4.7 时按 Opus 窗口算(75%)，选 Fable 5.2 时按 Fable 窗口算(10%)。
   const standaloneOpus = renderHook(() => useSelectionBalance(config, {

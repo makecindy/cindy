@@ -639,10 +639,11 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           ? candidate
           : { agentKind: candidate.agentKind, providerId: candidate.providerId, model: candidate.model };
         const inCell = (item: CandidateRef) => (same ? memberKey(item) === sourceKey : !sameOnly.has(memberKey(item)) && cellKey(item) === key);
+        const memberId = nodeId('source', `provider\u0000${key}`);
         if (candidate.accountId && key !== sourceKey) {
-          const picked = memberAccounts.get(key) ?? new Map<string, boolean>();
+          const picked = memberAccounts.get(memberId) ?? new Map<string, boolean>();
           picked.set(candidate.accountId, off.has(sourceKey) && picked.get(candidate.accountId) !== false);
-          memberAccounts.set(key, picked);
+          memberAccounts.set(memberId, picked);
         }
         if (!members.has(key)) {
           // 余量取这个成员读到的几份里最紧的一份：有的额度只管某个模型。
@@ -660,7 +661,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
                 .map((item) => ({ id: item.model, displayName: scopedModel.displayName ?? child.name })))
               : [];
           members.set(key, {
-            id: nodeId('source', `provider\u0000${key}`), kind: 'source', ...label, candidate: whole, provider: true,
+            id: memberId, kind: 'source', ...label, candidate: whole, provider: true,
             left: readings.length > 0 ? Math.min(...readings) : null,
             // 第二行写明这条路由只用它的几个模型(在哪台电脑上照旧写在前面)；已按单个模型展开算余量时不再重复写「只用 1 个」。
             ...(same && !scopedModel ? {
@@ -685,14 +686,14 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         openLabel: t('modelGroups.overview.openRoute', { name: route.name }),
       });
     }
-    for (const [key, node] of members) {
+    for (const node of members.values()) {
       const candidate = node.candidate!;
       Object.assign(node, openProvider(candidate, namesOf(candidate).sourceLabel));
       if (candidate.agentDeviceId) {
         addRemoteLanding(node.id, candidate);
         continue;
       }
-      const picked = memberAccounts.get(key);
+      const picked = memberAccounts.get(node.id);
       if (picked) addAccounts(node.id, candidate.providerId, node.name, picked);
       else addLanding(node.id, candidate.providerId, node.name);
     }
@@ -893,8 +894,10 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         };
         continue;
       }
+      const picked = memberAccounts.get(node.id);
       const every = (pools.get(candidate.providerId)?.accounts ?? [])
-        .map((account, index) => {
+        .flatMap((account, index) => {
+          if (picked ? !picked.has(account.id) : candidate.accountId && account.id !== candidate.accountId) return [];
           const name = account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
           const left = tightestRemainingPercent(models.map((model) => accountLeftPercent(account, t, now, model)));
           const soon = account.paused
@@ -903,13 +906,12 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
               .map((model) => accountResetSoon(account, now, model))
               .filter((item): item is NonNullable<typeof item> => item !== null)
               .sort((a, b) => a.resetsAt - b.resetsAt)[0] ?? null;
-          return { account, name, left, soon };
-        })
-        .filter((row) => row.left != null && (!candidate.accountId || row.account.id === candidate.accountId));
-      // 悬停这一格时账号格改写的数：暂停的账号也给(它那一格照样画着)，算这一格自己的平均时不算它。
+          return left == null ? [] : [{ account, name, left, soon }];
+        });
+      // 和连线用同一组账号：关闭的账号仍可悬停看数，但不计入平均余额和临期提醒。
       node.scopedLeft = Object.fromEntries(every.map((row) => [nodeId('account', `${candidate.providerId}\u0000${row.account.id}`), row.left!]));
-      const rows = every.filter((row) => !row.account.paused);
-      if (rows.length === 0) continue;
+      const rows = every.filter((row) => !row.account.paused && picked?.get(row.account.id) !== true);
+      if (rows.length === 0 && !picked) continue;
       const value = averageRemainingPercent(rows.map((row) => row.left));
       settled.set(node.id, value);
       node.scopedResetSoon = rows.flatMap((row) => (row.soon
