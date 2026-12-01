@@ -122,7 +122,7 @@ import { getSessionEffort, getSessionFastMode, setSessionEffort as restoreEffort
 import { readRuntimePluginSettings } from '../../../desktop/src/main/maker-host/runtime-plugin-settings.js';
 import { RuntimePluginControlError } from '../../../desktop/src/main/cindy-brain/runtimeControl.js';
 import { closeRejectedRuntimeAndRestoreControlStores } from '../../../desktop/src/main/maker-ipc/runtimeSetModel.js';
-import { createSessionControlRuntimeWriter } from '../../../desktop/src/main/maker-ipc/sessionControlRuntimeWriter.js';
+import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../../../desktop/src/main/maker-ipc/sessionControlRuntimeWriter.js';
 import { shouldApplyExclusiveProviderRerouteLive } from '../../../desktop/src/main/maker-host/model-route-guard-catalog.js';
 import { admitPluginEngineSwitchTarget } from '../../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
 import { listPluginEngineViews } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
@@ -974,6 +974,11 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     wakeSessionInputAfterCredentialSwitch: id => wakeSessionInputAfterCredentialSwitchWith(accessPorts(), id),
   } satisfies Partial<ImRuntimePorts['sessionControl']>;
 
+  const keepSessionTaskChoice = createKeepSessionTaskChoice({
+    reconcileBotModelRoute: { acceptTaskChoice: async () => {} },
+    updateScheduledPreference,
+    onExplicitRouteSelected: sessionId => deps.inputQueue.cancelUsageLimitWait(sessionId),
+  });
   function writeTaskRuntime(
     input: Parameters<ReturnType<typeof createSessionControlRuntimeWriter>>[0],
     sameOwner: () => boolean,
@@ -985,7 +990,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         }));
         const write = createSessionControlRuntimeWriter(explicitPorts<Parameters<typeof createSessionControlRuntimeWriter>[0]>({
           agentSwitchPending: pendingSwitches, agentSwitchDeps, assertModelRouteUsable, getDesktopProviderService: providerService,
-          reconcileBotModelRoute: { acceptTaskChoice: async () => {} }, updateScheduledPreference, readSessionRuntimeProfiles,
+          keepSessionTaskChoice, readSessionRuntimeProfiles,
           readUsableAgentDeviceProviders, shouldApplyExclusiveProviderRerouteLive,
           applySessionRuntimeSelection: async (sessionId, model, provider, selection, options) => {
             const result = await applyRuntimeModel(sessionId, model, provider, undefined, selection, { ...options, assertSelectionCurrent: check });
@@ -998,7 +1003,6 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
           isSelfDeviceId: () => false,
           // Accepted controls land through the Host's own turn settlement (createHostTurnSettlement).
           settlePendingRuntimeControlIfIdle: undefined,
-          onExplicitRouteSelected: sessionId => deps.inputQueue.cancelUsageLimitWait(sessionId),
         }));
       return write(input);
     });
@@ -1182,7 +1186,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       }
       if (!deps.inputQueue.isHeldForDesktop() && !options?.scheduled) await recoverRenamedSessionModelOnSend(sessionId);
       await contextWindowBudgetReconcile.replayPendingSessionContextWindowBudgetUnderLock(sessionId);
-      if (!intent && !options?.scheduled && !deps.inputQueue.isHeldForDesktop() && deps.modelGroups) {
+      if (!intent && !deps.inputQueue.isHeldForDesktop() && deps.modelGroups) {
         const modelGroups = deps.modelGroups;
         await runModelGroupBeforeSend(
           {
