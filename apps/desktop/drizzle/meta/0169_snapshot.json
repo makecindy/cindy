@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "aab079cd-36fb-4263-a528-c9fdeaee8753",
+  "id": "3346dfe9-4ca3-4423-9f47-9c7c140379f4",
   "prevId": "449660dd-be97-41b7-b203-c5e9d050e726",
   "tables": {
     "account_usage_snapshots": {
@@ -2109,13 +2109,6 @@
           "notNull": true,
           "autoincrement": false,
           "default": "'{}'"
-        },
-        "stdio": {
-          "name": "stdio",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         },
         "sort_order": {
           "name": "sort_order",
@@ -6101,6 +6094,13 @@
         },
         "scheduled_model_baseline": {
           "name": "scheduled_model_baseline",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "pending_model_choice": {
+          "name": "pending_model_choice",
           "type": "text",
           "primaryKey": false,
           "notNull": false,

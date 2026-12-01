@@ -7,7 +7,7 @@
  */
 import type { BotModelRoute } from '../../shared/botModelChain.js';
 import { modelRouteLocationKey } from '@cindy/maker-shared/model-route';
-import type { ModelGroupCandidate, ModelGroupRoute, ModelGroupsConfig } from '../../shared/modelGroups.js';
+import { expandMergedSources, type ModelGroupCandidate, type ModelGroupRoute, type ModelGroupsConfig } from '../../shared/modelGroups.js';
 import { modelGroupRouteFor } from './routeFor.js';
 
 const harnessOf = (kind: ModelGroupCandidate['agentKind']): BotModelRoute['harness'] => (kind === 'cc' ? 'claude' : kind);
@@ -76,7 +76,11 @@ export function expandBotModelGroups(chain: readonly BotModelRoute[], config: Mo
     const others = reachableGroupIds([modelGroup], config).filter((id) => id !== target.route.id);
     const segment = [
       ...members(target.route, modelGroup),
-      ...others.flatMap((id) => members(config.routes.find((route) => route.id === id), modelGroup)),
+      // 引用合并的供应商的那几行换成真实成员(与 modelGroupRouteFor 给出的那条同一种展开)。
+      ...others.flatMap((id) => {
+        const other = config.routes.find((route) => route.id === id);
+        return members(other ? expandMergedSources(other, config) : undefined, modelGroup);
+      }),
       { ...plain, modelGroup },
     ];
     for (const route of segment) push(route);
@@ -93,5 +97,8 @@ export function botModelGroupsSignature(chain: readonly BotModelRoute[], config:
   const start = chain.flatMap((route) => (route.modelGroup ? [route.modelGroup] : []));
   if (start.length === 0) return undefined;
   return JSON.stringify(reachableGroupIds(start, config).sort()
-    .map((id) => config.routes.find((route) => route.id === id) ?? { id, missing: true }));
+    .map((id) => {
+      const route = config.routes.find((item) => item.id === id);
+      return route ? expandMergedSources(route, config) : { id, missing: true };
+    }));
 }

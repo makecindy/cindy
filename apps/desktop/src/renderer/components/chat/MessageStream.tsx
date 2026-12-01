@@ -516,6 +516,9 @@ interface MessageStreamProps {
   messages: ChatMessage[];
   /** Exact row owned by a rendered replacement error banner; otherwise keep its history card. */
   activeErrorClientId?: string | null;
+  /** Dismissed failure that still ends the idle task; only its history card may offer retry. */
+  retryErrorClientId?: string | null;
+  onRetryError?: () => Promise<void>;
   /** The ongoing call appears only in its transcript popover, including history replays. */
   activeVoiceCallId?: string | null;
   /** This task's preparation card is shown in the composer, including after history reload. */
@@ -1488,6 +1491,24 @@ export function collectSessionImageSrcs(
             // 标注元数据只在本地会话下发:远程会话里 annotationSourceUrl 指向
             // 被控端本机缓存,控制端拿不到原图,翻页保持普通烧录图预览(与
             // ChatImageView 直接点击分支的 displaySrc !== src 防御同口径)。
+            const meta =
+              !mediaOrigin && img.annotationSourceUrl && img.annotationStrokes?.length
+                ? {
+                    annotationSourceUrl: img.annotationSourceUrl,
+                    annotationStrokes: img.annotationStrokes,
+                  }
+                : undefined;
+            push(img.url, img.originalName ? { ...meta, name: img.originalName } : meta);
+          } else {
+            push(
+              `data:${img.mimeType};base64,${img.base64}`,
+              img.originalName ? { name: img.originalName } : undefined,
+            );
+          }
+        }
+      } else if (msg.role === 'ask_user' && msg.askUserStatus === 'answered' && msg.askUserImages?.length) {
+        for (const img of msg.askUserImages) {
+          if ('url' in img) {
             const meta =
               !mediaOrigin && img.annotationSourceUrl && img.annotationStrokes?.length
                 ? {
@@ -2778,6 +2799,7 @@ export function buildMessageStreamRenderProjection({
         streaming: isSessionStreaming,
         isLive: (row) => row.isStreaming === true,
         pendingHandoff: handoff?.pending,
+        precedingAssistantIds: row => row.awaitingPrecedingAssistantIds ?? row.localSendPrecedingClientIds,
         staleTail: handoff?.tail,
         isLocalMessage: (row) => row.isLocalSystemCard === true,
         isLocalUser: (row) =>
@@ -3300,6 +3322,8 @@ export function MessageStream({
   onBotReadThrough,
   messages,
   activeErrorClientId = null,
+  retryErrorClientId = null,
+  onRetryError,
   activeVoiceCallId = null,
   cindyMakeSessionId,
   cindyMakeCompletionInComposer,
@@ -4879,11 +4903,14 @@ export function MessageStream({
         cancelAnimationFrame(saveRafRef.current);
         saveRafRef.current = null;
       }
+      if (readFollowLatestRequestKey(sessionId) !== prevFollowLatestRequestKeyRef.current) {
+        return;
+      }
       saveScrollSnapshot(true);
     };
     // sessionId 在本组件生命周期内不变(parent 用 key 重挂载);saveScrollSnapshot
     // 通过 ref 镜像在 cleanup 时读到最新的位置 / 锚点 / nearBottom。
-  }, [saveScrollSnapshot]);
+  }, [saveScrollSnapshot, sessionId]);
   useLayoutEffect(() => {
     if (!import.meta.env.DEV) return;
     if (!perfFirstPaintLoggedRef.current && visibleRenderItems.length > 0) {
@@ -5552,6 +5579,12 @@ export function MessageStream({
     if (chipJumpGeneration !== null) {
       finishChipJump(chipJumpGeneration, { consumeDeferredDelete: true });
     }
+    setHighlightMessageClientId(null);
+    lastAppliedFocusRef.current = focusMessageClientId
+      ? `${focusMessageRequestId ?? 0}:${focusMessageClientId}`
+      : null;
+    lastMissingFocusRef.current = null;
+    restoreCancelledRef.current = true;
     setFirstVisibleItemKey(null);
     restoringRef.current = false;
     isNearBottomRef.current = true;
@@ -5559,7 +5592,14 @@ export function MessageStream({
     setUnreadKeys(NO_UNREAD_KEYS);
     if (contentRef.current) contentRef.current.style.minHeight = '';
     pinToBottom(true);
-  }, [cancelFocusJump, finishChipJump, followLatestRequestKey, pinToBottom]);
+  }, [
+    cancelFocusJump,
+    finishChipJump,
+    focusMessageClientId,
+    focusMessageRequestId,
+    followLatestRequestKey,
+    pinToBottom,
+  ]);
 
   // F3: 平滑滚到底的按钮回调。
   //   - 乐观更新 unreadCount / isNearBottom / isNearBottomRef → 按钮同一 tick fade-out
@@ -7241,6 +7281,9 @@ export function MessageStream({
                           continuationInFlightProjectionCapability
                         }
                         isActiveError={msg.role === 'error' && msg.clientId === activeErrorClientId}
+                        onRetryError={
+                          msg.role === 'error' && msg.clientId === retryErrorClientId ? onRetryError : undefined
+                        }
                         localFileRefs={localFileRefs}
                         assistantAvatar={botContinuationKeys.has(item.key) ? botReplyColumnSpacer : assistantAvatar}
                         simplifiedBotConversation={simplifiedBotConversation}
@@ -7436,6 +7479,7 @@ const MessageItem = memo(function MessageItem({
   isContinuationTurnOwner,
   continuationInFlightProjectionCapability,
   isActiveError,
+  onRetryError,
   localFileRefs,
   assistantAvatar,
   simplifiedBotConversation,
@@ -7489,6 +7533,8 @@ const MessageItem = memo(function MessageItem({
   continuationInFlightProjectionCapability?: ContinuationInFlightProjectionCapability;
   /** The parent actually renders this exact error in a replacement banner. */
   isActiveError?: boolean;
+  /** Retry entry for this exact error's history card; see MessageStream.retryErrorClientId. */
+  onRetryError?: () => Promise<void>;
   localFileRefs: readonly KnownLocalFileRef[];
   /** Bot 对话:assistant 气泡左侧的伙伴头像。普通任务不传。 */
   assistantAvatar?: ReactNode;
@@ -7661,7 +7707,7 @@ const MessageItem = memo(function MessageItem({
       // (consumed by tool_use card or group), but render as fallback
       return null;
     case 'ask_user':
-      return <AskUserQuestionBubble message={message} />;
+      return <AskUserQuestionBubble message={message} sessionId={sessionId} />;
     case 'plan_review':
       // 计划正文是会话消息内容,解析上下文与 AssistantMessage 保持一致
       // (currentSessionId 缺失会让远程会话里计划内的媒体链接绕过
@@ -7696,6 +7742,7 @@ const MessageItem = memo(function MessageItem({
           sessionSource={sessionSource}
           canConfigureAutoReview={canConfigureAutoReview}
           onDiagnose={onDiagnoseError}
+          onRetry={onRetryError}
         />
       );
     case 'thinking':

@@ -27,7 +27,7 @@ import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { getProviderShareUsageStore } from './providerShareUsageStore.js';
 import { remoteModelAccess } from './remoteModelAccess.js';
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
-import { providerShareOwnerKey } from './providerShareApi.js';
+import { isAgentNetProviderShare, providerShareOwnerKey } from './providerShareApi.js';
 import { applyProviderShareDelegation, delegatedProviderShareLeases, invalidateProviderShareDelegation } from './providerShareDelegatedAccess.js';
 
 export const PROVIDER_SHARE_AVAILABILITY_CAPABILITY = 'provider-share-availability-v1';
@@ -63,7 +63,8 @@ async function publishUnlocked(shares: readonly ProviderShareOwned[]): Promise<v
   const assertCurrent = captureProviderManagementScope();
   for (const share of shares) {
     assertCurrent();
-    if (share.hostDeviceId !== getDeviceId() || pluginEngineKeyFromProviderId(share.providerId)) continue;
+    if (share.hostDeviceId !== getDeviceId() || pluginEngineKeyFromProviderId(share.providerId)
+      || isAgentNetProviderShare(share.shareId)) continue;
     const key = sharePublishKey(share.shareId);
     const group = readProviderGroup(share.providerId);
     const enabledLocally = !!group && readDeviceLinkSettings().remoteControlEnabled && isRemoteProviderInvocationAllowed(share.providerId);
@@ -218,6 +219,8 @@ export async function prepareShareAvailability(controller: string): Promise<void
   const peer = parseProviderSharePeer(controller);
   if (peer?.role !== 'guest') return;
   const assertCurrent = captureProviderManagementScope();
+  assertCurrent();
+  if (isAgentNetProviderShare(peer.shareId)) return;
   const key = standbyProbeKey(controller);
   const verify = () => {
     assertCurrent();

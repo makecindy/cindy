@@ -120,7 +120,8 @@ function setup(agent: 'cc' | 'codex' | 'pi' = 'codex', role: string | null = 'wo
       supersededByOwnerBoundary: () => { internalOptions.pendingSelectionAccess?.(); return false; },
     }),
   });
-  const deps = { pendingSwitches: pending, getLiveSession: () => live, selectSameAgentModel, log } as unknown as MakerSessionAgentSwitchHandlerDeps;
+  const deps = { pendingSwitches: pending, getLiveSession: () => live, getSessionRow: async () => row,
+    assertAgentDeviceRouteUsable: bindings.assertAgentDeviceRouteUsable, selectSameAgentModel, log } as unknown as MakerSessionAgentSwitchHandlerDeps;
   const stage = (confirmedContextWindow?: number) => selectSameAgentModel('s1', {
     sameAgentSelection: true, targetAgentKind: agentKind, model: 'new', providerId: 'provider', effort: 'high', fastMode: false,
     ...(confirmedContextWindow !== undefined ? { confirmedContextWindow } : {}),
@@ -339,7 +340,7 @@ describe('shared-task remote selection admission', () => {
     h.close.mockImplementationOnce(async () => { await close(); guest.revoke(); });
     await runDeviceLinkInvokeContext(guest.context, h.send);
     expect(h.rebuild).toHaveBeenCalledOnce();
-    expect(h.persist).toHaveBeenCalledWith('s1', expect.objectContaining({ model: 'new' }));
+    expect(h.persist).toHaveBeenCalledWith('s1', expect.objectContaining({ model: 'new' }), undefined);
     expect(h.pending.get('s1')).toBeUndefined();
   });
 });
@@ -349,7 +350,7 @@ it('applies same-location fallback to the remote runtime and retains its executi
   expect(await h.fallback()).toMatchObject({ deferred: false, superseded: false });
   expect(h.runtime.setModel).toHaveBeenCalledWith('new', { providerId: 'other', effort: 'high' });
   expect(h.runtime.setFastMode).toHaveBeenCalledWith(true);
-  expect(h.persist).toHaveBeenCalledWith('s1', expect.objectContaining({ model: 'new', providerId: 'other' }));
+  expect(h.persist).toHaveBeenCalledWith('s1', expect.objectContaining({ model: 'new', providerId: 'other' }), undefined);
   expect(h.accept).toHaveBeenCalledWith(expect.objectContaining({ source: 'fallback',
     profile: expect.objectContaining({ agentDeviceId: 'executor', providerId: 'other', model: 'new' }) }));
 });
@@ -502,7 +503,7 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
 
     await h.settled();
     expect(h.runtime.setModel).toHaveBeenCalledExactlyOnceWith('new', { providerId: 'provider', effort: 'ultra' });
-    expect(h.persist).toHaveBeenCalledWith('s1', expect.objectContaining({ model: 'new', effort: 'ultra' }));
+    expect(h.persist).toHaveBeenCalledWith('s1', expect.objectContaining({ model: 'new', effort: 'ultra' }), undefined);
     expect(h.onTurnErrorEvent).not.toHaveBeenCalled();
     expect(getSessionRuntimeControlSnapshot('s1')).toMatchObject({ pending: null,
       generation: (receipt as { generation: number }).generation });
@@ -520,7 +521,7 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
     expect(h.runtime.setEffort).not.toHaveBeenCalled();
     await h.settled();
     expect(h.runtime.setModel).toHaveBeenCalledExactlyOnceWith('new', { providerId: 'provider', effort: 'ultra' });
-    expect(h.persist).toHaveBeenCalledWith('s1', expect.objectContaining({ model: 'new', effort: 'ultra' }));
+    expect(h.persist).toHaveBeenCalledWith('s1', expect.objectContaining({ model: 'new', effort: 'ultra' }), undefined);
     expect(getSessionRuntimeControlSnapshot('s1')).toMatchObject({ pending: null });
   });
 

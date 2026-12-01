@@ -43,11 +43,11 @@ import {
   requestProviderShareFavoriteRegions,
 } from '@/features/provider-share/providerShareStore';
 import { toast } from '@/lib/toast';
-import { localizedModelName, matchesModelName } from '@/lib/modelDisplayNames';
+import { localizedBrandName, localizedModelName, matchesModelName, modelBrand } from '@/lib/modelDisplayNames';
 import { localizedModelDescription } from '@/lib/modelDescriptions';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { favoritesSyncFailureI18nKey } from './favoritesSyncFailure';
-import { Check, ChevronRight, Loader2, TriangleAlert } from 'lucide-react';
+import { Check, ChevronRight, LayoutGrid, Loader2, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useInitialPaint } from '@/hooks/useInitialPaint';
 import { Spinner } from '@/components/ui/spinner';
@@ -81,7 +81,9 @@ import { ModelConfigFlyout, type ModelConfigFlyoutState } from './ModelConfigFly
 // **函数声明**(提升),且只在 render 时求值,不在模块求值期互相读值。
 import type { ModelMemoryAccessors } from './ModelSelector';
 import type { ModelPickerPreferenceStore } from './modelPickerPreferences';
-import { UnifiedFlyoutHost } from './UnifiedFlyoutHost';
+import { ProviderRailMark, UnifiedFlyoutHost } from './UnifiedFlyoutHost';
+import { PickerSubTabs, type PickerSubTab } from './PickerSubTabs';
+import { readModelPickerView, rememberModelPickerRail, rememberModelPickerSub } from '@/state/modelPickerView';
 import { EffortQuickMenu, EffortQuickMenuPopover } from './EffortQuickMenu';
 import { UnifiedModelRail } from './UnifiedModelRail';
 import { useUnifiedRowActions, withOptimisticConfig } from './useUnifiedRowActions';
@@ -108,7 +110,7 @@ import {
   favoriteMatchesSelection,
   engineOfAgentKind,
   entryMatchesModelId,
-  wireModelIdOf, entryWireIds, entryModelIds, readEntryPreference,
+  entryWireIds, entryModelIds, readEntryPreference,
   buildUnifiedListSections,
   buildUnifiedRail,
   computeSelectedRowScrollTop,
@@ -140,6 +142,10 @@ const FAVORITE_FEEDBACK_MS = 700;
  * 定宽 sizer 与全量视图共用。
  */
 const RAIL_ALL: UnifiedRailFilter = { kind: 'all' };
+/** 按厂商分的二级菜单里「全部」那一格的键(不会与厂商的键相撞：厂商的键没有冒号开头)。 */
+const BRAND_ALL = ':all';
+/** 一个供应商里至少有这么多家厂商的模型，才在列表顶上按厂商分一层；一两家时分了也只是多一排东西。 */
+const MODEL_BRAND_TABS_FROM = 3;
 /** 定宽 sizer 的行不接交互。 */
 const noop = (): void => {};
 const NO_FAVORITES: readonly ModelFavoriteItem[] = [];
@@ -261,7 +267,6 @@ export interface UnifiedModelPanelProps {
    */
   providerHeading?: (providerId: string) => string;
   effortLabelOf: (agent: AgentKind, effort: Effort) => string;
-  listMaxHeight?: number;
   interactionDisabled?: boolean;
   /** Whose subscription accounts the directory may show: this desktop or its linked device. */
   providerUsage?: ProviderUsageScope | null;
@@ -287,6 +292,13 @@ export interface UnifiedModelPanelProps {
   paymentRequiredLabel?: string;
   paymentRequiredUnlockLabel?: string;
   onPaymentRequired?: () => void;
+  /**
+   * 同一锁定行里组织供应商要求本人申请(entry.upstreamAccess)的那一类：换成申请文案，
+   * 点击交给调用方的申请提示。缺省时这类行只锁定、不显示文案也不响应点击。
+   */
+  upstreamApplicationLabel?: string;
+  upstreamApplicationUnlockLabel?: string;
+  onUpstreamApplicationRequired?: (access: NonNullable<UnifiedModelEntry['upstreamAccess']>) => void;
   /** Settings can pick a Harness without editing model preferences. */
   configurationEnabled?: boolean | 'harness';
   /**
@@ -351,12 +363,13 @@ export interface UnifiedModelPanelProps {
     }) => void | boolean | Promise<void | boolean>;
   };
   /**
-   * 可选「跟随会话」行(opt-in,仅 scheduler 的 heartbeat 绑定会话任务)。
-   * 语义与既有面板同名 prop 逐字一致:选中 = 模型留空、跟随绑定会话。
+   * 列表首行「跟随…」(跟随默认设置 / 自动选择 / 跟随任务 / 跟随辅助模型，§1.2)。
+   * 选中 = 不存显式模型、跟随上游;`detail` 写在第二行(「现在是 X」)。
    */
   followSession?: {
     active: boolean;
     label: string;
+    detail?: string;
     onFollow: () => void | boolean | Promise<void | boolean>;
   };
   /**
@@ -465,12 +478,12 @@ export interface UnifiedModelPanelProps {
     onActivate: (target: { deviceId: string; providerId: string } | null) => void;
   };
   /**
-   * 面板宽度是**绑在 trigger 上**的(field 形态,DESIGN.md §4 宽度铁则)。
-   * 传 true 时关掉定宽 sizer —— 宽度由外部决定,量一份最宽视图既无用也白渲染一遍行
-   * (见 widthSizerSections)。composer 的 `w-max` 面板不传 = 开启。
+   * 面板实际宽度不足 400px 时传 true:模型行改用窄排法(价格进第二行、档位缩写、☆ / 自定义悬停才出现),
+   * 见 model-selector-unified §1.2 行规则。定宽测量仍按宽排法量。
    */
-  panelWidthFluid?: boolean;
-  readableRows?: boolean;
+  narrowRows?: boolean;
+  /** 窄排法的档位缩写(英文用 compactEnglishEffortLabel,如 Extra High → Extra;其它语言与全称相同)。 */
+  compactEffortLabelOf?: (agent: AgentKind, effort: Effort) => string;
   /**
    * 对话入口(composer)的面板形态。传了它,面板底部渲染一条底栏,只放左侧 `leading`
    * (「配置模型」/ 远程电脑名)。推理强度与速度不在底栏调:行尾强度标与配置浮层所有入口都有,
@@ -512,7 +525,7 @@ export function UnifiedModelPanel(props: UnifiedModelPanelProps) {
         <div
           ref={panelRoot}
           role="status"
-          style={{ height: props.listMaxHeight ?? 428 }}
+          style={{ height: 428 }}
           className={cn(
             'flex min-h-0 shrink items-center justify-center gap-1.5 px-3 text-13 text-[var(--text-tertiary)]',
             '[[data-morph-side]_&]:w-[min(460px,calc(100vw-48px))] [[data-morph-side]_&]:max-w-full',
@@ -564,7 +577,6 @@ function UnifiedModelPanelContent({
   providerLabel,
   providerHeading = providerLabel,
   effortLabelOf,
-  listMaxHeight,
   interactionDisabled = false,
   providerUsage = null,
   providerGroupUsage,
@@ -575,6 +587,9 @@ function UnifiedModelPanelContent({
   paymentRequiredLabel,
   paymentRequiredUnlockLabel,
   onPaymentRequired,
+  upstreamApplicationLabel,
+  upstreamApplicationUnlockLabel,
+  onUpstreamApplicationRequired,
   configurationEnabled = true,
   recordRecentUsage = false,
   selectionPolicy = 'personalized',
@@ -589,8 +604,8 @@ function UnifiedModelPanelContent({
   onFastModeChangeLive,
   panelElement,
   overlayClassName,
-  panelWidthFluid = false,
-  readableRows = false,
+  narrowRows = false,
+  compactEffortLabelOf,
   catalogNotice,
   emptyCatalogNotice,
   remoteSources,
@@ -696,8 +711,15 @@ function UnifiedModelPanelContent({
 
   const sessionAgent = sessionEngineFilter?.currentAgent;
 
-  // 默认展示全部模型，避免当前引擎没有可用模型时把其它可选模型挡住。
-  const [rail, setRail] = useState<UnifiedRailFilter>({ kind: 'all' });
+  // 打开时停在上次停的那一格(2026-11-30 用户裁决，取代「默认打开『全部』」；state/modelPickerView.ts)。只有这台电脑上的
+  // 对话入口记(与「最近使用」同一个范围，见 recordRecentUsage)：设置页、定时任务等共用这个面板的地方目录各不相同，
+  // 仍从「全部」开始；远程的任务也不记。记着的那一格这次没有(供应商断开了)时显示「全部」，见下面的 effectiveRail。
+  const remembersView = recordRecentUsage;
+  const [viewMemory] = useState(() => (remembersView ? readModelPickerView() : null));
+  const [rail, setRail] = useState<UnifiedRailFilter>(() => viewMemory?.rail ?? { kind: 'all' });
+  // 恢复出来的那一格在目录读回来之前可能还不在左栏里：这段时间不把它丢掉(只是先显示「全部」)，等它出现。
+  // 用户自己点过一格以后，就按原来的规则——选着的格没了就回到「全部」。
+  const restoredRailKeyRef = useRef<string | null>(viewMemory?.rail ? railItemKey(viewMemory.rail) : null);
   // 外部切换引擎后回到默认视图，避免继续按旧引擎过滤。
   const lastSessionAgentRef = useRef(sessionAgent);
   useEffect(() => {
@@ -874,11 +896,11 @@ function UnifiedModelPanelContent({
       [...items.slice(0, all + 1), ...inserted, ...items.slice(all + 1)], engineTabs), groupTabs);
   }, [entries, providerOrder, localRailItems, remoteGroups, hasModelGroupsView, pluginEngineTabsKey, deviceModelGroupTabsKey, foldedProviderIds]);
   // rail 上的筛选目标消失(供应商断开 / 收藏清空)时回落「全部」,避免停在空视图。
+  const railListed = rail.kind === 'all' || railItems.some((item) => railItemKey(item) === railItemKey(rail));
   useEffect(() => {
-    if (rail.kind === 'all') return;
-    if (railItems.some((item) => railItemKey(item) === railItemKey(rail))) return;
+    if (railListed || restoredRailKeyRef.current === railItemKey(rail)) return;
     setRail({ kind: 'all' });
-  }, [rail, railItems]);
+  }, [rail, railListed]);
   // 远程供应商格由调用方受控(它决定列表数据是哪台电脑的目录);本机格仍由面板自己记。
   const remoteActiveDeviceId = remoteSources?.active?.deviceId ?? null;
   const remoteActiveProviderId = remoteSources?.active?.providerId ?? null;
@@ -889,7 +911,7 @@ function UnifiedModelPanelContent({
         : null,
     [remoteActiveDeviceId, remoteActiveProviderId],
   );
-  const effectiveRail = remoteRail ?? (query.trim() ? RAIL_ALL : rail);
+  const effectiveRail = remoteRail ?? (query.trim() || !railListed ? RAIL_ALL : rail);
   // 切到另一台电脑的途中(或读取失败)列表数据还不是那台的目录:列表区只显示状态,不出行。
   const remoteListPending = remoteRail !== null && !remoteSources?.ready;
   const handleRailSelect = useCallback(
@@ -901,9 +923,11 @@ function UnifiedModelPanelContent({
       }
       // ★ / 全部回到任务电脑的收藏列表；每条远程收藏按自身来源解析，不能把视图锁在刚浏览的分享。
       if (remoteSources?.active) remoteSources.onActivate(null);
+      restoredRailKeyRef.current = null;
       setRail(item);
+      if (remembersView) rememberModelPickerRail(item);
     },
-    [remoteSources],
+    [remoteSources, remembersView],
   );
 
   // ── 行配置合成 ────────────────────────────────────────────────────────────
@@ -1228,10 +1252,51 @@ function UnifiedModelPanelContent({
     section.rows.some((row) =>
       !row.pluginEngine && row.entry.providerId === selected.providerId && entryMatchesModelId(row.entry, selected.modelId)));
   const hiddenShown = hiddenRowCount > 0 && (hiddenExpanded || selectedIsHidden || query.trim() !== '');
-  const sections = useMemo(
-    () => (hiddenShown ? [...listedSections, ...hiddenSections] : listedSections),
-    [hiddenShown, listedSections, hiddenSections],
-  );
+  // 一个供应商里有好几家厂商的模型(Cindy AI 这样的聚合来源)时，列表顶上按厂商分一层(PickerSubTabs)：全部，或某一家。
+  // 厂商只是显示上的归类(modelBrand，与设置里「按品牌」同一个判断)，不参与选路、不合并 id。三家以上才出现；
+  // 认不出厂商的模型只在「全部」里。搜索时不分(搜索本来就跨所有来源)。
+  const brandRailKey = effectiveRail.kind === 'provider' && !query.trim() ? railItemKey(effectiveRail) : null;
+  const brandTabs = useMemo<PickerSubTab[] | null>(() => {
+    if (!brandRailKey) return null;
+    const brands = new Map<string, NonNullable<ReturnType<typeof modelBrand>>>();
+    for (const section of listedSections) {
+      for (const row of section.rows) {
+        const brand = row.pluginEngine ? undefined : modelBrand({ id: row.entry.modelId });
+        if (brand && !brands.has(brand.key)) brands.set(brand.key, brand);
+      }
+    }
+    if (brands.size < MODEL_BRAND_TABS_FROM) return null;
+    // 图标借用供应商那一套(同一份品牌图形)；没有图形的厂商由它按名字画首字。
+    const marks = [...brands.values()].map((brand) => ({
+      id: `brand:${brand.key}`, name: localizedBrandName(brand, t), ...(brand.logoKind ? { logoKind: brand.logoKind } : {}),
+    })) as unknown as ProviderView[];
+    return [
+      { key: BRAND_ALL, label: t('newChat.modelSelector.unified.railAll'), icon: <LayoutGrid size={15} /> },
+      ...marks.map((mark) => ({
+        key: mark.id.slice('brand:'.length), label: mark.name, icon: <ProviderRailMark providerId={mark.id} providers={marks} />,
+      })),
+    ];
+  }, [brandRailKey, listedSections, t]);
+  // 每一格各记各的：离开再回来、下次打开选择器，都还停在上次筛的那一家(选中的胶囊写着名字，看得出列表为什么短)。
+  // 那一家这次不在了(模型下架)或正在搜索，就是「全部」。
+  const [subPicks, setSubPicks] = useState<Readonly<Record<string, string>>>(() => viewMemory?.subs ?? {});
+  const pickedBrand = brandRailKey ? subPicks[brandRailKey] : undefined;
+  const activeBrand = brandTabs && pickedBrand && brandTabs.some((tab) => tab.key === pickedBrand) ? pickedBrand : BRAND_ALL;
+  const pickBrand = useCallback((railKey: string, brand: string) => {
+    const sub = brand === BRAND_ALL ? null : brand;
+    setSubPicks((previous) => Object.fromEntries([
+      ...Object.entries(previous).filter(([key]) => key !== railKey),
+      ...(sub ? [[railKey, sub] as [string, string]] : []),
+    ]));
+    if (remembersView) rememberModelPickerSub(railKey, sub);
+  }, [remembersView]);
+  const sections = useMemo(() => {
+    const all = hiddenShown ? [...listedSections, ...hiddenSections] : listedSections;
+    if (activeBrand === BRAND_ALL) return all;
+    return all
+      .map((section) => ({ ...section, rows: section.rows.filter((row) => !row.pluginEngine && modelBrand({ id: row.entry.modelId })?.key === activeBrand) }))
+      .filter((section) => section.rows.length > 0);
+  }, [hiddenShown, listedSections, hiddenSections, activeBrand]);
 
   const closeFlyout = useCallback(() => {
     setFlyAnchor(null);
@@ -1602,6 +1667,25 @@ function UnifiedModelPanelContent({
     if (waitingForWindow && !listRef.current?.contains(document.activeElement)) setWindowed(true);
   }, [waitingForWindow]);
   const windowEnabled = windowed && hasRows && !remoteListPending && !catalogNotice && effectiveRail.kind !== 'model-groups' && effectiveRail.kind !== 'plugin-engine';
+  // Locked rows share one shape; only the copy and the click target depend on why they are locked.
+  const lockedRowLabels = (entry: UnifiedModelEntry) =>
+    entry.upstreamAccess
+      ? { label: upstreamApplicationLabel, unlockLabel: upstreamApplicationUnlockLabel }
+      : { label: paymentRequiredLabel, unlockLabel: paymentRequiredUnlockLabel };
+  const lockedRowProps = (entry: UnifiedModelEntry, interactive: boolean) => {
+    const paymentRequired = entry.availability === 'requires_payment';
+    const { label, unlockLabel } = lockedRowLabels(entry);
+    const access = entry.upstreamAccess;
+    const onLocked = access
+      ? onUpstreamApplicationRequired && (() => onUpstreamApplicationRequired(access))
+      : onPaymentRequired;
+    return {
+      paymentRequired,
+      ...(label ? { paymentRequiredLabel: label } : {}),
+      ...(unlockLabel ? { paymentRequiredUnlockLabel: unlockLabel } : {}),
+      ...(interactive && onLocked ? { onPaymentRequired: onLocked } : {}),
+    };
+  };
   const rowIsDisabled = (row: UnifiedListRow, knownConfig?: UnifiedRowConfig) => {
     if (interactionDisabled || actionPending || row.unavailable) return true;
     if (!isRouteDisabled || row.agentDeviceId || row.pluginEngine) return false;
@@ -1848,7 +1932,8 @@ function UnifiedModelPanelContent({
     const rowElement = (
       <UnifiedModelRow
         key={key}
-        readable={readableRows}
+        narrow={narrowRows}
+        {...(compactEffortLabelOf ? { compactEffortLabelOf } : {})}
         {...navigation}
         measurementOnly={sizer}
         entry={row.entry}
@@ -1867,10 +1952,7 @@ function UnifiedModelPanelContent({
         configurationEnabled={configurationEnabled}
         customizable={false}
         interactionDisabled={sizer || interactionDisabled || actionPending || !!row.unavailable}
-        paymentRequired={row.entry.availability === 'requires_payment'}
-        {...(paymentRequiredLabel ? { paymentRequiredLabel } : {})}
-        {...(paymentRequiredUnlockLabel ? { paymentRequiredUnlockLabel } : {})}
-        {...(!sizer && onPaymentRequired ? { onPaymentRequired } : {})}
+        {...lockedRowProps(row.entry, !sizer)}
         effortLabelOf={effortLabelOf}
         providers={rowProviders}
         onReveal={noop}
@@ -1929,10 +2011,11 @@ function UnifiedModelPanelContent({
    *
    * Rank the full catalog with text metrics and give `w-max` one actual row
    * and group label. A windowed All view needs the probe as well because most
-   * of its rows have no DOM. Field panels follow the trigger.
+   * of its rows have no DOM. Narrow rows also measure through the probe: the probe keeps the
+   * wide layout, so switching to narrow rows can never shrink the panel that triggered it.
    */
   const widthSizerActive =
-    !panelWidthFluid && (windowed || effectiveRail.kind !== 'all' || query.trim() !== '');
+    narrowRows || windowed || effectiveRail.kind !== 'all' || query.trim() !== '';
   const widthSizerSections = useMemo(
     () =>
       widthSizerActive
@@ -2004,9 +2087,12 @@ function UnifiedModelPanelContent({
             ? 8 + widthMeasure((price.symbol ?? '$').repeat(price.tier), 11, 600) + 0.5 * price.tier
               + (price.discountPct !== undefined ? 20 + widthMeasure(`↓${price.discountPct}%`, 10, 500) : 0)
             : 0;
+        const locked = entry.upstreamAccess
+          ? { label: upstreamApplicationLabel, unlockLabel: upstreamApplicationUnlockLabel }
+          : { label: paymentRequiredLabel, unlockLabel: paymentRequiredUnlockLabel };
         const payment = entry.availability === 'requires_payment'
-          ? (paymentRequiredLabel ? 38 + widthMeasure(paymentRequiredLabel, 10, 400) : 0)
-            + (paymentRequiredUnlockLabel ? 8 + widthMeasure(paymentRequiredUnlockLabel, 11, 500) : 0)
+          ? (locked.label ? 38 + widthMeasure(locked.label, 10, 400) : 0)
+            + (locked.unlockLabel ? 8 + widthMeasure(locked.unlockLabel, 11, 500) : 0)
           : 0;
         // Rank by the first line's flex slots. The winning row still uses the
         // real CSS to size the panel, including the native scrollbar gutter.
@@ -2025,7 +2111,8 @@ function UnifiedModelPanelContent({
     }
     return { label: widestLabel, row: widestRow };
   }, [widthMeasure, widthSizerSections, sectionLabel, configOf, priceDisplayOf, configurationEnabled,
-    effortLabelOf, selectionPolicy, paymentRequiredLabel, paymentRequiredUnlockLabel, ownCatalog, providerHeading, t]);
+    effortLabelOf, selectionPolicy, paymentRequiredLabel, paymentRequiredUnlockLabel,
+    upstreamApplicationLabel, upstreamApplicationUnlockLabel, ownCatalog, providerHeading, t]);
 
   const renderSectionLabel = (section: (typeof sections)[number]) => {
     const label = sectionLabel(section);
@@ -2053,7 +2140,6 @@ function UnifiedModelPanelContent({
           {...navigation}
           anchor={row.anchor}
           active={sameAnchor(flyAnchor, row.anchor)}
-          readable={readableRows}
           usageScope={pluginUsageScope}
           configurationEnabled={configurationEnabled === true}
           interactionDisabled={interactionDisabled || actionPending}
@@ -2109,7 +2195,8 @@ function UnifiedModelPanelContent({
     return (
       <UnifiedModelRow
         key={key}
-        readable={readableRows}
+        narrow={narrowRows}
+        {...(compactEffortLabelOf ? { compactEffortLabelOf } : {})}
         {...navigation}
         entry={row.entry}
         anchor={row.anchor}
@@ -2133,10 +2220,7 @@ function UnifiedModelPanelContent({
         // 按钮、← 快捷键与右键浮层都由这一个闸门收掉，不宣告存在却无响应。
         customizable={!!configurationEnabled && !recentRow}
         interactionDisabled={rowIsDisabled(row, config)}
-        paymentRequired={row.entry.availability === 'requires_payment'}
-        {...(paymentRequiredLabel ? { paymentRequiredLabel } : {})}
-        {...(paymentRequiredUnlockLabel ? { paymentRequiredUnlockLabel } : {})}
-        {...(onPaymentRequired ? { onPaymentRequired } : {})}
+        {...lockedRowProps(row.entry, true)}
         effortLabelOf={effortLabelOf}
         providers={providers}
         onReveal={recentRow ? noop : revealFlyout}
@@ -2203,13 +2287,22 @@ function UnifiedModelPanelContent({
             {...menuRowAttrs({ checked: followSession.active, disabled: interactionDisabled })}
             className={cn(
               COMPOSER_MENU_ROW,
-              'flex w-full items-center justify-between px-3 py-2',
+              'flex w-full items-center justify-between px-3 py-2 text-left',
               // Model menu exception (DESIGN §4): the chosen row keeps its fill and check.
               followSession.active && 'bg-sidebar-item-hover data-[menu-active]:bg-transparent',
               interactionDisabled && 'cursor-not-allowed opacity-50',
             )}
           >
-            {withMenuLabels(<span className="truncate">{followSession.label}</span>)}
+            {withMenuLabels(
+              <span className="flex min-w-0 flex-col">
+                <span className="truncate font-medium leading-5">{followSession.label}</span>
+                {followSession.detail && (
+                  <span data-follow-detail className="truncate text-12 font-normal leading-[1.4] text-[var(--text-secondary)]">
+                    {followSession.detail}
+                  </span>
+                )}
+              </span>,
+            )}
             {followSession.active && (
               <Check size={15} className="ml-2 shrink-0 text-[var(--model-item-check)]" />
             )}
@@ -2260,6 +2353,15 @@ function UnifiedModelPanelContent({
       )}
       {favoritesPinned && effectiveRail.kind === 'favorites' && !query.trim() ? favoritesPinned : null}
       {!remoteListPending && remoteRail !== null ? remoteSources?.status : null}
+      {brandTabs && brandRailKey && !remoteListPending && !catalogNotice ? (
+        <PickerSubTabs
+          tabs={brandTabs}
+          active={activeBrand}
+          onSelect={(brand) => pickBrand(brandRailKey, brand)}
+          disabled={interactionDisabled}
+          label={t('newChat.modelSelector.unified.brandTabs')}
+        />
+      ) : null}
     </>
   );
 
@@ -2267,7 +2369,7 @@ function UnifiedModelPanelContent({
     <div
       ref={panelRoot}
       className="flex min-h-0 min-w-0 shrink"
-      style={{ height: `${listMaxHeight ?? 428}px` }}
+      style={{ height: '428px' }}
     >
       <UnifiedModelRail
         providerUsage={providerUsage}
@@ -2313,7 +2415,7 @@ function UnifiedModelPanelContent({
             // 底部加宽到 12px:滚到底时最后一行不贴着面板底边/footer(Chris 2026-08-13:
             // 「最底部稍微放宽一点高度」)。
             'morph-panel-list-scroll flex min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain p-2 pb-3 [scrollbar-gutter:stable]',
-            readableRows && 'overflow-x-hidden',
+            'overflow-x-hidden',
             // min-h-0 是能不能滚到底的关键:flex item 的默认 min-height:auto 会让它按内容
             // 撑开、拒绝收缩,于是超出面板的部分被外层裁掉且**滚不到**(2026-08-13 实测:
             // 列表翻不到最下面)。加上 min-h-0 后,面板高度受限时列表自己收缩并内部滚动,
@@ -2513,9 +2615,7 @@ function UnifiedModelPanelContent({
                       configurationEnabled={configurationEnabled}
                       customizable={!!configurationEnabled && !row.recent}
                       interactionDisabled
-                      paymentRequired={row.entry.availability === 'requires_payment'}
-                      {...(paymentRequiredLabel ? { paymentRequiredLabel } : {})}
-                      {...(paymentRequiredUnlockLabel ? { paymentRequiredUnlockLabel } : {})}
+                      {...lockedRowProps(row.entry, false)}
                       effortLabelOf={effortLabelOf}
                       providers={providers}
                       onReveal={noop}
