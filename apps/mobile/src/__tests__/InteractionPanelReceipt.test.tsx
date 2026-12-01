@@ -1580,6 +1580,39 @@ it('closes withdrawn retained drafts alongside live async questions during Close
   expect(readAskUserDraft('ask-withdrawn-1')).toBeNull();
 });
 
+// Unit regression for #14278: switching steps saves an editable choice. Remounting the
+// panel must not mark that choice confirmed and submit it when the next answer is confirmed.
+it('keeps an editable choice unconfirmed when restoring a draft after remount', async () => {
+  remoteSessionStore.setPendingInteractions('s1', [{
+    request: {
+      kind: 'ask_user_question',
+      requestId,
+      delivery: 'async',
+      questions: [
+        { id: 'q1', question: 'Pick a mode', options: [{ label: 'Fast' }] },
+        { id: 'q2', question: 'Enter a note' },
+      ],
+    },
+  }]);
+  resolveInteraction.mockResolvedValue({ accepted: true });
+  await act(async () => root.render(<Harness />));
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.step.1');
+  await act(async () => root.render(null));
+  await act(async () => root.render(<Harness />));
+
+  await type('interaction.ask.textInput', 'My note');
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).not.toHaveBeenCalled();
+  expect(host.textContent).toContain('Pick a mode');
+
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, {
+    kind: 'ask_user_question',
+    answers: { q1: 'Fast', q2: 'My note' },
+  });
+});
+
 // Regression (PR #14278 Codex review, Mobile symmetric half): clearing a confirmed multi-select
 // or free-text answer before jumping steps or pressing Previous must clear answers/confirmedKeys
 // (never persisting empty "[]" or keeping stale confirmation).
