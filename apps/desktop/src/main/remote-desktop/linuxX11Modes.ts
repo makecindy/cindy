@@ -4,9 +4,13 @@ import type { RemoteDesktopDisplayMode } from '@cindy/device-link';
 import { openLinuxX11Socket } from './linuxDisplay';
 
 type Bounds = { x: number; y: number; width: number; height: number };
-type Output = {
+export interface X11RandrOutput {
   name: string;
+  primary: boolean;
+  normal: boolean;
   bounds: Bounds;
+}
+type Output = X11RandrOutput & {
   modes: RemoteDesktopDisplayMode[];
 };
 
@@ -18,6 +22,23 @@ const sameBounds = (first: Bounds, second: Bounds) =>
   first.width === second.width &&
   first.height === second.height;
 
+function validBounds(bounds: Bounds): boolean {
+  return (
+    Number.isSafeInteger(bounds.x) &&
+    Number.isSafeInteger(bounds.y) &&
+    Number.isSafeInteger(bounds.width) &&
+    Number.isSafeInteger(bounds.height) &&
+    bounds.x >= 0 &&
+    bounds.y >= 0 &&
+    bounds.width > 0 &&
+    bounds.height > 0 &&
+    bounds.x <= 32767 &&
+    bounds.y <= 32767 &&
+    bounds.width <= 32767 &&
+    bounds.height <= 32767
+  );
+}
+
 function parseOutputs(report: string): Output[] {
   const outputs: Output[] = [];
   let output: Output | undefined;
@@ -25,14 +46,18 @@ function parseOutputs(report: string): Output[] {
     if (/^\S/.test(line)) {
       output = undefined;
       const connected =
-        /^([\w.-]+) connected (?:primary )?(\d+)x(\d+)([+-]\d+)([+-]\d+) \(0x[a-f\d]+\) normal(?: |$)/.exec(
+        /^([\w.-]+) connected (primary )?(\d+)x(\d+)([+-]\d+)([+-]\d+) \(0x[a-f\d]+\) (normal|left|right|inverted)(?: |$)/.exec(
           line,
         );
       if (!connected) continue;
-      const [, name, width, height, x, y] = connected;
+      const [, name, primary, width, height, x, y, rotation] = connected;
+      const bounds = { x: Number(x), y: Number(y), width: Number(width), height: Number(height) };
+      if (!validBounds(bounds)) continue;
       output = {
         name,
-        bounds: { x: Number(x), y: Number(y), width: Number(width), height: Number(height) },
+        primary: Boolean(primary),
+        normal: rotation === 'normal',
+        bounds,
         modes: [],
       };
       outputs.push(output);
@@ -84,15 +109,34 @@ export class LinuxX11Modes {
     }
   }
 
-  /** `bounds` are X11 pixels relative to the screen's top-left output (see
-   * x11PhysicalBounds); RandR positions are normalized the same way. */
+  /** Active connected RandR outputs in exact X11 root physical pixels. */
+  async readOutputs(): Promise<X11RandrOutput[]> {
+    const display = await this.pin().catch(() => {
+      throw unavailable();
+    });
+    return (await this.outputs(display)).map(({ name, primary, normal, bounds }) => ({
+      name,
+      primary,
+      normal,
+      bounds,
+    }));
+  }
+
+  /** `bounds` are X11 pixels, either direct RandR root coordinates or normalized
+   * relative to the top-left output (uniform-scale Electron fallback). Mode
+   * switching stays restricted to unrotated (`normal`), non-mirrored outputs. */
   private matching(outputs: Output[], bounds: Bounds): Output | undefined {
-    if (!outputs.length) return undefined;
-    const x = Math.min(...outputs.map((output) => output.bounds.x));
-    const y = Math.min(...outputs.map((output) => output.bounds.y));
-    const matches = outputs.filter((output) =>
-      sameBounds({ ...output.bounds, x: output.bounds.x - x, y: output.bounds.y - y }, bounds),
-    );
+    const normalOutputs = outputs.filter((output) => output.normal);
+    if (!normalOutputs.length) return undefined;
+    const exact = normalOutputs.filter((output) => sameBounds(output.bounds, bounds));
+    let matches = exact;
+    if (matches.length === 0) {
+      const x = Math.min(...outputs.map((output) => output.bounds.x));
+      const y = Math.min(...outputs.map((output) => output.bounds.y));
+      matches = normalOutputs.filter((output) =>
+        sameBounds({ ...output.bounds, x: output.bounds.x - x, y: output.bounds.y - y }, bounds),
+      );
+    }
     if (matches.length !== 1) return undefined;
     const output = matches[0];
     const modes = output.modes.filter((mode) => mode.width > 0 && mode.height > 0);

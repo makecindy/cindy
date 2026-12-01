@@ -232,13 +232,79 @@ describe('Linux desktop input', () => {
 });
 
 it('converts scaled Electron display bounds to X11 pixel bounds for RandR', async () => {
-  const { x11PhysicalBounds } = await import('../linuxInput');
+  const { x11PhysicalBounds, resolveX11PhysicalBounds } = await import('../linuxInput');
   const displays = [
     { id: 1, scaleFactor: 2, bounds: { x: 0, y: 0, width: 960, height: 540 } },
     { id: 2, scaleFactor: 2, bounds: { x: 960, y: 0, width: 1920, height: 1080 } },
   ];
   expect(x11PhysicalBounds(displays, '2')).toEqual({ x: 1920, y: 0, width: 3840, height: 2160 });
+  // Without RandR outputs, mixed-DPI sync conversion remains fail-closed.
   expect(() =>
     x11PhysicalBounds([displays[0], { ...displays[1], scaleFactor: 1 }], '2'),
   ).toThrow('DESKTOP_INPUT_UNSUPPORTED');
+
+  // 依据：B9 混合 DPI 多屏必须使用 RandR 物理像素坐标，不再一刀切拒绝；但无法唯一映射时仍 fail-closed。
+  // 覆盖缺口：已有测试只验证混合 DPI 抛错。最小失败输入：1x + 2x、同分辨率异 DPI、小数缩放、底对齐与歧义重叠布局。
+  // tier: unit。
+  const mixedAbutted = [
+    { id: 1, scaleFactor: 1, bounds: { x: -1920, y: 0, width: 1920, height: 1080 } },
+    { id: 2, scaleFactor: 2, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+  ];
+  const randrMixed = [
+    { name: 'HDMI-1', primary: false, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    { name: 'eDP-1', primary: true, bounds: { x: 1920, y: 0, width: 3840, height: 2160 } },
+  ];
+  await expect(
+    resolveX11PhysicalBounds(mixedAbutted, '2', {
+      primaryDisplayId: 2,
+      readOutputs: async () => randrMixed,
+    }),
+  ).resolves.toEqual({ x: 1920, y: 0, width: 3840, height: 2160 });
+  await expect(
+    resolveX11PhysicalBounds(mixedAbutted, '1', {
+      primaryDisplayId: 2,
+      readOutputs: async () => randrMixed,
+    }),
+  ).resolves.toEqual({ x: 0, y: 0, width: 1920, height: 1080 });
+
+  // Identical physical resolutions at different scales separated by spatial order.
+  const sameResMixed = [
+    { id: 10, scaleFactor: 1, bounds: { x: 0, y: 0, width: 3840, height: 2160 } },
+    { id: 20, scaleFactor: 2, bounds: { x: 1920, y: 0, width: 1920, height: 1080 } },
+  ];
+  const randrSameRes = [
+    { name: 'DP-1', primary: false, bounds: { x: 0, y: 0, width: 3840, height: 2160 } },
+    { name: 'DP-2', primary: false, bounds: { x: 3840, y: 0, width: 3840, height: 2160 } },
+  ];
+  await expect(
+    resolveX11PhysicalBounds(sameResMixed, '20', { readOutputs: async () => randrSameRes }),
+  ).resolves.toEqual({ x: 3840, y: 0, width: 3840, height: 2160 });
+
+  // Fractional scaling rounding + bottom-aligned different heights.
+  const fractionalMixed = [
+    { id: 30, scaleFactor: 1.25, bounds: { x: 0, y: 0, width: 1093, height: 614 } },
+    { id: 31, scaleFactor: 2, bounds: { x: 1093, y: 0, width: 1920, height: 1080 } },
+  ];
+  const randrFractional = [
+    { name: 'HDMI-1', primary: false, bounds: { x: 0, y: 1392, width: 1366, height: 768 } },
+    { name: 'DP-1', primary: true, bounds: { x: 1366, y: 0, width: 3840, height: 2160 } },
+  ];
+  await expect(
+    resolveX11PhysicalBounds(fractionalMixed, '30', {
+      primaryDisplayId: 31,
+      readOutputs: async () => randrFractional,
+    }),
+  ).resolves.toEqual({ x: 0, y: 1392, width: 1366, height: 768 });
+
+  // Fail closed when RandR is unavailable or output count mismatches.
+  await expect(
+    resolveX11PhysicalBounds(mixedAbutted, '2', {
+      readOutputs: async () => {
+        throw new Error('xrandr unavailable');
+      },
+    }),
+  ).rejects.toThrow('DESKTOP_INPUT_UNSUPPORTED');
+  await expect(
+    resolveX11PhysicalBounds(mixedAbutted, '2', { readOutputs: async () => [randrMixed[0]] }),
+  ).rejects.toThrow('DESKTOP_INPUT_UNSUPPORTED');
 });

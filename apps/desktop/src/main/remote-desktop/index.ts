@@ -72,7 +72,7 @@ import {
 } from './waylandCapture';
 import { encodeDesktopFrame, encodeNativeRelayFrame } from './frame';
 import { transferDesktopClipboard, transferDesktopClipboardContent } from './clipboard';
-import { NativeDesktopCapture, x11CaptureDisplay } from './nativeCapture';
+import { NativeDesktopCapture, resolveX11CaptureDisplay } from './nativeCapture';
 import { HyprlandCapture, supportsHyprlandCapture } from './hyprlandCapture';
 import { readLinuxDesktopInputSupport, isX11Desktop, x11PhysicalBounds } from './linuxInput';
 import { LinuxDesktopAudio, probeRawOutputArgs, supportsLinuxAudio } from './linuxAudio';
@@ -252,7 +252,7 @@ const nativeWayland = () => wayland() && supportsHyprlandCapture();
 const x11CursorCapture = async (displayId?: string) =>
   isX11Desktop() &&
   (await readLinuxX11CaptureSupport()) &&
-  (displayId === undefined || x11CaptureDisplay(displayId) !== null);
+  (displayId === undefined || (await resolveX11CaptureDisplay(displayId)) !== null);
 /** GNOME Shell's own screen-cast/remote-desktop APIs replace the portal picker
  * once their probe succeeds (gnomeDesktop.ts). */
 const gnomeWayland = () => wayland() && !nativeWayland() && gnomeDesktopReady();
@@ -569,6 +569,19 @@ function pauseVideo(): boolean {
 async function resumeVideo(display: RemoteDesktopDisplay): Promise<boolean> {
   if (!videoPaused || !videoLease || !host || host.isDestroyed()) return false;
   const lease = videoLease;
+  const generation = offerGeneration;
+  if (isX11Desktop()) {
+    const supported = await x11CursorCapture(display.id);
+    if (
+      !supported ||
+      !videoPaused ||
+      videoLease !== lease ||
+      generation !== offerGeneration ||
+      !host ||
+      host.isDestroyed()
+    )
+      return false;
+  }
   nativeDisplay = display.id;
   // Helpers bind their capture geometry at start; the next frame restarts them.
   nativeCapture.stop();
@@ -1206,20 +1219,29 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     // Viewers read capabilities before offering audio: settle the pw-record
     // flag here, asynchronously, so starting capture never blocks.
     if (enabled && usesLinuxNativeAudio()) await probeRawOutputArgs();
+    const x11Cursor = enabled && (await x11CursorCapture());
     const x11Modes =
       enabled &&
       isX11Desktop() &&
-      (await linuxX11Modes
-        .available(
-          screen.getAllDisplays().flatMap((display, _index, displays) => {
+      (await (async () => {
+        const displays = screen.getAllDisplays();
+        const mixed =
+          displays.length > 1 &&
+          displays.some((display) => display.scaleFactor !== displays[0]?.scaleFactor);
+        const randr = mixed ? await linuxX11Modes.readOutputs().catch(() => null) : undefined;
+        const primaryId = screen.getPrimaryDisplay?.()?.id;
+        return linuxX11Modes.available(
+          displays.flatMap((display) => {
             try {
-              return [x11PhysicalBounds(displays, String(display.id))];
+              return [
+                x11PhysicalBounds(displays, String(display.id), randr ?? undefined, primaryId),
+              ];
             } catch {
               return [];
             }
           }),
-        )
-        .catch(() => false));
+        );
+      })().catch(() => false));
     return {
       version: 1,
       windowActions: Boolean(linuxDisplays),
@@ -1230,7 +1252,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
         (process.platform === 'win32' && windowsAvailable) ||
         Boolean(enabled && nativeWayland() && (await readLinuxCursorSupport())) ||
         Boolean(enabled && gnomeWayland()) ||
-        Boolean(enabled && (await x11CursorCapture())),
+        Boolean(x11Cursor),
       lockOnExit:
         process.platform === 'darwin' ||
         (process.platform === 'win32' && WINDOWS_PRIVACY_SCREEN_ENABLED) ||
@@ -1259,7 +1281,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       liveDisplaySwitch:
         process.platform === 'darwin' ||
         (process.platform === 'win32' && windowsAvailable) ||
-        Boolean(enabled && (nativeWayland() || gnomeWayland())),
+        Boolean(enabled && (nativeWayland() || gnomeWayland() || x11Cursor)),
       displayModes:
         process.platform === 'darwin' ||
         Boolean(linuxDisplays?.length) ||

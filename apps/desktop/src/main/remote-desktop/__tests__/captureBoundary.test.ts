@@ -17,6 +17,10 @@ const h = vi.hoisted(() => ({
   gnomeReady: false,
   x11Clipboard: false,
   x11Capture: false,
+  x11CaptureDisplay: vi.fn((_display: string): { output: string; scale: number } | null => ({
+    output: 'x11:0,0,1920,1080',
+    scale: 1,
+  })),
   x11LocalOnly: false,
   x11PrivacyInput: false,
   gnomeClipboard: false,
@@ -158,7 +162,9 @@ vi.mock('electron', () => ({
   nativeImage: {},
   screen: {
     on: (name: string, handler: any) => h.screenHandlers.set(name, handler),
-    getAllDisplays: () => [{ id: 1 }],
+    getAllDisplays: () => [
+      { id: 1, label: 'DP-1', scaleFactor: 1, size: { width: 1920, height: 1080 }, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    ],
   },
   systemPreferences: { getMediaAccessStatus: () => h.screenPermission },
   desktopCapturer: {
@@ -262,6 +268,8 @@ vi.mock('../nativeCapture', async (original) => ({
     setExcludedWindows = h.setExcludedWindows;
     preparePrivacy = h.preparePrivacy;
   },
+  x11CaptureDisplay: (display: string) => h.x11CaptureDisplay(display),
+  resolveX11CaptureDisplay: async (display: string) => h.x11CaptureDisplay(display),
 }));
 vi.mock('../inputHost', () => ({
   isEditableDesktopPoint: vi.fn(async () => false),
@@ -361,6 +369,9 @@ beforeEach(() => {
   h.gnomeReady = false;
   h.x11Clipboard = false;
   h.x11Capture = false;
+  h.x11CaptureDisplay
+    .mockReset()
+    .mockImplementation(() => ({ output: 'x11:0,0,1920,1080', scale: 1 }));
   h.x11LocalOnly = false;
   h.x11PrivacyInput = false;
   h.gnomeClipboard = false;
@@ -2152,6 +2163,76 @@ it('never falls back to desktopCapturer screenshot on Linux X11 while privacy ma
     h.controllerState = null;
     maskExcludedSpy.mockRestore();
     maskStopSpy.mockRestore();
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
+});
+
+// 依据：B9 要求 Linux X11 远程控制接入 liveDisplaySwitch，原生采集就绪时支持无重协商切屏，
+// 且切换到超出原生采集范围的显示器时应返回 false 以便回退重协商。
+// 覆盖缺口：现有 liveDisplaySwitch 测试只覆盖 darwin。最小失败输入：X11 下读取 capabilities 并执行 pauseVideo/resumeVideo。
+// tier: unit。
+it('advertises liveDisplaySwitch on X11 native capture and falls back when target display is unsupported', async () => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  try {
+    h.wayland = false;
+    h.hyprland = false;
+    h.gnomeSession = false;
+    h.gnomeReady = false;
+    const settings = await import('../../device-link/settings-store.desktop');
+    vi.spyOn(settings, 'readDeviceLinkSettings').mockReturnValue({
+      remoteDesktopEnabled: true,
+      remoteControlEnabled: true,
+    } as ReturnType<typeof settings.readDeviceLinkSettings>);
+
+    h.x11Capture = false;
+    expect((await h.deps.capabilities()).liveDisplaySwitch).toBe(false);
+
+    h.x11Capture = true;
+    const caps = await h.deps.capabilities();
+    expect(caps.cursorOverlay).toBe(true);
+    expect(caps.liveDisplaySwitch).toBe(true);
+
+    const pending = h.deps.offer(
+      { lease: h.lease, display: { id: '1' } },
+      'sdp',
+      undefined,
+      true,
+      'x11-switch',
+    );
+    h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+    await waitForHostOffer();
+    const offerCommand = h.owner.send.mock.calls.at(-1)[1];
+    expect(offerCommand).toMatchObject({ op: 'offer', nativeCapture: true, cursorOverlay: true });
+    h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), offerCommand.id, 'answer');
+    await pending;
+
+    const owner = h.owner;
+    const frame = h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME);
+    const reply = h.handlers.get(DESKTOP_LOCAL.REPLY);
+    expect(h.deps.pauseVideo!()).toBe(true);
+    expect(owner.send.mock.calls.at(-1)[1]).toMatchObject({ op: 'display-hold', lease: h.lease });
+
+    h.nativeStop.mockClear();
+    const resuming = h.deps.resumeVideo!({ id: '2', name: 'DP-2', width: 3840, height: 2160 });
+    await flush();
+    const swapCommand = owner.send.mock.calls.at(-1)[1];
+    expect(swapCommand).toMatchObject({ op: 'display-swap', lease: h.lease });
+    reply(event(), swapCommand.id, true);
+    await expect(resuming).resolves.toBe(true);
+    expect(h.nativeStop).toHaveBeenCalled();
+    await frame(event(), h.lease);
+    expect(h.nativeFrame).toHaveBeenLastCalledWith('2', true, undefined);
+
+    // Target monitor outside X11 native helper limits must reject live swap so controller renegotiates.
+    expect(h.deps.pauseVideo!()).toBe(true);
+    const callsBefore = owner.send.mock.calls.length;
+    h.x11CaptureDisplay.mockReturnValueOnce(null);
+    await expect(
+      h.deps.resumeVideo!({ id: '3', name: '8K', width: 7680, height: 4320 }),
+    ).resolves.toBe(false);
+    expect(owner.send.mock.calls.length).toBe(callsBefore);
+  } finally {
     Object.defineProperty(process, 'platform', { value: platform });
   }
 });

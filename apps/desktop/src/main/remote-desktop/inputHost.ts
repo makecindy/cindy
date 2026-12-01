@@ -15,7 +15,14 @@ import type {
 } from '@cindy/device-link';
 import { createLogger } from '../logger';
 import { HumanDesktopInput } from './inputOwnership';
-import { resolveLinuxInputBinary, isX11Desktop, x11InputGeometry, x11PhysicalBounds } from './linuxInput';
+import {
+  resolveLinuxInputBinary,
+  isX11Desktop,
+  resolveX11InputGeometry,
+  resolveX11PhysicalBounds,
+  x11LayoutSignature,
+  type X11DisplayLike,
+} from './linuxInput';
 import {
   GNOME_DISPLAY,
   readGnomeDisplayModes,
@@ -336,6 +343,7 @@ export class DesktopInputHost {
   private stopping: Promise<void> = Promise.resolve();
   private privacyPaused = false;
   private x11Geometry: string[] | null = null;
+  private x11Layout: string | null = null;
   private linuxPoint: ((x: number, y: number) => { x: number; y: number }) | null = null;
   /** 代输入 live view: the helper confines input to this window and maps 0–1 fractions itself. */
   private window: { windowId: number; pid: number } | null = null;
@@ -406,7 +414,21 @@ export class DesktopInputHost {
         this.privacyPaused = false;
         return;
       }
-      this.x11Geometry = x11 ? x11InputGeometry(screen.getAllDisplays(), displayId) : null;
+      if (x11) {
+        const displays = screen.getAllDisplays();
+        const layout = x11LayoutSignature(displays);
+        const geometry = await resolveX11InputGeometry(displays, displayId, {
+          primaryDisplayId: screen.getPrimaryDisplay?.()?.id,
+        });
+        if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+        if (x11LayoutSignature(screen.getAllDisplays()) !== layout)
+          throw new Error('DESKTOP_DISPLAY_MISSING');
+        this.x11Geometry = geometry;
+        this.x11Layout = layout;
+      } else {
+        this.x11Geometry = null;
+        this.x11Layout = null;
+      }
       if (platform === 'linux' && !x11 && !gnome && displayId !== WAYLAND_DISPLAY_ID) {
         this.linuxPoint = linuxInputMapping(await linuxMonitors(), displayId);
         if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
@@ -569,8 +591,8 @@ export class DesktopInputHost {
   private checkX11Geometry(): void {
     if (
       this.x11Geometry &&
-      x11InputGeometry(screen.getAllDisplays(), this.displayId).join(',') !==
-        this.x11Geometry.join(',')
+      this.x11Layout &&
+      x11LayoutSignature(screen.getAllDisplays()) !== this.x11Layout
     )
       throw new Error('DESKTOP_DISPLAY_MISSING');
   }
@@ -683,6 +705,8 @@ export class DesktopInputHost {
     this.generation++;
     this.privacyPaused = false;
     this.window = null;
+    this.x11Geometry = null;
+    this.x11Layout = null;
     this.acknowledge?.(new Error('DESKTOP_LEASE_EXPIRED'));
     const linuxX11 = this.linuxX11;
     this.linuxX11 = null;
@@ -755,10 +779,12 @@ export async function isEditableDesktopPoint(displayId: string, x: number, y: nu
 }
 
 /** RandR works in X11 pixels; Electron bounds are scaled (e.g. 1920x1080 for a
- * 3840x2160 output at 200%). Mixed scale factors cannot be mapped. */
-function x11ModeBounds(displays: Parameters<typeof x11PhysicalBounds>[0], displayId: string) {
+ * 3840x2160 output at 200%). Mixed scale factors resolve via RandR outputs. */
+async function x11ModeBounds(displays: readonly X11DisplayLike[], displayId: string) {
   try {
-    return x11PhysicalBounds(displays, displayId);
+    return await resolveX11PhysicalBounds(displays, displayId, {
+      primaryDisplayId: screen.getPrimaryDisplay?.()?.id,
+    });
   } catch {
     throw new Error('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
   }
@@ -772,7 +798,7 @@ export async function readDesktopDisplayModes(
     if (GNOME_DISPLAY.test(displayId)) return readGnomeDisplayModes(displayId);
     const displays = screen.getAllDisplays();
     if (isX11Desktop() && displays.some(({ id }) => String(id) === displayId))
-      return linuxX11Modes.read(x11ModeBounds(displays, displayId));
+      return linuxX11Modes.read(await x11ModeBounds(displays, displayId));
     return readLinuxDisplayModes(displayId);
   }
   if (process.platform !== 'darwin' || !/^[0-9]{1,10}$/.test(displayId))
@@ -819,7 +845,7 @@ export async function setDesktopDisplayMode(
         });
       const displays = screen.getAllDisplays();
       return await (isX11Desktop() && displays.some(({ id }) => String(id) === displayId)
-        ? linuxX11Modes.set(x11ModeBounds(displays, displayId), modeId, beforeChange)
+        ? linuxX11Modes.set(await x11ModeBounds(displays, displayId), modeId, beforeChange)
         : setLinuxDisplayMode(displayId, modeId, beforeChange));
     }
     if (

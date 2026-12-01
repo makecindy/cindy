@@ -3,9 +3,15 @@ import { PassThrough } from 'node:stream';
 import { REMOTE_DESKTOP_OFFER_BUDGET } from '@cindy/device-link';
 import { screen } from 'electron';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const h = vi.hoisted(() => ({ spawn: vi.fn(), binary: vi.fn(), gnomeMonitor: vi.fn() }));
+const h = vi.hoisted(() => ({
+  spawn: vi.fn(),
+  binary: vi.fn(),
+  gnomeMonitor: vi.fn(),
+  readOutputs: vi.fn(async (): Promise<Array<{ name: string; primary: boolean; normal: boolean; bounds: { x: number; y: number; width: number; height: number } }>> => []),
+}));
 vi.mock('node:child_process', () => ({ spawn: h.spawn, execFile: vi.fn() }));
 vi.mock('../linuxCapture', () => ({ resolveLinuxCaptureBinary: h.binary }));
+vi.mock('../linuxX11Modes', () => ({ linuxX11Modes: { readOutputs: h.readOutputs } }));
 vi.mock('../gnomeDesktop', async (load) => ({
   ...(await load<typeof import('../gnomeDesktop')>()),
   resolveGnomeCaptureBinary: async () => '/gnome-capture',
@@ -147,13 +153,31 @@ it('captures an X11 monitor by its root pixel rectangle and refuses ambiguous or
     await expect(pending).resolves.toEqual(frame);
     owner.stop();
     displays.mockReturnValue([{ ...left, scaleFactor: 1 }, main] as never);
+    // Mixed DPI with RandR outputs captures the exact RandR physical pixel rectangle.
+    h.readOutputs.mockResolvedValueOnce([
+      { name: 'HDMI-1', primary: false, normal: true, bounds: { x: 0, y: 0, width: 960, height: 540 } },
+      { name: 'DP-1', primary: true, normal: true, bounds: { x: 960, y: 0, width: 2560, height: 1600 } },
+    ]);
+    const mixed = setup();
+    const mixedPending = mixed.owner.frame('2', true);
+    await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(2));
+    expect(h.spawn).toHaveBeenLastCalledWith(
+      '/capture',
+      ['cursor-overlay', '2', '80', 'x11:960,0,2560,1600'],
+      { stdio: 'pipe' },
+    );
+    mixed.child.stdout.write(JSON.stringify(frame) + '\n');
+    await expect(mixedPending).resolves.toEqual(frame);
+    mixed.owner.stop();
+    // Without RandR outputs, mixed scaling still fails closed and keeps Chromium capture.
+    h.readOutputs.mockRejectedValueOnce(new Error('xrandr unavailable'));
     await expect(owner.frame('2', true)).resolves.toBeNull();
     // An 8K monitor exceeds the helper's 16777216-pixel buffer bound: keep Chromium.
     const large = { id: 3, scaleFactor: 1, bounds: { x: 0, y: 0, width: 7680, height: 4320 } };
     displays.mockReturnValue([large] as never);
     expect(x11CaptureDisplay('3')).toBeNull();
     await expect(owner.frame('3', true)).resolves.toBeNull();
-    expect(h.spawn).toHaveBeenCalledOnce();
+    expect(h.spawn).toHaveBeenCalledTimes(2);
   } finally {
     displays.mockRestore();
   }

@@ -5,13 +5,16 @@ import { afterEach, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   read: vi.fn(async () => []),
   set: vi.fn(async () => {}),
+  readOutputs: vi.fn(async (): Promise<Array<{ name: string; primary: boolean; normal: boolean; bounds: { x: number; y: number; width: number; height: number } }>> => []),
   displays: [
     { id: 1, scaleFactor: 2, bounds: { x: 0, y: 0, width: 960, height: 540 } },
     { id: 2, scaleFactor: 2, bounds: { x: 960, y: 0, width: 1920, height: 1080 } },
   ],
 }));
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp' }, screen: { getAllDisplays: () => h.displays } }));
-vi.mock('../linuxX11Modes', () => ({ linuxX11Modes: { read: h.read, set: h.set } }));
+vi.mock('../linuxX11Modes', () => ({
+  linuxX11Modes: { read: h.read, set: h.set, readOutputs: h.readOutputs },
+}));
 vi.mock('../linuxInput', async (original) => ({
   ...(await original<object>()),
   isX11Desktop: () => true,
@@ -33,11 +36,19 @@ it('passes X11 pixel bounds of a 200% display to RandR when reading and switchin
   expect(h.set).toHaveBeenLastCalledWith(pixels, '82', before);
 });
 
-it('refuses mixed scale factors instead of guessing pixel bounds', async () => {
+it('resolves mixed-DPI X11 display modes via RandR physical bounds and fails closed when RandR is unavailable', async () => {
   Object.defineProperty(process, 'platform', { value: 'linux' });
   const original = h.displays[0].scaleFactor;
   h.displays[0].scaleFactor = 1;
   try {
+    h.readOutputs.mockResolvedValueOnce([
+      { name: 'HDMI-1', primary: false, normal: true, bounds: { x: 0, y: 0, width: 960, height: 540 } },
+      { name: 'DP-2', primary: true, normal: true, bounds: { x: 960, y: 0, width: 3840, height: 2160 } },
+    ]);
+    await readDesktopDisplayModes('2');
+    expect(h.read).toHaveBeenLastCalledWith({ x: 960, y: 0, width: 3840, height: 2160 });
+
+    h.readOutputs.mockRejectedValueOnce(new Error('xrandr unavailable'));
     await expect(readDesktopDisplayModes('2')).rejects.toThrow('DESKTOP_DISPLAY_MODES_UNAVAILABLE');
   } finally {
     h.displays[0].scaleFactor = original;

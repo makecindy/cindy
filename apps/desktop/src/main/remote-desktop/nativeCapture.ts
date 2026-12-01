@@ -19,7 +19,12 @@ import { decodeWindowsCursorFrame } from './windowsCursorFrame';
 import { resolveLinuxCaptureBinary } from './linuxCapture';
 import { WAYLAND_DISPLAY_ID } from './waylandCapture';
 import { linuxMonitor } from './linuxDesktop';
-import { isX11Desktop, x11InputGeometry } from './linuxInput';
+import {
+  isX11Desktop,
+  resolveX11InputGeometry,
+  x11InputGeometry,
+  type X11RandrOutputBounds,
+} from './linuxInput';
 import { GNOME_DISPLAY, gnomeMonitor, resolveGnomeCaptureBinary } from './gnomeDesktop';
 
 const log = createLogger('remote-desktop:native-capture');
@@ -170,18 +175,48 @@ export async function photographMacWindow(
 }
 
 /** The X root pixel rectangle of one Electron display, shared with XTest input
- * so pointer coordinates and cursor positions use the same mapping. Mixed
- * scaling, and monitors beyond the helper's buffer bound (`x11_geometry` in
- * linux-capture/x11.h: 8192 per side, 16777216 pixels), keep the existing
- * Chromium capture instead of failing the cursor-overlay connection. */
-export function x11CaptureDisplay(display: string): { output: string; scale: number } | null {
+ * so pointer coordinates and cursor positions use the same mapping. Monitors
+ * beyond the helper's buffer bound (`x11_geometry` in linux-capture/x11.h:
+ * 8192 per side, 16777216 pixels), or mixed-DPI layouts without RandR outputs,
+ * keep the existing Chromium capture instead of failing the connection. */
+function formatX11CaptureDisplay(
+  displays: readonly { id: number; scaleFactor: number }[],
+  display: string,
+  geometry: readonly string[],
+): { output: string; scale: number } | null {
+  const [, , width, height] = geometry.map(Number);
+  if (width > 8192 || height > 8192 || width * height > 16_777_216) return null;
+  const scale = displays.find((item) => String(item.id) === display)?.scaleFactor ?? 1;
+  return { output: `x11:${geometry.join(',')}`, scale };
+}
+
+export function x11CaptureDisplay(
+  display: string,
+  randrOutputs?: readonly X11RandrOutputBounds[],
+): { output: string; scale: number } | null {
   try {
     const displays = screen.getAllDisplays();
-    const geometry = x11InputGeometry(displays, display);
-    const [, , width, height] = geometry.map(Number);
-    if (width > 8192 || height > 8192 || width * height > 16_777_216) return null;
-    const scale = displays.find((item) => String(item.id) === display)?.scaleFactor ?? 1;
-    return { output: `x11:${geometry.join(',')}`, scale };
+    const geometry = x11InputGeometry(
+      displays,
+      display,
+      randrOutputs,
+      screen.getPrimaryDisplay?.()?.id,
+    );
+    return formatX11CaptureDisplay(displays, display, geometry);
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveX11CaptureDisplay(
+  display: string,
+): Promise<{ output: string; scale: number } | null> {
+  try {
+    const displays = screen.getAllDisplays();
+    const geometry = await resolveX11InputGeometry(displays, display, {
+      primaryDisplayId: screen.getPrimaryDisplay?.()?.id,
+    });
+    return formatX11CaptureDisplay(displays, display, geometry);
   } catch {
     return null;
   }
@@ -308,7 +343,7 @@ export class NativeDesktopCapture {
     try {
       const cold = !this.child;
       if (!this.child) {
-        const x11Display = x11 ? x11CaptureDisplay(display) : null;
+        const x11Display = x11 ? await resolveX11CaptureDisplay(display) : null;
         if (x11 && !x11Display) return null;
         const gnomeOutput = gnome ? await gnomeMonitor(display) : null;
         const output =
