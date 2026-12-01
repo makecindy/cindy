@@ -1229,9 +1229,11 @@ describe('a task running on a plugin engine', () => {
     const command = vi.fn(async (input: { providerId: string }) => ({
       providerId: input.providerId, configured: true, accounts: [],
     }));
-    const invoke = vi.fn(async (_device: string, _channel: string, args: { providerId: string }[]) => ({
-      providerId: args[0]?.providerId, configured: true, accounts: [],
-    }));
+    const invoke = vi.fn<(device: string, channel: string, args: { providerId: string }[]) => Promise<unknown>>(
+      async (_device, _channel, args) => ({
+        providerId: args[0]?.providerId, configured: true, accounts: [],
+      }),
+    );
     window.electronAPI = {
       ...previous,
       subscriptionAccounts: { command, onChanged: () => () => {} },
@@ -1356,7 +1358,7 @@ describe('a task running on a plugin engine', () => {
       models: [{ id: 'model', displayName: 'Remote Model' }],
     });
     const previous = window.electronAPI;
-    const invoke = vi.fn(async () => ({
+    const invoke = vi.fn<(device: string, channel: string, args: unknown[]) => Promise<unknown>>(async () => ({
       providerId: reporting.providerId, configured: true,
       accounts: [{ id: 'remote', paused: false, status: 'ready', running: 0, limit: 1,
         usage: { plugin: { updatedAt: Date.now(), windows: [{ label: 'Weekly', remainingPercent: 81, windowMinutes: 10080 }] } } }],
