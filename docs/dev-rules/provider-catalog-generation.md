@@ -101,6 +101,15 @@ Copilot 发现使用官方账号主机的 `/models`，不依赖推理使用 Mess
 
 ## 用户实测后的补充验收
 
+2026-12-01：[#14313](https://github.com/makecindy/cindy/issues/14313) 从固定的 Pi 1.7.0 目录
+同步 `github-copilot` 的 33 个 chat 型号及逐型号兼容字段，包括 Carbon 的
+`supportsReasoningEffort: true`，以及新增的 Claude Fable 5.2、GPT-6.2 Astra、GPT-6.2 Sol、
+MAI Code 2、MAI Code 2 Flash。保留上游已移除的 12 个历史型号供已有连接继续解析，其它 38 个
+渠道逐字节保留。Desktop 的 Codex／Claude Code 桥接仍使用 pi-ai 0.85.1，仅为缺少
+`supportsDeveloperRole` 声明的 Copilot Chat 补 `false`，以系统角色发送提示；随包目录沿用
+Pi 1.7.0 的兼容字段。真实 Pi 的本机回环回归在 `pi-agent.integration.test.ts` 中验证 Carbon
+和 Neon 的高推理档、只读工具调用与后续对话的 opaque 推理状态回传。
+
 2026-11-13：[#10269](https://github.com/makecindy/cindy/issues/10269) 的 Copilot
 `gemini-4-carbon` 仅发现 ID 时曾继承连接的 Messages 默认值，缺少 IDE 身份头。
 标准目录补入精确 Carbon 的 Chat 适配；生成入口从同来源、同官方个人端点的 Argon

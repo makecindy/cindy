@@ -1700,7 +1700,10 @@ describe('chatBridgeCapabilitiesForRoute', () => {
     const row = PROVIDER_MODEL_CATALOG.providers['github-copilot'].find(model => api === 'openai-completions'
       ? model.id === 'gemini-4-carbon' : model.execution.pi.api === api)!;
     const token = `fixture-token;proxy-ep=proxy.${account}.githubcopilot.com;`;
-    const modelId = discovered ? 'gpt-6.2-sol' : row.id;
+    // The local bridge uses generation fallback for a new Sol model; the
+    // transparent route must also work without any matching model family.
+    const discoveredModelId = transparent ? 'future-responses-model' : 'gpt-9-sol';
+    const modelId = discovered ? discoveredModelId : row.id;
     const requestPath = '/v1/responses';
     const upstream = transparent ? 'https://api.business.githubcopilot.com' : row.upstream;
     const models = discovered ? mergeDiscoveredRuntimeModels([], parseModelsListResponse(

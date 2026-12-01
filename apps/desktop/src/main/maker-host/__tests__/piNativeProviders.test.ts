@@ -3577,8 +3577,7 @@ it('launches ID-only Copilot Carbon with the shared IDE Chat configuration', () 
     id: 'gemini-4-carbon', api: 'openai-completions',
     headers: { 'Copilot-Integration-Id': 'vscode-chat', 'Editor-Version': expect.any(String),
       'Editor-Plugin-Version': expect.any(String), 'User-Agent': expect.any(String) },
-    compat: { supportsStrictMode: true, supportsStore: false,
-      supportsDeveloperRole: false, supportsReasoningEffort: false },
+    compat: { supportsStrictMode: true, supportsStore: false, supportsReasoningEffort: true },
   });
   expect(providers[0].adapterProvider).toBe('github-copilot');
 });

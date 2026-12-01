@@ -18396,12 +18396,15 @@
               "Copilot-Integration-Id": "vscode-chat"
             },
             "thinkingLevelMap": {
-              "off": null,
               "xhigh": "xhigh",
-              "max": "max"
+              "max": "max",
+              "off": null
             },
             "compat": {
-              "forceAdaptiveThinking": true
+              "supportsStrictTools": true,
+              "forceAdaptiveThinking": true,
+              "supportsMidConvoSystemMessages": true,
+              "supportsMidConvoToolChanges": true
             }
           }
         }
@@ -18448,12 +18451,72 @@
               "Copilot-Integration-Id": "vscode-chat"
             },
             "thinkingLevelMap": {
-              "off": null,
               "xhigh": "xhigh",
-              "max": "max"
+              "max": "max",
+              "off": null
             },
             "compat": {
-              "forceAdaptiveThinking": true
+              "supportsStrictTools": true,
+              "forceAdaptiveThinking": true,
+              "supportsMidConvoEffort": true,
+              "supportsMidConvoSystemMessages": true,
+              "supportsMidConvoToolChanges": true
+            }
+          }
+        }
+      },
+      {
+        "id": "claude-fable-5.2",
+        "name": "Claude Fable 5.2",
+        "upstream": "https://api.individual.githubcopilot.com",
+        "contextWindow": 1000000,
+        "maxOutput": 128000,
+        "modalities": {
+          "input": [
+            "text",
+            "image"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "supportsImageInput": true,
+        "reasoning": true,
+        "efforts": [
+          "minimal",
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": "medium",
+        "cost": {
+          "input": 8,
+          "output": 40,
+          "cacheRead": 0.2,
+          "cacheWrite": 10
+        },
+        "execution": {
+          "pi": {
+            "api": "anthropic-messages",
+            "headers": {
+              "User-Agent": "GitHubCopilotChat/0.35.0",
+              "Editor-Version": "vscode/1.107.0",
+              "Editor-Plugin-Version": "copilot-chat/0.35.0",
+              "Copilot-Integration-Id": "vscode-chat"
+            },
+            "thinkingLevelMap": {
+              "xhigh": "xhigh",
+              "max": "max",
+              "off": null
+            },
+            "compat": {
+              "supportsStrictTools": true,
+              "forceAdaptiveThinking": true,
+              "supportsMidConvoEffort": true,
+              "supportsMidConvoSystemMessages": true,
+              "supportsMidConvoToolChanges": true
             }
           }
         }
@@ -18498,6 +18561,7 @@
               "Copilot-Integration-Id": "vscode-chat"
             },
             "compat": {
+              "supportsStrictTools": true,
               "supportsEagerToolInputStreaming": false
             }
           }
@@ -18558,9 +18622,12 @@
               "max": "max"
             },
             "compat": {
+              "supportsStrictTools": true,
               "forceAdaptiveThinking": true,
               "supportsTemperature": false,
-              "supportsMidConvoSystemMessages": true
+              "supportsMidConvoEffort": true,
+              "supportsMidConvoSystemMessages": true,
+              "supportsMidConvoToolChanges": true
             }
           }
         }
@@ -18665,8 +18732,11 @@
               "minimal": "low"
             },
             "compat": {
+              "supportsStrictTools": true,
               "forceAdaptiveThinking": true,
-              "supportsTemperature": false
+              "supportsTemperature": false,
+              "supportsMidConvoSystemMessages": true,
+              "supportsMidConvoToolChanges": true
             }
           }
         }
@@ -18765,18 +18835,21 @@
               "Copilot-Integration-Id": "vscode-chat"
             },
             "thinkingLevelMap": {
-              "off": null,
               "minimal": null,
               "low": "low",
               "medium": "medium",
               "high": "high",
               "xhigh": "xhigh",
-              "max": "max"
+              "max": "max",
+              "off": null
             },
             "compat": {
+              "supportsStrictTools": true,
               "forceAdaptiveThinking": true,
               "supportsTemperature": false,
-              "supportsMidConvoSystemMessages": true
+              "supportsMidConvoEffort": true,
+              "supportsMidConvoSystemMessages": true,
+              "supportsMidConvoToolChanges": true
             }
           }
         }
@@ -18826,6 +18899,7 @@
               "minimal": "low"
             },
             "compat": {
+              "supportsStrictTools": true,
               "forceAdaptiveThinking": true
             }
           }
@@ -18877,7 +18951,9 @@
               "max": "max"
             },
             "compat": {
-              "forceAdaptiveThinking": true
+              "supportsStrictTools": true,
+              "forceAdaptiveThinking": true,
+              "supportsTemperature": false
             }
           }
         }
@@ -18925,12 +19001,16 @@
             },
             "thinkingLevelMap": {
               "xhigh": "xhigh",
-              "max": "max"
+              "max": "max",
+              "off": null
             },
             "compat": {
+              "supportsStrictTools": true,
               "forceAdaptiveThinking": true,
               "supportsTemperature": false,
-              "supportsMidConvoSystemMessages": true
+              "supportsMidConvoEffort": true,
+              "supportsMidConvoSystemMessages": true,
+              "supportsMidConvoToolChanges": true
             }
           }
         }
@@ -19114,13 +19194,19 @@
               "Editor-Plugin-Version": "copilot-chat/0.35.0",
               "Copilot-Integration-Id": "vscode-chat"
             },
-            "compat": {
-              "supportsStore": false,
-              "supportsDeveloperRole": false,
-              "supportsReasoningEffort": false
-            },
             "thinkingLevelMap": {
-              "minimal": null
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "compat": {
+              "supportsStrictMode": true,
+              "supportsStore": false,
+              "supportsReasoningEffort": true
             }
           }
         }
@@ -19143,7 +19229,6 @@
         "supportsImageInput": true,
         "reasoning": true,
         "efforts": [
-          "minimal",
           "low",
           "medium",
           "high"
@@ -19164,11 +19249,19 @@
               "Editor-Plugin-Version": "copilot-chat/0.35.0",
               "Copilot-Integration-Id": "vscode-chat"
             },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
             "compat": {
               "supportsStrictMode": true,
               "supportsStore": false,
-              "supportsDeveloperRole": false,
-              "supportsReasoningEffort": false
+              "supportsReasoningEffort": true
             }
           }
         }
@@ -19177,6 +19270,31 @@
         "id": "gemini-4-carbon",
         "name": "Gemini 4 Carbon",
         "upstream": "https://api.individual.githubcopilot.com",
+        "contextWindow": 1048576,
+        "maxOutput": 65536,
+        "modalities": {
+          "input": [
+            "text",
+            "image"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "supportsImageInput": true,
+        "reasoning": true,
+        "efforts": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "defaultEffort": "medium",
+        "cost": {
+          "input": 2,
+          "output": 10,
+          "cacheRead": 0.1,
+          "cacheWrite": 0
+        },
         "execution": {
           "pi": {
             "api": "openai-completions",
@@ -19186,19 +19304,21 @@
               "Editor-Plugin-Version": "copilot-chat/0.35.0",
               "Copilot-Integration-Id": "vscode-chat"
             },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
             "compat": {
               "supportsStrictMode": true,
               "supportsStore": false,
-              "supportsDeveloperRole": false,
-              "supportsReasoningEffort": false
+              "supportsReasoningEffort": true
             }
           }
-        },
-        "cost": {
-          "input": 2,
-          "output": 10,
-          "cacheRead": 0.1,
-          "cacheWrite": 0
         }
       },
       {
@@ -19417,6 +19537,8 @@
               "max": null
             },
             "compat": {
+              "supportsStrictMode": true,
+              "supportsMidConvoSystemMessages": true,
               "supportsOpenAIGrammarTools": true
             }
           }
@@ -19584,9 +19706,14 @@
             "thinkingLevelMap": {
               "off": null,
               "minimal": "low",
-              "xhigh": "xhigh"
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": "xhigh",
+              "max": null
             },
             "compat": {
+              "supportsStrictMode": true,
               "supportsOpenAIGrammarTools": true
             }
           }
@@ -19716,6 +19843,9 @@
               "max": "max"
             },
             "compat": {
+              "supportsStrictMode": true,
+              "supportsMidConvoSystemMessages": true,
+              "supportsAdditionalTools": true,
               "supportsOpenAIGrammarTools": true
             }
           }
@@ -19781,6 +19911,9 @@
               "max": "max"
             },
             "compat": {
+              "supportsStrictMode": true,
+              "supportsMidConvoSystemMessages": true,
+              "supportsAdditionalTools": true,
               "supportsOpenAIGrammarTools": true
             }
           }
@@ -19855,7 +19988,7 @@
         "id": "gpt-6-astra",
         "name": "GPT-6 Astra",
         "upstream": "https://api.individual.githubcopilot.com",
-        "contextWindow": 1050000,
+        "contextWindow": 1000000,
         "maxOutput": 128000,
         "modalities": {
           "input": [
@@ -19910,7 +20043,11 @@
               "max": "max"
             },
             "compat": {
-              "supportsOpenAIGrammarTools": true
+              "supportsStrictMode": true,
+              "supportsMidConvoSystemMessages": true,
+              "supportsAdditionalTools": true,
+              "supportsOpenAIGrammarTools": true,
+              "supportsMidConvoEffort": true
             }
           }
         }
@@ -19974,9 +20111,11 @@
               "max": "max"
             },
             "compat": {
+              "supportsStrictMode": true,
               "supportsMidConvoSystemMessages": true,
               "supportsAdditionalTools": true,
-              "supportsOpenAIGrammarTools": true
+              "supportsOpenAIGrammarTools": true,
+              "supportsMidConvoEffort": true
             }
           }
         }
@@ -20040,9 +20179,11 @@
               "max": "max"
             },
             "compat": {
+              "supportsStrictMode": true,
               "supportsMidConvoSystemMessages": true,
               "supportsAdditionalTools": true,
-              "supportsOpenAIGrammarTools": true
+              "supportsOpenAIGrammarTools": true,
+              "supportsMidConvoEffort": true
             }
           }
         }
@@ -20106,9 +20247,11 @@
               "max": "max"
             },
             "compat": {
+              "supportsStrictMode": true,
               "supportsMidConvoSystemMessages": true,
               "supportsAdditionalTools": true,
-              "supportsOpenAIGrammarTools": true
+              "supportsOpenAIGrammarTools": true,
+              "supportsMidConvoEffort": true
             }
           }
         }
@@ -20172,9 +20315,147 @@
               "max": "max"
             },
             "compat": {
+              "supportsStrictMode": true,
               "supportsMidConvoSystemMessages": true,
               "supportsAdditionalTools": true,
-              "supportsOpenAIGrammarTools": true
+              "supportsOpenAIGrammarTools": true,
+              "supportsMidConvoEffort": true
+            }
+          }
+        }
+      },
+      {
+        "id": "gpt-6.2-astra",
+        "name": "GPT-6.2 Astra",
+        "upstream": "https://api.individual.githubcopilot.com",
+        "contextWindow": 1050000,
+        "maxOutput": 128000,
+        "modalities": {
+          "input": [
+            "text",
+            "image"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "supportsImageInput": true,
+        "reasoning": true,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": "medium",
+        "cost": {
+          "input": 8,
+          "output": 40,
+          "cacheRead": 0.4,
+          "cacheWrite": 10,
+          "tiers": [
+            {
+              "inputTokensAbove": 272000,
+              "input": 16,
+              "output": 60,
+              "cacheRead": 0.8,
+              "cacheWrite": 20
+            }
+          ]
+        },
+        "execution": {
+          "pi": {
+            "api": "openai-responses",
+            "headers": {
+              "User-Agent": "GitHubCopilotChat/0.35.0",
+              "Editor-Version": "vscode/1.107.0",
+              "Editor-Plugin-Version": "copilot-chat/0.35.0",
+              "Copilot-Integration-Id": "vscode-chat"
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": "xhigh",
+              "max": "max"
+            },
+            "compat": {
+              "supportsStrictMode": true,
+              "supportsMidConvoSystemMessages": true,
+              "supportsAdditionalTools": true,
+              "supportsOpenAIGrammarTools": true,
+              "supportsMidConvoEffort": true
+            }
+          }
+        }
+      },
+      {
+        "id": "gpt-6.2-sol",
+        "name": "GPT-6.2 Sol",
+        "upstream": "https://api.individual.githubcopilot.com",
+        "contextWindow": 1050000,
+        "maxOutput": 128000,
+        "modalities": {
+          "input": [
+            "text",
+            "image"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "supportsImageInput": true,
+        "reasoning": true,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": "medium",
+        "cost": {
+          "input": 2,
+          "output": 10,
+          "cacheRead": 0.1,
+          "cacheWrite": 2.5,
+          "tiers": [
+            {
+              "inputTokensAbove": 272000,
+              "input": 4,
+              "output": 15,
+              "cacheRead": 0.2,
+              "cacheWrite": 5
+            }
+          ]
+        },
+        "execution": {
+          "pi": {
+            "api": "openai-responses",
+            "headers": {
+              "User-Agent": "GitHubCopilotChat/0.35.0",
+              "Editor-Version": "vscode/1.107.0",
+              "Editor-Plugin-Version": "copilot-chat/0.35.0",
+              "Copilot-Integration-Id": "vscode-chat"
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": "xhigh",
+              "max": "max"
+            },
+            "compat": {
+              "supportsStrictMode": true,
+              "supportsMidConvoSystemMessages": true,
+              "supportsAdditionalTools": true,
+              "supportsOpenAIGrammarTools": true,
+              "supportsMidConvoEffort": true
             }
           }
         }
@@ -20234,6 +20515,9 @@
               "high": "high",
               "xhigh": null,
               "max": null
+            },
+            "compat": {
+              "supportsStrictMode": true
             }
           }
         }
@@ -20294,6 +20578,9 @@
               "high": "high",
               "xhigh": "xhigh",
               "max": null
+            },
+            "compat": {
+              "supportsStrictMode": true
             }
           }
         }
@@ -20354,6 +20641,9 @@
               "high": "high",
               "xhigh": "xhigh",
               "max": null
+            },
+            "compat": {
+              "supportsStrictMode": true
             }
           }
         }
@@ -20410,7 +20700,7 @@
         "name": "Kimi K3",
         "upstream": "https://api.individual.githubcopilot.com",
         "contextWindow": 1048576,
-        "maxOutput": 131072,
+        "maxOutput": 1048576,
         "modalities": {
           "input": [
             "text",
@@ -20423,12 +20713,11 @@
         "supportsImageInput": true,
         "reasoning": true,
         "efforts": [
-          "minimal",
           "low",
-          "medium",
-          "high"
+          "high",
+          "max"
         ],
-        "defaultEffort": "medium",
+        "defaultEffort": "high",
         "cost": {
           "input": 3,
           "output": 15,
@@ -20444,10 +20733,20 @@
               "Editor-Plugin-Version": "copilot-chat/0.35.0",
               "Copilot-Integration-Id": "vscode-chat"
             },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": null,
+              "high": "high",
+              "xhigh": null,
+              "max": "max"
+            },
             "compat": {
+              "supportsStrictMode": true,
               "supportsStore": false,
-              "supportsDeveloperRole": false,
-              "supportsReasoningEffort": false
+              "supportsReasoningEffort": true,
+              "supportsMidConvoSystemMessages": true
             }
           }
         }
@@ -20547,6 +20846,122 @@
               "high": "high",
               "xhigh": null,
               "max": null
+            },
+            "compat": {
+              "supportsStrictMode": true,
+              "supportsMidConvoSystemMessages": true
+            }
+          }
+        }
+      },
+      {
+        "id": "mai-code-2",
+        "name": "MAI Code 2",
+        "upstream": "https://api.individual.githubcopilot.com",
+        "contextWindow": 1050000,
+        "maxOutput": 128000,
+        "modalities": {
+          "input": [
+            "text",
+            "image"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "supportsImageInput": true,
+        "reasoning": true,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": "medium",
+        "cost": {
+          "input": 0.5,
+          "output": 2.5,
+          "cacheRead": 0.025,
+          "cacheWrite": 0
+        },
+        "execution": {
+          "pi": {
+            "api": "openai-responses",
+            "headers": {
+              "User-Agent": "GitHubCopilotChat/0.35.0",
+              "Editor-Version": "vscode/1.107.0",
+              "Editor-Plugin-Version": "copilot-chat/0.35.0",
+              "Copilot-Integration-Id": "vscode-chat"
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": "xhigh",
+              "max": "max"
+            },
+            "compat": {
+              "supportsStrictMode": true,
+              "supportsMidConvoSystemMessages": true
+            }
+          }
+        }
+      },
+      {
+        "id": "mai-code-2-flash",
+        "name": "MAI Code 2 Flash",
+        "upstream": "https://api.individual.githubcopilot.com",
+        "contextWindow": 1050000,
+        "maxOutput": 128000,
+        "modalities": {
+          "input": [
+            "text",
+            "image"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "supportsImageInput": true,
+        "reasoning": true,
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "defaultEffort": "medium",
+        "cost": {
+          "input": 0.05,
+          "output": 0.25,
+          "cacheRead": 0.005,
+          "cacheWrite": 0
+        },
+        "execution": {
+          "pi": {
+            "api": "openai-responses",
+            "headers": {
+              "User-Agent": "GitHubCopilotChat/0.35.0",
+              "Editor-Version": "vscode/1.107.0",
+              "Editor-Plugin-Version": "copilot-chat/0.35.0",
+              "Copilot-Integration-Id": "vscode-chat"
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": "xhigh",
+              "max": "max"
+            },
+            "compat": {
+              "supportsStrictMode": true,
+              "supportsMidConvoSystemMessages": true
             }
           }
         }
@@ -77232,6 +77647,46 @@
       ],
       "checkedAt": "2026-11-18",
       "scope": "Official OpenAI API endpoint only, added ahead of the Pi public catalog. Same Responses parameters and 272K working window as the GPT-6.1 Sol record; prices from the official model page. Upstream Pi metadata replaces this row once published."
+    },
+    {
+      "url": "https://unpkg.com/@earendil-works/pi-ai@1.7.0/dist/providers/data/github-copilot.json",
+      "modelIds": [
+        "claude-fable-5",
+        "claude-fable-5.1",
+        "claude-fable-5.2",
+        "claude-haiku-4.5",
+        "claude-haiku-5.5",
+        "claude-opus-4.8",
+        "claude-opus-5.5",
+        "claude-sonnet-4.6",
+        "claude-sonnet-5",
+        "claude-sonnet-5.5",
+        "gemini-3.8-flash",
+        "gemini-4-argon",
+        "gemini-4-carbon",
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+        "gpt-5.3-codex",
+        "gpt-5.4-nano",
+        "gpt-5.6-luna",
+        "gpt-5.6-sol",
+        "gpt-6-astra",
+        "gpt-6-luna",
+        "gpt-6-sol",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6.2-astra",
+        "gpt-6.2-sol",
+        "grok-4.5",
+        "grok-4.6",
+        "grok-4.7",
+        "kimi-k3",
+        "mai-code-1.1-flash",
+        "mai-code-2",
+        "mai-code-2-flash"
+      ],
+      "checkedAt": "2026-12-01",
+      "scope": "Pi 1.7.0 github-copilot chat models and per-model compatibility; retains 12 historical Copilot models and leaves other providers unchanged."
     }
   ]
 }

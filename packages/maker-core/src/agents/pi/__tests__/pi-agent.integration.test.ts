@@ -32,7 +32,7 @@ import { PiAgent } from '../index.js';
 import { ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT, RICH_ANSWER_GUIDE } from '@cindy/maker-shared/rich-answer-guide';
 import { PiRpcProcess } from '../rpc-client.js';
 import * as sessionJsonlScan from '../session-jsonl-scan.js';
-import { providerCatalogForPi, providerModelGenerationRecord, providerPresetModelRecord, BUNDLED_CATALOG } from '@cindy/model-providers';
+import { providerCatalogForPi, providerModelGenerationRecord, providerPresetModelRecord, BUNDLED_CATALOG, PROVIDER_MODEL_CATALOG } from '@cindy/model-providers';
 import { assembleSystemPromptSections, MODEL_REQUEST_CONTROL, TASK_SYSTEM_PROMPT, TurnPermissionPolicyUnsupportedError, type AgentDeps, type AgentSessionHandle } from '../../base-agent.js';
 import type { AgentEvent } from '../../../types/events.js';
 import type { Logger } from '../../../interfaces/logger.js';
@@ -1204,6 +1204,90 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       } finally {
         await handle?.close();
         rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  // #14313, integration: PiAgent must send high effort for Copilot Carbon and
+  // replay its opaque reasoning across a tool result and a follow-up. The
+  // desktop SDK tests do not exercise the real Pi 1.7.0 stream serializer.
+  // Minimal regression: Carbon with stale supportsReasoningEffort: false.
+  it.each(['gemini-4-carbon', 'gemini-4-neon'])(
+    'replays Copilot reasoning through a read and follow-up for %s',
+    { timeout: 60_000 },
+    async model => {
+      const row = PROVIDER_MODEL_CATALOG.providers['github-copilot'].find(entry => entry.id === model)!;
+      const api = row.execution.pi.api;
+      if (api !== 'openai-completions') throw new Error(`Unexpected Copilot Chat API: ${api}`);
+      const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-copilot-reasoning-'));
+      const fixture = path.join(workingDir, 'fixture.txt');
+      const toolResult = 'COPILOT_READ_OK';
+      const opaque = 'copilot-fixture-opaque';
+      const toolCallId = 'call_copilot_read';
+      const followUp = 'What did the fixture contain?';
+      const deps = buildDeps();
+      deps.resolvePiNativeProviders = async () => ({
+        providers: [{
+          id: 'copilot-test', adapterProvider: 'github-copilot', name: 'Copilot', baseUrl: endpoint,
+          api, apiKeyEnvVar: 'CINDY_PI_COPILOT_TEST_KEY',
+          models: [{
+            id: row.id, name: row.name, reasoning: row.reasoning,
+            contextWindow: row.contextWindow, maxTokens: row.maxOutput,
+            headers: row.execution.pi.headers, compat: row.execution.pi.compat,
+            thinkingLevelMap: row.execution.pi.thinkingLevelMap,
+          }],
+        }], env: { CINDY_PI_COPILOT_TEST_KEY: 'fixture-key' },
+      });
+      const start = seenRequests.length;
+      let handle: AgentSessionHandle | undefined;
+      try {
+        writeFileSync(fixture, toolResult);
+        const chunks = [
+          { delta: { role: 'assistant', reasoning_opaque: opaque }, finish_reason: null },
+          { delta: { tool_calls: [{ index: 0, id: toolCallId, type: 'function',
+            function: { name: 'read', arguments: JSON.stringify({ path: fixture }) } }] }, finish_reason: null },
+          { delta: {}, finish_reason: 'tool_calls' },
+        ].map(choice => `data: ${JSON.stringify({ id: 'copilot-reasoning', object: 'chat.completion.chunk',
+          created: 1, model, choices: [{ index: 0, ...choice }] })}\n\n`).join('') + 'data: [DONE]\n\n';
+        scriptedResponses.push(chunks, chatCompletionsStreamBody('Read complete', model),
+          chatCompletionsStreamBody(toolResult, model));
+        const session = await new PiAgent(deps).startSession({ sessionId: 'copilot-reasoning', workingDir,
+          model, providerId: 'copilot-test', effort: 'high', permissionMode: 'bypassPermissions' });
+        handle = session;
+        for (const prompt of ['Read the fixture and reply.', followUp]) {
+          const done = (async () => {
+            for await (const event of session.events()) {
+              if (event.type === 'error') throw new Error(JSON.stringify(event.data));
+              if (event.type === 'done') return event.data;
+            }
+          })();
+          await session.send({ type: 'user', content: prompt });
+          expect(await done).toMatchObject({ status: 'completed' });
+        }
+        const requests = seenRequests.slice(start);
+        expect(requests).toHaveLength(3);
+        for (const [index, request] of requests.entries()) {
+          expect(request.url).toBe('/chat/completions');
+          const body = JSON.parse(request.body);
+          expect(body).toMatchObject({ model, reasoning_effort: 'high' });
+          expect(body.messages[0]).toMatchObject({ role: 'system' });
+          expect(body.messages).not.toContainEqual(expect.objectContaining({ role: 'developer' }));
+          if (index > 0) {
+            expect(body.messages).toContainEqual(expect.objectContaining({
+              role: 'assistant', reasoning_opaque: opaque, tool_calls: [expect.objectContaining({ id: toolCallId })],
+            }));
+            expect(body.messages).toContainEqual(expect.objectContaining({
+              role: 'tool', tool_call_id: toolCallId, content: expect.stringContaining(toolResult),
+            }));
+          }
+        }
+        expect(JSON.parse(requests[2].body).messages.at(-1)).toMatchObject({
+          role: 'user', content: [{ type: 'text', text: followUp }],
+        });
+      } finally {
+        scriptedResponses.length = 0;
+        await handle?.close();
+        rmSync(workingDir, { recursive: true, force: true });
       }
     },
   );

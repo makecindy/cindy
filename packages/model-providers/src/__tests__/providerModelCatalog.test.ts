@@ -12,7 +12,7 @@ import { modelProtocolComparison } from '../modelProtocol.js';
 describe("standard provider catalog", () => {
   it.each(['claude-code', 'codex', 'pi'] as const)('routes newly discovered Copilot Responses models in %s', agent => {
     const baseUrl = 'https://api.individual.githubcopilot.com';
-    const ids = ['gpt-6.2-sol', 'future-with-override', 'undeclared', 'claude-fable-5'];
+    const ids = ['future-responses-model', 'future-with-override', 'undeclared', 'claude-fable-5'];
     const data = ids.map((id, index) => ({ id, supported_endpoints: index === 2 ? [] : ['/responses'] }));
     const models = parseModelsListResponse({ data }, baseUrl + '/models')!;
     const configured = models.map(model => model.id === 'future-with-override'

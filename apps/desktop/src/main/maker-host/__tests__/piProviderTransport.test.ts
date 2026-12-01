@@ -53,7 +53,8 @@ describe('Pi-owned transport for Cindy harnesses', () => {
         requests.push(body);
         expect(body).toMatchObject({ model: 'gemini-4-carbon', stream: true });
         expect(body).not.toHaveProperty('store');
-        expect(body).not.toHaveProperty('reasoning_effort');
+        expect(body.reasoning_effort).toBe('high');
+        expect(body.messages[0]).toMatchObject({ role: 'system' });
         expect(body.messages.some((message: { role: string }) => message.role === 'developer')).toBe(false);
         return new Response(requests.length === 1 ? frames : reply, { headers: { 'content-type': 'text/event-stream' } });
       },
@@ -670,7 +671,7 @@ it.each([
   ['edited endpoint', 'https://api.business.githubcopilot.com.example.org', false],
 ] as const)('scopes discovered Copilot Responses headers to the %s', async (_label, upstream, applies) => {
   const discoveryBase = 'https://api.individual.githubcopilot.com';
-  const id = 'gpt-6.2-sol';
+  const id = 'future-responses-model';
   const discovered = parseModelsListResponse(
     { data: [{ id, supported_endpoints: ['/responses'] }] }, discoveryBase + '/models',
   );
