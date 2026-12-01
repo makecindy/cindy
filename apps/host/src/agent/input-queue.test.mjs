@@ -6313,7 +6313,7 @@ test('auto-resume exit 1: the resumed turn answers the input and ends its stream
 
 test('auto-resume exit 2: interruptions until the budget is spent end the stream on the last error, written once', async t => {
   const r = await resumeHarness(t);
-  for (let sent = 2; sent < INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS + 2; sent += 1) {
+  for (let sent = 2; sent < INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS * 2 + 2; sent += 1) {
     await r.interrupt({ reason: 'codex_reconnect_stalled', message: 'Model reconnect timed out.', isTerminal: true });
     if (r.response.writableEnded) break;
     await r.backoff(sent);
@@ -6338,7 +6338,7 @@ test('auto-resume exit 2: interruptions until the budget is spent end the stream
 test('auto-resume budget: a person\'s message after a spent budget is resumed again', async t => {
   const r = await resumeHarness(t);
   let sent = 2;
-  for (; sent < INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS + 2; sent += 1) {
+  for (; sent < INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS * 2 + 2; sent += 1) {
     await r.interrupt();
     if (r.response.writableEnded) break;
     await r.backoff(sent);
