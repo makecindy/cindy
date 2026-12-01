@@ -96,6 +96,20 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       }
     }
   };
+  const canHandoffOpenLink = (dst: string): boolean =>
+    target.getReliableSendQueueDepth(dst) === 0 && !target.hasPendingRequestsTo(dst);
+  const pendingRetire = new Set<string>();
+  const tryRetireSupersededTarget = (dst: string): void => {
+    if (!pendingRetire.has(dst)) return;
+    if (!links.ownsOutbound(dst) || !isScopedPeer(dst) || (!target.isLinkReady(dst) && !target.needsLinkRecovery(dst))) {
+      pendingRetire.delete(dst);
+      return;
+    }
+    if (!canHandoffOpenLink(dst)) return;
+    pendingRetire.delete(dst);
+    target.closeLink?.(dst, 'transport-timeout');
+  };
+  target.onPeerSendProgress?.((peer) => tryRetireSupersededTarget(peer));
   const invoke: Routed['invoke'] = (dst, payload, timeoutMs, options) => routed(dst, async (useSession) => {
     const desktop = !isScopedPeer(dst) && payload.channel === REMOTE_DESKTOP_CHANNEL
       ? payload.args?.[0] as { op?: string; lease?: string; action?: string; kind?: string } | undefined : undefined;
@@ -142,6 +156,8 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
           }
         }
         throw error;
+      } finally {
+        tryRetireSupersededTarget(dst);
       }
     };
     if (!session || (!pinned && (!eligible || !target.isLinkReady(dst)))) return invokeOnTarget(options);
@@ -184,8 +200,6 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       throw error;
     }
   });
-  const canHandoffOpenLink = (dst: string): boolean =>
-    target.getReliableSendQueueDepth(dst) === 0 && !target.hasPendingRequestsTo(dst);
   const perPeer: Routed = {
     openLink: async (dst, payload, timeoutMs) => {
       if (!links.ownsOutbound(dst) && !links.available(dst) && (deviceLinkIdle(target, dst) || canHandoffOpenLink(dst))) {
@@ -214,8 +228,11 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
           // Scoped peer keys are strictly unidirectional (ps:h / st:h), so retiring the superseded
           // Device Link after session open cannot disrupt an inbound link; 'transport-timeout' tears
           // down the old transport on both ends while retaining host controller state on older hosts.
+          // If a non-idempotent request entered the old Device Link during `await links.openLink`,
+          // defer retirement until the old link drains so we never abort an in-flight write.
           if (isScopedPeer(dst) && (target.isLinkReady(dst) || target.needsLinkRecovery(dst))) {
-            target.closeLink?.(dst, 'transport-timeout');
+            pendingRetire.add(dst);
+            tryRetireSupersededTarget(dst);
           }
           routeOptions?.onSessionHandoff?.(dst);
         }
@@ -225,7 +242,10 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       return target.openLink(dst, payload, timeoutMs);
     },
     closeLink: (dst: string, reason: LinkClosePayload['reason'], direction: 'outbound' | 'inbound' = 'outbound') => {
-      if (direction !== 'inbound') targetReturnStalled.delete(dst);
+      if (direction !== 'inbound') {
+        targetReturnStalled.delete(dst);
+        pendingRetire.delete(dst);
+      }
       const session = direction === 'inbound' ? links.ownsInbound(dst) : links.ownsOutbound(dst) || links.needsLinkRecovery(dst);
       if (session) {
         links.closeLink(dst, reason, direction);
