@@ -1,5 +1,8 @@
 import { withAppToolCancellation } from './toolCancellation.js';
 import { randomUUID } from 'node:crypto';
+import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
+import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { SseError } from '@modelcontextprotocol/sdk/client/sse.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {
   Transport,
@@ -14,6 +17,7 @@ import {
   ResultSchema,
   SetLevelRequestSchema,
   ErrorCode,
+  McpError,
   isJSONRPCErrorResponse,
   isJSONRPCRequest,
   isJSONRPCResultResponse,
@@ -37,6 +41,14 @@ import { createLogger } from '../logger.js';
 
 const log = createLogger('mcp-apps');
 
+function reportUpstreamFailure(serverName: string, stage: 'initialize' | 'tools/list', started: number, error: unknown): void {
+  const status = error instanceof StreamableHTTPError || error instanceof SseError ? error.code : undefined;
+  const category = error instanceof UnauthorizedError || status === 401 || status === 403 ? 'authorization'
+    : error instanceof McpError && error.code === ErrorCode.RequestTimeout ? 'timeout'
+      : status !== undefined && status >= 400 && status < 600 ? 'http-error' : 'unknown';
+  log.warn('MCP App upstream request failed', { serverName, stage, category, elapsedMs: Math.round(performance.now() - started) });
+}
+
 /** Tool-result root metadata belongs to Views, including results retrieved from tasks. */
 function modelToolResult<T extends { _meta?: unknown }>(result: T) {
   const modelResult = { ...result };
@@ -47,14 +59,14 @@ function modelToolResult<T extends { _meta?: unknown }>(result: T) {
 /** Preserve the SDK handshake while attaching authenticated upstream metadata. */
 class AppProxyServer extends McpServer {
   constructor(
-    name: string,
+    private readonly serverName: string,
     private readonly readInitialize: () => Promise<{
       instructions?: string;
       capabilities: ServerCapabilities;
     }>,
   ) {
     super(
-      { name, version: '1.0.0' },
+      { name: serverName, version: '1.0.0' },
       {
         capabilities: {
           tools: { listChanged: true },
@@ -98,12 +110,14 @@ class AppProxyServer extends McpServer {
       },
       send: async (message, options?: TransportSendOptions) => {
         if (isJSONRPCResultResponse(message) && initializing.delete(message.id)) {
+          const started = performance.now();
           try {
             // The SDK's internal superset permits forwarding. Only the actual
             // upstream capabilities are advertised to the model client.
             const upstream = await this.readInitialize();
             message = { ...message, result: { ...message.result, ...upstream } };
-          } catch {
+          } catch (error) {
+            reportUpstreamFailure(this.serverName, 'initialize', started, error);
             // A failed response send is only reported out of band by the SDK.
             // Return an initialize error instead of leaving the client waiting.
             message = {
@@ -237,9 +251,15 @@ function createAppServerProxy(
   server.server.setRequestHandler(SetLevelRequestSchema, forwardRequest);
   server.server.setRequestHandler(ListToolsRequestSchema, async (_request, extra) => {
     registerOnUse();
-    const tools = await connection.tools(extra.signal);
-    assertCurrent();
-    return { tools: tools.filter((tool) => toolVisibleTo(tool, 'model')) };
+    const started = performance.now();
+    try {
+      const tools = await connection.tools(extra.signal);
+      assertCurrent();
+      return { tools: tools.filter((tool) => toolVisibleTo(tool, 'model')) };
+    } catch (error) {
+      if (!extra.signal.aborted) reportUpstreamFailure(config.id, 'tools/list', started, error);
+      throw error;
+    }
   });
   const callModelTool = async (request: CallToolRequest, extra: RequestHandlerExtra<ServerRequest, ServerNotification>, discoverySignal: AbortSignal) => {
     const connectionId = registerOnUse();

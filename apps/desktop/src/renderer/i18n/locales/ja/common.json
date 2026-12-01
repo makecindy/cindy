@@ -16788,6 +16788,10 @@
     "errorBanner": {
       "codexHelperUnavailable": "このタスクでは cindy_helper が有効ですが、利用できません。タスクの結果を報告できない可能性があります。",
       "codexHelperUnverified": "このタスクの cindy_helper が利用可能か確認できませんでした。タスクの結果を報告できない可能性があります。",
+      "codexCustomMcpUnavailable": "利用できないカスタムツール接続があります。",
+      "codexCustomMcpNeedsAuth": "認証が必要なカスタムツール接続があります。",
+      "codexCustomMcpRecovered": "カスタムツール接続が復旧しました。",
+      "codexMcpRecoveryFailed": "このタスクのツール接続を復旧できませんでした。メッセージは未送信です。",
       "requestFormatError": "アプリが送信したリクエストの形式に問題があり、返信を完了できませんでした。",
       "acpImagePromptTooLarge": "メッセージは送信されませんでした。一度に送る画像を減らすか、画像を小さくして再送してください。",
       "piRetryHistoryTooLarge": "メッセージは送信されませんでした。Pi が再試行に必要な履歴を読み込む際に、データフレームがローカルの上限（16 MiB）を超えました。新しいタスクで続けられます。",

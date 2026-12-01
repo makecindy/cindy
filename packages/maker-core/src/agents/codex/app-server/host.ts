@@ -342,6 +342,8 @@ export interface AppServerHostOptions {
     capabilities: Readonly<Record<string, boolean | undefined>>;
     responseModels: readonly string[];
   }>;
+  /** Custom connections offered by this exact bridge generation. */
+  readCustomMcpServerNames?: () => readonly string[];
   /** Per-thread host-owned MCP URL overrides keyed by the Session instance. */
   buildSessionMcpConfig?: (
     sessionInstanceId: string,
@@ -625,6 +627,10 @@ export class AppServerHost {
   ): Record<string, unknown> {
     if (!sessionInstanceId || !this.opts.buildSessionMcpConfig) return {};
     return this.opts.buildSessionMcpConfig(sessionInstanceId, session);
+  }
+
+  getCustomMcpServerNames(): readonly string[] {
+    return this.opts.readCustomMcpServerNames?.() ?? [];
   }
 
   /** Display metadata only; observed thread model always wins. */

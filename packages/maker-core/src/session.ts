@@ -486,6 +486,7 @@ type SendReservation = {
   /** handle.send() has resolved as accepted. Until then, late N terminals stay off N+1. */
   accepted: boolean;
   cancelled: boolean;
+  cancelledByEventStream: boolean;
   abortController: AbortController;
   settled: Promise<SendReservationOutcome>;
   settle(outcome: SendReservationOutcome): void;
@@ -504,6 +505,7 @@ function createSendReservation(generation: number): SendReservation {
     phase: 'accepting',
     accepted: false,
     cancelled: false,
+    cancelledByEventStream: false,
     abortController: new AbortController(),
     settled,
     settle: resolveSettled,
@@ -1297,13 +1299,15 @@ export class Session {
           // work. This path is safe to reschedule and must not arm the
           // ambiguous-tail drain used for unknown dispatch failures.
           dispatchConfirmedUndispatched = true;
-          // A cancelled adapter preflight is also a definite non-dispatch.
-          // Preserve Stop's reason so hosts do not report it as a send failure.
+          // A failed Codex cold resume closes its stream before send rejects.
+          // Preserve that confirmed failure unless a caller cancelled first.
+          const cancelled = reservation.cancelled && !(e.diagnostic === 'codex-mcp-recovery-failed'
+            && reservation.cancelledByEventStream);
           return {
             accepted: false,
-            reason: reservation.cancelled ? 'cancelled-before-dispatch' : 'provider-rejected-before-dispatch',
-            ...(!reservation.cancelled && e.diagnostic ? { diagnostic: e.diagnostic } : {}),
-            ...(!reservation.cancelled && e.upstreamStatus !== undefined
+            reason: cancelled ? 'cancelled-before-dispatch' : 'provider-rejected-before-dispatch',
+            ...(!cancelled && e.diagnostic ? { diagnostic: e.diagnostic } : {}),
+            ...(!cancelled && e.upstreamStatus !== undefined
               ? { upstreamStatus: e.upstreamStatus }
               : {}),
           };
@@ -4155,7 +4159,7 @@ export class Session {
     this.closePromise = Promise.resolve();
     this.settleUnfinishedTurn('Session event loop stopped unexpectedly without a terminal event', 'session_event_loop_crashed');
     this.clearTurnStallWatchdog();
-    this.cancelSendReservation(this.sendReservation);
+    this.cancelSendReservation(this.sendReservation, true);
     this.sendReservation = null;
     this.unacceptedSendGeneration = null;
     this.currentTurnOrigin = null;
@@ -4181,9 +4185,10 @@ export class Session {
     }
   }
 
-  private cancelSendReservation(reservation: SendReservation | null): void {
+  private cancelSendReservation(reservation: SendReservation | null, fromEventStream = false): void {
     if (!reservation || reservation.cancelled) return;
     reservation.cancelled = true;
+    reservation.cancelledByEventStream = fromEventStream;
     reservation.abortController.abort();
   }
 

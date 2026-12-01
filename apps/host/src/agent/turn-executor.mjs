@@ -612,6 +612,7 @@ export function createTurnExecutor(deps) {
       // imagegen tool rows (agent/generated-images.ts), which the stream waits for
       // (Session.holdEventStream); the raw image event, with its bytes, is neither history nor sent.
       if (prepared) {
+        event = localizeRuntimeRecoveryEvent(event, uiText);
         if (routeStandaloneTextEvent(standalonePorts, session, event, history.onStandaloneTextEvent)) return;
         const opusPlanErrorData = claudeOpusPlanTerminalErrorData({ log }, session, event);
         if (opusPlanErrorData) event = { ...event, data: opusPlanErrorData };

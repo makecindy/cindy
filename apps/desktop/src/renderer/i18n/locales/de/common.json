@@ -16824,6 +16824,10 @@
     "errorBanner": {
       "codexHelperUnavailable": "cindy_helper ist für diese Aufgabe aktiviert, aber nicht verfügbar. Das Aufgabenergebnis kann möglicherweise nicht übermittelt werden.",
       "codexHelperUnverified": "Es konnte nicht geprüft werden, ob cindy_helper für diese Aufgabe verfügbar ist. Das Aufgabenergebnis kann möglicherweise nicht übermittelt werden.",
+      "codexCustomMcpUnavailable": "Verbindungen zu benutzerdefinierten Werkzeugen sind nicht verfügbar.",
+      "codexCustomMcpNeedsAuth": "Verbindungen zu benutzerdefinierten Werkzeugen erfordern eine Autorisierung.",
+      "codexCustomMcpRecovered": "Verbindungen zu benutzerdefinierten Werkzeugen sind wieder verfügbar.",
+      "codexMcpRecoveryFailed": "Die Werkzeugverbindungen für diese Aufgabe konnten nicht wiederhergestellt werden. Die Nachricht wurde noch nicht gesendet.",
       "requestFormatError": "Die App hat eine ungültige Anfrage gesendet. Daher konnte diese Antwort nicht abgeschlossen werden.",
       "acpImagePromptTooLarge": "Die Nachricht wurde nicht gesendet. Sende weniger Bilder auf einmal oder verkleinere sie und versuche es erneut.",
       "piRetryHistoryTooLarge": "Deine Nachricht wurde nicht gesendet. Beim Lesen des Verlaufs für den erneuten Versuch wurde das lokale Limit von 16 MiB für einen Datenrahmen überschritten. Du kannst in einer neuen Aufgabe fortfahren.",

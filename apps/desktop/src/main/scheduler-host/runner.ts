@@ -3193,7 +3193,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
           this.deps.onUndispatchedUserTurn?.(session.id);
           baselineStarted = false;
         }
-        sendError = formatSchedulerSendError(sendContext, outcome.reason);
+        // The typed MCP diagnostic is fixed host copy. Other rejections may
+        // contain provider or task details and use the generic projection.
+        sendError = !sendResult.accepted && sendResult.diagnostic === 'codex-mcp-recovery-failed'
+          ? outcome.message
+          : formatSchedulerSendError(sendContext, outcome.reason);
         this.deps.logger.warn?.('[runner] session send failed before dispatch', {
           ...sendLogBase,
           source: outcome.source,

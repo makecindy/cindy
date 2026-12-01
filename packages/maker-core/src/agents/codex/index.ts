@@ -3334,6 +3334,7 @@ assertRouteCurrent();
     let contextProviderModels: readonly string[] | undefined;
     let codexCustomProviderRoutes: CodexExtraSpawnConfig['codexCustomProviderRoutes'];
     let buildSessionMcpConfig: CodexExtraSpawnConfig['buildSessionMcpConfig'];
+    let readCustomMcpServerNames: CodexExtraSpawnConfig['readCustomMcpServerNames'];
     let subagentModelFallback: string | undefined;
     let subagentRoute: CodexExtraSpawnConfig['subagentRoute'];
     let smartSubagentRoutes: CodexExtraSpawnConfig['smartSubagentRoutes'];
@@ -3376,6 +3377,7 @@ assertRouteCurrent();
       contextProviderModels = undefined;
       codexCustomProviderRoutes = undefined;
       buildSessionMcpConfig = undefined;
+      readCustomMcpServerNames = undefined;
       subagentModelFallback = undefined;
       subagentRoute = undefined;
       smartSubagentRoutes = undefined;
@@ -3452,6 +3454,7 @@ assertRouteCurrent();
             ...(deviceHostedGuestProviderId ? withoutCodexSpawnModelOverrides(cfg.extraArgs) : cfg.extraArgs),
           ];
           buildSessionMcpConfig = cfg.buildSessionMcpConfig;
+          readCustomMcpServerNames = cfg.readCustomMcpServerNames;
           // 受邀者任务不接受任何子代理改道(子代理沿用会话模型，留在分享的供应商内)。
           subagentModelFallback = deviceHostedGuestProviderId ? undefined : cfg.subagentModelFallback;
           subagentRoute = deviceHostedGuestProviderId ? undefined : cfg.subagentRoute;
@@ -3632,6 +3635,7 @@ assertRouteCurrent();
       contextProviderModels,
       codexCustomProviderRoutes,
       buildSessionMcpConfig,
+      readCustomMcpServerNames,
       subagentModelFallback,
       subagentRoute,
       smartSubagentRoutes,
@@ -6551,6 +6555,17 @@ assertRouteCurrent();
       }
     }
 
+    const mcpDiscoveryLifetime = new AbortController();
+    const releaseCodexMcpTransports = () => {
+      if (opts.remoteHostId || hosted || opts[LOCAL_AGENT_CLIENT] || !opts.sessionInstanceId) return;
+      try { this.deps.closeCodexMcpSessionInstance?.(opts.sessionInstanceId); }
+      catch { log.warn('Could not close local Codex MCP instance'); }
+    };
+    const closeCodexMcpInstance = () => {
+      if (mcpDiscoveryLifetime.signal.aborted) return;
+      releaseCodexMcpTransports();
+      mcpDiscoveryLifetime.abort();
+    };
     const textOnlyPolicyCleanups = new Map<string, () => void>();
     const registerCodexMcpContext = (
       threadId: string,
@@ -6591,14 +6606,6 @@ assertRouteCurrent();
       }
     };
     let registeredRootCodexThreadId: string | undefined;
-    let mcpInstanceClosed = false;
-    const closeCodexMcpInstance = (): void => {
-      if (mcpInstanceClosed) return;
-      mcpInstanceClosed = true;
-      if (!opts.sessionInstanceId) return;
-      try { this.deps.closeCodexMcpSessionInstance?.(opts.sessionInstanceId); }
-      catch (error) { log.warn('closeCodexMcpSessionInstance threw', { error: String(error) }); }
-    };
     const unregisterCodexMcpContext = (threadId: string): void => {
       if (registeredRootCodexThreadId === threadId) registeredRootCodexThreadId = undefined;
       textOnlyPolicyCleanups.get(threadId)?.();
@@ -7861,62 +7868,96 @@ assertRouteCurrent();
     let codexThreadModelProviderId: string | undefined;
     let codexProductPromptDelivery: AgentSessionHandle['codexProductPromptDelivery'];
 
-    const withMcpDiscoveryContext = <T>(run: () => Promise<T>): Promise<T> => {
+    const withMcpDiscoveryContext = <T>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
       if (hosted || reviewMode || !sid || !opts.sessionInstanceId || !this.deps.withCodexMcpDiscoveryContext) return run();
       return this.deps.withCodexMcpDiscoveryContext({
         sessionId: sid, sessionInstanceId: opts.sessionInstanceId,
         workingDir: opts.workingDir, vendorOptions: vo,
         ...(opts.remoteHostId ? { remoteHostId: opts.remoteHostId } : {}),
-      }, run);
+      }, run, AbortSignal.any([startup.signal, mcpDiscoveryLifetime.signal, ...(signal ? [signal] : [])]));
     };
 
-    // Configuration proves intent, not that this native thread completed MCP
-    // startup. Observe only explicitly provisioned host gateways, after capability
-    // isolation/disabled overrides; never probe the shared host catalog.
-    let expectedMcpNeedsRecheck = false;
+    // Configuration proves intent. Probe only host-owned connections allowed
+    // by the final thread config, keyed by the immutable bridge generation.
+    const expectedMcpRecheck = new Set<string>();
+    const maxCustomMcpRechecks = 2;
+    const customMcpRechecks = new Map<string, number>();
     let mcpRecoveryAttempts = 0;
     let mcpRecoveryNotBefore = 0;
+    let customMcpRecoveryAttempted = false;
+    let schedulerMcpRefreshedOnStartup = false;
     let mcpRecoveryAbort: AbortController | undefined;
     let mcpRecoveryPending: Promise<void> | null = null;
     let reportedHelperState: string | undefined;
-    const expectedGatewayNames = ['cindy_helper', 'cindy'];
-    const expectedRuntimeMcpConfig = (): Record<string, unknown> | null => {
+    const customMcpStates = new Map<string, string>();
+    const reportedCustomMcpProblems = new Map<string, string>();
+    const expectedGatewayNames = new Set(['cindy_helper', 'cindy']);
+    const localTaskCustomMcp = !hosted && !opts.remoteHostId && !opts.botRuntimeProfile && !opts[LOCAL_AGENT_CLIENT];
+    const expectedRuntimeMcpConfig = () => {
       const config = currentThreadWorkspaceConfig().config;
-      if (!config || reviewMode) return null;
-      const expected = expectedGatewayNames.filter(name => config[`mcp_servers.${name}.enabled`] !== false
-        && ['url', 'command'].some(key => {
-          const value = config[`mcp_servers.${name}.${key}`];
+      const expected = new Map<string, Record<string, unknown>>();
+      if (!config || reviewMode) return expected;
+      const customMcpNames = localTaskCustomMcp && !vo.orcaRole ? host.getCustomMcpServerNames?.() ?? [] : [];
+      for (const name of [...expectedGatewayNames, ...customMcpNames]) {
+        const prefix = `mcp_servers.${name}.`;
+        const hasTransport = (key: string) => {
+          const value = config[prefix + key];
           return typeof value === 'string' && value.trim().length > 0;
-        }));
-      if (!expected.length) return null;
-      return Object.fromEntries(Object.entries(config).filter(([key]) => expected.some(name => key.startsWith(`mcp_servers.${name}.`))));
+        };
+        const enabled = config[prefix + 'enabled'];
+        const allowed = expectedGatewayNames.has(name)
+          ? enabled !== false && (hasTransport('url') || hasTransport('command'))
+          : enabled === true && hasTransport('url');
+        if (allowed) expected.set(name, Object.fromEntries(Object.entries(config).filter(([key]) => key.startsWith(prefix))));
+      }
+      return expected;
     };
-    const readExpectedMcpTools = (config: Record<string, unknown>) => readCodexThreadMcpServersTools(
-      (method, params, requestOpts) => host.request(method, params, requestOpts), threadId,
-      expectedGatewayNames.filter(name => Object.keys(config).some(key => key.startsWith(`mcp_servers.${name}.`))),
-    );
-    const reportExpectedRuntimeMcpAvailability = async (
-      knownReports?: Awaited<ReturnType<typeof readExpectedMcpTools>>, signal?: AbortSignal,
-    ): Promise<void> => {
-      const mcpConfig = expectedRuntimeMcpConfig();
-      if (!mcpConfig) { expectedMcpNeedsRecheck = false; reportedHelperState = undefined; return; }
-      const checkedThreadId = threadId;
-      let reports: Awaited<ReturnType<typeof readExpectedMcpTools>> | undefined;
+    const expectedMcpConfigKey = () => JSON.stringify([...expectedRuntimeMcpConfig()]);
+    const readExpectedMcpTools = async (names: readonly string[], signal?: AbortSignal) => {
       try {
-        reports = knownReports ?? await awaitCodexRouteSelection(readExpectedMcpTools(mcpConfig), signal);
+        return await awaitCodexRouteSelection(readCodexThreadMcpServersTools(
+          (method, params, requestOpts) => host.request(method, params, requestOpts), threadId, names,
+        ), signal);
       } catch {
         signal?.throwIfAborted();
-        // A failed probe is not proof of missing tools. Keep that distinction,
-        // and never expose transport errors containing endpoints/credentials.
+        // A probe failure is unknown. It never warrants unloading the thread or
+        // rejecting a send on a thread that still belongs to this handle.
+        log.debug('Codex MCP status probe unavailable');
+        return new Map<string, never>();
       }
-      if (closed || threadId !== checkedThreadId || !isCurrentHost()
-        || JSON.stringify(expectedRuntimeMcpConfig()) !== JSON.stringify(mcpConfig)) return;
-      expectedMcpNeedsRecheck = !reports || [...reports.values()].some(report => report.state === 'failed' || report.state === 'pending');
-      // A healthy helper does not prove that the plugin gateway initialized.
-      // Keep its independently failed client eligible for the same cold resume.
-      const helperExpected = Object.keys(mcpConfig).some(key => key.startsWith('mcp_servers.cindy_helper.'));
-      if (!helperExpected) { reportedHelperState = undefined; return; }
-      const report = reports?.get('cindy_helper');
+    };
+    const reportExpectedRuntimeMcpAvailability = async (
+      known?: { names: readonly string[]; reports: Awaited<ReturnType<typeof readExpectedMcpTools>> },
+      signal?: AbortSignal,
+    ): Promise<void> => {
+      const config = expectedRuntimeMcpConfig();
+      const configKey = JSON.stringify([...config]);
+      const checkedThreadId = threadId;
+      const names = known?.names ?? [...config.keys()];
+      const reports = known?.reports ?? (names.length
+        ? await readExpectedMcpTools(names, signal) : new Map<string, never>());
+      signal?.throwIfAborted();
+      if (closed || threadId !== checkedThreadId || !isCurrentHost() || expectedMcpConfigKey() !== configKey) return;
+      for (const name of expectedMcpRecheck) if (!config.has(name)) expectedMcpRecheck.delete(name);
+      for (const name of customMcpStates.keys()) if (!config.has(name)) customMcpStates.delete(name);
+      for (const name of names) {
+        const state = reports.get(name)?.state;
+        const builtin = expectedGatewayNames.has(name);
+        if (!state || state === 'pending' || (state === 'failed' && (builtin || !customMcpRecoveryAttempted))) {
+          expectedMcpRecheck.add(name);
+        } else {
+          expectedMcpRecheck.delete(name);
+        }
+        if (builtin) continue;
+        if (state === 'not-mounted' && customMcpStates.get(name) !== state) {
+          log.warn('Codex custom MCP is missing from its thread', { serverName: name });
+        }
+        if (state) customMcpStates.set(name, state);
+        else customMcpStates.delete(name);
+      }
+      if (!config.has('cindy_helper')) { reportedHelperState = undefined; return; }
+      if (!names.includes('cindy_helper')) return;
+      const report = reports.get('cindy_helper');
       const state = report?.state ?? 'unverified';
       const ready = report?.state === 'connected' && ['list_tools', 'call_tool'].every(name => report.tools.some(tool => tool.name === name));
       if (ready) { reportedHelperState = undefined; return; }
@@ -7944,6 +7985,40 @@ assertRouteCurrent();
      * generic resume retry: historical threads must continue to resume, while
      * a thread/start id created before its first accepted turn is not resumable.
      */
+    const publishCustomMcpNotices = () => {
+      if (!customMcpStates.size && !reportedCustomMcpProblems.size) return;
+      const config = expectedRuntimeMcpConfig();
+      let failed = 0;
+      let needsAuth = 0;
+      let recovered = 0;
+      for (const name of reportedCustomMcpProblems.keys()) {
+        if (!config.has(name)) reportedCustomMcpProblems.delete(name);
+      }
+      for (const [name, state] of customMcpStates) {
+        if (!config.has(name)) continue;
+        const previous = reportedCustomMcpProblems.get(name);
+        if (state === previous) continue;
+        if (state === 'failed' || state === 'needs-auth') {
+          reportedCustomMcpProblems.set(name, state);
+          if (state === 'failed') failed++;
+          else needsAuth++;
+        } else if (state === 'connected' && previous) {
+          reportedCustomMcpProblems.delete(name);
+          recovered++;
+        }
+      }
+      const notice = (code: string, text: string, connectionCount: number) => {
+        if (connectionCount === 0) return;
+        eventQueue.push({
+          type: 'text', data: { code, text: `${text} (${connectionCount})`, connectionCount, isFinal: true },
+          standaloneText: true, source: 'codex',
+        });
+      };
+      notice('CINDY_CUSTOM_MCP_UNAVAILABLE', 'Custom tool connections are unavailable.', failed);
+      notice('CINDY_CUSTOM_MCP_NEEDS_AUTH', 'Custom tool connections need authorization.', needsAuth);
+      notice('CINDY_CUSTOM_MCP_RECOVERED', 'Custom tool connections are available again.', recovered);
+    };
+
     const startFreshThread = async (): Promise<void> => {
       const params: ThreadStartParams = {
         cwd: opts.workingDir,
@@ -7959,16 +8034,13 @@ assertRouteCurrent();
       // Codex answers thread/start only after its own startup work, including an
       // upstream warm-up request; keep the wait visible apart from host start-up.
       const threadStartBeganAt = Date.now();
-      const resp = await withMcpDiscoveryContext(() => {
-          assertCurrentHost('thread/start dispatch');
-          return host.request<ThreadStartResponse>(Method.ThreadStart, params, {
-            ...criticalThreadRpcOptions(), threadOwner,
-            beforeDispatch: () => {
-              assertCurrentHost('thread/start write');
-              startup.threadDispatched = true;
-            },
-          });
-        });
+      const resp = await host.request<ThreadStartResponse>(Method.ThreadStart, params, {
+        ...criticalThreadRpcOptions(), threadOwner,
+        beforeDispatch: () => {
+          assertCurrentHost('thread/start write');
+          startup.threadDispatched = true;
+        },
+      });
       assertCurrentHost('thread/start');
       if (Object.hasOwn(resp, 'serviceTier')) {
         serviceTierState.value = normalizeServiceTier(resp.serviceTier) ?? null;
@@ -8075,212 +8147,243 @@ assertRouteCurrent();
       }
       await addHostedEnvironment();
     }
-    if (opts.resumeSessionId && isLikelyValidThreadId(opts.resumeSessionId)) {
-      // Phase 3: thread/resume is the historical-session path. Only the exact
-      // provider "no rollout found" response below may fall back to thread/start.
-      // WS proxy 看不到请求体,不能像 HTTP registry 通道那样逐请求补 prompt。即使历史
-      // marker=true,冷恢复时也必须把当前值重新写进 Codex 的 session configuration,
-      // 保证自动 compact 后构建出来的 canonical developer context 仍含 Cindy 指令。
-      // loaded-thread resume 在 Codex 0.145 会忽略 override；同文本仍由既有历史保留。
-      const shouldSendNativeDeveloperInstructions =
-        !!developerInstructions
-        && !useProxyChannel
-        && (!!opts.botRuntimeProfile || threadUsesWebSocket || opts.codexHistoryHasProductPrompt !== true);
-      // The native catalog also describes subscription and smart-child models. Only a
-      // previous root model offered by this connection may use its own larger budget.
-      const providerModels = host.getContextProviderModels?.();
-      let useTargetBudget = false;
-      if (providerModels) {
-        let previousModel: string | null | undefined;
-        try {
-          const { thread } = await readStoredThread(opts.resumeSessionId);
-          if (thread.id === opts.resumeSessionId) previousModel = thread.model;
-        } catch {
-          // Old or unused threads can lack metadata. Resume handles the actual history error.
+    // Native MCP startup can outlive the RPC response. Keep discovery bound
+    // until the validated thread is registered, including async rollout setup.
+    await withMcpDiscoveryContext(async () => {
+      if (opts.resumeSessionId && isLikelyValidThreadId(opts.resumeSessionId)) {
+        // Phase 3: thread/resume is the historical-session path. Only the exact
+        // provider "no rollout found" response below may fall back to thread/start.
+        // WS proxy 看不到请求体,不能像 HTTP registry 通道那样逐请求补 prompt。即使历史
+        // marker=true,冷恢复时也必须把当前值重新写进 Codex 的 session configuration,
+        // 保证自动 compact 后构建出来的 canonical developer context 仍含 Cindy 指令。
+        // loaded-thread resume 在 Codex 0.145 会忽略 override；同文本仍由既有历史保留。
+        const shouldSendNativeDeveloperInstructions =
+          !!developerInstructions
+          && !useProxyChannel
+          && (!!opts.botRuntimeProfile || threadUsesWebSocket || opts.codexHistoryHasProductPrompt !== true);
+        // The native catalog also describes subscription and smart-child models. Only a
+        // previous root model offered by this connection may use its own larger budget.
+        const providerModels = host.getContextProviderModels?.();
+        let useTargetBudget = false;
+        if (providerModels) {
+          let previousModel: string | null | undefined;
+          try {
+            const { thread } = await readStoredThread(opts.resumeSessionId);
+            if (thread.id === opts.resumeSessionId) previousModel = thread.model;
+          } catch {
+            // Old or unused threads can lack metadata. Resume handles the actual history error.
+          }
+          // A failed first resume may already have persisted the target in the native
+          // index while the last successful turn in the rollout still used another model.
+          useTargetBudget = !previousModel || previousModel === mutableCatalogModel || !providerModels.includes(previousModel);
         }
-        // A failed first resume may already have persisted the target in the native
-        // index while the last successful turn in the rollout still used another model.
-        useTargetBudget = !previousModel || previousModel === mutableCatalogModel || !providerModels.includes(previousModel);
-      }
-      const params: ThreadResumeParams = {
-        threadId: opts.resumeSessionId,
-        ...(preparedResumePath ? { path: preparedResumePath } : {}),
-        ...(resumeExcludeTurnsSupported ? { excludeTurns: true } : {}),
-        cwd: opts.workingDir,
-        ...currentThreadWorkspaceConfig(currentContextLimit(), useTargetBudget),
-        ...(threadModelProvider ? { modelProvider: threadModelProvider } : {}),
-        ...(mutableModel && mutableModel !== 'gpt-5' ? { model: mutableModel } : {}),
-        ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
-        ...(shouldSendNativeDeveloperInstructions
-          ? { developerInstructions }
-          : {}),
-      };
-      try {
-        acquireHostBindingLeaseIfNeeded();
-        assertCurrentHost('thread/resume');
-        let providerHistoryFork = false;
-        const resume = () => withMcpDiscoveryContext(async () => {
-          assertCurrentHost('thread/resume dispatch');
-          const requestOptions = {
-            ...criticalThreadRpcOptions(),
-            threadOwner,
-            beforeDispatch: () => {
-              assertCurrentHost('thread/resume write');
-              startup.threadDispatched = true;
-            },
+        const params: ThreadResumeParams = {
+          threadId: opts.resumeSessionId,
+          ...(preparedResumePath ? { path: preparedResumePath } : {}),
+          ...(resumeExcludeTurnsSupported ? { excludeTurns: true } : {}),
+          cwd: opts.workingDir,
+          ...currentThreadWorkspaceConfig(currentContextLimit(), useTargetBudget),
+          ...(threadModelProvider ? { modelProvider: threadModelProvider } : {}),
+          ...(mutableModel && mutableModel !== 'gpt-5' ? { model: mutableModel } : {}),
+          ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
+          ...(shouldSendNativeDeveloperInstructions
+            ? { developerInstructions }
+            : {}),
+        };
+        try {
+          acquireHostBindingLeaseIfNeeded();
+          assertCurrentHost('thread/resume');
+          let providerHistoryFork = false;
+          const resume = async () => {
+            assertCurrentHost('thread/resume dispatch');
+            const requestOptions = {
+              ...criticalThreadRpcOptions(),
+              threadOwner,
+              beforeDispatch: () => {
+                assertCurrentHost('thread/resume write');
+                startup.threadDispatched = true;
+              },
+            };
+            try {
+              return await host.request<ThreadResumeResponse>(Method.ThreadResume, params, requestOptions);
+            } catch (error) {
+              if (startup.retriedResume || !hostUsesCodexProxy || opts.remoteHostId || indexedRolloutMissing
+                || !isSavedModelProviderMismatch(error, threadModelProvider)) throw error;
+              // New native versions forbid changing a saved thread's provider.
+              // Fork the complete canonical history, keeping the Cindy task and
+              // source rollout intact. Older versions retain their native resume.
+              startup.threadDispatched = false;
+              assertCurrentHost('provider history fork');
+              const fork = await host.request<ThreadResumeResponse>(Method.ThreadFork, params, requestOptions);
+              if (fork.thread.id === opts.resumeSessionId || fork.modelProvider !== threadModelProvider) {
+                throw new Error('Codex did not preserve the selected provider on the history fork');
+              }
+              providerHistoryFork = true;
+              return fork;
+            }
           };
+          let resp: ThreadResumeResponse;
           try {
-            return await host.request<ThreadResumeResponse>(Method.ThreadResume, params, requestOptions);
+            resp = await resume();
           } catch (error) {
-            if (startup.retriedResume || !hostUsesCodexProxy || opts.remoteHostId || indexedRolloutMissing
-              || !isSavedModelProviderMismatch(error, threadModelProvider)) throw error;
-            // New native versions forbid changing a saved thread's provider.
-            // Fork the complete canonical history, keeping the Cindy task and
-            // source rollout intact. Older versions retain their native resume.
+            // A task can be restored before background archive projection catches up.
+            // Recover only this exact native refusal, on the same host/history roots.
+            // Missing indexed history must keep its existing fail-closed behavior.
+            if (indexedRolloutMissing || !isExactArchivedThreadResumeError(error, opts.resumeSessionId)) throw error;
+            // The native refusal proves resume did not load a writer. Restore the
+            // pre-dispatch cancellation/route fence before another native request.
             startup.threadDispatched = false;
-            assertCurrentHost('provider history fork');
-            const fork = await host.request<ThreadResumeResponse>(Method.ThreadFork, params, requestOptions);
-            if (fork.thread.id === opts.resumeSessionId || fork.modelProvider !== threadModelProvider) {
-              throw new Error('Codex did not preserve the selected provider on the history fork');
-            }
-            providerHistoryFork = true;
-            return fork;
+            assertCurrentHost('thread/unarchive');
+            const restoredPath = await syncCodexArchiveState(
+              (method, requestParams) => host.request(method, requestParams, criticalThreadRpcOptions()),
+              opts.resumeSessionId, false, () => assertCurrentHost('thread/unarchive'),
+            );
+            await recordNativeThreadLocation({ id: opts.resumeSessionId, path: restoredPath });
+            preparedResumePath = restoredPath;
+            params.path = restoredPath;
+            // One retry of session preparation; no user turn has been dispatched.
+            resp = await resume();
           }
-        });
-        let resp: ThreadResumeResponse;
+          assertCurrentHost('thread/resume');
+          if (Object.hasOwn(resp, 'serviceTier')) {
+            serviceTierState.value = normalizeServiceTier(resp.serviceTier) ?? null;
+          }
+          if (mutableModel === 'gpt-5' && resp.model) {
+            mutableModel = resp.model;
+            // 'gpt-5' 是「用 server 默认」的占位、本身不是目录条目,解析出的真实 id 才是
+            // 我们能拿到的最佳目录线索(与下方 wire 规范化不同,后者不更新它)。
+            mutableCatalogModel = resp.model;
+          }
+          if (!providerHistoryFork && (startup.retriedResume || preparedResumePath || sessionStorage?.rolloutPath) && resp.thread.id !== opts.resumeSessionId) {
+            throw new Error('Codex resumed an unexpected thread');
+          }
+          // A missing indexed path is not permission to select an older copy by ID.
+          // If it materialized during startup, only that same canonical file may resume.
+          if (indexedRolloutMissing && sessionStorage?.rolloutPath) {
+            if (typeof resp.thread.path !== 'string') throw new Error('Codex resumed without a history location');
+            if (path.resolve(resp.thread.path) !== path.resolve(sessionStorage.rolloutPath)) {
+              const [actual, expected] = await Promise.all([
+                fs.realpath(resp.thread.path), fs.realpath(sessionStorage.rolloutPath),
+              ]);
+              if (actual !== expected) throw new Error('Codex resumed an unexpected history location');
+            }
+          }
+          threadId = resp.thread.id;
+          await recordNativeThreadLocation(resp.thread);
+          codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
+          refreshCodexAutoReviewerRoute(threadId);
+          if (hostUsesCodexProxy) {
+            registerCodexDeveloperInstructions(threadId, developerInstructions);
+          }
+          if (useProxyChannel) {
+            codexProductPromptDelivery = { threadId, historyHasProductPrompt: false };
+          } else if (shouldSendNativeDeveloperInstructions) {
+            codexProductPromptDelivery = { threadId, historyHasProductPrompt: true };
+          }
+          sdkSessionId = threadId;
+          workspacePermissionProfileActive = currentWorkspacePermissionProfile() !== undefined;
+          workspacePermissionProfileFingerprint = currentWorkspacePermissionProfileFingerprint();
+          threadMayHaveRollout = true;
+          // A historical developer message is not evidence that the current teammate
+          // baseline reached the model. Native resume overrides update configuration,
+          // but do not replace old model-visible instructions. Append through the
+          // native history API before exposing the refreshed runtime as ready.
+          if (opts.botRuntimeProfile && developerInstructions && !useProxyChannel) {
+            const current = teammateRuntimeInstructionItem(developerInstructions);
+            if (!await hasCurrentTeammateInstructions(sessionRolloutPath, current.marker,
+              opts.remoteHostId ? this.deps.getRemoteAgentFileOps?.(opts.remoteHostId) ?? {} : undefined,
+              this.deliveredTeammateInstructions.get(threadId))) {
+              assertCurrentHost('thread/inject_items');
+              await host.request(Method.ThreadInjectItems, { threadId, items: [current.item] }, {
+                timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS,
+              });
+              assertCurrentHost('thread/inject_items');
+            }
+            rememberDeliveredTeammateInstructions(this.deliveredTeammateInstructions, threadId, current.marker);
+            codexProductPromptDelivery = { threadId, historyHasProductPrompt: true };
+          }
+          // Resumed app-server threads may have sticky collaborationMode='plan' from
+          // a previous handle whose plan cycle ended without a follow-up turn. Since
+          // that sticky state lives server-side, conservatively send mode:'default'
+          // on future normal turns after any successful resume.
+          threadTouchedPlanMode = true;
+          // excludeTurns intentionally loads no history, so we cannot prove whether
+          // the persisted thread last used Plan Mode. Inject the official Default
+          // marker once; markCollaborationModeAccepted() suppresses repeats.
+          planModeDefaultMarkerNeeded = true;
+          log.info('thread/resume ok', {
+            threadId,
+            model: resp.model,
+            modelProvider: codexThreadModelProviderId ?? null,
+            serviceTier: serviceTierState.value ?? null,
+          });
+        } catch (e) {
+          if (!startup.threadDispatched && (e instanceof CodexRouteSelectionChangedError || startup.signal.aborted)) throw e;
+          let freshThreadStarted = false;
+          if (!startup.retriedResume && opts.vendorOptions?._cindyRequireNativeResume !== true
+            && !preparedResumePath && (!indexedRolloutMissing || indexedThreadAbsent)
+            && isExactNoRolloutThreadResumeError(e, opts.resumeSessionId)) {
+            // For indexed threads, both native metadata and rollout must be absent.
+            // A no-rollout error alone also occurs after persisted history is lost.
+            log.info('thread/resume reported no rollout; starting a fresh thread');
+            try {
+              if (sessionStorage?.rolloutPath) {
+                const materialized = await fs.lstat(sessionStorage.rolloutPath).then(
+                  () => true,
+                  (error: NodeJS.ErrnoException) => {
+                    if (error.code === 'ENOENT') return false;
+                    throw error;
+                  },
+                );
+                if (materialized) throw new CodexResumePreparationBlockedError('Codex history materialized during resume');
+              }
+              await startFreshThread();
+              freshThreadStarted = true;
+            } catch (freshStartError) {
+              e = freshStartError;
+            }
+          }
+          if (!freshThreadStarted) {
+            if (e instanceof AppServerRequestTimeoutError && e.method === Method.ThreadResume
+              && sid && !hosted && !opts.remoteHostId && !reviewMode && (accountSessionHost || usesCustomContextHost)
+              && isCurrentHost() && this.hostActiveUseCount(currentHostKey, host, { ignoreBindingLeases: 1 }) === 0) {
+              const stackSymbols = await host.sampleResumeStack().catch(() => []);
+              log.warn('local thread/resume timed out before turn dispatch', {
+                resumeSessionId: opts.resumeSessionId, connectionId, timeoutMs: e.timeoutMs, stackSymbols,
+              });
+              throw new LocalResumeTimeoutError(`Failed to resume Codex thread: ${String(e)}`);
+            }
+            releaseHostBindingLeaseIfNeeded();
+            log.error('thread/resume failed', { error: String(e), resumeSessionId: opts.resumeSessionId });
+            const message = `Failed to resume Codex thread: ${String(e)}`;
+            eventQueue.push({
+              type: 'error',
+              data: { message, isTerminal: true },
+              source: 'codex',
+            });
+            eventQueue.end();
+            throw new Error(message);
+          }
+        }
+      } else {
+        // developerInstructions 五段拼接 (协议见 thread/start.developerInstructions):
+        //   [2] MAKER_CODEX_SYSTEM_PROMPT_APPEND — maker engine (system-prompt-append.md)
+        //   [3] makerMemoryRules                 — maker memory 写入规范 (条件式)
+        //   [4] runtimeConfig.systemPrompt       — host runtime (host 维护的 .md)
+        //   [5] makerMemoryIndex                 — 当前 workdir MEMORY.md 内容 (条件式,
+        //                                          紧邻 userPrompt 高优先级, 启动时快照)
+        //   [6] opts.userPrompt                  — per-call 用户级 (renderer 本地 storage,
+        //                                          每次 startSession 透传, 优先级最高)
+        // 段序语义与 claude-code 对齐(claude 的 [1] 是 SDK 内嵌 preset, 此处无对应段,
+        // 故编号从 [2] 起、共五段)。空段被 .filter 跳过,
+        // 内容为空时不发送 developerInstructions 字段。
         try {
-          resp = await resume();
-        } catch (error) {
-          // A task can be restored before background archive projection catches up.
-          // Recover only this exact native refusal, on the same host/history roots.
-          // Missing indexed history must keep its existing fail-closed behavior.
-          if (indexedRolloutMissing || !isExactArchivedThreadResumeError(error, opts.resumeSessionId)) throw error;
-          // The native refusal proves resume did not load a writer. Restore the
-          // pre-dispatch cancellation/route fence before another native request.
-          startup.threadDispatched = false;
-          assertCurrentHost('thread/unarchive');
-          const restoredPath = await syncCodexArchiveState(
-            (method, requestParams) => host.request(method, requestParams, criticalThreadRpcOptions()),
-            opts.resumeSessionId, false, () => assertCurrentHost('thread/unarchive'),
-          );
-          await recordNativeThreadLocation({ id: opts.resumeSessionId, path: restoredPath });
-          preparedResumePath = restoredPath;
-          params.path = restoredPath;
-          // One retry of session preparation; no user turn has been dispatched.
-          resp = await resume();
-        }
-        assertCurrentHost('thread/resume');
-        if (Object.hasOwn(resp, 'serviceTier')) {
-          serviceTierState.value = normalizeServiceTier(resp.serviceTier) ?? null;
-        }
-        if (mutableModel === 'gpt-5' && resp.model) {
-          mutableModel = resp.model;
-          // 'gpt-5' 是「用 server 默认」的占位、本身不是目录条目,解析出的真实 id 才是
-          // 我们能拿到的最佳目录线索(与下方 wire 规范化不同,后者不更新它)。
-          mutableCatalogModel = resp.model;
-        }
-        if (!providerHistoryFork && (startup.retriedResume || preparedResumePath || sessionStorage?.rolloutPath) && resp.thread.id !== opts.resumeSessionId) {
-          throw new Error('Codex resumed an unexpected thread');
-        }
-        // A missing indexed path is not permission to select an older copy by ID.
-        // If it materialized during startup, only that same canonical file may resume.
-        if (indexedRolloutMissing && sessionStorage?.rolloutPath) {
-          if (typeof resp.thread.path !== 'string') throw new Error('Codex resumed without a history location');
-          if (path.resolve(resp.thread.path) !== path.resolve(sessionStorage.rolloutPath)) {
-            const [actual, expected] = await Promise.all([
-              fs.realpath(resp.thread.path), fs.realpath(sessionStorage.rolloutPath),
-            ]);
-            if (actual !== expected) throw new Error('Codex resumed an unexpected history location');
-          }
-        }
-        threadId = resp.thread.id;
-        await recordNativeThreadLocation(resp.thread);
-        codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
-        refreshCodexAutoReviewerRoute(threadId);
-        if (hostUsesCodexProxy) {
-          registerCodexDeveloperInstructions(threadId, developerInstructions);
-        }
-        if (useProxyChannel) {
-          codexProductPromptDelivery = { threadId, historyHasProductPrompt: false };
-        } else if (shouldSendNativeDeveloperInstructions) {
-          codexProductPromptDelivery = { threadId, historyHasProductPrompt: true };
-        }
-        sdkSessionId = threadId;
-        workspacePermissionProfileActive = currentWorkspacePermissionProfile() !== undefined;
-        workspacePermissionProfileFingerprint = currentWorkspacePermissionProfileFingerprint();
-        threadMayHaveRollout = true;
-        // A historical developer message is not evidence that the current teammate
-        // baseline reached the model. Native resume overrides update configuration,
-        // but do not replace old model-visible instructions. Append through the
-        // native history API before exposing the refreshed runtime as ready.
-        if (opts.botRuntimeProfile && developerInstructions && !useProxyChannel) {
-          const current = teammateRuntimeInstructionItem(developerInstructions);
-          if (!await hasCurrentTeammateInstructions(sessionRolloutPath, current.marker,
-            opts.remoteHostId ? this.deps.getRemoteAgentFileOps?.(opts.remoteHostId) ?? {} : undefined,
-            this.deliveredTeammateInstructions.get(threadId))) {
-            assertCurrentHost('thread/inject_items');
-            await host.request(Method.ThreadInjectItems, { threadId, items: [current.item] }, {
-              timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS,
-            });
-            assertCurrentHost('thread/inject_items');
-          }
-          rememberDeliveredTeammateInstructions(this.deliveredTeammateInstructions, threadId, current.marker);
-          codexProductPromptDelivery = { threadId, historyHasProductPrompt: true };
-        }
-        // Resumed app-server threads may have sticky collaborationMode='plan' from
-        // a previous handle whose plan cycle ended without a follow-up turn. Since
-        // that sticky state lives server-side, conservatively send mode:'default'
-        // on future normal turns after any successful resume.
-        threadTouchedPlanMode = true;
-        // excludeTurns intentionally loads no history, so we cannot prove whether
-        // the persisted thread last used Plan Mode. Inject the official Default
-        // marker once; markCollaborationModeAccepted() suppresses repeats.
-        planModeDefaultMarkerNeeded = true;
-        log.info('thread/resume ok', {
-          threadId,
-          model: resp.model,
-          modelProvider: codexThreadModelProviderId ?? null,
-          serviceTier: serviceTierState.value ?? null,
-        });
-      } catch (e) {
-        if (!startup.threadDispatched && (e instanceof CodexRouteSelectionChangedError || startup.signal.aborted)) throw e;
-        let freshThreadStarted = false;
-        if (!startup.retriedResume && opts.vendorOptions?._cindyRequireNativeResume !== true
-          && !preparedResumePath && (!indexedRolloutMissing || indexedThreadAbsent)
-          && isExactNoRolloutThreadResumeError(e, opts.resumeSessionId)) {
-          // For indexed threads, both native metadata and rollout must be absent.
-          // A no-rollout error alone also occurs after persisted history is lost.
-          log.info('thread/resume reported no rollout; starting a fresh thread');
-          try {
-            if (sessionStorage?.rolloutPath) {
-              const materialized = await fs.lstat(sessionStorage.rolloutPath).then(
-                () => true,
-                (error: NodeJS.ErrnoException) => {
-                  if (error.code === 'ENOENT') return false;
-                  throw error;
-                },
-              );
-              if (materialized) throw new CodexResumePreparationBlockedError('Codex history materialized during resume');
-            }
-            await startFreshThread();
-            freshThreadStarted = true;
-          } catch (freshStartError) {
-            e = freshStartError;
-          }
-        }
-        if (!freshThreadStarted) {
-          if (e instanceof AppServerRequestTimeoutError && e.method === Method.ThreadResume
-            && sid && !hosted && !opts.remoteHostId && !reviewMode && (accountSessionHost || usesCustomContextHost)
-            && isCurrentHost() && this.hostActiveUseCount(currentHostKey, host, { ignoreBindingLeases: 1 }) === 0) {
-            const stackSymbols = await host.sampleResumeStack().catch(() => []);
-            log.warn('local thread/resume timed out before turn dispatch', {
-              resumeSessionId: opts.resumeSessionId, connectionId, timeoutMs: e.timeoutMs, stackSymbols,
-            });
-            throw new LocalResumeTimeoutError(`Failed to resume Codex thread: ${String(e)}`);
-          }
+          await startFreshThread();
+        } catch (e) {
           releaseHostBindingLeaseIfNeeded();
-          log.error('thread/resume failed', { error: String(e), resumeSessionId: opts.resumeSessionId });
-          const message = `Failed to resume Codex thread: ${String(e)}`;
+          if (!startup.threadDispatched && (e instanceof CodexRouteSelectionChangedError || startup.signal.aborted)) throw e;
+          log.error('thread/start failed', { error: String(e) });
+          const message = `Failed to start Codex thread: ${String(e)}`;
           eventQueue.push({
             type: 'error',
             data: { message, isTerminal: true },
@@ -8290,34 +8393,11 @@ assertRouteCurrent();
           throw new Error(message);
         }
       }
-    } else {
-      // developerInstructions 五段拼接 (协议见 thread/start.developerInstructions):
-      //   [2] MAKER_CODEX_SYSTEM_PROMPT_APPEND — maker engine (system-prompt-append.md)
-      //   [3] makerMemoryRules                 — maker memory 写入规范 (条件式)
-      //   [4] runtimeConfig.systemPrompt       — host runtime (host 维护的 .md)
-      //   [5] makerMemoryIndex                 — 当前 workdir MEMORY.md 内容 (条件式,
-      //                                          紧邻 userPrompt 高优先级, 启动时快照)
-      //   [6] opts.userPrompt                  — per-call 用户级 (renderer 本地 storage,
-      //                                          每次 startSession 透传, 优先级最高)
-      // 段序语义与 claude-code 对齐(claude 的 [1] 是 SDK 内嵌 preset, 此处无对应段,
-      // 故编号从 [2] 起、共五段)。空段被 .filter 跳过,
-      // 内容为空时不发送 developerInstructions 字段。
-      try {
-        await startFreshThread();
-      } catch (e) {
-        releaseHostBindingLeaseIfNeeded();
-        if (!startup.threadDispatched && (e instanceof CodexRouteSelectionChangedError || startup.signal.aborted)) throw e;
-        log.error('thread/start failed', { error: String(e) });
-        const message = `Failed to start Codex thread: ${String(e)}`;
-        eventQueue.push({
-          type: 'error',
-          data: { message, isTerminal: true },
-          source: 'codex',
-        });
-        eventQueue.end();
-        throw new Error(message);
-      }
-    }
+      startup.signal.throwIfAborted();
+      assertCurrentHost('register initial MCP context');
+      nativeSubscriptionAccount?.assertCurrent();
+      registerRootCodexMcpContext();
+    });
 
     const requestProfileLifecycle = <Response>({
       action,
@@ -8438,7 +8518,7 @@ assertRouteCurrent();
     const replaceThreadWithCurrentProfile = async (
       signal?: AbortSignal,
       retainHistory = false,
-    ): Promise<void> => {
+    ): Promise<void> => withMcpDiscoveryContext(async () => {
       const previousThreadId = threadId;
       const replacementProfileFingerprint = currentWorkspacePermissionProfileFingerprint();
       const replacementServiceTierGeneration = serviceTierMutationGeneration;
@@ -8455,7 +8535,7 @@ assertRouteCurrent();
         const resp = await requestProfileLifecycle<ThreadStartResponse>({
           action: 'replacement',
           signal,
-          request: (options) => withMcpDiscoveryContext(() => host.request<ThreadStartResponse>(retainHistory ? Method.ThreadFork : Method.ThreadStart, {
+          request: (options) => host.request<ThreadStartResponse>(retainHistory ? Method.ThreadFork : Method.ThreadStart, {
             ...(retainHistory ? { threadId: previousThreadId, excludeTurns: true } : {}),
             cwd: opts.workingDir,
             // Recovery belongs to the running send, whose catalog/window is already frozen.
@@ -8466,7 +8546,7 @@ assertRouteCurrent();
             ...(mutableModel && mutableModel !== 'gpt-5' ? { model: mutableModel } : {}),
             ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
             ...(developerInstructions && !useProxyChannel ? { developerInstructions } : {}),
-          }, options)),
+          }, options),
           onLateResolve: async (lateResp) => {
             const lateThreadId = lateResp.thread.id;
             if (lateThreadId === previousThreadId) return;
@@ -8484,7 +8564,7 @@ assertRouteCurrent();
         assertCurrentHost('workspace permission profile replacement');
         const nextThreadId = resp.thread.id;
         await recordNativeThreadLocation(resp.thread);
-        if (closed) {
+        if (closed || signal?.aborted) {
           await unsubscribeDetachedThread(
             nextThreadId,
             'profile replacement cleanup after close', !retainHistory,
@@ -8510,13 +8590,15 @@ assertRouteCurrent();
             throw staleHostError('workspace permission profile replacement cleanup');
           }
           unregisterCodexMcpContext(previousThreadId);
-          if (closed) {
+          if (closed || signal?.aborted) {
             await unsubscribeDetachedThread(
               nextThreadId,
               'profile replacement cleanup after concurrent close', !retainHistory,
             );
             throw new Error('Codex session closed during workspace permission profile replacement');
           }
+          assertCurrentHost('register replacement MCP context');
+          nativeSubscriptionAccount?.assertCurrent();
           threadId = nextThreadId;
           sdkSessionId = nextThreadId;
           if (retainHistory) {
@@ -8528,6 +8610,7 @@ assertRouteCurrent();
             });
           }
           subscription = host.subscribeThread(threadId, handlers, threadOwner);
+          customMcpRechecks.clear();
           registerRootCodexMcpContext();
           refreshCodexAutoReviewerRoute(threadId);
           eventQueue.push({ type: 'session_id', data: sdkSessionId, source: 'codex' });
@@ -8562,7 +8645,7 @@ assertRouteCurrent();
       } finally {
         if (!inheritedHostBindingLease) releaseHostBindingLeaseIfNeeded();
       }
-    };
+    }, signal);
 
     /**
      * turn/start cannot select a profile that only exists in this thread's
@@ -8642,7 +8725,7 @@ assertRouteCurrent();
 
     // Loaded-thread resume ignores arbitrary config. Release only this thread,
     // then cold-resume its intact rollout before accepting another turn.
-    const ensureContextLimitForNextTurn = (signal?: AbortSignal, forceMcpRefresh = false, reportMcpReadiness = true): Promise<void> | null => {
+    const ensureContextLimitForNextTurn = (signal?: AbortSignal, forceMcpRefresh = false, reportMcpReadiness = true, assertMcpRecoveryCurrent?: () => void): Promise<void> | null => {
       const desired = currentContextLimit();
       if (desired === appliedContextLimit && !forceMcpRefresh) return null;
       return (async () => {
@@ -8652,46 +8735,60 @@ assertRouteCurrent();
         } else {
           const released = await releaseCurrentThreadSubscription('context settings refresh', { retireHostOnFailure: false });
           if (!released) throw new Error('Codex context settings update could not release the thread');
-          try {
-            assertCurrentHost('context settings refresh');
-            if (closed || signal?.aborted) throw new Error('Codex context settings update cancelled');
-            const workspaceConfig = currentThreadWorkspaceConfig(desired);
-            let ownsResume: () => boolean = () => false;
-            const resp = await requestProfileLifecycle<ThreadResumeResponse>({
-              action: 'refresh', signal,
-              request: (options) => {
-                const pending = host.request<ThreadResumeResponse>(Method.ThreadResume, {
-                  threadId, cwd: opts.workingDir,
-                  ...(resumeExcludeTurnsSupported ? { excludeTurns: true } : {}),
-                  ...workspaceConfig,
-                  ...(threadModelProvider ? { modelProvider: threadModelProvider } : {}),
-                  ...(mutableModel && mutableModel !== 'gpt-5' ? { model: mutableModel } : {}),
-                  ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
-                  ...(developerInstructions && !useProxyChannel ? { developerInstructions } : {}),
-                }, options);
-                ownsResume = host.captureThreadResumeOwnership(threadId);
-                return pending;
-              },
-              onLateResolve: async () => {
-                // A new handle may already own this thread after cancellation.
-                // A late recovery must not unsubscribe that replacement.
-                if (host.hasThreadSubscription(threadId)) return;
-                // Host defers cleanup across pending claims and restores it if they are rejected.
-                await runThreadCleanupOrRetire({
-                  cleanupThreadId: threadId, reason: 'late context settings refresh',
-                  cleanup: () => host.unsubscribeThread(threadId, ownsResume), retireHostOnFailure: false,
-                });
-              },
+          const resumingThreadId = threadId;
+          if (!opts.remoteHostId && !hosted && !opts[LOCAL_AGENT_CLIENT] && opts.sessionInstanceId) {
+            unregisterCodexMcpContext(resumingThreadId);
+            releaseCodexMcpTransports();
+          }
+          let ownsResume: () => boolean = () => false;
+          let resumeAcknowledged = false;
+          const discardUncommittedResume = async () => {
+            // A pending or committed replacement can own this thread after Stop.
+            if (host.hasThreadSubscription(resumingThreadId)) return;
+            await runThreadCleanupOrRetire({
+              cleanupThreadId: resumingThreadId, reason: 'uncommitted context settings refresh',
+              cleanup: () => host.unsubscribeThread(resumingThreadId, ownsResume), retireHostOnFailure: false,
             });
-            assertCurrentHost('context settings refresh');
-            if (closed || signal?.aborted || resp.thread.id !== threadId) {
-              throw new Error('Codex context settings resume was not confirmed');
-            }
-            subscription = host.subscribeThread(threadId, handlers, threadOwner);
-            registerRootCodexMcpContext();
-            resetAcceptedUsageCursors('context settings refresh');
+          };
+          try {
+            await withMcpDiscoveryContext(async () => {
+              assertMcpRecoveryCurrent?.();
+              assertCurrentHost('context settings refresh');
+              if (closed || signal?.aborted) throw new Error('Codex context settings update cancelled');
+              const workspaceConfig = currentThreadWorkspaceConfig(desired);
+              const resp = await requestProfileLifecycle<ThreadResumeResponse>({
+                action: 'refresh', signal,
+                request: (options) => {
+                  const pending = host.request<ThreadResumeResponse>(Method.ThreadResume, {
+                    threadId, cwd: opts.workingDir,
+                    ...(resumeExcludeTurnsSupported ? { excludeTurns: true } : {}),
+                    ...workspaceConfig,
+                    ...(threadModelProvider ? { modelProvider: threadModelProvider } : {}),
+                    ...(mutableModel && mutableModel !== 'gpt-5' ? { model: mutableModel } : {}),
+                    ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
+                    ...(developerInstructions && !useProxyChannel ? { developerInstructions } : {}),
+                  }, options);
+                  ownsResume = host.captureThreadResumeOwnership(threadId);
+                  return pending;
+                },
+                onLateResolve: discardUncommittedResume,
+              });
+              resumeAcknowledged = resp.thread.id === resumingThreadId;
+              assertMcpRecoveryCurrent?.();
+              assertCurrentHost('context settings refresh');
+              if (closed || signal?.aborted || !resumeAcknowledged) {
+                throw new Error('Codex context settings resume was not confirmed');
+              }
+              nativeSubscriptionAccount?.assertCurrent();
+              subscription = host.subscribeThread(threadId, handlers, threadOwner);
+              resumeAcknowledged = false;
+              customMcpRechecks.clear();
+              registerRootCodexMcpContext();
+              resetAcceptedUsageCursors('context settings refresh');
+            }, signal);
             if (reportMcpReadiness) await reportExpectedRuntimeMcpAvailability();
           } catch (error) {
+            if (resumeAcknowledged) await discardUncommittedResume();
             // A timed-out resume can still complete later. Close this handle so a
             // retry cannot use that loaded thread with an unconfirmed budget. The
             // saved task can reopen; the shared daemon and other tasks stay alive.
@@ -8706,57 +8803,63 @@ assertRouteCurrent();
       })();
     };
 
-    // Native reload is process-wide. Recover only a positively failed gateway,
-    // at the next ordinary send boundary, using the existing single-thread cold
-    // resume. No user/tool input has been dispatched here, so none is replayed.
+    // Native reload is process-wide. Recover only this thread before dispatch,
+    // and coalesce all eligible failures into the same cold resume.
     const ensureExpectedMcpForNextTurn = (signal?: AbortSignal): Promise<void> | null => {
       if (mcpRecoveryPending) return mcpRecoveryPending;
-      if (!expectedMcpNeedsRecheck || !threadMayHaveRollout || mcpRecoveryAttempts >= 2
-        || Date.now() < mcpRecoveryNotBefore || !expectedRuntimeMcpConfig()) return null;
+      if (!expectedMcpRecheck.size || !threadMayHaveRollout) return null;
+      const config = expectedRuntimeMcpConfig();
+      const builtinCanRecover = mcpRecoveryAttempts < 2 && Date.now() >= mcpRecoveryNotBefore;
+      const names = [...config.keys()].filter(name => expectedMcpRecheck.has(name) &&
+        (expectedGatewayNames.has(name) ? builtinCanRecover : (customMcpRechecks.get(name) ?? 0) < maxCustomMcpRechecks));
+      if (!names.length) return null;
       const pending = (async () => {
         const abort = new AbortController();
         mcpRecoveryAbort = abort;
         const recoverySignal = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
         const recoveringThread = threadId;
-        const mcpConfig = JSON.stringify(expectedRuntimeMcpConfig());
+        const mcpConfig = JSON.stringify([...config]);
         const assertRecoveryCurrent = () => {
           recoverySignal.throwIfAborted();
           assertCurrentHost('MCP recovery');
           nativeSubscriptionAccount?.assertCurrent();
-          if (closed || threadId !== recoveringThread || JSON.stringify(expectedRuntimeMcpConfig()) !== mcpConfig) {
-            throw new Error('Codex MCP recovery cancelled because the task configuration changed');
+          if (closed || threadId !== recoveringThread || expectedMcpConfigKey() !== mcpConfig) {
+            throw new TurnDispatchRejectedError('Codex MCP recovery cancelled because the task configuration changed');
           }
         };
         try {
           assertRecoveryCurrent();
-          let reports;
+          const reports = await readExpectedMcpTools(names, recoverySignal);
+          assertRecoveryCurrent();
+          for (const name of names) {
+            if (!expectedGatewayNames.has(name)) customMcpRechecks.set(name, (customMcpRechecks.get(name) ?? 0) + 1);
+          }
+          await reportExpectedRuntimeMcpAvailability({ names, reports }, recoverySignal);
+          assertRecoveryCurrent();
+          const failed = [...reports].filter(([name, report]) => report.state === 'failed' &&
+            (expectedGatewayNames.has(name) || !customMcpRecoveryAttempted)).map(([name]) => name);
+          if (!failed.length) return;
+          // Unloading a thread stops native children and terminals. Unknown
+          // background work is treated as busy, as in idle cleanup.
           try {
-            reports = await awaitCodexRouteSelection(readExpectedMcpTools(expectedRuntimeMcpConfig()!), recoverySignal);
-          } catch { assertRecoveryCurrent(); return; }
-          assertRecoveryCurrent();
-          await reportExpectedRuntimeMcpAvailability(reports, recoverySignal);
-          assertRecoveryCurrent();
-          if (![...reports.values()].some(report => report.state === 'failed')) return;
-          // Unloading a thread also stops native children/terminals. Leave those
-          // intact, and unknown background state is busy, just as idle cleanup.
-          if (await awaitCodexRouteSelection(handle.hasLiveBackgroundWork!().catch(() => true), recoverySignal)) return;
-          assertRecoveryCurrent();
-          mcpRecoveryAttempts++;
-          mcpRecoveryNotBefore = Date.now() + 30_000 * mcpRecoveryAttempts;
-          log.info('recovering failed Codex task MCP', {
-            threadId, attempt: mcpRecoveryAttempts,
-            servers: [...reports].filter(([, report]) => report.state === 'failed').map(([name]) => name),
-          });
-          await withMcpDiscoveryContext(async () => {
+            if (await awaitCodexRouteSelection(handle.hasLiveBackgroundWork!(), recoverySignal)) return;
+          } catch {
+            // Unknown background activity is unsafe to unload. A failed check
+            // alone still leaves the current thread available for ordinary sends.
             assertRecoveryCurrent();
-            await ensureContextLimitForNextTurn(recoverySignal, true, false);
-          });
+            return;
+          }
+          assertRecoveryCurrent();
+          if (failed.some(name => expectedGatewayNames.has(name))) {
+            mcpRecoveryAttempts++;
+            mcpRecoveryNotBefore = Date.now() + 30_000 * mcpRecoveryAttempts;
+          }
+          if (failed.some(name => !expectedGatewayNames.has(name))) customMcpRecoveryAttempted = true;
+          log.info('recovering failed Codex task MCP', { threadId, servers: failed });
+          await ensureContextLimitForNextTurn(recoverySignal, true, false, assertRecoveryCurrent);
           assertRecoveryCurrent();
           await reportExpectedRuntimeMcpAvailability(undefined, recoverySignal);
         } catch (error) {
-          // Probe cancellation is proven pre-dispatch. Let Session retire its
-          // reservation without an ambiguous provider-error drain. A cancelled
-          // cold resume closes the handle and keeps its existing failure fence.
           if (!closed && recoverySignal.aborted) {
             throw new TurnDispatchRejectedError('Codex MCP recovery cancelled before acceptance');
           }
@@ -8824,6 +8927,7 @@ assertRouteCurrent();
         // startSession checks the final helper catalog after scheduler recovery.
         // Defer this nested refresh's diagnostic to avoid duplicate durable rows.
         await ensureContextLimitForNextTurn(undefined, true, false);
+        schedulerMcpRefreshedOnStartup = true;
         const startupDeadline = Date.now() + 10_000;
         while (!closed && Date.now() < startupDeadline) {
           try {
@@ -8897,7 +9001,6 @@ assertRouteCurrent();
     }>();
     const liveAskUserByRequestId = new Map<string, LiveAskUserRequest>();
     const asyncQuestionItemsByTurn = new Map<string, Set<string>>();
-    registerRootCodexMcpContext();
     let mcpElicitationSeq = 0;
 
     const codexSessionApprovalSuggestions = () =>
@@ -13563,11 +13666,13 @@ assertRouteCurrent();
       // pending/retry 会话会收不了口（busy 永久卡死）。所以由这里统一收口。
       hostForcedRetire: ({ reason }) => {
         sessionHostForceRetired = true;
+        if (!opts.remoteHostId && !hosted && !opts[LOCAL_AGENT_CLIENT]) {
+          if (registeredRootCodexThreadId) unregisterCodexMcpContext(registeredRootCodexThreadId);
+          unregisterDescendantCodexMcpContexts();
+        }
+        closeCodexMcpInstance();
         subscriptionInvalidatedByTransport = false;
         resetCodexGenerationTiming(translatorRt);
-        // Either branch below ends the stream. Session then auto-closes without
-        // calling handle.close(), so retire the local bridge instance here.
-        if (!opts.remoteHostId && !hosted && !opts[LOCAL_AGENT_CLIENT]) closeCodexMcpInstance();
 
         const hadPendingWork =
           isTurnInFlight
@@ -14840,7 +14945,6 @@ assertRouteCurrent();
         return;
       }
       closed = true;
-      mcpRecoveryAbort?.abort();
       finishManualCompact(new Error('Codex session closed during compaction'));
       cancelInteractionContinuation('session_closed', true);
       translatorRt.samplingSegments.clear();
@@ -14852,6 +14956,7 @@ assertRouteCurrent();
       unregisterCodexMcpContext(threadId);
       unregisterDescendantCodexMcpContexts();
       closeCodexMcpInstance();
+      mcpRecoveryAbort?.abort();
       activeToolContexts.clear();
       approvalDenials.clear();
       completedActiveToolTurns.clear();
@@ -15033,15 +15138,25 @@ assertRouteCurrent();
         let turnWorkspaceConfig: ReturnType<typeof currentTurnWorkspaceConfig>;
         let turnThreadWorkspaceConfig: ReturnType<typeof currentThreadWorkspaceConfig>;
         let turnThreadProfileFingerprint: string | null;
+        let recoveringMcp = false;
         try {
           const contextRefresh = ensureContextLimitForNextTurn(sendOpts?.signal);
           if (contextRefresh) await contextRefresh;
+          const threadBeforeProfile = threadId;
           const profileRefresh = ensureWorkspacePermissionProfileForNextTurn(sendOpts?.signal);
           if (profileRefresh) await profileRefresh;
           const environmentRepair = repairHostedEnvironmentIfDisconnected();
           if (environmentRepair) await environmentRepair;
-          const helperRecovery = isContinuation ? null : ensureExpectedMcpForNextTurn(sendOpts?.signal);
-          if (helperRecovery) await helperRecovery;
+          const alreadyRefreshed = contextRefresh || threadId !== threadBeforeProfile || schedulerMcpRefreshedOnStartup;
+          if (!isContinuation) schedulerMcpRefreshedOnStartup = false;
+          const helperRecovery = isContinuation || alreadyRefreshed
+            ? null : ensureExpectedMcpForNextTurn(sendOpts?.signal);
+          if (helperRecovery) {
+            recoveringMcp = true;
+            await helperRecovery;
+            recoveringMcp = false;
+          }
+          if (!isContinuation) publishCustomMcpNotices();
           turnWorkspaceConfig = currentTurnWorkspaceConfig();
           // A stale-daemon retry must hydrate the exact thread-level profile
           // that matches this turn, not mutable settings changed while the
@@ -15050,12 +15165,19 @@ assertRouteCurrent();
           turnThreadProfileFingerprint = currentWorkspacePermissionProfileFingerprint();
         } catch (e) {
           isTurnStartPending = false;
-          endPlanCycleAfterPreStartFailure('workspace permission profile refresh failed');
+          const failure = recoveringMcp ? 'MCP recovery failed' : 'workspace permission profile refresh failed';
+          endPlanCycleAfterPreStartFailure(failure);
           flushDeferredTerminalTurnCompletionsIfIdle();
           if (e instanceof TurnDispatchRejectedError) throw e;
+          if (recoveringMcp) {
+            log.error(failure, { threadId });
+            throw new TurnDispatchRejectedError('Codex MCP recovery failed before dispatch', {
+              diagnostic: 'codex-mcp-recovery-failed',
+            });
+          }
           rejectIfCancelled(sendOpts, 'send');
           const message = `Failed to restore Codex workspace permissions: ${String(e)}`;
-          log.error('workspace permission profile refresh failed', { error: String(e), threadId });
+          log.error(failure, { error: String(e), threadId });
           // Yield continuation owns its product terminal. Emitting here would
           // duplicate the later yield-continuation-start-failed events.
           if (yieldAttempt == null && !internalOpts?.[CODEX_INTERACTION_CONTINUATION]) {
@@ -15608,6 +15730,7 @@ assertRouteCurrent();
               // execution boundary. Reset all thread cursors before the retry;
               // every thread on the daemon shares the same process-level
               // cumulative usage source.
+              customMcpRechecks.clear();
               resetAcceptedUsageCursors('thread/resume after stale daemon');
               await reportExpectedRuntimeMcpAvailability();
               if (collaborationMode?.mode === 'default') {
@@ -16431,6 +16554,52 @@ assertRouteCurrent();
           return { sdkSessionId: threadId };
         }
         const previousThreadId = threadId;
+        const finishRewind = async (replacementThread: ThreadRollbackResponse['thread']) => {
+          const nextThreadId = replacementThread.id || previousThreadId;
+          await recordNativeThreadLocation(replacementThread);
+          if (nextThreadId !== previousThreadId) {
+            const released = await releaseCurrentThreadSubscription('thread/rollback subscription release');
+            if (!released) {
+              throw staleHostError('thread/rollback subscription cleanup');
+            }
+            unregisterCodexMcpContext(previousThreadId);
+            if (closed) {
+              await unsubscribeDetachedThread(
+                nextThreadId,
+                'thread/rollback replacement cleanup after close',
+              );
+              log.info('commitRewindFiles discarded replacement after concurrent close', {
+                previousThreadId,
+                nextThreadId,
+              });
+              return sdkSessionId ? { sdkSessionId } : {};
+            }
+            assertCurrentHost('register rewound MCP context');
+            nativeSubscriptionAccount?.assertCurrent();
+            threadId = nextThreadId;
+            sdkSessionId = nextThreadId;
+            workspacePermissionProfileActive = false;
+            workspacePermissionProfileFingerprint = null;
+            threadMayHaveRollout = true;
+            subscription = host.subscribeThread(threadId, handlers, threadOwner);
+            customMcpRechecks.clear();
+            registerRootCodexMcpContext();
+            refreshCodexAutoReviewerRoute(threadId);
+            registerCodexDeveloperInstructions(threadId, registeredDeveloperInstructions);
+            eventQueue.push({ type: 'session_id', data: sdkSessionId, source: 'codex' });
+            await reportExpectedRuntimeMcpAvailability();
+          } else {
+            sdkSessionId = threadId;
+            threadMayHaveRollout = true;
+          }
+          currentTurnId = null;
+          isTurnInFlight = false;
+          log.info('commitRewindFiles ◀ thread/rollback done', {
+            threadId,
+            tailTurnsToDrop,
+          });
+          return sdkSessionId ? { sdkSessionId } : {};
+        };
         let replacementThread: ThreadRollbackResponse['thread'] | undefined;
         // 运行时 ≥ 0.156.0 已移除 thread/rollback(#4994):不再白发一次注定 -32600 的
         // 请求,直接走原生边界 fork。版本未知/更老的 daemon 仍先试 rollback。
@@ -16531,52 +16700,14 @@ assertRouteCurrent();
             ...(serviceTierState.value !== undefined ? { serviceTier: serviceTierState.value } : {}),
             ...(developerInstructions && !useProxyChannel ? { developerInstructions } : {}),
           };
-          const forkResp = await withMcpDiscoveryContext(() => host.request<ThreadForkResponse>(
-            Method.ThreadFork, forkParams, criticalThreadRpcOptions(),
-          ));
-          replacementThread = forkResp.thread;
-        }
-        const nextThreadId = replacementThread.id || previousThreadId;
-        await recordNativeThreadLocation(replacementThread);
-        if (nextThreadId !== previousThreadId) {
-          const released = await releaseCurrentThreadSubscription('thread/rollback subscription release');
-          if (!released) {
-            throw staleHostError('thread/rollback subscription cleanup');
-          }
-          unregisterCodexMcpContext(previousThreadId);
-          if (closed) {
-            await unsubscribeDetachedThread(
-              nextThreadId,
-              'thread/rollback replacement cleanup after close',
+          return withMcpDiscoveryContext(async () => {
+            const forkResp = await host.request<ThreadForkResponse>(
+              Method.ThreadFork, forkParams, criticalThreadRpcOptions(),
             );
-            log.info('commitRewindFiles discarded replacement after concurrent close', {
-              previousThreadId,
-              nextThreadId,
-            });
-            return sdkSessionId ? { sdkSessionId } : {};
-          }
-          threadId = nextThreadId;
-          sdkSessionId = nextThreadId;
-          workspacePermissionProfileActive = false;
-          workspacePermissionProfileFingerprint = null;
-          threadMayHaveRollout = true;
-          subscription = host.subscribeThread(threadId, handlers, threadOwner);
-          registerRootCodexMcpContext();
-          refreshCodexAutoReviewerRoute(threadId);
-          registerCodexDeveloperInstructions(threadId, registeredDeveloperInstructions);
-          eventQueue.push({ type: 'session_id', data: sdkSessionId, source: 'codex' });
-          await reportExpectedRuntimeMcpAvailability();
-        } else {
-          sdkSessionId = threadId;
-          threadMayHaveRollout = true;
+            return finishRewind(forkResp.thread);
+          });
         }
-        currentTurnId = null;
-        isTurnInFlight = false;
-        log.info('commitRewindFiles ◀ thread/rollback done', {
-          threadId,
-          tailTurnsToDrop,
-        });
-        return sdkSessionId ? { sdkSessionId } : {};
+        return finishRewind(replacementThread);
       },
 
       compactSession(instructions?: string): Promise<ManualCompactResult> {

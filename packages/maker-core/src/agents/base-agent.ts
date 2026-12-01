@@ -475,6 +475,7 @@ export interface CodexExtraSpawnConfig {
    * config only supplies the unbound base URL; thread/start|resume must add the
    * opaque route identity for the concrete Session using this callback.
    */
+  readCustomMcpServerNames?: () => readonly string[];
   buildSessionMcpConfig?: (
     sessionInstanceId: string,
     session?: CodexSessionMcpConfigInput,
@@ -1283,6 +1284,7 @@ export interface AgentDeps {
   withCodexMcpDiscoveryContext?: <T>(
     args: Pick<CodexMcpThreadContextArgs, 'sessionId' | 'sessionInstanceId' | 'workingDir' | 'vendorOptions' | 'remoteHostId'>,
     run: () => Promise<T>,
+    signal?: AbortSignal,
   ) => Promise<T>;
   /**
    * Codex-only: bind app-server thread ids back to xdt-maker session context
@@ -1984,7 +1986,11 @@ export class TurnDispatchRejectedError extends Error {
    *   by the provider, so the host must say "not sent" rather than "reply
    *   failed".
    */
-  readonly diagnostic?: 'pi-retry-history-frame-too-large' | 'pi-retry-history-unavailable' | 'acp-image-prompt-too-large';
+  readonly diagnostic?:
+    | 'pi-retry-history-frame-too-large'
+    | 'pi-retry-history-unavailable'
+    | 'acp-image-prompt-too-large'
+    | 'codex-mcp-recovery-failed';
   /**
    * Bounded HTTP status the upstream answered with (400–599), when the
    * rejection carries one. A number only — never the upstream body.

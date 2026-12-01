@@ -127,12 +127,12 @@ describe('Codex thread MCP server tools', () => {
       });
       const reports = await readCodexThreadMcpServersTools(request as Parameters<typeof readCodexThreadMcpServersTools>[0],
         't', ['cindy_helper', 'cindy']);
-      expect([...reports.values()].map(report => report.state)).toEqual(['failed', 'failed']);
+      expect([reports.get('cindy_helper')?.state, reports.get('cindy')?.state]).toEqual(['failed', 'failed']);
       expect(request.mock.calls.map(([, , options]) => options.timeoutMs)).toEqual([5_000, 2_000, 1_000]);
       vi.setSystemTime(0);
       request.mockClear();
       await expect(readCodexThreadMcpServersTools(request as Parameters<typeof readCodexThreadMcpServersTools>[0],
-        't', ['cindy_helper', 'cindy'], 3_000)).rejects.toThrow(/timed out/);
+        't', ['cindy_helper', 'cindy'], 3_000)).resolves.toEqual(new Map([['cindy_helper', { state: 'failed', tools: [] }]]));
       expect(request).toHaveBeenCalledTimes(1);
     } finally { vi.useRealTimers(); }
   });
@@ -144,7 +144,7 @@ describe('Codex thread MCP server tools', () => {
     const invoke = request as Parameters<typeof readCodexThreadMcpServersTools>[0];
     expect(await readCodexThreadMcpServersTools(invoke, 't', [])).toEqual(new Map());
     expect(request).not.toHaveBeenCalled();
-    await expect(readCodexThreadMcpServersTools(invoke, 't', ['cindy_helper', 'cindy'])).rejects.toThrow(/exceeded 5 pages/);
+    await expect(readCodexThreadMcpServersTools(invoke, 't', ['cindy_helper', 'cindy'])).resolves.toEqual(new Map([['cindy_helper', { state: 'not-mounted', tools: [] }]]));
     expect(request.mock.calls.filter(([, params]) => params.serverName === 'cindy')).toHaveLength(5);
     expect(request.mock.calls.filter(([, params]) => params.serverName === 'cindy_helper')).toHaveLength(1);
   });

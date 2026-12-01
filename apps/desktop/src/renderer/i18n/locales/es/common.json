@@ -16971,6 +16971,10 @@
     "errorBanner": {
       "codexHelperUnavailable": "cindy_helper está habilitado, pero no está disponible en esta tarea. Es posible que no se pueda comunicar el resultado de la tarea.",
       "codexHelperUnverified": "No se pudo comprobar si cindy_helper está disponible en esta tarea. Es posible que no se pueda comunicar el resultado de la tarea.",
+      "codexCustomMcpUnavailable": "Hay conexiones de herramientas personalizadas que no están disponibles.",
+      "codexCustomMcpNeedsAuth": "Hay conexiones de herramientas personalizadas que requieren autorización.",
+      "codexCustomMcpRecovered": "Hay conexiones de herramientas personalizadas que vuelven a estar disponibles.",
+      "codexMcpRecoveryFailed": "No se pudieron restablecer las conexiones de herramientas de esta tarea. El mensaje sigue sin enviarse.",
       "requestFormatError": "La aplicación envió una solicitud no válida, por lo que no se pudo completar esta respuesta.",
       "acpImagePromptTooLarge": "No se ha enviado tu mensaje. Envía menos imágenes a la vez o reduce su tamaño y vuelve a intentarlo.",
       "piRetryHistoryTooLarge": "Tu mensaje no se envió. Al leer el historial para reintentar, Pi encontró una trama que superaba el límite local de 16 MiB. Puedes continuar en una tarea nueva.",

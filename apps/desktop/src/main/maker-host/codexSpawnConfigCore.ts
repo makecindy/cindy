@@ -80,6 +80,7 @@ export function createCodexSpawnConfig(ports: {
         let mcpExtraEnv: Record<string, string> = {};
         let buildSessionMcpConfig: Awaited<ReturnType<Prepare>>['buildSessionMcpConfig'];
         let closeHostMcpInstances: (() => void) | undefined;
+        let readCustomMcpServerNames: (() => readonly string[]) | undefined;
         // Guests use only the controller's tunnel, installed by CodexAgent at
         // thread creation. Injecting this computer's MCPs here makes the earlier
         // process-level isolation check wait for unrelated local MCP startup.
@@ -108,6 +109,7 @@ export function createCodexSpawnConfig(ports: {
             } else {
               buildSessionMcpConfig = build;
             }
+            readCustomMcpServerNames = cfg.readCustomMcpServerNames;
           } catch (err) {
             desktopMakerLogger.error('codex MCP bridge prep failed, continuing without lizi MCP', {
               message: err instanceof Error ? err.message : String(err),
@@ -357,6 +359,7 @@ export function createCodexSpawnConfig(ports: {
             ? { smartSubagentRoutes: smartSubagentConfig.routes }
             : {}),
           ...(buildSessionMcpConfig ? { buildSessionMcpConfig } : {}),
+          ...(readCustomMcpServerNames ? { readCustomMcpServerNames } : {}),
           contextProviderModels,
           codexProxyActive: ready,
           codexDefaultModelProviderId: CODEX_GATEWAY_PROVIDER_ID,

@@ -888,6 +888,27 @@ describe('MakerScheduleRunner send outcome policy', () => {
     }
   });
 
+  // Unit tier through scheduled dispatch. A failed MCP recovery is a
+  // definite non-dispatch, and the failure notice must keep its specific cause.
+  it('reports an undispatched MCP recovery failure once for a scheduled run', async () => {
+    const h = createSessionHarness(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      return {
+        accepted: false, reason: 'provider-rejected-before-dispatch',
+        diagnostic: 'codex-mcp-recovery-failed',
+      };
+    });
+    const { runner, notifier } = createRunnerHarness(h.session);
+    await expect(runner.fire(baseSchedule({ recurring: false }), createFireContext()))
+      .rejects.toThrow('Could not restore the tool connections');
+    expect(latestNotifiedRun(notifier)).toMatchObject({
+      status: 'failed', errorMsg: expect.stringContaining('[CINDY_MCP_RECOVERY_FAILED]'),
+    });
+    expect(notifier.notify).toHaveBeenCalledOnce();
+    expect(h.send).toHaveBeenCalledOnce();
+    expect(h.listenerCount()).toBe(0);
+  });
+
   it('keeps quota failures in scheduler notifications free of IM recovery instructions', async () => {
     const h = createSessionHarness(async (_message, opts) => {
       await opts?.onAccepted?.();

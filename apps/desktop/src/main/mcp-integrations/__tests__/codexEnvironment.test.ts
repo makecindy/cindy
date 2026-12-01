@@ -176,10 +176,12 @@ describe('codexEnvironment', () => {
       id: 'custom_test', name: 'Custom Test', transport, url: 'https://example.test/mcp', headers: {},
     }, () => 'test-only-token', appProxy);
     registerAppServer(provider.name, () => provider.appServerConfig());
+    const providers = [provider];
     const config = await getCodexExtraSpawnConfig({
-      mcpProviders: [provider], logger: noopLogger(),
+      mcpProviders: providers, logger: noopLogger(),
     });
     expect(config.bridgeServerNames).toContain('custom_test');
+    expect(config.readCustomMcpServerNames?.()).toEqual(['custom_test']);
     expect(config.extraArgs.join('\n')).not.toContain('test-only-token');
     expect(Object.values(config.extraEnv)).not.toContain('test-only-token');
     expect(config.extraArgs).toContain('mcp_servers.custom_test.enabled=false');
@@ -215,6 +217,10 @@ describe('codexEnvironment', () => {
     }
     expect(appProxy).toHaveBeenCalledTimes(2);
     expect(instances[0]).not.toBe(instances[1]);
+    // Registry changes can precede a deferred bridge refresh. The old bridge
+    // still offers the route, but its retired provider cannot trigger recovery.
+    providers.length = 0;
+    expect(config.readCustomMcpServerNames?.()).toEqual([]);
   });
 
   it('disables cindy_make per thread unless the Session carries the Cindy Make marker', async () => {

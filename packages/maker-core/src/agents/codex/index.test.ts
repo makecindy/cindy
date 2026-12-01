@@ -17,7 +17,7 @@ import { withFastModePolicy } from '../shared/fast-mode-policy.js';
 import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/library-native-read.js';
 import { AUTO_REVIEW_CONTINUATION_POLICY } from '../shared/continuation-policy.js';
 import { assembleSystemPromptSections } from '../shared/system-prompt-sections.js';
-import { Method, type CodexErrorInfo, type TurnStartParams } from './app-server/protocol.js';
+import { Method, type CodexErrorInfo, type ThreadStartResponse, type TurnStartParams } from './app-server/protocol.js';
 import type { Effort } from '../../types/common.js';
 import type { AppServerHost, ThreadEventHandlers } from './app-server/host.js';
 import {
@@ -1943,6 +1943,7 @@ function installFakeHost(
     codexHome?: string;
     activeThreadIds?: string[];
     buildSessionMcpConfig?: (sessionInstanceId?: string) => Record<string, unknown>;
+    readCustomMcpServerNames?: () => readonly string[];
   } = {},
 ) {
   const ensureStarted = vi.fn(async () => ({
@@ -2076,6 +2077,7 @@ function installFakeHost(
     getCustomProviderModelProviderId,
     getCustomProviderThreadPolicy,
     getSessionMcpConfig,
+    getCustomMcpServerNames: () => opts.readCustomMcpServerNames?.() ?? [],
     getSubagentModelFallback,
     getSubagentRoute,
     getSmartSubagentRoutes,
@@ -11781,7 +11783,16 @@ describe('CodexAgent MCP thread context hooks', () => {
 
   it.each([{ resume: false, remote: false }, { resume: true, remote: false }, { resume: false, remote: true }, { resume: true, remote: true }])('registers discovery identity around native startup ($resume, $remote)', async ({ resume, remote }) => {
     const order: string[] = [];
-    const deps = createDeps();
+    const deps = createDeps({}, {
+      registerCodexMcpThreadContext: () => { order.push('registered'); },
+      recordCodexThreadLocation: async () => {
+        // A native MCP can start here, after the thread RPC acknowledged
+        // and while the asynchronously written history location is pending.
+        await Promise.resolve();
+        expect(order.at(-1)).toBe('native');
+        order.push('recorded');
+      },
+    });
     deps.withCodexMcpDiscoveryContext = async (ctx, run) => {
       expect(ctx).toMatchObject({ sessionId: 'bot-parent', sessionInstanceId: 'bot-instance' });
       expect(ctx.remoteHostId).toBe(remote ? 'remote-bot-host' : undefined);
@@ -11789,12 +11800,14 @@ describe('CodexAgent MCP thread context hooks', () => {
       try { return await run(); } finally { order.push('released'); }
     };
     const agent = new CodexAgent(deps);
-    const host = installFakeHost(agent);
+    const host = installFakeHost(agent, undefined, { codexHome: '/fixture-codex-home' });
     const original = host.request.getMockImplementation()!;
     host.request.mockImplementation(async (...args) => {
       if (args[0] === Method.ThreadStart || args[0] === Method.ThreadResume) {
         expect(order).toEqual(['discovery']);
         order.push('native');
+        const response = await original(...args) as ThreadStartResponse;
+        return { ...response, thread: { ...response.thread, path: '/fixture/history.jsonl' } };
       }
       return original(...args);
     });
@@ -11803,7 +11816,7 @@ describe('CodexAgent MCP thread context hooks', () => {
       ...(remote ? { remoteHostId: 'remote-bot-host' } : {}),
       ...(resume ? { resumeSessionId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' } : {}),
     });
-    expect(order).toEqual(['discovery', 'native', 'released']);
+    expect(order).toEqual(['discovery', 'native', ...(remote ? [] : ['recorded']), 'registered', 'released']);
     await handle.close();
   });
 
@@ -27579,7 +27592,9 @@ describe('CodexAgent rewind', () => {
   // threads; the original test covered only first-turn replacement.
   it.each([false, true])('holds MCP discovery identity during rewind (native fork: %s)', async (nativeFork) => {
     const order: string[] = [];
-    const deps = createDeps();
+    const deps = createDeps({}, { registerCodexMcpThreadContext: () => {
+      order.push('registered');
+    } });
     deps.withCodexMcpDiscoveryContext = async (ctx, run) => {
       expect(ctx).toMatchObject({ sessionId: 'bot-parent', sessionInstanceId: 'bot-instance' });
       order.push('discovery');
@@ -27607,7 +27622,7 @@ describe('CodexAgent rewind', () => {
       model: 'gpt-5.4',
       workingDir: '/repo',
     });
-    expect(order).toEqual(['discovery', 'native', 'released']);
+    expect(order).toEqual(['discovery', 'native', 'registered', 'released']);
     order.length = 0;
     const commitRewindFiles = handle.commitRewindFiles;
     if (!commitRewindFiles) throw new Error('expected commitRewindFiles');
@@ -27616,7 +27631,7 @@ describe('CodexAgent rewind', () => {
       tailTurnsToDrop: 1,
       ...(nativeFork ? { lastTurnId: 'persisted-boundary' } : { rewindsToNativeThreadStart: true }),
     })).resolves.toEqual({ sdkSessionId: nativeFork ? 'fork-thread-id' : 'fresh-thread-id' });
-    expect(order).toEqual(['discovery', 'native', 'released']);
+    expect(order).toEqual(['discovery', 'native', 'registered', 'released']);
     await handle.close();
   });
 
@@ -38425,13 +38440,131 @@ describe('unpublished Codex runtime cleanup', () => {
   });
 });
 
+// Unit tier, production send path. An unavailable custom connector must
+// receive only one cold resume and must leave the built-in recovery budget intact.
+it.each(['keeps the built-in budget', 'rejects before dispatch if resume fails',
+  'on the first resumed turn is silent', 'after a loaded permission refresh is silent',
+  'caps pending checks', 'caps timed-out checks and sends'] as const)(
+  'custom MCP recovery %s', async (scenario) => {
+    const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    let builtinStatus = 'starting';
+    const persistent = scenario === 'keeps the built-in budget';
+    const withPermissionRefresh = scenario === 'after a loaded permission refresh is silent';
+    const silent = withPermissionRefresh || scenario === 'on the first resumed turn is silent';
+    const recoveredResume = withPermissionRefresh ? 3 : 2;
+    let resumes = 0;
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, (method, params) => {
+      if (method === Method.ThreadResume) {
+        resumes++;
+        if (resumes === 2 && scenario === 'rejects before dispatch if resume fails') throw new Error('fixture resume failed');
+        return { thread: { id }, model: 'gpt-5.4' };
+      }
+      if (method === Method.ThreadBackgroundTerminalsList) return { data: [], nextCursor: null };
+      if (method === Method.McpServerStatusList) {
+        const { serverName } = params as { serverName: string };
+        if (serverName === 'custom_fixture' && scenario === 'caps timed-out checks and sends') {
+          throw new Error('fixture status timeout');
+        }
+        let state = 'failed';
+        if (serverName === 'cindy') state = builtinStatus;
+        else if (scenario === 'caps pending checks') state = 'starting';
+        else if (silent && resumes === recoveredResume) state = 'connected';
+        return { data: [{ name: serverName, runtimeStatus: state, tools: { inspect: {} } }], nextCursor: null };
+      }
+      if (method === Method.TurnStart) return { turn: { id: 'fixture-turn' } };
+      return undefined;
+    }, {
+      readCustomMcpServerNames: () => ['custom_fixture', 'custom_disabled', ...(persistent ? ['custom_sibling'] : [])],
+      buildSessionMcpConfig: () => ({
+        'mcp_servers.cindy.command': 'fixture',
+        'mcp_servers.custom_fixture.enabled': true,
+        'mcp_servers.custom_fixture.url': 'http://localhost/fixture',
+        'mcp_servers.custom_sibling.enabled': true,
+        'mcp_servers.custom_sibling.url': 'http://localhost/sibling',
+        'mcp_servers.custom_disabled.enabled': false,
+        'mcp_servers.custom_disabled.url': 'http://localhost/disabled',
+      }),
+    });
+    const handle = await agent.startSession({ sessionId: 'task', sessionInstanceId: 'instance',
+      resumeSessionId: id, model: 'gpt-5.4', workingDir: '/repo' });
+    const send = async (content: string) => {
+      await handle.send({ type: 'user', content });
+      host.getThreadHandlers()?.turnCompleted?.({ threadId: id, turn: { id: 'fixture-turn', status: 'completed' } });
+    };
+    try {
+      if (scenario === 'caps pending checks' || scenario === 'caps timed-out checks and sends') {
+        for (let i = 0; i < 5; i++) await send(`input ${i}`);
+        const requests = host.request.mock.calls;
+        expect(requests.filter(([method, params]) => method === Method.McpServerStatusList &&
+          (params as { serverName: string }).serverName === 'custom_fixture')).toHaveLength(3);
+        expect(requests.filter(([method]) => method === Method.TurnStart)).toHaveLength(5);
+        expect(resumes).toBe(1);
+        return;
+      }
+      if (scenario === 'rejects before dispatch if resume fails') {
+        const session = new Session({ id: 'task', agentKind: 'codex', workDir: '/repo',
+          handle, capabilities: agent.capabilities, logger: createNoopLogger(), turnStallMs: 0 });
+        try {
+          session.onEvent(() => {});
+          await expect(session.send('do not duplicate this input')).resolves.toEqual({
+            accepted: false, reason: 'provider-rejected-before-dispatch', diagnostic: 'codex-mcp-recovery-failed',
+          });
+          expect(host.request.mock.calls.some(([method]) => method === Method.TurnStart)).toBe(false);
+        } finally {
+          await session.close();
+        }
+        return;
+      }
+      if (silent) {
+        if (withPermissionRefresh) await handle.setExtraDirs?.(['/shared-reference']);
+        await send('recover before dispatch');
+        expect(resumes).toBe(recoveredResume);
+        expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
+        expect((await handle.readMcpServerTools?.('custom_fixture'))?.state).toBe('connected');
+        await handle.close();
+        for await (const event of handle.events()) expect(event.standaloneText).not.toBe(true);
+        return;
+      }
+      await send('recover the custom connection');
+      expect(resumes).toBe(2);
+      await send('keep using working tools');
+      expect(resumes).toBe(2);
+      builtinStatus = 'failed';
+      await send('recover the builtin connection');
+      expect(resumes).toBe(3);
+      const requests = host.request.mock.calls;
+      expect(requests.filter(([method]) => method === Method.TurnStart)).toHaveLength(3);
+      expect(requests.filter(([method]) => method === Method.McpServerStatusList)
+        .map(([, params]) => (params as { serverName: string }).serverName)).not.toContain('custom_disabled');
+      await handle.close();
+      const notices = [];
+      for await (const event of handle.events()) {
+        if (event.standaloneText && (event.data as { code?: string }).code === 'CINDY_CUSTOM_MCP_UNAVAILABLE') notices.push(event.data);
+      }
+      expect(notices).toMatchObject([{ connectionCount: 2 }]);
+    } finally {
+      await handle.close();
+      await agent.dispose();
+    }
+  },
+);
+
 // Plugin gateway outage: helper-only recovery missed an independently failed
 // cindy client. Exercise the same production send/Stop/owner fences for both
 // gateways (unit tier); the native fixture additionally checks ALL_TOOLS/calls.
 describe.each(['cindy_helper', 'cindy'])('failed expected %s recovery', serverName => {
   const threadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
   async function setup(state: string | null | (() => string | null), background: () => Promise<unknown> = async () => ({ data: [], nextCursor: null }), recover = true) {
-    const agent = new CodexAgent(createDeps());
+    const closeCodexMcpSessionInstance = vi.fn();
+    const activeBindings = new Map<string, string | undefined>();
+    const agent = new CodexAgent(createDeps({}, {
+      registerCodexMcpThreadContext: ({ threadId, sessionInstanceId }) => { activeBindings.set(threadId, sessionInstanceId); },
+      unregisterCodexMcpThreadContext: (id, instance) => {
+        if (activeBindings.get(id) === instance) activeBindings.delete(id);
+      },
+      closeCodexMcpSessionInstance,
+    }));
     let resumes = 0;
     const host = installFakeHost(agent, (method, params) => {
       if (method === Method.ThreadResume) {
@@ -38456,7 +38589,7 @@ describe.each(['cindy_helper', 'cindy'])('failed expected %s recovery', serverNa
     }) });
     const handle = await agent.startSession({ sessionId: 'helper-recovery', sessionInstanceId: 'helper-instance',
       resumeSessionId: threadId, model: 'gpt-5.4', workingDir: '/repo' });
-    return { agent, host, handle };
+    return { agent, host, handle, closeCodexMcpSessionInstance, activeBindings };
   }
   // A status query timed out on startup while the same task could use its helper.
   // Exercise the next ordinary send and both task-visible notice channels.
@@ -38527,10 +38660,14 @@ describe.each(['cindy_helper', 'cindy'])('failed expected %s recovery', serverNa
       await handle.close();
       await agent.dispose();
     });
-  it.each(['busy', 'unknown'] as const)('keeps %s native background work alive', async state => {
-    const { agent, host, handle } = await setup('failed', async () => state === 'busy' ? { data: [{}] } : {});
+  it.each(['busy', 'unknown', 'probe-error'] as const)('dispatches without unloading when background activity is %s', async state => {
+    const { agent, host, handle } = await setup('failed', async () => {
+      if (state === 'probe-error') throw new Error('fixture background check failed');
+      return state === 'busy' ? { data: [{}] } : {};
+    });
     await handle.send({ type: 'user', content: 'continue' });
     expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadResume)).toHaveLength(1);
+    expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
     expect(host.unsubscribeThread).not.toHaveBeenCalled();
     await handle.close();
     await agent.dispose();
@@ -38611,7 +38748,7 @@ describe.each(['cindy_helper', 'cindy'])('failed expected %s recovery', serverNa
     expect(host.request.mock.calls.filter(([m]) => m === Method.ThreadResume)).toHaveLength(1);
     const expectedProbes = finalState === 'failed' ? 3 : 2;
     const statusCalls = host.request.mock.calls.filter(([m]) => m === Method.McpServerStatusList);
-    expect(statusCalls).toHaveLength(expectedProbes * (serverName === 'cindy' ? 2 : 1));
+    expect(statusCalls).toHaveLength(expectedProbes + (serverName === 'cindy' ? 1 : 0));
     expect(statusCalls.filter(([, params]) => (params as { serverName?: string }).serverName === serverName))
       .toHaveLength(expectedProbes);
     await agent.dispose();
@@ -38638,16 +38775,20 @@ describe.each(['cindy_helper', 'cindy'])('failed expected %s recovery', serverNa
     await agent.dispose();
   });
   it('does not reattach or unsubscribe a newer owner after a cancelled resume returns late', async () => {
-    const { agent, host, handle } = await setup('failed');
+    const { agent, host, handle, closeCodexMcpSessionInstance, activeBindings } = await setup('failed');
     let resolve!: (value: unknown) => void;
     const resumed = new Promise<unknown>(r => { resolve = r; });
     const request = host.request.getMockImplementation()!;
     host.request.mockImplementation((method, params) => method === Method.ThreadResume ? resumed : request(method, params));
+    expect(activeBindings.get(threadId)).toBe('helper-instance');
     const send = handle.send({ type: 'user', content: 'unaccepted input' }, { throwOnStartFailure: true });
     const rejected = expect(send).rejects.toThrow();
     await waitForExpectation(() => expect(host.request.mock.calls.filter(([m]) => m === Method.ThreadResume)).toHaveLength(2));
+    expect(activeBindings.has(threadId)).toBe(false);
+    expect(closeCodexMcpSessionInstance).toHaveBeenCalledExactlyOnceWith('helper-instance');
     await handle.abort();
     await rejected;
+    expect(closeCodexMcpSessionInstance.mock.calls).toEqual([['helper-instance'], ['helper-instance']]);
     host.hasThreadSubscription.mockReturnValue(true); // A newer handle now owns this native thread.
     const ownershipChecks = host.hasThreadSubscription.mock.calls.length;
     resolve({ thread: { id: threadId }, model: 'gpt-5.4' });
