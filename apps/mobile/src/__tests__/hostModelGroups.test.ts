@@ -26,6 +26,7 @@ import {
   buildHostModelGroupRouteNote,
   cachedHostModelGroups,
   cachedHostModelGroupsPayload,
+  invalidateHostModelGroups,
   parseHostModelGroupResult,
   parseHostModelGroupSessionBinding,
   parseHostModelGroupSwitchOffer,
@@ -86,6 +87,38 @@ describe('the host computer\'s model groups over device-link', () => {
       expect(cachedHostModelGroups('desk')?.map((group) => group.id)).toEqual(['daily']);
     } finally {
       vi.useRealTimers();
+      resetHostModelGroupsCacheForTests();
+      authOwnerTesting.reset();
+    }
+  });
+
+  // P0-3 / unit: unlike an account switch, a push retires only one host's in-flight answer.
+  // The first post-push callers must share one replacement; an idle host is not queried.
+  it('discards a pre-push read and shares a single follow-up without touching another host', async () => {
+    setMobileAuthOwner('account-a');
+    resetHostModelGroupsCacheForTests();
+    const result = (id: string) => ({ routes: [{ id, name: id }] });
+    let settle!: (value: unknown) => void;
+    const listModelGroups = vi.fn().mockImplementationOnce(() => new Promise(resolve => { settle = resolve; }))
+      .mockResolvedValue(result('new'));
+    try {
+      await readHostModelGroups('other', { listModelGroups: async () => result('other') });
+      const old = readHostModelGroups('desk', { listModelGroups });
+      invalidateHostModelGroups('desk');
+      const next = readHostModelGroups('desk', { listModelGroups });
+      invalidateHostModelGroups('desk');
+      const another = readHostModelGroups('desk', { listModelGroups });
+      expect(listModelGroups).toHaveBeenCalledTimes(1);
+      settle(result('obsolete'));
+      expect(await old).toBe(false);
+      await Promise.all([next, another]);
+      expect(listModelGroups).toHaveBeenCalledTimes(2);
+      expect(cachedHostModelGroups('desk')?.[0].id).toBe('new');
+      invalidateHostModelGroups('desk');
+      expect(cachedHostModelGroups('desk')).toBeNull();
+      expect(cachedHostModelGroups('other')?.[0].id).toBe('other');
+      expect(listModelGroups).toHaveBeenCalledTimes(2);
+    } finally {
       resetHostModelGroupsCacheForTests();
       authOwnerTesting.reset();
     }

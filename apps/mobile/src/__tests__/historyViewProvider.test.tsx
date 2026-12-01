@@ -5,10 +5,13 @@ import { createRoot, type Root } from 'react-dom/client';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
   CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
   CONTROLLER_CAPABILITY_PROVIDER_PICKER_V1,
   DeviceLinkError,
+  DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
+  PROVIDER_GROUP_CHANGED_CHANNEL,
   REMOTE_RESOURCE_INVOKE_CHANNEL,
   SESSION_ACTIVITY_CHANNEL,
   SHARED_TASK_CAPABILITY,
@@ -61,7 +64,8 @@ import { remoteSessionStore, sessionPendingWrites } from '../session/remoteSessi
 import { getRemoteHistoryView, mountRemoteHistoryView } from '../session/remoteHistoryViews';
 import { normalizeRemoteMessages } from '../session/messageNormalize';
 import type { RemoteMessage, RemoteSession } from '../session/types';
-import { getDeviceFetchEpoch, subscribeDeviceProvidersGen } from '../device-link/deviceProvidersCache';
+import { getDeviceFetchEpoch, getDeviceProvidersGen, subscribeDeviceProviders, subscribeDeviceProvidersGen } from '../device-link/deviceProvidersCache';
+import { cachedHostModelGroups, useHostModelGroupsState } from '../session/hostModelGroups';
 import { useRemoteAgentCatalogs } from '../session/useRemoteAgentCatalogs';
 import { subscribeCredentialSwitchOutcome, subscribeSessionCredentialSwitchNotices } from '../session/credentialSwitchOutcome';
 import { resolveSessionLinkDeviceId } from '../session/sessionLinks';
@@ -209,8 +213,8 @@ function CatalogProbe() {
   catalogRows = useRemoteAgentCatalogs({ enabled: catalogEnabled, controlledDeviceId: 'controlled', keepDeviceIds: ['old'], keepOnly: true });
   return null;
 }
-function render() {
-  root.render(createElement(DeviceLinkProvider, null, createElement(Probe), catalogEnabled ? createElement(CatalogProbe) : null));
+function render(extra?: ReturnType<typeof createElement>) {
+  root.render(createElement(DeviceLinkProvider, null, createElement(Probe), catalogEnabled ? createElement(CatalogProbe) : null, extra));
 }
 function deferredAccept() {
   let resolve!: (value: LinkAcceptPayload) => void;
@@ -785,32 +789,80 @@ describe('Provider device roster reads', () => {
     mutating.mockRestore();
   });
 
-  /** 测试价值：真实 DeviceLinkProvider.routeFrame 收到 maker:model-catalog:changed 后，
-   * 推进对应 host 的 share-catalog 版本；生产入口为 routeFrame + context，tier unit/jsdom。 */
-  it('forwards a controlled-host model-catalog change to the mounted share catalog consumer', async () => {
+  // P0-3 / unit-jsdom: the old share-version check could pass even if the phone never
+  // negotiated group pushes, missed a mounted picker, or fetched every mirror after the batch timer.
+  it('negotiates group changes and refreshes only the observed catalogs on the sending computer', async () => {
+    vi.useFakeTimers();
     catalogEnabled = true;
+    const names: (string | undefined)[] = [];
+    function Picker({ index }: { index: number }) {
+      const transport = useMobileMakerTransport('controlled');
+      names[index] = useHostModelGroupsState('controlled', transport, true).payload?.groups[0]?.name;
+      return null;
+    }
+    let unsubscribe: (() => void) | undefined;
     try {
+      setMobileAuthOwner('owner');
+      auth.accountGeneration++;
       await act(async () => { render(); });
-      for (let i = 0; i < 3; i += 1) await act(async () => { await Promise.resolve(); });
       const before = catalogShareVersion;
-      const client = transport.clients[0];
-      const reads = client.invoke.mock.calls.length;
-      // A Mobile controller has no group invalidation capability. Even a
-      // delivered unknown channel must not refresh its task/agent mirrors.
+      const client = transport.clients.at(-1)!;
+      client.openLink.mockResolvedValue(accepted());
+      await act(async () => { await context.openLink('controlled'); });
+      expect(client.openLink).toHaveBeenCalledWith('controlled', expect.objectContaining({
+        capabilities: expect.arrayContaining([DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1]),
+      }));
+      const scoped = sharedTaskHostPeer('catalog', 'controlled');
+      await act(async () => { await context.openLink(scoped); });
+      expect(client.openLink).toHaveBeenCalledWith(scoped, expect.objectContaining({
+        capabilities: expect.not.arrayContaining([CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1]),
+      }));
+      let name = 'First';
+      client.invoke.mockImplementation(async (_id, { channel }) => ({ ok: true, result:
+        channel === 'model-groups:get' ? { routes: [{ id: 'group', name }] } : { providers: [{ id: name }] } }));
+      const push = (channel: string, src = 'controlled') => client.frame({ v: 1, kind: 'push', src, dst: 'mobile',
+        payload: { channel, payload: {} } } as Parameters<typeof client.frame>[0]);
+      await act(async () => { render(createElement('div', null, createElement(Picker, { index: 0 }), createElement(Picker, { index: 1 }))); });
+      expect(names).toEqual(['First', 'First']);
+      const summary = vi.fn();
+      unsubscribe = subscribeDeviceProviders('controlled', summary);
+      client.invoke.mockClear();
+      name = 'Updated';
+      const scopedGeneration = getDeviceProvidersGen(scoped);
       await act(async () => {
-        client.frame({ v: 1, kind: 'push', src: 'controlled', dst: 'mobile',
-          payload: { channel: 'provider-group:changed', payload: {} } } as Parameters<typeof client.frame>[0]);
+        push(PROVIDER_GROUP_CHANGED_CHANNEL, scoped);
+        push(PROVIDER_GROUP_CHANGED_CHANNEL, 'other-host');
+        for (let index = 0; index < 8; index++) push(PROVIDER_GROUP_CHANGED_CHANNEL);
+        await vi.advanceTimersByTimeAsync(50);
       });
+      expect(getDeviceProvidersGen(scoped)).toBe(scopedGeneration);
+      expect(names).toEqual(['Updated', 'Updated']);
+      expect(summary).toHaveBeenCalledExactlyOnceWith({ providers: [{ id: 'Updated' }] });
+      expect(client.invoke.mock.calls.map(([id, { channel }]) => [id, channel]).sort()).toEqual([
+        ['controlled', 'maker:provider:list'], ['controlled', 'model-groups:get'],
+      ]);
       expect(catalogShareVersion).toBe(before);
-      expect(client.invoke.mock.calls.length).toBe(reads);
+      client.invoke.mockClear();
+      await act(async () => { push('maker:provider:changed'); await vi.advanceTimersByTimeAsync(50); });
+      expect(client.invoke.mock.calls.map(([, { channel }]) => channel)).toEqual(['maker:provider:list']);
+      unsubscribe();
+      await act(async () => { render(); });
+      client.invoke.mockClear();
       await act(async () => {
-        client.frame({ v: 1, kind: 'push', src: 'controlled', dst: 'mobile',
-          payload: { channel: 'maker:model-catalog:changed', payload: {} } } as Parameters<typeof client.frame>[0]);
+        push(PROVIDER_GROUP_CHANGED_CHANNEL);
+        push('maker:provider:changed');
+        await vi.advanceTimersByTimeAsync(500);
       });
+      expect(cachedHostModelGroups('controlled')).toBeNull();
+      expect(client.invoke).not.toHaveBeenCalled();
+      expect(catalogShareVersion).toBe(before);
+      await act(async () => { push('maker:model-catalog:changed'); });
       expect(catalogShareVersion).toBe(before + 1);
     } finally {
+      unsubscribe?.();
       catalogEnabled = false;
       await act(async () => { render(); });
+      vi.useRealTimers();
     }
   });
 
@@ -1590,7 +1642,8 @@ describe('Provider pre-send link recovery', () => {
     const subscriptions = sentOn(client, 'device-link:subscribe')
       .map(([, payload]) => payload.args[0] as { topics: string[]; capabilities: string[] });
     expect(subscriptions).toContainEqual(expect.objectContaining({
-      topics: ['sessions'], capabilities: expect.arrayContaining([CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2]),
+      topics: ['sessions'], capabilities: expect.arrayContaining([CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
+        DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1]),
     }));
     expect(subscriptions.flatMap(s => s.topics)).not.toContain('session:abc');
   });

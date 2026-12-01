@@ -2,7 +2,7 @@
  * 被控电脑的模型组(model-groups.md §6.3)：手机在那台电脑上新建任务、给进行中的任务换模型时列出那台的模式
  * 与合并后的供应商路由；选路、提交记录、记绑定、解绑与写说明都由那台电脑做，手机只把结果用到创建参数或换模型上。
  *
- * 读取按需：进入页面时每台电脑读一次，15 秒内复用上次的答案；那台是旧版本(没有该 channel)时 5 分钟内不再问，
+ * 读取按需：进入页面时每台电脑读一次，15 秒内复用上次的答案，组变化只刷新正在使用的目录；那台是旧版本(没有该 channel)时 5 分钟内不再问，
  * 之后再问一次：那台升级后不必重开 App 就能看到它的模式。
  * 缓存按账号与登录代次隔离：换账号时清空，旧账号的迟到结果不写入。
  */
@@ -30,8 +30,9 @@ const BIND_AWAIT_BUDGET_MS = 2_000;
 interface CacheEntry {
   payload: HostModelGroupsPayload | null;
   unsupported: boolean;
-  readAt: number;
+  readAt: number | null;
   pending?: Promise<boolean>;
+  readers: Map<() => void, ModelGroupsTransport>;
 }
 
 const getMobileAuthOwner = () => authOwnerGeneration.getMobileAuthOwner();
@@ -62,28 +63,60 @@ export function resetHostModelGroupsCacheForTests(): void {
 
 type ModelGroupsTransport = Pick<MakerTransport, 'listModelGroups'>;
 
-export function readHostModelGroups(deviceId: string, maker: ModelGroupsTransport): Promise<boolean> {
+function entryFor(key: string): CacheEntry {
+  let entry = cache.get(key);
+  if (!entry) {
+    entry = { payload: null, unsupported: false, readAt: null, readers: new Map() };
+    cache.set(key, entry);
+  }
+  return entry;
+}
+
+function cachedEntry(deviceId: string): CacheEntry | undefined {
+  const key = cacheKey(deviceId);
+  return key ? cache.get(key) : undefined;
+}
+
+export function invalidateHostModelGroups(deviceId: string): void {
+  const entry = cachedEntry(deviceId);
+  if (!entry) return;
+  entry.readAt = null;
+  if (!entry.payload && !entry.unsupported) return;
+  entry.payload = null;
+  entry.unsupported = false;
+  for (const notify of entry.readers.keys()) notify();
+}
+
+export function hasHostModelGroupsConsumers(deviceId: string): boolean {
+  return !!cachedEntry(deviceId)?.readers.size;
+}
+
+export function refreshObservedHostModelGroups(deviceId: string, canRead: () => boolean): Promise<boolean> {
+  const entry = cachedEntry(deviceId);
+  const maker = entry?.readers.values().next().value;
+  return maker && entry && canRead()
+    ? readHostModelGroups(deviceId, maker, () => entry.readers.size > 0 && canRead())
+    : Promise.resolve(false);
+}
+
+export function readHostModelGroups(deviceId: string, maker: ModelGroupsTransport, wanted = () => true): Promise<boolean> {
   if (typeof maker?.listModelGroups !== 'function') return Promise.resolve(false);
   const key = cacheKey(deviceId);
   if (!key) return Promise.resolve(false);
   const owner = getMobileAuthOwner();
-  const entry = cache.get(key) ?? { payload: null, unsupported: false, readAt: 0 };
-  cache.set(key, entry);
-  if (entry.pending) return entry.pending;
+  const entry = entryFor(key);
+  if (entry.pending) return entry.readAt !== null ? entry.pending : entry.pending.then(() =>
+    cache.get(key) === entry && wanted() ? readHostModelGroups(deviceId, maker, wanted) : false);
   const reuseFor = entry.unsupported ? UNSUPPORTED_REREAD_MS : REREAD_MS;
-  if (entry.readAt > 0 && Date.now() - entry.readAt < reuseFor) return Promise.resolve(false);
+  if (entry.readAt !== null && Date.now() - entry.readAt < reuseFor) return Promise.resolve(false);
   entry.readAt = Date.now();
   const run = maker.listModelGroups()
     .then((raw) => {
       // 读取期间换了账号：这份答案属于旧账号，不写入(换账号时缓存已清空)。
-      if (!isMobileAuthOwnerCurrent(owner)) return false;
-      if (raw === null) {
-        entry.unsupported = true;
-        entry.payload = null;
-        return true;
-      }
-      entry.unsupported = false;
-      entry.payload = parseHostModelGroupsPayload(raw) ?? { groups: [], sourceRoutes: [], expandedRoutes: [] };
+      if (!isMobileAuthOwnerCurrent(owner) || entry.readAt === null || cache.get(key) !== entry) return false;
+      entry.unsupported = raw === null;
+      entry.payload = raw === null ? null : parseHostModelGroupsPayload(raw) ?? { groups: [], sourceRoutes: [], expandedRoutes: [] };
+      for (const notify of entry.readers.keys()) notify();
       return true;
     })
     // 连不上时保留上一次的答案。
@@ -109,11 +142,13 @@ export function useHostModelGroupsState(
   useEffect(() => subscribeMobileAuthOwnerSafe(() => setOwnerGeneration(getMobileAuthOwner().generation)), []);
   useEffect(() => {
     if (!enabled || !deviceId || !maker || typeof maker.listModelGroups !== 'function') return;
-    let cancelled = false;
-    void readHostModelGroups(deviceId, maker).then((updated) => {
-      if (!cancelled && updated) setVersion((value) => value + 1);
-    });
-    return () => { cancelled = true; };
+    const key = cacheKey(deviceId);
+    if (!key) return;
+    const entry = entryFor(key);
+    const notify = () => setVersion((value) => value + 1);
+    entry.readers.set(notify, maker);
+    void readHostModelGroups(deviceId, maker, () => entry.readers.has(notify));
+    return () => { entry.readers.delete(notify); };
   }, [enabled, deviceId, maker, ownerGeneration]);
   const key = enabled && deviceId ? cacheKey(deviceId) : null;
   return (key ? cache.get(key) : undefined) ?? UNREAD_MODEL_GROUPS;
@@ -138,8 +173,7 @@ export function useHostModelGroups(
 
 /** 上次读到的那台电脑的完整路由载荷；没读到或不支持时为 null。 */
 export function cachedHostModelGroupsPayload(deviceId: string): HostModelGroupsPayload | null {
-  const key = cacheKey(deviceId);
-  const entry = key ? cache.get(key) : undefined;
+  const entry = cachedEntry(deviceId);
   return entry && !entry.unsupported ? entry.payload : null;
 }
 

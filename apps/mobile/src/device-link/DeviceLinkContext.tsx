@@ -12,6 +12,7 @@ import { BACKGROUND_STOP_GRACE_MS, createBackgroundConnection } from './backgrou
 import { invokeSendEvidence } from './invokeSendEvidence';
 import { invokeWithHistoryViewCapability } from './historyViewCapability';
 import { createRecoveryDiagnostics, settleMeasuredSnapshot, type RecoveryPhase } from './recoveryDiagnostics';
+import { classifySyncErrorCode } from '@/debug/syncErrorCode';
 import { confirmTrackedSubscription, releaseTrackedSubscription, SubscriptionAcknowledgements } from './subscriptionAcknowledgements';
 import { TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
 import { receiveHostTaskActivity } from '../widgets/foregroundTaskActivity';
@@ -39,6 +40,8 @@ import {
   CONTROLLER_CAPABILITY_UNSENT_INPUTS_V1,
   CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
   CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
+  CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+  DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   providerPickerListArgs,
   DEVICE_LINK_CAPABILITY_COMPACT_MESSAGE_HISTORY_V1,
   CONTROLLER_CAPABILITY_TOOL_RESULT_EVENT_TEXT_OPTIONAL_V1,
@@ -53,6 +56,7 @@ import {
   FILE_BROWSER_EVENT_CHANNEL,
   FILE_PEER_CHANNEL,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
+  PROVIDER_GROUP_CHANGED_CHANNEL,
   PROTOCOL_VERSION,
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   parseRemoteResourceChangedPayload,
@@ -393,6 +397,11 @@ const CONTROLLER_CAPABILITIES = [
   // 认识「待切到插件引擎」的意图(sessionAgentSwitch 把它单独交给插件引擎的展示)。
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
 ];
+const SAME_ACCOUNT_CONTROLLER_CAPABILITIES = [
+  ...CONTROLLER_CAPABILITIES, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
+];
+const controllerCapabilitiesFor = (deviceId: string) =>
+  isScopedPeer(deviceId) ? CONTROLLER_CAPABILITIES : SAME_ACCOUNT_CONTROLLER_CAPABILITIES;
 
 // 任意目标端真实应答的独立时序证据。它不等同于 presence verdict,也不参与 IPC/DB
 // 响应性熔断;只用于判定并发返回的 unavailable 是否已被更晚目标应答推翻。
@@ -1027,11 +1036,12 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           await recoverLinkBeforeSend(client, deviceId, () => {
             if (!current()) throw superseded;
           });
+          return await sendSubscribeWithAccessHandling(client, deviceId, toSend, current);
         } catch (err) {
           if (err === superseded) return false;
+          record?.('subscription', 'failed', undefined, classifySyncErrorCode(err));
           throw err;
         }
-        return sendSubscribeWithAccessHandling(client, deviceId, toSend, current);
       },
       acknowledge: (toSend) => {
         // 只有仍被持有、真正记进 ACK 表的 topic 才算订阅生效(中途被释放的那些不算)。
@@ -2069,7 +2079,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       },
       onProjectAliasesChanged: (deviceId, ownerStamp) => refreshProjectAliasesForClient(client, deviceId, true, ownerStamp),
       onProviderChanged: (deviceId) => {
-        catalogRefresh.notify(deviceId);
+        const topicFreeLink = !isScopedPeer(deviceId) && openLinkInFlightRef.current.has(deviceId)
+          && !registryRef.current.hasTopic(deviceId, 'sessions');
+        catalogRefresh.notify(deviceId, topicFreeLink ? 'observed' : 'catalog');
+      },
+      onProviderGroupChanged: (deviceId) => {
+        if (scopeCurrent() && !revokedDevicesStore.has(deviceId)
+          && presenceUnavailableVerdictsRef.current.get(deviceId)?.kind !== 'disabled') catalogRefresh.notify(deviceId, 'groups');
       },
       onProviderShareCatalogChanged: (deviceId) => {
         // The host reports a received-share list/catalog change. This is a
@@ -2711,6 +2727,7 @@ type RouteFrameHandlers = {
   onAccessRevoked?: (deviceId: string) => void;
   onLinkClosed?: (deviceId: string, reason?: string) => void;
   onProviderChanged?: (deviceId: string) => void;
+  onProviderGroupChanged?: (deviceId: string) => void;
   onProviderShareCatalogChanged?: (deviceId: string) => void;
   onAgentsChanged?: (deviceId: string) => void;
   onPluginEnginesChanged?: (deviceId: string) => void;
@@ -2787,6 +2804,10 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
   }
   if (push.channel === 'maker:provider:changed') {
     handlers.onProviderChanged?.(env.src);
+    return;
+  }
+  if (push.channel === PROVIDER_GROUP_CHANGED_CHANNEL) {
+    if (!isScopedPeer(env.src)) handlers.onProviderGroupChanged?.(env.src);
     return;
   }
   if (push.channel === 'maker:model-catalog:changed') {
@@ -2888,7 +2909,7 @@ async function rebuildSessionSnapshot(
 ): Promise<void> {
   const record = recoveryDiagnostics.get(client)?.capture(deviceId, connectionEpoch);
   const measured = <T,>(phase: RecoveryPhase, read: Promise<T>, apply: (value: T) => boolean) =>
-    settleMeasuredSnapshot(read, apply, (outcome) => record?.(phase, outcome));
+    settleMeasuredSnapshot(read, apply, (outcome, errorCode) => record?.(phase, outcome, undefined, errorCode));
   // 这四个并发请求是同一轮补齐:一次路由抖动可能让它们同时等满超时,但这只
   // 代表一个独立故障观测。共享显式 cohort,避免单轮 fan-out 直接凑满 3 次阈值。
   const sendOpts: SendInvokeOptions = {
@@ -3121,7 +3142,7 @@ async function sendOpenLink(
       controllerName: mobileDeviceName(),
       protocolVersion: PROTOCOL_VERSION,
       appVersion: Constants.expoConfig?.version ?? '0.0.0',
-      capabilities: CONTROLLER_CAPABILITIES,
+      capabilities: controllerCapabilitiesFor(deviceId),
     });
     // link-accept 只证明链路层活着,不证明 invoke 路径健康(review P1):事故形态
     // 正是 link-open 在被控端 IPC/DB 路径之外应答正常、invoke 全部挂死——若凭
@@ -3283,7 +3304,7 @@ async function sendSubscribe(
       args: [{
         topics,
         controllerName: mobileDeviceName(),
-        capabilities: CONTROLLER_CAPABILITIES,
+        capabilities: controllerCapabilitiesFor(deviceId),
       }],
     });
   } catch (err) {

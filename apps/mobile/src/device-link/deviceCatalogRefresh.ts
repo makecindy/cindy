@@ -1,13 +1,18 @@
 import { PeerRecoveryScheduler } from './peerRecoveryScheduler';
 import {
-  fetchDeviceProviders, getDeviceProvidersGen, invalidateDeviceProvidersForRefresh,
+  fetchDeviceProviders, getDeviceProvidersGen, hasDeviceProvidersConsumers, invalidateDeviceProvidersForRefresh,
   markDeviceFetchEpoch, type DeviceProvidersPayload,
 } from './deviceProvidersCache';
 import {
   commitAgentCapabilities, evictAgentCapabilitiesForDevice, fetchAgentCapabilities,
-  getAgentCapabilitiesGeneration, markAgentCapabilitiesStaleForDevice,
+  getAgentCapabilitiesGeneration, hasAgentCapabilitiesConsumers, markAgentCapabilitiesStaleForDevice,
 } from '@/session/agentCapabilitiesCache';
 import { normalizeMobileAgentCapabilities } from '@/session/agentCapabilities';
+import { hasHostModelGroupsConsumers, invalidateHostModelGroups, refreshObservedHostModelGroups } from '@/session/hostModelGroups';
+
+const catalogAgents = ['claude-code', 'codex', 'pi'] as const;
+type CatalogChange = 'catalog' | 'observed' | 'groups';
+type CatalogWork = Record<CatalogChange, boolean> & { touchedCapabilities: boolean };
 
 /** Provider pushes are invalidations, not an instruction to start four more
  * parallel RPCs. Reuse peer recovery's serialized rerun and cancellation rules. */
@@ -19,46 +24,64 @@ export function createDeviceCatalogRefresh(options: {
 }) {
   let disposed = false;
   const queued = new Map<string, ReturnType<typeof setTimeout>>();
-  const devices = new Set<string>();
-  const invalidateForRefresh = (id: string) => {
+  const devices = new Map<string, CatalogWork>();
+  const forget = (id: string) => {
+    const work = devices.get(id);
+    if (!work) return;
+    devices.delete(id);
     invalidateDeviceProvidersForRefresh(id);
-    markAgentCapabilitiesStaleForDevice(id);
-  };
-  const invalidateHard = (id: string) => {
-    invalidateDeviceProvidersForRefresh(id);
-    evictAgentCapabilitiesForDevice(id);
+    if (work.touchedCapabilities) evictAgentCapabilitiesForDevice(id);
+    invalidateHostModelGroups(id);
   };
   const scheduler = new PeerRecoveryScheduler(async (id) => {
-    if (disposed) return { retry: false };
+    const work = devices.get(id);
+    if (disposed || !work) return { retry: false };
+    const { catalog, observed, groups } = work;
+    const readGroups = groups && hasHostModelGroupsConsumers(id);
+    const providers = catalog || ((groups || observed) && hasDeviceProvidersConsumers(id));
+    const agents = catalog ? catalogAgents : observed ? catalogAgents.filter(agent => hasAgentCapabilitiesConsumers(id, agent)) : [];
+    if (!providers && !readGroups && !agents.length) {
+      work.observed = work.groups = false;
+      return { retry: false };
+    }
     // Keep the invalidation pending without putting requests on an unreadable
     // link. Reuse the scheduler's backoff and cancellation, including dispose.
     if (options.canRead?.(id) === false) return { retry: true };
+    work.catalog = work.observed = work.groups = false;
     const epoch = options.connectionEpoch(id);
     const providerGeneration = getDeviceProvidersGen(id);
     const generation = getAgentCapabilitiesGeneration(id);
-    const read = <T,>(fetcher: () => Promise<T>): Promise<T> => {
-      if (disposed || options.canRead?.(id) === false || getAgentCapabilitiesGeneration(id) !== generation) return Promise.reject(new Error('Catalog refresh superseded'));
+    const current = () => !disposed && devices.get(id) === work && options.canRead?.(id) !== false;
+    const read = <T,>(wanted: boolean, fetcher: () => Promise<T>): Promise<T> => {
+      if (!wanted || !current() || getAgentCapabilitiesGeneration(id) !== generation) return Promise.reject(new Error('Catalog refresh superseded'));
       return fetcher();
     };
     await Promise.allSettled([
-      fetchDeviceProviders(id, () => read(() => options.readProviders(id))).then(() => {
+      readGroups && refreshObservedHostModelGroups(id, current),
+      providers && fetchDeviceProviders(id, () => read(catalog || hasDeviceProvidersConsumers(id), () => options.readProviders(id))).then(() => {
         if (!disposed && getDeviceProvidersGen(id) === providerGeneration) markDeviceFetchEpoch(id, epoch);
       }),
-      ...(['claude-code', 'codex', 'pi'] as const).map(async (agent) => {
-        const raw = await fetchAgentCapabilities(id, agent, () => read(() => options.readCapabilities(id, agent)));
+      ...agents.map(async (agent) => {
+        const raw = await fetchAgentCapabilities(id, agent, () => read(catalog || hasAgentCapabilitiesConsumers(id, agent), () => options.readCapabilities(id, agent)));
         const normalized = normalizeMobileAgentCapabilities(raw);
         if (!disposed && normalized) commitAgentCapabilities(id, agent, generation, normalized, raw);
       }),
     ]);
     // A gate may close while a cache read waits for an older in-flight read.
     // Retain that invalidation too; ordinary read errors keep existing policy.
-    return { retry: !disposed && options.canRead?.(id) === false };
+    const retry = !disposed && devices.get(id) === work && options.canRead?.(id) === false;
+    if (retry) {
+      work.catalog ||= catalog;
+      work.observed ||= observed;
+      work.groups ||= groups;
+    }
+    return { retry };
   });
   return {
-    deviceIds(): readonly string[] { return [...devices]; },
+    deviceIds(): readonly string[] { return [...devices.keys()]; },
     wake(deviceId?: string) {
       if (disposed) return;
-      for (const id of deviceId ? [deviceId] : devices) {
+      for (const id of deviceId ? [deviceId] : devices.keys()) {
         // Resume only accepted work. Do not invalidate a healthy cache or
         // resurrect cancellation. Include running attempts so a recovery
         // racing their settlement cannot leave a newly installed retry asleep.
@@ -66,10 +89,20 @@ export function createDeviceCatalogRefresh(options: {
           && scheduler.getSnapshot(id).phase !== 'idle') scheduler.request(id);
       }
     },
-    notify(id: string) {
+    notify(id: string, kind: CatalogChange = 'catalog') {
       if (disposed) return;
-      devices.add(id);
-      invalidateForRefresh(id); // Immediately fence responses already on the wire while keeping display snapshots.
+      invalidateDeviceProvidersForRefresh(id);
+      if (kind === 'groups') {
+        invalidateHostModelGroups(id);
+        if (!hasDeviceProvidersConsumers(id) && !hasHostModelGroupsConsumers(id)) return;
+      } else {
+        markAgentCapabilitiesStaleForDevice(id);
+        if (kind === 'observed' && !hasDeviceProvidersConsumers(id) && !catalogAgents.some(agent => hasAgentCapabilitiesConsumers(id, agent))) return;
+      }
+      const work = devices.get(id) ?? { catalog: false, observed: false, groups: false, touchedCapabilities: false };
+      work[kind] = true;
+      if (kind !== 'groups') work.touchedCapabilities = true;
+      devices.set(id, work);
       if (queued.has(id)) return;
       // Separate socket callbacks from the same burst need a bounded batching
       // window, not just a microtask. Further notifications never extend it.
@@ -83,22 +116,20 @@ export function createDeviceCatalogRefresh(options: {
       clearTimeout(queued.get(id));
       queued.delete(id);
       scheduler.cancel(id);
-      if (devices.delete(id)) invalidateHard(id);
+      forget(id);
     },
     clear() {
       for (const timer of queued.values()) clearTimeout(timer);
       queued.clear();
       scheduler.clear();
-      for (const id of devices) invalidateHard(id);
-      devices.clear();
+      for (const id of devices.keys()) forget(id);
     },
     dispose() {
       disposed = true;
       for (const timer of queued.values()) clearTimeout(timer);
       queued.clear();
       scheduler.clear();
-      for (const id of devices) invalidateHard(id);
-      devices.clear();
+      for (const id of devices.keys()) forget(id);
     },
   };
 }
