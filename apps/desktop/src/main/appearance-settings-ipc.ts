@@ -45,6 +45,13 @@ import {
   readCompanionWallpapers,
   resetCompanionWallpaper,
 } from './companion-wallpaper-settings.js';
+import {
+  deleteCompanionWallpaper,
+  importCompanionCustomWallpaper,
+  importCustomWallpaper,
+  removeCompanionCustomWallpaper,
+  removeCustomWallpaper,
+} from './custom-wallpaper.js';
 import { parseThemeSelection } from '../shared/appearanceDefinition.js';
 import { APPEARANCE_RESET_FIELDS, appearanceResetPatch } from './appearance/definition.js';
 import { applyDockIcon } from './app-icon.js';
@@ -114,7 +121,6 @@ export function registerAppearanceSettingsIpc(): void {
     const parent = BrowserWindow.fromWebContents(event.sender);
     if (!parent) throwIpcError('INVALID_PARAMS', 'Wallpaper picker requires an application window');
     try {
-      const { importCustomWallpaper } = await import('./custom-wallpaper.js');
       if (!(await importCustomWallpaper(parent))) return null;
       const settings = readAppearanceSettings();
       broadcast(settings);
@@ -130,7 +136,6 @@ export function registerAppearanceSettingsIpc(): void {
   ipcMain.handle('appearance-settings:remove-wallpaper', async (event) => {
     assertTrustedAppRendererEvent(event);
     try {
-      const { removeCustomWallpaper } = await import('./custom-wallpaper.js');
       await removeCustomWallpaper();
       const settings = readAppearanceSettings();
       broadcast(settings);
@@ -213,7 +218,6 @@ export function registerAppearanceSettingsIpc(): void {
     const parent = BrowserWindow.fromWebContents(event.sender);
     if (!parent) throwIpcError('INVALID_PARAMS', 'Wallpaper picker requires an application window');
     try {
-      const { importCompanionCustomWallpaper } = await import('./custom-wallpaper.js');
       const map = await importCompanionCustomWallpaper(parent, key);
       if (!map) return null;
       broadcastCompanionWallpapers(map);
@@ -232,7 +236,6 @@ export function registerAppearanceSettingsIpc(): void {
       throwIpcError('INVALID_PARAMS', 'Invalid buddy wallpaper key');
     }
     try {
-      const { removeCompanionCustomWallpaper } = await import('./custom-wallpaper.js');
       const map = await removeCompanionCustomWallpaper(key);
       broadcastCompanionWallpapers(map);
       return map;
@@ -247,7 +250,6 @@ export function registerAppearanceSettingsIpc(): void {
       throwIpcError('INVALID_PARAMS', 'Invalid buddy wallpaper key');
     }
     try {
-      const { deleteCompanionWallpaper } = await import('./custom-wallpaper.js');
       const map = await deleteCompanionWallpaper(key);
       broadcastCompanionWallpapers(map);
     } catch {

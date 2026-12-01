@@ -51,9 +51,6 @@ export interface WallpaperPickerCardProps {
   onRemoveWallpaper: () => Promise<void>;
   ariaLabel: string;
   followAppOption?: WallpaperFollowAppOption;
-  cardId?: string;
-  tileSettingId?: string;
-  controlsSettingId?: string;
   idPrefix?: string;
   busy?: boolean;
   onBusyChange?: (busy: boolean) => void;
@@ -65,9 +62,6 @@ export function WallpaperPickerCard({
   onRemoveWallpaper,
   ariaLabel,
   followAppOption,
-  cardId,
-  tileSettingId,
-  controlsSettingId,
   idPrefix = 'wallpaper',
   busy: externalBusy,
   onBusyChange,
@@ -194,7 +188,7 @@ export function WallpaperPickerCard({
   const blurHintId = `${idPrefix}-blur-hint`;
 
   return (
-    <SettingsCard id={cardId}>
+    <SettingsCard>
       <SettingsBlock className="flex flex-col gap-4">
         <div
           className="grid grid-cols-[repeat(auto-fill,minmax(6rem,1fr))] gap-2"
@@ -229,7 +223,7 @@ export function WallpaperPickerCard({
                 }
               >
                 <button
-                  data-setting-id={tileSettingId}
+                  data-setting-id={appearanceSettings.wallpaperTitle.id}
                   ref={(button) => {
                     if (button) buttons.current.set(id, button);
                     else buttons.current.delete(id);
@@ -403,7 +397,7 @@ export function WallpaperPickerCard({
 
         <div className="flex flex-wrap items-center gap-3">
           <Button
-            data-setting-id={controlsSettingId}
+            data-setting-id={appearanceSettings.wallpaperCustomChoose.id}
             variant="secondary"
             type="button"
             disabled={busy}
@@ -416,7 +410,7 @@ export function WallpaperPickerCard({
           </Button>
           {customWallpaperUrl && (
             <Button
-              data-setting-id={controlsSettingId}
+              data-setting-id={appearanceSettings.wallpaperCustomChoose.id}
               variant="secondary"
               tone="danger"
               type="button"
@@ -450,7 +444,7 @@ export function WallpaperPickerCard({
               hint={t('settings.appearance.wallpaper.motionHint')}
               trailing={
                 <SegmentedControl
-                  data-setting-id={controlsSettingId}
+                  data-setting-id={appearanceSettings.wallpaperCustomChoose.id}
                   aria-label={t('settings.appearance.wallpaper.motionLabel')}
                   value={wallpaperMotion}
                   onValueChange={setMotion}
@@ -473,7 +467,7 @@ export function WallpaperPickerCard({
                 )}
               </span>
               <Slider
-                data-setting-id={controlsSettingId}
+                data-setting-id={appearanceSettings.wallpaperCustomChoose.id}
                 min={APPEARANCE_LIMITS.wallpaperVisibility.min}
                 max={APPEARANCE_LIMITS.wallpaperVisibility.max}
                 step={APPEARANCE_LIMITS.wallpaperVisibility.step}
@@ -515,7 +509,7 @@ export function WallpaperPickerCard({
                     )}
                   </span>
                   <Slider
-                    data-setting-id={controlsSettingId}
+                    data-setting-id={appearanceSettings.wallpaperCustomChoose.id}
                     min={APPEARANCE_LIMITS.wallpaperBlur.min}
                     max={APPEARANCE_LIMITS.wallpaperBlur.max}
                     step={APPEARANCE_LIMITS.wallpaperBlur.step}
@@ -556,7 +550,7 @@ export function WallpaperPickerCard({
               hint={t('settings.appearance.wallpaper.desktopBlurSwitchHint')}
               trailing={
                 <Switch
-                  data-setting-id={controlsSettingId}
+                  data-setting-id={appearanceSettings.wallpaperCustomChoose.id}
                   checked={visibility > 0 && Boolean(wallpaperBlur)}
                   disabled={visibility === 0}
                   onCheckedChange={(checked) => setBlur(checked ? lastBlur : 0)}
@@ -629,17 +623,16 @@ export function WallpaperSection() {
         </Button>
       }
     >
-      <WallpaperPickerCard
-        controller={controller}
-        onImportWallpaper={onImportWallpaper}
-        onRemoveWallpaper={onRemoveWallpaper}
-        ariaLabel={t('settings.appearance.wallpaper.aria')}
-        cardId={appearanceSettings.wallpaperCustomChoose.targetId}
-        tileSettingId={appearanceSettings.wallpaperTitle.id}
-        controlsSettingId={appearanceSettings.wallpaperCustomChoose.id}
-        busy={busy}
-        onBusyChange={setBusy}
-      />
+      <div id={appearanceSettings.wallpaperCustomChoose.targetId}>
+        <WallpaperPickerCard
+          controller={controller}
+          onImportWallpaper={onImportWallpaper}
+          onRemoveWallpaper={onRemoveWallpaper}
+          ariaLabel={t('settings.appearance.wallpaper.aria')}
+          busy={busy}
+          onBusyChange={setBusy}
+        />
+      </div>
     </SettingsSection>
   );
 }

@@ -4,7 +4,6 @@ import { X } from 'lucide-react';
 import { matchPath, useBlocker, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
-import { cn } from '@/lib/utils';
 
 import { BotPronounProvider, useBotTranslation } from './botPronounContext';
 import { BotSettings } from './BotsHomeView';
@@ -143,13 +142,10 @@ export function BotSettingsDrawer() {
   return (
     <Dialog.Root open={open} onOpenChange={(next) => !next && close()}>
       <Dialog.Portal>
-        {/* Keep portaled controls inside the overlay’s React tree so its scroll lock allows them.
-            Drop scrim blur/dimming while editing wallpaper so live changes across the app are clear. */}
+        {/* Keep portaled controls inside the overlay’s React tree so its scroll lock allows them. */}
         <Dialog.Overlay
-          className={cn(
-            'fixed inset-0 z-modal',
-            wallpaperPreviewOpen ? 'bg-transparent' : 'modal-scrim',
-          )}
+          className="fixed inset-0 z-modal modal-scrim"
+          data-wallpaper-preview={wallpaperPreviewOpen || undefined}
         >
           <Dialog.Content
             aria-describedby={undefined}
