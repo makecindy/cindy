@@ -20,6 +20,12 @@ import { CompanionSettingsRow as ContextSheetRow } from './CompanionSettingsRow'
 import { CompanionChoice } from './CompanionChoice';
 import { CompanionSheet } from './CompanionSheet';
 import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import {
+  companionWallpaperKey,
+  supportsAppWallpaper,
+  useClearCompanionWallpaper,
+  useCompanionWallpaperSummary,
+} from '@/theme/wallpaper';
 import { CompanionModelChain, CompanionModelPicker, readCompanionModelChain } from './CompanionModelChain';
 import { CompanionCreateNativeView } from './CompanionCreateNativeView';
 import { CompanionPortraitPicker, randomCompanionPortrait } from './CompanionPortraitPicker';
@@ -50,6 +56,8 @@ export interface CompanionProfileSheetProps {
   deviceId: string;
   deviceName: string;
   online: boolean;
+  /** Cloud companions keep a device-independent buddy wallpaper key. */
+  isCloudCompanion?: boolean;
   onDeleted?: () => void;
   beginDeletion?: () => () => void;
   onOpenSearch?: () => void;
@@ -71,6 +79,13 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const screenFocused = useIsFocused();
   const pendingTask = useRef<string | null>(null);
   const pendingDeleted = useRef<string | null>(null);
+  const pendingWallpaper = useRef<{ key: string; name: string } | null>(null);
+  const wallpaperKey =
+    resource?.ref.kind === 'bot'
+      ? companionWallpaperKey(resource.ref.id, deviceId, props.isCloudCompanion)
+      : null;
+  const wallpaperSummary = useCompanionWallpaperSummary(wallpaperKey);
+  const clearCompanionWallpaper = useClearCompanionWallpaper();
   const { invoke, openLink } = useDeviceLink();
   const { accountGeneration } = useAuth();
   const styles = useThemedStyles(makeStyles);
@@ -207,6 +222,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       setConfirmation(null); setEditing(false); setModelSelection(false);
       if (target.id === 'delete') {
         deletionAccepted = true;
+        if (wallpaperKey) void clearCompanionWallpaper(wallpaperKey).catch(() => undefined);
         pendingDeleted.current = toast?.kind === 'toast' ? label(toast.message) : t('devices.companionProfile.deleteSucceeded');
         setDeleted(true);
         onClose();
@@ -355,6 +371,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     if (modelStage === 'closing-profile') { setModelStage('picker'); return; }
     if (modelStage === 'closing-profile-voice') { setModelStage('voice'); return; }
     const taskId = pendingTask.current; pendingTask.current = null;
+    const wallpaperTarget = pendingWallpaper.current; pendingWallpaper.current = null;
     const deletionNotice = pendingDeleted.current;
     pendingDeleted.current = null;
     if (deletionNotice) {
@@ -363,8 +380,24 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       return;
     }
     props.onClosed?.();
+    if (wallpaperTarget) {
+      router.push({
+        pathname: '/settings/wallpaper',
+        params: { companionKey: wallpaperTarget.key, companionName: wallpaperTarget.name },
+      });
+      return;
+    }
     if (taskId) router.push({ pathname: '/sessions/[sessionId]', params: { sessionId: taskId, deviceId } });
   };
+  const wallpaperValue = wallpaperSummary.customized && wallpaperSummary.selected
+    ? t(`settings.appearance.wallpaper.options.${wallpaperSummary.selected}`)
+    : t('settings.appearance.wallpaper.followApp');
+  const openWallpaper = supportsAppWallpaper(Platform.OS) && wallpaperKey
+    ? () => {
+        pendingWallpaper.current = { key: wallpaperKey, name };
+        onClose();
+      }
+    : undefined;
   const openVoiceSettings = resource?.ref.kind === 'bot' ? () => setModelStage('closing-profile-voice') : undefined;
   const voiceSettingsSheet = resource?.ref.kind === 'bot' ? (
     <MobileVoiceSettingsSheet
@@ -405,6 +438,8 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     onClose={dismiss} onClosed={afterClosed} onBack={page !== 'home' || confirmation ? () => void leave(false) : undefined}
     onOpen={open}
     onOpenVoice={openVoiceSettings}
+    onOpenWallpaper={openWallpaper}
+    wallpaperValue={openWallpaper ? wallpaperValue : undefined}
     onChange={changeValues}
     onSubmit={(target, confirmed) => { void submit(target, confirmed); }}
     onConfirm={confirm}
