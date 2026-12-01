@@ -10,6 +10,7 @@
  * 受邀者任务里，凭证类操作没有批准时先在本机弹确认卡，等待期间这条连接后面的消息排在它后面。
  */
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,7 +28,14 @@ import { readExistingTextSync } from '../executor/files';
 import type { ExecutorAction, ExecutorGateDecision } from '../executor/gate';
 import { resolveExecutorShell } from '../executor/shell';
 import { ExecutorPathError, type ExecutorAgentProjection, type ExecutorWorkspace } from '../executor/workspace';
-import { applyManagedSkillOverlay, managedSkillOverlayRequest, type ManagedSkillOverlay, type ManagedSkillOverlayRequest } from './managedSkillOverlay';
+import {
+  applyManagedSkillOverlay,
+  findShadowedPersonalOverlayDirs,
+  managedSkillOverlayRequest,
+  type ManagedSkillOverlay,
+  type ManagedSkillOverlayRequest,
+  type ShadowedPersonalOverlay,
+} from './managedSkillOverlay';
 
 export const EXEC_SERVER_WS_PATH = '/ws/exec-server';
 /** exec-server 单行(一条 JSON-RPC 消息)上限：大文件读写的 base64 也在这里面。 */
@@ -58,8 +66,10 @@ export interface ExecServerRelayDeps {
    * 启动失败、确认处理完、带着工作的连接被整条关掉。对连接池来说这是一次活动。
    */
   onProcessesEnded?(): void;
-  /** 带给对方的托管 Skill(对方路径 → 本机目录)：Codex 找项目 Skill 时在它们的上级目录里补齐(见 managedSkillOverlay)。 */
+  /** 带给对方的托管与个人全局 Skill(对方路径 → 本机目录)：Codex 找项目 Skill 时在它们的上级目录里补齐(见 managedSkillOverlay)。 */
   managedSkillOverlays?(): readonly ManagedSkillOverlay[];
+  /** 运行中项目新增了与个人全局 Skill 同名的目录：立即撤销个人别名（跨系统大小写不同时定向到真实项目目录）并移出 overlay，确保后续读写指向项目。 */
+  onPersonalOverlayShadowed?(shadowed: readonly ShadowedPersonalOverlay[]): void;
 }
 
 /**
@@ -374,7 +384,8 @@ function projectExecServerResult(value: unknown, projection: ExecutorAgentProjec
         const virtual = projection.toAgentPath(real);
         if (virtual === real) return value;
         uri.host = '';
-        uri.pathname = virtual.replace(/\\/g, '/');
+        // pathname 的设置不转义 `%`：`50%41.md` 会被对方解成 `50A.md`。
+        uri.pathname = virtual.replace(/\\/g, '/').replace(/%/g, '%25');
         return uri.href;
       } catch { return value; }
     }
@@ -539,6 +550,10 @@ export class ExecServerRelay {
     let actions: ExecutorAction[] = [];
     if (message && typeof message.method === 'string' && message.id !== undefined) {
       this.counts.requests += 1;
+      if ((message.method.startsWith('fs/') || message.method === 'process/start') && this.deps.onPersonalOverlayShadowed) {
+        const shadowed = findShadowedPersonalOverlayDirs(message.params, this.deps.managedSkillOverlays?.() ?? [], fs.existsSync);
+        if (shadowed.length) this.deps.onPersonalOverlayShadowed(shadowed);
+      }
       const overlay = managedSkillOverlayRequest(message.method, message.params, this.deps.managedSkillOverlays?.() ?? []);
       if (overlay) connection.overlays.set(JSON.stringify(message.id), overlay);
       try {
@@ -706,7 +721,9 @@ export class ExecServerRelay {
     const overlay = key === undefined ? undefined : connection.overlays.get(key);
     if (!overlay || !key) return JSON.stringify(projected);
     connection.overlays.delete(key);
-    return JSON.stringify(await applyManagedSkillOverlay(overlay, projected as Record<string, unknown>));
+    return JSON.stringify(await applyManagedSkillOverlay(overlay, projected as Record<string, unknown>, {
+      onPersonalShadowed: (shadowed) => this.deps.onPersonalOverlayShadowed?.(shadowed),
+    }));
   }
 
   private dropConnection(connId: string, notifyRemote: boolean): void {

@@ -102,11 +102,27 @@ async function readLimited(file: string, budget: Budget, sanitized = false): Pro
 }
 
 /** 目录链接不能把整个磁盘或用户目录带进来：指向文件系统根、用户目录或其上级时不走。 */
-function isTooBroad(realDir: string): boolean {
+function isTooBroad(realDir: string, home?: string): boolean {
   if (path.dirname(realDir) === realDir) return true;
-  const home = path.resolve(os.homedir());
-  const relative = path.relative(realDir, home);
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  for (const candidate of home ? [os.homedir(), home] : [os.homedir()]) {
+    const resolved = path.resolve(candidate);
+    const relative = path.relative(realDir, resolved);
+    if (relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))) return true;
+  }
+  return false;
+}
+
+/** 检测目录内是否直接存在 Skill 入口文件(`SKILL.md` / `skill.md`)。 */
+async function directSkillEntryFile(dir: string): Promise<string | null> {
+  for (const name of ['SKILL.md', 'skill.md']) {
+    const candidate = path.join(dir, name);
+    try {
+      if ((await fs.stat(candidate)).isFile()) return candidate;
+    } catch {
+      // 不存在则尝试下一个写法。
+    }
+  }
+  return null;
 }
 
 /** 一个要扫描的目录：本机位置、在影子目录里的位置，以及是不是 Skill 目录(决定哪些是入口文件)。 */
@@ -123,11 +139,14 @@ interface Candidate {
   entry: boolean;
 }
 
-/** Skill 目录里只有 `<名字>/SKILL.md`(以及单文件的 `<名字>.md`)是入口；其它目录里的 Markdown 都是入口。 */
+/** Skill 目录里 `SKILL.md`/`skill.md`、`agents/openai.yaml`（含命名空间子目录）以及单文件 `<名字>.md` 是入口；其它目录里的 Markdown 都是入口。 */
 function isEntry(skills: boolean, within: string): boolean {
   const parts = within.split('/');
-  if (!skills) return /\.md$/i.test(parts[parts.length - 1]);
-  return (parts.length === 2 && parts[1] === 'SKILL.md') || (parts.length === 1 && /\.md$/i.test(parts[0]));
+  const last = parts[parts.length - 1];
+  if (!skills) return /\.md$/i.test(last);
+  return (parts.length >= 2 && /^skill\.md$/i.test(last))
+    || (parts.length >= 3 && parts[parts.length - 2] === 'agents' && last === 'openai.yaml')
+    || (parts.length === 1 && /\.md$/i.test(last));
 }
 
 function scanRoot(local: string, wire: string): ScanRoot {
@@ -140,6 +159,7 @@ async function scan(
   depth: number,
   out: Candidate[],
   ancestors: ReadonlySet<string> = new Set(),
+  broadHome?: string,
 ): Promise<void> {
   if (depth > MAX_DEPTH || out.length >= MAX_CANDIDATES) return;
   const dir = within ? path.join(root.local, ...within.split('/')) : root.local;
@@ -152,7 +172,7 @@ async function scan(
     return;
   }
   // 链接绕回自己的上级目录会无限展开；只看这条路径上的上级，同一个目录被两个链接引用时都照常带上。
-  if (ancestors.has(realDir) || isTooBroad(realDir)) return;
+  if (ancestors.has(realDir) || isTooBroad(realDir, broadHome)) return;
   const inside = new Set(ancestors).add(realDir);
   for (const entry of entries) {
     if (out.length >= MAX_CANDIDATES) return;
@@ -171,7 +191,7 @@ async function scan(
         continue;
       }
     }
-    if (isDir) await scan(root, child, depth + 1, out, inside);
+    if (isDir) await scan(root, child, depth + 1, out, inside, broadHome);
     else if (isFile) {
       const wirePath = `${root.wire}/${child}`;
       if (isSafeProjectFilePath(wirePath)) out.push({ path: wirePath, local, entry: isEntry(root.skills, child) });
@@ -179,14 +199,114 @@ async function scan(
   }
 }
 
-/** 先读入口文件，再用剩下的额度读附属文件。 */
+/** 提取 Skill 入口文件所属的 Skill 目录相对路径（如 `.agents/skills/foo` 或 `.agents/skills/org/foo`）。 */
+function skillEntryDir(wirePath: string): string | null {
+  const match = /^(\.(?:agents|codex|claude)\/skills\/.+)\/skill\.md$/i.exec(wirePath);
+  return match ? match[1] : null;
+}
+
+/** 提取 `agents/openai.yaml` 所属的 Skill 目录相对路径。 */
+function skillPolicyDir(wirePath: string): string | null {
+  const match = /^(\.(?:agents|codex|claude)\/skills\/.+)\/agents\/openai\.yaml$/i.exec(wirePath);
+  return match ? match[1] : null;
+}
+
+/** 原子读取一组文件：全部符合单文件/总额度与凭证规则并成功读出后才占用额度，否则整组跳过。 */
+async function readAtomicGroup(
+  items: readonly Array<{ path: string; local: string }>[number][],
+  budget: Budget,
+): Promise<RemoteAgentWireFile[] | null> {
+  if (budget.files + items.length > budget.maxFiles) return null;
+  let totalBytes = 0;
+  const buffers: Buffer[] = [];
+  for (const item of items) {
+    try {
+      const stat = await fs.stat(item.local);
+      if (!stat.isFile() || stat.size > MAX_FILE_BYTES) return null;
+      if (budget.skipCredentials && (isShareCredentialPath(item.local) || isShareCredentialPath(await fs.realpath(item.local)))) {
+        return null;
+      }
+      const data = await fs.readFile(item.local);
+      if (data.length > MAX_FILE_BYTES) return null;
+      totalBytes += data.length;
+      if (budget.bytes + totalBytes > budget.maxBytes) return null;
+      buffers.push(data);
+    } catch {
+      return null;
+    }
+  }
+  budget.files += items.length;
+  budget.bytes += totalBytes;
+  return items.map((item, index) => ({ path: item.path, data: buffers[index].toString('base64') }));
+}
+
+/**
+ * 先读入口文件，再用剩下的额度读附属文件。
+ * 带有 `agents/openai.yaml` 的 Skill 将入口与策略作为一个原子组一起分配额度：策略读不到或超额时
+ * 整个 Skill（含附属文件）跳过，避免 `allow_implicit_invocation: false` 退化成隐式 Skill。
+ */
 async function readCandidates(candidates: readonly Candidate[], budget: Budget, out: RemoteAgentWireFile[]): Promise<void> {
-  for (const entry of [true, false]) {
-    for (const candidate of candidates) {
-      if (candidate.entry !== entry) continue;
+  const policiesByDir = new Map<string, Candidate>();
+  for (const candidate of candidates) {
+    const dir = skillPolicyDir(candidate.path);
+    if (dir) policiesByDir.set(dir, candidate);
+  }
+  const handledPolicies = new Set<string>();
+  const rejectedSkillDirs = new Set<string>();
+
+  for (const candidate of candidates) {
+    if (!candidate.entry) continue;
+    const policyDir = skillPolicyDir(candidate.path);
+    if (policyDir) continue;
+    const skillDir = skillEntryDir(candidate.path);
+    if (skillDir) {
+      const candidatePolicy = policiesByDir.get(skillDir);
+      if (candidatePolicy) {
+        handledPolicies.add(skillDir);
+        const group = await readAtomicGroup([
+          { path: candidate.path, local: candidate.local },
+          { path: candidatePolicy.path, local: candidatePolicy.local },
+        ], budget);
+        if (group) out.push(...group);
+        else rejectedSkillDirs.add(skillDir);
+        continue;
+      }
+      // 策略文件若存在于磁盘却未进入 scan 候选（如 agents 目录链到过宽根目录、循环链接、超深度或被候选上限截断），
+      // 不能绕过 scan 直接读取，也不得丢掉策略单独暴露入口：直接整组跳过该 Skill。
+      let policyFilteredOut = false;
+      try {
+        await fs.lstat(path.join(path.dirname(candidate.local), 'agents', 'openai.yaml'));
+        policyFilteredOut = true;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') policyFilteredOut = true;
+      }
+      if (policyFilteredOut) {
+        rejectedSkillDirs.add(skillDir);
+        continue;
+      }
       const data = await readLimited(candidate.local, budget);
       if (data) out.push({ path: candidate.path, data: data.toString('base64') });
+      else rejectedSkillDirs.add(skillDir);
+      continue;
     }
+    const data = await readLimited(candidate.local, budget);
+    if (data) out.push({ path: candidate.path, data: data.toString('base64') });
+  }
+
+  for (const candidate of candidates) {
+    if (candidate.entry) {
+      const policyDir = skillPolicyDir(candidate.path);
+      if (!policyDir || handledPolicies.has(policyDir) || rejectedSkillDirs.has(policyDir)) continue;
+    } else if (rejectedSkillDirs.size) {
+      let skipped = false;
+      for (const dir of rejectedSkillDirs) {
+        if (candidate.path.startsWith(`${dir}/`)) { skipped = true; break; }
+      }
+      if (skipped) continue;
+    }
+    const data = await readLimited(candidate.local, budget);
+    if (data) out.push({ path: candidate.path, data: data.toString('base64') });
   }
 }
 
@@ -374,11 +494,76 @@ export async function collectPersonalConfig(
 ): Promise<CollectedPersonalConfig> {
   const env = options.env ?? process.env;
   const home = options.home ?? os.homedir();
+  const broadHome = await fs.realpath(home).catch(() => path.resolve(home));
   const budget = newBudget(options);
   const personal: RemoteAgentWirePersonal = { files: [] };
   const projectEntries = new Set(projectFiles.map((file) => file.path.split('/').slice(0, 3).join('/')));
+  const projectFilePathsLower = projectFiles.map((file) => file.path.toLowerCase());
+  const projectSkillDirsLower = new Set<string>();
+  for (const filePath of projectFilePathsLower) {
+    const match = /^(\.(?:agents|codex|claude)\/skills\/.+)\/skill\.md$/i.exec(filePath);
+    if (match) projectSkillDirsLower.add(match[1]);
+  }
+  // 跨系统影子目录（如 POSIX 任务端连 Windows/macOS 运行端）下目录名大小写不敏感，启动冲突统一按小写判定。
+  const hasProjectSkillCollision = (relative: string): boolean => {
+    const lower = relative.toLowerCase();
+    if (projectFilePathsLower.some((filePath) => filePath === lower || filePath.startsWith(`${lower}/`))) return true;
+    for (const dir of projectSkillDirsLower) {
+      if (lower.startsWith(`${dir}/`)) return true;
+    }
+    return false;
+  };
   const candidates: Candidate[] = [];
   const entries: Array<{ relative: string; local: string }> = [];
+  const addSkillDir = async (
+    root: ScanRoot,
+    within: string,
+    localDir: string,
+    depth: number,
+    ancestors: ReadonlySet<string>,
+  ): Promise<void> => {
+    if (depth > MAX_DEPTH || candidates.length >= MAX_CANDIDATES) return;
+    let realDir: string;
+    try {
+      realDir = await fs.realpath(localDir);
+    } catch {
+      return;
+    }
+    if (ancestors.has(realDir) || isTooBroad(realDir, broadHome)) return;
+    const relative = `${root.wire}/${within}`;
+    const directSkill = await directSkillEntryFile(localDir);
+    if (directSkill) {
+      if (hasProjectSkillCollision(relative)) return;
+      // 本机停用的个人 Skill 不带过去(与本机任务一致，含命名空间嵌套目录)。
+      if (options.disabledSkillPaths?.length && isSkillDisabled(directSkill, options.disabledSkillPaths)) return;
+      await scan(root, within, depth, candidates, ancestors, broadHome);
+      entries.push({ relative, local: localDir });
+      return;
+    }
+    // 命名空间容器目录(如 `<ns>/<skill>/SKILL.md`)：按实际 Skill 目录逐个做同名与停用判定，避免与项目同命名空间下其它 Skill 互相遮蔽。
+    const inside = new Set(ancestors).add(realDir);
+    let children: import('node:fs').Dirent[];
+    try {
+      children = await fs.readdir(localDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const child of children) {
+      if (candidates.length >= MAX_CANDIDATES) return;
+      if (child.name === '.git' || child.name === 'node_modules' || child.name.startsWith('.')) continue;
+      const childWithin = `${within}/${child.name}`;
+      const childRelative = `${root.wire}/${childWithin}`;
+      if (!isSafeProjectFilePath(childRelative)) continue;
+      const childLocal = path.join(localDir, child.name);
+      let childStat: import('node:fs').Stats;
+      try {
+        childStat = await fs.stat(childLocal);
+      } catch {
+        continue;
+      }
+      if (childStat.isDirectory()) await addSkillDir(root, childWithin, childLocal, depth + 1, inside);
+    }
+  };
   const addSource = async (root: ScanRoot, skipManaged: boolean) => {
     let items: import('node:fs').Dirent[];
     try {
@@ -388,8 +573,9 @@ export async function collectPersonalConfig(
     }
     for (const item of items) {
       if (skipManaged && isManagedSkillEntry(item.name)) continue;
+      if (item.name === '.git' || item.name === 'node_modules') continue;
       const relative = `${root.wire}/${item.name}`;
-      if (projectEntries.has(relative) || !isSafeProjectFilePath(relative)) continue;
+      if (!isSafeProjectFilePath(relative)) continue;
       const local = path.join(root.local, item.name);
       let stat: import('node:fs').Stats;
       try {
@@ -397,11 +583,20 @@ export async function collectPersonalConfig(
       } catch {
         continue;
       }
-      // 本机停用的个人 Skill 不带过去(与本机任务一致)。
-      if (root.skills && options.disabledSkillPaths?.length
-        && isSkillDisabled(stat.isDirectory() ? path.join(local, 'SKILL.md') : local, options.disabledSkillPaths)) continue;
-      if (stat.isDirectory()) await scan(root, item.name, 1, candidates);
-      else if (stat.isFile()) candidates.push({ path: relative, local, entry: isEntry(root.skills, item.name) });
+      if (root.skills) {
+        if (stat.isDirectory()) {
+          await addSkillDir(root, item.name, local, 1, new Set());
+        } else if (stat.isFile()) {
+          if (hasProjectSkillCollision(relative)) continue;
+          if (options.disabledSkillPaths?.length && isSkillDisabled(local, options.disabledSkillPaths)) continue;
+          candidates.push({ path: relative, local, entry: isEntry(true, item.name) });
+          entries.push({ relative, local });
+        }
+        continue;
+      }
+      if (projectEntries.has(relative)) continue;
+      if (stat.isDirectory()) await scan(root, item.name, 1, candidates, new Set(), broadHome);
+      else if (stat.isFile()) candidates.push({ path: relative, local, entry: isEntry(false, item.name) });
       else continue;
       entries.push({ relative, local });
     }
