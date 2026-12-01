@@ -458,6 +458,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     dirs: string[];
     root: string | null | undefined;
   } | undefined;
+  const clientsWithUnconfirmedExtraDirs = new WeakSet<RemoteAgentRunClient>();
   let extraDirsSequence = 0;
   let pendingExtraDirs = 0;
 
@@ -644,11 +645,22 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
         confirmedExtraDirs = undefined;
         const sequence = ++extraDirsSequence;
         const canConfirm = pendingExtraDirs++ === 0;
+        let dispatched = false;
         try {
-          await live.call('setExtraDirs', [virtualDirs, virtualRoot]);
-          if (canConfirm && sequence === extraDirsSequence) {
+          await live.callWithId(deps.newId(), 'setExtraDirs', [virtualDirs, virtualRoot], undefined, () => {
+            dispatched = true;
+          });
+          if (canConfirm && sequence === extraDirsSequence && !clientsWithUnconfirmedExtraDirs.has(live)) {
             confirmedExtraDirs = { client: live, dirs: virtualDirs, root: virtualRoot };
           }
+        } catch (error) {
+          const transport = error instanceof DeviceLinkError ? error : error instanceof Error ? error.cause : undefined;
+          const notWritten = transport instanceof DeviceLinkError && transport.inFlight === false;
+          if (dispatched && !notWritten && !(error instanceof RemoteAgentRemoteError)) {
+            // A later acknowledgement (even for rollback) cannot order this write.
+            clientsWithUnconfirmedExtraDirs.add(live);
+          }
+          throw error;
         } finally {
           pendingExtraDirs -= 1;
         }
