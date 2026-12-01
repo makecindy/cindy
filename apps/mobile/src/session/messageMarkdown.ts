@@ -403,7 +403,7 @@ export function parseMobileMarkdownDocument(
     return advanceHtmlCommentState(parts.join(''), inComment);
   };
 
-  const advanceDocumentCommentState = (line: string, inComment: boolean, initialEnd = referenceHtmlEnd) => {
+  const advanceDocumentCommentState = (line: string, inComment: boolean, initialEnd = referenceHtmlEnd, htmlLine = line) => {
     if (!hasReferenceContext) return advanceHtmlCommentState(line, inComment);
     // A blank-line-terminated HTML block owns its contents, including any
     // comment or raw tag opener that would otherwise survive the blank line.
@@ -415,7 +415,7 @@ export function parseMobileMarkdownDocument(
     }
     if (initialEnd?.test(line)) referenceHtmlEnd = undefined;
     if (!inComment && !initialEnd) {
-      const end = referenceRawHtmlEnd(line);
+      const end = referenceRawHtmlEnd(htmlLine);
       if (end && !end.test(line)) referenceHtmlEnd = end;
     }
     const nextComment = advanceReferenceCommentState(line, inComment, initialEnd);
@@ -624,20 +624,24 @@ export function parseMobileMarkdownDocument(
       continue;
     }
     const lineStartsInComment = inHtmlComment;
-    const rawHtmlEnd = hasReferenceContext && !inHtmlComment && !referenceHtmlBlock
-      ? referenceLineHtmlEnd ?? referenceRawHtmlEnd(line) : undefined;
-    const opensInterruptingHtml = hasReferenceContext && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock
-      && (rawHtmlEnd || REFERENCE_BLOCK_HTML_PREFIX_RE.test(line) || /^ {0,3}<!--/.test(line));
-    if (opensInterruptingHtml && referenceListColumns.length) {
+    let htmlLine = line;
+    let rawHtmlEnd = referenceLineHtmlEnd;
+    if (hasReferenceContext && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock && /^[\t ]*</.test(line)) {
       const indent = leadingIndentColumns(line);
-      listHtmlIndent = referenceListColumns.filter(column => column <= indent).at(-1);
+      const owner = referenceListColumns.filter(column => column <= indent).at(-1);
+      if (owner !== undefined) {
+        // HTML indentation is relative to the innermost list content column.
+        htmlLine = ' '.repeat(Math.min(4, indent - owner)) + line.trimStart();
+      }
+      const followsOpenListItem = owner !== undefined && owner === referenceListColumns.at(-1)
+        && index > 0 && Boolean(lines[index - 1].trim()) && blocks.at(-1)?.type === 'list_item';
+      rawHtmlEnd = referenceRawHtmlEnd(htmlLine);
+      referenceHtmlBlock = !rawHtmlEnd && startsReferenceHtmlBlock(htmlLine, paragraph.length === 0 && !followsOpenListItem);
+      referenceBlockComment = !referenceHtmlBlock && /^ {0,3}<!--/.test(htmlLine);
+      if (rawHtmlEnd || referenceHtmlBlock || referenceBlockComment) listHtmlIndent = owner;
     }
-    if (hasReferenceContext && !inHtmlComment && !referenceHtmlBlock && !rawHtmlEnd
-      && startsReferenceHtmlBlock(line, paragraph.length === 0)) referenceHtmlBlock = true;
-    if (hasReferenceContext && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock
-      && /^ {0,3}<!--/.test(line)) referenceBlockComment = true;
     const wasBlockComment = referenceBlockComment;
-    inHtmlComment = advanceDocumentCommentState(line, inHtmlComment, referenceLineHtmlEnd);
+    inHtmlComment = advanceDocumentCommentState(line, inHtmlComment, referenceLineHtmlEnd, htmlLine);
     const closesBlockComment = wasBlockComment && !inHtmlComment;
     // Keep the existing rendering of separators; only end reference collection
     // before a valid root definition on the next physical line.

@@ -2673,11 +2673,17 @@ describe('root reference links and images', () => {
     const previous = parseMobileMarkdownIncremental(source.slice(0, -1));
     expect(parseMobileMarkdownIncremental(source, previous).blocks).toEqual(parseMobileMarkdown(source));
   });
-  it.each(['<div>', '<pre>', '<!-- open'])('ends list-owned HTML before a root definition on outdent: %s', opener => {
-    const source = '[site][s]\n\n- item\n  ' + opener + '\n  [s]: https://example.com/\n[s]: https://example.org/';
+  it.each([
+    ['- item\n  <div>', '  ', 3],
+    ['- item\n  <pre>', '  ', 3],
+    ['- item\n  <!-- open', '  ', 3],
+    ['- item\n\n  <span>', '  ', 4],
+    ['- parent\n  - child\n    <div>', '    ', 4],
+  ])('ends list-owned HTML before a root definition on outdent: %s', (content, indent, srcLine) => {
+    const source = '[site][s]\n\n' + content + '\n' + indent + '[s]: https://example.com/\n[s]: https://example.org/';
     const full = parseMobileMarkdownDocument(source);
     expect(full.blocks[0]).toMatchObject({ inlines: [{ type: 'link', text: 'site', url: 'https://example.org/' }] });
-    expect(full.ranges.at(-1)).toEqual({ startLine: 3, endLineExclusive: 5 });
+    expect(full.ranges.at(-1)).toEqual({ startLine: srcLine, endLineExclusive: srcLine + 2 });
     let previous: ReturnType<typeof parseMobileMarkdownIncremental> | undefined;
     for (let end = 1; end <= source.length; end++) {
       previous = parseMobileMarkdownIncremental(source.slice(0, end), previous);
@@ -2685,6 +2691,10 @@ describe('root reference links and images', () => {
       expect(previous.blocks).toEqual(fresh.blocks);
       expect(previous.ranges).toEqual(fresh.ranges);
     }
+  });
+  it('does not let an ordinary standalone tag interrupt open list prose', () => {
+    const source = '[site][s]\n\n- item\n  <span>\n  [s]: https://example.com/\n[s]: https://example.org/';
+    expect(parseMobileMarkdown(source)[0]).toMatchObject({ inlines: [{ type: 'text', text: '[site][s]' }] });
   });
   it.each(['<![CDATA[\n<!--\n]]>', '<?pi\n<!--\n?>', '<pre>\n<!--\n</pre>', '<![CDATA[ <!-- ]]>', '<![CDATA[\n> content\n> <!--\n]]>', '<![CDATA[\n| first | second |\n| <!-- | value |\n]]>'])('does not let literal comments in raw markup hide outside definitions: %s', raw => {
     const source = '[site][s]\n\n'+raw+definitions;
