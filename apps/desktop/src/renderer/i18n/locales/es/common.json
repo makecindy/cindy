@@ -232,6 +232,7 @@
       "MIGRATION_TASK_RUNNING": "Detén la tarea antes de copiarla.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Otra tarea está usando este directorio. Detenla antes de volver a intentarlo.",
       "MIGRATION_TASK_UNSUPPORTED": "El tipo o estado actual de esta tarea no admite la copia a otra computadora.",
+      "MIGRATION_REMOTE_AGENT": "El Agent se ejecuta en otra computadora, por lo que actualmente no se puede copiar la tarea completa.",
       "MIGRATION_NO_MEMORY": "El historial de la tarea es demasiado grande para procesar una copia.",
       "MIGRATION_INCOMPLETE_CONTEXT": "El historial completo de la tarea no está disponible. Se detuvo la copia para no perder contexto.",
       "MIGRATION_EXTERNAL_LINK": "El proyecto contiene enlaces fuera de este directorio o cadenas de enlaces no compatibles. Los archivos fuente no se modifican.",

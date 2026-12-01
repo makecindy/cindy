@@ -230,6 +230,7 @@
       "MIGRATION_TASK_RUNNING": "请先停止任务再复制。",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "其他任务正在使用此目录，请停止后重试。",
       "MIGRATION_TASK_UNSUPPORTED": "此任务的类型或当前状态暂不支持跨电脑复制。",
+      "MIGRATION_REMOTE_AGENT": "Agent 在另一台电脑运行，暂时无法复制完整任务。",
       "MIGRATION_NO_MEMORY": "任务历史太大，超出了复制时能处理的上限。",
       "MIGRATION_INCOMPLETE_CONTEXT": "无法取得完整任务历史，已停止复制以免丢失上下文。",
       "MIGRATION_EXTERNAL_LINK": "项目包含指向目录外部的链接或暂不支持的链接链，源文件未改动。",

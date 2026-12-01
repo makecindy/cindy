@@ -230,6 +230,7 @@
       "MIGRATION_TASK_RUNNING": "Stoppe die Aufgabe, bevor du sie kopierst.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Eine andere Aufgabe verwendet dieses Verzeichnis. Stoppe sie, bevor du es erneut versuchst.",
       "MIGRATION_TASK_UNSUPPORTED": "Der Typ oder aktuelle Zustand dieser Aufgabe unterstützt das Kopieren auf einen anderen Computer nicht.",
+      "MIGRATION_REMOTE_AGENT": "Der Agent läuft auf einem anderen Computer. Die vollständige Aufgabe kann derzeit nicht kopiert werden.",
       "MIGRATION_NO_MEMORY": "Der Aufgabenverlauf ist zu groß zum Kopieren.",
       "MIGRATION_INCOMPLETE_CONTEXT": "Der vollständige Aufgabenverlauf ist nicht verfügbar. Das Kopieren wurde gestoppt, um Kontextverlust zu vermeiden.",
       "MIGRATION_EXTERNAL_LINK": "Das Projekt enthält Links außerhalb dieses Verzeichnisses oder nicht unterstützte Linkketten. Die Quelldateien bleiben unverändert.",

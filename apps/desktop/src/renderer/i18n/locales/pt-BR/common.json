@@ -232,6 +232,7 @@
       "MIGRATION_TASK_RUNNING": "Pare a tarefa antes de copiá-la.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Outra tarefa está usando este diretório. Pare-a antes de tentar novamente.",
       "MIGRATION_TASK_UNSUPPORTED": "O tipo ou o estado atual desta tarefa não permite copiá-la para outro computador.",
+      "MIGRATION_REMOTE_AGENT": "O Agent está em execução em outro computador, por isso não é possível copiar a tarefa completa no momento.",
       "MIGRATION_NO_MEMORY": "O histórico da tarefa é grande demais para processar a cópia.",
       "MIGRATION_INCOMPLETE_CONTEXT": "O histórico completo da tarefa não está disponível. A cópia foi interrompida para evitar perda de contexto.",
       "MIGRATION_EXTERNAL_LINK": "O projeto contém links para fora deste diretório ou cadeias de links não compatíveis. Os arquivos de origem não foram alterados.",

@@ -230,6 +230,7 @@
       "MIGRATION_TASK_RUNNING": "복사하기 전에 작업을 중지하세요.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "다른 작업이 이 폴더를 사용 중입니다. 중지한 후 다시 시도하세요.",
       "MIGRATION_TASK_UNSUPPORTED": "이 작업의 유형 또는 현재 상태에서는 다른 컴퓨터로 복사할 수 없습니다.",
+      "MIGRATION_REMOTE_AGENT": "Agent가 다른 컴퓨터에서 실행 중이므로 현재 전체 작업을 복사할 수 없습니다.",
       "MIGRATION_NO_MEMORY": "작업 기록이 너무 커서 복사할 때 처리할 수 있는 한도를 넘었습니다.",
       "MIGRATION_INCOMPLETE_CONTEXT": "전체 작업 기록을 가져올 수 없어 복사를 중지했습니다.",
       "MIGRATION_EXTERNAL_LINK": "폴더 외부 링크 또는 지원되지 않는 링크 체인이 있습니다. 원본 파일은 변경되지 않았습니다.",

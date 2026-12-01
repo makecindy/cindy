@@ -232,6 +232,7 @@
       "MIGRATION_TASK_RUNNING": "Arrêtez la tâche avant de la copier.",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "Une autre tâche utilise ce répertoire. Arrêtez-la avant de réessayer.",
       "MIGRATION_TASK_UNSUPPORTED": "Le type ou l'état actuel de cette tâche ne permet pas de la copier vers un autre ordinateur.",
+      "MIGRATION_REMOTE_AGENT": "L’Agent s’exécute sur un autre ordinateur ; la tâche complète ne peut donc pas être copiée pour le moment.",
       "MIGRATION_NO_MEMORY": "L'historique de la tâche est trop volumineux pour être copié.",
       "MIGRATION_INCOMPLETE_CONTEXT": "L'historique complet de la tâche n'est pas disponible. La copie a été arrêtée pour éviter de perdre du contexte.",
       "MIGRATION_EXTERNAL_LINK": "Le projet contient des liens hors de ce répertoire ou des chaînes de liens non prises en charge. Les fichiers source n'ont pas été modifiés.",

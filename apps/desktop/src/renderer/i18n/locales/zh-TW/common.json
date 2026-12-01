@@ -230,6 +230,7 @@
       "MIGRATION_TASK_RUNNING": "請先停止任務再複製。",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "其他任務正在使用此目錄，請停止後重試。",
       "MIGRATION_TASK_UNSUPPORTED": "此任務的類型或目前狀態尚不支援跨電腦複製。",
+      "MIGRATION_REMOTE_AGENT": "Agent 在另一台電腦執行，暫時無法複製完整任務。",
       "MIGRATION_NO_MEMORY": "任務歷史太大，超出了複製時能處理的上限。",
       "MIGRATION_INCOMPLETE_CONTEXT": "無法取得完整任務歷史，已停止複製以免遺失上下文。",
       "MIGRATION_EXTERNAL_LINK": "專案包含指向目錄外部的連結或尚不支援的連結鏈，來源檔案未變更。",

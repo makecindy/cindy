@@ -230,6 +230,7 @@
       "MIGRATION_TASK_RUNNING": "請先止差事而後複製。",
       "MIGRATION_SHARED_DIRECTORY_BUSY": "他差事方用此目錄，請止之而後再試。",
       "MIGRATION_TASK_UNSUPPORTED": "此差事之類型或今之狀態，尚不支援跨機複製。",
+      "MIGRATION_REMOTE_AGENT": "Agent 運行於他機，暫不能複製完整差事。",
       "MIGRATION_NO_MEMORY": "差事歷史過巨，逾複製所能處理之上限。",
       "MIGRATION_INCOMPLETE_CONTEXT": "不能取完整之差事歷史，已止複製，以免失其上下文。",
       "MIGRATION_EXTERNAL_LINK": "案中有連結指向目錄之外，或有尚不支援之連結鏈；來源檔案未改。",

@@ -193,14 +193,17 @@ export function TaskMoveSubmenu({
             另一台电脑派来的协同 Worker 同样不复制：协同归属在那台(main 同样拒绝)。 */}
         {['desktop', 'shared', 'feishu'].includes(session.source ?? 'desktop') &&
           session.orcaRole !== 'worker' &&
-          !session.agentDeviceId &&
           !session.orcaRemoteLead && (
             <>
               <DropdownMenuSeparator />
               <div className="px-3 py-1.5 text-xs text-[var(--cmd-palette-item-meta)]">
                 {t('taskMove.otherComputers')}
               </div>
-              {deviceError ? (
+              {session.agentDeviceId ? (
+                <div role="status" className="px-3 py-2 text-sm text-[var(--cmd-palette-item-meta)]">
+                  {t('taskMigration.errors.MIGRATION_REMOTE_AGENT')}
+                </div>
+              ) : deviceError ? (
                 <DropdownMenuItem
                   className={MENU_ITEM_CLASS}
                   onSelect={(e) => {
@@ -221,7 +224,7 @@ export function TaskMoveSubmenu({
                   />
                 ))
               )}
-              {!loading && !deviceError && !devices.length && (
+              {!session.agentDeviceId && !loading && !deviceError && !devices.length && (
                 <div className="px-3 py-2 text-sm text-[var(--cmd-palette-item-meta)]">
                   {t('taskMigration.noDevices')}
                 </div>

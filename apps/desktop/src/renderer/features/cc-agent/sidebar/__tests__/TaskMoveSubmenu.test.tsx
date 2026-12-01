@@ -179,11 +179,14 @@ it.each(['bot'] as const)(
   },
 );
 
-it('keeps project moves but hides cross-computer copies when the agent runs on another computer', async () => {
+// #14307: the existing rejection gave no explanation in the real move menu (interaction tier).
+it('explains why cross-computer copying is unavailable while keeping project moves', async () => {
   await mount({ ...session, agentDeviceId: 'C' });
   expect(screen.getByRole('menuitem', { name: /another/ })).toBeTruthy();
-  expect(screen.queryByText('taskMove.otherComputers')).toBeNull();
+  expect(screen.getByText('taskMove.otherComputers')).toBeTruthy();
+  expect(screen.getByText('taskMigration.errors.MIGRATION_REMOTE_AGENT')).toBeTruthy();
   expect(screen.queryByRole('menuitem', { name: 'B' })).toBeNull();
+  expect(h.destination).not.toHaveBeenCalled();
 });
 
 it.each(['desktop', 'shared', 'feishu'] as const)(
