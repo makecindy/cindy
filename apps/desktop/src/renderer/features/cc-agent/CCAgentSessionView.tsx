@@ -3129,15 +3129,33 @@ function CCAgentSessionContent({
     ? sessionManagedBinding
     : null;
   // 右下角用量指示器的混合余额(features/model-groups/TaskMixedBalance.tsx)：任务在本机运行、账号也读本机的时才给；绑着本机的路由按路由查，
-  // 没绑(或刚改了下一条消息用的模型)按那个供应商查是不是有几个账号。看不见的任务视图不读。
+  // 没绑(或刚改了下一条消息用的模型)按那个供应商查是不是有几个账号；同时带上当前模型，按该模型筛成员与配额窗口。看不见的任务视图不读。
   const usageSwitchPending = !!agentSwitchIntent || !!pluginEngineSwitchIntent;
   const taskMixedRouteId = !usageSwitchPending && effectiveManagedBinding && !effectiveManagedBinding.selection.deviceId
     ? effectiveManagedBinding.selection.id : null;
+  const taskMixedModelId = pluginUsageKey
+    ? (pluginEngineSwitchIntent?.model ?? session?.model ?? null)
+    : (agentSwitchIntent?.model ?? session?.model ?? null);
+  const taskMixedModelName = useMemo(() => {
+    if (!taskMixedModelId) return null;
+    if (pluginUsageKey) return pluginEngineModelName(usageEngine, taskMixedModelId) ?? null;
+    const provider = usageChipProviderId ? localProviders.find((item) => item.id === usageChipProviderId) : undefined;
+    return (provider ? getModel(provider, taskMixedModelId, displayAgentKind)?.name : undefined)
+      ?? getModelById(taskMixedModelId)?.label
+      ?? null;
+  }, [taskMixedModelId, pluginUsageKey, usageEngine, usageChipProviderId, localProviders, displayAgentKind]);
   const taskMixedBalance = useMemo(() => (viewVisible && !!sessionId && !remoteDeviceId && !session?.remoteHostId
     && usageAccount.kind === 'task' && !modelGroupsTaskDeviceId
-    ? { config: modelGroupsConfig, routeId: taskMixedRouteId, providerId: usageChipProviderId ?? null, running: agentStatus.isRunning }
+    ? {
+        config: modelGroupsConfig,
+        routeId: taskMixedRouteId,
+        providerId: usageChipProviderId ?? null,
+        modelId: taskMixedModelId,
+        modelName: taskMixedModelName,
+        running: agentStatus.isRunning,
+      }
     : null), [viewVisible, sessionId, remoteDeviceId, session?.remoteHostId, usageAccount.kind, modelGroupsTaskDeviceId, modelGroupsConfig,
-    taskMixedRouteId, usageChipProviderId, agentStatus.isRunning]);
+    taskMixedRouteId, usageChipProviderId, taskMixedModelId, taskMixedModelName, agentStatus.isRunning]);
   const detachTaskModelGroup = useCallback(() => {
     if (!sessionId) return;
     if (sessionManagedKey) setDetachedBindingKey(sessionManagedKey);

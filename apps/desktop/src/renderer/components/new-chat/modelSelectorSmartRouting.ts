@@ -105,6 +105,7 @@ export function resolveModelSelectorRoutingMode(
 
   const effectiveActive: ModelGroupSelection | null = modelGroups?.active ?? (
     modelGroups?.onAttach && !providersOverride && !sshCatalog && !(checkSavedSource && currentProviderId)
+    && !modelGroups.memberPinned
       ? implicitSourceRouteSelection(modelGroups.config, {
           providerId: currentProviderId,
           model: modelId,
@@ -220,20 +221,18 @@ export function resolveStoredSourceRouteIdentity(
   return localCandidate ? { providerId: localCandidate.providerId, modelId: localCandidate.model } : null;
 }
 
-/** 将收藏 / 最近里保存的真实本机成员映射到面板当前展示的合并供应商路由行。 */
+/**
+ * 将收藏 / 最近里保存的真实本机成员映射到合并后的供应商里的那一行。收藏与最近只记模型、不记「只用这一家」：
+ * 成员已并进一条合并的供应商时，它们照旧算作交给路由(与升级前相同)，显示在合并后的那一行上。
+ */
 export function resolveStoredSourceRouteAlias(
-  sourceRoutes: Pick<SourceRouteProviders, 'shownAs' | 'shownModelId'>,
+  sourceRoutes: Pick<SourceRouteProviders, 'mergedOf'>,
   sourceRoutesListed: boolean,
   providerId: string,
   storedModelId: string,
 ): { providerId: string; modelId: string } | null {
   if (!sourceRoutesListed) return null;
-  const shown = sourceRoutes.shownAs(providerId, null, null);
-  if (!shown) return null;
-  return {
-    providerId: shown,
-    modelId: sourceRoutes.shownModelId(providerId, storedModelId, null, null) ?? storedModelId,
-  };
+  return sourceRoutes.mergedOf(providerId, storedModelId, null);
 }
 
 export function buildMergedPickContext(
@@ -477,17 +476,6 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
     [sourceRouteRemoteIds, sourceRouteRemoteCatalogKeys, sourceRouteRemoteCatalogs],
   );
 
-  const sourceRouteCurrent = useMemo(
-    () => ({
-      providerId: currentProviderIdProp,
-      modelId,
-      agentDeviceId: remoteAgentDeviceId,
-      keepMember: keepCurrentMember,
-      keepMembers: listMembers,
-    }),
-    [currentProviderIdProp, modelId, remoteAgentDeviceId, keepCurrentMember, listMembers],
-  );
-
   const sourceRoutePluginCurrent = useMemo(
     () =>
       pluginEngines?.active
@@ -502,14 +490,14 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
   );
 
   const sourceRoutes = useMemo(
-    () => withSourceRouteProviders(listedProviders, sourceRouteConfig, sourceRouteCurrent, sourceRouteRemote, sourceRouteLabel),
-    [listedProviders, sourceRouteConfig, sourceRouteCurrent, sourceRouteRemote, sourceRouteLabel],
+    () => withSourceRouteProviders(listedProviders, sourceRouteConfig, sourceRouteRemote, sourceRouteLabel),
+    [listedProviders, sourceRouteConfig, sourceRouteRemote, sourceRouteLabel],
   );
 
   // 有其他电脑可选时，宿主侧栏独立从宿主目录构建，切去浏览「其他电脑」时左栏本机/宿主合并格保持稳定。
   const homeSourceRoutes = useMemo(
-    () => withSourceRouteProviders(homeBaseProviders, homeSourceRouteConfig, sourceRouteCurrent, sourceRouteRemote, sourceRouteLabel),
-    [homeBaseProviders, homeSourceRouteConfig, sourceRouteCurrent, sourceRouteRemote, sourceRouteLabel],
+    () => withSourceRouteProviders(homeBaseProviders, homeSourceRouteConfig, sourceRouteRemote, sourceRouteLabel),
+    [homeBaseProviders, homeSourceRouteConfig, sourceRouteRemote, sourceRouteLabel],
   );
 
   // 插件引擎格同样属于左栏稳定区：使用 homeSourceRouteConfig（而非随 remoteBrowse 置空的 sourceRouteConfig），

@@ -1,6 +1,8 @@
 import type { TextInputInstance } from 'react-native';
 import { ModelSpeedIcon } from "./ModelSpeedIcon";
 import { ModelQuotaBar } from "./ModelQuotaBar";
+import { QuotaLeftPie } from "./QuotaLeftPie";
+import { quickSpeedFast, quickSpeedOf, subtitleWithoutEffort } from "./modelQuickConfig";
 import { ErrorNotice } from "@/components/ErrorNotice";
 /**
  * 统一模型选择器的 Android / 兼容呈现(iOS 见 UnifiedModelPickerView.ios.tsx)。
@@ -15,6 +17,7 @@ import type { ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Brain,
+  ChevronDown,
   ChevronRight,
   ChevronsUpDown,
   Check,
@@ -27,7 +30,7 @@ import {
   X,
   Zap,
 } from "lucide-react-native";
-import { Pressable, FlatList, Platform, StyleSheet, View, useWindowDimensions } from "react-native";
+import { Pressable, FlatList, Platform, ScrollView, StyleSheet, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 import { Text, TextInput } from "@/components/AppText";
@@ -36,6 +39,7 @@ import {
   NativePullDownMenu,
   NativeSwitch,
   usesNativePullDownMenu,
+  type NativePullDownAction,
 } from "@/platform/chrome";
 import {
   fontWeight,
@@ -63,14 +67,19 @@ import type {
   UnifiedMobilePickerViewProps,
   UnifiedMobilePluginEngineGroup,
   UnifiedMobilePluginEngineRow,
+  UnifiedMobileQuickOptions,
   UnifiedMobileRow,
 } from "./UnifiedModelPickerSheet";
+import { MODEL_GROUPS_FILTER_ID } from "./sourceRouteProviders";
 import { PluginEngineMark } from "./PluginEngineMark";
 import { mobileInteractionStyles } from "@/components/mobileInteractionStyles";
 
 type Page = "sources" | "harness" | null;
 
 /** 分组:可选小标题 + 行间 hairline(与 ContextSheetGroup 的安卓分组行同一套节奏)。 */
+/** 行尾两枚按钮(强度胶囊、配置)看得见的高度；点按范围另算，都是 44。 */
+const ROW_END_CHIP = 30;
+
 function Group({
   title,
   heading,
@@ -350,6 +359,8 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
       icon(LayoutGrid)
     ) : filter.id === "favorites" ? (
       icon(Star, selected || p.filter === "favorites")
+    ) : filter.id === MODEL_GROUPS_FILTER_ID ? (
+      icon(Sparkles)
     ) : filter.pluginEngineMark ? (
       <PluginEngineMark
         iconDataUrl={filter.pluginEngineMark.iconDataUrl}
@@ -431,6 +442,45 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
     </View>
   );
 
+  // 一个来源里按厂商分的一层：横向一排胶囊，放不下就横向滑动。手机上没有悬停提示，名字一直写着。
+  const subTabs = p.subTabs && !showSecondary ? (
+    <ScrollView
+      accessibilityLabel={p.subTabs.label}
+      contentContainerStyle={styles.subTabs}
+      horizontal
+      keyboardShouldPersistTaps="handled"
+      showsHorizontalScrollIndicator={false}
+      style={styles.subTabsScroll}
+      testID={`${p.testID}.subTabs`}
+    >
+      {p.subTabs.tabs.map((tab) => {
+        const selected = tab.key === p.subTabs!.active;
+        return (
+          <Pressable
+            key={tab.key}
+            accessibilityLabel={tab.label}
+            accessibilityRole="button"
+            accessibilityState={{ selected, disabled: p.busy }}
+            disabled={p.busy}
+            hitSlop={{ top: 6, bottom: 6 }}
+            onPress={() => { cancelInitialScroll(); p.subTabs!.onSelect(tab.key); }}
+            style={({ pressed }) => [styles.subTab, selected && styles.subTabSelected, pressed && styles.pressed]}
+            testID={`${p.testID}.subTab.${tab.key}`}
+          >
+            {tab.key === "all" ? (
+              <LayoutGrid color={selected ? colors.textPrimary : colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+            ) : tab.key === "favorites" ? (
+              <Star color={selected ? colors.textPrimary : colors.textSecondary} fill={selected ? colors.textPrimary : "none"} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+            ) : (
+              <MobileProviderMark providerId={`brand:${tab.key}`} name={tab.label} logoKind={tab.logoKind} />
+            )}
+            <Text numberOfLines={1} style={[styles.subTabLabel, selected && styles.subTabLabelSelected]}>{tab.label}</Text>
+          </Pressable>
+        );
+      })}
+    </ScrollView>
+  ) : null;
+
   const sourceRow = (item: (typeof p.filters)[number]) => (
     <Row
       key={item.id}
@@ -444,6 +494,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
             <ModelQuotaBar
               label={item.quota.label}
               remaining={item.quota.remaining}
+              expiringLeft={item.quota.mixed?.expiringLeft}
               testID={`${p.testID}.source.${item.id}.quota`}
             />
           ) : null}
@@ -459,7 +510,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
       }}
       selected={p.filter === item.id}
       subtitle={item.quota?.label}
-      subtitleLines={item.quota?.members?.length ? 0 : 1}
+      subtitleLines={item.quota?.members?.length || item.quota?.mixed ? 0 : 1}
       notice={item.sourceUnavailableReason}
       testID={`${p.testID}.source.${item.id}`}
       title={item.remote?.providerLabel ?? item.label}
@@ -470,8 +521,19 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
   const sourcesPage = (
     <>
       <Group testID={`${p.testID}.sources`}>
-        {sourceGroups.local.map(sourceRow)}
+        {sourceGroups.pinned.map(sourceRow)}
       </Group>
+      {/* 「智能路由」一块：模型组和各个合并后的供应商；合并进去的成员照常列在下面那一块。 */}
+      {sourceGroups.routes.length > 0 ? (
+        <Group testID={`${p.testID}.sources.routes`} title={p.routesTitle ?? ""}>
+          {sourceGroups.routes.map(sourceRow)}
+        </Group>
+      ) : null}
+      {sourceGroups.local.length > 0 ? (
+        <Group testID={`${p.testID}.sources.local`}>
+          {sourceGroups.local.map(sourceRow)}
+        </Group>
+      ) : null}
       {sourceGroups.devices.map((device) => (
         <Group
           key={device.deviceId}
@@ -931,6 +993,8 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
   const pluginEngineRow = (row: UnifiedMobilePluginEngineRow) => {
     const disabled = p.busy || row.disabled;
     const onPluginOptions = !row.disabled ? p.pluginEngines?.onOptions : undefined;
+    // 行尾的强度按钮：插件引擎的模型只有强度；至少两档、不是收藏那一行才给。
+    const onQuickEffort = !row.disabled && !row.favorite && row.efforts.length >= 2 ? p.pluginEngines?.onQuickEffort : undefined;
     return (
       <View key={row.key}>
         <View style={styles.modelRow}>
@@ -949,7 +1013,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
             <View style={styles.rowMain}>
               <View style={styles.titleLine}>
                 <Text numberOfLines={1} style={[styles.rowTitle, styles.titleText]}>{row.title}</Text>
-                {row.effortLabel ? <Text numberOfLines={1} style={styles.meta}>{row.effortLabel}</Text> : null}
+                {row.effortLabel && !onQuickEffort ? <Text numberOfLines={1} style={styles.meta}>{row.effortLabel}</Text> : null}
               </View>
               {row.subtitle ? <Text numberOfLines={1} style={styles.rowSubtitle}>{row.subtitle}</Text> : null}
               {row.quotaLabel ? <Text numberOfLines={1} style={styles.quotaText}>{row.quotaLabel}</Text> : null}
@@ -967,6 +1031,37 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
               <Check color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.medium} />
             ) : null}
           </Pressable>
+          {onQuickEffort ? (
+            <NativePullDownMenu
+              accessibilityLabel={`${t("models.options.reasoningEffortAccessibility", { label: row.effortLabel })}, ${row.title}`}
+              actions={row.efforts.map((effort) => ({
+                id: effort,
+                title: level(effort),
+                state: effort === row.effort ? "on" as const : "off" as const,
+                keepPresented: true,
+              }))}
+              disabled={disabled}
+              onAction={(id) => {
+                const effort = row.efforts.find((item) => item === id);
+                if (!p.busy && effort) onQuickEffort(row, effort);
+              }}
+              testID={`${p.testID}.pluginEngine.${row.key}.quickMenu`}
+            >
+              <Pressable
+                accessibilityLabel={`${t("models.options.reasoningEffortAccessibility", { label: row.effortLabel })}, ${row.title}`}
+                accessibilityRole="button"
+                accessibilityState={{ disabled }}
+                disabled={disabled}
+                style={({ pressed }) => [styles.quickButton, pressed && styles.pressed]}
+                testID={`${p.testID}.pluginEngine.${row.key}.quick`}
+              >
+                <View style={styles.quickChip}>
+                  <Text numberOfLines={1} style={styles.quickChipLabel}>{row.effortLabel || level(row.efforts[0]!)}</Text>
+                  <ChevronDown color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+                </View>
+              </Pressable>
+            </NativePullDownMenu>
+          ) : null}
           {onPluginOptions ? (
             <Pressable
               accessibilityLabel={t("models.picker.configureAccessibility", {
@@ -982,15 +1077,13 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
               ]}
               testID={`${p.testID}.pluginEngine.${row.key}.optionsButton`}
             >
-              <SlidersHorizontal
-                color={colors.textSecondary}
-                size={iconSize.action}
-                strokeWidth={iconStroke.regular}
-              />
+              <View style={styles.optionsChip}>
+                <SlidersHorizontal color={colors.textPrimary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+              </View>
             </Pressable>
           ) : null}
         </View>
-        {!onPluginOptions && row.selected && !row.favorite && row.efforts.length ? (
+        {!onPluginOptions && !onQuickEffort && row.selected && !row.favorite && row.efforts.length ? (
           <NativePullDownMenu
             disabled={p.busy}
             actions={row.efforts.map((effort) => ({
@@ -1027,9 +1120,46 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
   };
   const pluginEngineGroups = p.pluginEngines?.groups ?? [];
 
+  // 行尾的强度按钮：能调的行把「引擎 · 档位 · 速度」做成一枚按钮，点开贴着它弹出的菜单就地调，不选中这一行、不收面板。
+  const quickActions = (row: UnifiedMobileRow, quick: UnifiedMobileQuickOptions): NativePullDownAction[] => [
+    ...(quick.efforts.length ? [{
+      id: "effort", title: t("models.options.reasoningEffort"), displayInline: true,
+      subactions: quick.efforts.map((effort) => ({
+        id: `effort:${effort}`,
+        title: level(effort),
+        ...(effort === quick.recommendedEffort ? { subtitle: t("models.unified.recommended") } : {}),
+        state: effort === row.config.effort ? "on" as const : "off" as const,
+        keepPresented: true,
+      })),
+    }] : []),
+    ...(quick.speeds.length ? [{
+      id: "speed", title: t("models.options.speed.label"), displayInline: true,
+      subactions: quick.speeds.map((speed) => ({
+        id: `speed:${speed}`,
+        title: t(`models.options.speed.${speed}`),
+        state: quickSpeedOf(row.config.fast) === speed ? "on" as const : "off" as const,
+        keepPresented: true,
+      })),
+    }] : []),
+  ];
+  const quickLabel = (row: UnifiedMobileRow) => [
+    t("models.options.reasoningEffortAccessibility", { label: row.effortLabel || mobileAgentLabel(row.config.agent) }),
+    row.config.fast ? t(`models.options.speed.${quickSpeedOf(row.config.fast)}`) : null,
+    row.entry.displayName,
+  ].filter(Boolean).join(", ");
+  const applyQuick = (row: UnifiedMobileRow, quick: UnifiedMobileQuickOptions, id: string) => {
+    if (p.busy) return;
+    const [kind, value] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];
+    if (kind === "effort" && quick.efforts.includes(value)) p.quick?.onChange(row, { ...row.config, effort: value });
+    const speed = quick.speeds.find((item) => item === value);
+    if (kind === "speed" && speed) p.quick?.onChange(row, { ...row.config, fast: quickSpeedFast(speed) });
+  };
+
   const modelRow = (row: UnifiedMobileRow) => {
     const agentLabel = mobileAgentLabel(row.config.agent);
     const disabled = p.busy || row.disabled;
+    const quick = p.quick?.optionsOf(row) ?? null;
+    const rowSubtitle = quick ? subtitleWithoutEffort(row.subtitle, row.effortLabel) : row.subtitle;
     return (
       <View key={row.key} style={styles.modelRow}>
         <Pressable
@@ -1074,26 +1204,31 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
               {row.costMarks ? (
                 <Text style={styles.meta}>{row.costMarks}</Text>
               ) : null}
+              {/* 引擎小标每一行都跟在名字后面；档位与速度在有行尾按钮的行里写在按钮上，不在这里重复。 */}
               <MobileAgentMark
                 agentKind={row.config.agent}
                 color={colors.textSecondary}
               />
-              {row.effortLabel ? (
-                <Text numberOfLines={1} style={styles.meta}>
-                  {row.effortLabel}
-                </Text>
-              ) : null}
-              {row.config.fast ? (
-                <ModelSpeedIcon
-                  mode={row.config.fast}
-                  color={colors.textSecondary}
-                  size={iconSize.sm}
-                />
-              ) : null}
+              {quick ? null : (
+                <>
+                  {row.effortLabel ? (
+                    <Text numberOfLines={1} style={styles.meta}>
+                      {row.effortLabel}
+                    </Text>
+                  ) : null}
+                  {row.config.fast ? (
+                    <ModelSpeedIcon
+                      mode={row.config.fast}
+                      color={colors.textSecondary}
+                      size={iconSize.sm}
+                    />
+                  ) : null}
+                </>
+              )}
             </View>
-            {row.subtitle ? (
+            {rowSubtitle ? (
               <Text numberOfLines={1} style={styles.rowSubtitle}>
-                {row.subtitle}
+                {rowSubtitle}
               </Text>
             ) : null}
             {row.sourceUnavailableReason ? (
@@ -1121,6 +1256,33 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
             />
           ) : null}
         </Pressable>
+        {quick ? (
+          <NativePullDownMenu
+            accessibilityLabel={quickLabel(row)}
+            actions={quickActions(row, quick)}
+            disabled={disabled}
+            onAction={(id) => applyQuick(row, quick, id)}
+            testID={`${p.testID}.model.${row.key}.quickMenu`}
+          >
+            <Pressable
+              accessibilityLabel={quickLabel(row)}
+              accessibilityRole="button"
+              accessibilityState={{ disabled }}
+              disabled={disabled}
+              style={({ pressed }) => [styles.quickButton, pressed && styles.pressed]}
+              testID={`${p.testID}.model.${row.key}.quick`}
+            >
+              {/* 胶囊里只写档位(和速度)，后面一个向下的小箭头：告诉人这里能点开调。 */}
+              <View style={styles.quickChip}>
+                <Text numberOfLines={1} style={styles.quickChipLabel}>
+                  {row.effortLabel || t(`models.options.speed.${quickSpeedOf(row.config.fast)}`)}
+                </Text>
+                {row.config.fast && row.effortLabel ? <ModelSpeedIcon mode={row.config.fast} color={colors.textPrimary} size={iconSize.xs} /> : null}
+                <ChevronDown color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+              </View>
+            </Pressable>
+          </NativePullDownMenu>
+        ) : null}
         <Pressable
           accessibilityLabel={t("models.picker.configureAccessibility", {
             model: row.entry.displayName,
@@ -1135,11 +1297,9 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
           ]}
           testID={`${p.testID}.model.${row.key}.optionsButton`}
         >
-          <SlidersHorizontal
-            color={colors.textSecondary}
-            size={iconSize.action}
-            strokeWidth={iconStroke.regular}
-          />
+          <View style={styles.optionsChip}>
+            <SlidersHorizontal color={colors.textPrimary} size={iconSize.md} strokeWidth={iconStroke.regular} />
+          </View>
         </Pressable>
       </View>
     );
@@ -1149,10 +1309,12 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
     <View style={styles.quotaHeading}>
       <Text style={styles.groupLabel}>{group.title}</Text>
       {group.quota?.summary && <Pressable hitSlop={8} accessibilityRole="button"
-        accessibilityLabel={[group.quota.summary, group.quota.resetSoon ? t('models.unified.quotaResetSoon') : null, group.quota.resetDescription].filter(Boolean).join(' · ')}
+        accessibilityLabel={[group.quota.sourceName, group.quota.summary, group.quota.resetSoon ? t('models.unified.quotaResetSoon') : null, group.quota.resetDescription].filter(Boolean).join(' · ')}
         testID={`${p.testID}.group.${group.key}.quota`} onPress={() => setPage('sources')}
         style={{flexShrink:1,flexDirection:'row',flexWrap:'wrap',justifyContent:'flex-end',alignItems:'center',gap:4}}>
+        {!!group.quota.sourceName && <Text style={styles.quotaText} numberOfLines={1}>{group.quota.sourceName}</Text>}
         <Text style={styles.quotaText}>{typeof group.quota.remaining === 'number' ? `${group.quota.remaining}%` : group.quota.summary}</Text>
+        {group.quota.mixed?.expiringLeft !== undefined && <QuotaLeftPie percent={group.quota.mixed.expiringLeft} testID={`${p.testID}.group.${group.key}.quota.expiring`} />}
         {group.quota.reset && <View style={{flexDirection:'row',flexWrap:'wrap',alignItems:'center',gap:4}}>
           <Text style={styles.quotaText}>· {group.quota.reset.remaining}%</Text>
           {!!group.quota.resetParts?.[0] && <Text style={styles.quotaText}>{group.quota.resetParts[0]}</Text>}
@@ -1318,7 +1480,7 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
             if (next === "half") searchRef.current?.blur();
             setSnap(next);
           }}
-          pinnedTop={searchHeader}
+          pinnedTop={subTabs ? <View>{searchHeader}{subTabs}</View> : searchHeader}
           snap={snap}
           testID={showSecondary ? `${p.testID}.list` : p.testID}
           title={t("models.picker.title")}
@@ -1577,6 +1739,23 @@ function makeStyles(colors: ThemeColors) {
       lineHeight: lineHeight.body,
       maxWidth: "50%",
     },
+    subTabsScroll: { flexGrow: 0, marginBottom: spacing.sm },
+    subTabs: { alignItems: "center", gap: spacing.xs },
+    subTab: {
+      alignItems: "center",
+      borderRadius: radius.pill,
+      flexDirection: "row",
+      gap: spacing.xs,
+      minHeight: 32,
+      paddingHorizontal: spacing.md,
+    },
+    subTabSelected: { backgroundColor: colors.surfaceChip },
+    subTabLabel: {
+      color: colors.textSecondary,
+      fontSize: typeScale.caption,
+      lineHeight: lineHeight.caption,
+    },
+    subTabLabelSelected: { color: colors.textPrimary, fontWeight: fontWeight.medium },
     sourceLeading: {
       alignItems: "center",
       gap: spacing.xs,
@@ -1623,6 +1802,36 @@ function makeStyles(colors: ThemeColors) {
       height: 44,
       justifyContent: "center",
       width: 44,
+    },
+    // 行尾的强度按钮：点按范围 44 高，看得见的是里面那枚浅色胶囊(提示这里能点；手机上没有悬停)。
+    quickButton: {
+      alignItems: "center",
+      justifyContent: "center",
+      minHeight: 44,
+      paddingLeft: spacing.sm,
+    },
+    quickChip: {
+      alignItems: "center",
+      backgroundColor: colors.surfaceChip,
+      borderRadius: radius.pill,
+      flexDirection: "row",
+      gap: spacing.xs,
+      minHeight: ROW_END_CHIP,
+      paddingHorizontal: spacing.md,
+    },
+    // 配置按钮和强度胶囊是一组：同一种浅色底、同一个高度(2026-12-01 用户反馈：一枚胶囊挨着一个裸图标，像两种按钮)。
+    optionsChip: {
+      alignItems: "center",
+      backgroundColor: colors.surfaceChip,
+      borderRadius: radius.pill,
+      height: ROW_END_CHIP,
+      justifyContent: "center",
+      width: ROW_END_CHIP,
+    },
+    quickChipLabel: {
+      color: colors.textPrimary,
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
     },
     footnote: {
       color: colors.textSecondary,

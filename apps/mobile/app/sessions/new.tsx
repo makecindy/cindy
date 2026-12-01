@@ -787,6 +787,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   // 开启协同时同样给新建的 Lead 选路。旧电脑读不到模式时整段不出现。
   const [modelGroupChoice, setModelGroupChoice] = useState<{ controlledDeviceId: string; id: string } | null>(null);
   const [attachedSourceRouteChoice, setAttachedSourceRouteChoice] = useState<{ controlledDeviceId: string; id: string } | null>(null);
+  // 用户在某个供应商自己那一项里选的模型(「只用这一家」，2026-11-30 用户裁决，与 Desktop 草稿的 sourcePinned 同一件事)：
+  // 它已并进一条合并的供应商时也不交给那条路由。只管这一次的草稿；没有这个标记的(记住的旧选择)照旧算作交给路由。
+  const [pinnedSourceDeviceId, setPinnedSourceDeviceId] = useState<string | null>(null);
+  const sourcePinned = !!selectedDeviceId && pinnedSourceDeviceId === selectedDeviceId;
   const { payload: hostModelGroupsPayload, unsupported: hostModelGroupsUnsupported } =
     useHostModelGroupsState(selectedDeviceId, maker, pluginEngineDraftEligible);
   const hostModelGroups = hostModelGroupsPayload?.groups ?? null;
@@ -803,14 +807,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     [attachedSourceRouteChoice, hostModelGroupsPayload, selectedDeviceId],
   );
   const activeImplicitSourceRouteId = useMemo(
-    () => (!activeHostModelGroup && !activeAttachedSourceRouteId && !pluginEnginePick
+    () => (!activeHostModelGroup && !activeAttachedSourceRouteId && !pluginEnginePick && !sourcePinned
       ? implicitMobileSourceRouteSelection(hostModelGroupsPayload, {
           providerId: remoteAgentPick ? remoteAgentPick.providerId : draft.providerId,
           model: remoteAgentPick ? remoteAgentPick.model : draft.model,
           agentDeviceId: remoteAgentPick?.deviceId ?? null,
         })?.id ?? null
       : null),
-    [activeHostModelGroup, activeAttachedSourceRouteId, pluginEnginePick, hostModelGroupsPayload, remoteAgentPick, draft.providerId, draft.model],
+    [activeHostModelGroup, activeAttachedSourceRouteId, pluginEnginePick, sourcePinned, hostModelGroupsPayload, remoteAgentPick, draft.providerId, draft.model],
   );
   const activeDraftSourceRouteId = activeAttachedSourceRouteId ?? activeImplicitSourceRouteId;
   // 被控电脑支持给协同 Worker 单独选 Agent 所在电脑(远程供应商)时，Worker 与任务一样可以选其他
@@ -2786,12 +2790,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setRemoteAgentChoice(null);
     setPluginEngineChoice(null);
     setAttachedSourceRouteChoice(null);
+    setPinnedSourceDeviceId(null);
     setModelGroupChoice({ controlledDeviceId: selectedDeviceId, id });
     return true;
   }, [creating, selectedDeviceId]);
+  // 选了合并后的供应商里的一行(routeId)：记下那条路由；选了普通的一行(null)：就是只用这一家。
   const attachSourceRouteForDraft = useCallback((routeId: string | null) => {
     if (!selectedDeviceId) return;
     setAttachedSourceRouteChoice(routeId ? { controlledDeviceId: selectedDeviceId, id: routeId } : null);
+    setPinnedSourceDeviceId(routeId ? null : selectedDeviceId);
   }, [selectedDeviceId]);
   const draftModelGroupExtra = useMemo(() => ({
     sourceRoutesPayload: hostModelGroupsPayload,
@@ -4636,11 +4643,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         ? null
         : (activeHostModelGroup?.id
           ?? activeAttachedSourceRouteId
-          ?? implicitMobileSourceRouteSelection(hostModelGroupsPayload, {
+          ?? (sourcePinned ? null : implicitMobileSourceRouteSelection(hostModelGroupsPayload, {
             providerId: effectiveDraft.providerId,
             model: effectiveDraft.model,
             agentDeviceId: effectiveDraft.agentDeviceId ?? null,
-          })?.id
+          })?.id)
           ?? null);
       const isSourceRouteAtSend = !activeHostModelGroup && Boolean(explicitOrImplicitRouteId);
       const keptModelNameAtSend = basePillModelSummary;
@@ -5120,11 +5127,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         ? null
         : (activeHostModelGroup?.id
           ?? activeAttachedSourceRouteId
-          ?? implicitMobileSourceRouteSelection(hostModelGroupsPayload, {
+          ?? (sourcePinned ? null : implicitMobileSourceRouteSelection(hostModelGroupsPayload, {
             providerId: remoteAgentPick ? remoteAgentPick.providerId : draft.providerId,
             model: remoteAgentPick ? remoteAgentPick.model : draft.model,
             agentDeviceId: remoteAgentPick?.deviceId ?? null,
-          })?.id
+          })?.id)
           ?? null);
       const goalIsSourceRoute = !activeHostModelGroup && Boolean(goalRouteId);
       const goalKeptModelName = basePillModelSummary;
@@ -6803,6 +6810,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       <ModelPickerSheet
         unified={{
           scope: JSON.stringify([auth.user?.id, selectedDeviceId]),
+          // 对话入口：打开时停在上次停的来源和厂商。
+          rememberView: true,
           agents: availableNewSessionAgentOptions(availableAgentKinds).map(
             (option) => option.kind),
           loadCapabilities: async (agent) => {

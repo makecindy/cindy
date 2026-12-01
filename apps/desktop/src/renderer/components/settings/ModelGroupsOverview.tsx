@@ -50,6 +50,8 @@ import { cn } from '@/lib/utils';
 import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
 import type { ModelGroupDecision } from '../../../shared/modelGroupDecisions';
 import { ProviderOpenerContext, type ProviderOpener } from './ProviderLink';
+import { useStandaloneSharedPluginEngines } from './ModelGroupsAutoRoutes';
+import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
 import {
   type ProviderGroupConfig,
 } from '../../../shared/providerGroup';
@@ -330,7 +332,7 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
   /** 本机一个供应商连接的显示名；不认识时为 null。 */
   providerName(id: string): string | null;
   /** 本机一个供应商(或插件引擎)的图标；不认识时为 null。 */
-  providerIcon(id: string): ReactNode;
+  providerIcon(id: string, iconDataUrl?: string): ReactNode;
   /** 本机这个连接是不是按量计费(没有订阅余额可读)。 */
   payAsYouGo(id: string): boolean;
   decisions: readonly ModelGroupDecision[];
@@ -638,12 +640,17 @@ export function ModelGroupsOverview({ config, onOpenRoute, onOpenSourceRoute }: 
   const { t } = useTranslation();
   const [decisions, setDecisions] = useState<ModelGroupDecision[] | null>(null);
   const [recentOpen, setRecentOpen] = useState(false);
+  const standaloneSharedEngines = useStandaloneSharedPluginEngines(config);
   // 读哪些数据、怎么算在 features/model-groups/relationGraph.tsx：模型选择器与右下角用量指示器写的混合余额用的是同一份。
   const {
     userRoutes, providerRoutes, namesOf, live, providers, engines, providerGroups, providerName, payAsYouGo,
     pools, remotePools, shareQuota, standalone, standaloneShown,
-  } = useRelationGraphData(config, decisions ?? NO_DECISIONS);
-  const providerIcon = useCallback((id: string): ReactNode => {
+  } = useRelationGraphData(config, decisions ?? NO_DECISIONS, { extraStandalone: standaloneSharedEngines });
+  const providerIcon = useCallback((id: string, iconDataUrl?: string): ReactNode => {
+    if (iconDataUrl || pluginEngineKeyFromProviderId(id)) {
+      const engine = engines.find((item) => item.providerId === id);
+      return <PluginEngineIcon size={14} iconDataUrl={iconDataUrl ?? engine?.iconDataUrl} className="text-[var(--text-primary)]" />;
+    }
     const provider = providers.find((item) => item.id === id);
     if (provider) {
       return <ProviderMark providerId={provider.id} name={provider.name} routing={provider.routing} logoKind={provider.logoKind} customIcon={provider.customIcon}

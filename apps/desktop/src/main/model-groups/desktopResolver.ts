@@ -10,6 +10,7 @@ import { getAgentIslandService } from '../agent-island/service.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { getPluginModelPickerAgents, isPluginRouteHarnessInstalled } from '../cindy-brain/ghostModelPicker.js';
 import { remoteBackgroundInvoke } from '../device-link/index.js';
+import { onReceivedShareCatalogChanged, onProviderShareReceivedChanged } from '../device-link/providerShareGuest.js';
 import { remoteModelAccess } from '../device-link/remoteModelAccess.js';
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
 import { getGoalController } from '../goal-host/index.js';
@@ -233,6 +234,15 @@ function ensurePluginEnginesSubscription(): void {
   });
   onSubscriptionAccountsChanged(() => {
     desktopModelGroupRuntime.refreshLocalAccounts();
+  });
+  onProviderShareReceivedChanged((changed) => {
+    if (!changed) return;
+    desktopModelGroupRuntime.invalidateRemoteCatalogs();
+    void desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
+  });
+  onReceivedShareCatalogChanged(() => {
+    desktopModelGroupRuntime.invalidateRemoteCatalogs();
+    void desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
   });
 }
 

@@ -84,6 +84,7 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
     // Model groups (model-groups.md §6.3): none selected unless a test picks one.
     activeHostModelGroup: null as { id: string; name: string } | null,
     activeAttachedSourceRouteId: null as string | null,
+    sourcePinned: false,
     hostModelGroupsPayload: null,
     implicitMobileSourceRouteSelection,
     basePillModelSummary: 'test-model',

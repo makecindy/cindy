@@ -29,6 +29,13 @@ const state = vi.hoisted(() => ({
     refreshPluginEngines: vi.fn(async () => {}),
   },
 }));
+// 小饼图(QuotaLeftPie)用到的 SVG 库拖着 react-native 的 Flow 语法，node 里读不了：换成普通元素。
+// 混合余额是面板的辅助读取，不在这几条用例的范围里：读不到时面板照旧按单个账号显示。
+vi.mock('@/session/useMobileMixedBalances', () => ({ useMobileMixedBalances: () => new Map() }));
+vi.mock('react-native-svg', () => ({
+  default: ({ children, ...props }: any) => createElement('svg', props, children),
+  Circle: (props: any) => createElement('circle', props),
+}));
 vi.mock('@/session/useRemoteAgentCatalogs', () => ({ useRemoteAgentCatalogs: () => state.remoteCatalogs }));
 vi.mock('react-native', () => ({ Platform: { OS: 'android' }, Alert: { alert: vi.fn() } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));

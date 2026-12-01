@@ -436,7 +436,7 @@ it('defers a large catalog arriving before the open picker has painted', async (
   const props = { remoteAgent: undefined, modelId: model.id, currentProviderId: provider.id, effort: 'medium' as const,
     onModelChange: vi.fn(), onEffortChange: vi.fn(), onProviderChange: vi.fn() };
   const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
-    return this.getAttribute('role') === 'listbox' ? 400 : 40;
+    return this.hasAttribute('data-model-list-scroll') || this.getAttribute('role') === 'listbox' ? 400 : 40;
   });
   onTestFinished(() => height.mockRestore());
   const view = render(<ModelSelectorContent purpose="chat" {...props} providersOverride={[]} />);
@@ -697,7 +697,7 @@ describe('MiMo thinking switch in the actual unified picker', () => {
       modelMemory: { getEffort: () => undefined, getFast: () => undefined,
         setEffort: vi.fn(), setFast: vi.fn(), getThinking: () => true, setThinking } });
     if (kind === 'recent') await act(async () => {
-      fireEvent.click(document.querySelector('[data-rail-item="recent"]') as HTMLElement);
+      fireEvent.click(document.querySelector('[data-picker-sub-tab=":recent"]') as HTMLElement);
     });
     const row = document.querySelector(kind === 'favorite'
       ? `[data-unified-anchor="fav::${uid}"]` : '[data-unified-anchor^="recent::"]') as HTMLElement;
@@ -791,8 +791,8 @@ it('keeps a mode selectable in all and favorites while the local catalog is pend
   } });
   await act(async () => fireEvent.click(document.querySelector(`[data-model-group-favorite="${modeId}"]`)!));
   favorited = true;
-  for (const rail of ['all', 'favorites']) {
-    await act(async () => fireEvent.click(document.querySelector(`[data-rail-item="${rail}"]`)!));
+  for (const subTab of [':all', ':favorites']) {
+    await act(async () => fireEvent.click(document.querySelector(`[data-picker-sub-tab="${subTab}"]`)!));
     expect(screen.queryByText('newChat.modelSelector.trigger.loading')).toBeNull();
     expect(screen.queryByText('无匹配模型')).toBeNull();
     await act(async () => fireEvent.click(screen.getByText('Ready mode')));
@@ -833,8 +833,8 @@ describe('分享模型收藏', () => {
       remoteAgent: { devices: [{ deviceId: 'share:s1', name: 'Shared models' }], selectedDeviceId: null },
       onUnifiedSelect,
     });
-    for (const rail of ['all', 'favorites']) {
-      await act(async () => fireEvent.click(document.querySelector(`[data-rail-item="${rail}"]`)!));
+    for (const subTab of [':all', ':favorites']) {
+      await act(async () => fireEvent.click(document.querySelector(`[data-picker-sub-tab="${subTab}"]`)!));
       const row = rowFor('Opus 5');
       expect(row.getAttribute('aria-disabled')).not.toBe('true');
       expect(screen.queryByText('newChat.modelSelector.trigger.loading')).toBeNull();
@@ -854,7 +854,7 @@ describe('分享模型收藏', () => {
     expect(listModelFavorites()).toEqual([expect.objectContaining({
       providerId: providerShareFavoriteSource(received), modelId: 'claude-opus-5', agent: 'cc', effort: 'medium',
     })]);
-    fireEvent.click(document.querySelector('[data-rail-item="favorites"]')!);
+    fireEvent.click(document.querySelector('[data-picker-sub-tab=":favorites"]')!);
     expect(within(screen.getByRole('listbox')).getAllByText('Opus 5')).toHaveLength(1);
     await act(async () => fireEvent.click(rowFor('Opus 5')));
     expect(onUnifiedSelect).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'anthropic', modelId: 'claude-opus-5', engine: 'cc', effort: 'medium', fast: false }));
@@ -894,7 +894,8 @@ describe('分享模型收藏', () => {
       onUnifiedSelect,
     });
     await act(async () => fireEvent.click(within(rowFor('Opus 5')).getByRole('button', { name: '存为收藏' })));
-    fireEvent.click(document.querySelector('[data-rail-item="favorites"]')!);
+    await act(async () => fireEvent.click(document.querySelector('[data-rail-item="all"]')!));
+    await act(async () => fireEvent.click(document.querySelector('[data-picker-sub-tab=":favorites"]')!));
     expect(within(screen.getByRole('listbox')).getAllByText('Opus 5')).toHaveLength(1);
     await act(async () => fireEvent.click(rowFor('Opus 5')));
     expect(onUnifiedSelect).toHaveBeenCalledWith(expect.objectContaining({
@@ -1105,7 +1106,7 @@ describe('统一模型选择器面板', () => {
     expect(onProviderChange.mock.lastCall?.slice(0, 3)).toEqual([provider.id, models[1].id, 'high']);
     if (unifiedPanel) {
       await act(async () => fireEvent.click(within(findRow(models[0].id)).getByRole('button', { name: '存为收藏' })));
-      await act(async () => fireEvent.click(document.querySelector('[data-rail-item="favorites"]')!));
+      await act(async () => fireEvent.click(document.querySelector('[data-picker-sub-tab=":favorites"]')!));
       expect(within(findRow(models[0].id)).getByText(models[0].id)).toBeTruthy();
       await act(async () => fireEvent.keyDown(findRow(models[0].id), { key: 'Enter' }));
       expect(onProviderChange.mock.lastCall?.slice(0, 3)).toEqual([provider.id, models[0].id, 'high']);
@@ -1544,7 +1545,7 @@ describe('统一面板 · 会话内形态', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Anthropic' }));
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'GPT' } });
     expect(within(list).getAllByText('GPT-5.5').length).toBeGreaterThan(0);
-    expect(screen.getByRole('button', { name: '全部' }).getAttribute('aria-pressed')).toBe('true');
+    expect((document.querySelector('[data-rail-item="all"]') as HTMLElement).getAttribute('aria-pressed')).toBe('true');
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '' } });
     expect(screen.getByRole('button', { name: 'Anthropic' }).getAttribute('aria-pressed')).toBe('true');
     expect(within(list).queryByText('GPT-5.5')).toBeNull();
@@ -1552,7 +1553,7 @@ describe('统一面板 · 会话内形态', () => {
 
   it('默认展示全部模型，可直接选择其它引擎的模型', async () => {
     renderPanel({ sessionEngineFilter, currentProviderId: 'xd', modelId: 'gpt-5.5' });
-    expect(screen.getByRole('button', { name: '全部' }).getAttribute('aria-pressed')).toBe('true');
+    expect((document.querySelector('[data-rail-item="all"]') as HTMLElement).getAttribute('aria-pressed')).toBe('true');
     expect(within(screen.getByRole('listbox')).getByText('GPT-5.5')).toBeTruthy();
     expect(within(screen.getByRole('listbox')).getByText('Opus 5')).toBeTruthy();
     await act(async () => {
@@ -1578,7 +1579,7 @@ describe('统一面板 · 会话内形态', () => {
     expect(screen.queryByRole('button', { name: /^仅 / })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Cindy AI' }));
     rerender(React.createElement(ModelSelectorContent, { purpose: 'chat', remoteAgent: undefined, ...props, sessionEngineFilter }));
-    expect(screen.getByRole('button', { name: '全部' }).getAttribute('aria-pressed')).toBe('true');
+    expect((document.querySelector('[data-rail-item="all"]') as HTMLElement).getAttribute('aria-pressed')).toBe('true');
     expect(within(screen.getByRole('listbox')).getByText('Opus 5')).toBeTruthy();
   });
 
@@ -1600,7 +1601,7 @@ describe('统一面板 · 会话内形态', () => {
       modelId: 'claude-opus-5',
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '全部' }));
+      fireEvent.click((document.querySelector('[data-rail-item="all"]') as HTMLElement));
     });
     const favoriteRow = within(screen.getAllByRole('group')[0])
       .getByText('GPT-5.5')
@@ -1687,7 +1688,7 @@ describe('统一面板 · 会话内形态', () => {
             vendorKey: 'pi',
           });
           await act(async () => {
-            fireEvent.click(screen.getByRole('button', { name: '全部' }));
+            fireEvent.click((document.querySelector('[data-rail-item="all"]') as HTMLElement));
           });
           await act(async () => {
             fireEvent.click(rowFor('Opus 5'));
@@ -1745,7 +1746,7 @@ describe('统一面板 · 会话内形态', () => {
 
     // 已经是全量视图 → 不必再量自己一遍。
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '全部' }));
+      fireEvent.click((document.querySelector('[data-rail-item="all"]') as HTMLElement));
     });
     expect(container.querySelector('[data-width-sizer]')).toBeNull();
   });
@@ -1757,7 +1758,7 @@ describe('统一面板 · 会话内形态', () => {
       modelId: 'gpt-5.5',
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '全部' }));
+      fireEvent.click((document.querySelector('[data-rail-item="all"]') as HTMLElement));
     });
     const warning = screen
       .getByRole('listbox')
@@ -1771,7 +1772,7 @@ describe('统一面板 · 会话内形态', () => {
   it('「全部」视图未切换 Harness 时不显示有损警示,且能看到跨引擎模型', async () => {
     renderPanel({ sessionEngineFilter, currentProviderId: 'xd', modelId: 'gpt-5.5' });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '全部' }));
+      fireEvent.click((document.querySelector('[data-rail-item="all"]') as HTMLElement));
     });
     const list = screen.getByRole('listbox');
     expect(list.querySelector('[data-cross-engine-warning]')).toBeNull();
@@ -1792,7 +1793,7 @@ describe('统一面板 · 会话内形态', () => {
   it('选中跨引擎行走 onCrossEngineSelect,不走普通 onSelect', async () => {
     renderPanel({ sessionEngineFilter, currentProviderId: 'xd', modelId: 'gpt-5.5' });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '全部' }));
+      fireEvent.click((document.querySelector('[data-rail-item="all"]') as HTMLElement));
     });
     await act(async () => {
       fireEvent.click(rowFor('Opus 5'));
@@ -1815,7 +1816,7 @@ describe('统一面板 · 会话内形态', () => {
     // 且用户取消切换确认时不该留下任何全局痕迹。同引擎轨不提供 Harness 切换,先切到「全部」。
     renderPanel({ sessionEngineFilter, currentProviderId: 'xd', modelId: 'gpt-5.5' });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '全部' }));
+      fireEvent.click((document.querySelector('[data-rail-item="all"]') as HTMLElement));
     });
     const flyout = await openRowFlyout('GPT-5.5');
     await act(async () => {
@@ -1886,7 +1887,7 @@ describe('统一面板 · 会话内形态', () => {
       modelId: 'claude-opus-5',
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '全部' }));
+      fireEvent.click((document.querySelector('[data-rail-item="all"]') as HTMLElement));
     });
     await act(async () => {
       fireEvent.click(rowFor('Opus 5'));
@@ -1934,7 +1935,7 @@ describe('统一面板 · 会话内形态', () => {
       modelId: 'gpt-5.5',
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '全部' }));
+      fireEvent.click((document.querySelector('[data-rail-item="all"]') as HTMLElement));
     });
     await act(async () => {
       fireEvent.click(rowFor('Opus 5'));
@@ -1992,7 +1993,7 @@ describe('统一面板 · 会话内形态', () => {
       modelId: 'gpt-5.5',
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '全部' }));
+      fireEvent.click((document.querySelector('[data-rail-item="all"]') as HTMLElement));
     });
     const flyout = await openRowFlyout('GPT-5.5');
     await act(async () => {
@@ -2020,7 +2021,7 @@ describe('统一面板 · 会话内形态', () => {
       modelId: 'gpt-5.5',
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '全部' }));
+      fireEvent.click((document.querySelector('[data-rail-item="all"]') as HTMLElement));
     });
     const flyout = await openRowFlyout('GPT-5.5');
     await act(async () => {
@@ -3385,7 +3386,7 @@ describe('统一面板 · 编辑选中的收藏同步到 live', () => {
       onEffortChange: vi.fn(),
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '全部' }));
+      fireEvent.click((document.querySelector('[data-rail-item="all"]') as HTMLElement));
     });
     const flyout = await openFavoriteFlyout();
     await act(async () => {
@@ -3429,7 +3430,7 @@ describe('统一面板 · 编辑选中的收藏同步到 live', () => {
       onEffortChange: vi.fn(),
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '全部' }));
+      fireEvent.click((document.querySelector('[data-rail-item="all"]') as HTMLElement));
     });
     const flyout = await openFavoriteFlyout();
     await act(async () => {
@@ -3456,7 +3457,7 @@ describe('统一面板 · 编辑选中的收藏同步到 live', () => {
       onEffortChange: vi.fn(),
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '全部' }));
+      fireEvent.click((document.querySelector('[data-rail-item="all"]') as HTMLElement));
     });
     const flyout = await openFavoriteFlyout();
     await act(async () => {
@@ -3685,7 +3686,7 @@ describe('统一面板 · 会话内回传收藏锚点', () => {
     });
     // 跨引擎收藏只在「全部」视图里出现(同引擎视图按定义只列无损可切的行)。
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '全部' }));
+      fireEvent.click((document.querySelector('[data-rail-item="all"]') as HTMLElement));
     });
     const favoriteRow = within(screen.getAllByRole('group')[0])
       .getByText('Opus 5')
@@ -3730,7 +3731,7 @@ describe('统一面板 · 会话内回传收藏锚点', () => {
       vendorKey: 'cc',
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '全部' }));
+      fireEvent.click((document.querySelector('[data-rail-item="all"]') as HTMLElement));
     });
     const favoriteRow = within(screen.getAllByRole('group')[0])
       .getByText('GPT-5.5')
@@ -3778,7 +3779,7 @@ describe('统一面板 · 会话内回传收藏锚点', () => {
       onSessionFavoriteAnchorChange,
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '全部' }));
+      fireEvent.click((document.querySelector('[data-rail-item="all"]') as HTMLElement));
     });
     const favoritesGroup = screen.getAllByRole('group')[0];
     const row = within(favoritesGroup)
@@ -3829,7 +3830,7 @@ describe('统一面板 · 会话内回传收藏锚点', () => {
       onSessionFavoriteAnchorChange,
     });
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '全部' }));
+      fireEvent.click((document.querySelector('[data-rail-item="all"]') as HTMLElement));
     });
     const favoritesGroup = screen.getAllByRole('group')[0];
     const row = within(favoritesGroup)
@@ -4183,7 +4184,9 @@ describe('统一面板 · 实测回归', () => {
 
   it('列表带 min-h-0(面板高度受限时能收缩并滚到底)', () => {
     renderPanel();
-    expect(screen.getByRole('listbox').className).toContain('min-h-0');
+    const scroller = document.querySelector('[data-model-list-scroll]') as HTMLElement;
+    expect(scroller.className).toContain('min-h-0');
+    expect(scroller.className).toContain('overflow-y-auto');
     const panel = document.querySelector('[data-unified-model-panel]') as HTMLElement;
     expect(panel.className).toContain('max-h-[min(560px,calc(100vh-120px))]');
   });
@@ -4191,7 +4194,7 @@ describe('统一面板 · 实测回归', () => {
   it('rail 选中格用反色实心块,一眼看得出当前视图', async () => {
     addModelFavorite({ providerId: 'anthropic', modelId: 'claude-opus-5', agent: 'cc' });
     renderPanel();
-    const all = screen.getByRole('button', { name: '全部' });
+    const all = (document.querySelector('[data-rail-item="all"]') as HTMLElement);
     expect(all.className).toContain('bg-[var(--accent-cta-bg)]');
     expect(all.className).toContain('text-[var(--accent-pure-cta-fg)]');
   });
@@ -4311,7 +4314,7 @@ describe('统一面板 · 合并行与 wire id', () => {
       await act(async () => {});
       expect(rowFor(modelName).querySelector('[data-model-source-details]')?.textContent).toBe(`工作账号 · ${identity}`);
       fireEvent.click(within(rowFor(modelName)).getByRole('button', { name: '存为收藏' }));
-      fireEvent.click(document.querySelector('[data-rail-item="favorites"]')!);
+      fireEvent.click(document.querySelector('[data-picker-sub-tab=":favorites"]')!);
       expect(rowFor(modelName).querySelector('[data-model-source-details]')?.textContent).toBe(`工作账号 · ${identity}`);
     } finally {
       providersRef.providers = original;
@@ -4322,7 +4325,7 @@ describe('统一面板 · 合并行与 wire id', () => {
     renderPanel();
     await act(async () => {});
     fireEvent.click(within(rowFor('GPT-5.6')).getByRole('button', { name: '存为收藏' }));
-    fireEvent.click(document.querySelector('[data-rail-item="favorites"]')!);
+    fireEvent.click(document.querySelector('[data-picker-sub-tab=":favorites"]')!);
     expect(rowFor('GPT-5.6').querySelector('[data-model-source-details]')?.textContent).toBe('OpenAI');
     fireEvent.click(document.querySelector('[data-rail-item="provider:openai"]')!);
     const providerRows = within(screen.getByRole('listbox')).getAllByText('GPT-5.6');
@@ -4582,7 +4585,7 @@ describe('统一选择器 · 旧偏好与配置变更回归', () => {
     window.localStorage.setItem('xdt:modelPickerLayout:v1', layout);
     renderPanel();
     expect(rowFor('GPT-5.5').querySelector('[data-unified-triple]')).not.toBeNull();
-    expect(screen.getByRole('button', { name: '全部' })).toBeTruthy();
+    expect((document.querySelector('[data-rail-item="all"]') as HTMLElement)).toBeTruthy();
     expect(
       document.querySelector(
         '[data-layout-toggle], [data-layout-original], [data-try-unified-picker]',
@@ -5433,7 +5436,7 @@ describe('harness configuration keeps the model menu open', () => {
     }
     render(<Picker />);
     await act(async () => { fireEvent.click(screen.getByRole('button')); });
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '全部' })); });
+    await act(async () => { fireEvent.click((document.querySelector('[data-rail-item="all"]') as HTMLElement)); });
     const flyout = await openRowFlyout('GPT-5.5');
     await act(async () => {
       fireEvent.click(flyout.querySelector('[data-engine-capsule="cc"]') as HTMLElement);
@@ -5547,6 +5550,112 @@ describe('统一面板 · 打开时停在上次的那一格', () => {
     window.localStorage.setItem('xdt:modelPickerView:v1', JSON.stringify({ rail: { kind: 'remote-provider', deviceId: 'mini', providerId: 'anthropic' } }));
     expect(readModelPickerView().rail).toBeNull();
   });
+
+  it('点过远程/分享格后再点回本机格仍记住本机格，且有本机记忆时打开远程任务不被远端目录抢走', async () => {
+    const shareProviders = [
+      { ...(providersRef.providers as ProviderView[]).find((provider) => provider.id === 'anthropic')!, remoteInvocationEnabled: true },
+    ] as ProviderView[];
+    const prevRemote = remoteProvidersRef.providers;
+    remoteProvidersRef.providers = shareProviders;
+    onTestFinished(() => { remoteProvidersRef.providers = prevRemote; });
+
+    const remoteAgent = { devices: [{ deviceId: 'share:s1', name: '来自朋友的分享' }], selectedDeviceId: null as string | null };
+    const first = renderPanel({ recordRecentUsage: true, remoteAgent });
+    // 先记住 openai，再去点一次分享格（不覆盖记忆），然后点回 anthropic：必须把 anthropic 记下来。
+    await act(async () => { fireEvent.click(railCell('provider:openai')); });
+    expect(readModelPickerView().rail).toEqual({ kind: 'provider', providerId: 'openai' });
+
+    await act(async () => { fireEvent.click(railCell('remote:share:s1:anthropic')); });
+    expect(pressed()).toBe('remote:share:s1:anthropic');
+    expect(readModelPickerView().rail).toEqual({ kind: 'provider', providerId: 'openai' });
+
+    await act(async () => { fireEvent.click(railCell('provider:anthropic')); });
+    expect(pressed()).toBe('provider:anthropic');
+    expect(readModelPickerView().rail).toEqual({ kind: 'provider', providerId: 'anthropic' });
+    first.unmount();
+
+    // 重开一个当前落在分享上的任务：仍停在上次记住的本机格（anthropic），不被远端目录抢走。
+    const reopened = renderPanel({
+      recordRecentUsage: true,
+      remoteAgent: { devices: [{ deviceId: 'share:s1', name: '来自朋友的分享' }], selectedDeviceId: 'share:s1' },
+      currentProviderId: 'anthropic',
+    });
+    expect(pressed()).toBe('provider:anthropic');
+    reopened.unmount();
+  });
+
+  it('「全部」顶上可切「最近 / 收藏」并记住，且兼容迁移旧版记下的 recent / favorites 左栏', async () => {
+    const first = renderPanel({ recordRecentUsage: true });
+    expect(document.querySelector('[data-rail-item="recent"]')).toBeNull();
+    expect(document.querySelector('[data-rail-item="favorites"]')).toBeNull();
+    expect([...document.querySelectorAll('[data-picker-sub-tab]')].map((el) => el.getAttribute('data-picker-sub-tab'))).toEqual([
+      ':all',
+      ':recent',
+      ':favorites',
+    ]);
+    await act(async () => { fireEvent.click(document.querySelector('[data-picker-sub-tab=":favorites"]')!); });
+    expect(document.querySelector('[data-picker-sub-tab=":favorites"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(readModelPickerView().subs.all).toBe(':favorites');
+    first.unmount();
+
+    // 重开：回到「全部 → 收藏」上方页签。
+    const second = renderPanel({ recordRecentUsage: true });
+    expect(pressed()).toBe('all');
+    expect(document.querySelector('[data-picker-sub-tab=":favorites"]')?.getAttribute('aria-pressed')).toBe('true');
+    second.unmount();
+
+    // 旧版 localStorage 记着独立左栏 recent / favorites 时自动迁到「全部」的对应上方页签。
+    window.localStorage.setItem('xdt:modelPickerView:v1', JSON.stringify({ rail: { kind: 'recent' }, subs: {} }));
+    const migrated = renderPanel({ recordRecentUsage: true });
+    expect(pressed()).toBe('all');
+    expect(document.querySelector('[data-picker-sub-tab=":recent"]')?.getAttribute('aria-pressed')).toBe('true');
+    migrated.unmount();
+  });
+
+  it('二级页签固定在滚动区上方不随滚动消失，搜索框在右侧滚动区内且不进入 listbox，输入搜索不丢焦点', async () => {
+    renderPanel({ recordRecentUsage: true });
+    const pinned = document.querySelector('[data-pinned-sub-tabs]') as HTMLElement;
+    const scroller = document.querySelector('[data-model-list-scroll]') as HTMLElement;
+    const searchRow = document.querySelector('[data-model-search-row]') as HTMLElement;
+    const listbox = screen.getByRole('listbox');
+    const searchInput = screen.getByRole('textbox') as HTMLInputElement;
+
+    expect(pinned).toBeTruthy();
+    expect(scroller).toBeTruthy();
+    expect(searchRow).toBeTruthy();
+    // 二级页签在滚动容器之外(固定顶部)，搜索框在右侧滚动容器之内、但在 role="listbox" 之外。
+    expect(scroller.contains(pinned)).toBe(false);
+    expect(pinned.contains(document.querySelector('[data-picker-sub-tabs]'))).toBe(true);
+    expect(scroller.contains(searchRow)).toBe(true);
+    expect(scroller.contains(listbox)).toBe(true);
+    expect(listbox.contains(searchRow)).toBe(false);
+
+    // 搜索时二级页签收起、搜索框节点保持不变且不丢焦点。
+    searchInput.focus();
+    expect(document.activeElement).toBe(searchInput);
+    await act(async () => { fireEvent.change(searchInput, { target: { value: 'GPT' } }); });
+    expect(document.querySelector('[data-pinned-sub-tabs]')).toBeNull();
+    expect(screen.getByRole('textbox')).toBe(searchInput);
+    expect(document.activeElement).toBe(searchInput);
+
+    // 清空搜索后二级页签恢复固定在顶部，焦点仍在搜索框。
+    await act(async () => { fireEvent.change(searchInput, { target: { value: '' } }); });
+    expect(document.querySelector('[data-pinned-sub-tabs]')).toBeTruthy();
+    expect(screen.getByRole('textbox')).toBe(searchInput);
+    expect(document.activeElement).toBe(searchInput);
+
+    // 二级页签锁定单行横向滚动(不换行挤压列表)，竖向滚轮在溢出时转为横向 scrollLeft。
+    const tabs = document.querySelector('[data-picker-sub-tabs]') as HTMLElement;
+    expect(tabs.className).toContain('flex-nowrap');
+    expect(tabs.className).toContain('overflow-x-auto');
+    Object.defineProperty(tabs, 'clientWidth', { configurable: true, value: 200 });
+    Object.defineProperty(tabs, 'scrollWidth', { configurable: true, value: 480 });
+    tabs.scrollLeft = 0;
+    const wheel = new WheelEvent('wheel', { deltaY: 60, bubbles: true, cancelable: true });
+    tabs.dispatchEvent(wheel);
+    expect(wheel.defaultPrevented).toBe(true);
+    expect(tabs.scrollLeft).toBe(60);
+  });
 });
 
 describe('统一面板 · 最近使用记录与陈列', () => {
@@ -5641,17 +5750,18 @@ describe('统一面板 · 最近使用记录与陈列', () => {
     expect(onProviderChange).toHaveBeenCalledWith('xd', 'gpt-5.5', 'high', false);
   });
 
-  it('rail 的「最近」格在收藏之上,点击后只留最近区', async () => {
+  it('「全部」顶上的「最近」页签排在「收藏」之前,点击后只留最近区', async () => {
     recordRecentModel({ providerId: 'openai', modelId: 'gpt-5.6', agent: 'codex' }, 1000);
     renderPanel();
-    const railKeys = [...document.querySelectorAll('[data-rail-item]')].map((el) =>
-      el.getAttribute('data-rail-item'),
+    const subKeys = [...document.querySelectorAll('[data-picker-sub-tab]')].map((el) =>
+      el.getAttribute('data-picker-sub-tab'),
     );
-    expect(railKeys.indexOf('recent')).toBeGreaterThanOrEqual(0);
-    expect(railKeys.indexOf('recent')).toBeLessThan(railKeys.indexOf('favorites'));
+    expect(subKeys).toEqual([':all', ':recent', ':favorites']);
+    expect(document.querySelector('[data-rail-item="recent"]')).toBeNull();
+    expect(document.querySelector('[data-rail-item="favorites"]')).toBeNull();
 
     await act(async () => {
-      fireEvent.click(document.querySelector('[data-rail-item="recent"]') as HTMLElement);
+      fireEvent.click(document.querySelector('[data-picker-sub-tab=":recent"]') as HTMLElement);
     });
     const list = screen.getByRole('listbox');
     expect(within(list).getByText('GPT-5.6')).toBeTruthy();
@@ -5665,7 +5775,7 @@ describe('统一面板 · 最近使用记录与陈列', () => {
   it('最近视图为空时显示引导空态', async () => {
     renderPanel();
     await act(async () => {
-      fireEvent.click(document.querySelector('[data-rail-item="recent"]') as HTMLElement);
+      fireEvent.click(document.querySelector('[data-picker-sub-tab=":recent"]') as HTMLElement);
     });
     expect(screen.getByText('还没有最近使用的模型')).toBeTruthy();
   });
@@ -5684,12 +5794,8 @@ describe('统一面板 · 最近使用记录与陈列', () => {
         1000,
       );
       renderPanel({ deviceId: 'device-b' });
-      await act(async () => {
-        fireEvent.click(document.querySelector('[data-rail-item="recent"]') as HTMLElement);
-      });
-      expect(screen.getByText('还没有最近使用的模型')).toBeTruthy();
+      expect(document.querySelector('[data-picker-sub-tab=":recent"]')).toBeNull();
       const list = screen.getByRole('listbox');
-      expect(within(list).queryByText('GPT-5.6')).toBeNull();
       expect(list.querySelector('[data-unified-anchor^="recent::"]')).toBeNull();
     } finally {
       remoteProvidersRef.providers = [];
@@ -5705,7 +5811,7 @@ describe('统一面板 · 最近使用记录与陈列', () => {
     );
     renderPanel();
     await act(async () => {
-      fireEvent.click(document.querySelector('[data-rail-item="recent"]') as HTMLElement);
+      fireEvent.click(document.querySelector('[data-picker-sub-tab=":recent"]') as HTMLElement);
     });
     await act(async () => {
       fireEvent.click(rowFor('GPT-5.6'));
@@ -5723,7 +5829,7 @@ describe('统一面板 · 最近使用记录与陈列', () => {
     recordRecentModel({ providerId: 'openai', modelId: 'gpt-5.6', agent: 'codex' }, 1000);
     renderPanel();
     await act(async () => {
-      fireEvent.click(document.querySelector('[data-rail-item="recent"]') as HTMLElement);
+      fireEvent.click(document.querySelector('[data-picker-sub-tab=":recent"]') as HTMLElement);
     });
     // 未收藏:悬停星是「存为收藏」,点一下把这份副本存进收藏。
     await act(async () => {
@@ -5753,7 +5859,7 @@ describe('统一面板 · 最近使用记录与陈列', () => {
     recordRecentModel({ providerId: 'openai', modelId: 'gpt-5.6', agent: 'codex' }, 1000);
     renderPanel();
     await act(async () => {
-      fireEvent.click(document.querySelector('[data-rail-item="recent"]') as HTMLElement);
+      fireEvent.click(document.querySelector('[data-picker-sub-tab=":recent"]') as HTMLElement);
     });
     await act(async () => {
       fireEvent.click(within(screen.getByRole('listbox')).getByRole('button', { name: '取消收藏' }));
@@ -5767,7 +5873,7 @@ describe('统一面板 · 最近使用记录与陈列', () => {
     recordRecentModel({ providerId: 'openai', modelId: 'gpt-5.6', agent: 'codex' }, 1000);
     renderPanel();
     await act(async () => {
-      fireEvent.click(document.querySelector('[data-rail-item="recent"]') as HTMLElement);
+      fireEvent.click(document.querySelector('[data-picker-sub-tab=":recent"]') as HTMLElement);
     });
     const list = screen.getByRole('listbox');
     // 不能点亮:本行并没有被收藏。
@@ -5790,7 +5896,7 @@ describe('统一面板 · 最近使用记录与陈列', () => {
     const onSessionFavoriteAnchorChange = vi.fn();
     renderPanel({ onSessionFavoriteAnchorChange });
     await act(async () => {
-      fireEvent.click(document.querySelector('[data-rail-item="recent"]') as HTMLElement);
+      fireEvent.click(document.querySelector('[data-picker-sub-tab=":recent"]') as HTMLElement);
     });
     await act(async () => {
       fireEvent.click(rowFor('GPT-5.6'));
@@ -5807,7 +5913,7 @@ describe('统一面板 · 最近使用记录与陈列', () => {
     recordRecentModel({ providerId: 'openai', modelId: 'gpt-5.6', agent: 'codex' }, 1000);
     renderPanel();
     await act(async () => {
-      fireEvent.click(document.querySelector('[data-rail-item="recent"]') as HTMLElement);
+      fireEvent.click(document.querySelector('[data-picker-sub-tab=":recent"]') as HTMLElement);
     });
     const row = rowFor('GPT-5.6');
     expect(row.getAttribute('aria-keyshortcuts')).toBeNull();
@@ -5844,7 +5950,7 @@ describe('统一面板 · 最近使用记录与陈列', () => {
       fastMode: false,
     });
     await act(async () => {
-      fireEvent.click(document.querySelector('[data-rail-item="recent"]') as HTMLElement);
+      fireEvent.click(document.querySelector('[data-picker-sub-tab=":recent"]') as HTMLElement);
     });
     await act(async () => {
       fireEvent.click(within(screen.getByRole('listbox')).getByRole('button', { name: '取消收藏' }));
@@ -5881,7 +5987,7 @@ describe('统一面板 · 最近使用记录与陈列', () => {
       modelId: 'codex/gpt-5.6',
     });
     await act(async () => {
-      fireEvent.click(document.querySelector('[data-rail-item="recent"]') as HTMLElement);
+      fireEvent.click(document.querySelector('[data-picker-sub-tab=":recent"]') as HTMLElement);
     });
     await act(async () => {
       fireEvent.click(rowFor('Opus 5'));
@@ -6077,7 +6183,7 @@ describe('providers hidden from the picker stay reachable', () => {
     for (const model of models) hiddenModelIds.add(model.id);
     onTestFinished(() => { for (const model of models) hiddenModelIds.delete(model.id); });
     const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
-      return this.getAttribute('role') === 'listbox' ? 400 : 40;
+      return this.hasAttribute('data-model-list-scroll') || this.getAttribute('role') === 'listbox' ? 400 : 40;
     });
     onTestFinished(() => height.mockRestore());
     providersRef.providers = [{ ...provider, models: { codex: [...provider.models.codex, ...models] } }] as never;

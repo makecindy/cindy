@@ -11,6 +11,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import { remoteAgentProviders } from '@/components/new-chat/unifiedModelSelection';
 import type { PluginModelRouteNote } from '@/lib/ccAgent.types';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { useProviderShareReceived } from '@/features/provider-share/providerShareStore';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
 import { useDevicesProviders } from '@/hooks/useDevicesProviders';
@@ -24,6 +25,7 @@ import {
   modelGroupSourceLabel,
   type ModelGroupLocationName,
 } from '../../../shared/modelGroupRouteNoteText';
+import { providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
 
 import {
   MODEL_GROUPS_DEFAULTS,
@@ -146,9 +148,19 @@ export function useModelGroups(enabled = true, options: { includeHidden?: boolea
     // 插件引擎也是合并路由的来源(自己那一家的，以及别家路由里同名的模型)：引擎装卸、能不能用、模型或停用的模型变了同样重读。
     // 主进程在同一个事件里先换好目录；同时挂着的几处共用一次读取(refreshModelGroups 自己去重)。
     const offEngines = maker?.onPluginEnginesChanged?.(() => { void refreshModelGroups(); });
+    // 收到的分享(含别人分享的插件引擎)增删、启停或目录更新时同步重读路由。
+    const api = window.electronAPI as typeof window.electronAPI | undefined;
+    const offShares = api?.providerShare?.onReceivedChanged?.(() => { void refreshModelGroups(); });
+    const offShareCatalog = api?.deviceLink?.onRemotePush?.((push) => {
+      if (push.channel === 'maker:provider:changed' && push.deviceId.startsWith('share:')) {
+        void refreshModelGroups();
+      }
+    });
     return () => {
       if (typeof offProviders === 'function') offProviders();
       if (typeof offEngines === 'function') offEngines();
+      if (typeof offShares === 'function') offShares();
+      if (typeof offShareCatalog === 'function') offShareCatalog();
     };
   }, [enabled]);
   return { config: enabled ? config : MODEL_GROUPS_DEFAULTS, loaded: cached?.owner === ownerNow() };
@@ -301,6 +313,7 @@ export function useModelGroupCandidateNames(
 ): (candidate: CandidateRef, fallback?: { modelName?: string; sourceName?: string }) => ModelGroupCandidateNames {
   const { t } = useTranslation();
   const { providers } = useProviders();
+  const { received: receivedShares } = useProviderShareReceived();
   const locationName = useModelGroupLocationName();
   const remoteKey = [...new Set(candidates.flatMap((candidate) => (candidate.agentKind !== 'acp' && candidate.agentDeviceId ? [candidate.agentDeviceId] : [])))].sort().join('\n');
   const remoteIds = useMemo(() => (remoteKey ? remoteKey.split('\n') : []), [remoteKey]);
@@ -314,9 +327,13 @@ export function useModelGroupCandidateNames(
     if (candidate.agentKind === 'acp') {
       const exactEngine = pluginEngines.findEngine(candidate.providerId, candidate.agentDeviceId);
       const anyEngine = exactEngine ?? pluginEngines.engines.find((item) => item.providerId === candidate.providerId) ?? null;
+      const shareId = providerShareIdOfAgentDeviceId(candidate.agentDeviceId);
+      const sharedLabel = shareId ? receivedShares.find((share) => share.shareId === shareId)?.providerLabel : undefined;
       const modelEntry = (exactEngine ?? anyEngine)?.models.find((item) => item.id === candidate.model);
       const sourceName = exactEngine?.name
-        ?? (fallback?.sourceName && fallback.sourceName !== candidate.providerId ? fallback.sourceName : anyEngine?.name ?? fallback?.sourceName ?? t('newChat.pluginEngines.genericName'));
+        ?? (fallback?.sourceName && fallback.sourceName !== candidate.providerId
+          ? fallback.sourceName
+          : anyEngine?.name ?? sharedLabel ?? fallback?.sourceName ?? t('newChat.pluginEngines.genericName'));
       const modelName = candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL
         ? t('newChat.pluginEngines.defaultModel')
         : modelEntry?.displayName ?? (fallback?.modelName && fallback.modelName !== candidate.model ? fallback.modelName : candidate.model);
@@ -360,7 +377,7 @@ export function useModelGroupCandidateNames(
       known: !!provider,
       connected: catalog?.loading === true || (!!provider?.connected && !provider.suspended && !!model),
     };
-  }, [catalogs, locationName, pluginEngines, providers, t]);
+  }, [catalogs, locationName, pluginEngines, providers, receivedShares, t]);
 }
 
 /**

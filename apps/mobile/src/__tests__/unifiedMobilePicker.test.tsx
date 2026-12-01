@@ -26,8 +26,18 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
 }));
 const test = vi.hoisted(() => ({ view: null as any, favoritesReady:true, quotas:{} as any, pluginEngineQuotas:{} as any, now: 0, syncError:null as unknown, prefs: {favorites:[],engines:{}} as any, save: vi.fn(), entries: [] as any[],
   // 按传入的目录派生(供应商组用例:每台电脑的供应商各有自己的行与正在用的来源);缺省用上面的固定值。
-  entriesFor: null as null | ((providers: any[]) => any[]), activeSource: null as null | ((input: any) => string | null) }));
+  entriesFor: null as null | ((providers: any[]) => any[]), activeSource: null as null | ((input: any) => string | null),
+  // 混合余额用的账号池(键 `<电脑>/<供应商>`，被控电脑自己的电脑一段留空)；缺省一个都读不到，面板照旧按单个账号显示。
+  balancePools: {} as Record<string, any> }));
 vi.mock('@/session/UnifiedModelPickerView', () => ({ UnifiedModelPickerView: (p:any) => {test.view=p;return null;} }));
+// 读取(被控电脑选路时的读数)换掉，计算仍是生产代码：面板写出来的数和成员就是 buildMobileMixedBalances 算的。
+vi.mock('@/session/useMobileMixedBalances', async () => {
+  const real = await vi.importActual<typeof import('@/session/mobileMixedBalance')>('@/session/mobileMixedBalance');
+  return { useMobileMixedBalances: (options: any) => (options.visible ? real.buildMobileMixedBalances({
+    ...options, poolOf: (device: string | null, id: string) => test.balancePools[`${device ?? ''}/${id}`],
+    routeLeftOf: () => null, isShare: () => false,
+  }) : new Map()) };
+});
 vi.mock('@/session/useMobileModelQuotas',()=>({useMobileModelQuotas:()=>({quotas:test.quotas,pluginEngineQuotas:test.pluginEngineQuotas,now:test.now,quotaOf:(device:string,id:string)=>test.quotas[JSON.stringify([device,id])]})}));
 vi.mock('@/session/mobileModelPreferences', async () => {
   const {useReducer} = await import('react');
@@ -94,6 +104,46 @@ it('marks only the chosen model group, not the concrete model it picked',async()
   expect(test.view.groups.map((g:any)=>g.key)).not.toContain('recommended');
   expect(test.view.groups.flatMap((g:any)=>g.rows).some((row:any)=>row.selected)).toBe(false);
 });
+// 依据：2026-12-01 用户反馈——选了合并的 OpenAI 这一个来源，上面仍然冒出模型组「日常主力」，与 Desktop 不同(Desktop 的模型组
+// 只在「全部」、搜索和侧栏的模型组那一格里；选中一个来源时顶上是它自己的收藏)。缺口：模型组的用例只在「全部」下断言，来源
+// 筛选下列什么没有覆盖。最小失败输入：一个组行加一条收藏，依次停在一个来源、模型组那一项，再搜索。tier: unit。
+it('lists model groups only under all, search and their own source entry, and a source keeps its own favorites',async()=>{
+  test.prefs.favorites=[{uid:'fav',providerId:'account',modelId:'codex/model',agent:'codex',effort:'medium',fast:false}];
+  await mount(undefined,{unified:{scope:'user-device',agents:['codex','claude-code'],loadCapabilities:async()=>({hasFastMode:true}),onSelect:vi.fn(async()=>true),
+    modelGroups:{rows:[{id:'night',title:'Night',subtitle:'2 sources'}],onSelect:vi.fn(async()=>true)}}});
+  expect(test.view.filters.map((f:any)=>f.id)).toContain('model-groups');
+  expect(test.view.modelGroups.rows).toHaveLength(1);
+  await act(async()=>test.view.onFilter('account'));
+  expect(test.view.modelGroups).toBeUndefined();
+  expect(test.view.groups.map((g:any)=>g.key)).toEqual(['favorites','account']);
+  await act(async()=>test.view.onFilter('model-groups'));
+  expect(test.view.modelGroups.rows).toHaveLength(1);
+  expect(test.view.groups).toEqual([]);
+  await act(async()=>test.view.onFilter('account'));
+  await act(async()=>test.view.onQuery('Night'));
+  expect(test.view.modelGroups.rows).toHaveLength(1);
+});
+// 依据：2026-11-30 用户裁决——合并后的供应商收在「智能路由」里，原来的供应商照常单独列出；在合并后的那一项里选才交给路由，
+// 在成员自己那一项里选就是只用这一家(2026-12-01 用户在手机上发现合并后原来的供应商不见了)。
+// 缺口：此前没有带合并的供应商挂载这个面板的用例。最小失败输入：一个供应商并进一条合并路由，各点一行。tier: unit。
+it('keeps a merged member listed as its own source and tells a routed row from a member-only row',async()=>{
+  const entry=(providerId:string)=>({providerId,modelId:'codex/model',displayName:'Model',candidates:['codex'],recommended:'codex',nativeAgent:'codex',
+    capabilities:{codex:{wireModelId:'codex/model',efforts:['medium','high'],defaultEffort:'medium',supportsFastMode:true,contextWindow:200000}}});
+  test.entriesFor=(providers)=>providers.map((provider:any)=>entry(provider.id));
+  const onAttach=vi.fn();
+  await mount(undefined,{existingSessionRoute:false,
+    providers:[{id:'account',name:'Provider',agents:['codex'],routing:{codex:{}},connected:true,models:{codex:[{id:'codex/model',name:'Model',efforts:[]}]}}],
+    unified:{scope:'user-device',agents:['codex'],loadCapabilities:async()=>({hasFastMode:true}),onSelect:vi.fn(async()=>true),
+      modelGroups:{rows:[],onSelect:vi.fn(async()=>true),onAttach,sourceRoutesPayload:{groups:[],
+        sourceRoutes:[{id:'auto:account',name:'Account',sources:[{providerId:'account'}]}],
+        expandedRoutes:[{id:'src:model',name:'Model',parent:{id:'auto:account',name:'Account'},candidates:[{agentKind:'codex',providerId:'account',model:'codex/model'}]}]}}}});
+  expect(test.view.filters.map((f:any)=>[f.id,!!f.routeBlock])).toEqual([['all',false],['sroute:auto:account',true],['account',false]]);
+  expect(test.view.groups.map((g:any)=>g.key)).toEqual(['sroute:auto:account','account']);
+  await act(async()=>test.view.onSelect(test.view.groups[1].rows[0]));
+  expect(onAttach).toHaveBeenLastCalledWith(null);
+  await act(async()=>test.view.onSelect(test.view.groups[0].rows[0]));
+  expect(onAttach).toHaveBeenLastCalledWith('src:model');
+});
 it('edits a favorite only through explicit editing and save, without changing the current task',async()=>{
   test.prefs.favorites=[{uid:'fav',providerId:'account',modelId:'codex/model',agent:'codex',effort:'high',fast:false}];
   const {onSelect}=await mount();
@@ -116,9 +166,12 @@ it('surfaces write errors and leaves the sheet open',async()=>{
   expect(test.view.error).toBe('models.unified.saveFailed');expect(onClose).not.toHaveBeenCalled();
 });
 it('search spans all sources and clearing preserves the selected filter',async()=>{
-  await mount();await act(async()=>test.view.onFilter('favorites'));expect(test.view.groups).toHaveLength(0);
+  await mount();
+  expect(test.view.subTabs.tabs.map((tab:any)=>tab.key)).toEqual(['all','favorites']);
+  await act(async()=>test.view.subTabs.onSelect('favorites'));
+  expect(test.view.groups).toHaveLength(0);
   await act(async()=>test.view.onQuery('Model'));expect(test.view.groups).toHaveLength(1);
-  await act(async()=>test.view.onQuery(''));expect(test.view.groups).toHaveLength(0);expect(test.view.filter).toBe('favorites');
+  await act(async()=>test.view.onQuery(''));expect(test.view.groups).toHaveLength(0);expect(test.view.subTabs.active).toBe('favorites');
 });
 
 it('preserves remote provider branding in model rows and source choices',async()=>{
@@ -150,6 +203,91 @@ it('uses the same account identity in source choices and rows for each computer'
   expect(test.view.filters.find((item:any)=>item.id===remoteId)).toMatchObject({
     quota:{remaining:60},remote:{providerLabel:'Studio Provider · remote-second@example.test'},
   });
+});
+it('a provider with several accounts shows one mixed balance, its members and the quota about to expire unused',async()=>{
+  // 规则：docs/product-rules/model-groups.md §3.5「别处的余额也写混合的」——账号取最紧的窗口、成员取平均，不写重置时间；
+  // 只为快过期还没用完的额度提醒(小饼图画那份额度还剩多少)，暂停的账号不算。
+  const nowMs=Date.UTC(2026,11,1,12); test.now=nowMs;
+  const week=(used:number,hours:number)=>({claude:{fiveHour:{utilization:10,resetsAt:nowMs/1000+3600},sevenDay:{utilization:used,resetsAt:nowMs/1000+hours*3600}}});
+  test.quotas={account:{accountIdentity:null,source:'claude',raw:null,members:[]}};
+  test.balancePools={'/account':{accounts:[
+    {id:'a',identity:'first@example.test',usage:week(70,96)},
+    {id:'b',identity:'second@example.test',usage:week(30,5)},
+    {id:'c',identity:'paused@example.test',paused:true,usage:week(0,5)},
+  ]}};
+  await mount();
+  const quota=test.view.groups[0].quota;
+  expect(quota).toMatchObject({remaining:50,summary:'session.menu.usage.remaining',mixed:{expiringLeft:70}});
+  expect(quota.reset).toBeUndefined();
+  expect(test.view.groups[0].rows[0].quotaLabel).toBeNull();
+  const lines=test.view.filters.find((item:any)=>item.id==='account').quota.label.split('\n');
+  expect(lines[0]).toBe('session.menu.usage.remaining · models.unified.mixed.expiringShort');
+  expect(lines.slice(1,3)).toEqual(['first@example.test · 30%','second@example.test · 70%']);
+  expect(lines[3]).toBe('models.unified.mixed.expiringTitle');
+  expect(lines[4]).toContain('second@example.test · 70%');
+  expect(lines.at(-1)).toBe('models.unified.mixed.memberNote');
+  test.balancePools={}; test.now=0;
+});
+it('reopens on the source and maker used last time, only for entries that remember the view',async()=>{
+  // 规则：docs/product-rules/model-selector-unified.md §1.6「打开时停在上次停的那一格」「一格里的二级菜单」(2026-11-30 用户裁决，
+  // 2026-12-01 要求手机同样支持)：对话入口记来源和每个来源里筛的厂商；三家以上厂商才分；别的入口不记也不恢复。
+  const {resetModelPickerViewForTests}=await import('@/session/modelPickerViewMemory');
+  resetModelPickerViewForTests();
+  const entry=(modelId:string)=>({...test.entries[0],modelId,displayName:modelId,
+    capabilities:{codex:{...test.entries[0].capabilities.codex,wireModelId:modelId}}});
+  test.entries=['anthropic/claude-a','openai/gpt-a','google/gemini-a','google/gemini-b','unknown-model'].map(entry);
+  const remember={unified:{scope:JSON.stringify(['user','device']),agents:['codex'],loadCapabilities:async()=>({hasFastMode:true}),onSelect:vi.fn(async()=>true),rememberView:true}};
+  await mount(undefined,remember);
+  expect(test.view.filter).toBe('all');
+  // 「全部」页顶上通过页签切换「全部 / 收藏」，切到收藏后会记住，重开仍停在收藏页签。
+  expect(test.view.subTabs.tabs.map((tab:any)=>tab.key)).toEqual(['all','favorites']);
+  await act(async()=>test.view.subTabs.onSelect('favorites'));
+  expect(test.view.subTabs.active).toBe('favorites');
+  await act(()=>root.unmount()); root=createRoot(document.createElement('div'));
+  await mount(undefined,remember);
+  expect(test.view.filter).toBe('all');
+  expect(test.view.subTabs.active).toBe('favorites');
+  await act(async()=>test.view.onFilter('account'));
+  expect(test.view.subTabs.tabs.map((tab:any)=>tab.key)).toEqual(['all','anthropic','openai','google']);
+  await act(async()=>test.view.subTabs.onSelect('google'));
+  expect(test.view.groups.flatMap((group:any)=>group.rows.map((row:any)=>row.entry.modelId))).toEqual(['google/gemini-a','google/gemini-b']);
+  // 关掉再打开(新的一次挂载)：停在上次的来源和厂商。
+  await act(()=>root.unmount()); root=createRoot(document.createElement('div'));
+  await mount(undefined,remember);
+  expect(test.view.filter).toBe('account');
+  expect(test.view.subTabs.active).toBe('google');
+  // 不记的入口：从「全部」开始。
+  await act(()=>root.unmount()); root=createRoot(document.createElement('div'));
+  await mount(undefined,{unified:{...remember.unified,rememberView:undefined}});
+  expect(test.view.filter).toBe('all');
+});
+it('adjusts effort and speed from the row end without selecting the row or closing the sheet',async()=>{
+  // 规则：docs/product-rules/model-selector-unified.md §1.2「行尾强度标」(2026-11-30 用户裁决，2026-12-01 要求手机同样支持)：
+  // 就地调不选中这一行、不收面板；正在用的那一行直接生效，其它行只改那一行的预设；不足两档又不能调速的行、收藏行不给。
+  const other={...test.entries[0],modelId:'other',displayName:'Other',
+    capabilities:{codex:{...test.entries[0].capabilities.codex,wireModelId:'codex/other',supportsUltrafastMode:true}}};
+  const fixed={...test.entries[0],modelId:'fixed',displayName:'Fixed',
+    capabilities:{codex:{...test.entries[0].capabilities.codex,wireModelId:'codex/fixed',efforts:['medium'],supportsFastMode:false}}};
+  test.entries=[test.entries[0],other,fixed];
+  test.prefs.favorites=[{uid:'fav',providerId:'account',modelId:'codex/model',agent:'codex',effort:'high',fast:true}];
+  const setEffort=vi.fn(); const setFast=vi.fn();
+  const {onSelect,onClose}=await mount(undefined,{modelMemory:{getEffort:()=>undefined,getFast:()=>undefined,setEffort,setFast}});
+  const rows=test.view.groups.flatMap((group:any)=>group.rows);
+  const row=(modelId:string,favorite=false)=>rows.find((item:any)=>item.entry.modelId===modelId&&!!item.favorite===favorite);
+  expect(test.view.quick.optionsOf(row('model'))).toEqual({efforts:['medium','high'],recommendedEffort:'medium',speeds:['standard','fast']});
+  expect(test.view.quick.optionsOf(row('other')).speeds).toEqual(['standard','fast','ultrafast']);
+  expect(test.view.quick.optionsOf(row('fixed'))).toBeNull();
+  expect(test.view.quick.optionsOf(row('model',true))).toBeNull();
+  // 别的行：只改那一行的预设，不向任务提交。
+  await act(async()=>test.view.quick.onChange(row('other'),{...row('other').config,effort:'high'}));
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(setEffort).toHaveBeenCalledWith('codex','account','codex/other','high');
+  // 正在用的那一行：直接生效，面板留着。
+  await act(async()=>test.view.quick.onChange(row('model'),{...row('model').config,fast:true}));
+  expect(onSelect).toHaveBeenCalledWith({providerId:'account',modelId:'codex/model',agent:'codex',effort:'medium',fast:true});
+  expect(setFast).toHaveBeenCalledWith('codex','account','codex/model',true);
+  expect(onClose).not.toHaveBeenCalled();
+  expect(test.view.options).toBeUndefined();
 });
 it('does not show an empty or full quota bar when account quota is unknown',async()=>{
   await mount();
@@ -1280,9 +1418,9 @@ it('favorites, edits, selects, and removes plugin engine models in UnifiedModelP
   ]);
   expect(test.view.pluginEngineOptions.isFavorite).toBe(true);
 
-  // Back to list and filter by 'favorites': plugin engine favorite appears and is selectable.
+  // Back to list and switch to the 'favorites' sub-tab under All: plugin engine favorite appears and is selectable.
   await act(async () => test.view.onBack());
-  await act(async () => test.view.onFilter('favorites'));
+  await act(async () => test.view.subTabs.onSelect('favorites'));
   const favGroup = test.view.groups.find((g: any) => g.key === 'favorites');
   expect(favGroup.items).toHaveLength(1);
   expect(favGroup.items[0]).toMatchObject({

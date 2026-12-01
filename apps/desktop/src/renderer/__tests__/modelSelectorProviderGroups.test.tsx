@@ -1283,8 +1283,11 @@ it('applies late Auto priorities on the next opening without moving visible rows
     effort: '', onModelChange: vi.fn(), onEffortChange: vi.fn(), remoteAgent: undefined, onUnifiedSelect: vi.fn() };
   const picker = (next: ModelGroupsConfig) => <ModelSelectorContent purpose="chat" {...props}
     modelGroups={{ config: next, active: null, onSelect: vi.fn(), onAttach: vi.fn() }} />;
-  const rowLabels = () => screen.getAllByRole('option')
-    .map((row) => row.textContent?.match(/Model [AB]/)?.[0]).filter(Boolean);
+  const rowLabels = () => {
+    const autoGroup = document.querySelector<HTMLElement>('[data-group-provider="sroute:auto:openai"]')?.closest<HTMLElement>('[role="group"]');
+    return (autoGroup ? within(autoGroup).getAllByRole('option') : screen.getAllByRole('option'))
+      .map((row) => row.textContent?.match(/Model [AB]/)?.[0]).filter(Boolean);
+  };
 
   const warmConfig = { ...config, autoModelPriorities: { 'model-b': 1 } };
   const get = vi.fn(async () => warmConfig);

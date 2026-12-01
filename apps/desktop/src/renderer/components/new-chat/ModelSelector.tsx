@@ -45,7 +45,6 @@ import {
   PlugZap,
   Plus,
   RefreshCw,
-  Search,
   Sparkles,
   Unplug,
   WifiOff,
@@ -186,6 +185,7 @@ import {
 } from '../../../shared/subscriptionModels';
 import { extractIpcError } from '@/utils/ipcError';
 import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
+import { readModelPickerView } from '@/state/modelPickerView';
 import { seedDefaultFavorite } from '@/state/modelFavorites';
 import { useProviderModelMemoryVersion } from '@/state/providerModelMemory';
 import { useDeviceLinkModelMirrorVersion } from '@/state/deviceLinkModelMirror';
@@ -1570,6 +1570,12 @@ function ModelSelectorContentView({
     ],
   );
   const { activeSourceRouteAtOpen } = routingMode;
+  // 没在浏览其他电脑时列任务所在电脑的目录:本机任务是本机,被控电脑上的任务是那台。
+  const homeDeviceId = remoteAgent?.homeDeviceId;
+  // 本机对话入口记住左栏页签与二级菜单(model-selector-unified.md §1.6)：不随当前是否临时浏览远程/分享目录开关，
+  // 否则点过其他电脑/分享后再点回本机页签会丢失记忆；记着上次本机页签时打开也不自动跳去远端目录(与 Mobile 对齐)。
+  const rememberView = recordRecentUsage && !homeDeviceId && !deviceIdProp;
+  const [hasRememberedViewAtOpen] = useState(() => rememberView && readModelPickerView().rail !== null);
   // 面板里「当前选择」显示在哪份目录里。选着合并条目下的模型时是任务所在电脑的目录(合并后的那一格)：草稿里记的那个
   // 成员可以在别的电脑上或是分享来的，按它算的话，面板会认为当前选择不在眼前这份目录里——不显示选中的行。
   // 只管显示；引擎集合、档位记忆这些仍按草稿实际的运行位置(remoteAgentDeviceId)。
@@ -1580,7 +1586,9 @@ function ModelSelectorContentView({
     /** null = 还不知道该落在哪个供应商格(等那台的目录到了再按当前来源 / 首个供应商定)。 */
     providerId: string | null;
   } | null>(() =>
-    preferredBrowseDeviceId ? { deviceId: preferredBrowseDeviceId, providerId: currentProviderIdProp ?? null } : null,
+    !hasRememberedViewAtOpen && preferredBrowseDeviceId
+      ? { deviceId: preferredBrowseDeviceId, providerId: currentProviderIdProp ?? null }
+      : null,
   );
   // 落点在面板之外变了(那台电脑被解除配对而回到本机等):跟到新落点,不停在旧目录上。
   const lastPreferredBrowseDeviceIdRef = useRef(preferredBrowseDeviceId);
@@ -1591,12 +1599,10 @@ function ModelSelectorContentView({
       (current?.deviceId ?? null) === preferredBrowseDeviceId
         ? current
         : preferredBrowseDeviceId
-          ? { deviceId: preferredBrowseDeviceId, providerId: null }
+          ? (hasRememberedViewAtOpen && current === null ? null : { deviceId: preferredBrowseDeviceId, providerId: null })
           : null,
     );
-  }, [preferredBrowseDeviceId]);
-  // 没在浏览其他电脑时列任务所在电脑的目录:本机任务是本机,被控电脑上的任务是那台。
-  const homeDeviceId = remoteAgent?.homeDeviceId;
+  }, [hasRememberedViewAtOpen, preferredBrowseDeviceId]);
   const deviceId = remoteAgent ? (remoteBrowse?.deviceId ?? homeDeviceId) : deviceIdProp;
   const catalogDeviceId = modelCatalogKey(deviceId, remoteAgent?.catalogHostDeviceId);
   /**
@@ -2084,7 +2090,7 @@ function ModelSelectorContentView({
   const boundEntryKey = boundEntry ? remoteProviderEntryKey(boundEntry.deviceId ?? '', boundEntry.providerId) : null;
   const groupBrowseTarget =
     browseHiddenEntry ??
-    (stayInGroup && !remoteBrowseTouched && groupBrowseShown !== boundEntryKey ? boundEntry : null);
+    (stayInGroup && !remoteBrowseTouched && !hasRememberedViewAtOpen && groupBrowseShown !== boundEntryKey ? boundEntry : null);
   if (groupBrowseTarget) {
     if (boundEntryKey !== null && groupBrowseShown !== boundEntryKey) setGroupBrowseShown(boundEntryKey);
     setRemoteBrowse(
@@ -2187,8 +2193,6 @@ function ModelSelectorContentView({
       const providerIds = [...new Set(entries.map((entry) => entry.providerId))].filter(
         (providerId) =>
           !runLocationFold.hiddenRemote.has(remoteProviderEntryKey(device.deviceId, providerId)) &&
-          // 已经并进某条供应商路由的成员不再单列一格。
-          !homeSourceRoutes.hidesRemote(device.deviceId, providerId) &&
           ((!hiddenThere.has(providerId) && !remoteDisable.isHidden(device.deviceId, providerId)) ||
             (remoteAgentDeviceId === device.deviceId && currentProviderIdProp === providerId)),
       );
@@ -2202,7 +2206,6 @@ function ModelSelectorContentView({
       if (isProviderShareAgentDeviceId(device.deviceId) && shared.length > 0) {
         const listed = shared.map((provider) => provider.id).filter((providerId) =>
           !runLocationFold.hiddenRemote.has(remoteProviderEntryKey(device.deviceId, providerId))
-          && !homeSourceRoutes.hidesRemote(device.deviceId, providerId)
           && ((!hiddenThere.has(providerId) && !remoteDisable.isHidden(device.deviceId, providerId))
             || (remoteAgentDeviceId === device.deviceId && currentProviderIdProp === providerId)));
         if (listed.length > 0) return [{ deviceId: device.deviceId, providers: shared, providerIds: listed, entries: [] }];
@@ -3906,9 +3909,7 @@ function ModelSelectorContentView({
   const showRemoteStatusFooter =
     remoteStatusInList !== null && (hasAnyModel || trimmedQuery.length > 0);
 
-  // 搜索框 —— 共享 SearchInput(panel 档),**只给既有分段面板用**。统一面板的搜索行是设计稿的无框平铺形态
-  // (见下方 unifiedPanel 分支),与这里的胶囊框是两套视觉,刻意不共用;共用的只有
-  // placeholder / a11y 名的同一条 i18n key。
+  // 搜索框 —— 共享 SearchInput(panel 档),既有分段面板与统一面板(UnifiedModelPanel 右侧滚动首行)共用同一套视觉与 i18n key。
   const searchField = (
     <SearchInput
       surface="panel"
@@ -4125,31 +4126,6 @@ function ModelSelectorContentView({
               : UNIFIED_COMPACT_PANEL_WIDTH_CLASS,
           )}
         >
-          {/* 设计稿 .search-wrap:无框平铺行 + 底部 hairline(不是独立的胶囊输入框)。 */}
-          <div
-            className={cn(
-              'flex shrink-0 items-center gap-2 border-b border-[var(--model-dropdown-border)] px-3.5 py-3',
-              interactionDisabled
-                ? 'text-[var(--text-disabled-tertiary)]'
-                : 'text-[var(--text-tertiary)]',
-            )}
-          >
-            <Search size={14} className="shrink-0" />
-            <input
-              type="text"
-              disabled={interactionDisabled}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={t('newChat.modelSelector.search.placeholderAll')}
-              className={cn(
-                'min-w-0 flex-1 bg-transparent text-13 outline-none',
-                interactionDisabled
-                  ? 'cursor-not-allowed text-[var(--text-disabled)] placeholder:text-[var(--text-disabled)]'
-                  : 'text-[var(--model-item-text)] placeholder:text-[var(--text-placeholder)]',
-              )}
-              aria-label={t('newChat.modelSelector.search.placeholderAll')}
-            />
-          </div>
           {localCatalogNotice && <div className="shrink-0 p-2">{localCatalogNotice}</div>}
           {sshCodexNotice && <div className="shrink-0 p-2">{sshCodexNotice}</div>}
           {/* 任务在本机时，路由和有几个账号的供应商那几格写成员的平均余额(MixedBalance.tsx)；面板关着或任务在别的电脑上时不读。 */}
@@ -4158,6 +4134,7 @@ function ModelSelectorContentView({
             enabled={pickerOpen && !homeDeviceId && !deviceIdProp && !remoteAgent?.catalogHostDeviceId && !providersOverride && !sshCatalogProviders}
           >
           <UnifiedModelPanel
+            onQueryChange={setQuery}
             // The offline note above already explains why this share lists no models; skip the
             // generic "no matching models" line under it (a search still reports no results).
             {...(browsedShareOffline && !query.trim() ? { emptyCatalogNotice: <></> } : {})}
@@ -4203,6 +4180,7 @@ function ModelSelectorContentView({
             {...(modelGroups && (modelGroupRows.length > 0 || (!!modelGroups.managedMeta && !!modelGroups.onDetach)) ? {
               modelGroupsView: <ModelGroupsPickerSection picker={modelGroups} query="" onPicked={() => onDismiss?.()} />,
             } : {})}
+            {...(homeSourceRoutes.providers.some((provider) => isSourceRouteProviderId(provider.id)) ? { hasMergedRoutes: true } : {})}
             {...((modelGroups && modelGroupRows.length > 0) || (pluginModels && unifiedSelectionPolicy === 'personalized') ? {
               favoritesPinned: (
                 <>
@@ -4362,6 +4340,7 @@ function ModelSelectorContentView({
             configurationEnabled={configurationEnabled}
             selectionPolicy={unifiedSelectionPolicy}
             recordRecentUsage={recordRecentModelsOnSelect}
+            rememberView={rememberView}
             isRouteDisabled={(providerId, id, rowAgent) => providersOverride || (sshCodexActive && rowAgent === 'codex') ? false : modelDisabledOf(providers.find((provider) => provider.id === providerId) ?? null, id, rowAgent)}
             {...(panelSessionEngineFilter ? { sessionEngineFilter: panelSessionEngineFilter } : {})}
             {...(followSession ? { followSession: {
@@ -6405,6 +6384,13 @@ function ModelSelectorPopover({ open, onOpenChange, side, trigger, children }: {
         align="end"
         sideOffset={4}
         collisionPadding={8}
+        onOpenAutoFocus={(event) => {
+          // DESIGN.md §14.2: 与 MorphPopover 一致，弹层打开焦点落在右侧搜索框而非左栏首格。
+          const input = (event.currentTarget as HTMLElement | null)?.querySelector<HTMLElement>('input, textarea');
+          if (!input) return;
+          event.preventDefault();
+          input.focus({ preventScroll: true });
+        }}
         className={cn(
           // 一条宽度规则(UNIFIED_COMPACT_PANEL_WIDTH_CLASS):面板按内容撑开，不窄于按钮。
           'w-auto min-w-[var(--radix-popover-trigger-width)] max-w-[calc(100vw-16px)]',

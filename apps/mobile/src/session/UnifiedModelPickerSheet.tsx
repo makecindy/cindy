@@ -1,10 +1,11 @@
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
+import { EXPIRING_ROWS, expiringLeft, sortExpiring } from '@cindy/maker-shared/mixed-balance';
 import { modelNeedsReselection } from './modelReselection';
 import { mobileProviderAccountTitle } from "./mobileModelRowPresentation";
 import { mobileCostMarks } from "./mobileModelRowPresentation";
 import { formatQuotaResetCountdown } from "./sessionUsagePresentation";
 import { useMobileModelQuotas } from "./useMobileModelQuotas";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import * as ExpoCrypto from "expo-crypto";
 import {
   agentDeviceFavoriteSource,
@@ -25,6 +26,7 @@ import {
   formatPluginEngineModelQuota,
   formatPluginEnginePickerQuota,
   isPluginEngineFavoriteProviderId,
+  getCachedPluginEngines,
   isPluginEngineProviderId,
   isPluginEngineSelectable,
   isSamePluginEngineChoice,
@@ -68,6 +70,18 @@ import { useSessionModelMirrorVersion } from "./sessionModelMirror";
 import { UnifiedModelPickerView } from "./UnifiedModelPickerView";
 import { budgetRowDisabled, presentPickerPrice } from "./modelPickerRows";
 import { mobileWeeklyQuota } from "./mobileModelRowPresentation";
+import { useMobileMixedBalances } from "./useMobileMixedBalances";
+import {
+  hydrateModelPickerView,
+  modelPickerViewHydrated,
+  modelPickerViewScope,
+  readModelPickerView,
+  rememberModelPickerFilter,
+  rememberModelPickerSub,
+  subscribeModelPickerView,
+} from "./modelPickerViewMemory";
+import { modelBrand, type ModelBrand } from "@cindy/model-providers/model-brand";
+import type { ProviderLogoKind } from "@cindy/model-providers/branding";
 import { mobileAgentLabel } from "./sessionAgentSwitch";
 import type { RemoteAgentCatalog } from "./remoteAgentCatalogs";
 import { isProviderShareAgentDeviceId } from "./providerShareAgentDevice";
@@ -79,12 +93,26 @@ import {
 } from "./remoteProviderGroups";
 import { remoteFilterId } from "./remoteSourceFilters";
 import {
+  MODEL_GROUPS_FILTER_ID,
   isMobileSourceRouteProviderId,
   withMobileSourceRouteProviders,
   type HostModelGroupsPayload,
 } from "./sourceRouteProviders";
 
 const NO_REMOTE_CATALOGS: readonly RemoteAgentCatalog[] = [];
+/** 厂商那一层里的「全部」，以及一个来源里至少有几家厂商才分这一层(与 Desktop 相同)。 */
+const BRAND_ALL = "all";
+const MODEL_BRAND_TABS_FROM = 3;
+
+/** 面板的范围是 `[账号, 被控电脑]`(见 useMobileModelQuotas)；写法不对时没有电脑可问，混合余额只用手头已有的数据。 */
+function scopeDeviceId(scope: string): string {
+  try {
+    const device = (JSON.parse(scope) as unknown[])[1];
+    return typeof device === "string" ? device : "";
+  } catch {
+    return "";
+  }
+}
 
 function remoteParameterOverride(
   memory: MobileModelMemoryAccessors | undefined,
@@ -188,6 +216,11 @@ export type UnifiedMobilePickerOptions = UnifiedMobilePickerBaseOptions & Mobile
 export interface UnifiedMobilePickerBaseOptions {
   /** Request-owned edits, including favorites, never change persisted preferences. */
   preferenceScope?: 'request';
+  /**
+   * 对话入口(新建页、任务里的选择器)：打开时停在上次停的来源和厂商(modelPickerViewMemory.ts)。
+   * 设置、定时任务、伙伴等入口目录各不相同，不给：仍从「全部」开始，在里面点哪个来源也不改记着的。
+   */
+  rememberView?: true;
   /** Editing a selected row can update a draft without submitting the selection. */
   onConfigure?: UnifiedMobilePickerOptions['onSelect'];
   currentSelection?: Pick<
@@ -276,15 +309,28 @@ export interface UnifiedMobileRow {
   /** 这一行来自哪台其他电脑的目录(图标带远程标记);缺省 = 被控电脑自己的。 */
   remoteDevice?: { deviceId: string; name: string };
 }
+/** 一行行尾能就地调的档位：推理强度(空 = 不能调)、推荐档、速度(空 = 这个模型或入口不支持调速)。 */
+export interface UnifiedMobileQuickOptions {
+  efforts: readonly string[];
+  recommendedEffort?: string;
+  speeds: readonly ("standard" | "fast" | "ultrafast")[];
+}
 export interface UnifiedMobileQuota {
   remaining?: number;
   label: string;
   summary?: string;
+  /** 非供应商分组标题(如「推荐」「收藏」)展示单一来源额度时标明来源名。 */
+  sourceName?: string;
   resetSoon?: boolean;
   reset?: { remaining: number; time: string; level: 'normal' | 'warn' | 'crit' };
   resetParts?: string[];
   resetDescription?: string;
   members?: { remaining?: number; label: string }[];
+  /**
+   * 混合余额(一条路由，或被控电脑上一个有几个账号的供应商；mobileMixedBalance.ts)：`remaining` 是它一共剩多少，
+   * 不写重置时间，成员与快过期的额度逐行写在 `label` 里。`expiringLeft`：有额度快过期还没用完时，外面那个小饼图画的百分比。
+   */
+  mixed?: { expiringLeft?: number };
 }
 export type UnifiedMobileFavoriteItem =
   | { kind: "model"; row: UnifiedMobileRow }
@@ -316,12 +362,16 @@ export interface UnifiedMobilePickerViewProps {
     pluginEngineMark?: { name: string; iconDataUrl?: string };
     quota?: UnifiedMobileQuota;
     sourceUnavailableReason?: string;
+    /** 来源页里收在「智能路由」那一块：模型组，和各个合并后的供应商。 */
+    routeBlock?: true;
     /**
      * 另一台电脑上的供应商:来源页里每台电脑单独一块(块标题 = 电脑名,行标题 = providerLabel),
      * 图标带远程标记;label 是带电脑名的完整说法,用在搜索栏旁的来源按钮上。
      */
     remote?: { deviceId: string; deviceName: string; providerLabel: string };
   }[];
+  /** 来源页「智能路由」那一块的标题。 */
+  routesTitle?: string;
   groups: UnifiedMobileGroup[];
   /** 模型组(列在插件引擎与 groups 之前)；搜索时只列命中的。 */
   modelGroups?: {
@@ -337,6 +387,28 @@ export interface UnifiedMobilePickerViewProps {
     groups: UnifiedMobilePluginEngineGroup[];
     onSelect(row: UnifiedMobilePluginEngineRow, effort?: PluginEngineEffort): void;
     onOptions?(row: UnifiedMobilePluginEngineRow): void;
+    /**
+     * 行尾的强度按钮(插件引擎的模型只有强度)：就地改这一行的思考深度，不选中它、不收面板。正在用的那一行直接生效，
+     * 其它行的档位留到选中它时一起带上。
+     */
+    onQuickEffort?(row: UnifiedMobilePluginEngineRow, effort: PluginEngineEffort): void;
+  };
+  /**
+   * 列表顶上按厂商分的一层(一个来源里有三家以上厂商的模型时才有)：「全部」，或某一家。只是显示上的归类，不参与选路。
+   */
+  subTabs?: {
+    label: string;
+    tabs: readonly { key: string; label: string; logoKind?: ProviderLogoKind }[];
+    active: string;
+    onSelect(key: string): void;
+  };
+  /**
+   * 行尾的强度按钮(2026-12-01 用户裁决：Desktop 的行尾强度标手机也要有)：能调的行把行尾的「引擎 · 档位 · 速度」做成按钮，
+   * 点开系统菜单就地调推理强度和速度，不选中这一行、不收面板。`optionsOf` 返回 null 的行仍是说明文字。
+   */
+  quick?: {
+    optionsOf(row: UnifiedMobileRow): UnifiedMobileQuickOptions | null;
+    onChange(row: UnifiedMobileRow, config: MobileModelConfiguration): void;
   };
   busy: boolean;
   error: string | null;
@@ -387,7 +459,7 @@ export function UnifiedModelPickerSheet(
   p: ModelPickerSheetProps & { unified: UnifiedMobilePickerOptions },
 ) {
   const { t, i18n } = useTranslation();
-  const { quotas, pluginEngineQuotas, now, quotaOf } = useMobileModelQuotas(
+  const { quotas, pluginEngineQuotas, now, quotaOf, balancePoolOf, poolsReady } = useMobileModelQuotas(
     p.unified.scope,
     p.visible,
     p.providers,
@@ -415,6 +487,19 @@ export function UnifiedModelPickerSheet(
   const [remoteConfigs, setRemoteConfigs] = useState<
     ReadonlyMap<string, MobileModelConfiguration>
   >(new Map());
+  // 上次停在哪(只有对话入口记)：来源在下面的 effect 里恢复，每个来源里筛的厂商打开时读一次。
+  const viewScope = p.unified.rememberView ? modelPickerViewScope(p.unified.scope) : "";
+  const viewHydrated = useSyncExternalStore(subscribeModelPickerView, modelPickerViewHydrated, modelPickerViewHydrated);
+  const [subPicks, setSubPicks] = useState<Readonly<Record<string, string>>>({});
+  useEffect(() => {
+    if (!viewScope) return;
+    if (!viewHydrated) void hydrateModelPickerView();
+    else if (p.visible) {
+      const saved = readModelPickerView(viewScope);
+      // 以前记着「收藏」来源：现在收在「全部」的上方页签里。
+      setSubPicks(saved.filter === "favorites" ? { all: "favorites", ...saved.subs } : saved.subs);
+    }
+  }, [viewScope, viewHydrated, p.visible]);
   // 打开时 Agent 在另一台电脑:目录读到后停在那台电脑的当前供应商上(用户先手动换过就不再跳)。
   const initialRemoteFilter = useRef(false);
   // 用户这次打开后自己点过来源:归组的任务读回来得晚,也不再把列表挪到组那一项。
@@ -512,18 +597,11 @@ export function UnifiedModelPickerSheet(
     for (const catalog of remoteCatalogs) map.set(catalog.deviceId, catalog.providers);
     return map;
   }, [remoteCatalogs]);
-  const keepCurrentMember = !!modelGroupOptions?.onPickMerged && !modelGroupOptions?.activeRouteId;
   const sourceRoutes = useMemo(
     () =>
       withMobileSourceRouteProviders(
         p.providers,
         modelGroupOptions?.sourceRoutesPayload,
-        {
-          providerId: p.selectedProviderId,
-          modelId: p.activeModelId,
-          agentDeviceId: selectedDeviceId,
-          keepMember: keepCurrentMember,
-        },
         remoteProvidersByDevice,
         (name, count) =>
           t("models.modelGroups.sourceRouteTitle", {
@@ -535,15 +613,38 @@ export function UnifiedModelPickerSheet(
     [
       p.providers,
       modelGroupOptions?.sourceRoutesPayload,
-      p.selectedProviderId,
-      p.activeModelId,
-      selectedDeviceId,
-      keepCurrentMember,
       remoteProvidersByDevice,
       t,
     ],
   );
   const displayProviders = sourceRoutes.providers;
+  // 混合余额：路由和被控电脑上几个账号的供应商写它一共剩多少(成员的平均)，与 Desktop 同一套算法。
+  const mixedMemberName = (deviceId: string | null, providerId: string) => {
+    // 路由里的插件引擎写它的名字(「Antigravity」)，不写内部的来源编号。
+    if (isPluginEngineProviderId(providerId)) {
+      const engine = pluginEngineOptions?.engines.find((item) => item.providerId === providerId && (item.deviceId ?? null) === deviceId)
+        ?? getCachedPluginEngines(deviceId ?? scopeDeviceId(p.unified.scope)).find((item) => item.providerId === providerId);
+      if (engine) return engine.name;
+    }
+    if (!deviceId) return p.providers.find((item) => item.id === providerId)?.name ?? providerId;
+    const catalog = remoteCatalogs.find((item) => item.deviceId === deviceId);
+    const provider = catalog?.providers.find((item) => item.id === providerId)?.name ?? providerId;
+    return catalog ? t("models.unified.remoteProvider", { provider, device: catalog.name }) : provider;
+  };
+  const mixedBalances = useMobileMixedBalances({
+    deviceId: scopeDeviceId(p.unified.scope),
+    visible: p.visible,
+    payload: modelGroupOptions?.sourceRoutesPayload,
+    localProviderIds: p.providers
+      .filter((provider) => provider.connected !== false && provider.suspended !== true && provider.removed !== true)
+      .map((provider) => provider.id),
+    poolsReady,
+    poolOf: balancePoolOf,
+    memberName: mixedMemberName,
+    candidateName: (candidate) => `${candidate.model} · ${mixedMemberName(candidate.agentDeviceId ?? null, candidate.providerId)}`,
+    accountName: (index) => t("models.unified.accountFallback", { index }),
+    nowMs: now,
+  });
   const shownMergedSourceId = sourceRoutes.shownAs(
     p.selectedProviderId,
     modelGroupOptions?.activeRouteId,
@@ -666,8 +767,7 @@ export function UnifiedModelPickerSheet(
           (provider) =>
             !providerGroups.hidden.has(
               providerGroupEntryKey(catalog.deviceId, provider.id),
-            )
-            && !sourceRoutes.hidesRemote(catalog.deviceId, provider.id),
+            ),
         );
         if (providers.length === 0) return [];
         const selectedHere = catalog.deviceId === selectedDeviceId;
@@ -804,6 +904,8 @@ export function UnifiedModelPickerSheet(
     return [identity, effortText(config)].filter(Boolean).join(" · ");
   };
   const modelQuotaLabel = (providerId: string, modelId: string, deviceId?: string) => {
+    // 写混合余额的来源不再逐个模型写某一个账号的额度：哪个账号快用完由路由去换。
+    if (!deviceId && mixedBalances.has(providerId)) return null;
     const q = accountQuotaOf(providerId, deviceId);
     if (q?.members?.length) return null;
     const modelQuota = q
@@ -1128,9 +1230,12 @@ export function UnifiedModelPickerSheet(
     return null;
   })();
   const shownFilter = hiddenFilterTarget ?? filter;
-  const all = query.trim() || shownFilter === "all";
+  // 「收藏」收进「全部」页顶上的页签(2026-12-01 与 Desktop 对齐)；搜索时不分，跨所有模型。
+  const allFavoritesSub = !query.trim() && shownFilter === "all" && prefs.favoritesReady && subPicks["all"] === "favorites";
+  const listFilter = allFavoritesSub ? "favorites" : shownFilter;
+  const all = query.trim() || listFilter === "all";
   const filtered = rows.filter(
-    (row) => !hiddenSources.has(row.entry.providerId) && matches(row) && (all || shownFilter === row.entry.providerId),
+    (row) => !hiddenSources.has(row.entry.providerId) && matches(row) && (all || listFilter === row.entry.providerId),
   );
   const groups: UnifiedMobileGroup[] = [];
   const favoriteItems = favoriteItemsAll.filter((item) =>
@@ -1138,13 +1243,20 @@ export function UnifiedModelPickerSheet(
       ? matchesPluginEngineFavoriteQuery(item.row, query)
       : matches(item.row),
   );
-  const hasPluginFavoriteRows = favoriteItems.some((item) => item.kind === "pluginEngine");
-  if ((all || shownFilter === "favorites") && favoriteItems.length)
+  // 选中某个来源(或某个插件引擎)时，顶上仍列出属于它的那几条收藏(与 Desktop 相同)；「模型组」那一项下面没有收藏。
+  const shownFavorites = all || listFilter === "favorites" ? favoriteItems : favoriteItems.filter((item) =>
+    item.kind === "pluginEngine"
+      ? pluginEngineFilterId(item.row.providerId, item.row.deviceId) === listFilter
+      : (item.row.remoteDevice
+        ? remoteFilterId(item.row.remoteDevice.deviceId, item.row.entry.providerId)
+        : item.row.entry.providerId) === listFilter);
+  const hasPluginFavoriteRows = shownFavorites.some((item) => item.kind === "pluginEngine");
+  if (shownFavorites.length)
     groups.push({
       key: "favorites",
       title: t("models.unified.favorites"),
-      rows: favoriteItems.flatMap((item) => (item.kind === "model" ? [item.row] : [])),
-      ...(hasPluginFavoriteRows ? { items: favoriteItems } : {}),
+      rows: shownFavorites.flatMap((item) => (item.kind === "model" ? [item.row] : [])),
+      ...(hasPluginFavoriteRows ? { items: shownFavorites } : {}),
     });
   const recommended =
     all && p.existingSessionRoute && !otherChoiceActive
@@ -1158,7 +1270,7 @@ export function UnifiedModelPickerSheet(
       title: t("models.unified.recommended"),
       rows: recommended,
     });
-  if (all || shownFilter !== "favorites")
+  if (all || listFilter !== "favorites")
     for (const provider of displayProviders) {
       const group = filtered.filter(
         (row) =>
@@ -1177,7 +1289,7 @@ export function UnifiedModelPickerSheet(
     for (const provider of catalog.providers) {
       const id = remoteFilterId(catalog.deviceId, provider.id);
       if (hiddenSources.has(id)) continue;
-      if (!all && shownFilter !== id) continue;
+      if (!all && listFilter !== id) continue;
       const group = deviceRows.filter(
         (row) => row.entry.providerId === provider.id && matches(row),
       );
@@ -1216,7 +1328,7 @@ export function UnifiedModelPickerSheet(
     ? all
       ? pluginEngineOptions.engines
       : pluginEngineOptions.engines.filter(
-          (engine) => pluginEngineFilterId(engine.providerId, engine.deviceId) === shownFilter,
+          (engine) => pluginEngineFilterId(engine.providerId, engine.deviceId) === listFilter,
         )
     : [];
   const pluginEngineGroups = pluginEngineOptions && matchingPluginEngines.length
@@ -1247,14 +1359,21 @@ export function UnifiedModelPickerSheet(
       })
     : [];
   // Recommended/favorites can contain the only rows for a source. Keep its
-  // overview visible there when no provider section already presents it.
+  // overview visible there when no provider section already presents it, and
+  // label which source the quota belongs to.
   for (const group of groups) {
-    if (group.quota || !group.rows.length || group.items?.some((item) => item.kind === "pluginEngine")) continue;
+    if (group.quota || (group.key !== "favorites" && group.key !== "recommended") || !group.rows.length || group.items?.some((item) => item.kind === "pluginEngine")) continue;
     const first = group.rows[0];
     const sameSource = (row: UnifiedMobileRow) => row.entry.providerId === first.entry.providerId
       && row.remoteDevice?.deviceId === first.remoteDevice?.deviceId;
-    if (group.rows.every(sameSource) && !groups.some(other => other !== group && other.quota && other.rows.every(sameSource)))
-      group.quota = poolQuota(first.entry.providerId, first.remoteDevice?.deviceId);
+    if (group.rows.every(sameSource) && !groups.some(other => other !== group && other.quota && other.rows.every(sameSource))) {
+      const quota = poolQuota(first.entry.providerId, first.remoteDevice?.deviceId);
+      if (quota) {
+        const mixedName = !first.remoteDevice?.deviceId ? mixedBalances.get(first.entry.providerId)?.name : undefined;
+        const sourceName = mixedName || rowProviderName(first);
+        group.quota = sourceName ? { ...quota, sourceName } : quota;
+      }
+    }
   }
   const sourceRow = target
     ? (target.deviceId
@@ -1609,6 +1728,15 @@ export function UnifiedModelPickerSheet(
       }
     });
   };
+  const quickPluginEngineEffort = (pluginRow: UnifiedMobilePluginEngineRow, effort: PluginEngineEffort) => {
+    if (pluginRow.disabled || pluginRow.favorite || !pluginRow.efforts.includes(effort)) return;
+    if (pluginRow.selected) {
+      selectPluginEngine(pluginRow, effort);
+      return;
+    }
+    if (lock.current || p.disabled) return;
+    setPluginEfforts((current) => new Map(current).set(pluginEffortKey(pluginRow, pluginRow.modelId), effort));
+  };
   const openPluginEngineOptions = (pluginRow: UnifiedMobilePluginEngineRow) => {
     if (lock.current || pluginRow.disabled) return;
     setTarget(null);
@@ -1674,9 +1802,17 @@ export function UnifiedModelPickerSheet(
     setPluginTarget((current) => (current ? { ...current, effort: nextEffort } : current));
     setNotice(savedNotice);
   };
-  const change = (config: MobileModelConfiguration, reset = false) => {
+  const detailRow = row;
+  /**
+   * 改一行的配置。`quickRow`：从列表里那一行行尾的强度按钮就地调(2026-12-01 用户裁决，与 Desktop 的行尾强度标相同)——
+   * 不打开详情页、不选中这一行、不收面板；正在用的那一行直接生效，其它行只改那一行的预设。不给时改的是详情页打开的那一行。
+   */
+  const change = (config: MobileModelConfiguration, reset = false, quickRow?: UnifiedMobileRow) => {
+    const row = quickRow ?? detailRow;
     if (!row) return;
-    if (favoriteEdit) {
+    // 详情页才有的东西(从收藏打开的那份副本、提示语)：就地调时不碰。
+    const detail = !quickRow;
+    if (detail && favoriteEdit) {
       if (!lock.current && !p.disabled)
         setFavoriteEdit({ ...favoriteEdit, config });
       return;
@@ -1706,7 +1842,7 @@ export function UnifiedModelPickerSheet(
           );
         }
         // 从收藏打开的详情显示的是那份副本(target.config),与本机收藏一样跟着调整走;原收藏不变。
-        if (target?.config) {
+        if (detail && target?.config) {
           setTarget({ ...target, config });
           if (favoriteToRemove && !reset)
             setNotice(t("models.unified.originalFavoriteKept"));
@@ -1800,7 +1936,7 @@ export function UnifiedModelPickerSheet(
             config.fast,
           );
         }
-        if (!isCurrent()) return;
+        if (!isCurrent() || !detail) return;
         if (target?.config) setTarget({ ...target, config });
         setNotice(
           t(
@@ -1832,7 +1968,47 @@ export function UnifiedModelPickerSheet(
       })
     : null;
   // 来源页:其他电脑的供应商按电脑分块(一个都没开放的电脑没有行,整块不出现)。
+  function mixedQuota(providerId: string): UnifiedMobileQuota | undefined {
+    const balance = mixedBalances.get(providerId);
+    if (!balance || balance.left === null) return undefined;
+    const summary = t("session.menu.usage.remaining", { percent: balance.left });
+    const soon = expiringLeft(balance.expiring);
+    const sorted = sortExpiring(balance.expiring);
+    const more = sorted.length - Math.min(sorted.length, EXPIRING_ROWS);
+    const used = balance.members.filter((member) => !member.off && member.left !== null);
+    const notes = balance.members
+      .filter((member) => member.off || member.left === null)
+      .map((member) => t("models.unified.mixed.memberNote", {
+        name: member.name,
+        note: t(member.off ? "models.unified.mixed.off" : "models.unified.mixed.unreadable"),
+      }));
+    const expiringTitle = sorted.length ? t("models.unified.mixed.expiringTitle", { count: sorted.length }) : undefined;
+    return {
+      remaining: balance.left,
+      summary,
+      ...(expiringTitle ? { resetDescription: expiringTitle } : {}),
+      mixed: soon === null ? {} : { expiringLeft: soon },
+      // 一行一件事：一共剩多少 → 逐个成员(只有一个成员时那个数就是它自己，不再写一遍) → 快过期的额度(最急的几份) → 没在用或读不到的。
+      label: [
+        soon === null ? summary : `${summary} · ${t("models.unified.mixed.expiringShort")}`,
+        ...(used.length >= 2 ? used.map((member) => `${member.name} · ${member.left}%`) : []),
+        ...(expiringTitle ? [
+          expiringTitle,
+          ...sorted.slice(0, EXPIRING_ROWS).map((item) => [
+            item.name,
+            `${item.remaining}%`,
+            t("models.unified.quotaResetIn", { duration: formatQuotaResetCountdown(item.resetsAt, now, t) ?? t("models.unified.quotaResetSoon") }),
+          ].join(" · ")),
+          [more > 0 ? t("models.unified.mixed.expiringMore", { count: more }) : null, t("models.unified.mixed.expiringHint")]
+            .filter(Boolean).join(" · "),
+        ] : []),
+        ...(notes.length ? [notes.join(" · ")] : []),
+      ].join("\n"),
+    };
+  }
   function poolQuota(providerId: string, deviceId?: string): UnifiedMobileQuota | undefined {
+    const mixed = deviceId ? undefined : mixedQuota(providerId);
+    if (mixed) return mixed;
     const quota = accountQuotaOf(providerId, deviceId);
     if (!quota?.members?.length) return undefined;
     const overview = subscriptionQuotaOverview(quota.members, now);
@@ -1956,7 +2132,7 @@ export function UnifiedModelPickerSheet(
       return listed;
     }
     const id = remoteFilterId(catalog.deviceId, share.providerId);
-    if (hiddenSources.has(id) || sourceRoutes.hidesRemote(catalog.deviceId, share.providerId) || listed.some((item) => item.id === id)) return listed;
+    if (hiddenSources.has(id) || listed.some((item) => item.id === id)) return listed;
     if (share.offline) offlineShareFilterIds.add(id);
     const provider = catalog.providers.find((item) => item.id === share.providerId);
     return [...listed, {
@@ -1980,6 +2156,40 @@ export function UnifiedModelPickerSheet(
       },
     }];
   });
+  const listedProviders = displayProviders.filter((provider) =>
+    !hiddenSources.has(provider.id) && rows.some((row) => row.entry.providerId === provider.id));
+  const providerFilter = (provider: ProviderView): UnifiedMobilePickerViewProps["filters"][number] => ({
+    id: provider.id,
+    label: providerName(provider.id),
+    quota: sourceQuota(provider.id),
+    sourceUnavailableReason: isMobileSourceRouteProviderId(provider.id)
+      ? undefined
+      : sourceUnavailableReason(provider, null),
+    providerMark: {
+      providerId: provider.id,
+      name: provider.name,
+      routing: provider.routing,
+      logoKind: provider.logoKind,
+      customIcon: provider.customIcon,
+      ...(isMobileSourceRouteProviderId(provider.id) ? { routed: true } : {}),
+    },
+    ...(isMobileSourceRouteProviderId(provider.id) ? { routeBlock: true as const } : {}),
+  });
+  // 被控电脑自己目录里的来源(「上次停在哪」只记这些)：「收藏」已收进「全部」页顶上的页签，不再单占来源行。
+  const localFilters: UnifiedMobilePickerViewProps["filters"] = [
+    { id: "all", label: t("models.unified.all") },
+    // 「智能路由」那一块(2026-11-30 用户裁决，与 Desktop 的「智能路由」那一格对应)：模型组(有自己排的路由，或任务正由
+    // 一条路由托管时才有)，和每个合并后的供应商。在这一块里选模型才是交给路由挑来源；合并进去的成员照常列在下面，
+    // 在成员自己那一项里选就是只用那一家。
+    ...(modelGroupOptions?.rows.length || modelGroupOptions?.managedMeta
+      ? [{ id: MODEL_GROUPS_FILTER_ID, label: t("models.modelGroups.title"), routeBlock: true as const }]
+      : []),
+    ...listedProviders.filter((provider) => isMobileSourceRouteProviderId(provider.id)).map(providerFilter),
+    ...localPluginFilters,
+    ...listedProviders.filter((provider) => !isMobileSourceRouteProviderId(provider.id)).map(providerFilter),
+  ];
+  const rawRememberedFilter = viewScope && viewHydrated ? readModelPickerView(viewScope).filter : undefined;
+  const rememberedFilter = rawRememberedFilter === "favorites" ? "all" : rawRememberedFilter;
   const selectedCatalogStatus = selectedCatalog?.status;
   // 那台被收进组里时同样先停在它上面,随即按 shownFilter 改看组那一项。
   const selectedRemoteFilter =
@@ -1988,7 +2198,8 @@ export function UnifiedModelPickerSheet(
       : null;
   useEffect(() => {
     if (!p.visible || !initialRemoteFilter.current) return;
-    if (pluginEngineActive || selectedDeviceId === null) {
+    // 记着上次停的来源时不跳到那台电脑的供应商：停在上次那一格(列表里没有选中的行，触发按钮上照常写着当前模型)。
+    if (pluginEngineActive || selectedDeviceId === null || rememberedFilter) {
       initialRemoteFilter.current = false;
       return;
     }
@@ -1997,17 +2208,95 @@ export function UnifiedModelPickerSheet(
       return;
     initialRemoteFilter.current = false;
     if (selectedRemoteFilter) setFilter(selectedRemoteFilter);
-  }, [p.visible, pluginEngineActive, selectedDeviceId, selectedCatalogStatus, selectedRemoteFilter]);
+  }, [p.visible, pluginEngineActive, selectedDeviceId, selectedCatalogStatus, selectedRemoteFilter, rememberedFilter]);
   // 归组的任务打开即停在组那一项(组的归属读回来得晚也挪过去,用户自己点过来源就不再挪)。
   const boundFilter = boundGroup ? groupFilterOf(boundGroup) : null;
   useEffect(() => {
-    if (!p.visible || filterTouched.current || !boundFilter) return;
+    if (!p.visible || filterTouched.current || !boundFilter || rememberedFilter) return;
     initialRemoteFilter.current = false;
     setFilter(boundFilter);
-  }, [p.visible, boundFilter]);
+  }, [p.visible, boundFilter, rememberedFilter]);
+  // 停在上次停的来源：这次不在(供应商断开了、目录还没读回来)时仍显示「全部」，它出现后回到它；用户这次自己点过来源就不再挪。
+  const rememberedAvailable = !!rememberedFilter && localFilters.some((item) => item.id === rememberedFilter);
+  useEffect(() => {
+    if (!p.visible || filterTouched.current || !rememberedFilter || !rememberedAvailable) return;
+    initialRemoteFilter.current = false;
+    setFilter(rememberedFilter);
+  }, [p.visible, rememberedFilter, rememberedAvailable]);
+  // 行尾能就地调什么：推理强度(至少两档)和速度(模型与入口都支持时)。收藏那几行不给——它们写的是存下的那份副本，
+  // 改原收藏走详情页里的「编辑原收藏」；不能选的行也不给。
+  const quickOptions = (item: UnifiedMobileRow): UnifiedMobileQuickOptions | null => {
+    if (item.favorite || item.disabled) return null;
+    const capability = item.entry.capabilities[item.config.agent];
+    if (!capability) return null;
+    const fast = !!capability.supportsFastMode && (!!item.remoteDevice || fastCapable(item.config.agent));
+    const speeds: UnifiedMobileQuickOptions["speeds"] = !fast ? []
+      : capability.supportsUltrafastMode ? ["standard", "fast", "ultrafast"] : ["standard", "fast"];
+    const efforts = capability.efforts.length >= 2 ? capability.efforts : [];
+    if (!efforts.length && !speeds.length) return null;
+    return { efforts, ...(capability.defaultEffort ? { recommendedEffort: capability.defaultEffort } : {}), speeds };
+  };
+  // 一个来源里有好几家厂商的模型(Cindy AI 这样的聚合来源)时，列表顶上按厂商分一层：全部，或某一家。三家以上才出现；
+  // 认不出厂商的模型只在「全部」里。「全部」来源、收藏与搜索时不分。每个来源各记各的选择。
+  // 只对被控电脑自己的来源分(与 Desktop 相同)：别的电脑的来源、插件引擎和「模型组」那一项不分。
+  const brandFilterId = !query.trim() && displayProviders.some((provider) => provider.id === shownFilter) ? shownFilter : null;
+  const brandsInView = new Map<string, ModelBrand>();
+  if (brandFilterId)
+    for (const group of groups)
+      for (const item of group.rows) {
+        const brand = modelBrand({ id: item.entry.modelId });
+        if (brand && !brandsInView.has(brand.key)) brandsInView.set(brand.key, brand);
+      }
+  const brandTabs = brandsInView.size >= MODEL_BRAND_TABS_FROM ? [...brandsInView.values()] : null;
+  const pickedBrand = brandFilterId ? subPicks[brandFilterId] : undefined;
+  const activeBrand = brandTabs && pickedBrand && brandsInView.has(pickedBrand) ? pickedBrand : BRAND_ALL;
+  const shownGroups = activeBrand === BRAND_ALL ? groups : groups
+    .map((group) => ({
+      ...group,
+      rows: group.rows.filter((item) => modelBrand({ id: item.entry.modelId })?.key === activeBrand),
+      ...(group.items ? { items: group.items.filter((item) => item.kind === "model" && modelBrand({ id: item.row.entry.modelId })?.key === activeBrand) } : {}),
+    }))
+    .filter((group) => group.rows.length > 0);
+  const allSubTabs: UnifiedMobilePickerViewProps["subTabs"] | undefined =
+    !query.trim() && shownFilter === "all" && prefs.favoritesReady
+      ? {
+          label: t("models.unified.all"),
+          tabs: [
+            { key: BRAND_ALL, label: t("models.unified.all") },
+            { key: "favorites", label: t("models.unified.favorites") },
+          ],
+          active: allFavoritesSub ? "favorites" : BRAND_ALL,
+          onSelect: (key: string) => {
+            const sub = key === BRAND_ALL ? null : key;
+            setSubPicks((previous) => Object.fromEntries([
+              ...Object.entries(previous).filter(([id]) => id !== "all"),
+              ...(sub ? [["all", sub] as [string, string]] : []),
+            ]));
+            if (viewScope) rememberModelPickerSub(viewScope, "all", sub);
+          },
+        }
+      : undefined;
   return (
     <UnifiedModelPickerView
       visible={p.visible}
+      {...(allSubTabs ? { subTabs: allSubTabs } : brandTabs && brandFilterId ? {
+        subTabs: {
+          label: t("models.unified.brandTabs"),
+          tabs: [
+            { key: BRAND_ALL, label: t("models.unified.all") },
+            ...brandTabs.map((brand) => ({ key: brand.key, label: brand.label, ...(brand.logoKind ? { logoKind: brand.logoKind } : {}) })),
+          ],
+          active: activeBrand,
+          onSelect: (key: string) => {
+            const brand = key === BRAND_ALL ? null : key;
+            setSubPicks((previous) => Object.fromEntries([
+              ...Object.entries(previous).filter(([id]) => id !== brandFilterId),
+              ...(brand ? [[brandFilterId, brand] as [string, string]] : []),
+            ]));
+            if (viewScope && localFilters.some((item) => item.id === brandFilterId)) rememberModelPickerSub(viewScope, brandFilterId, brand);
+          },
+        },
+      } : {})}
       onClose={p.onClose}
       onClosed={p.onClosed}
       onBack={
@@ -2036,38 +2325,21 @@ export function UnifiedModelPickerSheet(
         initialRemoteFilter.current = false;
         filterTouched.current = true;
         setFilter(value);
+        // 别的电脑上的来源不记：恢复它等于一打开选择器就向那台电脑发请求。
+        if (viewScope && localFilters.some((item) => item.id === value)) rememberModelPickerFilter(viewScope, value);
       }}
+      routesTitle={t("models.modelGroups.routing")}
       filters={[
-        { id: "all", label: t("models.unified.all") },
-        ...(prefs.favoritesReady
-          ? [{ id: "favorites", label: t("models.unified.favorites") }]
-          : []),
-        ...localPluginFilters,
-        ...displayProviders
-          .filter((provider) =>
-            !hiddenSources.has(provider.id) && rows.some((row) => row.entry.providerId === provider.id),
-          )
-          .map((provider) => ({
-            id: provider.id,
-            label: providerName(provider.id),
-            quota: sourceQuota(provider.id),
-            sourceUnavailableReason: isMobileSourceRouteProviderId(provider.id)
-              ? undefined
-              : sourceUnavailableReason(provider, null),
-            providerMark: {
-              providerId: provider.id,
-              name: provider.name,
-              routing: provider.routing,
-              logoKind: provider.logoKind,
-              customIcon: provider.customIcon,
-              ...(isMobileSourceRouteProviderId(provider.id) ? { routed: true } : {}),
-            },
-          })),
+        ...localFilters,
         ...sourceFilters,
         ...remotePluginFilters,
       ]}
-      groups={groups}
-      {...(modelGroupRows.length || modelGroupOptions?.managedMeta || modelGroupOptions?.unsupported
+      groups={shownGroups}
+      quick={{ optionsOf: quickOptions, onChange: (item, config) => change(config, false, item) }}
+      // 模型组那一段只在「全部」、搜索和「模型组」那一项下面出现：选中某个来源时列的就是那个来源的模型(与 Desktop 相同；
+      // 2026-12-01 用户反馈：选了合并的 OpenAI，上面仍然冒出「日常主力」)。
+      {...((all || shownFilter === MODEL_GROUPS_FILTER_ID)
+        && (modelGroupRows.length || modelGroupOptions?.managedMeta || modelGroupOptions?.unsupported)
         ? {
             modelGroups: {
               title: t("models.modelGroups.title"),
@@ -2087,6 +2359,7 @@ export function UnifiedModelPickerSheet(
               groups: pluginEngineGroups,
               onSelect: selectPluginEngine,
               onOptions: openPluginEngineOptions,
+              onQuickEffort: quickPluginEngineEffort,
             },
           }
         : {})}

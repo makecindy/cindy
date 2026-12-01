@@ -74,8 +74,8 @@ export default {
       await detail.getByRole('button', { name: new RegExp(await ui.t('modelGroups.settings.addSource')) }).click();
       await page.getByRole('listbox').waitFor();
       await ui.capture('picker');
-      console.log('RAIL', JSON.stringify(await page.locator('[data-rail-item]').evaluateAll((items) => items.map((item) => item.getAttribute('data-rail-item')))));
-      await page.locator('[data-rail-item="provider:sroute:auto:openai"]').click();
+      await page.locator('[data-rail-item="model-groups"]').click();
+      await page.locator('[data-picker-sub-tab="sroute:auto:openai"]').click();
       await ui.capture('picker-merged');
       await page.getByRole('option').filter({ hasText: 'GPT-6-Astra' }).first().getByText('GPT-6-Astra', { exact: true }).click();
       await detail.locator('[data-model-group-candidate-merged]').nth(1).waitFor();

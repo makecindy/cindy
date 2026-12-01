@@ -139,6 +139,16 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     refreshedAt = 0;
   }
 
+  /**
+   * Received provider shares or a shared source's catalog changed (including friend-shared plugin
+   * engines): drop the remote catalog TTL so the next refresh picks up new/updated shares right
+   * away while keeping the previous snapshot as transient-timeout fallback.
+   */
+  function invalidateRemoteCatalogs(): void {
+    if (remoteCatalogs) remoteCatalogs = { ...remoteCatalogs, at: 0, provisional: true };
+    refreshedAt = 0;
+  }
+
   function readRemoteCatalogs(waitForStartup = false): Promise<void> {
     if (!ports.locations || (!ports.remoteViews && !ports.remotePluginEngines)) return Promise.resolve();
     const scope = ports.scope();
@@ -373,6 +383,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     refreshLocalPluginEngines,
     refreshLocalAccounts,
     invalidateLocalCatalog,
+    invalidateRemoteCatalogs,
     refreshAutoModelGroupRoutes,
     readModelGroupRecoveryOffer,
     evaluateTurnRouting,

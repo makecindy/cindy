@@ -23,18 +23,36 @@ export default {
     await page.getByRole('listbox', { name: await ui.t('newChat.modelSelector.modelListAria') }).waitFor();
     if (ui.case === 'cindy-brands') {
       // 2026-11-30 user decision: a source holding models of many makers gets a second-level menu on top of its list —
-      // pills, icons only, the chosen one spelled out. Only inside that source's cell, never in "All" or a search.
+      // pills, icons only, the chosen one spelled out. Maker pills appear only inside that source's cell;
+      // 2026-12-01: the All view has its own top pills (All / Recent / Favorites), never maker pills.
       const tabs = page.locator('[data-picker-sub-tabs]');
-      assert.equal(await tabs.count(), 0, 'no maker pills in the All view');
+      assert.equal(await tabs.locator('[data-picker-sub-tab="deepseek"]').count(), 0, 'no maker pills in the All view');
       await page.locator('[data-rail-item="provider:xd"]').click();
       await tabs.waitFor();
       const pills = tabs.locator('[data-picker-sub-tab]');
       assert.ok(await pills.count() >= 10, `one pill per maker, got ${await pills.count()}`);
+      // 2026-12-01 user decision (Option B): pinned sub-tabs stay locked to a single row and scroll horizontally when overflowing.
+      const rowHeight = await tabs.evaluate((el) => el.getBoundingClientRect().height);
+      assert.ok(rowHeight <= 48, `sub-tabs wrapped into multiple rows: ${rowHeight}px`);
       const all = await ui.t('newChat.modelSelector.unified.railAll');
       assert.equal((await tabs.locator('[aria-pressed="true"]').textContent()).trim(), all, 'starts on All, spelled out');
       const rows = page.getByRole('option');
       const total = await rows.count();
       await ui.capture('makers-all');
+      // 2026-12-01 user decision: sub-tabs stay pinned at top while the right-side search row scrolls away with the list.
+      const pinnedBefore = await page.locator('[data-pinned-sub-tabs]').boundingBox();
+      const searchBefore = await page.locator('[data-model-search-row]').boundingBox();
+      const scroller = page.locator('[data-model-list-scroll]');
+      const scrollerBox = await scroller.boundingBox();
+      assert.ok(pinnedBefore && searchBefore && scrollerBox);
+      await scroller.evaluate((el) => { el.scrollTop = 180; });
+      const pinnedAfter = await page.locator('[data-pinned-sub-tabs]').boundingBox();
+      const searchAfter = await page.locator('[data-model-search-row]').boundingBox();
+      assert.ok(pinnedAfter && searchAfter);
+      assert.ok(Math.abs(pinnedAfter.y - pinnedBefore.y) <= 1, `pinned sub-tabs moved on scroll: ${pinnedBefore.y} -> ${pinnedAfter.y}`);
+      assert.ok(searchAfter.y + searchAfter.height <= scrollerBox.y + 1, `search row did not scroll out of view: ${searchAfter.y} vs ${scrollerBox.y}`);
+      await ui.capture('makers-scrolled');
+      await scroller.evaluate((el) => { el.scrollTop = 0; });
       const deepseek = tabs.locator('[data-picker-sub-tab="deepseek"]');
       // Not chosen: the icon alone, its (localized) name in the tooltip. Chosen: the name is spelled out beside it.
       assert.equal((await deepseek.textContent()).trim(), '');
@@ -91,7 +109,7 @@ export default {
       return;
     }
     if (ui.case === 'share-favorite-recovery') {
-      await page.locator('[data-rail-item="favorites"]').click();
+      await page.locator('[data-picker-sub-tab=":favorites"]').click();
       const favorite = page.getByRole('option').filter({ hasText: 'Opus 5' });
       await favorite.waitFor();
       await page.evaluate(() => window.setFixtureShareVisible(false));

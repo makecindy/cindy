@@ -22327,7 +22327,9 @@
       "bytedance": "ByteDance",
       "alibaba": "Alibaba",
       "elevenlabs": "ElevenLabs",
-      "voyage": "Voyage"
+      "voyage": "Voyage",
+      "xiaomi": "Xiaomi",
+      "stepfun": "StepFun"
     },
     "families": {
       "qwen": "Qwen",
@@ -24229,7 +24231,7 @@
       },
       "order": {
         "title": "In order",
-        "hint": "Moves to the next source only when the one above cannot be used."
+        "hint": "Always tries the first source first; moves to the next only when unavailable, and switches back once it recovers."
       },
       "rotate": {
         "title": "Rotate",
@@ -24240,7 +24242,7 @@
         "hint": "Uses subscriptions with quota left first, at no extra cost; the rest go from lowest to highest listed price, and sources without a price come last."
       },
       "drain": {
-        "title": "Use until empty",
+        "title": "Use one until empty",
         "hint": "Keeps using the last source until it runs out of quota or becomes unavailable, then moves to the next; it does not switch back when earlier ones recover."
       },
       "headroom": {
@@ -24248,8 +24250,8 @@
         "hint": "Uses the source with the largest share of quota left (weekly quota when there is one); sources without readable quota come last."
       },
       "weighted": {
-        "title": "By weight",
-        "hint": "Spreads new tasks across sources in proportion to their weights, interleaved; unavailable sources sit out this time."
+        "title": "Split by ratio",
+        "hint": "Spreads new tasks across sources by their ratio, interleaved; unavailable sources sit out this time."
       }
     },
     "picker": {
@@ -24288,7 +24290,7 @@
       "drainNext": "The previous source ran out or became unavailable, so it moved to this one",
       "headroom": "Most quota left",
       "headroomQuota": "{{left}}% of its quota is left, more than any other source",
-      "weighted": "Its turn by weight",
+      "weighted": "Its turn by ratio",
       "noVision": "The message has images and it cannot see images",
       "exceptionImage": "The message has images, so only sources that can see images were considered",
       "exceptionImageFallback": "The message has images, but no source can see images, so it picked as usual",
@@ -24330,7 +24332,7 @@
       "effortHint": "If the chosen model does not support this level, it runs at its own default.",
       "weight": "Weight",
       "weightAria": "Weight for “{{name}}”",
-      "weightHint": "With “By weight”, a higher weight gets more new tasks. 1–1000.",
+      "weightHint": "With “Split by ratio”, a higher value gets more new tasks. 1–1000.",
       "sources": "Sources it can use",
       "sourcesEmpty": "Different models can sit together · The task shows which one was used · Add a connected model below",
       "sourcesEmptyMerged": "No sources yet. Add a connected provider below.",

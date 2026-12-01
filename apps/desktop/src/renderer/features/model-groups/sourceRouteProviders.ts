@@ -1,10 +1,11 @@
 /**
- * 供应商路由在选模型面板里的样子(2026-11-24 用户裁决)：合并后的路由就是一个普通供应商——占侧栏一格，模型行与普通行
- * 完全一样(思考深度、Fast、收藏照常能用)，它合并的那几个成员不再各占一格。
+ * 供应商路由在选模型面板里的样子(2026-11-30 用户裁决，取代 2026-11-24「成员不再各占一格」)：合并后的路由收进
+ * 「智能路由」那一格，在那里用二级菜单和用户自己排的路由并列；它合并的那几个成员照常各占一格——在某个成员那一格里选，
+ * 就是只用这一家，在「智能路由」里选，才是交给路由在几个来源里挑。
  *
- * 做法：按主进程已经展开好的路由(每个模型一条，带 parent)拼出一个只在面板里用的供应商条目，放在第一个成员原来的位置；
- * 选中其中一行时，草稿里记的仍是一个真实成员的模型(显示名、思考深度、Fast 都按它来)，另外记下那条展开的路由——
- * 开任务时由路由按选法决定这次到底用哪个成员。面板外的代码看不到这个拼出来的条目。
+ * 做法：按主进程已经展开好的路由(每个模型一条，带 parent)拼出一个只在面板里用的供应商条目(`sroute:` 开头)，模型行与
+ * 普通行完全一样(思考深度、Fast、收藏照常能用)；选中其中一行时，草稿里记的仍是一个真实成员的模型(显示名、思考深度、
+ * Fast 都按它来)，另外记下那条展开的路由——开任务时由路由按选法决定这次到底用哪个成员。面板外的代码看不到这个拼出来的条目。
  */
 import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
 import { resolveProviderLogoKind } from '@cindy/model-providers/branding';
@@ -49,17 +50,20 @@ export interface SourceRouteProviders {
     checkMember: (member: SourceRouteMemberModel) => boolean,
   ): boolean | null;
   /**
-   * 草稿里记着的真实成员(或选着的那条展开的路由)在面板里显示成哪个条目；不在任何供应商路由里返回 null。
-   * agentDeviceId = 那个成员所在的位置(另一台电脑或分享)，本机省略。
+   * 选着的那条展开的路由(`activeRouteId`)在面板里是哪个合并后的条目；没选路由返回 null——只记着一个成员的选择显示在
+   * 那个成员自己那一格(「只用这一家」)，不再算进合并后的条目。
    */
   shownAs(providerId: string | null | undefined, activeRouteId?: string | null, agentDeviceId?: string | null): string | null;
   /**
-   * 成员的实际 wire modelId(如 `byok-codex/gpt-6-luna`)在合并条目里对应的代表 modelId(如 `gpt-6-luna`)；
-   * 不属于任何合并条目或成员未并入时返回 null。
+   * 选着的那条展开的路由在合并条目里对应的代表 modelId(成员的实际 wire modelId 如 `byok-codex/gpt-6-luna`
+   * 对应 `gpt-6-luna`)；没选路由返回 null。
    */
   shownModelId(providerId: string | null | undefined, modelId: string, activeRouteId?: string | null, agentDeviceId?: string | null): string | null;
-  /** 别的位置上的这个供应商已经并进某个合并后的条目：面板里不再单列它那一格。 */
-  hidesRemote(agentDeviceId: string, providerId: string): boolean;
+  /**
+   * 一个成员的模型并在哪个合并后的条目里、在那里是哪一行：升级前存下的选择(收藏、最近、草稿)只记了成员、没记
+   * 「只用这一家」，照旧算作交给路由(见 implicitSourceRouteSelection)，要靠它找回合并后的那一行。不在任何合并条目里返回 null。
+   */
+  mergedOf(providerId: string, modelId: string, agentDeviceId?: string | null): { providerId: string; modelId: string } | null;
   /**
    * 合并后的条目在侧栏显示谁的额度：排在最前、没停用的那个成员(按路由的先后；2026-11-26 用户反馈合并后看不到用量)。
    * 不是合并条目或成员都停用了返回 null。
@@ -157,16 +161,6 @@ function sortAutoModelsByPriority<T extends { id: string }>(
 export function withSourceRouteProviders(
   providers: ProviderView[],
   config: ModelGroupsConfig | null | undefined,
-  /**
-   * 草稿/任务当前记着的模型：
-   * - 直接指着某个成员、而合并后的条目里没有这个模型时，那个成员照旧单列，不让当前选择消失；
-   * - `keepMember: true` 用于已解除托管 / 未绑定智能路由的进行中任务：保留当前运行的具体成员单列，不强行并回 `sroute:`。
-   */
-  current?: {
-    providerId?: string | null; modelId: string; agentDeviceId?: string | null; keepMember?: boolean;
-    /** 合并的条目和它的成员都列出来(路由编辑器里选来源：既能选整个合并的供应商，也能钉死某一个成员)。 */
-    keepMembers?: boolean;
-  },
   /** 其他电脑与分享来的位置上的供应商(成员可以在那里)；没读到的位置不在里面，那里的成员这次不算。 */
   remote?: ReadonlyMap<string, readonly ProviderView[]>,
   /**
@@ -182,7 +176,7 @@ export function withSourceRouteProviders(
     isModelVisible: () => null,
     shownAs: () => null,
     shownModelId: () => null,
-    hidesRemote: () => false,
+    mergedOf: () => null,
     usageMember: () => null,
   };
   if (!config || routes.length === 0) return none;
@@ -277,24 +271,12 @@ export function withSourceRouteProviders(
         ...({ group: undefined, runLocation: undefined } as object),
       },
     });
-    for (const member of current?.keepMembers ? [] : members) {
-      const isCurrent = member.provider.id === current?.providerId && (member.agentDeviceId ?? null) === (current.agentDeviceId ?? null);
-      if (isCurrent) {
-        if (current?.keepMember) continue;
-        const currentCovered = hits.has(`${id}\u0000${current!.modelId}`)
-          || candidateRepModel.get(`${memberKey(member.agentDeviceId, member.provider.id)}\u0000${current!.modelId}`)?.routeProviderId === id;
-        if (!currentCovered) continue;
-      }
-      memberOf.set(memberKey(member.agentDeviceId, member.provider.id), id);
-    }
+    for (const member of members) memberOf.set(memberKey(member.agentDeviceId, member.provider.id), id);
   }
   if (virtual.length === 0) return none;
   return {
-    // 合并后的条目排在普通供应商前面(侧栏里紧跟「智能路由」那一格，自成一组)，成员不再单列。
-    providers: [
-      ...virtual.map((item) => item.entry),
-      ...providers.filter((provider) => !memberOf.has(memberKey(null, provider.id))),
-    ],
+    // 合并后的条目排在前面(面板把它们收进「智能路由」那一格)，成员照常各占一格。
+    providers: [...virtual.map((item) => item.entry), ...providers],
     hit: (providerId, modelId) => (providerId ? hits.get(`${providerId}\u0000${modelId}`) ?? null : null),
     isModelVisible: (providerId, modelId, agent, checkMember) => {
       if (!isSourceRouteProviderId(providerId)) return null;
@@ -307,16 +289,15 @@ export function withSourceRouteProviders(
         item.provider.id === candidate.providerId && (item.agentDeviceId ?? null) === (candidate.agentDeviceId ?? null))
         ?.provider.models?.[candidateAgent]?.find((item) => item.id === candidate.model), checkMember, agent);
     },
-    shownAs: (providerId, activeRouteId, agentDeviceId) =>
-      (activeRouteId && byRoute.get(activeRouteId)) || (providerId ? memberOf.get(memberKey(agentDeviceId, providerId)) ?? null : null),
-    shownModelId: (providerId, modelId, activeRouteId, agentDeviceId) => {
-      if (activeRouteId && routeRepModel.has(activeRouteId)) return routeRepModel.get(activeRouteId) ?? null;
-      if (!providerId) return null;
+    shownAs: (_providerId, activeRouteId) => (activeRouteId && byRoute.get(activeRouteId)) || null,
+    shownModelId: (_providerId, _modelId, activeRouteId) =>
+      (activeRouteId && routeRepModel.has(activeRouteId) ? routeRepModel.get(activeRouteId) ?? null : null),
+    mergedOf: (providerId, modelId, agentDeviceId) => {
+      const merged = memberOf.get(memberKey(agentDeviceId, providerId));
+      if (!merged) return null;
       const mapped = candidateRepModel.get(`${memberKey(agentDeviceId, providerId)}\u0000${modelId}`);
-      if (!mapped) return null;
-      return memberOf.get(memberKey(agentDeviceId, providerId)) === mapped.routeProviderId ? mapped.modelId : null;
+      return { providerId: merged, modelId: mapped?.routeProviderId === merged ? mapped.modelId : modelId };
     },
-    hidesRemote: (agentDeviceId, providerId) => memberOf.has(memberKey(agentDeviceId, providerId)),
     usageMember: (providerId) => usageMembers.get(providerId) ?? null,
   };
 }
