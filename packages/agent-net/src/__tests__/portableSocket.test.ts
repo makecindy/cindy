@@ -849,7 +849,7 @@ it('backs off a relay connection that keeps ending as it opens, and restarts a r
   try {
     // Ended as soon as each opened: 0.5 s, then 1 s, then 2 s.
     for (const [index, delay] of [500, 1000, 2000].entries()) {
-      uplinks[index].emit('close', 1006, 'INVALID_CONTROL');
+      uplinks[index].emit('close', 1006, undefined, 'INVALID_CONTROL');
       await vi.advanceTimersByTimeAsync(delay - 1);
       expect(connect).toHaveBeenCalledTimes(index + 1);
       await vi.advanceTimersByTimeAsync(1);
@@ -1119,7 +1119,7 @@ it('notifies transport on unexpected 1006 relay reconnect and syncs discovery po
     expect(networkChanged).toHaveBeenCalledTimes(1);
 
     // Local-reason close (e.g. INVALID_CONTROL) does not spuriously trigger networkChanged.
-    second.emit('close', 1006, 'INVALID_CONTROL');
+    second.emit('close', 1006, undefined, 'INVALID_CONTROL');
     await vi.advanceTimersByTimeAsync(1_000);
     expect(connect).toHaveBeenCalledTimes(3);
     expect(networkChanged).toHaveBeenCalledTimes(1);

@@ -2789,6 +2789,21 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   assert.equal(host.state().controllers.length, 0);
   await host.setEnabled(true);
   await waitFor(() => host.state().status === 'online');
+  // Production-entry regression: a provisioned Host with an overlong name must still
+  // advertise a relay-safe hello and reconnect through the real dispatcher.
+  const previousLongName = process.env.CINDY_HOST_DEVICE_NAME;
+  process.env.CINDY_HOST_DEVICE_NAME = 'x'.repeat(100);
+  try {
+    hostHello = undefined;
+    await host.setEnabled(false);
+    await host.setEnabled(true);
+    await waitFor(() => host.state().status === 'online' && typeof hostHello?.deviceName === 'string');
+    assert.ok(hostHello.deviceName.length <= 64);
+  } finally {
+    if (previousLongName === undefined) delete process.env.CINDY_HOST_DEVICE_NAME;
+    else process.env.CINDY_HOST_DEVICE_NAME = previousLongName;
+  }
+
   await clients[1].openLink('host', { controllerName: 'android', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
   hold = new Promise(resolve => { release = resolve; });
   const pendingWrites = writes + 1;
@@ -3681,9 +3696,9 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   setHistoryWorkPageReader((sid, onShape) => reader.page(sid, undefined, true, { workLines: true, onShape }));
   const hub = createEventHub();
   setOnSessionTurnEndedPersisted(
-    (sessionId, endedAt, capturedScope) => {
+    (sessionId, patch, capturedScope) => {
       if (capturedScope && !broadcastTap.isDataOwnerBroadcastScopeCurrent(capturedScope)) return;
-      hub.publish({ type: 'session_changed', sessionId, patch: { lastTurnEndedAt: endedAt } });
+      hub.publish({ type: 'session_changed', sessionId, patch });
     },
     broadcastTap.captureDataOwnerBroadcastScope,
   );
