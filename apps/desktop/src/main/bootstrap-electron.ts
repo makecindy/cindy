@@ -242,6 +242,7 @@ app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
 async function shutdownMaker(): Promise<{ piSessionFailures: number }> {
   await disposeLocalAgentHost();
   stopWorktreeRecycleMaintenance();
+  stopMultiboxAutoUpdate();
   // Do not terminate Main while one workspace patch command is settling.
   await waitForTurnChangeSetActions();
   // 退出前先把 onClose 重副作用(worktree stash/删除、临时附件清理)一刀切抑制掉:
@@ -831,6 +832,8 @@ import {
   WorktreeManager,
   WorktreePool,
   reconcilePendingSafeDirectoryCleanups,
+  startMultiboxAutoUpdate,
+  stopMultiboxAutoUpdate,
   worktreeStore,
 } from './worktree';
 // shadow savepoint 链的启动期对账(孤儿 refs/cindy/savepoints/* 清理)
@@ -7882,6 +7885,16 @@ const registerIpcHandlers = () => {
     });
 
     startReadyWorktreeMaintenance();
+    startMultiboxAutoUpdate({
+      getStateDir: () => {
+        try {
+          return app.getPath('userData');
+        } catch {
+          return null;
+        }
+      },
+      isReady: () => !isQuitting,
+    });
     // 删除 worktree 时因拿不到全局 safe.directory 锁而落盘的残留路径, 启动期补清。
     void reconcilePendingSafeDirectoryCleanups().catch((err) => {
       console.error(

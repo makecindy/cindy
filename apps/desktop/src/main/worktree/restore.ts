@@ -24,7 +24,13 @@ import {
 import { readAttachedWorktreeBranch } from './attachedBranch';
 import { gitExec, GitExecError } from './gitExec';
 import { ensureManagedWorktreeExcluded } from './managedWorktreeExclude';
-import { buildMultiboxRestoreArgs, deferCarriedMultiboxConfig, logMultiboxAddResult, shouldUseMultibox } from './multibox';
+import {
+  buildMultiboxRestoreArgs,
+  deferCarriedMultiboxConfig,
+  logMultiboxAddResult,
+  parseMultiboxAddResult,
+  shouldUseMultibox,
+} from './multibox';
 import { withMultiboxHeavyOpQueue } from './worktreeConcurrency';
 import { applyWorktreeIncludeFile } from './includePatternsEngine';
 import { pathKey } from './liveSessionRefs';
@@ -258,18 +264,20 @@ async function addRestoredWorktree(
   worktreePath: string,
   branch: string,
   snapshot?: string,
-): Promise<void> {
+): Promise<{ multibox?: boolean; multiboxEnv?: Record<string, string> }> {
   await ensureManagedWorktreeExcluded(baseRepo, worktreePath);
   // Multibox also carries a local untracked .multibox.toml. If the pending stash holds
   // that path, defer only the just-copied base-identical config until snapshot apply.
   // Errors stay visible, never retried as a plain `git worktree add`.
-  if (await shouldUseMultibox(baseRepo)) {
+  if (await shouldUseMultibox(baseRepo, { purpose: 'restore' })) {
     const { stdout } = await withMultiboxHeavyOpQueue(() =>
       gitExec(buildMultiboxRestoreArgs(worktreePath, branch), baseRepo),
     );
-    logMultiboxAddResult(worktreePath, stdout);
+    const parsed = parseMultiboxAddResult(stdout);
+    logMultiboxAddResult(worktreePath, stdout, parsed);
     if (snapshot) await deferCarriedMultiboxConfig(baseRepo, worktreePath, snapshot);
-    return;
+    const multiboxEnv = parsed && Object.keys(parsed.environment).length > 0 ? parsed.environment : undefined;
+    return { multibox: true, ...(multiboxEnv ? { multiboxEnv } : {}) };
   }
   const addArgs = ['-c', 'core.longpaths=true', 'worktree', 'add', worktreePath, branch];
   try {
@@ -281,6 +289,7 @@ async function addRestoredWorktree(
     await gitExec(['config', '--global', 'core.longpaths', 'true']);
     await gitExec(addArgs, baseRepo);
   }
+  return {};
 }
 
 async function findPendingSnapshot(
@@ -326,6 +335,7 @@ function restoredWorktreeMeta(
   parsed: ParsedManagedPath,
   worktreePath: string,
   branch: string,
+  extras?: { multibox?: boolean; multiboxEnv?: Record<string, string> },
 ): WorktreeMeta {
   return {
     sessionId,
@@ -337,6 +347,8 @@ function restoredWorktreeMeta(
     // (仅影响 UI 显示,不参与任何 git 操作)。
     sourceBranch: branch,
     createdAt: new Date().toISOString(),
+    ...(extras?.multibox ? { multibox: true } : {}),
+    ...(extras?.multiboxEnv ? { multiboxEnv: extras.multiboxEnv } : {}),
   };
 }
 
@@ -345,6 +357,7 @@ async function finishRestoredWorktree(
   parsed: ParsedManagedPath,
   worktreePath: string,
   branch: string,
+  extras?: { multibox?: boolean; multiboxEnv?: Record<string, string> },
 ): Promise<void> {
   await copyClaudeSiviDirs(parsed.baseRepo, worktreePath, {
     overwriteExisting: false,
@@ -362,7 +375,7 @@ async function finishRestoredWorktree(
       err instanceof Error ? err.message : String(err),
     );
   });
-  await store.set(sessionId, restoredWorktreeMeta(sessionId, parsed, worktreePath, branch));
+  await store.set(sessionId, restoredWorktreeMeta(sessionId, parsed, worktreePath, branch, extras));
 }
 
 async function getWorktreeRestorePlan(sessionId: string): Promise<WorktreeRestorePlan> {
@@ -517,7 +530,7 @@ async function restoreWorktreeForSessionOnce(sessionId: string): Promise<Worktre
     await gitExec(['worktree', 'prune'], parsed.baseRepo).catch(() => undefined);
     await ensureLocalBranchForRestore(parsed.baseRepo, branch);
     const pending = await findPendingSnapshot(parsed.baseRepo, sessionId, parsed.name);
-    await addRestoredWorktree(parsed.baseRepo, status.worktreePath, branch, pending?.sha);
+    const restoredExtras = await addRestoredWorktree(parsed.baseRepo, status.worktreePath, branch, pending?.sha);
     // 快照必须先于本地配置恢复：未跟踪文件可能同时命中 .claude/.sivi 或
     // .xdtworktreeinclude / .worktreeinclude，提前拷贝会让 git stash apply 因目标已存在而失败。
     snapshotApplied = await applyPendingSnapshot(
@@ -530,7 +543,7 @@ async function restoreWorktreeForSessionOnce(sessionId: string): Promise<Worktre
       await store.del(sessionId);
       return { ok: true, snapshotApplied: false };
     }
-    await finishRestoredWorktree(sessionId, parsed, status.worktreePath, branch);
+    await finishRestoredWorktree(sessionId, parsed, status.worktreePath, branch, restoredExtras);
     clearBackgroundCheckoutFailure(sessionId);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

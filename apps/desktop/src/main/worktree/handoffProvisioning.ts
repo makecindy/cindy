@@ -65,6 +65,7 @@ export interface HandoffProvisioningPorts {
     sourceRef?: string;
     signal: AbortSignal;
     onStageChange: (stage: WorktreeProvisioningStage) => void;
+    onProgress?: (progress: { percent?: number; text: string }) => void;
     onNameSelected: (name: string) => void;
   }) => Promise<PrepareHandoffWorktreeResult>;
   discardOrphanWorktree: (sessionId: string, worktreePath: string) => Promise<void>;
@@ -90,6 +91,9 @@ interface ActiveAttempt {
   handedOffToBackground: boolean;
   cancelled: boolean;
   yieldedToOtherOwner?: boolean;
+  progressText?: string;
+  progressPercent?: number;
+  lastProgressEmitAt?: number;
   fastOutcome?: PrepareHandoffWorktreeResult;
   promise: Promise<void>;
 }
@@ -106,6 +110,7 @@ function sanitizeProvisioningError(raw: string): string {
 function toSnapshot(
   entry: PersistedProvisioningEntry,
   isLiveInProcess = true,
+  progress?: { text?: string; percent?: number },
 ): WorktreeProvisioningSnapshot {
   const effectiveStatus =
     entry.status === 'provisioning' && !isLiveInProcess ? 'failed' : entry.status;
@@ -121,6 +126,10 @@ function toSnapshot(
     ...(effectiveStatus === 'provisioning' && entry.stage ? { stage: entry.stage } : {}),
     ...(entry.name ? { name: entry.name } : {}),
     startedAt: entry.startedAt,
+    ...(effectiveStatus === 'provisioning' && progress?.text ? { progressText: progress.text } : {}),
+    ...(effectiveStatus === 'provisioning' && progress?.percent !== undefined
+      ? { progressPercent: progress.percent }
+      : {}),
     ...(error ? { error } : {}),
     ...(interrupted ? { interruptedOnRestart: true } : {}),
   };
@@ -402,7 +411,29 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
             if (entry.stage === stage) return;
             entry.stage = stage;
             if (attempt.handedOffToBackground) {
-              emitChange(entry.sessionId, toSnapshot(entry));
+              emitChange(
+                entry.sessionId,
+                toSnapshot(entry, true, { text: attempt.progressText, percent: attempt.progressPercent }),
+              );
+            }
+          },
+          onProgress: (progress) => {
+            if (activeAttempts.get(entry.sessionId) !== attempt || attempt.cancelled) return;
+            const text = progress.text.trim().slice(0, 120);
+            if (!text) return;
+            const changed = attempt.progressText !== text || attempt.progressPercent !== progress.percent;
+            if (!changed) return;
+            attempt.progressText = text;
+            attempt.progressPercent = progress.percent;
+            if (attempt.handedOffToBackground) {
+              const t = now();
+              if (attempt.lastProgressEmitAt === undefined || t - attempt.lastProgressEmitAt >= 1_000 || progress.percent === 100) {
+                attempt.lastProgressEmitAt = t;
+                emitChange(
+                  entry.sessionId,
+                  toSnapshot(entry, true, { text: attempt.progressText, percent: attempt.progressPercent }),
+                );
+              }
             }
           },
           onNameSelected: (name) => {
@@ -411,7 +442,10 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
             entry.name = name;
             persistToDisk();
             if (attempt.handedOffToBackground) {
-              emitChange(entry.sessionId, toSnapshot(entry));
+              emitChange(
+                entry.sessionId,
+                toSnapshot(entry, true, { text: attempt.progressText, percent: attempt.progressPercent }),
+              );
             }
           },
         });
@@ -554,7 +588,10 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       }
 
       attempt.handedOffToBackground = true;
-      const snapshot = toSnapshot(entry);
+      const snapshot = toSnapshot(entry, true, {
+        text: attempt.progressText,
+        percent: attempt.progressPercent,
+      });
       emitChange(input.sessionId, snapshot);
       return { state: 'provisioning', snapshot };
     },
@@ -815,7 +852,9 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
 
     getSnapshot(sessionId: string): WorktreeProvisioningSnapshot | null {
       const entry = readOwnedEntry(sessionId);
-      return entry ? toSnapshot(entry, activeAttempts.has(sessionId)) : null;
+      if (!entry) return null;
+      const attempt = activeAttempts.get(sessionId);
+      return toSnapshot(entry, Boolean(attempt), attempt ? { text: attempt.progressText, percent: attempt.progressPercent } : undefined);
     },
 
     listSnapshots(): WorktreeProvisioningSnapshot[] {
@@ -824,12 +863,20 @@ export function createHandoffProvisioningService(ports: HandoffProvisioningPorts
       const out = new Map<string, WorktreeProvisioningSnapshot>();
       for (const entry of foreignEntries.values()) {
         if (isEntryOwnedByCurrent(entry, ownerScope)) {
-          out.set(entry.sessionId, toSnapshot(entry, activeAttempts.has(entry.sessionId)));
+          const attempt = activeAttempts.get(entry.sessionId);
+          out.set(
+            entry.sessionId,
+            toSnapshot(entry, Boolean(attempt), attempt ? { text: attempt.progressText, percent: attempt.progressPercent } : undefined),
+          );
         }
       }
       for (const entry of entries.values()) {
         if (isEntryOwnedByCurrent(entry, ownerScope)) {
-          out.set(entry.sessionId, toSnapshot(entry, activeAttempts.has(entry.sessionId)));
+          const attempt = activeAttempts.get(entry.sessionId);
+          out.set(
+            entry.sessionId,
+            toSnapshot(entry, Boolean(attempt), attempt ? { text: attempt.progressText, percent: attempt.progressPercent } : undefined),
+          );
         }
       }
       return [...out.values()];

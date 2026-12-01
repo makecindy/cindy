@@ -770,6 +770,75 @@ describe('createWorktree naming authority', () => {
         baseRepo,
       );
     });
+
+    it('persists multibox metadata/env and streams stderr progress via onProgress', async () => {
+      useMultiboxRepo();
+      const previousGit = gitExecMock.getMockImplementation()!;
+      gitExecMock.mockImplementation(async (args: string[], cwd?: string, opts?: { onStderrLine?: (line: string) => void }) => {
+        if (isMultiboxAdd(args)) {
+          opts?.onStderrLine?.('multibox: cloning 100000 files ...');
+          opts?.onStderrLine?.('multibox: 42.4%  42400/100000 files  12.3/30.0 GiB  8s');
+          return {
+            stdout: '{"method":"reflink","seconds":1.5,"environment":{"UNITY_PROJECT_PATH":"/wt/Client"},"warnings":[]}\n',
+            stderr: '',
+          };
+        }
+        return previousGit(args, cwd, opts);
+      });
+
+      const progress: Array<{ percent?: number; text: string }> = [];
+      const resp = await manager.createWorktree(
+        { sessionId: 'sess-mb-env', baseRepo, name: 'mb-env', sourceBranch: 'main' },
+        { onProgress: (p) => progress.push(p) },
+      );
+
+      expect(resp).toMatchObject({
+        ok: true,
+        meta: {
+          multibox: true,
+          multiboxEnv: { UNITY_PROJECT_PATH: '/wt/Client' },
+        },
+      });
+      expect(progress).toEqual([
+        { text: 'cloning 100000 files' },
+        { percent: 42, text: '42% · 12.3/30.0 GiB' },
+      ]);
+    });
+
+    it('copyClaudeSiviDirs preserves relative symlinks verbatim and protects tracked directories from symlink clobber', async () => {
+      const worktreePath = path.join(baseRepo, '.cindy-worktrees', 'symlink-check');
+      fs.mkdirSync(path.join(baseRepo, '.agents', 'skills', 'shared-skill'), { recursive: true });
+      fs.mkdirSync(path.join(baseRepo, '.agents', 'skills', 'tracked-skill'), { recursive: true });
+      fs.mkdirSync(path.join(baseRepo, '.claude', 'skills'), { recursive: true });
+      fs.symlinkSync('../../.agents/skills/shared-skill', path.join(baseRepo, '.claude', 'skills', 'shared-skill'));
+      fs.symlinkSync('../../.agents/skills/tracked-skill', path.join(baseRepo, '.claude', 'skills', 'tracked-skill'));
+
+      fs.mkdirSync(path.join(worktreePath, '.agents', 'skills', 'shared-skill'), { recursive: true });
+      fs.mkdirSync(path.join(worktreePath, '.claude', 'skills', 'tracked-skill'), { recursive: true });
+      fs.writeFileSync(path.join(worktreePath, '.claude', 'skills', 'tracked-skill', 'SKILL.md'), '# tracked\n');
+
+      const previousGit = gitExecMock.getMockImplementation()!;
+      gitExecMock.mockImplementation(async (args: string[], cwd?: string, opts?: unknown) => {
+        if (args[0] === 'ls-tree' && args.includes('.claude')) {
+          return { stdout: '.claude/skills/tracked-skill/SKILL.md\0', stderr: '' };
+        }
+        return previousGit(args, cwd, opts);
+      });
+
+      await manager.copyClaudeSiviDirs(baseRepo, worktreePath);
+
+      // Untracked relative symlink is preserved verbatim (still relative, not rewritten to baseRepo).
+      expect(fs.readlinkSync(path.join(worktreePath, '.claude', 'skills', 'shared-skill'))).toBe(
+        '../../.agents/skills/shared-skill',
+      );
+      // Tracked directory is NOT replaced by baseRepo's symlink.
+      const trackedDirStat = fs.lstatSync(path.join(worktreePath, '.claude', 'skills', 'tracked-skill'));
+      expect(trackedDirStat.isDirectory()).toBe(true);
+      expect(trackedDirStat.isSymbolicLink()).toBe(false);
+      expect(fs.readFileSync(path.join(worktreePath, '.claude', 'skills', 'tracked-skill', 'SKILL.md'), 'utf8')).toBe(
+        '# tracked\n',
+      );
+    });
   });
 
   // Regression: an abandoned remote precreated worktree whose staged background checkout is

@@ -237,6 +237,7 @@ import { acquireSendToSessionLock, withSendToSessionLock } from '../../desktop/s
 import { createHostWorktreeLifecycle, type HostWorktreeLifecycle } from './agent/worktree-lifecycle.ts';
 import { createHandoffProvisioningService, type HandoffProvisioningService } from '../../desktop/src/main/worktree/handoffProvisioning.js';
 import { shouldUseMultibox } from '../../desktop/src/main/worktree/multibox.js';
+import { startMultiboxAutoUpdate, stopMultiboxAutoUpdate } from '../../desktop/src/main/worktree/multiboxAutoUpdate.js';
 import { isWorktreeCreationQueueBusy } from '../../desktop/src/main/worktree/worktreeConcurrency.js';
 import { prepareHandoffWorktree } from '../../desktop/src/main/maker-ipc/handoffWorktree.js';
 import { resolveFreshSourceBranch } from '../../desktop/src/main/worktree/freshBase.js';
@@ -2715,6 +2716,7 @@ async function disposeOwnerRuntime(): Promise<void> {
   groupEntry = null;
   groupTaskHandoff = null;
   hostWorktreeProvisioning?.onOwnerChanged();
+  stopMultiboxAutoUpdate();
   const remote = deviceLink;
   deviceLink = null;
   remoteIdentityReady = false;
@@ -2992,7 +2994,7 @@ function startDeviceLink(): void {
       setProvisioningLock: (sessionId, locked) => {
         inputQueue.setWorktreeProvisioningLock(sessionId, locked);
       },
-      createWorktree: ({ sessionId, workingDir, sourceRef, signal, onStageChange, onNameSelected }) => {
+      createWorktree: ({ sessionId, workingDir, sourceRef, signal, onStageChange, onProgress, onNameSelected }) => {
         const owner = getCurrentDbClientSnapshot();
         const holdGen = inputQueue.profileHoldGeneration();
         const assertWriteAllowed = () => {
@@ -3020,6 +3022,7 @@ function startDeviceLink(): void {
                 assertWriteAllowed,
                 ...(opts?.signal ? { signal: opts.signal } : {}),
                 ...(opts?.onStageChange ? { onStageChange: opts.onStageChange } : {}),
+                ...(opts?.onProgress ? { onProgress: opts.onProgress } : {}),
               }),
           },
           undefined,
@@ -3028,6 +3031,7 @@ function startDeviceLink(): void {
             ...(sourceRef ? { sourceRef } : {}),
             signal,
             onStageChange,
+            onProgress,
             onNameSelected,
           },
         );
@@ -3038,7 +3042,7 @@ function startDeviceLink(): void {
         });
       },
       isQueueBusy: async (baseRepo) =>
-        isWorktreeCreationQueueBusy(baseRepo, await shouldUseMultibox(baseRepo)),
+        isWorktreeCreationQueueBusy(baseRepo, await shouldUseMultibox(baseRepo, { purpose: 'create' })),
       onWorktreeBound: (sessionId, meta) => {
         eventHub.publish({
           type: 'session_changed',
@@ -3053,6 +3057,10 @@ function startDeviceLink(): void {
   if (!inputQueue.profileHoldReason()) {
     void worktree.reconcilePendingSafeDirectoryCleanups().catch(error =>
       hostLog.warn('deferred Worktree safe.directory cleanup failed', { error }));
+    startMultiboxAutoUpdate({
+      getStateDir: () => profileDir,
+      isReady: () => !inputQueue.profileHoldReason(),
+    });
   }
   const chatRealm = () => (account.realm ?? resolveHostRegion()) as 'cn' | 'global';
   const manifests = new Map<'cn' | 'global', ReturnType<typeof readAuthEndpoints>>();

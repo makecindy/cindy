@@ -41,8 +41,12 @@ import {
   buildMultiboxAddArgs,
   buildMultiboxRemoveArgs,
   logMultiboxAddResult,
+  parseMultiboxAddResult,
+  parseMultiboxProgressLine,
+  probeMultiboxVersion,
   shouldUseMultibox,
 } from './multibox';
+import { maybeTriggerMultiboxAutoUpdate } from './multiboxAutoUpdate';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import { applyWorktreeIncludeFile, listChangedWorktreeIncludeFiles } from './includePatternsEngine';
 import { hasKeepSentinel } from './safety';
@@ -591,6 +595,44 @@ export function listAll(): WorktreeMeta[] {
   return store.getAll();
 }
 
+/**
+ * Look up Multibox-provided engine environment variables (e.g. `UNITY_PROJECT_PATH`)
+ * for a registered session worktree. Fail-soft when the store is not yet configured.
+ */
+export function getMultiboxEnvForSession(sessionId: string): Record<string, string> | undefined {
+  try {
+    const env = store.get(sessionId)?.multiboxEnv;
+    return env && Object.keys(env).length > 0 ? { ...env } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Look up Multibox-provided engine environment variables for a working directory
+ * equal to or inside any registered worktree. Fail-soft when the store is unavailable.
+ */
+export function getMultiboxEnvForWorkingDir(workingDir: string): Record<string, string> | undefined {
+  if (!workingDir) return undefined;
+  try {
+    const norm = (p: string) => {
+      const resolved = path.resolve(p);
+      return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    };
+    const target = norm(workingDir);
+    for (const meta of store.getAll()) {
+      if (!meta.multiboxEnv || Object.keys(meta.multiboxEnv).length === 0) continue;
+      const wt = norm(meta.path);
+      if (target === wt || target.startsWith(`${wt}${path.sep}`)) {
+        return { ...meta.multiboxEnv };
+      }
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // ── 性能优化: deferred checkout (对齐 CC Desktop) ──────────────────────────
 
 /**
@@ -838,20 +880,42 @@ export async function copyDirIfExists(
   } catch {
     return; // 不存在就跳过
   }
-  // dereference: false 保留软链(.claude/agents 里有人用软链); errorOnExist:false 允许覆盖
+  // Precompute ancestor directories of protected tracked paths so a non-directory entry
+  // (e.g. a baseRepo skill symlink `.claude/skills/foo -> ../../.agents/skills/foo`)
+  // never overwrites a tracked directory (`.claude/skills/foo/SKILL.md`) in the new worktree.
+  let skipAncestorDirs: Set<string> | undefined;
+  if (opts?.skipRepoRelPaths && opts.skipRepoRelPaths.size > 0) {
+    skipAncestorDirs = new Set<string>();
+    for (const protectedPath of opts.skipRepoRelPaths) {
+      let slash = protectedPath.indexOf('/');
+      while (slash !== -1) {
+        skipAncestorDirs.add(protectedPath.slice(0, slash));
+        slash = protectedPath.indexOf('/', slash + 1);
+      }
+    }
+  }
+  // dereference: false + verbatimSymlinks: true 保留相对软链目标本身，不把
+  // baseRepo 的相对软链（如 `.claude/skills/* -> ../../.agents/skills/*`）改写成
+  // 指向主仓库的绝对路径；errorOnExist: false 允许覆盖。
   await fs.cp(src, dest, {
     recursive: true,
     dereference: false,
+    verbatimSymlinks: true,
     errorOnExist: false,
     force: true,
     filter: async (srcPath, destPath) => {
       if (!shouldCopyPath(src, srcPath, opts)) return false;
+      let srcStat: Awaited<ReturnType<typeof fs.lstat>> | undefined;
       if (opts?.skipRepoRelPaths && opts.repoRoot) {
         const rel = path.relative(opts.repoRoot, srcPath).split(path.sep).join('/');
         if (opts.skipRepoRelPaths.has(rel)) return false;
+        if (skipAncestorDirs?.has(rel)) {
+          srcStat = await fs.lstat(srcPath);
+          if (!srcStat.isDirectory()) return false;
+        }
       }
       if (opts?.overwriteExisting !== false) return true;
-      const srcStat = await fs.lstat(srcPath);
+      srcStat ??= await fs.lstat(srcPath);
       if (srcStat.isDirectory()) return true;
       try {
         await fs.lstat(destPath);
@@ -1064,6 +1128,8 @@ export interface CreateWorktreeOptions {
   signal?: AbortSignal;
   /** Optional stage updates while waiting in queue vs executing Git creation. */
   onStageChange?: (stage: 'queued' | 'creating') => void;
+  /** Optional progress updates emitted during large Multibox clones. */
+  onProgress?: (progress: { percent?: number; text: string }) => void;
 }
 
 export async function createWorktree(req: CreateWorktreeReq, options?: CreateWorktreeOptions): Promise<CreateWorktreeResp> {
@@ -1277,14 +1343,29 @@ async function createWorktreeInner(
       //    仓库使用 Multibox 时改走 git multibox add(见 ./multibox): 一次给出带引擎缓存的
       //    完整目录, 不带 --no-checkout(带上会退回普通 worktree), 失败原样返回不改用 git 重试。
       const branch = getBranchName(name);
-      const useMultibox = await timed('detect multibox', () => shouldUseMultibox(baseRepo));
+      const useMultibox = await timed('detect multibox', () => shouldUseMultibox(baseRepo, { purpose: 'create' }));
       throwIfCreateAborted(signal);
       const createGitOpts = signal ? { signal } : undefined;
+      let multiboxEnv: Record<string, string> | undefined;
       if (useMultibox) {
         try {
+          const multiboxGitOpts = options?.onProgress
+            ? {
+                ...(createGitOpts ?? {}),
+                onStderrLine: (line: string) => {
+                  const update = parseMultiboxProgressLine(line);
+                  if (update) {
+                    options.onProgress?.({
+                      ...(update.percent !== undefined ? { percent: update.percent } : {}),
+                      text: update.displayText,
+                    });
+                  }
+                },
+              }
+            : createGitOpts;
           const added = await timed('git multibox add', () =>
             withMultiboxHeavyOpQueue(
-              () => gitExec(buildMultiboxAddArgs(branch, worktreePath, sourceBranch), baseRepo, createGitOpts),
+              () => gitExec(buildMultiboxAddArgs(branch, worktreePath, sourceBranch), baseRepo, multiboxGitOpts),
               {
                 signal,
                 onQueueWaitStart: () => options?.onStageChange?.('queued'),
@@ -1292,7 +1373,12 @@ async function createWorktreeInner(
               },
             ),
           );
-          logMultiboxAddResult(worktreePath, added.stdout);
+          const parsedSummary = parseMultiboxAddResult(added.stdout);
+          logMultiboxAddResult(worktreePath, added.stdout, parsedSummary);
+          if (parsedSummary && Object.keys(parsedSummary.environment).length > 0) {
+            multiboxEnv = parsedSummary.environment;
+          }
+          maybeTriggerMultiboxAutoUpdate();
         } catch (err) {
           return { ok: false, error: classifyError(classifyAny(err)) };
         }
@@ -1487,6 +1573,8 @@ async function createWorktreeInner(
         generation: randomUUID(),
         ...(recoveryKey ? { recoveryKey } : {}),
         ...(bgPromise && !bgFinished ? { backgroundCheckoutPending: true } : {}),
+        ...(useMultibox ? { multibox: true } : {}),
+        ...(multiboxEnv ? { multiboxEnv } : {}),
         ephemeral: req.ephemeral ?? false,
       };
       await timed('persist metadata', () => store.set(req.sessionId, meta, async () => {
@@ -1790,7 +1878,9 @@ async function removeWorktreeForSessionInner(
 
   // Multibox 仓库在创建时会从 base 克隆引擎缓存（可能数万忽略文件，见 rollbackPartialCreate），
   // 跳过逐文件 ignored 比对，避免既误拦又在 60s 回收窗口内超时；git/multibox remove 仍不带 -f。
-  const useMultibox = await shouldUseMultibox(meta.baseRepo);
+  const useMultibox = meta.multibox
+    ? (await probeMultiboxVersion(meta.baseRepo)).available
+    : await shouldUseMultibox(meta.baseRepo, { purpose: 'remove' });
 
   if (removalOptions.preserveDirty && !useMultibox) {
     let ignoredFiles: string[];

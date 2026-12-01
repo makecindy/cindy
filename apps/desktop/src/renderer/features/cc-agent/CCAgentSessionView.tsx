@@ -7639,6 +7639,11 @@ function CCAgentSessionContent({
                             </code>
                           </>
                         ) : null}
+                        {worktreeCreation.progressText ? (
+                          <span className="ml-1.5 font-normal tabular-nums text-[var(--text-tertiary)]">
+                            · {worktreeCreation.progressText}
+                          </span>
+                        ) : null}
                       </span>
                     </div>
                   ) : worktreeCreation?.status === 'failed' ? (

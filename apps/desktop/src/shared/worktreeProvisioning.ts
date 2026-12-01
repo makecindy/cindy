@@ -22,6 +22,10 @@ export interface WorktreeProvisioningSnapshot {
   /** Generated worktree name (e.g. `eager-turing`) once selected. */
   name?: string;
   startedAt: number;
+  /** Optional bounded progress summary (e.g. `42% · 29.7/95.9 GiB`) during large Multibox clones. */
+  progressText?: string;
+  /** Optional 0-100 progress percentage during large Multibox clones. */
+  progressPercent?: number;
   /** Redacted, bounded user-facing failure reason when `status === 'failed'`. */
   error?: string;
   /** True when the failure came from an interrupted provisioning across an app restart. */

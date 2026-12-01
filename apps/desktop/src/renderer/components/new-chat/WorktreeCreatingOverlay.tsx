@@ -33,13 +33,18 @@ interface WorktreeCreatingOverlayProps {
   branchName: string;
   /** 开始创建的时刻(ms);缺省时不显示计时。 */
   startedAt?: number;
+  /** 可选克隆进度文本（如 `42% · 29.7/95.9 GiB`）。 */
+  progressText?: string;
 }
 
-export function WorktreeCreatingOverlay({ branchName, startedAt }: WorktreeCreatingOverlayProps) {
+export function WorktreeCreatingOverlay({ branchName, startedAt, progressText }: WorktreeCreatingOverlayProps) {
   const { t } = useTranslation();
   const now = useNowTicker(startedAt !== undefined);
   const elapsedMs = startedAt === undefined ? 0 : Math.max(0, now - startedAt);
   const showElapsed = startedAt !== undefined && elapsedMs >= ELAPSED_VISIBLE_AFTER_MS;
+  const subtitle = progressText
+    ? `${t('newChat.worktreeCreatingOverlay.subtitle', { branch: branchName })} · ${progressText}`
+    : t('newChat.worktreeCreatingOverlay.subtitle', { branch: branchName });
 
   return (
     <div
@@ -70,9 +75,9 @@ export function WorktreeCreatingOverlay({ branchName, startedAt }: WorktreeCreat
           </div>
           <div
             className="truncate text-12 font-normal leading-tight text-[var(--workingdir-text)]"
-            title={t('newChat.worktreeCreatingOverlay.subtitle', { branch: branchName })}
+            title={subtitle}
           >
-            {t('newChat.worktreeCreatingOverlay.subtitle', { branch: branchName })}
+            {subtitle}
           </div>
         </div>
       </div>

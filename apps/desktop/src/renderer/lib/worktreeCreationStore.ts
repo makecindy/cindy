@@ -32,6 +32,10 @@ export type WorktreeCreationState =
       startedAt?: number;
       message?: ChatMessage;
       stage?: WorktreeProvisioningStage;
+      /** Optional progress summary emitted during large Multibox clones. */
+      progressText?: string;
+      /** Optional 0-100 progress percentage during large Multibox clones. */
+      progressPercent?: number;
       /** True when driven by main-process asynchronous handoff provisioning. */
       hostManaged?: boolean;
     }
@@ -115,6 +119,8 @@ export const worktreeCreationStore = {
         name: snapshot.name ?? '',
         startedAt: snapshot.startedAt,
         stage: snapshot.stage,
+        ...(snapshot.progressText ? { progressText: snapshot.progressText } : {}),
+        ...(snapshot.progressPercent !== undefined ? { progressPercent: snapshot.progressPercent } : {}),
         hostManaged: true,
       });
     } else {
@@ -150,6 +156,8 @@ export const worktreeCreationStore = {
           name: snapshot.name ?? '',
           startedAt: snapshot.startedAt,
           stage: snapshot.stage,
+          ...(snapshot.progressText ? { progressText: snapshot.progressText } : {}),
+          ...(snapshot.progressPercent !== undefined ? { progressPercent: snapshot.progressPercent } : {}),
           hostManaged: true,
         });
       } else {
