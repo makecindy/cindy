@@ -30,15 +30,19 @@ const store = createOverrideSettingsFile<RuntimePluginPreferences>({
  * 默认生效的纯优化插件清单,由宿主接线时注入(派发层已有已装插件的同步快照)。
  * 本模块不直接枚举已装插件,避免与 cindy-brain 循环依赖。
  */
-let listRuntimePluginDefaults: () => readonly RuntimePluginDefaultTarget[] = () => [];
+let runtimePluginDefaults: readonly RuntimePluginDefaultTarget[] = [];
 
-export function provideRuntimePluginDefaults(source: () => readonly RuntimePluginDefaultTarget[]): void {
-  listRuntimePluginDefaults = source;
+/**
+ * 派发只读这份快照:清单在装卸/启停/换版的通知点刷新,请求路径上不做全量安装扫描。
+ * 快照为空时默认生效不成立(优化静默关闭),不会让请求失败。
+ */
+export function setRuntimePluginDefaults(entries: readonly RuntimePluginDefaultTarget[]): void {
+  runtimePluginDefaults = entries;
 }
 
 /** 派发读:任务选择 + 默认生效的纯优化插件(任务已选同一插件时不重复)。 */
 export function readRuntimePluginSettings(sessionId: string): RuntimePluginSettings | undefined {
-  return withRuntimePluginDefaults(store.read().tasks[sessionId], listRuntimePluginDefaults());
+  return withRuntimePluginDefaults(store.read().tasks[sessionId], runtimePluginDefaults);
 }
 
 /** 界面与任务设置读写只用任务自己的选择:默认生效的插件不写进任务设置。 */

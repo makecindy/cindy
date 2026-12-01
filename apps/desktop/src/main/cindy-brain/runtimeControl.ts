@@ -68,9 +68,17 @@ export function createRuntimePluginControl(deps: {
       signal?: AbortSignal,
       inputError?: Error,
       requestBudget?: WaitBudget,
+      scope?: { taskSelectionOnly?: boolean },
     ): Promise<Data> | undefined {
-      const read = point === 'will-model-request' && deps.readTaskSettings ? deps.readTaskSettings : deps.readSettings;
+      // 选模阶段只问任务显式选定的插件：默认生效的插件只做优化，不应答选模。
+      const taskOnly = point === 'will-model-request' && scope?.taskSelectionOnly === true;
+      const read = taskOnly && deps.readTaskSettings ? deps.readTaskSettings : deps.readSettings;
       const targets = read(sessionId)?.[point];
+      // 默认生效的插件只做优化:它不在任务自己的选择里,阻断裁决降级为放行。
+      // 没有任务级读取口(部分测试/旧接线)时,视图里的插件都算任务自己选的。
+      const taskSettings = deps.readTaskSettings?.(sessionId);
+      const taskPicked = new Set((taskSettings ? taskSettings[point] ?? [] : targets ?? [])
+        .map(target => target.pluginId));
       if (!targets?.length) return undefined;
       const saved = turns.get(sessionId);
       const turnBudget = point === 'will-search-memory' || point === 'will-tool-call' || point === 'did-tool-result'
@@ -113,10 +121,17 @@ export function createRuntimePluginControl(deps: {
             };
             assertResultCurrent();
             if (result.action === 'skip' || result.action === 'block' || result.action === 'skip-optimization') {
-              throw new RuntimePluginControlError(result.action, target.pluginId, result.failure, result.reason);
+              const action = result.action === 'block' && !taskPicked.has(target.pluginId)
+                ? 'skip-optimization' : result.action;
+              throw new RuntimePluginControlError(action, target.pluginId, result.failure, result.reason);
             }
-            data = await apply(result, data, assertResultCurrent) ?? data;
-            assertResultCurrent();
+            // 默认生效(不在任务自己的选择里)的插件只做优化:工具的裁决权一律不给它。
+            // 协议里 `tool.decision` 只有 ask/deny,没有 allow,所以不是“改成放行”,而是根本不应用。
+            const blocksTools = result.action === 'tool' && !taskPicked.has(target.pluginId);
+            if (!blocksTools) {
+              data = await apply(result, data, assertResultCurrent) ?? data;
+              assertResultCurrent();
+            }
           } catch (error) {
             // An owner/selection/cancellation boundary always wins, including allow-on-failure.
             assertCurrent();

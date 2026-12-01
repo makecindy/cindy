@@ -10,7 +10,7 @@ import { getDbClient } from '../localDb/client/current.js';
 import * as localDbSchema from '../localDb/schema.js';
 import type { Logger } from '../logger.js';
 import type { GhostToolApprovalResolver } from '../maker-host/mcp-tool-approval-policy.js';
-import { provideRuntimePluginDefaults, readRuntimePluginSettings, readTaskRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
+import { readRuntimePluginSettings, readTaskRuntimePluginSettings, setRuntimePluginDefaults } from '../maker-host/runtime-plugin-settings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isGhostCardModelRouteAvailable } from './ghostModelPicker.js';
 import type { GhostOwnerScope } from './ghostOwnerScope.js';
@@ -99,11 +99,16 @@ export interface RuntimePluginHostPorts extends DeliveryPorts {
   warmNodeWorker?(ghost: InstalledGhost): Promise<void>;
 }
 
+/** 花名册广播时刷新默认生效快照:只在装卸/启停/换版的通知点做一次全量,派发不扫描。 */
+export function setRuntimePluginDefaultsFrom(ghosts: readonly InstalledGhost[]): void {
+  setRuntimePluginDefaults(runtimePluginDefaultTargets(ghosts, installedGhostStoragePart));
+}
+
 export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   const { availableGhosts, findGhostNotificationTarget, getGhostOwnerPushStamp,
     isGhostOwnerStampCurrent, findGhostForInstanceId, log } = ports;
-  // 默认生效的纯优化插件:每次读取现算,与会话边界、账号能力的过滤保持同源。
-  provideRuntimePluginDefaults(() => runtimePluginDefaultTargets(availableGhosts(), installedGhostStoragePart));
+  // 默认生效的纯优化插件由花名册广播写入快照(broadcastGhostsChanged);派发只读快照,
+  // 不在请求路径上枚举安装目录。
   const { getGhostSubscriptionGateway, dropGhost } = createSubscriptionGatewayReader(ports);
   /**
    * 会话是否在订阅事件的投递范围。默认只允许非 Orca 用户主任务；session-switch
