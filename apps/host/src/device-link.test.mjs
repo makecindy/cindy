@@ -1300,8 +1300,8 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
    * peer can refuse an ineligible run with UNSUPPORTED_CAPABILITY. Tier: integration.
    */
   await t.test('mobile Pi control adapter routes four actions and separates old channel from capability refusal', async t => {
-    const target = { deviceId: 'host', sessionId: 'task', runIdOrAlias: 'child-run' };
-    const detail = { parentToolUseId: 'child-run', logicalAgentId: 'child-run' };
+    const target = { provider: 'pi', deviceId: 'host', sessionId: 'task', runIdOrAlias: 'child-run' };
+    const detail = { provider: 'pi', parentToolUseId: 'child-run', logicalAgentId: 'child-run' };
     const mobileInvoke = async (deviceId, channel, args, options) => {
       options?.preSend?.();
       const reply = await clients[0].invoke(deviceId, { channel, args });

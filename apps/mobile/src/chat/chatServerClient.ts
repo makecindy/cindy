@@ -197,6 +197,8 @@ export interface ChatSendInput {
   conversationKind?: 'direct';
   clientId: string; text: string; mentions: BotGroupMention;
   quote?: { messageId: string }; threadRootId?: string;
+  /** Local picker scope, present only when the user explicitly mentioned members. */
+  mentionRecencyActorId?: string;
   /** Local delivery intent; never sent as a new server protocol field. */
   alsoSendToMain?: true;
   attachments?: readonly RemoteSerializedAttachment[];

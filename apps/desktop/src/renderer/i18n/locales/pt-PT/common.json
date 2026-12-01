@@ -8545,6 +8545,122 @@
         "switch-session-9": {
           "label": "Ir para a sessão 9",
           "description": "Ir para a 9.ª sessão visível na barra lateral"
+        },
+        "command-palette": {
+          "label": "Paleta de comandos",
+          "description": "Ir rapidamente para tarefas ou executar comandos; escreva > para ver só comandos"
+        },
+        "command-palette-commands": {
+          "label": "Executar comando",
+          "description": "Abrir a paleta de comandos diretamente no modo de comandos"
+        },
+        "search-tasks": {
+          "label": "Pesquisar tarefas",
+          "description": "Focar a caixa de pesquisa na barra lateral"
+        },
+        "toggle-inbox": {
+          "label": "Alternar caixa de entrada",
+          "description": "Alternar a barra lateral entre a caixa de entrada e a lista completa de tarefas"
+        },
+        "session-prev": {
+          "label": "Tarefa anterior na lista",
+          "description": "Selecionar a tarefa acima na barra lateral"
+        },
+        "session-next": {
+          "label": "Tarefa seguinte na lista",
+          "description": "Selecionar a tarefa abaixo na barra lateral"
+        },
+        "session-next-attention": {
+          "label": "Próxima tarefa pendente",
+          "description": "Ir para a próxima tarefa por ler ou a aguardar resposta"
+        },
+        "shortcut-cheatsheet": {
+          "label": "Guia rápido de atalhos",
+          "description": "Mostrar a lista rápida de todos os atalhos ativos"
+        },
+        "archive-or-complete-task": {
+          "label": "Arquivar ou concluir tarefa",
+          "description": "Conclui a tarefa na caixa de entrada ou arquiva na lista normal"
+        },
+        "snooze-task": {
+          "label": "Adiar tarefa",
+          "description": "Definir um lembrete para ocultar temporariamente da caixa de entrada"
+        },
+        "edit-task-tags": {
+          "label": "Editar etiquetas da tarefa",
+          "description": "Abrir o editor de etiquetas da tarefa atual"
+        },
+        "delete-task": {
+          "label": "Eliminar tarefa",
+          "description": "Eliminar a tarefa atual após confirmação"
+        },
+        "toggle-task-pin": {
+          "label": "Afixar ou desafixar tarefa",
+          "description": "Alternar se a tarefa atual fica afixada no topo da barra lateral"
+        },
+        "rename-task": {
+          "label": "Mudar nome da tarefa",
+          "description": "Editar o título da tarefa atual diretamente"
+        },
+        "toggle-task-mute": {
+          "label": "Silenciar ou reativar notificações",
+          "description": "Alternar os alertas de notificação da tarefa atual"
+        },
+        "fork-task": {
+          "label": "Continuar numa nova tarefa",
+          "description": "Criar uma nova tarefa a partir da atual"
+        },
+        "copy-conversation-markdown": {
+          "label": "Copiar conversa como Markdown",
+          "description": "Copiar o histórico da tarefa atual em Markdown"
+        },
+        "open-task-new-window": {
+          "label": "Abrir tarefa numa nova janela",
+          "description": "Abrir a tarefa atual numa janela separada"
+        },
+        "focus-composer": {
+          "label": "Focar caixa de mensagem",
+          "description": "Mover o foco do teclado de volta para o campo de mensagem"
+        },
+        "open-model-picker": {
+          "label": "Trocar modelo",
+          "description": "Abrir ou fechar o seletor de modelos"
+        },
+        "toggle-plan-mode": {
+          "label": "Alternar modo Plan",
+          "description": "Ativar ou desativar o modo Plan no campo atual"
+        },
+        "toggle-fast-mode": {
+          "label": "Alternar modo Rápido",
+          "description": "Ativar ou desativar o modo Rápido no campo atual"
+        },
+        "increase-reasoning-effort": {
+          "label": "Aumentar esforço de raciocínio",
+          "description": "Elevar o nível de raciocínio no campo atual"
+        },
+        "decrease-reasoning-effort": {
+          "label": "Reduzir esforço de raciocínio",
+          "description": "Reduzir o nível de raciocínio no campo atual"
+        },
+        "toggle-right-sidebar": {
+          "label": "Alternar painel direito",
+          "description": "Mostrar ou ocultar a barra lateral direita de ferramentas"
+        },
+        "toggle-review-tab": {
+          "label": "Alternar painel de revisão",
+          "description": "Abrir ou fechar o separador de revisão Git no painel direito"
+        },
+        "open-file-browser": {
+          "label": "Alternar explorador de ficheiros",
+          "description": "Alternar entre a conversa da tarefa e o explorador de ficheiros"
+        },
+        "switch-split-pane": {
+          "label": "Alternar painel dividido",
+          "description": "Mover o foco para o painel seguinte na vista dividida"
+        },
+        "open-browser-tab": {
+          "label": "Abrir separador do navegador",
+          "description": "Abrir um novo separador no navegador integrado"
         }
       },
       "none": "Não definido",
@@ -8799,6 +8915,62 @@
             "error": "A Cindy não consegue ler os sinais do comando neste momento e está a tentar novamente.",
             "unavailable": "Este computador ainda não consegue ler os sinais de um comando."
           }
+        }
+      },
+      "subtitle": "Clique em qualquer atalho para gravar uma nova combinação.",
+      "subtitleWithCheatSheet": "Clique em qualquer atalho para alterar. Prima {{shortcut}} a qualquer momento para abrir o guia rápido.",
+      "searchPlaceholder": "Pesquisar atalhos por nome, descrição ou tecla…",
+      "clickToSet": "Clicar para definir",
+      "clickToEdit": "Clicar para alterar atalho",
+      "emptyFilter": "Nenhum atalho corresponde à pesquisa ou ao filtro atual.",
+      "badges": {
+        "global": "Global",
+        "systemConvention": "Padrão do sistema"
+      },
+      "filter": {
+        "all": "Todos",
+        "customized": "Personalizados",
+        "customizedWithCount": "Personalizados ({{count}})",
+        "unset": "Sem atalho",
+        "aria": "Filtrar atalhos"
+      },
+      "groups": {
+        "navigation": "Navegação e paleta de comandos",
+        "task": "Ações da tarefa",
+        "composer": "Caixa de mensagem e modelo",
+        "workspace": "Espaço de trabalho e painéis",
+        "document": "Documentos e edição",
+        "browser": "Navegador integrado"
+      },
+      "conflictBar": {
+        "message": "«{{combo}}» já está atribuído a «{{name}}».",
+        "shortMessage": "Usado por {{name}}",
+        "replace": "Substituir atalho",
+        "rerecord": "Gravar novamente"
+      },
+      "yielded": {
+        "shortcut": "O atalho predefinido cedeu lugar à sua definição «{{name}}». Clique para atribuir outra tecla.",
+        "voice": "O atalho predefinido cedeu lugar ao atalho de entrada de voz. Clique para atribuir outra tecla."
+      },
+      "quickSwitchRange": {
+        "label": "Mudança rápida para tarefas visíveis 1–9",
+        "description": "Mantenha Mod para ver os números na barra lateral; expanda para personalizar cada posição",
+        "slot": "Tarefa {{index}}"
+      },
+      "compatibility": {
+        "title": "Terminal e entradas relacionadas",
+        "goToSettings": "Abrir definições",
+        "terminalPreferCtrl": {
+          "label": "Priorizar atalhos Ctrl no terminal integrado",
+          "description": "Mantém teclas do Shell, Vim e Tmux (Ctrl+B, C, E, K, N, F, R) no terminal e reserva Ctrl+` para sair."
+        },
+        "voiceInput": {
+          "label": "Atalho de entrada de voz",
+          "description": "Configure os atalhos de voz nas definições de Entrada de voz"
+        },
+        "messageSend": {
+          "label": "Atalho de envio de mensagem",
+          "description": "Escolha entre Enter e Mod+Enter nas definições gerais"
         }
       }
     },
@@ -9098,6 +9270,60 @@
         "cancel": "Cancelar"
       },
       "installConsent": {
+        "purposeTitle": "O que este plug-in faz",
+        "risksTitle": "Permissões de alto risco e os seus efeitos",
+        "retainedRisks": "Permissões de alto risco mantidas após a atualização",
+        "noPurpose": "O autor não descreveu para que serve este plugin.",
+        "changedSummary": "Adicionado ou alterado",
+        "removedSummary": "Removido",
+        "summaryMore": "{{items}} e mais {{remaining}}",
+        "changedRisks": "Riscos novos ou alterados nesta atualização",
+        "riskScopeExpanded": "Este risco já existia. A atualização altera as permissões que o podem desencadear.",
+        "runInBackground": "Iniciar em segundo plano ao ativar o plugin",
+        "runTaskCommands": "Executar comandos em tarefas",
+        "runRemoteCommands": "Executar comandos em dispositivos ligados",
+        "riskOutcomes": {
+          "localProgram": "Alterar ou eliminar ficheiros acessíveis",
+          "taskControl": "Eliminar tarefas ou alargar as respetivas permissões",
+          "safetySettings": "Desativar instantâneos de recuperação de ficheiros"
+        },
+        "riskConsequences": {
+          "localProgram": "Os programas podem usar a sua conta do sistema para aceder à Internet ou iniciar outros programas.",
+          "residentProgram": "O programa em segundo plano inicia-se automaticamente quando ativa o plugin, mesmo que não abra a janela.",
+          "residentProgramAdded": "O plugin já podia executar programas neste dispositivo. Agora, o programa em segundo plano inicia-se automaticamente quando o ativa, mesmo que não abra a janela.",
+          "residentProgramRetained": "O programa em segundo plano existente continua a iniciar-se automaticamente quando o ativa, mesmo que não abra a janela.",
+          "taskEngine": "Se selecionar o motor de tarefas disponibilizado pelo plugin, este pode executar comandos autonomamente e substituir ficheiros do projeto.",
+          "remoteCommands": "O plugin pode executar comandos através das ligações SSH que já configuraste. Estes comandos podem alterar ou eliminar ficheiros no computador remoto ou iniciar e parar serviços.",
+          "computerControl": "O plugin pode clicar e escrever por ti. Assim pode alterar as definições das aplicações, submeter formulários ou eliminar conteúdo.",
+          "browserNativeProgram": "A extensão do navegador pode iniciar um programa incluído no plugin.",
+          "browserExtensionConnection": "Para utilizar esta extensão, estabeleça a ligação e selecione primeiro «O meu navegador».",
+          "browserControl": "Quando a Cindy utiliza o seu navegador, pode publicar conteúdo, alterar definições de sites ou eliminar dados com as contas em que tem sessão iniciada.",
+          "userFiles": "Depois de selecionares uma pasta, o plugin pode substituir ou eliminar os seus ficheiros e subpastas sem te pedir confirmação para cada ação.",
+          "taskControl": "Com permissões mais amplas, uma tarefa pode executar ações que antes precisavam da sua aprovação.",
+          "automationControl": "O plugin pode alterar ou iniciar automatizações que são executadas na tua ausência. Consoante as permissões da tarefa, podem alterar ficheiros, usar serviços ligados e consumir a tua quota de utilização do modelo.",
+          "safetySettings": "Se uma tarefa substituir um ficheiro, a Cindy poderá não ter um instantâneo para o recuperar.",
+          "unrestrictedTasks": "O plugin pode criar por si próprio tarefas com acesso total. Essas tarefas podem executar comandos, alterar ficheiros ou eliminá-los sem te pedir confirmação para cada ação.",
+          "nativeCredentials": "O programa também pode ler as credenciais guardadas ({{names}}) e guardá-las ou enviá-las para outro destino."
+        },
+        "permissionGroups": {
+          "deviceAndFiles": "Dispositivo e ficheiros",
+          "accountsAndNetwork": "Contas e rede",
+          "tasksAndModels": "Tarefas e IA",
+          "codeAndBackground": "Código e atividade em segundo plano",
+          "interfaceAndNotifications": "Interface e notificações"
+        },
+        "allEngines": "Todos os motores compatíveis",
+        "promptFragmentScope": "{{id}} · Ordem {{order}} · {{engines}}",
+        "valueSeparator": ", ",
+        "routineEventsLabel": "Fornecer acionadores de automação",
+        "routineEventsConsentDetail": "Uma automação pode usar eventos deste plug-in se selecionar um como acionador.",
+        "connectedAccount": "Ligar ou usar uma conta {{name}} ({{host}})",
+        "taskFilesAccess": "Gerir ficheiros do plug-in e aceder à pasta da tarefa durante uma chamada",
+        "taskFilesAccessDetail": "O plug-in pode ler, listar, escrever e eliminar os seus ficheiros. Durante uma chamada da IA, pode também ler, listar e monitorizar a pasta da tarefa. Para escrever ou eliminar nessa pasta, precisa de permissão da tarefa. A monitorização termina com a chamada.",
+        "runPluginCode": "Executar código do plug-in",
+        "toolWithoutConfirmation": "Permitir que a IA use algumas ferramentas do plugin sem confirmação",
+        "browserRunsLocalProgram": "Iniciar um programa local através do navegador",
+        "runLocalProgram": "Executar um programa neste dispositivo",
         "installTitle": "Instalar o plugin “{{name}}”?",
         "updateTitle": "Atualizar o plugin “{{name}}”?",
         "installMeta": "Versão {{version}} · {{source}}",
@@ -9371,6 +9597,7 @@
         "uiHost": "Fornecer interfaces e ações do anfitrião no Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "viewScope": "Mostrar uma página do plugin ({{scope}})",
           "view": "Mostrar uma página {{scope}} com «{{name}}»",
           "resource": "Usar o recurso de {{kind}} «{{name}}»",
           "contribution": "Mostrar um elemento do tipo {{kind}} em {{position}}",
@@ -11129,7 +11356,7 @@
       "settings": "Definições",
       "resourceUsage": "Monitor de atividade",
       "help": "Ajuda",
-      "issues": "Issues",
+      "issues": "Comunicar um problema",
       "checkForUpdates": "Procurar atualizações"
     },
     "updateCheckToast": {
@@ -14006,6 +14233,13 @@
       "toggle": "Ativar «{{name}}»",
       "manage": "Gerir em Automatizações",
       "create": "Criar em Automatizações"
+    },
+    "wallpaper": {
+      "title": "Imagem de fundo",
+      "description": "Aplica-se a toda a aplicação enquanto vê este amigo. Segue a imagem de fundo da aplicação, salvo personalização.",
+      "aria": "Seleção de imagem de fundo do amigo",
+      "followApp": "Seguir aplicação",
+      "followAppHint": "Atualmente a seguir a imagem de fundo da aplicação: {{name}}"
     }
   },
   "common": {
@@ -24947,5 +25181,42 @@
     "review": "$t(macControlPermission.selectApp)\nSe a opção estiver disponível, pode limitar o controlo às aplicações que escolher. O controlo total dá acesso a todas as aplicações e dados. Se concordar, leia e confirme cada item e permita o acesso no fundo da janela.",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\nO teclado e o rato remotos atuam em todo o Mac, pelo que precisam do controlo do Mac inteiro: ao adicionar com +, escolha «Override System Protections»; se a aplicação já constar da lista, ative «Control Your Entire Mac and All Apps» em ⓘ. Se apenas algumas aplicações forem permitidas, o macOS bloqueia toda a introdução remota por teclado e rato. Reveja o acesso que o macOS indica antes de permitir.",
     "chosenAppsOnly": "{{app}} só pode controlar as aplicações escolhidas, pelo que o macOS bloqueia toda a introdução remota por teclado e rato. Para o controlo remoto, clique em ⓘ junto de {{app}} em «System & App Protection Override» e ative «Control Your Entire Mac and All Apps»."
+  },
+  "shortcuts": {
+    "palette": {
+      "title": "Paleta de comandos",
+      "placeholder": "Pesquise tarefas ou escreva > para comandos…",
+      "commandsPlaceholder": "Escreva um comando para executar…",
+      "empty": "Nenhuma tarefa ou comando encontrado",
+      "completeTask": "Concluir tarefa atual",
+      "archiveTask": "Arquivar tarefa atual",
+      "openShortcutSettings": "Personalizar atalhos de teclado",
+      "openAutomations": "Abrir automatizações",
+      "openSkills": "Abrir Skills",
+      "commandPrefixHint": "Escreva > para comandos",
+      "footerNavigate": "Navegar",
+      "footerRun": "Executar",
+      "footerClose": "Fechar",
+      "sections": {
+        "tasks": "Tarefas",
+        "commands": "Comandos"
+      }
+    },
+    "cheatsheet": {
+      "title": "Atalhos de teclado",
+      "customize": "Personalizar",
+      "searchPlaceholder": "Filtrar atalhos…",
+      "empty": "Nenhum atalho corresponde ao filtro",
+      "hint": "Os comandos sem atalho aparecem na pesquisa ou em Definições > Atalhos de teclado."
+    },
+    "toast": {
+      "taskCompleted": "Tarefa concluída",
+      "taskArchived": "Tarefa arquivada",
+      "taskMarkedDone": "Marcada como lida nesta ronda",
+      "undo": "Anular",
+      "noAttentionTasks": "Nenhuma tarefa a aguardar a sua atenção",
+      "notificationsMuted": "Notificações silenciadas para esta tarefa",
+      "notificationsUnmuted": "Notificações reativadas para esta tarefa"
+    }
   }
 }

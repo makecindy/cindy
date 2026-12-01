@@ -868,7 +868,8 @@
       "dingtalk": "DingTalk",
       "discord": "Discord"
     },
-    "voice": "音声通話"
+    "voice": "音声通話",
+    "wallpaper": "壁紙"
   },
   "companionImport": {
     "title": "仲間をインポート",
