@@ -4,15 +4,22 @@ import type { DeviceView } from './protocol.js';
 export const AGENT_NET_DEVICE_NAME_MAX_LENGTH = 64;
 
 /** Keep the self-reported name within the Agent-Net relay's hello metadata contract. */
-export function normalizeAgentNetReportedName(value: unknown, fallback = 'Cindy Host'): string {
+export function normalizeAgentNetReportedName(value: unknown, fallback = 'Cindy Host', maxLength = AGENT_NET_DEVICE_NAME_MAX_LENGTH): string {
   const clean = typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim() : '';
   const source = clean || fallback;
-  if (source.length <= AGENT_NET_DEVICE_NAME_MAX_LENGTH) return source;
+  if (source.length <= maxLength) return source;
   const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
-  if (!segmenter) return Array.from(source).slice(0, AGENT_NET_DEVICE_NAME_MAX_LENGTH).join('');
+  if (!segmenter) {
+    let result = '';
+    for (const codePoint of source) {
+      if (result.length + codePoint.length > maxLength) break;
+      result += codePoint;
+    }
+    return result.trim() || fallback;
+  }
   let result = '';
   for (const { segment } of segmenter.segment(source)) {
-    if (result.length + segment.length > AGENT_NET_DEVICE_NAME_MAX_LENGTH) break;
+    if (result.length + segment.length > maxLength) break;
     result += segment;
   }
   return result.trim() || fallback;

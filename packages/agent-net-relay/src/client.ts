@@ -443,8 +443,7 @@ export class AgentNetUplink extends EventEmitter {
       ws.once('unexpected-response', (_request, response) => { response.resume(); fail(new Error('AGENT_NET_UPGRADE_' + response.statusCode)); });
       ws.on('close', (code, reason) => {
         clearTimeout(timer); if (!established) reject(new Error('AGENT_NET_CLOSED_' + code));
-        if (ended) uplink.emit('close', code, ended);
-        else uplink.emit('close', code, reason?.toString() || undefined);
+        uplink.emit('close', code, reason?.toString() || undefined, ended);
       });
       ws.on('message', (raw, binary) => {
         const bytes = Buffer.isBuffer(raw) ? raw : Array.isArray(raw) ? Buffer.concat(raw) : Buffer.from(raw);
