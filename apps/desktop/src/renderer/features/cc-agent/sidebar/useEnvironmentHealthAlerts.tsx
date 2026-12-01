@@ -28,6 +28,7 @@ import {
   shouldDismissEnvironmentHealthAlertOnAction,
   type EnvironmentHealthAction,
   type EnvironmentHealthAlert,
+  type EnvironmentHealthSessionInput,
 } from './environmentHealth';
 
 const EMPTY_SESSION_IDS: ReadonlySet<string> = new Set();
@@ -48,16 +49,22 @@ export interface UseEnvironmentHealthAlertsResult {
  * - Model provider authentication expired / unauthorized
  * - Local GitHub / GitLab CLI auth missing or expired (when local PRs exist)
  * - Auxiliary model chain degraded / isolated without backup failover
- * - Active automations stalled or failing (excluding transient rate limits)
+ * - Active automations stalled or failing (excluding transient rate limits, model overloads,
+ *   app-restart interruptions, and superseded auto-resume failures)
  *
  * When `enabled` is false (classic task list mode), performs zero IPC or subscriptions.
  */
 export function useEnvironmentHealthAlerts({
   enabled,
   localSessions,
+  scheduleSessions,
+  errorSessionIds,
 }: {
   enabled: boolean;
   localSessions: readonly Session[];
+  /** Unfiltered local sessions so schedule progress lookup works even when an Inbox filter is active. */
+  scheduleSessions?: readonly Session[];
+  errorSessionIds?: ReadonlySet<string>;
 }): UseEnvironmentHealthAlertsResult {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -255,6 +262,23 @@ export function useEnvironmentHealthAlerts({
     };
   }, [enabled, dataOwnerId, dataOwnerGeneration]);
 
+  const scheduleSessionInputs = useMemo<readonly EnvironmentHealthSessionInput[] | undefined>(() => {
+    if (!enabled || scheduleRuns.length === 0) return undefined;
+    const sourceSessions = scheduleSessions ?? localSessions;
+    const next: EnvironmentHealthSessionInput[] = [];
+    for (const session of sourceSessions) {
+      if (session.deviceLinkDeviceId) continue;
+      next.push({
+        id: session.id,
+        userSendAt: session.userSendAt,
+        activeTurnStartedAt: session.activeTurnStartedAt,
+        lastTurnEndedAt: session.lastTurnEndedAt,
+        hasErrorTail: errorSessionIds?.has(session.id) === true,
+      });
+    }
+    return next;
+  }, [enabled, scheduleRuns.length, scheduleSessions, localSessions, errorSessionIds]);
+
   const rawAlerts = useMemo(() => {
     if (!enabled) return [];
     return buildEnvironmentHealthAlerts({
@@ -263,10 +287,20 @@ export function useEnvironmentHealthAlerts({
       auxiliaryHealth,
       auxiliaryRoutes,
       scheduleRuns,
+      scheduleSessions: scheduleSessionInputs,
       scheduleFocusPath,
       worktreeRecycles,
     });
-  }, [enabled, providers, prAuth, auxiliaryHealth, auxiliaryRoutes, scheduleRuns, worktreeRecycles]);
+  }, [
+    enabled,
+    providers,
+    prAuth,
+    auxiliaryHealth,
+    auxiliaryRoutes,
+    scheduleRuns,
+    scheduleSessionInputs,
+    worktreeRecycles,
+  ]);
 
   const previousAlertFingerprints = useRef<ReadonlySet<string>>(new Set());
   useEffect(() => {

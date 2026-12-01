@@ -22,6 +22,11 @@
     可选 `remoteInvocableOnly: true`：Agent 将在这台为另一台电脑运行，只用这台开了「允许被远程调用」的连接。
     返回那台的选路结果（`route` 可选携带 `fastMode`）；`route.agentDeviceId` 是**那台电脑眼里的**运行位置。
   - `model-groups:commit`、`model-groups:bind-session`：与本机接口相同。会话 id 是那台电脑上的任务 id。
+    手机与 Desktop 的已有任务选择器在 resolve 传 `existingSession: true`。宿主返回 `supportsDeferredSessionSelection: true`
+    时，控制端用 `bind-session` 发送会话 ID、路由与 `deferSelection`（可选的思考档、Fast 和位置过滤），不传预览来源。
+    `{ deferred: true }` 表示宿主已保存选择，实际来源由发送时的路由、账号开关和准入决定。旧宿主与 Node Host 沿用原
+    preview→换具体模型→绑定流程。遥控宿主本机任务走本机选路，只有跨电脑借用时才显式请求 `remoteInvocableOnly`；
+    真实执行电脑继续检查当前授权。通道、转发格式和准入身份沿用原约定。
   - `model-groups:unbind-session`（2026-11-27 新增）：`{ sessionId }` → `{ ok: true, unbound: boolean }`，显式解除任务的持续托管绑定并保留当前具体模型。旧被控端返回 `CHANNEL_NOT_ALLOWED` 时控制端静默降级。
   - `model-groups:get-session-binding`（2026-11-27 新增，后台读取）：`{ sessionId }` → `ModelGroupSessionBindingView | null`，供控制端查询任务当前托管路由与待生效状态。
   - `model-groups:switch-offer`（2026-11-27 新增，后台读取）：`{ sessionId }` → `ModelGroupSwitchOffer | null`，在关闭自动切换或自动接替受限时供错误横幅提供一键换源按钮。

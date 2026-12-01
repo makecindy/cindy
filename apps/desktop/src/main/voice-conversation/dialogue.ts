@@ -19,7 +19,7 @@ import {
 import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
 import { extractText as extractStoredMessageText } from '../sessionTaskSummary.logic.js';
 import { requestExplicitUtilityText } from '../utility-model/oneShotCandidates.js';
-import { readVoiceCompanionRoute } from './semanticExit.js';
+import { isVoiceCompanionBindingValid, readVoiceCompanionRoute } from './semanticExit.js';
 import {
   dispatchVoiceTask,
   readVoiceCallMemory,
@@ -32,9 +32,9 @@ import type { ForwardedRequestSource } from '../../shared/forwardedRequest.js';
 const log = createLogger('voice-conversation');
 const DEFAULT_POLL_MS = 600;
 const WAKEUP_POLL_MS = 50;
-const PROGRESS_INITIAL_DELAY_MS = 8_000;
-const PROGRESS_MIN_INTERVAL_MS = 12_000;
-const PROGRESS_MAX_UPDATES = 3;
+const PROGRESS_INITIAL_DELAY_MS = 18_000;
+const PROGRESS_MIN_INTERVAL_MS = 25_000;
+const PROGRESS_MAX_UPDATES = 1;
 
 type VoiceInputSettingsSnapshot = {
   language?: string;
@@ -143,6 +143,7 @@ export class CompanionCallDialogue {
       callId: string;
       botId: string;
       sessionId: string;
+      mode?: 'speech' | 'realtime';
       emit(record: VoiceCallRecord): void;
       nativeResult?(taskId: string, text: string): void;
       nativeProgress?(taskId: string, progress: VoiceCallTaskProgress): boolean | void;
@@ -151,6 +152,13 @@ export class CompanionCallDialogue {
       now?(): number;
     },
   ) {}
+
+  private async hasValidCompanionBinding(): Promise<boolean> {
+    if (typeof isVoiceCompanionBindingValid === 'function') {
+      return isVoiceCompanionBindingValid(this.input.botId, this.input.sessionId);
+    }
+    return Boolean(await readVoiceCompanionRoute(this.input.botId, this.input.sessionId));
+  }
 
   private current = (): boolean =>
     !isAppSessionBoundaryPending() &&
@@ -226,7 +234,8 @@ export class CompanionCallDialogue {
   async start(): Promise<void> {
     this.assertActive();
     const route = await readVoiceCompanionRoute(this.input.botId, this.input.sessionId);
-    if (!route || !this.db) throw new Error('call_model_unavailable');
+    const bindingValid = route !== null || (this.input.mode === 'realtime' && (await this.hasValidCompanionBinding()));
+    if (!bindingValid || !this.db) throw new Error('call_model_unavailable');
     const profile = await this.db.client.queryOne<{
       name: string;
       identity: string;
@@ -340,6 +349,7 @@ export class CompanionCallDialogue {
         ...(activeTasks.length ? { activeTasks } : {}),
       }).slice(-40_000),
       generate: async (prompt, systemPrompt, signal, onText) => {
+        if (!route) throw new Error('call_model_unavailable');
         const result = await requestExplicitUtilityText(prompt, {
           source: 'voice-dialogue', sessionId: this.input.sessionId,
           ...route,
@@ -377,7 +387,7 @@ export class CompanionCallDialogue {
           if (
             !row ||
             row.clearedAt !== this.clearBoundary ||
-            !(await readVoiceCompanionRoute(this.input.botId, this.input.sessionId))
+            !(await this.hasValidCompanionBinding())
           )
             throw new Error('call_binding_changed');
           this.assertCurrent();
@@ -699,14 +709,16 @@ export class CompanionCallDialogue {
       if (!this.current() || this.ended || !this.context || !this.db) return;
       for (const task of this.context.record.handoffs.filter((item) => item.state === 'accepted')) {
         // Prefer exact replyToClientId correlation so overlapping handoffs or
-        // later user turns never orphan an earlier in-flight task result; fall
-        // back to scanning up to the next user turn for legacy rows lacking it.
+        // later user turns never orphan an earlier in-flight task result; follow
+        // interrupted-turn autoResume chains linked via recoveryCheckpoint; fall
+        // back to scanning up to the next real user turn for legacy rows lacking it.
         const rows = await this.db.client.query<{
+          clientId: string | null;
           role: string;
           content: string;
           meta: string | null;
         }>(
-          `SELECT m.role, m.content, m.agent_meta AS meta FROM messages m
+          `SELECT m.client_id AS clientId, m.role, m.content, m.agent_meta AS meta FROM messages m
             WHERE m.session_id = ? AND m.rewind_at IS NULL AND m.rowid >
               (SELECT rowid FROM messages WHERE session_id = ? AND client_id = ?)
             ORDER BY m.rowid LIMIT 200`,
@@ -723,14 +735,53 @@ export class CompanionCallDialogue {
           return { row, meta };
         });
 
+        // Follow synthetic autoResume user rows belonging to this handoff so
+        // mid-turn failover/recovery does not break result delivery.
+        const linkedClientIds = new Set<string>([task.id]);
+        let latestLinkedResumeIndex = -1;
+        let seenUnrelatedUser = false;
+        for (let i = 0; i < parsed.length; i += 1) {
+          const item = parsed[i]!;
+          if (item.row.role !== 'user') continue;
+          if (item.meta?.autoResume === true) {
+            const checkpoint =
+              item.meta.recoveryCheckpoint &&
+              typeof item.meta.recoveryCheckpoint === 'object' &&
+              !Array.isArray(item.meta.recoveryCheckpoint)
+                ? (item.meta.recoveryCheckpoint as Record<string, unknown>)
+                : null;
+            const rootId =
+              typeof checkpoint?.rootUserClientId === 'string' ? checkpoint.rootUserClientId : '';
+            const failedId =
+              typeof checkpoint?.failedUserClientId === 'string'
+                ? checkpoint.failedUserClientId
+                : '';
+            const linked =
+              rootId || failedId
+                ? linkedClientIds.has(rootId) || linkedClientIds.has(failedId)
+                : !seenUnrelatedUser;
+            if (linked) {
+              if (typeof item.row.clientId === 'string' && item.row.clientId) {
+                linkedClientIds.add(item.row.clientId);
+              }
+              latestLinkedResumeIndex = i;
+              continue;
+            }
+          }
+          seenUnrelatedUser = true;
+        }
+
         let delivered = false;
         const matchedReplyRows: Array<{
           row: { role: string; content: string; meta: string | null };
           meta: Record<string, unknown> | null;
         }> = [];
-        for (const item of parsed) {
-          if (item.meta?.replyToClientId !== task.id) continue;
+        for (let i = 0; i < parsed.length; i += 1) {
+          const item = parsed[i]!;
+          const replyTo = item.meta?.replyToClientId;
+          if (typeof replyTo !== 'string' || !linkedClientIds.has(replyTo)) continue;
           matchedReplyRows.push(item);
+          if (item.row.role === 'error' && i < latestLinkedResumeIndex) continue;
           if (this.tryDeliverCandidateRow(task.id, item.row, item.meta)) {
             delivered = true;
             break;
@@ -745,14 +796,19 @@ export class CompanionCallDialogue {
           row: { role: string; content: string; meta: string | null };
           meta: Record<string, unknown> | null;
         }> = [];
-        for (const item of parsed) {
-          if (item.row.role === 'user') break;
+        for (let i = 0; i < parsed.length; i += 1) {
+          const item = parsed[i]!;
+          if (item.row.role === 'user') {
+            if (item.row.clientId && linkedClientIds.has(item.row.clientId)) continue;
+            break;
+          }
           if (
             typeof item.meta?.replyToClientId === 'string' &&
-            item.meta.replyToClientId !== task.id
+            !linkedClientIds.has(item.meta.replyToClientId)
           )
             continue;
           fallbackRows.push(item);
+          if (item.row.role === 'error' && i < latestLinkedResumeIndex) continue;
           if (this.tryDeliverCandidateRow(task.id, item.row, item.meta)) {
             delivered = true;
             break;
@@ -816,7 +872,7 @@ export class CompanionCallDialogue {
       }
     }
     const milestone = summarizeVoiceCallTaskProgress(events, { zh: this.isChineseCall });
-    if (!milestone) return;
+    if (!milestone || milestone.key === 'tool:dispatch-task') return;
     if (state.sentCount > 0 && milestone.key === state.lastKey) return;
 
     const delivered = this.input.nativeProgress(taskId, {

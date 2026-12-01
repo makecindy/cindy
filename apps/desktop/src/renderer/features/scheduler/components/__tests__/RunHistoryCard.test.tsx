@@ -347,4 +347,17 @@ describe('RunHistoryCard 费用展示', () => {
 
     expect(screen.getByText('scheduler.runs.runCost')).toBeTruthy();
   });
+
+  it('将模型满载失败展示为专门的过载提示而非笼统运行失败', () => {
+    renderRun({
+      id: 'run-model-overloaded',
+      scheduleId: 'schedule-1',
+      firedAt: 1,
+      finishedAt: 11,
+      status: 'failed',
+      errorMsg: 'scheduled task auto-resume failed: Selected model is at capacity. Please try a different model.',
+    });
+
+    expect(screen.getByText('chat.unreadFailedScheduleBanner.modelOverloaded')).toBeTruthy();
+  });
 });

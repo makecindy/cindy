@@ -64,20 +64,28 @@ function asyncQuestionReplies(questions: readonly AskQuestion[], answers: Record
 }
 
 function readableQuestionReplies(replies: readonly { question: string; answer: string }[]): string {
-  return replies.map(({ question, answer }) => `${question.split('\n').map((line) => `> ${line}`).join('\n')}\n\n${answer}`).join('\n\n');
+  return replies.map(({ question, answer }) => {
+    const quoted = question.split('\n').map((line) => `> ${line}`).join('\n');
+    return answer ? `${quoted}\n\n${answer}` : quoted;
+  }).join('\n\n');
+}
+
+function asyncQuestionAttachmentReplies(questions: readonly AskQuestion[]) {
+  return questions.map((q) => ({ ...(q.id ? { questionItemId: q.id } : {}), question: q.question, answer: '' }));
 }
 
 /** A late answer is ordinary user input, with the original question attached. This is the text the model receives. */
 export function formatAsyncQuestionSupplement(
   questions: readonly AskQuestion[],
   answers: Record<string, string>,
-  context?: { late?: boolean },
+  context?: { late?: boolean; hasAttachments?: boolean },
 ): string {
   const replies = asyncQuestionReplies(questions, answers);
-  if (!replies.length) return '';
+  const resolvedReplies = replies.length ? replies : context?.hasAttachments ? asyncQuestionAttachmentReplies(questions) : [];
+  if (!resolvedReplies.length) return '';
   const message = questions.length && questions.every((q) => q.id?.startsWith('["request_user_input_async",'))
-    ? `${NATIVE_REPLY_OPEN}${JSON.stringify(replies)}${NATIVE_REPLY_CLOSE}`
-    : readableQuestionReplies(replies);
+    ? `${NATIVE_REPLY_OPEN}${JSON.stringify(resolvedReplies)}${NATIVE_REPLY_CLOSE}`
+    : readableQuestionReplies(resolvedReplies);
   return context?.late ? `${message}${LATE_ANSWER_CONTEXT}` : message;
 }
 
@@ -85,8 +93,11 @@ export function formatAsyncQuestionSupplement(
 export function formatAsyncQuestionReplyDisplay(
   questions: readonly AskQuestion[],
   answers: Record<string, string>,
+  context?: { hasAttachments?: boolean },
 ): string {
-  return readableQuestionReplies(asyncQuestionReplies(questions, answers));
+  const replies = asyncQuestionReplies(questions, answers);
+  const resolvedReplies = replies.length ? replies : context?.hasAttachments ? asyncQuestionAttachmentReplies(questions) : [];
+  return readableQuestionReplies(resolvedReplies);
 }
 
 /** Rows saved before the display text existed hold the model's copy; read them back as question and answer. */

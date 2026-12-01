@@ -210,14 +210,20 @@ describe('Sidebar secondary-window lazy feature content', () => {
     expect(toggle()).toBeNull();
     view.rerender(<Harness isCollapsed={false} ownsTopNav />);
     expect(toggle()!.getAttribute('aria-pressed')).toBe('false');
+    expect(toggle()!.getAttribute('data-mode')).toBe('tasks');
+    // Both mode icons stay mounted on HTML wrappers so CSS transitions animate smoothly between modes.
+    expect(toggle()!.querySelector('[data-mode-icon="inbox"] svg')).not.toBeNull();
+    expect(toggle()!.querySelector('[data-mode-icon="tasks"] svg')).not.toBeNull();
     act(() => { fireEvent.click(toggle()!); });
     expect(localStorage.getItem('sidebar.taskListMode')).toBe('inbox');
     expect(toggle()!.getAttribute('aria-pressed')).toBe('true');
+    expect(toggle()!.getAttribute('data-mode')).toBe('inbox');
     expect(intro()).not.toBeNull();
     act(() => { fireEvent.keyDown(intro()!, { key: 'Escape' }); });
     expect(intro()).toBeNull();
     act(() => { fireEvent.click(toggle()!); });
     expect(localStorage.getItem('sidebar.taskListMode')).toBe('tasks');
+    expect(toggle()!.getAttribute('data-mode')).toBe('tasks');
     act(() => { fireEvent.click(toggle()!); });
     expect(intro()).toBeNull();
   });
