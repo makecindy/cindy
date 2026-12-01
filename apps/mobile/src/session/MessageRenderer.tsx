@@ -2233,14 +2233,27 @@ export function MessageRenderer({
   }, []);
   // 贴底跟随由 handleContentSize 的手动补滚承担(nearBottomRef 是跟随意图的唯一真相);
   // 跳底先命令式 scrollToEnd,随后复用同一轮有界落底校验。
-  const scrollToBottom = useCallback(() => {
+  const scrollToBottom = useCallback((animated = true) => {
     nearBottomRef.current = true;
     cancelHistoryPrependTransaction();
     userScrollForOlderRef.current = false;
     setIsAwayFromBottom(false);
     setHasNewMessages(false);
-    scrollToEndProgrammatically(true, 'explicit');
+    scrollToEndProgrammatically(animated, 'explicit');
   }, [cancelHistoryPrependTransaction, scrollToEndProgrammatically]);
+
+  // Resident histories keep their native viewport. Reuse the saved bookmark
+  // decision on route activation, not on ordinary live updates or app focus.
+  const residentWasActiveRef = useRef(historyActive);
+  useLayoutEffect(() => {
+    if (historyActive && !historyPositioning) return;
+    const wasActive = residentWasActiveRef.current;
+    residentWasActiveRef.current = historyActive;
+    if (wasActive || !historyActive || !initialAnchorDoneRef.current
+      || focusedItemKeyRef.current || nearBottomRef.current) return;
+    const saved = readingPosition?.read();
+    if (saved && !shouldRestoreMobileReadingPosition(saved, readingTailRef.current)) scrollToBottom(false);
+  }, [historyActive, historyPositioning, readingPosition, scrollToBottom]);
 
   // The send-time follow runs before the local bubble exists, so the bubble would then land through
   // the instant tail correction. Follow once more, animated, the moment it is in the list: the list
@@ -3386,7 +3399,7 @@ export function MessageRenderer({
         </View>
       ) : null}
       {inlineEditorCount === 0 && (hasNewMessages || showJumpToLatest) ? (
-        <MessageScrollToBottomButton hasNewMessages={hasNewMessages} onPress={scrollToBottom}
+        <MessageScrollToBottomButton hasNewMessages={hasNewMessages} onPress={() => scrollToBottom()}
           style={{ position: 'absolute', bottom: floatingBottomOffset, right: scrollToBottomFabRight }}
           testID={hasNewMessages ? 'message.newMessageButton' : 'message.jumpToLatestButton'}
           dotTestID="message.newMessageDot" />

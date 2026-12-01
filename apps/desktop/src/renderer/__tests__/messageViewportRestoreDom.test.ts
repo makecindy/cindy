@@ -428,6 +428,46 @@ describe('MessageStream follow-latest lifecycle', () => {
     }
   });
 
+  // Unit regression #14561: a ready disk outline can settle the anchor before
+  // the initial network answer. Later ordinary updates must not take over.
+  it.each(['advanced', 'unchanged', 'user scrolled'] as const)(
+    'reconciles cached entry on the first fresh outline (%s)', async (outcome) => {
+      const sessionId = `reopen-from-disk-${outcome}`;
+      const cached = { ...recent, id: 'stored-recent', createdAt: '2026-01-01T00:00:00Z' };
+      const newer = { ...cached, clientId: 'newer', id: 'stored-newer', createdAt: '2026-01-01T00:00:01Z' };
+      let freshRows = outcome === 'unchanged' ? [cached] : [cached, newer];
+      const view = new HistoryViewController<HistoryChatMessage>({
+        page: async () => ({ version: 1, hasMore: false, nextCursor: null, items: projectHistoryView(freshRows, false, true) }),
+        details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+        expanded: async () => {},
+      });
+      await view.restoreCachedView(async () => ({
+        ...view.getSnapshot(), ready: true, items: projectHistoryView([cached], false, true),
+      }));
+      const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(view);
+      saveSessionScroll(sessionId, {
+        windowAnchorKey: null, viewportTopKey: 'msg-recent', restoreClientId: recent.clientId,
+        offset: 20, isNearBottom: false, readingTail: { clientId: recent.clientId },
+      });
+      const mounted = mountStream(sessionId);
+      try {
+        expect(readSessionScroll(sessionId)?.isNearBottom).toBe(false);
+        if (outcome === 'user scrolled') fireEvent.wheel(mounted.viewport, { deltaY: -20 });
+        await act(async () => { await view.refresh(); });
+        expect(readSessionScroll(sessionId)?.isNearBottom).toBe(outcome === 'advanced');
+        if (outcome === 'unchanged') {
+          freshRows = [cached, newer];
+          await act(async () => { await view.refresh(); });
+          expect(readSessionScroll(sessionId)?.isNearBottom).toBe(false);
+        }
+      } finally {
+        mounted.dispose();
+        history.mockRestore();
+        view.setActive(false);
+      }
+    },
+  );
+
   it('opens at the latest message instead of a stale reading bookmark when a newer message arrived while away', () => {
     const sessionId = 'reopen-after-new-reply';
     saveSessionScroll(sessionId, {

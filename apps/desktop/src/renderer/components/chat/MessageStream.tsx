@@ -3453,9 +3453,13 @@ export function MessageStream({
   const initialSavedScrollRef = useRef<SessionScrollSnapshot | undefined>(
     sessionId ? readSessionScroll(sessionId) : undefined,
   );
+  const entryTailReady = historyLoaded && (!historyView
+    || (historySnapshot?.ready === true && !historySnapshot.stale)
+    || isHistoryViewUnavailable(historySnapshot?.error));
+  const entryTailCheckedRef = useRef(entryTailReady);
   const initialRestoreAllowed = shouldRestoreSessionScrollSnapshot(
     initialSavedScrollRef.current,
-    currentTail,
+    entryTailReady ? currentTail : undefined,
   );
   /** 本次 mount 命中的「上次浏览位置」快照(无快照 / 离开时本就在底部 / 已有新消息 → undefined)。 */
   const restoreSnapshotRef = useRef<SessionScrollSnapshot | undefined>(
@@ -4803,14 +4807,16 @@ export function MessageStream({
   const applyRestoreRef = useRef(applyRestore);
   applyRestoreRef.current = applyRestore;
 
-  // Clean out a stale non-bottom snapshot when newer messages superseded it on mount
-  // or after asynchronous history load, so the stream opens cleanly at the latest tail.
+  // A cached outline can already settle the DOM anchor. Check the first fresh
+  // entry tail independently, but never move the viewport after user takeover.
   useLayoutEffect(() => {
     if (droppedStaleRestoreOnMountRef.current && sessionId) {
       droppedStaleRestoreOnMountRef.current = false;
       resetSessionScrollToLatest(sessionId);
     }
-    if (!restoringRef.current || !historyLoaded || restoreLoadRef.current !== 'idle') return;
+    if (!entryTailReady || entryTailCheckedRef.current) return;
+    entryTailCheckedRef.current = true;
+    if (!restoringRef.current || restoreCancelledRef.current) return;
     const snap = restoreSnapshotRef.current;
     if (!snap || !sessionId) return;
     if (shouldRestoreSessionScrollSnapshot(snap, readingTailRef.current)) return;
@@ -4820,7 +4826,7 @@ export function MessageStream({
     setIsNearBottom(true);
     setFirstVisibleItemKey(null);
     resetSessionScrollToLatest(sessionId);
-  }, [currentTail?.clientId, currentTail?.storedId, currentTail?.time, currentTail?.precedingClientId, historyLoaded, sessionId]);
+  }, [entryTailReady, sessionId]);
 
   // An explicit saved reading position is independent of automatic tail fill.
   // Run after intrinsic-size seeding, before paint, so a bounded remount does

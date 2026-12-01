@@ -3,7 +3,7 @@ import { act, createElement, useImperativeHandle, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 
-const viewportHarness = vi.hoisted(() => ({ list: null as any, finishReveal: null as any, renders: 0, expanded: false }));
+const viewportHarness = vi.hoisted(() => ({ list: null as any, finishReveal: null as any, renders: 0, expanded: false, scrollToEnd: vi.fn() }));
 
 // Keep site-video's native surface out of this Node message-rendering test.
 // Window geometry is a native boundary; preview placement has its own production-hook suite.
@@ -52,7 +52,7 @@ vi.mock('@legendapp/list/react-native', () => ({
   LegendList: ({ data, renderItem, ref, ...props }: any) => {
     viewportHarness.renders += 1;
     viewportHarness.list = { ...props, data };
-    useImperativeHandle(ref, () => ({ scrollToEnd() {}, scrollToOffset() {}, getState() { return undefined; } }));
+    useImperativeHandle(ref, () => ({ scrollToEnd: viewportHarness.scrollToEnd, scrollToIndex() {}, scrollToOffset() {}, getState() { return undefined; } }));
     return data.map((item: any, index: number) => createElement('section', { key: item.key }, renderItem({ item, index })));
   },
   useRecyclingState: (initial: any) => useState(initial), useViewability: () => {},
@@ -100,6 +100,8 @@ vi.mock('@/session/PendingSendBubble', () => ({ PendingSendBubble: () => null })
 vi.mock('@/session/messageActions', async (original) => ({ ...await original<object>(), copyMessageText: vi.fn(), writeClipboardText: vi.fn() }));
 
 import { MessageRenderer } from '@/session/MessageRenderer';
+import { MessageHistoryActive, MessageHistoryPositioning } from '@/session/messageHistoryActivity';
+import { clearMessageReadingPositions, messageReadingPosition } from '@/session/messageReadingPosition';
 import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
 import { companionConversationItems, companionProcessItems } from '@/session/companionConversationPresentation';
 import type { RemoteMessage } from '@/session/types';
@@ -524,6 +526,46 @@ it('copies a kept row with the attachment prefix of the current UI language', as
     act(() => root.unmount());
     await i18n.changeLanguage(previous);
     vi.mocked(copyMessageText).mockReset();
+  }
+});
+
+// Unit regression #14561: mount once, deactivate and reactivate the same
+// LegendList. Remount-based tests cannot exercise this native viewport path.
+it.each(['newer', 'unchanged', 'focused'] as const)('rechecks a retained bookmark on activation (%s)', async (outcome) => {
+  const { createRoot } = await import('react-dom/client');
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const root = createRoot(document.createElement('div'));
+  const dev = 'bookmark-test-device';
+  const session = `retained-${outcome}`;
+  const old = msg('old', 'user', 'Earlier');
+  const next = msg('new', 'assistant', 'Latest');
+  const items = buildMobileMessageRenderItems([old]);
+  const render = (active: boolean, messages = items, focusedItemKey?: string) => act(async () => {
+    root.render(<MessageHistoryActive.Provider value={active}>
+      <MessageHistoryPositioning.Provider value={active}>
+        <MessageRenderer items={messages} remoteDeviceId={dev} scrollResetKey={session} focusedItemKey={focusedItemKey}
+          readingTail={{ clientId: messages === items ? old.clientId : next.clientId }} />
+      </MessageHistoryPositioning.Provider>
+    </MessageHistoryActive.Provider>);
+  });
+  const bookmark = messageReadingPosition(dev, session);
+  bookmark.write({ anchor: { key: items[0].key, viewportOffset: 12 }, atEnd: false, readingTail: { clientId: old.clientId } });
+  try {
+    await render(true);
+    await render(false);
+    viewportHarness.scrollToEnd.mockClear();
+    const latest = outcome === 'unchanged' ? items : buildMobileMessageRenderItems([old, next]);
+    await render(true, latest, outcome === 'focused' ? items[0].key : undefined);
+    expect(viewportHarness.scrollToEnd).toHaveBeenCalledTimes(outcome === 'newer' ? 1 : 0);
+    expect(bookmark.read()?.atEnd).toBe(outcome === 'newer');
+    if (outcome === 'unchanged') {
+      await render(true, buildMobileMessageRenderItems([old, next]));
+      expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();
+    }
+  } finally {
+    act(() => root.unmount());
+    clearMessageReadingPositions(dev, session);
+    viewportHarness.scrollToEnd.mockClear();
   }
 });
 
