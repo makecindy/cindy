@@ -274,7 +274,11 @@ describe('Bot group lane transactions', () => {
     expect(tx(db, {
       name: 'bots.deleteProfile',
       args: { botId: 'mimi', sessionIds: ['mimi-main'], keepTaskHistory: true, at: 50 },
-    })).toEqual({ sessionIds: ['mimi-main'], status: 'archived' });
+    })).toEqual({
+      sessionIds: ['mimi-main'],
+      status: 'archived',
+      sessionStates: [{ id: 'mimi-main', status, source }],
+    });
     expect(db.prepare("SELECT source, status FROM sessions WHERE id = 'mimi-main'").get())
       .toEqual({ source, status });
   });
@@ -289,7 +293,14 @@ describe('Bot group lane transactions', () => {
     expect(tx(db, {
       name: 'bots.deleteProfile',
       args: { botId: 'mimi', sessionIds: ['mimi-main', 'lane-1'], keepTaskHistory: true, at: 50 },
-    })).toEqual({ sessionIds: ['mimi-main', 'lane-1'], status: 'archived' });
+    })).toEqual({
+      sessionIds: ['mimi-main', 'lane-1'],
+      status: 'archived',
+      sessionStates: [
+        { id: 'mimi-main', status: 'archived', source: 'desktop' },
+        { id: 'lane-1', status: 'deleted', source: 'bot' },
+      ],
+    });
     expect(db.prepare('SELECT id, source, status FROM sessions ORDER BY id').all()).toEqual([
       { id: 'lane-1', source: 'bot', status: 'deleted' },
       { id: 'mimi-main', source: 'desktop', status: 'archived' },
@@ -379,7 +390,14 @@ describe('Bot group lane transactions', () => {
       expect(tx(db, {
         name: 'bots.deleteProfile',
         args: { botId: 'mimi', sessionIds: ['mimi-main', 'im-lane-1'], keepTaskHistory: true, at: 50 },
-      })).toEqual({ sessionIds: ['mimi-main', 'im-lane-1'], status: 'archived' });
+      })).toEqual({
+        sessionIds: ['mimi-main', 'im-lane-1'],
+        status: 'archived',
+        sessionStates: [
+          { id: 'mimi-main', status: 'archived', source: 'desktop' },
+          { id: 'im-lane-1', status: 'deleted', source: 'bot' },
+        ],
+      });
       expect(db.prepare('SELECT id, source, status FROM sessions ORDER BY id').all()).toEqual([
         { id: 'im-lane-1', source: 'bot', status: 'deleted' },
         { id: 'mimi-main', source: 'desktop', status: 'archived' },

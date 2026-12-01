@@ -8,7 +8,11 @@ export async function commitBotProfileDeletion(input: {
   keepTaskHistory: boolean;
   projectSessionIds?: string[];
   assertCurrent?(): void;
-}): Promise<{ sessionIds: string[]; status: 'archived' | 'deleted' }> {
+}): Promise<{
+  sessionIds: string[];
+  status: 'archived' | 'deleted';
+  sessionStates: Array<{ id: string; status: 'archived' | 'deleted'; source: string }>;
+}> {
   const client = getDbClient();
   const owner = activeOwnerScopeKey();
   if (isAppSessionBoundaryPending()) throw new Error('Account is changing');

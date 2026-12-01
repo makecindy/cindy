@@ -1296,7 +1296,11 @@ function detachSharedHistoryForProfileDeletion(db: Database.Database, botId: str
 function botsDeleteProfile(
   db: Database.Database,
   args: unknown,
-): { sessionIds: string[]; status: 'archived' | 'deleted' } {
+): {
+  sessionIds: string[];
+  status: 'archived' | 'deleted';
+  sessionStates: Array<{ id: string; status: 'archived' | 'deleted'; source: string }>;
+} {
   const p = asRecord(args, 'bots.deleteProfile args');
   const botId = expectString(p.botId, 'botId');
   const sessionIds = [...new Set(expectArray(p.sessionIds, 'sessionIds').map((value, index) =>
@@ -1399,7 +1403,20 @@ function botsDeleteProfile(
       new Error('Bot 生命周期已被另一处操作更新'),
       { code: 'PRECONDITION_FAILED' },
     );
-    return { sessionIds: [...allSessionIds, ...projectChanged], status };
+    // Per-task states diverge from the batch result in keep-history mode: a
+    // blank task is deleted while used ones are archived. Callers announce each
+    // task's own committed state, so read them back inside this transaction
+    // rather than making callers infer or re-read them. Return them in
+    // sessionIds order (IN(...) follows storage order).
+    const changed = [...allSessionIds, ...projectChanged];
+    const stateById = new Map((changed.length === 0 ? [] : db.prepare(
+      `SELECT id, status, source FROM sessions WHERE id IN (${changed.map(() => '?').join(',')})`,
+    ).all(...changed) as Array<{ id: string; status: 'archived' | 'deleted'; source: string }>)
+      .map((row) => [row.id, row]));
+    const sessionStates = changed
+      .map((id) => stateById.get(id))
+      .filter((row): row is { id: string; status: 'archived' | 'deleted'; source: string } => Boolean(row));
+    return { sessionIds: changed, status, sessionStates };
   })();
 }
 

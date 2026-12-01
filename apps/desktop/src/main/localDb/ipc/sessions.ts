@@ -2777,17 +2777,12 @@ export async function deleteBotProfileAndDetachSessionsInDb(
   const committed = committedResult;
   const status = committed.status;
   const committedSessionIds = [...new Set(committed.sessionIds)];
-  // Read back the committed state of every touched task: the deletion
-  // transaction keeps a task with interaction as desktop history and
-  // soft-deletes a blank one (#10688).
-  const finalStates = new Map<string, { status: string; source: string }>();
-  if (committedSessionIds.length > 0) {
-    const rows = await db
-      .select({ id: sessions.id, status: sessions.status, source: sessions.source })
-      .from(sessions)
-      .where(inArray(sessions.id, committedSessionIds));
-    for (const row of rows) finalStates.set(row.id, { status: row.status, source: row.source });
-  }
+  // The deletion transaction keeps a task with interaction as desktop history
+  // and soft-deletes a blank one (#10688); it returns each task's committed
+  // state so callers never re-read or infer it.
+  const finalStates = new Map<string, { status: string; source: string }>(
+    committed.sessionStates.map((row) => [row.id, { status: row.status, source: row.source }]),
+  );
 
   for (const closure of prepared) await finalizeSharedTaskClosure(dbClient, closure);
 
