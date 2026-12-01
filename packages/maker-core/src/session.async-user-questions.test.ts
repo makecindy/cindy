@@ -11,8 +11,9 @@ const questions = [{ question: 'Which scope?', options: [{ label: 'Personal' }, 
 const answer: InteractionDecision = { kind: 'ask_user_question', answers: { 'Which scope?': 'Both' } };
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-async function setup(agentKind: 'claude-code' | 'pi' | 'codex', origin?: SendOrigin) {
+async function setup(agentKind: 'claude-code' | 'pi' | 'codex' | 'acp', origin?: SendOrigin) {
   const queue = createAsyncQueue<AgentEvent>();
+  const source = agentKind === 'acp' ? undefined : agentKind;
   let running = false;
   let nativeId = 0;
   const requests: InteractionRequest[] = [];
@@ -27,7 +28,7 @@ async function setup(agentKind: 'claude-code' | 'pi' | 'codex', origin?: SendOri
     getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
   } as unknown as AgentSessionHandle;
   const session = new Session({ id: 'task', agentKind, workDir: '/repo', handle, logger,
-    capabilities: { sameTurnSteer: { supported: true } } as never, turnStallMs: 0 });
+    capabilities: { sameTurnSteer: { supported: agentKind !== 'acp' } } as never, turnStallMs: 0 });
   session.setInteractionListener((request) => {
     requests.push(request);
     return new Promise((resolve) => { resolvers.push(resolve); });
@@ -45,10 +46,10 @@ async function setup(agentKind: 'claude-code' | 'pi' | 'codex', origin?: SendOri
     askSync() { return resolveNative({ kind: 'ask_user_question', requestId: 'sync', questions }); },
     end(type: 'done' | 'error' = 'done') {
       running = false;
-      queue.push({ type, source: agentKind, data: type === 'error' ? { isTerminal: true, message: 'failed' } : {} });
-      if (type === 'error') queue.push({ type: 'done', source: agentKind, data: {} });
+      queue.push({ type, source, data: type === 'error' ? { isTerminal: true, message: 'failed' } : {} });
+      if (type === 'error') queue.push({ type: 'done', source, data: {} });
     },
-    backgroundDone() { queue.push({ type: 'done', turnScope: 'background', data: {}, source: agentKind }); },
+    backgroundDone() { queue.push({ type: 'done', turnScope: 'background', data: {}, source }); },
   };
 }
 
@@ -338,5 +339,37 @@ it.each(['claude-code', 'pi'] as const)('%s returns each request ID and current 
     expect(s.session.manageAsyncUserQuestions({ action: 'withdraw', request_ids: [receipt.questions[0].request_id], reason: '已查明' }).results)
       .toEqual([{ request_id: receipt.questions[0].request_id, status: 'withdrawn' }]);
     expect(s.session.manageAsyncUserQuestions({ action: 'list' }).questions).toHaveLength(2);
+  } finally { await s.session.close(); }
+});
+
+// #14423: a running ACP turn cannot steer. Exercise the public Session card,
+// answer admission and withdrawal entries with a host-owned queue (unit).
+it('admits a running ACP answer once to the host queue and discards a withdrawn answer', async () => {
+  const s = await setup('acp');
+  try {
+    expect(() => s.ask()).toThrow('sameTurnSteer');
+    const dispatch = vi.fn(async () => {});
+    s.session.setAsyncQuestionAnswerDispatcher(dispatch);
+    const receipt = s.session.askUserQuestionAsync([...questions, { question: 'Still needed?' }]);
+    const [first, obsolete] = receipt.questions;
+    expect(receipt.pending_count).toBe(2);
+    expect(s.session.manageAsyncUserQuestions({ action: 'list' }).questions?.map(q => q.request_id))
+      .toEqual([first.request_id, obsolete.request_id]);
+    expect(s.requests.map((r) => r.requestId)).toEqual([first.request_id, obsolete.request_id]);
+    expect(s.session.getTurnControlSnapshot().pendingInteractionCount).toBe(0);
+    expect(s.session.manageAsyncUserQuestions({ action: 'withdraw', request_ids: [obsolete.request_id],
+      reason: '已由日志确认' }).results).toEqual([{ request_id: obsolete.request_id, status: 'withdrawn' }]);
+    expect(await s.session.submitAsyncQuestionAnswer(obsolete.request_id, answer)).toBe(false);
+    await expect(Promise.all([
+      s.session.submitAsyncQuestionAnswer(first.request_id, answer),
+      s.session.submitAsyncQuestionAnswer(first.request_id, answer),
+    ])).resolves.toEqual([true, true]);
+    s.resolvers[0](answer);
+    await flush();
+    expect(dispatch).toHaveBeenCalledOnce();
+    expect(dispatch).toHaveBeenCalledWith(expect.stringContaining('<cindy_question_context>'), expect.any(AbortSignal),
+      first.request_id, expect.stringContaining('Both'), null);
+    expect(s.handle.steer).not.toHaveBeenCalled();
+    expect(s.handle.send).toHaveBeenCalledOnce();
   } finally { await s.session.close(); }
 });

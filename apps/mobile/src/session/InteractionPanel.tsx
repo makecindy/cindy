@@ -603,7 +603,7 @@ function PendingTaskHeader({
           「先不答、让我看输出」的出口(线上反馈)。放在队列头则三类卡通用,不再各自
           实现一套收起。
         */}
-        {onCloseAllAsync ? (
+        {onCloseAllAsync && presentation.totalCount <= 1 ? (
           <InteractionTouchButton
             accessibilityLabel={t('interaction.panel.closeAllAsync')}
             disabled={closingAllAsync}
@@ -627,36 +627,50 @@ function PendingTaskHeader({
         ) : null}
       </View>
       {presentation.totalCount > 1 ? (
-        <ScrollView
-          horizontal
-          nestedScrollEnabled
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.queueOverviewRow}
-          testID="interaction.queueOverview"
-        >
-          {presentation.items.map((queueItem, idx) => {
-            const summary = queueItem.requestId ? summaryByRequestId.get(queueItem.requestId) : undefined;
-            const chipText = summary ? `${idx + 1}. ${summary}` : `${idx + 1}. ${queueItem.label}`;
-            return (
-              <InteractionTouchButton
-                key={queueItem.requestId ?? `${queueItem.kind}-${idx}`}
-                accessibilityLabel={chipText}
-                disabled={!queueItem.requestId}
-                onPress={() => onSelectRequest(queueItem.requestId)}
-                selected={queueItem.active}
-                style={[styles.queueChip, queueItem.active && styles.queueChipActive]}
-                testID={`interaction.queueOverview.item.${idx}`}
-              >
-                <Text
-                  numberOfLines={1}
-                  style={[styles.queueChipText, queueItem.active && styles.queueChipTextActive]}
+        <View style={styles.queueOverviewBar}>
+          <ScrollView
+            horizontal
+            nestedScrollEnabled
+            showsHorizontalScrollIndicator={false}
+            style={styles.queueOverviewScroll}
+            contentContainerStyle={styles.queueOverviewRow}
+            testID="interaction.queueOverview"
+          >
+            {presentation.items.map((queueItem, idx) => {
+              const summary = queueItem.requestId ? summaryByRequestId.get(queueItem.requestId) : undefined;
+              const chipText = summary ? `${idx + 1}. ${summary}` : `${idx + 1}. ${queueItem.label}`;
+              return (
+                <InteractionTouchButton
+                  key={queueItem.requestId ?? `${queueItem.kind}-${idx}`}
+                  accessibilityLabel={chipText}
+                  disabled={!queueItem.requestId}
+                  onPress={() => onSelectRequest(queueItem.requestId)}
+                  selected={queueItem.active}
+                  style={[styles.queueChip, queueItem.active && styles.queueChipActive]}
+                  testID={`interaction.queueOverview.item.${idx}`}
                 >
-                  {chipText}
-                </Text>
-              </InteractionTouchButton>
-            );
-          })}
-        </ScrollView>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.queueChipText, queueItem.active && styles.queueChipTextActive]}
+                  >
+                    {chipText}
+                  </Text>
+                </InteractionTouchButton>
+              );
+            })}
+          </ScrollView>
+          {onCloseAllAsync ? (
+            <InteractionTouchButton
+              accessibilityLabel={t('interaction.panel.closeAllAsync')}
+              disabled={closingAllAsync}
+              onPress={onCloseAllAsync}
+              style={styles.queueCloseAllButton}
+              testID="interaction.queueOverview.closeAll"
+            >
+              <Text style={styles.taskCollapseText}>{t('interaction.panel.closeAllAsync')}</Text>
+            </InteractionTouchButton>
+          ) : null}
+        </View>
       ) : null}
     </View>
   );
@@ -1722,9 +1736,14 @@ function AskUserQuestionForm({
     <View onLayout={onCardLayout} style={cardStyle(styles, touchLayout, companion)} testID="interaction.ask.card">
       {/* 收起入口统一在队列头(PendingTaskHeader),卡内不再自持一份 collapsed state:
           两套状态时页面级那份被卡片 key 变化冲掉,收起会自己弹回来。 */}
-      <View style={styles.compactCardHeader}>
-        {companion && presentation.header && !isWithdrawn ? <View style={styles.askHeaderChip}><Text style={styles.askHeaderChipLabel}>{presentation.header}</Text></View>
-          : <Text style={styles.askHeaderKind}>{t(isWithdrawn ? 'interaction.panel.questionWithdrawn' : 'interaction.panel.awaitingAnswer')}</Text>}
+      <View style={styles.askCardHeader}>
+        {companion && presentation.header && !isWithdrawn && questions.length <= 1 ? (
+          <View style={styles.askHeaderChip}>
+            <Text numberOfLines={1} style={styles.askHeaderChipLabel}>{presentation.header}</Text>
+          </View>
+        ) : (
+          <Text style={styles.askHeaderKind}>{t(isWithdrawn ? 'interaction.panel.questionWithdrawn' : 'interaction.panel.awaitingAnswer')}</Text>
+        )}
         {questions.length > 1 ? <View style={styles.compactHeaderActions}>
           <Text style={styles.pageText}>{presentation.pageLabel}</Text>
         </View> : null}
@@ -1734,6 +1753,7 @@ function AskUserQuestionForm({
           horizontal
           nestedScrollEnabled
           showsHorizontalScrollIndicator={false}
+          style={styles.horizontalChipScroll}
           contentContainerStyle={styles.askStepsRow}
           testID="interaction.ask.steps"
         >
@@ -1742,23 +1762,29 @@ function AskUserQuestionForm({
             const active = idx === currentIndex;
             const answered = confirmedKeys.has(key) && (answers[key] ?? '').trim().length > 0;
             const skipped = skippedKeys.has(key);
-            const stepLabel = q.header?.trim() || q.question.trim();
-            const prefix = answered ? '✓' : skipped ? '–' : `${idx + 1}.`;
+            const headerLabel = q.header?.trim();
+            const accessibleTitle = headerLabel || q.question.trim();
+            const chipText = headerLabel
+              ? `${answered ? '✓' : skipped ? '–' : `${idx + 1}.`} ${headerLabel}`
+              : answered ? '✓' : skipped ? '–' : `${idx + 1}`;
             return (
               <InteractionTouchButton
-                accessibilityLabel={`${idx + 1}. ${stepLabel}`}
+                accessibilityLabel={`${idx + 1}. ${accessibleTitle}`}
                 disabled={busy || voiceLocked}
                 key={`${key}:${idx}`}
                 onPress={() => jumpToQuestion(idx)}
                 selected={active}
-                style={[styles.askStepChip, active && styles.askStepChipActive]}
+                style={[
+                  headerLabel ? styles.askStepChip : styles.askStepChipCompact,
+                  active && styles.askStepChipActive,
+                ]}
                 testID={`interaction.ask.step.${idx}`}
               >
                 <Text
                   numberOfLines={1}
                   style={[styles.askStepChipText, active && styles.askStepChipTextActive]}
                 >
-                  {`${prefix} ${stepLabel}`}
+                  {chipText}
                 </Text>
               </InteractionTouchButton>
             );
@@ -2712,11 +2738,35 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   taskHeaderWrap: {
     gap: spacing.xs,
   },
-  queueOverviewRow: {
+  queueOverviewBar: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.xs,
     paddingBottom: spacing.xs,
+  },
+  queueOverviewScroll: {
+    flex: 1,
+    flexGrow: 1,
+    minWidth: 0,
+  },
+  horizontalChipScroll: {
+    flexGrow: 0,
+    flexShrink: 0,
+  },
+  queueOverviewRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  queueCloseAllButton: {
+    alignItems: 'center',
+    borderColor: colors.border,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexShrink: 0,
+    justifyContent: 'center',
+    minHeight: 36,
+    paddingHorizontal: spacing.md,
   },
   queueChip: {
     alignItems: 'center',
@@ -2742,6 +2792,13 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   queueChipTextActive: {
     color: colors.ctaText,
   },
+  askCardHeader: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+    minHeight: 24,
+  },
   askStepsRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2757,6 +2814,17 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     minHeight: 36,
     maxWidth: 168,
     paddingHorizontal: spacing.md,
+  },
+  askStepChipCompact: {
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderRadius: radius.pill,
+    borderWidth: StyleSheet.hairlineWidth,
+    justifyContent: 'center',
+    minHeight: 36,
+    minWidth: 36,
+    paddingHorizontal: spacing.xs,
   },
   askStepChipActive: {
     backgroundColor: colors.cta,
@@ -3155,14 +3223,14 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   sourceJumpPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: spacing.xs,
     backgroundColor: colors.surfaceChip,
     borderColor: colors.border,
     borderRadius: radius.pill,
     borderWidth: StyleSheet.hairlineWidth,
     minHeight: 30,
     paddingHorizontal: spacing.sm,
-    paddingVertical: 4,
+    paddingVertical: spacing.xs,
   },
   sourceJumpText: {
     color: colors.textSecondary,

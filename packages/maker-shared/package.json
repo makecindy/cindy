@@ -129,6 +129,7 @@
     "./botDirectMessage": "./src/botDirectMessage.ts",
     "./chatConversationList": "./src/chatConversationList.ts",
     "./botGroupChat": "./src/botGroupChat.ts",
+    "./recent-group-reactions": "./src/recentGroupReactions.ts",
     "./optimistic-reactions": "./src/optimisticReactions.ts",
     "./botGroupMentions": "./src/botGroupMentions.ts",
     "./botGroupMemberSearch": "./src/botGroupMemberSearch.ts",

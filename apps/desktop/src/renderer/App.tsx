@@ -30,7 +30,11 @@ import { SplashScreen } from '@/components/splash/SplashScreen';
 import { LoginFirstLaunchLightGateBridge } from '@/components/login/LoginFirstLaunchLightGateBridge';
 import { LoginBrandStage } from '@/components/login/LoginBrandStage';
 import { StartupLogSupport } from '@/components/log-support/StartupLogSupport';
-import { isSecondaryWindow } from '@/lib/secondaryWindow';
+import {
+  getSecondaryWindowAssignment,
+  isPrewarmedSecondaryWindowQuery,
+  isSecondaryWindow,
+} from '@/lib/secondaryWindow';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { schedulePluginCatalogPrewarm } from '@/features/plugin/lib/prewarmPluginCatalog';
 import { installGithubStarPrompt } from '@/lib/githubStarPrompt';
@@ -244,7 +248,11 @@ function MakerBootstrap() {
 
   useEffect(() => {
     const stopCatalogRecovery = startLocalCatalogRecovery();
-    makerChatStore.syncActiveTurnsFromMain();
+    // The warm boot gate reads live turns on assignment. Before assignment
+    // the hidden renderer misses terminal events, so keep its store unseeded.
+    if (!isPrewarmedSecondaryWindowQuery() && !getSecondaryWindowAssignment()) {
+      makerChatStore.syncActiveTurnsFromMain();
+    }
     // main 先提交 active catalog + capabilities 再广播；renderer 收到任一目录/鉴权变化后
     // 联合重拉 providers 与两份 capabilities，整组成功且代际最新时才切换。
     const refresh = () => {
