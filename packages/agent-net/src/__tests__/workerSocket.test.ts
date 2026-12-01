@@ -49,6 +49,7 @@ import { once } from 'node:events';
 import net from 'node:net';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { AgentNetClient } from '@cindy/agent-net-relay/client';
+import type { Delegation } from '@cindy/agent-net-protocol';
 import { AgentNetWorkerSocket } from '../workerSocket.js';
 
 const fakeWorker = new URL('data:text/javascript,' + encodeURIComponent(`
@@ -97,20 +98,21 @@ it('discards a still-CONNECTING network socket without an uncaught error when cl
   expect(ws.readyState).toBe(WebSocket.CLOSED);
 });
 
-async function openAgainstRelay(options: { autoPong: boolean; keepalive?: { intervalMs: number; timeoutMs: number }; networkChangeProbeMs?: number; relayStuckMs?: number; workerFile?: URL }) {
+async function openAgainstRelay(options: { autoPong: boolean; keepalive?: { intervalMs: number; timeoutMs: number }; networkChangeProbeMs?: number; relayStuckMs?: number; workerFile?: URL;
+  grant?: Pick<Delegation, 'id' | 'expiresAt'>; onRelayClosed?: Parameters<typeof AgentNetWorkerSocket.open>[0]['onRelayClosed'] }) {
   const relay = new WebSocketServer({ host: '127.0.0.1', port: 0, autoPong: options.autoPong });
   await once(relay, 'listening');
   const accepted = once(relay, 'connection') as Promise<[WebSocket]>;
   const base = `http://127.0.0.1:${(relay.address() as net.AddressInfo).port}`;
   const client = {
-    base, path: (value: string) => value, delegation: undefined, rootPublicKey: 'root',
+    base, path: (value: string) => value, delegation: options.grant, rootPublicKey: 'root',
     identity: { deviceId: 'unit-device' }, certificate: { subject: 'unit-user' },
     transport: { ownerPinnedHttp: false, createWebSocket: (url: string, opts: WebSocket.ClientOptions) => new WebSocket(url, opts) },
   } as unknown as AgentNetClient;
   const warnings: string[] = [];
   const infos: string[] = [];
   const socket = await AgentNetWorkerSocket.open({
-    workerFile: options.workerFile ?? fakeWorker, client, userId: 'unit-user',
+    workerFile: options.workerFile ?? fakeWorker, client, userId: 'unit-user', onRelayClosed: options.onRelayClosed,
     log: { info: (line: string) => { infos.push(line); }, warn: (line: string) => { warnings.push(line); } },
     uplinkKeepalive: options.keepalive ?? { intervalMs: 10, timeoutMs: 50 },
     ...(options.networkChangeProbeMs ? { networkChangeProbeMs: options.networkChangeProbeMs } : {}),
@@ -118,7 +120,7 @@ async function openAgainstRelay(options: { autoPong: boolean; keepalive?: { inte
   } as Parameters<typeof AgentNetWorkerSocket.open>[0]);
   cleanup.push(() => { socket.terminate(); for (const peer of relay.clients) peer.terminate(); relay.close(); });
   const [server] = await accepted;
-  return { server, warnings, infos, socket, relay };
+  return { server, warnings, infos, socket, relay, client };
 }
 
 // Unit, real Main websocket close: a 4410 previously lost its server reason before
@@ -154,7 +156,44 @@ parentPort.on('message', message => {
   const onRelayClosed = vi.fn();
   const opened = AgentNetWorkerSocket.open({ workerFile, client, userId: 'unit-user', onRelayClosed });
   await expect(opened).rejects.toThrow('AGENT_NET_CLOSED_4410');
-  expect(onRelayClosed).toHaveBeenCalledExactlyOnceWith(4410, 'access unavailable');
+  expect(onRelayClosed).toHaveBeenCalledExactlyOnceWith(4410, 'access unavailable', undefined, undefined);
+});
+
+// Unit, real Main replaceClient + WebSockets: worker-requested old closes must
+// be silent. A candidate refusal uses its creation snapshot even after Main's
+// renewal deadline, when neither this.client nor the pending Map can identify it.
+it.each([false, true])('keeps local renewal closes out and correlates candidate refusals (after timeout=%s)', async late => {
+  const old = { id: 'same-grant', expiresAt: 1000 }, next = { ...old, expiresAt: 2000 };
+  const onRelayClosed = vi.fn();
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+let initial, renewal;
+const open = (id, value) => parentPort.postMessage({ type: 'ws-open', id, url: value.base.replace(/^http/, 'ws') + '/ws', headers: {}, grant: value.delegation });
+parentPort.on('message', message => {
+  if (message.type === 'init') { initial = message.client; parentPort.postMessage({ type: 'ready' }); open(1, initial); }
+  if (message.type === 'renew') { renewal = message; parentPort.postMessage({ type: 'ws-close', id: 1 }); if (!${late}) open(2, renewal.client); }
+  if (message.type === 'network-changed' && ${late} && renewal) open(2, renewal.client);
+  if (message.type === 'ws-event' && message.id === 2 && message.event === 'close') parentPort.postMessage({ type: 'renewed', id: renewal.id, code: 'AGENT_NET_CLOSED_' + message.value });
+});
+`));
+  const f = await openAgainstRelay({ autoPong: true, workerFile, grant: old, onRelayClosed,
+    keepalive: { intervalMs: 60_000, timeoutMs: 60_000 } });
+  try {
+    if (late) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const oldClosed = once(f.server, 'close'), connected = once(f.relay, 'connection');
+    const renewal = f.socket.replaceClient({ ...f.client, delegation: next } as unknown as AgentNetClient);
+    const rejected = expect(renewal).rejects.toThrow(late ? 'AGENT_NET_RENEW_TIMEOUT' : 'AGENT_NET_CLOSED_4410');
+    await oldClosed;
+    expect(onRelayClosed).not.toHaveBeenCalled();
+    if (late) { await vi.advanceTimersByTimeAsync(15_000); await rejected; f.socket.networkChanged(); }
+    const [candidate] = await connected as [WebSocket];
+    const closed = once(f.socket, 'relay-closed');
+    candidate.close(4410, 'access unavailable');
+    await closed;
+    if (!late) await rejected;
+    expect(onRelayClosed).toHaveBeenCalledExactlyOnceWith(4410, 'access unavailable', undefined, next);
+    expect(f.infos.filter(line => line.includes('connection closed'))).toEqual(['agent-net relay connection closed code=4410 reason=access unavailable']);
+  } finally { vi.useRealTimers(); }
 });
 
 it('drops a relay connection whose pings are never answered, so the worker reconnects it (2026-11-13)', async () => {

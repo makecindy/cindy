@@ -100,6 +100,7 @@ async function network(udp: boolean, ingress?: 'gateway', isolated = false, scop
   };
   const module = await WebAssembly.compile(await readFile(new URL('../../../agent-net-core/dist/core.wasm', import.meta.url)));
   const captured: Buffer[] = [];
+  const relayCloses: Array<{ deviceId: string; code: number; grant?: Pick<import('@cindy/agent-net-protocol').Delegation, 'id' | 'expiresAt'> }> = [];
   const sockets: AgentNetAppSocket[] = [];
   const udpTraffic = new Map<string, () => { sent: number; received: number }>();
   const make = (api: AgentNetClient, remoteControlEnabled: boolean) => {
@@ -126,6 +127,7 @@ async function network(udp: boolean, ingress?: 'gateway', isolated = false, scop
           },
           onDirectory: values => { directories.set(api.identity.deviceId, values); },
           onDelegationRequests: values => approvals?.update(values),
+          onRelayClosed: (code, _serverReason, _localReason, grant) => { relayCloses.push({ deviceId: api.identity.deviceId, code, grant }); },
           tap: (data) => captured.push(Buffer.from(data)),
         });
         if (isolated) expect(socket.certificateFor('a-host')?.signature).toBe(bootstrap.ownerCertificate.signature);
@@ -140,7 +142,7 @@ async function network(udp: boolean, ingress?: 'gateway', isolated = false, scop
   };
   const host = make(a, true), controller = make(b, false);
   await Promise.all([host.waitUntilOnline(3000), controller.waitUntilOnline(3000)]);
-  return { relay, host, controller, sockets, captured, legacyClient, a, b, bootstrap, root, module, make, httpCalls, notifications, directories, udpTraffic };
+  return { relay, host, controller, sockets, captured, relayCloses, legacyClient, a, b, bootstrap, root, module, make, httpCalls, notifications, directories, udpTraffic };
 }
 const openPayload = { controllerName: 'test', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' };
 function serve(host: DeviceLinkClient) {
@@ -458,6 +460,7 @@ it.each([
       hostDeviceId: delegation.hostDeviceId, guestDeviceId: guest.deviceId, guestSigningKey: guest.signingKey, guestTransportKey: guest.transportKey,
       scope: delegation.scope!, requestedAt, expiresAt: requestedAt + MAX_GRANT_LIFETIME_MS }, () => undefined);
     await visitorSocket.replaceClient(new AgentNetClient(api.base, guest, renewed.issuerCertificate, api.rootPublicKey, renewed));
+    expect(f.relayCloses.filter(event => event.deviceId === guest.deviceId)).toEqual([]);
     await expect(visiting.request('test:echo', ['shared task after renewal'], { timeoutMs: 5000 }))
       .resolves.toEqual({ ok: true, result: 'shared task after renewal' });
     expect(visitor.getStatus()).toBe('online');
@@ -521,6 +524,14 @@ it.each([
   if (kind === 'shared-task') await hostTasks.remove(resourceId, memberId);
   else await hostProviders.setMember(memberId, 'pause');
   await vi.waitFor(() => expect(visitor.getStatus()).not.toBe('online'));
+  if (kind === 'shared-task') {
+    // The real worker's NetworkSocket supplies the renewed credential snapshot;
+    // deliberate credential replacement above produced no failure callback.
+    const events = f.relayCloses.filter(event => event.deviceId === guest.deviceId);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ code: 4410, grant: { id: delegation.id } });
+    expect(events[0].grant!.expiresAt).toBeGreaterThan(delegation.expiresAt);
+  }
   // Its session ends with the grant on both sides; nothing more reaches either business.
   await vi.waitFor(() => { expect(hostSocket.session!(guestPeer)).toBeNull(); expect(visitorSocket.session!(peer)).toBeNull(); });
   // Revocation removes the visitor's access, not the host's already received

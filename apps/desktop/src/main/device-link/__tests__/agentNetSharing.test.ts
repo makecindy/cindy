@@ -113,7 +113,7 @@ async function runningSharedTaskGuest(fail?: 'renew' | 'replace' | 'connect', de
       certificate: bootstrap.ownerCertificate, delegation });
   });
   const socket = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0,
-    replaceClient: vi.fn(async () => { await wait(delay.replace); }),
+    replaceClient: vi.fn(async (_next?: AgentNetClient) => { await wait(delay.replace); }),
     send(raw: string) {
       const frame = JSON.parse(raw);
       if (frame.kind === 'hello') queueMicrotask(() => socket.emit('message', JSON.stringify({ v: 1, kind: 'hello-ack',
@@ -127,7 +127,7 @@ async function runningSharedTaskGuest(fail?: 'renew' | 'replace' | 'connect', de
   vi.mocked(openScopedAgentNetAppSocket).mockImplementation(async (_api, _guard, onRelayClosed) => {
     relayClosed = onRelayClosed;
     await wait(delay.connect);
-    if (fail === 'connect') { onRelayClosed?.(4410, 'access unavailable'); throw new Error('AGENT_NET_CLOSED_4410'); }
+    if (fail === 'connect') { onRelayClosed?.(4410, 'access unavailable', undefined, _api.delegation); throw new Error('AGENT_NET_CLOSED_4410'); }
     setTimeout(() => socket.emit('open'), 0);
     return socket as unknown as Awaited<ReturnType<typeof openScopedAgentNetAppSocket>>;
   });
@@ -140,10 +140,35 @@ async function runningSharedTaskGuest(fail?: 'renew' | 'replace' | 'connect', de
   connection.start();
   await vi.advanceTimersByTimeAsync((delay.acquire || delay.connect) ? (delay.acquire ?? 0) + (delay.connect ?? 0) + 1 : 0);
   expect(connection.getStatus()).toBe(fail === 'connect' ? 'connecting' : 'online');
-  return { socket, connection, stop, grants, relayClosed: (code: number, reason: string) => relayClosed?.(code, reason), requests: () => requests };
+  return { socket, connection, stop, grants, relayClosed: (code: number, reason: string, grant = grants[0]) => relayClosed?.(code, reason, undefined, grant), requests: () => requests };
 }
 
 const sharingDiagnostics = () => state.diagnostic.mock.calls.map(([message]) => JSON.parse(String(message).slice('agent-net sharing diagnostic '.length)));
+
+// A new connection can be refused before replaceClient resolves. Its snapshot,
+// not the old app credential, must supply the relay-close expiry (same grant id).
+it('records the candidate connection credential when renewal is refused before commit', async () => {
+  const h = await runningSharedTaskGuest();
+  h.socket.replaceClient.mockImplementationOnce(async next => {
+    h.relayClosed(4410, 'access unavailable', next!.delegation);
+    throw new Error('AGENT_NET_CLOSED_4410');
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(29 * 60_000);
+    expect(sharingDiagnostics()).toContainEqual(expect.objectContaining({ stage: 'relay-close', closeCode: 4410, remainingMs: 30 * 60_000 }));
+    expect(sharingDiagnostics()).toContainEqual(expect.objectContaining({ stage: 'replace', outcome: 'failed',
+      remainingMs: 30 * 60_000, activeRemainingMs: 60_000 }));
+  } finally { h.connection.stop(); h.stop(); }
+});
+
+it('leaves the relay credential unknown when an older worker omits its snapshot', async () => {
+  const h = await runningSharedTaskGuest();
+  try {
+    vi.mocked(openScopedAgentNetAppSocket).mock.calls[0][2]!(4410, 'access unavailable');
+    expect(sharingDiagnostics().at(-1)).toMatchObject({ stage: 'relay-close', closeCode: 4410 });
+    expect(sharingDiagnostics().at(-1)).not.toHaveProperty('grant');
+  } finally { h.connection.stop(); h.stop(); }
+});
 
 // Unit: the same factory rejects before returning a socket; no EventEmitter
 // listener can exist yet. Its grant must still correlate with the 4410 record.

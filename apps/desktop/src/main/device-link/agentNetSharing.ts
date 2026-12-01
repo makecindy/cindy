@@ -879,12 +879,12 @@ function installRoute(state: Session, route: AgentNetSharingRoute): void {
           } catch (error) {
             diagnostic({ stage, outcome: 'failed', error, startedAt }); throw error;
           }
-          // The close callback must exist before open: the relay can refuse the
-          // initial handshake. This holder also follows successful replacements.
+          // The callback exists before open; its lease snapshot belongs to that
+          // exact network connection, including a replacement not yet committed.
           const live = { api };
           let socket: Awaited<ReturnType<typeof openScopedAgentNetAppSocket>>;
-          try { socket = await openScopedAgentNetAppSocket(api, guard, (closeCode, serverReason) => {
-            diagnostic({ stage: 'relay-close', outcome: 'closed', grant: live.api.delegation, closeCode, serverReason });
+          try { socket = await openScopedAgentNetAppSocket(api, guard, (closeCode, serverReason, _localReason, grant) => {
+            diagnostic({ stage: 'relay-close', outcome: 'closed', grant, closeCode, serverReason });
           }); guard(); }
           catch (error) { diagnostic({ stage, outcome: 'failed', error, grant: api.delegation, startedAt }); throw error; }
           diagnostic({ stage, outcome: 'ok', grant: api.delegation, startedAt });
