@@ -122,13 +122,13 @@ export function PickerSubTabs({ tabs, active, onSelect, disabled = false, label,
   };
 
   // 用 CSS mask-image 做边缘渐隐，在浅色、深色、米白与壁纸毛玻璃底上都能自然融合，不依赖不透明底色盖层。
-  const maskImage = overflow.left && overflow.right
-    ? `linear-gradient(to right, transparent 0, black ${EDGE_FADE_PX}px, black calc(100% - ${EDGE_FADE_PX}px), transparent 100%)`
-    : overflow.left
-      ? `linear-gradient(to right, transparent 0, black ${EDGE_FADE_PX}px, black 100%)`
-      : overflow.right
-        ? `linear-gradient(to right, black 0, black calc(100% - ${EDGE_FADE_PX}px), transparent 100%)`
-        : undefined;
+  const maskImage = overflow.left || overflow.right
+    ? `linear-gradient(to right, ${
+      overflow.left ? `transparent 0, black ${EDGE_FADE_PX}px` : 'black 0'
+    }, ${
+      overflow.right ? `black calc(100% - ${EDGE_FADE_PX}px), transparent 100%` : 'black 100%'
+    })`
+    : undefined;
 
   return (
     <div className="group/subtabs relative w-0 min-w-full">
@@ -183,7 +183,7 @@ export function PickerSubTabs({ tabs, active, onSelect, disabled = false, label,
           onClick={() => stepScroll(-1)}
           className={cn(
             'absolute top-1/2 left-1 z-10 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full',
-            'border border-[var(--model-dropdown-border)] bg-[var(--model-dropdown-bg)] text-[var(--text-secondary)] shadow-sm',
+            'border border-[var(--model-dropdown-border)] bg-[var(--model-dropdown-bg)] text-[var(--text-secondary)] shadow-[shadow:var(--shadow-menu)]',
             'opacity-0 transition-opacity hover:text-[var(--text-primary)] group-hover/subtabs:opacity-100',
             disabled && 'pointer-events-none',
           )}
@@ -201,7 +201,7 @@ export function PickerSubTabs({ tabs, active, onSelect, disabled = false, label,
           onClick={() => stepScroll(1)}
           className={cn(
             'absolute top-1/2 right-1 z-10 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full',
-            'border border-[var(--model-dropdown-border)] bg-[var(--model-dropdown-bg)] text-[var(--text-secondary)] shadow-sm',
+            'border border-[var(--model-dropdown-border)] bg-[var(--model-dropdown-bg)] text-[var(--text-secondary)] shadow-[shadow:var(--shadow-menu)]',
             'opacity-0 transition-opacity hover:text-[var(--text-primary)] group-hover/subtabs:opacity-100',
             disabled && 'pointer-events-none',
           )}
