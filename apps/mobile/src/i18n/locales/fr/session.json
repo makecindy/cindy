@@ -962,6 +962,7 @@
     "idleConfirm": "Mettre en veille",
     "workerCountIdle_one": "{{count}} Worker",
     "workerCountIdle_other": "{{count}} Workers",
+    "workerCountIdle_many": "{{count}} Workers",
     "roleShortLabel": "Rôle"
   },
   "resetAutoUse": {

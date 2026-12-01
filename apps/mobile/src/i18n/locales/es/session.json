@@ -962,6 +962,7 @@
     "idleConfirm": "Dejar inactivo",
     "workerCountIdle_one": "{{count}} Worker",
     "workerCountIdle_other": "{{count}} Workers",
+    "workerCountIdle_many": "{{count}} Workers",
     "roleShortLabel": "Rol"
   },
   "resetAutoUse": {
