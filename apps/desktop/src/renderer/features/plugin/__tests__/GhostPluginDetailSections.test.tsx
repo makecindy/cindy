@@ -82,6 +82,7 @@ vi.mock('react-i18next', async () => {
         'settings.ghosts.detail.closeDialog': 'Close dialog',
         'settings.ghosts.perm.networkHost': `Access ${String(options?.host ?? '')}`,
         'settings.ghosts.perm.networkHostDetail': 'Can access this declared domain.',
+        'settings.ghosts.perm.uiPageAccess': `Pages ${String(options?.pages ?? '')}, tools ${String(options?.tools ?? '')}`,
         'settings.ghosts.perm.cindyTextOneshotModelDetail': `Takes effect when the model (${String(options?.model ?? '')}) is available in the catalog.`,
         'settings.ghosts.perm.command': `Command ${String(options?.command ?? '')}`,
         'settings.ghosts.perm.tool': `Tool ${String(options?.name ?? '')}`,
@@ -578,7 +579,10 @@ describe('Ghost plugin detail sections', () => {
     fireEvent.click(record.getByText('Permissions').closest('summary')!);
     expect(Boolean(screen.queryByText('settings.ghosts.perm.mcpUi'))).toBe(chatCard);
     const permission = screen.getByText('Read and edit the message draft').closest('li')!;
-    expect(permission.textContent?.includes('ui://board')).toBe(chatCard);
+    const technicalDetails = within(permission).getByText(/Pages ui:\/\/board, tools .*read_prompt/).closest('details')!;
+    expect(technicalDetails.open).toBe(false);
+    fireEvent.click(within(technicalDetails).getByText('Details'));
+    expect(technicalDetails.open).toBe(true);
     expect(screen.queryByText('read_prompt')).toBeNull();
     expect(screen.getByText('open_board')).toBeTruthy();
   });

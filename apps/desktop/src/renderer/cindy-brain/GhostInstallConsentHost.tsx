@@ -209,7 +209,7 @@ function ConsentOverview({ facts }: { facts: GhostInstallConsentFacts }) {
   const removed = updating ? facts.removed.filter(item => !addedKeys.has(item.key)) : [];
   const additions = usePluginConsentPermissionFacts(permissions, facts.uiPresentation?.next, 'overview');
   const removals = usePluginConsentPermissionFacts(removed, facts.uiPresentation?.previous, 'overview');
-  const list = new Intl.ListFormat(i18n.resolvedLanguage ?? i18n.language);
+  const list = new Intl.ListFormat(i18n?.resolvedLanguage ?? i18n?.language);
   const summarize = (items: readonly PluginPermissionFact[]) => {
     const titles = [...new Set(items.flatMap(item => item.overview ?? [item.title]))];
     const limit = 3;

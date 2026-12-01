@@ -65,8 +65,13 @@ export function usePluginDetailPermissionFacts(items: readonly GhostPermissionIt
   const hostDescriptions = facts.filter(item => item.key.startsWith('ui:host:') &&
     (!inlineOnly || (!item.key.startsWith('ui:host:view:') && !item.key.startsWith('ui:host:contribution:'))),
   ).flatMap(item => item.descriptions);
+  const declaredPage = items.find(item => item.key === 'ui:pages');
+  const technicalDetail = declaredPage && permissionItemDetail(declaredPage, t);
   return facts.filter(item => !item.key.startsWith('ui:host:')).map(item =>
-    item === page ? { ...page, descriptions: [...inlinePositions, ...hostDescriptions, ...page.descriptions] } : item,
+    item === page ? {
+      ...page, descriptions: [...inlinePositions, ...hostDescriptions, ...page.descriptions],
+      technicalDetails: technicalDetail && !page.descriptions.includes(technicalDetail) ? [technicalDetail] : undefined,
+    } : item,
   );
 }
 
