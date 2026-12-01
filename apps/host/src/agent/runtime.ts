@@ -1158,6 +1158,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   };
   return { maker, agent, codex, pi, gatewayRestart, capabilitiesByAgent, instances: agents, autoReview, piPackages, piKernel,
     contextRecovery, modelWindow, disposePluginEngines, hasEngine,
+    getRipgrepBinaryPath: runtimeConfigs.getRipgrepBinaryPath,
     refreshModels: () => refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog()),
     agents: Object.keys(agents) as AgentKind[] };
 }

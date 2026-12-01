@@ -425,6 +425,19 @@ export function buildSensitiveMediaBlocklist(
     }
   }
 
+  return expandBlocklistWithRealpaths(raw, p, realpathSync);
+}
+
+/**
+ * Expand a list of blocklist roots with their realpath variants so firmlinks
+ * (`/etc`→`/private/etc`) and symlinked ancestors cannot bypass blocklist checks
+ * when callers validate a `realpath`'d target.
+ */
+function expandBlocklistWithRealpaths(
+  raw: readonly string[],
+  p: typeof path.posix,
+  realpathSync: (target: string) => string,
+): string[] {
   const out = new Set<string>();
   for (const r of raw) {
     const resolved = p.resolve(r);
@@ -442,6 +455,30 @@ export function buildSensitiveMediaBlocklist(
     }
   }
   return [...out];
+}
+
+export interface SystemPathBlocklistRealpathOptions extends SystemBlocklistOptions {
+  realpathSync?: (target: string) => string;
+}
+
+/** System blocklist expanded with realpath variants (e.g. `/etc` + `/private/etc` on macOS). */
+export function buildSystemPathBlocklistWithRealpaths(
+  opts: SystemPathBlocklistRealpathOptions = {},
+): string[] {
+  const platform = opts.platform ?? process.platform;
+  const p = pathFor(platform);
+  const realpathSync =
+    opts.realpathSync ?? ((target: string) => fsSync.realpathSync.native(target));
+  return expandBlocklistWithRealpaths(
+    buildSystemPathBlocklist({ platform, env: opts.env }),
+    p,
+    realpathSync,
+  );
+}
+
+let cachedSystemPathBlocklistWithRealpaths: readonly string[] | null = null;
+export function getSystemPathBlocklistWithRealpaths(): readonly string[] {
+  return (cachedSystemPathBlocklistWithRealpaths ??= buildSystemPathBlocklistWithRealpaths());
 }
 
 // Lazy singleton of buildSensitiveMediaBlocklist(): the set is stable for the
