@@ -688,6 +688,8 @@ export interface BotGroupLastMessage {
   createdAt: number;
   /** The latest message re-posts a thread reply; `preview` is then empty, never the card's text. */
   threadShare?: boolean;
+  /** The latest message is a teammate's task card; `preview` is its title, shown as 「[任务] 标题」. */
+  task?: boolean;
 }
 
 /** `reply`: answering in the chat; `planning`: the organizer is working out a plan; `step`: doing a plan step. */

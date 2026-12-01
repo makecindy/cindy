@@ -2560,7 +2560,7 @@
       "macRestartNote": "No macOS, reinicie o app para aplicar as alterações.",
       "awayGuard": {
         "label": "Usar tela de privacidade em vez de bloquear",
-        "hint": "Quando a IA precisa da tela, este computador não a desliga nem se bloqueia. Uma tela de privacidade a cobre e a IA continua trabalhando por trás. Pressionar uma tecla ou clicar bloqueia na hora; desbloqueie com Touch ID ou sua senha. Sem tarefas em andamento, a tela apaga e bloqueia como de costume. Ao fim de um controle remoto, a tela de privacidade também protege este computador.",
+        "hint": "Enquanto estiver ativada, este computador não desliga a tela nem se bloqueia automaticamente. Uma tela de privacidade a cobre enquanto você estiver ausente para que a IA possa trabalhar por trás a qualquer momento. Pressionar uma tecla ou clicar bloqueia na hora; desbloqueie com Touch ID ou sua senha. Ao fim de um controle remoto, a tela de privacidade também protege este computador.",
         "permission": "Permita o Cindy em Ajustes do Sistema > Privacidade e Segurança > Acessibilidade para que ele bloqueie a tela assim que alguém tocar neste Mac. Até lá, a tela apaga e é bloqueada normalmente.",
         "preview": "Testar agora",
         "previewStarting": "Preparando a tela de privacidade. Solte o mouse e o teclado. Quando a tela estiver coberta, pressione uma tecla para testar o bloqueio.",
@@ -2571,11 +2571,11 @@
           "120": "2 min",
           "300": "5 min",
           "label": "Mostrar tela de privacidade após",
-          "hint": "Tempo sem tocar no teclado ou no mouse enquanto a IA trabalha. Por padrão, o tempo em que o sistema desliga a tela.",
+          "hint": "Tempo sem tocar no teclado ou no mouse antes de mostrar a tela de privacidade. Por padrão, o tempo em que o sistema desliga a tela.",
           "system": "Sistema"
         },
-        "hintWindows": "Quando a IA precisa da tela, este computador não a desliga nem se bloqueia. Uma tela de privacidade a cobre e a IA continua trabalhando por trás. Pressionar uma tecla ou clicar bloqueia na hora; desbloqueie com o Windows Hello ou sua senha. Sem tarefas em andamento, a tela apaga e bloqueia como de costume. Ao fim de um controle remoto, a tela de privacidade também protege este computador.",
-        "hintLinux": "Quando a IA precisa da tela, este computador não a desliga nem se bloqueia. Uma tela de privacidade a cobre e a IA continua trabalhando por trás. Pressionar uma tecla ou clicar bloqueia na hora; desbloqueie com sua senha. Sem tarefas em andamento, a tela apaga e bloqueia como de costume. Ao fim de um controle remoto, a tela de privacidade também protege este computador.",
+        "hintWindows": "Enquanto estiver ativada, este computador não desliga a tela nem se bloqueia automaticamente. Uma tela de privacidade a cobre enquanto você estiver ausente para que a IA possa trabalhar por trás a qualquer momento. Pressionar uma tecla ou clicar bloqueia na hora; desbloqueie com o Windows Hello ou sua senha. Ao fim de um controle remoto, a tela de privacidade também protege este computador.",
+        "hintLinux": "Enquanto estiver ativada, este computador não desliga a tela nem se bloqueia automaticamente. Uma tela de privacidade a cobre enquanto você estiver ausente para que a IA possa trabalhar por trás a qualquer momento. Pressionar uma tecla ou clicar bloqueia na hora; desbloqueie com sua senha. Ao fim de um controle remoto, a tela de privacidade também protege este computador.",
         "permissionMissing": "A tela de privacidade está desativada. A Cindy precisa de permissão para bloquear o Mac quando alguém clicar ou pressionar uma tecla.",
         "checkFailed": "O Cindy não conseguiu verificar as permissões da tela de privacidade neste computador.",
         "saveFailed": "Não foi possível salvar a configuração da tela de privacidade."
@@ -7817,7 +7817,8 @@
           "wechat": "Conecte seu WeChat pessoal com um código QR",
           "personal": "Use um bot criado por você"
         },
-        "companionDedicated": "Próprio do parceiro: {{names}}"
+        "companionDedicated": "Próprio do parceiro: {{names}}",
+        "companionBot": "Bot de um amigo"
       },
       "apps": {
         "telegram": "Telegram",
@@ -7838,9 +7839,14 @@
         "personalSetupHint": {
           "telegram": "Crie um bot com o BotFather e informe o token e seu ID de usuário.",
           "discord": "Crie um bot no Discord Developer Portal e informe o token.",
-          "feishu": "Crie um app na plataforma do Feishu ou Lark e informe o App ID e o App Secret."
+          "feishu": "Crie um app na plataforma do Feishu ou Lark e informe o App ID e o App Secret.",
+          "wechat": "Escaneie um QR code para conectar seu WeChat pessoal.",
+          "wecom": "Crie um bot inteligente no console do WeCom e informe o Bot ID e o Secret.",
+          "dingtalk": "Crie um app de bot na DingTalk Open Platform e informe o Client ID e o Client Secret."
         },
-        "officialHint": "Sem criar app próprio — conecta-se diretamente à sua conta Cindy."
+        "officialHint": "Sem criar app próprio — conecta-se diretamente à sua conta Cindy.",
+        "added": "Adicionado",
+        "personalOnlyOne": "Por enquanto, cada app conecta só um bot seu. Para adicionar mais, adicione a um amigo em Plataformas de mensagens."
       },
       "rows": {
         "model": "Modelo",
@@ -7873,7 +7879,14 @@
         "projectModel": "Modelo e permissões",
         "projectModelHint": "Gerenciado em Projetos e modelos",
         "projectModelFollow": "Segue “{{name}}”",
-        "groupReplyHint": "Escolha se o bot responde em grupos apenas quando mencionado ou a todas as mensagens"
+        "groupReplyHint": "Escolha se o bot responde em grupos apenas quando mencionado ou a todas as mensagens",
+        "permission": "Permissões",
+        "projectDefaultModel": "Padrão do projeto",
+        "followProjectField": "{{field}} · Igual ao projeto",
+        "defaultsProjectHint": "Novas tarefas vão para “{{name}}” e usam o modelo e as permissões dele em Projetos e modelos. Para usar outros em um grupo ou mensagem direta, altere abaixo.",
+        "defaultsDialogueHint": "Novas tarefas vão para a pasta de conversa do bot e usam o modelo e as permissões daqui. Para usar outros em um grupo ou mensagem direta, altere abaixo.",
+        "groupPermission": "Permissões de tarefas em grupo",
+        "groupPermissionHint": "Usadas quando alguém menciona o bot em um grupo ou envia /new"
       },
       "chats": {
         "title": "Conversas em grupo",
@@ -7967,12 +7980,33 @@
         "shownHint": "Mostrando {{shown}} de {{total}}. Digite um nome para filtrar.",
         "fieldsNote": "Mudanças de projeto, modelo e permissões valem a partir da próxima tarefa criada neste grupo; tarefas em andamento não são movidas.",
         "channelCount_many": "{{count}} canais",
-        "membersCount_many": "{{count}} abertos a membros"
+        "membersCount_many": "{{count}} abertos a membros",
+        "dm": {
+          "name": "Mensagens diretas",
+          "kind": "Todas as mensagens diretas"
+        }
       },
       "companionBots": {
         "title": "Bots exclusivos de parceiros",
         "description": "Configurados individualmente nas configurações do parceiro. Configurações existentes continuam funcionando após atualizar.",
         "manage": "Gerenciar"
+      },
+      "sections": {
+        "defaults": "Padrões de novas tarefas",
+        "defaultsHint": "Usados quando uma mensagem inicia uma nova tarefa.",
+        "chats": "Grupos e mensagens diretas",
+        "chatsHint": "Abra uma linha para dar a ela projeto, modelo e permissões próprios. O resto segue os padrões acima.",
+        "more": "Mais configurações",
+        "connection": "Conexão"
+      },
+      "bots": {
+        "title": "Bots",
+        "description": "Abra um bot para escolher o que acontece quando chega uma mensagem.",
+        "add": "Adicionar bot",
+        "emptyTitle": "Nenhum bot ainda",
+        "emptyDescription": "Conecte um agora. Você pode adicionar mais depois.",
+        "addTitle": "Adicionar bot",
+        "officialBadge": "Oficial"
       }
     },
     "shortcuts": {
@@ -12576,7 +12610,6 @@
       "unavailableTitle": "Esta conversa em grupo não está mais disponível",
       "unavailableDescription": "Ela pode ter sido excluída. Volte para Amigos para abrir outra conversa em grupo ou amigo.",
       "sidebar": {
-        "threadReply": "Resposta no tópico",
         "title": "Conversas em grupo",
         "empty": "Nenhuma mensagem ainda",
         "preview": "{{name}}: {{text}}",

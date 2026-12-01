@@ -125,6 +125,34 @@ const COPY = {
   "zh-Hant-x-lzh": "{name}：{text}",
   "zh-Hans-x-lzh": "{name}：{text}",
 },
+  lastMessageYou: {
+    en: 'You: {text}',
+    'zh-CN': '你：{text}',
+    'zh-TW': '你：{text}',
+    ja: 'あなた: {text}',
+    ko: '나: {text}',
+    es: 'Tú: {text}',
+    fr: 'Vous : {text}',
+    de: 'Du: {text}',
+    'pt-PT': 'Eu: {text}',
+    'pt-BR': 'Você: {text}',
+    'zh-Hant-x-lzh': '君：{text}',
+    'zh-Hans-x-lzh': '君：{text}',
+  },
+  task: {
+    en: '[Task] {text}',
+    'zh-CN': '[任务] {text}',
+    'zh-TW': '[任務] {text}',
+    ja: '[タスク] {text}',
+    ko: '[작업] {text}',
+    es: '[Tarea] {text}',
+    fr: '[Tâche] {text}',
+    de: '[Aufgabe] {text}',
+    'pt-PT': '[Tarefa] {text}',
+    'pt-BR': '[Tarefa] {text}',
+    'zh-Hant-x-lzh': '[事] {text}',
+    'zh-Hans-x-lzh': '[事] {text}',
+  },
   memberJoined: {
     en: '{name} joined the group',
     'zh-CN': '{name}加入了群聊',
@@ -220,9 +248,21 @@ export function botGroupRemotePreview(group: BotGroupSummary): RemoteLocalizedTe
     return last.authorKind === 'user' && last.isSelf !== false
       ? localized(COPY.sharedReplyYou) : localized(COPY.sharedReply, { name: last.authorName.trim() });
   }
-  return last.authorKind === 'bot' && last.authorName
-    ? localized(COPY.lastMessage, { name: last.authorName, text: last.preview })
-    : last.preview;
+  // A group line always says who spoke (bot-group-chat.md「群里显示什么」第 2 条); a task card is its title.
+  const text = (locale: keyof Copy) => last.task ? fill(COPY.task[locale], { text: last.preview }) : last.preview;
+  if (last.authorKind === 'user' && last.isSelf !== false) return localizedText(COPY.lastMessageYou, locale => ({ text: text(locale) }));
+  const author = last.authorName.trim();
+  if (!author) return last.task ? localizedText(COPY.task, () => ({ text: last.preview })) : last.preview;
+  return localizedText(COPY.lastMessage, locale => ({ name: author, text: text(locale) }));
+}
+
+/** `localized` whose variables depend on the locale (a phrase inside a phrase). */
+function localizedText(copy: Copy, vars: (locale: keyof Copy) => Record<string, string | number>): RemoteLocalizedText {
+  const { en, ...rest } = copy;
+  return {
+    fallback: fill(en, vars('en')),
+    translations: Object.fromEntries(Object.entries(rest).map(([locale, text]) => [locale, fill(text, vars(locale as keyof Copy))])),
+  };
 }
 
 export function botGroupRemoteItem(group: BotGroupSummary, readPosition: (groupId: string) => number = () => 0): RemoteCollectionItem {
@@ -257,6 +297,10 @@ export function botGroupRemoteItem(group: BotGroupSummary, readPosition: (groupI
       group.members.map((member) => [member.botId, member.name, member.status]),
       group.organizerBotId,
       group.lastMessage?.createdAt ?? null,
+      // Topic replies no longer move the row's message, but they still change what is unread;
+      // a task card's title may change in place.
+      group.lastReplyAt ?? null,
+      group.lastMessage?.preview ?? null,
       group.openPlan,
       group.speakingBotIds,
       group.planningBotId,

@@ -50,6 +50,17 @@ describe('wecom teammate-owned connection', () => {
     });
     expect(unbound.companionLane?.('zhangsan')).toEqual({ kind: 'guest-dm', userId: 'zhangsan' });
   });
+
+  it('keeps guest group approval policy intact under bypassPermissions while owner turns stay unrestricted', () => {
+    const im = { getOwnerUserId: () => 'zhangsan' } as unknown as WecomIM;
+    const adapter = buildWecomAdapter(im, interactions, CONFIG, { companionBotId: 'bot-mia' });
+    const ownerEvent = { messageId: 'm1', speaker: { id: 'zhangsan', name: 'Owner', isOwner: true } } as unknown as IMMessageEvent;
+    const guestEvent = { messageId: 'm2', speaker: { id: 'lisi', name: 'Guest', isOwner: false } } as unknown as IMMessageEvent;
+    expect(adapter.turnPermissionPolicyFor?.(ownerEvent)).toBeUndefined();
+    const guestPolicy = adapter.turnPermissionPolicyFor?.(guestEvent);
+    expect(guestPolicy).toBeDefined();
+    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', guestPolicy!) ?? false).toBe(false);
+  });
 });
 
 describe('wecom group window', () => {

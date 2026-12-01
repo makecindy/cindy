@@ -2492,7 +2492,7 @@
       "macRestartNote": "macOS 上須重啟應用方生效。",
       "awayGuard": {
         "label": "以隱私畫面代鎖屏",
-        "hint": "AI 需用屏時，此機不熄屏、不自鎖，以隱私畫面覆之，AI 於其後續作；有人按鍵或點按即鎖屏，以 Touch ID 或密碼解之。無事之時，熄屏鎖屏如常。遠端控制既畢，亦以隱私畫面護此機。",
+        "hint": "既啟此項，此機不自熄屏，亦不自鎖，離席後以隱私畫面覆之，AI 隨時可於其後作業；有人按鍵或點按即鎖屏，以 Touch ID 或密碼解之。遠端控制既畢，亦以隱私畫面護此機。",
         "permission": "須於「系統設定 → 隱私權與安全性 → 輔助使用」許 Cindy，方能於有人觸機時即鎖屏。未許之前，屏照常熄而鎖。",
         "preview": "即試之",
         "previewStarting": "正在準備隱私畫面。請放開滑鼠和鍵盤，等畫面遮住後再按鍵測試鎖定。",
@@ -2503,11 +2503,11 @@
           "120": "2 分",
           "300": "5 分",
           "label": "離座幾時啟隱私畫面",
-          "hint": "AI 作業之際，鍵鼠無人觸及滿此時，乃覆隱私畫面。默與系統熄屏之時同。",
+          "hint": "鍵鼠無人觸及滿此時，乃覆隱私畫面。默與系統熄屏之時同。",
           "system": "隨系統"
         },
-        "hintWindows": "AI 需用屏時，此機不熄屏、不自鎖，以隱私畫面覆之，AI 於其後續作；有人按鍵或點按即鎖屏，以 Windows Hello 或密碼解之。無事之時，熄屏鎖屏如常。遠端控制既畢，亦以隱私畫面護此機。",
-        "hintLinux": "AI 需用屏時，此機不熄屏、不自鎖，以隱私畫面覆之，AI 於其後續作；有人按鍵或點按即鎖屏，以密碼解之。無事之時，熄屏鎖屏如常。遠端控制既畢，亦以隱私畫面護此機。",
+        "hintWindows": "既啟此項，此機不自熄屏，亦不自鎖，離席後以隱私畫面覆之，AI 隨時可於其後作業；有人按鍵或點按即鎖屏，以 Windows Hello 或密碼解之。遠端控制既畢，亦以隱私畫面護此機。",
+        "hintLinux": "既啟此項，此機不自熄屏，亦不自鎖，離席後以隱私畫面覆之，AI 隨時可於其後作業；有人按鍵或點按即鎖屏，以密碼解之。遠端控制既畢，亦以隱私畫面護此機。",
         "permissionMissing": "隱私畫面未開啟。Cindy 需要系統授權，才能在有人按鍵或點按時鎖定 Mac。",
         "checkFailed": "目前無法確認這台電腦的隱私畫面權限。",
         "saveFailed": "無法儲存隱私畫面設定。"
@@ -7706,7 +7706,8 @@
           "wechat": "掃碼以連汝之微信",
           "personal": "用汝自建之機器人"
         },
-        "companionDedicated": "夥伴專屬：{{names}}"
+        "companionDedicated": "夥伴專屬：{{names}}",
+        "companionBot": "夥伴專屬之機器人"
       },
       "apps": {
         "telegram": "Telegram",
@@ -7727,9 +7728,14 @@
         "personalSetupHint": {
           "telegram": "於 BotFather 建機器人，填其令牌與汝之用戶 ID。",
           "discord": "於 Discord 開發者後臺建機器人，填其令牌。",
-          "feishu": "於飛書或 Lark 開放平臺建應用，填其 App ID 與 App Secret。"
+          "feishu": "於飛書或 Lark 開放平臺建應用，填其 App ID 與 App Secret。",
+          "wechat": "掃碼以連汝之個人微信。",
+          "wecom": "於企業微信管理後台造智慧機器人，填其 Bot ID 與 Secret。",
+          "dingtalk": "於釘釘開放平台造機器人應用，填其 Client ID 與 Client Secret。"
         },
-        "officialHint": "毋庸自建應用，徑與閣下 Cindy 帳號相繫。"
+        "officialHint": "毋庸自建應用，徑與閣下 Cindy 帳號相繫。",
+        "added": "已添",
+        "personalOnlyOne": "今每平台暫只可連一自有之機器人。欲更添，可於夥伴之「訊息平台」為夥伴添之。"
       },
       "rows": {
         "model": "模型",
@@ -7762,7 +7768,14 @@
         "projectModel": "模型與權限",
         "projectModelHint": "於「專案與模型」統一更改",
         "projectModelFollow": "從「{{name}}」",
-        "groupReplyHint": "定機器人在群中惟點名方答，抑或悉數回應"
+        "groupReplyHint": "定機器人在群中惟點名方答，抑或悉數回應",
+        "permission": "權限",
+        "projectDefaultModel": "項目之預設模型",
+        "followProjectField": "{{field}} · 隨項目",
+        "defaultsProjectHint": "新任務入「{{name}}」，模型與權限隨其於「項目與模型」之設。某群或私語欲用他者，於下別設之。",
+        "defaultsDialogueHint": "新任務置於機器人自有之對話目錄，用此處之模型與權限。某群或私語欲用他者，於下別設之。",
+        "groupPermission": "群中新任務之權限",
+        "groupPermissionHint": "群中 @ 機器人開新話題、發 /new 時所用之權限"
       },
       "chats": {
         "title": "群議",
@@ -7852,12 +7865,33 @@
         },
         "statusCustom": "已另定",
         "shownHint": "已示前 {{shown}} / {{total}}，書其名可篩之。",
-        "fieldsNote": "易項目、模型、權柄者，群中下次新啟差事乃行，進行之差事不移。"
+        "fieldsNote": "易項目、模型、權柄者，群中下次新啟差事乃行，進行之差事不移。",
+        "dm": {
+          "name": "私語",
+          "kind": "諸私語"
+        }
       },
       "companionBots": {
         "title": "夥伴專屬機器人",
         "description": "此類機器人另設於夥伴設定中，升級前已備者照常運行。",
         "manage": "往理"
+      },
+      "sections": {
+        "defaults": "新任務之預設",
+        "defaultsHint": "收訊而開新任務時用此諸設。",
+        "chats": "群議與私語",
+        "chatsHint": "啟一行可別設項目、模型與權限，未別設者隨上之預設。",
+        "more": "更多設定",
+        "connection": "連線"
+      },
+      "bots": {
+        "title": "機器人",
+        "description": "啟一機器人，以定其收訊後之所為。",
+        "add": "添機器人",
+        "emptyTitle": "尚無機器人",
+        "emptyDescription": "擇一法連之，後可更添。",
+        "addTitle": "添機器人",
+        "officialBadge": "官方"
       }
     },
     "shortcuts": {
@@ -12428,7 +12462,6 @@
       "unavailableTitle": "此群議已不可用",
       "unavailableDescription": "或已被刪。歸同伴頁，可啟他群議與同伴。",
       "sidebar": {
-        "threadReply": "話題覆",
         "title": "群議",
         "empty": "尚無訊",
         "preview": "{{name}}：{{text}}",

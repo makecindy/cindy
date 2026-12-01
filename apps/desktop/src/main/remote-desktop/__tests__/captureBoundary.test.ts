@@ -20,9 +20,12 @@ const h = vi.hoisted(() => ({
   stopGnomeClipboard: vi.fn(),
   linuxInput: false,
   linuxAudio: false,
+  supportsLinuxAudio: vi.fn(),
+  probeRawOutputArgs: vi.fn(async () => [] as string[]),
   unlocked: vi.fn(async () => true),
   logindUnlocked: vi.fn(async () => true),
-  graphicalSession: false as boolean | 'unavailable',
+  graphicalSession: false as boolean | 'unavailable' | 'throw',
+  idleState: 'active' as 'active' | 'idle' | 'locked' | 'unknown',
   powerHandlers: new Map<string, () => void>(),
   audioRead: vi.fn(() => new Uint8Array(8)),
   audioStart: vi.fn(),
@@ -88,16 +91,18 @@ vi.mock('../linuxCapture', () => ({
 vi.mock('../linuxSessionLock', () => ({
   isLinuxDesktopUnlocked: h.unlocked,
   isLogindSessionUnlocked: h.logindUnlocked,
-  resolveLinuxGraphicalSession: async () =>
-    h.graphicalSession === 'unavailable'
+  resolveLinuxGraphicalSession: async () => {
+    if (h.graphicalSession === 'throw') throw new Error('logind failed');
+    return h.graphicalSession === 'unavailable'
       ? { kind: 'unavailable' }
       : h.graphicalSession
         ? { kind: 'session', id: '2' }
-        : { kind: 'none' },
+        : { kind: 'none' };
+  },
 }));
 vi.mock('../linuxAudio', () => ({
-  probeRawOutputArgs: async () => [],
-  supportsLinuxAudio: () => h.linuxAudio,
+  probeRawOutputArgs: h.probeRawOutputArgs,
+  supportsLinuxAudio: () => h.supportsLinuxAudio(),
   LinuxDesktopAudio: class {
     start = h.audioStart;
     stop = h.audioStop;
@@ -130,7 +135,7 @@ vi.mock('electron', () => ({
   app: { on: vi.fn(), commandLine: { getSwitchValue: () => '' } },
   powerMonitor: {
     on: (name: string, fn: () => void) => h.powerHandlers.set(name, fn),
-    getSystemIdleState: () => 'active',
+    getSystemIdleState: () => h.idleState,
   },
   shell: {},
   nativeImage: {},
@@ -329,9 +334,12 @@ beforeEach(() => {
   h.stopGnomeClipboard.mockReset();
   h.linuxInput = false;
   h.linuxAudio = false;
+  h.supportsLinuxAudio.mockReset().mockImplementation(() => h.linuxAudio);
+  h.probeRawOutputArgs.mockReset().mockResolvedValue([]);
   h.unlocked.mockReset().mockResolvedValue(true);
   h.logindUnlocked.mockReset().mockResolvedValue(true);
   h.graphicalSession = false;
+  h.idleState = 'active';
   h.audioRead.mockClear();
   h.audioStart.mockClear();
   h.audioStop.mockClear();
@@ -1610,4 +1618,245 @@ it('returns structured disabled capabilities for relay probes while keeping non-
   expect(writeSpy).toHaveBeenCalledWith('remoteDesktopEnabled', false);
   expect(notifyRemoteDesktopEnabled).toHaveBeenNthCalledWith(1, true);
   expect(notifyRemoteDesktopEnabled).toHaveBeenNthCalledWith(2, false);
+});
+
+// GNOME Wayland system audio parity with X11/Windows (aligned with #13931):
+// advertises systemAudio only when GNOME capture is ready and pw-record exists,
+// keeping pure Portal Wayland unchanged and probing pw-record flags asynchronously.
+it.each([
+  { mode: 'gnome-ready', gnomeSession: true, gnomeReady: true, linuxAudio: true, expected: true },
+  { mode: 'gnome-no-pw', gnomeSession: true, gnomeReady: true, linuxAudio: false, expected: false },
+  { mode: 'gnome-unready', gnomeSession: true, gnomeReady: false, linuxAudio: true, expected: false },
+  { mode: 'portal-wayland', gnomeSession: false, gnomeReady: false, linuxAudio: true, expected: false },
+])(
+  'advertises Wayland systemAudio only for ready GNOME sessions with PipeWire ($mode -> $expected)',
+  async ({ gnomeSession, gnomeReady, linuxAudio, expected }) => {
+    const platform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    try {
+      h.wayland = true;
+      h.hyprland = false;
+      h.gnomeSession = gnomeSession;
+      h.gnomeReady = gnomeReady;
+      h.linuxAudio = linuxAudio;
+      const settings = await import('../../device-link/settings-store.desktop');
+      vi.spyOn(settings, 'readDeviceLinkSettings').mockReturnValue({
+        remoteDesktopEnabled: true,
+        remoteControlEnabled: true,
+      } as ReturnType<typeof settings.readDeviceLinkSettings>);
+      expect((await h.deps.capabilities()).systemAudio).toBe(expected);
+      expect(h.probeRawOutputArgs).toHaveBeenCalledTimes(expected ? 1 : 0);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform });
+    }
+  },
+);
+
+// GNOME Wayland system audio security boundary: reuses lease-bound PipeWire capture
+// and logind lock polling, never grants Chromium loopback, avoids sync audio probe I/O
+// in NATIVE_AUDIO IPC, stops on lock/lease end, and resumes only after verified unlock.
+it('gates GNOME Wayland PipeWire audio on logind lock transitions, powerMonitor, and lease lifetime without loopback', async () => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  try {
+    h.wayland = true;
+    h.hyprland = false;
+    h.gnomeSession = true;
+    h.gnomeReady = true;
+    h.linuxAudio = true;
+    h.graphicalSession = true;
+    const pending = h.deps.offer(
+      { lease: 'lease', display: { id: 'gnome:eDP-1' } },
+      'sdp',
+      { audio: true },
+      true,
+      'gnome-audio-lock',
+    );
+    h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+    await flush();
+    const command = h.owner.send.mock.calls.at(-1)[1];
+    expect(command).toMatchObject({
+      op: 'offer',
+      nativeCapture: true,
+      continuousNativeCapture: true,
+      nativeAudio: true,
+    });
+    expect(command.sourceId).toBeUndefined();
+    expect(h.probeRawOutputArgs).toHaveBeenCalledOnce();
+    expect(h.logindUnlocked).toHaveBeenCalledWith({ XDG_SESSION_ID: '2' }, true);
+    expect(h.audioStart).toHaveBeenCalledOnce();
+
+    // Never grant Chromium loopback audio even if a display media request arrives.
+    const grant = h.owner.session.setDisplayMediaRequestHandler.mock.calls[0][0];
+    const respond = vi.fn();
+    grant({ frame: h.owner.mainFrame, videoRequested: true, audioRequested: true }, respond);
+    expect(respond).toHaveBeenLastCalledWith({});
+
+    h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
+    await pending;
+
+    const read = h.handlers.get(DESKTOP_LOCAL.NATIVE_AUDIO);
+    // Hot-path NATIVE_AUDIO IPC must not perform synchronous supportsLinuxAudio() probing.
+    h.supportsLinuxAudio.mockClear();
+    await expect(read(event(), 'lease')).resolves.toHaveLength(8);
+    expect(h.supportsLinuxAudio).not.toHaveBeenCalled();
+
+    // Logind lock stops audio immediately without needing Electron lock events.
+    h.audioStop.mockClear();
+    h.logindUnlocked.mockResolvedValue(false);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(h.audioStop).toHaveBeenCalledOnce();
+    expect(h.owner.send.mock.calls.at(-1)[1]).toMatchObject({
+      op: 'capture-reset',
+      lease: 'lease',
+      nativeAudio: false,
+    });
+    await expect(read(event(), 'lease')).rejects.toThrow('PERMISSION_DENIED');
+
+    // Verified logind unlock resumes capture and notifies the capture host.
+    h.logindUnlocked.mockResolvedValue(true);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(h.audioStart).toHaveBeenCalledTimes(2);
+    expect(h.owner.send.mock.calls.at(-1)[1]).toMatchObject({
+      op: 'capture-reset',
+      lease: 'lease',
+      nativeAudio: true,
+    });
+    await expect(read(event(), 'lease')).resolves.toHaveLength(8);
+
+    // powerMonitor lock stops audio immediately; unlock only resumes when logind confirms unlocked.
+    h.audioStop.mockClear();
+    h.audioStart.mockClear();
+    h.logindUnlocked.mockResolvedValue(false);
+    h.powerHandlers.get('lock-screen')!();
+    expect(h.audioStop).toHaveBeenCalledOnce();
+    h.powerHandlers.get('unlock-screen')!();
+    await flush();
+    expect(h.audioStart).not.toHaveBeenCalled();
+    h.logindUnlocked.mockResolvedValue(true);
+    h.powerHandlers.get('unlock-screen')!();
+    await flush();
+    expect(h.audioStart).toHaveBeenCalledOnce();
+    expect(h.owner.send.mock.calls.at(-1)[1]).toMatchObject({
+      op: 'capture-reset',
+      lease: 'lease',
+      nativeAudio: true,
+    });
+
+    // Ending the lease stops capture, rejects further IPC reads, and stops lock polling.
+    const owner = h.owner;
+    h.audioStop.mockClear();
+    h.deps.stopVideo();
+    expect(h.audioStop).toHaveBeenCalledOnce();
+    await expect(read(event(owner), 'lease')).rejects.toThrow('PERMISSION_DENIED');
+    const checks = h.logindUnlocked.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(h.logindUnlocked).toHaveBeenCalledTimes(checks);
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
+});
+
+// Fail-closed discovery on GNOME Wayland: both 'unavailable' and a rejected logind
+// probe keep audio off until rediscovery finds an active unlocked session.
+it.each(['unavailable', 'throw'] as const)(
+  'keeps GNOME Wayland audio off when session discovery returns %s and resumes after recovery',
+  async (failure) => {
+    const platform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    try {
+      h.wayland = true;
+      h.hyprland = false;
+      h.gnomeSession = true;
+      h.gnomeReady = true;
+      h.linuxAudio = true;
+      h.graphicalSession = failure;
+      const pending = h.deps.offer(
+        { lease: 'lease', display: { id: 'gnome:eDP-1' } },
+        'sdp',
+        { audio: true },
+        true,
+        `gnome-audio-rediscover-${failure}`,
+      );
+      h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+      await flush();
+      const command = h.owner.send.mock.calls.at(-1)[1];
+      h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
+      await pending;
+
+      const read = h.handlers.get(DESKTOP_LOCAL.NATIVE_AUDIO);
+      expect(h.audioStart).not.toHaveBeenCalled();
+      await expect(read(event(), 'lease')).rejects.toThrow('PERMISSION_DENIED');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(h.audioStart).not.toHaveBeenCalled();
+
+      h.graphicalSession = true;
+      await vi.advanceTimersByTimeAsync(250);
+      expect(h.logindUnlocked).toHaveBeenCalledWith({ XDG_SESSION_ID: '2' }, true);
+      expect(h.audioStart).toHaveBeenCalledOnce();
+      expect(h.owner.send.mock.calls.at(-1)[1]).toMatchObject({
+        op: 'capture-reset',
+        lease: 'lease',
+        nativeAudio: true,
+      });
+      await expect(read(event(), 'lease')).resolves.toHaveLength(8);
+      h.deps.stopVideo();
+    } finally {
+      Object.defineProperty(process, 'platform', { value: platform });
+    }
+  },
+);
+
+// Non-GNOME/non-Hyprland Portal Wayland must stay unchanged: no systemAudio capability,
+// no PipeWire start, no Chromium loopback grant, and NATIVE_AUDIO IPC stays denied.
+it('keeps pure Portal Wayland without system audio, PipeWire capture, or loopback grants', async () => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  try {
+    h.wayland = true;
+    h.hyprland = false;
+    h.gnomeSession = false;
+    h.gnomeReady = false;
+    h.linuxAudio = true;
+    const settings = await import('../../device-link/settings-store.desktop');
+    vi.spyOn(settings, 'readDeviceLinkSettings').mockReturnValue({
+      remoteDesktopEnabled: true,
+      remoteControlEnabled: true,
+    } as ReturnType<typeof settings.readDeviceLinkSettings>);
+    expect((await h.deps.capabilities()).systemAudio).toBe(false);
+
+    const pending = h.deps.offer(
+      { lease: 'lease', display: { id: 'wayland-portal' } },
+      'sdp',
+      { audio: true },
+      false,
+      'portal-no-audio',
+    );
+    h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+    await flush();
+    const frameRequest = h.owner.send.mock.calls.find(
+      ([, msg]: [unknown, DesktopHostCommand]) => msg.op === 'frame',
+    )![1];
+    h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), frameRequest.id, 'anBlZw==');
+    await flush();
+    const offerCommand = h.owner.send.mock.calls.find(
+      ([, msg]: [unknown, DesktopHostCommand]) => msg.op === 'offer',
+    )![1];
+    expect(offerCommand).toMatchObject({ op: 'offer', portalCapture: true });
+    expect(offerCommand.nativeAudio).toBeUndefined();
+    expect(h.audioStart).not.toHaveBeenCalled();
+
+    const grant = h.owner.session.setDisplayMediaRequestHandler.mock.calls[0][0];
+    const respond = vi.fn();
+    grant({ frame: h.owner.mainFrame, videoRequested: true, audioRequested: true }, respond);
+    expect(respond).toHaveBeenLastCalledWith({});
+
+    h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), offerCommand.id, 'answer');
+    await pending;
+    await expect(h.handlers.get(DESKTOP_LOCAL.NATIVE_AUDIO)(event(), 'lease')).rejects.toThrow(
+      'PERMISSION_DENIED',
+    );
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
 });
