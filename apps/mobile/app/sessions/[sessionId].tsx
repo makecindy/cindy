@@ -5,9 +5,7 @@ import { companionWallpaperKey, useWallpaper } from '@/theme/wallpaper';
 import { ProjectSettingsSheet } from '@/session/ProjectSettingsSheet';
 import { useRemoteProjectAliases } from '@/session/remoteProjectAliases';
 import { projectAliasComparisonKey, projectDirectoryName } from '@cindy/maker-shared/project-alias-sync';
-import { captureMobileRemoteControlScope } from '@/device-link/accessRevoked';
 import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
-import { patchSessionWithDeleteTarget } from '@cindy/maker-shared/device-link-contract';
 import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { playHaptic } from '@/platform/haptics';
@@ -10863,6 +10861,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   ) => {
     const session = currentSession;
     if (!deviceId || !session) return;
+    if (patch.status === 'deleted') {
+      return patchSessionFromList(session, patch, undefined, goBackToHome).catch((err: unknown) => {
+        if (isRemoteSessionDeletionUnknown(err)) Alert.alert(t('session.screen.deleteUnconfirmed'));
+        else Alert.alert(t('session.screen.operationFailed'), humanizeRemoteError(err));
+      });
+    }
     if (patch.status === 'archived') {
       // 列表与详情共用预览、确认、写序与失败回滚；只在实际提交时退出详情。
       const isCurrent = () => sessionSubscriptionIdentityRef.current === sessionSubscriptionIdentity;
@@ -10880,15 +10884,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     // 同一解析):re-link 后两者可能不同,按路由 id 落 shard 会让归档移行落空、回滚插错 shard。
     const { rpcDeviceId, shardId } = resolveSessionWriteDevices(sessionId, session, deviceId)
       ?? { rpcDeviceId: deviceId, shardId: deviceId };
-    const leavesDetailScreen = patch.status === 'deleted';
-    const deletionCurrent = leavesDetailScreen ? captureMobileRemoteControlScope(rpcDeviceId) : () => true;
-    if (!deletionCurrent()) return;
-    const deleteTarget = leavesDetailScreen
-      ? session.sideChatPromoted ? 'task' : session.source === 'side-chat' ? 'side-chat' : undefined
-      : undefined;
-    if (leavesDetailScreen) {
-      goBackToHome();
-    }
     // 写序登记、出网链路、对账/回滚全部对齐首页字段级契约(review P1/P2 多轮:守卫
     // 是跨页面单例,粒度必须与首页一致):writeGuardFields 登记(delete/archive 移行
     // 写取代全字段),retryPatchWhileLatest 让位屏障 + preSend 发送点断言 + 瞬时重试,
@@ -10902,18 +10897,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       try {
         const updated = await withNewSessionCreationRemoval(sessionId, rpcDeviceId, patch.status,
           () => sessionMetaWriteQueue.enqueue(sessionId, fields, () => retryPatchWhileLatest(
-          () => write.isLatest() && deletionCurrent(),
+          write.isLatest,
           // preSend:重连等待(最长 1.5s)之后、真正出网之前再查一次让位——本页同
           // 字段连续两次操作时,前笔在等待中被取代不得再发出(review P2)。
-          (assertStillLatest) => patchSessionWithDeleteTarget(patch, deleteTarget, body => invoke<RemoteSession>(
+          (assertStillLatest) => invoke<RemoteSession>(
             rpcDeviceId,
             'local-db:sessions:patch-meta',
-            [sessionId, body],
+            [sessionId, patch],
             { preSend: assertStillLatest },
-          )),
-          patch.status === 'deleted' ? 1 : undefined,
-        )), () => write.isLatest() && deletionCurrent());
-        if (updated && write.isLatest() && deletionCurrent()) {
+          ),
+        )), write.isLatest);
+        if (updated && write.isLatest()) {
           // 字段级对账 + updatedAt 单调下限(同首页):整对象覆盖会冲掉其它字段
           // 上并发写的乐观值。
           const currentUpdatedAt = remoteSessionStore.getSessions()
@@ -10925,19 +10919,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           );
           // 与首页成功分支同口径(review P1):在途期间被遮的同字段外部更新可能晚于
           // 本机写落库——回包是旧值,命中遮蔽留痕即 reseed 收敛。
-          if (sessionPendingWrites.consumeMaskedPush(sessionId, fields) && patch.status !== 'deleted') {
+          if (sessionPendingWrites.consumeMaskedPush(sessionId, fields)) {
             remoteSessionStore.requestReseed(shardId);
           }
         }
       } catch (err) {
-        if (!deletionCurrent()) return;
         if (write.isLatest()) {
-          if (fields.includes('status') && patch.status !== 'deleted' && isExplicitRemoteNotFoundError(err)) {
+          if (fields.includes('status') && isExplicitRemoteNotFoundError(err)) {
             // A cached mobile row can outlive its desktop session. An exact
             // NOT_FOUND proves that the remote row is gone, so retire the
             // local mirror instead of restoring a row that can never sync.
             remoteSessionStore.applySessionPatch(shardId, sessionId, { status: 'deleted' });
-            if (!leavesDetailScreen) goBackToHome();
+            goBackToHome();
             return;
           }
           if (fields.includes('status')) {
@@ -10964,12 +10957,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         }
         // 无论是否最新写都 reseed:回滚可能吞并行结果 / 被遮的外部值 / 被让位前笔
         // 污染的快照值(与首页失败分支同口径);离线时 reseed 失败无害。
-        if (patch.status === 'deleted' && isRemoteSessionDeletionUnknown(err)) {
-          Alert.alert(t('session.screen.deleteUnconfirmed'));
-        } else {
-          remoteSessionStore.requestReseed(shardId);
-          Alert.alert(t('session.screen.operationFailed'), humanizeRemoteError(err));
-        }
+        remoteSessionStore.requestReseed(shardId);
+        Alert.alert(t('session.screen.operationFailed'), humanizeRemoteError(err));
       } finally {
         releasePending();
       }

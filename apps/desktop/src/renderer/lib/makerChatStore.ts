@@ -891,6 +891,7 @@ export interface AgentStatus {
   /** Model-picker metadata is replaceable until a runtime snapshot arrives. */
   contextWindowFromRuntime?: boolean;
   isRunning: boolean;
+  manualCompact?: boolean;
   startedAt: number | null;
   /**
    * Start clock of the turn that is current. Written to that turn's own
@@ -8388,6 +8389,7 @@ function handleStatusUpdate(
       contextWindow: cw,
       contextWindowFromRuntime: hasContextSnapshot || state.agentStatus.contextWindowFromRuntime,
       isRunning: update.isRunning,
+      ...(update.isRunning && update.manualCompact === true ? { manualCompact: true } : {}),
       startedAt,
       lastStartedAt,
       ...mergeLiveGenerationStatus(isTurnStart, update, state.agentStatus),

@@ -423,12 +423,15 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   /** A REST response cannot overwrite a newer WebSocket directory event. */
   async refreshDirectory(): Promise<void> {
     const client = this.options.client, revision = this.directoryRevision, generation = this.generation;
-    if (this.closed || !this.uplink || this.refreshingDirectory || !client.directory) return;
+    if (this.closed || !this.uplink || this.refreshingDirectory || (!client.directorySnapshot && !client.directory)) return;
     this.refreshingDirectory = true;
     try {
-      const devices = await client.directory(); this.options.assertCurrent?.();
+      const snapshot = client.directorySnapshot
+        ? await client.directorySnapshot()
+        : { devices: await client.directory!() };
+      this.options.assertCurrent?.();
       if (!this.closed && this.uplink && this.options.client === client && this.generation === generation && this.directoryRevision === revision) {
-        this.updateDirectory(devices);
+        this.updateDirectory(snapshot.devices, true, snapshot.delegations);
       }
     } finally { this.refreshingDirectory = false; }
   }
