@@ -1,8 +1,9 @@
 import * as nodeModule from 'node:module';
 import { isMainThread } from 'node:worker_threads';
+import { useSynchronousHooks } from '../loaders/hook-mode.mjs';
 
 if (isMainThread) {
-  if (typeof nodeModule.registerHooks === 'function') nodeModule.registerHooks({ resolve, load });
+  if (useSynchronousHooks) nodeModule.registerHooks({ resolve, load });
   else nodeModule.register(import.meta.url);
 }
 const queue = new URL('../agent/input-queue.mjs', import.meta.url).href;

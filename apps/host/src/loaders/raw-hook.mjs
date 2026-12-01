@@ -19,6 +19,9 @@ function mapResult(result, project) {
 }
 
 export function resolve(specifier, context, nextResolve) {
+  // createRequire (including frozen CommonJS migration companions) must stay
+  // on tsx's require path, rather than acquiring the ESM identity used below.
+  if (context.conditions?.includes('require')) return nextResolve(specifier, context);
   if (specifier.startsWith('.') && /\.(?:ts|tsx|js)$/.test(specifier)) {
     const target = new URL(specifier, context.parentURL);
     if (target.protocol === 'file:' && target.pathname.includes('/apps/desktop/')) {
@@ -75,6 +78,7 @@ export async function load(url, context, nextLoad) {
 }
 
 export function loadSync(url, context, nextLoad) {
+  if (context.format === 'commonjs' || context.format === 'commonjs-typescript') return nextLoad(url, context);
   const target = loadTarget(url);
   if (target.raw) return rawModule(readFileSync(target.file, 'utf8'));
   if (target.desktop) return desktopModule(readFileSync(target.file, 'utf8'), fileURLToPath(url), transformSync);
