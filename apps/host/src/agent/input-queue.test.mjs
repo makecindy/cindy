@@ -1555,10 +1555,13 @@ function attachmentHarness(t, queueOverrides = {}) {
   const ingest = createMediaIngest({ blobStore, withMediaRefCompensation: journal.withMediaRefCompensation });
   // Remote attachments arrive as relay references; the transfer is a port so the
   // test records what the Host would download and reclaim without object storage.
-  const transfers = { downloads: [], removals: [] };
+  const transfers = { downloads: [], removals: [], onDownload: null };
   const mediaTransfer = {
-    async downloadToFile(key, destination, integrity) {
-      transfers.downloads.push({ key, destination, integrity });
+    async downloadToFile(key, destination, integrity, onProgress, signal) {
+      transfers.downloads.push({ key, destination, integrity, signal });
+      if (transfers.onDownload) {
+        return await transfers.onDownload({ key, destination, integrity, onProgress, signal });
+      }
       writeFileSync(destination, attachmentPng);
     },
     async removeRemote(key) { transfers.removals.push(key); },
@@ -10138,6 +10141,51 @@ test('Host refuses peer attachment tickets instead of reporting a malformed refe
     chatMessage: { clientId: 'peer-1', role: 'user', content: 'see it' },
     files: [{ path: ref, name: 'peer.png', category: 'image', ext: '.png' }],
     persistedContent: JSON.stringify({ text: 'see it', images: [{ url: ref }], files: [] }) }),
+  { code: 'UNSUPPORTED_CAPABILITY' });
+  assert.equal(h.transfers.downloads.length, 0);
+});
+
+// Unit, #14038: stop() must abort an in-flight remote attachment download
+// immediately through AbortSignal rather than blocking on the transfer.
+test('stop aborts an in-flight remote OSS attachment download immediately', async t => {
+  const h = attachmentHarness(t);
+  let started;
+  const downloadStarted = new Promise(resolve => { started = resolve; });
+  let aborted = false;
+  h.transfers.onDownload = ({ signal }) => new Promise((_resolve, reject) => {
+    assert.ok(signal instanceof AbortSignal);
+    started();
+    signal.addEventListener('abort', () => {
+      aborted = true;
+      reject(signal.reason ?? new Error('aborted'));
+    }, { once: true });
+  });
+  const sha256 = createHash('sha256').update(attachmentPng).digest('hex');
+  const ref = buildAttachmentOssRef({ ossKey: 'cindy/device-link/owner-1/slow.png', mimeType: 'image/png',
+    originalName: 'slow.png', size: attachmentPng.length, sha256 });
+  const pending = h.queue.enqueue('remote-abort', { clientId: 'abort-1', text: 'slow image',
+    chatMessage: { clientId: 'abort-1', role: 'user', content: 'slow image' },
+    files: [{ path: ref, name: 'slow.png', category: 'image', ext: '.png' }],
+    persistedContent: JSON.stringify({ text: 'slow image', images: [{ url: ref }], files: [] }) });
+  await downloadStarted;
+  await h.queue.stop('remote-abort');
+  assert.equal(aborted, true);
+  await assert.rejects(pending, /input cancelled before acceptance/);
+});
+
+// Unit, #14038: Agent-Net encrypted media keys must fail closed with
+// UNSUPPORTED_CAPABILITY on Host instead of collapsing into INTERNAL.
+test('Host refuses Agent-Net media keys with UNSUPPORTED_CAPABILITY', async t => {
+  const h = attachmentHarness(t);
+  const sha256 = createHash('sha256').update(attachmentPng).digest('hex');
+  const ref = buildAttachmentOssRef({
+    ossKey: `agent-net-v3/personal/net-1/-/obj-1/${sha256}/image%2Fpng`,
+    mimeType: 'image/png', originalName: 'an3.png', size: attachmentPng.length, sha256,
+  });
+  await assert.rejects(h.queue.enqueue('agent-net-attachment', { clientId: 'an3-1', text: 'encrypted',
+    chatMessage: { clientId: 'an3-1', role: 'user', content: 'encrypted' },
+    files: [{ path: ref, name: 'an3.png', category: 'image', ext: '.png' }],
+    persistedContent: JSON.stringify({ text: 'encrypted', images: [{ url: ref }], files: [] }) }),
   { code: 'UNSUPPORTED_CAPABILITY' });
   assert.equal(h.transfers.downloads.length, 0);
 });
