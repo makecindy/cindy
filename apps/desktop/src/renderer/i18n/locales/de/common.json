@@ -12928,6 +12928,8 @@
         "inviteLink": "Einladungslink",
         "pasteLink": "Einladungslink einfügen…",
         "invitedBy": "Eingeladen von {{name}}",
+        "publicGroup": "Öffentliche Gruppe: Jeder mit diesem Link kann beitreten",
+        "publicAddressHint": "Das ist der öffentliche Link der Gruppe. Alle Mitglieder teilen denselben.",
         "copyLink": "Einladungslink kopieren",
         "copied": "Einladungslink kopiert",
         "createLink": "Einladungslink erstellen",

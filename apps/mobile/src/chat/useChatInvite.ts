@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { randomUUID } from 'expo-crypto';
-import { parseChatInvitationShareId, parseChatInvitationToken } from '@cindy/device-link';
+import { parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '@cindy/device-link';
 import { resolveChatInviteShare } from './chatInviteShare';
 import { parseChatInviteLink } from './chatInviteIntent';
 import { useChatClient } from './useChatServer';
@@ -52,10 +52,12 @@ export function useChatInvite(props: ChatInviteSheetProps) {
   const run = async (accept: boolean) => {
     if (request.current || !interactive()) return;
     if (!api.enabled) { setState({ owner: api.owner, phase: 'error', error: 'auth' }); return; }
-    let token = parseChatInvitationToken(target.current);
-    const shareId = parseChatInvitationShareId(target.current);
+    // A group's public address needs no token: the address itself is previewed and joined.
+    const address = parseGroupPublicAddress(target.current);
+    let token = address ? `cindy://public-group/${address}` : parseChatInvitationToken(target.current);
+    const shareId = address ? null : parseChatInvitationShareId(target.current);
     if (!token && !shareId) { setState({ owner: api.owner, phase: 'error', error: 'format' }); return; }
-    if (!accept) callbacks.current.onTargetChange?.(shareId ? target.current : `cindy://chat-invite/${token}`);
+    if (!accept) callbacks.current.onTargetChange?.(address ? token! : shareId ? target.current : `cindy://chat-invite/${token}`);
     // Existing members see their status first; opening never accepts the invitation again.
     if (accept && state.phase === 'preview' && state.owner === api.owner && state.preview?.joined && api.current()) {
       receipt.current = { owner: api.owner, groupId: state.preview.groupId };

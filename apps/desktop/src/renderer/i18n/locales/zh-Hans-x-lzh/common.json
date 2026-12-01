@@ -12878,6 +12878,8 @@
         "inviteLink": "邀帖",
         "pasteLink": "贴邀请链接…",
         "invitedBy": "{{name}} 邀君入群",
+        "publicGroup": "公群：持此链者皆可入",
+        "publicAddressHint": "此乃本群公开之址，众人所分享者皆同一链。",
         "copyLink": "录邀请链接",
         "copied": "邀请链接已录",
         "createLink": "生邀请链接",

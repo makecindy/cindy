@@ -792,6 +792,8 @@ export interface BotGroupSummary {
   archived?: boolean;
   migrationPending?: boolean;
   canInvite?: boolean;
+  /** The group's live public address (`<shareBaseUrl>/g/<address>`); every member may share it. Absent on older hosts and servers. */
+  publicAddress?: string;
   /** Legacy wire field; new hosts always return false and new clients ignore it. */
   canStopAll?: boolean;
   /** Host enforces companion ownership / public Cindy requester isolation, including legacy scopes. */
@@ -1351,9 +1353,13 @@ export interface BotGroupMessageReaders {
   readers: BotGroupMessageReader[];
 }
 export interface ChatInvitePreview {
-  groupId: string; name: string; inviterName: string; expiresAt: string | null; joined: boolean;
+  groupId: string; name: string; expiresAt: string | null; joined: boolean;
+  /** Who created a personal invitation link; absent for a group's public address. */
+  inviterName?: string;
   /** Omitted by old servers, whose links remain dated and single-use. */
   reusable?: boolean;
+  /** Set when the link is the group's own public address (`<shareBaseUrl>/g/<address>`) rather than someone's invitation. */
+  publicAddress?: string;
 }
 export type ChatGroupAction =
   | { type: 'read'; messageId: string; conversationKind?: 'direct' }
@@ -1417,7 +1423,8 @@ export interface ChatServerApi {
   readers(input: { groupId: string; messageId: string }): Promise<ChatServerResult<{ readers: BotGroupMessageReaders }>>;
   /** Read-only: who added one emoji to a message. Names use the group member projection. */
   reactors(input: { groupId: string; messageId: string; emoji: string }): Promise<ChatServerResult<{ reactors: ChatReactor[] }>>;
-  createInvite(input: { groupId: string; clientId: string }): Promise<ChatServerResult<{ link: string; expiresAt: string | null; reusable?: boolean }>>;
+  /** Returns the group's public address instead of a personal link when the group has one (`publicAddress: true`; it cannot be revoked here). */
+  createInvite(input: { groupId: string; clientId: string }): Promise<ChatServerResult<{ link: string; expiresAt: string | null; reusable?: boolean; publicAddress?: boolean }>>;
   revokeInvite(input: { groupId: string; link: string; clientId: string }): Promise<ChatServerResult<{ revoked: true }>>;
   previewInvite(input: { link: string }): Promise<ChatServerResult<ChatInvitePreview>>;
   acceptInvite(input: { link: string; clientId: string }): Promise<ChatServerResult<{ groupId: string }>>;

@@ -1,5 +1,5 @@
 import {
-  attachmentPlaceholder, bodyBlocks, bodyText, chatAttachmentName, chatGroupCapabilities, chatId as id, chatMediaNames, createChatGroupProjection, displayText,
+  attachmentPlaceholder, bodyBlocks, bodyText, chatAttachmentName, chatGroupCapabilities, chatGroupPublicAddress, chatId as id, chatMediaNames, createChatGroupProjection, displayText,
   createChatGroupManagement, groupActionInput, groupCreateInput, groupMembersInput, groupUpdateInput,
   isGroupRoom, projectThreadShare, readChatActors, readChatMe, groupAssistantId, createChatIdentityCache,
   readChatMessages, readChatRooms, readChatSnapshot, type Actor, type Member, type Message, type Room, type Snapshot,
@@ -22,7 +22,7 @@ import { t } from '../i18n.desktop.js';
 import { readFile as readMedia } from '../cindy-media/blobStore.desktop.js';
 import { getAccessToken, refresh } from '../authManager.js';
 import { retryAfterDeadline } from '@cindy/auth-client';
-import { parseChatInvitationShareId, parseChatInvitationToken } from '@cindy/device-link';
+import { parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '@cindy/device-link';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import { existsSync, readFileSync, promises as fsp } from 'node:fs';
 import { MIRROR_ATTACHMENT_MAX_BYTES } from '../companion-cloud/mirror.js';
@@ -315,6 +315,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   let supportsMentionAudiences = false;
   let supportsMemberMentionAll = false;
   let supportsMemberInvites = false;
+  let supportsPublicAddress = false;
   const personalList = createConversationListState();
   const attentionGroups = new Set<string>();
   const clearGroupAttention = (roomId: string) => {
@@ -409,7 +410,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const groupCapabilities = () => ({
     supportsListRemoval, supportsDissolve, supportsMemberAvatar, supportsMessageReaders, supportsNotificationSettings,
     supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory,
-    groupAssistant: assistantActorId !== null,
+    groupAssistant: assistantActorId !== null, supportsPublicAddress,
   });
   /** Where a group's work happens on this computer (`groupProjectFolder.ts`, bot-group-chat.md §7.5). */
   const projectFolders = createGroupProjectFolders({
@@ -1071,6 +1072,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       supportsMentionAudiences = groupCaps.supportsMentionAudiences;
       supportsMemberMentionAll = groupCaps.supportsMemberMentionAll;
       supportsMemberInvites = groupCaps.supportsMemberInvites;
+      supportsPublicAddress = groupCaps.supportsPublicAddress;
       groupDiscussionParity = me.capabilities?.groupDiscussionParity === 1;
       independentReplies = groupCaps.independentReplies;
       singleSpeaker = me.capabilities?.groupSingleSpeaker === 1;
@@ -3042,7 +3044,11 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }),
     createInvite: input => result(async () => {
       const i = z.object({ groupId: id, clientId: operationId }).parse(input);
-      const actor = invitationActor(await groupSnapshot(i.groupId));
+      const snapshot = await groupSnapshot(i.groupId);
+      // A group with a public address is always shared by it, under this edition's share site.
+      const address = chatGroupPublicAddress(snapshot.room, supportsPublicAddress);
+      if (address) return { link: `${chatInviteShareBase()}/g/${address}`, expiresAt: null, reusable: true, publicAddress: true };
+      const actor = invitationActor(snapshot);
       if (!actor) throw new Error('ROLE_REQUIRED');
       chatInviteShareBase();
       const invite = inviteResponse(z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/), ...inviteFields }).refine(validInvite),
@@ -3053,6 +3059,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }),
     revokeInvite: input => result(async () => {
       const i = z.object({ groupId: id, link: z.string(), clientId: z.string().uuid() }).strict().parse(input);
+      // A public address is managed by Cindy, not revoked from a member's dialog.
+      if (parseGroupPublicAddress(i.link)) throw new Error('INVALID_INPUT');
       const token = await inviteToken(i.link);
       const actor = invitationActor(await groupSnapshot(i.groupId));
       if (!actor) throw new Error('ROLE_REQUIRED');
@@ -3066,9 +3074,18 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         throw error;
       }
     }),
-    previewInvite: input => result(async () => inviteResponse(invitePreview, await api('/invite-links/preview', 'POST', { token: await inviteToken(input.link) }, undefined, false, 200))),
+    previewInvite: input => result(async () => {
+      const address = parseGroupPublicAddress(input.link);
+      if (!address) return inviteResponse(invitePreview, await api('/invite-links/preview', 'POST', { token: await inviteToken(input.link) }, undefined, false, 200));
+      const preview = inviteResponse(z.object({ groupId: id, name: z.string(), joined: z.boolean() }),
+        await api('/public-addresses/preview', 'POST', { address }, undefined, false, 200));
+      return { ...preview, expiresAt: null, reusable: true, publicAddress: address };
+    }),
     acceptInvite: input => result(async () => {
-      const room = await api<{ groupId: string }>('/invite-links/accept', 'POST', { token: await inviteToken(input.link), operationId: operationId.parse(input.clientId) });
+      const address = parseGroupPublicAddress(input.link);
+      const room = address
+        ? await api<{ groupId: string }>('/public-addresses/join', 'POST', { address, operationId: operationId.parse(input.clientId) })
+        : await api<{ groupId: string }>('/invite-links/accept', 'POST', { token: await inviteToken(input.link), operationId: operationId.parse(input.clientId) });
       rooms.delete(room.groupId); subscribe(room.groupId); changed(room.groupId); return room;
     }),
   };

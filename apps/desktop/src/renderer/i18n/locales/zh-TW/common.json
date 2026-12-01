@@ -12878,6 +12878,8 @@
         "inviteLink": "邀請連結",
         "pasteLink": "貼上邀請連結…",
         "invitedBy": "{{name}} 邀請你加入",
+        "publicGroup": "公開群：任何人都能憑這個連結加入",
+        "publicAddressHint": "這是本群的公開地址，所有成員分享的都是同一個連結。",
         "copyLink": "複製邀請連結",
         "copied": "已複製邀請連結",
         "createLink": "產生邀請連結",

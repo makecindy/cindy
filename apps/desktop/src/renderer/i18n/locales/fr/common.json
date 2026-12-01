@@ -13034,6 +13034,8 @@
         "inviteLink": "Lien d'invitation",
         "pasteLink": "Coller le lien d'invitation…",
         "invitedBy": "Invité par {{name}}",
+        "publicGroup": "Groupe public : toute personne disposant de ce lien peut rejoindre",
+        "publicAddressHint": "Voici le lien public du groupe. Tous les membres partagent le même.",
         "copyLink": "Copier le lien d'invitation",
         "copied": "Lien d'invitation copié",
         "createLink": "Créer un lien d'invitation",
