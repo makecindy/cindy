@@ -1143,6 +1143,7 @@ export const BOT_GROUP_REMOTE_RESOURCE_KIND = 'bot-group';
 export const BOT_GROUP_CHAT_PRIMITIVE = 'bot-group-chat';
 /** Controllers declaring this primitive can render a group timeline without offering Agent execution. */
 export const BOT_GROUP_READ_ONLY_PRIMITIVE = 'bot-group-chat-read-only';
+export const BOT_GROUP_EXECUTION_PRIMITIVE = 'bot-group-chat-execution';
 /** Collection item link to each member (`teammates` resource), in member order. */
 export const BOT_GROUP_MEMBER_LINK_REL = 'member';
 

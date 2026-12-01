@@ -71,6 +71,10 @@ export interface ChatExecutionCorePorts {
   readonly personalMask: boolean;
   readonly personalMaskTools: boolean;
   readonly companion?: Pick<CompanionCloudRuntime, 'receivePrivateReport' | 'isDirectRoom' | 'isShadowed' | 'installConfirmed' | 'kickMirror'>;
+  /** A Host may continue work it already leased after another device becomes home. */
+  mayRunClaimedActor?(actor: Actor): boolean;
+  /** A Host only stops the input that took the lease, even in a dedicated lane. */
+  abortClaimedInput?: (sessionId: string, inputClientId: string) => Promise<void>;
   readonly deliverToCanonical?: DeliverToCanonical;
   readonly onStepSettled?: (event: BotGroupStepSettledEvent) => void;
   localBot: (actorId: string) => { id: string; displayName: string; status: string; description?: string | null } | undefined;
@@ -82,9 +86,11 @@ export interface ChatExecutionCorePorts {
   groupRoom: (roomId: string) => Promise<string>;
   subscribe: (roomId: string, cursor: string) => void;
   changed: (roomId: string) => void;
-  wakeWork: (actorId: string) => void;
+  wakeWork: (actorId: string, settledRoomId: string) => void;
+  laneLookupSettled?(actorId: string): void;
   hasPlanning: (roomId: string) => boolean;
   replacePlanIntent: (roomId: string) => Promise<unknown>;
+  trackAutoContinueRoom?: (roomId: string, active: boolean) => void;
   quoteSnapshot: (roomId: string, messageId: string, members: Promise<Member[]>, direct: boolean) => Promise<BotGroupQuoteView>;
   projection: Pick<GroupProjection, 'memberName' | 'publicMemberName' | 'agentMemberName' | 'messageView' | 'isAssistant'>;
   workspaces: () => WorkspaceStore;
@@ -100,7 +106,7 @@ export interface ChatExecutionCorePorts {
   assistantSessionStore: Parameters<typeof createGroupAssistantTasks>[0]['store'];
   storedReply: GroupTaskCardsDeps['storedReply'];
   inputSender: GroupTaskCardsDeps['inputSender'];
-  registerToolAuthority: (sessionId: string, authority: GroupToolAuthority) => () => void;
+  registerToolAuthority: (sessionId: string, authority: GroupToolAuthority, inputClientId: string) => () => void;
   denyTool: () => GroupToolDenial;
 }
 
@@ -330,10 +336,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     running, textProgress, forgetRun, laneContext, failureCodes, recordLocalFailureDiagnostic,
     updateExecution, validateExecutionAuthority,
   });
-  const plans = createChatExecutionPlans(ports, (executionId, epoch) => {
+  function cancelLocalRun(executionId: string, epoch?: number) {
     const run = running.get(executionId);
     if (run && (epoch === undefined || run.execution.epoch === epoch)) return cancelExecution(run);
-  });
+  }
+  const plans = createChatExecutionPlans(ports, cancelLocalRun);
 
   /** A companion this installation runs: active here, homed on this computer, and not shadowed or unconfirmed. */
   const claimable = (a: Actor) => a.kind === 'bot' && !a.disabled && ports.localBot(a.id)?.status === 'active'
@@ -775,7 +782,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         isCurrent: () => live() && !run.settlement,
         validate: () => validateExecutionAuthority(run),
         onTaskCreated: created => void postTaskCard(run, s, threadRootId, created),
-      });
+      }, run.clientId);
       const words = bodyText(source).trim();
       let message = formatGroupRequest({ words, heading, background });
       run.mentionable = mentionableTeammates(s, execution.bot_id);
@@ -870,7 +877,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     resolveLane(run);
     try {
       const owned = ports.actors.find(actor => actor.id === execution.bot_id);
-      if (!owned || !claimable(owned)) throw new Error('MEMBER_UNAVAILABLE');
+      if (!owned || !(ports.mayRunClaimedActor?.(owned) ?? claimable(owned))) throw new Error('MEMBER_UNAVAILABLE');
       z.object({ access_mode: z.enum(['owner', 'chat', 'tools']), access_revision: z.number().int().positive() }).parse(execution);
       // Legacy event work must never create a lane or reach an Agent after upgrade.
       if (!ordinaryExecution(execution)) throw new Error('INVALID_EXECUTION_TRIGGER');
@@ -973,7 +980,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           validate: () => validateExecutionAuthority(run),
           onDenied: error => postCapabilityNotice(run, error.temporary ? 'GROUP_AUTHORIZATION_UNAVAILABLE' : 'GROUP_AUTHORIZATION_REQUIRED', threadRootId),
           onTaskCreated: task => void postTaskCard(run, s, threadRootId, task),
-        });
+        }, run.clientId);
         if (run.plan && run.workspace?.ownerSessionId) {
           const settings = workspaces().read(s.room.id)!;
           const key = `${run.plan.id}:${execution.access_mode}:${execution.access_revision}`;
@@ -1408,10 +1415,15 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   /** Keep a failed lane lookup local to this turn and retry with bounded backoff. */
   function resolveLane(run: Running) {
     if (run.lane || run.laneLookup || Date.now() < (run.laneLookupAfter ?? 0)) return;
-    run.laneLookup = executionLane(run.execution).then(value => { run.lane = value; }, () => {
+    run.laneLookup = executionLane(run.execution).then(value => {
+      run.lane = value;
+    }, () => {
       const failures = run.laneLookupFailures = (run.laneLookupFailures ?? 0) + 1;
       run.laneLookupAfter = Date.now() + Math.min(60_000, 2_000 * 2 ** Math.min(failures - 1, 5));
-    }).finally(() => { run.laneLookup = undefined; });
+    }).finally(() => {
+      run.laneLookup = undefined;
+      if (current() && running.get(run.execution.id) === run) ports.laneLookupSettled?.(run.execution.bot_id);
+    });
   }
   const runsOf = (botId: string) => [...running.values()].filter(run => run.execution.bot_id === botId);
   /**
@@ -1421,7 +1433,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   function forgetRun(run: Running) {
     running.delete(run.execution.id);
     const botId = run.execution.bot_id;
-    ports.wakeWork(botId);
+    ports.wakeWork(botId, run.execution.conversation_id);
     if (!runsOf(botId).length) return;
     const hints = queuedHints.get(botId) ?? new Map<string, WorkHint>();
     hints.set(`room:${run.execution.conversation_id}`, { roomId: run.execution.conversation_id });
@@ -1475,28 +1487,45 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
    * one in the main timeline or another Thread, while turns in one conversation stay in order. The
    * server offers the oldest work first, so this names each execution it may take.
    */
-  async function claimBesideRuns(actorId: string, runs: Running[], mayRequest: () => boolean = () => true) {
+  async function claimBesideRuns(actorId: string, runs: Running[], mayRequest: () => boolean = () => true,
+    batch?: { roomLimit: number; more: () => void }) {
     const assistant = !!ports.assistantActorId && actorId === ports.assistantActorId;
     const lanes = new Set(runs.map(run => run.lane));
     const hints = queuedHints.get(actorId) ?? new Map<string, WorkHint>();
     const rooms = new Set([...hints.values()].map(hint => hint.roomId));
     const swept = new Set<string>();
+    let workReadError: unknown;
     if (Date.now() >= (laneSweeps.get(actorId) ?? 0)) {
       laneSweeps.set(actorId, Date.now() + LANE_SWEEP_MS);
-      for (const run of runs) { rooms.add(run.execution.conversation_id); swept.add(run.execution.conversation_id); }
+      for (const run of runs) {
+        const roomId = run.execution.conversation_id;
+        if (batch && !rooms.has(roomId)) {
+          // A sweep deferred to the next batch must survive the current sweep's cooldown.
+          hints.set(`room:${roomId}`, { roomId });
+          queuedHints.set(actorId, hints);
+        }
+        rooms.add(roomId); swept.add(roomId);
+      }
     }
+    let scanned = 0;
     for (const room of [...rooms].sort()) {
       if (!mayRequest()) return;
       const observed = [...hints].filter(([, hint]) => hint.roomId === room);
       // Only notices still waiting out an empty claim: nothing to ask this room yet.
       if (assistant && !swept.has(room) && observed.every(([key]) => Date.now() < (emptyAssistantClaims.get(key)?.retryAt ?? 0))) continue;
+      if (batch && scanned >= batch.roomLimit) { batch.more(); break; }
+      scanned++;
       const retireHint = (key: string, hint: WorkHint) => { if (hints.get(key) === hint) hints.delete(key); };
       let rows: Execution[];
       try {
         rows = await workApi<Execution[]>(`/conversations/${room}/executions`);
       } catch (error) {
         // Left or removed from the room: its notices can never be taken, and the next rooms still are.
-        if (!(error instanceof ChatResponseError) || ![403, 404, 410].includes(error.status)) throw error;
+        if (!(error instanceof ChatResponseError) || ![403, 404, 410].includes(error.status)) {
+          if (!batch || (error instanceof ChatResponseError && !retryableResponse(error))) throw error;
+          workReadError ??= error;
+          continue;
+        }
         for (const [key, hint] of observed) retireHint(key, hint);
         if (assistant) forgetEmptyAssistantClaims(room);
         continue;
@@ -1522,7 +1551,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         if (!mayRequest()) return;
         if (assistant && checkedAt < (emptyAssistantClaims.get(row.id)?.retryAt ?? 0)) { waiting.push(row); continue; }
         let lane: string;
-        try { lane = await executionLane(row, true); } catch { continue; }
+        try { lane = await executionLane(row, true); }
+        catch (error) {
+          if (batch && (!(error instanceof ChatResponseError) || retryableResponse(error))) workReadError ??= error;
+          continue;
+        }
         if (lanes.has(lane)) { hints.delete(row.id); continue; }
         for (const candidate of [...waiting.filter(older => emptyAssistantClaims.get(older.id)?.lane === lane), row]) {
           if (lanes.has(lane)) { if (candidate === row) hints.delete(row.id); break; }
@@ -1544,6 +1577,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       }
     }
     if (!hints.size && queuedHints.get(actorId) === hints) queuedHints.delete(actorId);
+    if (workReadError !== undefined) throw workReadError;
   }
   const checking = new Set<Running>();
   const recheck = new Set<Running>();
@@ -1683,6 +1717,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     }
   }
 
+  function renewLeases() {
+    for (const run of running.values()) void checkLease(run);
+  }
+
   return {
     claim, claimable,
     acceptClaim(execution: Execution) {
@@ -1691,24 +1729,33 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       emptyAssistantClaims.delete(execution.id);
       void runExecution(execution);
     },
-    scan(actorId: string, mayRequest: () => boolean) {
-      return claimBesideRuns(actorId, runsOf(actorId), mayRequest);
+    scan(actorId: string, mayRequest: () => boolean, batch?: { roomLimit: number; more: () => void }) {
+      return claimBesideRuns(actorId, runsOf(actorId), mayRequest, batch);
     },
     clearWorkHints(actorId: string) { queuedHints.delete(actorId); },
     noteQueuedExecution, noteRoomWork,
     workStatus(actorId: string) {
       const runs = runsOf(actorId);
       for (const run of runs) resolveLane(run);
-      return { id: actorId, busy: runs.length > 0, ready: runs.every(run => run.lane) };
+      const nextLaneLookup = runs.reduce((next, run) => !run.lane && !run.laneLookup && run.laneLookupAfter !== undefined
+        ? Math.min(next, run.laneLookupAfter) : next, Infinity);
+      return { id: actorId, busy: runs.length > 0, ready: runs.every(run => run.lane), nextLaneLookup,
+        hasHints: Boolean(queuedHints.get(actorId)?.size) };
     },
     runLocation(executionId: string): Readonly<Pick<Running, 'started' | 'sessionId' | 'accepted' | 'clientId' | 'executor'>> | undefined {
       return running.get(executionId);
     },
+    activeRooms() { return new Set([...running.values()].map(run => run.execution.conversation_id)); },
+    cancelLocalRun,
     retrySettlements() {
       for (const run of running.values()) if (run.settlement) void deliverSettlement(run);
     },
+    renewLeases,
+    syncTaskCards: taskCards.sync,
+    hasFollowedTaskCards: taskCards.hasFollowedCards,
+    isTaskCardOpener: taskCards.isTaskCardOpener,
     heartbeat() {
-      for (const run of running.values()) void checkLease(run);
+      renewLeases();
       void taskCards.sync();
     },
     checkRoomLeases(roomId: string, mask?: 'own' | 'any') {
