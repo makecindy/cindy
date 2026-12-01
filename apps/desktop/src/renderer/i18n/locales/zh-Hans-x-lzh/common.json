@@ -7706,7 +7706,8 @@
           "wechat": "扫码以连汝之微信",
           "personal": "用汝自建之机器人"
         },
-        "companionDedicated": "伙伴专属：{{names}}"
+        "companionDedicated": "伙伴专属：{{names}}",
+        "companionBot": "伙伴专属之机器人"
       },
       "apps": {
         "telegram": "Telegram",
@@ -7727,9 +7728,14 @@
         "personalSetupHint": {
           "telegram": "于 BotFather 建机器人，填其令牌与汝之用户 ID。",
           "discord": "于 Discord 开发者后台建机器人，填其令牌。",
-          "feishu": "于飞书或 Lark 开放平台建应用，填其 App ID 与 App Secret。"
+          "feishu": "于飞书或 Lark 开放平台建应用，填其 App ID 与 App Secret。",
+          "wechat": "扫码以连汝之个人微信。",
+          "wecom": "于企业微信管理后台造智能机器人，填其 Bot ID 与 Secret。",
+          "dingtalk": "于钉钉开放平台造机器人应用，填其 Client ID 与 Client Secret。"
         },
-        "officialHint": "毋庸自建应用，径与阁下 Cindy 账号相系。"
+        "officialHint": "毋庸自建应用，径与阁下 Cindy 账号相系。",
+        "added": "已添",
+        "personalOnlyOne": "今每平台暂只可连一自有之机器人。欲更添，可于伙伴之「消息平台」为伙伴添之。"
       },
       "rows": {
         "model": "模型",
@@ -7762,7 +7768,14 @@
         "projectModel": "模型与权限",
         "projectModelHint": "于「项目与模型」统一更改",
         "projectModelFollow": "从「{{name}}」",
-        "groupReplyHint": "定机器人在群中惟点名方答，抑或悉数回应"
+        "groupReplyHint": "定机器人在群中惟点名方答，抑或悉数回应",
+        "permission": "权限",
+        "projectDefaultModel": "项目之默认模型",
+        "followProjectField": "{{field}} · 随项目",
+        "defaultsProjectHint": "新任务入「{{name}}」，模型与权限随其于「项目与模型」之设。某群或私语欲用他者，于下别设之。",
+        "defaultsDialogueHint": "新任务置于机器人自有之对话目录，用此处之模型与权限。某群或私语欲用他者，于下别设之。",
+        "groupPermission": "群中新任务之权限",
+        "groupPermissionHint": "群中 @ 机器人开新话题、发 /new 时所用之权限"
       },
       "chats": {
         "title": "群议",
@@ -7852,12 +7865,33 @@
         },
         "statusCustom": "已另定",
         "shownHint": "已示前 {{shown}} / {{total}}，书其名可筛之。",
-        "fieldsNote": "易项目、模型、权柄者，群中下次新启差事乃行，进行之差事不移。"
+        "fieldsNote": "易项目、模型、权柄者，群中下次新启差事乃行，进行之差事不移。",
+        "dm": {
+          "name": "私语",
+          "kind": "诸私语"
+        }
       },
       "companionBots": {
         "title": "伙伴专属机器人",
         "description": "此类机器人另设于伙伴设置中，升级前已备者照常运行。",
         "manage": "往理"
+      },
+      "sections": {
+        "defaults": "新任务之默认",
+        "defaultsHint": "收讯而开新任务时用此诸设。",
+        "chats": "群议与私语",
+        "chatsHint": "启一行可别设项目、模型与权限，未别设者随上之默认。",
+        "more": "更多设置",
+        "connection": "连接"
+      },
+      "bots": {
+        "title": "机器人",
+        "description": "启一机器人，以定其收讯后之所为。",
+        "add": "添机器人",
+        "emptyTitle": "尚无机器人",
+        "emptyDescription": "择一法连之，后可更添。",
+        "addTitle": "添机器人",
+        "officialBadge": "官方"
       }
     },
     "shortcuts": {

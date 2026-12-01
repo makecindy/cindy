@@ -7706,7 +7706,8 @@
           "wechat": "QR 코드로 개인 WeChat 연결",
           "personal": "직접 만든 봇을 사용합니다"
         },
-        "companionDedicated": "버디 전용: {{names}}"
+        "companionDedicated": "버디 전용: {{names}}",
+        "companionBot": "동반자 전용 봇"
       },
       "apps": {
         "telegram": "Telegram",
@@ -7727,9 +7728,14 @@
         "personalSetupHint": {
           "telegram": "BotFather에서 봇을 만든 뒤 토큰과 내 사용자 ID를 입력합니다.",
           "discord": "Discord 개발자 포털에서 봇을 만든 뒤 토큰을 입력합니다.",
-          "feishu": "Feishu 또는 Lark 오픈 플랫폼에서 앱을 만든 뒤 App ID와 App Secret을 입력합니다."
+          "feishu": "Feishu 또는 Lark 오픈 플랫폼에서 앱을 만든 뒤 App ID와 App Secret을 입력합니다.",
+          "wechat": "QR 코드로 개인 WeChat을 연결합니다.",
+          "wecom": "WeCom 관리 콘솔에서 스마트 봇을 만들고 Bot ID와 Secret을 입력합니다.",
+          "dingtalk": "DingTalk 오픈 플랫폼에서 봇 앱을 만들고 Client ID와 Client Secret을 입력합니다."
         },
-        "officialHint": "별도 앱 생성 없이 Cindy 계정에 바로 연결됩니다."
+        "officialHint": "별도 앱 생성 없이 Cindy 계정에 바로 연결됩니다.",
+        "added": "추가됨",
+        "personalOnlyOne": "지금은 앱마다 내 봇을 하나만 연결할 수 있습니다. 더 추가하려면 동반자의 \"메시지 플랫폼\"에서 동반자에게 추가하세요."
       },
       "rows": {
         "model": "모델",
@@ -7762,7 +7768,14 @@
         "projectModel": "모델 및 권한",
         "projectModelHint": "프로젝트와 모델에서 통합 관리",
         "projectModelFollow": "“{{name}}” 따름",
-        "groupReplyHint": "그룹에서 멘션될 때만 답할지 모든 메시지에 답할지 설정합니다"
+        "groupReplyHint": "그룹에서 멘션될 때만 답할지 모든 메시지에 답할지 설정합니다",
+        "permission": "권한",
+        "projectDefaultModel": "프로젝트 기본값",
+        "followProjectField": "{{field}} · 프로젝트 따름",
+        "defaultsProjectHint": "새 작업은 \"{{name}}\"에 들어가고, \"프로젝트와 모델\"에 있는 그 프로젝트의 모델과 권한을 씁니다. 그룹이나 DM마다 다르게 하려면 아래에서 바꾸세요.",
+        "defaultsDialogueHint": "새 작업은 봇의 대화 폴더에 들어가고, 여기의 모델과 권한을 씁니다. 그룹이나 DM마다 다르게 하려면 아래에서 바꾸세요.",
+        "groupPermission": "그룹 새 작업 권한",
+        "groupPermissionHint": "그룹에서 봇을 @해 새 토픽을 시작하거나 /new를 보낼 때 쓰는 권한"
       },
       "chats": {
         "title": "그룹 채팅",
@@ -7852,12 +7865,33 @@
         },
         "statusCustom": "개별 설정",
         "shownHint": "{{total}}개 중 {{shown}}개 표시. 이름을 입력해 거를 수 있습니다.",
-        "fieldsNote": "프로젝트, 모델, 권한 변경은 이 그룹에서 다음 새 작업을 시작할 때 적용되며 진행 중인 작업은 옮겨지지 않습니다."
+        "fieldsNote": "프로젝트, 모델, 권한 변경은 이 그룹에서 다음 새 작업을 시작할 때 적용되며 진행 중인 작업은 옮겨지지 않습니다.",
+        "dm": {
+          "name": "DM",
+          "kind": "모든 DM"
+        }
       },
       "companionBots": {
         "title": "버디 전용 봇",
         "description": "버디 설정에서 개별 연결된 봇입니다. 업그레이드 후에도 그대로 작동합니다.",
         "manage": "관리"
+      },
+      "sections": {
+        "defaults": "새 작업 기본값",
+        "defaultsHint": "메시지로 새 작업을 열 때 이 설정을 씁니다.",
+        "chats": "그룹과 DM",
+        "chatsHint": "행을 열면 그 채팅만의 프로젝트, 모델, 권한을 정할 수 있습니다. 정하지 않은 항목은 위의 기본값을 따릅니다.",
+        "more": "추가 설정",
+        "connection": "연결"
+      },
+      "bots": {
+        "title": "봇",
+        "description": "봇을 열어 메시지를 받았을 때 어떻게 할지 정합니다.",
+        "add": "봇 추가",
+        "emptyTitle": "아직 봇이 없습니다",
+        "emptyDescription": "먼저 하나를 연결하세요. 나중에 더 추가할 수 있습니다.",
+        "addTitle": "봇 추가",
+        "officialBadge": "공식"
       }
     },
     "shortcuts": {
