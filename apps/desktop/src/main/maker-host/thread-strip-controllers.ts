@@ -36,6 +36,11 @@ export const emptyTextStripController = createThreadStripController();
 // 持久化后回放 400 "with role 'assistant' must not be empty")。必须与上面是独立实例。
 export const emptyAssistantStripController = createThreadStripController();
 
+// messages[] 里 role:"system"/"developer" 被严格 Anthropic schema 拒过(GH-14123:
+// Claude Code 会把环境块作为 system 消息发出,deepseek 兼容层 400 at messages.N.role)
+// —— always-on; 恢复一次后该 thread 发送前先合并进顶层 system。必须与上面是独立实例。
+export const anthropicSystemRoleStripController = createThreadStripController();
+
 // xAI ModelInput 422 主动剥离 —— always-on(Gateway / LiteLLM 中转 grok 时
 // Codex 历史里的非 ModelInput item 会整包 422;恢复一次后该 thread 发送前预洗)。
 export const xaiModelInputStripController = createThreadStripController();
