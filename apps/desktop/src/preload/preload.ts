@@ -1446,6 +1446,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       key: string,
     ): Promise<import('../shared/companionWallpapers').CompanionWallpaperMap> =>
       ipcRenderer.invoke('companion-wallpapers:remove-wallpaper', key),
+    deleteEntry: (key: string): Promise<void> =>
+      ipcRenderer.invoke('companion-wallpapers:delete-entry', key),
     onChanged: fanOutCompanionWallpapersChanged,
   },
   onApplicationMenuCommand: (callback: (command: ApplicationMenuCommand) => void): (() => void) =>

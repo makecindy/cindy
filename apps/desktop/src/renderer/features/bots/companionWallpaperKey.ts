@@ -1,5 +1,7 @@
 import { matchPath } from 'react-router-dom';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { isValidCompanionWallpaperKey } from '../../../shared/companionWallpapers';
+import { getCompanionCloudSnapshot } from './companionCloudStore';
 
 export interface CompanionCloudActorRef {
   enabled: boolean;
@@ -25,6 +27,20 @@ export function companionWallpaperKey(
   );
   const candidate = deviceId && !isCloudCompanion ? `remote:${deviceId}:${botId}` : botId;
   return isValidCompanionWallpaperKey(candidate) ? candidate : null;
+}
+
+/** Capture identity before the host can remove the companion from its roster. */
+export function prepareRemoteCompanionWallpaperCleanup(deviceId: string, botId: string) {
+  const owner = getDataOwnerGeneration();
+  const key = companionWallpaperKey(botId, deviceId, getCompanionCloudSnapshot());
+  return async () => {
+    if (!key || !isDataOwnerGenerationCurrent(owner)) return;
+    try {
+      await window.electronAPI?.companionWallpapers?.deleteEntry?.(key);
+    } catch {
+      // Local cleanup must not turn a confirmed remote deletion into a failure.
+    }
+  };
 }
 
 /**

@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   removeWallpaper: vi.fn(),
   importCompanionWallpaper: vi.fn(),
   removeCompanionWallpaper: vi.fn(),
+  deleteCompanionWallpaper: vi.fn(),
   readCompanionWallpapers: vi.fn(),
   patchCompanionWallpaper: vi.fn(),
   resetCompanionWallpaper: vi.fn(),
@@ -40,6 +41,7 @@ vi.mock('../custom-wallpaper.js', () => ({
   removeCustomWallpaper: mocks.removeWallpaper,
   importCompanionCustomWallpaper: mocks.importCompanionWallpaper,
   removeCompanionCustomWallpaper: mocks.removeCompanionWallpaper,
+  deleteCompanionWallpaper: mocks.deleteCompanionWallpaper,
 }));
 vi.mock('../companion-wallpaper-settings.js', () => ({
   readCompanionWallpapers: mocks.readCompanionWallpapers,
@@ -640,6 +642,14 @@ describe('appearance settings IPC authorization', () => {
     await setPatch({}, 'bot-a', { wallpaperId: 'cindy-neon', wallpaperBlur: 6 });
     expect(utility.webContents.send).not.toHaveBeenCalled();
     expect(content.webContents.send).toHaveBeenCalledWith('companion-wallpapers:changed', buddyMap);
+
+    const deleteEntry = mocks.ipcHandle.mock.calls.find(
+      ([name]) => name === 'companion-wallpapers:delete-entry',
+    )![1] as (event: unknown, key: unknown) => Promise<void>;
+    mocks.deleteCompanionWallpaper.mockResolvedValue({});
+    await deleteEntry({}, 'remote:mac:bot-a');
+    expect(mocks.deleteCompanionWallpaper).toHaveBeenCalledWith('remote:mac:bot-a');
+    expect(content.webContents.send).toHaveBeenLastCalledWith('companion-wallpapers:changed', {});
   });
 
   it('rejects untrusted callers, invalid buddy keys, and injected media URLs on companion wallpaper channels', async () => {
@@ -655,12 +665,16 @@ describe('appearance settings IPC authorization', () => {
     const removeWp = mocks.ipcHandle.mock.calls.find(
       ([name]) => name === 'companion-wallpapers:remove-wallpaper',
     )![1] as (event: unknown, key: unknown) => Promise<unknown>;
+    const deleteEntry = mocks.ipcHandle.mock.calls.find(
+      ([name]) => name === 'companion-wallpapers:delete-entry',
+    )![1] as (event: unknown, key: unknown) => Promise<void>;
 
     for (const badKey of ['', '../etc', '__proto__', 'constructor', 'a b', 'x'.repeat(257), null]) {
       await expect(setPatch({}, badKey, { wallpaperId: 'cindy-neon' })).rejects.toThrow('INVALID_PARAMS');
       await expect(reset({}, badKey)).rejects.toThrow('INVALID_PARAMS');
       await expect(importWp({ sender: {} }, badKey)).rejects.toThrow('INVALID_PARAMS');
       await expect(removeWp({}, badKey)).rejects.toThrow('INVALID_PARAMS');
+      await expect(deleteEntry({}, badKey)).rejects.toThrow('INVALID_PARAMS');
     }
 
     await expect(
@@ -681,5 +695,6 @@ describe('appearance settings IPC authorization', () => {
     await expect(reset({}, 'bot-a')).rejects.toThrow('untrusted app renderer');
     await expect(importWp({ sender: {} }, 'bot-a')).rejects.toThrow('untrusted app renderer');
     await expect(removeWp({}, 'bot-a')).rejects.toThrow('untrusted app renderer');
+    await expect(deleteEntry({}, 'remote:mac:bot-a')).rejects.toThrow('untrusted app renderer');
   });
 });

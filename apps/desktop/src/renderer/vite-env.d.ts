@@ -1341,6 +1341,7 @@ interface ElectronAPI {
     removeWallpaper: (
       key: string,
     ) => Promise<import('../shared/companionWallpapers').CompanionWallpaperMap>;
+    deleteEntry: (key: string) => Promise<void>;
     onChanged: (
       callback: (map: import('../shared/companionWallpapers').CompanionWallpaperMap) => void,
     ) => () => void;

@@ -14,6 +14,7 @@ import { normalizeDbProfile, type BotProfile, type BotProfileUpdatePatch } from 
 import type { BotCapabilityEntry, BotCapabilityKind, BotSettingsTarget } from './botSettingsTarget';
 import { invokeBotSettings, splitProfilePatch } from './remoteBotSettingsClient';
 import { useRemoteBots } from './useRemoteBots';
+import { prepareRemoteCompanionWallpaperCleanup } from './companionWallpaperKey';
 
 export interface RemoteBotSettingsInput {
   deviceId: string;
@@ -293,13 +294,17 @@ export function createRemoteBotSettingsTarget(input: RemoteBotSettingsInput) {
     },
     lifecycle: {
       async run(request) {
+        const cleanWallpaper = request.action === 'delete'
+          ? prepareRemoteCompanionWallpaperCleanup(deviceId, botId)
+          : undefined;
         const result = await call<Awaited<ReturnType<BotSettingsTarget['lifecycle']['run']>>>('lifecycle.run', {
           action: request.action,
           confirmName: request.confirmName,
           worktreeDisposition: request.worktreeDisposition,
           keepTaskHistory: request.keepTaskHistory,
         });
-        if (result.status !== 'deleted') await profiles.refresh();
+        if (result.status === 'deleted') await cleanWallpaper?.();
+        else await profiles.refresh();
         return result;
       },
     },

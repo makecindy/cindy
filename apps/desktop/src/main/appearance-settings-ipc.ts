@@ -240,6 +240,20 @@ export function registerAppearanceSettingsIpc(): void {
       throwIpcError('INTERNAL', 'Unable to remove wallpaper image');
     }
   });
+
+  ipcMain.handle('companion-wallpapers:delete-entry', async (event, key: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (!isValidCompanionWallpaperKey(key)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid buddy wallpaper key');
+    }
+    try {
+      const { deleteCompanionWallpaper } = await import('./custom-wallpaper.js');
+      const map = await deleteCompanionWallpaper(key);
+      broadcastCompanionWallpapers(map);
+    } catch {
+      throwIpcError('INTERNAL', 'Unable to delete buddy wallpaper');
+    }
+  });
 }
 
 export function applyAppearanceToWindow(
