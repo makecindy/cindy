@@ -25403,7 +25403,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       { kind: 'route', selection: saved.choice.selection, options: { ...saved.choice.options, effort, taskEffort: true } },
       saved.raw,
     );
-    await broadcastSessionRuntimeProjection(sessionId);
     return true;
   };
   const handleSetSessionEffort = createSetSessionEffort({
@@ -25413,6 +25412,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     markRemoteSettingPersistedInsideHandler, persistSessionFields,
     getPendingCredentialSwitchHolder: () => pendingCredentialSwitchHolder,
     updateDeferredRouteEffort,
+    rememberTaskEffort: markModelGroupSessionTaskEffort,
     log,
   });
   const handleSetSessionFastMode = createSetSessionFastMode({
@@ -25433,14 +25433,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!isDeviceLinkInvoke()) {
       assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
     }
-    const result = await handleSetSessionEffort(sessionId, effort);
-    // 输入框里用户自己调的深度(taskChoice)：托管中的任务记住目标档位，之后换来源沿用（不支持时就近钳位），
-    // 不退回来源 / 路由的推理强度。换模型、换路由时顺带写的深度不带这个标记。旧版控制端不传，行为不变。
-    if (typeof sessionId === 'string' && typeof effort === 'string' && options && typeof options === 'object'
-      && (options as { taskChoice?: unknown }).taskChoice === true) {
-      markModelGroupSessionTaskEffort(sessionId, effort);
-    }
-    return result;
+    // 只有用户手动调档才记住任务目标；与同一次档位提交共用会话锁。
+    const taskChoice = options !== null && typeof options === 'object'
+      && (options as { taskChoice?: unknown }).taskChoice === true;
+    return handleSetSessionEffort(sessionId, effort, taskChoice);
   });
 
   ipcMain.handle(

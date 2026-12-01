@@ -200,14 +200,13 @@ async function warmLocalAccounts(
 
 function readLocalAccountFact(providerId: string, accountId: string, model: string, agent: AgentKind | 'acp'): ModelGroupLocalAccountFact | null {
   if (pluginEngineKeyFromProviderId(providerId)) {
-    const list = listPluginEnginePoolSources(providerId);
+    const list = listPluginEnginePoolSources(providerId, model);
     if (!list) return null;
     const index = list.findIndex((item) => item.id === accountId);
     if (index < 0) return null;
     const item = list[index];
-    const modelOk = !item.supportedModelIds || item.supportedModelIds.has(model);
     return {
-      available: item.usable && modelOk,
+      available: item.usable,
       label: accountDisplayLabel(item.label, index),
       running: item.running,
     };

@@ -92,6 +92,7 @@ vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
 
 const {
   acquirePluginEngineAccount,
+  listPluginEnginePoolSources,
   readPluginEnginePoolAccountUsages,
   readPluginEngineTaskUsage,
   readPluginEngineSessionAccount,
@@ -278,6 +279,13 @@ describe('plugin engine account pool', () => {
     expect(starts.map(dir => dir && path.basename(dir))).toEqual([A, B]);
     expect(readPluginEngineBinding(ENGINE, 'task:t1')?.accountId).toBe(B);
     expect(Object.keys(h.cooling[ENGINE] ?? {})).toEqual([A]);
+    // The flattened routing catalog retains both accounts, but its per-model
+    // eligibility already agrees with startup before usage has been refreshed.
+    expect(listPluginEnginePoolSources(PROVIDER)).toEqual(expect.arrayContaining([expect.objectContaining({ id: A, usable: true })]));
+    expect(listPluginEnginePoolSources(PROVIDER, 'default')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: A, usable: false }),
+      expect.objectContaining({ id: B, usable: true }),
+    ]));
     // The cooled account is skipped for the next new task while another account can take it.
     const next = await acquirePluginEngineAccount(PROVIDER, undefined, ['task:t2']);
     expect(next!.accountId).toBe(B);

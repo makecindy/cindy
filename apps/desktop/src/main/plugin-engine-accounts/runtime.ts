@@ -258,7 +258,7 @@ export interface LocalPluginEngineAccountSource {
  * accounts for Smart Routing flat source expansion (2026-12-02 user decision: multi-account
  * plugin engines like Antigravity flatten into Smart Routing the same way as Anthropic/OpenAI).
  */
-export function listPluginEnginePoolSources(providerId: string): LocalPluginEngineAccountSource[] | null {
+export function listPluginEnginePoolSources(providerId: string, model?: string): LocalPluginEngineAccountSource[] | null {
   const ref = resolvePluginEngineProvider(providerId);
   if (!ref || !pluginEngineHasAccountPool(ref.engineKey)) return null;
   const state = currentRuntime();
@@ -280,7 +280,8 @@ export function listPluginEnginePoolSources(providerId: string): LocalPluginEngi
       label,
       ...(fingerprint ? { accountKey: fingerprint } : {}),
       paused: account.paused,
-      usable: !account.paused && admissibleFor(snapshot, account),
+      usable: !account.paused && admissibleFor(snapshot, account)
+        && (model === undefined || (offersModel(snapshot, model) && !accountBlocked(state, ref.engineKey, account, model))),
       running: state.running.get(key)?.size ?? 0,
       ...(models ? { supportedModelIds: models } : {}),
     };
@@ -518,11 +519,15 @@ export function readPluginEngineAccountBlocked(engineKey: string, accountId: str
   const state = currentRuntime();
   const account = readPluginEnginePool(engineKey)?.accounts.find(entry => entry.id === accountId)
     ?? (accountId === 'default' ? DEFAULT_PLUGIN_ENGINE_ACCOUNT : undefined);
-  if (!account) return true;
-  if (accountCooling(state, engineKey, accountId, model)) return true;
-  const snapshot = state.status.get(accountKey(engineKey, accountId));
+  return !account || accountBlocked(state, engineKey, account, model);
+}
+
+function accountBlocked(state: RuntimeState, engineKey: string, account: PluginEngineAccountConfig, model: string | undefined): boolean {
+  if (accountCooling(state, engineKey, account.id, model)) return true;
+  const key = accountKey(engineKey, account.id);
+  const snapshot = state.status.get(key);
   if (snapshot && !snapshot.failed && (!signedInFor(snapshot, account) || needsVerification(snapshot))) return true;
-  return pluginUsageState(state.usage.get(accountKey(engineKey, accountId))?.usage, model, Date.now()).limited;
+  return pluginUsageState(state.usage.get(key)?.usage, model, Date.now()).limited;
 }
 
 /**
