@@ -9,14 +9,14 @@ import type { ToolLifecycleControl, ToolLifecycleVerdict } from '../shared/tool-
 describe('Claude plugin tool hooks', () => {
   const input = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'call', tool_input: { command: 'original' } };
   function fixture(verdict: ToolLifecycleVerdict = {}) {
-    const control: ToolLifecycleControl = { enabled: () => true, run: vi.fn(async () => verdict) };
+    const control: ToolLifecycleControl = { enabled: () => true, forgetSession: () => {}, run: vi.fn(async () => verdict) };
     const hooks = claudeToolLifecycleHooks(control, 'task')!;
     const signal = new AbortController();
     const run = (event = input) => hooks[event.hook_event_name as 'PreToolUse']![0].hooks[0](event as never, 'call', { signal: signal.signal });
     return { control, hooks, run, signal };
   }
   it('does not install callbacks without a selected provider', () => {
-    const control: ToolLifecycleControl = { enabled: () => false, run: vi.fn() };
+    const control: ToolLifecycleControl = { enabled: () => false, forgetSession: () => {}, run: vi.fn() };
     expect(claudeToolLifecycleHooks(control, 'task')).toBeUndefined();
     expect(claudeToolLifecycleHooks(control, undefined)).toBeUndefined();
     expect(control.run).not.toHaveBeenCalled();
@@ -27,7 +27,7 @@ describe('Claude plugin tool hooks', () => {
     expect(f.control.run).toHaveBeenCalledWith('task', expect.objectContaining({ input: { command: 'original' }, phase: 'call' }), f.signal.signal);
   });
   it.each(['call', 'result'] as const)('registers only the selected %s point', phase => {
-    const control: ToolLifecycleControl = { enabled: (_id, point) => point === phase, run: vi.fn() };
+    const control: ToolLifecycleControl = { enabled: (_id, point) => point === phase, forgetSession: () => {}, run: vi.fn() };
     const hooks = claudeToolLifecycleHooks(control, 'task');
     expect(!!hooks?.PreToolUse?.length).toBe(phase === 'call');
     expect(!!hooks?.PostToolUse?.length).toBe(phase === 'result');

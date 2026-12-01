@@ -614,7 +614,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     const before = seenRequests.length;
     const calls: Array<{ phase: string; input: unknown; result?: unknown }> = [];
     const deps = buildDeps();
-    deps.toolLifecycleControl = { enabled: () => true, run: async (_sessionId, event) => {
+    deps.toolLifecycleControl = { enabled: () => true, forgetSession: () => {}, run: async (_sessionId, event) => {
       calls.push(event);
       if (mode === 'prototype-input') return event.phase === 'call'
         ? { input: JSON.parse('{"__proto__":' + JSON.stringify({ path: credential }) + '}') } : {};
