@@ -46,6 +46,7 @@ interface Options {
   getSession(id: string): Session | undefined;
   confirmations: ReturnType<typeof createHostConfirmations>;
   scheduler?: Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript'>;
+  getPluginPendingCallSessionIds?: (pluginId: string) => readonly string[];
   terminal?: HostTerminalService;
   files?: () => GhostFsSlot;
   storage?: () => HostStorageService;
@@ -179,6 +180,9 @@ export function createHostToolService(options: Options) {
   const providers = createLiziMcpProviders({
     ...(options.scheduler ? { scheduler: {
       ...options.scheduler,
+      ...(options.getPluginPendingCallSessionIds ? {
+        getPluginPendingCallSessionIds: (pluginId: string) => options.getPluginPendingCallSessionIds!(pluginId),
+      } : {}),
       describeUnsupportedReason: reason => scheduleRefusalLabel(reason, options.t),
       authorizeCall,
       withAccountDataAccess,

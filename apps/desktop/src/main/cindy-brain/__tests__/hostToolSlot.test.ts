@@ -11,6 +11,7 @@ import { createSchedulerMcpServer, createXdtHelperMcpServer, type SchedulerMcpDe
 import { Scheduler, type Schedule } from '@cindy/maker-scheduler';
 import { withPluginSchedulerApproval } from '../pluginSchedulerApproval.js';
 import { GhostRuntime, type SandboxHandle } from '../runtime/GhostRuntime.js';
+import { GhostPipeDispatcher } from '../pipeDispatcher.js';
 import { isValidPluginInstallRelId, pluginInstallStoragePart } from '../../../shared/pluginIdentity.js';
 
 const uiPipe = createGhostProductionCallbacks<{
@@ -527,6 +528,7 @@ describe('plugin scheduler command boundary', () => {
     const installed = vi.fn();
     let actualScheduler: Scheduler | undefined;
     let remote: SchedulerMcpDeps['remote'];
+    let getPluginPendingCallSessionIds: SchedulerMcpDeps['getPluginPendingCallSessionIds'];
     const install = vi.fn(async () => {
       const prepared = { command: 'node /fixture/project/precheck.mjs', filePath: '/fixture/project/precheck.mjs', content: 'process.exit(0)' };
       installed();
@@ -541,6 +543,7 @@ describe('plugin scheduler command boundary', () => {
         createSchedulerMcpServer({ getScheduler: () => actualScheduler ?? ({ create, updateFromCurrent: update, runNow, resume, get }) as never,
           authorizeCall: authorizePluginHostToolCall,
           getApprovedScheduleGuard: () => getPluginHostToolCaller()?.scheduleGuard,
+          getPluginPendingCallSessionIds,
           remote,
           hookScript: { install } },
         { agentKind: 'codex', workingDir: '', hostCaller: caller }).hostTools,
@@ -553,6 +556,9 @@ describe('plugin scheduler command boundary', () => {
     return { ...f, call, dialog, create, update, runNow, resume, get, installed,
       useScheduler: (scheduler: Scheduler) => { actualScheduler = scheduler; },
       useRemote: (value: NonNullable<SchedulerMcpDeps['remote']>) => { remote = value; },
+      usePendingCallSessionIds: (fn: NonNullable<SchedulerMcpDeps['getPluginPendingCallSessionIds']>) => {
+        getPluginPendingCallSessionIds = fn;
+      },
       setHook: () => { Object.assign(schedule, { preRunHook: { command } }); } };
   }
 
@@ -668,4 +674,89 @@ describe('plugin scheduler command boundary', () => {
     expect(f.installed).not.toHaveBeenCalled();
     expect(f.dialog.showMessageBox).not.toHaveBeenCalled();
   });
+
+  // 回归(飞书 follow_card(finish=true) 收尾中断):定时任务轮次内调用插件工具、插件经
+  // host-tool-request 调 schedule_delete/schedule_pause 时,豁免正阻塞在该插件上的本轮
+  // run 不被 abort;无在途插件工具调用(如手动点卡片停止)则照常 abort。
+  it.each(['schedule_delete', 'schedule_pause'] as const)(
+    'exempts an in-flight scheduled run awaiting a plugin tool call during %s, and aborts when no call is pending',
+    async (tool) => {
+      const f = schedulerFixture(false, true, false);
+      f.ghost.manifest.tools = [{ name: 'follow_card', description: 'finish follow-up', parameters: { type: 'object', properties: {} } }];
+      let stored: Schedule | null = {
+        id: 'automation', name: 'Follow-up', prompt: 'continue', kind: 'cron',
+        cronExpr: '0 9 * * *', timezone: 'UTC', recurring: true, manual: false, agentKind: 'claude-code',
+        workingDir: '/fixture/project', workspaceKind: 'project', useWorktree: false, executionMode: 'agent',
+        targetSessionId: 'sess-1', notify: { desktop: false, feishu: false }, status: 'active', createdAt: 1, updatedAt: 1,
+      };
+      const runs = new Map<string, Record<string, unknown>>();
+      const storage = {
+        get: vi.fn(async (id: string) => (stored?.id === id ? structuredClone(stored) : null)),
+        update: vi.fn(async (_id: string, patch: Partial<Schedule>) => (stored = stored ? { ...stored, ...patch } : null)),
+        delete: vi.fn(async () => { stored = null; }),
+        insertRun: vi.fn(async (run: Record<string, unknown>) => { runs.set(String(run.id), { ...run }); }),
+        updateRun: vi.fn(async (id: string, patch: Record<string, unknown>) => {
+          const prev = runs.get(id);
+          if (prev) runs.set(id, { ...prev, ...patch });
+        }),
+      };
+      let aborted = false;
+      let finishTurn!: (value: { sessionId: string }) => void;
+      const scheduler = new Scheduler({
+        storage: storage as never,
+        runner: {
+          fire: (_s, ctx) => new Promise<{ sessionId: string }>((resolve, reject) => {
+            finishTurn = resolve;
+            ctx.onTurnActive?.('sess-1');
+            ctx.signal.addEventListener('abort', () => {
+              aborted = true;
+              reject(new DOMException('aborted', 'AbortError'));
+            });
+          }),
+        },
+      });
+      let pendingCallId = '';
+      const dispatcher = new GhostPipeDispatcher({
+        getGhost: (id) => (id === 'dashboard' ? f.ghost : null),
+        runtimeStateOf: () => 'running',
+        spawn: async () => ({ ok: true }),
+        sendToGhost: (_id, payload) => { pendingCallId = payload.callId; return true; },
+      });
+      f.useScheduler(scheduler);
+      f.usePendingCallSessionIds((pluginId) => dispatcher.pendingCallSessionIdsFor(pluginId));
+
+      // 场景 1:scheduled run 正在等待插件 follow_card 返回 → 插件删/停该 schedule 不得 abort 本轮
+      const runPromise = scheduler.runNow('automation');
+      await new Promise((r) => setTimeout(r, 5));
+      const toolPromise = dispatcher.callGhostTool({ ghostId: 'dashboard', tool: 'follow_card', args: {}, sessionId: 'sess-1' });
+      await new Promise((r) => setTimeout(r, 5));
+      expect(pendingCallId).not.toBe('');
+
+      const stopResult = await f.call(tool, { id: 'automation' }) as { isError?: boolean; content: Array<{ text: string }> };
+      expect(stopResult.isError).not.toBe(true);
+      expect(aborted).toBe(false);
+      expect(scheduler.getInflightCount('automation')).toBe(1);
+
+      dispatcher.handleToolResult('dashboard', { callId: pendingCallId, ok: true, result: { done: true } });
+      expect(await toolPromise).toEqual({ ok: true, result: { done: true } });
+      finishTurn({ sessionId: 'sess-1' });
+      await runPromise;
+      expect(scheduler.getInflightCount('automation')).toBe(0);
+
+      // 场景 2:无在途插件工具调用(如用户点卡片停止按钮) → 仍应立即 abort 正在跑的 run
+      stored = {
+        id: 'automation', name: 'Follow-up', prompt: 'continue', kind: 'cron',
+        cronExpr: '0 9 * * *', timezone: 'UTC', recurring: true, manual: false, agentKind: 'claude-code',
+        workingDir: '/fixture/project', workspaceKind: 'project', useWorktree: false, executionMode: 'agent',
+        targetSessionId: 'sess-1', notify: { desktop: false, feishu: false }, status: 'active', createdAt: 1, updatedAt: 1,
+      };
+      aborted = false;
+      const manualRunPromise = scheduler.runNow('automation');
+      await new Promise((r) => setTimeout(r, 5));
+      const manualResult = await f.call(tool, { id: 'automation' }) as { isError?: boolean };
+      expect(manualResult.isError).not.toBe(true);
+      await manualRunPromise;
+      expect(aborted).toBe(true);
+    },
+  );
 });
