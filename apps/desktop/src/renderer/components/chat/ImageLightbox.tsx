@@ -571,6 +571,10 @@ export function ImageLightbox(props: ImageLightboxProps) {
   const sourceGuardInFlightRef = useRef(false);
   const settleSourceRef = useRef<(() => void) | null>(null);
   const sourceSettlementTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // A cancelled request must be consumed once. Some hosts cannot roll their
+  // source back immediately; the leave guard's onLeaveSettled must not reopen
+  // the same confirmation before the host sends a genuinely new request.
+  const cancelledSourceKeyRef = useRef<string | null>(null);
   const requestSettleAfterLeave = useCallback(() => {
     settleSourceRef.current?.();
   }, []);
@@ -609,7 +613,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
       return live ? normalizedLiveCollectionItem({ ...item, image: live.image }) : item;
     });
   }, [openingCollection, liveCollection]);
-  const activeLeaveGuardRef = items ? collectionLeaveGuardRef : contentLeaveGuardRef;
+  const activeLeaveGuardRef = items && !browsesSession ? collectionLeaveGuardRef : contentLeaveGuardRef;
   const [sourceToken, setSourceToken] = useState(0);
   const onSourceChangeCancelledRef = useRef(props.onSourceChangeCancelled);
   onSourceChangeCancelledRef.current = props.onSourceChangeCancelled;
@@ -638,10 +642,19 @@ export function ImageLightbox(props: ImageLightboxProps) {
     const settle = () => {
       if (disposed) return;
       const requested = requestedSourceRef.current;
+      const nextKey = imageSourceKey(requested);
+      if (cancelledSourceKeyRef.current && cancelledSourceKeyRef.current !== nextKey) {
+        cancelledSourceKeyRef.current = null;
+      }
+      if (cancelledSourceKeyRef.current === nextKey) {
+        pendingSourceRef.current = null;
+        return;
+      }
       pendingSourceRef.current = requested;
       if (sourceGuardInFlightRef.current) return;
       if (imageSourceKey(requested) === imageSourceKey(activeSourceRef.current)) {
         pendingSourceRef.current = null;
+        cancelledSourceKeyRef.current = null;
         return;
       }
       const leave = () => {
@@ -667,6 +680,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
         // operation calls requestSettleAfterLeave when its confirm lock clears;
         // retrying here would only guess at its lifecycle.
         if (outcome === 'busy') return;
+        cancelledSourceKeyRef.current = imageSourceKey(requestedSourceRef.current);
         pendingSourceRef.current = null;
         onSourceChangeCancelledRef.current?.(activeSourceRef.current);
       });
@@ -894,6 +908,11 @@ function ImageLightboxContent({
   // native wheel listener / 拖拽 handler 读到的永远是最新视口,不受闭包过期影响。
   const viewportRef = useRef<LightboxViewport>(FIT_VIEWPORT);
   const dragStartRef = useRef<{ x: number; y: number; tx: number; ty: number } | null>(null);
+  // Content pan keeps its pointer id so window/iframe release paths end one
+  // gesture exactly once. Mouse events remain a fallback for jsdom and legacy
+  // environments that do not deliver pointerdown.
+  const panPointerIdRef = useRef<number | null>(null);
+  const panCaptureTargetRef = useRef<HTMLElement | null>(null);
   // 本次按下-抬起手势是否发生过超阈值位移;为真时抑制随后的 overlay click 关闭。
   const dragMovedRef = useRef(false);
   // 拖/调整浮窗松手后的 click 可能落在空白背景上;复用同一标记避免误关。
@@ -1324,31 +1343,82 @@ function ImageLightboxContent({
   }, [applyViewport, focusPreviewPanel, markWheeling]);
 
   /** 放大状态下开始拖拽平移(适配态没有可平移的范围,不响应)。 */
-  function startPan(clientX: number, clientY: number) {
+  const endPan = useCallback(() => {
+    const target = panCaptureTargetRef.current;
+    const pointerId = panPointerIdRef.current;
+    if (target && pointerId !== null) {
+      try {
+        if (typeof target.hasPointerCapture !== 'function' || target.hasPointerCapture(pointerId)) {
+          target.releasePointerCapture?.(pointerId);
+        }
+      } catch {
+        // A detached surface or stale pointer id cannot keep the gesture alive.
+      }
+    }
+    panCaptureTargetRef.current = null;
+    panPointerIdRef.current = null;
+    setIsDragging(false);
+    dragStartRef.current = null;
+    // click 事件在 mouseup 后同步派发,先让 overlay onClick 读到抑制标记;
+    // 随后异步清零,避免拖拽落在 stopPropagation 的子元素上时标记残留,
+    // 误吞下一次真正的背景点击。
+    setTimeout(() => {
+      dragMovedRef.current = false;
+    }, 0);
+  }, []);
+
+  function startPan(
+    clientX: number,
+    clientY: number,
+    pointerId?: number,
+    target?: HTMLElement | null,
+  ) {
     if (viewportRef.current.scale <= 1) return;
     dragMovedRef.current = false;
     setIsDragging(true);
     const current = viewportRef.current;
     dragStartRef.current = { x: clientX, y: clientY, tx: current.tx, ty: current.ty };
+    panPointerIdRef.current = pointerId ?? null;
+    panCaptureTargetRef.current = target ?? null;
+    if (pointerId !== undefined && target && typeof target.setPointerCapture === 'function') {
+      try {
+        target.setPointerCapture(pointerId);
+      } catch {
+        // Pointer capture is best-effort; window pointerup/cancel/blur still end the gesture.
+      }
+    }
   }
 
-  /** 放大状态下按住图片开始拖拽平移。 */
-  function handleImageMouseDown(e: React.MouseEvent) {
+  /** 放大状态下按住图片开始拖拽平移,并捕获指针以覆盖 iframe 内松手。 */
+  function handleImagePointerDown(e: React.PointerEvent<HTMLDivElement>) {
     if (e.button !== 0) return;
+    e.preventDefault();
+    focusPreviewPanel();
+    startPan(e.clientX, e.clientY, e.pointerId, e.currentTarget);
+  }
+
+  /** 放大状态下按住图片开始拖拽平移(mouse event fallback)。 */
+  function handleImageMouseDown(e: React.MouseEvent) {
+    if (panPointerIdRef.current !== null || e.button !== 0) return;
     // preventDefault 同时抑制 <img> 的原生拖拽 ghost 与文字选区。
     e.preventDefault();
     focusPreviewPanel();
     startPan(e.clientX, e.clientY);
   }
 
+  function handlePanLostPointerCapture(e: React.PointerEvent<HTMLDivElement>) {
+    if (panPointerIdRef.current === e.pointerId) endPan();
+  }
+
   // 拖拽期间 move/up 绑到 window,光标移出图片仍能继续拖;仅 isDragging 时挂载。
+  // Pointer capture 让松手落在背景 iframe 时仍以 lostpointercapture / blur 收尾。
   useEffect(() => {
     if (!isDragging) return;
-    const onMove = (e: globalThis.MouseEvent) => {
+    const applyMove = (clientX: number, clientY: number) => {
       const start = dragStartRef.current;
       if (!start) return;
-      const dx = e.clientX - start.x;
-      const dy = e.clientY - start.y;
+      const dx = clientX - start.x;
+      const dy = clientY - start.y;
       if (Math.abs(dx) > DRAG_CLICK_SUPPRESS_PX || Math.abs(dy) > DRAG_CLICK_SUPPRESS_PX) {
         dragMovedRef.current = true;
       }
@@ -1358,23 +1428,47 @@ function ImageLightboxContent({
         ty: start.ty + dy,
       });
     };
-    const onUp = () => {
-      setIsDragging(false);
-      dragStartRef.current = null;
-      // click 事件在 mouseup 后同步派发,先让 overlay onClick 读到抑制标记;
-      // 随后异步清零,避免拖拽落在 stopPropagation 的子元素上时标记残留,
-      // 误吞下一次真正的背景点击。
-      setTimeout(() => {
-        dragMovedRef.current = false;
-      }, 0);
+    const onPointerMove = (e: globalThis.PointerEvent) => {
+      const pointerId = panPointerIdRef.current;
+      if (pointerId !== null && e.pointerId !== pointerId) return;
+      if (e.buttons === 0) {
+        endPan();
+        return;
+      }
+      applyMove(e.clientX, e.clientY);
     };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    const onMouseMove = (e: globalThis.MouseEvent) => {
+      if (panPointerIdRef.current !== null) return;
+      applyMove(e.clientX, e.clientY);
+    };
+    const onPointerUp = (e: globalThis.PointerEvent) => {
+      if (panPointerIdRef.current === null || e.pointerId === panPointerIdRef.current) endPan();
+    };
+    const onMouseUp = () => {
+      if (panPointerIdRef.current === null) endPan();
+    };
+    const onLostPointerCapture = (e: Event) => {
+      const pointerId = (e as PointerEvent).pointerId;
+      if (panPointerIdRef.current === null || pointerId === panPointerIdRef.current) endPan();
+    };
+    const onBlur = () => endPan();
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    window.addEventListener('lostpointercapture', onLostPointerCapture);
+    window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('blur', onBlur);
     return () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+      window.removeEventListener('lostpointercapture', onLostPointerCapture);
+      window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('blur', onBlur);
     };
-  }, [applyViewport, isDragging]);
+  }, [applyViewport, endPan, isDragging]);
 
   /** 双击:适配态放大到 IMAGE_DOUBLE_CLICK_SCALE(以双击点为焦点),否则回到适配。 */
   function handleImageDoubleClick(e: React.MouseEvent) {
@@ -1484,7 +1578,7 @@ function ImageLightboxContent({
    * 抑制原生拖拽 ghost、文字选区;画笔由 pointer 事件负责(鼠标 / 触屏 / 笔统一)。
    */
   function handleAnnotateMouseDown(e: React.MouseEvent) {
-    if (annotationDisabled || (e.button !== 0 && e.button !== 1)) return;
+    if (panPointerIdRef.current !== null || annotationDisabled || (e.button !== 0 && e.button !== 1)) return;
     focusPreviewPanel();
     if (e.button === 1 || (e.button === 0 && spaceHeldRef.current)) {
       // 中键 preventDefault 同时阻止 Windows / Linux 的中键自动滚动。
@@ -1497,8 +1591,16 @@ function ImageLightboxContent({
 
   /** 画笔起笔:仅主键(鼠标左键 / 触屏 / 笔尖接触),平移修饰键按住时不画。 */
   function handleAnnotatePointerDown(e: React.PointerEvent<HTMLDivElement>) {
-    if (annotationDisabled || e.button !== 0 || spaceHeldRef.current) return;
+    if (annotationDisabled || (e.button !== 0 && e.button !== 1)) return;
     focusPreviewPanel();
+    // Middle-button / Space pan shares the same captured pointer lifecycle as
+    // ordinary image pan, so releasing inside a background iframe still ends it.
+    if (e.button === 1 || (e.button === 0 && spaceHeldRef.current)) {
+      e.preventDefault();
+      startPan(e.clientX, e.clientY, e.pointerId, e.currentTarget);
+      return;
+    }
+    if (e.button !== 0 || spaceHeldRef.current) return;
     // 多点触控:已有指针在画时忽略其它手指。
     if (drawingPointerIdRef.current !== null) return;
     const point = pointFromClient(e.clientX, e.clientY);
@@ -2120,11 +2222,11 @@ function ImageLightboxContent({
           touchAction: isAnnotating ? 'none' : undefined,
         }}
         onMouseDown={isAnnotating ? handleAnnotateMouseDown : handleImageMouseDown}
-        onPointerDown={isAnnotating ? handleAnnotatePointerDown : undefined}
+        onPointerDown={isAnnotating ? handleAnnotatePointerDown : handleImagePointerDown}
         onPointerMove={isAnnotating ? handleAnnotatePointerMove : undefined}
         onPointerUp={isAnnotating ? finishAnnotateStroke : undefined}
         onPointerCancel={isAnnotating ? cancelAnnotateStroke : undefined}
-        onLostPointerCapture={isAnnotating ? finishAnnotateStroke : undefined}
+        onLostPointerCapture={isAnnotating ? finishAnnotateStroke : handlePanLostPointerCapture}
         onDoubleClick={isAnnotating ? undefined : handleImageDoubleClick}
       >
         <img

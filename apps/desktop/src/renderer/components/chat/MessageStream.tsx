@@ -3006,10 +3006,12 @@ export function toolMediaImageItemId(
   items: readonly ToolMediaItem[],
   mediaIndex: number,
 ): string | undefined {
-  if (!renderItemKey || items[mediaIndex]?.kind !== 'image') return undefined;
+  const item = items[mediaIndex];
+  if (!renderItemKey || item?.kind !== 'image' || opensModelViewer(item.modelFile)) return undefined;
   let imageIndex = 0;
   for (let i = 0; i < mediaIndex; i += 1) {
-    if (items[i]?.kind === 'image') imageIndex += 1;
+    const previous = items[i];
+    if (previous?.kind === 'image' && !opensModelViewer(previous.modelFile)) imageIndex += 1;
   }
   return `${renderItemKey}:image:${imageIndex}`;
 }

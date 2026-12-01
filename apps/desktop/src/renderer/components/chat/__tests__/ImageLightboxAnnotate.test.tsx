@@ -30,7 +30,11 @@ import {
   AttachmentCollectionContext,
   type AttachmentCollectionItem,
 } from '@/components/chat/AttachmentCollectionContext';
-import { galleryImagePreviewItem } from '@/components/chat/ImageGalleryContext';
+import {
+  ImageGalleryContext,
+  ImageGalleryScopeContext,
+  galleryImagePreviewItem,
+} from '@/components/chat/ImageGalleryContext';
 import { ImageLightbox, imageSourceSnapshotFields } from '@/components/chat/ImageLightbox';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 
@@ -1325,6 +1329,125 @@ describe('ImageLightbox annotate mode', () => {
     expect(committedPaths('stroke')).toHaveLength(0);
     expect(lockedOnDraftChange).not.toHaveBeenCalled();
     expect(onSave).not.toHaveBeenCalled();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：宿主换图被取消后，requestClose 的 onLeaveSettled 不再
+  //   对同一请求重复弹出未保存标注确认；真正的新请求仍会弹确认。
+  // - Bug／规则依据：#11952 round 27 review PRRT_kwDOTgdRUs692sL_；
+  //   workdir 预览宿主没有 onSourceChangeCancelled 回滚路径。
+  // - 现有覆盖缺口：既有取消用例会让宿主同步回滚到 displayed source，未覆盖无回滚宿主。
+  // - 最小失败输入：A 有未保存笔迹 -> 请求 B -> 取消且宿主仍为 B -> 等待 onLeaveSettled。
+  // - tier：unit；复用现有 jsdom 文件，定向套件实测低于 10s。
+  it('consumes a cancelled source request when the host cannot roll back', async () => {
+    const onSourceChangeCancelled = vi.fn();
+    function Host() {
+      const [source, setSource] = useState(SRC);
+      return (
+        <ConfirmDialogProvider>
+          <button type="button" onClick={() => setSource(NEXT_SRC)}>
+            open next
+          </button>
+          <button type="button" onClick={() => setSource(THIRD_SRC)}>
+            open third
+          </button>
+          <ImageLightbox
+            src={source}
+            onClose={vi.fn()}
+            annotationEdit={{ onSave: vi.fn(), onDraftChange: vi.fn() }}
+            onSourceChangeCancelled={onSourceChangeCancelled}
+          />
+        </ConfirmDialogProvider>
+      );
+    }
+    render(<Host />);
+    loadImage(lightboxImage());
+    openAnnotate();
+    drawStroke({ x: 10, y: 10 }, { x: 50, y: 50 });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'open next' }));
+    });
+    const dialog = await screen.findByRole('alertdialog');
+    await act(async () => {
+      fireEvent.click(
+        within(dialog).getByRole('button', {
+          name: label('chat.media.annotateDiscardConfirmCancel'),
+        }),
+      );
+    });
+    await waitFor(() => expect(onSourceChangeCancelled).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await Promise.resolve();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'open third' }));
+    });
+    expect(await screen.findByRole('alertdialog')).toBeTruthy();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：任务图库分支带附件集合时，宿主换图必须走实际渲染的
+  //   contentLeaveGuardRef；取消后仍显示当前图。
+  // - Bug／规则依据：#11952 round 27 review PRRT_kwDOTgdRUs692sL5；
+  //   docs/design-rules/attachment-preview.md 的「宿主把浮窗改指到新图时先走确认」。
+  // - 现有覆盖缺口：既有集合守卫用例没有让 browsesSession 与 items 同时为真。
+  // - 最小失败输入：ImageGalleryContext + AttachmentCollectionContext 同时提供 A/B，
+  //   enableGallery=true 打开 A 并画未保存笔迹，宿主请求 B。
+  // - tier：unit；复用现有 jsdom 文件，定向套件实测低于 10s。
+  it('uses the rendered content guard when a task gallery and collection coexist', async () => {
+    const gallery = [
+      { src: SRC, galleryId: 'a' },
+      { src: NEXT_SRC, galleryId: 'b' },
+    ];
+    const collection = gallery.map((image) =>
+      galleryImagePreviewItem(image, image.galleryId),
+    );
+    function Host() {
+      const [source, setSource] = useState(SRC);
+      return (
+        <ConfirmDialogProvider>
+          <ImageGalleryContext.Provider value={gallery}>
+            <ImageGalleryScopeContext.Provider value={null}>
+              <AttachmentCollectionContext.Provider value={collection}>
+                <button type="button" onClick={() => setSource(NEXT_SRC)}>
+                  open next
+                </button>
+                <ImageLightbox
+                  src={source}
+                  galleryId="a"
+                  enableGallery
+                  onClose={vi.fn()}
+                  annotationEdit={{ onSave: vi.fn(), onDraftChange: vi.fn() }}
+                  onSourceChangeCancelled={(displayed) => setSource(displayed.src)}
+                />
+              </AttachmentCollectionContext.Provider>
+            </ImageGalleryScopeContext.Provider>
+          </ImageGalleryContext.Provider>
+        </ConfirmDialogProvider>
+      );
+    }
+    render(<Host />);
+    loadImage(lightboxImage());
+    openAnnotate();
+    drawStroke({ x: 10, y: 10 }, { x: 50, y: 50 });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'open next' }));
+    });
+    const dialog = await screen.findByRole('alertdialog');
+    await act(async () => {
+      fireEvent.click(
+        within(dialog).getByRole('button', {
+          name: label('chat.media.annotateDiscardConfirmCancel'),
+        }),
+      );
+    });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(lightboxImage().getAttribute('src')).toBe(SRC);
   });
 });
 

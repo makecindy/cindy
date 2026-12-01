@@ -380,6 +380,67 @@ describe('ImageLightbox non-modal window', () => {
     setPointerCapture.mockRestore();
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：放大后的图片内容平移捕获指针；松手落在 iframe 后
+  //   lostpointercapture 收尾，后续无按键移动不再改变图片 transform。
+  // - Bug／规则依据：#11952 round 27 review PRRT_kwDOTgdRUs693GW0；
+  //   docs/design-rules/attachment-preview.md「图片区放大后仍平移图片内容」。
+  // - 现有覆盖缺口：标题栏与 resize 手柄已覆盖捕获，但图片内容 pan 仍走 mouse 事件。
+  // - 最小失败输入：放大 -> pointerdown 捕获 -> pointermove -> lostpointercapture ->
+  //   buttons=0 的 pointermove；修复前手势不清空、transform 继续变化。
+  // - tier：unit；复用现有 jsdom 文件，定向套件实测低于 10s。
+  it('captures image pan pointers and ends on lostpointercapture', async () => {
+    for (const method of ['setPointerCapture', 'releasePointerCapture', 'hasPointerCapture']) {
+      if (!(method in HTMLElement.prototype)) {
+        Object.defineProperty(HTMLElement.prototype, method, {
+          configurable: true,
+          writable: true,
+          value: () => undefined,
+        });
+      }
+    }
+    const setPointerCapture = vi
+      .spyOn(HTMLElement.prototype, 'setPointerCapture')
+      .mockImplementation(() => undefined);
+    vi.spyOn(HTMLElement.prototype, 'hasPointerCapture').mockImplementation(() => true);
+    const releasePointerCapture = vi
+      .spyOn(HTMLElement.prototype, 'releasePointerCapture')
+      .mockImplementation(() => undefined);
+    renderLightbox();
+    fireEvent.keyDown(panel(), { key: '+' });
+    const surface = imageSurface();
+    fireEvent.pointerDown(surface, {
+      pointerId: 11,
+      button: 0,
+      buttons: 1,
+      clientX: 300,
+      clientY: 300,
+    });
+    expect(setPointerCapture).toHaveBeenCalledWith(11);
+    fireEvent.pointerMove(window, {
+      pointerId: 11,
+      buttons: 1,
+      clientX: 340,
+      clientY: 330,
+    });
+    const stableTransform = surface.style.transform;
+    expect(stableTransform).toContain('translate(');
+    const lost = new Event('lostpointercapture');
+    Object.defineProperty(lost, 'pointerId', { value: 11 });
+    await act(async () => {
+      fireEvent(window, lost);
+    });
+    expect(releasePointerCapture).toHaveBeenCalledWith(11);
+    fireEvent.pointerMove(window, {
+      pointerId: 11,
+      buttons: 0,
+      clientX: 500,
+      clientY: 500,
+    });
+    expect(surface.style.transform).toBe(stableTransform);
+    setPointerCapture.mockRestore();
+  });
+
   it('keeps collection arrow keys inside the non-modal preview focus scope', async () => {
     const items: AttachmentCollectionItem[] = [
       { id: 'first', name: 'first.png', source: SRC, kind: 'image', media: true },

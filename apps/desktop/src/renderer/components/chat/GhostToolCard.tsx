@@ -1289,6 +1289,8 @@ function GhostCardCanvas({
       {lightbox ? (
         <ImageLightbox
           {...imageSourceSnapshotFields(lightbox)}
+          galleryId={lightbox.galleryId}
+          enableGallery={lightbox.enableGallery}
           onClose={() => setLightbox(null)}
           onSourceChangeCancelled={(displayed) =>
             setLightbox((current) =>
