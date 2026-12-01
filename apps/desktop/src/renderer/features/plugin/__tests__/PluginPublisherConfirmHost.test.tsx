@@ -259,6 +259,28 @@ describe('PluginPublisherConfirmHost', () => {
     expect(within(picker).getByRole('button', { name: `${audience}.picker.retry` })).toBeTruthy();
   });
 
+  // #14405 Greptile family (every failed read recovers): the department list behind the picker read
+  // again only on 重试. Minimal failing input: it fails once — back online, it reads again once and the
+  // tree shows; a second signal reads nothing more.
+  it('reads a failed department list again once when the page recovers', async () => {
+    const author = (window as unknown as { electronAPI: { pluginAuthor: Record<string, ReturnType<typeof vi.fn>> } }).electronAPI.pluginAuthor;
+    author.departments.mockRejectedValueOnce(new Error('[NETWORK_UNREACHABLE] offline'));
+    render(<PluginPublisherConfirmHost />);
+    const dialog = deliver(request({
+      kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'all' }, members: [], unresolved: [],
+    }));
+    fireEvent.click(within(dialog).getByRole('radio', { name: `${audience}.specified` }));
+    const picker = await screen.findByRole('dialog', { name: `${audience}.picker.title` });
+    expect(await within(picker).findByRole('alert')).toBeTruthy();
+    const reads = author.departments.mock.calls.length;
+    act(() => { window.dispatchEvent(new Event('online')); window.dispatchEvent(new Event('focus')); });
+    await waitFor(() => expect(within(picker).queryByRole('button', { name: `${audience}.picker.retry` })).toBeNull());
+    expect(author.departments.mock.calls.length).toBe(reads + 1);
+    act(() => { window.dispatchEvent(new Event('online')); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(author.departments.mock.calls.length).toBe(reads + 1);
+  });
+
   // Greptile review on #12495: an audience over the protocol's per-kind limit (500) was only
   // rejected after the upload. Minimal failing input: 501 emails — the screen says which kind is
   // over and publishing stays disabled; at 500 it may publish.

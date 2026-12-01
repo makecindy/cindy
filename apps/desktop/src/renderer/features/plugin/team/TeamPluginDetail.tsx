@@ -23,6 +23,7 @@ import { useRecoverWhenShown } from './useRecoverWhenShown';
 import {
   COLLEAGUE_SEARCH_MAX_LENGTH,
   ORGANIZATION_REVIEW_ID_PREFIX,
+  sameAuthorAudience,
   type AuthorDepartment,
   type Colleague,
   type PersonalPluginDetail,
@@ -89,6 +90,9 @@ export function TeamPluginDetail({
   const api = window.electronAPI.pluginAuthor;
   const [detail, setDetail] = useState<PersonalPluginDetail | null>(null);
   const [maintainers, setMaintainers] = useState<PluginMaintainer[] | null>(null);
+  /** The maintainer read failed (shown as 加载失败); recovers on its own, apart from the detail. */
+  const [maintainersFailed, setMaintainersFailed] = useState(false);
+  const maintainersRequest = useRef(0);
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState<string | null>(null);
   /** The last detail read failed (writes report through `failure` too, but never recover by reading). */
@@ -100,6 +104,8 @@ export function TeamPluginDetail({
   const [placedFailure, setPlacedFailure] = useState<{ place: FailurePlace; key: string } | null>(null);
   const [busy, setBusy] = useState<Busy>(null);
   const [departments, setDepartments] = useState<AuthorDepartment[] | null>(null);
+  const [departmentsFailed, setDepartmentsFailed] = useState(false);
+  const departmentsRequested = useRef(false);
   /**
    * The audience being edited, and the server audience when the dialog opened (`base`). Only a
    * difference from `base` is the user's change; a refresh never counts as one.
@@ -110,6 +116,7 @@ export function TeamPluginDetail({
   const [adding, setAdding] = useState(false);
   const [search, setSearch] = useState('');
   const [found, setFound] = useState<Colleague[] | null>(null);
+  const [searchFailed, setSearchFailed] = useState(false);
   const [history, setHistory] = useState<{
     releases: PersonalRelease[]; nextCursor: string | null; loading: boolean; failed: boolean;
   } | null>(null);
@@ -160,14 +167,37 @@ export function TeamPluginDetail({
     );
   }, [api, pluginId]);
 
+  /** Maintainers on their own, for recovering a failed maintainer read without rereading the rest. */
+  const loadMaintainers = useCallback(() => {
+    const id = ++maintainersRequest.current;
+    api.maintainers(pluginId).then(
+      (people) => {
+        if (maintainersRequest.current !== id || !mounted.current) return;
+        setMaintainers(people);
+        setMaintainersFailed(false);
+      },
+      () => {
+        if (maintainersRequest.current !== id || !mounted.current) return;
+        setMaintainers(null);
+        setMaintainersFailed(true);
+      },
+    );
+  }, [api, pluginId]);
+
   const load = useCallback(() => {
     const id = ++request.current;
+    const maintainersId = ++maintainersRequest.current;
     setLoading(true);
-    Promise.all([api.plugin(pluginId), api.maintainers(pluginId).catch(() => null)]).then(
-      ([plugin, people]) => {
+    // A failed maintainer read does not fail the detail; it is remembered so it can recover.
+    const people = api.maintainers(pluginId).then((value) => ({ value }), () => null);
+    Promise.all([api.plugin(pluginId), people]).then(
+      ([plugin, maintainerRead]) => {
         if (request.current !== id) return;
         setDetail(plugin);
-        setMaintainers(people);
+        if (maintainersRequest.current === maintainersId) {
+          setMaintainers(maintainerRead?.value ?? null);
+          setMaintainersFailed(maintainerRead === null);
+        }
         setFailure(null);
         setReadFailed(false);
       },
@@ -202,10 +232,19 @@ export function TeamPluginDetail({
   // A minimized or hidden window can still report visibilityState 'visible' while background
   // throttling is off, so Main's window-hidden signal must also say the window is shown.
   const visible = useWindowShown();
-  // A failed read (the detail, or a page of 「发布记录」) reads again when the page recovers.
-  useRecoverWhenShown((readFailed && !loading) || Boolean(history?.failed && !history.loading), visible, () => {
-    if (readFailed) reload();
-    else if (history?.failed) loadHistory(history.nextCursor);
+  // Every section whose read failed reads again when the page recovers (MagicLizi / Greptile review
+  // on #12495): the detail itself (which also rereads the rest), else the maintainers, the department
+  // names and a page of 「发布记录」 each on their own. Only failed sections read; one signal reads once.
+  const recoverable = (readFailed && !loading) || (maintainersFailed && !loading) || departmentsFailed
+    || Boolean(history?.failed && !history.loading);
+  useRecoverWhenShown(recoverable, visible, () => {
+    if (readFailed) {
+      reload();
+      return;
+    }
+    if (maintainersFailed) loadMaintainers();
+    if (departmentsFailed) loadDepartments();
+    if (history?.failed && !history.loading) loadHistory(history.nextCursor);
   });
 
   // A publish started from this page, or any other change, must not leave the detail (and its
@@ -248,18 +287,29 @@ export function TeamPluginDetail({
     if (!audienceDraft || busy === 'audience') return;
     setAudienceDialog((current) => {
       if (!current) return current;
-      if (JSON.stringify(audienceOf(current.base)) === JSON.stringify(audienceOf(audienceDraft))) return current;
+      if (sameAuthorAudience(audienceOf(current.base), audienceOf(audienceDraft))) return current;
       return { draft: audienceDraft, base: audienceDraft, changedElsewhere: true };
     });
   }, [audienceDraft, busy]);
+  // Department names for the saved audience and the save notice. The audience editor shares the same
+  // list both ways (it reads it when its picker opens or its draft gains a department), so the
+  // notice names a department added in the dialog without another request (Greptile r4750583756).
+  const loadDepartments = useCallback(() => {
+    departmentsRequested.current = true;
+    setDepartmentsFailed(false);
+    api.departments().then(
+      (value) => { if (mounted.current) setDepartments(value); },
+      () => { if (mounted.current) setDepartmentsFailed(true); },
+    );
+  }, [api]);
   const needsDepartments = (audienceDraft?.departmentIds.length ?? 0) > 0;
   useEffect(() => {
-    if (!needsDepartments || departments) return;
-    api.departments().then((value) => { if (mounted.current) setDepartments(value); }, () => undefined);
-  }, [api, needsDepartments, departments]);
+    if (needsDepartments && !departments && !departmentsRequested.current) loadDepartments();
+  }, [needsDepartments, departments, loadDepartments]);
 
   const keyword = search.trim();
   useEffect(() => {
+    setSearchFailed(false);
     if (!adding || !keyword) {
       setFound(null);
       return;
@@ -273,7 +323,8 @@ export function TeamPluginDetail({
     const timer = setTimeout(() => {
       api.searchColleagues(keyword).then(
         (members) => { if (!cancelled) setFound(members.filter((member) => member.active)); },
-        () => { if (!cancelled) setFound([]); },
+        // A failed search is not "nobody matched".
+        () => { if (!cancelled) { setFound([]); setSearchFailed(true); } },
       );
     }, SEARCH_DEBOUNCE_MS);
     return () => {
@@ -387,8 +438,9 @@ export function TeamPluginDetail({
       : names.join(t(`${audienceCopy}.separator`));
   };
   const nextAudience = audienceDialog ? audienceOf(audienceDialog.draft) : null;
+  // As sets: unticking an item and ticking it again is no change (Greptile r4750583751).
   const audienceChanged = Boolean(nextAudience && audienceDialog &&
-    JSON.stringify(nextAudience) !== JSON.stringify(audienceOf(audienceDialog.base)));
+    !sameAuthorAudience(nextAudience, audienceOf(audienceDialog.base)));
   // Over the protocol's per-kind limit the save would only fail on the server; it stays disabled.
   const audienceSavable = audienceChanged && audienceDialog !== null && !audienceOverLimit(audienceDialog.draft);
 
@@ -652,6 +704,7 @@ export function TeamPluginDetail({
               ) : null}
               {audienceDialog ? (
                 <AudienceEditor draft={audienceDialog.draft} api={api} disabled={busy === 'audience'} hideLegend
+                  departments={departments} onDepartmentsLoaded={(value) => setDepartments((current) => current ?? value)}
                   onChange={(draft) => setAudienceDialog((current) => current && { ...current, draft })} />
               ) : null}
               {/* Only here: who can install after saving, and what happens to people left out. */}
@@ -696,6 +749,8 @@ export function TeamPluginDetail({
             <div className="mt-2 min-h-0 flex-1 overflow-y-auto">
               {keyword ? found === null
                 ? <p role="status" className="px-2 py-2 text-12 text-[var(--text-tertiary)]">{t(`${audienceCopy}.picker.loading`)}</p>
+                : searchFailed
+                  ? <p role="alert" className="px-2 py-2 text-12 text-[var(--text-secondary)]">{t(`${audienceCopy}.picker.loadFailed`)}</p>
                 : candidates.length === 0
                   ? <p className="px-2 py-6 text-center text-13 text-[var(--text-tertiary)]">{t(`${audienceCopy}.picker.noMembers`)}</p>
                   : (

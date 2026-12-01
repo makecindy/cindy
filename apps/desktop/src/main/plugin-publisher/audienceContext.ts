@@ -13,6 +13,7 @@ import {
   COLLEAGUE_SEARCH_MAX_LENGTH,
   isAudienceEmail,
   type AuthorMemberReference,
+  sameAuthorAudience,
   type AuthorVisibilityAudience,
   type Colleague,
 } from '../../shared/pluginAuthor.js';
@@ -225,7 +226,7 @@ export function audienceToSend(
 ): VisibilityAudience | undefined {
   if (!context || context.kind !== 'editable' || decision.visibilityAudience === undefined) return undefined;
   // Unchanged even if the stored value carries conditions this client cannot validate.
-  if (looseAudienceKey(decision.visibilityAudience) === looseAudienceKey(context.current)) return undefined;
+  if (sameAuthorAudience(decision.visibilityAudience, context.current)) return undefined;
   let chosen: VisibilityAudience;
   try {
     // Roles already on the plugin may be kept or removed (even legacy names); none may be added.
@@ -235,19 +236,6 @@ export function audienceToSend(
     throw new PublisherAudienceInvalidError('Invalid visibility audience');
   }
   if (context.isNew && chosen.type === 'all') return undefined;
-  if (looseAudienceKey(chosen) === looseAudienceKey(context.current)) return undefined;
+  if (sameAuthorAudience(chosen, context.current)) return undefined;
   return chosen;
-}
-
-/** Order-insensitive comparison key that does not validate; emails compare case-insensitively. */
-function looseAudienceKey(audience: AuthorVisibilityAudience): string {
-  if (audience.type === 'all') return 'all';
-  const list = (values: readonly string[] | undefined, lower = false) =>
-    [...new Set((values ?? []).map((value) => (lower ? value.toLowerCase() : value)))].sort();
-  return JSON.stringify([
-    list(audience.membershipIds),
-    list(audience.departmentIds),
-    list(audience.emails, true),
-    list(audience.roles),
-  ]);
 }

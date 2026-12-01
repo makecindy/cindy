@@ -3,16 +3,18 @@
  * Shared by the publish confirmation screen and the team plugin detail (#1541).
  */
 import { Plus } from 'lucide-react';
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
+import { useWindowShown } from '@/hooks/useWindowVisible';
 import { cn } from '@/lib/utils';
 import type { AuthorDepartment, PluginAuthorRendererApi } from '../../../../shared/pluginAuthor';
 import type { PublisherAudienceUnresolved } from '../../../../shared/pluginPublisher';
 import { audienceOf, audienceOverLimit, draftItemCount, type AudienceDraft } from './audienceDraft';
 import { AudienceSelectionSummary } from './AudienceSelectionSummary';
 import { PluginAudiencePicker } from './PluginAudiencePicker';
+import { useRecoverWhenShown } from '../team/useRecoverWhenShown';
 
 const copy = 'settings.ghosts.audience';
 
@@ -23,6 +25,8 @@ export function AudienceEditor({
   api,
   disabled = false,
   hideLegend = false,
+  departments: sharedDepartments = null,
+  onDepartmentsLoaded,
 }: {
   draft: AudienceDraft;
   onChange: (draft: AudienceDraft) => void;
@@ -32,24 +36,49 @@ export function AudienceEditor({
   disabled?: boolean;
   /** The surrounding dialog already names the field (修改可见范围): keep the legend for screen readers only. */
   hideLegend?: boolean;
+  /** Departments the surrounding page already read; the editor then does not read them again. */
+  departments?: readonly AuthorDepartment[] | null;
+  /** Hands the departments this editor read to the surrounding page (one read for both). */
+  onDepartmentsLoaded?: (departments: AuthorDepartment[]) => void;
 }) {
   const { t } = useTranslation();
   const radioName = useId();
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [departments, setDepartments] = useState<AuthorDepartment[] | null>(null);
+  const [ownDepartments, setDepartments] = useState<AuthorDepartment[] | null>(null);
+  const departments = sharedDepartments ?? ownDepartments;
   const [departmentsFailed, setDepartmentsFailed] = useState(false);
   const [departmentsRequested, setDepartmentsRequested] = useState(false);
+  const loaded = useRef(onDepartmentsLoaded);
+  loaded.current = onDepartmentsLoaded;
 
   // Department names are only needed once something department-related is on screen.
   const needsDepartments = pickerOpen || draft.departmentIds.length > 0;
   const loadDepartments = useCallback(() => {
     setDepartmentsFailed(false);
     setDepartmentsRequested(true);
-    api.departments().then(setDepartments, () => setDepartmentsFailed(true));
+    api.departments().then((value) => {
+      setDepartments(value);
+      loaded.current?.(value);
+    }, () => setDepartmentsFailed(true));
   }, [api]);
   useEffect(() => {
-    if (needsDepartments && !departmentsRequested) loadDepartments();
-  }, [needsDepartments, departmentsRequested, loadDepartments]);
+    if (needsDepartments && !departmentsRequested && !departments) loadDepartments();
+  }, [needsDepartments, departmentsRequested, departments, loadDepartments]);
+  // A failed department read recovers like the rest of the page (back online / in front).
+  useRecoverWhenShown(departmentsFailed && needsDepartments && !departments, useWindowShown(), loadDepartments);
+
+  // The draft replaced from outside while the picker is open (the team detail took a change made
+  // elsewhere as its new base): close the picker so its copy of the old draft cannot come back as
+  // a change; the dialog says the audience changed and the picker reopens on the latest one
+  // (Greptile r4750583744). Edits made in the picker only reach the draft once it closes.
+  const draftAtOpen = useRef(draft);
+  useEffect(() => {
+    if (!pickerOpen) {
+      draftAtOpen.current = draft;
+      return;
+    }
+    if (draft !== draftAtOpen.current) setPickerOpen(false);
+  }, [draft, pickerOpen]);
 
   const complete = audienceOf(draft) !== null;
   const overLimit = audienceOverLimit(draft);

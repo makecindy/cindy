@@ -14,7 +14,8 @@ import { TeamPluginDetail } from '../team/TeamPluginDetail';
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, args?: Record<string, unknown>) =>
-      args?.version ? `${key} ${args.version}` : args?.name ? `${key} ${args.name}` : key,
+      args?.version ? `${key} ${args.version}` : args?.name ? `${key} ${args.name}`
+        : args?.audience !== undefined ? `${key} ${args.audience}` : key,
     i18n: { language: 'en', resolvedLanguage: 'en' },
   }),
 }));
@@ -27,6 +28,9 @@ const team = 'settings.ghosts.contribution.team';
 /** Times as the detail renders them for the mocked 'en' language. */
 const formatted = (value: string) => new Date(value).toLocaleString('en');
 const copy = 'settings.ghosts.contribution';
+/** The save notice, whatever audience it names. */
+const saveImpact = new RegExp(`^${team.replaceAll('.', '\\.')}\\.saveImpact`);
+const pickerCopy = 'settings.ghosts.audience.picker';
 
 function plugin(overrides: Partial<PersonalPluginDetail> = {}): PersonalPluginDetail {
   return {
@@ -264,7 +268,7 @@ describe('TeamPluginDetail', () => {
     // 可见范围 names the organization and carries no explanation under it (only the edit dialog does).
     const audience = screen.getByRole('region', { name: 'settings.ghosts.audience.title' });
     expect(within(audience).getByText('settings.ghosts.audience.allMembersOf')).toBeTruthy();
-    expect(within(audience).queryByText(`${team}.saveImpact`)).toBeNull();
+    expect(within(audience).queryByText(saveImpact)).toBeNull();
   });
 
   // Product prototype: download and use counts only once a version has been listed.
@@ -299,14 +303,84 @@ describe('TeamPluginDetail', () => {
     expect(within(dialog).getByText(`${team}.audienceChangedElsewhere`)).toBeTruthy();
     await waitFor(() => expect(within(dialog).queryByText('b@acme.com')).toBeNull());
     expect(save).toHaveProperty('disabled', true);
-    expect(within(dialog).queryByText(`${team}.saveImpact`)).toBeNull();
+    expect(within(dialog).queryByText(saveImpact)).toBeNull();
     fireEvent.click(within(dialog).getByRole('radio', { name: 'settings.ghosts.audience.all' }));
     expect(save).toHaveProperty('disabled', false);
     // Only here, once the audience really changes: who can install after saving.
-    expect(within(dialog).getByText(`${team}.saveImpact`)).toBeTruthy();
+    expect(within(dialog).getByText(`${team}.saveImpact settings.ghosts.audience.allMembersOf`)).toBeTruthy();
     fireEvent.click(save);
     await waitFor(() => expect(api.updatePlugin).toHaveBeenCalledWith('p1', { visibilityAudience: { type: 'all' } }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  // Greptile r4750583744 (#14405): the picker kept its own copy of the draft while a change made
+  // elsewhere replaced the dialog's base, so 「确定」 brought the old audience back as a change and
+  // saving restored people someone had just removed. Minimal failing input: the picker is open when
+  // the change signal narrows the audience — the picker closes, the dialog says the audience changed
+  // and shows the latest one, saving stays disabled; reopening the picker starts from the latest.
+  it('closes an open picker when the audience changes elsewhere, so its old copy cannot be saved', async () => {
+    const wide = plugin({ visibilityAudience: { type: 'matchAny', emails: ['a@acme.com', 'b@acme.com'] } });
+    const narrowed = plugin({ visibilityAudience: { type: 'matchAny', emails: ['a@acme.com'] } });
+    api.plugin.mockResolvedValueOnce(wide).mockResolvedValue(narrowed);
+    const page = (signal: string) => <TeamPluginDetail pluginId="p1" memberId="m-li" orgName="Acme" localPlugins={[]}
+      onStartPublish={vi.fn(async () => true)} refreshSignal={signal} />;
+    const view = render(page('s1'));
+    fireEvent.click(await screen.findByRole('button', { name: `${team}.edit` }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'settings.ghosts.audience.add' }));
+    expect(await screen.findByRole('dialog', { name: `${pickerCopy}.title` })).toBeTruthy();
+    view.rerender(page('s2'));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: `${pickerCopy}.title` })).toBeNull());
+    expect(within(dialog).getByText(`${team}.audienceChangedElsewhere`)).toBeTruthy();
+    expect(within(dialog).queryByText('b@acme.com')).toBeNull();
+    const save = within(dialog).getByRole('button', { name: `${team}.save` });
+    expect(save).toHaveProperty('disabled', true);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'settings.ghosts.audience.add' }));
+    const picker = await screen.findByRole('dialog', { name: `${pickerCopy}.title` });
+    expect(within(picker).queryByText('b@acme.com')).toBeNull();
+    fireEvent.click(within(picker).getByRole('button', { name: `${pickerCopy}.confirm` }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: `${pickerCopy}.title` })).toBeNull());
+    expect(save).toHaveProperty('disabled', true);
+    expect(api.updatePlugin).not.toHaveBeenCalled();
+  });
+
+  // Greptile r4750583751 (#14405): the change check compared arrays in order, so unticking an item
+  // and adding it back enabled saving and sent an unchanged audience (one write, then rereads).
+  // Minimal failing input: remove a@acme.com and add it back — same people, saving stays disabled.
+  it('treats the same people in another order as no change', async () => {
+    mount(plugin({ visibilityAudience: { type: 'matchAny', emails: ['a@acme.com', 'b@acme.com'] } }));
+    fireEvent.click(await screen.findByRole('button', { name: `${team}.edit` }));
+    const dialog = await screen.findByRole('dialog');
+    const save = within(dialog).getByRole('button', { name: `${team}.save` });
+    fireEvent.click(within(dialog).getByRole('button', { name: `${pickerCopy}.remove a@acme.com` }));
+    expect(save).toHaveProperty('disabled', false);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'settings.ghosts.audience.add' }));
+    const picker = await screen.findByRole('dialog', { name: `${pickerCopy}.title` });
+    fireEvent.change(within(picker).getByRole('textbox', { name: `${pickerCopy}.search` }), { target: { value: 'a@acme.com' } });
+    fireEvent.click(await within(picker).findByText(`${pickerCopy}.addEmail`));
+    fireEvent.click(within(picker).getByRole('button', { name: `${pickerCopy}.confirm` }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: `${pickerCopy}.title` })).toBeNull());
+    expect(within(dialog).getByText('a@acme.com')).toBeTruthy();
+    expect(save).toHaveProperty('disabled', true);
+    expect(within(dialog).queryByText(saveImpact)).toBeNull();
+  });
+
+  // Greptile r4750583756 (#14405): the save notice named the new audience with the page's own
+  // department list, read only when the saved audience had departments; a department added in the
+  // dialog stayed 「正在加载…」. Minimal failing input: from 全部成员, pick 技术部 — the notice names
+  // it, and the department list the picker read is the only one read.
+  it('names a department added in the dialog in the save notice without reading departments again', async () => {
+    api.departments.mockResolvedValue([{ id: 'd-tech', name: '技术部', parentId: null, sortOrder: 1 }]);
+    mount(plugin());
+    fireEvent.click(await screen.findByRole('button', { name: `${team}.edit` }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'settings.ghosts.audience.specified' }));
+    const picker = await screen.findByRole('dialog', { name: `${pickerCopy}.title` });
+    const tech = await within(picker).findByText('技术部');
+    fireEvent.click(within(tech.closest('label')!).getByRole('checkbox'));
+    fireEvent.click(within(picker).getByRole('button', { name: `${pickerCopy}.confirm` }));
+    expect(await within(dialog).findByText(`${team}.saveImpact 技术部`)).toBeTruthy();
+    expect(api.departments).toHaveBeenCalledTimes(1);
   });
 
   // Greptile review on #12495: the detail saved an audience over the protocol's per-kind limit
@@ -679,5 +753,44 @@ describe('TeamPluginDetail', () => {
     await settle();
     expect(api.releases.mock.calls.length).toBe(releases + 1);
     expect(api.plugin).toHaveBeenCalledTimes(1);
+  });
+
+  // Greptile r4750583765 (#14405): a failed maintainer read became "null" and the successful detail
+  // cleared the failure, so maintainers stayed 加载失败 after the network came back. Same for the
+  // department names of the saved audience. Minimal failing input: the detail reads fine, the
+  // maintainer and department reads fail — back online, each reads again once, the detail is not
+  // reread, and the section shows. Tier: jsdom.
+  it('reads failed maintainers and department names again once when the page recovers', async () => {
+    const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    api.maintainers.mockRejectedValueOnce(new Error('[NETWORK_UNREACHABLE] offline'));
+    api.departments.mockRejectedValueOnce(new Error('[NETWORK_UNREACHABLE] offline'))
+      .mockResolvedValue([{ id: 'd-tech', name: '技术部', parentId: null, sortOrder: 1 }]);
+    mount(plugin({ visibilityAudience: { type: 'matchAny', departmentIds: ['d-tech'] } }));
+    const section = await screen.findByRole('region', { name: `${team}.maintainers` });
+    expect(within(section).getByText(`${copy}.loadFailed`)).toBeTruthy();
+    await settle();
+    expect(api.departments).toHaveBeenCalledTimes(1);
+    act(() => { window.dispatchEvent(new Event('online')); window.dispatchEvent(new Event('focus')); });
+    expect(await screen.findByRole('list', { name: `${team}.maintainers` })).toBeTruthy();
+    expect(await screen.findByText('技术部')).toBeTruthy();
+    await settle();
+    expect(api.maintainers).toHaveBeenCalledTimes(2);
+    expect(api.departments).toHaveBeenCalledTimes(2);
+    expect(api.plugin).toHaveBeenCalledTimes(1);
+    act(() => { window.dispatchEvent(new Event('online')); });
+    await settle();
+    expect(api.maintainers).toHaveBeenCalledTimes(2);
+    expect(api.departments).toHaveBeenCalledTimes(2);
+  });
+
+  // A failed maintainer search is not "nobody matched": it says the search failed.
+  it('says a failed maintainer search failed instead of showing no members', async () => {
+    api.searchColleagues.mockRejectedValue(new Error('[NETWORK_UNREACHABLE] offline'));
+    mount(plugin());
+    fireEvent.click(await screen.findByRole('button', { name: `${team}.addMaintainer` }));
+    const dialog = await screen.findByRole('dialog', { name: `${team}.addMaintainer` });
+    fireEvent.change(within(dialog).getByRole('textbox', { name: `${team}.searchMaintainer` }), { target: { value: '王' } });
+    expect((await within(dialog).findByRole('alert')).textContent).toBe(`${pickerCopy}.loadFailed`);
+    expect(within(dialog).queryByText(`${pickerCopy}.noMembers`)).toBeNull();
   });
 });

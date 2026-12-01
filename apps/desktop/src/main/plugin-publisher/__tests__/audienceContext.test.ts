@@ -224,6 +224,12 @@ describe('audienceToSend', () => {
       confirmed: true,
       visibilityAudience: { type: 'matchAny', emails: ['a@acme.com'], departmentIds: ['d1'], roles: ['model_admin'] },
     })).toBeUndefined();
+    // Same people in another order (shared with the team detail's save check, #14405 Greptile).
+    const several = { ...existing, current: { type: 'matchAny' as const, departmentIds: ['d1', 'd2'], membershipIds: ['m1', 'm2'], roles: ['model_admin'] } };
+    expect(audienceToSend(several, {
+      confirmed: true,
+      visibilityAudience: { type: 'matchAny', departmentIds: ['d2', 'd1'], membershipIds: ['m2', 'm1'], roles: ['model_admin'] },
+    })).toBeUndefined();
     expect(audienceToSend(existing, { confirmed: true, visibilityAudience: { type: 'all' } })).toEqual({ type: 'all' });
     // Removing a legacy role while keeping the rest is allowed; adding a role is not.
     expect(audienceToSend(existing, { confirmed: true, visibilityAudience: { type: 'matchAny', emails: ['a@acme.com'], departmentIds: ['d1'] } }))

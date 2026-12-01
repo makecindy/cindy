@@ -32,6 +32,29 @@ export const visibilityAudienceSchema = z.union([
 export type AuthorVisibilityAudience = z.infer<typeof visibilityAudienceSchema>;
 
 /**
+ * Whether two audiences select the same people: compared as sets (order and duplicates do not
+ * matter, emails case-insensitively). It does not validate, so stored legacy role names compare
+ * too. One comparison for every "is this a real change" decision — the confirmation screen
+ * (Main), saving in the team detail and noticing a change made elsewhere — so an unchanged copy
+ * never becomes a write (MagicLizi / Greptile review on #12495). `null` (a draft with nothing
+ * selected) only equals `null`.
+ */
+export function sameAuthorAudience(
+  left: AuthorVisibilityAudience | null | undefined,
+  right: AuthorVisibilityAudience | null | undefined,
+): boolean {
+  return audienceKey(left) === audienceKey(right);
+}
+
+function audienceKey(audience: AuthorVisibilityAudience | null | undefined): string {
+  if (!audience) return 'none';
+  if (audience.type === 'all') return 'all';
+  const set = (values: readonly string[] | undefined, lower = false) =>
+    [...new Set((values ?? []).map((value) => (lower ? value.toLowerCase() : value)))].sort();
+  return JSON.stringify([set(audience.membershipIds), set(audience.departmentIds), set(audience.emails, true), set(audience.roles)]);
+}
+
+/**
  * A member's primary department, added by the server after the first release of these routes;
  * missing (older servers), null (left or no department) and malformed values read as absent, and
  * the client then shows the email next to the name instead.
