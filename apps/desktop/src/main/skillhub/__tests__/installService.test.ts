@@ -920,17 +920,37 @@ describe('skillhub/installService', () => {
     }
   });
 
-  it('revalidates the durable identity immediately before trashing a registered skill', async () => {
+  // Production uninstall -> disk receipt -> retry after restart. A rejected
+  // identity must undo only this operation's opt-out, even if that write fails
+  // once (#14596 review). Unit tier; real rename, no real trash or extra wait.
+  it.each([
+    { userId: 'user-1', rollbackFails: false, wasIgnored: false, cancelWriteFails: false },
+    { userId: null, rollbackFails: true, wasIgnored: false, cancelWriteFails: false },
+    { userId: 'user-1', rollbackFails: false, wasIgnored: true, cancelWriteFails: false },
+    { userId: 'user-1', rollbackFails: false, wasIgnored: false, cancelWriteFails: true },
+  ])('revalidates the durable identity and rolls back a rejected opt-out ($userId/$rollbackFails/$wasIgnored/$cancelWriteFails)', async ({ userId, rollbackFails, wasIgnored, cancelWriteFails }) => {
     const { source } = await localFixture('prepared-replacement');
     const { registryService } = await import('../registry');
+    const { getCurrentUserId } = await import('../../authManager');
+    vi.mocked(getCurrentUserId).mockReturnValue(userId);
     vi.mocked(registryService.getInstall).mockResolvedValue({
-      origin: 'imported',
+      origin: 'installed',
+      autoSynced: true,
     } as import('../registry').StoredInstall);
     const journal = await import('../uninstallJournal');
+    const prefs = await import('../autoSyncPreferences');
+    if (wasIgnored) await prefs.ignoreAutoSyncSkill('prepared-replacement', userId ?? undefined);
+    const rollback = vi.spyOn(prefs, 'clearIgnoredAutoSyncSkill');
+    if (rollbackFails) rollback.mockRejectedValueOnce(new Error('preference write unavailable'));
     const write = journal.writeUninstallCleanup;
+    let cancelWriteFailed = false;
     const change = vi.spyOn(journal, 'writeUninstallCleanup').mockImplementation((receipt) => {
+      if (cancelWriteFails && !cancelWriteFailed && receipt.cancelledBeforeTrash && receipt.phase === 'prepared') {
+        cancelWriteFailed = true;
+        throw new Error('cancellation journal write unavailable');
+      }
       write(receipt);
-      if (receipt.phase === 'prepared') {
+      if (receipt.phase === 'prepared' && !receipt.cancelledBeforeTrash) {
         const stored = journal.readUninstallCleanup(receipt.token)!;
         const exact = fs.lstatSync(source, { bigint: true });
         // Durable v2 format must preserve every digit across serialization.
@@ -950,12 +970,42 @@ describe('skillhub/installService', () => {
     const { uninstall } = await import('../installService');
     const { shell } = await import('electron');
     try {
-      expect((await uninstall(source)).success).toBe(false);
+      const result = await uninstall(source);
+      expect(result.success).toBe(false);
       expect(shell.trashItem).not.toHaveBeenCalled();
       expect(fs.readFileSync(path.join(source, 'SKILL.md'), 'utf8')).toBe('replacement');
       expect(registryService.removeInstall).not.toHaveBeenCalled();
+      expect((await prefs.listIgnoredAutoSyncSkills('user-1')).has('prepared-replacement')).toBe(
+        wasIgnored || rollbackFails,
+      );
+      if (rollbackFails) {
+        expect(result.cleanupToken).toEqual(expect.any(String));
+        expect(journal.readUninstallCleanup(result.cleanupToken!)?.cancelledBeforeTrash).toBe(true);
+        rollback.mockRestore();
+        change.mockRestore();
+        // reset-modules: recover the persisted cancellation and pending preference
+        // rollback with a fresh receipt/lease owner, not an in-memory retry flag.
+        vi.resetModules();
+        await configureTestPaths();
+        const restarted = await import('../installService');
+        const disk = await import('../uninstallJournal');
+        const locks = await import('../sharedMutationLease');
+        const ignored = await import('../autoSyncPreferences');
+        expect(await locks.acquireSharedSkillMutationLease(['prepared-replacement'])).toBeNull();
+        expect(await restarted.retryUninstallCleanup(result.cleanupToken!, () => true)).toBe(true);
+        expect(disk.readUninstallCleanup(result.cleanupToken!)).toBeNull();
+        expect(await ignored.listIgnoredAutoSyncSkills('user-1')).not.toContain('prepared-replacement');
+        const next = await locks.acquireSharedSkillMutationLease(['prepared-replacement']);
+        expect(next).not.toBeNull();
+        await next?.();
+        expect(fs.readFileSync(path.join(source, 'SKILL.md'), 'utf8')).toBe('replacement');
+      } else {
+        expect(result.cleanupToken).toBeUndefined();
+        if (wasIgnored) expect(rollback).not.toHaveBeenCalled();
+      }
     } finally {
       change.mockRestore();
+      rollback.mockRestore();
     }
   });
 

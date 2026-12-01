@@ -514,6 +514,11 @@ dev／ino 的旧 Number 投影、原 birthtimeMs 或链接类型不匹配，就�
 mutation 屏障，不把跳过清理当成完成。completed 阶段只重试最终收尾，不重放身份相关副作用。
 存量回执不批量转换，不改变 owner、批准、卸载授权或租约范围。
 
+新 version 2 回执可记录 `cancelledBeforeTrash: true`，表示本次操作在调用回收站前已明确
+拒绝。此时只撤回本次新写入的自动同步退订，不删除路径或清理旧资源；原来已退订的状态
+保持不变。偏好回滚失败时保留回执和屏障，并返回清理 token；当前 owner 重启后可继续
+相同回滚。完成回滚后才写 completed 并打开屏障；已有回执没有此字段时沿原恢复判定。
+
 回退到只认识 version 1 的客户端时，version 2 回执会被拒绝读取，文件及共享屏障仍保留；
 须前滚到支持 version 2 的客户端完成恢复，不降精度改写为旧格式。行为证据见
 `skillhub/__tests__/installService.test.ts` 的落盘／重启恢复矩阵和

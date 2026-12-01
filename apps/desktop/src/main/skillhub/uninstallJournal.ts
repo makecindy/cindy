@@ -23,6 +23,8 @@ export interface UninstallCleanup {
   links: Array<{ path: string; value: string; identity: string }>;
   activation: SkillActivationSnapshot | null;
   undoIgnore: boolean;
+  /** Known no-trash outcome: retry only this operation's preference rollback. */
+  cancelledBeforeTrash?: true;
   cloudUserId: string | null;
 }
 
@@ -122,6 +124,8 @@ export function readUninstallCleanup(token: string): UninstallCleanup | null {
   const value = JSON.parse(raw) as UninstallCleanup;
   if (
     (value.version !== 1 && value.version !== 2) ||
+    (value.cancelledBeforeTrash !== undefined &&
+      (value.version !== 2 || value.cancelledBeforeTrash !== true)) ||
     value.token !== token ||
     typeof value.ownerId !== 'string' ||
     !['prepared', 'removed', 'completed'].includes(value.phase) ||

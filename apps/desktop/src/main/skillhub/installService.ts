@@ -174,7 +174,7 @@ export type InstallResult =
 
 export type UninstallResult =
   | ({ success: true; cleanupToken?: string } & ProjectSkillMutationMetadata)
-  | { success: false; errorCode: InstallErrorCode; message: string };
+  | { success: false; errorCode: InstallErrorCode; message: string; cleanupToken?: string };
 
 // ── 内部状态：记录每个 name 当前正在跑的 AbortController ────────────────────────
 
@@ -1304,19 +1304,32 @@ async function uninstallLocked(
     trashError = error;
   }
 
+  if (!trashAttempted) {
+    // Persist the known rejection before undoing intent. A replaced operation
+    // cannot tell a restarted process whether trash was ever called.
+    cleanup.cancelledBeforeTrash = true;
+    try {
+      writeUninstallCleanup(cleanup);
+    } catch (error) {
+      // Still try the known rollback. Finalization must persist completed before
+      // releasing the barrier; a transient receipt failure must not skip it.
+      trashError = error;
+    }
+  }
+
   // Even a rejected trash call can have removed its entry. Recovery inspects
   // the original identity; it never repeats the destructive operation.
   const complete = await finishUninstallCleanup(cleanup, lease, allowed);
   if (
-    trashError &&
-    (!trashAttempted ||
-      (cleanup.phase === 'completed' &&
-        compareFileIdentity(operationPath, cleanup.operationIdentity) === 'same'))
+    !trashAttempted ||
+    (trashError && cleanup.phase === 'completed' &&
+      compareFileIdentity(operationPath, cleanup.operationIdentity) === 'same')
   ) {
     return {
       success: false,
       errorCode: 'WRITE_FAILED',
       message: trashError instanceof Error ? trashError.message : String(trashError),
+      ...(!complete ? { cleanupToken: cleanup.token } : {}),
     };
   }
   // Cache invalidation needs the cwd, not a broad link reconciliation: that
@@ -1345,21 +1358,24 @@ async function finishUninstallCleanup(
   if (!canMutate()) return false;
   try {
     if (cleanup.phase !== 'completed') {
-      // Inspect every identity before any cleanup effect. Legacy rounded IDs must
+      // Inspect every identity before any path cleanup. Legacy rounded IDs must
       // retain both the receipt and shared barrier, rather than silently skipping
       // a link and marking the whole operation completed.
       lease.retainUntilComplete(cleanup.token);
-      if (
+      if (!cleanup.cancelledBeforeTrash && (
         compareFileIdentity(cleanup.operationPath, cleanup.operationIdentity) === 'unknown' ||
         compareFileIdentity(cleanup.resolved, cleanup.sourceIdentity, true) === 'unknown' ||
         cleanup.links.some((link) => compareFileIdentity(link.path, link.identity) === 'unknown')
-      )
+      ))
         return false;
       if (
-        cleanup.phase === 'prepared' &&
-        compareFileIdentity(cleanup.operationPath, cleanup.operationIdentity) === 'same'
+        cleanup.cancelledBeforeTrash ||
+        (cleanup.phase === 'prepared' &&
+          compareFileIdentity(cleanup.operationPath, cleanup.operationIdentity) === 'same')
       ) {
-        // The trash operation never committed (or the original was restored).
+        // A known no-trash cancellation only undoes this operation's opt-out;
+        // it never cleans paths, even if the source has since been replaced.
+        // Legacy prepared receipts also roll back when the original remains.
         if (cleanup.undoIgnore)
           await clearIgnoredAutoSyncSkill(cleanup.skillName, cleanup.cloudUserId ?? undefined);
       } else {
