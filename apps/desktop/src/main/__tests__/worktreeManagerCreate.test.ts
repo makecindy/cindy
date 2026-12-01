@@ -82,6 +82,7 @@ describe('createWorktree naming authority', () => {
     });
     randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0);
     gitExecMock.mockReset().mockImplementation(async (args: string[], cwd?: string) => {
+      if (args.includes('core.sparseCheckout')) return { stdout: 'false\n', stderr: '' };
       if (args[0] === 'symbolic-ref') {
         const meta = [...storeMap.values()].find((value) => value.path === cwd);
         return { stdout: `refs/heads/${meta?.branch ?? 'main'}\n`, stderr: '' };
@@ -151,6 +152,19 @@ describe('createWorktree naming authority', () => {
     fs.mkdirSync(exclude, { recursive: true });
     await expect(create('exclude-unavailable')).resolves.toMatchObject({ ok: true });
     expect(fs.statSync(exclude).isDirectory()).toBe(true);
+  });
+
+  // #14532: one failed config probe in the normal staged entry must stop creation
+  // before checkout. The integration fixture covers valid rules only (unit, fake Git).
+  it('refuses to populate a worktree whose sparse scope cannot be determined', async () => {
+    const previousGit = gitExecMock.getMockImplementation()!;
+    gitExecMock.mockImplementation((args: string[], ...rest: unknown[]) => {
+      if (args.includes('core.sparseCheckout')) throw new Error('cannot read Git config');
+      return previousGit(args, ...rest);
+    });
+    await expect(create('unknown-scope')).resolves.toMatchObject({ ok: false });
+    expect(storeMap.size).toBe(0);
+    expect(gitExecMock.mock.calls.some(([args]) => ['checkout', 'read-tree'].includes(args[0]))).toBe(false);
   });
 
   it('records the background checkout child and holds its lease until completion', async () => {

@@ -30,9 +30,14 @@ interface RepoQueueState {
 
 const repoQueues = new Map<string, RepoQueueState>();
 
-let multiboxLimit = MULTIBOX_MAX_CONCURRENCY;
-let multiboxActive = 0;
-const multiboxWaiters: QueueWaiter[] = [];
+interface HeavyQueue {
+  limit: number;
+  active: number;
+  waiters: QueueWaiter[];
+}
+
+const multibox: HeavyQueue = { limit: MULTIBOX_MAX_CONCURRENCY, active: 0, waiters: [] };
+const checkout: HeavyQueue = { limit: 2, active: 0, waiters: [] };
 
 function createAbortError(reason?: unknown): Error {
   if (reason instanceof Error) return reason;
@@ -146,27 +151,40 @@ export async function withMultiboxHeavyOpQueue<T>(
   fn: () => Promise<T>,
   options?: WorktreeQueueOptions,
 ): Promise<T> {
+  return withHeavyQueue(multibox, fn, options);
+}
+
+/** Limit file materialization independently of metadata creation and Multibox clones. */
+export function withCheckoutQueue<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  return withHeavyQueue(checkout, fn, { signal });
+}
+
+async function withHeavyQueue<T>(
+  queue: HeavyQueue,
+  fn: () => Promise<T>,
+  options?: WorktreeQueueOptions,
+): Promise<T> {
   const signal = options?.signal;
   if (signal?.aborted) {
     throw createAbortError(signal.reason);
   }
 
-  if (multiboxActive < multiboxLimit) {
-    multiboxActive += 1;
+  if (queue.active < queue.limit) {
+    queue.active += 1;
   } else {
     options?.onQueueWaitStart?.();
     await new Promise<void>((resolve, reject) => {
       const waiter: QueueWaiter = { resolve, reject, signal };
       if (signal) {
         const onAbort = () => {
-          const idx = multiboxWaiters.indexOf(waiter);
-          if (idx !== -1) multiboxWaiters.splice(idx, 1);
+          const idx = queue.waiters.indexOf(waiter);
+          if (idx !== -1) queue.waiters.splice(idx, 1);
           reject(createAbortError(signal.reason));
         };
         waiter.onAbort = onAbort;
         signal.addEventListener('abort', onAbort, { once: true });
       }
-      multiboxWaiters.push(waiter);
+      queue.waiters.push(waiter);
     });
   }
 
@@ -174,16 +192,16 @@ export async function withMultiboxHeavyOpQueue<T>(
   const release = () => {
     if (released) return;
     released = true;
-    while (multiboxWaiters.length > 0 && multiboxActive <= multiboxLimit) {
-      const next = multiboxWaiters.shift()!;
+    while (queue.waiters.length > 0 && queue.active <= queue.limit) {
+      const next = queue.waiters.shift()!;
       if (next.signal && next.onAbort) {
         next.signal.removeEventListener('abort', next.onAbort);
       }
-      // Slot transfers directly to the woken waiter (multiboxActive unchanged).
+      // Slot transfers directly to the woken waiter (queue.active unchanged).
       next.resolve();
       return;
     }
-    multiboxActive = Math.max(0, multiboxActive - 1);
+    queue.active = Math.max(0, queue.active - 1);
   };
 
   if (signal?.aborted) {
@@ -207,7 +225,7 @@ export async function isRepoWorktreeQueueBusy(baseRepo: string): Promise<boolean
 
 /** Whether the process-wide Multibox heavy-op slot is currently saturated. */
 export function isMultiboxHeavyOpQueueBusy(): boolean {
-  return multiboxActive >= multiboxLimit;
+  return multibox.active >= multibox.limit;
 }
 
 /**
@@ -226,7 +244,7 @@ export async function isWorktreeCreationQueueBusy(
 /** Test-only reset to ensure clean isolation between unit tests. */
 export function resetWorktreeConcurrencyForTest(limit = MULTIBOX_MAX_CONCURRENCY): void {
   repoQueues.clear();
-  multiboxWaiters.length = 0;
-  multiboxActive = 0;
-  multiboxLimit = limit;
+  multibox.waiters.length = 0;
+  multibox.active = 0;
+  multibox.limit = limit;
 }

@@ -8,7 +8,7 @@ import { AcpAgent, type AcpLineTransport, type Logger } from '@cindy/maker-core'
 
 import { createCheckoutService } from '../worktree/checkout';
 import '../worktree/WorktreeManagerPorts.desktop';
-import { awaitBackgroundCheckout, createWorktree, detectCwd } from '../worktree/WorktreeManager';
+import { awaitBackgroundCheckout, createWorktree, detectCwd, ensureBackgroundCheckoutReady } from '../worktree/WorktreeManager';
 import { createWorkerWorktree } from '../maker-ipc/orcaWorkerProject';
 import { app } from 'electron';
 import type { WorktreeMeta } from '../worktree/types';
@@ -360,6 +360,35 @@ it.each(['fresh', 'offline', 'other-source', 'legacy', 'checkout-fails'] as cons
   },
   30_000,
 );
+
+// #14532: the existing createWorktree git-integration cases start with dense indexes.
+// A single excluded file must stay absent and tracked after either startup mode is ready.
+it.each([false, true])('preserves sparse scope when awaitFullCheckout=%s', async (awaitFullCheckout) => {
+  fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-sparse-wt-'));
+  vi.spyOn(app, 'getPath').mockReturnValue(fixture);
+  const repo = path.join(fixture, 'repo');
+  await fs.mkdir(repo);
+  const git = async (cwd: string, ...args: string[]) =>
+    (await exec('git', args, { cwd, windowsHide: true })).stdout.trim();
+  await git(repo, 'init', '-b', 'main');
+  await fs.mkdir(path.join(repo, '.agents'));
+  await fs.writeFile(path.join(repo, '.agents', 'excluded'), 'outside');
+  await fs.writeFile(path.join(repo, 'AGENTS.md'), 'inside');
+  await git(repo, 'add', '.');
+  await git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'init');
+  await git(repo, 'sparse-checkout', 'set', '--no-cone', '/AGENTS.md');
+
+  const created = await createWorktree(
+    { sessionId: 'sparse', baseRepo: repo, name: 'sparse', sourceBranch: 'main' },
+    { awaitFullCheckout, trackBackgroundCheckout: true },
+  );
+  expect(created.ok).toBe(true);
+  if (!created.ok) return;
+  await ensureBackgroundCheckoutReady('sparse');
+  expect(await fs.readFile(path.join(created.meta.path, 'AGENTS.md'), 'utf8')).toBe('inside');
+  await expect(fs.access(path.join(created.meta.path, '.agents', 'excluded'))).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await git(created.meta.path, 'ls-files', '-t', '.agents/excluded')).toBe('S .agents/excluded');
+});
 
 // 测试价值
 // - 生产入口与可观察结果：真实 Git 仓库下 createWorktree({ trackBackgroundCheckout: true }) +

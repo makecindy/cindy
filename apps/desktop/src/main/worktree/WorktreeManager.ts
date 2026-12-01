@@ -63,7 +63,7 @@ import {
   recordBackgroundCheckoutFailure,
 } from './backgroundCheckoutFailure';
 import { withWorktreeResourceLock } from './resourceLock';
-import { withMultiboxHeavyOpQueue, withRepoWorktreeQueue } from './worktreeConcurrency';
+import { withCheckoutQueue, withMultiboxHeavyOpQueue, withRepoWorktreeQueue } from './worktreeConcurrency';
 import {
   acquireWorktreeRuntimeLease,
   recordWorktreeRuntimeLeaseChild,
@@ -617,6 +617,29 @@ const STAGE_CHECKOUT_PATHS = [
   '.mcp.json',
 ] as const;
 
+/** Verify sparse inheritance before any command can populate the new worktree. */
+async function hasInheritedSparseCheckout(
+  baseRepo: string,
+  worktreePath: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const config = ['config', '--get', '--bool', '--default', 'false', 'core.sparseCheckout'];
+  const opts = signal ? { signal } : undefined;
+  const base = await gitExec(config, baseRepo, opts);
+  const enabled = base.stdout.trim();
+  if (enabled === 'false') return false;
+  if (enabled !== 'true') throw new Error('Could not determine sparse checkout configuration');
+
+  const target = await gitExec(config, worktreePath, opts);
+  if (target.stdout.trim() !== 'true') throw new Error('Git did not inherit the sparse checkout configuration');
+  const patterns = await Promise.all([baseRepo, worktreePath].map(async (cwd) => {
+    const { stdout } = await gitExec(['rev-parse', '--git-path', 'info/sparse-checkout'], cwd, opts);
+    return fs.readFile(path.resolve(cwd, stdout.trimEnd()));
+  }));
+  if (!patterns[0].equals(patterns[1])) throw new Error('Git did not inherit the sparse checkout patterns');
+  return true;
+}
+
 /**
  * stageCheckout: 仅 checkout 白名单中的关键文件, 后台并行跑全 checkout。
  *
@@ -666,11 +689,11 @@ async function stageCheckout(
   // 2. 选择性 checkout 白名单文件(同步, 用户可见)
   if (existingPaths.length > 0) {
     try {
-      await gitExec(
+      await withCheckoutQueue(() => gitExec(
         ['checkout', '--no-recurse-submodules', 'HEAD', '--', ...existingPaths],
         worktreePath,
-        { extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' }, onSpawn: onCheckoutChildSpawn, ...(signal ? { signal } : {}) },
-      );
+        { disableAutoMaintenance: true, extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' }, onSpawn: onCheckoutChildSpawn, ...(signal ? { signal } : {}) },
+      ), signal);
       log.info(
         `[stageCheckout] selective checkout done in ${Date.now() - t0}ms (${existingPaths.length} paths)`,
       );
@@ -689,18 +712,19 @@ async function stageCheckout(
   //    (单文件如 CLAUDE.md 即使重复 checkout 也无害, 不需要 exclude)
   //    LC_ALL=C 让 git 报错文案一致, 便于解析; GIT_TERMINAL_PROMPT=0 避免主进程无 TTY 时挂死。
   const bgT0 = Date.now();
-  const fullCheckoutPromise = gitExec(
+  const fullCheckoutPromise = withCheckoutQueue(() => gitExec(
     [
       'checkout', '--no-recurse-submodules', 'HEAD', '--', '.',
       ':(exclude).claude', ':(exclude).sivi',
     ],
     worktreePath,
     {
+      disableAutoMaintenance: true,
       extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
       onSpawn: onCheckoutChildSpawn,
       ...(signal ? { signal } : {}),
     },
-  )
+  ), signal)
     .then(() => {
       log.info(
         `[stageCheckout] background full checkout done for ${worktreePath} in ${Date.now() - bgT0}ms`,
@@ -1337,17 +1361,24 @@ async function createWorktreeInner(
         const checkoutLease = await acquireWorktreeRuntimeLease(`checkout:${req.sessionId}`, worktreePath);
         if (!checkoutLease) throw new Error('managed checkout runtime lease is missing');
         releaseRepoQueue();
+        let requireCompleteCheckout = true;
         try {
-          if (options?.awaitFullCheckout) {
-            await timed('full checkout', () => gitExec(
-              ['checkout', '--no-recurse-submodules', 'HEAD', '--', '.'],
+          // Git copies the sparse rules during worktree add, but --no-checkout leaves
+          // the index empty. A pathspec checkout cannot honor missing skip-worktree bits.
+          const sparse = await hasInheritedSparseCheckout(baseRepo, worktreePath, signal);
+          requireCompleteCheckout = sparse || Boolean(options?.awaitFullCheckout);
+          if (requireCompleteCheckout) {
+            await timed('full checkout', () => withCheckoutQueue(() => gitExec(
+              sparse ? ['read-tree', '-m', '-u', '--no-recurse-submodules', 'HEAD']
+                : ['checkout', '--no-recurse-submodules', 'HEAD', '--', '.'],
               worktreePath,
               {
+                disableAutoMaintenance: true,
                 extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
                 ...(signal ? { signal } : {}),
                 onSpawn: (pid) => recordWorktreeRuntimeLeaseChild(checkoutLease, pid),
               },
-            ));
+            ), signal));
           } else {
             bgAbortController = new AbortController();
             onCreateAbort = () => bgAbortController?.abort();
@@ -1408,7 +1439,7 @@ async function createWorktreeInner(
             });
           }
         } catch (err) {
-          if (options?.awaitFullCheckout || options?.strictSelectiveCheckout || signal?.aborted) throw err;
+          if (requireCompleteCheckout || options?.strictSelectiveCheckout || signal?.aborted) throw err;
           // Preserve the staged path's existing fail-soft behavior.
           log.warn(
             `[worktree] stageCheckout failed for ${worktreePath}:`,
