@@ -110,7 +110,7 @@ import type { Logger } from '../../../desktop/src/main/logger.ts';
 import { recordHostContextSnapshot } from './context-usage.ts';
 import { rememberSessionLastLiveUsage } from '../../../desktop/src/main/maker-ipc/sessionLastLiveUsage.ts';
 import { createSessionContextWindowBudgetReconcile, type SessionContextWindowBudgetReconcilePorts } from '../../../desktop/src/main/maker-ipc/sessionContextWindowBudgetReconcile.js';
-import { appliedContextWindowBudgets, pendingSessionContextWindowBudgetReconciles } from '../../../desktop/src/main/maker-ipc/sessionContextWindowBudgetState.js';
+import { appliedContextWindowBudgets, clearPendingSessionContextWindowBudget } from '../../../desktop/src/main/maker-ipc/sessionContextWindowBudgetState.js';
 import { createSessionRuntimeFallback } from '../../../desktop/src/main/maker-ipc/sessionRuntimeFallback.ts';
 import { createSessionRuntimeFallbackSettingsFile } from '../../../desktop/src/main/maker-host/sessionRuntimeFallbackSettingsCore.ts';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
@@ -871,7 +871,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     // As the desktop's cleanupClosedSessionRuntime (register.ts), after the pending switch: a closed
     // runtime's budget bookkeeping goes, so its replacement starts from the stored budget.
     appliedContextWindowBudgets.delete(sessionId);
-    pendingSessionContextWindowBudgetReconciles.delete(sessionId);
+    clearPendingSessionContextWindowBudget(sessionId);
   };
 
   // The route change an interrupted-turn auto-resume tries first (sessionRuntimeFallback.ts), as

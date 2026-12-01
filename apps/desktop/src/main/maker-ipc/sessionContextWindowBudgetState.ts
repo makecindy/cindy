@@ -23,12 +23,38 @@ export interface PendingContextWindowBudgetReconcile {
 }
 
 /**
- * 已登记、但还没真正落到活实例的预算重建意图。
+ * 已登记、但还没真正落到活实例的预算重建意图（会话 id）。
  *
  * 只在这条集合里重放（发送边界），而不是「dedup 缺失就重放」：任务启动时
  * `applySessionContextWindowBudgetToCreateOpts` 已把偏好预算带给引擎，此时 dedup 里
  * 还没有条目，靠「缺失」判断会误判窗口变化，把刚配置好的实例再关一次
  * （首条直发多等一次冷启动；Greptile P2，2026-10-24）。
+ *
+ * 保持 `Set` 形态：这条集合由 desktop 与 Node Host 共用，Host 侧（含测试桩）按
+ * 集合语义 add/has/delete，改成 Map 会让 Host 的注入静默失效。
  */
-export const pendingSessionContextWindowBudgetReconciles =
+export const pendingSessionContextWindowBudgetReconciles = new Set<string>();
+
+/**
+ * 每条待生效意图的登记信息（上一值 + 来源）。
+ *
+ * 与上面的集合一一对应，但单独存放：集合本身必须保持 Host 侧认可的 `Set` 形态。
+ * 读取方（发送边界重放）拿不到条目时按「任务级未设过」处理，与首次登记同义。
+ */
+export const pendingSessionContextWindowBudgetIntents =
   new Map<string, PendingContextWindowBudgetReconcile>();
+
+/** 登记一条待生效意图：两个表必须一起写，读的一方只看向集合。 */
+export function registerPendingSessionContextWindowBudget(
+  sessionId: string,
+  intent: PendingContextWindowBudgetReconcile,
+): void {
+  pendingSessionContextWindowBudgetReconciles.add(sessionId);
+  pendingSessionContextWindowBudgetIntents.set(sessionId, intent);
+}
+
+/** 清除待生效意图（两个表一起清，避免只清一半留下的幽灵条目）。 */
+export function clearPendingSessionContextWindowBudget(sessionId: string): void {
+  pendingSessionContextWindowBudgetReconciles.delete(sessionId);
+  pendingSessionContextWindowBudgetIntents.delete(sessionId);
+}

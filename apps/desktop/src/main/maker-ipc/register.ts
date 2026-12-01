@@ -6537,6 +6537,8 @@ function cleanupClosedSessionRuntime(session: WiredSession): void {
   clearOrcaMcpHydrated(session.id);
   knownNonOrcaSessionIds.delete(session.id);
   appliedContextWindowBudgets.delete(session.id);
+  // 只清集合：意图表以集合为准，登记时覆盖同名条目，这里多导一个写入口只会让
+  // 替身模块（测试桩）缺符号。
   pendingSessionContextWindowBudgetReconciles.delete(session.id);
   lastReportedCostUsdBySession.delete(session.id);
   lastReportedModelUsageBySession.delete(session.id);

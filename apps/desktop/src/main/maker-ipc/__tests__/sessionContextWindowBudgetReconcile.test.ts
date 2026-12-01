@@ -28,11 +28,17 @@ vi.mock('../../maker-host/active-catalog.js', () => ({ getActiveCatalog: () => (
 vi.mock('../runtimeSetModel.js', () => ({ applyRuntimeSetModelChange: h.applyRuntimeSetModelChange }));
 
 import { createSessionContextWindowBudgetReconcile, type SessionContextWindowBudgetReconcilePorts } from '../sessionContextWindowBudgetReconcile.js';
-import { appliedContextWindowBudgets as applied, pendingSessionContextWindowBudgetReconciles as pending } from '../sessionContextWindowBudgetState.js';
+import {
+  appliedContextWindowBudgets as applied,
+  pendingSessionContextWindowBudgetIntents as pendingIntents,
+  pendingSessionContextWindowBudgetReconciles as pending,
+  registerPendingSessionContextWindowBudget as registerPending,
+} from '../sessionContextWindowBudgetState.js';
 
 afterEach(() => {
   applied.clear();
   pending.clear();
+  pendingIntents.clear();
   h.applyRuntimeSetModelChange.mockReset();
   h.sessionRow = { agentKind: 'cc', model: 'grok-4.6', providerId: 'xd' };
 });
@@ -145,7 +151,7 @@ describe('session context window budget reconciler', () => {
     // 任务启动时 create opts 已带上偏好预算（applySessionContextWindowBudgetToCreateOpts），
     // 此时 dedup 还没有条目 —— 若按「dedup 缺失」重放，首条直发会把刚配置好的实例再关一次
     // （Greptile P2，2026-10-24）。执行真实的 replay 函数，而不是断言源码文本。
-    if (intentPending) pending.set('task-1', { previous: null, source: 'session' });
+    if (intentPending) registerPending('task-1', { previous: null, source: 'session' });
     h.applyRuntimeSetModelChange.mockImplementation(async () => ({ status: 'applied' as const }));
     const { replayPendingSessionContextWindowBudgetUnderLock: replay } = reconcileWith({});
 
@@ -166,7 +172,7 @@ describe('session context window budget reconciler', () => {
       readBotContextWindowBudget: async () => 50_000,
       readStoredSessionContextWindowBudget: async () => 50_000,
     });
-    pending.set('task-1', { previous: 300_000, source: 'session' });
+    registerPending('task-1', { previous: 300_000, source: 'session' });
 
     await replay('task-1');
     expect(contextWindowBudgetChangesEffectiveWindow).toHaveBeenCalledWith(
