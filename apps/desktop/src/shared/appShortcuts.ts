@@ -474,7 +474,8 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
   },
   {
     id: 'toggle-plan-mode',
-    scope: 'composer',
+    // MainLayout listens at window scope for the following composer commands.
+    scope: 'app',
     group: 'composer',
     labelKey: 'settings.shortcuts.items.toggle-plan-mode.label',
     descriptionKey: 'settings.shortcuts.items.toggle-plan-mode.description',
@@ -483,7 +484,7 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
   },
   {
     id: 'toggle-fast-mode',
-    scope: 'composer',
+    scope: 'app',
     group: 'composer',
     labelKey: 'settings.shortcuts.items.toggle-fast-mode.label',
     descriptionKey: 'settings.shortcuts.items.toggle-fast-mode.description',
@@ -492,7 +493,7 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
   },
   {
     id: 'increase-reasoning-effort',
-    scope: 'composer',
+    scope: 'app',
     group: 'composer',
     labelKey: 'settings.shortcuts.items.increase-reasoning-effort.label',
     descriptionKey: 'settings.shortcuts.items.increase-reasoning-effort.description',
@@ -501,7 +502,7 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
   },
   {
     id: 'decrease-reasoning-effort',
-    scope: 'composer',
+    scope: 'app',
     group: 'composer',
     labelKey: 'settings.shortcuts.items.decrease-reasoning-effort.label',
     descriptionKey: 'settings.shortcuts.items.decrease-reasoning-effort.description',

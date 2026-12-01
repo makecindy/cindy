@@ -497,6 +497,19 @@ describe('expanded desktop shortcuts & backward compatibility', () => {
     });
   });
 
+  it.each([
+    'toggle-plan-mode',
+    'toggle-fast-mode',
+    'increase-reasoning-effort',
+    'decrease-reasoning-effort',
+  ] as const)('detects the browser address shortcut when rebinding %s', (id) => {
+    const addressBar = combo('KeyL', { meta: true });
+    expect(findInteractiveAppShortcutConflict(id, addressBar, {}, 'darwin')).toBe(
+      'browser-focus-url',
+    );
+    expect(findAppShortcutConflict(id, addressBar, {}, 'darwin')).toBe('browser-focus-url');
+  });
+
   it('detects interactive conflicts against visible yielding defaults while reserving ⌥⌘D on macOS', () => {
     const cmdE = combo('KeyE', { meta: true });
     // Non-interactive conflict allows overriding onto a yielding default (legacy upgrade behavior),
