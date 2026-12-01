@@ -12,7 +12,7 @@ import { publishImage } from '../cindy-media/publishImage.js';
 import { getSessionFsSnapshot } from '../localDb/ipc/sessions.js';
 import { getGhostCardService, connectGhostGithubAccount, getGhostManager, listInstalledGhostsAsync, getGhostPipeDispatcher, getGhostSetupAssessment, ghostForgeForbiddenRootDirs, captureGhostMutationOwnerForMcp, acquireGhostMutationLeaseForMcp, installOrUpdateLocalGhostPackageFromForge, isGhostAvailableForActiveSession, getGhostHandoffStore } from '../cindy-brain/index.js';
 import { writeForgeScaffoldWithStableParent } from '../cindy-brain/forgeScaffoldCapability.js';
-import { currentPublisherIdentity, getPluginPublisherOrchestrator, startPluginPublish } from '../plugin-publisher/host.js';
+import { currentPublisherIdentity, currentPublishTargets, getPluginPublisherOrchestrator, startPluginPublish } from '../plugin-publisher/host.js';
 import * as blobStore from '../cindy-media/blobStore.desktop.js';
 import { commitMessageMediaRefs } from '../cindy-media/chatAttachments.js';
 import { callCindyMedia } from '../cindy-media/invocationService.js';
@@ -55,6 +55,7 @@ const gateway = createGhostGateway({
   getGhostHandoffStore: (...args) => getGhostHandoffStore(...args),
   writeForgeScaffoldWithStableParent: (...args) => writeForgeScaffoldWithStableParent(...args),
   currentPublisherIdentity: (...args) => currentPublisherIdentity(...args),
+  currentPublishTargets: (...args) => currentPublishTargets(...args),
   getPluginPublisherOrchestrator: (...args) => getPluginPublisherOrchestrator(...args),
   startPluginPublish: (...args) => startPluginPublish(...args),
   blobStore,

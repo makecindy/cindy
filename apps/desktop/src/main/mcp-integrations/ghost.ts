@@ -255,6 +255,7 @@ export interface GhostGatewayPorts {
   getGhostHandoffStore: typeof import('../cindy-brain/index.js').getGhostHandoffStore;
   writeForgeScaffoldWithStableParent: typeof import('../cindy-brain/forgeScaffoldCapability.js').writeForgeScaffoldWithStableParent;
   currentPublisherIdentity: typeof import('../plugin-publisher/host.js').currentPublisherIdentity;
+  currentPublishTargets: typeof import('../plugin-publisher/host.js').currentPublishTargets;
   getPluginPublisherOrchestrator: typeof import('../plugin-publisher/host.js').getPluginPublisherOrchestrator;
   startPluginPublish: typeof import('../plugin-publisher/host.js').startPluginPublish;
   blobStore: typeof import('../cindy-media/blobStore.desktop.js');
@@ -269,7 +270,7 @@ export interface GhostGatewayPorts {
 
 /** Shared plugin discovery, authorization and tool execution. The launchers supply
  * their real platform services; all consent, identity and grant rules stay here. */
-type PlatformService = "callEvaluate" | "readEvaluationImageFile" | "resolveEvaluationImage" | "community" | "contributionOwnerKey" | "assertContributionOwner" | "getPreparedContribution" | "createPluginMarketAgentTools" | "createTaskInstallConsentPrompt" | "publishImage" | "ghostForgeForbiddenRootDirs" | "installOrUpdateLocalGhostPackageFromForge" | "writeForgeScaffoldWithStableParent" | "currentPublisherIdentity" | "getPluginPublisherOrchestrator" | "startPluginPublish" | "callCindyMedia" | "forkForgeIconConversionHost" | "openGithubSignIn" | "readGithubConnection";
+type PlatformService = "callEvaluate" | "readEvaluationImageFile" | "resolveEvaluationImage" | "community" | "contributionOwnerKey" | "assertContributionOwner" | "getPreparedContribution" | "createPluginMarketAgentTools" | "createTaskInstallConsentPrompt" | "publishImage" | "ghostForgeForbiddenRootDirs" | "installOrUpdateLocalGhostPackageFromForge" | "writeForgeScaffoldWithStableParent" | "currentPublisherIdentity" | "currentPublishTargets" | "getPluginPublisherOrchestrator" | "startPluginPublish" | "callCindyMedia" | "forkForgeIconConversionHost" | "openGithubSignIn" | "readGithubConnection";
 export type PluginGatewayPorts = Omit<GhostGatewayPorts, PlatformService> & Partial<Pick<GhostGatewayPorts, PlatformService>> & {
   getGhostGrantConfirmBridge?: typeof desktopGrantBridge;
   getGhostSetupCoordinator?: typeof desktopSetupCoordinator;
@@ -280,16 +281,15 @@ export type PluginGatewayPorts = Omit<GhostGatewayPorts, PlatformService> & Part
 };
 
 /**
- * Publish targets the current login identity allows (#1541): a personal identity only has the
- * public market, so the Agent must not ask. A Host that has no organization publisher wired in
- * (e.g. the headless Node Host) cannot tell the identity apart and reports null ("unknown")
- * instead of presenting an organization member as personal.
+ * Publish targets reported to the Agent (#1541). Only the launcher knows the auth state: a
+ * personal identity is public-only, so the Agent must not ask. A Host without the port (the
+ * headless Node Host) reports null ("unknown"), and so does a launcher that is signed out or has
+ * an unusable organization identity — never public-only (MagicLizi review on #12495).
  */
-export function publishTargetsFromIdentity(
-  identity: (() => unknown) | undefined,
+export function publishTargetsFromPort(
+  port: (() => Array<'organization' | 'public'> | null) | undefined,
 ): Array<'organization' | 'public'> | null {
-  if (!identity) return null;
-  return identity() ? ['organization', 'public'] : ['public'];
+  return port?.() ?? null;
 }
 
 export function createGhostGateway(ports: PluginGatewayPorts) {
@@ -304,7 +304,7 @@ function requireService<K extends PlatformService>(key: K): GhostGatewayPorts[K]
 }
 
 function forgePublishTargets(): Array<'organization' | 'public'> | null {
-  return publishTargetsFromIdentity(ports.currentPublisherIdentity);
+  return publishTargetsFromPort(ports.currentPublishTargets);
 }
 
 
@@ -3276,11 +3276,18 @@ function getCindyGhostsMcpDeps(
       const ticket = consumed.ticket;
       if (!requireService('currentPublisherIdentity')()) {
         releaseForgePackStaging(ticket.stagingPath);
-        return {
-          ok: false,
-          errorCode: 'NOT_ORG_MEMBER',
-          message: '当前是个人身份，只能发布到公开市场：按手册 §7.3 用 ghost_contribution_prepare 投稿，不要再询问发布目标。',
-        };
+        // Only an explicit personal identity is sent to the public market; an unknown one is not.
+        return forgePublishTargets()?.join() === 'public'
+          ? {
+              ok: false,
+              errorCode: 'NOT_ORG_MEMBER',
+              message: '当前是个人身份，只能发布到公开市场：按手册 §7.3 用 ghost_contribution_prepare 投稿，不要再询问发布目标。',
+            }
+          : {
+              ok: false,
+              errorCode: 'PUBLISHER_IDENTITY_UNAVAILABLE',
+              message: '无法确认当前的组织身份（可能未登录，或登录信息不完整）。请让用户确认已登录组织账号后重试；不要改为发布到公开市场。',
+            };
       }
       try {
         const started = requireService('startPluginPublish')(ticket.stagingPath, null, {

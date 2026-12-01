@@ -76,6 +76,22 @@ export function currentPublisherIdentity(): PluginPublisherIdentity | null {
   };
 }
 
+/**
+ * Publish targets the current login allows (#1541), for the Agent's tool results. Only an
+ * authenticated personal identity is public-only. A normal organization identity has both targets;
+ * signed out, an organization identity whose namespace cannot be trusted, or an unknown membership
+ * kind is null ("unknown"), never public-only — the Agent then asks instead of submitting an
+ * organization member's plugin to the public market (MagicLizi review on #12495).
+ */
+export function currentPublishTargets(): Array<'organization' | 'public'> | null {
+  const state = getAuthState();
+  const user = state.isAuthenticated ? state.user : null;
+  if (!user) return null;
+  if (user.membershipKind === 'personal') return ['public'];
+  if (user.membershipKind === 'org' && currentPublisherIdentity()) return ['organization', 'public'];
+  return null;
+}
+
 async function resolvePublisherIdentity(): Promise<PluginPublisherIdentity | null> {
   const identity = currentPublisherIdentity();
   if (!identity || identity.orgSlug !== null) return identity;
@@ -271,10 +287,11 @@ export async function startInstalledPluginPublish(
     throwIpcError('PERMISSION_DENIED', 'Only local plugin installations can be published to the organization');
   }
   const prepared = await prepareInstalledContribution(instanceId, 'manual', expected);
-  const entry = getPreparedContribution(prepared.preparedId);
-  // The transfer owns these bytes until it terminates.
-  entry.pinned = true;
   try {
+    const entry = getPreparedContribution(prepared.preparedId);
+    // The transfer owns these bytes until it terminates (orchestrator `run` → `onTerminal`); a
+    // transfer that never starts releases them here.
+    entry.pinned = true;
     return startPluginPublish(entry.filePath, requester, {
       manifestId: prepared.ghostId,
       packageSha256: prepared.sha256,

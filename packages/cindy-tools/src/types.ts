@@ -303,6 +303,8 @@ export interface CindyForgePublishAudienceHint {
 /** ghost_forge_publish 立即返回时的失败分类。传输开始后的失败走 status.errorCode。 */
 export type CindyForgePublishErrorCode =
   | 'NOT_ORG_MEMBER'
+  /** 无法确认组织身份（未登录、身份信息不完整）；不是个人身份，不改投公开市场。 */
+  | 'PUBLISHER_IDENTITY_UNAVAILABLE'
   | 'SESSION_BOUNDARY_PENDING'
   | 'PUBLISH_TOKEN_INVALID'
   | 'PUBLISH_TOKEN_OWNER_MISMATCH'
