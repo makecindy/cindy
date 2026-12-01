@@ -8473,6 +8473,122 @@
         "switch-session-9": {
           "label": "Zu Sitzung 9 wechseln",
           "description": "Zur 9. sichtbaren Sitzung in der Seitenleiste springen"
+        },
+        "command-palette": {
+          "label": "Befehlspalette",
+          "description": "Schnell zu Aufgaben springen oder Befehle ausführen (> für reine Befehle)"
+        },
+        "command-palette-commands": {
+          "label": "Befehl ausführen",
+          "description": "Befehlspalette direkt im Befehlsmodus öffnen"
+        },
+        "search-tasks": {
+          "label": "Aufgaben suchen",
+          "description": "Suchfeld in der Seitenleiste fokussieren"
+        },
+        "toggle-inbox": {
+          "label": "Posteingang umschalten",
+          "description": "Zwischen Aufgaben-Posteingang und vollständiger Aufgabenliste wechseln"
+        },
+        "session-prev": {
+          "label": "Vorherige Aufgabe in Liste",
+          "description": "Zur darüberliegenden Aufgabe in der Seitenleiste wechseln"
+        },
+        "session-next": {
+          "label": "Nächste Aufgabe in Liste",
+          "description": "Zur darunterliegenden Aufgabe in der Seitenleiste wechseln"
+        },
+        "session-next-attention": {
+          "label": "Nächste offene Aufgabe",
+          "description": "Zur nächsten ungelesenen oder wartenden Aufgabe springen"
+        },
+        "shortcut-cheatsheet": {
+          "label": "Tastenkürzel-Übersicht",
+          "description": "Übersicht aller aktiven Tastenkürzel einblenden"
+        },
+        "archive-or-complete-task": {
+          "label": "Aufgabe archivieren / abschließen",
+          "description": "Im Posteingang abschließen, in der normalen Liste archivieren"
+        },
+        "snooze-task": {
+          "label": "Aufgabe zurückstellen",
+          "description": "Erinnerungszeit festlegen und vorübergehend aus dem Posteingang ausblenden"
+        },
+        "edit-task-tags": {
+          "label": "Aufgaben-Tags bearbeiten",
+          "description": "Tag-Editor für die aktuelle Aufgabe öffnen"
+        },
+        "delete-task": {
+          "label": "Aufgabe löschen",
+          "description": "Aktuelle Aufgabe nach Bestätigung löschen"
+        },
+        "toggle-task-pin": {
+          "label": "Aufgabe anheften / lösen",
+          "description": "Aktuelle Aufgabe oben in der Seitenleiste anheften oder lösen"
+        },
+        "rename-task": {
+          "label": "Aufgabe umbenennen",
+          "description": "Titel der aktuellen Aufgabe direkt bearbeiten"
+        },
+        "toggle-task-mute": {
+          "label": "Benachrichtigungen stummschalten",
+          "description": "Benachrichtigungen für die aktuelle Aufgabe umschalten"
+        },
+        "fork-task": {
+          "label": "In neuer Aufgabe fortsetzen",
+          "description": "Eine neue Aufgabe auf Basis der aktuellen erstellen"
+        },
+        "copy-conversation-markdown": {
+          "label": "Verlauf als Markdown kopieren",
+          "description": "Aktuellen Aufgabenverlauf als Markdown kopieren"
+        },
+        "open-task-new-window": {
+          "label": "In neuem Fenster öffnen",
+          "description": "Aktuelle Aufgabe in einem eigenen Fenster öffnen"
+        },
+        "focus-composer": {
+          "label": "Eingabefeld fokussieren",
+          "description": "Tastaturfokus zurück ins Nachrichteneingabefeld setzen"
+        },
+        "open-model-picker": {
+          "label": "Modell wechseln",
+          "description": "Modellauswahl im Eingabefeld öffnen oder schließen"
+        },
+        "toggle-plan-mode": {
+          "label": "Plan-Modus umschalten",
+          "description": "Plan-Modus im aktiven Eingabefeld umschalten"
+        },
+        "toggle-fast-mode": {
+          "label": "Fast-Modus umschalten",
+          "description": "Fast-Modus im aktiven Eingabefeld umschalten"
+        },
+        "increase-reasoning-effort": {
+          "label": "Denktiefe erhöhen",
+          "description": "Reasoning-Stufe im aktiven Eingabefeld erhöhen"
+        },
+        "decrease-reasoning-effort": {
+          "label": "Denktiefe verringern",
+          "description": "Reasoning-Stufe im aktiven Eingabefeld verringern"
+        },
+        "toggle-right-sidebar": {
+          "label": "Rechte Seitenleiste umschalten",
+          "description": "Rechtes Werkzeugpanel ein- oder ausblenden"
+        },
+        "toggle-review-tab": {
+          "label": "Review-Panel umschalten",
+          "description": "Git-Diff-Review in der rechten Seitenleiste öffnen oder schließen"
+        },
+        "open-file-browser": {
+          "label": "Dateibrowser umschalten",
+          "description": "Zwischen Aufgabenansicht und Arbeitsbereich-Dateibrowser wechseln"
+        },
+        "switch-split-pane": {
+          "label": "Geteilten Bereich wechseln",
+          "description": "Bei geteilter Ansicht zum nächsten Bereich wechseln"
+        },
+        "open-browser-tab": {
+          "label": "Browser-Tab öffnen",
+          "description": "Neuen Tab im integrierten Browser der rechten Seitenleiste öffnen"
         }
       },
       "none": "Nicht festgelegt",
@@ -8727,6 +8843,62 @@
             "error": "Cindy kann den Controller gerade nicht auslesen und versucht es erneut.",
             "unavailable": "Dieser Computer kann noch keinen Controller auslesen."
           }
+        }
+      },
+      "subtitle": "Auf ein Tastenkürzel klicken, um eine neue Tastenkombination aufzunehmen.",
+      "subtitleWithCheatSheet": "Auf ein Tastenkürzel klicken, um es zu ändern. Mit {{shortcut}} öffnest du jederzeit die Übersicht.",
+      "searchPlaceholder": "Nach Name, Beschreibung oder Taste suchen…",
+      "clickToSet": "Klicken zum Festlegen",
+      "clickToEdit": "Klicken zum Ändern",
+      "emptyFilter": "Keine Tastenkürzel entsprechen der Suche oder dem Filter.",
+      "badges": {
+        "global": "Global",
+        "systemConvention": "Systemstandard"
+      },
+      "filter": {
+        "all": "Alle",
+        "customized": "Angepasst",
+        "customizedWithCount": "Angepasst ({{count}})",
+        "unset": "Nicht festgelegt",
+        "aria": "Tastenkürzel filtern"
+      },
+      "groups": {
+        "navigation": "Navigation & Befehlspalette",
+        "task": "Aufgabenaktionen",
+        "composer": "Eingabefeld & Modell",
+        "workspace": "Arbeitsbereich & Bereiche",
+        "document": "Dokumente & Bearbeitung",
+        "browser": "Integrierter Browser"
+      },
+      "conflictBar": {
+        "message": "„{{combo}}“ ist bereits „{{name}}“ zugewiesen.",
+        "shortMessage": "Belegt durch {{name}}",
+        "replace": "Zuweisung ersetzen",
+        "rerecord": "Neu aufnehmen"
+      },
+      "yielded": {
+        "shortcut": "Standardtaste wich deiner bestehenden Belegung „{{name}}“. Zum Zuweisen klicken.",
+        "voice": "Standardtaste wich deinem Spracheingabe-Kürzel. Zum Zuweisen klicken."
+      },
+      "quickSwitchRange": {
+        "label": "Schnellwechsel zu sichtbaren Aufgaben 1–9",
+        "description": "Mod-Taste halten für Nummern in der Seitenleiste; aufklappen zum Anpassen",
+        "slot": "Aufgabe {{index}}"
+      },
+      "compatibility": {
+        "title": "Terminal & zugehörige Eingaben",
+        "goToSettings": "Einstellungen öffnen",
+        "terminalPreferCtrl": {
+          "label": "Ctrl-Kürzel im integrierten Terminal bevorzugen",
+          "description": "Behält Shell-, Vim- und Tmux-Tasten (Ctrl+B, C, E, K, N, F, R) im Terminal; nur Ctrl+` bleibt zum Verlassen aktiv."
+        },
+        "voiceInput": {
+          "label": "Spracheingabe-Tastenkürzel",
+          "description": "Tastenkürzel für Spracheingabe in den Spracheingabe-Einstellungen anpassen"
+        },
+        "messageSend": {
+          "label": "Tastenkürzel zum Senden",
+          "description": "In den allgemeinen Einstellungen zwischen Enter und Mod+Enter wählen"
         }
       }
     },
@@ -9021,6 +9193,60 @@
         "cancel": "Abbrechen"
       },
       "installConsent": {
+        "purposeTitle": "Was dieses Plugin kann",
+        "risksTitle": "Risikoreiche Berechtigungen und ihre Folgen",
+        "retainedRisks": "Nach der Aktualisierung beibehaltene risikoreiche Berechtigungen",
+        "noPurpose": "Der Autor hat den Zweck dieses Plugins nicht beschrieben.",
+        "changedSummary": "Hinzugefügt oder geändert",
+        "removedSummary": "Entfernt",
+        "summaryMore": "{{items}} und {{remaining}} weitere",
+        "changedRisks": "Neue oder geänderte Risiken in diesem Update",
+        "riskScopeExpanded": "Dieses Risiko bestand bereits. Das Update ändert, welche Berechtigungen es auslösen können.",
+        "runInBackground": "Nach dem Aktivieren automatisch im Hintergrund starten",
+        "runTaskCommands": "Befehle in Aufgaben ausführen",
+        "runRemoteCommands": "Befehle auf verbundenen Geräten ausführen",
+        "riskOutcomes": {
+          "localProgram": "Dateien ändern oder löschen, auf die du Zugriff hast",
+          "taskControl": "Aufgaben löschen oder ihre Berechtigungen lockern",
+          "safetySettings": "Sicherungs-Snapshots für Dateien ausschalten"
+        },
+        "riskConsequences": {
+          "localProgram": "Programme können mit deinem Systemkonto auf das Internet zugreifen oder andere Programme starten.",
+          "residentProgram": "Das Hintergrundprogramm startet automatisch, sobald du das Plugin aktivierst, auch wenn du sein Fenster nicht öffnest.",
+          "residentProgramAdded": "Das Plugin konnte bereits Programme auf diesem Gerät ausführen. Sein Hintergrundprogramm startet nun bei der Aktivierung automatisch, auch wenn du sein Fenster nicht öffnest.",
+          "residentProgramRetained": "Das vorhandene Hintergrundprogramm startet bei der Aktivierung weiterhin automatisch, auch wenn du sein Fenster nicht öffnest.",
+          "taskEngine": "Wenn du die vom Plugin bereitgestellte Engine für Aufgaben auswählst, kann sie selbstständig Befehle ausführen und Projektdateien überschreiben.",
+          "remoteCommands": "Das Plugin kann über deine eingerichteten SSH-Verbindungen Befehle ausführen. Diese Befehle können auf dem anderen Rechner Dateien ändern oder löschen und Dienste starten oder stoppen.",
+          "computerControl": "Das Plugin kann für dich klicken und tippen. So kann es Einstellungen von Apps ändern, Formulare absenden oder Inhalte löschen.",
+          "browserNativeProgram": "Die Browser-Erweiterung kann ein mit dem Plugin geliefertes Programm starten.",
+          "browserExtensionConnection": "Verbinde die Erweiterung zuerst und wähle „Mein Browser“, um sie zu verwenden.",
+          "browserControl": "Sobald Cindy deinen Browser verwendet, kann es mit deinen angemeldeten Konten Inhalte veröffentlichen, Website-Einstellungen ändern oder Daten löschen.",
+          "userFiles": "Nach der Auswahl eines Ordners kann das Plugin darin Dateien und Unterordner überschreiben oder löschen, ohne dich jedes Mal zu fragen.",
+          "taskControl": "Mit gelockerten Berechtigungen kann eine Aufgabe Aktionen ausführen, die zuvor deine Bestätigung brauchten.",
+          "automationControl": "Das Plugin kann Automatisierungen ändern oder starten, die in deiner Abwesenheit laufen. Sie können gemäß ihren Berechtigungen Dateien ändern, verbundene Dienste nutzen und Modellkontingent verbrauchen.",
+          "safetySettings": "Wenn eine Aufgabe eine Datei überschreibt, fehlt Cindy möglicherweise ein Snapshot zur Wiederherstellung.",
+          "unrestrictedTasks": "Das Plugin kann eigenständig Aufgaben mit Vollzugriff erstellen. Diese Aufgaben können Befehle ausführen und Dateien ändern oder löschen, ohne dich bei jeder Aktion zu fragen.",
+          "nativeCredentials": "Das Programm kann auch deine gespeicherten Zugangsdaten ({{names}}) lesen, speichern oder weitergeben."
+        },
+        "permissionGroups": {
+          "deviceAndFiles": "Gerät und Dateien",
+          "accountsAndNetwork": "Konten und Netzwerk",
+          "tasksAndModels": "Aufgaben und KI",
+          "codeAndBackground": "Code und Hintergrundaktivität",
+          "interfaceAndNotifications": "Oberfläche und Benachrichtigungen"
+        },
+        "allEngines": "Alle unterstützten Engines",
+        "promptFragmentScope": "{{id}} · Reihenfolge {{order}} · {{engines}}",
+        "valueSeparator": ", ",
+        "routineEventsLabel": "Auslöser für Automatisierungen bereitstellen",
+        "routineEventsConsentDetail": "Automatisierungen können Ereignisse dieses Plugins nutzen, wenn du eines als Auslöser auswählst.",
+        "connectedAccount": "Ein Konto bei {{name}} verbinden oder verwenden ({{host}})",
+        "taskFilesAccess": "Plugin-Dateien verwalten und während eines Aufrufs auf den Aufgabenordner zugreifen",
+        "taskFilesAccessDetail": "Das Plugin kann eigene Dateien lesen, auflisten, schreiben und löschen. Während eines KI-Aufrufs kann es auch den Aufgabenordner lesen, auflisten und überwachen. Zum Schreiben oder Löschen im Aufgabenordner ist eine Aufgabenberechtigung erforderlich. Die Überwachung endet mit dem Aufruf.",
+        "runPluginCode": "Plugin-Code ausführen",
+        "toolWithoutConfirmation": "KI darf einige Plugin-Tools ohne Bestätigung verwenden",
+        "browserRunsLocalProgram": "Ein lokales Programm über den Browser starten",
+        "runLocalProgram": "Ein Programm auf diesem Gerät ausführen",
         "installTitle": "Plugin „{{name}}“ installieren?",
         "updateTitle": "Plugin „{{name}}“ aktualisieren?",
         "installMeta": "Version {{version}} · {{source}}",
@@ -9294,6 +9520,7 @@
         "uiHost": "Oberflächen und Host-Aktionen in Cindy bereitstellen",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "viewScope": "Plugin-Seite anzeigen ({{scope}})",
           "view": "{{scope}} Seite mit „{{name}}“ anzeigen",
           "resource": "{{kind}}-Ressource „{{name}}“ verwenden",
           "contribution": "{{kind}} in {{position}} anzeigen",
@@ -13895,6 +14122,13 @@
       "toggle": "„{{name}}“ einschalten",
       "manage": "Unter Automatisierungen verwalten",
       "create": "Unter Automatisierungen erstellen"
+    },
+    "wallpaper": {
+      "title": "Hintergrundbild",
+      "description": "Gilt für die gesamte App, während dieser Freund geöffnet ist. Folgt dem App-Hintergrundbild, sofern nicht individuell festgelegt.",
+      "aria": "Auswahl des Hintergrundbilds für den Freund",
+      "followApp": "Wie App",
+      "followAppHint": "Folgt derzeit dem App-Hintergrundbild: {{name}}"
     }
   },
   "common": {
@@ -24696,5 +24930,42 @@
     "review": "$t(macControlPermission.selectApp)\nFalls angeboten, lässt sich die Kontrolle auf ausgewählte Apps beschränken. Vollständige Kontrolle erlaubt Zugriff auf alle Apps und Daten. Wenn du zustimmst, lies und bestätige jeden Punkt und erlaube den Zugriff unten im Fenster.",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\nTastatur und Maus aus der Ferne wirken auf den ganzen Mac und brauchen deshalb die Kontrolle über den ganzen Mac: Wähle beim Hinzufügen mit + „Override System Protections“; ist die App schon aufgeführt, aktiviere unter ⓘ „Control Your Entire Mac and All Apps“. Sind nur ausgewählte Apps erlaubt, blockiert macOS jede Tastatur- und Mauseingabe aus der Ferne. Prüfe vor dem Erlauben den Zugriff, den macOS auflistet.",
     "chosenAppsOnly": "{{app}} darf nur die ausgewählten Apps steuern, daher blockiert macOS jede Tastatur- und Mauseingabe aus der Ferne. Für die Fernsteuerung klicke in „System & App Protection Override“ neben {{app}} auf ⓘ und aktiviere „Control Your Entire Mac and All Apps“."
+  },
+  "shortcuts": {
+    "palette": {
+      "title": "Befehlspalette",
+      "placeholder": "Aufgaben suchen oder > für Befehle eingeben…",
+      "commandsPlaceholder": "Befehl zum Ausführen eingeben…",
+      "empty": "Keine passenden Aufgaben oder Befehle",
+      "completeTask": "Aktuelle Aufgabe abschließen",
+      "archiveTask": "Aktuelle Aufgabe archivieren",
+      "openShortcutSettings": "Tastenkürzel anpassen",
+      "openAutomations": "Automatisierungen öffnen",
+      "openSkills": "Skills öffnen",
+      "commandPrefixHint": "> für Befehle",
+      "footerNavigate": "Navigieren",
+      "footerRun": "Ausführen",
+      "footerClose": "Schließen",
+      "sections": {
+        "tasks": "Aufgaben",
+        "commands": "Befehle"
+      }
+    },
+    "cheatsheet": {
+      "title": "Tastenkürzel",
+      "customize": "Anpassen",
+      "searchPlaceholder": "Tastenkürzel filtern…",
+      "empty": "Keine passenden Tastenkürzel",
+      "hint": "Nicht belegte Befehle erscheinen bei der Suche oder unter Einstellungen > Tastenkürzel."
+    },
+    "toast": {
+      "taskCompleted": "Aufgabe abgeschlossen",
+      "taskArchived": "Aufgabe archiviert",
+      "taskMarkedDone": "Für diese Runde als gelesen markiert",
+      "undo": "Rückgängig",
+      "noAttentionTasks": "Keine Aufgaben warten derzeit auf Rückmeldung",
+      "notificationsMuted": "Benachrichtigungen für diese Aufgabe stummgeschaltet",
+      "notificationsUnmuted": "Benachrichtigungen für diese Aufgabe aktiviert"
+    }
   }
 }

@@ -25,8 +25,9 @@ import { fullSwipeDistance, useTaskRowSwipeWidth } from './useTaskRowSwipeWidth'
  *    避免拆手势树。读取失败时才回退到 Animated listener 的最近值。
  */
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Animated, Pressable, StyleSheet, View } from 'react-native';
+import { Animated, Pressable, StyleSheet, View, type GestureResponderEvent, type ViewInstance } from 'react-native';
 import { Text } from '@/components/AppText';
+import { recordInboxOrigin, type InboxClearOrigin } from '@/session/inboxClearCelebration';
 import {
   ClassicSwipeable as Swipeable,
   type ClassicSwipeableMethods,
@@ -151,6 +152,8 @@ function SwipeableSessionRowInner({
   const { rowWidth, fullSwipeThreshold, onRowLayout } = useTaskRowSwipeWidth();
 
   const methodsRef = useRef<ClassicSwipeableMethods | null>(null);
+  const rowContainerRef = useRef<ViewInstance>(null);
+  const rowOriginRef = useRef<InboxClearOrigin | null>(null);
   // Leave the pane edge's drag band to resizing (see usePaneEdgeInset).
   const edgeInset = usePaneEdgeInset();
   const hitSlop = useMemo(() => ({ right: -edgeInset }), [edgeInset]);
@@ -198,12 +201,19 @@ function SwipeableSessionRowInner({
 
   const handleOpenStartDrag = useCallback(() => {
     stopActionAnimation();
+    if (completeAction) {
+      rowContainerRef.current?.measureInWindow?.((x, y, width, height) => {
+        if (width > 0 && height > 0) {
+          rowOriginRef.current = { x: x + width / 2, y: y + height / 2 };
+        }
+      });
+    }
     // The fixed shells are measured on the initial row mount. Only the one active
     // row pays for both action trees, which also keeps direction reversal during
     // the same gesture from revealing an empty panel.
     setMountedActionRowKey(rowKey);
     registry.onRowOpen(rowKey, close);
-  }, [registry, rowKey, close, stopActionAnimation]);
+  }, [completeAction, registry, rowKey, close, stopActionAnimation]);
 
   const handleClose = useCallback(() => {
     latestTranslationRef.current = 0;
@@ -248,9 +258,10 @@ function SwipeableSessionRowInner({
       return;
     }
     if (-releaseTranslation < fullSwipeThreshold) return;
+    if (completeAction) recordInboxOrigin(rowOriginRef.current);
     // 归档刻意不先关:乐观更新立即把行移出列表(卸载即收行);失败由页面层回滚 + Alert 收口。
     onArchive(session);
-  }, [fullSwipeThreshold, close, onMarkRead, onArchive, readReleaseTranslation, session]);
+  }, [completeAction, fullSwipeThreshold, close, onMarkRead, onArchive, readReleaseTranslation, session]);
 
   const handleReadPress = useCallback(() => {
     close();
@@ -273,9 +284,18 @@ function SwipeableSessionRowInner({
     else onShowOptions(session);
   }, [close, onShowOptions, onSnooze, pinnedSection, snoozeAction, session]);
 
-  const handleArchivePress = useCallback(() => {
+  const handleArchivePress = useCallback((event?: GestureResponderEvent) => {
+    if (completeAction) {
+      const pageX = event?.nativeEvent?.pageX;
+      const pageY = event?.nativeEvent?.pageY;
+      recordInboxOrigin(
+        typeof pageX === 'number' && typeof pageY === 'number' && Number.isFinite(pageX) && Number.isFinite(pageY)
+          ? { x: pageX, y: pageY }
+          : rowOriginRef.current,
+      );
+    }
     onArchive(session);
-  }, [onArchive, session]);
+  }, [completeAction, onArchive, session]);
 
   const pinned = !!pinnedAt;
   const pinLabel = pinToggleAction(pinnedAt).label;
@@ -373,7 +393,7 @@ function SwipeableSessionRowInner({
       renderRightActions={renderRightActions}
       testID={testID}
     >
-      <View onLayout={onRowLayout}>{children}</View>
+      <View ref={rowContainerRef} collapsable={false} onLayout={onRowLayout}>{children}</View>
     </Swipeable>
   );
 }
@@ -531,7 +551,7 @@ function RightActionsContent({
   archiveLabel: string;
   archived: boolean;
   complete?: boolean;
-  onArchive(): void;
+  onArchive(event?: GestureResponderEvent): void;
   onOptions(): void;
   secondaryLabel: string;
   snoozeAction: boolean;

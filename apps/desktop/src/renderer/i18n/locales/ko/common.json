@@ -8430,6 +8430,122 @@
         "switch-session-9": {
           "label": "9번째 세션으로 이동",
           "description": "사이드바에 표시된 9번째 세션으로 이동합니다"
+        },
+        "command-palette": {
+          "label": "명령 팔레트 열기",
+          "description": "작업을 빠르게 찾거나 명령을 실행합니다(> 입력 시 명령만 표시)"
+        },
+        "command-palette-commands": {
+          "label": "명령 실행",
+          "description": "명령 모드로 명령 팔레트를 바로 엽니다"
+        },
+        "search-tasks": {
+          "label": "작업 검색",
+          "description": "사이드바 작업 검색창을 열고 포커스합니다"
+        },
+        "toggle-inbox": {
+          "label": "받은 편지함 전환",
+          "description": "사이드바를 작업 받은 편지함과 전체 작업 목록 사이에서 전환합니다"
+        },
+        "session-prev": {
+          "label": "목록의 이전 작업",
+          "description": "사이드바 목록에서 바로 위 작업으로 이동합니다"
+        },
+        "session-next": {
+          "label": "목록의 다음 작업",
+          "description": "사이드바 목록에서 바로 아래 작업으로 이동합니다"
+        },
+        "session-next-attention": {
+          "label": "다음 확인 필요 작업으로 이동",
+          "description": "읽지 않은 결과나 확인 대기 중인 다음 작업으로 이동합니다"
+        },
+        "shortcut-cheatsheet": {
+          "label": "단축키 요약 보기",
+          "description": "현재 활성 단축키를 한눈에 볼 수 있는 오버레이를 엽니다"
+        },
+        "archive-or-complete-task": {
+          "label": "작업 보관 / 완료",
+          "description": "받은 편지함에서는 완료 처리하고, 일반 목록에서는 현재 작업을 보관합니다"
+        },
+        "snooze-task": {
+          "label": "다시 알림",
+          "description": "다시 알림 시간을 지정해 받은 편지함에서 잠시 숨깁니다"
+        },
+        "edit-task-tags": {
+          "label": "작업 태그 편집",
+          "description": "현재 작업의 태그 편집기를 엽니다"
+        },
+        "delete-task": {
+          "label": "작업 삭제",
+          "description": "확인 후 현재 작업을 삭제합니다"
+        },
+        "toggle-task-pin": {
+          "label": "고정 전환",
+          "description": "현재 작업의 상단 고정을 켜거나 끕니다"
+        },
+        "rename-task": {
+          "label": "작업 이름 바꾸기",
+          "description": "상단 제목 표시줄에서 현재 작업 이름을 바로 편집합니다"
+        },
+        "toggle-task-mute": {
+          "label": "알림 음소거 전환",
+          "description": "현재 작업의 알림 수신 여부를 전환합니다"
+        },
+        "fork-task": {
+          "label": "새 작업에서 계속",
+          "description": "현재 작업에서 분기해 새 작업을 만듭니다"
+        },
+        "copy-conversation-markdown": {
+          "label": "대화를 Markdown으로 복사",
+          "description": "현재 작업 대화를 Markdown 형식으로 복사합니다"
+        },
+        "open-task-new-window": {
+          "label": "새 창에서 작업 열기",
+          "description": "현재 작업을 별도 데스크톱 창으로 엽니다"
+        },
+        "focus-composer": {
+          "label": "메시지 입력창 포커스",
+          "description": "커서를 메시지 입력창으로 이동합니다"
+        },
+        "open-model-picker": {
+          "label": "모델 전환",
+          "description": "입력창의 모델 선택 패널을 열거나 닫습니다"
+        },
+        "toggle-plan-mode": {
+          "label": "Plan 모드 전환",
+          "description": "현재 입력창에서 Plan 모드를 켜거나 끕니다"
+        },
+        "toggle-fast-mode": {
+          "label": "Fast 모드 전환",
+          "description": "현재 입력창에서 Fast 모드를 켜거나 끕니다"
+        },
+        "increase-reasoning-effort": {
+          "label": "추론 강도 높이기",
+          "description": "현재 입력창의 추론 강도를 한 단계 높입니다"
+        },
+        "decrease-reasoning-effort": {
+          "label": "추론 강도 낮추기",
+          "description": "현재 입력창의 추론 강도를 한 단계 낮춥니다"
+        },
+        "toggle-right-sidebar": {
+          "label": "오른쪽 사이드바 전환",
+          "description": "오른쪽 도구 패널을 표시하거나 숨깁니다"
+        },
+        "toggle-review-tab": {
+          "label": "리뷰 패널 전환",
+          "description": "오른쪽 사이드바의 Git 변경 리뷰 탭을 열거나 닫습니다"
+        },
+        "open-file-browser": {
+          "label": "파일 브라우저 전환",
+          "description": "현재 작업 대화와 작업 공간 파일 브라우저 사이를 전환합니다"
+        },
+        "switch-split-pane": {
+          "label": "분할 창 전환",
+          "description": "여러 작업이 분할되어 있을 때 다음 창으로 포커스를 옮깁니다"
+        },
+        "open-browser-tab": {
+          "label": "브라우저 탭 열기",
+          "description": "오른쪽 사이드바에 새 내장 브라우저 탭을 엽니다"
         }
       },
       "none": "설정 안 됨",
@@ -8684,6 +8800,62 @@
             "error": "Cindy가 컨트롤러를 읽지 못해 다시 시도하고 있습니다.",
             "unavailable": "이 컴퓨터는 아직 컨트롤러를 읽을 수 없습니다."
           }
+        }
+      },
+      "subtitle": "단축키 배지를 클릭해 새 키 조합을 등록하세요.",
+      "subtitleWithCheatSheet": "단축키 배지를 클릭해 변경할 수 있습니다. 언제든지 {{shortcut}} 키로 단축키 모음을 확인하세요.",
+      "searchPlaceholder": "이름, 설명 또는 키로 검색…",
+      "clickToSet": "클릭하여 설정",
+      "clickToEdit": "클릭하여 단축키 변경",
+      "emptyFilter": "검색 또는 필터 조건에 맞는 단축키가 없습니다.",
+      "badges": {
+        "global": "전역",
+        "systemConvention": "시스템 기본"
+      },
+      "filter": {
+        "all": "전체",
+        "customized": "사용자 지정",
+        "customizedWithCount": "사용자 지정 ({{count}})",
+        "unset": "미설정",
+        "aria": "단축키 필터"
+      },
+      "groups": {
+        "navigation": "탐색 및 명령 팔레트",
+        "task": "작업 동작",
+        "composer": "입력창 및 모델",
+        "workspace": "작업 공간 및 패널",
+        "document": "문서 및 편집",
+        "browser": "내장 브라우저"
+      },
+      "conflictBar": {
+        "message": "“{{combo}}” 단축키가 이미 “{{name}}”에 할당되어 있습니다.",
+        "shortMessage": "{{name}}에서 사용 중",
+        "replace": "기존 할당 대체",
+        "rerecord": "다시 입력"
+      },
+      "yielded": {
+        "shortcut": "기존 “{{name}}” 설정과 충돌해 기본 키가 양보되었습니다. 클릭해 다시 지정할 수 있습니다.",
+        "voice": "음성 입력 단축키와 충돌해 기본 키가 양보되었습니다. 클릭해 다시 지정할 수 있습니다."
+      },
+      "quickSwitchRange": {
+        "label": "표시된 작업 1–9로 빠르게 전환",
+        "description": "보조 키를 길게 눌러 번호를 확인하고, 펼쳐서 각 슬롯을 수정하거나 해제할 수 있습니다",
+        "slot": "작업 {{index}}"
+      },
+      "compatibility": {
+        "title": "터미널 호환 및 관련 입력",
+        "goToSettings": "설정 열기",
+        "terminalPreferCtrl": {
+          "label": "내장 터미널에서 Ctrl 단축키 우선 사용",
+          "description": "터미널 포커스 시 Shell, Vim, Tmux의 Ctrl+B/C/E/K/N/F/R 키를 유지하고 Ctrl+`만 빠져나오는 키로 유지합니다."
+        },
+        "voiceInput": {
+          "label": "음성 입력 단축키",
+          "description": "음성 입력 설정에서 눌러서 말하기 및 받아쓰기 단축키를 구성합니다"
+        },
+        "messageSend": {
+          "label": "메시지 전송 단축키",
+          "description": "일반 설정에서 Enter 또는 조합 키 전송 방식을 선택합니다"
         }
       }
     },
@@ -8978,6 +9150,60 @@
         "cancel": "취소"
       },
       "installConsent": {
+        "purposeTitle": "설치 후 할 수 있는 일",
+        "risksTitle": "고위험 권한과 영향",
+        "retainedRisks": "업데이트 후 유지되는 고위험 권한",
+        "noPurpose": "제작자가 이 플러그인의 용도를 설명하지 않았습니다.",
+        "changedSummary": "추가 또는 변경",
+        "removedSummary": "삭제",
+        "summaryMore": "{{items}} 외 {{remaining}}개",
+        "changedRisks": "이번 업데이트에서 추가 또는 변경된 위험",
+        "riskScopeExpanded": "이전 버전에도 있던 위험입니다. 이번 업데이트로 이 위험과 관련된 권한이 변경됩니다.",
+        "runInBackground": "활성화하면 백그라운드에서 자동 시작",
+        "runTaskCommands": "작업에서 명령 실행",
+        "runRemoteCommands": "연결된 기기에서 명령 실행",
+        "riskOutcomes": {
+          "localProgram": "접근 가능한 파일을 변경하거나 삭제",
+          "taskControl": "작업을 삭제하거나 작업 권한을 완화",
+          "safetySettings": "파일 복구용 스냅샷 끄기"
+        },
+        "riskConsequences": {
+          "localProgram": "프로그램은 내 시스템 계정으로 인터넷에 연결하거나 다른 프로그램을 시작할 수 있습니다.",
+          "residentProgram": "플러그인을 활성화하면 창을 열지 않아도 백그라운드 프로그램이 자동으로 시작됩니다.",
+          "residentProgramAdded": "이전에도 이 기기에서 프로그램을 실행할 수 있었습니다. 이제 활성화하면 창을 열지 않아도 백그라운드 프로그램이 자동으로 시작됩니다.",
+          "residentProgramRetained": "기존 백그라운드 프로그램은 활성화할 때 창을 열지 않아도 계속 자동으로 시작됩니다.",
+          "taskEngine": "플러그인이 제공하는 작업 엔진을 선택하면 엔진이 자체적으로 명령을 실행하고 프로젝트 파일을 덮어쓸 수 있습니다.",
+          "remoteCommands": "플러그인이 설정된 SSH 연결로 명령을 실행할 수 있습니다. 이 명령은 원격 컴퓨터의 파일을 수정하거나 삭제하고 서비스를 시작하거나 중지할 수 있습니다.",
+          "computerControl": "플러그인이 사용자를 대신해 클릭하거나 문자를 입력할 수 있습니다. 이를 통해 앱 설정을 변경하거나 양식을 제출하고 콘텐츠를 삭제할 수 있습니다.",
+          "browserNativeProgram": "브라우저 확장 프로그램에서 플러그인에 포함된 프로그램을 실행할 수 있습니다.",
+          "browserExtensionConnection": "이 확장 프로그램을 사용하려면 먼저 연결하고 ‘내 브라우저’를 선택하세요.",
+          "browserControl": "Cindy가 브라우저를 사용하면 로그인된 계정으로 게시물을 올리거나, 사이트 설정을 변경하거나, 데이터를 삭제할 수 있습니다.",
+          "userFiles": "폴더를 선택하면 플러그인이 그 안의 파일과 하위 폴더를 덮어쓰거나 삭제할 수 있습니다. 변경할 때마다 확인을 요청하지 않습니다.",
+          "taskControl": "권한이 완화되면 이전에는 승인이 필요했던 동작을 작업이 직접 수행할 수 있습니다.",
+          "automationControl": "플러그인이 자동화를 변경하거나 시작해 사용자가 자리를 비운 동안 작업을 실행할 수 있습니다. 각 작업은 부여된 권한으로 파일을 수정하거나 연결된 서비스를 사용하며 모델 할당량를 소비할 수 있습니다.",
+          "safetySettings": "작업이 파일을 덮어쓰면 Cindy에 복원할 스냅샷이 없을 수 있습니다.",
+          "unrestrictedTasks": "플러그인이 전체 접근 권한을 가진 작업을 자체적으로 생성할 수 있습니다. 해당 작업은 동작마다 확인을 요청하지 않고 명령을 실행하거나 파일을 수정하고 삭제할 수 있습니다.",
+          "nativeCredentials": "프로그램은 저장한 인증 정보({{names}})를 읽고 저장하거나 외부로 보낼 수도 있습니다."
+        },
+        "permissionGroups": {
+          "deviceAndFiles": "기기 및 파일",
+          "accountsAndNetwork": "계정 및 네트워크",
+          "tasksAndModels": "작업 및 AI",
+          "codeAndBackground": "코드 및 백그라운드 동작",
+          "interfaceAndNotifications": "화면 및 알림"
+        },
+        "allEngines": "지원되는 모든 엔진",
+        "promptFragmentScope": "{{id}} · 순서 {{order}} · {{engines}}",
+        "valueSeparator": ", ",
+        "routineEventsLabel": "자동화 트리거 제공",
+        "routineEventsConsentDetail": "이 플러그인의 이벤트를 선택하면 자동화 트리거로 사용할 수 있습니다.",
+        "connectedAccount": "{{name}} 계정 연결 또는 사용 ({{host}})",
+        "taskFilesAccess": "플러그인 파일 관리 및 호출 중 작업 폴더 접근",
+        "taskFilesAccessDetail": "플러그인은 자체 파일을 읽고, 나열하고, 쓰고, 삭제할 수 있습니다. AI가 호출하는 동안에는 작업 폴더도 읽고, 나열하고, 감시할 수 있습니다. 작업 폴더에 쓰거나 삭제하려면 작업 권한이 필요합니다. 호출이 끝나면 감시가 중지됩니다.",
+        "runPluginCode": "플러그인 코드 실행",
+        "toolWithoutConfirmation": "AI가 일부 플러그인 도구를 확인 없이 사용",
+        "browserRunsLocalProgram": "브라우저를 통해 로컬 프로그램 실행",
+        "runLocalProgram": "이 기기에서 프로그램 실행",
         "installTitle": "플러그인 \"{{name}}\"을(를) 설치할까요?",
         "updateTitle": "플러그인 \"{{name}}\"을(를) 업데이트할까요?",
         "installMeta": "버전 {{version}} · {{source}}",
@@ -9251,6 +9477,7 @@
         "uiHost": "Cindy에 인터페이스 및 호스트 작업 제공",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "viewScope": "플러그인 페이지 표시({{scope}})",
           "view": "“{{name}}” 리소스로 {{scope}} 페이지 표시",
           "resource": "{{kind}} 리소스 “{{name}}” 사용",
           "contribution": "{{position}}에 {{kind}} 표시",
@@ -13844,6 +14071,13 @@
       "toggle": "“{{name}}” 켜기",
       "manage": "자동화 페이지에서 관리",
       "create": "자동화 페이지에서 만들기"
+    },
+    "wallpaper": {
+      "title": "배경화면",
+      "description": "이 동반자를 보는 동안 앱 전체에 적용됩니다. 따로 설정하지 않으면 앱 배경화면을 따릅니다.",
+      "aria": "동반자 배경화면 선택",
+      "followApp": "앱 따르기",
+      "followAppHint": "현재 앱 배경화면을 따르는 중: {{name}}"
     }
   },
   "common": {
@@ -24591,5 +24825,42 @@
     "review": "$t(macControlPermission.selectApp)\n앱 선택 옵션이 있으면 제어 대상을 지정한 앱으로 제한할 수 있습니다. Mac 전체 제어를 허용하면 모든 앱과 데이터에 접근할 수 있습니다. 동의한다면 각 항목을 읽고 확인한 뒤 창 하단에서 허용하세요.",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\n원격 키보드와 마우스는 Mac 전체를 조작하므로 Mac 전체 제어가 필요합니다. ＋로 추가할 때는 Override System Protections를 선택하고, 이미 목록에 있으면 ⓘ에서 Control Your Entire Mac and All Apps를 켜세요. 일부 앱만 허용하면 macOS가 원격 키보드와 마우스 입력을 모두 차단합니다. 허용하기 전에 macOS가 보여 주는 접근 범위를 확인하세요.",
     "chosenAppsOnly": "{{app}}은(는) 선택한 앱만 제어할 수 있어 macOS가 원격 키보드와 마우스 입력을 모두 차단합니다. 원격으로 제어하려면 System & App Protection Override에서 {{app}} 오른쪽의 ⓘ를 누르고 Control Your Entire Mac and All Apps를 켜세요."
+  },
+  "shortcuts": {
+    "palette": {
+      "title": "명령 팔레트",
+      "placeholder": "작업을 검색하거나 > 입력으로 명령 실행…",
+      "commandsPlaceholder": "실행할 명령 입력…",
+      "empty": "일치하는 작업이나 명령이 없습니다",
+      "completeTask": "현재 작업 완료",
+      "archiveTask": "현재 작업 보관",
+      "openShortcutSettings": "키보드 단축키 사용자 지정",
+      "openAutomations": "자동화 열기",
+      "openSkills": "스킬 열기",
+      "commandPrefixHint": "> 입력으로 명령 필터",
+      "footerNavigate": "이동",
+      "footerRun": "실행",
+      "footerClose": "닫기",
+      "sections": {
+        "tasks": "작업",
+        "commands": "명령"
+      }
+    },
+    "cheatsheet": {
+      "title": "키보드 단축키",
+      "customize": "단축키 설정",
+      "searchPlaceholder": "단축키 필터…",
+      "empty": "일치하는 단축키가 없습니다",
+      "hint": "미설정 명령은 검색하거나 설정 > 키보드 단축키에서 확인할 수 있습니다."
+    },
+    "toast": {
+      "taskCompleted": "작업을 완료로 표시했습니다",
+      "taskArchived": "작업을 보관했습니다",
+      "taskMarkedDone": "이번 라운드를 읽음으로 표시했습니다",
+      "undo": "실행 취소",
+      "noAttentionTasks": "확인이 필요한 작업이 없습니다",
+      "notificationsMuted": "이 작업의 알림을 음소거했습니다",
+      "notificationsUnmuted": "이 작업의 알림 음소거를 해제했습니다"
+    }
   }
 }
