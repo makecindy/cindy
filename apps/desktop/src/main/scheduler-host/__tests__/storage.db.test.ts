@@ -24,7 +24,7 @@ import type { DbClient } from '../../localDb/client/DbClient';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
 import { applyAgentSwitchToSessionRowWithPorts } from '../../localDb/agentSwitchRows';
 import { recordScheduleRunCostDirect, applyScheduleRunCostMetaChange } from '../runCostLedger';
-import { DrizzleScheduleStorage as CoreDrizzleScheduleStorage } from '../storage';
+import { DrizzleScheduleStorage as CoreDrizzleScheduleStorage, type ScheduleSidebarIndexRun } from '../storage';
 import { DrizzleScheduleStorage, type SchedulerDrizzleDb } from '../storage.desktop';
 
 function actualMoneyFromLegacyUsd(amountUsd: number) {
@@ -1082,6 +1082,9 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       let active = 0;
       let peak = 0;
       let gate: PromiseWithResolvers<void> | null = null;
+      const oldRowsCaptured = Promise.withResolvers<void>();
+      const releaseOldRows = Promise.withResolvers<void>();
+      let pauseOldRows = false;
       let failNextRawAll = false;
       const transport: DbTransport = {
         async send<R>(op: string, args: unknown): Promise<R> {
@@ -1099,7 +1102,13 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
                 gate = null;
                 await currentGate.promise;
               }
-              const rows = harness.sqlite.prepare(querySql).raw().all(...params);
+              const rows = harness.sqlite.prepare(querySql).raw<unknown[]>().all(...params);
+              // The sessionless terminal fixture appears only in the unread rows.
+              if (pauseOldRows && rows.some((row) => row[0] === 'run-sf-1')) {
+                pauseOldRows = false;
+                oldRowsCaptured.resolve();
+                await releaseOldRows.promise;
+              }
               await new Promise<void>((resolve) => setImmediate(resolve));
               return rows as R;
             } finally {
@@ -1116,12 +1125,13 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
         onTerminated() {},
         async close() {},
       };
-      const storage = new DrizzleScheduleStorage(() => createDrizzleProxy(transport) as SchedulerDrizzleDb);
+      const db = createDrizzleProxy(transport) as SchedulerDrizzleDb;
+      const coalescingStorage = new DrizzleScheduleStorage(() => db);
 
       // 1) 8 concurrent callers share a single read pass and keep peak DB RPC concurrency at 1.
       const firstGate = Promise.withResolvers<void>();
       gate = firstGate;
-      const concurrent = Array.from({ length: 8 }, () => storage.listSidebarIndexRuns());
+      const concurrent = Array.from({ length: 8 }, () => coalescingStorage.listSidebarIndexRuns());
       await new Promise<void>((resolve) => setImmediate(resolve));
       firstGate.resolve();
       const results = await Promise.all(concurrent);
@@ -1131,28 +1141,37 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
       expect(singlePassCalls).toBeLessThanOrEqual(12);
       expect(peak).toBe(1);
 
-      // 2) A local write while a read is in-flight detaches the pre-write flight so post-write reads see fresh rows.
-      rawAllCalls = 0;
-      const staleGate = Promise.withResolvers<void>();
-      gate = staleGate;
+      // 2) Start cold so the old flight captures unread rows rather than reusing the cache.
+      const storage = new DrizzleScheduleStorage(() => db);
+      pauseOldRows = true;
       const preWriteRead = storage.listSidebarIndexRuns();
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      let postWriteRuns: ScheduleSidebarIndexRun[];
+      try {
+        await Promise.race([
+          oldRowsCaptured.promise,
+          preWriteRead.then(() => {
+            throw new Error('old read completed before capturing unread rows');
+          }),
+        ]);
 
-      await storage.insertRun({
-        id: 'run-sf-2',
-        scheduleId: 'sch-sf',
-        status: 'failed',
-        firedAt: 3,
-      });
-      const postWriteRead = storage.listSidebarIndexRuns();
-      const postWriteRuns = await postWriteRead;
-      expect(postWriteRuns.some((r) => r.runId === 'run-sf-2')).toBe(true);
+        await storage.insertRun({
+          id: 'run-sf-2',
+          scheduleId: 'sch-sf',
+          status: 'failed',
+          firedAt: 3,
+        });
+        postWriteRuns = await storage.listSidebarIndexRuns();
+        expect(postWriteRuns.some((r) => r.runId === 'run-sf-2')).toBe(true);
+      } finally {
+        releaseOldRows.resolve();
+        await preWriteRead;
+      }
 
-      staleGate.resolve();
-      await preWriteRead;
+      expect((await preWriteRead).map((r) => r.runId)).toEqual(['run-sf-1']);
       // Stale pre-write flight must not overwrite the fresher post-write cache entry.
+      // Compare identity: a revision check would otherwise silently rebuild an overwritten cache.
       const afterSettled = await storage.listSidebarIndexRuns();
-      expect(afterSettled.some((r) => r.runId === 'run-sf-2')).toBe(true);
+      expect(afterSettled).toBe(postWriteRuns);
 
       // 3) A failed in-flight read does not stick; the next caller recovers cleanly.
       failNextRawAll = true;
