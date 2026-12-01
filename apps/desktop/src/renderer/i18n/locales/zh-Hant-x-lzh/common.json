@@ -22271,6 +22271,39 @@
           "amount": "實付金額"
         }
       },
+      "refundRequest": {
+        "title": "請退款",
+        "progressTitle": "退款之進",
+        "viewAction": "觀其進",
+        "description": "請略陳退款之由。核驗既畢，款循原途而返，其果以書函告之。",
+        "reasonLabel": "退款之由",
+        "reasonPlaceholder": "如：誤購、重付、功用不合所期",
+        "submit": "呈請",
+        "submitted": "退款之請已呈",
+        "submitFailed": "呈請未成，稍後再試",
+        "notAvailable": "此單今不可請退款",
+        "cancelAction": "撤其請",
+        "canceled": "退款之請已撤",
+        "cancelFailed": "撤請未成，稍後再試",
+        "status": {
+          "SUBMITTED": "退款審核中",
+          "WAITING_INVOICE_VOID": "待廢發票",
+          "REFUNDING": "退款辦理中",
+          "REFUNDED": "已退款",
+          "REJECTED": "退款未准",
+          "ESCALATED": "人工複核中",
+          "CANCELED": "已撤"
+        },
+        "statusHint": {
+          "SUBMITTED": "請已收，方核驗，其果以書函告之。",
+          "WAITING_INVOICE_VOID": "此單已開發票，須先廢之，事畢自當退款。",
+          "REFUNDING": "退款已發，待付款之途入賬。",
+          "REFUNDED": "款已循原途而返。",
+          "REJECTED": "此請未准。若有疑，可補陳其由再請。",
+          "ESCALATED": "須人工再核，其果以書函告之。",
+          "CANCELED": "此請已撤。"
+        }
+      },
       "invoice": {
         "action": "請開票",
         "title": "請開發票",

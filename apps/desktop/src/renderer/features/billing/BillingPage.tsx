@@ -70,6 +70,7 @@ import { GiftCardPurchaseDialog } from './GiftCardPurchaseDialog';
 import { GiftCardEmailDialog } from './GiftCardEmailDialog';
 import { GiftCardPurchasedDialog } from './GiftCardPurchasedDialog';
 import { GiftCardRedeemDialog } from './GiftCardRedeemDialog';
+import { isActiveRefundRequest, RefundRequestDialog } from './RefundRequestDialog';
 import { giftCardOffersOf } from './giftCardPurchase';
 import { PurchasedGiftCardsCard } from './PurchasedGiftCardsCard';
 import { usePurchasedGiftCards } from './usePurchasedGiftCards';
@@ -1341,6 +1342,7 @@ export function BillingSettingsSection({
               loading={loadingOrders}
               error={ordersError}
               onRetry={() => void loadOrders(ordersRequestRef.current.cursor, ordersRequestRef.current.previousCursors)}
+              onRefresh={() => void loadOrders(ordersRequestRef.current.cursor, ordersRequestRef.current.previousCursors)}
               onNext={() => {
                 if (orderHistory.nextCursor) void loadOrders(orderHistory.nextCursor, [...orderHistory.previousCursors, orderHistory.cursor]);
               }}
@@ -2167,6 +2169,7 @@ export function OrderHistoryCard({
   onNext,
   onPrevious,
   onRetry,
+  onRefresh,
 }: {
   orders: readonly BillingPaymentHistoryRecord[];
   hasMore: boolean;
@@ -2176,10 +2179,13 @@ export function OrderHistoryCard({
   onNext: () => void;
   onPrevious?: () => void;
   onRetry: () => void;
+  /** 退款申请提交或撤回后重新拉取当前页，让行内状态跟上服务端。 */
+  onRefresh: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const billingLocale = i18n.resolvedLanguage ?? i18n.language;
   const [request, setRequest] = useState<BillingRequest | null>(null);
+  const [refundOrder, setRefundOrder] = useState<BillingPaymentHistoryRecord | null>(null);
   const openRequest = (order: BillingPaymentHistoryRecord, kind: BillingRequest['kind']) => {
     setRequest({
       kind,
@@ -2278,10 +2284,7 @@ export function OrderHistoryCard({
               <span
                 className="shrink-0 whitespace-nowrap text-11 text-[var(--text-secondary)]"
               >
-                {t(order.refundSummary.status === 'REFUNDED' ? 'billing.orders.history.refunded'
-                  : order.refundSummary.status === 'PARTIALLY_REFUNDED' ? 'billing.orders.history.partiallyRefunded'
-                    : order.amountPaidMinor === 0 ? 'billing.orders.history.noPayment'
-                      : 'billing.orders.states.completed')}
+                {t(orderStatusKey(order))}
               </span>
               {order.amount !== null && (
                 <Button
@@ -2292,13 +2295,22 @@ export function OrderHistoryCard({
                   {t('billing.orders.invoice.action')}
                 </Button>
               )}
-              <Button
-                variant="secondary"
-                onClick={() => openRequest(order, 'refund')}
-                className="whitespace-nowrap px-3"
-              >
-                {t('billing.orders.refund.action')}
-              </Button>
+              {canRequestRefund(order) ? (
+                <Button
+                  variant="secondary"
+                  onClick={() => setRefundOrder(order)}
+                  className="whitespace-nowrap px-3"
+                >
+                  <RefundActionLabel viewing={isActiveRefundRequest(order.refundRequest)} />
+                </Button>
+              ) : (
+                // 不可退款的行留出同宽空位，让上下行的按钮与状态继续对齐。
+                <span aria-hidden="true" className="invisible hidden lg:inline-flex">
+                  <Button variant="secondary" tabIndex={-1} className="whitespace-nowrap px-3">
+                    <RefundActionLabel viewing={false} />
+                  </Button>
+                </span>
+              )}
             </div>
           </div>
         ))}
@@ -2313,8 +2325,54 @@ export function OrderHistoryCard({
         </div>
       )}
       <BillingRequestDialog request={request} onClose={() => setRequest(null)} />
+      <RefundRequestDialog
+        order={refundOrder}
+        onClose={() => setRefundOrder(null)}
+        onChanged={onRefresh}
+        onUnsupported={(order) => openRequest(order, 'refund')}
+      />
     </section>
   );
+}
+
+/**
+ * 「申请退款」与「查看进度」叠在同一格里，按钮宽度取两者较长的那个：各行按钮同宽，
+ * 状态文字和开票按钮在任何语言下都上下对齐。
+ */
+function RefundActionLabel({ viewing }: { viewing: boolean }) {
+  const { t } = useTranslation();
+  const labels = [t('billing.orders.refund.action'), t('billing.orders.refundRequest.viewAction')];
+  const shown = viewing ? 1 : 0;
+  return (
+    <span className="grid">
+      {labels.map((label, index) => (
+        <span
+          key={index}
+          aria-hidden={index === shown ? undefined : true}
+          className={cn('col-start-1 row-start-1 text-center', index !== shown && 'invisible')}
+        >
+          {label}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** 行内状态：进行中或被拒的退款申请优先于订单本身的完成态。 */
+function orderStatusKey(order: BillingPaymentHistoryRecord): string {
+  const refundRequest = order.refundRequest ?? null;
+  if (refundRequest && isActiveRefundRequest(refundRequest)) return `billing.orders.refundRequest.status.${refundRequest.status}`;
+  if (order.refundSummary.status === 'REFUNDED') return 'billing.orders.history.refunded';
+  if (order.refundSummary.status === 'PARTIALLY_REFUNDED') return 'billing.orders.history.partiallyRefunded';
+  if (order.amountPaidMinor === 0) return 'billing.orders.history.noPayment';
+  if (refundRequest?.status === 'REJECTED') return 'billing.orders.refundRequest.status.REJECTED';
+  return 'billing.orders.states.completed';
+}
+
+/** 已全额退款或没有实付的订单不再提供退款入口；有进行中的申请时始终可查看进度。 */
+function canRequestRefund(order: BillingPaymentHistoryRecord): boolean {
+  if (isActiveRefundRequest(order.refundRequest)) return true;
+  return order.refundSummary.status !== 'REFUNDED' && order.amountPaidMinor !== 0;
 }
 
 function BillingRequestDialog({

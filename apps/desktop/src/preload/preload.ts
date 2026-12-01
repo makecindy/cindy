@@ -3567,6 +3567,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(BILLING_INVOKE.REVEAL_PURCHASED_GIFT_CARD, payload),
     sendPurchasedGiftCardEmail: (payload) =>
       ipcRenderer.invoke(BILLING_INVOKE.SEND_PURCHASED_GIFT_CARD_EMAIL, payload),
+    createRefundRequest: (payload) =>
+      ipcRenderer.invoke(BILLING_INVOKE.CREATE_REFUND_REQUEST, payload),
+    cancelRefundRequest: (payload) =>
+      ipcRenderer.invoke(BILLING_INVOKE.CANCEL_REFUND_REQUEST, payload),
   } satisfies BillingRendererApi,
 
   // ── Workdir File Browser (vscode-style file tree + content viewer) ──

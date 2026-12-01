@@ -4049,6 +4049,9 @@ describe('BillingPage order history', () => {
           listPaymentHistory,
           listPurchasedGiftCards: vi.fn(async () => ({ cards: [], nextCursor: null, emailSupported: false })),
           openPaymentRedirect: vi.fn(async () => ({ success: true })),
+          // 默认模拟还没上线应用内退款申请的服务端：提交后退回邮件申请。
+          createRefundRequest: vi.fn(async () => ({ ok: false, reason: 'UNSUPPORTED' })),
+          cancelRefundRequest: vi.fn(),
         },
         maker: {
           refreshBuiltinProviderModels: modelCatalogMocks.refreshBuiltinProviderModels,
@@ -4059,9 +4062,105 @@ describe('BillingPage order history', () => {
     return listPaymentHistory;
   };
 
+  const submitRefundReason = async (reason = '买错了') => {
+    const dialog = await screen.findByRole('alertdialog');
+    const submit = within(dialog).getByRole('button', { name: 'billing.orders.refundRequest.submit' });
+    expect((submit as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: reason } });
+    fireEvent.click(submit);
+  };
+
   const openBillingRequest = async (kind: 'invoice' | 'refund') => {
     fireEvent.click(await screen.findByRole('button', { name: `billing.orders.${kind}.action` }));
+    if (kind === 'refund') {
+      await submitRefundReason();
+      await screen.findByRole('button', { name: 'billing.orders.refund.sendAction' });
+    }
   };
+
+  /**
+   * 测试价值
+   * - 生产入口与可观察结果：BillingPage 订单行「申请退款」→ 应用内申请弹窗；提交后行内显示申请进度，
+   *   进行中可查看、可撤回尚未开始退钱的申请；已全额退款的订单不再给退款入口。
+   * - 依据：model-access-server docs §6.4；服务端未上线时退回邮件申请由上面的邮件用例经同一入口覆盖。
+   * - 现有覆盖缺口：此前退款只有邮件草稿，没有应用内提交、进度和撤回。
+   * - 最小失败输入：一笔成功充值；申请状态 SUBMITTED / REFUNDING；订单 REFUNDED。
+   * - tier：unit/jsdom，IPC 用内存替身。
+   */
+  const refundRequest = (status: string, message: string | null = null) => ({
+    id: 'rr_1', status, reason: '买错了', message, refundedAmount: null,
+    createdAt: '2026-12-02T02:00:00.000Z', updatedAt: '2026-12-02T02:00:00.000Z',
+  });
+
+  it('submits an in-app refund request and shows its progress on the order', async () => {
+    const history = install([order()]);
+    const fixture = (await history()).records[0]!;
+    history.mockResolvedValueOnce({ records: [fixture], nextCursor: null })
+      .mockResolvedValue({ records: [{ ...fixture, refundRequest: refundRequest('SUBMITTED') }], nextCursor: null });
+    const billing = window.electronAPI.billing as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    billing.createRefundRequest!.mockResolvedValueOnce({ ok: true, request: refundRequest('SUBMITTED') });
+
+    render(<BillingPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.refund.action' }));
+    await submitRefundReason('  买错了  ');
+
+    await waitFor(() => expect(billing.createRefundRequest).toHaveBeenCalledWith({
+      sourceType: 'CREDIT_TOPUP', sourceId: fixture.sourceId, reason: '买错了',
+    }));
+    expect(uiMocks.toastSuccess).toHaveBeenCalledWith('billing.orders.refundRequest.submitted');
+    expect(await screen.findByText('billing.orders.refundRequest.status.SUBMITTED')).toBeTruthy();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(window.electronAPI.openExternal).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'billing.orders.refundRequest.viewAction' })).toBeTruthy();
+  });
+
+  it.each([
+    { status: 'SUBMITTED', withdrawable: true },
+    { status: 'REFUNDING', withdrawable: false },
+  ])('shows $status progress and only offers withdrawal before money moves', async ({ status, withdrawable }) => {
+    const history = install([order()]);
+    const fixture = (await history()).records[0]!;
+    history.mockResolvedValueOnce({ records: [{ ...fixture, refundRequest: refundRequest(status) }], nextCursor: null })
+      .mockResolvedValue({ records: [{ ...fixture, refundRequest: refundRequest('CANCELED') }], nextCursor: null });
+    const billing = window.electronAPI.billing as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    billing.cancelRefundRequest!.mockResolvedValueOnce({ ok: true, request: refundRequest('CANCELED') });
+
+    render(<BillingPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.refundRequest.viewAction' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText(`billing.orders.refundRequest.statusHint.${status}`)).toBeTruthy();
+    expect(within(dialog).queryByRole('textbox')).toBeNull();
+    const withdraw = within(dialog).queryByRole('button', { name: 'billing.orders.refundRequest.cancelAction' });
+    if (!withdrawable) {
+      expect(withdraw).toBeNull();
+      return;
+    }
+    fireEvent.click(withdraw!);
+    await waitFor(() => expect(billing.cancelRefundRequest).toHaveBeenCalledWith({ requestId: 'rr_1' }));
+    expect(uiMocks.toastSuccess).toHaveBeenCalledWith('billing.orders.refundRequest.canceled');
+    expect(await screen.findByRole('button', { name: 'billing.orders.refund.action' })).toBeTruthy();
+  });
+
+  it('shows why the last request was declined and drops the refund entry once fully refunded', async () => {
+    const history = install([order()]);
+    const fixture = (await history()).records[0]!;
+    history.mockResolvedValueOnce({ records: [{ ...fixture, refundRequest: refundRequest('REJECTED', '额度已基本用完') }], nextCursor: null });
+    const { unmount } = render(<BillingPage />);
+    expect(await screen.findByText('billing.orders.refundRequest.status.REJECTED')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'billing.orders.refund.action' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText('额度已基本用完')).toBeTruthy();
+    expect(within(dialog).getByRole('textbox')).toBeTruthy();
+    unmount();
+
+    history.mockResolvedValueOnce({ records: [{
+      ...fixture, refundSummary: { status: 'REFUNDED', refundedMinor: 3300, refundedAmount: '33' },
+      refundRequest: refundRequest('REFUNDED'),
+    }], nextCursor: null });
+    render(<BillingPage />);
+    expect(await screen.findByText('billing.orders.history.refunded')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'billing.orders.refund.action' })).toBeNull();
+  });
 
   // 用户要求帮助入口位于内容末尾且能打开反馈邮件；原用例只覆盖纯文本。
   // 最小输入：无订单/一笔成功订单；unit/jsdom 验证真实页面，不启动邮件应用。

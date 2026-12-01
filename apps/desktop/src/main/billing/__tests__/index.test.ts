@@ -1017,3 +1017,76 @@ describe('gift card purchase IPC', () => {
     });
   });
 });
+
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：退款申请两个 IPC handler；界面拿到的申请进度、退回邮件申请的信号、或「暂不能申请」。
+ * - 依据：model-access-server docs §6.4 用户退款申请契约；旧服务端没有该路由时客户端必须照旧可用。
+ * - 现有覆盖缺口：新 handler，此前没有退款申请通道。
+ * - 最小失败输入：旧服务端通用 404（NOT_FOUND）；订单不可退（409 REFUND_REQUEST_NOT_AVAILABLE）；空原因。
+ * - tier：unit（内存 fetch 替身，不连服务端）。
+ */
+describe('refund request IPC', () => {
+  const serverRequest = {
+    id: 'rr_1', sourceType: 'CREDIT_TOPUP', sourceId: 'order_1', status: 'SUBMITTED', reason: '买错了',
+    message: null, refundedAmount: null, createdAt: '2026-12-02T02:00:00.000Z', updatedAt: '2026-12-02T02:00:00.000Z',
+  };
+  const shownRequest = {
+    id: 'rr_1', status: 'SUBMITTED', reason: '买错了', message: null, refundedAmount: null,
+    createdAt: '2026-12-02T02:00:00.000Z', updatedAt: '2026-12-02T02:00:00.000Z',
+  };
+
+  it('posts the trimmed reason to the fixed endpoint and returns only the fields the dialog shows', async () => {
+    const { call, fetch } = harness();
+    fetch.mockResolvedValueOnce({ request: serverRequest, created: true });
+    await expect(call(BILLING_INVOKE.CREATE_REFUND_REQUEST, { sourceType: 'CREDIT_TOPUP', sourceId: 'order_1', reason: '  买错了 ' }))
+      .resolves.toEqual({ ok: true, request: shownRequest });
+    expect(fetch).toHaveBeenCalledWith('/api/billing/refund-requests', expect.objectContaining({
+      method: 'POST',
+      body: { sourceType: 'CREDIT_TOPUP', sourceId: 'order_1', reason: '买错了' },
+    }));
+  });
+
+  it.each([
+    [new ServerApiError('NOT_FOUND', 404, 'redacted'), { ok: false, reason: 'UNSUPPORTED' }],
+    [new ServerApiError('REFUND_REQUEST_NOT_AVAILABLE', 409, 'redacted'), { ok: false, reason: 'NOT_AVAILABLE' }],
+  ])('turns %s into a result the dialog can act on', async (error, expected) => {
+    const { call, fetch } = harness();
+    fetch.mockRejectedValueOnce(error);
+    await expect(call(BILLING_INVOKE.CREATE_REFUND_REQUEST, { sourceType: 'GIFT_CARD', sourceId: 'order_1', reason: 'x' }))
+      .resolves.toEqual(expected);
+  });
+
+  it('keeps other failures and malformed responses as billing errors', async () => {
+    const { call, fetch } = harness();
+    fetch.mockRejectedValueOnce(new ServerApiError('INTERNAL', 500, 'redacted'));
+    await expect(call(BILLING_INVOKE.CREATE_REFUND_REQUEST, { sourceType: 'CREDIT_TOPUP', sourceId: 'order_1', reason: 'x' }))
+      .rejects.toMatchObject({ code: 'INTERNAL' });
+    fetch.mockResolvedValueOnce({ request: { ...serverRequest, status: 'SOMETHING_NEW' } });
+    await expect(call(BILLING_INVOKE.CREATE_REFUND_REQUEST, { sourceType: 'CREDIT_TOPUP', sourceId: 'order_1', reason: 'x' }))
+      .rejects.toMatchObject({ code: 'INTERNAL' });
+  });
+
+  it.each([
+    { sourceType: 'CREDIT_TOPUP', sourceId: 'order_1', reason: '   ' },
+    { sourceType: 'CREDIT_TOPUP', sourceId: 'order_1', reason: 'x'.repeat(1001) },
+    { sourceType: 'BALANCE', sourceId: 'order_1', reason: 'x' },
+    { sourceType: 'CREDIT_TOPUP', sourceId: 'order_1', reason: 'x', amount: '1' },
+  ])('rejects a malformed request %j before network access', async (payload) => {
+    const { call, fetch } = harness();
+    await expect(call(BILLING_INVOKE.CREATE_REFUND_REQUEST, payload)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('withdraws through the encoded id and reports a request that can no longer be withdrawn', async () => {
+    const { call, fetch } = harness();
+    fetch.mockResolvedValueOnce({ request: { ...serverRequest, status: 'CANCELED' } });
+    await expect(call(BILLING_INVOKE.CANCEL_REFUND_REQUEST, { requestId: 'rr/1' }))
+      .resolves.toEqual({ ok: true, request: { ...shownRequest, status: 'CANCELED' } });
+    expect(fetch).toHaveBeenCalledWith('/api/billing/refund-requests/rr%2F1/cancel', expect.objectContaining({ method: 'POST' }));
+
+    fetch.mockRejectedValueOnce(new ServerApiError('REFUND_REQUEST_NOT_AVAILABLE', 409, 'redacted'));
+    await expect(call(BILLING_INVOKE.CANCEL_REFUND_REQUEST, { requestId: 'rr_1' }))
+      .resolves.toEqual({ ok: false, reason: 'NOT_AVAILABLE' });
+  });
+});
