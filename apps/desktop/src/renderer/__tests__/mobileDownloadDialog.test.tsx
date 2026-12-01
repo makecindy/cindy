@@ -501,9 +501,12 @@ describe('MobileDownloadDialog', () => {
       authQrHandoffState: vi.fn(async () => ({ success: true as const, status: 'pending' as const })),
       authQrHandoffDecide: vi.fn(async () => ({ success: true as const })),
     });
-    toDataURL.mockImplementation(async (...args: unknown[]) =>
-      String(args[0]).includes('cindy_login=') ? 'data:image/png;base64,login-code' : 'data:image/png;base64,mobile-download',
-    );
+    // 登录码图片故意晚一点生成（模拟慢机器），确保断言不依赖渲染时序。
+    toDataURL.mockImplementation(async (...args: unknown[]) => {
+      if (!String(args[0]).includes('cindy_login=')) return 'data:image/png;base64,mobile-download';
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return 'data:image/png;base64,login-code';
+    });
     render(
       <MobileDownloadDialog
         open
@@ -520,7 +523,11 @@ describe('MobileDownloadDialog', () => {
     expect(screen.getByText('sidebar.mobileDownload.scanToLogin')).toBeTruthy();
     expect(screen.queryByText('sidebar.mobileDownload.scanAnother')).toBeNull();
     expect(screen.getByTestId('mobile-download-qr-card').dataset.compact).toBe('true');
-    expect(screen.getByAltText('sidebar.mobileDownload.qrAlt').getAttribute('src')).toBe('data:image/png;base64,login-code');
+    // 标题先于二维码图片出现（图片异步生成），等图片换成登录码再断言。
+    await waitFor(
+      () => expect(screen.getByAltText('sidebar.mobileDownload.qrAlt').getAttribute('src')).toBe('data:image/png;base64,login-code'),
+      { timeout: 5_000 },
+    );
     toDataURL.mockImplementation(async () => 'data:image/png;base64,mobile-download');
   });
 
