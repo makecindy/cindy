@@ -24,6 +24,7 @@ import {
 } from '../backup';
 
 const GB = 1024 ** 3;
+const MB = 1024 ** 2;
 
 let tmpDir: string;
 let dbFilePath: string;
@@ -31,9 +32,9 @@ let dbFilePath: string;
 /**
  * 造一个指定"名义大小"的假备份文件——真写 size 字节太慢，用 truncate 打洞。
  *
- * 只有 POSIX 会打洞；Windows（NTFS）上 truncate 真实分配磁盘，所以假文件一律
- * 用 4GB 量级：13GB 会占满 CI runner 磁盘（ENOSPC，2026-11-30 Windows database
- * tier 因此红）。比例关系不变——单份仍 > 预算/2，剪枝分支与真实尺寸一致。
+ * 只有 POSIX 会打洞；Windows（NTFS）上 truncate 真实分配磁盘，所以大尺寸假文件
+ * 一律用 MiB 量级：GB 量级会占满 CI runner 磁盘（ENOSPC，2026-11-30 Windows
+ * database tier 因此红）。只保留「单份 > 预算/2」等比例关系，剪枝分支与真实尺寸一致。
  */
 function makeBackup(iso: string, sizeBytes: number): string {
   const p = `${dbFilePath}.bak.${iso}`;
@@ -79,34 +80,34 @@ describe('pruneIsoBackupsToBudget', () => {
   });
 
   it('大库场景（事故回归）：总体积超预算 → 只留最新一份', () => {
-    // 模拟 4GB 库、budget = max(1.5×4, 3) = 6GB：留下最新 4GB 后，再往旧一份就超预算。
-    // 用 4GB 而非事故现场的 13GB：Windows 上 truncate 不会打洞，3×13GB 会写满 CI 磁盘
-    // (ENOSPC)，而比例关系（单份 > 预算/2）与 13GB 场景相同。
-    const b1 = makeBackup('2026-06-29T00-00-00-000Z', 4 * GB);
-    const b2 = makeBackup('2026-07-01T00-00-00-000Z', 4 * GB);
-    const b3 = makeBackup('2026-07-06T00-00-00-000Z', 4 * GB);
+    // 三份各 4 MiB、固定预算 6 MiB：留下最新一份后，再往旧一份就超预算。
+    // 这里不能调用 isoBackupTotalBudgetBytes(4 MiB)，它的 3 GiB 下限会让用例测空；
+    // 生产预算下限与 1.5 倍规则由下方纯数值用例覆盖。
+    const b1 = makeBackup('2026-06-29T00-00-00-000Z', 4 * MB);
+    const b2 = makeBackup('2026-07-01T00-00-00-000Z', 4 * MB);
+    const b3 = makeBackup('2026-07-06T00-00-00-000Z', 4 * MB);
     const removed = pruneIsoBackupsToBudget(dbFilePath, {
       maxCount: 3,
-      maxTotalBytes: isoBackupTotalBudgetBytes(4 * GB),
+      maxTotalBytes: 6 * MB,
     });
     expect(removed.sort()).toEqual([b1, b2].sort());
     expect(listIsoBackups(dbFilePath)).toEqual([b3]);
   });
 
   it('keepNewest 默认 true：最新一份即使单份超预算也保留', () => {
-    // 单份 4GB > 预算 1GB：靠 keepNewest 保住，不靠预算。
-    const only = makeBackup('2026-07-06T00-00-00-000Z', 4 * GB);
+    // 单份 4 MiB > 预算 1 MiB：靠 keepNewest 保住，不靠预算。
+    const only = makeBackup('2026-07-06T00-00-00-000Z', 4 * MB);
     const removed = pruneIsoBackupsToBudget(dbFilePath, {
       maxCount: 3,
-      maxTotalBytes: 1 * GB,
+      maxTotalBytes: 1 * MB,
     });
     expect(removed).toEqual([]);
     expect(listIsoBackups(dbFilePath)).toEqual([only]);
   });
 
   it('keepNewest=false（备份前腾预算）：预算为 0 时可清空全部旧备份', () => {
-    makeBackup('2026-07-01T00-00-00-000Z', 4 * GB);
-    makeBackup('2026-07-06T00-00-00-000Z', 4 * GB);
+    makeBackup('2026-07-01T00-00-00-000Z', 13 * MB);
+    makeBackup('2026-07-06T00-00-00-000Z', 13 * MB);
     const removed = pruneIsoBackupsToBudget(dbFilePath, {
       maxCount: 0,
       maxTotalBytes: 0,
