@@ -49,7 +49,9 @@ const log = createLogger('agent-net:linked-shares');
 /** 一个分享最多记多少台受邀设备的钥匙（同一成员同一台设备只留最新一把；触顶按最近活跃时间淘汰）。 */
 const MAX_GUESTS_PER_SHARE = 512;
 const MAX_LINKS = 1024;
-/** 活跃访客续租时节流回写 vault：单设备距上次落盘超过 1 小时、且全 vault 距上次活跃回写超过 5 分钟才落盘。 */
+/** `linked-shares-v1.enc` 落盘与读盘共用同一大小上限，确保写出的文件始终可重读。 */
+const MAX_VAULT_BYTES = 2 * 1024 * 1024;
+/** 活跃访客续租时节流异步回写 vault：单设备距上次落盘超过 1 小时、且全 vault 距上次活跃回写超过 5 分钟才异步落盘。 */
 const GUEST_ACTIVITY_PERSIST_MS = 60 * 60_000;
 const GUEST_TOUCH_SAVE_COOLDOWN_MS = 5 * 60_000;
 /** 分享者暂时不能登记（关着 Agent-Net、临时出错）或尚未升级：30 分钟后再问。 */
@@ -98,6 +100,8 @@ interface State {
   notedExecutors: Map<string, number>;
   guestPersistedAt: Map<string, number>;
   lastTouchSaveAt: number;
+  vaultVersion: number;
+  touchSaveInFlight: boolean;
   lastPoll: Parameters<typeof linkReceivedProviderShares>[0] | null;
   linking: string | null;
 }
@@ -136,22 +140,33 @@ function vaultValid(value: unknown): value is VaultFile {
 
 function readVault(file: string): VaultFile {
   if (!fs.existsSync(file)) return { version: 1, seed: randomBytes(32).toString('base64url'), hosted: [], joined: [] };
-  if (!secureStorageAvailable() || fs.statSync(file).size > 2 * 1024 * 1024) throw new Error('AGENT_NET_LINKED_SHARES_UNAVAILABLE');
+  if (!secureStorageAvailable() || fs.statSync(file).size > MAX_VAULT_BYTES) throw new Error('AGENT_NET_LINKED_SHARES_UNAVAILABLE');
   let saved: unknown;
   try { saved = JSON.parse(safeStorage.decryptString(Buffer.from(fs.readFileSync(file, 'utf8'), 'base64'))); }
   catch { throw new Error('AGENT_NET_LINKED_SHARES_UNREADABLE'); }
   if (!vaultValid(saved)) throw new Error('AGENT_NET_LINKED_SHARES_UNREADABLE');
   return saved;
 }
-function save(s: State, vault: VaultFile): void {
+function encryptVaultRaw(s: State, vault: VaultFile): string {
   s.guard();
   if (!secureStorageAvailable()) throw new Error('SECURE_STORAGE_UNAVAILABLE');
   const encrypted = safeStorage.encryptString(JSON.stringify(vault)).toString('base64'); s.guard();
+  return encrypted;
+}
+function encryptVault(s: State, vault: VaultFile): string {
+  const encrypted = encryptVaultRaw(s, vault);
+  if (Buffer.byteLength(encrypted, 'utf8') > MAX_VAULT_BYTES) throw new Error('AGENT_NET_LINKED_SHARES_TOO_LARGE');
+  return encrypted;
+}
+function save(s: State, vault: VaultFile, preEncrypted?: string): void {
+  const encrypted = preEncrypted ?? encryptVault(s, vault);
+  if (Buffer.byteLength(encrypted, 'utf8') > MAX_VAULT_BYTES) throw new Error('AGENT_NET_LINKED_SHARES_TOO_LARGE');
   fs.mkdirSync(path.dirname(s.file), { recursive: true, mode: 0o700 });
   const temporary = s.file + '.' + randomUUID() + '.tmp';
   try { fs.writeFileSync(temporary, encrypted, { mode: 0o600, flag: 'wx' }); fs.renameSync(temporary, s.file); }
   catch (error) { fs.rmSync(temporary, { force: true }); throw error; }
   s.vault = vault;
+  s.vaultVersion++;
   s.guestPersistedAt.clear();
 }
 
@@ -177,7 +192,7 @@ function owner(): State {
   const file = relayDataPath('agent-net', 'linked-shares-v1.enc');
   state = { key, file, vault: readVault(file), guard, live: new Map(), business: new Map(),
     cooldown: new Map(), attemptAt: new Map(), hostDevices: new Map(), hostOnline: new Map(),
-    notedExecutors: new Map(), guestPersistedAt: new Map(), lastTouchSaveAt: 0, lastPoll: null, linking: null };
+    notedExecutors: new Map(), guestPersistedAt: new Map(), lastTouchSaveAt: 0, vaultVersion: 0, touchSaveInFlight: false, lastPoll: null, linking: null };
   return state;
 }
 /** 热路径（会话选路、附件）只读已经打开的当前账号记录，不读盘、不抛错。 */
@@ -230,8 +245,9 @@ const sameRoute = (a: LinkRoute | undefined, b: LinkRoute) => !!a && a.server ==
 const hostedGuestKey = (shareId: string, guest: Pick<HostedGuest, 'memberId' | 'deviceId'>) => `${shareId}\0${guest.memberId}\0${guest.deviceId}`;
 
 /**
- * 刷新已登记访客的最近活跃时间（内存立即更新供 LRU 淘汰使用；落盘受每设备 1 小时 + 全 vault 5 分钟冷却节流，
- * 避免大量设备集中续租时高频重写加密 vault）。落盘失败只告警，不阻断放行。
+ * 刷新已登记访客的最近活跃时间：内存立即更新供 LRU 淘汰使用；落盘通过异步 `fs.promises` 在微任务后执行
+ * （不阻塞主进程放行热路径），并受每设备 1 小时 + 全 vault 5 分钟冷却节流。若异步写盘期间有新的同步 `save()`
+ * 发生，则放弃过期写入或在 rename 竞态后用最新内存状态补写一次；任何异常只告警，不阻断放行。
  */
 function touchHostedGuest(s: State, shareId: string, guest: HostedGuest): void {
   const now = Date.now();
@@ -240,10 +256,103 @@ function touchHostedGuest(s: State, shareId: string, guest: HostedGuest): void {
   const persistedAt = s.guestPersistedAt.get(key) ?? guest.at;
   if (!s.guestPersistedAt.has(key)) s.guestPersistedAt.set(key, guest.at);
   guest.at = now;
-  if (now - persistedAt < GUEST_ACTIVITY_PERSIST_MS || (now >= s.lastTouchSaveAt && now - s.lastTouchSaveAt < GUEST_TOUCH_SAVE_COOLDOWN_MS)) return;
+  if (s.touchSaveInFlight || now - persistedAt < GUEST_ACTIVITY_PERSIST_MS
+    || (now >= s.lastTouchSaveAt && now - s.lastTouchSaveAt < GUEST_TOUCH_SAVE_COOLDOWN_MS)) return;
   s.lastTouchSaveAt = now;
-  try { save(s, s.vault); }
-  catch (error) { log.warn(`could not persist linked share guest activity: ${String(error)}`); }
+  s.touchSaveInFlight = true;
+  void persistGuestActivityAsync(s);
+}
+async function persistGuestActivityAsync(s: State): Promise<void> {
+  let temporary: string | null = null;
+  try {
+    await Promise.resolve();
+    if (state !== s) return;
+    const expectedVersion = s.vaultVersion;
+    const flushedAt = new Map<string, number>();
+    for (const h of s.vault.hosted) for (const g of h.guests) flushedAt.set(hostedGuestKey(h.shareId, g), g.at);
+    const encrypted = encryptVault(s, s.vault);
+    await fs.promises.mkdir(path.dirname(s.file), { recursive: true, mode: 0o700 });
+    if (state !== s || s.vaultVersion !== expectedVersion) return;
+    s.guard();
+    temporary = s.file + '.' + randomUUID() + '.tmp';
+    await fs.promises.writeFile(temporary, encrypted, { mode: 0o600, flag: 'wx' });
+    if (state !== s || s.vaultVersion !== expectedVersion) return;
+    s.guard();
+    await fs.promises.rename(temporary, s.file);
+    temporary = null;
+    if (state !== s) return;
+    if (s.vaultVersion !== expectedVersion) {
+      // A synchronous save() landed while rename was in flight; re-apply the latest vault so it cannot be overwritten.
+      try { save(s, s.vault); } catch { /* Best-effort self-heal; next write or guard handles owner changes. */ }
+      return;
+    }
+    for (const h of s.vault.hosted) {
+      for (const g of h.guests) {
+        const key = hostedGuestKey(h.shareId, g);
+        const savedAt = flushedAt.get(key);
+        if (savedAt === undefined) continue;
+        if (g.at === savedAt) s.guestPersistedAt.delete(key);
+        else s.guestPersistedAt.set(key, savedAt);
+      }
+    }
+  } catch (error) {
+    if ((error as Error)?.message !== 'AGENT_NET_OWNER_CHANGED') {
+      log.warn(`could not persist linked share guest activity: ${String(error)}`);
+    }
+  } finally {
+    if (temporary) await fs.promises.rm(temporary, { force: true }).catch(() => undefined);
+    s.touchSaveInFlight = false;
+  }
+}
+
+/**
+ * 保证待落盘的 `linked-shares-v1.enc` 最终密文不超过 `MAX_VAULT_BYTES`（2 MiB）：
+ * 多分享累计接近上限时，跨分享按全局最久未活跃顺序淘汰旧访客（保护本次刚登记的访客，不动 pendingUnlink 占位），
+ * 确保任意一次成功保存的文件在重启后都一定能被 `readVault()` 正常打开。
+ */
+function fitHostedVaultBudget(
+  s: State,
+  vault: VaultFile,
+  protectedShareId: string,
+  protectedGuest: Pick<HostedGuest, 'memberId' | 'deviceId'>,
+): { vault: VaultFile; encrypted: string; evicted: Array<{ shareId: string; guest: HostedGuest }> } | null {
+  let encrypted = encryptVaultRaw(s, vault);
+  let bytes = Buffer.byteLength(encrypted, 'utf8');
+  if (bytes <= MAX_VAULT_BYTES) return { vault, encrypted, evicted: [] };
+
+  const hosted = vault.hosted.map(h => ({ ...h, guests: [...h.guests] }));
+  const candidates: Array<{ shareIndex: number; shareId: string; guest: HostedGuest }> = [];
+  for (let i = 0; i < hosted.length; i++) {
+    const h = hosted[i];
+    if (h.pendingUnlink) continue;
+    for (const g of h.guests) {
+      if (h.shareId === protectedShareId && g.memberId === protectedGuest.memberId && g.deviceId === protectedGuest.deviceId) continue;
+      candidates.push({ shareIndex: i, shareId: h.shareId, guest: g });
+    }
+  }
+  candidates.sort((a, b) => a.guest.at - b.guest.at);
+
+  const evicted: Array<{ shareId: string; guest: HostedGuest }> = [];
+  let cursor = 0;
+  while (bytes > MAX_VAULT_BYTES && cursor < candidates.length) {
+    const batch = Math.max(1, Math.min(candidates.length - cursor, Math.ceil((bytes - MAX_VAULT_BYTES) / 240)));
+    const droppedByShare = new Map<number, Set<HostedGuest>>();
+    for (let j = 0; j < batch; j++) {
+      const item = candidates[cursor++];
+      evicted.push({ shareId: item.shareId, guest: item.guest });
+      let set = droppedByShare.get(item.shareIndex);
+      if (!set) { set = new Set(); droppedByShare.set(item.shareIndex, set); }
+      set.add(item.guest);
+    }
+    for (const [shareIndex, drop] of droppedByShare) {
+      hosted[shareIndex].guests = hosted[shareIndex].guests.filter(g => !drop.has(g));
+    }
+    const candidateVault: VaultFile = { ...vault, hosted };
+    encrypted = encryptVaultRaw(s, candidateVault);
+    bytes = Buffer.byteLength(encrypted, 'utf8');
+  }
+  if (bytes > MAX_VAULT_BYTES) return null;
+  return { vault: { ...vault, hosted }, encrypted, evicted };
 }
 
 /**
@@ -284,7 +393,15 @@ export async function handleProviderShareAgentNetLink(controller: string, raw: u
   }
   const hosted = [...s.vault.hosted.filter(h => h.shareId !== peer.shareId), { shareId: peer.shareId, route, guests: retained }];
   if (hosted.length > MAX_LINKS) return { unavailable: 'link-failed' };
-  save(s, { ...s.vault, hosted });
+  const fitted = fitHostedVaultBudget(s, { ...s.vault, hosted }, peer.shareId, { memberId: peer.memberId, deviceId: peer.deviceId });
+  if (!fitted) {
+    log.warn('linked share vault size budget exceeded; refusing write to keep vault readable', {
+      shareId: short(peer.shareId),
+      limitBytes: MAX_VAULT_BYTES,
+    });
+    return { unavailable: 'link-failed' };
+  }
+  save(s, fitted.vault, fitted.encrypted);
   if (evicted.length > 0) {
     const oldest = evicted[0];
     log.warn('linked share guest limit reached; evicted least recently active guests', {
@@ -294,6 +411,18 @@ export async function handleProviderShareAgentNetLink(controller: string, raw: u
       oldestMemberId: short(oldest.memberId),
       oldestDeviceId: short(oldest.deviceId),
       oldestActiveAt: oldest.at,
+    });
+  }
+  if (fitted.evicted.length > 0) {
+    const oldest = fitted.evicted[0];
+    log.warn('linked share vault size budget reached; evicted globally least recently active guests', {
+      shareId: short(peer.shareId),
+      limitBytes: MAX_VAULT_BYTES,
+      evictedCount: fitted.evicted.length,
+      oldestShareId: short(oldest.shareId),
+      oldestMemberId: short(oldest.guest.memberId),
+      oldestDeviceId: short(oldest.guest.deviceId),
+      oldestActiveAt: oldest.guest.at,
     });
   }
   log.info(`share ${short(peer.shareId)} member ${short(peer.memberId)} may use Agent-Net`);

@@ -21,7 +21,7 @@ import type { DelegationRequest } from '@cindy/agent-net-protocol';
 import { RoutedDeviceLinkClient, providerShareGuestPeer, providerShareHostPeer, type ProviderShareReceived } from '@cindy/device-link';
 
 const OFFICIAL = 'https://agent-net.example.test';
-const state = vi.hoisted(() => ({ key: 'owner-a', selfDeviceId: 'self-device', files: new Map<string, string>(), writes: 0, warn: vi.fn(), http: vi.fn(), card: vi.fn(),
+const state = vi.hoisted(() => ({ key: 'owner-a', selfDeviceId: 'self-device', files: new Map<string, string>(), writes: 0, asyncWrites: 0, warn: vi.fn(), http: vi.fn(), card: vi.fn(),
   api: null as any, active: true, agentNetEnabled: true, linkedSupported: true, onlyEncrypted: false, relayConnected: true,
   sessionRoute: null as null | ((peer: string) => unknown), openSocket: vi.fn(), scopedTarget: vi.fn(), executorCert: vi.fn() }));
 vi.mock('node:fs', () => ({ default: {
@@ -30,6 +30,12 @@ vi.mock('node:fs', () => ({ default: {
   writeFileSync(file: string, data: string) { state.writes++; state.files.set(file, data); },
   renameSync(from: string, to: string) { state.files.set(to, state.files.get(from)!); state.files.delete(from); },
   rmSync: (file: string) => state.files.delete(file),
+  promises: {
+    async mkdir() {},
+    async writeFile(file: string, data: string) { state.asyncWrites++; state.files.set(file, data); },
+    async rename(from: string, to: string) { state.files.set(to, state.files.get(from)!); state.files.delete(from); },
+    async rm(file: string) { state.files.delete(file); },
+  },
 } }));
 vi.mock('electron', () => ({ safeStorage: {
   encryptString: (value: string) => Buffer.from('unit-vault:' + value),
@@ -89,7 +95,7 @@ const calls = (method: string, suffix: string) => state.http.mock.calls.filter((
   String(url).endsWith(suffix) && ((init as RequestInit | undefined)?.method ?? 'GET') === method);
 
 beforeEach(() => {
-  state.key = 'owner-a'; state.selfDeviceId = 'self-device'; state.files.clear(); state.writes = 0; state.active = true;
+  state.key = 'owner-a'; state.selfDeviceId = 'self-device'; state.files.clear(); state.writes = 0; state.asyncWrites = 0; state.active = true;
   state.agentNetEnabled = true; state.linkedSupported = true; state.onlyEncrypted = false; state.relayConnected = true;
   state.warn.mockReset(); state.http.mockReset(); state.card.mockReset(); state.openSocket.mockReset(); state.scopedTarget.mockReset(); state.executorCert.mockReset();
   state.card.mockImplementation(async () => unitIdentityCard());
@@ -497,19 +503,24 @@ it('retains >64 guests up to 512, keeps active guests alive via throttled LRU pe
   });
   expect(execGranted).toMatchObject({ linkedShareAgentNet: true });
 
-  // Renewing within the 1h threshold refreshes in-memory recency without extra vault writes.
+  // Renewing within the 1h threshold refreshes in-memory recency without extra vault writes (sync or async).
   const writesBeforeRenew = state.writes;
   vi.setSystemTime(baseTime + 30 * 60_000);
   expect(linkedProviderShareAdmission(request(g0, { scope: { memberId: 'member-000', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
+  await new Promise(resolve => setImmediate(resolve));
   expect(state.writes).toBe(writesBeforeRenew);
+  expect(state.asyncWrites).toBe(0);
 
-  // Past 1h, renewing guest 0 persists once; another renewal within the 5m cooldown does not trigger a second write.
+  // Past 1h, renewing guest 0 schedules an async persist (0 sync writes on the admission hot path); another renewal within 5m cooldown does not trigger a second write.
   vi.setSystemTime(baseTime + 61 * 60_000);
   expect(linkedProviderShareAdmission(request(g0, { scope: { memberId: 'member-000', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
-  expect(state.writes).toBe(writesBeforeRenew + 1);
+  expect(state.writes).toBe(writesBeforeRenew);
+  await vi.waitFor(() => expect(state.asyncWrites).toBe(1));
   vi.setSystemTime(baseTime + 62 * 60_000);
   expect(linkedProviderShareAdmission(request(g64, { scope: { memberId: 'member-064', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
-  expect(state.writes).toBe(writesBeforeRenew + 1);
+  await new Promise(resolve => setImmediate(resolve));
+  expect(state.writes).toBe(writesBeforeRenew);
+  expect(state.asyncWrites).toBe(1);
 
   // Restart reloads the encrypted vault and retains guest 0's persisted recency.
   __testing.reset();
@@ -537,4 +548,86 @@ it('retains >64 guests up to 512, keeps active guests alive via throttled LRU pe
   });
   expect(JSON.stringify(warnMeta)).not.toContain(g1.signingKey);
   expect(JSON.stringify(warnMeta)).not.toContain(g1.transportKey);
+});
+
+// 2026-12-01 PR #14330 review (Greptile/Codex P1): multiple 512-guest shares with long IDs could push
+// linked-shares-v1.enc past readVault()'s 2 MiB ceiling and make the whole vault unreadable after restart.
+it('enforces the 2 MiB vault size budget across shares via global LRU eviction so saved vaults always reload', async () => {
+  const baseTime = 1_796_000_000_000;
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(baseTime);
+  const route = {
+    server: OFFICIAL,
+    networkId: 'account:account-owner-a',
+    rootPublicKey: state.api.rootPublicKey,
+    hostDeviceId: 'self-device',
+    region: 'global' as const,
+  };
+  const key = (shareIdx: number, guestIdx: number, tag: number) => {
+    const buf = Buffer.alloc(32, tag);
+    buf.writeUInt16BE(shareIdx, 0);
+    buf.writeUInt16BE(guestIdx, 2);
+    return buf.toString('base64url');
+  };
+  // Build 8 shares * 512 guests with 120-char IDs (>2 MiB), then trim oldest guests from share-0 until within 200B of 2 MiB.
+  const longPad = 'x'.repeat(100);
+  const hosted = Array.from({ length: 8 }, (_, shareIdx) => ({
+    shareId: `share-${shareIdx}-${longPad}`,
+    route,
+    guests: Array.from({ length: 512 }, (_, guestIdx) => ({
+      memberId: `member-${shareIdx}-${String(guestIdx).padStart(3, '0')}-${longPad}`,
+      deviceId: `device-${shareIdx}-${String(guestIdx).padStart(3, '0')}-${longPad}`,
+      signingKey: key(shareIdx, guestIdx, 1),
+      transportKey: key(shareIdx, guestIdx, 2),
+      at: baseTime + shareIdx * 100_000 + guestIdx,
+    })),
+  }));
+  const vaultFile = '/unit-only-vault/owner-a/linked-shares-v1.enc';
+  const seed = Buffer.alloc(32, 7).toString('base64url');
+  const encode = () => Buffer.from('unit-vault:' + JSON.stringify({ version: 1, seed, hosted, joined: [] })).toString('base64');
+  let trimShare = 0;
+  let initialEncoded = encode();
+  for (let bytes = Buffer.byteLength(initialEncoded, 'utf8'); bytes > 2 * 1024 * 1024 - 200; bytes = Buffer.byteLength(initialEncoded, 'utf8')) {
+    while (trimShare < hosted.length && hosted[trimShare].guests.length === 0) trimShare++;
+    const drop = Math.max(1, Math.min(hosted[trimShare].guests.length, Math.floor((bytes - (2 * 1024 * 1024 - 200)) / 650)));
+    hosted[trimShare].guests.splice(0, drop);
+    initialEncoded = encode();
+  }
+  expect(Buffer.byteLength(initialEncoded, 'utf8')).toBeGreaterThan(2 * 1024 * 1024 - 1_000);
+  expect(Buffer.byteLength(initialEncoded, 'utf8')).toBeLessThanOrEqual(2 * 1024 * 1024);
+  state.files.set(vaultFile, initialEncoded);
+
+  state.http.mockResolvedValue(Response.json({ shareId: 'share-new', linked: true }));
+  vi.setSystemTime(baseTime + 10_000_000);
+  const newcomer = generateIdentity('device-new-' + longPad);
+  const newShareId = `share-new-${longPad}`;
+  const newMemberId = `member-new-${longPad}`;
+  // Registering a new large share+guest pushes total > 2 MiB; global LRU eviction must trim oldest guests so file stays <= 2 MiB.
+  await expect(handleProviderShareAgentNetLink(
+    providerShareGuestPeer(newShareId, newMemberId, newcomer.deviceId),
+    { version: 1, signingKey: newcomer.signingKey, transportKey: newcomer.transportKey },
+  )).resolves.toHaveProperty('route');
+
+  const savedBytes = Buffer.byteLength(state.files.get(vaultFile)!, 'utf8');
+  expect(savedBytes).toBeLessThanOrEqual(2 * 1024 * 1024);
+  expect(state.warn).toHaveBeenCalledWith(
+    expect.stringContaining('vault size budget'),
+    expect.objectContaining({ limitBytes: 2 * 1024 * 1024, oldestShareId: `share-${trimShare}-` }),
+  );
+
+  // Restart: readVault() must load the saved file cleanly and admit both the newcomer and the newest existing share's guest.
+  __testing.reset();
+  expect(linkedProviderShareAdmission(request(newcomer, {
+    resourceId: newShareId,
+    scope: { memberId: newMemberId, guestSubject: 'guest-account', memberVersion: 1 },
+  }))).toBe(true);
+  const recentGuest = hosted[7].guests[511];
+  expect(linkedProviderShareAdmission(request({
+    deviceId: recentGuest.deviceId,
+    signingKey: recentGuest.signingKey,
+    transportKey: recentGuest.transportKey,
+  } as Identity, {
+    resourceId: hosted[7].shareId,
+    scope: { memberId: recentGuest.memberId, guestSubject: 'guest-account', memberVersion: 1 },
+  }))).toBe(true);
 });

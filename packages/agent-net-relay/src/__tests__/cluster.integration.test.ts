@@ -710,6 +710,81 @@ describe('replicated official relay: retryable write outages', () => {
     const fullDir = await host.request<{ delegationRequests: DelegationRequest[] }>('GET', '/directory');
     expect(fullDir.delegationRequests).toHaveLength(MAX_DIRECTORY_DELEGATION_REQUESTS);
   });
+
+  // 2026-12-01 PR #14330 review (Greptile P1): if the first 128 pending requests are rejected by the host
+  // (never signed), a fixed slice(0, 128) permanently starved legitimate guest #129+. Verify both arrival orders
+  // (rejected-before-legit and legit-before-rejected) reach the host and get signed within the 128-item frame cap.
+  it('rotates the 128-request directory window so rejected head-of-line requests cannot starve legitimate guests', async () => {
+    const clock = Date.now();
+    const actor = (token: string) => token === 'Bearer unit-owner' ? { accountId: 'owner-account', deviceId: 'owner' }
+      : /^Bearer guest-[a-z0-9-]+$/.test(token) ? { accountId: 'guest-account', deviceId: 'guest-device-' + token.slice(13) } : null;
+    const set = await replicaSet({ now: () => clock, sharing: {
+      async authenticate(req) {
+        const found = actor(String(req.headers.authorization));
+        if (!found) throw new AppError('UNAUTHORIZED', 401, 'Unit auth rejected');
+        return { ...found, networkId: NETWORK };
+      },
+      providers: { hostCapability: 'provider-share-v1', identityCards: {
+        async verify() { return { displayName: 'Unit verified person', avatarUrl: null, region: 'global' as const }; },
+        async inspect() { throw new Error('No cross-region fixture'); },
+      } },
+    } });
+    const a = await set.start('replica-a');
+    await set.enroll(a, 'owner');
+    const host = set.client(a, 'owner');
+    const call = async (target: string, method: string, input: unknown, token = 'Bearer unit-owner',
+      signer?: AgentNetClient, applicant?: Identity) => {
+      const resource = API + target, body = input === undefined ? '' : JSON.stringify(input);
+      const response = await fetch(a.url + resource, { method, headers: { authorization: token, ...(body ? { 'content-type': 'application/json' } : {}),
+        ...(signer ? { 'x-agent-net-authorization': signer.header(method, resource, body) } : {}),
+        ...(applicant ? { 'x-agent-net-applicant': Buffer.from(JSON.stringify(createRequestProof(applicant, method, resource, body))).toString('base64url') } : {}),
+      }, ...(body ? { body } : {}) });
+      return { status: response.status, body: await response.json() as any };
+    };
+    const submitGuest = (tag: string, identity = generateIdentity('guest-device-' + tag)) => call(
+      '/sharing/transport', 'POST',
+      { kind: 'provider-share', resourceId: 'v1-share', memberId: 'v1-member-' + tag, signingKey: identity.signingKey, transportKey: identity.transportKey },
+      'Bearer guest-' + tag, undefined, identity,
+    ).then(res => ({ ...res, identity }));
+    expect((await call('/sharing/provider-shares/linked', 'POST', { shareId: 'v1-share' }, 'Bearer unit-owner', host)).status).toBe(200);
+
+    // Seed 128 earlier requests that the host refuses to sign, plus an older legitimate request before them.
+    const olderLegit = await submitGuest('older');
+    expect(olderLegit.status).toBe(200);
+    const seedDir = await host.request<{ delegationRequests: DelegationRequest[] }>('GET', '/directory');
+    const memberVersion = seedDir.delegationRequests[0].scope.memberVersion;
+    const reqKey = 'delegationRequests';
+    const reqEntry = (await set.backend.snapshot()).find(item => item.key === reqKey)!;
+    const requests = structuredClone(reqEntry.value as DelegationRequest[]);
+    for (let i = 0; i < MAX_DIRECTORY_DELEGATION_REQUESTS; i++) {
+      const key = (tag: number) => { const b = Buffer.alloc(32, tag); b.writeUInt32BE(i + 1000, 0); return b.toString('base64url'); };
+      requests.push({
+        id: `00000000-0000-4000-9000-${String(i).padStart(12, '0')}`,
+        kind: 'provider-share', resourceId: 'v1-share', hostDeviceId: 'owner', networkId: NETWORK,
+        scope: { memberId: 'rejected-' + i, guestSubject: 'rejected-account', memberVersion },
+        guestDeviceId: 'rejected-device-' + i, guestSigningKey: key(5), guestTransportKey: key(6),
+        requestedAt: clock, expiresAt: clock + 30 * 60_000,
+      });
+    }
+    expect((await set.backend.commit({ origin: 'test-seed', expected: { [reqKey]: reqEntry.version }, writes: [{ key: reqKey, value: requests }] })).ok).toBe(true);
+    await new Promise(resolve => setImmediate(resolve));
+
+    // 1. A legitimate guest arriving AFTER 128 rejected requests appears immediately in the first 128-item window and gets signed.
+    const newerLegit = await submitGuest('newer');
+    expect(newerLegit.status).toBe(200);
+    const window1 = (await host.request<{ delegationRequests: DelegationRequest[] }>('GET', '/directory')).delegationRequests;
+    expect(window1).toHaveLength(MAX_DIRECTORY_DELEGATION_REQUESTS);
+    const newerReq = window1.find(r => r.id === newerLegit.body.id);
+    expect(newerReq).toBeDefined();
+    await expect(host.acceptDelegationRequest(newerReq!, () => undefined)).resolves.toMatchObject({ guestDeviceId: newerLegit.identity.deviceId });
+
+    // 2. The older legitimate guest sitting BEHIND 128 newer rejected requests is delivered on the rotated next window and gets signed.
+    const window2 = (await host.request<{ delegationRequests: DelegationRequest[] }>('GET', '/directory')).delegationRequests;
+    expect(window2).toHaveLength(MAX_DIRECTORY_DELEGATION_REQUESTS);
+    const olderReq = window2.find(r => r.id === olderLegit.body.id);
+    expect(olderReq).toBeDefined();
+    await expect(host.acceptDelegationRequest(olderReq!, () => undefined)).resolves.toMatchObject({ guestDeviceId: olderLegit.identity.deviceId });
+  });
 });
 
 // Optimistic retries alone starve a replica: the one that just committed starts its next commit a round

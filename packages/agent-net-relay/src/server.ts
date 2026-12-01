@@ -21,7 +21,7 @@ import type { SharingState } from '@cindy/device-link-sharing/repositories';
 import type { DelegationRequest } from '@cindy/agent-net-protocol';
 import { AppError as SharingError } from '@cindy/device-link-sharing/errors';
 import { createPrivateSharing } from './privateSharing.js';
-import { createAgentNetSharing, MAX_DIRECTORY_DELEGATION_REQUESTS, type AgentNetSharingOptions, type SharingHost } from './sharing.js';
+import { createAgentNetSharing, selectDirectoryDelegationRequests, type AgentNetSharingOptions, type SharingHost } from './sharing.js';
 import { DatagramSendQueue } from './datagramQueue.js';
 import { MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER, type DirectMediaRequest } from '@cindy/agent-net-protocol';
 import { createLocalMediaStorage, DIRECT_GRANT_MAX_MS, guardMediaStorage, RelayMediaStorageError, RelayMediaStorageUnavailableError, type RelayMediaStorage } from './mediaStorage.js';
@@ -711,9 +711,14 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
   };
   const accountSharing = options.sharing && createAgentNetSharing({ ...options.sharing, linkedProviderShares: true }, sharingHost);
   const privateSharing = mode === 'self-hosted' && store instanceof Store ? createPrivateSharing(sharingHost, store.sharingStorage('privateSharing')) : undefined;
+  const combinedRequestOffsets = new Map<string, number>();
   const sharing = !privateSharing ? accountSharing : {
     authorized: (d: Delegation) => privateSharing.ownsResource(d.kind, d.resourceId) ? !!d.scope && privateSharing.authorized(d) : accountSharing?.authorized(d) ?? true,
-    requestsFor: (network: string, device: string) => [...privateSharing.requestsFor(network, device), ...(accountSharing?.requestsFor(network, device) ?? [])].slice(0, MAX_DIRECTORY_DELEGATION_REQUESTS),
+    requestsFor: (network: string, device: string) => selectDirectoryDelegationRequests(
+      [...privateSharing.requestsFor(network, device), ...(accountSharing?.requestsFor(network, device) ?? [])],
+      network + '\0' + device,
+      combinedRequestOffsets,
+    ),
   };
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://localhost');
