@@ -193,6 +193,8 @@ import { GhostGrantConfirmCard } from './GhostGrantConfirmCard';
 import { InputHandoffCard } from '@/features/input-handoff/InputHandoffCard';
 import { RemoteDesktopConfirmationNotice } from './RemoteDesktopConfirmationNotice';
 import { AskUserQuestionPrompt } from '@/components/new-chat/AskUserQuestionPrompt';
+import { toAskQuestionContextMessages } from '@/components/chat/AskUserQuestionBubble';
+import { findAskQuestionContextTarget } from '@cindy/maker-shared/interaction';
 import type { VoiceQuestionTarget } from '@/components/new-chat/voiceQuestionSelection';
 import { PluginSetupPrompt } from '@/components/new-chat/PluginSetupPrompt';
 import { PlanViewerCard } from '@/components/new-chat/PlanViewerCard';
@@ -1343,7 +1345,7 @@ function CCAgentSessionContent({
   });
 
   /**
-   * Does this task own durable Pi Subagent runs?
+   * Does this task own visible Subagent runs?
    *
    * The entry used to be decided by the parent's *current* harness, which is
    * not what owns the children. Switching a Pi task to Claude Code or Codex
@@ -1352,17 +1354,17 @@ function CCAgentSessionContent({
    * sidebar tab that monitors them and offers the per-child stop disappeared
    * the moment the harness changed.
    */
-  const [sessionOwningDurablePiRuns, setSessionOwningDurablePiRuns] = useState<string | null>(null);
+  const [sessionOwningSubagentRuns, setSessionOwningSubagentRuns] = useState<string | null>(null);
   // Keyed by the session it was observed for, so navigating to another task
   // cannot inherit the previous one's answer while its own read is still out.
-  const durablePiRunsPresent = Boolean(sessionId) && sessionOwningDurablePiRuns === sessionId;
+  const subagentRunsPresent = Boolean(sessionId) && sessionOwningSubagentRuns === sessionId;
 
   // A task that has Subagents owns one durable Subagent tab. Both on history
   // mount and on the first live child we only ensure the tab exists — never
   // stealing OS focus, replacing an already-active tab, or opening the sidebar.
   //
   // Not gated on `agentKind`: discovery decides by what is actually on disk. It
-  // registers nothing for a task with no Pi runs, so widening the gate costs a
+  // registers nothing for a task with no visible runs, so widening the gate costs a
   // non-Pi task one list read (plus a session-filtered change subscription) and
   // opens no tab.
   //
@@ -1405,7 +1407,7 @@ function CCAgentSessionContent({
         }),
       registerTab: () => openSubagentsTab(sessionId, SUBAGENT_TAB_REGISTER_ONLY),
       isRequestOwnerCurrent: () => isDataOwnerGenerationCurrent(requestOwner),
-      onPresenceChange: (present) => setSessionOwningDurablePiRuns(present ? sessionId : null),
+      onPresenceChange: (present) => setSessionOwningSubagentRuns(present ? sessionId : null),
     });
   }, [awaitingCreation, ownsWindowRoute, remoteDeviceId, sessionId, viewVisible]);
 
@@ -6477,6 +6479,16 @@ function CCAgentSessionContent({
     })),
     ...pendingQueue.map((entry) => entry.chatMessage),
   ], [pendingQueue, unsentInputs]);
+  const pendingQueueClientIds = useMemo(() => pendingQueue.map((entry) => entry.clientId), [pendingQueue]);
+  const pendingAskSourceTarget = useMemo(() => {
+    if (!pendingAskUser) return null;
+    return findAskQuestionContextTarget(toAskQuestionContextMessages(timelineMessages), {
+      persistId: pendingAskUser.persistId,
+      requestId: pendingAskUser.requestId,
+      questions: pendingAskUser.questions,
+      isPending: true,
+    });
+  }, [pendingAskUser, timelineMessages]);
   const renderPendingMessage = (message: ChatMessage, pluginUi: import('@/cindy-brain/PluginUiContributions').PluginUiMessageCandidates) => {
     const retained = unsentInputs?.find(({ item }) => item.clientId === message.clientId);
     const index = pendingQueue.findIndex((entry) => entry.clientId === message.clientId);
@@ -6723,6 +6735,7 @@ function CCAgentSessionContent({
       errorProviderDirectory={providers}
       sessionSource={session?.source}
       canConfigureAutoReview={Boolean(session) && !readOnly && !remoteDeviceId && !session?.remoteHostId && !session?.agentDeviceId}
+      readOnly={readOnly || remoteWritesBlocked}
       onDiagnoseError={canDiagnoseError ? handleDiagnoseError : undefined}
       // text-lightbox-trigger-extension F1/F2: cwd flows from session
       // owner down through MessageStream → AssistantMessage / UserMessage.
@@ -6761,6 +6774,8 @@ function CCAgentSessionContent({
       getContentWidth={getMessageWidth}
       focusMessageClientId={focusedMessageTarget?.clientId ?? null}
       focusMessageRequestId={focusedMessageTarget?.requestId ?? 0}
+      onJumpToMessage={requestFocusMessage}
+      pendingQueueClientIds={pendingQueueClientIds}
       forkOrigin={sideChatCreatedAt ? undefined : forkOrigin}
       onOpenForkOrigin={handleOpenForkOrigin}
       isLocalUserSend={isLocalUserSend}
@@ -6866,14 +6881,14 @@ function CCAgentSessionContent({
           // protocol to own the run files end-to-end and is out of scope here;
           // this only stops advertising an entry the capability gate disabled.
           //
-          // `durablePiRunsPresent` is deliberately left ungated: device-link is
+          // `subagentRunsPresent` is deliberately left ungated: device-link is
           // a supported path and discovers through `listRemote`, while an SSH
           // task has no deviceId (`remoteHostId` and `deviceLinkDeviceId` are
           // separate fields) so its local list is always empty and presence
           // always false — it cannot leak back in through this branch.
           subagentsAvailable={
             session
-              ? (session.agentKind === 'pi' && !session.remoteHostId) || durablePiRunsPresent
+              ? (session.agentKind === 'pi' && !session.remoteHostId) || subagentRunsPresent
               : undefined
           }
           initialCollapsed={shouldFirstFrameRevealOrcaWorkers ? false : undefined}
@@ -7286,6 +7301,8 @@ function CCAgentSessionContent({
                     pending={pendingAskUser}
                     pendingQuestions={pendingAskUserQueue}
                     onSelectQuestion={selectAskUserQuestion}
+                    sourceContextTarget={pendingAskSourceTarget}
+                    onJumpToMessage={requestFocusMessage}
                     onAnswer={answerUserQuestion}
                     viewerState={askUserViewerState}
                     onViewerStateChange={setAskUserViewerState}

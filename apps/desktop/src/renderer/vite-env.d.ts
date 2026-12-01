@@ -1325,6 +1325,27 @@ interface ElectronAPI {
       callback: (settings: import('../shared/appearanceSettings').AppearanceSettings) => void,
     ) => () => void;
   };
+  companionWallpapers?: {
+    getSync: () => import('../shared/companionWallpapers').CompanionWallpaperMap;
+    get: () => Promise<import('../shared/companionWallpapers').CompanionWallpaperMap>;
+    setPatch: (
+      key: string,
+      patch: import('../shared/companionWallpapers').CompanionWallpaperPatch,
+    ) => Promise<import('../shared/companionWallpapers').CompanionWallpaperMap>;
+    reset: (
+      key: string,
+    ) => Promise<import('../shared/companionWallpapers').CompanionWallpaperMap>;
+    importWallpaper: (
+      key: string,
+    ) => Promise<import('../shared/companionWallpapers').CompanionWallpaperMap | null>;
+    removeWallpaper: (
+      key: string,
+    ) => Promise<import('../shared/companionWallpapers').CompanionWallpaperMap>;
+    deleteEntry: (key: string) => Promise<void>;
+    onChanged: (
+      callback: (map: import('../shared/companionWallpapers').CompanionWallpaperMap) => void,
+    ) => () => void;
+  };
   onApplicationMenuCommand: (callback: (command: ApplicationMenuCommand) => void) => () => void;
   setApplicationMenuLocale: (locale: ApplicationMenuLocale) => Promise<{ ok: true }>;
   setClassicalReplyStyle: (style: string) => Promise<{ ok: true }>;
@@ -3384,7 +3405,14 @@ interface ElectronAPI {
   onRsbBrowserCommand: (
     callback: (payload: {
       command:
-        'go-back' | 'go-forward' | 'reload' | 'close-tab' | 'right-tab-prev' | 'right-tab-next';
+        | 'go-back'
+        | 'go-forward'
+        | 'reload'
+        | 'close-tab'
+        | 'right-tab-prev'
+        | 'right-tab-next'
+        | 'app-shortcut';
+      shortcutId?: import('../shared/appShortcuts').AppShortcutId;
     }) => void,
   ) => () => void;
 
@@ -3406,6 +3434,7 @@ interface ElectronAPI {
         | { type: 'shared-task-join'; invitation: string; server: string; link?: string }
         | { type: 'chat-invite'; token: string }
         | { type: 'chat-invite-malformed' }
+        | { type: 'public-group'; address: string }
         | { type: 'provider-share-join'; link: string }
         | { type: 'plugin'; pluginId: string }
         | { type: 'local-plugin-share'; snapshotId: string }
@@ -3433,6 +3462,7 @@ interface ElectronAPI {
     | { type: 'shared-task-join'; invitation: string; server: string; link?: string }
     | { type: 'chat-invite'; token: string }
     | { type: 'chat-invite-malformed' }
+    | { type: 'public-group'; address: string }
     | { type: 'provider-share-join'; link: string }
     | { type: 'plugin'; pluginId: string }
     | { type: 'local-plugin-share'; snapshotId: string }

@@ -3,6 +3,11 @@ import { DirectLinkTransport } from './DirectLinkTransport';
 import { tryMobilePeerInvoke, resetMobilePeer } from './peerFileRegistry';
 import { isHistoryViewUnavailable, type HistoryWorkPatch } from '@cindy/maker-shared/message-window';
 import { findRemoteHistoryView } from '@/session/remoteHistoryView';
+import {
+  invalidateControlledPluginEnginesCache,
+  invalidatePluginEnginesCache,
+  setMobileAppForegroundForPluginEngines,
+} from '@/session/pluginEngines';
 import { BACKGROUND_STOP_GRACE_MS, createBackgroundConnection } from './backgroundConnection';
 import { invokeWithHistoryViewCapability } from './historyViewCapability';
 import { createRecoveryDiagnostics, settleMeasuredSnapshot, type RecoveryPhase } from './recoveryDiagnostics';
@@ -43,8 +48,10 @@ import {
   DL_UNSUBSCRIBE_CHANNEL,
   DL_VOICE_CALL_CHANNEL,
   DL_VOICE_CALL_EVENT_CHANNEL,
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   FILE_BROWSER_EVENT_CHANNEL,
   FILE_PEER_CHANNEL,
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
   PROTOCOL_VERSION,
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   parseRemoteResourceChangedPayload,
@@ -111,6 +118,8 @@ import {
 import {
   clearAllDeviceProviders,
   evictDeviceProviders,
+  getCachedDeviceProviders,
+  markDeviceProvidersStale,
   type DeviceProvidersPayload,
 } from '@/device-link/deviceProvidersCache';
 import {
@@ -119,6 +128,7 @@ import {
 } from '@/device-link/providerShareCatalogCache';
 import {
   evictAgentCapabilitiesForDevice,
+  markAgentCapabilitiesStaleForDevice,
   resetAgentCapabilitiesCache,
 } from '@/session/agentCapabilitiesCache';
 import { createDeviceCatalogRefresh } from '@/device-link/deviceCatalogRefresh';
@@ -1914,7 +1924,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       // ≠ 对方重新授权或本机用户主动重开(对方结束链路后一直在线是常态)。
       // 解除点只有:transport-timeout / 新连接代际 / 显式 openLink 成功
       // (见 linkClose.ts 的具名 lift 入口)。
-      if (presence.recovered) void rehydrate(snap.deviceId);
+      if (presence.recovered) {
+        if (!getCachedDeviceProviders(snap.deviceId)
+          && getCachedDeviceProviders(snap.deviceId, { allowRetainedDisplay: true })) {
+          catalogRefresh.notify(snap.deviceId);
+        }
+        void rehydrate(snap.deviceId);
+      }
     };
     const offPresence = client.onPresenceChanged((snap) => applyPresence(snap, 'ws'));
     const offPeerPath = client.onPeerPathChanged(({ deviceId, path }) => {
@@ -2054,6 +2070,12 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       onAgentsChanged: (deviceId) => {
         for (const listener of remoteAgentRosterListeners) listener(deviceId);
       },
+      onPluginEnginesChanged: (deviceId) => {
+        invalidatePluginEnginesCache(deviceId);
+      },
+      onControlledPluginEnginesChanged: (deviceId, sourceDeviceId) => {
+        invalidateControlledPluginEnginesCache(deviceId, sourceDeviceId);
+      },
     }));
     // 与 transport-timeout link-close 同族的链路死锁自救(互为兜底):对端还在按
     // 可靠流给本机发帧,而本机侧 link 未就绪——典型成因是 link-accept 在弱网丢失
@@ -2171,11 +2193,15 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       report: (event) => mobileDebugLog('debug', 'device-link', 'background lifecycle', event),
     });
     backgroundConnectionRef.current = backgroundConnection;
-    if (AppState.currentState) noteAppLifecycleState(AppState.currentState);
+    if (AppState.currentState) {
+      noteAppLifecycleState(AppState.currentState);
+      setMobileAppForegroundForPluginEngines(AppState.currentState === 'active');
+    }
     let refreshNetworkState = () => {};
     const sub = AppState.addEventListener('change', (next) => {
       // 先于下面的恢复动作记账:回前台后 rehydrate 新发的请求属于新生命周期。
       noteAppLifecycleState(next);
+      setMobileAppForegroundForPluginEngines(next === 'active');
       if (next === 'active') {
         refreshNetworkState();
         diagnostics.foreground();
@@ -2655,6 +2681,8 @@ type RouteFrameHandlers = {
   onProviderChanged?: (deviceId: string) => void;
   onProviderShareCatalogChanged?: (deviceId: string) => void;
   onAgentsChanged?: (deviceId: string) => void;
+  onPluginEnginesChanged?: (deviceId: string) => void;
+  onControlledPluginEnginesChanged?: (deviceId: string, sourceDeviceId?: string) => void;
   onProjectAliasesChanged?: (deviceId: string, ownerStamp: unknown) => void;
 };
 
@@ -2735,6 +2763,20 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
   }
   if (push.channel === 'maker:agents:changed') {
     handlers.onAgentsChanged?.(env.src);
+    return;
+  }
+  if (push.channel === PLUGIN_ENGINES_CHANGED_CHANNEL) {
+    if (!isScopedPeer(env.src)) handlers.onPluginEnginesChanged?.(env.src);
+    return;
+  }
+  if (push.channel === CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL) {
+    if (!isScopedPeer(env.src)) {
+      const sourceDeviceId = push.payload && typeof push.payload === 'object'
+        && typeof (push.payload as { sourceDeviceId?: unknown }).sourceDeviceId === 'string'
+        ? (push.payload as { sourceDeviceId: string }).sourceDeviceId
+        : undefined;
+      handlers.onControlledPluginEnginesChanged?.(env.src, sourceDeviceId);
+    }
     return;
   }
   if (push.channel === 'maker:orca:worker-changed') {
@@ -3281,10 +3323,10 @@ function markOfflineDeviceMirrors(deviceIds: readonly string[]): void {
   remoteSessionStore.markDevicesOffline(deviceIds);
   for (const deviceId of deviceIds) {
     invalidateScheduleIndexForDevice(deviceId);
-    evictDeviceProviders(deviceId);
+    markDeviceProvidersStale(deviceId);
     evictProviderShareCatalogs(deviceId);
     evictDeviceModelMeta(deviceId);
-    evictAgentCapabilitiesForDevice(deviceId);
+    markAgentCapabilitiesStaleForDevice(deviceId);
     evictComposerPaletteCacheForDevice(deviceId);
     markPluginResultCardCacheStaleForDevice(deviceId);
   }

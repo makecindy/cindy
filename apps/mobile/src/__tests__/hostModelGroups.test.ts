@@ -128,6 +128,36 @@ describe('the host computer\'s model groups over device-link', () => {
     expect(opts).not.toHaveProperty('agentDeviceId');
   });
 
+  // 2026-12-01 回归：模型组/合并路由选到远程插件引擎(acp + agentDeviceId)时，
+  // applyHostModelGroupRoute 必须同步把 agentDeviceId 写进 pluginEngine，否则 buildRemoteCreateSessionOptions 会丢掉远程设备。
+  it('preserves agentDeviceId when a host model group routes to a remote plugin engine', () => {
+    const acpRemote = parseHostModelGroupResult({
+      outcome: 'routed',
+      groupName: 'Smart',
+      decisionId: 'd-acp',
+      modelName: 'Gemini 3 Pro',
+      sourceName: 'Antigravity',
+      route: {
+        agentKind: 'acp',
+        providerId: 'acp-plugin:_ns__local__antigravity:antigravity',
+        model: 'gemini-3-pro',
+        effort: 'high',
+        agentDeviceId: 'mac-studio',
+      },
+      why: 'order',
+      trace: [],
+    });
+    const opts = buildRemoteCreateSessionOptions(applyHostModelGroupRoute(draft, acpRemote));
+    expect(opts).toMatchObject({
+      agentKind: 'acp',
+      providerId: 'acp-plugin:_ns__local__antigravity:antigravity',
+      model: 'gemini-3-pro',
+      effort: 'high',
+      fastMode: false,
+      agentDeviceId: 'mac-studio',
+    });
+  });
+
   it.each([
     { name: 'unknown outcome', raw: { outcome: 'picked' } },
     { name: 'routed without a usable route', raw: { ...routed, route: { agentKind: 'acp', providerId: 'x', model: 'y' } } },

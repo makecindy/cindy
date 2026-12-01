@@ -6,10 +6,16 @@ const PING_MS = 30_000;
 const CHANGE_COALESCE_MS = 150;
 const VIEW_IDLE_MS = 2 * 60_000;
 const SCOPE_SPACING_MS = 250;
-const MAX_ROOM_SCOPES = 4;
+export const MAX_ROOM_SCOPES = 4;
 const MAX_TARGETED_CHANGES = 32;
 
-interface RoomInterest { until: number; cursor: string; reset: boolean }
+interface RoomInterest { until: number; cursor: string; reset: boolean; execution?: symbol }
+interface ChatChange { type: string; entityId?: unknown; data?: unknown }
+
+export interface HostGroupExecutionFeed {
+  changes(roomId: string | null, batch: readonly ChatChange[]): void;
+  reconcile(roomId: string | null): void;
+}
 
 /** Controller reads start the feed. A focused Device Link view can keep its existing lease alive. */
 export function createHostGroupChanges(ports: {
@@ -33,6 +39,7 @@ export function createHostGroupChanges(ports: {
   let ready = false;
   let reconnecting = false;
   let listUntil = 0;
+  let executor: { listener: HostGroupExecutionFeed } | undefined;
   let listRooms = new Set<string>();
   const rooms = new Map<string, RoomInterest>();
   const subscribedRooms = new Set<string>();
@@ -46,7 +53,9 @@ export function createHostGroupChanges(ports: {
   const current = () => !disposed && ports.current();
   const live = (until: number, groupId?: string) =>
     until > Date.now() || (until > 0 && ports.hasViewer?.(groupId) === true);
-  const interested = () => live(listUntil) || [...rooms].some(([id, room]) => live(room.until, id));
+  const viewing = () => live(listUntil) || [...rooms].some(([id, room]) => live(room.until, id));
+  const interested = () => !!executor || viewing();
+  const roomLive = (id: string, room: RoomInterest) => !!room.execution || live(room.until, id);
 
   function after(run: () => void, ms: number) {
     const timer = setTimeout(run, ms);
@@ -54,7 +63,7 @@ export function createHostGroupChanges(ports: {
     return timer;
   }
   function queueChange(groupId = '') {
-    if (!current() || !interested()) return;
+    if (!current() || !viewing()) return;
     if (!groupId) { allChanged = true; pendingRooms.clear(); }
     else if (!allChanged) {
       pendingRooms.add(groupId);
@@ -62,7 +71,7 @@ export function createHostGroupChanges(ports: {
     }
     change ??= after(() => {
       change = undefined;
-      if (current() && interested()) {
+      if (current() && viewing()) {
         if (allChanged) ports.changed('');
         else for (const id of pendingRooms) ports.changed(id);
       }
@@ -91,7 +100,7 @@ export function createHostGroupChanges(ports: {
       reconcile = undefined;
       if (!socket || !ready || !current() || !interested()) return;
       const drop = [...subscribedRooms].find(id => !rooms.has(id));
-      const add = [...rooms].find(([id, room]) => live(room.until, id) && !subscribedRooms.has(id));
+      const add = [...rooms].find(([id, room]) => roomLive(id, room) && !subscribedRooms.has(id));
       if (drop) {
         subscribedRooms.delete(drop);
         send(socket, { type: 'unsubscribe', scope: `conversation:${drop}` });
@@ -126,20 +135,23 @@ export function createHostGroupChanges(ports: {
       else { listUntil = 0; listRooms.clear(); }
     }
     for (const [id, room] of rooms) {
+      if (!room.until && room.execution) continue;
       if (room.until > now) continue;
-      if (ports.hasViewer?.(id)) room.until = now + VIEW_IDLE_MS;
+      if (room.until && ports.hasViewer?.(id)) room.until = now + VIEW_IDLE_MS;
+      else if (room.execution) room.until = 0;
       else rooms.delete(id);
     }
-    const until = Math.min(listUntil || Infinity, ...[...rooms.values()].map(room => room.until));
-    if (!Number.isFinite(until)) {
+    const until = Math.min(listUntil || Infinity, ...[...rooms.values()].map(room => room.until || Infinity));
+    if (!Number.isFinite(until) && !executor) {
       if (socket || retry || connecting) resetConnection();
       return;
     }
-    expire = after(expireInterests, until - now);
+    if (Number.isFinite(until)) expire = after(expireInterests, until - now);
     scheduleScopes();
   }
   function resetInterests() {
     clearTimeout(expire); expire = undefined;
+    executor = undefined;
     listUntil = 0; listRooms.clear(); rooms.clear();
     cursor = '0'; retryNotBefore = 0;
     resetConnection();
@@ -212,7 +224,10 @@ export function createHostGroupChanges(ports: {
           if (event.type === 'ready' && !authorized) {
             if (event.actorId !== undefined && event.actorId !== startingActorId) { denyIdentity(); return; }
             authorized = true; ready = true;
-            if (reconnecting) queueChange(); // Re-read after a lost interval, without replaying writes.
+            if (reconnecting) {
+              queueChange();
+              executor?.listener.reconcile(null);
+            }
             reconnecting = true;
             send(ws, { type: 'subscribe', scope, after: cursor });
             nextScopeAt = Date.now() + SCOPE_SPACING_MS;
@@ -241,11 +256,13 @@ export function createHostGroupChanges(ports: {
                 interest.reset = true;
               } else rooms.delete(roomId);
               queueChange(roomId);
+              executor?.listener.reconcile(roomId);
               expireInterests();
             } else if (next !== undefined && !actorReset) {
               actorReset = true;
               cursor = next;
               queueChange();
+              executor?.listener.reconcile(null);
               send(ws, { type: 'subscribe', scope, after: cursor });
             } else ws.terminate();
             return;
@@ -253,10 +270,11 @@ export function createHostGroupChanges(ports: {
           if (event.type !== 'changes') return;
           if (typeof event.cursor !== 'string' || !/^\d+$/.test(event.cursor) || !Array.isArray(event.changes)
             || event.changes.some((row: { type?: unknown } | null) => typeof row?.type !== 'string')) { ws.terminate(); return; }
+          executor?.listener.changes(roomId, event.changes);
           retryDelay = RECONNECT_MIN_MS;
           if (roomId) {
             const interest = rooms.get(roomId);
-            if (interest && live(interest.until, roomId)) {
+            if (interest && roomLive(roomId, interest)) {
               interest.cursor = event.cursor;
               interest.reset = false;
               if (event.changes.length) queueChange(roomId);
@@ -282,7 +300,44 @@ export function createHostGroupChanges(ports: {
     }
   }
 
+  function makeRoomSpace(): boolean {
+    if (rooms.size < MAX_ROOM_SCOPES) return true;
+    const candidates = [...rooms].filter(([, room]) => !room.execution);
+    const oldest = candidates.find(([id]) => !ports.hasViewer?.(id)) ?? candidates[0];
+    if (!oldest) return false;
+    rooms.delete(oldest[0]);
+    return true;
+  }
+
   return {
+    watchExecutor(id: string, listener: HostGroupExecutionFeed): () => void {
+      if (!watchActor(id)) return () => undefined;
+      const subscription = { listener };
+      executor = subscription;
+      void connect();
+      return () => {
+        if (executor !== subscription) return;
+        executor = undefined;
+        for (const interest of rooms.values()) delete interest.execution;
+        expireInterests();
+      };
+    },
+    watchExecutionRoom(id: string, afterCursor: string): (() => void) | undefined {
+      if (!current() || !executor) return undefined;
+      const prior = rooms.get(id);
+      if (!prior && !makeRoomSpace()) return undefined;
+      const interest = prior ?? { until: 0, cursor: /^\d+$/.test(afterCursor) ? afterCursor : '0', reset: false };
+      const lease = Symbol(id);
+      interest.execution = lease;
+      rooms.set(id, interest);
+      scheduleScopes();
+      return () => {
+        const latest = rooms.get(id);
+        if (latest?.execution !== lease) return;
+        delete latest.execution;
+        expireInterests();
+      };
+    },
     watchList(id: string, knownRooms: readonly string[]) {
       if (!watchActor(id)) return;
       listRooms = new Set(knownRooms);
@@ -294,12 +349,9 @@ export function createHostGroupChanges(ports: {
       if (!watchActor(actor)) return;
       const old = rooms.get(id);
       rooms.delete(id);
-      if (rooms.size >= MAX_ROOM_SCOPES) {
-        const oldest = [...rooms.keys()].find(roomId => !ports.hasViewer?.(roomId)) ?? rooms.keys().next().value!;
-        rooms.delete(oldest);
-      }
+      if (!makeRoomSpace()) return;
       const now = Date.now();
-      rooms.set(id, old && old.until > now ? { ...old, until: now + VIEW_IDLE_MS }
+      rooms.set(id, old && (old.execution || old.until > now) ? { ...old, until: now + VIEW_IDLE_MS }
         : { until: now + VIEW_IDLE_MS, cursor: /^\d+$/.test(afterCursor) ? afterCursor : '0', reset: false });
       expireInterests();
       void connect();
@@ -308,6 +360,13 @@ export function createHostGroupChanges(ports: {
       const refresh = refreshViews && ((listUntil > 0 && ports.hasViewer?.()) || [...rooms.keys()].some(id => ports.hasViewer?.(id)));
       resetInterests(); actorId = null; identityBlocked = false;
       if (refresh && current()) ports.changed('');
+    },
+    tokenChanged() {
+      resetConnection();
+      reconnecting = true;
+      identityBlocked = false;
+      retryNotBefore = 0;
+      void connect();
     },
     dispose() { disposed = true; resetInterests(); actorId = null; },
   };

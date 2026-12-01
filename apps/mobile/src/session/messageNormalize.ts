@@ -1,5 +1,12 @@
 import { hasVoiceCallContent, readVoiceCallRecord, type VoiceCallRecord } from '@cindy/maker-shared/voice-call-record';
-import { normalizeAskQuestions, answerKey } from "@cindy/maker-shared/interaction";
+import {
+  answerKey,
+  classifyAskUserCard,
+  normalizeAskQuestionResponder,
+  normalizeAskQuestions,
+  normalizeAskSkippedKeys,
+  type AskUserCardClassification,
+} from "@cindy/maker-shared/interaction";
 import { readChatReplyQuote, type ChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
 import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source';
 import { formatDuration } from '@cindy/maker-shared/message-render';
@@ -153,6 +160,11 @@ export interface NormalizedRemoteMessage {
   modelMismatch?: { selected: string; actual: string; providerName?: string };
   /** Orca 协同卡片(Lead 派活 / Lead↔worker 互发消息);存在时由 MessageRenderer 渲染成专属卡片而非普通气泡。 */
   orcaCard?: OrcaCollabCard;
+  /** Structured settled ask_user classification for rich history card & safe expired follow-up. */
+  askUserCard?: {
+    requestId?: string;
+    classification: AskUserCardClassification;
+  };
   companion?: { kind: 'task'; meta: BotCollaborationMeta } | { kind: 'direct'; meta: BotDirectMessageMeta };
   /** assistant 专用:本轮伙伴回复开启或交出的任务列表(由 companionProcessItems 挂载)。 */
   botStartedTasks?: readonly MobileBotStartedTask[];
@@ -967,23 +979,43 @@ function normalizeAskUser(message: RemoteMessage, pendingQuestionIds?: ReadonlyS
   const content = readRecord(message.content);
   if (!content) return null;
   const withdrawalReason = content.status === 'cancelled' ? readString(content.withdrawalReason) : undefined;
-  if (content.status === 'pending' && (pendingQuestionIds === undefined || pendingQuestionIds.has(String(content.requestId)))) return null;
+  const requestId = readString(content.requestId) ?? undefined;
+  if (content.status === 'pending' && (pendingQuestionIds === undefined || (requestId !== undefined && pendingQuestionIds.has(requestId)))) return null;
   if (!['answered', 'cancelled', 'expired', 'pending'].includes(String(content.status))) return null;
 
   const questions = normalizeAskQuestions(content.questions);
   const answers = readStringRecord(content.answers);
-  const pairs = questions.length > 0
-    ? questions.map((question) => ({ question: question.question, answer: answers?.[answerKey(question)] ?? answers?.[question.question] ?? '' }))
-    : [{
-        question: readString(content.question) ?? contentToPreview(message.content),
-        answer: readString(content.reply) ?? '',
-      }];
+  const skippedKeys = normalizeAskSkippedKeys(content.skippedKeys);
+  const answeredBy = normalizeAskQuestionResponder(content.answeredBy);
+  const legacyQuestion = readString(content.question) ?? contentToPreview(message.content);
+  const legacyReply = readString(content.reply);
+  const effectiveStatus = content.status === 'answered' ? 'answered' : 'expired';
 
-  const body = pairs
-    .filter((pair) => pair.question || pair.answer)
-    .map((pair) => content.status !== 'answered'
-      ? `Q: ${pair.question}\n${withdrawalReason ? `${i18n.t('interaction.panel.questionWithdrawn')} · ${withdrawalReason}` : i18n.t('interaction.panel.questionUnanswered')}`
-      : `Q: ${pair.question}\nA: ${pair.answer || '(skipped)'}`)
+  const classification = classifyAskUserCard({
+    status: effectiveStatus,
+    questions,
+    legacyQuestion,
+    legacyReply,
+    answers,
+    skippedKeys,
+    withdrawalReason: withdrawalReason ?? undefined,
+    answeredBy,
+  });
+
+  const body = classification.items
+    .filter((item) => item.question.question || item.answerItems.length > 0)
+    .map((item) => {
+      if (item.status === 'answered') {
+        return `Q: ${item.question.question}\nA: ${item.answerItems.join(', ')}`;
+      }
+      if (item.status === 'skipped') {
+        return `Q: ${item.question.question}\nA: (skipped)`;
+      }
+      if (item.status === 'withdrawn') {
+        return `Q: ${item.question.question}\n${classification.withdrawalReason ? `${i18n.t('interaction.panel.questionWithdrawn')} · ${classification.withdrawalReason}` : i18n.t('interaction.panel.questionWithdrawn')}`;
+      }
+      return `Q: ${item.question.question}\n${i18n.t('interaction.panel.questionUnanswered')}`;
+    })
     .join('\n\n');
 
   if (!body) return null;
@@ -994,6 +1026,10 @@ function normalizeAskUser(message: RemoteMessage, pendingQuestionIds?: ReadonlyS
     role: message.role,
     label: 'ask_user',
     body,
+    askUserCard: {
+      ...(requestId ? { requestId } : {}),
+      classification,
+    },
     align: 'agent',
     createdAt: message.createdAt,
   };

@@ -4,11 +4,12 @@
  * never stalls a Fetch response, so it cannot catch detached abort wiring.
  * Unit tier: no network, disk or native process; fake time only for the deadline.
  */
+import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createPrivateNetwork, generateIdentity, signature, verifyCertificate } from '@cindy/agent-net-relay';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
-import { MEDIA_ENCRYPTED_HEADER_BYTES as HEADER } from '@cindy/agent-net-protocol';
+import { MEDIA_ENCRYPTED_HEADER_BYTES as HEADER, type DelegationRequest } from '@cindy/agent-net-protocol';
 import { PortableAgentNetClient, type BinarySocket } from '../portableClient.js';
 import { readNativeMedia } from '../nativeMedia.js';
 import type { NativeEnginePort } from '../nativeTransport.js';
@@ -38,6 +39,68 @@ it('sends the App label in portable presence and accepts additive directory meta
     expect(JSON.parse(send.mock.calls.at(-1)![0] as string)).toMatchObject({ type: 'presence', app: 'cindy', platform: 'ios' });
     expect(uplink.devices[0].app).toBe('cindy');
   } finally { uplink.close(); }
+});
+
+// 2026-12-01 F1-C: both Node AgentNetClient and PortableAgentNetClient previously rejected >128 delegationRequests
+// with UNTRUSTED_DELEGATION_REQUEST. Verify 129..512 are accepted and 513 is still rejected.
+it('accepts >128 up to 512 delegationRequests in both node and portable clients and rejects >512', async () => {
+  const identity = generateIdentity('host-owner'), { bootstrap } = createPrivateNetwork('Delegation batch', identity);
+  const now = Date.now();
+  const makeRequest = (i: number): DelegationRequest => {
+    const key = (tag: number) => {
+      const buf = Buffer.alloc(32, tag);
+      buf.writeUInt32BE(i + 1, 0);
+      return buf.toString('base64url');
+    };
+    return {
+      id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+      kind: 'provider-share',
+      resourceId: 'share-1',
+      networkId: bootstrap.ownerCertificate.networkId,
+      hostDeviceId: identity.deviceId,
+      guestDeviceId: 'guest-' + i,
+      guestSigningKey: key(11),
+      guestTransportKey: key(22),
+      scope: { memberId: 'member-' + i, guestSubject: 'guest-account', memberVersion: 1 },
+      requestedAt: now,
+      expiresAt: now + 60_000,
+    };
+  };
+  const batch200 = Array.from({ length: 200 }, (_, i) => makeRequest(i));
+  const batch513 = Array.from({ length: 513 }, (_, i) => makeRequest(i));
+  const devices = [{ certificate: bootstrap.ownerCertificate, name: 'Host', online: true, remoteControlEnabled: false, capabilities: [] }];
+
+  // Portable client validation
+  const portable = new PortableAgentNetClient('https://relay.example.test', { identity,
+    sign: async text => signature(identity.signingPrivateKey, text), random: async () => Buffer.alloc(32, 19).toString('base64url') },
+    bootstrap.ownerCertificate, bootstrap.rootPublicKey, { verifyCertificate, assertCurrent() {},
+      sha256: value => createHash('sha256').update(value).digest('base64url'),
+      createWebSocket() { throw new Error('unused'); } });
+  expect(portable.trustedDirectory(devices, [], batch200)).toBe(true);
+  expect(portable.trustedDirectory(devices, [], batch513)).toBe(false);
+
+  // Node AgentNetClient connect() validation via injected in-memory WebSocket
+  const openWith = (delegationRequests: DelegationRequest[]) => {
+    const ws = Object.assign(new EventEmitter(), {
+      readyState: 1, bufferedAmount: 0,
+      send() {}, close() {}, terminate() {},
+    });
+    const client = new AgentNetClient('https://relay.example.test', identity, bootstrap.ownerCertificate, bootstrap.rootPublicKey, undefined, {
+      createWebSocket: () => ws as never,
+    });
+    const pending = client.connect();
+    queueMicrotask(() => {
+      ws.emit('message', Buffer.from(JSON.stringify({
+        type: 'hello', deviceId: identity.deviceId, protocolVersion: 2, devices, delegations: [], delegationRequests,
+      })), false);
+    });
+    return pending;
+  };
+  const uplink = await openWith(batch200);
+  try {
+    expect(uplink.delegationRequests).toHaveLength(200);
+  } finally { uplink.close(); }
+  await expect(openWith(batch513)).rejects.toThrow('UNTRUSTED_DELEGATION_REQUEST');
 });
 function fixture(complete = false, kind: 'portable' | 'node' = 'portable', requestFetch?: typeof fetch, assertCurrent = () => {}, direct = false) {
   const identity = generateIdentity('media-controller'), { bootstrap } = createPrivateNetwork('Media cancellation', identity);
