@@ -2653,6 +2653,11 @@ html[data-plugin-ui-hidden~='windowControls'] [data-plugin-ui-element='windowCon
     -webkit-backdrop-filter: blur(4px);
     animation: modal-scrim-in var(--motion-enter) var(--motion-ease-out);
   }
+  .modal-scrim[data-wallpaper-preview='true'] {
+    background-color: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
   .modal-panel.-translate-x-1\/2 {
     animation-name: modal-panel-in-centered;
   }

@@ -5,6 +5,7 @@
  * 最小失败输入：悬停 A/B，完成 A，再恢复 A；unit，替代行内容与外部 store。
  */
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 vi.mock('react-i18next', async (original) => ({
@@ -35,7 +36,7 @@ const patchMeta = vi.hoisted(() => vi.fn(async (_id: string, meta: { snoozedUnti
 vi.mock('@/lib/sessionService', () => ({ patchMeta }));
 import { markSessionStarting, clearSessionStarting } from '@/lib/sessionStartingStore';
 import { resetInboxClearCelebrationForTest } from '../inboxClearCelebration';
-import { useSessionSnooze } from '../SessionSnoozeAction';
+import { SessionSnoozePickerDialog, useSessionSnooze } from '../SessionSnoozeAction';
 import { TaskInbox } from '../TaskInbox';
 import { useEnvironmentHealthAlerts } from '../useEnvironmentHealthAlerts';
 import { useInboxUnread } from '../useInboxUnread';
@@ -543,6 +544,26 @@ describe('clearing Pending', () => {
     fireEvent.keyDown(document.body, { key: 'Enter' });
     await act(async () => finish('handled'));
     expect(screen.getByTestId('confetti').getAttribute('data-origin')).toBe('0,0');
+  });
+
+  // DESIGN.md §4, Greptile #4748354109: Enter on the focused close button only
+  // dismisses the picker. Existing snooze tests call the action directly (unit).
+  it('dismisses the keyboard snooze picker without writing a reminder', async () => {
+    const user = userEvent.setup();
+    const snooze = vi.fn(async () => {});
+    const onDismiss = vi.fn();
+    render(<SessionSnoozePickerDialog
+      session={task('a')}
+      action={{ snooze, saving: false }}
+      onCustom={vi.fn()}
+      onDismiss={onDismiss}
+    />);
+    const close = screen.getByRole('button', { name: 'common.dismiss' });
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(close);
+    await user.keyboard('{Enter}');
+    expect(onDismiss).toHaveBeenCalledOnce();
+    expect(snooze).not.toHaveBeenCalled();
   });
 
   it('celebrates a snooze that empties Pending, but not a device switch', async () => {
