@@ -96,7 +96,14 @@ export class LocalAsrEngineHost implements LocalAsrDecodeEngine {
     // Init messages run in order on the same worker, including language changes
     // requested while the initial background warm is still loading the model.
     this.loadedKey = key;
-    const ready = this.send({ op: 'init', spec, language }, Math.max(this.requestTimeoutMs, INIT_TIMEOUT_MS)).then(() => undefined);
+    const previous = this.readyPromise;
+    const worker = this.worker;
+    const initialize = () => {
+      if (previous && this.worker !== worker) throw new Error('local ASR engine stopped before initialization');
+      return this.send({ op: 'init', spec, language }, Math.max(this.requestTimeoutMs, INIT_TIMEOUT_MS)).then(() => undefined);
+    };
+    // A slow background warm must not consume the next model's load timeout.
+    const ready = previous ? previous.then(initialize, initialize) : initialize();
     this.readyPromise = ready;
     ready.catch(() => {
       if (this.readyPromise === ready) this.shutdown('init_failed');

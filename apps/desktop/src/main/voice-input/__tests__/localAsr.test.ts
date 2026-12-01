@@ -32,11 +32,13 @@ vi.mock('node:worker_threads', async (original) => ({
     unref() {}
     terminate() { throw new Error('unsafe native worker termination'); }
     postMessage(request: LocalAsrWorkerRequest) {
-      queueMicrotask(() => {
+      const reply = () => {
         if (request.op === 'init') this.language = request.language ?? 'auto';
         this.emit('message', { id: request.id, ok: true, text: this.language });
         if (request.op === 'dispose') this.emit('exit', 0);
-      });
+      };
+      if (vi.isFakeTimers() && request.op === 'init') setTimeout(reply, 35_000);
+      else queueMicrotask(reply);
     }
   },
 }));
@@ -53,9 +55,24 @@ it('finishes a language-specific first dictation across background warm and reco
   const cancelled = host.transcribe(audio, 16_000, 'ja');
   host.shutdown('disabled');
   const retry = host.transcribe(audio, 16_000, 'zh');
-  await expect(cancelled).rejects.toThrow('disabled');
+  await expect(cancelled).rejects.toThrow(/disabled|stopped/);
   await expect(retry).resolves.toBe('zh');
   host.shutdown();
+});
+
+it('gives a second model its full load timeout after slow prewarm', async () => {
+  vi.useFakeTimers();
+  const host = new LocalAsrEngineHost(() => ({ model: 'model', tokens: 'tokens' }));
+  try {
+    const warm = host.warm();
+    const first = host.transcribe(new Float32Array(1), 16_000, 'en');
+    const result = expect(Promise.all([warm, first])).resolves.toEqual([undefined, 'en']);
+    await vi.advanceTimersByTimeAsync(70_000);
+    await result;
+  } finally {
+    host.shutdown();
+    vi.useRealTimers();
+  }
 });
 
 // Tiny assets with real hashes exercise the same layout and marker checks as production.
