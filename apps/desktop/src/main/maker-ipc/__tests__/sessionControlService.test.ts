@@ -206,7 +206,10 @@ function setup(opts?: {
     removeQueuedMessage: vi.fn(() => true),
     steerStoredQueuedMessage: vi.fn(async () => ({ kind: 'steered' as const })),
     moveQueuedMessage: vi.fn(() => 0),
-    holdQueuedMessage: vi.fn(),
+    // 停点要回读确认：模拟协调器真的挂上，否则服务按「刚好开始投递」拒绝。
+    holdQueuedMessage: vi.fn((_sessionId: string, clientId: string) => {
+      if (clientId === queueItem.clientId) queueItem.held = true;
+    }),
     releaseQueueHold: vi.fn(),
     createId: vi.fn(() => 'steer-1'),
   };
@@ -336,7 +339,7 @@ describe('session control domain service', () => {
     });
   });
 
-  it.each(['cancelQueuedMessage', 'steerQueuedMessage', 'moveQueuedMessage'] as const)(
+  it.each(['cancelQueuedMessage', 'steerQueuedMessage', 'moveQueuedMessage', 'holdQueuedMessage'] as const)(
     'allows plugin %s on a user row and still rejects a consuming row', async operation => {
       const { deps, service } = setup({ queueItem: item() });
       deps.getPluginCaller.mockReturnValue({ source: { pluginId: 'editor' }, assertCurrent: () => {} });
@@ -353,7 +356,10 @@ describe('session control domain service', () => {
     deps.getPluginCaller.mockReturnValue({ source: { pluginId: 'editor' }, assertCurrent });
     await expect(service.cancelQueuedMessage({ targetSessionId: 'target', queuedMessageId: 'queued-1' }))
       .rejects.toThrow('plugin revoked');
+    await expect(service.holdQueuedMessage({ targetSessionId: 'target', queuedMessageId: 'queued-1' }))
+      .rejects.toThrow('plugin revoked');
     expect(deps.removeQueuedMessage).not.toHaveBeenCalled();
+    expect(deps.holdQueuedMessage).not.toHaveBeenCalled();
   });
 
   it('marks ordinary send_to_session queue rows with the dispatcher identity', () => {

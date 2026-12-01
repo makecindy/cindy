@@ -393,15 +393,18 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       targetSessionId: string;
       queuedMessageId: string;
       beforeMutation?: () => Promise<void>;
+      remotePluginCaller?: SessionControlRemotePluginCaller;
     }): Promise<SessionQueuedMessageControlResult | Failure<'NOT_FOUND'>> {
       const missing = await ensureTarget(params.targetSessionId);
       if (missing) return missing;
+      // 插件调用没有自己的队列，与插话/排序一致：停点放到目标队列，由宿主复核插件身份。
+      const plugin = params.callerSessionId ? undefined : (params.remotePluginCaller ?? deps.getPluginCaller?.());
       return queueControl.hold({
         sessionId: params.targetSessionId,
         queuedMessageId: params.queuedMessageId,
-        beforeMutation: combineInputGuards(params.beforeMutation, assertTaskActionCurrent),
+        beforeMutation: combineInputGuards(params.beforeMutation, assertTaskActionCurrent, plugin ? async () => plugin.assertCurrent() : undefined),
         authorize: (item) =>
-          authorizeSessionQueueReorder(item, params.callerSessionId, params.targetSessionId),
+          plugin ? { ok: true } : authorizeSessionQueueReorder(item, params.callerSessionId, params.targetSessionId),
       });
     },
 

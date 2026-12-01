@@ -150,7 +150,7 @@ export interface SessionControlDeps {
   >;
   /** 把队列停点移到这条消息上(至多一个)。 */
   holdQueuedMessage(params: {
-    callerSessionId: string;
+    callerSessionId?: string;
     targetSessionId: string;
     queuedMessageId: string;
   }): Promise<ControlResult<{ queuedMessageId: string }, SessionQueueControlErrorCode>>;
@@ -455,17 +455,19 @@ export function registerHoldSessionQueuedMessageTool(
       queued_message_id: z.string().min(1).describe('来自 send_to_session 或 list_session_queue 的消息 id。'),
     },
     handler: async ({ session_id, queued_message_id }) => {
+      const normalized = normalizeControlSessionId(session_id);
+      if (!normalized.ok) return errorPayload('INVALID_ARGS', normalized.message);
       const callerSessionId = requireCallerSession(deps);
-      if (!callerSessionId) {
+      if (!callerSessionId && deps.getSessionContext().hostCaller?.kind !== 'plugin') {
         return errorPayload('NO_SESSION_CONTEXT', '当前 MCP 调用没有绑定 session，无法校验消息所有权。');
       }
       const result = await deps.holdQueuedMessage({
-        callerSessionId,
-        targetSessionId: session_id,
+        callerSessionId: callerSessionId ?? undefined,
+        targetSessionId: normalized.sessionId,
         queuedMessageId: queued_message_id,
       });
       if (!result.ok) return mapControlFailure(result);
-      return okPayload({ session_id, queued_message_id: result.queuedMessageId, held: true });
+      return okPayload({ session_id: normalized.sessionId, queued_message_id: result.queuedMessageId, held: true });
     },
   });
 }

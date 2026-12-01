@@ -539,8 +539,15 @@ export function createInputQueue(deps) {
         // Editing, removing or moving a queued input writes the queue the desktop may be using.
         refuseWhileHeld();
         coordinator.setExecutionPaused(id, true);
-        const result = fn();
-        await flushed(id);
+        let result;
+        try {
+          result = fn();
+          await flushed(id);
+        } catch (error) {
+          // A rejected mutation must not leave the queue paused, or nothing sends again.
+          unpause(id);
+          throw error;
+        }
         if (!state.persistenceError) unpause(id);
         return project(result);
       });
