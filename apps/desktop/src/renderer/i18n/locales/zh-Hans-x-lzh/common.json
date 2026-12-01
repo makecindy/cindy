@@ -33,7 +33,7 @@
       "denied": "访问被拒绝或远程控制已关闭，重试不能绕过此限制。",
       "model": "此差事不许用该分享之供方或模型。",
       "budget": "供方回报耗用已达上限或限额不足。易机之后或仍耗同一份限额。",
-      "capacity": "差事或连接资源已达容量上限。可阖闲置之差事，或择他机。",
+      "capacity": "所享供方当前差事或连接容量已满。请少顷再试，或改择他供方、他模型或他机。",
       "unsupported": "执行之机不支持此共事所需之能。",
       "authorization": "无法安装执行授权。这不能证明执行电脑已离线。",
       "history": "原差事之所不可用，其原生历史不能移至他机开启。",
@@ -12137,6 +12137,7 @@
       "scanToOpen": "扫码启 Cindy App，并登同一名籍",
       "scanAnother": "扫码增他设备",
       "scanAnotherHint": "于另一手机启 Cindy",
+      "scanAnotherToLogin": "扫码登他设备",
       "myDevices": "君之设备",
       "deviceOffline": "失联",
       "allowControl": "许同名籍设备操控此机",
@@ -19505,6 +19506,16 @@
       "boundPluginEngineTaskLocationRecovery": "所系差事之法器引擎所在不可行此自运。宜移其引擎至可用之电脑，或另系相容差事。",
       "boundPluginEngineModelRecovery": "自运所设模型与所系差事之法器引擎不合。宜设自运循差事之模型。",
       "queueWaitTimeoutRecovery": "排候逾时，提示词未发。待所系任务闲，按「{{action}}」补行。",
+      "automationHost": {
+        "notSelected": "此法器尚未择定自动化主机。",
+        "mismatch": "本轮拟行之机非所择自动化主机。",
+        "leaseDenied": "未获自动化主机本轮运行之许。",
+        "unavailable": "暂不能核实自动化主机。",
+        "targetInvalid": "此务须于所择自动化主机执行。",
+        "contextChanged": "执行之境已变，本轮未启。",
+        "selectedDevice": "所择主机：{{name}}",
+        "attemptedDevice": "拟行之机：{{id}}"
+      },
       "status": {
         "running": "方行",
         "success": "成",

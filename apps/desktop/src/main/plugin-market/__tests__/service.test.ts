@@ -1257,11 +1257,10 @@ describe('PluginMarketService migration and defaultInstall', () => {
       market: {
         snapshot: (legacyCatalog) => service.snapshot({ discoveryOnly: true, legacyCatalog }),
         detail: (id) => service.detail(id),
-        install: async (id, options, prompt, assertCurrent, assertScope, remoteOperation) => {
-          await service.install(id, options, {
+        install: (id, options, prompt, assertCurrent, assertScope, remoteOperation) =>
+          service.install(id, options, {
             consent: { prompt, initiator: 'user' }, assertCurrent, assertScope, ...(remoteOperation ? { remoteOperation } : {}),
-          });
-        },
+          }),
         installedOperations: (items, controller, live) => service.withInstalledOperationIds(items, controller, live),
       },
       setEnabled: async () => {},
@@ -8039,9 +8038,8 @@ describe('server default UI approval receipts', () => {
         snapshot: () => service.snapshot({ discoveryOnly: true }),
         recommendations: publishers => service.recommendations(undefined, publishers),
         detail: pluginId => service.detail(pluginId),
-        install: async (pluginId, options, prompt, assertCurrent, assertScope) => {
-          await service.install(pluginId, options, { consent: { prompt, initiator: 'user' }, assertCurrent, assertScope });
-        },
+        install: (pluginId, options, prompt, assertCurrent, assertScope) =>
+          service.install(pluginId, options, { consent: { prompt, initiator: 'user' }, assertCurrent, assertScope }),
       },
     });
     const invoke = async <T>(action: string, input: Record<string, unknown>): Promise<T> => (await host.invoke('fixture-controller', {

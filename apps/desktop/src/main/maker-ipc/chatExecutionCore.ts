@@ -155,6 +155,7 @@ export interface ChatExecutionRun {
   laneLookupAfter?: number;
   replyQuote?: { messageId: string; members: Member[]; multiple: boolean };
   attachmentAfter?: string;
+  historyImageBatch?: { sourceSeq: string; media: string[] };
   /** The group's Cindy answered with this computer's model instead of the selected one: said once, before the reply. */
   modelNotice?: string;
   textProgress?: { scope: string; after: string; seen: Map<string, string>; background: string; hadPeerFailures: boolean };
@@ -1045,8 +1046,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         // Explicit quotes can point outside the recent text window or behind progress.
         // Read through the same authorized room endpoint; never trust a card's media/path.
         const lane = await laneSetup;
-        const localAfter = workspaces().read(s.room.id)?.attachmentAfter?.[lane.sessionId];
+        const settings = workspaces().read(s.room.id);
+        const localAfter = settings?.attachmentAfter?.[lane.sessionId];
         const ordinary = !execution.plan_id && !execution.mask_owner_id && !digest;
+        const rejected = ordinary ? settings?.rejectedHistory?.[lane.sessionId] : undefined;
         const root = thread?.root;
         const unseenRoot = root && !root.deleted && (!ordinary || !localAfter || BigInt(root.seq) > BigInt(localAfter));
         const quote = (source && !source.deleted ? readBotGroupQuote(source.content) : null)
@@ -1097,7 +1100,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           if (message.id === thread?.root?.id) return 2;
           return focus.has(message.id) ? 1 : 0;
         };
-        const candidates: Array<{ mediaId: string; name: string }> = [];
+        const candidates: Array<{ mediaId: string; name: string; rejected: boolean }> = [];
         for (const message of attachmentHistory.sort((a, b) => order(b) - order(a) || (BigInt(a.seq) < BigInt(b.seq) ? 1 : -1))) for (const block of message.content) {
           // Threads have their own lanes: the main lane never takes a Thread's files.
           if (message.id === quote?.messageId && (!quotedMessage || quotedMessage.deleted)) continue;
@@ -1106,14 +1109,20 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           const retry = ordinary ? message.id === source?.id || message.id === quotedMessage?.id : focus.has(message.id);
           if (!retry && BigInt(message.seq) <= historyAfter) continue;
           mediaDelivery.set(block.mediaId, 'not-included');
-          candidates.push({ mediaId: block.mediaId, name: block.caption ?? block.mediaId });
+          const rejectedAt = rejected?.[block.mediaId];
+          candidates.push({ mediaId: block.mediaId, name: block.caption ?? block.mediaId,
+            rejected: !retry && !!source && rejectedAt !== undefined && BigInt(source.seq) > BigInt(rejectedAt) });
         }
         // The first 40 files in that order that download are attached, as when they were read
         // one by one; a few download at once. A failed file frees its place for the next one.
         let next = 0;
-        while (next < candidates.length && attachments.length < 40) {
-          const batch = candidates.slice(next, next + 40 - attachments.length);
-          next += batch.length;
+        let skipped = 0;
+        while (next < candidates.length && attachments.length + skipped < 40) {
+          const window = candidates.slice(next, next + 40 - attachments.length - skipped);
+          next += window.length;
+          // Keep the rejected slots in the window so a full backlog cannot alternate two oversized batches.
+          const batch = window.filter(candidate => !candidate.rejected);
+          skipped += window.length - batch.length;
           const results = await settleBounded(batch, TURN_DOWNLOAD_CONCURRENCY, async candidate => {
             return media.download(s.room.id, id.parse(candidate.mediaId));
           });
@@ -1123,6 +1132,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           });
         }
         const notice = attachmentNotice(missingAttachments.length > 0, next < candidates.length);
+        if (ordinary && source) {
+          const explicitMedia = new Set([source, quotedMessage].flatMap(m => m?.content.map(block => block.mediaId) ?? []));
+          const media = attachments.filter(file => file.category === 'image' && !explicitMedia.has(file.id)).map(file => file.id);
+          if (media.length) run.historyImageBatch = { sourceSeq: source.seq, media };
+        }
         for (const candidate of candidates.slice(next)) missingAttachments.push(candidate.name);
         // Ordinary lanes retire attempted history after successful settlement. Plans keep retry semantics.
         if (ordinary || !notice) run.attachmentAfter = execution.context_seq;

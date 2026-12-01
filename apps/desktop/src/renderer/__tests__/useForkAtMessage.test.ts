@@ -481,4 +481,113 @@ describe('useForkAtMessage', () => {
     );
     expect(navigate).not.toHaveBeenCalled();
   });
+
+  // Unit: shared-task capacity/rate recovery errors wrap [REMOTE_AGENT_BUSY] for
+  // wire compatibility; useForkAtMessage must surface sharedTaskRecovery copy
+  // rather than telling guests to end tasks on another computer, while preserving
+  // plain single-host REMOTE_AGENT_BUSY and DEVICE_LIMIT/TOTAL_LIMIT copy.
+  it.each([
+    [
+      '[REMOTE_AGENT_BUSY] [SHARED_TASK_RECOVERY_capacity] [SHARED_TASK_STAGE_allocation] Shared task recovery failed',
+      'sharedTaskRecovery.reason.capacity',
+    ],
+    [
+      '[REMOTE_AGENT_BUSY] [SHARED_TASK_RECOVERY_rate] [SHARED_TASK_STAGE_allocation] Shared task recovery failed',
+      'sharedTaskRecovery.reason.rate',
+    ],
+    [
+      '[REMOTE_AGENT_BUSY] [DEVICE_LIMIT] per-device limit reached',
+      'chat.remoteError.REMOTE_AGENT_DEVICE_LIMIT',
+    ],
+    [
+      '[REMOTE_AGENT_BUSY] too many running tasks',
+      'chat.remoteError.REMOTE_AGENT_BUSY',
+    ],
+  ])('maps fork status failure %s to %s', async (wireError, expectedKey) => {
+    getForkCapabilities.mockResolvedValueOnce({ forkRequestVersion: 1, historyHandoff: true });
+    requestFork
+      .mockResolvedValueOnce({ state: 'pending' })
+      .mockRejectedValueOnce(new Error(wireError));
+    confirmThree.mockResolvedValueOnce('confirm');
+    const { result } = renderHook(() =>
+      useForkAtMessage({
+        sessionId: 'source-session',
+        messageClientId: 'message-1',
+      }),
+    );
+
+    await act(async () => {
+      await expect(result.current()).rejects.toThrow(wireError);
+    });
+
+    expect(toastError).toHaveBeenCalledWith(expectedKey);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  // Unit: v1 create and legacy forkAtMessage catch blocks must also surface
+  // sharedTaskRecovery / limit copy instead of generic unavailable or update prompts.
+  it.each([
+    [
+      '[REMOTE_AGENT_BUSY] [SHARED_TASK_RECOVERY_capacity] [SHARED_TASK_STAGE_allocation] Shared task recovery failed',
+      'sharedTaskRecovery.reason.capacity',
+    ],
+    [
+      '[REMOTE_AGENT_BUSY] [SHARED_TASK_RECOVERY_rate] [SHARED_TASK_STAGE_allocation] Shared task recovery failed',
+      'sharedTaskRecovery.reason.rate',
+    ],
+    [
+      '[REMOTE_AGENT_UNAVAILABLE] offline',
+      'chat.forkRecovery.unavailableDescription',
+    ],
+  ])('shows %s recovery reason in v1 create confirm dialog (%s)', async (wireError, expectedDescription) => {
+    getForkCapabilities.mockResolvedValueOnce({ forkRequestVersion: 1, historyHandoff: true });
+    requestFork.mockRejectedValueOnce(new Error(wireError));
+    confirmThree.mockResolvedValueOnce('cancel');
+    const { result } = renderHook(() =>
+      useForkAtMessage({
+        sessionId: 'source-session',
+        messageClientId: 'message-1',
+      }),
+    );
+
+    await act(async () => {
+      await result.current();
+    });
+
+    expect(confirmThree).toHaveBeenCalledWith(expect.objectContaining({
+      description: expectedDescription,
+    }));
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      '[REMOTE_AGENT_BUSY] [SHARED_TASK_RECOVERY_capacity] [SHARED_TASK_STAGE_allocation] Shared task recovery failed',
+      'sharedTaskRecovery.reason.capacity',
+    ],
+    [
+      '[REMOTE_AGENT_BUSY] too many running tasks',
+      'chat.remoteError.REMOTE_AGENT_BUSY',
+    ],
+    [
+      '[REMOTE_AGENT_PEER_TOO_OLD] update host',
+      'chat.forkRecovery.update',
+    ],
+  ])('maps legacy forkAtMessage failure %s to %s', async (wireError, expectedToast) => {
+    getForkCapabilities.mockResolvedValueOnce({});
+    forkAtMessage.mockRejectedValueOnce(new Error(wireError));
+    const { result } = renderHook(() =>
+      useForkAtMessage({
+        sessionId: 'source-session',
+        messageClientId: 'message-1',
+      }),
+    );
+
+    await act(async () => {
+      await result.current();
+    });
+
+    expect(toastError).toHaveBeenCalledWith(expectedToast);
+    expect(navigate).not.toHaveBeenCalled();
+  });
 });

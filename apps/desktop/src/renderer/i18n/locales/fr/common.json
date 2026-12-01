@@ -33,7 +33,7 @@
       "denied": "L’accès a été refusé ou le contrôle à distance désactivé. Réessayer ne contourne pas cette restriction.",
       "model": "Le fournisseur partagé ou le modèle n’est pas autorisé pour cette tâche.",
       "budget": "Le fournisseur a signalé une limite d’utilisation ou un quota insuffisant. Un autre ordinateur peut utiliser le même quota.",
-      "capacity": "La capacité des tâches ou des connexions est atteinte. Fermez les tâches inutilisées ou choisissez un autre ordinateur.",
+      "capacity": "La capacité de tâches ou de connexions du fournisseur partagé est saturée. Réessayez plus tard ou passez à un autre fournisseur, modèle ou ordinateur.",
       "unsupported": "L’exécuteur ne prend pas en charge les capacités de tâche partagée requises.",
       "authorization": "Les droits d’exécution n’ont pas pu être installés. Cela ne prouve pas que l’exécuteur est hors ligne.",
       "history": "L’emplacement de la tâche d’origine est inutilisable. Son historique natif ne peut pas être ouvert directement sur un autre ordinateur.",
@@ -12277,6 +12277,7 @@
       "scanToOpen": "Scannez pour ouvrir l'application Cindy et vous connecter avec le même compte",
       "scanAnother": "Scanner un autre appareil",
       "scanAnotherHint": "Ouvrir Cindy sur un autre téléphone",
+      "scanAnotherToLogin": "Se connecter sur un autre appareil",
       "myDevices": "Mes appareils",
       "deviceOffline": "Hors ligne",
       "allowControl": "Autoriser les appareils du même compte à contrôler cette machine",
@@ -19788,6 +19789,16 @@
       "boundPluginEngineTaskLocationRecovery": "L’automatisation ne peut pas s’exécuter à l’emplacement du moteur de plugin de la tâche liée. Déplacez le moteur de la tâche vers un ordinateur pris en charge ou liez une tâche compatible.",
       "boundPluginEngineModelRecovery": "Les réglages du modèle de l’automatisation sont incompatibles avec le moteur de plugin de la tâche liée. Configurez l’automatisation pour qu’elle utilise le modèle de la tâche.",
       "queueWaitTimeoutRecovery": "L’attente a expiré avant l’envoi du message. Une fois la session cible libre, choisissez {{action}} pour l’exécuter.",
+      "automationHost": {
+        "notSelected": "Aucun ordinateur d’automatisation n’a été sélectionné pour ce plugin.",
+        "mismatch": "Cet ordinateur n’est pas l’ordinateur d’automatisation sélectionné.",
+        "leaseDenied": "L’autorisation d’exécuter cette tâche sur l’ordinateur d’automatisation n’a pas pu être obtenue.",
+        "unavailable": "L’ordinateur d’automatisation n’a pas pu être confirmé.",
+        "targetInvalid": "Exécutez cette tâche sur l’ordinateur d’automatisation sélectionné.",
+        "contextChanged": "L’environnement d’exécution a changé avant le démarrage.",
+        "selectedDevice": "Ordinateur sélectionné : {{name}}",
+        "attemptedDevice": "Ordinateur où l’exécution a été tentée : {{id}}"
+      },
       "status": {
         "running": "En cours",
         "success": "Réussie",
