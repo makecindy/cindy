@@ -268,11 +268,11 @@ export function parseMobileMarkdownDocument(
   const hasReferenceContext = options?.hasReferenceContext
     ?? (definitions.size > 0 || REFERENCE_DEFINITION_CANDIDATE.test(normalized));
   const pendingInlines: Array<() => void> = [];
-  const parseDocumentInlines = (text: string, inComment = false, localImages = false, rawEnd?: RegExp, closesBlockComment = false, referenceStart = 0) => {
+  const parseDocumentInlines = (text: string, inComment = false, localImages = false, rawEnd?: RegExp, closesLiteralHtml = false, referenceStart = 0) => {
     if (!hasReferenceContext) return parseMobileMarkdownInlines(text, inComment, localImages);
     const result: MobileMarkdownInline[] = [];
     // The block owns its entire closing line, even after the terminating marker.
-    const referenceLimit = closesBlockComment ? text.lastIndexOf('\n') + 1 : Infinity;
+    const referenceLimit = closesLiteralHtml ? text.lastIndexOf('\n') + 1 : Infinity;
     pendingInlines.push(() => result.push(...parseMobileMarkdownInlines(text, inComment, localImages, definitions, rawEnd, referenceLimit, referenceStart)));
     return result;
   };
@@ -415,10 +415,16 @@ export function parseMobileMarkdownDocument(
       referenceBlockComment = !line.includes('-->');
       return referenceBlockComment;
     }
-    if (initialEnd?.test(line)) referenceHtmlEnd = undefined;
-    if (!inComment && !initialEnd) {
+    if (initialEnd) {
+      if (initialEnd.test(line)) referenceHtmlEnd = undefined;
+      return inComment;
+    }
+    if (!inComment) {
       const end = referenceRawHtmlEnd(htmlLine);
-      if (end && !end.test(line)) referenceHtmlEnd = end;
+      if (end) {
+        if (!end.test(line)) referenceHtmlEnd = end;
+        return inComment;
+      }
     }
     const nextComment = advanceReferenceCommentState(line, inComment, initialEnd);
     if (!nextComment) {
@@ -429,7 +435,7 @@ export function parseMobileMarkdownDocument(
 
   const allowLocalHtmlImages = options?.allowLocalHtmlImages === true;
 
-  const flushParagraph = (lineIndex: number, closesBlockComment = false) => {
+  const flushParagraph = (lineIndex: number, closesLiteralHtml = false) => {
     const text = paragraph.join('\n').trim();
     paragraph = [];
     if (!text) return;
@@ -444,7 +450,7 @@ export function parseMobileMarkdownDocument(
       : null;
     if (imageOnlyParagraph) {
       block.inlines = imageOnlyParagraph;
-    } else if (!paragraphStartsInComment && !paragraphReferenceHtmlEnd && !closesBlockComment && !allowLocalHtmlImages && text.length >= 1024) {
+    } else if (!paragraphStartsInComment && !paragraphReferenceHtmlEnd && !closesLiteralHtml && !allowLocalHtmlImages && text.length >= 1024) {
       const previous = previousParagraphs.get(lineNumber(paragraphStart));
       const resolveParagraph = () => {
         const retained = previous && text.startsWith(previous.source) ? previous : undefined;
@@ -462,7 +468,7 @@ export function parseMobileMarkdownDocument(
       if (hasReferenceContext) pendingInlines.push(resolveParagraph);
       else resolveParagraph();
     } else {
-      block.inlines = parseDocumentInlines(text, paragraphStartsInComment, allowLocalHtmlImages, paragraphReferenceHtmlEnd, closesBlockComment);
+      block.inlines = parseDocumentInlines(text, paragraphStartsInComment, allowLocalHtmlImages, paragraphReferenceHtmlEnd, closesLiteralHtml);
     }
     pushBlock(block, paragraphStart, lineIndex);
   };
@@ -644,7 +650,7 @@ export function parseMobileMarkdownDocument(
     }
     const wasBlockComment = referenceBlockComment;
     inHtmlComment = advanceDocumentCommentState(line, inHtmlComment, referenceLineHtmlEnd, htmlLine);
-    const closesBlockComment = wasBlockComment && !inHtmlComment;
+    const closesLiteralHtml = (wasBlockComment && !inHtmlComment) || rawHtmlEnd?.test(line) === true;
     // Keep the existing rendering of separators; only end reference collection
     // before a valid root definition on the next physical line.
     const endsAtThematicBreak = hasReferenceContext && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock
@@ -660,7 +666,7 @@ export function parseMobileMarkdownDocument(
         key: `h:${lineNumber(index)}:${blockNumber()}`,
         ...(withSrc ? { srcLine: lineNumber(index) } : {}),
         level: heading[1].length,
-        inlines: parseDocumentInlines(heading[2].trim(), lineStartsInComment, allowLocalHtmlImages, referenceLineHtmlEnd, closesBlockComment),
+        inlines: parseDocumentInlines(heading[2].trim(), lineStartsInComment, allowLocalHtmlImages, referenceLineHtmlEnd, closesLiteralHtml),
       }, index, index + 1);
       continue;
     }
@@ -670,23 +676,24 @@ export function parseMobileMarkdownDocument(
       const quoteStart = index;
       const quoteLines: string[] = [];
       let quoteLength = 0;
-      let commentPrefixEnd = 0;
+      let literalPrefixEnd = 0;
       while (index < lines.length && /^\s*>\s?/.test(lines[index])) {
-        let closesComment = closesBlockComment;
+        let closesHtml = closesLiteralHtml;
         if (index > quoteStart) {
           const startsInBlockComment = referenceBlockComment;
+          const closesRaw = referenceHtmlEnd?.test(lines[index]) === true;
           inHtmlComment = advanceDocumentCommentState(lines[index], inHtmlComment);
-          closesComment = startsInBlockComment && !inHtmlComment;
+          closesHtml = (startsInBlockComment && !inHtmlComment) || closesRaw;
         }
         const quoteLine = lines[index].replace(/^\s*>\s?/, '');
         quoteLines.push(quoteLine);
         quoteLength += quoteLine.length + 1;
-        if (closesComment) commentPrefixEnd = quoteLength;
+        if (closesHtml) literalPrefixEnd = quoteLength;
         index += 1;
       }
       index -= 1;
       const quoteText = quoteLines.join('\n');
-      const referenceStart = Math.max(0, commentPrefixEnd - (quoteText.length - quoteText.trimStart().length));
+      const referenceStart = Math.max(0, literalPrefixEnd - (quoteText.length - quoteText.trimStart().length));
       rememberContainerParagraph(quoteText, index + 1, lineStartsInComment || insideReferenceHtml || referenceHtmlBlock);
       pushBlock({
         type: 'blockquote',
@@ -705,26 +712,29 @@ export function parseMobileMarkdownDocument(
       // 每个数据行的单元格用该行行首的注释状态解析,不再沿用表头行状态近似(review 实捉)。
       // 同一行内注释也可能跨单元格(| start <!-- | ![hidden] | --> |):每个 cell 以
       // "行首状态 + 前序 cell 逐个推进"后的状态解析,不再整行共用行首状态(review 实捉)。
-      const parseCellsWithCommentState = (cells: readonly string[], rowState: boolean, closesComment: boolean) => {
+      const parseCellsWithCommentState = (cells: readonly string[], rowState: boolean, closesHtml: boolean, rawEnd?: RegExp) => {
         let cellState = rowState;
         return cells.map((cell) => {
-          const parsed = parseDocumentInlines(cell, cellState, allowLocalHtmlImages, referenceLineHtmlEnd, closesComment);
+          const parsed = parseDocumentInlines(cell, cellState, allowLocalHtmlImages, rawEnd, closesHtml);
           cellState = advanceReferenceCommentState(cell, cellState);
           return parsed;
         });
       };
       const rowStartsInComment = new Map<number, boolean>();
-      let blockCommentClosingRow = -1;
+      const rowRawEnds = new Map<number, RegExp>();
+      const htmlClosingRows = new Set<number>();
       for (let consumed = index + 1; consumed <= table.endIndex; consumed += 1) {
         rowStartsInComment.set(consumed, inHtmlComment);
+        if (referenceHtmlEnd) rowRawEnds.set(consumed, referenceHtmlEnd);
         const startsInBlockComment = referenceBlockComment;
+        const closesRaw = referenceHtmlEnd?.test(lines[consumed]) === true;
         inHtmlComment = advanceDocumentCommentState(lines[consumed], inHtmlComment);
-        if (startsInBlockComment && !inHtmlComment) blockCommentClosingRow = consumed;
+        if ((startsInBlockComment && !inHtmlComment) || closesRaw) htmlClosingRows.add(consumed);
       }
-      const header = parseCellsWithCommentState(table.header, lineStartsInComment, closesBlockComment);
+      const header = parseCellsWithCommentState(table.header, lineStartsInComment, closesLiteralHtml, referenceLineHtmlEnd);
       const rows = table.rows.map((row, rowIndex): MobileMarkdownTableRow => ({
         key: `tr:${lineNumber(row.lineIndex)}:${rowIndex}`,
-        cells: parseCellsWithCommentState(row.cells, rowStartsInComment.get(row.lineIndex) ?? lineStartsInComment, row.lineIndex === blockCommentClosingRow),
+        cells: parseCellsWithCommentState(row.cells, rowStartsInComment.get(row.lineIndex) ?? lineStartsInComment, htmlClosingRows.has(row.lineIndex), rowRawEnds.get(row.lineIndex)),
       }));
       index = table.endIndex;
       pushBlock({
@@ -764,7 +774,7 @@ export function parseMobileMarkdownDocument(
         marker,
         ...(depth ? { depth } : {}),
         checked: task ? task[1].toLowerCase() === 'x' : undefined,
-        inlines: parseDocumentInlines(itemText, lineStartsInComment, allowLocalHtmlImages, referenceLineHtmlEnd, closesBlockComment),
+        inlines: parseDocumentInlines(itemText, lineStartsInComment, allowLocalHtmlImages, referenceLineHtmlEnd, closesLiteralHtml),
       }, index, index + 1);
       continue;
     }
@@ -777,7 +787,7 @@ export function parseMobileMarkdownDocument(
     paragraph.push(line);
     // Delimited blocks end on the closing line. Inline comments and HTML
     // blocks that extend to the next blank line keep their current scope.
-    if (closesBlockComment || rawHtmlEnd?.test(line) || endsAtThematicBreak) flushParagraph(index + 1, closesBlockComment);
+    if (closesLiteralHtml || endsAtThematicBreak) flushParagraph(index + 1, closesLiteralHtml);
   }
 
   if (code) {
@@ -1662,7 +1672,7 @@ function createInlineParseContext(input: string, startsInsideHtmlComment: boolea
       if (index < referenceStart || index >= referenceLimit) return true;
       if (!literalSpans) {
         if (referenceStart > 0) {
-          // References after a block-comment closing line start with clean
+          // References after a literal HTML closing line start with clean
           // literal state. Do not scan markers in that excluded quote prefix.
           const probe = blankEscapedAngles(blankCodeSpans(input.slice(referenceStart)));
           literalSpans = markdownReferenceLiteralSpans(probe, false)
@@ -2366,7 +2376,7 @@ function referenceRawHtmlEnd(line: string): RegExp | undefined {
   if (/^ {0,3}<(?:script|pre|style|textarea)(?=[\t >]|$)/i.test(line)) return RAW_HTML_BLOCK_END_RE;
   if (/^ {0,3}<\?/.test(line)) return /\?>/;
   if (/^ {0,3}<!\[CDATA\[/.test(line)) return /\]\]>/;
-  if (/^ {0,3}<![A-Z]/.test(line)) return />/;
+  if (/^ {0,3}<![A-Za-z]/.test(line)) return />/;
   return undefined;
 }
 

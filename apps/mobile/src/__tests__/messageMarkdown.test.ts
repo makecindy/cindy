@@ -2619,6 +2619,37 @@ describe('root reference links and images', () => {
       { type: 'link', text: 's', url: 'https://example.com/' },
     ] });
   });
+  it.each(['<PRE>raw</pre>', '<![CDATA[raw]]>', '<?pi?>', '<!doctype html>'])('keeps references after a raw terminator on its physical line literal: %s', html => {
+    const source = '[s]: https://example.com/\n\n' + html + ' [hidden][s]\n[after][s]';
+    const parsed = parseMobileMarkdownDocument(source, { srcLines: true });
+    expect(parsed.blocks).toMatchObject([
+      { type: 'paragraph', srcLine: 2, inlines: [{ type: 'text', text: expect.stringContaining('[hidden][s]') }] },
+      { type: 'paragraph', srcLine: 3, inlines: [{ type: 'link', text: 'after', url: 'https://example.com/' }] },
+    ]);
+  });
+  it('does not let a raw block closing line restart comment state in a quote', () => {
+    const source = '[s]: https://example.com/\n\n<pre>\n> </pre> <!-- leftover [hidden][s]\n> [after][s]';
+    const full = parseMobileMarkdownDocument(source);
+    expect(full.blocks.at(-1)).toMatchObject({ type: 'blockquote', inlines: [
+      { type: 'text', text: expect.stringContaining('[hidden][s]') },
+      { type: 'link', text: 'after', url: 'https://example.com/' },
+    ] });
+    expect(parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(source.slice(0, -1))).blocks).toEqual(full.blocks);
+  });
+  it('restores references in table rows after a raw HTML block closes', () => {
+    const source = '[s]: https://example.com/\n\n<pre>\n| h | k |\n| --- | --- |\n| </pre> | [hidden][s] |\n| next | [after][s] |';
+    const table = parseMobileMarkdown(source).at(-1);
+    expect(table).toMatchObject({ type: 'table', rows: [
+      { cells: [expect.any(Array), [{ type: 'text', text: '[hidden][s]' }]] },
+      { cells: [expect.any(Array), [{ type: 'link', text: 'after', url: 'https://example.com/' }]] },
+    ] });
+  });
+  it('does not treat lowercase CDATA-like text as literal markup', () => {
+    const source = '[s]: https://example.com/\n\n<![cdata[[site][s]]]>';
+    expect(parseMobileMarkdown(source)[0]).toMatchObject({ inlines: expect.arrayContaining([
+      { type: 'link', text: 'site', url: 'https://example.com/' },
+    ]) });
+  });
   it.each(['[hidden][s]', '<!-- leftover [hidden][s]'])('protects a block-comment closing quote line with %s without hiding the next line', tail => {
     const source = '[s]: https://example.com/\n\n<!-- note\n> --> ' + tail + '\n> [after][s]';
     const full = parseMobileMarkdownDocument(source);

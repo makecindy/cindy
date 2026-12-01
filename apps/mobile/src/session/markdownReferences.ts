@@ -5,7 +5,7 @@ export type MarkdownReferenceDefinitions = ReadonlyMap<string, string>;
 export const HTML_TAG_SPAN_RE =
   /<\/?[A-Za-z][\w.-]*(?::[A-Za-z][\w.-]*)*(?:\s(?:"[^"]*"|'[^']*'|[^<>"'])*)?\/?>/g;
 
-const RAW_MARKUP_OPENER = /<!--|<!\[CDATA\[|<\?|<![A-Z]|<(script|pre|style|textarea)(?=[\s>]|$)/;
+const RAW_MARKUP_OPENER = /<!--|<!\[CDATA\[|<\?|<![A-Za-z]|<(script|pre|style|textarea)(?=[\s>]|$)/;
 // Any of the four exact end tags terminates a CommonMark type-1 HTML block.
 export const RAW_HTML_BLOCK_END_RE = /<\/(?:script|pre|style|textarea)>/i;
 
@@ -24,6 +24,8 @@ export function markdownReferenceLiteralSpans(input: string, inComment: boolean,
   }
   let match: RegExpExecArray | null;
   while ((match = opening.exec(input))) {
+    // Raw element names are case-insensitive, but CDATA's marker is exact.
+    if (match[0].startsWith('<![') && match[0] !== '<![CDATA[') continue;
     if (match[2]) {
       spans.push([match.index, opening.lastIndex]);
       continue;
