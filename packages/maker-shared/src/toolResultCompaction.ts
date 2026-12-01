@@ -105,8 +105,23 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
       });
     }
   }
-  // Truncated card results remain valid JSON so presentation references survive.
-  if (root.truncated === true && (typeof root.xdt_card_id === 'string' || typeof root.xdt_anchor_card_id === 'string')) {
+  // Truncated presentation results remain valid JSON so card/media references survive.
+  if (
+    root.truncated === true &&
+    (typeof root.xdt_card_id === 'string' ||
+      typeof root.xdt_anchor_card_id === 'string' ||
+      typeof root.xdt_image_url === 'string' ||
+      typeof root.xdt_video_url === 'string' ||
+      typeof root.xdt_audio_url === 'string' ||
+      Array.isArray(root.xdt_image_urls) ||
+      Array.isArray(root.xdt_video_urls) ||
+      Array.isArray(root.xdt_audio_urls) ||
+      Array.isArray(root.xdt_audio_tracks) ||
+      Array.isArray(root._xdt_audio_tracks) ||
+      Array.isArray(root.xdt_media_produced) ||
+      Array.isArray(root._xdt_model_files) ||
+      Array.isArray(root._xdt_actions))
+  ) {
     return sanitizeToolResultDiagnostics(root.diagnostics) ?? sanitizeToolResultDiagnostics({ ok: root.ok });
   }
   const data = root.tool !== undefined || root.errorCode !== undefined ? object(root.data) : root;

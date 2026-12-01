@@ -90,7 +90,7 @@ maker-core（packages/maker-core/src/agents/acp/：protocol / connection / capab
    - 同账号远程任务传固定参数 `--cindy-remote-workspace`，跨账号分享同时传 `--cindy-guest-workspace`；受邀者任务必须同时满足 `remoteWorkspace && guestWorkspace`，且在 `open` / `send` / `steer` / `setModel` 时实时复核授权与 `remoteModelAccess`。
    - 远程工作区依赖 HTTP MCP（`cindy_exec`），握手未声明 `mcpCapabilities.http` 时明确拒绝启动。
 3. **MCP 工具结果回填与工具目录预算**：
-   - 部分 ACP 外部 Agent 会在 `tool_call_update` 里省略或返回空 MCP 工具结果，导致插件卡片无法渲染；本机与远程路径通过 `packages/maker-core/src/agents/acp/mcp-tool-result.ts` 从本机 MCP 桥回填真实结果（#12891）。
+   - 部分 ACP 外部 Agent 会在 `tool_call_update` 里省略、返回空结果，或对超长 MCP 结果做纯文本截断／包装（丢掉 JSON 内的 `xdt_card_id` / `xdt_anchor_card_id` / `xdt_media_produced` 等宿主呈现 token），导致插件卡片与媒体无法渲染；本机、远程与子代理转录路径通过 `packages/maker-core/src/agents/acp/mcp-tool-result.ts` 从本机 MCP 桥回填权威结果（原 #12891，现覆盖非空截断/包装场景，且 >200KB 裁剪保活 JSON 呈现结构；非 ACP 引擎亦通过 `hostMcpPresentationStore.ts` + `messagePersistBroadcaster.ts` 统一保活）。
    - 外部 CLI 存在共享工具总数上限时（如 Antigravity 的工具预算），经 `antigravityToolCatalog.ts` 控制暴露目录体积，确保 Orca 与插件发现入口不被挤出（#12663）。
    - 插件卡片交接等本机 ghost agent 回调必须显式接纳本机插件引擎会话（#13011）。
 

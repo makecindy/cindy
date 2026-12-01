@@ -58,16 +58,42 @@ describe('capToolResultTextForPersist', () => {
 
   // Long HTML draft read-backs used to lose their trailing card ID at 8KB.
   // Check the actual persistence entry point, including phone byte budgets.
-  it('preserves card references as valid bounded JSON when the body is oversized', () => {
-    const input = JSON.stringify({ ok: true, result: { bodyHtml: '你好\\"😀'.repeat(4000) },
-      xdt_card_id: 'draft-card', xdt_anchor_card_id: 'original-card',
-      afterSnapshot: { ok: false, errorCode: 'ACT_INVALID_REQUEST', message: 'PRIVATE' } });
+  it('preserves card, turn-end, control flags, and media references as valid bounded JSON when the body is oversized', () => {
+    const blob = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const input = JSON.stringify({
+      ok: true,
+      result: { bodyHtml: '你好\\"😀'.repeat(4000), _xdt_render_image: false },
+      xdt_card_id: 'draft-card',
+      xdt_anchor_card_id: 'original-card',
+      xdt_card_turn_end: true,
+      xdt_images_in_card: true,
+      xdt_media_produced: [blob],
+      afterSnapshot: { ok: false, errorCode: 'ACT_INVALID_REQUEST', message: 'PRIVATE' },
+    });
     const stored = capToolResultTextForPersist(input);
-    expect(JSON.parse(stored)).toMatchObject({ ok: true, xdt_card_id: 'draft-card', xdt_anchor_card_id: 'original-card' });
+    expect(JSON.parse(stored)).toMatchObject({
+      ok: true,
+      xdt_card_id: 'draft-card',
+      xdt_anchor_card_id: 'original-card',
+      xdt_card_turn_end: true,
+      xdt_images_in_card: true,
+      _xdt_render_image: false,
+      xdt_media_produced: [blob],
+    });
     expect(stored).not.toContain('PRIVATE');
     expect(extractToolResultDiagnostics(stored)).toEqual({ ok: true, afterSnapshotOk: false, afterSnapshotErrorCode: 'ACT_INVALID_REQUEST' });
     expect(new TextEncoder().encode(stored).length).toBeLessThanOrEqual(8192);
     expect(capToolResultTextForPersist(stored)).toBe(stored);
+
+    // Media-only oversized results (without xdt_card_id) also keep their references parseable.
+    const mediaOnly = JSON.stringify({
+      ok: true,
+      result: { detail: 'x'.repeat(12000), xdt_media_produced: [blob] },
+    });
+    const storedMedia = capToolResultTextForPersist(mediaOnly);
+    expect(JSON.parse(storedMedia)).toMatchObject({ ok: true, truncated: true, xdt_media_produced: [blob] });
+    expect(extractToolResultDiagnostics(storedMedia)).toEqual({ ok: true });
+    expect(new TextEncoder().encode(storedMedia).length).toBeLessThanOrEqual(8192);
   });
 });
 

@@ -28,7 +28,11 @@ import {
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import type { AgentEvent } from '../../types/events.js';
 import type { TakeMcpToolResult } from '../base-agent.js';
-import { parseAcpMcpToolName } from './mcp-tool-result.js';
+import {
+  clipMcpToolResultText,
+  parseAcpMcpToolName,
+  shouldUseHostMcpReceipt,
+} from './mcp-tool-result.js';
 import {
   asNonEmptyString,
   asRecord,
@@ -69,7 +73,7 @@ export type AcpTurnOutcome =
   | { error: string; reason?: string; signals?: Record<string, unknown> };
 
 function clip(text: string): string {
-  return text.length > MAX_TOOL_OUTPUT_CHARS ? `${text.slice(0, MAX_TOOL_OUTPUT_CHARS)}\n…` : text;
+  return clipMcpToolResultText(text, MAX_TOOL_OUTPUT_CHARS);
 }
 
 function stringify(value: unknown): string {
@@ -433,7 +437,7 @@ export class AcpUpdateTranslator {
           toolName: parsed.toolName,
           input: tool.rawInput,
         });
-        if (receipt && !rendered && result !== 'interrupted') {
+        if (receipt && shouldUseHostMcpReceipt(rendered, receipt, result === 'interrupted')) {
           rendered = clip(receipt.fullText);
           if (receipt.isError) isError = true;
         }
