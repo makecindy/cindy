@@ -41,13 +41,16 @@ describe("standard provider catalog", () => {
   });
 
   // #14313, unit: direct account addresses must retain both destination and exact model metadata.
-  it.each(['business', 'enterprise'])('keeps Carbon on the configured %s account', account => {
-    const upstream = `https://api.${account}.githubcopilot.com`;
+  it.each([
+    ['business', ''], ['enterprise', ''], ['business', '/v1'], ['enterprise', '/v1/'], ['individual', '/v1'],
+  ])('keeps Carbon on the configured %s account at %s', (account, path) => {
+    const root = `https://api.${account}.githubcopilot.com`;
+    const upstream = root + path;
     expect(providerModelRecord('gemini-4-carbon', upstream, 'openai-chat')).toMatchObject({
       upstream, execution: { pi: { headers: { 'Copilot-Integration-Id': 'vscode-chat' },
         compat: { supportsReasoningEffort: true } } },
     });
-    expect(providerModelRecord('gemini-4-carbon', upstream + '.example.org')).toBeUndefined();
+    expect(providerModelRecord('gemini-4-carbon', root + '.example.org' + path)).toBeUndefined();
   });
 
   // #10269, unit: discovery supplies only Carbon's ID on a Messages connection.
