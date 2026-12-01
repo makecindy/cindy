@@ -8647,6 +8647,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     // 内容在交接成功清空草稿时被一并丢掉;失败解锁后原文仍在。
                     disabled={sendInFlight}
                     sendBlocked={directoryRecoverySelecting || wtCheckoutBusy || !!localModelIssueText}
+                    draftModelStatus={localModelIssueText}
+                    draftModelUnavailable={localModelIssue === 'source' || localModelIssue === 'engine' || localModelIssue === 'model'}
                     preserveDraftModel={!!localModelIssue}
                     settingsLocked={directoryRecoverySelecting}
                     onBeforeVoiceInputStart={handleBeforeVoiceInputStart}

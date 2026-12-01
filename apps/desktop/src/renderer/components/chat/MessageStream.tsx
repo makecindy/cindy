@@ -1506,6 +1506,24 @@ export function collectSessionImageSrcs(
             );
           }
         }
+      } else if (msg.role === 'ask_user' && msg.askUserStatus === 'answered' && msg.askUserImages?.length) {
+        for (const img of msg.askUserImages) {
+          if ('url' in img) {
+            const meta =
+              !mediaOrigin && img.annotationSourceUrl && img.annotationStrokes?.length
+                ? {
+                    annotationSourceUrl: img.annotationSourceUrl,
+                    annotationStrokes: img.annotationStrokes,
+                  }
+                : undefined;
+            push(img.url, img.originalName ? { ...meta, name: img.originalName } : meta);
+          } else {
+            push(
+              `data:${img.mimeType};base64,${img.base64}`,
+              img.originalName ? { name: img.originalName } : undefined,
+            );
+          }
+        }
       } else if (msg.role === 'assistant' && ghostCards) {
         // will-assistant-message 出口钩子的自绘卡以消息 clientId 为根 callId。
         for (const image of collectGhostCardGalleryImages(
@@ -4885,11 +4903,14 @@ export function MessageStream({
         cancelAnimationFrame(saveRafRef.current);
         saveRafRef.current = null;
       }
+      if (readFollowLatestRequestKey(sessionId) !== prevFollowLatestRequestKeyRef.current) {
+        return;
+      }
       saveScrollSnapshot(true);
     };
     // sessionId 在本组件生命周期内不变(parent 用 key 重挂载);saveScrollSnapshot
     // 通过 ref 镜像在 cleanup 时读到最新的位置 / 锚点 / nearBottom。
-  }, [saveScrollSnapshot]);
+  }, [saveScrollSnapshot, sessionId]);
   useLayoutEffect(() => {
     if (!import.meta.env.DEV) return;
     if (!perfFirstPaintLoggedRef.current && visibleRenderItems.length > 0) {
@@ -5558,6 +5579,12 @@ export function MessageStream({
     if (chipJumpGeneration !== null) {
       finishChipJump(chipJumpGeneration, { consumeDeferredDelete: true });
     }
+    setHighlightMessageClientId(null);
+    lastAppliedFocusRef.current = focusMessageClientId
+      ? `${focusMessageRequestId ?? 0}:${focusMessageClientId}`
+      : null;
+    lastMissingFocusRef.current = null;
+    restoreCancelledRef.current = true;
     setFirstVisibleItemKey(null);
     restoringRef.current = false;
     isNearBottomRef.current = true;
@@ -5565,7 +5592,14 @@ export function MessageStream({
     setUnreadKeys(NO_UNREAD_KEYS);
     if (contentRef.current) contentRef.current.style.minHeight = '';
     pinToBottom(true);
-  }, [cancelFocusJump, finishChipJump, followLatestRequestKey, pinToBottom]);
+  }, [
+    cancelFocusJump,
+    finishChipJump,
+    focusMessageClientId,
+    focusMessageRequestId,
+    followLatestRequestKey,
+    pinToBottom,
+  ]);
 
   // F3: 平滑滚到底的按钮回调。
   //   - 乐观更新 unreadCount / isNearBottom / isNearBottomRef → 按钮同一 tick fade-out
@@ -7673,7 +7707,7 @@ const MessageItem = memo(function MessageItem({
       // (consumed by tool_use card or group), but render as fallback
       return null;
     case 'ask_user':
-      return <AskUserQuestionBubble message={message} />;
+      return <AskUserQuestionBubble message={message} sessionId={sessionId} />;
     case 'plan_review':
       // 计划正文是会话消息内容,解析上下文与 AssistantMessage 保持一致
       // (currentSessionId 缺失会让远程会话里计划内的媒体链接绕过

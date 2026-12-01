@@ -4715,6 +4715,7 @@
         "source": "由插件提供",
         "declaredName": "插件裡的名稱：{{name}}",
         "note": "這個供應商由已安裝的插件提供，用插件自己的引擎執行任務。登入和連線在插件裡管理；停用或解除安裝插件後，它會從這裡消失。",
+        "noteAccounts": "這個供應商由已安裝的插件提供，用插件自己的引擎執行任務。在下方「訂閱帳號」裡登入和管理帳號；停用或解除安裝插件後，它會從這裡消失。",
         "openPlugin": "打開插件",
         "resetName": "恢復插件裡的名稱",
         "suspendedBanner": "該供應商已停用，新任務和自動化都不會再使用它，你的其他電腦和分享的人也不能呼叫。插件本身不受影響。如果只是不想在模型選擇器裡看到它，可以改為隱藏。",
@@ -7650,9 +7651,6 @@
         "agentUnsupportedOnChannelModeHint": "切換 Agent 後傳送 /new；仍有權限問題則傳送 /permission",
         "permissionModeUnsupportedOnChannelHint": "目前 Agent 不支援以此權限模式在該渠道執行，訊息將無法處理。請傳送 /permission 調整權限模式。",
         "modelLabel": "模型配置",
-        "automatic": "自動選擇 · 使用目前可用的推薦模型",
-        "fixed": "已固定模型",
-        "useAutomatic": "恢復自動選擇",
         "automaticUnavailable": "暫無可用模型，請先在模型設定中連接或啟用模型。",
         "loading": "正在讀取新對話配置…",
         "loadFailed": "讀取新對話配置失敗",
@@ -7808,7 +7806,8 @@
           "hintFollowProject": "跟隨專案「{{project}}」在「專案與模型」裡的設定。在這裡更換模型或推理強度，就只對這個群組生效。",
           "hintProjectUnavailable": "專案「{{project}}」在「專案與模型」裡設定的模型目前無法使用。可以到那裡重新選擇，或在這裡為這個群組單獨選一個。",
           "hintFixed": "這個群組單獨設定了模型。群組裡沒有單獨改過模型的任務，收到下一則訊息時會切換過去；新任務直接使用它。",
-          "reset": "模型改回跟隨"
+          "followDefault": "跟隨「新對話配置」",
+          "followProject": "跟隨專案「{{project}}」"
         },
         "permission": {
           "label": "權限",
@@ -9401,8 +9400,7 @@
           "workdirClear": "恢復預設目錄",
           "followAuxiliary": "跟隨系統輔助模型 · {{model}}",
           "followAuxiliaryUnset": "跟隨系統輔助模型",
-          "remoteQuickAnswerHint": "這個模型不在本機執行。快問快答只能從本機發出，會改用系統輔助模型。",
-          "restoreModel": "還原預設模型"
+          "remoteQuickAnswerHint": "這個模型不在本機執行。快問快答只能從本機發出，會改用系統輔助模型。"
         },
         "toolsTitle": "Tools",
         "toolCount_other": "{{count}} 個",
@@ -15348,6 +15346,13 @@
         "preparing": "準備中…",
         "failed": "切換失敗",
         "usingPrevious": "本次使用 {{actual}}，{{target}} 尚未就緒"
+      },
+      "follow": {
+        "current": "目前是 {{model}}",
+        "automatic": "自動選擇",
+        "badgeDefault": "預設",
+        "badgeAuto": "自動",
+        "badgeFollow": "跟隨"
       }
     },
     "permissionSelector": {
@@ -16230,6 +16235,10 @@
       "close": "關閉",
       "customAnswer": "輸入其他回答…",
       "answerPlaceholder": "請輸入回答…",
+      "addImage": "新增圖片",
+      "dropImagesHint": "放開以新增圖片",
+      "imageOnlyRejection": "提問卡僅支援新增圖片（PNG、JPG、GIF、WebP）",
+      "tooManyImages": "最多可新增 {{max}} 張圖片",
       "validation": {
         "required": "請填寫此必填項目。",
         "choice": "請選擇列出的選項。",
@@ -16420,6 +16429,7 @@
       "codexUsageLimit": "目前連線的 Codex 帳號已達到用量上限。請等待用量上限重置，或切換其他可用帳號後再重試。",
       "gatewayQuotaExhausted": "Cindy AI 餘額不足，請儲值後繼續",
       "viewBalance": "檢視餘額",
+      "pluginEngineSignIn": "前往登入",
       "viewBalanceTitle": "開啟「用量和計費」檢視餘額並儲值",
       "credentialSwitchBusy": "Codex 正在其他任務中執行，暫時無法按本任務選擇的模型來源切換（需要重啟共享的 Codex 背景處理程序）。等它結束後點「重試」即可。",
       "accountBoundaryPending": "Cindy 正在切換帳號狀態，暫時無法開始這個任務。稍等片刻後點「重試」；如果一直出現，請重新啟動 Cindy。",
@@ -17544,6 +17554,21 @@
       "signingIn": "此任務使用的訂閱帳號正在登入，請完成登入後重試。",
       "unavailable": "此任務繫結的訂閱帳號無法用於本次請求。請在執行任務的電腦上檢查模型供應商中的帳號設定，或選擇其他模型來源。",
       "legacy": "此任務繫結的訂閱帳號暫不可用。請在執行任務的電腦上檢查該帳號的登入與用量狀態，或選擇其他模型來源。此任務不會自動換號。"
+    },
+    "forkRecovery": {
+      "choose": "選擇其他供應商繼續",
+      "continue": "從對話記錄開啟新任務",
+      "handoffDescription": "新任務將使用所選位置之前的對話記錄與你選擇的供應商，任務與檔案仍在任務電腦上。交接有長度限制，可能省略較早內容，無法保留完整的原生推理與工具狀態。",
+      "selectModel": "請選擇模型與供應商",
+      "pendingTitle": "正在確認新任務",
+      "pendingDescription": "建立結果尚未確認。查詢同一次請求可找回任務，不會重複建立。若選擇其他供應商，原請求仍可能完成。",
+      "check": "查詢建立結果",
+      "retry": "重試分叉",
+      "update": "請更新任務電腦上的 Cindy",
+      "unavailableTitle": "這段歷史暫不可用",
+      "unavailableDescription": "儲存這段原生歷史的電腦無法使用，或無法分叉。對話記錄仍保留在任務電腦，可以重試，或選擇其他供應商從對話記錄繼續。",
+      "nativeSuccess": "已從原生歷史建立新任務",
+      "handoffSuccess": "已透過對話記錄交接建立新任務"
     },
     "errorExplain": {
       "providerSafetyRefusal": {
@@ -18953,6 +18978,8 @@
         "label": "搜尋條件",
         "active": "篩選 {{count}}",
         "reset": "重置",
+        "pinnedOnly": "只看置頂",
+        "removePinned": "移除置頂篩選",
         "allProjects": "所有專案"
       },
       "match": {
@@ -24209,6 +24236,8 @@
       "chooseModel": "選一個模型",
       "editSource": "編輯來源",
       "duplicateSource": "這條路由已包含該來源、模型和引擎。",
+      "mergedUnavailable": "合併的供應商暫時無法使用",
+      "coveredByMerged": "已包含在合併的 {{name}} 裡，只算一次",
       "notConnected": "沒有連線",
       "remove": "移出這個路由",
       "useSource": "讓這個路由使用 {{name}}",
@@ -24281,8 +24310,7 @@
       "recentTitle": "最近的選擇",
       "recentEmpty": "還沒有任務用過路由。",
       "keptOriginal": "裡面沒有現在能用的模型，沿用了原來選的模型。",
-      "keptOriginalShort": "沿用原來的模型",
-      "latest": "最近一次任務走的路"
+      "keptOriginalShort": "沿用原來的模型"
     },
     "switchOffer": {
       "action": "換到 {{model}} 繼續",

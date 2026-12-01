@@ -96,7 +96,7 @@ mountPage({
   render: () => <div className="flex h-screen gap-4 p-4">
     <div className="min-w-0 flex-1"><ProvidersSection /></div>
     <div data-picker className="flex w-[360px] items-end">
-      <ModelSelector modelId={ctx.case === 'connection-icons' ? 'glm' : 'gpt-6-astra'} currentProviderId={ctx.case === 'connection-icons' ? 'glm-personal' : 'openai'} agentKind="codex" effort="high"
+      <ModelSelector purpose="chat" modelId={ctx.case === 'connection-icons' ? 'glm' : 'gpt-6-astra'} currentProviderId={ctx.case === 'connection-icons' ? 'glm-personal' : 'openai'} agentKind="codex" effort="high"
         onModelChange={() => {}} onEffortChange={() => {}} useMorphPopover
         remoteAgent={{ devices: devices.map(({ deviceId, name }) => ({ deviceId, name })), selectedDeviceId: null }} />
     </div>

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CloudBotAuthorization } from '../CloudBotAuthorization';
 import { createTrialCloudSettingsClient } from '../trialClient';
@@ -46,9 +46,13 @@ describe('cloud IM authorization', () => {
       const view = render(<CloudBotAuthorization deviceId="cloud-test-device" {...props} />);
       const toggle = await screen.findByRole('switch', { name: label });
       fireEvent.click(toggle);
-      const complete = await screen.findByRole('button', {
-        name: 'cloudSettings.authTrialComplete',
-      });
+      const complete = await screen.findByRole(
+        'button',
+        { name: 'cloudSettings.authTrialComplete' },
+        // 云授权票据要绕一圈才出现：Testing Library 默认只等 1s，Windows runner
+        // 比本地慢（vitest 的 testTimeout 在 win32 已是 60s），这里放宽等待窗口。
+        { timeout: 3000 },
+      );
       fireEvent.click(complete);
       await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
       expect(manage.mock.calls.filter(([c]) => c.operation === 'run')).toHaveLength(1);
@@ -148,9 +152,9 @@ it('uses native WeChat authorization and a single unbind confirmation', async ()
   await waitFor(() => expect(confirms.confirm).toHaveBeenCalledTimes(1));
   expect(manage.mock.calls.some(([c]) => c.operation === 'run')).toBe(false);
   fireEvent.click(authorize);
-  await screen.findByText('settings.wechatBot.waiting.heading');
-  fireEvent.click(await screen.findByRole('button', { name: 'cloudSettings.authTrialComplete' }));
-  const unbind = await screen.findByRole('button', { name: 'settings.wechatBot.actions.unbind' });
+  await screen.findByText('settings.wechatBot.waiting.heading', {}, { timeout: 3000 });
+  fireEvent.click(await screen.findByRole('button', { name: 'cloudSettings.authTrialComplete' }, { timeout: 3000 }));
+  const unbind = await screen.findByRole('button', { name: 'settings.wechatBot.actions.unbind' }, { timeout: 3000 });
   expect(confirms.confirm).toHaveBeenCalledTimes(2);
   fireEvent.click(unbind);
   await waitFor(() =>
@@ -250,7 +254,12 @@ it('clears a credential draft when the channel card is collapsed', async () => {
 // The new controller must never save model or group settings to this computer or
 // to an official hook. Mock only the heavy picker, keep the native view/controller.
 // The props the controller passes to the target pickers that these tests inspect.
-type PickerProps = { deviceId: string; onUnifiedSelect: (selection: Record<string, unknown>) => unknown };
+type PickerProps = {
+  deviceId: string;
+  onUnifiedSelect: (selection: Record<string, unknown>) => unknown;
+  fallbackOption?: { active: boolean; onSelect: () => unknown };
+  configurationEnabled?: unknown;
+};
 const pickers = vi.hoisted(() => ({ model: null as PickerProps | null, permission: null as PickerProps | null }));
 vi.mock('@/components/new-chat/ModelSelector', () => ({
   ModelSelector: (props: PickerProps) => {
@@ -299,7 +308,10 @@ it('saves an admitted target route, rejects a local-only route and resets only t
     claudeCode: saved.value?.claudeCode,
   });
   view.rerender(<CloudImSettings {...props} states={{ imFeishu: saved }} />);
-  fireEvent.click(screen.getByRole('button', { name: 'settings.imBot.defaults.useAutomatic' }));
+  // 「自动选择」是列表首行(model-selector-unified §1.2);云端 IM 的推理强度照常可调。
+  expect(pickers.model!.fallbackOption?.active).toBe(false);
+  expect(pickers.model!.configurationEnabled).toBeUndefined();
+  await act(async () => { await pickers.model!.fallbackOption!.onSelect(); });
   await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
   const [automatic] = await client.read(['imFeishu']);
   expect(automatic.value?.claudeCode).toEqual({ modelId: '', providerId: null, effort: 'high' });
