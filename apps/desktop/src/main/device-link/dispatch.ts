@@ -1268,6 +1268,44 @@ function projectInvokeResultForTunnel(
       ...(row.persistentSession === true ? { persistentSession: true } : {}),
     }));
   }
+  // Opt-in directory summary projection before tunnel serialization: thousands of automations
+  // with multi-KB prompts / preRunHooks can otherwise exceed MAX_TRANSPORT_MESSAGE_BYTES (4 MiB).
+  // Calls without `{ summaryOnly: true }` keep the full list contract unchanged.
+  if (channel === 'maker:schedule:list'
+    && scheduleOptions && typeof scheduleOptions === 'object'
+    && (scheduleOptions as { summaryOnly?: unknown }).summaryOnly === true
+    && Array.isArray(result)) {
+    return result.map((row) => ({
+      id: row.id,
+      name: row.name,
+      status: row.status,
+      ...(row.executionMode === 'agent' || row.executionMode === 'script'
+        ? { executionMode: row.executionMode } : {}),
+      ...(row.source === 'user' || row.source === 'project' || row.source === 'bot'
+        ? { source: row.source } : {}),
+      ...(typeof row.projectConfigId === 'string' ? { projectConfigId: row.projectConfigId } : {}),
+      ...(row.kind === 'cron' ? { kind: row.kind } : {}),
+      ...(typeof row.cronExpr === 'string' ? { cronExpr: row.cronExpr } : {}),
+      ...(typeof row.timezone === 'string' ? { timezone: row.timezone } : {}),
+      ...(typeof row.recurring === 'boolean' ? { recurring: row.recurring } : {}),
+      ...(typeof row.manual === 'boolean' ? { manual: row.manual } : {}),
+      ...(typeof row.intervalMs === 'number' ? { intervalMs: row.intervalMs } : {}),
+      ...(typeof row.agentKind === 'string' ? { agentKind: row.agentKind } : {}),
+      ...(row.workspaceKind === 'project' || row.workspaceKind === 'dialogue'
+        ? { workspaceKind: row.workspaceKind } : {}),
+      ...(typeof row.workingDir === 'string' ? { workingDir: row.workingDir } : {}),
+      ...(typeof row.targetSessionId === 'string' ? { targetSessionId: row.targetSessionId } : {}),
+      ...(row.persistentSession === true ? { persistentSession: true } : {}),
+      ...(row.silentWhenIdle === true ? { silentWhenIdle: true } : {}),
+      ...(row.createdAt !== undefined ? { createdAt: row.createdAt } : {}),
+      ...(row.updatedAt !== undefined ? { updatedAt: row.updatedAt } : {}),
+      ...(row.lastFiredAt !== undefined ? { lastFiredAt: row.lastFiredAt } : {}),
+      ...(row.lastFinishedAt !== undefined ? { lastFinishedAt: row.lastFinishedAt } : {}),
+      ...(row.nextFireAt !== undefined ? { nextFireAt: row.nextFireAt } : {}),
+      ...(row.expireAt !== undefined ? { expireAt: row.expireAt } : {}),
+      summaryOnly: true as const,
+    }));
+  }
   if (channel !== 'maker:provider:list') {
     // New hosts stamp every allowed object-form read. Keeping the original
     // object spread here preserves existing fields and never adds private
