@@ -131,7 +131,9 @@ export function createBackgroundConnection(
       clearTimers();
       // A timer reference cannot tell whether the socket was actually stopped:
       // JS can be suspended while the final unsubscribe is still awaiting ACK.
-      if (elapsed > options.suspendMs) {
+      // When an explicit background hold (e.g. an active CarPlay voice call) kept the
+      // connection alive, returning to foreground must not tear down the live socket.
+      if (elapsed > options.suspendMs && !options.isHeld?.()) {
         report("stop", {
           reason: "suspended",
           elapsedMs: elapsed,

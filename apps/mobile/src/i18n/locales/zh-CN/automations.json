@@ -1,0 +1,194 @@
+{
+  "title": "自动化",
+  "create": "新建",
+  "computer": "电脑",
+  "allComputers": "全部电脑",
+  "offline": "离线",
+  "searchPlaceholder": "搜索自动化",
+  "partialLoadError": "无法从 {{devices}} 读取自动化列表。",
+  "projectManagedHint": "由项目仓库配置管理，请在电脑上的项目配置文件中修改。",
+  "a11y": {
+    "chooseComputer": "按电脑筛选",
+    "toggleSchedule": "切换自动化 {{name}}",
+    "clearSearch": "清除搜索"
+  },
+  "filters": {
+    "all": "全部",
+    "active": "活跃",
+    "paused": "已暂停"
+  },
+  "actions": {
+    "runNow": "立即运行",
+    "pause": "暂停",
+    "resume": "恢复",
+    "edit": "编辑",
+    "delete": "删除",
+    "cancel": "取消",
+    "retry": "重试",
+    "markAllRead": "全部标为已读"
+  },
+  "delete": {
+    "title": "删除「{{name}}」？"
+  },
+  "empty": {
+    "noComputerTitle": "尚未连接电脑",
+    "noComputerCopy": "连接一台已开启远程控制的电脑，即可在手机上管理它的自动化。",
+    "connectComputer": "管理电脑",
+    "offlineTitle": "电脑均已离线",
+    "offlineCopy": "电脑上线后即可查看和管理自动化。",
+    "noneTitle": "还没有自动化",
+    "noneCopy": "新建一个定时或手动触发的自动化，让电脑自动帮你执行任务。",
+    "filteredTitle": "没有匹配的自动化",
+    "filteredCopy": "试试清空搜索词或调整筛选条件。",
+    "clearFilters": "清空筛选"
+  },
+  "detail": {
+    "selectPrompt": "选择一个自动化查看详情与运行记录。",
+    "linkedTask": "关联任务",
+    "configuration": "配置详情",
+    "runs": "最近运行",
+    "noRuns": "暂无运行记录。",
+    "unread": "未读",
+    "expandPrompt": "展开全部",
+    "collapsePrompt": "收起",
+    "loadMoreRuns": "加载更多运行记录",
+    "loadConfigError": "未能加载完整配置，请重试。"
+  },
+  "form": {
+    "createTitle": "新建自动化",
+    "editTitle": "编辑自动化",
+    "computer": "运行电脑",
+    "basics": "基本信息",
+    "name": "名称",
+    "namePlaceholder": "例如：每日 PR 巡检",
+    "prompt": "任务指令",
+    "promptPlaceholder": "描述这个自动化要做什么",
+    "scriptModeHint": "这是一个仅运行脚本的自动化（脚本配置在电脑端维护），指令可留空。",
+    "schedule": "触发方式",
+    "presets": {
+      "daily": "每天",
+      "weekdays": "工作日",
+      "interval": "每隔",
+      "manual": "手动",
+      "custom": "自定义"
+    },
+    "time": "时间（24 小时制）",
+    "intervalChip": "{{count}} 分钟",
+    "intervalMinutes": "间隔分钟数",
+    "cron": "Cron 表达式",
+    "timezone": "时区",
+    "manualHint": "仅在你手动点击「立即运行」时触发。",
+    "workspace": "工作区",
+    "workspaceDialogue": "对话",
+    "workspaceProject": "项目目录",
+    "workingDir": "电脑上的目录路径",
+    "workingDirPlaceholder": "/path/to/project",
+    "options": "运行选项",
+    "persistentSession": "持续复用同一任务",
+    "silentWhenIdle": "无变化时保持安静",
+    "optionsHint": "持续复用会在同一个任务中累计上下文；无变化安静模式可减少打扰。",
+    "save": "保存修改",
+    "create": "创建自动化",
+    "saving": "保存中…",
+    "selectComputerRequired": "请先选择一台在线电脑。",
+    "invalidTime": "请输入有效时间（格式 HH:MM）。",
+    "selectTime": "执行时间",
+    "selectInterval": "重复间隔",
+    "hourLabel": "{{value}} 时",
+    "minuteLabel": "{{value}} 分",
+    "intervalHourChip": "{{count}} 小时"
+  },
+  "presentation": {
+    "delete": {
+      "noSessions": "没有找到由它生成的任务。",
+      "sessions": "共关联 {{count}} 个已生成的任务，删除自动化不会删除这些任务。",
+      "withInflight": "{{sessions}} 当前还有 {{count}} 次运行尚未结束。"
+    },
+    "duration": {
+      "days": "{{count}} 天",
+      "hours": "{{count}} 小时",
+      "minutes": "{{count}} 分钟",
+      "minutesSeconds": "{{minutes}} 分 {{seconds}} 秒",
+      "seconds": "{{count}} 秒"
+    },
+    "pause": {
+      "title": "暂停「{{name}}」？",
+      "detail": "当前有 {{count}} 次运行正在进行。暂停会停止这些运行并阻止后续触发。",
+      "preview": "运行中：{{count}} 次"
+    },
+    "relative": {
+      "justNow": "刚刚",
+      "minutesAgo": "{{count}} 分钟前",
+      "hoursAgo": "{{count}} 小时前",
+      "daysAgo": "{{count}} 天前"
+    },
+    "run": {
+      "canRestart": "可重跑",
+      "delete": "删除",
+      "duration": "耗时 {{duration}}",
+      "durationUnknown": "耗时未知",
+      "markRead": "标为已读",
+      "noSession": "未创建任务",
+      "open": "打开",
+      "restart": "重跑",
+      "runningFor": "已运行 {{duration}}",
+      "session": "任务 {{id}}",
+      "unknownTime": "未知时间",
+      "status": {
+        "running": "运行中",
+        "success": "成功",
+        "failed": "失败",
+        "aborted": "已中止",
+        "interrupted": "已中断",
+        "skipped": "已跳过"
+      }
+    },
+    "schedule": {
+      "dialogueWorkspace": "对话",
+      "every": "每 {{duration}}",
+      "imminent": "即将运行",
+      "lastRun": "上次 {{relative}}",
+      "manual": "手动触发",
+      "nextRun": "{{duration}}后",
+      "noDirectory": "未设目录",
+      "once": "单次",
+      "paused": "已暂停",
+      "recurring": "周期",
+      "waitingFirstRun": "等待首次运行",
+      "webhook": "Webhook 触发",
+      "status": {
+        "active": "活跃",
+        "paused": "已暂停",
+        "expired": "已完成"
+      },
+      "session": {
+        "bound": "绑定任务",
+        "boundWithId": "绑定到 {{id}}",
+        "fresh": "新任务",
+        "persistent": "持续任务",
+        "persistentDetail": "首次触发后持续复用同一任务",
+        "persistentWithId": "持续任务 {{id}}"
+      }
+    },
+    "validation": {
+      "boundSession": "请选择要绑定的任务。",
+      "cron": "请输入 Cron 表达式。",
+      "effort": "推理强度只能是：{{values}}。",
+      "intervalPositiveInteger": "请输入正整数分钟数。",
+      "intervalUnsupported": "请选择支持的分钟间隔。",
+      "name": "请输入名称。",
+      "preRunHookTimeout": "检查超时必须是正整数毫秒。",
+      "prompt": "请输入任务指令。",
+      "templateParameter": "请输入模板参数：{{label}}",
+      "timezone": "请输入时区。",
+      "workingDir": "请输入项目目录路径。"
+    }
+  },
+  "syncingDevices": "正在同步 {{devices}}…",
+  "loadMoreItems": "已显示 {{shown}} / {{total}} 条 · 加载更多",
+  "computerStatus": {
+    "syncing": "同步中…",
+    "failed": "加载失败",
+    "count": "{{count}} 个自动化"
+  }
+}

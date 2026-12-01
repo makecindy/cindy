@@ -1,7 +1,9 @@
 import { requestHostFeishu } from './control.mjs';
-import { FEISHU_APP_ID_RE, parseFeishuConnectUrl } from '../../desktop/src/main/hook-control/feishuDeepLink.js';
+import { parseFeishuConnectUrl } from '../../desktop/src/main/hook-control/feishuDeepLink.js';
+import { isFeishuAppId } from '../../desktop/src/shared/feishuAppId.js';
 
 const MAX_SECRET_BYTES = 512;
+const FEISHU_OWNER_OPEN_ID_RE = /^ou_[A-Za-z0-9_-]{1,128}$/;
 
 async function readSecret(input) {
   if (input.isTTY) throw new Error('Provide the app secret through hidden stdin.');
@@ -25,7 +27,7 @@ export async function runFeishuCommand(profile, args, input = process.stdin, out
     const [, action = 'list', id, ...extra] = args;
     const bindingAction = action === 'select' || action === 'remove';
     if (!['list', 'connect', 'cancel', 'select', 'remove'].includes(action) || extra.length ||
-        (action === 'connect' ? !FEISHU_APP_ID_RE.test(id ?? '')
+        (action === 'connect' ? !isFeishuAppId(id)
           : bindingAction ? !id || id.length > 128 : id !== undefined)) {
       throw new Error('Usage: cindy-host feishu official list|connect <app-id>|cancel|select <binding-id>|remove <binding-id>');
     }
@@ -45,12 +47,20 @@ export async function runFeishuCommand(profile, args, input = process.stdin, out
     return null;
   }
   const [action = 'list', brand, appId, ...extra] = args;
-  if (!['list', 'connect', 'remove', 'reconnect'].includes(action) || extra.length ||
+  let ownerOpenId;
+  if (action === 'connect' && extra.length > 0) {
+    if (extra.length !== 2 || extra[0] !== '--owner-open-id' || !FEISHU_OWNER_OPEN_ID_RE.test(extra[1])) {
+      throw new Error('Usage: cindy-host feishu connect <feishu|lark> <app-id> [--owner-open-id <open-id>] (app secret on stdin).');
+    }
+    ownerOpenId = extra[1];
+  }
+  if (!['list', 'connect', 'remove', 'reconnect'].includes(action) ||
+      (action !== 'connect' && extra.length > 0) ||
       (action === 'connect'
-        ? !['feishu', 'lark'].includes(brand) || !/^[A-Za-z0-9_.:-]{1,128}$/.test(appId ?? '')
+        ? !['feishu', 'lark'].includes(brand) || !isFeishuAppId(appId)
         : brand !== undefined || appId !== undefined)) {
     throw new Error('Usage: cindy-host feishu list|remove|reconnect, or cindy-host feishu connect <feishu|lark> <app-id> (app secret on stdin).');
   }
-  const body = action === 'connect' ? { service: brand, appId, appSecret: await readSecret(input) } : {};
+  const body = action === 'connect' ? { service: brand, appId, appSecret: await readSecret(input), ...(ownerOpenId ? { ownerOpenId } : {}) } : {};
   return requestHostFeishu(profile, action, body);
 }

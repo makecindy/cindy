@@ -222,12 +222,6 @@ const EXEMPTIONS: Exemption[] = [
   },
   // 紧凑代码字号是 exceptions/typography.md 已登记的机制本体;只允许这些现有文件/具体类。
   {
-    file: 'src/renderer/components/chat/AgentActionRow.tsx',
-    rule: 'arb-size',
-    reason: '紧凑代码字号派生值',
-    signatures: [{ match: 'text-[length:calc(var(--app-code-font-size)_-_1px)]', expected: 1 }],
-  },
-  {
     file: 'src/renderer/components/chat/chatChrome.ts',
     rule: 'arb-size',
     reason: 'DS-9 将既有代码字号与紧凑派生值集中到共享样式；仅迁移签名，不扩大值域',
@@ -409,7 +403,6 @@ const FIXED_LEADING_DEBT: Exemption[] = [
   fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/subagents/DetailView.tsx', { 'leading-4': 4, 'leading-5': 6 }),
   fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/subagents/RunList.tsx', { 'leading-4': 3, 'leading-5': 1 }),
   fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/subagents/SubagentChrome.tsx', { 'leading-4': 3, 'leading-5': 1 }),
-  fixedLeadingDebt('src/renderer/features/right-sidebar/plugins/subagents/SubagentToolCard.tsx', { 'leading-4': 6 }),
   fixedLeadingDebt('src/renderer/features/scheduler/components/ScheduleChips.tsx', { 'leading-4': 5 }),
   fixedLeadingDebt('src/renderer/features/skillhub/SkillhubDetailView.tsx', { 'leading-4': 1, 'leading-5': 1 }),
   fixedLeadingDebt('src/renderer/features/skillhub/SkillhubHomeView.tsx', { 'leading-4': 1, 'leading-5': 3, 'leading-6': 1 }),
