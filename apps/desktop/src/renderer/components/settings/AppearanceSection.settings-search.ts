@@ -290,6 +290,14 @@ export const appearanceSettings = defineSettings({
     titleKey: 'settings.streamFade.runningIndicator.label',
     sectionKey: 'settings.sections.streamFade',
     descriptionKey: 'settings.streamFade.runningIndicator.hint',
+    // 颜色控件(色块 + 取色器)随样式切换显示,名称与预设名并入这一项的搜索词。
+    keywordKeys: [
+      'settings.streamFade.sparkleColor.label',
+      'settings.streamFade.orbColor.label',
+      ...['orange', 'crimson', 'ocean', 'aurora', 'violet', 'silver'].map((id) => `settings.streamFade.sparkleColor.presets.${id}`),
+      ...['crimson', 'aurora', 'ocean', 'sunset', 'mint', 'silver'].map((id) => `settings.streamFade.orbColor.presets.${id}`),
+      'settings.streamFade.colorPicker.custom',
+    ],
     aliases: ['orb', 'orb color', 'sparkle color', 'pixel cat', 'thinking animation', '光球', '光球颜色', '闪光颜色', '像素猫', '运行动画', '思考动画'],
     options: [
       { value: 'sparkle', labelKey: 'settings.streamFade.runningIndicator.options.sparkle' },

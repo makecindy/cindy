@@ -91,6 +91,14 @@ function createPreferenceStore<T extends string>(
   const subscribe = (listener: () => void) => {
     listeners.add(listener);
     if (!storageSubscribed) {
+      // 无订阅期间错过了其它窗口的 storage 事件:重新订阅时从存储刷新缓存。
+      if (persistTimer === null) {
+        try {
+          memoryValue = parse(localStorage.getItem(key));
+        } catch {
+          // localStorage 不可用——保留现有内存值。
+        }
+      }
       window.addEventListener('storage', onStorage);
       storageSubscribed = true;
     }
@@ -111,7 +119,9 @@ function usePreference<T extends string>(store: PreferenceStore<T>): [T, (next: 
   const set = useCallback((next: T) => store.write(next), [store]);
   useEffect(() => {
     const sync = () => setValue(store.read());
-    return store.subscribe(sync);
+    const unsubscribe = store.subscribe(sync);
+    sync();
+    return unsubscribe;
   }, [store]);
   return [value, set];
 }

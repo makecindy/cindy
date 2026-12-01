@@ -8319,7 +8319,7 @@ export function RunningStatusBar({
           <RunningIndicator
             variant={indicatorStyle}
             phase={isDone ? 'done' : resolveRunningIndicatorPhase({ status, workflowWaiting, backgroundTasksRunning })}
-            reducedMotion={reducedMotion || (!isDone && backgroundServiceOnly)}
+            reducedMotion={reducedMotion || isHidden || (!isDone && backgroundServiceOnly)}
           />
         )}
         <span

@@ -46,8 +46,9 @@ function useHeldPhase(phase: RunningIndicatorPhase): RunningIndicatorPhase {
   const shownAtRef = useRef(Date.now());
   useEffect(() => {
     if (phase === shown) return;
-    // 完成是这一轮的终点,立即呈现:状态栏完成后只停留约 1 秒就淡出,等不起最短停留。
-    const wait = phase === 'done' ? 0 : PHASE_MIN_HOLD_MS - (Date.now() - shownAtRef.current);
+    // 进入完成立即呈现(状态栏完成后只停留约 1 秒就淡出,等不起最短停留);离开完成 = 新一轮开始,
+    // 也立即切走,否则下一轮已在跑还停在上一轮的对勾。
+    const wait = phase === 'done' || shown === 'done' ? 0 : PHASE_MIN_HOLD_MS - (Date.now() - shownAtRef.current);
     const apply = () => {
       shownAtRef.current = Date.now();
       setShown(phase);
