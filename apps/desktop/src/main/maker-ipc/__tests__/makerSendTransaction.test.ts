@@ -1,3 +1,4 @@
+import * as imPorts from '../../im/shared/runtimePorts.js';
 import { createHash } from 'node:crypto';
 import * as logger from '../../logger.js';
 import { createImageCacheStore } from '../../imageCacheStore.js';
@@ -528,7 +529,7 @@ it('keeps the Telegram answer destination across successive question turns', asy
 
 // Unit regression: a guest answer in an idle Full Access task must receive the
 // original sealed policy and the same temporary runtime mode as its IM turn.
-it.each(['done', 'rejected', 'thrown', 'user-change'])('reapplies guest policy and cleans up on %s', async (outcome) => {
+it.each(['done', 'rejected', 'thrown', 'user-change', 'feishu-card'])('reapplies guest policy and cleans up on %s', async (outcome) => {
   const { deps, session } = createDeps();
   let mode = { mode: 'bypassPermissions', generation: 0 };
   const listeners = new Set<(event: AgentEvent) => void>();
@@ -558,20 +559,27 @@ it.each(['done', 'rejected', 'thrown', 'user-change'])('reapplies guest policy a
   Object.defineProperty(session, 'stablePermissionModeState', { get: () => mode });
   const policy = { origin: { kind: 'im', channel: 'telegram' }, confirmationSurface: 'desktop' } as const;
   const origin = telegramQuestionOrigin(() => {}, { session: session as unknown as Session, policy: policy as never });
+  const isCard = outcome === 'feishu-card';
+  const imMaker = isCard ? vi.spyOn(imPorts, 'getImMaker').mockReturnValue({
+    getSession: () => session,
+  } as unknown as ReturnType<typeof imPorts.getImMaker>) : undefined;
   vi.mocked(session.send).mockImplementation(async (_message, options) => {
     await options?.afterTurnReserved?.();
     expect(mode.mode).toBe('auto');
-    expect(options?.turnPermissionPolicy).toBe(policy);
+    if (isCard) expect(options?.turnPermissionPolicy).toMatchObject({
+      origin: { kind: 'im', channel: 'feishu' }, autoReviewContext: { requesterAuthority: 'guest', source: 'group' },
+    });
+    else expect(options?.turnPermissionPolicy).toBe(policy);
     if (outcome === 'thrown') throw new Error('provider refused');
     if (outcome === 'rejected') return { accepted: false, reason: 'cancelled-before-dispatch' };
     options?.onDispatching?.();
     return { accepted: true };
   });
   const tx = createMakerSendTransaction(deps);
-  const answer = tx.sendToAgentAccepted(session.id, 'guest answer', undefined, { [TELEGRAM_QUESTION_ORIGIN]: origin });
+  const answer = tx.sendToAgentAccepted(session.id, 'guest answer', undefined, isCard ? { feishuGuestScope: 'mutating' } : { [TELEGRAM_QUESTION_ORIGIN]: origin });
   if (outcome === 'thrown') await expect(answer).rejects.toThrow('provider refused');
   else await answer;
-  if (outcome === 'done' || outcome === 'user-change') {
+  if (outcome === 'done' || outcome === 'user-change' || isCard) {
     for (const listener of [...listeners]) listener({ type: 'done', data: {} } as AgentEvent);
     expect(release).not.toHaveBeenCalled();
     // A prior answer shares this exact origin. Neither a provider's old generation
@@ -593,6 +601,7 @@ it.each(['done', 'rejected', 'thrown', 'user-change'])('reapplies guest policy a
     if (outcome === 'user-change') mode = { mode: 'ask', generation: mode.generation + 1 };
     for (const listener of [...listeners]) listener({ type: 'done', data: {}, turnOrigin: origin, sessionTurnGeneration: 2, sessionInstanceId: session.instanceId });
   }
+  imMaker?.mockRestore();
   await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
   expect(mode.mode).toBe(outcome === 'user-change' ? 'ask' : 'bypassPermissions');
 });

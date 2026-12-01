@@ -173,13 +173,13 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     ...ports.feishuCompanions, owner, root: ports.ownerRoot, maker, check: assertCurrent, created: ports.sessionCreated,
     patch: (id, fields) => ports.publish({ type: 'session_changed', sessionId: id, patch: fields }),
   });
-  const unbindCardInput = bindFeishuCardInput(async (id, clientId, text, check, botId) => {
+  const unbindCardInput = bindFeishuCardInput(async (id, clientId, text, check, botId, guestScope) => {
     const home = botId ? await ports.feishuCompanions?.cardHome(botId) : null;
     if (home === 'elsewhere') throw new Error('CARD_HOME_MOVED');
     if (botId && !home) throw new Error('COMPANION_UNAVAILABLE');
     const validate = () => { assertCurrent(); check(); home?.assertCurrent(); };
     validate();
-    return input.enqueueFeishuCard(id, { clientId, text }, validate);
+    return input.enqueueFeishuCard(id, { clientId, text }, validate, guestScope);
   });
   const unbind = bindImRuntimePorts({
     companionRoutes: feishuRoutes?.personal,

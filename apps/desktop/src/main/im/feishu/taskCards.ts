@@ -16,6 +16,8 @@ export interface CardRoute {
   scopeId: string;
   bindingId: string;
   respondent: string;
+  /** Verified by the personal connection or the current official binding. */
+  ownerOpenId?: string;
   group: boolean;
   conversation: string;
   /** Identifies a bound companion even when the task is its canonical session. */
@@ -141,7 +143,7 @@ export async function operateTaskCard(sessionId: string, caller: CardCaller, inp
   });
 }
 
-export type DeliverCardInput = (sessionId: string, clientId: string, text: string, check: () => void, companion: string | null) => Promise<void>;
+export type DeliverCardInput = (sessionId: string, clientId: string, text: string, check: () => void, companion: string | null, guestScope?: 'mutating' | 'destructive') => Promise<void>;
 let deliver: DeliverCardInput | undefined;
 export function bindFeishuCardInput(fn: DeliverCardInput) {
   deliver = fn;
@@ -197,7 +199,10 @@ export async function receiveTaskCard(event: Incoming, authorized: (row: CardRec
     const payload = item.payload!;
     const clientId = 'feishu-card-' + hash(row.cardId, item.id);
     try {
-      await deliver(row.sessionId, clientId, JSON.stringify({ type: 'feishu.card.submit', ...payload }), check, row.route.companion);
+      const ownerOpenId = row.route.ownerOpenId ?? (row.route.channel === 'official' ? row.route.respondent : undefined);
+      const guestScope = row.route.group && payload.actorOpenId !== ownerOpenId
+        ? row.route.companion ? 'destructive' : 'mutating' : undefined;
+      await deliver(row.sessionId, clientId, JSON.stringify({ type: 'feishu.card.submit', ...payload }), check, row.route.companion, guestScope);
     } catch (error) {
       if (error instanceof Error && error.message === 'CARD_HOME_MOVED') {
         // A verified handoff invalidates this card permanently, even if the companion later returns.

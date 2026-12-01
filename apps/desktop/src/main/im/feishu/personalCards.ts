@@ -114,7 +114,7 @@ export async function runFeishuCard(input: CardInput, session: FeishuBotHostSess
     if (connections.get(im) !== binding || im.getBotAppId() !== scopeId || im.getOwnerOpenId() !== ownerId ||
         bindingId(im, binding.id) !== grant || binding.companion() !== companion || readChannelToolScope(session) !== scope) throw new Error('CARD_ROUTE_CHANGED');
   };
-  const route = { channel: 'personal' as const, scopeId, respondent, bindingId: grant,
+  const route = { channel: 'personal' as const, scopeId, respondent, ownerOpenId: ownerId, bindingId: grant,
     companion, group: scope?.chatKind === 'group', conversation: scope?.laneUserId ?? ownerId };
   return operateTaskCard(session.sessionId, { route, requestId: scope?.inputClientId ?? session.sessionId, assertCurrent,
     apply: (state, req, save) => applyCardKit(im, { chatId: scope?.chatId ?? ownerId,

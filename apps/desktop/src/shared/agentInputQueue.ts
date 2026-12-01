@@ -319,6 +319,8 @@ export interface AgentInputQueuedMessage {
   autoReviewUserText?: string | AgentRequestReceipt;
   /** Host-owned text-only input; retained by queue persistence and retry. */
   toolsDisabled?: boolean;
+  /** Host-verified Feishu group input. Rebuild its restrictive policy when the turn actually runs. */
+  feishuGuestScope?: 'mutating' | 'destructive';
   clientId: string;
   /** Opt-in: a cancelled delivery ID must never become a fresh enqueue on reconnect. */
   durableDelivery?: true;
