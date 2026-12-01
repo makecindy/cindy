@@ -771,9 +771,9 @@ Worker turn 被 vendor 报终止型 error，但 interrupted-turn auto-resume 仍
 13. **出错的 Worker 原地恢复，过期的异常终止回报不再唤醒 Lead（状态：不变量，2026-11-11）**<br>
     起因：五个 Worker 同时撞上用量上限，Lead 把它们全部归档重建（丢了上下文，还撞上名字冲突），
     剩下四条「异常终止」回报又逐条唤醒 Lead，各跑一轮只为确认「旧通知，忽略」。宿主做两件事：
-    - Worker 已接受派活、运行时事件流却在终态前意外结束时，宿主按已有的中断续跑预算退避，在同一任务里发“继续”。
-      直投派活按运行时实例、轮次与输入取消信号识别；队列派活沿用已落库的输入。即使未观察到工具结果也只发续跑指令，
-      避免重投可能已执行的派活。用户停止、已有明确错误和重试预算耗尽仍沿用原有处置。
+    - Worker 已接受派活后遇到可恢复中断（运行时事件流在终态前意外结束、SSE 断流、网络/过载/重连卡死、智能路由或供应商组可切换失败）时，
+      无论队列派活还是空闲直投（含刚插话尚未落库窗口），Desktop 与 Node Host 均按已有的中断续跑 / 路由接替预算退避并原地恢复；
+      意外流 EOF 即使未观察到工具结果也只发续跑指令，避免重投可能已执行的派活。用户停止、明确非可恢复错误（含非路由/非池的账号限额）与重试预算耗尽仍沿用原有处置。
     - **回报里写明可以原地继续**：`bridgeWorkerCompletion` 在异常终止回报正文之后附一段 Host note
       （`buildWorkerFailureRecoveryNote`）：Worker 的对话、工作目录与未提交改动都在，状态为 `error`；
       继续就向同一个 Worker `send_to_worker`，用量上限或模型不可用时先用 `cindy_orca` 的
@@ -906,9 +906,12 @@ Worker turn 被 vendor 报终止型 error，但 interrupted-turn auto-resume 仍
    自己的任务提醒：仅任务提醒为 `error` 时显示红色描边与 ERR 徽章；关闭错误后即使运行状态
    仍为 `error`，列表及头像也同步清除错误表达。没有错误时，
    Worker 有未处理交互（AskUserQuestion / 权限 / 计划审阅 / 插件设置 / 代输入）或任务为
-   `awaiting` 时，在头像右上显示蓝点，切到 Worker 再切走也保留，直到交互处理完且任务
+   `awaiting` 时显示蓝点，切到 Worker 再切走也保留，直到交互处理完且任务
    awaiting 消失；完成未读绿点仍只在未选中时显示。优先级为
    出错 > 等待确认 > 完成未读。折叠入口也提示被隐藏 Worker 的错误或等待确认，不汇总完成。
+   下拉列表和平铺标签把蓝点、绿点放在行尾，远程供应商的小天线始终显示在左侧 Agent 图标上。
+   鼠标悬停或键盘焦点进入行或标签时，行尾改为显示操作按钮；悬停标签打开的详情仍显示提醒点。
+   见 [`WorkerAttentionDot` 和 `WorkerSummary`](../../apps/desktop/src/renderer/features/cc-agent/RolePillDropdown.tsx)。
    「运行设备」Worker、远程 Worker 或远程 Lead 下的 Worker 无法读取本机任务提醒，
    保留运行状态为 `error` 的既有表达；远程供应商不改变任务所在电脑，不属于这一兜底范围。
    `orcaWorkerTaskAttention.ts` 统一为列表、协同 tab、Lead 行及 Dock 派生任务提醒；列表

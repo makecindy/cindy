@@ -546,10 +546,18 @@ describe('codexHttpBridge', () => {
         expect(response.status).toBe(200);
         await response.text();
       }
+      // Stale session within the cap is reclaimed on the periodic idle sweep.
       await open();
       vi.setSystemTime(Date.now() + 30 * 60_000);
+      await open();
+      expect(bridge.mcpSessionCount()).toBe(2);
+      vi.advanceTimersByTime(5 * 60_000);
+      expect(bridge.mcpSessionCount()).toBe(1);
+
+      // Opening past the orphan cap enforces the 256 ceiling immediately and stays bounded across sweeps.
+      vi.setSystemTime(Date.now() + 30 * 60_000);
       for (let i = 0; i < 257; i++) await open();
-      expect(bridge.mcpSessionCount()).toBe(258);
+      expect(bridge.mcpSessionCount()).toBe(256);
       vi.advanceTimersByTime(5 * 60_000);
       expect(bridge.mcpSessionCount()).toBe(256);
     } finally {
@@ -2370,5 +2378,111 @@ describe('codexHttpBridge', () => {
     expect(r5.status).toBe(200);
     await r5.text();
     expect(sid2).not.toBe(sid3);
+  });
+
+  // Regression: orphan transport cap previously applied only per server during the 5-minute sweep,
+  // allowing N servers × 256 orphan McpServer instances to accumulate across the bridge.
+  // Production entries: HTTP initialize + POST tools/call across multiple servers on startCodexHttpBridge.
+  it('enforces a global orphan transport cap across servers without evicting in-flight tool calls', async () => {
+    let releaseSlow!: () => void;
+    let notifySlowStarted!: () => void;
+    const slowStarted = new Promise<void>((resolve) => {
+      notifySlowStarted = resolve;
+    });
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    const createSlowOrphanServer = (): McpServer => {
+      const server = new McpServer({ name: 'cindy_orphan_slow', version: '1.0.0' });
+      server.tool('slow_op', 'Wait until released.', {}, async () => {
+        notifySlowStarted();
+        await slowGate;
+        return { content: [{ type: 'text' as const, text: 'orphan-slow-done' }] };
+      });
+      return server;
+    };
+
+    bridge = await startCodexHttpBridge({
+      serverFactories: {
+        server_a: createSlowOrphanServer,
+        server_b: createTestServer,
+        server_c: createTestServer,
+      },
+      maxTotalOrphanTransports: 3,
+      logger: noopLogger(),
+    });
+    const headers = {
+      accept: 'application/json, text/event-stream',
+      'content-type': 'application/json',
+      authorization: `Bearer ${bridge.token}`,
+    };
+    const initOrphan = async (serverName: string) => {
+      const resp = await fetch(bridge!.url(serverName), {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2024-11-05',
+            capabilities: {},
+            clientInfo: { name: 'codex', version: '1.0.0' },
+          },
+        }),
+      });
+      expect(resp.status).toBe(200);
+      const sid = resp.headers.get('mcp-session-id') ?? '';
+      await resp.text();
+      return sid;
+    };
+
+    // Initialize 3 orphan transports across 3 servers (reaching global cap = 3).
+    const sidA = await initOrphan('server_a');
+    const sidB = await initOrphan('server_b');
+    await initOrphan('server_c');
+    expect(bridge.mcpSessionCount()).toBe(3);
+
+    // Keep the oldest orphan transport (sidA) busy with an in-flight tool call.
+    const slowCall = fetch(bridge.url('server_a'), {
+      method: 'POST',
+      headers: { ...headers, 'mcp-session-id': sidA },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'slow_op', arguments: {} },
+      }),
+    });
+    await slowStarted;
+
+    // Adding a 4th orphan on server_c must stay within global cap=3 by evicting idle sidB,
+    // leaving busy sidA intact and the new transport usable.
+    const sidC2 = await initOrphan('server_c');
+    expect(bridge.mcpSessionCount()).toBe(3);
+
+    const evictedCheck = await fetch(bridge.url('server_b'), {
+      method: 'POST',
+      headers: { ...headers, 'mcp-session-id': sidB },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} }),
+    });
+    expect(evictedCheck.status).toBe(404);
+    await evictedCheck.text();
+
+    const activeNewCheck = await fetch(bridge.url('server_c'), {
+      method: 'POST',
+      headers: { ...headers, 'mcp-session-id': sidC2 },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/list', params: {} }),
+    });
+    expect(activeNewCheck.status).toBe(200);
+    await activeNewCheck.text();
+
+    // Release slow call on sidA; it finishes cleanly.
+    releaseSlow();
+    const slowResp = await slowCall;
+    expect(slowResp.status).toBe(200);
+    expect(await readRpcResponse(slowResp)).toMatchObject({
+      result: { content: [{ type: 'text', text: 'orphan-slow-done' }] },
+    });
   });
 });

@@ -14,6 +14,12 @@ export class SidebarWindowExpansion {
   // Keep this across sidebar toggles, but let destroyed windows release it.
   private readonly lastExpandedWidth = new WeakMap<BrowserWindow, number>();
 
+  /** Read the unexpanded window geometry without mutating expansion state. */
+  getStandaloneBounds(win: BrowserWindow, screenApi?: WorkAreaScreen): Rectangle {
+    const state = this.expanded.get(win);
+    return state ? standaloneTarget(state, win.getBounds(), screenApi) : win.getBounds();
+  }
+
   /**
    * Persist the standalone rectangle even while the combined window is open.
    * `getLiveBounds` stays the real window so Snap / work-area fill detection still
@@ -79,7 +85,9 @@ function standaloneTarget(
   };
   // Closing and saving must agree even after a drag, resize or display removal.
   // Preserve intentionally off-screen baselines; only repair formerly contained ones.
-  const home = screenApi?.getDisplayMatching(target).workArea;
+  const home = typeof screenApi?.getDisplayMatching === 'function'
+    ? screenApi.getDisplayMatching(target).workArea
+    : undefined;
   return screenApi && home && state.contained && !rectInsideWorkArea(target, home)
     ? placeOntoLiveDisplay(target, target, screenApi)
     : target;

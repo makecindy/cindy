@@ -235,6 +235,36 @@ export interface GhostToolDecl {
   approval?: 'auto' | 'each-call';
 }
 
+/** Explicitly selected values the plugin lets an Agent inspect or change. */
+export interface GhostAgentSetting {
+  key: string;
+  scope: 'device' | 'account';
+  readTool: string;
+  updateTool?: string;
+}
+
+export function parseGhostAgentSettings(value: unknown, tools: readonly GhostToolDecl[] | undefined): GhostAgentSetting[] | undefined {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 64) return undefined;
+  const names = new Set(tools?.map(tool => tool.name));
+  const settings = new Map<string, GhostAgentSetting>();
+  for (const item of value) {
+    if (!isPlainObject(item) || typeof item.key !== 'string' ||
+        !/^[a-z][a-z0-9_-]{0,63}$/.test(item.key) || settings.has(item.key) ||
+        (item.scope !== 'device' && item.scope !== 'account') ||
+        typeof item.readTool !== 'string' || !names.has(item.readTool) ||
+        (item.updateTool !== undefined && (typeof item.updateTool !== 'string' ||
+          item.updateTool === item.readTool || !names.has(item.updateTool)))) return undefined;
+    settings.set(item.key, {
+      key: item.key, scope: item.scope, readTool: item.readTool,
+      ...(typeof item.updateTool === 'string' ? { updateTool: item.updateTool } : {}),
+    });
+  }
+  const readers = new Set([...settings.values()].map(item => item.readTool));
+  return [...settings.values()].some(item => item.updateTool && readers.has(item.updateTool))
+    ? undefined
+    : [...settings.values()];
+}
+
 /**
  * Card 槽能力详单。card 槽默认仅允许渲染静态/交互卡片(含按钮动作);
  * externalLinks: true 额外允许卡片声明 data-ghost-link 外链,点击经宿主
@@ -250,7 +280,7 @@ export interface GhostCardNeeds {
  * 声明 `agent` 默认只允许消费宿主在真实用户点击插件卡片时签发的
  * 一次性通行票；可选加档由 Desktop 如实展示，并由 Host 在运行时守门。
  */
-export const GHOST_HOST_TOOL_GROUPS = ['history', 'control', 'handoff', 'settings', 'scheduler', 'terminal', 'files', 'storage', 'browser', 'computer', 'ssh', 'docs', 'discovery', 'usage'] as const;
+export const GHOST_HOST_TOOL_GROUPS = ['history', 'control', 'handoff', 'settings', 'scheduler', 'terminal', 'files', 'storage', 'browser', 'computer', 'ssh', 'docs', 'discovery', 'usage', 'github'] as const;
 export type GhostHostToolGroup = (typeof GHOST_HOST_TOOL_GROUPS)[number];
 
 /** Unknown groups survive normalization but never become runtime authority. */
@@ -1073,6 +1103,7 @@ export interface GhostManifest {
   card?: GhostCardNeeds;
   /** 注册给 agent 的工具声明；字段本身就是能力声明。 */
   tools?: GhostToolDecl[];
+  agentSettings?: GhostAgentSetting[];
   /**
    * Cindy 代办能力。v2 的旧字段名 model 在兼容校验层收入本字段。
    */
@@ -4205,6 +4236,9 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
         ? { card: card ?? {} }
         : {}),
       ...(tools !== undefined ? { tools } : {}),
+      ...(prepared.schemaVersion === 3 && raw.agentSettings !== undefined
+        ? { agentSettings: parseGhostAgentSettings(raw.agentSettings, tools) }
+        : {}),
       ...(raw.mail === true ? { mail: true as const } : {}),
       ...(reader ? { mailReader: { ...reader, tool: reader.tool as string, hosts: [...new Set(reader.hosts as string[])] } } : {}),
       ...(cindy !== undefined ? { cindy } : {}),

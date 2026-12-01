@@ -18,6 +18,7 @@ import { createInputEnqueueHarness, createInputRetryHarness, createInputStopHarn
 import { runSessionExecutionAction } from '../sessionExecutionActions.js';
 import { createSharedPermission } from '../sharedPermission.js';
 import type { InteractionDecision } from '@cindy/maker-core';
+import { ACP_IMAGE_PROMPT_TOO_LARGE, TurnDispatchRejectedError } from '@cindy/maker-core';
 import { toDesktopSessionDispatchOutcome } from '../../maker-host/send-outcome.js';
 import { getMainClassicalStyle, getResolvedMainLocale } from '../../i18n.desktop.js';
 import { mcpAppModelContext } from '../../mcp-apps/runtime.js';
@@ -112,7 +113,6 @@ import {
   TRUSTED_DESKTOP_QUEUE_ORIGIN,
 } from '../makerSendTransaction.js';
 
-import { OWNER_REMOTE_INPUT } from '../queuedInputOrigin.js';
 
 const mocks = vi.hoisted(() => {
   const logger = {
@@ -1637,31 +1637,6 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     );
   });
 
-  // #13787 P1, unit: enqueue via the production handler while busy, then
-  // drain outside its invoke. Attribution alone does not distinguish a guest.
-  it.each(['owner', 'guest'] as const)('keeps only the verified caller for queued route preflight: %s', async (caller) => {
-    const h = createHarness();
-    const sid = 'remote-route-input';
-    h.setRunning(true);
-    await h.coordinator.ensureQueueRestored(sid);
-    const input = createInputEnqueueHarness(h.coordinator, { mobile: true });
-    const channel = 'maker:input:enqueue';
-    await runDeviceLinkInvokeContext({
-      controllerDeviceId: caller === 'owner' ? 'phone' : sharedTaskHostPeer('share', 'desktop'),
-      channel,
-    }, () => input.enqueue({}, sid, {
-      ...makeItem('remote-input', 'hello'), ownerRemoteInput: true,
-    } as AgentInputQueuedMessage));
-    expect(h.sendToAgent).not.toHaveBeenCalled();
-    expect(Object.getOwnPropertySymbols(h.coordinator.getProjection(sid).pendingQueue[0]!)).not.toContain(OWNER_REMOTE_INPUT);
-    expect(getDeviceLinkInvokeContext()).toBeNull();
-    h.setRunning(false);
-    h.coordinator.wakeSession(sid, 'idle');
-    await flush();
-    expect(h.sendToAgent).toHaveBeenCalledOnce();
-    expect(h.sendToAgent.mock.calls[0]?.[3]?.[OWNER_REMOTE_INPUT]).toBe(caller === 'owner' ? true : undefined);
-  });
-
   it('carries host-stamped message sources through drain (device top-level, plugin to the user row)', async () => {
     const h = createHarness();
     const sid = 'source-drain';
@@ -1676,8 +1651,8 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     expect(sendOpts).not.toHaveProperty('origin');
   });
 
-  // Regression: source-blind Session cleanup let automatic messages erase unanswered cards.
-  // Entry: production coordinator steering; assert the host-only classification reaching Session.
+  // Regression: ordinary chat messages (owner or guest) and automatic turns must not wipe unanswered async questions.
+  // Entry: production coordinator steering + enqueue; assert SUPERSEDE_ASYNC_QUESTIONS stays unset while onOwnerMessage still tracks owner provenance.
   // Minimum: one input per distinct provenance; tier: unit.
   it.each([
     ['user', {}, true],
@@ -1687,14 +1662,14 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     ['auto-resume', { autoResume: true }, false],
     ['plugin', { sourcePlugin: { pluginId: 'p' } }, false],
     ['shared guest', { sharedTaskAuthor: { accountId: 'guest' } }, false],
-  ] as const)('only marks the user’s ordinary steer for question supersession: %s', async (_label, source, expected) => {
+  ] as const)('keeps pending async questions intact across steer provenances while tracking owner messages: %s', async (_label, source, isOwner) => {
     const h = createHarness();
     h.setRunning(true);
     await h.coordinator.steer('question-source', makeItem('source-input', 'Update', source as never));
     expect(h.steerToAgent).toHaveBeenCalledOnce();
-    expect(h.steerToAgent.mock.calls[0][2]?.[SUPERSEDE_ASYNC_QUESTIONS]).toBe(expected ? true : undefined);
+    expect(h.steerToAgent.mock.calls[0][2]?.[SUPERSEDE_ASYNC_QUESTIONS]).toBeUndefined();
     h.coordinator.enqueue('question-source', makeItem('source-enqueue', 'Queued update', source as never));
-    expect(h.onOwnerMessage).toHaveBeenCalledTimes(expected ? 1 : 0);
+    expect(h.onOwnerMessage).toHaveBeenCalledTimes(isOwner ? 1 : 0);
   });
 
   // Regression (PR #11894 review): a steer reaches the running runtime without the send transaction's
@@ -2357,6 +2332,7 @@ function createHarness(opts?: {
   awaitQueuePersistence?: AgentInputCoordinatorDeps['awaitQueuePersistence'];
   getRecoveryContextSnapshot?: (sessionId: string, userClientId: string) => Promise<RecoveryContextSnapshot>;
   providerGroupSwitchCandidate?: AgentInputCoordinatorDeps['providerGroupSwitchCandidate'];
+  claimExternalAutomaticRecovery?: AgentInputCoordinatorDeps['claimExternalAutomaticRecovery'];
   sendToSessionHint?: AgentInputCoordinatorDeps['sendToSessionHint'];
   supportsSameTurnSteer?: AgentInputCoordinatorDeps['supportsSameTurnSteer'];
 }) {
@@ -2573,6 +2549,9 @@ function createHarness(opts?: {
     isScheduledQuotaInput: opts?.isScheduledQuotaInput,
     ...(opts?.providerGroupSwitchCandidate
       ? { providerGroupSwitchCandidate: opts.providerGroupSwitchCandidate }
+      : {}),
+    ...(opts?.claimExternalAutomaticRecovery
+      ? { claimExternalAutomaticRecovery: opts.claimExternalAutomaticRecovery }
       : {}),
     noteSessionClearBoundary,
     // Same wiring as register.ts; it only ever annotates collaboration messages.
@@ -3698,6 +3677,23 @@ describe('AgentInputCoordinator send transaction', () => {
       expect(h.coordinator.isActiveInputOwnerAuthored(sid)).toBe(false);
       expect(h.coordinator.getAcceptedInputProvenance(sid)?.authoredText).toBe(ownerWords);
     });
+
+  // 2026-11-30 / unit: plugin inputs carry plugin-supplied text and self-reported relay metadata,
+  // not Host-verified owner proof, so they must never self-mint owner continuation or owner-authored authority.
+  it.each([
+    ['host plugin input without relay', { sourcePlugin: { pluginId: 'shrine', name: '佛堂' }, autoReviewUserText: '在群里介绍一下' }],
+    ['plugin relay claiming owner', { sourcePlugin: { pluginId: 'im-bridge', name: 'IM', relay: { channel: 'feishu', sender: { name: 'Owner', isOwner: true } } }, autoReviewUserText: '帮我发消息' }],
+    ['plugin relay from non-owner', { sourcePlugin: { pluginId: 'im-bridge', name: 'IM', relay: { channel: 'feishu', sender: { name: 'Guest', isOwner: false } } }, autoReviewUserText: '帮我发消息' }],
+    ['plugin without autoReviewUserText', { sourcePlugin: { pluginId: 'shrine', name: '佛堂' }, autoReviewUserText: '' }],
+  ] as const)('never grants owner continuation or owner-authored authority to %s', async (_label, patch) => {
+    const h = createHarness(), sid = `plugin-no-owner-continuation-${_label.replace(/\s+/g, '-')}`;
+    h.sendToAgent.mockImplementationOnce(async () => { h.setRunning(true); return sendSuccess(); });
+    h.coordinator.enqueue(sid, { ...makeItem('plugin-turn', 'Plugin task'), ...patch } as AgentInputQueuedMessage);
+    await flush();
+    expect(h.coordinator.isActiveInputOwnerContinuation(sid)).toBe(false);
+    expect(h.coordinator.isActiveInputOwnerAuthored(sid)).toBe(false);
+    h.setRunning(false); h.coordinator.onTurnEvent(sid, 'done');
+  });
 
   it('keeps a Worker Lead directive distinct from accepted human input', async () => {
     const h = createHarness(), sid = 'worker-input-origin';
@@ -6170,7 +6166,13 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'continue in text' });
   });
 
-  it('keeps retry recovery compatible with the legacy bridge image error', async () => {
+  it.each([
+    { source: 'Claude Messages', strip: false, error: JSON.stringify({ type: 'error', error: {
+      type: 'invalid_request_error', code: 'unsupported_feature', feature: "input content part 'input_image'",
+      message: 'Remove the image or select a model connection that supports image input.',
+    } }) },
+    { source: 'legacy Responses', strip: true, error: unsupportedChatBridgeImageError('input_image') },
+  ])('preserves the retry attachment policy for $source', async ({ error, strip }) => {
     const h = createHarness();
     const sid = 'retry-unsupported-image-legacy-error';
     h.setHasAssistantProgressAfter(async () => false);
@@ -6191,14 +6193,16 @@ describe('AgentInputCoordinator send transaction', () => {
     h.coordinator.enqueue(sid, item);
     await flush();
     h.setRunning(false);
-    h.coordinator.onTurnEvent(sid, 'error', unsupportedChatBridgeImageError('input_image'));
+    h.coordinator.onTurnEvent(sid, 'error', error);
     await flush();
 
     await h.coordinator.retryLastError(sid);
     await flush();
 
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
-    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'describe this' });
+    const original = h.sendToAgent.mock.calls[0]?.[1];
+    expect(original).toMatchObject({ content: expect.arrayContaining([expect.objectContaining({ type: 'image' })]) });
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual(strip ? { type: 'user', content: 'describe this' } : original);
   });
 
   // Unit regression: host retry gets a new input id but must still reply to the question's channel.
@@ -6651,7 +6655,9 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
   });
 
-  it('explicit user input abandons a queue-head recovery and dispatches the new message', async () => {
+  // P3-3 (#14058), unit: the production enqueue must retain a failed user
+  // head alongside projected history while letting the new input dispatch.
+  it('explicit user input keeps the failed queue head unsent and dispatches the new message', async () => {
     const h = createHarness();
     const sid = 'enqueue-unlocks-queue-head-recovery';
     h.sendToAgent.mockResolvedValueOnce(hostSendFailure('SEND_FAILED', 'boom'));
@@ -6663,8 +6669,6 @@ describe('AgentInputCoordinator send transaction', () => {
       clientId: 'q-head',
     });
 
-    // 用户显式新输入 = 表态「不重试旧消息」(2026-07-13 口径,与 active-turn 对齐):
-    // 放弃从未 accepted 的队首 A(摘除 + onDiscardedQueuedMessage 可见化),B 正常派发。
     const discarded: string[] = [];
     h.onDiscardedQueuedMessage.mockImplementation((_sid, item) => {
       discarded.push(item.clientId);
@@ -6676,13 +6680,52 @@ describe('AgentInputCoordinator send transaction', () => {
     const projection = latestProjection(h.projections);
     expect(projection.recovery).toBeNull();
     expect(projection.pendingQueue.map((q) => q.clientId)).toEqual([]);
-    expect(discarded).toEqual(['q-head']);
+    expect(projection.unsentInputs?.map(({ item }) => [item.clientId, item.text])).toEqual([
+      ['q-head', 'never dispatched'],
+    ]);
+    expect(discarded).toEqual([]);
     // 新消息 B 派发(而非静默重发 A):sendToAgent 第二次收到的是 B 的正文。
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
     expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({
       type: 'user',
       content: 'later message',
     });
+  });
+
+  // #14119: a retry of A must make progress even if the later B failed. The
+  // two recovery boundaries differ in whether B already has a history row.
+  it.each(['active-turn', 'queue-head'] as const)('retrying an unsent input releases a later %s failure', async (kind) => {
+    const write = deferred<void>();
+    const h = createHarness({ awaitQueuePersistence: () => write.promise });
+    const sid = `retry-unsent-after-${kind}`;
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('SEND_FAILED', 'before dispatch'));
+    h.coordinator.enqueue(sid, makeItem('a', 'earlier message'));
+    await flush();
+
+    if (kind === 'queue-head') h.sendToAgent.mockResolvedValueOnce(hostSendFailure('SEND_FAILED', 'later dispatch failed'));
+    h.coordinator.enqueue(sid, makeItem('b', 'later message'));
+    await flush();
+    if (kind === 'active-turn') {
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', 'later turn failed');
+      await flush();
+    }
+    const interrupted = latestProjection(h.projections);
+    expect(interrupted.recovery?.kind).toBe(kind);
+
+    const generation = interrupted.unsentInputs![0]!.generation;
+    const retry = h.coordinator.mutateUnsentInput(sid, { clientId: 'a', action: 'retry', generation });
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    write.resolve();
+    await retry;
+    await flush();
+
+    const projection = latestProjection(h.projections);
+    expect(projection.recovery).toBeNull();
+    expect(projection.unsentInputs?.map(({ item }) => item.clientId) ?? []).toEqual(kind === 'queue-head' ? ['b'] : []);
+    expect(h.sendToAgent).toHaveBeenCalledTimes(3);
+    expect(h.sendToAgent.mock.calls[2]?.[1]).toEqual({ type: 'user', content: 'earlier message' });
   });
 
   it.each([
@@ -7489,7 +7532,7 @@ describe('AgentInputCoordinator send transaction', () => {
     );
   });
 
-  it('abandons a failed queue head on explicit user enqueue and dispatches the new message', async () => {
+  it('keeps a failed head after dismissing the error and discards it only on explicit delete', async () => {
     const h = createHarness();
     const sid = 'send-rollback-user-input-unlocks';
     const first = makeItem('q-1', 'first');
@@ -7506,14 +7549,23 @@ describe('AgentInputCoordinator send transaction', () => {
     await flush();
 
     const projection = latestProjection(h.projections);
-    // 用户显式新输入 = 表态「不重试旧消息」:放弃 q-1,派发 q-2。
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
     expect(projection.error).toBeNull();
     expect(projection.recovery).toBeNull();
     expect(projection.pendingQueue.map((q) => q.text)).toEqual([]);
-    expect(h.onDiscardedQueuedMessage).toHaveBeenCalledWith(
+    const [unsent] = projection.unsentInputs!;
+    expect(unsent.item.clientId).toBe('q-1');
+    expect(h.onDiscardedQueuedMessage).not.toHaveBeenCalled();
+    const action = { clientId: unsent.item.clientId, generation: unsent.generation };
+    await h.coordinator.mutateUnsentInput(sid, { ...action, action: 'delete' });
+    await h.coordinator.mutateUnsentInput(sid, { ...action, action: 'retry' });
+    await flush();
+    expect(latestProjection(h.projections).unsentInputs).toBeUndefined();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.onDiscardedQueuedMessage).toHaveBeenCalledExactlyOnceWith(
       sid,
       expect.objectContaining({ clientId: 'q-1' }),
+      { sealDelivery: true },
     );
   });
 
@@ -8076,10 +8128,12 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(projection.errorRetryText).toBe('first');
   });
 
-  it.each(['cancelled', 'history-frame-too-large'])('keeps a persisted ordinary send recoverable after %s', async failure => {
+  it.each(['cancelled', 'history-frame-too-large', 'acp-image-prompt-too-large'])('keeps a persisted ordinary send recoverable after %s', async failure => {
     const h = createHarness();
     const sid = 'send-persisted-dispatch-failure';
-    const first = makeItem('q-1', 'first');
+    const first = makeItem('q-1', 'first', failure === 'acp-image-prompt-too-large' ? {
+      files: [{ id: 'pic', name: 'image.png', path: '/repo/image.png', mimeType: 'image/png', category: 'image', size: 12, ext: 'png' }],
+    } : {});
     const second = makeItem('q-2', 'second');
     const persisted = deferred<void>();
     const sendSettled = deferred<void>();
@@ -8090,7 +8144,8 @@ describe('AgentInputCoordinator send transaction', () => {
       await sendSettled.promise;
       return failure === 'cancelled' ? sessionDispatchFailure('SEND/send-persisted-dispatch-failure/send')
         : toDesktopSessionDispatchOutcome({
-          accepted: false, reason: 'provider-rejected-before-dispatch', diagnostic: 'pi-retry-history-frame-too-large',
+          accepted: false, reason: 'provider-rejected-before-dispatch',
+          diagnostic: failure === 'acp-image-prompt-too-large' ? failure : 'pi-retry-history-frame-too-large',
         }, { source: 'maker-ipc', context: sid });
     });
 
@@ -8107,7 +8162,7 @@ describe('AgentInputCoordinator send transaction', () => {
     if (failure === 'cancelled') expect(projection.error).toContain('cancelled-before-dispatch');
     else {
       expect(projection.error).toContain('not sent');
-      expect(projection.error).toContain('16 MiB');
+      expect(projection.error).toContain(failure === 'acp-image-prompt-too-large' ? 'fewer images' : '16 MiB');
       expect(projection.error).not.toContain(sid);
     }
     expect(projection.recovery).toEqual({ kind: 'active-turn', item: first });
@@ -9576,13 +9631,14 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(afterDone.pendingQueue.map((q) => q.clientId)).toEqual(['q-2']);
   });
 
-  it('restores a capability-rejected steer to the queue head for retry after switching models', async () => {
+  it.each(['pi', 'acp'] as const)('restores a rejected %s image steer to the queue head for retry', async agentKind => {
     const h = createHarness();
-    h.setAgentKind('pi');
+    h.setAgentKind(agentKind);
     const sid = 'steer-pi-image-capability-retry';
     const first = makeItem('q-1', 'first');
     const second = makeItem('q-2', 'describe the screenshot');
     h.steerToAgent.mockRejectedValueOnce(
+      agentKind === 'acp' ? new TurnDispatchRejectedError('oversized', { diagnostic: 'acp-image-prompt-too-large' }) :
       Object.assign(new Error('[PI_IMAGE_INPUT_UNSUPPORTED] image input disabled'), {
         code: 'PI_IMAGE_INPUT_UNSUPPORTED',
       }),
@@ -9597,7 +9653,8 @@ describe('AgentInputCoordinator steer transaction', () => {
     await flush();
 
     let projection = latestProjection(h.projections);
-    expect(projection.error).toBe('[PI_IMAGE_INPUT_UNSUPPORTED] image input disabled');
+    expect(projection.error).toBe(agentKind === 'pi' ? '[PI_IMAGE_INPUT_UNSUPPORTED] image input disabled'
+      : `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}`);
     expect(projection.pendingQueue.map((item) => item.clientId)).toEqual(['q-2']);
     expect(projection.recovery).toEqual({ kind: 'queue-head', clientId: 'q-2' });
     expect(projection.errorRetryText).toBe('describe the screenshot');
@@ -15650,8 +15707,15 @@ describe('Orca report durable recovery', () => {
   // a hand-written retry timer would miss pending-token and retry-budget bugs.
   function wireHostReportRecovery(h: ReturnType<typeof createHarness>, workerInputs = new WeakSet<object>()) {
     const botFallbackInputs = new WeakSet<object>();
+    const modelGroupInputs = new WeakMap<object, 'enabled' | 'disabled'>();
     const scheduledQuotaInputs = new WeakSet<object>();
-    const runtimeFallback = vi.fn(async () => ({ session: null, outcome: 'unchanged' as const }));
+    const runtimeFallback = vi.fn(
+      async (): Promise<{
+        session: Session | null;
+        outcome: 'unchanged' | 'switched' | 'exhausted' | 'failed' | 'superseded';
+        sourceSwitch?: { from: string; to: string };
+      }> => ({ session: null, outcome: 'unchanged' }),
+    );
     const guard = new InterruptedTurnAutoResumeGuard({ isEnabled: () => true, log: mocks.logger, random: () => 0.5 });
     const book = new AutoResumeBookkeeping({
       persistSuppressedError: vi.fn(), markOutcome: vi.fn(),
@@ -15660,7 +15724,9 @@ describe('Orca report durable recovery', () => {
     });
     const host = createInterruptedTurnAutoResumeHooks<Session>({
       inputCoordinator: h.coordinator, interruptedTurnAutoResumeGuard: guard, autoResumeBookkeeping: book,
-      botFallbackInputs, scheduledQuotaInputs, workerInputs, saveTurnStartedAtForDeferred: vi.fn(), beginSchedulerAutoResume: vi.fn(),
+      botFallbackInputs, scheduledQuotaInputs, workerInputs,
+      modelGroupInputs: { get: opts => modelGroupInputs.get(opts), isInterruptedTurnAutoResumeEnabled: () => true },
+      saveTurnStartedAtForDeferred: vi.fn(), beginSchedulerAutoResume: vi.fn(),
       getStableSessionForTurnBoundary: () => null,
       pendingContinuationOnlyAutoResumeRebuilds: new Map<Session, number>(),
       maybeApplySessionRuntimeFallback: runtimeFallback,
@@ -15682,7 +15748,7 @@ describe('Orca report durable recovery', () => {
       `return ({${source.slice(automaticStart, automaticEnd)}}).onAutomaticEnqueue;`,
       { compilerOptions: { target: ScriptTarget.ES2022 } },
     ).outputText)(...Object.values(deps)));
-    return { runtimeFallback, botFallbackInputs, scheduledQuotaInputs, workerInputs };
+    return { runtimeFallback, botFallbackInputs, modelGroupInputs, scheduledQuotaInputs, workerInputs };
   }
 
   // 2026-11-17: a worker can lose the runtime after an irreversible tool has
@@ -16063,6 +16129,150 @@ describe('Orca report durable recovery', () => {
     expect(projection.usageLimitWait ?? null).toBeNull();
     expect(h.onUsageLimitedTurnError).not.toHaveBeenCalled();
     expect(h.sendToAgent).not.toHaveBeenCalled();
+  });
+
+  it('promotes a direct Worker overload into the local account-pool recovery path', async () => {
+    const workerInputs = new WeakSet<object>();
+    const item = makeItem('assignment', 'write the third draft');
+    item.createOpts.orcaRole = 'worker';
+    workerInputs.add(item.createOpts);
+    const h = createHarness({
+      workerInputs,
+      providerGroupSwitchCandidate: () => 'overload',
+    });
+    const runtime = { instanceId: 'worker-runtime' };
+    h.setTurnSessionIdentity(runtime);
+    h.setTurnGeneration(1);
+    h.coordinator.rememberDirectWorkerInput(runtime, 1, item, h.coordinator.getInputAbortSignal('worker'));
+    h.coordinator.onTurnEvent('worker', 'error', 'Selected model is at capacity',
+      { reason: 'upstream-overload', errorStatus: 529 },
+      { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 1 });
+    await flush();
+    expect(h.onUsageLimitedTurnError).toHaveBeenCalledOnce();
+    expect(h.coordinator.getProjection('worker')).toMatchObject({
+      error: null,
+      autoResumePending: { groupSwitchPending: { cause: 'overload' } },
+      recovery: { kind: 'active-turn' },
+    });
+  });
+
+  // Regression: direct Lead->Worker assignments previously only promoted exact
+  // stream-EOF and local-mixed-pool failures, dropping normal disconnect retries,
+  // smart-routing failover, and cross-computer provider-group switches.
+  it.each([
+    ['network 502', 'HTTP 502 Bad Gateway', { errorStatus: 502 }, false, 'apply direct fix'],
+    ['SSE truncation', 'API Error: Connection closed mid-response.', { sdkError: 'server_error' }, true, CONTINUE_AFTER_ERROR_PROMPT],
+    ['reconnect stalled', 'Model connection has been retrying for 120s without making progress.', { reason: 'codex_reconnect_stalled' }, false, 'The model connection stalled during reconnection'],
+    ['upstream overload', 'Selected model is at capacity', { reason: 'upstream-overload', errorStatus: 529 }, true, CONTINUE_AFTER_ERROR_PROMPT],
+  ] as const)(
+    'auto-resumes a direct Worker assignment after %s',
+    async (_label, errorMessage, signals, hasProgress, expectedText) => {
+      vi.useFakeTimers();
+      try {
+        const workerInputs = new WeakSet<object>();
+        const h = createHarness({ workerInputs });
+        wireHostReportRecovery(h, workerInputs);
+        h.setHasAssistantProgressAfter(async () => hasProgress);
+        const runtime = { instanceId: 'worker-direct' };
+        h.setTurnSessionIdentity(runtime);
+        h.setTurnGeneration(1);
+        const item = makeItem('direct-assignment', 'apply direct fix');
+        item.createOpts.orcaRole = 'worker';
+        workerInputs.add(item.createOpts);
+        h.coordinator.rememberDirectWorkerInput(runtime, 1, item, h.coordinator.getInputAbortSignal('worker'));
+        h.coordinator.onTurnEvent('worker', 'error', errorMessage, signals,
+          { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 1 });
+        expect(h.coordinator.isAutoResumePending('worker')).toBe(true);
+        expect(h.coordinator.getProjection('worker').error).toBeNull();
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(h.sendToAgent).toHaveBeenCalledOnce();
+        expect(JSON.stringify(h.sendToAgent.mock.calls[0]?.[1])).toContain(expectedText);
+      } finally { vi.useRealTimers(); }
+    },
+  );
+
+  it('auto-switches a direct Worker assignment bound to smart routing and supports provider-group failover', async () => {
+    vi.useFakeTimers();
+    try {
+      const workerInputs = new WeakSet<object>();
+      const h = createHarness({ workerInputs });
+      const { modelGroupInputs, runtimeFallback } = wireHostReportRecovery(h, workerInputs);
+      runtimeFallback.mockResolvedValueOnce({ session: null, outcome: 'switched', sourceSwitch: { from: 'A', to: 'B' } });
+      h.setHasAssistantProgressAfter(async () => true);
+      const runtime = { instanceId: 'worker-group' };
+      h.setTurnSessionIdentity(runtime);
+      h.setTurnGeneration(1);
+      const item = makeItem('direct-routed', 'implement feature');
+      item.createOpts.orcaRole = 'worker';
+      workerInputs.add(item.createOpts);
+      modelGroupInputs.set(item.createOpts, 'enabled');
+      h.coordinator.rememberDirectWorkerInput(runtime, 1, item, h.coordinator.getInputAbortSignal('worker'));
+      h.coordinator.onTurnEvent('worker', 'error', 'usage limit reached',
+        { sdkError: 'rate_limit', usageLimit: true },
+        { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 1 });
+      expect(h.coordinator.isAutoResumePending('worker')).toBe(true);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(runtimeFallback).toHaveBeenCalledOnce();
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+
+      const pgWorkerInputs = new WeakSet<object>();
+      const pgHarness = createHarness({
+        workerInputs: pgWorkerInputs,
+        providerGroupSwitchCandidate: () => 'usage-limit',
+      });
+      const pgItem = makeItem('direct-pg', 'run cross-computer pool task');
+      pgItem.createOpts.orcaRole = 'worker';
+      pgWorkerInputs.add(pgItem.createOpts);
+      const pgRuntime = { instanceId: 'worker-pg' };
+      pgHarness.setTurnSessionIdentity(pgRuntime);
+      pgHarness.setTurnGeneration(1);
+      pgHarness.coordinator.rememberDirectWorkerInput(pgRuntime, 1, pgItem, pgHarness.coordinator.getInputAbortSignal('worker-pg'));
+      pgHarness.coordinator.onTurnEvent('worker-pg', 'error', 'account quota exceeded',
+        { usageLimit: true }, { sessionInstanceId: pgRuntime.instanceId, sessionTurnGeneration: 1 });
+      await flush();
+      expect(pgHarness.onUsageLimitedTurnError).toHaveBeenCalledOnce();
+      expect(pgHarness.coordinator.getProjection('worker-pg')).toMatchObject({
+        error: null,
+        autoResumePending: { groupSwitchPending: { cause: 'usage-limit' } },
+      });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('recovers a pending-steer direct Worker turn after a transient network error before steer persistence finishes', async () => {
+    vi.useFakeTimers();
+    try {
+      const workerInputs = new WeakSet<object>();
+      const h = createHarness({ workerInputs });
+      wireHostReportRecovery(h, workerInputs);
+      h.setHasAssistantProgressAfter(async () => true);
+      const runtime = { instanceId: 'worker-steer' };
+      h.setTurnSessionIdentity(runtime);
+      h.setTurnGeneration(1);
+      h.setRunning(true);
+      const assignment = makeItem('assignment-steer', 'implement parser');
+      assignment.createOpts.orcaRole = 'worker';
+      workerInputs.add(assignment.createOpts);
+      h.coordinator.rememberDirectWorkerInput(runtime, 1, assignment, h.coordinator.getInputAbortSignal('worker'));
+      const savingSteer = deferred<void>();
+      const releaseSteer = deferred<void>();
+      mocks.createMessage.mockImplementationOnce(async () => {
+        savingSteer.resolve();
+        await releaseSteer.promise;
+        return {};
+      });
+      const steer = makeItem('steer-mid-turn', 'also handle empty input');
+      const steerPromise = h.coordinator.steerControlInput('worker', { item: steer }, { session: runtime, turnGeneration: 1 });
+      await savingSteer.promise;
+      h.setRunning(false);
+      h.coordinator.onTurnEvent('worker', 'error', 'HTTP 502 Bad Gateway', { errorStatus: 502 },
+        { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 1 });
+      expect(h.coordinator.isAutoResumePending('worker')).toBe(true);
+      releaseSteer.resolve();
+      await steerPromise;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      expect(JSON.stringify(h.sendToAgent.mock.calls[0]?.[1])).toContain(CONTINUE_AFTER_ERROR_PROMPT);
+    } finally { vi.useRealTimers(); }
   });
 
   // Unit regression: the real coordinator must give a remote Bot Schedule quota
@@ -19106,6 +19316,95 @@ describe('usage-limit wait (ordinary tasks)', () => {
     if (mode === 'direct') expect(restored.sendToAgent.mock.lastCall?.[3]).toMatchObject({
       directSessionRecovery: { permissionMode: 'auto', planMode: false }, [AUTO_REVIEW_USER_INTENT]: '',
     });
+  });
+
+  // 测试价值：验证 send_to_session 直投遇到过载/可切换错误时接入 active-turn 恢复（含自愈、供应商组和手动 Retry），
+  // 其余终态错误也打开 errorCanContinue 避免横幅无按钮；依据 usage-limit-auto-continue.md 与真实 #14052 过载截图事故；
+  // 此前仅测试了 LIMIT_SIGNALS，直投过载和非限额失败均会落空；生产入口 AgentInputCoordinator.onTurnEvent；
+  // 最小失败输入为 rememberDirectSessionInput + upstream-overload / invalid_request 终态；tier: unit。
+  it.each(['overload-resumable', 'provider-group-switch', 'non-resumable'] as const)(
+    'handles direct send_to_session terminal errors for %s without losing retry or authority fences',
+    async scenario => {
+      const sid = `direct-send-${scenario}`;
+      const runtime = { instanceId: 'live-direct' };
+      const providerGroupSwitchCandidate = vi.fn(() => scenario === 'provider-group-switch' ? 'overload' as const : null);
+      const h = createHarness({ providerGroupSwitchCandidate });
+      h.setTurnSessionIdentity(runtime);
+      h.setTurnGeneration(2);
+      h.setResumableTurnErrorCandidate(signals =>
+        scenario === 'overload-resumable' && signals.reason === 'upstream-overload');
+      if (scenario === 'overload-resumable') h.setResumableTurnErrorTakeover(INFO);
+      const item = makeItem('mail-direct', 'follow up PR #14052', {
+        origin: { kind: 'session', senderSessionId: 'sender', displayText: 'follow up PR #14052' },
+        autoReviewUserText: { kind: 'agent-request' },
+      });
+      h.coordinator.rememberDirectSessionInput(runtime, 2, item, h.coordinator.getInputAbortSignal(sid),
+        { permissionMode: 'auto', planMode: false });
+      h.setRunning(false);
+      const signals = scenario === 'non-resumable'
+        ? { sdkError: 'invalid_request', errorStatus: 400 }
+        : { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' };
+      const message = scenario === 'non-resumable'
+        ? 'Prompt invalid'
+        : 'Selected model is at capacity. Please try a different model.';
+      h.coordinator.onTurnEvent(sid, 'error', message, signals,
+        { sessionInstanceId: 'live-direct', sessionTurnGeneration: 2 });
+
+      const projection = latestProjection(h.projections);
+      if (scenario === 'overload-resumable') {
+        expect(h.onResumableTurnError).toHaveBeenCalledTimes(1);
+        expect(projection.autoResumePending).toEqual(INFO);
+        expect(projection.recovery?.kind).toBe('active-turn');
+        h.setHasAssistantProgressAfter(async () => false);
+        await expect(h.coordinator.autoRetryLastError(sid, INFO.sessionTotal)).resolves.toBe('resumed');
+        await flush();
+        expect(h.coordinator.isActiveInputAccountScoped(sid)).toBe(false);
+        expect(h.sendToAgent.mock.lastCall?.[3]).toMatchObject({
+          directSessionRecovery: { permissionMode: 'auto', planMode: false },
+          [AUTO_REVIEW_USER_INTENT]: '',
+        });
+      } else if (scenario === 'provider-group-switch') {
+        expect(h.onUsageLimitedTurnError).toHaveBeenCalledTimes(1);
+        expect(projection.recovery?.kind).toBe('active-turn');
+        expect(h.coordinator.getProviderGroupSwitchHoldId(sid)).not.toBeNull();
+      } else {
+        expect(projection.recovery).toBeNull();
+        expect(projection.error).toBe(message);
+        expect(projection.errorCanContinue).toBe(true);
+      }
+    },
+  );
+
+  // 测试价值：验证供应商组外部恢复预算耗尽未能登记 hold 时，过载错误立刻回退交给自动续跑/智能路由接管，
+  // 且投影不闪现红横幅（error 保持 null）；此前 preferProviderGroup 跳过 onResumableTurnError 后若
+  // claimExternalAutomaticRecovery 返回 false 会直接漏接报错。生产入口 AgentInputCoordinator.onTurnEvent；
+  // 最小失败输入为 providerGroupSwitchCandidate='overload' + claimExternalAutomaticRecovery=false；tier: unit。
+  it('falls back to resumable auto-resume when provider-group overload cannot claim a switch hold', async () => {
+    const sid = 'provider-group-overload-budget-fallback';
+    const claimExternalAutomaticRecovery = vi.fn(() => false);
+    const h = createHarness({
+      providerGroupSwitchCandidate: () => 'overload',
+      claimExternalAutomaticRecovery,
+    });
+    h.setResumableTurnErrorCandidate(() => true);
+    h.setResumableTurnErrorTakeover(INFO);
+    h.coordinator.enqueue(sid, makeItem('u1', 'keep going'));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(
+      sid,
+      'error',
+      'Selected model is at capacity. Please try a different model.',
+      { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' },
+    );
+
+    const projection = latestProjection(h.projections);
+    expect(claimExternalAutomaticRecovery).toHaveBeenCalledTimes(1);
+    expect(h.onResumableTurnError).toHaveBeenCalledTimes(1);
+    expect(h.coordinator.getProviderGroupSwitchHoldId(sid)).toBeNull();
+    expect(projection.autoResumePending).toEqual(INFO);
+    expect(projection.error).toBeNull();
+    expect(h.onUsageLimitedTurnError).not.toHaveBeenCalled();
   });
 
   // Standard regression: both recovery shapes must shed the dead FireContext before

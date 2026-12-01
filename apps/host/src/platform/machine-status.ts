@@ -3,12 +3,17 @@ import os from 'node:os';
 import { promisify } from 'node:util';
 import { buildDeviceInfo } from '../../../desktop/src/main/device-link/deviceInfoCore.js';
 import { readLocalMachineStatusCore } from '../../../desktop/src/main/machines/localStatusCore.js';
+import { normalizeAgentNetReportedName } from '@cindy/device-link';
 
 const run = promisify(execFile);
 const probe = { timeout: 2_000, maxBuffer: 256 * 1024, env: { LC_ALL: 'C' } };
 
 export function readHostDeviceName(): string {
-  return process.env.CINDY_HOST_DEVICE_NAME?.trim() || `${os.hostname()} · Cindy Host`;
+  const suffix = ' · Cindy Host';
+  const provisioned = process.env.CINDY_HOST_DEVICE_NAME?.trim();
+  if (provisioned) return normalizeAgentNetReportedName(provisioned, 'Cindy Host');
+  const host = os.hostname().trim() || 'Unknown Device';
+  return `${normalizeAgentNetReportedName(host, 'Unknown Device', 64 - suffix.length)}${suffix}`;
 }
 
 export async function readHostDeviceInfo() {

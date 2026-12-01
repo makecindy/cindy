@@ -959,3 +959,26 @@ describe('limits and layout found in review', () => {
     expect(richShownLayout(grid, (id) => id === 'b').props.weights).toEqual([1, 1]);
   });
 });
+
+// Prompt regression: trimming the resident prompt (#13954) removed button/send from
+// basic kinds and left button/form at char ~7,600 of the on-demand guide, so sliced
+// capability reads fell back to static markdown cards without clickable options.
+describe('rich answer delivery guide', () => {
+  it('keeps literal send buttons in the resident basic prompt and syntax first in the full guide', async () => {
+    const { ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT, RICH_ANSWER_GUIDE } = await import('../richAnswerGuide');
+    for (const prompt of [ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT]) {
+      expect(prompt).toContain('button: {label,send}');
+      expect(prompt).toContain('rich-answers');
+      expect(prompt).not.toContain(RICH_ANSWER_GUIDE);
+      expect(prompt.length).toBeLessThan(4_000);
+    }
+    const buttonIndex = RICH_ANSWER_GUIDE.indexOf('- button/form:');
+    const selectIndex = RICH_ANSWER_GUIDE.indexOf('select:');
+    const deviceProseIndex = RICH_ANSWER_GUIDE.indexOf('Every answer must work across devices and modes.');
+    expect(buttonIndex).toBeGreaterThanOrEqual(0);
+    expect(buttonIndex).toBeLessThan(200);
+    expect(selectIndex).toBeGreaterThan(buttonIndex);
+    expect(selectIndex).toBeLessThan(2_000);
+    expect(deviceProseIndex).toBeGreaterThan(selectIndex);
+  });
+});

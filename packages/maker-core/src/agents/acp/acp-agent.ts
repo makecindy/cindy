@@ -30,6 +30,7 @@ import { buildAcpCapabilities } from './capabilities.js';
 import {
   collectPluginEngineSkillNames,
   defusePluginEngineSlashMentions,
+  formatPluginEngineCompactionBriefing,
   renderPluginEngineCapabilityBriefing,
   type PluginEngineBriefingSkill,
 } from './briefing.js';
@@ -55,6 +56,7 @@ import {
   requiredOrcaMcpServers,
   openAcpSession,
   type AcpClientInfo,
+  type AcpContextWatermarkStore,
   type AcpVerificationRecovery,
   type AcpSession,
   type AcpReportedModelDetails,
@@ -108,6 +110,7 @@ export interface AcpEndpointConnectOptions {
 export interface AcpEndpointLauncher {
   /** Known failures carry startup exit proof or the failed process's cleanup receipt. */
   connect(harnessKey: string, options?: AcpEndpointConnectOptions): Promise<AcpLineTransport>;
+  imagePromptByteLimit?(harnessKey: string): number | undefined;
 }
 
 export interface AcpAgentDeps extends AgentDeps {
@@ -120,6 +123,8 @@ export interface AcpAgentDeps extends AgentDeps {
   observeModelDetails?: (providerId: string) => (details: AcpReportedModelDetails | undefined) => void;
   /** Scoped to the same local provider as the model details; never observes hosted tasks. */
   observeContextWindow?: (providerId: string) => (modelId: string, size: number) => void;
+  /** Optional host persistence for ACP context watermarks across idle release / restarts. */
+  contextWatermarkStore?: AcpContextWatermarkStore;
   /**
    * The Skills a task in this directory can use (the same discovery and enablement as the built-in Pi
    * engine): the briefing ahead of the first message, `/<skill>` expansion and the `/` menu. A failure
@@ -285,6 +290,7 @@ export class AcpAgent extends BaseAgent {
     // Mutable object shared by reference with the host MCP bridge so live
     // `setVendorOptions` calls (e.g. upgrading a live task to Orca Lead) take effect immediately.
     const liveVendorOptions: Record<string, unknown> = { ...(opts.vendorOptions ?? {}) };
+    const initialOrcaRole = liveVendorOptions.orcaRole;
     const requiredRoleServers = requiredOrcaMcpServers(reviewMode ? undefined : liveVendorOptions.orcaRole);
     const memoryEnabled = (opts.makerMemoryEnabled ?? this.deps.runtimeConfig.makerMemoryEnabled) === true;
     const memoryScopeKey = memoryEnabled && !hosted
@@ -347,27 +353,52 @@ export class AcpAgent extends BaseAgent {
     ].filter((part) => part.trim()).join('\n\n') : '';
     // Ordinary local and remote-hosted ACP tasks load Cindy Maker Memory the same way built-in
     // engines do (loadMemoryContext). Companion profiles already assemble their memory snapshot in
-    // companionBriefing; resumed sessions already carry the briefing in their native history.
-    const shouldLoadMemoryBriefing = memoryEnabled && !opts.botRuntimeProfile && !opts.resumeSessionId
+    // companionBriefing; resumed sessions defer reading unless compaction recovery runs.
+    const memoryBriefingAvailable = memoryEnabled && !opts.botRuntimeProfile
       && (opts.makerMemoryIndexSnapshot !== undefined
         || opts.makerMemoryProjectDir !== undefined
         || (Boolean(this.deps.makerMemory) && !hosted));
-    let memoryContext: { rules: string; index: string; projectDirectory?: string } | null = null;
-    if (shouldLoadMemoryBriefing) {
+    const loadMemoryForBriefing = async (preferLiveLocalIndex: boolean): Promise<{ rules: string; index: string; projectDirectory?: string } | null> => {
+      if (!memoryBriefingAvailable) return null;
       try {
-        memoryContext = await loadMemoryContext({
+        return await loadMemoryContext({
           manager: this.deps.makerMemory,
           scopeKey: memoryScopeKey,
           hosted: !!hosted,
-          snapshot: opts.makerMemoryIndexSnapshot,
+          snapshot: preferLiveLocalIndex && !hosted && this.deps.makerMemory ? undefined : opts.makerMemoryIndexSnapshot,
           projectDirectory: opts.makerMemoryProjectDir,
         });
       } catch (error) {
-        logger.warn('acp: maker memory load failed at session start (skipping injection)', {
+        logger.warn('acp: maker memory load failed (skipping injection)', {
           message: error instanceof Error ? error.message : String(error),
         });
+        return null;
       }
-    }
+    };
+    const loadCapabilitiesForBriefing = async (): Promise<{ pluginRoster: string; skills: readonly PluginEngineBriefingSkill[] } | null> => {
+      if (reviewMode || isolatedBotProfile(opts.botRuntimeProfile)) return null;
+      if (hosted) {
+        return { pluginRoster: deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, () => ''), skills: [] };
+      }
+      return {
+        pluginRoster: this.readPluginRoster(opts.workingDir, logger),
+        skills: await this.readSessionSkills(opts.workingDir, logger),
+      };
+    };
+    const renderMemoryText = (
+      ctx: { rules: string; index: string; projectDirectory?: string } | null,
+      acceptedMcpServers: readonly string[],
+      names: readonly string[],
+    ): string => {
+      if (!ctx) return '';
+      const includeRules = Boolean(ctx.projectDirectory) || acceptedMcpServers.includes('cindy_memory');
+      const raw = [
+        includeRules ? ctx.rules.trim() : '',
+        ctx.index.trim(),
+      ].filter(Boolean).join('\n\n');
+      return raw ? defusePluginEngineSlashMentions(raw, names) : '';
+    };
+    const memoryContext = !opts.resumeSessionId ? await loadMemoryForBriefing(false) : null;
     // The built-in engines learn the installed plugins and Skills from their system prompt and native
     // Skill loading; a plugin engine is told in the briefing instead (user decision 2026-11-24). An
     // isolated companion keeps its own frozen capability set and gets neither, as on the built-in
@@ -375,32 +406,40 @@ export class AcpAgent extends BaseAgent {
     // gets that computer's roster snapshot, exactly as the built-in engines inject it
     // (`deviceHostedGhostRoster`, only when the tunnel offers the gateway; this computer's plugins never
     // enter it), and no Skill list: there is no cross-computer source for one. A resumed session already
-    // has the briefing, and resuming never falls back to a new session, so nothing is read for it.
+    // has the briefing, and resuming never falls back to a new session, so nothing is read for it
+    // unless context compaction triggers a lazy durable-briefing refresh.
     // Read-only /review strips roster, skills, memory, companion profile and host briefings.
-    const capabilities = reviewMode || isolatedBotProfile(opts.botRuntimeProfile) || opts.resumeSessionId ? null
-      : hosted ? { pluginRoster: deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, () => ''), skills: [] }
-      : {
-        pluginRoster: this.readPluginRoster(opts.workingDir, logger),
-        skills: await this.readSessionSkills(opts.workingDir, logger),
-      };
+    const capabilities = !opts.resumeSessionId ? await loadCapabilitiesForBriefing() : null;
     const skillCommandNames = capabilities ? collectPluginEngineSkillNames(capabilities.skills) : [];
-    const renderMemoryBriefing = (acceptedMcpServers: readonly string[]): string => {
-      if (!memoryContext) return '';
-      const includeRules = Boolean(memoryContext.projectDirectory) || acceptedMcpServers.includes('cindy_memory');
-      const raw = [
-        includeRules ? memoryContext.rules.trim() : '',
-        memoryContext.index.trim(),
-      ].filter(Boolean).join('\n\n');
-      return raw ? defusePluginEngineSlashMentions(raw, skillCommandNames) : '';
-    };
     // The workspace note comes first: without it the agent has no way to know where the project is.
     const briefing = (acceptedMcpServers: readonly string[]): string => reviewMode ? '' : [
       hosted ? deviceHostedPluginEngineNote(hosted, opts.workingDir) : '',
       companionBriefing,
-      renderMemoryBriefing(acceptedMcpServers),
+      renderMemoryText(memoryContext, acceptedMcpServers, skillCommandNames),
       capabilities ? renderPluginEngineCapabilityBriefing(capabilities, acceptedMcpServers) : '',
       opts.pluginEngineBriefing ?? '',
     ].filter((part) => part.trim()).join('\n\n');
+    const refreshDurableBriefing = reviewMode ? undefined : async (acceptedMcpServers: readonly string[]) => {
+      const [freshMemory, freshCapabilities] = await Promise.all([
+        loadMemoryForBriefing(true),
+        loadCapabilitiesForBriefing(),
+      ]);
+      const freshSkillNames = freshCapabilities ? collectPluginEngineSkillNames(freshCapabilities.skills) : [];
+      const body = [
+        hosted ? deviceHostedPluginEngineNote(hosted, opts.workingDir) : '',
+        companionBriefing,
+        renderMemoryText(freshMemory, acceptedMcpServers, freshSkillNames),
+        freshCapabilities ? renderPluginEngineCapabilityBriefing(freshCapabilities, acceptedMcpServers) : '',
+      ].filter((part) => part.trim()).join('\n\n');
+      return {
+        text: formatPluginEngineCompactionBriefing(body),
+        skillCommandNames: freshSkillNames,
+      };
+    };
+    const watermarkStore = !reviewMode && !hosted?.guest ? this.acpDeps.contextWatermarkStore : undefined;
+    const initialContextWatermark = watermarkStore && opts.resumeSessionId
+      ? watermarkStore.read(opts.resumeSessionId)
+      : undefined;
     // `/<skill>` from the composer: the Skill is read from the same list as the briefing, on every
     // message that asks for one (resumed conversations included). Same exclusions as the Skill list:
     // an isolated companion keeps its frozen capability set, and a task of another computer has no
@@ -438,6 +477,7 @@ export class AcpAgent extends BaseAgent {
       try {
         return await openAcpSession({
           transport: tracked.transport,
+          imagePromptByteLimit: this.acpDeps.endpoints.imagePromptByteLimit?.(harnessKey),
           cwd: opts.workingDir,
           clientInfo: this.acpDeps.clientInfo,
           ...(!hosted && opts.sessionId ? { recoverVerification: this.acpDeps.verificationForTask?.(harnessKey, opts.sessionId) } : {}),
@@ -445,6 +485,8 @@ export class AcpAgent extends BaseAgent {
           // A role is not hydrated until the negotiated ACP transport can carry its tools.
           requiredMcpServers: [...(hosted ? [DEVICE_HOSTED_EXEC_MCP_SERVER] : []), ...requiredRoleServers],
           getOrcaRole: reviewMode ? undefined : () => liveVendorOptions.orcaRole,
+          getPersistentRoleBriefing: reviewMode ? undefined : () =>
+            initialOrcaRole && liveVendorOptions.orcaRole === initialOrcaRole ? opts.pluginEngineBriefing : undefined,
           ...(!reviewMode && opts.resumeSessionId ? { resumeSessionId: opts.resumeSessionId } : {}),
           ...(opts.model ? { model: opts.model } : {}),
           ...(!reviewMode && (opts.botRuntimeProfile || hosted) ? { requireSelectedModel: true } : {}),
@@ -474,6 +516,11 @@ export class AcpAgent extends BaseAgent {
             : {}),
           ...(personalSystemPrompt ? { personalSystemPrompt } : {}),
           briefing,
+          ...(refreshDurableBriefing ? { refreshDurableBriefing } : {}),
+          ...(initialContextWatermark ? { initialContextWatermark } : {}),
+          ...(watermarkStore
+            ? { onContextWatermarkChange: (nativeId: string, state) => watermarkStore.write(nativeId, state) }
+            : {}),
           bindOrcaDiscoveryBriefing: !reviewMode && !hosted && !opts.botRuntimeProfile && !opts[LOCAL_AGENT_CLIENT] &&
             !opts.pluginEngineBriefing && !liveVendorOptions.orcaRemoteWorker ? opts.bindPluginEngineOrcaDiscoveryBriefing : undefined,
           readRoleBriefing: reviewMode ? undefined : opts.readPluginEngineRoleBriefing,

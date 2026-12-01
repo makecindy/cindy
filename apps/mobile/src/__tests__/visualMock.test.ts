@@ -366,3 +366,15 @@ it('keeps snooze metadata through fixture list reload and clears it on wake', as
   expect((await request<RemoteSession[]>('local-db:sessions:list', ['all'])).find(item => item.id === row.id))
     .toMatchObject({ snoozedUntil: null, snoozedAt: null });
 });
+
+it('applies archive overrides consistently to shared and synthetic mock fixtures', async () => {
+  const mock = await import('@/debug/visualMock');
+  const link = mock.createVisualMockDeviceLinkContext();
+  const request = <T>(channel: string, args: unknown[]) => link.invoke<T>(mock.VISUAL_MOCK_DEVICE_ID, channel, args);
+  await request('local-db:sessions:patch-meta', ['session-orca-lead', { status: 'archived' }]);
+  await request('local-db:sessions:patch-meta', ['session-primary', { status: 'archived' }]);
+  const active = await request<RemoteSession[]>('local-db:sessions:list', ['active']);
+  const archived = await request<RemoteSession[]>('local-db:sessions:list', ['archived']);
+  expect(active.some(item => item.id === 'session-orca-lead' || item.id === 'session-primary')).toBe(false);
+  expect(archived.map(item => item.id)).toEqual(expect.arrayContaining(['session-orca-lead', 'session-primary']));
+});

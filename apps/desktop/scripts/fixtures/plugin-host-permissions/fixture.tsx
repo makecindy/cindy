@@ -6,7 +6,7 @@ import type { GhostInstallConsentRequest } from '../../../src/shared/ghostInstal
 
 // Synthetic permissions only. The production consent/summary components render them.
 const manifest: GhostManifest = { schemaVersion: 3, id: 'task-board', name: 'Task Board', version: '1.0.0', kind: 'chip', entry: 'main.js',
-  agent: { hostTools: ['usage'] },
+  agent: { hostTools: ['usage', 'github'] },
   tools: [{ name: 'filter_items', description: 'Synthetic item filter' }], mcpApps: { ui: { resources: [{ uri: 'ui://task-board/page', file: 'ui/page.html' }], tools: {} },
     host: { views: [{ id: 'board', title: 'Task Board', scope: 'task', resourceUri: 'ui://task-board/page' }],
       contributions: [{ id: 'attach', title: 'Filter files', position: 'composer.attachment', tool: 'filter_items',
@@ -15,7 +15,7 @@ const manifest: GhostManifest = { schemaVersion: 3, id: 'task-board', name: 'Tas
       settings: [{ id: 'limit', title: 'Limit', type: 'number', default: 0, min: 0, max: 10 }],
       capabilities: ['draft'] } } };
 const permissions = [...ghostHostUiPermissionItems(manifest),
-  ...ghostPermissionItems(manifest).filter(item => item.key === 'agent:host-tools:usage')];
+  ...ghostPermissionItems(manifest).filter(item => item.key.startsWith('agent:host-tools:'))];
 const environmentManifest: GhostManifest = { ...manifest, name: '验收样本，非产品界面',
   node: { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio', inheritEnv: true } };
 const environmentPermissions = ghostPermissionItems(environmentManifest).filter(item => item.kind === 'node');

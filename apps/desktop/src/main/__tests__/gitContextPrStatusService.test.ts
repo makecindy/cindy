@@ -448,6 +448,59 @@ describe('PrStatusService', () => {
     expect(fetchPr).toHaveBeenCalledTimes(2);
   });
 
+  // 回归依据：无效/缺权限凭证返回 403 时无退避会导致 20 小时内数千次重复 403 请求风暴。
+  // 覆盖缺口：原单测仅覆盖瞬时网络错不缓存，未覆盖 403 短退避窗、stale 保护及 invalidate/refresh 穿透。
+  // 最小失败输入：连续两次 getStatuses 命中 403，第二次在退避窗内仍重新打 fetchPr（tier: unit）。
+  it('403 / 限流走短退避窗防止请求风暴,保留有效 stale 且 invalidate 或 refresh 立即重试', async () => {
+    let now = 1_000_000;
+    let should403 = true;
+    const fetchPr = vi.fn(async () => {
+      if (should403) throw Object.assign(new Error('GITHUB_HTTP_403'), { status: 403 });
+      return remote({});
+    });
+    const svc = new PrStatusService({
+      readToken: TOKEN_OK,
+      fetchPr,
+      cacheTtlMs: 60_000,
+      staleTtlMs: 600_000,
+      forbiddenCacheTtlMs: 30_000,
+      now: () => now,
+    });
+
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    // 退避窗内普通查询与 getCachedOrWarmStatuses 均不再重复打远端
+    now += 10_000;
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    const warmed = await svc.getCachedOrWarmStatuses([Q]);
+    expect(warmed[0].warmed).toBeUndefined();
+    expect(warmed[0].status).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    expect(fetchPr).toHaveBeenCalledTimes(1);
+
+    // 显式 refresh 立即穿透退避窗
+    should403 = false;
+    expect((await svc.getStatuses([Q], { refresh: true }))[0]).toMatchObject({ ok: true, status: 'open' });
+    expect(fetchPr).toHaveBeenCalledTimes(2);
+
+    // 已有缓存进入 stale 后后台复核遇 403：保留原 stale 值，退避窗内不再触发后台复核
+    now += 70_000;
+    should403 = true;
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, status: 'open' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fetchPr).toHaveBeenCalledTimes(3);
+
+    now += 5_000;
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, status: 'open' });
+    await Promise.resolve();
+    expect(fetchPr).toHaveBeenCalledTimes(3);
+
+    // invalidate（切换凭证/重新登录）立即清退避窗
+    should403 = false;
+    svc.invalidate();
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, status: 'open' });
+    expect(fetchPr).toHaveBeenCalledTimes(4);
+  });
+
   it('not-found 会被缓存(确定性结果,避免对已删 PR 反复打 API)', async () => {
     const fetchPr = vi.fn(async () => {
       throw Object.assign(new Error('nf'), { status: 404 });
@@ -525,7 +578,11 @@ describe('GitLab MR status', () => {
       return 'fixture';
     })).toMatchObject({ ok: false });
     cli.rejectToken(q.host);
-    expect(await readGitlabStatusToken(q.host, cli, () => owner, async () => null)).toEqual({ ok: false, reason: 'glab-not-logged-in' });
+    expect(await readGitlabStatusToken(q.host, cli, () => owner, async () => null)).toEqual({
+      ok: false,
+      reason: 'glab-not-logged-in',
+      authExpired: true,
+    });
   });
 
   // The title bar should remain usable on self-managed instances with an older GraphQL schema.
@@ -729,7 +786,10 @@ describe('GitLab MR status', () => {
     expect(gitlab).not.toHaveBeenCalled();
     read.mockResolvedValue({ ok: true, token: 'fake-token' });
     expect(await service.getStatuses([q])).toEqual([
-      { ...q, ok: false, reason: 'glab-not-logged-in' },
+      { ...q, ok: false, reason: 'glab-not-logged-in', authExpired: true },
+    ]);
+    expect(await service.getStatuses([q], { remote: true })).toEqual([
+      { ...q, ok: false, reason: 'no-token' },
     ]);
     expect(read).toHaveBeenCalledWith(q.host);
     expect(reject).toHaveBeenCalledWith(q.host);

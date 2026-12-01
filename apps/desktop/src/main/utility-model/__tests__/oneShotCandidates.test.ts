@@ -2882,6 +2882,45 @@ describe('utility one-shot candidates', () => {
     expect(init.headers['x-tenant']).toBe('tenant-a');
   });
 
+  // #14378: generic OAuth coverage misses the account-specific URL and inference headers.
+  it.each([
+    ['api.individual.githubcopilot.com', 'individual', 'api.individual.githubcopilot.com', true],
+    ['api.individual.githubcopilot.com', 'business', 'api.business.githubcopilot.com', true],
+    ['api.individual.githubcopilot.com', 'enterprise', 'api.enterprise.githubcopilot.com', true],
+    ['api.individual.githubcopilot.com', 'invalid', 'api.individual.githubcopilot.com', true],
+    ['custom.example', 'business', 'custom.example', false],
+    ['deployment.openai.azure.com', 'business', 'deployment.openai.azure.com', false],
+    ['api.individual.githubcopilot.com.example', 'business', 'api.individual.githubcopilot.com.example', false],
+  ] as const)('dispatches Copilot OAuth from %s for %s to %s', async (host, account, destination, official) => {
+    const token = `fixture;proxy-ep=proxy.${account}.githubcopilot.com;`;
+    readGenericOAuthToken.mockReturnValue(token);
+    const explicit = account === 'enterprise';
+    activeCatalog.mockReturnValue({ providers: [{
+      id: 'copilot', name: 'Copilot', source: 'user', agents: ['claude-code'],
+      auth: { method: 'oauth', oauth: { clientId: 'fixture' } },
+      routing: { 'claude-code': {
+        upstream: `https://${host}`, authStrategy: 'oauth-token',
+        headerOverride: explicit ? { 'x-InItIaToR': 'agent', 'eDiToR-Version': 'fixture-editor' } : {},
+      } },
+      models: { 'claude-code': [{ id: 'claude-haiku-5.5', name: 'Haiku' }] },
+    }] } as never);
+    fetchMock.mockResolvedValueOnce({ ok: true,
+      text: async () => JSON.stringify({ content: [{ type: 'text', text: 'ok' }] }),
+    } as never);
+    const result = await requestUtilityText(makerMock(false), 'hello', {
+      providerId: 'copilot', agentKind: 'claude-code', model: 'claude-haiku-5.5',
+    });
+    expect(result.ok).toBe(true);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toBe(`https://${destination}/v1/messages`);
+    const headers = new Headers(init?.headers as Record<string, string>);
+    expect(headers.get('authorization')).toBe(`Bearer ${token}`);
+    expect(headers.get('x-initiator')).toBe(official ? (explicit ? 'agent' : 'user') : null);
+    expect(headers.get('openai-intent')).toBe(official ? 'conversation-edits' : null);
+    expect(headers.get('copilot-integration-id')).toBe(official ? 'vscode-chat' : null);
+    if (explicit) expect(headers.get('editor-version')).toBe('fixture-editor');
+  });
+
   it('uses a generic OAuth token for a custom Claude provider without sending x-api-key', async () => {
     activeCatalog.mockReturnValue({
       providers: [{
