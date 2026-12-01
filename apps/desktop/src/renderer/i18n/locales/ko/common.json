@@ -19520,6 +19520,16 @@
       "boundPluginEngineTaskLocationRecovery": "연결된 작업의 플러그인 엔진 위치에서는 이 자동화를 실행할 수 없습니다. 작업의 엔진을 지원되는 컴퓨터로 옮기거나 지원되는 작업을 연결하세요.",
       "boundPluginEngineModelRecovery": "자동화의 모델 설정이 연결된 작업의 플러그인 엔진과 맞지 않습니다. 자동화가 작업의 모델을 따르도록 설정하세요.",
       "queueWaitTimeoutRecovery": "대기 시간이 초과되어 프롬프트가 전송되지 않았습니다. 대상 세션이 유휴 상태가 되면 {{action}}을 선택하여 실행하세요.",
+      "automationHost": {
+        "notSelected": "이 플러그인의 자동화 호스트를 아직 선택하지 않았습니다.",
+        "mismatch": "실행을 시도한 컴퓨터가 선택된 자동화 호스트가 아닙니다.",
+        "leaseDenied": "자동화 호스트에서 이번 실행에 대한 허가를 받지 못했습니다.",
+        "unavailable": "자동화 호스트를 확인할 수 없습니다.",
+        "targetInvalid": "선택한 자동화 호스트에서 이 작업을 실행하세요.",
+        "contextChanged": "실행을 시작하기 전에 실행 환경이 변경되었습니다.",
+        "selectedDevice": "선택한 호스트: {{name}}",
+        "attemptedDevice": "실행을 시도한 컴퓨터: {{id}}"
+      },
       "status": {
         "running": "실행 중",
         "success": "성공",

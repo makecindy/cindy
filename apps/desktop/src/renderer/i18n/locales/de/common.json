@@ -19608,6 +19608,16 @@
       "boundPluginEngineTaskLocationRecovery": "Die Automatisierung kann am Standort der Plug-in-Engine der verknüpften Aufgabe nicht ausgeführt werden. Verschiebe die Engine der Aufgabe auf einen unterstützten Computer oder verknüpfe eine kompatible Aufgabe.",
       "boundPluginEngineModelRecovery": "Die Modelleinstellungen der Automatisierung passen nicht zur Plug-in-Engine der verknüpften Aufgabe. Stelle die Automatisierung so ein, dass sie das Modell der Aufgabe verwendet.",
       "queueWaitTimeoutRecovery": "Die Wartezeit ist abgelaufen, bevor die Eingabe gesendet wurde. Sobald die Zielsitzung frei ist, wähle {{action}}, um sie auszuführen.",
+      "automationHost": {
+        "notSelected": "Für dieses Plugin wurde noch kein Automatisierungsrechner ausgewählt.",
+        "mismatch": "Dieser Rechner ist nicht der ausgewählte Automatisierungsrechner.",
+        "leaseDenied": "Für diesen Lauf konnte keine Ausführungsfreigabe vom Automatisierungsrechner eingeholt werden.",
+        "unavailable": "Der Automatisierungsrechner konnte nicht bestätigt werden.",
+        "targetInvalid": "Führe diese Aufgabe auf dem ausgewählten Automatisierungsrechner aus.",
+        "contextChanged": "Der Ausführungskontext hat sich vor dem Start geändert.",
+        "selectedDevice": "Ausgewählter Rechner: {{name}}",
+        "attemptedDevice": "Vorgesehener Ausführungsrechner: {{id}}"
+      },
       "status": {
         "running": "Wird ausgeführt",
         "success": "Erfolgreich",
