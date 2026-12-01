@@ -439,6 +439,7 @@ import {
 import { implicitMobileSourceRouteSelection } from '@/session/sourceRouteProviders';
 import {
   findPluginEngine,
+  hasCachedPluginEngineCatalogue,
   isPluginEngineSelectable,
   pluginEngineModelName,
   pluginEngineModelRows,
@@ -1513,9 +1514,15 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   });
   // A recovered plugin choice is separate from the draft and cannot be validated until
   // the plugin catalog returns. Never submit the draft's built-in fallback in that gap.
+  // 目录已落定但引擎不在（停用/卸载）时不再等待，退回草稿内置模型；只有目录未返回才等。
   const recoveredPluginEnginePending = pluginEngineChoice?.recoveryPending === true
     && pluginEngineChoice.controlledDeviceId === selectedDeviceId
-    && !activePluginEngineRaw;
+    && !activePluginEngineRaw
+    && !(
+      pluginEngineChoice.selection.deviceId
+        ? remotePluginEngines.settled
+        : hasCachedPluginEngineCatalogue(selectedDeviceId)
+    );
   const creationPending = runtimePending || recoveredPluginEnginePending;
   const runtimePendingRef = useRef(runtimePending);
   runtimePendingRef.current = creationPending;
