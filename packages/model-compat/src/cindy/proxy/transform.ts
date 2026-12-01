@@ -2091,5 +2091,10 @@ export function createAnthropicSystemRoleRecoveryRule(opts: {
     strip: coalesceAnthropicSystemRoleMessages,
     onRetry: opts.onRetry,
     threadIdHeaders: opts.threadIdHeaders,
+    // 角色判别错误只出现在 Anthropic-wire 的 400；422 是 Responses 方言,不属本规则。
+    statusCodes: [400],
+    // 搬 system 消息是协议级改写,只在自身错误命中时做:不搭其它恢复规则的顺风车,
+    // 避免无关 400(空块 / 加密内容)重试时被顺带改了请求形状。
+    applyOnUnmatchedRetry: false,
   };
 }

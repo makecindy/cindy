@@ -91,4 +91,9 @@ export interface RecoveryRule {
    * xAI ModelInput 必须 false:叠 encrypted-content 会删掉本来可回放的 reasoning blob。
    */
   allowExtraRules?: boolean;
+  /**
+   * 只在这些上游状态码上参与恢复。省略 = 沿用 legacy 400/422 通道。
+   * 语义只属于某一种协议方言的规则(如 Anthropic-wire 的角色判别校验)应显式收窄。
+   */
+  statusCodes?: readonly number[];
 }

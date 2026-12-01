@@ -2346,6 +2346,9 @@ describe('GH-14123 strict Anthropic message roles', () => {
   it('matches only the role-discriminator rejection wording', () => {
     const rule = createAnthropicSystemRoleRecoveryRule();
     expect(rule.id).toBe('anthropic_system_role');
+    // 只吃 Anthropic-wire 的 400，且不参与其它规则命中的“整轮叠洗”。
+    expect(rule.statusCodes).toEqual([400]);
+    expect(rule.applyOnUnmatchedRetry).toBe(false);
     expect(rule.matches(rejection)).toBe(true);
     expect(rule.matches("messages.3.role: Input should be 'user' or 'assistant'")).toBe(true);
     expect(rule.matches("Invalid discriminator value. Expected 'user' | 'assistant'")).toBe(true);
