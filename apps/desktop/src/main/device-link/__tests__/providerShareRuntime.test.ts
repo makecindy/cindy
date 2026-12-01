@@ -544,6 +544,82 @@ describe('delegated executor access', () => {
     state.scope = 'cloud:another:1';
     expect(providerShareGuestAccess(peer)).toBeNull();
   });
+
+  // Unit: executor M must cap standby-only anchor leases at 128 across multiple
+  // owner hosts and concurrent in-flight grants, while preserving primary grant headroom.
+  it('caps standby-only leases at 128 across issuers and concurrent grants while allowing renewals and primary grants', async () => {
+    const generation = '77777777-7777-4777-8777-777777777777';
+    const expiresAt = Date.now() + 30 * 60_000;
+    const approve = (ownerDeviceId: string) => vi.fn(async () => ({
+      active: true, ownerDeviceId, generation, expiresAt, proofId: 'signed-route',
+    }));
+
+    // Fill 127 standby-only slots across two distinct owner hosts and guest peers.
+    for (let i = 0; i < 127; i++) {
+      const owner = i % 2 === 0 ? 'owner-pc-1' : 'owner-pc-2';
+      const memberId = i % 2 === 0 ? 'm1' : 'm2';
+      await applyProviderShareDelegation(owner, {
+        op: 'delegate', action: 'grant', shareId: `share-${i % 2}`, memberId,
+        guestDeviceId: 'laptop', providerId: 'anthropic', sessionId: `standby-${i}`,
+        model: 'model-one', generation, standby: { agentKind: 'codex', limit: 2, only: true },
+      }, approve(owner));
+    }
+
+    // Two concurrent standby-only grants racing for the 128th slot: only the first enters
+    // check() while the second fails closed immediately before issuing a server check.
+    let releaseCheck!: () => void;
+    const checkGate = new Promise<void>(resolve => { releaseCheck = resolve; });
+    let checkEntered!: () => void;
+    const entered = new Promise<void>(resolve => { checkEntered = resolve; });
+    const gatedCheck = vi.fn(async () => {
+      checkEntered();
+      await checkGate;
+      return { active: true, ownerDeviceId: 'owner-pc-1', generation, expiresAt, proofId: 'signed-route' };
+    });
+    const blockedCheck = vi.fn(async () => ({
+      active: true, ownerDeviceId: 'owner-pc-2', generation, expiresAt, proofId: 'signed-route',
+    }));
+
+    const slot128 = applyProviderShareDelegation('owner-pc-1', {
+      op: 'delegate', action: 'grant', shareId: 'share-0', memberId: 'm1',
+      guestDeviceId: 'laptop', providerId: 'anthropic', sessionId: 'standby-127',
+      model: 'model-one', generation, standby: { agentKind: 'codex', limit: 2, only: true },
+    }, gatedCheck);
+    await entered;
+    await expect(applyProviderShareDelegation('owner-pc-2', {
+      op: 'delegate', action: 'grant', shareId: 'share-1', memberId: 'm2',
+      guestDeviceId: 'laptop', providerId: 'anthropic', sessionId: 'standby-128-race',
+      model: 'model-one', generation, standby: { agentKind: 'codex', limit: 2, only: true },
+    }, blockedCheck)).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+    expect(blockedCheck).not.toHaveBeenCalled();
+
+    releaseCheck();
+    await slot128;
+
+    // 129th standby-only grant from either owner is rejected, while renewing an existing
+    // standby-only lease and granting a primary task both succeed.
+    await expect(applyProviderShareDelegation('owner-pc-1', {
+      op: 'delegate', action: 'grant', shareId: 'share-0', memberId: 'm1',
+      guestDeviceId: 'laptop', providerId: 'anthropic', sessionId: 'standby-overflow',
+      model: 'model-one', generation, standby: { agentKind: 'codex', limit: 2, only: true },
+    }, approve('owner-pc-1'))).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+
+    await applyProviderShareDelegation('owner-pc-1', {
+      op: 'delegate', action: 'grant', shareId: 'share-0', memberId: 'm1',
+      guestDeviceId: 'laptop', providerId: 'anthropic', sessionId: 'standby-0',
+      model: 'model-one', generation, standby: { agentKind: 'codex', limit: 2, only: true },
+    }, approve('owner-pc-1'));
+
+    await applyProviderShareDelegation('owner-pc-2', {
+      op: 'delegate', action: 'grant', shareId: 'share-1', memberId: 'm2',
+      guestDeviceId: 'laptop', providerId: 'anthropic', sessionId: 'primary-after-standby-cap',
+      model: 'model-one', generation, standby: { agentKind: 'codex', limit: 2 },
+    }, approve('owner-pc-2'));
+    expect(delegatedProviderShareSessionAllowed(
+      providerShareGuestPeer('share-1', 'm2', 'laptop'),
+      'primary-after-standby-cap',
+    )).toBe(true);
+  });
 });
 
 describe('provider share host snapshot', () => {

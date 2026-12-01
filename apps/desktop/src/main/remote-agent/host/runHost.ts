@@ -368,6 +368,14 @@ export interface RemoteAgentHostDeps {
   };
 }
 
+/**
+ * Max concurrent + queued direct-guest mutations (`allocate`, `open`, `delegate`, `forget`, etc.)
+ * across all guest peers on this host. Sized for 65–200+ device provider groups during bursty
+ * allocation/reconnect waves while keeping queued memory strictly bounded.
+ */
+export const MAX_DIRECT_GUEST_OPERATIONS = 1024;
+const DIRECT_GUEST_QUEUE_WARN_INTERVAL_MS = 30_000;
+
 /** 受邀者任务交给的组内电脑(组所在电脑视角)。 */
 /** 一轮的用量(`meterRunUsage` 交给 recordGuestUsage / recordOwnerUsage)。 */
 export interface RunUsageRecord {
@@ -910,6 +918,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   }
   const directGuestLocks = new Map<string, DirectGuestQueue>();
   let directGuestOperations = 0;
+  let directGuestQueueWarnAt: number | undefined;
+  let directGuestQueueWarnSuppressed = 0;
 
   function drainDirectGuestQueue(queue: DirectGuestQueue): void {
     if (queue.running || !queue.waiting[0]?.ready) return;
@@ -953,7 +963,26 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     // Fence even a refused reservation: decoded relay opens bypass this budget.
     queue.allocation = undefined;
     if (dedupe?.kind !== 'revoke') queue.mutationEpoch += 1;
-    if (directGuestOperations >= 256) fail('REMOTE_AGENT_BUSY', 'too many pending shared task operations');
+    if (directGuestOperations >= MAX_DIRECT_GUEST_OPERATIONS) {
+      const at = now();
+      if (directGuestQueueWarnAt !== undefined && at >= directGuestQueueWarnAt
+        && at - directGuestQueueWarnAt < DIRECT_GUEST_QUEUE_WARN_INTERVAL_MS) {
+        directGuestQueueWarnSuppressed += 1;
+      } else {
+        const suppressed = directGuestQueueWarnSuppressed;
+        directGuestQueueWarnAt = at;
+        directGuestQueueWarnSuppressed = 0;
+        deps.log?.warn('remote agent direct guest operation queue is full', {
+          stage: 'queue',
+          reason: 'capacity',
+          activeCount: directGuestOperations,
+          queueCount: directGuestLocks.size,
+          limit: MAX_DIRECT_GUEST_OPERATIONS,
+          suppressed,
+        });
+      }
+      fail('REMOTE_AGENT_BUSY', 'too many pending shared task operations');
+    }
     const owner = deps.captureOwner();
     directGuestOperations += 1;
     let resolve!: (value: unknown) => void;

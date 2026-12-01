@@ -33,7 +33,7 @@
       "denied": "O acesso foi negado ou o controlo remoto foi desativado. Tentar novamente não contorna esta restrição.",
       "model": "O fornecedor partilhado ou o modelo não são permitidos nesta sessão.",
       "budget": "O fornecedor indicou um limite de utilização ou quota insuficiente. Outro computador pode usar a mesma quota.",
-      "capacity": "Foi atingida a capacidade de sessões ou ligações. Feche as sessões não utilizadas ou escolha outro computador.",
+      "capacity": "A capacidade de sessões ou ligações do fornecedor partilhado está esgotada. Tente novamente mais tarde ou mude para outro fornecedor, modelo ou computador.",
       "unsupported": "O executor não suporta as capacidades necessárias para a sessão partilhada.",
       "authorization": "Não foi possível instalar a autorização de execução. Isto não prova que o executor esteja offline.",
       "history": "A localização da sessão original não pode ser usada. O histórico nativo não pode ser aberto diretamente noutro computador.",
