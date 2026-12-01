@@ -69,7 +69,6 @@ import { toast } from '@/lib/toast';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
 import { useCCSessions, useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
 import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
-import { refreshPendingAlerts } from '@/hooks/usePendingAlertAttention';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
 import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
 import { useModifierHold } from '@/hooks/useModifierHold';
@@ -138,7 +137,6 @@ import {
 import { isReviewSessionSource } from '../../../shared/sessionSource';
 import type { Session } from '@/lib/ccAgent.types';
 import {
-  clearSessionAttentionMany,
   clearSystemSessionAttention,
   useSessionAttentionSnapshot,
   useViewedSessionSource,
@@ -167,9 +165,10 @@ import { useProjectAliases } from './hooks/useProjectAliases';
 import { useCollapsedProjects } from './hooks/useCollapsedProjects';
 import { useSessionDisplayRunningState } from './hooks/useSessionDisplayRunningState';
 import { useOrcaWorkerAttentionWatcher } from './hooks/useOrcaWorkerAttentionWatcher';
-import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
-import { readRemoteScheduleIndex } from '../device-link/refreshRemoteSessions';
+import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
+import { shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
+import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
 import { useSidebarFilter, useSidebarFilterGc, type UseSidebarFilterReturn } from './hooks/useSidebarFilter';
 import { useHiddenProjects, type UseHiddenProjectsReturn } from './hooks/useHiddenProjects';
@@ -374,7 +373,6 @@ import {
   type DeletedScheduleGeneratedSessionResult,
 } from '@/features/scheduler/hooks/useDeleteScheduleWithSessions';
 import {
-  loadActiveBoundScheduleNames,
   loadActiveBoundSchedules,
 } from '@/features/scheduler/lib/archiveScheduleWarning';
 import { resolveDialogueDeviceTarget, type DialogueDeviceTarget } from './lib/dialogueCreateTarget';
@@ -1152,51 +1150,7 @@ function ExpandedView({
     };
   }, []);
 
-  // Marks tasks read: clears their attention, dismisses pending alerts and marks unread
-  // automation runs read on the computer that owns them. `announce` shows the read count.
-  const markSessionsRead = useCallback(
-    async (sessionIds: readonly string[], deviceId: string | undefined, { announce }: { announce: boolean }) => {
-      // 远程任务拿不到被控端的 pending-alerts 处置通道，用户显式标已读即按 explicit
-      // 清除（对错误提醒同样生效），并经既有已读回执桥接到所属电脑。
-      clearSessionAttentionMany([...sessionIds], deviceId ? { intent: 'explicit' } : undefined);
-      if (!deviceId) {
-        try {
-          const { processed, failed } =
-            await window.electronAPI.localDb.sessions.dismissPendingAlerts([...sessionIds]);
-          clearSessionAttentionMany(processed, { intent: 'explicit' });
-          if (failed.length > 0) log.warn('some pending alerts were not dismissed', failed);
-        } catch (e) {
-          log.warn('dismiss pending alerts failed', e);
-        }
-        void refreshPendingAlerts();
-      }
-      let index = scheduleSessionIndex;
-      if (deviceId) {
-        try {
-          index = await readRemoteScheduleIndex(deviceId);
-        } catch (error) {
-          toast.error(t('ccAgent.layout.markAllReadFailed', { error: String(error) }));
-          return false;
-        }
-      }
-      const unreadRunIds = sessionIds.flatMap(id => index.get(id)?.unreadRunIds ?? []);
-      if (!deviceId && unreadRunIds.length === 0) return true;
-      // Refresh the remote mirror even on a no-op: another device may already have read the run.
-      const { processed, failed, firstError } = await markScheduleRunsReadAndSync(unreadRunIds, deviceId);
-      if (announce && processed.length > 0 && firstError === undefined) {
-        toast.success(t('ccAgent.layout.markedAsRead', { count: processed.length }));
-      }
-      if (failed.length > 0 || firstError !== undefined) {
-        toast.error(
-          t('ccAgent.layout.markAllReadFailed', {
-            error: firstError ?? String(failed.length),
-          }),
-        );
-      }
-      return failed.length === 0 && firstError === undefined;
-    },
-    [scheduleSessionIndex, t],
-  );
+  const markSessionsRead = useMarkSessionsRead();
 
   const handleAutomationScheduleAction = useCallback(
     async (group: AutomationSessionGroup, action: Exclude<AutomationScheduleAction, 'archive-all'>) => {
@@ -3528,9 +3482,7 @@ function ExpandedView({
       };
       // For a pinned task or an active automation, Done settles this round without archiving.
       if (action === 'complete') {
-        const keepActive = session?.pinnedAt || await loadActiveBoundScheduleNames([
-          { id: sessionId, deviceLinkDeviceId: session?.deviceLinkDeviceId, orcaRole: session?.orcaRole },
-        ]).then(names => !!names.get(sessionId)?.length, () => false);
+        const keepActive = await shouldKeepCompletedTaskActive(sessionId, session);
         if (keepActive) {
           if (await blockedByAttachment()) return;
           const read = await markSessionsRead([sessionId], session?.deviceLinkDeviceId ?? undefined, { announce: false });

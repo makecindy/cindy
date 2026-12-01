@@ -44,6 +44,7 @@ import {
   resolveWorktreeRemovalPreflight,
 } from '@/lib/worktreeRemovalWarning';
 import { useCCSessions } from '@/hooks/useCCSessions';
+import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { useProjectPickerOptions } from '@/hooks/useProjectPickerOptions';
 import { useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -59,6 +60,8 @@ import { WINDOW_NO_DRAG_STYLE, useManualWindowDrag } from '@/components/layout/w
 import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
 import { useRegisterContentHeader } from '../feature-context';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
+import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
+import { shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
 import {
   getSessionDisplayTitle,
   isEmptyDraftSession,
@@ -173,6 +176,8 @@ export function SessionContentHeader({
   const { confirm: confirmDialog } = useConfirmDialog();
   const confirmTaskArchive = useConfirmTaskArchive();
   const { runSessionAction, unarchiveSession } = useSessionLifecycleActions();
+  const { mode: taskListMode } = useTaskListMode();
+  const markSessionsRead = useMarkSessionsRead();
 
   const isPinned = session.pinnedAt != null;
   const isArchived = session.status === 'archived';
@@ -457,7 +462,7 @@ export function SessionContentHeader({
    * 本组件只保留前置检查与确认弹窗。header 操作的恒为当前打开的会话，
    * activeSessionId 传 session.id —— archive 后跳 /cc-agent/new、delete 后
    * 优先跳到侧边栏相邻会话，没有相邻项才回新建页。 */
-  const handleArchive = useCallback(async () => {
+  const handleArchive = useCallback(async (action: 'archive' | 'complete' = 'archive') => {
     if (remoteWritesBlocked) {
       showRemoteWriteBlockedToast();
       return;
@@ -467,22 +472,30 @@ export function SessionContentHeader({
       toast.warning(t('ccAgent.sidebar.archiveBlocked.running'));
       return;
     }
+    const attached = window.electronAPI.binding
+      .resolveSession(session.id)
+      .then((binding) => binding.attached)
+      .catch(() => false);
+    const blockedByAttachment = async () => {
+      if (!(await attached)) return false;
+      toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
+      return true;
+    };
+    if (action === 'complete' && await shouldKeepCompletedTaskActive(session.id, session)) {
+      if (await blockedByAttachment()) return;
+      if (await markSessionsRead([session.id], session.deviceLinkDeviceId ?? undefined, { announce: false })) {
+        toast.info(t('shortcuts.toast.taskMarkedDone'));
+      }
+      return;
+    }
     await runSessionAction(session.id, 'archive', {
       activeSessionId: session.id,
       prepareArchive: async (isCurrent) => {
-        // 接管查询先发不 await,让它与菜单打开时那次 prefetch 在链路上重叠;
-        // resolveSession 失败降级为「未接管」,不阻断归档(与 sidebar 同口径)。
-        const attachedPromise = window.electronAPI.binding
-          .resolveSession(session.id)
-          .then((binding) => binding.attached)
-          .catch(() => false);
-        if (await attachedPromise) {
-          toast.warning(t('ccAgent.sidebar.archiveBlocked.attached'));
-          return false;
-        }
+        if (await blockedByAttachment()) return false;
         // 绑定了 active 自动化:后续运行会恢复原任务,需要确认。读本地缓存,排在 worktree 预检之前。
-        const boundSchedules =
-          (await loadActiveBoundSchedules([
+        const boundSchedules = action === 'complete'
+          ? []
+          : (await loadActiveBoundSchedules([
             { id: session.id, deviceLinkDeviceId: session.deviceLinkDeviceId, orcaRole: session.orcaRole },
           ])).get(session.id) ?? [];
         // **worktree 预检必须是最后一个前置条件**(codex review):原来这里用 Promise.all
@@ -503,11 +516,11 @@ export function SessionContentHeader({
     });
   }, [
     confirmTaskArchive,
+    markSessionsRead,
     remoteWritesBlocked,
     runSessionAction,
     runningSessionIds,
-    session.deviceLinkDeviceId,
-    session.id,
+    session,
     showRemoteWriteBlockedToast,
     t,
   ]);
@@ -630,12 +643,12 @@ export function SessionContentHeader({
           return false;
       }
     });
-    // 副窗收起侧栏时 CCAgentSidebarUpper 未挂载，由当前路由主 header 兜底归档。
+    // 没有主侧栏处理时，由当前任务的 header 执行相同列表模式下的操作。
     const unsubFallback = subscribeDesktopShortcutCommand(
       (command) => {
         if (command.type !== 'archive-or-complete-task') return false;
         if (sharedGuest || isArchived || isEmpty) return false;
-        void handleArchive();
+        void handleArchive(taskListMode === 'inbox' ? 'complete' : 'archive');
         return true;
       },
       { priority: 'fallback' },
@@ -658,6 +671,7 @@ export function SessionContentHeader({
     sharedGuest,
     showRemoteWriteBlockedToast,
     startEdit,
+    taskListMode,
   ]);
 
   return (
@@ -824,7 +838,7 @@ export function SessionContentHeader({
               snooze: snoozeShortcut || undefined,
               rename: renameShortcut || undefined,
               mute: muteShortcut || undefined,
-              archive: archiveShortcut || undefined,
+              archive: taskListMode === 'tasks' ? archiveShortcut || undefined : undefined,
               delete: deleteShortcut || undefined,
               openInNewWindow: openNewWindowShortcut || undefined,
             }}
