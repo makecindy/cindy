@@ -2,16 +2,54 @@ import { getDbClient } from './localDb/client/current.js';
 import type { DbClient } from './localDb/client/DbClient.js';
 import { botTaskResultKey, readBotCollaborationMeta, readBotTaskResults, taskResultClientIdForInput, type BotCollaborationMeta } from '../shared/botCollaboration.js';
 
+type ResultInput = { inputClientId: string; receiptId: string };
+
+function toResultInputs(inputClientIds: readonly string[]): ResultInput[] {
+  return [...new Set(inputClientIds)].flatMap(inputClientId => {
+    const receiptId = taskResultClientIdForInput(inputClientId);
+    return receiptId ? [{ inputClientId, receiptId }] : [];
+  });
+}
+
+/**
+ * 伙伴空闲时的完成唤醒直发，绕过 AgentInputCoordinator，没有登记 activeTurn，输入
+ * 快照必然为空。改从持久化行恢复本轮的 completion 输入：canonical 伙伴会话里
+ * role='user' 且 client_id 形如 bot-delegation-completion:<delegationId>[:<run>] 的行。
+ * 输入行与这条回复行之间不得出现 turnCompleted=1 的已 seal 助手回复，否则会把上一轮
+ * 的旧唤醒挂到新回复上。
+ */
+async function recoverCompletionInputIds(
+  sessionId: string,
+  reply: { createdAt: number; rowid: number },
+  db: Pick<DbClient, 'query'>,
+): Promise<string[]> {
+  const rows = await db.query<{ clientId: string }>(`
+    SELECT input.client_id AS clientId
+    FROM messages input
+    JOIN sessions s ON s.id = input.session_id
+    JOIN bot_session_links b ON b.session_id = s.id
+    WHERE input.session_id = ? AND input.role = 'user' AND input.rewind_at IS NULL
+      AND input.client_id GLOB 'bot-delegation-completion:*'
+      AND s.source = 'bot' AND b.role IN ('canonical', 'history')
+      AND input.created_at < ? AND input.rowid < ?
+      AND NOT EXISTS (SELECT 1 FROM messages sealed
+        WHERE sealed.session_id = input.session_id AND sealed.role = 'assistant' AND sealed.rewind_at IS NULL
+          AND json_extract(CASE WHEN json_valid(sealed.agent_meta) THEN sealed.agent_meta ELSE '{}' END, '$.turnCompleted') = 1
+          AND (sealed.created_at > input.created_at OR (sealed.created_at = input.created_at AND sealed.rowid > input.rowid))
+          AND (sealed.created_at < ? OR (sealed.created_at = ? AND sealed.rowid < ?)))
+  `, [
+    sessionId,
+    reply.createdAt, reply.rowid,
+    reply.createdAt, reply.createdAt, reply.rowid,
+  ]);
+  return rows.map(row => row.clientId);
+}
+
 /** Called inside the durable message FIFO. Never changes receipts, order or execution. */
 export async function readTaskResultsForReply(
   sessionId: string, replyClientId: string, inputClientIds: readonly string[],
   db: Pick<DbClient, 'queryOne' | 'query'> = getDbClient(),
 ): Promise<BotCollaborationMeta[]> {
-  const inputs = [...new Set(inputClientIds)].flatMap(inputClientId => {
-    const receiptId = taskResultClientIdForInput(inputClientId);
-    return receiptId ? [{ inputClientId, receiptId }] : [];
-  });
-  if (!inputs.length) return [];
   // Only canonical teammate conversations participate; ordinary tasks/group lanes do not.
   const reply = await db.queryOne<{
     botId: string; content: string; agentMeta: string | null; createdAt: number; rowid: number;
@@ -26,6 +64,11 @@ export async function readTaskResultsForReply(
         AND (later.created_at > m.created_at OR (later.created_at = m.created_at AND later.rowid > m.rowid)))
   `, [sessionId, replyClientId]);
   if (!reply) return [];
+  const snapshot = [...new Set(inputClientIds)];
+  // 快照非空 = 伙伴忙碌时的正常路径，输入以快照为准；快照为空 = 空闲直发的完成唤醒，
+  // 从持久化行恢复本轮输入。
+  const inputs = toResultInputs(snapshot.length ? snapshot : await recoverCompletionInputIds(sessionId, reply, db));
+  if (!inputs.length) return [];
   let meta: Record<string, unknown>;
   let content: unknown;
   try { meta = JSON.parse(reply.agentMeta ?? '{}'); content = JSON.parse(reply.content); } catch { return []; }

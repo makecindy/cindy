@@ -745,8 +745,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     return enqueueDurableWrite(
       `turn-boundary:${sessionId}:${clientId}:${completed}`,
       async (ownerScope) => {
+        // 输入列表为空 = 伙伴空闲时的完成唤醒直发：读取函数会从持久化行恢复本轮输入。
         const botTaskResults =
-          completed && taskResultInputIds?.length
+          completed && taskResultInputIds !== undefined
             ? await readTaskResultsForReply(sessionId, clientId, taskResultInputIds).catch(() => {
                 log.warn('Could not attach teammate results; standalone receipts remain available');
                 return [];

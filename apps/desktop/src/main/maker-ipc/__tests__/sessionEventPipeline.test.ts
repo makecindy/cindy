@@ -2046,7 +2046,7 @@ describe('production Session event pipeline', () => {
       const h = harness();
       effects.fn('consumeLastTopLevelAssistantPersistId').mockReturnValueOnce('completed-row');
       h.emit(event('done', { status: 'completed' }, { source }));
-      expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'completed-row', undefined);
+      expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'completed-row', undefined, []);
       expect(effects.fn('markAssistantTurnFailed')).not.toHaveBeenCalled();
       await h.dispose();
     },
@@ -2064,7 +2064,7 @@ describe('production Session event pipeline', () => {
     h.emit({ ...event('done'), agentMeta: { nativeForkAnchor } } as AgentEvent);
     expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'completed-row', {
       nativeForkAnchor,
-    });
+    }, []);
     expect(effects.fn('markAssistantTurnFailed')).not.toHaveBeenCalled();
     ordered('flushOrphanToolResults', 'markAssistantTurnCompleted', 'resetTurnPersistState');
     await h.dispose();
@@ -2135,7 +2135,7 @@ describe('production Session event pipeline', () => {
       effects.fn('consumeLastTopLevelAssistantPersistId').mockReturnValueOnce('assistant-row');
       h.emit(event('done', { status: 'completed', result: 'complete reply' }, { source }));
       expect(h.activity.isSessionInTurn('task')).toBe(false);
-      expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'assistant-row', undefined);
+      expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'assistant-row', undefined, []);
       expect(effects.fn('resetTurnPersistState')).toHaveBeenCalledOnce();
     }
     await h.dispose();
@@ -4835,6 +4835,17 @@ it('captures task completion inputs before queue advancement and binds only a su
   effects.fn('consumeLastTopLevelAssistantPersistId').mockReturnValueOnce('summary');
   h.emit(event('done', { status: 'completed', result: 'Summary' }));
   expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'summary', undefined, ['bot-delegation-completion:a']);
+  await h.dispose();
+});
+
+// 伙伴空闲时的完成唤醒直发：没有 activeTurn，输入快照为空。空列表仍要透传给 seal，
+// 让它从持久化行恢复本轮的 completion 输入（issue #5270）。
+it('passes an empty completion input list to the seal so an idle wake can recover its results', async () => {
+  const h = harness();
+  h.deps.agentInputCoordinatorHolder.getActiveInputClientIds.mockReturnValue([]);
+  effects.fn('consumeLastTopLevelAssistantPersistId').mockReturnValueOnce('summary');
+  h.emit(event('done', { status: 'completed', result: 'Summary' }));
+  expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'summary', undefined, []);
   await h.dispose();
 });
 

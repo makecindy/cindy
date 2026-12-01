@@ -256,7 +256,9 @@ export function finishSessionTerminalEvent(
           session.id,
           turnBoundaryAssistantPersistId,
           nativeForkAnchor ? { nativeForkAnchor } : undefined,
-          ...(prepared.botTaskResultInputIds?.length ? [prepared.botTaskResultInputIds] : []),
+          // 空列表也要透传：伙伴空闲时的完成唤醒没有登记输入快照，seal 靠它触发
+          // 从持久化行恢复本轮的 completion 输入。
+          prepared.botTaskResultInputIds,
         );
       }
     }
