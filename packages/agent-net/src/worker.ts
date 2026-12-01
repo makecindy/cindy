@@ -172,6 +172,7 @@ port.on('message', (message) => {
   if (message.type === 'relay-stalled') {
     socket.relayStalled(typeof message.deviceId === 'string' ? message.deviceId : undefined);
   }
+  if (message.type === 'refresh-directory') void socket.refreshDirectory().catch(() => undefined);
   if (message.type === 'relay-restart') socket.restartRelay();
   if (message.type === 'close') socket.close(message.code);
 });
