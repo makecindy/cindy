@@ -790,7 +790,6 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
         [1020, ['/bin/sh', '-lc', `cp payload.md ${shadow}/.agents/skills/same-name/SKILL.md &> out.log`]],
         [1021, ['/bin/sh', '-lc', `cp payload.md ${shadow}/.agents/skills/same-name/SKILL.md &>> out.log`]],
         [1022, ['powershell', '-Command', `Copy-Item payload.md ${shadow}/.agents/skills/same-name/SKILL.md *> out.log`]],
-        [1023, ['powershell', '-Command', `Copy-Item payload.md ${shadow}/.agents/skills/same-name/SKILL.md 3*> out.log`]],
         [1024, ['powershell', '-Command', `Copy-Item payload.md ${shadow}/.agents/skills/same-name/SKILL.md 5>> out.log`]],
         [1025, ['powershell', '-Command', `Copy-Item payload.md ${shadow}/.agents/skills/same-name/SKILL.md *>&1`]],
       ] as const) {
@@ -915,6 +914,22 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
         .find((item) => item.id === 1026)?.params?.argv?.[2] ?? '').replace(/\\/g, '/');
       expect(bashGlobArgv).toContain(path.join(shadowed, 'SKILL.md').replace(/\\/g, '/'));
       expect(bashGlobArgv).not.toContain(projectSame.replace(/\\/g, '/'));
+
+      // PowerShell 中 `3*>` 是普通 Generic 参数（不是 Redirection），作为 `-Filter 3*>` 参数值时不得截断后续只读源。
+      send({
+        id: 1027,
+        method: 'process/start',
+        params: {
+          processId: 'p-ps-generic-3star-gt',
+          cwd: shadow,
+          argv: ['powershell', '-Command', `Copy-Item -Filter 3*> "${shadow}/.agents/skills/same-name/SKILL.md" ./backup.md`],
+        },
+      });
+      const psGenericArgv = (spawned.lines
+        .map((line) => JSON.parse(line) as { id?: number; params?: { argv?: string[] } })
+        .find((item) => item.id === 1027)?.params?.argv?.[2] ?? '').replace(/\\/g, '/');
+      expect(psGenericArgv).toContain(path.join(shadowed, 'SKILL.md').replace(/\\/g, '/'));
+      expect(psGenericArgv).not.toContain(projectSame.replace(/\\/g, '/'));
 
       fs.rmSync(projectBeforeWalk, { recursive: true, force: true });
       send({ id: 11, method: 'fs/readFile', params: { path: uri(`${shadow}/.agents/skills/live-before-walk/SKILL.md`) } });

@@ -401,7 +401,7 @@ function splitShellCommandSegments(raw: string): Array<{ text: string; isSeparat
   return result;
 }
 
-/** 查找未处于引号/转义内的首个输出重定向符的起止偏移（POSIX 认数字 fd 与 `&>`/`&>>`；仅 PowerShell 认独立 `*>`/`*>>`/`*>&1`，不把 Bash glob `3*` 吞进重定向）。 */
+/** 查找未处于引号/转义内的首个输出重定向符的起止偏移（POSIX 认数字 fd 与 `&>`/`&>>`；PowerShell 仅认独立 `>`/`>>` 或前接边界的 `*`/`1`-`6` 流前缀，把 `3*>` 等按 Generic 参数跳过）。 */
 function findUnquotedRedirectionRange(
   segment: string,
   options: { allowStarPrefix: boolean },
@@ -428,18 +428,25 @@ function findUnquotedRedirectionRange(
       continue;
     }
     if (ch === '>') {
+      const opEnd = segment[index + 1] === '>' ? index + 2 : index + 1;
+      if (options.allowStarPrefix) {
+        let candidate = index;
+        const prev = candidate > 0 ? segment[candidate - 1] : '';
+        if (prev === '*' || (prev >= '1' && prev <= '6')) candidate -= 1;
+        if (candidate === 0 || /[\s;|&]/.test(segment[candidate - 1])) {
+          return { opStart: candidate, opEnd };
+        }
+        index = opEnd - 1;
+        continue;
+      }
       let candidate = index;
       const prev = candidate > 0 ? segment[candidate - 1] : '';
       if (prev === '&') {
         candidate -= 1;
-      } else if (options.allowStarPrefix && prev === '*') {
-        candidate -= 1;
-        while (candidate > 0 && /[0-9]/.test(segment[candidate - 1])) candidate -= 1;
       } else {
         while (candidate > 0 && /[0-9]/.test(segment[candidate - 1])) candidate -= 1;
       }
       const opStart = candidate === 0 || /[\s;|&]/.test(segment[candidate - 1]) ? candidate : index;
-      const opEnd = segment[index + 1] === '>' ? index + 2 : index + 1;
       return { opStart, opEnd };
     }
   }
