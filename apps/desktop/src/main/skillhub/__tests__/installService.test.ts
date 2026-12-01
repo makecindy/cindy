@@ -706,6 +706,8 @@ describe('skillhub/installService', () => {
   // Production retry entry, real on-disk receipts and junctions, one module restart.
   // Gap: old Number receipts can lose precision; treating that as "different"
   // silently releases recovery barriers. Unit tier, no real trash or user data.
+  // A rounded ID can still be disproved by a changed legacy projection, creation
+  // time or entry type (#14596 review); exercise those through the same disk retry.
   it('recovers provable legacy and precise receipts but retains ambiguous identities after restart', async () => {
     const journal = await import('../uninstallJournal');
     const prefs = await import('../autoSyncPreferences');
@@ -718,6 +720,8 @@ describe('skillhub/installService', () => {
     makeDirectoryLink(recoveryRoot, physicalRoot);
     const canonicalRoot = fs.realpathSync.native(physicalRoot);
     const ids = new Map<string, bigint>();
+    const devices = new Map<string, bigint>();
+    const times = new Map<string, { ns: bigint; ms: number }>();
     // Expand parent aliases without following the final entry: a link has its
     // own injected inode, while stat follows it to the source's injected inode.
     const entryKey = (file: string) =>
@@ -730,11 +734,17 @@ describe('skillhub/installService', () => {
           !input.startsWith(recoveryRoot + path.sep) &&
           !input.startsWith(canonicalRoot + path.sep)
         ) return value;
-        const id = ids.get(follow ? fs.realpathSync.native(file) : entryKey(String(file)));
+        const key = follow ? fs.realpathSync.native(file) : entryKey(String(file));
+        const id = ids.get(key);
         if (id === undefined) return value;
+        const dev = devices.get(key) ?? 17n;
+        const time = times.get(key);
         return Object.assign(Object.create(Object.getPrototypeOf(value)), value, {
-          dev: typeof value.ino === 'bigint' ? 17n : 17,
+          dev: typeof value.ino === 'bigint' ? dev : Number(dev),
           ino: typeof value.ino === 'bigint' ? id : Number(id),
+          ...(time && (typeof value.ino === 'bigint'
+            ? { birthtimeNs: time.ns, birthtimeMs: time.ns / 1_000_000n }
+            : { birthtimeMs: time.ms })),
         });
       }) as typeof fs.statSync;
     const stat = vi.spyOn(fs, 'statSync').mockImplementation(wrap(statSync, true));
@@ -765,6 +775,10 @@ describe('skillhub/installService', () => {
         ['link', 'removed'],
         ['link-negative', 'prepared-removed'],
         ['link', 'completed'],
+        ['source-birthtime', 'removed-replaced-source'],
+        ['source-inode', 'removed-replaced-source'],
+        ['operation-dev', 'prepared-replaced-operation'],
+        ['link-type', 'removed-replaced-link'],
         ['precise', 'prepared-live'],
         ['precise-negative', 'prepared-removed'],
         ['precise', 'removed'],
@@ -784,6 +798,8 @@ describe('skillhub/installService', () => {
         makeDirectoryLink(link, source);
         const precise = precision.startsWith('precise');
         const sign = precision.endsWith('negative') ? -1n : 1n;
+        const evidence = precision.split('-')[1];
+        const disproved = ['birthtime', 'inode', 'dev', 'type'].includes(evidence);
         for (const [role, file] of [
           ['source', source],
           ['operation', operation],
@@ -800,6 +816,10 @@ describe('skillhub/installService', () => {
           return JSON.stringify([s.dev, s.ino, s.birthtimeMs, s.isSymbolicLink()]);
         };
         const token = crypto.randomUUID();
+        const originalTimes = new Map([source, operation, link].map((file) => [
+          entryKey(file),
+          { ns: fs.lstatSync(file, { bigint: true }).birthtimeNs, ms: fs.lstatSync(file).birthtimeMs },
+        ]));
         journal.writeUninstallCleanup({
           version: precise ? 2 : 1,
           token,
@@ -827,22 +847,37 @@ describe('skillhub/installService', () => {
         lease.retainUntilComplete(token);
         await lease();
         if (phase !== 'prepared-live') fs.renameSync(operation, operation + '-trash');
+        if (phase === 'prepared-replaced-operation') {
+          makeDirectoryLink(operation, source);
+          devices.set(entryKey(operation), 18n);
+          times.set(entryKey(operation), originalTimes.get(entryKey(operation))!);
+        }
         if (phase === 'removed-replaced-link') {
           fs.unlinkSync(link);
-          makeDirectoryLink(link, source);
+          if (evidence === 'type') {
+            fs.mkdirSync(link);
+            fs.writeFileSync(path.join(link, 'replacement.txt'), name);
+          } else makeDirectoryLink(link, source);
           ids.set(entryKey(link), ids.get(entryKey(link))! + sign);
+          if (evidence === 'type') times.set(entryKey(link), originalTimes.get(entryKey(link))!);
         }
         if (phase === 'removed-replaced-source') {
           fs.renameSync(source, source + '-old');
           fs.mkdirSync(source);
           fs.writeFileSync(path.join(source, 'SKILL.md'), name);
-          ids.set(entryKey(source), ids.get(entryKey(source))! + sign);
+          ids.set(entryKey(source), ids.get(entryKey(source))! + sign * (evidence === 'inode' ? 8192n : 1n));
+          if (disproved) {
+            const time = originalTimes.get(entryKey(source))!;
+            const offset = evidence === 'birthtime' ? 1 : 0;
+            times.set(entryKey(source), { ns: time.ns + BigInt(offset) * 1_000_000n, ms: time.ms + offset });
+          }
         }
         const ambiguous = ['source', 'operation', 'link'].includes(precision.split('-')[0]);
         // A missing operation is proven absent even if its old ID was rounded.
         const pending =
           phase !== 'completed' &&
           ambiguous &&
+          !disproved &&
           (precision.split('-')[0] !== 'operation' || phase === 'prepared-live');
         cases.push({ token, name, source, operation, link, phase, pending });
       }
@@ -861,6 +896,10 @@ describe('skillhub/installService', () => {
         );
         expect(disk.readUninstallCleanup(row.token) !== null, row.name).toBe(row.pending);
         expect(fs.readFileSync(path.join(row.source, 'SKILL.md'), 'utf8')).toBe(row.name);
+        if (row.name.startsWith('link-type'))
+          expect(fs.readFileSync(path.join(row.link, 'replacement.txt'), 'utf8')).toBe(row.name);
+        if (row.phase === 'prepared-replaced-operation')
+          expect(fs.readlinkSync(row.operation)).toBe(fs.readlinkSync(row.operation + '-trash'));
         expect(fs.existsSync(row.link), row.name).toBe(
           row.pending ||
             row.phase === 'prepared-live' ||

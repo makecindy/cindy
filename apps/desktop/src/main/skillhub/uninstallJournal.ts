@@ -70,8 +70,8 @@ export function compareFileIdentity(
     return current === expected ? 'same' : 'different';
   if (
     old.length !== 4 ||
-    !Number.isSafeInteger(old[0]) ||
-    !Number.isSafeInteger(old[1]) ||
+    !Number.isInteger(old[0]) ||
+    !Number.isInteger(old[1]) ||
     old[1] === 0 ||
     typeof old[2] !== 'number' ||
     !Number.isFinite(old[2]) ||
@@ -90,6 +90,11 @@ export function compareFileIdentity(
   const ns = BigInt(birthtimeNs);
   const remainder = ((ns % 1_000_000_000n) + 1_000_000_000n) % 1_000_000_000n;
   const legacyMs = Number((ns - remainder) / 1_000_000_000n) * 1000 + Number(remainder) / 1e6;
+  // Equal rounded IDs do not prove sameness, but unequal legacy projections
+  // still disprove it. Check all retained evidence before keeping a barrier.
+  if (old[0] !== Number(dev) || old[1] !== Number(ino) || old[2] !== legacyMs || old[3] !== symlink)
+    return 'different';
+  if (!Number.isSafeInteger(old[0]) || !Number.isSafeInteger(old[1])) return 'unknown';
   return BigInt(old[0]) === BigInt(dev) &&
     BigInt(old[1]) === BigInt(ino) &&
     old[2] === legacyMs &&
