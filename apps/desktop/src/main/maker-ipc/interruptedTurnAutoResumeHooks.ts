@@ -305,11 +305,10 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
               if (reportPreparation || startupAdmission) interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, decision.attemptToken);
               // model-groups.md §4.6: say which source the group moved to and why, on the continuation's activity line.
               const sourceSwitch = groupSwitch && fallback.outcome === 'switched' ? fallback.sourceSwitch : undefined;
-              const outcome = await inputCoordinator.autoRetryLastError(
-                sessionId,
-                decision.attemptToken,
-                ...(accountGuard ? [undefined, accountGuard] as const : sourceSwitch ? [{ agentSwitch: { ...sourceSwitch, cause: modelGroupSwitchCause(signals, groupScope) } }] as const : []),
-              );
+              const retryArgs: Parameters<typeof inputCoordinator.autoRetryLastError> = [sessionId, decision.attemptToken];
+              if (accountGuard) retryArgs.push(undefined, accountGuard);
+              else if (sourceSwitch) retryArgs.push({ agentSwitch: { ...sourceSwitch, cause: modelGroupSwitchCause(signals, groupScope) } });
+              const outcome = await inputCoordinator.autoRetryLastError(...retryArgs);
               if (!attempt.isCurrent()) {
                 log.debug('interrupted-turn auto-resume completion superseded', {
                   sessionId,
