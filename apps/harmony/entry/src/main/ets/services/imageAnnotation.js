@@ -1,4 +1,5 @@
 import fs from '@ohos.file.fs';
+import util from '@ohos.util';
 import image from '@ohos.multimedia.image';
 import drawing from '@ohos.graphics.drawing';
 import { newPreviewAsset } from './nativeMedia';
@@ -7,6 +8,15 @@ import { normalizeAnnotationPoint, shouldAppendAnnotationPoint, drawAnnotationSt
 export class AnnotationInk {
   strokes = [];
   active = null;
+  baseline = [];
+  restore(strokes) {
+    this.end();
+    this.baseline = strokes || [];
+    this.strokes = this.baseline.slice();
+  }
+  unchanged() {
+    return this.strokes.length === this.baseline.length && this.strokes.every((stroke,i) => stroke === this.baseline[i]);
+  }
   point(x, y, width, height, start) {
     const p = normalizeAnnotationPoint(x, y, { left: 0, top: 0, width, height });
     if (!p) return;
@@ -15,7 +25,7 @@ export class AnnotationInk {
   }
   end() { this.active = null; }
   undo() { this.end(); this.strokes.pop(); }
-  clear() { this.end(); this.strokes = []; }
+  clear() { this.restore([]); }
   draw(context, width, height) {
     context.clearRect(0,0,width,height);
     drawAnnotationStrokes(context,this.strokes,width,height);
@@ -61,7 +71,24 @@ export async function preparePicture(ctx, asset, file, ink) {
       packer = image.createImagePacker();
       await packer.packToFile(bitmap, output.fd, {format:'image/png',quality:100});
     }
-    return { uri:staged.url, name, annotated:!!strokes.length || file.annotated === true,
+    if (!strokes.length && !raster) {
+      return {uri:staged.url, name, annotated:file.annotated === true, dispose:staged.dispose};
+    }
+    let path = file.path;
+    // A signed HTTPS URL can expire before a saved draft is reopened. Keep these originals in the scoped private draft.
+    if (!path || /^https?:/i.test(path) || /^file:/i.test(path)) {
+      const blob = new Uint8Array((await fs.stat(input.fd)).size);
+      let offset = 0;
+      while (offset < blob.length) {
+        const part = new ArrayBuffer(Math.min(262144,blob.length-offset));
+        const n = await fs.read(input.fd,part,{offset,length:part.byteLength});
+        if (!n) throw new Error('Incomplete image');
+        blob.set(new Uint8Array(part,0,n),offset); offset += n;
+      }
+      path = 'data:' + (file.mimeType?.match(/^image\/[\w.+-]+$/i)?.[0] || 'image/png') + ';base64,' + new util.Base64Helper().encodeToStringSync(blob);
+    }
+    const annotation = {path, name:file.name, mimeType:file.mimeType || 'image/png', strokes:strokes.slice(), flattened:file.annotated === true};
+    return { uri:staged.url, name, annotation, annotated:!!strokes.length || file.annotated === true,
       regions:file.annotated ? undefined : summarizeAnnotationRegions(strokes), dispose:staged.dispose };
   } catch (error) { await staged.dispose(); throw error; }
   finally {

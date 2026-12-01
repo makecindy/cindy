@@ -3,7 +3,7 @@ import { titleTypography } from './titleTypography';
 import { window, FrameCallback, LengthMetrics, KeyboardAvoidMode as WindowKeyboardAvoidMode } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { PreparedAsset } from '../services/imageAnnotation';
-import { AttachmentPreviewPage } from './AttachmentPreviewPage';
+import { AttachmentPreviewPage, PreviewBack } from './AttachmentPreviewPage';
 import { AttachmentSizes, galleryItems, prefersInline, resolvedAttachment } from '../services/messageAttachments';
 import { common } from '@kit.AbilityKit';
 import { followSystemLanguage, refreshBubble } from '../services/interfacePreferences';
@@ -89,6 +89,12 @@ struct Index {
   @State searchHit: string = '';
   @State searchIds: string[] = [];
   private sessionPanel?: TaskActions;
+  private previewBack: PreviewBack = new PreviewBack();
+  private childPanel: string = '';
+  private parentPanel: string = '';
+  private renameGeneration: number = 0;
+  private renameEdits: number = 0;
+  @State private suggesting: boolean = false;
   @State private menuUsage?: SessionUsage = undefined;
   private linkedFile?: TaskFileEntry;
   @State renaming: string = '';
@@ -199,7 +205,8 @@ struct Index {
     if (state.device !== this.view.device || switched) this.creating = false;
     if (switched || state.device !== this.view.device || state.account !== this.view.account) {
       this.taskQuery = ''; this.searchHit = ''; this.searchIds = []; this.linkedFile = undefined;
-      this.sessionPanel = undefined; this.menuUsage = undefined;
+      this.sessionPanel = undefined; this.menuUsage = undefined; this.childPanel = ''; this.parentPanel = '';
+      this.renameGeneration++; this.suggesting = false;
       this.drawerOpen = false; this.panel = ''; this.closePreview(); this.inputOpen = false; this.manualInputHeight = undefined; this.actionRow = undefined; this.cardIndex = 0; this.historyPosition.pin(); this.engine = ''; this.engineOptions = []; this.choices = [];
       this.folders = { path: '', parent: '', rows: [] }; this.project = ''; this.renaming = '';
       this.resetEditorSelection();
@@ -333,6 +340,7 @@ struct Index {
   private pageVisible: boolean = true;
 
   private scheduleRoutes(): void {
+    if (this.childPanel && this.panel !== this.childPanel) { this.childPanel = ''; this.parentPanel = ''; }
     if (this.routesScheduled) return;
     this.routesScheduled = true;
     Promise.resolve().then(() => {
@@ -371,7 +379,7 @@ struct Index {
 
   onBackPress(): boolean {
     if (this.drawerOpen) { this.drawerOpen = false; return true; }
-    if (this.selectedFile) { this.closePreview(); return true; }
+    if (this.selectedFile) { if (!this.previewBack.handle?.()) this.closePreview(); return true; }
     if (this.panel) { this.closePanel(); return true; }
     if (this.taskSearchOpen) { this.endSearch(); return true; }
     if (!this.view.account && (this.codeSent || this.enterprise) && !this.view.ssoWaiting) {
@@ -803,7 +811,7 @@ struct Index {
 
   private openDetails(): void {
     this.menuUsage = undefined;
-    this.panel = 'detail';
+    this.childPanel = ''; this.parentPanel = ''; this.panel = 'detail';
     if (!this.view.taskTools || this.view.taskCompanion || !this.view.linked) return;
     const session = this.workspace.taskActions();
     this.sessionPanel = session;
@@ -812,9 +820,14 @@ struct Index {
     }).catch(() => {});
   }
 
+  private openChild(next: string): void {
+    this.parentPanel = this.panel;
+    this.childPanel = next;
+    this.panel = next;
+  }
   private openAction(kind: string): void {
     this.sessionPanel = this.workspace.taskActions();
-    this.panel = 'x-' + kind;
+    this.openChild('x-' + kind);
   }
   private async copyTaskLink(): Promise<void> {
     const value = this.workspace.taskActions().link();
@@ -832,10 +845,12 @@ struct Index {
     if (action === 'delete') {
       this.confirmAction($r('app.string.session_delete_message'),$r('app.string.session_delete_confirm'),() => session.removeMessage(row.id));
     } else if (action === 'rewind') {
-      const files = await session.previewRewind(row.id);
+      const impact = await session.previewRewind(row.id);
       const rm = this.getUIContext().getHostContext()!.resourceManager;
       const message = [rm.getStringSync($r('app.string.session_rewind_confirm').id),
-        files.length ? rm.getStringSync($r('app.string.session_rewind_files').id) + '\n' + files.join('\n') : ''].filter((s: string) => !!s).join('\n\n');
+        impact.conversationOnly ? rm.getStringSync($r('app.string.rewind_chat_only').id) :
+          rm.getStringSync($r('app.string.rewind_summary').id, String(impact.files.length), String(impact.insertions), String(impact.deletions)) +
+          '\n' + impact.files.join('\n')].filter((s: string) => !!s).join('\n\n');
       this.confirmAction($r('app.string.session_rewind'),message,() => session.rewindTo(row.id));
     }
   }
@@ -1340,6 +1355,14 @@ struct Index {
   }
 
   private closePanel(): void {
+    if (this.panel === 'rename') { this.renameGeneration++; this.suggesting = false; }
+    if (this.panel === this.childPanel && this.childPanel) {
+      const previous = this.parentPanel;
+      this.childPanel = ''; this.parentPanel = '';
+      if (previous === 'detail') this.openDetails();
+      else this.panel = previous;
+      return;
+    }
     if (this.panel === 'rename' || this.panel === 'row-actions') this.actionRow = undefined;
     if (this.panel === 'new-host' && !this.view.device) { this.creating = false; this.workspace.cancelNew(); }
     if (this.panel === 'browse' || this.panel === 'path') this.panel = 'projects';
@@ -1354,7 +1377,20 @@ struct Index {
     if (!this.view.task || !this.view.linked || this.busy) return;
     this.actionRow = undefined;
     this.renaming = this.view.tasks.find((row: Item) => row.id === this.view.task)?.title || '';
-    this.panel = 'rename';
+    this.suggesting = false; this.renameGeneration++;
+    this.openChild('rename');
+  }
+
+  private async suggestName(): Promise<void> {
+    if (this.suggesting || this.actionRow || this.panel !== 'rename') return;
+    const generation = ++this.renameGeneration, edits = this.renameEdits;
+    this.suggesting = true;
+    try {
+      const title = await this.workspace.taskActions().suggestTitle();
+      if (this.renameGeneration === generation && this.panel === 'rename' && this.renameEdits === edits) this.renaming = title;
+    } catch {
+      if (this.renameGeneration === generation) this.getUIContext().getPromptAction().showToast({message:$r('app.string.operation_failed')});
+    } finally { if (this.renameGeneration === generation) this.suggesting = false; }
   }
 
   private filterLabel(value: string): ResourceStr {
@@ -1379,6 +1415,7 @@ struct Index {
       case 'x-tags': return $r('app.string.session_tags');
       case 'x-share': return $r('app.string.session_share');
       case 'x-project': return $r('app.string.session_project');
+      case 'x-prs': return $r('app.string.pr_manage');
       case 'x-usage': return $r('app.string.session_usage');
       case 'x-rate': return $r('app.string.session_rate');
       case 'x-goal': return $r('app.string.session_goal');
@@ -1632,7 +1669,7 @@ struct Index {
         })
       }.width('100%').layoutWeight(1)
     } else if (this.panel.startsWith('x-')) {
-      TaskActionPanel({kind:this.panel,session:this.sessionPanel,metrics:this.view.metrics,parentTask:this.view.sideParent || '',
+      TaskActionPanel({kind:this.panel,session:this.sessionPanel,openUrl:(url: string) => this.openPolicy(url),metrics:this.view.metrics,parentTask:this.view.sideParent || '',
         draft:this.view.draft,close:() => { this.panel = ''; },insertPlugin:(word: string) => {
           this.workspace.choosePlugin(word); this.inputOpen = true;
         }})
@@ -1642,8 +1679,8 @@ struct Index {
           if (this.view.taskTools && this.view.linked && !this.view.taskCompanion) {
             TaskUsageCard({ title: this.view.modelInfo?.title || this.view.model || '', brand: this.view.modelInfo?.brand,
               usage: this.menuUsage, onOpen: () => this.openAction('usage') })
-            OptionRow({ label: $r('app.string.task_desktop'), value: '', leadingIcon: $r('sys.symbol.desktop'), control: 'menu-task-desktop', action: () => { this.panel = 'task-desktop'; } })
-            OptionRow({ label: $r('app.string.task_files'), value: '', leadingIcon: $r('sys.symbol.folder'), control: 'menu-task-files', action: () => { this.linkedFile = undefined; this.panel = 'task-files'; } }).enabled(!!this.view.taskDirectory)
+            OptionRow({ label: $r('app.string.task_desktop'), value: '', leadingIcon: $r('sys.symbol.desktop'), control: 'menu-task-desktop', action: () => this.openChild('task-desktop') })
+            OptionRow({ label: $r('app.string.task_files'), value: '', leadingIcon: $r('sys.symbol.folder'), control: 'menu-task-files', action: () => { this.linkedFile = undefined; this.openChild('task-files'); } }).enabled(!!this.view.taskDirectory)
             if (this.view.sideAvailable) { OptionRow({label:$r('app.string.session_sides'),value:'',leadingImage:$r('app.media.task_dialogue'),action:() => this.openAction('sides'),control:'task-sides'}) }
           }
           OptionRow({ label: $r('app.string.rename'), value: '', leadingIcon: $r('sys.symbol.square_and_pencil'), action: () => this.openRename(), control: 'rename-task' }).enabled(this.view.linked && !this.busy)
@@ -1655,6 +1692,7 @@ struct Index {
             }
             if (this.view.canMove) { OptionRow({label:$r('app.string.session_move'),value:'',action:() => this.openAction('move'),control:'task-move'}) }
             OptionRow({label:$r('app.string.session_share'),value:'',action:() => this.openAction('share'),control:'task-share'})
+            OptionRow({label:$r('app.string.pr_manage'),value:'',action:() => this.openAction('prs'),control:'task-pr-links'})
             OptionRow({label:$r('app.string.session_tags'),value:'',action:() => this.openAction('tags'),control:'task-tags'})
             if (this.currentTaskItem()) {
               OptionRow({label:this.archiveLabel(this.currentTaskItem()!),value:'',action:() => this.run(() => this.currentTaskAction(this.currentTaskItem()?.status === 'archived' ? 'restore':'archive')),control:'task-archive'})
@@ -1679,7 +1717,10 @@ struct Index {
     } else if (this.panel === 'row-actions' && this.actionRow) {
       this.taskRowMenu(this.actionRow)
     } else if (this.panel === 'rename') {
-      TextInput({ text: this.renaming }).fontSize(16 * this.uiScale).id('rename-input').maxLength(200).onChange((v: string) => { this.renaming = v; })
+      if (!this.actionRow && this.view.taskTools) {
+        PillAction({label:$r('app.string.rename_suggest'),available:!this.suggesting && !this.busy,onTap:() => this.suggestName()}).id('rename-suggest')
+      }
+      TextInput({ text: this.renaming }).fontSize(16 * this.uiScale).id('rename-input').maxLength(200).onChange((v: string) => { this.renameEdits++; this.renaming = v; })
       PillAction({ label: $r('app.string.save'), prominent: true, available: !this.busy && !!this.renaming.trim(), onTap: () => this.run(async () => {
         if (this.actionRow) await this.updateHomeTask(this.actionRow, 'rename', this.renaming);
         else await this.workspace.rename(this.renaming);
@@ -1967,7 +2008,7 @@ struct Index {
     if (action === 'more') {
       this.actionRow = item; this.panel = 'row-actions';
     } else if (action === 'rename') {
-      this.actionRow = item; this.renaming = item.title; this.panel = 'rename';
+      this.actionRow = item; this.renaming = item.title; this.openChild('rename');
     } else { this.closePanel(); this.run(() => this.updateHomeTask(item, action)); }
   }
 
@@ -2269,9 +2310,9 @@ struct Index {
         .onBackPressed(() => this.onBackPress())
     } else if (page === 'task-files') {
       TaskFilesPage({ workspace: this.workspace, initial: this.linkedFile, rootTitle: this.view.taskDirectory?.split(/[\\/]/).filter((name: string) => !!name).pop() || '',
-        locale: this.interfaceLocale, close: () => { this.panel = ''; } })
+        locale: this.interfaceLocale, close: () => this.closePanel() })
     } else if (page === 'task-desktop') {
-      TaskDesktopPage({ workspace: this.workspace, close: () => { this.panel = ''; } })
+      TaskDesktopPage({ workspace: this.workspace, close: () => this.closePanel() })
     } else if (page === 'group-profile') {
       NavDestination() {
         if (this.view.cloudCompanion?.group) {
@@ -2286,11 +2327,14 @@ struct Index {
         if (this.selectedFile) {
           AttachmentPreviewPage({ file: this.selectedFile, source: this.previewSource, thumbnail: this.previewThumbnail,
             generation: this.previewGeneration, loading: this.previewLoading, close: () => this.closePreview(),
-            canCompose: !!this.view.task && this.view.linked && !!this.selectedFile.messageId && !this.view.cloudCompanion,
+            backHandler:this.previewBack, fromDraft:!this.selectedFile.messageId,
+            resolveOriginal:async (path:string):Promise<string> => (await this.workspace.previewMedia(path,true)).uri,
+            canCompose: !!this.view.task && this.view.linked && !this.view.cloudCompanion &&
+              (!!this.selectedFile.messageId || this.view.attachments.some((a:Attachment) => a.id === this.selectedFile?.id)),
             addPicture: async (asset: PreparedAsset): Promise<void> => {
               const selected = this.previewGeneration;
-              try { await this.workspace.addPicture(asset); }
-              finally { if (selected === this.previewGeneration) { this.closePreview(); this.inputOpen = true; } }
+              const replace = this.selectedFile?.messageId ? undefined : this.selectedFile?.id;
+              if (await this.workspace.addPicture(asset,replace) && selected === this.previewGeneration) { this.closePreview(); this.inputOpen = true; }
             }, move: (offset: number) => this.moveImage(offset),
             retry: () => { if (this.selectedFile) this.loadPreview(this.selectedFile, '', this.previewThumbnail); } })
         }
@@ -2355,8 +2399,8 @@ struct Index {
     }.bindSheet(this.isSheet(), this.sheetContent(), {
       height: this.panel === 'browse' ? SheetSize.LARGE : SheetSize.MEDIUM, dragBar: true, showClose: false,
       backgroundColor: $r('app.color.panel'), onWillDismiss: (event: DismissSheetAction) => {
-        if (['browse', 'path', 'sort', 'filter', 'status', 'group', 'companion-display'].includes(this.panel)) this.closePanel();
-        else { this.closePanel(); event.dismiss(); }
+        this.closePanel();
+        if (!this.isSheet()) event.dismiss();
       }
     }).width('100%').height('100%').backgroundColor(this.view.account ? $r('app.color.canvas') : $r('app.color.login_bg'))
   }

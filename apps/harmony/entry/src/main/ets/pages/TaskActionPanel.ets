@@ -1,5 +1,6 @@
+import { LengthMetrics } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { TaskActions, TaskOption, ProjectDir, ProjectProfile, GoalState, SharingState, SessionUsage, UsageLine, CollaborationState } from '../services/taskActions';
+import { TaskActions, TaskOption, ProjectDir, ProjectProfile, GoalState, SharingState, SessionUsage, UsageLine, CollaborationState, CostLine, GoalLimits, PrList, PrItem } from '../services/taskActions';
 import { RunMetrics } from '../services/workspace';
 import { OptionRow, ChoiceRow, PillAction, IconAction } from './Controls';
 import { usageLabel } from './TaskUsageCard';
@@ -13,10 +14,12 @@ export struct TaskActionPanel {
   @Prop draft: string = '';
   @Prop metrics?: RunMetrics = undefined;
   session?: TaskActions;
+  openUrl: (url:string) => Promise<void> = async () => {};
   close: () => void = () => {};
   insertPlugin: (value: string) => void = () => {};
   @State private busy: boolean = false;
   @State private failure: string = '';
+  @State private loadFailed: boolean = false;
   @State private rows: TaskOption[] = [];
   @State private profile?: ProjectProfile = undefined;
   @State private sharing?: SharingState = undefined;
@@ -30,6 +33,20 @@ export struct TaskActionPanel {
   @State private agent: string = '';
   @State private permission: string = 'auto';
   @State private widthVp: number = 250;
+  @State private advanced: boolean = false;
+  @State private limitsTouched: boolean = false;
+  @State private limits: GoalLimits = {maxTurns:null,budgetTokens:null,noProgressLimit:3};
+  @State private role: string = '';
+  @State private customRole: boolean = false;
+  @State private prompt: string = '';
+  @State private model: string = '';
+  @State private workerOptions: TaskOption[] = [];
+  @State private modelsBusy: boolean = false;
+  @State private modelsFailed: boolean = false;
+  @State private refs?: PrList = undefined;
+  @State private legacyRefs: boolean = false;
+  @State private archivedRefs: boolean = false;
+  private modelGeneration: number = 0;
   private generation: number = 0;
 
   aboutToAppear(): void { this.load(); }
@@ -42,8 +59,11 @@ export struct TaskActionPanel {
     const generation = ++this.generation;
     const session = this.session;
     if (!session) return;
-    this.busy = true; this.failure = ''; this.rows = []; this.profile = undefined; this.goal = undefined;
+    this.busy = true; this.failure = ''; this.loadFailed = false; this.rows = []; this.profile = undefined; this.goal = undefined;
     this.sharing = undefined; this.collab = undefined; this.usage = undefined; this.path = ''; this.name = '';
+    this.modelGeneration++; this.modelsBusy = false; this.modelsFailed = false; this.model = ''; this.workerOptions = [];
+    this.role = ''; this.customRole = false; this.prompt = ''; this.advanced = false; this.limitsTouched = false;
+    this.limits = {maxTurns:null,budgetTokens:null,noProgressLimit:3}; this.refs = undefined; this.legacyRefs = false; this.archivedRefs = false;
     try {
       if (['x-sides', 'x-move', 'x-tags', 'x-plugins'].includes(this.kind)) {
         const rows = this.kind === 'x-sides' ? await session.sides() : this.kind === 'x-move' ? await session.moves() :
@@ -60,12 +80,18 @@ export struct TaskActionPanel {
         if (generation === this.generation) { this.goal = goal; this.name = goal.title || this.draft; }
       } else if (this.kind === 'x-collab') {
         const state = await session.collaboration();
-        if (generation === this.generation) { this.collab = state; this.agent = state.agents[0] || ''; }
+        if (generation === this.generation) {
+          this.collab = state; this.agent = state.agents[0] || ''; this.selectRole(state.roles[0]);
+          if (this.agent) this.loadModels(this.agent);
+        }
+      } else if (this.kind === 'x-prs') {
+        const result = await session.prLinks();
+        if (generation === this.generation) this.refs = result;
       } else if (this.kind === 'x-usage') {
         const usage = await session.usage();
         if (generation === this.generation) this.usage = usage;
       }
-    } catch (err) { if (generation === this.generation) this.failure = (err as Error).message; }
+    } catch (err) { if (generation === this.generation) { this.failure = (err as Error).message; this.loadFailed = true; } }
     finally { if (generation === this.generation) this.busy = false; }
   }
   private async run(action: () => Promise<void>): Promise<void> {
@@ -74,6 +100,11 @@ export struct TaskActionPanel {
     this.busy = true; this.failure = '';
     try { await action(); } catch (err) { if (generation === this.generation) this.failure = (err as Error).message; }
     finally { if (generation === this.generation) this.busy = false; }
+  }
+  private async finish(action: () => Promise<void>): Promise<void> {
+    const generation = this.generation;
+    await action();
+    if (generation === this.generation) this.close();
   }
   private confirm(message: Resource, action: () => Promise<void>): void {
     const generation = this.generation;
@@ -130,15 +161,78 @@ export struct TaskActionPanel {
       await this.session!.saveProject(this.name,this.icon,this.dirs); this.close();
     }) })
   }
+  private async loadModels(agent:string):Promise<void> {
+    const gen = ++this.modelGeneration, page = this.generation;
+    this.agent = agent; this.model = ''; this.workerOptions = []; this.modelsBusy = true; this.modelsFailed = false;
+    try {
+      const rows = await this.session!.workerModels(agent);
+      if (page === this.generation && gen === this.modelGeneration) this.workerOptions = rows;
+    } catch { if (page === this.generation && gen === this.modelGeneration) this.modelsFailed = true; }
+    finally { if (page === this.generation && gen === this.modelGeneration) this.modelsBusy = false; }
+  }
+  private roleName(role:string):ResourceStr {
+    if (role === 'reviewer') return $r('app.string.worker_reviewer');
+    if (role === 'developer') return $r('app.string.worker_developer');
+    if (role === 'tester') return $r('app.string.worker_tester');
+    return role;
+  }
+  private roleTask(role?:TaskOption):string {
+    if (role?.detail) return role.detail;
+    const key = role?.id === 'reviewer' ? $r('app.string.worker_review_prompt') : role?.id === 'tester' ? $r('app.string.worker_test_prompt') : undefined;
+    return key ? this.getUIContext().getHostContext()!.resourceManager.getStringSync(key.id) : '';
+  }
+  private selectRole(next?:TaskOption):void {
+    const prev = this.collab?.roles.find((item:TaskOption) => item.id === this.role);
+    if (!this.prompt || this.prompt === this.roleTask(prev)) this.prompt = this.roleTask(next);
+    this.role = next?.id || ''; this.customRole = !next;
+  }
+  private limitValue(n:number):string {
+    return n === 0 ? this.getUIContext().getHostContext()!.resourceManager.getStringSync($r('app.string.goal_unlimited').id) :
+      n >= 1000000 ? String(n/1000000)+'M' : n >= 1000 ? String(n/1000)+'K' : String(n);
+  }
+  @Builder
+  limitRow(label:Resource, options:number[], current:number|null, field:string) {
+    Row({space:8}) {
+      Text(label).layoutWeight(1).fontColor($r('app.color.ink'))
+      Select(options.map((n:number):SelectOption => ({value:this.limitValue(n)}))).selected(options.indexOf(current || 0))
+        .value(this.limitValue(current || 0)).id('goal-limit-'+field).onSelect((index:number) => {
+          const n = options[index] || null;
+          this.limits = {maxTurns:field === 'turns' ? n : this.limits.maxTurns,
+            budgetTokens:field === 'tokens' ? n : this.limits.budgetTokens, noProgressLimit:field === 'stalled' ? n : this.limits.noProgressLimit};
+          this.limitsTouched = true;
+        })
+    }.width('100%').constraintSize({minHeight:44})
+  }
+  private goalStatus(goal:GoalState):ResourceStr {
+    switch (goal.state) {
+      case 'active': return $r('app.string.goal_active');
+      case 'paused': return $r('app.string.goal_paused');
+      case 'blocked': return $r('app.string.goal_blocked');
+      case 'complete': return $r('app.string.goal_complete');
+      case 'budgetLimited': return $r('app.string.goal_capped');
+      case 'usageLimited': return goal.reason === 'model service at capacity' ? $r('app.string.goal_capacity') : $r('app.string.goal_quota');
+      default: return goal.state;
+    }
+  }
   @Builder
   goalForm() {
     if (!this.goal?.title) {
       TextArea({text:this.name,placeholder:$r('app.string.session_goal_text')}).id('goal-text').onChange((v: string) => { this.name = v; })
+      OptionRow({label:$r('app.string.goal_advanced'),value:'',control:'goal-advanced',action:() => { this.advanced = !this.advanced; }})
+      if (this.advanced) {
+        this.limitRow($r('app.string.goal_max_turns'),[0,10,20,50,100],this.limits.maxTurns,'turns')
+        this.limitRow($r('app.string.goal_budget'),[0,500000,1000000,2000000,5000000],this.limits.budgetTokens,'tokens')
+        this.limitRow($r('app.string.goal_no_progress'),[0,2,3,5],this.limits.noProgressLimit,'stalled')
+      }
       PillAction({label:$r('app.string.session_start_goal'),prominent:true,available:!!this.name.trim(),
-        onTap:() => this.run(async () => { this.goal = await this.session!.goal('set',this.name); this.close(); })})
+        onTap:() => this.run(() => this.finish(async () => { await this.session!.goal('set',this.name,this.limitsTouched ? this.limits : undefined); }))})
     } else {
+      Text(this.goalStatus(this.goal!)).fontColor($r('app.color.muted')).fontSize(13*this.uiScale)
       Text(this.goal!.title).fontColor($r('app.color.ink')).fontSize(16 * this.uiScale)
-      if (this.goal!.state === 'active' || this.goal!.state === 'paused') {
+      this.valueRow($r('app.string.goal_turns'),this.goal!.turns.toLocaleString() + (this.goal!.maxTurns ? ' / '+this.goal!.maxTurns : ''))
+      this.valueRow($r('app.string.goal_tokens'),this.goal!.tokens.toLocaleString() + (this.goal!.budgetTokens ? ' / '+this.goal!.budgetTokens.toLocaleString() : ''))
+      if (this.goal!.reason && this.goal!.reason !== 'model service at capacity') { Text(this.goal!.reason === 'tool_use_loop_detected' ? $r('app.string.goal_tool_loop') : this.goal!.reason).fontColor($r('app.color.muted')) }
+      if (['active','paused','blocked','usageLimited'].includes(this.goal!.state)) {
         PillAction({label:this.goal!.state === 'active' ? $r('app.string.pause') : $r('app.string.resume'),onTap:() => this.run(async () => {
           this.goal = await this.session!.goal(this.goal!.state === 'active' ? 'pause':'resume','');
         })})
@@ -146,15 +240,64 @@ export struct TaskActionPanel {
       PillAction({label:$r('app.string.session_clear_goal'),onTap:() => this.confirm($r('app.string.session_clear_goal'),async () => { this.goal = await this.session!.goal('clear',''); this.name = ''; })})
     }
   }
+  private async managePr(action:string,value:string = ''):Promise<void> {
+    const generation = this.generation;
+    const refs = await this.session!.prLinks(action,value);
+    if (generation === this.generation) { this.refs = refs; if (action === 'add') this.path = ''; }
+  }
+  private canMoveRef(row:PrItem):boolean {
+    return (this.refs?.rows || []).filter((r:PrItem) => !r.archived && !r.legacy && r.pinned === row.pinned)[0]?.id !== row.id;
+  }
+  @Builder
+  prForm() {
+    ForEach(this.refs!.rows.filter((r:PrItem) => r.archived ? this.archivedRefs : !r.legacy || this.legacyRefs),(row:PrItem) => {
+      OptionRow({label:row.title,value:'',control:'pr-link-'+row.id,action:() => this.run(() => this.openUrl(row.url))})
+      if (this.refs!.writable) {
+        Flex({wrap:FlexWrap.Wrap,space:{main:LengthMetrics.vp(6)}}) {
+          if (row.archived || row.legacy) {
+            PillAction({label:$r('app.string.pr_restore'),onTap:() => this.run(() => this.managePr('restore',row.id))})
+          } else {
+            PillAction({label:row.pinned ? $r('app.string.unpin_task') : $r('app.string.pin_task'),onTap:() => this.run(() => this.managePr(row.pinned ? 'unpin':'pin',row.id))})
+            PillAction({label:$r('app.string.pr_remove'),onTap:() => this.run(() => this.managePr('remove',row.id))})
+            if (this.canMoveRef(row)) { PillAction({label:$r('app.string.pr_up'),onTap:() => this.run(() => this.managePr('up',row.id))}) }
+          }
+        }
+      }
+    },(row:PrItem) => row.id+row.pinned+row.legacy+row.archived)
+    if (this.refs!.rows.some((r:PrItem) => r.legacy && !r.archived)) {
+      ChoiceRow({label:$r('app.string.pr_history'),selected:this.legacyRefs,multi:true,action:() => { this.legacyRefs = !this.legacyRefs; }})
+    }
+    if (this.refs!.rows.some((r:PrItem) => r.archived)) {
+      ChoiceRow({label:$r('app.string.pr_removed'),selected:this.archivedRefs,multi:true,action:() => { this.archivedRefs = !this.archivedRefs; }})
+    }
+    if (this.refs!.writable) {
+      TextInput({text:this.path,placeholder:$r('app.string.pr_link')}).id('pr-url').onChange((v:string) => { this.path = v; })
+      PillAction({label:$r('app.string.pr_add'),available:!!this.path.trim(),onTap:() => this.run(() => this.managePr('add',this.path))})
+    }
+  }
+  private workerModelLabel():ResourceStr {
+    const row = this.workerOptions.find((r:TaskOption) => r.id === this.model);
+    return row ? row.title : $r('app.string.session_default');
+  }
+  private modelNames():SelectOption[] {
+    const label = this.getUIContext().getHostContext()!.resourceManager.getStringSync($r('app.string.session_default').id);
+    return [{value:label},...this.workerOptions.map((r:TaskOption):SelectOption => ({value:r.title + (r.detail ? ' · '+r.detail : '')}))];
+  }
+  private costSource(row:CostLine):ResourceStr {
+    if (row.source === 'subscription') return $r('app.string.usage_subscription');
+    if (row.source === 'cindy-ai') return 'Cindy AI';
+    if (row.source === 'provider') return $r('app.string.usage_provider');
+    return $r('app.string.usage_unknown');
+  }
   build() {
     Scroll() {
       Column({space:8}) {
         if (this.busy) { LoadingProgress().height(28).width(28).alignSelf(ItemAlign.Center) }
         if (this.failure) {
           Text(this.failure).fontColor($r('app.color.muted')).fontSize(14 * this.uiScale)
-          PillAction({ label:$r('app.string.retry'), onTap:() => this.load() })
+          if (this.loadFailed) { PillAction({ label:$r('app.string.retry'), onTap:() => this.load() }) }
         }
-        if (!this.busy && !this.failure) {
+        if (!this.busy && !this.loadFailed) {
           if (this.kind === 'x-sides') {
             if (this.parentTask) { OptionRow({label:$r('app.string.session_parent'),value:'',action:() => this.run(() => this.session!.openSide(this.parentTask))}) }
             OptionRow({label:$r('app.string.session_new_side'),value:'',control:'new-side-chat',action:() => this.run(() => this.session!.openSide(''))})
@@ -180,6 +323,7 @@ export struct TaskActionPanel {
             }
           },(row: TaskOption) => row.id + (row.selected ? '1':'0'))
           if (!this.rows.length && ['x-tags','x-plugins'].includes(this.kind)) { Text($r('app.string.session_empty')).fontColor($r('app.color.muted')) }
+          if (this.kind === 'x-prs' && this.refs) { this.prForm() }
           if (this.kind === 'x-project' && this.profile) { this.projectForm() }
           if (this.kind === 'x-goal' && this.goal) { this.goalForm() }
           if (this.kind === 'x-share' && this.sharing) {
@@ -201,15 +345,46 @@ export struct TaskActionPanel {
                 await this.session!.changeCollaboration('','',true); this.close();
               })})
             } else {
-              ForEach(this.collab.agents,(agent: string) => { ChoiceRow({label:agent,selected:this.agent === agent,group:'worker-engine',action:() => { this.agent = agent; }}) })
+              Text($r('app.string.worker_role')).fontColor($r('app.color.muted'))
+              ForEach(this.collab.roles,(r:TaskOption) => { ChoiceRow({label:this.roleName(r.id),selected:!this.customRole && this.role === r.id,group:'worker-role',action:() => this.selectRole(r)}) })
+              if (this.collab.custom) {
+                ChoiceRow({label:$r('app.string.worker_role_custom'),selected:this.customRole,group:'worker-role',action:() => this.selectRole()})
+                if (this.customRole) { TextInput({text:this.role,placeholder:$r('app.string.worker_role')}).id('worker-role-input').maxLength(32).onChange((v:string) => { this.role = v; }) }
+              }
+              TextArea({text:this.prompt,placeholder:$r('app.string.worker_prompt')}).id('worker-initial-task').maxLength(2000).onChange((v:string) => { this.prompt = v; })
+              ForEach(this.collab.agents,(agent: string) => { ChoiceRow({label:agent,selected:this.agent === agent,group:'worker-engine',action:() => this.loadModels(agent)}) })
               ForEach(['auto','bypassPermissions'],(mode: string) => { ChoiceRow({label:permissionLabel(mode),selected:this.permission === mode,group:'worker-permission',action:() => { this.permission = mode; }}) })
-              PillAction({label:$r('app.string.session_collab_start'),available:!!this.agent,onTap:() => this.confirm($r('app.string.session_collab_confirm'),async () => {
-                await this.session!.changeCollaboration(this.agent,this.permission,false); this.close();
+              Row({space:8}) {
+                Text($r('app.string.model')).fontColor($r('app.color.ink')).layoutWeight(1)
+                Select(this.modelNames()).selected(this.workerOptions.findIndex((r:TaskOption) => r.id === this.model)+1)
+                  .value(this.workerModelLabel()).constraintSize({maxWidth:'74%'}).enabled(!this.modelsBusy).id('worker-model')
+                  .onSelect((i:number) => { this.model = this.workerOptions[i-1]?.id || ''; })
+              }.width('100%').constraintSize({minHeight:44})
+              if (this.modelsFailed) { PillAction({label:$r('app.string.retry'),onTap:() => this.loadModels(this.agent)}) }
+              PillAction({label:$r('app.string.session_collab_start'),available:!!this.agent && !!this.role.trim() && !this.modelsBusy,onTap:() => this.confirm($r('app.string.session_collab_confirm'),async () => {
+                await this.finish(() => this.session!.changeCollaboration(this.agent,this.permission,false,{role:this.role,prompt:this.prompt,model:this.model}));
               })})
             }
           }
           if (this.kind === 'x-usage' && this.usage) {
+            PillAction({label:$r('app.string.refresh_task_usage'),onTap:() => this.run(async () => { const generation = this.generation; const usage = await this.session!.usage(true); if (generation === this.generation) this.usage = usage; })}).id('usage-refresh')
             if (this.usage.cost) { this.valueRow($r('app.string.session_cost'),this.usage.cost) }
+            if (this.usage.breakdown.length) {
+              Text($r('app.string.usage_breakdown')).fontColor($r('app.color.ink')).fontWeight(FontWeight.Medium)
+              ForEach(['conversation','additional'],(category:string) => {
+                if (this.usage!.breakdown.some((r:CostLine) => r.category === category)) {
+                  Text(category === 'conversation' ? $r('app.string.usage_chat') : $r('app.string.usage_extra')).fontColor($r('app.color.muted'))
+                  ForEach(this.usage!.breakdown.filter((r:CostLine) => r.category === category),(r:CostLine) => {
+                    this.valueRow(r.model || $r('app.string.model'),r.cost)
+                    Row({space:6}) {
+                      if (r.channel) { Text(r.channel).fontSize(13*this.uiScale) }
+                      Text(this.costSource(r)).fontSize(13*this.uiScale)
+                      Text(r.estimated ? $r('app.string.usage_estimate') : $r('app.string.usage_charged')).fontSize(13*this.uiScale)
+                    }
+                  })
+                }
+              })
+            }
             if (this.usage.context) { this.valueRow($r('app.string.session_context'),this.usage.context) }
             ForEach(this.usage.contextRows,(line: UsageLine) => { this.valueRow(line.label,line.value) })
             if (this.usage.plan) { this.valueRow($r('app.string.account_plan'),this.usage.plan) }

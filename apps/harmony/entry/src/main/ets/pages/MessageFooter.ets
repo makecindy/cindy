@@ -123,7 +123,7 @@ export struct MessageFooter {
           if (href) this.addLink(href);
         }) }
       }
-      if (this.managed && this.canRewind && this.row.role === 'user') {
+      if (this.managed && this.canRewind && this.row.rewindable) {
         MenuItem({ content:$r('app.string.session_rewind') }).id('rewind-message').onClick(() => this.manage('rewind'))
       }
       if (this.managed) {

@@ -4,6 +4,7 @@ import { editSource } from './messageEdit';
 import { readChatReplyQuote, normalizeAskQuestions, answerKey, askQuestionOptions, askAnswerError, encodeMultiSelectAnswer,
   selectionFromAnswer, buildPermissionReviewPresentation, readVoiceCallRecord, formatCompactTokens, resolveSessionTotalMoney, messageCostParts, isSyntheticTriggerText, isAnsweredAsyncQuestionClientId } from './protocol.generated';
 
+import { normalizeAgentTaskTerminalStatus } from './protocol.generated';
 import { historyFileReference } from './messageAttachments';
 
 import { splitRichAnswer, classifyChatPathLinkTarget, classifyInlineCodePathCandidate, findBareFilePathMatch, resolveChatAbsPath, toWorkdirRel } from './protocol.generated';
@@ -126,14 +127,19 @@ export function messageActionRows(history, running, forkAllowed, editAllowed = f
   }
   if (!running && last && !sealed) finals.add(last);
   let priorUser = false;
+  let earlierUser = false;
   return rows.map(row => {
     const user = row.role === 'user' && row.eligible !== false;
     const actions = user || finals.has(row);
     const forkable = actions && !!row.clientId && forkAllowed && (!user || priorUser);
-    if (row.boundary ?? user) priorUser = true;
+    const rewindable = user && !!row.clientId && row.realUser !== false && earlierUser;
+    if (row.boundary ?? user) {
+      priorUser = true;
+      if (row.realUser !== false) earlierUser = true;
+    }
     const editPlacement = user && row === latestUser && row.clientId && editAllowed && row.editSource ?
       (running ? 'menu' : 'inline') : undefined;
-    return actions ? { ...row, actions: true, forkable, editPlacement } : row;
+    return actions ? { ...row, actions: true, rewindable, forkable, editPlacement } : row;
   });
 }
 
@@ -161,7 +167,7 @@ export function taskPage(rows, task, viewer = {}) {
         detail = [data?.input?.description, data?.input?.command, data?.input?.file_path, data?.input?.path]
           .filter(v => typeof v === 'string' && v).join('\n').slice(0, 8192);
       }
-      if (row.role === 'tool_result') title = body(data) || data?.output || '工具已返回';
+      if (row.role === 'tool_result') title = body(data) || body(data?.content) || data?.output || '工具已返回';
     }
     const content = decode(row.content);
     const media = [];
@@ -173,7 +179,7 @@ export function taskPage(rows, task, viewer = {}) {
         const path = (image ? file.url || file.path : file.path || file.url) || (image && file.base64 ? 'data:' + mime + ';base64,' + file.base64 : '');
         if (image && !path) continue;
         const previewPath = historyFileReference(path, task, viewer);
-        media.push({ image, ...(previewPath ? { previewPath } : {}), ...(file.sha256 ? { sha256: file.sha256 } : {}), path: typeof path === 'string' ? path : '', name: (image ? file.originalName || file.name : file.name || file.originalName) || (image ? '图片' : '文件'),
+        media.push({ image, ...(file.annotated === true ? { annotated:true } : {}), ...(previewPath ? { previewPath } : {}), ...(file.sha256 ? { sha256: file.sha256 } : {}), path: typeof path === 'string' ? path : '', name: (image ? file.originalName || file.name : file.name || file.originalName) || (image ? '图片' : '文件'),
           size: Number(file.size) || 0, mimeType: mime });
       }
     }
@@ -188,7 +194,9 @@ export function taskPage(rows, task, viewer = {}) {
     page.push({ createdAt: messageTimestamp(row.createdAt), turnCompleted: row.agentMeta?.turnCompleted === true,
       ...(row.role === 'tool_use' ? { workLabels: toolLabels(row, content, title) } : {}),
       ...(['tool_use','tool_result'].includes(row.role) ? { toolKey: row.toolUseId || content?.toolUseId || content?.tool_use_id || content?.id } : {}),
-      ...(row.agentMeta?.parentUuid ? { nested: true } : {}),
+      ...(row.role === 'tool_use' && title === 'Agent' ? { agentCall:true, agentType:content?.input?.subagent_type,
+        agentDescription:content?.input?.description, agentStatus:normalizeAgentTaskTerminalStatus(row.agentMeta?.agentTaskStatus) } : {}),
+      ...(row.agentMeta?.parentUuid ? { nested: true, parentTool: row.agentMeta.parentUuid } : {}),
       ...(row.role === 'thinking' && Number.isFinite(content?.durationMs) ? { thinkingMs: Math.max(0, content.durationMs) } : {}),
       ...(row.systemCardType ? { systemCard: row.systemCardType } : {}),
       ...(row.agentMeta?.assistantPhase === 'commentary' ? { commentary: true } : {}),

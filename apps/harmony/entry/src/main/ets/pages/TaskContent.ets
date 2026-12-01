@@ -178,6 +178,12 @@ export struct HistoryMessage {
     }
   }
 
+  private agentStatus():ResourceStr {
+    if (this.item.status === 'failed') return $r('app.string.operation_failed');
+    if (this.item.status === 'stopped') return $r('app.string.subagent_stopped');
+    if (this.item.running) return $r('app.string.working');
+    return this.item.duration ? $r('app.string.task_worked',this.item.duration) : $r('app.string.goal_complete');
+  }
   private activityLabel(): Resource {
     if (this.item.role === 'tool_use') return $r('app.string.tool_request');
     if (this.item.role === 'tool_result') return $r('app.string.tool_result');
@@ -187,7 +193,30 @@ export struct HistoryMessage {
   }
 
   build() {
-    if (this.item.role === 'work') {
+    if (this.item.role === 'subagent') {
+      Button({type:ButtonType.Normal}) {
+        Row({space:8}) {
+          if (this.item.running) { LoadingProgress().width(16).height(16) }
+          else { SymbolGlyph($r('sys.symbol.person_2')).fontSize(16).fontColor([$r('app.color.muted')]) }
+          Column({space:2}) {
+            Text(this.item.agentType ? $r('app.string.subagent_typed',this.item.agentType) : $r('app.string.subagent_title'))
+              .fontSize(15*this.uiScale).fontColor($r('app.color.ink')).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+            if (this.item.title) { Text(this.item.title).fontSize(13*this.uiScale).fontColor($r('app.color.muted')).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis}) }
+            Text(this.agentStatus()).fontSize(13*this.uiScale).fontColor($r('app.color.muted'))
+          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+          SymbolGlyph(this.item.expanded ? $r('sys.symbol.chevron_down') : $r('sys.symbol.chevron_right')).fontSize(13).fontColor([$r('app.color.muted')])
+        }.width('100%')
+      }.id('subagent-toggle-'+this.item.id).width('100%').constraintSize({minHeight:44}).backgroundColor($r('app.color.chip'))
+        .accessibilityDescription($r('app.string.subagent_title')).onClick(this.toggleWork)
+      if (this.item.expanded && this.item.pendingDetails) {
+        Text(this.item.detailError ? $r('app.string.task_details_retry') : $r('app.string.task_details_loading')).fontColor($r('app.color.muted'))
+      }
+    } else if (this.item.role === 'agent-result') {
+      Column({space:4}) {
+        Text($r('app.string.subagent_result')).fontSize(12*this.uiScale).fontColor($r('app.color.muted'))
+        Text(this.item.title).fontSize(15*this.messageScale).fontColor($r('app.color.ink')).copyOption(CopyOptions.InApp)
+      }.alignItems(HorizontalAlign.Start).width('100%')
+    } else if (this.item.role === 'work') {
       Button({ type: ButtonType.Normal }) {
         Row({ space: 8 }) {
           if (this.item.running) { LoadingProgress().width(15).height(15).color($r('app.color.muted')) }

@@ -1,5 +1,7 @@
 {
   "string": [
+    { "name": "feedback_invalid_pr_url", "value": "请输入有效的 PR 或 MR 链接" },
+    { "name": "feedback_duplicate_picture", "value": "草稿中已有相同图片" },
     { "name": "feedback_action_unavailable", "value": "当前电脑或任务无法使用此操作" },
     {
       "name": "feedback_push_enabled",

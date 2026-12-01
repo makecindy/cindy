@@ -6,6 +6,10 @@ import { originalAsset, shortText, useOriginal } from '../services/attachmentFil
 import { AnnotationInk, PreparedAsset, preparePicture } from '../services/imageAnnotation';
 import { PillAction } from './Controls';
 
+export class PreviewBack {
+  handle?: () => boolean;
+}
+
 @Component
 export struct AttachmentPreviewPage {
   @StorageProp('uiTypeScale') private uiScale: number = 1;
@@ -14,6 +18,12 @@ export struct AttachmentPreviewPage {
   @Prop thumbnail: string = '';
   @Prop @Watch('selectionChanged') generation: number = 0;
   @Prop loading: boolean = false;
+  backHandler?: PreviewBack;
+  @Prop fromDraft: boolean = false;
+  resolveOriginal: (path:string) => Promise<string> = async () => '';
+  @State private inkSource: string = '';
+  private confirming: boolean = false;
+  private handleBack = ():boolean => this.exitEditor();
   close: () => void = () => {};
   move: (offset: number) => void = () => {};
   retry: () => void = () => {};
@@ -61,8 +71,8 @@ export struct AttachmentPreviewPage {
     this.pdf?.releaseDocument(); this.pdf = undefined;
     this.contentAsset?.dispose?.(); this.contentAsset = undefined; this.text = undefined; this.docError = false; this.reading = false;
   }
-  aboutToAppear(): void { this.alive = true; this.sourceChanged(); }
-  aboutToDisappear(): void { this.alive = false; this.stopExport?.(); this.release(); }
+  aboutToAppear(): void { this.alive = true; if (this.backHandler) this.backHandler.handle = this.handleBack; this.sourceChanged(); }
+  aboutToDisappear(): void { if (this.backHandler?.handle === this.handleBack) this.backHandler.handle = undefined; this.alive = false; this.stopExport?.(); this.release(); }
 
   private sourceChanged(): void {
     this.release();
@@ -121,7 +131,32 @@ export struct AttachmentPreviewPage {
     }
   }
 
-  private cancelInk(): void { this.ink.clear(); this.strokes = 0; this.annotating = false; }
+  private cancelInk(): void { this.ink.clear(); this.inkSource = ''; this.strokes = 0; this.annotating = false; this.confirming = false; }
+  private exitEditor(): boolean {
+    if (this.exporting || this.confirming) return true;
+    if (!this.annotating) return false;
+    if (this.ink.unchanged()) { this.cancelInk(); return true; }
+    this.confirming = true;
+    const selection = this.generation;
+    this.getUIContext().showAlertDialog({ message:$r('app.string.ink_discard'), autoCancel:false,
+      primaryButton:{value:$r('app.string.ink_continue'),action:() => { this.confirming = false; }},
+      secondaryButton:{value:$r('app.string.ink_discard_action'),action:() => { if (this.generation === selection) this.cancelInk(); }},
+      cancel:() => { this.confirming = false; }
+    });
+    return true;
+  }
+  private async editInk():Promise<void> {
+    const generation = this.generation, saved = this.file.annotation;
+    if (this.exporting || !this.source) return;
+    this.exporting = true;
+    try {
+      const source = saved ? await this.resolveOriginal(saved.path) : this.source;
+      if (!this.alive || generation !== this.generation) return;
+      this.ink.restore(saved?.strokes || []); this.strokes = this.ink.length; this.inkSource = source;
+      this.resetScale(); this.annotating = true;
+    } catch { if (this.alive && generation === this.generation) this.getUIContext().getPromptAction().showToast({message:$r('app.string.operation_failed')}); }
+    finally { if (this.alive && this.generation === generation) this.exporting = false; }
+  }
   private drawInk(): void { this.ink.draw(this.canvas, this.iw * this.fit(), this.ih * this.fit()); }
   private async composePicture(): Promise<void> {
     if (!this.canCompose || this.exporting || !this.decoded || this.decoded !== this.source) return;
@@ -130,11 +165,13 @@ export struct AttachmentPreviewPage {
     let asset: PreviewAsset | undefined;
     let prepared: PreparedAsset | undefined;
     try {
-      asset = await originalAsset(this.context(), this.file, this.source, (stop: () => void) => {
+      const saved = this.file.annotation;
+      const original:MediaInfo = saved ? {name:saved.name,path:saved.path,mimeType:saved.mimeType,annotated:saved.flattened} : this.file;
+      asset = await originalAsset(this.context(), original, this.inkSource || this.source, (stop: () => void) => {
         if (this.alive && this.generation === revision) this.stopExport = stop; else stop();
       });
       if (!this.alive || this.generation !== revision) return;
-      prepared = await preparePicture(this.context(), asset, this.file, this.ink);
+      prepared = await preparePicture(this.context(), asset, original, this.ink);
       if (!this.alive || this.generation !== revision) return;
       const upload = prepared;
       prepared = undefined;
@@ -149,7 +186,7 @@ export struct AttachmentPreviewPage {
   @Builder
   inkPage() {
     Stack() {
-      this.picture(this.source)
+      this.picture(this.inkSource || this.source)
       Canvas(this.canvas).width(this.iw * this.fit()).height(this.ih * this.fit()).id('image-annotation-canvas')
         .onReady(() => this.drawInk()).onAreaChange(() => { if (this.annotating) this.drawInk(); })
         .onTouch((event: TouchEvent) => {
@@ -188,7 +225,7 @@ export struct AttachmentPreviewPage {
     Image(uri).id(this.source && uri === this.source ? 'task-image-original' : 'preview-thumbnail')
       .width('100%').height('100%').objectFit(ImageFit.Contain).scale({ x: this.zoom, y: this.zoom }).translate({ x: this.x, y: this.y })
       .onComplete(event => {
-        if ((uri === this.source || (!this.source && uri === this.thumbnail)) && event && event.width > 0 && event.height > 0) {
+        if ((uri === this.source || (this.annotating && uri === this.inkSource) || (!this.source && uri === this.thumbnail)) && event && event.width > 0 && event.height > 0) {
           this.iw = event.width; this.ih = event.height;
           if (uri === this.source) this.decoded = uri;
         }
@@ -263,7 +300,7 @@ export struct AttachmentPreviewPage {
   header() {
     Row({ space: 4 }) {
       Button({ type: ButtonType.Circle }) { SymbolGlyph($r('sys.symbol.xmark')).fontSize(18).fontColor([$r('app.color.ink')]) }
-        .id('preview-close').width(44).height(44).backgroundColor($r('app.color.chip')).accessibilityText($r('app.string.close')).onClick(this.close)
+        .id('preview-close').width(44).height(44).backgroundColor($r('app.color.chip')).accessibilityText($r('app.string.close')).onClick(() => { if (!this.exitEditor()) this.close(); })
       Row() {
         Text(this.file.name).fontSize(14 * this.uiScale).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).padding({ left: 10, right: 10, top: 8, bottom: 8 })
@@ -292,19 +329,19 @@ export struct AttachmentPreviewPage {
               .margin({ bottom: 12 })
           } else if (this.annotating) {
             Row({space:4}) {
-              Button($r('app.string.cancel')).enabled(!this.exporting).onClick(() => this.cancelInk())
+              Button($r('app.string.cancel')).enabled(!this.exporting).onClick(() => this.exitEditor())
               Button($r('app.string.ink_undo')).id('image-undo').enabled(!!this.strokes && !this.exporting)
                 .onClick(() => { this.ink.undo(); this.strokes = this.ink.length; this.drawInk(); })
-              Button($r('app.string.ink_to_chat')).id('image-submit-ink').enabled(!this.exporting).onClick(() => this.composePicture())
+              Button(this.fromDraft ? $r('app.string.save') : $r('app.string.ink_to_chat')).id('image-submit-ink').enabled(!this.exporting).onClick(() => this.composePicture())
             }.padding(4).borderRadius(24).backgroundColor($r('app.color.chip')).margin({bottom:10})
           } else if (this.imageFile()) {
             Row({ space: 4 }) {
               if (this.canCompose) {
                 Button({type:ButtonType.Circle}) { Image($r('app.media.message_edit')).width(18).height(18).fillColor($r('app.color.ink')) }
                   .id('image-annotate').accessibilityText($r('app.string.ink_edit')).width(44).height(44).backgroundColor(Color.Transparent)
-                  .enabled(!this.exporting).onClick(() => { this.resetScale(); this.annotating = true; })
-                Button($r('app.string.ink_to_chat')).id('image-add-to-draft').height(44).fontSize(13 * this.uiScale)
-                  .fontColor($r('app.color.ink')).backgroundColor(Color.Transparent).enabled(!this.exporting).onClick(() => this.composePicture())
+                  .enabled(!this.exporting).onClick(() => this.editInk())
+                if (!this.fromDraft) { Button($r('app.string.ink_to_chat')).id('image-add-to-draft').height(44).fontSize(13 * this.uiScale)
+                  .fontColor($r('app.color.ink')).backgroundColor(Color.Transparent).enabled(!this.exporting).onClick(() => this.composePicture()) }
               }
               Button({ type: ButtonType.Capsule }) {
                 Row({ space: 6 }) {

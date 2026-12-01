@@ -44,6 +44,13 @@ await build({
       export { resolveRemoteInvokeTimeoutMs } from './packages/device-link/src/invokePolicy.ts';
       export { messageCostParts } from './packages/maker-shared/src/usageCostDetails.ts';
       export { formatCompactTokens } from './packages/maker-shared/src/usageFormat.ts';
+      export { normalizeUsageCostRows, groupUsageCostRows } from './packages/maker-shared/src/usageCostDetails.ts';
+      export { parseOrcaWorkerRoles } from './packages/device-link/src/orcaWorkerRoles.ts';
+      export { isLocalOnlyProviderForAgent } from './packages/model-providers/src/provider-identity.ts';
+      export { isSubscriptionDirectRoute } from './packages/model-providers/src/classification.ts';
+      export { isSubagentResultError, normalizeAgentTaskTerminalStatus } from './packages/maker-shared/src/agentTask.ts';
+      export { sessionPrUrl, parseSessionPrUrl, prNumberLabel } from './packages/maker-shared/src/sessionPrRefs.ts';
+      export { createWorkerLabel, ORCA_PREDEFINED_WORKER_ROLES, ORCA_WORKER_ROLE_MAX_LENGTH } from './packages/maker-shared/src/orcaTeam.ts';
       export { formatRemoteMoney, resolveSessionTotalMoney, normalizeRemoteMoney } from './apps/mobile/src/session/remoteMoney.ts';
       export { readSentPastedTextRanges, readSentSlashCommandRanges } from './apps/mobile/src/session/sentMessageAtoms.ts';
       export { boundAgentReferenceText, readAgentInputReferences } from './packages/maker-shared/src/agentInputProjection.ts';

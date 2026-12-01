@@ -10,7 +10,7 @@ import { build } from 'esbuild';
 import './build-protocol.mjs';
 
 const bundled = await build({
-  stdin: { contents: "export { Workspace } from './workspace'; export {messageBlocks, messageSpans, messageFileTarget} from './taskModel'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions } from './homeList';",
+  stdin: { contents: "export { Workspace } from './workspace'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage} from './taskModel'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -2008,7 +2008,10 @@ test('gate task sharing and rewind mutations behind the selected session and con
   const ws=new Workspace(()=>{}),calls=[];
   ws.session={id:'account'};ws.taskRow={id:'task',status:'active',workingDir:'/work'};
   ws.show({device:'host',task:'task',taskTools:true,linked:true,canEditHistory:true});
-  ws.visibleMessages=[{id:'one',clientId:'client',actions:true,role:'user',title:'Before'}];
+  ws.show({messages:[
+    {id:'first',clientId:'first-client',role:'user',title:'First'},
+    {id:'one',clientId:'client',role:'user',title:'Before'}
+  ]});
   ws.history=async()=>{};
   ws.invoke=async(ch,args)=>{
     calls.push([ch,args]);
@@ -2021,7 +2024,9 @@ test('gate task sharing and rewind mutations behind the selected session and con
   assert.equal((await actions.sharing('state')).active,false);
   assert.deepEqual(calls.map(c=>c[1][0].action),['state']);
   await assert.rejects(actions.rewindTo('one'));
-  assert.deepEqual(await actions.previewRewind('one'),[]);
+  await assert.rejects(actions.previewRewind('first'));
+  assert.equal(calls.filter(([ch])=>ch==='maker:rewind:preview').length,0);
+  assert.deepEqual(await actions.previewRewind('one'),{ files:[], conversationOnly:true, insertions:0, deletions:0 });
   ws.state.draft='existing';await actions.rewindTo('one');
   assert.deepEqual(calls.at(-1),['maker:rewind:commit',['task','client',{allowFileRestore:false}]]);
   assert.equal(ws.state.draft,'existing');
@@ -2045,7 +2050,9 @@ test('share usage reads between a task menu and its detail page without reusing 
     if (channel === 'maker:get-context-usage') return { totalTokens: 12, maxTokens: 24 };
     if (channel === 'local-db:messages:estimatedSessionValue') {
       estimates.push(id);
-      return { totalValueUsd: id === 'first' ? 2 : 4 };
+      const line = { model:'alpha', category:'conversation', money:{amount:1,currency:'USD',kind:'value-estimate'}, providerName:'Route A' };
+      return { totalValueUsd:id === 'first' ? 2 : 4, costBreakdown:[line,line,{...line,providerName:'Route B'},
+        {...line,category:'additional',money:{amount:3,currency:'CNY',kind:'actual-cost'}}] };
     }
     assert.fail(channel);
   };
@@ -2054,7 +2061,163 @@ test('share usage reads between a task menu and its detail page without reusing 
   assert.match(menu.context, /50%/);
   assert.equal((await ws.taskActions().usage()).cost, detail.cost);
   assert.deepEqual(estimates, ['first']);
+  assert.deepEqual(detail.breakdown.map(r=>[r.channel,r.category,r.estimated]),[
+    ['Route A','conversation',true],['Route B','conversation',true],['Route A','additional',false]]);
+  assert.notEqual(detail.breakdown[0].cost, detail.breakdown[1].cost);
+  await Promise.all([ws.taskActions().usage(true),ws.taskActions().usage(true)]);
+  assert.deepEqual(estimates, ['first','first']);
   ws.show({ task: 'second' });
   assert.notEqual((await ws.taskActions().usage()).cost, menu.cost);
-  assert.deepEqual(estimates, ['first', 'second']);
+  assert.deepEqual(estimates, ['first','first','second']);
+});
+
+// Tier 2. Android keeps child logs behind their own header. A real Host may supply the
+// children later than the header and interleave peers with the same tool name.
+test('open nested Agent history without exposing sibling logs or repeating the paired result', async t => {
+  globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
+  const {Workspace,taskPage,TaskTimeline} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#agent-scope');
+  let view;
+  const ws = new Workspace(v => { view = v; });
+  const rows = (items) => taskPage(items.map(([id,role,content,toolUseId,parentUuid],i) => ({
+    id, clientId:id, sessionId:'task', role, content, toolUseId, agentMeta:{parentUuid}, createdAt:new Date(100000+i*1000).toISOString()
+  })).reverse(),'task');
+  const root = rows([['ask','user','Start'],['a','tool_use',{toolName:'Agent',input:{description:'Check docs'}},'tool-a'],
+    ['sibling','tool_use',{toolName:'Agent',input:{description:'Check UI'}},'tool-b'],['r','tool_result','Verified','tool-a'],
+    ['final','assistant','All done']]);
+  const logs = rows([['step','thinking','Look up references',null,'tool-a'],['child','tool_use',{toolName:'Agent',input:{description:'Inspect index'}},'tool-c','tool-a'],
+    ['inner','assistant','Found it',null,'tool-c'],['orphan','assistant','Independent trace',null,'outside']]);
+  const marker = {id:'deferred',role:'thinking',title:'range',rangeKey:'range-a',agentRange:true,parentTool:'tool-a',rangeRows:logs.slice(0,3),rangeReady:true};
+  ws.show({device:'host',task:'task',messages:[...root.slice(0,2),marker,...root.slice(2),logs[3]]});
+  assert.ok(view.messages.some(r => r.role==='subagent' && r.title==='Check docs'));
+  assert.ok(view.messages.some(r => r.id==='orphan'));
+  assert.ok(!view.messages.some(r => r.id==='inner' || r.id==='r'));
+  ws.toggleWork('agent:a');
+  assert.deepEqual(view.messages.find(r=>r.id==='agent:a').rangeKeys,['range-a']);
+  assert.ok(view.messages.some(r => r.id==='step'));
+  assert.equal(view.messages.filter(r => r.title==='Verified').length,1);
+  assert.ok(!view.messages.some(r=>r.id==='inner'));
+  ws.toggleWork('agent:child');
+  assert.equal(view.messages.filter(r=>r.id==='inner').length,1);
+  assert.equal(view.messages.find(r=>r.id==='agent:sibling').expanded,false);
+  ws.toggleWork('agent:a');
+  assert.ok(!view.messages.some(r=>r.id==='inner' || r.id==='step' || r.id==='r'));
+
+  const legacy=rows([['old','tool_use',{toolName:'Agent',input:{description:'Old task'}}],['old-result','tool_result',{content:'Old result'}]]);
+  ws.show({messages:legacy});ws.toggleWork('agent:old');
+  assert.equal(view.messages.filter(r=>r.role==='agent-result' && r.title==='Old result').length,1);
+
+  // A current Host serves the Agent header first and exposes its child source range only on demand.
+  const hostRow = (id,role,content,key,parent) => ({id,clientId:id,sessionId:'task',role,content,toolUseId:key,
+    agentMeta:{parentUuid:parent},createdAt:'2026-01-01T00:00:00Z'});
+  const header=hostRow('parent','tool_use',{toolName:'Agent',input:{description:'Lazy children'}},'host-agent');
+  const log=hostRow('child-output','assistant','Only in child range',undefined,'host-agent');
+  const summary={key:'subagent-work-parent',parentToolUseId:'host-agent',anchorClientId:'parent',model:'child-model',
+    firstMessageId:log.id,lastMessageId:log.id,startedAtMs:1000,endedAtMs:2000,isStreaming:false,messageCount:1,toolCount:0,revision:'one'};
+  const requested=[];
+  ws.openWork.clear();ws.session={id:'account'};ws.cache={write:async()=>{}};
+  ws.invoke=async(channel,args)=>{
+    if (channel==='local-db:messages:view') return {version:1,items:[{type:'messages',key:'parent',messages:[header],deferred:summary}],nextCursor:null,hasMore:false};
+    if (channel==='local-db:messages:view-intent') return;
+    assert.equal(channel,'local-db:messages:work-details');
+    requested.push(args[1].parentToolUseId);
+    return {version:1,messages:[log],nextCursor:null,hasMore:false};
+  };
+  ws.timeline=new TaskTimeline(ws,ws.version,'task');
+  await ws.history(ws.version);
+  assert.deepEqual(requested,[]);
+  assert.equal(view.messages.find(r=>r.id==='agent:parent').detail,'child-model');
+  ws.toggleWork('agent:parent');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(requested,['host-agent']);
+  assert.equal(view.messages.filter(r=>r.id===log.id).length,1);
+  ws.toggleWork('agent:parent');
+  assert.ok(!view.messages.some(r=>r.id===log.id));
+});
+
+// Tier 2. Same-account management uses the captured task, requires an explicit mutation,
+// and sends the worker's chosen model and provider without changing the lead configuration.
+test('scope goal limits, worker choices, title suggestions and PR changes to the open task',async t => {
+  globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
+  const {Workspace} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#task-menu-controls');
+  const ws = new Workspace(()=>{}), calls=[];
+  ws.session={id:'account'};ws.taskRow={id:'t',workingDir:'/project',workspaceKind:'project',status:'active'};
+  ws.show({device:'h',task:'t',linked:true,taskTools:true,agent:'codex',model:'lead-model'});
+  let goal=null, pendingTitle, rolesSupported=true;
+  const ref={id:'p',sessionId:'t',owner:'sample',repo:'project',prNumber:2};
+  ws.invoke=async(channel,args)=>{
+    calls.push([channel,args]);
+    if (channel==='maker:goal:get-status') return goal;
+    if (channel==='maker:goal:set') {goal={objective:args[0].objective,status:'active',turnsUsed:4,tokensUsed:26,...args[0].limits};return;}
+    if (channel==='maker:regenerate-title') return new Promise(resolve=>{pendingTitle=resolve;});
+    if (channel==='git-context:pr-refs:manage') return [ref,{...ref,id:'foreign',sessionId:'other'}];
+    if (channel==='maker:get-capabilities') return {supportsOrcaWorkerPermissionMode:true};
+    if (channel==='maker:plugins:get-state') return {effectiveEnabled:true};
+    if (channel==='maker:list-available-agents') return ['pi','codex'];
+    if (channel==='maker:worker-roles:get') {
+      if (!rolesSupported) throw Object.assign(new Error(),{code:'CHANNEL_NOT_ALLOWED'});
+      return {roles:[{role:'tester',task:'Review A'}]};
+    }
+    if (channel==='maker:session:enable-orca') return {};
+    if (channel==='local-db:sessions:get') return ws.taskRow;
+    assert.fail(channel);
+  };
+  ws.readOptions=async()=>[{id:'choice',title:'Worker model',provider:'p1',model:'m1'}];
+  const actions=ws.taskActions();
+  await actions.goal('set','First');
+  assert.ok(!('limits' in calls.find(([ch])=>ch==='maker:goal:set')[1][0]));
+  goal=null;
+  const limits={maxTurns:20,budgetTokens:null,noProgressLimit:2};
+  const active=await actions.goal('set','Second',limits);
+  assert.deepEqual([active.turns,active.maxTurns,active.tokens],[4,20,26]);
+  assert.deepEqual(calls.filter(([ch])=>ch==='maker:goal:set').at(-1)[1],[{sessionId:'t',objective:'Second',limits}]);
+  rolesSupported=false;
+  assert.equal((await actions.collaboration()).custom,false);
+  await assert.rejects(actions.changeCollaboration('codex','auto',false,{role:'custom',prompt:'',model:''}));
+  rolesSupported=true;
+  await actions.workerModels('pi');
+  const form={role:'QA',prompt:' Verify this case ',model:'choice'};
+  await assert.rejects(actions.changeCollaboration('codex','auto',false,form));
+  await actions.changeCollaboration('pi','auto',false,form);
+  const options=calls.find(([ch])=>ch==='maker:session:enable-orca')[1][1];
+  assert.deepEqual([options.role,options.delegateTask,options.model,options.providerId,options.fast,ws.state.model],['QA','Verify this case','m1','p1',false,'lead-model']);
+  const links=await actions.prLinks();
+  assert.deepEqual(links.rows.map(r=>r.id),['p']);
+  await assert.rejects(actions.prLinks('remove','foreign'));
+  await assert.rejects(actions.prLinks('add','https://example.com/'));
+  for (const [action,value] of [['add','https://github.com/sample/project/pull/2'],['remove','p'],['restore','p']]) await actions.prLinks(action,value);
+  assert.deepEqual(calls.filter(([ch])=>ch==='git-context:pr-refs:manage').map(([,args])=>args[0].action),['list','add','remove','restore']);
+  ws.taskRow={...ws.taskRow,source:'review'};
+  assert.equal((await ws.taskActions().prLinks()).writable,false);
+  await assert.rejects(ws.taskActions().prLinks('add','https://github.com/sample/project/pull/3'));
+  const proposal=actions.suggestTitle();
+  pendingTitle({title:' Suggested '}); assert.equal(await proposal,'Suggested');
+  assert.ok(!calls.some(([ch])=>ch==='local-db:sessions:patch-meta'));
+  const late=actions.suggestTitle();ws.version++;pendingTitle({title:'Late'});await assert.rejects(late);
+});
+
+// Tier 2. Re-editing a full draft replaces only the selected attachment, even across a
+// failed upload. Pixels and editable source data have different wire lifetimes.
+test('replace an annotated image in a full draft and retain its original across retry',async t=>{
+  globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace,messageMedia}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#ink-draft');
+  const ws=new Workspace(()=>{});ws.session={id:'owner'};ws.ready=true;
+  let persisted;ws.cache={write:async(_key,v)=>{persisted=structuredClone(v);}};
+  const original={id:'original',path:'object:original',name:'source.png',mimeType:'image/png',category:'image'};
+  ws.show({device:'host',task:'task',linked:true,draft:'unsent',attachments:Array.from({length:20},(_,i)=>i===7?original:{...original,id:'file-'+i})});
+  const meta={name:'source.png',path:original.path,mimeType:'image/png',strokes:[{points:[{x:0.1,y:0.2}]}]};
+  const prepared={uri:'file:///private/render.png',name:'source-annotated.png',annotation:meta,annotated:true,dispose:async()=>{}};
+  ws.native={uploadFile:async()=>{throw Error('offline');}};
+  await assert.rejects(ws.addPicture(prepared,original.id),/offline/);
+  assert.deepEqual(ws.state.attachments[7],original);
+  assert.equal(ws.state.pendingUploads.length,0);
+  ws.native.uploadFile=async()=>({...original,id:'updated',path:'object:updated'});
+  assert.equal(await ws.addPicture(prepared,original.id),true);
+  assert.equal(ws.state.attachments.length,20);
+  assert.deepEqual(persisted[7].annotation,meta);
+  assert.equal(persisted[7].id,'updated');
+  const sent = messageMedia([persisted[7]]).images[0];
+  assert.equal(sent.url,'object:updated'); assert.equal(sent.annotated,true);
+  assert.ok(!JSON.stringify(sent).includes('object:original')); assert.ok(!('annotation' in sent));
+  assert.equal(ws.state.draft,'unsent');
+  await assert.rejects(ws.addPicture(prepared,'missing'));
 });

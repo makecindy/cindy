@@ -1775,6 +1775,206 @@
     {
       "name": "task_quota_remaining",
       "value": "剩余 %s"
+    },
+    {
+      "name": "rewind_summary",
+      "value": "%1$s 个文件，新增 %2$s 行，删除 %3$s 行"
+    },
+    {
+      "name": "rewind_chat_only",
+      "value": "仅回退会话，电脑上的文件会保留。"
+    },
+    {
+      "name": "ink_discard",
+      "value": "放弃本次标注？"
+    },
+    {
+      "name": "ink_discard_action",
+      "value": "放弃修改"
+    },
+    {
+      "name": "ink_continue",
+      "value": "继续标注"
+    },
+    {
+      "name": "goal_advanced",
+      "value": "高级设置"
+    },
+    {
+      "name": "goal_turns",
+      "value": "轮次"
+    },
+    {
+      "name": "goal_tokens",
+      "value": "Token 用量"
+    },
+    {
+      "name": "goal_max_turns",
+      "value": "最多轮次"
+    },
+    {
+      "name": "goal_budget",
+      "value": "Token 预算"
+    },
+    {
+      "name": "goal_no_progress",
+      "value": "连续无进展上限"
+    },
+    {
+      "name": "goal_unlimited",
+      "value": "不限"
+    },
+    {
+      "name": "worker_role",
+      "value": "伙伴角色"
+    },
+    {
+      "name": "worker_role_custom",
+      "value": "自定义角色"
+    },
+    {
+      "name": "worker_reviewer",
+      "value": "审查"
+    },
+    {
+      "name": "worker_developer",
+      "value": "开发"
+    },
+    {
+      "name": "worker_tester",
+      "value": "测试"
+    },
+    {
+      "name": "worker_prompt",
+      "value": "初始任务"
+    },
+    {
+      "name": "pr_manage",
+      "value": "管理关联 PR"
+    },
+    {
+      "name": "pr_add",
+      "value": "添加 PR"
+    },
+    {
+      "name": "pr_link",
+      "value": "PR 或 MR 链接"
+    },
+    {
+      "name": "pr_removed",
+      "value": "已移除的关联"
+    },
+    {
+      "name": "pr_history",
+      "value": "历史关联"
+    },
+    {
+      "name": "pr_restore",
+      "value": "恢复关联"
+    },
+    {
+      "name": "pr_remove",
+      "value": "移除关联"
+    },
+    {
+      "name": "pr_up",
+      "value": "上移"
+    },
+    {
+      "name": "usage_breakdown",
+      "value": "费用明细"
+    },
+    {
+      "name": "usage_chat",
+      "value": "对话"
+    },
+    {
+      "name": "usage_extra",
+      "value": "附加调用"
+    },
+    {
+      "name": "usage_estimate",
+      "value": "估算价值"
+    },
+    {
+      "name": "usage_charged",
+      "value": "实际费用"
+    },
+    {
+      "name": "usage_subscription",
+      "value": "订阅"
+    },
+    {
+      "name": "usage_provider",
+      "value": "服务商"
+    },
+    {
+      "name": "usage_unknown",
+      "value": "未知来源"
+    },
+    {
+      "name": "refresh_task_usage",
+      "value": "刷新用量"
+    },
+    {
+      "name": "rename_suggest",
+      "value": "AI 起名"
+    },
+    {
+      "name": "subagent_title",
+      "value": "子任务"
+    },
+    {
+      "name": "subagent_result",
+      "value": "子任务结果"
+    },
+    {
+      "name": "goal_active",
+      "value": "进行中"
+    },
+    {
+      "name": "goal_paused",
+      "value": "已暂停"
+    },
+    {
+      "name": "goal_blocked",
+      "value": "遇到阻碍"
+    },
+    {
+      "name": "goal_complete",
+      "value": "已完成"
+    },
+    {
+      "name": "goal_capped",
+      "value": "预算已用完"
+    },
+    {
+      "name": "goal_quota",
+      "value": "用量受限"
+    },
+    {
+      "name": "goal_capacity",
+      "value": "模型服务繁忙"
+    },
+    {
+      "name": "goal_tool_loop",
+      "value": "工具反复调用，目标已暂停"
+    },
+    {
+      "name": "worker_review_prompt",
+      "value": "看一下 Lead 的工作，给出一些建议。"
+    },
+    {
+      "name": "worker_test_prompt",
+      "value": "测试 Lead 目前的成果，报告没通过的地方和复现步骤。"
+    },
+    {
+      "name": "subagent_typed",
+      "value": "%1$s 子任务"
+    },
+    {
+      "name": "subagent_stopped",
+      "value": "已停止"
     }
   ]
 }

@@ -1,4 +1,4 @@
-import { groupWorkRuns, isDeliveryProseText, formatDuration, projectHistoryWorkLines, formatToolRowText, englishTool, TOOL_ROW_VERB_I18N_KEY, INTENT_ROW_VERB_KEY } from './protocol.generated';
+import { isSubagentResultError, groupWorkRuns, isDeliveryProseText, formatDuration, projectHistoryWorkLines, formatToolRowText, englishTool, TOOL_ROW_VERB_I18N_KEY, INTENT_ROW_VERB_KEY } from './protocol.generated';
 
 const english = {
   verb: key => englishTool.verb[TOOL_ROW_VERB_I18N_KEY[key].split('.').pop()],
@@ -98,8 +98,67 @@ function expandedRound(children, open) {
   return rows;
 }
 
+// SDK parent_tool_use_id is stored as parentUuid, including in lazily hydrated Host ranges.
+function agentCards(rows, running) {
+  if (rows.some(row => row.agentRange && row.rangeRows?.length)) {
+    const explicit = new Set(rows.map(row => row.id));
+    rows = rows.flatMap(row => row.agentRange ? [row,...(row.rangeRows || []).filter(item => !explicit.has(item.id))] : [row]);
+  }
+  // Old Claude history can omit both tool IDs. Only pair an immediately adjacent, unclaimed result.
+  if (rows.some(row => row.agentCall && !row.toolKey)) {
+    rows = rows.map((row,index) => {
+      if (row.agentCall && !row.toolKey) return {...row,toolKey:'legacy-agent:'+row.id};
+      const previous = rows[index-1];
+      if (row.role === 'tool_result' && !row.toolKey && previous?.agentCall && !previous.toolKey && previous.parentTool === row.parentTool) {
+        return {...row,toolKey:'legacy-agent:'+previous.id};
+      }
+      return row;
+    });
+  }
+  const agents = new Map(rows.filter(row => row.agentCall && row.toolKey).map(row => [row.toolKey,row]));
+  if (!agents.size) return rows;
+  const children = new Map(), roots = [];
+  for (const row of rows) {
+    let owner = row.role === 'tool_result' && agents.has(row.toolKey) ? row.toolKey : row.parentTool;
+    if (!agents.has(owner)) { roots.push(row); continue; }
+    // Broken or cyclic ancestry stays visible at this level.
+    const path = new Set(row.agentCall ? [row.toolKey] : []);
+    for (let parent = owner; agents.has(parent); parent = agents.get(parent).parentTool) {
+      if (path.has(parent) || path.size >= 5) { owner = null; break; }
+      path.add(parent);
+    }
+    if (!owner) { roots.push(row); continue; }
+    if (!children.has(owner)) children.set(owner, []);
+    children.get(owner).push(row);
+  }
+  const build = row => {
+    if (!row.agentCall || !row.toolKey) return row;
+    const owned = children.get(row.toolKey) || [];
+    const ranges = owned.filter(item => item.agentRange);
+    const logs = owned.filter(item => !item.agentRange);
+    const result = logs.filter(item => item.role === 'tool_result' && item.toolKey === row.toolKey).at(-1);
+    const start = time(row), end = time(result);
+    return {id:'agent:'+row.id, role:'subagent', depth:row.depth, title:row.agentDescription || '', agentType:row.agentType,
+      duration:start !== null && end !== null && end >= start ? formatDuration(end-start) : undefined,
+      detail:[row.agentType,ranges.find(r => r.agentModel)?.agentModel].filter(Boolean).join(' · '),
+      rangeKeys:ranges.map(r => r.rangeKey), pendingDetails:ranges.some(r => !r.rangeReady), detailError:ranges.some(r => r.rangeError),
+      createdAt:row.createdAt, running:!row.agentStatus && !result && running,
+      status:row.agentStatus || (isSubagentResultError(result?.title) ? 'failed' : result || !running ? 'completed' : 'running'),
+      agentRows:[...logs.filter(item => item.role !== 'tool_result' || item.toolKey !== row.toolKey).map(build),
+        ...(result ? [{...result, role:'agent-result', actions:false}] : [])], searchChildren:logs };
+  };
+  return roots.map(build);
+}
+
+function revealAgent(row, open, depth = row.depth || 0) {
+  if (row.role !== 'subagent') return [row];
+  const expanded = open.has(row.id);
+  return [{...row, depth, expanded, actions:false}, ...(expanded ? row.agentRows.flatMap(item =>
+    revealAgent({...item, depth:depth+1, actions:false}, open, depth+1)) : [])];
+}
+
 export function taskWorkRows(rows, running, open, locale, hasOlder) {
-  return groupWorkRuns(rows, running, adapter).flatMap(row => {
+  return groupWorkRuns(agentCards(rows, running), running, adapter).flatMap(row => {
     if (!row.children) return [row];
     if (!row.children.some(child => activity(child) || child.commentary)) return row.children;
     const old = open.size && row.children.find(child => open.has('work:' + child.id));
@@ -115,6 +174,6 @@ export function taskWorkRows(rows, running, open, locale, hasOlder) {
     return [{ id: row.id, role: row.role, title: partial ? '' : row.title, startedAt: partial ? undefined : row.startedAt,
       running: row.running, expanded, workLines, searchChildren: expanded ? undefined : unpack(row.children), rangeKeys: requested.map(child => child.rangeKey),
       pendingDetails: expanded && requested.some(child => !child.rangeReady), detailError: expanded && requested.some(child => child.rangeError) },
-      ...details];
-  });
+      ...agentCards(details, running)];
+  }).flatMap(row => revealAgent(row, open));
 }

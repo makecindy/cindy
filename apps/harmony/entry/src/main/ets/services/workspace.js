@@ -1,7 +1,7 @@
 import { TaskPrompt, TaskRunMetrics } from './taskComposerInfo';
 import { TaskAnswerCards } from './richCards';
 import { TaskActions } from './taskActions';
-import { boundAgentReferenceText, readAgentInputReferences, expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from './protocol.generated';
+import { isLocalOnlyProviderForAgent, isSubscriptionDirectRoute, boundAgentReferenceText, readAgentInputReferences, expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from './protocol.generated';
 import { TaskTimeline } from './taskTimeline';
 import { DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1 } from './protocol.generated';
 import { desktopViewer, projectMark, readTaskFiles, TaskFileSearch, taskMedia } from './taskTools';
@@ -215,7 +215,7 @@ export class Workspace {
     return hits;
   }
   toggleWork(id) {
-    const work = this.visibleMessages?.find(row => row.id === id && row.role === 'work');
+    const work = this.visibleMessages?.find(row => row.id === id && (row.role === 'work' || row.role === 'subagent'));
     if (!work) return;
     if (this.openWork.has(id)) this.openWork.delete(id);
     else this.openWork.add(id);
@@ -581,7 +581,7 @@ export class Workspace {
   }
   async requestHost(client, host, channel, args, guard) {
     guard();
-    const timeout = (channel === 'maker:fork' || channel.startsWith('maker:rewind:')) ? resolveRemoteInvokeTimeoutMs(channel, args, 'mobile') : undefined;
+    const timeout = (['maker:fork','maker:regenerate-title','maker:goal:set','maker:goal:resume','maker:session:enable-orca','maker:session:disable-orca'].includes(channel) || channel.startsWith('maker:rewind:')) ? resolveRemoteInvokeTimeoutMs(channel, args, 'mobile') : undefined;
     const response = await client.invoke(host, { channel, args }, timeout, { beforeDispatch: guard });
     guard();
     if (!response.ok) {
@@ -1493,7 +1493,7 @@ export class Workspace {
     });
   }
 
-  async readOptions(kind, v, agent) {
+  async readOptions(kind, v, agent, forWorker = false) {
     let options;
     if (kind === 'model') {
       let directory;
@@ -1507,14 +1507,18 @@ export class Workspace {
         directory = null;
       }
       if (directory?.providers?.length || (this.newDraft && Array.isArray(directory?.providers))) {
-        this.accountProvider = directory.providers.find(provider => provider.id === this.state.provider);
+        if (forWorker && this.taskRow?.remoteHostId) {
+          directory = {...directory, providers:directory.providers.map(provider => ({...provider, models:{...provider.models,
+            [agent]:isLocalOnlyProviderForAgent(provider,agent) ? [] : (provider.models?.[agent] || []).filter(m => !isSubscriptionDirectRoute(m.id))}}))};
+        }
+        if (!forWorker) this.accountProvider = directory.providers.find(provider => provider.id === this.state.provider);
         options = this.catalogOptions(directory, agent, this.state.provider, this.state.model);
       }
     }
     if (!options) {
       const caps = await this.invoke('maker:get-capabilities', [agent], v);
       const reported = kind === 'model' ? caps?.availableModels : caps?.permissionModes;
-      options = (reported || []).filter(o => o?.id).map(o => {
+      options = (reported || []).filter(o => o?.id && !(forWorker && this.taskRow?.remoteHostId && isSubscriptionDirectRoute(o.id))).map(o => {
         const currentSource = o.id === this.state.model && this.state.provider ? providerBrand({ id:this.state.provider }) : undefined;
         return { id: o.id, title: o.displayName || o.label || o.id, summary: o.description || '', model: o.id,
           runtimeProvider: o.id === this.state.model ? this.state.provider || '' : undefined,
@@ -2127,25 +2131,37 @@ export class Workspace {
   async uploadItem(batch, item) {
     try {
       const uploaded = await this.native.uploadFile(this.context, item.uri, () => this.token(), item.active, this.state.attachments, undefined, item.prepared?.name);
-      const file = item.prepared?.annotated ? { ...uploaded, annotated: true, ...(item.prepared.regions?.length ? {annotationRegions:item.prepared.regions} : {}) } : uploaded;
+      const result = item.prepared?.annotated ? { ...uploaded, annotated: true, ...(item.prepared.regions?.length ? {annotationRegions:item.prepared.regions} : {}) } : uploaded;
+      const file = item.prepared?.annotation ? {...result,annotation:item.prepared.annotation} : result;
       // Serialize draft writes, so a failed cache transaction rolls back before the next snapshot.
       const publish = async () => {
         if (this.uploadBatch !== batch || item.removed) return;
+        const before = this.state.attachments;
+        const replaceId = item.prepared?.replaceId;
+        const replaceAt = replaceId ? before.findIndex(f => f.id === replaceId) : -1;
+        if (replaceId && replaceAt < 0) throw feedbackError('action_unavailable');
+        if (replaceId && replaceId !== file.id && before.some(f => f.id === file.id)) throw feedbackError('duplicate_picture');
         item.fileId = file.id;
+        const oldUri = this.localMedia.get(file.id);
         this.localMedia.set(file.id, item.uri);
-        if (this.state.attachments.some(f => f.id === file.id)) return;
+        if (!replaceId && before.some(f => f.id === file.id)) return;
         const later = new Set(batch.items.slice(batch.items.indexOf(item) + 1).filter(other => other.inserted).map(other => other.fileId));
         const files = this.state.attachments.slice();
         const next = files.findIndex(f => later.has(f.id));
-        files.splice(next < 0 ? files.length : next, 0, file);
+        if (replaceAt >= 0) {
+          files.splice(replaceAt,1,file);
+        } else files.splice(next < 0 ? files.length : next, 0, file);
         try {
           await this.setAttachments(files, this.uploadStatus(batch));
           item.inserted = true;
+          if (replaceId && file.id !== replaceId) this.localMedia.delete(replaceId);
         } catch (error) {
           if (this.uploadBatch === batch) {
-            this.localMedia.delete(file.id);
+            if (oldUri) this.localMedia.set(file.id,oldUri); else this.localMedia.delete(file.id);
             item.fileId = null;
-            this.show({ ...this.uploadStatus(batch), attachments: this.state.attachments.filter(f => f.id !== file.id) });
+            const restored = this.state.attachments.filter(f => f.id !== file.id);
+            if (replaceAt >= 0) restored.splice(Math.min(replaceAt,restored.length),0,before[replaceAt]);
+            this.show({ ...this.uploadStatus(batch), attachments:restored });
           }
           throw error;
         }
@@ -2198,10 +2214,15 @@ export class Workspace {
     const reserved = this.uploadBatch?.items.filter(item => !item.fileId && !item.removed).length || 0;
     return 20 - files.length - reserved;
   }
-  async addPicture(prepared) {
+  async addPicture(prepared, replaceId) {
+    const input = replaceId ? {...prepared, replaceId} : prepared;
     this.pictureAssets.set(prepared.uri, prepared);
-    try { return await this.addFile('image', prepared); }
-    finally {
+    try { return await this.addFile('image', input); }
+    catch (error) {
+      const failed = replaceId && this.uploadBatch?.items.find(item => item.prepared === input && item.error);
+      if (failed) this.removeUpload(failed.id);
+      throw error;
+    } finally {
       const retained = this.uploadBatch?.items.some(item => !item.removed && item.uri === prepared.uri) ||
         [...this.localMedia.values(), ...this.recentImages.values()].includes(prepared.uri);
       if (!retained && this.pictureAssets.delete(prepared.uri)) await prepared.dispose();
@@ -2211,7 +2232,9 @@ export class Workspace {
     if ((!this.newDraft && (!this.ready || !this.state.task)) || !this.state.linked || this.transfer?.share ||
         this.uploadBatch?.picking || this.sending || this.creating) throw new Error('请先打开任务');
     const batch = this.uploadBatch || { items: [], revision: 0, cancelled: false, publish: Promise.resolve() };
-    const remaining = this.remainingAttachmentSlots();
+    const replacing = prepared?.replaceId && this.state.attachments.some(file => file.id === prepared.replaceId);
+    if (prepared?.replaceId && !replacing) throw feedbackError('action_unavailable');
+    const remaining = this.remainingAttachmentSlots() + (replacing ? 1 : 0);
     if (remaining <= 0) throw new Error('每条消息最多可添加 20 个附件');
     this.uploadBatch = batch;
     const finished = this.beginUploads(batch);
@@ -2223,7 +2246,7 @@ export class Workspace {
       if (this.uploadBatch !== batch) return false;
       const selection = prepared ? [prepared.uri] : await this.native.pickFile(this.context, kind === 'image', remaining, kind === 'camera');
       if (this.uploadBatch !== batch) return false;
-      added = (selection || []).filter(Boolean).slice(0, Math.max(0, Math.min(remaining, this.remainingAttachmentSlots()))).map(uri => {
+      added = (selection || []).filter(Boolean).slice(0, Math.max(0, Math.min(remaining, this.remainingAttachmentSlots() + (replacing ? 1 : 0)))).map(uri => {
         const name = prepared?.name || displayName(uri, 255) || (kind === 'image' ? '图片' : '文件');
         const previewUri = /\.(png|jpe?g|webp|gif|heic|heif|bmp|avif)$/i.test(name) ? uri : '';
         return { id: util.generateRandomUUID(true), uri, name, previewUri, prepared };

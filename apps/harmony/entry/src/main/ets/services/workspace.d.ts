@@ -9,7 +9,7 @@ export interface TrackedMention { botId: string; label: string; start: number }
 export interface RoomPending { tracked?: TrackedMention[]; signature?: string; text: string; mentionIds: string[]; files: Attachment[]; quoteId: string }
 export interface RunMetrics { samples?: number[]; latest?: number; average?: number; peak?: number; output?: number; since: number; tokens: number; rate?: number; until: number }
 export interface WorkLine { id: string; title: string; tool: boolean; settled: boolean }
-export interface Row { depth?: number; seq?: string; pendingDetails?: boolean; detailError?: boolean; startedAt?: number; workLines?: WorkLine[]; expanded?: boolean; ownBubble?: boolean; stamp?: string; continued?: boolean; quote?: ReplyQuote; interactive?: boolean; taskCard?: TaskCard; authorId?: string; bot?: boolean; replyCount?: number; clientId?: string; createdAt?: string; actions?: boolean; forkable?: boolean; editPlacement?: 'inline' | 'menu'; usage?: UsagePart[]; author?: string; voiceCall?: CallTranscript; agentKind?: string; lead?: boolean; attached?: boolean; remote?: boolean; hasDraft?: boolean; localDraft?: boolean; scheduled?: boolean; scheduleStopped?: boolean; pinnedAt?: string; rightStatus?: string; host?: string; detail?: string; id: string; title: string; running?: boolean; project?: string; summary?: string; updated?: string; created?: string; status?: string; media?: MediaInfo[]; messageText?: string; offline?: boolean; role?: string }
+export interface Row { agentType?:string; duration?:string; rewindable?: boolean; depth?: number; seq?: string; pendingDetails?: boolean; detailError?: boolean; startedAt?: number; workLines?: WorkLine[]; expanded?: boolean; ownBubble?: boolean; stamp?: string; continued?: boolean; quote?: ReplyQuote; interactive?: boolean; taskCard?: TaskCard; authorId?: string; bot?: boolean; replyCount?: number; clientId?: string; createdAt?: string; actions?: boolean; forkable?: boolean; editPlacement?: 'inline' | 'menu'; usage?: UsagePart[]; author?: string; voiceCall?: CallTranscript; agentKind?: string; lead?: boolean; attached?: boolean; remote?: boolean; hasDraft?: boolean; localDraft?: boolean; scheduled?: boolean; scheduleStopped?: boolean; pinnedAt?: string; rightStatus?: string; host?: string; detail?: string; id: string; title: string; running?: boolean; project?: string; summary?: string; updated?: string; created?: string; status?: string; media?: MediaInfo[]; messageText?: string; offline?: boolean; role?: string }
 export interface Companion { group?: boolean; recentCall?: boolean; faces?: Companion[]; preview?: string; subtitle?: string; searchText?: string; key: string; id: string; host: string; title: string; avatar: string; avatarImage?: string; cloudImage?: string; preset?: string; actor?: string }
 export interface GroupMember extends Companion { role?: string }
 export interface GroupProfile { writable?: boolean; attachments?: boolean; running?: boolean; title: string; topic?: string; description?: string; members: GroupMember[] }
@@ -17,7 +17,8 @@ export interface PreferenceOption extends Row { brand?: PickerBrand; sectionBran
 export interface Choice { label: string; detail: string; selected: boolean }
 export interface Question { key: string; valid?: boolean; label: string; multi: boolean; free: boolean; value: string; options: Choice[] }
 export interface Card { id: string; revision: number; kind: string; title: string; detail: string; questions: Question[]; complete?: boolean; approvalKey?: string; risk?: string; code?: string }
-export interface MediaInfo { image?: boolean; state?: string; desktopOnly?: boolean; slot?: number; messageId?: string; id?: string; url?: string; path?: string; name: string; size?: number; mimeType?: string }
+export interface DraftAnnotation { path:string; name:string; mimeType:string; strokes:PictureStroke[]; flattened?:boolean }
+export interface MediaInfo { annotation?:DraftAnnotation; annotated?:boolean; image?: boolean; state?: string; desktopOnly?: boolean; slot?: number; messageId?: string; id?: string; url?: string; path?: string; name: string; size?: number; mimeType?: string }
 export interface PendingUpload { id: string; previewUri?: string; title: string; failed: boolean; uploading: boolean }
 export interface Attachment extends MediaInfo { id: string }
 export interface FolderList { path: string; parent: string; rows: Row[] }
@@ -27,9 +28,10 @@ export interface TaskFileDisplay { view: string; sort: string }
 export interface TaskFiles { entries?: TaskFileEntry[]; text?: string; truncated?: boolean }
 export interface TaskSearch { supersede(): void; search(query: string, content: boolean): Promise<TaskFileEntry[]> }
 export interface TaskMediaSource { uri: string; size?: number; mimeType?: string }
+export interface PictureStroke { points:PicturePoint[] }
 export interface PicturePoint { x: number; y: number }
 export interface PictureRegion { x0: number; y0: number; x1: number; y1: number }
-export interface PreparedPicture { uri: string; name: string; regions?: PictureRegion[]; annotated?: boolean }
+export interface PreparedPicture { annotation?:DraftAnnotation; replaceId?:string; uri: string; name: string; regions?: PictureRegion[]; annotated?: boolean }
 export interface PreviewAsset { url: string; path?: string; dispose?: () => Promise<void> }
 export interface DesktopConnection { canControl: boolean; controlling: boolean; width: number; height: number }
 export interface DesktopPoint { x: number; y: number }
@@ -136,7 +138,7 @@ export class Workspace {
   flushDraft(): Promise<void>;
   back(): Promise<void>;
   send(text: string): Promise<void>;
-  addPicture(asset: import('./imageAnnotation').PreparedAsset): Promise<boolean | undefined>;
+  addPicture(asset: import('./imageAnnotation').PreparedAsset, replaceId?:string): Promise<boolean | undefined>;
   addFile(kind: string, prepared?: PreparedPicture): Promise<boolean | undefined>;
   cachedThumbnail(path: string): string;
   thumbnail(file: MediaInfo, visible: () => boolean, refresh?: boolean): Promise<string>;
