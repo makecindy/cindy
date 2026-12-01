@@ -1,6 +1,9 @@
 import * as Network from 'expo-network';
 import { AppState } from 'react-native';
-import { AgentNetMembership, AgentNetSocket, NativeTransport, type SessionConfig, type SessionHandle } from '@cindy/agent-net/portable';
+import {
+  AgentNetMembership, AgentNetSocket, NativeTransport, isIpv4Literal, isUsableIpv6Candidate, resolveUdpServerPortable,
+  type SessionConfig, type SessionHandle,
+} from '@cindy/agent-net/portable';
 import { agentNetStunServer } from '@cindy/agent-net-protocol';
 import { getOfficialAgentNetPeerBase } from '@cindy/maker-shared/client-endpoints';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -23,6 +26,7 @@ import { clearMobileAgentNetRefusal, mobileAgentNetIdentityRefused, recordMobile
 import { connectMobileAgentNetSharingSession, mobileAgentNetSharingMediaTarget, mobileAgentNetSharingReachable,
   mobileAgentNetSharingSession, setMobileAgentNetPrivateSharingSupport, useMobileAgentNetSharingSessions } from './agentNetSharing';
 import { DeviceLinkRegistrationRemovedError, isScopedPeer } from '@cindy/device-link';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
 let current: { socket: AgentNetSocket; guard(): void } | null = null;
 let openAttempt = 0;
@@ -295,13 +299,39 @@ export async function openMobileAgentNetSocket(options: MobileAgentNetEnrollment
   };
   guard();
   // Read again on every network change, for this phone's candidates (NativeTransport.networkChanged).
+  // Prefer native multi-interface enumeration (Wi-Fi, cellular, VPN/Tailscale, IPv4 + IPv6); fall back to
+  // expo-network on older OTA binaries that do not expose `localIpAddresses` yet.
+  const sanitizeCandidateIps = (raw: readonly string[]): string[] => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of raw) {
+      const ip = typeof item === 'string' ? item.trim().split('%')[0] : '';
+      if (!ip || seen.has(ip)) continue;
+      if (isIpv4Literal(ip)) {
+        if (ip === '0.0.0.0' || ip.startsWith('127.') || ip.startsWith('169.254.')) continue;
+        seen.add(ip); out.push(ip);
+      } else if (ip.includes(':') && isUsableIpv6Candidate(ip)) {
+        seen.add(ip); out.push(ip);
+      }
+    }
+    return out;
+  };
   const addresses = async (): Promise<string[]> => {
+    let found: string[] = [];
     try {
-      const address = await Network.getIpAddressAsync();
-      const valid = address && address !== '0.0.0.0' ? address : null;
-      if (attempt === openAttempt) lastKnownLocalIp = valid;
-      return valid ? [valid] : [];
-    } catch { return []; /* Relay remains available without a local candidate. */ }
+      const nativeIps = await MobileAgentNetEngine.localIpAddresses?.();
+      if (Array.isArray(nativeIps) && nativeIps.length > 0) found = sanitizeCandidateIps(nativeIps);
+    } catch { /* Fall back to expo-network below. */ }
+    if (found.length === 0) {
+      try {
+        const address = await Network.getIpAddressAsync();
+        if (address) found = sanitizeCandidateIps([address]);
+      } catch { /* Relay remains available without a local candidate. */ }
+    }
+    if (attempt === openAttempt) {
+      lastKnownLocalIp = found.find(ip => isIpv4Literal(ip)) ?? found[0] ?? null;
+    }
+    return found;
   };
   const official = preferences.enabled && !getActiveSelfHostedRelay();
   let membershipReady: Promise<void> = Promise.resolve();
@@ -373,7 +403,7 @@ export async function openMobileAgentNetSocket(options: MobileAgentNetEnrollment
   if (!cachedDirectory.some(view => view.certificate.deviceId === identity.api.identity.deviceId)) {
     cachedDirectory.push({ certificate: identity.api.certificate, name: '', online: false, remoteControlEnabled: false, capabilities: [] });
   }
-  const localIp = initialIps[0] ?? null;
+  const localIp = initialIps.find(ip => isIpv4Literal(ip)) ?? initialIps[0] ?? null;
   const initialCandidates = new Map<string, { address: string; port: number }>();
   if (preferences.enabled && cached?.devices.length) {
     const cachedIds = new Set(cached.devices.map(view => view.certificate.deviceId));
@@ -430,11 +460,23 @@ export async function openMobileAgentNetSocket(options: MobileAgentNetEnrollment
           const cachedPeer = peerOfficialBase ? relayInfo.get(peerOfficialBase) : undefined;
           const knownPeerServer = cachedPeer && Date.now() < cachedPeer.nextReadAt && cachedPeer.server ? cachedPeer.server : undefined;
           const initialStun = [...new Set([knownServer, knownPeerServer].filter((s): s is string => !!s))];
+          const onLog = (level: 'info' | 'warn', message: string) => {
+            mobileDebugLog(level, 'device-link', message);
+          };
+          const resolveUdpServer = MobileAgentNetEngine.supportsResolveHost?.()
+            ? (server: string) => resolveUdpServerPortable(server, {
+              systemLookup: (host) => MobileAgentNetEngine.resolveHost(host),
+            })
+            : undefined;
           const transport = await NativeTransport.create(
             engine,
-            knownServer || initialStun.length
-              ? { ...transportOptions, ...(knownServer ? { relayUdpServer: knownServer } : {}), ...(initialStun.length ? { stunServers: initialStun } : {}) }
-              : transportOptions,
+            {
+              ...transportOptions,
+              onLog,
+              ...(resolveUdpServer ? { resolveUdpServer } : {}),
+              ...(knownServer ? { relayUdpServer: knownServer } : {}),
+              ...(initialStun.length ? { stunServers: initialStun } : {}),
+            },
             readAddresses,
             preferences.enabled,
           );

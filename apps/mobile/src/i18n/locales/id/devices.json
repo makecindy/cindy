@@ -489,7 +489,33 @@
         "offlineCompleteRejectedNewActivity": "“{{title}}” kembali ke Menunggu: ada aktivitas baru di komputernya saat offline.",
         "offlineCompleteRejectedRunning": "“{{title}}” kembali ke Menunggu: tugas sedang berjalan.",
         "offlineCompleteRejectedAttached": "“{{title}}” kembali ke Menunggu: tugas sedang dilampirkan atau dibagikan dan tidak dapat diarsipkan otomatis.",
-        "offlineCompleteRejectedPreflight": "“{{title}}” kembali ke Menunggu: worktree-nya tidak dapat diverifikasi sebelum diarsipkan."
+        "offlineCompleteRejectedPreflight": "“{{title}}” kembali ke Menunggu: worktree-nya tidak dapat diverifikasi sebelum diarsipkan.",
+        "cleared": {
+          "coffee": {
+            "title": "Semua beres",
+            "body": "Tidak ada lagi yang tertunda. Nikmati kopi dan istirahat sejenak."
+          },
+          "sun": {
+            "title": "Kerja bagus hari ini",
+            "body": "Semua yang membutuhkan kamu sudah ditangani. Keluarlah sebentar dan nikmati sinar matahari."
+          },
+          "moon": {
+            "title": "Saatnya beristirahat dengan tenang",
+            "body": "Tidak ada yang menunggu kamu. Hasil baru akan muncul di sini."
+          },
+          "sprout": {
+            "title": "Segar dan lega",
+            "body": "Tarik napas dalam-dalam, regangkan tubuh, dan beri dirimu sedikit ruang."
+          },
+          "armchair": {
+            "title": "Kotak masuk kosong",
+            "body": "Duduklah dengan nyaman dan bersantai. Kamu pantas mendapatkannya."
+          },
+          "music": {
+            "title": "Putar lagu untuk dirimu",
+            "body": "Pekerjaanmu sudah selesai untuk saat ini. Kenakan headphone dan nikmati."
+          }
+        }
       },
       "taskListMode": {
         "enterInbox": "Beralih ke kotak masuk",
@@ -868,7 +894,8 @@
     "deleteUnconfirmed": "Penghapusan belum dikonfirmasi",
     "deleteSucceeded": "Sahabat dihapus",
     "deleteReceiptMissing": "Komputer belum mengonfirmasi penghapusan. Sahabat mungkin sudah dihapus.",
-    "deleteCheckList": "Kembali ke daftar dan segarkan. Periksa apakah sahabat masih tercantum sebelum mencoba lagi."
+    "deleteCheckList": "Kembali ke daftar dan segarkan. Periksa apakah sahabat masih tercantum sebelum mencoba lagi.",
+    "wallpaper": "Latar belakang"
   },
   "companionImport": {
     "title": "Impor Rekan",

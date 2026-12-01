@@ -162,7 +162,9 @@
     "version": "Versi",
     "showAll": "Tampilkan semua",
     "showLess": "Ciutkan",
-    "identifier": "ID"
+    "identifier": "ID",
+    "computerSettingsTitle": "Selesaikan penyiapan di komputer",
+    "author": "Pembuat"
   },
   "demo": {
     "hint": "Data demo · Konfigurasi asli tidak diubah"
@@ -178,7 +180,6 @@
   "management": {
     "checkResult": "Hasil pemeriksaan",
     "manage": "Kelola Plugin",
-    "update": "Perbarui",
     "uninstall": "Copot",
     "uninstallTitle": "Hapus {{name}}?",
     "uninstallBody": "Ini menghapus Plugin, kredensial, dan pengaturan pribadinya dari {{device}}. Item pustaka karya dan konten tugas yang sudah ada tetap disimpan.",
@@ -187,7 +188,8 @@
     "versionChange": "{{previous}} → {{next}}",
     "oauthChanged": "Konfigurasi login akun berubah.",
     "state": {
-      "readFailed": "Informasi pengelolaan Plugin tidak bisa dibaca. Segarkan untuk memeriksa."
+      "readFailed": "Informasi pengelolaan Plugin tidak bisa dibaca. Segarkan untuk memeriksa.",
+      "readFailedTitle": "Tidak dapat membaca"
     },
     "permissions": {
       "mail": "Pakai draf email dan kartu pengiriman",
@@ -307,7 +309,9 @@
       "networkConnectionsGlabCli": "Dapat terhubung ke alamat {{label}} yang kamu tambahkan, dan memakai instans yang sudah masuk lewat glab lokal",
       "networkConnectionsGlabCliDetail": "Kredensial yang kamu tambahkan di pengaturan plugin diprioritaskan; untuk instans lain, host membaca token login glab lokal sesuai kebutuhan dan hanya menyuntikkannya ke permintaan HTTPS ke instans itu. Kode plugin tidak dapat membaca atau menyimpan token.",
       "fileOpener": "Dapat membuka jenis berkas di bawah saat kamu membukanya dari Cindy",
-      "fileOpenerDetail": "Plugin menerima jalur lengkap berkas dan membukanya menggantikan aplikasi default-mu; jika gagal, aplikasi default yang membuka. Kamu bisa mematikannya di detail plugin."
+      "fileOpenerDetail": "Plugin menerima jalur lengkap berkas dan membukanya menggantikan aplikasi default-mu; jika gagal, aplikasi default yang membuka. Kamu bisa mematikannya di detail plugin.",
+      "nodeSecretCount": "Program Node lokal dapat menerima {{count}} kredensial tersimpan",
+      "nodeSecretOne": "Program Node lokal dapat menerima satu kredensial tersimpan"
     },
     "releaseChanged": "Versi yang tersedia berubah. Periksa versi setelah disegarkan, lalu pilih untuk memasang.",
     "settingsUnavailable": "Gagal memuat pengaturan Plugin. Muat ulang pengaturan lalu coba lagi.",
@@ -319,7 +323,18 @@
       "reviewed": "Sudah ditinjau",
       "verified-publisher": "Penerbit terverifikasi",
       "unverified": "Belum terverifikasi"
-    }
+    },
+    "updateTo": "Perbarui ke v{{version}}",
+    "review": "Tinjau sumber dan izin",
+    "switchVersion": "Versi yang akan dipasang: {{version}}",
+    "releaseChangedTitle": "Versi berubah",
+    "sourceUnverified": "Komputer ini tidak membagikan repositori untuk lokapasar kustom ini, jadi Plugin ini tidak dapat diperbarui dari ponselmu. Perbarui Cindy di komputer tersebut dan segarkan lokapasar ini terlebih dahulu; jika itu tidak membantu, perbarui Plugin di komputer.",
+    "sourceUnverifiedTitle": "Tidak dapat memperbarui dari ponselmu",
+    "sourceChanged": "Sumber lokapasar ini baru saja berubah, jadi pembaruan dihentikan. Periksa lokapasar ini di komputer dan coba lagi.",
+    "sourceChangedTitle": "Sumber lokapasar berubah",
+    "highRiskTitle": "Izin berisiko tinggi",
+    "highRiskTitleCount": "{{title}} · {{count}}",
+    "scrollHint": "Gulir untuk melihat semuanya"
   },
   "notice": {
     "title": {
@@ -336,17 +351,30 @@
       "managementFailed": "Operasi gagal",
       "confirmation": "Konfirmasi izin Plugin"
     },
-    "consentOrigin": {
-      "market": "Marketplace resmi",
-      "custom-market": "Marketplace kustom",
-      "local-file": "Berkas lokal",
-      "forge": "Build lokal"
+    "taskCapability": "Untuk tugas ini",
+    "consentSource": {
+      "market": "Dari pasar Plugin {{appName}}",
+      "customMarket": "Dari pasar khusus “{{name}}”",
+      "customMarketUnnamed": "Dari pasar khusus",
+      "localFile": "Dari file .cindy lokal",
+      "forge": "Plugin yang dikembangkan secara lokal",
+      "initiatedByAgent": "Diminta oleh Agent · {{origin}}",
+      "repository": "Repositori {{repository}}",
+      "repositoryRef": "Repositori {{repository}} ({{ref}})",
+      "originSourceChanged": "Pembaruan ini berasal dari sumber yang berbeda dengan versi yang terpasang. Akun dan data yang ada diarsipkan secara terpisah; hubungkan kembali akun kamu setelah memperbarui. Lanjutkan hanya jika kamu memercayai repositori yang ditampilkan di atas.",
+      "marketSourceChanged": "Pembaruan ini beralih ke versi dari pasar Plugin. Akun dan data yang ada diarsipkan secara terpisah. Hubungkan kembali akun kamu setelah memperbarui.",
+      "sourceChangedIsolated": "Pembaruan ini berasal dari sumber yang berbeda dengan versi yang terpasang. Akun dan data yang ada diarsipkan secara terpisah; hubungkan kembali akun kamu setelah memperbarui.",
+      "localFolder": "Folder lokal",
+      "repositoryMissingInstall": "Komputer ini tidak membagikan repositori untuk pasar khusus ini, sehingga pemasangan tidak bisa dilakukan dari ponsel kamu. Perbarui Cindy di komputer tersebut dan muat ulang pasar ini terlebih dahulu; jika itu tidak membantu, lakukan pemasangan di komputer.",
+      "repositoryMissingUpdate": "Komputer ini tidak membagikan repositori untuk pasar khusus ini, sehingga Plugin ini tidak bisa diperbarui dari ponsel kamu. Perbarui Cindy di komputer tersebut dan muat ulang pasar ini terlebih dahulu; jika itu tidak membantu, perbarui Plugin di komputer.",
+      "sourceChanged": "Sumber dalam permintaan ini berbeda dengan yang kamu pilih, sehingga permintaan ini tidak bisa diizinkan dari ponsel kamu. Tolak dan pilih kembali.",
+      "consentChanged": "Permintaan ini ditujukan untuk Plugin, versi, atau komputer yang berbeda dengan yang kamu pilih, sehingga permintaan ini tidak bisa diizinkan dari ponsel kamu. Tolak dan pilih kembali, atau tangani di komputer."
     },
-    "initiator": {
-      "user": "Dimulai olehmu",
-      "agent": "Diminta oleh Agent"
-    },
-    "taskCapability": "Untuk tugas ini"
+    "sourceNotice": {
+      "community": "Pengembang komunitas membuat dan memelihara Plugin ini. {{appName}} telah meninjau versi ini, tetapi tidak bisa menjamin keamanannya dalam setiap situasi.",
+      "customMarket": "Pastikan kamu memercayai pasar ini dan tinjau izin yang diminta oleh Plugin.",
+      "localFile": "Pastikan file ini berasal dari sumber yang kamu percayai sebelum memasangnya."
+    }
   },
   "uiApproval": {
     "title": "Plugin “{{name}}” menambahkan halaman interaktif yang perlu kamu konfirmasi dulu sebelum bisa dipakai",
@@ -389,5 +417,144 @@
   "reinstallCleanupPending": "Pencopotan sebelumnya belum selesai. Coba pasang Plugin lagi nanti.",
   "reinstallStartupCleanupPending": "Pencopotan sebelumnya belum selesai. Cindy akan melanjutkan pembersihan saat berikutnya dimulai. Kamu bisa memasang ulang Plugin setelah pembersihan selesai.",
   "partialListUnavailable": "Daftar Plugin di sebagian komputer sementara tidak tersedia.",
-  "updateComputer": "Perbarui Cindy di {{device}} untuk membaca Plugin-nya."
+  "updateComputer": "Perbarui Cindy di {{device}} untuk membaca Plugin-nya.",
+  "market": {
+    "title": "Pasar Plugin",
+    "installDestination": "Pasang di: {{device}}",
+    "filterLabel": "Filter Plugin berdasarkan sumber",
+    "filter": {
+      "all": "Semua",
+      "official": "Resmi",
+      "community": "Komunitas",
+      "organization": "Dibagikan oleh tim",
+      "custom": "Khusus"
+    },
+    "install": "Pasang",
+    "installAria": "Pasang {{name}}",
+    "waiting": "Menunggu konfirmasi…",
+    "installing": "Memasang…",
+    "loadMore": "Muat lebih banyak",
+    "allLoaded": "Semua {{count}} Plugin ditampilkan",
+    "unavailable": "Pasar Plugin untuk sementara tidak tersedia. Plugin yang terpasang tetap tersedia.",
+    "customSourcesUnavailable": "Marketplace kustom berikut untuk sementara tidak tersedia: {{names}}. Marketplace lainnya tidak terpengaruh.",
+    "securityTitle": "Instalasi dan izin",
+    "source": "Sumber",
+    "scope": {
+      "public": "Publik",
+      "organization": "Organisasi",
+      "personal": "Pribadi",
+      "custom": "Kustom",
+      "local": "Lokal"
+    },
+    "publisherDescription": {
+      "official": "Diterbitkan dan dikelola oleh Cindy",
+      "community": "Diterbitkan dan dikelola oleh pengembang komunitas",
+      "organization": "Dibagikan oleh organisasi kamu kepada anggota yang berwenang",
+      "custom": "Dari marketplace Git atau folder lokal yang kamu tambahkan"
+    },
+    "errors": {
+      "generic": "Tindakan di marketplace Plugin tidak dapat diselesaikan.",
+      "invalidRequest": "Permintaan Plugin tidak valid.",
+      "notFound": "Plugin ini tidak lagi tersedia. Muat ulang marketplace dan coba lagi.",
+      "conflict": "Plugin lain yang sudah terinstal atau tersedia di marketplace menggunakan ID Plugin yang sama.",
+      "stateChanged": "Akun, Plugin, atau rilis berubah selama operasi ini. Tinjau status terbaru dan coba lagi.",
+      "listChanged": "Katalog Plugin organisasi berubah. Coba lagi.",
+      "accessDenied": "Operasi Plugin ini tidak diizinkan atau telah dibatalkan.",
+      "notConfigured": "Marketplace Plugin tidak tersedia di lingkungan ini.",
+      "invalidPackage": "Paket Plugin ini tidak valid dan tidak dapat diinstal. Hubungi penerbit.",
+      "downloadAuthorizationExpired": "Otorisasi unduhan Plugin telah kedaluwarsa. Periksa tanggal dan waktu sistem sebelum mencoba menginstal lagi.",
+      "downloadTimeout": "Waktu unduhan Plugin habis. Coba lagi nanti.",
+      "downloadFailed": "Unduhan Plugin gagal. Periksa koneksi kamu dan coba lagi.",
+      "brokerRedirectPortRequired": "Plugin ini mendeklarasikan broker otorisasi, tetapi tidak menyertakan redirectPort dalam konfigurasi OAuth yang sama, sehingga tidak dapat diinstal dari marketplace Plugin. Hubungi penerbit untuk menambahkan kolom tersebut dan menerbitkan rilis baru.",
+      "hostUnsupported": "Versi Cindy ini tidak dapat membaca format manifes Plugin ini.",
+      "namespaceClientRequired": "Versi ini tidak dapat menampilkan Plugin organisasi. Perbarui Cindy untuk melanjutkan. Plugin organisasi yang sudah terinstal tetap tersedia.",
+      "organizationContextUnavailable": "Identitas organisasi untuk sementara tidak tersedia. Coba lagi nanti. Plugin organisasi yang sudah terinstal tetap tersedia.",
+      "namespaceConfigRequired": "Plugin organisasi untuk sementara tidak tersedia. Plugin organisasi yang sudah terinstal tetap tersedia.",
+      "organizationUnavailable": "Plugin organisasi untuk sementara tidak tersedia. Plugin organisasi yang sudah terinstal tetap tersedia.",
+      "idReserved": "ID Plugin ini menggunakan awalan yang dikhususkan untuk Plugin resmi, sehingga tidak dapat diinstal dari marketplace Plugin kustom. Instal Plugin resmi yang sesuai dari marketplace Plugin Cindy."
+    },
+    "segmentsLabel": "Tampilkan Plugin",
+    "installTo": "Instal ke {{device}}",
+    "conflict": "Komputer ini sudah memiliki Plugin dengan ID yang sama. Selesaikan konflik ini di komputer tersebut.",
+    "offline": "{{device}} tidak terhubung. Kamu dapat menjelajahi dan menginstal Plugin setelah perangkat tersebut terhubung kembali.",
+    "outdated": "Versi Cindy di {{device}} belum bisa memasang Plugin dari ponsel kamu. Perbarui Cindy di komputer itu terlebih dahulu. Plugin yang sudah terpasang tetap berfungsi.",
+    "outdatedShort": "Cindy di komputer ini belum bisa memasang Plugin dari ponsel kamu. Perbarui terlebih dahulu.",
+    "readFailed": "Tidak dapat memuat marketplace Plugin. Coba lagi.",
+    "securityBody": "Setelah kamu mengetuk Pasang, komputer akan mengunduh dan memeriksa paket, lalu menampilkan daftar izin yang diperlukan untuk kamu konfirmasi. Tidak ada yang dipasang sebelum kamu mengonfirmasi. Setelah terpasang, Plugin akan diaktifkan secara otomatis, dan kamu bisa menonaktifkan atau menghapusnya kapan saja.",
+    "resultUnknownDetail": "Belum dapat dipastikan apakah pemasangan ini sudah selesai.",
+    "unconfirmedNotInstalled": "Tidak dapat memastikan hasil pemasangan ini. Plugin saat ini tidak ada di komputer ini.",
+    "alreadyInstalled": "Plugin ini sudah terpasang di komputer ini.",
+    "unconfirmedMismatch": "Tidak dapat memastikan hasil pemasangan ini. Plugin dengan ID yang sama di komputer ini mungkin berasal dari file lokal, versi lain, atau sumber lain, atau sudah tidak tercantum di marketplace-nya. Periksa di komputer, atau lihat di Terpasang.",
+    "unconfirmedLegacy": "Tidak dapat memastikan hasil pemasangan ini: versi Cindy di komputer terlalu lama untuk memastikannya. Periksa di komputer, atau lihat di Terpasang.",
+    "sourceUnverified": "Komputer ini tidak membagikan repositori untuk marketplace khusus ini, jadi Plugin tidak dapat dipasang dari ponsel kamu. Perbarui Cindy di komputer itu dan muat ulang marketplace ini terlebih dahulu; jika masih belum berhasil, pasang di komputer.",
+    "sourceUnverifiedShort": "Info repositori tidak tersedia, jadi Plugin tidak dapat dipasang dari ponsel kamu",
+    "sourceChanged": "Sumber marketplace ini baru saja berubah. Pilih lagi Plugin yang ingin dipasang.",
+    "publicInstall": "Marketplace publik",
+    "communityDisclaimer": "Plugin ini dibuat dan dipelihara oleh pengembang komunitas. Cindy telah meninjau versi ini, tetapi tidak dapat menjamin keamanannya dalam setiap situasi."
+  },
+  "gotIt": "Mengerti",
+  "slot": {
+    "holder": "Operasi untuk “{{name}}” di “{{device}}” belum selesai",
+    "show": "Lihat"
+  },
+  "checks": {
+    "title": "Operasi Plugin yang belum selesai",
+    "titleEnded": "Hasil operasi Plugin",
+    "many": "{{count}} operasi Plugin belum selesai",
+    "waitingOne": "Hasil untuk “{{name}}” di “{{device}}” perlu diperiksa",
+    "settledOne": "Operasi untuk “{{name}}” di “{{device}}” sudah memiliki hasil",
+    "settledMany": "{{count}} operasi Plugin sudah memiliki hasil",
+    "attentionMany": "{{count}} operasi Plugin perlu diperiksa",
+    "kind": {
+      "marketInstall": "Pasang",
+      "update": "Perbarui",
+      "uninstall": "Hapus",
+      "pageApproval": "Aktifkan halaman",
+      "enable": "Aktifkan atau nonaktifkan",
+      "taskSettings": "Pengaturan Tugas"
+    },
+    "status": {
+      "preparing": "Sedang bersiap",
+      "running": "Komputer sedang memprosesnya",
+      "confirmation": "Menunggu konfirmasi",
+      "checking": "Memeriksa hasil",
+      "waiting": "Hasil belum dapat dipastikan. Periksa lagi, atau hentikan pelacakan.",
+      "recordMissing": "Plugin ini ada di komputer, tetapi catatan pemasangannya tidak dapat dibaca, jadi hasilnya belum dapat dikonfirmasi. Periksa lagi nanti, atau hentikan pelacakan.",
+      "offline": "“{{device}}” tidak terhubung. Hubungkan untuk memeriksa hasilnya.",
+      "awaitingYou": "Komputer sedang menunggu konfirmasi kamu",
+      "unprovable": {
+        "uninstall": {
+          "absent": "Komputer tidak lagi memiliki catatan pencopotan ini, jadi hasilnya tidak dapat dikonfirmasi. Plugin ini sekarang tidak ada di komputer.",
+          "present": "Komputer tidak lagi memiliki catatan pencopotan ini, jadi hasilnya tidak dapat dikonfirmasi. Plugin ini masih ada di komputer."
+        },
+        "pageApproval": {
+          "absent": "Komputer tidak lagi memiliki catatan pengaktifan halaman-halaman ini, jadi hasilnya tidak dapat dikonfirmasi. Plugin ini sekarang tidak ada di komputer.",
+          "approved": "Komputer tidak lagi memiliki catatan pengaktifan halaman-halaman ini, jadi hasilnya tidak dapat dikonfirmasi. Halaman-halamannya sekarang aktif.",
+          "notApproved": "Komputer tidak lagi memiliki catatan pengaktifan halaman-halaman ini, jadi hasilnya tidak dapat dikonfirmasi. Halaman-halamannya belum aktif."
+        }
+      }
+    },
+    "stop": "Hentikan pelacakan",
+    "stopHint": "Hanya ponsel ini yang berhenti melacak. Operasi di komputer tidak dibatalkan.",
+    "result": {
+      "succeeded": "Selesai",
+      "installed": "Terpasang",
+      "failed": "Tidak selesai",
+      "cancelled": "Dibatalkan",
+      "untracked": "Tidak lagi dilacak",
+      "ended": "Berakhir",
+      "readingBack": "Selesai. Memeriksa Plugin di komputer…",
+      "unconfirmed": "Selesai, tetapi Plugin di komputer telah berubah sejak itu, atau tidak dapat dipastikan bahwa Plugin tersebut berasal dari pemasangan ini.",
+      "legacyHost": "Selesai, tetapi versi Cindy di komputer terlalu lama untuk mengonfirmasinya. Buka dari Terpasang.",
+      "goneSince": "Selesai, tetapi Plugin ini sekarang tidak ada di komputer.",
+      "succeededUnread": "Selesai, tetapi Plugin di komputer tidak dapat dibaca.",
+      "uninstalled": "Dicopot"
+    },
+    "close": "Selesai",
+    "decide": "Lihat dan putuskan",
+    "decideBlocked": "Operasi lain di komputer ini belum selesai. Putuskan setelah operasi itu selesai.",
+    "readAgain": "Baca lagi",
+    "showInstalled": "Buka Terpasang",
+    "unlisted": "“{{device}}” tidak lagi ada dalam daftar komputer akun ini."
+  }
 }

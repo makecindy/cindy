@@ -4745,7 +4745,8 @@
           "default": "Default",
           "personal": "Pribadi",
           "work": "Kantor"
-        }
+        },
+        "resetName": "Pulihkan nama bawaan"
       },
       "plugin": {
         "title": "Penyedia dari plugin",
@@ -8462,6 +8463,122 @@
         "copy-session-link": {
           "label": "Salin tautan sesi",
           "description": "Salin tautan sesi yang terbuka"
+        },
+        "command-palette": {
+          "label": "Palet perintah",
+          "description": "Beralih cepat ke Tugas atau jalankan perintah; ketik > untuk hanya menampilkan perintah"
+        },
+        "command-palette-commands": {
+          "label": "Jalankan perintah",
+          "description": "Buka palet perintah langsung dalam mode perintah"
+        },
+        "search-tasks": {
+          "label": "Cari Tugas",
+          "description": "Fokuskan kotak pencarian di bilah samping untuk memfilter Tugas dan percakapan"
+        },
+        "toggle-inbox": {
+          "label": "Beralih tampilan kotak masuk Tugas",
+          "description": "Alihkan bilah samping antara kotak masuk Tugas dan daftar Tugas lengkap"
+        },
+        "session-prev": {
+          "label": "Tugas sebelumnya dalam daftar",
+          "description": "Pilih Tugas di atas Tugas saat ini di bilah samping"
+        },
+        "session-next": {
+          "label": "Tugas berikutnya dalam daftar",
+          "description": "Pilih Tugas di bawah Tugas saat ini di bilah samping"
+        },
+        "session-next-attention": {
+          "label": "Tugas berikutnya yang perlu perhatian",
+          "description": "Beralih ke Tugas berikutnya yang belum dibaca atau menunggu balasan kamu"
+        },
+        "shortcut-cheatsheet": {
+          "label": "Panduan pintasan keyboard",
+          "description": "Tampilkan panel referensi cepat untuk semua pintasan aktif"
+        },
+        "archive-or-complete-task": {
+          "label": "Arsipkan atau selesaikan Tugas",
+          "description": "Selesaikan Tugas saat ini di kotak masuk Tugas, atau arsipkan di daftar Tugas biasa"
+        },
+        "snooze-task": {
+          "label": "Tunda Tugas",
+          "description": "Atur waktu pengingat untuk menyembunyikan sementara Tugas saat ini dari kotak masuk Tugas"
+        },
+        "edit-task-tags": {
+          "label": "Edit tag Tugas",
+          "description": "Buka editor tag untuk Tugas saat ini"
+        },
+        "delete-task": {
+          "label": "Hapus Tugas",
+          "description": "Hapus Tugas saat ini setelah konfirmasi"
+        },
+        "toggle-task-pin": {
+          "label": "Sematkan atau lepas sematan Tugas",
+          "description": "Atur apakah Tugas saat ini tetap disematkan di bagian atas bilah samping"
+        },
+        "rename-task": {
+          "label": "Ubah nama Tugas",
+          "description": "Edit judul Tugas saat ini langsung di tempat"
+        },
+        "toggle-task-mute": {
+          "label": "Bisukan atau aktifkan notifikasi",
+          "description": "Aktifkan atau nonaktifkan notifikasi untuk Tugas saat ini"
+        },
+        "fork-task": {
+          "label": "Lanjutkan di Tugas baru",
+          "description": "Buat cabang dari Tugas saat ini menjadi Tugas baru"
+        },
+        "copy-conversation-markdown": {
+          "label": "Salin percakapan sebagai Markdown",
+          "description": "Salin transkrip Tugas saat ini sebagai Markdown"
+        },
+        "open-task-new-window": {
+          "label": "Buka Tugas di jendela baru",
+          "description": "Buka Tugas saat ini di jendela desktop terpisah"
+        },
+        "focus-composer": {
+          "label": "Fokuskan penyusun pesan",
+          "description": "Kembalikan fokus keyboard ke kotak input pesan"
+        },
+        "open-model-picker": {
+          "label": "Ganti model",
+          "description": "Buka atau tutup pemilih model di penyusun pesan"
+        },
+        "toggle-plan-mode": {
+          "label": "Aktifkan atau nonaktifkan mode rencana",
+          "description": "Aktifkan atau nonaktifkan mode rencana di penyusun pesan yang aktif"
+        },
+        "toggle-fast-mode": {
+          "label": "Aktifkan atau nonaktifkan mode cepat",
+          "description": "Aktifkan atau nonaktifkan mode cepat di penyusun pesan yang aktif"
+        },
+        "increase-reasoning-effort": {
+          "label": "Tingkatkan upaya penalaran",
+          "description": "Naikkan tingkat upaya penalaran di penyusun pesan yang aktif"
+        },
+        "decrease-reasoning-effort": {
+          "label": "Kurangi upaya penalaran",
+          "description": "Turunkan tingkat upaya penalaran di penyusun pesan yang aktif"
+        },
+        "toggle-right-sidebar": {
+          "label": "Tampilkan atau sembunyikan bilah sisi kanan",
+          "description": "Tampilkan atau sembunyikan panel alat di sebelah kanan"
+        },
+        "toggle-review-tab": {
+          "label": "Buka atau tutup panel peninjauan",
+          "description": "Buka atau tutup tab peninjauan diff Git di bilah sisi kanan"
+        },
+        "open-file-browser": {
+          "label": "Buka atau tutup penjelajah file",
+          "description": "Beralih antara percakapan Tugas saat ini dan penjelajah file ruang kerjanya"
+        },
+        "switch-split-pane": {
+          "label": "Beralih panel terbagi",
+          "description": "Pindahkan fokus ke panel berikutnya saat beberapa Tugas ditampilkan berdampingan"
+        },
+        "open-browser-tab": {
+          "label": "Buka tab peramban",
+          "description": "Buka tab baru di peramban bawaan pada bilah sisi kanan"
         }
       },
       "none": "Belum diatur",
@@ -8723,6 +8840,62 @@
             "unavailable": "Komputer ini belum dapat membaca kontroler."
           }
         }
+      },
+      "subtitle": "Klik lencana pintasan mana pun untuk merekam kombinasi tombol baru.",
+      "subtitleWithCheatSheet": "Klik lencana pintasan mana pun untuk merekam kombinasi baru. Tekan {{shortcut}} kapan saja untuk melihat panduan ringkas pintasan.",
+      "searchPlaceholder": "Cari pintasan berdasarkan nama, deskripsi, atau tombol…",
+      "clickToSet": "Klik untuk mengatur",
+      "clickToEdit": "Klik untuk mengubah pintasan",
+      "emptyFilter": "Tidak ada pintasan yang cocok dengan pencarian atau filter saat ini.",
+      "badges": {
+        "global": "Global",
+        "systemConvention": "Bawaan sistem"
+      },
+      "filter": {
+        "all": "Semua",
+        "customized": "Disesuaikan",
+        "customizedWithCount": "Disesuaikan ({{count}})",
+        "unset": "Belum diatur",
+        "aria": "Filter pintasan"
+      },
+      "groups": {
+        "navigation": "Navigasi & palet perintah",
+        "task": "Tindakan Tugas",
+        "composer": "Penyusun pesan & model",
+        "workspace": "Ruang kerja & panel",
+        "document": "Dokumen & penyuntingan",
+        "browser": "Browser bawaan"
+      },
+      "conflictBar": {
+        "message": "“{{combo}}” sudah ditetapkan untuk “{{name}}”.",
+        "shortMessage": "Digunakan oleh {{name}}",
+        "replace": "Ganti penetapan tombol",
+        "rerecord": "Rekam lagi"
+      },
+      "yielded": {
+        "shortcut": "Tombol default mengalah pada pintasan “{{name}}” yang sudah kamu tetapkan. Klik untuk menetapkan tombol baru.",
+        "voice": "Tombol default mengalah pada pintasan input suara kamu. Klik untuk menetapkan tombol baru."
+      },
+      "quickSwitchRange": {
+        "label": "Beralih cepat ke Tugas yang terlihat 1–9",
+        "description": "Tahan Mod untuk menampilkan lencana slot di bilah samping; perluas untuk menyesuaikan atau mengosongkan setiap slot",
+        "slot": "Tugas {{index}}"
+      },
+      "compatibility": {
+        "title": "Terminal & input terkait",
+        "goToSettings": "Buka pengaturan",
+        "terminalPreferCtrl": {
+          "label": "Izinkan terminal bawaan menerima pintasan Ctrl terlebih dahulu",
+          "description": "Pertahankan tombol Shell, Vim, dan Tmux (Ctrl+B, C, E, K, N, F, R) di dalam terminal, dan sisihkan Ctrl+` untuk keluar."
+        },
+        "voiceInput": {
+          "label": "Pintasan input suara",
+          "description": "Atur tombol pintasan tekan untuk bicara dan dikte suara di pengaturan input suara"
+        },
+        "messageSend": {
+          "label": "Pintasan kirim pesan",
+          "description": "Pilih Enter atau Mod+Enter untuk mengirim pesan di pengaturan umum"
+        }
       }
     },
     "ghosts": {
@@ -8732,7 +8905,6 @@
         "search": "Cari Plugin",
         "clearSearch": "Bersihkan pencarian Plugin",
         "secondaryTabsAria": "Bagian halaman Plugin",
-        "overviewTab": "Ringkasan",
         "addPlugin": "Tambah Plugin",
         "addPluginAria": "Opsi tambah Plugin",
         "githubInstall": {
@@ -9046,7 +9218,67 @@
         "localOidcUnavailable": "Salinan pengembangan ini tidak mendapat identitas organisasi. Untuk uji mandiri, pasang secara eksplisit ke organisasi kamu saat ini lewat Forge.",
         "personalTarget": "Pribadi",
         "sourceChanged": "Pembaruan ini akan beralih ke sumber lokal. Akun dan data lama disimpan terpisah, dan akun perlu dihubungkan ulang.",
-        "otherCopies": "Ada {{count}} salinan lain Plugin ini; semuanya tetap tersimpan dan status aktifnya tidak berubah. Salinan terpisah perlu menghubungkan akunnya sendiri."
+        "otherCopies": "Ada {{count}} salinan lain Plugin ini; semuanya tetap tersimpan dan status aktifnya tidak berubah. Salinan terpisah perlu menghubungkan akunnya sendiri.",
+        "purposeTitle": "Fungsi Plugin ini",
+        "risksTitle": "Izin berisiko tinggi dan dampaknya",
+        "retainedRisks": "Izin berisiko tinggi yang tetap dipertahankan setelah pembaruan",
+        "noPurpose": "Pembuat belum menjelaskan fungsi Plugin ini.",
+        "changedSummary": "Ditambahkan atau diubah",
+        "removedSummary": "Dihapus",
+        "summaryMore": "{{items}} dan {{remaining}} lainnya",
+        "changedRisks": "Risiko baru atau yang berubah dalam pembaruan ini",
+        "riskScopeExpanded": "Risiko ini sudah ada sebelumnya. Pembaruan ini mengubah izin mana yang dapat memicunya.",
+        "runInBackground": "Mulai secara otomatis di latar belakang saat diaktifkan",
+        "runTaskCommands": "Jalankan perintah dalam Tugas",
+        "runRemoteCommands": "Jalankan perintah di perangkat yang terhubung",
+        "riskOutcomes": {
+          "localProgram": "Ubah atau hapus file yang bisa kamu akses",
+          "taskControl": "Hapus Tugas atau longgarkan izin Tugas",
+          "safetySettings": "Nonaktifkan snapshot pemulihan file"
+        },
+        "riskConsequences": {
+          "localProgram": "Program bisa menggunakan akun sistem kamu untuk terhubung ke internet atau menjalankan program lain.",
+          "residentProgram": "Program latar belakang berjalan otomatis saat Plugin diaktifkan, meskipun kamu tidak membuka jendelanya.",
+          "residentProgramAdded": "Plugin sudah bisa menjalankan program di perangkat ini. Kini program latar belakangnya akan berjalan otomatis saat Plugin diaktifkan, meskipun kamu tidak membuka jendelanya.",
+          "residentProgramRetained": "Program latar belakang yang ada tetap berjalan otomatis saat diaktifkan, meskipun kamu tidak membuka jendelanya.",
+          "taskEngine": "Jika kamu memilih mesin Tugas milik Plugin, mesin tersebut bisa menjalankan perintah sendiri dan menimpa file proyek.",
+          "remoteCommands": "Plugin bisa menjalankan perintah melalui koneksi SSH yang telah kamu siapkan. Perintah ini bisa mengubah atau menghapus file di perangkat jarak jauh, serta memulai dan menghentikan layanan.",
+          "computerControl": "Plugin bisa mengeklik dan mengetik atas nama kamu. Plugin bisa mengubah pengaturan aplikasi, mengirim formulir, atau menghapus konten melalui aplikasi yang dikendalikannya.",
+          "browserNativeProgram": "Ekstensi browser bisa menjalankan program yang disertakan dalam Plugin.",
+          "browserExtensionConnection": "Untuk menggunakan ekstensi ini, hubungkan ekstensi dan pilih “Browser saya” terlebih dahulu.",
+          "browserControl": "Setelah Cindy menggunakan browser kamu, Cindy bisa menerbitkan konten, mengubah pengaturan situs, atau menghapus data menggunakan akun yang sedang kamu gunakan untuk masuk.",
+          "userFiles": "Setelah kamu memilih folder, Plugin bisa menimpa atau menghapus file dan subfolder di dalamnya tanpa meminta izin kamu setiap kali.",
+          "taskControl": "Dengan izin yang lebih longgar, Tugas bisa menjalankan tindakan yang sebelumnya memerlukan persetujuan kamu.",
+          "automationControl": "Plugin bisa mengubah atau memulai Otomasi yang berjalan saat kamu tidak ada. Otomasi tersebut bisa menggunakan izin Tugas untuk mengubah file atau menggunakan layanan yang terhubung, dan mungkin menggunakan kuota model kamu.",
+          "safetySettings": "Jika Tugas menimpa file, Cindy mungkin tidak memiliki snapshot untuk memulihkannya.",
+          "unrestrictedTasks": "Plugin bisa membuat Tugas dengan akses penuh secara mandiri. Tugas ini bisa menjalankan perintah, mengubah file, atau menghapusnya tanpa meminta izin kamu untuk setiap tindakan.",
+          "nativeCredentials": "Program juga bisa membaca kredensial yang kamu simpan ({{names}}), lalu menyimpan atau mengirimkannya ke tempat lain."
+        },
+        "permissionGroups": {
+          "deviceAndFiles": "Perangkat dan file",
+          "accountsAndNetwork": "Akun dan jaringan",
+          "tasksAndModels": "Tugas dan AI",
+          "codeAndBackground": "Kode dan aktivitas latar belakang",
+          "interfaceAndNotifications": "Antarmuka dan notifikasi"
+        },
+        "allEngines": "Semua mesin yang didukung",
+        "promptFragmentScope": "{{id}} · Urutan {{order}} · {{engines}}",
+        "valueSeparator": ", ",
+        "routineEventsLabel": "Sediakan pemicu Otomasi",
+        "routineEventsConsentDetail": "Otomasi bisa menggunakan peristiwa dari Plugin ini saat kamu memilih salah satunya sebagai pemicu.",
+        "connectedAccount": "Hubungkan atau gunakan akun {{name}} ({{host}})",
+        "taskFilesAccess": "Kelola file Plugin dan akses folder Tugas selama pemanggilan",
+        "taskFilesAccessDetail": "Plugin bisa membaca, menampilkan daftar, menulis, dan menghapus file miliknya sendiri. Selama pemanggilan oleh AI, Plugin juga bisa membaca, menampilkan daftar, dan memantau folder Tugas. Menulis atau menghapus di folder tersebut memerlukan izin Tugas. Pemantauan berhenti saat pemanggilan berakhir.",
+        "runPluginCode": "Jalankan kode Plugin",
+        "toolWithoutConfirmation": "Izinkan AI menggunakan beberapa alat Plugin tanpa konfirmasi",
+        "browserRunsLocalProgram": "Mulai program lokal melalui browser",
+        "runLocalProgram": "Jalankan program di perangkat ini",
+        "originRepository": "Repositori {{repository}}",
+        "originRepositoryRef": "Repositori {{repository}} ({{ref}})",
+        "originLocalFolder": "Folder lokal",
+        "originSourceChanged": "Pembaruan ini berasal dari sumber yang berbeda dari versi yang terpasang. Akun dan data yang ada diarsipkan secara terpisah; hubungkan kembali akun kamu setelah memperbarui. Lanjutkan hanya jika kamu memercayai repositori yang ditampilkan di atas.",
+        "sourceChangedIsolated": "Pembaruan ini berasal dari sumber yang berbeda dari versi yang terpasang. Akun dan data yang ada diarsipkan secara terpisah; hubungkan kembali akun kamu setelah memperbarui.",
+        "marketSourceChanged": "Pembaruan ini beralih ke versi dari pasar Plugin. Akun dan data yang ada diarsipkan secara terpisah. Hubungkan kembali akun kamu setelah memperbarui."
       },
       "trust": {
         "official": "Plugin resmi Cindy",
@@ -9368,7 +9600,8 @@
           "speakers": {
             "user": "Pengguna",
             "assistant": "Asisten"
-          }
+          },
+          "viewScope": "Tampilkan halaman Plugin ({{scope}})"
         },
         "nodeInheritEnv": "Warisi lingkungan lokal",
         "nodeInheritEnvDetail": "Risiko tinggi: program Node plugin dan proses anaknya menerima semua variabel lingkungan yang tersedia untuk Cindy, termasuk pengaturan Proxy dan sertifikat serta kunci API atau token di dalamnya.",
@@ -9376,7 +9609,9 @@
         "networkConnectionsGlabCliDetail": "Kredensial yang kamu tambahkan di pengaturan plugin diprioritaskan; untuk instans lain, host membaca token login glab lokal sesuai kebutuhan dan hanya menyuntikkannya ke permintaan HTTPS ke instans itu. Kode plugin tidak dapat membaca atau menyimpan token.",
         "agentChecks": "Dapat memeriksa apakah sumber punya konten baru",
         "agentChecksDetail": "Hanya bertukar status berubah, tidak berubah, atau tidak diketahui dengan plugin lain yang disetujui, memakai akun terhubung milik tiap plugin sumber. Tidak ada konten pesan atau kredensial yang dibagikan. Pemeriksaan tidak memakai model. Juga memeriksa apakah percakapan Cindy lokal berubah, tanpa mengembalikan kontennya.",
-        "agentChecksRequest": "Tinjau izin pemeriksaan perubahan"
+        "agentChecksRequest": "Tinjau izin pemeriksaan perubahan",
+        "hostTools_github": "PR GitHub dan kaitan dengan Tugas",
+        "hostTools_githubDetail": "Di komputer ini atau komputer lain yang terhubung ke akun Cindy yang sama, baca status, perubahan, dan detail pull request GitHub, serta temukan atau kelola tautan antara pull request dan Tugas."
       },
       "connections": {
         "confirmTitle": "Tambah alamat koneksi",
@@ -9738,8 +9973,6 @@
         "skip": "Lewati"
       },
       "publish": {
-        "section": "Publikasiku",
-        "action": "Publikasikan Plugin…",
         "confirmTitle": "Publikasikan {{name}}",
         "confirmDescription": "Setelah dikonfirmasi, paket akan diunggah ke organisasi saat ini.",
         "org": "Organisasi",
@@ -9748,33 +9981,25 @@
         "size": "Ukuran",
         "confirm": "Publikasikan",
         "cancel": "Batal",
-        "disabled": "Organisasi ini belum mengaktifkan publikasi oleh anggota. Hubungi admin.",
-        "loadFailed": "Daftar publikasi sementara tidak tersedia",
-        "startFailed": "Tidak dapat memulai publikasi",
-        "empty": "Belum ada publikasi",
-        "unknownPlugin": "Plugin",
-        "uploading": "Mempublikasikan",
-        "badge": {
-          "validating": "Memeriksa",
-          "processing": "Memproses",
-          "pending": "Menunggu tinjauan",
-          "approved": "Sudah tayang",
-          "rejected": "Ditolak",
-          "failed": "Gagal",
-          "expired": "Kedaluwarsa"
+        "denied": {
+          "title": "Plugin ini tidak dapat dipublikasikan",
+          "forbidden": "Publikasi oleh anggota dinonaktifkan untuk organisasi kamu, atau kamu tidak memiliki izin untuk memublikasikan. Hubungi admin.",
+          "archived": "Plugin ini diarsipkan dan tidak dapat menerima versi baru.",
+          "commonManaged": "Plugin ini dikelola oleh admin kamu dan tidak dapat dipublikasikan atau diubah di sini.",
+          "repositoryManaged": "Plugin ini dipublikasikan dari repositori kodenya. Publikasikan versi baru di sana."
         },
-        "stage": {
-          "confirming": "Menunggu konfirmasi",
-          "hashing": "Memeriksa berkas",
-          "preparing": "Membuat unggahan",
-          "uploading": "Mengunggah",
-          "committing": "Mengirim",
-          "processing": "Memproses",
-          "succeeded": "Selesai",
-          "failed": "Gagal",
-          "expired": "Kedaluwarsa",
-          "cancelled": "Dibatalkan",
-          "cancelledTracking": "Berhenti memantau. Server masih memproses."
+        "progress": {
+          "title": "Publikasi untuk berbagi dengan tim",
+          "dismiss": "Tutup hasil ini",
+          "publishing": "Memublikasikan {{name}}…",
+          "uploading": "Mengunggah {{name}} · {{percent}}%",
+          "submitted": "{{name}} {{version}} telah diajukan untuk ditinjau",
+          "published": "{{name}} {{version}} telah dipublikasikan",
+          "failed": "Tidak dapat memublikasikan {{name}}. Coba lagi nanti.",
+          "networkUnreachable": "Tidak dapat memublikasikan {{name}}: tidak ada koneksi jaringan. Kamu dapat mencoba lagi.",
+          "versionExists": "{{name}} {{version}}: Versi ini sudah diajukan. Ubah nomor versi dan pasang Plugin yang telah diperbarui sebelum mengajukannya kembali untuk ditinjau.",
+          "notAllowed": "{{name}} tidak dipublikasikan: Plugin ini tidak dapat dipublikasikan saat ini",
+          "expired": "Unggahan {{name}} kedaluwarsa. Publikasikan lagi."
         }
       },
       "retirement": {
@@ -9933,7 +10158,8 @@
           "superseded": "Digantikan oleh pengajuan berikutnya",
           "legacy_unverified": "Revisi historis tidak dapat diverifikasi",
           "current": "Hasil belum terkonfirmasi",
-          "cancelled": "Dibatalkan"
+          "cancelled": "Dibatalkan",
+          "failed": "Unggahan gagal"
         },
         "reason": "Alasan",
         "rejectionReason": "Alasan penolakan",
@@ -10009,7 +10235,15 @@
           "RELEASE_NOTES_REQUIRED": "Belum dikirim untuk ditinjau: lengkapi catatan rilis di ghost.json.releaseNotes pada sumber Plugin, pasang pembaruannya, lalu kirim lagi untuk ditinjau.",
           "VERSION_ALREADY_SUBMITTED": "Versi ini sudah dikirim untuk ditinjau. Ubah nomor versi, pasang pembaruannya, lalu kirim lagi untuk ditinjau.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Ada versi lain yang sedang ditinjau. Lihat atau batalkan pengajuan itu dulu.",
-          "CONTRIBUTION_PACKAGE_CHANGED": "Plugin lokal berubah setelah ringkasan ditampilkan. Muat ulang ringkasan lalu periksa lagi."
+          "CONTRIBUTION_PACKAGE_CHANGED": "Plugin lokal berubah setelah ringkasan ditampilkan. Muat ulang ringkasan lalu periksa lagi.",
+          "PLUGIN_DISABLED_BY_ADMIN": "Dihapus dari daftar oleh admin. Hanya admin yang dapat menampilkannya kembali di daftar.",
+          "PLUGIN_REVIEW_REQUIRED": "Belum ada versi yang disetujui, jadi Plugin ini tidak dapat ditampilkan di daftar.",
+          "PLUGIN_REVIEW_FINAL": "Versi ini sudah ditinjau, jadi peninjauannya tidak dapat dibatalkan.",
+          "PLUGIN_REVIEW_STATE_CHANGED": "Status peninjauan berubah. Muat ulang dan coba lagi.",
+          "PLUGIN_AUDIENCE_VALIDATION_UNAVAILABLE": "Tidak dapat memeriksa visibilitas saat ini. Coba lagi nanti.",
+          "PLUGIN_MEMBER_LOOKUP_UNAVAILABLE": "Tidak dapat mengonfirmasi anggota saat ini. Coba lagi nanti.",
+          "PLUGIN_MAINTAINER_EXISTS": "Anggota ini sudah menjadi pengelola.",
+          "COMMON_PLUGIN_MANAGED": "Plugin ini dikelola oleh admin kamu dan tidak dapat dipublikasikan atau diubah di sini."
         },
         "installForAccount": "Pemasangan Plugin yang dipilih sebelumnya tidak ditemukan. Pilih Plugin lagi di akun saat ini, lalu periksa sebelum mengirim untuk ditinjau.",
         "releaseSha": "SHA-256 paket rilis",
@@ -10026,7 +10260,9 @@
           "approvalRequired": "Izin Plugin ini belum disetujui. Selesaikan konfirmasi izin di detail ini dulu.",
           "installationUnavailable": "Pemasangan Plugin ini tidak tersedia. Buka lagi detail Plugin aslinya.",
           "sourceUnverified": "Sumber pemasangan Plugin ini tidak dapat dipastikan. Buka Plugin lokal yang kamu kembangkan.",
-          "publishingPermissionRequired": "Akun ini tidak berhak mengirim Plugin ini."
+          "publishingPermissionRequired": "Akun ini tidak berhak mengirim Plugin ini.",
+          "teamReviewing": "Versi ini sedang ditinjau",
+          "teamOtherReviewing": "{{version}} sedang ditinjau"
         },
         "intro": "Kelola rilis, pembaruan, dan status tinjauan Plugin marketplace publik",
         "pluginColumn": "Plugin",
@@ -10057,7 +10293,45 @@
         "cancelReviewCompleted": "Tinjauan ini dibatalkan. Versi yang sedang tayang tidak terpengaruh.",
         "cancelReviewAlreadyFinal": "Tinjauan sudah selesai, jadi tidak dibatalkan. Hasil sebenarnya ditampilkan di bawah.",
         "submitFailed": "Pengajuan gagal",
-        "viewDetails": "Lihat detail"
+        "viewDetails": "Lihat detail",
+        "publishTo": "Publikasikan ke",
+        "pluginList": "Plugin",
+        "target": {
+          "team": "Dibagikan ke tim",
+          "teamHint": "Anggota {{org}} dapat menginstalnya",
+          "publicHint": "Siapa pun yang menggunakan Cindy dapat menginstalnya",
+          "public": "Marketplace publik"
+        },
+        "next": "Berikutnya",
+        "teamStartFailed": "Tidak dapat memulai publikasi. Coba lagi nanti.",
+        "team": {
+          "delist": "Hapus dari daftar",
+          "list": "Tampilkan di daftar",
+          "delistTitle": "Hapus “{{name}}” dari daftar?",
+          "delistDescription": "Anggota tidak akan melihat Plugin ini atau dapat menginstalnya. Plugin yang sudah diinstal tetap berfungsi, tetapi tidak lagi menerima pembaruan. Kamu dapat menampilkannya kembali di daftar nanti.",
+          "delistedVersion": "Dihapus dari daftar · {{version}}",
+          "delistedByAdminVersion": "Dihapus dari daftar · {{version}}. Administrator menghapusnya dari daftar; hanya administrator yang dapat menampilkannya kembali di daftar.",
+          "listTitle": "Tampilkan Plugin di daftar",
+          "listDescription": "Tampilkan Plugin ini di daftar? Setelah ditampilkan, anggota yang diizinkan oleh kebijakan penggunaan dapat menggunakannya.",
+          "edit": "Edit",
+          "localDevelopment": "{{version}} · Pengembangan lokal",
+          "save": "Simpan",
+          "editAudienceTitle": "Edit visibilitas",
+          "saveImpact": "Setelah disimpan, {{audience}} dapat menginstalnya. Anggota di luar cakupan tersebut tetap memiliki Plugin yang sudah diinstal, tetapi tidak lagi menerima pembaruan.",
+          "audienceChangedElsewhere": "Visibilitas telah diubah di tempat lain dan kini menampilkan pengaturan terbaru. Tinjau kembali sebelum menyimpan.",
+          "maintainers": "Pengelola",
+          "self": " (kamu)",
+          "addMaintainer": "Tambah pengelola",
+          "add": "Tambah",
+          "searchMaintainer": "Cari anggota atau departemen",
+          "removeMaintainer": "Hapus",
+          "removeMaintainerTitle": "Hapus pengelola {{name}}?",
+          "removeMaintainerDescription": "Kamu dapat menambahkan mereka lagi nanti.",
+          "role": {
+            "creator": "Pembuat",
+            "maintainer": "Pemelihara"
+          }
+        }
       },
       "fileTransfer": {
         "reading": "Membaca berkas",
@@ -10066,6 +10340,61 @@
         "importing": "Mengimpor berkas",
         "finished": "Operasi berkas selesai",
         "importFinished": "Impor berkas selesai"
+      },
+      "audience": {
+        "title": "Visibilitas",
+        "all": "Semua anggota",
+        "allMembersOf": "Semua anggota {{org}}",
+        "specified": "Departemen dan anggota tertentu",
+        "choose": "Pilih departemen atau anggota",
+        "add": "Tambah",
+        "keepCurrent": "Pertahankan visibilitas saat ini",
+        "requireOne": "Pilih setidaknya satu departemen atau anggota",
+        "tooMany": "{{kind}}: maksimal {{max}}, {{count}} dipilih. Hapus beberapa terlebih dahulu.",
+        "notFound": "Tidak ditemukan",
+        "ambiguous": "Beberapa orang memiliki nama ini. Pilih di pemilih.",
+        "unresolvedLabel": "Nama yang tidak cocok",
+        "selectedLabel": "Cakupan yang dipilih",
+        "roleLabels": {
+          "owner": "Pemilik",
+          "admin": "Admin",
+          "finance": "Keuangan",
+          "department_manager": "Admin departemen",
+          "member": "Anggota"
+        },
+        "picker": {
+          "title": "Pilih visibilitas",
+          "search": "Cari departemen, nama anggota, atau email",
+          "departments": "Departemen",
+          "members": "Anggota",
+          "emails": "Email",
+          "roles": "Peran",
+          "included": "Disertakan",
+          "loadMore": "Muat lebih banyak",
+          "retry": "Coba lagi",
+          "loading": "Memuat…",
+          "loadFailed": "Gagal memuat",
+          "noMembers": "Tidak ada anggota yang cocok",
+          "addEmail": "Tambahkan melalui email {{email}}",
+          "selected": "{{count}} dipilih",
+          "clear": "Hapus pilihan",
+          "noneSelected": "Belum ada yang dipilih",
+          "remove": "Hapus {{name}}",
+          "unknownDepartment": "Departemen yang dihapus",
+          "memberId": "Anggota {{id}}",
+          "searchMembersOnly": "Cari anggota berdasarkan nama atau email",
+          "expand": "Perluas {{name}}",
+          "collapse": "Ciutkan {{name}}",
+          "cancel": "Batal",
+          "done": "Selesai",
+          "confirm": "Gunakan pilihan"
+        },
+        "namesMore": "{{names}} dan total {{count}}",
+        "separator": ", ",
+        "blocked": "Tidak dapat menerbitkan dengan visibilitas yang kamu minta",
+        "blockedLocked": "Kamu tidak dapat mengubah visibilitas Plugin ini, atau visibilitasnya tidak dapat dibaca saat ini. Batalkan dan terbitkan tanpa mengatur visibilitas, atau minta pembuat Plugin untuk mengubahnya.",
+        "blockedLegacyRoles": "Visibilitas Plugin ini saat ini mencakup kondisi peran lama dan tidak dapat diubah saat penerbitan. Batalkan dan terbitkan tanpa mengatur visibilitas, lalu ubah di detail Plugin.",
+        "legacyRolesNote": "Visibilitas saat ini mencakup kondisi peran lama. Ubah di detail Plugin setelah penerbitan."
       }
     },
     "mcp": {
@@ -11967,7 +12296,8 @@
       "loginApproved": "Ponsel sudah masuk",
       "loginDenied": "Masuk ditolak",
       "qrExpired": "Kode ini sudah kedaluwarsa",
-      "qrRefresh": "Segarkan"
+      "qrRefresh": "Segarkan",
+      "scanAnotherToLogin": "Masuk di perangkat lain"
     },
     "localNetwork": {
       "title": "Aktifkan izin Jaringan lokal",
@@ -13890,6 +14220,13 @@
       "toggle": "Aktifkan “{{name}}”",
       "manage": "Kelola di halaman Otomasi",
       "create": "Buat di halaman Otomasi"
+    },
+    "wallpaper": {
+      "title": "Latar belakang",
+      "description": "Berlaku untuk seluruh aplikasi saat melihat teman ini. Mengikuti latar belakang aplikasi kecuali disesuaikan.",
+      "aria": "Pilihan latar belakang teman",
+      "followApp": "Ikuti aplikasi",
+      "followAppHint": "Saat ini mengikuti latar belakang aplikasi: {{name}}"
     }
   },
   "common": {
@@ -18893,7 +19230,8 @@
           "notFound": "MR tidak ada, atau akun saat ini tidak punya izin melihatnya"
         },
         "merge": "Merge",
-        "conflicts": "Ada konflik"
+        "conflicts": "Ada konflik",
+        "checksFailed": "Pemeriksaan yang gagal: {{count}}"
       }
     },
     "schedule": {
@@ -19396,7 +19734,17 @@
       "boundPluginEngineSshRecovery": "Tugas SSH harus memakai mesinnya saat ini. Untuk memakai mesin plugin, hubungkan otomasi ke tugas yang kompatibel di luar SSH.",
       "boundPluginEngineSelectionLocationRecovery": "Lokasi mesin plugin yang dipilih tidak dapat menjalankan otomasi ini. Di pengaturan model otomasi, pilih mesin di komputer yang didukung.",
       "boundPluginEngineTaskLocationRecovery": "Lokasi mesin plugin tugas tertaut tidak dapat menjalankan otomasi ini. Pindahkan mesin tugas ke komputer yang didukung atau hubungkan tugas yang kompatibel.",
-      "boundPluginEngineModelRecovery": "Pengaturan model otomasi tidak cocok dengan mesin plugin tugas tertaut. Atur otomasi agar mengikuti model tugas."
+      "boundPluginEngineModelRecovery": "Pengaturan model otomasi tidak cocok dengan mesin plugin tugas tertaut. Atur otomasi agar mengikuti model tugas.",
+      "automationHost": {
+        "notSelected": "Belum ada host Otomasi yang dipilih untuk Plugin ini.",
+        "mismatch": "Komputer ini bukan host Otomasi yang dipilih.",
+        "leaseDenied": "Eksekusi ini tidak dapat memperoleh izin untuk berjalan di host Otomasi.",
+        "unavailable": "Host Otomasi tidak dapat dikonfirmasi.",
+        "targetInvalid": "Jalankan Tugas ini di host Otomasi yang dipilih untuknya.",
+        "contextChanged": "Konteks eksekusi berubah sebelum eksekusi ini dapat dimulai.",
+        "selectedDevice": "Host yang dipilih: {{name}}",
+        "attemptedDevice": "Perangkat yang dicoba untuk eksekusi: {{id}}"
+      }
     },
     "editor": {
       "reviewModelReadFailed": "Tidak bisa membaca pengaturan model otomasi; tutup editor lalu buka lagi.",
@@ -19556,7 +19904,8 @@
         "onFailure": {
           "allow": "Jalankan seperti biasa",
           "skip": "Lewati operasi ini",
-          "block": "Hentikan dan tandai gagal"
+          "block": "Hentikan dan tandai gagal",
+          "skip-optimization": "Lewati optimasi dan lanjutkan"
         }
       },
       "validation": {
@@ -23478,7 +23827,8 @@
     "sessionSource_all": "Semua tugas",
     "sessionSource_ordinary": "Tugas biasa",
     "sessionSource_plugins": "Tugas Plugin",
-    "sessionUninstalled": "Plugin untuk tugas ini sudah dicopot."
+    "sessionUninstalled": "Plugin untuk tugas ini sudah dicopot.",
+    "invalidCspDomain": "Aplikasi mendeklarasikan domain yang tidak valid dalam kebijakan keamanan kontennya. Pratinjau diblokir."
   },
   "richAnswer": {
     "invalidImageReference": "Referensi gambar tidak valid, jadi tidak bisa ditampilkan.",
@@ -23554,7 +23904,9 @@
         "offline": "Offline. Buka Cindy di komputer itu untuk memindahkan dari sana",
         "remote-control-off": "Nyalakan “Izinkan perangkat dengan akun sama mengendalikan komputer ini” di komputer itu dulu",
         "control-disabled": "Kontrol atas komputer itu dimatikan di sini. Nyalakan lagi di “Koneksi jarak jauh”"
-      }
+      },
+      "thisComputer": "komputer ini",
+      "refresh": "Segarkan"
     },
     "reading": "Membaca pengaturan di “{{name}}”…",
     "errors": {
@@ -23632,7 +23984,9 @@
       "sshHost": "{{user}}@{{host}}:{{port}}",
       "mcpTokenCopy": "MCP · {{url}} · Kredensial bisa disalin bersama “Kunci”",
       "checklistDescriptionWithKeys": "Status login dan izin sistem tidak meninggalkan komputer asal; kunci disalin hanya setelah “{{name}}” mengizinkan. Setelah pemindahan, lengkapi sisanya dari daftar ini.",
-      "groupCount_one": "{{selected}} dari {{total}} dipilih"
+      "groupCount_one": "{{selected}} dari {{total}} dipilih",
+      "partialSections": "Beberapa bagian di komputer tersebut tidak dapat dibaca kali ini ({{sections}}); hanya bagian yang berhasil dibaca yang tercantum di bawah.",
+      "skillLocalTransfer": "Transfer terenkripsi dari “{{name}}” (dikonfirmasi di sana)"
     },
     "permissions": {
       "title": "Konfirmasi izin Plugin",
@@ -23680,7 +24034,16 @@
       "SSH_HOST_NOT_FOUND": "Server ini sudah tidak ada di komputer itu",
       "SSH_AUTH_FAILED": "Kunci baru sudah ditambahkan, tetapi server menolak koneksi dari komputer ini",
       "SSH_CONNECT_FAILED": "Komputer ini tidak bisa menjangkau server ini; mungkin hanya bisa diakses dari jaringan komputer itu",
-      "SSH_KEY_FILE_NOT_FOUND": "Berkas kunci baru tidak ditemukan di komputer ini"
+      "SSH_KEY_FILE_NOT_FOUND": "Berkas kunci baru tidak ditemukan di komputer ini",
+      "SKILL_TOO_LARGE": "Arsip Skill melebihi batas 10 MB; salin secara manual",
+      "SKILL_NOT_FOUND": "Skill ini sudah tidak ada di komputer lain",
+      "SKILL_INVALID": "Paket Skill tidak valid dan tidak dapat diimpor",
+      "SKILL_INVALID_NAME": "Nama Skill tidak dapat diimpor secara otomatis; salin secara manual",
+      "SKILL_INVALID_FRONTMATTER": "Metadata SKILL.md tidak lengkap; salin secara manual",
+      "SKILL_MISSING_SKILL_MD": "SKILL.md tidak ada dalam paket Skill",
+      "SKILL_CONFLICT_USER_OWNED": "Skill dengan nama yang sama sudah ada di sini",
+      "SKILL_TRANSFER_FAILED": "Tidak dapat mentransfer Skill ini dari komputer lain; salin secara manual",
+      "SKILL_BUSY": "Skill ini sedang digunakan oleh Tugas instalasi lain; coba lagi sebentar"
     },
     "checklist": {
       "done": "Selesai",
@@ -23759,7 +24122,17 @@
         "action": "Buka koneksi jarak jauh"
       },
       "startAll_one": "Selesaikan satu per satu ({{count}} item)",
-      "startAll_other": "Selesaikan satu per satu ({{count}} item)"
+      "startAll_other": "Selesaikan satu per satu ({{count}} item)",
+      "local-mcp": {
+        "title": "Siapkan MCP lokal “{{name}}” di komputer ini",
+        "detail": "Server MCP lokal berjalan di komputer asal; siapkan secara terpisah di komputer ini",
+        "action": "Buka alat"
+      },
+      "imChannelNames": {
+        "slack": "Slack",
+        "imessage": "iMessage",
+        "x": "X"
+      }
     },
     "settingsGroups": {
       "appearance": "Tampilan",
@@ -23781,7 +24154,16 @@
       "modelCatalogOverrides": "Penyesuaian parameter model",
       "modelPriceOverrides": "Harga satuan model",
       "autoUpdate": "Instal pembaruan otomatis saat idle",
-      "updateChannel": "Saluran Beta"
+      "updateChannel": "Saluran Beta",
+      "displayLanguage": "Bahasa tampilan",
+      "appShortcuts": "Pintasan keyboard",
+      "screenshotTranslation": "Bahasa terjemahan tangkapan layar",
+      "browserBackend": "Mesin browser",
+      "lspMode": "Kecerdasan kode LSP",
+      "sharedGlobalSkills": "Bagikan Skill global antar-Agent",
+      "pluginEnginePrefs": "Mesin & model Plugin",
+      "providerFastPolicy": "Mode cepat",
+      "pluginConcurrency": "Batas konkurensi Plugin"
     },
     "settings": {
       "title": "Asisten migrasi",
@@ -23812,8 +24194,21 @@
         "notice": "Tolak jika kamu sendiri tidak sedang menyiapkan komputer baru.",
         "more": "dan {{count}} item lagi",
         "allow": "Izinkan",
-        "deny": "tolak"
+        "deny": "tolak",
+        "skills": "Skill lokal (salinan terenkripsi ke komputer tersebut; Skill di sini tetap seperti semula):"
       }
+    },
+    "sections": {
+      "settings": "Pengaturan",
+      "rendererPrefs": "Preferensi antarmuka",
+      "plugins": "Plugin",
+      "skills": "Skill",
+      "mcpServers": "MCP",
+      "providers": "Penyedia model",
+      "builtinTools": "Alat bawaan",
+      "access": "Pengaturan akses",
+      "hints": "Petunjuk koneksi",
+      "sshHosts": "Server SSH"
     }
   },
   "featureIntro": {
@@ -24695,5 +25090,42 @@
     "title": "Verifikasi akun Google-mu",
     "note": "Pindai kode atau buka halaman Google. Tugas ini berlanjut setelah Antigravity mengonfirmasi akses.",
     "refresh": "Segarkan kode verifikasi"
+  },
+  "shortcuts": {
+    "palette": {
+      "title": "Palet perintah",
+      "placeholder": "Cari Tugas atau ketik > untuk perintah…",
+      "commandsPlaceholder": "Ketik perintah untuk dijalankan…",
+      "empty": "Tidak ada Tugas atau perintah yang cocok",
+      "completeTask": "Selesaikan Tugas saat ini",
+      "archiveTask": "Arsipkan Tugas saat ini",
+      "openShortcutSettings": "Sesuaikan pintasan keyboard",
+      "openAutomations": "Buka Otomasi",
+      "openSkills": "Buka Skill",
+      "commandPrefixHint": "Ketik > untuk perintah",
+      "footerNavigate": "Navigasi",
+      "footerRun": "Jalankan",
+      "footerClose": "Tutup",
+      "sections": {
+        "tasks": "Tugas",
+        "commands": "Perintah"
+      }
+    },
+    "cheatsheet": {
+      "title": "Pintasan keyboard",
+      "customize": "Sesuaikan pintasan",
+      "searchPlaceholder": "Filter pintasan…",
+      "empty": "Tidak ada pintasan yang cocok dengan filter kamu",
+      "hint": "Perintah yang belum diatur muncul saat kamu mencarinya atau di Pengaturan > Pintasan keyboard."
+    },
+    "toast": {
+      "taskCompleted": "Tugas ditandai selesai",
+      "taskArchived": "Tugas diarsipkan",
+      "taskMarkedDone": "Ditandai sudah dibaca untuk putaran ini",
+      "undo": "Urungkan tindakan",
+      "noAttentionTasks": "Saat ini tidak ada Tugas yang menunggu perhatian kamu",
+      "notificationsMuted": "Notifikasi untuk Tugas ini dibisukan",
+      "notificationsUnmuted": "Notifikasi untuk Tugas ini diaktifkan kembali"
+    }
   }
 }

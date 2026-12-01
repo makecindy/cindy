@@ -1188,7 +1188,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
           {
             readSession: (sid) => modelGroups.readBeforeSendSessionRow(sid),
             evaluateTurnRouting: (sid, current, turn) => modelGroups.evaluateTurnRouting(sid, current, turn),
-            applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, cause }) =>
+            applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, routeChangeAttribution }) =>
               applySessionRuntimeSelection(
                 sid,
                 model,
@@ -1202,10 +1202,10 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
                   preserveModelGroupBinding: true,
                   effortExplicit: Boolean(effort),
                   fastExplicit: Boolean(fastMode),
-                  routeChangeAttribution: { by: 'model-group', reason: cause ?? 'unavailable' },
+                  routeChangeAttribution,
                 },
               ),
-            performCrossSwitch: async ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, cause }) => {
+            performCrossSwitch: async ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, routeChangeAttribution }) => {
               if (targetAgentKind === 'acp') return { switched: false };
               return performSessionAgentSwitch(agentSwitchDeps, {
                 sessionId: sid,
@@ -1219,7 +1219,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
                 skipBootstrap,
                 configStaged: true,
                 preserveModelGroupBinding: true,
-                routeChangeAttribution: { by: 'model-group', reason: cause ?? 'unavailable' },
+                routeChangeAttribution,
               });
             },
             writeSwitchNote: async (sid, note, clientId) => {

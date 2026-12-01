@@ -5388,6 +5388,74 @@ describe('AgentIslandService native publishing', () => {
     }
   });
 
+  it('holds remote session activity running across process-closed settlement until archive or scheduler completion while closing local island immediately', async () => {
+    vi.useFakeTimers();
+    const { AgentIslandService } = await import('../service.js');
+    const { SILENCED_RELAY_HOLD_MAX_MS } = await import('../silencedRelayHold.js');
+    const relayEvents: Array<{ sessionId: string; phase: string; attention: boolean }> = [];
+    mocks.tapWindowBroadcast.mockImplementation((channel, raw) => {
+      if (channel !== SESSION_ACTIVITY_CHANNEL) return;
+      relayEvents.push(raw as { sessionId: string; phase: string; attention: boolean });
+    });
+    const publish = vi.fn((state: AgentIslandDisplayState, frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => {
+      void frameOrFrames;
+      return state.visible;
+    });
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, publish },
+    });
+    try {
+      syncEnabledForTest(service, publish);
+      const meta = { sessionId: 's-quiet-archive', agentKind: 'codex' };
+      service.handleScheduleEvent({ type: 'silenced', scheduleId: 'sched-1', runId: 'run-1', sessionId: meta.sessionId });
+      service.handleUserPrompt(meta, 'Quiet check');
+      expect(relayEvents.at(-1)).toMatchObject({ sessionId: meta.sessionId, phase: 'running', attention: false });
+
+      const countBeforeDone = relayEvents.length;
+      service.handleAgentEvent(meta, doneEvent());
+      // Local macOS Agent Island closes immediately on silenced done.
+      expect(publish.mock.calls.at(-1)?.[0].displayPolicy).toBe('closed');
+      expect(publish.mock.calls.at(-1)?.[0].totalCount).toBe(0);
+      // Remote relay stays running across ephemeral process-closed before withQuietRunArchive commits archive.
+      service.handleSessionClosed(meta.sessionId, { reason: 'process-closed' });
+      expect(relayEvents.slice(countBeforeDone)).toEqual([]);
+      const replayedDuringSettle: Array<{ sessionId: string; phase: string; attention?: boolean }> = [];
+      service.replaySessionActivity((payload) => {
+        replayedDuringSettle.push(payload);
+      }, meta.sessionId);
+      expect(replayedDuringSettle.at(-1)).toMatchObject({ sessionId: meta.sessionId, phase: 'running', attention: false });
+
+      // Archive releases the relay hold cleanly.
+      service.handleSessionStatusChanged(meta.sessionId, 'archived');
+      expect(relayEvents.at(-1)).toMatchObject({ sessionId: meta.sessionId, phase: 'completed', attention: false });
+
+      // Kept-active silenced run releases on scheduler completed(silenced: true).
+      const keptMeta = { sessionId: 's-quiet-kept', agentKind: 'codex' };
+      service.handleScheduleEvent({ type: 'silenced', scheduleId: 'sched-2', runId: 'run-2', sessionId: keptMeta.sessionId });
+      service.handleUserPrompt(keptMeta, 'Quiet check kept');
+      const countBeforeKeptDone = relayEvents.length;
+      service.handleAgentEvent(keptMeta, doneEvent());
+      expect(relayEvents.slice(countBeforeKeptDone)).toEqual([]);
+      service.handleScheduleEvent({ type: 'completed', scheduleId: 'sched-2', runId: 'run-2', sessionId: keptMeta.sessionId, silenced: true });
+      expect(relayEvents.at(-1)).toMatchObject({ sessionId: keptMeta.sessionId, phase: 'completed', attention: false });
+
+      // Lost terminal event releases on the bounded safety timer.
+      const lostMeta = { sessionId: 's-quiet-lost', agentKind: 'codex' };
+      service.handleScheduleEvent({ type: 'silenced', scheduleId: 'sched-3', runId: 'run-3', sessionId: lostMeta.sessionId });
+      service.handleUserPrompt(lostMeta, 'Quiet check lost');
+      const countBeforeLostDone = relayEvents.length;
+      service.handleAgentEvent(lostMeta, doneEvent());
+      expect(relayEvents.slice(countBeforeLostDone)).toEqual([]);
+      await vi.advanceTimersByTimeAsync(SILENCED_RELAY_HOLD_MAX_MS);
+      expect(relayEvents.at(-1)).toMatchObject({ sessionId: lostMeta.sessionId, phase: 'completed', attention: false });
+    } finally {
+      service.resetRuntimeState();
+      mocks.tapWindowBroadcast.mockReset();
+      vi.useRealTimers();
+    }
+  });
+
   it('does not play transition sounds when Agent Island sounds are disabled', async () => {
     const { AgentIslandService } = await import('../service.js');
     const publish = vi.fn((state: AgentIslandDisplayState, frameOrFrames: AgentIslandNativeFrame | AgentIslandNativeFrame[]) => {

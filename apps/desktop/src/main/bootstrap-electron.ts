@@ -83,6 +83,7 @@ import {
 import { tryGetDbClient } from './localDb/client/current';
 import {
   app,
+  BaseWindow,
   BrowserWindow,
   clipboard,
   dialog,
@@ -1188,9 +1189,13 @@ import { initRegionScreenshot, setRegionScreenshotLocale, stopRegionScreenshot }
 import { installWindowHiddenBroadcast } from './windowHiddenBroadcast.js';
 import { getRenderWatchdogContext } from './renderWatchdogContext.js';
 import {
+  destroySecondaryWindowSpare,
+  disposeSecondaryWindowSpare,
   isSecondaryAppWindow,
   openSessionInNewWindow,
   openSessionInNewWindowIfDroppedOutside,
+  prewarmSecondaryWindow,
+  registerSecondaryWindowIpc,
 } from './secondary-windows.js';
 import {
   beginSessionDragPreview,
@@ -1242,6 +1247,7 @@ import {
   hideWindowToWindowsTray,
   popUpWindowsTrayMenu,
   requestWindowsTrayQuit,
+  type WindowsTrayMenuAnchor,
 } from './windowsTrayLifecycle.js';
 import { createLinuxTrayController } from './linuxTrayLifecycle.js';
 import {
@@ -1394,6 +1400,7 @@ import { installLocalPluginShare } from './plugin-market/localSharing.js';
 import { StableOwnerPostCommitStep } from './stableOwnerPostCommit.js';
 import { registerPluginContributionsIpc } from './plugin-contributions/registerIpc.js';
 import { registerPluginPublisherIpc } from './plugin-publisher/registerIpc.js';
+import { registerPluginAuthorIpc } from './plugin-author/registerIpc.js';
 import { findCindyFileInArgv } from './cindy-brain/argv.js';
 import { handleIncomingCindyFile } from './cindy-brain/openFileInstall.js';
 import { registerCindyFileAssociation } from './cindy-brain/fileAssociation.js';
@@ -1675,7 +1682,11 @@ function installHostClientMode(): boolean {
     },
     onSessionChanged: (event: any) => {
       if (event?.action === 'create') {
-        sendToAllWindows('local-db:sessions:created', { sessionId: event.sessionId, session: event.session });
+        sendToAllWindows('local-db:sessions:created', {
+          sessionId: event.sessionId,
+          session: event.session,
+          ...(event.includeArchived ? { includeArchived: true } : {}),
+        });
       } else if (event?.action === 'update' || event?.patch) {
         sendToAllWindows('local-db:sessions:patched', { sessionId: event.sessionId, patch: event.patch });
       } else if (event?.action === 'delete' || event?.action === 'discard_provisional') {
@@ -3219,9 +3230,12 @@ setRemotePluginManagementServices({
     query: input => getPluginMarketService().query(input),
     recommendations: publishers => getPluginMarketService().recommendations(undefined, publishers),
     detail: id => getPluginMarketService().detail(id),
-    install: async (id, options, prompt, assertCurrent, assertScope) => {
-      await getPluginMarketService().install(id, options, { consent: { prompt, initiator: 'user' }, assertCurrent, assertScope });
-    },
+    install: (id, options, prompt, assertCurrent, assertScope, remoteOperation) =>
+      getPluginMarketService().install(id, options, {
+        consent: { prompt, initiator: 'user' }, assertCurrent, assertScope,
+        ...(remoteOperation ? { remoteOperation } : {}),
+      }),
+    installedOperations: (items, controller, live) => getPluginMarketService().withInstalledOperationIds(items, controller, live),
   },
 });
 registerGhostIpc();
@@ -3255,7 +3269,28 @@ configurePluginIdleUpgradeGate({
   }),
 });
 registerPluginPublisherIpc();
+registerPluginAuthorIpc();
 registerPluginContributionsIpc();
+let secondaryWindowPrewarmTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearSecondaryWindowPrewarmTimer(): void {
+  if (!secondaryWindowPrewarmTimer) return;
+  clearTimeout(secondaryWindowPrewarmTimer);
+  secondaryWindowPrewarmTimer = null;
+}
+
+function scheduleSecondaryWindowPrewarm(delayMs: number): void {
+  clearSecondaryWindowPrewarmTimer();
+  if (isQuitting) return;
+  secondaryWindowPrewarmTimer = setTimeout(() => {
+    secondaryWindowPrewarmTimer = null;
+    if (isQuitting || !mainWindowRef || mainWindowRef.isDestroyed()) return;
+    if (getActiveAppSession().mode === 'signed-out') return;
+    prewarmSecondaryWindow();
+  }, delayMs);
+  secondaryWindowPrewarmTimer.unref?.();
+}
+
 setAppSessionCommitBoundaryHook(() => {
   notifyPluginIdleOwnerChanged();
   cancelLocalAgentConfirmations();
@@ -3266,6 +3301,8 @@ setAppSessionCommitBoundaryHook(() => {
   cloudLoginWindowLifecycle.reset();
   // 弹出的页签窗口带着旧 owner 的任务指派与 renderer 本地页签缓存:同步销毁,不让新 owner 看到旧内容。
   sidebarTabWindowsController.destroyAllWindows();
+  clearSecondaryWindowPrewarmTimer();
+  destroySecondaryWindowSpare();
   clearOwnerScopedSessionRuntimeSelection();
 });
 const ownerBackgroundLog = createLogger('owner-background');
@@ -4093,6 +4130,55 @@ function refreshDesktopTrayMenus(): void {
   linuxTray.refreshMenu();
 }
 
+/**
+ * 每次弹托盘菜单临时建一个 1×1 透明、无 renderer 的 BaseWindow 当菜单 owner,并让它
+ * 获得前台;菜单关闭后销毁。Windows 只在 owner 处于前台时才会在点击外部时关掉菜单,
+ * 而不传 owner 的 `Menu.popup()` 会挂到隐藏的主窗口上(#14445)。
+ *
+ * 这是平台约束下的一次性透明浮层,不走辅助窗口的预热/复用基线:它没有 webContents,
+ * 不承载内容,常驻反而会让隐藏窗口残留在窗口列表里。坐标只用于选对显示器,菜单位置
+ * 仍由 Electron 读取原生光标位置决定。
+ */
+function openWindowsTrayMenuAnchor(): WindowsTrayMenuAnchor<BaseWindow> {
+  const cursor = screen.getCursorScreenPoint();
+  const anchor = new BaseWindow({
+    x: cursor.x,
+    y: cursor.y,
+    width: 1,
+    height: 1,
+    show: false,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: false,
+    thickFrame: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+  });
+  try {
+    anchor.setIgnoreMouseEvents(true);
+    // 托盘点击时 Shell 允许本进程抢前台;全屏应用在前台等场景会失败,菜单仍照常弹出。
+    anchor.show();
+    anchor.focus();
+  } catch (error) {
+    anchor.destroy();
+    throw error;
+  }
+  return {
+    window: anchor,
+    dispose: () => {
+      // 菜单关闭回调里 Electron 可能还在收尾这次菜单运行,下一轮事件循环再销毁 owner。
+      setImmediate(() => {
+        if (!anchor.isDestroyed()) anchor.destroy();
+      });
+    },
+  };
+}
+
 function openWindowsTrayMenu(): void {
   // 这条日志是长期诊断留的,不是临时排查: 上游那条弹不出的 bug 是静默失败(不抛错),
   // 所以日志里有没有这一行,是区分 "右键事件没到" 与 "事件到了但菜单没弹" 的唯一依据。
@@ -4101,7 +4187,7 @@ function openWindowsTrayMenu(): void {
   // debug 会被 shouldLog 过滤掉 —— 那样它恰好在唯一需要它的场景(用户手上的正式包)
   // 里不会出现。频率上也不担心刷屏: 只有用户真的右键托盘图标才会走到这里。
   windowsTrayLog.info('tray right-click received, opening tray menu');
-  popUpWindowsTrayMenu<Menu>({
+  popUpWindowsTrayMenu<Menu, BaseWindow>({
     tray: windowsTray,
     menu: windowsTrayMenu,
     buildMenu: buildDesktopTrayMenu,
@@ -4113,6 +4199,12 @@ function openWindowsTrayMenu(): void {
     },
     releaseActiveMenu: (menu) => {
       activeWindowsTrayMenus.delete(menu);
+    },
+    openAnchor: openWindowsTrayMenuAnchor,
+    onAnchorError: (error) => {
+      windowsTrayLog.warn('tray menu anchor unavailable; menu opens without outside-click dismissal', {
+        error: error instanceof Error ? error.message : String(error),
+      });
     },
     onUnavailable: (reason) => {
       windowsTrayLog.warn('tray menu requested without a live tray icon', { reason });
@@ -4970,12 +5062,14 @@ const createWindow = () => {
       clearTimeout(resourceUsagePrewarmTimer);
       resourceUsagePrewarmTimer = null;
     }
+    clearSecondaryWindowPrewarmTimer();
     resourceUsageWindowController.destroyWindow();
     windowsQuotaPanel?.destroyWindow();
     remoteDesktopViewerWindows.reset();
     cloudLoginWindowLifecycle.destroy();
     rsbWindowController.destroyWindow();
     sidebarTabWindowsController.destroyAllWindows();
+    destroySecondaryWindowSpare();
     if (mainWindowRef === mainWindow) mainWindowRef = null;
     setDeepLinkMainWindow(null);
   });
@@ -5183,6 +5277,9 @@ const createWindow = () => {
       // 插件面板保持按需创建：分离状态不跨重启恢复，多实例也不在启动期全量预热。
     }, 1_500);
     resourceUsagePrewarmTimer.unref?.();
+    // 会话多开副窗(secondary-windows):错开轻辅助窗 2s 后在后台预热 1 扇隐藏待命窗,
+    // 点击「在新窗口打开」时跳过冷启动与 Auth/DB 门直接指派渲染。
+    scheduleSecondaryWindowPrewarm(3_500);
     // 日志上报的启动补传:采集 + 脱敏是同步的重活,必须让主窗口先出来(内部再延迟 15s,
     // 避开首帧的 IO 争用)。没有待补传标记时是零成本 no-op。
     scheduleStartupBackfill();
@@ -5711,7 +5808,12 @@ const registerIpcHandlers = () => {
   initRegionScreenshot();
   onQuit('region-screenshot', stopRegionScreenshot);
 
-  // 「在新窗口打开」会话多开 —— 新建一个完整窗口定位到该 session, 初始 bounds 取主窗。
+  // 「在新窗口打开」会话多开 —— 新建(或复用预热 spare)一个完整窗口定位到该 session, 初始 bounds 取主窗 standalone 尺寸。
+  registerSecondaryWindowIpc({
+    getMainWindow: () => mainWindowRef,
+    getDetachedSidebarForSession: (sid) => rsbWindowController.getHandoffWindowForSession(sid),
+    closeDetachedSidebarForSession: (sid) => rsbWindowController.closeIfOpenForSession(sid),
+  });
   ipcMain.handle(
     MAKER_IPC_INVOKE.OPEN_SESSION_IN_NEW_WINDOW,
     (event, sessionId: unknown, deviceIdRaw: unknown, messageClientId: unknown) => {
@@ -10911,6 +11013,7 @@ app.on('ready', async () => {
           trackBackgroundCheckout: true,
           strictSelectiveCheckout: true,
           refreshDefaultSource: true,
+          deferDbSync: true,
           assertCurrent,
         });
       },
@@ -11503,6 +11606,8 @@ app.on('ready', async () => {
     await waitForCurrentAccountProviderModelsReady();
     startHookControlAccount();
     startImConnection();
+    // 登录后或切号完成后若尚无待命副窗，延迟补预热 1 扇（已有存活 spare 时幂等 no-op）。
+    scheduleSecondaryWindowPrewarm(2_500);
     return { ok: true };
   });
   // 强制引用避免 tree-shaking 干掉 feishuIm（imHost 已通过 im 间接持有，但 main/im 也直接用它）
@@ -11823,6 +11928,10 @@ onQuit('windows-process-scan-workers', disposeWindowsProcessScanWorkers, 'sync')
 onQuit('resource-usage-window', () => resourceUsageWindowController.dispose(), 'sync');
 onQuit('rsb-window', () => rsbWindowController.dispose(), 'sync');
 onQuit('sidebar-tab-windows', () => sidebarTabWindowsController.dispose(), 'sync');
+onQuit('secondary-window-spare', () => {
+  clearSecondaryWindowPrewarmTimer();
+  disposeSecondaryWindowSpare();
+}, 'sync');
 onQuit('app-badge-clear', () => clearAllSessionAttention(), 'sync');
 onQuit('session-drag-preview', () => disposeSessionDragPreview(), 'sync');
 onQuit('input-devices', () => disposeInputDevices(), 'async');

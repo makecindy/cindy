@@ -82,7 +82,10 @@
         "cindy-scarlet-stroll": "Jalan Malam Merah",
         "cindy-neon": "Siluet Neon",
         "cindy-prism": "Cahaya Prisma"
-      }
+      },
+      "followApp": "Ikuti aplikasi",
+      "followAppHint": "Berlaku di seluruh aplikasi saat kamu melihat teman ini. Saat ini mengikuti wallpaper aplikasi: {{name}}.",
+      "companionHint": "Berlaku di seluruh aplikasi saat kamu melihat teman ini. Pilih Ikuti aplikasi untuk memulihkan wallpaper aplikasi."
     },
     "userBubble": {
       "title": "Warna balon pesanmu",

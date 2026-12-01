@@ -37,7 +37,8 @@
       "auto": "Tindakan disetujui oleh model AI sehingga bisa perlu menunggu lebih lama; kamu mengonfirmasi saat diperlukan.",
       "bypass": "Tindakan rutin diizinkan langsung, termasuk berkas di luar ruang kerja dan perintah jaringan.",
       "plan": "Hanya menganalisis dan merencanakan, tanpa mengubah berkas."
-    }
+    },
+    "installSourceUnverified": "Komputer ini tidak membagikan repositori untuk lokapasar kustom ini, jadi pemasangan tidak dapat dilakukan dari ponselmu. Kamu bisa memperbarui Cindy di komputer tersebut, menyegarkan lokapasar ini, dan meminta Agent mencoba lagi; di sini kamu hanya bisa menolaknya. Untuk memasang, konfirmasikan di komputer."
   },
   "planMode": {
     "label": "Mode rencana",

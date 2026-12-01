@@ -82,7 +82,10 @@
         "cindy-scarlet-stroll": "赤夜缓步",
         "cindy-neon": "霓裳侧影",
         "cindy-prism": "棱镜碎玉"
-      }
+      },
+      "followApp": "从应用",
+      "followAppHint": "入此同伴时，全应用易为此壁纸；今从应用壁纸：{{name}}。",
+      "companionHint": "入此同伴时，全应用易为此壁纸；择「从应用」即可复旧。"
     },
     "userBubble": {
       "title": "君讯气泡之色",

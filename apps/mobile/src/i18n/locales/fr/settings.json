@@ -82,7 +82,10 @@
         "cindy-scarlet-stroll": "Promenade écarlate",
         "cindy-neon": "Silhouette néon",
         "cindy-prism": "Éclats de prisme"
-      }
+      },
+      "followApp": "Suivre l'app",
+      "followAppHint": "S'applique à toute l'application avec cet ami. Suit actuellement le fond d'écran de l'application : {{name}}.",
+      "companionHint": "S'applique à toute l'application avec cet ami. Choisissez Suivre l'app pour revenir au fond d'écran de l'application."
     },
     "userBubble": {
       "title": "Couleur de mes bulles",

@@ -762,5 +762,24 @@
     "title": "Subagent",
     "unavailable": "Riwayat Subagent tidak tersedia",
     "upgrade": "Versi aplikasi di perangkat jarak jauh terlalu lama untuk mendukung perintah ini di sesi jarak jauh. Perbarui {{appName}} di perangkat itu."
+  },
+  "botStartedTasks": {
+    "started": "Tugas dimulai",
+    "handedTo": "Tugas diserahkan kepada",
+    "open": "Buka Tugas “{{title}}”",
+    "untitled": "Tugas tanpa judul",
+    "startedOne": "Dimulai",
+    "handedToOne": "Diserahkan kepada",
+    "status": {
+      "running": "Berjalan",
+      "needsAction": "Menunggu kamu",
+      "error": "Kesalahan",
+      "idle": "Siaga"
+    }
+  },
+  "botTaskLetter": {
+    "replied": "membalas",
+    "toggle": "Tampilkan atau sembunyikan balasan dari “{{title}}”",
+    "openTask": "Buka Tugas"
   }
 }

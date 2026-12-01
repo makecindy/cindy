@@ -82,7 +82,10 @@
         "cindy-scarlet-stroll": "赤い夜の散歩",
         "cindy-neon": "ネオンの横顔",
         "cindy-prism": "プリズムのかけら"
-      }
+      },
+      "followApp": "アプリに従う",
+      "followAppHint": "この仲間を開いている間、アプリ全体に適用されます。現在はアプリの壁紙に従っています：{{name}}。",
+      "companionHint": "この仲間を開いている間、アプリ全体に適用されます。「アプリに従う」を選ぶとアプリの壁紙に戻ります。"
     },
     "userBubble": {
       "title": "自分のメッセージの吹き出しの色",

@@ -82,7 +82,10 @@
         "cindy-scarlet-stroll": "赤夜漫步",
         "cindy-neon": "霓光側影",
         "cindy-prism": "稜鏡碎光"
-      }
+      },
+      "followApp": "跟隨應用程式",
+      "followAppHint": "進入這位夥伴時，整個應用程式會切換為這裡的桌布；目前跟隨應用程式桌布：{{name}}。",
+      "companionHint": "進入這位夥伴時，整個應用程式會切換為這裡的桌布；選擇「跟隨應用程式」可恢復應用程式桌布。"
     },
     "userBubble": {
       "title": "我的訊息氣泡顏色",
