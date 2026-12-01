@@ -83,6 +83,7 @@ import {
 import { tryGetDbClient } from './localDb/client/current';
 import {
   app,
+  BaseWindow,
   BrowserWindow,
   clipboard,
   dialog,
@@ -4060,6 +4061,7 @@ let windowsQuotaPanel: WindowsQuotaPanel | null = null;
 let windowsTrayMenu: Menu | null = null;
 // 已弹出的菜单在 native callback 前必须保留,即使语言切换清掉了当前缓存。
 const activeWindowsTrayMenus = new Set<Menu>();
+let windowsTrayMenuOwner: BaseWindow | null = null;
 const windowsTrayLog = createLogger('windows-tray');
 const mainWindowRevealLog = createLogger('main-window');
 const CLOSE_BEHAVIOR_PROMPT_FALLBACK_DELAY_MS = 2_000;
@@ -4093,6 +4095,23 @@ function refreshDesktopTrayMenus(): void {
   linuxTray.refreshMenu();
 }
 
+function getWindowsTrayMenuOwner(): BaseWindow {
+  if (!windowsTrayMenuOwner || windowsTrayMenuOwner.isDestroyed()) {
+    // #14445: this native popup owner has no renderer or preload. It is shown
+    // only for a menu invocation, not as an independent content window.
+    windowsTrayMenuOwner = new BaseWindow({
+      show: false,
+      width: 1,
+      height: 1,
+      frame: false,
+      skipTaskbar: true,
+      resizable: false,
+      opacity: 0,
+    });
+  }
+  return windowsTrayMenuOwner;
+}
+
 function openWindowsTrayMenu(): void {
   // 这条日志是长期诊断留的,不是临时排查: 上游那条弹不出的 bug 是静默失败(不抛错),
   // 所以日志里有没有这一行,是区分 "右键事件没到" 与 "事件到了但菜单没弹" 的唯一依据。
@@ -4101,8 +4120,10 @@ function openWindowsTrayMenu(): void {
   // debug 会被 shouldLog 过滤掉 —— 那样它恰好在唯一需要它的场景(用户手上的正式包)
   // 里不会出现。频率上也不担心刷屏: 只有用户真的右键托盘图标才会走到这里。
   windowsTrayLog.info('tray right-click received, opening tray menu');
-  popUpWindowsTrayMenu<Menu>({
+  popUpWindowsTrayMenu<BaseWindow, Menu>({
     tray: windowsTray,
+    activeMenu: activeWindowsTrayMenus.values().next().value ?? null,
+    getOwner: getWindowsTrayMenuOwner,
     menu: windowsTrayMenu,
     buildMenu: buildDesktopTrayMenu,
     retainMenu: (menu) => {
@@ -4156,6 +4177,19 @@ function destroyWindowsTray(): void {
   windowsTray?.destroy();
   windowsTray = null;
   windowsTrayMenu = null;
+  try {
+    for (const menu of activeWindowsTrayMenus) menu.closePopup();
+  } catch (error) {
+    windowsTrayLog.warn('failed to close Windows tray menu during disposal', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  } finally {
+    activeWindowsTrayMenus.clear();
+    if (windowsTrayMenuOwner && !windowsTrayMenuOwner.isDestroyed()) {
+      windowsTrayMenuOwner.destroy();
+    }
+    windowsTrayMenuOwner = null;
+  }
 }
 
 const linuxTrayLog = createLogger('linux-tray');

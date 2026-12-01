@@ -5,6 +5,7 @@ import {
   popUpWindowsTrayMenu,
   requestWindowsTrayQuit,
   type WindowsTrayMenuHost,
+  type WindowsTrayMenuOwner,
   type WindowsTrayPopupMenu,
   type WindowsTrayWindow,
 } from '../windowsTrayLifecycle';
@@ -103,13 +104,24 @@ function makeTrayMenuHost(): WindowsTrayMenuHost & { destroyed: boolean } {
   };
 }
 
+function makeMenuOwner(): WindowsTrayMenuOwner {
+  return {
+    setAlwaysOnTop: vi.fn(),
+    show: vi.fn(),
+    focus: vi.fn(),
+    hide: vi.fn(),
+    isDestroyed: () => false,
+  };
+}
+
 function makePopupMenu(id: string): WindowsTrayPopupMenu & { id: string } {
-  return { id, popup: vi.fn() };
+  return { id, popup: vi.fn(), closePopup: vi.fn() };
 }
 
 describe('Windows tray menu popup', () => {
   it('builds the menu on first popup and keeps it referenced for the next one', () => {
     const tray = makeTrayMenuHost();
+    const owner = makeMenuOwner();
     const built = makePopupMenu('built');
     const buildMenu = vi.fn(() => built);
     let retained: typeof built | null = null;
@@ -121,6 +133,8 @@ describe('Windows tray menu popup', () => {
     expect(
       popUpWindowsTrayMenu({
         tray,
+        activeMenu: null,
+        getOwner: () => owner,
         menu: retained,
         buildMenu,
         retainMenu,
@@ -134,17 +148,23 @@ describe('Windows tray menu popup', () => {
     expect(retained).toBe(built);
     expect(activeMenus.has(built)).toBe(true);
     const firstPopupOptions = vi.mocked(built.popup).mock.calls[0][0];
-    expect(firstPopupOptions).toEqual({ callback: expect.any(Function) });
-    expect(firstPopupOptions).not.toHaveProperty('window');
+    expect(firstPopupOptions).toEqual({ window: owner, callback: expect.any(Function) });
+    expect(owner.setAlwaysOnTop).toHaveBeenCalledWith(true, 'pop-up-menu');
+    expect(owner.show).toHaveBeenCalledOnce();
+    expect(owner.focus).toHaveBeenCalledOnce();
+    expect(owner.hide).not.toHaveBeenCalled();
     expect(firstPopupOptions).not.toHaveProperty('x');
     expect(firstPopupOptions).not.toHaveProperty('y');
     firstPopupOptions.callback();
     expect(activeMenus.has(built)).toBe(false);
+    expect(owner.hide).toHaveBeenCalledOnce();
 
     // 第二次右键复用同一个菜单对象。
     expect(
       popUpWindowsTrayMenu({
         tray,
+        activeMenu: null,
+        getOwner: () => owner,
         menu: retained,
         buildMenu,
         retainMenu,
@@ -158,47 +178,49 @@ describe('Windows tray menu popup', () => {
     expect(built.popup).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps an open menu alive while rebuilding after a language change', () => {
+  it('closes the active menu before opening a new language menu', () => {
     const tray = makeTrayMenuHost();
-    const menus = [makePopupMenu('zh-CN'), makePopupMenu('en')];
-    const buildMenu = vi.fn(() => menus.shift() ?? makePopupMenu('exhausted'));
-    const retainMenu = vi.fn();
-    const activeMenus = new Set<WindowsTrayPopupMenu>();
-    const retainActiveMenu = (menu: WindowsTrayPopupMenu): void => {
-      activeMenus.add(menu);
-    };
-    const releaseActiveMenu = (menu: WindowsTrayPopupMenu): void => {
-      activeMenus.delete(menu);
-    };
-
-    popUpWindowsTrayMenu({
+    const owner = makeMenuOwner();
+    const oldMenu = makePopupMenu('zh-CN');
+    const newMenu = makePopupMenu('en');
+    const buildMenu = vi.fn(() => oldMenu);
+    let retained: WindowsTrayPopupMenu | null = null;
+    let active: WindowsTrayPopupMenu | null = null;
+    const open = () => popUpWindowsTrayMenu({
       tray,
-      menu: null,
+      activeMenu: active,
+      getOwner: () => owner,
+      menu: retained,
       buildMenu,
-      retainMenu,
-      retainActiveMenu,
-      releaseActiveMenu,
-      onUnavailable: vi.fn(),
-      onError: vi.fn(),
-    });
-    // invalidateWindowsTrayMenu() 把缓存置空后的下一次右键。
-    popUpWindowsTrayMenu({
-      tray,
-      menu: null,
-      buildMenu,
-      retainMenu,
-      retainActiveMenu,
-      releaseActiveMenu,
+      retainMenu: (menu) => { retained = menu; },
+      retainActiveMenu: (menu) => { active = menu; },
+      releaseActiveMenu: (menu) => { if (active === menu) active = null; },
       onUnavailable: vi.fn(),
       onError: vi.fn(),
     });
 
+    expect(open()).toBe(true);
+    const closeOld = vi.mocked(oldMenu.popup).mock.calls[0][0].callback;
+    vi.mocked(oldMenu.closePopup).mockImplementation(closeOld);
+    // Language change invalidates the cache, not the active native menu.
+    retained = null;
+    buildMenu.mockReturnValue(newMenu);
+    expect(active).toBe(oldMenu);
+    expect(open()).toBe(true);
+    expect(oldMenu.closePopup).toHaveBeenCalledOnce();
+    expect(newMenu.popup).not.toHaveBeenCalled();
+    expect(active).toBeNull();
+    expect(owner.hide).toHaveBeenCalledOnce();
+
+    expect(open()).toBe(true);
+    expect(active).toBe(newMenu);
     expect(buildMenu).toHaveBeenCalledTimes(2);
-    expect(activeMenus.size).toBe(2);
-    for (const [menu] of retainMenu.mock.calls) {
-      vi.mocked(menu.popup).mock.calls[0][0].callback();
-    }
-    expect(activeMenus.size).toBe(0);
+    closeOld(); // Duplicate close callback must not hide the newer popup.
+    expect(active).toBe(newMenu);
+    expect(owner.hide).toHaveBeenCalledOnce();
+    vi.mocked(newMenu.popup).mock.calls[0][0].callback();
+    expect(active).toBeNull();
+    expect(owner.hide).toHaveBeenCalledTimes(2);
   });
 
   it('reports a missing tray icon without building a menu', () => {
@@ -208,6 +230,8 @@ describe('Windows tray menu popup', () => {
     expect(
       popUpWindowsTrayMenu({
         tray: null,
+        activeMenu: null,
+        getOwner: makeMenuOwner,
         menu: null,
         buildMenu,
         retainMenu: vi.fn(),
@@ -231,6 +255,8 @@ describe('Windows tray menu popup', () => {
     expect(
       popUpWindowsTrayMenu({
         tray,
+        activeMenu: null,
+        getOwner: makeMenuOwner,
         menu: null,
         buildMenu,
         retainMenu: vi.fn(),
@@ -248,6 +274,7 @@ describe('Windows tray menu popup', () => {
   it('surfaces a failing popup instead of throwing into the tray event handler', () => {
     const tray = makeTrayMenuHost();
     const failure = new Error('popup rejected by the shell');
+    const owner = makeMenuOwner();
     const menu = makePopupMenu('failing');
     menu.popup = vi.fn(() => {
       throw failure;
@@ -259,6 +286,8 @@ describe('Windows tray menu popup', () => {
     expect(
       popUpWindowsTrayMenu({
         tray,
+        activeMenu: null,
+        getOwner: () => owner,
         menu: null,
         buildMenu: () => menu,
         retainMenu: vi.fn(),
@@ -272,6 +301,7 @@ describe('Windows tray menu popup', () => {
     expect(onError).toHaveBeenCalledWith(failure);
     expect(retainActiveMenu).toHaveBeenCalledWith(menu);
     expect(releaseActiveMenu).toHaveBeenCalledWith(menu);
+    expect(owner.hide).toHaveBeenCalledOnce();
   });
 
   it('surfaces a failing menu build', () => {
@@ -282,6 +312,8 @@ describe('Windows tray menu popup', () => {
     expect(
       popUpWindowsTrayMenu({
         tray,
+        activeMenu: null,
+        getOwner: makeMenuOwner,
         menu: null,
         buildMenu: () => {
           throw failure;

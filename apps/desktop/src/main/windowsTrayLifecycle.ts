@@ -19,14 +19,29 @@ export interface WindowsTrayMenuHost {
   isDestroyed(): boolean;
 }
 
+/** Focusable, renderer-free native window used only while a tray menu is open. */
+export interface WindowsTrayMenuOwner {
+  setAlwaysOnTop(flag: boolean, level: 'pop-up-menu'): void;
+  show(): void;
+  focus(): void;
+  hide(): void;
+  isDestroyed(): boolean;
+}
+
 /** Menu surface used to let Electron choose the native cursor position. */
-export interface WindowsTrayPopupMenu {
-  popup(options: { callback(): void }): void;
+export interface WindowsTrayPopupMenu<TOwner extends WindowsTrayMenuOwner = WindowsTrayMenuOwner> {
+  popup(options: { window: TOwner; callback(): void }): void;
+  closePopup(): void;
 }
 
 /** Dependencies for the JS-driven tray menu popup. */
-export interface WindowsTrayMenuPopupDependencies<TMenu extends WindowsTrayPopupMenu> {
+export interface WindowsTrayMenuPopupDependencies<
+  TOwner extends WindowsTrayMenuOwner,
+  TMenu extends WindowsTrayPopupMenu<TOwner>,
+> {
   tray: WindowsTrayMenuHost | null;
+  activeMenu: TMenu | null;
+  getOwner(): TOwner;
   /** Cached menu, or null when it must be (re)built — callers drop it on language change. */
   menu: TMenu | null;
   buildMenu(): TMenu;
@@ -48,8 +63,11 @@ export interface WindowsTrayMenuPopupDependencies<TMenu extends WindowsTrayPopup
  * (electron#5058,维护者明确说是预期行为),所以两种方式不能并存做双保险:
  * 设了它,这里的兜底就永远不会被触发。
  */
-export function popUpWindowsTrayMenu<TMenu extends WindowsTrayPopupMenu>(
-  deps: WindowsTrayMenuPopupDependencies<TMenu>,
+export function popUpWindowsTrayMenu<
+  TOwner extends WindowsTrayMenuOwner,
+  TMenu extends WindowsTrayPopupMenu<TOwner>,
+>(
+  deps: WindowsTrayMenuPopupDependencies<TOwner, TMenu>,
 ): boolean {
   const { tray } = deps;
   if (!tray) {
@@ -62,18 +80,36 @@ export function popUpWindowsTrayMenu<TMenu extends WindowsTrayPopupMenu>(
   }
 
   try {
+    // Do not open a second native runner while the first owns the focus.
+    if (deps.activeMenu) {
+      deps.activeMenu.closePopup();
+      return true;
+    }
     const menu = deps.menu ?? deps.buildMenu();
     deps.retainMenu(menu);
+    const owner = deps.getOwner();
     let released = false;
     const releaseMenu = (): void => {
       if (released) return;
       released = true;
       deps.releaseActiveMenu(menu);
+      if (!owner.isDestroyed()) {
+        try {
+          owner.hide();
+        } catch (error) {
+          deps.onError(error);
+        }
+      }
     };
     deps.retainActiveMenu(menu);
     try {
-      // Omit window and coordinates so Windows uses the native cursor position.
-      menu.popup({ callback: releaseMenu });
+      // #14445: a hidden owner cannot reliably dismiss its native menu on Windows.
+      // The menu-level z-order also keeps it above the taskbar after Win+D.
+      owner.setAlwaysOnTop(true, 'pop-up-menu');
+      owner.show();
+      owner.focus();
+      // Omit coordinates: keep Electron's native cursor positioning (#1817).
+      menu.popup({ window: owner, callback: releaseMenu });
     } catch (error) {
       releaseMenu();
       throw error;
