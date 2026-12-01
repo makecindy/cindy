@@ -19,6 +19,7 @@ export default {
   cases: {
     default: { about: 'The real /context entry returns live usage and expandable API details.' },
     fallback: { about: 'When live lookup fails the latest reported snapshot remains visible.', data: { query: 'fail', snapshot: 2400 } },
+    stopped: { about: 'Stopping a running plugin keeps the last reported usage available to /context.', data: { query: 'fail', snapshot: 2400 } },
     zero: { about: 'A reported zero is distinct from a plugin that does not report usage.', data: { query: 'fail', snapshot: 0 } },
     unreported: { about: 'A plugin with no reported window does not show a fabricated zero.', data: { query: 'fail' } },
     stale: { about: 'A newer usage event wins over a delayed live query.', data: { query: 'pending', snapshot: 2400 } },
@@ -26,6 +27,10 @@ export default {
   },
   async ready(page) { await page.locator('.ProseMirror').waitFor(); },
   async check(page, ui) {
+    if (ui.case === 'stopped') {
+      await page.locator('button.composer-send[data-send-action="stop"]').click();
+      await page.waitForFunction(() => !window.__pluginContextFixture.isRunning());
+    }
     const editor = page.locator('.ProseMirror');
     await editor.click();
     await page.keyboard.type('/context');
@@ -52,7 +57,7 @@ export default {
       assert.equal(await page.getByRole('button', { name: await ui.t('chat.systemCard.context.expand') }).count(), 0);
     } else if (ui.case === 'unreported') {
       await page.getByText(await ui.t('chat.systemCard.context.noReportedUsage')).waitFor();
-    } else if (ui.case === 'fallback') {
+    } else if (ui.case === 'fallback' || ui.case === 'stopped') {
       await page.waitForFunction(() => document.body.textContent?.includes('2.4K / 8K'));
     } else if (ui.case === 'zero') {
       await page.waitForFunction(() => document.body.textContent?.includes('0 / 8K'));

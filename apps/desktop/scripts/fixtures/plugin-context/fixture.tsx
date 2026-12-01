@@ -49,6 +49,7 @@ const usage = {
   detailReady: () => !!settleDetail,
   settleDetail: () => settleDetail?.({ ...session, pluginContextUsage: { contextTokens: 4000, contextWindow: 8000 } }),
   currentTokens: () => makerChatStore.getSnapshot(id).agentStatus.contextTokens,
+  isRunning: () => makerChatStore.getSnapshot(id).agentStatus.isRunning,
 };
 
 void mountPage({
@@ -67,6 +68,7 @@ void mountPage({
       projectAliases: { onChanged: subscription('aliases-changed'), snapshot: async () => ({ aliases: [] }) },
     },
     maker: {
+      input: { stop: async () => new Promise(() => {}) },
       getGoalStatus: async () => null,
       onGoalStatusChanged: subscription('goal-status'),
       onDesktopCommandTriggered: subscription('desktop-command'),
