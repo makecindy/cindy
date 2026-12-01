@@ -35,6 +35,8 @@ import {
   type SubagentRecentActivity,
   type SubagentToolActivityStatus,
 } from '@cindy/maker-shared/agent-task';
+import { codexSubagentItem } from '@cindy/maker-shared/codex-subagent-item';
+import type { SubagentTranscriptEntry } from '@cindy/maker-shared/subagent-workspace';
 import { normalizeDisplayCommand } from '@cindy/maker-shared/command-display';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { basenameRemotePath } from '@cindy/maker-shared/file-preview';
@@ -56,6 +58,7 @@ export interface ResolvedCollabTargets {
 
 /** 一次聚合结果:调用方据此发 `agent_task_update`(字段与 `AgentTaskUsage` 对齐)。 */
 export interface SubagentLiveCardUpdate {
+  subagentTranscript?: Omit<SubagentTranscriptEntry, 'sequence'>[];
   taskId: string;
   status: SubagentLiveCardStatus;
   agentPath?: string;
@@ -169,6 +172,7 @@ const TOOL_ITEM_TYPES = new Set([
 /** 我们会消费的 method —— 只有这些值得在 spawn 登记前缓冲。 */
 const CONSUMED_METHODS = new Set([
   'item/started',
+  'item/agentMessage/delta',
   // updated 也必须消费:长跑工具的首个可见阶段可能就是 updated(与主线程 spawn 路径同因),
   // 不收就会在 completed 到达前不计数,会话若先中断则永久漏计。去重靠 countedItemIds 的
   // item id,同一 item 的 started/updated/completed 只会计一次。
@@ -528,6 +532,7 @@ function extractSubagentToolActivity(
 }
 
 interface ThreadState {
+  message?: { id: string; text: string; lastPublished: number };
   status: SubagentLiveCardStatus;
   /** 现代载荷为本次 spawn 后增量;旧 total-only 载荷保留宿主提供的绝对快照。 */
   totalTokens: number;
@@ -615,6 +620,7 @@ function agentStateTerminalStatus(state: unknown): SubagentLiveCardStatus | unde
 }
 
 interface TrackedCard {
+  pendingTranscript: Omit<SubagentTranscriptEntry, 'sequence'>[];
   taskId: string;
   agentPath?: string;
   startedAt: number;
@@ -754,6 +760,7 @@ export function createSubagentLiveCardTracker(opts: {
     // 去重登记改为跟卡同生命周期(dropCard 时随卡一起释放),只按条数封顶防长跑子代理无界增长。
     return {
       taskId: card.taskId,
+      ...(card.pendingTranscript.length ? { subagentTranscript: card.pendingTranscript.splice(0) } : {}),
       status,
       ...(card.agentPath ? { agentPath: card.agentPath } : {}),
       ...(model !== undefined ? { model } : {}),
@@ -898,6 +905,20 @@ export function createSubagentLiveCardTracker(opts: {
     params: unknown,
   ): boolean => {
     switch (method) {
+      case 'item/agentMessage/delta': {
+        const delta = readRecord(params);
+        if (typeof delta?.itemId !== 'string' || typeof delta.delta !== 'string' || !delta.delta) return false;
+        const time = now();
+        const message = thread.message?.id === delta.itemId ? thread.message
+          : { id: delta.itemId, text: '', lastPublished: -Infinity };
+        thread.message = message;
+        message.text += delta.delta.slice(0, Math.max(0, 131072 - message.text.length));
+        if (time - message.lastPublished < 1000) return false;
+        message.lastPublished = time;
+        card.pendingTranscript.push({ id: childThreadId + '/' + message.id + '/end', childId: childThreadId,
+          role: 'subagent', content: message.text, occurredAt: time });
+        return true;
+      }
       case 'item/started':
       case 'item/updated':
       case 'item/completed': {
@@ -912,9 +933,14 @@ export function createSubagentLiveCardTracker(opts: {
         const item = readRecord(itemParams?.item);
         const itemType = typeof item?.type === 'string' ? item.type : '';
         const itemId = typeof item?.id === 'string' ? item.id : '';
-        if (!item || !itemId || !TOOL_ITEM_TYPES.has(itemType)) return false;
+        if (!item || !itemId) return false;
+        const done = method === 'item/completed';
+        if (done && thread.message?.id === itemId) thread.message = undefined;
+        const entry = codexSubagentItem(item, childThreadId, done, now());
+        if (entry) card.pendingTranscript.push(entry);
+        if (!TOOL_ITEM_TYPES.has(itemType)) return Boolean(entry);
 
-        let changed = false;
+        let changed = Boolean(entry);
         const isNewCount = !card.countedItemIds.has(itemId);
         if (isNewCount) {
           // 按插入序淘汰最老的 id(Set 保序)。上限远大于任何真实迟到窗口 —— 被淘汰的 id 只在
@@ -1169,6 +1195,7 @@ export function createSubagentLiveCardTracker(opts: {
         ...(registration.agentPath ? { agentPath: registration.agentPath } : {}),
         startedAt: earliestSeen(registration.childThreadIds),
         toolUses: 0,
+        pendingTranscript: [],
         countedItemIds: new Set<string>(),
         recentActivities: [],
         threads: new Map<string, ThreadState>(),

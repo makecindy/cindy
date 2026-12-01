@@ -23,6 +23,7 @@ import type {
   BotGroupSendResult,
 } from '../../../shared/botGroupChat';
 import { toBotGroupAttachmentInputs } from './botGroupAttachments';
+import { recordBotGroupMentionedTargets } from './botGroupMentionRecency';
 import type { BotGroupTrackedMention } from './botGroupMentions';
 import { botGroupErrorKey } from './botGroupPresentation';
 import { botGroupApi, getBotGroupListSnapshot, subscribeBotGroups } from './botGroupStore';
@@ -553,6 +554,13 @@ async function submit(
   }
 }
 
+function confirmSent(group: GroupOutbox, entry: BotGroupOutboxEntry, messageId: string): void {
+  const { groupId, clientId, mentions } = entry.input;
+  group.claimed = [...group.claimed, messageId].slice(-CLAIMED_LIMIT);
+  update(groupId, clientId, { status: 'sent', messageId, receiptTick: ++tick, baseline: undefined });
+  recordBotGroupMentionedTargets(groupId, mentions.botIds);
+}
+
 async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry, owned: () => boolean): Promise<void> {
   const { groupId, clientId } = entry.input;
   if (entry.entryRevision === undefined || entry.editHold) return;
@@ -580,8 +588,7 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
     const current = group.entries.find(row => row.input.clientId === clientId);
     if (current?.entryRevision !== execution.entryRevision || current.editHold) return;
     if (result.ok) {
-      group.claimed = [...group.claimed, result.messageId].slice(-CLAIMED_LIMIT);
-      update(groupId, clientId, { status: 'sent', messageId: result.messageId, receiptTick: ++tick, baseline: undefined });
+      confirmSent(group, entry, result.messageId);
     } else if (result.retryAt !== undefined) {
       // Main committed the cooldown or final failure. Keep the optimistic bubble on that state.
       await refreshCoordinator();
@@ -638,8 +645,7 @@ async function submitOwned(
       return;
     }
     if (result.ok) {
-      group.claimed = [...group.claimed, result.messageId].slice(-CLAIMED_LIMIT);
-      update(groupId, clientId, { status: 'sent', messageId: result.messageId, receiptTick: ++tick, baseline: undefined });
+      confirmSent(group, entry, result.messageId);
       return;
     }
     // An original that is no longer available is not put back with the draft.

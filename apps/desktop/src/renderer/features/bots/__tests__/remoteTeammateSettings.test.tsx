@@ -30,7 +30,8 @@ vi.mock('../remoteBotSettingsClient', () => ({
 }));
 vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => [] }));
 vi.mock('@/hooks/useAvailableAgents', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/hooks/useAvailableAgents')>()), useAvailableAgents: () => ({ availableVendors: new Set(), loaded: false }) }));
-vi.mock('../RemoteBotSettings', () => ({ RemoteBotSettings: ({ bot }: { bot: { deviceId: string } }) => <div data-testid="generic-form">{bot.deviceId}</div> }));
+vi.mock('../RemoteBotSettings', () => ({ RemoteBotSettings: ({ bot, wallpaperEntry }: { bot: { deviceId: string }; wallpaperEntry?: React.ReactNode }) => <div data-testid="generic-form">{bot.deviceId}{wallpaperEntry}</div> }));
+vi.mock('../BotWallpaperSettings', () => ({ BotWallpaperSettings: ({ companionKey }: { companionKey: string }) => <output data-testid="wallpaper-picker">{companionKey}</output> }));
 vi.mock('../BotsHomeView', async () => {
   const { useOptionalBotSettingsTarget } = await import('../botSettingsTarget');
   return {
@@ -106,6 +107,27 @@ it('keeps the generic form page for a host that predates teammate settings', asy
 it('asks nothing of an unreachable computer and says so', () => {
   renderSettings(<RemoteTeammateSettings bot={{ ...bot, online: false }} {...props} />);
   expect(screen.getByRole('status').textContent).toBe('bots.remote.offlineDescription:Studio');
+  expect(h.declares).not.toHaveBeenCalled();
+});
+
+// A wallpaper is set on the viewing computer, even if no remote profile can be read.
+it.each(['offline', 'legacy', 'profile-failed'] as const)('opens and returns from the local wallpaper picker on a %s host', async (mode) => {
+  if (mode === 'legacy') h.declares.mockResolvedValue(false);
+  if (mode === 'profile-failed') h.call.mockRejectedValue(new Error('Profile unavailable'));
+  renderSettings(<RemoteTeammateSettings bot={{ ...bot, online: mode !== 'offline' }} {...props} />);
+  if (mode === 'legacy') await screen.findByTestId('generic-form');
+  if (mode === 'profile-failed') await screen.findByRole('alert');
+  fireEvent.click(screen.getByRole('button', { name: 'bots.wallpaper.title' }));
+  expect(screen.getByTestId('wallpaper-picker').textContent).toBe('remote:mac:bot-1');
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'bots.settingsBack' })));
+  expect(screen.queryByTestId('wallpaper-picker')).toBeNull();
+  expect(screen.getByRole('button', { name: 'bots.wallpaper.title' })).toBeTruthy();
+  if (mode === 'offline') expect(h.declares).not.toHaveBeenCalled();
+});
+
+it('opens a wallpaper deep link without reading the host profile', () => {
+  renderSettings(<RemoteTeammateSettings bot={bot} initialPage="wallpaper" {...props} />);
+  expect(screen.getByTestId('wallpaper-picker').textContent).toBe('remote:mac:bot-1');
   expect(h.declares).not.toHaveBeenCalled();
 });
 
