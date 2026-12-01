@@ -1,7 +1,7 @@
 import { imBotSettings } from './ImBotSection.settings-search';
 import { Button } from '@/components/ui/button';
 import { ImConnectionError, ImReconnectButton } from './ImConnectionRecovery';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, Eye, EyeOff, Send, Trash2 } from 'lucide-react';
 
@@ -23,12 +23,12 @@ import {
   ImBotPersonalWay,
   ImBotStatusText,
   ImBotSubPage,
-  ImCompanionBotsSection,
+  ImPersonalBotLayout,
   useImBotNav,
   type ImBotStatusTone,
 } from './ImBotPageParts';
 import { ImChatSettingsCard } from './ImChatSettingsSection';
-import { ImChannelProjectRows } from './ImChannelProjectRows';
+import { ImBotDefaultsCard } from './ImChannelProjectRows';
 import { ImReplyTargetField, useImReplyTarget } from './ImReplyTargetField';
 
 const STATUS_KEY: Record<WecomBotTransportStatus['kind'], string> = {
@@ -474,13 +474,12 @@ export function WecomBotSettings() {
     if (approved) await disconnect();
   }, [confirm, disconnect, t]);
 
-  if (nav.page === 'model') {
-    return (
-      <ImBotSubPage title={t('settings.imBot.rows.model')} description={name}>
-        <ImBotBlockCard><ImDefaultSettingsSection channel="wecom" embedded /></ImBotBlockCard>
-      </ImBotSubPage>
-    );
-  }
+  // 在填写页连上之后进这个机器人的设置页(解绑后的返回列表也只看设置页)。
+  const connected = status.kind === 'connected';
+  useEffect(() => {
+    if (connected && nav.page === 'setup') nav.open('personal');
+  }, [connected, nav]);
+
   if (nav.page === 'groupNotify') {
     return (
       <ImBotSubPage title={t('settings.notifications.wecomGroupLabel')} description={name}>
@@ -500,25 +499,22 @@ export function WecomBotSettings() {
 
   if (status.kind !== 'connected') {
     return (
-      <>
-        <ImBotPersonalWay id={imBotSettings.wecom.targetId}>
-          <ImBotBlockCard><WecomSetupForm bot={bot} onDisconnect={handleDisconnect} /></ImBotBlockCard>
-          <SettingsCard>{groupNotifyRow}</SettingsCard>
-        </ImBotPersonalWay>
-        <ImCompanionBotsSection channel="wecom" />
-      </>
+      <ImBotPersonalWay id={imBotSettings.wecom.targetId}>
+        <ImBotBlockCard><WecomSetupForm bot={bot} onDisconnect={handleDisconnect} /></ImBotBlockCard>
+        <SettingsCard>{groupNotifyRow}</SettingsCard>
+      </ImBotPersonalWay>
     );
   }
 
   return (
-    <>
-      <ImBotPersonalWay id={imBotSettings.wecom.targetId}>
-        <SettingsCard>
-          <ImReplyTargetField target={replyTarget} setting="wecom" />
-          {toCompanion ? null : <ImChannelProjectRows channel="wecom" appName={t('settings.imBot.apps.wecom')} settingId={imBotSettings.wecom.id} />}
-        </SettingsCard>
-        {toCompanion ? null : <ImChatSettingsCard channel="wecom" />}
-        <SettingsCard>{groupNotifyRow}</SettingsCard>
+    <ImPersonalBotLayout
+      id={imBotSettings.wecom.targetId}
+      toCompanion={toCompanion}
+      receive={<ImReplyTargetField target={replyTarget} setting="wecom" />}
+      defaults={<ImBotDefaultsCard channel="wecom" appName={name} settingId={imBotSettings.wecom.id} />}
+      chats={<ImChatSettingsCard channel="wecom" />}
+      more={groupNotifyRow}
+      connection={(
         <SettingsCard>
           <SettingsRow
             title={bot.botId}
@@ -531,9 +527,8 @@ export function WecomBotSettings() {
           <SettingsRow data-setting-id={imBotSettings.wecom.id} danger title={t('settings.imBot.rows.unbind')}
             disabled={isDisconnecting} onClick={() => void handleDisconnect()} />
         </SettingsCard>
-      </ImBotPersonalWay>
-      <ImCompanionBotsSection channel="wecom" />
-    </>
+      )}
+    />
   );
 }
 

@@ -4,7 +4,9 @@
  * The renderer lists engines for the model picker and is told when the list,
  * their availability or their last-seen models change. Since phase 2 (2026-11-19) the
  * list and refresh invokes are also on the device-link allowlist so a phone can pick this
- * computer's engines; the change push stays local (controllers read the list on demand).
+ * computer's engines; the full change push stays local (with icons and settings-only fields),
+ * while a separate empty invalidation (`maker:plugin-engines:changed`) notifies remote controllers
+ * when the remote-visible view changes.
  */
 
 import { getDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
@@ -352,6 +354,12 @@ export interface RegisterPluginEnginesIpcOpts {
    * no account yet (or the engine keeps none). Absent = every read is the engine's original login.
    */
   readTaskUsage?(key: string, sessionId: string, options: { fallbackToOriginal: boolean }): Promise<unknown>;
+  /**
+   * Called when the remote-visible plugin engine view changes (excludes settings-only details
+   * such as `declaredName`, `disabledModels`, `modelEfforts`, and live `reportedModelDetails`).
+   * Hosts tap an empty `maker:plugin-engines:changed` device-link invalidation here.
+   */
+  notifyRemoteChanged?(): void;
   isCurrentOwner?(stamp: DataOwnerPushStamp): boolean;
 }
 
@@ -490,12 +498,22 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     opts.broadcast(PLUGIN_ENGINES_PUSH.CHANGED, views);
   };
   let lastPayload = '';
+  let lastRemotePayload = JSON.stringify(remotePluginEngineViews(listPluginEngineViews(), true));
   const publish = (): void => {
     const engines = listPluginEngineViews();
     const payload = JSON.stringify(engines);
     if (payload === lastPayload) return;
     lastPayload = payload;
     publishToWindows(engines);
+    const remotePayload = JSON.stringify(remotePluginEngineViews(engines, true));
+    if (remotePayload !== lastRemotePayload) {
+      lastRemotePayload = remotePayload;
+      try {
+        opts.notifyRemoteChanged?.();
+      } catch {
+        // Isolate remote invalidation tap errors from local IPC broadcast and listeners.
+      }
+    }
     for (const listener of [...viewListeners]) {
       try {
         listener();

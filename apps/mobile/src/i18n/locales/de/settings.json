@@ -82,7 +82,10 @@
         "cindy-scarlet-stroll": "Scharlachroter Spaziergang",
         "cindy-neon": "Neonsilhouette",
         "cindy-prism": "Prismensplitter"
-      }
+      },
+      "followApp": "Wie App",
+      "followAppHint": "Gilt für die gesamte App mit diesem Freund. Folgt derzeit dem App-Hintergrundbild: {{name}}.",
+      "companionHint": "Gilt für die gesamte App mit diesem Freund. Wähle „Wie App“, um zum App-Hintergrundbild zurückzukehren."
     },
     "userBubble": {
       "title": "Farbe meiner Nachrichtenblasen",

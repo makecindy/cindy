@@ -7,7 +7,15 @@ import { ProjectSettingsSheet } from './ProjectSettingsSheet';
 import { matchesPluginSessionSource, type PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
 import { useStableHomeSections, type HomeDisplayOrder } from './homeStableOrder';
 import { playHaptic } from '@/platform/haptics';
+import { ConfettiBurst } from '@/components/ConfettiBurst';
 import { TaskSnoozeSheet } from './TaskSnoozeSheet';
+import { TaskInboxClearedState, randomClearedMood } from './TaskInboxClearedState';
+import {
+  observeInboxClear,
+  subscribeInboxDispositions,
+  type InboxClearOrigin,
+  type InboxDisposition,
+} from './inboxClearCelebration';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { buildInboxHomeSections } from './homeSections';
 import { taskListSessionTarget } from './sessionDrawerNavigation';
@@ -167,9 +175,14 @@ import { isAccessRevokedError } from '@/device-link/accessRevoked';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import {
+  hasActiveControlledReader,
+  hasActiveDeviceReader,
   isPluginEngineSessionKind,
   prefetchControlledPluginEngineIcons,
   prefetchPluginEngineIcons,
+  retainActiveControlledPluginEngineReader,
+  retainActivePluginEngineReader,
+  usePluginEnginesInvalidationSignature,
 } from './pluginEngines';
 import {
   discoverRemoteHomeCollections,
@@ -454,6 +467,8 @@ function estimateHomeProjectChildHeight(
 
 type RemoteListStatusFilter = Extract<RemoteSessionStatusFilter, 'active' | 'archived' | 'all'>;
 type HomeDeviceConnectionState = 'idle' | 'syncing' | 'failed';
+const EMPTY_INBOX_COLLAPSED: ReadonlySet<string> = new Set();
+const EMPTY_INBOX_PENDING_KEYS: readonly string[] = [];
 
 type ProjectHeaderLayout = { height: number; key: string; y: number };
 
@@ -2632,20 +2647,60 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     && before.remotes.every((item, index) =>
       item.deviceId === after.remotes[index]?.deviceId
       && item.agentDeviceId === after.remotes[index]?.agentDeviceId));
+  const pluginIconRemoteHostIds = useMemo(
+    () => [...new Set(stablePluginIconTargets.remotes.map((target) => target.deviceId))],
+    [stablePluginIconTargets.remotes],
+  );
+  const pluginInvalidationSignature = usePluginEnginesInvalidationSignature(
+    stablePluginIconTargets.locals,
+    pluginIconRemoteHostIds,
+  );
+  const homeIconsVisible = screenFocused && active && homeAppActive && status === 'online';
   useEffect(() => {
-    if (!screenFocused || !active || !homeAppActive || status !== 'online') return;
+    if (!homeIconsVisible) return;
+    const releases = [
+      ...stablePluginIconTargets.locals.map((deviceId) => retainActivePluginEngineReader(deviceId)),
+      ...pluginIconRemoteHostIds.map((hostId) => retainActiveControlledPluginEngineReader(hostId)),
+    ];
+    return () => {
+      for (const release of releases) release();
+    };
+  }, [homeIconsVisible, stablePluginIconTargets.locals, pluginIconRemoteHostIds]);
+  const pluginInvalidationSignatureRef = useRef(pluginInvalidationSignature);
+  pluginInvalidationSignatureRef.current = pluginInvalidationSignature;
+  const lastPluginInvalidationSignatureRef = useRef(pluginInvalidationSignature);
+  const runHomePluginIconPrefetch = useCallback((onlyStale: boolean) => {
     const owner = getMobileAuthOwner();
     let cancelled = false;
     void runHomeDeviceSyncBatch(stablePluginIconTargets.locals, async (deviceId) => {
       if (cancelled || !isMobileAuthOwnerCurrent(owner)) return;
-      await prefetchPluginEngineIcons(deviceId, createMobileMakerTransport({ deviceId, invoke }));
+      await prefetchPluginEngineIcons(deviceId, createMobileMakerTransport({ deviceId, invoke }), {
+        isActive: () => hasActiveDeviceReader(deviceId),
+        onlyStale,
+      });
     });
     void runHomeDeviceSyncBatch(stablePluginIconTargets.remotes, async (target) => {
       if (cancelled || !isMobileAuthOwnerCurrent(owner)) return;
-      await prefetchControlledPluginEngineIcons(target.deviceId, target.agentDeviceId, invoke);
+      await prefetchControlledPluginEngineIcons(target.deviceId, target.agentDeviceId, invoke, {
+        isActive: () => hasActiveControlledReader(target.deviceId),
+        onlyStale,
+      });
     });
     return () => { cancelled = true; };
-  }, [stablePluginIconTargets, screenFocused, active, homeAppActive, status, invoke, accountGeneration, connectionEpoch]);
+  }, [stablePluginIconTargets, invoke]);
+  useEffect(() => {
+    if (!homeIconsVisible) return;
+    lastPluginInvalidationSignatureRef.current = pluginInvalidationSignatureRef.current;
+    return runHomePluginIconPrefetch(false);
+  }, [homeIconsVisible, runHomePluginIconPrefetch, accountGeneration, connectionEpoch]);
+  useEffect(() => {
+    if (!homeIconsVisible) return;
+    if (pluginInvalidationSignature === lastPluginInvalidationSignatureRef.current) return;
+    lastPluginInvalidationSignatureRef.current = pluginInvalidationSignature;
+    // Push-driven invalidations only re-read targets whose generation is actually stale so
+    // unrelated empty/legacy catalogues are not polled on every peer update.
+    return runHomePluginIconPrefetch(true);
+  }, [homeIconsVisible, runHomePluginIconPrefetch, pluginInvalidationSignature]);
   const home = useMemo(
     () => buildMobileHomePresentation({
       projectAliases,
@@ -2801,6 +2856,16 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     });
     return () => subscription.remove();
   }, []);
+  const inboxSectionsRaw = useMemo(
+    () => (taskListMode === 'inbox'
+      ? buildInboxHomeSections(filteredHome, EMPTY_INBOX_COLLAPSED, priorityContext, inboxNow, orcaLeadFollowingKeys)
+      : null),
+    [taskListMode, filteredHome, priorityContext, inboxNow, orcaLeadFollowingKeys],
+  );
+  const inboxPendingKeys = useMemo(
+    () => inboxSectionsRaw?.find(section => section.key === 'inbox-inbox')?.data.map(row => row.key) ?? EMPTY_INBOX_PENDING_KEYS,
+    [inboxSectionsRaw],
+  );
   const sortedHomeSections = useMemo(
     () => {
       const regular = buildHomeSections(filteredHome, groupByProject, pinnedCollapsed, {
@@ -2816,11 +2881,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         projectOrder: displayedProjectOrder,
         sortBy,
       });
-      return taskListMode === 'inbox'
-        ? [...regular.filter(section => section.key === 'pinned'), ...buildInboxHomeSections(filteredHome, inboxCollapsed, priorityContext, inboxNow, orcaLeadFollowingKeys)]
+      return inboxSectionsRaw
+        ? [
+            ...regular.filter(section => section.key === 'pinned'),
+            ...inboxSectionsRaw.map(section => inboxCollapsed.has(section.key) ? { ...section, data: [] } : section),
+          ]
         : regular;
     },
-    [taskListMode, inboxCollapsed, priorityContext, inboxNow, orcaLeadFollowingKeys, displayedManualProjectOrder, displayedProjectOrder,
+    [inboxSectionsRaw, inboxCollapsed, displayedManualProjectOrder, displayedProjectOrder,
       filteredHome, groupByDevice, pinnedSort, pinnedOrder, groupAutomation, groupByProject, groupDialogue, pinnedCollapsed,
       sortPriorityContext, sortBy, t],
   );
@@ -3937,6 +4005,78 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     ? nativeHeaderHeight + (headerHeight ?? 0)
     : (headerHeight ?? (embedded ? spacing.lg : edgePadding.paddingTop)
       + Math.max(HOME_HEADER_MIN_HEIGHT, navigationChrome.target + spacing.md));
+  const inboxPendingHeaderRef = useRef<ViewInstance>(null);
+  const inboxContentFiltered = contentFilterCount > 0 || Boolean(searchQuery.trim());
+  const inboxCelebrationEligible = taskListMode === 'inbox' && initialHomeSettled && !inboxContentFiltered
+    && screenFocused && active && homeAppActive;
+  const inboxCelebrationScope = JSON.stringify([
+    selectedDeviceId,
+    preferenceOwner,
+    accountGeneration,
+    inboxCelebrationEligible,
+  ]);
+  const lastInboxCelebrationScopeRef = useRef(inboxCelebrationScope);
+  const lastInboxPendingKeysRef = useRef<readonly string[]>(inboxPendingKeys);
+  const inboxDeparturesRef = useRef(new Map<string, InboxDisposition | null>());
+  const [inboxDispositionRevision, setInboxDispositionRevision] = useState(0);
+  const [inboxClearedMood, setInboxClearedMood] = useState(randomClearedMood);
+  const [inboxCelebration, setInboxCelebration] = useState<{
+    scope: string; nonce: number; origin: InboxClearOrigin;
+  } | null>(null);
+  const inboxCelebrationFallbackRef = useRef({ screenWidth, screenHeight, chromeHeight });
+  inboxCelebrationFallbackRef.current = { screenWidth, screenHeight, chromeHeight };
+  useEffect(() => subscribeInboxDispositions(() => setInboxDispositionRevision(value => value + 1)), []);
+  useLayoutEffect(() => {
+    const scopeChanged = lastInboxCelebrationScopeRef.current !== inboxCelebrationScope;
+    if (scopeChanged || !inboxCelebrationEligible) {
+      lastInboxCelebrationScopeRef.current = inboxCelebrationScope;
+      lastInboxPendingKeysRef.current = inboxPendingKeys;
+      inboxDeparturesRef.current.clear();
+      if (scopeChanged) setInboxCelebration(null);
+      return;
+    }
+    const previousKeys = lastInboxPendingKeysRef.current;
+    if (inboxPendingKeys.length > 0 && previousKeys.length === 0) {
+      // Pre-roll the next cleared mood while the empty state is unmounted so clearing
+      // optimistically never swaps moods mid-transition once the RPC settles.
+      setInboxClearedMood(previous => randomClearedMood(Math.random, previous));
+    }
+    lastInboxPendingKeysRef.current = inboxPendingKeys;
+    const clear = observeInboxClear(inboxDeparturesRef.current, previousKeys, inboxPendingKeys);
+    if (clear?.status !== 'success') return;
+    const launch = (origin: InboxClearOrigin) => {
+      playHaptic('commit');
+      setInboxCelebration(previous => ({ scope: inboxCelebrationScope, nonce: (previous?.nonce ?? 0) + 1, origin }));
+    };
+    if (clear.origin) {
+      launch(clear.origin);
+      return;
+    }
+    let cancelled = false;
+    const { screenWidth: width, screenHeight: height, chromeHeight: topChrome } = inboxCelebrationFallbackRef.current;
+    const fallbackOrigin: InboxClearOrigin = { x: width / 2, y: Math.min(height * 0.3, topChrome + 80) };
+    const headerNode = inboxPendingHeaderRef.current;
+    if (headerNode?.measureInWindow) {
+      headerNode.measureInWindow((x, y, headerWidth, headerHeight) => {
+        if (cancelled) return;
+        launch(
+          headerWidth > 0 && headerHeight > 0
+            ? { x: x + headerWidth / 2, y: y + headerHeight / 2 }
+            : fallbackOrigin,
+        );
+      });
+    } else {
+      launch(fallbackOrigin);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    inboxCelebrationEligible,
+    inboxCelebrationScope,
+    inboxDispositionRevision,
+    inboxPendingKeys,
+  ]);
   const pluginCatalogTargets = useMemo(() => [...new Map(homeSessions.flatMap(session => {
     const deviceId = session.deviceLinkDeviceId;
     return session.source === 'plugin-page' && deviceId && !isSharedTaskPeer(deviceId) &&
@@ -4117,7 +4257,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           }
           if (section.key.startsWith('inbox-')) {
             const closed = inboxCollapsed.has(section.key);
-            return <Pressable testID={`home.${section.key}`} accessibilityRole="button" accessibilityState={{ expanded: !closed }}
+            return <Pressable
+              ref={section.key === 'inbox-inbox' ? inboxPendingHeaderRef : undefined}
+              collapsable={section.key === 'inbox-inbox' ? false : undefined}
+              testID={`home.${section.key}`}
+              accessibilityRole="button"
+              accessibilityState={{ expanded: !closed }}
               onPress={() => {
                 if (swipeRegistry.closeOpenRow()) return;
                 animateListChange(() => setInboxCollapsed(previous => {
@@ -4167,12 +4312,23 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             </SwipeableSectionHeader>
           );
         }}
-        renderSectionFooter={({ section }) => section.key === 'pinned' && sections.length > 1
-          // 置顶区底部一根全宽线,把置顶对话与下面的其他对话分开(仅当下方还有其他分区时才画;
-          // 下方首行是块时不画 —— 块自己的全宽顶线就是这根分割线)。
-          && !isBlockHomeRow(sections[1]?.data[0]) ? (
-            <View style={styles.pinnedFooter} testID="home.pinnedFooter" />
-          ) : null}
+        renderSectionFooter={({ section }) => {
+          if (section.key === 'inbox-inbox' && !inboxCollapsed.has('inbox-inbox') && section.count === 0 && !initialHomeLoading) {
+            return inboxContentFiltered ? (
+              <View style={styles.inboxEmptyFilterRow} testID="home.inboxFilterEmpty">
+                <Text style={styles.inboxEmptyFilterText}>{t('devices.presentation.sessionList.context.noResults')}</Text>
+              </View>
+            ) : (
+              <TaskInboxClearedState moodId={inboxClearedMood} />
+            );
+          }
+          return section.key === 'pinned' && sections.length > 1
+            // 置顶区底部一根全宽线,把置顶对话与下面的其他对话分开(仅当下方还有其他分区时才画;
+            // 下方首行是块时不画 —— 块自己的全宽顶线就是这根分割线)。
+            && !isBlockHomeRow(sections[1]?.data[0]) ? (
+              <View style={styles.pinnedFooter} testID="home.pinnedFooter" />
+            ) : null;
+        }}
         ListEmptyComponent={
           (sharedRows.length > 0 ? null : initialHomeLoading || taskSuggestionsPending ? (
             <HomeInitialLoadingState
@@ -4283,6 +4439,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           onPress={(origin) => openNewSession(undefined, undefined, undefined, origin)} />
       )}
 
+      {inboxCelebrationEligible && inboxCelebration?.scope === inboxCelebrationScope ? (
+        <ConfettiBurst
+          key={inboxCelebration.nonce}
+          origin={inboxCelebration.origin}
+          onDone={() => setInboxCelebration(current => current === inboxCelebration ? null : current)}
+        />
+      ) : null}
+
   </>);
   return (
     <View
@@ -4290,7 +4454,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       style={[styles.safeArea, { paddingLeft: embedded ? 0 : edgePadding.paddingLeft, paddingRight: embedded ? 0 : edgePadding.paddingRight }]}
       testID="devices.screen"
     >
-      {!embedded && <WallpaperBackdrop />}
+      {!embedded && <WallpaperBackdrop scope="app" />}
       {nativeHomeHeader && active ? (
         <HomeNativeStackHeader
           keepMenuTopLeft={keepMenuTopLeft}
@@ -4527,6 +4691,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         onOpenAccounts={() => {
           pendingMenuActionRef.current = () => setAccountSwitcherOpen(true);
           setChromeMenuOpen(false);
+        }}
+        onOpenAutomations={() => {
+          pendingMenuActionRef.current = null;
+          setChromeMenuOpen(false);
+          guardedPush('/automations');
         }}
         onOpenPlugins={() => {
           pendingMenuActionRef.current = null;
@@ -6668,6 +6837,15 @@ const makeStyles = (colors: ThemeColors, listSurface: string = colors.surface) =
     borderRadius: radius.container,
   },
   pinnedFooter: { backgroundColor: colors.border, height: StyleSheet.hairlineWidth },
+  inboxEmptyFilterRow: {
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
+  },
+  inboxEmptyFilterText: {
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+    color: colors.textTertiary,
+  },
   initialLoadingState: {
     alignItems: 'center',
     gap: spacing.sm,

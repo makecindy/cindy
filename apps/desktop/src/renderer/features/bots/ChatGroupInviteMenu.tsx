@@ -111,13 +111,13 @@ export function ChatGroupInviteMenu({ group, variant, consumeAutoOpen }: {
       <UserPlus size={14} aria-hidden />{label}<ChevronDown size={14} aria-hidden className="text-[var(--text-tertiary)]" />
     </Button>
     : <button ref={trigger} type="button" aria-label={label} data-testid="chat-group-invite" style={WINDOW_NO_DRAG_STYLE}
-      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] outline-none hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] data-[state=open]:bg-[var(--surface-hover)] data-[state=open]:text-[var(--text-primary)]">
-      <UserPlus size={16} />
+      className="cindy-button-frame flex h-8 w-8 shrink-0 items-center justify-center rounded-full outline-none transition-colors enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)] enabled:[&:not([aria-disabled=true])]:active:[--button-face-bg:var(--surface-hover)] enabled:hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] data-[state=open]:[--button-face-bg:var(--surface-hover)] data-[state=open]:text-[var(--text-primary)]">
+      <UserPlus size={16} aria-hidden />
     </button>;
 
   return <>
     <DropdownMenu open={open} onOpenChange={next => { setOpen(next); if (!next) reset(); }}>
-      {variant === 'icon' ? <Tip text={label}><DropdownMenuTrigger asChild>{triggerButton}</DropdownMenuTrigger></Tip>
+      {variant === 'icon' ? <DropdownMenuTrigger asChild><Tip text={label}>{triggerButton}</Tip></DropdownMenuTrigger>
         : <DropdownMenuTrigger asChild>{triggerButton}</DropdownMenuTrigger>}
       <DropdownMenuContent align="end" sideOffset={6} className="w-72 p-1.5" data-testid="chat-group-invite-menu"
         onEscapeKeyDown={event => { if (view === 'bots') { event.preventDefault(); reset(); } }}

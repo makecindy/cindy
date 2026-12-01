@@ -44,7 +44,13 @@ import {
   retainBotGroupTrackedMentions,
   type BotGroupTrackedMention,
 } from './botGroupMentions';
-import { chatGroupMentionRoster, isActiveBotGroupMember } from '@cindy/maker-shared/botGroupPresentation';
+import {
+  botGroupMentionMemberRoleBadge,
+  chatGroupMentionRoster,
+  isActiveBotGroupMember,
+  sortBotGroupMentionCandidates,
+  type BotGroupMentionRecency,
+} from '@cindy/maker-shared/botGroupPresentation';
 import { createBotGroupMemberSearch } from '@cindy/maker-shared/botGroupMemberSearch';
 
 type MentionOption =
@@ -54,6 +60,7 @@ type MentionOption =
 export function useBotGroupMentionPicker({
   text,
   onTextChange,
+  assistantEnabled = false,
   initialTracked,
   members,
   conversationKind,
@@ -62,6 +69,7 @@ export function useBotGroupMentionPicker({
   disabled = false,
   allowMentionAll = true,
   allowMentionAllBots = false,
+  recentMentionedAt,
 }: {
   text: string;
   initialTracked?: BotGroupTrackedMention[];
@@ -69,6 +77,7 @@ export function useBotGroupMentionPicker({
   disabled?: boolean;
   /** Every text change from typing or picking goes through here. */
   onTextChange: (value: string) => void;
+  assistantEnabled?: boolean;
   conversationKind?: 'direct';
   members: readonly BotGroupMemberView[];
   textareaRef: RefObject<BotGroupTextInput | null>;
@@ -76,6 +85,8 @@ export function useBotGroupMentionPicker({
   allLabels?: readonly string[];
   allowMentionAll?: boolean;
   allowMentionAllBots?: boolean;
+  /** Viewer's latest @mention timestamps per member ID in this group, used to rank picker candidates. */
+  recentMentionedAt?: BotGroupMentionRecency | null;
 }) {
   const { t } = useTranslation();
   const listboxId = useId();
@@ -105,10 +116,14 @@ export function useBotGroupMentionPicker({
   const allBotsLabel = t('bots.groupChat.mention.allBots');
   const allBotLabels = useMemo(() => [allBotsLabel, 'bots'], [allBotsLabel]);
   const resolveLabels = useMemo(() => allLabels ?? [allLabel], [allLabels, allLabel]);
-  const mentionMembers = useMemo(() => chatGroupMentionRoster(members, conversationKind), [members, conversationKind]);
+  const mentionMembers = useMemo(() => chatGroupMentionRoster(members, conversationKind, assistantEnabled), [members, conversationKind, assistantEnabled]);
   const activeMembers = useMemo(() => mentionMembers.filter(isActiveBotGroupMember), [mentionMembers]);
-  const searchMembers = useMemo(() => createBotGroupMemberSearch(activeMembers), [activeMembers]);
-  const query = focused && !disabled ? findBotGroupMentionQuery(text, caret, activeMembers) : null;
+  const sortedActiveMembers = useMemo(
+    () => sortBotGroupMentionCandidates(activeMembers, recentMentionedAt),
+    [activeMembers, recentMentionedAt],
+  );
+  const searchMembers = useMemo(() => createBotGroupMemberSearch(sortedActiveMembers), [sortedActiveMembers]);
+  const query = focused && !disabled ? findBotGroupMentionQuery(text, caret, sortedActiveMembers) : null;
   const queryText = query?.query;
   const options = useMemo<MentionOption[]>(() => {
     if (queryText === undefined || activeMembers.length === 0) return [];
@@ -291,7 +306,7 @@ export function useBotGroupMentionPicker({
       // Shared menu panel (DESIGN §4): Board border and menu surface; no shadow, per the
       // zero-shadow Bot surfaces (botDesignContract.test.ts). Capped and scrolling so a big
       // roster stays inside a short window or the narrow thread panel.
-      className="absolute bottom-full left-0 z-page-float mb-2 flex max-h-72 w-64 max-w-full flex-col gap-0.5 overflow-y-auto rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-1.5"
+      className="absolute bottom-full left-0 z-page-float mb-2 flex max-h-72 w-80 max-w-full flex-col gap-0.5 overflow-y-auto rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-1.5"
     >
       <MenuHighlightLayer />
       {options.map((option, index) => (
@@ -318,11 +333,20 @@ export function useBotGroupMentionPicker({
             <BotAvatar bot={option.member} size="xs" className="h-6 w-6 text-12" />
           )}
           {withMenuLabels(<span className="min-w-0 flex-1 truncate">{option.label}</span>)}
-          {option.kind !== 'member' ? (
-            <span className="shrink-0 text-12 font-normal leading-[1.33] text-[var(--cmd-palette-item-meta)]">
-              {t(option.kind === 'allBots' ? 'bots.groupChat.mention.allBotsHint' : 'bots.groupChat.mention.allHint')}
-            </span>
-          ) : null}
+          {(() => {
+            const meta = option.kind !== 'member'
+              ? t(option.kind === 'allBots' ? 'bots.groupChat.mention.allBotsHint' : 'bots.groupChat.mention.allHint')
+              : (() => {
+                  const badge = botGroupMentionMemberRoleBadge(option.member);
+                  if (!badge) return null;
+                  return t(badge === 'buddy' ? 'bots.groupChat.server.settings.teammateTag' : `bots.groupChat.server.settings.${badge}`);
+                })();
+            return meta ? (
+              <span className="shrink-0 text-12 font-normal leading-[1.33] text-[var(--cmd-palette-item-meta)]">
+                {meta}
+              </span>
+            ) : null;
+          })()}
         </div>
       ))}
     </div>
@@ -345,9 +369,9 @@ export function useBotGroupMentionPicker({
     reset,
     /** Resolve who the text addresses, using the picks; `roster` defaults to the current members. */
     resolve: (value: string, roster: readonly BotGroupMemberView[] = members) =>
-      resolveBotGroupMentions(value, { members: chatGroupMentionRoster(roster, conversationKind), allLabels: resolveLabels, allBotLabels, tracked }),
+      resolveBotGroupMentions(value, { members: chatGroupMentionRoster(roster, conversationKind, assistantEnabled), allLabels: resolveLabels, allBotLabels, tracked }),
     /** Typed names several members share: they name nobody, so sending asks to pick from the list. */
     ambiguous: (value: string, roster: readonly BotGroupMemberView[] = members) =>
-      ambiguousBotGroupMentionLabels(value, { members: chatGroupMentionRoster(roster, conversationKind), allLabels: resolveLabels, allBotLabels, tracked }),
+      ambiguousBotGroupMentionLabels(value, { members: chatGroupMentionRoster(roster, conversationKind, assistantEnabled), allLabels: resolveLabels, allBotLabels, tracked }),
   };
 }
