@@ -5,6 +5,7 @@
  * 最小失败输入：悬停 A/B，完成 A，再恢复 A；unit，替代行内容与外部 store。
  */
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 vi.mock('react-i18next', async (original) => ({
@@ -34,8 +35,13 @@ vi.mock('@/components/ui/ConfettiBurst', () => ({ ConfettiBurst: ({ origin }: { 
 const patchMeta = vi.hoisted(() => vi.fn(async (_id: string, meta: { snoozedUntil: string | null }) => meta));
 vi.mock('@/lib/sessionService', () => ({ patchMeta }));
 import { markSessionStarting, clearSessionStarting } from '@/lib/sessionStartingStore';
+import {
+  markNextSessionDoneSilenced,
+  resetSilencedSessionDoneStoreForTests,
+  scheduleClearSilencedRun,
+} from '@/lib/silencedSessionDoneStore';
 import { resetInboxClearCelebrationForTest } from '../inboxClearCelebration';
-import { useSessionSnooze } from '../SessionSnoozeAction';
+import { SessionSnoozePickerDialog, useSessionSnooze } from '../SessionSnoozeAction';
 import { TaskInbox } from '../TaskInbox';
 import { useEnvironmentHealthAlerts } from '../useEnvironmentHealthAlerts';
 import { useInboxUnread } from '../useInboxUnread';
@@ -48,6 +54,7 @@ afterEach(() => {
   clearRemoteSessionActivity();
   remoteProjectsStore.clear();
   resetInboxClearCelebrationForTest();
+  resetSilencedSessionDoneStoreForTests();
 });
 
 function publishScheduleIndex(deviceId: string, index: ReadonlyMap<string, AutomationScheduleSessionInfo>) {
@@ -545,6 +552,26 @@ describe('clearing Pending', () => {
     expect(screen.getByTestId('confetti').getAttribute('data-origin')).toBe('0,0');
   });
 
+  // DESIGN.md §4, Greptile #4748354109: Enter on the focused close button only
+  // dismisses the picker. Existing snooze tests call the action directly (unit).
+  it('dismisses the keyboard snooze picker without writing a reminder', async () => {
+    const user = userEvent.setup();
+    const snooze = vi.fn(async () => {});
+    const onDismiss = vi.fn();
+    render(<SessionSnoozePickerDialog
+      session={task('a')}
+      action={{ snooze, saving: false }}
+      onCustom={vi.fn()}
+      onDismiss={onDismiss}
+    />);
+    const close = screen.getByRole('button', { name: 'common.dismiss' });
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(close);
+    await user.keyboard('{Enter}');
+    expect(onDismiss).toHaveBeenCalledOnce();
+    expect(snooze).not.toHaveBeenCalled();
+  });
+
   it('celebrates a snooze that empties Pending, but not a device switch', async () => {
     const a = task('a');
     const props = base([a]);
@@ -606,8 +633,9 @@ describe('clearing Pending', () => {
 });
 
 // Unit regression: clicking View on an automation-stalled alert navigates to the automation
-// and immediately dismisses the inbox banner, while ignoring app-restart interruptions.
-it('dismisses the automation alert box after clicking View and skips app-restart interruptions', async () => {
+// and immediately dismisses the inbox banner, while ignoring app-restart interruptions,
+// transient upstream model overloads, and auto-resume failures superseded by a clean turn.
+it('dismisses the automation alert box after clicking View and skips restarts, overloads, and superseded auto-resume failures', async () => {
   mockNavigate.mockReset();
   const prevElectronApi = (window as unknown as { electronAPI?: unknown }).electronAPI;
   (window as unknown as { electronAPI?: unknown }).electronAPI = {
@@ -624,6 +652,29 @@ it('dismisses the automation alert box after clicking View and skips app-restart
               failureKind: 'execution',
               errorMsg: 'app restarted',
               firedAt: 200,
+            },
+            {
+              runId: 'run-overload',
+              scheduleId: 'sched-overload',
+              scheduleName: 'PR #14128',
+              scheduleStatus: 'active',
+              status: 'failed',
+              failureKind: 'execution',
+              errorMsg: 'scheduled task auto-resume failed: Selected model is at capacity. Please try a different model.',
+              firedAt: 210,
+              finishedAt: 220,
+            },
+            {
+              runId: 'run-superseded',
+              scheduleId: 'sched-superseded',
+              scheduleName: 'PR #14139',
+              scheduleStatus: 'active',
+              sessionId: 'sess-superseded',
+              status: 'failed',
+              failureKind: 'execution',
+              errorMsg: 'scheduled task auto-resume failed: upstream 503',
+              firedAt: 210,
+              finishedAt: 220,
             },
             {
               runId: 'run-failed',
@@ -643,8 +694,23 @@ it('dismisses the automation alert box after clicking View and skips app-restart
     },
   };
   try {
+    const supersededSession = {
+      id: 'sess-superseded',
+      title: 'PR #14139',
+      status: 'active',
+      userSendAt: new Date(200).toISOString(),
+      activeTurnStartedAt: 223,
+      lastTurnEndedAt: 290,
+    } as Session;
+    const scheduleSessions = [supersededSession];
+    const errorSessionIds = new Set<string>();
     function Harness() {
-      const health = useEnvironmentHealthAlerts({ enabled: true, localSessions: [] });
+      const health = useEnvironmentHealthAlerts({
+        enabled: true,
+        localSessions: [],
+        scheduleSessions,
+        errorSessionIds,
+      });
       return (
         <TaskInbox
           sessions={[]}
@@ -678,4 +744,101 @@ it('dismisses the automation alert box after clicking View and skips app-restart
   } finally {
     (window as unknown as { electronAPI?: unknown }).electronAPI = prevElectronApi;
   }
+});
+
+it('keeps an in-flight local silenced per-round task out of Pending across start and quiet-archive settlement', () => {
+  const localQuiet = { id: 's-quiet', title: 'Silent Check', status: 'active' } as Session;
+  const remoteSameId = { id: 's-quiet', title: 'Remote Task', status: 'active', deviceLinkDeviceId: 'studio' } as Session;
+  const baseProps = {
+    attachedSessionIds: new Set<string>(),
+    notifications: new Set<string>(),
+    onSessionClick: () => {},
+    onAction: () => {},
+    onRename: () => {},
+    onTogglePin: () => {},
+    onScheduleAction: () => {},
+  };
+  const idsIn = (section: Element) => Array.from(
+    section.querySelectorAll('[data-testid="row"]'),
+    (row) => `${row.getAttribute('data-device') ?? 'local'}:${row.textContent}`,
+  );
+
+  // 1. Startup window: silenced run is bound before isRunning turns true.
+  act(() => markNextSessionDoneSilenced('run-quiet', localQuiet.id));
+  const view = render(
+    <TaskInbox
+      {...baseProps}
+      sessions={[localQuiet, remoteSameId]}
+      priorityContext={{ runningSessionIds: new Set(), attentionSessionIds: new Set() }}
+      runningSessionIds={new Set()}
+    />,
+  );
+  const [pending, working, , archived] = view.container.querySelectorAll('section');
+  expect(idsIn(working)).toEqual(['local:s-quiet']);
+  // Remote task sharing the same id is unaffected by local silencedSessionDoneStore.
+  expect(idsIn(pending)).toEqual(['studio:s-quiet']);
+
+  // 2. Running, then done settles before status: 'archived' arrives: local task stays in Working (never flashes Pending).
+  view.rerender(
+    <TaskInbox
+      {...baseProps}
+      sessions={[localQuiet]}
+      priorityContext={{ runningSessionIds: new Set([localQuiet.id]), attentionSessionIds: new Set() }}
+      runningSessionIds={new Set([localQuiet.id])}
+    />,
+  );
+  expect(idsIn(working)).toEqual(['local:s-quiet']);
+  expect(idsIn(pending)).toEqual([]);
+
+  view.rerender(
+    <TaskInbox
+      {...baseProps}
+      sessions={[localQuiet]}
+      priorityContext={{ runningSessionIds: new Set(), attentionSessionIds: new Set() }}
+      runningSessionIds={new Set()}
+    />,
+  );
+  expect(idsIn(working)).toEqual(['local:s-quiet']);
+  expect(idsIn(pending)).toEqual([]);
+
+  // 3. Quiet archive commits directly to Handled; terminal linger releases without any Pending flash or confetti.
+  view.rerender(
+    <TaskInbox
+      {...baseProps}
+      sessions={[{ ...localQuiet, status: 'archived' }]}
+      priorityContext={{ runningSessionIds: new Set(), attentionSessionIds: new Set() }}
+      runningSessionIds={new Set()}
+    />,
+  );
+  act(() => scheduleClearSilencedRun('run-quiet', 2000));
+  expect(idsIn(pending)).toEqual([]);
+  expect(idsIn(working)).toEqual([]);
+  expect(idsIn(archived)).toEqual(['local:s-quiet']);
+  expect(screen.queryByTestId('confetti')).toBeNull();
+
+  // 4. Waiting / attention still moves into Pending immediately even while a silenced run is in flight;
+  // and a silenced run kept active moves to Pending once terminal linger starts.
+  const keptQuiet = { id: 's-kept', title: 'Kept Quiet', status: 'active' } as Session;
+  act(() => markNextSessionDoneSilenced('run-kept', keptQuiet.id));
+  view.rerender(
+    <TaskInbox
+      {...baseProps}
+      sessions={[keptQuiet]}
+      priorityContext={{ runningSessionIds: new Set(), attentionSessionIds: new Set([keptQuiet.id]) }}
+      runningSessionIds={new Set()}
+    />,
+  );
+  expect(idsIn(pending)).toEqual(['local:s-kept']);
+
+  view.rerender(
+    <TaskInbox
+      {...baseProps}
+      sessions={[keptQuiet]}
+      priorityContext={{ runningSessionIds: new Set(), attentionSessionIds: new Set() }}
+      runningSessionIds={new Set()}
+    />,
+  );
+  expect(idsIn(working)).toEqual(['local:s-kept']);
+  act(() => scheduleClearSilencedRun('run-kept', 2000));
+  expect(idsIn(pending)).toEqual(['local:s-kept']);
 });

@@ -296,6 +296,7 @@ const claude = await cindy.host.call('cindy_helper', 'get_subscription_usage', {
 参数和执行位置沿用原工具；插件没有当前任务，不能用 `bindToCurrentSession:true`，
 需要绑定时显式传 `targetSessionId`。运行记录由 `schedule_list_runs({scheduleId})` 读取。
 调用使用整体安装授予的 `scheduler` 声明和 Host 业务准入；回执不明时先查询，不自动重试写操作。
+在工具调用处理函数（`tool-call`）内收尾调用 `schedule_delete` / `schedule_pause` 时，可传第 4 个参数 `{ callId }` 精确绑定当前在途调用，让宿主仅豁免发起方这一轮 run 不被中断；卡片或面板的手动停止不要传 `callId`。
 
 没有已批准 `node` 能力的插件，不支持提交或修改脚本、前置命令，以及运行或恢复已有脚本或前置命令的调度，
 统一返回 `UNSUPPORTED_CAPABILITY`，不提供额外确认放行。更新时也检查任务实际配置，不能通过只改 `recurring` 等字段重新激活脚本。

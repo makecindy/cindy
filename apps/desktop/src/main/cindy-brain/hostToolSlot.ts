@@ -79,6 +79,38 @@ function readRetainedOriginal(
     text: JSON.stringify({ ok: true, text: page.text, nextOffset: page.nextOffset, chars: page.chars }) }] };
 }
 
+const MAX_HOST_TOOL_CALL_ID_LEN = 128;
+
+/**
+ * Resolve the host-verified session ID(s) that may be exempted from abort when a
+ * plugin invokes `cindy_scheduler:schedule_delete` / `schedule_pause`.
+ *
+ * - When `callId` is present on the request, bind strictly to that single live
+ *   in-flight tool call for `pluginId` (no fallback if unknown/settled/foreign).
+ * - When `callId` is omitted (existing installed plugins such as `xd-feishu` and
+ *   `cindy-github`), refuse exemption during a fresh host-observed panel gesture
+ *   and exclude any session currently executing a manual `card-action`.
+ */
+export function resolvePendingGhostCallSessionIds(
+  pluginId: string,
+  callId: string | undefined,
+  ports: {
+    pendingCallSessionIdFor(ghostId: string, callId: string): string | null;
+    pendingCallSessionIdsFor(ghostId: string): readonly string[];
+    hasActiveUserGesture?(ghostId: string): boolean;
+    isSessionCardActionBusy?(sessionId: string): boolean;
+  },
+): string[] {
+  if (callId !== undefined) {
+    const sessionId = ports.pendingCallSessionIdFor(pluginId, callId);
+    return sessionId ? [sessionId] : [];
+  }
+  if (ports.hasActiveUserGesture?.(pluginId)) return [];
+  return ports.pendingCallSessionIdsFor(pluginId).filter(
+    (sessionId) => !ports.isSessionCardActionBusy?.(sessionId),
+  );
+}
+
 /** Both logic pages and Node workers enter here with a Host-verified installation identity. */
 export async function handlePluginHostToolRequest(id: string, payload: unknown, pageCurrent: () => boolean, ports: PluginHostToolPorts) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return fail('INVALID_PARAMS');
@@ -87,7 +119,9 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
   const lifecycleCall = raw.server === LIFECYCLE_SERVER;
   if (raw.type !== 'host-tool-request' || typeof raw.server !== 'string' || typeof raw.tool !== 'string'
     || (!lifecycleCall && !TOOL_NAME_PATTERN.test(raw.tool))
-    || !raw.args || typeof raw.args !== 'object' || Array.isArray(raw.args)) return fail('INVALID_PARAMS');
+    || !raw.args || typeof raw.args !== 'object' || Array.isArray(raw.args)
+    || (raw.callId !== undefined && (typeof raw.callId !== 'string' || raw.callId.length === 0 || raw.callId.length > MAX_HOST_TOOL_CALL_ID_LEN))) return fail('INVALID_PARAMS');
+  const callId = raw.callId;
   // Plugin management, owner input, app updates and feedback are outside this entry.
   if (raw.server !== 'cindy_helper' && raw.server !== 'cindy_scheduler' && !lifecycleCall && !Object.hasOwn(SERVICE_GROUPS, raw.server ?? '')) return fail('PERMISSION_DENIED');
   const server = raw.server, tool = raw.tool;
@@ -124,7 +158,11 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
       if (!installationCurrent() || !hasPluginHostToolGroupApproval(ports.getGhost(id), group))
         throw new Error('PERMISSION_DENIED');
     };
-    const result = await runPluginHostToolCall({ caller, server, tool: definition.name, argsJson, assertCurrent, assertDeliveryCurrent }, () => runtime.call(definition.name, args));
+    const result = await runPluginHostToolCall({
+      caller, server, tool: definition.name, argsJson,
+      ...(callId !== undefined ? { callId } : {}),
+      assertCurrent, assertDeliveryCurrent,
+    }, () => runtime.call(definition.name, args));
     closeStarted = true;
     await runtime.close();
     // Cleanup is an async boundary too; old-owner data must not escape it.

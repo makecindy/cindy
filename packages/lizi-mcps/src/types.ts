@@ -313,6 +313,13 @@ export interface SchedulerMcpDeps {
   /** Host approval snapshot for the current schedule mutation, if one exists. */
   getApprovedScheduleGuard?: () => import('@cindy/maker-scheduler').ScheduleMutationGuard | undefined;
   /**
+   * Host-attested session IDs currently awaiting an in-flight tool call into the
+   * calling plugin. Used only by `schedule_delete` / `schedule_pause` so a plugin
+   * finishing or pausing its own schedule inside a scheduled run does not abort
+   * the run blocked waiting for that plugin tool call to return.
+   */
+  getPluginPendingCallSessionIds?: (pluginId: string) => readonly string[];
+  /**
    * 同账号其它电脑上的定时任务(host 注入,desktop 经既有 `maker:schedule:*` 远程控制通道)。
    * 缺省 = host 未接 → 工具的 `device` 只接受 local,其它值返 REMOTE_UNSUPPORTED。
    */
@@ -333,6 +340,9 @@ export interface SchedulerMcpDeps {
     lastReceivedAt?: number;
     received: number;
     ignored: number;
+    dispatched?: number;
+    maxRuns?: number;
+    limitReachedAt?: number;
     connected?: boolean;
     problem?: string;
     quotaLimit?: number;

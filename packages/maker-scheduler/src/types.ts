@@ -174,10 +174,15 @@ export interface ScheduleWebhookTrigger {
   events?: string[];
   /** 发送方：预设及是否签名，或自定义格式。缺省等于 GitHub 预设并签名。 */
   source?: ScheduleWebhookSource;
+  /** 事件触发次数熔断上限（1–1000）。累计派发满该次数后自动暂停调度；缺省表示不限。 */
+  maxRuns?: number;
 }
 
-/** 写入时不接受 endpointId：新开启由引擎生成，已开启则沿用。 */
-export type ScheduleWebhookTriggerInput = Omit<ScheduleWebhookTrigger, 'endpointId'> & { endpointId?: string };
+/** 写入时不接受 endpointId：新开启由引擎生成，已开启则沿用。maxRuns 省略保留，null 清除。 */
+export type ScheduleWebhookTriggerInput = Omit<ScheduleWebhookTrigger, 'endpointId' | 'maxRuns'> & {
+  endpointId?: string;
+  maxRuns?: number | null;
+};
 
 /** 只含路由所需的扁平元数据；请求正文不落盘，任务需要细节时自行查询。 */
 export interface ScheduleWebhookEvent {
@@ -253,11 +258,22 @@ export type PreRunHookRunStatus = 'passed' | 'skipped' | 'failed' | 'timed_out' 
 /** 前置检查对本轮任务的最终判定。 */
 export type PreRunHookDecision = 'run' | 'skip' | 'block';
 
+export interface PluginAutomationHostCheck {
+  reason: 'HOST_VERIFIED' | 'HOST_NOT_SELECTED' | 'HOST_MISMATCH' | 'HOST_UNAVAILABLE' | 'HOST_LEASE_DENIED'
+    | 'HOST_EXECUTION_TARGET_INVALID' | 'HOST_CONTEXT_CHANGED';
+  attemptedDeviceId?: string;
+  selectedDeviceName?: string | null;
+  /** This check ran without a hook script. */
+  hostOnly?: true;
+}
+
 /**
  * 单轮前置检查的结构化结果。它独立于 agent 的 resultText：检查可能在创建 session
  * 之前就失败，也可能通过后继续得到正常的 agent 结果。
  */
 export interface PreRunHookRunResult {
+  /** Structured details from this run's plugin automation host check. */
+  automationHost?: PluginAutomationHostCheck;
   /** Explicit successful check, including a healthy no-work skip. Optional for old hooks. */
   checkSucceeded?: true;
   /** Transient auto-retrying precheck failure suppressed within its grace window (born read, no notify/bump). */

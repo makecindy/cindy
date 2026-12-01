@@ -1,4 +1,6 @@
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
+import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
+import { companionWallpaperKey } from '@/theme/wallpaper';
 import type { ScrollViewInstance } from 'react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
@@ -26,6 +28,7 @@ import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
 import { useTaskListBack } from '@/utils/useTaskListBack';
 import { BOT_GROUP_MESSAGE_AVATAR_SIZE } from './BotGroupAvatars';
 import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
+import { ChatMediaTintColor } from './ChatMediaTint';
 import { BotGroupMarkdownText, BotGroupUserText } from './BotGroupMessageText';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { MarkdownBody } from './MessageRenderer';
@@ -64,6 +67,7 @@ type Notice = 'noTargets' | 'devicesFailed' | null;
 export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, title }: {
   actorId: string; botId: string; deviceId: string; deviceName: string; title: string;
 }) {
+  useFocusedCompanionWallpaper(companionWallpaperKey(botId, deviceId, true));
   const { t } = useTranslation();
   const { colors } = useTheme();
   const { width, barEdge } = useAdaptiveWindow();
@@ -305,7 +309,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
           onPress={() => { void openPicker(); }} />
       </CompanionCardActions>}
     </View>
-    {timeline}
+    <ChatMediaTintColor.Provider value={colors.textPrimary}>{timeline}</ChatMediaTintColor.Provider>
     {openMedia ? <ImageLightbox images={gallery} initialUrl={openMedia.media.url}
       onClose={() => setOpenMedia(null)} onResolveRemoteMedia={noRemoteMedia} /> : null}
     <View style={styles.footer} testID="cloudCompanion.composerHint">

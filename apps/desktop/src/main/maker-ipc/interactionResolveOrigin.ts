@@ -52,4 +52,15 @@ export function assertResolveInteractionOrigin(
       'plugin setup actions must be completed on the controlled Desktop',
     );
   }
+  if (kind === 'ask_user_question') {
+    const record = decision as Record<string, unknown>;
+    const hasAttachments = Array.isArray(record.attachments) && record.attachments.length > 0;
+    const hasCallerImages = record.images !== undefined;
+    if (hasAttachments || hasCallerImages) {
+      throwIpcError(
+        'PERMISSION_DENIED',
+        'question image attachments are only supported on the local Desktop',
+      );
+    }
+  }
 }

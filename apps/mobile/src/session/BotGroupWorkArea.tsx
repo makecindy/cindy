@@ -2,7 +2,7 @@ import { type ReactNode, useCallback, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { useTranslation } from 'react-i18next';
-import { canStopBotGroupSpeaker, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
+import { canStopBotGroupSpeaker, type BotGroupRemoteChatData, type BotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
 import { interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import { useAuth } from '@/auth/AuthContext';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
@@ -94,10 +94,17 @@ export function BotGroupWorkArea({ group, deviceId, online, identityFor, onMenti
   const canStopMine = group.round.canStop !== false && executionSpeakers.some(speaker => canStopBotGroupSpeaker(group, speaker));
   const controlSpeaker = canStopMine ? [...executionSpeakers].reverse().find(speaker => canStopBotGroupSpeaker(group, speaker)) : undefined;
   const stopControl = online && onStop && canStopMine ? stopButton(() => { void onStop(); }) : null;
+  const targetOf = (speaker: BotGroupSpeaker) => speaker.executionId && resolved?.scope === scope ? resolved.targets.get(speaker.executionId) : undefined;
+  const laneOf = (speaker: BotGroupSpeaker) => group.members.find(member => member.botId === speaker.botId)?.isOwned === false ? null
+    : speaker.sessionId ?? targetOf(speaker)?.sessionId ?? null;
+  const revealsOf = (speaker: BotGroupSpeaker) => speaker.isSelfRequested === true || !group.serverBacked && !speaker.executionId;
+  // Several of my teammates at once: only the newest run opens by itself (bot-group-chat.md「群里显示什么」第 3 条).
+  const openOnItsOwn = speakers.filter(speaker => laneOf(speaker) && revealsOf(speaker) && speaker.executionStatus !== 'queued')
+    .reduce<BotGroupSpeaker | undefined>((newest, speaker) => !newest || (speaker.startedAt ?? 0) >= (newest.startedAt ?? 0) ? speaker : newest, undefined);
   const rows: BotGroupWorkRow[] = speakers.flatMap((speaker) => {
         const member = group.members.find(member => member.botId === speaker.botId);
         if (!member) return [];
-        const target = speaker.executionId && resolved?.scope === scope ? resolved.targets.get(speaker.executionId) : undefined;
+        const target = targetOf(speaker);
         const host = target?.deviceId ?? deviceId;
         const plan = speaker.activity === 'step' ? group.plans?.find(plan => plan.status === 'running' && plan.kind !== 'talk'
           && plan.steps.some(step => step.position === plan.currentStep && step.status === 'running' && step.botId === speaker.botId
@@ -114,10 +121,10 @@ export function BotGroupWorkArea({ group, deviceId, online, identityFor, onMenti
         return [{ key, executionId: speaker.executionId, sourceMessageId: speaker.sourceMessageId, startedAt: speaker.startedAt, timelineAt: speaker.timelineAt, node: <BotGroupSpeakerRow key={key}
           deviceId={host} online={speakerOnline}
           avatar={<BotGroupAuthorAvatar style={styles.avatar} deviceId={host} identity={speakerIdentity} online={speakerOnline} member={member} onMention={onMentionBot} />}
-          identity={speakerIdentity} sessionId={member.isOwned === false ? null : speaker.sessionId ?? target?.sessionId ?? null}
+          identity={speakerIdentity} sessionId={laneOf(speaker)} autoExpand={speaker === openOnItsOwn}
           executionId={speaker.executionId} inputClientId={target ? target.inputClientId : speaker.inputClientId} startedAt={speaker.startedAt} groupId={group.id}
           workStep={plan && step ? { position: step.position + 1, total: plan.steps.length, task: step.task } : undefined}
-          revealWaiting={speaker.isSelfRequested === true || !group.serverBacked && !speaker.executionId} footer={speaker === controlSpeaker ? stopControl : undefined}
+          revealWaiting={revealsOf(speaker)} footer={speaker === controlSpeaker ? stopControl : undefined}
           activity={speaker.activity} executionStatus={speaker.executionStatus} stopping={speaker.stopping} onError={onError} /> }];
       });
   return children ? children(rows) : <View testID="botGroup.work" style={styles.container}>{rows.map(row => row.node)}</View>;

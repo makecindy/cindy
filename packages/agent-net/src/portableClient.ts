@@ -183,7 +183,7 @@ export class PortableAgentNetClient implements SocketClient {
         && c.networkId === this.certificate.networkId && c.subject === this.certificate.subject;
     }) && delegations.every(delegation => this.options.verifyDelegation?.(this.rootPublicKey, delegation)
       && delegation.networkId === this.certificate.networkId && delegationVisibleTo(delegation, this.identity, this.delegation))
-      && requests.length <= 128 && (!this.delegation || requests.length === 0)
+      && requests.length <= 512 && (!this.delegation || requests.length === 0)
       && requests.every(request => delegationRequestPolicyValid(request, this.certificate));
   }
   /**
@@ -536,7 +536,8 @@ class PortableUplink extends SocketEvents implements SocketUplink {
   }
   presence(remoteControlEnabled: boolean, capabilities: readonly string[], metadata: import('@cindy/agent-net-protocol').DeviceMetadata = {}): void {
     if (!this.closed && this.ws.readyState === 1) this.ws.send(JSON.stringify({ type: 'presence', remoteControlEnabled, capabilities,
-      platform: metadata.platform, app: metadata.app, appVersion: metadata.appVersion, busy: metadata.busy, deviceName: metadata.deviceName }));
+      platform: metadata.platform, app: metadata.app, appVersion: metadata.appVersion, busy: metadata.busy, deviceName: metadata.deviceName,
+      ...(typeof metadata.remoteDesktopEnabled === 'boolean' ? { remoteDesktopEnabled: metadata.remoteDesktopEnabled } : {}) }));
   }
   close(): void {
     this.clearProbe();

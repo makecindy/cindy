@@ -9,8 +9,8 @@
    - Registered in `REMOTE_INVOKE_ALLOWLIST` (same-account controllers only; explicitly excluded from `SHARED_TASK_INVOKE_ALLOWLIST` and `PROVIDER_SHARE_INVOKE_ALLOWLIST`).
    - Request payload is a single tagged object (`RemoteVoiceCallRequest`) with `op` in:
      - `probe`: `{ op: 'probe', botId, sessionId }`
-     - `get-settings`: `{ op: 'get-settings', botId }` (returns desktop-hosted available realtime models—including Cindy AI `cindy/realtime`, `cindy/realtime-pro`, and local BYOK models—with system voices, current/previous selection, and resolved default; zero secrets)
-     - `set-settings`: `{ op: 'set-settings', botId, selection: RemoteVoiceCallSelection | null }` (validates companion ownership and desktop connection eligibility before persisting and returning refreshed settings)
+     - `get-settings`: `{ op: 'get-settings', botId }` (returns desktop-hosted available realtime models—including Cindy AI `cindy/realtime`, `cindy/realtime-pro`, and local BYOK models—with system voices, current/previous selection including optional OpenAI Realtime `speed`, and resolved default; zero secrets)
+     - `set-settings`: `{ op: 'set-settings', botId, selection: RemoteVoiceCallSelection | null }` (validates companion ownership, optional OpenAI Realtime `speed` within `0.25–1.5`, and desktop connection eligibility before persisting and returning refreshed settings; older mobile clients omitting `speed` stay compatible and use Desktop's default)
      - `start`: `{ op: 'start', callId, botId, sessionId, locale? }`
      - `audio`: `{ op: 'audio', callId, inputGeneration, pcmBase64 }` (base64 PCM16 mono 16 kHz, bounded to `REMOTE_VOICE_CALL_AUDIO_MAX_BYTES = 32_000`)
      - `set-muted`: `{ op: 'set-muted', callId, muted }`
@@ -42,4 +42,5 @@
 ## Cold-Update Boundary & Rollout Order
 
 - Native full-duplex AEC capture and 24 kHz streaming playback live in `apps/mobile/modules/xdt-mobile-realtime-audio` (iOS & Android) and therefore require a native app store / build update (cold update). JS OTA bundles check `isMobileVoiceCallAudioSupported()` at runtime and degrade cleanly on older native binaries.
+- CarPlay-enabled iOS builds (`CINDY_MOBILE_CARPLAY=1`) reuse the exact same `device-link:voice:call` / `device-link:voice:call:event` wire protocol and `local-db:bots:get` canonical-session lookup with zero additional wire channels or Desktop/Host changes. `XdtMobileRealtimeAudioModule.swift` adds an optional `allowBackground` start flag plus dynamic `setAllowBackground(allow)` honored only when `voiceProcessing` is enabled (so ordinary dictation and non-CarPlay phone calls remain foreground-only while active CarPlay calls—and phone calls while CarPlay is connected—continue across iPhone screen lock), scopes `VoiceProcessingIO` / `.voiceChat` fallbacks to CarPlay / `.carAudio` routes, and pauses/resumes across brief `.began` → `.ended(.shouldResume)` `AVAudioSession` interruptions with monotonic chunk indexing.
 - Rollout order: Desktop Host and Mobile can ship independently in either order; full functionality activates once both sides (and a full-duplex Mobile native build) are installed. No self-hosted relay upgrade is required.

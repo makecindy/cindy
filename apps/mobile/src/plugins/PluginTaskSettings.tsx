@@ -53,9 +53,11 @@ import { invokePlugin } from "./pluginClient";
 export function PluginTaskSettings({
   deviceId,
   pluginId,
+  pushRefreshActive = true,
 }: {
   deviceId: string;
   pluginId: string;
+  pushRefreshActive?: boolean;
 }) {
   const { t } = useTranslation(),
     { invoke } = useDeviceLink(),
@@ -119,7 +121,7 @@ export function PluginTaskSettings({
       : config?.agentKind === "codex" || config?.agentKind === "pi"
         ? config.agentKind
         : "codex";
-  const pluginEngines = usePluginEngines(maker, deviceId, picker || isAcpConfig);
+  const pluginEngines = usePluginEngines(maker, deviceId, picker || isAcpConfig, pushRefreshActive);
   useEffect(() => {
     let cancelled = false;
     if (!picker) return;
