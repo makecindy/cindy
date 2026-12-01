@@ -1,0 +1,457 @@
+export interface LinuxEwmhProcessSnapshotEntry {
+  pid: number;
+  parent_pid?: number;
+  name?: string;
+  command?: string;
+  cwd?: string;
+  executable?: string;
+}
+
+export interface LinuxEwmhProcessSnapshotResult {
+  available: boolean;
+  processes: Map<number, LinuxEwmhProcessSnapshotEntry>;
+}
+
+export const LINUX_X11_EWMH_FALLBACK_SOURCE = 'xdmaker_linux_x11_ewmh_fallback';
+export const LINUX_X11_EWMH_PYTHON_PATH = '/usr/bin/python3';
+export const LINUX_X11_EWMH_TIMEOUT_MS = 4_000;
+
+export interface LinuxX11EwmhFallbackSnapshot {
+  windows: Record<string, unknown>[];
+  processSnapshot: LinuxEwmhProcessSnapshotResult;
+}
+
+const LOCAL_X11_DISPLAY_RE = /^:([0-9]{1,5})(?:\.[0-9]{1,2})?$/;
+
+/** True only for a local Linux X11 session (never Wayland, XWayland, or remote TCP DISPLAY). */
+export function isLinuxX11EwmhSession(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (platform !== 'linux') return false;
+  if (env.WAYLAND_DISPLAY || env.XDG_SESSION_TYPE === 'wayland') return false;
+  return LOCAL_X11_DISPLAY_RE.test(env.DISPLAY ?? '');
+}
+
+/**
+ * Self-contained Python 3 EWMH + /proc snapshot script.
+ *
+ * Uses ctypes against system libX11.so.6 (no xdotool/wmctrl/xprop dependency),
+ * verifies the local X11 Unix socket before opening DISPLAY, installs a non-fatal
+ * X error handler for disappearing windows, and reads /proc/<pid> metadata.
+ * Supports `--self-test` for standalone syntax and unit verification.
+ */
+export const LINUX_X11_EWMH_SNAPSHOT_SCRIPT = String.raw`
+import ctypes
+import json
+import os
+import re
+import stat
+import sys
+
+MAX_WINDOWS = 256
+MAX_TITLE_CHARS = 512
+MAX_CMDLINE_CHARS = 2048
+LOCAL_DISPLAY_RE = re.compile(r"^:([0-9]{1,5})(?:\.[0-9]{1,2})?$")
+
+
+def parse_proc_stat_ppid(stat_text):
+    end = stat_text.rfind(")")
+    if end < 0:
+        return None
+    fields = stat_text[end + 1 :].strip().split()
+    if len(fields) < 2:
+        return None
+    try:
+        ppid = int(fields[1])
+        return ppid if ppid > 0 else None
+    except ValueError:
+        return None
+
+
+def parse_wm_class(raw_bytes):
+    if not raw_bytes:
+        return None
+    parts = [p.decode("utf-8", "replace").strip() for p in raw_bytes.split(b"\x00") if p]
+    if not parts:
+        return None
+    return ".".join(parts[:2])[:256]
+
+
+def read_proc_info(pid):
+    base = f"/proc/{pid}"
+    info = {
+        "ProcessId": pid,
+        "ParentProcessId": None,
+        "Name": None,
+        "CommandLine": None,
+        "ExecutablePath": None,
+        "Cwd": None,
+    }
+    try:
+        with open(f"{base}/comm", "r", encoding="utf-8", errors="replace") as fh:
+            name = fh.read().strip()
+            if name:
+                info["Name"] = name[:256]
+    except OSError:
+        pass
+    try:
+        with open(f"{base}/cmdline", "rb") as fh:
+            raw = fh.read(MAX_CMDLINE_CHARS * 2)
+        parts = [p.decode("utf-8", "replace") for p in raw.split(b"\x00") if p]
+        if parts:
+            info["CommandLine"] = " ".join(parts)[:MAX_CMDLINE_CHARS]
+    except OSError:
+        pass
+    try:
+        info["ExecutablePath"] = os.readlink(f"{base}/exe")[:1024]
+    except OSError:
+        pass
+    try:
+        info["Cwd"] = os.readlink(f"{base}/cwd")[:1024]
+    except OSError:
+        pass
+    try:
+        with open(f"{base}/stat", "r", encoding="utf-8", errors="replace") as fh:
+            info["ParentProcessId"] = parse_proc_stat_ppid(fh.read())
+    except OSError:
+        pass
+    return info
+
+
+class XWindowAttributes(ctypes.Structure):
+    _fields_ = [
+        ("x", ctypes.c_int),
+        ("y", ctypes.c_int),
+        ("width", ctypes.c_int),
+        ("height", ctypes.c_int),
+        ("border_width", ctypes.c_int),
+        ("depth", ctypes.c_int),
+        ("visual", ctypes.c_void_p),
+        ("root", ctypes.c_ulong),
+        ("c_class", ctypes.c_int),
+        ("bit_gravity", ctypes.c_int),
+        ("win_gravity", ctypes.c_int),
+        ("backing_store", ctypes.c_int),
+        ("backing_planes", ctypes.c_ulong),
+        ("backing_pixel", ctypes.c_ulong),
+        ("save_under", ctypes.c_int),
+        ("colormap", ctypes.c_ulong),
+        ("map_installed", ctypes.c_int),
+        ("map_state", ctypes.c_int),
+        ("all_event_masks", ctypes.c_long),
+        ("your_event_mask", ctypes.c_long),
+        ("do_not_propagate_mask", ctypes.c_long),
+        ("override_redirect", ctypes.c_int),
+        ("screen", ctypes.c_void_p),
+    ]
+
+
+def collect_snapshot():
+    if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE") == "wayland":
+        raise RuntimeError("Wayland session rejected for X11 EWMH fallback")
+    display_env = os.environ.get("DISPLAY", "")
+    match = LOCAL_DISPLAY_RE.match(display_env)
+    if not match:
+        raise RuntimeError("Local X11 DISPLAY required")
+    socket_path = f"/tmp/.X11-unix/X{int(match.group(1))}"
+    st = os.stat(socket_path)
+    if not stat.S_ISSOCK(st.st_mode):
+        raise RuntimeError("X11 socket missing")
+
+    x11 = ctypes.CDLL("libX11.so.6")
+    XErrorHandler = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+    _handler = XErrorHandler(lambda _d, _e: 0)
+    x11.XSetErrorHandler.argtypes = [XErrorHandler]
+    x11.XSetErrorHandler.restype = ctypes.c_void_p
+    x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+    x11.XDefaultRootWindow.restype = ctypes.c_ulong
+    x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+    x11.XInternAtom.restype = ctypes.c_ulong
+    x11.XGetWindowProperty.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+        ctypes.c_long,
+        ctypes.c_long,
+        ctypes.c_int,
+        ctypes.c_ulong,
+        ctypes.POINTER(ctypes.c_ulong),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_ulong),
+        ctypes.POINTER(ctypes.c_ulong),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    x11.XGetWindowProperty.restype = ctypes.c_int
+    x11.XFree.argtypes = [ctypes.c_void_p]
+    x11.XGetWindowAttributes.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.POINTER(XWindowAttributes),
+    ]
+    x11.XGetWindowAttributes.restype = ctypes.c_int
+    x11.XTranslateCoordinates.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_ulong),
+    ]
+    x11.XTranslateCoordinates.restype = ctypes.c_int
+
+    x11.XSetErrorHandler(_handler)
+    display = x11.XOpenDisplay(None)
+    if not display:
+        raise RuntimeError("Failed to open X11 display")
+
+    try:
+        root = x11.XDefaultRootWindow(display)
+        atom = lambda name: x11.XInternAtom(display, name.encode("ascii"), 0)
+        a_stacking = atom("_NET_CLIENT_LIST_STACKING")
+        a_clients = atom("_NET_CLIENT_LIST")
+        a_pid = atom("_NET_WM_PID")
+        a_net_name = atom("_NET_WM_NAME")
+        a_wm_name = atom("WM_NAME")
+        a_wm_class = atom("WM_CLASS")
+        a_wm_state = atom("_NET_WM_STATE")
+        a_state_hidden = atom("_NET_WM_STATE_HIDDEN")
+        a_utf8 = atom("UTF8_STRING")
+
+        def get_prop_raw(win, prop_atom, max_longs=4096):
+            actual_type = ctypes.c_ulong(0)
+            actual_format = ctypes.c_int(0)
+            nitems = ctypes.c_ulong(0)
+            bytes_after = ctypes.c_ulong(0)
+            prop_ptr = ctypes.c_void_p(0)
+            status = x11.XGetWindowProperty(
+                display,
+                win,
+                prop_atom,
+                0,
+                max_longs,
+                0,
+                0,  # AnyPropertyType
+                ctypes.byref(actual_type),
+                ctypes.byref(actual_format),
+                ctypes.byref(nitems),
+                ctypes.byref(bytes_after),
+                ctypes.byref(prop_ptr),
+            )
+            if status != 0 or not prop_ptr.value:
+                if prop_ptr.value:
+                    x11.XFree(prop_ptr)
+                return None, 0
+            try:
+                fmt = actual_format.value
+                count = nitems.value
+                if fmt == 32:
+                    arr = (ctypes.c_ulong * count).from_address(prop_ptr.value)
+                    return [int(arr[i]) for i in range(count)], 32
+                if fmt == 8:
+                    return ctypes.string_at(prop_ptr.value, count), 8
+                return None, fmt
+            finally:
+                x11.XFree(prop_ptr)
+
+        client_ids, _ = get_prop_raw(root, a_stacking, MAX_WINDOWS)
+        has_stacking = bool(client_ids)
+        if not client_ids:
+            client_ids, _ = get_prop_raw(root, a_clients, MAX_WINDOWS)
+        if not client_ids:
+            return {"Processes": [], "Windows": []}
+
+        windows = []
+        processes = {}
+        for idx, wid in enumerate(client_ids[:MAX_WINDOWS]):
+            pid_vals, _ = get_prop_raw(wid, a_pid, 4)
+            if not pid_vals or pid_vals[0] <= 0:
+                continue
+            pid = int(pid_vals[0])
+            attrs = XWindowAttributes()
+            if not x11.XGetWindowAttributes(display, wid, ctypes.byref(attrs)):
+                continue
+            rx = ctypes.c_int(0)
+            ry = ctypes.c_int(0)
+            child = ctypes.c_ulong(0)
+            if not x11.XTranslateCoordinates(
+                display, wid, root, 0, 0, ctypes.byref(rx), ctypes.byref(ry), ctypes.byref(child)
+            ):
+                continue
+
+            title_bytes, _ = get_prop_raw(wid, a_net_name, 1024)
+            if not isinstance(title_bytes, (bytes, bytearray)) or not title_bytes:
+                title_bytes, _ = get_prop_raw(wid, a_wm_name, 1024)
+            title = (
+                title_bytes.decode("utf-8", "replace")[:MAX_TITLE_CHARS]
+                if isinstance(title_bytes, (bytes, bytearray))
+                else ""
+            )
+
+            cls_bytes, _ = get_prop_raw(wid, a_wm_class, 256)
+            wm_class = parse_wm_class(cls_bytes) if isinstance(cls_bytes, (bytes, bytearray)) else None
+
+            states, _ = get_prop_raw(wid, a_wm_state, 64)
+            is_iconic = bool(states and a_state_hidden in states)
+            is_visible = attrs.map_state == 2
+            is_on_screen = bool(is_visible and not is_iconic and attrs.width > 0 and attrs.height > 0)
+
+            if pid not in processes:
+                processes[pid] = read_proc_info(pid)
+
+            windows.append(
+                {
+                    "WindowId": int(wid),
+                    "ProcessId": pid,
+                    "Title": title,
+                    "WmClass": wm_class,
+                    "Left": int(rx.value),
+                    "Top": int(ry.value),
+                    "Width": int(attrs.width),
+                    "Height": int(attrs.height),
+                    "ZIndex": idx if has_stacking else None,
+                    "IsVisible": is_visible,
+                    "IsIconic": is_iconic,
+                    "IsOnScreen": is_on_screen,
+                }
+            )
+
+        return {"Processes": list(processes.values()), "Windows": windows}
+    finally:
+        x11.XCloseDisplay(display)
+
+
+def self_test():
+    assert parse_proc_stat_ppid("1234 (my (app) name) S 567 1234 1234 0 -1") == 567
+    assert parse_proc_stat_ppid("bad") is None
+    assert parse_wm_class(b"Navigator\x00firefox\x00") == "Navigator.firefox"
+    assert parse_wm_class(b"") is None
+    assert LOCAL_DISPLAY_RE.match(":0") is not None
+    assert LOCAL_DISPLAY_RE.match(":12.0") is not None
+    assert LOCAL_DISPLAY_RE.match("192.168.1.1:0") is None
+    assert ctypes.sizeof(XWindowAttributes) >= 96
+    print("self-test ok")
+
+
+if __name__ == "__main__":
+    if "--self-test" in sys.argv[1:]:
+        self_test()
+    else:
+        print(json.dumps(collect_snapshot(), ensure_ascii=False))
+`;
+
+function objectValue(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+export function parseLinuxX11EwmhSnapshot(stdout: string): LinuxX11EwmhFallbackSnapshot {
+  const trimmed = stdout.trim();
+  if (!trimmed) {
+    throw new Error('Linux X11 EWMH fallback returned no output');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    throw new Error('Linux X11 EWMH fallback returned invalid JSON');
+  }
+  const root = objectValue(parsed);
+  if (!root) {
+    throw new Error('Linux X11 EWMH fallback returned an invalid payload');
+  }
+
+  const processRows = Array.isArray(root.Processes)
+    ? root.Processes
+    : root.Processes
+      ? [root.Processes]
+      : [];
+  const processEntries: LinuxEwmhProcessSnapshotEntry[] = [];
+  for (const row of processRows) {
+    const obj = objectValue(row);
+    if (!obj) continue;
+    const pid = Number(obj.ProcessId);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    const parentPid = Number(obj.ParentProcessId);
+    processEntries.push({
+      pid,
+      ...(Number.isInteger(parentPid) && parentPid > 0 ? { parent_pid: parentPid } : {}),
+      ...(typeof obj.Name === 'string' && obj.Name.length > 0 ? { name: obj.Name } : {}),
+      ...(typeof obj.CommandLine === 'string' && obj.CommandLine.length > 0
+        ? { command: obj.CommandLine }
+        : {}),
+      ...(typeof obj.ExecutablePath === 'string' && obj.ExecutablePath.length > 0
+        ? { executable: obj.ExecutablePath }
+        : {}),
+      ...(typeof obj.Cwd === 'string' && obj.Cwd.length > 0 ? { cwd: obj.Cwd } : {}),
+    });
+  }
+  const processes = new Map(processEntries.map((entry) => [entry.pid, entry]));
+
+  const windowRows = Array.isArray(root.Windows)
+    ? root.Windows
+    : root.Windows
+      ? [root.Windows]
+      : [];
+  const windows: Record<string, unknown>[] = [];
+  for (const row of windowRows) {
+    const obj = objectValue(row);
+    if (!obj) continue;
+    const windowId = Number(obj.WindowId);
+    const pid = Number(obj.ProcessId);
+    const left = Number(obj.Left);
+    const top = Number(obj.Top);
+    const width = Number(obj.Width);
+    const height = Number(obj.Height);
+    if (
+      !Number.isSafeInteger(windowId) ||
+      windowId < 0 ||
+      !Number.isInteger(pid) ||
+      pid <= 0 ||
+      !Number.isFinite(left) ||
+      !Number.isFinite(top) ||
+      !Number.isFinite(width) ||
+      !Number.isFinite(height)
+    ) {
+      continue;
+    }
+    const processInfo = processes.get(pid);
+    const wmClass = typeof obj.WmClass === 'string' && obj.WmClass.length > 0 ? obj.WmClass : undefined;
+    const fallbackClassApp = wmClass?.split('.').at(-1) || wmClass;
+    const zIndex =
+      typeof obj.ZIndex === 'number' && Number.isInteger(obj.ZIndex) ? obj.ZIndex : null;
+    windows.push({
+      window_id: windowId,
+      pid,
+      app_name: processInfo?.name ?? fallbackClassApp ?? `pid:${pid}`,
+      title: typeof obj.Title === 'string' ? obj.Title : '',
+      ...(wmClass ? { wm_class: wmClass } : {}),
+      z_index: zIndex,
+      bounds: {
+        x: left,
+        y: top,
+        width,
+        height,
+      },
+      is_visible: obj.IsVisible === true,
+      is_minimized: obj.IsIconic === true,
+      is_on_screen: obj.IsOnScreen === true,
+      source: LINUX_X11_EWMH_FALLBACK_SOURCE,
+      accessibility_unavailable: true,
+    });
+  }
+
+  return {
+    windows,
+    processSnapshot: {
+      available: true,
+      processes,
+    },
+  };
+}
