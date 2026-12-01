@@ -8430,6 +8430,122 @@
         "switch-session-9": {
           "label": "9번째 세션으로 이동",
           "description": "사이드바에 표시된 9번째 세션으로 이동합니다"
+        },
+        "command-palette": {
+          "label": "명령 팔레트 열기",
+          "description": "작업을 빠르게 찾거나 명령을 실행합니다(> 입력 시 명령만 표시)"
+        },
+        "command-palette-commands": {
+          "label": "명령 실행",
+          "description": "명령 모드로 명령 팔레트를 바로 엽니다"
+        },
+        "search-tasks": {
+          "label": "작업 검색",
+          "description": "사이드바 작업 검색창을 열고 포커스합니다"
+        },
+        "toggle-inbox": {
+          "label": "받은 편지함 전환",
+          "description": "사이드바를 작업 받은 편지함과 전체 작업 목록 사이에서 전환합니다"
+        },
+        "session-prev": {
+          "label": "목록의 이전 작업",
+          "description": "사이드바 목록에서 바로 위 작업으로 이동합니다"
+        },
+        "session-next": {
+          "label": "목록의 다음 작업",
+          "description": "사이드바 목록에서 바로 아래 작업으로 이동합니다"
+        },
+        "session-next-attention": {
+          "label": "다음 확인 필요 작업으로 이동",
+          "description": "읽지 않은 결과나 확인 대기 중인 다음 작업으로 이동합니다"
+        },
+        "shortcut-cheatsheet": {
+          "label": "단축키 요약 보기",
+          "description": "현재 활성 단축키를 한눈에 볼 수 있는 오버레이를 엽니다"
+        },
+        "archive-or-complete-task": {
+          "label": "작업 보관 / 완료",
+          "description": "받은 편지함에서는 완료 처리하고, 일반 목록에서는 현재 작업을 보관합니다"
+        },
+        "snooze-task": {
+          "label": "다시 알림",
+          "description": "다시 알림 시간을 지정해 받은 편지함에서 잠시 숨깁니다"
+        },
+        "edit-task-tags": {
+          "label": "작업 태그 편집",
+          "description": "현재 작업의 태그 편집기를 엽니다"
+        },
+        "delete-task": {
+          "label": "작업 삭제",
+          "description": "확인 후 현재 작업을 삭제합니다"
+        },
+        "toggle-task-pin": {
+          "label": "고정 전환",
+          "description": "현재 작업의 상단 고정을 켜거나 끕니다"
+        },
+        "rename-task": {
+          "label": "작업 이름 바꾸기",
+          "description": "상단 제목 표시줄에서 현재 작업 이름을 바로 편집합니다"
+        },
+        "toggle-task-mute": {
+          "label": "알림 음소거 전환",
+          "description": "현재 작업의 알림 수신 여부를 전환합니다"
+        },
+        "fork-task": {
+          "label": "새 작업에서 계속",
+          "description": "현재 작업에서 분기해 새 작업을 만듭니다"
+        },
+        "copy-conversation-markdown": {
+          "label": "대화를 Markdown으로 복사",
+          "description": "현재 작업 대화를 Markdown 형식으로 복사합니다"
+        },
+        "open-task-new-window": {
+          "label": "새 창에서 작업 열기",
+          "description": "현재 작업을 별도 데스크톱 창으로 엽니다"
+        },
+        "focus-composer": {
+          "label": "메시지 입력창 포커스",
+          "description": "커서를 메시지 입력창으로 이동합니다"
+        },
+        "open-model-picker": {
+          "label": "모델 전환",
+          "description": "입력창의 모델 선택 패널을 열거나 닫습니다"
+        },
+        "toggle-plan-mode": {
+          "label": "Plan 모드 전환",
+          "description": "현재 입력창에서 Plan 모드를 켜거나 끕니다"
+        },
+        "toggle-fast-mode": {
+          "label": "Fast 모드 전환",
+          "description": "현재 입력창에서 Fast 모드를 켜거나 끕니다"
+        },
+        "increase-reasoning-effort": {
+          "label": "추론 강도 높이기",
+          "description": "현재 입력창의 추론 강도를 한 단계 높입니다"
+        },
+        "decrease-reasoning-effort": {
+          "label": "추론 강도 낮추기",
+          "description": "현재 입력창의 추론 강도를 한 단계 낮춥니다"
+        },
+        "toggle-right-sidebar": {
+          "label": "오른쪽 사이드바 전환",
+          "description": "오른쪽 도구 패널을 표시하거나 숨깁니다"
+        },
+        "toggle-review-tab": {
+          "label": "리뷰 패널 전환",
+          "description": "오른쪽 사이드바의 Git 변경 리뷰 탭을 열거나 닫습니다"
+        },
+        "open-file-browser": {
+          "label": "파일 브라우저 전환",
+          "description": "현재 작업 대화와 작업 공간 파일 브라우저 사이를 전환합니다"
+        },
+        "switch-split-pane": {
+          "label": "분할 창 전환",
+          "description": "여러 작업이 분할되어 있을 때 다음 창으로 포커스를 옮깁니다"
+        },
+        "open-browser-tab": {
+          "label": "브라우저 탭 열기",
+          "description": "오른쪽 사이드바에 새 내장 브라우저 탭을 엽니다"
         }
       },
       "none": "설정 안 됨",
@@ -8684,6 +8800,62 @@
             "error": "Cindy가 컨트롤러를 읽지 못해 다시 시도하고 있습니다.",
             "unavailable": "이 컴퓨터는 아직 컨트롤러를 읽을 수 없습니다."
           }
+        }
+      },
+      "subtitle": "단축키 배지를 클릭해 새 키 조합을 등록하세요.",
+      "subtitleWithCheatSheet": "단축키 배지를 클릭해 변경할 수 있습니다. 언제든지 {{shortcut}} 키로 단축키 모음을 확인하세요.",
+      "searchPlaceholder": "이름, 설명 또는 키로 검색…",
+      "clickToSet": "클릭하여 설정",
+      "clickToEdit": "클릭하여 단축키 변경",
+      "emptyFilter": "검색 또는 필터 조건에 맞는 단축키가 없습니다.",
+      "badges": {
+        "global": "전역",
+        "systemConvention": "시스템 기본"
+      },
+      "filter": {
+        "all": "전체",
+        "customized": "사용자 지정",
+        "customizedWithCount": "사용자 지정 ({{count}})",
+        "unset": "미설정",
+        "aria": "단축키 필터"
+      },
+      "groups": {
+        "navigation": "탐색 및 명령 팔레트",
+        "task": "작업 동작",
+        "composer": "입력창 및 모델",
+        "workspace": "작업 공간 및 패널",
+        "document": "문서 및 편집",
+        "browser": "내장 브라우저"
+      },
+      "conflictBar": {
+        "message": "“{{combo}}” 단축키가 이미 “{{name}}”에 할당되어 있습니다.",
+        "shortMessage": "{{name}}에서 사용 중",
+        "replace": "기존 할당 대체",
+        "rerecord": "다시 입력"
+      },
+      "yielded": {
+        "shortcut": "기존 “{{name}}” 설정과 충돌해 기본 키가 양보되었습니다. 클릭해 다시 지정할 수 있습니다.",
+        "voice": "음성 입력 단축키와 충돌해 기본 키가 양보되었습니다. 클릭해 다시 지정할 수 있습니다."
+      },
+      "quickSwitchRange": {
+        "label": "표시된 작업 1–9로 빠르게 전환",
+        "description": "보조 키를 길게 눌러 번호를 확인하고, 펼쳐서 각 슬롯을 수정하거나 해제할 수 있습니다",
+        "slot": "작업 {{index}}"
+      },
+      "compatibility": {
+        "title": "터미널 호환 및 관련 입력",
+        "goToSettings": "설정 열기",
+        "terminalPreferCtrl": {
+          "label": "내장 터미널에서 Ctrl 단축키 우선 사용",
+          "description": "터미널 포커스 시 Shell, Vim, Tmux의 Ctrl+B/C/E/K/N/F/R 키를 유지하고 Ctrl+`만 빠져나오는 키로 유지합니다."
+        },
+        "voiceInput": {
+          "label": "음성 입력 단축키",
+          "description": "음성 입력 설정에서 눌러서 말하기 및 받아쓰기 단축키를 구성합니다"
+        },
+        "messageSend": {
+          "label": "메시지 전송 단축키",
+          "description": "일반 설정에서 Enter 또는 조합 키 전송 방식을 선택합니다"
         }
       }
     },
@@ -24598,5 +24770,42 @@
     "review": "$t(macControlPermission.selectApp)\n앱 선택 옵션이 있으면 제어 대상을 지정한 앱으로 제한할 수 있습니다. Mac 전체 제어를 허용하면 모든 앱과 데이터에 접근할 수 있습니다. 동의한다면 각 항목을 읽고 확인한 뒤 창 하단에서 허용하세요.",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\n원격 키보드와 마우스는 Mac 전체를 조작하므로 Mac 전체 제어가 필요합니다. ＋로 추가할 때는 Override System Protections를 선택하고, 이미 목록에 있으면 ⓘ에서 Control Your Entire Mac and All Apps를 켜세요. 일부 앱만 허용하면 macOS가 원격 키보드와 마우스 입력을 모두 차단합니다. 허용하기 전에 macOS가 보여 주는 접근 범위를 확인하세요.",
     "chosenAppsOnly": "{{app}}은(는) 선택한 앱만 제어할 수 있어 macOS가 원격 키보드와 마우스 입력을 모두 차단합니다. 원격으로 제어하려면 System & App Protection Override에서 {{app}} 오른쪽의 ⓘ를 누르고 Control Your Entire Mac and All Apps를 켜세요."
+  },
+  "shortcuts": {
+    "palette": {
+      "title": "명령 팔레트",
+      "placeholder": "작업을 검색하거나 > 입력으로 명령 실행…",
+      "commandsPlaceholder": "실행할 명령 입력…",
+      "empty": "일치하는 작업이나 명령이 없습니다",
+      "completeTask": "현재 작업 완료",
+      "archiveTask": "현재 작업 보관",
+      "openShortcutSettings": "키보드 단축키 사용자 지정",
+      "openAutomations": "자동화 열기",
+      "openSkills": "스킬 열기",
+      "commandPrefixHint": "> 입력으로 명령 필터",
+      "footerNavigate": "이동",
+      "footerRun": "실행",
+      "footerClose": "닫기",
+      "sections": {
+        "tasks": "작업",
+        "commands": "명령"
+      }
+    },
+    "cheatsheet": {
+      "title": "키보드 단축키",
+      "customize": "단축키 설정",
+      "searchPlaceholder": "단축키 필터…",
+      "empty": "일치하는 단축키가 없습니다",
+      "hint": "미설정 명령은 검색하거나 설정 > 키보드 단축키에서 확인할 수 있습니다."
+    },
+    "toast": {
+      "taskCompleted": "작업을 완료로 표시했습니다",
+      "taskArchived": "작업을 보관했습니다",
+      "taskMarkedDone": "이번 라운드를 읽음으로 표시했습니다",
+      "undo": "실행 취소",
+      "noAttentionTasks": "확인이 필요한 작업이 없습니다",
+      "notificationsMuted": "이 작업의 알림을 음소거했습니다",
+      "notificationsUnmuted": "이 작업의 알림 음소거를 해제했습니다"
+    }
   }
 }

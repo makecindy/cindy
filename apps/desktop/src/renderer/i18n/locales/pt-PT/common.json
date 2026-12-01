@@ -8545,6 +8545,122 @@
         "switch-session-9": {
           "label": "Ir para a sessão 9",
           "description": "Ir para a 9.ª sessão visível na barra lateral"
+        },
+        "command-palette": {
+          "label": "Paleta de comandos",
+          "description": "Ir rapidamente para tarefas ou executar comandos; escreva > para ver só comandos"
+        },
+        "command-palette-commands": {
+          "label": "Executar comando",
+          "description": "Abrir a paleta de comandos diretamente no modo de comandos"
+        },
+        "search-tasks": {
+          "label": "Pesquisar tarefas",
+          "description": "Focar a caixa de pesquisa na barra lateral"
+        },
+        "toggle-inbox": {
+          "label": "Alternar caixa de entrada",
+          "description": "Alternar a barra lateral entre a caixa de entrada e a lista completa de tarefas"
+        },
+        "session-prev": {
+          "label": "Tarefa anterior na lista",
+          "description": "Selecionar a tarefa acima na barra lateral"
+        },
+        "session-next": {
+          "label": "Tarefa seguinte na lista",
+          "description": "Selecionar a tarefa abaixo na barra lateral"
+        },
+        "session-next-attention": {
+          "label": "Próxima tarefa pendente",
+          "description": "Ir para a próxima tarefa por ler ou a aguardar resposta"
+        },
+        "shortcut-cheatsheet": {
+          "label": "Guia rápido de atalhos",
+          "description": "Mostrar a lista rápida de todos os atalhos ativos"
+        },
+        "archive-or-complete-task": {
+          "label": "Arquivar ou concluir tarefa",
+          "description": "Conclui a tarefa na caixa de entrada ou arquiva na lista normal"
+        },
+        "snooze-task": {
+          "label": "Adiar tarefa",
+          "description": "Definir um lembrete para ocultar temporariamente da caixa de entrada"
+        },
+        "edit-task-tags": {
+          "label": "Editar etiquetas da tarefa",
+          "description": "Abrir o editor de etiquetas da tarefa atual"
+        },
+        "delete-task": {
+          "label": "Eliminar tarefa",
+          "description": "Eliminar a tarefa atual após confirmação"
+        },
+        "toggle-task-pin": {
+          "label": "Afixar ou desafixar tarefa",
+          "description": "Alternar se a tarefa atual fica afixada no topo da barra lateral"
+        },
+        "rename-task": {
+          "label": "Mudar nome da tarefa",
+          "description": "Editar o título da tarefa atual diretamente"
+        },
+        "toggle-task-mute": {
+          "label": "Silenciar ou reativar notificações",
+          "description": "Alternar os alertas de notificação da tarefa atual"
+        },
+        "fork-task": {
+          "label": "Continuar numa nova tarefa",
+          "description": "Criar uma nova tarefa a partir da atual"
+        },
+        "copy-conversation-markdown": {
+          "label": "Copiar conversa como Markdown",
+          "description": "Copiar o histórico da tarefa atual em Markdown"
+        },
+        "open-task-new-window": {
+          "label": "Abrir tarefa numa nova janela",
+          "description": "Abrir a tarefa atual numa janela separada"
+        },
+        "focus-composer": {
+          "label": "Focar caixa de mensagem",
+          "description": "Mover o foco do teclado de volta para o campo de mensagem"
+        },
+        "open-model-picker": {
+          "label": "Trocar modelo",
+          "description": "Abrir ou fechar o seletor de modelos"
+        },
+        "toggle-plan-mode": {
+          "label": "Alternar modo Plan",
+          "description": "Ativar ou desativar o modo Plan no campo atual"
+        },
+        "toggle-fast-mode": {
+          "label": "Alternar modo Rápido",
+          "description": "Ativar ou desativar o modo Rápido no campo atual"
+        },
+        "increase-reasoning-effort": {
+          "label": "Aumentar esforço de raciocínio",
+          "description": "Elevar o nível de raciocínio no campo atual"
+        },
+        "decrease-reasoning-effort": {
+          "label": "Reduzir esforço de raciocínio",
+          "description": "Reduzir o nível de raciocínio no campo atual"
+        },
+        "toggle-right-sidebar": {
+          "label": "Alternar painel direito",
+          "description": "Mostrar ou ocultar a barra lateral direita de ferramentas"
+        },
+        "toggle-review-tab": {
+          "label": "Alternar painel de revisão",
+          "description": "Abrir ou fechar o separador de revisão Git no painel direito"
+        },
+        "open-file-browser": {
+          "label": "Alternar explorador de ficheiros",
+          "description": "Alternar entre a conversa da tarefa e o explorador de ficheiros"
+        },
+        "switch-split-pane": {
+          "label": "Alternar painel dividido",
+          "description": "Mover o foco para o painel seguinte na vista dividida"
+        },
+        "open-browser-tab": {
+          "label": "Abrir separador do navegador",
+          "description": "Abrir um novo separador no navegador integrado"
         }
       },
       "none": "Não definido",
@@ -8799,6 +8915,62 @@
             "error": "A Cindy não consegue ler os sinais do comando neste momento e está a tentar novamente.",
             "unavailable": "Este computador ainda não consegue ler os sinais de um comando."
           }
+        }
+      },
+      "subtitle": "Clique em qualquer atalho para gravar uma nova combinação.",
+      "subtitleWithCheatSheet": "Clique em qualquer atalho para alterar. Prima {{shortcut}} a qualquer momento para abrir o guia rápido.",
+      "searchPlaceholder": "Pesquisar atalhos por nome, descrição ou tecla…",
+      "clickToSet": "Clicar para definir",
+      "clickToEdit": "Clicar para alterar atalho",
+      "emptyFilter": "Nenhum atalho corresponde à pesquisa ou ao filtro atual.",
+      "badges": {
+        "global": "Global",
+        "systemConvention": "Padrão do sistema"
+      },
+      "filter": {
+        "all": "Todos",
+        "customized": "Personalizados",
+        "customizedWithCount": "Personalizados ({{count}})",
+        "unset": "Sem atalho",
+        "aria": "Filtrar atalhos"
+      },
+      "groups": {
+        "navigation": "Navegação e paleta de comandos",
+        "task": "Ações da tarefa",
+        "composer": "Caixa de mensagem e modelo",
+        "workspace": "Espaço de trabalho e painéis",
+        "document": "Documentos e edição",
+        "browser": "Navegador integrado"
+      },
+      "conflictBar": {
+        "message": "«{{combo}}» já está atribuído a «{{name}}».",
+        "shortMessage": "Usado por {{name}}",
+        "replace": "Substituir atalho",
+        "rerecord": "Gravar novamente"
+      },
+      "yielded": {
+        "shortcut": "O atalho predefinido cedeu lugar à sua definição «{{name}}». Clique para atribuir outra tecla.",
+        "voice": "O atalho predefinido cedeu lugar ao atalho de entrada de voz. Clique para atribuir outra tecla."
+      },
+      "quickSwitchRange": {
+        "label": "Mudança rápida para tarefas visíveis 1–9",
+        "description": "Mantenha Mod para ver os números na barra lateral; expanda para personalizar cada posição",
+        "slot": "Tarefa {{index}}"
+      },
+      "compatibility": {
+        "title": "Terminal e entradas relacionadas",
+        "goToSettings": "Abrir definições",
+        "terminalPreferCtrl": {
+          "label": "Priorizar atalhos Ctrl no terminal integrado",
+          "description": "Mantém teclas do Shell, Vim e Tmux (Ctrl+B, C, E, K, N, F, R) no terminal e reserva Ctrl+` para sair."
+        },
+        "voiceInput": {
+          "label": "Atalho de entrada de voz",
+          "description": "Configure os atalhos de voz nas definições de Entrada de voz"
+        },
+        "messageSend": {
+          "label": "Atalho de envio de mensagem",
+          "description": "Escolha entre Enter e Mod+Enter nas definições gerais"
         }
       }
     },
@@ -24954,5 +25126,42 @@
     "review": "$t(macControlPermission.selectApp)\nSe a opção estiver disponível, pode limitar o controlo às aplicações que escolher. O controlo total dá acesso a todas as aplicações e dados. Se concordar, leia e confirme cada item e permita o acesso no fundo da janela.",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\nO teclado e o rato remotos atuam em todo o Mac, pelo que precisam do controlo do Mac inteiro: ao adicionar com +, escolha «Override System Protections»; se a aplicação já constar da lista, ative «Control Your Entire Mac and All Apps» em ⓘ. Se apenas algumas aplicações forem permitidas, o macOS bloqueia toda a introdução remota por teclado e rato. Reveja o acesso que o macOS indica antes de permitir.",
     "chosenAppsOnly": "{{app}} só pode controlar as aplicações escolhidas, pelo que o macOS bloqueia toda a introdução remota por teclado e rato. Para o controlo remoto, clique em ⓘ junto de {{app}} em «System & App Protection Override» e ative «Control Your Entire Mac and All Apps»."
+  },
+  "shortcuts": {
+    "palette": {
+      "title": "Paleta de comandos",
+      "placeholder": "Pesquise tarefas ou escreva > para comandos…",
+      "commandsPlaceholder": "Escreva um comando para executar…",
+      "empty": "Nenhuma tarefa ou comando encontrado",
+      "completeTask": "Concluir tarefa atual",
+      "archiveTask": "Arquivar tarefa atual",
+      "openShortcutSettings": "Personalizar atalhos de teclado",
+      "openAutomations": "Abrir automatizações",
+      "openSkills": "Abrir Skills",
+      "commandPrefixHint": "Escreva > para comandos",
+      "footerNavigate": "Navegar",
+      "footerRun": "Executar",
+      "footerClose": "Fechar",
+      "sections": {
+        "tasks": "Tarefas",
+        "commands": "Comandos"
+      }
+    },
+    "cheatsheet": {
+      "title": "Atalhos de teclado",
+      "customize": "Personalizar",
+      "searchPlaceholder": "Filtrar atalhos…",
+      "empty": "Nenhum atalho corresponde ao filtro",
+      "hint": "Os comandos sem atalho aparecem na pesquisa ou em Definições > Atalhos de teclado."
+    },
+    "toast": {
+      "taskCompleted": "Tarefa concluída",
+      "taskArchived": "Tarefa arquivada",
+      "taskMarkedDone": "Marcada como lida nesta ronda",
+      "undo": "Anular",
+      "noAttentionTasks": "Nenhuma tarefa a aguardar a sua atenção",
+      "notificationsMuted": "Notificações silenciadas para esta tarefa",
+      "notificationsUnmuted": "Notificações reativadas para esta tarefa"
+    }
   }
 }
