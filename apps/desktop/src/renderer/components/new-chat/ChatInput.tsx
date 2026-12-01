@@ -77,6 +77,7 @@ import {
 } from './GhostCommandDecoration';
 import {
   commandPaletteReplacementNames,
+  getEditedSlashCommandEnd,
   replaceSlashCommandRunWithText,
   resolveSlashCommandRunEnd,
   setSlashCommandRoster,
@@ -5499,12 +5500,17 @@ export function ChatInput({
         setSuppressedSlashAt(from);
         return;
       }
-      // Preserve any draft after the caret. Only consume a suffix when it
-      // completes this exact command (e.g. `/compa|ct`) at a real boundary.
+      // An edited confirmed command retains its old range; otherwise preserve
+      // draft text unless it completes the selected command at a real boundary.
       const replacementNames = commandPaletteReplacementNames(cmd);
       const buddyLabel = buddySkillLabel(cmd, slashPaletteBuddy);
       if (buddyLabel) replacementNames.push(buddyLabel);
-      const runEnd = resolveSlashCommandRunEnd(
+      const editedEnd = trigger.sigil === '/' ? getEditedSlashCommandEnd(editor.state, from) : undefined;
+      const editedEndWithSpace = editedEnd !== undefined &&
+        editor.state.doc.textBetween(editedEnd, Math.min(editedEnd + 1, editor.state.doc.content.size)) === ' '
+        ? editedEnd + 1
+        : editedEnd;
+      const runEnd = editedEndWithSpace ?? resolveSlashCommandRunEnd(
         editor.state.doc,
         from,
         trigger.query,

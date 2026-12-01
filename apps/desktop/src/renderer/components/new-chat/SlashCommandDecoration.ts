@@ -29,6 +29,7 @@ export type SlashCommandRoster = ReadonlyArray<SlashCommandRosterItem>;
 interface SlashCommandPluginState {
   commands: SlashCommandRoster;
   decorations: DecorationSet;
+  editingRange?: { from: number; to: number };
 }
 
 export interface SlashCommandMatch {
@@ -231,6 +232,44 @@ export function getDecoratedSlashCommandMatches(editor: Editor): SlashCommandMat
   return findSlashCommandMatches(editor.state.doc, getSlashCommandRoster(editor.state));
 }
 
+/** Only reuse a range that originated in a confirmed command and stayed intact. */
+export function getEditedSlashCommandEnd(state: EditorState, from: number): number | undefined {
+  const range = PLUGIN_KEY.getState(state)?.editingRange;
+  return range?.from === from ? range.to : undefined;
+}
+
+function trackEditedRange(
+  tr: Transaction,
+  previous: SlashCommandPluginState,
+  oldState: EditorState,
+): { from: number; to: number } | undefined {
+  const selection = oldState.selection;
+  let range = previous.editingRange;
+  if (!range && tr.docChanged) {
+    range = findSlashCommandMatches(oldState.doc, previous.commands).find(
+      (match) => selection.from > match.from && selection.to <= match.to,
+    );
+  }
+  if (!range || selection.from <= range.from || selection.to > range.to) return undefined;
+
+  let { from, to } = range;
+  for (const map of tr.mapping.maps) {
+    let safe = true;
+    map.forEach((start, end) => {
+      // Insertion at the end may be prose; edits crossing either boundary lose provenance.
+      if (start <= from || end > to || (start === to && end === to)) safe = false;
+    });
+    if (!safe) return undefined;
+    from = map.map(from, 1);
+    to = map.map(to, -1);
+  }
+  const nextSelection = tr.selection;
+  if (nextSelection.from <= from || nextSelection.to > to) return undefined;
+  const text = tr.doc.textBetween(from, to, '\n', '\0');
+  if (!/^\/[^\s\0]+$/.test(text)) return undefined;
+  return { from, to };
+}
+
 /** 导出供 ProseMirror state 层测试 roster、退格与 legacy 草稿迁移。 */
 export function createSlashCommandPlugin(): Plugin<SlashCommandPluginState> {
   return new Plugin<SlashCommandPluginState>({
@@ -239,11 +278,15 @@ export function createSlashCommandPlugin(): Plugin<SlashCommandPluginState> {
       init(_config, state): SlashCommandPluginState {
         return { commands: [], decorations: buildDecorations(state.doc, []) };
       },
-      apply(tr, old): SlashCommandPluginState {
+      apply(tr, old, oldState): SlashCommandPluginState {
         const roster = tr.getMeta(META_KEY) as SlashCommandRoster | undefined;
         if (roster) return { commands: roster, decorations: buildDecorations(tr.doc, roster) };
-        if (!tr.docChanged) return old;
-        return { commands: old.commands, decorations: buildDecorations(tr.doc, old.commands) };
+        const editingRange = trackEditedRange(tr, old, oldState);
+        return {
+          commands: old.commands,
+          decorations: tr.docChanged ? buildDecorations(tr.doc, old.commands) : old.decorations,
+          editingRange,
+        };
       },
     },
     appendTransaction(_transactions, _oldState, newState) {
