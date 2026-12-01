@@ -16,7 +16,7 @@ import { DEEP_LINK_SCHEME_GROUP, unescapeMarkdownLabelBrackets } from '@/session
 // App bootstrap initializes this instance; parsing summaries must not initialize React bindings.
 import i18n from 'i18next';
 import { createMarkdownRegexSearch } from './markdownRegexSearch';
-import { markdownReferenceLiteralSpans, nextMarkdownReference, readMarkdownReferenceDefinition, type MarkdownReferenceDefinitions } from './markdownReferences';
+import { HTML_TAG_SPAN_RE, markdownReferenceLiteralSpans, nextMarkdownReference, readMarkdownReferenceDefinition, type MarkdownReferenceDefinitions } from './markdownReferences';
 
 // 加粗 / 斜体 / 删除线里的内容会继续按行内语法解析(`**https://…**` 的链接照样可点,
 // 与桌面 remark 同口径),结果拍平进同一层 inline 列表:里面的纯文本就是该强调类型本身,
@@ -97,12 +97,18 @@ export function mobileMarkdownPreviewText(markdown: string): string {
 }
 
 interface MarkdownReferenceEntry { line: number; label: string; url: string }
-const documentReferences = new WeakMap<MobileMarkdownParseResult, readonly MarkdownReferenceEntry[]>();
+const documentReferences = new WeakMap<MobileMarkdownParseResult, {
+  entries: readonly MarkdownReferenceEntry[];
+  active: boolean;
+}>();
 const REFERENCE_DEFINITION_CANDIDATE = /^ {0,3}\[(?!\^)[^\n]*\]:/m;
+const REFERENCE_CONTAINER_PROBE_DEPTH = 8;
 
 export interface ParseMobileMarkdownOptions {
   /** Definitions committed before the suffix being parsed. */
   referenceEntries?: readonly MarkdownReferenceEntry[];
+  /** Whether the whole document needs reference-aware block boundaries. */
+  hasReferenceContext?: boolean;
   referenceListColumns?: readonly number[];
   /**
    * 给每个块附上源码起始行 srcLine(0-based)。供文件阅读器「渲染态定位到源码行」
@@ -258,7 +264,8 @@ export function parseMobileMarkdownDocument(
   const definitions = new Map(referenceEntries.map(entry => [entry.label, entry.url]));
   // Resolve inline bodies only after the existing block loop has collected all
   // definitions. No second block grammar or URL rewriting pass is involved.
-  const hasReferenceContext = definitions.size > 0 || REFERENCE_DEFINITION_CANDIDATE.test(normalized);
+  const hasReferenceContext = options?.hasReferenceContext
+    ?? (definitions.size > 0 || REFERENCE_DEFINITION_CANDIDATE.test(normalized));
   const pendingInlines: Array<() => void> = [];
   const parseDocumentInlines = (text: string, inComment = false, localImages = false, rawEnd?: RegExp) => {
     if (!hasReferenceContext) return parseMobileMarkdownInlines(text, inComment, localImages);
@@ -337,15 +344,57 @@ export function parseMobileMarkdownDocument(
   let referenceHtmlEnd: RegExp | undefined;
   let referenceHtmlBlock = false;
   let referenceBlockComment = false;
+  let containerParagraphEnd = -1;
+
+  const rememberContainerParagraph = (content: string, endLine: number) => {
+    // Lazy paragraph continuation still belongs to the Markdown container,
+    // even though the Mobile renderer draws the next physical line separately.
+    if (!hasReferenceContext || !REFERENCE_DEFINITION_CANDIDATE.test(lines[endLine] ?? '')) return;
+    let tail = content;
+    for (let depth = 0; tail && depth < REFERENCE_CONTAINER_PROBE_DEPTH; depth++) {
+      const lines = tail.split('\n');
+      const parsed = parseMobileMarkdownDocument(tail, { sourceIsNormalized: true, hasReferenceContext: false });
+      const range = parsed.ranges.at(-1);
+      if (!range || range.endLineExclusive !== lines.length) return;
+      const block = parsed.blocks.at(-1);
+      if (block?.type === 'paragraph') {
+        containerParagraphEnd = endLine;
+        return;
+      }
+      if (block?.type === 'blockquote') {
+        tail = lines.slice(range.startLine).map(line => line.replace(/^\s*>\s?/, '')).join('\n');
+      } else if (block?.type === 'list_item') {
+        tail = lines[range.startLine].replace(/^\s*(?:[-*]|\d+[.)])\s+/, '');
+      } else {
+        return;
+      }
+    }
+    // Keep ambiguous source visible if deeply nested markup exhausts the probe.
+    // Re-parsing every remaining prefix can otherwise block a streaming update.
+    if (tail) containerParagraphEnd = endLine;
+  };
+
+  const advanceReferenceHtmlAcrossFence = (line: string) => {
+    if (referenceHtmlBlock && !line.trim()) referenceHtmlBlock = false;
+    if (referenceHtmlEnd?.test(line)) referenceHtmlEnd = undefined;
+  };
+
+  const advanceReferenceCommentState = (line: string, inComment: boolean, initialEnd?: RegExp) => {
+    if (!hasReferenceContext) return advanceHtmlCommentState(line, inComment);
+    const rawSpans = markdownReferenceLiteralSpans(blankEscapedAngles(blankCodeSpans(line)), inComment, initialEnd, false);
+    if (!rawSpans.length) return advanceHtmlCommentState(line, inComment);
+    const parts: string[] = [];
+    let cursor = 0;
+    for (const [start, end] of rawSpans) {
+      parts.push(line.slice(cursor, start), ' '.repeat(end - start));
+      cursor = end;
+    }
+    parts.push(line.slice(cursor));
+    return advanceHtmlCommentState(parts.join(''), inComment);
+  };
 
   const advanceDocumentCommentState = (line: string, inComment: boolean, initialEnd = referenceHtmlEnd) => {
     if (!hasReferenceContext) return advanceHtmlCommentState(line, inComment);
-    let commentLine = line;
-    const rawSpans = markdownReferenceLiteralSpans(blankEscapedAngles(blankCodeSpans(line)), inComment, initialEnd, false);
-    for (let span = rawSpans.length - 1; span >= 0; span--) {
-      const [start, end] = rawSpans[span];
-      commentLine = commentLine.slice(0, start) + ' '.repeat(end - start) + commentLine.slice(end);
-    }
     if (initialEnd?.test(line)) referenceHtmlEnd = undefined;
     if (!inComment && !initialEnd) {
       const rawTag = /^ {0,3}<(script|pre|style|textarea)(?=[\s>])/i.exec(line);
@@ -355,7 +404,7 @@ export function parseMobileMarkdownDocument(
         : /^ {0,3}<![A-Z]/.test(line) ? />/ : undefined;
       if (end && !end.test(line)) referenceHtmlEnd = end;
     }
-    const nextComment = advanceHtmlCommentState(commentLine, inComment);
+    const nextComment = advanceReferenceCommentState(line, inComment, initialEnd);
     if (!nextComment) referenceBlockComment = false;
     return nextComment;
   };
@@ -400,6 +449,7 @@ export function parseMobileMarkdownDocument(
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
     if (code) {
+      advanceReferenceHtmlAcrossFence(line);
       if (isClosingCodeFence(line, code)) {
         pushBlock(
           buildCodeBlock(code, blockNumber(), withSrc, lineOffset, true, options?.insideCarousel === true, allowLocalHtmlImages),
@@ -407,7 +457,7 @@ export function parseMobileMarkdownDocument(
           index + 1,
         );
         code = null;
-        if (!inHtmlComment && !referenceHtmlEnd) checkpoints.push({
+        if (!inHtmlComment && !referenceHtmlEnd && !referenceHtmlBlock) checkpoints.push({
           charOffset: lineEndOffset(index),
           lineIndex: lineNumber(index + 1),
           blockCount: blockNumber(),
@@ -421,6 +471,7 @@ export function parseMobileMarkdownDocument(
     }
 
     if (math) {
+      advanceReferenceHtmlAcrossFence(line);
       const mathClosingTrimmed = line.trimEnd();
       const closesMathFence = mathClosingTrimmed.trim() === '$$'
         || (
@@ -442,7 +493,7 @@ export function parseMobileMarkdownDocument(
             math.start,
             index + 1,
           );
-          if (!inHtmlComment && !referenceHtmlEnd) checkpoints.push({
+          if (!inHtmlComment && !referenceHtmlEnd && !referenceHtmlBlock) checkpoints.push({
             charOffset: lineEndOffset(index),
             lineIndex: lineNumber(index + 1),
             blockCount: blockNumber(),
@@ -467,8 +518,7 @@ export function parseMobileMarkdownDocument(
 
     const fence = parseOpeningCodeFence(line);
     if (fence) {
-      referenceHtmlEnd = undefined;
-      referenceHtmlBlock = false;
+      advanceReferenceHtmlAcrossFence(line);
       flushParagraph(index);
       code = {
         language: fence.language,
@@ -487,8 +537,7 @@ export function parseMobileMarkdownDocument(
     const mathTrimmed = line.trim();
     const singleLineMath = mathTrimmed.match(/^\$\$((?:(?!\$\$).)+)\$\$$/);
     if (singleLineMath && singleLineMath[1].trim()) {
-      referenceHtmlEnd = undefined;
-      referenceHtmlBlock = false;
+      advanceReferenceHtmlAcrossFence(line);
       flushParagraph(index);
       pushBlock(
         buildMathBlock(singleLineMath[1], index, blockNumber(), withSrc, lineOffset),
@@ -499,8 +548,7 @@ export function parseMobileMarkdownDocument(
     }
     if (mathTrimmed === '$$' || (mathTrimmed.startsWith('$$') && !mathTrimmed.slice(2).includes('$$'))) {
       flushParagraph(index);
-      referenceHtmlEnd = undefined;
-      referenceHtmlBlock = false;
+      advanceReferenceHtmlAcrossFence(line);
       const firstBody = mathTrimmed.slice(2).trimStart();
       math = {
         lines: firstBody ? [firstBody] : [],
@@ -531,7 +579,7 @@ export function parseMobileMarkdownDocument(
     const referenceLineHtmlEnd = referenceHtmlEnd;
     const insideReferenceHtml = Boolean(referenceHtmlEnd);
     if (referenceHtmlEnd?.test(line)) referenceHtmlEnd = undefined;
-    const candidate = paragraph.length === 0 && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock
+    const candidate = paragraph.length === 0 && index !== containerParagraphEnd && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock
       ? readMarkdownReferenceDefinition(line) : null;
     if (candidate) {
       while (referenceListColumns.length && referenceListColumns.at(-1)! > leadingIndentColumns(line)) referenceListColumns.pop();
@@ -574,11 +622,13 @@ export function parseMobileMarkdownDocument(
         index += 1;
       }
       index -= 1;
+      const quoteText = quoteLines.join('\n');
+      rememberContainerParagraph(quoteText, index + 1);
       pushBlock({
         type: 'blockquote',
         key: `quote:${lineNumber(quoteStart)}:${blockNumber()}`,
         ...(withSrc ? { srcLine: lineNumber(quoteStart) } : {}),
-        inlines: parseDocumentInlines(quoteLines.join('\n').trim(), lineStartsInComment, allowLocalHtmlImages, referenceLineHtmlEnd),
+        inlines: parseDocumentInlines(quoteText.trim(), lineStartsInComment, allowLocalHtmlImages, referenceLineHtmlEnd),
       }, quoteStart, index + 1);
       continue;
     }
@@ -595,7 +645,7 @@ export function parseMobileMarkdownDocument(
         let cellState = rowState;
         return cells.map((cell) => {
           const parsed = parseDocumentInlines(cell, cellState, allowLocalHtmlImages, referenceLineHtmlEnd);
-          cellState = advanceHtmlCommentState(cell, cellState);
+          cellState = advanceReferenceCommentState(cell, cellState);
           return parsed;
         });
       };
@@ -637,6 +687,8 @@ export function parseMobileMarkdownDocument(
       referenceListColumns.push(contentColumn);
       const marker = list[2];
       const task = list[3].match(/^\[([ xX])\]\s+(.+)$/);
+      const itemText = task ? task[2] : list[3];
+      rememberContainerParagraph(itemText, index + 1);
       pushBlock({
         type: 'list_item',
         key: `li:${lineNumber(index)}:${blockNumber()}`,
@@ -645,7 +697,7 @@ export function parseMobileMarkdownDocument(
         marker,
         ...(depth ? { depth } : {}),
         checked: task ? task[1].toLowerCase() === 'x' : undefined,
-        inlines: parseDocumentInlines(task ? task[2] : list[3], lineStartsInComment, allowLocalHtmlImages, referenceLineHtmlEnd),
+        inlines: parseDocumentInlines(itemText, lineStartsInComment, allowLocalHtmlImages, referenceLineHtmlEnd),
       }, index, index + 1);
       continue;
     }
@@ -699,7 +751,7 @@ export function parseMobileMarkdownDocument(
     parsedSourceUtf16Length: normalized.length,
     reusedInlineUtf16Length,
   };
-  documentReferences.set(result, referenceEntries);
+  documentReferences.set(result, { entries: referenceEntries, active: hasReferenceContext });
   return result;
 }
 
@@ -774,6 +826,13 @@ export function parseMobileMarkdownIncremental(
     return parseMobileMarkdownDocument(input);
   }
 
+  const previousReferences = documentReferences.get(previous);
+  // A definition-shaped literal can change paragraph boundaries even when the
+  // final definition map is empty. Once present, append-only input keeps it.
+  if (!previousReferences || (!previousReferences.active && REFERENCE_DEFINITION_CANDIDATE.test(normalizedInput))) {
+    return parseMobileMarkdownDocument(input);
+  }
+
   const checkpoint = [...previous.checkpoints]
     .reverse()
     .find((candidate) => (
@@ -813,7 +872,8 @@ export function parseMobileMarkdownIncremental(
       sourceIsNormalized: true,
       listIndents: checkpoint.listIndents,
       referenceListColumns: checkpoint.referenceListColumns,
-      referenceEntries: (documentReferences.get(previous) ?? []).filter(entry => entry.line < checkpoint.lineIndex),
+      referenceEntries: previousReferences.entries.filter(entry => entry.line < checkpoint.lineIndex),
+      hasReferenceContext: previousReferences.active,
       lineOffset: checkpoint.lineIndex,
       blockIndexOffset: checkpoint.blockCount,
       charOffset: suffixCharOffset,
@@ -821,9 +881,9 @@ export function parseMobileMarkdownIncremental(
     },
   );
 
-  const entries = documentReferences.get(suffixResult) ?? [];
+  const suffixReferences = documentReferences.get(suffixResult)!;
   const signature = (items: readonly MarkdownReferenceEntry[]) => JSON.stringify(items.map(({label, url}) => [label, url]));
-  if (signature(entries) !== signature(documentReferences.get(previous) ?? [])) {
+  if (signature(suffixReferences.entries) !== signature(previousReferences.entries)) {
     return parseMobileMarkdownDocument(input);
   }
   const result: MobileMarkdownParseResult = {
@@ -847,7 +907,7 @@ export function parseMobileMarkdownIncremental(
     parsedSourceUtf16Length: suffixResult.parsedSourceUtf16Length,
     reusedInlineUtf16Length: suffixResult.reusedInlineUtf16Length,
   };
-  documentReferences.set(result, entries);
+  documentReferences.set(result, suffixReferences);
   return result;
 }
 
@@ -1454,7 +1514,10 @@ function parseInlines(
   referenceRawEnd?: RegExp,
 ): MobileMarkdownInline[] {
   const out: MobileMarkdownInline[] = [];
-  const context = createInlineParseContext(input, startsInsideHtmlComment, allowLocalHtmlImages, references, referenceRawEnd);
+  // Emphasis already checks the surrounding literal span before passing any
+  // definitions down. Its legacy comment hint only applies to ordinary inlines.
+  const referenceStartsInsideComment = !imagesAsText && startsInsideHtmlComment;
+  const context = createInlineParseContext(input, startsInsideHtmlComment, allowLocalHtmlImages, references, referenceRawEnd, referenceStartsInsideComment);
   let cursor = 0;
   while (cursor < input.length) {
     const token = findNextInlineToken(input, cursor, context);
@@ -1515,7 +1578,7 @@ function mobileMarkdownWrapMarker(prefix: string): string | null {
 // Image guards inspect the whole paragraph, not the remaining suffix: a later
 // disallowed HTML tag must still suppress an earlier image. Prepare those masks
 // lazily once rather than copying/scanning the paragraph for every inline token.
-function createInlineParseContext(input: string, startsInsideHtmlComment: boolean, allowLocalHtmlImages = false, references: MarkdownReferenceDefinitions = new Map(), referenceRawEnd?: RegExp) {
+function createInlineParseContext(input: string, startsInsideHtmlComment: boolean, allowLocalHtmlImages = false, references: MarkdownReferenceDefinitions = new Map(), referenceRawEnd?: RegExp, referenceStartsInsideComment = startsInsideHtmlComment) {
   let probe: string | undefined;
   let imagesAllowed: boolean | undefined;
   let bareUrl: ReturnType<typeof matchBareUrl> | undefined;
@@ -1533,15 +1596,7 @@ function createInlineParseContext(input: string, startsInsideHtmlComment: boolea
       if (!references.size) return false;
       if (!literalSpans) {
         const probe = commentProbe();
-        const spans = markdownReferenceLiteralSpans(probe, startsInsideHtmlComment, referenceRawEnd);
-        for (const tag of probe.matchAll(new RegExp(HTML_TAG_SPAN_RE.source, HTML_TAG_SPAN_RE.flags))) spans.push([tag.index!, tag.index! + tag[0].length]);
-        spans.sort((a, b) => a[0] - b[0]);
-        literalSpans = [];
-        for (const span of spans) {
-          const last = literalSpans.at(-1);
-          if (last && span[0] <= last[1]) last[1] = Math.max(last[1], span[1]);
-          else literalSpans.push(span);
-        }
+        literalSpans = markdownReferenceLiteralSpans(probe, referenceStartsInsideComment, referenceRawEnd);
       }
       let left = 0;
       let right = literalSpans.length - 1;
@@ -2221,9 +2276,6 @@ function parseLocalMarkdownDestination(raw: string): string {
 // 小于它声称的范围)。故属性段按「双引号串 | 单引号串 | 非引号非尖括号字符」逐段吃。
 // 未闭合引号(`<span title="a > b`)整体不成立区间 —— 那已是坏 HTML,退化为不识别,
 // 与本条守卫加入前的行为一致,不额外造新语义。
-const HTML_TAG_SPAN_RE =
-  /<\/?[A-Za-z][\w.-]*(?::[A-Za-z][\w.-]*)*(?:\s(?:"[^"]*"|'[^']*'|[^<>"'])*)?\/?>/g;
-
 // CommonMark type-6 blocks end at a blank line; a similarly named custom tag
 // must not acquire that boundary merely because its name starts with "div".
 const REFERENCE_BLOCK_HTML_PREFIX_RE = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hgroup|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[\t ]|\/?>|$)/i;

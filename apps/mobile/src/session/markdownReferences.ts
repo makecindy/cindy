@@ -1,10 +1,19 @@
 /** Reference syntax only; native targets still pass through the inline allowlists. */
 export type MarkdownReferenceDefinitions = ReadonlyMap<string, string>;
 
+/** Complete, quote-aware HTML tags. Angle-bracket URLs are not tags. */
+export const HTML_TAG_SPAN_RE =
+  /<\/?[A-Za-z][\w.-]*(?::[A-Za-z][\w.-]*)*(?:\s(?:"[^"]*"|'[^']*'|[^<>"'])*)?\/?>/g;
+
+const RAW_MARKUP_OPENER = /<!--|<!\[CDATA\[|<\?|<![A-Z]|<(script|pre|style|textarea)(?=[\s>])/;
+
 /** Literal markup spans, in source order; code/escaped angles are blanked by the caller. */
 export function markdownReferenceLiteralSpans(input: string, inComment: boolean, initialEnd?: RegExp, protectComments = true): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
-  const opening = /<!--|<!\[CDATA\[|<\?|<![A-Z]|<(script|pre|style|textarea)(?=[\s>])/gi;
+  if (!initialEnd && !inComment && !input.includes('<')) return spans;
+  // Scan raw openers and complete tags in source order. A tag consumes its
+  // attributes together, so markup-looking text in a value never opens raw data.
+  const opening = new RegExp(`${RAW_MARKUP_OPENER.source}|(${HTML_TAG_SPAN_RE.source})`, 'gi');
   if (initialEnd || inComment) {
     const close = (initialEnd ?? /-->/).exec(input);
     const end = close ? close.index + close[0].length : input.length;
@@ -13,6 +22,10 @@ export function markdownReferenceLiteralSpans(input: string, inComment: boolean,
   }
   let match: RegExpExecArray | null;
   while ((match = opening.exec(input))) {
+    if (match[2]) {
+      spans.push([match.index, opening.lastIndex]);
+      continue;
+    }
     const delimiter = match[0] === '<!--' ? /-->/ : match[0] === '<![CDATA[' ? /\]\]>/
       : match[0] === '<?' ? /\?>/ : match[1] ? new RegExp(`</${match[1]}\\s*>`, 'i') : null;
     let end = input.length;

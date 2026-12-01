@@ -2400,6 +2400,12 @@ describe('root reference links and images', () => {
     'paragraph <!-- note -->\n[s]: https://example.com/',
     'paragraph <!--\nnote\n-->\n[s]: https://example.com/',
     '- item\n\n  [s]: https://example.com/',
+    '- item\n[s]: https://example.com/',
+    '> quote\n[s]: https://example.com/',
+    '> > quote\n[s]: https://example.com/',
+    '- > quote\n[s]: https://example.com/',
+    '> - item\n[s]: https://example.com/',
+    '- - item\n[s]: https://example.com/',
     '> [s]: https://example.com/',
     '<pre>\n\n[s]: https://example.com/\n</pre>',
     '<span>\n# heading\n[s]: https://example.com/\n</span>',
@@ -2408,6 +2414,9 @@ describe('root reference links and images', () => {
     '</hgroup> text\n# hidden\n[s]: https://example.com/',
     '<!--\n```md\nx\n```\n\n[s]: https://example.com/\n-->',
     '<!--\n$$\nx\n$$\n\n[s]: https://example.com/\n-->',
+    '<div>\n~~~md\nx\n~~~\n[s]: https://example.com/',
+    '<div>\n$$x$$\n[s]: https://example.com/',
+    '<pre>\n$$\nx\n$$\n\n[s]: https://example.com/\n</pre>',
   ])('keeps excluded definition literal: %s', container => {
     const source = '[site][s]\n\n' + container;
     expect(parseMobileMarkdown(source)[0]).toMatchObject({inlines:[{type:'text',text:'[site][s]'}]});
@@ -2428,6 +2437,35 @@ describe('root reference links and images', () => {
     ])});
     expect(blocks[0]).toMatchObject({inlines:expect.arrayContaining([{type:'text',text:expect.stringContaining('title="[site][s]"')}])});
   });
+  it('ignores comment markers in quoted attributes when resolving references and collecting definitions', () => {
+    const source = '<span title="<!-- [site][s]">text</span> [site][s] **[site][s]**\n\n# heading\n[s]: https://example.com/';
+    const blocks = parseMobileMarkdownDocument(source, { srcLines: true }).blocks;
+    expect(blocks[0]).toMatchObject({ srcLine: 0, inlines: expect.arrayContaining([
+      { type: 'text', text: expect.stringContaining('title="<!-- [site][s]"') },
+      { type: 'link', text: 'site', url: 'https://example.com/' },
+      { type: 'link', text: 'site', url: 'https://example.com/', marks: ['strong'] },
+    ]) });
+    expect(blocks[1]).toMatchObject({ type: 'heading', srcLine: 2 });
+    expect(blocks).toHaveLength(2);
+    const table = '<span title="<!--">text</span> | [site][s]\n--- | ---' + definitions;
+    expect(parseMobileMarkdown(table)[0]).toMatchObject({ type: 'table', header: [
+      expect.any(Array), [{ type: 'link', text: 'site', url: 'https://example.com/' }],
+    ] });
+  });
+  it('keeps streaming block boundaries when a definition candidate is literal fenced code', () => {
+    const fence = '~~~md\n[s]: https://example.com/\n~~~';
+    const comment = '<!-- note -->\ntail';
+    const beforeFence = comment + '\n\n';
+    const full = parseMobileMarkdownDocument(fence + '\n' + comment);
+    const streamed = parseMobileMarkdownIncremental(full.source, parseMobileMarkdownIncremental(fence));
+    expect(streamed.reusedBlockCount).toBeGreaterThan(0);
+    expect(streamed.blocks).toEqual(full.blocks);
+    expect(streamed.ranges).toEqual(full.ranges);
+    const lateCandidate = parseMobileMarkdownDocument(beforeFence + fence);
+    const appended = parseMobileMarkdownIncremental(lateCandidate.source, parseMobileMarkdownIncremental(beforeFence));
+    expect(appended.blocks).toEqual(lateCandidate.blocks);
+    expect(appended.ranges).toEqual(lateCandidate.ranges);
+  });
   it('ends block-tag exclusion at a blank and keeps inline or similar tag names ordinary', () => {
     for (const opening of ['<span> text', '<division> text', '<div-custom> text']) {
       expect(parseMobileMarkdown('[site][s]\n\n'+opening+'\n# heading\n[s]: https://example.com/')[0])
@@ -2435,6 +2473,24 @@ describe('root reference links and images', () => {
     }
     expect(parseMobileMarkdown('[site][s]\n\n<div> text\n# hidden\n\n[s]: https://example.com/')[0])
       .toMatchObject({inlines:[{type:'link',text:'site',url:'https://example.com/'}]});
+  });
+  it.each(['- item', '> quote'])('accepts a root definition after a blank ends the container paragraph: %s', container => {
+    const source = '[site][s]\n\n' + container + '\n\n[s]: https://example.com/';
+    expect(parseMobileMarkdown(source)[0]).toMatchObject({ inlines: [
+      { type: 'link', text: 'site', url: 'https://example.com/' },
+    ] });
+  });
+  it.each(['> # title', '> > # title', '- > # title'])('accepts a root definition after a container heading: %s', heading => {
+    const source = '[site][s]\n\n' + heading + '\n[s]: https://example.com/';
+    expect(parseMobileMarkdown(source)[0]).toMatchObject({ inlines: [
+      { type: 'link', text: 'site', url: 'https://example.com/' },
+    ] });
+  });
+  it('preserves a definition-shaped continuation of a deeply nested quote', () => {
+    const source = '[site][s]\n\n' + '> '.repeat(500) + 'text\n[s]: https://example.com/';
+    const blocks = parseMobileMarkdown(source);
+    expect(blocks[0]).toMatchObject({ inlines: [{ type: 'text', text: '[site][s]' }] });
+    expect(JSON.stringify(blocks)).toContain('[s]:');
   });
   it.each(['<!-- note -->', '<!--\nnote\n-->', '<!--\n\nnote\n--> trailing text'])('accepts root definitions immediately after a closed block comment: %s', comment => {
     const source = '[site][s]\n\n'+comment+'\n[s]: https://example.com/';
