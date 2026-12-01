@@ -8430,6 +8430,122 @@
         "switch-session-9": {
           "label": "9番目のセッションに移動",
           "description": "サイドバーに表示されている9番目のセッションに移動します"
+        },
+        "command-palette": {
+          "label": "コマンドパレットを開く",
+          "description": "タスクの検索・移動やコマンド実行（> でコマンドのみ表示）"
+        },
+        "command-palette-commands": {
+          "label": "コマンドを実行",
+          "description": "コマンドパレットをコマンドモードで開きます"
+        },
+        "search-tasks": {
+          "label": "タスクを検索",
+          "description": "サイドバーのタスク検索欄を開いてフォーカスします"
+        },
+        "toggle-inbox": {
+          "label": "受信トレイを切り替え",
+          "description": "サイドバーを受信トレイと通常タスク一覧で切り替えます"
+        },
+        "session-prev": {
+          "label": "一覧の前のタスク",
+          "description": "サイドバー上で一つ上のタスクに切り替えます"
+        },
+        "session-next": {
+          "label": "一覧の次のタスク",
+          "description": "サイドバー上で一つ下のタスクに切り替えます"
+        },
+        "session-next-attention": {
+          "label": "次の要確認タスクへ移動",
+          "description": "未読の結果があるタスクや返信待ちタスクへ移動します"
+        },
+        "shortcut-cheatsheet": {
+          "label": "ショートカット一覧",
+          "description": "有効なショートカットの早見表を表示します"
+        },
+        "archive-or-complete-task": {
+          "label": "タスクをアーカイブ / 完了",
+          "description": "受信トレイでは完了にし、通常一覧では現在のタスクをアーカイブします"
+        },
+        "snooze-task": {
+          "label": "スヌーズ",
+          "description": "リマインド時刻を設定して受信トレイから一時的に隠します"
+        },
+        "edit-task-tags": {
+          "label": "タスクのタグを編集",
+          "description": "現在のタスクのタグ編集画面を開きます"
+        },
+        "delete-task": {
+          "label": "タスクを削除",
+          "description": "確認後に現在のタスクを削除します"
+        },
+        "toggle-task-pin": {
+          "label": "ピン留めを切り替え",
+          "description": "現在のタスクのピン留め状態を切り替えます"
+        },
+        "rename-task": {
+          "label": "タスク名を変更",
+          "description": "ヘッダーのタスクタイトルをインライン編集します"
+        },
+        "toggle-task-mute": {
+          "label": "通知のミュートを切り替え",
+          "description": "現在のタスクの通知オン・オフを切り替えます"
+        },
+        "fork-task": {
+          "label": "新しいタスクで続行",
+          "description": "現在のタスクから分岐して新しいタスクを作成します"
+        },
+        "copy-conversation-markdown": {
+          "label": "会話を Markdown でコピー",
+          "description": "現在のタスクの会話を Markdown 形式でコピーします"
+        },
+        "open-task-new-window": {
+          "label": "新しいウィンドウで開く",
+          "description": "現在のタスクを別のデスクトップウィンドウで開きます"
+        },
+        "focus-composer": {
+          "label": "入力欄にフォーカス",
+          "description": "メッセージ入力欄へカーソルを戻します"
+        },
+        "open-model-picker": {
+          "label": "モデルを切り替え",
+          "description": "入力欄のモデル選択パネルを開閉します"
+        },
+        "toggle-plan-mode": {
+          "label": "Plan モードを切り替え",
+          "description": "現在の入力欄で Plan モードを切り替えます"
+        },
+        "toggle-fast-mode": {
+          "label": "Fast モードを切り替え",
+          "description": "現在の入力欄で Fast モードを切り替えます"
+        },
+        "increase-reasoning-effort": {
+          "label": "推論の強さを上げる",
+          "description": "現在の入力欄の推論の強さを一段階上げます"
+        },
+        "decrease-reasoning-effort": {
+          "label": "推論の強さを下げる",
+          "description": "現在の入力欄の推論の強さを一段階下げます"
+        },
+        "toggle-right-sidebar": {
+          "label": "右サイドバーを切り替え",
+          "description": "右側のツールパネルを表示または非表示にします"
+        },
+        "toggle-review-tab": {
+          "label": "レビューパネルを切り替え",
+          "description": "右サイドバーの Git 差分レビューを開閉します"
+        },
+        "open-file-browser": {
+          "label": "ファイルブラウザを切り替え",
+          "description": "現在のタスク会話とワークスペースのファイルブラウザを切り替えます"
+        },
+        "switch-split-pane": {
+          "label": "分割ペインを切り替え",
+          "description": "複数タスクを分割表示中に次のペインへ移動します"
+        },
+        "open-browser-tab": {
+          "label": "ブラウザタブを開く",
+          "description": "右サイドバーに新しい内蔵ブラウザタブを開きます"
         }
       },
       "none": "未設定",
@@ -8684,6 +8800,62 @@
             "error": "Cindy はコントローラーを読み取れず、再試行しています。",
             "unavailable": "このコンピューターはまだコントローラーを読めません。"
           }
+        }
+      },
+      "subtitle": "ショートカットのキートップをクリックして新しいキーを登録します。",
+      "subtitleWithCheatSheet": "キートップをクリックして変更できます。いつでも {{shortcut}} でショートカット一覧を表示できます。",
+      "searchPlaceholder": "名前・説明・キーで検索…",
+      "clickToSet": "クリックして設定",
+      "clickToEdit": "クリックして変更",
+      "emptyFilter": "条件に一致するショートカットはありません。",
+      "badges": {
+        "global": "グローバル",
+        "systemConvention": "システム標準"
+      },
+      "filter": {
+        "all": "すべて",
+        "customized": "変更済み",
+        "customizedWithCount": "変更済み ({{count}})",
+        "unset": "未設定",
+        "aria": "ショートカットを絞り込む"
+      },
+      "groups": {
+        "navigation": "ナビゲーションとコマンドパレット",
+        "task": "タスク操作",
+        "composer": "入力欄とモデル",
+        "workspace": "ワークスペースとパネル",
+        "document": "ドキュメントと編集",
+        "browser": "内蔵ブラウザ"
+      },
+      "conflictBar": {
+        "message": "「{{combo}}」はすでに「{{name}}」に割り当てられています。",
+        "shortMessage": "「{{name}}」で使用中",
+        "replace": "割り当てを置換",
+        "rerecord": "やり直す"
+      },
+      "yielded": {
+        "shortcut": "既存の「{{name}}」と競合したため既定キーを譲りました。クリックして再設定できます。",
+        "voice": "音声入力ショートカットと競合したため既定キーを譲りました。クリックして再設定できます。"
+      },
+      "quickSwitchRange": {
+        "label": "表示中のタスク 1–9 へすばやく切替",
+        "description": "修飾キー長押しで番号を表示。展開すると個別に設定・削除できます",
+        "slot": "タスク {{index}}"
+      },
+      "compatibility": {
+        "title": "ターミナル互換と関連入力",
+        "goToSettings": "設定を開く",
+        "terminalPreferCtrl": {
+          "label": "内蔵ターミナルで Ctrl ショートカットを優先する",
+          "description": "ターミナルにフォーカス中、Shell・Vim・Tmux の Ctrl+B/C/E/K/N/F/R などを優先し、Ctrl+` のみ抜けるキーとして維持します。"
+        },
+        "voiceInput": {
+          "label": "音声入力ショートカット",
+          "description": "音声入力設定でプッシュトゥトークや音声入力のキーを設定します"
+        },
+        "messageSend": {
+          "label": "メッセージ送信ショートカット",
+          "description": "一般設定で Enter または修飾キー付き Enter による送信を選びます"
         }
       }
     },
@@ -13844,6 +14016,13 @@
       "toggle": "「{{name}}」をオンにする",
       "manage": "自動化ページで管理",
       "create": "自動化ページで作成"
+    },
+    "wallpaper": {
+      "title": "壁紙",
+      "description": "この仲間を開いている間、アプリ全体に適用されます。個別に設定しない場合はアプリの壁紙に従います。",
+      "aria": "仲間の壁紙を選択",
+      "followApp": "アプリに従う",
+      "followAppHint": "現在はアプリの壁紙に従っています：{{name}}"
     }
   },
   "common": {
@@ -24591,5 +24770,42 @@
     "review": "$t(macControlPermission.selectApp)\n「アプリを選択」が表示された場合は、制御できるアプリを限定できます。Mac 全体の制御を許可すると、すべてのアプリとデータにアクセスできます。同意する場合は各項目を読んで確認し、最後に画面下部で許可します。",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\nリモートのキーボードとマウスは Mac 全体を操作するため、Mac 全体の制御が必要です。「＋」で追加するときは「Override System Protections」を選び、一覧にある場合は ⓘ で「Control Your Entire Mac and All Apps」をオンにします。一部のアプリだけを許可していると、macOS はリモートのキーボードとマウス操作をすべてブロックします。許可する前に、macOS が示すアクセス範囲を確認してください。",
     "chosenAppsOnly": "{{app}} は選択したアプリしか制御できないため、macOS がリモートのキーボードとマウス操作をすべてブロックしています。リモート操作するには、「System & App Protection Override」で {{app}} の右の ⓘ をクリックし、「Control Your Entire Mac and All Apps」をオンにします。"
+  },
+  "shortcuts": {
+    "palette": {
+      "title": "コマンドパレット",
+      "placeholder": "タスクを検索、または > でコマンドを実行…",
+      "commandsPlaceholder": "実行するコマンドを入力…",
+      "empty": "一致するタスクやコマンドはありません",
+      "completeTask": "現在のタスクを完了",
+      "archiveTask": "現在のタスクをアーカイブ",
+      "openShortcutSettings": "ショートカットをカスタマイズ",
+      "openAutomations": "自動化を開く",
+      "openSkills": "スキルを開く",
+      "commandPrefixHint": "> でコマンド絞り込み",
+      "footerNavigate": "移動",
+      "footerRun": "実行",
+      "footerClose": "閉じる",
+      "sections": {
+        "tasks": "タスク",
+        "commands": "コマンド"
+      }
+    },
+    "cheatsheet": {
+      "title": "キーボードショートカット一覧",
+      "customize": "カスタマイズ",
+      "searchPlaceholder": "ショートカットを検索…",
+      "empty": "一致するショートカットはありません",
+      "hint": "未設定のコマンドは検索するか「設定 > キーボードショートカット」で確認できます。"
+    },
+    "toast": {
+      "taskCompleted": "タスクを完了にしました",
+      "taskArchived": "タスクをアーカイブしました",
+      "taskMarkedDone": "このラウンドを既読にしました",
+      "undo": "元に戻す",
+      "noAttentionTasks": "確認待ちのタスクはありません",
+      "notificationsMuted": "このタスクの通知をミュートしました",
+      "notificationsUnmuted": "このタスクの通知ミュートを解除しました"
+    }
   }
 }

@@ -443,6 +443,7 @@ import { prepareSharedProjectSkillLinks } from './shared-global-skills.js';
 import { followReferenceModelPricingAfterProviderChange } from '../usage/referenceModelPricing.js';
 import {
   DESKTOP_CAPABILITY_ROUTING_POLICY,
+  withHostSuppressedSkillPaths,
 } from './capability-routing.js';
 import {
   prepareCodexBrowserCompanion,
@@ -1489,12 +1490,13 @@ export function getMaker(): Maker {
       readMaxConcurrent: () => readAgentResourceSettings().maxConcurrentCommands,
       log: desktopMakerLogger.child('command-gate'),
     });
+    const readRuntimeDisabledSkillPaths = () => withHostSuppressedSkillPaths(readDisabledSkillPaths());
     const claudeAgent = new ClaudeCodeAgent({
       resolveLocalMcpDuplicateChoices,
       toolLifecycleControl: ghostToolLifecycleControl,
       nativeRecoveryObserver: ghostNativeRecoveryObserver,
       resolveSessionEnvironment: resolveCompanionRuntimeEnvironment,
-      getDisabledSkillPaths: readDisabledSkillPaths,
+      getDisabledSkillPaths: readRuntimeDisabledSkillPaths,
       getManagedSkills: listCindyManagedSkills,
       scanLocalCustomizations,
       auth: desktopClaudeAuthAdapter,
@@ -1809,7 +1811,7 @@ export function getMaker(): Maker {
     const codexAgent = new CodexAgent({
       nativeRecoveryObserver: ghostNativeRecoveryObserver,
       resolveSessionEnvironment: resolveCompanionRuntimeEnvironment,
-      getDisabledSkillPaths: readDisabledSkillPaths,
+      getDisabledSkillPaths: readRuntimeDisabledSkillPaths,
       getManagedSkills: listCindyManagedSkills,
       scanLocalCustomizations,
       prepareCodexSkills: prepareCindyCodexSkills,
@@ -2650,7 +2652,7 @@ export function getMaker(): Maker {
           return mount ? [{ kind: 'agent-skill', source: 'skill', name: mount.name, path: mount.filePath,
             claudeCommandName: `cindy-group:${mount.name}` }, ...skills] : skills;
         },
-        disabledSkillPaths: readDisabledSkillPaths,
+        disabledSkillPaths: (kind) => kind === 'pi' ? readDisabledSkillPaths() : readRuntimeDisabledSkillPaths(),
         captureKnownFileBefore,
         noteOpaqueTurnChange,
         // 与审查读 PDF 交付物同一个一次性抽取进程。
@@ -2986,7 +2988,7 @@ export function getMaker(): Maker {
       listSessionSkills: createPluginEngineSkillLister({
         listManagedSkills: listCindyManagedSkills,
         scanCustomizations: scanLocalCustomizations,
-        readDisabledSkillPaths: () => readDisabledSkillPaths(),
+        readDisabledSkillPaths: readRuntimeDisabledSkillPaths,
       }),
     });
     botRuntimeResourcePreflight = async (opts) => {

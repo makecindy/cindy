@@ -8545,6 +8545,122 @@
         "switch-session-9": {
           "label": "Ir a la sesión 9",
           "description": "Ir a la novena sesión visible en la barra lateral"
+        },
+        "command-palette": {
+          "label": "Paleta de comandos",
+          "description": "Salta rápidamente a tareas o ejecuta comandos; escribe > para ver solo comandos"
+        },
+        "command-palette-commands": {
+          "label": "Ejecutar comando",
+          "description": "Abre la paleta de comandos directamente en modo comandos"
+        },
+        "search-tasks": {
+          "label": "Buscar tareas",
+          "description": "Enfoca el cuadro de búsqueda en la barra lateral"
+        },
+        "toggle-inbox": {
+          "label": "Cambiar bandeja de entrada",
+          "description": "Alterna la barra lateral entre la bandeja de entrada y la lista completa"
+        },
+        "session-prev": {
+          "label": "Tarea anterior en la lista",
+          "description": "Selecciona la tarea superior en la barra lateral"
+        },
+        "session-next": {
+          "label": "Siguiente tarea en la lista",
+          "description": "Selecciona la tarea inferior en la barra lateral"
+        },
+        "session-next-attention": {
+          "label": "Siguiente tarea pendiente",
+          "description": "Salta a la siguiente tarea sin leer o en espera de tu respuesta"
+        },
+        "shortcut-cheatsheet": {
+          "label": "Guía rápida de atajos",
+          "description": "Muestra un resumen de todos los atajos activos"
+        },
+        "archive-or-complete-task": {
+          "label": "Archivar o completar tarea",
+          "description": "Completa la tarea actual en la bandeja de entrada o la archiva en la lista normal"
+        },
+        "snooze-task": {
+          "label": "Posponer tarea",
+          "description": "Programa un recordatorio para ocultar temporalmente la tarea de la bandeja de entrada"
+        },
+        "edit-task-tags": {
+          "label": "Editar etiquetas de tarea",
+          "description": "Abre el editor de etiquetas para la tarea actual"
+        },
+        "delete-task": {
+          "label": "Eliminar tarea",
+          "description": "Elimina la tarea actual tras confirmar"
+        },
+        "toggle-task-pin": {
+          "label": "Fijar o desfijar tarea",
+          "description": "Alterna si la tarea actual permanece fijada en la barra lateral"
+        },
+        "rename-task": {
+          "label": "Renombrar tarea",
+          "description": "Edita el título de la tarea actual en línea"
+        },
+        "toggle-task-mute": {
+          "label": "Silenciar o activar notificaciones",
+          "description": "Alterna las alertas de notificación para la tarea actual"
+        },
+        "fork-task": {
+          "label": "Continuar en nueva tarea",
+          "description": "Crea una nueva tarea bifurcando la actual"
+        },
+        "copy-conversation-markdown": {
+          "label": "Copiar conversación en Markdown",
+          "description": "Copia el historial de la tarea actual en formato Markdown"
+        },
+        "open-task-new-window": {
+          "label": "Abrir tarea en nueva ventana",
+          "description": "Abre la tarea actual en una ventana independiente"
+        },
+        "focus-composer": {
+          "label": "Enfocar cuadro de mensaje",
+          "description": "Devuelve el foco del teclado al cuadro de entrada"
+        },
+        "open-model-picker": {
+          "label": "Cambiar modelo",
+          "description": "Abre o cierra el selector de modelos del editor"
+        },
+        "toggle-plan-mode": {
+          "label": "Alternar modo Plan",
+          "description": "Activa o desactiva el modo Plan en el editor actual"
+        },
+        "toggle-fast-mode": {
+          "label": "Alternar modo Rápido",
+          "description": "Activa o desactiva el modo Rápido en el editor actual"
+        },
+        "increase-reasoning-effort": {
+          "label": "Aumentar esfuerzo de razonamiento",
+          "description": "Sube el nivel de razonamiento en el editor actual"
+        },
+        "decrease-reasoning-effort": {
+          "label": "Reducir esfuerzo de razonamiento",
+          "description": "Baja el nivel de razonamiento en el editor actual"
+        },
+        "toggle-right-sidebar": {
+          "label": "Alternar panel derecho",
+          "description": "Muestra u oculta la barra lateral derecha de herramientas"
+        },
+        "toggle-review-tab": {
+          "label": "Alternar panel de revisión",
+          "description": "Abre o cierra la pestaña de cambios de Git en el panel derecho"
+        },
+        "open-file-browser": {
+          "label": "Alternar explorador de archivos",
+          "description": "Cambia entre la conversación actual y el explorador de archivos del espacio de trabajo"
+        },
+        "switch-split-pane": {
+          "label": "Cambiar panel dividido",
+          "description": "Mueve el foco al siguiente panel en vista dividida"
+        },
+        "open-browser-tab": {
+          "label": "Abrir pestaña de navegador",
+          "description": "Abre una nueva pestaña en el navegador integrado del panel derecho"
         }
       },
       "none": "No establecido",
@@ -8799,6 +8915,62 @@
             "error": "Cindy no puede leer el control en este momento y lo está reintentando.",
             "unavailable": "Esta computadora aún no puede leer un control."
           }
+        }
+      },
+      "subtitle": "Haz clic en cualquier combinación para grabar un nuevo atajo.",
+      "subtitleWithCheatSheet": "Haz clic en cualquier atajo para cambiarlo. Pulsa {{shortcut}} en cualquier momento para ver la guía rápida.",
+      "searchPlaceholder": "Buscar atajos por nombre, descripción o tecla…",
+      "clickToSet": "Clic para asignar",
+      "clickToEdit": "Clic para cambiar atajo",
+      "emptyFilter": "Ningún atajo coincide con la búsqueda o el filtro actual.",
+      "badges": {
+        "global": "Global",
+        "systemConvention": "Estándar del sistema"
+      },
+      "filter": {
+        "all": "Todos",
+        "customized": "Personalizados",
+        "customizedWithCount": "Personalizados ({{count}})",
+        "unset": "Sin asignar",
+        "aria": "Filtrar atajos"
+      },
+      "groups": {
+        "navigation": "Navegación y paleta de comandos",
+        "task": "Acciones de tarea",
+        "composer": "Editor y modelo",
+        "workspace": "Espacio de trabajo y paneles",
+        "document": "Documentos y edición",
+        "browser": "Navegador integrado"
+      },
+      "conflictBar": {
+        "message": "«{{combo}}» ya está asignado a «{{name}}».",
+        "shortMessage": "Usado por {{name}}",
+        "replace": "Reemplazar asignación",
+        "rerecord": "Grabar de nuevo"
+      },
+      "yielded": {
+        "shortcut": "El atajo predeterminado cedió ante tu asignación «{{name}}». Haz clic para asignar otra tecla.",
+        "voice": "El atajo predeterminado cedió ante tu atajo de entrada de voz. Haz clic para asignar otra tecla."
+      },
+      "quickSwitchRange": {
+        "label": "Cambio rápido a tareas visibles 1–9",
+        "description": "Mantén Mod para ver los números en la barra lateral; despliega para personalizar cada posición",
+        "slot": "Tarea {{index}}"
+      },
+      "compatibility": {
+        "title": "Terminal y entradas relacionadas",
+        "goToSettings": "Abrir ajustes",
+        "terminalPreferCtrl": {
+          "label": "Priorizar atajos Ctrl en el terminal integrado",
+          "description": "Conserva teclas de Shell, Vim y Tmux (Ctrl+B, C, E, K, N, F, R) dentro del terminal y reserva Ctrl+` para salir."
+        },
+        "voiceInput": {
+          "label": "Atajo de entrada de voz",
+          "description": "Configura los atajos de dictado por voz en los ajustes de Entrada de voz"
+        },
+        "messageSend": {
+          "label": "Atajo para enviar mensajes",
+          "description": "Elige entre Enter y Mod+Enter para enviar mensajes en Ajustes generales"
         }
       }
     },
@@ -14006,6 +14178,13 @@
       "toggle": "Activar “{{name}}”",
       "manage": "Gestionar en Automatizaciones",
       "create": "Crear en Automatizaciones"
+    },
+    "wallpaper": {
+      "title": "Fondo de pantalla",
+      "description": "Se aplica a toda la aplicación mientras ves a este amigo. Sigue el fondo de pantalla de la aplicación salvo que lo personalices.",
+      "aria": "Selección del fondo de pantalla del amigo",
+      "followApp": "Seguir la app",
+      "followAppHint": "Siguiendo actualmente el fondo de pantalla de la aplicación: {{name}}"
     }
   },
   "common": {
@@ -24947,5 +25126,42 @@
     "review": "$t(macControlPermission.selectApp)\nSi se ofrece, puedes limitar el control a las apps que elijas. El control total permite acceder a todas las apps y datos. Si estás de acuerdo, lee y confirma cada punto y permite el acceso al final de la ventana.",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\nEl teclado y el ratón remotos actúan en todo el Mac, por lo que necesitan controlar el Mac completo: al añadirla con +, elige «Override System Protections»; si la app ya aparece, activa «Control Your Entire Mac and All Apps» en ⓘ. Si solo se permiten algunas apps, macOS bloquea toda entrada remota de teclado y ratón. Revisa el acceso que indica macOS antes de permitirlo.",
     "chosenAppsOnly": "{{app}} solo puede controlar las apps que elegiste, así que macOS bloquea toda entrada remota de teclado y ratón. Para el control remoto, pulsa ⓘ junto a {{app}} en «System & App Protection Override» y activa «Control Your Entire Mac and All Apps»."
+  },
+  "shortcuts": {
+    "palette": {
+      "title": "Paleta de comandos",
+      "placeholder": "Busca tareas o escribe > para comandos…",
+      "commandsPlaceholder": "Escribe un comando para ejecutar…",
+      "empty": "No hay tareas ni comandos coincidentes",
+      "completeTask": "Completar tarea actual",
+      "archiveTask": "Archivar tarea actual",
+      "openShortcutSettings": "Personalizar atajos de teclado",
+      "openAutomations": "Abrir automatizaciones",
+      "openSkills": "Abrir habilidades",
+      "commandPrefixHint": "Escribe > para comandos",
+      "footerNavigate": "Navegar",
+      "footerRun": "Ejecutar",
+      "footerClose": "Cerrar",
+      "sections": {
+        "tasks": "Tareas",
+        "commands": "Comandos"
+      }
+    },
+    "cheatsheet": {
+      "title": "Atajos de teclado",
+      "customize": "Personalizar",
+      "searchPlaceholder": "Filtrar atajos…",
+      "empty": "No hay atajos que coincidan",
+      "hint": "Los comandos sin asignar aparecen al buscarlos o en Ajustes > Atajos de teclado."
+    },
+    "toast": {
+      "taskCompleted": "Tarea completada",
+      "taskArchived": "Tarea archivada",
+      "taskMarkedDone": "Marcada como leída en esta ronda",
+      "undo": "Deshacer",
+      "noAttentionTasks": "No hay tareas esperando tu atención",
+      "notificationsMuted": "Notificaciones silenciadas para esta tarea",
+      "notificationsUnmuted": "Notificaciones activadas para esta tarea"
+    }
   }
 }
