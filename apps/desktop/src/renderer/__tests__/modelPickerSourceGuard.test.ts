@@ -55,6 +55,7 @@ const ENTRY_PURPOSES: Record<string, string[]> = {
   'cindy-brain/PluginModelPickerHost.tsx': ['one-shot'],
   // 能建任务的插件存完整配置；只有快问快答的插件只选模型。
   'cindy-brain/PluginTaskPrefs.tsx': ['model-only', 'task-config'],
+  'components/chat/ForkTargetPicker.tsx': ['task-config'],
   'components/chat/GhostCardModelSelect.tsx': ['one-shot'],
   'components/new-chat/ChatInput.tsx': ['chat'],
   'components/settings/HookWorkspacePrefsEditor.tsx': ['im-config'],
