@@ -37,6 +37,11 @@ MCP Apps 交互页面的 iframe 使用 `allow-scripts allow-same-origin allow-fo
 Desktop 本机、远程查看与 Mobile 的页面 CSP 始终保留 `form-action 'none'`，原生提交到任何地址均被禁止，
 不增加网络或凭证权限。依赖此行为的页面要求执行端与查看端均为 `0.1.122-beta` 或更新版本。
 
+已安装插件可沿 `ui/open-link` 在当前查看端打开任务链接和 `get_settings_link` 返回的设置链接。
+宿主校验目标并复用应用内导航，同时沿用 View 的账号、配置和一次性链接授权。共享任务访客、
+自定义 MCP 及其余 `cindy://` 链接不在授权范围内。Desktop 本机、同账号远程电脑和 Mobile
+支持这两类链接。远程执行端或查看端缺少支持时只返回该次请求失败，页面及原 HTTP(S) 行为保留。
+
 ## 事实来源
 
 用量与供应商组读取（2026-11-16）：独立 `agent.hostTools:['usage']` 工具组提供
