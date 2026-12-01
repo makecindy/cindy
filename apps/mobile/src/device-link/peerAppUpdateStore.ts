@@ -115,7 +115,14 @@ interface Snapshot {
 const entries = new Map<string, PeerUpdateEntry>();
 const probedAt = new Map<string, number>();
 const probing = new Map<string, Promise<PeerUpdateEntry>>();
+/** 进行中的查询是按哪个上报版本发起的;版本变化时据此作废旧查询。 */
+const probingVersion = new Map<string, string>();
 const watchAbort = new Map<string, () => void>();
+
+function dropInflightProbe(deviceId: string): void {
+  probing.delete(deviceId);
+  probingVersion.delete(deviceId);
+}
 let snapshot: Snapshot = { entries: new Map() };
 const listeners = new Set<() => void>();
 
@@ -136,6 +143,7 @@ function clearAllState(): void {
   entries.clear();
   probedAt.clear();
   probing.clear();
+  probingVersion.clear();
   publish();
 }
 
@@ -227,9 +235,15 @@ async function askPeerUpdate(
 export function syncMobilePeerUpdateVersion(deviceId: string, observedVersion: string | null | undefined): void {
   const clean = typeof observedVersion === 'string' ? observedVersion.trim() : '';
   if (!clean) return;
+  // 按另一个版本发起、尚未返回的查询结果可能是旧状态:作废它,后续查询重新发起,旧结果不写缓存。
+  const inflightVersion = probingVersion.get(deviceId);
+  if (probing.has(deviceId) && inflightVersion !== undefined && inflightVersion !== clean) {
+    dropInflightProbe(deviceId);
+  }
   const current = entries.get(deviceId);
   if (!current || !('currentVersion' in current) || current.currentVersion === clean) return;
   watchAbort.get(deviceId)?.();
+  dropInflightProbe(deviceId);
   if ((current.kind === 'updating' || current.kind === 'available') && current.targetVersion === clean) {
     probedAt.set(deviceId, Date.now());
     setEntry(deviceId, { kind: 'up-to-date', currentVersion: clean });
@@ -268,9 +282,14 @@ export async function probeMobilePeerUpdate(
   }
 
   const req = askPeerUpdate(invoke, deviceId, { action: 'status' }).then((reply) => {
-    if (probing.get(deviceId) === req) probing.delete(deviceId);
+    const stillCurrent = probing.get(deviceId) === req;
+    if (stillCurrent) dropInflightProbe(deviceId);
     if (!isMobileAuthOwnerCurrent(owner)) {
       return { kind: 'unavailable' } as PeerUpdateEntry;
+    }
+    // 已被版本变化作废(或被更新的查询取代):结果可能对应旧版本,不写缓存、不重置冷却。
+    if (!stillCurrent) {
+      return entries.get(deviceId) ?? ({ kind: 'unavailable' } as PeerUpdateEntry);
     }
     let next: PeerUpdateEntry;
     if (!reply.ok) {
@@ -292,6 +311,9 @@ export async function probeMobilePeerUpdate(
   });
 
   probing.set(deviceId, req);
+  const observed = typeof options.observedVersion === 'string' ? options.observedVersion.trim() : '';
+  if (observed) probingVersion.set(deviceId, observed);
+  else probingVersion.delete(deviceId);
   return req;
 }
 

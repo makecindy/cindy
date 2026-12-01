@@ -12,7 +12,8 @@
  *   during relaunch, and clears watchers/state on account switch.
  * - Verifies list batches stop claiming devices after blur / account switch, untracked `updating`
  *   entries are re-probed and tracked, terminal `failed` updates surface `errorCode`, and a changed
- *   reported app version invalidates the cached update entry, and one list pass keeps its status and
+ *   reported app version invalidates the cached update entry and fences in-flight probes started for
+ *   an older version, and one list pass keeps its status and
  *   update batches under a single 4-request cap.
  * - Verifies `machineStatusPresentation` formats real byte/percent/idle/power values without
  *   fabricating null metrics.
@@ -284,6 +285,26 @@ describe('peerAppUpdateStore', () => {
       [{ action: 'status' }],
       { background: true, noResultCache: true },
     );
+  });
+
+  // 最小失败输入:按 2.3.1 发起的查询还没返回,设备上报版本变成 2.5.0 —— 修复前新查询并入旧请求,
+  // 旧请求返回的 available 2.4.0 被写回缓存并重启冷却,过期胶囊一直挂着。
+  it('fences an in-flight probe started for an older reported version', async () => {
+    const releases: ((value: unknown) => void)[] = [];
+    const invoke = vi.fn(() => new Promise((resolve) => { releases.push(resolve); }));
+    const call = invoke as unknown as Parameters<typeof probeMobilePeerUpdate>[0];
+
+    const stale = probeMobilePeerUpdate(call, 'mac-7', { observedVersion: '2.3.1' });
+    const fresh = probeMobilePeerUpdate(call, 'mac-7', { observedVersion: '2.5.0' });
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    releases[1]?.({ version: PEER_APP_UPDATE_VERSION, state: 'up-to-date', currentVersion: '2.5.0' });
+    await fresh;
+    releases[0]?.({
+      version: PEER_APP_UPDATE_VERSION, state: 'available', currentVersion: '2.3.1', targetVersion: '2.4.0',
+    });
+    await stale;
+    expect(peerAppUpdateStore.getSnapshot().entries.get('mac-7')).toEqual({ kind: 'up-to-date', currentVersion: '2.5.0' });
   });
 
   // 最小失败输入:确认更新后电脑端一直停在 downloading(60 次跟踪全部用完)—— 修复前缓存停在
