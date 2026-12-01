@@ -474,6 +474,32 @@
         "restore": "恢復任務",
         "process": "標記已處理（封存）",
         "empty": "收件匣已清空",
+        "cleared": {
+          "coffee": {
+            "title": "全部搞定啦",
+            "body": "待處理都清空了，泡杯咖啡，歇一會兒吧。"
+          },
+          "sun": {
+            "title": "今天辛苦了",
+            "body": "需要你動手的事都處理完了，起來走走，曬曬太陽。"
+          },
+          "moon": {
+            "title": "可以安心休息了",
+            "body": "暫時沒有等你處理的任務，有新進展會再出現在這裡。"
+          },
+          "sprout": {
+            "title": "清清爽爽",
+            "body": "深呼吸，伸個懶腰，給自己留一點空白。"
+          },
+          "armchair": {
+            "title": "收件匣空啦",
+            "body": "找個舒服的姿勢放鬆一下，這是你應得的。"
+          },
+          "music": {
+            "title": "獎勵自己一首歌",
+            "body": "手邊的事都告一段落了，戴上耳機享受一會兒。"
+          }
+        },
         "snoozeFailed": "無法儲存稍後處理時間，請檢查連線並確認任務所在電腦已更新。",
         "hours": "{{count}} 小時後",
         "hours_one": "{{count}} 小時後",
@@ -868,7 +894,8 @@
       "dingtalk": "釘釘",
       "discord": "Discord"
     },
-    "voice": "語音通話"
+    "voice": "語音通話",
+    "wallpaper": "桌布"
   },
   "companionImport": {
     "title": "匯入夥伴",

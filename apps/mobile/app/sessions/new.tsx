@@ -2206,10 +2206,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     // 能力表按 (设备, agent) 基本不变:缓存命中先画(选择器立即可用),后台静默刷新。
     const capabilitiesCacheKey = buildAgentCapabilitiesCacheKey(selectedDeviceId, agentKind);
     const generation = getAgentCapabilitiesGeneration(selectedDeviceId);
-    const applyCapabilities = (next: MobileAgentCapabilities): void => {
+    const applyCapabilities = (next: MobileAgentCapabilities | null): void => {
       if (cancelled) return;
       setCapabilities(next);
       setCapabilitiesLoading(false);
+      if (!next) return;
       setCapabilitiesError(null);
       setDraft((current) => current.agentKind === agentKind
         ? reconcileRuntimeDraftWithCapabilities(current, next, {
@@ -2228,6 +2229,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         })
         : current);
     } else {
+      setCapabilities(null);
       setCapabilitiesLoading(true);
     }
     setCapabilitiesError(null);
@@ -2240,7 +2242,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         const normalized = normalizeMobileAgentCapabilities(result);
         if (normalized) {
           // state/draft 只经当前代际 commit 的订阅通知更新，旧请求无法覆盖 revision 新快照。
-          commitAgentCapabilities(selectedDeviceId, agentKind, generation, normalized);
+          commitAgentCapabilities(selectedDeviceId, agentKind, generation, normalized, result);
           return;
         }
         if (!isAgentCapabilitiesGenerationCurrent(selectedDeviceId, generation)) return;
@@ -2287,7 +2289,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   useEffect(() => {
     restoreNewSessionFastPreference({
       selectedDeviceId, draft, activeSourceId: activeSourceIdRef.current,
-      capabilitiesKnown: getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(selectedDeviceId, draft.agentKind)) !== undefined,
+      capabilitiesKnown: getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(selectedDeviceId, draft.agentKind)) !== null,
       catalogReady: catalogReadyRef.current, modelRows: modelRowsRef.current,
       hasFast: () => targetAgentHasFast(selectedDeviceId, draft.agentKind),
       draftMemory, setDraft,

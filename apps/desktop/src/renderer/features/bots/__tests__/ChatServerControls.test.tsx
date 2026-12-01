@@ -16,6 +16,7 @@ import { GroupMaskSettings } from '../GroupMaskSettings';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { GroupMaskContext, useGroupMask, useGroupMentionHistory, useReadLocatedMention, type GroupMaskPresentation } from '../groupMaskPresentation';
 import { botGroupThreadDraftKey } from '../botGroupAttachments';
+import { resetBotGroupMentionRecencyForTests } from '../botGroupMentionRecency';
 import { discardDraft, getAllDraftAttachmentUrls, getDraft, saveDraft } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { flashThreadTarget } from '../BotGroupThreadViews';
@@ -63,6 +64,8 @@ const render = (ui: ReactNode) => renderUI(<Tooltip.Provider>{ui}</Tooltip.Provi
 beforeEach(() => {
   vi.clearAllMocks(); mocks.ownerCurrent = true;
   mocks.reply.mockReset();
+  window.localStorage.clear();
+  resetBotGroupMentionRecencyForTests();
   shareSelectionStore.reset();
   // The thread reply keeps a draft per thread; one test's unsent text must not start the next.
   discardDraft(botGroupThreadDraftKey(group.id, 'root'));
@@ -1309,7 +1312,7 @@ describe('chat interaction controls', () => {
       const view = render(<ChatThreadPanel group={restricted('member')} rootId="root" onClose={vi.fn()} />);
       const input = screen.getByRole('textbox', { name: k('replyPlaceholder') }) as HTMLTextAreaElement;
       type(input, '@');
-      expect(labels()).toEqual(['Me', 'Ann', 'Ann', 'Bo']);
+      expect(labels()).toEqual(['Ann', 'Ann', 'Bo', 'Me']);
       for (const role of ['admin', 'owner'] as const) {
         view.rerender(<Tooltip.Provider><ChatThreadPanel group={restricted(role)} rootId="root" onClose={vi.fn()} /></Tooltip.Provider>);
         expect(labels()[0]).toBe('bots.groupChat.mention.allbots.groupChat.mention.allHint');
@@ -1463,13 +1466,66 @@ describe('chat interaction controls', () => {
       render(<ChatThreadPanel group={{ ...group, members } as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} />);
       const input = screen.getByRole('textbox', { name: k('replyPlaceholder') }) as HTMLTextAreaElement;
       type(input, '@');
-      expect(labels()).toEqual(['bots.groupChat.mention.allbots.groupChat.mention.allHint', 'Dash', 'Bo']);
+      expect(labels()).toEqual(['bots.groupChat.mention.allbots.groupChat.mention.allHint', 'Bo', 'Dash']);
       type(input, '@Da');
       expect(labels()).toEqual(['Dash']);
       type(input, '@Dash @Bo 看下');
       fireEvent.keyDown(input, { key: 'Enter' });
       await waitFor(() => expect(mocks.reply).toHaveBeenCalledOnce());
       expect(mocks.reply.mock.calls[0]![0].mentions).toEqual({ all: false, botIds: ['me', 'bo'] });
+    });
+
+    // Unit UI regression (bot-group-chat.md): `@` picker ranks recently @mentioned members first,
+    // after enabled group Cindy, then managers, companions, other humans, and finally self.
+    it('ranks recent mentions above managers with role badges and preserves order in search', async () => {
+      mocks.reply.mockResolvedValue({ ok: true, messageId: 'reply' });
+      const roster = [
+        { botId: 'h-kate', actorId: 'h-kate', name: 'Kate', actorKind: 'human' as const, role: 'member' as const, status: 'active' as const, avatar: '', avatarColor: '' },
+        { botId: 'self-me', actorId: 'self-me', name: 'Me', actorKind: 'human' as const, role: 'owner' as const, isSelf: true, status: 'active' as const, avatar: '', avatarColor: '' },
+        { botId: 'bot-other', actorId: 'bot-other', name: 'ss5 (whoissp)', actorKind: 'bot' as const, isOwned: false, status: 'active' as const, avatar: '', avatarColor: '' },
+        { botId: 'admin-timon', actorId: 'admin-timon', name: 'Timon', actorKind: 'human' as const, role: 'admin' as const, status: 'active' as const, avatar: '', avatarColor: '' },
+        { botId: 'bot-mine', actorId: 'bot-mine', name: '小满', actorKind: 'bot' as const, isOwned: true, status: 'active' as const, avatar: '', avatarColor: '' },
+        { botId: 'cindy', actorId: 'cindy', name: 'Kimi', actorKind: 'bot' as const, assistant: true, status: 'active' as const, avatar: '', avatarColor: '' },
+        { botId: 'owner-kevin', actorId: 'owner-kevin', name: 'Kevin', actorKind: 'human' as const, role: 'owner' as const, status: 'active' as const, avatar: '', avatarColor: '' },
+      ];
+      const panel = (assistantEnabled: boolean) => <ChatThreadPanel group={{ ...group, members: roster, assistantEnabled } as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} />;
+      const { rerender } = render(panel(true));
+      const input = screen.getByRole('textbox', { name: k('replyPlaceholder') }) as HTMLTextAreaElement;
+      type(input, '@');
+      expect(labels()).toEqual([
+        'bots.groupChat.mention.allbots.groupChat.mention.allHint',
+        'Kimibots.groupChat.server.settings.teammateTag',
+        'Kevinbots.groupChat.server.settings.owner',
+        'Timonbots.groupChat.server.settings.admin',
+        '小满bots.groupChat.server.settings.teammateTag',
+        'ss5 (whoissp)bots.groupChat.server.settings.teammateTag',
+        'Kate',
+        'Mebots.groupChat.server.settings.owner',
+      ]);
+      // Prefix search preserves the same tier order within identical match strength.
+      type(input, '@k');
+      expect(labels()).toEqual([
+        'Kimibots.groupChat.server.settings.teammateTag',
+        'Kevinbots.groupChat.server.settings.owner',
+        'Kate',
+      ]);
+      // §9: a switch update can arrive before the member list changes, even with search open.
+      rerender(<Tooltip.Provider>{panel(false)}</Tooltip.Provider>);
+      expect(labels()).toEqual(['Kevinbots.groupChat.server.settings.owner', 'Kate']);
+      rerender(<Tooltip.Provider>{panel(true)}</Tooltip.Provider>);
+      // Mention Kate and send: Group Cindy stays first, and Kate floats right after Cindy above managers.
+      type(input, '@Kate 帮我看一下');
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => expect(mocks.reply).toHaveBeenCalledOnce());
+      await waitFor(() => expect(input.value).toBe(''));
+      type(input, '@');
+      expect(labels().slice(0, 5)).toEqual([
+        'bots.groupChat.mention.allbots.groupChat.mention.allHint',
+        'Kimibots.groupChat.server.settings.teammateTag',
+        'Kate',
+        'Kevinbots.groupChat.server.settings.owner',
+        'Timonbots.groupChat.server.settings.admin',
+      ]);
     });
 
     // One retry rule (bot-group-chat.md): a failed reply is retried with the same clientId only when the

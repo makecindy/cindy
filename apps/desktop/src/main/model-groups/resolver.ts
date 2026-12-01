@@ -53,6 +53,11 @@ export interface ModelGroupLocalAccountFact {
   payAsYouGo?: boolean;
 }
 
+export interface ModelGroupQuotaWindow extends ModelGroupTraceQuota {
+  scopedTo?: string | null;
+  models?: readonly string[];
+}
+
 export interface ModelGroupResolverDeps {
   billingUnavailable?(providerId: string): boolean;
   config(): ModelGroupsConfig;
@@ -78,7 +83,7 @@ export interface ModelGroupResolverDeps {
    * 各订阅来源当前的额度窗口，键是 modelGroupQuotaKey：本机的按供应商连接 ID，别的电脑上的再加那台的设备 id。
    * 本机连接的额度不会拿去给别的电脑上同 ID 的连接用。
    */
-  quotaWindows(options?: { cached?: boolean; dryRun?: boolean; passive?: boolean }): Promise<ReadonlyMap<string, readonly (ModelGroupTraceQuota & { scopedTo?: string | null })[]>>;
+  quotaWindows(options?: { cached?: boolean; dryRun?: boolean; passive?: boolean }): Promise<ReadonlyMap<string, readonly ModelGroupQuotaWindow[]>>;
   /**
    * 本机近 14 天用量画像（纯内存读，绝不上传）：
    * 正式选路时同步 0ms 返回；仅 dryRun（「试一下」）冷启动时允许短等预热。
@@ -387,7 +392,9 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           ? `${baseSourceName} · ${accountFact.label}`
           : baseSourceName;
         const windows = quota.get(modelGroupQuotaKey(agentDeviceId, candidate.providerId, candidate.accountId))
-          ?.filter((window) => !window.scopedTo || scopedWindowApplies(window.scopedTo, candidate.model, modelName))
+          ?.filter((window) => window.models !== undefined
+            ? window.models.includes(candidate.model)
+            : !window.scopedTo || scopedWindowApplies(window.scopedTo, candidate.model, modelName))
           .map(({ usedPercent, resetAtMs, windowMs }) => ({ usedPercent, resetAtMs, windowMs }));
         const locationAllowed = !agentDeviceId
           || (!!locations && locations.locations.some((item) => item.agentDeviceId === agentDeviceId));

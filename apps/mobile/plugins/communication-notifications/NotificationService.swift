@@ -62,6 +62,11 @@ final class NotificationService: UNNotificationServiceExtension {
       sender: sender,
       attachments: nil
     )
+    if isGroup, let count = content.userInfo["recipientCount"] as? Int, count > 0 {
+      let metadata = INSendMessageIntentDonationMetadata()
+      metadata.recipientCount = count
+      intent.donationMetadata = metadata
+    }
     let interaction = INInteraction(intent: intent, response: nil)
     interaction.direction = .incoming
     interaction.donate { [weak self] error in

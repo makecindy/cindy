@@ -575,6 +575,33 @@ describe('resolveRemoteModelListStatus', () => {
       error: '[DEVICE_LINK_ACCESS_REVOKED] revoked', providers: [{ id: 'openai' }] } })).toBe('error');
   });
 
+  // Gap (2026-12-01 field report): background catalog re-sync set loading=true while keeping the
+  // bounded snapshot, causing resolveRemoteModelListStatus to return 'loading' and hide all models.
+  it('stays ready while re-syncing in the background with a cached snapshot, and still loads on cold start', () => {
+    const base = { deviceId: 'dev-mini', agentKind: 'codex' as const, cc: ready, pi: ready };
+    expect(resolveRemoteModelListStatus({
+      ...base,
+      codex: { capabilities: {}, loading: true, error: null },
+      providers: { loading: true, error: null, providers: [{ id: 'openai' }] },
+    })).toBe('ready');
+    expect(resolveRemoteModelListStatus({
+      ...base,
+      codex: { capabilities: {}, loading: true, error: null },
+      providers: { loading: true, error: null, unsupported: true, providers: [] },
+    })).toBe('ready');
+    // Cold start with no snapshot must still report loading.
+    expect(resolveRemoteModelListStatus({
+      ...base,
+      codex: ready,
+      providers: { loading: true, error: null, providers: [] },
+    })).toBe('loading');
+    expect(resolveRemoteModelListStatus({
+      ...base,
+      codex: { capabilities: null, loading: true, error: null },
+      providers: { loading: false, error: null, providers: [{ id: 'openai' }] },
+    })).toBe('loading');
+  });
+
   it('only treats an unsupported provider channel as a compatible flat-list fallback', () => {
     expect(
       resolveRemoteModelListStatus({

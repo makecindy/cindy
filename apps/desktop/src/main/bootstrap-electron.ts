@@ -1394,6 +1394,7 @@ import { installLocalPluginShare } from './plugin-market/localSharing.js';
 import { StableOwnerPostCommitStep } from './stableOwnerPostCommit.js';
 import { registerPluginContributionsIpc } from './plugin-contributions/registerIpc.js';
 import { registerPluginPublisherIpc } from './plugin-publisher/registerIpc.js';
+import { registerPluginAuthorIpc } from './plugin-author/registerIpc.js';
 import { findCindyFileInArgv } from './cindy-brain/argv.js';
 import { handleIncomingCindyFile } from './cindy-brain/openFileInstall.js';
 import { registerCindyFileAssociation } from './cindy-brain/fileAssociation.js';
@@ -1675,7 +1676,11 @@ function installHostClientMode(): boolean {
     },
     onSessionChanged: (event: any) => {
       if (event?.action === 'create') {
-        sendToAllWindows('local-db:sessions:created', { sessionId: event.sessionId, session: event.session });
+        sendToAllWindows('local-db:sessions:created', {
+          sessionId: event.sessionId,
+          session: event.session,
+          ...(event.includeArchived ? { includeArchived: true } : {}),
+        });
       } else if (event?.action === 'update' || event?.patch) {
         sendToAllWindows('local-db:sessions:patched', { sessionId: event.sessionId, patch: event.patch });
       } else if (event?.action === 'delete' || event?.action === 'discard_provisional') {
@@ -3219,9 +3224,8 @@ setRemotePluginManagementServices({
     query: input => getPluginMarketService().query(input),
     recommendations: publishers => getPluginMarketService().recommendations(undefined, publishers),
     detail: id => getPluginMarketService().detail(id),
-    install: async (id, options, prompt, assertCurrent, assertScope) => {
-      await getPluginMarketService().install(id, options, { consent: { prompt, initiator: 'user' }, assertCurrent, assertScope });
-    },
+    install: (id, options, prompt, assertCurrent, assertScope) =>
+      getPluginMarketService().install(id, options, { consent: { prompt, initiator: 'user' }, assertCurrent, assertScope }),
   },
 });
 registerGhostIpc();
@@ -3255,6 +3259,7 @@ configurePluginIdleUpgradeGate({
   }),
 });
 registerPluginPublisherIpc();
+registerPluginAuthorIpc();
 registerPluginContributionsIpc();
 setAppSessionCommitBoundaryHook(() => {
   notifyPluginIdleOwnerChanged();

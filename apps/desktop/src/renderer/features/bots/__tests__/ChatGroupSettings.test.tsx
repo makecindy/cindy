@@ -5,6 +5,7 @@ import { MemoryRouter, RouterProvider, createMemoryRouter, useLocation } from 'r
 import { transferableAbortController } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ChatGroupSettings } from '../ChatGroupSettings';
+import { readPinnedBotGroups, writePinnedBotGroups } from '../teammatesSectionPrefs';
 import { BotSettingsDrawer } from '../BotSettingsDrawer';
 import type { BotGroupMutationResult, BotGroupSummary } from '../../../../shared/botGroupChat';
 const mocks = vi.hoisted(() => ({ manage: vi.fn(), updateBotGroup: vi.fn(async (): Promise<BotGroupMutationResult> => ({ ok: true })), ownedBots: vi.fn(), refresh: vi.fn(), confirm: vi.fn(), toastSuccess: vi.fn(), toastError: vi.fn() }));
@@ -36,7 +37,7 @@ vi.mock('@/components/settings/ProfileEditDialog', () => ({ ProfileEditDialog: (
 vi.mock('../botStore', () => ({ useBotProfiles: () => profiles.list }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: () => null }));
 vi.mock('../botGroupStore', () => ({ refreshBotGroups: mocks.refresh }));
-vi.mock('@/contexts/dataOwnerGeneration', () => ({ getDataOwnerGeneration: () => 1, isDataOwnerGenerationCurrent: () => true }));
+vi.mock('@/contexts/dataOwnerGeneration', () => ({ getDataOwnerGeneration: () => ({ dataOwnerId: 'owner', generation: 1 }), isDataOwnerGenerationCurrent: () => true }));
 const key = (name: string) => `bots.groupChat.server.settings.${name}`;
 const LEAVE = 'bots.groupChat.lifecycle.leave';
 /** A settings row's accessible name is its title followed by its one-line hint. */
@@ -341,10 +342,11 @@ function renderGroupEntry(groupValue: BotGroupSummary, page: string) {
   ], { initialEntries: [`/bots/groups/room?groupSettings=1&groupSettingsPage=${encodeURIComponent(page)}`] })} />);
 }
 
-it('guides a sole owner to archive instead of offering an impossible leave', async () => {
+it('guides a sole owner to archive and removes that group from the pinned list', async () => {
+  expect(writePinnedBotGroups('owner', { room: 10, other: 20 })).toBe(true);
   const alone = group();
   alone.members = [{ ...alone.members[0]!, role: 'owner' }];
-  renderAt(alone);
+  const view = renderAt(alone);
   expect(queryRow(LEAVE)).toBeNull();
   expect(screen.queryByText(key('leaveBlocked'))).toBeNull();
   expect(screen.getByText(key('soleOwnerHint'))).toBeTruthy();
@@ -357,6 +359,14 @@ it('guides a sole owner to archive instead of offering an impossible leave', asy
     description: key('archiveHint'), confirmText: key('archive'),
   }));
   expect(mocks.refresh).toHaveBeenCalledOnce();
+  expect(readPinnedBotGroups('owner')).toEqual({ other: 20 });
+
+  view.unmount();
+  renderAt({ ...alone, archived: true }, 'manage');
+  fireEvent.click(row(key('unarchive')));
+  await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(2));
+  expect(readPinnedBotGroups('owner')).toEqual({ other: 20 });
+  writePinnedBotGroups('owner', {});
 });
 
 it('keeps a sole archived owner in the group and offers restoring its history', async () => {

@@ -1,9 +1,8 @@
 import { lstat } from 'node:fs/promises';
 import { hostname } from 'node:os';
-import { eq } from 'drizzle-orm';
 import { t } from '../i18n.desktop.js';
 import { getDbClient } from '../localDb/client/current.js';
-import { botGroupMembers, botGroups } from '../localDb/schema.js';
+import { ensureBotGroupLaneRoom, joinBotGroupLaneRoom } from '../localDb/ipc/botGroupLaneRoom.js';
 import { readPersistedInputSenderTask, readPersistedReplyText, type BotGroupChatServiceDeps } from './botGroupChatService.js';
 import { GroupToolAuthorizationError, registerGroupToolAuthority } from './botGroupToolAuthorization.js';
 import type { ChatExecutionCorePorts } from './chatExecutionCore.js';
@@ -22,16 +21,10 @@ export function desktopChatExecutionPorts(
   current: () => boolean,
 ): DesktopExecutionPorts {
   return {
-    async ensureLaneRoom(room, localBotIds) {
-      const client = getDbClient();
-      const [localRow] = await client.drizzle.select({ id: botGroups.id }).from(botGroups).where(eq(botGroups.id, room.id)).limit(1);
-      const botIds = localBotIds();
+    ensureLaneRoom: (room, localBotIds) => ensureBotGroupLaneRoom(getDbClient(), room, localBotIds, () => {
       if (!current()) throw new Error('OWNER_CHANGED');
-      if (!localRow) await client.tx('botGroups.create', { groupId: room.id, name: room.name, botIds, now: Date.now() });
-    },
-    joinLaneRoom: (roomId, botId) => getDbClient().drizzle.insert(botGroupMembers).values({
-      groupId: roomId, botId, position: 0, lastSeenSequence: 0, joinedAt: Date.now(),
-    }).onConflictDoNothing(),
+    }),
+    joinLaneRoom: (roomId, botId) => joinBotGroupLaneRoom(getDbClient(), roomId, botId),
     deviceName: () => hostname(),
     prepareReplyFiles: (...args) => prepareChatReplyFiles(...args),
     prepareReplyImages: (...args) => prepareChatReplyImages(...args),
@@ -41,7 +34,7 @@ export function desktopChatExecutionPorts(
     assistantSessionStore: () => chatServerAssistantSessions(baseUrl, selfId(), current),
     storedReply: (...args) => readPersistedReplyText(...args),
     inputSender: (...args) => (deps.readInputSenderTask ?? readPersistedInputSenderTask)(...args),
-    registerToolAuthority: (...args) => registerGroupToolAuthority(...args),
+    registerToolAuthority: (sessionId, authority) => registerGroupToolAuthority(sessionId, authority),
     denyTool: () => new GroupToolAuthorizationError(),
   };
 }

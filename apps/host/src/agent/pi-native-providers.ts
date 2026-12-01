@@ -14,6 +14,7 @@ import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../../desktop/src/shared/llamaC
 import {
   createPiNativeProviderResolver,
   createPiSubscriptionConnectionReader,
+  readPiBundledModels,
   type PiNativeProviderPorts,
 } from '../../../desktop/src/main/maker-host/piNativeProvidersCore.js';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
@@ -68,6 +69,7 @@ export function createHostPiNativeProviders(options: {
     readCustomProviderKey: (...args) => config.readKey(...args),
     ensureSharedGlobalSkills: () => options.ensureSharedGlobalSkills?.() ?? Promise.resolve(),
     ensureManagedOllamaReadyForSession: input => hostManagedLocalModelNotReady(input),
+    readPiBundledModels: (...args) => readPiBundledModels(...args),
     getUserDataDir: () => options.userDataDir,
   });
   /**

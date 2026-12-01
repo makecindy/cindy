@@ -1183,7 +1183,11 @@ describe('flattened multi-account plugin engine candidates', () => {
       harnessInstalled: async () => true,
       quotaWindows: async () => new Map([
         [modelGroupQuotaKey(undefined, agyProviderId, 'a2'), [week(80, 100)]],
-        [modelGroupQuotaKey(undefined, agyProviderId, 'a3'), [week(20, 100)]],
+        [modelGroupQuotaKey(undefined, agyProviderId, 'a3'), [
+          { ...week(20, 100), models: ['gemini-4-neon'] },
+          // #14336：不支持候选模型的用尽窗口不应淘汰有余量的账号。
+          { ...week(100, 100), models: ['claude-opus-5'] },
+        ]],
       ]),
       scope: () => 'owner',
       now: () => NOW,
