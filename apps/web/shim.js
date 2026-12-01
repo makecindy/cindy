@@ -474,7 +474,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'safeStorageRead': () => null,
     'providerGroup.command': (args) => {
       const action = args?.[0]?.action ?? '';
-      if (action === 'list') return STATIC.emptyRecord;
+      if (action === 'list') return rpc('/provider-groups/list', {});
       if (action === 'candidates') return STATIC.emptyList;
       if (action === 'session-group') return null;
       const error = new Error(`provider groups are not available on cindy-host yet (${action})`);
@@ -483,9 +483,9 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     },
     'maker.listBotGroups': () => STATIC.botGroupsEmpty,
     'maker.botGroupOutbox': () => STATIC.emptyList,
-    'maker.schedule.listSidebarIndexRuns': () => STATIC.emptyList,
-    'deviceLink.getState': () => STATIC.deviceLinkState,
-    'deviceLink.listDevices': () => STATIC.deviceLinkDevices,
+    'maker.schedule.listSidebarIndexRuns': () => rpc('/schedules/list-sidebar-index-runs', {}),
+    'deviceLink.getState': () => rpc('/device-link/state', {}),
+    'deviceLink.listDevices': () => rpc('/device-link/devices', {}),
     'deviceLink.mirrorCache.getSessionList': () => STATIC.emptyList,
     'deviceLink.mirrorCache.putSessionList': () => undefined,
     'localDb.sessions.setPinnedCardSummaries': () => undefined,
@@ -503,7 +503,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'localDb.sessionImport.status': () => null,
     'localDb.sessionImport.cancel': () => null,
     'localDb.sessionImport.relocate': () => null,
-    'maker.gitSafetyGet': () => STATIC.gitSafetyOff,
+    'maker.gitSafetyGet': () => rpc('/settings/git-safety', {}),
     'maker.gitSafetySet': () => unsupported('maker.gitSafetySet'),
     // The host already opened and migrated the owner database before serving.
     'localDb.ensureReady': () => ({ ready: true }),
@@ -552,7 +552,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
       analyticsEnabledCustomized: false,
     }),
     'voiceInput.setGlobalShortcut': () => ({ ok: false }),
-    'worktreeListAll': () => STATIC.emptyList,
+    'worktreeListAll': () => rpc('/worktrees/list', {}),
     'localDb.bots.list': () => STATIC.emptyList,
     'localDb.bots.getModelChainSettings': () => ({ chain: [] }),
     'maker.silentEncryptedRetryGet': () => ({ enabled: true }),
@@ -675,14 +675,13 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'setApplicationMenuLocale': () => undefined,
     'localDb.sessions.delete': (args) => rpc('/sessions/delete', { sessionId: args?.[0] }),
     'localDb.sessions.messages': async (args) => rpc('/sessions/messages', args),
-    'localDb.rightSidebarTabs.list': () => STATIC.rightSidebarTabs,
     'localDb.messages.workDetails': (args) => rpc('/messages/work-details', { sessionId: args?.[0], ref: args?.[1], after: args?.[2]?.after ?? null }),
     'voiceConversation.publishCallStatus': () => undefined,
     'voiceConversation.callStatus': () => null,
     'voiceInput.prewarm': () => undefined,
     'voiceInput.consumeShortcutRecoveryFailure': () => ({ failed: false }),
-    'maker.schedule.list': () => STATIC.emptyList,
-    'maker.schedule.getRuntimeState': () => ({ state: 'idle', activeRunCount: 0 }),
+    'maker.schedule.list': (args) => rpc('/schedules/list', { filter: args?.[0] }),
+    'maker.schedule.getRuntimeState': () => rpc('/schedules/get-runtime-state', {}),
     'maker.browser.status': () => ({ running: false, available: false }),
     'browserBackend.getState': () => ({ mode: 'none', backend: 'none' }),
     'browserBackend.getHealth': () => ({ ready: false }),
@@ -913,7 +912,7 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'maker.clearGoal': () => unsupported('maker.clearGoal'),
     'maker.pauseGoal': () => unsupported('maker.pauseGoal'),
     'maker.resumeGoal': () => unsupported('maker.resumeGoal'),
-    'maker.listCustomMcpServers': () => ({ servers: STATIC.emptyList }),
+    'maker.listCustomMcpServers': () => rpc('/mcp/custom/list', {}),
     'maker.createCustomMcpServer': () => unsupported('maker.createCustomMcpServer'),
     'maker.updateCustomMcpServer': () => unsupported('maker.updateCustomMcpServer'),
     'maker.deleteCustomMcpServer': () => unsupported('maker.deleteCustomMcpServer'),
@@ -1109,6 +1108,10 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
           emit('localDb.messages.onErrorPersisted', { sessionId: parsed.sessionId, persistId: parsed.persistId });
         } else if (parsed.type === 'subagent_runs_changed') {
           emit('localDb.subagentRuns.onChanged', parsed);
+        } else if (parsed.type === 'right_sidebar_tabs_changed') {
+          emit('localDb.rightSidebarTabs.onChanged', { sessionId: parsed.sessionId });
+        } else if (parsed.type === 'schedule_event') {
+          emit('maker.schedule.onEvent', parsed.event);
         } else if (parsed.type === 'input_projection') {
           emit('maker.onInputProjection', parsed.projection);
         } else if (parsed.type === 'input_receipt') {

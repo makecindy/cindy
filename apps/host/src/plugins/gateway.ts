@@ -157,6 +157,11 @@ export function createHostPluginGateway(options: GatewayOptions) {
     customMcp: {
       getBuiltinMcpServerNames: () => custom.getBuiltinMcpServerNames(),
       listRegistrableCustomMcpServers: () => custom.listRegistrableCustomMcpServers(),
+      listCustomMcpServers: async () => {
+        const configs = await customStore.listCustomMcpServers();
+        runtime.assertCurrent();
+        return configs;
+      },
       listRuntimeGenerations: () => customStore.listCustomMcpRuntimeGenerations(),
       readCustomMcpToken,
     },

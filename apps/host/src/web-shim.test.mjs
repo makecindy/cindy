@@ -497,3 +497,55 @@ test('web shim syncs model visibility to Host and forwards provider change pushe
   assert.deepEqual(JSON.parse(JSON.stringify(received)), [{ reason: 'sync' }]);
   b.close();
 });
+
+// 测试价值
+// - 生产入口：apps/web/shim.js 与 service.mjs（createHostService）。
+// - 依据：网页端应读取 Host 真实状态而非静态空占位（rightSidebarTabs.list 曾被静态对象覆盖；
+//   worktrees/gitSafety/customMcp/schedules/deviceLink/providerGroups 曾返回空数组）。
+// - 现有覆盖缺口：此前仅测试了不支持的写操作报错，未验证这些共享只读视图走通 Host 服务与 SSE 推送。
+// - 最小失败输入：调用这些只读 preload 方法并推送 right_sidebar_tabs_changed / schedule_event。tier：unit。
+test('web shim reads live shared Host views instead of empty static stubs and forwards their events', async () => {
+  const frames = [
+    { seq: 1, type: 'right_sidebar_tabs_changed', sessionId: 'task-1' },
+    { seq: 2, type: 'schedule_event', event: { type: 'ready' } },
+  ];
+  const service = createHostService({
+    getAuthState: () => ({ authenticated: true, user: null, dataOwnerId: 'owner-1', ownerGeneration: 1 }),
+    rightSidebarTabs: { list: () => ({ tabs: [{ id: 'tab-1' }], activeTabId: 'tab-1' }) },
+    listWorktrees: () => [{ sessionId: 'task-1', path: '/wt/task-1' }],
+    getGitSafety: () => ({ mode: 'existing-git', autoSnapshotEnabled: true, autoInitProjectGit: false, isCustomized: true, defaultMode: 'off', defaultAutoSnapshotEnabled: false }),
+    listCustomMcpServers: () => ({ servers: [{ id: 'mcp-1', name: 'Demo' }] }),
+    schedules: {
+      list: filter => [{ id: 'sched-1', filter }],
+      listSidebarIndexRuns: () => ({ runs: [{ id: 'run-1' }], inflightRunIds: [], inflightPolicies: {} }),
+      getRuntimeState: () => ({ state: 'running', activeRunCount: 1 }),
+    },
+    deviceLinkState: () => ({ remoteControlEnabled: true, keepAwake: false, linkStatus: 'online', connectionIssue: null, standby: false, controlledBy: [], revokedControllers: [], disabledControlDeviceIds: [], unresponsiveDeviceIds: [] }),
+    deviceLinkDevices: () => ({ devices: [{ deviceId: 'dev-1' }] }),
+    listProviderGroups: () => ({ xd: { providerId: 'xd', members: [] } }),
+  });
+  const b = browser(async (route, body) => (route.startsWith('/api/') ? (await service(route, body)).body : {}), source, () => new Response(new ReadableStream({ start(controller) {
+    controller.enqueue(new TextEncoder().encode(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join('')));
+  } })));
+  const tabEvents = [];
+  const scheduleEvents = [];
+  b.api.localDb.rightSidebarTabs.onChanged(payload => tabEvents.push(payload));
+  b.api.maker.schedule.onEvent(event => scheduleEvents.push(event));
+
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.api.localDb.rightSidebarTabs.list({ sessionId: 'task-1' }))), { tabs: [{ id: 'tab-1' }], activeTabId: 'tab-1' });
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.api.worktreeListAll())), [{ sessionId: 'task-1', path: '/wt/task-1' }]);
+  assert.equal((await b.api.maker.gitSafetyGet()).mode, 'existing-git');
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.api.maker.listCustomMcpServers())), { servers: [{ id: 'mcp-1', name: 'Demo' }] });
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.api.maker.schedule.list({ status: 'active' }))), [{ id: 'sched-1', filter: { status: 'active' } }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.api.maker.schedule.listSidebarIndexRuns())), { runs: [{ id: 'run-1' }], inflightRunIds: [], inflightPolicies: {} });
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.api.maker.schedule.getRuntimeState())), { state: 'running', activeRunCount: 1 });
+  assert.equal((await b.api.deviceLink.getState()).remoteControlEnabled, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.api.deviceLink.listDevices())), { devices: [{ deviceId: 'dev-1' }] });
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.api.providerGroup.command({ action: 'list' }))), { xd: { providerId: 'xd', members: [] } });
+  await assert.rejects(b.api.providerGroup.command({ action: 'save' }), { code: 'HOST_CHANNEL_UNSUPPORTED' });
+
+  for (let n = 0; n < 40; n++) await Promise.resolve();
+  assert.deepEqual(JSON.parse(JSON.stringify(tabEvents)), [{ sessionId: 'task-1' }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(scheduleEvents)), [{ type: 'ready' }]);
+  b.close();
+});

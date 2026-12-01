@@ -180,7 +180,8 @@ import { toolAutoReviewAction } from '@cindy/maker-core';
 import { GhostGrantConfirmBridge } from '../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
 import { getGhostCard, listGhostCardsBySession } from '../../desktop/src/main/cindy-brain/cardStoreDb.js';
 import { ghostAppContextLocale } from '../../desktop/src/shared/ghost.js';
-import { MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.js';
+import { MAKER_INVOKE, MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.js';
+import { readGitSafetySettingsState } from '../../desktop/src/main/maker-host/git-safety-settings-store.js';
 import { listActiveSessions, listRunningSessions } from './sessions.mjs';
 import {
   readProfileSettings,
@@ -2096,6 +2097,54 @@ const serverDeps = {
       return applied;
     },
   },
+  getGitSafety: () => {
+    const state = readGitSafetySettingsState();
+    return {
+      mode: state.value.mode,
+      autoSnapshotEnabled: state.value.autoSnapshotEnabled,
+      autoInitProjectGit: state.value.autoInitProjectGit,
+      isCustomized: state.isCustomized,
+      defaultMode: state.defaults.mode,
+      defaultAutoSnapshotEnabled: state.defaults.autoSnapshotEnabled,
+    };
+  },
+  listWorktrees: () => listAll(),
+  listCustomMcpServers: async () => ({
+    servers: await pluginGateway?.customMcp.listCustomMcpServers() ?? [],
+  }),
+  schedules: {
+    list: async (filter?: unknown) => {
+      try {
+        return await hostScheduler.operations[MAKER_INVOKE.SCHEDULE_LIST](filter);
+      } catch {
+        return [];
+      }
+    },
+    listSidebarIndexRuns: async () => {
+      try {
+        return await hostScheduler.operations[MAKER_INVOKE.SCHEDULE_LIST_SIDEBAR_INDEX_RUNS]();
+      } catch {
+        return { runs: [], inflightRunIds: [], inflightPolicies: {} };
+      }
+    },
+    getRuntimeState: async () => {
+      try {
+        return await hostScheduler.operations[MAKER_INVOKE.SCHEDULE_GET_RUNTIME_STATE]();
+      } catch {
+        return { state: 'idle', activeRunCount: 0 };
+      }
+    },
+  },
+  deviceLinkState: () => (deviceLink
+    ? { ...deviceLink.desktopState(), keepAwake: false }
+    : {
+        remoteControlEnabled: false, keepAwake: false, linkStatus: 'stopped',
+        connectionIssue: null, standby: false,
+        controlledBy: [], revokedControllers: [],
+        disabledControlDeviceIds: [], unresponsiveDeviceIds: [],
+      }),
+  deviceLinkDevices: () => (deviceLink ? deviceLink.listAccountDevices() : Promise.resolve({ devices: [] })),
+  listProviderGroups: () => hostProviderGroups.listProviderGroups(),
   // Resolved per request so a bundle built after startup is picked up.
   webDir: () => (existsSync(path.join(webDir, 'index.html')) ? webDir : null),
   probe: async () => ({

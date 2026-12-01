@@ -28,6 +28,9 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
     '/api/right-sidebar-tabs/list', '/api/browser-backend/get-state', '/api/notifications/clear-session-attention',
     '/api/model-groups/get', '/api/model-groups/resolve', '/api/model-groups/get-session-binding',
     '/api/model-groups/switch-offer', '/api/model-groups/decisions',
+    '/api/worktrees/list', '/api/settings/git-safety', '/api/mcp/custom/list',
+    '/api/schedules/list', '/api/schedules/list-sidebar-index-runs', '/api/schedules/get-runtime-state',
+    '/api/device-link/state', '/api/device-link/devices', '/api/provider-groups/list',
   ]),
   // Stopping or interrupting the running turn.
   stop: Object.freeze(['/api/input/stop']),
@@ -94,6 +97,33 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/settings/shortcuts/set') {
         return { status: 200, body: await deps.settings.setShortcuts(body.overrides ?? body ?? {}) };
+    }
+    if (url.pathname === '/api/settings/git-safety') {
+        return { status: 200, body: await deps.getGitSafety() };
+    }
+    if (url.pathname === '/api/worktrees/list') {
+        return { status: 200, body: await deps.listWorktrees() };
+    }
+    if (url.pathname === '/api/mcp/custom/list') {
+        return { status: 200, body: await deps.listCustomMcpServers() };
+    }
+    if (url.pathname === '/api/schedules/list') {
+        return { status: 200, body: await deps.schedules.list(body?.filter) };
+    }
+    if (url.pathname === '/api/schedules/list-sidebar-index-runs') {
+        return { status: 200, body: await deps.schedules.listSidebarIndexRuns() };
+    }
+    if (url.pathname === '/api/schedules/get-runtime-state') {
+        return { status: 200, body: await deps.schedules.getRuntimeState() };
+    }
+    if (url.pathname === '/api/device-link/state') {
+        return { status: 200, body: await deps.deviceLinkState() };
+    }
+    if (url.pathname === '/api/device-link/devices') {
+        return { status: 200, body: await deps.deviceLinkDevices() };
+    }
+    if (url.pathname === '/api/provider-groups/list') {
+        return { status: 200, body: await deps.listProviderGroups() };
     }
     if (url.pathname === '/api/me') {
         return { status: 200, body: await deps.me() };
