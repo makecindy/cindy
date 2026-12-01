@@ -14738,6 +14738,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   async function sendToSessionInternal(params: {
     expiresAtMs?: number;
+    feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
     taskActionDeliveryGuard?: TaskActionDeliveryGuard;
     botTaskCoordination?: BotTaskCoordination;
     targetSessionId?: string;
@@ -15696,6 +15697,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           origin: queuedOrigin,
           sourcePlugin,
           autoReviewUserText: params.autoReviewUserText,
+          feishuGuestScope: params.feishuGuestScope,
           botTaskCoordination: params.botTaskCoordination,
           authorizationGuard: params.authorizationGuard,
           assertDispatchCurrent: params.assertDispatchCurrent,
@@ -16490,7 +16492,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     ),
   });
 
-  bindFeishuCardInput(async (targetSessionId, clientId, message, check) => {
+  bindFeishuCardInput(async (targetSessionId, clientId, message, check, _companion, feishuGuestScope) => {
     await inputCoordinator.ensureQueueRestored(targetSessionId);
     check();
     if (inputCoordinator.hasKnownClientId(targetSessionId, clientId) ||
@@ -16500,7 +16502,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return;
     }
     check();
-    const result = await sendToSessionInternal({ targetSessionId, clientId, message,
+    const result = await sendToSessionInternal({ targetSessionId, clientId, message, feishuGuestScope,
       autoReviewUserText: { kind: 'delegated-continuation' }, inheritTargetPlanMode: true,
       forceQueue: true, resumeWithStoredPermissionMode: true, assertDispatchCurrent: check,
       authorizationGuard: { validate: async () => { check(); }, assertCurrent: check },
@@ -19080,6 +19082,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   async function enqueueSendToSessionMessage(params: {
     expiresAtMs?: number;
+    feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
     taskActionDeliveryGuard?: TaskActionDeliveryGuard;
     botTaskCoordination?: BotTaskCoordination;
     targetSessionId: string;
@@ -19137,6 +19140,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   }
 
   async function buildSessionControlInputItem(params: {
+    feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
     taskActionDeliveryGuard?: TaskActionDeliveryGuard;
     botTaskCoordination?: BotTaskCoordination;
     targetSessionId: string;
@@ -19204,6 +19208,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       ...(hiddenTriggerForAgent ? { agentOmitsTriggerPrefix: true as const } : {}),
       ...(params.autoReviewUserText !== undefined ? { autoReviewUserText: params.autoReviewUserText } : {}),
       ...(params.toolsDisabled === true ? { toolsDisabled: true } : {}),
+      ...(params.feishuGuestScope && { feishuGuestScope: params.feishuGuestScope }),
       persistedContent,
       model: createOpts.model,
       effort: createOpts.effort ?? '',
