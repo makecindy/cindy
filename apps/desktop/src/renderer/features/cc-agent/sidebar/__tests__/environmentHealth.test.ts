@@ -265,7 +265,7 @@ describe('buildEnvironmentHealthAlerts', () => {
       ],
       prAuth: {
         github: { reason: 'gh-not-logged-in', affectedPrCount: 3 },
-        gitlab: { reason: 'glab-missing', affectedPrCount: 1, host: 'gitlab.xd.com' },
+        gitlab: { reason: 'glab-not-logged-in', affectedPrCount: 1, host: 'gitlab.xd.com' },
       },
       auxiliaryHealth: {
         status: 'unavailable',
@@ -306,6 +306,16 @@ describe('buildEnvironmentHealthAlerts', () => {
       type: 'navigate',
       path: GITLAB_PLUGIN_SETTINGS_PATH,
     });
+    expect(alerts[2].titleKey).toBe('ccAgent.sidebar.inbox.health.gitlabNotLoggedInTitle');
+    expect(alerts[2].fingerprint).toBe('gitlab-auth:glab-not-logged-in:gitlab.xd.com');
+
+    // Dismissed gitlab-auth alert stays dismissed when additional MRs on the same host fail.
+    const moreAffected = buildEnvironmentHealthAlerts({
+      prAuth: {
+        gitlab: { reason: 'glab-not-logged-in', affectedPrCount: 4, host: 'gitlab.xd.com' },
+      },
+    });
+    expect(filterDismissedEnvironmentHealthAlerts(moreAffected, new Set([alerts[2].fingerprint]))).toEqual([]);
     expect(alerts[3].action).toEqual({
       type: 'navigate',
       path: AUXILIARY_MODEL_SETTINGS_PATH,
