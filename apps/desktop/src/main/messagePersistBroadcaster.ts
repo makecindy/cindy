@@ -6,6 +6,7 @@ import {
   type NativeToolMedia,
 } from '@cindy/maker-shared/tool-process-media';
 import { readTaskResultsForReply } from './botTaskReplyResults.js';
+import { taskResultClientIdForInput } from '../shared/botCollaboration.js';
 /**
  * messagePersistBroadcaster — 把 agent 消息的持久化从 renderer 收口到 main 单点。
  * ---------------------------------------------------------------------------
@@ -788,6 +789,48 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     clientId: string | undefined,
   ): Promise<boolean> {
     return markAssistantTurnBoundary(sessionId, clientId, false);
+  }
+
+  /**
+   * 一轮没有产出 assistant 正文时（成功 done 但空回复、纯 tool 轮），这一轮消费掉的
+   * 完成唤醒既没有 seal 行也没有 error 行：恢复查询看不到这一轮已经结束，下一轮的
+   * 回复会把这一轮的唤醒当成自己的输入认领，把上一任务的结果卡挂到后一条回复上。
+   *
+   * 给这一轮消费掉的完成唤醒行盖一个「本轮已结束」印记——这行就是轮次边界。唤醒行
+   * 是这一轮唯一的落库痕迹，印记跟着它走，不必另开一行。
+   *
+   * shortcut: 空闲直发的一轮拿不到输入快照（没有登记 activeTurn），只能取会话里最近
+   * 一条完成唤醒行当作这一轮消费掉的那条。若这一轮中途又来了新的唤醒（排队中），
+   * 印记会盖到后到的那条上；那条唤醒由排队轮消费（有输入快照），不经过恢复查询，
+   * 结果卡照常挂到那一轮的回复上。
+   */
+  function markCompletionWakeRoundEnded(
+    sessionId: string,
+    inputClientIds: readonly string[] | undefined,
+  ): Promise<void> {
+    if (!sessionId) return Promise.resolve();
+    const consumed = (inputClientIds ?? []).filter(id => taskResultClientIdForInput(id) !== null);
+    return enqueueDurableWrite(`completion-round-ended:${sessionId}`, async ownerScope => {
+      const targets = consumed.length ? consumed : await findLatestCompletionWakeClientId(sessionId);
+      for (const clientId of targets) {
+        const patched = await patchMessageAgentMetaWithResult(sessionId, clientId, {
+          botCompletionRoundEnded: true,
+        });
+        if (patched) await broadcastMessageAgentMetaUpdate(sessionId, clientId, ownerScope);
+      }
+    });
+  }
+
+  /** 会话里最近一条完成唤醒行（伙伴空闲时的完成唤醒直发就是它）。 */
+  async function findLatestCompletionWakeClientId(sessionId: string): Promise<string[]> {
+    const rows = await getDbClient().query<{ clientId: string }>(`
+      SELECT client_id AS clientId FROM messages
+      WHERE session_id = ? AND role = 'user' AND rewind_at IS NULL
+        AND client_id GLOB 'bot-delegation-completion:*'
+      ORDER BY created_at DESC, rowid DESC
+      LIMIT 1
+    `, [sessionId]);
+    return rows.map(row => row.clientId);
   }
 
   /**
@@ -3833,6 +3876,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     consumeLastTopLevelAssistantPersistId,
     markAssistantTurnCompleted,
     markAssistantTurnFailed,
+    markCompletionWakeRoundEnded,
     isSuccessfulCodexDoneEventData,
     markAutoResumeOutcome,
     enqueueDurableWrite,
