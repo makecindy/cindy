@@ -72,11 +72,13 @@ export async function executePluginSettings(
     const snapshot = decode(before.result);
     if (!snapshot?.revision) return { ok: false, errorCode: 'SETTING_REVISION_UNSUPPORTED' };
     if (snapshot.revision !== operation.revision) return { ok: false, errorCode: 'SETTING_REVISION_CHANGED' };
-    const updated = await invoke(setting.updateTool, { key: setting.key, value: operation.value, revision: operation.revision });
-    if (!updated.ok) return {
-      ok: false,
-      errorCode: updated.errorCode === 'TIMEOUT' ? 'REMOTE_RESULT_UNKNOWN' : updated.errorCode,
-    };
+    // Writes retain the normal tool lifetime and progress/hold extensions, so
+    // the remote operation keeps tracking the actual committed result.
+    const updated = await call({
+      ghostId: installedGhostStoragePart(ghost), tool: setting.updateTool,
+      args: { key: setting.key, value: operation.value, revision: operation.revision }, isCurrent: current,
+    });
+    if (!updated.ok) return { ok: false, errorCode: updated.errorCode };
     if (typeof updated.result === 'object' && updated.result !== null &&
         'errorCode' in updated.result && updated.result.errorCode === 'SETTING_REVISION_CHANGED') {
       return { ok: false, errorCode: 'SETTING_REVISION_CHANGED' };

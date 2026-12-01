@@ -19546,6 +19546,16 @@
       "boundPluginEngineTaskLocationRecovery": "A automatização não pode ser executada na localização do motor de plugin da tarefa associada. Mova o motor da tarefa para um computador compatível ou associe uma tarefa compatível.",
       "boundPluginEngineModelRecovery": "As definições de modelo da automatização não são compatíveis com o motor de plugin da tarefa associada. Configure a automatização para usar o modelo da tarefa.",
       "queueWaitTimeoutRecovery": "O tempo de espera expirou antes de a mensagem ser enviada. Quando a sessão de destino estiver livre, escolhe {{action}} para a executar.",
+      "automationHost": {
+        "notSelected": "Ainda não foi selecionado um computador de automação para este plugin.",
+        "mismatch": "Este computador não é o computador de automação selecionado.",
+        "leaseDenied": "Não foi possível obter autorização para esta execução no computador de automação.",
+        "unavailable": "Não foi possível confirmar o computador de automação.",
+        "targetInvalid": "Executa esta tarefa no computador de automação selecionado.",
+        "contextChanged": "O ambiente de execução mudou antes de esta execução começar.",
+        "selectedDevice": "Computador selecionado: {{name}}",
+        "attemptedDevice": "Computador onde se tentou executar: {{id}}"
+      },
       "status": {
         "running": "Em execução",
         "success": "Sucesso",

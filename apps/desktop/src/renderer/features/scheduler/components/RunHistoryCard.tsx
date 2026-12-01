@@ -49,6 +49,15 @@ import { markScheduleRunReadAndSync } from '../lib/scheduleRunReadSync';
 
 const LEGACY_SESSION_RUN_ID_PREFIX = 'legacy-session:';
 
+const AUTOMATION_HOST_REFUSAL_KEYS = new Map([
+  ['HOST_NOT_SELECTED', 'scheduler.runs.automationHost.notSelected'],
+  ['HOST_MISMATCH', 'scheduler.runs.automationHost.mismatch'],
+  ['HOST_LEASE_DENIED', 'scheduler.runs.automationHost.leaseDenied'],
+  ['HOST_UNAVAILABLE', 'scheduler.runs.automationHost.unavailable'],
+  ['HOST_EXECUTION_TARGET_INVALID', 'scheduler.runs.automationHost.targetInvalid'],
+  ['HOST_CONTEXT_CHANGED', 'scheduler.runs.automationHost.contextChanged'],
+]);
+
 // The Runner appends these reasons to the persisted refusal. Older or unknown
 // reasons do not establish which setting blocked this run.
 const PLUGIN_ENGINE_RECOVERY_KEYS = new Map([
@@ -193,6 +202,14 @@ export function RunHistoryCard({
     : errorMessage;
   const navigate = useNavigate();
   const isLegacySessionRun = run.id.startsWith(LEGACY_SESSION_RUN_ID_PREFIX);
+  const host = run.status === 'skipped' && run.preRunHookResult?.automationHost?.hostOnly
+    ? run.preRunHookResult.automationHost : undefined;
+  const hostReasonKey = host && AUTOMATION_HOST_REFUSAL_KEYS.get(host.reason);
+  const skippedResultText = host ? [
+    hostReasonKey ? t(hostReasonKey) : run.resultText,
+    host.selectedDeviceName && t('scheduler.runs.automationHost.selectedDevice', { name: host.selectedDeviceName }),
+    host.attemptedDeviceId && t('scheduler.runs.automationHost.attemptedDevice', { id: host.attemptedDeviceId }),
+  ].filter(Boolean).join(' · ') : run.resultText;
   const showError =
     (run.status === 'failed' || run.status === 'aborted' || run.status === 'interrupted') &&
     !!run.errorMsg;
@@ -433,19 +450,19 @@ export function RunHistoryCard({
           "为什么这轮没跑"在历史里可追溯,与调度器故障区分。 */}
       {run.preRunHookResult && !run.preRunHookResult.automationHost?.hostOnly && <PreRunHookResultDetails result={run.preRunHookResult} />}
 
-      {run.status === 'skipped' && (run.preRunHookResult?.status !== 'skipped' || run.preRunHookResult.automationHost?.hostOnly) && run.resultText && (
+      {run.status === 'skipped' && (run.preRunHookResult?.status !== 'skipped' || run.preRunHookResult.automationHost?.hostOnly) && skippedResultText && (
         <p
           className={cn(
             'rounded-lg px-2 py-1.5 font-mono text-11 break-words',
             'bg-[hsl(var(--content-area))] text-[var(--cmd-palette-item-meta)]',
           )}
         >
-          {run.resultText.startsWith('[QUEUE_WAIT_TIMEOUT] ') && (
+          {skippedResultText.startsWith('[QUEUE_WAIT_TIMEOUT] ') && (
             <span className="mb-1 block font-sans">
               {t('scheduler.runs.queueWaitTimeoutRecovery', { action: t('scheduler.button.runNow') })}
             </span>
           )}
-          {run.resultText}
+          {skippedResultText}
         </p>
       )}
     </article>

@@ -19546,6 +19546,16 @@
       "boundPluginEngineTaskLocationRecovery": "L’automatisation ne peut pas s’exécuter à l’emplacement du moteur de plugin de la tâche liée. Déplacez le moteur de la tâche vers un ordinateur pris en charge ou liez une tâche compatible.",
       "boundPluginEngineModelRecovery": "Les réglages du modèle de l’automatisation sont incompatibles avec le moteur de plugin de la tâche liée. Configurez l’automatisation pour qu’elle utilise le modèle de la tâche.",
       "queueWaitTimeoutRecovery": "L’attente a expiré avant l’envoi du message. Une fois la session cible libre, choisissez {{action}} pour l’exécuter.",
+      "automationHost": {
+        "notSelected": "Aucun ordinateur d’automatisation n’a été sélectionné pour ce plugin.",
+        "mismatch": "Cet ordinateur n’est pas l’ordinateur d’automatisation sélectionné.",
+        "leaseDenied": "L’autorisation d’exécuter cette tâche sur l’ordinateur d’automatisation n’a pas pu être obtenue.",
+        "unavailable": "L’ordinateur d’automatisation n’a pas pu être confirmé.",
+        "targetInvalid": "Exécutez cette tâche sur l’ordinateur d’automatisation sélectionné.",
+        "contextChanged": "L’environnement d’exécution a changé avant le démarrage.",
+        "selectedDevice": "Ordinateur sélectionné : {{name}}",
+        "attemptedDevice": "Ordinateur où l’exécution a été tentée : {{id}}"
+      },
       "status": {
         "running": "En cours",
         "success": "Réussie",

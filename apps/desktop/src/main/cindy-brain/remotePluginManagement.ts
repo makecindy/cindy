@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isSharedTaskPeer, isProviderSharePeer, type RemoteActionInvokeRequest, type RemoteActionInvokeResponse } from '@cindy/device-link';
 import { parseLocalPluginShareSnapshot, type LocalPluginShareSnapshot, type PluginRecommendationPublishers } from '@cindy/plugin-protocol';
 import {
+  GHOST_PIPE_CALL_MAX_TOTAL_MS,
   isGhostInstallApprovalToken,
   ghostInstallApprovalToken,
   type InstalledGhost,
@@ -592,11 +593,14 @@ export class RemotePluginManagement {
       visible: this.deps.captureReceipt(peer),
       abort: new AbortController(),
       receipt: { operationId: id, phase: 'running' },
+      // Agent writes may use the normal tool lifetime, including progress/hold
+      // extensions. Retain the receipt beyond that lifetime without changing
+      // expiry for the existing install/enable/disable operations.
       timer: setTimeout(() => {
         op.abort.abort();
         op.answer?.(false);
         this.operations.delete(id);
-      }, 15 * 60_000),
+      }, 15 * 60_000 + (kind === 'agent-write' ? GHOST_PIPE_CALL_MAX_TOTAL_MS : 0)),
     };
     op.timer.unref?.();
     this.operations.set(id, op);

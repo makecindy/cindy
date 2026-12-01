@@ -31,6 +31,7 @@ vi.mock('../appSessionState.js', () => ({
   },
 }));
 vi.mock('../authManager', () => ({
+  getDeviceId: () => 'test-device',
   getActiveAuthRealm: () => mocks.authRealm,
   getAccessToken: mocks.getAccessToken,
   refresh: mocks.refresh,

@@ -2,12 +2,13 @@ import { DeviceLinkError, parseRemoteActionInvokeRequest, sharedTaskGuestPeer, p
 import type { PluginRecommendationPublishers } from '@cindy/plugin-protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RemotePluginManagement, type RemotePluginManagementDeps } from '../remotePluginManagement';
-import { ghostInstallApprovalToken, type InstalledGhost } from '../../../shared/ghost';
+import { GHOST_PIPE_CALL_MAX_TOTAL_MS, ghostInstallApprovalToken, type GhostPipeToolCall, type InstalledGhost } from '../../../shared/ghost';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import type { PluginManagementReceipt } from '../../../shared/pluginManagement';
 import type { PluginMarketInstallResult, PluginMarketItem } from '../../../shared/pluginMarket';
 import { createRemotePluginAgent } from '../../mcp-integrations/remotePluginAgent';
 import { executePluginSettings } from '../agentPluginManagement';
+import { GhostPipeDispatcher } from '../pipeDispatcher';
 
 vi.mock('node:timers/promises', async (load) => ({
   ...await load<typeof import('node:timers/promises')>(),
@@ -184,6 +185,71 @@ it('routes a declared setting to the exact remote instance and reads back the ap
     .toMatchObject({ ok: false, errorCode: 'SETTING_REVISION_CHANGED' });
   expect(value).toBe('CHANGED_IN_SETTINGS');
   expect(localCopy.manifest.agentSettings).toBeUndefined();
+});
+
+// Unit regression: the real dispatcher discarded setting writes after 10 seconds.
+// Previous settings fakes completed immediately; virtual time now covers local
+// completion, progress/hold extensions and the original remote receipt after a
+// controller disconnect, including beyond the ordinary 15-minute receipt expiry.
+it.each([
+  { mode: 'local', completion: 'commit' }, { mode: 'remote', completion: 'commit' },
+  { mode: 'local', completion: 'timeout' }, { mode: 'remote', completion: 'timeout' },
+  { mode: 'local', completion: 'held-commit' }, { mode: 'remote', completion: 'held-commit' },
+])('tracks a slow $mode settings write until its normal $completion outcome', async ({ mode, completion }) => {
+  const f = fixture();
+  const ghost = f.ghosts[1];
+  ghost.manifest.agentSettings = [{ key: 'digest', scope: 'device', readTool: 'read_digest', updateTool: 'update_digest' }];
+  ghost.manifest.tools = [{ name: 'read_digest', description: 'Read' }, { name: 'update_digest', description: 'Update' }];
+  const instance = installedGhostStoragePart(ghost);
+  const pending: { write?: GhostPipeToolCall } = {};
+  const dispatcher = new GhostPipeDispatcher({
+    getGhost: id => id === instance ? ghost : null, runtimeStateOf: () => 'running',
+    spawn: async () => ({ ok: true }),
+    sendToGhost: (id, call) => {
+      if (call.tool === 'read_digest') dispatcher.handleToolResult(id, {
+        type: 'tool-result', callId: call.callId, ok: true, result: { value: 'before', revision: 'r1' },
+      });
+      else pending.write = call;
+      return true;
+    },
+  });
+  const call = dispatcher.callGhostTool.bind(dispatcher);
+  const operation = { action: 'update', key: 'digest', value: 'saved', revision: 'r1' } as const;
+  f.deps.agentOperation = async (target, request, current) => request.kind === 'settings'
+    ? executePluginSettings(target, request.operation, current, call) : { ok: true };
+  const local = mode === 'local' ? executePluginSettings(ghost, operation, () => true, call) : null;
+  if (mode === 'remote') await f.invoke('begin', {
+    operationId: 'slow-settings-write', kind: 'agent-write', expectedInstalledApproval: ghostInstallApprovalToken(ghost.approval),
+    agentRequest: { kind: 'settings', operation },
+  }, 'desktop-a', instance);
+  await vi.advanceTimersByTimeAsync(11_000);
+  expect(pending.write).toBeDefined();
+  expect(dispatcher.pendingCount()).toBe(1);
+  if (mode === 'remote') {
+    expect(await f.invoke('operation', { operationId: 'slow-settings-write' })).toMatchObject({ phase: 'running' });
+    f.disconnect();
+  }
+  if (completion === 'held-commit') {
+    dispatcher.holdCall(instance, pending.write!.callId, GHOST_PIPE_CALL_MAX_TOTAL_MS);
+    await vi.advanceTimersByTimeAsync(16 * 60_000);
+    if (mode === 'remote')
+      expect(await f.invoke('operation', { operationId: 'slow-settings-write' })).toMatchObject({ phase: 'running' });
+  }
+  if (completion !== 'timeout') {
+    expect(dispatcher.handleToolResult(instance, { type: 'tool-result', callId: pending.write!.callId,
+      ok: true, result: { ok: true, value: 'saved', revision: 'r2' } })).toMatchObject({ accepted: true });
+  } else await vi.advanceTimersByTimeAsync(330_000);
+  const value = completion !== 'timeout' ? { ok: true, value: 'saved', revision: 'r2' } : { ok: false, errorCode: 'TIMEOUT' };
+  if (local) expect(await local).toMatchObject(value);
+  else {
+    await f.service.drain();
+    expect(await f.invoke('operation', { operationId: 'slow-settings-write' })).toMatchObject({
+      phase: completion !== 'timeout' ? 'succeeded' : 'failed', value,
+    });
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    await expect(f.invoke('operation', { operationId: 'slow-settings-write' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  }
+  expect(dispatcher.pendingCount()).toBe(0);
 });
 
 // Unit: older coverage saw only the direct upgrade response. Drop the terminal response to exercise receipt recovery.

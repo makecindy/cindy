@@ -19263,6 +19263,16 @@
       "boundPluginEngineTaskLocationRecovery": "绑定任务的插件引擎所在位置不支持运行此自动化。请将任务的引擎切换到受支持的电脑，或绑定兼容的任务。",
       "boundPluginEngineModelRecovery": "自动化的模型设置与绑定任务的插件引擎不匹配。请将自动化设为沿用任务的模型。",
       "queueWaitTimeoutRecovery": "排队等待超时，提示词未发送。目标任务空闲后可点击「{{action}}」补跑。",
+      "automationHost": {
+        "notSelected": "尚未为此插件选择自动化主机。",
+        "mismatch": "本轮尝试执行的电脑不是已选自动化主机。",
+        "leaseDenied": "未能取得自动化主机的本轮运行许可。",
+        "unavailable": "暂时无法确认自动化主机。",
+        "targetInvalid": "此任务需要在已选自动化主机上执行。",
+        "contextChanged": "执行环境已变化，本轮未能开始。",
+        "selectedDevice": "已选主机：{{name}}",
+        "attemptedDevice": "尝试执行电脑：{{id}}"
+      },
       "status": {
         "running": "运行中",
         "success": "成功",
