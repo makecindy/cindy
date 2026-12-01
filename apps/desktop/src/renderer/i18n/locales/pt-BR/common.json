@@ -18646,6 +18646,7 @@
         "compactSuccessWithTokens": "Contexto compactado: {{before}}k → {{after}}k tokens",
         "compactFailed": "Falha na compactação",
         "compactResumeFirst": "Envie uma mensagem para retomar esta tarefa antes de compactar o contexto.",
+        "compactArchived": "Esta tarefa está arquivada. Restaure-a antes de compactar o contexto.",
         "compactNothing": "Nada para compactar ainda",
         "sessionBranches": "Branches da sessão",
         "copySessionLink": "Copiar link da sessão"

@@ -18379,6 +18379,7 @@
         "compactSuccessWithTokens": "上下文已压缩：{{before}}k → {{after}}k tokens",
         "compactFailed": "压缩未成",
         "compactResumeFirst": "请先遣一讯以续此差事，再压缩上下文。",
+        "compactArchived": "此差事已封存，复之再压缩上下文。",
         "compactNothing": "无可压缩者",
         "sessionBranches": "差事分支",
         "copySessionLink": "录差事链接"

@@ -18461,6 +18461,7 @@
         "compactSuccessWithTokens": "Kontext komprimiert: {{before}}k → {{after}}k Tokens",
         "compactFailed": "Komprimierung fehlgeschlagen",
         "compactResumeFirst": "Sende zuerst eine Nachricht, um diese Aufgabe fortzusetzen, bevor du den Kontext komprimierst.",
+        "compactArchived": "Diese Aufgabe ist archiviert. Stelle sie wieder her, bevor du den Kontext komprimierst.",
         "compactNothing": "Noch nichts zu komprimieren",
         "sessionBranches": "Sitzungszweige",
         "copySessionLink": "Sitzungslink kopieren"
