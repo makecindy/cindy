@@ -404,6 +404,9 @@ export function parseMobileMarkdownDocument(
 
   const advanceDocumentCommentState = (line: string, inComment: boolean, initialEnd = referenceHtmlEnd) => {
     if (!hasReferenceContext) return advanceHtmlCommentState(line, inComment);
+    // A blank-line-terminated HTML block owns its contents, including any
+    // comment or raw tag opener that would otherwise survive the blank line.
+    if (referenceHtmlBlock) return inComment;
     if (initialEnd?.test(line)) referenceHtmlEnd = undefined;
     if (!inComment && !initialEnd) {
       const end = referenceRawHtmlEnd(line);
@@ -610,6 +613,10 @@ export function parseMobileMarkdownDocument(
       continue;
     }
     const lineStartsInComment = inHtmlComment;
+    const rawHtmlEnd = hasReferenceContext && !inHtmlComment && !referenceHtmlBlock
+      ? referenceLineHtmlEnd ?? referenceRawHtmlEnd(line) : undefined;
+    if (hasReferenceContext && !inHtmlComment && !referenceHtmlBlock && !rawHtmlEnd
+      && startsReferenceHtmlBlock(line, paragraph.length === 0)) referenceHtmlBlock = true;
     if (hasReferenceContext && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock
       && paragraph.length === 0 && /^ {0,3}<!--/.test(line)) referenceBlockComment = true;
     const wasBlockComment = referenceBlockComment;
@@ -719,20 +726,15 @@ export function parseMobileMarkdownDocument(
       continue;
     }
 
-    if (hasReferenceContext && !lineStartsInComment && !insideReferenceHtml) {
-      // Type-6 block tags may interrupt a paragraph and need not finish the tag
-      // or the line. Generic (type-7) tags still require a complete standalone tag.
-      if (startsReferenceHtmlBlock(line, paragraph.length === 0)) referenceHtmlBlock = true;
-    }
     if (paragraph.length === 0) {
       paragraphStartsInComment = lineStartsInComment;
       paragraphReferenceHtmlEnd = referenceLineHtmlEnd;
       paragraphStart = index;
     }
     paragraph.push(line);
-    // Only a comment that began at a block boundary ends the paragraph here.
-    // Inline comments must not let a following definition interrupt their prose.
-    if (closesBlockComment) flushParagraph(index + 1);
+    // Delimited blocks end on the closing line. Inline comments and HTML
+    // blocks that extend to the next blank line keep their current scope.
+    if (closesBlockComment || rawHtmlEnd?.test(line)) flushParagraph(index + 1);
   }
 
   if (code) {
@@ -2294,13 +2296,13 @@ function parseLocalMarkdownDestination(raw: string): string {
 // CommonMark type-6 blocks end at a blank line; a similarly named custom tag
 // must not acquire that boundary merely because its name starts with "div".
 const REFERENCE_BLOCK_HTML_PREFIX_RE = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hgroup|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[\t ]|\/?>|$)/i;
+// CommonMark type 7 requires a standalone tag. Closing tags have no
+// attributes, and an opening tag's equals sign must introduce a value.
+const REFERENCE_STANDALONE_HTML_TAG_RE = /^ {0,3}(?:<[A-Za-z][A-Za-z0-9-]*(?:[\t ]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[\t ]*=[\t ]*(?:[^\t "'=<>\x60]+|'[^']*'|"[^"]*"))?)*[\t ]*\/?>|<\/[A-Za-z][A-Za-z0-9-]*[\t ]*>)[\t ]*$/;
 
 function startsReferenceHtmlBlock(line: string, atParagraphStart: boolean): boolean {
-  if (REFERENCE_BLOCK_HTML_PREFIX_RE.test(line)) return true;
-  if (!atParagraphStart) return false;
-  const trimmed = line.trim();
-  const tags = trimmed.match(HTML_TAG_SPAN_RE);
-  return tags?.length === 1 && tags[0] === trimmed;
+  return REFERENCE_BLOCK_HTML_PREFIX_RE.test(line)
+    || (atParagraphStart && REFERENCE_STANDALONE_HTML_TAG_RE.test(line));
 }
 
 function referenceRawHtmlEnd(line: string): RegExp | undefined {

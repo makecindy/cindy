@@ -2485,12 +2485,14 @@ describe('root reference links and images', () => {
     expect(appended.ranges).toEqual(lateCandidate.ranges);
   });
   it('ends block-tag exclusion at a blank and keeps inline or similar tag names ordinary', () => {
-    for (const opening of ['<span> text', '<division> text', '<div-custom> text']) {
+    for (const opening of ['<span> text', '<division> text', '<div-custom> text', '</span attr>', '<span attr=>']) {
       expect(parseMobileMarkdown('[site][s]\n\n'+opening+'\n# heading\n[s]: https://example.com/')[0])
         .toMatchObject({inlines:[{type:'link',text:'site',url:'https://example.com/'}]});
     }
     expect(parseMobileMarkdown('[site][s]\n\n<div> text\n# hidden\n\n[s]: https://example.com/')[0])
       .toMatchObject({inlines:[{type:'link',text:'site',url:'https://example.com/'}]});
+    expect(parseMobileMarkdown('[site][s]\n\n<span title="a > b">\n# hidden\n[s]: https://example.com/')[0])
+      .toMatchObject({inlines:[{type:'text',text:'[site][s]'}]});
   });
   it.each(['- item', '> quote'])('accepts a root definition after a blank ends the container paragraph: %s', container => {
     const source = '[site][s]\n\n' + container + '\n\n[s]: https://example.com/';
@@ -2498,6 +2500,17 @@ describe('root reference links and images', () => {
       { type: 'link', text: 'site', url: 'https://example.com/' },
     ] });
   });
+  it.each(['<div>\n<pre>', '<div>\n<!-- open', '<div><!-- open'])(
+    'keeps the blank-line HTML boundary when its content looks like another opener: %s',
+    html => {
+      const source = '[site][s]\n\n' + html + '\n\n[s]: https://example.com/';
+      const full = parseMobileMarkdownDocument(source);
+      expect(full.blocks[0]).toMatchObject({ inlines: [{ type: 'link', text: 'site', url: 'https://example.com/' }] });
+      const streamed = parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(source.slice(0, -1)));
+      expect(streamed.blocks).toEqual(full.blocks);
+      expect(streamed.ranges).toEqual(full.ranges);
+    },
+  );
   it.each(['> # title', '> > # title', '- > # title'])('accepts a root definition after a container heading: %s', heading => {
     const source = '[site][s]\n\n' + heading + '\n[s]: https://example.com/';
     expect(parseMobileMarkdown(source)[0]).toMatchObject({ inlines: [
@@ -2599,6 +2612,21 @@ describe('root reference links and images', () => {
     for (let n = 1; n <= source.length; n++) {
       previous = parseMobileMarkdownIncremental(source.slice(0,n), previous);
       expect(previous.blocks).toEqual(parseMobileMarkdownDocument(source.slice(0,n)).blocks);
+    }
+  });
+  it.each(['<pre>raw</pre>', '<pre>\nraw\n</pre>'])('accepts a definition immediately after closed raw HTML: %s', raw => {
+    const source = '[site][s]\n\n' + raw + '\n[s]: https://example.com/';
+    const parsed = parseMobileMarkdownDocument(source, { srcLines: true });
+    expect(parsed.blocks).toMatchObject([
+      { type: 'paragraph', srcLine: 0, inlines: [{ type: 'link', text: 'site', url: 'https://example.com/' }] },
+      { type: 'paragraph', srcLine: 2, inlines: [{ type: 'text', text: raw }] },
+    ]);
+    let previous: ReturnType<typeof parseMobileMarkdownIncremental> | undefined;
+    for (let end = 1; end <= source.length; end++) {
+      previous = parseMobileMarkdownIncremental(source.slice(0, end), previous);
+      const full = parseMobileMarkdownDocument(previous.source);
+      expect(previous.blocks).toEqual(full.blocks);
+      expect(previous.ranges).toEqual(full.ranges);
     }
   });
   it('retains list ownership when excessive marker padding is item content', () => {
