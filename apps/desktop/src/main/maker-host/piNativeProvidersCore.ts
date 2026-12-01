@@ -1031,8 +1031,8 @@ export interface PiNativeProviderPorts {
   ensureSharedGlobalSkills(): Promise<void>;
   /** Start the managed local model runtime a session selected (desktop: local-model-runtime/preflight.ts). */
   ensureManagedOllamaReadyForSession(input: { providerId: string; remoteHostId: string | null; userDataDir: string }): Promise<unknown>;
-  /** Optional override for offline Pi binary catalog probing (defaults to readPiBundledModels). */
-  readPiBundledModels?: typeof readPiBundledModels;
+  /** Offline Pi binary catalog probe bound by each launcher (pi-host.ts / apps/host). */
+  readPiBundledModels: typeof readPiBundledModels;
   getUserDataDir(): string;
 }
 
@@ -1041,9 +1041,8 @@ const {
   getCatalog,
   getClaudeEndpoint, isAnthropicCompatProxyHandleReady, resolvePiBinaryPath, isOpenAiSubscriptionProviderId,
   hasGrokOAuthLogin, listCustomProvidersWithSecureHeaders, readCustomProviderKey, ensureSharedGlobalSkills,
-  ensureManagedOllamaReadyForSession, getUserDataDir,
+  ensureManagedOllamaReadyForSession, readPiBundledModels: readBundledModels, getUserDataDir,
 } = ports;
-const readBundledModels = ports.readPiBundledModels ?? readPiBundledModels;
 
 
 async function buildXaiPiNativeProvider(
