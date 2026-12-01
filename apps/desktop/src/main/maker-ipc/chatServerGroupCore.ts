@@ -281,7 +281,13 @@ export function createChatGroupProjection(ports: {
     return s.reads ? { readSequence: s.reads.find(read => read.thread_key === 'main')?.read_seq ?? '0' } : {};
   }
 
-  function summary(s: Snapshot, direct: boolean, capabilities: GroupCapabilities) {
+  /**
+   * `mainChat`: newest main-chat messages read separately (the server's message page without
+   * `threadRootId`). The snapshot holds the newest 100 messages including topic replies, so a busy
+   * topic can push every main-chat message out of it; the row then quotes this page instead of
+   * claiming the group is empty (bot-group-chat.md「群里显示什么」第 2 条).
+   */
+  function summary(s: Snapshot, direct: boolean, capabilities: GroupCapabilities, mainChat: readonly Message[] = []) {
     const { supportsListRemoval, supportsDissolve, supportsMemberAvatar, supportsMessageReaders, supportsNotificationSettings,
       supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory } = capabilities;
     const selfId = ports.selfId();
@@ -291,7 +297,8 @@ export function createChatGroupProjection(ports: {
       && (!m.threadRootId || m.mentions?.includes(selfId) || s.reads?.some(read => read.thread_key === m.threadRootId && read.following))
       && BigInt(m.seq) > (reads.get(m.threadRootId ?? 'main') ?? 0n)) : null;
     // What the group's row shows (bot-group-chat.md「群里显示什么」): only what this account may see, said to the group.
-    const last = botGroupListMessage(shownMessages(s.messages, s.members, s.room.assistant_device_id ?? null));
+    const shown = (messages: readonly Message[]) => shownMessages([...messages], s.members, s.room.assistant_device_id ?? null);
+    const last = botGroupListMessage(shown(s.messages)) ?? botGroupListMessage(shown(mainChat));
     const lastView = last ? messageView(last, s.members, ownerMembers) : null;
     // The sidebar never resolves shares: it names the sharer and never quotes the card's text.
     const lastIsShare = !!last && !!readBotGroupThreadShareCard(last);

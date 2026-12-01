@@ -420,6 +420,28 @@ describe('group list activity', () => {
     expect(resolveRemoteText(own.item.display.preview!, 'zh-CN')).toBe('你：20');
   });
 
+  // Regression (#14252 review): the snapshot keeps the newest 100 messages, topic replies included, so a
+  // busy topic could leave the row empty and sorted by creation. The row then quotes the main-chat page,
+  // read once per room and only while the snapshot holds nothing said to the group.
+  it('quotes the main-chat page while a busy topic fills the snapshot, reading it once per room', async () => {
+    const main = { ...message(20), createdAt: '2026-10-10T12:00:00Z' };
+    const topic = { ...message(21), threadRootId: main.id, createdAt: '2026-10-11T12:00:00Z' };
+    const request = vi.fn().mockImplementation(async (path: string) => path.includes('/messages?') ? [main] : []);
+    const client = createChatServerClient(request);
+    const busy = { ...snapshot(), messages: [topic] };
+    const reads = () => request.mock.calls.filter(([path]) => String(path).includes('/messages?')).map(([path]) => path);
+    const mainChat = await client.rowMainChat(id(1), busy);
+    await client.rowMainChat(id(1), busy);
+    expect(reads()).toEqual([`/conversations/${id(1)}/messages?limit=20`]);
+    const row = chatRoomRow(room(), busy, id(11), undefined, mainChat).item.display;
+    expect(row.timestamp).toBe(Date.parse(main.createdAt));
+    expect(resolveRemoteText(row.preview!, 'en')).toBe('Other member: 20');
+    // A main-chat message back in the snapshot needs no read and forgets the page.
+    expect(await client.rowMainChat(id(1), { ...busy, messages: [main, topic] })).toBeUndefined();
+    await client.rowMainChat(id(1), busy);
+    expect(reads()).toHaveLength(2);
+  });
+
   it('localizes shared joins for every reader without adding unread replies, then yields to a new message', () => {
     const reply = { ...message(20), createdAt: '2026-10-10T12:00:00Z' };
     const joined: ChatMessage = { ...message(21), origin: 'system', createdAt: '2026-10-11T12:00:00Z',

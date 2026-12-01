@@ -158,6 +158,20 @@ describe('Chat Server membership notices', () => {
     expect(result.ok && result.group.lastMessage).toMatchObject({ messageId: joined().id, threadRootId: null, noticeCode: 'member-joined' });
   });
 
+  // Regression (#14252 review): the snapshot keeps the newest 100 messages, topic replies included. A busy
+  // topic can push every main-chat message out of it; the row then quotes the main-chat page instead of
+  // showing an empty group. Minimal input: a snapshot holding only a topic reply.
+  it('quotes the main-chat page when a busy topic has filled the snapshot window', async () => {
+    const reply = { ...joined(), id: '40000000-0000-4000-8000-000000000002', seq: '9007199254740993', origin: 'user',
+      threadRootId: joined().id, createdAt: '2026-10-09T00:00:00Z', content: [{ type: 'text', text: 'Busy topic reply' }] } as unknown as ReturnType<typeof joined>;
+    messages = [reply];
+    const original = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, ...args) => route.includes('/messages?') && !route.includes('threadRootId')
+      ? { body: [joined()] } : original(route, ...args));
+    const result = await service.getGroup(roomId);
+    expect(result.ok && result.group.lastMessage).toMatchObject({ messageId: joined().id, threadRootId: null, noticeCode: 'member-joined' });
+  });
+
   it('keeps separate admissions for the same member after leaving and rejoining', async () => {
     messages = [{ ...joined(), id: '40000000-0000-4000-8000-000000000002', seq: '20' }, joined()];
     const result = await service.getGroup(roomId);

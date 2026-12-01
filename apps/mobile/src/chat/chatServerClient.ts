@@ -295,11 +295,16 @@ function chatRowPreview(last: ChatMessage, room: ChatRoom, members: ChatMember[]
 }
 
 /** Empty device identity means a server-owned conversation, never a fictitious computer. */
-export function chatRoomRow(room: ChatRoom, serverSnapshot?: ChatSnapshot, selfId?: string, activity?: TeammateActivity): HostedRemoteCollectionItem {
+/**
+ * `mainChat`: the newest main-chat page (`rowMainChat`), used only when the snapshot's newest 100
+ * messages are all topic replies or other things not said to the group, so the row never reads as empty.
+ */
+export function chatRoomRow(room: ChatRoom, serverSnapshot?: ChatSnapshot, selfId?: string, activity?: TeammateActivity, mainChat?: readonly ChatMessage[]): HostedRemoteCollectionItem {
   const snapshot = serverSnapshot && selfId ? chatShownSnapshot(serverSnapshot, selfId) : serverSnapshot;
   const members = snapshot?.members.filter(member => member.state === 'joined') ?? [];
   // The row quotes the newest thing said to the group (bot-group-chat.md「群里显示什么」), never topic replies or task progress.
-  const last = botGroupListMessage(snapshot?.messages ?? []);
+  const last = botGroupListMessage(snapshot?.messages ?? [])
+    ?? (snapshot && mainChat ? botGroupListMessage(selfId ? chatShownMessages(mainChat, snapshot.members, selfId) : mainChat) : undefined);
   const joinedName = last && joinedMemberName(last);
   const ownerMembers = room.kind === 'direct' ? [] : members;
   const subtitle = members.map(member => memberName(member, ownerMembers)).join(' · ');
@@ -788,6 +793,12 @@ export interface ThreadBackfill {
 export function createChatServerClient(request: ChatRequest, personalList = createConversationListState(),
   openHistory?: (human: string) => Promise<ChatHistory>, inviteShares?: ChatInviteShares, account: ChatAccountIdentity = {}) {
   const threadFailures = new Map<string, { attempts: number; at: number }>();
+  /**
+   * Newest main-chat page per room for its list row, read only while the snapshot holds nothing said
+   * to the group (a busy topic filled its newest 100 messages). A later main-chat message lands in the
+   * snapshot itself, so the entry is dropped once the snapshot has one again (bot-group-chat.md「群里显示什么」第 2 条).
+   */
+  const rowMainChats = new Map<string, Promise<ChatMessage[]>>();
   const retryDelays = [30_000, 60_000, 120_000, 240_000, 480_000];
   let historyCache: Promise<ChatHistory> | undefined;
   const cache = () => openHistory ? historyCache ??= identity().then(openHistory).catch(error => { historyCache = undefined; throw error; }) : undefined;
@@ -1214,6 +1225,18 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       return stored ? stored.message<ChatMessage>(room, id) : request<ChatMessage>(`/conversations/${room}/messages/${id}`);
     },
     /** Read-only roster state; independent of message heads because an approval can arrive silently. */
+    async rowMainChat(roomId: string, snapshot: ChatSnapshot): Promise<ChatMessage[] | undefined> {
+      const room = chatId(roomId);
+      if (!snapshot.messages.length || botGroupListMessage(snapshot.messages)) { rowMainChats.delete(room); return undefined; }
+      let entry = rowMainChats.get(room);
+      if (!entry) {
+        // No threadRootId: the server returns main-chat messages only.
+        entry = messagePage(room, 'limit=20').catch(() => { rowMainChats.delete(room); return [] as ChatMessage[]; });
+        rowMainChats.set(room, entry);
+        if (rowMainChats.size > 64) rowMainChats.delete(rowMainChats.keys().next().value!);
+      }
+      return entry;
+    },
     async rosterActivity(roomId: string, snapshot: ChatSnapshot): Promise<TeammateActivity | undefined> {
       const room = chatId(roomId);
       const results = await Promise.allSettled([
