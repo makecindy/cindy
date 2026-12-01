@@ -32,6 +32,8 @@ import {
   EMPTY_SESSION_STATE,
   EMPTY_TASK_UPDATES,
   type AgentStatus,
+  type AgentStatusStructure,
+  type AgentStatusTelemetry,
   type AgentSwitchIntentRecord,
   type AgentTaskUpdate,
   type AskUserDraft,
@@ -54,6 +56,7 @@ import {
   type QueueItemContentUpdate,
   type QueuedMessage,
   type SessionChatLightState,
+  type SessionChatHeavyState,
   type SessionChatState,
 } from '@/lib/makerChatStore';
 import type { ChatDisplaySnapshot } from '@/components/chat/ChatDisplaySnapshotContext';
@@ -88,7 +91,8 @@ interface UseCCAgentChatReturn {
   agentSwitchIntent: AgentSwitchIntentRecord | null;
   messages: ChatMessage[];
   taskUpdates: ReadonlyMap<string, AgentTaskUpdate>;
-  agentStatus: AgentStatus;
+  /** Heartbeat telemetry (token counts, rate) comes from `useAgentStatusTelemetry`. */
+  agentStatus: AgentStatusStructure;
   isStreaming: boolean;
   /**
    * F-QUEUE-1: "agent 忙"的派生判据。未暂停的队列会继续自动 drain,所以也算忙,
@@ -349,17 +353,21 @@ interface UseCCAgentChatOptions {
 
 interface FrozenSnapshotRef {
   sessionId: string;
-  snapshot: SessionChatState;
+  snapshot: SessionChatHeavyState;
 }
 
+/**
+ * Subscribes to the transcript fields only. Status heartbeats and other
+ * light-state changes do not notify it, so they do not re-render the transcript.
+ */
 function useHeavyChatSnapshot(
   sessionId: string | undefined,
   chatRealtime: boolean,
-): SessionChatState {
+): SessionChatHeavyState {
   const frozenRef = useRef<FrozenSnapshotRef | null>(null);
   const subscribeHeavy = useCallback(
     (cb: () => void) =>
-      sessionId && chatRealtime ? makerChatStore.subscribe(sessionId, cb) : NOOP_UNSUBSCRIBE,
+      sessionId && chatRealtime ? makerChatStore.subscribeHeavy(sessionId, cb) : NOOP_UNSUBSCRIBE,
     [chatRealtime, sessionId],
   );
   const getHeavySnapshot = useCallback(() => {
@@ -368,7 +376,7 @@ function useHeavyChatSnapshot(
       const frozen = frozenRef.current;
       if (frozen?.sessionId === sessionId) return frozen.snapshot;
     }
-    return makerChatStore.getSnapshot(sessionId);
+    return makerChatStore.getHeavySnapshot(sessionId);
   }, [chatRealtime, sessionId]);
   const state = useSyncExternalStore(subscribeHeavy, getHeavySnapshot, getHeavySnapshot);
 
@@ -383,6 +391,26 @@ function useHeavyChatSnapshot(
   }, [chatRealtime, sessionId, state]);
 
   return state;
+}
+
+const EMPTY_AGENT_STATUS_TELEMETRY: AgentStatusTelemetry = Object.freeze({
+  tokenUsage: EMPTY_SESSION_STATE.agentStatus.tokenUsage,
+  costUsd: EMPTY_SESSION_STATE.agentStatus.costUsd,
+});
+
+/** Live token counts and rate of a running turn; re-renders on every status heartbeat. */
+export function useAgentStatusTelemetry(sessionId: string | undefined): AgentStatusTelemetry {
+  // Stable across heartbeats, so a re-render does not resubscribe to the store.
+  const subscribe = useCallback(
+    (cb: () => void) =>
+      sessionId ? makerChatStore.subscribeAgentStatusTelemetry(sessionId, cb) : NOOP_UNSUBSCRIBE,
+    [sessionId],
+  );
+  const getSnapshot = useCallback(
+    () => (sessionId ? makerChatStore.getAgentStatusTelemetry(sessionId) : EMPTY_AGENT_STATUS_TELEMETRY),
+    [sessionId],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 function useLiveChatLightState(sessionId: string | undefined): SessionChatLightState {

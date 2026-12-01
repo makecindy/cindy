@@ -407,6 +407,9 @@ const INPUT_PROJECTION_REMOTE_EVIDENCE_LIMIT = 256;
 const sessionLiveActivity = new Map<string, RemoteSessionLiveActivity>();
 const sessionRunning = new Map<string, boolean>();
 const sessionRunStatus = new Map<string, RemoteSessionRunStatus>();
+/** 按会话缓存的运行状态投影；只在投影内容变化时换引用（见 useSessionRunStatus / useSessionRunTelemetry）。 */
+const sessionRunStructureCache = new Map<string, RunStatusProjection<RemoteSessionRunStructure>>();
+const sessionRunTelemetryCache = new Map<string, RunStatusProjection<RemoteSessionRunTelemetry>>();
 // Pushes can precede the first task list. Keep their provenance until list
 // reconciliation can decide whether they belong to the selected task row.
 const sessionRuntimeSources = new Map<string, string>();
@@ -1227,6 +1230,8 @@ function removeSessionRuntimeState(sessionId: string): void {
   deleteSessionLiveActivity(sessionId);
   if (sessionRunning.delete(sessionId)) bumpHomeStatusVersion();
   sessionRunStatus.delete(sessionId);
+  sessionRunStructureCache.delete(sessionId);
+  sessionRunTelemetryCache.delete(sessionId);
   sessionMakerActivityEpochs.delete(sessionId);
   sessionMakerTurnRunning.delete(sessionId);
   sessionMessageLifecycle.forget(sessionId);
@@ -5699,6 +5704,8 @@ export const remoteSessionStore = {
       bumpHomeStatusVersion();
     }
     sessionRunStatus.clear();
+    sessionRunStructureCache.clear();
+    sessionRunTelemetryCache.clear();
     sessionRuntimeSources.clear();
     sessionInteractionSources.clear();
     sessionMakerActivityEpochs.clear();
@@ -6013,6 +6020,22 @@ export const remoteSessionStore = {
 
   getSessionRunStatus(sessionId: string): RemoteSessionRunStatus {
     return readSessionRunStatus(sessionId);
+  },
+
+  /** 去掉逐拍计数的运行状态；只有计数变化时返回同一个引用。 */
+  getSessionRunStructure(sessionId: string): RemoteSessionRunStructure {
+    return projectRunStatus(sessionRunStructureCache, sessionId, (status) => {
+      const structure: Record<string, unknown> = { ...status };
+      for (const key of RUN_STATUS_TELEMETRY_KEYS) delete structure[key];
+      return structure as RemoteSessionRunStructure;
+    });
+  },
+
+  /** 运行中 turn 的逐拍计数；计数不变时返回同一个引用。 */
+  getSessionRunTelemetry(sessionId: string): RemoteSessionRunTelemetry {
+    return projectRunStatus(sessionRunTelemetryCache, sessionId, (status) => Object.fromEntries(
+      RUN_STATUS_TELEMETRY_KEYS.flatMap((key) => (status[key] === undefined ? [] : [[key, status[key]]])),
+    ) as RemoteSessionRunTelemetry);
   },
 
   getSessionTaskUpdates(sessionId: string): ReadonlyMap<string, AgentTaskUpdate> {
@@ -6782,10 +6805,51 @@ export function useSessionRunning(sessionId: string): boolean {
   );
 }
 
-export function useSessionRunStatus(sessionId: string): RemoteSessionRunStatus {
+/**
+ * 运行中的任务每秒会收到数次 status 心跳，每次都带新的 token 计数。计数只有底部运行状态
+ * 显示，所以它们单独走 useSessionRunTelemetry；这里返回去掉计数的结构，计数变化时引用不变，
+ * 心跳不会让整个任务页重新渲染。
+ */
+const RUN_STATUS_TELEMETRY_KEYS = [
+  'tokenUsage',
+  'outputTokens',
+  'generationDurationMs',
+  'generationActive',
+  'generationReliable',
+  'tokenSpeed',
+] as const satisfies readonly (keyof RemoteSessionRunStatus)[];
+export type RemoteSessionRunTelemetry = Pick<RemoteSessionRunStatus, (typeof RUN_STATUS_TELEMETRY_KEYS)[number]>;
+export type RemoteSessionRunStructure = Omit<RemoteSessionRunStatus, keyof RemoteSessionRunTelemetry>;
+interface RunStatusProjection<T> { source: RemoteSessionRunStatus; value: T }
+
+function projectRunStatus<T extends object>(
+  cache: Map<string, RunStatusProjection<T>>,
+  sessionId: string,
+  project: (status: RemoteSessionRunStatus) => T,
+): T {
+  const source = readSessionRunStatus(sessionId);
+  const cached = cache.get(sessionId);
+  if (cached?.source === source) return cached.value;
+  const next = project(source);
+  const value = cached && shallowRecordEqual(
+    cached.value as Record<string, unknown>, next as Record<string, unknown>,
+  ) ? cached.value : next;
+  cache.set(sessionId, { source, value });
+  return value;
+}
+
+export function useSessionRunStatus(sessionId: string): RemoteSessionRunStructure {
   return useSyncExternalStore(
     remoteSessionStore.subscribe,
-    () => remoteSessionStore.getSessionRunStatus(sessionId),
+    () => remoteSessionStore.getSessionRunStructure(sessionId),
+  );
+}
+
+/** 运行中 turn 的实时 token 计数与速度；每个 status 心跳都会让调用方重新渲染。 */
+export function useSessionRunTelemetry(sessionId: string): RemoteSessionRunTelemetry {
+  return useSyncExternalStore(
+    remoteSessionStore.subscribe,
+    () => remoteSessionStore.getSessionRunTelemetry(sessionId),
   );
 }
 

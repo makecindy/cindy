@@ -911,6 +911,26 @@ export interface AgentStatus {
   sideTaskRunning?: boolean;
 }
 
+/**
+ * Fields that a running turn's status heartbeat (~2-4 Hz) rewrites on every
+ * frame. Only the running status bar shows them; it reads them through
+ * `useAgentStatusTelemetry`, so a heartbeat does not re-render the session page.
+ */
+export const AGENT_STATUS_TELEMETRY_KEYS = [
+  'tokenUsage',
+  'costUsd',
+  'outputTokens',
+  'generationDurationMs',
+  'generationActive',
+  'generationReliable',
+  'tokenSpeed',
+] as const satisfies readonly (keyof AgentStatus)[];
+export type AgentStatusTelemetryKey = (typeof AGENT_STATUS_TELEMETRY_KEYS)[number];
+export type AgentStatusTelemetry = Pick<AgentStatus, AgentStatusTelemetryKey>;
+/** `agentStatus` as the light snapshot exposes it: telemetry removed, stable across heartbeats. */
+export type AgentStatusStructure = Omit<AgentStatus, AgentStatusTelemetryKey>;
+const AGENT_STATUS_TELEMETRY_KEY_SET: ReadonlySet<string> = new Set(AGENT_STATUS_TELEMETRY_KEYS);
+
 /** F-PERM-2: Pending permission request data stored per-session. */
 export interface PendingPermission {
   sourceDescription?: string;
@@ -3135,7 +3155,6 @@ export interface SessionChatState {
 
 export type SessionChatLightState = Pick<
   SessionChatState,
-  | 'agentStatus'
   | 'isStreaming'
   | 'error'
   | 'usageLimitRecovery'
@@ -3189,7 +3208,11 @@ export type SessionChatLightState = Pick<
   | 'pendingTaskWake'
   | 'pendingTaskWakeStarted'
   | 'turnStoppedByUser'
+  // Read on render by useCCAgentChat's isAgentBusy (remote sessions skip wake bridges).
+  | 'remoteHostId'
 > & {
+  /** Heartbeat telemetry is read separately through `useAgentStatusTelemetry`. */
+  agentStatus: AgentStatusStructure;
   /** 窗口是否掺进过孤岛(由 historyWindowIslands 派生,给 UI / 判定用)。 */
   historyWindowHasIsland: boolean;
   queueHeadRetry: boolean;
@@ -3376,6 +3399,7 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
 /** Stable empty light snapshot (sessionless callers; derived boolean off). */
 export const EMPTY_LIGHT_STATE: SessionChatLightState = Object.freeze({
   ...EMPTY_SESSION_STATE,
+  agentStatus: Object.freeze(selectAgentStatusStructure(EMPTY_SESSION_STATE.agentStatus, undefined)),
   historyWindowHasIsland: false,
   queueHeadRetry: false,
 });
@@ -3395,6 +3419,8 @@ const listeners = new Map<string, Set<() => void>>();
 type MessageRemovalListener = (clientIds: Iterable<string>) => void;
 const messageRemovalListeners = new Map<string, Set<MessageRemovalListener>>();
 const lightSnapshotCache = new Map<string, SessionChatLightState>();
+const agentStatusTelemetryCache = new Map<string, AgentStatusTelemetry>();
+const heavySnapshotCache = new Map<string, SessionChatHeavyState>();
 
 /**
  * #2194: clientIds of user messages sent from THIS renderer's composer.
@@ -3890,6 +3916,8 @@ function _purgeSession(sessionId: string): void {
   markStatusSnapshotDirty();
   listeners.delete(sessionId);
   lightSnapshotCache.delete(sessionId);
+  agentStatusTelemetryCache.delete(sessionId);
+  heavySnapshotCache.delete(sessionId);
   titleUpdateCallbacks.delete(sessionId);
   _historyFetchInFlight.delete(sessionId);
   // 会话已被永久移出缓存:在途请求由 sessions.has(sessionId) 守卫作废,token 条目无需
@@ -11228,11 +11256,38 @@ function visibleAskUser(state: SessionChatState): PendingAskUser | null {
   return presentation;
 }
 
-function selectLightState(state: SessionChatState): SessionChatLightState {
+/** True when every non-telemetry field of `status` matches `structure`. */
+function agentStatusStructureMatches(structure: AgentStatusStructure, status: AgentStatus): boolean {
+  const known = structure as Record<string, unknown>;
+  const incoming = status as unknown as Record<string, unknown>;
+  for (const key of Object.keys(incoming)) {
+    if (!AGENT_STATUS_TELEMETRY_KEY_SET.has(key) && !Object.is(known[key], incoming[key])) return false;
+  }
+  for (const key of Object.keys(known)) {
+    if (!Object.hasOwn(incoming, key) && known[key] !== undefined) return false;
+  }
+  return true;
+}
+
+/** Reuses `previous` while only heartbeat telemetry changed, so `lightStateEquals` holds. */
+function selectAgentStatusStructure(
+  status: AgentStatus,
+  previous: AgentStatusStructure | undefined,
+): AgentStatusStructure {
+  if (previous && agentStatusStructureMatches(previous, status)) return previous;
+  const structure: Record<string, unknown> = { ...status };
+  for (const key of AGENT_STATUS_TELEMETRY_KEYS) delete structure[key];
+  return structure as AgentStatusStructure;
+}
+
+function selectLightState(
+  state: SessionChatState,
+  previousAgentStatus?: AgentStatusStructure,
+): SessionChatLightState {
   const queueHead = state.pendingQueue[0];
   return {
     agentSwitchIntent: state.agentSwitchIntent,
-    agentStatus: state.agentStatus,
+    agentStatus: selectAgentStatusStructure(state.agentStatus, previousAgentStatus),
     isStreaming: state.isStreaming,
     error: state.error,
     usageLimitRecovery: state.usageLimitRecovery,
@@ -11290,6 +11345,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     pendingTaskWake: state.pendingTaskWake,
     pendingTaskWakeStarted: state.pendingTaskWakeStarted,
     turnStoppedByUser: state.turnStoppedByUser,
+    remoteHostId: state.remoteHostId,
   };
 }
 
@@ -11348,26 +11404,81 @@ function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): b
     a.planModeEnabled === b.planModeEnabled &&
     a.pendingTaskWake === b.pendingTaskWake &&
     a.pendingTaskWakeStarted === b.pendingTaskWakeStarted &&
-    a.turnStoppedByUser === b.turnStoppedByUser
+    a.turnStoppedByUser === b.turnStoppedByUser &&
+    a.remoteHostId === b.remoteHostId
   );
 }
 
 function getLightSnapshot(sessionId: string): SessionChatLightState {
-  const next = selectLightState(getOrCreateState(sessionId));
   const cached = lightSnapshotCache.get(sessionId);
+  const next = selectLightState(getOrCreateState(sessionId), cached?.agentStatus);
   if (cached && lightStateEquals(cached, next)) return cached;
   lightSnapshotCache.set(sessionId, next);
   return next;
 }
 
-function subscribeLight(sessionId: string, cb: () => void): () => void {
-  let prev = getLightSnapshot(sessionId);
+/** Notifies only when `read` returns a different cached snapshot. */
+function subscribeSelected<T>(sessionId: string, read: (sessionId: string) => T, cb: () => void): () => void {
+  let prev = read(sessionId);
   return subscribe(sessionId, () => {
-    const next = getLightSnapshot(sessionId);
+    const next = read(sessionId);
     if (next === prev) return;
     prev = next;
     cb();
   });
+}
+
+function subscribeLight(sessionId: string, cb: () => void): () => void {
+  return subscribeSelected(sessionId, getLightSnapshot, cb);
+}
+
+function getAgentStatusTelemetry(sessionId: string): AgentStatusTelemetry {
+  const status = getOrCreateState(sessionId).agentStatus;
+  const cached = agentStatusTelemetryCache.get(sessionId);
+  if (cached && AGENT_STATUS_TELEMETRY_KEYS.every((key) => Object.is(cached[key], status[key]))) {
+    return cached;
+  }
+  const next = Object.fromEntries(
+    AGENT_STATUS_TELEMETRY_KEYS.map((key) => [key, status[key]]),
+  ) as unknown as AgentStatusTelemetry;
+  agentStatusTelemetryCache.set(sessionId, next);
+  return next;
+}
+
+function subscribeAgentStatusTelemetry(sessionId: string, cb: () => void): () => void {
+  return subscribeSelected(sessionId, getAgentStatusTelemetry, cb);
+}
+
+/** The transcript inputs of the session page; status heartbeats leave it unchanged. */
+export type SessionChatHeavyState = Pick<
+  SessionChatState,
+  'messages' | 'taskUpdates' | 'historyLoaded' | 'hasMoreMessages'
+>;
+
+function getHeavySnapshot(sessionId: string): SessionChatHeavyState {
+  const state = getOrCreateState(sessionId);
+  const cached = heavySnapshotCache.get(sessionId);
+  if (
+    cached &&
+    cached.messages === state.messages &&
+    cached.taskUpdates === state.taskUpdates &&
+    cached.historyLoaded === state.historyLoaded &&
+    cached.hasMoreMessages === state.hasMoreMessages
+  ) {
+    return cached;
+  }
+  const next: SessionChatHeavyState = {
+    messages: state.messages,
+    taskUpdates: state.taskUpdates,
+    historyLoaded: state.historyLoaded,
+    hasMoreMessages: state.hasMoreMessages,
+  };
+  heavySnapshotCache.set(sessionId, next);
+  return next;
+}
+
+function subscribeHeavy(sessionId: string, cb: () => void): () => void {
+  return subscribeSelected(sessionId, getHeavySnapshot, cb);
 }
 
 function getSnapshot(sessionId: string): SessionChatState {
@@ -20372,7 +20483,11 @@ export const makerChatStore = {
   subscribe,
   subscribeToMessageRemovals,
   subscribeLight,
+  subscribeHeavy,
+  subscribeAgentStatusTelemetry,
   getSnapshot,
+  getHeavySnapshot,
+  getAgentStatusTelemetry,
   acknowledgeSharedTaskRecovery(sessionId: string, episode: string) {
     setState(sessionId, state => ({ ...state, sharedTaskRecoveryAcknowledged: episode }));
   },
