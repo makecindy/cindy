@@ -17,7 +17,7 @@ export function isCreditUsageRateLimited(error: unknown): boolean {
  * a 401 refresh, checks its actual endpoint. Other routes and writes pass through.
  */
 export function createCreditUsageRateLimitFetch(fetch: ServerFetch, scope: () => ReadScope | null): ServerFetch {
-  const deadlines = new Map<string, number>();
+  const deadlines = new Map<string, { retryAt: number; statusCode: 429 | 503 }>();
   return async function creditUsageFetch<T>(path: string, options: ApiFetchOptions): Promise<T> {
     if (path !== '/api/model-access/credit-usage' || (options.method ?? 'GET').toUpperCase() !== 'GET'
       || options.token !== undefined || options.authorization !== undefined) return fetch<T>(path, options);
@@ -31,17 +31,21 @@ export function createCreditUsageRateLimitFetch(fetch: ServerFetch, scope: () =>
       }
     };
     assertCurrent();
-    const rememberDeadline = (retryAt: unknown, base: unknown) => {
+    const rememberDeadline = (retryAt: unknown, base: unknown, statusCode?: unknown) => {
       const current = scope();
       if (current?.owner !== captured.owner || current.generation !== captured.generation
         || typeof retryAt !== 'number' || !Number.isFinite(retryAt) || retryAt <= Date.now()
         || typeof base !== 'string') return;
+      const status: 429 | 503 = statusCode === 503 ? 503 : 429;
       const key = JSON.stringify([captured.owner, base]);
       // Deadlines survive same-account generation repairs; generations only
       // fence late results. Memory is bounded across account/endpoint changes.
-      for (const [id, until] of deadlines) if (until <= Date.now()) deadlines.delete(id);
+      for (const [id, entry] of deadlines) if (entry.retryAt <= Date.now()) deadlines.delete(id);
       if (!deadlines.has(key) && deadlines.size >= 32) deadlines.delete(deadlines.keys().next().value!);
-      deadlines.set(key, Math.max(deadlines.get(key) ?? 0, retryAt));
+      const existing = deadlines.get(key);
+      if (!existing || retryAt > existing.retryAt || (retryAt === existing.retryAt && status === 429)) {
+        deadlines.set(key, { retryAt, statusCode: status });
+      }
     };
     const resolveBase = () => typeof options.baseUrl === 'function' ? options.baseUrl() : options.baseUrl;
     let lastBase: string | undefined;
@@ -50,22 +54,26 @@ export function createCreditUsageRateLimitFetch(fetch: ServerFetch, scope: () =>
         assertCurrent();
         options.beforeHop?.(base);
         lastBase = base;
-        const retryAt = deadlines.get(JSON.stringify([captured.owner, base]));
-        if (retryAt !== undefined && retryAt > Date.now()) {
-          throw new ServerApiError('RATE_LIMITED', 429, 'Credit usage is temporarily rate limited', retryAt, base);
+        const entry = deadlines.get(JSON.stringify([captured.owner, base]));
+        if (entry !== undefined && entry.retryAt > Date.now()) {
+          if (entry.statusCode === 503) {
+            throw new ServerApiError('INTERNAL_ERROR', 503, 'Credit usage is temporarily unavailable', entry.retryAt, base);
+          }
+          throw new ServerApiError('RATE_LIMITED', 429, 'Credit usage is temporarily rate limited', entry.retryAt, base);
         }
-      }, onRetryAfter(retryAt, base) {
-        rememberDeadline(retryAt, base);
-        options.onRetryAfter?.(retryAt, base);
+      }, onRetryAfter(retryAt, base, statusCode) {
+        rememberDeadline(retryAt, base, statusCode);
+        options.onRetryAfter?.(retryAt, base, statusCode);
       } });
       assertCurrent();
       if (lastBase !== resolveBase()) throw new ServerApiError('PRECONDITION_FAILED', 409, 'Credit usage endpoint changed');
-      // A concurrent success must not erase a newer 429 deadline.
+      // A concurrent success must not erase a newer 429/503 deadline.
       return value;
     } catch (error) {
       assertCurrent();
-      const row = error as { retryAt?: unknown; servedBaseUrl?: unknown } | null;
-      rememberDeadline(row?.retryAt, typeof row?.servedBaseUrl === 'string' ? row.servedBaseUrl : lastBase);
+      const row = error as { retryAt?: unknown; servedBaseUrl?: unknown; statusCode?: unknown; httpStatus?: unknown } | null;
+      const statusCode = typeof row?.statusCode === 'number' ? row.statusCode : row?.httpStatus;
+      rememberDeadline(row?.retryAt, typeof row?.servedBaseUrl === 'string' ? row.servedBaseUrl : lastBase, statusCode);
       throw error;
     }
   };
