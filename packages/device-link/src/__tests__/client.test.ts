@@ -7368,13 +7368,18 @@ describe('DeviceLinkClient', () => {
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
-  it('relay heartbeat counts overflow without mispairing pongs and summarizes only populated online windows', async () => {
-    vi.useFakeTimers();
-    const info = vi.fn();
+  function makeHeartbeatHarness(pingIntervalMs: number) {
+    const info = vi.fn<(line: string) => void>();
     const h = makeHarness({ logger: { info, debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-      timing: { pingIntervalMs: 900_000 } });
+      timing: { pingIntervalMs } });
     const records = (stage: string) => info.mock.calls.filter(([line]) => line.startsWith('device-link diagnostic '))
       .map(([line]) => JSON.parse(line.slice('device-link diagnostic '.length))).filter(row => row.stage === stage);
+    return { ...h, records };
+  }
+
+  it('relay heartbeat counts overflow without mispairing pongs and summarizes populated windows', async () => {
+    vi.useFakeTimers();
+    const h = makeHeartbeatHarness(900_000);
     try {
       h.client.start(); await vi.advanceTimersByTimeAsync(0);
       const ws = h.current(); ws.ack();
@@ -7388,38 +7393,44 @@ describe('DeviceLinkClient', () => {
         ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
         expect(h.client.getRelayRttMs()).toBe(rtt);
       }
-      const overdue = records('heartbeat').filter(row => row.outcome === 'overdue');
-      const slow = records('heartbeat').filter(row => row.outcome === 'slow');
+      const overdue = h.records('heartbeat').filter(row => row.outcome === 'overdue');
+      const slow = h.records('heartbeat').filter(row => row.outcome === 'slow');
       expect(overdue).toHaveLength(4);
       expect(overdue[0]).toMatchObject({ oldestTrackedAgeMs: 1_000, pending: 1 });
       expect(slow).toHaveLength(4);
       expect(slow[0]).toMatchObject({ rttMs: 7_000, pending: 7 });
       await vi.advanceTimersByTimeAsync(289_999);
-      expect(records('suppressed')).toMatchObject([{ counts: { 'heartbeat:slow': 1, 'heartbeat:overdue': 5 } }]);
-      expect(records('heartbeat-summary')).toHaveLength(0);
+      expect(h.records('suppressed')).toMatchObject([{ counts: { 'heartbeat:slow': 1, 'heartbeat:overdue': 5 } }]);
+      expect(h.records('heartbeat-summary')).toHaveLength(0);
       await vi.advanceTimersByTimeAsync(1);
-      expect(records('heartbeat-summary')).toMatchObject([{ samples: 8, medianMs: 3_500, maxMs: 7_000, overdue: 9, dropped: 2 }]);
+      expect(h.records('heartbeat-summary')).toMatchObject([{ samples: 8, medianMs: 3_500, maxMs: 7_000, overdue: 9, dropped: 2 }]);
       await vi.advanceTimersByTimeAsync(300_000);
-      expect(records('heartbeat-summary')).toHaveLength(1);
+      expect(h.records('heartbeat-summary')).toHaveLength(1);
       h.client.notifyNetworkChanged({ urgent: true }); await vi.advanceTimersByTimeAsync(0);
       ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
       h.client.stop();
+      expect(h.records('heartbeat-summary')).toHaveLength(2);
+      expect(h.records('heartbeat-summary')[1]).toMatchObject({ samples: 1, medianMs: 0, maxMs: 0, overdue: 0, dropped: 0 });
+      h.client.stop();
       await vi.advanceTimersByTimeAsync(300_000);
-      expect(records('heartbeat-summary')).toHaveLength(1);
+      expect(h.records('heartbeat-summary')).toHaveLength(2);
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
   it.each(['close', 'restart'] as const)('relay heartbeat isolates late pongs after %s', async action => {
     vi.useFakeTimers();
-    const h = makeHarness({ timing: { pingIntervalMs: 20_000 } });
+    const h = makeHeartbeatHarness(20_000);
     try {
       h.client.start(); await vi.advanceTimersByTimeAsync(0);
       const old = h.current(); old.ack();
       await vi.advanceTimersByTimeAsync(20_123);
       old.push({ v: PROTOCOL_VERSION, kind: 'pong' });
-      await vi.advanceTimersByTimeAsync(20_000);
+      await vi.advanceTimersByTimeAsync(20_001);
+      old.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      await vi.advanceTimersByTimeAsync(20_000); // Leave a ping outstanding on the old socket.
       if (action === 'restart') h.client.restartConnection('test');
       else old.close(1006);
+      expect(h.records('heartbeat-summary')).toMatchObject([{ samples: 2, medianMs: 124, maxMs: 124, overdue: 0, dropped: 0 }]);
       await vi.advanceTimersByTimeAsync(10);
       const ws = h.current(); ws.ack();
       expect(h.client.getRelayRttMs()).toBeNull();
@@ -7430,6 +7441,28 @@ describe('DeviceLinkClient', () => {
       expect(h.client.getRelayRttMs()).toBeNull();
       ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
       expect(h.client.getRelayRttMs()).toBe(321);
+      h.client.stop();
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(h.records('heartbeat-summary')).toMatchObject([{ samples: 2 }, { samples: 1, medianMs: 321 }]);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  // Unit, 12-01 outage: two unanswered pings are evidence even when the socket
+  // yields no RTT at all. Check the periodic window and a disconnect before it ends.
+  it.each(['periodic', 'stop'])('relay heartbeat reports overdue with no pongs on %s flush', async flush => {
+    vi.useFakeTimers();
+    const h = makeHeartbeatHarness(120_000);
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(0);
+      h.current().ack();
+      await vi.advanceTimersByTimeAsync(240_000);
+      expect(h.records('heartbeat-summary')).toHaveLength(0);
+      if (flush === 'periodic') await vi.advanceTimersByTimeAsync(60_000);
+      else h.client.stop();
+      expect(h.records('heartbeat-summary')).toMatchObject([{ samples: 0, medianMs: null, maxMs: null, overdue: 1, dropped: 0 }]);
+      h.client.stop(); // Following a periodic flush the window is empty.
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(h.records('heartbeat-summary')).toHaveLength(1);
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 

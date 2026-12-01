@@ -165,9 +165,11 @@ export class RelayHeartbeatMeasurements {
 
   constructor(private readonly diagnostics: StallDiagnostics) {
     this.summaryTimer = setInterval(() => this.flushSummary(), 5 * 60_000);
+    (this.summaryTimer as unknown as { unref?: () => void }).unref?.();
   }
 
   stop(): void {
+    this.flushSummary();
     clearInterval(this.summaryTimer);
   }
 
@@ -205,15 +207,17 @@ export class RelayHeartbeatMeasurements {
 
   private flushSummary(): void {
     const count = this.samples.length;
-    if (count) {
-      this.samples.sort((a, b) => a - b);
-      const medianMs = (this.samples[Math.floor((count - 1) / 2)] + this.samples[Math.floor(count / 2)]) / 2;
-      this.diagnostics.record('heartbeat-summary', {
-        samples: count, medianMs, maxMs: this.samples[count - 1], overdue: this.overdue, dropped: this.dropped,
-      });
-    }
+    if (!count && !this.overdue && !this.dropped) return;
+    this.samples.sort((a, b) => a - b);
+    const medianMs = count
+      ? Math.round((this.samples[Math.floor((count - 1) / 2)] + this.samples[Math.floor(count / 2)]) / 2)
+      : null;
+    const summary = {
+      samples: count, medianMs, maxMs: this.samples[count - 1] ?? null, overdue: this.overdue, dropped: this.dropped,
+    };
     this.samples.length = 0;
     this.overdue = 0;
     this.dropped = 0;
+    this.diagnostics.record('heartbeat-summary', summary);
   }
 }
