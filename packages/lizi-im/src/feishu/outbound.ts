@@ -27,8 +27,8 @@ import * as Lark from '@larksuiteoapi/node-sdk';
 
 import { getLog, getScope, scopeSlot } from './moduleScope.js';
 import { createRedactedFeishuRestHttp } from './restHttp.js';
-import { buildInteractiveCardV1, buildMarkdownCardV2 } from './cards.js';
-import { resolveOutboundMentions } from './outboundMentions.js';
+import { buildInteractiveCardV1, buildMarkdownCardV2, fitMentionPayload } from './cards.js';
+import { MEMBER_PAGE_SIZE, resolveOutboundMentions } from './outboundMentions.js';
 import { decodeLaneUserId } from './codec.js';
 import * as ownerGuard from './ownerGuard.js';
 import { parseIncoming } from './incomingContent.js';
@@ -729,6 +729,7 @@ async function createMessage(
   msgType: string,
   content: string,
   uuid?: string,
+  originalCard?: () => unknown,
 ): Promise<{ messageId: string; chatId?: string }> {
   const c = ensureClient();
   if (target.kind === 'reply') {
@@ -736,12 +737,12 @@ async function createMessage(
     // 发到旧 bot(#9313 review)。
     const sendReply = (inThread: boolean) => ensureClient().im.v1.message.reply({
       path: { message_id: target.messageId },
-      data: {
+      data: fitMentionPayload({
         content,
         msg_type: msgType,
         // 回拨到群主流触发消息的锚点: 必须 reply_in_thread 才落回话题。
         ...(inThread ? { reply_in_thread: true } : {}),
-      },
+      }, originalCard),
     });
     const inThread = target.replyInThread === true;
     let res: { code?: number; data?: { message_id?: string } };
@@ -773,7 +774,7 @@ async function createMessage(
   }
   const res = await c.im.v1.message.create({
     params: { receive_id_type: target.kind },
-    data: { receive_id: target.id, msg_type: msgType, content, ...(uuid ? { uuid } : {}) },
+    data: fitMentionPayload({ receive_id: target.id, msg_type: msgType, content, ...(uuid ? { uuid } : {}) }, originalCard),
   });
   const id = res.data?.message_id ?? '';
   if (!id) throw new Error('[feishu/outbound] create: no message_id in response');
@@ -1279,6 +1280,7 @@ export async function sendInteractive(
   userId: string,
   spec: InteractiveCardSpec,
   opts?: { deliverToOwnerDm?: boolean; ownerDmNote?: string; threadTs?: string },
+  originalMarkdown?: string,
 ): Promise<{ messageId: string }> {
   // 授权卡改投宿主私聊(群 lane 专用语义): 群里的授权卡只有 owner 能答且
   // 消不掉。owner 未知时保持原 lane 投递, 不吞掉这次交互(telegram 同口径)。
@@ -1295,6 +1297,8 @@ export async function sendInteractive(
     target,
     'interactive',
     JSON.stringify(card),
+    undefined,
+    originalMarkdown === undefined ? undefined : () => buildInteractiveCardV1({ ...spec, body: originalMarkdown }),
   ));
   registerCardLane(userId, result.messageId);
   return result;
@@ -2228,7 +2232,7 @@ export async function listChatMembers(
     path: `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}/members`,
     params: {
       member_id_type: 'open_id',
-      page_size: String(Math.min(Math.max(opts?.pageSize ?? 100, 1), 100)),
+      page_size: String(Math.min(Math.max(opts?.pageSize ?? MEMBER_PAGE_SIZE, 1), MEMBER_PAGE_SIZE)),
       ...(opts?.pageToken ? { page_token: opts.pageToken } : {}),
     },
   });
@@ -2283,6 +2287,8 @@ export async function replyMarkdownText(
     { kind: 'reply', messageId: replyToMessageId },
     'interactive',
     JSON.stringify(buildMarkdownCardV2(resolved)),
+    undefined,
+    resolved === markdown ? undefined : () => buildMarkdownCardV2(markdown),
   ));
 }
 

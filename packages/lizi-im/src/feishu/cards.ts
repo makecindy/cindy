@@ -18,6 +18,21 @@ import type { InteractiveCardSpec, StreamingProcessRecord } from '../types.js';
 import { collectXdtImageRefs } from '../xdtRefs.js';
 import { messages as transportMessages } from './messages.js';
 
+/** Feishu caps serialized card request bodies at 30 KB. */
+export const FEISHU_CARD_REQUEST_MAX_BYTES = 30 * 1024;
+
+export function cardPayloadBytes(payload: { content: string }): number {
+  return Buffer.byteLength(JSON.stringify(payload), 'utf8');
+}
+
+/** Keep a previously deliverable one-off send intact if expanding names would exceed the limit. */
+export function fitMentionPayload<T extends { content: string }>(data: T, originalCard?: () => unknown): T {
+  if (originalCard && cardPayloadBytes(data) > FEISHU_CARD_REQUEST_MAX_BYTES) {
+    return { ...data, content: JSON.stringify(originalCard()) };
+  }
+  return data;
+}
+
 /**
  * 去掉 markdown inline code 的反引号，保留 fenced code block（```）不动。
  * 飞书深色主题下 inline code 渲染为高对比黑底色块，大量使用时视觉噪音很重。

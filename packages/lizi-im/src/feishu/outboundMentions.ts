@@ -1,5 +1,8 @@
 import type { FeishuChatMembersPage } from './outbound.js';
 
+export const MEMBER_PAGE_SIZE = 100;
+const MAX_MEMBER_PAGES = 20;
+
 // Preserve source offsets: the SDK receives the caller's original Markdown,
 // with replacements only at valid mention positions.
 async function markdownSyntax(text: string) {
@@ -167,10 +170,13 @@ export async function resolveOutboundMentions(
           aliases.set(alias, existing === undefined || existing === memberId ? memberId : null);
         }
       }
+      // Even a full response on every remaining page could not prove uniqueness.
+      const pagesRemaining = MAX_MEMBER_PAGES - tokens.size - 1;
+      if (expectedTotal > ids.size + pagesRemaining * MEMBER_PAGE_SIZE) return text;
       token = page.nextPageToken ?? undefined;
       if (token) {
         // Bound API pressure. An incomplete scan must never produce a mention.
-        if (tokens.has(token) || tokens.size >= 19) return text;
+        if (tokens.has(token) || pagesRemaining === 0) return text;
         tokens.add(token);
       }
     } while (token);

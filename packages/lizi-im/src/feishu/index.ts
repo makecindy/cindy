@@ -299,7 +299,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
       // 后续轮次认领。在途 promise 已在 claimFlushBatch 同步登记。
       try {
         if ('markdown' in entry) {
-          await this.deliverMarkdown(entry.userId, entry.markdown, body => streamingText.patchMarkdown(openerId, body));
+          await this.deliverMarkdown(entry.userId, entry.markdown, (...args) => streamingText.patchMarkdown(openerId, ...args));
           if (!entry.markdown.trim()) {
             if (outbound.getAccountEpoch() === epoch) outbound.rearmAnchorToTrigger(entry.userId, entry.openerId);
             resolveFlush(null);
@@ -356,8 +356,8 @@ export class FeishuIM extends BaseIM implements ChannelIM {
           // 走 outbound 直发, 避免再进 sendWithDeferred 等待自己造成死锁。
           const sent =
             'markdown' in entry
-              ? await this.deliverMarkdown(entry.userId, entry.markdown, body =>
-                  outbound.sendInteractive(entry.userId, { body, buttons: [] }))
+              ? await this.deliverMarkdown(entry.userId, entry.markdown, (body, original) =>
+                  outbound.sendInteractive(entry.userId, { body, buttons: [] }, undefined, original))
               : await outbound.sendInteractive(entry.userId, entry.spec);
           this.rememberCompletedOpenerConsume(openerId, sent.messageId);
           resolveFlush(sent);
@@ -526,15 +526,16 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     return this.sendWithDeferredOpenerConsume(
       userId,
       'markdown',
-      () => this.deliverMarkdown(userId, markdown, body =>
-        outbound.sendInteractive(userId, { body, buttons: [] }, opts)),
+      () => this.deliverMarkdown(userId, markdown, (body, original) =>
+        outbound.sendInteractive(userId, { body, buttons: [] }, opts, original)),
       opts?.fallbackOpenerId,
     );
   }
 
-  private deliverMarkdown<T>(userId: string, markdown: string, send: (body: string) => Promise<T>): Promise<T> {
+  private deliverMarkdown<T>(userId: string, markdown: string, send: (body: string, original?: string) => Promise<T>): Promise<T> {
     if (!markdown.includes('@')) return send(markdown);
-    return outbound.withLaneMentions(userId, markdown, 'markdown', send);
+    return outbound.withLaneMentions(userId, markdown, 'markdown', body =>
+      body === markdown ? send(body) : send(body, markdown));
   }
 
   startStreamingText(
@@ -585,7 +586,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     const triggeringClient = outbound.getBoundClient();
     const epoch = outbound.getAccountEpoch();
     try {
-      await this.deliverMarkdown(userId, markdown, body => streamingText.patchMarkdown(openerId, body));
+      await this.deliverMarkdown(userId, markdown, (...args) => streamingText.patchMarkdown(openerId, ...args));
       if (!markdown.trim() && outbound.getAccountEpoch() === epoch) {
         outbound.rearmAnchorToTrigger(userId, openerId);
       }
@@ -771,7 +772,7 @@ export class FeishuIM extends BaseIM implements ChannelIM {
       }
       try {
         if ('markdown' in entry) {
-          await this.deliverMarkdown(userId, entry.markdown, body => streamingText.patchMarkdown(entry.openerId, body));
+          await this.deliverMarkdown(userId, entry.markdown, (...args) => streamingText.patchMarkdown(entry.openerId, ...args));
           if (!entry.markdown.trim() && outbound.getAccountEpoch() === epoch) {
             outbound.rearmAnchorToTrigger(userId, entry.openerId);
           }

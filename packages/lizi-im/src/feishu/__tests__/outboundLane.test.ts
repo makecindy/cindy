@@ -107,6 +107,8 @@ vi.mock('../moduleScope.js', async (importOriginal) => ({
 }));
 
 import * as outbound from '../outbound.js';
+import { FeishuIM } from '../index.js';
+import type { IMHost } from '../../types.js';
 import { FEISHU_CARD_REQUEST_MAX_BYTES, start } from '../streamingText.js';
 import { buildReplyCardV2 } from '../cards.js';
 import { messages } from '../messages.js';
@@ -296,6 +298,42 @@ describe('feishu outbound lane routing', () => {
     expect(larkMocks.reply).toHaveBeenLastCalledWith(expect.objectContaining({
       data: expect.objectContaining({ content: expect.stringContaining(JSON.stringify(text)) }),
     }));
+  });
+
+  // #14337: the actual SDK body includes routing fields and the escaped card
+  // JSON. Mention expansion must not make a previously deliverable tool send fail.
+  it.each(['create', 'reply'] as const)('keeps a one-off %s card within the serialized request limit', async route => {
+    const page = { code: 0, data: { items: [{ member_id: 'ou_' + 'a'.repeat(32), name: 'Alex' }], has_more: false } };
+    const im = new FeishuIM({} as IMHost, { ipc: false });
+    runInScope(im.scope, () => outbound.bindClient(creds));
+    const send = async (body: string) => {
+      larkMocks.request.mockResolvedValueOnce(page);
+      if (route === 'create') await im.sendMarkdownText('g/oc_here', body);
+      else await im.replyMarkdownText('om_here', body, 'g/oc_here');
+      const sdk = route === 'create' ? larkMocks.create : larkMocks.reply;
+      const data = sdk.mock.lastCall![0].data as { content: string };
+      return { bytes: Buffer.byteLength(JSON.stringify(data)), content: data.content };
+    };
+    const names = ' @Alex'.repeat(40);
+    const small = await send(names);
+    expect(small.content).toContain(page.data.items[0].member_id);
+    const boundary = 'x'.repeat(FEISHU_CARD_REQUEST_MAX_BYTES - small.bytes) + names;
+    const fits = await send(boundary);
+    expect(fits.bytes).toBe(FEISHU_CARD_REQUEST_MAX_BYTES);
+    expect(fits.content).toContain(page.data.items[0].member_id);
+    const overflow = await send('x' + boundary);
+    expect(overflow.bytes).toBeLessThanOrEqual(FEISHU_CARD_REQUEST_MAX_BYTES);
+    expect(overflow.content).toContain('x' + boundary);
+    expect(larkMocks.request).toHaveBeenCalledTimes(3);
+  });
+
+  it('stops reading members as soon as the roster cannot fit the remaining page budget', async () => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: {
+      items: [{ member_id: 'ou_a', name: 'Alex' }], member_total: 2500, has_more: true, page_token: 'next',
+    } });
+    await outbound.sendText('g/oc_here', '@Alex');
+    expect(larkMocks.request).toHaveBeenCalledTimes(1);
+    expect(larkMocks.create.mock.calls[0][0].data.content).toBe(JSON.stringify({ text: '@Alex' }));
   });
 
   // Regression: companion streaming handles escape FeishuIM's ALS boundary when

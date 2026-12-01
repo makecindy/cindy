@@ -42,7 +42,7 @@ import {
   getAccountEpoch,
   rearmAnchorToTrigger,
 } from './outbound.js';
-import { buildMarkdownCardV2, buildReplyCardV2 } from './cards.js';
+import { buildMarkdownCardV2, buildReplyCardV2, cardPayloadBytes, FEISHU_CARD_REQUEST_MAX_BYTES } from './cards.js';
 import {
   FEISHU_MARKDOWN_MAX_TABLES,
   countMarkdownTables,
@@ -67,11 +67,10 @@ import {
 } from '../xdtRefs.js';
 
 const PATCH_THROTTLE_MS = 1500;
-/** Feishu caps serialized card request bodies at 30 KB. */
-export const FEISHU_CARD_REQUEST_MAX_BYTES = 30 * 1024;
+export { FEISHU_CARD_REQUEST_MAX_BYTES } from './cards.js';
 
 function cardRequestBytes(card: unknown): number {
-  return Buffer.byteLength(JSON.stringify({ content: JSON.stringify(card) }), 'utf8');
+  return cardPayloadBytes({ content: JSON.stringify(card) });
 }
 
 /**
@@ -644,10 +643,15 @@ export function startFeishuTurnCarrier(deps: FeishuStreamingDeps): FeishuTurnCar
  * 一次性把已有 card patch 成 v2 markdown 内容 (不流式)。/ctr 接管路径用这个
  * 把 picker card 直接转成"已接管 + 总结"视图, 替代发两张独立消息。
  */
-export async function patchMarkdown(messageId: string, markdown: string): Promise<void> {
+export async function patchMarkdown(messageId: string, markdown: string, originalMarkdown?: string): Promise<void> {
   if (!markdown.trim()) {
     await recallMessage(messageId);
     return;
   }
-  await patchCardRaw(messageId, buildMarkdownCardV2(markdown));
+  const card = buildMarkdownCardV2(markdown);
+  if (originalMarkdown !== undefined && cardRequestBytes(card) > FEISHU_CARD_REQUEST_MAX_BYTES) {
+    await patchCardRaw(messageId, buildMarkdownCardV2(originalMarkdown));
+  } else {
+    await patchCardRaw(messageId, card);
+  }
 }

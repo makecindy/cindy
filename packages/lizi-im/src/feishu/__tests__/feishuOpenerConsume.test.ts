@@ -280,7 +280,7 @@ describe('FeishuIM opener consumption failure semantics', () => {
     expect(outboundMocks.sendInteractive).toHaveBeenCalledWith('g/oc_c/omt_t', {
       body: '兜底回复',
       buttons: [],
-    });
+    }, undefined, undefined);
   });
 
   it.each(['回复', ''])('兜底发送就地收口预留 opener(正文=%s，不另发、不留思考卡)', async (markdown) => {
