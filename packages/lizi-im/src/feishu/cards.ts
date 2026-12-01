@@ -21,14 +21,17 @@ import { messages as transportMessages } from './messages.js';
 /** Feishu caps serialized card request bodies at 30 KB. */
 export const FEISHU_CARD_REQUEST_MAX_BYTES = 30 * 1024;
 
+const FEISHU_TEXT_REQUEST_MAX_BYTES = 150 * 1024;
+
 export function cardPayloadBytes(payload: { content: string }): number {
   return Buffer.byteLength(JSON.stringify(payload), 'utf8');
 }
 
 /** Keep a previously deliverable one-off send intact if expanding names would exceed the limit. */
-export function fitMentionPayload<T extends { content: string }>(data: T, originalCard?: () => unknown): T {
-  if (originalCard && cardPayloadBytes(data) > FEISHU_CARD_REQUEST_MAX_BYTES) {
-    return { ...data, content: JSON.stringify(originalCard()) };
+export function fitMentionPayload<T extends { content: string; msg_type: string }>(data: T, originalBody?: () => unknown): T {
+  const limit = data.msg_type === 'text' ? FEISHU_TEXT_REQUEST_MAX_BYTES : FEISHU_CARD_REQUEST_MAX_BYTES;
+  if (originalBody && cardPayloadBytes(data) > limit) {
+    return { ...data, content: JSON.stringify(originalBody()) };
   }
   return data;
 }

@@ -1,3 +1,7 @@
+import { fromMarkdown } from 'mdast-util-from-markdown';
+import { gfmTableFromMarkdown } from 'mdast-util-gfm-table';
+import { gfmTable } from 'micromark-extension-gfm-table';
+import { decodeString } from 'micromark-util-decode-string';
 import type { FeishuChatMembersPage } from './outbound.js';
 
 export const MEMBER_PAGE_SIZE = 100;
@@ -5,19 +9,15 @@ const MAX_MEMBER_PAGES = 20;
 
 // Preserve source offsets: the SDK receives the caller's original Markdown,
 // with replacements only at valid mention positions.
-async function markdownSyntax(text: string) {
+function markdownSyntax(text: string) {
   const protectedSpans: Array<{ start: number; end: number }> = [];
   const textSpans: Array<{ start: number; end: number }> = [];
   const cells: Array<{ start: number; end: number; contentStart?: number }> = [];
   const hiddenMarkdown = new Map<number, number>();
   const syntax = { protectedSpans, cells, textSpans, hiddenMarkdown };
   if (!/ {4}|\t|[`[|*_<>]|~{3}/.test(text)) return undefined;
-  const { fromMarkdown } = await import('mdast-util-from-markdown');
   let options;
   if (text.includes('|')) {
-    const [{ gfmTable }, { gfmTableFromMarkdown }] = await Promise.all([
-      import('micromark-extension-gfm-table'), import('mdast-util-gfm-table'),
-    ]);
     options = { extensions: [gfmTable()], mdastExtensions: [gfmTableFromMarkdown()] };
   }
   const pending = fromMarkdown(text, options).children.slice();
@@ -80,12 +80,12 @@ function skipHiddenMarkdown(offset: number, delimiters?: Map<number, number>): n
 }
 
 // Consume code, existing tags and link destinations before looking for names.
-async function mentionCandidates(text: string, format: 'text' | 'markdown') {
-  const syntax = format === 'markdown' ? await markdownSyntax(text) : undefined;
+function mentionCandidates(text: string, format: 'text' | 'markdown') {
+  const syntax = format === 'markdown' ? markdownSyntax(text) : undefined;
   const blocks = syntax?.protectedSpans ?? [];
   const cells = syntax?.cells ?? [];
   const textSpans = syntax?.textSpans ?? [];
-  const tokens = /^(?: {4}|\t)|(`+|~{3,})|<at\b[^>]*>[\s\S]*?(?:<\/at>|$)|(?:[a-z][\w+.-]{0,31}:\/\/|www\.)[^\s<>]+|\]\([^\s)]*\)|(?<![^\s([{（【，。！？、：；>|])(\*{1,3}|_{1,3})?@(?=\S)/gimu;
+  const tokens = /^(?: {4}|\t)|(`+|~{3,})|<at\b[^>]*>[\s\S]*?(?:<\/at>|$)|(?:[a-z][\w+.-]{0,31}:\/\/|\/\/(?=[^\s/<>])|www\.)[^\s<>]+|\]\([^\s)]*\)|(?<![^\s([{（【，。！？、：；>|])(\*{1,3}|_{1,3})?@(?=\S)/gimu;
   const candidates: Array<{ start: number; limit: number }> = [];
   let match: RegExpExecArray | null;
   while ((match = tokens.exec(text))) {
@@ -141,10 +141,9 @@ type MarkdownEscapes = Map<number, { value: string; end: number }>;
 
 // CommonMark backslash escapes and character references change display length.
 // Index only those source spans; all other offsets advance one UTF-16 unit.
-async function markdownEscapes(text: string) {
+function markdownEscapes(text: string) {
   const escapes: MarkdownEscapes = new Map();
   if (!/[\\&]/.test(text)) return escapes;
-  const { decodeString } = await import('micromark-util-decode-string');
   for (const match of text.matchAll(/\\[!-/:-@[-`{-~]|&(?:#(?:\d{1,7}|x[\da-f]{1,6})|[\da-z]{1,31});/gi)) {
     const value = decodeString(match[0]);
     if (value !== match[0]) escapes.set(match.index, { value, end: match.index + match[0].length });
@@ -181,8 +180,8 @@ export async function resolveOutboundMentions(
   let scan;
   let escapes: MarkdownEscapes | undefined;
   try {
-    scan = await mentionCandidates(text, format);
-    if (scan.candidates.length && format === 'markdown') escapes = await markdownEscapes(text);
+    scan = mentionCandidates(text, format);
+    if (scan.candidates.length && format === 'markdown') escapes = markdownEscapes(text);
   } catch {
     // Cannot establish protected spans: keep the original message deliverable.
     return text;

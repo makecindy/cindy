@@ -240,6 +240,37 @@ describe('feishu outbound lane routing', () => {
     expect(JSON.parse(payload.content).body.elements[0].content).toBe(colored + ' / <at id="ou_short"></at> / <at id="ou_long"></at>');
   });
 
+  // #14337 (unit): use the SDK body including route fields and JSON escapes.
+  it.each(['create', 'reply'])('keeps the serialized %s text within the mention budget', async route => {
+    const id = 'ou_' + 'a'.repeat(32);
+    const send = async (text: string) => {
+      larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: id, name: 'A' }], has_more: false } });
+      if (route === 'create') await outbound.sendText('g/oc_here', text);
+      else await outbound.replyText('om_here', text, 'g/oc_here');
+      return (route === 'create' ? larkMocks.create : larkMocks.reply).mock.lastCall![0].data as { content: string };
+    };
+    const names = ' @A'.repeat(2400);
+    const sample = await send(names);
+    const boundary = 'x'.repeat(150 * 1024 - Buffer.byteLength(JSON.stringify(sample))) + names;
+    const fits = await send(boundary);
+    expect(Buffer.byteLength(JSON.stringify(fits))).toBe(150 * 1024);
+    expect(fits.content).toContain(id);
+    const overflow = await send('x' + boundary);
+    expect(JSON.parse(overflow.content).text === 'x' + boundary).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(overflow))).toBeLessThan(150 * 1024);
+  });
+
+  it.each(['text', 'markdown'])('preserves protocol-relative URLs in %s replies', async format => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    const url = '//example.test/(@Alex)';
+    const input = url + ' @Alex';
+    if (format === 'text') await outbound.replyText('om_here', input, 'g/oc_here');
+    else await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    const body = JSON.parse((larkMocks.reply.mock.lastCall![0].data as { content: string }).content);
+    if (format === 'text') expect(body.text).toBe(url + ' <at user_id="ou_a">Alex</at>');
+    else expect(body.body.elements[0].content).toBe(url + ' <at id="ou_a"></at>');
+  });
+
   // #14337 review: a Markdown delimiter may wrap a name or be escaped
   // before a real code span. Verify which SDK payloads can actually ping.
   it('converts emphasized Markdown names while keeping protected spans literal', async () => {

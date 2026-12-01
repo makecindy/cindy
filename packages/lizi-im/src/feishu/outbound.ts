@@ -729,7 +729,7 @@ async function createMessage(
   msgType: string,
   content: string,
   uuid?: string,
-  originalCard?: () => unknown,
+  originalBody?: () => unknown,
 ): Promise<{ messageId: string; chatId?: string }> {
   const c = ensureClient();
   if (target.kind === 'reply') {
@@ -742,7 +742,7 @@ async function createMessage(
         msg_type: msgType,
         // 回拨到群主流触发消息的锚点: 必须 reply_in_thread 才落回话题。
         ...(inThread ? { reply_in_thread: true } : {}),
-      }, originalCard),
+      }, originalBody),
     });
     const inThread = target.replyInThread === true;
     let res: { code?: number; data?: { message_id?: string } };
@@ -774,7 +774,7 @@ async function createMessage(
   }
   const res = await c.im.v1.message.create({
     params: { receive_id_type: target.kind },
-    data: fitMentionPayload({ receive_id: target.id, msg_type: msgType, content, ...(uuid ? { uuid } : {}) }, originalCard),
+    data: fitMentionPayload({ receive_id: target.id, msg_type: msgType, content, ...(uuid ? { uuid } : {}) }, originalBody),
   });
   const id = res.data?.message_id ?? '';
   if (!id) throw new Error('[feishu/outbound] create: no message_id in response');
@@ -897,7 +897,7 @@ export async function withLaneMentions<T>(
 
 export async function sendText(userId: string, text: string, opts?: { threadTs?: string }): Promise<{ messageId: string }> {
   return withSendTarget(userId, opts, target => withLaneMentions(userId, text, 'text', resolved =>
-    createMessage(target, 'text', JSON.stringify({ text: resolved }))));
+    createMessage(target, 'text', JSON.stringify({ text: resolved }), undefined, resolved === text ? undefined : () => ({ text }))));
 }
 
 /** 直接回复某条消息(非 owner 群 @ 的礼貌回应等 — 不走 lane 锚点)。 */
@@ -910,6 +910,8 @@ export async function replyText(
     { kind: 'reply', messageId: replyToMessageId },
     'text',
     JSON.stringify({ text: resolved }),
+    undefined,
+    resolved === text ? undefined : () => ({ text }),
   ));
 }
 
