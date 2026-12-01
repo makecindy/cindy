@@ -391,6 +391,7 @@ export function applyHostModelGroupRoute(draft: NewSessionDraft, result: HostMod
         model: route.model,
         effort: route.effort ?? '',
         permissionMode: draft.permissionMode,
+        ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
       },
     };
     if (route.agentDeviceId) next.agentDeviceId = route.agentDeviceId;

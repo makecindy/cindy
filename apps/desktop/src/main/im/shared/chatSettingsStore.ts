@@ -19,6 +19,7 @@ import {
   IM_CHAT_LEGACY_MEMBER_CHANNELS,
   IM_CHAT_TRANSPORT_MEMBER_CHANNELS,
   isImChatId,
+  isImChatSettingsKey,
   parseImChatRoute,
   type ImChatRoute,
   type ImChatSettingsChannel,
@@ -112,7 +113,7 @@ function normalizeDocument(channel: ImChatSettingsChannel, raw: unknown): Stored
     const normalized: Record<string, StoredImChatSettings> = {};
     if (groups && typeof groups === 'object' && !Array.isArray(groups)) {
       for (const [chatId, entry] of Object.entries(groups as Record<string, unknown>)) {
-        if (!isImChatId(channel, chatId)) continue;
+        if (!isImChatSettingsKey(channel, chatId)) continue;
         const value = normalizeEntry(entry);
         if (value) normalized[chatId] = value;
       }
@@ -181,7 +182,7 @@ export function readImChatSettings(
   chatId: string,
   rootPath?: string,
 ): StoredImChatSettings | null {
-  if (!BOT_ID_RE.test(botId) || !isImChatId(channel, chatId)) return null;
+  if (!BOT_ID_RE.test(botId) || !isImChatSettingsKey(channel, chatId)) return null;
   const entry = readDocument(channel, rootPath).bots[botId]?.groups[chatId];
   return entry ? copyEntry(entry) : null;
 }
@@ -236,7 +237,7 @@ export function writeImChatSettings(
   name: string | null,
   rootPath?: string,
 ): StoredImChatSettings | null {
-  if (!BOT_ID_RE.test(botId) || !isImChatId(channel, chatId)) throw new Error('IM_CHAT_SETTINGS_INVALID');
+  if (!BOT_ID_RE.test(botId) || !isImChatSettingsKey(channel, chatId)) throw new Error('IM_CHAT_SETTINGS_INVALID');
   const doc = readDocumentStrict(channel, rootPath);
   const bot = doc.bots[botId];
   const groups = bot?.groups ?? {};

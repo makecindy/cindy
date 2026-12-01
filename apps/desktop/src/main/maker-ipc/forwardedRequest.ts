@@ -90,8 +90,28 @@ export async function captureAgentRequest(
       ...(delegated ? { delegatedRequest: delegated } : {}),
     }) : { userText: null };
   }
-  if (source.userText === null || !source.sessionId || !source.clientId)
+  if (source.userText === null || !source.sessionId || !source.clientId) {
+    // When the Host already verified this turn speaks for the owner (e.g. an IM owner turn
+    // or attachment-only owner input), preserve delegation continuity via a plainBody
+    // provenance receipt instead of silently dropping ownerVerified.
+    if (ownerVerified && active?.clientId && !active.clientId.startsWith('teammate-bridge:')) {
+      const fallbackProvenance: ForwardedRequestSource = {
+        sessionId,
+        clientId: active.clientId,
+        plainBody: true,
+      };
+      const legacy = { message: supplement, autoReviewUserText: { kind: 'agent-request' as const } };
+      if (targetSessionId && targetSessionId === fallbackProvenance.sessionId) {
+        return { message: supplement, legacy, autoReviewUserText: { kind: 'agent-request', request: fallbackProvenance } };
+      }
+      return {
+        message: supplement,
+        legacy,
+        autoReviewUserText: { kind: 'agent-request', request: { ...fallbackProvenance, delegatedText: supplement } },
+      };
+    }
     return { message: supplement, autoReviewUserText: { kind: 'agent-request', request: { userText: null } } };
+  }
   // Where the owner's request started; the words themselves are not carried forward.
   const provenance: ForwardedRequestSource = { sessionId: source.sessionId, clientId: source.clientId, plainBody: true };
   // An accepted relay still names the same owner request. Only the current

@@ -1239,7 +1239,19 @@ describe('AgentIslandService native publishing', () => {
     mocks.isSessionNotificationsMutedSync.mockImplementation((id: string) => id === 'muted-task');
     service.handleUserPrompt({ sessionId: 'muted-task', agentKind: 'codex' }, 'run tests');
 
-    // Privacy-screen demand must include muted execution (PR #10639).
+    // Privacy-screen / remote-idle work demand must include muted execution (PR #10639)
+    // and still count an active turn while a pending interaction (e.g. input handoff / ask_user) is open,
+    // dropping to 0 once the turn ends even if the interaction card lingers.
+    expect(service.getLocalRunningTaskCount()).toBe(1);
+    handleInteractionRequestForTest(service, { sessionId: 'muted-task', agentKind: 'codex' }, {
+      kind: 'ask_user_question',
+      requestId: 'q-running',
+      questions: [],
+    });
+    expect(service.getLocalRunningTaskCount()).toBe(1);
+    service.handleAgentEvent({ sessionId: 'muted-task', agentKind: 'codex' }, { type: 'done', source: 'codex', data: { result: 'done' } });
+    expect(service.getLocalRunningTaskCount()).toBe(0);
+    service.handleUserPrompt({ sessionId: 'muted-task', agentKind: 'codex' }, 'run tests');
     expect(service.getLocalRunningTaskCount()).toBe(1);
     // 岛面（含菜单栏与提示音）里没有它。
     expect(published.at(-1)?.sessions).toEqual([]);

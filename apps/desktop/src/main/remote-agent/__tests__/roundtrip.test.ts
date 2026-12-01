@@ -23,7 +23,9 @@ import type {
 import { AcpAgent, type AcpLineTransport, AgentStartupStoppedError, LOCAL_AGENT_CLIENT, MAIN_OWNED_SEND_CONTEXT, Maker, Session,
   type CreateSessionOptions, type SessionMeta } from '@cindy/maker-core';
 import { createServer } from 'node:http';
-import { isProviderSharePeer, providerShareHostPeer } from '@cindy/device-link';
+import { DeviceLinkError, isProviderSharePeer, providerShareHostPeer, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
+import { BREAKER_FAILURE_THRESHOLD, BREAKER_PROBE_BACKOFF_BASE_MS } from '@cindy/maker-shared/device-responsiveness';
+import { createResponsivenessTracker, isProviderShareHostProbeEligible, OPEN_LINK_OBSERVATION_CHANNEL } from '../../device-link/responsivenessTracker';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RemoteAgentPoller } from '../controller/poller';
@@ -54,7 +56,7 @@ import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../shared/prov
 import { DEFAULT_REMOTE_AGENT_LIMITS, type RemoteAgentLimits } from '../../../shared/remoteAgentLimits';
 import { installDesktopInteractionHandler } from '../../maker-ipc/interactionRouter';
 import { sharedTaskRecoveryError } from '../../../shared/sharedTaskRecovery.js';
-import { authorizeSharedTaskExecutor, authorizeSharedTaskHistory, liveSharedTaskTarget,
+import { authorizeSharedTaskExecutor, authorizeSharedTaskHistory, hasActiveSharedTaskTarget, liveSharedTaskTarget,
   forgetSharedTaskAuthorization } from '../controller/providerShareTaskLocation';
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://continuity.test.invalid' }));
 
@@ -2491,7 +2493,8 @@ describe('shared startup lease budget', () => {
         options: { sessionId, workingDir: project, model, ...(resumeSessionId ? { resumeSessionId } : {}) } }) };
   }
   beforeEach(() => {
-    for (const id of ['pending', 'history', 'legacy', 'historical', 'sibling', 'history-renew', 'history-transient',
+    for (const id of ['pending', 'history', 'legacy', 'historical', 'historical-local-close', 'fresh-after-circuit-open',
+      'sibling', 'history-renew', 'history-transient',
       'history-renew-model', 'history-send-old', 'history-lost', 'placement-task', 'placement-switch']) {
       forgetSharedTaskAuthorization('share:startup-budget', id);
     }
@@ -3148,19 +3151,26 @@ describe('shared startup lease budget', () => {
     await resumed.close();
   });
 
-  // Unit: a real restarted M rejects the scoped link before it can answer caps.
+  // Unit: a real restarted M rejects the scoped link before it can answer caps,
+  // either by timing out or by fast LINK_NOT_OPEN when M closes unleased link-open with 'user'.
   // The old fixture only lost the task grant after caps had already succeeded.
-  it.each(['INVOKE_TIMEOUT', 'TIMEOUT', 'DEVICE_UNRESPONSIVE'])(
+  it.each(['INVOKE_TIMEOUT', 'TIMEOUT', 'DEVICE_UNRESPONSIVE', 'LINK_NOT_OPEN'])(
     'reauthorizes the original historical executor after a %s caps failure without extending retention', async code => {
       const f = fixture(); f.state.ready = true; f.state.duration = 10 * 60_000;
       const first = await f.open('historical'); await first.close({ reason: 'navigation' });
       await vi.advanceTimersByTimeAsync(2 * 60_000);
       f.state.duration = 30 * 60_000;
-      historyInvoke.mockRejectedValueOnce(Object.assign(new Error('no link-accept within 30000ms'), { code }));
+      historyInvoke.mockRejectedValueOnce(Object.assign(
+        new Error(code === 'LINK_NOT_OPEN' ? 'control link closed by peer' : 'no link-accept within 30000ms'),
+        { code },
+      ));
       // The failed caps RPC already started recovery before O installed the
       // new grant. The first explicit open joins that pre-grant flight.
       const opensBefore = historyOpenLink.mock.calls.length;
-      historyOpenLink.mockRejectedValueOnce(Object.assign(new Error('pre-grant handshake timed out'), { code: 'TIMEOUT' }));
+      historyOpenLink.mockRejectedValueOnce(Object.assign(
+        new Error(code === 'LINK_NOT_OPEN' ? 'control link closed by peer' : 'pre-grant handshake timed out'),
+        { code: code === 'LINK_NOT_OPEN' ? 'LINK_NOT_OPEN' : 'TIMEOUT' },
+      ));
       const resumed = await f.open('historical', f.owner, 'm', 'native-only-on-m');
       expect(historyOpenLink.mock.calls.length - opensBefore).toBe(2);
       expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(2);
@@ -3177,6 +3187,90 @@ describe('shared startup lease budget', () => {
       await resumed.close();
     },
   );
+
+  // Unit regression (2026-11-30): local closeRemoteLink bumps closeEpoch, so LINK_NOT_OPEN
+  // caused by an explicit local close must still invalidate retention rather than reauthorizing.
+  it('does not reauthorize LINK_NOT_OPEN when local close invalidated the retained grant', async () => {
+    const f = fixture(); f.state.ready = true; f.state.duration = 10 * 60_000;
+    const first = await f.open('historical-local-close'); await first.close({ reason: 'navigation' });
+    historyInvoke.mockImplementationOnce(async () => {
+      historyCloseEpoch.mockReturnValue(1);
+      throw new DeviceLinkError('LINK_NOT_OPEN', 'link closed locally');
+    });
+    await expect(f.open('historical-local-close', f.owner, 'm', 'native-only-on-m'))
+      .rejects.toThrow('[SHARED_TASK_RECOVERY_relay] [SHARED_TASK_STAGE_capability] [SHARED_TASK_CODE_LINK_NOT_OPEN]');
+    expect(f.calls.filter(call => call.op === 'allocate')).toHaveLength(1);
+    expect(f.calls.filter(call => call.op === 'open')).toHaveLength(1);
+  });
+
+  // Unit regression (2026-11-30): an idle circuit-open delegated executor is skipped by
+  // background probeTick, but a fresh task allocation must recover direct execution once
+  // backoff has elapsed via an on-demand probeDevice() inside its active probe window.
+  it('recovers a circuit-open idle delegated executor on demand for a fresh task allocation', async () => {
+    const f = fixture(); f.state.ready = true;
+    const rawInvoke = historyInvoke.getMockImplementation()!;
+    let trackerNow = 1_000_000;
+    const probeInvoke = vi.fn(async (deviceId: string, channel: string, args: unknown[]) => {
+      const res = await rawInvoke(deviceId, channel, args);
+      if (!res.ok) throw new DeviceLinkError((res.error?.code ?? 'IPC_ERROR') as never, res.error?.message ?? 'failed');
+      return res.result;
+    });
+    const tracker = createResponsivenessTracker({
+      probeInvoke,
+      onUnresponsiveChanged: () => undefined,
+      isProbeEligible: (deviceId) => isProviderShareHostProbeEligible(deviceId, {
+        findActiveShare: () => ({ status: 'active', hostDeviceId: 'owner-o' }),
+        hasActiveDirectTarget: hasActiveSharedTaskTarget,
+      }),
+      now: () => trackerNow,
+    });
+    // Trip the breaker on the delegated executor while no tasks are active.
+    for (let i = 0; i < BREAKER_FAILURE_THRESHOLD; i++) {
+      await expect(tracker.guardInvoke(f.target, REMOTE_AGENT_CHANNEL, async () => {
+        throw new DeviceLinkError('INVOKE_TIMEOUT', 'executor timed out');
+      })).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+      trackerNow += 1_100;
+    }
+    expect(tracker.isUnresponsive(f.target)).toBe(true);
+    trackerNow += BREAKER_PROBE_BACKOFF_BASE_MS;
+
+    // Idle background probeTick skips the unleased delegated executor.
+    tracker.probeTick();
+    expect(probeInvoke).not.toHaveBeenCalled();
+
+    // Mirror production openRemoteLink + remoteInvoke through the real tracker.
+    historyOpenLink.mockImplementation(async (peer: string) => {
+      if (tracker.isUnresponsive(peer)) await tracker.probeDevice(peer);
+      await tracker.guardInvoke(peer, OPEN_LINK_OBSERVATION_CHANNEL, async () => undefined);
+    });
+    const guardedInvoke = vi.fn((device: string, channel: string, args: unknown[], options?: unknown) =>
+      device === f.target
+        ? tracker.guardInvoke(device, channel, () => rawInvoke(device, channel, args, options))
+        : rawInvoke(device, channel, args, options));
+    const start = createDeviceAgentStarter({
+      remoteInvoke: guardedInvoke,
+      renewSharedProviderLink: peer => historyOpenLink(peer),
+      rgPath: () => 'rg', codexPath: () => 'fixture-never-spawned', mcpProviders: () => [],
+      prepareMcpBridge: async () => ({
+        mcpBridge: { servers: [{ name: 'fixture', url: 'http://fixture.invalid/' }] },
+        disposeSessionCtx: async () => undefined,
+        closeSessionInstance: () => undefined,
+      } as never),
+      makerMemory: () => undefined, captureKnownFileBefore: async () => undefined, noteOpaqueTurnChange() {},
+      logger: historyLogger,
+    });
+
+    const handle = await start({
+      deviceId: f.owner,
+      agentKind: 'codex',
+      options: { sessionId: 'fresh-after-circuit-open', workingDir: project, model: 'm' },
+    });
+    expect(probeInvoke).toHaveBeenCalledTimes(1);
+    expect(probeInvoke).toHaveBeenCalledWith(f.target, REMOTE_AGENT_CHANNEL, [{ op: 'caps' }]);
+    expect(tracker.isUnresponsive(f.target)).toBe(false);
+    expect(f.calls.filter(call => call.op === 'open').map(call => call.device)).toEqual([f.target]);
+    await handle.close({ reason: 'navigation' });
+  });
 
   it.each(['ACCESS_REVOKED', 'REMOTE_DISABLED'])('does not reauthorize historical caps denial %s', async code => {
     const f = fixture(); f.state.ready = true; f.state.duration = 10 * 60_000;
