@@ -80,6 +80,8 @@
     "modelCatalogUnconfirmed": "Daftar model tidak dapat dikonfirmasi. Model pilihan kamu tetap disimpan. Muat ulang daftar model lalu coba lagi.",
     "actionScheduled": "Otorisasi tugas untuk operasi ini telah kedaluwarsa. Putaran berikutnya tetap berjalan sesuai jadwal.",
     "actionExpired": "Otorisasi tugas untuk operasi ini telah kedaluwarsa. Lihat hasil eksekusi terakhir otomatisasi.",
+    "modelRebuildRetry": "Instruksi tidak terkirim. Buka otomasi di komputermu dan pilih “Jalankan sekarang” untuk mencoba lagi.",
+    "modelOverloaded": "Layanan model yang dipilih untuk sementara mencapai kapasitas maksimum, sehingga proses otomatis tidak dapat diselesaikan.",
     "actionRecovered": "Otorisasi untuk operasi ini telah kedaluwarsa. Otomatisasi yang sama kemudian berhasil dijalankan.",
     "text": "Sebelumnya ada eksekusi otomatis yang gagal.",
     "prCheck_dns": "{{device}} tidak dapat menyelesaikan {{host}}. Periksa jaringan atau DNS di perangkat itu jika ini berlanjut. Kegagalan berturut-turut: {{failures}}. Pemeriksaan otomatis berikutnya: {{retry}}.",
@@ -93,9 +95,7 @@
     "pluginMissingUnnamed": "Pemeriksaan otomatis terhalang: Plugin yang diperlukan belum terpasang. Pemeriksaan akan berlanjut otomatis setelah Plugin itu dipasang di komputermu.",
     "pluginDisabled": "Pemeriksaan otomatis terhalang: Plugin {{name}} belum diaktifkan. Pemeriksaan berlanjut setelah Plugin itu diaktifkan di komputermu.",
     "pluginDisabledUnnamed": "Pemeriksaan otomatis terhalang: Plugin yang diperlukan belum diaktifkan. Pemeriksaan akan berlanjut otomatis setelah Plugin itu diaktifkan di komputermu.",
-    "dismissTitle": "Tutup pemberitahuan kegagalan sebelumnya",
-    "modelRebuildRetry": "Instruksi tidak terkirim. Buka otomasi di komputermu dan pilih “Jalankan sekarang” untuk mencoba lagi.",
-    "modelOverloaded": "Layanan model yang dipilih untuk sementara mencapai kapasitas maksimum, sehingga proses otomatis tidak dapat diselesaikan."
+    "dismissTitle": "Tutup pemberitahuan kegagalan sebelumnya"
   },
   "common": {
     "modelHiddenReselect": "{{model}} sudah dimatikan. Pilih model yang aktif sebelum mengirim.",
@@ -304,6 +304,7 @@
   },
   "screen": {
     "thinking": "Berpikir…",
+    "replyStreaming": "Membuat…",
     "tokenCount": "{{tokens}} tok",
     "tokenCountFull": "{{tokens}} token",
     "tokenRate": "{{rate}} tok/s",
@@ -365,6 +366,7 @@
     "resetResultTitle": "Hasil reset",
     "resetFailedTitle": "Reset gagal",
     "operationFailed": "Operasi gagal",
+    "deleteUnconfirmed": "Penghapusan belum dikonfirmasi. Segarkan daftar tugas nanti untuk memeriksa.",
     "sessionDeviceNotFound": "Perangkat pemilik sesi ini tidak ditemukan; pastikan perangkat tersebut terhubung lalu coba lagi.",
     "deleteMessageTitle": "Hapus pesan ini?",
     "deleteMessageBody": "Menghapus pesan pengguna hanya menghapus pesan itu saja; menghapus pesan AI akan menghapus seluruh output yang dihasilkan setelah input pengguna sebelumnya. Pesan setelahnya tetap disimpan. Saat kamu mengirim lagi, konteks AI dibangun ulang dari riwayat yang tersisa.",
@@ -400,14 +402,12 @@
     "forkConfirmDescription": "Sesi terpisah akan dibuat dengan konteks pada titik ini. Sesi asli tidak berubah, dan pesan berikutnya di kedua sesi tidak saling memengaruhi.",
     "forkConfirm": "Mulai sesi baru",
     "forkCancel": "Batal",
-    "replyStreaming": "Membuat…",
     "modelSwitchPreparation": {
       "pending": "Pesan berikutnya",
       "preparing": "Menyiapkan…",
       "failed": "Pergantian gagal",
       "usingPrevious": "Pesan ini memakai {{actual}}; {{target}} belum siap."
-    },
-    "deleteUnconfirmed": "Penghapusan belum dikonfirmasi. Segarkan daftar tugas nanti untuk memeriksa."
+    }
   },
   "shareImage": {
     "title": "Bagikan obrolan",
@@ -659,6 +659,9 @@
     "ignore": "Abaikan",
     "executionResultUnavailable": "Hasil eksekusi tidak bisa diambil, jadi penyambungan otomatis dihentikan. Minta asisten memeriksa hasil eksekusi yang sudah ada.",
     "unexecutedToolMarkup": "Model menulis panggilan tool sebagai teks; hasil eksekusinya tidak dapat dipastikan dan ronde ini belum selesai.",
+    "codexReconnectStalled": "Koneksi model tidak pulih dalam 2 menit.",
+    "reconnectAutoResumeDisabled": "Lanjutan otomatis dimatikan.",
+    "reconnectAutoResumeExhausted": "Lanjutan otomatis mencapai batas percobaannya.",
     "silentStopExhausted": "Respons kosong terdeteksi; pelanjutan otomatis dijeda.",
     "outputLimit": "Model sudah mencapai batas panjang output, jadi balasan giliran ini mungkin tidak lengkap. Kirim pesan baru untuk melanjutkan; kalau terus terjadi, turunkan tingkat penalaran atau padatkan dulu riwayat obrolan.",
     "outputLimitReasoning": "Proses berpikir menghabiskan sebagian besar anggaran output, jadi balasannya mungkin tidak lengkap. Sebaiknya turunkan tingkat penalaran, atau padatkan dulu riwayat obrolan, lalu lanjutkan.",
@@ -672,28 +675,25 @@
     "codexThreadLost": "Mode autentikasi Codex sudah berubah, jadi sesi ini tidak bisa dilanjutkan. Buat sesi baru.",
     "remoteCompactEncryptedContent": "Gagal merangkum konteks: model tidak bisa membaca konten terenkripsi di riwayat. Kelanjutan otomatis belum selesai; coba lagi untuk memulihkan.",
     "encryptedContentInvalid": "Setelah berganti penyedia, enkripsi tidak tersedia, jadi sesi ini hanya bisa dipakai dengan penyedia aslinya. Tangani di komputer (pakai “Mulai sesi baru dari sini” untuk membuang konten protokol terenkripsi lalu melanjutkan di sesi baru).",
-    "codexReconnectStalled": "Koneksi model tidak pulih dalam 2 menit.",
-    "reconnectAutoResumeDisabled": "Lanjutan otomatis dimatikan.",
-    "reconnectAutoResumeExhausted": "Lanjutan otomatis mencapai batas percobaannya.",
     "providerSafetyRefusal": "Kebijakan keamanan penyedia model memblokir balasan ini. Sesuaikan permintaanmu lalu coba kirim lagi.",
     "providerSafetyRefusalWithProvider": "Kebijakan keamanan {{provider}} memblokir balasan ini. Sesuaikan permintaanmu lalu coba kirim lagi.",
     "overloadBusy": "Penyedia model sementara sibuk dan tidak ada kapasitas. Coba lagi nanti atau beralih ke model lain.",
     "overloadBusyWithProvider": "{{provider}} sementara sibuk dan tidak ada kapasitas. Coba lagi nanti atau beralih ke model lain.",
     "streamInterrupted": "Aliran balasan dari penyedia model terputus di tengah respons. Coba lagi nanti.",
     "streamInterruptedWithProvider": "Aliran balasan dari {{provider}} terputus di tengah respons. Coba lagi nanti.",
+    "overloadBusyRetry": "Penyedia model sedang sibuk dan untuk sementara tidak memiliki kapasitas yang tersedia. Ketuk Coba lagi atau beralih ke model lain.",
+    "overloadBusyRetryWithProvider": "{{provider}} sedang sibuk dan untuk sementara tidak memiliki kapasitas yang tersedia. Ketuk Coba lagi atau beralih ke model lain.",
+    "streamInterruptedRetry": "Aliran balasan dari Penyedia model terputus sebelum respons selesai. Ketuk Coba lagi untuk mencoba kembali.",
+    "streamInterruptedRetryWithProvider": "Aliran balasan dari {{provider}} terputus sebelum respons selesai. Ketuk Coba lagi untuk mencoba kembali.",
+    "networkUnreachable": "Kesalahan jaringan: layanan untuk sementara tidak dapat dijangkau.",
+    "networkUnreachableRetry": "Kesalahan jaringan: layanan untuk sementara tidak dapat dijangkau. Ketuk Coba lagi untuk mencoba kembali.",
     "upstreamStatusError": "Layanan penyedia model mengembalikan galat (HTTP {{status}}). Balasan ini tidak selesai.",
     "upstreamStatusErrorWithProvider": "{{provider}} mengembalikan galat (HTTP {{status}}). Balasan ini tidak selesai.",
     "modelAccessDenied": "Akun penyedia modelmu saat ini tidak punya akses ke model ini. Ganti model atau verifikasi akses ke penyedia.",
     "modelAccessDeniedWithProvider": "Akun {{provider}}-mu tidak punya akses ke model ini. Ganti model atau periksa akses model.",
     "providerQuotaExhausted": "Kuota atau saldo akun penyedia modelmu tidak cukup. Periksa akun penyedia.",
     "providerQuotaExhaustedWithProvider": "Akun {{provider}}-mu kekurangan kuota atau saldo. Periksa akunmu.",
-    "usageLimitReachedWithProvider": "Akun {{provider}}-mu sudah mencapai batas pemakaian",
-    "overloadBusyRetry": "Penyedia model sedang sibuk dan untuk sementara tidak memiliki kapasitas yang tersedia. Ketuk Coba lagi atau beralih ke model lain.",
-    "overloadBusyRetryWithProvider": "{{provider}} sedang sibuk dan untuk sementara tidak memiliki kapasitas yang tersedia. Ketuk Coba lagi atau beralih ke model lain.",
-    "streamInterruptedRetry": "Aliran balasan dari Penyedia model terputus sebelum respons selesai. Ketuk Coba lagi untuk mencoba kembali.",
-    "streamInterruptedRetryWithProvider": "Aliran balasan dari {{provider}} terputus sebelum respons selesai. Ketuk Coba lagi untuk mencoba kembali.",
-    "networkUnreachable": "Kesalahan jaringan: layanan untuk sementara tidak dapat dijangkau.",
-    "networkUnreachableRetry": "Kesalahan jaringan: layanan untuk sementara tidak dapat dijangkau. Ketuk Coba lagi untuk mencoba kembali."
+    "usageLimitReachedWithProvider": "Akun {{provider}}-mu sudah mencapai batas pemakaian"
   },
   "row": {
     "markRead": "Tandai sudah dibaca",
@@ -709,19 +709,19 @@
   "outbox": {
     "deleteConfirmTitle": "Hapus pesan ini?",
     "deleteConfirmBody": "Pesan ini tidak terkirim. Menghapusnya tidak bisa dibatalkan.",
+    "deleteUnconfirmedBody": "Komputer mungkin sudah menerima pesan ini. Menghapusnya hanya menghapus pesan tertunda dari perangkat ini. Jika komputer menerimanya, pesan tetap muncul di riwayat percakapan.",
     "legacyPlanRecovery": "Komputer ini belum bisa memulihkan pesan tersimpan dalam mode rencana. Matikan mode rencana, atau perbarui Cindy di komputer lalu coba lagi",
     "creationRecoveryRequired": "Coba lagi membuat sesi ini sebelum menghapus pesan pertamanya; pesan itu menyimpan info pemulihan untuk pesan berikutnya.",
     "confirmationRequired": "Komputer ini belum bisa memastikan pesannya diterima. Periksa riwayat pesan, atau perbarui Cindy di komputer lalu coba lagi.",
-    "taskCleared": "Sesi ini sudah dikosongkan setelah pesan dikirim. Pesan tetap tersimpan di ponsel; periksa dulu sebelum menindaklanjuti.",
-    "restoreFailed": "Pesan tersimpan belum bisa dipulihkan, dan isinya tidak dihapus. Mulai ulang aplikasi lalu coba lagi.",
-    "recoveryTarget": "Saat memulihkan sesi ini, pertahankan komputer aslinya; pesan berikutnya masih tersimpan di ponsel.",
-    "taskAlreadyCreated": "Sesi ini sudah ada di komputer. Pesan tersimpan akan dilanjutkan di sesi itu.",
-    "deleteUnconfirmedBody": "Komputer mungkin sudah menerima pesan ini. Menghapusnya hanya menghapus pesan tertunda dari perangkat ini. Jika komputer menerimanya, pesan tetap muncul di riwayat percakapan.",
     "profileInUseByDesktop": "Data ini sedang dipakai aplikasi Cindy desktop yang berjalan sendiri. Tutup aplikasi itu, lalu kirim lagi.",
     "taskInactive": "Tugas ini belum bisa menerima pesan saat ini.",
     "inputNotSupported": "Komputer ini tidak mendukung pengiriman jenis pesan ini ke tugas.",
     "invalidInput": "Komputer menolak pesan karena isinya tidak valid.",
-    "taskClearedBeforeSend": "Tugas dibersihkan atau sedang dibersihkan. Pesan tetap tersimpan di perangkat ini."
+    "taskClearedBeforeSend": "Tugas dibersihkan atau sedang dibersihkan. Pesan tetap tersimpan di perangkat ini.",
+    "taskCleared": "Sesi ini sudah dikosongkan setelah pesan dikirim. Pesan tetap tersimpan di ponsel; periksa dulu sebelum menindaklanjuti.",
+    "restoreFailed": "Pesan tersimpan belum bisa dipulihkan, dan isinya tidak dihapus. Mulai ulang aplikasi lalu coba lagi.",
+    "recoveryTarget": "Saat memulihkan sesi ini, pertahankan komputer aslinya; pesan berikutnya masih tersimpan di ponsel.",
+    "taskAlreadyCreated": "Sesi ini sudah ada di komputer. Pesan tersimpan akan dilanjutkan di sesi itu."
   },
   "remoteError": {
     "REMOTE_AGENT_GROUP_FULL": "Semua akun atau komputer yang dapat menjalankan tugas ini sudah mencapai batas konkurensi. Tunggu tugas yang berjalan selesai, atau naikkan batasnya di pengaturan penyedia.",
@@ -730,6 +730,7 @@
     "CONTEXT_COMPACTION_MODEL_UNAVAILABLE": "Pemadatan konteks gagal saat pengalihan karena koneksi ini tidak dapat memakai model sebelumnya.",
     "MODEL_SELECTION_UNAVAILABLE": "Model yang dipilih tidak lagi tersedia dari penyedianya. Periksa koneksi di Pengaturan atau pilih model lain yang tersedia.",
     "MODEL_CATALOG_UNCONFIRMED": "Daftar model tidak dapat dikonfirmasi. Model pilihan kamu tetap disimpan. Muat ulang daftar model lalu coba lagi.",
+    "SNAPSHOT_DISPATCH_INTENT_TIMEOUT": "Pesan tidak terkirim. Cindy tidak dapat memastikan catatan keamanan tepat waktu.",
     "HARNESS_SWITCH_NOT_READY": "Pergantian Harness belum selesai. Lihat detail kesalahan dan coba lagi setelah Harness siap.",
     "REMOTE_AGENT_GROUP_USAGE_LIMIT": "Akun yang tersedia untuk model ini sudah mencapai batas penggunaan. Beralih model atau lanjutkan setelah kuota direset.",
     "REMOTE_AGENT_GROUP_UNAVAILABLE": "Tidak ada komputer di grup penyedia yang bisa menjalankan tugas ini saat ini. Mungkin semuanya offline, dijeda, sedang cooldown, atau tidak punya model ini. Periksa komputer di grup pada halaman “Jarak jauh & berbagi” penyedia ini di komputer.",
@@ -793,8 +794,7 @@
     "REMOTE_AGENT_SHARE_PAUSED": "Pemilik sudah menjeda pembagian ini untukmu, jadi model tersebut tidak dapat dipakai sampai dilanjutkan. Beralih ke model lain untuk melanjutkan.",
     "REMOTE_AGENT_SHARE_LEGACY_DISABLED": "Ini pembagian versi lama dan tidak dapat dipakai selama “Hanya gunakan Agent-Net” aktif. Matikan sakelar itu untuk melanjutkan, atau beralih ke model lain.",
     "REMOTE_AGENT_SHARE_REMOVED": "Pembagian ini tidak lagi tersedia (pemilik menghapusnya atau kamu sudah keluar). Beralih ke model lain untuk melanjutkan.",
-    "REMOTE_AGENT_SHARE_UNAVAILABLE": "Penyedia yang dibagikan sementara tidak tersedia. Komputer pemiliknya mungkin sedang offline, atau pembagiannya dimatikan untuk sementara. Coba lagi nanti, atau beralih ke model lain untuk melanjutkan.",
-    "SNAPSHOT_DISPATCH_INTENT_TIMEOUT": "Pesan tidak terkirim. Cindy tidak dapat memastikan catatan keamanan tepat waktu."
+    "REMOTE_AGENT_SHARE_UNAVAILABLE": "Penyedia yang dibagikan sementara tidak tersedia. Komputer pemiliknya mungkin sedang offline, atau pembagiannya dimatikan untuk sementara. Coba lagi nanti, atau beralih ke model lain untuk melanjutkan."
   },
   "collab": {
     "modeLabel": "Mode Kolaborasi",
@@ -843,6 +843,10 @@
     "modelDefault": "Default",
     "modelDefaultHint": "Mengikuti model bawaan Worker di komputer",
     "permissionAuto": "Peninjauan otomatis",
+    "permissionRestoreDefault": "Kembalikan ke default ({{mode}})",
+    "permissionFollowingDefault": "Mengikuti default ({{mode}})",
+    "permissionRestoreFailed": "Izin default Worker tidak dapat dikembalikan. Buka lagi formulir Worker lalu coba lagi",
+    "permissionRestoreWindowUnavailable": "Izin default Worker tidak dapat dikembalikan. Buka jendela utama Cindy di komputer tugas tersebut lalu coba lagi",
     "permissionFull": "Akses penuh",
     "initialTaskLabel": "Tugas awal (opsional)",
     "initialTaskPlaceholder": "Tulis hal pertama yang diserahkan; kosongkan agar Worker menunggu perintah dan Lead yang membagi kerja",
@@ -901,11 +905,7 @@
       "ORCA_CREATE_UNCONFIRMED": "Pembuatan Worker kehabisan waktu dan belum bisa dipastikan. Periksa daftar Worker dulu, dan coba lagi hanya jika tidak ada Worker baru.",
       "ORCA_ACTION_UNCONFIRMED": "Permintaan kehabisan waktu, jadi hasilnya belum bisa dipastikan. Daftar sudah disegarkan; ikuti status yang tampil sekarang.",
       "PLUGIN_ENGINE_CANNOT_LEAD": "Versi komputer ini belum mendukung memulai kolaborasi pada tugas mesin plugin."
-    },
-    "permissionFollowingDefault": "Mengikuti default ({{mode}})",
-    "permissionRestoreDefault": "Kembalikan ke default ({{mode}})",
-    "permissionRestoreFailed": "Izin default Worker tidak dapat dikembalikan. Buka lagi formulir Worker lalu coba lagi",
-    "permissionRestoreWindowUnavailable": "Izin default Worker tidak dapat dikembalikan. Buka jendela utama Cindy di komputer tugas tersebut lalu coba lagi"
+    }
   },
   "resetAutoUse": {
     "label": "Pakai otomatis",

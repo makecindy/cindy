@@ -214,6 +214,8 @@
     "retryIn": "Mencoba ulang otomatis dalam {{seconds}} dtk"
   },
   "subscriptionAccountError": {
+    "unreachable": "Layanan akun Codex sementara tidak terjangkau.",
+    "rechecking": "Layanan akun Codex sementara tidak terjangkau. Mencoba lagi pada {{resetAt}}.",
     "poolModelLimited": "Pemakaian langganan untuk model ini sudah mencapai batas. Kamu dapat mengganti model sekarang.",
     "poolRetryUntil": "Coba lagi setelah {{resetAt}}.",
     "poolOtherSignedOut": "Akun langganan lain sudah keluar. Kamu dapat masuk di komputer yang menjalankan tugas lalu coba lagi.",
@@ -221,11 +223,9 @@
     "limited": "Akun langganan yang dipakai tugas ini sudah mencapai batas penggunaan. Tunggu batasnya diatur ulang lalu coba lagi, atau pilih sumber model lain. Tugas ini tetap terikat ke akun semula dan tidak berganti akun otomatis.",
     "limitedUntil": "Akun langganan yang dipakai tugas ini sudah mencapai batas penggunaan. Perkiraan reset: {{resetAt}}. Tunggu sampai waktu itu lalu coba lagi, atau pilih sumber model lain. Tugas ini tetap terikat ke akun semula dan tidak berganti akun otomatis.",
     "loginRequired": "Akun langganan yang dipakai tugas ini perlu masuk ulang. Masuk lagi ke akun tersebut di komputer yang menjalankan tugas, lalu coba lagi.",
+    "verificationRequired": "Akun Google yang dipakai tugas ini perlu verifikasi. Buka Google di browser, masuk dengan akun itu dan selesaikan verifikasi, lalu coba lagi. Kamu juga bisa beralih ke akun lain di pengaturan penyedia model.",
     "signingIn": "Akun langganan yang dipakai tugas ini sedang masuk. Selesaikan proses masuknya lalu coba lagi.",
     "unavailable": "Akun langganan yang terikat pada tugas ini tidak bisa dipakai untuk permintaan ini. Periksa pengaturan akun di penyedia model pada komputer yang menjalankan tugas, atau pilih sumber model lain.",
-    "legacy": "Akun langganan yang terikat pada tugas ini belum tersedia. Periksa status masuk dan penggunaan akun tersebut di komputer yang menjalankan tugas, atau pilih sumber model lain. Tugas ini tidak berganti akun otomatis.",
-    "unreachable": "Layanan akun Codex sementara tidak terjangkau.",
-    "rechecking": "Layanan akun Codex sementara tidak terjangkau. Mencoba lagi pada {{resetAt}}.",
-    "verificationRequired": "Akun Google yang dipakai tugas ini perlu verifikasi. Buka Google di browser, masuk dengan akun itu dan selesaikan verifikasi, lalu coba lagi. Kamu juga bisa beralih ke akun lain di pengaturan penyedia model."
+    "legacy": "Akun langganan yang terikat pada tugas ini belum tersedia. Periksa status masuk dan penggunaan akun tersebut di komputer yang menjalankan tugas, atau pilih sumber model lain. Tugas ini tidak berganti akun otomatis."
   }
 }

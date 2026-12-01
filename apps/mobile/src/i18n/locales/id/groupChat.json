@@ -9,12 +9,24 @@
     "stopAllHint": "Termasuk permintaan orang lain",
     "step": "Langkah {{step}}/{{total}}"
   },
+  "newMessagesBoundary": "BARU",
   "title": "Obrolan grup",
   "memberSeparator": ", ",
   "memberCount_one": "{{count}} anggota",
   "memberCount_other": "{{count}} anggota",
   "organizer": "Koordinator",
   "waitingConfirm": "{{name}} menunggu persetujuanmu",
+  "assistantDevice": {
+    "title": "Cindy grup menunggu kamu memilih komputer",
+    "onlyYou": "Hanya kamu yang bisa melihat ini",
+    "request": "“{{request}}” dimulai setelah kamu memilih komputer.",
+    "requestUnknown": "Permintaanmu dimulai setelah kamu memilih komputer.",
+    "requests_one": "{{count}} permintaan menunggu dan dimulai setelah kamu memilih komputer.",
+    "requests_other": "{{count}} permintaan menunggu dan dimulai setelah kamu memilih komputer.",
+    "remember": "Permintaan berikutnya di grup ini memakai komputer yang sama. Kamu bisa mengubahnya di Pengaturan Grup.",
+    "cancel": "Batalkan Permintaan",
+    "continue": "Lanjutkan"
+  },
   "loadFailedTitle": "Tidak bisa memuat obrolan grup ini",
   "loadFailedDescription": "Obrolan grup ini tidak bisa dibaca dari komputermu sekarang. Coba lagi, atau kembali ke halaman Rekan.",
   "unavailableTitle": "Obrolan grup ini tidak lagi tersedia",
@@ -28,6 +40,7 @@
     "task": "[Tugas] {{text}}"
   },
   "create": {
+    "cloudBuddyReplyLimit": "Rekan yang berjalan di komputer cloud bisa bergabung, tetapi belum bisa membalas di obrolan grup.",
     "title": "Obrolan grup baru",
     "nameLabel": "Nama grup",
     "namePlaceholder": "Contoh: jalan-jalan akhir pekan",
@@ -38,8 +51,7 @@
     "close": "Tutup",
     "submitShort": "Buat",
     "submit": "Buat obrolan grup",
-    "failed": "Obrolan grup gagal dibuat. Coba lagi nanti.",
-    "cloudBuddyReplyLimit": "Rekan yang berjalan di komputer cloud bisa bergabung, tetapi belum bisa membalas di obrolan grup."
+    "failed": "Obrolan grup gagal dibuat. Coba lagi nanti."
   },
   "memberStatus": {
     "paused": "Dijeda",
@@ -49,9 +61,9 @@
     "all": "Semua orang",
     "allHint": "Hanya manusia",
     "label": "Sebut Rekan",
+    "avatarHint": "Menyebut buddy ini di akhir draf.",
     "allBots": "Semua Rekan",
-    "allBotsHint": "Hanya Rekan",
-    "avatarHint": "Menyebut buddy ini di akhir draf."
+    "allBotsHint": "Hanya Rekan"
   },
   "composer": {
     "label": "Pesan obrolan grup",
@@ -102,6 +114,8 @@
   },
   "notice": {
     "memberJoined": "{{name}} bergabung ke obrolan grup",
+    "memberJoinedList": "{{names}} bergabung ke grup",
+    "memberJoinedSummary": "{{names}} dan {{others}} lainnya bergabung ke grup",
     "memberFailed": "{{name}} tidak bisa membalas kali ini",
     "memberTimeout": "{{name}} terlalu lama membalas, kali ini dilewati",
     "memberUnavailable": "{{name}} tidak tersedia sekarang, kali ini tidak ikut membalas",
@@ -180,15 +194,13 @@
       "GROUP_AUTHORIZATION_REQUIRED": "Panggilan alat {{name}} tidak dijalankan: otorisasi di grup sudah kedaluwarsa atau tidak mengizinkan tindakan ini. Minta pemilik Rekan mengajukannya lagi di grup ini.",
       "GROUP_AUTHORIZATION_UNAVAILABLE": "Otorisasi obrolan grup untuk {{name}} belum bisa diverifikasi, jadi panggilan alat ini tidak dijalankan. Coba lagi setelah koneksi pulih.",
       "ATTACHMENTS_UNAVAILABLE": "Sebagian lampiran tidak terkirim ke {{name}} karena gagal diunduh atau melebihi batas jumlah. Kirim ulang lampiran yang dibutuhkan untuk permintaan ini.",
-      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, sambungkan Cindy-mu agar Cindy bisa bekerja untukmu (saat ini belum ada Cindy yang online di komputermu).",
       "ATTACHMENTS_DOWNLOAD_FAILED": "Sebagian lampiran tidak terkirim ke {{name}} karena gagal diunduh. Kirim ulang lampiran yang diperlukan untuk permintaan ini.",
       "ATTACHMENTS_LIMIT_REACHED": "Sebagian lampiran tidak terkirim ke {{name}} karena batas lampiran. Kirim ulang lampiran yang diperlukan untuk permintaan ini.",
       "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Sebagian lampiran tidak terkirim ke {{name}} karena gagal diunduh dan batas lampiran. Kirim ulang lampiran yang diperlukan untuk permintaan ini.",
+      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, sambungkan Cindy-mu agar Cindy bisa bekerja untukmu (saat ini belum ada Cindy yang online di komputermu).",
       "GROUP_ASSISTANT_DEVICE_REQUIRED": "Pilih komputer yang harus menangani permintaan ini untuk {{name}}.",
       "GROUP_ASSISTANT_DEVICE_OFFLINE": "Komputer yang dipilih {{name}} untuk grup ini sedang offline."
-    },
-    "memberJoinedList": "{{names}} bergabung ke grup",
-    "memberJoinedSummary": "{{names}} dan {{others}} lainnya bergabung ke grup"
+    }
   },
   "plan": {
     "intro_one": "Ini terbagi jadi {{count}} langkah. Begini pembagiannya:",
@@ -330,17 +342,18 @@
       "loading": "Memuat pengaturan grup…",
       "unavailable": "Gagal memuat pengaturan grup. Coba lagi."
     },
-    "allowMentionAllBots": "Izinkan @semua Rekan",
-    "allowMentionAllBotsHint": "Hanya pemilik grup yang bisa mengubah ini. Semua Rekan mungkin membalas, jadi hati-hati di grup besar. Sakelar ini tidak memengaruhi balasan AI atas namamu.",
     "allowMemberInvites": "Izinkan semua anggota mengundang teman",
     "allowMemberInvitesHint": "Saat aktif, semua anggota yang sudah bergabung bisa mengundang teman. Hanya pemilik grup dan admin yang bisa mengubahnya.",
     "allowMemberMentionAll": "Izinkan semua anggota @everyone",
-    "allowMemberMentionAllHint": "Saat aktif, semua anggota bisa @everyone; saat mati, hanya pemilik grup dan admin. Hanya pemilik grup dan admin yang bisa mengubah ini."
+    "allowMemberMentionAllHint": "Saat aktif, semua anggota bisa @everyone; saat mati, hanya pemilik grup dan admin. Hanya pemilik grup dan admin yang bisa mengubah ini.",
+    "allowMentionAllBots": "Izinkan @semua Rekan",
+    "allowMentionAllBotsHint": "Hanya pemilik grup yang bisa mengubah ini. Semua Rekan mungkin membalas, jadi hati-hati di grup besar. Sakelar ini tidak memengaruhi balasan AI atas namamu."
   },
   "errors": {
     "memberLimit": "Satu grup butuh 2–6 Rekan",
     "memberUnavailable": "Ada Rekan yang tidak tersedia sekarang. Pilih yang lain lalu coba lagi.",
     "mentionUnavailable": "Anggota yang disebut sudah tidak tersedia. Pilih ulang sebelum mengirim.",
+    "mentionAmbiguous": "Ada beberapa anggota bernama “{{name}}”. Pilih yang dimaksud dari daftar @.",
     "notFound": "Obrolan grup ini sudah tidak ada",
     "hostNotReady": "Cindy masih bersiap. Coba lagi nanti.",
     "planOpen": "Pembagian kerja sedang berjalan. Selesaikan atau hentikan dulu sebelum memulai yang baru.",
@@ -361,17 +374,17 @@
     "groupDissolved": "Grup ini sudah dibubarkan. Riwayat yang boleh kamu akses masih bisa dibaca.",
     "lastOwner": "Alihkan kepemilikan atau bubarkan grup ini sebelum keluar.",
     "allBotsMentionDisabled": "Pemilik grup belum mengaktifkan @semua Rekan.",
+    "allHumansMentionForbidden": "Hanya pemilik grup dan admin yang bisa @everyone.",
     "turnAlreadyStarted": "Rekan ini sudah mulai mengerjakan dan tidak bisa dilewati",
     "stopOwnershipUnknown": "Sebagian pekerjaan tidak bisa dihentikan karena pengajunya tidak bisa dipastikan.",
-    "nothingToStop": "Tidak ada pekerjaan aktif yang bisa dihentikan.",
-    "mentionAmbiguous": "Ada beberapa anggota bernama “{{name}}”. Pilih yang dimaksud dari daftar @.",
-    "allHumansMentionForbidden": "Hanya pemilik grup dan admin yang bisa @everyone."
+    "nothingToStop": "Tidak ada pekerjaan aktif yang bisa dihentikan."
   },
   "followUp": {
     "next": "Pembagian kerja · Langkah berikutnya",
     "failedStep": "Langkah {{step}} tidak selesai"
   },
   "server": {
+    "cloudReadOnly": "Komputer ini belum bisa membalas di obrolan grup. Kamu tetap bisa melihat dan mengelola grup ini.",
     "attachmentTooLarge": "Lampiran grup maksimal {{size}} MB. Pilih berkas yang lebih kecil.",
     "offline": "Tidak bisa menyambung ke obrolan grup. Coba lagi.",
     "loadFailed": "Tidak bisa memuat obrolan grup ini sekarang. Coba lagi.",
@@ -387,8 +400,7 @@
     "attachmentPreviewOpenOutside": "Buka di browser",
     "attachmentPreviewClose": "Tutup pratinjau lampiran",
     "previewUnavailable": "Pratinjau tidak tersedia",
-    "endpointUnavailable": "Konfigurasi layanan obrolan grup tidak tersedia. Coba lagi.",
-    "cloudReadOnly": "Komputer ini belum bisa membalas di obrolan grup. Kamu tetap bisa melihat dan mengelola grup ini."
+    "endpointUnavailable": "Konfigurasi layanan obrolan grup tidak tersedia. Coba lagi."
   },
   "lifecycle": {
     "dissolve": "Bubarkan grup",
@@ -483,8 +495,8 @@
       "share": "Balasan bersama",
       "card": "Kartu"
     },
-    "repliedToTopic": "Membalas topik",
-    "selectText": "Pilih teks"
+    "selectText": "Pilih teks",
+    "repliedToTopic": "Membalas topik"
   },
   "mask": {
     "toolAccess": "Izin tool",
@@ -559,6 +571,8 @@
     }
   },
   "groupSettings": {
+    "assistantComputer": "Komputer pelaksana",
+    "chooseComputer": "Pilih komputer",
     "tabSettings": "Pengaturan grup",
     "youAreOwner": "Kamu pemilik grup",
     "youAreAdmin": "Kamu admin",
@@ -599,7 +613,10 @@
     "accessNone": "Hanya pemilik",
     "accessChat": "Hanya obrolan grup",
     "accessTools": "Bisa memakai alat dan info",
+    "memberPermissions": "Izin anggota",
     "replies": "Cara Rekan membalas",
+    "assistant": "Cindy grup",
+    "assistantHint": "Bekerja di komputer siapa pun yang @menyebutnya.",
     "replyModeMentionedNote": "Tanpa sebutan @, Rekan tidak akan membalas.",
     "work": "Pembagian kerja",
     "organizerHint": "Menentukan siapa mengerjakan langkah mana; bawaannya Rekan pertama.",
@@ -639,6 +656,11 @@
     "transferHint": "Dia akan menjadi pemilik grup dan kamu menjadi admin.",
     "removeTitle": "Keluarkan {{name}} dari grup?",
     "removeHint": "Anggota ini tidak bisa lagi melihat atau mengirim pesan; kalau dia pemilik Rekan, Rekan-nya juga ikut keluar.",
+    "removeOwn": "Keluarkan dari grup",
+    "removeOwnScope": "Ini hanya memengaruhi grup ini. Rekan tetap ada di akunmu.",
+    "removeOwnHint": "{{name}} tidak akan lagi menerima pesan dari “{{group}}”. Riwayat pesan tetap disimpan; grup lain dan obrolan pribadi tidak terpengaruh.",
+    "removeOwnActiveHint": "Mengeluarkan Rekan menghentikan permintaan aktifnya di grup ini. Tugas yang dibuka terpisah tetap berjalan.",
+    "stopAndRemove": "Hentikan dan keluarkan",
     "confirm": "Hapus",
     "inviteTitle": "Undang ke obrolan grup",
     "reusableLink": "Berlaku selamanya · bisa dipakai banyak orang",
@@ -648,6 +670,7 @@
     "resetAvatar": "Pulihkan avatar bawaan",
     "avatarFailed": "Gagal mengganti avatar-mu di grup ini. Coba lagi.",
     "inviteLinkNote": "Kirim tautannya ke teman. Mereka bergabung setelah mengonfirmasi.",
+    "publicAddressHint": "Ini adalah tautan publik grup. Semua anggota menggunakan tautan yang sama.",
     "copy": "Salin",
     "close": "Tutup",
     "copied": "Tautan undangan disalin",
@@ -655,18 +678,7 @@
     "saveFailed": "Gagal menyimpan. Coba lagi.",
     "authorizeTitle": "Izinkan grup ini memakai alat dan info milik {{name}}?",
     "toolsHint": "Anggota grup ini bisa memakai alat dan info pribadi yang sudah dimiliki Rekan; hasilnya terlihat oleh seluruh grup. Aturan persetujuan yang ada tetap berlaku; pencabutan menghentikan permintaan yang sedang berjalan, tetapi tindakan yang sudah dijalankan tidak bisa dibatalkan.",
-    "yourTeammate": "Rekanmu",
-    "removeOwn": "Keluarkan dari grup",
-    "removeOwnScope": "Ini hanya memengaruhi grup ini. Rekan tetap ada di akunmu.",
-    "removeOwnHint": "{{name}} tidak akan lagi menerima pesan dari “{{group}}”. Riwayat pesan tetap disimpan; grup lain dan obrolan pribadi tidak terpengaruh.",
-    "removeOwnActiveHint": "Mengeluarkan Rekan menghentikan permintaan aktifnya di grup ini. Tugas yang dibuka terpisah tetap berjalan.",
-    "stopAndRemove": "Hentikan dan keluarkan",
-    "assistantComputer": "Komputer pelaksana",
-    "chooseComputer": "Pilih komputer",
-    "memberPermissions": "Izin anggota",
-    "assistant": "Cindy grup",
-    "assistantHint": "Bekerja di komputer siapa pun yang @menyebutnya.",
-    "publicAddressHint": "Ini adalah tautan publik grup. Semua anggota menggunakan tautan yang sama."
+    "yourTeammate": "Rekanmu"
   },
   "invitation": {
     "join": "Bergabung ke grup",
@@ -674,6 +686,7 @@
     "inviteLink": "Tautan undangan",
     "pasteLink": "Tempel tautan undangan",
     "invitedBy": "Diundang oleh {{name}}",
+    "publicGroup": "Grup publik: siapa pun yang memiliki tautan ini bisa bergabung",
     "accept": "Terima dan bergabung",
     "previewInvite": "Lanjutkan",
     "loadingInvite": "Memuat undangan…",
@@ -706,22 +719,9 @@
       "network": "Undangan tidak bisa dimuat",
       "uncertain": "Hasil bergabung belum dipastikan"
     },
-    "externalFormatError": "Buka lagi tautan lengkapnya dari pesan asli.",
-    "publicGroup": "Grup publik: siapa pun yang memiliki tautan ini bisa bergabung"
+    "externalFormatError": "Buka lagi tautan lengkapnya dari pesan asli."
   },
   "waitingForOwner": "Menunggu konfirmasi pemilik",
-  "newMessagesBoundary": "BARU",
-  "assistantDevice": {
-    "title": "Cindy grup menunggu kamu memilih komputer",
-    "onlyYou": "Hanya kamu yang bisa melihat ini",
-    "request": "“{{request}}” dimulai setelah kamu memilih komputer.",
-    "requestUnknown": "Permintaanmu dimulai setelah kamu memilih komputer.",
-    "requests_one": "{{count}} permintaan menunggu dan dimulai setelah kamu memilih komputer.",
-    "requests_other": "{{count}} permintaan menunggu dan dimulai setelah kamu memilih komputer.",
-    "remember": "Permintaan berikutnya di grup ini memakai komputer yang sama. Kamu bisa mengubahnya di Pengaturan Grup.",
-    "cancel": "Batalkan Permintaan",
-    "continue": "Lanjutkan"
-  },
   "externalBadge": "Eksternal",
   "reaction": {
     "add": "Tambah reaksi",
@@ -729,16 +729,16 @@
     "failed": "Reaksi tidak dapat diperbarui. Coba lagi."
   },
   "reactions": {
-    "addMine": "Beri reaksi {{emoji}}",
     "badgeLabel": "{{emoji}}, {{count}}",
-    "detailsTitle": "Reaksi",
-    "formerMember": "Mantan anggota",
-    "loadReactorsFailed": "Tidak dapat memuat siapa yang bereaksi",
     "moreLabel": "{{count}} reaksi lainnya",
     "morePicker": "Reaksi lainnya",
     "pickerTitle": "Tambah reaksi",
+    "detailsTitle": "Reaksi",
+    "addMine": "Beri reaksi {{emoji}}",
     "removeMine": "Hapus reaksi {{emoji}}",
+    "loadReactorsFailed": "Tidak dapat memuat siapa yang bereaksi",
     "unknownMember": "Anggota",
-    "you": "Kamu"
+    "you": "Kamu",
+    "formerMember": "Mantan anggota"
   }
 }
