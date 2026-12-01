@@ -712,11 +712,25 @@ describe('skillhub/installService', () => {
     const { acquireSharedSkillMutationLease } = await import('../sharedMutationLease');
     const statSync = fs.statSync;
     const lstatSync = fs.lstatSync;
+    const physicalRoot = path.join(TEST_ROOT, 'recovery-physical');
+    const recoveryRoot = path.join(TEST_ROOT, 'recovery-alias');
+    fs.mkdirSync(physicalRoot);
+    makeDirectoryLink(recoveryRoot, physicalRoot);
+    const canonicalRoot = fs.realpathSync.native(physicalRoot);
     const ids = new Map<string, bigint>();
+    // Expand parent aliases without following the final entry: a link has its
+    // own injected inode, while stat follows it to the source's injected inode.
+    const entryKey = (file: string) =>
+      path.join(fs.realpathSync.native(path.dirname(file)), path.basename(file));
     const wrap = (read: typeof fs.statSync, follow: boolean) =>
       ((file, options) => {
         const value = read(file, options as { bigint: true });
-        const id = ids.get(follow ? fs.realpathSync.native(file) : String(file));
+        const input = String(file);
+        if (
+          !input.startsWith(recoveryRoot + path.sep) &&
+          !input.startsWith(canonicalRoot + path.sep)
+        ) return value;
+        const id = ids.get(follow ? fs.realpathSync.native(file) : entryKey(String(file)));
         if (id === undefined) return value;
         return Object.assign(Object.create(Object.getPrototypeOf(value)), value, {
           dev: typeof value.ino === 'bigint' ? 17n : 17,
@@ -761,9 +775,9 @@ describe('skillhub/installService', () => {
         ['precise-negative', 'removed-replaced-source'],
       ] as const) {
         const name = `${precision}-${phase}`;
-        const source = path.join(TEST_ROOT, 'external', name);
-        const operation = path.join(TEST_ROOT, '.agents', 'skills', name);
-        const link = path.join(TEST_ROOT, '.claude', 'skills', name);
+        const source = path.join(recoveryRoot, 'external', name);
+        const operation = path.join(recoveryRoot, '.agents', 'skills', name);
+        const link = path.join(recoveryRoot, '.claude', 'skills', name);
         fs.mkdirSync(source, { recursive: true });
         fs.writeFileSync(path.join(source, 'SKILL.md'), name);
         makeDirectoryLink(operation, source);
@@ -776,7 +790,7 @@ describe('skillhub/installService', () => {
           ['link', link],
         ]) {
           ids.set(
-            file,
+            entryKey(file),
             sign * (precise || precision.split('-')[0] === role ? 2n ** 63n + 1n : 123n),
           );
         }
@@ -816,13 +830,13 @@ describe('skillhub/installService', () => {
         if (phase === 'removed-replaced-link') {
           fs.unlinkSync(link);
           makeDirectoryLink(link, source);
-          ids.set(link, ids.get(link)! + sign);
+          ids.set(entryKey(link), ids.get(entryKey(link))! + sign);
         }
         if (phase === 'removed-replaced-source') {
           fs.renameSync(source, source + '-old');
           fs.mkdirSync(source);
           fs.writeFileSync(path.join(source, 'SKILL.md'), name);
-          ids.set(source, ids.get(source)! + sign);
+          ids.set(entryKey(source), ids.get(entryKey(source))! + sign);
         }
         const ambiguous = ['source', 'operation', 'link'].includes(precision.split('-')[0]);
         // A missing operation is proven absent even if its old ID was rounded.
