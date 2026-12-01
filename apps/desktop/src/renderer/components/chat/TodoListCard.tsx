@@ -35,6 +35,7 @@ import { Spinner, type SpinnerIconComponent } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { isForegroundComposerEscapeLayer, registerComposerEscapeLayer } from './composerEscapeLayers';
+import { trackFullscreenEscape } from './fullscreenEscape';
 
 // ---------------------------------------------------------------------------
 // Types — normalized agent plan/todo item
@@ -309,6 +310,7 @@ export function TodoListCard({
     const card = cardRef.current;
     if (openMode !== 'pinned' || !card) return;
     const unregisterLayer = registerComposerEscapeLayer(card);
+    const fullscreenEscape = trackFullscreenEscape(() => Boolean(document.fullscreenElement));
 
     const handlePointerDownOutside = (event: PointerEvent) => {
       const target = event.target;
@@ -316,7 +318,7 @@ export function TodoListCard({
       setOpenMode('closed');
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (!isForegroundComposerEscapeLayer(card)) return;
       const focusedTopic = document.activeElement?.closest('[data-dm-thread-panel]');
       if (focusedTopic && !focusedTopic.contains(card)) return;
@@ -325,6 +327,7 @@ export function TodoListCard({
         '[data-preview-scrim]:not([data-preview-closing]), [aria-modal="true"], '
         + '[data-morph-side][data-state="open"]',
       )) return;
+      if (fullscreenEscape.shouldYield()) return;
       event.preventDefault();
       setOpenMode('closed');
     };
@@ -333,6 +336,7 @@ export function TodoListCard({
     document.addEventListener('keydown', handleKeyDown);
     return () => {
       unregisterLayer();
+      fullscreenEscape.dispose();
       document.removeEventListener('pointerdown', handlePointerDownOutside, true);
       document.removeEventListener('keydown', handleKeyDown);
     };

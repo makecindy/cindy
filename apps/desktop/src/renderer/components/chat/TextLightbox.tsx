@@ -1,3 +1,4 @@
+import { trackFullscreenEscape } from './fullscreenEscape';
 import { usePreviewFocusReturn } from './PreviewChrome';
 import { MarkdownMermaidBlock } from './MarkdownMermaidBlock';
 import { openHtmlFileByPreference } from './messageLinkActions';
@@ -295,33 +296,15 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
 
   // Escape runs after menus/tooltips have claimed it.
   useEffect(() => {
-    let fullscreen = Boolean(overlayRef.current?.contains(document.fullscreenElement));
-    let exitedFullscreenAt = -Infinity;
-    let handledFullscreenExit = false;
-    const onFullscreenChange = () => {
-      const next = Boolean(overlayRef.current?.contains(document.fullscreenElement));
-      if (fullscreen && !next) {
-        exitedFullscreenAt = handledFullscreenExit ? -Infinity : performance.now();
-      }
-      fullscreen = next;
-      handledFullscreenExit = false;
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') exitedFullscreenAt = -Infinity;
-    };
+    const fullscreenEscape = trackFullscreenEscape(
+      () => Boolean(overlayRef.current?.contains(document.fullscreenElement)),
+    );
     const onEscape = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.repeat || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       const overlay = overlayRef.current;
       if (!overlay || isLightboxCovered(overlay)) return;
       if (isPreviewPopupKeyEvent(e, overlay)) return;
-      const ownsNativeFullscreen = overlay.contains(document.fullscreenElement);
-      // Chromium may exit fullscreen before delivering this same keydown,
-      // even with find closed. Preserve the document in either event order.
-      if (fullscreen || ownsNativeFullscreen || performance.now() - exitedFullscreenAt < 250) {
-        exitedFullscreenAt = -Infinity;
-        handledFullscreenExit = fullscreen || ownsNativeFullscreen;
-        return;
-      }
+      if (fullscreenEscape.shouldYield()) return;
       if (search) {
         e.preventDefault();
         setSearch(false);
@@ -332,12 +315,9 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       handleClose();
     };
     document.addEventListener('keydown', onEscape);
-    document.addEventListener('fullscreenchange', onFullscreenChange);
-    window.addEventListener('keyup', onKeyUp, true);
     return () => {
       document.removeEventListener('keydown', onEscape);
-      document.removeEventListener('fullscreenchange', onFullscreenChange);
-      window.removeEventListener('keyup', onKeyUp, true);
+      fullscreenEscape.dispose();
     };
   }, [handleClose, search, renderable.kind, showSource]);
 
