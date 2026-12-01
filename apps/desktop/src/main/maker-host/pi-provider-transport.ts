@@ -16,7 +16,7 @@ import * as googleVertex from '@earendil-works/pi-ai/api/google-vertex';
 import * as azureOpenaiResponses from '@earendil-works/pi-ai/api/azure-openai-responses';
 import * as bedrockConverseStream from '@earendil-works/pi-ai/api/bedrock-converse-stream';
 import * as mistralConversations from '@earendil-works/pi-ai/api/mistral-conversations';
-import { PI_REASONING_EFFORTS, PROVIDER_MODEL_CATALOG, providerEndpointBindings, providerModelRecord, providerModelGenerationRecord, providerModelAdapterId, providerPresetModelRecord, type CatalogModel, type ProviderModelRecord, type PiModelApi } from '@cindy/model-providers';
+import { copilotModelsUrl, PI_REASONING_EFFORTS, PROVIDER_MODEL_CATALOG, providerEndpointBindings, providerModelRecord, providerModelGenerationRecord, providerModelAdapterId, providerPresetModelRecord, type CatalogModel, type ProviderModelRecord, type PiModelApi } from '@cindy/model-providers';
 
 export function invocationModelRecord(model: CatalogModel, upstream: string, api?: PiModelApi): ProviderModelRecord | undefined {
   const selected = model.api ?? api;
@@ -231,7 +231,8 @@ function nativeInvocationModel(options: PiProviderTransportOptions, modelId: str
     thinkingLevelMap: { ...row.execution.pi.thinkingLevelMap, ...Object.fromEntries(PI_REASONING_EFFORTS.map(level =>
       [level, row.efforts?.includes(level) ? row.execution.pi.thinkingLevelMap?.[level] ?? level : null])) },
     // The bundled pi-ai 0.85.1 predates the system-role default in Pi 1.7.0.
-    compat: row.execution.pi.api === 'openai-completions' && provider === 'github-copilot' &&
+    compat: row.execution.pi.api === 'openai-completions' &&
+      (provider === 'github-copilot' || copilotModelsUrl(destination)) &&
       compat?.supportsDeveloperRole === undefined ? { ...compat, supportsDeveloperRole: false } : compat,
     samplingParams: row.execution.pi.samplingParams,
     headers: options.copilotOAuth && row.execution.pi.api === 'openai-responses'
