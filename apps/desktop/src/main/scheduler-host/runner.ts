@@ -4,7 +4,7 @@ import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
 import { primaryHostTargetIsRemote, skipPrimaryHostRun } from './pluginAutomationHostGuard.js';
 import { projectForScheduledTask, type ScheduleProjectLookup } from './scheduleProject.js';
 import { throwIpcError } from '../utils/ipcValidate';
-import { beginQuietScheduledOutput, hidesScheduledTranscript, hasVisibleScheduledOutput, isQuietScheduledOutput } from './silent-output.js';
+import { beginQuietScheduledOutput, hidesScheduledTranscript, hasVisibleScheduledOutput, isQuietScheduledOutput, revealScheduledOutput } from './silent-output.js';
 import { untrustedJsonBlock } from '../../shared/untrustedPrompt.js';
 import { routineInstructionFromPrompt } from '../../shared/botAutonomy.js';
 import {
@@ -2465,7 +2465,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
     // 登记,后续任何 throw 都能被收尾。
     holder.sessionId = session.id;
     holder.keepAlive = isHeartbeat || !!schedule.persistentSession;
-    holder.headlessGhostSetupTurn = createHeadlessGhostSetupTurnGuard(session.id, holder);
+    holder.headlessGhostSetupTurn = createHeadlessGhostSetupTurnGuard(
+      session.id,
+      holder,
+      this.createScheduledAsyncQuestionNotifier(schedule, ctx),
+    );
 
     // 4.4.1 heartbeat 模型 / effort 同步：schedule 上的选择与绑定 session 当前值
     // 不一致时，把改动推给 session 运行时。必须显式 setModel / setEffort ——
@@ -3476,7 +3480,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
           // runner has already settled. Do not acquire a marker that no
           // remaining finally block could release.
           if (headlessTurn.closed || headlessTurn.release) return;
-          const marks = beginScheduledTurnMarkers(sessionId);
+          const marks = beginScheduledTurnMarkers(
+            sessionId,
+            this.createScheduledAsyncQuestionNotifier(schedule, ctx),
+          );
           headlessTurn.release = marks.release;
           holder.releaseUnattendedTurn = marks.releaseTurn;
         },
@@ -4671,6 +4678,27 @@ export class MakerScheduleRunner implements ScheduleRunner {
   }
 
   /**
+   * Opening a non-blocking async question during a silent scheduled run means
+   * the user has a pending decision card: unsilence the run so completion
+   * notifications fire and quiet-run auto-archive does not hide the task.
+   */
+  private createScheduledAsyncQuestionNotifier(schedule: Schedule, ctx: FireContext): () => void {
+    return () => {
+      if (this.scheduler?.isRunSilenced(ctx.runId)) {
+        this.scheduler.notifyRun?.(ctx.runId);
+      }
+      if (hidesScheduledTranscript(schedule)) {
+        revealScheduledOutput({
+          kind: 'scheduler',
+          scheduleId: schedule.id,
+          scheduleName: schedule.name,
+          runId: ctx.runId,
+        });
+      }
+    };
+  }
+
+  /**
    * run 收尾共用段(直发 / 排队派发两路径共用):组装 finalRun、静默判定、
    * notifier 通知,失败以 throw 上抛给引擎标记 failed/aborted。
    */
@@ -5349,7 +5377,7 @@ function buildScheduledRunContextInstruction(
     `firedAtUtc: ${new Date(ctx.firedAt).toISOString()}`,
     `firedAtInScheduleTimezone: ${firedAtInScheduleTimezone}`,
     'These timestamps identify when this run was triggered, not when a queued run started processing. Use the task instructions to determine the requested time range.',
-    'Unattended: nobody is watching this run. Do not call ask_user_question — decide with a stated default and list any open question in the final report. In plan mode the plan review cannot be approved automatically: put the plan in the final report and leave execution to the owner.',
+    'Unattended: nobody is watching this run. Do not call blocking ask_user_question / request_user_input — finish this run with a stated default. When a decision genuinely needs the user’s input, you may ask asynchronously via your non-blocking async question tool (request_user_input_async or ask_user_question_async, if available; check manage_user_questions first to avoid duplicating an unanswered question from an earlier round) and/or offer clickable cindy-ui send buttons, and still summarize the open question in the final report. In plan mode the plan review cannot be approved automatically: put the plan in the final report and leave execution to the owner.',
   ].join('\n');
 }
 
@@ -5449,20 +5477,28 @@ interface HeadlessGhostSetupTurnGuard {
  * queued path and the direct path acquire them at different call sites; keeping
  * them in one helper stops them from diverging again.
  *
- * The unattended mark matters because ask_user_question / plan_review cards have
- * no timeout by design (nobody is watching a scheduled fire). Without it the run
- * parks on an unanswerable card until the 60min stall guard.
+ * The unattended mark matters because blocking ask_user_question / plan_review
+ * cards have no timeout by design (nobody is watching a scheduled fire).
+ * Without it the run parks on an unanswerable card until the 60min stall guard.
+ * Non-blocking async ask_user_question cards (`delivery === 'async'`) remain
+ * allowed and invoke `onAsyncQuestion` so silent runs surface to the user.
  *
  * The two halves have different lifetimes: ghost-setup suppression belongs to the
  * fire, the unattended mark must die with the turn — the session accepts a user
  * message at `done` while the run is still saving its report or notifying.
  */
-function beginScheduledTurnMarkers(sessionId: string): {
+function beginScheduledTurnMarkers(
+  sessionId: string,
+  onAsyncQuestion?: () => void,
+): {
   release: () => void;
   releaseTurn: () => void;
 } {
   const releaseGhostSetup = beginHeadlessGhostSetupTurn(sessionId);
-  const releaseUnattended = beginUnattendedTurn(sessionId);
+  const releaseUnattended = beginUnattendedTurn(
+    sessionId,
+    onAsyncQuestion ? { onAsyncQuestion } : undefined,
+  );
   let turnReleased = false;
   const releaseTurn = (): void => {
     if (turnReleased) return;
@@ -5481,6 +5517,7 @@ function beginScheduledTurnMarkers(sessionId: string): {
 function createHeadlessGhostSetupTurnGuard(
   sessionId: string,
   holder: EphemeralSessionHolder,
+  onAsyncQuestion?: () => void,
 ): HeadlessGhostSetupTurnGuard {
   let closed = false;
   let release: (() => void) | undefined;
@@ -5488,7 +5525,7 @@ function createHeadlessGhostSetupTurnGuard(
     markDispatched() {
       if (closed) return false;
       if (!release) {
-        const marks = beginScheduledTurnMarkers(sessionId);
+        const marks = beginScheduledTurnMarkers(sessionId, onAsyncQuestion);
         release = marks.release;
         holder.releaseUnattendedTurn = marks.releaseTurn;
       }
