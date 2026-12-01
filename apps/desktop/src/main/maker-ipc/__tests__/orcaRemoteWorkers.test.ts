@@ -750,6 +750,9 @@ describe('wrapTeamDeps', () => {
       await expect(h.service.cancelWorkerQueuedMessage({
         ...target, queuedMessageId: result.queuedMessageId,
       })).resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+      await expect(h.service.mergeWorkerQueuedMessages({
+        ...target, queuedMessageIds: [result.queuedMessageId, 'another-id'], message: 'combined',
+      })).resolves.toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
       expect(h.remoteInvoke.mock.calls.filter(([, channel]) => channel === 'maker:input:enqueue')).toHaveLength(1);
     } finally { h.workers.stop(); }
   });

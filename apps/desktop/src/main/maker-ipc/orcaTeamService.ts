@@ -539,7 +539,7 @@ export interface OrcaTeamServiceDeps {
     queuePaused: boolean;
   } | UnsupportedQueueSnapshot>;
   /** Strict restore gate for atomic merge; false means no mutation is allowed. */
-  ensureWorkerQueueRestored(sessionId: string): Promise<boolean>;
+  ensureWorkerQueueRestored(sessionId: string): Promise<boolean | UnsupportedQueueSnapshot>;
   /** 从队列移除一条排队消息;实现方必须走 coordinator.remove(带 discard settle)。返回是否真的移除。 */
   removeQueuedMessage(sessionId: string, clientId: string, expected?: AgentInputQueuedMessage): boolean;
   /** 整条替换一条排队消息(同 clientId 原位替换);steering / 已派发返回 false。 */
@@ -2165,7 +2165,9 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     // Ensure restoration completes before the synchronous coordinator-side
     // re-read. The builder performs ownership validation inside the same
     // no-await critical section as the one-shot queue replacement.
-    if (!(await deps.ensureWorkerQueueRestored(found.worker.sessionId))) {
+    const restored = await deps.ensureWorkerQueueRestored(found.worker.sessionId);
+    if (typeof restored !== 'boolean') return restored;
+    if (!restored) {
       return {
         ok: false,
         errorCode: 'INTERNAL',
