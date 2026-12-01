@@ -177,6 +177,27 @@ export class GhostPipeDispatcher {
   }
 
   /**
+   * Host-verified session ID for a specific live in-flight tool call into `ghostId`.
+   * Unlike `getPendingCallSessionId`, does not require Node `cancellationBound` so
+   * logic-page tools (e.g. `follow_card` / `pr_card`) can bind scheduler stop/pause
+   * self-exemption to their exact originating call.
+   */
+  pendingCallSessionIdFor(ghostId: string, callId: string): string | null {
+    const entry = this.pending.get(callId);
+    if (
+      !entry ||
+      entry.ghostId !== ghostId ||
+      !entry.sessionId ||
+      entry.lifetime.signal.aborted ||
+      entry.sourceSignal?.aborted ||
+      !this.ownerScopeUsable(ghostId, entry.ownerScopeSnapshot)
+    ) {
+      return null;
+    }
+    return entry.sessionId;
+  }
+
+  /**
    * Host-verified session IDs currently awaiting an in-flight tool call into `ghostId`.
    * Used only by scheduler stop/pause self-exemption so a plugin closing its own
    * schedule inside a scheduled run does not abort the awaiting turn.

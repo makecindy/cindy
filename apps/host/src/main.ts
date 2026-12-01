@@ -1178,7 +1178,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     storage: () => { if (!plugins) throw new Error('UNSUPPORTED_CAPABILITY'); return plugins.storage; },
     getSession: id => agentGraph?.maker.getSession(id), confirmations: hostConfirmations, t: i18n.t,
     scheduler: hostScheduler.mcp,
-    getPluginPendingCallSessionIds: pluginId => plugins?.dispatcher.pendingCallSessionIdsFor(pluginId) ?? [],
+    getPluginPendingCallLookup: () => plugins?.dispatcher ?? null,
     taskActions: {
       input: id => inputQueue.taskActionInput(id),
     },

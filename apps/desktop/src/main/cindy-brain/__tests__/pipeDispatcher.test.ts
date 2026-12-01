@@ -1103,14 +1103,19 @@ describe('asynchronous sandbox delivery', () => {
 
     expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual(['sess-1', 'sess-2']);
     expect(h.dispatcher.pendingCallSessionIdsFor('other')).toEqual([]);
+    expect(h.dispatcher.pendingCallSessionIdFor('art', sent[0]!)).toBe('sess-1');
+    expect(h.dispatcher.pendingCallSessionIdFor('art', sent[1]!)).toBe('sess-2');
+    expect(h.dispatcher.pendingCallSessionIdFor('other', sent[0]!)).toBeNull();
 
-    // 已 abort 的调用不得再出现在豁免列表里
+    // 已 abort 的调用不得再出现在豁免列表或单条查询里
     cancelledAbort.abort();
     expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual(['sess-1']);
+    expect(h.dispatcher.pendingCallSessionIdFor('art', sent[1]!)).toBeNull();
 
     // owner 切换后立即失效
     ownerCurrent = false;
     expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual([]);
+    expect(h.dispatcher.pendingCallSessionIdFor('art', sent[0]!)).toBeNull();
 
     ownerCurrent = true;
     for (const callId of sent) {
@@ -1118,5 +1123,6 @@ describe('asynchronous sandbox delivery', () => {
     }
     await Promise.all([p1, p2, p3]);
     expect(h.dispatcher.pendingCallSessionIdsFor('art')).toEqual([]);
+    expect(h.dispatcher.pendingCallSessionIdFor('art', sent[0]!)).toBeNull();
   });
 });

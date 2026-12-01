@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { handlePluginHostToolRequest, type PluginHostToolPorts } from '../hostToolSlot.js';
+import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolPorts } from '../hostToolSlot.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import { authorizePluginHostToolCall, createHostToolRuntime, disposePluginHostTools, getPluginHostToolCaller, setHostToolProviders } from '../../mcp-integrations/hostToolCaller.js';
 import { createTaskToolCallAuthorizer } from '../../maker-ipc/taskToolCallAuthorizer.js';
@@ -12,6 +12,8 @@ import { Scheduler, type Schedule } from '@cindy/maker-scheduler';
 import { withPluginSchedulerApproval } from '../pluginSchedulerApproval.js';
 import { GhostRuntime, type SandboxHandle } from '../runtime/GhostRuntime.js';
 import { GhostPipeDispatcher } from '../pipeDispatcher.js';
+import { GhostSessionActivityTracker } from '../ghostSessionActivity.js';
+import { GhostErrandSlot } from '../errandSlot.js';
 import { isValidPluginInstallRelId, pluginInstallStoragePart } from '../../../shared/pluginIdentity.js';
 
 const uiPipe = createGhostProductionCallbacks<{
@@ -551,8 +553,8 @@ describe('plugin scheduler command boundary', () => {
       createWindowGhostInstallConsentPrompt: vi.fn(), dialog, t: (key: string) => key, log: { info: vi.fn() },
       getPluginHostToolCaller,
     });
-    const call = (tool: string, args: Record<string, unknown>) => entry.requestPluginHostToolCall('dashboard',
-      { type: 'host-tool-request', server: 'cindy_scheduler', tool, args }, () => true);
+    const call = (tool: string, args: Record<string, unknown>, callId?: string) => entry.requestPluginHostToolCall('dashboard',
+      { type: 'host-tool-request', server: 'cindy_scheduler', tool, args, ...(callId !== undefined ? { callId } : {}) }, () => true);
     return { ...f, call, dialog, create, update, runNow, resume, get, installed,
       useScheduler: (scheduler: Scheduler) => { actualScheduler = scheduler; },
       useRemote: (value: NonNullable<SchedulerMcpDeps['remote']>) => { remote = value; },
@@ -675,20 +677,22 @@ describe('plugin scheduler command boundary', () => {
     expect(f.dialog.showMessageBox).not.toHaveBeenCalled();
   });
 
-  // 回归(飞书 follow_card(finish=true) 收尾中断):定时任务轮次内调用插件工具、插件经
-  // host-tool-request 调 schedule_delete/schedule_pause 时,豁免正阻塞在该插件上的本轮
-  // run 不被 abort;无在途插件工具调用(如手动点卡片停止)则照常 abort。
+  // 回归(飞书 follow_card(finish=true) 收尾中断 + Greptile P1 / Codex P2 手动停止回归):
+  // 1) 工具调用内收尾(显式 callId 或存量插件未传 callId 且无手动交互)豁免本轮 run;
+  // 2) 工具尚未返回时用户从卡片(card-action)或面板(userGesture)手动停止 → 不得豁免,立即 abort;
+  // 3) 显式 callId 无效/不属于当前在途调用时不回退、立即 abort;无在途调用时照常 abort。
   it.each(['schedule_delete', 'schedule_pause'] as const)(
-    'exempts an in-flight scheduled run awaiting a plugin tool call during %s, and aborts when no call is pending',
+    'exempts self-cleanup during %s and still aborts on manual card/panel stop even while a plugin tool call is pending',
     async (tool) => {
       const f = schedulerFixture(false, true, false);
       f.ghost.manifest.tools = [{ name: 'follow_card', description: 'finish follow-up', parameters: { type: 'object', properties: {} } }];
-      let stored: Schedule | null = {
+      const freshSchedule = (): Schedule => ({
         id: 'automation', name: 'Follow-up', prompt: 'continue', kind: 'cron',
         cronExpr: '0 9 * * *', timezone: 'UTC', recurring: true, manual: false, agentKind: 'claude-code',
         workingDir: '/fixture/project', workspaceKind: 'project', useWorktree: false, executionMode: 'agent',
         targetSessionId: 'sess-1', notify: { desktop: false, feishu: false }, status: 'active', createdAt: 1, updatedAt: 1,
-      };
+      });
+      let stored: Schedule | null = freshSchedule();
       const runs = new Map<string, Record<string, unknown>>();
       const storage = {
         get: vi.fn(async (id: string) => (stored?.id === id ? structuredClone(stored) : null)),
@@ -722,41 +726,90 @@ describe('plugin scheduler command boundary', () => {
         spawn: async () => ({ ok: true }),
         sendToGhost: (_id, payload) => { pendingCallId = payload.callId; return true; },
       });
+      let now = 1_000;
+      const activity = new GhostSessionActivityTracker({ broadcast: vi.fn() });
+      const errandSlot = new GhostErrandSlot({ getGhost: () => f.ghost, now: () => now });
       f.useScheduler(scheduler);
-      f.usePendingCallSessionIds((pluginId) => dispatcher.pendingCallSessionIdsFor(pluginId));
+      f.usePendingCallSessionIds((pluginId) =>
+        resolvePendingGhostCallSessionIds(pluginId, getPluginHostToolCaller()?.callId, {
+          pendingCallSessionIdFor: (id, cid) => dispatcher.pendingCallSessionIdFor(id, cid),
+          pendingCallSessionIdsFor: (id) => dispatcher.pendingCallSessionIdsFor(id),
+          hasActiveUserGesture: (id) => errandSlot.hasActiveUserGesture(id),
+          isSessionCardActionBusy: (sid) => activity.isSessionBusy(sid),
+        }));
 
-      // 场景 1:scheduled run 正在等待插件 follow_card 返回 → 插件删/停该 schedule 不得 abort 本轮
-      const runPromise = scheduler.runNow('automation');
+      // 场景 1:存量插件(不传 callId)在定时轮次内收尾 → 豁免本轮 run,自然跑完
+      const run1 = scheduler.runNow('automation');
       await new Promise((r) => setTimeout(r, 5));
-      const toolPromise = dispatcher.callGhostTool({ ghostId: 'dashboard', tool: 'follow_card', args: {}, sessionId: 'sess-1' });
+      const tool1 = dispatcher.callGhostTool({ ghostId: 'dashboard', tool: 'follow_card', args: {}, sessionId: 'sess-1' });
       await new Promise((r) => setTimeout(r, 5));
       expect(pendingCallId).not.toBe('');
 
-      const stopResult = await f.call(tool, { id: 'automation' }) as { isError?: boolean; content: Array<{ text: string }> };
-      expect(stopResult.isError).not.toBe(true);
+      const stop1 = await f.call(tool, { id: 'automation' }) as { isError?: boolean };
+      expect(stop1.isError).not.toBe(true);
       expect(aborted).toBe(false);
       expect(scheduler.getInflightCount('automation')).toBe(1);
 
       dispatcher.handleToolResult('dashboard', { callId: pendingCallId, ok: true, result: { done: true } });
-      expect(await toolPromise).toEqual({ ok: true, result: { done: true } });
+      expect(await tool1).toEqual({ ok: true, result: { done: true } });
       finishTurn({ sessionId: 'sess-1' });
-      await runPromise;
+      await run1;
       expect(scheduler.getInflightCount('automation')).toBe(0);
 
-      // 场景 2:无在途插件工具调用(如用户点卡片停止按钮) → 仍应立即 abort 正在跑的 run
-      stored = {
-        id: 'automation', name: 'Follow-up', prompt: 'continue', kind: 'cron',
-        cronExpr: '0 9 * * *', timezone: 'UTC', recurring: true, manual: false, agentKind: 'claude-code',
-        workingDir: '/fixture/project', workspaceKind: 'project', useWorktree: false, executionMode: 'agent',
-        targetSessionId: 'sess-1', notify: { desktop: false, feishu: false }, status: 'active', createdAt: 1, updatedAt: 1,
-      };
+      // 场景 2(Greptile P1 / Codex P2):工具尚未返回时,用户点卡片手动停止(card-action 活跃) → 必须 abort 本轮
+      stored = freshSchedule();
       aborted = false;
-      const manualRunPromise = scheduler.runNow('automation');
+      pendingCallId = '';
+      const run2 = scheduler.runNow('automation');
       await new Promise((r) => setTimeout(r, 5));
-      const manualResult = await f.call(tool, { id: 'automation' }) as { isError?: boolean };
-      expect(manualResult.isError).not.toBe(true);
-      await manualRunPromise;
+      const tool2 = dispatcher.callGhostTool({ ghostId: 'dashboard', tool: 'follow_card', args: {}, sessionId: 'sess-1' });
+      await new Promise((r) => setTimeout(r, 5));
+      activity.begin('card-stop-click', 'sess-1');
+      const stop2 = await f.call(tool, { id: 'automation' }) as { isError?: boolean };
+      expect(stop2.isError).not.toBe(true);
+      await run2;
       expect(aborted).toBe(true);
+      activity.noteCardUpdate('card-stop-click', 'sess-1', 'done');
+      dispatcher.handleToolResult('dashboard', { callId: pendingCallId, ok: true, result: {} });
+      await tool2;
+
+      // 场景 3(Codex P2):工具尚未返回时,用户在插件面板点击手动停止(userGesture 活跃) → 必须 abort 本轮
+      stored = freshSchedule();
+      aborted = false;
+      pendingCallId = '';
+      const run3 = scheduler.runNow('automation');
+      await new Promise((r) => setTimeout(r, 5));
+      const tool3 = dispatcher.callGhostTool({ ghostId: 'dashboard', tool: 'follow_card', args: {}, sessionId: 'sess-1' });
+      await new Promise((r) => setTimeout(r, 5));
+      errandSlot.noteUserGesture('dashboard');
+      const stop3 = await f.call(tool, { id: 'automation' }) as { isError?: boolean };
+      expect(stop3.isError).not.toBe(true);
+      await run3;
+      expect(aborted).toBe(true);
+      now += 10_000; // gesture expires
+      dispatcher.handleToolResult('dashboard', { callId: pendingCallId, ok: true, result: {} });
+      await tool3;
+
+      // 场景 4:显式 callId 精确绑定 — 有效 callId 豁免本轮,无效 callId 不回退、照常 abort
+      stored = freshSchedule();
+      aborted = false;
+      pendingCallId = '';
+      const run4 = scheduler.runNow('automation');
+      await new Promise((r) => setTimeout(r, 5));
+      const tool4 = dispatcher.callGhostTool({ ghostId: 'dashboard', tool: 'follow_card', args: {}, sessionId: 'sess-1' });
+      await new Promise((r) => setTimeout(r, 5));
+      errandSlot.noteUserGesture('dashboard'); // 即使有无关面板点击,显式 callId 仍精确识别本条在途调用
+      const stop4 = await f.call(tool, { id: 'automation' }, pendingCallId) as { isError?: boolean };
+      expect(stop4.isError).not.toBe(true);
+      expect(aborted).toBe(false);
+      // 传入未知 callId 时绝不回退到兜底豁免,立即 abort
+      stored = freshSchedule();
+      const stop5 = await f.call(tool, { id: 'automation' }, 'unknown-call-id') as { isError?: boolean };
+      expect(stop5.isError).not.toBe(true);
+      await run4;
+      expect(aborted).toBe(true);
+      dispatcher.handleToolResult('dashboard', { callId: pendingCallId, ok: true, result: {} });
+      await tool4;
     },
   );
 });
