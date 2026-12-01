@@ -800,7 +800,7 @@ function CardControls({
   return (
     <View style={[styles.root, mail && !history && styles.mailCard]}>
       {modelRequest && lease && focused && foreground && status === 'online' && current() && !previewIntent && !confirm && !prompt ? (
-        <PluginModelPicker key={modelRequest.requestId} request={modelRequest} deviceId={deviceId}
+        <PluginModelPicker key={modelRequest.requestId} request={modelRequest} deviceId={deviceId} pushRefreshActive={focused}
           onAnswer={async route => {
             if (!current() || page.current !== lease || !focusedRef.current || AppState.currentState !== 'active')
               return { handled: false, accepted: false };
@@ -821,6 +821,7 @@ function CardControls({
           key={previewIntent.id}
           intent={previewIntent}
           deviceId={deviceId}
+          pushRefreshActive={focused}
           onClose={() => {
             const token = lifetime.current;
             const intentId = previewIntent.id;
