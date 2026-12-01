@@ -228,9 +228,14 @@ export function createGhCliTokenSource(deps: GhCliTokenSourceDeps = {}): GhCliTo
           bin,
           ['auth', 'status', '--json', 'hosts', '--hostname', 'github.com'],
           { timeout: GH_PROBE_TIMEOUT_MS, env: ghAccountEnv(), windowsHide: true },
-          // 非零退出只说明这次探测没做成(超时、spawn 失败、CLI 自身报错),
+          // 非零退出多半说明这次探测没做成(超时、spawn 失败、CLI 自身报错),
           // 不能当成「本机没有备用账号」——那会让仓库被记成读不到。
-          (err, stdout) => resolve(err ? null : parseLogins(stdout)),
+          // 但 gh 可执行文件本身不在(ENOENT)是本机确实没有本地账号源(用插件 PAT /
+          // GitHub App 授权、又没装 gh 的机器),按「读完、没有备用账号」收口:
+          // 否则每次刷新都记成读不到,同一份失败探测反复重跑。
+          (err, stdout) => resolve(err
+            ? (classifyExecError(err) === 'gh-missing' ? { logins: [], complete: true } : null)
+            : parseLogins(stdout)),
         );
       } catch {
         resolve(null);
@@ -247,12 +252,18 @@ export function createGhCliTokenSource(deps: GhCliTokenSourceDeps = {}): GhCliTo
     loginsInFlight = readLogins()
       .then((list) => {
         // 登录态变过就丢掉:那可能是旧账号列表。
-        if (gen === generation)
+        if (gen === generation) {
+          // 账号列表读准后把已不在列表里的登录名清掉:登出/被删的账号不该继续留着 token。
+          if (list?.complete) {
+            const live = new Set(list.logins);
+            for (const login of loginTokens.keys()) if (!live.has(login)) loginTokens.delete(login);
+          }
           loginsCache = {
             list,
             // 没读准的列表只短记,避免一次 CLI 卡顿锁住十分钟的失败记忆。
             expiresAt: now() + (list && list.complete && list.logins.length > 0 ? ttl : negativeTtl),
           };
+        }
         return list;
       })
       .finally(() => {

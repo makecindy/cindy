@@ -180,6 +180,51 @@ describe('createGhCliTokenSource', () => {
     expect(await src.listLogins()).toBeNull();
   });
 
+  it('gh 二进制不存在(ENOENT)时按读完的空账号列表收口', async () => {
+    // 用插件 PAT / GitHub App 授权、又没装 gh 的机器:本机确实没有本地账号源。
+    // 仍记成「没读准」会让每次刷新都重跑失败的探测,PR 状态停在 fetch-failed。
+    const err = Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' });
+    const execFileFn = vi.fn(
+      (_file: string, _args: string[], _opts: { timeout: number }, cb: ExecCb) => cb(err, '', ''),
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false });
+
+    expect(await src.listLogins()).toEqual({ logins: [], complete: true });
+  });
+
+  it('账号列表读准后丢掉已登出账号的 token 缓存', async () => {
+    let now = 0;
+    let hosts = [
+      { login: 'me', state: 'success', active: true },
+      { login: 'work', state: 'success' },
+    ];
+    const execFileFn = vi.fn(
+      (_file: string, args: string[], _opts: { timeout: number }, cb: ExecCb) => {
+        if (args[1] === 'status') {
+          cb(null, JSON.stringify({ hosts: { 'github.com': hosts } }), '');
+          return;
+        }
+        cb(null, `token-${args.at(-1)}`, '');
+      },
+    );
+    const src = createGhCliTokenSource({ execFileFn, existsFn: () => false, now: () => now });
+    const tokenProbes = () =>
+      execFileFn.mock.calls.filter((call) => call[1].includes('--user') && call[1].includes('work')).length;
+
+    expect(await src.listLogins()).toEqual({ logins: ['me', 'work'], complete: true });
+    // 读 work 的 token 是在列表快照之后(它的 TTL 比列表晚到期)。
+    now = 5 * 60_000;
+    expect(await src.readTokenForLogin('work')).toBe('token-work');
+    expect(tokenProbes()).toBe(1);
+
+    // work 在 Cindy 外面登出:下一次列表读准后,缓存里不该再留它的 token。
+    hosts = [{ login: 'me', state: 'success', active: true }];
+    now = 11 * 60_000;
+    expect(await src.listLogins()).toEqual({ logins: ['me'], complete: true });
+    expect(await src.readTokenForLogin('work')).toBe('token-work');
+    expect(tokenProbes()).toBe(2);
+  });
+
   it('可用性探测只执行静默账号 API，不读取或污染 token cache', async () => {
     const execFileFn = vi.fn(
       (_file: string, args: string[], opts: { timeout: number }, cb: ExecCb) => {
