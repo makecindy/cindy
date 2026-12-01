@@ -24368,7 +24368,11 @@
       "devicePageHint": "從那台電腦能用的模型和智慧路由裡選，儲存在那台電腦上。",
       "deviceDefaultReadOnly": "那台電腦更新到新版本後，才能在這裡改它的預設模型。",
       "deviceUnavailable": "現在讀不到那台電腦的夥伴設定。確認它在線上後再開啟。",
-      "deviceLoading": "正在讀取那台電腦的設定…"
+      "deviceLoading": "正在讀取那台電腦的設定…",
+      "contextWindow": {
+        "title": "上下文上限",
+        "description": "這個夥伴的所有任務預設用這個視窗；單一任務裡仍可個別調整。"
+      }
     },
     "turnSwitch": {
       "preflightUnavailable": "目前來源暫不可用或配額已滿，傳送前自動切換",

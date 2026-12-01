@@ -24727,7 +24727,11 @@
       "devicePageHint": "Elige entre los modelos y enrutamientos inteligentes que puede usar esa computadora. Se guarda allí.",
       "deviceDefaultReadOnly": "Actualiza esa computadora para cambiar aquí su modelo predeterminado.",
       "deviceUnavailable": "Ahora no se pueden leer los ajustes de amigos de esa computadora. Comprueba que esté en línea y vuelve a abrirlo.",
-      "deviceLoading": "Leyendo los ajustes de esa computadora…"
+      "deviceLoading": "Leyendo los ajustes de esa computadora…",
+      "contextWindow": {
+        "title": "Límite de ventana de contexto",
+        "description": "Ventana de contexto predeterminada para este buddy. Sus conversaciones la heredan; una tarea concreta aún puede ajustarla."
+      }
     },
     "turnSwitch": {
       "preflightUnavailable": "Fuente actual no disponible o sin cuota; cambiado antes de enviar",

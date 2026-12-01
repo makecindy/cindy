@@ -24373,7 +24373,11 @@
       "devicePageHint": "於彼機可用之模型與智慧路由中擇之，存於彼機。",
       "deviceDefaultReadOnly": "彼機更新後，方可於此改其預設模型。",
       "deviceUnavailable": "今不能讀彼機夥伴之設。確其在線後再開。",
-      "deviceLoading": "方讀彼機之設…"
+      "deviceLoading": "方讀彼機之設…",
+      "contextWindow": {
+        "title": "上下文上限",
+        "description": "此夥伴諸務皆以此窗為準；單務之中仍可別調。"
+      }
     },
     "turnSwitch": {
       "preflightUnavailable": "今源暫不可用或額已滿，發前自易他源",

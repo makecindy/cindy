@@ -24727,7 +24727,11 @@
       "devicePageHint": "Escolha entre os modelos e roteamentos inteligentes que esse computador pode usar. Guardado nele.",
       "deviceDefaultReadOnly": "Atualize esse computador para alterar aqui o modelo predefinido dele.",
       "deviceUnavailable": "Não é possível ler agora as definições de parceiros desse computador. Verifique se está online e abra de novo.",
-      "deviceLoading": "A ler as definições desse computador…"
+      "deviceLoading": "A ler as definições desse computador…",
+      "contextWindow": {
+        "title": "Limite da janela de contexto",
+        "description": "Janela de contexto predefinida deste buddy. As conversas herdam o valor; uma tarefa específica ainda pode ajustá-lo."
+      }
     },
     "turnSwitch": {
       "preflightUnavailable": "Fonte atual indisponível ou sem quota; alterada antes de enviar",

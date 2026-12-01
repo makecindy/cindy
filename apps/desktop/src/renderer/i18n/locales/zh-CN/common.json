@@ -24368,7 +24368,11 @@
       "devicePageHint": "从那台电脑能用的模型和智能路由里选，保存在那台电脑上。",
       "deviceDefaultReadOnly": "那台电脑更新到新版本后，才能在这里改它的默认模型。",
       "deviceUnavailable": "现在读不到那台电脑的伙伴设置。确认它在线后再打开。",
-      "deviceLoading": "正在读取那台电脑的设置…"
+      "deviceLoading": "正在读取那台电脑的设置…",
+      "contextWindow": {
+        "title": "上下文上限",
+        "description": "这个伙伴的所有任务默认用这个窗口；单个任务里仍可单独调整。"
+      }
     },
     "turnSwitch": {
       "preflightUnavailable": "当前来源暂不可用或配额已满，发前自动切换",

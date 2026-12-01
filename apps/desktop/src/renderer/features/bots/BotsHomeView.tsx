@@ -62,7 +62,6 @@ import { CindyMergeSetting } from './CindyMergeSetting';
 import { BotLifecycleSettings } from './BotLifecycleSettings';
 import { BotInvitationWelcome } from './BotInvitationWelcome';
 import { BotModelChainEditor } from './BotModelChainEditor';
-import { BotContextWindowBudgetSetting } from './BotContextWindowBudgetSetting';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 import { BotCapabilitySettings } from './BotCapabilitySettings';
 import { BotMemorySettings } from './BotMemorySettings';
@@ -652,16 +651,6 @@ export function BotSettings({
                 {t('bots.model.openSettings')}
               </Button>
             </div>
-            {/* 这个伙伴的默认上下文窗口。其他电脑上跑的伙伴由那台电脑的目录与模型级上限说话，
-                本机渲染进程没有权威边界，所以只在本地伙伴上提供（不能拿本机目录冒充）。 */}
-            {!isRemote ? (
-              <BotContextWindowBudgetSetting
-                route={shownModelChain[0] ?? null}
-                value={capabilities.contextWindowBudget}
-                onChange={(next) => updateCapability('contextWindowBudget', next)}
-                disabled={!!invitationPending}
-              />
-            ) : null}
           </div>
         </section>
         {page === 'projects' && <BotProjectsSettings key={bot.id} botId={bot.id} />}

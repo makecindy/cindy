@@ -1,8 +1,9 @@
 /**
- * 伙伴设置 → 模型 →「上下文上限」。
+ * 「模型供应商 → 智能路由 → 伙伴的模型」里每个伙伴的「上下文上限」（2026-11-30 定案入口）。
  *
  * 伙伴的对话页没有上下文圆环，所以用户在这里给这个伙伴一个默认窗口；它的所有会话
  * （主任务 / 频道 / 私聊话题 / delegation）启动时都继承，单个任务的档位仍可覆盖。
+ * 伙伴抽屉的「模型」页保持只读（#12593）：那里只说现状并给「去设置」，编辑器只在这里。
  * 生效优先级（唯一口径，见 main 的 `sessionContextBudgetCore.ts`）：
  * 显式带值（远程 / IM / 定时任务）> 任务级已保存档位 > 伙伴级默认 > 模型级上限 / 目录默认。
  *
@@ -35,11 +36,14 @@ function positive(value: number | null | undefined): number | null {
 }
 
 export function BotContextWindowBudgetSetting({
+  title,
   route,
   value,
   onChange,
   disabled = false,
 }: {
+  /** 这一行的名称（伙伴名）；缺省用通用标题。 */
+  title?: string;
   /** 该伙伴当前主模型的路由；null = 还没定模型（不渲染）。 */
   route: BotModelRoute | null;
   /** 伙伴资料里已存的默认预算（`capabilities.contextWindowBudget`）。 */
@@ -124,7 +128,7 @@ export function BotContextWindowBudgetSetting({
   return (
     <SettingsCard>
       <SettingsRow
-        title={t('bots.model.contextWindow.title')}
+        title={title ?? t('bots.model.contextWindow.title')}
         hint={t('bots.model.contextWindow.hint')}
         wrap
         trailing={(

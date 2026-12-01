@@ -12,6 +12,7 @@ import {
   capabilitiesFollowingDefault,
   capabilitiesWithModelChain,
   createBuddyModelSaveQueue,
+  displayedModelChain,
 } from '@/features/bots/botModelChainPatch';
 import {
   isBotGlobalModelChainCustomized,
@@ -26,6 +27,7 @@ import { cloudRemoteBots, withoutShadowedBots } from '@/features/bots/companionC
 import { localBotSettingsTarget } from '@/features/bots/localBotSettingsTarget';
 import { useRemoteBots } from '@/features/bots/useRemoteBots';
 import { toast } from '@/lib/toast';
+import { BotContextWindowBudgetSetting } from '@/features/bots/BotContextWindowBudgetSetting';
 import { BuddyModelPanel } from './BuddyModelPanel';
 import { modelGroupsSettings } from './ModelGroupsSection.settings-search';
 
@@ -88,6 +90,25 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
           hiddenVendors={hiddenVendors}
           onNavigateToProviders={() => navigate('/settings?tab=providers')}
         />
+        {roster.length > 0 ? (
+          <div className="mt-3 flex min-w-0 flex-col gap-2">
+            <div className={GROUP_LABEL}>{t('modelGroups.buddies.contextWindow.title')}</div>
+            <div className={GROUP_LABEL}>{t('modelGroups.buddies.contextWindow.description')}</div>
+            {roster.map((bot) => (
+              <BotContextWindowBudgetSetting
+                key={bot.id}
+                title={bot.name}
+                route={displayedModelChain(bot.capabilities, defaultChain)[0] ?? null}
+                value={bot.capabilities.contextWindowBudget}
+                onChange={(next) => {
+                  void localBotSettingsTarget.profile
+                    .update(bot.id, { capabilities: { ...bot.capabilities, contextWindowBudget: next } })
+                    .catch(failed);
+                }}
+              />
+            ))}
+          </div>
+        ) : null}
         {devices.length > 0 ? (
           <div className="mt-3 flex min-w-0 flex-col gap-2">
             <div className={GROUP_LABEL}>{t('modelGroups.buddies.otherComputers')}</div>

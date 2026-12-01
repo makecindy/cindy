@@ -24727,7 +24727,11 @@
       "devicePageHint": "Choisissez parmi les modèles et routages intelligents utilisables sur cet ordinateur. Enregistré sur celui-ci.",
       "deviceDefaultReadOnly": "Mettez cet ordinateur à jour pour modifier ici son modèle par défaut.",
       "deviceUnavailable": "Impossible de lire les réglages des compagnons de cet ordinateur pour le moment. Vérifiez qu’il est en ligne, puis rouvrez.",
-      "deviceLoading": "Lecture des réglages de cet ordinateur…"
+      "deviceLoading": "Lecture des réglages de cet ordinateur…",
+      "contextWindow": {
+        "title": "Limite de fenêtre de contexte",
+        "description": "Fenêtre de contexte par défaut de ce buddy. Ses conversations en héritent ; une tâche peut toujours la remplacer."
+      }
     },
     "turnSwitch": {
       "preflightUnavailable": "Source actuelle indisponible ou quota épuisé ; bascule avant envoi",
