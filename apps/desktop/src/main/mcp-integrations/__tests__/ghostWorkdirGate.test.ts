@@ -21,6 +21,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AttachmentGrantDeps } from '../../cindy-brain/attachmentGrant';
+import { executePluginSettings, type AgentPluginOperation } from '../../cindy-brain/agentPluginManagement';
+import { GhostCardService } from '../../cindy-brain/cardService';
+import type { GhostPipeDispatcher } from '../../cindy-brain/pipeDispatcher';
 import type {
   GhostSetupEnsureRequest,
   GhostSetupEnsureResult,
@@ -127,6 +130,7 @@ const saveDepositMock = vi.fn(() => ({ ok: true, receipt: { token: 'save-ticket'
 const liveGrantStateMock = vi.fn();
 const alsSessionContextMock = vi.fn();
 const cardRegisterMock = vi.hoisted(() => vi.fn());
+const cardFinalizeMock = vi.hoisted(() => vi.fn<(callId: string) => boolean>(() => false));
 const resolvedAttachmentOrigins: Array<'user' | 'tool' | undefined> = [];
 
 vi.mock('electron', () => ({ app: { getPath: () => tmpUserData } }));
@@ -183,7 +187,7 @@ const findInstalledInstanceMock = vi.fn((id: string) =>
   listMock().find(ghost => installedGhostStoragePart(ghost as InstalledGhost) === id));
 const approvedReceiptMock = vi.fn<(...args: unknown[]) => { manifest: InstalledGhost["manifest"] } | null>(() => null);
 const activeSessionAvailableMock = vi.fn<(ghostId: string) => boolean>(() => true);
-const dispatchMock = vi.fn(async () => ({ ok: true as const, result: 'done' }));
+const dispatchMock = vi.fn<GhostPipeDispatcher['callGhostTool']>(async () => ({ ok: true, result: 'done' }));
 const setupAssessmentMock = vi.fn((_ghostId: string): GhostSetupAssessment => {
   void _ghostId;
   return {
@@ -225,8 +229,12 @@ vi.mock('../../cindy-brain/index.js', () => ({
   captureGhostMutationOwnerForMcp: captureMutationOwnerMock,
   acquireGhostMutationLeaseForMcp: acquireMutationLeaseMock,
   installOrUpdateLocalGhostPackageFromForge: forgeInstallPackageMock,
+  executeAgentPluginOperation: (ghost: InstalledGhost, request: AgentPluginOperation, current: () => boolean,
+    call = dispatchMock) => request.kind === 'settings'
+    ? executePluginSettings(ghost, request.operation, current, call)
+    : Promise.resolve({ ok: false }),
   getGhostPipeDispatcher: () => ({ callGhostTool: dispatchMock }),
-  getGhostCardService: () => ({ registerCall: cardRegisterMock, finalizeCall: () => null, isTurnEnd: () => false }),
+  getGhostCardService: () => ({ registerCall: cardRegisterMock, finalizeCall: cardFinalizeMock, isTurnEnd: () => false }),
   getGhostSetupAssessment: setupAssessmentMock,
   isGhostAvailableForActiveSession: activeSessionAvailableMock,
   getGhostHandoffStore: () => handoffHolder.store,
@@ -256,7 +264,9 @@ vi.mock('../../cindy-brain/ghostGrantConfirmBridge.js', () => ({
 vi.mock('../../cindy-brain/ghostLocalPathGrant.js', () => ({
   classifyLocalAttachmentPath: classifyLocalAttachmentPathMock,
 }));
-vi.mock('../../cindy-brain/cardService.js', () => ({ withCardToken: (r: unknown) => r }));
+vi.mock('../../cindy-brain/cardService.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../cindy-brain/cardService.js')>(), withCardToken: (r: unknown) => r,
+}));
 vi.mock('../../cindy-brain/forge.js', () => ({
   FORGE_GUIDE: 'guide',
   packGhostDir: packGhostDirMock,
@@ -4294,6 +4304,95 @@ describe('plugin page audience and shared tool execution', () => {
     setGhostDisabledForWorkdir(WORKDIR, grant.instance, true);
     expect(await call()).toMatchObject({ ok: false, errorCode: 'GHOST_DISABLED_IN_WORKDIR' });
     expect(dispatchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Unit, PR #14384: use the production settings gateway and strict call registry.
+// The dispatcher fixture only returns values when the capability lookup sees the
+// same local task and plugin, which the previous settings-only dispatcher skipped.
+describe('local plugin settings task authorization', () => {
+  const target = { ghostId: 'art', namespace: 'org-settings' };
+  const owner = { sessionId: 'settings-task', sessionInstanceId: 'settings-instance' };
+  const read = { action: 'get', key: 'digest' } as const;
+
+  function fixture() {
+    const ghost: InstalledGhost = {
+      ...manualOnlyGhost(), namespace: target.namespace, namespaceState: 'confirmed',
+      manifest: { ...manualOnlyGhost().manifest, id: target.ghostId, manual: undefined,
+        tools: [{ name: 'read_digest', description: 'Read' }, { name: 'write_digest', description: 'Update' }],
+        agentSettings: [{ key: 'digest', scope: 'device', readTool: 'read_digest', updateTool: 'write_digest' }],
+      },
+    };
+    listMock.mockReturnValue([ghost]);
+    const instance = installedGhostStoragePart(ghost);
+    const cards = new GhostCardService({
+      hasCardSlot: () => false, sanitize: () => ({ ok: true, html: '' }),
+      persist: async () => {}, broadcast: () => {},
+    });
+    cardRegisterMock.mockImplementation(cards.registerCall.bind(cards));
+    cardFinalizeMock.mockImplementation(cards.finalizeCall.bind(cards));
+    const deps = getCindyGhostsMcpDeps({ ...owner, agentKind: 'claude-code', workingDir: WORKDIR }, {
+      pluginDevices: {
+        getLocalDeviceId: () => 'test-device', deviceLabel: id => id,
+        captureCaller: () => () => {}, captureTarget: () => () => {},
+        invoke: async () => { throw new Error('Local settings must not use device transport'); },
+        withAccountAccess: (_sessionId, work) => work(),
+      },
+      getLiveSessionGrantState: liveGrantStateMock,
+    });
+    return { cards, instance, settings: deps.pluginSettings! };
+  }
+
+  afterEach(() => {
+    cardRegisterMock.mockReset();
+    cardFinalizeMock.mockReset();
+    dispatchMock.mockReset();
+  });
+
+  it.each(['get', 'update'] as const)('binds local %s to the approved task only while each plugin call runs', async action => {
+    const { cards, instance, settings } = fixture();
+    const seen: string[] = [];
+    const dispatch: GhostPipeDispatcher['callGhostTool'] = async ({ ghostId, callId, tool }) => {
+      const binding = callId ? cards.inFlightCallInfoOf(callId) : null;
+      if (!callId || binding?.ghostId !== instance || ghostId !== instance || binding.sessionId !== owner.sessionId ||
+          binding.sessionInstanceId !== owner.sessionInstanceId || binding.remoteHostId !== null) {
+        return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'No active task binding' };
+      }
+      for (const previous of seen) expect(cards.inFlightCallInfoOf(previous)).toBeNull();
+      seen.push(callId);
+      return { ok: true, result: tool === 'read_digest' ? { value: 'before', revision: 'r1' }
+        : { ok: true, value: 'after', revision: 'r2' } };
+    };
+    dispatchMock.mockImplementationOnce(dispatch).mockImplementationOnce(dispatch);
+    const operation = action === 'get' ? read : { action, key: 'digest', value: 'after', revision: 'r1' } as const;
+    await expect(settings(target, operation)).resolves.toMatchObject(action === 'get'
+      ? { ok: true, value: 'before', revision: 'r1' } : { ok: true, value: 'after', revision: 'r2' });
+    expect(new Set(seen).size).toBe(action === 'get' ? 1 : 2);
+    for (const id of seen) expect(cards.inFlightCallInfoOf(id)).toBeNull();
+  });
+
+  it('ends task authority on cancellation while the settings tool is still pending', async () => {
+    const { cards, settings } = fixture();
+    const stop = new AbortController();
+    let started!: (id: string | undefined) => void;
+    const dispatched = new Promise<string | undefined>(resolve => { started = resolve; });
+    let finish!: () => void;
+    const settled = new Promise<void>(resolve => { finish = resolve; });
+    dispatchMock.mockImplementationOnce(async request => {
+      started(request.callId);
+      await settled;
+      return { ok: true, result: { value: 'before', revision: 'r1' } };
+    });
+    const pending = settings(target, read, stop.signal);
+    try {
+      const id = await Promise.race([dispatched, pending.then(() => undefined)]);
+      expect(cards.inFlightCallInfoOf(id ?? '')).toMatchObject(owner);
+      stop.abort();
+      expect(cards.inFlightCallInfoOf(id!)).toBeNull();
+    } finally {
+      finish();
+      await pending;
+    }
   });
 });
 

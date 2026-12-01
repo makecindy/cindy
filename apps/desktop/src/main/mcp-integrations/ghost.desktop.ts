@@ -22,6 +22,8 @@ import { t } from '../i18n.desktop.js';
 import { openGithubSignIn, readGithubConnection } from '../git-context/githubSetupIpc.js';
 import { getInstanceConfig } from '../instance-runtime/config.js';
 import { createGhostGateway } from './ghost.js';
+import { executeAgentPluginOperation, observeLoadedPluginVersion } from '../cindy-brain/index.js';
+import { createRemotePluginAgent } from './remotePluginAgent.js';
 export type { GhostGrantLiveSessionState, CindyGhostsHostDeps } from './ghost.js';
 
 const gateway = createGhostGateway({
@@ -44,6 +46,9 @@ const gateway = createGhostGateway({
   // Only the managed cloud image ships the GitHub device login helper.
   connectGhostGithubAccount: (...args) => getInstanceConfig() ? connectGhostGithubAccount(...args) : Promise.resolve(null),
   getGhostManager: (...args) => getGhostManager(...args),
+  observeLoadedPluginVersion: (...args) => observeLoadedPluginVersion(...args),
+  executeAgentPluginOperation: (...args) => executeAgentPluginOperation(...args),
+  createRemotePluginAgent,
   listInstalledGhostsAsync: (...args) => listInstalledGhostsAsync(...args),
   getGhostPipeDispatcher: (...args) => getGhostPipeDispatcher(...args),
   getGhostSetupAssessment: (...args) => getGhostSetupAssessment(...args),
