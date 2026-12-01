@@ -564,7 +564,7 @@ import {
   updateGhostCardHeight,
   upsertGhostCard,
 } from './cardStoreDb.js';
-import { updateMessageContent } from '../localDb/ipc/messages.js';
+import { createMessage, updateMessageContent } from '../localDb/ipc/messages.js';
 import { runAssistantReplyHook } from './assistantReplyHook.js';
 
 import {
@@ -3825,6 +3825,7 @@ export function setPrPublishFallbackGoalActiveProvider(
  */
 function runGhostPrPublishFallback(sessionId: string, prs: readonly PrRef[]): void {
   const ownerStamp = getGhostOwnerPushStamp();
+  const ownerScope = captureDataOwnerBroadcastScope();
   const isCurrent = () =>
     isGhostOwnerStampCurrent(ownerStamp) && !isAppSessionBoundaryPending();
   void runPublishedPrCardFallback(
@@ -3885,8 +3886,47 @@ function runGhostPrPublishFallback(sessionId: string, prs: readonly PrRef[]): vo
           remoteHostId: null,
         });
       },
-      finalizeCardCall: (callId) => {
-        getGhostCardService().finalizeCall(callId);
+      finalizeCardCall: (callId) => getGhostCardService().finalizeCall(callId),
+      anchorFallbackCard: async ({ sessionId: sid, callId, repo, prNumber, result }) => {
+        if (!isCurrent()) return;
+        await getGhostCardService().flushWrites();
+        if (!isCurrent()) return;
+        const row = await getSessionRowSnapshot(sid);
+        if (!row || !isCurrent()) return;
+        const toolUseId = `pr-fallback-${callId}`;
+        const now = Date.now();
+        await createMessage(
+          sid,
+          {
+            clientId: `pr-fallback-use-${callId}`,
+            role: 'tool_use',
+            toolUseId,
+            content: {
+              toolUseId,
+              toolName: 'mcp:cindy:ghost_call',
+              input: {
+                ghost_id: CINDY_GITHUB_GHOST_ID,
+                namespace: null,
+                tool: CINDY_GITHUB_PR_CARD_TOOL,
+                args: { repo, pr: String(prNumber), published: true },
+              },
+            },
+            createdAt: now,
+          },
+          { shouldBroadcast: isCurrent, broadcastOwnerScope: ownerScope },
+        );
+        if (!isCurrent()) return;
+        await createMessage(
+          sid,
+          {
+            clientId: `pr-fallback-result-${callId}`,
+            role: 'tool_result',
+            toolUseId,
+            content: JSON.stringify({ ok: true, result, xdt_card_id: callId }),
+            createdAt: now + 1,
+          },
+          { shouldBroadcast: isCurrent, broadcastOwnerScope: ownerScope },
+        );
       },
       callPrCard: ({ instanceId, callId, sessionId: sid, args }) =>
         getGhostPipeDispatcher().callGhostTool({

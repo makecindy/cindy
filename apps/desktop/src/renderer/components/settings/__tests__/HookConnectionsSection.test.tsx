@@ -2049,7 +2049,7 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     expect(ipc.providerBindRevoke).not.toHaveBeenCalled();
   });
 
-  it('官方 Telegram 卡不再有「新对话配置」, 绑定后显示回应与引用设置，隐藏群参与模式', async () => {
+  it('官方 Telegram 卡不再有「新对话配置」, 绑定后回应与引用设置收在「更多设置」里，隐藏群参与模式', async () => {
     ipc.get.mockResolvedValue({
       hook: {
         ...BASE_HOOK,
@@ -2078,6 +2078,9 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
 
     render(<HookConnectionsSection />);
     await expandChannelCard(TELEGRAM_CARD);
+    // 不常改的设置默认收起(2026-11-30 主人: 官方那堆展开的设置收起来), 点「更多设置」才出现。
+    expect(screen.queryByTestId('telegram-behavior')).toBeNull();
+    fireEvent.click(screen.getByText('settings.imBot.sections.more').closest('button')!);
     expect(screen.getByTestId('telegram-behavior').getAttribute('data-binding-id')).toBe(
       'binding-settings',
     );

@@ -7706,7 +7706,8 @@
           "wechat": "掃碼連線你的個人微信",
           "personal": "用你自己建立的機器人"
         },
-        "companionDedicated": "夥伴專屬：{{names}}"
+        "companionDedicated": "夥伴專屬：{{names}}",
+        "companionBot": "夥伴專屬機器人"
       },
       "apps": {
         "telegram": "Telegram",
@@ -7727,9 +7728,14 @@
         "personalSetupHint": {
           "telegram": "在 BotFather 建立機器人，填入權杖和你的使用者 ID。",
           "discord": "在 Discord 開發者後台建立機器人，填入權杖。",
-          "feishu": "在飛書或 Lark 開放平台建立應用，填入 App ID 和 App Secret。"
+          "feishu": "在飛書或 Lark 開放平台建立應用，填入 App ID 和 App Secret。",
+          "wechat": "掃碼連接你的個人微信。",
+          "wecom": "在企業微信管理後台建立智慧機器人，填入 Bot ID 和 Secret。",
+          "dingtalk": "在釘釘開放平台建立機器人應用，填入 Client ID 和 Client Secret。"
         },
-        "officialHint": "無需自建應用，直接連接你的 Cindy 帳號。"
+        "officialHint": "無需自建應用，直接連接你的 Cindy 帳號。",
+        "added": "已新增",
+        "personalOnlyOne": "每個平台暫時只能連一個自己的機器人。想再加，可以在夥伴的「訊息平台」裡給夥伴新增。"
       },
       "rows": {
         "model": "模型",
@@ -7762,7 +7768,14 @@
         "projectModel": "模型與權限",
         "projectModelHint": "在「專案與模型」裡統一修改",
         "projectModelFollow": "跟隨「{{name}}」",
-        "groupReplyHint": "控制機器人在群組裡僅 @ 時回覆或全部回應"
+        "groupReplyHint": "控制機器人在群組裡僅 @ 時回覆或全部回應",
+        "permission": "權限",
+        "projectDefaultModel": "專案預設模型",
+        "followProjectField": "{{field}} · 跟隨專案",
+        "defaultsProjectHint": "新任務放進「{{name}}」，模型和權限跟隨它在「專案與模型」裡的設定。某個群組或私訊要用別的，在下面單獨改。",
+        "defaultsDialogueHint": "新任務放在機器人自己的對話目錄，用這裡的模型和權限。某個群組或私訊要用別的，在下面單獨改。",
+        "groupPermission": "群組裡新建任務的權限",
+        "groupPermissionHint": "群組裡 @ 機器人開新話題、發 /new 時用的權限"
       },
       "chats": {
         "title": "群組",
@@ -7852,12 +7865,33 @@
         },
         "statusCustom": "已單獨設定",
         "shownHint": "已顯示前 {{shown}} / {{total}} 個，輸入名稱可篩選。",
-        "fieldsNote": "更換專案、模型或權限後，群組裡下一次新建任務時生效，進行中的任務不會被移走。"
+        "fieldsNote": "更換專案、模型或權限後，群組裡下一次新建任務時生效，進行中的任務不會被移走。",
+        "dm": {
+          "name": "私訊",
+          "kind": "所有私訊"
+        }
       },
       "companionBots": {
         "title": "夥伴專屬機器人",
         "description": "這些機器人在夥伴設定裡單獨配置，升級前已配好的會繼續正常運作。",
         "manage": "去管理"
+      },
+      "sections": {
+        "defaults": "新任務預設",
+        "defaultsHint": "收到訊息開新任務時用這些設定。",
+        "chats": "群組和私訊",
+        "chatsHint": "點開某一行可以單獨設定專案、模型和權限，沒單獨設定的跟隨上面的預設。",
+        "more": "更多設定",
+        "connection": "連線"
+      },
+      "bots": {
+        "title": "機器人",
+        "description": "點開一個機器人，設定它收到訊息後怎麼處理。",
+        "add": "新增機器人",
+        "emptyTitle": "還沒有機器人",
+        "emptyDescription": "選一種方式連上，之後還可以再加。",
+        "addTitle": "新增機器人",
+        "officialBadge": "官方"
       }
     },
     "shortcuts": {
@@ -12428,7 +12462,6 @@
       "unavailableTitle": "這個群聊已無法使用",
       "unavailableDescription": "它可能已被刪除。返回夥伴頁可以開啟其他群聊和夥伴。",
       "sidebar": {
-        "threadReply": "話題回覆",
         "title": "群聊",
         "empty": "還沒有訊息",
         "preview": "{{name}}：{{text}}",
@@ -12878,6 +12911,8 @@
         "inviteLink": "邀請連結",
         "pasteLink": "貼上邀請連結…",
         "invitedBy": "{{name}} 邀請你加入",
+        "publicGroup": "公開群：任何人都能憑這個連結加入",
+        "publicAddressHint": "這是本群的公開地址，所有成員分享的都是同一個連結。",
         "copyLink": "複製邀請連結",
         "copied": "已複製邀請連結",
         "createLink": "產生邀請連結",
@@ -16244,7 +16279,23 @@
         "choice": "請選擇列出的選項。",
         "tooShort": "請至少輸入 {{count}} 個字元。",
         "tooLong": "請最多輸入 {{count}} 個字元。"
-      }
+      },
+      "pendingOverviewTitle": "待回答（{{count}}）",
+      "questionStepsAria": "問題列表",
+      "answeredByCollaborator": "由其他成員回答",
+      "answeredByCollaboratorNamed": "由 {{name}} 回答",
+      "partiallyAnswered": "部分已答（{{answered}}/{{total}}）",
+      "answerAsFollowUp": "補答",
+      "cancelFollowUp": "取消",
+      "sendFollowUp": "傳送補答",
+      "followUpDisclaimer": "原問題已過期，提交後將附帶原題作為新訊息傳送，由 Agent 核對是否仍適用。",
+      "answeredByOwner": "由房主回答",
+      "closeAll": "全部關閉",
+      "jumpToSourceImages": "查看對應圖片",
+      "jumpToSourceContext": "定位原位置",
+      "followedUpBelow": "已在下方補答",
+      "followUpSending": "補答傳送中…",
+      "addFollowUp": "繼續補充"
     },
     "planReviewBubble": {
       "title": "計劃審閱",

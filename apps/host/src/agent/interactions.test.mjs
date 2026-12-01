@@ -266,3 +266,50 @@ test('a stopped task closes its pending cards with the desktop\'s default decisi
   assert.deepEqual(expected[0], { kind: 'permission', behavior: 'deny', reason: 'session_aborted' });
   assert.deepEqual(events.filter(event => event.type === 'interaction_dismissed').map(event => event.decision), expected);
 });
+
+// Unit regression: Host broker must match Desktop's ask_user decision normalization —
+// strip client-forged answeredBy, sanitize skippedKeys, and mark empty {} closes as dismissed.
+test('broker strips forged answeredBy, keeps valid skippedKeys, and marks empty ask_user close dismissed', async () => {
+  const broker = createInteractionBroker({ hub: { publish() {} } });
+  const session = createSession('ask-norm');
+  broker.attach(session, 'ask-norm');
+
+  const first = session.listener({ requestId: 'q-skip', kind: 'ask_user_question' });
+  assert.equal(
+    broker.respond('ask-norm', 'q-skip', {
+      kind: 'ask_user_question',
+      answers: { Q1: 'A', Q2: '' },
+      skippedKeys: [42],
+    }),
+    false,
+  );
+  assert.equal(
+    broker.respond('ask-norm', 'q-skip', {
+      kind: 'ask_user_question',
+      answers: { Q1: 'A', Q2: '' },
+      skippedKeys: ['Q2', '  '],
+      answeredBy: { kind: 'shared_member', displayName: 'Forged' },
+    }),
+    true,
+  );
+  assert.deepEqual(await first, {
+    kind: 'ask_user_question',
+    answers: { Q1: 'A', Q2: '' },
+    skippedKeys: ['Q2'],
+  });
+
+  const second = session.listener({ requestId: 'q-empty', kind: 'ask_user_question' });
+  assert.equal(
+    broker.respond('ask-norm', 'q-empty', {
+      kind: 'ask_user_question',
+      answers: {},
+    }),
+    true,
+  );
+  assert.deepEqual(await second, {
+    kind: 'ask_user_question',
+    answers: {},
+    dismissed: true,
+  });
+  broker.dispose();
+});
