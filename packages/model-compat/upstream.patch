@@ -2036,7 +2036,7 @@
 
  export interface RoutedNamespaceToolIdentity {
    namespace: string;
-@@ -107,22 +107,46 @@
+@@ -107,22 +107,50 @@
  /** Two distinct logical tools would occupy one wire name; the caller maps this to a 400. */
  export class NamespaceToolCollisionError extends Error {}
 
@@ -2056,7 +2056,11 @@
 +    const name = wireToolInnerName(tool);
 +    if (isPlainObject(tool) && tool.type !== "namespace" && isRepresentableName(name)) reserved.add(name);
 +    const parsed = parseNamespaceGroup(tool);
-+    if (parsed) for (const child of parsed.children) reserved.add(loweredWireName(parsed.namespace, child.name as string));
++    if (parsed) for (const child of parsed.children) {
++      // Bare tool_choice references can name a child by its original logical name.
++      reserved.add(child.name as string);
++      reserved.add(loweredWireName(parsed.namespace, child.name as string));
++    }
 +  }
 
    for (const group of groups) {
@@ -2088,7 +2092,7 @@
        }
      }
    }
-@@ -134,18 +158,29 @@
+@@ -134,18 +162,29 @@
        for (const child of parsed.children) {
          const childName = child.name as string;
          const identity = loweredIdentity(parsed.namespace, childName);
@@ -2123,7 +2127,7 @@
          if (parsed.namespace !== BUILTIN_FUNCTIONS_NAMESPACE) {
            // A child declared `custom` stays custom; everything else lowers to a
            // function, which is how `buildTools` flattens it upstream.
-@@ -192,12 +227,13 @@
+@@ -192,12 +231,13 @@
        }
        continue;
      }
@@ -2140,7 +2144,7 @@
      }
      rewritten.push(tool);
    }
-@@ -344,13 +380,16 @@
+@@ -344,13 +384,16 @@
  export function rewriteRoutedNamespaceToolsForUpstream(
    body: unknown,
    convertedCustomToolNames?: ReadonlySet<string>,
@@ -2159,7 +2163,7 @@
 
    // Deliberately not gated on the plan being non-empty: a turn whose catalog is absent can still
    // replay call items carrying a private `namespace`.
-@@ -392,17 +431,20 @@
+@@ -392,17 +435,20 @@
        ...(toolChoice !== body.tool_choice ? { tool_choice: toolChoice } : {}),
      },
      aliases,
@@ -2181,7 +2185,7 @@
        changed ||= result.changed;
        return result.value;
      });
-@@ -413,7 +455,7 @@
+@@ -413,7 +459,7 @@
    let changed = false;
    const restored: Record<string, unknown> = {};
    for (const [key, entry] of Object.entries(value)) {
@@ -2190,7 +2194,7 @@
      restored[key] = result.value;
      changed ||= result.changed;
    }
-@@ -421,6 +463,9 @@
+@@ -421,6 +467,9 @@
    if (
      (value.type === "function_call" || value.type === "custom_tool_call")
      && typeof value.name === "string"

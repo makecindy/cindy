@@ -90,7 +90,7 @@
       "source": "src/responses/namespace-tool-compat.ts",
       "target": "src/upstream/responses/namespace-tool-compat.ts",
       "upstreamSha256": "29ab7614e0757cde8bf81ad86da407afc8cb6d05027da22375fcca9a95de63b0",
-      "portedSha256": "e025936de1a57b417416d822d35fe3e51044f9566d7e101a906aa868ce2f4f05"
+      "portedSha256": "310c360bb72dbb5bc4510eace6e898b204308acedaaab64791926254a96441e4"
     },
     {
       "source": "src/responses/tool-groups.ts",

@@ -122,7 +122,11 @@ function buildRewritePlan(groups: readonly unknown[][], disambiguate: boolean): 
     const name = wireToolInnerName(tool);
     if (isPlainObject(tool) && tool.type !== "namespace" && isRepresentableName(name)) reserved.add(name);
     const parsed = parseNamespaceGroup(tool);
-    if (parsed) for (const child of parsed.children) reserved.add(loweredWireName(parsed.namespace, child.name as string));
+    if (parsed) for (const child of parsed.children) {
+      // Bare tool_choice references can name a child by its original logical name.
+      reserved.add(child.name as string);
+      reserved.add(loweredWireName(parsed.namespace, child.name as string));
+    }
   }
 
   for (const group of groups) {

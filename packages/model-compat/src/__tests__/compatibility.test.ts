@@ -176,6 +176,33 @@ describe('request-owned Responses compatibility', () => {
     }
   });
 
+  // #14563 review, unit: a generated suffix must not capture a child's logical
+  // selector. Existing reservation cases only cover top-level names. Exercise
+  // the production adapter with bare a__b, a.b and a.a__b_2, including inline catalogs.
+  it.each(['function', 'custom'])('reserves namespace child logical names for %s selectors', kind => {
+    for (const inline of [false, true]) for (const allowed of [false, true]) {
+      const bare = { type: 'function', name: 'a__b' };
+      const first = { type: 'namespace', name: 'a', tools: [{ type: kind, name: 'b' }] };
+      const second = { type: 'namespace', name: 'a', tools: [{ type: kind, name: 'a__b_2' }] };
+      const selector = { type: kind, name: 'a__b_2' };
+      const prepared = prepareResponsesCompatibility({
+        tools: inline ? [bare, first] : [bare, first, second],
+        ...(inline ? { input: [{ type: 'additional_tools', tools: [second] }] } : {}),
+        tool_choice: allowed ? { type: 'allowed_tools', tools: [selector] } : selector,
+      }, { namespaceTools: 'functions', customTools: 'functions' });
+      const body = prepared.body as { tools: Array<{ name: string }>; tool_choice: unknown };
+      const selected = { type: 'function', name: 'a__a__b_2' };
+      expect(body.tool_choice).toEqual(allowed ? { type: 'allowed_tools', tools: [selected] } : selected);
+      expect(body.tools[1]!.name).toBe('a__b_3');
+      const restored = JSON.parse(prepared.restoreJson(JSON.stringify({ output: [
+        { type: 'function_call', name: 'a__a__b_2', arguments: '{"input":"task"}' },
+      ] })));
+      expect(restored.output[0]).toMatchObject({
+        type: kind === 'custom' ? 'custom_tool_call' : 'function_call', namespace: 'a', name: 'a__b_2',
+      });
+    }
+  });
+
   // #14563 review, unit: nested Chat-shaped declarations are accepted by the
   // production catalog readers, but were missing from namespace alias reservation.
   it('reserves nested function names across inline catalogs and declaration order', () => {
@@ -290,9 +317,8 @@ describe('request-owned Responses compatibility', () => {
     expect(restored.some(event => event.type === 'response.function_call_arguments.delta')).toBe(false);
   });
 
-  // A qualified alias can also be a real declaration's original coordinate.
-  // That explicit identity must win; only the unqualified wire alias is custom.
-  it.each(['json', 'sse'])('preserves declared qualified identities that resemble another tool alias (%s)', format => {
+  // Explicit original identities remain distinct from allocated custom aliases.
+  it.each(['json', 'sse'])('preserves declared qualified identities beside allocated custom aliases (%s)', format => {
     const prepared = prepareResponsesCompatibility({ tools: [
       { type: 'function', name: 'a__b' },
       { type: 'namespace', name: 'a', tools: [
@@ -300,7 +326,8 @@ describe('request-owned Responses compatibility', () => {
       ] },
     ] }, { namespaceTools: 'functions', customTools: 'functions' });
     const original = { type: 'function_call', namespace: 'a', name: 'a__b_2', arguments: '{}' };
-    const output = [original, { type: 'function_call', name: 'a__b_2', arguments: '{"input":"task"}' }];
+    const wireName = (prepared.body as { tools: Array<{ name: string }> }).tools[1]!.name;
+    const output = [original, { type: 'function_call', name: wireName, arguments: '{"input":"task"}' }];
     const restored = format === 'json'
       ? JSON.parse(prepared.restoreJson(JSON.stringify({ output }))).output
       : JSON.parse(prepared.createStreamRewrite()(`data: ${JSON.stringify({ type: 'response.completed', response: { output } })}`)[0]!.slice(6)).response.output;
