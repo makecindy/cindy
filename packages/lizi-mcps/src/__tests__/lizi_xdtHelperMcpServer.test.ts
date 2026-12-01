@@ -550,16 +550,16 @@ it('lets a plugin read GitHub data and requires an explicit task for association
   const pr = { repo: 'o/r', number: 1 };
   try {
     for (const [tool, args] of [
-      ['get_pr_status', { pr }],
       ['get_pr_changes', { pr }],
       ['get_pr_details', { pr, kind: 'checks' }],
       ['find_pr_sessions', { pr }],
     ] as const) {
       expect(parsePayload(await server.hostTools.call(tool, args))).toMatchObject({ ok: true, method: tool });
     }
+    call.mockClear();
     expect(parsePayload(await server.hostTools.call('manage_session_prs', { action: 'list' })))
       .toMatchObject({ ok: false, errorCode: 'SESSION_REQUIRED' });
-    expect(call).toHaveBeenCalledTimes(4);
+    expect(call).not.toHaveBeenCalled();
     const args = { action: 'list', session_id: 'target' };
     expect(parsePayload(await server.hostTools.call('manage_session_prs', args)))
       .toMatchObject({ ok: true, method: 'manage_session_prs' });

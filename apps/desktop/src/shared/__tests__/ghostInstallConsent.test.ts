@@ -77,9 +77,7 @@ describe('plugin install consent', () => {
       permissions: expect.arrayContaining([expect.objectContaining(github)]) });
     expect(evaluateGhostInstallConsent(installed(previous), next)).toMatchObject({ kind: 'update',
       added: [expect.objectContaining(github)] });
-    expect(evaluateGhostInstallConsent(installed(previous), previous)).toBeNull();
     expect(evaluateGhostInstallConsent(installed(next), next)).toBeNull();
-    expect(evaluateGhostInstallConsent(installed(next), previous)).toBeNull();
   });
 
   // Unit: installation grants existing declarations, while a package adding

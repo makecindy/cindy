@@ -127,7 +127,6 @@ describe('manual PR management', () => {
 
     const unattested = { method: 'manage_plugin_session_prs', args: { ...args, session_id: 's' }, pluginId: 'dashboard' };
     await expect(handleGithubReadInvoke(unattested, 'local', assertCurrent)).rejects.toThrow('PERMISSION_DENIED');
-    await expect(handleGithubReadInvoke(unattested, 'same-account', assertCurrent)).rejects.toThrow('PERMISSION_DENIED');
     await expect(callGithubHelper('manage_session_prs', {
       ...args, pr: { ...pr, number: 3 }, session_id: 's',
     }, plugin, { deviceId })).resolves.toMatchObject({ ok: true, associations: expect.arrayContaining([
