@@ -232,8 +232,9 @@ it('never takes credentials and leaves browser sign-in and folder choosing to th
 });
 
 it('offers only the pages whose operations the host implements', () => {
-  expect([...remoteBotSettingsPages(new Set(ALL_OPS))].sort()).toEqual(['capabilities', 'channels', 'history', 'memory', 'model', 'personality', 'profile', 'voice']);
-  expect([...remoteBotSettingsPages(new Set<BotSettingsOp>(['caps', 'profile.get', 'profile.update']))].sort()).toEqual(['personality', 'profile']);
+  // Wallpaper is stored locally in this Desktop profile, so it is always available for remote buddies.
+  expect([...remoteBotSettingsPages(new Set(ALL_OPS))].sort()).toEqual(['capabilities', 'channels', 'history', 'memory', 'model', 'personality', 'profile', 'voice', 'wallpaper']);
+  expect([...remoteBotSettingsPages(new Set<BotSettingsOp>(['caps', 'profile.get', 'profile.update']))].sort()).toEqual(['personality', 'profile', 'wallpaper']);
   // The Home folder is a path on the teammate's computer: no remote host ever offers it.
   expect(remoteBotSettingsPages(new Set(ALL_OPS)).has('advanced')).toBe(false);
 });

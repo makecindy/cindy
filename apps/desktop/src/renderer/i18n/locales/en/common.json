@@ -13860,6 +13860,13 @@
       "toggle": "Turn on “{{name}}”",
       "manage": "Manage in Automations",
       "create": "Create in Automations"
+    },
+    "wallpaper": {
+      "title": "Wallpaper",
+      "description": "Applies to the whole app while viewing this buddy. Follows the app wallpaper unless customized.",
+      "aria": "Buddy wallpaper selection",
+      "followApp": "Follow app",
+      "followAppHint": "Currently following app wallpaper: {{name}}"
     }
   },
   "common": {

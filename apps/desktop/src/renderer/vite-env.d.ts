@@ -1325,6 +1325,26 @@ interface ElectronAPI {
       callback: (settings: import('../shared/appearanceSettings').AppearanceSettings) => void,
     ) => () => void;
   };
+  companionWallpapers?: {
+    getSync: () => import('../shared/companionWallpapers').CompanionWallpaperMap;
+    get: () => Promise<import('../shared/companionWallpapers').CompanionWallpaperMap>;
+    setPatch: (
+      key: string,
+      patch: import('../shared/companionWallpapers').CompanionWallpaperPatch,
+    ) => Promise<import('../shared/companionWallpapers').CompanionWallpaperMap>;
+    reset: (
+      key: string,
+    ) => Promise<import('../shared/companionWallpapers').CompanionWallpaperMap>;
+    importWallpaper: (
+      key: string,
+    ) => Promise<import('../shared/companionWallpapers').CompanionWallpaperMap | null>;
+    removeWallpaper: (
+      key: string,
+    ) => Promise<import('../shared/companionWallpapers').CompanionWallpaperMap>;
+    onChanged: (
+      callback: (map: import('../shared/companionWallpapers').CompanionWallpaperMap) => void,
+    ) => () => void;
+  };
   onApplicationMenuCommand: (callback: (command: ApplicationMenuCommand) => void) => () => void;
   setApplicationMenuLocale: (locale: ApplicationMenuLocale) => Promise<{ ok: true }>;
   setClassicalReplyStyle: (style: string) => Promise<{ ok: true }>;

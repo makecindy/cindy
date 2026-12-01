@@ -381,6 +381,17 @@ export function createBotLifecycleService(deps: BotLifecycleServiceDeps) {
       log.warn('remove teammate project from project list failed', { botId: request.botId, error: String(cause) });
     }
 
+    try {
+      const [{ deleteCompanionWallpaper }, { broadcastCompanionWallpapers }] = await Promise.all([
+        import('../custom-wallpaper.js'),
+        import('../appearance-settings-ipc.js'),
+      ]);
+      const nextWallpapers = await deleteCompanionWallpaper(request.botId);
+      if (nextWallpapers) broadcastCompanionWallpapers(nextWallpapers);
+    } catch (cause) {
+      log.warn('remove companion wallpaper failed', { botId: request.botId, error: String(cause) });
+    }
+
     const result = lifecycleResult(request.botId, 'delete', 'deleted', {
       sessions: sessionIds.length + projectSessionIds.length,
     }, [...preparationWarnings, ...closed.warnings]);

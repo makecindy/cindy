@@ -13971,6 +13971,13 @@
       "toggle": "Activer « {{name}} »",
       "manage": "Gérer dans Automatisations",
       "create": "Créer dans Automatisations"
+    },
+    "wallpaper": {
+      "title": "Fond d'écran",
+      "description": "S'applique à toute l'application lorsque vous consultez cet ami. Suit le fond d'écran de l'application sauf personnalisation.",
+      "aria": "Sélection du fond d'écran de l'ami",
+      "followApp": "Suivre l'app",
+      "followAppHint": "Suit actuellement le fond d'écran de l'application : {{name}}"
     }
   },
   "common": {

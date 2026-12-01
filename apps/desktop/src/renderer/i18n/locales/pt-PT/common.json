@@ -13971,6 +13971,13 @@
       "toggle": "Ativar «{{name}}»",
       "manage": "Gerir em Automatizações",
       "create": "Criar em Automatizações"
+    },
+    "wallpaper": {
+      "title": "Imagem de fundo",
+      "description": "Aplica-se a toda a aplicação enquanto vê este amigo. Segue a imagem de fundo da aplicação, salvo personalização.",
+      "aria": "Seleção de imagem de fundo do amigo",
+      "followApp": "Seguir aplicação",
+      "followAppHint": "Atualmente a seguir a imagem de fundo da aplicação: {{name}}"
     }
   },
   "common": {

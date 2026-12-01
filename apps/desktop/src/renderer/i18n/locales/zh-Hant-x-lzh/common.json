@@ -13809,6 +13809,13 @@
       "toggle": "啟「{{name}}」",
       "manage": "於自運之頁管理",
       "create": "往自運之頁新建"
+    },
+    "wallpaper": {
+      "title": "桌布",
+      "description": "入此同伴時，全應用易為此桌布；未另設則從應用桌布。",
+      "aria": "同伴桌布之擇",
+      "followApp": "從應用",
+      "followAppHint": "今從應用桌布：{{name}}"
     }
   },
   "common": {

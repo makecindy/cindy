@@ -169,7 +169,8 @@ const hostOnly = () => Promise.reject(createIpcError('PRECONDITION_FAILED', 'Thi
 /** Pages the host can serve, from the operations it implements. */
 export function remoteBotSettingsPages(ops: ReadonlySet<BotSettingsOp>): Set<string> {
   const has = (...needed: BotSettingsOp[]) => needed.every((op) => ops.has(op));
-  const pages = new Set<string>();
+  // Wallpaper is a client-local preference on this computer, available for every buddy.
+  const pages = new Set<string>(['wallpaper']);
   if (has('profile.get', 'profile.update')) {
     pages.add('profile');
     pages.add('personality');

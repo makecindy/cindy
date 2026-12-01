@@ -1,9 +1,10 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import { matchPath, useBlocker, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
+import { cn } from '@/lib/utils';
 
 import { BotPronounProvider, useBotTranslation } from './botPronounContext';
 import { BotSettings } from './BotsHomeView';
@@ -50,11 +51,15 @@ export function BotSettingsDrawer() {
 
   const requestedPage = searchParams.get('settingsPage');
   const initialPage = requestedPage === 'memory' || requestedPage === 'capabilities' ? requestedPage : 'home';
-  // 「模型」「语音」「消息平台」可直接深链；远程伙伴同样，所在电脑不支持的页会回到设置首页。
+  // 「模型」「语音」「消息平台」「壁纸」可直接深链；远程伙伴同样，所在电脑不支持的页会回到设置首页。
   const localInitialPage =
-    requestedPage === 'model' || requestedPage === 'voice' || requestedPage === 'channels'
+    requestedPage === 'model' ||
+    requestedPage === 'voice' ||
+    requestedPage === 'channels' ||
+    requestedPage === 'wallpaper'
       ? requestedPage
       : initialPage;
+  const [wallpaperPreviewOpen, setWallpaperPreviewOpen] = useState(false);
   const allowNavigation = useRef(false);
   const pendingGuard = useRef<Promise<boolean> | null>(null);
   const beforeCloseRef = useRef<(() => Promise<boolean>) | null>(null);
@@ -138,15 +143,24 @@ export function BotSettingsDrawer() {
   return (
     <Dialog.Root open={open} onOpenChange={(next) => !next && close()}>
       <Dialog.Portal>
-        {/* Keep portaled controls inside the overlay’s React tree so its scroll lock allows them. */}
-        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal">
+        {/* Keep portaled controls inside the overlay’s React tree so its scroll lock allows them.
+            Drop scrim blur/dimming while editing wallpaper so live changes across the app are clear. */}
+        <Dialog.Overlay
+          className={cn(
+            'fixed inset-0 z-modal',
+            wallpaperPreviewOpen ? 'bg-transparent' : 'modal-scrim',
+          )}
+        >
           <Dialog.Content
             aria-describedby={undefined}
             // CJK IME: Escape during composition only cancels the candidate.
             onEscapeKeyDown={(event) => {
               if (event.isComposing || event.keyCode === 229) event.preventDefault();
             }}
-            className="fixed inset-y-0 right-0 z-float flex w-full max-w-md flex-col border-l border-[var(--border-default)] bg-[var(--surface)] outline-none"
+            className={cn(
+              'fixed inset-y-0 right-0 z-float flex w-full max-w-md flex-col border-l border-[var(--border-default)] bg-[var(--surface)] outline-none',
+              wallpaperPreviewOpen && 'shadow-[shadow:var(--shadow-menu)]',
+            )}
             // The header shares the window title strip; without no-drag the page's drag
             // regions underneath swallow the close button's clicks (see windowDrag.tsx).
             style={WINDOW_NO_DRAG_STYLE}
@@ -174,6 +188,7 @@ export function BotSettingsDrawer() {
                 controlOff={homeControlOff(cloudCompanionAt(cloud, remoteBot.deviceId, remoteBot.id) ?? undefined, devices)}
                 initialPage={localInitialPage}
                 beforeCloseRef={beforeCloseRef}
+                onWallpaperPageChange={setWallpaperPreviewOpen}
                 onBack={performClose}
                 onDeleted={() => {
                   allowNavigation.current = true;
@@ -186,6 +201,7 @@ export function BotSettingsDrawer() {
                   key={`${bot.id}:${open}:${localInitialPage}`}
                   initialPage={localInitialPage}
                   beforeCloseRef={beforeCloseRef}
+                  onWallpaperPageChange={setWallpaperPreviewOpen}
                   bot={bot}
                   onBack={performClose}
                   onOpenSession={(sessionId, searchJump) => {

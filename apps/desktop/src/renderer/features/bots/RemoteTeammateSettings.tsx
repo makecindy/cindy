@@ -24,8 +24,9 @@ interface Props {
   bot: RemoteBot;
   /** The home is online but cannot be controlled; this never makes it callable. */
   controlOff?: boolean;
-  initialPage?: 'home' | 'memory' | 'capabilities' | 'model' | 'voice' | 'channels';
+  initialPage?: 'home' | 'memory' | 'capabilities' | 'model' | 'voice' | 'channels' | 'wallpaper';
   beforeCloseRef: MutableRefObject<(() => Promise<boolean>) | null>;
+  onWallpaperPageChange?: (active: boolean) => void;
   onBack: () => void;
   onDeleted: () => void;
 }
@@ -105,7 +106,7 @@ function RemoteTeammateSettingsContent(props: Props) {
   );
 }
 
-function RemoteSettingsPages({ bot, ops, initialPage: requestedPage = 'home', beforeCloseRef, onBack, offlineDescription }: Props & { ops: ReadonlySet<BotSettingsOp>; offlineDescription: string }) {
+function RemoteSettingsPages({ bot, ops, initialPage: requestedPage = 'home', beforeCloseRef, onWallpaperPageChange, onBack, offlineDescription }: Props & { ops: ReadonlySet<BotSettingsOp>; offlineDescription: string }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const online = useRef(bot.online);
@@ -190,6 +191,7 @@ function RemoteSettingsPages({ bot, ops, initialPage: requestedPage = 'home', be
             key={`${bot.deviceId}:${bot.id}:${initialPage}`}
             initialPage={initialPage}
             beforeCloseRef={beforeCloseRef}
+            onWallpaperPageChange={onWallpaperPageChange}
             bot={profile}
             onBack={onBack}
             onOpenSession={onOpenSession}

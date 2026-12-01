@@ -1,6 +1,7 @@
 import { useNavigationState, useRoute } from 'expo-router/react-navigation';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
-import { useWallpaper } from '@/theme/wallpaper';
+import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
+import { companionWallpaperKey, useWallpaper } from '@/theme/wallpaper';
 import { ProjectSettingsSheet } from '@/session/ProjectSettingsSheet';
 import { useRemoteProjectAliases } from '@/session/remoteProjectAliases';
 import { projectAliasComparisonKey, projectDirectoryName } from '@cindy/maker-shared/project-alias-sync';
@@ -6711,6 +6712,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, () => { void loadEarlierMessages(); });
   // Task links and notifications carry no teammate resource; the cached roster row supplies name and avatar.
   const companionDisplay = useCompanionDisplayResource(deviceId, sessionId, companionResource, companionChat);
+  const companionWallpaperTargetKey =
+    companionChat && companionDisplay?.ref.id
+      ? companionWallpaperKey(
+          companionDisplay.ref.id,
+          deviceId,
+          Boolean(
+            cloudHomeActor ||
+              (cloudHome.supported &&
+                cloudHome.actors.some(
+                  (actor) => actor.kind === 'bot' && actor.externalId === companionDisplay.ref.id,
+                )),
+          ),
+        )
+      : null;
+  useFocusedCompanionWallpaper(companionWallpaperTargetKey);
   const [companionSettingsRequest, setCompanionSettingsRequest] = useState<{ sessionId: string; page: 'memory' | 'capabilities'; sequence: number;
   }>();
   const openCompanionSettings = useCallback((page: 'memory' | 'capabilities') => setCompanionSettingsRequest((previous) => ({ sessionId, page, sequence: (previous?.sequence ?? 0) + 1 })), [sessionId]);
