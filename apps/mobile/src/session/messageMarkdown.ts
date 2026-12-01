@@ -336,6 +336,7 @@ export function parseMobileMarkdownDocument(
   // Ordinary tags already stay in the existing open paragraph until a blank line.
   let referenceHtmlEnd: RegExp | undefined;
   let referenceHtmlBlock = false;
+  let referenceBlockComment = false;
 
   const advanceDocumentCommentState = (line: string, inComment: boolean, initialEnd = referenceHtmlEnd) => {
     if (!hasReferenceContext) return advanceHtmlCommentState(line, inComment);
@@ -354,7 +355,9 @@ export function parseMobileMarkdownDocument(
         : /^ {0,3}<![A-Z]/.test(line) ? />/ : undefined;
       if (end && !end.test(line)) referenceHtmlEnd = end;
     }
-    return advanceHtmlCommentState(commentLine, inComment);
+    const nextComment = advanceHtmlCommentState(commentLine, inComment);
+    if (!nextComment) referenceBlockComment = false;
+    return nextComment;
   };
 
   const allowLocalHtmlImages = options?.allowLocalHtmlImages === true;
@@ -542,7 +545,11 @@ export function parseMobileMarkdownDocument(
       continue;
     }
     const lineStartsInComment = inHtmlComment;
+    if (hasReferenceContext && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock
+      && paragraph.length === 0 && /^ {0,3}<!--/.test(line)) referenceBlockComment = true;
+    const wasBlockComment = referenceBlockComment;
     inHtmlComment = advanceDocumentCommentState(line, inHtmlComment, referenceLineHtmlEnd);
+    const closesBlockComment = wasBlockComment && !inHtmlComment;
 
     const heading = line.match(/^(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/);
     if (heading) {
@@ -656,6 +663,9 @@ export function parseMobileMarkdownDocument(
       paragraphStart = index;
     }
     paragraph.push(line);
+    // Only a comment that began at a block boundary ends the paragraph here.
+    // Inline comments must not let a following definition interrupt their prose.
+    if (closesBlockComment) flushParagraph(index + 1);
   }
 
   if (code) {

@@ -2398,6 +2398,7 @@ describe('root reference links and images', () => {
     '$$\n[s]: https://example.com/\n$$',
     '<!--\n\n[s]: https://example.com/\n-->',
     'paragraph <!-- note -->\n[s]: https://example.com/',
+    'paragraph <!--\nnote\n-->\n[s]: https://example.com/',
     '- item\n\n  [s]: https://example.com/',
     '> [s]: https://example.com/',
     '<pre>\n\n[s]: https://example.com/\n</pre>',
@@ -2434,6 +2435,18 @@ describe('root reference links and images', () => {
     }
     expect(parseMobileMarkdown('[site][s]\n\n<div> text\n# hidden\n\n[s]: https://example.com/')[0])
       .toMatchObject({inlines:[{type:'link',text:'site',url:'https://example.com/'}]});
+  });
+  it.each(['<!-- note -->', '<!--\nnote\n-->', '<!--\n\nnote\n--> trailing text'])('accepts root definitions immediately after a closed block comment: %s', comment => {
+    const source = '[site][s]\n\n'+comment+'\n[s]: https://example.com/';
+    const full = parseMobileMarkdownDocument(source, {srcLines:true});
+    expect(full.blocks[0]).toMatchObject({srcLine:0,inlines:[{type:'link',text:'site',url:'https://example.com/'}]});
+    expect(JSON.stringify(full.blocks)).not.toContain('[s]:');
+    let previous: ReturnType<typeof parseMobileMarkdownIncremental> | undefined;
+    for (let n = 1; n <= source.length; n++) {
+      previous = parseMobileMarkdownIncremental(source.slice(0,n), previous);
+      expect(previous.blocks).toEqual(parseMobileMarkdownDocument(source.slice(0,n)).blocks);
+      expect(previous.ranges).toEqual(parseMobileMarkdownDocument(source.slice(0,n)).ranges);
+    }
   });
   it('keeps local destination escapes and handles definitions outside a list content column', () => {
     expect(parseMobileMarkdown('[file][s]\n\n[s]: docs/a\\(1\\).md')[0]).toMatchObject({inlines:[{type:'link',url:'docs/a(1).md'}]});
