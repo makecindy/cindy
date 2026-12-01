@@ -39,7 +39,7 @@ function fixture(focused: string | null = null, saved?: object) {
     markProgrammaticScroll: vi.fn(), dragStartOffsetYRef: ref(null),
     listRef: ref({ scrollToIndex: vi.fn(() => Promise.resolve()) }),
     scrollToEndProgrammatically: vi.fn(), reconcileReopeningAnchor: vi.fn(),
-    shouldRestoreMobileReadingPosition, readingTailRef: ref({ clientId: 'latest' }),
+    shouldRestoreMobileReadingPosition, readingTailFresh: true, readingTailRef: ref({ clientId: 'latest' }),
     mobileMessageHistoryRowKeyByIdentity: vi.fn(),
     lastAppliedFocusKeyRef: ref(null), userScrollForOlderRef: ref(false), lastAutoLoadEarlierKeyRef: ref(null),
     focusRunKey: focused ? `request:${focused}` : null, focusedItemKey: focused,

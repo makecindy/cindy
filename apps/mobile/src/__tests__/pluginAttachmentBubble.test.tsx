@@ -531,7 +531,7 @@ it('copies a kept row with the attachment prefix of the current UI language', as
 
 // Unit regression #14561: mount once, deactivate and reactivate the same
 // LegendList. Remount-based tests cannot exercise this native viewport path.
-it.each(['newer', 'unchanged', 'focused'] as const)('rechecks a retained bookmark on activation (%s)', async (outcome) => {
+it.each(['newer', 'unchanged', 'focused', 'before leaving', 'cached entry', 'user took over'] as const)('rechecks a retained bookmark on activation (%s)', async (outcome) => {
   const { createRoot } = await import('react-dom/client');
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const root = createRoot(document.createElement('div'));
@@ -540,26 +540,37 @@ it.each(['newer', 'unchanged', 'focused'] as const)('rechecks a retained bookmar
   const old = msg('old', 'user', 'Earlier');
   const next = msg('new', 'assistant', 'Latest');
   const items = buildMobileMessageRenderItems([old]);
-  const render = (active: boolean, messages = items, focusedItemKey?: string) => act(async () => {
+  const render = (active: boolean, messages = items, focusedItemKey?: string, readingTailFresh = true) => act(async () => {
     root.render(<MessageHistoryActive.Provider value={active}>
       <MessageHistoryPositioning.Provider value={active}>
         <MessageRenderer items={messages} remoteDeviceId={dev} scrollResetKey={session} focusedItemKey={focusedItemKey}
-          readingTail={{ clientId: messages === items ? old.clientId : next.clientId }} />
+          readingTail={{ clientId: messages === items ? old.clientId : next.clientId }} readingTailFresh={readingTailFresh} />
       </MessageHistoryPositioning.Provider>
     </MessageHistoryActive.Provider>);
   });
   const bookmark = messageReadingPosition(dev, session);
   bookmark.write({ anchor: { key: items[0].key, viewportOffset: 12 }, atEnd: false, readingTail: { clientId: old.clientId } });
   try {
-    await render(true);
-    await render(false);
+    const latest = buildMobileMessageRenderItems([old, next]);
+    const cachedEntry = outcome === 'cached entry' || outcome === 'user took over';
+    await render(true, items, undefined, !cachedEntry);
+    if (outcome === 'before leaving') await render(true, latest);
+    if (!cachedEntry) await render(false);
+    if (outcome === 'user took over') await act(async () => viewportHarness.list.onScrollBeginDrag({
+      nativeEvent: { contentSize: { height: 1600 }, layoutMeasurement: { height: 400 }, contentOffset: { y: 100 } },
+    }));
     viewportHarness.scrollToEnd.mockClear();
-    const latest = outcome === 'unchanged' ? items : buildMobileMessageRenderItems([old, next]);
-    await render(true, latest, outcome === 'focused' ? items[0].key : undefined);
-    expect(viewportHarness.scrollToEnd).toHaveBeenCalledTimes(outcome === 'newer' ? 1 : 0);
-    expect(bookmark.read()?.atEnd).toBe(outcome === 'newer');
+    if (cachedEntry) {
+      await render(true, latest, undefined, false);
+      expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();
+    }
+    await render(true, outcome === 'unchanged' ? items : latest, outcome === 'focused' ? items[0].key : undefined);
+    const advanced = outcome === 'newer' || outcome === 'cached entry';
+    expect(viewportHarness.scrollToEnd).toHaveBeenCalledTimes(advanced ? 1 : 0);
+    expect(bookmark.read()?.atEnd).toBe(advanced);
+    if (outcome === 'before leaving') expect(bookmark.read()?.readingTail?.clientId).toBe(next.clientId);
     if (outcome === 'unchanged') {
-      await render(true, buildMobileMessageRenderItems([old, next]));
+      await render(true, latest);
       expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();
     }
   } finally {

@@ -54,6 +54,7 @@ import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
 import {
   messageReadingPosition,
   shouldRestoreMobileReadingPosition,
+  type MessageReadingPosition,
 } from './messageReadingPosition';
 import { PluginInvocationHeader } from './PluginInvocationHeader';
 import { companionPluginWorkEntries, type PluginInvocation } from './pluginInvocations';
@@ -778,6 +779,7 @@ export function MessageRenderer({
   items,
   itemsStructureKey,
   readingTail,
+  readingTailFresh = true,
   onCopyMessageLink,
   onAddMessageToComposer,
   onSideChatMessage,
@@ -870,6 +872,8 @@ export function MessageRenderer({
   itemsStructureKey?: unknown;
   /** Latest source message or lazy history endpoint, independent of loaded details. */
   readingTail?: HistoryReadingTail;
+  /** A cached outline can position the list but cannot consume the entry check. */
+  readingTailFresh?: boolean;
   /** Oldest loaded host cursor; synthetic cards must not mask successful history prepends. */
   loadEarlierProgressKey?: string | null;
   emptyTestID?: string;
@@ -933,7 +937,26 @@ export function MessageRenderer({
   itemsForStructureRef.current = items;
   const readingTailRef = useRef(readingTail);
   readingTailRef.current = readingTail;
-  const shouldRestoreSavedPosition = shouldRestoreMobileReadingPosition(reopeningPosition, readingTailRef.current);
+  const shouldRestoreSavedPosition = shouldRestoreMobileReadingPosition(
+    reopeningPosition, readingTailFresh ? readingTailRef.current : undefined,
+  );
+  // undefined = new activation; null = consumed or yielded to a user action.
+  const entryBookmarkRef = useRef<MessageReadingPosition | null | undefined>(undefined);
+  const lastActiveTailRef = useRef<HistoryReadingTail>(undefined);
+  useLayoutEffect(() => {
+    if (historyActive && historyPositioning && readingTailFresh && readingTail) {
+      lastActiveTailRef.current = readingTail;
+    }
+  }, [historyActive, historyPositioning, readingPosition, readingTail, readingTailFresh]);
+  useLayoutEffect(() => {
+    if (!historyActive || !readingPosition) return;
+    return () => {
+      const saved = readingPosition.read();
+      const tail = lastActiveTailRef.current;
+      lastActiveTailRef.current = undefined;
+      if (saved && !saved.atEnd && tail) readingPosition.write({ ...saved, readingTail: tail });
+    };
+  }, [historyActive, readingPosition]);
   const firstUserMessageClientId = useMemo(
     () => findFirstUserMessageClientId(itemsForStructureRef.current),
     [itemStructureIdentity],
@@ -1141,6 +1164,7 @@ export function MessageRenderer({
     tailFollowerRef.current?.reset();
     tailFollowerRef.current = null;
     initialAnchorDoneRef.current = false;
+    entryBookmarkRef.current = undefined;
     reopeningAnchorRef.current = null;
     if (reopeningFrameRef.current !== null) {
       cancelAnimationFrame(reopeningFrameRef.current);
@@ -2234,6 +2258,7 @@ export function MessageRenderer({
   // 贴底跟随由 handleContentSize 的手动补滚承担(nearBottomRef 是跟随意图的唯一真相);
   // 跳底先命令式 scrollToEnd,随后复用同一轮有界落底校验。
   const scrollToBottom = useCallback((animated = true) => {
+    entryBookmarkRef.current = null;
     nearBottomRef.current = true;
     cancelHistoryPrependTransaction();
     userScrollForOlderRef.current = false;
@@ -2241,19 +2266,6 @@ export function MessageRenderer({
     setHasNewMessages(false);
     scrollToEndProgrammatically(animated, 'explicit');
   }, [cancelHistoryPrependTransaction, scrollToEndProgrammatically]);
-
-  // Resident histories keep their native viewport. Reuse the saved bookmark
-  // decision on route activation, not on ordinary live updates or app focus.
-  const residentWasActiveRef = useRef(historyActive);
-  useLayoutEffect(() => {
-    if (historyActive && !historyPositioning) return;
-    const wasActive = residentWasActiveRef.current;
-    residentWasActiveRef.current = historyActive;
-    if (wasActive || !historyActive || !initialAnchorDoneRef.current
-      || focusedItemKeyRef.current || nearBottomRef.current) return;
-    const saved = readingPosition?.read();
-    if (saved && !shouldRestoreMobileReadingPosition(saved, readingTailRef.current)) scrollToBottom(false);
-  }, [historyActive, historyPositioning, readingPosition, scrollToBottom]);
 
   // The send-time follow runs before the local bubble exists, so the bubble would then land through
   // the instant tail correction. Follow once more, animated, the moment it is in the list: the list
@@ -2750,6 +2762,7 @@ export function MessageRenderer({
 
   const handleHistoryTouchStart = useCallback((event: GestureResponderEvent) => {
     if (!historyPositioningRef.current) return;
+    entryBookmarkRef.current = null;
     reopeningAnchorRef.current = null;
     // Android may omit momentum-end when a new finger stops a fling. The new touch owns the
     // ScrollView now, so the old momentum flag must not keep a queued history request suspended.
@@ -2812,6 +2825,7 @@ export function MessageRenderer({
   // shouldUnpinMobileFollowOnDrag 判「相对起点累计上移」。
   const handleScrollBeginDrag = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (!historyPositioningRef.current) return;
+    entryBookmarkRef.current = null;
     richContent?.onScroll();
     reopeningAnchorRef.current = null;
     const nativeMetrics = {
@@ -3070,7 +3084,7 @@ export function MessageRenderer({
       ? (mobileMessageHistoryRowKeyByIdentity(listData, saved.anchor.identityKey) ?? saved.anchor.key)
       : saved?.anchor?.key;
     const savedIndex = savedKey ? listData.findIndex((item) => item.key === savedKey) : -1;
-    const restoreSaved = shouldRestoreMobileReadingPosition(saved, readingTailRef.current);
+    const restoreSaved = shouldRestoreMobileReadingPosition(saved, readingTailFresh ? readingTailRef.current : undefined);
     if (focusedItemKeyRef.current) {
       // Explicit message navigation owns the first position, even if its row is
       // still being fetched. Do not seek the tail and then jump back to history.
@@ -3094,6 +3108,7 @@ export function MessageRenderer({
   }, [
     historyPositioning,
     reopeningPosition,
+    readingTailFresh,
     reconcileReopeningAnchor,
     markProgrammaticScroll,
     initialRevealProgress,
@@ -3102,21 +3117,28 @@ export function MessageRenderer({
     scrollToEndProgrammatically,
   ]);
 
-  // 会话切换(scrollResetKey):重置浮标/近底等 UI 状态;LegendList 本体完整重挂并重新落底。
-  // 滚动/自动加载相关的 ref 复位已在渲染期同步块完成(见 prevScrollResetKeyRef,防切会话
-  // 竞态误触发自动拉历史),此处不重复。
+  // The initial or retained list may already be positioned on cached rows.
+  // Consume this activation's bookmark at the first fresh tail, not on the
+  // next live update. User gestures and explicit navigation take precedence.
+  useLayoutEffect(() => {
+    if (!historyActive) {
+      entryBookmarkRef.current = undefined;
+      return;
+    }
+    if (!historyPositioning || !initialAnchorDoneRef.current) return;
+    if (entryBookmarkRef.current === undefined) entryBookmarkRef.current = readingPosition?.read() ?? null;
+    if (!readingTailFresh && !focusedItemKeyRef.current) return;
+    const saved = entryBookmarkRef.current;
+    entryBookmarkRef.current = null;
+    if (!saved || focusedItemKeyRef.current || shouldRestoreMobileReadingPosition(saved, readingTailRef.current)) return;
+    if (!nearBottomRef.current) scrollToBottom(false);
+    else if (!saved.atEnd) readingPosition?.write({ anchor: null, atEnd: true });
+  }, [historyActive, historyPositioning, readingTailFresh, readingPosition, listData.length, focusedItemKey, scrollToBottom]);
+
   useEffect(() => {
     lastAppliedFocusKeyRef.current = null;
-    const restoreOnEntry = shouldRestoreMobileReadingPosition(
-      reopeningPosition,
-      readingTailRef.current,
-    );
-    if (reopeningPosition && !reopeningPosition.atEnd && !restoreOnEntry) {
-      readingPosition?.write({ anchor: null, atEnd: true });
-    }
-    setIsAwayFromBottom(restoreOnEntry);
     setHasNewMessages(false);
-  }, [scrollResetKey, reopeningPosition, readingPosition]);
+  }, [scrollResetKey]);
   // 卸载时清掉在飞的定时器/rAF(闭包引用 listRef,卸载后触发是无害 no-op,
   // 但不留悬挂句柄)。
   useEffect(() => () => {

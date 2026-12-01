@@ -12185,6 +12185,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     items={messageListItems}
                     itemsStructureKey={messageListStructureKey}
                     readingTail={renderWindow.readingTail}
+                    readingTailFresh={!historyView.cacheRestoring && !historyView.snapshot.stale
+                      && (historyView.snapshot.ready || !remoteHistoryAvailable
+                        || isHistoryViewUnavailable(historyView.snapshot.error))}
                     pendingSend={pendingSendActions}
                     pendingSendGroupKeys={pendingSendGroupKeys}
                     getSentImagePreview={getSentImagePreview}
