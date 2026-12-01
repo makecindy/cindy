@@ -5283,6 +5283,7 @@ export class PiAgent extends BaseAgent {
       onRuntimeStartAttempted();
       proc = new PiRpcProcess({
         transport,
+        localExtensionDiagnostics: !remote,
         logger: this.deps.logger,
         onEvent: (event: PiRpcEvent) => {
           if (event.type === 'extension_ui_request' && event.method === 'input'

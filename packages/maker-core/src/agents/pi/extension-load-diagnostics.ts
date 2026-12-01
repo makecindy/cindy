@@ -7,10 +7,8 @@
  * `Failed to load extension: EDQUOT: unknown error, write` 后退出 code=1，
  * 任务侧只看到「回复未完成」，看不到真正的写入位置与剩余空间。
  *
- * 这里在扩展加载因写盘失败时补一段可自查的诊断：临时目录、jiti 缓存目录、
- * 该卷剩余空间、以及一次真实写入探针的结果，让下一次复现不必再从外部猜路径。
- *
- * 诊断只含路径、字节数与 errno —— 不含任何凭据或用户内容。
+ * 本机扩展加载出现空间或配额错误时，提供临时卷剩余空间和写入探针作为参考；
+ * 这不能证明失败发生在临时目录。错误中不包含机器路径或用户内容。
  */
 
 import { closeSync, openSync, statfsSync, unlinkSync, writeSync } from 'node:fs';
@@ -69,10 +67,12 @@ export function probeTempDirWrite(tempDir: string = tmpdir()): ExtensionWritePro
         // 关闭失败不影响诊断结论。
       }
     }
-    try {
-      unlinkSync(probePath);
-    } catch {
-      // 探针文件可能根本没建成；忽略。
+    if (fd !== undefined) {
+      try {
+        unlinkSync(probePath);
+      } catch {
+        // 删除失败不影响诊断结论。
+      }
     }
   }
 }
@@ -94,15 +94,14 @@ export function collectExtensionTempDiagnostics(tempDir: string = tmpdir()): Ext
 
 /** 把现场信息格式化成可读的一段（附在 Pi 启动错误后面）。 */
 export function formatExtensionTempDiagnostics(diagnostics: ExtensionTempDiagnostics): string {
-  const lines = ['Pi extension load failed while writing to the system temp dir:'];
-  lines.push(`- temp dir: ${diagnostics.tempDir}`);
-  lines.push(`- jiti cache dir: ${diagnostics.jitiCacheDir}`);
+  const lines = ['Pi extension load reported a space or quota error; the failing location is unknown.'];
+  lines.push('- Local system temp directory diagnostics (for reference):');
   if (diagnostics.freeBytes !== undefined) {
     lines.push(`- free space on that volume: ${formatBytes(diagnostics.freeBytes)}`);
   }
   lines.push(`- write probe: ${diagnostics.probe.ok ? 'ok' : `failed (${diagnostics.probe.code ?? 'UNKNOWN'})`}`);
-  lines.push('- hint: Pi transpiles .ts extensions into a file cache under the system temp dir; '
-    + 'a per-user quota on that volume makes startup fail with EDQUOT/ENOSPC.');
+  lines.push('- JITI_FS_CACHE=0 disables jiti filesystem caching for this Pi session; '
+    + 'extensions may still write to other locations. Volume free space does not reflect per-user quotas.');
   return lines.join('\n');
 }
 
