@@ -1960,14 +1960,14 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         }),
       },
       appModels: {
-        models: ({ callerSessionId }) => withAccountDataAccess(callerSessionId, async (assertCurrent) => {
+        models: ({ callerSessionId, agentDeviceId }) => withAccountDataAccess(callerSessionId, async (assertCurrent) => {
           const surface = await resolveHelperSurface(tryGetDbClient()!, callerSessionId);
           if (surface === 'bot' || surface === 'bot-main') {
             if (!deps.botCapabilities.models) throw new Error('HOST_NOT_READY');
-            return deps.botCapabilities.models({ callerSessionId });
+            return deps.botCapabilities.models({ callerSessionId, ...(agentDeviceId !== undefined ? { agentDeviceId } : {}) });
           }
           await assertCurrent();
-          return { ok: true as const, ...await inspectAppDefaultModel() };
+          return { ok: true as const, ...await inspectAppDefaultModel({ agentDeviceId, includeLocations: true }) };
         }),
         setDefaultModel: ({ callerSessionId, id, effort, fastMode }) => withAccountDataAccess(callerSessionId, async (assertCurrent) => {
           const surface = await resolveHelperSurface(tryGetDbClient()!, callerSessionId);

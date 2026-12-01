@@ -99,6 +99,10 @@ import {
   subscribeProviderModelMemory,
 } from '@/state/providerModelMemory';
 import {
+  setAgentDeviceModelEffort,
+  setAgentDeviceModelFast,
+} from '@/state/agentDeviceModelMemory';
+import {
   applyWorkerRolesMutation,
   readWorkerCreationPrefs,
   restoreWorkerPermissionModePreference,
@@ -181,11 +185,19 @@ function syncNewMakerPrefs(appDefaultModelRequestId?: string) {
   // lastByVendor 覆盖 cc/codex/pi，并带上 permissionMode + providerId(worker spawn
   // 不消费这两项,远程草稿镜像才用)。fire-and-forget。
   const selected = draft.lastByVendor[draft.vendor];
+  const remoteChoice = draft.remoteModelChoice;
   window.electronAPI.syncNewMakerDraft({
     ...(appDefaultModelRequestId ? { appDefaultModelRequestId } : {}),
     ownerStamp: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation },
     selectedPluginEngine: draft.pluginEngine ?? undefined,
-    selectedRoute: {
+    selectedRoute: remoteChoice ? {
+      agentDeviceId: remoteChoice.deviceId,
+      harness: remoteChoice.vendor === 'cc' || remoteChoice.vendor === 'orca' ? 'claude' : remoteChoice.vendor,
+      providerId: remoteChoice.providerId,
+      model: remoteChoice.model,
+      effort: remoteChoice.effort ?? '',
+      fastMode: remoteChoice.fastMode,
+    } : {
       ...(draft.agentDeviceId ? { agentDeviceId: draft.agentDeviceId } : {}),
       harness: draft.vendor === 'cc' || draft.vendor === 'orca' ? 'claude' : draft.vendor,
       providerId: selected.providerId ?? null,
@@ -399,22 +411,44 @@ export function App() {
         taskProviderId,
         appDefaultSelection,
       }) => {
-        if (agent === 'acp') {
-          if (active) applyPluginEngineDraftRoute({ providerId, modelId, effort });
-          return;
-        }
         if (appDefaultSelection) {
           if (applyAppDefaultModelSelection(appDefaultSelection)) {
             const route = appDefaultSelection.route;
-            setProviderModelChoice(
-              agent,
-              route.providerId ?? '',
-              route.model,
-              route.effort as Effort,
-            );
-            setProviderModelFast(agent, route.providerId ?? '', route.model, route.fastMode);
+            if (route.harness !== 'acp') {
+              const routeAgent = route.harness === 'claude' ? 'claude-code' : route.harness;
+              if (route.agentDeviceId) {
+                if (route.effort) {
+                  setAgentDeviceModelEffort(
+                    route.agentDeviceId,
+                    routeAgent,
+                    route.providerId ?? '',
+                    route.model,
+                    route.effort as Effort,
+                  );
+                }
+                setAgentDeviceModelFast(
+                  route.agentDeviceId,
+                  routeAgent,
+                  route.providerId ?? '',
+                  route.model,
+                  route.fastMode,
+                );
+              } else {
+                setProviderModelChoice(
+                  routeAgent,
+                  route.providerId ?? '',
+                  route.model,
+                  route.effort as Effort,
+                );
+                setProviderModelFast(routeAgent, route.providerId ?? '', route.model, route.fastMode);
+              }
+            }
             syncNewMakerPrefs(appDefaultSelection.requestId);
           }
+          return;
+        }
+        if (agent === 'acp') {
+          if (active) applyPluginEngineDraftRoute({ providerId, modelId, effort });
           return;
         }
         const vendor = agentKindToVendor(agent);

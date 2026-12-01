@@ -333,8 +333,11 @@ async function hasConcurrentTeammateActivity(
 
 async function resolveTidyRoute(): Promise<{ agentKind: EngineKind; model: string; providerId?: string } | null> {
   const inspected = await inspectAppDefaultModel().catch(() => null);
-  const route = inspected?.current ?? inspected?.available[0]?.route ?? null;
-  if (!route) return null;
+  const current = inspected?.current;
+  const route = current && current.harness !== 'acp' && !current.agentDeviceId
+    ? current
+    : inspected?.available.find((option) => option.route.harness !== 'acp' && !option.route.agentDeviceId)?.route ?? null;
+  if (!route || route.harness === 'acp') return null;
   const agentKind: EngineKind = route.harness === 'claude' ? 'claude-code' : route.harness;
   return {
     agentKind,

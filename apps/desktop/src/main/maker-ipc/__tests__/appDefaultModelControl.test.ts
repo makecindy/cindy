@@ -1,14 +1,25 @@
-import type { ModelRoute } from '@cindy/maker-shared/model-route';
+import type { CompanionModelRoute, ModelRoute } from '@cindy/maker-shared/model-route';
 import type { ProviderView } from '@cindy/model-providers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { changeAppDefaultModel, configureAppDefaultModelSelection, configureTaskModelGroupPreview, inspectAppDefaultModel, inspectTeammateModelChoices, validateTaskModel, resolveAvailableTaskModels, resolveTaskModelSelection } from '../appDefaultModelControl';
+import {
+  changeAppDefaultModel,
+  configureAppDefaultModelLocations,
+  configureAppDefaultModelSelection,
+  configureTaskModelGroupPreview,
+  inspectAppDefaultModel,
+  inspectTeammateModelChoices,
+  validateTaskModel,
+  resolveAvailableTaskModels,
+  resolveTaskModelSelection,
+} from '../appDefaultModelControl';
 import { setNewMakerDraftCache, syncNewMakerDraftCache } from '../../maker-host/newMakerDefaultsCache';
 
 const host = vi.hoisted(() => ({ owner: 'owner:1', enabled: true, connected: true, agents: ['codex'],
-  enableSecond: false, providers: vi.fn(), remote: vi.fn(), remotePlugin: vi.fn(), pluginEngines: vi.fn((): unknown[] => []) }));
+  enableSecond: false, providers: vi.fn(), remote: vi.fn(), remoteProviders: vi.fn(), remotePlugin: vi.fn(), pluginEngines: vi.fn((): unknown[] => []) }));
 vi.mock('../pluginEnginesIpc.js', () => ({ listPluginEngineViews: host.pluginEngines }));
 vi.mock('../../remote-agent/controller/deviceCatalog.js', () => ({
   readRemoteProviderRoute: host.remote,
+  readRemoteVisibleProviders: host.remoteProviders,
   readRemotePluginEngines: host.remotePlugin,
 }));
 vi.mock('../../maker-host/index.js', () => ({ getMakerIfReady: () => ({ listAvailableAgents: () => host.agents }) }));
@@ -23,14 +34,36 @@ vi.mock('../../appSessionState.js', () => ({
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
 }));
 const route = { harness: 'codex' as const, providerId: 'openai', model: 'luna', effort: 'medium', fastMode: false };
-const mirror = (selectedRoute: ModelRoute = route, requestId?: string) => setNewMakerDraftCache({ selectedRoute,
-  lastByVendor: {}, fastModeByModel: {}, effortByModel: {} }, host.owner, requestId);
+const mirror = (selectedRoute: CompanionModelRoute = route, requestId?: string) => setNewMakerDraftCache(
+  selectedRoute.harness === 'acp' && selectedRoute.providerId
+    ? {
+        selectedRoute: route,
+        selectedPluginEngine: {
+          providerId: selectedRoute.providerId,
+          modelId: selectedRoute.model,
+          ...(selectedRoute.effort ? { effort: selectedRoute.effort as 'high' } : {}),
+          ...(selectedRoute.agentDeviceId ? { deviceId: selectedRoute.agentDeviceId } : {}),
+        },
+        lastByVendor: {},
+        fastModeByModel: {},
+        effortByModel: {},
+      }
+    : {
+        selectedRoute: selectedRoute.harness === 'acp' ? undefined : selectedRoute,
+        lastByVendor: {},
+        fastModeByModel: {},
+        effortByModel: {},
+      },
+  host.owner,
+  requestId,
+);
 const id = JSON.stringify(['codex', 'openai', 'luna']);
 
 beforeEach(() => {
   host.enableSecond = false;
   host.pluginEngines.mockReset();
   host.pluginEngines.mockReturnValue([]);
+  host.remoteProviders.mockReset();
   host.remotePlugin.mockReset();
   host.owner = 'owner:1'; host.enabled = true; host.connected = true; host.agents = ['codex'];
   host.providers.mockImplementation(async () => [{ id: 'openai', source: 'builtin', connected: host.connected, agents: ['codex'], routing: { codex: { upstream: 'https://example.invalid', authStrategy: 'oauth-passthrough' } },
@@ -38,24 +71,30 @@ beforeEach(() => {
       efforts: ['low', 'medium'], defaultEffort: 'medium', supportsFastMode: true })) } }] as ProviderView[]);
   mirror();
 });
-afterEach(() => { configureAppDefaultModelSelection(null); configureTaskModelGroupPreview(null); vi.useRealTimers(); });
+afterEach(() => { configureAppDefaultModelSelection(null); configureAppDefaultModelLocations(null); configureTaskModelGroupPreview(null); vi.useRealTimers(); });
 
-// Companion creation validates the chosen plugin model even on a computer with no built-in account.
-it('validates the offered companion model on its host without adding it to application defaults', async () => {
+// Companion and app default validation both admit the offered plugin model even when no built-in account is connected.
+it('validates and lists offered local plugin engines even without a connected built-in account', async () => {
   const plugin = { harness: 'acp' as const, providerId: 'acp-plugin:sample:engine', model: 'chosen', effort: 'high', fastMode: false };
-  host.pluginEngines.mockReturnValue([{ providerId: plugin.providerId, availability: { state: 'available' },
-    models: [{ id: 'chosen', efforts: ['high'] }] }]);
+  host.pluginEngines.mockReturnValue([{ providerId: plugin.providerId, name: 'Sample', availability: { state: 'available' },
+    models: [{ id: 'chosen', displayName: 'Chosen', efforts: ['high'] }] }]);
   host.connected = false;
   expect(await resolveAvailableTaskModels([plugin, { ...plugin, model: 'missing' }])).toEqual([plugin, null]);
-  expect(await inspectAppDefaultModel()).toMatchObject({ current: route, available: [] });
+  expect(await inspectAppDefaultModel()).toMatchObject({
+    current: route,
+    available: [
+      expect.objectContaining({ id: JSON.stringify(['acp', plugin.providerId, 'default']) }),
+      expect.objectContaining({ id: JSON.stringify(['acp', plugin.providerId, 'chosen']), route: { ...plugin, effort: '' } }),
+    ],
+  });
   host.pluginEngines.mockReturnValue([]);
   expect(await validateTaskModel(plugin)).toBe(false);
 });
 
-// 依据：用户反馈伙伴自己改模型（update_teammate_profile，id 来自 get_app_default_model）选不到插件引擎，设置页却能选。
-// 覆盖缺口：伙伴工具的可选列表只来自应用默认模型目录，从不含插件引擎。最小失败输入（unit）：本机一个可用引擎
-// （有模型与只有默认模型各一）、一个已隐藏、一个不可用；再用插件引擎 id 改应用默认。
-it('offers this computer\'s plugin engines to a teammate chain, never to the application default', async () => {
+// 依据：应用默认模型与伙伴模型链统一支持本机可用、未隐藏的 ACP 插件引擎，拒绝 Fast 与非法思考档位。
+// 覆盖缺口：此前 inspectAppDefaultModel 排除 ACP 且 changeAppDefaultModel 拒绝插件引擎 id。
+// 最小失败输入（unit）：本机可用/隐藏/不可用插件引擎，通过 changeAppDefaultModel 设置 ACP+effort 并拒绝 Fast。
+it('offers this computer\'s available non-hidden plugin engines for both app defaults and teammate chains', async () => {
   host.pluginEngines.mockReturnValue([
     { providerId: 'acp-plugin:agy:agy', name: 'Antigravity', availability: { state: 'available' },
       models: [{ id: 'gemini-3-pro', displayName: 'Gemini 3 Pro', efforts: ['low', 'high', 'bogus'] }] },
@@ -64,22 +103,27 @@ it('offers this computer\'s plugin engines to a teammate chain, never to the app
     { providerId: 'acp-plugin:hidden:x', name: 'Hidden', hidden: true, availability: { state: 'available' }, models: [{ id: 'm', displayName: 'M' }] },
     { providerId: 'acp-plugin:off:x', name: 'Off', availability: { state: 'unavailable' }, models: [{ id: 'm', displayName: 'M' }] },
   ]);
-  const { available } = await inspectTeammateModelChoices();
+  const { available } = await inspectAppDefaultModel();
   const engines = available.filter(item => item.route.harness === 'acp');
   expect(engines).toEqual([
     // Review (#12295): the engine default stays offered after the engine reports models, so a chain
-    // saved with it can still be edited.
-    expect.objectContaining({ id: JSON.stringify(['acp', 'acp-plugin:agy:agy', 'default']), teammateOnly: true }),
-    expect.objectContaining({ id: JSON.stringify(['acp', 'acp-plugin:agy:agy', 'gemini-3-pro']), teammateOnly: true, engine: 'Antigravity',
+    // or default saved with it can still be edited.
+    expect.objectContaining({ id: JSON.stringify(['acp', 'acp-plugin:agy:agy', 'default']) }),
+    expect.objectContaining({ id: JSON.stringify(['acp', 'acp-plugin:agy:agy', 'gemini-3-pro']), engine: 'Antigravity',
       displayName: 'Gemini 3 Pro', efforts: ['low', 'high'], supportsFastMode: false,
       route: { harness: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro', effort: '', fastMode: false } }),
-    expect.objectContaining({ id: JSON.stringify(['acp', 'acp-plugin:dsh:dsh', 'default']), teammateOnly: true,
+    expect.objectContaining({ id: JSON.stringify(['acp', 'acp-plugin:dsh:dsh', 'default']),
       route: { harness: 'acp', providerId: 'acp-plugin:dsh:dsh', model: 'default', effort: '', fastMode: false } }),
-    expect.objectContaining({ id: JSON.stringify(['acp', 'acp-plugin:shared:x', 'only']), teammateOnly: true }),
+    expect.objectContaining({ id: JSON.stringify(['acp', 'acp-plugin:shared:x', 'only']) }),
   ]);
+  expect((await inspectTeammateModelChoices()).available).toEqual(available);
   expect(available.some(item => item.id === id)).toBe(true);
-  expect((await inspectAppDefaultModel()).available.map(item => item.route.harness)).toEqual(['codex']);
-  await expect(changeAppDefaultModel(engines[0]!.id)).rejects.toThrow();
+  configureAppDefaultModelSelection(selection => mirror(selection.route, selection.requestId));
+  await expect(changeAppDefaultModel(engines[1]!.id, 'high')).resolves.toEqual({
+    current: { harness: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro', effort: 'high', fastMode: false },
+  });
+  await expect(changeAppDefaultModel(engines[1]!.id, 'high', () => {}, true)).rejects.toThrow('Fast');
+  await expect(changeAppDefaultModel(engines[1]!.id, 'max')).rejects.toThrow('不可用');
 });
 
 // 依据：伙伴允许选择同账号远程电脑或好友分享的插件供应商，不要求本机安装同名插件。
@@ -343,5 +387,168 @@ describe('model-group route validation for teammates', () => {
       throw new Error('stale owner');
     });
     await expect(resolveAvailableTaskModels([grouped])).rejects.toThrow('Account changed');
+  });
+});
+
+// 依据：应用默认模型需完整支持跨电脑远程供应商（含同账号电脑与已授权分享）与本机/远程 ACP 插件引擎。
+// 覆盖缺口：此前 inspectAppDefaultModel/changeAppDefaultModel 仅查本机内置供应商，未暴露 locations[]、未支持 provider_device_id 与远程 ACP/内置写穿校验。
+// 最小失败输入（unit）：无参查本机返 locations 且不触发远端 RPC；按 imac-1 / share:acp 查远端目录并用 4-tuple id 设默认（含 effort=high、Fast 拒绝、离线拒绝、账号切换拒绝及旧端无插件目录降级）。
+describe('remote providers and ACP plugin engines for app default model', () => {
+  const remoteAcpProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+  const remoteBuiltinProvider = {
+    id: 'anthropic',
+    source: 'builtin',
+    connected: true,
+    agents: ['claude-code'],
+    routing: { 'claude-code': { upstream: 'https://example.invalid', authStrategy: 'oauth-passthrough' } },
+    models: {
+      'claude-code': [{
+        id: 'claude-sonnet-4-6',
+        status: 'active',
+        mode: 'chat',
+        defaultEnabled: true,
+        efforts: ['medium', 'high'],
+        defaultEffort: 'medium',
+        supportsFastMode: true,
+      }],
+    },
+  } as unknown as ProviderView;
+  const remoteAcpEngine = {
+    key: '_root__cindy-antigravity-acp:agy',
+    providerId: remoteAcpProviderId,
+    name: 'Antigravity',
+    availability: { state: 'available' },
+    models: [{ id: 'gemini-3-pro', displayName: 'Gemini 3 Pro', efforts: ['low', 'high'], defaultEffort: 'low' }],
+  };
+
+  beforeEach(() => {
+    configureAppDefaultModelLocations({
+      listLocations: async () => [
+        { agentDeviceId: 'imac-1', name: "Studio Mac" },
+        { agentDeviceId: 'share:acp', name: 'Antigravity · Alice' },
+        { agentDeviceId: 'share:builtin', name: 'Claude · Bob' },
+      ],
+      getSelfDeviceId: () => 'self-mac',
+      findShareProviderId: (shareId) =>
+        shareId === 'acp' ? remoteAcpProviderId : shareId === 'builtin' ? 'anthropic' : undefined,
+    });
+  });
+
+  it('lists local models plus remote locations without querying remote devices on no-arg inspect', async () => {
+    const inspected = await inspectAppDefaultModel({ includeLocations: true });
+    expect(inspected.location).toBeNull();
+    expect(inspected.locations).toEqual([
+      { agentDeviceId: 'imac-1', name: "Studio Mac" },
+      { agentDeviceId: 'share:acp', name: 'Antigravity · Alice' },
+      { agentDeviceId: 'share:builtin', name: 'Claude · Bob' },
+    ]);
+    expect(host.remoteProviders).not.toHaveBeenCalled();
+    expect(host.remotePlugin).not.toHaveBeenCalled();
+  });
+
+  it('queries a remote computer for built-in and ACP choices and confirms setting remote ACP + effort', async () => {
+    host.remoteProviders.mockResolvedValue([remoteBuiltinProvider]);
+    host.remotePlugin.mockResolvedValue([remoteAcpEngine]);
+
+    const inspected = await inspectAppDefaultModel({ agentDeviceId: 'imac-1', includeLocations: true });
+    expect(inspected.location).toBe('imac-1');
+    const remoteAcpId = JSON.stringify(['acp', remoteAcpProviderId, 'gemini-3-pro', 'imac-1']);
+    const remoteBuiltinId = JSON.stringify(['claude', 'anthropic', 'claude-sonnet-4-6', 'imac-1']);
+    expect(inspected.available).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id: remoteBuiltinId,
+        route: { harness: 'claude', providerId: 'anthropic', model: 'claude-sonnet-4-6', effort: 'medium', fastMode: false, agentDeviceId: 'imac-1' },
+      }),
+      expect.objectContaining({
+        id: remoteAcpId,
+        efforts: ['low', 'high'],
+        supportsFastMode: false,
+        route: { harness: 'acp', providerId: remoteAcpProviderId, model: 'gemini-3-pro', effort: 'low', fastMode: false, agentDeviceId: 'imac-1' },
+      }),
+    ]));
+
+    // Setting remote ACP + effort=high validates against imac-1 without touching local providers.
+    host.providers.mockClear();
+    const dispatch = vi.fn(selection => mirror(selection.route, selection.requestId));
+    configureAppDefaultModelSelection(dispatch);
+    const savedAcp = await changeAppDefaultModel(remoteAcpId, 'high');
+    expect(savedAcp).toEqual({
+      current: {
+        harness: 'acp',
+        providerId: remoteAcpProviderId,
+        model: 'gemini-3-pro',
+        effort: 'high',
+        fastMode: false,
+        agentDeviceId: 'imac-1',
+      },
+    });
+    expect(host.providers).not.toHaveBeenCalled();
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ expectedRoute: route }));
+    // Subsequent local inspect reports the confirmed remote ACP default in current.
+    expect((await inspectAppDefaultModel()).current).toEqual(savedAcp.current);
+
+    // ACP rejects Fast mode and unsupported efforts without dispatching.
+    dispatch.mockClear();
+    await expect(changeAppDefaultModel(remoteAcpId, 'high', () => {}, true)).rejects.toThrow('Fast');
+    await expect(changeAppDefaultModel(remoteAcpId, 'ultra')).rejects.toThrow('不可用');
+    expect(dispatch).not.toHaveBeenCalled();
+
+    // Setting remote built-in passes deviceName for UI display and confirms.
+    const savedBuiltin = await changeAppDefaultModel(remoteBuiltinId, 'high', () => {}, true);
+    expect(savedBuiltin).toEqual({
+      current: {
+        harness: 'claude',
+        providerId: 'anthropic',
+        model: 'claude-sonnet-4-6',
+        effort: 'high',
+        fastMode: true,
+        agentDeviceId: 'imac-1',
+      },
+    });
+    expect(dispatch).toHaveBeenLastCalledWith(expect.objectContaining({
+      expectedRoute: savedAcp.current,
+      deviceName: "Studio Mac",
+    }));
+  });
+
+  it('keeps remote built-in models when an older remote host has no plugin engine catalog, and respects share types', async () => {
+    host.remoteProviders.mockResolvedValue([remoteBuiltinProvider]);
+    host.remotePlugin.mockRejectedValue(new Error('unsupported'));
+    const legacy = await inspectAppDefaultModel({ agentDeviceId: 'imac-1' });
+    expect(legacy.pluginEngineCatalogUnavailable).toBe(true);
+    expect(legacy.available.map(item => item.route.model)).toEqual(['claude-sonnet-4-6']);
+
+    // Plugin-only share skips built-in provider RPC; built-in-only share skips plugin RPC.
+    host.remoteProviders.mockClear();
+    host.remotePlugin.mockReset();
+    host.remotePlugin.mockResolvedValue([remoteAcpEngine]);
+    const acpShare = await inspectAppDefaultModel({ agentDeviceId: 'share:acp' });
+    expect(host.remoteProviders).not.toHaveBeenCalled();
+    expect(acpShare.available.some(item => item.route.harness === 'acp' && item.route.agentDeviceId === 'share:acp')).toBe(true);
+
+    host.remotePlugin.mockClear();
+    host.remoteProviders.mockResolvedValue([remoteBuiltinProvider]);
+    const builtinShare = await inspectAppDefaultModel({ agentDeviceId: 'share:builtin' });
+    expect(host.remotePlugin).not.toHaveBeenCalled();
+    expect(builtinShare.available.map(item => item.route.agentDeviceId)).toEqual(['share:builtin']);
+  });
+
+  it('rejects offline remote locations, self-device remote tuples, and account changes during remote reads', async () => {
+    const dispatch = vi.fn();
+    configureAppDefaultModelSelection(dispatch);
+    host.remoteProviders.mockRejectedValue(new Error('offline'));
+    host.remotePlugin.mockRejectedValue(new Error('offline'));
+
+    await expect(inspectAppDefaultModel({ agentDeviceId: 'imac-1' })).rejects.toThrow('不可用');
+    await expect(changeAppDefaultModel(JSON.stringify(['acp', remoteAcpProviderId, 'gemini-3-pro', 'imac-1']))).rejects.toThrow('不可用');
+    // Self device id must use the 3-tuple local id, never a 4-tuple remote id.
+    await expect(changeAppDefaultModel(JSON.stringify(['codex', 'openai', 'luna', 'self-mac']))).rejects.toThrow('不可用');
+
+    host.remotePlugin.mockImplementation(async () => {
+      host.owner = 'owner:2';
+      return [remoteAcpEngine];
+    });
+    await expect(changeAppDefaultModel(JSON.stringify(['acp', remoteAcpProviderId, 'gemini-3-pro', 'imac-1']))).rejects.toThrow('账号');
+    expect(dispatch).not.toHaveBeenCalled();
   });
 });

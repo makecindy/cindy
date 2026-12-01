@@ -1,6 +1,6 @@
 import { normalizeWorkerCreationSelection, type WorkerCreationSelection } from '../../shared/workerCreationSelection.js';
-import { isPluginEnginePermissionModeId, pluginEngineKeyFromProviderId, type NewTaskPluginEngineSelection } from '../../shared/pluginEngines.js';
-import { normalizeCompanionModelRoute, type ModelRoute } from '@cindy/maker-shared/model-route';
+import { isPluginEngineEffort, isPluginEnginePermissionModeId, pluginEngineKeyFromProviderId, type NewTaskPluginEngineSelection } from '../../shared/pluginEngines.js';
+import { normalizeCompanionModelRoute, type CompanionModelRoute, type ModelRoute } from '@cindy/maker-shared/model-route';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import {
   resolveOrcaWorkerPermissionMode,
@@ -111,7 +111,10 @@ export function syncNewMakerDraftCache(
   const route = normalizeCompanionModelRoute(p.selectedRoute);
   setNewMakerDraftCache({
     selectedPluginEngine: p.selectedPluginEngine ?? (route?.harness === 'acp' && route.providerId ? {
-      providerId: route.providerId, modelId: route.model, deviceId: route.agentDeviceId ?? undefined,
+      providerId: route.providerId,
+      modelId: route.model,
+      ...(isPluginEngineEffort(route.effort) ? { effort: route.effort } : {}),
+      ...(route.agentDeviceId ? { deviceId: route.agentDeviceId } : {}),
     } : undefined),
     selectedRoute: route && route.harness !== 'acp' ? route : undefined,
     ...(record(p.providerModelMemory) ? { providerModelMemory: p.providerModelMemory } : {}),
@@ -377,9 +380,31 @@ export function getRemoteNewMakerDefaultsByVendor(): {
   };
 }
 
-/** Read only the active owner’s current selection; never reuse another account’s mirror. */
+/** Read only the active owner’s current built-in selection; never reuse another account’s mirror. */
 export function getSelectedNewMakerRoute(ownerScope: string): ModelRoute | undefined {
   return selectedRouteOwner === ownerScope ? cache?.selectedRoute : undefined;
+}
+
+/**
+ * Read the active owner's effective new-task default route, projecting plugin engines (local or remote)
+ * ahead of the underlying built-in fallback route without altering built-in-only callers.
+ */
+export function getSelectedAppDefaultRoute(ownerScope: string): CompanionModelRoute | undefined {
+  if (selectedRouteOwner !== ownerScope || !cache) return undefined;
+  const plugin = cache.selectedPluginEngine;
+  if (plugin && typeof plugin.providerId === 'string' && pluginEngineKeyFromProviderId(plugin.providerId)
+    && typeof plugin.modelId === 'string' && plugin.modelId.trim()) {
+    const deviceId = typeof plugin.deviceId === 'string' && plugin.deviceId.trim() ? plugin.deviceId.trim() : undefined;
+    return {
+      harness: 'acp',
+      providerId: plugin.providerId,
+      model: plugin.modelId.trim(),
+      effort: isPluginEngineEffort(plugin.effort) ? plugin.effort : '',
+      fastMode: false,
+      ...(deviceId ? { agentDeviceId: deviceId } : {}),
+    };
+  }
+  return cache.selectedRoute;
 }
 
 /** The new-task engine lives on another computer; the group's Cindy runs on the claiming one. */

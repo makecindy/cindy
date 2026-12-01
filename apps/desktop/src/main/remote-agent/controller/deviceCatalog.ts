@@ -157,6 +157,12 @@ export async function readRemoteProviderRoute(route: {
   };
 }
 
+/** Read visible, remote-invocation-enabled built-in providers for one execution location. */
+export async function readRemoteVisibleProviders(deviceId: string): Promise<ProviderView[]> {
+  const { remoteBackgroundInvoke } = await import('../../device-link');
+  return readDeviceProviderViews(remoteBackgroundInvoke, deviceId, { visibleOnly: true });
+}
+
 /** Read the authorized plugin engine catalog for one execution location. */
 export async function readRemotePluginEngines(deviceId: string) {
   const { remoteBackgroundInvoke } = await import('../../device-link');
@@ -164,5 +170,9 @@ export async function readRemotePluginEngines(deviceId: string) {
   if (!reply.ok) {
     throw new Error('[REMOTE_AGENT_UNAVAILABLE] Selected remote plugin engine is unavailable.');
   }
-  return parseOfferedPluginEngines(reply.result);
+  const access = isProviderShareAgentDeviceId(deviceId) ? undefined : readModelDisableOverrides();
+  return parseOfferedPluginEngines(reply.result).map((engine) =>
+    access && isProviderDisabled(access, remoteProviderDisableKey(deviceId, engine.providerId))
+      ? { ...engine, suspended: true as const }
+      : engine);
 }

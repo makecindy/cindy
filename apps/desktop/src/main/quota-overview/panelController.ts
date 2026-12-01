@@ -390,9 +390,9 @@ export class QuotaPanelController {
         return;
       }
       const { current, available } = await inspectAppDefaultModel();
-      const route = current && current.providerId === providerId
+      const route = current && current.harness !== 'acp' && !current.agentDeviceId && current.providerId === providerId
         ? current
-        : available.find((option) => option.route.providerId === providerId)?.route ?? null;
+        : available.find((option) => option.route.harness !== 'acp' && !option.route.agentDeviceId && option.route.providerId === providerId)?.route ?? null;
       if (route) applyNewMakerDraftRoute(route);
       else log.info('no model available for quota panel task', { providerId });
     } catch (error) {

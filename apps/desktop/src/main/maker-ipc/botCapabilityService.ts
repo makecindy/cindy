@@ -1,5 +1,5 @@
 import { assertTaskActionCurrent, captureTaskActionSyncGuard, hasTaskActionAuthorization } from './taskActionAuthorization.js';
-import { inspectTeammateModelChoices, changeAppDefaultModel } from './appDefaultModelControl.js';
+import { inspectTeammateModelChoices, changeAppDefaultModel, parseAppDefaultModelChoiceId } from './appDefaultModelControl.js';
 import path from 'node:path';
 import { hostname } from 'node:os';
 import { realpath } from 'node:fs/promises';
@@ -330,12 +330,10 @@ async function selectBotCapability(input: Input & { id: string; joined: boolean 
 /** Host callbacks are bound at initialization, without importing the host singleton. */
 export function createBotCapabilityService(deps: BotCapabilityServiceDeps) {
   return {
-    async models(input: { callerSessionId: string }) {
+    async models(input: { callerSessionId: string; agentDeviceId?: string | null }) {
       try {
         const ctx = await context(input.callerSessionId);
-        // A teammate may also run on this computer's plugin engines; those choices are marked
-        // teammateOnly and are refused as the application default.
-        const selection = await inspectTeammateModelChoices();
+        const selection = await inspectTeammateModelChoices({ agentDeviceId: input.agentDeviceId, includeLocations: true });
         await ctx.refresh();
         return { ok: true as const, ...selection };
       } catch (error) {
@@ -514,12 +512,23 @@ export function createBotCapabilityService(deps: BotCapabilityServiceDeps) {
         let modelChain: BotModelRoute[] | null | undefined;
         if (input.modelChain === null) modelChain = null;
         else if (input.modelChain !== undefined) {
-          const { available } = await inspectTeammateModelChoices();
-          ctx.assertOwner();
           if (!input.modelChain.length || input.modelChain.length > 5) throw new Error('Invalid model chain');
+          const locationIds = new Set<string | null>();
+          for (const selection of input.modelChain) {
+            const parsed = parseAppDefaultModelChoiceId(selection.id);
+            if (!parsed) throw new Error('Model route or settings are unavailable');
+            locationIds.add(parsed.agentDeviceId);
+          }
+          const catalogByLocation = new Map<string | null, Awaited<ReturnType<typeof inspectTeammateModelChoices>>['available']>();
+          for (const agentDeviceId of locationIds) {
+            const { available } = await inspectTeammateModelChoices({ agentDeviceId });
+            ctx.assertOwner();
+            catalogByLocation.set(agentDeviceId, available);
+          }
           const seen = new Set<string>();
           const selectedRoutes = input.modelChain.map(selection => {
-            const choice = available.find(item => item.id === selection.id);
+            const parsed = parseAppDefaultModelChoiceId(selection.id)!;
+            const choice = catalogByLocation.get(parsed.agentDeviceId)?.find(item => item.id === selection.id);
             if (!choice || seen.has(selection.id)
               || (selection.effort !== undefined && selection.effort !== '' && !choice.efforts.some(effort => effort === selection.effort))
               || (selection.fastMode && (!choice.supportsFastMode || (selection.fastMode === 'ultrafast' && !choice.supportsUltrafastMode)))) {
@@ -528,7 +537,7 @@ export function createBotCapabilityService(deps: BotCapabilityServiceDeps) {
             seen.add(selection.id);
             return { ...choice.route,
               ...(selection.effort !== undefined ? { effort: selection.effort } : {}),
-              ...(selection.fastMode !== undefined ? { fastMode: selection.fastMode } : {}),
+              ...(selection.fastMode !== undefined ? { fastMode: choice.route.harness === 'acp' ? false : selection.fastMode } : {}),
             };
           });
           modelChain = parseRemoteBotModelChain(selectedRoutes);

@@ -726,6 +726,9 @@ type StoredDefaultTuplePreference = Pick<
   | 'effortByModel'
   | 'lastByVendor'
   | 'remoteModelChoice'
+  | 'pluginEngine'
+  | 'pluginModel'
+  | 'modelGroup'
   | 'modelChosenByVendor'
   | 'newChatDefaultPermissionMode'
   | 'permissionMode'
@@ -740,6 +743,9 @@ function defaultTuplePreferenceOf(draft: NewMakerDraft): StoredDefaultTuplePrefe
     effortByModel: draft.effortByModel,
     lastByVendor: draft.lastByVendor,
     remoteModelChoice: draft.remoteModelChoice,
+    pluginEngine: draft.pluginEngine,
+    pluginModel: draft.pluginModel,
+    modelGroup: draft.modelGroup,
     modelChosenByVendor: draft.modelChosenByVendor,
     newChatDefaultPermissionMode: draft.newChatDefaultPermissionMode ?? null,
     permissionMode: draft.permissionMode ?? null,
@@ -819,14 +825,10 @@ let preferenceSyncFallback: PreferenceSyncFallback = null;
  */
 function mergeStoredTuple(stored: StoredDefaultTuplePreference): NewMakerDraft {
   const following = persistedDraftVendor(activeDataOwnerId, currentDraft.vendor) !== currentDraft.vendor;
-  const shouldSyncPluginPermission =
-    stored.permissionMode != null
-    || stored.permissionMode !== currentDraft.permissionMode
-    || stored.newChatDefaultPermissionMode !== currentDraft.newChatDefaultPermissionMode;
   const pluginEngine =
-    currentDraft.pluginEngine && shouldSyncPluginPermission
-      ? syncPluginEnginePermission(currentDraft.pluginEngine, stored.permissionMode)
-      : currentDraft.pluginEngine;
+    stored.pluginEngine && stored.permissionMode != null
+      ? syncPluginEnginePermission(stored.pluginEngine, stored.permissionMode)
+      : stored.pluginEngine;
   const next = {
     ...currentDraft,
     ...stored,
@@ -1247,36 +1249,136 @@ export function switchVendor(next: MakerVendor, options?: { remoteFollow?: boole
   emit();
 }
 
-/** Explicit Bot-requested default uses the same persisted tuple, with owner/CAS and no partial writes. */
+/** Project the draft's active application default route (plugin engine > remote built-in > local built-in). */
+export function readAppDefaultModelRoute(draft: NewMakerDraft): BotModelRoute | null {
+  if (draft.pluginEngine) {
+    return {
+      harness: 'acp',
+      providerId: draft.pluginEngine.providerId,
+      model: draft.pluginEngine.modelId,
+      effort: draft.pluginEngine.effort ?? '',
+      fastMode: false,
+      ...(draft.pluginEngine.deviceId ? { agentDeviceId: draft.pluginEngine.deviceId } : {}),
+    };
+  }
+  if (draft.remoteModelChoice) {
+    const choice = draft.remoteModelChoice;
+    return {
+      harness: choice.vendor === 'cc' || choice.vendor === 'orca' ? 'claude' : choice.vendor,
+      providerId: choice.providerId,
+      model: choice.model,
+      effort: choice.effort ?? '',
+      fastMode: choice.fastMode,
+      agentDeviceId: choice.deviceId,
+    };
+  }
+  const prefs = draft.lastByVendor[draft.vendor];
+  return prefs.model ? {
+    harness: draft.vendor === 'cc' || draft.vendor === 'orca' ? 'claude' : draft.vendor,
+    model: prefs.model,
+    providerId: prefs.providerId ?? null,
+    effort: prefs.effort ?? '',
+    fastMode: (draft.fastModeByModel[prefs.model] ?? false),
+  } : null;
+}
+
+/** Explicit Bot/Agent-requested default uses the same persisted draft store, with owner/CAS and no partial writes. */
 export function applyAppDefaultModelSelection(selection: AppDefaultModelSelection): boolean {
   if (!isDataOwnerPushStampCurrent(selection.ownerStamp)
     || activeDataOwnerId !== selection.ownerStamp.dataOwnerId
     || Date.now() > selection.expiresAt) return false;
   const stored = readStoredDraftRecord();
   const base = stored ? sanitize(stored) : currentDraft;
-  const prefs = base.lastByVendor[base.vendor];
-  const current: BotModelRoute | null = prefs.model ? {
-    harness: base.vendor === 'cc' || base.vendor === 'orca' ? 'claude' : base.vendor,
-    model: prefs.model, providerId: prefs.providerId ?? null, effort: prefs.effort ?? '',
-    fastMode: (base.fastModeByModel[prefs.model] ?? false),
-  } : null;
+  const current = readAppDefaultModelRoute(base);
   if (!sameModelRoute(current, selection.expectedRoute) && !sameModelRoute(current, selection.route)) return false;
   const route = selection.route;
-  const vendor = route.harness === 'claude' ? 'cc' : route.harness;
-  const next: NewMakerDraft = { ...base, vendor,
-    remoteModelChoice: undefined, agentDeviceId: null, agentDeviceName: null,
-    defaultTupleCustomized: true, defaultTupleSelectionCustomized: true,
-    modelChosenByVendor: { ...base.modelChosenByVendor, [vendor]: true },
-    lastByVendor: { ...base.lastByVendor, [vendor]: { ...base.lastByVendor[vendor],
-      model: route.model, providerId: route.providerId, effort: route.effort as Effort } },
-    effortByModel: { ...base.effortByModel, [route.model]: route.effort as Effort },
-    fastModeByModel: { ...base.fastModeByModel, [route.model]: route.fastMode },
-  };
+  let next: NewMakerDraft;
+  if (route.harness === 'acp') {
+    if (route.fastMode) return false;
+    if (route.effort && !isPluginEngineEffort(route.effort)) return false;
+    const permissionMode = base.permissionMode ?? base.pluginEngine?.permissionMode ?? getDraftPermissionPreference(base);
+    const pluginEngine = sanitizePluginEngine({
+      providerId: route.providerId,
+      ...(route.agentDeviceId ? { deviceId: route.agentDeviceId } : {}),
+      modelId: route.model.trim(),
+      ...(isPluginEnginePermissionModeId(permissionMode) ? { permissionMode } : {}),
+      ...(isPluginEngineEffort(route.effort) ? { effort: route.effort } : {}),
+    });
+    if (!pluginEngine) return false;
+    next = {
+      ...base,
+      ...(base.vendor === 'orca' ? { vendor: 'cc' as const } : {}),
+      pluginEngine,
+      pluginModel: null,
+      modelGroup: null,
+      remoteModelChoice: undefined,
+      agentDeviceId: null,
+      agentDeviceName: null,
+      defaultTupleCustomized: true,
+      defaultTupleSelectionCustomized: true,
+    };
+  } else if (route.agentDeviceId) {
+    const deviceId = route.agentDeviceId.trim();
+    if (!deviceId || !/^[A-Za-z0-9_.:-]{1,128}$/.test(deviceId)
+      || (isProviderShareAgentDeviceId(deviceId) && !/^share:[A-Za-z0-9]/.test(deviceId))) return false;
+    if (!route.providerId || !route.model.trim()) return false;
+    const vendor = route.harness === 'claude' ? 'cc' : route.harness;
+    const deviceName = selection.deviceName?.trim()
+      || (base.remoteModelChoice?.deviceId === deviceId ? base.remoteModelChoice.deviceName : undefined);
+    next = {
+      ...base,
+      vendor,
+      pluginEngine: null,
+      pluginModel: null,
+      modelGroup: null,
+      agentDeviceId: base.remoteHostId ? null : deviceId,
+      agentDeviceName: base.remoteHostId ? null : (deviceName ?? null),
+      remoteModelChoice: {
+        deviceId,
+        ...(deviceName ? { deviceName } : {}),
+        vendor,
+        model: route.model.trim(),
+        providerId: route.providerId,
+        effort: route.effort as Effort,
+        fastMode: route.fastMode,
+      },
+      defaultTupleCustomized: true,
+      defaultTupleSelectionCustomized: true,
+    };
+  } else {
+    if (!route.model.trim()) return false;
+    const vendor = route.harness === 'claude' ? 'cc' : route.harness;
+    next = {
+      ...base,
+      vendor,
+      pluginEngine: null,
+      pluginModel: null,
+      modelGroup: null,
+      remoteModelChoice: undefined,
+      agentDeviceId: null,
+      agentDeviceName: null,
+      defaultTupleCustomized: true,
+      defaultTupleSelectionCustomized: true,
+      modelChosenByVendor: { ...base.modelChosenByVendor, [vendor]: true },
+      lastByVendor: { ...base.lastByVendor, [vendor]: { ...base.lastByVendor[vendor],
+        model: route.model, providerId: route.providerId, effort: route.effort as Effort } },
+      effortByModel: { ...base.effortByModel, [route.model]: route.effort as Effort },
+      fastModeByModel: { ...base.fastModeByModel, [route.model]: route.fastMode },
+    };
+  }
   try {
     window.localStorage.setItem(storageKey(), JSON.stringify(next));
   } catch { return false; }
-  currentDraft = { ...mergeStoredTuple(defaultTuplePreferenceOf(next)), vendor,
-    effortByModel: next.effortByModel, fastModeByModel: next.fastModeByModel };
+  const merged = mergeStoredTuple(defaultTuplePreferenceOf(next));
+  currentDraft = {
+    ...merged,
+    vendor: next.vendor,
+    effortByModel: next.effortByModel,
+    fastModeByModel: next.fastModeByModel,
+    ...(!merged.deviceLinkDeviceId && !merged.remoteHostId
+      ? { agentDeviceId: next.agentDeviceId, agentDeviceName: next.agentDeviceName }
+      : {}),
+  };
   preferenceSyncFallback = null;
   emit();
   return true;

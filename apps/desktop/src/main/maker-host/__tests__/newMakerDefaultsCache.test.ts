@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
+  getGroupAssistantPluginSelection,
   getNewTaskDraftSelection,
+  getSelectedAppDefaultRoute,
+  GroupCindyRemoteEngineError,
   setWorkerCreationPrefsCache,
   getWorkerCreationSelection,
   getSelectedNewMakerRoute,
@@ -326,4 +329,67 @@ it('retains a submitted worker route across permission updates and fences old ow
   expect(getWorkerCreationSelection(ownerStamp)).toEqual(selection);
   expect(getWorkerCreationSelection({ ...ownerStamp, ownerGeneration: 5 })).toBeNull();
   expect(getWorkerCreationSelection({ ...ownerStamp, dataOwnerId: 'other' })).toBeNull();
+});
+
+// 依据：应用默认模型支持本机/远程 ACP 插件引擎与远程内置供应商，但不得破坏内置调用方和群 Cindy 远程引擎契约。
+// 覆盖缺口：此前仅测试 getSelectedNewMakerRoute（过滤掉 acp），未覆盖 getSelectedAppDefaultRoute 的投影与 effort 保留。
+// 最小失败输入（unit）：同时携带 selectedRoute 与远程 selectedPluginEngine(effort='high')，以及 selectedRoute.harness='acp' 的同步。
+it('projects active ACP plugin engines via getSelectedAppDefaultRoute without breaking built-in or Group Cindy contracts', () => {
+  const owner = { dataOwnerId: 'C', ownerGeneration: 2 };
+  const builtin = { harness: 'codex' as const, providerId: 'openai', model: 'luna', effort: 'medium', fastMode: false };
+  expect(syncNewMakerDraftCache({
+    ownerStamp: owner,
+    selectedRoute: builtin,
+    selectedPluginEngine: {
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      deviceId: 'imac-1',
+      modelId: 'gemini-3-pro',
+      effort: 'high',
+      permissionMode: 'auto',
+    },
+    lastByVendor: {},
+    effortByModel: {},
+    fastModeByModel: {},
+  }, owner, 'C:2', false)).toBe(true);
+
+  expect(getSelectedAppDefaultRoute('C:2')).toEqual({
+    harness: 'acp',
+    providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    model: 'gemini-3-pro',
+    effort: 'high',
+    fastMode: false,
+    agentDeviceId: 'imac-1',
+  });
+  expect(getSelectedAppDefaultRoute('other:2')).toBeUndefined();
+  expect(getSelectedNewMakerRoute('C:2')).toEqual(builtin);
+  expect(() => getGroupAssistantPluginSelection('C:2')).toThrow(GroupCindyRemoteEngineError);
+
+  // When a snapshot sends an ACP selectedRoute directly (without selectedPluginEngine), effort and deviceId are preserved.
+  expect(syncNewMakerDraftCache({
+    ownerStamp: owner,
+    selectedRoute: {
+      harness: 'acp',
+      providerId: 'acp-plugin:agy:agy',
+      model: 'gemini-3-pro',
+      effort: 'high',
+      fastMode: false,
+    },
+    lastByVendor: {},
+    effortByModel: {},
+    fastModeByModel: {},
+  }, owner, 'C:2', false)).toBe(true);
+  expect(getSelectedNewMakerRoute('C:2')).toBeUndefined();
+  expect(getSelectedAppDefaultRoute('C:2')).toEqual({
+    harness: 'acp',
+    providerId: 'acp-plugin:agy:agy',
+    model: 'gemini-3-pro',
+    effort: 'high',
+    fastMode: false,
+  });
+  expect(getGroupAssistantPluginSelection('C:2')).toEqual({
+    providerId: 'acp-plugin:agy:agy',
+    model: 'gemini-3-pro',
+    effort: 'high',
+    permissionMode: undefined,
+  });
 });

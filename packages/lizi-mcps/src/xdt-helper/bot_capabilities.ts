@@ -54,11 +54,13 @@ export interface BotCapabilityCallbacks {
   voice?(input: { callerSessionId: string; request: TeammateVoiceRequest }): Promise<ControlResult<{ result: unknown }, string>>;
   iMessageGroup?(input: { callerSessionId: string; request: TeammateGroupRequest | { action: "applyFromProject"; revision: string } }): Promise<
     ControlResult<{ groups: TeammateGroupBinding[] }, string>>;
-  models?(params: { callerSessionId: string }): Promise<ControlResult<{
+  models?(params: { callerSessionId: string; agentDeviceId?: string | null }): Promise<ControlResult<{
     current: AppDefaultModelRoute | null;
+    location?: string | null;
+    locations?: { agentDeviceId: string; name: string }[];
     available: { id: string; route: AppDefaultModelRoute; efforts: string[]; supportsFastMode?: boolean; supportsUltrafastMode?: boolean;
-      /** A plugin engine on this computer: valid only in the teammate's own model chain, never as the application default. */
-      teammateOnly?: true; engine?: string; displayName?: string }[];
+      engine?: string; displayName?: string }[];
+    pluginEngineCatalogUnavailable?: true;
   }, string>>;
   setDefaultModel?(params: { callerSessionId: string; id: string; effort?: string; fastMode?: boolean | 'ultrafast' }): Promise<ControlResult<{
     current: AppDefaultModelRoute;
@@ -103,9 +105,9 @@ export interface BotCapabilityCallbacks {
 export type TeammateCapabilityKind = "skill" | "mcp" | "toolset" | "feature";
 
 export interface AppDefaultModelRoute {
-  /** `acp` only on teammateOnly choices (this computer's plugin engines). */
   harness: 'claude' | 'codex' | 'pi' | 'acp'; providerId: string | null;
   model: string; effort: string; fastMode: boolean | 'ultrafast';
+  agentDeviceId?: string | null;
 }
 
 export interface BotControlState {
@@ -297,20 +299,46 @@ export function registerAppDefaultModelTools(
 ): void {
   if (deps.callbacks.models) registry.register({
     name: 'get_app_default_model', category: deps.category ?? 'bots',
-    description: '读取当前用户在应用中选择的默认模型，以及已连接、已启用且引擎可用的型号。修改默认模型前先读此表；查询不会更改设置。available 中的 id 同时绑定型号、来源账号与引擎；不要猜型号或启用用户关闭的型号。伙伴显式配置的模型链可能与此默认值不同。伙伴调用时还会列出这台电脑的插件引擎（teammateOnly: true），只能用于伙伴自己的 modelChain，不能设为应用默认。',
-    inputShape: {},
-    handler: async () => {
+    description: '读取当前用户在应用中选择的默认模型，以及所查询位置已连接、已启用且可用的内置模型与插件引擎（ACP）。不传参数默认只查本机并在 locations 中列出同账号其他在线电脑和已授权分享；传入 provider_device_id（兼容 agent_device_id）可查询指定远程电脑或分享上开放的内置模型与插件引擎。修改默认模型或伙伴模型链前先读此表；查询不会更改设置。available 中的 id 同时绑定位置、引擎、来源账号与型号；不要猜型号或启用用户关闭的型号。伙伴显式配置的模型链可能与此默认值不同。',
+    inputShape: {
+      provider_device_id: z.string().trim().min(1).max(128).optional()
+        .describe('可选，模型供应商位置：取上次返回的 locations[].provider_device_id（同账号其他在线电脑或已授权分享），或 "local" 表示本机；省略只查本机。'),
+      agent_device_id: z.string().trim().min(1).max(128).optional()
+        .describe('provider_device_id 的兼容旧名；同时提供时须一致。'),
+    },
+    handler: async (input) => {
       const callerSessionId = deps.getSessionContext().sessionId;
       if (!callerSessionId) return errorPayload('NO_SESSION_CONTEXT', '当前调用未绑定任务');
-      const result = await deps.callbacks.models!({ callerSessionId });
-      return result.ok ? okPayload({ current: result.current, available: result.available }) : errorPayload(result.errorCode, result.message);
+      if (input.provider_device_id !== undefined && input.agent_device_id !== undefined
+        && input.provider_device_id !== input.agent_device_id) {
+        return errorPayload('INVALID_ARGS', 'provider_device_id 与 agent_device_id 同时提供时必须一致。');
+      }
+      const rawDevice = input.provider_device_id ?? input.agent_device_id;
+      const agentDeviceId = rawDevice === undefined ? undefined : rawDevice === 'local' ? null : rawDevice;
+      const result = await deps.callbacks.models!({
+        callerSessionId,
+        ...(agentDeviceId !== undefined ? { agentDeviceId } : {}),
+      });
+      return result.ok ? okPayload({
+        current: result.current,
+        ...(result.location !== undefined ? { provider_device_id: result.location ?? 'local' } : {}),
+        ...(result.locations !== undefined ? {
+          locations: result.locations.map((loc) => ({
+            provider_device_id: loc.agentDeviceId,
+            agent_device_id: loc.agentDeviceId,
+            name: loc.name,
+          })),
+        } : {}),
+        available: result.available,
+        ...(result.pluginEngineCatalogUnavailable ? { plugin_engine_catalog_unavailable: true } : {}),
+      }) : errorPayload(result.errorCode, result.message);
     },
   });
   if (deps.callbacks.setDefaultModel) registry.register({
     name: 'set_app_default_model', category: deps.category ?? 'bots',
-    description: '用户明确要求更换应用默认模型时，使用 get_app_default_model 返回的可用型号 id 保存并读回确认。作用于以后新建的普通任务；伙伴默认链与此独立，不覆盖已有任务、伙伴单独配置的模型或全局伙伴模型链。仅换当前伙伴时不要改这个全局默认值。失败后重新查询，不得声称已修改。',
+    description: '用户明确要求更换应用默认模型时，使用 get_app_default_model 返回的可用型号 id（含本机或远程/分享的内置模型与 ACP 插件引擎）保存并读回确认。作用于以后新建的普通任务；伙伴默认链与此独立，不覆盖已有任务、伙伴单独配置的模型或全局伙伴模型链。仅换当前伙伴时不要改这个全局默认值。失败后重新查询，不得声称已修改。',
     inputShape: { id: z.string().min(1).max(2048), effort: z.string().max(64).optional(),
-      fastMode: z.union([z.boolean(), z.literal('ultrafast')]).optional().describe('只有所选型号声明支持时可开启；省略保留该型号偏好。') },
+      fastMode: z.union([z.boolean(), z.literal('ultrafast')]).optional().describe('只有所选型号声明支持时可开启（ACP 插件引擎不支持 Fast）；省略保留该型号偏好。') },
     handler: async (input) => {
       const callerSessionId = deps.getSessionContext().sessionId;
       if (!callerSessionId) return errorPayload('NO_SESSION_CONTEXT', '当前调用未绑定任务');

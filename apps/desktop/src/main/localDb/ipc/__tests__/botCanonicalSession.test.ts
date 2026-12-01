@@ -6196,7 +6196,7 @@ describe('Teammate model selection shares profile persistence and route reconcil
       const listed = await service.models({ callerSessionId: sessionId });
       if (!listed.ok) throw new Error(listed.message);
       const choice = listed.available.find(item => item.route.harness === 'acp' && item.route.model === 'gemini-3-pro');
-      expect(choice).toMatchObject({ teammateOnly: true, route: { providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro' } });
+      expect(choice).toMatchObject({ route: { harness: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-3-pro' } });
       const alias = listed.available.find(item => item.route.model === 'gemini-3-pro ');
       // #12940, DB tier: distinct catalog IDs can collapse to one persisted route.
       const before = await invoke('local-db:bots:get', 'bot-1');

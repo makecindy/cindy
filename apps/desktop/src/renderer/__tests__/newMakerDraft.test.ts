@@ -2192,8 +2192,14 @@ describe('Bot default model write-through', () => {
     store.patchDraft({ agentDeviceId: 'share:old', remoteModelChoice: {
       deviceId: 'share:old', vendor: 'codex', model: 'luna', providerId: 'openai', effort: 'medium', fastMode: false,
     } });
-    expect(store.applyAppDefaultModelSelection(selection)).toBe(true);
+    // Stale expectedRoute without active remoteModelChoice is rejected by CAS.
+    expect(store.applyAppDefaultModelSelection(selection)).toBe(false);
+    expect(store.applyAppDefaultModelSelection({
+      ...selection,
+      expectedRoute: { ...selection.expectedRoute, agentDeviceId: 'share:old' },
+    })).toBe(true);
     expect(store.getDraft().agentDeviceId).toBeNull();
+    expect(store.getDraft().remoteModelChoice).toBeUndefined();
     const reloaded = await reloadModule();
     reloaded.setNewMakerDraftOwner('bot-owner');
     expect(reloaded.getDraft().lastByVendor.codex).toMatchObject({ model: 'luna', effort: 'low', providerId: 'openai' });
@@ -2210,6 +2216,103 @@ describe('Bot default model write-through', () => {
     const before = store.getDraft();
     expect(store.applyAppDefaultModelSelection(selection)).toBe(false);
     expect(store.getDraft()).toEqual(before);
+  });
+
+  // 依据：应用默认模型需支持本机/远程 ACP 插件引擎与远程内置供应商，重启保留且离线/不可用时回退本机内置偏好。
+  // 覆盖缺口：此前 applyAppDefaultModelSelection 仅读写 lastByVendor 并清空 remoteModelChoice，不支持 pluginEngine 或远程路由。
+  // 最小失败输入（unit）：写入远程 ACP（带 effort）与远程内置路由后重启校验持久化与底层 lastByVendor 回退，并验证 ACP Fast/并发 CAS 拒绝。
+  it('persists local/remote ACP and remote built-in defaults while preserving local fallback and enforcing CAS', async () => {
+    const { store, selection } = await setup();
+    store.patchDraft({
+      pluginModel: { pluginId: 'g1', modelId: 'm1' },
+      modelGroup: { type: 'route', id: 'grp-1' },
+    });
+    const remoteAcp = {
+      harness: 'acp' as const,
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      model: 'gemini-3-pro',
+      effort: 'high',
+      fastMode: false as const,
+      agentDeviceId: 'imac-1',
+    };
+    // ACP rejects Fast mode and unsupported effort without mutating the draft.
+    expect(store.applyAppDefaultModelSelection({
+      ...selection, route: { ...remoteAcp, fastMode: true },
+    })).toBe(false);
+    expect(store.applyAppDefaultModelSelection({
+      ...selection, route: { ...remoteAcp, effort: 'bogus' },
+    })).toBe(false);
+
+    // Switch local built-in -> remote ACP.
+    expect(store.applyAppDefaultModelSelection({ ...selection, route: remoteAcp })).toBe(true);
+    expect(store.getDraft()).toMatchObject({
+      pluginEngine: {
+        providerId: remoteAcp.providerId,
+        deviceId: 'imac-1',
+        modelId: 'gemini-3-pro',
+        effort: 'high',
+      },
+      pluginModel: null,
+      modelGroup: null,
+      agentDeviceId: null,
+      remoteModelChoice: undefined,
+    });
+    expect(store.readAppDefaultModelRoute(store.getDraft())).toEqual(remoteAcp);
+    // Underlying local built-in prefs remain untouched as offline/unavailable fallback.
+    expect(store.getDraft().lastByVendor.codex).toMatchObject({ model: 'luna', providerId: 'openai', effort: 'medium' });
+
+    // Survives reload; if the remote computer is offline (not in engine list), resolveActivePluginEngine falls back cleanly.
+    const afterAcpReload = await reloadModule();
+    afterAcpReload.setNewMakerDraftOwner('bot-owner');
+    expect(afterAcpReload.readAppDefaultModelRoute(afterAcpReload.getDraft())).toEqual(remoteAcp);
+    expect(resolveActivePluginEngine([], afterAcpReload.getDraft().pluginEngine)).toBeNull();
+    expect(afterAcpReload.getDraft().lastByVendor.codex).toMatchObject({ model: 'luna', providerId: 'openai', effort: 'medium' });
+
+    // Stale CAS expectedRoute (still expecting old local codex instead of active remoteAcp) is rejected.
+    const remoteBuiltin = {
+      harness: 'claude' as const,
+      providerId: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      effort: 'high',
+      fastMode: false as const,
+      agentDeviceId: 'imac-1',
+    };
+    expect(afterAcpReload.applyAppDefaultModelSelection({
+      ...selection,
+      route: remoteBuiltin,
+      deviceName: "Studio Mac",
+    })).toBe(false);
+
+    // Switch remote ACP -> remote built-in with matching expectedRoute.
+    expect(afterAcpReload.applyAppDefaultModelSelection({
+      ...selection,
+      expectedRoute: remoteAcp,
+      route: remoteBuiltin,
+      deviceName: "Studio Mac",
+    })).toBe(true);
+    expect(afterAcpReload.getDraft()).toMatchObject({
+      vendor: 'cc',
+      pluginEngine: null,
+      agentDeviceId: 'imac-1',
+      agentDeviceName: "Studio Mac",
+      remoteModelChoice: {
+        deviceId: 'imac-1',
+        deviceName: "Studio Mac",
+        vendor: 'cc',
+        model: 'claude-sonnet-4-6',
+        providerId: 'anthropic',
+        effort: 'high',
+        fastMode: false,
+      },
+    });
+    // Local cc/codex prefs are never overwritten by a remote built-in selection.
+    expect(afterAcpReload.getDraft().lastByVendor.codex).toMatchObject({ model: 'luna', providerId: 'openai' });
+    expect(afterAcpReload.getDraft().lastByVendor.cc.model).not.toBe('claude-sonnet-4-6');
+
+    const afterRemoteReload = await reloadModule();
+    afterRemoteReload.setNewMakerDraftOwner('bot-owner');
+    expect(afterRemoteReload.readAppDefaultModelRoute(afterRemoteReload.getDraft())).toEqual(remoteBuiltin);
+    expect(afterRemoteReload.getDraft().agentDeviceName).toBe("Studio Mac");
   });
 });
 
