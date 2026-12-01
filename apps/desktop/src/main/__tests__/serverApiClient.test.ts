@@ -48,7 +48,7 @@ vi.mock('../logger', () => ({
 
 import { serverApiFetch, ServerApiError } from '../serverApiClient.desktop';
 import { createServerApiClient } from '../serverApiClient.js';
-import { createCreditUsageRateLimitFetch } from '../model-access/creditUsageRateLimit.js';
+import { createCreditUsageRateLimitFetch, isCreditUsageTransportGated } from '../model-access/creditUsageRateLimit.js';
 
 function creditHarness() {
   const state = { owner: 'member-a', generation: 1, enabled: true, endpoint: 'https://credit-a.example.test' };
@@ -193,6 +193,53 @@ describe('serverApiFetch', () => {
     finish(new Response('{"available":"9"}'));
     await expect(pending).rejects.toMatchObject({ statusCode: 409 });
     expect(h.transport).toHaveBeenCalledOnce();
+  });
+
+  // Unit, engineering-conventions §3.2 & server-channel-review: 503 Service Unavailable with
+  // Retry-After must parse retryAt and share the deadline across credit-usage callers without
+  // blocking a different account/realm/endpoint. Minimal input: one 503 + Retry-After header.
+  it('shares a 503 Retry-After deadline for credit usage and isolates it by account/endpoint', async () => {
+    vi.useFakeTimers();
+    const h = creditHarness();
+    try {
+      h.transport.mockResolvedValueOnce(new Response('Service Unavailable', {
+        status: 503,
+        headers: { 'Retry-After': '90' },
+      }));
+      const physical = await h.read().catch((err: unknown) => err);
+      expect(physical).toMatchObject({ statusCode: 503, retryAt: Date.now() + 90_000 });
+      expect(isCreditUsageTransportGated(physical)).toBe(false);
+
+      // Same account + endpoint is blocked locally with 503 before Retry-After expires.
+      const gated = await h.read().catch((err: unknown) => err);
+      expect(gated).toMatchObject({ statusCode: 503, retryAt: Date.now() + 90_000 });
+      expect(isCreditUsageTransportGated(gated)).toBe(true);
+      expect(h.transport).toHaveBeenCalledTimes(1);
+
+      // Switching endpoint bypasses the old endpoint's 503 deadline immediately.
+      h.state.endpoint = 'https://credit-b.example.test';
+      h.transport.mockResolvedValueOnce(new Response('{"available":"5"}'));
+      await expect(h.read()).resolves.toEqual({ available: '5' });
+      expect(h.transport).toHaveBeenCalledTimes(2);
+
+      // Switching back to original endpoint still honors remaining 503 deadline until expiry.
+      h.state.endpoint = 'https://credit-a.example.test';
+      await expect(h.read()).rejects.toMatchObject({ statusCode: 503 });
+      await vi.advanceTimersByTimeAsync(90_000);
+      h.transport.mockResolvedValueOnce(new Response('{"available":"6"}'));
+      await expect(h.read()).resolves.toEqual({ available: '6' });
+      expect(h.transport).toHaveBeenCalledTimes(3);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('does not invent a transport deadline for 503 without Retry-After', async () => {
+    const h = creditHarness();
+    h.transport.mockResolvedValueOnce(new Response('Service Unavailable', { status: 503 }));
+    const error = await h.read().catch((err: unknown) => err);
+    expect(error).toMatchObject({ statusCode: 503, retryAt: undefined });
+    h.transport.mockResolvedValueOnce(new Response('{"available":"4"}'));
+    await expect(h.read()).resolves.toEqual({ available: '4' });
+    expect(h.transport).toHaveBeenCalledTimes(2);
   });
 
   it('keeps a Retry-After learned before a caller aborts a stalled 429 body', async () => {

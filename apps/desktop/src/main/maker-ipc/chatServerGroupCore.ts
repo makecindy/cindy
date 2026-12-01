@@ -43,6 +43,8 @@ export interface Room {
   project?: GroupRepository | null;
   /** The group's own Cindy is on (servers with `groupAssistant`); absent means on. */
   assistant?: boolean;
+  /** The group's live public address (servers with `groupPublicAddress`), e.g. `cindy` for `<shareBaseUrl>/g/cindy`. */
+  public_address?: string | null;
 }
 /**
  * `reads`: this reader's read position per Thread (`thread_key` = root ID, `main` for the main timeline); older servers omit it.
@@ -126,8 +128,15 @@ export function chatGroupCapabilities(me: ChatMe): GroupCapabilities {
     supportsNotificationSettings: caps?.groupNotificationSettings === 1, supportsMemberInvites: caps?.groupMemberInvites === 1,
     supportsMemberMentionAll: caps?.groupMemberMentionAll === 1, supportsMentionAudiences: caps?.groupMentionAudiences === 1,
     supportsPersonalMentionHistory: caps?.personalMentionHistory === 1, independentReplies: caps?.independentReplies === 1,
-    groupAssistant: groupAssistantId(me) !== null,
+    groupAssistant: groupAssistantId(me) !== null, supportsPublicAddress: caps?.groupPublicAddress === 1,
   };
+}
+
+/** A group's live public address, only where the server supports them and the group is still open. */
+export function chatGroupPublicAddress(room: Room, supported: boolean): string | null {
+  const address = room.public_address;
+  return supported && room.kind === 'group' && !room.archived && !room.dissolved_at
+    && typeof address === 'string' && /^[a-z0-9][a-z0-9-]{1,22}[a-z0-9]$/.test(address) ? address : null;
 }
 
 interface GroupCapabilities {
@@ -142,6 +151,7 @@ interface GroupCapabilities {
   supportsPersonalMentionHistory: boolean;
   independentReplies: boolean;
   groupAssistant: boolean;
+  supportsPublicAddress: boolean;
 }
 
 export function createChatGroupProjection(ports: {
@@ -295,7 +305,9 @@ export function createChatGroupProjection(ports: {
    */
   function summary(s: Snapshot, direct: boolean, capabilities: GroupCapabilities, mainChat: readonly Message[] = []) {
     const { supportsListRemoval, supportsDissolve, supportsMemberAvatar, supportsMessageReaders, supportsNotificationSettings,
-      supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory } = capabilities;
+      supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory, supportsPublicAddress } = capabilities;
+    // Every member may share a group's public address; personal links keep their own permission.
+    const publicAddress = direct ? null : chatGroupPublicAddress(s.room, supportsPublicAddress);
     const selfId = ports.selfId();
     const ownerMembers = direct ? [] : s.members;
     const reads = s.reads ? new Map(s.reads.map(read => [read.thread_key, BigInt(read.read_seq)])) : null;
@@ -323,8 +335,9 @@ export function createChatGroupProjection(ports: {
       supportsMentionAudiences: !direct && supportsMentionAudiences, allowMentionAllBots: !direct && s.room.allow_mention_all_bots === true,
       dissolvedAt: s.room.dissolved_at ?? null, archived: s.room.archived, selfActorId: selfId, topic: s.room.topic,
       description: s.room.description, revision: s.room.revision,
-      canInvite: !direct && !s.room.archived && !s.room.dissolved_at && !!chatGroupInvitationActor(s.members, selfId,
-        supportsMemberInvites && s.room.kind === 'group' && s.room.allow_member_invites === true),
+      canInvite: !direct && !s.room.archived && !s.room.dissolved_at && (!!publicAddress || !!chatGroupInvitationActor(s.members, selfId,
+        supportsMemberInvites && s.room.kind === 'group' && s.room.allow_member_invites === true)),
+      ...(publicAddress ? { publicAddress } : {}),
       ...(!direct && independentReplies ? { independentReplies: true } : {}),
       id: s.room.id, name: direct ? s.members.filter(m => m.state === 'joined' && m.id !== selfId)
         .map(member => memberName(member, [])).join(', ') || s.room.name : s.room.name,
