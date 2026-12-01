@@ -271,6 +271,22 @@
       "CLOUD_SETTINGS_QUOTA_EXCEEDED": "클라우드 Cindy 수가 한도에 도달했습니다. 관리자에게 한도 조정을 요청하세요.",
       "CLOUD_SETTINGS_INSTANCE_TRANSFERRED": "이 클라우드 Cindy는 다른 사람에게 이관되어 더 이상 깨울 수 없습니다. 계속 필요하면 관리자에게 문의하세요.",
       "CLOUD_SETTINGS_TRANSFER_IN_PROGRESS": "이관된 파일을 복사하는 중입니다. 몇 분 후 다시 사용할 수 있습니다."
+    },
+    "piKernel": {
+      "title": "Pi 버전 관리",
+      "selectionInvalid": "선택한 버전을 사용할 수 없습니다. 복구하려면 버전을 설치하세요.",
+      "current": "현재 버전: {{version}}",
+      "notInstalled": "설치된 Pi 버전이 없습니다",
+      "restartRequired": "설치 후 Cindy 백그라운드 서비스를 다시 시작하세요.",
+      "refresh": "새로 고침",
+      "source": "소스",
+      "official": "공식",
+      "upstream": "업스트림",
+      "version": "버전",
+      "versionPlaceholder": "예: 0.1.2",
+      "install": "설치",
+      "error": "Pi 버전 관리를 읽을 수 없습니다.",
+      "installFailed": "설치에 실패했습니다."
     }
   }
 }
