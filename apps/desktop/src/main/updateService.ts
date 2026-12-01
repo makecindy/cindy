@@ -106,6 +106,14 @@ import {
 
 const log = createLogger('updateService');
 let cancelStartupBinaryUpdateCheck: (() => void) | undefined;
+let cancelStartupInterruptedResume: (() => void) | undefined;
+
+function cancelStartupUpdateMarkers(): void {
+  cancelStartupBinaryUpdateCheck?.();
+  cancelStartupBinaryUpdateCheck = undefined;
+  cancelStartupInterruptedResume?.();
+  cancelStartupInterruptedResume = undefined;
+}
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -1579,8 +1587,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
 // ── Spawn failure handler ─────────────────────────────────────────────────
 
 function handleApplyFailure(reason: string): void {
-  cancelStartupBinaryUpdateCheck?.();
-  cancelStartupBinaryUpdateCheck = undefined;
+  cancelStartupUpdateMarkers();
   log.error('Update apply failed (reason=%s), clearing patch and notifying renderer', reason);
   removePatchInfo();
   readyVersion = undefined;
@@ -2087,8 +2094,7 @@ async function executeRelaunch(theme: 'light' | 'dark', options?: RelaunchOption
     // not happen, so the fence must come down — including the early returns
     // inside the guarded body.
     if (!isRelaunching) {
-      cancelStartupBinaryUpdateCheck?.();
-      cancelStartupBinaryUpdateCheck = undefined;
+      cancelStartupUpdateMarkers();
       await clearSubagentLaunchFence();
     }
   }
@@ -2235,7 +2241,8 @@ async function executeRelaunchUnguarded(
   // Ask the next startup to continue every task this update may interrupt.
   // Write it only after all relaunch gates pass and immediately before the
   // platform updater starts, so cancelled updates do not consume the request.
-  if (!requestStartupInterruptedResumeMarker(app.getPath('userData'))) {
+  cancelStartupInterruptedResume = requestStartupInterruptedResumeMarker(app.getPath('userData'));
+  if (!cancelStartupInterruptedResume) {
     log.warn('could not write startup interrupted-task resume marker');
   }
 

@@ -28,8 +28,24 @@ const hash = v => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const root = c => path.join(c.runtime.stateDir, 'automatic');
 const startupResumeMarker = c => path.join(c.runtime.dataDir, 'resume-interrupted-tasks-on-startup.json');
 function requestInterruptedTaskResumeOnStartup(c) {
-  fs.mkdirSync(c.runtime.dataDir, { recursive: true, mode: 0o700 });
-  durableWrite(startupResumeMarker(c), { resume: true, reason: 'application-update', at: Date.now() });
+  if (!c?.runtime?.dataDir) return () => {};
+  const file = startupResumeMarker(c);
+  const payload = { resume: true, reason: 'application-update', at: Date.now() };
+  try {
+    fs.mkdirSync(c.runtime.dataDir, { recursive: true, mode: 0o700 });
+    durableWrite(file, payload);
+    const expected = JSON.stringify(payload, null, 2) + '\n';
+    return () => {
+      try {
+        if (fs.readFileSync(file, 'utf8') === expected) fs.unlinkSync(file);
+      } catch { /* best effort */ }
+    };
+  } catch (e) {
+    try {
+      if (c.runtime.stateDir) status(c, 'startup-resume-marker-failed', { error: e.message });
+    } catch { /* best effort */ }
+    return () => {};
+  }
 }
 const journal = c => new RecoveryJournal(path.join(root(c), 'journal.json'));
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
@@ -389,6 +405,7 @@ export async function trial(c, store, release, operations = {}) {
   const wait = operations.sleep || sleep;
   const stop = operations.stopLaunch || stopLaunch;
   let launched, pid, waitingForStartup = false;
+  const cancelStartupResume = requestInterruptedTaskResumeOnStartup(c);
   try {
     launched = startTrial(store, beforeSpawn => launch(c, release, { beforeSpawn }));
     waitingForStartup = true;
@@ -403,6 +420,7 @@ export async function trial(c, store, release, operations = {}) {
     if (store.read().phase === 'stable') return { launched, pid };
     throw new Error('Health probation failed');
   } catch (e) {
+    cancelStartupResume();
     if (store.read().phase === 'trial') store.reject(e.message);
     await stop(c, release, launched);
     // A probation, cleanup or preflight failure is never a retry signal.
@@ -636,7 +654,6 @@ async function superviseLocked(file, c, store, bootstrapFile, manualFile, onVeri
       catch(e) { status(c, 'stale-candidate', {error:e.message}); v = null; }
     }
     if (v) {
-      requestInterruptedTaskResumeOnStartup(c);
       if (manual) store.beginManual(v, { prepared: true, stopped: true, manualRequested: true, smokeVerified: true, profileVerified: true });
       else store.begin(v, { compatible: true, prepared: true, idle: true, stopped: true });
       try {

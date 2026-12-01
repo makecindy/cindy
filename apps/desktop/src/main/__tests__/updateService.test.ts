@@ -810,18 +810,24 @@ describe('binary version checks after an applied update', () => {
   it('writes the target-version marker only when the update is actually applied', async () => {
     const service = await freshUpdateService('darwin');
     const { consumeStartupBinaryUpdateMarker } = await import('../agent-binaries/startup-update');
+    const { consumeStartupInterruptedResumeMarker } = await import('../maker-host/startupInterruptedResume');
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     service.initUpdateService();
     try {
       await expect(service.checkForUpdate(updateManifest())).resolves.toBe('ready');
       const markerPath = path.join(TEST_USER_DATA, 'agent-binary-update-once.json');
+      const resumeMarkerPath = path.join(TEST_USER_DATA, 'resume-interrupted-tasks-on-startup.json');
       expect(fs.existsSync(markerPath)).toBe(false);
+      expect(fs.existsSync(resumeMarkerPath)).toBe(false);
       ipcListeners.get('update-relaunch')?.({}, 'dark');
       await vi.waitFor(() => { expect(spawnProcess).toHaveBeenCalledOnce(); });
       expect(JSON.parse(fs.readFileSync(markerPath, 'utf8'))).toMatchObject({ version: '0.0.65' });
       expect(consumeStartupBinaryUpdateMarker(TEST_USER_DATA, '0.0.65')).toBe(true);
       expect(fs.existsSync(markerPath)).toBe(false);
       expect(consumeStartupBinaryUpdateMarker(TEST_USER_DATA, '0.0.65')).toBe(false);
+      expect(consumeStartupInterruptedResumeMarker(TEST_USER_DATA)).toBe(true);
+      expect(fs.existsSync(resumeMarkerPath)).toBe(false);
+      expect(consumeStartupInterruptedResumeMarker(TEST_USER_DATA)).toBe(false);
     } finally {
       service.stopUpdateService();
       exitSpy.mockRestore();
@@ -831,16 +837,20 @@ describe('binary version checks after an applied update', () => {
   it('writes the same marker for an automatic update relaunch', async () => {
     const service = await freshUpdateService('darwin');
     const { consumeStartupBinaryUpdateMarker } = await import('../agent-binaries/startup-update');
+    const { consumeStartupInterruptedResumeMarker } = await import('../maker-host/startupInterruptedResume');
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     service.initUpdateService();
     try {
       await service.checkForUpdate(updateManifest());
       const markerPath = path.join(TEST_USER_DATA, 'agent-binary-update-once.json');
+      const resumeMarkerPath = path.join(TEST_USER_DATA, 'resume-interrupted-tasks-on-startup.json');
       expect(fs.existsSync(markerPath)).toBe(false);
+      expect(fs.existsSync(resumeMarkerPath)).toBe(false);
       await expect(ipcHandlers.get('update-relaunch-auto')?.({}, 'dark')).resolves.toMatchObject({ accepted: true });
       await vi.waitFor(() => { expect(spawnProcess).toHaveBeenCalledOnce(); });
       expect(JSON.parse(fs.readFileSync(markerPath, 'utf8'))).toMatchObject({ version: '0.0.65' });
       expect(consumeStartupBinaryUpdateMarker(TEST_USER_DATA, '0.0.65')).toBe(true);
+      expect(consumeStartupInterruptedResumeMarker(TEST_USER_DATA)).toBe(true);
     } finally {
       service.stopUpdateService();
       exitSpy.mockRestore();
@@ -856,6 +866,7 @@ describe('binary version checks after an applied update', () => {
       ipcListeners.get('update-relaunch')?.({}, 'dark');
       expect(spawnProcess).not.toHaveBeenCalled();
       expect(fs.existsSync(path.join(TEST_USER_DATA, 'agent-binary-update-once.json'))).toBe(false);
+      expect(fs.existsSync(path.join(TEST_USER_DATA, 'resume-interrupted-tasks-on-startup.json'))).toBe(false);
     } finally {
       service.stopUpdateService();
     }
@@ -884,9 +895,12 @@ describe('binary version checks after an applied update', () => {
       expect(updaterArgs).not.toContain('--install-key');
       expect(updaterOptions.env.CINDY_VERSION_SYNC_KEY).toMatch(/^[0-9a-f-]{36}$/);
       const markerPath = path.join(TEST_USER_DATA, 'agent-binary-update-once.json');
+      const resumeMarkerPath = path.join(TEST_USER_DATA, 'resume-interrupted-tasks-on-startup.json');
       expect(fs.existsSync(markerPath)).toBe(true);
+      expect(fs.existsSync(resumeMarkerPath)).toBe(true);
       childListeners.get('error')?.(Object.assign(new Error('spawn denied'), { code: 'EACCES' }));
       expect(fs.existsSync(markerPath)).toBe(false);
+      expect(fs.existsSync(resumeMarkerPath)).toBe(false);
       expect(service.getUpdateStatus()).toBe('error');
       expect(exitSpy).not.toHaveBeenCalled();
     } finally {

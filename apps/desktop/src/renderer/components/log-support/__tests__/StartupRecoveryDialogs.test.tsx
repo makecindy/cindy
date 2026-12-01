@@ -109,3 +109,23 @@ it('waits for an unresolved task list before showing diagnosis', async () => {
   await act(async () => finish([]));
   await screen.findByRole('button', { name: '诊断问题' });
 });
+it('waits for the startup resume marker and auto-continues without flashing the manual dialog', async () => {
+  let resolveMarker!: (value: boolean) => void;
+  mocks.candidates.mockResolvedValue([{ sessionId: 'unfinished', interruptedAt: Date.now(), activity: null }]);
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+    localDb: { sessions: {
+      interruptedResumeCandidates: mocks.candidates,
+      getMany: async () => [{ id: 'unfinished', title: '未完成任务', source: 'desktop', agentKind: 'cc', workingDir: '/example', createdAt: new Date().toISOString() }],
+    } },
+    getCrashDiagnosis: mocks.get, prepareCrashDiagnosis: mocks.prepare, dismissCrashDiagnosis: mocks.dismiss,
+    consumeStartupResumeInterruptedTasks: () => new Promise<boolean>((resolve) => { resolveMarker = resolve; }),
+  } });
+  render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await waitFor(() => expect(mocks.candidates).toHaveBeenCalled());
+  expect(screen.queryByText('未完成任务')).toBeNull();
+  expect(screen.queryByRole('button', { name: '诊断问题' })).toBeNull();
+  await act(async () => resolveMarker(true));
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(1));
+  await screen.findByRole('button', { name: '诊断问题' });
+  expect(screen.queryByText('未完成任务')).toBeNull();
+});

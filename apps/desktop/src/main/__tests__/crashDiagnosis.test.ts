@@ -2,8 +2,8 @@
  * collect before consent, or lose the exit summary when logs are unavailable. */
 import { describe, expect, it, vi } from 'vitest';
 import type { PreviousRunReport } from '../startup-diagnostics';
-const mocks = vi.hoisted(() => ({ handle: vi.fn(), trust: vi.fn() }));
-vi.mock('electron', () => ({ ipcMain: { handle: mocks.handle } }));
+const mocks = vi.hoisted(() => ({ handle: vi.fn(), trust: vi.fn(), getPath: vi.fn(() => '/tmp/cindy-test-user-data') }));
+vi.mock('electron', () => ({ app: { getPath: mocks.getPath }, ipcMain: { handle: mocks.handle } }));
 vi.mock('../startup-diagnostics', () => ({ getPreviousRunReports: () => [] }));
 vi.mock('../log-upload/collectRuntime', () => ({ collectLogsFromDisk: vi.fn() }));
 vi.mock('../security/trustedAppRenderer', () => ({ assertTrustedAppRendererEvent: mocks.trust }));
@@ -59,7 +59,7 @@ describe('restart diagnosis', () => {
     initCrashDiagnosisService();
     const denied = new Error('untrusted');
     mocks.trust.mockImplementation(() => { throw denied; });
-    expect(mocks.handle.mock.calls).toHaveLength(3);
+    expect(mocks.handle.mock.calls).toHaveLength(4);
     for (const [, handler] of mocks.handle.mock.calls) {
       expect(() => handler({})).toThrow(denied);
     }

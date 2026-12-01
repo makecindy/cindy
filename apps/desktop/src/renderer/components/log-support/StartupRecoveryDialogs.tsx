@@ -20,7 +20,9 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
   const { brandStageMounted } = useLoginHandoff();
   const [pending, setPending] = useState<CrashDiagnosisSummary | null>(null);
   const [resumePending, setResumePending] = useState(true);
-  const [autoContinueInterrupted, setAutoContinueInterrupted] = useState(false);
+  const [autoContinueInterrupted, setAutoContinueInterrupted] = useState<boolean | null>(() => (
+    typeof window.electronAPI.consumeStartupResumeInterruptedTasks === 'function' ? null : false
+  ));
   const [loading, setLoading] = useState(false);
   const busy = useRef(false);
   const alive = useRef(true);
@@ -39,8 +41,15 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
 
   useEffect(() => {
     const consume = window.electronAPI.consumeStartupResumeInterruptedTasks;
-    if (typeof consume !== 'function') return;
-    void consume().then(setAutoContinueInterrupted).catch(() => setAutoContinueInterrupted(false));
+    if (typeof consume !== 'function') {
+      setAutoContinueInterrupted(false);
+      return;
+    }
+    let active = true;
+    void consume()
+      .then((value) => { if (active) setAutoContinueInterrupted(Boolean(value)); })
+      .catch(() => { if (active) setAutoContinueInterrupted(false); });
+    return () => { active = false; };
   }, []);
 
   const dismiss = () => {
