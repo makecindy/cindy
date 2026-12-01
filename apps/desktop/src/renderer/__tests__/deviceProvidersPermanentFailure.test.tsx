@@ -1718,7 +1718,7 @@ describe('received-share model catalog freshness', () => {
       });
 
       const hook = await renderHookFixture(() => ({
-        locations: useControlledModelLocations('task-host', true),
+        locations: useControlledModelLocations('task-host'),
         remoteEngines: useRemotePluginEngines('task-host', false, true),
       }));
       await act(async () => { await Promise.resolve(); });

@@ -180,6 +180,7 @@ function createEntry(
   let pendingPluginSourceGen = 0;
   let pendingPluginFullGen = 0;
   let lastResolvedPluginFullGen = 0;
+  let pendingPluginFullCoveredSources = new Set<string>();
   let pendingPluginRevalidateTimer: ReturnType<typeof setTimeout> | null = null;
   const hasPendingPluginRevalidate = (): boolean =>
     pendingPluginFullGen > lastResolvedPluginFullGen || pendingPluginSources.size > 0;
@@ -215,6 +216,7 @@ function createEntry(
     pendingPluginSourceGen = 0;
     pendingPluginFullGen = 0;
     lastResolvedPluginFullGen = 0;
+    pendingPluginFullCoveredSources = new Set();
     if (pendingPluginRevalidateTimer !== null) {
       clearTimeout(pendingPluginRevalidateTimer);
       pendingPluginRevalidateTimer = null;
@@ -238,6 +240,7 @@ function createEntry(
     const request = ++revision;
     activeRequest = request;
     const pendingFullGenAtStart = pendingPluginFullGen;
+    const pendingFullCoveredAtStart = new Set(pendingPluginFullCoveredSources);
     const pendingSourceGenAtStart = pendingPluginSourceGen;
     const pendingSourcesAtStart = new Map(pendingPluginSources);
     const isCurrent = (): boolean =>
@@ -327,7 +330,12 @@ function createEntry(
       const resolvedFull = pendingFullGenAtStart > lastResolvedPluginFullGen;
       if (resolvedFull) {
         lastResolvedPluginFullGen = pendingFullGenAtStart;
+        if (pendingPluginFullGen === pendingFullGenAtStart) {
+          pendingPluginFullCoveredSources.clear();
+        }
+        // Only invalidate newly discovered sources not already covered when the unscoped `{}` push arrived.
         for (const sourceId of sourceIds) {
+          if (pendingFullCoveredAtStart.has(sourceId)) continue;
           const route = modelCatalogKey(sourceId, deviceId);
           if (route) notifyRemotePluginEnginesChanged(route);
         }
@@ -518,6 +526,7 @@ function createEntry(
             const route = modelCatalogKey(sourceId, deviceId);
             if (route) notifyRemotePluginEnginesChanged(route);
           }
+          pendingPluginFullCoveredSources = new Set(sourceIds);
           pendingPluginFullGen += 1;
           schedulePendingPluginRevalidate();
         }
