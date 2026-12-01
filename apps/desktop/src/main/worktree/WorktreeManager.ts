@@ -645,14 +645,15 @@ async function hasInheritedSparseCheckout(
  *
  * 返回:
  *   - 调用方 await 这个函数, 拿到 fullCheckoutPromise(后台全 checkout 的句柄)
- *   - fullCheckoutPromise 不要在 createWorktree 内 await, 让 IPC 立刻返回
+ *   - 检出曾排队时，调用方在交出可写目录前等待 fullCheckoutPromise
  *   - 调用方应 .catch(()=>{}) 防止 unhandled rejection
  */
 async function stageCheckout(
   worktreePath: string,
-  onCheckoutChildSpawn?: (pid: number) => void,
-  signal?: AbortSignal,
-  strictSelectiveCheckout = false,
+  onCheckoutChildSpawn: (pid: number) => void,
+  signal: AbortSignal,
+  requireSelectiveCheckout: () => boolean,
+  onQueueWaitStart: () => void,
 ): Promise<{ fullCheckoutPromise: Promise<void> }> {
   const t0 = Date.now();
   throwIfCreateAborted(signal);
@@ -675,7 +676,7 @@ async function stageCheckout(
       .filter(Boolean);
   } catch (err) {
     throwIfCreateAborted(signal);
-    if (strictSelectiveCheckout) throw err;
+    if (requireSelectiveCheckout()) throw err;
     // ls-tree 失败极罕见(空仓库才会), 直接跳过 stageCheckout
     log.warn(
       `[stageCheckout] ls-tree failed for ${worktreePath}, skipping selective checkout:`,
@@ -693,14 +694,14 @@ async function stageCheckout(
         ['checkout', '--no-recurse-submodules', 'HEAD', '--', ...existingPaths],
         worktreePath,
         { disableAutoMaintenance: true, extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' }, onSpawn: onCheckoutChildSpawn, ...(signal ? { signal } : {}) },
-      ), signal);
+      ), signal, onQueueWaitStart);
       log.info(
         `[stageCheckout] selective checkout done in ${Date.now() - t0}ms (${existingPaths.length} paths)`,
       );
     } catch (err) {
       if (err instanceof GitExecError && err.cleanupUnconfirmed) throw err;
       throwIfCreateAborted(signal);
-      if (strictSelectiveCheckout) throw err;
+      if (requireSelectiveCheckout()) throw err;
       log.warn(
         `[stageCheckout] selective checkout failed for ${worktreePath}:`,
         err instanceof Error ? err.message : String(err),
@@ -725,7 +726,7 @@ async function stageCheckout(
       onSpawn: onCheckoutChildSpawn,
       ...(signal ? { signal } : {}),
     },
-  ), signal)
+  ), signal, onQueueWaitStart)
     .then(() => {
       log.info(
         `[stageCheckout] background full checkout done for ${worktreePath} in ${Date.now() - bgT0}ms`,
@@ -1395,7 +1396,8 @@ async function createWorktreeInner(
               worktreePath,
               (pid) => recordWorktreeRuntimeLeaseChild(checkoutLease, pid),
               bgAbortController!.signal,
-              Boolean(options?.strictSelectiveCheckout),
+              () => requireCompleteCheckout || Boolean(options?.strictSelectiveCheckout),
+              () => { requireCompleteCheckout = true; },
             ));
             bgPromise = stageRes.fullCheckoutPromise
               .then(async () => {
@@ -1440,6 +1442,9 @@ async function createWorktreeInner(
                 activeBackgroundCheckouts.delete(req.sessionId);
               }
             });
+            // A queued writer can run long after publication and overwrite an agent's edit.
+            // Keep the abort handle registered while waiting for all tracked paths to land.
+            if (requireCompleteCheckout) await bgPromise;
           }
         } catch (err) {
           if (err instanceof GitExecError && err.cleanupUnconfirmed) {

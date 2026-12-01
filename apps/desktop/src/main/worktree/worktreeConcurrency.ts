@@ -155,8 +155,12 @@ export async function withMultiboxHeavyOpQueue<T>(
 }
 
 /** Limit file materialization independently of metadata creation and Multibox clones. */
-export function withCheckoutQueue<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-  return withHeavyQueue(checkout, fn, { signal });
+export function withCheckoutQueue<T>(
+  fn: () => Promise<T>,
+  signal?: AbortSignal,
+  onQueueWaitStart?: () => void,
+): Promise<T> {
+  return withHeavyQueue(checkout, fn, { signal, onQueueWaitStart });
 }
 
 async function withHeavyQueue<T>(

@@ -387,8 +387,8 @@ it.each([
   const entered = Promise.withResolvers<void>();
   const enqueue = queue.withCheckoutQueue;
   const occupied = [enqueue(() => hold.promise), enqueue(() => hold.promise)];
-  vi.spyOn(queue, 'withCheckoutQueue').mockImplementation((fn, signal) => {
-    const result = enqueue(fn, signal);
+  vi.spyOn(queue, 'withCheckoutQueue').mockImplementation((fn, signal, onWait) => {
+    const result = enqueue(fn, signal, onWait);
     entered.resolve();
     return result;
   });
