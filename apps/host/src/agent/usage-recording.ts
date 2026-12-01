@@ -3,8 +3,14 @@ import type { AgentEvent, Session } from '@cindy/maker-core';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { bindUsageBroadcastPorts } from '../../../desktop/src/main/usageBroadcastPorts.ts';
 import { bindTurnUsagePorts } from '../../../desktop/src/main/maker-ipc/turnUsagePorts.ts';
-import { recordSessionTurnSpend, recordSessionTurnTokens } from '../../../desktop/src/main/sessionSpendBroadcasterCore.ts';
 import {
+  broadcastSessionSpend,
+  broadcastSessionTokens,
+  recordSessionTurnSpend,
+  recordSessionTurnTokens,
+} from '../../../desktop/src/main/sessionSpendBroadcasterCore.ts';
+import {
+  broadcastTurnCostPayload,
   codexUsageToTokens,
   piUsageToTokens,
   recordSchedulerTurnCost,
@@ -12,7 +18,10 @@ import {
   recordTurnUsageOnMessage,
   type TurnCostDeps,
 } from '../../../desktop/src/main/turnCostBroadcasterCore.ts';
-import { recordModelMismatchOnMessage } from '../../../desktop/src/main/modelMismatchBroadcasterCore.ts';
+import {
+  broadcastModelMismatchPayload,
+  recordModelMismatchOnMessage,
+} from '../../../desktop/src/main/modelMismatchBroadcasterCore.ts';
 import { recordCodexTurnUsage, recordModelTurnUsage, recordTurnSpend } from '../../../desktop/src/main/usageBroadcasterCore.ts';
 import { recordSessionAcpTurnUsage } from '../../../desktop/src/main/maker-ipc/sessionAcpTurnUsageCore.ts';
 import { recordSessionClaudeTurnUsage } from '../../../desktop/src/main/maker-ipc/sessionClaudeTurnUsageCore.ts';
@@ -138,9 +147,8 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
       ? applyScheduleRunCostMetaChange(previous, next) : Promise.resolve()),
     readPriorUserRoundCost: (sessionId, clientId) => readPriorUserRoundCost(sessionId, clientId, current.owner.client),
     enqueue: (label, fn) => current.history.enqueueDurableWrite(label, fn),
-    // Phase 1 pushes no usage (release table row 13, 3f; §二).
-    broadcast() {},
-    broadcastWithOwnerScope() {},
+    broadcast: payload => broadcastTurnCostPayload(payload, null),
+    broadcastWithOwnerScope: (payload, ownerScope) => broadcastTurnCostPayload(payload, ownerScope),
   });
   /** A message write port: the task in context, its owner, its queue; dropped (resolving `dropped`) otherwise. */
   const messageWrite = <A, R>(port: string, write: (args: A, current: RecordingContext) => Promise<R>, dropped: R) =>
@@ -172,7 +180,8 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
       (args: Parameters<typeof recordModelMismatchOnMessage>[0], current) => recordModelMismatchOnMessage(args, {
         patchAgentMeta: async (sessionId, clientId, patch) => (await turnCostDeps(current).patchAgentMeta(sessionId, clientId, patch)) !== null,
         enqueue: (label, fn) => current.history.enqueueDurableWrite(label, fn),
-        broadcast() {},
+        broadcast: payload => broadcastModelMismatchPayload(payload, null),
+        broadcastWithOwnerScope: (payload, ownerScope) => broadcastModelMismatchPayload(payload, ownerScope),
       }), undefined),
     // The day's Codex token snapshot is process memory the desktop pushes to its windows; no database write.
     recordCodexTurnUsage: usage => { if (writeAllowed('recordCodexTurnUsage')) recordCodexTurnUsage(usage); },
@@ -183,9 +192,9 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
     codexUsageToTokens,
     piUsageToTokens,
     getModelPriceQuote,
-    // Pushes: none in phase 1 (release table row 13, 3f).
-    broadcastSessionSpend: () => {},
-    broadcastSessionTokens: () => {},
+    // Forward session spend/token pushes to remote controllers through the device-link tap.
+    broadcastSessionSpend,
+    broadcastSessionTokens,
     rebroadcastTodaySpend: async () => {},
     rebroadcastCodexTodayUsage: () => {},
     broadcastSchedulerChanged: () => {},

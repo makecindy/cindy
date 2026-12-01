@@ -163,7 +163,10 @@ import { reportLoginCommandFailure, runLoginCommand } from './login-cli.mjs';
 import { readOrCreateApiToken } from './api-token.mjs';
 import { CindyAuthClient } from '@cindy/auth-client';
 import { hostAuthFetch } from './auth-fetch.mjs';
-import type { Effort, PermissionMode } from '@cindy/maker-core';
+import type { Effort, McpProvider, PermissionMode } from '@cindy/maker-core';
+import { isBotToolsetProviderAvailable } from '../../desktop/src/main/maker-host/botToolsetAvailability.js';
+import { codexWorkspaceIdFromTokens, readChatgptIdTokenClaims } from '../../desktop/src/main/maker-host/codex-auth-identity.js';
+import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../desktop/src/shared/pluginEngines.js';
 import { createRequire } from 'node:module';
 import { readAuthEndpoints } from './auth/endpoints.mjs';
 import { assertHostSessionRegion, HostCrossRegionPersonalAccountError, hostPackageRegion } from './auth/region-policy.js';
@@ -850,6 +853,7 @@ function endAuthRefreshes(): void {
 let claudeState: Record<string, unknown> | null = null;
 /** Real maker-core agents registered in this process. */
 let agentGraph: ReturnType<typeof createHostAgentGraph> | null = null;
+let currentMcpProviders: McpProvider[] = [];
 let taskRuntimePlugins: ReturnType<typeof createHostTaskRuntimePlugins> | null = null;
 /** The maker's session-closed subscription of the current agent graph (runtime-selection.ts). */
 let offMakerSessionClosed: (() => void) | null = null;
@@ -1386,6 +1390,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     }
     const gatewayOwner = pluginGateway;
     const mcpProviders = await pluginGateway.prepareMcpProviders([...hostTools.providers, ...memory.providers({ readsAccountHistory: hostTools.readsAccountHistory, deviceId: () => currentDeviceId ?? '', searchProviders: taskPlugins.searchGhostRuntimeMemories }), orcaMcp.bridge, pluginGateway.provider]);
+    currentMcpProviders = mcpProviders;
     agentGraph = createHostAgentGraph({
       appVersion: layout.version,
       onSessionClose: (id, close) => {
@@ -2887,6 +2892,7 @@ async function disposeOwnerRuntime(): Promise<void> {
     offMakerSessionClosed?.();
     offMakerSessionClosed = null;
     agentGraph = null;
+    currentMcpProviders = [];
     gitSnapshot = null;
     mcpRuntime = null;
     codexRuntime = null;
@@ -3311,6 +3317,29 @@ function startDeviceLink(): void {
     broadcastCreated: sessionDraftPorts.emitSessionCreated,
   });
   groupTaskHandoff = sessionHandoff(id => id === currentDeviceId);
+  async function readHostCodexAccountIdentity(providerId?: string): Promise<{ email: string | null; accountId: string | null }> {
+    const id = providerId ?? 'openai';
+    const home = id === 'openai'
+      ? path.join(profileDir, 'codex-home')
+      : providerConfig?.codexAccounts.codexAccountHome(id);
+    if (!home) return { email: null, accountId: null };
+    try {
+      const parsed = JSON.parse(await readFile(path.join(home, 'auth.json'), 'utf8')) as {
+        tokens?: { id_token?: unknown; access_token?: unknown; account_id?: unknown };
+      };
+      const tokens = parsed?.tokens;
+      if (!tokens || typeof tokens.access_token !== 'string' || !tokens.access_token) {
+        return { email: null, accountId: null };
+      }
+      const idToken = typeof tokens.id_token === 'string' ? tokens.id_token : tokens.access_token;
+      const claims = readChatgptIdTokenClaims(idToken) as { email?: unknown } | null;
+      const email = typeof claims?.email === 'string' && claims.email.includes('@') ? claims.email : null;
+      const accountId = codexWorkspaceIdFromTokens(tokens);
+      return { email, accountId };
+    } catch {
+      return { email: null, accountId: null };
+    }
+  }
   deviceLink = createHostDeviceLink({
     companionEntry,
     groupEntry: (captureAccess, hasViewer) => (groupEntry = createHostGroupEntry({
@@ -3405,6 +3434,33 @@ function startDeviceLink(): void {
     }) : undefined,
     profileDir, worktree, version: layout.version,
     mcpApps: pluginGateway ?? undefined,
+    usage: {
+      readApiKey: () => currentGateway()?.credential ?? null,
+      codexRateLimits: {
+        readRateLimits: (providerId) => {
+          if (!agentGraph) throw new Error('Agent runtime is unavailable');
+          return agentGraph.maker.readAgentAccountRateLimits('codex', providerId);
+        },
+        consumeResetCredit: (params, providerId) => {
+          if (!agentGraph) throw new Error('Agent runtime is unavailable');
+          return agentGraph.maker.consumeAgentAccountRateLimitResetCredit('codex', params, providerId);
+        },
+        readAccountIdentity: (providerId) => readHostCodexAccountIdentity(providerId),
+        isOpenAiSubscriptionProviderId: (id) => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
+      },
+    },
+    subscriptionAccounts: {
+      isPluginEngineRemoteOffered: (providerId, model) => Boolean(
+        pluginEngines
+        && !pluginEngines.remoteUse.isPluginEngineModelTurnedOff(providerId, model)
+        && pluginEngines.remoteUse.isPluginEngineOfferedRemotely(providerId)
+        && pluginEngines.remoteModelAccess.allows(providerId, model ?? PLUGIN_ENGINE_DEFAULT_MODEL),
+      ),
+    },
+    composerPlugins: plugins ? { listAvailableGhosts: () => plugins!.listAvailableGhosts() } : undefined,
+    pluginList: {
+      isBotToolsetAvailable: (input) => isBotToolsetProviderAvailable(currentMcpProviders, input),
+    },
     remotePlugins: plugins ? {
       runtime: plugins,
       transfer: chromiumReadiness?.available && chromiumExecutable ? {

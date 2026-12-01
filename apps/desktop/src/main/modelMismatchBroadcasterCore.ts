@@ -59,7 +59,7 @@ function isOwnerScopeCurrent(scope: OwnerScope): boolean {
   return scope === null || broadcastTap.isDataOwnerBroadcastScopeCurrent?.(scope) !== false;
 }
 
-function broadcastModelMismatchPayload(
+export function broadcastModelMismatchPayload(
   payload: MessageModelMismatchPayload,
   ownerScope: OwnerScope,
 ): void {

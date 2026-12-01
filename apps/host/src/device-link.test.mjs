@@ -83,7 +83,6 @@ import { createHostHistoryReader, dismissHostErrorMessage, readHostHistoryView, 
 import { setHistoryWorkPageReader } from '../../desktop/src/main/device-link/historyViewPush.ts';
 import { ackSessionTurnEndedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites, setOnSessionTurnEndedPersisted } from '../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import * as broadcastTap from '../../desktop/src/main/device-link/broadcast-tap.ts';
-import { PHASE1_UNFORWARDED_USAGE_CHANNELS } from './agent/usage-push-channels.ts';
 import { redactEventForRenderer } from '../../desktop/src/main/maker-ipc/rendererEventRedaction.ts';
 import { ServerApiError } from '../../desktop/src/main/serverApiClient.ts';
 import { createInboundDispatch } from '../../desktop/src/main/device-link/dispatch.ts';
@@ -1610,15 +1609,28 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   // Saved error rows must reach the channel desktop and mobile already listen on.
   hub.publish({ type: 'error_persisted', sessionId: 'task', persistId: 'err' });
   await waitFor(() => received.every(frames => frames.some(frame => frame.payload.channel === 'local-db:session:error-persisted')));
-  // Phase 1 (release table row 13, 3d): the usage pushes the desktop's usage cores send on the tap are not
-  // forwarded through the Host's device-link wiring (agent/usage-push-channels.ts); another push on the same
-  // tap still is. A usage frame would arrive before the probe that follows it.
+  // Usage pushes are now forwarded through the Host's device-link tap (phase 1 filter lifted).
   const tapScope = broadcastTap.captureDataOwnerBroadcastScope();
-  for (const channel of PHASE1_UNFORWARDED_USAGE_CHANNELS) broadcastTap.tapWindowBroadcast(channel, { sessionId: 'task' }, tapScope.ownerStamp);
+  const forwardedUsageProbes = [
+    'usage:session-spend-changed',
+    'usage:session-tokens-changed',
+    'usage:message-turn-cost',
+    'usage:codex-account-changed',
+    'usage:claude-subscription-changed',
+  ];
+  for (const channel of forwardedUsageProbes) broadcastTap.tapWindowBroadcast(channel, { sessionId: 'task' }, tapScope.ownerStamp);
   broadcastTap.tapWindowBroadcast('local-db:session:error-persisted', { sessionId: 'task', persistId: 'tap-probe' }, tapScope.ownerStamp);
   await waitFor(() => received.every(frames => frames.some(frame => JSON.stringify(frame).includes('tap-probe'))));
+  // Account-level usage pushes (codex/claude) stage through LatestStatePushStage (~250ms); wait for all probes.
+  await waitFor(() => received.every(frames => {
+    const receivedUsageChannels = frames.filter(frame => String(frame.payload?.channel ?? '').startsWith('usage:')).map(frame => frame.payload.channel);
+    return forwardedUsageProbes.every(channel => receivedUsageChannels.includes(channel));
+  }));
   for (const frames of received) {
-    assert.deepEqual(frames.filter(frame => String(frame.payload?.channel ?? '').startsWith('usage:')).map(frame => frame.payload.channel), []);
+    const receivedUsageChannels = frames.filter(frame => String(frame.payload?.channel ?? '').startsWith('usage:')).map(frame => frame.payload.channel);
+    for (const channel of forwardedUsageProbes) {
+      assert.ok(receivedUsageChannels.includes(channel), `expected ${channel} to be forwarded`);
+    }
   }
   // An agent event reaches every controller as the Host publishes it for its clients: the desktop's
   // renderer-boundary projection, without the proxy credential or Host lifecycle fields.
@@ -3014,8 +3026,8 @@ test('Host device-link refuses provider-share guests and the platform features i
   // Clients cache only CHANNEL_NOT_ALLOWED as unsupported. Extend the existing loopback fixture
   // with one request per affected capability, including the goal write that must not reach a handler.
   for (const channel of [
-    'maker:subscription-accounts', 'maker:goal:get-status', 'maker:goal:set',
-    'maker:model-context-limit:get', 'maker:api-key:present',
+    'maker:goal:get-status', 'maker:goal:set',
+    'maker:model-context-limit:get',
   ]) {
     const reply = await desktop.invoke('host', { channel, args: [] });
     assert.deepEqual(reply, {
