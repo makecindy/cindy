@@ -127,7 +127,7 @@ import type { SidebarPluginHarness } from '../SidebarFilterPopover';
 import { DeviceSectionHeader } from '../DeviceSectionHeader';
 import { SectionCollapse } from '../SectionCollapse';
 import { SessionEntryList, SessionEntryRows } from '../SessionEntryList';
-import { TaskInbox } from '../TaskInbox';
+import { TaskInbox, type TaskInboxProps } from '../TaskInbox';
 import type {
   EnvironmentHealthAction,
   EnvironmentHealthAlert,
@@ -206,6 +206,9 @@ export interface ProjectsSectionProps {
   /** Inbox: whether a task belongs to a teammate (the task list's teammate-filter test). */
   isInboxTeammateTask?: (session: Session) => boolean;
   /** Inbox: aggregated environment health alerts rendered at the top of TaskInbox. */
+  inboxLocalUrgentSessionIds?: ReadonlySet<string>;
+  inboxPriorityContext?: MainListPriorityContext;
+  onInboxAction?: TaskInboxProps['onAction'];
   inboxHealthAlerts?: readonly EnvironmentHealthAlert[];
   onInboxHealthAlertAction?: (action: EnvironmentHealthAction, alert: EnvironmentHealthAlert) => void;
   onDismissInboxHealthAlert?: (fingerprint: string) => void;
@@ -306,6 +309,9 @@ export function ProjectsSection({
   inboxSessions,
   inboxNow,
   isInboxTeammateTask,
+  inboxLocalUrgentSessionIds,
+  inboxPriorityContext,
+  onInboxAction,
   inboxHealthAlerts,
   onInboxHealthAlertAction,
   onDismissInboxHealthAlert,
@@ -1450,14 +1456,15 @@ export function ProjectsSection({
           onHealthAlertAction={onInboxHealthAlertAction}
           onDismissHealthAlert={onDismissInboxHealthAlert}
           healthAlertsDefaultExpanded={inboxHealthAlertsDefaultExpanded}
-          priorityContext={priorityContext}
+          localUrgentSessionIds={inboxLocalUrgentSessionIds}
+          priorityContext={inboxPriorityContext ?? priorityContext}
           activeSessionId={activeSessionId}
           runningSessionIds={runningSessionIds}
           attachedSessionIds={attachedSessionIds}
-          notifications={notifications}
+          notifications={inboxPriorityContext?.attentionSessionIds ?? notifications}
           selectedSessionIds={selectedSessionIds}
           onSessionClick={onSessionClick}
-          onAction={onAction}
+          onAction={onInboxAction ?? onAction}
           onRename={onRename}
           onTogglePin={onTogglePin}
           onMoveSession={onMoveSession}

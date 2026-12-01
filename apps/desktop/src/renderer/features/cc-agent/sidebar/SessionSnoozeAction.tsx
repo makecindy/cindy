@@ -61,7 +61,10 @@ export function useSessionSnooze(session: Session) {
         succeeded = true;
         return;
       }
-      const updated = await sessionService.patchMeta(session.id, { snoozedUntil: until });
+      const target: sessionService.SessionStatusWriteTarget = remoteDeviceId
+        ? { kind: 'device-link', deviceId: remoteDeviceId }
+        : { kind: 'local' };
+      const updated = await sessionService.patchMeta(session.id, { snoozedUntil: until }, target);
       if (updated.snoozedUntil !== until) throw new Error('UNSUPPORTED_CAPABILITY');
       succeeded = true;
     } catch {

@@ -225,7 +225,7 @@ import { ProjectSettingsDialog } from './sidebar/ProjectSettingsDialog';
 import { ProjectNode as ProjectNodeView } from './sidebar/sections/ProjectNode';
 import { compareDialogueSessions, type DialogueSortBy } from './sidebar/sections/DialogueSection';
 import { hasSettledOnlineDeviceSection } from './lib/mainListModel';
-import { sidebarPriorityContext } from './lib/sidebarPriorityContext';
+import { sidebarPriorityContext, useRemoteSidebarWaitingRows } from './lib/sidebarPriorityContext';
 import {
   holdSidebarViewedPriority,
   ProjectsSection,
@@ -251,6 +251,7 @@ import {
   getSessionDeviceId,
   remoteProjectsStore,
   useRemoteScheduleIndex,
+  useRemoteUnreadScheduleRows,
 } from '@/features/device-link/remoteProjectsStore';
 import {
   getRemoteSessionActivity,
@@ -971,6 +972,7 @@ export function CCAgentSidebarUpper() {
             <CollapsedView
               navigate={navigate}
               allSearchProjects={visibleSearchProjects}
+              pinnedSearchSessions={searchProjectGroups.pinned}
               searchableSessionIds={visibleSearchSessionIds}
               pluginSources={filter.pluginSources}
               hiddenProjectKeys={hiddenProjectKeys}
@@ -1473,6 +1475,8 @@ function ExpandedView({
     },
   );
   const remoteScheduleIndex = useRemoteScheduleIndex();
+  const remoteUnreadScheduleRows = useRemoteUnreadScheduleRows();
+  const remoteWaitingRows = useRemoteSidebarWaitingRows();
   // Lead 的 kind / 未读已并入其 Worker 的出错 / 等待确认(lib/orcaLeadWorkerAttention.ts)。
   const attentionKinds = useSessionAttentionKindsWithOrcaLeads();
   const orcaLeadWorkerAttention = useOrcaLeadWorkerAttention();
@@ -1896,7 +1900,7 @@ function ExpandedView({
   // query 非空时同一份顶部导航 sticky 钉住,结果替换下方列表,不再用 overlay 盖输入框。
   const { search, openSignal } = useConversationSearchContext();
   // 伙伴 / 群聊并入侧栏总搜索,命中排在会话结果之前。
-  const teammateMatches = useTeammateSearchMatches(search.trimmed, search.lockedSessionGroupName);
+  const teammateMatches = useTeammateSearchMatches(search.pinnedOnly ? '' : search.trimmed, search.lockedSessionGroupName);
   const gcProjectKeys = useMemo(
     () => projectUniverse.projects.map((p) => p.projectKey),
     [projectUniverse.projects],
@@ -2240,6 +2244,8 @@ function ExpandedView({
       runningSessionIds: displayRunningSessionIds,
       attentionSessionIds: sidebarNotifications,
       waitingSessionIds: waiting,
+      remoteUnreadScheduleRows,
+      remoteWaitingRows,
     };
     const natural = sidebarPriorityContext(
       base,
@@ -2274,6 +2280,8 @@ function ExpandedView({
     attentionKinds,
     displayRunningSessionIds,
     remoteActivityRevision,
+    remoteUnreadScheduleRows,
+    remoteWaitingRows,
     sidebarNotifications,
     urgentSet,
     viewedSessionId,
@@ -2353,12 +2361,52 @@ function ExpandedView({
   }, [inboxGroups, teammatesElsewhere, hiddenProjectKeys, localPlatform,
     inboxFilter]);
 
+  const inboxLocalUrgentSessionIds = useMemo(() => new Set(
+    [...scheduleSessionIndex].filter(([, info]) => info.hasUnreadFailedRun).map(([id]) => id),
+  ), [scheduleSessionIndex]);
+  const inboxPriorityContext = useMemo(() => {
+    const base = projectPriorityProjection.context;
+    const attention = new Set(mergeOrcaLeadNotifications(notifications, orcaLeadWorkerAttention));
+    const waiting = new Set(inboxLocalUrgentSessionIds);
+    for (const [id, kind] of attentionKinds) {
+      if (kind === 'awaiting' || kind === 'error') waiting.add(id);
+    }
+    for (const [id, info] of scheduleSessionIndex) {
+      if (info.hasUnreadRun) attention.add(id);
+    }
+    const seen = new Set<string>();
+    const held = new Map(base.heldPriorityRanks);
+    for (const { id } of inboxSessions) {
+      // A hold keyed only by task ID cannot identify a row when IDs collide.
+      if (seen.has(id)) held.delete(id);
+      seen.add(id);
+    }
+    return {
+      ...base,
+      runningSessionIds: displayRunningSessionIds,
+      attentionSessionIds: attention,
+      waitingSessionIds: waiting,
+      heldPriorityRanks: held,
+    };
+  }, [projectPriorityProjection.context, notifications, orcaLeadWorkerAttention,
+    attentionKinds, scheduleSessionIndex, inboxSessions, displayRunningSessionIds, inboxLocalUrgentSessionIds]);
   const { now: inboxNow, hasUnread } = useInboxUnread(
-    inboxSessions, projectPriorityProjection.base, isInboxTeammateTask,
+    inboxSessions, inboxPriorityContext, isInboxTeammateTask,
   );
+  const inboxErrorSessionIds = useMemo(() => {
+    if (taskListMode !== 'inbox') return undefined;
+    const ids = new Set<string>();
+    for (const [sessionId, kind] of attentionKinds) {
+      if (kind === 'error') ids.add(sessionId);
+    }
+    return ids;
+  }, [taskListMode, attentionKinds]);
+
   const inboxEnvironmentHealth = useEnvironmentHealthAlerts({
     enabled: taskListMode === 'inbox',
     localSessions: inboxSessions,
+    scheduleSessions: sessions,
+    errorSessionIds: inboxErrorSessionIds,
   });
   const reportUnread = useContext(InboxUnreadReporter);
   useLayoutEffect(() => {
@@ -2476,6 +2524,8 @@ function ExpandedView({
   runningSessionIdsRef.current = displayRunningSessionIds;
   const sidebarNotificationsRef = useRef(sidebarNotifications);
   sidebarNotificationsRef.current = sidebarNotifications;
+  const remoteWaitingRowsRef = useRef(remoteWaitingRows);
+  remoteWaitingRowsRef.current = remoteWaitingRows;
   // viewedSessionId 同理:handleActionClick 只在触发归档那一刻用它算重定向目标。
   const viewedSessionIdRef = useRef(viewedSessionId);
   viewedSessionIdRef.current = viewedSessionId;
@@ -2603,8 +2653,9 @@ function ExpandedView({
   // 搜索结果替换同一滚动容器里的列表:打开 / 换词 / 换筛选时滚回顶部;
   // 清查询时还原搜索前记下的列表位置。
   const wasSearchActiveRef = useRef(false);
-  const searchProjectKey =
-    search.projectSelection === 'all' ? 'all' : search.projectSelection.join('\0');
+  const searchProjectKey = Array.isArray(search.projectSelection)
+    ? search.projectSelection.join('\0')
+    : search.projectSelection;
   useLayoutEffect(() => {
     const el = sidebarScrollRef.current;
     if (!el) return;
@@ -2843,6 +2894,7 @@ function ExpandedView({
             runningSessionIds: runningSessionIdsRef.current,
             attentionSessionIds: sidebarNotificationsRef.current,
             waitingSessionIds: waiting,
+            remoteWaitingRows: remoteWaitingRowsRef.current,
           },
           target ? [target] : [],
           (session) => getRemoteSessionActivity(session.id, session.deviceLinkDeviceId)?.phase,
@@ -3389,6 +3441,9 @@ function ExpandedView({
     ) => {
       const session = sessionOverride ?? sessionsByIdRef.current.get(sessionId);
       const offlineDeviceId = session?.deviceLinkDeviceId;
+      const statusWriteTarget: sessionService.SessionStatusWriteTarget | undefined = sessionOverride
+        ? (offlineDeviceId ? { kind: 'device-link', deviceId: offlineDeviceId } : { kind: 'local' })
+        : undefined;
       const canHandleOfflineInbox =
         Boolean(offlineDeviceId) &&
         isRemoteSessionWriteBlocked(session) &&
@@ -3490,6 +3545,7 @@ function ExpandedView({
       if (isArchiveLike) {
         const archived = await runSessionAction(sessionId, 'archive', {
           activeSessionId: inbox ? null : viewedSessionIdRef.current,
+          ...(statusWriteTarget && { statusWriteTarget }),
           prepareArchive: async (isCurrent) => {
             // 接管拦截先结算:被接管时不该弹任何归档确认。
             if (await blockedByAttachment()) return false;
@@ -3559,7 +3615,7 @@ function ExpandedView({
         }
         return;
       }
-      await unarchiveSession(sessionId);
+      await unarchiveSession(sessionId, statusWriteTarget);
     },
     [
       closeOwnedSharedTask,
@@ -3572,6 +3628,12 @@ function ExpandedView({
       unarchiveSession,
       t,
     ],
+  );
+
+  const handleInboxAction = useCallback(
+    (id: string, action: Parameters<typeof handleActionClick>[1], session: Session) =>
+      handleActionClick(id, action, undefined, session),
+    [handleActionClick],
   );
 
   useLayoutEffect(() => {
@@ -3620,6 +3682,9 @@ function ExpandedView({
         : null;
     await runSessionAction(sessionId, action, {
       activeSessionId: viewedSessionId,
+      ...(confirmSession && { statusWriteTarget: confirmSession.deviceLinkDeviceId
+        ? { kind: 'device-link', deviceId: confirmSession.deviceLinkDeviceId } as const
+        : { kind: 'local' } as const }),
       deleteRedirectRoute,
       deleteTarget:
         action === 'delete'
@@ -4192,6 +4257,9 @@ function ExpandedView({
                 <ProjectsSection
                   inboxSessions={inboxSessions}
                   inboxNow={inboxNow}
+                  inboxLocalUrgentSessionIds={inboxLocalUrgentSessionIds}
+                  inboxPriorityContext={inboxPriorityContext}
+                  onInboxAction={handleInboxAction}
                   isInboxTeammateTask={isInboxTeammateTask}
                   inboxHealthAlerts={inboxEnvironmentHealth.alerts}
                   onInboxHealthAlertAction={inboxEnvironmentHealth.onAction}
@@ -4352,6 +4420,7 @@ interface CollapsedProps {
   navigate: ReturnType<typeof useNavigate>;
   /** 全量项目(供 rail 搜索图标钮的 ConversationSearchBox 用)。 */
   allSearchProjects: ProjectNode[];
+  pinnedSearchSessions: readonly Session[];
   searchableSessionIds: string[];
   pluginSources?: UseSidebarFilterReturn['pluginSources'];
   hiddenProjectKeys: ReadonlySet<string>;
@@ -4381,6 +4450,7 @@ interface CollapsedProps {
 function CollapsedView({
   navigate,
   allSearchProjects,
+  pinnedSearchSessions,
   searchableSessionIds,
   pluginSources,
   hiddenProjectKeys,
@@ -4481,6 +4551,7 @@ function CollapsedView({
           <ConversationSearchBox
             navigate={navigate}
             allKnownProjects={allSearchProjects}
+            pinnedSessions={pinnedSearchSessions}
             allowedSessionIds={searchableSessionIds}
             pluginSources={pluginSources}
             hiddenProjectKeys={hiddenProjectKeys}

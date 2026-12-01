@@ -143,6 +143,7 @@ export const sessions = sqliteTable(
     model: text('model').notNull().default('claude-sonnet-4-6'),
     /** Owner's selection while an automation temporarily uses another runtime. */
     scheduledModelBaseline: text('scheduled_model_baseline'),
+    pendingModelChoice: text('pending_model_choice'),
     effort: text('effort', {
       enum: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
     })

@@ -34,6 +34,7 @@ import { prepareHandoffWorktree } from '../../desktop/src/main/maker-ipc/handoff
 import type { HostWorktreeLifecycle } from './agent/worktree-lifecycle.js';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
+import { assertTaskNotBusyForArchive } from '../../desktop/src/main/localDb/archiveBusyGuard.js';
 import type { createInputQueue } from './agent/input-queue.mjs';
 import type { createHostTaskRestore } from './agent/task-restore.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from './media-store.js';
@@ -50,6 +51,7 @@ interface OfficialTelegramRuntimePorts extends Omit<Parameters<typeof createHost
   touchUserSendInDb: HookSessionRunnerPorts['touchUserSendInDb'];
   emitSessionCreated: HookSessionRunnerPorts['emitSessionCreated'];
   restoreArchivedSession: ReturnType<typeof createHostTaskRestore>['restoreArchivedSessionForSend'];
+  isBusyForArchive(id: string): boolean;
   publish(event: Record<string, unknown>): void;
   readHiddenProjects(): readonly string[];
   subscribeProjectsChanged?(notify: () => void): () => void;
@@ -210,7 +212,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
             rootDir: dialogueWorkspaceRootDir, rootDirs: dialogueWorkspaceRoots,
             async allocateDir(id) { assertCurrent(); return ensureDialogueWorkspaceDir(id, Date.now()); },
           },
-          buildContextPrefix: payload => { assertCurrent(); return buildGroupContextPrefix(payload); },
+          buildContextPrefix: payload => { assertCurrent(); return buildGroupContextPrefix(payload, false); },
           collectGroupHistoryImages: (...args) => collectOfficialGroupHistoryImages({
             warn: log.warn,
             resolveGroupHistoryImageFile: request => resolveGroupHistoryImageFile({
@@ -226,6 +228,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
           restoreArchivedSession: (id, options) => ports.restoreArchivedSession(id, { ...options, assertAdmitted: assertCurrent }),
           async archiveSessionRow(id) {
             assertCurrent();
+            assertTaskNotBusyForArchive(id, ports.isBusyForArchive);
             await ports.owner.client.tx('sessions.setStatus', { sessionIds: [id], status: 'archived' });
             if (ports.isCurrent()) ports.publish({ type: 'session_changed', action: 'update', sessionId: id, patch: { status: 'archived' } });
           },

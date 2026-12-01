@@ -76,8 +76,8 @@
     "noEncryption": "{{agent}} can't be used because secure system storage on the computer is unavailable. Check Keychain on macOS or account encryption on Windows, then restart {{appName}} on the computer.",
     "engineMissing": "The remote computer has no available engine. Install an engine on that computer, restart Cindy, and try again.",
     "engineMissingOnDevice": "No engine is available on {{deviceName}}. Install an engine on that computer, restart {{appName}}, and try again.",
-    "piSelectionInvalid": "The selected Pi version is unavailable on the remote computer. Restore a working Pi version on that computer. In the desktop app, use Settings → About → Manage Pi version. Restart {{appName}} and try again.",
-    "piSelectionInvalidOnDevice": "The selected Pi version is unavailable on {{deviceName}}. Restore a working Pi version on that computer. In the desktop app, use Settings → About → Manage Pi version. Restart {{appName}} and try again.",
+    "piSelectionInvalid": "The selected Pi version is unavailable on the remote computer. Restore a working Pi version on that computer. In the desktop app, use Settings → About → Manage Pi version. Restart {{appName}} and try again. For a cloud computer, open its Pi version management card.",
+    "piSelectionInvalidOnDevice": "The selected Pi version is unavailable on {{deviceName}}. Restore a working Pi version on that computer. In the desktop app, use Settings → About → Manage Pi version. Restart {{appName}} and try again. For a cloud computer, open its Pi version management card.",
     "proxyNotReady": "{{agent}} isn't ready on the computer yet. Try again shortly; if this continues, restart {{appName}} on the computer.",
     "sharedLinkUnavailable": "{{agent}} can’t be used right now: Codex is signed in on the computer, but {{appName}} can’t reach that login (the link to it can’t be created; on Windows a standard account usually can’t create it). Make sure {{appName}} on the computer may create that link (on Windows, run it once as administrator or turn on developer mode), then try again.",
     "default": "{{agent}} can't be used because its computer sign-in is unavailable. Sign in again through {{appName}} on the computer under Settings → Model Providers. ({{reason}})"
@@ -100,5 +100,24 @@
     "callFailed": "The remote call did not finish. Try again in a moment.",
     "unclassified": "This action did not finish. Try again in a moment.",
     "notFound": "That item no longer exists. Go back to the list and refresh before trying again."
+  },
+  "piKernel": {
+    "title": "Pi version management",
+    "statusTitle": "Pi version management",
+    "selectionInvalid": "The selected version is unavailable. Install a version to recover.",
+    "current": "Current version: {{version}}",
+    "notInstalled": "No Pi version is installed",
+    "restartRequired": "Restart the Cindy background service after installation.",
+    "check": "Check for updates",
+    "source": "Source",
+    "official": "Official",
+    "upstream": "Upstream",
+    "version": "Version",
+    "versionPlaceholder": "e.g. 0.1.2",
+    "install": "Install",
+    "readFailed": "Could not read Pi version management.",
+    "installFailed": "Installation failed.",
+    "checkFailed": "Check failed.",
+    "offline": "This computer is offline."
   }
 }
