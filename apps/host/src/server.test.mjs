@@ -463,7 +463,7 @@ test('typed errors from /api entries answer with their table status; anything el
     headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' },
     body: JSON.stringify({ sessionId: 's', patch: { model: 'small' } }) });
   for (const [code, status] of [['MODEL_WINDOW_PROTECTION_UNAVAILABLE', 409], ['PRECONDITION_FAILED', 409],
-    ['INVALID_PARAMS', 400], ['UNSUPPORTED_CAPABILITY', 501]]) {
+    ['INVALID_PARAMS', 400], ['HOOK_ENDPOINT_UNAVAILABLE', 503], ['UNSUPPORTED_CAPABILITY', 501]]) {
     failure = typed(code);
     const answer = await call();
     assert.equal(answer.status, status, code);

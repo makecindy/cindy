@@ -22,15 +22,14 @@ import { FeishuBotNotificationSection } from './FeishuBotNotificationSection';
 import {
   ImBotBlockCard,
   ImBotPersonalWay,
-  ImBotSetupRow,
   ImBotStatusText,
   ImBotSubPage,
-  ImCompanionBotsSection,
+  ImPersonalBotLayout,
   useImBotNav,
   type ImBotStatusTone,
 } from './ImBotPageParts';
 import { ImChatSettingsCard } from './ImChatSettingsSection';
-import { ImChannelProjectRows } from './ImChannelProjectRows';
+import { ImBotDefaultsCard } from './ImChannelProjectRows';
 import { ImReplyTargetField, useImReplyTarget } from './ImReplyTargetField';
 import { FeishuBotQrConfig } from './FeishuBotQrConfig';
 
@@ -608,9 +607,9 @@ export function FeishuBotSettings({
     if (hasLoadedState && !hasSavedCreds && preferredService) setService(preferredService);
   }, [hasLoadedState, hasSavedCreds, preferredService, searchActivation, setService]);
 
-  // 在填写页绑好之后回到飞书子页。
+  // 在填写页绑好之后进这个机器人的设置页。
   useEffect(() => {
-    if (hasSavedCreds && nav.page === 'setup') nav.back();
+    if (hasSavedCreds && nav.page === 'setup') nav.open('personal');
   }, [hasSavedCreds, nav]);
 
   const displayStatus = isReconnecting ? 'testing' : status;
@@ -652,10 +651,10 @@ export function FeishuBotSettings({
   );
 
   switch (nav.page) {
-    case 'model':
+    case 'groupPermission':
       return (
-        <ImBotSubPage title={t('settings.imBot.rows.model')} description={name}>
-          <ImBotBlockCard><ImDefaultSettingsSection channel="feishu" embedded /></ImBotBlockCard>
+        <ImBotSubPage title={t('settings.imBot.rows.groupPermission')} description={name}>
+          <ImBotBlockCard><ImDefaultSettingsSection channel="feishu" variant="group-permission" /></ImBotBlockCard>
         </ImBotSubPage>
       );
     case 'notifications':
@@ -674,35 +673,36 @@ export function FeishuBotSettings({
 
   if (!shouldShowSavedCredentialsCard(hasSavedCreds)) {
     return (
-      <>
-        <ImBotPersonalWay id={imBotSettings.feishu.targetId} configured={false}>
-          {nav.multiWay
-            ? <ImBotSetupRow settingId={imBotSettings.feishu.id} hint={t('settings.imBot.ways.personalSetupHint.feishu')} />
-            : <ImBotBlockCard>{manualConfig}</ImBotBlockCard>}
-        </ImBotPersonalWay>
-        <ImCompanionBotsSection channel="feishu" />
-      </>
+      <ImBotPersonalWay id={imBotSettings.feishu.targetId}>
+        <ImBotBlockCard>{manualConfig}</ImBotBlockCard>
+      </ImBotPersonalWay>
     );
   }
 
   const serviceName = t(`settings.feishuBot.services.${service}`);
   const hasError = !isReconnecting && (displayStatus === 'error' || displayStatus === 'conflict');
   return (
-    <>
-      <ImBotPersonalWay id={imBotSettings.feishu.targetId}>
-        <SettingsCard>
-          <ImReplyTargetField target={replyTarget} setting="feishu" />
-          {toCompanion ? null : <ImChannelProjectRows channel="feishu" appName={t('settings.imBot.apps.feishu')} settingId={imBotSettings.feishu.id} />}
-        </SettingsCard>
-        {/* 设置搜索「飞书群聊」落在这张卡上(锚点 id 沿用, 深链不失效)。 */}
-        {toCompanion ? null : (
-          <div id={imBotSettings.feishuGroups.targetId} className="scroll-mt-4">
-            <ImChatSettingsCard channel="feishu" />
-          </div>
-        )}
-        <SettingsCard>
+    <ImPersonalBotLayout
+      id={imBotSettings.feishu.targetId}
+      toCompanion={toCompanion}
+      receive={<ImReplyTargetField target={replyTarget} setting="feishu" />}
+      defaults={<ImBotDefaultsCard channel="feishu" appName={name} settingId={imBotSettings.feishu.id} />}
+      chats={(
+        // 设置搜索「飞书群聊」落在这张卡上(锚点 id 沿用, 深链不失效)。
+        <div id={imBotSettings.feishuGroups.targetId} className="scroll-mt-4">
+          <ImChatSettingsCard channel="feishu" />
+        </div>
+      )}
+      more={(
+        <>
+          {toCompanion ? null : (
+            <SettingsRow title={t('settings.imBot.rows.groupPermission')} hint={t('settings.imBot.rows.groupPermissionHint')}
+              chevron onClick={() => nav.open('groupPermission')} />
+          )}
           <SettingsRow title={t('settings.imBot.rows.notifications')} chevron onClick={() => nav.open('notifications')} />
-        </SettingsCard>
+        </>
+      )}
+      connection={(
         <SettingsCard data-feishu-connection-card="">
           <SettingsRow
             wrap
@@ -739,8 +739,7 @@ export function FeishuBotSettings({
           <SettingsRow data-settings-search-action="Clear the failed bot connection" danger title={t('settings.imBot.rows.unbind')}
             disabled={isClearing || isReconnecting} onClick={() => void handleClearClick()} />
         </SettingsCard>
-      </ImBotPersonalWay>
-      <ImCompanionBotsSection channel="feishu" />
-    </>
+      )}
+    />
   );
 }

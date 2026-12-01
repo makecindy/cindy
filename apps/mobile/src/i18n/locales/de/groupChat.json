@@ -34,7 +34,10 @@
   "list": {
     "noMessages": "Noch keine Nachrichten",
     "empty": "Noch keine Gruppenchats. Tippe auf +, um einige Freunde zusammenzubringen.",
-    "running": "Ein Freund arbeitet"
+    "running": "Ein Freund arbeitet",
+    "preview": "{{name}}: {{text}}",
+    "previewYou": "Du: {{text}}",
+    "task": "[Aufgabe] {{text}}"
   },
   "create": {
     "cloudBuddyReplyLimit": "Freunde, die auf einem Cloud-Computer laufen, können der Gruppe beitreten. Im Gruppenchat können sie noch nicht antworten.",
@@ -260,7 +263,16 @@
       "failed": "Fehlgeschlagen",
       "cancelled": "Abgebrochen",
       "timed-out": "Zeitüberschreitung"
-    }
+    },
+    "live": {
+      "running": "Läuft",
+      "waiting": "Wartet auf Antwort",
+      "idle": "Inaktiv",
+      "failed": "Fehlgeschlagen"
+    },
+    "askedBy": "Angefragt von {{requester}}",
+    "untitled": "Unbenannte Aufgabe",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "Diese Dateien sind auf deinem Computer. Öffne sie dort.",

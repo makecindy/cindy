@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { groupTaskName, type GroupTaskTopic } from './groupTaskNaming.js';
+import { groupTaskName } from './groupTaskNaming.desktop.js';
+import type { GroupTaskTopic } from './groupTaskNaming.js';
 import { messageSourceSenderFromMeta, parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import path from 'node:path';
 
