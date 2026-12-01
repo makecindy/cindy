@@ -8,7 +8,7 @@ import type { ControlResult } from '@cindy/mcps';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import { assertTaskActionCurrent, captureTaskActionSyncGuard } from '../maker-ipc/taskActionAuthorization.js';
+import { assertTaskActionCurrent, captureTaskActionSyncGuard, taskActionCallerKey } from '../maker-ipc/taskActionAuthorization.js';
 const log = createLogger('mcp/projects');
 const fail = (errorCode: string, message: string) => ({ ok: false as const, errorCode, message });
 
@@ -16,6 +16,7 @@ export interface LocalProjectContext {
   client: DbClient;
   owner: DataOwnerPushStamp;
   assertCurrent: () => void;
+  preSend?: () => void;
 }
 
 /** All project operations use one captured account and validate the calling task when present. */
@@ -69,7 +70,8 @@ export async function withLocalProjectContext<T extends object>(
         .limit(1);
     }
     assertCurrent();
-    const result = await run({ client, owner, assertCurrent });
+    const preSend = taskActionCallerKey()?.startsWith('plugin:') ? assertCurrent : undefined;
+    const result = await run({ client, owner, assertCurrent, preSend });
     assertCurrent();
     return result;
   } catch (error) {

@@ -1342,7 +1342,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return { ok: false, errorCode: 'HOST_NOT_READY', message: 'localDb not ready' };
         }
         try {
-          const renamed = await renameSessionTitlesInDb(changes, dryRun, assertTaskActionCurrent);
+          const preSend = getPluginHostToolCaller()?.assertCurrent;
+          const renamed = await renameSessionTitlesInDb(changes, dryRun, assertTaskActionCurrent, preSend);
           return { ok: true, changes: renamed };
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);

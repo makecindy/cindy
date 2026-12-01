@@ -23,6 +23,7 @@ import { resolveAutomaticProjectIcon as inspectLocalIcon } from '../projectAutom
 import {
   assertTaskActionCurrent,
   captureTaskActionSyncGuard,
+  taskActionCallerKey,
 } from '../maker-ipc/taskActionAuthorization.js';
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
 
@@ -209,7 +210,9 @@ export function createProjectToolCallbacks(
           };
         return deps.withAccountDataAccess(callerSessionId, async (assertCurrent, assertCurrentSync) => {
           if (!device || device === 'local' || device === getDeviceId()) {
-            const icon = await resolveAutomaticProjectIcon({ projectKey });
+            const icon = taskActionCallerKey()?.startsWith('plugin:')
+              ? await resolveAutomaticProjectIcon({ projectKey }, assertCurrentSync)
+              : await resolveAutomaticProjectIcon({ projectKey });
             await assertCurrent();
             return { ok: true as const, icon };
           }
@@ -242,7 +245,11 @@ export function createProjectToolCallbacks(
             await assertCurrent();
             await updateProjectInfo(
               { ...request, ...snapshot.ownerStamp },
-              { kind: 'host', assertCurrent: captureTaskActionSyncGuard() },
+              {
+                kind: 'host',
+                assertCurrent: captureTaskActionSyncGuard(),
+                ...(taskActionCallerKey()?.startsWith('plugin:') && { preSend: assertCurrentSync }),
+              },
             );
           } else {
             const response = await guardedRemote(assertCurrent, assertCurrentSync)(

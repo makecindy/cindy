@@ -139,6 +139,7 @@ async function moveSessionProject(
       assertCurrent,
       beforeUpdate: assertMoveAllowed,
       beforeWrite: assertMoveAllowed,
+      ...(context.preSend && { preSend: assertCurrent }),
     });
     return {
       ok: true,

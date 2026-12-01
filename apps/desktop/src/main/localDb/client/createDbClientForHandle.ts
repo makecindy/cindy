@@ -84,7 +84,10 @@ export function createDbClientForHandle(deps: DbHandleClientDeps): DbClient {
       run(() => guard(deps.db).prepare(sql).all(...params) as T[]),
     queryOne: async <T = unknown>(sql: string, params: unknown[] = []) =>
       run(() => guard(deps.db).prepare(sql).get(...params) as T | undefined),
-    exec: async (sql: string, params: unknown[] = []) => run(() => guard(deps.db).prepare(sql).run(...params)),
+    exec: async (sql, params = [], preSend) => run(() => {
+      preSend?.();
+      return guard(deps.db).prepare(sql).run(...params);
+    }),
     tx: (async (name: string, args: unknown, _transferList?: unknown[], preSend?: () => void) =>
       run(() => {
         preSend?.();
