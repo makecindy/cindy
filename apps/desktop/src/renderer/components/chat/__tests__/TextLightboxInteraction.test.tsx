@@ -106,12 +106,12 @@ it.each(['before', 'after'])('keeps the preview open when fullscreen exits %s Es
     fireEvent(document, new Event('fullscreenchange'));
   };
   if (order === 'before') exitFullscreen();
-  fireEvent.keyDown(video, { key: 'Escape' });
+  expect(fireEvent.keyDown(video, { key: 'Escape' })).toBe(true);
   if (order === 'after') exitFullscreen();
   await act(async () => { await vi.advanceTimersByTimeAsync(210); });
   expect(close).not.toHaveBeenCalled();
   fireEvent.keyUp(video, { key: 'Escape' });
-  fireEvent.keyDown(video, { key: 'Escape' });
+  expect(fireEvent.keyDown(video, { key: 'Escape' })).toBe(false);
   await act(async () => { await vi.advanceTimersByTimeAsync(210); });
   expect(close).toHaveBeenCalledOnce();
 });

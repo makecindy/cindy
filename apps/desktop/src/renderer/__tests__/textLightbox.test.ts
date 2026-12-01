@@ -58,11 +58,6 @@ const locale = JSON.parse(readFileSync(localePath, 'utf8')) as {
 // ── F6: close behaviour ────────────────────────────────────────────────────
 
 describe('TextLightbox — F6 close behaviour', () => {
-  it('Esc key calls handleClose', () => {
-    expect(source).toMatch(/e\.key\s*===\s*'Escape'/);
-    expect(source).toMatch(/handleClose\(\)/);
-  });
-
   it('handleClose guards against double-fire via isClosingRef', () => {
     expect(source).toContain('isClosingRef.current');
     expect(source).toMatch(/if\s*\(isClosingRef\.current\)\s*return;/);
