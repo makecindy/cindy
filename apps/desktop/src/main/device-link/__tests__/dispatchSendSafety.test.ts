@@ -30,6 +30,9 @@ import {
 import { versionMessageBody } from '../sessionMessageReuse';
 import { createIpcError } from '../../../shared/ipc-errors';
 import { encodeHistoryViewDelta } from '../historyViewDelta';
+import { GITHUB_PLUGIN_ORIGIN_CAPABILITY, GITHUB_READ_CHANNEL } from '../../../shared/githubReadInvoke';
+import { handleGithubReadInvoke } from '../../git-context/githubToolRouting';
+import { setGithubReadRuntime } from '../../git-context/githubReadRuntime';
 
 vi.mock('electron', () => ({
   app: {
@@ -100,6 +103,43 @@ beforeEach(() => {
     revokedControllers: [],
   };
   __testing.reset();
+});
+
+// Unit / GitHub plugin attribution: subscribe metadata supplied by an old
+// Renderer cannot attest Host writes. A new link-open can, and the authority
+// expires if the accepted link changes before the write.
+it('admits attributed GitHub writes only on the originating Host link', async () => {
+  const client = { ...mkClient(), getConnectionEpoch: () => 1, getPeerLinkGeneration: () => 1 };
+  __testing.setActiveClient(client as never);
+  registry.register(GITHUB_READ_CHANNEL, (_event, payload) => handleGithubReadInvoke(
+    payload, 'same-account', () => {}, getDeviceLinkInvokeContext()?.assertGithubPluginWriteAccess,
+  ));
+  const controller = 'github-peer';
+  const open = (capabilities: string[]) => __testing.handleLinkOpen(client as never, controller, 'open', {
+    controllerName: 'Desktop', protocolVersion: 1, appVersion: '1.0.0', capabilities,
+  });
+  let replaceLink = false;
+  const manage = vi.fn<Parameters<typeof setGithubReadRuntime>[0]['manage']>(async (_sessionId, _args, origin, assertCurrent) => {
+    if (replaceLink) open([]);
+    assertCurrent?.();
+    return { ok: true, associationOrigin: origin };
+  });
+  setGithubReadRuntime({ read: vi.fn(), find: vi.fn(), manage });
+  const write = () => runInvoke(controller, { channel: GITHUB_READ_CHANNEL, args: [
+    { method: 'manage_plugin_session_prs', args: { session_id: 's1', action: 'detach' }, pluginId: 'dashboard' },
+  ] });
+
+  open([]);
+  __testing.handleSubscriptionFrame(controller, {
+    channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics: ['sessions'], capabilities: [GITHUB_PLUGIN_ORIGIN_CAPABILITY] }],
+  });
+  await expect(write()).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining('PERMISSION_DENIED') } });
+  expect(manage).not.toHaveBeenCalled();
+
+  open([GITHUB_PLUGIN_ORIGIN_CAPABILITY]);
+  await expect(write()).resolves.toMatchObject({ ok: true, result: { associationOrigin: 'plugin:dashboard' } });
+  replaceLink = true;
+  await expect(write()).resolves.toMatchObject({ ok: false, error: { message: expect.stringContaining('access changed') } });
 });
 
 // Test value: public push dispatch must deliver the new metadata invalidation to both controllers.
