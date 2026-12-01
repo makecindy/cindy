@@ -11,6 +11,7 @@ import { readBotGroupQuoteCard } from './botGroupQuote.js';
 import { readBotGroupLiveTaskCard, readBotGroupTaskCard } from './botGroupTask.js';
 import { isPrHost } from './sessionPrRefs.js';
 import {
+  BOT_GROUP_ASSISTANT_NAME,
   isBotGroupPlanOpen,
   isBotGroupCapabilityNoticeCode,
   readBotGroupAssistantNotice,
@@ -50,7 +51,8 @@ export function groupAssistantComputerOptions(
 }
 
 interface ChatGroupNamedMember {
-  id: string; kind: string; state: string; name: string; ownerActorId?: string; ownerName?: string;
+  id: string; kind: string; state: string; name: string; ownerActorId?: string; ownerName?: string; assistant?: boolean;
+  nickname?: string | null; orgName?: string | null; showOrgName?: boolean;
 }
 
 /** Language-neutral separator for an enterprise member's default org suffix (`Name · Org`). */
@@ -79,12 +81,29 @@ export function chatGroupHumanDisplayName(member: {
   return name.endsWith(suffix) ? name : `${name}${suffix}`;
 }
 
-export function chatGroupMentionRoster(members: readonly BotGroupMemberView[], conversationKind?: 'direct', assistantEnabled = true): BotGroupMemberView[] {
-  const roster: BotGroupMemberView[] = [];
+/**
+ * One's own companion used to read 「伙伴名 (主人)」, and companions still write that for a namesake:
+ * the spelling keeps naming it, in the composer and in sent messages alike.
+ */
+export function chatGroupOwnedCompanionLabels(member: Pick<BotGroupMemberView, 'actorKind' | 'isOwned' | 'ownerName' | 'name' | 'nickname' | 'displayName'>): string[] {
+  const owner = member.actorKind === 'bot' && member.isOwned === true ? member.ownerName?.trim() : '';
+  if (!owner) return [];
+  const name = member.name.trim();
+  const raw = member.nickname?.trim() || member.displayName?.trim();
+  // A literal nickname may already end in 「(主人)」. Prefer known raw names over the old suffix heuristic.
+  return raw === name || !name.endsWith(` (${owner})`) ? [chatGroupQualifiedName(name, owner)] : [];
+}
+
+export function chatGroupMentionRoster(
+  members: readonly BotGroupMemberView[], conversationKind?: 'direct', assistantEnabled = true,
+): Array<BotGroupMemberView & { aliases?: string[] }> {
+  const roster: Array<BotGroupMemberView & { aliases?: string[] }> = [];
   for (const member of members) {
     if ((conversationKind === 'direct' && member.isSelf) || (!assistantEnabled && member.assistant)) continue;
     const name = chatGroupHumanDisplayName(member);
-    roster.push(name === member.name ? member : { ...member, name, displayName: member.name });
+    const aliases = chatGroupOwnedCompanionLabels(member);
+    const displayMember = name === member.name ? member : { ...member, name, displayName: member.name };
+    roster.push(aliases.length ? { ...displayMember, aliases } : displayMember);
   }
   return roster;
 }
@@ -282,10 +301,45 @@ export function chatGroupOwnerName(member: ChatGroupNamedMember, members: readon
   return owner?.name.trim() || member.ownerName?.trim() || '';
 }
 
-/** Group-scoped labels shared by Desktop and the direct phone client; raw member records stay unchanged. */
-export function chatGroupMemberName(member: ChatGroupNamedMember, members: readonly ChatGroupNamedMember[]): string {
+function chatGroupQualifiedName(name: string, owner: string): string {
+  return `${name} (${owner})`;
+}
+
+/**
+ * Group-scoped labels shared by Desktop and the direct phone client; raw member records stay unchanged.
+ * A companion someone else brought reads 「伙伴名 (主人)」. Given `selfId`, in a group the viewer has
+ * joined (not a direct room, which projects no members), the viewer's own companions read plainly (bot-group-chat.md「群里显示什么」): alone in a group nobody else reads them, and with
+ * other people only a namesake (a person, the group's Cindy or someone else's companion) keeps the
+ * owner, since an @ written with the plain name is read by everyone. `everyNamesake` keeps namesakes
+ * apart even when alone, for the member names a companion reads and @s by. Without `selfId` every
+ * companion names its owner, for text other members read too (quote, share and task cards).
+ */
+export function chatGroupMemberName(
+  member: ChatGroupNamedMember, members: readonly ChatGroupNamedMember[], selfId?: string,
+  options: { everyNamesake?: boolean } = {},
+): string {
   const owner = chatGroupOwnerName(member, members);
-  return member.kind === 'bot' && owner ? `${member.name} (${owner})` : member.name;
+  if (member.kind !== 'bot' || !owner) return member.name;
+  const labelled = chatGroupQualifiedName(member.name, owner);
+  // Only a group the viewer sits in reads its own companions plainly; a direct room keeps the owner.
+  if (!selfId || member.ownerActorId !== selfId
+    || !members.some(other => other.id === selfId && other.kind === 'human' && other.state === 'joined')) return labelled;
+  const othersHere = members.some(other => other.kind === 'human' && other.state === 'joined' && other.id !== selfId);
+  if (!othersHere && !options.everyNamesake) return member.name;
+  const plain = member.name.trim();
+  const occupied = members.some(other => {
+    if (other.id === member.id || other.state !== 'joined') return false;
+    const raw = other.name.trim();
+    if (other.assistant === true) return raw === plain || BOT_GROUP_ASSISTANT_NAME === plain;
+    if (other.kind !== 'bot') return raw === plain || chatGroupHumanDisplayName(other) === plain;
+    // Identical raw names under one owner cannot be separated by the same suffix. But every
+    // companion's qualified name is reserved, whether displayed or only accepted from older text.
+    if (other.ownerActorId !== selfId && raw === plain) return true;
+    if (!plain.startsWith(`${other.name.trimStart()} (`)) return false;
+    const otherOwner = chatGroupOwnerName(other, members);
+    return !!otherOwner && chatGroupQualifiedName(other.name, otherOwner).trim() === plain;
+  });
+  return occupied ? labelled : member.name;
 }
 
 /** Choose the signed-in account's group manager for server mutations on either runtime. */
