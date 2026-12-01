@@ -101,7 +101,10 @@ export async function resolveHandoffBaseRepo(
   deps: Pick<HandoffWorktreeDeps, 'getForSession' | 'listAll' | 'detectCwd'>,
   dispatcherSessionId: string | undefined,
   workingDir: string,
-): Promise<{ baseRepo: string } | { baseRepo: null; message: string }> {
+): Promise<
+  | { baseRepo: string }
+  | { baseRepo: null; message: string; reason: 'git-not-installed' | 'not-git-repo' | 'unregistered-worktree' }
+> {
   // 情况 1:dispatcher 自己是 worktree session,且 workingDir 确实还在那个 worktree 下
   //(防 workingDir 后来被改走后误用旧绑定)。
   if (dispatcherSessionId) {
@@ -113,10 +116,10 @@ export async function resolveHandoffBaseRepo(
 
   const det = await deps.detectCwd(workingDir);
   if (!det.gitInstalled) {
-    return { baseRepo: null, message: 'git 未安装,无法创建 worktree' };
+    return { baseRepo: null, reason: 'git-not-installed', message: 'git 未安装,无法创建 worktree' };
   }
   if (!det.isGitRepo || !det.repoRoot) {
-    return { baseRepo: null, message: `workingDir 不是 git 仓库,无法创建 worktree: ${workingDir}` };
+    return { baseRepo: null, reason: 'not-git-repo', message: `workingDir 不是 git 仓库,无法创建 worktree: ${workingDir}` };
   }
   // 情况 2:普通 git 仓库。
   if (!det.isInsideWorktree) {
@@ -127,6 +130,7 @@ export async function resolveHandoffBaseRepo(
   if (owner) return { baseRepo: owner.baseRepo };
   return {
     baseRepo: null,
+    reason: 'unregistered-worktree',
     message: `workingDir 位于一个未登记的 git worktree 内,无法定位 base repo: ${workingDir}`,
   };
 }

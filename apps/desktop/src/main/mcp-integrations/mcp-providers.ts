@@ -61,6 +61,9 @@ import { resolveHelperSurface } from './helperSurface.js';
 import { createProject } from './createProject.js';
 import { createMoveSession } from './moveSession.js';
 import { createTaskWorktreeHost } from './createTaskWorktree.js';
+import { createDedicatedScheduleSessionProvisioner } from '../maker-ipc/dedicatedScheduleSession.js';
+import { resolveExplicitSourceRef, resolveFreshSourceBranch, WorktreeManager } from '../worktree/index.js';
+import { broadcastSessionCreated } from '../im/shared/sessionBroadcast.js';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
 import { sessionImportCallbacks } from '../session-import/agentTools.js';
 import { createDesktopSessionShareCallbacks } from '../session-share/sessionShareTools.desktop.js';
@@ -691,6 +694,39 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     },
     scheduler: {
       getSessionProject: readCurrentSessionProject,
+      provisionDedicatedSession: createDedicatedScheduleSessionProvisioner({
+        captureOwner: () => {
+          const owner = getCurrentDbClientSnapshot();
+          const ownerScope = activeOwnerScopeKey();
+          return () => {
+            if (
+              !owner ||
+              getCurrentDbClientSnapshot() !== owner ||
+              activeOwnerScopeKey() !== ownerScope ||
+              isAppSessionBoundaryPending()
+            ) {
+              throw new Error('Active account changed');
+            }
+          };
+        },
+        assertActionCurrent: () => assertTaskActionCurrent(),
+        worktree: {
+          getForSession: WorktreeManager.getForSession,
+          listAll: WorktreeManager.listAll,
+          detectCwd: WorktreeManager.detectCwd,
+          suggestName: WorktreeManager.suggestName,
+          listBranches: WorktreeManager.listBranches,
+          resolveCommit: WorktreeManager.revParseCommit,
+          createWorktree: (req, opts) => WorktreeManager.createWorktree(req, opts),
+          resolveFreshSource: resolveFreshSourceBranch,
+          resolveExplicitSource: resolveExplicitSourceRef,
+        },
+        discardWorktree: async (sessionId) => {
+          await WorktreeManager.removeWorktreeForSession(sessionId);
+        },
+        provisioning: () => getHandoffProvisioningService(),
+        broadcastCreated: broadcastSessionCreated,
+      }),
       withAccountDataAccess,
       authorizeCall: authorizeTaskToolCall,
       getScheduler: () => getScheduler(),

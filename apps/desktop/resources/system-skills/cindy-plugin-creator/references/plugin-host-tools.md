@@ -320,7 +320,11 @@ const claude = await cindy.host.call('cindy_helper', 'get_subscription_usage', {
 `scheduler` 组直接复用 `cindy_scheduler` 的完整管理工具：`schedule_create`、`schedule_update`、
 `schedule_pause`、`schedule_resume`、`schedule_delete`、`schedule_run_now` 与 `schedule_list_runs`。
 参数和执行位置沿用原工具；插件没有当前任务，不能用 `bindToCurrentSession:true`，
-需要绑定时显式传 `targetSessionId`。运行记录由 `schedule_list_runs({scheduleId})` 读取。
+需要绑定已有任务时显式传 `targetSessionId`。需要为新自动化原子建一条独立专属任务并直接绑定时，
+传 `dedicatedSession:{sourceSessionId,title?,useWorktree?:"auto"|true|false,workingDir?,baseRef?}`
+（插件必须显式传 `sourceSessionId`；宿主沿用来源任务的项目、工作目录、默认模型路由与权限档且绝不提权，
+不耗 LLM token，调度创建失败时自动回滚新任务与 worktree；旧宿主不支持时返回 `UNSUPPORTED_CAPABILITY` 或 `INVALID_ARGS`）。
+运行记录由 `schedule_list_runs({scheduleId})` 读取。
 调用使用整体安装授予的 `scheduler` 声明和 Host 业务准入；回执不明时先查询，不自动重试写操作。
 在工具调用处理函数（`tool-call`）内收尾调用 `schedule_delete` / `schedule_pause` 时，可传第 4 个参数 `{ callId }` 精确绑定当前在途调用，让宿主仅豁免发起方这一轮 run 不被中断；卡片或面板的手动停止不要传 `callId`。
 
