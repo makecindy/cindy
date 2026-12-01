@@ -38,6 +38,23 @@ const ghostNamespaceInput = z
     '插件身份。local 为本地开发副本，其它字符串为企业 orgSlug。JSON null（不带引号）表示已确认 root；字符串 "null" 是企业名。按发现结果保留类型。省略时，同名 public/local 副本选择可用的较新版本，同版本选 public；其它同名多实例仍返回 GHOST_AMBIGUOUS。显式 namespace 精确寻址，不自动换源。候选里未提供 namespace 的待迁移旧安装也会标成 null；没有已确认 root 且存在同名实例时，null 可选择该待迁移安装。',
   );
 
+/**
+ * 桥接层（Pi 网关、agy-cli 等）转发工具调用时，可能先把整个 args
+ * JSON.stringify 成字符串再发过来。MCP SDK 的入参校验在 record 层就拒掉
+ * 字符串，插件业务代码根本没机会跑（issue #12445）。
+ *
+ * 这里只解析 ghost_call.args 这一个字段一次，随后仍交给原来的 record 校验：
+ * 不是字符串原样透传，坏 JSON 也原样交给 record 报原本的错，不吞坏数据。
+ */
+function parseStringifiedGhostCallArgs(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
 const D_GHOST_LIST = [
   "列出用户当前已安装并启用、提供工具或手册的插件(Ghost)。",
   "插件是扩展 Cindy 能力的 .cindy 能力包,可能由 Cindy 内置或由用户安装;",
@@ -1526,7 +1543,10 @@ export function createCindyGhostsMcpServer(
       namespace: ghostNamespaceInput,
       tool: z.string().describe("工具名(来自 ghost_info / ghost_list 该插件的 tools)"),
       args: z
-        .record(z.string(), z.unknown())
+        .preprocess(
+          parseStringifiedGhostCallArgs,
+          z.record(z.string(), z.unknown()),
+        )
         .optional()
         .describe("工具参数(JSON 对象,按该工具的参数 schema;无参可省略)"),
       grant_only: z

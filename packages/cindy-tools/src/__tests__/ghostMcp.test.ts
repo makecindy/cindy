@@ -1193,6 +1193,90 @@ describe("cindy_ghosts · ghost_call(派活透传)", () => {
   });
 });
 
+describe("cindy_ghosts · ghost_call(args 兼容桥接层字符串化入参)", () => {
+  async function connectGhostCallClient(callGhostTool: ReturnType<typeof vi.fn>) {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const server = createCindyGhostsMcpServer(fakeDeps({ callGhostTool }));
+    const client = new Client({ name: "test", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    return client;
+  }
+
+  it("对象与 JSON 文本两种入参到达插件时是同一份对象，省略仍补空对象", async () => {
+    const callGhostTool = vi.fn(async () => ({ ok: true, result: { done: true } }));
+    const client = await connectGhostCallClient(callGhostTool);
+    const args = { name: "gmail_schema", args: { command: "list" } };
+
+    const asObject = await client.callTool({
+      name: "ghost_call",
+      arguments: { ghost_id: "gmail", tool: "call_tool", args },
+    });
+    expect(asObject.isError).toBeFalsy();
+    expect(callGhostTool).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ghostId: "gmail", tool: "call_tool", args }),
+    );
+
+    const asText = await client.callTool({
+      name: "ghost_call",
+      arguments: {
+        ghost_id: "gmail",
+        tool: "call_tool",
+        args: JSON.stringify(args),
+      },
+    });
+    expect(asText.isError).toBeFalsy();
+    expect(callGhostTool).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ghostId: "gmail", tool: "call_tool", args }),
+    );
+    expect(callGhostTool).toHaveBeenCalledTimes(2);
+
+    const omitted = await client.callTool({
+      name: "ghost_call",
+      arguments: { ghost_id: "gmail", tool: "call_tool" },
+    });
+    expect(omitted.isError).toBeFalsy();
+    expect(callGhostTool).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ghostId: "gmail", tool: "call_tool", args: {} }),
+    );
+  });
+
+  it("坏 JSON、数组、null 与标量文本都在入参校验处报错，不派发给插件", async () => {
+    const callGhostTool = vi.fn(async () => ({ ok: true, result: { done: true } }));
+    const client = await connectGhostCallClient(callGhostTool);
+
+    for (const args of ["{not json", "[]", "null", "42", '"text"']) {
+      const result = await client.callTool({
+        name: "ghost_call",
+        arguments: { ghost_id: "gmail", tool: "call_tool", args },
+      });
+      expect(result.isError).toBe(true);
+    }
+    expect(callGhostTool).not.toHaveBeenCalled();
+  });
+
+  it("tools/list 仍把 args 声明成可选对象，模型看到的工具定义不漂移", async () => {
+    const client = await connectGhostCallClient(
+      vi.fn(async () => ({ ok: true, result: { done: true } })),
+    );
+    const { tools } = await client.listTools();
+    const ghostCall = tools.find((tool) => tool.name === "ghost_call");
+    const schema = ghostCall?.inputSchema as {
+      properties?: Record<string, unknown>;
+      required?: string[];
+    };
+    expect(schema.properties?.args).toEqual({
+      type: "object",
+      propertyNames: { type: "string" },
+      additionalProperties: {},
+      description: "工具参数(JSON 对象,按该工具的参数 schema;无参可省略)",
+    });
+    expect(schema.required ?? []).not.toContain("args");
+  });
+});
+
 describe("cindy · media MCP 边界", () => {
   it("validates request arguments at the MCP boundary before dispatching paid media", async () => {
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
