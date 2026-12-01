@@ -1,4 +1,9 @@
-import { askAnswerError, askQuestionOptions, answerKey } from "@cindy/maker-shared";
+import {
+  askAnswerError,
+  askQuestionOptions,
+  answerKey,
+  type AskQuestionContextTarget,
+} from "@cindy/maker-shared";
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Spinner } from '@/components/ui/spinner';
@@ -7,13 +12,14 @@ import { Spinner } from '@/components/ui/spinner';
  * ---------------------------------------------------------------------------
  * Multi-step wizard that replaces ChatInput when the Agent asks questions.
  * Supports single-select (click to advance), multi-select (checkbox + Next),
- * Back navigation, Skip, and slide animation between steps.
+ * random-access overview across pending questions and multi-question steps,
+ * Back navigation, Skip, lightweight in-session context links, and slide animation.
  *
  *
  * Answer encoding (F7.5):
  *   - Single-select: label string (e.g. "Option A")
  *   - Multi-select: JSON array string (e.g. '["Option A","Option C"]')
- *   - Skip: empty string ""
+ *   - Skip: empty string "" + explicit skippedKeys entry
  */
 
 import {
@@ -30,12 +36,12 @@ import {
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { withdrawnQuestionDraftText } from '@cindy/maker-shared/interaction';
-import { Check, ChevronLeft, ChevronRight, ImagePlus } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronLeft, ChevronRight, ImagePlus, Minus } from 'lucide-react';
 
 import { InteractionPromptCardShell } from '@/components/interaction-portal';
 import { ChatSessionFileProvider, useChatSessionFile, useChatSessionFileValue } from '@/components/chat/ChatSessionFileContext';
 import { MarkdownRenderer, QuestionReferenceText } from '@/components/chat/MarkdownRenderer';
-import { getTextPreviewHost } from '@/components/find-in-page/findInPageOwnership';
+import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { Tip } from '@/components/ui/tooltip';
 import { useAutoResize } from '@/hooks/useAutoResize';
 import { getVoiceInputSettings, useVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
@@ -170,7 +176,14 @@ interface AskUserQuestionPromptProps {
   pending: PendingAskUser;
   pendingQuestions?: PendingAskUser[];
   onSelectQuestion?: (requestId: string) => void;
-  onAnswer: (requestId: string, answers: Record<string, string>, attachments?: AttachedFile[]) => void;
+  /** Lightweight soft link back to the session's source image or question context message. */
+  sourceContextTarget?: AskQuestionContextTarget | null;
+  onJumpToMessage?: (clientId: string) => void;
+  onAnswer: (
+    requestId: string,
+    answers: Record<string, string>,
+    optionsOrAttachments?: AttachedFile[] | { dismissed?: boolean; skippedKeys?: string[]; attachments?: AttachedFile[] },
+  ) => void;
   /**
    * F-AUQ-MIN-1: 'expanded' (default) renders the full Prompt card with the
    * Minimize button in its header. 'minimized' renders the 880×44 collapsed
@@ -236,6 +249,8 @@ function AskUserQuestionForm({
   pending,
   pendingQuestions,
   onSelectQuestion,
+  sourceContextTarget,
+  onJumpToMessage,
   onAnswer,
   viewerState,
   onViewerStateChange,
@@ -250,6 +265,22 @@ function AskUserQuestionForm({
   const { requestId, questions } = pending;
   const totalQuestions = questions.length;
   const queueIndex = pendingQuestions?.findIndex((q) => q.requestId === requestId) ?? -1;
+  const hasPendingQueue = Boolean(
+    pending.delivery === 'async' && pendingQuestions && pendingQuestions.length > 1 && onSelectQuestion,
+  );
+  const queueRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const queue = queueRef.current;
+    const chip = queue?.querySelector('[aria-selected="true"]');
+    if (!queue || !chip || queue.scrollWidth <= queue.clientWidth) return;
+    const rowBounds = queue.getBoundingClientRect();
+    const chipBounds = chip.getBoundingClientRect();
+    if (chipBounds.left < rowBounds.left) {
+      queue.scrollLeft += chipBounds.left - rowBounds.left;
+    } else if (chipBounds.right > rowBounds.right) {
+      queue.scrollLeft += chipBounds.right - rowBounds.right;
+    }
+  }, [hasPendingQueue, queueIndex, requestId, viewerState]);
   const [openPreviewSources, setOpenPreviewSources] = useState<ReadonlySet<string>>(() => new Set());
   const referencePreviewOpen = openPreviewSources.size > 0;
   const setPreviewSourceOpen = useCallback((source: string, open: boolean) => {
@@ -280,11 +311,17 @@ function AskUserQuestionForm({
   // when the session, request or question content changes. For a new or changed
   // question batch the store clears `askUserDraft`, so the form starts fresh.
   const [currentIndex, setCurrentIndex] = useState<number>(() =>
-    draft && draft.requestId === requestId ? draft.currentIndex : 0,
+    draft && draft.requestId === requestId ? Math.min(draft.currentIndex, Math.max(0, questions.length - 1)) : 0,
   );
   // answers[questionText] = reply string
   const [answers, setAnswers] = useState<Record<string, string>>(() =>
     draft && draft.requestId === requestId ? draft.answers : {},
+  );
+  const [skippedKeys, setSkippedKeys] = useState<Set<string>>(() =>
+    new Set(draft && draft.requestId === requestId ? draft.skippedKeys ?? [] : []),
+  );
+  const [confirmedKeys, setConfirmedKeys] = useState<Set<string>>(() =>
+    new Set(draft && draft.requestId === requestId ? draft.confirmedKeys ?? [] : []),
   );
   // Multi-select: set of selected labels for current question
   const [selectedLabels, setSelectedLabels] = useState<Set<string>>(() => new Set(draft?.selectedLabels ?? []));
@@ -298,7 +335,6 @@ function AskUserQuestionForm({
   const currentQ = questions[currentIndex];
   const isWithdrawn = Boolean(pending.withdrawalReason);
   const isMultiSelect = !isWithdrawn && currentQ?.multiSelect === true;
-  const isLastQuestion = currentIndex === totalQuestions - 1;
   const options = isWithdrawn ? [] : askQuestionOptions(currentQ);
   const pageIndicator = totalQuestions > 1 ? `${currentIndex + 1}/${totalQuestions}` : undefined;
   const imageAttachmentsEnabled = Boolean(
@@ -336,6 +372,8 @@ function AskUserQuestionForm({
     requestId,
     currentIndex,
     answers,
+    ...(skippedKeys.size > 0 ? { skippedKeys: [...skippedKeys] } : {}),
+    ...(confirmedKeys.size > 0 ? { confirmedKeys: [...confirmedKeys] } : {}),
     customInput,
     showCustomInput,
     selectedLabels: [...selectedLabels],
@@ -502,7 +540,55 @@ function AskUserQuestionForm({
   // Save the unfinished field as well as completed answers across unmounts.
   useEffect(() => {
     onDraftChange(draftRef.current);
-  }, [requestId, currentIndex, answers, customInput, selectedLabels, showCustomInput, attachedImages, onDraftChange]);
+  }, [requestId, currentIndex, answers, skippedKeys, confirmedKeys, customInput, selectedLabels, showCustomInput, attachedImages, onDraftChange]);
+
+  const emitAnswer = useCallback(
+    (
+      finalAnswers: Record<string, string>,
+      finalSkipped: ReadonlySet<string>,
+      submitAttachments?: AttachedFile[],
+    ) => {
+      const hasImages = Boolean(submitAttachments && submitAttachments.length > 0);
+      if (finalSkipped.size > 0 && hasImages) {
+        onAnswer(requestId, finalAnswers, { skippedKeys: [...finalSkipped], attachments: submitAttachments });
+      } else if (finalSkipped.size > 0) {
+        onAnswer(requestId, finalAnswers, { skippedKeys: [...finalSkipped] });
+      } else if (hasImages) {
+        onAnswer(requestId, finalAnswers, submitAttachments);
+      } else {
+        onAnswer(requestId, finalAnswers);
+      }
+    },
+    [onAnswer, requestId],
+  );
+
+  const findNextUnaddressedIndex = useCallback(
+    (fromIdx: number, confirmedSnapshot: ReadonlySet<string>, skippedSnapshot: ReadonlySet<string>): number => {
+      if (totalQuestions <= 1) return -1;
+      const isAddressed = (idx: number) => {
+        const q = questions[idx];
+        if (!q) return true;
+        const k = answerKey(q);
+        return skippedSnapshot.has(k) || confirmedSnapshot.has(k);
+      };
+      for (let i = fromIdx + 1; i < totalQuestions; i += 1) {
+        if (!isAddressed(i)) return i;
+      }
+      for (let i = 0; i < fromIdx; i += 1) {
+        if (!isAddressed(i)) return i;
+      }
+      return -1;
+    },
+    [questions, totalQuestions],
+  );
+
+  // Whether submitting the current question finishes the entire batch (no other unanswered questions remain).
+  const isCompletingBatch = useMemo(() => {
+    if (totalQuestions <= 1) return true;
+    const addressed = new Set(confirmedKeys);
+    if (currentQ) addressed.add(answerKey(currentQ));
+    return findNextUnaddressedIndex(currentIndex, addressed, skippedKeys) === -1;
+  }, [answers, confirmedKeys, currentIndex, currentQ, findNextUnaddressedIndex, skippedKeys, totalQuestions]);
 
   // ── Snapshot current buttons before animation starts ──
   const snapshotButtons = useCallback(() => {
@@ -514,7 +600,7 @@ function AskUserQuestionForm({
       'border border-[var(--confirm-btn-secondary-border)] bg-transparent text-[var(--confirm-btn-secondary-text)]',
     );
     const showNext =
-      isMultiSelect || (!isLastQuestion && existingAnswer !== undefined && !isMultiSelect);
+      isMultiSelect || (!isCompletingBatch && existingAnswer !== undefined && !isMultiSelect);
     const nextDisabled = isMultiSelect
       ? selectedLabels.size === 0 && !customInput.trim()
       : existingAnswer === undefined;
@@ -538,16 +624,113 @@ function AskUserQuestionForm({
         <div className={skipClass}>{t('chat.askUserQuestion.skip')}</div>
         {showNext && (
           <div className={nextClass}>
-            {isLastQuestion ? t(pending.withdrawalReason ? 'chat.askUserQuestion.sendSupplement' : pending.resumeOnSubmit ? 'chat.askUserQuestion.sendAndContinue' : 'chat.askUserQuestion.submit') : t('chat.askUserQuestion.next')}
+            {isCompletingBatch ? t(pending.withdrawalReason ? 'chat.askUserQuestion.sendSupplement' : pending.resumeOnSubmit ? 'chat.askUserQuestion.sendAndContinue' : 'chat.askUserQuestion.submit') : t('chat.askUserQuestion.next')}
           </div>
         )}
       </>
     );
-  }, [currentIndex, isMultiSelect, isLastQuestion, existingAnswer, selectedLabels, customInput, pending.resumeOnSubmit, t]);
+  }, [currentIndex, isMultiSelect, isCompletingBatch, existingAnswer, selectedLabels, customInput, pending.resumeOnSubmit, pending.withdrawalReason, t]);
 
-  // ── Advance to next question or submit all ──
+  // ── Save or clear in-progress draft when leaving a question without confirming ──
+  // Confirmed state only survives when the user leaves the question untouched.
+  // Modifying or clearing a previously confirmed answer removes its confirmation
+  // so submitting another question cannot silently send stale or unvalidated input.
+  const syncDraftBeforeLeave = useCallback((): Record<string, string> => {
+    if (!currentQ) return answers;
+    const k = answerKey(currentQ);
+    let hasEditableState = false;
+    let draftAnswer = '';
+    if (isMultiSelect) {
+      hasEditableState = true;
+      const parts = options.filter((o) => selectedLabels.has(o.label)).map((o) => o.label);
+      if (customInput.trim()) parts.push(customInput.trim());
+      draftAnswer = parts.length > 0 ? JSON.stringify(parts) : '';
+    } else if (options.length === 0) {
+      hasEditableState = true;
+      draftAnswer = customInput.trim();
+    } else if (showCustomInput || singleSelectDraftMode) {
+      const selectedOption = singleSelectDraftMode
+        ? options.find((o) => selectedLabels.has(o.label))?.label ?? ''
+        : '';
+      const trimmed = customInput.trim();
+      draftAnswer = selectedOption && trimmed
+        ? JSON.stringify([selectedOption, trimmed])
+        : selectedOption || trimmed;
+      const existingIsOption = existingAnswer !== undefined && options.some((o) => o.label === existingAnswer);
+      hasEditableState = draftAnswer !== '' || !existingIsOption || singleSelectDraftMode;
+    }
+    if (!hasEditableState) return answers;
+
+    const prevAnswer = answers[k];
+    const wasSkipped = skippedKeys.has(k);
+    if (draftAnswer === '') {
+      if (wasSkipped && (prevAnswer ?? '') === '') return answers;
+      if (
+        !Object.prototype.hasOwnProperty.call(answers, k) &&
+        !confirmedKeys.has(k) &&
+        !wasSkipped
+      ) {
+        return answers;
+      }
+      const nextAnswers = { ...answers };
+      delete nextAnswers[k];
+      setAnswers(nextAnswers);
+      setConfirmedKeys((prev) => {
+        if (!prev.has(k)) return prev;
+        const next = new Set(prev);
+        next.delete(k);
+        return next;
+      });
+      setSkippedKeys((prev) => {
+        if (!prev.has(k)) return prev;
+        const next = new Set(prev);
+        next.delete(k);
+        return next;
+      });
+      return nextAnswers;
+    }
+
+    if (draftAnswer === prevAnswer && !wasSkipped) return answers;
+
+    const nextAnswers = { ...answers, [k]: draftAnswer };
+    setAnswers(nextAnswers);
+    setConfirmedKeys((prev) => {
+      if (!prev.has(k)) return prev;
+      const next = new Set(prev);
+      next.delete(k);
+      return next;
+    });
+    setSkippedKeys((prev) => {
+      if (!prev.has(k)) return prev;
+      const next = new Set(prev);
+      next.delete(k);
+      return next;
+    });
+    return nextAnswers;
+  }, [answers, confirmedKeys, currentQ, customInput, existingAnswer, isMultiSelect, options, selectedLabels, showCustomInput, singleSelectDraftMode, skippedKeys]);
+
+  // ── Jump directly to any question in a multi-question batch ──
+  const jumpToQuestion = useCallback(
+    (targetIdx: number) => {
+      if (voiceSubmitRef.current || isAnimating || targetIdx === currentIndex || targetIdx < 0 || targetIdx >= totalQuestions) {
+        return;
+      }
+      ++voiceRevision.current;
+      setVoiceFeedback('hint');
+      setValidationError(null);
+      const updatedAnswers = syncDraftBeforeLeave();
+      const nextState = computeSelectionForIndex(targetIdx, updatedAnswers);
+      setSelectedLabels(nextState.labels);
+      setCustomInput(nextState.custom);
+      setShowCustomInput(nextState.showCustom);
+      setCurrentIndex(targetIdx);
+    },
+    [computeSelectionForIndex, currentIndex, isAnimating, syncDraftBeforeLeave, totalQuestions],
+  );
+
+  // ── Advance to next unanswered question or submit all ──
   const advance = useCallback(
-    (answer: string, submitAttachments?: AttachedFile[]) => {
+    (answer: string, submitAttachments?: AttachedFile[], isExplicitSkip = false) => {
       const hasImages = imageAttachmentsEnabled && (submitAttachments?.length ?? 0) > 0;
       const error = hasImages && !answer ? null : askAnswerError(currentQ, answer);
       if (error) {
@@ -559,23 +742,56 @@ function AskUserQuestionForm({
       // the animation interval and the host's asynchronous submission receipt.
       ++voiceRevision.current;
       setVoiceFeedback('hint');
-      const updated = { ...answers, [answerKey(currentQ)]: answer };
+      const key = answerKey(currentQ);
+      const updated = { ...answers, [key]: answer };
+      const nextSkipped = new Set(skippedKeys);
+      const nextConfirmed = new Set(confirmedKeys);
+      if (isExplicitSkip || (answer === '' && !hasImages)) {
+        nextSkipped.add(key);
+        nextConfirmed.delete(key);
+      } else {
+        nextSkipped.delete(key);
+        nextConfirmed.add(key);
+      }
       setAnswers(updated);
+      setSkippedKeys(nextSkipped);
+      setConfirmedKeys(nextConfirmed);
 
-      if (currentIndex === totalQuestions - 1) {
-        // Last question — submit all answers
-        if (hasImages) {
-          onAnswer(requestId, updated, submitAttachments);
-        } else {
-          onAnswer(requestId, updated);
+      const nextUnaddressed = findNextUnaddressedIndex(currentIndex, nextConfirmed, nextSkipped);
+      const nextIdx = nextUnaddressed >= 0
+        ? nextUnaddressed
+        : currentIndex < totalQuestions - 1 && !isCompletingBatch
+          ? currentIndex + 1
+          : -1;
+
+      if (nextIdx === -1) {
+        if (!isWithdrawn) {
+          for (let i = 0; i < totalQuestions; i += 1) {
+            if (i === currentIndex) continue;
+            const otherQ = questions[i];
+            if (!otherQ) continue;
+            const otherKey = answerKey(otherQ);
+            if (nextSkipped.has(otherKey)) continue;
+            const otherErr = askAnswerError(otherQ, updated[otherKey] ?? '');
+            if (otherErr) {
+              const targetState = computeSelectionForIndex(i, updated);
+              setSelectedLabels(targetState.labels);
+              setCustomInput(targetState.custom);
+              setShowCustomInput(targetState.showCustom);
+              setCurrentIndex(i);
+              setValidationError(t(`chat.askUserQuestion.validation.${otherErr.key}`, { count: otherErr.count }));
+              return;
+            }
+          }
         }
+        // Every question in this batch now has an explicit answer or skip — submit all.
+        emitAnswer(updated, nextSkipped, hasImages ? submitAttachments : undefined);
       } else {
         // Freeze buttons before animation
         snapshotButtons();
-        setSlideDirection('left');
+        setSlideDirection(nextIdx > currentIndex ? 'left' : 'right');
         setIsAnimating(true);
         setTimeout(() => {
-          const nextIdx = currentIndex + 1;
           const nextState = computeSelectionForIndex(nextIdx, updated);
           setSelectedLabels(nextState.labels);
           setCustomInput(nextState.custom);
@@ -590,12 +806,17 @@ function AskUserQuestionForm({
     },
     [
       answers,
+      skippedKeys,
+      confirmedKeys,
       currentIndex,
       currentQ,
       imageAttachmentsEnabled,
+      isWithdrawn,
+      questions,
       totalQuestions,
-      requestId,
-      onAnswer,
+      isCompletingBatch,
+      findNextUnaddressedIndex,
+      emitAnswer,
       computeSelectionForIndex,
       snapshotButtons,
       t,
@@ -664,16 +885,17 @@ function AskUserQuestionForm({
 
   // ── Back ──
   const handleBack = useCallback(() => {
-    if (voiceSubmitRef.current || currentIndex === 0) return;
+    if (voiceSubmitRef.current || isAnimating || currentIndex === 0) return;
     ++voiceRevision.current;
     setVoiceFeedback('hint');
     setValidationError(null);
+    const updatedAnswers = syncDraftBeforeLeave();
     snapshotButtons();
     setSlideDirection('right');
     setIsAnimating(true);
     setTimeout(() => {
       const prevIdx = currentIndex - 1;
-      const prevState = computeSelectionForIndex(prevIdx, answers);
+      const prevState = computeSelectionForIndex(prevIdx, updatedAnswers);
       setSelectedLabels(prevState.labels);
       setCustomInput(prevState.custom);
       setShowCustomInput(prevState.showCustom);
@@ -683,14 +905,14 @@ function AskUserQuestionForm({
         setSlideDirection(null);
       });
     }, 200);
-  }, [currentIndex, answers, computeSelectionForIndex, snapshotButtons]);
+  }, [currentIndex, isAnimating, computeSelectionForIndex, snapshotButtons, syncDraftBeforeLeave]);
 
   // ── Skip ──
   const handleSkip = useCallback(() => {
     if (voiceSubmitRef.current) return;
-    if (isLastQuestion) discardImageAttachments();
-    advance('');
-  }, [advance, discardImageAttachments, isLastQuestion]);
+    if (isCompletingBatch) discardImageAttachments();
+    advance('', undefined, true);
+  }, [advance, discardImageAttachments, isCompletingBatch]);
 
   // ── Custom input toggle ──
   const handleCustomOptionClick = useCallback(() => {
@@ -767,7 +989,7 @@ function AskUserQuestionForm({
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.repeat || event.isComposing) return;
-      if (event.key === 'Escape' && (referencePreviewOpen || getTextPreviewHost())) return;
+      if (event.key === 'Escape' && (referencePreviewOpen || hasOpenLightboxLayer())) return;
       if (event.key === 'Escape' && dictationRef.current.isBusy && shortcutCard.owns(event.target)) {
         event.preventDefault();
         event.stopPropagation();
@@ -857,7 +1079,7 @@ function AskUserQuestionForm({
   useEffect(() => {
     if (!imageAttachmentsEnabled || viewerState === 'minimized' || !hostVisible) return;
     const onWindowPaste = (event: ClipboardEvent) => {
-      if (event.defaultPrevented || referencePreviewOpen || getTextPreviewHost()) return;
+      if (event.defaultPrevented || referencePreviewOpen || hasOpenLightboxLayer()) return;
       const target = event.target;
       if (
         target instanceof HTMLElement &&
@@ -1015,7 +1237,7 @@ function AskUserQuestionForm({
     const handler = (e: KeyboardEvent) => {
       // File previews can keep focus on their question or option link. Their keys
       // must never select or skip an answer, including during the closing fade.
-      if (referencePreviewOpen || getTextPreviewHost()) return;
+      if (referencePreviewOpen || hasOpenLightboxLayer()) return;
       // F-AUQ-MIN-5: minimized 时数字键 1-N / 回车 / N+1 全部透传，
       // 避免"无视觉反馈地选中选项"。Escape 仍保留——满足 F-AUQ-MIN-5 的取消语义。
       if (viewerState === 'minimized' && e.key !== 'Escape') return;
@@ -1106,9 +1328,24 @@ function AskUserQuestionForm({
       : 'translate-x-[20px] opacity-0'
     : 'translate-x-0 opacity-100';
 
-  const submitLabel = t(isLastQuestion
+  const submitLabel = t(isCompletingBatch
     ? pending.withdrawalReason ? 'chat.askUserQuestion.sendSupplement' : pending.resumeOnSubmit ? 'chat.askUserQuestion.sendAndContinue' : 'chat.askUserQuestion.submit'
     : 'chat.askUserQuestion.next');
+
+  const minimizedMeta = useMemo(() => {
+    if (pendingQuestions && pendingQuestions.length > 1) {
+      return `${queueIndex >= 0 ? queueIndex + 1 : 1} / ${pendingQuestions.length}`;
+    }
+    return totalQuestions > 1 ? `${currentIndex + 1} / ${totalQuestions}` : undefined;
+  }, [currentIndex, pendingQuestions, queueIndex, totalQuestions]);
+
+  const closeableAsyncQuestions = useMemo(() => {
+    const queued = (pendingQuestions ?? []).filter((item) => item.delivery === 'async');
+    if (pending.delivery === 'async' && !queued.some((item) => item.requestId === pending.requestId)) {
+      return [pending, ...queued];
+    }
+    return queued;
+  }, [pending, pendingQuestions]);
 
   const footerActions = (
     <div className="flex gap-2.5">
@@ -1116,9 +1353,17 @@ function AskUserQuestionForm({
         <Button variant="secondary" palette="confirmation" size="lg" compact type="button" disabled={voiceLocked}
           onClick={() => onAnswer(requestId, {})}>{t('newChat.permissionPrompt.mcpCancel')}</Button>
       )}
-      {(isWithdrawn || (pending.delivery === 'async' && startedRef.current)) && (
-        <Button variant="secondary" palette="confirmation" size="lg" compact
-          type="button" disabled={voiceLocked} onClick={() => { if (!voiceSubmitRef.current) { discardImageAttachments(); onAnswer(requestId, {}); } }}>
+      {(isWithdrawn || pending.delivery === 'async') && (
+        <Button
+          variant="secondary"
+          palette="confirmation"
+          size="lg"
+          compact
+          type="button"
+          data-testid="ask-user-close"
+          disabled={voiceLocked}
+          onClick={() => { if (!voiceSubmitRef.current) { discardImageAttachments(); onAnswer(requestId, {}); } }}
+        >
           {t('chat.askUserQuestion.close')}
         </Button>
       )}
@@ -1156,7 +1401,7 @@ function AskUserQuestionForm({
           </Button>
 
           {(!showCustomInput && (isMultiSelect ||
-            (!isLastQuestion && existingAnswer !== undefined && !isMultiSelect))) && (
+            (!isCompletingBatch && existingAnswer !== undefined && !isMultiSelect))) && (
             <Button
               variant="secondary"
               palette="confirmation"
@@ -1179,7 +1424,7 @@ function AskUserQuestionForm({
                   : dictation.isBusy || (existingAnswer === undefined && !hasAttachedImages))
               }
             >
-              {isLastQuestion ? t(pending.withdrawalReason ? 'chat.askUserQuestion.sendSupplement' : pending.resumeOnSubmit ? 'chat.askUserQuestion.sendAndContinue' : 'chat.askUserQuestion.submit') : t('chat.askUserQuestion.next')}
+              {isCompletingBatch ? t(pending.withdrawalReason ? 'chat.askUserQuestion.sendSupplement' : pending.resumeOnSubmit ? 'chat.askUserQuestion.sendAndContinue' : 'chat.askUserQuestion.submit') : t('chat.askUserQuestion.next')}
             </Button>
           )}
         </>
@@ -1329,7 +1574,7 @@ function AskUserQuestionForm({
                     onClick={isMultiSelect ? handleNext : handleCustomSubmit}
                     disabled={voiceSubmitting || !canSubmitCustom}
                     aria-busy={voiceSubmitting}
-                    data-testid={isLastQuestion ? undefined : 'ask-user-custom-next'}
+                    data-testid={isCompletingBatch ? undefined : 'ask-user-custom-next'}
                     aria-label={submitLabel}
                     className={cn(
                       'relative flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full transition-[transform,background-color,color] duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',
@@ -1416,6 +1661,173 @@ function AskUserQuestionForm({
       </div>
     ) : null;
 
+  const showStepTabs = totalQuestions > 1 && !isWithdrawn;
+
+  const headerChip = currentQ?.header ? (
+    <Tip text={currentQ.header}>
+      <span
+        tabIndex={0}
+        className="inline-block min-w-0 truncate rounded-full bg-[var(--ask-header-chip-bg)] px-2 py-0.5 text-12 font-medium text-[var(--ask-badge-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+      >
+        {currentQ.header}
+      </span>
+    </Tip>
+  ) : null;
+
+  const stepTabs = showStepTabs ? (
+    <div
+      data-testid="ask-user-question-steps"
+      className="flex flex-wrap items-center gap-1.5"
+      role="tablist"
+      aria-label={t('chat.askUserQuestion.questionStepsAria')}
+    >
+      {questions.map((q, idx) => {
+        const k = answerKey(q);
+        const hasAns = confirmedKeys.has(k);
+        const isSkipped = skippedKeys.has(k);
+        const active = idx === currentIndex;
+        const headerLabel = q.header?.trim();
+        return (
+          <Tip key={`${k}:${idx}`} text={q.question}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={active}
+              aria-label={`${idx + 1}. ${headerLabel || q.question}`}
+              data-testid={`ask-user-step-${idx}`}
+              disabled={voiceLocked || isAnimating}
+              onClick={() => jumpToQuestion(idx)}
+              className={cn(
+                'inline-flex h-7 cursor-pointer items-center rounded-full border text-12 transition-colors',
+                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                'disabled:cursor-not-allowed disabled:opacity-50',
+                headerLabel ? 'max-w-[200px] gap-1.5 px-2.5' : 'w-7 justify-center px-0',
+                active
+                  ? 'border-[var(--border-strong)] bg-[var(--surface-chip)] font-medium text-[var(--text-primary)]'
+                  : hasAns
+                    ? 'border-[var(--border-default)] bg-[var(--surface-chip)]/50 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                    : 'border-[var(--border-default)] bg-transparent text-[var(--text-secondary)] hover:bg-[var(--ask-option-hover)] hover:text-[var(--text-primary)]',
+              )}
+            >
+              <span
+                className={cn(
+                  'inline-flex shrink-0 items-center justify-center text-12 leading-none tabular-nums',
+                  active
+                    ? 'text-[var(--text-primary)]'
+                    : hasAns || !headerLabel
+                      ? 'text-[var(--text-secondary)]'
+                      : 'text-[var(--text-tertiary)]',
+                )}
+              >
+                {hasAns ? <Check size={12} aria-hidden="true" /> : isSkipped ? <Minus size={12} aria-hidden="true" /> : `${idx + 1}`}
+              </span>
+              {headerLabel ? <span className="truncate">{headerLabel}</span> : null}
+            </button>
+          </Tip>
+        );
+      })}
+    </div>
+  ) : null;
+
+  const headerLeading = hasPendingQueue && pendingQuestions && onSelectQuestion ? (
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <span className="shrink-0 text-12 font-medium text-[var(--text-secondary)]">
+        {t('chat.askUserQuestion.pendingOverviewTitle', { count: pendingQuestions.length })}
+      </span>
+      {queueIndex >= 0 && (
+        <div className="flex shrink-0 items-center gap-0.5">
+          <Button size="xs" tone="quiet" compact disabled={queueIndex === 0 || voiceLocked || isAnimating}
+            aria-label={t('chat.askUserQuestion.back')}
+            onClick={() => onSelectQuestion(pendingQuestions[queueIndex - 1].requestId)}><ChevronLeft size={16} /></Button>
+          <span className="px-1 text-12 tabular-nums text-[var(--text-secondary)]">{queueIndex + 1} / {pendingQuestions.length}</span>
+          <Button size="xs" tone="quiet" compact disabled={queueIndex === pendingQuestions.length - 1 || voiceLocked || isAnimating}
+            aria-label={t('chat.askUserQuestion.next')}
+            onClick={() => onSelectQuestion(pendingQuestions[queueIndex + 1].requestId)}><ChevronRight size={16} /></Button>
+        </div>
+      )}
+      {!showStepTabs ? headerChip : null}
+    </div>
+  ) : showStepTabs ? (
+    stepTabs
+  ) : headerChip ? (
+    <div className="flex min-w-0 items-center">{headerChip}</div>
+  ) : (
+    <span className="truncate text-12 font-medium text-[var(--text-tertiary)]">
+      {t(pending.withdrawalReason ? 'chat.askUserQuestion.withdrawn' : 'chat.askUserQuestion.pendingTitle')}
+    </span>
+  );
+
+  const headerSubContent = hasPendingQueue && pendingQuestions && onSelectQuestion ? (
+    <div className="flex flex-col gap-2">
+      {/* Pending question overview across queued async questions: see all unanswered at a glance & jump directly */}
+      <div
+        data-testid="ask-user-pending-overview"
+        className="flex items-start justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-chip)]/50 px-2.5 py-2"
+      >
+        <div
+          ref={queueRef}
+          className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto overscroll-x-contain [scrollbar-color:var(--msg-scrollbar)_transparent] [scrollbar-width:thin]"
+          role="tablist"
+          aria-label={t('chat.askUserQuestion.pendingOverviewTitle', { count: pendingQuestions.length })}
+        >
+          {pendingQuestions.map((item, idx) => {
+            const firstQ = item.questions[0];
+            const shortLabel = firstQ?.header?.trim() || firstQ?.question?.split('\n')[0]?.trim() || `#${idx + 1}`;
+            const isSelected = item.requestId === requestId;
+            return (
+              <Tip key={item.requestId} text={firstQ?.question ?? shortLabel}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  data-testid={`ask-user-queue-item-${idx}`}
+                  disabled={voiceLocked || isAnimating}
+                  onClick={() => onSelectQuestion(item.requestId)}
+                  className={cn(
+                    'inline-flex h-7 max-w-[min(220px,100%)] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-12 transition-colors',
+                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]',
+                    'disabled:cursor-not-allowed disabled:opacity-50',
+                    isSelected
+                      ? 'border-[var(--border-strong)] bg-[var(--surface-elevated)] font-medium text-[var(--text-primary)]'
+                      : 'border-[var(--border-default)] bg-transparent text-[var(--text-secondary)] hover:bg-[var(--ask-option-hover)] hover:text-[var(--text-primary)]',
+                  )}
+                >
+                  <span
+                    className={cn(
+                      'shrink-0 text-11 tabular-nums',
+                      isSelected ? 'text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]',
+                    )}
+                  >
+                    {idx + 1}
+                  </span>
+                  <span className="truncate">{shortLabel}</span>
+                </button>
+              </Tip>
+            );
+          })}
+        </div>
+        {closeableAsyncQuestions.length > 1 && (
+          <button
+            type="button"
+            data-testid="ask-user-close-all"
+            disabled={voiceLocked || isAnimating}
+            onClick={() => {
+              if (voiceSubmitRef.current) return;
+              discardImageAttachments();
+              for (const item of closeableAsyncQuestions) {
+                onAnswer(item.requestId, {});
+              }
+            }}
+            className="inline-flex h-7 shrink-0 cursor-pointer items-center rounded-full px-2.5 text-12 font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--ask-option-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {t('chat.askUserQuestion.closeAll')}
+          </button>
+        )}
+      </div>
+      {stepTabs}
+    </div>
+  ) : null;
+
   // ── Render ──
   return (
     <div
@@ -1446,7 +1858,7 @@ function AskUserQuestionForm({
       viewerState={viewerState}
       onViewerStateChange={onViewerStateChange}
       minimizedTitle={t(pending.withdrawalReason ? 'chat.askUserQuestion.withdrawn' : 'chat.askUserQuestion.pendingTitle')}
-      minimizedMeta={totalQuestions > 1 ? `${currentIndex + 1} / ${totalQuestions}` : undefined}
+      minimizedMeta={minimizedMeta}
       restoreAriaLabel={t('chat.askUserQuestion.restoreAriaLabel')}
       minimizeAriaLabel={t('chat.askUserQuestion.minimizeAriaLabel')}
       minimizeDisabled={isAnimating}
@@ -1455,31 +1867,8 @@ function AskUserQuestionForm({
         : customAnswerEntry && speakerFilteredNotice
           ? <div className="flex flex-col gap-2">{customAnswerEntry}{speakerFilteredNotice}</div>
           : customAnswerEntry}
-      headerLeading={
-        <div className="flex min-w-0 items-center gap-2">
-          {pending.delivery === 'async' && pendingQuestions && pendingQuestions.length > 1 && queueIndex >= 0 && onSelectQuestion && (
-            <div className="flex shrink-0 items-center gap-1">
-              <Button size="xs" tone="quiet" compact disabled={queueIndex === 0 || voiceLocked || isAnimating}
-                aria-label={t('chat.askUserQuestion.back')}
-                onClick={() => onSelectQuestion(pendingQuestions[queueIndex - 1].requestId)}><ChevronLeft size={16} /></Button>
-              <span className="text-12 text-[var(--text-secondary)]">{queueIndex + 1} / {pendingQuestions.length}</span>
-              <Button size="xs" tone="quiet" compact disabled={queueIndex === pendingQuestions.length - 1 || voiceLocked || isAnimating}
-                aria-label={t('chat.askUserQuestion.next')}
-                onClick={() => onSelectQuestion(pendingQuestions[queueIndex + 1].requestId)}><ChevronRight size={16} /></Button>
-            </div>
-          )}
-        {currentQ?.header ? (
-          <Tip text={currentQ.header}>
-            <span
-              tabIndex={0}
-              className="mr-3 inline-block min-w-0 truncate rounded-full bg-[var(--ask-header-chip-bg)] px-[8px] py-[2px] text-12 font-medium text-[var(--ask-badge-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-            >
-              {currentQ.header}
-            </span>
-          </Tip>
-        ) : null}
-        </div>
-      }
+      headerLeading={headerLeading}
+      headerSubContent={headerSubContent}
       footer={footerActions}
     >
       {pending.withdrawalReason && (
@@ -1494,18 +1883,35 @@ function AskUserQuestionForm({
           slideClass,
         )}
       >
-        {/* Question Row (header chip moved to top header bar above) */}
+        {/* Question Row (header chip / step pills moved to top header bar above) */}
         <div className="flex flex-col gap-2">
-          <div className="flex items-center justify-between">
-            <span className="min-w-0 break-words whitespace-pre-wrap text-15 font-medium text-[var(--ask-header-text)]">
+          <div className="flex items-baseline justify-between gap-4">
+            <span className="min-w-0 break-words whitespace-pre-wrap text-15 font-medium leading-[1.45] text-[var(--ask-header-text)]">
               <QuestionReferenceText text={currentQ?.question ?? ''} onPreviewOpenChange={handleQuestionPreviewOpenChange} />
             </span>
             {pageIndicator && (
-              <span className="ml-4 shrink-0 text-13 text-[var(--ask-page-text)]">
+              <span className="shrink-0 text-13 tabular-nums text-[var(--ask-page-text)]">
                 {pageIndicator}
               </span>
             )}
           </div>
+          {sourceContextTarget && onJumpToMessage && (
+            <div>
+              <button
+                type="button"
+                data-testid="ask-user-source-jump"
+                onClick={() => onJumpToMessage(sourceContextTarget.clientId)}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--surface-chip)]/60 px-2.5 py-1 text-12 font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+              >
+                <span>
+                  {sourceContextTarget.kind === 'image'
+                    ? t('chat.askUserQuestion.jumpToSourceImages')
+                    : t('chat.askUserQuestion.jumpToSourceContext')}
+                </span>
+                <ArrowUpRight size={12} aria-hidden="true" />
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Options Container */}
@@ -1518,18 +1924,18 @@ function AskUserQuestionForm({
               );
               const optionText = (
                 <div className="min-w-0 flex-1">
-                  <div className="text-14 font-medium text-[var(--ask-option-label)]">
+                  <div className="break-words text-14 font-medium text-[var(--ask-option-label)] [overflow-wrap:anywhere]">
                     {opt.label}
                   </div>
                   {opt.description && (
-                    <div className="mt-1 text-13 text-[var(--ask-option-desc)]">
+                    <div className="mt-1 break-words text-13 text-[var(--ask-option-desc)] [overflow-wrap:anywhere]">
                       {opt.description}
                     </div>
                   )}
                 </div>
               );
               const numberBadge = (
-                <div className="ml-3 flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-lg bg-[var(--ask-badge-bg)] text-13 font-medium text-[var(--ask-badge-text)]">
+                <div className="ml-3 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--ask-badge-bg)] text-13 font-medium tabular-nums text-[var(--ask-badge-text)]">
                   {idx + 1}
                 </div>
               );
@@ -1541,9 +1947,12 @@ function AskUserQuestionForm({
                     // Multi-select rows are real checkboxes (shared Checkbox, DESIGN.md §4);
                     // the label keeps the whole row clickable.
                     <label
-                      className={cn(rowClassName, voiceLocked ? 'cursor-not-allowed' : 'cursor-pointer')}
+                      className={cn(
+                        rowClassName,
+                        voiceLocked ? 'cursor-not-allowed' : 'cursor-pointer',
+                      )}
                     >
-                      <div className="flex items-center gap-3">
+                      <div className="flex min-w-0 flex-1 items-center gap-3">
                         <Checkbox
                           checked={selectedLabels.has(opt.label)}
                           disabled={voiceLocked}
@@ -1561,6 +1970,7 @@ function AskUserQuestionForm({
                       aria-pressed={singleSelectDraftMode ? selectedLabels.has(opt.label) : undefined}
                       className={cn(
                         rowClassName,
+                        voiceLocked ? 'cursor-not-allowed' : 'cursor-pointer',
                         // Highlight selected option in draft mode or when revisiting single-select via Back
                         (singleSelectDraftMode ? selectedLabels.has(opt.label) : existingAnswer === opt.label) &&
                           'bg-[var(--ask-option-hover)]',
@@ -1676,7 +2086,7 @@ function AskUserQuestionForm({
                     onClick={submitDirectAnswer}
                     disabled={voiceSubmitting || !canSubmitDirect}
                     aria-busy={voiceSubmitting}
-                    data-testid={isLastQuestion ? undefined : 'ask-user-custom-next'}
+                    data-testid={isCompletingBatch ? undefined : 'ask-user-custom-next'}
                     aria-label={submitLabel}
                     className={cn(
                       'relative flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-full transition-[transform,background-color,color] duration-[var(--motion-fast)] ease-[var(--motion-ease-out)]',

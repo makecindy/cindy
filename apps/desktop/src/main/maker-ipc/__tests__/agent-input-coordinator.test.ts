@@ -1651,8 +1651,8 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     expect(sendOpts).not.toHaveProperty('origin');
   });
 
-  // Regression: source-blind Session cleanup let automatic messages erase unanswered cards.
-  // Entry: production coordinator steering; assert the host-only classification reaching Session.
+  // Regression: ordinary chat messages (owner or guest) and automatic turns must not wipe unanswered async questions.
+  // Entry: production coordinator steering + enqueue; assert SUPERSEDE_ASYNC_QUESTIONS stays unset while onOwnerMessage still tracks owner provenance.
   // Minimum: one input per distinct provenance; tier: unit.
   it.each([
     ['user', {}, true],
@@ -1662,14 +1662,14 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     ['auto-resume', { autoResume: true }, false],
     ['plugin', { sourcePlugin: { pluginId: 'p' } }, false],
     ['shared guest', { sharedTaskAuthor: { accountId: 'guest' } }, false],
-  ] as const)('only marks the user’s ordinary steer for question supersession: %s', async (_label, source, expected) => {
+  ] as const)('keeps pending async questions intact across steer provenances while tracking owner messages: %s', async (_label, source, isOwner) => {
     const h = createHarness();
     h.setRunning(true);
     await h.coordinator.steer('question-source', makeItem('source-input', 'Update', source as never));
     expect(h.steerToAgent).toHaveBeenCalledOnce();
-    expect(h.steerToAgent.mock.calls[0][2]?.[SUPERSEDE_ASYNC_QUESTIONS]).toBe(expected ? true : undefined);
+    expect(h.steerToAgent.mock.calls[0][2]?.[SUPERSEDE_ASYNC_QUESTIONS]).toBeUndefined();
     h.coordinator.enqueue('question-source', makeItem('source-enqueue', 'Queued update', source as never));
-    expect(h.onOwnerMessage).toHaveBeenCalledTimes(expected ? 1 : 0);
+    expect(h.onOwnerMessage).toHaveBeenCalledTimes(isOwner ? 1 : 0);
   });
 
   // Regression (PR #11894 review): a steer reaches the running runtime without the send transaction's
@@ -2332,6 +2332,7 @@ function createHarness(opts?: {
   awaitQueuePersistence?: AgentInputCoordinatorDeps['awaitQueuePersistence'];
   getRecoveryContextSnapshot?: (sessionId: string, userClientId: string) => Promise<RecoveryContextSnapshot>;
   providerGroupSwitchCandidate?: AgentInputCoordinatorDeps['providerGroupSwitchCandidate'];
+  claimExternalAutomaticRecovery?: AgentInputCoordinatorDeps['claimExternalAutomaticRecovery'];
   isLocalMixedPoolWorkerInput?: AgentInputCoordinatorDeps['isLocalMixedPoolWorkerInput'];
   sendToSessionHint?: AgentInputCoordinatorDeps['sendToSessionHint'];
   supportsSameTurnSteer?: AgentInputCoordinatorDeps['supportsSameTurnSteer'];
@@ -2549,6 +2550,9 @@ function createHarness(opts?: {
     isScheduledQuotaInput: opts?.isScheduledQuotaInput,
     ...(opts?.providerGroupSwitchCandidate
       ? { providerGroupSwitchCandidate: opts.providerGroupSwitchCandidate }
+      : {}),
+    ...(opts?.claimExternalAutomaticRecovery
+      ? { claimExternalAutomaticRecovery: opts.claimExternalAutomaticRecovery }
       : {}),
     ...(opts?.isLocalMixedPoolWorkerInput
       ? { isLocalMixedPoolWorkerInput: opts.isLocalMixedPoolWorkerInput }
@@ -6166,7 +6170,13 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'continue in text' });
   });
 
-  it('keeps retry recovery compatible with the legacy bridge image error', async () => {
+  it.each([
+    { source: 'Claude Messages', strip: false, error: JSON.stringify({ type: 'error', error: {
+      type: 'invalid_request_error', code: 'unsupported_feature', feature: "input content part 'input_image'",
+      message: 'Remove the image or select a model connection that supports image input.',
+    } }) },
+    { source: 'legacy Responses', strip: true, error: unsupportedChatBridgeImageError('input_image') },
+  ])('preserves the retry attachment policy for $source', async ({ error, strip }) => {
     const h = createHarness();
     const sid = 'retry-unsupported-image-legacy-error';
     h.setHasAssistantProgressAfter(async () => false);
@@ -6187,14 +6197,16 @@ describe('AgentInputCoordinator send transaction', () => {
     h.coordinator.enqueue(sid, item);
     await flush();
     h.setRunning(false);
-    h.coordinator.onTurnEvent(sid, 'error', unsupportedChatBridgeImageError('input_image'));
+    h.coordinator.onTurnEvent(sid, 'error', error);
     await flush();
 
     await h.coordinator.retryLastError(sid);
     await flush();
 
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
-    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'describe this' });
+    const original = h.sendToAgent.mock.calls[0]?.[1];
+    expect(original).toMatchObject({ content: expect.arrayContaining([expect.objectContaining({ type: 'image' })]) });
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual(strip ? { type: 'user', content: 'describe this' } : original);
   });
 
   // Unit regression: host retry gets a new input id but must still reply to the question's channel.
@@ -19239,6 +19251,38 @@ describe('usage-limit wait (ordinary tasks)', () => {
       }
     },
   );
+
+  // 测试价值：验证供应商组外部恢复预算耗尽未能登记 hold 时，过载错误立刻回退交给自动续跑/智能路由接管，
+  // 且投影不闪现红横幅（error 保持 null）；此前 preferProviderGroup 跳过 onResumableTurnError 后若
+  // claimExternalAutomaticRecovery 返回 false 会直接漏接报错。生产入口 AgentInputCoordinator.onTurnEvent；
+  // 最小失败输入为 providerGroupSwitchCandidate='overload' + claimExternalAutomaticRecovery=false；tier: unit。
+  it('falls back to resumable auto-resume when provider-group overload cannot claim a switch hold', async () => {
+    const sid = 'provider-group-overload-budget-fallback';
+    const claimExternalAutomaticRecovery = vi.fn(() => false);
+    const h = createHarness({
+      providerGroupSwitchCandidate: () => 'overload',
+      claimExternalAutomaticRecovery,
+    });
+    h.setResumableTurnErrorCandidate(() => true);
+    h.setResumableTurnErrorTakeover(INFO);
+    h.coordinator.enqueue(sid, makeItem('u1', 'keep going'));
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(
+      sid,
+      'error',
+      'Selected model is at capacity. Please try a different model.',
+      { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' },
+    );
+
+    const projection = latestProjection(h.projections);
+    expect(claimExternalAutomaticRecovery).toHaveBeenCalledTimes(1);
+    expect(h.onResumableTurnError).toHaveBeenCalledTimes(1);
+    expect(h.coordinator.getProviderGroupSwitchHoldId(sid)).toBeNull();
+    expect(projection.autoResumePending).toEqual(INFO);
+    expect(projection.error).toBeNull();
+    expect(h.onUsageLimitedTurnError).not.toHaveBeenCalled();
+  });
 
   // Standard regression: both recovery shapes must shed the dead FireContext before
   // auto/manual/cancelled-wait dispatch, or a later ordinary error loses manual Retry.

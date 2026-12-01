@@ -84,13 +84,17 @@ import {
 import { botOpenRoute } from './botNavigation';
 import {
   isHiddenRemoteBotsStorageEvent,
+  isPinnedBotGroupsStorageEvent,
   readCollapsedTeammateAvatars,
   readHiddenRemoteBotKeys,
+  readPinnedBotGroups,
   readTeammatesSectionCollapsed,
   readTeammatesViewMode,
   type TeammatesViewMode,
+  unpinBotGroup,
   writeCollapsedTeammateAvatars,
   writeHiddenRemoteBotKeys,
+  writePinnedBotGroups,
   writeTeammatesSectionCollapsed,
   writeTeammatesViewMode,
 } from './teammatesSectionPrefs';
@@ -185,6 +189,13 @@ export function TeammatesSection() {
   const hiddenRemoteKeys = hiddenRemoteState.ownerId === dataOwnerId
     ? hiddenRemoteState.keys
     : readHiddenRemoteBotKeys(dataOwnerId);
+  const [pinnedGroupsState, setPinnedGroupsState] = useState<{ ownerId: string | null; map: Record<string, number> }>(() => ({
+    ownerId: dataOwnerId,
+    map: readPinnedBotGroups(dataOwnerId),
+  }));
+  const pinnedGroups = pinnedGroupsState.ownerId === dataOwnerId
+    ? pinnedGroupsState.map
+    : readPinnedBotGroups(dataOwnerId);
   const [avatarRowElement, setAvatarRowElement] = useState<HTMLDivElement | null>(null);
   const avatarCapacity = useAvatarRowCapacity(avatarRowElement);
   useEffect(() => {
@@ -192,6 +203,7 @@ export function TeammatesSection() {
     setViewMode(readTeammatesViewMode(dataOwnerId));
     setShowCollapsedAvatars(readCollapsedTeammateAvatars(dataOwnerId));
     setHiddenRemoteState({ ownerId: dataOwnerId, keys: readHiddenRemoteBotKeys(dataOwnerId) });
+    setPinnedGroupsState({ ownerId: dataOwnerId, map: readPinnedBotGroups(dataOwnerId) });
     setShowHidden(false);
     setShowAllChats(false);
   }, [dataOwnerId, setShowAllChats]);
@@ -200,6 +212,9 @@ export function TeammatesSection() {
     const onStorage = (event: StorageEvent) => {
       if (isHiddenRemoteBotsStorageEvent(event, dataOwnerId)) {
         setHiddenRemoteState({ ownerId: dataOwnerId, keys: readHiddenRemoteBotKeys(dataOwnerId) });
+      }
+      if (isPinnedBotGroupsStorageEvent(event, dataOwnerId)) {
+        setPinnedGroupsState({ ownerId: dataOwnerId, map: readPinnedBotGroups(dataOwnerId) });
       }
     };
     window.addEventListener('storage', onStorage);
@@ -263,6 +278,17 @@ export function TeammatesSection() {
     setContextMenu({ kind, id, x, y });
   };
 
+  const setGroupPinned = (groupId: string, pinned: boolean) => {
+    if (!pinned) {
+      if (!unpinBotGroup(dataOwnerId, groupId)) toast.error(t('bots.list.pinFailed'));
+      return;
+    }
+    const next = readPinnedBotGroups(dataOwnerId);
+    const maxPinnedAt = Math.max(0, ...Object.values(next), ...bots.map((bot) => bot.pinnedAt ?? 0));
+    next[groupId] = Math.max(Date.now(), maxPinnedAt + 1);
+    if (!writePinnedBotGroups(dataOwnerId, next)) toast.error(t('bots.list.pinFailed'));
+  };
+
   const changeGroupArchive = async (group: BotGroupSummary) => {
     if (archiveBusyRef.current || group.dissolvedAt) return;
     archiveBusyRef.current = true;
@@ -283,6 +309,7 @@ export function TeammatesSection() {
       if (!result.ok) setArchiveError(t(chatErrorKey(result.errorCode)));
       else {
         focusArchived = !group.archived;
+        if (!group.archived) setGroupPinned(group.id, false);
         refreshBotGroups();
       }
     } catch {
@@ -458,21 +485,28 @@ export function TeammatesSection() {
     ...visibleBots.map(bot => ({ kind: 'bot' as const, bot,
       pinned: 'pinnedAt' in bot && Boolean(bot.pinnedAt),
       localPinnedAt: 'deviceId' in bot ? 0 : bot.pinnedAt ?? 0,
+      pinTieKey: bot.id,
       activityAt: 'activityAt' in bot ? bot.activityAt : bot.lastMessageAt ?? bot.createdAt })),
-    ...visibleGroups.map(group => ({ kind: 'group' as const, group, pinned: false,
-      activityAt: botGroupActivityAt(group) })),
+    ...visibleGroups.map(group => {
+      const groupPinnedAt = pinnedGroups[group.id] ?? 0;
+      return { kind: 'group' as const, group, pinned: groupPinnedAt > 0,
+        localPinnedAt: groupPinnedAt,
+        pinTieKey: group.id,
+        activityAt: botGroupActivityAt(group) };
+    }),
     ...(showCindy && currentCindy ? [{ kind: 'cindy' as const, pinned: cindyOptions.some(option => 'pinnedAt' in option.bot && Boolean(option.bot.pinnedAt)),
+      localPinnedAt: 0,
+      pinTieKey: 'cindy-devices',
       activityAt: Math.max(...cindyOptions.map(option => 'activityAt' in option.bot ? option.bot.activityAt : option.bot.lastMessageAt ?? option.bot.createdAt)) }] : []),
   ].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.activityAt - a.activityAt);
 
   // Use the existing pinned slots so remote and merged Cindy rows keep their positions.
   const localPinnedChats = visibleChats
-    .filter(entry => entry.kind === 'bot')
-    .filter(entry => entry.localPinnedAt)
-    .sort((a, b) => b.localPinnedAt - a.localPinnedAt || a.bot.id.localeCompare(b.bot.id));
+    .filter(entry => entry.localPinnedAt > 0)
+    .sort((a, b) => b.localPinnedAt - a.localPinnedAt || a.pinTieKey.localeCompare(b.pinTieKey) || a.kind.localeCompare(b.kind));
   let localPinnedIndex = 0;
   visibleChats.forEach((entry, index) => {
-    if (entry.kind === 'bot' && entry.localPinnedAt) {
+    if (entry.localPinnedAt > 0) {
       visibleChats[index] = localPinnedChats[localPinnedIndex++]!;
     }
   });
@@ -672,6 +706,7 @@ export function TeammatesSection() {
   const renderGroupRow = (group: BotGroupSummary) => (
     <BotGroupSidebarRow key={'group:' + group.id} group={group} bots={bots}
       islandActivity={islandActivity} now={now} selected={group.id === selectedGroupId}
+      pinned={Boolean(pinnedGroups[group.id])}
       onOpenGroup={(id, event) => {
         const route = '/bots/groups/' + encodeURIComponent(id);
         if (event && isSidebarNewWindowActivation(event)) {
@@ -849,6 +884,12 @@ export function TeammatesSection() {
         );
       })())}
       {renderContextMenu('group', menuGroup?.id ?? '', menuGroup && <>
+        {!menuGroup.archived && (
+          <DropdownMenuItem onSelect={() => setGroupPinned(menuGroup.id, !pinnedGroups[menuGroup.id])}>
+            <Pin size={14} className="mr-2" />
+            {t(pinnedGroups[menuGroup.id] ? 'bots.list.unpin' : 'bots.list.pin')}
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem onSelect={() => {
           void window.electronAPI.maker.openSessionInNewWindow('/bots/groups/' + encodeURIComponent(menuGroup.id))
             .catch(() => toast.error(t('ccAgent.common.openFailed')));

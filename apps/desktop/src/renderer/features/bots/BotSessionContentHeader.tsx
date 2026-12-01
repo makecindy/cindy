@@ -18,9 +18,11 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
+import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { useRegisterContentHeader } from '../feature-context';
 import { BotAddToGroupMenu } from './BotAddToGroupMenu';
 import { BotAvatar } from './BotAvatar';
+import { BotChatContentActions } from './BotChatContentActions';
 import { BotGlanceButton } from './BotGlancePopover';
 import { useCompanionCloud } from './companionCloudStore';
 
@@ -38,22 +40,45 @@ export interface BotChatIdentity {
   canonicalChat?: boolean;
 }
 
-export function BotSessionContentHeader({ bot }: { bot: BotChatIdentity }) {
-  const { t } = useTranslation();
+function useOpenBotSettings() {
   const navigate = useNavigate();
   const location = useLocation();
+  return () => {
+    const search = new URLSearchParams(location.search);
+    search.set('settings', '1');
+    navigate(`${location.pathname}?${search.toString()}`);
+  };
+}
+
+function BotSessionActions({ bot }: { bot: BotChatIdentity }) {
+  const { t } = useTranslation();
+  const openSettings = useOpenBotSettings();
   const cloud = useCompanionCloud();
   // A cloud companion is one teammate wherever it runs: 近况 names its main computer and
   // switches it, instead of listing per-computer copies (the older Cindy device picker).
   const homeKnown =
     cloud.enabled &&
     cloud.actors.some((actor) => actor.externalId === bot.id && !!actor.homeDeviceId);
-  const openSettings = () => {
-    const search = new URLSearchParams(location.search);
-    search.set('settings', '1');
-    navigate(`${location.pathname}?${search.toString()}`);
-  };
+  return (
+    <div className="ml-auto flex shrink-0 items-center gap-1 text-[hsl(var(--titlebar-icon))]">
+      {bot.canonicalChat && !bot.deviceId ? <BotAddToGroupMenu botId={bot.id} /> : null}
+      {bot.sessionId ? <BotGlanceButton bot={bot} cloudHome={homeKnown} /> : null}
+      <ChromeIconButton
+        tooltip={t('bots.settings')}
+        onClick={openSettings}
+        aria-label={t('bots.settings')}
+        className="shrink-0 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+        style={WINDOW_NO_DRAG_STYLE}
+      >
+        <Settings2 size={15} aria-hidden />
+      </ChromeIconButton>
+    </div>
+  );
+}
 
+export function BotSessionContentHeader({ bot, showActions = true }: { bot: BotChatIdentity; showActions?: boolean }) {
+  const { t } = useTranslation();
+  const openSettings = useOpenBotSettings();
   return (
     <div
       data-testid="bot-session-content-header"
@@ -69,19 +94,7 @@ export function BotSessionContentHeader({ bot }: { bot: BotChatIdentity }) {
         <BotAvatar bot={bot} size="xs" />
         <span className="min-w-0 truncate">{bot.name}</span>
       </button>
-      <div className="ml-auto flex shrink-0 items-center gap-1">
-        {bot.canonicalChat && !bot.deviceId ? <BotAddToGroupMenu botId={bot.id} /> : null}
-        {bot.sessionId ? <BotGlanceButton bot={bot} cloudHome={homeKnown} /> : null}
-        <button
-          type="button"
-          onClick={openSettings}
-          aria-label={t('bots.settings')}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
-          style={WINDOW_NO_DRAG_STYLE}
-        >
-          <Settings2 size={15} />
-        </button>
-      </div>
+      {showActions && <BotSessionActions bot={bot} />}
     </div>
   );
 }
@@ -89,10 +102,14 @@ export function BotSessionContentHeader({ bot }: { bot: BotChatIdentity }) {
 /**
  * Registration wrapper — same contract as `SessionContentHeaderRegistration`:
  * mounting registers, unmounting clears, and only the route-owning chat instance
- * renders it.
+ * renders it. On Windows this wrapper also renders the actions in the chat body.
  */
 export function BotSessionContentHeaderRegistration(props: { bot: BotChatIdentity }) {
   const { bot } = props;
-  useRegisterContentHeader(useMemo(() => <BotSessionContentHeader bot={bot} />, [bot]));
-  return null;
+  const actionsInContent = window.electronAPI?.platform === 'win32';
+  useRegisterContentHeader(useMemo(
+    () => <BotSessionContentHeader bot={bot} showActions={!actionsInContent} />,
+    [bot, actionsInContent],
+  ));
+  return actionsInContent ? <BotChatContentActions><BotSessionActions bot={bot} /></BotChatContentActions> : null;
 }
