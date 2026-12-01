@@ -445,10 +445,16 @@ it.each([false, true])('builds the displayed source and retains tool results (re
   });
   if (ready) await view.refresh();
   const buildRaw = vi.fn(() => buildRenderItems([{ ...row('raw'), content: 'Raw answer' }]));
-  const result = buildMessageStreamRenderProjection({
+  const renderWorker = (sessionId: string) => buildMessageStreamRenderProjection({
     historyView: view, historySnapshot: view.getSnapshot(), historyLiveMessages: [],
     isSessionStreaming: false, generatedFilesItemCache: new Map(), buildRaw,
+    reuseWorkerHistory: true, renderOptions: { sessionId },
   });
+  const result = renderWorker('worker');
+  if (ready) {
+    expect(renderWorker('worker')).toBe(result);
+    expect(renderWorker('another-session')).not.toBe(result);
+  }
   expect(result.items.filter(item => item.type === 'message').map(item => item.message.content))
     .toContain(ready ? 'Cached answer' : 'Raw answer');
   expect(JSON.stringify(result.items)).not.toContain(ready ? 'Raw answer' : 'Cached answer');
@@ -461,4 +467,33 @@ it.each([false, true])('builds the displayed source and retains tool results (re
     expect(result.singleResultMap).toBe(buildRaw.mock.results[0].value.singleResultMap);
   }
   view.setActive(false);
+});
+
+it('reuses settled history across three worker tabs and invalidates changed history', async () => {
+  let content = 'first';
+  const makeView = () => new HistoryViewController<HistoryChatMessage>({
+    page: async () => ({ version: 1, items: [{ type: 'messages', key: 'page', messages: [{ ...row('message'), content }] }], hasMore: false, nextCursor: null }),
+    details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+    expanded: async () => undefined,
+  });
+  const views = Array.from({ length: 4 }, makeView);
+  const render = (i: number) => buildMessageStreamRenderProjection({
+    historyView: views[i], historySnapshot: views[i].getSnapshot(), historyLiveMessages: [],
+    isSessionStreaming: false, generatedFilesItemCache: new Map(), buildRaw: () => buildRenderItems([]),
+    reuseWorkerHistory: true, renderOptions: { sessionId: String(i) },
+  });
+  try {
+    await Promise.all(views.map(view => view.refresh()));
+    const first = render(0);
+    const second = render(1);
+    render(2);
+    expect(render(0)).toBe(first);
+    render(3);
+    expect(render(1)).not.toBe(second);
+    content = 'updated';
+    await views[0].refresh();
+    expect(JSON.stringify(render(0).items)).toContain('updated');
+  } finally {
+    views.forEach(view => view.setActive(false));
+  }
 });

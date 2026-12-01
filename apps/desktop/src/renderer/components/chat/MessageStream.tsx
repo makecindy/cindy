@@ -461,6 +461,7 @@ import type { TurnUsageDetails } from '../../../shared/turnUsageDetails';
 import { hasReviewableTurnChanges, type TurnChangeSetSummary } from '../../../shared/turnChangeSet';
 
 interface MessageStreamProps {
+  reuseWorkerHistory?: boolean;
   pendingMessages?: readonly ChatMessage[];
   renderPendingMessage?: (message: ChatMessage, pluginUi: PluginUiMessageCandidates) => ReactNode;
   /** Content before history, sharing its scrolling and measured content height. */
@@ -2761,6 +2762,12 @@ export function buildCachedRenderItems(
   return projection;
 }
 
+// Keep the active worker plus two previous panes, and only settled projections. The complete dependency
+// list below guards mutable card versions, controller/owner changes and history pages.
+type WorkerHistoryProjections = Map<HistoryViewController<HistoryChatMessage>, ReturnType<typeof createStreamingMessageProjection>>;
+const workerHistoryByOwner = new WeakMap<ReturnType<typeof getDataOwnerGeneration>, WorkerHistoryProjections>();
+const noLiveHistory: readonly HistoryChatMessage[] = [];
+
 /** Build the displayed remote history without evaluating the raw transcript fallback. */
 export function buildMessageStreamRenderProjection({
   historyView,
@@ -2773,6 +2780,7 @@ export function buildMessageStreamRenderProjection({
   renderOptions,
   generatedFilesItemCache,
   historyProjection,
+  reuseWorkerHistory,
   buildRaw,
 }: {
   historyView: HistoryViewController<HistoryChatMessage> | null | undefined;
@@ -2784,6 +2792,7 @@ export function buildMessageStreamRenderProjection({
   ghostCardSnapshot?: Parameters<typeof buildRenderItems>[2];
   renderOptions?: Parameters<typeof buildRenderItems>[3];
   generatedFilesItemCache: Map<string, GeneratedFilesRenderItemRef>;
+  reuseWorkerHistory?: boolean;
   /** Mounted-view cache for ready history, separate from the raw fallback. */
   historyProjection?: ReturnType<typeof createStreamingMessageProjection>;
   buildRaw: () => RenderProjection;
@@ -2854,10 +2863,28 @@ export function buildMessageStreamRenderProjection({
         singleResultMap: results,
       };
     };
-    if (!historyProjection) return buildHistory();
+    const settledWorker = reuseWorkerHistory && !isSessionStreaming &&
+      historyLiveMessages.length === 0 && !handoff?.pending.size && !handoff?.tail.size;
+    let project = historyProjection;
+    if (settledWorker) {
+      const owner = getDataOwnerGeneration();
+      let recentWorkerHistory = workerHistoryByOwner.get(owner);
+      if (!recentWorkerHistory) {
+        recentWorkerHistory = new Map();
+        workerHistoryByOwner.set(owner, recentWorkerHistory);
+      }
+      project = recentWorkerHistory.get(historyView) ?? createStreamingMessageProjection();
+      recentWorkerHistory.delete(historyView);
+      recentWorkerHistory.set(historyView, project);
+      if (recentWorkerHistory.size > 3) {
+        const oldest = recentWorkerHistory.keys().next();
+        if (!oldest.done) recentWorkerHistory.delete(oldest.value);
+      }
+    }
+    if (!project) return buildHistory();
     const tail = historyLiveMessages.at(-1);
-    return historyProjection(
-      historyLiveMessages,
+    return project(
+      settledWorker ? noLiveHistory : historyLiveMessages,
       [
         getDataOwnerGeneration(),
         historyView,
@@ -2882,7 +2909,7 @@ export function buildMessageStreamRenderProjection({
       buildHistory,
       // Already-grouped history can only replace a standalone unsealed tail.
       // Bot ordering and completed-answer grouping remain content dependent.
-      isSessionStreaming &&
+      settledWorker || isSessionStreaming &&
         !renderOptions?.botSessionId &&
         !!tail &&
         !isCompletedAssistantMessage(tail),
@@ -3299,6 +3326,7 @@ export const WorkGroupRenderItemView = memo(function WorkGroupRenderItemView({
 });
 
 export function MessageStream({
+  reuseWorkerHistory,
   header,
   footer,
   pendingMessages,
@@ -3616,7 +3644,7 @@ export function MessageStream({
   // parsed image targets without retaining state beyond the session mount.
   const markdownImageTargetCacheRef = useRef<MarkdownImageTargetCache>(new Map());
   const { items: ungroupedRenderItems, singleResultMap } = useMemo(() => buildMessageStreamRenderProjection({
-    historyView, historySnapshot, historyLiveMessages, isSessionStreaming, handoff,
+    historyView, historySnapshot, historyLiveMessages, isSessionStreaming, handoff, reuseWorkerHistory,
     taskUpdates, ghostCardSnapshot,
     historyProjection,
     generatedFilesItemCache: generatedFilesItemCacheRef.current,
@@ -3684,6 +3712,7 @@ export function MessageStream({
     simplifiedBotConversation,
     sessionId,
     streamProjection,
+    reuseWorkerHistory,
     historyProjection,
   ]);
   const assistantsWithFollowingUserBoundary = useMemo(
