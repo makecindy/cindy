@@ -2065,6 +2065,7 @@ function CCAgentSessionContent({
     queueHeadRetry,
     errorCanContinue,
     errorPersistId,
+    liveErrorPersistedRow,
     disposedErrorPersistId,
     credentialSwitchWait,
     continuationInFlightClientId,
@@ -6534,7 +6535,8 @@ function CCAgentSessionContent({
     : showErrorTailBanner ? errorTailMsg!.clientId : null;
   const showSavedPiInterruptedReplies = isLocalPiExecution(session ?? undefined, rightSidebarDeviceLinkDeviceId);
   const savedInterruptedReply = showSavedPiInterruptedReplies && bannerErrorClientId !== null
-    && hasSavedPiInterruptedReply(messages, messages.find(message => message.clientId === bannerErrorClientId));
+    && hasSavedPiInterruptedReply(messages, messages.find(message => message.clientId === bannerErrorClientId)
+      ?? (liveErrorPersistedRow?.clientId === bannerErrorClientId ? liveErrorPersistedRow : undefined));
   // 与尾部横幅同一组门控：只在任务空闲、没有其它错误或续跑占位时给关掉横幅的结尾失败留重试。
   const retryErrorClientId = !readOnly && !!sessionId && !!dismissedErrorTailMsg
     && dismissedErrorTailMsg.errorReason !== APP_EXIT_INTERRUPTED_REASON

@@ -77,6 +77,7 @@ const state = (overrides: Partial<SessionChatState> = {}): SessionChatState => (
   activeTurnRetryText: null,
   errorRetryText: null,
   errorPersistId: null,
+  liveErrorPersistedRow: null,
   disposedErrorPersistId: null,
   credentialSwitchWait: null,
   usageLimitWait: null,
