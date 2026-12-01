@@ -260,6 +260,18 @@ printf 'NOT_INSTALLED\n'; exit 0
   return state;
 }
 
+function nodeDistBaseUrl(): string {
+  const raw = process.env.NODE_DIST_BASE_URL;
+  if (!raw) return NODE_DIST_BASE_URL_DEFAULT;
+  // The URL becomes both an SSH argument and a progress event. Credentials and
+  // signed URLs do not belong in either. Never include invalid input in errors.
+  if (/^https:\/\//i.test(raw) && !/[\s\\?#\x00-\x1f\x7f]/.test(raw) && URL.canParse(raw)) {
+    const url = new URL(raw);
+    if (!url.username && !url.password) return url.href.replace(/\/+$/, '');
+  }
+  throw new Error('NODE_DIST_BASE_URL requires an HTTPS mirror URL without credentials, query or fragment');
+}
+
 /**
  * Run the full bootstrap on the remote. Streams progress events so the
  * UI can render a live log. Idempotent — if both bundled Node and the
@@ -278,7 +290,7 @@ export async function installRemoteAgent(
     agentKind,
     REMOTE_SERVER_SCHEMA_VERSION,
     BUNDLED_NODE_VERSION,
-    NODE_DIST_BASE_URL_DEFAULT,
+    agentKind === 'claude-code' ? nodeDistBaseUrl() : NODE_DIST_BASE_URL_DEFAULT,
     PINNED_CODEX_RELEASE_VERSION,
     PINNED_CLAUDE_CODE_VERSION,
   ].map(shellQuoteArg).join(' ');

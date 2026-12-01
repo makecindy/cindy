@@ -121,7 +121,7 @@ fi
  */
 export const BUNDLED_NODE_VERSION = '22.13.0';
 
-/** Override via env var on the host side if user is behind a firewall / mirror. */
+/** Set NODE_DIST_BASE_URL on the Cindy host to use an HTTPS mirror. */
 export const NODE_DIST_BASE_URL_DEFAULT = 'https://nodejs.org/dist';
 
 /**
@@ -259,8 +259,19 @@ ensure_node() {
   else emit "ERROR neither curl nor wget found; cannot download Node"; exit 7
   fi
 
-  emit "NODE_DOWNLOAD $URL"
-  if [ "$DL" = "curl" ]; then
+  if [ "$NODE_BASE_URL" != "https://nodejs.org/dist" ]; then
+    # Keep internal mirror paths and downloader diagnostics out of install logs.
+    emit "NODE_DOWNLOAD $BASE.tar.gz"
+    if [ "$DL" = "curl" ]; then
+      curl --globoff -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 -o "$TMP" "$URL" 2>/dev/null
+    else
+      wget -q --max-redirect=0 -O "$TMP" "$URL" 2>/dev/null
+    fi
+    if [ "$?" -ne 0 ]; then
+      rm -f "$TMP"; emit "ERROR Node mirror download failed ($DL)"; exit 7
+    fi
+  elif [ "$DL" = "curl" ]; then
+    emit "NODE_DOWNLOAD $URL"
     # -fSL: fail on HTTP errors, show server errors, follow redirects.
     # --connect-timeout: don't hang forever on broken networks.
     if ! curl -fSL --connect-timeout 15 -o "$TMP" "$URL" 2>&1 \
@@ -270,6 +281,7 @@ ensure_node() {
       exit 7
     fi
   else
+    emit "NODE_DOWNLOAD $URL"
     if ! wget -q -O "$TMP" "$URL" 2>&1 \
         | while IFS= read -r line; do emit "INSTALL_LOG [wget] $line"; done; then
       rm -f "$TMP"
@@ -280,10 +292,29 @@ ensure_node() {
 
   if [ ! -s "$TMP" ]; then
     rm -f "$TMP"
-    emit "ERROR downloaded file is empty: $URL"
+    emit "ERROR downloaded file is empty: $BASE.tar.gz"
     exit 7
   fi
 
+  # Mirrors distribute the official tarballs. Pins come from
+  # https://nodejs.org/dist/v22.13.0/SHASUMS256.txt independently of the mirror.
+  if [ "$NODE_BASE_URL" != "https://nodejs.org/dist" ]; then
+    case "$BASE" in
+      node-v22.13.0-darwin-arm64) SHA=bc1e374e7393e2f4b20e5bbc157d02e9b1fb2c634b2f992136b38fb8ca2023b7 ;;
+      node-v22.13.0-darwin-x64)   SHA=cfaaf5edde585a15547f858f5b3b62a292cf5929a23707b6f1e36c29a32487be ;;
+      node-v22.13.0-linux-arm64)  SHA=e0cc088cb4fb2e945d3d5c416c601e1101a15f73e0f024c9529b964d9f6dce5b ;;
+      node-v22.13.0-linux-x64)    SHA=9a33e89093a0d946c54781dcb3ccab4ccf7538a7135286528ca41ca055e9b38f ;;
+      *) rm -f "$TMP"; emit "ERROR missing official Node checksum"; exit 7 ;;
+    esac
+    if command -v sha256sum >/dev/null 2>&1; then
+      DIGEST="$(sha256sum < "$TMP")" || DIGEST=""
+    else
+      DIGEST="$(shasum -a 256 < "$TMP" 2>/dev/null)" || DIGEST=""
+    fi
+    if [ "${'$'}{DIGEST%% *}" != "$SHA" ]; then
+      rm -f "$TMP"; emit "ERROR Node checksum verification failed"; exit 7
+    fi
+  fi
   emit "NODE_EXTRACT $BASE"
   mkdir -p "$NODE_DIR"
   if ! tar -xzf "$TMP" -C "$NODE_DIR" --strip-components=1 2>&1 \

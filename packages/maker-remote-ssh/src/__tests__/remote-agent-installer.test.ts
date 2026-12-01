@@ -1,6 +1,6 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import codexPackage from '../../../../tools/codex-package/latest.json';
@@ -111,6 +111,43 @@ describe('remote agent installer', () => {
     expect(calls).toHaveLength(1);
     expect(calls[0].command).toContain(`'${PINNED_CODEX_RELEASE_VERSION}'`);
     expect(calls[0].input).toBe(BOOTSTRAP_SH);
+  });
+
+  // #14420, local integration: exercise real SSH argument quoting and the
+  // download/verification boundary with an isolated home and no network.
+  it('uses the configured Node mirror and rejects unverified archives before extraction', async () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-node-mirror-'));
+    const mirror = "https://mirror.example/team's-dist";
+    const exec = vi.fn(async (command: string, opts: { input: string }) => {
+      const args = command.slice('bash -l -s -- '.length);
+      const script = [
+        'export HOME="$PWD"',
+        'uname() { if [ "$1" = -s ]; then echo Linux; else echo x86_64; fi; }',
+        'curl() { while [ "$1" != -o ]; do shift; done; [ "$#" = 3 ] || return 1; printf %s "$3" > requested-url; printf invalid > "$2"; }',
+        'wget() { return 1; }',
+        opts.input,
+      ].join('\n');
+      const result = spawnSync(bash, ['-s'], { cwd: root, encoding: 'utf8', input: 'set -- ' + args + '\n' + script });
+      expect(readFileSync(path.join(root, 'requested-url'), 'utf8')).toBe(mirror + '/v22.13.0/node-v22.13.0-linux-x64.tar.gz');
+      expect(result.stdout + result.stderr).not.toContain('mirror.example');
+      expect(result.stdout).not.toContain('NODE_EXTRACT');
+      return { exitCode: result.status, stdout: result.stdout, stderr: result.stderr };
+    });
+    const host = { exec } as unknown as RemoteHost;
+    try {
+      vi.stubEnv('NODE_DIST_BASE_URL', mirror + '/');
+      expect((await installRemoteAgent(host, 'claude-code')).error).toContain('checksum verification failed');
+      vi.stubEnv('NODE_DIST_BASE_URL', 'https://user:secret@mirror.example');
+      await expect(installRemoteAgent(host, 'claude-code')).rejects.toThrow(/^NODE_DIST_BASE_URL requires an HTTPS mirror URL without credentials, query or fragment$/);
+      expect(exec).toHaveBeenCalledTimes(1);
+      vi.stubEnv('NODE_DIST_BASE_URL', undefined);
+      const defaultExec = vi.fn(async () => ({ exitCode: 7, stdout: '', stderr: '' }));
+      await installRemoteAgent({ exec: defaultExec } as unknown as RemoteHost, 'claude-code');
+      expect(defaultExec).toHaveBeenCalledWith(expect.stringContaining("'https://nodejs.org/dist'"), expect.anything());
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('runs install.sh with --release when a Codex release arg is present', () => {
