@@ -19,29 +19,21 @@ import { mobileAgentNetDiscovery } from './agentNetLan';
 import { verifyMobileAgentNetCertificate, verifyMobileAgentNetDelegation } from './agentNetProtocol';
 import { readMobileAgentNetDirectory, writeMobileAgentNetDirectory } from './agentNetDirectoryCache';
 import { verifyMobileAgentNetModeProof } from './agentNetMode';
+import { clearMobileAgentNetRefusal, mobileAgentNetIdentityRefused, recordMobileAgentNetRefusal } from './agentNetRefusal';
 import { connectMobileAgentNetSharingSession, mobileAgentNetSharingMediaTarget, mobileAgentNetSharingReachable,
   mobileAgentNetSharingSession, setMobileAgentNetPrivateSharingSupport, useMobileAgentNetSharingSessions } from './agentNetSharing';
 import { DeviceLinkRegistrationRemovedError, isScopedPeer } from '@cindy/device-link';
 
 let current: { socket: AgentNetSocket; guard(): void } | null = null;
 let openAttempt = 0;
-let refusedSelection: string | null = null;
 function live(): AgentNetSocket | null {
   try { current?.guard(); return current?.socket ?? null; } catch { return null; }
 }
-function refusalScope(): string | null {
-  const owner = getMobileAuthOwner();
-  if (!owner.accountKey) return null;
-  return JSON.stringify([owner.accountKey, getSelfHostedRelayRouteGeneration(), getMobileAgentNetPreferences().generation]);
-}
 /** True once the Agent-Net service refused this phone's identity (e.g. permanently revoked on removal); resets on account/route/preference change. */
-export function mobileAgentNetIdentityRefused(): boolean {
-  const scope = refusalScope();
-  return scope !== null && refusedSelection === scope;
-}
+export { mobileAgentNetIdentityRefused };
 /** After this removed phone rejoined (deviceRejoin.ts): its next connection tries Agent-Net again instead of running as with it off. */
 export function clearMobileAgentNetIdentityRefusal(): void {
-  refusedSelection = null;
+  clearMobileAgentNetRefusal();
   membership.reset();
 }
 function isMobileIdentityRefusal(error: unknown): boolean {
@@ -53,12 +45,17 @@ function isMobileIdentityRefusal(error: unknown): boolean {
     || code === 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL'
     || code === 'DEVICE_REVOKED';
 }
-function noteMobileIdentityRefused(): boolean {
+/** What the service answered, for the diagnostic log: an error code or status, never a message body or credential. */
+function refusalReason(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code, status = (error as { status?: unknown } | null)?.status;
+  if (typeof code === 'string' && /^[A-Z0-9_]{1,80}$/.test(code)) return code;
+  const message = error instanceof Error ? error.message : '';
+  if (/^AGENT_NET_[A-Z0-9_]{1,60}$/.test(message)) return message;
+  return typeof status === 'number' ? 'HTTP_' + status : 'REFUSED';
+}
+function noteMobileIdentityRefused(reason: string): boolean {
   if (mobileAgentNetRequiresEncryption()) return false;
-  const scope = refusalScope();
-  if (!scope) return false;
-  refusedSelection = scope;
-  return true;
+  return recordMobileAgentNetRefusal(reason);
 }
 /**
  * 2026-11-26（用户定：被删后默认关掉，再打开就重新加入）：官方服务说这台手机被移除过——身份被撤销（`DEVICE_REVOKED`），或读到的
@@ -265,7 +262,7 @@ export function verifyMobileAgentNetTransportProof(peer: string, requestId: stri
 }
 export function stopMobileAgentNetRuntime(): void {
   openAttempt++;
-  refusedSelection = null;
+  clearMobileAgentNetRefusal();
   const previous = current; current = null;
   previous?.socket.close();
   peerConnectedAt.clear();
@@ -339,7 +336,7 @@ export async function openMobileAgentNetSocket(options: MobileAgentNetEnrollment
       throw new DeviceLinkRegistrationRemovedError();
     }
     if (official && isRevocation(error)) turnOffMobileAgentNetAfterRemoval();
-    if (isMobileIdentityRefusal(error) && noteMobileIdentityRefused()) throw new Error('AGENT_NET_IDENTITY_REFUSED');
+    if (isMobileIdentityRefusal(error) && noteMobileIdentityRefused(refusalReason(error))) throw new Error('AGENT_NET_IDENTITY_REFUSED');
     throw error;
   }
   const enginePromise = identity.newTransportEngine(guard, preferences.enabled);
@@ -366,7 +363,7 @@ export async function openMobileAgentNetSocket(options: MobileAgentNetEnrollment
     void engine.destroy().catch(() => undefined);
     if (mobileAgentNetRequiresEncryption()) throw new DeviceLinkRegistrationRemovedError();
     turnOffMobileAgentNetAfterRemoval();
-    if (noteMobileIdentityRefused()) throw new Error('AGENT_NET_IDENTITY_REFUSED');
+    if (noteMobileIdentityRefused('NOT_ON_ACCOUNT_DEVICE_LIST')) throw new Error('AGENT_NET_IDENTITY_REFUSED');
     throw new DeviceLinkRegistrationRemovedError();
   }
   const cachedDirectory = [...(cached?.devices ?? [])];
@@ -419,7 +416,7 @@ export async function openMobileAgentNetSocket(options: MobileAgentNetEnrollment
       onIdentityRefused: reason => {
         if (!scopeCurrent()) return false;
         if (official && reason === 'AGENT_NET_CLOSED_4410') turnOffMobileAgentNetAfterRemoval();
-        return noteMobileIdentityRefused();
+        return noteMobileIdentityRefused(reason);
       },
       bindings: {
         verifyCertificate: verifyMobileAgentNetCertificate,
@@ -522,7 +519,7 @@ export async function openMobileAgentNetSocket(options: MobileAgentNetEnrollment
         catch (error) {
           if (!scopeCurrent() || current?.socket !== socket || !isMobileIdentityRefusal(error)) return;
           if (official && isRevocation(error)) turnOffMobileAgentNetAfterRemoval();
-          if (noteMobileIdentityRefused()) socket.close(1006);
+          if (noteMobileIdentityRefused(refusalReason(error))) socket.close(1006);
           else if (official && isRevocation(error)) socket.close(4410);
         }
       });
@@ -530,7 +527,7 @@ export async function openMobileAgentNetSocket(options: MobileAgentNetEnrollment
     return socket;
   } catch (error) {
     await engine.destroy();
-    if (isMobileIdentityRefusal(error)) noteMobileIdentityRefused();
+    if (isMobileIdentityRefusal(error)) noteMobileIdentityRefused(refusalReason(error));
     throw error;
   }
 }

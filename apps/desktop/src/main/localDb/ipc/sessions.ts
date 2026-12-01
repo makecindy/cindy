@@ -1,4 +1,6 @@
+import type { SessionModelChoiceCommit } from '../sessionModelChoice.js';
 import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
+import { assertTaskNotBusyForArchive } from '../archiveBusyGuard.js';
 import type { ProjectArchiveGuard } from '../projectArchiveGuard.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../../shared/projectArchive.js';
 import { runProjectArchive } from '../projectArchive.js';
@@ -152,10 +154,12 @@ import { withSessionRouteLock, withSessionRouteLocks } from '../sessionRouteLock
 import type { SessionDeleteTarget } from '@cindy/maker-shared/device-link-contract';
 import { assertSessionDeleteTarget, COMMITTED_SIDE_CHAT_WORKER_SQL } from '../sessionDeleteTarget.js';
 import { noteSessionsRestoring } from '../sessionRestoreRetention.js';
-import { isTaskListBotLane, restoreArchivedTaskForSend } from '../archivedTaskRestore.js';
+import { assertGenericSessionLifecycleAllowed, restoreArchivedTaskForSend } from '../archivedTaskRestore.js';
 import { applyAgentSwitchResumeFallbackAtomicallyWithPorts, applyAgentSwitchToSessionRowWithPorts, readLatestAgentSwitchAttribution, type AgentSwitchRowPatch } from '../agentSwitchRows.js';
 import { clearSessionRuntimeRouteChange } from '../../maker-ipc/sessionRuntimeControl.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../sessionRuntimeCleanup.js';
+import { readRemoteSessionDeletionStatus } from '../remoteSessionDeletionStatus.js';
+import { SESSION_DELETE_STATUS_CHANNEL } from '@cindy/device-link';
 import { requestSessionArchiveSync } from '../sessionArchiveSync.js';
 import { cindyMakeManager } from '../../cindy-make/manager.js';
 import { recycleCindyMakeTask } from '../../cindy-make/taskManagement.js';
@@ -235,6 +239,7 @@ export interface SessionRecycleScope {
 }
 
 export interface RegisterSessionIpcOpts {
+  isBusyForArchive?: (sessionId: string) => boolean;
   isBusyForProjectArchive?: (sessionId: string) => boolean;
   localPluginWorktrees?: UserSessionCreatePorts['localPluginWorktrees'];
   /** Use the same live catalog as runtime usage, without writing during reads. */
@@ -849,8 +854,9 @@ function notifyGhostSessionStatusChange(
 export async function applyAgentSwitchToSessionRow(
   sessionId: string,
   patch: AgentSwitchRowPatch,
+  modelChoiceCommit?: SessionModelChoiceCommit,
 ): Promise<void> {
-  await applyAgentSwitchToSessionRowWithPorts(sessionId, patch, { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched });
+  await applyAgentSwitchToSessionRowWithPorts(sessionId, patch, { captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched }, modelChoiceCommit);
 }
 
 /** resume 停泊失败的原子 DB 回落,提交成功后再把 session 与边界新状态广播。 */
@@ -1254,17 +1260,13 @@ export function registerSessionIpc(
     // Windows that listed before the sweep finished drop the deleted leftover.
     onSwept: (sessionId) => emitSessionListChangedLocally(sessionId),
   });
-  // interrupted-turn-resume 假阳性修复:每次 last_turn_ended_at 真正落库(正常收尾 /
-  // barrier 版收尾 / ack)都广播 lastTurnEndedAt patch —— renderer 的 session 快照可能
-  // 是在 turn 飞行中或「done → ended 落库」空窗里取的(startedAt > endedAt),此前
-  // 只有「忽略」ack 会广播,正常收尾静默写导致快照永不纠正,任务正常结束后切回
-  // 会话仍弹「应用退出中断」。注入而非让 sessionActiveTurn 直接 import,避免
-  // 反向依赖成环(本文件已 import sessionActiveTurn)。
+  // 收尾落库后一次同步开始和结束时间。侧栏快照可能取于静默续跑开始前，
+  // 或取于「done → ended 落库」之间。注入回调避免与 sessionActiveTurn 循环依赖。
   setOnSessionTurnEndedPersisted(
-    (sid, endedAt, capturedOwnerScope) =>
+    (sid, patch, capturedOwnerScope) =>
       broadcastSessionPatched(
         sid,
-        { lastTurnEndedAt: endedAt },
+        patch,
         capturedOwnerScope as OwnerScope | undefined,
       ),
     captureOwnerScope,
@@ -1336,7 +1338,7 @@ export function registerSessionIpc(
         status === 'active' || status === 'archived' ? status : null;
       const loadRows = async () => {
         if (ids?.length === 0) return [];
-        const rows = await selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned, before, ids });
+        const rows = await selectOrdinarySessionListRows(db, { cap, statusFilter, includePinned, before, ids, includePluginSession: true });
         scheduleSessionListProjectionBackfill(rows);
         return rows.map((row) =>
           projectSessionReadResult(flattenSessionReadRow(row), opts.resolveContextWindow),
@@ -1550,7 +1552,7 @@ export function registerSessionIpc(
     if (!ids.length) return [];
     const db = getDbClient().drizzle;
     const [rows, attachedIds] = await Promise.all([
-      selectSessionsByIds(db, ids),
+      selectSessionsByIds(db, ids, true),
       selectImAttachedSessionIds(db, ids),
     ]);
     return rows.map((row) => {
@@ -1571,7 +1573,7 @@ export function registerSessionIpc(
     const sid = requireString(id, 'id');
     const dbClient = getDbClient();
     const [row, imAttached] = await Promise.all([
-      selectSessionWithCount(dbClient.drizzle, sid),
+      selectSessionWithCount(dbClient.drizzle, sid, true),
       isSessionImAttachedInDb(dbClient.drizzle, sid),
     ]);
     if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
@@ -1716,6 +1718,9 @@ export function registerSessionIpc(
     },
   );
 
+  const isBusyForArchive = (id: string) =>
+    (opts.isBusyForArchive ?? opts.isBusyForProjectArchive)?.(id) ?? true;
+
   ipcMain.handle('local-db:sessions:update', async (_e, id: unknown, patch: unknown) => {
     const sid = requireString(id, 'id');
     const p = requireObject(patch, 'patch');
@@ -1736,6 +1741,7 @@ export function registerSessionIpc(
     return patchSessionMetaInDb(requireString(id, 'id'), { status: 'deleted' }, { unusedOnly: true });
   });
 
+  ipcMain.handle(SESSION_DELETE_STATUS_CHANNEL, (_e, ...args: unknown[]) => readRemoteSessionDeletionStatus(args));
   ipcMain.handle('local-db:sessions:patch-meta', async (_e, id: unknown, patch: unknown) => {
     const sid = requireString(id, 'id');
     const p = requireObject(patch, 'patch');
@@ -1743,6 +1749,7 @@ export function registerSessionIpc(
     const updated = await patchSessionMetaInDb(
       sid,
       p as Parameters<typeof patchSessionMetaInDb>[1],
+      { isBusyForArchive },
     );
     return updated;
   });
@@ -1751,7 +1758,7 @@ export function registerSessionIpc(
     const viaDeviceLink = isDeviceLinkInvoke();
     if (!viaDeviceLink) assertTrustedAppRendererEvent(event);
     return runProjectArchive(input, viaDeviceLink, {
-      busy: id => opts.isBusyForProjectArchive?.(id) ?? true,
+      busy: isBusyForArchive,
       withLock: withSessionRouteLock,
       write: async (id, status, beforeWrite, projectGuard, preserveFiles) => {
         await patchSessionMetaInDb(id, { status }, { routeLockHeld: true, beforeWrite, projectGuard, preserveFiles });
@@ -1880,6 +1887,11 @@ export async function updateSessionInDb(
     throwIpcError('INVALID_PARAMS', 'cannot change workingDir when discarding worktree changes');
   }
   const ownerScope = captureOwnerScope();
+  const isBusyForArchive = (id: string) =>
+    (opts.isBusyForArchive ?? opts.isBusyForProjectArchive)?.(id) ?? true;
+  const assertNotBusyForArchive = () => {
+    if (p.status === 'archived') assertTaskNotBusyForArchive(sid, isBusyForArchive);
+  };
   if (p.extraDirs !== undefined || p.writableDirs !== undefined) {
     throwIpcError(
       'UNSUPPORTED_CAPABILITY',
@@ -1909,6 +1921,7 @@ export async function updateSessionInDb(
     assertSessionContextWindowBudgetPatch(p);
     normalizeSessionWorkingDirPatch(p);
     await assertReviewSessionPatchAllowed({ db, sid, p });
+    if (p.status === 'archived' && p.workingDir !== undefined) assertNotBusyForArchive();
     const beforeMove = await prepareSessionWorkingDirMove({
       db,
       sid,
@@ -1937,6 +1950,7 @@ export async function updateSessionInDb(
     // 有真实时间差,在那期间智能标题仍能满足 `WHERE title = 期望值` 把名字盖掉。
     // 先记号后写库,代价只是写库失败时该会话本进程内不再自动起名 —— 用户毕竟确实
     // 按下过保存,这个方向的偏差是安全的。
+    assertNotBusyForArchive();
     if (typeof p.title === 'string') noteUserTitleWritten(sid, titleOwner);
     // 窗口预算不是会话列（见 session-context-budget-store 头注）：旧值从偏好文件读，
     // 下面的应用回调靠它判断「有效窗口是否真的变了」（已重新展开为同一值时不必关掉活实例）。
@@ -1948,6 +1962,7 @@ export async function updateSessionInDb(
     await cancelValidatedCreation(dbClient, sid, p.status, () => {
       moveGuard?.assertCurrent();
       if (!isOwnerScopeCurrent(ownerScope)) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
+      assertNotBusyForArchive();
     }, deleteTarget);
     let deletedSideChats: SessionsSetTerminalStatusResult['deletedSideChats'] | undefined;
     await withStatusWriteLock(
@@ -1959,15 +1974,18 @@ export async function updateSessionInDb(
         if (p.status !== undefined) await assertGenericSessionLifecycleAllowed(db, sid);
         await moveGuard?.beforeWrite?.();
         moveGuard?.assertCurrent();
+        assertNotBusyForArchive();
         const terminal = p.status === 'archived' || p.status === 'deleted';
         if (terminal) {
           if (typeof dbClient.tx === 'function') {
             const { status: _status, archivedAt: _archivedAt, ...nonTerminalPatch } = setObj;
             await writeSessionPatch(db, sid, nonTerminalPatch, undefined);
+            assertNotBusyForArchive();
             deletedSideChats = await setTerminalSessionStatus(dbClient, sid, p.status as 'archived' | 'deleted', { deleteTarget });
           } else {
             const prepared = await prepareSharedTaskClosure(sid, dbClient);
             try {
+              assertNotBusyForArchive();
               await writeSessionPatch(db, sid, setObj, p.status);
             } catch (error) {
               await rollbackSharedTaskClosure(dbClient, prepared);
@@ -1988,8 +2006,11 @@ export async function updateSessionInDb(
         }
       },
       p.workingDir !== undefined,
-      discardWorktreeChanges ? () => {
-        if (!isOwnerScopeCurrent(ownerScope)) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
+      discardWorktreeChanges || p.status === 'archived' ? () => {
+        if (discardWorktreeChanges && !isOwnerScopeCurrent(ownerScope)) {
+          throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
+        }
+        assertNotBusyForArchive();
       } : undefined,
       false,
       false,
@@ -2170,7 +2191,7 @@ export async function updateSessionInDb(
 /** Sending continues an ordinary archived task (archivedTaskRestore.ts), through this status writer. */
 export async function restoreArchivedSessionForSend(
   sessionId: string,
-  options: { routeLockHeld?: boolean; signal?: AbortSignal } = {},
+  options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void } = {},
 ): Promise<void> {
   await restoreArchivedTaskForSend(sessionId, options, { patchSessionMetaInDb, captureOwnerScope, isOwnerScopeCurrent });
 }
@@ -2250,7 +2271,7 @@ export async function patchSessionMetaInDb(
     pinnedAt?: string | null;
     snoozedUntil?: string | null;
   },
-  options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void; idleArchiveCutoff?: number; archivedAt?: number | null; unusedOnly?: boolean; projectGuard?: ProjectArchiveGuard; preserveFiles?: boolean; linkedArchive?: { parentId: string; finish: () => Promise<void> } } = {},
+  options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void; isBusyForArchive?: (sessionId: string) => boolean; idleArchiveCutoff?: number; archivedAt?: number | null; unusedOnly?: boolean; projectGuard?: ProjectArchiveGuard; preserveFiles?: boolean; linkedArchive?: { parentId: string; finish: () => Promise<void> } } = {},
 ): Promise<ReturnType<typeof sessionToCamel>> {
   const ownerScope = captureOwnerScope();
   const { discardWorktreeChanges: discardRequested, deleteTarget: deleteRequested, archiveSideChatParentId, ...patch } = rawPatch;
@@ -2281,10 +2302,16 @@ export async function patchSessionMetaInDb(
     throwIpcError('INVALID_PARAMS', 'title must be a string');
   }
 
+  const checkArchiveNotBusy = () => {
+    if (patch.status === 'archived' && !options.linkedArchive) {
+      assertTaskNotBusyForArchive(sessionId, options.isBusyForArchive);
+    }
+  };
   const beforeWrite = () => {
     if ((options.unusedOnly || discardWorktreeChanges) && (!isOwnerScopeCurrent(ownerScope) || options.signal?.aborted))
       throwIpcError('PRECONDITION_FAILED', 'Session cleanup aborted');
     options.beforeWrite?.();
+    checkArchiveNotBusy();
   };
   const dbClient = getDbClient();
   const db = dbClient.drizzle;
@@ -2297,6 +2324,7 @@ export async function patchSessionMetaInDb(
         : {}),
   });
   // 控制端远程改名走这条,与本机改名同口径(同样先记号后写库)。
+  checkArchiveNotBusy();
   if (patch.title !== undefined) noteUserTitleWritten(sessionId, readCurrentDbClientSnapshot());
   let deletedSideChats: SessionsSetTerminalStatusResult['deletedSideChats'] | undefined;
   // Guarded cleanup must not cancel a task before its unused check commits.
@@ -2432,28 +2460,6 @@ export async function patchSessionMetaInDb(
   compactTerminalSessionToolResults(dbClient, sessionId, patch.status);
   if (patch.status === 'deleted' && updated.source !== 'side-chat') await deleteDependentSideChats(sessionId, dbClient, ownerScope, deletedSideChats);
   return options.linkedArchive ? { ...updated, orcaRole: null } : updated;
-}
-
-/**
- * Other Bot tasks are absent from the ordinary task pool, so their active/history/
- * route transitions must go through the Bot lifecycle service. That service
- * updates the Profile pointer and Session projection atomically.
- */
-async function assertGenericSessionLifecycleAllowed(
-  db: DbClient['drizzle'],
-  sessionId: string,
-): Promise<void> {
-  const [target] = await db
-    .select({ source: sessions.source })
-    .from(sessions)
-    .where(eq(sessions.id, sessionId))
-    .limit(1);
-  if (target?.source === 'bot' && !(await isTaskListBotLane(db, sessionId))) {
-    throwIpcError(
-      'PRECONDITION_FAILED',
-      'Bot task lifecycle is managed by teammate recovery and history controls',
-    );
-  }
 }
 
 export interface RenameSessionMetaChange {

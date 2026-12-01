@@ -15,6 +15,7 @@ import { prepareHandoffWorktree, resolveHandoffBaseRepo } from '../../../desktop
 import type { HandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.js';
 import { createRemoteSessionOpener } from '../../../desktop/src/main/maker-ipc/remoteSessionCreation.js';
 import type { SessionHandoffSendParams, SessionHandoffSendResult } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
+import type { createHostSessionControl } from './session-control.js';
 import { resolveSessionExecutionSelection } from '../../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
 import { buildLocalProviderRoutingContext, deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
 import { pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
@@ -40,14 +41,17 @@ export function createHostSessionHandoff(ports: {
   agents(): readonly AgentKind[];
   hasCindyAiApiKey(): boolean;
   isSelfDeviceId(id: string): boolean;
+  captureCompanionDelivery?(botId: string): Promise<(() => void) | null>;
   assertProviderExecutionSupported(id: string, providerId?: string | null): void;
   broadcastCreated(id: string): void;
+  sessionControl?: ReturnType<typeof createHostSessionControl>;
 }) {
   function captureOwner(write = false) {
     const owner = getCurrentDbClientSnapshot();
+    const ownerScope = activeOwnerScopeKey();
     const generation = ports.input.profileHoldGeneration();
     return () => {
-      if (!owner || getCurrentDbClientSnapshot() !== owner || isAppSessionBoundaryPending())
+      if (!owner || getCurrentDbClientSnapshot() !== owner || activeOwnerScopeKey() !== ownerScope || isAppSessionBoundaryPending())
         throwIpcError('PRECONDITION_FAILED', 'The Host account is not ready');
       if (write) {
         const held = ports.input.profileHoldReason();
@@ -58,26 +62,44 @@ export function createHostSessionHandoff(ports: {
     };
   }
 
-  async function validateSendTarget(id: string, assertOwner: () => void): Promise<SessionHandoffSendResult> {
-    assertOwner();
+  async function readSendTarget(id: string) {
     const [target] = await getDbClient().drizzle.select({
       row: sessions,
       buddyStatus: botProfiles.status,
       buddyHiddenAt: botProfiles.hiddenAt,
       buddyRole: botSessionLinks.role,
+      buddyId: botSessionLinks.botId,
+      buddyArchivedAt: botSessionLinks.archivedAt,
     }).from(sessions)
       .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
       .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
       .where(eq(sessions.id, id)).limit(1);
+    return target;
+  }
+
+  const canonicalBuddyId = (target: Awaited<ReturnType<typeof readSendTarget>>) =>
+    target && target.row.source === 'bot' && target.row.status === 'active' && target.row.hiddenAt == null &&
+      target.buddyRole === 'canonical' && target.buddyArchivedAt == null && target.buddyStatus === 'active' &&
+      isBotVisibleRemotely({ status: target.buddyStatus, hiddenAt: target.buddyHiddenAt })
+      ? target.buddyId : null;
+
+  async function validateSendTarget(id: string, assertOwner: () => void, companion:
+    { id: string; assertCurrent: () => void } | null): Promise<SessionHandoffSendResult> {
+    assertOwner();
+    const target = await readSendTarget(id);
     assertOwner();
     const notFound = { ok: false as const, errorCode: 'NOT_FOUND', message: 'Session does not exist' };
     if (!target || target.row.hiddenAt != null) return notFound;
-    const { row, buddyStatus, buddyHiddenAt, buddyRole } = target;
+    const { row, buddyStatus, buddyHiddenAt, buddyRole, buddyId } = target;
+    const canDeliver = !!companion && canonicalBuddyId(target) === companion.id;
     if (row.source === 'bot' || buddyRole != null) {
       if (buddyRole === 'group' || !buddyStatus ||
           !isBotVisibleRemotely({ status: buddyStatus, hiddenAt: buddyHiddenAt })) return notFound;
-      return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
-        message: uiText('bots.groupChat.errors.lifecycleUnavailable', 'The current server or computer does not support this action yet.') };
+      if (!canDeliver) {
+        return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY',
+          message: uiText('bots.groupChat.errors.lifecycleUnavailable', 'The current server or computer does not support this action yet.') };
+      }
+      companion.assertCurrent();
     }
     if (row.status === 'archived' || row.status === 'deleted')
       return { ok: false, errorCode: row.status === 'archived' ? 'ARCHIVED' : 'DELETED', message: 'Session is no longer active' };
@@ -85,7 +107,7 @@ export function createHostSessionHandoff(ports: {
     if (agentKind !== 'claude-code' && agentKind !== 'codex' && agentKind !== 'pi' && agentKind !== 'acp')
       return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'The target engine is not supported on this Host' };
     try {
-      assertHostTaskExecutionSupported(row);
+      assertHostTaskExecutionSupported({ ...row, botId: buddyId }, false, canDeliver);
       ports.assertProviderExecutionSupported(id, row.providerId);
     } catch (error) {
       if (!isIpcError(error) && !(error instanceof Error && error.message.startsWith('[UNSUPPORTED_CAPABILITY]'))) throw error;
@@ -105,13 +127,31 @@ export function createHostSessionHandoff(ports: {
     try {
       assertOwner();
       await withSessionPermissionChange(id, async () => undefined);
+      let companion: { id: string; assertCurrent: () => void } | null = null;
+      if (ports.captureCompanionDelivery) {
+        const buddyId = canonicalBuddyId(await readSendTarget(id));
+        assertOwner();
+        if (buddyId) {
+          let assertCurrent: (() => void) | null;
+          try {
+            // Complete the server read before the queue takes the task's route lock.
+            assertCurrent = await ports.captureCompanionDelivery(buddyId);
+          } catch {
+            throwIpcError('PRECONDITION_FAILED', 'Companion home could not be verified before delivery');
+          }
+          assertOwner();
+          if (assertCurrent) companion = { id: buddyId, assertCurrent };
+        }
+      }
       return await ports.input.enqueue(id, { clientId, text: message }, {
         ...params,
-        validateTarget: () => validateSendTarget(id, assertOwner),
+        companion: companion !== null,
+        validateTarget: () => validateSendTarget(id, assertOwner, companion),
         taskActionDeliveryGuard: Object.assign(async () => {
           assertOwner();
           await guard();
           assertOwner();
+          companion?.assertCurrent();
         }, { onSettled: guard.onSettled }),
         onQueueAcceptanceStarted: () => { queueAcceptanceStarted = true; },
       });
@@ -215,6 +255,7 @@ export function createHostSessionHandoff(ports: {
   });
   return {
     send, create, listProjects,
+    ...(ports.sessionControl ? { sessionControl: ports.sessionControl } : {}),
     ...(ports.provisioning ? { supportsAsyncWorktreeCreate: true as const } : {}),
     async readModels(request: OrcaRemoteWorkerModelsRequest) {
       const assertOwner = captureOwner();

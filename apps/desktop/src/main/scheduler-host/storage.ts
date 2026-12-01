@@ -446,6 +446,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   constructor(
     private readonly getDb: () => SchedulerDrizzleDb,
     private readonly broadcastSessionPatched: typeof BroadcastSessionPatched,
+    readonly withReplanRequestLimit?: ScheduleStorage['withReplanRequestLimit'],
   ) {}
 
   private sidebarIndexGeneration = 0;
@@ -454,10 +455,15 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     revision: string;
     runs: ScheduleSidebarIndexRun[];
   } | null = null;
+  private sidebarIndexInFlight: {
+    generation: number;
+    promise: Promise<ScheduleSidebarIndexRun[]>;
+  } | null = null;
 
   private bumpSidebarIndexCache(): void {
     this.sidebarIndexGeneration += 1;
     this.sidebarIndexCache = null;
+    this.sidebarIndexInFlight = null;
   }
 
   private async readSidebarIndexRevision(): Promise<string> {
@@ -543,7 +549,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return inserted;
   }
 
-  async update(id: string, patch: Partial<Schedule>, expected?: Schedule, mode?: 'replan'): Promise<Schedule | null> {
+  async update(id: string, patch: Partial<Schedule>, expected?: Schedule, mode?: 'replan' | 'pr-follow-expiry'): Promise<Schedule | null> {
     const db = this.getDb();
     // All ordinary scheduling writes invalidate prior replan receipts, including
     // pause/resume into the same slot. Metadata edits preserve their generation.
@@ -576,6 +582,19 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         eq(schedules.timezone, expected.timezone),
         sql`${schedules.intervalMs} IS ${expected.intervalMs ?? null}`,
         sql`${schedules.expireAt} IS ${expected.expireAt ?? null}`,
+        mode === 'pr-follow-expiry' ? and(
+          eq(schedules.createdAt, expected.createdAt),
+          eq(schedules.updatedAt, expected.updatedAt),
+          sql`${schedules.preRunHookCommand} IS ${expected.preRunHook?.command ?? null}`,
+          sql`CASE WHEN json_valid(${schedules.webhookTrigger})
+            THEN json_extract(${schedules.webhookTrigger}, '$.source.preset') END IS NOT 'github-app'`,
+          expected.prTrigger ? and(
+            sql`CASE WHEN json_valid(${schedules.prTrigger})
+              THEN rtrim(lower(trim(json_extract(${schedules.prTrigger}, '$.url'))), '/') END = ${expected.prTrigger.url}`,
+            sql`CASE WHEN json_valid(${schedules.prTrigger})
+              THEN json_extract(${schedules.prTrigger}, '$.change') END = ${expected.prTrigger.change}`,
+          ) : sql`NULLIF(${schedules.prTrigger}, '') IS NULL`,
+        ) : undefined,
       ) : undefined,
     );
     if (Object.keys(setObj).length === 0) {
@@ -807,6 +826,15 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return rows.length > 0;
   }
 
+  /** Any completed run since `since`, whatever started it. */
+  async hasSuccessfulRunSince(scheduleId: string, since: number): Promise<boolean> {
+    const rows = await this.getDb().select({ id: scheduleRuns.id }).from(scheduleRuns).where(and(
+      eq(scheduleRuns.scheduleId, scheduleId), gte(scheduleRuns.firedAt, since),
+      eq(scheduleRuns.status, 'success'),
+    )).limit(1);
+    return rows.length > 0;
+  }
+
   async listRuns(scheduleId: string, limit?: number): Promise<ScheduleRun[]> {
     const db = this.getDb();
     const cap = typeof limit === 'number' && limit > 0 ? Math.floor(limit) : 50;
@@ -890,6 +918,11 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return runs.map((run) => {
       const persisted = ledger.get(run.id);
       if (!persisted) return run;
+      if (run.costAttribution === 'unavailable' && !persisted.costValues.length && !persisted.estimatedValues.length) {
+        // Attributable tokens can arrive without a quote. Preserve the
+        // unavailable charge so history can display its token fallback.
+        return persisted.totalTokens > 0 ? { ...run, totalTokens: persisted.totalTokens } : run;
+      }
       if (run.costAttribution === 'direct') {
         const costValues = [
           ...(run.costMoney && run.costMoney.amount > 0 ? [run.costMoney] : []),
@@ -940,11 +973,23 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
    * - 内部例行任务在 SQL 内排除，避免未读历史随运行次数累积到公共侧栏内存中。
    */
   async listSidebarIndexRuns(): Promise<ScheduleSidebarIndexRun[]> {
-    return runAsBackgroundDbRpc(async () => {
+    if (
+      this.sidebarIndexInFlight &&
+      this.sidebarIndexInFlight.generation === this.sidebarIndexGeneration
+    ) {
+      return this.sidebarIndexInFlight.promise;
+    }
+    const generation = this.sidebarIndexGeneration;
+    const promise = runAsBackgroundDbRpc(async () => {
     const revision = await this.readSidebarIndexRevision();
     const cached = this.sidebarIndexCache;
-    if (cached && cached.revision === revision) return cached.runs;
-    const generation = this.sidebarIndexGeneration;
+    if (
+      generation === this.sidebarIndexGeneration &&
+      cached &&
+      cached.revision === revision
+    ) {
+      return cached.runs;
+    }
     const db = this.getDb();
     const projection = {
       runId: scheduleRuns.id,
@@ -983,61 +1028,61 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       .where(and(unreadTerminalRunWhere(), publicScheduleRunWhere()))
       .orderBy(desc(scheduleRuns.firedAt), desc(scheduleRuns.id))
       .limit(SIDEBAR_UNREAD_RUN_LIMIT);
-    const [latestSessionRows, unreadRows, runningRows, latestFailedRows, latestRealFailedRows] = await Promise.all([
-      db
-        .select(projection)
-        .from(scheduleSessionLatestRuns)
-        .innerJoin(scheduleRuns, eq(scheduleSessionLatestRuns.runId, scheduleRuns.id))
-        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
-        .where(and(isNotNull(scheduleRuns.sessionId), publicScheduleRunWhere())),
-      db
-        .select(projection)
-        .from(scheduleRuns)
-        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
-        .where(inArray(scheduleRuns.id, recentUnreadRunIds))
-        .orderBy(desc(scheduleRuns.firedAt), desc(scheduleRuns.id)),
-      db
-        .select(projection)
-        .from(scheduleRuns)
-        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
-        .where(and(eq(scheduleRuns.status, 'running'), publicScheduleRunWhere())),
-      db
-        .select(projection)
-        .from(scheduleSessionLatestRuns)
-        .innerJoin(
-          scheduleRuns,
-          eq(
-            scheduleRuns.id,
-            sql`(
+    // 依次执行而非 Promise.all 并发 5 路：SQLite 单线程执行，并发派发只会占满
+    // backgroundInFlight/backgroundQueued 配额并阻塞前台写入插队。
+    const latestSessionRows = await db
+      .select(projection)
+      .from(scheduleSessionLatestRuns)
+      .innerJoin(scheduleRuns, eq(scheduleSessionLatestRuns.runId, scheduleRuns.id))
+      .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+      .where(and(isNotNull(scheduleRuns.sessionId), publicScheduleRunWhere()));
+    const unreadRows = await db
+      .select(projection)
+      .from(scheduleRuns)
+      .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+      .where(inArray(scheduleRuns.id, recentUnreadRunIds))
+      .orderBy(desc(scheduleRuns.firedAt), desc(scheduleRuns.id));
+    const runningRows = await db
+      .select(projection)
+      .from(scheduleRuns)
+      .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+      .where(and(eq(scheduleRuns.status, 'running'), publicScheduleRunWhere()));
+    const latestFailedRows = await db
+      .select(projection)
+      .from(scheduleSessionLatestRuns)
+      .innerJoin(
+        scheduleRuns,
+        eq(
+          scheduleRuns.id,
+          sql`(
             SELECT failed.id FROM schedule_runs AS failed
             WHERE failed.session_id = ${scheduleSessionLatestRuns.sessionId}
               AND failed.status IN ('failed', 'interrupted')
               AND NOT ${failureRecoveredSql('failed')}
             ORDER BY failed.fired_at DESC, failed.id DESC LIMIT 1
           )`,
-          ),
-        )
-        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
-        .where(publicScheduleRunWhere()),
-      db
-        .select(projection)
-        .from(scheduleSessionLatestRuns)
-        .innerJoin(
-          scheduleRuns,
-          eq(
-            scheduleRuns.id,
-            sql`(
+        ),
+      )
+      .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+      .where(publicScheduleRunWhere());
+    const latestRealFailedRows = await db
+      .select(projection)
+      .from(scheduleSessionLatestRuns)
+      .innerJoin(
+        scheduleRuns,
+        eq(
+          scheduleRuns.id,
+          sql`(
             SELECT failed.id FROM schedule_runs AS failed
             WHERE failed.session_id = ${scheduleSessionLatestRuns.sessionId}
               AND failed.status = 'failed'
               AND NOT ${failureRecoveredSql('failed')}
             ORDER BY failed.fired_at DESC, failed.id DESC LIMIT 1
           )`,
-          ),
-        )
-        .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
-        .where(publicScheduleRunWhere()),
-    ]);
+        ),
+      )
+      .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
+      .where(publicScheduleRunWhere());
     const latestRunIds = new Set(latestSessionRows.map((row) => row.runId));
     // SQL 按 fired_at 新→旧截 200 条；组装仍把其中较旧的未读放前面，红点累计后再用尾部最新映射裁决归属。
     const unreadOldestFirst = unreadRows.slice().reverse();
@@ -1137,7 +1182,13 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       this.sidebarIndexCache = { generation, revision, runs };
     }
     return runs;
+    }).finally(() => {
+      if (this.sidebarIndexInFlight?.promise === promise) {
+        this.sidebarIndexInFlight = null;
+      }
     });
+    this.sidebarIndexInFlight = { generation, promise };
+    return promise;
   }
 
   async canSwitchCompletedAutomationSession(sessionId: string): Promise<boolean> {

@@ -562,16 +562,19 @@ class Builder {
     return source.providerName ? this.maskCustomText(source.providerName) : null;
   }
 
-  /** Short name under a tube and in sentences: custom name, the other computer, the account handle, else the brand. */
+  /**
+   * Short name under a tube and in sentences: a chosen name, else the account handle, else the
+   * brand. A source read from another computer keeps that name and appends the computer once,
+   * so its tubes stay distinguishable without losing the name shown there.
+   */
   private baseName(source: MenubarSourceInput): string {
     if (source.kind === 'subscription') {
       const shared = this.sharedIdentity(source)?.label;
       if (shared) return shared;
-      const custom = this.customLabel(source);
-      // A name chosen on the computer that owns the account follows it to other computers.
-      if (custom && source.device) return `${custom} · ${source.device.name}`;
-      if (source.pooled) return custom ?? this.handle(source) ?? source.device?.name ?? source.brand;
-      return source.device?.name ?? custom ?? this.handle(source) ?? source.brand;
+      const name = this.customLabel(source) ?? this.handle(source) ?? source.brand;
+      if (!source.device) return name;
+      const suffix = ` · ${source.device.name}`;
+      return name.endsWith(suffix) ? name : `${name}${suffix}`;
     }
     if (source.kind === 'balance') return this.t('balance.short');
     return source.name;
@@ -1007,7 +1010,11 @@ class Builder {
     const ownerName = this.sharedIdentity(source)?.ownerName;
     const custom = this.customLabel(source);
     const providerName = this.customProviderName(source);
-    const title = ownerName ? `${ownerName} · ${source.brand}` : (custom ?? providerName ?? source.brand);
+    const title = ownerName
+      ? `${ownerName} · ${source.brand}`
+      : source.device && !source.shared
+        ? this.who(source)
+        : (custom ?? providerName ?? source.brand);
     // The detail page is about what actually limits the account, not the tube's weekly view.
     const limit = state.tightest;
     const handle = this.handle(source);

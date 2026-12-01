@@ -81,14 +81,14 @@ describe('buildMenubarView', () => {
     const sources = [codex('alpha', 80, { pooled: true, device: peer }), codex('beta', 20, { pooled: true, device: peer }),
       codex('local', 40, { pooled: true, providerId: 'openai' })];
     const view = buildMenubarView(input(sources, { settings: { privacy: false } }));
-    expect(view.sources.map(source => source.name)).toEqual(expect.arrayContaining(['alpha', 'beta', 'local']));
+    expect(view.sources.map(source => source.name)).toEqual(expect.arrayContaining(['alpha · Same computer', 'beta · Same computer', 'local']));
     expect(view.details.local.action).toEqual({ kind: 'new-task', providerId: 'openai' });
     expect(view.details.local.actionLabel).not.toContain('local');
     expect(buildUsageWidgetSnapshot(view, NOW, key => rawMainString(key, 'en'))?.sources.map(source => source.name))
-      .toEqual(expect.arrayContaining(['alpha', 'beta', 'local']));
+      .toEqual(expect.arrayContaining(['alpha · Same computer', 'beta · Same computer', 'local']));
     const privateView = buildMenubarView(input(sources, { settings: { privacy: true } }));
     expect(JSON.stringify(privateView)).not.toContain('alpha@example.com');
-    expect(privateView.sources.find(source => source.id === 'alpha')?.name).toBe('a•••a');
+    expect(privateView.sources.find(source => source.id === 'alpha')?.name).toBe('a•••a · Same computer');
   });
 
   // #10204 review / #10110, unit: different handles were covered above, but two
@@ -229,21 +229,35 @@ describe('buildMenubarView', () => {
     expect(detail.facts).toContainEqual(expect.objectContaining({ label: 'Usage limit resets', value: '2 resets' }));
   });
 
-  it('names an account on another computer by that computer and does not start a task on it', () => {
+  it('names an account on another computer by its name there plus that computer and does not start a task on it', () => {
     const remote = codex('alpha', 30, {
       id: 'remote:dev-2:anthropic', account: null, device: { id: 'dev-2', name: 'Studio' },
     });
     const view = buildMenubarView(input([remote]));
-    expect(view.sources[0].name).toBe('Studio');
+    expect(view.sources[0].name).toBe('Codex · Studio');
     expect(view.manage[0].subtitle).toBe('Studio · Codex · Pro');
     expect(view.details[remote.id].action).toEqual({ kind: 'open-app' });
     expect(view.details[remote.id].facts).toContainEqual(expect.objectContaining({ label: 'Computer', value: 'Studio' }));
   });
 
-  it('names a signed-in account on another computer by that computer, not the handle', () => {
-    const remote = codex('alpha', 30, { id: 'remote:dev-2:openai', device: { id: 'dev-2', name: 'Studio' } });
-    const view = buildMenubarView(input([remote]));
-    expect(view.sources[0].name).toBe('Studio');
+  // Owner request 2026-11-29, unit: an account read from another computer showed only that
+  // computer's name, so several tubes from one computer were indistinguishable and lost the name
+  // shown there. Real entry: buildMenubarView. Minimal failing input: two signed-in accounts and
+  // one plugin-style brand-only source on the same peer. Tier: unit.
+  it('names signed-in accounts on another computer by their handle there plus that computer', () => {
+    const device = { id: 'dev-2', name: 'Studio' };
+    const sources = [
+      codex('alpha', 30, { id: 'remote:dev-2:openai', device }),
+      codex('beta', 40, { id: 'remote:dev-2:xai', device }),
+      codex('gamma', 50, { id: 'remote:dev-2:plugin', account: null, brand: 'Antigravity', device }),
+    ];
+    const view = buildMenubarView(input(sources, { settings: { privacy: false } }));
+    expect(view.sources.map(source => source.name).sort()).toEqual(['Antigravity · Studio', 'alpha · Studio', 'beta · Studio']);
+    expect(view.details['remote:dev-2:openai'].title).toBe('alpha · Studio');
+    expect(view.details['remote:dev-2:plugin'].title).toBe('Antigravity · Studio');
+    const privateView = buildMenubarView(input(sources, { settings: { privacy: true } }));
+    expect(privateView.sources.find(source => source.id === 'remote:dev-2:openai')?.name).toBe('a•••a · Studio');
+    expect(JSON.stringify(privateView)).not.toContain('alpha@example.com');
   });
 
   // Owner rule 2026-10-31: the reset time colors only when a long window will reset with quota

@@ -48,6 +48,20 @@ export const MODEL_GROUPS_REMOTE_CHANNELS = [
   MODEL_GROUPS_IPC.ROUTE_NOTE,
 ] as const;
 
+export type ModelGroupDeferredChoice = { effort?: string; fastMode?: boolean | 'ultrafast'; location?: { agentDeviceId: string | null } };
+
+export interface ModelGroupBindSessionRequest {
+  sessionId: string;
+  selection: ModelGroupSelection;
+  route?: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'>;
+  /** Keep the task’s own reasoning effort for later turns on this route. */
+  taskEffort?: true;
+  /** Existing task picker. Send only when the host advertises support. */
+  deferSelection?: ModelGroupDeferredChoice;
+}
+
+export type ModelGroupBindSessionResult = { deferred: true } | void;
+
 /** model-groups:get 的可选参数；旧主机忽略额外参数，旧控制端不传此参数。 */
 export interface ModelGroupGetOptions {
   /** 新版手机与远程控制端显式声明：需要以独立 append-only 字段附带按供应商合并的路由及其展开。 */
@@ -235,6 +249,23 @@ export interface ModelGroupCandidate {
   off?: boolean;
   /** 「按权重」时这个来源的权重，1–1000；不设为 1。别的选法下保留不用。 */
   weight?: number;
+  /**
+   * 这个来源自己的推理强度(2026-11-29 用户裁决：每个来源可单独配)。不设 = 跟随路由。
+   * 生效顺序见 modelGroupEffortChain：任务自己选的 → 来源的 → 路由的；选中的模型不支持某一档就看下一档，都不支持时按模型默认档。
+   */
+  effort?: string;
+  /**
+   * 这一行引用的是合并的供应商在一个模型上的那一条(2026-12-01 用户裁决：自定义路由里能把合并的供应商的模型整体当一个来源)。
+   * id = 那条合并的供应商(ModelGroupSourceRoute.id)，model = 它展开时用的模型身份(ModelGroupRoute.parent.model)。
+   * 存的是引用，不是展开后的账号：成员增减自动跟着变。上面的 agentKind / providerId / model 记一个真实成员，
+   * 不认识这个字段的旧版本照那个成员用。
+   */
+  merged?: { id: string; model: string };
+  /**
+   * 只在选路时带、不存盘、不发给别的设备：这一条是引用合并的供应商的那一行展开出来的一个真实成员(expandMergedSources)。
+   * key = 它属于哪一行；strategy = 那条合并的供应商自己的选法(同一行的几个成员之间按它挑)；weight = 那一行在外层「按权重」时的权重。
+   */
+  via?: { key: string; strategy: ModelGroupStrategy; name: string; weight?: number };
 }
 
 /**
@@ -496,6 +527,7 @@ export interface ModelGroupAppliedException {
 export type ModelGroupResolveResult = {
   /** 本机选路凭据：实际采用后提交；预览没有凭据。 */
   decisionId?: string;
+  supportsDeferredSessionSelection?: true;
 } & (
   | {
       outcome: 'routed';
@@ -540,6 +572,8 @@ export interface ModelGroupSwitchOffer {
 export type ModelGroupApplySwitchOfferResult = 'switched' | 'stale' | 'failed';
 
 export interface ModelGroupResolveRequest {
+  /** Opt in to the host capability marker for an existing task. */
+  existingSession?: true;
   selection: ModelGroupSelection;
   /** 只看会选谁：不推进「轮流」的顺序。 */
   dryRun?: boolean;
@@ -548,12 +582,24 @@ export interface ModelGroupResolveRequest {
    * 真正给任务选来源时不传——那时宁可等一下(有上限)也要按新读数选。旧版本不认识这个字段，照常等。
    */
   cachedQuota?: boolean;
+  /** 任务里的辅助余额只看现有快照，不启动或续期整份额度采集。 */
+  passiveQuota?: boolean;
   /**
    * 本轮消息的情况；时间由主进程自己取，不信界面传来的。
-   * effort / fastMode = 用户在选择器里给这个模型选的思考深度与 Fast：只对供应商路由展开出来的路由生效
+   * effort / fastMode = 用户在选择器里给这个模型选的思考深度与 Fast：只对供应商路由展开出来的路由生效(effort 带 taskEffort 时对所有路由生效)
    * (它们在选择器里就是普通模型行，这两项用户照常能调)，选中的来源不支持时不带。
    */
-  context?: { scheduled?: boolean; hasImages?: boolean; effort?: string; fastMode?: true | 'ultrafast' };
+  context?: {
+    scheduled?: boolean;
+    hasImages?: boolean;
+    effort?: string;
+    fastMode?: true | 'ultrafast';
+    /**
+     * effort 是这个任务自己选的(新任务草稿在底栏调过，或托管中的任务记着「按任务自己的」)：优先于来源与路由的推理强度。
+     * 旧版主机不认这个字段，照旧按来源 / 路由的推理强度。
+     */
+    taskEffort?: true;
+  };
   /**
    * 只在这个运行位置的来源里选(agentDeviceId null = 本机)。省略 = 不限(含跨本地、分享与远程位置)。
    */
@@ -599,13 +645,48 @@ function candidate(raw: unknown): ModelGroupCandidate | null {
     if (!accountId) return null;
   }
   const weight = modelGroupWeight(value.weight);
+  const effort = text(value.effort, MODEL_GROUP_LIMITS.effort);
+  const mergedRaw = value.merged && typeof value.merged === 'object' ? value.merged as Record<string, unknown> : null;
+  const mergedId = mergedRaw ? text(mergedRaw.id, MODEL_GROUP_LIMITS.id) : '';
+  const mergedModel = mergedRaw ? text(mergedRaw.model, MODEL_GROUP_LIMITS.field) : '';
   return {
     agentKind: kind, providerId, model,
     ...(agentDeviceId ? { agentDeviceId } : {}),
     ...(accountId ? { accountId } : {}),
+    ...(mergedId && mergedModel ? { merged: { id: mergedId, model: mergedModel } } : {}),
     ...(value.off === true ? { off: true } : {}),
     ...(weight !== 1 ? { weight } : {}),
+    ...(effort ? { effort } : {}),
   };
+}
+
+/**
+ * 路由在选择器里能写成一档的推理强度：所有开着的来源实际想用的那档相同时才有(来源自己配的，否则路由的)；
+ * 来源之间不一样时为 null，按钮与说明不写一档，免得显示「高」而这次选中的来源按「低」跑。
+ */
+export function modelGroupUniformEffort(route: Pick<ModelGroupRoute, 'effort' | 'candidates'>): string | null {
+  const wanted = new Set(route.candidates.filter((candidate) => !candidate.off).map((candidate) => candidate.effort ?? route.effort ?? ''));
+  if (wanted.size === 0) return route.effort ?? null;
+  return wanted.size === 1 ? [...wanted][0] || null : null;
+}
+
+/**
+ * 一个来源依次想用的推理强度(去重、去空)：任务自己选的(context.taskEffort 时的 context.effort)→ 来源的 → 路由的；
+ * 供应商路由展开出来的路由最后再看用户在模型行上选的(context.effort)。调用方取第一个被选中模型支持的一档，
+ * 都不支持时不带，按该模型的默认档运行。
+ */
+export function modelGroupEffortChain(
+  route: Pick<ModelGroupRoute, 'effort' | 'parent'>,
+  candidate: Pick<ModelGroupCandidate, 'effort'>,
+  context?: Pick<NonNullable<ModelGroupResolveRequest['context']>, 'effort' | 'taskEffort'>,
+): string[] {
+  const chain = [
+    context?.taskEffort ? context.effort : undefined,
+    candidate.effort,
+    route.effort,
+    route.parent ? context?.effort : undefined,
+  ];
+  return chain.filter((value, index): value is string => !!value && chain.indexOf(value) === index);
 }
 
 /** 权重：1–1000 的整数；没设、格式不对按 1，超出范围的收到边界。 */
@@ -631,14 +712,19 @@ export function modelGroupAccountId(value: unknown): string | null {
 }
 
 const CANDIDATE_ACCOUNT_MARKER = '\u0000\u0000acct:';
+const CANDIDATE_MERGED_MARKER = '\u0000\u0000merged:';
 
 /**
  * 候选的身份：引擎 + 供应商连接 + 模型，在另一台电脑或分享来的再加上运行位置——同一个模型在两台电脑上是两个来源；
  * 本机多账号池拆平后的单个账号再附账号后缀。本机未拆账号的键与旧版存下的轮流位置和任务记录一致。
  */
 export function modelGroupCandidateKey(
-  value: Pick<ModelGroupCandidate, 'providerId' | 'model'> & { agentKind: ModelGroupAgentKind | 'claude-code'; agentDeviceId?: string | null; accountId?: string | null },
+  value: Pick<ModelGroupCandidate, 'providerId' | 'model'> & {
+    agentKind: ModelGroupAgentKind | 'claude-code'; agentDeviceId?: string | null; accountId?: string | null; merged?: { id: string; model: string } | null;
+  },
 ): string {
+  // 引用合并的供应商的那一行：身份是「哪条合并的供应商的哪个模型」，记着的真实成员换了也还是同一行。
+  if (value.merged) return `${CANDIDATE_MERGED_MARKER}${value.merged.id}\u0000${value.merged.model}`;
   const base = `${value.agentKind}\u0000${value.providerId}\u0000${value.model}`;
   const located = value.agentDeviceId ? `${base}\u0000${value.agentDeviceId}` : base;
   return value.accountId ? `${located}${CANDIDATE_ACCOUNT_MARKER}${value.accountId}` : located;
@@ -648,6 +734,11 @@ export function modelGroupCandidateKey(
 export function modelGroupCandidateBaseKey(key: string): string {
   const marker = key.indexOf(CANDIDATE_ACCOUNT_MARKER);
   return marker >= 0 ? key.slice(0, marker) : key;
+}
+
+/** 展开后的成员在外层选法里沿用引用行的身份。 */
+export function modelGroupCandidateRowKey(candidate: ModelGroupCandidate): string {
+  return candidate.via?.key ?? modelGroupCandidateKey(candidate);
 }
 
 /** 从候选键里读出本机账号槽位 id（若带了账号后缀）。 */
@@ -887,6 +978,66 @@ export function findModelGroupRoute(
 ): ModelGroupRoute | null {
   if (selection?.type !== 'route') return null;
   return config.routes.find((item) => item.id === selection.id) ?? null;
+}
+
+/**
+ * 选路用的那一份：把自定义路由里引用合并的供应商的那几行(candidate.merged)换成那条合并的供应商在这个模型上此刻的真实成员
+ * (2026-12-01 用户裁决)。成员带上 via 标记：选路时先在同一行的成员之间按合并的供应商自己的选法挑一个，再由这条路由的选法
+ * 在各行之间挑(pick.ts)，任务最后落在一个真实的成员上，撞配额换来源、任务中途重评都按真实成员走已有的那一套。
+ * - 那一行关掉了，它的成员全部按关掉算；成员在合并的供应商里关掉的照旧关着。
+ * - 同一个真实来源既单独列着、又在合并的那一行里(或两行里都有)：只算先出现的那一次。
+ * - 那条合并的供应商已经不在、或这个模型上已经没有成员：这一行按关掉算，不退回去用存着的那一个成员
+ *   (用户选的是「整个合并的供应商」，不是那一个连接)。
+ * 没有这种行的路由原样返回。设置页、关系图读的仍是存着的那一份，不经过这里。
+ */
+export function expandMergedSources(route: ModelGroupRoute, config: Pick<ModelGroupsConfig, 'routes' | 'sourceRoutes'>): ModelGroupRoute {
+  if (route.parent || !route.candidates.some((candidate) => candidate.merged)) return route;
+  const seen = new Set<string>();
+  const localPools = new Set<string>();
+  const localAccounts = new Set<string>();
+  const out: ModelGroupCandidate[] = [];
+  const push = (candidate: ModelGroupCandidate) => {
+    const key = modelGroupCandidateKey(candidate);
+    if (seen.has(key)) return;
+    if (!candidate.agentDeviceId && !candidate.merged) {
+      // 一个本机池覆盖它的账号槽位。不同槽位仍可独立参与，重叠时保留先列出的来源。
+      const baseKey = modelGroupCandidateBaseKey(key);
+      if (candidate.accountId) {
+        if (localPools.has(baseKey)) return;
+        localAccounts.add(baseKey);
+      } else {
+        if (localAccounts.has(baseKey)) return;
+        localPools.add(baseKey);
+      }
+    }
+    seen.add(key);
+    out.push(candidate);
+  };
+  for (const candidate of route.candidates) {
+    const { merged, ...row } = candidate;
+    if (!merged) {
+      push(candidate);
+      continue;
+    }
+    const owner = (config.sourceRoutes ?? []).find((item) => item.id === merged.id);
+    const child = config.routes.find((item) => item.parent?.id === merged.id && (item.parent.model ?? item.id) === merged.model);
+    if (!owner || !child || child.candidates.length === 0) {
+      push({ ...candidate, off: true });
+      continue;
+    }
+    const via = {
+      key: modelGroupCandidateKey(candidate), strategy: child.strategy, name: owner.name,
+      ...(row.weight !== undefined ? { weight: row.weight } : {}),
+    };
+    for (const member of child.candidates) {
+      const { merged: _nested, via: _via, ...plain } = member;
+      void _nested;
+      void _via;
+      const effort = row.effort ?? member.effort;
+      push({ ...plain, ...(row.off || member.off ? { off: true } : {}), ...(effort ? { effort } : {}), via });
+    }
+  }
+  return { ...route, candidates: out };
 }
 
 /** 草稿、任务记录与 IPC 里的选择；旧版的模式(type: 'mode')按没有选处理。 */

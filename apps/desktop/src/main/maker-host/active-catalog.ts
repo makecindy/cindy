@@ -2543,7 +2543,15 @@ export function getXdGatewayModelAccessSnapshot(): {
 
 /** 新一轮 `/models` 未完成或失败后撤销负向证明，但保留 LKG 供 UI 展示。 */
 export function markXdGatewayModelAccessUnknown(): void {
+  if (!xdGatewayModelsAuthoritative) return;
   xdGatewayModelsAuthoritative = false;
+  // Keep the last model list, but withdraw any preview the send path can no longer honor.
+  if (xdGatewayModels.some(model => {
+    const agent = model.agents?.[0];
+    return agent !== undefined && isXdGatewaySilentSwitchTarget(model, agent);
+  })) {
+    markChanged();
+  }
 }
 
 /** 返回当前 active catalog 的单调递增修订号。 */

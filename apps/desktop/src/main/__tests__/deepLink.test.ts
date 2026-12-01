@@ -204,6 +204,11 @@ describe('chat invitation handoff', () => {
       expect(parseDeepLink(value)).toEqual({ type: 'chat-invite-malformed' });
     }
     expect(parseDeepLink('cindy://chat-invite')).toBeNull();
+    // A group's public address (server contract docs/chat-server-public-addresses.md) opens the same confirmation.
+    expect(parseDeepLink('cindy://public-group/cindy-feedback')).toEqual({ type: 'public-group', address: 'cindy-feedback' });
+    for (const value of ['cindy://public-group/Bad_Name', 'cindy://public-group/cindy/x', 'cindy://public-group/']) {
+      expect(parseDeepLink(value)).toEqual({ type: 'chat-invite-malformed' });
+    }
   });
   it('queues one malformed-link notice behind valid invitations without logging the link', () => {
     setDeepLinkMainWindow(null);

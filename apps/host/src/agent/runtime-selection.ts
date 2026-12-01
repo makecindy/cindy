@@ -148,6 +148,8 @@ interface HostPendingSwitchOptions {
   autoResume?: boolean;
   expectedPiModel?: string;
   assertPreparationCurrent?: () => void;
+  /** A scheduler-held lease is not recorded in the queue's AsyncLocalStorage. */
+  routeLockHeld?: true;
 }
 
 /** What the Host's runtime selection reads from the rest of the Host (main.ts binds it). */
@@ -325,6 +327,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   // The cleanup at a task's archive or delete (register.ts setSessionRuntimeCleanup), which
   // bindHostSessionRuntimeHooks installs: the task's runtime override and axes do not outlive it.
   const sessionRuntimeCleanup = createSessionRuntimeCleanup(explicitPorts<Parameters<typeof createSessionRuntimeCleanup>[0]>({
+    forgetPendingModelSelection: (sessionId) => pendingSwitches.forget(sessionId),
     clearDeferredCredentialSelection: sessionId => pendingCredentialSwitchService.clearDeferredSelection(sessionId),
     // The desktop stops a start still in progress on another computer; the Host starts no task on
     // another computer (send-preflight.ts refuses remote tasks), so none is ever waiting.
@@ -626,8 +629,9 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     sameOwner: () => boolean,
     assertTurnAdmission: () => void,
     run: (bindRehydrated: (session: Session) => void) => Promise<T>,
+    routeLockHeld?: true,
   ): Promise<T> {
-    return withSendToSessionLock(id, async () => {
+    const apply = async () => {
       // If admission changed while waiting for the lock, the live instance can
       // already belong to another owner. There is nothing from this call to undo.
       assertTurnAdmission();
@@ -697,7 +701,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         }
         throw error;
       }
-    });
+    };
+    return routeLockHeld ? apply() : withSendToSessionLock(id, apply);
   }
   async function applyPendingPick(
     sessionId: string,
@@ -736,7 +741,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
               assertSelectionCurrent: () => { check(); selectionOptions?.assertSelectionCurrent?.(); },
               beforeMutation: async () => { await selectionOptions?.beforeMutation?.(); check(); },
             });
-          }),
+          }, options?.routeLockHeld),
       }),
       closeSession: (...args) => { check(); return agentSwitchDeps.closeSession(...args); },
       applyAgentSwitchToDb: (...args) => { check(); return agentSwitchDeps.applyAgentSwitchToDb(...args); },
@@ -744,6 +749,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     try {
       await applyPendingAgentSwitchIfIdle(selectionDeps, sessionId, {
         signal: options?.signal, nextInputChars: options?.nextInputChars, expectedRevision, bootstrapAfterSwitch,
+        scheduled: options?.scheduled,
       });
     } catch (error) {
       if (!(error instanceof RuntimePluginControlError)) {
@@ -946,9 +952,13 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         throw error;
       }
     },
-    async applyPiImModelSelectionUnderLock(id, model, providerId, previousRoute, options) {
+    async applyPiImModelSelectionUnderLock(id, model, providerId, previousRoute, options?:
+      Parameters<ImRuntimePorts['sessionControl']['applyPiImModelSelectionUnderLock']>[4] & {
+        assertSelectionCurrent?: () => void;
+      }) {
       const result = await handleSetModel(id, model, providerId, undefined, undefined, {
         source: options?.source ?? 'user', sessionLockHeld: true, applyingUserSelectionOnSend: true,
+        assertSelectionCurrent: options?.assertSelectionCurrent,
         ...(previousRoute ? { previousPiRoute: previousRoute } : {}),
         ...(options?.refreshPiConfiguration ? { refreshPiConfiguration: true } : {}),
       });
@@ -996,6 +1006,12 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   return {
     imSessionControl,
     readSessionRuntimeProfiles,
+    readSessionRuntimeFallbackSettings: () => fallbackSettings.read(),
+    setSessionRuntimeForControl(input: Parameters<ReturnType<typeof createSessionControlRuntimeWriter>>[0], check: () => void) {
+      return writeTaskRuntime(input, captureRouteOwner(), check);
+    },
+    commitSessionPermissionModeForControl: (sessionId: string, mode: string, beforeMutation?: () => Promise<void>) =>
+      commitSessionPermissionMode(sessionId, mode, false, beforeMutation),
     assertReviewSettingsUnlocked,
     async applyPluginRoute(id: string, route: GhostModelRoute, assertVerdict: () => void, assertTurn: () => void) {
       const sameOwner = captureRouteOwner();
@@ -1104,6 +1120,28 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       const guard = createSharedTaskSettingGuard(undefined, String(params.sessionId), { admitted: false });
       const run = () => performSessionAgentSwitch(agentSwitchDeps, { ...params, assertSelectionCurrent: guard.admit });
       return typeof params.sessionId === 'string' && params.sessionId ? withSendToSessionLock(params.sessionId, run) : run();
+    },
+    /** The scheduler's direct bound send already holds the task's send lock. */
+    async prepareBoundScheduleForSend(sessionId: string, options: {
+      signal?: AbortSignal; modelOverride: boolean; assertCurrent(): void;
+    }) {
+      const profileSignal = deps.inputQueue.profileRouteStartupSignal();
+      const assertCurrent = () => {
+        options.assertCurrent();
+        options.signal?.throwIfAborted();
+        profileSignal.throwIfAborted();
+      };
+      assertCurrent();
+      if (pendingSwitches.get(sessionId)) {
+        // Land the choice under the current lease. The scheduler refreshes the
+        // session from the committed route and boots it before sending.
+        await applyPendingPick(sessionId, { scheduled: true, signal: options.signal, routeLockHeld: true },
+          assertCurrent, pendingSwitches.revision?.(sessionId));
+      }
+      // Desktop repairs a renamed model only when the schedule follows the task.
+      // Its before-send model-group evaluator skips scheduled input.
+      if (!options.modelOverride) await recoverRenamedSessionModelOnSend(sessionId, assertCurrent);
+      assertCurrent();
     },
     /**
      * The send transaction's landing of a picked model or engine, with the steps of the desktop's

@@ -320,6 +320,7 @@ function createDb(filename = ':memory:'): void {
       workspace_kind TEXT NOT NULL DEFAULT 'project',
       model TEXT NOT NULL DEFAULT 'claude-sonnet-4-6',
       scheduled_model_baseline TEXT,
+      pending_model_choice TEXT,
       effort TEXT NOT NULL DEFAULT 'high',
       permission_mode TEXT NOT NULL DEFAULT 'ask',
       status TEXT NOT NULL DEFAULT 'active',
@@ -551,8 +552,7 @@ const capabilityDeps = {
 const { list: findBotCapabilities, select: selectBotCapability } = createBotCapabilityService(capabilityDeps);
 
 beforeEach(async () => {
-  // 任务管理服务随本文件的导入链在加载时装上全局恢复钩子，它要求账号状态已就绪；本文件不测归档保留，
-  // 与 sessionsUpdate / sessionsRestoreIfArchived 一样先清空，免得 CI 并行负载下账号未就绪时恢复失败。
+  // 本文件不测归档保留，每个用例前显式清空全局恢复钩子以保持隔离。
   setSessionRestoreObserver(null);
   h.dbReady = true;
   setSessionOpeningModelAdmission(async body => body);
@@ -975,6 +975,41 @@ describe('Bot canonical Session lifecycle', () => {
           .resolves.toMatchObject({ name: 'Renamed' });
       }
     } finally { vi.mocked(control.validateTaskModel).mockResolvedValue(true); }
+  });
+
+  // 依据：用户把伙伴恢复为跟随全局默认（默认是可用模型组）时，主进程用存下的兜底模型做 validateTaskModel 导致保存失败。
+  // 覆盖缺口：botCanonicalSession 既有校验用例只测纯具体模型，未覆盖全局默认是带 modelGroup 的路由且兜底源已断开。
+  // 最小失败输入（db/unit）：全局默认带 modelGroup 且兜底供应商已断开，伙伴从独立模型切回 modelChainOverride: null。
+  it('allows following a global default model group when the group is usable despite a stale saved fallback', async () => {
+    await invoke('local-db:bots:create', { id: 'filo-group-follow', name: 'Filo' });
+    const control = await import('../../../maker-ipc/appDefaultModelControl.js');
+    const real = await vi.importActual<typeof control>('../../../maker-ipc/appDefaultModelControl.js');
+    vi.mocked(control.validateTaskModel).mockImplementation(real.validateTaskModel);
+    const staleDefault: BotModelRoute = {
+      harness: 'pi', providerId: 'xd', model: 'z-ai/glm-5.3-flash', effort: 'high', fastMode: false, modelGroup: 'buddy-default-group',
+    };
+    const livePick: BotModelRoute = {
+      harness: 'pi', providerId: 'xd', model: 'live-group-model', effort: 'high', fastMode: false, modelGroup: 'buddy-default-group',
+    };
+    try {
+      await invoke('local-db:bots:model-chain-settings-set', { modelChain: [staleDefault] });
+      h.providers[0]!.connected = false;
+      real.configureTaskModelGroupPreview(async (groupId) => (groupId === 'buddy-default-group' ? livePick : null));
+      await expect(invoke('local-db:bots:update', {
+        id: 'filo-group-follow',
+        capabilities: { modelChainOverride: null, modelOverride: null, modelChain: [staleDefault] },
+      })).resolves.toMatchObject({ capabilities: { modelChainOverride: null } });
+
+      real.configureTaskModelGroupPreview(async () => null);
+      await expect(invoke('local-db:bots:update', {
+        id: 'filo-group-follow',
+        capabilities: { modelChainOverride: [staleDefault] },
+      })).rejects.toThrow('Model route unavailable');
+    } finally {
+      real.configureTaskModelGroupPreview(null);
+      vi.mocked(control.validateTaskModel).mockResolvedValue(true);
+      await invoke('local-db:bots:model-chain-settings-reset', undefined);
+    }
   });
 
   it('validates a legacy location-only selection before persisting settings', async () => {
@@ -4677,6 +4712,29 @@ describe('Bot canonical Session lifecycle', () => {
       ).toBe(updated.currentVersion);
       expect(latestIdentity(created.id)).toBe(expected);
       expect(soul(created.id)).toBe(expected);
+    });
+
+    // §3.2 db/integration: restore through the fenced profile writer with a
+    // real ENOTDIR. A failed Home write must not cancel restoration or prevent
+    // opening the task; switching owners still rejects before deriving a version.
+    it('keeps a restored profile usable without Home I/O and still fences an owner change', async () => {
+      const id = 'unwritable-restored-home';
+      const dir = home(id);
+      mkdirSync(join(dir, '..'), { recursive: true });
+      writeFileSync(dir, 'a fixture file prevents creating a directory here');
+      const restored = await createBotProfile({ id, name: 'Restored fixture', identitySource: 'Cloud identity' },
+        { assertCurrent: () => {} });
+      expect(restored.identitySource).toBe('Cloud identity');
+      expect(await reconcileBotProfileFolder(id)).toBeNull();
+      expect(latestIdentity(id)).toBe('Cloud identity');
+      h.ownerBoundaryPending = true;
+      try {
+        await expect(reconcileBotProfileFolder(id)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        await expect(createBotProfile({ id: 'switching-profile', name: 'Switching fixture' }))
+          .rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: expect.stringContaining('账号正在切换，请稍后重试') });
+      } finally {
+        h.ownerBoundaryPending = false;
+      }
     });
 
     it('rebuilds the generated default SOUL on consecutive renames', async () => {

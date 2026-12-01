@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import { McpAppController } from '@cindy/maker-shared/mcp-app-controller';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import type { McpAppDocument, McpAppSandboxView } from '../../../shared/mcpApps.js';
+import { createOrcaCatalogAuthority } from '../../device-link/orcaCatalogAuthority.js';
 const state = vi.hoisted(() => ({
   next: 0,
   mounts: new Map<string, { caller: string; document: McpAppDocument; frame: (raw: unknown) => Promise<unknown>; dispose: () => void }>(),
@@ -41,6 +43,7 @@ function linkFixture(): { closeEpoch: (device: string) => number; close: (device
   const stopFilePeers = vi.fn();
   const deps = {
     openLinkCloseEpochs: new Map<string, number>(), openLinkInFlight: new Map(),
+    orcaCatalogAuthority: createOrcaCatalogAuthority({ readClient: () => null, targetAllowed: () => false }),
     remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
     invalidatePluginOauth: vi.fn(), transportTimeoutReopen: { cancel: vi.fn() },
     invalidateProviderMetadataContinuity: vi.fn(),
@@ -71,6 +74,27 @@ beforeEach(() => { state.mounts.clear(); state.next = 0; });
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe('Main-bound remote MCP App Views', () => {
+  // 2026-11-27: the same viewer may browse identifiers used on more than one host.
+  // Unit transport: an existing shared peer and a same-account peer both open via the bound device only.
+  it.each(['device-a', sharedTaskHostPeer('sharedTask', 'host')])('forwards a primary page and its subsequent calls to %s', async deviceId => {
+    const f = fixture();
+    f.invoke.mockImplementation(async (_device, _session, input, preSend) => {
+      preSend();
+      if (input.op === 'open-session') return { ...document, readyWhen: 'document-load' };
+      if (input.op === 'poll') return [];
+      return {};
+    });
+    const opened = await f.control({ op: 'open-session', openId: 'attempt' }, 'renderer:1', deviceId, 'page') as McpAppSandboxView;
+    expect(opened.readyWhen).toBe('document-load');
+    expect(state.mounts.get(opened.viewId)?.document.readyWhen).toBe('document-load');
+    expect(f.invoke).toHaveBeenCalledWith(deviceId, 'page', expect.objectContaining({ op: 'open-session' }), expect.any(Function), expect.anything());
+    await state.mounts.get(opened.viewId)!.frame({ op: 'message', message: { jsonrpc: '2.0', method: 'tools/list', id: 1 } });
+    expect(f.invoke).toHaveBeenLastCalledWith(deviceId, 'page', expect.objectContaining({ op: 'message', viewId: document.viewId }), expect.any(Function));
+    await expect(f.control({ op: 'teardown', viewId: opened.viewId }, 'renderer:1', 'other', 'page')).rejects.toThrow('MCP_APP_VIEW_UNAVAILABLE');
+    await f.control({ op: 'teardown', viewId: opened.viewId }, 'renderer:1', deviceId, 'page');
+    expect(state.mounts.has(opened.viewId)).toBe(false);
+  });
+
   it.each(['sleeping', 'in-flight failure', 'in-flight success'])(
     'never reconnects an explicitly closed View after a %s poll, including later frame calls and cleanup', async (stage) => {
       const f = fixture();

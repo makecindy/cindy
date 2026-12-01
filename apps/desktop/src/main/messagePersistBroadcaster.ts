@@ -35,7 +35,12 @@ import { readTaskResultsForReply } from './botTaskReplyResults.js';
  * 事件循环。调用方需保证"先 broadcastToAllWindows 再让本模块入队落库"。
  */
 
-import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
+import {
+  normalizeAskQuestionResponder,
+  normalizeAskSkippedKeys,
+  parseOutputLimitDetails,
+  type OutputLimitDetails,
+} from '@cindy/maker-shared';
 
 import { createId } from '@paralleldrive/cuid2';
 import type {
@@ -2468,7 +2473,39 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
     if (kind === 'ask_user_question') {
       const answers = (decision.answers as Record<string, string> | undefined) ?? {};
-      const cancelled = decision.dismissed === true;
+      const skippedKeys = normalizeAskSkippedKeys(decision.skippedKeys);
+      const answeredBy = normalizeAskQuestionResponder(decision.answeredBy);
+      const rawImages = Array.isArray(decision.attachments) ? decision.attachments : [];
+      const hasExplicitAnswerKeys = Object.keys(answers).length > 0;
+      const cancelled =
+        decision.dismissed === true ||
+        (!hasExplicitAnswerKeys && !skippedKeys?.length && rawImages.length === 0);
+      const images = cancelled
+        ? []
+        : rawImages.flatMap((entry) => {
+            if (!entry || typeof entry !== 'object') return [];
+            const item = entry as Record<string, unknown>;
+            const url = typeof item.url === 'string' && item.url ? item.url : '';
+            const mimeType = typeof item.mimeType === 'string' && item.mimeType ? item.mimeType : '';
+            if (!url || !mimeType) return [];
+            const originalName = typeof item.originalName === 'string' && item.originalName
+              ? item.originalName
+              : typeof item.name === 'string' && item.name
+                ? item.name
+                : undefined;
+            const annotationSourceUrl = typeof item.annotationSourceUrl === 'string' && item.annotationSourceUrl
+              ? item.annotationSourceUrl
+              : undefined;
+            const annotationStrokes = annotationSourceUrl && Array.isArray(item.annotationStrokes) && item.annotationStrokes.length > 0
+              ? item.annotationStrokes
+              : undefined;
+            return [{
+              url,
+              mimeType,
+              ...(originalName ? { originalName } : {}),
+              ...(annotationSourceUrl && annotationStrokes ? { annotationSourceUrl, annotationStrokes } : {}),
+            }];
+          });
       // Match the harness clarification projection, including an empty answer.
       const lines = Object.entries(answers)
         .filter(([, answer]) => typeof answer === 'string' && answer.trim())
@@ -2483,8 +2520,11 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
             requestId,
             questions: request.questions ?? [],
             status: cancelled ? 'cancelled' : 'answered',
-        ...(cancelled && typeof decision.withdrawalReason === 'string' ? { withdrawalReason: decision.withdrawalReason } : {}),
+            ...(cancelled && typeof decision.withdrawalReason === 'string' ? { withdrawalReason: decision.withdrawalReason } : {}),
             answers,
+            ...(!cancelled && skippedKeys?.length ? { skippedKeys } : {}),
+            ...(!cancelled && answeredBy ? { answeredBy } : {}),
+            ...(images.length ? { images } : {}),
           },
           {
             acceptedAt,
