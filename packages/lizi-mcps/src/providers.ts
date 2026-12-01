@@ -13,7 +13,7 @@ import type {
   MemoryMcpDeps,
   LspMcpDeps,
 } from './types.js';
-import { createFeishuBotMcpServer } from './cindy_feishuBotMcpServer.js';
+import { createFeishuBotMcpServer, createFeishuCardOnlyMcpServer } from './cindy_feishuBotMcpServer.js';
 import { createWechatMcpServer } from './cindy_wechatMcpServer.js';
 import { createSlackMcpGatewayServer } from './cindy_slackMcpServer.js';
 import { createSchedulerMcpServer } from './cindy_schedulerMcpServer.js';
@@ -40,6 +40,8 @@ export interface CreateLiziMcpProvidersOptions {
   /** Local desktop computer-use tools backed by a host-managed external driver. */
   computer?: ComputerMcpDeps;
   feishuBot?: FeishuBotMcpHostDeps;
+  feishuTaskCard?: NonNullable<FeishuBotMcpHostDeps['taskCard']>;
+  feishuTaskCardEnabled?: () => boolean;
   wechatBot?: WechatBotMcpHostDeps;
   /**
    * cindy_slack: Slack 网关工具(经 hook 通道由 slack-hook-server 以托管
@@ -240,6 +242,7 @@ export function createLiziMcpProviders(
         type: 'sdk',
         name: 'cindy_feishu_bot',
         instance: createFeishuBotMcpServer({
+          ...(opts.feishuBot!.taskCard ? { taskCard: input => opts.feishuBot!.taskCard!(input, resolveLiziMcpSessionContext(ctx)) } : {}),
           // 每个 host dep 都带上当前 tool-call 的 session:宿主据此选出这一轮真正要
           // 出站的 bot(个人设置页那份,或触发本轮的伙伴自有连接)。
           getChatId: async () => {
@@ -269,6 +272,14 @@ export function createLiziMcpProviders(
         }),
       }),
     });
+  }
+
+  if (!opts.feishuBot && opts.feishuTaskCard && selected(enabled, 'cindy_feishu_bot')) {
+    const run = opts.feishuTaskCard;
+    providers.push({ name: 'cindy_feishu_bot', isEnabled: opts.feishuTaskCardEnabled, toClaudeSdkConfig: ctx => ({
+      type: 'sdk', name: 'cindy_feishu_bot', instance: createFeishuCardOnlyMcpServer(
+        input => run(input, resolveLiziMcpSessionContext(ctx))),
+    }) });
   }
 
   if (opts.wechatBot && selected(enabled, 'cindy_wechat')) {

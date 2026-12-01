@@ -479,6 +479,12 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     return () => feishuEvents.off('message', handler);
   }
 
+  onTaskCardAction(handler: (event: import('./taskCardAction.js').FeishuTaskCardAction) => void): () => void {
+    const bus = this.scope.events;
+    bus.on('taskCard', handler);
+    return () => { bus.off('taskCard', handler); };
+  }
+
   onCardAction(handler: (e: IMCardActionEvent) => void): () => void {
     feishuEvents.on('cardAction', handler);
     return () => feishuEvents.off('cardAction', handler);
@@ -983,6 +989,10 @@ export class FeishuIM extends BaseIM implements ChannelIM {
   }
 
   /** 当前连接的 bot app_id(未连接为 null)。 */
+  cardBindingGeneration(create = false): string | null {
+    return storage.cardBindingGeneration(create);
+  }
+
   getBotAppId(): string | null {
     return wsClient.getCurrentBotAppId();
   }

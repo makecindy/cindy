@@ -1,6 +1,5 @@
 import { isCompanionShadowed } from '../companion-cloud/homes';
-import { createHash } from 'node:crypto';
-import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
+import { officialCompanionLane } from './officialCompanionLane.js';
 import { eq } from 'drizzle-orm';
 import { getDbClient } from '../localDb/client/current';
 import { botProfiles, sessions } from '../localDb/schema';
@@ -15,10 +14,6 @@ export async function requireXCompanion(botId: string): Promise<void> {
   if (profile?.status !== 'active' || isCompanionShadowed(botId)) throwIpcError('INVALID_PARAMS', 'Companion is unavailable');
 }
 
-const OFFICIAL_COMPANION_LABEL: Record<string, string> = {
-  x: 'X', slack: 'Slack', telegram: 'Telegram', feishu: '飞书', discord: 'Discord',
-};
-
 /**
  * 官方渠道交给伙伴时这条外部会话落进伙伴的哪条隐藏专线。官方机器人只把已绑定主人本人的消息派到
  * 这台电脑(群里谁 @ 就派给谁自己的电脑), 所以这里都是主人的轮次; 每个外部会话(私聊 / 群 / 话题 /
@@ -29,9 +24,8 @@ export async function resolveOfficialCompanionTarget(provider: string, botId: st
   await requireXCompanion(botId);
   assertAccount();
   // Hash the full transport key (including its principal/thread scope), not a truncated id.
-  const key = createHash('sha256').update(externalKey).digest('hex');
-  const title = formatTaskTopicTitle(subject, OFFICIAL_COMPANION_LABEL[provider] ?? provider);
-  const lane = await ensureBotChannelLaneSession({ botId, routeKey: `im:${provider}:official:${key}`, title });
+  const { routeKey, title } = officialCompanionLane(provider, externalKey, subject);
+  const lane = await ensureBotChannelLaneSession({ botId, routeKey, title });
   if (!lane.ok) throw new Error(lane.message);
   assertAccount();
   const [row] = await getDbClient().drizzle.select({ workingDir: sessions.workingDir })

@@ -1,0 +1,117 @@
+{
+  "feature": "feishu-cards-v1",
+  "frames": [
+    {
+      "v": 1,
+      "type": "feishu.card.request",
+      "id": "frame-1",
+      "ts": 1800000000000,
+      "payload": {
+        "requestId": "dispatch-1",
+        "cardId": "card-1",
+        "revision": 1,
+        "operationId": "op-1",
+        "op": "create",
+        "card": {
+          "title": {
+            "text": "选择",
+            "i18n": {
+              "en_us": "Choose"
+            }
+          },
+          "forms": [
+            {
+              "name": "details",
+              "fields": [
+                {
+                  "name": "note",
+                  "type": "input",
+                  "label": "备注",
+                  "required": true
+                },
+                {
+                  "name": "teams",
+                  "type": "multiSelect",
+                  "label": "小组",
+                  "options": [
+                    {
+                      "value": "a",
+                      "label": "A"
+                    },
+                    {
+                      "value": "b",
+                      "label": "B"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "actions": [
+            {
+              "name": "save",
+              "label": "提交",
+              "form": "details",
+              "mode": "once"
+            },
+            {
+              "name": "refresh",
+              "label": "刷新",
+              "mode": "repeat"
+            }
+          ]
+        },
+        "expiresAt": 1893456000000
+      }
+    },
+    {
+      "v": 1,
+      "type": "feishu.card.result",
+      "id": "frame-2",
+      "ts": 1800000000000,
+      "payload": {
+        "requestId": "dispatch-1",
+        "cardId": "card-1",
+        "revision": 1,
+        "operationId": "op-1",
+        "ok": true
+      }
+    },
+    {
+      "v": 1,
+      "type": "feishu.card.submit",
+      "id": "frame-3",
+      "ts": 1800000000000,
+      "payload": {
+        "requestId": "dispatch-1",
+        "cardId": "card-1",
+        "revision": 1,
+        "bindingId": "binding-1",
+        "scopeId": "cli_example",
+        "actorOpenId": "ou_example",
+        "submissionId": "submission-1",
+        "action": "save",
+        "fields": {
+          "note": "确认",
+          "teams": [
+            "a",
+            "b"
+          ]
+        }
+      }
+    },
+    {
+      "v": 1,
+      "type": "feishu.card.receipt",
+      "id": "frame-4",
+      "ts": 1800000000000,
+      "payload": {
+        "requestId": "dispatch-1",
+        "cardId": "card-1",
+        "revision": 1,
+        "submissionId": "submission-1",
+        "status": "accepted"
+      }
+    }
+  ]
+}

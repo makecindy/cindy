@@ -1,3 +1,4 @@
+import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
 // Must stay first: removes inherited Anthropic credentials before other modules load.
 import './boot-env.js';
 // Second: keeps unreadable user settings files instead of deleting them.
@@ -1163,6 +1164,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const confirmations = createHostConfirmations({ current: toolOwnerCurrent });
   hostConfirmations = confirmations;
   hostTools = profileServices.tools({ profileDir: dataDir, ownerId,
+    hasFeishuConnection: () => telegram?.hasFeishuConnection() === true,
     sessionControl: hostSessionControl,
     groupTasks: createHostGroupTaskTool({
       activeInput: inputQueue.activeGroupInput, provenance: inputQueue.acceptedInputProvenance,
@@ -1522,6 +1524,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       profileDir: dataDir, ownerId, credentials, owner: telegramOwner,
       ownerRoot: ownerScopedPath(dataDir, ownerId), maker: telegramGraph.maker, input: inputQueue,
       selection: runtimeSelection, autoReview: telegramGraph.autoReview, interactions,
+      feishuCompanions: hostFeishuCompanionPorts(() => companionAssembly, id => taskRestore.restoreArchivedSessionForSend(id)),
       isCurrent: telegramCurrent,
       assertWritable() {
         const held = inputQueue.profileHoldReason();

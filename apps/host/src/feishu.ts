@@ -106,6 +106,7 @@ export function createHostFeishu(ports: HostFeishuPorts) {
     };
   };
   return {
+    isConnected: () => available() && im.getStatus().kind === 'connected',
     start: () => lifecycle.start(),
     pause: () => lifecycle.stop(),
     async close() {

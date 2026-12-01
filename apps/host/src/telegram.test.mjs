@@ -383,6 +383,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
       getOwnerOpenId: () => configured() ? 'ou_feishu_owner' : null,
       onMessage(callback) { feishuMessage = callback; return () => { if (feishuMessage === callback) feishuMessage = null; }; },
       onCardAction() { return () => {}; },
+      onTaskCardAction() { return () => {}; },
       onStatusChange() { return () => {}; },
       async getChatName() { return null; },
       async fetchChatHistoryPage() {

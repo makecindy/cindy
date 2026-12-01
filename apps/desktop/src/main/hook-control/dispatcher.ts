@@ -1,3 +1,4 @@
+import type { CardCaller } from '../im/feishu/taskCards.js';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { imChannelDisplayName } from '../../shared/imMessageSource.js';
@@ -209,6 +210,7 @@ export interface HookContinuationWatchRequest {
 }
 
 export interface HookRunRequest {
+  feishuCardCaller?: CardCaller;
   /** Host-resolved companion channel lane; never accepted from the wire. */
   companionBotId?: string;
   /** Only the execution host can prove that this input created the title it may replace. */
@@ -501,6 +503,7 @@ export interface HookDispatcher {
     connectionId: string,
     payload: TaskDispatchPayload,
     send: (m: HookMessage) => boolean,
+    feishuCardCaller?: CardCaller,
   ): void;
   /**
    * 连接握手完成(welcome)后调用: 更新发送函数并补发离线期间积压的 turn.end。
@@ -2948,6 +2951,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     connectionId: string,
     payload: TaskDispatchPayload,
     send: (m: HookMessage) => boolean,
+    feishuCardCaller?: CardCaller,
   ): void {
     if (!accountActive) return;
     const admittedGeneration = accountGeneration;
@@ -3130,6 +3134,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             }),
             ...(source ? { source } : {}),
             ...(payload.source?.userText !== undefined ? { userText: payload.source.userText } : {}),
+            ...(feishuCardCaller ? { feishuCardCaller } : {}),
             ...(autoReviewReplyTarget ? { autoReviewReplyTarget } : {}),
             ...(groupHistoryAccess ? { groupHistoryAccess } : {}),
           },

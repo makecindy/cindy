@@ -1,3 +1,4 @@
+import { isHostFeishuCompanionLane } from '../feishu-companion-routes.js';
 import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
@@ -80,7 +81,7 @@ export function createHostCompanionStart(ports: {
   async function prepare(id: string, opts: CreateSessionOptions) {
     const owner = getCurrentDbClientSnapshot();
     if (!owner) return null;
-    const [row] = await owner.client.drizzle.select({ botId: botSessionLinks.botId, role: botSessionLinks.role, source: sessions.source })
+    const [row] = await owner.client.drizzle.select({ botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey, source: sessions.source })
       .from(sessions).leftJoin(botSessionLinks, and(eq(sessions.id, botSessionLinks.sessionId), isNull(botSessionLinks.archivedAt)))
       .where(eq(sessions.id, id)).limit(1);
     if (!row || (!row.botId && row.source !== 'bot')) return null;
@@ -88,7 +89,7 @@ export function createHostCompanionStart(ports: {
     const groupAccess = row.role === 'group' ? ports.groupLaneAdmission?.(id) : undefined;
     const check = () => {
       if (getCurrentDbClientSnapshot() !== owner || !botId || row.source !== 'bot'
-        || (!groupAccess && (row.role !== 'canonical' || !ports.authority(botId))))
+        || (!groupAccess && (!isHostFeishuCompanionLane(row) || !ports.authority(botId))))
         throwIpcError('PRECONDITION_FAILED', 'Companion home is unavailable');
       groupAccess?.();
     };

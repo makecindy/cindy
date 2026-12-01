@@ -121,6 +121,27 @@ test('Node provider assembly uses installation authority without supplementary c
   } finally { disconnect(); confirmations.close(); service.close(); clearCurrentDbClient(database); }
 });
 
+// Unit: Task assembly reads the live Feishu connection for each provider selection.
+// Starting the Host before the bot connects must not freeze availability for later tasks.
+test('Host exposes card tools only while this owner has a Feishu connection', () => {
+  let connected = false;
+  let current = true;
+  const service = createHostToolService({ profileDir: '/fixture', ownerId: 'owner',
+    current: () => current, hasFeishuConnection: () => connected,
+    owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }), getGhost: () => null,
+    getSession: () => undefined, confirmations: createHostConfirmations({ current: () => current }), t: key => key,
+  });
+  const card = service.providers.find(provider => provider.name === 'cindy_feishu_bot');
+  const enabled = () => card.isEnabled({ agentKind: 'pi', workingDir: '' });
+  try {
+    assert.equal(enabled(), false);
+    connected = true;
+    assert.equal(enabled(), true);
+    current = false;
+    assert.equal(enabled(), false);
+  } finally { service.close(); }
+});
+
 // Unit: a headless plugin must read the owner's existing tasks through the
 // production helper provider, not a plugin-only list or a fabricated Session.
 // The minimal failure is one approved history group and one persisted task.

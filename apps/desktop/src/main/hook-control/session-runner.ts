@@ -1,3 +1,4 @@
+import { beginOfficialCardTurn } from './taskCards.js';
 /**
  * hook-control/session-runner.ts
  * ---------------------------------------------------------------------------
@@ -1530,8 +1531,11 @@ export function createMakerHookSessionRunner(
         };
       };
       /** 单次 attempt 结束时的资源回收（过载重试前复用，保留 headlessTurn.closed = false 以便下一轮重新登记）。 */
+      let releaseFeishuCards: (() => void) | undefined;
       let releaseXCompanionScope: (() => void) | undefined;
       const releaseAttemptResources = (): void => {
+        releaseFeishuCards?.();
+        releaseFeishuCards = undefined;
         releaseXCompanionScope?.();
         releaseXCompanionScope = undefined;
         headlessTurn.release?.();
@@ -1894,6 +1898,7 @@ export function createMakerHookSessionRunner(
           )
         : undefined;
       const bindAttemptProviderHooks = (): void => {
+        if (req.source?.im === 'feishu') releaseFeishuCards = beginOfficialCardTurn(session.id, session.instanceId, req.feishuCardCaller);
         if (req.onRuntimeRecovery) bindRuntimeRecoveryNotice(session, async (text) => {
           if (readImRuntimePorts().maker().getSession(session.id) !== session) return false;
           return req.onRuntimeRecovery!(text);

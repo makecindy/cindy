@@ -49,6 +49,7 @@ export interface TelegramToolScope {
 /** MCP 侧用到的 FeishuIM 子集(结构类型, 测试可用假对象); 与 @cindy/mcps 的 FeishuBotLaneTransport 对齐。 */
 export type FeishuToolTransport = Pick<
   FeishuIM,
+  | 'cardBindingGeneration'
   | 'getService'
   | 'getBotAppId'
   | 'getOwnerOpenId'
@@ -69,6 +70,7 @@ export type FeishuToolTransport = Pick<
 >;
 
 export interface FeishuToolScope {
+  respondent?: string;
   channel: 'feishu';
   im: FeishuToolTransport;
   /** 连接 id(个人 bot 为 app_id; 伙伴连接为连接 id)。 */

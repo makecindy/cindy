@@ -19,7 +19,10 @@ import type {
 import type { FeishuStatusUpdate } from './internal-types.js';
 import { getScope } from './moduleScope.js';
 
+import type { FeishuTaskCardAction } from './taskCardAction.js';
+
 export interface FeishuChannelEvents {
+  taskCard: (event: FeishuTaskCardAction) => void;
   // Internal status (broadcast to renderer via IPC).
   status: (update: FeishuStatusUpdate) => void;
   conflict: (payload: { appId: string }) => void;
