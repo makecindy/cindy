@@ -337,7 +337,9 @@
     "projectActions": {
       "newTask": "新增任務",
       "allTasks": "全部任務",
-      "search": "搜尋"
+      "search": "搜尋",
+      "archiveAll": "封存全部任務",
+      "unarchiveAll": "還原全部已封存任務"
     },
     "taskSuggestions": {
       "connected": "電腦已連線",
@@ -691,6 +693,31 @@
       "nextRunDays": "{{count}} 天後執行",
       "imminent": "即將執行",
       "stopped": "已停止"
+    },
+    "projectArchive": {
+      "manageSection": "專案管理",
+      "projectTitle": "封存「{{name}}」下的所有任務？",
+      "archiveTitle": "封存全部任務？",
+      "unarchiveTitle": "取消歸檔全部任務",
+      "archiveConfirm": "歸檔全部",
+      "unarchiveConfirm": "全部取消歸檔",
+      "archiveDescription": "將封存「{{name}}」下 {{count}} 個任務，封存後將從列表移除。",
+      "archiveDescriptionWithSkip": "將封存「{{name}}」下 {{count}} 個任務，{{skip}}會保留。",
+      "unarchiveDescription": "將恢復該專案下 {{count}} 個已歸檔任務。恢復後將從「已歸檔」列表移除，並回到「活躍」列表。",
+      "skipRunning": "{{count}} 個執行中",
+      "skipPinned": "{{count}} 個已置頂",
+      "skipAttached": "{{count}} 個已綁定 IM",
+      "skipSeparator": "、",
+      "dirtyWorktreeWarning": "其中 {{count}} 個 worktree 有未提交改動，封存時會先保存更改快照再回收目錄。",
+      "allPinnedOrRunning": "該專案下任務全部已置頂或在執行中，無可歸檔項",
+      "allPinned": "該專案下任務全部已置頂，不會歸檔",
+      "allRunning": "該專案下所有任務都在執行中，請先停止後再歸檔",
+      "archiveEmpty": "該專案下沒有可歸檔的任務",
+      "unarchiveEmpty": "該專案下沒有可取消歸檔的任務",
+      "archivePartialFailure": "已歸檔 {{ok}} 個，{{fail}} 個失敗，請重試",
+      "unarchivePartialFailure": "已恢復 {{ok}} 個，{{fail}} 個失敗，請重試",
+      "previewFailed": "讀取專案任務失敗，請稍後重試。",
+      "unsupported": "這台電腦上的 Cindy 版本暫不支援整專案封存，請先更新電腦端。"
     }
   },
   "detail": {

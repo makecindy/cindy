@@ -3,7 +3,7 @@ import { ProjectPickerIcon } from './ProjectPickerIcon';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { NativeErrorNotice } from '@/components/NativeErrorNotice.ios';
 import { Button, Image, Picker, ProgressView, RNHostView, Text, Toggle } from '@expo/ui/swift-ui';
-import { disabled, font, foregroundStyle, frame, pickerStyle, tag, tint } from '@expo/ui/swift-ui/modifiers';
+import { disabled, font, foregroundStyle, frame, onLongPressGesture, pickerStyle, tag, tint } from '@expo/ui/swift-ui/modifiers';
 import { useTranslation } from 'react-i18next';
 import { workspacePathsEqual } from './workspaceSelection';
 import { iconSize, useTheme } from '@/theme';
@@ -60,14 +60,36 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
             onPress={p.onDialogue} testID="newSession.workspaceDialogueOption" />
         </Section>
         {p.workspaces.length ? <Section>
-          {p.workspaces.map(workspace => <ComposerNativeRow key={workspace.workingDir}
-            title={workspace.title} subtitle={workspace.workingDir} leading={<RNHostView matchContents>
-              <View style={{ width: 24, height: 24 }}>
-                <ProjectPickerIcon deviceId={p.selectedDeviceId} workingDir={workspace.workingDir} title={workspace.title} />
-              </View>
-            </RNHostView>}
-            selected={p.workspaceKind === 'project' && workspacePathsEqual(p.workingDir, workspace.workingDir)}
-            disabled={workspaceUnavailable || workspace.disabled} onPress={() => p.onProject(workspace.workingDir)} testID="newSession.workspaceProjectOption" />)}
+          {p.workspaces.map(workspace => {
+            const canRemove = Boolean(workspace.removable && p.onRemoveWorkspace);
+            const missingDir = workspace.exists === false;
+            return (
+              <ComposerNativeRow key={workspace.workingDir}
+                title={workspace.title}
+                subtitle={missingDir ? `${t('session.new.recentDirMissing')} · ${workspace.workingDir}` : workspace.workingDir}
+                leading={<RNHostView matchContents>
+                  <View style={{ width: 24, height: 24 }}>
+                    <ProjectPickerIcon deviceId={p.selectedDeviceId} workingDir={workspace.workingDir} title={workspace.title} />
+                  </View>
+                </RNHostView>}
+                accessory={canRemove && missingDir ? (
+                  <Button
+                    onPress={() => p.onRemoveWorkspace?.(workspace.workingDir)}
+                    modifiers={[disabled(workspaceUnavailable)]}
+                    testID="newSession.workspaceProjectRemove"
+                  >
+                    <Image systemName="xmark.circle" size={iconSize.sm} />
+                  </Button>
+                ) : undefined}
+                modifiers={canRemove && !missingDir ? [
+                  onLongPressGesture(() => {
+                    if (!workspaceUnavailable) p.onRemoveWorkspace?.(workspace.workingDir);
+                  }),
+                ] : undefined}
+                selected={p.workspaceKind === 'project' && workspacePathsEqual(p.workingDir, workspace.workingDir)}
+                disabled={workspaceUnavailable || workspace.disabled} onPress={() => p.onProject(workspace.workingDir)} testID="newSession.workspaceProjectOption" />
+            );
+          })}
         </Section> : null}
         <Section>
           <ComposerNativeRow title={p.browseLabel ?? t('session.new.chooseOtherFolder')} leading={icon('folder.badge.plus')}

@@ -337,7 +337,9 @@
     "projectActions": {
       "newTask": "新しいタスク",
       "allTasks": "すべてのタスク",
-      "search": "検索"
+      "search": "検索",
+      "archiveAll": "すべてのタスクをアーカイブ",
+      "unarchiveAll": "アーカイブ済みタスクをすべて復元"
     },
     "taskSuggestions": {
       "connected": "コンピューターに接続済み",
@@ -691,6 +693,31 @@
       "nextRunDays": "{{count}} 日後に実行",
       "imminent": "まもなく実行",
       "stopped": "停止中"
+    },
+    "projectArchive": {
+      "manageSection": "プロジェクト管理",
+      "projectTitle": "「{{name}}」のすべてのタスクをアーカイブしますか？",
+      "archiveTitle": "すべてのタスクをアーカイブしますか？",
+      "unarchiveTitle": "すべてのセッションのアーカイブを解除",
+      "archiveConfirm": "すべてアーカイブ",
+      "unarchiveConfirm": "すべてアーカイブ解除",
+      "archiveDescription": "「{{name}}」の {{count}} 件のタスクをアーカイブします。",
+      "archiveDescriptionWithSkip": "「{{name}}」の {{count}} 件のタスクをアーカイブします（{{skip}}は残ります）。",
+      "unarchiveDescription": "このプロジェクトのアーカイブ済みセッション {{count}} 件を復元します。復元後は「アーカイブ済み」リストから消え、「アクティブ」リストに戻ります。",
+      "skipRunning": "実行中の {{count}} 件",
+      "skipPinned": "ピン留め済みの {{count}} 件",
+      "skipAttached": "{{count}} 件が IM 連携中",
+      "skipSeparator": "、",
+      "dirtyWorktreeWarning": "{{count}} 件の worktree に未コミットの変更があります。アーカイブ時にスナップショットを保存して回収します。",
+      "allPinnedOrRunning": "このプロジェクトのセッションはすべてピン留めまたは実行中で、アーカイブできる項目がありません",
+      "allPinned": "このプロジェクトのセッションはすべてピン留めされており、アーカイブされません",
+      "allRunning": "このプロジェクトのすべてのセッションが実行中です。停止してからアーカイブしてください",
+      "archiveEmpty": "このプロジェクトにはアーカイブできるセッションがありません",
+      "unarchiveEmpty": "このプロジェクトにはアーカイブを解除できるセッションがありません",
+      "archivePartialFailure": "{{ok}} 件アーカイブ、{{fail}} 件失敗。再試行してください",
+      "unarchivePartialFailure": "{{ok}} 件を復元、{{fail}} 件が失敗しました。再試行してください",
+      "previewFailed": "プロジェクトタスクの取得に失敗しました。再試行してください。",
+      "unsupported": "このコンピュータの Cindy はプロジェクト一括アーカイブに未対応です。最新版へ更新してください。"
     }
   },
   "detail": {

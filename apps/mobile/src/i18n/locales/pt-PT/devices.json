@@ -340,7 +340,9 @@
     "projectActions": {
       "newTask": "Nova tarefa",
       "allTasks": "Todas as tarefas",
-      "search": "Pesquisar"
+      "search": "Pesquisar",
+      "archiveAll": "Arquivar todas as tarefas",
+      "unarchiveAll": "Restaurar todas as tarefas arquivadas"
     },
     "taskSuggestions": {
       "connected": "Computador ligado",
@@ -695,6 +697,31 @@
       "nextRunDays": "Executa dentro de {{count}} d",
       "imminent": "Executa em breve",
       "stopped": "Parada"
+    },
+    "projectArchive": {
+      "manageSection": "Gestão do projeto",
+      "projectTitle": "Arquivar todas as tarefas de «{{name}}»?",
+      "archiveTitle": "Arquivar todas as tarefas?",
+      "unarchiveTitle": "Restaurar todas as sessões arquivadas",
+      "archiveConfirm": "Arquivar todas",
+      "unarchiveConfirm": "Restaurar todas",
+      "archiveDescription": "Arquivar {{count}} tarefas em «{{name}}».",
+      "archiveDescriptionWithSkip": "Arquivar {{count}} tarefas em «{{name}}» ({{skip}} serão mantidas).",
+      "unarchiveDescription": "Restaurar {{count}} sessões arquivadas deste projeto? Sairão da lista Arquivadas e voltarão a Ativas.",
+      "skipRunning": "{{count}} em execução",
+      "skipPinned": "{{count}} fixadas",
+      "skipAttached": "{{count}} ligadas a IM",
+      "skipSeparator": ", ",
+      "dirtyWorktreeWarning": "{{count}} worktree(s) têm alterações por submeter que serão guardadas como instantâneo ao arquivar.",
+      "allPinnedOrRunning": "Todas as sessões deste projeto estão fixadas ou em execução. Nada para arquivar.",
+      "allPinned": "Todas as sessões deste projeto estão fixadas. Nenhuma será arquivada.",
+      "allRunning": "Todas as sessões deste projeto estão em execução. Pare-as antes de arquivar.",
+      "archiveEmpty": "Não há sessões para arquivar neste projeto",
+      "unarchiveEmpty": "Não há sessões arquivadas para restaurar neste projeto",
+      "archivePartialFailure": "{{ok}} arquivadas, {{fail}} falharam. Tente novamente.",
+      "unarchivePartialFailure": "{{ok}} restauradas, {{fail}} falharam. Tente novamente.",
+      "previewFailed": "Falha ao consultar as tarefas do projeto. Tente novamente.",
+      "unsupported": "Este computador precisa de uma versão mais recente do Cindy para arquivar projetos inteiros."
     }
   },
   "detail": {

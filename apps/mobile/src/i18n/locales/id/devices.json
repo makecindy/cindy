@@ -337,7 +337,9 @@
     "projectActions": {
       "newTask": "Sesi baru",
       "allTasks": "Semua sesi",
-      "search": "Cari"
+      "search": "Cari",
+      "archiveAll": "Arsipkan semua tugas",
+      "unarchiveAll": "Pulihkan semua tugas terarsip"
     },
     "taskSuggestions": {
       "connected": "Komputer terhubung",
@@ -689,6 +691,31 @@
       "nextRunDays": "Dalam {{count}} hari",
       "imminent": "Segera berjalan",
       "stopped": "Dihentikan"
+    },
+    "projectArchive": {
+      "manageSection": "Pengelolaan proyek",
+      "projectTitle": "Arsipkan semua tugas di “{{name}}”?",
+      "archiveTitle": "Arsipkan semua tugas?",
+      "unarchiveTitle": "Pulihkan semua tugas terarsip",
+      "archiveConfirm": "Arsipkan semua",
+      "unarchiveConfirm": "Pulihkan semua",
+      "archiveDescription": "Arsipkan {{count}} tugas di “{{name}}”. Tugas akan dihapus dari daftar.",
+      "archiveDescriptionWithSkip": "Arsipkan {{count}} tugas di “{{name}}” ({{skip}} akan tetap dipertahankan).",
+      "unarchiveDescription": "Pulihkan {{count}} tugas terarsip di proyek ini? Tugas akan keluar dari daftar Arsip dan kembali ke Aktif.",
+      "skipRunning": "{{count}} sedang berjalan",
+      "skipPinned": "{{count}} disematkan",
+      "skipAttached": "{{count}} terhubung ke IM",
+      "skipSeparator": ", ",
+      "dirtyWorktreeWarning": "{{count}} worktree memiliki perubahan yang belum di-commit dan akan disimpan sebagai snapshot saat diarsipkan.",
+      "allPinnedOrRunning": "Semua tugas di proyek ini disematkan atau sedang berjalan, tidak ada yang dapat diarsipkan",
+      "allPinned": "Semua tugas di proyek ini disematkan, tidak ada yang akan diarsipkan",
+      "allRunning": "Semua tugas di proyek ini sedang berjalan. Hentikan terlebih dahulu sebelum mengarsipkan.",
+      "archiveEmpty": "Tidak ada tugas untuk diarsipkan di proyek ini",
+      "unarchiveEmpty": "Tidak ada tugas terarsip untuk dipulihkan di proyek ini",
+      "archivePartialFailure": "{{ok}} diarsipkan, {{fail}} gagal. Coba lagi.",
+      "unarchivePartialFailure": "{{ok}} dipulihkan, {{fail}} gagal. Coba lagi.",
+      "previewFailed": "Gagal memeriksa tugas proyek. Coba lagi.",
+      "unsupported": "Komputer ini memerlukan Cindy versi lebih baru untuk mengarsipkan seluruh proyek."
     }
   },
   "detail": {

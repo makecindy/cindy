@@ -9,7 +9,8 @@ export interface NewTaskSelectionSheetProps {
   busy: boolean;
   devices: readonly { deviceId: string; name?: string }[];
   selectedDeviceId: string;
-  workspaces: readonly { title: string; workingDir: string; disabled?: boolean }[];
+  workspaces: readonly { title: string; workingDir: string; disabled?: boolean; exists?: boolean; removable?: boolean }[];
+  onRemoveWorkspace?(path: string): void;
   workspaceKind: string;
   workingDir: string;
   path: string;

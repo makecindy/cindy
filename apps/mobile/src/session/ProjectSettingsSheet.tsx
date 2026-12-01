@@ -13,7 +13,7 @@ import {
 } from "@cindy/maker-shared/project-alias-sync";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Keyboard, Pressable, StyleSheet, View } from "react-native";
-import { ChevronDown, Pencil, Check, Monitor } from "lucide-react-native";
+import { Archive, ArchiveRestore, ChevronDown, ChevronRight, FolderMinus, Pencil, Check, Monitor } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import * as Clipboard from "expo-clipboard";
 import {
@@ -65,6 +65,8 @@ import {
   projectIconColor,
   useAutomaticProjectIcon,
 } from "./ProjectIcon";
+import { useProjectArchiveAction } from "./useProjectArchiveAction";
+import { removeRemoteRecentWorkdir } from "./remoteRecentWorkdirs";
 
 export function ProjectSettingsSheet({
   deviceId,
@@ -73,11 +75,13 @@ export function ProjectSettingsSheet({
   title,
   directory: initialDirectory,
   create = false,
+  archiveAction = "archive",
   onCreated,
   visible,
   onClose,
 }: {
   create?: boolean;
+  archiveAction?: "archive" | "unarchive";
   onCreated?(directory: string): void;
   deviceId: string;
   deviceName?: string | null;
@@ -108,6 +112,9 @@ export function ProjectSettingsSheet({
     }
   };
   const { invoke } = useDeviceLink();
+  const projectArchive = useProjectArchiveAction();
+  const [removingRecent, setRemovingRecent] = useState(false);
+  const [recentRemoved, setRecentRemoved] = useState(false);
   const [directory, setDirectory] = useState(initialDirectory);
   const projectKey = create ? `local:${directory}` : existingKey;
   const snapshot = useRemoteProjectAliases().get(deviceId);
@@ -730,6 +737,137 @@ export function ProjectSettingsSheet({
                   }
                 />
               </View>
+              {!create && directory && !projectKey.startsWith("remote:") ? (
+                <View
+                  style={[styles.manageSection, { borderTopColor: colors.border }]}
+                  testID="projectSettings.manageSection"
+                >
+                  <Text style={[styles.manageSectionTitle, { color: colors.textTertiary }]}>
+                    {t("devices.list.projectArchive.manageSection")}
+                  </Text>
+                  <View
+                    style={[
+                      styles.manageCard,
+                      {
+                        backgroundColor: colors.surfaceElevated,
+                        borderColor: colors.border,
+                      },
+                    ]}
+                  >
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t(
+                        archiveAction === "unarchive"
+                          ? "devices.list.projectActions.unarchiveAll"
+                          : "devices.list.projectActions.archiveAll",
+                      )}
+                      disabled={busy || imageBusy || projectArchive.busy}
+                      onPress={() => {
+                        void projectArchive.run({
+                          deviceId,
+                          directory,
+                          projectTitle: name.trim() || defaultName,
+                          action: archiveAction,
+                          onCompleted: () => onClose(),
+                        });
+                      }}
+                      style={({ pressed }) => [
+                        styles.manageActionRow,
+                        {
+                          opacity:
+                            busy || imageBusy || projectArchive.busy
+                              ? 0.5
+                              : pressed
+                                ? 0.65
+                                : 1,
+                        },
+                      ]}
+                      testID="projectSettings.archiveAllAction"
+                    >
+                      {archiveAction === "unarchive" ? (
+                        <ArchiveRestore size={iconSize.md} color={colors.textSecondary} />
+                      ) : (
+                        <Archive size={iconSize.md} color={colors.textSecondary} />
+                      )}
+                      <Text style={[styles.manageActionLabel, textColor]} numberOfLines={1}>
+                        {t(
+                          archiveAction === "unarchive"
+                            ? "devices.list.projectActions.unarchiveAll"
+                            : "devices.list.projectActions.archiveAll",
+                        )}
+                      </Text>
+                      <ChevronRight size={iconSize.sm} color={colors.textTertiary} />
+                    </Pressable>
+                    <View
+                      style={[
+                        styles.manageDivider,
+                        { backgroundColor: colors.border },
+                      ]}
+                    />
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t("session.new.removeRecentDirTitle")}
+                      disabled={busy || imageBusy || removingRecent || recentRemoved}
+                      onPress={() => {
+                        const projectLabel = name.trim() || defaultName;
+                        Alert.alert(
+                          t("session.new.removeRecentDirTitle"),
+                          t("session.new.removeRecentDirConfirm", { name: projectLabel }),
+                          [
+                            { text: t("shared.cancel"), style: "cancel" },
+                            {
+                              text: t("session.new.removeRecentDirAction"),
+                              style: "destructive",
+                              onPress: () => {
+                                setRemovingRecent(true);
+                                void removeRemoteRecentWorkdir(invoke, deviceId, directory)
+                                  .then((res) => {
+                                    if (!mounted.current) return;
+                                    if (res.ok) setRecentRemoved(true);
+                                    else setError(t("session.new.removeRecentDirFailed"));
+                                  })
+                                  .finally(() => {
+                                    if (mounted.current) setRemovingRecent(false);
+                                  });
+                              },
+                            },
+                          ],
+                        );
+                      }}
+                      style={({ pressed }) => [
+                        styles.manageActionRow,
+                        {
+                          opacity:
+                            busy || imageBusy || removingRecent || recentRemoved
+                              ? 0.5
+                              : pressed
+                                ? 0.65
+                                : 1,
+                        },
+                      ]}
+                      testID="projectSettings.removeRecentDirAction"
+                    >
+                      <FolderMinus size={iconSize.md} color={colors.textSecondary} />
+                      <Text
+                        style={[
+                          styles.manageActionLabel,
+                          recentRemoved ? noteColor : textColor,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {recentRemoved
+                          ? t("session.new.recentDirRemoved")
+                          : t("session.new.removeRecentDirTitle")}
+                      </Text>
+                      {recentRemoved ? (
+                        <Check size={iconSize.sm} color={colors.textTertiary} />
+                      ) : (
+                        <ChevronRight size={iconSize.sm} color={colors.textTertiary} />
+                      )}
+                    </Pressable>
+                  </View>
+                </View>
+              ) : null}
             </>
           ) : (
             <>
@@ -1160,6 +1298,39 @@ const styles = StyleSheet.create({
     borderRadius: radius.container,
   },
   location: { gap: spacing.lg, paddingHorizontal: spacing.sm },
+  manageSection: {
+    gap: spacing.sm,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    marginHorizontal: spacing.sm,
+    paddingTop: spacing.lg,
+  },
+  manageSectionTitle: {
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+    fontWeight: fontWeight.semibold,
+  },
+  manageCard: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.container,
+    overflow: "hidden",
+  },
+  manageActionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.md,
+    minHeight: 48,
+    paddingHorizontal: spacing.md,
+  },
+  manageDivider: {
+    height: StyleSheet.hairlineWidth,
+    marginLeft: spacing.md + iconSize.md + spacing.md,
+  },
+  manageActionLabel: {
+    flex: 1,
+    fontSize: typeScale.bodySmall,
+    lineHeight: lineHeight.bodySmall,
+    fontWeight: fontWeight.regular,
+  },
   computer: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
   directoryRow: {
     flexDirection: "row",

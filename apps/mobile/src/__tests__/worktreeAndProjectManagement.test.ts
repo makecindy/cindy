@@ -1,0 +1,215 @@
+/**
+ * 依据：移动端 Worktree 完整管理（恢复横幅、分支同步、切换分支）与项目管理（整项目归档、最近目录同步与清理）。
+ * 覆盖缺口：新增的 worktreeRestoreBannerModel / remoteRecentWorkdirs / projectArchive / transport 通道尚无单测保护。
+ * 最小失败输入：旧被控端返回 CHANNEL_NOT_ALLOWED、归档预检含脏 worktree 与置顶/运行中跳过项、Windows/POSIX 路径混合去重。
+ * Tier: unit
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
+import {
+  clearWorktreeRestoreBannerDismissal,
+  dismissWorktreeRestoreBanner,
+  isWorktreeRestoreBannerDismissed,
+  resetWorktreeRestoreDismissalMemory,
+  resolveWorktreeRestoreBannerVariant,
+  worktreeNameFromPath,
+  worktreeRestoreBannerSignature,
+  worktreeRestoreFailureI18nKey,
+} from '@/session/worktreeRestoreBannerModel';
+import {
+  loadRemoteRecentWorkdirs,
+  mergeRecentWorkspaceOptions,
+  removeRemoteRecentWorkdir,
+} from '@/session/remoteRecentWorkdirs';
+import {
+  applyRemoteProjectArchive,
+  previewRemoteProjectArchive,
+} from '@/session/projectArchive';
+
+vi.mock('@react-native-async-storage/async-storage', () => {
+  const store = new Map<string, string>();
+  return {
+    default: {
+      getItem: vi.fn(async (key: string) => store.get(key) ?? null),
+      setItem: vi.fn(async (key: string, val: string) => { store.set(key, val); }),
+      removeItem: vi.fn(async (key: string) => { store.delete(key); }),
+    },
+  };
+});
+
+describe('worktreeRestoreBannerModel', () => {
+  beforeEach(() => {
+    resetWorktreeRestoreDismissalMemory();
+  });
+
+  it('extracts managed worktree folder name from POSIX and Windows paths', () => {
+    expect(worktreeNameFromPath('/repo/.cindy-worktrees/review-branch')).toBe('review-branch');
+    expect(worktreeNameFromPath('D:\\projects\\cindy\\.cindy-worktrees\\warm-cohen\\')).toBe('warm-cohen');
+  });
+
+  it('resolves missing and pending snapshot variants and hides present/gone/no-worktree', () => {
+    expect(
+      resolveWorktreeRestoreBannerVariant({
+        state: 'restorable',
+        worktreePath: '/repo/.cindy-worktrees/wt-1',
+        hasSnapshot: true,
+      }),
+    ).toEqual({ variant: 'missing', worktreePath: '/repo/.cindy-worktrees/wt-1' });
+
+    expect(
+      resolveWorktreeRestoreBannerVariant({
+        state: 'present',
+        worktreePath: '/repo/.cindy-worktrees/wt-1',
+        hasSnapshot: true,
+      }),
+    ).toEqual({ variant: 'pending', worktreePath: '/repo/.cindy-worktrees/wt-1' });
+
+    expect(resolveWorktreeRestoreBannerVariant({ state: 'present', worktreePath: '/repo/.cindy-worktrees/wt-1', hasSnapshot: false })).toBeNull();
+    expect(resolveWorktreeRestoreBannerVariant({ state: 'no-worktree' })).toBeNull();
+    expect(resolveWorktreeRestoreBannerVariant({ state: 'gone', worktreePath: '/repo/.cindy-worktrees/wt-1' })).toBeNull();
+  });
+
+  it('persists dismissal per (deviceId, sessionId, signature) and clears on restore', async () => {
+    const sig = worktreeRestoreBannerSignature('missing', '/repo/.cindy-worktrees/wt-1');
+    expect(await isWorktreeRestoreBannerDismissed('dev-1', 's-1', sig)).toBe(false);
+    await dismissWorktreeRestoreBanner('dev-1', 's-1', sig);
+    expect(await isWorktreeRestoreBannerDismissed('dev-1', 's-1', sig)).toBe(true);
+    // Different variant signature should still surface.
+    const pendingSig = worktreeRestoreBannerSignature('pending', '/repo/.cindy-worktrees/wt-1');
+    expect(await isWorktreeRestoreBannerDismissed('dev-1', 's-1', pendingSig)).toBe(false);
+    await clearWorktreeRestoreBannerDismissal('dev-1', 's-1');
+    expect(await isWorktreeRestoreBannerDismissed('dev-1', 's-1', sig)).toBe(false);
+  });
+
+  it('maps restore failure reasons to i18n keys', () => {
+    expect(worktreeRestoreFailureI18nKey('gone')).toBe('session.worktreeRestore.failures.gone');
+    expect(worktreeRestoreFailureI18nKey('no-worktree')).toBe('session.worktreeRestore.failures.noWorktree');
+    expect(worktreeRestoreFailureI18nKey('git-error')).toBe('session.worktreeRestore.failures.gitError');
+    expect(worktreeRestoreFailureI18nKey(undefined)).toBe('session.worktreeRestore.failures.unknown');
+  });
+});
+
+describe('remoteRecentWorkdirs', () => {
+  it('downgrades gracefully when older host rejects recent-workdirs channel', async () => {
+    const invoke = vi.fn(async () => {
+      throw Object.assign(new Error('not allowed'), { code: 'CHANNEL_NOT_ALLOWED' });
+    });
+    expect(await loadRemoteRecentWorkdirs(invoke, 'old-pc')).toEqual({ kind: 'unsupported' });
+  });
+
+  it('merges session workspaces and host recent workdirs with dedupe, aliases, exists, and removable', () => {
+    const merged = mergeRecentWorkspaceOptions({
+      deviceId: 'dev-1',
+      sessionWorkspaces: [
+        { workingDir: '/Users/demo/Projects/app', title: 'App', sessionCount: 3, lastActivityAt: '2026-11-30T00:00:00Z' },
+      ],
+      hostRecentWorkdirs: [
+        { path: '/Users/demo/Projects/app/', lastUsedAt: '2026-11-29T00:00:00Z', exists: true },
+        { path: '/Users/demo/Projects/archived-proto', lastUsedAt: '2026-11-28T00:00:00Z', exists: false },
+      ],
+    });
+    expect(merged).toHaveLength(2);
+    expect(merged[0]).toMatchObject({ workingDir: '/Users/demo/Projects/app', exists: true, removable: true });
+    expect(merged[1]).toMatchObject({ workingDir: '/Users/demo/Projects/archived-proto', title: 'archived-proto', exists: false, removable: true });
+  });
+
+  it('invokes local-db:recent-workdirs:remove with exact path payload', async () => {
+    const invoke = vi.fn(async () => ({ removed: true })) as unknown as <T>(d: string, c: string, a: unknown[]) => Promise<T>;
+    const res = await removeRemoteRecentWorkdir(invoke, 'dev-1', '/Users/demo/Projects/old');
+    expect(res).toEqual({ ok: true });
+    expect(invoke).toHaveBeenCalledWith('dev-1', 'local-db:recent-workdirs:remove', [{ path: '/Users/demo/Projects/old' }]);
+  });
+});
+
+describe('projectArchive', () => {
+  it('previews eligible/skipped counts and probes dirty worktrees when archiving', async () => {
+    const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+      if (channel === 'local-db:sessions:project-archive') {
+        return [
+          { id: 's1', blocked: null, hasWorktree: true },
+          { id: 's2', blocked: 'pinned', hasWorktree: false },
+          { id: 's3', blocked: 'running', hasWorktree: false },
+          { id: 's4', blocked: 'attached', hasWorktree: false },
+          { id: 's5', blocked: null, hasWorktree: false },
+        ];
+      }
+      if (channel === 'worktree:removal-preview' && args[0] === 's1') {
+        return { hasWorktree: true, dirty: true };
+      }
+      return { hasWorktree: false, dirty: false };
+    }) as unknown as <T>(d: string, c: string, a: unknown[]) => Promise<T>;
+
+    const preview = await previewRemoteProjectArchive({
+      invoke,
+      deviceId: 'dev-1',
+      directory: '/repo/app',
+      action: 'archive',
+    });
+    expect(preview).toEqual({
+      ok: true,
+      summary: {
+        eligible: [
+          { id: 's1', blocked: null, hasWorktree: true },
+          { id: 's5', blocked: null, hasWorktree: false },
+        ],
+        skippedPinned: 1,
+        skippedRunning: 1,
+        skippedAttached: 1,
+        dirtyWorktreeCount: 1,
+      },
+    });
+  });
+
+  it('applies archive sequentially and accounts for updated, skipped, and failed members', async () => {
+    const receipts: Record<string, string> = { s1: 'updated', s2: 'running', s3: 'changed' };
+    const invoke = vi.fn(async (_deviceId: string, _channel: string, args: unknown[]) => {
+      const req = args[0] as { sessionId: string };
+      return receipts[req.sessionId];
+    }) as unknown as <T>(d: string, c: string, a: unknown[]) => Promise<T>;
+    const patched: Array<[string, string]> = [];
+    const summary = await applyRemoteProjectArchive({
+      invoke,
+      deviceId: 'dev-1',
+      directory: '/repo/app',
+      action: 'archive',
+      members: [
+        { id: 's1', blocked: null, hasWorktree: false },
+        { id: 's2', blocked: null, hasWorktree: false },
+        { id: 's3', blocked: null, hasWorktree: false },
+      ],
+      onMemberUpdated: (id, status) => patched.push([id, status]),
+    });
+
+    expect(summary).toEqual({
+      succeededIds: ['s1'],
+      failedIds: ['s3'],
+      skippedRunning: 1,
+      skippedPinned: 0,
+      skippedAttached: 0,
+    });
+    expect(patched).toEqual([['s1', 'archived']]);
+  });
+});
+
+describe('mobileMakerTransport worktree extensions', () => {
+  it('routes all five new worktree management channels with exact arguments', async () => {
+    const invokeMock = vi.fn(async () => ({}));
+    const transport = createMobileMakerTransport({
+      deviceId: 'dev-1',
+      invoke: invokeMock as unknown as <T>(d: string, c: string, a?: unknown[]) => Promise<T>,
+    });
+    await transport.worktree.branchSyncStatus?.({ baseRepo: '/repo', branch: 'main' });
+    await transport.worktree.syncBranch?.({ baseRepo: '/repo', branch: 'main', waitForResult: true });
+    await transport.worktree.checkout?.({ baseRepo: '/repo', action: 'status' });
+    await transport.worktree.restoreStatus?.('s-1');
+    await transport.worktree.restoreForSession?.('s-1');
+
+    expect(invokeMock.mock.calls).toEqual([
+      ['dev-1', 'worktree:branch-sync-status', [{ baseRepo: '/repo', branch: 'main' }]],
+      ['dev-1', 'worktree:sync-branch', [{ baseRepo: '/repo', branch: 'main', waitForResult: true }]],
+      ['dev-1', 'worktree:checkout', [{ baseRepo: '/repo', action: 'status' }]],
+      ['dev-1', 'worktree:restore-status', ['s-1']],
+      ['dev-1', 'worktree:restore-for-session', ['s-1']],
+    ]);
+  });
+});
