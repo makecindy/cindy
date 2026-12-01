@@ -26,6 +26,7 @@ import {
   chatGroupMembership,
   groupAssistantComputerOptions,
   chatGroupOwnerName,
+  sortBotGroupMembers,
   botGroupNewMessageCount,
   findFirstUnreadBotGroupMessageId,
   hasUnreadBotGroupMessages,
@@ -1059,5 +1060,74 @@ describe('group @ mention candidate sorting and recency', () => {
     expect(extractOwnRecentBotGroupMentions(messages.map(message => ({ content: '', ...message })), [])).toEqual({ a: 300, b: 500, 'local-bot': 400 });
     expect(mergeBotGroupMentionRecency({ a: 100, bad: NaN, zero: 0 }, { a: 250, c: 50 })).toEqual({ a: 250, c: 50 });
     expect(recordBotGroupMentionRecency({ a: 100, b: 200, c: 300 }, ['d', 'a'], 400, 3)).toEqual({ a: 400, d: 400, c: 300 });
+  });
+});
+
+// Unit: fixed Members directory ordering shared by Desktop & Mobile
+// (owner -> admin -> group Cindy -> own buddies -> other AI assistants & buddies -> human members).
+// Covers full tier precedence, input-order stability, isSelf retention in its own role tier,
+// bot/assistant role-field immunity, paused buddies, integration actors, and legacy local groups.
+describe('group members directory sorting', () => {
+  const mk = (overrides: Partial<BotGroupMemberView> & { botId: string; name: string }): BotGroupMemberView => ({
+    avatar: '',
+    avatarColor: '',
+    status: 'active',
+    ...overrides,
+  });
+
+  it('orders owner, admins, group Cindy, own buddies, other AI/buddies, and humans stably', () => {
+    const roster = Object.freeze([
+      mk({ botId: 'h1', name: 'Timon', actorKind: 'human', role: 'member' }),
+      mk({ botId: 'other-bot-1', name: 'ss5 (whoissp)', actorKind: 'bot', isOwned: false }),
+      mk({ botId: 'self-admin', name: 'Me Admin', actorKind: 'human', role: 'admin', isSelf: true }),
+      mk({ botId: 'integration-ai', name: 'CI Helper', actorKind: 'integration', isOwned: false }),
+      mk({ botId: 'my-bot-paused', name: '小满', actorKind: 'bot', isOwned: true, status: 'paused' }),
+      mk({ botId: 'guest', name: 'Guest', actorKind: 'human', role: 'guest' }),
+      mk({ botId: 'cindy', name: 'Cindy', actorKind: 'bot', assistant: true, role: 'admin' }),
+      mk({ botId: 'owner', name: 'Chris', actorKind: 'human', role: 'owner' }),
+      mk({ botId: 'legacy-owner-bot', name: 'OldBot', actorKind: 'bot', isOwned: false, role: 'owner' }),
+      mk({ botId: 'my-bot-2', name: '阿布', actorKind: 'bot', isOwned: true, role: 'owner' }),
+      mk({ botId: 'admin-2', name: 'Bryan', actorKind: 'human', role: 'admin' }),
+      mk({ botId: 'h2', name: 'BigOrange', actorKind: 'human', role: 'member' }),
+    ]);
+
+    expect(sortBotGroupMembers(roster).map(member => member.botId)).toEqual([
+      'owner',
+      'self-admin',
+      'admin-2',
+      'cindy',
+      'my-bot-paused',
+      'my-bot-2',
+      'other-bot-1',
+      'integration-ai',
+      'legacy-owner-bot',
+      'h1',
+      'guest',
+      'h2',
+    ]);
+  });
+
+  it('keeps self in its role tier, preserves legacy local order, and handles 0/1 inputs without mutating', () => {
+    const selfMemberRoster = [
+      mk({ botId: 'h1', name: 'Alice', actorKind: 'human', role: 'member' }),
+      mk({ botId: 'self-member', name: 'Me', actorKind: 'human', role: 'member', isSelf: true }),
+      mk({ botId: 'h2', name: 'Bob', actorKind: 'human', role: 'member' }),
+      mk({ botId: 'self-owner', name: 'OwnerMe', actorKind: 'human', role: 'owner', isSelf: true }),
+    ];
+    expect(sortBotGroupMembers(selfMemberRoster).map(member => member.botId)).toEqual([
+      'self-owner', 'h1', 'self-member', 'h2',
+    ]);
+
+    const localBots = [
+      mk({ botId: 'mimi', name: '咪咪' }),
+      mk({ botId: 'abu', name: '阿布' }),
+      mk({ botId: 'xiaoman', name: '小满' }),
+    ];
+    expect(sortBotGroupMembers(localBots).map(member => member.botId)).toEqual(['mimi', 'abu', 'xiaoman']);
+    expect(sortBotGroupMembers([])).toEqual([]);
+    const single = [localBots[0]!];
+    const sortedSingle = sortBotGroupMembers(single);
+    expect(sortedSingle).toEqual(single);
+    expect(sortedSingle).not.toBe(single);
   });
 });
