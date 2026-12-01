@@ -616,6 +616,8 @@ export function usePluginEngineIdentity(
   options?: {
     /** False while the remote computer is known to be disconnected/connecting: keep cached icon, skip new read. */
     readRemote?: boolean;
+    /** Omit the generic label on surfaces where the engine name is optional. */
+    fallbackName?: boolean;
   },
 ): { name: string; iconDataUrl?: string } {
   const { t } = useTranslation();
@@ -637,7 +639,7 @@ export function usePluginEngineIdentity(
     catalogue.ensureLoaded();
   }, [catalogue, readRemote]);
   const engine = findPluginEngine(deviceId ? remoteEngines ?? NO_ENGINES : localEngines, providerId);
-  if (!engine) return { name: t('newChat.pluginEngines.genericName') };
+  if (!engine) return { name: options?.fallbackName === false ? '' : t('newChat.pluginEngines.genericName') };
   return { name: engine.name, ...(engine.iconDataUrl ? { iconDataUrl: engine.iconDataUrl } : {}) };
 }
 
