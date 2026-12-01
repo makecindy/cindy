@@ -7,13 +7,14 @@ const synchronousTsx = major === 22 ? minor > 22 || (minor === 22 && patch >= 3)
   : major === 24 ? minor > 11 || (minor === 11 && patch >= 1)
   : major === 25 ? minor >= 1 : major >= 26;
 
-// Typed preloads can make tsx retain its asynchronous registration. Keep that
-// path rather than mixing loader APIs; source entrypoints are not preloads.
+// Typed preloads can make tsx retain its asynchronous registration. Source
+// entrypoints are not preloads. NODE_OPTIONS is a quoted command line, so keep
+// any --import there on the compatibility path without parsing its value.
 const imports = process.execArgv.flatMap((arg, index, argv) => arg === '--import'
   ? [argv[index + 1] ?? ''] : arg.startsWith('--import=') ? [arg.slice(9)] : []);
 const typedImport = /\.(?:[cm]?ts|tsx)(?:[?#].*)?$/;
-const optionsImports = [...(process.env.NODE_OPTIONS ?? '').matchAll(/(?:^|\s)--import(?:=|\s+)(\S+)/g)];
+const optionsPreload = (process.env.NODE_OPTIONS ?? '').includes('--import');
 const typedPreload = imports.some(specifier => typedImport.test(specifier))
-  || optionsImports.some(([, specifier]) => typedImport.test(specifier.replace(/^['"]|['"]$/g, '')));
+  || optionsPreload;
 
 export const useSynchronousHooks = typeof nodeModule.registerHooks === 'function' && synchronousTsx && !typedPreload;

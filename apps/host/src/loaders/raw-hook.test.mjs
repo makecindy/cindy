@@ -8,15 +8,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import test, { before } from 'node:test';
 
 const exec = promisify(execFile);
-const loaders = [new URL('./register-raw.mjs', import.meta.url).href,
-  'data:text/javascript,' + encodeURIComponent(`import { register } from 'node:module'; register(${JSON.stringify(new URL('./raw-hook.mjs', import.meta.url).href)}, import.meta.url);`)];
+const loader = new URL('./register-raw.mjs', import.meta.url).href;
 let results;
 
 // Architecture §5: run Node's real loader against synthetic assets and Desktop
 // module aliases. Asset-only cases miss shared owner/userData identities and
 // require() companions. The frozen companion below must keep CommonJS resolution
 // and run (database-and-migrations.md). No real profile/database is opened.
-// Unit tier: one shared fixture, one child per hook API, no source-string checks.
+// A quoted typed NODE_OPTIONS preload covers #14564's missed import parsing
+// branch: the real default registrar must choose compatibility mode. Unit tier:
+// one shared fixture, one child per hook API, no source-string checks.
 before(async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cindy raw-'));
   try {
@@ -25,10 +26,12 @@ before(async () => {
     const asset = path.join(root, '提示 #100%.md');
     const html = path.join(root, 'page.html');
     const markdown = path.join(root, 'prompt.md');
+    const preload = path.join(root, 'pre load.ts');
     await Promise.all([
       writeFile(asset, 'Synthetic prompt\nLiteral # and % stay intact.\n'),
       writeFile(html, '<p>example</p>\n'),
       writeFile(markdown, '# Example\n'),
+      writeFile(preload, 'const loaded: boolean = true; globalThis.cindyLoaderPreloaded = loaded;'),
       writeFile(path.join(desktop, 'fact.ts'), `export const identity: object = {};
         export const region = import.meta.env.VITE_CINDY_AUTH_REGION;`),
     ]);
@@ -59,9 +62,13 @@ before(async () => {
       process.stdout.write(JSON.stringify({ raw, html, markdown,
         facts: [identity === alias, region, aliasRegion, typeof Database, typeof companion.run] }));`;
     results = [];
-    for (const loader of loaders) {
-      const { stdout } = await exec(process.execPath, ['--import', 'tsx', '--import', loader, '--input-type=module', '-e', script],
-        { env: { ...process.env, CINDY_HOST_REGION: 'cn' } });
+    for (const optionsPreload of [false, true]) {
+      const preloadedScript = optionsPreload ? script + `
+        assert.equal(useSynchronousHooks, false);
+        assert.equal(globalThis.cindyLoaderPreloaded, true);` : script;
+      const env = { ...process.env, CINDY_HOST_REGION: 'cn',
+        ...(optionsPreload && { NODE_OPTIONS: '--import tsx --import ' + JSON.stringify(pathToFileURL(preload).href.replaceAll('%20', ' ')) }) };
+      const { stdout } = await exec(process.execPath, ['--import', 'tsx', '--import', loader, '--input-type=module', '-e', preloadedScript], { env });
       results.push(JSON.parse(stdout));
     }
   } finally { await rm(root, { recursive: true, force: true }); }
