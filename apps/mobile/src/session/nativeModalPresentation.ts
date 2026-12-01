@@ -22,6 +22,7 @@ interface ActivePresentation {
   kind: NativeSheetKind;
   name: string;
   phase: 'presenting' | 'dismissing';
+  dismissCallbackAmbiguous: boolean;
   startedAt: number;
   dismissStartedAt: number | null;
   dismissTimer: ReturnType<typeof setTimeout> | null;
@@ -125,6 +126,7 @@ export function useNativeSheetPresentation({
           kind: currentKind,
           name: currentName,
           phase: 'presenting',
+          dismissCallbackAmbiguous: false,
           startedAt: Date.now(),
           dismissStartedAt: null,
           dismissTimer: null,
@@ -141,6 +143,7 @@ export function useNativeSheetPresentation({
           existing.dismissTimer = null;
         }
         const wasDismissing = existing.phase === 'dismissing';
+        existing.dismissCallbackAmbiguous ||= wasDismissing;
         existing.kind = currentKind;
         existing.name = currentName;
         existing.phase = 'presenting';
@@ -249,6 +252,8 @@ export function useNativeSheetPresentation({
   }, [id]);
 
   const markDismissed = useCallback(() => {
+    const existing = activePresentations.get(id);
+    if (existing?.phase !== 'dismissing' || existing.dismissCallbackAmbiguous) return;
     const state = stateRef.current;
     state.active = false;
     state.visible = false;

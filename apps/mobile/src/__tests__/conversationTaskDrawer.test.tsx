@@ -232,8 +232,9 @@ it('blocks floating drawer open and pull while a native sheet is active or dismi
 // Unit regression: if SwiftUI/UIKit never delivers `onDismiss` (e.g. an aborted
 // presentation), the drawer must self-heal after the bounded fallback window,
 // rapid reopen must cancel that timer, and unsafe names must never reach debug logs.
-it('self-heals missed native sheet dismissals, handles rapid reopen, and sanitizes log names', () => {
+it.each(['reopened', 'dismissing again'] as const)('ignores stale sheet dismissals while %s and falls back safely', (phase) => {
   vi.useFakeTimers();
+  let sheetHandle!: NativeSheetPresentationHandle;
   const logs: Array<{ level: MobileDebugLevel; scope: MobileDebugScope; args: unknown[] }> = [];
   setMobileDebugSink((level, scope, args) => { logs.push({ level, scope, args }); });
   function Scene({ sheetVisible, mounted = true }: { sheetVisible: boolean; mounted?: boolean }) {
@@ -243,7 +244,7 @@ it('self-heals missed native sheet dismissals, handles rapid reopen, and sanitiz
     </>;
   }
   function SheetProbe({ visible }: { visible: boolean }) {
-    useNativeSheetPresentation({
+    sheetHandle = useNativeSheetPresentation({
       kind: 'composer-sheet',
       name: 'secret title https://example.com/private',
       visible,
@@ -265,11 +266,20 @@ it('self-heals missed native sheet dismissals, handles rapid reopen, and sanitiz
     act(() => vi.advanceTimersByTime(NATIVE_SHEET_DISMISS_FALLBACK_MS - 100));
     expect(hasActiveNativeModal()).toBe(true);
     act(() => root.render(<Scene sheetVisible />));
-    act(() => vi.advanceTimersByTime(NATIVE_SHEET_DISMISS_FALLBACK_MS));
-    expect(hasActiveNativeModal()).toBe(true);
+    if (phase === 'reopened') {
+      act(() => sheetHandle.markDismissed());
+      expect(state.gesture.enabled).toBe(false);
+      act(() => {
+        drawer.openSessionListDrawer();
+        state.gesture.onOpen();
+      });
+      expect(drawer.sessionListDrawerOverlayMounted).toBe(false);
+      act(() => vi.advanceTimersByTime(NATIVE_SHEET_DISMISS_FALLBACK_MS));
+      expect(hasActiveNativeModal()).toBe(true);
+    }
 
-    // Dismiss without calling markDismissed: bounded fallback releases the drawer and warns.
     act(() => root.render(<Scene sheetVisible={false} />));
+    if (phase === 'dismissing again') act(() => sheetHandle.markDismissed());
     act(() => vi.advanceTimersByTime(NATIVE_SHEET_DISMISS_FALLBACK_MS - 1));
     expect(hasActiveNativeModal()).toBe(true);
     act(() => vi.advanceTimersByTime(1));
