@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import {
-  buildChatExecutionContext,
-  chatExecutionOperationId,
-  createChatExecutionLifecycle,
-} from '../chatExecutionCore.js';
+import { buildChatExecutionContext } from '../chatExecutionCore.js';
+import { chatExecutionOperationId, createChatExecutionLifecycle } from '../chatExecutionLifecycle.js';
 
 describe('chat execution core', () => {
   it('keeps one terminal result for duplicate settlement and late callbacks', () => {
@@ -18,7 +15,7 @@ describe('chat execution core', () => {
     expect(lifecycle.markSettled()).toBe(false);
   });
 
-  it('lets the first cancellation win the settlement race', () => {
+  it('keeps a recorded cancellation terminal after the receipt', () => {
     const lifecycle = createChatExecutionLifecycle<string>({ id: 'execution-2', epoch: 1 });
     expect(lifecycle.beginSettlement('stopped', true)).toBe(true);
     expect(lifecycle.state).toBe('cancelled');
