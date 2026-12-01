@@ -1066,6 +1066,13 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     assert.equal(firstSend.ok, true, JSON.stringify(firstSend));
     const workerSession = runtime.maker.getSession(workerSessionId);
     const beforeRetryCount = workerSession.sent.length;
+    const settleUntil = async (check, what) => {
+      const deadline = performance.now() + 10_000;
+      while (!check()) {
+        if (performance.now() > deadline) assert.fail(`Timed out waiting for ${what}`);
+        await new Promise(resolve => setImmediate(resolve));
+      }
+    };
     t.mock.timers.enable({ apis: ['setTimeout'] });
     try {
       workerSession.emit({ type: 'text', source: workerSession.agentKind, data: { text: 'working on it' } });
@@ -1076,24 +1083,16 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       });
       assert.equal(runtime.input.orcaCoordinator().isAutoResumePending(workerSessionId), true);
       assert.equal(sql.prepare('SELECT status FROM orca_workers WHERE id = ?').get(workerId).status, 'running');
+      await settleUntil(() => !runtime.input.isTurnRunning(workerSessionId), '502 turn to settle before auto-resume tick');
       t.mock.timers.tick(25_000);
-      for (let i = 0; i < 40 && workerSession.sent.length === beforeRetryCount; i += 1) {
-        await Promise.resolve();
-        await new Promise(resolve => setImmediate(resolve));
-      }
+      await settleUntil(() => workerSession.sent.length > beforeRetryCount, '502 auto-resume continuation');
       assert.equal(workerSession.sent.length, beforeRetryCount + 1);
       runtime.terminal(workerSession, 'recovered after 502');
-      for (let i = 0; i < 40 && (runtime.maker.getSession('lead')?.sent.length ?? 0) === initialLeadSends; i += 1) {
-        await Promise.resolve();
-        await new Promise(resolve => setImmediate(resolve));
-      }
+      await settleUntil(() => (runtime.maker.getSession('lead')?.sent.length ?? 0) > initialLeadSends, 'lead 502 recovery report');
       assert.equal(sql.prepare('SELECT status FROM orca_workers WHERE id = ?').get(workerId).status, 'done');
       assert.match(String(runtime.maker.getSession('lead')?.sent.at(-1)), /recovered after 502/);
       runtime.terminal(runtime.maker.getSession('lead'), 'acked 502 recovery');
-      for (let i = 0; i < 40 && runtime.input.isTurnRunning('lead'); i += 1) {
-        await Promise.resolve();
-        await new Promise(resolve => setImmediate(resolve));
-      }
+      await settleUntil(() => !runtime.input.isTurnRunning('lead'), 'lead ack after 502 recovery');
 
       // 2. Direct Lead -> Worker assignment hits unexpected stream EOF (session closes immediately) ->
       // auto-continues on a newly bootstrapped runtime, then bridges final done result.
@@ -1116,26 +1115,21 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       crashingSession.emitStatus('closed');
       assert.equal(runtime.input.orcaCoordinator().isAutoResumePending(workerSessionId), true);
       assert.equal(sql.prepare('SELECT status FROM orca_workers WHERE id = ?').get(workerId).status, 'running');
+      await settleUntil(() => !runtime.input.isTurnRunning(workerSessionId), 'eof turn to settle before auto-resume tick');
       t.mock.timers.tick(25_000);
-      for (let i = 0; i < 60 && !runtime.maker.getSession(workerSessionId); i += 1) {
-        await Promise.resolve();
-        await new Promise(resolve => setImmediate(resolve));
-      }
+      await settleUntil(
+        () => (runtime.maker.getSession(workerSessionId)?.sent.length ?? 0) > 0,
+        'rebuilt session to accept stream eof continuation',
+      );
       const rebuiltSession = runtime.maker.getSession(workerSessionId);
       assert.ok(rebuiltSession && rebuiltSession !== crashingSession);
       assert.equal(rebuiltSession.sent.length, 1);
       runtime.terminal(rebuiltSession, 'recovered after stream eof');
-      for (let i = 0; i < 60 && (runtime.maker.getSession('lead')?.sent.length ?? 0) === leadSendsBeforeEof; i += 1) {
-        await Promise.resolve();
-        await new Promise(resolve => setImmediate(resolve));
-      }
+      await settleUntil(() => (runtime.maker.getSession('lead')?.sent.length ?? 0) > leadSendsBeforeEof, 'lead eof recovery report');
       assert.equal(sql.prepare('SELECT status FROM orca_workers WHERE id = ?').get(workerId).status, 'done');
       assert.match(String(runtime.maker.getSession('lead')?.sent.at(-1)), /recovered after stream eof/);
       runtime.terminal(runtime.maker.getSession('lead'), 'acked eof recovery');
-      for (let i = 0; i < 40 && runtime.input.isTurnRunning('lead'); i += 1) {
-        await Promise.resolve();
-        await new Promise(resolve => setImmediate(resolve));
-      }
+      await settleUntil(() => !runtime.input.isTurnRunning('lead'), 'lead ack after eof recovery');
 
       const crashSession = session => {
         const turnAttemptToken = session.sendOptions.at(-1)?.turnAttemptToken;
@@ -1167,6 +1161,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       crashSession(crashingBeforeRollback);
       assert.equal(runtime.input.orcaCoordinator().isAutoResumePending(workerSessionId), true);
       assert.equal(sql.prepare('SELECT status FROM orca_workers WHERE id = ?').get(workerId).status, 'running');
+      await settleUntil(() => !runtime.input.isTurnRunning(workerSessionId), 'rollback eof turn to settle before auto-resume tick');
       const originalCreateSession = runtime.maker.createSession;
       let replacementSession = null;
       runtime.maker.createSession = async opts => {
@@ -1181,30 +1176,22 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       };
       try {
         t.mock.timers.tick(25_000);
-        for (let i = 0; i < 60 && !replacementSession; i += 1) {
-          await Promise.resolve();
-          await new Promise(resolve => setImmediate(resolve));
-        }
+        await settleUntil(() => replacementSession !== null, 'replacement session to bootstrap');
         assert.ok(replacementSession && replacementSession !== crashingBeforeRollback);
         assert.equal(runtime.maker.getSession(workerSessionId), replacementSession);
-        for (let i = 0; i < 60 && sql.prepare('SELECT status FROM orca_workers WHERE id = ?').get(workerId).status === 'running'; i += 1) {
-          await Promise.resolve();
-          await new Promise(resolve => setImmediate(resolve));
-        }
-        assert.equal(sql.prepare('SELECT status FROM orca_workers WHERE id = ?').get(workerId).status, 'error');
-        for (let i = 0; i < 60 && (runtime.maker.getSession('lead')?.sent.length ?? 0) === leadSendsBeforeRollback; i += 1) {
-          await Promise.resolve();
-          await new Promise(resolve => setImmediate(resolve));
-        }
-        assert.ok((runtime.maker.getSession('lead')?.sent.length ?? 0) > leadSendsBeforeRollback);
+        await settleUntil(
+          () => sql.prepare('SELECT status FROM orca_workers WHERE id = ?').get(workerId).status === 'error',
+          'worker status to become error after rebuilt-runtime rollback',
+        );
+        await settleUntil(
+          () => (runtime.maker.getSession('lead')?.sent.length ?? 0) > leadSendsBeforeRollback,
+          'lead failure report after rebuilt-runtime rollback',
+        );
       } finally {
         runtime.maker.createSession = originalCreateSession;
       }
       runtime.terminal(runtime.maker.getSession('lead'), 'acked rollback error');
-      for (let i = 0; i < 40 && runtime.input.isTurnRunning('lead'); i += 1) {
-        await Promise.resolve();
-        await new Promise(resolve => setImmediate(resolve));
-      }
+      await settleUntil(() => !runtime.input.isTurnRunning('lead'), 'lead ack after rollback error');
       // Close the rigged replacement session so step 4 starts on a clean runtime.
       replacementSession.emitStatus('closed');
 
@@ -1217,37 +1204,35 @@ test('controllers share the authoritative Orca team, permission decisions and pe
         target_session_id: workerSessionId, message: 'direct eof exhaustion task',
       });
       assert.equal(l3Send.ok, true, JSON.stringify(l3Send));
-      for (let i = 0; i < 60 && ((runtime.maker.getSession(workerSessionId)?.sent.length ?? 0) === 0 || sql.prepare('SELECT status FROM orca_workers WHERE id = ?').get(workerId).status !== 'running'); i += 1) {
-        await Promise.resolve();
-        await new Promise(resolve => setImmediate(resolve));
-      }
+      await settleUntil(
+        () => (runtime.maker.getSession(workerSessionId)?.sent.length ?? 0) > 0
+          && sql.prepare('SELECT status FROM orca_workers WHERE id = ?').get(workerId).status === 'running',
+        'l3 worker turn to start on clean runtime',
+      );
       crashSession(runtime.maker.getSession(workerSessionId));
+      await settleUntil(() => !runtime.input.isTurnRunning(workerSessionId), 'l3 initial eof turn to settle');
       for (let attempt = 0; attempt < 10 && runtime.input.orcaCoordinator().isAutoResumePending(workerSessionId); attempt += 1) {
         t.mock.timers.tick(25_000);
-        for (let i = 0; i < 60 && (runtime.maker.getSession(workerSessionId)?.sent.length ?? 0) === 0; i += 1) {
-          await Promise.resolve();
-          await new Promise(resolve => setImmediate(resolve));
-        }
+        await settleUntil(
+          () => (runtime.maker.getSession(workerSessionId)?.sent.length ?? 0) > 0,
+          `l3 retry session attempt ${attempt + 1} to accept continuation`,
+        );
         const retrySession = runtime.maker.getSession(workerSessionId);
         if (!retrySession) break;
         crashSession(retrySession);
+        await settleUntil(() => !runtime.input.isTurnRunning(workerSessionId), `l3 retry attempt ${attempt + 1} to settle`);
       }
       assert.equal(runtime.input.orcaCoordinator().isAutoResumePending(workerSessionId), false);
-      for (let i = 0; i < 60 && sql.prepare('SELECT status FROM orca_workers WHERE id = ?').get(workerId).status === 'running'; i += 1) {
-        await Promise.resolve();
-        await new Promise(resolve => setImmediate(resolve));
-      }
-      assert.equal(sql.prepare('SELECT status FROM orca_workers WHERE id = ?').get(workerId).status, 'error');
-      for (let i = 0; i < 60 && (runtime.maker.getSession('lead')?.sent.length ?? 0) === leadSendsBeforeL3; i += 1) {
-        await Promise.resolve();
-        await new Promise(resolve => setImmediate(resolve));
-      }
-      assert.ok((runtime.maker.getSession('lead')?.sent.length ?? 0) > leadSendsBeforeL3);
+      await settleUntil(
+        () => sql.prepare('SELECT status FROM orca_workers WHERE id = ?').get(workerId).status === 'error',
+        'worker status to become error after L3 exhaustion',
+      );
+      await settleUntil(
+        () => (runtime.maker.getSession('lead')?.sent.length ?? 0) > leadSendsBeforeL3,
+        'lead failure report after L3 exhaustion',
+      );
       runtime.terminal(runtime.maker.getSession('lead'), 'acked l3 error');
-      for (let i = 0; i < 40 && runtime.input.isTurnRunning('lead'); i += 1) {
-        await Promise.resolve();
-        await new Promise(resolve => setImmediate(resolve));
-      }
+      await settleUntil(() => !runtime.input.isTurnRunning('lead'), 'lead ack after l3 error');
     } finally {
       t.mock.timers.reset();
     }
