@@ -5,6 +5,8 @@ export interface HistoryReadingTail {
   clientId?: string;
   storedId?: string;
   time?: number;
+  /** Last visible message before the lazy tail, proven by outline order. */
+  precedingClientId?: string;
 }
 
 type TailRow = Pick<HistoryMessageSource, 'clientId'> & Partial<Pick<HistoryMessageSource, 'id' | 'createdAt'>>;
@@ -18,19 +20,14 @@ function rowTail(row: TailRow): HistoryReadingTail {
   };
 }
 
-function lastOutlineLeaf<T extends HistoryMessageSource>(items: readonly HistoryViewItem<T>[]): HistoryViewItem<T> | undefined {
+function* outlineFromEnd<T extends HistoryMessageSource>(
+  items: readonly HistoryViewItem<T>[],
+): Generator<HistoryViewItem<T>, void> {
   for (let index = items.length - 1; index >= 0; index--) {
     const item = items[index];
-    if (item.type === 'messages') {
-      if (item.messages.length) return item;
-    } else if (!item.children) {
-      return item;
-    } else {
-      const child = lastOutlineLeaf(item.children);
-      if (child) return child;
-    }
+    if (item.type === 'work' && item.children) yield* outlineFromEnd(item.children);
+    else if (item.type === 'work' || item.messages.length) yield item;
   }
-  return undefined;
 }
 
 /** A collapsed range supplies the same endpoint before and after reading any of its details. */
@@ -40,19 +37,29 @@ export function resolveHistoryReadingTail<T extends HistoryMessageSource>(
   liveSource = false,
 ): HistoryReadingTail | undefined {
   const source = sourceTail ? rowTail(sourceTail) : undefined;
-  const leaf = outline && lastOutlineLeaf(outline);
+  const leaves = outline && outlineFromEnd(outline);
+  const leaf = leaves?.next().value;
   if (!leaf) return source;
 
   const visible = leaf.type === 'messages' ? leaf.messages.at(-1) : undefined;
   const summary = leaf.type === 'work' ? leaf.summary
     : visible?.clientId === leaf.deferred?.anchorClientId ? leaf.deferred : undefined;
   const summaryEnd = summary?.lastMessageId;
+  let precedingClientId: string | undefined;
+  if (summaryEnd && leaf.type === 'work' && leaves) {
+    for (const earlier of leaves) {
+      if (earlier.type !== 'messages') continue;
+      precedingClientId = earlier.messages.at(-1)?.clientId;
+      break;
+    }
+  }
   const ending = summaryEnd
     ? {
         ...(summaryEnd.startsWith('history-live:')
           ? { clientId: summaryEnd.slice('history-live:'.length) }
           : { storedId: summaryEnd }),
         time: summary?.endedAtMs,
+        ...(precedingClientId ? { precedingClientId } : {}),
       }
     : visible ? rowTail(visible) : undefined;
   if (!ending) return source;
@@ -68,10 +75,14 @@ export function resolveHistoryReadingTail<T extends HistoryMessageSource>(
   return ending;
 }
 
-/** Compare only like IDs. A client-only live row and a stored-only range can be the same message. */
+/** Compare identities or an explicit outline predecessor, never a range's end time alone. */
 export function historyReadingTailChanged(previous?: HistoryReadingTail, current?: HistoryReadingTail): boolean {
   if (!previous || !current) return false;
+  const same = previous.clientId && current.clientId ? previous.clientId === current.clientId
+    : previous.storedId && current.storedId ? previous.storedId === current.storedId : undefined;
+  if (same === true) return false;
+  // Outline order proves advancement even if live and stored timestamps differ.
+  if (previous.clientId && current.precedingClientId === previous.clientId) return true;
   if (previous.time !== undefined && current.time !== undefined && current.time < previous.time) return false;
-  if (previous.clientId && current.clientId) return previous.clientId !== current.clientId;
-  return !!previous.storedId && !!current.storedId && previous.storedId !== current.storedId;
+  return same === false;
 }

@@ -91,12 +91,45 @@ describe('remote history preserves original folding', () => {
 
   // Unit regression #14561: a persistence echo assigns a host ID but must
   // not invalidate the reading position saved while the same reply was live.
-  it('preserves a bookmark when a live source row gets its stored ID', async () => {
+  it.each(['plain reply', 'folded work'] as const)(
+    'keeps the live bookmark on persistence, but skips it after new %s', async (nextKind) => {
+      const question = row(0, 'user', 'Work');
+      const stored = row(1, 'assistant', 'Answer');
+      const live = { ...stored, id: stored.clientId, agentMeta: { isStreaming: true } };
+      const rows = [question, stored];
+      const { view } = harness(rows, false, true);
+      const window = (messages: RemoteMessage[]) => buildMobileSessionRenderWindow({
+        history: { view, snapshot: view.getSnapshot(), messages, streaming: false, sessionId: 'session' },
+        raw: { cacheKey: 'test', messages, options: { sessionId: 'session' } },
+      });
+      try {
+        const saved = {
+          atEnd: false, anchor: { key: 'message-client-0', viewportOffset: 0 },
+          readingTail: window([question, live]).readingTail,
+        };
+        await view.refresh();
+        expect(shouldRestoreMobileReadingPosition(saved, window(rows).readingTail)).toBe(true);
+        rows.push(nextKind === 'folded work' ? call(2) : row(2, 'assistant', 'New answer'));
+        await view.refresh();
+        const nextTail = window(rows).readingTail;
+        if (nextKind === 'folded work') {
+          expect(nextTail?.clientId).toBeUndefined();
+          expect(nextTail?.storedId).toBe(rows.at(-1)?.id);
+        }
+        expect(shouldRestoreMobileReadingPosition(saved, nextTail)).toBe(false);
+      } finally {
+        view.setActive(false);
+      }
+    },
+  );
+
+  // A range end can move when thinking finishes, with no new source row.
+  // Unit: hydrate that same live thought as a single folded source.
+  it('does not mistake a completed thinking range for a newly appended message', async () => {
     const question = row(0, 'user', 'Work');
-    const stored = row(1, 'assistant', 'Answer');
+    const stored = { ...thought(1), content: { text: 'reasoning', finishedAt: 1_700_000_004_000 } };
     const live = { ...stored, id: stored.clientId, agentMeta: { isStreaming: true } };
-    const rows = [question, stored];
-    const { view } = harness(rows);
+    const { view } = harness([question, stored], false, true);
     const window = (messages: RemoteMessage[]) => buildMobileSessionRenderWindow({
       history: { view, snapshot: view.getSnapshot(), messages, streaming: false, sessionId: 'session' },
       raw: { cacheKey: 'test', messages, options: { sessionId: 'session' } },
@@ -107,10 +140,10 @@ describe('remote history preserves original folding', () => {
         readingTail: window([question, live]).readingTail,
       };
       await view.refresh();
-      expect(shouldRestoreMobileReadingPosition(saved, window(rows).readingTail)).toBe(true);
-      rows.push(row(2, 'assistant', 'New answer'));
-      await view.refresh();
-      expect(shouldRestoreMobileReadingPosition(saved, window(rows).readingTail)).toBe(false);
+      const current = window([question, stored]).readingTail;
+      expect(current?.storedId).toBe(stored.id);
+      expect(current?.time).toBeGreaterThan(saved.readingTail!.time!);
+      expect(shouldRestoreMobileReadingPosition(saved, current)).toBe(true);
     } finally {
       view.setActive(false);
     }

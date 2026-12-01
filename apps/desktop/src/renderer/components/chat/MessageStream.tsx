@@ -4820,7 +4820,7 @@ export function MessageStream({
     setIsNearBottom(true);
     setFirstVisibleItemKey(null);
     resetSessionScrollToLatest(sessionId);
-  }, [currentTail?.clientId, currentTail?.storedId, currentTail?.time, historyLoaded, sessionId]);
+  }, [currentTail?.clientId, currentTail?.storedId, currentTail?.time, currentTail?.precedingClientId, historyLoaded, sessionId]);
 
   // An explicit saved reading position is independent of automatic tail fill.
   // Run after intrinsic-size seeding, before paint, so a bounded remount does
