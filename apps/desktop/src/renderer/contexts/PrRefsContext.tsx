@@ -105,7 +105,12 @@ interface PrCacheStore {
   /** 汇总指定本机会话集合上需要环境健康提醒的认证受阻 PR 数量（GitLab 仅包含已配置凭证失效）。 */
   getLocalAuthAlertSummary: (localSessionIds: ReadonlySet<string>) => {
     github?: { reason: 'gh-missing' | 'gh-not-logged-in'; affectedPrCount: number };
-    gitlab?: { reason: 'glab-not-logged-in'; affectedPrCount: number; host?: string };
+    gitlab?: {
+      reason: 'glab-not-logged-in';
+      affectedPrCount: number;
+      host?: string;
+      hosts?: string[];
+    };
   };
   /** 本地全量加载:整表替换,但保住 keep 判定为真的既有条目(远程先到的)与未变引用。 */
   mergeLocalRefs: (
@@ -228,7 +233,7 @@ function createPrCacheStore(): PrCacheStore {
       const githubKeys = new Set<string>();
       let githubReason: 'gh-missing' | 'gh-not-logged-in' | undefined;
       const gitlabKeys = new Set<string>();
-      let gitlabHost: string | undefined;
+      const gitlabHosts = new Set<string>();
       for (const [sessionId, map] of statusesBySession) {
         if (sessionId === CHAT_LINK_HOVER_SESSION_BUCKET) continue;
         if (!localSessionIds.has(sessionId)) continue;
@@ -237,17 +242,16 @@ function createPrCacheStore(): PrCacheStore {
           if (result.reason === 'gh-missing' || result.reason === 'gh-not-logged-in') {
             githubKeys.add(key);
             if (!githubReason || result.reason === 'gh-missing') githubReason = result.reason;
-          } else if (
-            result.authExpired === true &&
-            (result.reason === 'glab-missing' || result.reason === 'glab-not-logged-in')
-          ) {
-            // Only escalate configured GitLab credentials rejected by the host (401).
-            // Unconfigured self-hosted/non-v4 domains stay local to the MR popover tooltip.
+          } else if (result.provider === 'gitlab' && result.authExpired === true) {
+            // Escalate any expired configured GitLab credential regardless of fallback reason
+            // (e.g. plugin 401 followed by a glab execution error returning 'no-token').
             gitlabKeys.add(key);
-            if (!gitlabHost && result.host) gitlabHost = result.host;
+            const host = result.host?.trim().toLowerCase();
+            if (host) gitlabHosts.add(host);
           }
         }
       }
+      const sortedGitlabHosts = [...gitlabHosts].sort();
       return {
         ...(githubReason && githubKeys.size > 0
           ? { github: { reason: githubReason, affectedPrCount: githubKeys.size } }
@@ -257,7 +261,9 @@ function createPrCacheStore(): PrCacheStore {
               gitlab: {
                 reason: 'glab-not-logged-in' as const,
                 affectedPrCount: gitlabKeys.size,
-                ...(gitlabHost ? { host: gitlabHost } : {}),
+                ...(sortedGitlabHosts.length > 0
+                  ? { host: sortedGitlabHosts[0], hosts: sortedGitlabHosts }
+                  : {}),
               },
             }
           : {}),
@@ -1009,7 +1015,12 @@ export function useTaskPrArchiveEligibility(sessionId: string): { eligible: bool
 
 export interface LocalPrAuthAlertSummary {
   github?: { reason: 'gh-missing' | 'gh-not-logged-in'; affectedPrCount: number };
-  gitlab?: { reason: 'glab-not-logged-in'; affectedPrCount: number; host?: string };
+  gitlab?: {
+    reason: 'glab-not-logged-in';
+    affectedPrCount: number;
+    host?: string;
+    hosts?: string[];
+  };
 }
 
 /**

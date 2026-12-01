@@ -219,7 +219,9 @@ export class PrStatusService {
       if (
         result.provider === 'gitlab' &&
         !result.ok &&
-        (result.reason === 'glab-missing' || result.reason === 'glab-not-logged-in')
+        (result.authExpired === true ||
+          result.reason === 'glab-missing' ||
+          result.reason === 'glab-not-logged-in')
       ) {
         this.cache.delete(key);
       }

@@ -48,6 +48,7 @@ export interface PrAuthAlertSummary {
     reason: 'glab-not-logged-in';
     affectedPrCount: number;
     host?: string;
+    hosts?: readonly string[];
   };
 }
 
@@ -193,11 +194,15 @@ export function buildEnvironmentHealthAlerts(
   // Unconfigured GitLab hosts are not escalated here because self-hosted MR URLs are an open set.
   const glAuth = inputs.prAuth?.gitlab;
   if (glAuth && glAuth.affectedPrCount > 0) {
+    const rawHosts = glAuth.hosts?.length ? glAuth.hosts : glAuth.host ? [glAuth.host] : [];
+    const expiredHosts = [
+      ...new Set(rawHosts.map((host) => host.trim().toLowerCase()).filter(Boolean)),
+    ].sort();
     alerts.push({
       id: 'gitlab-auth',
       kind: 'gitlab-auth',
       severity: 'warning',
-      fingerprint: `gitlab-auth:${glAuth.reason}:${glAuth.host ?? ''}`,
+      fingerprint: `gitlab-auth:${glAuth.reason}:${expiredHosts.join(',')}`,
       titleKey: 'ccAgent.sidebar.inbox.health.gitlabNotLoggedInTitle',
       descriptionKey: 'ccAgent.sidebar.inbox.health.prAffectedDesc',
       descriptionParams: { count: glAuth.affectedPrCount },

@@ -312,10 +312,33 @@ describe('buildEnvironmentHealthAlerts', () => {
     // Dismissed gitlab-auth alert stays dismissed when additional MRs on the same host fail.
     const moreAffected = buildEnvironmentHealthAlerts({
       prAuth: {
-        gitlab: { reason: 'glab-not-logged-in', affectedPrCount: 4, host: 'gitlab.xd.com' },
+        gitlab: {
+          reason: 'glab-not-logged-in',
+          affectedPrCount: 4,
+          host: 'gitlab.xd.com',
+          hosts: ['gitlab.xd.com'],
+        },
       },
     });
     expect(filterDismissedEnvironmentHealthAlerts(moreAffected, new Set([alerts[2].fingerprint]))).toEqual([]);
+
+    // A newly expired second GitLab host changes the fingerprint so the alert resurfaces.
+    const secondHostExpired = buildEnvironmentHealthAlerts({
+      prAuth: {
+        gitlab: {
+          reason: 'glab-not-logged-in',
+          affectedPrCount: 5,
+          host: 'gitlab.xd.com',
+          hosts: ['gitlab.xd.com', 'git.other.internal'],
+        },
+      },
+    });
+    expect(secondHostExpired[0].fingerprint).toBe(
+      'gitlab-auth:glab-not-logged-in:git.other.internal,gitlab.xd.com',
+    );
+    expect(
+      filterDismissedEnvironmentHealthAlerts(secondHostExpired, new Set([alerts[2].fingerprint])),
+    ).toHaveLength(1);
     expect(alerts[3].action).toEqual({
       type: 'navigate',
       path: AUXILIARY_MODEL_SETTINGS_PATH,
