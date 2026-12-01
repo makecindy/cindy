@@ -138,12 +138,25 @@ import { createHostUsageRecording } from './agent/usage-recording.ts';
 import { MODEL_ACCESS_STATUS_CHANNEL } from '../../desktop/src/shared/modelAccess.js';
 import { createProviderCatalog } from './agent/providers.mjs';
 import { closeCliProxyBridge } from '../../desktop/src/main/maker-host/cli-proxy-bridge.js';
-import { getXdGatewayModels, markXdGatewayModelAccessUnknown, setXdGatewayModels } from '../../desktop/src/main/maker-host/active-catalog.js';
+import { getActiveCatalog, getXdGatewayModels, markXdGatewayModelAccessUnknown, setXdGatewayModels } from '../../desktop/src/main/maker-host/active-catalog.js';
 import { buildModelsSyncRequest, parseModelsSyncPayload, withModelsSyncOverallDeadline } from '../../desktop/src/main/model-access/modelsSyncRefresh.js';
 import { createHostProviderConfig } from './agent/provider-config.js';
+import { createHostProviderSettings } from './agent/provider-settings.js';
 import { createProviderRouteResolver } from './agent/provider-credentials.mjs';
-import { readProviderOrder } from '../../desktop/src/main/maker-host/provider-order-store.js';
-import { readModelDisableOverrides } from '../../desktop/src/main/maker-host/model-disable-store.js';
+import { readProviderOrder, setProviderOrder } from '../../desktop/src/main/maker-host/provider-order-store.js';
+import {
+  clearProviderDisableOverrides,
+  readModelDisableOverrides,
+  setModelsDisabled,
+  setProviderDisabled,
+  setProviderHidden,
+} from '../../desktop/src/main/maker-host/model-disable-store.js';
+import {
+  readProviderConnectionIcons,
+  setProviderConnectionIcon,
+  setProviderPresentation,
+} from '../../desktop/src/main/maker-host/provider-presentation-store.js';
+import { getCustomProvider, updateCustomProvider } from '../../desktop/src/main/maker-host/custom-provider-store.js';
 import {
   clearModelVisibilityMirror,
   getModelVisibilityMirrorSnapshot,
@@ -181,7 +194,12 @@ import { GhostGrantConfirmBridge } from '../../desktop/src/main/cindy-brain/ghos
 import { getGhostCard, listGhostCardsBySession } from '../../desktop/src/main/cindy-brain/cardStoreDb.js';
 import { ghostAppContextLocale } from '../../desktop/src/shared/ghost.js';
 import { MAKER_INVOKE, MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.js';
-import { readGitSafetySettingsState } from '../../desktop/src/main/maker-host/git-safety-settings-store.js';
+import {
+  readGitSafetySettingsState,
+  resetGitSafetySettings,
+  writeGitSafetyMode,
+  type GitSafetyMode,
+} from '../../desktop/src/main/maker-host/git-safety-settings-store.js';
 import { listActiveSessions, listRunningSessions } from './sessions.mjs';
 import {
   readProfileSettings,
@@ -874,6 +892,26 @@ const listProviders = createProviderCatalog({
   trackModelsSync: sync => usagePricing.trackGatewayModelPricingSync(sync),
   // Coexistence plan A: no /models round while a desktop uses this profile (agent/providers.mjs).
   isProfileHeld: () => inputQueue.isHeldForDesktop(),
+});
+const providerSettings = createHostProviderSettings({
+  currentOwnerSession: () => ({ ...getActiveAppSession(), pending: isAppSessionBoundaryPending() }),
+  listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
+  listProviderIds: () => getActiveCatalog().providers.map((provider) => provider.id),
+  setProviderOrder: (providerIds) => setProviderOrder(providerIds),
+  setProviderPresentation: (providerId, patch) => setProviderPresentation(providerId, patch),
+  readProviderConnectionIcons,
+  setProviderConnectionIcon: (providerId, icon) => setProviderConnectionIcon(providerId, icon),
+  getCustomProvider: (id) => getCustomProvider(id),
+  updateCustomProvider: (id, config) => updateCustomProvider(id, config),
+  refreshCustomProviders: () => providerConfig?.list() ?? Promise.resolve([]),
+  setModelsDisabled: (providerId, modelIds, disabled) => setModelsDisabled(providerId, modelIds, disabled),
+  setProviderDisabled: (providerId, disabled) => setProviderDisabled(providerId, disabled),
+  setProviderHidden: (providerId, hidden) => setProviderHidden(providerId, hidden),
+  clearProviderDisableOverrides: (providerId) => clearProviderDisableOverrides(providerId),
+  broadcastChanged: () => {
+    eventHub.publish({ type: 'plugin_push', channel: 'maker:provider:changed', payload: {} });
+  },
+  logWarn: (message, details) => hostLog.warn(message, details),
 });
 let stopPluginAuthorization: (() => void) | null = null;
 let platformClient: ReturnType<typeof createPlatformClientBridge> | null = null;
@@ -2108,6 +2146,18 @@ const serverDeps = {
       defaultAutoSnapshotEnabled: state.defaults.autoSnapshotEnabled,
     };
   },
+  setGitSafety: (mode: unknown) => {
+    const normalized = typeof mode === 'boolean' ? (mode ? 'all-projects' : 'off') : mode;
+    if (normalized !== 'off' && normalized !== 'existing-git' && normalized !== 'all-projects') {
+      throwIpcError('INVALID_PARAMS', 'git safety mode required');
+    }
+    writeGitSafetyMode(normalized as GitSafetyMode);
+    return serverDeps.getGitSafety();
+  },
+  resetGitSafety: () => {
+    resetGitSafetySettings();
+    return serverDeps.getGitSafety();
+  },
   listWorktrees: () => listAll(),
   listCustomMcpServers: async () => ({
     servers: await pluginGateway?.customMcp.listCustomMcpServers() ?? [],
@@ -2513,6 +2563,9 @@ const serverDeps = {
     onBoundaryStop: ownerBoundary.onStop,
   }),
   providers: () => listProviders({ gateway: currentGateway(), ownerId: runtime.owner }),
+  setProviderOrder: (input: unknown) => providerSettings.setProviderOrder(input),
+  setProviderPresentation: (input: unknown) => providerSettings.setProviderPresentation(input),
+  setModelDisable: (input: unknown) => providerSettings.setModelDisable(input),
   // The agent's own capability descriptor; no second catalog is invented here.
   // Gateway credential state, reported from the same facts the runtime uses.
   // The renderer asks this synchronously at boot; the desktop proxies it from

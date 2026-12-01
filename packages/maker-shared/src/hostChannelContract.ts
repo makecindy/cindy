@@ -236,6 +236,27 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     body: () => null,
   },
   {
+    desktopChannel: 'maker:provider:order:set',
+    webPath: 'maker.setProviderOrder',
+    hostPath: '/api/providers/order/set',
+    body: ([dataOwnerIdOrInput, ownerGeneration, providerIds]) =>
+      dataOwnerIdOrInput && typeof dataOwnerIdOrInput === 'object' && !Array.isArray(dataOwnerIdOrInput)
+        ? dataOwnerIdOrInput
+        : { dataOwnerId: dataOwnerIdOrInput, ownerGeneration, providerIds },
+  },
+  {
+    desktopChannel: 'maker:provider:presentation:set',
+    webPath: 'maker.setProviderPresentation',
+    hostPath: '/api/providers/presentation/set',
+    body: ([input]) => input ?? {},
+  },
+  {
+    desktopChannel: 'maker:model-disable:set',
+    webPath: 'maker.setModelDisable',
+    hostPath: '/api/model-disable/set',
+    body: ([input]) => input ?? {},
+  },
+  {
     desktopChannel: 'maker:model-visibility:sync',
     webPath: 'maker.syncModelVisibility',
     hostPath: '/api/model-visibility/sync',
@@ -471,6 +492,24 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     hostPath: '/api/settings/layout/reset',
     body: () => ({}),
     map: (response) => ({ layout: response, persisted: true }),
+  },
+  {
+    desktopChannel: 'maker:git-safety:get',
+    webPath: 'maker.gitSafetyGet',
+    hostPath: '/api/settings/git-safety',
+    body: () => null,
+  },
+  {
+    desktopChannel: 'maker:git-safety:set',
+    webPath: 'maker.gitSafetySet',
+    hostPath: '/api/settings/git-safety/set',
+    body: ([mode]) => ({ mode }),
+  },
+  {
+    desktopChannel: 'maker:git-safety:reset',
+    webPath: 'maker.gitSafetyReset',
+    hostPath: '/api/settings/git-safety/reset',
+    body: () => ({}),
   },
 
   // --- Auth (Single Writer) ---

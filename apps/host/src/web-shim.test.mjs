@@ -549,3 +549,36 @@ test('web shim reads live shared Host views instead of empty static stubs and fo
   assert.deepEqual(JSON.parse(JSON.stringify(scheduleEvents)), [{ type: 'ready' }]);
   b.close();
 });
+
+// 测试价值
+// - 生产入口：apps/web/shim.js（经 hostChannelContract）与 service.mjs（createHostService）。
+// - 依据：网页端修改供应商排序、重命名/图标、模型/供应商停用与隐藏、Git Safety 开关应直写 Host 共享存储。
+// - 现有覆盖缺口：此前这些写入在网页端未接线（gitSafetySet 抛 HOST_CHANNEL_UNSUPPORTED，provider 写方法缺失）。
+// - 最小失败输入：经 browser shim 依次调用这 5 个写入方法并核对落入 Host service 的载荷。tier：unit。
+test('web shim dispatches provider settings and git-safety writes to Host service', async () => {
+  const seen = [];
+  const service = createHostService({
+    getAuthState: () => ({ authenticated: true, user: null, dataOwnerId: 'owner-1', ownerGeneration: 4 }),
+    setProviderOrder: body => { seen.push(['order', body]); return { ok: true }; },
+    setProviderPresentation: body => { seen.push(['presentation', body]); return null; },
+    setModelDisable: body => { seen.push(['disable', body]); return { ok: true }; },
+    setGitSafety: mode => { seen.push(['gitSafetySet', mode]); return { mode }; },
+    resetGitSafety: () => { seen.push(['gitSafetyReset']); return { mode: 'existing-git' }; },
+  });
+  const b = browser(async (route, body) => (route.startsWith('/api/') ? (await service(route, body)).body : {}));
+
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.api.maker.setProviderOrder('owner-1', 4, ['openai', 'xd']))), { ok: true });
+  await b.api.maker.setProviderPresentation({ providerId: 'openai', action: 'rename', name: 'Work', dataOwnerId: 'owner-1', ownerGeneration: 4 });
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.api.maker.setModelDisable({ kind: 'provider-hidden', providerId: 'xai', hidden: true }))), { ok: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.api.maker.gitSafetySet('all-projects'))), { mode: 'all-projects' });
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.api.maker.gitSafetyReset())), { mode: 'existing-git' });
+
+  assert.deepEqual(seen, [
+    ['order', { dataOwnerId: 'owner-1', ownerGeneration: 4, providerIds: ['openai', 'xd'] }],
+    ['presentation', { providerId: 'openai', action: 'rename', name: 'Work', dataOwnerId: 'owner-1', ownerGeneration: 4 }],
+    ['disable', { kind: 'provider-hidden', providerId: 'xai', hidden: true }],
+    ['gitSafetySet', 'all-projects'],
+    ['gitSafetyReset'],
+  ]);
+  b.close();
+});

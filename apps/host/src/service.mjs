@@ -101,6 +101,12 @@ export function createHostService(deps) {
     if (url.pathname === '/api/settings/git-safety') {
         return { status: 200, body: await deps.getGitSafety() };
     }
+    if (url.pathname === '/api/settings/git-safety/set') {
+        return { status: 200, body: await deps.setGitSafety(body?.mode) };
+    }
+    if (url.pathname === '/api/settings/git-safety/reset') {
+        return { status: 200, body: await deps.resetGitSafety() };
+    }
     if (url.pathname === '/api/worktrees/list') {
         return { status: 200, body: await deps.listWorktrees() };
     }
@@ -293,6 +299,15 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/providers') {
         return { status: 200, body: await deps.providers() };
+    }
+    if (url.pathname === '/api/providers/order/set') {
+        return { status: 200, body: await deps.setProviderOrder(body) };
+    }
+    if (url.pathname === '/api/providers/presentation/set') {
+        return { status: 200, body: (await deps.setProviderPresentation(body)) ?? null };
+    }
+    if (url.pathname === '/api/model-disable/set') {
+        return { status: 200, body: await deps.setModelDisable(body) };
     }
     if (url.pathname === '/api/agents/auth-state') {
         return { status: 200, body: await deps.agentAuthState(body.agentKind) };

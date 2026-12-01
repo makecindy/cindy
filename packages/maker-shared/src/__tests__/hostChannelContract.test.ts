@@ -95,3 +95,50 @@ it('maps ack-interrupted and dismiss-error to their Host routes', () => {
   expect(clear.hostPath).toBe('/api/notifications/clear-session-attention');
   expect(clear.body?.(['s1', 'explicit'])).toEqual({ sessionId: 's1', intent: 'explicit' });
 });
+
+// 测试价值
+// - 生产入口：packages/maker-shared/src/hostChannelContract.ts 的 HOST_CONTRACT_CHANNELS。
+// - 依据：preload 的 setProviderOrder 走 3 个位置参数而桌面 IPC 收 1 个对象参数，两者共用契约必须都映射到同一请求体；
+//   presentation / model-disable / git-safety 写操作同步开放给网页端与 Electron 客户端模式。
+// - 现有覆盖缺口：此前无契约单测覆盖 provider settings 与 git-safety 通道参数映射。
+// - 最小失败输入：分别用 3 参数数组与单对象调用 maker:provider:order:set 的 body 映射。tier：unit。
+it('maps provider settings and git-safety channels for both desktop IPC and web shim shapes', () => {
+  const order = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:provider:order:set')!;
+  expect(order.hostPath).toBe('/api/providers/order/set');
+  expect(order.webPath).toBe('maker.setProviderOrder');
+  expect(order.body?.(['owner-1', 2, ['xd', 'openai']])).toEqual({
+    dataOwnerId: 'owner-1',
+    ownerGeneration: 2,
+    providerIds: ['xd', 'openai'],
+  });
+  expect(order.body?.([{ dataOwnerId: 'owner-1', ownerGeneration: 2, providerIds: ['xd', 'openai'] }])).toEqual({
+    dataOwnerId: 'owner-1',
+    ownerGeneration: 2,
+    providerIds: ['xd', 'openai'],
+  });
+
+  const presentation = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:provider:presentation:set')!;
+  expect(presentation.hostPath).toBe('/api/providers/presentation/set');
+  expect(presentation.body?.([{ providerId: 'openai', action: 'rename', name: 'Work', dataOwnerId: 'owner-1', ownerGeneration: 2 }])).toEqual({
+    providerId: 'openai',
+    action: 'rename',
+    name: 'Work',
+    dataOwnerId: 'owner-1',
+    ownerGeneration: 2,
+  });
+
+  const disable = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:model-disable:set')!;
+  expect(disable.hostPath).toBe('/api/model-disable/set');
+  expect(disable.body?.([{ kind: 'provider', providerId: 'openai', disabled: true }])).toEqual({
+    kind: 'provider',
+    providerId: 'openai',
+    disabled: true,
+  });
+
+  const gitSafetySet = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:git-safety:set')!;
+  expect(gitSafetySet.hostPath).toBe('/api/settings/git-safety/set');
+  expect(gitSafetySet.body?.(['all-projects'])).toEqual({ mode: 'all-projects' });
+  const gitSafetyReset = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:git-safety:reset')!;
+  expect(gitSafetyReset.hostPath).toBe('/api/settings/git-safety/reset');
+  expect(gitSafetyReset.body?.([])).toEqual({});
+});

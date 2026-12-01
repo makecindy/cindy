@@ -178,7 +178,6 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     pluginRuns: Object.freeze({ runs: [] }),
     emptyList: Object.freeze([]),
     memorySettings: Object.freeze({ maker: true, claudeCode: true, codex: true, pi: true }),
-    gitSafetyOff: Object.freeze({ mode: 'off' }),
     claimDenied: Object.freeze({ claimed: false }),
     emptyOverrides: Object.freeze({}),
     emptyRecord: Object.freeze({}),
@@ -503,8 +502,6 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'localDb.sessionImport.status': () => null,
     'localDb.sessionImport.cancel': () => null,
     'localDb.sessionImport.relocate': () => null,
-    'maker.gitSafetyGet': () => rpc('/settings/git-safety', {}),
-    'maker.gitSafetySet': () => unsupported('maker.gitSafetySet'),
     // The host already opened and migrated the owner database before serving.
     'localDb.ensureReady': () => ({ ready: true }),
     // The browser cannot create a local identity; querying auth is not entry.

@@ -12,6 +12,7 @@ import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
 
 import { createHostServer } from './server.mjs';
 import { createProviderCatalog } from './agent/providers.mjs';
+import { createHostProviderSettings } from './agent/provider-settings.ts';
 import { publishHostEndpoint, readHostProcessStatus } from './control.mjs';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -779,4 +780,101 @@ test('provider catalog preserves desktop persisted provider order, disable/hide 
   assert.deepEqual(result.disabledProviders, { custom_a: true });
   assert.deepEqual(result.hiddenProviders, { xd: true });
   assert.deepEqual(result.modelVisibilityOverrides, { 'pi:custom_b:m1': true });
+});
+
+// 测试价值
+// - 生产入口：agent/provider-settings.ts 的 createHostProviderSettings（/api/providers/order/set、
+//   /api/providers/presentation/set、/api/model-disable/set 共用实现）。
+// - 依据：网页端与客户端模式写入供应商排序、重命名/删除/恢复、模型与供应商停用/隐藏时，必须遵循桌面
+//   providerHandlers.ts 的 owner 校验、目录成员校验、失败回滚与 maker:provider:changed 广播。
+// - 现有覆盖缺口：此前 Host 无这些写路径及其边界防护单测。
+// - 最小失败输入：跨 owner 写排序、停用不存在的模型、删除已连接内置供应商、改自定义供应商名失败时回滚图标。tier：unit。
+test('host provider settings validate owner/catalog bounds, roll back failed icon updates, and broadcast changes', async () => {
+  let owner = { dataOwnerId: 'owner-1', generation: 2, pending: false };
+  let broadcasts = 0;
+  let refreshedCustom = 0;
+  const orderWrites = [];
+  const presentationWrites = [];
+  const iconWrites = [];
+  const disableWrites = [];
+  let failCustomUpdate = false;
+  const providers = [
+    { id: 'xd', source: 'builtin', connected: true, models: { pi: [{ id: 'm-xd' }] } },
+    { id: 'openai', source: 'builtin', connected: true, models: { codex: [{ id: 'gpt-5' }] } },
+    { id: 'xai', source: 'builtin', connected: false, models: { pi: [{ id: 'grok-3' }] } },
+    { id: 'org_p', source: 'organization', connected: true, models: { pi: [{ id: 'org-1' }] } },
+    { id: 'custom-relay', source: 'user', connected: true, models: { pi: [{ id: 'relay-1' }] } },
+  ];
+  const settings = createHostProviderSettings({
+    currentOwnerSession: () => owner,
+    listProviders: async () => providers,
+    listProviderIds: () => providers.map(p => p.id),
+    setProviderOrder: ids => {
+      orderWrites.push(ids);
+      return orderWrites.length === 1;
+    },
+    setProviderPresentation: async (id, patch) => { presentationWrites.push([id, patch]); },
+    readProviderConnectionIcons: () => ({ 'custom-relay': { kind: 'preset', presetId: 'spark' } }),
+    setProviderConnectionIcon: async (id, icon) => { iconWrites.push([id, icon]); },
+    getCustomProvider: async id => (id === 'custom-relay' ? { id: 'custom-relay', name: 'Old Relay' } : null),
+    updateCustomProvider: async (_id, config) => {
+      if (failCustomUpdate) throw new Error('db write failed');
+      return config;
+    },
+    refreshCustomProviders: async () => { refreshedCustom += 1; },
+    setModelsDisabled: (p, models, disabled) => disableWrites.push(['model', p, models, disabled]),
+    setProviderDisabled: (p, disabled) => disableWrites.push(['provider', p, disabled]),
+    setProviderHidden: (p, hidden) => disableWrites.push(['hidden', p, hidden]),
+    clearProviderDisableOverrides: p => disableWrites.push(['reset', p]),
+    broadcastChanged: () => { broadcasts += 1; },
+  });
+
+  // Provider order: valid write broadcasts once; unchanged write does not broadcast; stale owner / unknown id rejected.
+  assert.deepEqual(settings.setProviderOrder({ dataOwnerId: 'owner-1', ownerGeneration: 2, providerIds: ['openai', 'xd'] }), { ok: true });
+  assert.equal(broadcasts, 1);
+  assert.deepEqual(settings.setProviderOrder({ dataOwnerId: 'owner-1', ownerGeneration: 2, providerIds: ['openai', 'xd'] }), { ok: true });
+  assert.equal(broadcasts, 1);
+  assert.throws(() => settings.setProviderOrder({ dataOwnerId: 'owner-2', ownerGeneration: 2, providerIds: ['xd'] }), /active account changed/);
+  assert.throws(() => settings.setProviderOrder({ dataOwnerId: 'owner-1', ownerGeneration: 2, providerIds: ['missing'] }), /current provider catalog/);
+
+  // Presentation: rename builtin, block removing connected builtin, allow removing disconnected builtin, reject xd & org.
+  await settings.setProviderPresentation({ providerId: 'openai', action: 'rename', name: '  Work Codex  ', dataOwnerId: 'owner-1', ownerGeneration: 2 });
+  assert.deepEqual(presentationWrites.at(-1), ['openai', { name: 'Work Codex' }]);
+  await assert.rejects(settings.setProviderPresentation({ providerId: 'openai', action: 'remove', dataOwnerId: 'owner-1', ownerGeneration: 2 }), /Disconnect the provider first/);
+  await settings.setProviderPresentation({ providerId: 'xai', action: 'remove', dataOwnerId: 'owner-1', ownerGeneration: 2 });
+  assert.deepEqual(presentationWrites.at(-1), ['xai', { removed: true }]);
+  await assert.rejects(settings.setProviderPresentation({ providerId: 'xd', action: 'rename', name: 'Nope', dataOwnerId: 'owner-1', ownerGeneration: 2 }), /does not support/);
+  await assert.rejects(settings.setProviderPresentation({ providerId: 'org_p', action: 'rename', name: 'Nope', dataOwnerId: 'owner-1', ownerGeneration: 2 }), /managed by your organization/);
+
+  // Presentation rollback: if updating custom provider name fails, restore previous icon.
+  failCustomUpdate = true;
+  await assert.rejects(
+    settings.setProviderPresentation({ providerId: 'custom-relay', action: 'appearance', name: 'New Relay', icon: null, dataOwnerId: 'owner-1', ownerGeneration: 2 }),
+    /db write failed/,
+  );
+  assert.deepEqual(iconWrites, [['custom-relay', null], ['custom-relay', { kind: 'preset', presetId: 'spark' }]]);
+  assert.equal(refreshedCustom, 0);
+  failCustomUpdate = false;
+  await settings.setProviderPresentation({ providerId: 'custom-relay', action: 'appearance', name: 'New Relay', icon: null, dataOwnerId: 'owner-1', ownerGeneration: 2 });
+  assert.equal(refreshedCustom, 1);
+
+  // Model & provider disable / hidden / reset: validate catalog on disable, allow stale cleanup on enable/reset.
+  await settings.setModelDisable({ kind: 'model', providerId: 'custom-relay', modelIds: ['relay-1'], disabled: true });
+  await assert.rejects(
+    settings.setModelDisable({ kind: 'model', providerId: 'custom-relay', modelIds: ['unknown-model'], disabled: true }),
+    /unknown modelIds/,
+  );
+  await settings.setModelDisable({ kind: 'model', providerId: 'removed_provider', modelIds: ['stale-model'], disabled: false });
+  await settings.setModelDisable({ kind: 'provider', providerId: 'openai', disabled: true });
+  await settings.setModelDisable({ kind: 'provider-hidden', providerId: 'xai', hidden: true });
+  await settings.setModelDisable({ kind: 'reset', providerId: 'custom-relay' });
+  assert.deepEqual(disableWrites, [
+    ['model', 'custom-relay', ['relay-1'], true],
+    ['model', 'removed_provider', ['stale-model'], false],
+    ['provider', 'openai', true],
+    ['hidden', 'xai', true],
+    ['reset', 'custom-relay'],
+  ]);
+  owner = { dataOwnerId: 'owner-1', generation: 3, pending: true };
+  await assert.rejects(settings.setModelDisable({ kind: 'reset', providerId: 'custom-relay' }), /active account changed/);
 });
