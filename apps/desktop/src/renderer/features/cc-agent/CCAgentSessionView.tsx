@@ -7788,16 +7788,20 @@ function CCAgentSessionContent({
                         // (与 SessionContentHeader 的 runningSessionIds 一致,codex P1);
                         // claude-input 保留旧行为(turn 中可走 inputCoordinator)。
                         // 已归档任务不开放:host 会以 PRECONDITION_FAILED 拒绝,点了也不会有任何反应。
+                        // 压缩进行中(含后台手动压缩)同理:Pi 会卡在同一把会话锁上白等一轮,
+                        // 圆环自己已在正常呼吸。
                         !readOnly &&
                         compactChannel !== null &&
                         !(compactChannel === 'compact-session' && !!session?.remoteHostId) &&
                         session != null &&
                         session.status !== 'archived' &&
                         agentStatus.contextTokens > 0 &&
+                        !agentStatus.compacting &&
                         !(compactChannel === 'compact-session' && agentStatus.isRunning)
                           ? handleCompactRequest
                           : undefined
                       }
+                      compacting={agentStatus.compacting === true}
                     />
                   </div>
                 </div>

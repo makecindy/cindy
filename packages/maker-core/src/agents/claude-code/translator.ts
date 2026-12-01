@@ -1124,6 +1124,9 @@ function handleSystem(
           contextTokens: 0,
           contextWindow: 0,
           isRunning: true,
+          // Explicit busy signal for the context ring; the status bar already
+          // reads the text, but a following `thinking` frame must clear it.
+          compacting: msg.status === 'compacting',
         },
         source: 'claude-code',
       });

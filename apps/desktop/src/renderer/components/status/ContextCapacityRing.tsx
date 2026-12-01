@@ -48,6 +48,7 @@ export function ContextCapacityRing({
   onCompact,
   providers,
   disabled,
+  compacting = false,
 }: {
   isRunning?: boolean;
   visible?: boolean;
@@ -67,6 +68,8 @@ export function ContextCapacityRing({
   onCompact?: () => void;
   providers?: ComponentProps<typeof ContextWindowBudgetChip>['providers'];
   disabled?: boolean;
+  /** 后台压缩进行中：圆环呼吸、提示文案换成「正在压缩上下文」，不再可点。 */
+  compacting?: boolean;
 }) {
   const { t } = useTranslation();
   const [contextInspection, setContextInspection] = useState(0);
@@ -108,8 +111,9 @@ export function ContextCapacityRing({
         : 'var(--msg-tool-card-chevron)';
 
   const usedTokens = Math.max(0, contextTokens);
-  const tooltipText =
-    contextWindow > 0
+  const tooltipText = compacting
+    ? t('ccAgent.agentStatus.compacting')
+    : contextWindow > 0
       ? `Context — ${formatTokenCount(usedTokens)} / ${formatTokenCount(contextWindow)} (${pct}%)`
       : 'No context data yet';
 
@@ -119,7 +123,7 @@ export function ContextCapacityRing({
         width={size}
         height={size}
         viewBox={`0 0 ${size} ${size}`}
-        className="shrink-0"
+        className={compacting ? 'shrink-0 animate-pulse' : 'shrink-0'}
         aria-hidden="true"
         focusable="false"
       >
@@ -250,6 +254,7 @@ export function ContextCapacityRing({
         providers={providers}
         deviceId={deviceId}
         disabled={disabled}
+        compacting={compacting}
         details={details}
         onInspect={vendorKey === 'codex' ? () => setContextInspection((n) => n + 1) : undefined}
         onCompact={onCompact}
@@ -261,7 +266,7 @@ export function ContextCapacityRing({
 
   return (
     <Tip text={tooltipText}>
-      {onCompact ? (
+      {onCompact && !compacting ? (
         <button
           type="button"
           onClick={onCompact}
@@ -273,6 +278,7 @@ export function ContextCapacityRing({
       ) : (
         <div
           className="flex shrink-0 items-center gap-1"
+          aria-busy={compacting || undefined}
           onMouseEnter={() => {
             if (!reportedOnly && vendorKey === 'codex') setContextInspection((n) => n + 1);
           }}

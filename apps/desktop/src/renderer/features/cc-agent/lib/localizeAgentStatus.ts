@@ -11,6 +11,9 @@ const STATUS_KEYS = new Map<string, string>([
   ['searching web', 'ccAgent.agentStatus.searchingWeb'],
   ['generating image', 'ccAgent.agentStatus.generatingImage'],
   ['compacting', 'ccAgent.agentStatus.compacting'],
+  // Pi and ACP emit the longer "Compacting context…"; without this entry the
+  // raw English leaked into localized UIs.
+  ['compacting context', 'ccAgent.agentStatus.compacting'],
   ['spawning agent', 'ccAgent.agentStatus.spawningAgent'],
   ['done', 'ccAgent.agentStatus.done'],
   ['waiting on approval', 'ccAgent.sidebar.card.awaitingPermission'],
