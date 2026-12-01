@@ -98,7 +98,7 @@
         "quotaExhausted": "Cuota agotada",
         "offline": "Sin conexión",
         "unavailable": {
-          "provider-off": "\"Permitir uso remoto\" está desactivado para este proveedor en esa computadora",
+          "provider-off": "“Permitir uso remoto” está desactivado para este proveedor en esa computadora",
           "disconnected": "Proveedor no conectado o desactivado",
           "share-paused": "Uso compartido en pausa",
           "share-removed": "Uso compartido eliminado"
