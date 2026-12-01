@@ -1707,8 +1707,47 @@ export function buildAskUserFollowUpIndex(
 }
 
 const CONTEXT_IMAGE_URL_RE = /(?:cindy-media:\/\/blobs\/[^\s"'<>`)\]}]+|xdt-image:\/\/[^\s"'<>`)\]}]+)/gi;
-const CONTEXT_MARKDOWN_IMAGE_RE = /!\[[^\]]*\]\((?:<([^>\n]+)>|([^\s()]+(?:\([^\n()]*\)[^\s()]*)?))\)/g;
+// Anchored at the destination start. Each run stops at an opening parenthesis,
+// so it cannot scan through the start of another image destination.
+const CONTEXT_PLAIN_IMAGE_DESTINATION_RE = /[^\s()]+(?:\([^\n()]*\)[^\s()]*)?\)/y;
 const CONTEXT_IMAGE_FILENAME_RE = /\b([a-zA-Z0-9._-]{2,120}\.(?:png|jpe?g|webp|gif|bmp|avif|svg))\b/gi;
+
+function* markdownImageDestinations(text: string): Generator<string, void> {
+  let from = 0;
+  let angleEnd = 0;
+  while (from < text.length) {
+    const labelStart = text.indexOf('![', from);
+    if (labelStart === -1) return;
+    const labelEnd = text.indexOf(']', labelStart + 2);
+    if (labelEnd === -1) return;
+
+    // Every opener before this closing bracket would use the same destination.
+    from = labelEnd + 1;
+    if (text[from] !== '(') continue;
+    const start = from + 1;
+
+    if (text[start] === '<') {
+      // A failed angle-bracket destination can overlap a later candidate.
+      // Reuse its delimiter so that each character is scanned at most once here.
+      angleEnd = Math.max(angleEnd, start + 1);
+      while (angleEnd < text.length && text[angleEnd] !== '>' && text[angleEnd] !== '\n') {
+        angleEnd += 1;
+      }
+      if (angleEnd > start + 1 && text[angleEnd] === '>' && text[angleEnd + 1] === ')') {
+        from = angleEnd + 2;
+        yield text.slice(start + 1, angleEnd);
+        continue;
+      }
+    }
+
+    CONTEXT_PLAIN_IMAGE_DESTINATION_RE.lastIndex = start;
+    const match = CONTEXT_PLAIN_IMAGE_DESTINATION_RE.exec(text);
+    if (match) {
+      from = CONTEXT_PLAIN_IMAGE_DESTINATION_RE.lastIndex;
+      yield match[0].slice(0, -1);
+    }
+  }
+}
 
 function extractContextImageTokens(text: string | undefined): string[] {
   if (!text) return [];
@@ -1716,8 +1755,8 @@ function extractContextImageTokens(text: string | undefined): string[] {
   for (const m of text.matchAll(CONTEXT_IMAGE_URL_RE)) {
     tokens.add(m[0].toLowerCase());
   }
-  for (const m of text.matchAll(CONTEXT_MARKDOWN_IMAGE_RE)) {
-    const target = (m[1] ?? m[2] ?? '').trim();
+  for (const destination of markdownImageDestinations(text)) {
+    const target = destination.trim();
     if (target) {
       tokens.add(target.toLowerCase());
       const base = target.split(/[?#]/)[0]?.split(/[\\/]/).pop()?.toLowerCase();
@@ -1737,9 +1776,7 @@ function messageHasInlineImage(text: string | undefined): boolean {
     return true;
   }
   CONTEXT_IMAGE_URL_RE.lastIndex = 0;
-  const hasMd = CONTEXT_MARKDOWN_IMAGE_RE.test(text);
-  CONTEXT_MARKDOWN_IMAGE_RE.lastIndex = 0;
-  return hasMd;
+  return markdownImageDestinations(text).next().done === false;
 }
 
 /**

@@ -1299,4 +1299,27 @@ describe('interaction shared model', () => {
       }),
     ).toEqual({ clientId: 'tu-old', kind: 'image' });
   });
+
+  // CodeQL #578/#579: the context jump must still recognize Markdown destinations
+  // that filename and managed-URL detection cannot see. Simplifying the regex
+  // dropped ![](preview(v2)). Entry: findAskQuestionContextTarget (unit, 1.25s file run).
+  it.each([
+    ['plain', '![](https://example.test/preview)'],
+    ['parentheses', '![](https://example.test/preview(v2))'],
+    ['angle brackets', '![](<https://example.test/preview (v2)>)'],
+    ['multiline label', '![first\nsecond](https://example.test/preview)'],
+    ['after an incomplete destination', '![unfinished](\n![](https://example.test/preview)'],
+  ])('resolves Markdown image context: %s', (_, markdown) => {
+    const assistant = { role: 'assistant', clientId: 'preview', text: markdown };
+    const question = { role: 'ask_user', clientId: 'ask' };
+    const target = { clientId: 'preview', kind: 'image' };
+
+    expect(findAskQuestionContextTarget([assistant, question], {
+      messageClientId: 'ask',
+    })).toEqual(target);
+    expect(findAskQuestionContextTarget([assistant, { role: 'user' }, question], {
+      messageClientId: 'ask',
+      questions: [{ question: markdown }],
+    })).toEqual(target);
+  });
 });
