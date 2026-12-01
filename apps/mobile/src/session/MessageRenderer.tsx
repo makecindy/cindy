@@ -2580,6 +2580,11 @@ export function MessageRenderer({
     }
   }, [saveCurrentReadingPosition]);
 
+  const takeOverEntryPosition = useCallback(() => {
+    entryBookmarkRef.current = null;
+    reopeningAnchorRef.current = null;
+  }, []);
+
   // 「恢复跟随」走 resolveMobileNearBottomOnScroll:距离 + 明确向下方向。读历史
   // (readingOlderRef)期间禁止方向性恢复——load-earlier prepend 的 mVCP 补偿会产生
   // 程序化向下增量,短会话里会被误判成「用户滑回底部」。
@@ -2600,8 +2605,9 @@ export function MessageRenderer({
       offsetY: event.nativeEvent.contentOffset.y,
       viewportHeight: event.nativeEvent.layoutMeasurement.height,
     };
-    const previousOffsetY = scrollMetricsRef.current.offsetY;
-    const previousViewportHeight = scrollMetricsRef.current.viewportHeight;
+    const previous = scrollMetricsRef.current;
+    const previousOffsetY = previous.offsetY;
+    const previousViewportHeight = previous.viewportHeight;
     if (isDragSample && !nearBottomRef.current
       && shouldRepinMobileFollowOnViewportExpand({
         previousViewportHeight,
@@ -2629,6 +2635,17 @@ export function MessageRenderer({
     }
     // Preloads need real geometry, but must not publish bookmarks or trigger user work.
     if (!historyActiveRef.current) return;
+    // Controller and accessibility scrolling can move the native list without a drag.
+    // Ignore seek/anchor corrections, layout changes and overscroll, which do not imply takeover.
+    if (entryBookmarkRef.current && !readingOlderRef.current && !programmaticScrollInFlightRef.current
+      && Date.now() >= mvcpSettleAtRef.current
+      && metrics.viewportHeight > 0 && metrics.viewportHeight === previousViewportHeight
+      && metrics.contentHeight === previous.contentHeight
+      && Math.min(metrics.offsetY, previousOffsetY) >= 0
+      && Math.max(metrics.offsetY, previousOffsetY) <= metrics.contentHeight - metrics.viewportHeight
+      && Math.abs(metrics.offsetY - previousOffsetY) > MOBILE_ANCHOR_VERIFY_TOLERANCE) {
+      takeOverEntryPosition();
+    }
     const debugFlags = Number(isDragSample) | (Number(isMomentumScrollingRef.current) << 1)
       | (Number(readingOlderRef.current) << 2) | (Number(nearBottomRef.current) << 3);
     if (mobileDebugEnabled() && sampleScrollDebug(debugFlags, isFinalDragSample)) mobileDebugLog('debug', 'scroll', 'list scroll', {
@@ -2748,6 +2765,7 @@ export function MessageRenderer({
     getCurrentHistoryTopOffsetAdjustment,
     revealPositionedHistory,
     readingPosition,
+    takeOverEntryPosition,
     remoteDeviceId,
     scrollResetKey,
     attemptAutoLoadEarlier,
@@ -2762,18 +2780,17 @@ export function MessageRenderer({
 
   const handleHistoryTouchStart = useCallback((event: GestureResponderEvent) => {
     if (!historyPositioningRef.current) return;
-    entryBookmarkRef.current = null;
-    reopeningAnchorRef.current = null;
+    takeOverEntryPosition();
     // Android may omit momentum-end when a new finger stops a fling. The new touch owns the
     // ScrollView now, so the old momentum flag must not keep a queued history request suspended.
     isMomentumScrollingRef.current = false;
     historyTouchStartYRef.current = event.nativeEvent.pageY;
     historyTouchTriggeredRef.current = false;
     clearProgrammaticScroll();
-    // Touch-start only means the finger holds the ScrollView; it is not a viewport takeover yet.
+    // Touch-start pauses entry positioning, but does not take over a prepend transaction.
     // maybeTriggerHistoryTouch / onScrollBeginDrag report the real move once it clears the dead zone.
     handoffHistoryPrependToUser(false);
-  }, [clearProgrammaticScroll, handoffHistoryPrependToUser]);
+  }, [clearProgrammaticScroll, handoffHistoryPrependToUser, takeOverEntryPosition]);
 
   const maybeTriggerHistoryTouch = useCallback((pageY: number) => {
     const startY = historyTouchStartYRef.current;
@@ -2825,9 +2842,8 @@ export function MessageRenderer({
   // shouldUnpinMobileFollowOnDrag 判「相对起点累计上移」。
   const handleScrollBeginDrag = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (!historyPositioningRef.current) return;
-    entryBookmarkRef.current = null;
+    takeOverEntryPosition();
     richContent?.onScroll();
-    reopeningAnchorRef.current = null;
     const nativeMetrics = {
       contentHeight: event.nativeEvent.contentSize.height,
       offsetY: event.nativeEvent.contentOffset.y,
@@ -2848,7 +2864,7 @@ export function MessageRenderer({
     // 翻完 refs 立即补一次电平评估:列表已顶死时(Android 无 bounce 尤甚)这次拖动不产生
     // offset 变化,不会有 onScroll / onStartReached,ref 写入也不驱动 effect——没有这一刀,
     // 「失败后停在顶部再拖一下重试」的信号会整体丢失(review P2)。
-  }, [attemptAutoLoadEarlier, clearProgrammaticScroll, handoffHistoryPrependToUser, richContent]);
+  }, [attemptAutoLoadEarlier, clearProgrammaticScroll, handoffHistoryPrependToUser, richContent, takeOverEntryPosition]);
 
   // 原生 endDrag 自带最终位置，不依赖最后一帧 onScroll 的投递顺序。
   // 先结算本次拖动再清理起点，避免把后续 MVCP 布局校正误判成用户上翻。

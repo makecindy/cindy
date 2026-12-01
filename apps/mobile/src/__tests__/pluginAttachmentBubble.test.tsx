@@ -531,7 +531,10 @@ it('copies a kept row with the attachment prefix of the current UI language', as
 
 // Unit regression #14561: mount once, deactivate and reactivate the same
 // LegendList. Remount-based tests cannot exercise this native viewport path.
-it.each(['newer', 'unchanged', 'focused', 'before leaving', 'cached entry', 'user took over'] as const)('rechecks a retained bookmark on activation (%s)', async (outcome) => {
+it.each([
+  'newer', 'unchanged', 'focused', 'before leaving', 'cached entry', 'user took over',
+  'native scroll', 'layout scroll', 'initial seek',
+] as const)('rechecks a retained bookmark on activation (%s)', async (outcome) => {
   const { createRoot } = await import('react-dom/client');
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const root = createRoot(document.createElement('div'));
@@ -552,20 +555,33 @@ it.each(['newer', 'unchanged', 'focused', 'before leaving', 'cached entry', 'use
   bookmark.write({ anchor: { key: items[0].key, viewportOffset: 12 }, atEnd: false, readingTail: { clientId: old.clientId } });
   try {
     const latest = buildMobileMessageRenderItems([old, next]);
-    const cachedEntry = outcome === 'cached entry' || outcome === 'user took over';
+    const nativeScroll = outcome === 'native scroll' || outcome === 'layout scroll' || outcome === 'initial seek';
+    const cachedEntry = outcome === 'cached entry' || outcome === 'user took over' || nativeScroll;
+    if (nativeScroll) vi.useFakeTimers();
     await render(true, items, undefined, !cachedEntry);
     if (outcome === 'before leaving') await render(true, latest);
     if (!cachedEntry) await render(false);
     if (outcome === 'user took over') await act(async () => viewportHarness.list.onScrollBeginDrag({
       nativeEvent: { contentSize: { height: 1600 }, layoutMeasurement: { height: 400 }, contentOffset: { y: 100 } },
     }));
+    if (nativeScroll) {
+      // A controller changes the native offset without any touch or drag callbacks.
+      const scroll = (y: number, height = 1600) => viewportHarness.list.onScroll({
+        nativeEvent: { contentSize: { height }, layoutMeasurement: { height: 400 }, contentOffset: { y } },
+      });
+      await act(async () => scroll(250));
+      if (outcome !== 'initial seek') await act(async () => vi.advanceTimersByTime(1100));
+      if (outcome === 'layout scroll') await act(async () => viewportHarness.list.onContentSizeChange(400, 1500));
+      await act(async () => scroll(150, outcome === 'layout scroll' ? 1500 : 1600));
+    }
     viewportHarness.scrollToEnd.mockClear();
     if (cachedEntry) {
       await render(true, latest, undefined, false);
       expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();
     }
     await render(true, outcome === 'unchanged' ? items : latest, outcome === 'focused' ? items[0].key : undefined);
-    const advanced = outcome === 'newer' || outcome === 'cached entry';
+    const advanced = outcome === 'newer' || outcome === 'cached entry'
+      || outcome === 'layout scroll' || outcome === 'initial seek';
     expect(viewportHarness.scrollToEnd).toHaveBeenCalledTimes(advanced ? 1 : 0);
     expect(bookmark.read()?.atEnd).toBe(advanced);
     if (outcome === 'before leaving') expect(bookmark.read()?.readingTail?.clientId).toBe(next.clientId);
@@ -575,6 +591,7 @@ it.each(['newer', 'unchanged', 'focused', 'before leaving', 'cached entry', 'use
     }
   } finally {
     act(() => root.unmount());
+    vi.useRealTimers();
     clearMessageReadingPositions(dev, session);
     viewportHarness.scrollToEnd.mockClear();
   }
