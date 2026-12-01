@@ -1,4 +1,10 @@
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
+import {
+  effectivePluginWindowMinutes,
+  orderPluginUsageCardWindows,
+  parsePluginQuotaWindowLabel,
+} from '@cindy/maker-shared/plugin-engine-quota';
+import { compactPluginUsageGroupLabel } from '@cindy/maker-shared/plugin-engine-usage';
 import { isZhipuCodingPlanRoute, type ProviderAccountUsageResult } from '../../shared/providerAccountUsage.js';
 import { formatClaudeSubscriptionPlanLabel, formatCodexPlanLabel } from '@cindy/maker-shared/subscription-usage';
 import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
@@ -979,6 +985,21 @@ export function pluginEnginePoolSources(
 }
 
 /**
+ * The pool an engine's tube and detail page lead with when it meters several model pools.
+ * Antigravity is Google's agent, so its Gemini pool comes first even when the Claude and GPT
+ * pool is lower; other engines keep the panel's tightest-weekly rule.
+ */
+function preferredPluginQuotaPool(
+  engine: Pick<PluginEngineView, 'providerId' | 'name'> & Partial<Pick<PluginEngineView, 'ghostId'>>,
+  windows: readonly { label: string }[],
+): string | null {
+  if (!isAntigravityEngine(engine)) return null;
+  const pools = new Set(windows.flatMap((row) => parsePluginQuotaWindowLabel(row.label).groupName ?? []));
+  if (pools.size < 2) return null;
+  return [...pools].find((pool) => /\bgemini\b/i.test(pool)) ?? null;
+}
+
+/**
  * Maps a plugin engine's on-demand `GhostHarnessUsage` snapshot into a menu bar source.
  * `scopeKey` isolates each machine's engine identity so distinct plugins or computers never
  * collapse into one tube when their percentages or reset times happen to match.
@@ -989,16 +1010,21 @@ export function pluginEngineSource(
   nowMs: number,
   scopeKey = 'local',
 ): MenubarSubscriptionInput {
-  const windows: MenubarWindowInput[] = (usage?.windows ?? [])
-    .filter((row) => row.resetsAt === undefined || row.resetsAt > nowMs)
-    .map((row) => ({
-      kind: 'custom',
-      label: row.label,
-      ...(row.models !== undefined ? { models: row.models } : {}),
-      usedPercent: clampPercent(100 - row.remainingPercent),
-      resetsAtMs: row.resetsAt ?? null,
-      windowMinutes: 0,
-    }));
+  const live = (usage?.windows ?? []).filter((row) => row.resetsAt === undefined || row.resetsAt > nowMs);
+  const primaryPool = preferredPluginQuotaPool(engine, live);
+  const windows: MenubarWindowInput[] = orderPluginUsageCardWindows(live, primaryPool ? { group: primaryPool } : null)
+    .map((row) => {
+      const pool = parsePluginQuotaWindowLabel(row.label).groupName;
+      return {
+        kind: 'custom',
+        label: row.label,
+        ...(pool ? { group: compactPluginUsageGroupLabel(pool) } : {}),
+        ...(row.models !== undefined ? { models: row.models } : {}),
+        usedPercent: clampPercent(100 - row.remainingPercent),
+        resetsAtMs: row.resetsAt ?? null,
+        windowMinutes: effectivePluginWindowMinutes(row) ?? 0,
+      };
+    });
   const balances = (usage?.balances ?? []).flatMap((row) => {
     const amount = Number(row.amount);
     return Number.isFinite(amount) ? [{ currency: row.currency, amount }] : [];
@@ -1014,6 +1040,7 @@ export function pluginEngineSource(
     account: null,
     plan: null,
     windows,
+    ...(primaryPool ? { primaryGroup: compactPluginUsageGroupLabel(primaryPool) } : {}),
     ...(balances.length > 0 ? { balances } : {}),
     credits: null,
     creditsUnlimited: false,

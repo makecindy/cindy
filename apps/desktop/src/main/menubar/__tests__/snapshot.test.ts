@@ -4,6 +4,7 @@ import { DEFAULT_MENUBAR_SETTINGS, type MenubarSettings } from '../../../shared/
 import type { SupportedLocale } from '../../../shared/locale';
 import { mainStringKeysUnder, rawMainString } from '../../i18n.desktop';
 import { familyLogo, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS } from '../logos';
+import { pluginEngineSource } from '../collect';
 import {
   buildMenubarView,
   isLowOnEverything,
@@ -612,5 +613,46 @@ describe('plugin engine menubar and widget projection', () => {
     const depletedView = buildMenubarView(input([depleted]));
     expect(depletedView.sources[0]).toMatchObject({ value: '$0.00', fill: 0, level: 'error' });
     expect(isLowOnEverything(input([depleted]))).toBe(true);
+  });
+
+  // Owner report 2026-12-01, unit: Antigravity meters a Gemini pool and a Claude and GPT pool.
+  // The panel read the lowest of all four windows, so its tube and detail led with the Claude and
+  // GPT pool, drew four identical gray rings and cut every legend to "Gemini M…". Real entry:
+  // pluginEngineSource → buildMenubarView. Minimal failing input: the Claude and GPT weekly window
+  // is the lowest, and the plugin lists that pool first.
+  const antigravityUsage = {
+    updatedAt: NOW - 60_000,
+    windows: [
+      { label: 'Claude and GPT models · weekly', remainingPercent: 58, resetsAt: NOW + 2 * DAY },
+      { label: 'Claude and GPT models · 5h', remainingPercent: 90, resetsAt: NOW + 2 * HOUR },
+      { label: 'Gemini Models · weekly', remainingPercent: 80, resetsAt: NOW + 5 * DAY },
+      { label: 'Gemini Models · 5h', remainingPercent: 95, resetsAt: NOW + 3 * HOUR },
+    ],
+  };
+
+  it('leads an Antigravity source with its Gemini pool and draws one ring per pool', () => {
+    const engine = { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', name: 'Antigravity' };
+    const source = pluginEngineSource(engine, antigravityUsage, NOW);
+    const view = buildMenubarView(input([source]));
+    expect(view.sources[0]).toMatchObject({ value: '80', fill: 0.8 });
+    const detail = view.details[engine.providerId];
+    expect(detail).toMatchObject({
+      bigValue: '80',
+      bigCaption: 'Gemini · Weekly left',
+      rings: [{ fraction: 0.8, color: 'fill' }, { fraction: 0.58, color: 'ink2' }],
+      legend: [{ label: 'Gemini 80%', color: 'fill' }, { label: 'Claude & GPT 58%', color: 'ink2' }],
+    });
+    expect(detail.saySecondary).toContain('Gemini · Weekly');
+    expect(detail.saySecondary).not.toContain('Claude');
+    expect(detail.facts.map((fact) => fact.label)).toEqual(expect.arrayContaining([
+      'Gemini · 5-hour resets', 'Gemini · Weekly resets', 'Claude & GPT · 5-hour resets', 'Claude & GPT · Weekly resets',
+    ]));
+  });
+
+  it('leads other multi-pool engines with the pool holding the tightest weekly window', () => {
+    const engine = { key: 'other:cli', providerId: 'acp-plugin:other:cli', name: 'Other engine' };
+    const view = buildMenubarView(input([pluginEngineSource(engine, antigravityUsage, NOW)]));
+    expect(view.sources[0]).toMatchObject({ value: '58' });
+    expect(view.details[engine.providerId].legend.map((item) => item.label)).toEqual(['Claude & GPT 58%', 'Gemini 80%']);
   });
 });
