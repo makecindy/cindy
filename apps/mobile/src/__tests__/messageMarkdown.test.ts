@@ -2619,8 +2619,8 @@ describe('root reference links and images', () => {
       { type: 'link', text: 's', url: 'https://example.com/' },
     ] });
   });
-  it('protects a block-comment closing line swallowed by a quote without hiding the next quote line', () => {
-    const source = '[s]: https://example.com/\n\n<!-- note\n> --> [hidden][s]\n> [after][s]';
+  it.each(['[hidden][s]', '<!-- leftover [hidden][s]'])('protects a block-comment closing quote line with %s without hiding the next line', tail => {
+    const source = '[s]: https://example.com/\n\n<!-- note\n> --> ' + tail + '\n> [after][s]';
     const full = parseMobileMarkdownDocument(source);
     expect(full.blocks.at(-1)).toMatchObject({ type: 'blockquote', inlines: [
       { type: 'text', text: expect.stringContaining('[hidden][s]') },

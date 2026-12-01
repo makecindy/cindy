@@ -1661,8 +1661,15 @@ function createInlineParseContext(input: string, startsInsideHtmlComment: boolea
       if (!references.size) return false;
       if (index < referenceStart || index >= referenceLimit) return true;
       if (!literalSpans) {
-        const probe = commentProbe();
-        literalSpans = markdownReferenceLiteralSpans(probe, referenceStartsInsideComment, referenceRawEnd);
+        if (referenceStart > 0) {
+          // References after a block-comment closing line start with clean
+          // literal state. Do not scan markers in that excluded quote prefix.
+          const probe = blankEscapedAngles(blankCodeSpans(input.slice(referenceStart)));
+          literalSpans = markdownReferenceLiteralSpans(probe, false)
+            .map(([start, end]) => [start + referenceStart, end + referenceStart]);
+        } else {
+          literalSpans = markdownReferenceLiteralSpans(commentProbe(), referenceStartsInsideComment, referenceRawEnd);
+        }
       }
       let left = 0;
       let right = literalSpans.length - 1;
