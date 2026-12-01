@@ -32,7 +32,7 @@ import { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } f
 import { listPluginEngineSeparateProviders, onPluginEngineAccountsChanged, readPluginEngineTaskUsage } from '../plugin-engine-accounts/runtime.js';
 import { registerRuntimeSettingsSection } from '../app-settings/runtime.js';
 import { prepareRestoredOrcaReportAcceptance } from '../maker-host/index.js';
-import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from './sessionControlRuntimeWriter.js';
+import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter, resolveCatalogRuntimeAxes } from './sessionControlRuntimeWriter.js';
 import { createLocalSessionRuntimeReader } from './localSessionRuntimeReader.js';
 import { createRuntimePluginTaskPrompt, createPrepareTaskRuntimePluginTurn, createRuntimePluginSettingsHandler, createRuntimePluginInputHooks } from './runtimePluginTaskBindings.js';
 import { RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
@@ -20123,6 +20123,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const resolvedHarness: AgentKind =
             resolved.route.agentKind === 'cc' ? 'claude-code' : resolved.route.agentKind;
           const resolvedDeviceId = resolved.route.agentDeviceId ?? null;
+          const effort = patch.effort ?? (resolved.route.effort as Effort | undefined);
+          const fastMode = patch.fastMode ?? resolved.route.fastMode;
           return await withSendToSessionLock(found.sessionId, async () => {
             await assertCurrent();
             assertGenerationCurrent();
@@ -20135,6 +20137,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             await assertCurrent();
             assertGenerationCurrent();
             if (accountChanges) {
+              const providers = await getDesktopProviderService().listProviders({
+                allowSideEffects: false, catalog: getActiveCatalog(),
+              });
+              await assertCurrent();
+              assertGenerationCurrent();
+              // Admit the exact route before replacing the live runtime or settling a prior choice.
+              const axes = resolveCatalogRuntimeAxes(
+                providers.find(provider => provider.id === resolved.route.providerId),
+                { agentKind: resolvedHarness, model: resolved.route.model, effort: effort ?? null, fastMode: fastMode ?? false },
+                { effort: patch.effort !== undefined, fast: patch.fastMode !== undefined },
+              );
+              if (!axes.ok) return { ok: false, errorCode: 'INVALID_ARGS', message: axes.message } as const;
               const live = getMaker().getSession(found.sessionId);
               if (isSessionInTurn(found.sessionId) || live?.isTurnRunning() || (live?.listBackgroundTasks().length ?? 0) > 0) {
                 return {
@@ -20159,16 +20173,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 agentDeviceId: resolvedDeviceId,
                 model: resolved.route.model,
                 providerId: resolved.route.providerId,
-                ...(patch.effort !== undefined
-                  ? { effort: patch.effort }
-                  : resolved.route.effort
-                    ? { effort: resolved.route.effort as Effort }
-                    : {}),
-                ...(patch.fastMode !== undefined
-                  ? { fastMode: patch.fastMode }
-                  : resolved.route.fastMode !== undefined
-                    ? { fastMode: resolved.route.fastMode }
-                    : {}),
+                effort: axes.effort,
+                fastMode: axes.fastMode,
                 applyNow: true,
                 supersedePendingSelection: true,
                 modelChoiceCommit,
@@ -20209,8 +20215,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   agentDeviceId: resolvedDeviceId,
                   model: resolved.route.model,
                   providerId: resolved.route.providerId,
-                  effort: (patch.effort ?? resolved.route.effort ?? null) as Effort | null,
-                  fastMode: patch.fastMode ?? resolved.route.fastMode ?? false,
+                  effort: axes.effort,
+                  fastMode: axes.fastMode,
                 },
                 pendingMutation: null,
                 workerId: found.workerId,
@@ -20233,16 +20239,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 ),
                 model: resolved.route.model,
                 providerId: resolved.route.providerId,
-                ...(patch.effort !== undefined
-                  ? { effort: patch.effort }
-                  : resolved.route.effort
-                    ? { effort: resolved.route.effort as Effort }
-                    : {}),
-                ...(patch.fastMode !== undefined
-                  ? { fastMode: patch.fastMode }
-                  : resolved.route.fastMode !== undefined
-                    ? { fastMode: resolved.route.fastMode }
-                    : {}),
+                ...(effort !== undefined ? { effort } : {}),
+                ...(fastMode !== undefined ? { fastMode } : {}),
               },
             });
             if (!result.ok) return result;

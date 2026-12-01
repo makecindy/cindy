@@ -1,4 +1,4 @@
-import { effectiveSourceIdForModel, findCatalogModel } from '@cindy/model-providers';
+import { effectiveSourceIdForModel, findCatalogModel, type ProviderView } from '@cindy/model-providers';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { markModelGroupSessionTaskEffort, unbindModelGroupSession } from '../model-groups/sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -6,11 +6,29 @@ import { withSendToSessionLock } from './sendToSessionLock.js';
 import { performSessionAgentSwitch } from './sessionAgentSwitchHandler.js';
 import type { SessionControlServiceDeps } from './sessionControlService.js';
 import { captureSessionRuntimeControlOwnerEpoch, getSessionRuntimeControlSnapshot,
-  mergeSessionRuntimeProfilePatch, resolveSessionRuntimeAxes } from './sessionRuntimeControl.js';
+  mergeSessionRuntimeProfilePatch, resolveSessionRuntimeAxes, type SessionRuntimeProfile } from './sessionRuntimeControl.js';
 import type { ReadUsableAgentDeviceProviders } from './sessionRuntimeAxisSettings.js';
 import { setSessionRuntimeHarness, stagedSelectionProfile } from './sessionRuntimeHarnessSelection.js';
 import type { ApplySessionRuntimeSelection, SessionRuntimeSelectionPorts } from './sessionRuntimeSelectionApply.js';
 import type { createReadSessionRuntimeProfiles } from './sessionRuntimeSelectionLanding.js';
+
+export function resolveCatalogRuntimeAxes(
+  provider: ProviderView | undefined,
+  profile: Pick<SessionRuntimeProfile, 'agentKind' | 'model' | 'effort' | 'fastMode'>,
+  explicit: { effort: boolean; fast: boolean },
+) {
+  const model = findCatalogModel(provider, profile.model, profile.agentKind, { exact: true });
+  if (!provider?.connected || !model) {
+    return { ok: false, message: `model "${profile.model}" is unavailable for harness "${profile.agentKind}"` } as const;
+  }
+  const axes = resolveSessionRuntimeAxes({
+    model, effort: profile.effort, fastMode: profile.fastMode,
+    effortExplicit: explicit.effort, fastExplicit: explicit.fast,
+  });
+  return axes.ok ? axes : {
+    ok: false, message: `target model runtime axes unavailable: ${axes.reason}`,
+  } as const;
+}
 
 type TaskChoicePorts = Pick<SessionRuntimeSelectionPorts, 'reconcileBotModelRoute' | 'updateScheduledPreference'> & {
   onExplicitRouteSelected?: (sessionId: string) => void;
@@ -108,15 +126,8 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
             ? reroute
             : profile.providerId ?? effectiveSourceIdForModel(providers, null, profile.model, profile.agentKind);
           const provider = providers.find((candidate) => candidate.id === providerId);
-          const model = findCatalogModel(provider, profile.model, profile.agentKind, { exact: true });
-          if (!provider?.connected || !model) {
-            throwIpcError('INVALID_PARAMS', `model "${profile.model}" is unavailable for harness "${profile.agentKind}"`);
-          }
-          const axes = resolveSessionRuntimeAxes({
-            model, effort: profile.effort, fastMode: profile.fastMode,
-            effortExplicit: explicit.effort, fastExplicit: explicit.fast,
-          });
-          if (!axes.ok) throwIpcError('INVALID_PARAMS', `target model runtime axes unavailable: ${axes.reason}`);
+          const axes = resolveCatalogRuntimeAxes(provider, profile, explicit);
+          if (!axes.ok) throwIpcError('INVALID_PARAMS', axes.message);
           return { ...profile, providerId: providerId ?? null, effort: axes.effort, fastMode: axes.fastMode };
         },
         stage: async (id, profile, assertSelectionCurrent, beforeMutation, source) => {
