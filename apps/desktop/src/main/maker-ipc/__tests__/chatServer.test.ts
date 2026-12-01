@@ -1414,7 +1414,7 @@ describe('Chat Server result delivery and refresh', () => {
     const fields = vi.mocked(deps.log.warn).mock.calls.find(([name]) => name === 'Chat request failed')![1] as Record<string, unknown>;
     expect(fields).toMatchObject({ route: '/conversations/:id/messages', status: 400, code: 'INVALID_INPUT' });
     // Code locations of this build only: a base file name and line, no directory.
-    expect(fields.caller).toMatch(/^[\w$<>]*@chatServer\.ts:\d+( < [\w$<>]*@[\w.$-]+:\d+)?$/);
+    expect(fields.caller).toMatch(/^[\w$<>]*@chatGroupSend\.ts:\d+( < [\w$<>]*@[\w.$-]+:\d+)?$/);
     expect(JSON.stringify(fields)).not.toContain(roomId);
   });
 
@@ -1699,6 +1699,97 @@ describe('Chat Server result delivery and refresh', () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(deps.dispatch).toHaveBeenCalledOnce();
   }
+
+  it('records the execution trace through the production Chat Server entry', async () => {
+    const trace: string[] = [];
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/executions/claim') trace.push('claim');
+      if (method === 'POST' && body?.action) trace.push(String(body.action));
+      return response(route);
+    });
+    deps.dispatch = vi.fn(async input => {
+      trace.push('dispatch');
+      await input.onAccepted?.();
+      trace.push('receipt');
+      return { ok: true as const, targetSessionId: input.targetSessionId, wakeKind: 'queued' };
+    });
+    await start();
+    await service.settleLaneTurn({ ...terminal, activeInputClientId: vi.mocked(deps.dispatch).mock.calls[0]![0].clientId });
+    expect(trace).toEqual(['claim', 'heartbeat', 'dispatch', 'receipt', 'complete']);
+  });
+
+  // PR #14263 / bot-group-chat.md §4.4, unit: the production stop and terminal
+  // entries must retain their wire actions and lane aborts across extraction.
+  // Existing lost-receipt and stale-epoch tests do not hold reply preparation,
+  // the post-completion plan read, or a cancellation receipt while another stop arrives.
+  it.each(['preparing reply', 'reply already posted', 'cancel receipt pending'] as const)('preserves Desktop stop behavior with %s', async phase => {
+    const hold = Promise.withResolvers<void>();
+    const planId = '70000000-0000-4000-8000-000000000001';
+    const plan = { id: planId, kind: 'talk', revision: 1, source_message_id: execution.source_message_id,
+      request_text: 'Discuss', organizer_id: botId, creator_id: selfId, status: 'running', current_step: 0,
+      steps: [{ position: 0, botId, botName: 'Bot', task: 'Discuss', status: 'running' }] };
+    const source = { id: execution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Me' },
+      origin: 'user', deleted: false, threadRootId: null, content: [{ type: 'text', text: 'Discuss' }] };
+    const leased = phase === 'reply already posted' ? { ...execution, plan_id: planId, plan_step: 0 } : execution;
+    const trace: string[] = [];
+    let posted = false;
+    if (phase === 'preparing reply') {
+      replyFiles.prepare.mockImplementation(async text => {
+        trace.push('prepare');
+        await hold.promise;
+        return { text, attachments: [] };
+      });
+    }
+    deps.abortLane = vi.fn(async () => { trace.push('abort'); });
+    deps.onStepSettled = vi.fn();
+    fixture.handle.mockImplementation(async (route, _method, body) => {
+      if (route === '/executions/claim') {
+        const next = claimed ? null : leased;
+        claimed = true;
+        return { body: { execution: next } };
+      }
+      if (route.endsWith('/executions')) return { body: [leased] };
+      if (route.includes('/messages?')) return { body: [source] };
+      if (route.endsWith(`/messages/${source.id}`)) return { body: source };
+      // The round's execution list can be older than the already-published reply.
+      if (route.endsWith(`/plans?ids=${planId}`)) {
+        if (posted) { trace.push('read step'); await hold.promise; }
+        return { body: [plan] };
+      }
+      if (body?.action === 'complete') { trace.push('complete'); posted = true; }
+      if (body?.action === 'stop') trace.push('stop');
+      if (body?.action === 'cancel') {
+        trace.push('cancel');
+        if (phase === 'cancel receipt pending') await hold.promise;
+      }
+      if (body?.action === 'fail') trace.push('fail');
+      return response(route);
+    });
+    await start();
+    const finishing = phase === 'cancel receipt pending' ? undefined : service.settleLaneTurn(terminal);
+    const beforeStop = phase === 'preparing reply' ? ['prepare']
+      : phase === 'reply already posted' ? ['complete', 'read step'] : [];
+    await vi.advanceTimersByTimeAsync(0);
+    expect(trace).toEqual(beforeStop);
+    const stop = service.stopRound(roomId);
+    await vi.advanceTimersByTimeAsync(0);
+    const stopping = [...beforeStop, 'stop', 'abort'];
+    expect(trace).toEqual(phase === 'cancel receipt pending' ? [...stopping, 'cancel'] : stopping);
+    const repeated = phase === 'cancel receipt pending' ? service.stopRound(roomId) : undefined;
+    await vi.advanceTimersByTimeAsync(0);
+    hold.resolve();
+    expect(await stop).toEqual({ ok: true });
+    if (repeated) expect(await repeated).toEqual({ ok: true });
+    if (finishing) expect(await finishing).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(trace).toEqual(repeated ? [...stopping, 'cancel', 'stop'] : [...stopping, 'cancel']);
+    expect(deps.abortLane).toHaveBeenCalledExactlyOnceWith('lane');
+    expect(deps.dispatch).toHaveBeenCalledOnce();
+    expect(fixture.handle.mock.calls.find(([, , body]) => body?.action === 'cancel')?.[2]).toMatchObject({
+      epoch: execution.epoch, operationId: `chat:${execution.id}:${execution.epoch}:cancel`,
+    });
+  });
+
   // bot-group-chat.md §7.5: with no folder chosen here, a reply to the owner works in the one
   // registered project whose origin is the group's repository. Another member's reply never does,
   // even with `tools` access: the folder's work runs with the owner's logins.
@@ -3004,7 +3095,7 @@ describe('Chat Server result delivery and refresh', () => {
       const removed = new Set<string>();
       const store = { read: () => structuredClone(assistantStore.value) as Record<string, import('../chatServerWorkspaces.js').ChatAssistantSessionRecord>,
         save: (value: Record<string, import('../chatServerWorkspaces.js').ChatAssistantSessionRecord>) => { assistantStore.value = structuredClone(value); } };
-      const tasks = createGroupAssistantTasks({ current: () => true, store: () => store,
+      const tasks = createGroupAssistantTasks({ current: () => true, store: () => store, groupChannel: () => t('bots.groupChat.mask.catchup.main'),
         folders: { registered: async () => true, forWork: async () => ({ dir, auto: false, continueConversation: false }) },
         ensureSession: async ({ sessionId }) => ({ ok: true, sessionId: sessionId && !removed.has(sessionId) ? sessionId : `task-${++count}` }) });
       const group = { id: roomId, name: 'Room', project: null };

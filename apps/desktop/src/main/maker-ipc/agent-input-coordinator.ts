@@ -3302,12 +3302,9 @@ export class AgentInputCoordinator {
         } } : {}),
         ...(appMessageGuard ? { [MCP_APP_MESSAGE_GUARD]: appMessageGuard } : {}),
         ...(item.sharedTaskAuthor ? { sharedTaskAuthor: item.sharedTaskAuthor } : {}),
-        // Queue entry already handles ordinary user supersession. Direct steering
-        // needs this host classification; a generic Session send/steer is not proof of user input.
-        [SUPERSEDE_ASYNC_QUESTIONS]: !opts?.removeFromQueue && !sharedTask && !item.autoResume
-          && !isAutomaticOriginItem(item) && !isUiContinuationItem(item)
-          && isOwnerOwnMessage({ ...item, appMessageGuard: queuedAppMessageGuard(item) })
-          && !item.clientId.startsWith('question-reply:') ? true : undefined,
+        // Ordinary chat (owner or guest) and automatic turns must not wipe pending
+        // async questions; questions settle only via explicit answer, skip/close,
+        // model withdrawal with reason, or session close/clear.
         [ASYNC_QUESTION_ANSWER]: item.clientId.startsWith('question-reply:') ? true : undefined,
         [AUTO_REVIEW_SOURCE_CONTENT]: queuedAutoReviewText(item),
         ...(verifiedOwnerRequestText(item.autoReviewUserText) !== undefined ? {

@@ -828,7 +828,7 @@ owner、电子脑和安装批准代次。不新增权限组或批准记录，不
   逐跳只发往 `network.hosts` / 连接地址中已声明的主机，插件自带的同名头（不区分大小写）一律剥除；版本无关
   （0.0.0）或找不到内置手册时不带。Node 工作进程的请求不带，只剥除同名头。
 - `source: "gh-cli"` 是按声明开放的宿主凭证来源；已批准且身份已确认的实例可使用。Host 优先读取
-  本机 `gh auth token`，不可用时才回落到同 key 经 `/secrets` 保存的 PAT，再回落到当前 Cindy 数据所有者的 GitHub App 用户令牌。三种 token
+  本机 `gh auth token`，不可用时依次回落到当前 Cindy 数据所有者的 GitHub App 用户令牌与同 key 经 `/secrets` 保存的备用 PAT。三种 token
   均只在 Main 的 networkSlot 或受信本机账号检查中注入 `api.github.com` 的
   `Authorization: Bearer` 请求头，不得进入插件、Renderer、Agent、KV、日志或 Node
   Worker。App 用户令牌按本机所有者与服务端点加密隔离，续期与旧版本兼容见
