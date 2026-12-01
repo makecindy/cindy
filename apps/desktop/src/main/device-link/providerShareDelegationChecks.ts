@@ -115,9 +115,14 @@ export function createProviderShareDelegationChecks(deps: {
       } catch (error) {
         // A late 429 is still evidence about the old account's budget, even
         // though its result cannot be delivered after cancellation/switching.
-        if (!(error instanceof DelegationCheckDeferredError) && error && typeof error === 'object'
-          && 'statusCode' in error && typeof error.statusCode === 'number') {
-          if (error.statusCode === 429) {
+        // ServerApiError uses `statusCode` while AgentNetSharingError uses `status`.
+        if (!(error instanceof DelegationCheckDeferredError) && error && typeof error === 'object') {
+          const status = 'statusCode' in error && typeof error.statusCode === 'number'
+            ? error.statusCode
+            : 'status' in error && typeof error.status === 'number'
+              ? error.status
+              : undefined;
+          if (status === 429) {
             state.gatewayFailures = 0;
             state.failures = Math.min(state.failures + 1, 4);
             const supplied = 'retryAt' in error ? error.retryAt : undefined;
@@ -133,10 +138,10 @@ export function createProviderShareDelegationChecks(deps: {
               queued.reject(new DelegationCheckDeferredError(state.retryAt));
             }
             state.waiting.length = 0;
-          } else if (isTransientGatewayStatus(error.statusCode)) {
+          } else if (status !== undefined && isTransientGatewayStatus(status)) {
             state.gatewayFailures = Math.min(state.gatewayFailures + 1, 4);
             gatewayFailure = true;
-          } else {
+          } else if (status !== undefined) {
             state.gatewayFailures = 0;
           }
         }

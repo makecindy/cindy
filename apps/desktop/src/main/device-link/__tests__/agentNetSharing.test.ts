@@ -52,7 +52,8 @@ vi.mock('../agentNetRuntime.js', () => ({ supportsPrivateAgentNetSharing: () => 
   openScopedAgentNetAppSocket: vi.fn(), setAgentNetScopedSessionRoute: (route: (peer: string) => unknown) => { state.sessionRoute = route; } }));
 import { selectedAgentNetSharingRoute, rememberAgentNetSharingService, requestAgentNetSharing,
   joinAgentNetSharedTask, agentNetSharingRoute, stopAgentNetSharing, captureAgentNetSharingBoundaryClose, bindAgentNetSharing,
-  listAgentNetSharedTasks, rememberAgentNetSharingHost, retireAgentNetSharingGuest } from '../agentNetSharing.js';
+  listAgentNetSharedTasks, rememberAgentNetSharingHost, retireAgentNetSharingGuest,
+  waitAgentNetProviderExecutorProof } from '../agentNetSharing.js';
 import { checkProviderShareDelegation, resolveAgentNetProviderShareLink, providerShareApi, providerShareLinkFor, providerShareHiddenByEncryptedOnly } from '../providerShareApi.js';
 /** Account-service identity card shape: a JWT whose iat/exp the client reads for its lifetime. */
 const UNIT_CARD_SIGNATURE = 'unit-limited-identity-card';
@@ -96,6 +97,49 @@ it('confirms the signed executor scope without an HTTP authorization request', a
   expect(state.scopedTarget).toHaveBeenCalledWith(providerShareGuestPeer('share', 'member', guest.deviceId));
   expect(state.card).not.toHaveBeenCalled();
   expect(state.http).not.toHaveBeenCalled();
+});
+
+// Production 2026-11-30 (`cooker02` -> `profiling`), unit: LAN `delegate: grant`
+// can reach M ahead of the cloud relay's rotated directory push. Wait briefly for
+// shares known to use Agent-Net while keeping pure V1 legacy checks synchronous.
+it('waits briefly for a rotated signed executor proof on Agent-Net without delaying pure V1 shares', async () => {
+  vi.useFakeTimers();
+  try {
+    const owner = generateIdentity('other-owner'), guest = generateIdentity('guest');
+    const { root, bootstrap } = createPrivateNetwork('Rotation fixture', owner);
+    const executor = state.api.identity;
+    const certificate = issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject,
+      identity: executor, role: 'member' });
+    state.api = new AgentNetClient(state.api.base, executor, certificate, bootstrap.rootPublicKey);
+    const input = { shareId: 'share-rotate', memberId: 'member', guestDeviceId: guest.deviceId, executorDeviceId: executor.deviceId };
+
+    // Pure legacy share (unpinned, no existing proof, legacy allowed): returns null synchronously.
+    state.allowLegacy = true;
+    state.scopedTarget.mockReturnValue(null);
+    expect(waitAgentNetProviderExecutorProof(input, randomUUID())).toBeNull();
+
+    // Existing Agent-Net share carrying an older generation: waits for the rotated generation push.
+    const oldGen = randomUUID(), newGen = randomUUID(), expiresAt = Date.now() + 25_000;
+    const base = createDelegation(owner, bootstrap.ownerCertificate, { kind: 'provider-share', resourceId: 'share-rotate',
+      guest, scope: { memberId: 'member', guestSubject: 'guest-account', memberVersion: 1 } });
+    const signGen = (gen: string): Delegation => {
+      const plain = { ...base, executors: [{ generation: gen, expiresAt, certificate }] };
+      return { ...plain, signature: signature(owner.signingPrivateKey, delegationPayload(plain)) };
+    };
+    let currentDelegation = signGen(oldGen);
+    state.scopedTarget.mockImplementation(() => ({ delegation: currentDelegation }));
+    state.http.mockRejectedValue(new TypeError('offline'));
+
+    const pending = checkProviderShareDelegation(input, newGen);
+    setTimeout(() => { currentDelegation = signGen(newGen); }, 50);
+    await vi.advanceTimersByTimeAsync(75);
+    await expect(pending).resolves.toEqual({
+      active: true, ownerDeviceId: owner.deviceId, expiresAt, generation: newGen, proofId: currentDelegation.id,
+    });
+    expect(state.http).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 // #11276: a second paired desktop must see the relay owner's task as its own.

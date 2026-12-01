@@ -481,6 +481,62 @@ export function agentNetProviderExecutorProof(input: SharingExecutorInput, pinGe
     ownerDeviceId: proof.hostDeviceId, active: true as const };
 }
 
+const AGENT_NET_EXECUTOR_PROOF_WAIT_MS = 1_500;
+
+/**
+ * When O sends `delegate: grant` over LAN right after POST /grants, the LAN RPC
+ * can arrive ahead of the cloud relay's directory push. Wait briefly for shares
+ * already known to use Agent-Net before falling back to an HTTP check; return
+ * null synchronously when no relay wait applies (e.g. pure V1 legacy shares).
+ */
+export function waitAgentNetProviderExecutorProof(
+  input: SharingExecutorInput,
+  generation: string | undefined,
+  signal?: AbortSignal,
+): Promise<ReturnType<typeof agentNetProviderExecutorProof>> | null {
+  if (signal?.aborted || isAppSessionBoundaryPending() || !getAuthState().isAuthenticated
+    || !readDeviceLinkSettings().agentNetEnabled || input.executorDeviceId !== getDeviceId()) return null;
+  const route = agentNetSharingRoute('provider-share', input.shareId);
+  if (route?.retired || route?.memberId) return null;
+  const hasLiveRelay = () => {
+    const currentRoute = agentNetSharingRoute('provider-share', input.shareId);
+    if (currentRoute?.retired || currentRoute?.memberId) return false;
+    const active = currentAgentNetClient();
+    const live = currentRoute ? owner().sockets.get(connectionKey(currentRoute)) : undefined;
+    const primary = active && (!currentRoute || currentRoute.rootPublicKey === active.rootPublicKey
+      && currentRoute.networkId === active.certificate.networkId) ? active : null;
+    const api = live?.api ?? primary;
+    return !!api && !api.delegation;
+  };
+  if (!hasLiveRelay()) return null;
+  const immediate = agentNetProviderExecutorProof(input, generation);
+  if (immediate && (generation === undefined || immediate.generation === generation)) {
+    return Promise.resolve(immediate);
+  }
+  if (!route && !immediate && agentNetAllowsLegacy()) return null;
+  return (async () => {
+    const deadline = performance.now() + AGENT_NET_EXECUTOR_PROOF_WAIT_MS;
+    while (performance.now() < deadline && !signal?.aborted) {
+      if (isAppSessionBoundaryPending() || !getAuthState().isAuthenticated
+        || !readDeviceLinkSettings().agentNetEnabled || !hasLiveRelay()) return null;
+      await new Promise<void>((resolve) => {
+        const onAbort = () => { clearTimeout(timer); resolve(); };
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, 25);
+        timer.unref?.();
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+      if (signal?.aborted) break;
+      const found = agentNetProviderExecutorProof(input, generation);
+      if (found && (generation === undefined || found.generation === generation)) return found;
+    }
+    signal?.throwIfAborted();
+    return null;
+  })();
+}
+
 /** The guest's authenticated relay directory can confirm an already joined share during a list outage. */
 export function hasAgentNetProviderGuestRoute(shareId: string, memberId: string, ownerDeviceId: string): boolean {
   if (isAppSessionBoundaryPending() || !getAuthState().isAuthenticated || !getCurrentUserId()) return false;

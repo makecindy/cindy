@@ -96,6 +96,7 @@ vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
 vi.mock('../../device-link/agentNetSharing.js', () => ({
   agentNetSharingRoute: () => state.agentNetStandby ? { resourceId: 'share' } : null,
   agentNetProviderExecutorProof: () => state.agentNetStandby && state.pair ? { ...state.pair, delegation: { id: 'test-signed' } } : null,
+  waitAgentNetProviderExecutorProof: () => null,
 }));
 vi.mock('../../device-link/providerShareHost.js', () => ({
   // This fixture replaces common guest access; keep the service's synchronous phase callback live.
@@ -1685,4 +1686,74 @@ describe('directRoutes capacity governance and observability', () => {
     }
     expect(state.warnings.filter(([msg]) => msg === 'provider group direct route table is full')).toHaveLength(0);
   });
+});
+
+// Production 2026-11-30 (`cooker02` 161× REMOTE_AGENT_UNAVAILABLE), unit:
+// unpinned direct allocation previously picked the same failing executor repeatedly
+// with no fallback or cooldown, while server-side errors must never fan out across
+// executors (`server-channel-review.md`).
+it('falls back to a healthy executor and cools a failing executor for unpinned direct allocations', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const baseTime = 1_700_000_000_000;
+  vi.setSystemTime(baseTime);
+  await installDirectHost();
+  const plannedDevices: string[] = [];
+  state.plan.mockImplementation(async ({ exclude }: { exclude?: Set<string> }) => {
+    const candidate = (['one', 'two'] as const).find((device) => !exclude?.has(`device:${device}:openai`));
+    if (!candidate) return null;
+    plannedDevices.push(candidate);
+    return { kind: 'member', agentDeviceId: candidate, providerId: 'openai',
+      memberKey: `device:${candidate}:openai`, sameAccount: true };
+  });
+  // Fail executor `one` during `delegate: grant`, while `two` succeeds normally.
+  // (`authManager.getDeviceId` is pinned to `'one'` in this harness, so inspect `state.pair.executorDeviceId`.)
+  let failOne = true;
+  state.check.mockImplementation(async () => {
+    if (failOne && state.pair?.executorDeviceId === 'one') {
+      throw new Error('[REMOTE_AGENT_UNAVAILABLE] remote agent request failed');
+    }
+    return state.pair ? { active: true, ...state.pair } : { active: false };
+  });
+
+  const first = await allocate('fallback-task-1');
+  expect(first).toMatchObject({ deviceId: 'two' });
+  expect(plannedDevices).toEqual(['one', 'two']);
+
+  // During the 30s cooldown, the next unpinned allocation skips `one` immediately.
+  const second = await allocate('fallback-task-2');
+  expect(second).toMatchObject({ deviceId: 'two' });
+  expect(plannedDevices).toEqual(['one', 'two', 'two']);
+
+  // After the 30s cooldown expires and `one` recovers, `one` is eligible again.
+  failOne = false;
+  vi.setSystemTime(baseTime + 31_000);
+  const third = await allocate('fallback-task-3');
+  expect(third).toMatchObject({ deviceId: 'one' });
+  expect(plannedDevices).toEqual(['one', 'two', 'two', 'one']);
+});
+
+it('does not retry another executor on server grant failure or pinned executor failure', async () => {
+  await installDirectHost();
+  const plannedDevices: string[] = [];
+  state.plan.mockImplementation(async ({ exclude }: { exclude?: Set<string> }) => {
+    const candidate = (['one', 'two'] as const).find((device) => !exclude?.has(`device:${device}:openai`));
+    if (!candidate) return null;
+    plannedDevices.push(candidate);
+    return { kind: 'member', agentDeviceId: candidate, providerId: 'openai',
+      memberKey: `device:${candidate}:openai`, sameAccount: true };
+  });
+
+  // Server-side 429 during grantProviderShareDelegation must stop immediately (no fan-out).
+  state.failGrantError = Object.assign(new Error('rate limited'), { status: 429 });
+  expect(await allocate('server-429-task')).toBeNull();
+  expect(plannedDevices).toEqual(['one']);
+  expect(state.grants).toBe(1);
+
+  // Pinned executor failure must NOT fall back to `two`.
+  state.failGrantError = undefined;
+  state.offline.add('one');
+  await expect(state.hostDeps!.directGuestExecution!.allocate(guestPeer, {
+    op: 'allocate', sessionId: 'pinned-task', agentKind: 'codex', model: 'gpt-5', preferredExecutorDeviceId: 'one',
+  })).rejects.toThrow();
+  expect(plannedDevices).toEqual(['one', 'one']);
 });

@@ -6208,11 +6208,25 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       return { ok: true, result: await timing.measure('handler', () => handler.handle(src, payload.args?.[0])) };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      const bracketed = /^\[REMOTE_AGENT_[A-Z_]+\]/.test(message);
+      if (!bracketed && message !== 'REMOTE_AGENT_INVALID') {
+        const record = error && typeof error === 'object'
+          ? error as { code?: unknown; status?: unknown; statusCode?: unknown; name?: unknown }
+          : null;
+        log.warn('remote agent handler failed', {
+          op: diagnosticOperation(payload),
+          from: shortId(src),
+          errorName: typeof record?.name === 'string' ? record.name : typeof error,
+          ...(typeof record?.code === 'string' ? { code: record.code } : {}),
+          ...(typeof record?.status === 'number' ? { status: record.status } : {}),
+          ...(typeof record?.statusCode === 'number' ? { statusCode: record.statusCode } : {}),
+        });
+      }
       return {
         ok: false,
         error: {
           code: 'IPC_ERROR',
-          message: /^\[REMOTE_AGENT_[A-Z_]+\]/.test(message)
+          message: bracketed
             ? message
             : message === 'REMOTE_AGENT_INVALID'
               ? '[REMOTE_AGENT_INVALID] invalid remote agent request'

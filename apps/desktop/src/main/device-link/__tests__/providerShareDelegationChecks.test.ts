@@ -9,15 +9,28 @@ import { createProviderShareDelegationChecks, startProviderShareDelegationRechec
 import { checkProviderShareDelegation, clearProviderShareDelegationChecks,
   grantProviderShareDelegation, revokeProviderShareDelegation } from '../providerShareApi';
 
-const api = vi.hoisted(() => ({ scope: 'account-a', endpoint: 'https://api.example.invalid', fetch: vi.fn(), linkedGrant: vi.fn() }));
+const api = vi.hoisted(() => ({
+  scope: 'account-a',
+  endpoint: 'https://api.example.invalid',
+  fetch: vi.fn(),
+  linkedGrant: vi.fn(),
+  executorProof: vi.fn<() => unknown>(() => null),
+  waitExecutorProof: vi.fn<() => unknown>(() => null),
+  checkAgentNet: vi.fn<() => Promise<unknown>>(async () => null),
+}));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => api.scope,
   isAppSessionBoundaryPending: () => false, getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: api.scope }) }));
 vi.mock('../../authManager.js', () => ({ getAuthState: () => ({ isAuthenticated: true }) }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => api.endpoint }));
 vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: api.fetch }));
 vi.mock('../../utils/ipcValidate.js', () => ({ throwIpcError: (code: string) => { throw new Error(code); } }));
-vi.mock('../agentNetSharing.js', () => ({ agentNetProviderExecutorProof: () => null, checkAgentNetProviderExecutor: async () => null,
-  grantAgentNetProviderExecutor: async () => null, revokeAgentNetProviderExecutor: async () => false }));
+vi.mock('../agentNetSharing.js', () => ({
+  agentNetProviderExecutorProof: (...args: unknown[]) => api.executorProof(...(args as [])),
+  waitAgentNetProviderExecutorProof: (...args: unknown[]) => api.waitExecutorProof(...(args as [])),
+  checkAgentNetProviderExecutor: (...args: unknown[]) => api.checkAgentNet(...(args as [])),
+  grantAgentNetProviderExecutor: async () => null,
+  revokeAgentNetProviderExecutor: async () => false,
+}));
 vi.mock('../agentNetLinkedShares.js', () => ({ grantLinkedProviderShareExecutor: api.linkedGrant,
   linkedProviderShareExecutorProof: () => null, revokeLinkedProviderShareExecutor: async () => false,
   waitLinkedProviderShareExecutorProof: async () => null }));
@@ -44,6 +57,9 @@ beforeEach(() => {
   vi.useFakeTimers(); vi.setSystemTime(0);
   api.scope = 'account-' + ++apiTestEpoch; api.endpoint = 'https://api.example.invalid';
   api.fetch.mockReset(); api.linkedGrant.mockReset(); api.linkedGrant.mockResolvedValue(null);
+  api.executorProof.mockReset().mockReturnValue(null);
+  api.waitExecutorProof.mockReset().mockReturnValue(null);
+  api.checkAgentNet.mockReset().mockResolvedValue(null);
 });
 afterEach(() => { clearProviderShareDelegationChecks(); vi.clearAllTimers(); vi.useRealTimers(); });
 
@@ -119,6 +135,67 @@ describe('authenticated delegation API', () => {
     await first;
     await expect(checkProviderShareDelegation({ ...input, guestDeviceId: 'other' })).rejects.toThrow();
     expect(api.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  // Production 2026-11-30 (`cooker02` -> `profiling`), unit: AgentNetSharingError uses
+  // `status` rather than `statusCode`, and LAN `delegate: grant` can outrun the cloud
+  // relay directory push. Previous tests only covered `statusCode: 429` and instant proofs.
+  it('applies shared cooldown when Agent-Net delegation check returns status=429', async () => {
+    api.checkAgentNet.mockRejectedValue(Object.assign(new Error('rate limited'), { status: 429, retryAt: 90_000 }));
+    const first = expect(checkProviderShareDelegation(input)).rejects.toThrow('rate limited');
+    await vi.advanceTimersByTimeAsync(0);
+    await first;
+    await expect(checkProviderShareDelegation({ ...input, guestDeviceId: 'other' }))
+      .rejects.toMatchObject({ retryAt: 90_000 });
+    expect(api.checkAgentNet).toHaveBeenCalledTimes(1);
+    expect(api.fetch).not.toHaveBeenCalled();
+  });
+
+  it('waits for native Agent-Net relay proof on foreground check before falling back to HTTP', async () => {
+    const generation = '22222222-2222-4222-8222-222222222222';
+    api.waitExecutorProof.mockImplementationOnce(() => new Promise((resolve) => {
+      setTimeout(() => resolve({
+        active: true,
+        ownerDeviceId: 'owner',
+        generation,
+        expiresAt: 1_800_000,
+        delegation: { id: 'proof-delayed' },
+      }), 50);
+    }));
+    const pending = checkProviderShareDelegation(input, generation);
+    await vi.advanceTimersByTimeAsync(50);
+    await expect(pending).resolves.toEqual({
+      active: true,
+      ownerDeviceId: 'owner',
+      generation,
+      expiresAt: 1_800_000,
+      proofId: 'proof-delayed',
+    });
+    expect(api.checkAgentNet).not.toHaveBeenCalled();
+    expect(api.fetch).not.toHaveBeenCalled();
+  });
+
+  it('recovers from a transient HTTP check error if the relay proof arrives before rejection', async () => {
+    const generation = '33333333-3333-4333-8333-333333333333';
+    api.fetch.mockImplementationOnce(async () => {
+      api.executorProof.mockReturnValue({
+        active: true,
+        ownerDeviceId: 'owner',
+        generation,
+        expiresAt: 1_800_000,
+        delegation: { id: 'proof-late' },
+      });
+      throw new Error('HTTP 503');
+    });
+    const pending = checkProviderShareDelegation(input, generation);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(pending).resolves.toEqual({
+      active: true,
+      ownerDeviceId: 'owner',
+      generation,
+      expiresAt: 1_800_000,
+      proofId: 'proof-late',
+    });
   });
 
   // Unit / real grantProviderShareDelegation entry, synthetic Agent-Net & V1 HTTP.

@@ -26,7 +26,7 @@ import { agentNetSharingAlias, agentNetSharingInvitation, agentNetSharingInvitat
   rememberAgentNetSharingService, requestAgentNetSharing, retireAgentNetSharingGuest, selectedAgentNetSharingRoute,
   forgetAgentNetProviderShareMember,
   type AgentNetSharingRoute } from './agentNetSharing.js';
-import { agentNetProviderExecutorProof, grantAgentNetProviderExecutor, revokeAgentNetProviderExecutor, checkAgentNetProviderExecutor } from './agentNetSharing.js';
+import { agentNetProviderExecutorProof, waitAgentNetProviderExecutorProof, grantAgentNetProviderExecutor, revokeAgentNetProviderExecutor, checkAgentNetProviderExecutor } from './agentNetSharing.js';
 import { grantLinkedProviderShareExecutor, linkedProviderShareExecutorProof, revokeLinkedProviderShareExecutor,
   waitLinkedProviderShareExecutorProof } from './agentNetLinkedShares.js';
 
@@ -334,14 +334,31 @@ export function checkProviderShareDelegation(input: DelegationCheckInput,
     }
     return waitLinkedProviderShareExecutorProof(input, generation, options.signal);
   }
-  const proof = agentNetProviderExecutorProof(input, options.background ? undefined : generation);
-  // Existing task leases share a guest/executor transport entry. Its latest
-  // generation confirms membership on recheck. A new task still needs an exact match.
-  if (proof && (options.background || generation === undefined || proof.generation === generation)) {
-    const { active, generation, expiresAt, ownerDeviceId, delegation } = proof;
-    return Promise.resolve({ active, generation, expiresAt, ownerDeviceId, proofId: delegation.id });
-  }
-  return delegationChecks.check(input, generation, options);
+  const formatProof = (proof: ReturnType<typeof agentNetProviderExecutorProof>): DelegationCheckResult | null => {
+    // Existing task leases share a guest/executor transport entry. Its latest
+    // generation confirms membership on recheck. A new task still needs an exact match.
+    if (!proof || (!options.background && generation !== undefined && proof.generation !== generation)) return null;
+    const { active, generation: gen, expiresAt, ownerDeviceId, delegation } = proof;
+    return { active, generation: gen, expiresAt, ownerDeviceId, proofId: delegation.id };
+  };
+  const immediate = formatProof(agentNetProviderExecutorProof(input, options.background ? undefined : generation));
+  if (immediate) return Promise.resolve(immediate);
+  const runHttpFallback = async (): Promise<DelegationCheckResult> => {
+    try {
+      return await delegationChecks.check(input, generation, options);
+    } catch (error) {
+      if (!options.background && !options.signal?.aborted && !(error instanceof ProviderShareScopeChangedError)) {
+        const late = formatProof(agentNetProviderExecutorProof(input, generation));
+        if (late) return late;
+      }
+      throw error;
+    }
+  };
+  const waiting = !options.background && typeof waitAgentNetProviderExecutorProof === 'function'
+    ? waitAgentNetProviderExecutorProof(input, generation, options.signal)
+    : null;
+  if (!waiting) return runHttpFallback();
+  return waiting.then(proof => formatProof(proof) ?? runHttpFallback());
 }
 
 export function clearProviderShareDelegationChecks(): void {
