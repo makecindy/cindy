@@ -1,0 +1,24 @@
+diff --git a/dist/api/google-generative-ai.js b/dist/api/google-generative-ai.js
+--- a/dist/api/google-generative-ai.js
++++ b/dist/api/google-generative-ai.js
+@@ -30,14 +30,17 @@
+             timestamp: Date.now(),
+         };
+         try {
+-            if (options?.fetch && options.fetch !== globalThis.fetch) {
+-                throw new Error("Custom fetch is not supported by the Google Generative AI adapter");
+-            }
+             const apiKey = options?.apiKey;
+             if (!apiKey) {
+                 throw new Error(`No API key for provider: ${model.provider}`);
+             }
+             const client = createClient(model, apiKey, options?.headers);
++            // @google/genai 1.52.0 has no public fetch hook. apiCall is its per-client
++            // HTTP send boundary, after auth/serialization and before SSE parsing.
++            // This adapter owns retries in retryGoogleRequest, not in the SDK client.
++            if (options?.fetch && options.fetch !== globalThis.fetch) {
++                client.apiClient.apiCall = (url, init) => options.fetch(url, init);
++            }
+             let params = buildParams(model, context, options);
+             const nextParams = await options?.onPayload?.(params, model);
+             if (nextParams !== undefined) {

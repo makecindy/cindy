@@ -422,6 +422,55 @@ describe('Pi-owned transport for Cindy harnesses', () => {
   });
 });
 
+it('routes native Gemini probes and harness turns through the selected outbound transport', async () => {
+  const { createServer, request } = await import('node:http');
+  const { once } = await import('node:events');
+  const { createOutboundTransport } = await import('../outbound-fetch.js');
+  const upstreamPaths: string[] = [];
+  const destinations: string[] = [];
+  const upstream = createServer((req, res) => {
+    upstreamPaths.push(req.url!);
+    req.resume();
+    res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' });
+    res.end('data: {"candidates":[{"content":{"role":"model","parts":[{"text":"fixture reply"}]},"finishReason":"STOP"}]}\n\n');
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  const port = (upstream.address() as import('node:net').AddressInfo).port;
+  const proxy = createServer((req, res) => {
+    const target = new URL(req.url!);
+    destinations.push(target.host);
+    const forwarded = request({ hostname: '127.0.0.1', port, method: req.method,
+      path: target.pathname + target.search, headers: req.headers }, response => {
+      res.writeHead(response.statusCode!, response.headers);
+      response.pipe(res);
+    });
+    req.pipe(forwarded);
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  const proxyPort = (proxy.address() as import('node:net').AddressInfo).port;
+  const transport = createOutboundTransport(() => `http://127.0.0.1:${proxyPort}`, { warn: vi.fn(), debug: vi.fn() });
+  const row = PROVIDER_MODEL_CATALOG.providers.google.find(row => row.id.startsWith('gemini-3'))!;
+  const options = { row, upstream: 'http://gemini.invalid/v1beta', providerId: 'google', apiKey: 'fixture-key', fetchImpl: transport.outboundFetch };
+  try {
+    const probe = await probePiProvider(options, AbortSignal.timeout(3000));
+    const result = await createPiProviderFetch(options)('http://unused.invalid', {
+      body: JSON.stringify({ model: row.id, input: 'ping', stream: true }), signal: AbortSignal.timeout(3000),
+    });
+    const turn = await result.text();
+    expect({ probe: probe.content, turn, destinations, upstreamPaths }).toMatchObject({
+      probe: [{ type: 'text', text: 'fixture reply' }], turn: expect.stringContaining('fixture reply'),
+      destinations: ['gemini.invalid', 'gemini.invalid'],
+      upstreamPaths: Array(2).fill(`/v1beta/models/${row.id}:streamGenerateContent?alt=sse`),
+    });
+  } finally {
+    transport.resetOutboundFetchStateForTest();
+    proxy.close();
+    upstream.close();
+  }
+});
+
 it('keeps native Gemini tool signatures across two turns through Responses history', async () => {
   const { createServer } = await import('node:http');
   const { once } = await import('node:events');
@@ -444,7 +493,7 @@ it('keeps native Gemini tool signatures across two turns through Responses histo
     const row = { ...PROVIDER_MODEL_CATALOG.providers.google.find(row => row.id.startsWith('gemini-3'))!,
       upstream: `http://127.0.0.1:${address.port}/v1beta` };
     const send = createPiProviderFetch({ row, providerId: 'user-google-connection', apiKey: 'fixture-key',
-      fetchImpl: async () => { throw new Error('Google uses its native SDK transport'); } });
+      fetchImpl: globalThis.fetch });
     const firstInput = [{ role: 'user', content: [{ type: 'input_text', text: 'What is the weather?' }] }];
     const tools = [{ type: 'function', name: 'weather', parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] } }];
     const first = await (await send('https://unused.invalid', { body: JSON.stringify({ model: row.id, input: firstInput, tools, stream: true }) })).text();
@@ -592,7 +641,7 @@ describe('imported Gemini native image capability', () => {
     });
     try {
       const send = createPiProviderFetch({ row, providerId: provider.id, apiKey: 'fixture-key',
-        fetchImpl: async () => { throw new Error('Google uses its native SDK transport'); } });
+        fetchImpl: globalThis.fetch });
       const response = await send('https://unused.invalid', { body: JSON.stringify({ model: id, input: [{ role: 'user', content: [
         { type: 'input_text', text: 'describe the image' },
         // Existing bridge fixture bytes; this checks serialization, not real recognition.

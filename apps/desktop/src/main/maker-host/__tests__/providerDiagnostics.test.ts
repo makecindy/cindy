@@ -12,15 +12,11 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { channel } from 'node:diagnostics_channel';
 import { app, safeStorage } from 'electron';
-import * as googleAdapter from '@earendil-works/pi-ai/api/google-generative-ai';
 import * as vertexAdapter from '@earendil-works/pi-ai/api/google-vertex';
 import * as bedrockAdapter from '@earendil-works/pi-ai/api/bedrock-converse-stream';
 
 // Retain real adapters for existing native SDK regressions; expose configurable
 // wrappers only for the transport-conversion boundary fixtures below.
-vi.mock('@earendil-works/pi-ai/api/google-generative-ai', async importOriginal => ({
-  ...await importOriginal<typeof import('@earendil-works/pi-ai/api/google-generative-ai')>(),
-}));
 vi.mock('@earendil-works/pi-ai/api/google-vertex', async importOriginal => ({
   ...await importOriginal<typeof import('@earendil-works/pi-ai/api/google-vertex')>(),
 }));
@@ -2169,11 +2165,22 @@ describe('provider certificate diagnostics (#11007)', () => {
   });
 });
 
+// A Gemini SDK error message drops the original cause. Probe status must use
+// the classified error from the selected outbound transport.
+it('retains Gemini certificate errors from the per-request transport', async () => {
+  const row = PROVIDER_MODEL_CATALOG.providers.google[0];
+  const result = await runProviderProbe({ agent: 'codex', baseUrl: row.upstream, modelId: row.id,
+    api: 'google-generative-ai', apiKey: 'fixture' }, async () => {
+    throw Object.assign(new Error('private endpoint'), { code: 'INVALID_PURPOSE' });
+  });
+  expect(result).toMatchObject({ ok: false, code: 'CERT_ERROR', detail: 'INVALID_PURPOSE' });
+  expect(JSON.stringify(result)).not.toContain('private endpoint');
+});
+
 // #11007 review / unit: these SDKs reject injected fetch. Model their actual
 // Node transport diagnostics before the SDK discards cause; no sockets or cloud
 // credentials. Existing Copilot tests only cover the injected-fetch adapter.
 describe.each([
-  ['google', 'google-generative-ai', googleAdapter, 'undici:request:create', 'undici:request:error'],
   ['google-vertex', 'google-vertex', vertexAdapter, 'undici:request:create', 'undici:request:error'],
   ['amazon-bedrock', 'bedrock-converse-stream', bedrockAdapter, 'http.client.request.start', 'http.client.request.error'],
 ] as const)('SDK-owned transport certificate diagnostics: %s', (preset, api, adapter, startName, errorName) => {
@@ -2224,14 +2231,15 @@ describe.each([
 // #11007: async request errors may arrive outside the creating async context.
 // Two simultaneous native probes must not borrow each other's safe error code.
 it('isolates concurrent SDK-owned requests and removes observers after settlement', async () => {
-  const row = PROVIDER_MODEL_CATALOG.providers.google[0];
+  const row = PROVIDER_MODEL_CATALOG.providers['google-vertex'][0];
+  const upstream = row.upstream.replace('{location}', 'us-central1');
   const start = channel('undici:request:create'), failed = channel('undici:request:error');
   const previous = [start.hasSubscribers, failed.hasSubscribers];
   const complete: Array<() => void> = [];
   let index = 0;
-  const sdk = vi.spyOn(googleAdapter, 'streamSimple').mockImplementation(() => ({
+  const sdk = vi.spyOn(vertexAdapter, 'streamSimple').mockImplementation(() => ({
     result: () => {
-      const request = { origin: new URL(row.upstream).origin };
+      const request = { origin: new URL(upstream).origin };
       const code = index++ === 0 ? 'INVALID_PURPOSE' : 'ECONNREFUSED';
       start.publish({ request });
       return new Promise(resolve => complete.push(() => {
@@ -2242,8 +2250,8 @@ it('isolates concurrent SDK-owned requests and removes observers after settlemen
     },
   }) as never);
   try {
-    const spec = { agent: 'pi' as const, baseUrl: row.upstream, modelId: row.id,
-      api: 'google-generative-ai' as const, apiKey: 'fixture' };
+    const spec = { agent: 'pi' as const, baseUrl: upstream, modelId: row.id,
+      api: 'google-vertex' as const, apiKey: 'fixture' };
     const first = runProviderProbe(spec), second = runProviderProbe(spec);
     expect(complete).toHaveLength(2);
     // An unrelated request must not enter either probe, even while both await.

@@ -502,7 +502,7 @@ async function runProviderProbeUnlogged(
           ?? new Headers(spec.headers).get('x-api-key') ?? '',
         headers: spec.apiKey || spec.authMethod === 'none' ? withoutCredentialHeaders(spec.headers) : spec.headers, fetchImpl: diagnosticFetch,
       }, AbortSignal.timeout(PROBE_TIMEOUT_MS));
-      const result = await (['google-generative-ai', 'google-vertex', 'bedrock-converse-stream'].includes(api)
+      const result = await (['google-vertex', 'bedrock-converse-stream'].includes(api)
         ? withNativeProbeNetworkErrors(spec.baseUrl, api, run, code => { networkCode = code; }) : run());
       if (result.usage && [result.usage.input, result.usage.output, result.usage.cacheRead, result.usage.cacheWrite].some(n => n > 0)) {
         await record({ inputTokens: result.usage.input, outputTokens: result.usage.output,
