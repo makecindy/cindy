@@ -15,6 +15,8 @@ import { RoutedDeviceLinkClient, providerShareGuestPeer, providerShareHostPeer, 
 const state = vi.hoisted(() => ({ key: 'owner-a', pending: false, api: null as any,
   relay: null as any, config: null as any, allowLegacy: false, privateSharing: false,
   files: new Map<string, string>(), writes: [] as string[], http: vi.fn(), card: vi.fn(), agentNetEnabled: true, onlyEncrypted: false,
+  relayConnected: true,
+  selection: 'selected-private', endpoint: 'https://auth.example.test',
   sessionRoute: null as null | ((peer: string) => unknown),
   scopedTarget: vi.fn(),
 }));
@@ -29,11 +31,12 @@ vi.mock('electron', () => ({ safeStorage: {
   encryptString: (value: string) => Buffer.from('unit-vault:' + value),
   decryptString: (value: Buffer) => value.toString().slice('unit-vault:'.length),
 } }));
-vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => state.key, isAppSessionBoundaryPending: () => state.pending }));
+vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => state.key, isAppSessionBoundaryPending: () => state.pending,
+  getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: state.key }) }));
 vi.mock('../../authManager.js', () => ({ getCurrentUserId: () => 'account-' + state.key, getDeviceId: () => 'self-device',
   getActiveAuthRealm: () => 'global',
   getAuthState: () => ({ isAuthenticated: true }) }));
-vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://auth.example.test' }));
+vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => state.endpoint }));
 vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: state.card }));
 vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({ outboundFetch: state.http }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => null }));
@@ -46,13 +49,15 @@ vi.mock('../settings-store.desktop.js', () => ({ readDeviceLinkSettings: () => (
 // Production accessors refuse a pending account boundary; only the outgoing
 // variants used by the handover close still resolve the old owner's client.
 vi.mock('../agentNetRuntime.js', () => ({ supportsPrivateAgentNetSharing: () => state.privateSharing, currentAgentNetClient: () => state.pending ? null : state.api, isAgentNetActive: () => true,
+  agentNetRelayConnected: () => state.relayConnected,
   currentAgentNetScopedTarget: state.scopedTarget,
   outgoingAgentNetClient: () => state.api, outgoingAgentNetClientForRelay: () => { throw new Error('AGENT_NET_IDENTITY_MISMATCH'); },
-  agentNetAllowsLegacy: () => state.allowLegacy, agentNetOnlyEncryptedByUser: () => state.onlyEncrypted, agentNetSelectionKey: () => 'selected-private', agentNetClientForRelay: () => null,
+  agentNetAllowsLegacy: () => state.allowLegacy, agentNetOnlyEncryptedByUser: () => state.onlyEncrypted, agentNetSelectionKey: () => state.selection, agentNetClientForRelay: () => null,
   openScopedAgentNetAppSocket: vi.fn(), setAgentNetScopedSessionRoute: (route: (peer: string) => unknown) => { state.sessionRoute = route; } }));
 import { selectedAgentNetSharingRoute, rememberAgentNetSharingService, requestAgentNetSharing,
   joinAgentNetSharedTask, agentNetSharingRoute, stopAgentNetSharing, captureAgentNetSharingBoundaryClose, bindAgentNetSharing,
-  listAgentNetSharedTasks, rememberAgentNetSharingHost, retireAgentNetSharingGuest } from '../agentNetSharing.js';
+  listAgentNetSharedTasks, rememberAgentNetSharingHost, retireAgentNetSharingGuest,
+  waitAgentNetProviderExecutorProof } from '../agentNetSharing.js';
 import { checkProviderShareDelegation, resolveAgentNetProviderShareLink, providerShareApi, providerShareLinkFor, providerShareHiddenByEncryptedOnly } from '../providerShareApi.js';
 /** Account-service identity card shape: a JWT whose iat/exp the client reads for its lifetime. */
 const UNIT_CARD_SIGNATURE = 'unit-limited-identity-card';
@@ -64,6 +69,8 @@ function unitIdentityCard() {
 beforeEach(() => {
   state.key = 'owner-a'; state.pending = false; state.files.clear(); state.writes = [];
   state.relay = null; state.config = null; state.agentNetEnabled = true; state.onlyEncrypted = false; state.allowLegacy = false;
+  state.relayConnected = true;
+  state.selection = 'selected-private'; state.endpoint = 'https://auth.example.test';
   state.privateSharing = false;
   state.http.mockReset(); state.card.mockReset();
   state.scopedTarget.mockReset();
@@ -72,6 +79,33 @@ beforeEach(() => {
   state.card.mockImplementation(async () => unitIdentityCard());
 });
 afterEach(() => stopAgentNetSharing());
+
+// Unit / production proof wait, fake time. #14319 review: a complete account,
+// endpoint or relay switch fits between two ticks; a healthy new session must
+// never have its proof inspected by the old operation (even if it returns null).
+it.each(['account', 'endpoint', 'selection'] as const)(
+  'does not read another scope after a complete %s switch between proof ticks', async change => {
+    vi.useFakeTimers();
+    try {
+      state.scopedTarget.mockReturnValue(null);
+      const pending = Promise.allSettled([waitAgentNetProviderExecutorProof({
+        shareId: 'rotating-share', memberId: 'member', guestDeviceId: 'guest', executorDeviceId: 'self-device',
+      }, randomUUID())]);
+      const reads = state.scopedTarget.mock.calls.length;
+      if (change === 'account') state.key = 'owner-b';
+      else if (change === 'endpoint') state.endpoint = 'https://other.example.test';
+      else state.selection = 'other-relay';
+      await vi.advanceTimersByTimeAsync(25);
+      // Cancel the pre-fix loop too, so a failing regression leaves no timer.
+      state.relayConnected = false;
+      await vi.advanceTimersByTimeAsync(25);
+      expect(await pending).toMatchObject([{ status: 'rejected', reason: { message: 'AGENT_NET_OWNER_CHANGED' } }]);
+      expect(state.scopedTarget).toHaveBeenCalledTimes(reads);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 // Unit: the production authorization entry consumes one owner signature
 // from the authenticated socket during a business API outage.
@@ -96,6 +130,54 @@ it('confirms the signed executor scope without an HTTP authorization request', a
   expect(state.scopedTarget).toHaveBeenCalledWith(providerShareGuestPeer('share', 'member', guest.deviceId));
   expect(state.card).not.toHaveBeenCalled();
   expect(state.http).not.toHaveBeenCalled();
+});
+
+// Production 2026-11-30 (`cooker02` -> `profiling`), unit: LAN `delegate: grant`
+// can reach M ahead of the cloud relay's rotated directory push. Wait briefly for
+// shares known to use Agent-Net while keeping pure V1 legacy checks synchronous.
+it('waits briefly for a rotated signed executor proof on Agent-Net without delaying pure V1 shares', async () => {
+  vi.useFakeTimers();
+  try {
+    const owner = generateIdentity('other-owner'), guest = generateIdentity('guest');
+    const { root, bootstrap } = createPrivateNetwork('Rotation fixture', owner);
+    const executor = state.api.identity;
+    const certificate = issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject,
+      identity: executor, role: 'member' });
+    state.api = new AgentNetClient(state.api.base, executor, certificate, bootstrap.rootPublicKey);
+    const input = { shareId: 'share-rotate', memberId: 'member', guestDeviceId: guest.deviceId, executorDeviceId: executor.deviceId };
+
+    // Pure legacy share (unpinned, no existing proof, legacy allowed): returns null synchronously.
+    state.allowLegacy = true;
+    state.scopedTarget.mockReturnValue(null);
+    expect(waitAgentNetProviderExecutorProof(input, randomUUID())).toBeNull();
+
+    // Existing Agent-Net share carrying an older generation: waits for the rotated generation push.
+    const oldGen = randomUUID(), newGen = randomUUID(), expiresAt = Date.now() + 25_000;
+    const base = createDelegation(owner, bootstrap.ownerCertificate, { kind: 'provider-share', resourceId: 'share-rotate',
+      guest, scope: { memberId: 'member', guestSubject: 'guest-account', memberVersion: 1 } });
+    const signGen = (gen: string): Delegation => {
+      const plain = { ...base, executors: [{ generation: gen, expiresAt, certificate }] };
+      return { ...plain, signature: signature(owner.signingPrivateKey, delegationPayload(plain)) };
+    };
+    let currentDelegation = signGen(oldGen);
+    state.scopedTarget.mockImplementation(() => ({ delegation: currentDelegation }));
+    state.http.mockRejectedValue(new TypeError('offline'));
+
+    // When the Agent-Net relay itself is disconnected, do not stall 1500ms waiting for a push.
+    state.relayConnected = false;
+    expect(waitAgentNetProviderExecutorProof(input, newGen)).toBeNull();
+    state.relayConnected = true;
+
+    const pending = checkProviderShareDelegation(input, newGen);
+    setTimeout(() => { currentDelegation = signGen(newGen); }, 50);
+    await vi.advanceTimersByTimeAsync(75);
+    await expect(pending).resolves.toEqual({
+      active: true, ownerDeviceId: owner.deviceId, expiresAt, generation: newGen, proofId: currentDelegation.id,
+    });
+    expect(state.http).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 // #11276: a second paired desktop must see the relay owner's task as its own.

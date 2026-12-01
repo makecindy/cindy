@@ -16,7 +16,7 @@ import { getCurrentUserId, getDeviceId, getAuthState, getActiveAuthRealm } from 
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
-import { agentNetClientForRelay, agentNetPeerSnapshot, agentNetRelayRoute, currentAgentNetClient, currentAgentNetScopedTarget, isAgentNetActive, openScopedAgentNetAppSocket,
+import { agentNetClientForRelay, agentNetPeerSnapshot, agentNetRelayConnected, agentNetRelayRoute, currentAgentNetClient, currentAgentNetScopedTarget, isAgentNetActive, openScopedAgentNetAppSocket,
   outgoingAgentNetClient, outgoingAgentNetClientForRelay, setAgentNetScopedSessionRoute } from './agentNetRuntime.js';
 import { currentOfficialAgentNetClient, officialAgentNetBase, outgoingOfficialAgentNetClient } from './agentNetOfficial.js';
 import type { DeviceLinkPeerLinkView, DeviceLinkProviderShareRouteView } from '../../shared/deviceLinkIpc.js';
@@ -479,6 +479,76 @@ export function agentNetProviderExecutorProof(input: SharingExecutorInput, pinGe
   }
   return { delegation: proof, generation: executor.generation, expiresAt: executor.expiresAt,
     ownerDeviceId: proof.hostDeviceId, active: true as const };
+}
+
+const AGENT_NET_EXECUTOR_PROOF_WAIT_MS = 1_500;
+
+/**
+ * When O sends `delegate: grant` over LAN right after POST /grants, the LAN RPC
+ * can arrive ahead of the cloud relay's directory push. Wait briefly for shares
+ * already known to use Agent-Net before falling back to an HTTP check; return
+ * null synchronously when no relay wait applies (e.g. pure V1 legacy shares).
+ */
+export function waitAgentNetProviderExecutorProof(
+  input: SharingExecutorInput,
+  generation: string | undefined,
+  signal?: AbortSignal,
+): Promise<ReturnType<typeof agentNetProviderExecutorProof>> | null {
+  if (signal?.aborted || isAppSessionBoundaryPending() || !getAuthState().isAuthenticated
+    || !readDeviceLinkSettings().agentNetEnabled || input.executorDeviceId !== getDeviceId()) return null;
+  const route = agentNetSharingRoute('provider-share', input.shareId);
+  if (route?.retired || route?.memberId) return null;
+  const capturedOwner = owner(), selection = agentNetSelectionKey();
+  const endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
+  const assertCurrent = () => {
+    capturedOwner.guard();
+    if (session !== capturedOwner || agentNetSelectionKey() !== selection
+      || getClientEndpoint('deviceLinkApiBaseUrl') !== endpoint) throw new Error('AGENT_NET_OWNER_CHANGED');
+  };
+  const hasLiveRelay = () => {
+    const currentRoute = agentNetSharingRoute('provider-share', input.shareId);
+    if (currentRoute?.retired || currentRoute?.memberId) return false;
+    const live = currentRoute ? owner().sockets.get(connectionKey(currentRoute)) : undefined;
+    if (live) {
+      return !live.api.delegation && live.socket.relayConnected?.() === true;
+    }
+    const active = currentAgentNetClient();
+    const primary = active && (!currentRoute || currentRoute.rootPublicKey === active.rootPublicKey
+      && currentRoute.networkId === active.certificate.networkId) ? active : null;
+    return !!primary && !primary.delegation && agentNetRelayConnected() === true;
+  };
+  if (!hasLiveRelay()) return null;
+  const immediate = agentNetProviderExecutorProof(input, generation);
+  if (immediate && (generation === undefined || immediate.generation === generation)) {
+    return Promise.resolve(immediate);
+  }
+  if (!route && !immediate && agentNetAllowsLegacy()) return null;
+  return (async () => {
+    const deadline = performance.now() + AGENT_NET_EXECUTOR_PROOF_WAIT_MS;
+    while (performance.now() < deadline && !signal?.aborted) {
+      assertCurrent();
+      if (isAppSessionBoundaryPending() || !getAuthState().isAuthenticated
+        || !readDeviceLinkSettings().agentNetEnabled || !hasLiveRelay()) return null;
+      await new Promise<void>((resolve) => {
+        const onAbort = () => { clearTimeout(timer); resolve(); };
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, 25);
+        timer.unref?.();
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+      if (signal?.aborted) break;
+      // A whole switch can finish between ticks. Never inspect or pin a proof
+      // from the replacement owner/relay, even when it is already healthy.
+      assertCurrent();
+      if (!readDeviceLinkSettings().agentNetEnabled || !hasLiveRelay()) return null;
+      const found = agentNetProviderExecutorProof(input, generation);
+      if (found && (generation === undefined || found.generation === generation)) return found;
+    }
+    signal?.throwIfAborted();
+    return null;
+  })();
 }
 
 /** The guest's authenticated relay directory can confirm an already joined share during a list outage. */
