@@ -23,6 +23,7 @@ import type { TaskTagRequest } from '@cindy/maker-shared';
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import {
   AGENT_NET_SWITCH_CHANNEL,
+  DEVICE_REMOTE_SETTINGS_CHANNEL,
   PEER_APP_UPDATE_CHANNEL,
   FILE_PEER_CHANNEL,
   isFilePeerStreamTransfer,
@@ -331,6 +332,18 @@ export interface AgentNetSwitchRemoteHandler {
  */
 export interface PeerAppUpdateRemoteHandler {
   handle(raw: unknown, controllerDeviceId: string, controllerName: string): Promise<unknown>;
+}
+
+/**
+ * 远程设备设置（全设备通用）：同账号电脑读写本机的 Cindy 设置（域名/修订号/操作日志及
+ * management 票据模型）。Main 或 Host 在启动时注入，未就绪时明确拒绝。
+ */
+export interface DeviceRemoteSettingsRemoteHandler {
+  handle(
+    raw: unknown,
+    controllerDeviceId: string,
+    assertAccessCurrent: () => void,
+  ): Promise<unknown>;
 }
 
 // Local renderer IPC keeps its sender guard; remote mutations enter the shared action here.
@@ -962,6 +975,11 @@ let peerAppUpdateRemoteHandler: PeerAppUpdateRemoteHandler | null = null;
 
 function setPeerAppUpdateRemoteHandler(handler: PeerAppUpdateRemoteHandler | null): void {
   peerAppUpdateRemoteHandler = handler;
+}
+let deviceRemoteSettingsRemoteHandler: DeviceRemoteSettingsRemoteHandler | null = null;
+
+function setDeviceRemoteSettingsRemoteHandler(handler: DeviceRemoteSettingsRemoteHandler | null): void {
+  deviceRemoteSettingsRemoteHandler = handler;
 }
 
 const cloudPrivateInvokeHandlers = new Map<string, CloudPrivateInvokeHandler>();
@@ -6190,6 +6208,35 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       return { ok: false, error: { code: 'IPC_ERROR', message: `[${code}] peer app update failed` } };
     }
   }
+  if (payload.channel === DEVICE_REMOTE_SETTINGS_CHANNEL) {
+    // 只给同账号电脑：共享任务访客与供应商分享受邀者无权读写这台电脑的设置。
+    if (!isSameAccountController(src)) {
+      return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${payload.channel}' not allowed` } };
+    }
+    const handler = deviceRemoteSettingsRemoteHandler;
+    if (!handler) return { ok: false, error: { code: 'IPC_ERROR', message: '[CLOUD_SETTINGS_UNSUPPORTED] remote settings not ready yet' } };
+    const assertAccessCurrent = () => {
+      if (!readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src)) {
+        throw new Error('[CLOUD_SETTINGS_SCOPE_CHANGED] remote control access revoked');
+      }
+    };
+    try {
+      const result = await runDeviceLinkInvokeContext(
+        { controllerDeviceId: src, channel: payload.channel },
+        () => timing.measure('handler', () => handler.handle(payload.args?.[0], src, assertAccessCurrent)),
+      );
+      return { ok: true, result };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        error: {
+          code: 'IPC_ERROR',
+          message: /^\[[A-Z_]+\]/.test(message) ? message : '[CLOUD_SETTINGS_UNAVAILABLE] remote settings request failed',
+        },
+      };
+    }
+  }
   if (payload.channel === PLUGIN_OAUTH_CHANNEL) {
     if (payload.args?.length !== 1) return { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Invalid OAuth transaction' } };
     try { return { ok: true, result: await requestPluginOauth(src, payload.args[0]) }; }
@@ -6743,6 +6790,7 @@ const __testing = {
     completedRemoteInvokeResults.clear();
     providerShareDenialLoggedAt.clear();
     providerGroupRemoteHandler = null;
+    deviceRemoteSettingsRemoteHandler = null;
     cloudPrivateInvokeHandlers.clear();
     completedRemoteInvokeResultBytes = 0;
     inFlightRemoteInvokeResults.clear();
@@ -6874,6 +6922,7 @@ return {
   setSetupTransferRemoteHandler,
   setAgentNetSwitchRemoteHandler,
   setPeerAppUpdateRemoteHandler,
+  setDeviceRemoteSettingsRemoteHandler,
   setRemoteTurnChangeAction,
   setRemoteSubscriptionPoolQuotaReader,
   setRemoteClaudeSubscriptionUsageReader,

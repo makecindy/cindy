@@ -3136,7 +3136,13 @@
         "installFailed": "Échec de l'installation de Pi. La version précédente reste sélectionnée. Vérifiez votre connexion et l'espace disque disponible, puis réessayez.",
         "openFailed": "Impossible d'ouvrir les notes de version.",
         "restartRequired": "Pi {{version}} est installé. Redémarrez Cindy pour activer Pi."
-      }
+      },
+      "autoUpdateWindowLabel": "Plage de mise à jour automatique",
+      "autoUpdateWindowDescription": "Redémarre pour appliquer les mises à jour uniquement pendant cette plage lorsque l'ordinateur est inactif et sans tâche en cours.",
+      "autoUpdateWindowDescriptionWithTimezone": "Selon l'heure locale ({{timeZone}}). Appliqué uniquement sur cette plage en cas d'inactivité et sans tâche en cours.",
+      "autoUpdateWindowAnytime": "À tout moment d'inactivité",
+      "autoUpdateWindowDailyRange": "Tous les jours {{range}}",
+      "autoUpdateWindowSavedToast": "Plage de mise à jour automatique enregistrée"
     },
     "apiKey": {
       "showKey": "Afficher la clé",
@@ -7731,6 +7737,47 @@
         "deniedHint": "Sans cette autorisation, les ordinateurs et téléphones du même réseau ne peuvent pas se connecter directement à cet ordinateur. Ils passent par le relais, ce qui est plus lent.",
         "promptedHint": "Cliquez sur Autoriser dans la fenêtre macOS. Si aucune fenêtre n’apparaît, ouvrez Réglages Système pour l’activer manuellement.",
         "settingsHint": "Dans Confidentialité et sécurité, ouvrez Réseau local et activez Cindy. Si l’app n’apparaît pas, cliquez sur + pour l’ajouter ; le changement s’applique dès votre retour."
+      },
+      "actions": {
+        "settings": "Paramètres distants",
+        "settingsAria": "Ouvrir les paramètres distants de {{name}}",
+        "update": "Mises à jour",
+        "updateAria": "Vérifier et gérer les mises à jour de {{name}}",
+        "offlineReason": "Appareil hors ligne",
+        "controlOffReason": "Le contrôle distant est désactivé pour cet appareil",
+        "notReadyReason": "Indisponible dans l'état actuel"
+      },
+      "updateDialog": {
+        "title": "Mises à jour · {{name}}",
+        "currentVersionSubtitle": "Version actuelle {{version}}",
+        "subtitleFallback": "Mises à jour de l'appareil distant",
+        "versionSectionTitle": "Version et mises à jour",
+        "statusChecking": "Vérification",
+        "statusHostManaged": "Host sans interface",
+        "statusAvailable": "Version {{version}}",
+        "statusDownloading": "Téléchargement",
+        "statusRelaunching": "Redémarrage",
+        "statusUpToDate": "À jour",
+        "statusUnsupported": "Non pris en charge",
+        "statusUnavailable": "Indisponible",
+        "recheck": "Revérifier",
+        "hostNote": "Un Host sans interface se met à jour via le gestionnaire de paquets ou la CLI de sa machine. Pour le noyau Pi, ouvrez les paramètres distants.",
+        "openRemoteSettings": "Ouvrir les paramètres distants",
+        "availableNote": "Mise à jour disponible de {{current}} vers {{target}}. Lancer maintenant télécharge la version sur cet appareil et redémarre Cindy.",
+        "busyHint": "Cet appareil a des tâches en cours d'exécution ou un travail en arrière-plan. Mettre à jour maintenant les interrompra.",
+        "downloadingNote": "Téléchargement de {{version}} sur cet appareil. Cindy redémarrera automatiquement une fois prêt. Vous pouvez fermer cette fenêtre.",
+        "relaunchingNote": "Redémarrage pour appliquer {{version}}. La connexion sera brièvement interrompue.",
+        "upToDateNote": "La version {{version}} est déjà la dernière sur le canal de cet appareil.",
+        "unsupportedNote": "Cet appareil exécute une version de développement ou ancienne qui ne prend pas en charge les mises à jour à distance.",
+        "unavailableNote": "Impossible de vérifier l'état de mise à jour de cet appareil. Vérifiez qu'il est en ligne puis réessayez.",
+        "policySectionTitle": "Politique de mise à jour automatique",
+        "loadingPolicy": "Chargement de la politique…",
+        "windowTimezoneHint": "Selon l'heure locale de l'appareil ({{timeZone}}). Appliqué uniquement en cas d'inactivité sans tâche en cours.",
+        "windowLocalHint": "Selon l'heure locale de l'appareil. Appliqué uniquement en cas d'inactivité sans tâche en cours.",
+        "legacyPolicyNote": "Mettez à jour Cindy sur cet appareil vers une version plus récente pour configurer les mises à jour automatiques et leur plage horaire à distance.",
+        "policySaveFailed": "Impossible d'enregistrer les paramètres de mise à jour automatique",
+        "installNow": "Mettre à jour vers {{version}}",
+        "done": "Terminé"
       }
     },
     "imBot": {
@@ -10766,7 +10813,24 @@
     "viewControllers": "Afficher",
     "collapseControlledNotice": "Réduire l'avis de contrôle à distance",
     "expandControlledNotice": "Développer l'avis de contrôle à distance : {{label}}",
-    "versionMismatch": "Version différente de celle de l'autre appareil ; certaines fonctionnalités peuvent être limitées"
+    "versionMismatch": "Version différente de celle de l'autre appareil ; certaines fonctionnalités peuvent être limitées",
+    "schedules": {
+      "title": "Tâches planifiées",
+      "description": "Consultez et gérez les tâches planifiées sur cet appareil, mettez-les en pause ou lancez-les maintenant.",
+      "empty": "Aucune tâche planifiée sur cet appareil.",
+      "loadFailedTitle": "Impossible de charger les tâches planifiées",
+      "loadFailed": "Vérifiez que l'appareil est en ligne avec le contrôle distant activé, puis réessayez.",
+      "actionFailed": "L'action a échoué. Veuillez réessayer.",
+      "triggered": "« {{name}} » lancé sur cet appareil",
+      "runNow": "Exécuter",
+      "runNowAria": "Exécuter « {{name}} » maintenant",
+      "toggleAria": "Activer ou mettre en pause « {{name}} »",
+      "everyMinutes": "Toutes les {{minutes}} min",
+      "manualOnly": "Manuel uniquement",
+      "nextRun": "Prochaine exécution {{time}}",
+      "lastRun": "Dernière exécution {{time}}",
+      "expired": "Expirée"
+    }
   },
   "accountDeletion": {
     "entryButton": "Supprimer le compte",
@@ -25390,6 +25454,114 @@
       "noAttentionTasks": "Aucune tâche en attente de votre attention",
       "notificationsMuted": "Notifications coupées pour cette tâche",
       "notificationsUnmuted": "Notifications rétablies pour cette tâche"
+    }
+  },
+  "cloudComputer": {
+    "badge": "Hôte Cloud",
+    "defaultNameWithPlace": "Hôte Cloud · {{place}}",
+    "specs": {
+      "compact": "{{cpu}} vCPU · {{ram}} Go",
+      "cpu": "{{count}} vCPU",
+      "ram": "{{gb}} Go RAM",
+      "disk": "{{gb}} Go disque",
+      "bandwidth": "{{mbps}} Mbit/s",
+      "transfer": "{{gb}} Go/mois"
+    },
+    "status": {
+      "running": "en cours d'exécution",
+      "stopped": "Éteint",
+      "starting": "Démarrage…",
+      "stopping": "Arrêt…",
+      "rebooting": "Redémarrage…",
+      "preparing": "Préparation…",
+      "reinstalling": "Réinstallation…",
+      "deleting": "Suppression…",
+      "blocked": "Action requise",
+      "reconnecting": "Reconnexion en cours…",
+      "offline": "Hors ligne",
+      "unknown": "Inconnu"
+    },
+    "menu": {
+      "aria": "Actions de l'hôte Cloud",
+      "start": "Démarrer",
+      "stop": "Éteindre",
+      "reboot": "Redémarrer",
+      "reconnect": "Reconnecter",
+      "billing": "Facturation et renouvellement",
+      "resize": "Changer de configuration",
+      "reinstall": "Réinstaller le système…",
+      "delete": "Supprimer l'hôte Cloud"
+    },
+    "banner": {
+      "stopped": "Cet hôte Cloud est éteint. Démarrez-le pour réactiver le contrôle distant et les tâches planifiées.",
+      "reconnecting": "Une fenêtre de reconnexion de 15 minutes est ouverte. En attente du signal de l'hôte Cloud (généralement 1 à 5 minutes)…",
+      "viewProgress": "Voir la progression",
+      "likelyLostAuth": "Cet hôte Cloud est allumé mais hors ligne (la connexion a peut-être expiré). Vos tâches et fichiers sont intacts.",
+      "powerFailed": "La dernière opération d'alimentation n'a pas abouti. Actualisez l'état et réessayez."
+    },
+    "billing": {
+      "pricePerMonth": "{{price}}/mois",
+      "companyFunded": "Pris en charge par l'entreprise",
+      "autoRenewWithDate": "Renouvellement auto · expire le {{date}}",
+      "autoRenewOn": "Renouvellement auto activé",
+      "manualRenewWithDate": "Renouvellement auto désactivé · expire le {{date}}",
+      "autoRenewOff": "Pas de renouvellement auto",
+      "monthly": "Facturation mensuelle"
+    },
+    "details": {
+      "expand": "Détails",
+      "collapse": "Réduire",
+      "systemLabel": "Système",
+      "specsLabel": "Configuration",
+      "sshLabel": "SSH",
+      "runtimeDesktop": "Ubuntu Desktop",
+      "runtimeHost": "Ubuntu Host",
+      "sshReady": "Prêt",
+      "sshPending": "Configuration",
+      "sshUnavailable": "Indisponible",
+      "sshNotConfigured": "Non configuré"
+    },
+    "power": {
+      "requested": {
+        "start": "Démarrage demandé ; en ligne sous 1 à 2 minutes",
+        "stop": "Arrêt demandé",
+        "reboot": "Redémarrage demandé"
+      },
+      "stateChanged": "L'état de l'hôte Cloud a changé. Statut actualisé, veuillez réessayer.",
+      "permissionDenied": "Votre compte n'a pas l'autorisation de gérer cet hôte Cloud.",
+      "failed": "L'opération d'alimentation a échoué. Veuillez réessayer."
+    },
+    "confirm": {
+      "stopTitle": "Éteindre « {{name}} » ?",
+      "stopDescription": "Le bureau à distance, le contrôle distant, les tâches planifiées et les bots IM seront en pause pendant l'arrêt. Les fichiers du disque sont conservés.",
+      "rebootTitle": "Redémarrer « {{name}} » ?",
+      "rebootDescription": "Le redémarrage interrompt brièvement les tâches en cours et les connexions distantes. L'hôte Cloud se reconnectera automatiquement.",
+      "reinstallTitle": "Réinstaller le système sur « {{name}} » ?",
+      "reinstallDescription": "La réinstallation efface le disque système et restaure l'image initiale. Continuez pour confirmer sur la console web.",
+      "reinstallAction": "Ouvrir la console pour réinstaller"
+    },
+    "reconnect": {
+      "title": "Reconnecter · {{name}}",
+      "readyIntro": "Aucune réinstallation requise : vos fichiers, votre environnement et vos tâches planifiées sont préservés. L'opération ouvre une fenêtre unique de 15 minutes pour que l'hôte Cloud se reconnecte automatiquement.",
+      "waitingIntro": "La fenêtre de reconnexion est ouverte. L'hôte Cloud revient généralement en ligne sous 1 à 5 minutes. Vous pouvez poursuivre en arrière-plan.",
+      "doneIntro": "L'hôte Cloud est reconnecté et de nouveau en ligne. Le bureau à distance, les bots IM et les tâches planifiées sont prêts.",
+      "startAction": "Lancer la reconnexion",
+      "runInBackground": "Poursuivre en arrière-plan",
+      "doneAction": "Terminé",
+      "errorUnavailable": "Cet hôte Cloud ne peut pas se reconnecter actuellement (peut-être éteint ou expiré). Actualisez et réessayez.",
+      "errorPermission": "Votre compte n'est pas autorisé à reconnecter cet hôte Cloud.",
+      "errorFailed": "Impossible de lancer la reconnexion. Veuillez réessayer.",
+      "steps": {
+        "windowTitle": "Ouvrir la fenêtre de reconnexion de 15 minutes",
+        "windowDetail": "À usage unique, expire automatiquement et réservée à cet hôte Cloud.",
+        "checkinTitle": "Attendre le signal de l'hôte Cloud",
+        "checkinDetail": "L'hôte Cloud interroge le serveur toutes les quelques minutes (1 à 5 minutes en général).",
+        "checkinRemaining": "En attente du signal (~{{minutes}} min restantes)…",
+        "verifyTitle": "Vérifier l'identité de l'instance et émettre de nouveaux identifiants",
+        "verifyDetail": "Valide la clé de démarrage et renouvelle les identifiants de l'appareil sans toucher à vos fichiers ni tâches.",
+        "restoreTitle": "Restaurer le bureau à distance, les bots IM et les tâches planifiées",
+        "restoreDetail": "Les services reprennent automatiquement dès le retour en ligne."
+      }
     }
   }
 }

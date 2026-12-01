@@ -3068,7 +3068,13 @@
         "installFailed": "Pi のインストールに失敗しました。以前のバージョンを引き続き使用します。ネットワークとディスクの空き容量を確認し、再試行してください。",
         "openFailed": "リリースノートを開けませんでした。",
         "restartRequired": "Pi {{version}} をインストールしました。Cindy を再起動すると使用できます。"
-      }
+      },
+      "autoUpdateWindowLabel": "自動更新の時間帯",
+      "autoUpdateWindowDescription": "指定時間帯内で、コンピュータがアイドルかつ実行中のタスクがない場合のみ自動で再起動して更新します。",
+      "autoUpdateWindowDescriptionWithTimezone": "ローカル時刻（{{timeZone}}）基準で、指定時間帯内かつアイドル・タスクなしの場合のみ自動更新します。",
+      "autoUpdateWindowAnytime": "時間帯指定なし（アイドル時に更新）",
+      "autoUpdateWindowDailyRange": "毎日 {{range}}",
+      "autoUpdateWindowSavedToast": "自動更新の時間帯を保存しました"
     },
     "apiKey": {
       "showKey": "キーを表示",
@@ -7621,6 +7627,47 @@
         "deniedHint": "この権限がないと、同じネットワーク上のコンピュータやスマートフォンはこのコンピュータに直接接続できず、リレー経由になるため遅くなります。",
         "promptedHint": "macOS の確認ダイアログで「許可」をクリックしてください。表示されない場合はシステム設定から手動でオンにします。",
         "settingsHint": "「プライバシーとセキュリティ」で「ローカルネットワーク」を開き、Cindy をオンにしてください。一覧にない場合は「+」からこのアプリを追加すると戻ってすぐ反映されます。"
+      },
+      "actions": {
+        "settings": "リモート設定",
+        "settingsAria": "「{{name}}」のリモート設定を開く",
+        "update": "更新",
+        "updateAria": "「{{name}}」の更新を確認・管理",
+        "offlineReason": "デバイスがオフラインです",
+        "controlOffReason": "「これを操作」がオフです",
+        "notReadyReason": "現在の状態では利用できません"
+      },
+      "updateDialog": {
+        "title": "更新 · {{name}}",
+        "currentVersionSubtitle": "現在のバージョン {{version}}",
+        "subtitleFallback": "リモートデバイスの更新管理",
+        "versionSectionTitle": "バージョンと更新",
+        "statusChecking": "確認中",
+        "statusHostManaged": "ヘッドレス Host",
+        "statusAvailable": "新バージョン {{version}}",
+        "statusDownloading": "ダウンロード中",
+        "statusRelaunching": "再起動中",
+        "statusUpToDate": "最新です",
+        "statusUnsupported": "未対応",
+        "statusUnavailable": "確認できません",
+        "recheck": "再確認",
+        "hostNote": "ヘッドレス Host は対象マシンのパッケージマネージャまたは CLI から更新してください。Pi カーネルはリモート設定で管理できます。",
+        "openRemoteSettings": "リモート設定を開く",
+        "availableNote": "{{current}} から {{target}} へ更新できます。今すぐ更新すると、対象デバイスでダウンロードして Cindy を再起動します。",
+        "busyHint": "このデバイスでは実行中のタスクまたはバックグラウンド処理があります。今すぐ更新すると中断されます。",
+        "downloadingNote": "このデバイスで {{version}} をダウンロード中です。完了すると自動で再起動します。ウィンドウを閉じても続行されます。",
+        "relaunchingNote": "{{version}} を適用するため再起動中です。接続が一時的に切断されます。",
+        "upToDateNote": "{{version}} はこのデバイスの更新チャネルで最新です。",
+        "unsupportedNote": "このデバイスは開発版または旧バージョンのため、リモート更新に対応していません。",
+        "unavailableNote": "このデバイスの更新状態を取得できませんでした。オンラインであることを確認して再試行してください。",
+        "policySectionTitle": "自動更新ポリシー",
+        "loadingPolicy": "自動更新ポリシーを読み込み中…",
+        "windowTimezoneHint": "このデバイスのローカル時刻（{{timeZone}}）基準で、アイドルかつタスクがないときに自動再起動します。",
+        "windowLocalHint": "このデバイスのローカル時刻基準で、アイドルかつタスクがないときに自動再起動します。",
+        "legacyPolicyNote": "このデバイスの Cindy を新しいバージョンに更新すると、アイドル自動更新と時間帯をここから設定できます。",
+        "policySaveFailed": "このデバイスの自動更新設定を保存できませんでした",
+        "installNow": "今すぐ {{version}} に更新",
+        "done": "完了"
       }
     },
     "imBot": {
@@ -10644,7 +10691,24 @@
     "viewControllers": "表示",
     "collapseControlledNotice": "リモート操作の通知を折りたたむ",
     "expandControlledNotice": "リモート操作の通知を展開: {{label}}",
-    "versionMismatch": "相手のバージョンが異なります。一部機能が制限される場合があります"
+    "versionMismatch": "相手のバージョンが異なります。一部機能が制限される場合があります",
+    "schedules": {
+      "title": "スケジュールタスク",
+      "description": "このデバイスのスケジュールタスクを確認・管理し、有効/一時停止や即時実行を行えます。",
+      "empty": "このデバイスにはスケジュールタスクがありません。",
+      "loadFailedTitle": "スケジュールタスクを読み込めませんでした",
+      "loadFailed": "デバイスがオンラインでリモート操作が有効になっているか確認してください。",
+      "actionFailed": "操作に失敗しました。しばらくしてから再試行してください。",
+      "triggered": "このデバイスで「{{name}}」を実行しました",
+      "runNow": "今すぐ実行",
+      "runNowAria": "「{{name}}」を今すぐ実行",
+      "toggleAria": "「{{name}}」を有効または一時停止",
+      "everyMinutes": "{{minutes}} 分ごと",
+      "manualOnly": "手動のみ",
+      "nextRun": "次回実行 {{time}}",
+      "lastRun": "前回実行 {{time}}",
+      "expired": "期限切れ"
+    }
   },
   "accountDeletion": {
     "entryButton": "アカウントを削除",
@@ -25034,6 +25098,114 @@
       "noAttentionTasks": "確認待ちのタスクはありません",
       "notificationsMuted": "このタスクの通知をミュートしました",
       "notificationsUnmuted": "このタスクの通知ミュートを解除しました"
+    }
+  },
+  "cloudComputer": {
+    "badge": "クラウドホスト",
+    "defaultNameWithPlace": "クラウドホスト · {{place}}",
+    "specs": {
+      "compact": "{{cpu}} vCPU · {{ram}} GB",
+      "cpu": "{{count}} vCPU",
+      "ram": "{{gb}} GB メモリ",
+      "disk": "{{gb}} GB ディスク",
+      "bandwidth": "{{mbps}} Mbps 帯域",
+      "transfer": "{{gb}} GB/月 転送量"
+    },
+    "status": {
+      "running": "実行中",
+      "stopped": "停止中",
+      "starting": "起動中…",
+      "stopping": "停止中…",
+      "rebooting": "再起動中…",
+      "preparing": "準備中…",
+      "reinstalling": "OS 再インストール中…",
+      "deleting": "削除中…",
+      "blocked": "対応が必要",
+      "reconnecting": "再接続待ち…",
+      "offline": "オフライン",
+      "unknown": "状態不明"
+    },
+    "menu": {
+      "aria": "クラウドホスト操作",
+      "start": "起動",
+      "stop": "シャットダウン",
+      "reboot": "再起動",
+      "reconnect": "再接続",
+      "billing": "更新と請求",
+      "resize": "スペック変更",
+      "reinstall": "OS 再インストール…",
+      "delete": "クラウドホストを削除"
+    },
+    "banner": {
+      "stopped": "クラウドホストは停止しています。起動するとリモート操作とスケジュールタスクが自動的に復帰します。",
+      "reconnecting": "15 分の再接続ウィンドウが開いています。クラウドホストからの応答を待っています（通常 1〜5 分）…",
+      "viewProgress": "進捗を見る",
+      "likelyLostAuth": "クラウドホストは起動中ですがオフラインです（ログイン失効の可能性があります）。タスクとファイルは保持されています。",
+      "powerFailed": "前回の電源操作が完了しませんでした。状態を更新して再試行してください。"
+    },
+    "billing": {
+      "pricePerMonth": "{{price}}/月",
+      "companyFunded": "会社負担",
+      "autoRenewWithDate": "自動更新 · {{date}} まで",
+      "autoRenewOn": "自動更新オン",
+      "manualRenewWithDate": "自動更新オフ · {{date}} まで",
+      "autoRenewOff": "自動更新なし",
+      "monthly": "月額課金"
+    },
+    "details": {
+      "expand": "詳細",
+      "collapse": "折りたたむ",
+      "systemLabel": "システム",
+      "specsLabel": "スペック",
+      "sshLabel": "SSH",
+      "runtimeDesktop": "Ubuntu デスクトップ",
+      "runtimeHost": "Ubuntu Host",
+      "sshReady": "準備完了",
+      "sshPending": "設定中",
+      "sshUnavailable": "利用不可",
+      "sshNotConfigured": "未設定"
+    },
+    "power": {
+      "requested": {
+        "start": "起動を要求しました。通常 1〜2 分でオンラインになります",
+        "stop": "シャットダウンを要求しました",
+        "reboot": "再起動を要求しました"
+      },
+      "stateChanged": "クラウドホストの状態が変更されました。最新の状態に更新しましたので再試行してください。",
+      "permissionDenied": "このクラウドホストを操作する権限がありません。",
+      "failed": "電源操作に失敗しました。しばらくしてから再試行してください。"
+    },
+    "confirm": {
+      "stopTitle": "「{{name}}」をシャットダウンしますか？",
+      "stopDescription": "停止中はリモートデスクトップ・リモート操作・スケジュールタスク・IM ボットが一時停止します。ディスク上のファイルは保持されます。",
+      "rebootTitle": "「{{name}}」を再起動しますか？",
+      "rebootDescription": "再起動すると実行中のタスクとリモート接続が一時的に中断されます。起動後、自動でオンラインに復帰します。",
+      "reinstallTitle": "「{{name}}」の OS を再インストールしますか？",
+      "reinstallDescription": "システムディスクの環境とファイルは初期化されます。続行すると Web コンソールで最終確認できます。",
+      "reinstallAction": "コンソールで再インストール"
+    },
+    "reconnect": {
+      "title": "再接続 · {{name}}",
+      "readyIntro": "再インストール不要で、ファイル・環境・スケジュールタスクはそのまま残ります。開始すると 15 分の単回再接続ウィンドウが開き、次回ポーリング時に自動ログインします。",
+      "waitingIntro": "再接続ウィンドウが開いています。通常 1〜5 分以内にクラウドホストが応答してオンラインに戻ります。「バックグラウンドで続行」で閉じられます。",
+      "doneIntro": "クラウドホストが再接続してオンラインに復帰しました。リモートデスクトップ・IM ボット・スケジュールタスクを引き続き利用できます。",
+      "startAction": "再接続を開始",
+      "runInBackground": "バックグラウンドで続行",
+      "doneAction": "完了",
+      "errorUnavailable": "現在このクラウドホストは再接続できません（停止中または期限切れの可能性があります）。更新して再試行してください。",
+      "errorPermission": "このクラウドホストを再接続する権限がありません。",
+      "errorFailed": "再接続の開始に失敗しました。しばらくしてから再試行してください。",
+      "steps": {
+        "windowTitle": "15 分の再接続ウィンドウを開く",
+        "windowDetail": "1 回限り有効で、期限切れになると自動的に無効化されます。",
+        "checkinTitle": "クラウドホストの応答を待つ",
+        "checkinDetail": "クラウドホストは数分おきにサーバーへポーリングします（通常 1〜5 分）。",
+        "checkinRemaining": "応答待機中（ウィンドウ残り約 {{minutes}} 分）…",
+        "verifyTitle": "インスタンス本人確認と新しい認証情報の発行",
+        "verifyDetail": "起動キーを検証し、既存のタスクやファイルに影響なくデバイス認証情報を再発行します。",
+        "restoreTitle": "リモートデスクトップ・IM ボット・スケジュールタスクを復帰",
+        "restoreDetail": "オンライン復帰後、各サービスが自動で再開されます。"
+      }
     }
   }
 }

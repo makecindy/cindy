@@ -3068,7 +3068,13 @@
         "installFailed": "Pi 설치에 실패하여 이전 버전을 계속 사용합니다. 네트워크와 디스크 여유 공간을 확인한 후 다시 시도해 주세요.",
         "openFailed": "릴리스 노트를 열 수 없습니다.",
         "restartRequired": "Pi {{version}}이 설치되었습니다. Cindy를 재시작하면 사용할 수 있습니다."
-      }
+      },
+      "autoUpdateWindowLabel": "자동 업데이트 시간대",
+      "autoUpdateWindowDescription": "선택한 시간대 내에 컴퓨터가 유휴 상태이고 실행 중인 작업이 없을 때만 자동으로 재시작해 업데이트합니다.",
+      "autoUpdateWindowDescriptionWithTimezone": "로컬 시간({{timeZone}}) 기준으로 지정 시간대 내 유휴 상태이며 실행 중인 작업이 없을 때만 자동 업데이트합니다.",
+      "autoUpdateWindowAnytime": "시간 제한 없음 (유휴 시 업데이트)",
+      "autoUpdateWindowDailyRange": "매일 {{range}}",
+      "autoUpdateWindowSavedToast": "자동 업데이트 시간대가 저장되었습니다"
     },
     "apiKey": {
       "showKey": "키 표시",
@@ -7621,6 +7627,47 @@
         "deniedHint": "이 권한이 없으면 같은 네트워크의 컴퓨터와 휴대폰이 이 컴퓨터에 직접 연결할 수 없고 릴레이를 거쳐야 해서 느려집니다.",
         "promptedHint": "macOS 권한 알림에서 허용을 클릭하세요. 알림이 뜨지 않으면 시스템 설정에서 직접 켤 수 있습니다.",
         "settingsHint": "개인정보 보호 및 보안에서 로컬 네트워크를 열고 Cindy를 켜세요. 목록에 없으면 +를 눌러 이 앱을 추가하면 돌아오는 즉시 적용됩니다."
+      },
+      "actions": {
+        "settings": "원격 설정",
+        "settingsAria": "{{name}} 원격 설정 열기",
+        "update": "업데이트",
+        "updateAria": "{{name}} 업데이트 확인 및 관리",
+        "offlineReason": "기기가 오프라인입니다",
+        "controlOffReason": "이 기기 제어가 꺼져 있습니다",
+        "notReadyReason": "현재 상태에서 사용할 수 없습니다"
+      },
+      "updateDialog": {
+        "title": "업데이트 · {{name}}",
+        "currentVersionSubtitle": "현재 버전 {{version}}",
+        "subtitleFallback": "원격 기기 업데이트 관리",
+        "versionSectionTitle": "버전 및 업데이트",
+        "statusChecking": "확인 중",
+        "statusHostManaged": "헤드리스 Host",
+        "statusAvailable": "새 버전 {{version}}",
+        "statusDownloading": "다운로드 중",
+        "statusRelaunching": "재시작 중",
+        "statusUpToDate": "최신 버전",
+        "statusUnsupported": "미지원",
+        "statusUnavailable": "확인 불가",
+        "recheck": "다시 확인",
+        "hostNote": "헤드리스 Host는 해당 머신의 패키지 관리자 또는 CLI로 업데이트합니다. Pi 커널은 원격 설정에서 관리할 수 있습니다.",
+        "openRemoteSettings": "원격 설정 열기",
+        "availableNote": "{{current}}에서 {{target}}(으)로 업데이트할 수 있습니다. 지금 업데이트하면 해당 기기에서 다운로드 후 Cindy를 재시작합니다.",
+        "busyHint": "이 기기에 실행 중인 작업 또는 백그라운드 작업이 있습니다. 지금 업데이트하면 중단됩니다.",
+        "downloadingNote": "이 기기에서 {{version}}을(를) 다운로드 중입니다. 완료되면 자동으로 재시작됩니다. 창을 닫아도 계속 진행됩니다.",
+        "relaunchingNote": "{{version}}을(를) 적용하기 위해 재시작 중입니다. 연결이 잠시 끊어집니다.",
+        "upToDateNote": "현재 {{version}} 버전이 이 기기 업데이트 채널의 최신 버전입니다.",
+        "unsupportedNote": "이 기기는 개발 버전 또는 구버전을 실행 중이므로 원격 업데이트를 지원하지 않습니다.",
+        "unavailableNote": "이 기기의 업데이트 상태를 확인할 수 없습니다. 온라인 상태인지 확인 후 다시 시도해 주세요.",
+        "policySectionTitle": "자동 업데이트 정책",
+        "loadingPolicy": "자동 업데이트 정책 불러오는 중…",
+        "windowTimezoneHint": "이 기기의 로컬 시간({{timeZone}}) 기준으로 유휴 상태이며 실행 중인 작업이 없을 때 자동 재시작합니다.",
+        "windowLocalHint": "이 기기의 로컬 시간 기준으로 유휴 상태이며 실행 중인 작업이 없을 때 자동 재시작합니다.",
+        "legacyPolicyNote": "이 기기의 Cindy를 최신 버전으로 업데이트하면 여기에서 유휴 자동 업데이트와 시간대를 직접 설정할 수 있습니다.",
+        "policySaveFailed": "이 기기의 자동 업데이트 설정을 저장하지 못했습니다",
+        "installNow": "지금 {{version}}(으)로 업데이트",
+        "done": "완료"
       }
     },
     "imBot": {
@@ -10644,7 +10691,24 @@
     "viewControllers": "보기",
     "collapseControlledNotice": "원격 제어 알림 접기",
     "expandControlledNotice": "원격 제어 알림 펼치기: {{label}}",
-    "versionMismatch": "상대 기기 버전이 달라 일부 기능이 제한될 수 있습니다"
+    "versionMismatch": "상대 기기 버전이 달라 일부 기능이 제한될 수 있습니다",
+    "schedules": {
+      "title": "예약 작업",
+      "description": "이 기기의 예약 작업을 확인하고 일시중지/재개하거나 지금 바로 실행할 수 있습니다.",
+      "empty": "이 기기에 예약 작업이 아직 없습니다.",
+      "loadFailedTitle": "예약 작업을 불러오지 못했습니다",
+      "loadFailed": "기기가 온라인이고 원격 제어가 켜져 있는지 확인한 뒤 다시 시도해 주세요.",
+      "actionFailed": "작업을 적용하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+      "triggered": "이 기기에서 「{{name}}」을(를) 실행했습니다",
+      "runNow": "지금 실행",
+      "runNowAria": "「{{name}}」 지금 실행",
+      "toggleAria": "「{{name}}」 활성화 또는 일시중지",
+      "everyMinutes": "{{minutes}}분마다",
+      "manualOnly": "수동 실행만",
+      "nextRun": "다음 실행 {{time}}",
+      "lastRun": "마지막 실행 {{time}}",
+      "expired": "만료됨"
+    }
   },
   "accountDeletion": {
     "entryButton": "계정 삭제",
@@ -25034,6 +25098,114 @@
       "noAttentionTasks": "확인이 필요한 작업이 없습니다",
       "notificationsMuted": "이 작업의 알림을 음소거했습니다",
       "notificationsUnmuted": "이 작업의 알림 음소거를 해제했습니다"
+    }
+  },
+  "cloudComputer": {
+    "badge": "클라우드 호스트",
+    "defaultNameWithPlace": "클라우드 호스트 · {{place}}",
+    "specs": {
+      "compact": "{{cpu}} vCPU · {{ram}} GB",
+      "cpu": "{{count}} vCPU",
+      "ram": "{{gb}} GB 메모리",
+      "disk": "{{gb}} GB 디스크",
+      "bandwidth": "{{mbps}} Mbps 대역폭",
+      "transfer": "{{gb}} GB/월 트래픽"
+    },
+    "status": {
+      "running": "실행 중",
+      "stopped": "꺼짐",
+      "starting": "켜는 중…",
+      "stopping": "끄는 중…",
+      "rebooting": "재부팅 중…",
+      "preparing": "준비 중…",
+      "reinstalling": "OS 재설치 중…",
+      "deleting": "삭제 중…",
+      "blocked": "조치 필요",
+      "reconnecting": "재연결 대기 중…",
+      "offline": "오프라인",
+      "unknown": "상태 알 수 없음"
+    },
+    "menu": {
+      "aria": "클라우드 호스트 작업",
+      "start": "전원 켜기",
+      "stop": "종료",
+      "reboot": "재부팅",
+      "reconnect": "다시 연결",
+      "billing": "갱신 및 청구",
+      "resize": "사양 변경",
+      "reinstall": "OS 재설치…",
+      "delete": "클라우드 호스트 삭제"
+    },
+    "banner": {
+      "stopped": "클라우드 호스트가 꺼져 있습니다. 전원을 켜면 원격 제어와 예약 작업이 자동으로 복구됩니다.",
+      "reconnecting": "15분 재연결 창이 열렸습니다. 클라우드 호스트 응답을 기다리는 중(보통 1~5분)…",
+      "viewProgress": "진행 상황 보기",
+      "likelyLostAuth": "클라우드 호스트 전원이 켜져 있지만 오프라인입니다(로그인 만료 가능성). 작업과 파일은 그대로 보존되어 있습니다.",
+      "powerFailed": "마지막 전원 작업이 완료되지 않았습니다. 상태를 새로고침한 뒤 다시 시도해 주세요."
+    },
+    "billing": {
+      "pricePerMonth": "{{price}}/월",
+      "companyFunded": "회사 부담",
+      "autoRenewWithDate": "자동 갱신 · {{date}} 만료",
+      "autoRenewOn": "자동 갱신 켜짐",
+      "manualRenewWithDate": "자동 갱신 꺼짐 · {{date}} 만료",
+      "autoRenewOff": "자동 갱신 안 함",
+      "monthly": "월간 요금제"
+    },
+    "details": {
+      "expand": "상세",
+      "collapse": "접기",
+      "systemLabel": "시스템",
+      "specsLabel": "사양",
+      "sshLabel": "SSH",
+      "runtimeDesktop": "Ubuntu 데스크톱",
+      "runtimeHost": "Ubuntu Host",
+      "sshReady": "준비됨",
+      "sshPending": "구성 중",
+      "sshUnavailable": "사용 불가",
+      "sshNotConfigured": "미구성"
+    },
+    "power": {
+      "requested": {
+        "start": "전원 켜기를 요청했습니다. 보통 1~2분 내 온라인 상태가 됩니다",
+        "stop": "종료를 요청했습니다",
+        "reboot": "재부팅을 요청했습니다"
+      },
+      "stateChanged": "클라우드 호스트 상태가 변경되어 새로고침했습니다. 다시 시도해 주세요.",
+      "permissionDenied": "이 클라우드 호스트를 제어할 권한이 없습니다.",
+      "failed": "전원 작업에 실패했습니다. 잠시 후 다시 시도해 주세요."
+    },
+    "confirm": {
+      "stopTitle": "「{{name}}」을(를) 종료할까요?",
+      "stopDescription": "전원이 꺼진 동안 원격 데스크톱, 원격 제어, 예약 작업 및 IM 봇이 일시 중지됩니다. 디스크 파일은 유지됩니다.",
+      "rebootTitle": "「{{name}}」을(를) 재부팅할까요?",
+      "rebootDescription": "재부팅 중 실행 중인 작업과 원격 연결이 잠시 중단되며, 완료 후 자동으로 다시 온라인이 됩니다.",
+      "reinstallTitle": "「{{name}}」의 OS를 재설치할까요?",
+      "reinstallDescription": "시스템 디스크의 환경과 파일이 초기화됩니다. 계속하면 웹 콘솔에서 확인 후 재설치를 진행합니다.",
+      "reinstallAction": "콘솔에서 재설치"
+    },
+    "reconnect": {
+      "title": "다시 연결 · {{name}}",
+      "readyIntro": "재설치할 필요 없이 파일, 환경, 예약 작업이 모두 유지됩니다. 시작하면 15분 단회 재연결 창이 열리며 다음 체크인 시 자동으로 다시 로그인됩니다.",
+      "waitingIntro": "재연결 창이 열렸습니다. 클라우드 호스트는 보통 1~5분 내에 응답해 다시 온라인이 됩니다. 백그라운드에서 계속 진행할 수 있습니다.",
+      "doneIntro": "클라우드 호스트가 다시 연결되어 온라인 상태가 되었습니다. 원격 데스크톱, IM 봇, 예약 작업을 정상적으로 사용할 수 있습니다.",
+      "startAction": "다시 연결 시작",
+      "runInBackground": "백그라운드에서 계속",
+      "doneAction": "완료",
+      "errorUnavailable": "현재 이 클라우드 호스트를 다시 연결할 수 없습니다(꺼져 있거나 만료되었을 수 있음). 새로고침 후 다시 시도해 주세요.",
+      "errorPermission": "이 클라우드 호스트를 다시 연결할 권한이 없습니다.",
+      "errorFailed": "다시 연결을 시작하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+      "steps": {
+        "windowTitle": "15분 재연결 창 열기",
+        "windowDetail": "1회만 유효하며 만료 시 자동 종료됩니다.",
+        "checkinTitle": "클라우드 호스트 체크인 대기",
+        "checkinDetail": "클라우드 호스트는 몇 분마다 서버에 폴링합니다(보통 1~5분).",
+        "checkinRemaining": "체크인 대기 중(남은 시간 약 {{minutes}}분)…",
+        "verifyTitle": "인스턴스 신원 확인 및 새 자격 증명 발급",
+        "verifyDetail": "부팅 키를 검증하고 파일과 작업에 영향 없이 기기 자격 증명을 재발급합니다.",
+        "restoreTitle": "원격 데스크톱, IM 봇 및 예약 작업 복구",
+        "restoreDetail": "기기가 온라인으로 돌아오면 모든 서비스가 자동으로 재개됩니다."
+      }
     }
   }
 }

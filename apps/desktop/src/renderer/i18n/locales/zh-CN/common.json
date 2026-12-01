@@ -3068,7 +3068,13 @@
         "installFailed": "Pi 安装失败，仍使用原版本。请检查网络和磁盘空间后重试。",
         "openFailed": "无法打开更新说明。",
         "restartRequired": "Pi {{version}} 已安装，重启 Cindy 后可用。"
-      }
+      },
+      "autoUpdateWindowLabel": "自动更新时段",
+      "autoUpdateWindowDescription": "仅在选定时段内且电脑空闲、无运行中任务时自动重启更新。",
+      "autoUpdateWindowDescriptionWithTimezone": "按本机时间（{{timeZone}}）计算，仅在时段内且空闲无任务时自动重启更新。",
+      "autoUpdateWindowAnytime": "不限时段（空闲时更新）",
+      "autoUpdateWindowDailyRange": "每天 {{range}}",
+      "autoUpdateWindowSavedToast": "自动更新时段已保存"
     },
     "apiKey": {
       "showKey": "显示密钥",
@@ -7621,6 +7627,47 @@
         "deniedHint": "没有这个权限时，同一网络下的电脑和手机无法直接连接这台电脑，只能经中转，速度会变慢。",
         "promptedHint": "请在弹出的系统窗口中点击「允许」；若没有弹窗，可前往系统设置手动开启。",
         "settingsHint": "在「隐私与安全性」里找到「本地网络」并开启 Cindy；若列表里没有，点左下角「+」添加当前应用，回到这里会自动生效。"
+      },
+      "actions": {
+        "settings": "远程设置",
+        "settingsAria": "打开「{{name}}」的远程设置",
+        "update": "更新",
+        "updateAria": "查看并管理「{{name}}」的更新",
+        "offlineReason": "设备离线",
+        "controlOffReason": "已关闭「控制它」",
+        "notReadyReason": "当前状态不可用"
+      },
+      "updateDialog": {
+        "title": "更新 · {{name}}",
+        "currentVersionSubtitle": "当前版本 {{version}}",
+        "subtitleFallback": "远程设备更新管理",
+        "versionSectionTitle": "版本与更新",
+        "statusChecking": "检查中",
+        "statusHostManaged": "无界面 Host",
+        "statusAvailable": "新版本 {{version}}",
+        "statusDownloading": "下载中",
+        "statusRelaunching": "正在重启",
+        "statusUpToDate": "已是最新",
+        "statusUnsupported": "暂不支持",
+        "statusUnavailable": "无法检查",
+        "recheck": "重新检查",
+        "hostNote": "无界面 Host 通过所在机器的包管理器或命令行更新；如需更新 Pi 内核，请前往远程设置。",
+        "openRemoteSettings": "打开远程设置",
+        "availableNote": "可从 {{current}} 更新到 {{target}}。立即更新会在该设备下载安装包并重启 Cindy。",
+        "busyHint": "该设备当前有运行中的任务或后台工作，立即更新会中断它们。",
+        "downloadingNote": "正在该设备上下载 {{version}}，下载完成后将自动重启。可关闭窗口在后台等待。",
+        "relaunchingNote": "正在重启以应用 {{version}}，期间连接会短暂断开。",
+        "upToDateNote": "当前已安装 {{version}}，已是该设备更新通道的最新版本。",
+        "unsupportedNote": "该设备当前运行开发版或旧版本，暂不支持远程触发更新。",
+        "unavailableNote": "暂时无法获取该设备的更新状态，请确认设备在线后重试。",
+        "policySectionTitle": "自动更新策略",
+        "loadingPolicy": "正在读取自动更新策略…",
+        "windowTimezoneHint": "按该设备本地时间（{{timeZone}}）计算，空闲且无任务时自动重启。",
+        "windowLocalHint": "按该设备本地时间计算，空闲且无任务时自动重启。",
+        "legacyPolicyNote": "将该设备更新到较新版本的 Cindy 后，可在此直接配置空闲自动更新与更新时段。",
+        "policySaveFailed": "未能保存该设备的自动更新设置",
+        "installNow": "立即更新到 {{version}}",
+        "done": "完成"
       }
     },
     "imBot": {
@@ -10644,7 +10691,24 @@
     "viewControllers": "查看",
     "collapseControlledNotice": "收起远程控制提示",
     "expandControlledNotice": "展开远程控制提示：{{label}}",
-    "versionMismatch": "对方版本不一致，部分功能可能受限"
+    "versionMismatch": "对方版本不一致，部分功能可能受限",
+    "schedules": {
+      "title": "定时任务",
+      "description": "查看并管理该设备上的定时任务，支持启停与立即运行一次。",
+      "empty": "该设备上还没有定时任务。",
+      "loadFailedTitle": "未能读取定时任务",
+      "loadFailed": "请确认该设备在线且允许远程控制后重试。",
+      "actionFailed": "操作未能生效，请稍后重试",
+      "triggered": "已在该设备上触发「{{name}}」",
+      "runNow": "立即运行",
+      "runNowAria": "立即运行「{{name}}」",
+      "toggleAria": "启用或暂停「{{name}}」",
+      "everyMinutes": "每 {{minutes}} 分钟",
+      "manualOnly": "手动触发",
+      "nextRun": "下次运行 {{time}}",
+      "lastRun": "上次运行 {{time}}",
+      "expired": "已过期"
+    }
   },
   "accountDeletion": {
     "entryButton": "注销账号",
@@ -25029,6 +25093,114 @@
       "noAttentionTasks": "当前没有待处理的任务",
       "notificationsMuted": "已静音该任务通知",
       "notificationsUnmuted": "已恢复该任务通知"
+    }
+  },
+  "cloudComputer": {
+    "badge": "云主机",
+    "defaultNameWithPlace": "云主机 · {{place}}",
+    "specs": {
+      "compact": "{{cpu}} vCPU · {{ram}} GB",
+      "cpu": "{{count}} vCPU",
+      "ram": "{{gb}} GB 内存",
+      "disk": "{{gb}} GB 系统盘",
+      "bandwidth": "{{mbps}} Mbps 带宽",
+      "transfer": "{{gb}} GB/月 流量"
+    },
+    "status": {
+      "running": "运行中",
+      "stopped": "已关机",
+      "starting": "开机中…",
+      "stopping": "关机中…",
+      "rebooting": "重启中…",
+      "preparing": "准备中…",
+      "reinstalling": "重装系统中…",
+      "deleting": "删除中…",
+      "blocked": "需要处理",
+      "reconnecting": "等待重新连接…",
+      "offline": "离线",
+      "unknown": "状态未知"
+    },
+    "menu": {
+      "aria": "云主机操作",
+      "start": "开机",
+      "stop": "关机",
+      "reboot": "重启",
+      "reconnect": "重新连接",
+      "billing": "续费与账单",
+      "resize": "更换配置",
+      "reinstall": "重装系统…",
+      "delete": "删除云主机"
+    },
+    "banner": {
+      "stopped": "云主机已关机。开机后会自动上线并恢复远程控制与定时任务。",
+      "reconnecting": "已打开 15 分钟重连窗口，正在等待云主机报到（通常 1–5 分钟）…",
+      "viewProgress": "查看进度",
+      "likelyLostAuth": "云主机处于开机状态但当前离线（可能是登录已失效）。任务和文件都还在。",
+      "powerFailed": "上次电源操作未能完成，请刷新状态后重试。"
+    },
+    "billing": {
+      "pricePerMonth": "{{price}}/月",
+      "companyFunded": "企业承担",
+      "autoRenewWithDate": "自动续费 · {{date}} 到期",
+      "autoRenewOn": "自动续费已开启",
+      "manualRenewWithDate": "未开启自动续费 · {{date}} 到期",
+      "autoRenewOff": "到期后不自动续费",
+      "monthly": "按月计费"
+    },
+    "details": {
+      "expand": "详情",
+      "collapse": "收起",
+      "systemLabel": "系统",
+      "specsLabel": "配置",
+      "sshLabel": "SSH",
+      "runtimeDesktop": "Ubuntu 桌面版",
+      "runtimeHost": "Ubuntu Host",
+      "sshReady": "已就绪",
+      "sshPending": "配置中",
+      "sshUnavailable": "不可用",
+      "sshNotConfigured": "未配置"
+    },
+    "power": {
+      "requested": {
+        "start": "已发起开机，预计 1–2 分钟内上线",
+        "stop": "已发起关机",
+        "reboot": "已发起重启"
+      },
+      "stateChanged": "云主机状态已变化，已为你刷新，请重试",
+      "permissionDenied": "当前账号无权操作该云主机",
+      "failed": "电源操作失败，请稍后重试"
+    },
+    "confirm": {
+      "stopTitle": "关闭「{{name}}」？",
+      "stopDescription": "关机期间无法通过远程桌面或远程控制访问该云主机，定时任务和 IM 机器人也会暂停，磁盘文件会保留。",
+      "rebootTitle": "重启「{{name}}」？",
+      "rebootDescription": "重启会短暂中断正在运行的任务与远程连接，完成后云主机将自动重新上线。",
+      "reinstallTitle": "重装「{{name}}」的系统？",
+      "reinstallDescription": "重装系统会清空系统盘中的环境与文件并恢复初始镜像。点击继续将前往网页控制台确认并完成重装。",
+      "reinstallAction": "前往控制台重装"
+    },
+    "reconnect": {
+      "title": "重新连接 · {{name}}",
+      "readyIntro": "无需重装系统，也不会清空文件、环境和定时任务。确认后会打开一个 15 分钟单次重连窗口，云主机下次轮询时将自动恢复登录。",
+      "waitingIntro": "重连窗口已打开，云主机通常会在 1–5 分钟内主动报到并恢复在线。你可以点「后台进行」关闭弹窗。",
+      "doneIntro": "云主机已重新连接并恢复在线，远程桌面、IM 机器人与定时任务均可正常使用。",
+      "startAction": "开始重新连接",
+      "runInBackground": "后台进行",
+      "doneAction": "完成",
+      "errorUnavailable": "该云主机当前无法重新连接（可能已关机或到期），请刷新状态后重试。",
+      "errorPermission": "当前账号无权重新连接该云主机。",
+      "errorFailed": "发起重新连接失败，请稍后重试。",
+      "steps": {
+        "windowTitle": "打开 15 分钟重连窗口",
+        "windowDetail": "单次有效，超时自动失效，仅允许该云主机使用。",
+        "checkinTitle": "等待云主机报到",
+        "checkinDetail": "云主机每隔几分钟会自动向服务端轮询一次（通常 1–5 分钟）。",
+        "checkinRemaining": "等待云主机轮询报到，窗口剩余约 {{minutes}} 分钟…",
+        "verifyTitle": "核对实例身份并换发新凭证",
+        "verifyDetail": "校验启动密钥并重新签发设备凭证，原有任务与文件不受影响。",
+        "restoreTitle": "恢复远程桌面、IM 机器人与定时任务",
+        "restoreDetail": "设备重新上线后自动恢复各项服务。"
+      }
     }
   }
 }

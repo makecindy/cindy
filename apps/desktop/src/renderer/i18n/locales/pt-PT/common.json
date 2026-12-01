@@ -3136,7 +3136,13 @@
         "installFailed": "A instalação do Pi falhou. A versão anterior continua selecionada. Verifique a ligação e o espaço disponível em disco e tente novamente.",
         "openFailed": "Não foi possível abrir as notas de lançamento.",
         "restartRequired": "O Pi {{version}} está instalado. Reinicie o Cindy para ativar o Pi."
-      }
+      },
+      "autoUpdateWindowLabel": "Janela de atualização automática",
+      "autoUpdateWindowDescription": "Reinicia para aplicar atualizações apenas nesta janela quando o computador estiver inativo e sem tarefas em execução.",
+      "autoUpdateWindowDescriptionWithTimezone": "Usa a hora local ({{timeZone}}). Aplicado apenas nesta janela em inatividade e sem tarefas em execução.",
+      "autoUpdateWindowAnytime": "Sempre que estiver inativo",
+      "autoUpdateWindowDailyRange": "Diariamente {{range}}",
+      "autoUpdateWindowSavedToast": "Janela de atualização automática guardada"
     },
     "apiKey": {
       "showKey": "Mostrar chave",
@@ -7731,6 +7737,47 @@
         "deniedHint": "Sem esta permissão, os computadores e telemóveis na mesma rede não conseguem ligar-se diretamente a este computador. Passam pelo relay, que é mais lento.",
         "promptedHint": "Clique em Permitir no aviso do macOS. Se não surgir nenhum aviso, abra as Definições do Sistema para ativar manualmente.",
         "settingsHint": "Em Privacidade e segurança, abra Rede local e ative o Cindy. Se não constar na lista, clique em + para adicionar esta app; aplica-se assim que voltar."
+      },
+      "actions": {
+        "settings": "Definições remotas",
+        "settingsAria": "Abrir definições remotas de {{name}}",
+        "update": "Atualizações",
+        "updateAria": "Verificar e gerir atualizações de {{name}}",
+        "offlineReason": "Dispositivo offline",
+        "controlOffReason": "O controlo remoto deste dispositivo está desativado",
+        "notReadyReason": "Indisponível no estado atual"
+      },
+      "updateDialog": {
+        "title": "Atualizações · {{name}}",
+        "currentVersionSubtitle": "Versão atual {{version}}",
+        "subtitleFallback": "Atualizações do dispositivo remoto",
+        "versionSectionTitle": "Versão e atualizações",
+        "statusChecking": "A verificar",
+        "statusHostManaged": "Host sem interface",
+        "statusAvailable": "Nova versão {{version}}",
+        "statusDownloading": "A transferir",
+        "statusRelaunching": "A reiniciar",
+        "statusUpToDate": "Atualizado",
+        "statusUnsupported": "Não suportado",
+        "statusUnavailable": "Indisponível",
+        "recheck": "Verificar novamente",
+        "hostNote": "O Host sem interface é atualizado pelo gestor de pacotes ou CLI da máquina. Para o kernel Pi, abra as definições remotas.",
+        "openRemoteSettings": "Abrir definições remotas",
+        "availableNote": "Atualize de {{current}} para {{target}}. Atualizar agora transfere a versão neste dispositivo e reinicia o Cindy.",
+        "busyHint": "Este dispositivo tem tarefas em execução ou trabalho em segundo plano. Atualizar agora irá interrompê-los.",
+        "downloadingNote": "A transferir {{version}} neste dispositivo. O Cindy reiniciará automaticamente quando terminar. Pode fechar esta janela.",
+        "relaunchingNote": "A reiniciar para aplicar {{version}}. A ligação será brevemente interrompida.",
+        "upToDateNote": "A versão {{version}} já é a mais recente no canal deste dispositivo.",
+        "unsupportedNote": "Este dispositivo executa uma compilação de desenvolvimento ou antiga sem suporte a atualizações remotas.",
+        "unavailableNote": "Não foi possível verificar o estado de atualização deste dispositivo. Confirme que está online e tente novamente.",
+        "policySectionTitle": "Política de atualização automática",
+        "loadingPolicy": "A carregar política de atualização automática…",
+        "windowTimezoneHint": "Usa a hora local do dispositivo ({{timeZone}}). Aplicado apenas em inatividade sem tarefas em execução.",
+        "windowLocalHint": "Usa a hora local do dispositivo. Aplicado apenas em inatividade sem tarefas em execução.",
+        "legacyPolicyNote": "Atualize o Cindy neste dispositivo para uma versão mais recente para gerir atualizações automáticas e janelas remotamente.",
+        "policySaveFailed": "Não foi possível guardar as definições de atualização automática",
+        "installNow": "Atualizar agora para {{version}}",
+        "done": "Concluído"
       }
     },
     "imBot": {
@@ -10766,7 +10813,24 @@
     "viewControllers": "Ver",
     "collapseControlledNotice": "Recolher aviso de controlo remoto",
     "expandControlledNotice": "Expandir aviso de controlo remoto: {{label}}",
-    "versionMismatch": "A versão não corresponde à do outro dispositivo; algumas funcionalidades podem estar limitadas"
+    "versionMismatch": "A versão não corresponde à do outro dispositivo; algumas funcionalidades podem estar limitadas",
+    "schedules": {
+      "title": "Tarefas agendadas",
+      "description": "Veja e gira as tarefas agendadas neste dispositivo, pause ou execute uma vez agora.",
+      "empty": "Ainda não existem tarefas agendadas neste dispositivo.",
+      "loadFailedTitle": "Não foi possível carregar as tarefas agendadas",
+      "loadFailed": "Verifique se o dispositivo está online com o controlo remoto ativado e tente novamente.",
+      "actionFailed": "A ação falhou. Tente novamente.",
+      "triggered": "«{{name}}» iniciado neste dispositivo",
+      "runNow": "Executar agora",
+      "runNowAria": "Executar «{{name}}» agora",
+      "toggleAria": "Ativar ou pausar «{{name}}»",
+      "everyMinutes": "A cada {{minutes}} min",
+      "manualOnly": "Apenas manual",
+      "nextRun": "Próxima execução {{time}}",
+      "lastRun": "Última execução {{time}}",
+      "expired": "Expirada"
+    }
   },
   "accountDeletion": {
     "entryButton": "Eliminar conta",
@@ -25390,6 +25454,114 @@
       "noAttentionTasks": "Nenhuma tarefa a aguardar a sua atenção",
       "notificationsMuted": "Notificações silenciadas para esta tarefa",
       "notificationsUnmuted": "Notificações reativadas para esta tarefa"
+    }
+  },
+  "cloudComputer": {
+    "badge": "Host na Cloud",
+    "defaultNameWithPlace": "Host na Cloud · {{place}}",
+    "specs": {
+      "compact": "{{cpu}} vCPU · {{ram}} GB",
+      "cpu": "{{count}} vCPU",
+      "ram": "{{gb}} GB RAM",
+      "disk": "{{gb}} GB disco",
+      "bandwidth": "{{mbps}} Mbps largura de banda",
+      "transfer": "{{gb}} GB/mês tráfego"
+    },
+    "status": {
+      "running": "Em execução",
+      "stopped": "Desligado",
+      "starting": "A iniciar…",
+      "stopping": "A desligar…",
+      "rebooting": "A reiniciar…",
+      "preparing": "A preparar…",
+      "reinstalling": "A reinstalar…",
+      "deleting": "A eliminar…",
+      "blocked": "Ação necessária",
+      "reconnecting": "A aguardar reconexão…",
+      "offline": "Offline",
+      "unknown": "Desconhecido"
+    },
+    "menu": {
+      "aria": "Ações do Host na Cloud",
+      "start": "Ligar",
+      "stop": "Desligar",
+      "reboot": "Reiniciar",
+      "reconnect": "Voltar a ligar",
+      "billing": "Faturação e renovação",
+      "resize": "Alterar configuração",
+      "reinstall": "Reinstalar sistema…",
+      "delete": "Eliminar Host na Cloud"
+    },
+    "banner": {
+      "stopped": "Este Host na Cloud está desligado. Ligue-o para retomar o controlo remoto e as tarefas agendadas.",
+      "reconnecting": "Foi aberta uma janela de reconexão de 15 minutos. A aguardar resposta do Host na Cloud (normalmente 1–5 minutos)…",
+      "viewProgress": "Ver progresso",
+      "likelyLostAuth": "Este Host na Cloud está ligado mas offline (o início de sessão pode ter expirado). As tarefas e os ficheiros permanecem intactos.",
+      "powerFailed": "A última operação de energia não foi concluída. Atualize o estado e tente novamente."
+    },
+    "billing": {
+      "pricePerMonth": "{{price}}/mês",
+      "companyFunded": "Pago pela empresa",
+      "autoRenewWithDate": "Renovação automática · termina em {{date}}",
+      "autoRenewOn": "Renovação automática ativada",
+      "manualRenewWithDate": "Sem renovação automática · termina em {{date}}",
+      "autoRenewOff": "Não renova automaticamente",
+      "monthly": "Faturação mensal"
+    },
+    "details": {
+      "expand": "Detalhes",
+      "collapse": "Recolher",
+      "systemLabel": "Sistema",
+      "specsLabel": "Configuração",
+      "sshLabel": "SSH",
+      "runtimeDesktop": "Ubuntu Desktop",
+      "runtimeHost": "Ubuntu Host",
+      "sshReady": "Pronto",
+      "sshPending": "A configurar",
+      "sshUnavailable": "Indisponível",
+      "sshNotConfigured": "Não configurado"
+    },
+    "power": {
+      "requested": {
+        "start": "Arranque solicitado; normalmente online em 1–2 minutos",
+        "stop": "Encerramento solicitado",
+        "reboot": "Reinício solicitado"
+      },
+      "stateChanged": "O estado do Host na Cloud mudou. Estado atualizado — tente novamente.",
+      "permissionDenied": "A sua conta não tem permissão para gerir este Host na Cloud.",
+      "failed": "A operação de energia falhou. Tente novamente."
+    },
+    "confirm": {
+      "stopTitle": "Desligar «{{name}}»?",
+      "stopDescription": "O ambiente de trabalho remoto, o controlo remoto, as tarefas agendadas e os bots de IM ficam em pausa enquanto estiver desligado. Os ficheiros do disco são mantidos.",
+      "rebootTitle": "Reiniciar «{{name}}»?",
+      "rebootDescription": "Reiniciar interrompe brevemente tarefas em execução e ligações remotas. O Host na Cloud volta a ligar-se automaticamente.",
+      "reinstallTitle": "Reinstalar o sistema em «{{name}}»?",
+      "reinstallDescription": "A reinstalação apaga o disco do sistema e repõe a imagem inicial. Continue para confirmar na consola web.",
+      "reinstallAction": "Abrir consola para reinstalar"
+    },
+    "reconnect": {
+      "title": "Voltar a ligar · {{name}}",
+      "readyIntro": "Não precisa de reinstalar: ficheiros, ambiente e tarefas agendadas mantêm-se intactos. Será aberta uma janela única de 15 minutos para o Host na Cloud iniciar sessão novamente.",
+      "waitingIntro": "A janela de reconexão está aberta. O Host na Cloud costuma voltar a ficar online em 1–5 minutos. Pode continuar em segundo plano.",
+      "doneIntro": "O Host na Cloud voltou a ligar-se e está online. O ambiente remoto, os bots de IM e as tarefas agendadas estão prontos.",
+      "startAction": "Iniciar reconexão",
+      "runInBackground": "Continuar em segundo plano",
+      "doneAction": "Concluído",
+      "errorUnavailable": "Este Host na Cloud não pode voltar a ligar-se agora (pode estar desligado ou expirado). Atualize e tente novamente.",
+      "errorPermission": "A sua conta não tem permissão para voltar a ligar este Host na Cloud.",
+      "errorFailed": "Não foi possível iniciar a reconexão. Tente novamente.",
+      "steps": {
+        "windowTitle": "Abrir janela de reconexão de 15 minutos",
+        "windowDetail": "De utilização única, expira automaticamente e válida apenas para este Host na Cloud.",
+        "checkinTitle": "Aguardar contacto do Host na Cloud",
+        "checkinDetail": "O Host na Cloud consulta o servidor a cada poucos minutos (normalmente 1–5 minutos).",
+        "checkinRemaining": "A aguardar contacto (~{{minutes}} min restantes)…",
+        "verifyTitle": "Verificar identidade da instância e emitir novas credenciais",
+        "verifyDetail": "Valida a chave de arranque e renova as credenciais do dispositivo sem afetar ficheiros nem tarefas.",
+        "restoreTitle": "Restaurar ambiente remoto, bots de IM e tarefas agendadas",
+        "restoreDetail": "Os serviços retomam automaticamente assim que o dispositivo ficar online."
+      }
     }
   }
 }

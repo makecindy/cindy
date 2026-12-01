@@ -286,6 +286,13 @@ export const router = createHashRouter([
                       })),
                   },
                   {
+                    path: 'device-settings',
+                    lazy: () =>
+                      import('@/features/cloud-settings/CloudSettingsRoute').then(({ CloudSettingsRoute }) => ({
+                        Component: CloudSettingsRoute,
+                      })),
+                  },
+                  {
                     path: 'plugins',
                     lazy: () => loadPluginPage().then(({ GhostPluginPage }) => ({
                       Component: GhostPluginPage,

@@ -4,7 +4,9 @@ import {
 } from './managementData.js';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import { peekCommittedAuthIdentity } from '../authManager.js';
+import type { ManagementCommand } from '../../shared/settingsManagement.js';
 import type { SettingsWebEnvelope } from '../../shared/settingsWeb.js';
+import { assertSettingsOwner, currentSettingsOwner, settingsOwnerKey } from './personalization.js';
 import { getCloudSettingsSnapshotContext } from './snapshotRuntime.js';
 import { createSettingsManagement } from './management.js';
 import { listPersonalBotManagement } from './managementConnections.js';
@@ -58,6 +60,28 @@ export async function executeCloudManagement(
       throw new Error('MANAGEMENT_OWNER_CHANGED');
   };
   return management.execute({ key, assertCurrent }, request.command.command);
+}
+
+/** Same management engine for authorized same-account Device Link controllers on any desktop. */
+export async function executeDeviceManagement(
+  controllerDeviceId: string,
+  command: ManagementCommand,
+  assertRequest: () => void,
+) {
+  assertRequest();
+  const owner = currentSettingsOwner();
+  if (!owner) throw new Error('MANAGEMENT_OWNER_CHANGED');
+  const ownerKey = settingsOwnerKey(owner);
+  const key = JSON.stringify(['device-link', ownerKey, controllerDeviceId]);
+  const assertCurrent = () => {
+    assertRequest();
+    try {
+      assertSettingsOwner(owner);
+    } catch {
+      throw new Error('MANAGEMENT_OWNER_CHANGED');
+    }
+  };
+  return management.execute({ key, assertCurrent }, command);
 }
 export function startCloudManagementMaintenance(): () => void {
   const timer = setInterval(() => management.prune(), 2000);

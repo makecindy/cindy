@@ -13,10 +13,23 @@
 import {
   PEER_APP_UPDATE_VERSION,
   parsePeerAppUpdateRequest,
+  type AutoUpdateWindow,
   type PeerAppUpdateErrorCode,
   type PeerAppUpdateInstallAccepted,
   type PeerAppUpdateStatus,
 } from '@cindy/device-link';
+
+export interface PeerAppUpdatePolicySnapshot {
+  autoRelaunchOnIdle: boolean;
+  autoUpdateWindow: AutoUpdateWindow | null;
+  unattendedInstallSupported: boolean;
+  timeZone?: string;
+}
+
+export interface PeerAppUpdatePolicyPatch {
+  autoRelaunchOnIdle?: boolean;
+  autoUpdateWindow?: AutoUpdateWindow | null;
+}
 
 export interface PeerAppUpdateCheckResult {
   status: string;
@@ -31,6 +44,7 @@ export type PeerAppUpdateApplyResult =
 
 export interface PeerAppUpdatePorts {
   platform: NodeJS.Platform;
+  runtimeKind?: 'desktop' | 'host';
   appVersion(): string;
   check(): Promise<PeerAppUpdateCheckResult>;
   apply(options: {
@@ -42,6 +56,10 @@ export interface PeerAppUpdatePorts {
   isBusy(): Promise<boolean>;
   /** Captures the active account scope; returns true only while that same account remains active. */
   captureScope(): () => boolean;
+  /** Optional local auto-update policy reader exposed in `status`. */
+  readPolicy?(): PeerAppUpdatePolicySnapshot;
+  /** Optional local auto-update policy writer invoked by `set-policy`. */
+  writePolicy?(patch: PeerAppUpdatePolicyPatch): void;
   now(): number;
   log: {
     info(message: string, meta?: Record<string, unknown>): void;
@@ -121,7 +139,22 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     return checked;
   }
 
-  async function handleStatus(): Promise<PeerAppUpdateStatus> {
+  function policyFields(): Partial<PeerAppUpdateStatus> {
+    const extra: Partial<PeerAppUpdateStatus> = {};
+    if (ports.runtimeKind) extra.runtimeKind = ports.runtimeKind;
+    if (ports.readPolicy) {
+      const policy = ports.readPolicy();
+      extra.autoRelaunchOnIdle = policy.autoRelaunchOnIdle;
+      extra.autoUpdateWindow = policy.autoUpdateWindow;
+      extra.unattendedInstallSupported = policy.unattendedInstallSupported;
+      extra.canManageAutoUpdate = Boolean(ports.writePolicy);
+      if (policy.timeZone) extra.timeZone = policy.timeZone;
+    }
+    return extra;
+  }
+
+  async function handleStatus(forceRefresh = false): Promise<PeerAppUpdateStatus> {
+    const policy = policyFields();
     if (activeInstall) {
       return {
         version: PEER_APP_UPDATE_VERSION,
@@ -129,14 +162,16 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
         currentVersion: ports.appVersion(),
         targetVersion: activeInstall.targetVersion,
         platform: ports.platform,
+        ...policy,
       };
     }
 
-    const checked = await runCheck(true);
+    const checked = await runCheck(!forceRefresh);
     const base = {
       version: PEER_APP_UPDATE_VERSION,
       currentVersion: checked.currentVersion || ports.appVersion(),
       platform: ports.platform,
+      ...policy,
     };
     const lastErrorCode = recentFailureCode(checked.targetVersion);
 
@@ -172,6 +207,27 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
           ...(lastErrorCode ? { lastErrorCode } : {}),
         };
     }
+  }
+
+  async function handleSetPolicy(
+    patch: PeerAppUpdatePolicyPatch,
+    controllerDeviceId: string,
+    controllerName: string,
+  ): Promise<PeerAppUpdateStatus> {
+    if (!ports.writePolicy) {
+      throw new PeerAppUpdateError('PEER_APP_UPDATE_UNSUPPORTED', 'remote auto-update policy not supported');
+    }
+    const isOwnerCurrent = ports.captureScope();
+    if (!isOwnerCurrent()) {
+      throw new PeerAppUpdateError('PEER_APP_UPDATE_UNAVAILABLE', 'no active account scope');
+    }
+    ports.writePolicy(patch);
+    ports.log.info('peer auto-update policy updated', {
+      controllerDeviceId: controllerDeviceId.slice(0, 8),
+      controllerName,
+      ...patch,
+    });
+    return handleStatus(false);
   }
 
   const currentActiveInstall = () => activeInstall;
@@ -312,7 +368,14 @@ export function createPeerAppUpdateHandler(ports: PeerAppUpdatePorts) {
     if (!request) {
       throw new PeerAppUpdateError('PEER_APP_UPDATE_INVALID', 'invalid peer app update request');
     }
-    if (request.action === 'status') return handleStatus();
+    if (request.action === 'status') return handleStatus(request.forceRefresh === true);
+    if (request.action === 'set-policy') {
+      const patch: PeerAppUpdatePolicyPatch = {
+        ...(request.autoRelaunchOnIdle !== undefined ? { autoRelaunchOnIdle: request.autoRelaunchOnIdle } : {}),
+        ...(request.autoUpdateWindow !== undefined ? { autoUpdateWindow: request.autoUpdateWindow } : {}),
+      };
+      return handleSetPolicy(patch, controllerDeviceId, controllerName);
+    }
     return handleInstall(request.expectedVersion, controllerDeviceId, controllerName);
   }
 

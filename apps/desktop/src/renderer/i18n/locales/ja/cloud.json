@@ -222,7 +222,8 @@
       "offeredScheduledOnly": "現在 {{version}}。更新時間帯に自動で更新されます。",
       "badgeScheduled": "予約済み",
       "sleepAfterUpdate": "更新完了後に休止できます",
-      "wakeAfterUpdate": "更新完了後に起動できます"
+      "wakeAfterUpdate": "更新完了後に起動できます",
+      "retiredBadge": "新規発行終了"
     },
     "onboarding": {
       "subtitle": "クラウド Cindy の取得と管理",

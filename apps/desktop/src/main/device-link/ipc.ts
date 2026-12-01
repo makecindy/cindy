@@ -49,6 +49,7 @@ import {
 } from '@cindy/device-link';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import { ServerApiError, serverApiFetch } from '../serverApiClient.desktop';
+import { desktopCloudComputerClient } from './cloudComputerClient';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { deviceLinkApiFetch, resolveDeviceLinkApiBase } from './deviceLinkApi.desktop.js';
 import {
@@ -2121,6 +2122,22 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
       baseUrl:() => getClientEndpoint('modelAccessApiBaseUrl'), cache:'no-store',
       timeoutMs:5000, redactErrorDetails:true, expectedErrors:[{status:403},{status:404}],
     });
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_LIST, async (event) => {
+    assertTrustedAppRendererEvent(event);
+    return desktopCloudComputerClient.list();
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_POWER, async (event, payload: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return desktopCloudComputerClient.power(payload);
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_RECONNECT, async (event, payload: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const computerId =
+      payload && typeof payload === 'object' && !Array.isArray(payload)
+        ? (payload as { computerId?: unknown }).computerId
+        : undefined;
+    return desktopCloudComputerClient.reconnect(computerId);
   });
   ipcMain.handle(
     DEVICE_LINK_INVOKE.LIST_DEVICES,

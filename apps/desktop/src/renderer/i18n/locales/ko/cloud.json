@@ -222,7 +222,8 @@
       "offeredScheduledOnly": "현재 {{version}}. 업데이트 시간대에 자동으로 업데이트됩니다.",
       "badgeScheduled": "예약됨",
       "sleepAfterUpdate": "업데이트 후 절전 모드로 전환할 수 있습니다",
-      "wakeAfterUpdate": "업데이트 후 깨울 수 있습니다"
+      "wakeAfterUpdate": "업데이트 후 깨울 수 있습니다",
+      "retiredBadge": "신규 발급 중단"
     },
     "onboarding": {
       "subtitle": "클라우드 Cindy 받기 및 관리",

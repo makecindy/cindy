@@ -3,6 +3,9 @@ import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL, COMPANION_
 import { registerCompanionCloudControl, type CompanionCloudControl } from '../../desktop/src/main/companion-cloud/control.js';
 import type { HostOrca } from './agent/orca.js';
 import { controllerHasTopic, getControllersForTopic } from '../../desktop/src/main/device-link/subscriptions.js';
+import { randomUUID } from 'node:crypto';
+import { statfs } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { holdError, type ProfileHold } from './agent/profile-hold.js';
 /** Node assembly of the existing Device Link host. Identity, admission, replay,
@@ -111,7 +114,14 @@ import type { BotSettingsOpHandler } from '../../desktop/src/main/localDb/ipc/bo
 import type { createHostDiscord } from './discord.js';
 import type { BotImAdoptablePersonalBotsPayload } from '../../desktop/src/shared/botImConnection.js';
 import { readHostDeviceInfo, readHostDeviceName as deviceName } from './platform/machine-status.js';
-import { normalizeAgentNetReportedName } from '@cindy/device-link';
+import {
+  DEVICE_REMOTE_SETTINGS_VERSION,
+  PEER_APP_UPDATE_VERSION,
+  normalizeAgentNetReportedName,
+  parseDeviceRemoteSettingsRequest,
+  parsePeerAppUpdateRequest,
+} from '@cindy/device-link';
+import { createStorageUsageChannel } from '../../desktop/src/main/instance-runtime/storageUsageChannel.js';
 
 /**
  * What each port the Host hands the shared inbound dispatch (dispatch.ts InboundDispatchPorts) can do
@@ -1380,6 +1390,80 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     pluginManagement?.invalidate();
   });
   dispatch.setHistoryToolNameReader(deps.getHistoryToolName ?? (() => ''));
+  const hostRemoteSettingsRuntimeId = randomUUID();
+  const currentHostOwnerStamp = () => {
+    if (!current()) return null;
+    const stamp = broadcastTap.getSafeDataOwnerPushStamp();
+    if (!stamp?.dataOwnerId) return null;
+    return { dataOwnerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration };
+  };
+  dispatch.setDeviceRemoteSettingsRemoteHandler({
+    async handle(raw, _controllerDeviceId, assertAccessCurrent) {
+      assertAccessCurrent();
+      const request = parseDeviceRemoteSettingsRequest(raw);
+      if (!request) {
+        throw new Error('[CLOUD_SETTINGS_INVALID_RESPONSE] invalid remote settings request');
+      }
+      const owner = currentHostOwnerStamp();
+      if (!owner) {
+        throw new Error('[CLOUD_SETTINGS_SCOPE_CHANGED] host owner unavailable');
+      }
+      if (request.op === 'open') {
+        return {
+          version: DEVICE_REMOTE_SETTINGS_VERSION,
+          runtimeId: hostRemoteSettingsRuntimeId,
+          ownerGeneration: owner.ownerGeneration,
+          domains: [],
+          managementV1: false,
+          resourceCpuCores: os.cpus().length,
+          runtimeKind: 'host',
+        };
+      }
+      return { ok: false, code: 'UNSUPPORTED_CAPABILITY' };
+    },
+  });
+  dispatch.setPeerAppUpdateRemoteHandler({
+    async handle(raw) {
+      assertCurrent();
+      const request = parsePeerAppUpdateRequest(raw);
+      if (!request) {
+        throw new Error('[PEER_APP_UPDATE_INVALID] invalid peer app update request');
+      }
+      if (request.action !== 'status') {
+        throw new Error('[PEER_APP_UPDATE_UNSUPPORTED] headless host updates are managed outside the desktop updater');
+      }
+      let timeZone: string | undefined;
+      try {
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        if (typeof tz === 'string' && tz.trim()) timeZone = tz.trim();
+      } catch {
+        // Ignore unavailable Intl timezone.
+      }
+      return {
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'unsupported',
+        currentVersion: deps.version,
+        platform: process.platform,
+        runtimeKind: 'host',
+        unattendedInstallSupported: false,
+        canManageAutoUpdate: false,
+        ...(timeZone ? { timeZone } : {}),
+      };
+    },
+  });
+  dispatch.setCloudPrivateInvokeHandler(
+    createStorageUsageChannel({
+      isInstanceOwner: () => current(),
+      owner: currentHostOwnerStamp,
+      call: async () => {
+        throw new Error('MANAGEMENT_UNAVAILABLE');
+      },
+      async disk() {
+        const volume = await statfs(deps.profileDir);
+        return { totalBytes: volume.blocks * volume.bsize, freeBytes: volume.bavail * volume.bsize };
+      },
+    }),
+  );
   const emitScoped = (channel: string, payload: unknown) => {
     if (!current()) return;
     const scope = broadcastTap.captureDataOwnerBroadcastScope();
@@ -2031,6 +2115,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       pluginManagement?.invalidate();
       offRemoteAgentAccess?.(); offRemoteAgentAccess = null;
       dispatch.setRemoteAgentHandler(null);
+      dispatch.setDeviceRemoteSettingsRemoteHandler(null);
+      dispatch.setPeerAppUpdateRemoteHandler(null);
+      dispatch.setCloudPrivateInvokeHandler(null);
       clearInterval(poll); offSettings(); offEvents(); offPresence(); offPeerRoute(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();
       offlineControllers.clear(); dispatch.setDispatchPresenceOfflineCheck(null);
       dispatch.setSessionsSubscribedListener(null); dispatch.setHistoryToolNameReader(() => ''); activityTracker.dispose();

@@ -3098,7 +3098,13 @@
         "installFailed": "Pi installation failed. The previous version is still selected. Check your connection and available disk space, then retry.",
         "openFailed": "Could not open the release notes.",
         "restartRequired": "Pi {{version}} is installed. Restart Cindy to enable Pi."
-      }
+      },
+      "autoUpdateWindowLabel": "Auto-update window",
+      "autoUpdateWindowDescription": "Only relaunch to apply updates during this window when the computer is idle and no tasks are running.",
+      "autoUpdateWindowDescriptionWithTimezone": "Uses local time ({{timeZone}}). Updates apply only during this window while idle with no running tasks.",
+      "autoUpdateWindowAnytime": "Anytime when idle",
+      "autoUpdateWindowDailyRange": "Daily {{range}}",
+      "autoUpdateWindowSavedToast": "Auto-update window saved"
     },
     "apiKey": {
       "showKey": "Show key",
@@ -7664,6 +7670,47 @@
         "deniedHint": "Without this permission, computers and phones on the same network can't connect to this computer directly. They go through the relay, which is slower.",
         "promptedHint": "Click Allow in the macOS prompt. If no prompt appeared, open System Settings to turn it on manually.",
         "settingsHint": "In Privacy & Security, open Local Network and turn on Cindy. If it isn't listed, click + to add this app—it takes effect as soon as you come back."
+      },
+      "actions": {
+        "settings": "Remote settings",
+        "settingsAria": "Open remote settings for {{name}}",
+        "update": "Updates",
+        "updateAria": "Check and manage updates for {{name}}",
+        "offlineReason": "Device is offline",
+        "controlOffReason": "Remote control for this device is turned off",
+        "notReadyReason": "Unavailable in current state"
+      },
+      "updateDialog": {
+        "title": "Updates · {{name}}",
+        "currentVersionSubtitle": "Current version {{version}}",
+        "subtitleFallback": "Remote device updates",
+        "versionSectionTitle": "Version & updates",
+        "statusChecking": "Checking",
+        "statusHostManaged": "Headless Host",
+        "statusAvailable": "Update {{version}}",
+        "statusDownloading": "Downloading",
+        "statusRelaunching": "Restarting",
+        "statusUpToDate": "Up to date",
+        "statusUnsupported": "Unsupported",
+        "statusUnavailable": "Unavailable",
+        "recheck": "Check again",
+        "hostNote": "Headless Host is updated via its host package manager or CLI. To update the Pi kernel, open Remote settings.",
+        "openRemoteSettings": "Open remote settings",
+        "availableNote": "Update from {{current}} to {{target}}. Updating now downloads the release on this device and restarts Cindy.",
+        "busyHint": "This device currently has running tasks or background work. Updating now will interrupt them.",
+        "downloadingNote": "Downloading {{version}} on this device. Cindy will restart automatically once ready. You can close this dialog.",
+        "relaunchingNote": "Restarting to apply {{version}}. The connection will briefly drop.",
+        "upToDateNote": "Version {{version}} is already the latest release on this device's channel.",
+        "unsupportedNote": "This device is running a development or older build that does not support remote updates.",
+        "unavailableNote": "Could not check update status for this device. Make sure it is online and try again.",
+        "policySectionTitle": "Auto-update policy",
+        "loadingPolicy": "Loading auto-update policy…",
+        "windowTimezoneHint": "Uses the device's local time ({{timeZone}}). Applies only when idle with no running tasks.",
+        "windowLocalHint": "Uses the device's local time. Applies only when idle with no running tasks.",
+        "legacyPolicyNote": "Update Cindy on this device to a newer release to manage idle auto-updates and update windows remotely.",
+        "policySaveFailed": "Failed to save auto-update settings for this device",
+        "installNow": "Update now to {{version}}",
+        "done": "Done"
       }
     },
     "imBot": {
@@ -10688,7 +10735,24 @@
     "viewControllers": "View",
     "collapseControlledNotice": "Collapse remote control notice",
     "expandControlledNotice": "Expand remote control notice: {{label}}",
-    "versionMismatch": "Version mismatch with the other device; some features may be limited"
+    "versionMismatch": "Version mismatch with the other device; some features may be limited",
+    "schedules": {
+      "title": "Scheduled tasks",
+      "description": "View and manage scheduled tasks on this device, pause or resume them, or run once now.",
+      "empty": "No scheduled tasks on this device yet.",
+      "loadFailedTitle": "Could not load scheduled tasks",
+      "loadFailed": "Make sure this device is online with remote control enabled, then try again.",
+      "actionFailed": "Action failed. Try again.",
+      "triggered": "Triggered “{{name}}” on this device",
+      "runNow": "Run now",
+      "runNowAria": "Run “{{name}}” now",
+      "toggleAria": "Enable or pause “{{name}}”",
+      "everyMinutes": "Every {{minutes}} min",
+      "manualOnly": "Manual only",
+      "nextRun": "Next run {{time}}",
+      "lastRun": "Last run {{time}}",
+      "expired": "Expired"
+    }
   },
   "accountDeletion": {
     "entryButton": "Delete account",
@@ -25139,6 +25203,114 @@
       "noAttentionTasks": "No tasks currently waiting for your attention",
       "notificationsMuted": "Muted notifications for this task",
       "notificationsUnmuted": "Unmuted notifications for this task"
+    }
+  },
+  "cloudComputer": {
+    "badge": "Cloud Host",
+    "defaultNameWithPlace": "Cloud Host · {{place}}",
+    "specs": {
+      "compact": "{{cpu}} vCPU · {{ram}} GB",
+      "cpu": "{{count}} vCPU",
+      "ram": "{{gb}} GB RAM",
+      "disk": "{{gb}} GB disk",
+      "bandwidth": "{{mbps}} Mbps bandwidth",
+      "transfer": "{{gb}} GB/mo transfer"
+    },
+    "status": {
+      "running": "Running",
+      "stopped": "Stopped",
+      "starting": "Starting…",
+      "stopping": "Stopping…",
+      "rebooting": "Rebooting…",
+      "preparing": "Preparing…",
+      "reinstalling": "Reinstalling…",
+      "deleting": "Deleting…",
+      "blocked": "Action needed",
+      "reconnecting": "Waiting to reconnect…",
+      "offline": "Offline",
+      "unknown": "Unknown"
+    },
+    "menu": {
+      "aria": "Cloud Host actions",
+      "start": "Start",
+      "stop": "Shut down",
+      "reboot": "Reboot",
+      "reconnect": "Reconnect",
+      "billing": "Billing & renewal",
+      "resize": "Change specs",
+      "reinstall": "Reinstall OS…",
+      "delete": "Delete Cloud Host"
+    },
+    "banner": {
+      "stopped": "This Cloud Host is powered off. Start it to bring remote control and scheduled tasks back online.",
+      "reconnecting": "A 15-minute reconnect window is open. Waiting for the Cloud Host to check in (usually 1–5 minutes)…",
+      "viewProgress": "View progress",
+      "likelyLostAuth": "This Cloud Host is powered on but offline (sign-in may have expired). Your tasks and files are intact.",
+      "powerFailed": "The last power operation did not complete. Refresh status and try again."
+    },
+    "billing": {
+      "pricePerMonth": "{{price}}/mo",
+      "companyFunded": "Company-funded",
+      "autoRenewWithDate": "Auto-renew · renews {{date}}",
+      "autoRenewOn": "Auto-renew enabled",
+      "manualRenewWithDate": "Auto-renew off · expires {{date}}",
+      "autoRenewOff": "Does not auto-renew",
+      "monthly": "Monthly billing"
+    },
+    "details": {
+      "expand": "Details",
+      "collapse": "Collapse",
+      "systemLabel": "System",
+      "specsLabel": "Specs",
+      "sshLabel": "SSH",
+      "runtimeDesktop": "Ubuntu Desktop",
+      "runtimeHost": "Ubuntu Host",
+      "sshReady": "Ready",
+      "sshPending": "Configuring",
+      "sshUnavailable": "Unavailable",
+      "sshNotConfigured": "Not configured"
+    },
+    "power": {
+      "requested": {
+        "start": "Power-on requested; usually online in 1–2 minutes",
+        "stop": "Shutdown requested",
+        "reboot": "Reboot requested"
+      },
+      "stateChanged": "Cloud Host state changed. Status refreshed — try again.",
+      "permissionDenied": "Your account does not have permission to manage this Cloud Host.",
+      "failed": "Power operation failed. Try again."
+    },
+    "confirm": {
+      "stopTitle": "Shut down “{{name}}”?",
+      "stopDescription": "Remote desktop, remote control, scheduled tasks, and IM bots will pause while powered off. Disk files are preserved.",
+      "rebootTitle": "Reboot “{{name}}”?",
+      "rebootDescription": "Rebooting briefly interrupts running tasks and remote connections. The Cloud Host will reconnect automatically once started.",
+      "reinstallTitle": "Reinstall OS on “{{name}}”?",
+      "reinstallDescription": "Reinstalling wipes the system disk and restores the initial image. Continue to open the web console to confirm.",
+      "reinstallAction": "Open console to reinstall"
+    },
+    "reconnect": {
+      "title": "Reconnect · {{name}}",
+      "readyIntro": "No reinstall needed—your files, environment, and scheduled tasks stay intact. Starting opens a single-use 15-minute window so the Cloud Host can sign in again on its next check-in.",
+      "waitingIntro": "Reconnect window is open. The Cloud Host usually checks in and comes back online within 1–5 minutes. You can run this in the background.",
+      "doneIntro": "The Cloud Host has reconnected and is back online. Remote desktop, IM bots, and scheduled tasks are ready.",
+      "startAction": "Start reconnect",
+      "runInBackground": "Run in background",
+      "doneAction": "Done",
+      "errorUnavailable": "This Cloud Host cannot reconnect right now (it may be powered off or expired). Refresh and try again.",
+      "errorPermission": "Your account does not have permission to reconnect this Cloud Host.",
+      "errorFailed": "Failed to start reconnect. Try again.",
+      "steps": {
+        "windowTitle": "Open 15-minute reconnect window",
+        "windowDetail": "Single-use and expires automatically; valid only for this Cloud Host.",
+        "checkinTitle": "Wait for Cloud Host check-in",
+        "checkinDetail": "The Cloud Host polls every few minutes (typically 1–5 minutes).",
+        "checkinRemaining": "Waiting for check-in (~{{minutes}} min left in window)…",
+        "verifyTitle": "Verify instance identity & issue new credentials",
+        "verifyDetail": "Validates the boot key and refreshes device credentials without touching your files or tasks.",
+        "restoreTitle": "Restore remote desktop, IM bots & scheduled tasks",
+        "restoreDetail": "Services resume automatically as soon as the device comes online."
+      }
     }
   }
 }

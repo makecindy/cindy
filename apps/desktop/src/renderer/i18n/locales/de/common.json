@@ -3098,7 +3098,13 @@
         "installFailed": "Die Installation von Pi ist fehlgeschlagen. Die vorherige Version ist weiterhin ausgewählt. Prüfe deine Verbindung und den verfügbaren Speicherplatz und versuch es erneut.",
         "openFailed": "Die Versionshinweise konnten nicht geöffnet werden.",
         "restartRequired": "Pi {{version}} ist installiert. Starte Cindy neu, um Pi zu aktivieren."
-      }
+      },
+      "autoUpdateWindowLabel": "Zeitfenster für automatische Updates",
+      "autoUpdateWindowDescription": "Startet Updates nur innerhalb dieses Zeitfensters neu, wenn der Computer inaktiv ist und keine Aufgaben laufen.",
+      "autoUpdateWindowDescriptionWithTimezone": "Nach Ortszeit ({{timeZone}}). Updates werden nur in diesem Fenster im Leerlauf ohne aktive Aufgaben angewendet.",
+      "autoUpdateWindowAnytime": "Jederzeit im Leerlauf",
+      "autoUpdateWindowDailyRange": "Täglich {{range}}",
+      "autoUpdateWindowSavedToast": "Update-Zeitfenster gespeichert"
     },
     "apiKey": {
       "showKey": "Schlüssel anzeigen",
@@ -7664,6 +7670,47 @@
         "deniedHint": "Ohne diese Berechtigung können sich Computer und Telefone im selben Netzwerk nicht direkt mit diesem Computer verbinden. Sie laufen über das Relay, was langsamer ist.",
         "promptedHint": "Klicke im macOS-Hinweis auf „Erlauben“. Wenn kein Hinweis erscheint, öffne die Systemeinstellungen.",
         "settingsHint": "Öffne unter „Datenschutz & Sicherheit“ den Punkt „Lokales Netzwerk“ und aktiviere Cindy. Fehlt Cindy in der Liste, füge diese App über „+“ hinzu — die Änderung gilt sofort."
+      },
+      "actions": {
+        "settings": "Remote-Einstellungen",
+        "settingsAria": "Remote-Einstellungen für {{name}} öffnen",
+        "update": "Updates",
+        "updateAria": "Updates für {{name}} prüfen und verwalten",
+        "offlineReason": "Gerät ist offline",
+        "controlOffReason": "Fernsteuerung für dieses Gerät ist deaktiviert",
+        "notReadyReason": "Im aktuellen Zustand nicht verfügbar"
+      },
+      "updateDialog": {
+        "title": "Updates · {{name}}",
+        "currentVersionSubtitle": "Aktuelle Version {{version}}",
+        "subtitleFallback": "Updates für Remote-Gerät",
+        "versionSectionTitle": "Version & Updates",
+        "statusChecking": "Wird geprüft",
+        "statusHostManaged": "Headless Host",
+        "statusAvailable": "Version {{version}}",
+        "statusDownloading": "Wird heruntergeladen",
+        "statusRelaunching": "Wird neu gestartet",
+        "statusUpToDate": "Aktuell",
+        "statusUnsupported": "Nicht unterstützt",
+        "statusUnavailable": "Nicht verfügbar",
+        "recheck": "Erneut prüfen",
+        "hostNote": "Ein Headless Host wird über Paketmanager oder CLI der Maschine aktualisiert. Für den Pi-Kernel öffnen Sie die Remote-Einstellungen.",
+        "openRemoteSettings": "Remote-Einstellungen öffnen",
+        "availableNote": "Update von {{current}} auf {{target}} verfügbar. Jetzt aktualisieren lädt die Version herunter und startet Cindy neu.",
+        "busyHint": "Auf diesem Gerät laufen gerade Aufgaben oder Hintergrundprozesse. Ein sofortiges Update unterbricht sie.",
+        "downloadingNote": "{{version}} wird auf diesem Gerät heruntergeladen. Cindy startet danach automatisch neu. Sie können dieses Fenster schließen.",
+        "relaunchingNote": "Neustart zur Installation von {{version}}. Die Verbindung wird kurz unterbrochen.",
+        "upToDateNote": "Version {{version}} ist bereits aktuell im Update-Kanal dieses Geräts.",
+        "unsupportedNote": "Dieses Gerät verwendet einen Entwicklungs- oder älteren Build ohne Remote-Update-Unterstützung.",
+        "unavailableNote": "Update-Status konnte nicht geprüft werden. Stellen Sie sicher, dass das Gerät online ist, und versuchen Sie es erneut.",
+        "policySectionTitle": "Richtlinie für automatische Updates",
+        "loadingPolicy": "Richtlinie wird geladen…",
+        "windowTimezoneHint": "Nach Ortszeit des Geräts ({{timeZone}}). Wird nur im Leerlauf ohne aktive Aufgaben angewendet.",
+        "windowLocalHint": "Nach Ortszeit des Geräts. Wird nur im Leerlauf ohne aktive Aufgaben angewendet.",
+        "legacyPolicyNote": "Aktualisieren Sie Cindy auf diesem Gerät auf eine neuere Version, um automatische Updates und Zeitfenster aus der Ferne zu verwalten.",
+        "policySaveFailed": "Einstellungen für automatische Updates konnten nicht gespeichert werden",
+        "installNow": "Jetzt auf {{version}} aktualisieren",
+        "done": "Fertig"
       }
     },
     "imBot": {
@@ -10688,7 +10735,24 @@
     "viewControllers": "Anzeigen",
     "collapseControlledNotice": "Fernsteuerungshinweis einklappen",
     "expandControlledNotice": "Fernsteuerungshinweis ausklappen: {{label}}",
-    "versionMismatch": "Versionskonflikt mit dem anderen Gerät; einige Funktionen sind möglicherweise eingeschränkt"
+    "versionMismatch": "Versionskonflikt mit dem anderen Gerät; einige Funktionen sind möglicherweise eingeschränkt",
+    "schedules": {
+      "title": "Geplante Aufgaben",
+      "description": "Geplante Aufgaben auf diesem Gerät ansehen, pausieren, fortsetzen oder sofort ausführen.",
+      "empty": "Noch keine geplanten Aufgaben auf diesem Gerät.",
+      "loadFailedTitle": "Geplante Aufgaben konnten nicht geladen werden",
+      "loadFailed": "Stellen Sie sicher, dass das Gerät online und für Fernsteuerung freigegeben ist.",
+      "actionFailed": "Aktion fehlgeschlagen. Bitte erneut versuchen.",
+      "triggered": "„{{name}}“ auf diesem Gerät gestartet",
+      "runNow": "Jetzt ausführen",
+      "runNowAria": "„{{name}}“ jetzt ausführen",
+      "toggleAria": "„{{name}}“ aktivieren oder pausieren",
+      "everyMinutes": "Alle {{minutes}} Min.",
+      "manualOnly": "Nur manuell",
+      "nextRun": "Nächste Ausführung {{time}}",
+      "lastRun": "Letzte Ausführung {{time}}",
+      "expired": "Abgelaufen"
+    }
   },
   "accountDeletion": {
     "entryButton": "Konto löschen",
@@ -25139,6 +25203,114 @@
       "noAttentionTasks": "Keine Aufgaben warten derzeit auf Rückmeldung",
       "notificationsMuted": "Benachrichtigungen für diese Aufgabe stummgeschaltet",
       "notificationsUnmuted": "Benachrichtigungen für diese Aufgabe aktiviert"
+    }
+  },
+  "cloudComputer": {
+    "badge": "Cloud-Host",
+    "defaultNameWithPlace": "Cloud-Host · {{place}}",
+    "specs": {
+      "compact": "{{cpu}} vCPU · {{ram}} GB",
+      "cpu": "{{count}} vCPU",
+      "ram": "{{gb}} GB RAM",
+      "disk": "{{gb}} GB Speicher",
+      "bandwidth": "{{mbps}} Mbit/s",
+      "transfer": "{{gb}} GB/Monat"
+    },
+    "status": {
+      "running": "Wird ausgeführt",
+      "stopped": "Ausgeschaltet",
+      "starting": "Wird gestartet…",
+      "stopping": "Wird heruntergefahren…",
+      "rebooting": "Wird neu gestartet…",
+      "preparing": "Wird vorbereitet…",
+      "reinstalling": "Wird neu installiert…",
+      "deleting": "Wird gelöscht…",
+      "blocked": "Aktion erforderlich",
+      "reconnecting": "Warte auf Wiederverbindung…",
+      "offline": "Offline",
+      "unknown": "Unbekannt"
+    },
+    "menu": {
+      "aria": "Cloud-Host-Aktionen",
+      "start": "Starten",
+      "stop": "Herunterfahren",
+      "reboot": "Neu starten",
+      "reconnect": "Neu verbinden",
+      "billing": "Abrechnung & Verlängerung",
+      "resize": "Konfiguration ändern",
+      "reinstall": "System neu installieren…",
+      "delete": "Cloud-Host löschen"
+    },
+    "banner": {
+      "stopped": "Dieser Cloud-Host ist ausgeschaltet. Starten Sie ihn, um Fernsteuerung und geplante Aufgaben fortzusetzen.",
+      "reconnecting": "Ein 15-Minuten-Zeitfenster für die Wiederverbindung ist offen. Warte auf Rückmeldung des Cloud-Hosts (meist 1–5 Minuten)…",
+      "viewProgress": "Fortschritt anzeigen",
+      "likelyLostAuth": "Dieser Cloud-Host ist eingeschaltet, aber offline (Anmeldung möglicherweise abgelaufen). Aufgaben und Dateien bleiben erhalten.",
+      "powerFailed": "Die letzte Energieaktion wurde nicht abgeschlossen. Status aktualisieren und erneut versuchen."
+    },
+    "billing": {
+      "pricePerMonth": "{{price}}/Monat",
+      "companyFunded": "Vom Unternehmen getragen",
+      "autoRenewWithDate": "Automatische Verlängerung · bis {{date}}",
+      "autoRenewOn": "Automatische Verlängerung aktiv",
+      "manualRenewWithDate": "Keine automatische Verlängerung · bis {{date}}",
+      "autoRenewOff": "Keine automatische Verlängerung",
+      "monthly": "Monatliche Abrechnung"
+    },
+    "details": {
+      "expand": "Details",
+      "collapse": "Einklappen",
+      "systemLabel": "System",
+      "specsLabel": "Konfiguration",
+      "sshLabel": "SSH",
+      "runtimeDesktop": "Ubuntu Desktop",
+      "runtimeHost": "Ubuntu Host",
+      "sshReady": "Bereit",
+      "sshPending": "Wird eingerichtet",
+      "sshUnavailable": "Nicht verfügbar",
+      "sshNotConfigured": "Nicht konfiguriert"
+    },
+    "power": {
+      "requested": {
+        "start": "Start angefordert; meist in 1–2 Minuten online",
+        "stop": "Herunterfahren angefordert",
+        "reboot": "Neustart angefordert"
+      },
+      "stateChanged": "Status des Cloud-Hosts hat sich geändert. Aktualisiert – bitte erneut versuchen.",
+      "permissionDenied": "Ihr Konto ist nicht berechtigt, diesen Cloud-Host zu steuern.",
+      "failed": "Energieaktion fehlgeschlagen. Bitte erneut versuchen."
+    },
+    "confirm": {
+      "stopTitle": "„{{name}}“ herunterfahren?",
+      "stopDescription": "Remote-Desktop, Fernsteuerung, geplante Aufgaben und IM-Bots pausieren im ausgeschalteten Zustand. Dateien bleiben erhalten.",
+      "rebootTitle": "„{{name}}“ neu starten?",
+      "rebootDescription": "Ein Neustart unterbricht laufende Aufgaben und Verbindungen kurzzeitig. Danach verbindet sich der Cloud-Host automatisch wieder.",
+      "reinstallTitle": "System auf „{{name}}“ neu installieren?",
+      "reinstallDescription": "Durch die Neuinstallation werden Systemlaufwerk und Umgebung zurückgesetzt. Weiter öffnet die Web-Konsole zur Bestätigung.",
+      "reinstallAction": "Konsole zur Neuinstallation öffnen"
+    },
+    "reconnect": {
+      "title": "Neu verbinden · {{name}}",
+      "readyIntro": "Keine Neuinstallation nötig – Dateien, Umgebung und geplante Aufgaben bleiben erhalten. Es wird ein einmaliges 15-Minuten-Fenster geöffnet, über das sich der Cloud-Host erneut anmeldet.",
+      "waitingIntro": "Das Zeitfenster ist offen. Der Cloud-Host meldet sich meist innerhalb von 1–5 Minuten wieder online. Sie können dies im Hintergrund laufen lassen.",
+      "doneIntro": "Der Cloud-Host wurde wieder verbunden und ist online. Remote-Desktop, IM-Bots und geplante Aufgaben sind bereit.",
+      "startAction": "Wiederverbindung starten",
+      "runInBackground": "Im Hintergrund fortsetzen",
+      "doneAction": "Fertig",
+      "errorUnavailable": "Dieser Cloud-Host kann derzeit nicht neu verbunden werden (möglicherweise ausgeschaltet oder abgelaufen). Aktualisieren und erneut versuchen.",
+      "errorPermission": "Ihr Konto hat keine Berechtigung zum Wiederverbinden dieses Cloud-Hosts.",
+      "errorFailed": "Wiederverbindung konnte nicht gestartet werden. Bitte erneut versuchen.",
+      "steps": {
+        "windowTitle": "15-Minuten-Fenster öffnen",
+        "windowDetail": "Einmalig nutzbar, läuft automatisch ab und gilt nur für diesen Cloud-Host.",
+        "checkinTitle": "Auf Rückmeldung des Cloud-Hosts warten",
+        "checkinDetail": "Der Cloud-Host fragt alle paar Minuten beim Server an (meist 1–5 Minuten).",
+        "checkinRemaining": "Warte auf Rückmeldung (noch ca. {{minutes}} Min.)…",
+        "verifyTitle": "Instanzidentität prüfen & neue Zugangsdaten ausstellen",
+        "verifyDetail": "Prüft den Startschlüssel und erneuert die Gerätezugangsdaten ohne Verlust von Dateien oder Aufgaben.",
+        "restoreTitle": "Remote-Desktop, IM-Bots & geplante Aufgaben wiederherstellen",
+        "restoreDetail": "Dienste laufen automatisch weiter, sobald das Gerät online ist."
+      }
     }
   }
 }

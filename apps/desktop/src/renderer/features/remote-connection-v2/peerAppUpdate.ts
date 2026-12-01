@@ -11,6 +11,7 @@ import {
   parsePeerAppUpdateInstallAccepted,
   parsePeerAppUpdateStatus,
   peerAppUpdateErrorCode,
+  type AutoUpdateWindow,
   type PeerAppUpdateErrorCode,
   type PeerAppUpdateRequest,
   type PeerAppUpdateStatus,
@@ -27,6 +28,16 @@ import type { TopologyNode } from './topologyModel';
 
 export const SELF_UPDATE_TARGET_ID = '__self__';
 
+export interface PeerUpdatePolicyMeta {
+  autoRelaunchOnIdle?: boolean;
+  autoUpdateWindow?: AutoUpdateWindow | null;
+  unattendedInstallSupported?: boolean;
+  canManageAutoUpdate?: boolean;
+  timeZone?: string;
+  runtimeKind?: 'desktop' | 'host';
+  platform?: string;
+}
+
 export type PeerUpdateEntry =
   | { kind: 'checking' }
   | {
@@ -36,16 +47,22 @@ export type PeerUpdateEntry =
       busy: boolean;
       platform?: string;
       ready: boolean;
+      policy?: PeerUpdatePolicyMeta;
     }
   | {
       kind: 'updating';
       phase: 'downloading' | 'relaunching';
       currentVersion: string;
       targetVersion: string;
+      policy?: PeerUpdatePolicyMeta;
     }
-  | { kind: 'up-to-date'; currentVersion: string }
-  | { kind: 'unsupported' }
+  | { kind: 'up-to-date'; currentVersion: string; policy?: PeerUpdatePolicyMeta }
+  | { kind: 'unsupported'; currentVersion?: string; policy?: PeerUpdatePolicyMeta }
   | { kind: 'unavailable' };
+
+export type UpdatePeerPolicyResult =
+  | { ok: true; entry: PeerUpdateEntry }
+  | { ok: false; code: PeerAppUpdateErrorCode | 'UNREACHABLE' };
 
 export interface PeerUpdateConfirmTarget {
   targetId: string;
@@ -161,7 +178,23 @@ async function ask(targetId: string, request: PeerAppUpdateRequest): Promise<Pee
   }
 }
 
+function extractPolicy(status: PeerAppUpdateStatus): PeerUpdatePolicyMeta | undefined {
+  const meta: PeerUpdatePolicyMeta = {
+    ...(status.autoRelaunchOnIdle !== undefined ? { autoRelaunchOnIdle: status.autoRelaunchOnIdle } : {}),
+    ...(status.autoUpdateWindow !== undefined ? { autoUpdateWindow: status.autoUpdateWindow } : {}),
+    ...(status.unattendedInstallSupported !== undefined
+      ? { unattendedInstallSupported: status.unattendedInstallSupported }
+      : {}),
+    ...(status.canManageAutoUpdate !== undefined ? { canManageAutoUpdate: status.canManageAutoUpdate } : {}),
+    ...(status.timeZone ? { timeZone: status.timeZone } : {}),
+    ...(status.runtimeKind ? { runtimeKind: status.runtimeKind } : {}),
+    ...(status.platform ? { platform: status.platform } : {}),
+  };
+  return Object.keys(meta).length > 0 ? meta : undefined;
+}
+
 function entryFromStatus(status: PeerAppUpdateStatus): PeerUpdateEntry {
+  const policy = extractPolicy(status);
   switch (status.state) {
     case 'available':
     case 'ready':
@@ -173,6 +206,7 @@ function entryFromStatus(status: PeerAppUpdateStatus): PeerUpdateEntry {
         busy: status.busy === true,
         platform: status.platform,
         ready: status.state === 'ready',
+        ...(policy ? { policy } : {}),
       };
     case 'downloading':
     case 'relaunching':
@@ -182,11 +216,20 @@ function entryFromStatus(status: PeerAppUpdateStatus): PeerUpdateEntry {
         phase: status.state,
         currentVersion: status.currentVersion,
         targetVersion: status.targetVersion,
+        ...(policy ? { policy } : {}),
       };
     case 'up-to-date':
-      return { kind: 'up-to-date', currentVersion: status.currentVersion };
+      return {
+        kind: 'up-to-date',
+        currentVersion: status.currentVersion,
+        ...(policy ? { policy } : {}),
+      };
     case 'unsupported':
-      return { kind: 'unsupported' };
+      return {
+        kind: 'unsupported',
+        currentVersion: status.currentVersion,
+        ...(policy ? { policy } : {}),
+      };
     default:
       return { kind: 'unavailable' };
   }
@@ -246,7 +289,10 @@ export function probePeerUpdate(
 
   const owner = getDataOwnerGeneration();
   if (!existing) setEntry(targetId, { kind: 'checking' });
-  const req = ask(targetId, { action: 'status' }).then((reply) => {
+  const req = ask(
+    targetId,
+    options?.force ? { action: 'status', forceRefresh: true } : { action: 'status' },
+  ).then((reply) => {
     if (probing.get(targetId) === req) probing.delete(targetId);
     if (!isDataOwnerGenerationCurrent(owner)) return { kind: 'unavailable' } as PeerUpdateEntry;
     const { entry } = entryFromReply(reply);
@@ -364,12 +410,42 @@ export async function startPeerUpdate(
   const accepted = parsePeerAppUpdateInstallAccepted(reply.result);
   if (!accepted) return { ok: false, code: 'UNREACHABLE' };
 
+  const existing = entries.get(targetId);
+  const existingPolicy =
+    existing && 'policy' in existing ? existing.policy : undefined;
   setEntry(targetId, {
     kind: 'updating',
     phase: accepted.state,
     currentVersion,
     targetVersion: accepted.targetVersion,
+    ...(existingPolicy ? { policy: existingPolicy } : {}),
   });
   watchUpdatingPeer(targetId, accepted.targetVersion, accepted.state, owner, onBackgroundError);
   return { ok: true, state: accepted.state, targetVersion: accepted.targetVersion };
+}
+
+/** 更新对端（或本机）的空闲自动更新开关 / 更新时段，并同步刷新 store 中的策略快照。 */
+export async function updatePeerAutoUpdatePolicy(
+  targetId: string,
+  patch: {
+    autoRelaunchOnIdle?: boolean;
+    autoUpdateWindow?: AutoUpdateWindow | null;
+  },
+): Promise<UpdatePeerPolicyResult> {
+  const owner = getDataOwnerGeneration();
+  const reply = await ask(targetId, { action: 'set-policy', ...patch });
+  if (!isDataOwnerGenerationCurrent(owner)) {
+    return { ok: false, code: 'UNREACHABLE' };
+  }
+  if (!reply.ok) {
+    const code = peerAppUpdateErrorCode(reply.message);
+    if (reply.code === 'CHANNEL_NOT_ALLOWED' || code === 'PEER_APP_UPDATE_UNSUPPORTED') {
+      return { ok: false, code: 'PEER_APP_UPDATE_UNSUPPORTED' };
+    }
+    return { ok: false, code: code ?? 'UNREACHABLE' };
+  }
+  const { entry } = entryFromReply(reply);
+  probedAt.set(targetId, Date.now());
+  setEntry(targetId, entry);
+  return { ok: true, entry };
 }

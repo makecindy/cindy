@@ -3068,7 +3068,13 @@
         "installFailed": "Pi 安裝失敗，仍使用原版本。請檢查網路與磁碟空間後重試。",
         "openFailed": "無法開啟更新說明。",
         "restartRequired": "Pi {{version}} 已安裝，重新啟動 Cindy 後可用。"
-      }
+      },
+      "autoUpdateWindowLabel": "自動更新時段",
+      "autoUpdateWindowDescription": "僅在指定時段內且電腦閒置、沒有執行中任務時自動重啟更新。",
+      "autoUpdateWindowDescriptionWithTimezone": "依本機時間（{{timeZone}}）計算，僅在時段內且閒置無任務時自動重啟更新。",
+      "autoUpdateWindowAnytime": "不限時段（閒置時更新）",
+      "autoUpdateWindowDailyRange": "每天 {{range}}",
+      "autoUpdateWindowSavedToast": "已儲存自動更新時段"
     },
     "apiKey": {
       "showKey": "顯示金鑰",
@@ -7621,6 +7627,47 @@
         "deniedHint": "沒有這個權限時，同一網路下的電腦和手機無法直接連線這台電腦，只能經中繼，速度會變慢。",
         "promptedHint": "請在彈出的系統視窗中點擊「允許」；若沒有彈窗，可前往系統設定手動開啟。",
         "settingsHint": "在「隱私權與安全性」裡找到「區域網路」並開啟 Cindy；若清單中沒有，點左下角「+」加入目前 App，回到這裡會自動生效。"
+      },
+      "actions": {
+        "settings": "遠端設定",
+        "settingsAria": "開啟「{{name}}」的遠端設定",
+        "update": "更新",
+        "updateAria": "檢視並管理「{{name}}」的更新",
+        "offlineReason": "裝置離線",
+        "controlOffReason": "已關閉「控制它」",
+        "notReadyReason": "目前狀態不可用"
+      },
+      "updateDialog": {
+        "title": "更新 · {{name}}",
+        "currentVersionSubtitle": "目前版本 {{version}}",
+        "subtitleFallback": "遠端裝置更新管理",
+        "versionSectionTitle": "版本與更新",
+        "statusChecking": "檢查中",
+        "statusHostManaged": "無介面 Host",
+        "statusAvailable": "新版本 {{version}}",
+        "statusDownloading": "下載中",
+        "statusRelaunching": "正在重啟",
+        "statusUpToDate": "已是最新",
+        "statusUnsupported": "暫不支援",
+        "statusUnavailable": "無法檢查",
+        "recheck": "重新檢查",
+        "hostNote": "無介面 Host 透過所在機器的套件管理員或命令列更新；如需更新 Pi 核心，請前往遠端設定。",
+        "openRemoteSettings": "開啟遠端設定",
+        "availableNote": "可從 {{current}} 更新至 {{target}}。立即更新會在該裝置下載安裝檔並重啟 Cindy。",
+        "busyHint": "該裝置目前有執行中的任務或背景工作，立即更新將會中斷。",
+        "downloadingNote": "正在該裝置下載 {{version}}，下載完成後將自動重啟。可關閉視窗在背景等待。",
+        "relaunchingNote": "正在重啟以套用 {{version}}，期間連線會短暫中斷。",
+        "upToDateNote": "目前已安裝 {{version}}，已是該裝置更新通道的最新版本。",
+        "unsupportedNote": "該裝置目前執行開發版或舊版本，暫不支援遠端觸發更新。",
+        "unavailableNote": "暫時無法取得該裝置的更新狀態，請確認裝置上線後重試。",
+        "policySectionTitle": "自動更新策略",
+        "loadingPolicy": "正在讀取自動更新策略…",
+        "windowTimezoneHint": "依該裝置本地時間（{{timeZone}}）計算，閒置且無任務時自動重啟。",
+        "windowLocalHint": "依該裝置本地時間計算，閒置且無任務時自動重啟。",
+        "legacyPolicyNote": "將該裝置更新至較新版本的 Cindy 後，即可在此直接設定閒置自動更新與更新時段。",
+        "policySaveFailed": "無法儲存該裝置的自動更新設定",
+        "installNow": "立即更新至 {{version}}",
+        "done": "完成"
       }
     },
     "imBot": {
@@ -10644,7 +10691,24 @@
     "viewControllers": "檢視",
     "collapseControlledNotice": "收起遠端控制提示",
     "expandControlledNotice": "展開遠端控制提示：{{label}}",
-    "versionMismatch": "對方版本不一致，部分功能可能受限"
+    "versionMismatch": "對方版本不一致，部分功能可能受限",
+    "schedules": {
+      "title": "定時任務",
+      "description": "檢視並管理該裝置上的定時任務，支援啟停與立即執行一次。",
+      "empty": "該裝置上尚未建立定時任務。",
+      "loadFailedTitle": "無法讀取定時任務",
+      "loadFailed": "請確認該裝置已上線且允許遠端控制後重試。",
+      "actionFailed": "操作未能生效，請稍後重試",
+      "triggered": "已在該裝置觸發「{{name}}」",
+      "runNow": "立即執行",
+      "runNowAria": "立即執行「{{name}}」",
+      "toggleAria": "啟用或暫停「{{name}}」",
+      "everyMinutes": "每 {{minutes}} 分鐘",
+      "manualOnly": "手動觸發",
+      "nextRun": "下次執行 {{time}}",
+      "lastRun": "上次執行 {{time}}",
+      "expired": "已過期"
+    }
   },
   "accountDeletion": {
     "entryButton": "刪除帳號",
@@ -25029,6 +25093,114 @@
       "noAttentionTasks": "目前沒有待處理的任務",
       "notificationsMuted": "已靜音該任務通知",
       "notificationsUnmuted": "已恢復該任務通知"
+    }
+  },
+  "cloudComputer": {
+    "badge": "雲主機",
+    "defaultNameWithPlace": "雲主機 · {{place}}",
+    "specs": {
+      "compact": "{{cpu}} vCPU · {{ram}} GB",
+      "cpu": "{{count}} vCPU",
+      "ram": "{{gb}} GB 記憶體",
+      "disk": "{{gb}} GB 系統碟",
+      "bandwidth": "{{mbps}} Mbps 頻寬",
+      "transfer": "{{gb}} GB/月 流量"
+    },
+    "status": {
+      "running": "執行中",
+      "stopped": "已關機",
+      "starting": "開機中…",
+      "stopping": "關機中…",
+      "rebooting": "重啟中…",
+      "preparing": "準備中…",
+      "reinstalling": "重裝系統中…",
+      "deleting": "刪除中…",
+      "blocked": "需要處理",
+      "reconnecting": "等待重新連線…",
+      "offline": "離線",
+      "unknown": "狀態未知"
+    },
+    "menu": {
+      "aria": "雲主機操作",
+      "start": "開機",
+      "stop": "關機",
+      "reboot": "重啟",
+      "reconnect": "重新連線",
+      "billing": "續費與帳單",
+      "resize": "更換配置",
+      "reinstall": "重裝系統…",
+      "delete": "刪除雲主機"
+    },
+    "banner": {
+      "stopped": "雲主機已關機。開機後會自動上線並恢復遠端控制與定時任務。",
+      "reconnecting": "已開啟 15 分鐘重連視窗，正在等待雲主機回報（通常 1–5 分鐘）…",
+      "viewProgress": "檢視進度",
+      "likelyLostAuth": "雲主機處於開機狀態但目前離線（可能是登入已失效）。任務與檔案都還在。",
+      "powerFailed": "上次電源操作未能完成，請重新整理狀態後重試。"
+    },
+    "billing": {
+      "pricePerMonth": "{{price}}/月",
+      "companyFunded": "企業負擔",
+      "autoRenewWithDate": "自動續費 · {{date}} 到期",
+      "autoRenewOn": "已開啟自動續費",
+      "manualRenewWithDate": "未開啟自動續費 · {{date}} 到期",
+      "autoRenewOff": "到期後不自動續費",
+      "monthly": "按月計費"
+    },
+    "details": {
+      "expand": "詳情",
+      "collapse": "收起",
+      "systemLabel": "系統",
+      "specsLabel": "配置",
+      "sshLabel": "SSH",
+      "runtimeDesktop": "Ubuntu 桌面版",
+      "runtimeHost": "Ubuntu Host",
+      "sshReady": "已就緒",
+      "sshPending": "設定中",
+      "sshUnavailable": "不可用",
+      "sshNotConfigured": "未設定"
+    },
+    "power": {
+      "requested": {
+        "start": "已發起開機，預計 1–2 分鐘內上線",
+        "stop": "已發起關機",
+        "reboot": "已發起重啟"
+      },
+      "stateChanged": "雲主機狀態已變更，已重新整理，請重試",
+      "permissionDenied": "目前帳號無權操作該雲主機",
+      "failed": "電源操作失敗，請稍後重試"
+    },
+    "confirm": {
+      "stopTitle": "關閉「{{name}}」？",
+      "stopDescription": "關機期間無法透過遠端桌面或遠端控制存取該雲主機，定時任務與 IM 機器人也會暫停，磁碟檔案會保留。",
+      "rebootTitle": "重啟「{{name}}」？",
+      "rebootDescription": "重啟會短暫中斷正在執行的任務與遠端連線，完成後雲主機將自動重新上線。",
+      "reinstallTitle": "重裝「{{name}}」的系統？",
+      "reinstallDescription": "重裝系統會清除系統碟中的環境與檔案並還原初始映像。點擊繼續將前往網頁控制台確認並完成重裝。",
+      "reinstallAction": "前往控制台重裝"
+    },
+    "reconnect": {
+      "title": "重新連線 · {{name}}",
+      "readyIntro": "無需重裝系統，也不會清除檔案、環境與定時任務。確認後會開啟 15 分鐘單次重連視窗，雲主機下次輪詢時會自動恢復登入。",
+      "waitingIntro": "重連視窗已開啟，雲主機通常會在 1–5 分鐘內主動回報並恢復上線。你可點擊「背景進行」關閉視窗。",
+      "doneIntro": "雲主機已重新連線並恢復上線，遠端桌面、IM 機器人與定時任務皆可正常使用。",
+      "startAction": "開始重新連線",
+      "runInBackground": "背景進行",
+      "doneAction": "完成",
+      "errorUnavailable": "該雲主機目前無法重新連線（可能已關機或到期），請重新整理後重試。",
+      "errorPermission": "目前帳號無權重新連線該雲主機。",
+      "errorFailed": "發起重新連線失敗，請稍後重試。",
+      "steps": {
+        "windowTitle": "開啟 15 分鐘重連視窗",
+        "windowDetail": "單次有效，逾時自動失效，僅供該雲主機使用。",
+        "checkinTitle": "等待雲主機回報",
+        "checkinDetail": "雲主機每隔數分鐘會自動向服務端輪詢一次（通常 1–5 分鐘）。",
+        "checkinRemaining": "等待雲主機輪詢回報，視窗剩餘約 {{minutes}} 分鐘…",
+        "verifyTitle": "核對執行個體身分並換發新憑證",
+        "verifyDetail": "驗證啟動金鑰並重新簽發裝置憑證，原有任務與檔案不受影響。",
+        "restoreTitle": "恢復遠端桌面、IM 機器人與定時任務",
+        "restoreDetail": "裝置重新上線後自動恢復各項服務。"
+      }
     }
   }
 }
