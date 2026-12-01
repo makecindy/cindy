@@ -12,6 +12,16 @@ import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { markDeviceAccessRevoked, clearDeviceAccessRevoked } from '@/device-link/accessRevoked';
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
+vi.mock('@react-native-async-storage/async-storage', () => {
+  const values = new Map<string, string>();
+  return { default: {
+    getAllKeys: async () => [...values.keys()],
+    multiRemove: async (keys: readonly string[]) => { for (const key of keys) values.delete(key); },
+    getItem: async (key: string) => values.get(key) ?? null,
+    setItem: async (key: string, value: string) => { values.set(key, value); },
+    removeItem: async (key: string) => { values.delete(key); },
+  } };
+});
 vi.mock('react-native', () => ({ Alert: { alert: vi.fn() }, Platform: { OS: 'ios' } }));
 vi.mock('react-i18next', async (original) => ({
   ...await original<typeof import('react-i18next')>(),
@@ -29,9 +39,9 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
 let actions: ReturnType<typeof useSessionListActions>;
 const task = { id: 'task', deviceLinkDeviceId: 'old-shard', canonicalDeviceId: 'host' } as RemoteSession;
-function mount(preferredRpcDeviceId?: string, hasActiveAutomation?: (session: RemoteSession) => boolean) {
+function mount(preferredRpcDeviceId?: string, hasActiveAutomation?: (session: RemoteSession) => boolean, userId?: string) {
   function Probe() {
-    actions = useSessionListActions({ preferredRpcDeviceId, hasActiveAutomation });
+    actions = useSessionListActions({ preferredRpcDeviceId, hasActiveAutomation, userId });
     return null;
   }
   act(() => root.render(createElement(Probe)));
@@ -342,10 +352,34 @@ it.each([
   });
 });
 
+// Unit, #14359: a cache-only sibling and another account survive a cold reopen.
+it.each([
+  { lastRow: true, status: 'deleted' }, { lastRow: false, status: 'deleted' },
+  { lastRow: true, status: 'archived' },
+] as const)('reopens the saved inbox after $status (last row: $lastRow)', async ({ lastRow, status }) => {
+  const { cacheHomeListSnapshot, getCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
+  const original = { ...task, id: 'cold-row', status: 'active', createdAt: '2026-11-01T00:00:00Z' } as RemoteSession;
+  const sibling = { ...original, id: 'untouched' };
+  await cacheHomeListSnapshot('owner', lastRow ? [original] : [original, sibling]);
+  await cacheHomeListSnapshot('second-owner', [original]);
+  expect((await getCachedHomeListSnapshot('owner'))[0].sessions.map(row => row.id)).toContain(original.id);
+  remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', original);
+  vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+  mocks.invoke.mockRejectedValue(new Error('[NOT_FOUND] Session 不存在'));
+  mount(undefined, undefined, 'owner');
+  await act(async () => { await actions.patchSession(original, { status }); });
+  remoteSessionStore.clear();
+  for (const device of await getCachedHomeListSnapshot('owner')) {
+    remoteSessionStore.hydrateDeviceSessionsIfEmpty(device.deviceId, device.deviceName, device.sessions);
+  }
+  expect(remoteSessionStore.getSessions().map(row => row.id)).toEqual(lastRow ? [] : [sibling.id]);
+  expect((await getCachedHomeListSnapshot('second-owner'))[0].sessions[0].id).toBe(original.id);
+});
+
 // Unit, native alert and list projection after the same receipt the remote
 // transport returns. A timeout used to replay an ordinary delete in this hook.
-it.each(['confirmed', 'unknown', 'timeout', 'revoked'] as const)('keeps one delete and shows the outcome (%s)', async outcome => {
-  const original = { ...task, title: 'Fixture', status: 'active' } as RemoteSession;
+it.each(['confirmed', 'missing', 'wrong host', 'hidden', 'unknown', 'timeout', 'revoked'] as const)('keeps one delete and shows the outcome (%s)', async outcome => {
+  const original = { ...task, id: 'delete-fixture', title: 'Fixture', status: 'active' } as RemoteSession;
   remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', original);
   vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
   mocks.invoke.mockImplementation(async (_host, channel) => {
@@ -358,9 +392,11 @@ it.each(['confirmed', 'unknown', 'timeout', 'revoked'] as const)('keeps one dele
       throw new Error('[REMOTE_RESULT_UNKNOWN] Task deletion could not be confirmed');
     }
     if (outcome === 'timeout') throw new Error('[INVOKE_TIMEOUT] original response lost');
+    if (outcome === 'missing' || outcome === 'wrong host') throw new Error('[NOT_FOUND] Session 不存在');
+    if (outcome === 'hidden') throw new Error('[NOT_FOUND] Session does not exist');
     return { id: original.id, status: 'deleted' };
   });
-  mount();
+  mount(outcome === 'wrong host' ? 'other-host' : undefined);
   await act(async () => { actions.showSessionOptions(original); });
   await act(async () => { actions.handleSessionSheetAction('delete'); });
   await act(async () => { actions.handleSessionSheetClosed(); });
@@ -377,8 +413,9 @@ it.each(['confirmed', 'unknown', 'timeout', 'revoked'] as const)('keeps one dele
   expect(writes).toHaveLength(1);
   if (outcome === 'unknown') {
     expect(Alert.alert).toHaveBeenCalledExactlyOnceWith('session.screen.deleteUnconfirmed');
-  } else if (outcome === 'timeout') {
+  } else if (outcome === 'timeout' || outcome === 'wrong host' || outcome === 'hidden') {
     expect(Alert.alert).toHaveBeenCalledOnce();
+    expect(remoteSessionStore.getSessions().map(s => s.id)).toContain(original.id);
   } else {
     expect(Alert.alert).not.toHaveBeenCalled();
     expect(remoteSessionStore.getSessions().some(s => s.id === original.id)).toBe(false);
