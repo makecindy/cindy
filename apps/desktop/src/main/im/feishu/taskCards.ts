@@ -229,28 +229,35 @@ export async function recoverPersonalTaskCards(current: (row: CardRecord) => boo
     if (err.code !== 'ENOENT') throw err;
   });
   if (!dir) return;
+  let retry = false;
   for await (const file of dir) {
     owner.check();
     if (!file.isFile() || !/^[0-9a-f]{48}\.json$/.test(file.name)) continue;
-    const source = path.join(owner.dir, file.name);
-    const row = await read(source);
-    if (!row) continue;
-    if (row.expiresAt <= Date.now()) {
-      await locked(source, async () => {
+    try {
+      const source = path.join(owner.dir, file.name);
+      const row = await read(source);
+      if (!row) continue;
+      if (row.expiresAt <= Date.now()) {
+        await locked(source, async () => {
+          owner.check();
+          if ((await read(source))?.expiresAt === row.expiresAt) await fs.rm(source, { force: true });
+        });
+        continue;
+      }
+      if (!current(row)) continue;
+      for (const item of row.submissions) if (item.payload && !item.delivered) {
         owner.check();
-        if ((await read(source))?.expiresAt === row.expiresAt) await fs.rm(source, { force: true });
+        await receiveTaskCard(item.payload, current, patch);
+      }
+      if (row.statusPatch) await locked(source, async () => {
+        const pending = await read(source);
+        if (pending?.statusPatch && !pending.pending && current(pending))
+          await patch(pending, () => write(owner, source, pending));
       });
-      continue;
-    }
-    if (!current(row)) continue;
-    for (const item of row.submissions) if (item.payload && !item.delivered) {
+    } catch {
       owner.check();
-      await receiveTaskCard(item.payload, current, patch);
+      retry = true;
     }
-    if (row.statusPatch) await locked(source, async () => {
-      const pending = await read(source);
-      if (pending?.statusPatch && !pending.pending && current(pending))
-        await patch(pending, () => write(owner, source, pending));
-    });
   }
+  if (retry) throw new Error('CARD_RECOVERY_INCOMPLETE');
 }

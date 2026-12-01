@@ -98,6 +98,31 @@ it('retains a received input until its task accepts it and reuses its durable id
   } finally { sessionActive = true; finish(); }
 });
 
+// Unit: recovery must visit both durable submissions even if the first target is offline.
+it('recovers independent cards after a delivery failure in the same scan', async () => {
+  const ids = new Set<string>();
+  const offline = bindFeishuCardInput(async () => { throw new Error('offline'); });
+  try {
+    for (const operationId of ['recover-a', 'recover-b']) {
+      const { cardId } = await operateTaskCard('original', caller, { op: 'create', operationId, card });
+      ids.add(cardId);
+      await expect(receiveTaskCard({ cardId, revision: 1, actorOpenId: 'alice', action: 'refresh',
+        fields: {}, submissionId: operationId }, () => true)).rejects.toThrow('offline');
+    }
+  } finally { offline(); }
+  let attempts = 0;
+  const reconnect = bindFeishuCardInput(async () => {
+    if (++attempts === 1) throw new Error('still offline');
+  });
+  try {
+    const recover = () => recoverPersonalTaskCards(row => ids.has(row.cardId), async () => {});
+    await expect(recover()).rejects.toThrow('CARD_RECOVERY_INCOMPLETE');
+    expect(attempts).toBe(2);
+    await recover();
+    expect(attempts).toBe(3);
+  } finally { reconnect(); }
+});
+
 // Unit, IM turn-flow. Earlier tests start after recipient selection. A personal channel
 // without a tool scope or an adopted task without vendorOptions must never notify the owner.
 it.each(['wecom', 'adopted-telegram', 'desktop', 'feishu'] as const)(
