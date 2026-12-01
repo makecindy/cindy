@@ -1,5 +1,5 @@
 import { desktopCapturer, nativeImage, screen, type Display } from 'electron';
-import type { SnapshotHelper } from './snapshotHost';
+import { isLinuxX11SnapshotSupported, type SnapshotHelper } from './snapshotHost';
 import { NativeDesktopCapture } from '../remote-desktop/nativeCapture';
 import { regionSelectionToImageCrop, type RegionRect, type RegionScreenshotBitmap } from '../../shared/regionScreenshot';
 import type { RegionCaptureMode } from '../../shared/regionCapture';
@@ -98,10 +98,40 @@ export async function captureScreenshotDisplays(
   return { captures, backend, fallbackReason: reason };
 }
 
+function toPhysicalRegionRect(display: Display, selection: RegionRect): RegionRect {
+  const globalRect = {
+    ...selection,
+    x: selection.x + display.bounds.x,
+    y: selection.y + display.bounds.y,
+  };
+  if (process.platform === 'win32') {
+    return screen.dipToScreenRect(null, globalRect);
+  }
+  if (process.platform === 'linux' && typeof screen.dipToScreenPoint === 'function') {
+    const topLeft = screen.dipToScreenPoint({ x: globalRect.x, y: globalRect.y });
+    const bottomRight = screen.dipToScreenPoint({
+      x: globalRect.x + globalRect.width,
+      y: globalRect.y + globalRect.height,
+    });
+    return {
+      x: Math.round(topLeft.x),
+      y: Math.round(topLeft.y),
+      width: Math.max(1, Math.round(bottomRight.x - topLeft.x)),
+      height: Math.max(1, Math.round(bottomRight.y - topLeft.y)),
+    };
+  }
+  return {
+    x: Math.round(globalRect.x * display.scaleFactor),
+    y: Math.round(globalRect.y * display.scaleFactor),
+    width: Math.max(1, Math.round(globalRect.width * display.scaleFactor)),
+    height: Math.max(1, Math.round(globalRect.height * display.scaleFactor)),
+  };
+}
+
 /** Main crops before crossing IPC. No whole-display pixels reach the live panel. */
 export async function captureLiveRegion(display: Display, selection: RegionRect, mode: RegionCaptureMode, helper?: SnapshotHelper): Promise<RegionScreenshotBitmap> {
-  if (process.platform === 'win32' && helper) {
-    const rect = screen.dipToScreenRect(null, { ...selection, x: selection.x + display.bounds.x, y: selection.y + display.bounds.y });
+  if ((process.platform === 'win32' || isLinuxX11SnapshotSupported()) && helper) {
+    const rect = toPhysicalRegionRect(display, selection);
     const image = await helper.capture(rect, mode === 'scroll' ? 32768 : mode === 'gif' ? 960 : 1920);
     if (image) return image;
     // The optional helper may have exited after an accessibility query timed out.
@@ -139,6 +169,12 @@ export class RegionVideoCapture {
       const result = await captureLiveRegion(display, selection, mode, this.helper);
       if (generation !== this.generation) throw new Error('Region capture unavailable');
       return result;
+    }
+    if (isLinuxX11SnapshotSupported()) {
+      const rect = toPhysicalRegionRect(display, selection);
+      const nativeFrame = await this.helper.capture(rect, edge);
+      if (generation !== this.generation) throw new Error('Region capture unavailable');
+      if (nativeFrame) return nativeFrame;
     }
     if (!this.native) {
       this.native = new NativeDesktopCapture({ encodeOnRequest: true });

@@ -16,7 +16,14 @@
  *     Re-verifies target window unchanged at (X, Y), caps wheel clicks (1..3),
  *     sends XTest button-5 scroll, and restores the pointer position.
  * - {"id":5,"op":"elements",...}
- *     Geometry-only in PR1: returns empty rects (no window titles/content).
+ *     Geometry-only: returns empty rects (no window titles/content).
+ * - {"id":6,"op":"keys"}
+ *     Instantaneous allowlisted physical key labels currently pressed, queried
+ *     only on demand during active recording when the user enables show-keys.
+ *     No hooks, no history, never persistent, never logs input.
+ * - {"id":7,"op":"frame","x":X,"y":Y,"width":W,"height":H,"edge":E,"encoding":"bgra"}
+ *     Captures only the host-validated physical root rectangle via XGetImage
+ *     and writes a JSON header line followed by exact raw BGRA bytes.
  *
  * Privacy: NEVER reads window titles, classes, or contents.
  * Security: Refuses Wayland/XWayland and remote TCP DISPLAY values.
@@ -44,6 +51,10 @@
 #define MAX_EXCLUDE 64
 #define MIN_WINDOW_SIDE 4
 #define MAX_SCROLL_CLICKS 3
+#define MAX_KEY_LABELS 8
+#define MAX_FRAME_DIM 32768
+#define MIN_FRAME_EDGE 32
+#define MAX_FRAME_PIXELS 32000000ULL
 
 /* X11 core input state bits (X.h), defined here because headers are not required at build time.
  * Lock (Caps Lock) and Mod2 (conventionally Num Lock) are latched toggles that do not change
@@ -64,8 +75,11 @@
 typedef struct _XDisplay Display;
 typedef unsigned long XID;
 typedef XID Window;
+typedef XID Drawable;
 typedef XID Colormap;
 typedef unsigned long Atom;
+typedef unsigned long KeySym;
+typedef unsigned char KeyCode;
 typedef int Bool;
 typedef int Status;
 typedef unsigned long Time;
@@ -80,7 +94,35 @@ enum {
   X11_XA_ATOM = 4,
   X11_SHAPE_BOUNDING = 0,
   X11_SHAPE_INPUT = 2,
+  X11_LSB_FIRST = 0,
+  X11_Z_PIXMAP = 2,
 };
+
+typedef struct _XImage {
+  int width, height;
+  int xoffset;
+  int format;
+  char *data;
+  int byte_order;
+  int bitmap_unit;
+  int bitmap_bit_order;
+  int bitmap_pad;
+  int depth;
+  int bytes_per_line;
+  int bits_per_pixel;
+  unsigned long red_mask;
+  unsigned long green_mask;
+  unsigned long blue_mask;
+  void *obdata;
+  struct {
+    struct _XImage *(*create_image)(void);
+    int (*destroy_image)(struct _XImage *);
+    unsigned long (*get_pixel)(struct _XImage *, int, int);
+    int (*put_pixel)(struct _XImage *, int, int, unsigned long);
+    struct _XImage *(*sub_image)(struct _XImage *, int, int, unsigned int, unsigned int);
+    int (*add_pixel)(struct _XImage *, long);
+  } f;
+} XImage;
 
 typedef struct {
   short x, y;
@@ -138,6 +180,15 @@ typedef struct {
   int (*XSync)(Display *, Bool);
   XErrorHandler (*XSetErrorHandler)(XErrorHandler);
 
+  /* Optional libX11 symbols for on-demand keymap & region BGRA frame capture. */
+  int (*XQueryKeymap)(Display *, char[32]);
+  KeySym (*XkbKeycodeToKeysym)(Display *, KeyCode, int, int);
+  KeySym (*XKeycodeToKeysym)(Display *, KeyCode, int);
+  XImage *(*XGetImage)(Display *, Drawable, int, int, unsigned int, unsigned int,
+                       unsigned long, int);
+  int (*XDestroyImage)(XImage *);
+  unsigned long (*XGetPixel)(XImage *, int, int);
+
   Bool (*XTestQueryExtension)(Display *, int *, int *, int *, int *);
   int (*XTestFakeMotionEvent)(Display *, int, int, int, unsigned long);
   int (*XTestFakeButtonEvent)(Display *, unsigned int, Bool, unsigned long);
@@ -189,6 +240,13 @@ static bool load_x11_api(X11Api *api) {
     api->lib_x11 = NULL;
     return false;
   }
+
+  (void)load_symbol(api->lib_x11, "XQueryKeymap", &api->XQueryKeymap);
+  (void)load_symbol(api->lib_x11, "XkbKeycodeToKeysym", &api->XkbKeycodeToKeysym);
+  (void)load_symbol(api->lib_x11, "XKeycodeToKeysym", &api->XKeycodeToKeysym);
+  (void)load_symbol(api->lib_x11, "XGetImage", &api->XGetImage);
+  (void)load_symbol(api->lib_x11, "XDestroyImage", &api->XDestroyImage);
+  (void)load_symbol(api->lib_x11, "XGetPixel", &api->XGetPixel);
 
   api->lib_xtst = dlopen("libXtst.so.6", RTLD_LAZY | RTLD_LOCAL);
   if (api->lib_xtst) {
@@ -1036,6 +1094,14 @@ typedef struct {
   int32_t pid;
   bool has_delta;
   long delta;
+  bool has_width;
+  long width;
+  bool has_height;
+  long height;
+  bool has_edge;
+  long edge;
+  bool has_encoding;
+  char encoding[16];
   uint32_t exclude[MAX_EXCLUDE];
   size_t exclude_count;
 } Request;
@@ -1286,6 +1352,39 @@ static bool parse_request(const char *line, Request *req) {
         p = skip_json_value(p, 0);
         if (!p) return false;
       }
+    } else if (strcmp(key, "width") == 0 || strcmp(key, "height") == 0 ||
+               strcmp(key, "edge") == 0) {
+      double d = 0;
+      bool is_int = false;
+      long long iv = 0;
+      const char *np = parse_json_number(p, &d, &is_int, &iv);
+      if (np) {
+        if (is_int && iv >= 0 && iv <= MAX_FRAME_DIM) {
+          if (key[0] == 'w') {
+            req->has_width = true;
+            req->width = (long)iv;
+          } else if (key[0] == 'h') {
+            req->has_height = true;
+            req->height = (long)iv;
+          } else {
+            req->has_edge = true;
+            req->edge = (long)iv;
+          }
+        }
+        p = np;
+      } else {
+        p = skip_json_value(p, 0);
+        if (!p) return false;
+      }
+    } else if (strcmp(key, "encoding") == 0) {
+      if (*p == '"') {
+        p = parse_json_string(p, req->encoding, sizeof(req->encoding));
+        if (!p) return false;
+        req->has_encoding = true;
+      } else {
+        p = skip_json_value(p, 0);
+        if (!p) return false;
+      }
     } else if (strcmp(key, "exclude") == 0 && *p == '[') {
       p = skip_ws(p + 1);
       if (*p != ']') {
@@ -1391,6 +1490,246 @@ static bool perform_scroll(X11Context *ctx, const Request *req) {
   return true;
 }
 
+/* Fixed allowlist of display labels for on-demand show-keys (modifier-first). */
+static const char *const KEY_LABELS[] = {
+    "Ctrl",  "Alt",  "Shift", "Super", "Enter", "Tab",  "Space", "Backspace",
+    "\xe2\x86\x90", "\xe2\x86\x91", "\xe2\x86\x92", "\xe2\x86\x93",
+    "Delete", "Esc",
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+    "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+    "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+};
+
+#define KEY_SLOT_COUNT ((int)(sizeof(KEY_LABELS) / sizeof(KEY_LABELS[0])))
+
+static int keysym_to_slot(KeySym sym) {
+  switch (sym) {
+    case 0xffe3ul: /* XK_Control_L */
+    case 0xffe4ul: /* XK_Control_R */
+      return 0;
+    case 0xffe9ul: /* XK_Alt_L */
+    case 0xffeaul: /* XK_Alt_R */
+    case 0xfe03ul: /* XK_ISO_Level3_Shift */
+      return 1;
+    case 0xffe1ul: /* XK_Shift_L */
+    case 0xffe2ul: /* XK_Shift_R */
+      return 2;
+    case 0xffebul: /* XK_Super_L */
+    case 0xffecul: /* XK_Super_R */
+      return 3;
+    case 0xff0dul: /* XK_Return */
+    case 0xff8dul: /* XK_KP_Enter */
+      return 4;
+    case 0xff09ul: /* XK_Tab */
+    case 0xfe20ul: /* XK_ISO_Left_Tab */
+      return 5;
+    case 0x0020ul: /* XK_space */
+      return 6;
+    case 0xff08ul: /* XK_BackSpace */
+      return 7;
+    case 0xff51ul: /* XK_Left */
+    case 0xff96ul: /* XK_KP_Left */
+      return 8;
+    case 0xff52ul: /* XK_Up */
+    case 0xff97ul: /* XK_KP_Up */
+      return 9;
+    case 0xff53ul: /* XK_Right */
+    case 0xff98ul: /* XK_KP_Right */
+      return 10;
+    case 0xff54ul: /* XK_Down */
+    case 0xff99ul: /* XK_KP_Down */
+      return 11;
+    case 0xfffful: /* XK_Delete */
+    case 0xff9ful: /* XK_KP_Delete */
+      return 12;
+    case 0xff1bul: /* XK_Escape */
+      return 13;
+    default:
+      break;
+  }
+  if (sym >= 0x0030ul && sym <= 0x0039ul) return 14 + (int)(sym - 0x0030ul);
+  if (sym >= 0xffb0ul && sym <= 0xffb9ul) return 14 + (int)(sym - 0xffb0ul);
+  if (sym >= 0x0041ul && sym <= 0x005aul) return 24 + (int)(sym - 0x0041ul);
+  if (sym >= 0x0061ul && sym <= 0x007aul) return 24 + (int)(sym - 0x0061ul);
+  if (sym >= 0xffbeul && sym <= 0xffc9ul) return 50 + (int)(sym - 0xffbeul);
+  return -1;
+}
+
+static size_t collect_key_labels_from_syms(const KeySym *syms, size_t count,
+                                           const char **out, size_t max_out) {
+  bool present[KEY_SLOT_COUNT];
+  memset(present, 0, sizeof(present));
+  for (size_t i = 0; i < count; i++) {
+    int slot = keysym_to_slot(syms[i]);
+    if (slot >= 0 && slot < KEY_SLOT_COUNT) present[slot] = true;
+  }
+  size_t emitted = 0;
+  for (int slot = 0; slot < KEY_SLOT_COUNT && emitted < max_out; slot++) {
+    if (present[slot]) out[emitted++] = KEY_LABELS[slot];
+  }
+  return emitted;
+}
+
+/* On-demand instantaneous keymap query (no hooks, no history, never persistent). */
+static int query_pressed_keys(X11Context *ctx, const char **out, size_t max_out) {
+  if (!ctx->api.XQueryKeymap ||
+      (!ctx->api.XkbKeycodeToKeysym && !ctx->api.XKeycodeToKeysym)) {
+    return -1;
+  }
+  char keymap[32];
+  memset(keymap, 0, sizeof(keymap));
+  g_x11_last_error = 0;
+  ctx->api.XQueryKeymap(ctx->dpy, keymap);
+  if (g_x11_last_error) return -1;
+
+  KeySym syms[256];
+  size_t nsyms = 0;
+  for (unsigned int kc = 8; kc < 256; kc++) {
+    if (((unsigned char)keymap[kc >> 3] & (1u << (kc & 7u))) == 0) continue;
+    KeySym sym = ctx->api.XkbKeycodeToKeysym
+                     ? ctx->api.XkbKeycodeToKeysym(ctx->dpy, (KeyCode)kc, 0, 0)
+                     : ctx->api.XKeycodeToKeysym(ctx->dpy, (KeyCode)kc, 0);
+    if (sym != 0) syms[nsyms++] = sym;
+  }
+  return (int)collect_key_labels_from_syms(syms, nsyms, out, max_out);
+}
+
+static bool compute_frame_output_size(int width, int height, int edge,
+                                      int *out_w, int *out_h) {
+  if (width <= 0 || height <= 0 || width > MAX_FRAME_DIM || height > MAX_FRAME_DIM) {
+    return false;
+  }
+  if (edge < MIN_FRAME_EDGE || edge > MAX_FRAME_DIM) return false;
+  int max_side = width > height ? width : height;
+  int ow = width;
+  int oh = height;
+  if (max_side > edge) {
+    long long sw = ((long long)width * edge + max_side / 2) / max_side;
+    long long sh = ((long long)height * edge + max_side / 2) / max_side;
+    if (sw < 1) sw = 1;
+    if (sh < 1) sh = 1;
+    if (sw > edge) sw = edge;
+    if (sh > edge) sh = edge;
+    ow = (int)sw;
+    oh = (int)sh;
+  }
+  if ((uint64_t)ow * (uint64_t)oh > MAX_FRAME_PIXELS) return false;
+  if (out_w) *out_w = ow;
+  if (out_h) *out_h = oh;
+  return true;
+}
+
+static uint8_t extract_channel_u8(unsigned long pixel, unsigned long mask) {
+  if (mask == 0) return 0;
+  unsigned long val = pixel & mask;
+  unsigned int shift = 0;
+  while (((mask >> shift) & 1ul) == 0) shift++;
+  unsigned long shifted_mask = mask >> shift;
+  unsigned long shifted_val = val >> shift;
+  if (shifted_mask == 0xfful) return (uint8_t)shifted_val;
+  return (uint8_t)((shifted_val * 255ul + shifted_mask / 2ul) / shifted_mask);
+}
+
+static bool perform_frame_capture(X11Context *ctx, const Request *req) {
+  if (!ctx->api.XGetImage || !ctx->api.XDestroyImage) return false;
+  if (!req->has_x || !req->has_y || !req->has_width || !req->has_height ||
+      !req->has_edge || !req->has_encoding || strcmp(req->encoding, "bgra") != 0) {
+    return false;
+  }
+  int x = 0, y = 0;
+  if (!double_to_coord(req->x, &x) || !double_to_coord(req->y, &y)) return false;
+  int width = (int)req->width;
+  int height = (int)req->height;
+  int edge = (int)req->edge;
+  int out_w = 0, out_h = 0;
+  if (!compute_frame_output_size(width, height, edge, &out_w, &out_h)) return false;
+
+  XWindowAttributes root_attr;
+  memset(&root_attr, 0, sizeof(root_attr));
+  g_x11_last_error = 0;
+  if (!ctx->api.XGetWindowAttributes(ctx->dpy, ctx->root, &root_attr) || g_x11_last_error) {
+    return false;
+  }
+  if (x < 0 || y < 0 || root_attr.width <= 0 || root_attr.height <= 0 ||
+      (long long)x + width > root_attr.width || (long long)y + height > root_attr.height) {
+    return false;
+  }
+
+  g_x11_last_error = 0;
+  XImage *img = ctx->api.XGetImage(ctx->dpy, ctx->root, x, y,
+                                   (unsigned int)width, (unsigned int)height,
+                                   ~0ul, X11_Z_PIXMAP);
+  if (!img || g_x11_last_error || !img->data || img->width != width || img->height != height) {
+    if (img) ctx->api.XDestroyImage(img);
+    return false;
+  }
+
+  size_t byte_len = (size_t)out_w * (size_t)out_h * 4u;
+  uint8_t *bgra = malloc(byte_len);
+  if (!bgra) {
+    ctx->api.XDestroyImage(img);
+    return false;
+  }
+
+  bool fast_bgra = (img->bits_per_pixel == 32 && img->byte_order == X11_LSB_FIRST &&
+                    img->red_mask == 0xff0000ul && img->green_mask == 0x00ff00ul &&
+                    img->blue_mask == 0x0000fful && img->bytes_per_line >= width * 4);
+  if (!fast_bgra && !ctx->api.XGetPixel) {
+    free(bgra);
+    ctx->api.XDestroyImage(img);
+    return false;
+  }
+
+  if (fast_bgra && out_w == width && out_h == height) {
+    for (int row = 0; row < height; row++) {
+      const uint8_t *src = (const uint8_t *)img->data + (size_t)row * (size_t)img->bytes_per_line;
+      uint8_t *dst = bgra + (size_t)row * (size_t)width * 4u;
+      for (int col = 0; col < width; col++) {
+        dst[col * 4 + 0] = src[col * 4 + 0];
+        dst[col * 4 + 1] = src[col * 4 + 1];
+        dst[col * 4 + 2] = src[col * 4 + 2];
+        dst[col * 4 + 3] = 0xffu;
+      }
+    }
+  } else {
+    for (int dy = 0; dy < out_h; dy++) {
+      int sy = (int)(((long long)dy * height) / out_h);
+      if (sy >= height) sy = height - 1;
+      const uint8_t *src_row =
+          fast_bgra ? (const uint8_t *)img->data + (size_t)sy * (size_t)img->bytes_per_line : NULL;
+      uint8_t *dst_row = bgra + (size_t)dy * (size_t)out_w * 4u;
+      for (int dx = 0; dx < out_w; dx++) {
+        int sx = (int)(((long long)dx * width) / out_w);
+        if (sx >= width) sx = width - 1;
+        if (fast_bgra) {
+          dst_row[dx * 4 + 0] = src_row[sx * 4 + 0];
+          dst_row[dx * 4 + 1] = src_row[sx * 4 + 1];
+          dst_row[dx * 4 + 2] = src_row[sx * 4 + 2];
+          dst_row[dx * 4 + 3] = 0xffu;
+        } else {
+          unsigned long px = ctx->api.XGetPixel(img, sx, sy);
+          dst_row[dx * 4 + 0] = extract_channel_u8(px, img->blue_mask);
+          dst_row[dx * 4 + 1] = extract_channel_u8(px, img->green_mask);
+          dst_row[dx * 4 + 2] = extract_channel_u8(px, img->red_mask);
+          dst_row[dx * 4 + 3] = 0xffu;
+        }
+      }
+    }
+  }
+
+  ctx->api.XDestroyImage(img);
+
+  print_id_prefix(req);
+  printf("\"width\":%d,\"height\":%d,\"encoding\":\"bgra\",\"byteLength\":%zu}\n",
+         out_w, out_h, byte_len);
+  fflush(stdout);
+  size_t written = fwrite(bgra, 1, byte_len, stdout);
+  free(bgra);
+  fflush(stdout);
+  return written == byte_len;
+}
+
 static void handle_request(X11Context *ctx, const Request *req) {
   if (!req->has_op) {
     print_id_prefix(req);
@@ -1474,8 +1813,27 @@ static void handle_request(X11Context *ctx, const Request *req) {
   }
 
   if (strcmp(req->op, "keys") == 0) {
+    const char *labels[MAX_KEY_LABELS];
+    int count = query_pressed_keys(ctx, labels, MAX_KEY_LABELS);
     print_id_prefix(req);
-    printf("\"keys\":null}\n");
+    if (count < 0) {
+      printf("\"keys\":null}\n");
+      return;
+    }
+    printf("\"keys\":[");
+    for (int i = 0; i < count; i++) {
+      if (i > 0) putchar(',');
+      printf("\"%s\"", labels[i]);
+    }
+    printf("]}\n");
+    return;
+  }
+
+  if (strcmp(req->op, "frame") == 0) {
+    if (!perform_frame_capture(ctx, req)) {
+      print_id_prefix(req);
+      printf("\"error\":\"capture-unavailable\"}\n");
+    }
     return;
   }
 
@@ -1609,11 +1967,67 @@ static int run_self_test(void) {
   if (scroll_input_state_safe(1u << 8)) return 51;                /* Button1 held */
   if (scroll_input_state_safe((1u << 4) | (1u << 2))) return 52;  /* Num Lock + Control */
 
-  /* 7. XWindowAttributes ABI sanity check on LP64. */
+  /* 7. XWindowAttributes and XImage ABI sanity checks on LP64. */
   if (sizeof(unsigned long) == 8) {
     if (sizeof(XWindowAttributes) != 136 || offsetof(XWindowAttributes, map_state) != 92) {
       return 31;
     }
+    if (sizeof(XImage) != 136 || offsetof(XImage, data) != 16 ||
+        offsetof(XImage, bits_per_pixel) != 48 || offsetof(XImage, red_mask) != 56) {
+      return 59;
+    }
+  }
+
+  /* 8. Strict allowlist key label collection: modifier-first, dedup, 8-key cap, non-allowlisted ignored. */
+  KeySym sample_syms[] = {
+      0x0061ul,   /* 'a' -> "A" */
+      0xffe4ul,   /* Control_R -> "Ctrl" */
+      0xffe3ul,   /* Control_L -> deduplicated "Ctrl" */
+      0xffe1ul,   /* Shift_L -> "Shift" */
+      0x002ful,   /* '/' -> excluded */
+      0x1004e2dul /* Unicode CJK -> excluded */
+  };
+  const char *labels[MAX_KEY_LABELS];
+  size_t nlabels = collect_key_labels_from_syms(sample_syms, 6, labels, MAX_KEY_LABELS);
+  if (nlabels != 3 || strcmp(labels[0], "Ctrl") != 0 || strcmp(labels[1], "Shift") != 0 ||
+      strcmp(labels[2], "A") != 0) {
+    return 60;
+  }
+
+  KeySym many_syms[] = {
+      0xffe3ul, 0xffe9ul, 0xffe1ul, 0xffebul, 0xff0dul,
+      0x0030ul, 0x0031ul, 0x0061ul, 0x0062ul, 0xffbeul,
+  };
+  nlabels = collect_key_labels_from_syms(many_syms, 10, labels, MAX_KEY_LABELS);
+  if (nlabels != MAX_KEY_LABELS || strcmp(labels[0], "Ctrl") != 0 ||
+      strcmp(labels[7], "A") != 0) {
+    return 61;
+  }
+
+  /* 9. Frame output size bounds, proportional downscaling, and channel extraction. */
+  int ow = 0, oh = 0;
+  if (!compute_frame_output_size(640, 480, 1920, &ow, &oh) || ow != 640 || oh != 480) return 62;
+  if (!compute_frame_output_size(3840, 2160, 1920, &ow, &oh) || ow != 1920 || oh != 1080) return 63;
+  if (!compute_frame_output_size(1920, 1080, 960, &ow, &oh) || ow != 960 || oh != 540) return 64;
+  if (compute_frame_output_size(0, 100, 960, &ow, &oh)) return 65;
+  if (compute_frame_output_size(100, 100, 16, &ow, &oh)) return 66;
+  if (extract_channel_u8(0x00336699ul, 0xff0000ul) != 0x33u ||
+      extract_channel_u8(0x00336699ul, 0x00ff00ul) != 0x66u ||
+      extract_channel_u8(0x00336699ul, 0x0000fful) != 0x99u) {
+    return 67;
+  }
+  if (extract_channel_u8(0xf800ul, 0xf800ul) != 0xffu ||
+      extract_channel_u8(0x07e0ul, 0x07e0ul) != 0xffu) {
+    return 68;
+  }
+
+  /* 10. Frame request JSON parsing. */
+  if (!parse_request("{\"id\":9,\"op\":\"frame\",\"x\":10,\"y\":20,\"width\":320,\"height\":240,\"edge\":960,\"encoding\":\"bgra\"}", &req)) {
+    return 69;
+  }
+  if (!req.has_width || req.width != 320 || !req.has_height || req.height != 240 ||
+      !req.has_edge || req.edge != 960 || !req.has_encoding || strcmp(req.encoding, "bgra") != 0) {
+    return 70;
   }
 
   printf("self-test: ok\n");

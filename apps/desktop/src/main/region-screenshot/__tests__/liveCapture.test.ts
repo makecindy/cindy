@@ -5,11 +5,11 @@ import { setTraceOperationObserver } from '../../performance-trace/measure';
 import { projectTraceEvent } from '../../performance-trace/report';
 import type { PerformanceTraceEvent } from '../../../shared/performanceTrace';
 
-const mocks = vi.hoisted(() => ({ sources: vi.fn(), capture: vi.fn(), nativeOptions: vi.fn(), frame: vi.fn(), toPhysical: vi.fn(), createBitmap: vi.fn(), pixels: null as Buffer | null }));
+const mocks = vi.hoisted(() => ({ sources: vi.fn(), capture: vi.fn(), nativeOptions: vi.fn(), frame: vi.fn(), toPhysical: vi.fn(), toPhysicalPoint: vi.fn(), createBitmap: vi.fn(), pixels: null as Buffer | null }));
 vi.mock('electron', () => ({
   desktopCapturer: { getSources: mocks.sources },
   nativeImage: { createFromBuffer: () => bitmap(200, 400), createFromBitmap: mocks.createBitmap },
-  screen: { dipToScreenRect: mocks.toPhysical },
+  screen: { dipToScreenRect: mocks.toPhysical, dipToScreenPoint: mocks.toPhysicalPoint },
 }));
 vi.mock('../../remote-desktop/nativeCapture', () => ({ NativeDesktopCapture: class {
   constructor(options: unknown) { mocks.nativeOptions(options); }
@@ -41,6 +41,7 @@ describe('live region capture recovery', () => {
     vi.clearAllMocks();
     mocks.pixels = null;
     mocks.toPhysical.mockImplementation((_window, rect) => rect);
+    mocks.toPhysicalPoint.mockImplementation((point: { x: number; y: number }) => point);
     mocks.createBitmap.mockImplementation((_pixels, size) => bitmap(size.width, size.height));
     mocks.capture.mockResolvedValue(null);
     mocks.sources.mockResolvedValue([{ display_id: '1', thumbnail: bitmap(200, 400) }]);
@@ -198,5 +199,56 @@ describe('live region capture recovery', () => {
     recording.stop();
     finish({ jpeg: 'anBlZw==', cursor: null });
     await expect(pending).rejects.toThrow('Region capture unavailable');
+  });
+
+  // 依据：大项 A PR2 — Linux X11 录制与长截图通过 snapshot helper 的 `frame` 直接采集选区物理像素
+  // （避免每帧整屏 desktopCapturer / JPEG 编解码），并在 helper 返回 null 或 Wayland 环境下自动降级。
+  // 覆盖缺口：已有 liveCapture 测试只测 win32 与 darwin，未覆盖 Linux X11 helper 优先与降级路径。
+  // 最小失败输入：Linux X11（2x 缩放）调用 captureLiveRegion('scroll') 与 RegionVideoCapture.frame('video')。
+  // tier: unit。
+  it('uses Linux X11 snapshot helper frames for scroll and video capture via dipToScreenPoint and falls back cleanly on null or Wayland', async () => {
+    vi.stubGlobal('process', Object.create(process, {
+      platform: { value: 'linux' },
+      env: { value: { DISPLAY: ':0', XDG_SESSION_TYPE: 'x11' } },
+    }));
+    mocks.toPhysicalPoint.mockImplementation(({ x, y }: { x: number; y: number }) => ({ x: x * 2, y: y * 2 }));
+    const nativeFrame = { width: 60, height: 80, data: new Uint8Array(60 * 80 * 4).fill(55) };
+    mocks.capture.mockResolvedValueOnce(nativeFrame).mockResolvedValueOnce(nativeFrame);
+
+    const scrollFrame = await captureLiveRegion(display, selection, 'scroll', helper);
+    expect(scrollFrame).toBe(nativeFrame);
+    expect(mocks.capture).toHaveBeenNthCalledWith(1, { x: 20, y: 40, width: 60, height: 80 }, 32768);
+    expect(mocks.sources).not.toHaveBeenCalled();
+
+    const recording = new RegionVideoCapture(helper);
+    const videoFrame = await recording.frame(display, selection, 'video');
+    expect(videoFrame).toBe(nativeFrame);
+    expect(mocks.capture).toHaveBeenNthCalledWith(2, { x: 20, y: 40, width: 60, height: 80 }, 1920);
+    expect(mocks.frame).not.toHaveBeenCalled();
+
+    // Helper returning null falls back to NativeDesktopCapture for video and desktopCapturer for scroll.
+    mocks.capture.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+    mocks.frame.mockResolvedValueOnce({ jpeg: 'anBlZw==', cursor: null });
+    const fallbackVideo = await recording.frame(display, selection, 'gif');
+    expect([fallbackVideo.width, fallbackVideo.height]).toEqual([60, 80]);
+    expect(mocks.frame).toHaveBeenCalledOnce();
+    const fallbackScroll = await captureLiveRegion(display, selection, 'scroll', helper);
+    expect([fallbackScroll.width, fallbackScroll.height]).toEqual([60, 80]);
+    expect(mocks.sources).toHaveBeenCalledOnce();
+    recording.stop();
+
+    // Wayland must not call the X11 snapshot helper frame path.
+    mocks.capture.mockClear();
+    mocks.frame.mockClear();
+    vi.stubGlobal('process', Object.create(process, {
+      platform: { value: 'linux' },
+      env: { value: { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' } },
+    }));
+    mocks.frame.mockResolvedValueOnce({ jpeg: 'anBlZw==', cursor: null });
+    const waylandRec = new RegionVideoCapture(helper);
+    await waylandRec.frame(display, selection, 'video');
+    expect(mocks.capture).not.toHaveBeenCalled();
+    expect(mocks.frame).toHaveBeenCalledOnce();
+    waylandRec.stop();
   });
 });
