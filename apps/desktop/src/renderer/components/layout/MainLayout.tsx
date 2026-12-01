@@ -2393,7 +2393,16 @@ export function MainLayout() {
                       FadeSwitcher 之外 —— 它是全局状态提示,不参与路由切换动画。 */}
                   <CredentialStoreBanner />
                   {!isSecondaryWindow() && <div ref={setPerformanceTraceStatusHost} className="shrink-0" />}
-                  {/* Windows 的显示侧栏和远程桌面入口始终留在聊天区同一角。 */}
+                  <VoiceCallFloatingSlot />
+                  <FadeSwitcher key={contentFeatureKey}>
+                    <Outlet context={outletContext} />
+                  </FadeSwitcher>
+                  {/* Windows 的显示侧栏和远程桌面入口始终留在聊天区同一角。
+                      入口必须排在**路由内容之后**:Electron 的拖拽区按布局树先序上报、
+                      重叠处靠后者胜(windowDrag.tsx 约定),入口的 no-drag 只有排在页面
+                      自带的拖拽区**之后**才能把它挖掉。新建对话页顶部那条透明拖拽条
+                      覆盖内容区顶部 50px,入口正好落在其中 —— 排在路由之前时按钮可见
+                      却点不动(点击被当成拖窗,#14300)。mac 入口本就排在路由之后。 */}
                   {!isMac && (showWindowsRightSidebarTrigger || remoteDesktopDeviceId) && (
                     <div
                       data-testid="right-sidebar-fixed-trigger"
@@ -2432,10 +2441,6 @@ export function MainLayout() {
                       )}
                     </div>
                   )}
-                  <VoiceCallFloatingSlot />
-                  <FadeSwitcher key={contentFeatureKey}>
-                    <Outlet context={outletContext} />
-                  </FadeSwitcher>
                 </ContentHeaderSlot>
                 {/* 开关属于聊天区；窗口向右扩宽时留在原地，再次点击收起侧栏。 */}
                 {isMac && rightSidebarPaneAvailable && rsbWindow.loaded && (
