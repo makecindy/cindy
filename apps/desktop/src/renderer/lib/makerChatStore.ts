@@ -103,6 +103,7 @@ import {
   type AgentTaskTerminalStatus,
   type SubagentRecentActivity,
   type WorkflowProgressEntry,
+  reportedSubagentActivity, type ReportedSubagentActivity,
 } from '@cindy/maker-shared/agent-task';
 import {
   isProductTurnDoneEvent,
@@ -843,7 +844,8 @@ export interface ChatMessage {
 export type AgentTaskStatus = 'running' | 'completed' | 'failed' | 'stopped';
 
 export interface AgentTaskUpdate {
-  provider: 'claude-code' | 'codex' | 'pi';
+  reportedActivity?: ReportedSubagentActivity;
+  provider: 'claude-code' | 'codex' | 'pi' | 'acp';
   taskId: string;
   parentToolUseId?: string;
   status: AgentTaskStatus;
@@ -6316,7 +6318,7 @@ function normalizeAgentTaskUpdate(
       ? rawStatus
       : 'running';
   const provider =
-    raw.provider === 'codex' || raw.provider === 'claude-code' || raw.provider === 'pi'
+    raw.provider === 'codex' || raw.provider === 'claude-code' || raw.provider === 'pi' || raw.provider === 'acp'
       ? raw.provider
       : source === 'codex'
         ? 'codex'
@@ -6337,6 +6339,7 @@ function normalizeAgentTaskUpdate(
   const recentActivities = normalizeSubagentRecentActivities(raw.recentActivities);
   return {
     provider,
+    ...(provider === 'acp' ? { reportedActivity: reportedSubagentActivity(raw.reportedActivity) } : {}),
     taskId: taskId ?? parentToolUseId!,
     ...(parentToolUseId ? { parentToolUseId } : {}),
     status,

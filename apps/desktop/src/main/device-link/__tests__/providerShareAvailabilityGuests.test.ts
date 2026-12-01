@@ -64,7 +64,9 @@ it.each([null, 2])('keeps pendingCleanup until deletion is confirmed (next appro
     members = await import('../providerShareAvailabilityGuests');
     members.configureStandbyGuestCleanup(controller => host.purgeControllers(value => value === controller, true));
     expect(members.knownStandbyGuests()).toContain(peer);
+    expect(members.pendingCleanupStandbyGuests()).toEqual([peer]);
     await members.reconcileStandbyGuest(peer, joinedAt);
+    expect(members.pendingCleanupStandbyGuests()).toEqual([]);
     expect(fs.existsSync(home)).toBe(false);
     expect(JSON.parse(fs.readFileSync(index, 'utf8'))).toEqual({});
     expect(JSON.parse(fs.readFileSync(memberFile, 'utf8')).members[peer]).toEqual(joinedAt === null ? undefined : { joinedAt });

@@ -7887,9 +7887,8 @@ describe('server default UI approval receipts', () => {
         snapshot: () => service.snapshot({ discoveryOnly: true }),
         recommendations: publishers => service.recommendations(undefined, publishers),
         detail: pluginId => service.detail(pluginId),
-        install: async (pluginId, options, prompt, assertCurrent, assertScope) => {
-          await service.install(pluginId, options, { consent: { prompt, initiator: 'user' }, assertCurrent, assertScope });
-        },
+        install: (pluginId, options, prompt, assertCurrent, assertScope) =>
+          service.install(pluginId, options, { consent: { prompt, initiator: 'user' }, assertCurrent, assertScope }),
       },
     });
     const invoke = async <T>(action: string, input: Record<string, unknown>): Promise<T> => (await host.invoke('fixture-controller', {

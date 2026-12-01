@@ -33,7 +33,7 @@
       "denied": "Der Zugriff wurde verweigert oder die Fernsteuerung deaktiviert. Erneutes Versuchen umgeht diese Einschränkung nicht.",
       "model": "Der freigegebene Anbieter oder das Modell ist für diese Aufgabe nicht zugelassen.",
       "budget": "Der Anbieter hat ein Nutzungslimit oder ein unzureichendes Kontingent gemeldet. Auch ein anderer Computer kann dasselbe Kontingent nutzen.",
-      "capacity": "Die Kapazität für Aufgaben oder Verbindungen ist erreicht. Schließe ungenutzte Aufgaben oder wähle einen anderen Computer.",
+      "capacity": "Die Aufgaben- oder Verbindungskapazität des freigegebenen Anbieters ist ausgeschöpft. Versuch es später erneut oder wechsle zu einem anderen Anbieter, Modell oder Computer.",
       "unsupported": "Der Ausführungscomputer unterstützt die erforderlichen Funktionen für geteilte Aufgaben nicht.",
       "authorization": "Die Ausführungsberechtigung konnte nicht eingerichtet werden. Dies beweist nicht, dass der Computer offline ist.",
       "history": "Der ursprüngliche Ort der Aufgabe ist nicht nutzbar. Der native Verlauf kann nicht direkt auf einem anderen Computer geöffnet werden.",
@@ -4741,6 +4741,7 @@
         "enableProvider": "Diesen Anbieter aktivieren",
         "icon": "Verbindungssymbol",
         "appearance": "Name und Symbol",
+        "resetName": "Standardnamen wiederherstellen",
         "ownImage": "Bild auswählen",
         "imageError": "Wähle ein PNG-, JPG- oder WebP-Bild unter 10 MB.",
         "connectionIcon": {
@@ -8473,6 +8474,122 @@
         "switch-session-9": {
           "label": "Zu Sitzung 9 wechseln",
           "description": "Zur 9. sichtbaren Sitzung in der Seitenleiste springen"
+        },
+        "command-palette": {
+          "label": "Befehlspalette",
+          "description": "Schnell zu Aufgaben springen oder Befehle ausführen (> für reine Befehle)"
+        },
+        "command-palette-commands": {
+          "label": "Befehl ausführen",
+          "description": "Befehlspalette direkt im Befehlsmodus öffnen"
+        },
+        "search-tasks": {
+          "label": "Aufgaben suchen",
+          "description": "Suchfeld in der Seitenleiste fokussieren"
+        },
+        "toggle-inbox": {
+          "label": "Posteingang umschalten",
+          "description": "Zwischen Aufgaben-Posteingang und vollständiger Aufgabenliste wechseln"
+        },
+        "session-prev": {
+          "label": "Vorherige Aufgabe in Liste",
+          "description": "Zur darüberliegenden Aufgabe in der Seitenleiste wechseln"
+        },
+        "session-next": {
+          "label": "Nächste Aufgabe in Liste",
+          "description": "Zur darunterliegenden Aufgabe in der Seitenleiste wechseln"
+        },
+        "session-next-attention": {
+          "label": "Nächste offene Aufgabe",
+          "description": "Zur nächsten ungelesenen oder wartenden Aufgabe springen"
+        },
+        "shortcut-cheatsheet": {
+          "label": "Tastenkürzel-Übersicht",
+          "description": "Übersicht aller aktiven Tastenkürzel einblenden"
+        },
+        "archive-or-complete-task": {
+          "label": "Aufgabe archivieren / abschließen",
+          "description": "Im Posteingang abschließen, in der normalen Liste archivieren"
+        },
+        "snooze-task": {
+          "label": "Aufgabe zurückstellen",
+          "description": "Erinnerungszeit festlegen und vorübergehend aus dem Posteingang ausblenden"
+        },
+        "edit-task-tags": {
+          "label": "Aufgaben-Tags bearbeiten",
+          "description": "Tag-Editor für die aktuelle Aufgabe öffnen"
+        },
+        "delete-task": {
+          "label": "Aufgabe löschen",
+          "description": "Aktuelle Aufgabe nach Bestätigung löschen"
+        },
+        "toggle-task-pin": {
+          "label": "Aufgabe anheften / lösen",
+          "description": "Aktuelle Aufgabe oben in der Seitenleiste anheften oder lösen"
+        },
+        "rename-task": {
+          "label": "Aufgabe umbenennen",
+          "description": "Titel der aktuellen Aufgabe direkt bearbeiten"
+        },
+        "toggle-task-mute": {
+          "label": "Benachrichtigungen stummschalten",
+          "description": "Benachrichtigungen für die aktuelle Aufgabe umschalten"
+        },
+        "fork-task": {
+          "label": "In neuer Aufgabe fortsetzen",
+          "description": "Eine neue Aufgabe auf Basis der aktuellen erstellen"
+        },
+        "copy-conversation-markdown": {
+          "label": "Verlauf als Markdown kopieren",
+          "description": "Aktuellen Aufgabenverlauf als Markdown kopieren"
+        },
+        "open-task-new-window": {
+          "label": "In neuem Fenster öffnen",
+          "description": "Aktuelle Aufgabe in einem eigenen Fenster öffnen"
+        },
+        "focus-composer": {
+          "label": "Eingabefeld fokussieren",
+          "description": "Tastaturfokus zurück ins Nachrichteneingabefeld setzen"
+        },
+        "open-model-picker": {
+          "label": "Modell wechseln",
+          "description": "Modellauswahl im Eingabefeld öffnen oder schließen"
+        },
+        "toggle-plan-mode": {
+          "label": "Plan-Modus umschalten",
+          "description": "Plan-Modus im aktiven Eingabefeld umschalten"
+        },
+        "toggle-fast-mode": {
+          "label": "Fast-Modus umschalten",
+          "description": "Fast-Modus im aktiven Eingabefeld umschalten"
+        },
+        "increase-reasoning-effort": {
+          "label": "Denktiefe erhöhen",
+          "description": "Reasoning-Stufe im aktiven Eingabefeld erhöhen"
+        },
+        "decrease-reasoning-effort": {
+          "label": "Denktiefe verringern",
+          "description": "Reasoning-Stufe im aktiven Eingabefeld verringern"
+        },
+        "toggle-right-sidebar": {
+          "label": "Rechte Seitenleiste umschalten",
+          "description": "Rechtes Werkzeugpanel ein- oder ausblenden"
+        },
+        "toggle-review-tab": {
+          "label": "Review-Panel umschalten",
+          "description": "Git-Diff-Review in der rechten Seitenleiste öffnen oder schließen"
+        },
+        "open-file-browser": {
+          "label": "Dateibrowser umschalten",
+          "description": "Zwischen Aufgabenansicht und Arbeitsbereich-Dateibrowser wechseln"
+        },
+        "switch-split-pane": {
+          "label": "Geteilten Bereich wechseln",
+          "description": "Bei geteilter Ansicht zum nächsten Bereich wechseln"
+        },
+        "open-browser-tab": {
+          "label": "Browser-Tab öffnen",
+          "description": "Neuen Tab im integrierten Browser der rechten Seitenleiste öffnen"
         }
       },
       "none": "Nicht festgelegt",
@@ -8728,6 +8845,62 @@
             "unavailable": "Dieser Computer kann noch keinen Controller auslesen."
           }
         }
+      },
+      "subtitle": "Auf ein Tastenkürzel klicken, um eine neue Tastenkombination aufzunehmen.",
+      "subtitleWithCheatSheet": "Auf ein Tastenkürzel klicken, um es zu ändern. Mit {{shortcut}} öffnest du jederzeit die Übersicht.",
+      "searchPlaceholder": "Nach Name, Beschreibung oder Taste suchen…",
+      "clickToSet": "Klicken zum Festlegen",
+      "clickToEdit": "Klicken zum Ändern",
+      "emptyFilter": "Keine Tastenkürzel entsprechen der Suche oder dem Filter.",
+      "badges": {
+        "global": "Global",
+        "systemConvention": "Systemstandard"
+      },
+      "filter": {
+        "all": "Alle",
+        "customized": "Angepasst",
+        "customizedWithCount": "Angepasst ({{count}})",
+        "unset": "Nicht festgelegt",
+        "aria": "Tastenkürzel filtern"
+      },
+      "groups": {
+        "navigation": "Navigation & Befehlspalette",
+        "task": "Aufgabenaktionen",
+        "composer": "Eingabefeld & Modell",
+        "workspace": "Arbeitsbereich & Bereiche",
+        "document": "Dokumente & Bearbeitung",
+        "browser": "Integrierter Browser"
+      },
+      "conflictBar": {
+        "message": "„{{combo}}“ ist bereits „{{name}}“ zugewiesen.",
+        "shortMessage": "Belegt durch {{name}}",
+        "replace": "Zuweisung ersetzen",
+        "rerecord": "Neu aufnehmen"
+      },
+      "yielded": {
+        "shortcut": "Standardtaste wich deiner bestehenden Belegung „{{name}}“. Zum Zuweisen klicken.",
+        "voice": "Standardtaste wich deinem Spracheingabe-Kürzel. Zum Zuweisen klicken."
+      },
+      "quickSwitchRange": {
+        "label": "Schnellwechsel zu sichtbaren Aufgaben 1–9",
+        "description": "Mod-Taste halten für Nummern in der Seitenleiste; aufklappen zum Anpassen",
+        "slot": "Aufgabe {{index}}"
+      },
+      "compatibility": {
+        "title": "Terminal & zugehörige Eingaben",
+        "goToSettings": "Einstellungen öffnen",
+        "terminalPreferCtrl": {
+          "label": "Ctrl-Kürzel im integrierten Terminal bevorzugen",
+          "description": "Behält Shell-, Vim- und Tmux-Tasten (Ctrl+B, C, E, K, N, F, R) im Terminal; nur Ctrl+` bleibt zum Verlassen aktiv."
+        },
+        "voiceInput": {
+          "label": "Spracheingabe-Tastenkürzel",
+          "description": "Tastenkürzel für Spracheingabe in den Spracheingabe-Einstellungen anpassen"
+        },
+        "messageSend": {
+          "label": "Tastenkürzel zum Senden",
+          "description": "In den allgemeinen Einstellungen zwischen Enter und Mod+Enter wählen"
+        }
       }
     },
     "ghosts": {
@@ -8737,7 +8910,6 @@
         "search": "Plugins suchen",
         "clearSearch": "Plugin-Suche leeren",
         "secondaryTabsAria": "Bereiche der Plugin-Seite",
-        "overviewTab": "Übersicht",
         "addPlugin": "Plugin hinzufügen",
         "addPluginAria": "Optionen zum Hinzufügen von Plugins",
         "githubInstall": {
@@ -9021,6 +9193,60 @@
         "cancel": "Abbrechen"
       },
       "installConsent": {
+        "purposeTitle": "Was dieses Plugin kann",
+        "risksTitle": "Risikoreiche Berechtigungen und ihre Folgen",
+        "retainedRisks": "Nach der Aktualisierung beibehaltene risikoreiche Berechtigungen",
+        "noPurpose": "Der Autor hat den Zweck dieses Plugins nicht beschrieben.",
+        "changedSummary": "Hinzugefügt oder geändert",
+        "removedSummary": "Entfernt",
+        "summaryMore": "{{items}} und {{remaining}} weitere",
+        "changedRisks": "Neue oder geänderte Risiken in diesem Update",
+        "riskScopeExpanded": "Dieses Risiko bestand bereits. Das Update ändert, welche Berechtigungen es auslösen können.",
+        "runInBackground": "Nach dem Aktivieren automatisch im Hintergrund starten",
+        "runTaskCommands": "Befehle in Aufgaben ausführen",
+        "runRemoteCommands": "Befehle auf verbundenen Geräten ausführen",
+        "riskOutcomes": {
+          "localProgram": "Dateien ändern oder löschen, auf die du Zugriff hast",
+          "taskControl": "Aufgaben löschen oder ihre Berechtigungen lockern",
+          "safetySettings": "Sicherungs-Snapshots für Dateien ausschalten"
+        },
+        "riskConsequences": {
+          "localProgram": "Programme können mit deinem Systemkonto auf das Internet zugreifen oder andere Programme starten.",
+          "residentProgram": "Das Hintergrundprogramm startet automatisch, sobald du das Plugin aktivierst, auch wenn du sein Fenster nicht öffnest.",
+          "residentProgramAdded": "Das Plugin konnte bereits Programme auf diesem Gerät ausführen. Sein Hintergrundprogramm startet nun bei der Aktivierung automatisch, auch wenn du sein Fenster nicht öffnest.",
+          "residentProgramRetained": "Das vorhandene Hintergrundprogramm startet bei der Aktivierung weiterhin automatisch, auch wenn du sein Fenster nicht öffnest.",
+          "taskEngine": "Wenn du die vom Plugin bereitgestellte Engine für Aufgaben auswählst, kann sie selbstständig Befehle ausführen und Projektdateien überschreiben.",
+          "remoteCommands": "Das Plugin kann über deine eingerichteten SSH-Verbindungen Befehle ausführen. Diese Befehle können auf dem anderen Rechner Dateien ändern oder löschen und Dienste starten oder stoppen.",
+          "computerControl": "Das Plugin kann für dich klicken und tippen. So kann es Einstellungen von Apps ändern, Formulare absenden oder Inhalte löschen.",
+          "browserNativeProgram": "Die Browser-Erweiterung kann ein mit dem Plugin geliefertes Programm starten.",
+          "browserExtensionConnection": "Verbinde die Erweiterung zuerst und wähle „Mein Browser“, um sie zu verwenden.",
+          "browserControl": "Sobald Cindy deinen Browser verwendet, kann es mit deinen angemeldeten Konten Inhalte veröffentlichen, Website-Einstellungen ändern oder Daten löschen.",
+          "userFiles": "Nach der Auswahl eines Ordners kann das Plugin darin Dateien und Unterordner überschreiben oder löschen, ohne dich jedes Mal zu fragen.",
+          "taskControl": "Mit gelockerten Berechtigungen kann eine Aufgabe Aktionen ausführen, die zuvor deine Bestätigung brauchten.",
+          "automationControl": "Das Plugin kann Automatisierungen ändern oder starten, die in deiner Abwesenheit laufen. Sie können gemäß ihren Berechtigungen Dateien ändern, verbundene Dienste nutzen und Modellkontingent verbrauchen.",
+          "safetySettings": "Wenn eine Aufgabe eine Datei überschreibt, fehlt Cindy möglicherweise ein Snapshot zur Wiederherstellung.",
+          "unrestrictedTasks": "Das Plugin kann eigenständig Aufgaben mit Vollzugriff erstellen. Diese Aufgaben können Befehle ausführen und Dateien ändern oder löschen, ohne dich bei jeder Aktion zu fragen.",
+          "nativeCredentials": "Das Programm kann auch deine gespeicherten Zugangsdaten ({{names}}) lesen, speichern oder weitergeben."
+        },
+        "permissionGroups": {
+          "deviceAndFiles": "Gerät und Dateien",
+          "accountsAndNetwork": "Konten und Netzwerk",
+          "tasksAndModels": "Aufgaben und KI",
+          "codeAndBackground": "Code und Hintergrundaktivität",
+          "interfaceAndNotifications": "Oberfläche und Benachrichtigungen"
+        },
+        "allEngines": "Alle unterstützten Engines",
+        "promptFragmentScope": "{{id}} · Reihenfolge {{order}} · {{engines}}",
+        "valueSeparator": ", ",
+        "routineEventsLabel": "Auslöser für Automatisierungen bereitstellen",
+        "routineEventsConsentDetail": "Automatisierungen können Ereignisse dieses Plugins nutzen, wenn du eines als Auslöser auswählst.",
+        "connectedAccount": "Ein Konto bei {{name}} verbinden oder verwenden ({{host}})",
+        "taskFilesAccess": "Plugin-Dateien verwalten und während eines Aufrufs auf den Aufgabenordner zugreifen",
+        "taskFilesAccessDetail": "Das Plugin kann eigene Dateien lesen, auflisten, schreiben und löschen. Während eines KI-Aufrufs kann es auch den Aufgabenordner lesen, auflisten und überwachen. Zum Schreiben oder Löschen im Aufgabenordner ist eine Aufgabenberechtigung erforderlich. Die Überwachung endet mit dem Aufruf.",
+        "runPluginCode": "Plugin-Code ausführen",
+        "toolWithoutConfirmation": "KI darf einige Plugin-Tools ohne Bestätigung verwenden",
+        "browserRunsLocalProgram": "Ein lokales Programm über den Browser starten",
+        "runLocalProgram": "Ein Programm auf diesem Gerät ausführen",
         "installTitle": "Plugin „{{name}}“ installieren?",
         "updateTitle": "Plugin „{{name}}“ aktualisieren?",
         "installMeta": "Version {{version}} · {{source}}",
@@ -9294,6 +9520,7 @@
         "uiHost": "Oberflächen und Host-Aktionen in Cindy bereitstellen",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "viewScope": "Plugin-Seite anzeigen ({{scope}})",
           "view": "{{scope}} Seite mit „{{name}}“ anzeigen",
           "resource": "{{kind}}-Ressource „{{name}}“ verwenden",
           "contribution": "{{kind}} in {{position}} anzeigen",
@@ -9743,8 +9970,6 @@
         "skip": "Überspringen"
       },
       "publish": {
-        "section": "Meine Veröffentlichungen",
-        "action": "Plugin veröffentlichen…",
         "confirmTitle": "{{name}} veröffentlichen",
         "confirmDescription": "Nach deiner Bestätigung wird das Paket in die aktuelle Organisation hochgeladen.",
         "org": "Organisation",
@@ -9753,33 +9978,25 @@
         "size": "Größe",
         "confirm": "Veröffentlichen",
         "cancel": "Abbrechen",
-        "disabled": "Diese Organisation erlaubt Mitgliedern keine Veröffentlichungen. Wende dich an einen Admin.",
-        "loadFailed": "Deine Veröffentlichungen konnten nicht geladen werden",
-        "startFailed": "Veröffentlichung konnte nicht gestartet werden",
-        "empty": "Noch keine Veröffentlichungen",
-        "unknownPlugin": "Plugin",
-        "uploading": "Wird veröffentlicht",
-        "badge": {
-          "validating": "Wird geprüft",
-          "processing": "Wird verarbeitet",
-          "pending": "Prüfung ausstehend",
-          "approved": "Veröffentlicht",
-          "rejected": "Abgelehnt",
-          "failed": "Fehlgeschlagen",
-          "expired": "Abgelaufen"
+        "denied": {
+          "title": "Dieses Plugin kann nicht veröffentlicht werden",
+          "forbidden": "Das Veröffentlichen durch Mitglieder ist in deiner Organisation deaktiviert, oder dir fehlt die Berechtigung. Wende dich an einen Admin.",
+          "archived": "Dieses Plugin ist archiviert und kann keine neuen Versionen erhalten.",
+          "commonManaged": "Dieses Plugin wird von deinen Admins verwaltet und kann hier nicht veröffentlicht oder geändert werden.",
+          "repositoryManaged": "Dieses Plugin wird aus seinem Code-Repository veröffentlicht. Veröffentliche neue Versionen dort."
         },
-        "stage": {
-          "confirming": "Warten auf Bestätigung",
-          "hashing": "Datei wird geprüft",
-          "preparing": "Upload wird erstellt",
-          "uploading": "Wird hochgeladen",
-          "committing": "Wird eingereicht",
-          "processing": "Wird verarbeitet",
-          "succeeded": "Abgeschlossen",
-          "failed": "Fehlgeschlagen",
-          "expired": "Abgelaufen",
-          "cancelled": "Abgebrochen",
-          "cancelledTracking": "Überwachung beendet. Der Server verarbeitet weiterhin."
+        "progress": {
+          "title": "Veröffentlichungen für die Team-Freigabe",
+          "dismiss": "Dieses Ergebnis ausblenden",
+          "publishing": "{{name}} wird veröffentlicht…",
+          "uploading": "{{name}} wird hochgeladen · {{percent}} %",
+          "submitted": "{{name}} {{version}} wurde zur Prüfung eingereicht",
+          "published": "{{name}} {{version}} wurde veröffentlicht",
+          "failed": "{{name}} konnte nicht veröffentlicht werden. Versuche es später erneut.",
+          "networkUnreachable": "{{name}} konnte nicht veröffentlicht werden: keine Netzwerkverbindung. Du kannst es erneut versuchen.",
+          "versionExists": "{{name}} {{version}}: Diese Version wurde bereits eingereicht. Ändere die Versionsnummer und installiere das aktualisierte Plugin, bevor du es erneut zur Prüfung einreichst.",
+          "notAllowed": "{{name}} wurde nicht veröffentlicht: Dieses Plugin kann derzeit nicht veröffentlicht werden",
+          "expired": "Der Upload von {{name}} ist abgelaufen. Veröffentliche es erneut."
         }
       },
       "retirement": {
@@ -9938,7 +10155,8 @@
           "superseded": "Durch eine spätere Einreichung ersetzt",
           "legacy_unverified": "Frühere Revision nicht verfügbar",
           "current": "Ergebnis unbestätigt",
-          "cancelled": "Abgebrochen"
+          "cancelled": "Abgebrochen",
+          "failed": "Upload fehlgeschlagen"
         },
         "reason": "Grund",
         "rejectionReason": "Ablehnungsgrund",
@@ -10014,7 +10232,15 @@
           "RELEASE_NOTES_REQUIRED": "Nicht zur Prüfung eingereicht: Vervollständige ghost.json.releaseNotes im Plugin-Quellcode, installiere das aktualisierte Plugin und reiche es dann zur Prüfung ein.",
           "VERSION_ALREADY_SUBMITTED": "Diese Version wurde bereits eingereicht. Ändere die Versionsnummer und installiere das aktualisierte Plugin, bevor du es erneut zur Prüfung einreichst.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Eine andere Version wird gerade geprüft. Sieh dir diese Prüfung zuerst an oder brich sie ab.",
-          "CONTRIBUTION_PACKAGE_CHANGED": "Das installierte Plugin hat sich seit der Anzeige der Zusammenfassung geändert. Aktualisiere die Ansicht und prüfe es erneut."
+          "CONTRIBUTION_PACKAGE_CHANGED": "Das installierte Plugin hat sich seit der Anzeige der Zusammenfassung geändert. Aktualisiere die Ansicht und prüfe es erneut.",
+          "PLUGIN_DISABLED_BY_ADMIN": "Von einem Admin zurückgezogen. Nur ein Admin kann es wieder veröffentlichen.",
+          "PLUGIN_REVIEW_REQUIRED": "Es gibt noch keine geprüfte Version, daher kann es nicht veröffentlicht werden.",
+          "PLUGIN_REVIEW_FINAL": "Diese Version wurde bereits geprüft, die Prüfung kann nicht abgebrochen werden.",
+          "PLUGIN_REVIEW_STATE_CHANGED": "Der Prüfstatus hat sich geändert. Aktualisiere und versuche es erneut.",
+          "PLUGIN_AUDIENCE_VALIDATION_UNAVAILABLE": "Die Sichtbarkeit kann gerade nicht geprüft werden. Versuche es später erneut.",
+          "PLUGIN_MEMBER_LOOKUP_UNAVAILABLE": "Das Mitglied kann gerade nicht bestätigt werden. Versuche es später erneut.",
+          "PLUGIN_MAINTAINER_EXISTS": "Dieses Mitglied ist bereits Betreuer.",
+          "COMMON_PLUGIN_MANAGED": "Dieses Plugin wird von deinen Admins verwaltet und kann hier nicht veröffentlicht oder geändert werden."
         },
         "installForAccount": "Die ursprünglich ausgewählte Plugin-Installation wurde nicht gefunden. Wähle das Plugin im aktuellen Konto erneut aus und prüfe es, bevor du es zur Prüfung einreichst.",
         "releaseSha": "SHA-256 des Release-Pakets",
@@ -10031,7 +10257,9 @@
           "approvalRequired": "Die Plugin-Berechtigungen wurden noch nicht freigegeben. Schließe zuerst die Berechtigungsprüfung in diesen Details ab.",
           "installationUnavailable": "Diese Plugin-Installation ist nicht verfügbar. Öffne die ursprünglichen Plugin-Details erneut.",
           "sourceUnverified": "Die Installationsquelle dieses Plugins konnte nicht verifiziert werden. Öffne ein lokal installiertes Plugin, das du entwickelt hast.",
-          "publishingPermissionRequired": "Dieses Konto hat keine Berechtigung, dieses Plugin einzureichen."
+          "publishingPermissionRequired": "Dieses Konto hat keine Berechtigung, dieses Plugin einzureichen.",
+          "teamReviewing": "Diese Version wird geprüft",
+          "teamOtherReviewing": "{{version}} wird geprüft"
         },
         "intro": "Verwalte Releases, Updates und Prüfungen für Plugins auf dem öffentlichen Marktplatz",
         "pluginColumn": "Plugin",
@@ -10062,7 +10290,45 @@
         "cancelReviewCompleted": "Prüfung abgebrochen. Die aktuell gelistete Version bleibt unverändert.",
         "cancelReviewAlreadyFinal": "Die Prüfung war bereits abgeschlossen und wurde daher nicht abgebrochen. Das tatsächliche Ergebnis wird unten angezeigt.",
         "submitFailed": "Einreichung fehlgeschlagen",
-        "viewDetails": "Details ansehen"
+        "viewDetails": "Details ansehen",
+        "publishTo": "Veröffentlichen in",
+        "pluginList": "Plugins",
+        "target": {
+          "team": "Im Team geteilt",
+          "teamHint": "Mitglieder von {{org}} können es installieren",
+          "publicHint": "Alle Cindy-Nutzer können es installieren",
+          "public": "Öffentlicher Marktplatz"
+        },
+        "next": "Weiter",
+        "teamStartFailed": "Veröffentlichung konnte nicht gestartet werden. Versuche es später erneut.",
+        "team": {
+          "delist": "Zurückziehen",
+          "list": "Veröffentlichen",
+          "delistTitle": "„{{name}}“ auslisten?",
+          "delistDescription": "Mitglieder sehen dieses Plugin nicht mehr und können es nicht neu installieren. Bestehende Installationen funktionieren weiter, erhalten aber keine Updates mehr. Du kannst es später wieder listen.",
+          "delistedVersion": "Ausgelistet · {{version}}",
+          "delistedByAdminVersion": "Ausgelistet · {{version}}. Ein Administrator hat es ausgelistet; nur ein Administrator kann es wieder listen.",
+          "listTitle": "Plugin veröffentlichen",
+          "listDescription": "Dieses Plugin veröffentlichen? Danach können Mitglieder, die die Nutzungsrichtlinie zulässt, es verwenden.",
+          "edit": "Bearbeiten",
+          "localDevelopment": "{{version}} · Lokale Entwicklung",
+          "save": "Speichern",
+          "editAudienceTitle": "Sichtbarkeit bearbeiten",
+          "saveImpact": "Nach dem Speichern kann {{audience}} es installieren. Mitglieder außerhalb behalten das installierte Plugin, erhalten aber keine Updates mehr.",
+          "audienceChangedElsewhere": "Die Sichtbarkeit wurde an anderer Stelle geändert und zeigt jetzt den neuesten Stand. Bitte prüfe sie erneut.",
+          "maintainers": "Betreuer",
+          "self": " (du)",
+          "addMaintainer": "Betreuer hinzufügen",
+          "add": "Hinzufügen",
+          "searchMaintainer": "Mitglieder oder Abteilungen suchen",
+          "removeMaintainer": "Entfernen",
+          "removeMaintainerTitle": "Betreuer {{name}} entfernen?",
+          "removeMaintainerDescription": "Du kannst die Person später wieder hinzufügen.",
+          "role": {
+            "creator": "Ersteller",
+            "maintainer": "Betreuer"
+          }
+        }
       },
       "fileTransfer": {
         "reading": "Dateien werden gelesen",
@@ -10071,6 +10337,61 @@
         "importing": "Dateien werden importiert",
         "finished": "Dateivorgang abgeschlossen",
         "importFinished": "Dateiimport abgeschlossen"
+      },
+      "audience": {
+        "title": "Sichtbarkeit",
+        "all": "Alle Mitglieder",
+        "allMembersOf": "Alle Mitglieder von {{org}}",
+        "specified": "Bestimmte Abteilungen und Mitglieder",
+        "choose": "Abteilungen oder Mitglieder wählen",
+        "add": "Hinzufügen",
+        "keepCurrent": "Aktuelle Sichtbarkeit beibehalten",
+        "requireOne": "Wähle mindestens eine Abteilung oder ein Mitglied",
+        "tooMany": "{{kind}}: höchstens {{max}}, {{count}} ausgewählt. Entferne zuerst einige.",
+        "notFound": "Nicht gefunden",
+        "ambiguous": "Mehrere Personen haben diesen Namen. Wähle in der Auswahl.",
+        "unresolvedLabel": "Nicht zugeordnete Namen",
+        "selectedLabel": "Ausgewählter Bereich",
+        "roleLabels": {
+          "owner": "Inhaber",
+          "admin": "Admin",
+          "finance": "Finanzen",
+          "department_manager": "Abteilungsadmin",
+          "member": "Mitglied"
+        },
+        "picker": {
+          "title": "Sichtbarkeit wählen",
+          "search": "Abteilungen, Mitgliedernamen oder E-Mails suchen",
+          "departments": "Abteilungen",
+          "members": "Mitglieder",
+          "emails": "E-Mail-Adressen",
+          "roles": "Rollen",
+          "included": "Enthalten",
+          "loadMore": "Mehr laden",
+          "retry": "Erneut versuchen",
+          "loading": "Wird geladen…",
+          "loadFailed": "Laden fehlgeschlagen",
+          "noMembers": "Keine passenden Mitglieder",
+          "addEmail": "Per E-Mail hinzufügen: {{email}}",
+          "selected": "{{count}} ausgewählt",
+          "clear": "Leeren",
+          "noneSelected": "Noch nichts ausgewählt",
+          "remove": "{{name}} entfernen",
+          "unknownDepartment": "Entfernte Abteilung",
+          "memberId": "Mitglied {{id}}",
+          "searchMembersOnly": "Mitglieder nach Name oder E-Mail suchen",
+          "expand": "{{name}} aufklappen",
+          "collapse": "{{name}} zuklappen",
+          "cancel": "Abbrechen",
+          "done": "Fertig",
+          "confirm": "Auswahl übernehmen"
+        },
+        "namesMore": "{{names}} und insgesamt {{count}}",
+        "separator": ", ",
+        "blocked": "Mit der gewünschten Sichtbarkeit kann nicht veröffentlicht werden",
+        "blockedLocked": "Du kannst die Sichtbarkeit dieses Plugins nicht ändern, oder sie konnte gerade nicht gelesen werden. Brich ab und veröffentliche ohne Angabe, oder bitte den Autor des Plugins, sie zu ändern.",
+        "blockedLegacyRoles": "Die aktuelle Sichtbarkeit dieses Plugins enthält veraltete Rollenbedingungen und kann beim Veröffentlichen nicht geändert werden. Brich ab und veröffentliche ohne Angabe, und ändere sie danach in den Plugin-Details.",
+        "legacyRolesNote": "Die aktuelle Sichtbarkeit enthält veraltete Rollenbedingungen. Ändere sie nach dem Veröffentlichen in den Plugin-Details."
       }
     },
     "mcp": {
@@ -11050,7 +11371,7 @@
       "settings": "Einstellungen",
       "resourceUsage": "Aktivitätsmonitor",
       "help": "Hilfe",
-      "issues": "Issues",
+      "issues": "Problem melden",
       "checkForUpdates": "Nach Updates suchen"
     },
     "updateCheckToast": {
@@ -11952,6 +12273,7 @@
       "scanToOpen": "Scanne den Code, um die Cindy-App zu öffnen, und melde dich mit demselben Konto an",
       "scanAnother": "Weiteres Gerät scannen",
       "scanAnotherHint": "Cindy auf einem anderen Smartphone öffnen",
+      "scanAnotherToLogin": "Auf weiterem Gerät anmelden",
       "myDevices": "Meine Geräte",
       "deviceOffline": "Offline",
       "allowControl": "Geräten mit demselben Konto die Steuerung dieses Computers erlauben",
@@ -12961,6 +13283,8 @@
         "inviteLink": "Einladungslink",
         "pasteLink": "Einladungslink einfügen…",
         "invitedBy": "Eingeladen von {{name}}",
+        "publicGroup": "Öffentliche Gruppe: Jeder mit diesem Link kann beitreten",
+        "publicAddressHint": "Das ist der öffentliche Link der Gruppe. Alle Mitglieder teilen denselben.",
         "copyLink": "Einladungslink kopieren",
         "copied": "Einladungslink kopiert",
         "createLink": "Einladungslink erstellen",
@@ -13893,6 +14217,13 @@
       "toggle": "„{{name}}“ einschalten",
       "manage": "Unter Automatisierungen verwalten",
       "create": "Unter Automatisierungen erstellen"
+    },
+    "wallpaper": {
+      "title": "Hintergrundbild",
+      "description": "Gilt für die gesamte App, während dieser Freund geöffnet ist. Folgt dem App-Hintergrundbild, sofern nicht individuell festgelegt.",
+      "aria": "Auswahl des Hintergrundbilds für den Freund",
+      "followApp": "Wie App",
+      "followAppHint": "Folgt derzeit dem App-Hintergrundbild: {{name}}"
     }
   },
   "common": {
@@ -13979,7 +14310,7 @@
           "queuedNoticePosition": "⏳ Die vorherige Runde läuft noch. Diese Nachricht ist Nr. {{position}} in der Warteschlange und geht der Reihe nach an den Agent. Zum sofortigen Stoppen sende `!stop`.",
           "stopDoneDropped_one": "⏹ Die aktuelle Ausführung ist gestoppt, und die wartende Nachricht wurde ebenfalls verworfen. Die Sitzung bleibt erhalten – schick einfach eine neue Anweisung, wenn du weitermachen willst.",
           "stopDoneDropped_other": "⏹ Die aktuelle Ausführung ist gestoppt, und die {{count}} Nachrichten in der Warteschlange wurden ebenfalls verworfen. Die Sitzung bleibt erhalten – schick einfach eine neue Anweisung, wenn du weitermachen willst.",
-          "stopDone": "⏹ Die aktuelle Ausführung ist gestoppt. Die Sitzung bleibt erhalten – schick einfach eine neue Anweisung, wenn du weitermachen willst.",
+          "stopDone": "⏹ Die aktuelle Ausführung wurde gestoppt. Die Sitzung bleibt bestehen — sende jederzeit eine neue Anweisung, um weiterzumachen.",
           "stopIdle": "🤷 Gerade läuft nichts, `!stop` ging also ins Leere. Sag Bescheid, wenn es etwas zu stoppen gibt.",
           "scheduledTaskHeader": "🤖 Automatisierung",
           "scheduledTaskHeaderNamed": "🤖 Automatisierung „{{name}}“",
@@ -14007,7 +14338,7 @@
             "resolvedDeny": "❌ Abgelehnt"
           },
           "ask": {
-            "noOptionsHint": "_(Für diese Frage gibt es keine vorgegebenen Optionen – antworte mir einfach per Text.)_",
+            "noOptionsHint": "_(Für diese Frage gibt es keine vorgegebenen Optionen — antworte mir einfach mit Text.)_",
             "resolved": "✅ Ausgewählt: {{option}}"
           },
           "plan": {
@@ -14022,8 +14353,8 @@
             "currentLine": "**Aktuell**: {{label}}\n_{{description}}_",
             "currentLineWithEffort": "**Aktuell**: {{label}} · Denkintensität `{{effort}}`\n_{{description}}_",
             "hint": "Wähle unten aus, um zu wechseln. Ich führe das gewählte Modell automatisch mit der höchsten Denkintensität aus.",
-            "resolved": "✅ Gewechselt zu {{label}}",
-            "resolvedWithEffort": "✅ Gewechselt zu {{label}} (Denkintensität: {{effort}})",
+            "resolved": "✅ Zu {{label}} gewechselt",
+            "resolvedWithEffort": "✅ Zu {{label}} gewechselt (Denkintensität: {{effort}})",
             "failed": "❌ Modell konnte nicht gewechselt werden: {{reason}}"
           },
           "permissionMode": {
@@ -14215,13 +14546,13 @@
           },
           "ask": {
             "noOptionsHint": "_(Für diese Frage gibt es keine vorgegebenen Optionen — antworte mir einfach mit Text.)_",
-            "resolved": "✅ Gewählt: {{option}}"
+            "resolved": "✅ Ausgewählt: {{option}}"
           },
           "plan": {
             "title": "📋 So würde ich vorgehen",
             "btnApprove": "✅ Los geht’s",
             "btnReject": "❌ Moment",
-            "resolvedApproved": "✅ Genehmigt, ich lege los",
+            "resolvedApproved": "✅ Freigegeben – los geht's",
             "resolvedRejected": "❌ Pausiert"
           },
           "model": {
@@ -14243,7 +14574,7 @@
             "fullAccessConfirmBody": "Vollzugriff deaktiviert die Arbeitsbereich-Sandbox und überspringt routinemäßige Genehmigungen. Cindy kann dann ohne Rückfrage Dateien außerhalb des Arbeitsbereichs ändern und Netzwerkbefehle ausführen; integrierte risikoreiche Vorgänge erfordern weiterhin eine Bestätigung.",
             "btnConfirmFullAccess": "Vollzugriff aktivieren",
             "btnCancelFullAccess": "Aktuelle Berechtigungen behalten",
-            "fullAccessCancelled": "Abgebrochen, aktuelle Berechtigungen bleiben bestehen"
+            "fullAccessCancelled": "Abgebrochen – aktuelle Berechtigungen bleiben"
           },
           "project": {
             "title": "📂 Projektordner wechseln",
@@ -14261,7 +14592,7 @@
           "control": {
             "title": "🎮 Projekt wählen",
             "emptyBody": "_Noch kein Projekt zum Übernehmen. Öffne oder erstelle am Desktop eine Sitzung und komm dann wieder._",
-            "hint": "Tippe auf ein Projekt, um weiterzugehen; tippe auf 🚪 Beenden, um abzubrechen",
+            "hint": "Tippe auf ein Projekt, um weiterzumachen; 🚪 Beenden bricht ab",
             "attachedSwitchHint": "🎮 Aktuell übernommen: **{{title}}**\nWähle eine andere Sitzung, um direkt umzusteigen; tippe auf 🚪 Beenden, um alles so zu lassen",
             "btnExit": "🚪 Beenden",
             "resolvedExit": "🚪 Bin raus. Wenn du wieder fernsteuern willst, sende /ctr",
@@ -14532,7 +14863,7 @@
             "fullAccessConfirmTitle": "⚠️ Vollzugriff aktivieren?",
             "fullAccessConfirmBody": "Vollzugriff schaltet die Sandbox des Arbeitsbereichs ab und überspringt die üblichen Freigaben. Cindy kann dann Dateien außerhalb des Arbeitsbereichs ändern und Befehle mit Netzwerkzugriff ausführen; eingebaute Hochrisiko-Aktionen erfordern weiterhin eine Bestätigung.",
             "btnConfirmFullAccess": "Vollzugriff aktivieren",
-            "btnCancelFullAccess": "Berechtigungen behalten",
+            "btnCancelFullAccess": "Aktuelle Berechtigungen behalten",
             "fullAccessCancelled": "Abgebrochen. Die aktuellen Berechtigungen bleiben bestehen"
           },
           "control": {
@@ -14663,8 +14994,8 @@
             }
           },
           "plan": {
-            "title": "📋 Mein Plan",
-            "btnApprove": "✅ Leg los",
+            "title": "📋 So würde ich vorgehen",
+            "btnApprove": "✅ Los geht’s",
             "btnReject": "❌ Moment",
             "resolvedApproved": "✅ Freigegeben – los geht's",
             "resolvedRejected": "❌ Pausiert"
@@ -14687,7 +15018,7 @@
             "fullAccessConfirmTitle": "⚠️ Vollzugriff aktivieren?",
             "fullAccessConfirmBody": "Vollzugriff deaktiviert die Sandbox des Arbeitsbereichs und überspringt die üblichen Freigaben. Cindy kann ohne Nachfrage Dateien außerhalb des Arbeitsbereichs ändern und Befehle mit Netzwerkzugriff ausführen; integrierte Hochrisiko-Aktionen erfordern weiterhin eine Bestätigung.",
             "btnConfirmFullAccess": "Vollzugriff aktivieren",
-            "btnCancelFullAccess": "Berechtigungen behalten",
+            "btnCancelFullAccess": "Aktuelle Berechtigungen behalten",
             "fullAccessCancelled": "Abgebrochen – aktuelle Berechtigungen bleiben"
           },
           "permissionModeFix": {
@@ -14711,7 +15042,7 @@
             "dialogueName": "Chat (verwalteter Ordner)"
           },
           "control": {
-            "title": "🎮 Wähle ein Projekt",
+            "title": "🎮 Projekt wählen",
             "emptyBody": "_Noch keine Projekte zum Steuern~ Öffne oder erstelle eine Sitzung in der Desktop-App und komm dann wieder_",
             "hint": "Tippe auf ein Projekt, um weiterzumachen; 🚪 Beenden bricht ab",
             "attachedSwitchHint": "🎮 Aktuell gesteuert: **{{title}}**\nWähle eine andere Sitzung, um direkt zu wechseln; 🚪 Beenden lässt alles, wie es ist",
@@ -14767,7 +15098,7 @@
           "unknownCommand": "Den Befehl `{{cmd}}` kenne ich nicht 🤔\nDiese Befehle verstehe ich: /new, /model, /permission, /ctr, /exctr, /help",
           "detachedBySlash": "🚪 Übernahme beendet – wir sind zurück in unserem WeChat-Privatchat. Wenn du die Desktop-App wieder fernsteuern willst, sende /ctr",
           "detachedByRevoke": "⚠️ Du hast die Übernahme in der Desktop-App zurückgenommen. Weitere Nachrichten landen wieder in unserem WeChat-Privatchat.",
-          "notAttached": "🤷 Du steuerst gerade keine Sitzung, /exctr hat also nichts zu tun."
+          "notAttached": "🤷 Du hast gerade keine Sitzung übernommen, /exctr hat also nichts zu tun."
         },
         "agent": {
           "completedNoText": "✅ Fertig (der Agent hat diesmal nichts gesagt)",
@@ -14819,7 +15150,7 @@
           },
           "plan": {
             "title": "📋 So würde ich vorgehen",
-            "btnApprove": "✅ Los geht's",
+            "btnApprove": "✅ Los geht’s",
             "btnReject": "❌ Warte",
             "resolvedApproved": "✅ Genehmigt, es geht los",
             "resolvedRejected": "❌ Pausiert"
@@ -14831,14 +15162,14 @@
             "hint": "Tippe unten, um zu wechseln. Ich nutze für das gewählte Modell automatisch die höchste Denkintensität",
             "resolved": "✅ Zu {{label}} gewechselt",
             "resolvedWithEffort": "✅ Zu {{label}} gewechselt (Denkintensität: {{effort}})",
-            "failed": "❌ Modell konnte nicht gewechselt werden: {{reason}}"
+            "failed": "❌ Modellwechsel fehlgeschlagen: {{reason}}"
           },
           "permissionMode": {
             "title": "🛡️ Berechtigungsmodus anpassen",
             "currentLine": "**Aktuell**: {{label}}\n_{{description}}_",
             "hint": "Tippe unten, um zu wechseln. auto = Routineaktionen erlaubt, heikle Aktionen per Karte bestätigen; bypass = alles erlauben; ask/default/plan/acceptEdits = Freigabe per Karte",
             "resolved": "✅ Berechtigungsmodus auf {{label}} umgestellt",
-            "failed": "❌ Berechtigungsmodus konnte nicht umgestellt werden: {{reason}}",
+            "failed": "❌ Berechtigungsmodus konnte nicht gewechselt werden: {{reason}}",
             "fullAccessConfirmTitle": "⚠️ Vollzugriff aktivieren?",
             "fullAccessConfirmBody": "Vollzugriff schaltet die Sandbox des Arbeitsbereichs ab und überspringt die üblichen Freigaben. Cindy kann dann Dateien außerhalb des Arbeitsbereichs ändern und Netzwerkbefehle ohne Rückfrage ausführen; integrierte Hochrisiko-Aktionen erfordern weiterhin eine Bestätigung.",
             "btnConfirmFullAccess": "Vollzugriff aktivieren",
@@ -14848,7 +15179,7 @@
           "control": {
             "title": "🎮 Projekt wählen",
             "emptyBody": "_Noch keine Projekte zum Übernehmen~ Öffne oder erstelle eine Sitzung in der Desktop-App und komm dann wieder_",
-            "hint": "Tippe auf ein Projekt, um weiterzumachen; tippe auf 🚪 Beenden, um abzubrechen",
+            "hint": "Tippe auf ein Projekt, um weiterzumachen; 🚪 Beenden bricht ab",
             "attachedSwitchHint": "🎮 Aktuell übernommen: **{{sessionTitle}}**\nWähle eine neue Sitzung, um direkt zu wechseln; tippe auf 🚪 Beenden, um alles so zu lassen",
             "btnExit": "🚪 Beenden",
             "resolvedExit": "🚪 Beendet. Sende /ctr, wenn du wieder fernsteuern willst",
@@ -14910,7 +15241,7 @@
         "cardHint": "Nur die anfragende Person kann antworten. Tippe auf eine Option; bei mehreren Fragen oder Mehrfachauswahl anschließend absenden. Du kannst auch auf diese Nachricht mit Text antworten. Antworte bei mehreren Fragen mit „Fragennummer: Antwort“ (z. B. „2: Deutsch“) und sende anschließend ab.",
         "submitLabel": "Antworten senden",
         "multiSelectHint": " (Mehrfachauswahl möglich)",
-        "resolved": "✅ Gewählt: {{option}}",
+        "resolved": "✅ Ausgewählt: {{option}}",
         "resolvedLabeled": "✅ {{label}}: {{option}}",
         "expired": "Diese Karte ist abgelaufen",
         "textHint": "Nur die fragende Person kann antworten. Sende {{code}} gefolgt von deiner Antwort. Bei mehreren Fragen: {{code}} 2: Antwort, danach {{code}} OK zum Absenden.",
@@ -19355,6 +19686,16 @@
       "boundPluginEngineTaskLocationRecovery": "Die Automatisierung kann am Standort der Plug-in-Engine der verknüpften Aufgabe nicht ausgeführt werden. Verschiebe die Engine der Aufgabe auf einen unterstützten Computer oder verknüpfe eine kompatible Aufgabe.",
       "boundPluginEngineModelRecovery": "Die Modelleinstellungen der Automatisierung passen nicht zur Plug-in-Engine der verknüpften Aufgabe. Stelle die Automatisierung so ein, dass sie das Modell der Aufgabe verwendet.",
       "queueWaitTimeoutRecovery": "Die Wartezeit ist abgelaufen, bevor die Eingabe gesendet wurde. Sobald die Zielsitzung frei ist, wähle {{action}}, um sie auszuführen.",
+      "automationHost": {
+        "notSelected": "Für dieses Plugin wurde noch kein Automatisierungsrechner ausgewählt.",
+        "mismatch": "Dieser Rechner ist nicht der ausgewählte Automatisierungsrechner.",
+        "leaseDenied": "Für diesen Lauf konnte keine Ausführungsfreigabe vom Automatisierungsrechner eingeholt werden.",
+        "unavailable": "Der Automatisierungsrechner konnte nicht bestätigt werden.",
+        "targetInvalid": "Führe diese Aufgabe auf dem ausgewählten Automatisierungsrechner aus.",
+        "contextChanged": "Der Ausführungskontext hat sich vor dem Start geändert.",
+        "selectedDevice": "Ausgewählter Rechner: {{name}}",
+        "attemptedDevice": "Vorgesehener Ausführungsrechner: {{id}}"
+      },
       "status": {
         "running": "Wird ausgeführt",
         "success": "Erfolgreich",
@@ -23471,6 +23812,7 @@
     },
     "viewLimit": "Zu viele Seiten sind geöffnet. Scrolle eine andere Seite aus dem sichtbaren Bereich oder klappe sie ein. Diese Seite öffnet sich dann automatisch.",
     "pluginRevoked": "Das Plugin wurde deaktiviert oder geändert. Diese Seite ist nicht mehr verfügbar.",
+    "invalidCspDomain": "Die Vorschau wurde blockiert, weil die Inhaltssicherheitsrichtlinie der App eine ungültige Domain enthält.",
     "pluginCspRejected": "Die Seite hat eine nicht deklarierte Domain angefordert und wurde blockiert.",
     "filesOnExecutionComputer": "Dateiinhalt auf dem ausführenden Computer anzeigen",
     "awaitingApproval": "Wartet auf deine Genehmigung",
@@ -24698,5 +25040,42 @@
     "review": "$t(macControlPermission.selectApp)\nFalls angeboten, lässt sich die Kontrolle auf ausgewählte Apps beschränken. Vollständige Kontrolle erlaubt Zugriff auf alle Apps und Daten. Wenn du zustimmst, lies und bestätige jeden Punkt und erlaube den Zugriff unten im Fenster.",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\nTastatur und Maus aus der Ferne wirken auf den ganzen Mac und brauchen deshalb die Kontrolle über den ganzen Mac: Wähle beim Hinzufügen mit + „Override System Protections“; ist die App schon aufgeführt, aktiviere unter ⓘ „Control Your Entire Mac and All Apps“. Sind nur ausgewählte Apps erlaubt, blockiert macOS jede Tastatur- und Mauseingabe aus der Ferne. Prüfe vor dem Erlauben den Zugriff, den macOS auflistet.",
     "chosenAppsOnly": "{{app}} darf nur die ausgewählten Apps steuern, daher blockiert macOS jede Tastatur- und Mauseingabe aus der Ferne. Für die Fernsteuerung klicke in „System & App Protection Override“ neben {{app}} auf ⓘ und aktiviere „Control Your Entire Mac and All Apps“."
+  },
+  "shortcuts": {
+    "palette": {
+      "title": "Befehlspalette",
+      "placeholder": "Aufgaben suchen oder > für Befehle eingeben…",
+      "commandsPlaceholder": "Befehl zum Ausführen eingeben…",
+      "empty": "Keine passenden Aufgaben oder Befehle",
+      "completeTask": "Aktuelle Aufgabe abschließen",
+      "archiveTask": "Aktuelle Aufgabe archivieren",
+      "openShortcutSettings": "Tastenkürzel anpassen",
+      "openAutomations": "Automatisierungen öffnen",
+      "openSkills": "Skills öffnen",
+      "commandPrefixHint": "> für Befehle",
+      "footerNavigate": "Navigieren",
+      "footerRun": "Ausführen",
+      "footerClose": "Schließen",
+      "sections": {
+        "tasks": "Aufgaben",
+        "commands": "Befehle"
+      }
+    },
+    "cheatsheet": {
+      "title": "Tastenkürzel",
+      "customize": "Anpassen",
+      "searchPlaceholder": "Tastenkürzel filtern…",
+      "empty": "Keine passenden Tastenkürzel",
+      "hint": "Nicht belegte Befehle erscheinen bei der Suche oder unter Einstellungen > Tastenkürzel."
+    },
+    "toast": {
+      "taskCompleted": "Aufgabe abgeschlossen",
+      "taskArchived": "Aufgabe archiviert",
+      "taskMarkedDone": "Für diese Runde als gelesen markiert",
+      "undo": "Rückgängig",
+      "noAttentionTasks": "Keine Aufgaben warten derzeit auf Rückmeldung",
+      "notificationsMuted": "Benachrichtigungen für diese Aufgabe stummgeschaltet",
+      "notificationsUnmuted": "Benachrichtigungen für diese Aufgabe aktiviert"
+    }
   }
 }

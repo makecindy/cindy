@@ -474,6 +474,32 @@
         "restore": "恢复任务",
         "process": "标记已处理（归档）",
         "empty": "箱中已清",
+        "cleared": {
+          "coffee": {
+            "title": "诸事毕矣",
+            "body": "待理已清，烹茶一盏，少憩可也。"
+          },
+          "sun": {
+            "title": "今日劳矣",
+            "body": "当亲为者皆已理毕，出户行行，沐日之光。"
+          },
+          "moon": {
+            "title": "可安寝矣",
+            "body": "暂无待君之务，新果既至，复见于此。"
+          },
+          "sprout": {
+            "title": "清朗无事",
+            "body": "深息伸腰，留白于己。"
+          },
+          "armchair": {
+            "title": "箱中空矣",
+            "body": "择安适之姿，舒怀片刻，君所宜得也。"
+          },
+          "music": {
+            "title": "赏己一曲",
+            "body": "手中之事已告一段，戴耳机而乐之。"
+          }
+        },
         "snoozeFailed": "未能保存稍后处理时间，请检查连接并确认任务所属电脑已更新。",
         "hours": "{{count}} 小时后",
         "hours_one": "{{count}} 小时后",
@@ -868,7 +894,8 @@
       "dingtalk": "钉钉",
       "discord": "Discord"
     },
-    "voice": "语音通话"
+    "voice": "语音通话",
+    "wallpaper": "壁纸"
   },
   "companionImport": {
     "title": "纳同伴",

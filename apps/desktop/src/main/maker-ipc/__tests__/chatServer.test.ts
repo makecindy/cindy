@@ -1414,7 +1414,7 @@ describe('Chat Server result delivery and refresh', () => {
     const fields = vi.mocked(deps.log.warn).mock.calls.find(([name]) => name === 'Chat request failed')![1] as Record<string, unknown>;
     expect(fields).toMatchObject({ route: '/conversations/:id/messages', status: 400, code: 'INVALID_INPUT' });
     // Code locations of this build only: a base file name and line, no directory.
-    expect(fields.caller).toMatch(/^[\w$<>]*@chatServer\.ts:\d+( < [\w$<>]*@[\w.$-]+:\d+)?$/);
+    expect(fields.caller).toMatch(/^[\w$<>]*@chatGroupSend\.ts:\d+( < [\w$<>]*@[\w.$-]+:\d+)?$/);
     expect(JSON.stringify(fields)).not.toContain(roomId);
   });
 
@@ -1700,6 +1700,22 @@ describe('Chat Server result delivery and refresh', () => {
     expect(deps.dispatch).toHaveBeenCalledOnce();
   }
 
+  // greptile #13827：说明原先只加在 buildMemberTurnPrompt 上，正式群聊走的是这里的
+  // buildPrompt，伙伴根本收不到「怎么往群里发文件」。这条从生产入口断言，防止再写错位置。
+  it('tells a member how to send a file to the group (production prompt)', async () => {
+    fixture.handle.mockImplementation(route => {
+      if (route === '/executions/claim') {
+        const next = claimed ? null : { ...execution, access_mode: 'owner' };
+        claimed = true;
+        return { body: { execution: next } };
+      }
+      return response(route);
+    });
+    await start();
+    const prompt = vi.mocked(deps.dispatch).mock.calls[0][0].message;
+    expect(prompt).toContain('link it in your reply as Markdown with a path inside your working directory');
+    expect(prompt).toContain('A path outside your working directory is not uploaded');
+  });
   it('records the execution trace through the production Chat Server entry', async () => {
     const trace: string[] = [];
     fixture.handle.mockImplementation((route, method, body) => {

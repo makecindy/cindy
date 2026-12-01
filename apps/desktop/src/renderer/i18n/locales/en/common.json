@@ -33,7 +33,7 @@
       "denied": "Access was denied or remote control was disabled. Retrying cannot bypass this restriction.",
       "model": "The shared provider or model is not allowed for this task.",
       "budget": "The provider reported a usage limit or insufficient quota. Switching computers may still use the same quota.",
-      "capacity": "Task or connection capacity has been reached. Close unused tasks or choose another computer.",
+      "capacity": "The shared provider’s task or connection capacity is full. Retry later, or switch to another provider, model, or computer.",
       "unsupported": "The executor does not support the required shared-task capabilities.",
       "authorization": "Execution authorization could not be installed. This is not proof that the executor is offline.",
       "history": "The original task location cannot be used. Its native history cannot be opened on a different computer.",
@@ -4741,6 +4741,7 @@
         "enableProvider": "Enable This Provider",
         "icon": "Connection icon",
         "appearance": "Name and icon",
+        "resetName": "Restore default name",
         "ownImage": "Choose image",
         "imageError": "Choose a PNG, JPG or WebP image under 10 MB.",
         "connectionIcon": {
@@ -8473,6 +8474,122 @@
         "switch-session-9": {
           "label": "Go to session 9",
           "description": "Jump to the 9th visible session in the sidebar"
+        },
+        "command-palette": {
+          "label": "Command palette",
+          "description": "Quickly jump to tasks or run commands; type > to show commands only"
+        },
+        "command-palette-commands": {
+          "label": "Run command",
+          "description": "Open the command palette directly in command mode"
+        },
+        "search-tasks": {
+          "label": "Search tasks",
+          "description": "Focus the sidebar search box to filter tasks and conversations"
+        },
+        "toggle-inbox": {
+          "label": "Toggle Task Inbox",
+          "description": "Switch the sidebar between Task Inbox and the full task list"
+        },
+        "session-prev": {
+          "label": "Previous task in list",
+          "description": "Select the task above the current one in the sidebar"
+        },
+        "session-next": {
+          "label": "Next task in list",
+          "description": "Select the task below the current one in the sidebar"
+        },
+        "session-next-attention": {
+          "label": "Next task needing attention",
+          "description": "Jump to the next unread task or task waiting for your reply"
+        },
+        "shortcut-cheatsheet": {
+          "label": "Keyboard shortcut cheatsheet",
+          "description": "Show a quick reference overlay of all active shortcuts"
+        },
+        "archive-or-complete-task": {
+          "label": "Archive or complete task",
+          "description": "Complete the current task in Task Inbox, or archive it in the regular task list"
+        },
+        "snooze-task": {
+          "label": "Snooze task",
+          "description": "Set a reminder time to temporarily hide the current task from Task Inbox"
+        },
+        "edit-task-tags": {
+          "label": "Edit task tags",
+          "description": "Open the tag editor for the current task"
+        },
+        "delete-task": {
+          "label": "Delete task",
+          "description": "Delete the current task after confirmation"
+        },
+        "toggle-task-pin": {
+          "label": "Pin or unpin task",
+          "description": "Toggle whether the current task stays pinned at the top of the sidebar"
+        },
+        "rename-task": {
+          "label": "Rename task",
+          "description": "Edit the title of the current task inline"
+        },
+        "toggle-task-mute": {
+          "label": "Mute or unmute notifications",
+          "description": "Toggle notification alerts for the current task"
+        },
+        "fork-task": {
+          "label": "Continue in new task",
+          "description": "Fork the current task into a new task"
+        },
+        "copy-conversation-markdown": {
+          "label": "Copy conversation as Markdown",
+          "description": "Copy the current task transcript as Markdown"
+        },
+        "open-task-new-window": {
+          "label": "Open task in new window",
+          "description": "Open the current task in a separate desktop window"
+        },
+        "focus-composer": {
+          "label": "Focus message composer",
+          "description": "Move keyboard focus back to the message input box"
+        },
+        "open-model-picker": {
+          "label": "Switch model",
+          "description": "Open or close the model picker in the composer"
+        },
+        "toggle-plan-mode": {
+          "label": "Toggle Plan mode",
+          "description": "Turn Plan mode on or off in the active composer"
+        },
+        "toggle-fast-mode": {
+          "label": "Toggle Fast mode",
+          "description": "Turn Fast mode on or off in the active composer"
+        },
+        "increase-reasoning-effort": {
+          "label": "Increase reasoning effort",
+          "description": "Raise the reasoning effort level in the active composer"
+        },
+        "decrease-reasoning-effort": {
+          "label": "Decrease reasoning effort",
+          "description": "Lower the reasoning effort level in the active composer"
+        },
+        "toggle-right-sidebar": {
+          "label": "Toggle right sidebar",
+          "description": "Show or hide the right tool panel"
+        },
+        "toggle-review-tab": {
+          "label": "Toggle review panel",
+          "description": "Open or close the Git diff review tab in the right sidebar"
+        },
+        "open-file-browser": {
+          "label": "Toggle file browser",
+          "description": "Switch between the current task conversation and its workspace file browser"
+        },
+        "switch-split-pane": {
+          "label": "Switch split pane",
+          "description": "Move focus to the next pane when multiple tasks are split side by side"
+        },
+        "open-browser-tab": {
+          "label": "Open browser tab",
+          "description": "Open a new tab in the right sidebar built-in browser"
         }
       },
       "none": "Not set",
@@ -8728,6 +8845,62 @@
             "unavailable": "This computer cannot read a controller yet."
           }
         }
+      },
+      "subtitle": "Click any shortcut badge to record a new key combination.",
+      "subtitleWithCheatSheet": "Click any shortcut badge to record a new combination. Press {{shortcut}} anytime to view the shortcut cheatsheet.",
+      "searchPlaceholder": "Search shortcuts by name, description, or key…",
+      "clickToSet": "Click to set",
+      "clickToEdit": "Click to change shortcut",
+      "emptyFilter": "No shortcuts match the current search or filter.",
+      "badges": {
+        "global": "Global",
+        "systemConvention": "System default"
+      },
+      "filter": {
+        "all": "All",
+        "customized": "Customized",
+        "customizedWithCount": "Customized ({{count}})",
+        "unset": "Unset",
+        "aria": "Filter shortcuts"
+      },
+      "groups": {
+        "navigation": "Navigation & Command Palette",
+        "task": "Task Actions",
+        "composer": "Composer & Model",
+        "workspace": "Workspace & Panels",
+        "document": "Documents & Editing",
+        "browser": "Built-in Browser"
+      },
+      "conflictBar": {
+        "message": "“{{combo}}” is already assigned to “{{name}}”.",
+        "shortMessage": "Used by {{name}}",
+        "replace": "Replace binding",
+        "rerecord": "Record again"
+      },
+      "yielded": {
+        "shortcut": "Default key yielded to your existing “{{name}}” binding. Click to assign a new key.",
+        "voice": "Default key yielded to your voice input shortcut. Click to assign a new key."
+      },
+      "quickSwitchRange": {
+        "label": "Quick switch to visible tasks 1–9",
+        "description": "Hold Mod to show sidebar slot badges; expand to customize or clear individual slots",
+        "slot": "Task {{index}}"
+      },
+      "compatibility": {
+        "title": "Terminal & Related Input",
+        "goToSettings": "Open settings",
+        "terminalPreferCtrl": {
+          "label": "Let built-in terminal receive Ctrl shortcuts first",
+          "description": "Keep Shell, Vim, and Tmux keys (Ctrl+B, C, E, K, N, F, R) inside the terminal while reserving Ctrl+` to leave."
+        },
+        "voiceInput": {
+          "label": "Voice input shortcut",
+          "description": "Configure push-to-talk and voice dictation hotkeys in Voice Input settings"
+        },
+        "messageSend": {
+          "label": "Message send shortcut",
+          "description": "Choose between Enter and Mod+Enter to send messages in General settings"
+        }
       }
     },
     "ghosts": {
@@ -8737,7 +8910,6 @@
         "search": "Search plugins",
         "clearSearch": "Clear Plugin Search",
         "secondaryTabsAria": "Plugin page sections",
-        "overviewTab": "Overview",
         "addPlugin": "Add plugin",
         "addPluginAria": "Plugin add options",
         "githubInstall": {
@@ -9021,6 +9193,60 @@
         "cancel": "Cancel"
       },
       "installConsent": {
+        "purposeTitle": "What this plugin does",
+        "risksTitle": "High-risk permissions and their effects",
+        "retainedRisks": "High-risk permissions kept after updating",
+        "noPurpose": "The author has not described what this plugin does.",
+        "changedSummary": "Added or changed",
+        "removedSummary": "Removed",
+        "summaryMore": "{{items}} and {{remaining}} more",
+        "changedRisks": "New or changed risks in this update",
+        "riskScopeExpanded": "This risk existed before. The update changes which permissions can trigger it.",
+        "runInBackground": "Start automatically in the background when enabled",
+        "runTaskCommands": "Run commands in tasks",
+        "runRemoteCommands": "Run commands on connected devices",
+        "riskOutcomes": {
+          "localProgram": "Change or delete files you can access",
+          "taskControl": "Delete tasks or loosen task permissions",
+          "safetySettings": "Turn off file recovery snapshots"
+        },
+        "riskConsequences": {
+          "localProgram": "Programs can use your system account to connect to the internet or start other programs.",
+          "residentProgram": "The background program starts automatically when the plugin is enabled, even if you don’t open its window.",
+          "residentProgramAdded": "The plugin could already run programs on this device. Its background program will now start automatically when enabled, even if you don’t open its window.",
+          "residentProgramRetained": "The existing background program still starts automatically when enabled, even if you don’t open its window.",
+          "taskEngine": "If you select the plugin’s task engine, it can run commands on its own and overwrite project files.",
+          "remoteCommands": "The plugin can run commands through SSH connections you’ve set up. These commands can change or delete files on the remote machine or start and stop services.",
+          "computerControl": "The plugin can click and type on your behalf. It can change app settings, submit forms, or delete content through the apps it controls.",
+          "browserNativeProgram": "The browser extension can start a program bundled with the plugin.",
+          "browserExtensionConnection": "To use this extension, connect it and select “My browser” first.",
+          "browserControl": "Once Cindy uses your browser, it can publish content, change site settings, or delete data using accounts you’re signed in to.",
+          "userFiles": "After you select a folder, the plugin can overwrite or delete files and subfolders in it without asking you each time.",
+          "taskControl": "With looser permissions, a task could run actions that previously needed your approval.",
+          "automationControl": "The plugin can change or start automations that run while you’re away. They can use their task permissions to change files or use connected services, and may use your model quota.",
+          "safetySettings": "If a task overwrites a file, Cindy may have no snapshot to restore it from.",
+          "unrestrictedTasks": "The plugin can create tasks with full access on its own. These tasks can run commands, change files, or delete them without asking you about each action.",
+          "nativeCredentials": "The program can also read the credentials you saved ({{names}}) and keep or send them elsewhere."
+        },
+        "permissionGroups": {
+          "deviceAndFiles": "Device and files",
+          "accountsAndNetwork": "Accounts and network",
+          "tasksAndModels": "Tasks and AI",
+          "codeAndBackground": "Code and background activity",
+          "interfaceAndNotifications": "Interface and notifications"
+        },
+        "allEngines": "All supported engines",
+        "promptFragmentScope": "{{id}} · Order {{order}} · {{engines}}",
+        "valueSeparator": ", ",
+        "routineEventsLabel": "Provide automation triggers",
+        "routineEventsConsentDetail": "Automations can use events from this plugin when you select one as a trigger.",
+        "connectedAccount": "Connect or use a {{name}} account ({{host}})",
+        "taskFilesAccess": "Manage plugin files and access the task folder during a call",
+        "taskFilesAccessDetail": "The plugin can read, list, write and delete its own files. During a call by the AI, it can also read, list and monitor the task folder. Writing or deleting there requires task permission. Monitoring stops when the call ends.",
+        "runPluginCode": "Run plugin code",
+        "toolWithoutConfirmation": "Let AI use some plugin tools without confirmation",
+        "browserRunsLocalProgram": "Start a local program through the browser",
+        "runLocalProgram": "Run a program on this device",
         "installTitle": "Install plugin “{{name}}”?",
         "updateTitle": "Update plugin “{{name}}”?",
         "installMeta": "Version {{version}} · {{source}}",
@@ -9294,6 +9520,7 @@
         "uiHost": "Provide interfaces and Host actions in Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "viewScope": "Show a plugin page ({{scope}})",
           "view": "Show a {{scope}} page using “{{name}}”",
           "resource": "Use the {{kind}} resource “{{name}}”",
           "contribution": "Show a {{kind}} in the {{position}}",
@@ -9743,8 +9970,6 @@
         "skip": "Skip"
       },
       "publish": {
-        "section": "My publishes",
-        "action": "Publish plugin…",
         "confirmTitle": "Publish {{name}}",
         "confirmDescription": "After you confirm, the package is uploaded to the current organization.",
         "org": "Organization",
@@ -9753,33 +9978,25 @@
         "size": "Size",
         "confirm": "Publish",
         "cancel": "Cancel",
-        "disabled": "This organization has not enabled member publishing. Contact an admin.",
-        "loadFailed": "Could not load your publishes",
-        "startFailed": "Could not start publishing",
-        "empty": "No publishes yet",
-        "unknownPlugin": "Plugin",
-        "uploading": "Publishing",
-        "badge": {
-          "validating": "Checking",
-          "processing": "Processing",
-          "pending": "Pending review",
-          "approved": "Published",
-          "rejected": "Rejected",
-          "failed": "Failed",
-          "expired": "Expired"
+        "denied": {
+          "title": "This plugin can't be published",
+          "forbidden": "Member publishing is off for your organization, or you don't have permission to publish. Contact an admin.",
+          "archived": "This plugin is archived and can't get new versions.",
+          "commonManaged": "This plugin is managed by your admins and can't be published or changed here.",
+          "repositoryManaged": "This plugin is published from its code repository. Publish new versions there."
         },
-        "stage": {
-          "confirming": "Waiting for confirmation",
-          "hashing": "Checking the file",
-          "preparing": "Creating the upload",
-          "uploading": "Uploading",
-          "committing": "Submitting",
-          "processing": "Processing",
-          "succeeded": "Finished",
-          "failed": "Failed",
-          "expired": "Expired",
-          "cancelled": "Cancelled",
-          "cancelledTracking": "Stopped watching. The server is still processing."
+        "progress": {
+          "title": "Team sharing publishes",
+          "dismiss": "Dismiss this result",
+          "publishing": "Publishing {{name}}…",
+          "uploading": "Uploading {{name}} · {{percent}}%",
+          "submitted": "{{name}} {{version}} was submitted for review",
+          "published": "{{name}} {{version}} was published",
+          "failed": "Couldn't publish {{name}}. Try again later.",
+          "networkUnreachable": "Couldn't publish {{name}}: no network connection. You can try again.",
+          "versionExists": "{{name}} {{version}}: This version was already submitted. Change the version number and install the updated plugin before submitting for review again.",
+          "notAllowed": "{{name}} wasn't published: this plugin can't be published right now",
+          "expired": "The upload of {{name}} expired. Publish it again."
         }
       },
       "retirement": {
@@ -9938,7 +10155,8 @@
           "superseded": "Replaced by a Later Submission",
           "legacy_unverified": "Historical revision unavailable",
           "current": "Result Unconfirmed",
-          "cancelled": "Cancelled"
+          "cancelled": "Cancelled",
+          "failed": "Upload failed"
         },
         "reason": "Reason",
         "rejectionReason": "Rejection reason",
@@ -10014,7 +10232,15 @@
           "RELEASE_NOTES_REQUIRED": "Not submitted for review: Complete ghost.json.releaseNotes in the plugin source, install the updated plugin, then submit it for review.",
           "VERSION_ALREADY_SUBMITTED": "This version was already submitted. Change the version number and install the updated plugin before submitting for review again.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Another version is under review. View or cancel that review first.",
-          "CONTRIBUTION_PACKAGE_CHANGED": "The installed plugin changed after the summary was shown. Refresh and check it again."
+          "CONTRIBUTION_PACKAGE_CHANGED": "The installed plugin changed after the summary was shown. Refresh and check it again.",
+          "PLUGIN_DISABLED_BY_ADMIN": "Unlisted by an admin. Only an admin can list it again.",
+          "PLUGIN_REVIEW_REQUIRED": "No approved version yet, so it can't be listed.",
+          "PLUGIN_REVIEW_FINAL": "This version has already been reviewed, so its review can't be cancelled.",
+          "PLUGIN_REVIEW_STATE_CHANGED": "The review status changed. Refresh and try again.",
+          "PLUGIN_AUDIENCE_VALIDATION_UNAVAILABLE": "Couldn't check the visibility right now. Try again later.",
+          "PLUGIN_MEMBER_LOOKUP_UNAVAILABLE": "Couldn't confirm the member right now. Try again later.",
+          "PLUGIN_MAINTAINER_EXISTS": "This member is already a maintainer.",
+          "COMMON_PLUGIN_MANAGED": "This plugin is managed by your admins and can't be published or changed here."
         },
         "installForAccount": "The originally selected plugin installation could not be found. Select the plugin again in the current account and check it before submitting for review.",
         "releaseSha": "Release package SHA-256",
@@ -10031,7 +10257,9 @@
           "approvalRequired": "The plugin permissions have not been approved. Complete the permission check in these details first.",
           "installationUnavailable": "This plugin installation is unavailable. Reopen the original plugin details.",
           "sourceUnverified": "This plugin’s installation source could not be verified. Open a local plugin you developed.",
-          "publishingPermissionRequired": "This account does not have permission to submit this plugin."
+          "publishingPermissionRequired": "This account does not have permission to submit this plugin.",
+          "teamReviewing": "This version is under review",
+          "teamOtherReviewing": "{{version}} is under review"
         },
         "intro": "Manage releases, updates and reviews for public marketplace plugins",
         "pluginColumn": "Plugin",
@@ -10062,7 +10290,45 @@
         "cancelReviewCompleted": "Review cancelled. The currently listed version is unchanged.",
         "cancelReviewAlreadyFinal": "Review already finished, so it was not cancelled. The actual result is shown below.",
         "submitFailed": "Submission failed",
-        "viewDetails": "View details"
+        "viewDetails": "View details",
+        "publishTo": "Publish to",
+        "pluginList": "Plugins",
+        "target": {
+          "team": "Team shared",
+          "teamHint": "Members of {{org}} can install it",
+          "publicHint": "Anyone using Cindy can install it",
+          "public": "Public marketplace"
+        },
+        "next": "Next",
+        "teamStartFailed": "Couldn't start publishing. Try again later.",
+        "team": {
+          "delist": "Unlist",
+          "list": "List",
+          "delistTitle": "Unlist “{{name}}”?",
+          "delistDescription": "Members won’t see this plugin or be able to install it. Existing installs keep working but get no more updates. You can list it again later.",
+          "delistedVersion": "Unlisted · {{version}}",
+          "delistedByAdminVersion": "Unlisted · {{version}}. An administrator unlisted it; only an administrator can list it again.",
+          "listTitle": "List plugin",
+          "listDescription": "List this plugin? Once listed, members allowed by the usage policy can use it.",
+          "edit": "Edit",
+          "localDevelopment": "{{version}} · Local development",
+          "save": "Save",
+          "editAudienceTitle": "Edit visibility",
+          "saveImpact": "After saving, {{audience}} can install it. Members outside it keep the plugin they installed but get no more updates.",
+          "audienceChangedElsewhere": "Visibility was changed elsewhere and now shows the latest setting. Review it again before saving.",
+          "maintainers": "Maintainers",
+          "self": " (you)",
+          "addMaintainer": "Add maintainer",
+          "add": "Add",
+          "searchMaintainer": "Search members or departments",
+          "removeMaintainer": "Remove",
+          "removeMaintainerTitle": "Remove maintainer {{name}}?",
+          "removeMaintainerDescription": "You can add them again later.",
+          "role": {
+            "creator": "Creator",
+            "maintainer": "Maintainer"
+          }
+        }
       },
       "fileTransfer": {
         "reading": "Reading files",
@@ -10071,6 +10337,61 @@
         "importing": "Importing files",
         "finished": "File operation finished",
         "importFinished": "File import finished"
+      },
+      "audience": {
+        "title": "Visibility",
+        "all": "All members",
+        "allMembersOf": "All members of {{org}}",
+        "specified": "Specific departments and members",
+        "choose": "Choose departments or members",
+        "add": "Add",
+        "keepCurrent": "Keep current visibility",
+        "requireOne": "Choose at least one department or member",
+        "tooMany": "{{kind}}: up to {{max}}, {{count}} selected. Remove some first.",
+        "notFound": "Not found",
+        "ambiguous": "Several people share this name. Choose in the picker.",
+        "unresolvedLabel": "Unmatched names",
+        "selectedLabel": "Selected scope",
+        "roleLabels": {
+          "owner": "Owner",
+          "admin": "Admin",
+          "finance": "Finance",
+          "department_manager": "Department admin",
+          "member": "Member"
+        },
+        "picker": {
+          "title": "Choose visibility",
+          "search": "Search departments, member names or emails",
+          "departments": "Departments",
+          "members": "Members",
+          "emails": "Emails",
+          "roles": "Roles",
+          "included": "Included",
+          "loadMore": "Load more",
+          "retry": "Retry",
+          "loading": "Loading…",
+          "loadFailed": "Couldn't load",
+          "noMembers": "No matching members",
+          "addEmail": "Add by email {{email}}",
+          "selected": "{{count}} selected",
+          "clear": "Clear",
+          "noneSelected": "Nothing selected yet",
+          "remove": "Remove {{name}}",
+          "unknownDepartment": "Removed department",
+          "memberId": "Member {{id}}",
+          "searchMembersOnly": "Search members by name or email",
+          "expand": "Expand {{name}}",
+          "collapse": "Collapse {{name}}",
+          "cancel": "Cancel",
+          "done": "Done",
+          "confirm": "Use selection"
+        },
+        "namesMore": "{{names}} and {{count}} in total",
+        "separator": ", ",
+        "blocked": "Can't publish with the visibility you asked for",
+        "blockedLocked": "You can't change this plugin's visibility, or it couldn't be read right now. Cancel and publish without setting one, or ask the plugin's author to change it.",
+        "blockedLegacyRoles": "This plugin's current visibility includes legacy role conditions and can't be changed while publishing. Cancel and publish without setting one, then change it in the plugin details.",
+        "legacyRolesNote": "The current visibility includes legacy role conditions. Change it in the plugin details after publishing."
       }
     },
     "mcp": {
@@ -11952,6 +12273,7 @@
       "scanToOpen": "Scan to open the Cindy app and sign in with the same account",
       "scanAnother": "Scan Another Device",
       "scanAnotherHint": "Open Cindy on another phone",
+      "scanAnotherToLogin": "Sign In on Another Device",
       "myDevices": "My Devices",
       "deviceOffline": "Offline",
       "allowControl": "Allow same-account devices to control this machine",
@@ -12961,6 +13283,8 @@
         "inviteLink": "Invitation link",
         "pasteLink": "Paste invitation link…",
         "invitedBy": "Invited by {{name}}",
+        "publicGroup": "Public group: anyone with this link can join",
+        "publicAddressHint": "This is the group's public link. Every member shares the same one.",
         "copyLink": "Copy invitation link",
         "copied": "Invitation link copied",
         "createLink": "Create invitation link",
@@ -13893,6 +14217,13 @@
       "toggle": "Turn on “{{name}}”",
       "manage": "Manage in Automations",
       "create": "Create in Automations"
+    },
+    "wallpaper": {
+      "title": "Wallpaper",
+      "description": "Applies to the whole app while viewing this buddy. Follows the app wallpaper unless customized.",
+      "aria": "Buddy wallpaper selection",
+      "followApp": "Follow app",
+      "followAppHint": "Currently following app wallpaper: {{name}}"
     }
   },
   "common": {
@@ -19355,6 +19686,16 @@
       "boundPluginEngineTaskLocationRecovery": "The linked task’s plugin engine location cannot run this automation. Move the task’s engine to a supported computer or link a compatible task.",
       "boundPluginEngineModelRecovery": "The automation’s model settings do not match the linked task’s plugin engine. Set the automation to follow the task’s model.",
       "queueWaitTimeoutRecovery": "Queue wait expired before the prompt was sent. When the target session is idle, choose {{action}} to run it.",
+      "automationHost": {
+        "notSelected": "No automation host has been selected for this plugin.",
+        "mismatch": "This computer is not the selected automation host.",
+        "leaseDenied": "This run could not obtain permission to run on the automation host.",
+        "unavailable": "The automation host could not be confirmed.",
+        "targetInvalid": "Run this task on its selected automation host.",
+        "contextChanged": "The execution context changed before this run could start.",
+        "selectedDevice": "Selected host: {{name}}",
+        "attemptedDevice": "Attempted execution device: {{id}}"
+      },
       "status": {
         "running": "Running",
         "success": "Success",
@@ -23471,6 +23812,7 @@
     },
     "viewLimit": "Too many pages are open. Scroll another page out of view or collapse it, and this page will open automatically.",
     "pluginRevoked": "The plugin was disabled or changed. This page is no longer available.",
+    "invalidCspDomain": "The app declared an invalid domain in its content security policy. The preview was blocked.",
     "pluginCspRejected": "The page requested an undeclared domain and was blocked.",
     "filesOnExecutionComputer": "View file contents on the execution computer",
     "awaitingApproval": "Waiting for your approval",
@@ -24698,5 +25040,42 @@
     "review": "$t(macControlPermission.selectApp)\nIf offered, Choose Apps limits which apps it can control. Full control gives the app access to all apps and data. If you agree, acknowledge each item, then choose Allow at the bottom.",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\nRemote keyboard and mouse act anywhere on this Mac, so they need control of the whole Mac: when adding with +, choose Override System Protections; for an app already listed, turn on Control Your Entire Mac and All Apps under ⓘ. With chosen apps only, macOS blocks all remote keyboard and mouse input. Review the access macOS lists before you allow it.",
     "chosenAppsOnly": "{{app}} can control only the apps you chose, so macOS blocks all remote keyboard and mouse input. To control this Mac remotely, click ⓘ next to {{app}} in System & App Protection Override and turn on Control Your Entire Mac and All Apps."
+  },
+  "shortcuts": {
+    "palette": {
+      "title": "Command Palette",
+      "placeholder": "Search tasks or type > for commands…",
+      "commandsPlaceholder": "Type a command to run…",
+      "empty": "No matching tasks or commands",
+      "completeTask": "Complete current task",
+      "archiveTask": "Archive current task",
+      "openShortcutSettings": "Customize keyboard shortcuts",
+      "openAutomations": "Open Automations",
+      "openSkills": "Open Skills",
+      "commandPrefixHint": "Type > for commands",
+      "footerNavigate": "Navigate",
+      "footerRun": "Run",
+      "footerClose": "Close",
+      "sections": {
+        "tasks": "Tasks",
+        "commands": "Commands"
+      }
+    },
+    "cheatsheet": {
+      "title": "Keyboard Shortcuts",
+      "customize": "Customize shortcuts",
+      "searchPlaceholder": "Filter shortcuts…",
+      "empty": "No shortcuts match your filter",
+      "hint": "Unset commands appear when you search for them or in Settings > Keyboard Shortcuts."
+    },
+    "toast": {
+      "taskCompleted": "Task marked complete",
+      "taskArchived": "Task archived",
+      "taskMarkedDone": "Marked as read for this round",
+      "undo": "Undo action",
+      "noAttentionTasks": "No tasks currently waiting for your attention",
+      "notificationsMuted": "Muted notifications for this task",
+      "notificationsUnmuted": "Unmuted notifications for this task"
+    }
   }
 }
