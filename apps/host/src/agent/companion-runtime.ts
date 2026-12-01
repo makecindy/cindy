@@ -429,12 +429,15 @@ export function startHostCompanionRuntime(ports: {
         if (confirmedMovedAway) onlyActorForBot.set(botId, expectedActorId);
         else skipBotIds.add(botId);
       }
+      const isRefreshCurrent = () => !attempt.signal.aborted && current() && version === revision && registry === next;
       await raceWithAbort(
         runtime.reconcile(
           localProfiles,
-          skipBotIds.size || onlyActorForBot.size
-            ? { ...(skipBotIds.size ? { skipBotIds } : {}), ...(onlyActorForBot.size ? { onlyActorForBot } : {}) }
-            : undefined,
+          {
+            ...(skipBotIds.size ? { skipBotIds } : {}),
+            ...(onlyActorForBot.size ? { onlyActorForBot } : {}),
+            isCurrent: isRefreshCurrent,
+          },
         ),
         attempt.signal,
       );

@@ -1054,6 +1054,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const isReadOnlyBot = (botId: string, options: CompanionRefreshOptions): boolean =>
     readOnlyActorFor(botId, options) !== undefined;
   let registryKey = '';
+  let registerGeneration = 0;
   async function register(
     mode: 'background' | 'foreground',
     foregroundApi: ChatApi = chatApi,
@@ -1073,6 +1074,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }
     const request = mode === 'foreground' ? foregroundApi : workApi;
     return groupIdentity.refresh(() => (async () => {
+      const passGeneration = ++registerGeneration;
       actorsStale = false;
       const profileRevision = localProfilesRevision;
       profiles = await getDbClient().drizzle.select().from(botProfiles).where(undefined);
@@ -1129,7 +1131,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         actors.push(await request<Actor>('/actors', 'POST', { operationId: randomUUID(), kind: 'bot', externalId: profile.id, name: profile.displayName }));
       }
       // Homes first: only the home's own copy may publish the companion's name and avatar.
-      if (await syncCompanionHomes(request, options)) skippedReadOnly = true;
+      if (await syncCompanionHomes(request, options, passGeneration)) skippedReadOnly = true;
       const failures = new Map<string, unknown>();
       for (const profile of profiles.filter(p => p.status === 'active')) {
         if (isReadOnlyBot(profile.id, options)) { skippedReadOnly = true; continue; }
@@ -1165,7 +1167,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }), current);
   }
   /** Claim empty homes for this computer and publish where every companion runs. */
-  async function syncCompanionHomes(request: typeof workApi, options: CompanionRefreshOptions = {}): Promise<boolean> {
+  async function syncCompanionHomes(request: typeof workApi, options: CompanionRefreshOptions = {}, passGeneration = registerGeneration): Promise<boolean> {
     const host = deps.companionCloud;
     if (!host || !current()) return false;
     if (!companionHome || !selfDeviceId) {
@@ -1249,12 +1251,17 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }
     const skippedReadOnly = skipBotIds.size > 0 || onlyActorForBot.size > 0
       || profiles.some(p => p.status === 'active' && isReadOnlyBot(p.id, options));
+    const passActors = actors;
+    const isRefreshCurrent = () => current() && passGeneration === registerGeneration && actors === passActors;
     await runtime.reconcile(
       profiles.map(p => ({ id: p.id, status: p.status })),
-      skipBotIds.size || onlyActorForBot.size
-        ? { ...(skipBotIds.size ? { skipBotIds } : {}), ...(onlyActorForBot.size ? { onlyActorForBot } : {}) }
-        : undefined,
+      {
+        ...(skipBotIds.size ? { skipBotIds } : {}),
+        ...(onlyActorForBot.size ? { onlyActorForBot } : {}),
+        isCurrent: isRefreshCurrent,
+      },
     );
+    if (!isRefreshCurrent()) return skippedReadOnly;
     publishHomes();
     return skippedReadOnly;
   }

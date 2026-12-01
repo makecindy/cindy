@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import { startHostCompanionRuntime } from './companion-runtime.ts';
 import { publishCompanionActorProfile } from '../../../desktop/src/main/companion-cloud/actorProfile.ts';
@@ -314,4 +315,199 @@ test('Host beforeHop blocks 401 refresh replay of old-actor profile POST after r
   assert.deepEqual(patches, [], 'old actor ownership PATCH must not be sent');
   assert.equal(state.bot('bot_mia')?.actorId, replacementActor.id);
   assert.equal(state.bot('bot_mia')?.roomId, 'room-replacement');
+});
+
+// Test value (§3.2): #11999 review (zqchris, 2026-12-01T21:47Z P1) — unit tier through real
+// startHostCompanionRuntime. When a hand-over PATCH failure recovery refresh pauses in
+// retireLocalCopy(Y) while WS actor.changed cancels the old refresh and a new refresh writes a
+// replacement actor for X, resuming retireLocalCopy(Y) must abort the stale reconcile pass so
+// old X cannot overwrite the replacement actor's local sync state or demote it.
+test('cancelled Host recovery refresh does not overwrite replacement actor state after retireLocalCopy resumes', async t => {
+  const actorY = { id: 'actor-y', kind: 'bot', externalId: 'bot_y', name: 'Y', avatar: null, avatarSource: null, homeDeviceId: null, disabled: false };
+  const disabledY = { ...actorY, disabled: true };
+  const oldX = { id: 'actor-x-old', kind: 'bot', externalId: 'bot_x', name: 'X Old', avatar: null, avatarSource: null, homeDeviceId: 'host-a' };
+  const movedOldX = { ...oldX, homeDeviceId: 'desk-b' };
+  const replacementX = { id: 'actor-x-replacement', kind: 'bot', externalId: 'bot_x', name: 'X Replacement', avatar: null, avatarSource: null, homeDeviceId: 'host-a' };
+
+  let activeActors = [actorY, oldX];
+  let savedState = null;
+  const state = createCompanionCloudState({
+    filePath: 'state.json',
+    io: {
+      read: () => savedState,
+      write: (_path, next) => { savedState = next; },
+    },
+  });
+  const archiveYStarted = deferred();
+  const releaseArchiveY = deferred();
+  const newRefreshRead = deferred();
+  const wsSubscribed = deferred();
+  const removeRetiredCalls = [];
+  const profileChangedCalls = [];
+  let wsInstance = null;
+  let patchFailed = false;
+  let replacementActive = false;
+
+  const makeRegistry = list => ({
+    enabled: true,
+    humanActorId: 'human-1',
+    companionStore: false,
+    directRoomClaim: false,
+    registeredActors: list,
+    actors: new Map(list.filter(a => !a.disabled).map(a => [a.externalId, a])),
+    isFresh: () => true,
+    ageMs: () => 0,
+    assertCurrent() {},
+  });
+
+  const runtime = startHostCompanionRuntime({
+    entry: {
+      readRegistry: async () => {
+        const snapshot = makeRegistry(activeActors);
+        if (replacementActive) newRefreshRead.resolve();
+        return snapshot;
+      },
+      verifyLocalHome: async botId => {
+        const found = activeActors.find(a => !a.disabled && a.externalId === botId);
+        return {
+          botId, actorId: found?.id ?? oldX.id, deviceId: found?.homeDeviceId ?? 'host-a', humanActorId: 'human-1',
+          isFresh: () => true, assertCurrent() {},
+        };
+      },
+      invalidate() {},
+      setIdentityBlocked() {},
+    },
+    endpoint: 'https://chat.example',
+    selfDeviceId: 'host-a',
+    current: () => true,
+    request: async (route, _signal, method = 'GET') => {
+      if (route.startsWith('/preferences') && method === 'GET') {
+        return [{
+          key: 'companion.profile.v1',
+          value: { name: 'X', description: '', soul: 'ok', systemPrompt: '', user: '' },
+          revision: 1,
+        }];
+      }
+      if (route === `/actors/${oldX.id}` && method === 'PATCH') {
+        patchFailed = true;
+        // Recovery reread sees disabled Y first, then old X confirmed moved to desk-b.
+        activeActors = [disabledY, movedOldX];
+        throw Object.assign(new Error('INTERNAL_ERROR'), { status: 500 });
+      }
+      return { ok: true };
+    },
+    token: () => 'host-token',
+    refreshToken: async () => null,
+    openSocket: async () => {
+      const ws = Object.assign(new EventEmitter(), {
+        OPEN: 1,
+        readyState: 1,
+        send(raw) {
+          const msg = JSON.parse(String(raw));
+          if (msg.type === 'auth') {
+            queueMicrotask(() => ws.emit('message', JSON.stringify({ type: 'ready' })));
+          } else if (msg.type === 'subscribe') {
+            queueMicrotask(() => {
+              ws.emit('message', JSON.stringify({ type: 'subscribed', scope: msg.scope }));
+              wsSubscribed.resolve();
+            });
+          }
+        },
+        ping() {},
+        close() { this.readyState = 3; this.emit('close'); },
+        terminate() { this.readyState = 3; this.emit('close'); },
+      });
+      wsInstance = ws;
+      setImmediate(() => ws.emit('open'));
+      return ws;
+    },
+    readProfiles: async () => [
+      { id: 'bot_y', status: 'active', canonicalSessionId: 'sess-y' },
+      { id: 'bot_x', status: 'active', canonicalSessionId: 'sess-x' },
+    ],
+    host: {
+      homes: createCompanionHomeRegistry(),
+      openState: () => state,
+      canonicalSession: async () => null,
+      rowsAfter: async () => [],
+      latestRows: async () => [],
+      readValues: async () => [{ key: 'companion.profile.v1', value: { name: 'X', description: '', soul: 'ok', systemPrompt: '', user: '' } }],
+      isBotBusy: async () => false,
+      stopBotTurns: async () => undefined,
+      receiveCompanionVersion: async () => 6,
+      listDevices: async () => [
+        { deviceId: 'host-a', name: 'Host A', online: true, isSelf: true, controlEnabled: true, remoteControlEnabled: true },
+        { deviceId: 'desk-b', name: 'Desk B', online: true, isSelf: false, controlEnabled: true, remoteControlEnabled: true },
+      ],
+      retireLocalCopy: async (botId, isStillCurrent) => {
+        if (botId === 'bot_y') {
+          archiveYStarted.resolve();
+          await releaseArchiveY.promise;
+          if (isStillCurrent()) profileChangedCalls.push(botId);
+        }
+      },
+    },
+    removeRetired: async actor => {
+      removeRetiredCalls.push(actor.id);
+    },
+    deliverClaimed: async () => ({ ok: true }),
+    syncProfile: async () => undefined,
+    media: () => ({
+      cacheGeneration: 0,
+      companionTransfer: { putBlob: async () => undefined, getBlob: async () => Buffer.alloc(0) },
+      upload: async () => [],
+      download: async () => { throw new Error('unexpected download'); },
+    }),
+    readDelivery: async () => false,
+    changed() {},
+    log: { warn() {} },
+  });
+  t.after(() => runtime.dispose());
+
+  // Seed bot_y's known state entry so Host allows retiring disabledY on recovery refresh.
+  state.update('bot_y', actorY.id, () => undefined);
+  await runtime.refresh();
+  await wsSubscribed.promise;
+  assert.ok(wsInstance, 'host socket should connect');
+
+  const control = runtime.control(() => undefined);
+  assert.ok(control, 'host control should be ready');
+
+  // Start hand-over of oldX -> PATCH fails -> recovery refresh pauses inside retireLocalCopy(bot_y).
+  const pendingTransfer = control.transfer('bot_x', 'desk-b');
+  await archiveYStarted.promise;
+  assert.equal(patchFailed, true);
+
+  // While Y's local archive is suspended, WS actor.changed cancels the old refresh and delivers replacementX.
+  activeActors = [replacementX];
+  replacementActive = true;
+  wsInstance.emit('message', JSON.stringify({
+    type: 'changes',
+    scope: 'actor:human-1',
+    cursor: '2',
+    changes: [{ type: 'actor.changed', entityId: replacementX.id }],
+  }));
+  await newRefreshRead.promise;
+  await runtime.refresh();
+  state.update('bot_x', replacementX.id, entry => {
+    entry.roomId = 'room-replacement';
+    entry.prefs['companion.profile.v1'] = { hash: 'hash-new', revision: 2, local: true };
+  });
+  assert.equal(runtime.canRun('bot_x'), true);
+
+  // Resume Y's local archive: the cancelled reconcile must stop immediately without touching X or Y's post-archive hooks.
+  releaseArchiveY.resolve();
+  const result = await pendingTransfer;
+  await new Promise(r => setTimeout(r, 15));
+
+  assert.equal(result.ok, false);
+  assert.equal(state.bot('bot_x')?.actorId, replacementX.id, 'stale reconcile must not overwrite replacement actorId');
+  assert.equal(state.bot('bot_x')?.roomId, 'room-replacement', 'stale reconcile must preserve replacement sync state');
+  assert.equal(state.isDemoted('bot_x'), false, 'stale reconcile must not hide replacement local copy');
+  assert.equal(runtime.canRun('bot_x'), true, 'replacement companion must stay runnable');
+  assert.deepEqual(profileChangedCalls, [], 'cancelled archive must not fire stale onProfileChanged');
+  assert.deepEqual(removeRetiredCalls, [], 'cancelled reconcile must not fire stale onRetiredCopy');
+  const persisted = JSON.parse(savedState);
+  assert.equal(persisted.bots.bot_x.actorId, replacementX.id);
+  assert.equal(persisted.bots.bot_x.demoted, undefined);
 });
