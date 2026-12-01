@@ -69,7 +69,11 @@ type RouteVersion = AgentNetSharingRoute['v'];
 interface SharingRoutes { routes: AgentNetSharingRoute[]; services?: AgentNetSharingRoute[]; }
 interface VaultFile extends SharingRoutes { version: RouteVersion; seed: string; }
 interface Vault extends SharingRoutes { seeds: Record<RouteVersion, string>; }
-interface ProviderListRead { key: string; departedMembers: Set<string>; }
+interface ProviderListRead {
+  key: string;
+  departedMembers: Set<string>;
+  memberChanges?: { member: ProviderShareMemberIdentity; status: 'paused' | 'removed' }[];
+}
 interface Session {
   key: string;
   files: Record<RouteVersion, string>;
@@ -670,6 +674,65 @@ export function invalidateAgentNetProviderListAuthority(received: boolean): void
   }
 }
 
+export interface ProviderShareMemberIdentity {
+  sourceKey: string;
+  shareId: string;
+  providerId: string;
+  hostDeviceId: string;
+  memberId: string;
+  joinedAt: string;
+}
+export interface ProviderShareMemberCommit {
+  member?: ProviderShareMemberIdentity;
+  isCurrent(): boolean;
+  allowsResume(): boolean;
+}
+function matchesMemberShare(share: ProviderShareOwned, member: ProviderShareMemberIdentity): boolean {
+  return share.shareId === member.shareId && share.providerId === member.providerId && share.hostDeviceId === member.hostDeviceId;
+}
+/** Capture before POST. Its completion is evidence for this incarnation only,
+ * never a full-source confirmation or a reason to discard a concurrent 403. */
+export function captureAgentNetProviderShareMemberCommit(memberId: string, route?: AgentNetSharingRoute | null) {
+  const key = providerListKey(false, route), state = providerAuthority;
+  const health = state?.providerListHealth.get(key), revision = health?.revision;
+  const original = (state?.lists.get(key) as ProviderShareOwned[] | undefined)?.find(share => share.members.some(member => member.memberId === memberId));
+  const saved = original?.members.find(member => member.memberId === memberId);
+  const member = original && saved ? { sourceKey: key, shareId: original.shareId, providerId: original.providerId,
+    hostDeviceId: original.hostDeviceId, memberId, joinedAt: saved.joinedAt } : undefined;
+  const matchesCached = () => !!member && providerAuthority === state && state?.key === providerAuthorityOwnerKey()
+    && (state.lists.get(key) as ProviderShareOwned[] | undefined)?.some(share => matchesMemberShare(share, member)
+      && share.members.some(row => row.memberId === memberId && row.joinedAt === member.joinedAt)) === true;
+  // A successful remove can already be absent from a concurrent list. It still
+  // owns cleanup of captured J1, but never of a replacement on that share.
+  const removalCurrent = () => !!member && providerAuthority === state && state?.key === providerAuthorityOwnerKey()
+    && !(state.lists.get(key) as ProviderShareOwned[] | undefined)?.some(share => share.shareId === member.shareId
+      && share.members.some(row => row.memberId === memberId && (!matchesMemberShare(share, member) || row.joinedAt !== member.joinedAt)));
+  const quiescent = health?.confirmed && revision === health.evidenceRevision;
+  return (status: 'active' | 'paused' | 'removed'): ProviderShareMemberCommit => {
+    if (!state || !member || !(status === 'removed' ? removalCurrent() : matchesCached())) {
+      return { member, isCurrent: () => false, allowsResume: () => false };
+    }
+    const current = state.providerListHealth.get(key);
+    const resume = !!quiescent && current === health && current?.revision === revision;
+    // Invalidate old receipts, without superseding their source-level evidence.
+    const next = current && { ...current, revision: current.revision + 1 };
+    if (next) state.providerListHealth.set(key, next);
+    if (status !== 'active' || resume) {
+      state.lists.set(key, ((state.lists.get(key) ?? []) as ProviderShareOwned[]).map(share => !matchesMemberShare(share, member) ? share : ({ ...share,
+        members: share.members.flatMap(row => row.memberId !== memberId || row.joinedAt !== member.joinedAt ? [row]
+          : status === 'removed' ? [] : [{ ...row, status }]),
+      })));
+      if (status !== 'active' && session?.providerListHealth === state.providerListHealth) {
+        for (const read of session.providerListReads) if (read.key === key) (read.memberChanges ??= []).push({ member, status });
+      }
+    }
+    const isCurrent = status === 'removed' ? removalCurrent : matchesCached;
+    return { member, isCurrent, allowsResume: () => resume && isCurrent() && !!next?.confirmed
+      && state.providerListHealth.get(key) === next && next.revision === (revision ?? 0) + 1
+      && Math.max(0, Date.now() - next.confirmed.wall, performance.now() - next.confirmed.mono) < PROVIDER_SHARE_AUTHORITY_GRACE_MS };
+  };
+}
+
 /** Each source is an independent authority. Only verified snapshots get a
  * bounded transient-failure lease; completeness and management stay strict. */
 export async function listAgentNetProviderShares(received: boolean, legacy: () => Promise<unknown>): Promise<unknown> {
@@ -717,7 +780,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     state.providerListHealth.set(source.key, health);
     return health.revision;
   });
-  if (received) for (const source of sources) state.providerListReads.add(source);
+  for (const source of sources) state.providerListReads.add(source);
   const throttleOwner = directoryThrottleMembershipOf(state.key);
   const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 12_000);
   const values: PromiseSettledResult<unknown>[] = new Array(sources.length); let cursor = 0;
@@ -740,7 +803,15 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
         if (!source.route && key !== source.key && key.startsWith(path + ':legacy:')) continue;
         for (const item of items) originsByShare.set((item as { shareId: string }).shareId, key);
       }
-      const listed = result.value as unknown[];
+      let listed = result.value as unknown[];
+      // Only a matching local pause/removal fences an older member row. Other
+      // members and hard source refusals still reach their normal observation.
+      if (!received) for (const change of (source as ProviderListRead).memberChanges ?? []) {
+        listed = (listed as ProviderShareOwned[]).map(share => !matchesMemberShare(share, change.member) ? share : ({ ...share,
+          members: share.members.flatMap(member => member.memberId !== change.member.memberId || member.joinedAt !== change.member.joinedAt
+            ? [member] : change.status === 'removed' ? [] : [{ ...member, status: change.status }]),
+        }));
+      }
       const items = source.departedMembers.size
         ? listed.filter(row => !source.departedMembers.has((row as { memberId?: string })?.memberId ?? '')) : listed;
       const ids = new Set<string>();
@@ -878,10 +949,11 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     const remaining = health.confirmed ? Math.max(0, PROVIDER_SHARE_AUTHORITY_GRACE_MS
       - Math.max(0, Date.now() - health.confirmed.wall, performance.now() - health.confirmed.mono)) : 0;
     if (remaining > 0) usable.add(key);
-    if (health.failed) {
+    if (health.failed || health.revision > (health.evidenceRevision ?? 0)) {
       failedSources.add(key);
+      if (health.revision > (health.evidenceRevision ?? 0)) retryAfterMs = Math.min(retryAfterMs, 5_000);
       // A longstanding outage must not slow the first retry of a new failure.
-      retryAfterMs = Math.min(retryAfterMs, 5_000 * 2 ** Math.min(4, Math.max(0, health.failures - 1)));
+      if (health.failed) retryAfterMs = Math.min(retryAfterMs, 5_000 * 2 ** Math.min(4, Math.max(0, health.failures - 1)));
     }
     sourceBudgets.set(key, health.confirmed ? Math.max(0, PROVIDER_SHARE_AUTHORITY_GRACE_MS
       - Math.max(0, requested.wall - health.confirmed.wall, requested.mono - health.confirmed.mono)) : 0);

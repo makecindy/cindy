@@ -26,7 +26,8 @@ import { agentNetSelectionKey, isAgentNetActive, agentNetAllowsLegacy, agentNetO
 import { agentNetSharingAlias, agentNetSharingInvitation, agentNetSharingInvitationRoute, agentNetSharingRoute,
   listAgentNetProviderShares, rememberAgentNetSharingAliases, rememberAgentNetSharingGuest, rememberAgentNetSharingHost,
   rememberAgentNetSharingService, requestAgentNetSharing, retireAgentNetSharingGuest, selectedAgentNetSharingRoute,
-  forgetAgentNetProviderShareMember, invalidateAgentNetProviderListAuthority,
+  forgetAgentNetProviderShareMember, invalidateAgentNetProviderListAuthority, captureAgentNetProviderShareMemberCommit,
+  type ProviderShareMemberCommit,
   type AgentNetSharingRoute } from './agentNetSharing.js';
 import { agentNetProviderExecutorProof, waitAgentNetProviderExecutorProof, grantAgentNetProviderExecutor, revokeAgentNetProviderExecutor, checkAgentNetProviderExecutor } from './agentNetSharing.js';
 import { grantLinkedProviderShareExecutor, linkedProviderShareExecutorProof, revokeLinkedProviderShareExecutor,
@@ -158,9 +159,12 @@ async function readProviderShareList<T>(received: boolean, read: () => Promise<T
   }
 }
 type CreateLink = ProviderShareApi['createLink'];
+type SetMember = ProviderShareApi['setMember'];
 type CreateLinkInput = Omit<Parameters<CreateLink>[0], 'identityCard'> & { identityCard?: string };
-export const providerShareApi: Omit<ProviderShareApi, 'createLink'> & {
+export const providerShareApi: Omit<ProviderShareApi, 'createLink' | 'setMember'> & {
   createLink(input: CreateLinkInput, assertCurrent?: () => void): ReturnType<CreateLink>;
+  /** Main-only incarnation proof; never included in the management IPC result. */
+  setMember(...input: Parameters<SetMember>): Promise<Awaited<ReturnType<SetMember>> & { authorityCommit: ProviderShareMemberCommit }>;
 } = {
   ...legacyProviderShareApi,
   listOwned: () => readProviderShareList(false, () => listingApi.listOwned()),
@@ -207,7 +211,16 @@ export const providerShareApi: Omit<ProviderShareApi, 'createLink'> & {
   },
   reject: id => aliasApi('requests', id).api.reject(id),
   withdraw: id => aliasApi('requests', id).api.withdraw(id),
-  setMember: (id, action) => aliasApi('members', id).api.setMember(id, action),
+  async setMember(id, action) {
+    const scope = captureScope();
+    const { route, api } = aliasApi('members', id);
+    const commit = captureAgentNetProviderShareMemberCommit(id, route);
+    const result = await api.setMember(id, action);
+    if (!scope.isCurrent()) throw new ProviderShareScopeChangedError();
+    const proof = commit(result.status);
+    return { ...result, authorityCommit: { ...proof,
+      isCurrent: () => scope.isCurrent() && proof.isCurrent(), allowsResume: () => scope.isCurrent() && proof.allowsResume() } };
+  },
   async leave(id) {
     const { route, api } = aliasApi('members', id); await api.leave(id);
     forgetAgentNetProviderShareMember(id, route);

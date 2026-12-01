@@ -26,6 +26,7 @@ import { isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { providerShareApi, providerShareOwnerKey } from './providerShareApi.js';
+import type { ProviderShareMemberCommit } from './agentNetSharing.js';
 import {
   delegatedProviderShareGuestAccess,
   delegatedProviderShareGuestDenial,
@@ -889,18 +890,33 @@ export async function ensureProviderSharePeerKnown(controller: string): Promise<
   await refreshProviderShareHost('peer');
 }
 
-/** 本机执行暂停 / 恢复 / 删除后立即更新快照并撤权，不等下一次拉取。 */
-export function applyLocalMemberChange(memberId: string, status: 'active' | 'paused' | 'removed'): void {
+/** 本机暂停 / 删除立即撤权；恢复遇到并发名单读取时等提交后的新快照。
+ * Main's committed source proof prevents opaque member IDs on another service
+ * from sharing either this local update or the clearing of its withdrawal. */
+export function applyLocalMemberChange(memberId: string, status: 'active' | 'paused' | 'removed', proof?: ProviderShareMemberCommit): void {
   const rt = runtime;
-  if (!rt) return;
-  const next = rt.shares.map((share) => ({
+  if (!rt || proof && (!proof.member || !proof.isCurrent())) return;
+  const identity = proof?.member;
+  const mayResume = !proof || proof.allowsResume();
+  let unblocked = false, statusChanged = false;
+  const next = rt.shares.map((share) => identity && (rt.shareAuthorities.get(share.shareId) !== identity.sourceKey
+    || share.shareId !== identity.shareId || share.providerId !== identity.providerId || share.hostDeviceId !== identity.hostDeviceId) ? share : ({
     ...share,
     members: share.members.flatMap((member) => {
-      if (member.memberId !== memberId) return [member];
+      if (member.memberId !== memberId || identity && member.joinedAt !== identity.joinedAt || status === 'active' && !mayResume) return [member];
+      statusChanged ||= member.status !== status;
+      if (status === 'active') {
+        const key = JSON.stringify([share.shareId, memberId]);
+        unblocked = rt.blockedMembers.delete(key) || unblocked;
+        unblocked = rt.authorityRevokedMembers.delete(key) || unblocked;
+      }
       return status === 'removed' ? [] : [{ ...member, status }];
     }),
   }));
-  applySnapshot(rt, next);
+  const completenessChanged = !!proof && rt.complete;
+  if (proof) rt.complete = false;
+  applySnapshot(rt, next, false, completenessChanged);
+  if (unblocked && !statusChanged) { accessRevision++; notifyAccessChange(); }
 }
 
 /** 本机审批后从快照里移除这条申请(同意的成员由下一次拉取带回)。 */
