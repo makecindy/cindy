@@ -6035,6 +6035,8 @@
         "userDefaultToggleHint": "Changing the Browser default automatically refreshes local Codex when it is idle. Your tasks and chat history are kept. Codex reloads all built-in tool settings, with project overrides taking priority. Pi and other agents apply the Browser default the next time they start or restart.",
         "noProjectHint": "Open Settings from a project session to toggle browser automation for that project.",
         "detected": "Detected {{browser}}",
+        "snapDetected": "Detected Snap-packaged {{browser}}. Snap’s sandbox prevents the standalone browser from accessing Cindy’s profile directory; switch to the sidebar browser or install a native package (such as Google Chrome .deb).",
+        "switchToSidebarBrowser": "Use sidebar browser",
         "notDetected": "No local browser detected. Install Chrome to use browser automation.",
         "download": "Download Chrome",
         "toast": {

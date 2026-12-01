@@ -21,7 +21,11 @@ import {
   type UserBrowserBackendOptions,
 } from './browser-backend/user-browser-backend.js';
 import { artifactSessionRoot } from './browser-backend/rsb-webview-artifacts.js';
-import { extractBrowserAvailability, type BrowserAvailability } from './browser-availability.js';
+import {
+  extractBrowserAvailability,
+  resolveBrowserAvailability,
+  type BrowserAvailability,
+} from './browser-availability.js';
 import { browserExperienceStore } from '../browser-recipes/experience.js';
 import {
   buildManagedConfig,
@@ -593,7 +597,7 @@ function getBrowserMcpDeps(): {
  */
 async function getBrowserAvailability(): Promise<BrowserAvailability> {
   const res = await externalBackend.call({ action: 'status' });
-  return extractBrowserAvailability(res.data);
+  return resolveBrowserAvailability(res.data);
 }
 
 /**

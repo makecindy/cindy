@@ -688,4 +688,38 @@ describe('ComputerUseSection browser backend health loading', () => {
     expect(window.electronAPI.openExternal).toHaveBeenCalledWith('https://www.google.com/chrome/');
     expect(openExtensionStore).not.toHaveBeenCalled();
   });
+
+  // Item 12 (B16): when Linux only has a Snap-packaged browser, external browser
+  // mode must guide the user to switch to the sidebar browser or install a native
+  // package instead of presenting a broken "Open agent browser" button.
+  // Gap: existing tests cover detected (native) and not-detected only.
+  // Minimal failing input: external backend + `{ detected: true, snapPackaged: true }`.
+  // Tier: unit/jsdom.
+  it('shows Snap browser guidance with sidebar-switch and native-download actions', async () => {
+    api.getBackendState.mockResolvedValue({ active: 'external' });
+    api.getBrowserStatus.mockResolvedValue({
+      detected: true,
+      browserKind: 'chromium',
+      executablePath: '/snap/bin/chromium',
+      snapPackaged: true,
+    });
+
+    render(<ComputerUseSection workingDir="/tmp/project" />);
+
+    expect(await screen.findByText('settings.computerUse.browser.snapDetected')).toBeTruthy();
+    expect(screen.queryByText('settings.computerUse.browser.openForLogin')).toBeNull();
+    expect(screen.queryByText('settings.computerUse.browser.openForLoginHint')).toBeNull();
+
+    const downloadBtn = screen.getByRole('button', {
+      name: 'settings.computerUse.browser.download',
+    });
+    fireEvent.click(downloadBtn);
+    expect(window.electronAPI.openExternal).toHaveBeenCalledWith('https://www.google.com/chrome/');
+
+    const switchBtn = screen.getByRole('button', {
+      name: 'settings.computerUse.browser.switchToSidebarBrowser',
+    });
+    fireEvent.click(switchBtn);
+    await waitFor(() => expect(api.setBackendKind).toHaveBeenCalledWith('rsb-webview'));
+  });
 });

@@ -6035,6 +6035,8 @@
         "userDefaultToggleHint": "Wenn du den Browser-Standard änderst, wird der lokale Codex automatisch aktualisiert, sobald er nichts mehr ausführt. Deine Sitzungen und der Chatverlauf bleiben erhalten. Codex lädt alle Einstellungen für integrierte Werkzeuge neu. Projekteinstellungen haben Vorrang. Pi und andere Agents übernehmen den Browser-Standard beim Start oder Neustart ihrer Sitzungen.",
         "noProjectHint": "Öffne die Einstellungen in einer Projektsitzung, um die Browserautomatisierung für dieses Projekt umzuschalten.",
         "detected": "{{browser}} erkannt",
+        "snapDetected": "Snap-Version von {{browser}} erkannt. Die Snap-Sandbox verhindert, dass der eigenständige Browser auf Cindys Profilverzeichnis zugreift; wechsle zum Seitenleisten-Browser oder installiere ein natives Paket (z. B. Google Chrome .deb).",
+        "switchToSidebarBrowser": "Seitenleisten-Browser verwenden",
         "notDetected": "Kein lokaler Browser erkannt. Installiere Chrome, um die Browserautomatisierung zu nutzen.",
         "download": "Chrome herunterladen",
         "toast": {

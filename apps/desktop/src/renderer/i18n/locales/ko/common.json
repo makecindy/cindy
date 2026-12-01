@@ -5992,6 +5992,8 @@
         "userDefaultToggleHint": "브라우저 기본값을 바꾸면 로컬 Codex가 작업을 마치고 유휴 상태일 때 자동으로 새로고침됩니다. 기존 세션과 채팅 기록은 유지됩니다. Codex는 모든 기본 제공 도구 설정을 다시 불러오며 프로젝트 설정을 우선 적용합니다. Pi 등 다른 Agent에는 세션을 시작하거나 다시 시작할 때 브라우저 기본값이 적용됩니다.",
         "noProjectHint": "프로젝트 세션에서 설정을 열면 해당 프로젝트의 브라우저 자동화를 전환할 수 있습니다.",
         "detected": "{{browser}} 감지됨",
+        "snapDetected": "Snap 버전 {{browser}}가 감지되었습니다. Snap 샌드박스 제한으로 독립 브라우저가 Cindy 전용 프로필 디렉터리에 접근할 수 없습니다. 사이드바 브라우저로 전환하거나 네이티브 패키지(예: Google Chrome .deb)를 설치하세요.",
+        "switchToSidebarBrowser": "사이드바 브라우저 사용",
         "notDetected": "로컬 브라우저를 찾을 수 없습니다. Chrome을 설치하면 브라우저 자동화를 사용할 수 있습니다.",
         "download": "Chrome 다운로드",
         "toast": {

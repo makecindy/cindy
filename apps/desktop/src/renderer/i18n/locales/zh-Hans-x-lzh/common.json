@@ -5992,6 +5992,8 @@
         "userDefaultToggleHint": "更易浏览器常例，Cindy 待本机 Codex 闲时自动更新。原差事与对话纪录悉存。Codex 重读诸内置工具之设定，先从各案覆写。Pi 等其余 Agent 俟再启之时从浏览器常例。",
         "noProjectHint": "自案中差事开「规制」，可为该案开关代操浏览器。",
         "detected": "已侦得 {{browser}}",
+        "snapDetected": "已侦得 Snap 版 {{browser}}。Snap 沙箱所限，独立浏览器不得读写 Cindy 专用配置目录；宜改用「侧栏浏览器」，或装原生之版（如 Google Chrome .deb 包）。",
+        "switchToSidebarBrowser": "改用侧栏浏览器",
         "notDetected": "此机未见浏览器。安装 Chrome 后即可代操浏览器。",
         "download": "取 Chrome",
         "toast": {

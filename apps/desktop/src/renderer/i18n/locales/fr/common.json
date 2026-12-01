@@ -6093,6 +6093,8 @@
         "userDefaultToggleHint": "Quand le réglage par défaut du navigateur change, Codex local se met à jour automatiquement dès qu’il est inactif. Vos sessions et l’historique du chat sont conservés. Codex recharge les réglages de tous les outils intégrés, en donnant la priorité à ceux du projet. Pi et les autres Agents appliquent le réglage par défaut du navigateur au démarrage ou au redémarrage de leurs sessions.",
         "noProjectHint": "Ouvrez les Paramètres depuis une session de projet pour activer ou désactiver l'automatisation du navigateur pour ce projet.",
         "detected": "{{browser}} détecté",
+        "snapDetected": "{{browser}} au format Snap détecté. Le bac à sable Snap empêche le navigateur autonome d’accéder au répertoire de profil de Cindy ; passez au navigateur de la barre latérale ou installez un paquet natif (comme Google Chrome .deb).",
+        "switchToSidebarBrowser": "Utiliser le navigateur de la barre latérale",
         "notDetected": "Aucun navigateur local détecté. Installez Chrome pour utiliser l'automatisation du navigateur.",
         "download": "Télécharger Chrome",
         "toast": {

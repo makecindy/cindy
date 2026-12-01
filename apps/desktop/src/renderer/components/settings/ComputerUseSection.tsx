@@ -1631,14 +1631,19 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
             <SettingsBlock className="flex flex-wrap items-center justify-between gap-3">
               <p className={cn('min-w-0', SETTINGS_HINT)}>
                 {availability.detected
-                  ? t('settings.computerUse.browser.detected', {
-                      browser: (availability.browserKind ?? 'chromium').replace(/^./, (c) =>
-                        c.toUpperCase(),
-                      ),
-                    })
+                  ? t(
+                      availability.snapPackaged
+                        ? 'settings.computerUse.browser.snapDetected'
+                        : 'settings.computerUse.browser.detected',
+                      {
+                        browser: (availability.browserKind ?? 'chromium').replace(/^./, (c) =>
+                          c.toUpperCase(),
+                        ),
+                      },
+                    )
                   : t('settings.computerUse.browser.notDetected')}
               </p>
-              {availability.detected ? (
+              {availability.detected && !availability.snapPackaged ? (
                 <Button data-setting-id={computerUseSettings.browserTitle.id}
                   variant="secondary"
                   size="sm"
@@ -1649,6 +1654,29 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
                   <LogIn size={12} className="shrink-0" />
                   {t('settings.computerUse.browser.openForLogin')}
                 </Button>
+              ) : availability.detected && availability.snapPackaged ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button data-setting-id={computerUseSettings.browserTitle.id}
+                    variant="secondary"
+                    size="sm"
+                    className="px-3"
+                    type="button"
+                    disabled={browserBackendPending || browserBackendRecovering}
+                    onClick={() => void handleSelectBackend('rsb-webview')}
+                  >
+                    {t('settings.computerUse.browser.switchToSidebarBrowser')}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    className="px-3"
+                    type="button"
+                    onClick={handleDownload}
+                  >
+                    <Download size={12} className="shrink-0" />
+                    {t('settings.computerUse.browser.download')}
+                  </Button>
+                </div>
               ) : (
                 <Button data-setting-id={computerUseSettings.browserTitle.id}
                   variant="secondary"
@@ -1665,7 +1693,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
           ) : null}
         </SettingsCard>
 
-        {browserBackendKind === 'external' && availability?.detected ? (
+        {browserBackendKind === 'external' && availability?.detected && !availability.snapPackaged ? (
           <p className={SETTINGS_HINT}>
             {t('settings.computerUse.browser.openForLoginHint')}
           </p>

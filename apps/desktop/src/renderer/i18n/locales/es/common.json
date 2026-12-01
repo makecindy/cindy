@@ -6093,6 +6093,8 @@
         "userDefaultToggleHint": "Al cambiar el valor predeterminado del navegador, Codex local se actualiza automáticamente cuando queda inactivo. Se conservan tus sesiones y el historial del chat. Codex vuelve a cargar los ajustes de todas las herramientas integradas y da prioridad a los del proyecto. Pi y los demás Agents aplican el valor predeterminado del navegador al iniciar o reiniciar sus sesiones.",
         "noProjectHint": "Abre Configuración desde una sesión de proyecto para activar o desactivar la automatización del navegador en ese proyecto.",
         "detected": "Detectado {{browser}}",
+        "snapDetected": "Se detectó {{browser}} en formato Snap. El aislamiento de Snap impide que el navegador independiente acceda al directorio de perfil de Cindy; cambia al navegador de barra lateral o instala un paquete nativo (como Google Chrome .deb).",
+        "switchToSidebarBrowser": "Usar navegador de barra lateral",
         "notDetected": "No se detectó ningún navegador local. Instala Chrome para usar la automatización del navegador.",
         "download": "Descargar Chrome",
         "toast": {
