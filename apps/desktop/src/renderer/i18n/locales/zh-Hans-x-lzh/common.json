@@ -16044,6 +16044,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "引擎已切换，然新引擎启动未成；遣讯时将自再试",
+        "waitingForCompaction": "俟上下文压缩毕，再登记切换模型…",
         "failed": "引擎切换未成，未生效",
         "deferred": "已登记切换：下则讯遣出时，将切换至 {{agent}} · {{model}}"
       }

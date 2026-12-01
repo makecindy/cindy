@@ -15,6 +15,7 @@ export interface SessionRemovalAdvanceOptions {
   preferInboxPending?: boolean;
   /** Allow selecting archived rows (e.g. deleting inside an archived-only list). */
   includeArchived?: boolean;
+  onNoNext?: () => void;
 }
 
 export interface VisibleHomeSessionSnapshot {
@@ -34,18 +35,19 @@ export interface VisibleHomeSessionListInput {
   projectPreviewLimit: number;
   isSessionRunning?: (sessionId: string) => boolean;
   includeArchived?: boolean;
+  excludedTarget?: SessionRemovalIdentity;
 }
 
 export interface SidebarSessionRemovalBridge {
   /** Registered by HomeSurface: reads the sidebar's current visible task order. */
-  readSnapshot: ((options?: { includeArchived?: boolean }) => VisibleHomeSessionSnapshot) | null;
+  readSnapshot: ((options?: Pick<VisibleHomeSessionListInput, 'includeArchived' | 'excludedTarget'>) => VisibleHomeSessionSnapshot) | null;
   /** Registered by HomeSurface: prepares priority-hold / worker target before switching to the next row. */
   prepareNextSelection: ((item: RemoteSessionListItem) => RemoteSessionListItem) | null;
   /** Provided by SessionTaskLayout: snapshots before removal and returns a one-shot dual-pane advance commit. */
   prepareAdvance: ((
     target: SessionRemovalIdentity,
     options?: SessionRemovalAdvanceOptions,
-  ) => () => boolean) | null;
+  ) => (() => boolean) | null) | null;
 }
 
 export function sessionRemovalIdentityKey(target: SessionRemovalIdentity): string {
@@ -101,30 +103,6 @@ export function pickSessionKeyAfterRemoval(
   return null;
 }
 
-function pushVisibleItem(
-  list: RemoteSessionListItem[],
-  item: RemoteSessionListItem,
-  expandedAutomationSet: ReadonlySet<string>,
-  projectPreviewLimit: number,
-  isSessionRunning: (sessionId: string) => boolean,
-  includeArchived: boolean,
-): void {
-  const group = item.automationGroup;
-  if (group && expandedAutomationSet.has(group.key)) {
-    const { visibleItems } = getRemoteSessionPreviewCollapse(group.items, {
-      limit: projectPreviewLimit,
-      isSessionRunning,
-    });
-    for (const child of visibleItems) {
-      if (includeArchived || child.session.status !== 'archived') list.push(child);
-    }
-    return;
-  }
-  if (includeArchived || item.session.status !== 'archived') {
-    list.push(item);
-  }
-}
-
 /**
  * Collect visible task rows from the sidebar's rendered Home sections in exact
  * display order, respecting collapsed groups, preview limits, and inbox buckets.
@@ -138,18 +116,30 @@ export function collectVisibleHomeSessionItems(
   const includeArchived = input.includeArchived === true;
   const inboxPendingItems: RemoteSessionListItem[] = [];
   const rawVisibleItems: RemoteSessionListItem[] = [];
+  const excludedTarget = input.excludedTarget;
+  const isExcluded = (item: RemoteSessionListItem) => excludedTarget !== undefined
+    && isSameSessionRemovalTarget(sessionIdentityFromItem(item), excludedTarget);
+  const hasRemainingItem = (item: RemoteSessionListItem) => !isExcluded(item)
+    || !!item.automationGroup?.items.some(member => !isExcluded(member));
+  const appendVisibleItem = (list: RemoteSessionListItem[], item: RemoteSessionListItem) => {
+    const group = item.automationGroup;
+    const candidates = group && expandedAutomations.has(group.key)
+      ? getRemoteSessionPreviewCollapse(excludedTarget ? group.items.filter(member => !isExcluded(member)) : group.items, {
+          limit: input.projectPreviewLimit,
+          isSessionRunning,
+        }).visibleItems
+      : isExcluded(item)
+        ? group?.items.filter(member => !isExcluded(member)).slice(0, 1) ?? []
+        : [item];
+    for (const candidate of candidates) {
+      if (includeArchived || candidate.session.status !== 'archived') list.push(candidate);
+    }
+  };
 
   if (!input.sharedCollapsed && input.sharedRows?.length) {
     for (const row of input.sharedRows) {
       if (!row.item) continue;
-      pushVisibleItem(
-        rawVisibleItems,
-        row.item,
-        expandedAutomations,
-        input.projectPreviewLimit,
-        isSessionRunning,
-        includeArchived,
-      );
+      appendVisibleItem(rawVisibleItems, row.item);
     }
   }
 
@@ -158,43 +148,21 @@ export function collectVisibleHomeSessionItems(
     const isInboxPending = section.key === 'inbox-inbox';
     for (const row of section.data) {
       if (row.kind === 'session') {
-        if (isInboxPending) {
-          pushVisibleItem(
-            inboxPendingItems,
-            row.item,
-            expandedAutomations,
-            input.projectPreviewLimit,
-            isSessionRunning,
-            includeArchived,
-          );
-        }
-        pushVisibleItem(
-          rawVisibleItems,
-          row.item,
-          expandedAutomations,
-          input.projectPreviewLimit,
-          isSessionRunning,
-          includeArchived,
-        );
+        if (isInboxPending) appendVisibleItem(inboxPendingItems, row.item);
+        appendVisibleItem(rawVisibleItems, row.item);
         continue;
       }
       if (collapsedProjects.has(row.project.key)) continue;
       const showAll = row.kind === 'cindy-make'
         || row.kind === 'automation'
         || (row.kind === 'dialogue' && input.dialogueShowAll === true);
-      const { visibleItems } = getRemoteSessionPreviewCollapse(row.project.sessions, {
+      const candidates = excludedTarget ? row.project.sessions.filter(hasRemainingItem) : row.project.sessions;
+      const { visibleItems } = getRemoteSessionPreviewCollapse(candidates, {
         limit: showAll ? row.project.sessions.length : input.projectPreviewLimit,
         isSessionRunning,
       });
       for (const child of visibleItems) {
-        pushVisibleItem(
-          rawVisibleItems,
-          child,
-          expandedAutomations,
-          input.projectPreviewLimit,
-          isSessionRunning,
-          includeArchived,
-        );
+        appendVisibleItem(rawVisibleItems, child);
       }
     }
   }
@@ -246,9 +214,15 @@ function pickNextFromQueue(
   const remaining = [...available.keys()];
   const removed = new Set(order.filter((key) => !available.has(key)));
   removed.add(anchorKey);
-  // Removing the last row under a preview limit can reveal another task below it.
-  const queue = [...order, ...remaining.filter((key) => !seen.has(key))];
-  const nextKey = pickSessionKeyAfterRemoval(queue, removed, anchorKey) ?? remaining[0];
+  const anchorIndex = order.indexOf(anchorKey);
+  const preceding = order.slice(0, anchorIndex);
+  const previousKey = preceding.findLast((key) => available.has(key));
+  const followingKey = order.slice(anchorIndex + 1).find((key) => available.has(key));
+  const revealedKey = anchorIndex < 0 ? undefined : remaining.slice(
+    previousKey === undefined ? 0 : remaining.indexOf(previousKey) + 1,
+    followingKey === undefined ? remaining.length : remaining.indexOf(followingKey),
+  ).find((key) => !seen.has(key));
+  const nextKey = revealedKey ?? pickSessionKeyAfterRemoval(order, removed, anchorKey) ?? remaining[0];
   return nextKey ? (available.get(nextKey) ?? null) : null;
 }
 

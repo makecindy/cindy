@@ -138,6 +138,7 @@ describe('dual-pane session removal navigation', () => {
     { name: 'falls back to preceding task when removing the last', ids: ['a', 'b', 'c'], live: ['a', 'b'], anchor: 'c', expected: 'b' },
     { name: 'skips siblings removed during confirmation', ids: ['a', 'b', 'c', 'd'], live: ['a', 'd'], anchor: 'b', expected: 'd' },
     { name: 'advances to a newly revealed task past the previous preview limit', ids: ['a', 'b'], live: ['a', 'revealed'], anchor: 'b', expected: 'revealed' },
+    { name: 'selects a newly revealed task before the next section', ids: ['a', 'b', 'other'], live: ['a', 'revealed', 'other'], anchor: 'b', expected: 'revealed' },
     { name: 'works even before the removed anchor disappears from live store', ids: ['a', 'b', 'c'], live: ['a', 'b', 'c'], anchor: 'b', expected: 'c' },
     { name: 'falls back to first visible task when anchor was not visible', ids: ['a', 'b'], live: ['a', 'b'], anchor: 'hidden', expected: 'a' },
     { name: 'returns null when no other task remains', ids: ['a'], live: [], anchor: 'a', expected: null },

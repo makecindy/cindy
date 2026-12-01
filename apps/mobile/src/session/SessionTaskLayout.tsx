@@ -31,8 +31,6 @@ import { SideChatTaskBoundary } from './SideChatTaskBoundary';
 import type { RemoteSession } from './types';
 import { resolveSessionLinkDeviceId } from './sessionLinks';
 
-const noopAdvance = () => false;
-
 export interface SessionTaskChrome {
   beforeSessionSwitchRef: RefObject<(() => void) | null>;
   deferSendNavigationRef: RefObject<((leave: () => void) => boolean) | null>;
@@ -41,7 +39,7 @@ export interface SessionTaskChrome {
   prepareSessionRemovalAdvance: (
     target: SessionRemovalIdentity,
     options?: SessionRemovalAdvanceOptions,
-  ) => () => boolean;
+  ) => (() => boolean) | null;
 }
 
 /** Keep sidebar chrome outside the task lifetime. The keyed detail owns all
@@ -109,27 +107,34 @@ export function SessionTaskLayout({ children }: {
   const prepareSessionRemovalAdvance = useCallback((
     target: SessionRemovalIdentity,
     options?: SessionRemovalAdvanceOptions,
-  ): (() => boolean) => {
-    if (!persistentRef.current || !focusedRef.current) return noopAdvance;
-    if (!isSameSessionRemovalTarget(currentSessionIdentityRef.current, target)) return noopAdvance;
+  ): (() => boolean) | null => {
+    if (!persistentRef.current) return null;
+    const isCurrent = () => focusedRef.current && isSameSessionRemovalTarget(currentSessionIdentityRef.current, target);
+    if (!isCurrent()) return null;
     const before = sessionRemovalBridgeRef.current.readSnapshot?.({ includeArchived: options?.includeArchived });
-    if (!before) return noopAdvance;
     let settled = false;
     return () => {
-      if (settled) return false;
-      if (!persistentRef.current || !focusedRef.current) return false;
-      if (!isSameSessionRemovalTarget(currentSessionIdentityRef.current, target)) return false;
-      const live = sessionRemovalBridgeRef.current.readSnapshot?.({ includeArchived: options?.includeArchived }) ?? before;
-      const nextItem = pickNextSessionAfterRemoval(before, live, target, {
+      if (settled || !isCurrent()) return false;
+      settled = true;
+      const live = persistentRef.current ? sessionRemovalBridgeRef.current.readSnapshot?.({
+        includeArchived: options?.includeArchived,
+        excludedTarget: target,
+      }) : undefined;
+      const nextItem = before && live && pickNextSessionAfterRemoval(before, live, target, {
         ...options,
         canSelect: (item) => taskListSessionTarget(item, id => remoteSessionStore.getSessionDeviceId(id)) !== null,
       });
-      if (!nextItem) return false;
+      if (!nextItem) {
+        options?.onNoNext?.();
+        return false;
+      }
       const preparedItem = sessionRemovalBridgeRef.current.prepareNextSelection?.(nextItem) ?? nextItem;
       const destination = taskListSessionTarget(preparedItem, id => remoteSessionStore.getSessionDeviceId(id))
         ?? taskListSessionTarget(nextItem, id => remoteSessionStore.getSessionDeviceId(id));
-      if (!destination) return false;
-      settled = true;
+      if (!destination) {
+        options?.onNoNext?.();
+        return false;
+      }
       const performSwitch = () => {
         beforeSessionSwitchRef.current?.();
         switchDrawerSessionInPlace(navigation, destination);

@@ -6,8 +6,10 @@ import { Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { captureMobileRemoteControlScope } from '@/device-link/accessRevoked';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
+import { removeMissingHomeSession } from '@/session/mobileHomeListCache';
 import {
   getMobileOfflineInboxIntent,
   isOfflineInboxTransientError,
@@ -111,7 +113,9 @@ export function useSessionListActions(options?: {
     const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
     if (!devices) throw new Error(t('devices.list.error.sessionDeviceNotFound'));
     const { rpcDeviceId, shardId } = devices;
-    const deletionCurrent = patch.status === 'deleted' ? captureMobileRemoteControlScope(rpcDeviceId) : () => true;
+    const cacheUserId = getMobileAuthOwner().accountId;
+    const removing = patch.status === 'deleted' || patch.status === 'archived';
+    const deletionCurrent = removing ? captureMobileRemoteControlScope(rpcDeviceId) : () => true;
     if (!deletionCurrent()) return false;
     // Snooze and archive timestamps are host-derived; mask, settle and roll them back with status.
     const localPatch = patch.status !== undefined
@@ -136,6 +140,7 @@ export function useSessionListActions(options?: {
       : sessionMetaWriteGuard.begin(session.id, writeGuardFields(localPatch));
     let rollbackSession = session;
     let applied = false;
+    let missingTargetError: Error | undefined;
     let finishPreview: (() => void) | undefined;
     const updateList = (apply: () => void): Promise<void> => new Promise((resolve, reject) => {
       const commit = () => {
@@ -195,7 +200,15 @@ export function useSessionListActions(options?: {
           'local-db:sessions:patch-meta',
           [session.id, body],
           { preSend: assertStillLatest },
-        )),
+        ).catch((error: unknown) => {
+          // patch-meta's missing database row is distinct from a hidden resource
+          // or an unconfirmed write. Only the row's own Host can settle its mirror.
+          if (removing && rpcDeviceId === (session.canonicalDeviceId || shardId)
+              && error instanceof Error && error.message === '[NOT_FOUND] Session 不存在') {
+            missingTargetError = error;
+          }
+          throw error;
+        })),
         patch.status === 'deleted' ? 1 : undefined,
       )), () => write.isLatest() && deletionCurrent());
       if (patch.snoozedUntil !== undefined && write.isLatest() && updated?.snoozedUntil !== patch.snoozedUntil) {
@@ -217,7 +230,6 @@ export function useSessionListActions(options?: {
           remoteSessionStore.requestReseed(shardId);
         }
       }
-      return write.isLatest() && deletionCurrent();
     } catch (err) {
       if (!deletionCurrent()) return false;
       const reseed = patch.status !== 'deleted' || !isRemoteSessionDeletionUnknown(err);
@@ -226,7 +238,13 @@ export function useSessionListActions(options?: {
         if (reseed) remoteSessionStore.requestReseed(shardId);
       } else if (write.isLatest()) {
         if (fields.includes('status')) {
-          if (patch.status !== 'deleted' && isExplicitRemoteNotFoundError(err)) {
+          if (missingTargetError && err === missingTargetError) {
+            remoteSessionStore.applySessionPatch(shardId, session.id, { status: 'deleted' });
+            await removeMissingHomeSession(cacheUserId, shardId, session.id,
+              () => write.isLatest() && deletionCurrent());
+            return write.isLatest() && deletionCurrent();
+          }
+          if (!removing && isExplicitRemoteNotFoundError(err)) {
             remoteSessionStore.applySessionPatch(shardId, session.id, { status: 'deleted' });
             remoteSessionStore.requestReseed(shardId);
             return false;
@@ -256,6 +274,7 @@ export function useSessionListActions(options?: {
       releasePending();
       if (finishPreview) await updateList(finishPreview);
     }
+    return write.isLatest() && deletionCurrent();
   }, [animateListChange, invoke, preferredRpcDeviceId, t]);
 
   const patchSessionWithoutOutcome = useCallback(async (
@@ -263,8 +282,9 @@ export function useSessionListActions(options?: {
     patch: SessionMetaPatch,
     prepare?: (isLatest: () => boolean) => Promise<boolean>,
     onApplied?: () => void,
+    onConfirmed?: () => void,
   ): Promise<void> => {
-    await patchSession(session, patch, prepare, onApplied);
+    if (await patchSession(session, patch, prepare, onApplied)) onConfirmed?.();
   }, [patchSession]);
 
   const applyOfflineInboxAction = useCallback((
@@ -381,9 +401,10 @@ export function useSessionListActions(options?: {
         orcaRole: session.orcaRole,
       }) : [];
       return isLatest() && confirmArchiveWithSchedules(t, names);
-    } : undefined, advance ? () => { advance(); } : undefined).then(
+    } : undefined).then(
       (succeeded) => {
         settleDisposition(succeeded);
+        if (succeeded) advance?.();
       },
       (err: unknown) => {
         if (

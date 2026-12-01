@@ -3224,11 +3224,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   useLayoutEffect(() => {
     const bridge = sessionRemovalBridgeRef?.current;
     if (!bridge) return;
-    const readSnapshot = (options?: { includeArchived?: boolean }) => collectVisibleHomeSessionItems({
+    const readSnapshot: NonNullable<typeof bridge.readSnapshot> = (options) => collectVisibleHomeSessionItems({
       ...visibleListSnapshotInputRef.current,
       projectPreviewLimit: PROJECT_PREVIEW_LIMIT,
       isSessionRunning: (sessionId) => remoteSessionStore.isSessionRunning(sessionId),
-      includeArchived: options?.includeArchived,
+      ...options,
     });
     const prepareNextSelection = (item: RemoteSessionListItem): RemoteSessionListItem => {
       swipeRegistry.closeOpenRow();

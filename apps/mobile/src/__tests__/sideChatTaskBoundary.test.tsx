@@ -12,6 +12,7 @@ import { NewSessionLayout } from '../session/NewSessionLayout';
 import type { ComponentProps } from 'react';
 import type { SessionListDrawer } from '../session/SessionListDrawer';
 import type { RemoteSessionListItem } from '../session/sessionList';
+import { collectVisibleHomeSessionItems } from '../session/sessionRemovalNavigation';
 
 const state = vi.hoisted(() => ({
   focused: true,
@@ -449,7 +450,7 @@ describe('side chat task lifecycle', () => {
 
     // 1. Archiving a different task from the sidebar never changes the open task.
     const otherAdvance = bridge.prepareAdvance!({ sessionId: 'a', deviceId: 'host' });
-    expect(otherAdvance()).toBe(false);
+    expect(otherAdvance).toBeNull();
     expect(state.replaceParams).not.toHaveBeenCalled();
 
     // 2. Archiving the current task snapshots before removal, cleans outgoing state,
@@ -457,8 +458,8 @@ describe('side chat task lifecycle', () => {
     const advance = chromeRef.prepareSessionRemovalAdvance({ sessionId: 'b', deviceId: 'host' });
     visible = [item('a'), item('c')];
     inboxPending = [item('a'), item('c')];
-    expect(advance()).toBe(true);
-    expect(advance()).toBe(false); // one-shot
+    expect(advance?.()).toBe(true);
+    expect(advance?.()).toBe(false); // one-shot
     expect(order).toEqual(['discard', 'navigate']);
     expect(prepareNextSelection).toHaveBeenCalledWith(expect.objectContaining({ title: 'c' }));
     expect(state.replaceParams).toHaveBeenCalledExactlyOnceWith({
@@ -473,15 +474,33 @@ describe('side chat task lifecycle', () => {
     const staleAdvance = bridge.prepareAdvance!({ sessionId: 'c', deviceId: 'host' }, { preferInboxPending: true });
     state.route = { deviceId: 'host', sessionId: 'a' };
     renderLayout();
-    expect(staleAdvance()).toBe(false);
+    expect(staleAdvance?.()).toBe(false);
     expect(state.replaceParams).not.toHaveBeenCalled();
 
     // 4. Single-column mode (or rotation to single-column before commit) does not advance.
     const rotatingAdvance = chromeRef.prepareSessionRemovalAdvance({ sessionId: 'a', deviceId: 'host' });
     state.persistent = false;
     renderLayout();
-    expect(rotatingAdvance()).toBe(false);
-    expect(chromeRef.prepareSessionRemovalAdvance({ sessionId: 'a', deviceId: 'host' })()).toBe(false);
+    expect(rotatingAdvance?.()).toBe(false);
+    expect(chromeRef.prepareSessionRemovalAdvance({ sessionId: 'a', deviceId: 'host' })).toBeNull();
     expect(state.replaceParams).not.toHaveBeenCalled();
+
+    state.persistent = true;
+    renderLayout();
+    const project = { key: 'project', title: 'Project', sessions: [item('b'), item('a'), item('revealed')], sessionCount: 3 } as never;
+    bridge.readSnapshot = (options) => collectVisibleHomeSessionItems({
+      sections: [{ key: 'main', title: null, data: [{ key: 'project', kind: 'project', project }] }],
+      projectPreviewLimit: 2,
+      ...options,
+    });
+    expect(chromeRef.prepareSessionRemovalAdvance({ sessionId: 'a', deviceId: 'host' })?.()).toBe(true);
+    expect(state.replaceParams).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'revealed' }));
+
+    bridge.readSnapshot = () => ({ inboxPendingItems: [], visibleItems: [item('a')] });
+    const onNoNext = vi.fn();
+    const lastAdvance = chromeRef.prepareSessionRemovalAdvance({ sessionId: 'a', deviceId: 'host' }, { onNoNext });
+    lastAdvance?.();
+    lastAdvance?.();
+    expect(onNoNext).toHaveBeenCalledOnce();
   });
 });

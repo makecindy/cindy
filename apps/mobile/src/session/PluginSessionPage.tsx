@@ -31,7 +31,7 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
   prepareSessionRemovalAdvance?: (
     target: SessionRemovalIdentity,
     options?: SessionRemovalAdvanceOptions,
-  ) => () => boolean;
+  ) => (() => boolean) | null;
 }) {
   const { colors } = useTheme();
   const { t } = useTranslation();
@@ -45,7 +45,7 @@ export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdva
           sessionId: target.id,
           deviceId: target.deviceLinkDeviceId ?? deviceId,
           source: target.source,
-        }, options)
+        }, { ...options, onNoNext: back })
       : undefined,
   });
   const sharingPending = useRef(false);
