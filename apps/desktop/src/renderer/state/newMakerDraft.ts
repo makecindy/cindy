@@ -1276,11 +1276,14 @@ export function prepareAppDefaultProviderDeletion(providerId: string, ownerStamp
   const vendor = before.vendor;
   const prefs = before.lastByVendor[vendor];
   if (before.remoteModelChoice || prefs.providerId !== providerId || prefs.modelSelectionPending) return () => {};
-  const expected = JSON.stringify(appDefaultModelRouteForDraft(before));
   return () => {
     if (!isCurrent()) return;
     const base = getDraftForPreferenceSync();
-    if (base.remoteModelChoice || JSON.stringify(appDefaultModelRouteForDraft(base)) !== expected) return;
+    // Tuning is not a new model/source choice: retain the latest effort/Fast and still
+    // invalidate this deleted source. Only a different route identity cancels this write.
+    if (base.remoteModelChoice || base.vendor !== vendor
+      || base.lastByVendor[vendor].providerId !== providerId
+      || base.lastByVendor[vendor].model !== prefs.model) return;
     const next = { ...base, defaultTupleCustomized: true, defaultTupleSelectionCustomized: true,
       lastByVendor: { ...base.lastByVendor,
       [vendor]: { ...base.lastByVendor[vendor], modelSelectionPending: true as const } } };

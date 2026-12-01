@@ -2266,6 +2266,24 @@ describe('confirmed provider deletion default recovery', () => {
     } finally { write.mockRestore(); }
   });
 
+  it.each(['effort', 'fast'] as const)('retains concurrent %s tuning and still invalidates the deleted source', async tuning => {
+    const { store, remove, deleteCustomProvider, scope } = await setup();
+    let finish!: (result: { ok: true }) => void;
+    remove.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const deletion = deleteCustomProvider('test-source-a', scope);
+    if (tuning === 'effort') store.patchVendorPrefs('pi', { effort: 'low' });
+    else store.setFastModeForModel('test-shared-model', true);
+    finish({ ok: true });
+    await deletion;
+    store.__reloadForTest();
+    store.setNewMakerDraftOwner(scope.dataOwnerId);
+    const draft = store.getDraft();
+    expect(draft.lastByVendor.pi.modelSelectionPending).toBe(true);
+    if (tuning === 'effort') expect(draft.lastByVendor.pi.effort).toBe('low');
+    else expect(draft.fastModeByModel['test-shared-model']).toBe(true);
+    expect(store.appDefaultModelRouteForDraft(draft)).toBeUndefined();
+  });
+
   it.each(['failure', 'confirmation', 'owner', 'generation', 'selection', 'other-window', 'remote'] as const)(
     'does not overwrite defaults after %s', async scenario => {
       const { store, owner, remove, deleteCustomProvider, scope } = await setup();
