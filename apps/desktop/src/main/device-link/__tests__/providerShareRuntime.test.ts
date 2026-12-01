@@ -37,10 +37,12 @@ const state = vi.hoisted(() => ({
 vi.mock('../providerShareAvailability.js', () => ({ prepareShareAvailability: vi.fn(async () => null) }));
 vi.mock('../agentNetSharing.js', () => ({ agentNetProviderExecutorProof: () => state.executorProof,
   hasAgentNetProviderGuestRoute: () => state.receivedTransport }));
+let tempRoot = '';
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => state.scope,
   isAppSessionBoundaryPending: () => state.boundaryPending,
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: state.scope, ownerGeneration: 1 }),
+  ownerScopedUserDataPath: (...parts: string[]) => path.join(tempRoot, state.scope.replace(/[^a-zA-Z0-9_-]/g, '_'), ...parts),
 }));
 vi.mock('../../authManager.js', () => ({
   getAuthState: () => ({ isAuthenticated: state.authenticated }),
@@ -163,6 +165,7 @@ const watchShare = (hostDeviceId: string, providerId: string) =>
   watchProviderShareRequests(hostDeviceId, providerId, () => readWatchedShares(hostDeviceId));
 
 beforeEach(() => {
+  tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-provider-share-runtime-'));
   state.authenticated = true;
   state.scope = 'cloud:owner:1';
   state.remoteControl = true;
@@ -190,6 +193,10 @@ afterEach(() => {
   clearProviderShareDelegations();
   stopProviderShareHost();
   stopProviderShareGuest();
+  if (tempRoot) {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+    tempRoot = '';
+  }
 });
 
 describe('delegated executor access', () => {
