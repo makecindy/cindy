@@ -344,6 +344,40 @@ export function supportsGlobalVoiceShortcut(
   return isLinuxX11GlobalVoiceSupported(platform, env);
 }
 
+const VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT = '--cindy-voice-global-shortcut-supported=';
+
+/**
+ * Build the BrowserWindow `webPreferences.additionalArguments` flag conveying
+ * whether global voice shortcuts are supported in the current desktop session.
+ *
+ * Sandboxed preloads have an empty `process.env`, so main computes session
+ * availability once and passes it through argv (mirroring windowBackdropMaterial).
+ */
+export function createVoiceGlobalShortcutSupportedArgument(supported: boolean): string {
+  return `${VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT}${supported ? '1' : '0'}`;
+}
+
+/**
+ * Read global voice shortcut support from preload `process.argv`.
+ * Prefers the trailing BrowserWindow-injected argument; when absent or invalid,
+ * falls back to `platform === 'darwin' || platform === 'win32'` (fail-closed
+ * `false` on Linux).
+ */
+export function readVoiceGlobalShortcutSupportedFromArgv(
+  argv: readonly string[],
+  platform?: string,
+): boolean {
+  for (let index = argv.length - 1; index >= 0; index -= 1) {
+    const argument = argv[index];
+    if (!argument?.startsWith(VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT)) continue;
+    const raw = argument.slice(VOICE_GLOBAL_SHORTCUT_SUPPORTED_ARGUMENT.length);
+    if (raw === '1') return true;
+    if (raw === '0') return false;
+    break;
+  }
+  return platform === 'darwin' || platform === 'win32';
+}
+
 export function getDefaultVoiceInputShortcut(
   platform?: string,
   options?: VoiceInputNormalizationOptions,

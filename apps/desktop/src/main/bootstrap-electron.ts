@@ -132,6 +132,10 @@ import {
   createWindowBackdropMaterialArgument,
   WINDOW_BACKDROP_MATERIAL_CHANGED_CHANNEL,
 } from '../shared/windowBackdrop.js';
+import {
+  createVoiceGlobalShortcutSupportedArgument,
+  supportsGlobalVoiceShortcut,
+} from '../shared/voiceInputData.js';
 import { isHardwareAccelerationDisabled } from './gpuRenderingPolicy.js';
 import { isAllowedBillingMailtoRequest } from '../shared/billing.js';
 import { parseDesktopQrHandoffId } from '../shared/authIpc';
@@ -5032,6 +5036,9 @@ const createWindow = () => {
       preload: path.join(__dirname, 'preload.js'),
       additionalArguments: [
         createWindowBackdropMaterialArgument(winBackdropConfig.backgroundMaterial ?? 'none'),
+        createVoiceGlobalShortcutSupportedArgument(
+          supportsGlobalVoiceShortcut(process.platform, process.env),
+        ),
         ...(gpuFallback ? [createGpuFallbackArgument()] : []),
         ...cloudWindowArguments(),
       ],

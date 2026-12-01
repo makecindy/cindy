@@ -122,6 +122,7 @@ import {
   resetActiveGpuRenderingPolicyForTest,
 } from '../gpuRenderingPolicy';
 import { createGpuFallbackArgument } from '../../shared/windowBackdrop';
+import { createVoiceGlobalShortcutSupportedArgument } from '../../shared/voiceInputData';
 import type { BrowserWindow } from 'electron';
 
 beforeEach(() => {
@@ -304,6 +305,35 @@ describe('session window link targets', () => {
       });
     } finally {
       sidebarWindowExpansion.update(sourceWin, 0, workArea);
+    }
+  });
+
+  // 依据：沙箱 preload 拿不到 process.env，副窗口同样可打开设置页，必须由 main 通过 additionalArguments
+  // 下发全局语音快捷键会话能力（Linux X11 为 1、Wayland 为 0）。
+  // 覆盖缺口：secondary-windows.test.ts 此前只检查了 gpuFallback 参数，未检查语音快捷键能力参数。
+  // 最小失败输入：linux + DISPLAY=:160/XDG_SESSION_TYPE=x11 与 WAYLAND_DISPLAY=wayland-0 下打开副窗口。
+  // tier: unit。
+  it('passes computed voice global shortcut support via additionalArguments for Linux X11 and Wayland secondary windows', () => {
+    vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', undefined);
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+
+    vi.stubEnv('DISPLAY', ':160');
+    vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+    vi.stubEnv('WAYLAND_DISPLAY', '');
+    try {
+      openSessionInNewWindow('task-linux-x11', null);
+      const x11Args = (mocks.browserWindowOptions[0]!.webPreferences as { additionalArguments?: string[] })
+        .additionalArguments;
+      expect(x11Args).toContain(createVoiceGlobalShortcutSupportedArgument(true));
+
+      vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
+      openSessionInNewWindow('task-linux-wayland', null);
+      const waylandArgs = (mocks.browserWindowOptions[1]!.webPreferences as { additionalArguments?: string[] })
+        .additionalArguments;
+      expect(waylandArgs).toContain(createVoiceGlobalShortcutSupportedArgument(false));
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 });

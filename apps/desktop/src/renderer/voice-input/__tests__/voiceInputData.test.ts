@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  createVoiceGlobalShortcutSupportedArgument,
   createVoiceInputShortcutFromMacNativeKeys,
   getDefaultVoiceInputSettings,
   isLinuxX11GlobalVoiceSupported,
@@ -10,6 +11,7 @@ import {
   isVoiceInputModifierShortcut,
   normalizeVoiceInputSettings,
   normalizeVoiceInputShortcut,
+  readVoiceGlobalShortcutSupportedFromArgv,
   supportsGlobalVoiceShortcut,
   voiceInputShortcutNeedsMacNativeListener,
   voiceInputShortcutNeedsWindowsNativeListener,
@@ -301,5 +303,36 @@ describe('voice input shortcut recording helpers', () => {
     // Preserves a user's saved X11 shortcut even if inspected/loaded during a Wayland session.
     expect(normalizeVoiceInputSettings({ shortcut: custom }, 'linux', 'global', { linuxX11Supported: false }).shortcut).toEqual(custom);
     expect(normalizeVoiceInputSettings({ shortcut: null }, 'linux', 'global', { linuxX11Supported: true }).shortcut).toBeNull();
+  });
+
+  // 依据：沙箱 preload 里 process.env 为空，必须在 main 端按会话算出全局语音快捷键可用性并经
+  // webPreferences.additionalArguments 传给 preload（参照 windowBackdropMaterial），不能在 preload 读 process.env。
+  // 覆盖缺口：此前无 additionalArguments 参数生成与 preload argv 解析单测。
+  // 最小失败输入：Linux X11 (DISPLAY=:160, XDG_SESSION_TYPE=x11) / Wayland 生成参数与空/非法/重复 argv。
+  // tier: unit。
+  it('round-trips main additionalArguments flag into preload argv reader with fail-closed Linux defaults', () => {
+    const x11Arg = createVoiceGlobalShortcutSupportedArgument(
+      supportsGlobalVoiceShortcut('linux', { DISPLAY: ':160', XDG_SESSION_TYPE: 'x11' }),
+    );
+    const waylandArg = createVoiceGlobalShortcutSupportedArgument(
+      supportsGlobalVoiceShortcut('linux', {
+        DISPLAY: ':0',
+        XDG_SESSION_TYPE: 'wayland',
+        WAYLAND_DISPLAY: 'wayland-0',
+      }),
+    );
+    expect(x11Arg).toBe('--cindy-voice-global-shortcut-supported=1');
+    expect(waylandArg).toBe('--cindy-voice-global-shortcut-supported=0');
+
+    expect(readVoiceGlobalShortcutSupportedFromArgv(['--unrelated=1', x11Arg], 'linux')).toBe(true);
+    expect(readVoiceGlobalShortcutSupportedFromArgv(['--unrelated=1', waylandArg], 'linux')).toBe(false);
+    // Absent or invalid flag fails closed on Linux while keeping macOS/Windows supported.
+    expect(readVoiceGlobalShortcutSupportedFromArgv([], 'linux')).toBe(false);
+    expect(readVoiceGlobalShortcutSupportedFromArgv(['--cindy-voice-global-shortcut-supported=yes'], 'linux')).toBe(false);
+    expect(readVoiceGlobalShortcutSupportedFromArgv([], 'darwin')).toBe(true);
+    expect(readVoiceGlobalShortcutSupportedFromArgv([], 'win32')).toBe(true);
+    // Trailing BrowserWindow-injected argument wins over any earlier value.
+    expect(readVoiceGlobalShortcutSupportedFromArgv([x11Arg, waylandArg], 'linux')).toBe(false);
+    expect(readVoiceGlobalShortcutSupportedFromArgv([waylandArg, x11Arg], 'linux')).toBe(true);
   });
 });

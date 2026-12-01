@@ -9,7 +9,7 @@ import { createLiveScreenEmbedBridge, createLiveScreenRelayBridge } from './live
 import { createMicrophonePermissionSnapshot } from './microphonePermissionSnapshot';
 import { createVoiceInputDataSnapshot } from './voiceInputDataSnapshot';
 import {
-  supportsGlobalVoiceShortcut,
+  readVoiceGlobalShortcutSupportedFromArgv,
   type VoiceInputDataSnapshot,
 } from '../shared/voiceInputData';
 import { createWallpaperAssetsBridge } from './wallpaperAssets';
@@ -2160,7 +2160,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
   } satisfies VoiceConversationApi,
   voiceInput: {
-    supportsGlobalShortcut: supportsGlobalVoiceShortcut(process.platform, process.env),
+    supportsGlobalShortcut: readVoiceGlobalShortcutSupportedFromArgv(
+      process.argv,
+      process.platform,
+    ),
     prewarm: (payload?: {
       sourceLanguage?: string;
       refinementEnabled?: boolean;
