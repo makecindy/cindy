@@ -38,7 +38,7 @@ import {
 } from '@expo/ui/swift-ui/modifiers';
 import { useTranslation } from 'react-i18next';
 import { useTheme } from '@/theme';
-import { spacing } from '@/theme/tokens';
+import { iconSize, spacing } from '@/theme/tokens';
 import type { DeviceInformationNativeListProps } from './DeviceInformationNativeList.types';
 import type { PeerUpdateEntry } from './peerAppUpdateStore';
 
@@ -134,7 +134,7 @@ export function DeviceInformationNativeList({
                     <HStack spacing={spacing.xs} alignment="center">
                       <Image
                         systemName={power.onBattery ? 'battery.50percent' : 'powerplug'}
-                        size={12}
+                        size={iconSize.xs}
                         color={colors.textTertiary}
                       />
                       <Text modifiers={[font({ textStyle: 'footnote' }), tertiary, lineLimit(1)]}>
@@ -200,7 +200,7 @@ export function DeviceInformationNativeList({
           >
             {updateEntry?.kind === 'available' ? (
               <HStack spacing={spacing.md} alignment="center" testID="deviceInformation.peerUpdate.available">
-                <Image systemName="arrow.up.circle.fill" size={28} color={colors.statusReady} />
+                <Image systemName="arrow.up.circle.fill" size={iconSize.xxl} color={colors.statusReady} />
                 <VStack alignment="leading" spacing={2}>
                   <Text modifiers={[font({ textStyle: 'body', weight: 'medium' }), lineLimit(1)]}>
                     {t('devices.management.peerUpdate.availableTitle', { version: updateEntry.targetVersion })}
@@ -352,14 +352,14 @@ function AppVersionRow({
     </HStack>
   ) : live.kind === 'up-to-date' ? (
     <HStack spacing={spacing.xs} alignment="center" testID="deviceInformation.peerUpdate.upToDate">
-      <Image systemName="checkmark.circle.fill" size={14} color={colors.statusReady} />
+      <Image systemName="checkmark.circle.fill" size={iconSize.sm} color={colors.statusReady} />
       <Text modifiers={[secondary, monospacedDigit(), lineLimit(1)]}>
         {`${live.currentVersion} · ${t('devices.management.peerUpdate.upToDate')}`}
       </Text>
     </HStack>
   ) : live.kind === 'available' ? (
     <HStack spacing={spacing.xs} alignment="center">
-      <Image systemName="arrow.up.circle.fill" size={14} color={colors.statusReady} />
+      <Image systemName="arrow.up.circle.fill" size={iconSize.sm} color={colors.statusReady} />
       <Text modifiers={[foregroundStyle(colors.textPrimary), monospacedDigit(), lineLimit(1)]}>
         {`${live.currentVersion} → ${live.targetVersion}`}
       </Text>
@@ -367,7 +367,7 @@ function AppVersionRow({
   ) : (
     <HStack spacing={spacing.xs} alignment="center" testID="deviceInformation.peerUpdate.unavailable">
       <Text modifiers={[secondary, monospacedDigit(), lineLimit(1)]}>{value}</Text>
-      <Image systemName="arrow.clockwise" size={13} color={colors.textSecondary} />
+      <Image systemName="arrow.clockwise" size={iconSize.sm} color={colors.textSecondary} />
     </HStack>
   );
 

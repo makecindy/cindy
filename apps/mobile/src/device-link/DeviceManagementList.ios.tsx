@@ -186,7 +186,7 @@ export function DeviceManagementList({
               fixedSize(),
             ]}
           >
-            <Image systemName="arrow.up.circle.fill" size={12} color={colors.statusReady} />
+            <Image systemName="arrow.up.circle.fill" size={iconSize.xs} color={colors.statusReady} />
             <Text
               modifiers={[
                 font({ textStyle: 'caption', weight: 'medium' }),
@@ -258,7 +258,7 @@ export function DeviceManagementList({
                   {onBattery ? (
                     <Image
                       systemName="battery.50percent"
-                      size={11}
+                      size={iconSize.xs}
                       color={colors.textTertiary}
                     />
                   ) : null}
