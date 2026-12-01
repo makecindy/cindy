@@ -601,10 +601,11 @@ export function buildPiNativeProvidersFromConfigs(
           )
         ) {
           spec.compat = { ...spec.compat, forceAdaptiveThinking: true };
-          // StepFun declares low/medium/high/max, not Pi's xhigh alias.
+          // StepFun declares low/medium/high/max, not Pi's minimal/xhigh aliases.
           if (spec.thinkingLevelMap) {
             spec.thinkingLevelMap = {
               ...spec.thinkingLevelMap,
+              minimal: spec.thinkingLevelMap.minimal ? 'low' : null,
               xhigh: spec.thinkingLevelMap.xhigh ? 'max' : null,
             };
           }

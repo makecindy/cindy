@@ -917,6 +917,7 @@ describe('buildPiNativeProvidersFromConfigs', () => {
       const { providers } = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key');
       expect(providers[0].models[0].compat?.forceAdaptiveThinking).toBe(true);
       expect(providers[0].models[0].thinkingLevelMap).toMatchObject({
+        minimal: 'low',
         xhigh: 'max',
         max: 'max',
       });
@@ -945,6 +946,7 @@ describe('buildPiNativeProvidersFromConfigs', () => {
     const { providers } = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key');
     expect(providers[0].models[0].compat?.forceAdaptiveThinking).toBe(true);
     expect(providers[0].models[0].thinkingLevelMap).toMatchObject({
+      minimal: null,
       xhigh: null,
       max: null,
     });
