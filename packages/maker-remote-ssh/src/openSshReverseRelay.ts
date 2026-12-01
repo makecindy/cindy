@@ -6,7 +6,8 @@ import asyncio
 import os
 import sys
 
-socket_path, requested_port = sys.argv[1:]
+socket_path, requested_port = sys.argv[1:3]
+lease_seconds = float(sys.argv[3]) if len(sys.argv) > 3 else 30
 allowed_sources = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
 
 async def copy(reader, writer):
@@ -39,10 +40,19 @@ async def main():
         print(listener.sockets[0].getsockname()[1], flush=True)
         stopped = asyncio.Event()
         loop = asyncio.get_running_loop()
-        loop.add_reader(0, lambda: stopped.set() if not os.read(0, 1) else None)
+        lease = loop.call_later(lease_seconds, stopped.set)
+        def heartbeat():
+            nonlocal lease
+            if not os.read(0, 65536):
+                stopped.set()
+                return
+            lease.cancel()
+            lease = loop.call_later(lease_seconds, stopped.set)
+        loop.add_reader(0, heartbeat)
         try:
             await stopped.wait()
         finally:
+            lease.cancel()
             loop.remove_reader(0)
 
 try:

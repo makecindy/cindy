@@ -1,9 +1,11 @@
+import { randomBytes } from 'node:crypto';
 import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { openSshCommand, signalOpenSshCommand } from './openSshCommand.js';
 import { openSshReverseRelay } from './openSshReverseRelay.js';
 
 const ssh = '/usr/bin/ssh';
@@ -55,15 +57,16 @@ function waitForRelay(child: ChildProcessWithoutNullStreams): Promise<number> {
   });
 }
 const connectTimeoutMs = 10_000;
-const remoteCommand = [
+const readCommand = [
   'IFS= read -r command',
   'command=$(printf %s "$command" | base64 --decode)',
-  "printf '\\001'",
-  'exec "${SHELL:-/bin/sh}" -c "$command"',
 ].join(' && ');
 
 /** An application-owned session for an alias already trusted by system OpenSSH. */
 export class OpenSshMaster {
+  private readonly commands = new Map<ChildProcessWithoutNullStreams, { directory: string; ready: boolean }>();
+  private closing: Promise<void> | undefined;
+
   private constructor(
     private readonly alias: string,
     private readonly directory: string,
@@ -137,6 +140,7 @@ export class OpenSshMaster {
 
   private muxOptions(): string[] {
     return [
+      '-F', '/dev/null',
       '-S', join(this.directory, 'control'),
       '-o', 'BatchMode=yes',
       '-o', 'ProxyCommand=false',
@@ -162,15 +166,22 @@ export class OpenSshMaster {
     command: string,
     options?: { env?: Record<string, string>; pty?: boolean; timeoutMs?: number },
   ): Promise<ChildProcessWithoutNullStreams> {
+    if (this.closing) throw new Error('OpenSSH connection is closing');
     if (options?.pty) throw new Error('OpenSSH remote PTY is unavailable');
     const environment = Object.entries(options?.env ?? {}).map(([name, value]) => {
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(name)) throw new Error('Invalid remote environment variable');
       return 'export ' + name + '=' + shellArgument(value) + ';';
     }).join(' ');
     const payload = environment + ' ' + command;
+    const directory = '/tmp/cindy-command.' + randomBytes(16).toString('hex');
+    const remoteCommand = readCommand + ' && exec python3 -c ' + shellArgument(openSshCommand)
+      + ' ' + directory + ' "$command"';
     const child = spawn(ssh, [
       ...this.muxOptions(), '-T', '-o', 'ClearAllForwardings=yes', this.alias, remoteCommand,
     ], { stdio: 'pipe' });
+    const commandState = { directory, ready: false };
+    this.commands.set(child, commandState);
+    child.once('close', () => this.commands.delete(child));
     await new Promise<void>((resolve, reject) => {
       let settled = false;
       const timer = options?.timeoutMs && options.timeoutMs > 0
@@ -201,6 +212,10 @@ export class OpenSshMaster {
       const onReadable = () => {
         const ready: Buffer | null = child.stdout.read(1);
         if (!ready) return;
+        if (this.closing) {
+          fail(new Error('OpenSSH connection closed during command setup'));
+          return;
+        }
         if (ready[0] !== 1) {
           fail(new Error('OpenSSH exec returned an invalid readiness response'));
           return;
@@ -209,6 +224,8 @@ export class OpenSshMaster {
         cleanup();
         // Leave command bytes buffered until the caller installs its listeners.
         child.stdout.pause();
+        commandState.ready = true;
+        child.stdin.write(Buffer.from([1]));
         resolve();
       };
       child.stdout.on('readable', onReadable);
@@ -222,6 +239,20 @@ export class OpenSshMaster {
     return child;
   }
 
+  async signal(child: ChildProcessWithoutNullStreams, requestedSignal: string): Promise<void> {
+    const command = this.commands.get(child);
+    if (!command?.ready) return;
+    const signal = requestedSignal.replace(/^SIG/, '');
+    if (!/^[A-Z][A-Z0-9]{0,15}$/u.test(signal)) throw new Error('Invalid remote command signal');
+    const remoteCommand = 'python3 -c ' + shellArgument(signalOpenSshCommand)
+      + ' ' + command.directory + ' ' + signal;
+    await execFileAsync(ssh, [
+      ...this.muxOptions(), '-T', '-o', 'ClearAllForwardings=yes', this.alias, remoteCommand,
+    ], { timeout: 8_000, maxBuffer: 4_096 }).catch(() => {
+      throw new Error('OpenSSH remote command signal could not be delivered');
+    });
+  }
+
   private async runCommand(command: string): Promise<string> {
     const deadline = Date.now() + 8_000;
     const child = await this.exec(command, { timeoutMs: 8_000 });
@@ -229,10 +260,13 @@ export class OpenSshMaster {
     child.stderr.resume();
     return new Promise((resolve, reject) => {
       let stdout = '';
-      const timer = setTimeout(() => child.kill(), Math.max(0, deadline - Date.now()));
+      const stop = () => {
+        void this.signal(child, 'TERM').then(() => child.kill(), () => child.kill());
+      };
+      const timer = setTimeout(stop, Math.max(0, deadline - Date.now()));
       child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
         stdout += chunk;
-        if (stdout.length > 4096) child.kill();
+        if (stdout.length > 4096) stop();
       });
       child.once('error', reject);
       child.once('close', (code) => {
@@ -271,9 +305,14 @@ export class OpenSshMaster {
     const spec = socket + ':' + destination + ':' + localPort;
     let relay: ChildProcessWithoutNullStreams | undefined;
     let closing: Promise<void> | undefined;
+    let heartbeat: ReturnType<typeof setInterval> | undefined;
     const close = () => closing ??= (async () => {
-      relay?.stdin.end();
-      relay?.kill();
+      clearInterval(heartbeat);
+      if (relay) {
+        relay.stdin.end();
+        await this.signal(relay, 'TERM').catch(() => {});
+        relay.kill();
+      }
       await this.control('cancel', spec).catch(() => {});
       await this.runCommand('rm -f ' + socket + ' && rmdir ' + directory).catch(() => {});
     })();
@@ -283,6 +322,12 @@ export class OpenSshMaster {
       relay = await this.exec('exec python3 -c ' + shellArgument(openSshReverseRelay) + ' ' + socket + ' ' + remotePort, { timeoutMs: 8_000 });
       const exited = new Promise<void>((resolve) => relay?.once('close', () => resolve()));
       const boundPort = await waitForRelay(relay);
+      // A half-open SSH session may never deliver EOF. Stop its remote listener
+      // within 30s of losing these heartbeats, even if the old sshd stays alive.
+      heartbeat = setInterval(() => {
+        if (relay && !relay.stdin.destroyed && !relay.stdin.writableNeedDrain) relay.stdin.write('.');
+      }, 5_000);
+      heartbeat.unref();
       const closed = exited.then(close);
       return { remotePort: boundPort, close, closed };
     } catch (error) {
@@ -291,7 +336,15 @@ export class OpenSshMaster {
     }
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    return this.closing ??= this.stop();
+  }
+
+  private async stop(): Promise<void> {
+    await Promise.allSettled([...this.commands.keys()].map(async (child) => {
+      try { await this.signal(child, 'TERM'); }
+      finally { child.kill(); }
+    }));
     if (this.master.exitCode === null && this.master.signalCode === null) {
       this.master.kill();
       const timer = setTimeout(() => this.master.kill('SIGKILL'), 2_000);

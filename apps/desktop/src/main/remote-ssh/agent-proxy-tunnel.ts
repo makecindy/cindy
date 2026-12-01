@@ -351,6 +351,10 @@ function rejectHostKey(entry: Entry, error: Error): void {
 function handleConnStatus(entry: Entry, status: string, lastError?: string, hostKeyRejection?: Error): void {
   if (!entry.desired) return;
   if (status === 'ready') {
+    const armed = entry.conn.listRemoteForwards().some(forward =>
+      forward.localHost === entry.localHost && forward.localPort === entry.localPort
+      && forward.remotePort === entry.remotePort && forward.armed);
+    if (!armed) setState(entry, { phase: 'connecting', remotePort: entry.remotePort });
     // RemoteHost 自己的 rearmForwards 会尝试重挂; kick 里的 ensure 幂等对齐。
     clearRetry(entry);
     kick(entry);

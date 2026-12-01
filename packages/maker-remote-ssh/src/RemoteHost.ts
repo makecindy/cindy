@@ -800,6 +800,7 @@ export class RemoteHost {
     }
     void master.exec(command, options).then((process) => {
       const events = new EventEmitter();
+      let stopping: Promise<void> | undefined;
       process.stdout.on('data', (data: Buffer) => events.emit('data', data));
       process.stdin.on('drain', () => events.emit('drain'));
       process.stdin.on('error', (error) => events.emit('error', error));
@@ -812,8 +813,15 @@ export class RemoteHost {
         end: (data) => { if (data == null) process.stdin.end(); else process.stdin.end(data); },
         pause: () => process.stdout.pause(),
         resume: () => process.stdout.resume(),
-        signal: () => process.kill(),
-        close: () => process.kill(),
+        signal: (signal) => {
+          stopping ??= master.signal(process, signal).catch((error: unknown) => {
+            this.log.warn('ssh remote signal failed', { id: this.id, error: error instanceof Error ? error.message : 'unknown' });
+          });
+        },
+        close: () => {
+          if (stopping) void stopping.then(() => process.kill());
+          else process.kill();
+        },
       });
     }, (error: unknown) => callback(error instanceof Error ? error : new Error('OpenSSH exec setup failed')));
   }
@@ -1046,6 +1054,23 @@ export class RemoteHost {
           if (record.openSshForward !== forward) return;
           record.openSshForward = undefined;
           record.armed = false;
+          if (this.openSsh !== master || this.status !== 'ready'
+              || this.forwards.get(forwardKey(record.spec)) !== record) return;
+          const previousPort = record.remotePort;
+          const recovery = this.armWithStaleRetry(record);
+          // The transport is still ready, but owners must invalidate a lost
+          // forward before returning success to callers waiting for the tunnel.
+          this.events.emit('status', this.snapshot());
+          void recovery.then(() => {
+            if (record.armed && record.remotePort !== previousPort) {
+              try { record.spec.onRearmed?.(record.remotePort); }
+              catch { /* listener must not throw */ }
+            }
+          }).catch(() => {
+            this.log.warn('OpenSSH remote forward recovery failed', {
+              id: this.id, localTarget: forwardKey(record.spec),
+            });
+          });
         });
         return;
       }

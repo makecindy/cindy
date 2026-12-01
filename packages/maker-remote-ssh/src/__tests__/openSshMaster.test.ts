@@ -4,10 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OpenSshMaster } from '../OpenSshMaster.js';
 import { RemoteHost } from '../RemoteHost.js';
 
-const mocked = vi.hoisted(() => ({ spawn: vi.fn(), mkdtemp: vi.fn(), rm: vi.fn() }));
+const mocked = vi.hoisted(() => ({ spawn: vi.fn(), execFile: vi.fn(), mkdtemp: vi.fn(), rm: vi.fn() }));
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:child_process')>(),
   spawn: mocked.spawn,
+  execFile: mocked.execFile,
 }));
 vi.mock('node:fs/promises', () => ({ mkdtemp: mocked.mkdtemp, rm: mocked.rm }));
 
@@ -35,15 +36,20 @@ function fakeProcess() {
 describe('OpenSSH remote command readiness', () => {
   let host: RemoteHost;
   let child: ReturnType<typeof fakeProcess>;
+  let master: OpenSshMaster;
 
   beforeEach(async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     mocked.mkdtemp.mockResolvedValue('/tmp/cindy-ssh-unit');
     mocked.rm.mockResolvedValue(undefined);
     child = fakeProcess();
-    const master = fakeProcess();
+    const masterProcess = fakeProcess();
+    mocked.execFile.mockImplementation((_file, _args, _options, callback) => {
+      queueMicrotask(() => callback(null, '', ''));
+      return fakeProcess();
+    });
     mocked.spawn.mockImplementation((_file: string, args: string[]) => {
-      if (args.includes('-M')) return master;
+      if (args.includes('-M')) return masterProcess;
       if (args.includes('-O')) {
         const check = fakeProcess();
         queueMicrotask(() => check.emit('exit', 0));
@@ -59,7 +65,9 @@ describe('OpenSSH remote command readiness', () => {
       enableSystemOpenSsh: true,
       logger: { debug() {}, info() {}, warn() {}, error() {} },
     });
+    const connect = vi.spyOn(OpenSshMaster, 'connect');
     await host.connect();
+    master = await connect.mock.results[0].value;
   });
 
   afterEach(async () => {
@@ -113,6 +121,52 @@ describe('OpenSSH remote command readiness', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(child.kill).not.toHaveBeenCalled();
     handle.kill();
+  });
+
+  it('sends the requested remote signal before closing the local command process', async () => {
+    const pending = host.execStream('cat', { timeoutMs: 30_000 });
+    child.stdout.write(Buffer.from([1]));
+    const handle = await pending;
+    let acknowledge!: () => void;
+    mocked.execFile.mockImplementationOnce((_file, _args, _options, callback) => {
+      acknowledge = () => callback(null, '', '');
+      return fakeProcess();
+    });
+    handle.kill('INT');
+    expect(child.kill).not.toHaveBeenCalled();
+    const args: string[] = mocked.execFile.mock.lastCall![1];
+    expect(args.slice(0, 2)).toEqual(['-F', '/dev/null']);
+    expect(args.at(-1)).toMatch(/ INT$/u);
+    acknowledge();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(child.kill).toHaveBeenCalled();
+  });
+
+  it('isolates forward and cancel control requests from configured SSH forwards', async () => {
+    function reply(text: string) {
+      const process = fakeProcess();
+      process.stdin.once('data', () => {
+        queueMicrotask(() => process.stdout.end(Buffer.from('\x01' + text)));
+      });
+      process.stdout.once('end', () => process.emit('close', 0, null));
+      return process;
+    }
+    const relay = fakeProcess();
+    relay.stdin.once('data', () => {
+      queueMicrotask(() => relay.stdout.write(Buffer.from('\x01' + '37431\n')));
+    });
+    mocked.spawn.mockReturnValueOnce(reply('/tmp/cindy-forward.abcdefgh\n'))
+      .mockReturnValueOnce(relay)
+      .mockReturnValueOnce(reply(''));
+    const forward = await master.openReverseForward({ localHost: '127.0.0.1', localPort: 37430, remotePort: 37431 });
+    await forward.close();
+    const requests: string[][] = mocked.execFile.mock.calls.map(call => call[1]);
+    for (const action of ['forward', 'cancel']) {
+      const args = requests.find(args => args.includes(action));
+      expect(args?.slice(0, 2)).toEqual(['-F', '/dev/null']);
+      expect(args?.filter(arg => arg === '-R')).toHaveLength(1);
+      expect(args).toContain('/tmp/cindy-forward.abcdefgh/forward:127.0.0.1:37430');
+    }
   });
 
   it.each(['error', 'close', 'stdout-end', 'stdin-error', 'invalid-ready'])('rejects %s before remote readiness', async (failure) => {

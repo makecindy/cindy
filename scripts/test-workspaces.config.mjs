@@ -629,7 +629,26 @@ export default {
     requiredUnitWorkspace('@cindy/im', 'packages/lizi-im'),
     requiredUnitWorkspace('@cindy/mcps', 'packages/lizi-mcps'),
     requiredUnitWorkspace('@cindy/maker-cc-manager', 'packages/maker-cc-manager'),
-    requiredUnitWorkspace('@cindy/maker-remote-ssh', 'packages/maker-remote-ssh'),
+    {
+      name: '@cindy/maker-remote-ssh',
+      cwd: 'packages/maker-remote-ssh',
+      status: 'required',
+      tiers: {
+        unit: {
+          status: 'required',
+          command: unitVitestCommand(),
+          exclude: ['src/__tests__/openSshCommand.integration.test.ts', 'src/__tests__/openSshReverseRelay.integration.test.ts'],
+        },
+        integration: {
+          status: 'manual',
+          reason: 'OpenSSH command cancellation and relay tests use Python processes, loopback TCP and Unix sockets.',
+          execution: 'exclusive',
+          coverage: 'allowlist',
+          command: vitestBin('run', '--pool=forks', '--maxWorkers=1'),
+          include: ['src/__tests__/openSshCommand.integration.test.ts', 'src/__tests__/openSshReverseRelay.integration.test.ts'],
+        },
+      },
+    },
     // 轮 42:新包 maker-pi-manager(TS 单例 pi daemon)已随 SSH remote 交付;
     // 漏登记会让 test-workspaces 的 manifest 覆盖校验失败(全量门禁拒跑)。
     {
