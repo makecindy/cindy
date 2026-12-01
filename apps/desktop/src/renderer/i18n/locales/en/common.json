@@ -33,7 +33,7 @@
       "denied": "Access was denied or remote control was disabled. Retrying cannot bypass this restriction.",
       "model": "The shared provider or model is not allowed for this task.",
       "budget": "The provider reported a usage limit or insufficient quota. Switching computers may still use the same quota.",
-      "capacity": "Task or connection capacity has been reached. Close unused tasks or choose another computer.",
+      "capacity": "The shared provider’s task or connection capacity is full. Retry later, or switch to another provider, model, or computer.",
       "unsupported": "The executor does not support the required shared-task capabilities.",
       "authorization": "Execution authorization could not be installed. This is not proof that the executor is offline.",
       "history": "The original task location cannot be used. Its native history cannot be opened on a different computer.",
