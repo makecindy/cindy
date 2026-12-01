@@ -185,6 +185,21 @@ describe('feishu outbound lane routing', () => {
     expect(larkMocks.request).toHaveBeenCalledTimes(2);
   });
 
+  // #14337 (unit): a linked suffix can continue a visible name. Verify both
+  // production card paths preserve the whole link and still mention plain text.
+  it.each(['reply', 'finalize'])('keeps linked name continuations intact on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [
+      { member_id: 'ou_short', name: 'Alex' }, { member_id: 'ou_long', name: 'Alexander' },
+    ], has_more: false } });
+    const linked = '@Alex[ander](https://example.test) / [@Alex](https://example.test)ander';
+    const input = linked + ' / @Alex';
+    if (route === 'reply') await outbound.replyMarkdownText('om_here', input, 'g/oc_here');
+    else await (await start('g/oc_here')).finalize(input);
+    const sdk = route === 'reply' ? larkMocks.reply : larkMocks.patch;
+    const payload = sdk.mock.lastCall![0].data as { content: string };
+    expect(JSON.parse(payload.content).body.elements[0].content).toBe(linked + ' / <at id="ou_short"></at>');
+  });
+
   // #14337 review: a Markdown delimiter may wrap a name or be escaped
   // before a real code span. Verify which SDK payloads can actually ping.
   it('converts emphasized Markdown names while keeping protected spans literal', async () => {
