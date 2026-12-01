@@ -8,7 +8,10 @@
  *   signals do nothing.
  * - Only the latest read is accepted (request generation); an older answer is dropped.
  * - A failed read reads again once when the page recovers (useRecoverWhenShown: back online, back
- *   in front, the window shown again, only while shown). No cache, polling or retry loop.
+ *   in front, the window shown again, only while shown) — but only while the data is `needed`
+ *   (#14405 Greptile r4751270793). Not needed, the failure stays and nothing is read; needed again,
+ *   the consumer's first-read / retry handles it and the next recovery signal applies again. Every
+ *   owner says when it needs its data. No cache, polling or retry loop.
  * - Data from an earlier read stays while a new one runs or after it fails.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -25,7 +28,7 @@ export interface OwnedRead<T> {
   load: () => void;
 }
 
-export function useOwnedRead<T>(read: () => Promise<T>, shown: boolean): OwnedRead<T> {
+export function useOwnedRead<T>(read: () => Promise<T>, shown: boolean, needed: boolean): OwnedRead<T> {
   const [state, setState] = useState<{ data: T | null; status: OwnedReadStatus }>({ data: null, status: 'idle' });
   const latestRead = useRef(read);
   latestRead.current = read;
@@ -53,6 +56,6 @@ export function useOwnedRead<T>(read: () => Promise<T>, shown: boolean): OwnedRe
     );
   }, []);
 
-  useRecoverWhenShown(state.status === 'failed', shown, load);
+  useRecoverWhenShown(state.status === 'failed' && needed, shown, load);
   return { data: state.data, status: state.status, load };
 }

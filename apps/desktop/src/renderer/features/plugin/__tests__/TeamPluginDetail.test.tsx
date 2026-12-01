@@ -845,6 +845,28 @@ describe('TeamPluginDetail', () => {
       expect(api.departments.mock.calls.length).toBe(reads);
     });
 
+    // Greptile r4751270793: the page's department owner recovers only while someone needs the list.
+    it('does not recover departments the detail no longer needs', async () => {
+      mount(plugin());
+      fireEvent.click(await screen.findByRole('button', { name: `${team}.edit` }));
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('radio', { name: 'settings.ghosts.audience.specified' }));
+      const picker = await screen.findByRole('dialog', { name: `${pickerCopy}.title` });
+      expect(await within(picker).findByRole('button', { name: `${pickerCopy}.retry` })).toBeTruthy();
+      fireEvent.click(within(picker).getByRole('button', { name: `${pickerCopy}.cancel` }));
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: `${pickerCopy}.title` })).toBeNull());
+      const reads = api.departments.mock.calls.length;
+      act(() => { window.dispatchEvent(new Event('online')); window.dispatchEvent(new Event('focus')); });
+      await settle();
+      expect(api.departments.mock.calls.length).toBe(reads);
+      // Closing the dialog keeps it that way.
+      fireEvent.click(within(dialog).getByRole('button', { name: `${pickerCopy}.cancel` }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      act(() => { window.dispatchEvent(new Event('online')); });
+      await settle();
+      expect(api.departments.mock.calls.length).toBe(reads);
+    });
+
     it('shows the department tree in the open picker once the page recovers the list', async () => {
       mount(plugin({ visibilityAudience: { type: 'matchAny', departmentIds: ['d-tech'] } }));
       const picker = await openPicker();

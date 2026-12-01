@@ -26,6 +26,7 @@ export function AudienceEditor({
   disabled = false,
   hideLegend = false,
   departments: ownerDepartments,
+  onNeedsDepartmentsChange,
 }: {
   draft: AudienceDraft;
   onChange: (draft: AudienceDraft) => void;
@@ -41,21 +42,30 @@ export function AudienceEditor({
    * it (the confirmation screen) the editor owns the list itself.
    */
   departments?: OwnedRead<AuthorDepartment[]>;
+  /** Tells that owner whether this editor needs the list now (its recovery only runs while needed). */
+  onNeedsDepartmentsChange?: (needed: boolean) => void;
 }) {
   const { t } = useTranslation();
   const radioName = useId();
   const [pickerOpen, setPickerOpen] = useState(false);
+  // Department names are only needed once something department-related is on screen: the picker is
+  // open or the draft has departments. The first read is asked of the owner then, and a failure
+  // only recovers while this holds (a cancelled picker leaves the failure without reading).
+  const needsDepartments = pickerOpen || draft.departmentIds.length > 0;
   // One owner for the department list: the surrounding page's, or this editor's own (which then
   // reads, recovers and retries exactly like any other owner; it never reads when a page owns it).
-  const ownDepartments = useOwnedRead(() => api.departments(), useWindowShown());
+  const ownDepartments = useOwnedRead(() => api.departments(), useWindowShown(), !ownerDepartments && needsDepartments);
   const source = ownerDepartments ?? ownDepartments;
   const departments = source.data;
   const departmentsFailed = source.status === 'failed';
   const loadDepartments = source.load;
-
-  // Department names are only needed once something department-related is on screen: the first
-  // read is asked of the owner then.
-  const needsDepartments = pickerOpen || draft.departmentIds.length > 0;
+  const reportNeed = useRef(onNeedsDepartmentsChange);
+  reportNeed.current = onNeedsDepartmentsChange;
+  useEffect(() => {
+    reportNeed.current?.(needsDepartments);
+  }, [needsDepartments]);
+  // Closing the dialog (unmounting the editor) ends its need.
+  useEffect(() => () => reportNeed.current?.(false), []);
   useEffect(() => {
     if (needsDepartments && source.status === 'idle') loadDepartments();
   }, [needsDepartments, source.status, loadDepartments]);

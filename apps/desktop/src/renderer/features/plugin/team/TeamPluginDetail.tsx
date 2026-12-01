@@ -96,8 +96,14 @@ export function TeamPluginDetail({
   // read and a failure live together, each recovers on its own, and the audience editor reads the
   // department list from this owner instead of keeping its own (#14405 Greptile r4750926581 /
   // r4750926590).
-  const maintainers = useOwnedRead(() => api.maintainers(pluginId), visible);
-  const departments = useOwnedRead(() => api.departments(), visible);
+  // The maintainers are on screen whenever the detail is, so they are always needed. The department
+  // list is needed while the saved audience names departments, or the audience editor needs it (its
+  // picker is open or its draft has departments); otherwise a failure waits without reading.
+  const maintainers = useOwnedRead(() => api.maintainers(pluginId), visible, true);
+  const [editorNeedsDepartments, setEditorNeedsDepartments] = useState(false);
+  const savedAudience = detail?.visibilityAudience;
+  const savedNeedsDepartments = savedAudience?.type === 'matchAny' && (savedAudience.departmentIds?.length ?? 0) > 0;
+  const departments = useOwnedRead(() => api.departments(), visible, savedNeedsDepartments || editorNeedsDepartments);
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState<string | null>(null);
   /** The last detail read failed (writes report through `failure` too, but never recover by reading). */
@@ -672,7 +678,7 @@ export function TeamPluginDetail({
               ) : null}
               {audienceDialog ? (
                 <AudienceEditor draft={audienceDialog.draft} api={api} disabled={busy === 'audience'} hideLegend
-                  departments={departments}
+                  departments={departments} onNeedsDepartmentsChange={setEditorNeedsDepartments}
                   onChange={(draft) => setAudienceDialog((current) => current && { ...current, draft })} />
               ) : null}
               {/* Only here: who can install after saving, and what happens to people left out. */}

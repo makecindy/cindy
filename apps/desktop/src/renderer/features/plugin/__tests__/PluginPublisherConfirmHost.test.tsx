@@ -281,6 +281,35 @@ describe('PluginPublisherConfirmHost', () => {
     expect(author.departments.mock.calls.length).toBe(reads + 1);
   });
 
+  // Greptile r4751270793 (#14405): after the picker was cancelled with a failed department read, the
+  // failure still recovered on every signal while the confirmation screen stayed open, though no one
+  // needed the list. Minimal failing input: open the picker, the read fails, cancel — recovery
+  // signals read nothing; opening the picker again shows the retry, and recovery applies again.
+  it('does not recover a failed department list nobody needs any more', async () => {
+    const author = (window as unknown as { electronAPI: { pluginAuthor: Record<string, ReturnType<typeof vi.fn>> } }).electronAPI.pluginAuthor;
+    author.departments.mockRejectedValue(new Error('[NETWORK_UNREACHABLE] offline'));
+    const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    render(<PluginPublisherConfirmHost />);
+    const dialog = deliver(request({
+      kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'all' }, members: [], unresolved: [],
+    }));
+    fireEvent.click(within(dialog).getByRole('radio', { name: `${audience}.specified` }));
+    let picker = await screen.findByRole('dialog', { name: `${audience}.picker.title` });
+    expect(await within(picker).findByRole('alert')).toBeTruthy();
+    fireEvent.click(within(picker).getByRole('button', { name: `${audience}.picker.cancel` }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: `${audience}.picker.title` })).toBeNull());
+    const reads = author.departments.mock.calls.length;
+    act(() => { window.dispatchEvent(new Event('online')); window.dispatchEvent(new Event('focus')); });
+    await settle();
+    expect(author.departments.mock.calls.length).toBe(reads);
+    // Needed again: the picker offers the retry, and a recovery signal reads once.
+    fireEvent.click(within(dialog).getByRole('radio', { name: `${audience}.specified` }));
+    picker = await screen.findByRole('dialog', { name: `${audience}.picker.title` });
+    expect(within(picker).getByRole('button', { name: `${audience}.picker.retry` })).toBeTruthy();
+    act(() => { window.dispatchEvent(new Event('online')); });
+    await waitFor(() => expect(author.departments.mock.calls.length).toBe(reads + 1));
+  });
+
   // Greptile review on #12495: an audience over the protocol's per-kind limit (500) was only
   // rejected after the upload. Minimal failing input: 501 emails — the screen says which kind is
   // over and publishing stays disabled; at 500 it may publish.
