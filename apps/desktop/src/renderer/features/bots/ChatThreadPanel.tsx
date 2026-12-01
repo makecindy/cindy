@@ -1,5 +1,5 @@
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
-import { extractOwnRecentBotGroupMentions, interleaveBotGroupWork, mergeBotGroupMentionRecency, type BotGroupMentionRecency } from '@cindy/maker-shared/botGroupPresentation';
+import { chatGroupOwnedCompanionLabels, extractOwnRecentBotGroupMentions, interleaveBotGroupWork, mergeBotGroupMentionRecency, type BotGroupMentionRecency } from '@cindy/maker-shared/botGroupPresentation';
 import { BotGroupProgressStrip, BotGroupSpeakerInteraction, botGroupAutoOpenSpeaker, type BotGroupLiveSpeaker } from './BotGroupLiveStatus';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
@@ -561,7 +561,7 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
 
   const members = group.members;
   const mentionLabels = useMemo(
-    () => [t('bots.groupChat.mention.all'), t('bots.groupChat.mention.allBots'), ...BOT_GROUP_BOT_BROADCAST_LABELS, ...members.flatMap((member) => [member.name, botGroupMemberDisplayName(member), member.nickname || member.displayName || member.name])],
+    () => [t('bots.groupChat.mention.all'), t('bots.groupChat.mention.allBots'), ...BOT_GROUP_BOT_BROADCAST_LABELS, ...members.flatMap((member) => [member.name, botGroupMemberDisplayName(member), member.nickname || member.displayName || member.name, ...chatGroupOwnedCompanionLabels(member)])],
     [members, t],
   );
   const memberById = useMemo(() => new Map(members.map((member) => [member.botId, member])), [members]);
@@ -861,8 +861,15 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
               }} />
           </div>
         </div>
-        {sharing ? <ShareSelectionBar sessionId={shareScope} barWidth="100%"
-          getContentWidth={() => contentRef.current?.querySelector('article')?.getBoundingClientRect().width ?? 400} /> : <>
+        {sharing ? (
+          <div className="shrink-0 pb-5">
+            <ShareSelectionBar sessionId={shareScope} barWidth="100%"
+              getContentWidth={() => {
+                const article = contentRef.current?.querySelector('article');
+                return article?.parentElement?.getBoundingClientRect().width ?? article?.getBoundingClientRect().width ?? 400;
+              }} />
+          </div>
+        ) : <>
           {error && <div role="alert" className="flex items-center gap-2 px-4 pt-3 text-13 text-[var(--error-fg)]">
             <span className="min-w-0 flex-1">{error}</span>
             <Button variant="secondary" size="sm" compact onClick={() => refreshRef.current()}>{t('commonUi.retry')}</Button>

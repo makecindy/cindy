@@ -28,6 +28,7 @@ import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
 import { useTaskListBack } from '@/utils/useTaskListBack';
 import { BOT_GROUP_MESSAGE_AVATAR_SIZE } from './BotGroupAvatars';
 import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
+import { ChatMediaTintColor } from './ChatMediaTint';
 import { BotGroupMarkdownText, BotGroupUserText } from './BotGroupMessageText';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { MarkdownBody } from './MessageRenderer';
@@ -332,7 +333,7 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
           onPress={() => { void openPicker(); }} />
       </CompanionCardActions>}
     </View>
-    {timeline}
+    <ChatMediaTintColor.Provider value={colors.textPrimary}>{timeline}</ChatMediaTintColor.Provider>
     {openMedia ? <ImageLightbox images={gallery} initialUrl={openMedia.media.url}
       onClose={() => setOpenMedia(null)} onResolveRemoteMedia={noRemoteMedia} /> : null}
     <View style={styles.footer} testID="cloudCompanion.composerHint">

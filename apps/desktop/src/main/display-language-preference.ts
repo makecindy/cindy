@@ -2,7 +2,7 @@ import path from 'node:path';
 import { app, ipcMain } from 'electron';
 import { isLocalePreference, type LocalePreference } from '../shared/locale';
 import { createLogger } from './logger';
-import { createOverrideSettingsFile } from './maker-host/override-settings-file';
+import { createOverrideSettingsFile, portableOverrideSettings } from './maker-host/override-settings-file';
 import { isTrustedAppRendererEvent } from './security/trustedAppRenderer';
 import { throwIpcError } from './utils/ipcValidate';
 
@@ -56,3 +56,6 @@ async function applyPreference(operation: unknown, value: unknown): Promise<Loca
   if (saved !== value) await store.writePatchAtomic({ language: value });
   return value;
 }
+
+/** New-computer setup: explicit language choice (survives even when source has no open window). */
+export const displayLanguagePortableSettings = portableOverrideSettings(store);

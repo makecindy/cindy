@@ -4698,6 +4698,7 @@
         "enableProvider": "启此供方",
         "icon": "连接之徽",
         "appearance": "名与徽",
+        "resetName": "复本名",
         "ownImage": "自择图",
         "imageError": "请择 PNG、JPG 或 WebP 图，不逾 10 MB。",
         "connectionIcon": {
@@ -23927,7 +23928,9 @@
         "offline": "离线。打开那台电脑上的 Cindy 后可以迁移",
         "remote-control-off": "需要先在那台电脑开启「允许同账号设备控制本机」",
         "control-disabled": "这台电脑已关闭对它的控制，可在「远程连接」中重新打开"
-      }
+      },
+      "thisComputer": "此机",
+      "refresh": "重读"
     },
     "reading": "方读「{{name}}」之规制…",
     "errors": {
@@ -24004,7 +24007,9 @@
       "sshDescription": "这台电脑会生成一把新的 SSH 密钥，由「{{name}}」加到这些服务器上（同样需要在那台电脑上允许），再逐台测试连接。私钥不会离开各自的电脑。",
       "sshHost": "{{user}}@{{host}}:{{port}}",
       "mcpTokenCopy": "MCP · {{url}} · 访问凭证可随「密钥」一起复制",
-      "checklistDescriptionWithKeys": "登录状态和系统权限不会离开原来的电脑；密钥在「{{name}}」允许后才会复制。迁移完成后，可以按这份清单逐项补上。"
+      "checklistDescriptionWithKeys": "登录状态和系统权限不会离开原来的电脑；密钥在「{{name}}」允许后才会复制。迁移完成后，可以按这份清单逐项补上。",
+      "partialSections": "彼机有部分内容此番未能读取（{{sections}}），下方仅列已读者。",
+      "skillLocalTransfer": "将自「{{name}}」密传至此机（须于彼机允之）"
     },
     "permissions": {
       "title": "确认法器权限",
@@ -24052,7 +24057,16 @@
       "SSH_HOST_NOT_FOUND": "那台电脑上已经没有这台服务器",
       "SSH_AUTH_FAILED": "新密钥已加好，但服务器拒绝了这台电脑的连接",
       "SSH_CONNECT_FAILED": "这台电脑连不上这台服务器，它可能只在那台电脑的网络里可达",
-      "SSH_KEY_FILE_NOT_FOUND": "找不到这台电脑上的新密钥文件"
+      "SSH_KEY_FILE_NOT_FOUND": "找不到这台电脑上的新密钥文件",
+      "SKILL_TOO_LARGE": "技艺压缩包逾 10 MB 之限，请手录至此机",
+      "SKILL_NOT_FOUND": "彼机已无此技艺",
+      "SKILL_INVALID": "技艺包格式有谬，未能自纳",
+      "SKILL_INVALID_NAME": "技艺名不合纳法，请手录之",
+      "SKILL_INVALID_FRONTMATTER": "SKILL.md 元数据未全，请手录之",
+      "SKILL_MISSING_SKILL_MD": "技艺包缺 SKILL.md，未能自纳",
+      "SKILL_CONFLICT_USER_OWNED": "此机已有同名技艺",
+      "SKILL_TRANSFER_FAILED": "未能自彼机传回此技艺，请手录之",
+      "SKILL_BUSY": "此技艺方为他务所占，少顷再试"
     },
     "checklist": {
       "done": "已毕",
@@ -24131,7 +24145,17 @@
         "action": "打开远程连接"
       },
       "startAll_one": "依次办理 {{count}} 项",
-      "startAll_other": "依次办理 {{count}} 项"
+      "startAll_other": "依次办理 {{count}} 项",
+      "local-mcp": {
+        "title": "于此机设本地 MCP「{{name}}」",
+        "detail": "本地 MCP 服务行于旧机，须于此机另行装设并启之",
+        "action": "往规制"
+      },
+      "imChannelNames": {
+        "slack": "Slack",
+        "imessage": "iMessage",
+        "x": "X"
+      }
     },
     "settingsGroups": {
       "appearance": "外观",
@@ -24153,7 +24177,16 @@
       "modelCatalogOverrides": "模型参数调整",
       "modelPriceOverrides": "模型单价",
       "autoUpdate": "空闲时自动安装更新",
-      "updateChannel": "Beta 测试渠道"
+      "updateChannel": "Beta 测试渠道",
+      "displayLanguage": "显示语言",
+      "appShortcuts": "快捷键",
+      "screenshotTranslation": "截图译语",
+      "browserBackend": "浏览器引擎",
+      "lspMode": "LSP 代码解析",
+      "sharedGlobalSkills": "跨 Agent 共享全局技艺",
+      "pluginEnginePrefs": "法器引擎与模型",
+      "providerFastPolicy": "疾速模式",
+      "pluginConcurrency": "法器并发上限"
     },
     "settings": {
       "title": "迁移助理",
@@ -24184,8 +24217,21 @@
         "notice": "如果不是你自己在设置新电脑，请拒绝。",
         "more": "以及另外 {{count}} 项",
         "allow": "允许",
-        "deny": "拒绝"
+        "deny": "拒绝",
+        "skills": "本地技能（加密复制到那台电脑，这台电脑上的技能保持不变）："
       }
+    },
+    "sections": {
+      "settings": "规制",
+      "rendererPrefs": "界面偏好",
+      "plugins": "法器",
+      "skills": "技艺",
+      "mcpServers": "MCP",
+      "providers": "模型供方",
+      "builtinTools": "内置工具",
+      "access": "访问规制",
+      "hints": "连接提点",
+      "sshHosts": "SSH 服务器"
     }
   },
   "featureIntro": {
