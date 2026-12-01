@@ -736,6 +736,8 @@ const LEGACY_LOCALIZED_OVERLOAD_PREFIXES: readonly string[] = [
 const BOUND_PLUGIN_ENGINE_REFUSAL_RE =
   /^Scheduled tasks is not available for tasks running on a plugin engine(?:\.|$)/;
 
+const SCHEDULE_ROUTE_UNAVAILABLE_RE = /^schedule (?:route unavailable|remote route unavailable before dispatch):/;
+
 const PERSISTENT_SCHEDULE_EXECUTION_ERROR_CODES: ReadonlySet<string> = new Set([
   'MODEL_CATALOG_UNCONFIRMED',
   'MODEL_SELECTION_UNAVAILABLE',
@@ -768,7 +770,7 @@ export function formatScheduledUpstreamOverloadError(detail?: string, errorStatu
 /** Only classify host/provider overload details, not bare numeric tokens or pre-run hook output. */
 export function isScheduleModelOverloaded(message?: string): boolean {
   const detail = message?.replace(/^scheduled task auto-resume failed: /, '').trim();
-  if (!detail || /^pre-run hook\b/i.test(detail)) return false;
+  if (!detail || /^pre-run hook\b/i.test(detail) || SCHEDULE_ROUTE_UNAVAILABLE_RE.test(detail)) return false;
   if (SCHEDULE_UPSTREAM_OVERLOADED_PREFIX_RE.test(detail)) return true;
   if (LEGACY_LOCALIZED_OVERLOAD_PREFIXES.some((prefix) => detail.startsWith(prefix))) return true;
   return (
@@ -790,6 +792,7 @@ export function isPersistentScheduleExecutionBlocker(message?: string): boolean 
   if (isScheduleActionExpired(message) || isOneTimeModelRebuildFailure(message)) return true;
   const detail = message.replace(/^scheduled task auto-resume failed: /, '').trim();
   if (!detail) return false;
+  if (SCHEDULE_ROUTE_UNAVAILABLE_RE.test(detail)) return true;
   if (BOUND_PLUGIN_ENGINE_REFUSAL_RE.test(detail)) return true;
   if (isAcpSignInRequiredStartupError(detail)) return true;
   const code = parseAgentErrorCode(detail)?.code;

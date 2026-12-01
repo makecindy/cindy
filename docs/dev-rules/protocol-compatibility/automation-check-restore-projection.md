@@ -13,7 +13,7 @@
 当绑定会话在失败结束后又启动并正常收尾了新一轮（`activeTurnStartedAt > finishedAt && lastTurnEndedAt >= activeTurnStartedAt`
 且无未处置错误尾行）时，桌面与手机统一收起该条非持久执行失败提示（涵盖直接执行失败与 `scheduled task auto-resume failed`；
 后者在缺少 turn 时间戳的旧宿主上仍兼容 `userSendAt > finishedAt`），但前置检查失败与持久阻塞
-（`TASK_ACTION_AUTHORIZATION_EXPIRED`、一次性重建提示、绑定插件引擎拒绝、登录／订阅池受限以及 `MODEL_CATALOG_UNCONFIRMED`／`MODEL_SELECTION_UNAVAILABLE` 等）
+（`TASK_ACTION_AUTHORIZATION_EXPIRED`、一次性重建提示、派发前路由不可用、绑定插件引擎拒绝、登录／订阅池受限以及 `MODEL_CATALOG_UNCONFIRMED`／`MODEL_SELECTION_UNAVAILABLE` 等）
 永不被会话活动取代。调度执行期遇到上游模型过载时，主进程与 Host 统一落库与语言无关的 `[UPSTREAM_OVERLOADED] <detail>`，
 不再把 IM 渠道的本地化过载文案写进运行记录；消费端同时兼容旧宿主已落库的 12 语言本地化过载前缀与原始英文过载文案
 （`at capacity` / `currently overloaded` / `overloaded_error` / HTTP 529）。收件箱环境健康条据此排除上游模型过载、
@@ -43,7 +43,8 @@ PR 检查受阻时可以在 stdout 单独输出 `CINDY_PR_CHECK_DIAGNOSIS ` 后�
 
 可自动重试的瞬时前置检查故障（`prCheckDiagnosis.kind` 为 `rate-limit` / `timeout` / `dns`，
 或无结构化诊断且无插件缺失时 stderr 命中共享 `TRANSIENT_PRECHECK_STDERR_TOKENS`，含限流、
-`unexpected end of JSON input` / `unexpected EOF`、常见连接/DNS/超时与网关 502/503/504 抖动）
+`unexpected end of JSON input` / `unexpected EOF`、常见连接/DNS/超时与网关 502/503/504 抖动；
+明确的 shell 语法诊断不计为瞬时故障）
 在首次发生后的 24 小时内静默处理：
 `preRunHookResult` 记录可选 `transientQuiet: true`，运行仍落 `status: 'failed'` 但生而已读
 （`readAt = finishedAt`），不推进绑定任务的活动时间／`updatedAt`、不发外发通知、

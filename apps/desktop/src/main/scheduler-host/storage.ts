@@ -29,6 +29,7 @@ import type {
 } from '@cindy/maker-scheduler';
 import {
   isTransientPrecheckHookFailure,
+  PERSISTENT_PRECHECK_STDERR_TOKENS,
   TRANSIENT_PRECHECK_ESCALATION_MS,
   TRANSIENT_PRECHECK_STDERR_TOKENS,
 } from '@cindy/maker-scheduler/precheck-transient';
@@ -96,6 +97,10 @@ function transientPrecheckFailureSql(alias: 'failed' | 'schedule_runs') {
     TRANSIENT_PRECHECK_STDERR_TOKENS.map((token) => sql`instr(${stderrExpr}, ${token}) > 0`),
     sql` OR `,
   );
+  const persistentStderrMatch = sql.join(
+    PERSISTENT_PRECHECK_STDERR_TOKENS.map((token) => sql`instr(${stderrExpr}, ${token}) > 0`),
+    sql` OR `,
+  );
   return sql<boolean>`(
     CASE WHEN json_valid(${row}.pre_run_hook_result)
       AND json_extract(${row}.pre_run_hook_result, '$.decision') = 'block'
@@ -106,7 +111,7 @@ function transientPrecheckFailureSql(alias: 'failed' | 'schedule_runs') {
       WHEN json_type(${row}.pre_run_hook_result, '$.prCheckDiagnosis') = 'object'
         AND json_extract(${row}.pre_run_hook_result, '$.prCheckDiagnosis.kind') IN ('dns', 'timeout', 'auth', 'rate-limit', 'unknown')
       THEN json_extract(${row}.pre_run_hook_result, '$.prCheckDiagnosis.kind') IN ('dns', 'timeout', 'rate-limit')
-      ELSE (${transientStderrMatch})
+      ELSE (NOT (${persistentStderrMatch}) AND (${transientStderrMatch}))
     END
     ELSE 0 END
   )`;

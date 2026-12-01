@@ -31,6 +31,12 @@ export const TRANSIENT_PRECHECK_STDERR_TOKENS = [
   '504 gateway timeout',
 ] as const;
 
+export const PERSISTENT_PRECHECK_STDERR_TOKENS = [
+  'unexpected eof while looking for',
+  'syntax error',
+  'unterminated quoted string',
+] as const;
+
 const KNOWN_PR_CHECK_DIAGNOSIS_KINDS = new Set(['dns', 'timeout', 'auth', 'rate-limit', 'unknown']);
 const TRANSIENT_PR_CHECK_DIAGNOSIS_KINDS = new Set(['dns', 'timeout', 'rate-limit']);
 
@@ -65,6 +71,7 @@ export function isTransientPrecheckHookFailure(
   }
   if (typeof result.stderr !== 'string' || !result.stderr) return false;
   const lower = result.stderr.toLowerCase();
+  if (PERSISTENT_PRECHECK_STDERR_TOKENS.some((token) => lower.includes(token))) return false;
   return TRANSIENT_PRECHECK_STDERR_TOKENS.some((token) => lower.includes(token));
 }
 

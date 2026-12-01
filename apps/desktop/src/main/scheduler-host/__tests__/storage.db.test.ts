@@ -3135,29 +3135,34 @@ it('tracks transient precheck outage duration in SQLite, skips session bump for 
       readAt: escalatedAt + 35_000,
       preRunHookResult: { ...rateLimitHook, status: 'skipped', decision: 'skip', exitCode: 2, checkSucceeded: true },
     });
-    await storage.insertRun({
-      id: 'non-transient-underscore',
-      scheduleId: 'sch-1',
-      firedAt: escalatedAt + 40_000,
-      finishedAt: escalatedAt + 40_500,
-      status: 'failed',
-      errorMsg: 'pre-run hook failed',
-      preRunHookResult: {
+    for (const [id, stderr, offset] of [
+      ['non-transient-underscore', 'custom EAIXAGAIN error', 40_000],
+      ['shell-syntax-error', 'bash: -c: line 1: unexpected EOF while looking for matching quote', 50_000],
+    ] as const) {
+      await storage.insertRun({
+        id,
+        scheduleId: 'sch-1',
+        firedAt: escalatedAt + offset,
+        finishedAt: escalatedAt + offset + 500,
         status: 'failed',
-        decision: 'block',
-        exitCode: 1,
-        durationMs: 10,
-        stdout: '',
-        stderr: 'custom EAIXAGAIN error',
-        stdoutTruncated: false,
-        stderrTruncated: false,
-        timedOut: false,
-        aborted: false,
-      },
-    });
-    expect(await storage.getTransientPrecheckOutageState('sch-1', 'after-underscore')).toEqual({
-      firstUnrecoveredFiredAt: null,
-      lastEscalatedFiredAt: null,
-    });
+        errorMsg: 'pre-run hook failed',
+        preRunHookResult: {
+          status: 'failed',
+          decision: 'block',
+          exitCode: 1,
+          durationMs: 10,
+          stdout: '',
+          stderr,
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+          aborted: false,
+        },
+      });
+      expect(await storage.getTransientPrecheckOutageState('sch-1', 'next-run')).toEqual({
+        firstUnrecoveredFiredAt: null,
+        lastEscalatedFiredAt: null,
+      });
+    }
   } finally { h.close(); }
 });

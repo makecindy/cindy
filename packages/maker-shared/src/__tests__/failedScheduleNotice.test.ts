@@ -192,6 +192,9 @@ describe('historical schedule failure notice', () => {
       { errorMsg: '[MODEL_SELECTION_UNAVAILABLE] Scheduled model is unavailable' },
       { errorMsg: '[PLUGIN_ENGINE_RESUME_UNAVAILABLE] Plugin engine unavailable' },
       { errorMsg: 'Scheduled tasks is not available for tasks running on a plugin engine.' },
+      { errorMsg: 'schedule route unavailable: provider "openai" is disabled for model "gpt-5" (explicit-source-disabled)' },
+      { errorMsg: 'schedule remote route unavailable before dispatch: provider unavailable' },
+      { errorMsg: 'scheduled task auto-resume failed: schedule route unavailable: the plugin engine route changed before dispatch' },
       { errorMsg: 'TASK_ACTION_AUTHORIZATION_EXPIRED' },
       { errorMsg: 'pre-run hook failed with exit code 1' },
       { errorMsg: 'upstream 503', preRunBlocked: true as const },
@@ -221,6 +224,7 @@ describe('historical schedule failure notice', () => {
     ['pre-run hook failed: ⚠️ 模型服务繁忙：上游暂时没有可用容量。', false],
     ['pre-run hook failed: Selected model is at capacity', false],
     ['pre-run hook failed: HTTP 529', false],
+    ['schedule route unavailable: model "currently overloaded" is disabled in settings (model-disabled)', false],
     ['Subscription provider was disconnected', false],
   ])('classifies model overload messages strictly: %s -> %s', (message, expected) => {
     expect(isScheduleModelOverloaded(message)).toBe(expected);
