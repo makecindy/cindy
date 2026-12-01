@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import nativeFallbackPrompt from '../codex-native-fallback-prompt.md?raw';
 
 import {
@@ -240,6 +240,36 @@ describe('Codex custom context model catalog', () => {
     const catalog = JSON.parse(await fs.readFile(result.catalogPath, 'utf8'));
     expect(catalog.models[1]).toEqual({ ...nativeCodexFallbackModel('glm-5.3', instructions),
       context_window: 500_000, max_context_window: 500_000, auto_compact_token_limit: 450_000 });
+  });
+
+  // #14458 unit: both catalog entry points must verify exact binary bytes without a whole-file read.
+  it.each(['custom', 'guest'] as const)('verifies a split fallback prompt with bounded reads for %s', async entry => {
+    const { root, binaryPath } = await createFixtureBinary({ models: [{ slug: 'known' }] });
+    await fs.writeFile(path.join(root, 'models_cache.json'), '{"models":[{"slug":"known"}]}');
+    const lf = nativeFallbackPrompt.replace(/\r\n/g, '\n');
+    const crlf = lf.replace(/\n/g, '\r\n');
+    const prefix = Buffer.alloc(1024 * 1024 - 1);
+    if (entry === 'custom') prefix.write(crlf); // Earlier CRLF must lose to a later, split LF match.
+    const expected = entry === 'custom' ? lf : crlf;
+    await fs.writeFile(binaryPath, Buffer.concat([prefix, Buffer.from(expected)]));
+    const prepare = () => entry === 'custom'
+      ? prepareCodexCustomContextCatalog({ binaryPath, codexHome: root, modelId: 'unknown' })
+      : prepareCodexGuestModelCatalog({ binaryPath, codexHome: root, modelIds: ['unknown'] });
+    const reads = vi.spyOn(fs, 'readFile');
+    try {
+      const { catalogPath } = await prepare();
+      const { models } = JSON.parse(await fs.readFile(catalogPath, 'utf8'));
+      expect(models.find((model: { slug: string }) => model.slug === 'unknown'))
+        .toMatchObject(nativeCodexFallbackModel('unknown', expected));
+      expect(reads.mock.calls.some(([file]) => file === binaryPath)).toBe(false);
+      if (entry === 'guest') {
+        // The prefix and suffix are both present across the boundary, separated by one wrong byte.
+        await fs.writeFile(binaryPath, Buffer.concat([prefix, Buffer.from(expected[0] + '!' + expected.slice(1))]));
+        await expect(prepare()).rejects.toThrow('native fallback metadata changed');
+      }
+    } finally {
+      reads.mockRestore();
+    }
   });
 
   // #11025 unit: configured catalog selection must survive a BOM in either TOML

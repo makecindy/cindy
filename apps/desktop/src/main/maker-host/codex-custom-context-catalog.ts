@@ -311,6 +311,34 @@ async function persistCatalog(codexHome: string, content: string): Promise<strin
   return file;
 }
 
+async function readVerifiedFallbackPrompt(binaryPath: string): Promise<string> {
+  const unixPrompt = nativeFallbackPrompt.replace(/\r\n/g, '\n');
+  const windowsPrompt = unixPrompt.replace(/\n/g, '\r\n');
+  const unixBytes = Buffer.from(unixPrompt);
+  const windowsBytes = Buffer.from(windowsPrompt);
+  // Retain enough bytes for either spelling to straddle two reads.
+  const overlap = windowsBytes.length - 1;
+  const buffer = Buffer.allocUnsafe(DEFAULT_SCAN_CHUNK_BYTES + overlap);
+  const file = await fs.open(binaryPath, 'r');
+  try {
+    let retained = 0;
+    let foundWindows = false;
+    while (true) {
+      const { bytesRead } = await file.read(buffer, retained, DEFAULT_SCAN_CHUNK_BYTES, null);
+      if (bytesRead === 0) break;
+      const window = buffer.subarray(0, retained + bytesRead);
+      if (window.includes(unixBytes)) return unixPrompt;
+      foundWindows ||= window.includes(windowsBytes);
+      retained = Math.min(overlap, window.length);
+      window.copy(buffer, 0, window.length - retained);
+    }
+    if (foundWindows) return windowsPrompt;
+    throw new Error('Codex native fallback metadata changed; update the bundled compatibility descriptor');
+  } finally {
+    await file.close();
+  }
+}
+
 async function catalogWithModels(base: CodexModelCatalog, bundled: CodexModelCatalog, modelIds: readonly string[], binaryPath: string): Promise<CodexModelCatalog> {
   let instructions: string | undefined;
   for (const modelId of new Set(modelIds)) {
@@ -322,12 +350,7 @@ async function catalogWithModels(base: CodexModelCatalog, bundled: CodexModelCat
     }
     if (instructions === undefined) {
       // Verify the CLI's unknown-model prompt once for the entire guest catalog.
-      const binary = await fs.readFile(binaryPath);
-      const unixPrompt = nativeFallbackPrompt.replace(/\r\n/g, '\n');
-      const windowsPrompt = unixPrompt.replace(/\n/g, '\r\n');
-      instructions = binary.includes(Buffer.from(unixPrompt)) ? unixPrompt
-        : binary.includes(Buffer.from(windowsPrompt)) ? windowsPrompt : undefined;
-      if (instructions === undefined) throw new Error('Codex native fallback metadata changed; update the bundled compatibility descriptor');
+      instructions = await readVerifiedFallbackPrompt(binaryPath);
     }
     base = { ...base, models: [...base.models, nativeCodexFallbackModel(modelId, instructions)] };
   }
