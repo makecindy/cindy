@@ -248,6 +248,8 @@ const ACCOUNT_CHANNELS: ReadonlySet<string> = new Set([
   'maker:new-maker-draft:changed',
   'maker:model-favorites:changed',
   'maker:new-maker-worktree-branch:changed',
+  // Watched workdir .git/HEAD change ({ workdir, head }); no sessionId, low-frequency debounced push.
+  'git-context:changed',
   // /learn run 状态机流转:payload = { type, run },run 同时关联触发会话与蒸馏会话
   // (状态卡两处都渲染),按单一 sessionId 路由会漏一边 → 按账号级并入 `sessions` topic
   // (低频状态机事件,量极小)。

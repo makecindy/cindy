@@ -70,6 +70,10 @@ describe('topicForPush', () => {
       sourceBranch: 'feature/mobile',
       revision: 2,
     })).toBe('sessions');
+    expect(topicForPush('git-context:changed', {
+      workdir: '/tmp/repo',
+      head: { kind: 'branch', branch: 'main', shortSha: null },
+    })).toBe('sessions');
     expect(topicForPush('sidebar-settings:project-order-changed', {
       projectOrder: 'custom',
       manualProjectOrder: ['local:/a'],

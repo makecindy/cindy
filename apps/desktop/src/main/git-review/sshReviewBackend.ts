@@ -15,8 +15,11 @@ import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { isCanonicalBase64 } from '@cindy/maker-shared';
 import type { ExecOpts, ExecResult } from '@cindy/maker-remote-ssh';
 
-import { getRemoteFileBrowser } from '../file-browser/remote-deps.js';
-import { ensureRemoteHostReady, getRemoteSshPool } from '../remote-ssh/index.js';
+import {
+  getSshReviewPlatformPorts,
+  type RemoteFileBrowser,
+  type SshReviewHost,
+} from './sshReviewBackendPorts.js';
 import {
   GitRunError,
   type GitExecutionBackend,
@@ -73,17 +76,7 @@ const REMOTE_GIT_SCRIPT = [
   'git -c core.fsmonitor=false "${argv[@]}" | base64 | tr -d "\\r\\n"',
 ].join('; ');
 
-export interface SshReviewHost {
-  exec(command: string, options?: ExecOpts): Promise<ExecResult>;
-}
-
-interface RemoteFileBrowser {
-  request(
-    hostId: string,
-    method: 'stat' | 'readFileChunk',
-    params: Record<string, unknown>,
-  ): Promise<unknown>;
-}
+export type { SshReviewHost };
 
 export interface SshReviewBackendDeps {
   getSessionRow(sessionId: string): Promise<SessionReviewRow | null>;
@@ -103,15 +96,12 @@ interface SshReviewContext {
 const sshReviewContext = new AsyncLocalStorage<SshReviewContext>();
 
 function defaultDeps(): SshReviewBackendDeps {
+  const platform = getSshReviewPlatformPorts();
   return {
     getSessionRow: defaultScopeResolverDeps().getSessionRow,
-    ensureHostReady: ensureRemoteHostReady,
-    getHost: (hostId) => {
-      const host = getRemoteSshPool().get(hostId);
-      if (!host) throw new Error('SSH review host is not available');
-      return host;
-    },
-    getFileBrowser: () => getRemoteFileBrowser() as RemoteFileBrowser,
+    ensureHostReady: (...args) => platform.ensureHostReady(...args),
+    getHost: (...args) => platform.getHost(...args),
+    getFileBrowser: () => platform.getFileBrowser(),
   };
 }
 

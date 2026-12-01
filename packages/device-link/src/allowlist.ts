@@ -385,9 +385,14 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   // Git safety 设置(只读):远程 Codex Rewind 入口必须按被控端是否会创建 safety snapshot
   // 决定显隐。SET/RESET 不放行,控制端不能改被控端全局偏好。
   'maker:git-safety:get',
-  // 会话标题旁的 Git / GitHub 上下文(分支、PR 引用与实时状态)必须在被控端查询,
+  // 会话标题旁的 Git / GitHub 上下文(分支、HEAD 监听、PR 引用与实时状态)必须在被控端查询,
   // 因为控制端本地没有远端 session 的 DB、工作目录或 gh 登录态。
+  // get / watch / unwatch 只读本机 .git/HEAD 并按引用计数维护 HEAD 监听,无写/shell/UI 副作用;
+  // 老被控端无这些 channel → CHANNEL_NOT_ALLOWED,控制端继续沿用 get-for-session 轮询降级。
+  'git-context:get',
   'git-context:get-for-session',
+  'git-context:watch',
+  'git-context:unwatch',
   'git-context:pr-refs:list',
   'git-context:pr-refs:manage',
   'git-context:pr-status',
@@ -1004,6 +1009,9 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
   // 被控端 repo-scoped worktree 源分支选择变化；无 sessionId，topics.ts 按账号级
   // 并入 sessions topic，控制端再按来源 deviceId + payload.baseRepo 精确消费。
   'maker:new-maker-worktree-branch:changed',
+  // 被控端 watched workdir 的 .git/HEAD 变化({ workdir, head })：经 80ms 防抖与去重，
+  // 无 sessionId，topics.ts 按账号级并入 sessions topic 转发给订阅控制端。
+  'git-context:changed',
   // 被控端会话「非选中模型」effort/fast 变更:被控端本地改 / 应用控制端写后广播,带 sessionId →
   // 默认路由到 session:<id> topic;控制端打开该远程会话时已订阅,据此刷新显示镜像。
   'maker:session-model-pref:changed',
