@@ -272,7 +272,9 @@
     "projectActions": {
       "newTask": "Nouvelle tâche",
       "allTasks": "Toutes les tâches",
-      "search": "Rechercher"
+      "search": "Rechercher",
+      "archiveAll": "Archiver toutes les tâches",
+      "unarchiveAll": "Restaurer toutes les tâches archivées"
     },
     "taskSuggestions": {
       "connected": "Ordinateur connecté",
@@ -598,6 +600,31 @@
       "nextRunDays": "Exécution dans {{count}} j",
       "imminent": "Exécution imminente",
       "stopped": "Arrêtée"
+    },
+    "projectArchive": {
+      "manageSection": "Gestion du projet",
+      "projectTitle": "Archiver toutes les tâches du projet « {{name}} » ?",
+      "archiveTitle": "Archiver toutes les tâches ?",
+      "unarchiveTitle": "Restaurer toutes les sessions archivées",
+      "archiveConfirm": "Tout archiver",
+      "unarchiveConfirm": "Tout restaurer",
+      "archiveDescription": "Archiver {{count}} tâches dans « {{name}} ».",
+      "archiveDescriptionWithSkip": "Archiver {{count}} tâches dans « {{name}} » ({{skip}} conservées).",
+      "unarchiveDescription": "Restaurer {{count}} sessions archivées de ce projet ? Elles quitteront la liste Archivées et reviendront dans Actives.",
+      "skipRunning": "{{count}} en cours d'exécution",
+      "skipPinned": "{{count}} épinglées",
+      "skipAttached": "{{count}} liées à la messagerie",
+      "skipSeparator": ", ",
+      "dirtyWorktreeWarning": "{{count}} worktree(s) contiennent des modifications non validées qui seront sauvegardées avant archivage.",
+      "allPinnedOrRunning": "Toutes les sessions de ce projet sont épinglées ou en cours d'exécution, rien à archiver",
+      "allPinned": "Toutes les sessions de ce projet sont épinglées, aucune ne sera archivée",
+      "allRunning": "Toutes les sessions de ce projet sont en cours d'exécution, arrêtez-les avant de les archiver",
+      "archiveEmpty": "Aucune session à archiver dans ce projet",
+      "unarchiveEmpty": "Aucune session archivée à restaurer dans ce projet",
+      "archivePartialFailure": "{{ok}} archivées, {{fail}} en échec, veuillez réessayer",
+      "unarchivePartialFailure": "{{ok}} restaurées, {{fail}} en échec, veuillez réessayer",
+      "previewFailed": "Impossible de charger les tâches du projet. Veuillez réessayer.",
+      "unsupported": "Cet ordinateur nécessite une version plus récente de Cindy pour archiver tout un projet."
     }
   },
   "detail": {

@@ -2,5 +2,7 @@
   "back": "Voltar",
   "syncing": "A sincronizar",
   "selectOption": "Selecionar {{label}}",
-  "closePanel": "Fechar painel"
+  "closePanel": "Fechar painel",
+  "cancel": "Cancelar",
+  "clear": "Limpar"
 }

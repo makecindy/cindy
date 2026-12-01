@@ -269,7 +269,9 @@
     "projectActions": {
       "newTask": "Neue Aufgabe",
       "allTasks": "Alle Aufgaben",
-      "search": "Suchen"
+      "search": "Suchen",
+      "archiveAll": "Alle Aufgaben archivieren",
+      "unarchiveAll": "Alle archivierten Aufgaben wiederherstellen"
     },
     "taskSuggestions": {
       "connected": "Computer verbunden",
@@ -594,6 +596,31 @@
       "nextRunDays": "Startet in {{count}} Tagen",
       "imminent": "Startet bald",
       "stopped": "Angehalten"
+    },
+    "projectArchive": {
+      "manageSection": "Projektverwaltung",
+      "projectTitle": "Alle Aufgaben in „{{name}}“ archivieren?",
+      "archiveTitle": "Alle Aufgaben archivieren?",
+      "unarchiveTitle": "Alle archivierten Sitzungen wiederherstellen",
+      "archiveConfirm": "Alle archivieren",
+      "unarchiveConfirm": "Alle wiederherstellen",
+      "archiveDescription": "{{count}} Aufgaben in „{{name}}“ archivieren.",
+      "archiveDescriptionWithSkip": "{{count}} Aufgaben in „{{name}}“ archivieren ({{skip}} bleiben erhalten).",
+      "unarchiveDescription": "{{count}} archivierte Sitzungen in diesem Projekt wiederherstellen? Sie werden von „Archiviert“ nach „Aktiv“ verschoben.",
+      "skipRunning": "{{count}} laufende",
+      "skipPinned": "{{count}} angeheftete",
+      "skipAttached": "{{count}} mit IM verknüpft",
+      "skipSeparator": ", ",
+      "dirtyWorktreeWarning": "{{count}} worktree(s) enthalten nicht committete Änderungen, die beim Archivieren als Schnappschuss gesichert werden.",
+      "allPinnedOrRunning": "Alle Sitzungen in diesem Projekt sind angeheftet oder laufen. Nichts zu archivieren.",
+      "allPinned": "Alle Sitzungen in diesem Projekt sind angeheftet. Keine wird archiviert.",
+      "allRunning": "Alle Sitzungen in diesem Projekt laufen. Beende sie vor dem Archivieren.",
+      "archiveEmpty": "Keine Sitzungen zum Archivieren in diesem Projekt",
+      "unarchiveEmpty": "Keine archivierten Sitzungen zum Wiederherstellen in diesem Projekt",
+      "archivePartialFailure": "{{ok}} archiviert, {{fail}} fehlgeschlagen. Bitte erneut versuchen.",
+      "unarchivePartialFailure": "{{ok}} wiederhergestellt, {{fail}} fehlgeschlagen. Bitte erneut versuchen.",
+      "previewFailed": "Projektaufgaben konnten nicht geladen werden. Bitte erneut versuchen.",
+      "unsupported": "Auf diesem Computer ist eine neuere Cindy-Version für die Projektarchivierung erforderlich."
     }
   },
   "detail": {

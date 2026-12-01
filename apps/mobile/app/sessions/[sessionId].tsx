@@ -561,6 +561,8 @@ import {
   resolveSessionTailBanner,
 } from '@/session/sessionTailBannerModel';
 import { SessionTailBanner } from '@/session/SessionTailBanner';
+import { WorktreeRestoreBanner } from '@/session/WorktreeRestoreBanner';
+import { sessionWorktreeInfo } from '@/session/sessionWorktree';
 import { buildErrorDiagnosisPrompt, type ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
 import { useHistoryRecoveryNavigation } from '@/session/useHistoryRecoveryNavigation';
 import { sessionActivitySignature, useSessionActivityInvalidation } from '@/session/useSessionActivityInvalidation';
@@ -12244,6 +12246,15 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                           onError={setError}
                         />
                               ) : null}
+                        {/* 托管 worktree 被回收或残留未应用快照时的恢复入口(对齐桌面 WorktreeRestoreBanner)。 */}
+                        {deviceId && sessionId && !isSharedTaskPeer(deviceId) ? (
+                          <WorktreeRestoreBanner
+                            deviceId={deviceId}
+                            sessionId={sessionId}
+                            online={canUseRemoteSessionControls}
+                            hasWorktree={Boolean(currentSession?.worktreePath || (currentSession ? sessionWorktreeInfo(currentSession) : null))}
+                          />
+                        ) : null}
                         {/* error-tail / interrupted 收尾提示:live 错误与队列区互斥
                             (resolveSessionTailBanner 内部已按 projection.error 抑制)。 */}
                         {tailBannerState ? (

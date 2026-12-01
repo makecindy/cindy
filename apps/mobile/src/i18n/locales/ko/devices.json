@@ -269,7 +269,9 @@
     "projectActions": {
       "newTask": "새 작업",
       "allTasks": "모든 작업",
-      "search": "검색"
+      "search": "검색",
+      "archiveAll": "모든 작업 보관",
+      "unarchiveAll": "보관된 작업 모두 복원"
     },
     "taskSuggestions": {
       "connected": "컴퓨터에 연결됨",
@@ -594,6 +596,31 @@
       "nextRunDays": "{{count}}일 후 실행",
       "imminent": "곧 실행",
       "stopped": "중지됨"
+    },
+    "projectArchive": {
+      "manageSection": "프로젝트 관리",
+      "projectTitle": "‘{{name}}’의 모든 작업을 보관할까요?",
+      "archiveTitle": "모든 작업을 보관할까요?",
+      "unarchiveTitle": "모든 세션 보관 해제",
+      "archiveConfirm": "모두 보관",
+      "unarchiveConfirm": "모두 보관 해제",
+      "archiveDescription": "‘{{name}}’의 작업 {{count}}개를 보관합니다.",
+      "archiveDescriptionWithSkip": "‘{{name}}’의 작업 {{count}}개를 보관합니다({{skip}} 제외).",
+      "unarchiveDescription": "이 프로젝트의 보관된 세션 {{count}}개를 복원합니다. 복원 후에는 '보관됨' 목록에서 사라지고 '활성' 목록으로 돌아갑니다.",
+      "skipRunning": "{{count}}개 실행 중",
+      "skipPinned": "{{count}}개 고정됨",
+      "skipAttached": "IM 연결됨 {{count}}개",
+      "skipSeparator": ", ",
+      "dirtyWorktreeWarning": "worktree {{count}}개에 커밋되지 않은 변경 사항이 있습니다. 보관 시 스냅샷으로 저장됩니다.",
+      "allPinnedOrRunning": "이 프로젝트의 모든 세션이 고정되었거나 실행 중이라 보관할 항목이 없습니다",
+      "allPinned": "이 프로젝트의 모든 세션이 고정되어 보관되지 않습니다",
+      "allRunning": "이 프로젝트의 모든 세션이 실행 중입니다. 중지한 뒤 보관하세요",
+      "archiveEmpty": "이 프로젝트에 보관할 수 있는 세션이 없습니다",
+      "unarchiveEmpty": "이 프로젝트에 보관을 해제할 세션이 없습니다",
+      "archivePartialFailure": "{{ok}}개 보관, {{fail}}개 실패. 다시 시도하세요",
+      "unarchivePartialFailure": "{{ok}}개 복원, {{fail}}개 실패. 다시 시도하세요",
+      "previewFailed": "프로젝트 작업을 불러오지 못했습니다. 다시 시도해 주세요.",
+      "unsupported": "이 컴퓨터의 Cindy 버전에서는 프로젝트 일괄 보관을 지원하지 않습니다."
     }
   },
   "detail": {

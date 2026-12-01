@@ -1,0 +1,129 @@
+import { resolveProjectAliasForSessions, type ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
+import { isWorktreeChannelNotAllowedError } from './newSessionWorktree';
+import { workspacePathsEqual } from './workspaceSelection';
+import type { RecentWorkspaceOption } from './newSession';
+
+export const RECENT_WORKDIRS_LIST_CHANNEL = 'local-db:recent-workdirs:list';
+export const RECENT_WORKDIRS_REMOVE_CHANNEL = 'local-db:recent-workdirs:remove';
+
+export interface RemoteRecentWorkdirRow {
+  path: string;
+  lastUsedAt: string;
+  exists?: boolean;
+}
+
+export interface MergedWorkspaceOption extends RecentWorkspaceOption {
+  /** Whether the directory exists on the controlled computer (undefined when unknown). */
+  exists?: boolean;
+  /** True when this entry came from host recent_workdirs and can be removed remotely. */
+  removable?: boolean;
+}
+
+type DeviceInvoke = <T = unknown>(deviceId: string, channel: string, args: unknown[]) => Promise<T>;
+
+function isRemoteRecentWorkdirRow(value: unknown): value is RemoteRecentWorkdirRow {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  return (
+    typeof row.path === 'string'
+    && row.path.trim().length > 0
+    && typeof row.lastUsedAt === 'string'
+    && (row.exists === undefined || typeof row.exists === 'boolean')
+  );
+}
+
+function directoryBasename(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? path;
+}
+
+export type RemoteRecentWorkdirsResult =
+  | { kind: 'ok'; rows: RemoteRecentWorkdirRow[] }
+  | { kind: 'unsupported' }
+  | { kind: 'error'; error: unknown };
+
+export async function loadRemoteRecentWorkdirs(
+  invoke: DeviceInvoke,
+  deviceId: string,
+): Promise<RemoteRecentWorkdirsResult> {
+  try {
+    const raw = await invoke<unknown>(deviceId, RECENT_WORKDIRS_LIST_CHANNEL, []);
+    if (!Array.isArray(raw)) {
+      return { kind: 'error', error: new Error('Invalid recent workdirs response') };
+    }
+    const rows = raw.filter(isRemoteRecentWorkdirRow);
+    return { kind: 'ok', rows };
+  } catch (error) {
+    if (isWorktreeChannelNotAllowedError(error)) {
+      return { kind: 'unsupported' };
+    }
+    return { kind: 'error', error };
+  }
+}
+
+export async function removeRemoteRecentWorkdir(
+  invoke: DeviceInvoke,
+  deviceId: string,
+  path: string,
+): Promise<{ ok: true } | { ok: false; unsupported?: boolean; error: unknown }> {
+  try {
+    await invoke(deviceId, RECENT_WORKDIRS_REMOVE_CHANNEL, [{ path }]);
+    return { ok: true };
+  } catch (error) {
+    if (isWorktreeChannelNotAllowedError(error)) {
+      return { ok: false, unsupported: true, error };
+    }
+    return { ok: false, error };
+  }
+}
+
+/**
+ * Merge session-derived workspaces with the controlled host's recent_workdirs table.
+ * Preserves order from session activity first, then appends host recent directories
+ * that have no active sessions yet (e.g. archived/empty projects), marking host-backed
+ * rows as removable and propagating host `exists` status.
+ */
+export function mergeRecentWorkspaceOptions(input: {
+  sessionWorkspaces: readonly RecentWorkspaceOption[];
+  hostRecentWorkdirs: readonly RemoteRecentWorkdirRow[];
+  deviceId: string;
+  projectAliases?: ProjectAliasesByDevice;
+  limit?: number;
+}): MergedWorkspaceOption[] {
+  const limit = input.limit ?? 12;
+  const merged: MergedWorkspaceOption[] = [];
+
+  for (const sessionWs of input.sessionWorkspaces) {
+    const hostMatch = input.hostRecentWorkdirs.find((row) =>
+      workspacePathsEqual(row.path, sessionWs.workingDir),
+    );
+    merged.push({
+      ...sessionWs,
+      ...(hostMatch?.exists !== undefined ? { exists: hostMatch.exists } : {}),
+      ...(hostMatch ? { removable: true } : {}),
+    });
+  }
+
+  for (const row of input.hostRecentWorkdirs) {
+    if (merged.some((item) => workspacePathsEqual(item.workingDir, row.path))) {
+      continue;
+    }
+    const aliasTitle = input.projectAliases
+      ? resolveProjectAliasForSessions(
+          [{ workingDir: row.path, deviceLinkDeviceId: input.deviceId }],
+          input.projectAliases,
+          input.deviceId,
+        )
+      : null;
+    merged.push({
+      workingDir: row.path,
+      title: aliasTitle || directoryBasename(row.path),
+      sessionCount: 0,
+      lastActivityAt: row.lastUsedAt,
+      ...(row.exists !== undefined ? { exists: row.exists } : {}),
+      removable: true,
+    });
+  }
+
+  return merged.slice(0, limit);
+}

@@ -269,7 +269,9 @@
     "projectActions": {
       "newTask": "新開差事",
       "allTasks": "諸差事",
-      "search": "尋"
+      "search": "尋",
+      "archiveAll": "悉歸檔諸任務",
+      "unarchiveAll": "悉復歸檔諸任務"
     },
     "taskSuggestions": {
       "connected": "機已連線",
@@ -594,6 +596,31 @@
       "nextRunDays": "{{count}} 日後行",
       "imminent": "將行",
       "stopped": "已止"
+    },
+    "projectArchive": {
+      "manageSection": "專案治事",
+      "projectTitle": "盡封存「{{name}}」諸差事乎？",
+      "archiveTitle": "盡數歸檔？",
+      "unarchiveTitle": "盡解封存",
+      "archiveConfirm": "盡封存",
+      "unarchiveConfirm": "盡解封存",
+      "archiveDescription": "將歸檔「{{name}}」下 {{count}} 項，歸檔後自列表隱去。",
+      "archiveDescriptionWithSkip": "將歸檔「{{name}}」下 {{count}} 項，{{skip}}仍留原處。",
+      "unarchiveDescription": "將復此案下 {{count}} 個已封存之差事。復後將自“已封存”錄除去，歸於“活躍”錄。",
+      "skipRunning": "{{count}} 個方行",
+      "skipPinned": "{{count}} 個已置頂",
+      "skipAttached": "{{count}} 繫於群聊",
+      "skipSeparator": "、",
+      "dirtyWorktreeWarning": "中有 {{count}} 處 worktree 尚有未呈之改，歸檔前將存其快照。",
+      "allPinnedOrRunning": "此案下差事皆已置頂或方行，無可封存者",
+      "allPinned": "此案下差事皆已置頂，不封存",
+      "allRunning": "此案下差事皆方行，請先止之再封存",
+      "archiveEmpty": "此案下無可封存之差事",
+      "unarchiveEmpty": "此案下無可解封存之差事",
+      "archivePartialFailure": "已封存 {{ok}} 個，{{fail}} 個未成，請再試",
+      "unarchivePartialFailure": "已復 {{ok}} 個，{{fail}} 個未成，請再試",
+      "previewFailed": "查專案任務未成，請復試。",
+      "unsupported": "此機 Cindy 未具整專案歸檔之能，請先更新。"
     }
   },
   "detail": {
