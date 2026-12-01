@@ -94,7 +94,7 @@ const h = vi.hoisted(() => ({
       externalId: 'cindy-default',
       kind: 'bot',
       name: 'Cindy',
-      homeDeviceId: 'pc',
+      homeDeviceId: 'pc' as string | null,
       avatar: null as string | null,
     },
     {
@@ -284,9 +284,9 @@ const emitCommand = async (action: string) => {
   });
 };
 
-const emitConnection = async (connected: boolean, active: boolean) => {
+const emitConnection = async (connected: boolean, active: boolean, scope?: string) => {
   await act(async () => {
-    h.events.get('connection')?.({ connected, active });
+    h.events.get('connection')?.({ connected, active, ...(scope === undefined ? {} : { scope }) });
     await Promise.resolve();
   });
 };
@@ -445,7 +445,7 @@ describe('CarPlay root companion bridge on shared mobile voice call', () => {
     expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'another', 'ready');
 
     // Disconnecting CarPlay while unlocked keeps the phone-originated call alive on the phone.
-    await emitConnection(false, false);
+    await emitConnection(false, false, h.scope);
     expect(mobileVoiceCallStore.getState().target?.sessionId).toBe('phone-session');
     expect(h.audioHandle.stop).not.toHaveBeenCalled();
 
@@ -512,8 +512,44 @@ describe('CarPlay root companion bridge on shared mobile voice call', () => {
     expect(h.holdReleases[0]).toHaveBeenCalledOnce();
   });
 
-  it('identifies a renamed bucket-only Cindy from the owning computer', async () => {
-    h.actors = [{ ...h.actors[0], externalId: 'renamed-cindy' }];
+  // Unit regression for #14088: Expo can deliver an older bridge's queued disconnect after attach.
+  it('ignores previous-scope disconnect events and accepts the current scope', async () => {
+    await mountBoth();
+    await vi.waitFor(() => expect(native.update).toHaveBeenLastCalledWith(h.scope, 'listening'));
+
+    await emitConnection(false, false, 'previous-fixture-scope');
+    expect(mobileVoiceCallStore.getState().snapshot.phase).toBe('listening');
+
+    await emitConnection(false, false, h.scope);
+    expect(mobileVoiceCallStore.getState().target).toBeNull();
+  });
+
+  // Unit regression for #14088: the cached roster used to suppress a fresh lookup after
+  // CarPlay reconnected, then became inactive before that lookup completed.
+  it('resumes an interrupted roster refresh when returning from Maps after reconnect', async () => {
+    await mountBoth();
+    await vi.waitFor(() => expect(native.update).toHaveBeenLastCalledWith(h.scope, 'listening'));
+    const firstCallId = lastStartedCallId();
+    await emitConnection(false, false);
+
+    let finishActors!: (actors: typeof h.actors) => void;
+    api.client.actors = vi.fn(async () => h.actors)
+      .mockImplementationOnce(() => new Promise((resolve) => { finishActors = resolve; }));
+    await emitConnection(true, true);
+    expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'cindy', 'connecting');
+    await emitConnection(true, false);
+    finishActors([]);
+    await act(async () => { await Promise.resolve(); });
+    expect(lastStartedCallId()).toBe(firstCallId);
+
+    await emitConnection(true, true);
+    await vi.waitFor(() => expect(native.update).toHaveBeenLastCalledWith(h.scope, 'listening'));
+    expect(lastStartedCallId()).not.toBe(firstCallId);
+  });
+
+  it('identifies a renamed bucket-only Cindy after a companion without a home computer', async () => {
+    const cindy = { ...h.actors[0], externalId: 'renamed-cindy' };
+    h.actors = [{ ...cindy, id: 'cloud-only', externalId: 'cloud-only', homeDeviceId: null }, cindy];
     api.client.cindyCompanionIds = async () => [];
     h.invoke.mockImplementation(async (_deviceId, channel, args) => {
       if (channel === 'local-db:bots:get') {
@@ -537,8 +573,8 @@ describe('CarPlay root companion bridge on shared mobile voice call', () => {
     expect(h.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:bots:get').length).toBeGreaterThanOrEqual(1);
     await emitCommand('cancel');
     h.actors = [
-      { ...h.actors[0], externalId: 'renamed-cindy' },
-      { ...h.actors[0], id: 'other', externalId: 'another' },
+      cindy,
+      { ...cindy, id: 'other', externalId: 'another' },
     ];
     await emitCommand('refresh');
     expect(native.configure).toHaveBeenLastCalledWith(

@@ -5,9 +5,9 @@ import UIKit
 @MainActor
 final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
   static let shared = CarPlayVoiceController()
-  var owner: String?
-  var command: ((String) -> Void)?
-  var connectionChanged: (([String: Bool]) -> Void)?
+  private(set) var owner: String?
+  private var command: ((String) -> Void)?
+  private var connectionChanged: (([String: Bool]) -> Void)?
 
   private struct CaptionsItemSnapshot: Equatable {
     let title: String
@@ -50,7 +50,8 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
   private weak var companionsList: CPListTemplate?
   private var companionItems: [String: CPListItem] = [:]
   private var companionSignatures: [String: String] = [:]
-  private var isPoppingToRoot = false
+  private var rootPop: UUID?
+  private var isPoppingToRoot: Bool { rootPop != nil }
   private var pendingRootRender = false
   private var lastSelectedSignature = ""
   private var ready = false
@@ -115,7 +116,7 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     companionItems.removeAll()
     companionSignatures.removeAll()
     clearCaptionsPresentationState()
-    isPoppingToRoot = false
+    rootPop = nil
     pendingRootRender = false
     isSettingRootTemplate = false
     needsPostSetRootRender = false
@@ -166,22 +167,27 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
   }
 
   private func makeBuddiesBarButton() -> CPBarButton {
-    CPBarButton(title: label("companions")) { [weak self] _ in
-      self?.showCompanions()
+    let scope = owner
+    return CPBarButton(title: label("companions")) { [weak self] _ in
+      guard let self, self.owner == scope else { return }
+      self.showCompanions()
     }
   }
 
   private func makeCaptionsBarButton() -> CPBarButton {
-    CPBarButton(title: label("captions")) { [weak self] _ in
-      self?.showCaptions()
+    let scope = owner
+    return CPBarButton(title: label("captions")) { [weak self] _ in
+      guard let self, self.owner == scope else { return }
+      self.showCaptions()
     }
   }
 
   private func makeMuteBarButton(scale: CGFloat) -> CPBarButton {
+    let scope = owner
     let img = CindyCarPlayAvatar.navBarMuteImage(muted: muted, scale: scale)
     img.accessibilityLabel = label(muted ? "unmute" : "mute")
     return CPBarButton(image: img) { [weak self] _ in
-      guard let self, self.sceneActive, Self.liveCallStates.contains(self.state) else { return }
+      guard let self, self.owner == scope, self.sceneActive, Self.liveCallStates.contains(self.state) else { return }
       self.command?("toggleMute")
     }
   }
@@ -259,18 +265,19 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
   }
 
   private func buildCaptionsActions() -> [CPTextButton] {
+    let scope = owner
     let muteButton = CPTextButton(
       title: label(muted ? "unmuteButton" : "muteButton"),
       textStyle: muted ? .confirm : .normal
     ) { [weak self] _ in
-      guard let self, self.sceneActive, Self.liveCallStates.contains(self.state) else { return }
+      guard let self, self.owner == scope, self.sceneActive, Self.liveCallStates.contains(self.state) else { return }
       self.command?("toggleMute")
     }
     let endButton = CPTextButton(
       title: label("endCallButton"),
       textStyle: .cancel
     ) { [weak self] _ in
-      guard let self, self.sceneActive, Self.liveCallStates.contains(self.state) else { return }
+      guard let self, self.owner == scope, self.sceneActive, Self.liveCallStates.contains(self.state) else { return }
       self.command?("cancel")
     }
     return [muteButton, endButton]
@@ -353,16 +360,14 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
 
     interface.pushTemplate(info, animated: true) { [weak self] success, _ in
       Task { @MainActor in
-        guard let self else { return }
+        guard let self, self.captionsTemplate === info else { return }
         self.isPushingCaptions = false
-        guard success, self.captionsTemplate === info else {
-          if self.captionsTemplate === info {
-            self.clearCaptionsPresentationState()
-          }
+        guard success else {
+          self.clearCaptionsPresentationState()
           return
         }
         if !Self.liveCallStates.contains(self.state) {
-          self.popCaptionsToRoot()
+          self.popPresentedTemplateToRoot()
           return
         }
         self.refreshCaptionsIfVisible(urgent: true)
@@ -370,13 +375,15 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     }
   }
 
-  private func popCaptionsToRoot() {
-    guard let interface, captionsTemplate != nil, !isPoppingToRoot else { return }
+  private func popPresentedTemplateToRoot() {
+    guard let interface, captionsTemplate != nil || companionsList != nil, !isPoppingToRoot else { return }
     cancelPendingCaptionsRefresh()
-    isPoppingToRoot = true
+    let pop = UUID()
+    rootPop = pop
     interface.popToRootTemplate(animated: sceneActive) { [weak self] _, _ in
       Task { @MainActor in
-        self?.finishPopToRoot()
+        guard let self, self.rootPop == pop else { return }
+        self.finishPopToRoot()
       }
     }
   }
@@ -519,14 +526,14 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     isSettingRootTemplate = true
     controller.setRootTemplate(template, animated: false) { [weak self] success, _ in
       Task { @MainActor in
-        guard let self else { return }
+        guard let self, self.template === template else { return }
         self.isSettingRootTemplate = false
         if self.needsPostSetRootRender && !self.isPushedTemplateVisibleOrPopping() {
           self.needsPostSetRootRender = false
           self.render()
           return
         }
-        guard success, self.template === template else { return }
+        guard success else { return }
         if template.activeStateIdentifier != self.state {
           template.activateVoiceControlState(withIdentifier: self.state)
         }
@@ -622,6 +629,7 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     maxSize: CGSize
   ) -> (items: [CPListItem], itemsById: [String: CPListItem], signaturesById: [String: String]) {
     let checkmark = CindyCarPlayAvatar.selectedAccessoryImage(scale: scale)
+    let scope = owner
     var nextItems: [String: CPListItem] = [:]
     var nextSignatures: [String: String] = [:]
     let items = rows.prefix(CPListTemplate.maximumItemCount).map { row in
@@ -637,7 +645,7 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
       )
       item.userInfo = id
       item.handler = { [weak self] _, completion in
-        guard let self else {
+        guard let self, self.owner == scope else {
           completion()
           return
         }
@@ -653,7 +661,7 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
   }
 
   private func handleBuddySelection(id: String, completion: @escaping () -> Void) {
-    guard let interface else {
+    guard interface != nil else {
       completion()
       return
     }
@@ -661,16 +669,10 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     if id == selected && inLiveCall {
       // Tapped the already-active buddy during a call: return cleanly without interrupting.
       completion()
-      isPoppingToRoot = true
-      interface.popToRootTemplate(animated: true) { [weak self] _, _ in
-        Task { @MainActor in
-          self?.finishPopToRoot()
-        }
-      }
+      popPresentedTemplateToRoot()
       return
     }
 
-    isPoppingToRoot = true
     if inLiveCall {
       cancelPendingCaptionsRefresh()
       transcriptLiveDraft = ""
@@ -680,11 +682,7 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     pendingRootRender = true
     command?("select:" + id)
     completion()
-    interface.popToRootTemplate(animated: true) { [weak self] _, _ in
-      Task { @MainActor in
-        self?.finishPopToRoot()
-      }
-    }
+    popPresentedTemplateToRoot()
   }
 
   private func showCompanions() {
@@ -700,8 +698,10 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     list.emptyViewSubtitleVariants = [label("noCompanionsHint")]
     let refreshImage = CindyCarPlayAvatar.navBarRefreshImage(scale: scale)
     refreshImage.accessibilityLabel = label("refresh")
+    let scope = owner
     list.trailingNavigationBarButtons = [CPBarButton(image: refreshImage) { [weak self] _ in
-      self?.command?("refresh")
+      guard let self, self.owner == scope else { return }
+      self.command?("refresh")
     }]
     companionsList = list
     companionItems = built.itemsById
@@ -709,13 +709,14 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     interface.pushTemplate(list, animated: true) { [weak self] success, _ in
       guard !success else { return }
       Task { @MainActor in
-        self?.finishPopToRoot()
+        guard let self, self.companionsList === list else { return }
+        self.finishPopToRoot()
       }
     }
   }
 
   private func finishPopToRoot() {
-    isPoppingToRoot = false
+    rootPop = nil
     companionsList = nil
     companionItems.removeAll()
     companionSignatures.removeAll()
@@ -727,7 +728,7 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
 
   nonisolated func templateDidAppear(_ aTemplate: CPTemplate, animated: Bool) {
     Task { @MainActor in
-      if aTemplate === self.template {
+      if aTemplate === self.template, aTemplate === self.interface?.topTemplate {
         self.finishPopToRoot()
       }
     }
@@ -740,10 +741,11 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     scale: CGFloat,
     requiresReady: Bool
   ) -> CPButton {
+    let scope = owner
     let image = CindyCarPlayAvatar.actionButtonImage(kind: kind, scale: scale)
     image.accessibilityLabel = label(labelKey)
     return CPButton(image: image) { [weak self] _ in
-      guard let self, self.sceneActive else { return }
+      guard let self, self.owner == scope, self.sceneActive else { return }
       if requiresReady && !self.ready { return }
       self.command?(action)
     }
@@ -785,7 +787,7 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
         pendingRootRender = true
       }
       if captionsTemplate != nil {
-        popCaptionsToRoot()
+        popPresentedTemplateToRoot()
       } else if pendingRootRender && !isPushedTemplateVisibleOrPopping() {
         render()
         return
@@ -818,7 +820,7 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
         if Self.liveCallStates.contains(state) {
           refreshCaptionsIfVisible(urgent: true)
         } else {
-          popCaptionsToRoot()
+          popPresentedTemplateToRoot()
         }
       } else if pendingRootRender && !isPushedTemplateVisibleOrPopping() {
         render()
@@ -827,13 +829,54 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
     connectionChanged?(connectionSnapshot())
   }
 
+  func attachOwner(
+    _ scope: String,
+    command: @escaping (String) -> Void,
+    connectionChanged: @escaping ([String: Bool]) -> Void
+  ) {
+    let changed = owner != scope
+    if let previous = owner, changed {
+      detachOwner(previous)
+    }
+    owner = scope
+    self.command = command
+    self.connectionChanged = connectionChanged
+    guard changed else { return }
+    // Rebuild existing buttons so their handlers belong to the new scope.
+    if isPushedTemplateVisibleOrPopping() {
+      pendingRootRender = true
+    } else {
+      render()
+    }
+  }
+
+  func detachOwner(_ scope: String) {
+    guard owner == scope else { return }
+    owner = nil
+    command = nil
+    connectionChanged = nil
+    // The head unit may still have a picker or captions on screen while the phone switches accounts.
+    transcriptLiveDraft = ""
+    transcriptItems = []
+    muted = false
+    configure([], selected: "", reason: "signIn")
+    lastSelectedSignature = ""
+    if let list = companionsList {
+      refreshVisibleList(list, rows: [])
+    }
+    refreshCaptionsIfVisible(urgent: true)
+    update("unavailable")
+    popPresentedTemplateToRoot()
+    CindyCarPlayAvatar.clearCache()
+  }
+
   func disconnect() {
     clearCaptionsPresentationState()
     template = nil
     companionsList = nil
     companionItems.removeAll()
     companionSignatures.removeAll()
-    isPoppingToRoot = false
+    rootPop = nil
     pendingRootRender = false
     isSettingRootTemplate = false
     needsPostSetRootRender = false

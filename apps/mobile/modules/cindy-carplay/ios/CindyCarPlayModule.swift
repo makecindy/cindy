@@ -30,13 +30,9 @@ public class CindyCarPlayModule: Module {
     Events("command", "connection", "protectedData")
     OnDestroy { [weak self] in
       if let observer = self?.protectedDataObserver { NotificationCenter.default.removeObserver(observer) }
-      let scope = self?.ownedScope
-      Task { @MainActor in
-        if #available(iOS 26.4, *), let scope, CarPlayVoiceController.shared.owner == scope {
-          CarPlayVoiceController.shared.owner = nil
-          CarPlayVoiceController.shared.command = nil
-          CarPlayVoiceController.shared.connectionChanged = nil
-          CarPlayVoiceController.shared.update("unavailable")
+      DispatchQueue.main.async { [self] in
+        if #available(iOS 26.4, *), let scope = self?.ownedScope {
+          CarPlayVoiceController.shared.detachOwner(scope)
         }
       }
     }
@@ -44,13 +40,8 @@ public class CindyCarPlayModule: Module {
       self?.protectedDataObserver = NotificationCenter.default.addObserver(
         forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main
       ) { [weak self] _ in self?.sendEvent("protectedData", [:]) }
-      Task { @MainActor [weak self] in
+      Task { @MainActor in
         CindyCarPlayBootstrap.markReloading()
-        if #available(iOS 26.4, *) {
-          CarPlayVoiceController.shared.connectionChanged = { [weak self] snapshot in
-            self?.sendEvent("connection", snapshot)
-          }
-        }
       }
     }
     AsyncFunction("prepareConnectionCredentials") { () -> Bool in
@@ -76,15 +67,24 @@ public class CindyCarPlayModule: Module {
         return ["connected": false, "active": false]
       }
     }
-    AsyncFunction("attach") { (scope: String) in
-      await MainActor.run {
+    // Keep ownership changes in arrival order on the same queue, including during React reload.
+    AsyncFunction("attach") { (scope: String, promise: Promise) in
+      DispatchQueue.main.async {
         if #available(iOS 26.4, *) {
           self.ownedScope = scope
-          CarPlayVoiceController.shared.owner = scope
-          CarPlayVoiceController.shared.command = { [weak self] action in
-            self?.sendEvent("command", ["action": action, "scope": scope])
-          }
+          CarPlayVoiceController.shared.attachOwner(
+            scope,
+            command: { [weak self] action in
+              self?.sendEvent("command", ["action": action, "scope": scope])
+            },
+            connectionChanged: { [weak self] snapshot in
+              var event: [String: Any] = snapshot
+              event["scope"] = scope
+              self?.sendEvent("connection", event)
+            }
+          )
         }
+        promise.resolve(nil)
       }
     }
     AsyncFunction("update") { (scope: String, state: String) in
@@ -132,14 +132,12 @@ public class CindyCarPlayModule: Module {
     AsyncFunction("microphoneGranted") { () -> Bool in
       AVAudioSession.sharedInstance().recordPermission == .granted
     }
-    AsyncFunction("detach") { (scope: String) in
-      await MainActor.run {
+    AsyncFunction("detach") { (scope: String, promise: Promise) in
+      DispatchQueue.main.async {
         if #available(iOS 26.4, *) {
-          guard CarPlayVoiceController.shared.owner == scope else { return }
-          CarPlayVoiceController.shared.owner = nil
-          CarPlayVoiceController.shared.update("unavailable")
-          CarPlayVoiceController.shared.command = nil
+          CarPlayVoiceController.shared.detachOwner(scope)
         }
+        promise.resolve(nil)
       }
     }
   }
