@@ -6,6 +6,7 @@ import {
   type DeliveryReceiptInput,
   type DeliveryReceiptPullRequest,
 } from '@cindy/maker-shared/delivery-receipt';
+import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -191,7 +192,12 @@ export function DeliveryReceiptDialog({
     };
   }, [sessionId]);
 
-  const live = session?.deviceLinkDeviceId ? remoteActivity : islandActivity;
+  const live = session
+    ? resolvePluginPageListActivity(
+        session,
+        session.deviceLinkDeviceId ? remoteActivity : islandActivity,
+      )
+    : null;
   const activity = session
     ? projectSidebarSessionActivity({
         interruption: session,
