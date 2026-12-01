@@ -2356,6 +2356,24 @@ test('failed snapshot rejects acceptance and blocks dispatch until persistence r
   await h.queue.dispose();
 });
 
+// Unit, deterministic IO gate: a rejected queue mutation must release the pause it
+// took, or the queue never sends again. The persistence half keeps its own pause.
+test('a rejected queue mutation does not strand the queue', async () => {
+  const h = createHarness();
+  await enqueue(h, 'hold-reject', { clientId: 'a', text: 'first' });
+  await enqueue(h, 'hold-reject', { clientId: 'b', text: 'second' });
+  await waitFor(() => h.maker.sessions.get('hold-reject')?.sent.length === 1);
+  await assert.rejects(
+    h.queue.setHold('hold-reject', 'b', { expectedClearBoundaryMs: 987654 }),
+    /REMOTE_OPTIMISTIC_INPUT_CLEARED/,
+  );
+  const session = h.maker.getSession('hold-reject');
+  session.emit({ type: 'done' });
+  await waitFor(() => session.sent.length === 2);
+  assert.deepEqual(session.sent, ['first', 'second']);
+  await h.queue.dispose();
+});
+
 // Unit, real Host adapter with injected IO: a restored edited report must
 // wait for its next snapshot and remain sendable after that save.
 test('restored edited report waits for the Host persistence fence before sending', async t => {

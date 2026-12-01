@@ -544,8 +544,9 @@ export function createInputQueue(deps) {
           result = fn();
           await flushed(id);
         } catch (error) {
-          // A rejected mutation must not leave the queue paused, or nothing sends again.
-          unpause(id);
+          // Release only the pause this mutation took. A persistence failure keeps its own
+          // pause: resuming there would send a queue the disk does not have.
+          if (!state.persistenceError) unpause(id);
           throw error;
         }
         if (!state.persistenceError) unpause(id);
