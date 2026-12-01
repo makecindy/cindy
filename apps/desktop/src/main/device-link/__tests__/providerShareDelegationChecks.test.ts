@@ -12,6 +12,7 @@ import { checkProviderShareDelegation, clearProviderShareDelegationChecks,
 const api = vi.hoisted(() => ({
   scope: 'account-a',
   endpoint: 'https://api.example.invalid',
+  selection: 'relay-a',
   fetch: vi.fn(),
   linkedGrant: vi.fn(),
   executorProof: vi.fn<() => unknown>(() => null),
@@ -22,6 +23,10 @@ vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => api.scop
   isAppSessionBoundaryPending: () => false, getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: api.scope }) }));
 vi.mock('../../authManager.js', () => ({ getAuthState: () => ({ isAuthenticated: true }) }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => api.endpoint }));
+vi.mock('../agentNetRuntime.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../agentNetRuntime.js')>(),
+  agentNetSelectionKey: () => api.selection,
+}));
 vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: api.fetch }));
 vi.mock('../../utils/ipcValidate.js', () => ({ throwIpcError: (code: string) => { throw new Error(code); } }));
 vi.mock('../agentNetSharing.js', () => ({
@@ -56,6 +61,7 @@ let apiTestEpoch = 0;
 beforeEach(() => {
   vi.useFakeTimers(); vi.setSystemTime(0);
   api.scope = 'account-' + ++apiTestEpoch; api.endpoint = 'https://api.example.invalid';
+  api.selection = 'relay-a';
   api.fetch.mockReset(); api.linkedGrant.mockReset(); api.linkedGrant.mockResolvedValue(null);
   api.executorProof.mockReset().mockReturnValue(null);
   api.waitExecutorProof.mockReset().mockReturnValue(null);
@@ -196,6 +202,119 @@ describe('authenticated delegation API', () => {
       expiresAt: 1_800_000,
       proofId: 'proof-late',
     });
+  });
+
+  // Unit / real API entry. #14319 review: the old pre-gate wait captured the
+  // *new* owner's HTTP scope after an entire switch between ticks. Existing
+  // tests only switched during an HTTP call, not during proof preparation.
+  it.each(['account', 'endpoint', 'selection'] as const)(
+    'rejects the original proof wait after an %s switch without sending fallback', async change => {
+      let finish!: (proof: null) => void;
+      api.fetch.mockResolvedValue({ active: false });
+      api.waitExecutorProof.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const pending = Promise.allSettled([checkProviderShareDelegation(input, 'rotation')]);
+      await vi.advanceTimersByTimeAsync(0);
+      const proofReads = api.executorProof.mock.calls.length;
+      if (change === 'account') api.scope = 'account-b';
+      else if (change === 'endpoint') api.endpoint = 'https://other.example.invalid';
+      else api.selection = 'relay-b';
+      finish(null);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await pending).toEqual([{ status: 'rejected', reason: expect.any(ProviderShareScopeChangedError) }]);
+      expect(api.executorProof).toHaveBeenCalledTimes(proofReads);
+      expect(api.checkAgentNet).not.toHaveBeenCalled();
+      expect(api.fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['proof', 'error'] as const)('discards a late %s from the outgoing proof wait', async outcome => {
+    let finish!: (proof: unknown) => void, fail!: (error: Error) => void;
+    api.waitExecutorProof.mockImplementationOnce(() => new Promise((resolve, reject) => { finish = resolve; fail = reject; }));
+    const pending = Promise.allSettled([checkProviderShareDelegation(input, approved.generation)]);
+    await vi.advanceTimersByTimeAsync(0);
+    api.scope = 'replacement-owner';
+    if (outcome === 'proof') finish({ ...approved, delegation: { id: 'outgoing-proof' } });
+    else fail(new Error('old relay closed'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await pending).toEqual([{ status: 'rejected', reason: expect.any(ProviderShareScopeChangedError) }]);
+    expect(api.checkAgentNet).not.toHaveBeenCalled();
+    expect(api.fetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps a late HTTP 429 on the outgoing account after the proof wait', async () => {
+    const original = api.scope;
+    api.fetch.mockImplementationOnce(async () => {
+      api.scope = 'replacement-owner';
+      throw Object.assign(new Error('late limited'), { statusCode: 429, retryAt: 90_000 });
+    });
+    const pending = Promise.allSettled([checkProviderShareDelegation(input)]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await pending).toEqual([{ status: 'rejected', reason: expect.any(ProviderShareScopeChangedError) }]);
+    api.scope = original;
+    await expect(checkProviderShareDelegation({ ...input, guestDeviceId: 'another' }))
+      .rejects.toMatchObject({ retryAt: 90_000 });
+    expect(api.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps 429 cooldown even when a late local proof recovers the current caller', async () => {
+    api.fetch.mockImplementationOnce(async () => {
+      api.executorProof.mockReturnValue({ ...approved, delegation: { id: 'late-proof' } });
+      throw Object.assign(new Error('limited'), { statusCode: 429, retryAt: 90_000 });
+    });
+    const pending = checkProviderShareDelegation(input);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(pending).resolves.toMatchObject({ active: true, proofId: 'late-proof' });
+    api.executorProof.mockReturnValue(null);
+    await expect(checkProviderShareDelegation({ ...input, guestDeviceId: 'another' }))
+      .rejects.toMatchObject({ retryAt: 90_000 });
+    expect(api.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  // Unit / real API entry, fake time. Minimal burst of identical foreground
+  // checks must share proof preparation as well as HTTP; one cancel detaches.
+  it('joins proof waits and preserves the remaining callers when one cancels', async () => {
+    let finish!: (proof: unknown) => void;
+    const proof = { ...approved, delegation: { id: 'shared-proof' } };
+    api.waitExecutorProof.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const first = new AbortController();
+    const work = Promise.allSettled(Array.from({ length: 32 }, (_, i) =>
+      checkProviderShareDelegation(input, approved.generation, i === 0 ? { signal: first.signal } : {})));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.waitExecutorProof).toHaveBeenCalledTimes(1);
+    first.abort(new Error('caller left'));
+    finish(proof);
+    await vi.advanceTimersByTimeAsync(0);
+    const outcomes = await work;
+    expect(outcomes[0]).toMatchObject({ status: 'rejected', reason: { message: 'caller left' } });
+    expect(outcomes.slice(1).every(result => result.status === 'fulfilled'
+      && result.value.proofId === 'shared-proof')).toBe(true);
+    expect(api.fetch).not.toHaveBeenCalled();
+  });
+
+  // The existing 128-job gate must also cap work *before* HTTP: with 130
+  // distinct peers, at most one proof poller runs and overflow is deferred.
+  it('bounds distinct proof waits with the existing request gate', async () => {
+    api.waitExecutorProof.mockImplementation((...args: unknown[]) => {
+      const signal = args[2] as AbortSignal;
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    });
+    const controller = new AbortController();
+    const work = Promise.allSettled(Array.from({ length: 130 }, (_, i) =>
+      checkProviderShareDelegation({ ...input, guestDeviceId: 'guest-' + i }, 'rotation', { signal: controller.signal })));
+    await vi.advanceTimersByTimeAsync(0);
+    const polls = api.waitExecutorProof.mock.calls.length;
+    controller.abort(new Error('batch left'));
+    await vi.advanceTimersByTimeAsync(0);
+    const outcomes = await work;
+    expect(polls).toBe(1);
+    expect(outcomes.slice(128)).toEqual([
+      expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({ statusCode: 429 }) }),
+      expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({ statusCode: 429 }) }),
+    ]);
+    expect(api.checkAgentNet).not.toHaveBeenCalled();
+    expect(api.fetch).not.toHaveBeenCalled();
   });
 
   // Unit / real grantProviderShareDelegation entry, synthetic Agent-Net & V1 HTTP.

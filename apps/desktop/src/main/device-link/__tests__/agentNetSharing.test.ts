@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({ key: 'owner-a', pending: false, api: null as a
   relay: null as any, config: null as any, allowLegacy: false, privateSharing: false,
   files: new Map<string, string>(), writes: [] as string[], http: vi.fn(), card: vi.fn(), agentNetEnabled: true, onlyEncrypted: false,
   relayConnected: true,
+  selection: 'selected-private', endpoint: 'https://auth.example.test',
   sessionRoute: null as null | ((peer: string) => unknown),
   scopedTarget: vi.fn(),
 }));
@@ -30,11 +31,12 @@ vi.mock('electron', () => ({ safeStorage: {
   encryptString: (value: string) => Buffer.from('unit-vault:' + value),
   decryptString: (value: Buffer) => value.toString().slice('unit-vault:'.length),
 } }));
-vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => state.key, isAppSessionBoundaryPending: () => state.pending }));
+vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => state.key, isAppSessionBoundaryPending: () => state.pending,
+  getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: state.key }) }));
 vi.mock('../../authManager.js', () => ({ getCurrentUserId: () => 'account-' + state.key, getDeviceId: () => 'self-device',
   getActiveAuthRealm: () => 'global',
   getAuthState: () => ({ isAuthenticated: true }) }));
-vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://auth.example.test' }));
+vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => state.endpoint }));
 vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: state.card }));
 vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({ outboundFetch: state.http }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => null }));
@@ -50,7 +52,7 @@ vi.mock('../agentNetRuntime.js', () => ({ supportsPrivateAgentNetSharing: () => 
   agentNetRelayConnected: () => state.relayConnected,
   currentAgentNetScopedTarget: state.scopedTarget,
   outgoingAgentNetClient: () => state.api, outgoingAgentNetClientForRelay: () => { throw new Error('AGENT_NET_IDENTITY_MISMATCH'); },
-  agentNetAllowsLegacy: () => state.allowLegacy, agentNetOnlyEncryptedByUser: () => state.onlyEncrypted, agentNetSelectionKey: () => 'selected-private', agentNetClientForRelay: () => null,
+  agentNetAllowsLegacy: () => state.allowLegacy, agentNetOnlyEncryptedByUser: () => state.onlyEncrypted, agentNetSelectionKey: () => state.selection, agentNetClientForRelay: () => null,
   openScopedAgentNetAppSocket: vi.fn(), setAgentNetScopedSessionRoute: (route: (peer: string) => unknown) => { state.sessionRoute = route; } }));
 import { selectedAgentNetSharingRoute, rememberAgentNetSharingService, requestAgentNetSharing,
   joinAgentNetSharedTask, agentNetSharingRoute, stopAgentNetSharing, captureAgentNetSharingBoundaryClose, bindAgentNetSharing,
@@ -68,6 +70,7 @@ beforeEach(() => {
   state.key = 'owner-a'; state.pending = false; state.files.clear(); state.writes = [];
   state.relay = null; state.config = null; state.agentNetEnabled = true; state.onlyEncrypted = false; state.allowLegacy = false;
   state.relayConnected = true;
+  state.selection = 'selected-private'; state.endpoint = 'https://auth.example.test';
   state.privateSharing = false;
   state.http.mockReset(); state.card.mockReset();
   state.scopedTarget.mockReset();
@@ -76,6 +79,33 @@ beforeEach(() => {
   state.card.mockImplementation(async () => unitIdentityCard());
 });
 afterEach(() => stopAgentNetSharing());
+
+// Unit / production proof wait, fake time. #14319 review: a complete account,
+// endpoint or relay switch fits between two ticks; a healthy new session must
+// never have its proof inspected by the old operation (even if it returns null).
+it.each(['account', 'endpoint', 'selection'] as const)(
+  'does not read another scope after a complete %s switch between proof ticks', async change => {
+    vi.useFakeTimers();
+    try {
+      state.scopedTarget.mockReturnValue(null);
+      const pending = Promise.allSettled([waitAgentNetProviderExecutorProof({
+        shareId: 'rotating-share', memberId: 'member', guestDeviceId: 'guest', executorDeviceId: 'self-device',
+      }, randomUUID())]);
+      const reads = state.scopedTarget.mock.calls.length;
+      if (change === 'account') state.key = 'owner-b';
+      else if (change === 'endpoint') state.endpoint = 'https://other.example.test';
+      else state.selection = 'other-relay';
+      await vi.advanceTimersByTimeAsync(25);
+      // Cancel the pre-fix loop too, so a failing regression leaves no timer.
+      state.relayConnected = false;
+      await vi.advanceTimersByTimeAsync(25);
+      expect(await pending).toMatchObject([{ status: 'rejected', reason: { message: 'AGENT_NET_OWNER_CHANGED' } }]);
+      expect(state.scopedTarget).toHaveBeenCalledTimes(reads);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 // Unit: the production authorization entry consumes one owner signature
 // from the authenticated socket during a business API outage.

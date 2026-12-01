@@ -50,7 +50,8 @@ function gatewaySpacingMs(failures: number, random: () => number): number {
 export function createProviderShareDelegationChecks(deps: {
   captureScope(): Scope;
   scopeChanged(): Error;
-  request(input: DelegationCheckInput, scope: Scope, timeoutMs: number, signal: AbortSignal): Promise<DelegationCheckResult>;
+  request(input: DelegationCheckInput, scope: Scope, timeoutMs: number, signal: AbortSignal,
+    generation?: string, background?: boolean): Promise<DelegationCheckResult>;
   random?: () => number;
 }) {
   const random = deps.random ?? Math.random;
@@ -255,7 +256,8 @@ export function createProviderShareDelegationChecks(deps: {
       options: { background?: boolean; signal?: AbortSignal } = {}): Promise<DelegationCheckResult> {
       const captured = { ...input };
       return run(JSON.stringify(['check', input.shareId, input.memberId, input.guestDeviceId, input.executorDeviceId, generation]),
-        (scope, timeoutMs, signal) => deps.request(captured, scope, timeoutMs, signal), options);
+        (scope, timeoutMs, signal) => deps.request(captured, scope, timeoutMs, signal,
+          generation, options.background === true), options);
     },
     clear,
   };

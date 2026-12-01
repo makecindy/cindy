@@ -498,6 +498,13 @@ export function waitAgentNetProviderExecutorProof(
     || !readDeviceLinkSettings().agentNetEnabled || input.executorDeviceId !== getDeviceId()) return null;
   const route = agentNetSharingRoute('provider-share', input.shareId);
   if (route?.retired || route?.memberId) return null;
+  const capturedOwner = owner(), selection = agentNetSelectionKey();
+  const endpoint = getClientEndpoint('deviceLinkApiBaseUrl');
+  const assertCurrent = () => {
+    capturedOwner.guard();
+    if (session !== capturedOwner || agentNetSelectionKey() !== selection
+      || getClientEndpoint('deviceLinkApiBaseUrl') !== endpoint) throw new Error('AGENT_NET_OWNER_CHANGED');
+  };
   const hasLiveRelay = () => {
     const currentRoute = agentNetSharingRoute('provider-share', input.shareId);
     if (currentRoute?.retired || currentRoute?.memberId) return false;
@@ -519,6 +526,7 @@ export function waitAgentNetProviderExecutorProof(
   return (async () => {
     const deadline = performance.now() + AGENT_NET_EXECUTOR_PROOF_WAIT_MS;
     while (performance.now() < deadline && !signal?.aborted) {
+      assertCurrent();
       if (isAppSessionBoundaryPending() || !getAuthState().isAuthenticated
         || !readDeviceLinkSettings().agentNetEnabled || !hasLiveRelay()) return null;
       await new Promise<void>((resolve) => {
@@ -531,6 +539,10 @@ export function waitAgentNetProviderExecutorProof(
         signal?.addEventListener('abort', onAbort, { once: true });
       });
       if (signal?.aborted) break;
+      // A whole switch can finish between ticks. Never inspect or pin a proof
+      // from the replacement owner/relay, even when it is already healthy.
+      assertCurrent();
+      if (!readDeviceLinkSettings().agentNetEnabled || !hasLiveRelay()) return null;
       const found = agentNetProviderExecutorProof(input, generation);
       if (found && (generation === undefined || found.generation === generation)) return found;
     }

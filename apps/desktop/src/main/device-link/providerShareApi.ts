@@ -287,15 +287,38 @@ export async function revokeProviderShareDelegation(input: {
   }, options);
 }
 
-/** M verifies that the server accepted O's delegation before trusting a cross-account guest. */
+function formatExecutorProof(proof: ReturnType<typeof agentNetProviderExecutorProof>,
+  generation?: string): DelegationCheckResult | null {
+  if (!proof || generation !== undefined && proof.generation !== generation) return null;
+  const { active, generation: gen, expiresAt, ownerDeviceId, delegation } = proof;
+  return { active, generation: gen, expiresAt, ownerDeviceId, proofId: delegation.id };
+}
+
 const delegationChecks = createProviderShareDelegationChecks({
   // Only the delegation budget survives an owner generation change. Ordinary
   // sharing and private invitations keep their existing scope dependency.
   captureScope: () => ({ ...captureScope(),
     key: JSON.stringify([providerShareOwnerKey(), getClientEndpoint('deviceLinkApiBaseUrl')]) }),
   scopeChanged: () => new ProviderShareScopeChangedError(),
-  async request(input, scope, timeoutMs, signal) {
-    const privateCheck = await checkAgentNetProviderExecutor(input, signal); if (privateCheck) return privateCheck;
+  async request(input, scope, timeoutMs, signal, generation, background) {
+    const assertCurrent = () => {
+      signal.throwIfAborted();
+      if (!scope.isCurrent()) throw new ProviderShareScopeChangedError();
+    };
+    assertCurrent();
+    // Preparation belongs to the existing capped, keyed request gate too:
+    // only one poller runs and identical callers share its cancellation scope.
+    const waiting = !background ? waitAgentNetProviderExecutorProof(input, generation, signal) : null;
+    if (waiting) {
+      const proof = await waiting;
+      assertCurrent();
+      const confirmed = formatExecutorProof(proof, generation);
+      if (confirmed) return confirmed;
+    }
+    assertCurrent();
+    const privateCheck = await checkAgentNetProviderExecutor(input, signal);
+    assertCurrent();
+    if (privateCheck) return privateCheck;
     if (!agentNetAllowsLegacy()) return { active: false };
     const value = await serverApiFetch<{ active?: unknown; ownerDeviceId?: unknown;
       expiresAt?: unknown; generation?: unknown }>(
@@ -317,6 +340,7 @@ const delegationChecks = createProviderShareDelegationChecks({
   },
 });
 
+/** M verifies that the server accepted O's delegation before trusting a cross-account guest. */
 export function checkProviderShareDelegation(input: DelegationCheckInput,
   generation?: string, options: { background?: boolean; signal?: AbortSignal; linkedShareAgentNet?: boolean } = {}): Promise<DelegationCheckResult> {
   if (options.signal?.aborted) return Promise.reject(options.signal.reason);
@@ -334,31 +358,21 @@ export function checkProviderShareDelegation(input: DelegationCheckInput,
     }
     return waitLinkedProviderShareExecutorProof(input, generation, options.signal);
   }
-  const formatProof = (proof: ReturnType<typeof agentNetProviderExecutorProof>): DelegationCheckResult | null => {
-    // Existing task leases share a guest/executor transport entry. Its latest
-    // generation confirms membership on recheck. A new task still needs an exact match.
-    if (!proof || (!options.background && generation !== undefined && proof.generation !== generation)) return null;
-    const { active, generation: gen, expiresAt, ownerDeviceId, delegation } = proof;
-    return { active, generation: gen, expiresAt, ownerDeviceId, proofId: delegation.id };
-  };
-  const immediate = formatProof(agentNetProviderExecutorProof(input, options.background ? undefined : generation));
+  // Existing leases may confirm the latest generation; new tasks need an exact match.
+  const proofGeneration = options.background ? undefined : generation;
+  const immediate = formatExecutorProof(agentNetProviderExecutorProof(input, proofGeneration), proofGeneration);
   if (immediate) return Promise.resolve(immediate);
-  const runHttpFallback = async (): Promise<DelegationCheckResult> => {
-    try {
-      return await delegationChecks.check(input, generation, options);
-    } catch (error) {
-      if (!options.background && !options.signal?.aborted && !(error instanceof ProviderShareScopeChangedError)) {
-        const late = formatProof(agentNetProviderExecutorProof(input, generation));
-        if (late) return late;
-      }
-      throw error;
+  const scope = captureScope();
+  return delegationChecks.check(input, generation, options).catch(error => {
+    // The gate must observe 429 before a late local proof recovers this caller,
+    // so its original account's cooldown still protects other operations.
+    if (!options.background && !options.signal?.aborted && scope.isCurrent()
+      && !(error instanceof ProviderShareScopeChangedError)) {
+      const late = formatExecutorProof(agentNetProviderExecutorProof(input, generation), generation);
+      if (late) return late;
     }
-  };
-  const waiting = !options.background && typeof waitAgentNetProviderExecutorProof === 'function'
-    ? waitAgentNetProviderExecutorProof(input, generation, options.signal)
-    : null;
-  if (!waiting) return runHttpFallback();
-  return waiting.then(proof => formatProof(proof) ?? runHttpFallback());
+    throw error;
+  });
 }
 
 export function clearProviderShareDelegationChecks(): void {
