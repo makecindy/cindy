@@ -264,8 +264,9 @@ async function addRestoredWorktree(
   // that path, defer only the just-copied base-identical config until snapshot apply.
   // Errors stay visible, never retried as a plain `git worktree add`.
   if (await shouldUseMultibox(baseRepo)) {
-    const { stdout } = await withMultiboxHeavyOpQueue(() =>
-      gitExec(buildMultiboxRestoreArgs(worktreePath, branch), baseRepo),
+    const { stdout } = await withMultiboxHeavyOpQueue(
+      () => gitExec(buildMultiboxRestoreArgs(worktreePath, branch), baseRepo),
+      { baseRepo },
     );
     logMultiboxAddResult(worktreePath, stdout);
     if (snapshot) await deferCarriedMultiboxConfig(baseRepo, worktreePath, snapshot);

@@ -708,6 +708,25 @@ describe('group timeline', () => {
     } else expect(byId('botGroup.openDiagram')).toBeNull();
   });
 
+  // bot-group-chat.md「群里显示什么」/ component: alone with the group Cindy my own Cindy reads 「Cindy」,
+  // and a server message without mention ids still says 「@Cindy (Me)」. Real Screen -> Timeline must
+  // style the whole spelling and open my companion, not split it at 「@Cindy」 into an ambiguous name.
+  it('keeps an 「@伙伴名 (主人)」 spelling whole and opens my own companion', async () => {
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'en' });
+    const data = group({ serverBacked: true, messages: [message('legacy-owner-label', 1, {
+      authorKind: 'user', isSelf: true, content: '@Cindy (Me) 先看', mentions: { all: false, botIds: [] },
+    })] });
+    data.members = [
+      { botId: 'mine', actorKind: 'bot', name: 'Cindy', ownerName: 'Me', avatar: '', avatarColor: '', status: 'active', isOwned: true },
+      { botId: 'cindy', actorKind: 'bot', assistant: true, name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: false },
+    ];
+    await render(data);
+    const mention = [...node.querySelectorAll('span')].find(span => span.textContent === '@Cindy (Me)');
+    expect(mention).toBeDefined();
+    await act(async () => mention!.click());
+    expect(byId('botGroup.mention.identity')?.textContent).toContain('Me');
+  });
+
   // PR #8818 / component: the identity matcher cannot reject a complete foreign
   // broadcast if the real Timeline splits it at a shorter member name first.
   // French send parser + English Screen: @Tous is personal, the longer broadcast is not.
@@ -2703,6 +2722,31 @@ describe('group settings', () => {
     expect(cindy.getAttribute('aria-label')).toBe('Cindy, groupChat.groupSettings.assistantHint');
     expect(byId('botGroup.settings.member.quinn-cindy')?.getAttribute('aria-label'))
       .toBe('Cindy (Quinn Example), groupChat.groupSettings.teammateTag · groupChat.groupSettings.accessNone');
+  });
+
+  // Unit: Mobile Members tab shares the fixed hierarchy (owner -> admin -> group Cindy -> own buddies ->
+  // other AI/buddies -> human members) with Desktop and restores it after clearing search.
+  it('orders server group members by role and AI identity in the Mobile Members tab', async () => {
+    const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5 });
+    data.members = [
+      { botId: 'h1', actorId: 'h1', actorKind: 'human', name: 'Timon', role: 'member', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'other-bot', actorId: 'other-bot', actorKind: 'bot', name: 'ss5 (whoissp)', isOwned: false, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'admin', actorId: 'admin', actorKind: 'human', name: 'Bryan', role: 'admin', isSelf: true, avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'my-bot', actorId: 'my-bot', actorKind: 'bot', name: '小满', isOwned: true, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'cindy', actorId: 'cindy', actorKind: 'bot', assistant: true, name: 'Cindy', isOwned: false, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'owner', actorId: 'owner', actorKind: 'human', name: 'Chris', role: 'owner', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'h2', actorId: 'h2', actorKind: 'human', name: 'BigOrange', role: 'member', avatar: '', avatarColor: '', status: 'active' },
+    ];
+    await openSettings(data);
+    await click('botGroup.settings.tab.members');
+    const renderedIds = () => Array.from(byId('botGroup.settings.members')!.querySelectorAll('[data-testid^="botGroup.settings.member."]'))
+      .map(el => el.getAttribute('data-testid')!.replace('botGroup.settings.member.', ''));
+    const expected = ['owner', 'admin', 'cindy', 'my-bot', 'other-bot', 'h1', 'h2'];
+    expect(renderedIds()).toEqual(expected);
+    await act(async () => h.inputs['botGroup.settings.memberSearch'].onChangeText('c'));
+    expect(renderedIds()).toEqual(['owner', 'cindy']);
+    await act(async () => h.inputs['botGroup.settings.memberSearch'].onChangeText(''));
+    expect(renderedIds()).toEqual(expected);
   });
 
   // Unit regression from iOS acceptance: timeline activity is topic-scoped and direct settings
@@ -5005,9 +5049,9 @@ it('keeps default BotGroupQuote plain for companion DM while group timeline quot
   }), 'ready', undefined, '');
   const groupQuote = byId('botGroup.quote')!;
   const groupStyle = JSON.parse(groupQuote.getAttribute('data-style') || '{}');
-  expect(groupStyle.backgroundColor).toBe(`${palettes.light.botUnread}14`);
+  expect(groupStyle.backgroundColor).toBe(`${palettes.light.botUnread}0A`);
   const groupAuthor = [...groupQuote.querySelectorAll('span[data-style]')].find(s => s.textContent === 'Cindy')!;
-  expect(JSON.parse(groupAuthor.getAttribute('data-style')!).color).toBe(palettes.light.groupMentionText);
+  expect(JSON.parse(groupAuthor.getAttribute('data-style')!).color).toBe(palettes.light.textSecondary);
 });
 
 // PR #13512 / unit: link long-press sheet previously passed missing interaction.* keys that leaked raw keys under real i18n.
