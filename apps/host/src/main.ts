@@ -93,6 +93,19 @@ import { createDefaultLayout } from '../../desktop/src/shared/layoutTree.ts';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { hostRuntimeLayout } from './runtime-layout.mjs';
 import { createHostServerApi } from './server-api.js';
+import { createHostEnterpriseQuotaReader } from './agent/enterprise-quota.js';
+import { CODEX_POOL_RESET_PREFIX, resolveHostPooledCodexResetAccount } from './device-link-usage-plugins.js';
+import { createXaiSubscriptionUsageReader } from '../../desktop/src/main/usage/xaiSubscriptionUsageRefresh.js';
+import {
+  fetchXaiSubscriptionUsageSnapshot,
+  XaiSubscriptionUsageRateLimitedError,
+  XaiSubscriptionUsageUnauthorizedError,
+} from '../../desktop/src/main/usage/xaiSubscriptionUsage.js';
+import {
+  clearXaiSubscriptionUsageSnapshot,
+  readXaiSubscriptionUsageSnapshot,
+  recordXaiSubscriptionUsageSnapshot,
+} from '../../desktop/src/main/usageBroadcasterCore.js';
 import { accessTokenRefreshDelayMs, decodeAccessTokenOrgSlug } from '../../desktop/src/main/authTokenClaims.js';
 import { parseGhostSetupInteractionCommand } from '../../desktop/src/main/cindy-brain/ghostSetupInteractionBridge.js';
 import { openSystemBrowser, openHostBrowser } from './browser-open.mjs';
@@ -3319,9 +3332,12 @@ function startDeviceLink(): void {
   groupTaskHandoff = sessionHandoff(id => id === currentDeviceId);
   async function readHostCodexAccountIdentity(providerId?: string): Promise<{ email: string | null; accountId: string | null }> {
     const id = providerId ?? 'openai';
-    const home = id === 'openai'
-      ? path.join(profileDir, 'codex-home')
-      : providerConfig?.codexAccounts.codexAccountHome(id);
+    const pooled = id.startsWith(CODEX_POOL_RESET_PREFIX) ? resolveHostPooledCodexResetAccount(id) : null;
+    const home = pooled
+      ? pooled.directory
+      : id === 'openai'
+        ? path.join(profileDir, 'codex-home')
+        : providerConfig?.codexAccounts.codexAccountHome(id);
     if (!home) return { email: null, accountId: null };
     try {
       const parsed = JSON.parse(await readFile(path.join(home, 'auth.json'), 'utf8')) as {
@@ -3340,6 +3356,39 @@ function startDeviceLink(): void {
       return { email: null, accountId: null };
     }
   }
+  const enterpriseQuota = createHostEnterpriseQuotaReader({
+    isOrgAccount: () => Boolean(account.authenticated && accountUser?.membershipKind === 'org' && runtime.owner),
+    modelAccessApiBaseUrl: () => readAuthEndpoints((account.realm ?? resolveHostRegion()) as 'cn' | 'global').modelAccessApiBaseUrl,
+    isProfileHeld: () => inputQueue.isHeldForDesktop(),
+    fetchQuota: (baseUrl) => serverApi('/api/model-access/quota', { baseUrl, timeoutMs: 8000, redactErrorDetails: true }),
+  });
+  const xaiSubscriptionReader = createXaiSubscriptionUsageReader({
+    readCredentials: async () => {
+      if (inputQueue.isHeldForDesktop() || !providerConfig?.grok.hasGrokOAuthLogin()) return null;
+      try {
+        const accessToken = await providerConfig.grok.getGrokAccessToken();
+        return accessToken ? { accessToken } : null;
+      } catch {
+        return null;
+      }
+    },
+    fetchSnapshot: (credentials) =>
+      fetchXaiSubscriptionUsageSnapshot({
+        accessToken: credentials.accessToken,
+        fetchFn: hostOutbound.outboundFetch,
+      }),
+    recordSnapshot: (snapshot) =>
+      inputQueue.isHeldForDesktop() ? Promise.resolve() : recordXaiSubscriptionUsageSnapshot(snapshot),
+    clearSnapshot: () =>
+      inputQueue.isHeldForDesktop() ? Promise.resolve() : clearXaiSubscriptionUsageSnapshot(),
+    readCachedSnapshot: () => readXaiSubscriptionUsageSnapshot(),
+    now: () => Date.now(),
+    isUnauthorizedError: (err) => err instanceof XaiSubscriptionUsageUnauthorizedError,
+    isRateLimitedError: (err) => err instanceof XaiSubscriptionUsageRateLimitedError,
+    onRefreshError: (err) => {
+      hostLog.warn('xAI subscription usage refresh failed', { error: err instanceof Error ? err.message : String(err) });
+    },
+  });
   deviceLink = createHostDeviceLink({
     companionEntry,
     groupEntry: (captureAccess, hasViewer) => (groupEntry = createHostGroupEntry({
@@ -3436,6 +3485,16 @@ function startDeviceLink(): void {
     mcpApps: pluginGateway ?? undefined,
     usage: {
       readApiKey: () => currentGateway()?.credential ?? null,
+      readClaudeAccountUsageSnapshot: () => enterpriseQuota.readSnapshot(),
+      readClaudeAccountQuotaClear: () => enterpriseQuota.readQuotaClear(),
+      triggerClaudeAccountUsageRefresh: (force) => enterpriseQuota.triggerRefresh(force),
+      readXaiSubscriptionUsageSnapshot: async (providerId, options) => {
+        if (providerId && providerId !== 'xai') return null;
+        if (inputQueue.isHeldForDesktop()) {
+          return options?.fresh === true ? null : readXaiSubscriptionUsageSnapshot();
+        }
+        return xaiSubscriptionReader.read();
+      },
       codexRateLimits: {
         readRateLimits: (providerId) => {
           if (!agentGraph) throw new Error('Agent runtime is unavailable');
