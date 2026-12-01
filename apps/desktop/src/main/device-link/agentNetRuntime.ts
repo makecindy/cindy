@@ -175,6 +175,14 @@ const scopedSockets = new Set<AgentNetAppSocket>();
  */
 let scopedSessionRoute: (peer: string) => AgentNetAppSocket | 'primary' | null = () => null;
 export function setAgentNetScopedSessionRoute(route: (peer: string) => AgentNetAppSocket | 'primary' | null): void { scopedSessionRoute = route; }
+let pendingScopedSocket: {
+  isConnecting(peer: string): boolean;
+  wait(peer: string, maxWaitMs: number): Promise<AgentNetAppSocket | null>;
+} | null = null;
+export function setAgentNetPendingScopedSocket(hooks: {
+  isConnecting(peer: string): boolean;
+  wait(peer: string, maxWaitMs: number): Promise<AgentNetAppSocket | null>;
+} | null): void { pendingScopedSocket = hooks; }
 function sessionSocket(peer: string): AgentNetAppSocket | null {
   if (!isScopedPeer(peer)) return current;
   let route: AgentNetAppSocket | 'primary' | null;
@@ -246,7 +254,11 @@ export function agentNetPeerRoute(peer: string): { path: 'direct' | 'relay' | nu
  * 或同账号的电脑此刻在线、连接还没建。
  */
 export async function connectAgentNetSessionPeer(peer: string): Promise<boolean> {
-  const socket = sessionSocket(peer);
+  let socket = sessionSocket(peer);
+  if (!socket && isScopedPeer(peer) && pendingScopedSocket?.isConnecting(peer)) {
+    const waited = await pendingScopedSocket.wait(peer, 1500);
+    socket = waited && sessionSocket(peer) === waited ? waited : sessionSocket(peer);
+  }
   if (!socket?.connectSession) return false;
   if (isScopedPeer(peer) && !socket.scopedPeerTarget(peer)) {
     const deadline = performance.now() + 1500;
@@ -262,8 +274,11 @@ export async function connectAgentNetSessionPeer(peer: string): Promise<boolean>
  * 本机关着 Agent-Net、同账号的它不在本账号的 Agent-Net 目录里、跨账号的它没有能开会话的连接时为 null。
  */
 export function agentNetPeerState(peer: string): 'online' | 'offline' | null {
-  // 跨账号：这个资源有能开会话的连接（它登记的分享连接，或还没登记时的主连接）且开着 Agent-Net。
-  if (isScopedPeer(peer)) { try { return isAgentNetActive() && sessionSocket(peer) ? 'online' : null; } catch { return null; } }
+  // 跨账号：这个资源有能开会话的连接（含已迁移旧分享正在积极建连的 socket）且开着 Agent-Net。
+  if (isScopedPeer(peer)) {
+    try { return isAgentNetActive() && (sessionSocket(peer) || pendingScopedSocket?.isConnecting(peer)) ? 'online' : null; }
+    catch { return null; }
+  }
   if (!current) return null;
   try {
     if (!isAgentNetActive() || !current.knowsPeer(peer)) return null;

@@ -127,11 +127,6 @@ export function onXtermExit(tabId: string, listener: (exit: TerminalExitInfo) =>
   };
 }
 
-/** A different window may have restarted the PTY since this renderer owned it. */
-export function needsXtermAttach(tabId: string): boolean {
-  return !(pool.get(tabId)?.ptyAttached ?? snapshots.get(tabId)?.ptyAttached ?? false);
-}
-
 /** Clear the old exit before IPC so an unmount keeps receiving the new shell's events. */
 export function restartXterm(params: TerminalCreateParams): Promise<TerminalCreateResult> {
   const entry = pool.get(params.id);
@@ -161,16 +156,20 @@ export function attachXterm(params: TerminalCreateParams): Promise<TerminalCreat
 
 async function transitionXterm(tabId: string, invoke: () => Promise<TerminalCreateResult>): Promise<TerminalCreateResult> {
   const entry = pool.get(tabId);
+  const attachmentRevision = entry?.ptyAttachmentRevision;
+  const isCurrentAttachment = (candidate: XtermEntry | undefined): candidate is XtermEntry =>
+    candidate !== undefined && pool.get(tabId) === candidate
+    && candidate.ptyAttachmentRevision === attachmentRevision;
   const previousExit = getXtermExit(tabId);
   pendingSuspensions.get(tabId)?.cancel();
   setXtermExit(tabId, null);
   try {
     const result = await invoke();
-    if (entry && pool.get(tabId) === entry) entry.ptyAttached = true;
+    if (isCurrentAttachment(entry)) entry.ptyAttached = true;
     return result;
   } catch (error) {
     // Closing the tab or a newer native exit must win over this stale request.
-    if (entry && pool.get(tabId) === entry && !getXtermExit(tabId)) {
+    if (isCurrentAttachment(entry) && !getXtermExit(tabId)) {
       setXtermExit(tabId, previousExit);
       if (previousExit && /terminal session already exists \(exited\)/.test(String(error))) entry.ptyAttached = true;
       if (previousExit && detachedStreams.has(tabId)) detachXterm(tabId);

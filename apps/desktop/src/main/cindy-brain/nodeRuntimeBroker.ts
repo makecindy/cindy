@@ -86,7 +86,7 @@ const EXIT_STDERR_LOOKBACK_MS = 5_000;
 const MAX_REQUEST_TIMEOUT_MS = 120_000;
 const MAX_PENDING_REQUESTS = 32;
 const MAX_REQUEST_BYTES = 256 * 1024;
-const MAX_STDIO_LINE_BYTES = 1024 * 1024;
+const MAX_STDIO_LINE_BYTES = 4 * 1024 * 1024;
 const MCP_PROTOCOL_VERSION = '2025-06-18';
 
 interface NodeWorkerReadable {
@@ -665,6 +665,22 @@ export class GhostNodeRuntimeBroker {
     if (ghost.manifest.node.protocol === 'mcp-stdio') await this.ensureMcpInitialized(entry);
   }
 
+  /**
+   * Best-effort pre-warm for an on-demand Node worker before latency-sensitive
+   * runtime hooks (`will-model-request` / `did-tool-result`) fire. Respects
+   * explicit stop, approval, and start-block state without clearing `stoppedGhosts`.
+   */
+  async warmOnDemand(ghost: InstalledGhost): Promise<void> {
+    if (this.destroyed || !ghost.enabled || ghost.approval.state !== 'approved' || !ghost.manifest.node) return;
+    const id = GhostNodeRuntimeBroker.instanceId(ghost);
+    if (this.stoppedGhosts.has(id) || this.stateOf(id) === 'running') return;
+    if ((this.deps.startBlockedReason?.(id) ?? null) !== null) return;
+    const ownerScopeSnapshot = this.captureOwnerScope();
+    const entry = await this.ensureWorker(ghost, ghost.manifest.node.entry, ownerScopeSnapshot);
+    this.assertOwnerScopeUsable(id, ownerScopeSnapshot);
+    if (ghost.manifest.node.protocol === 'mcp-stdio') await this.ensureMcpInitialized(entry);
+  }
+
   /** main.js 的 node-request 入口。 */
   async handleRequest(
     ghostId: string,
@@ -1047,11 +1063,16 @@ export class GhostNodeRuntimeBroker {
     const id = GhostNodeRuntimeBroker.instanceId(entry.ghost);
     const current = () => this.workerHostCurrent(entry);
     const denied = { isError: true, content: [{ type: 'text', text: '{"ok":false,"errorCode":"PERMISSION_DENIED"}' }] };
+    const callId = message.rpcId ? entry.pending.get(message.rpcId)?.callId : undefined;
+    const forwarded = {
+      type: message.type, server: message.server, tool: message.tool, args: message.args,
+      ...(callId ? { callId } : {}),
+    };
     this.clearIdleTimer(entry);
     entry.hostToolRequests += 1;
     this.deps.onActivity?.(id);
     try {
-      const result = current() && this.deps.hostToolRequest ? await this.deps.hostToolRequest(id, message, current) : denied;
+      const result = current() && this.deps.hostToolRequest ? await this.deps.hostToolRequest(id, forwarded, current) : denied;
       this.replyToWorker(entry, { type: 'node-host-result', reqId: message.reqId, ok: true, result: current() ? result : denied });
     } catch {
       this.replyToWorker(entry, { type: 'node-host-result', reqId: message.reqId, ok: true, result: denied });
@@ -2531,7 +2552,7 @@ export class GhostNodeRuntimeBroker {
     }
     // 只限制“还没遇到换行的一条消息”，同一 chunk 里很多合法短消息不会误伤。
     if (Buffer.byteLength(entry.stdoutBuffer, 'utf8') > MAX_STDIO_LINE_BYTES) {
-      this.failProtocol(entry, 'Node stdout 单行超过 1MB');
+      this.failProtocol(entry, 'Node stdout 单行超过 4MB');
     }
   }
 
