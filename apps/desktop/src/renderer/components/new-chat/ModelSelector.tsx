@@ -1438,7 +1438,13 @@ export function resolveRemoteModelListStatus({
     && !isTemporaryFailureWithSnapshot(state.error, state.capabilities != null))) return 'error';
   if (providers.error && !providers.unsupported
     && !isTemporaryFailureWithSnapshot(providers.error, (providers.providers?.length ?? 0) > 0)) return 'error';
-  if (providers.loading || required.some((state) => state.loading || state.capabilities == null)) {
+  // Re-syncing in the background while an already-cached bounded snapshot is on screen
+  // must keep the models visible and selectable rather than replacing the list with a spinner.
+  const hasProviderSnapshot = providers.unsupported === true || (providers.providers?.length ?? 0) > 0;
+  if (required.some((state) => state.capabilities == null)) {
+    return 'loading';
+  }
+  if (providers.loading && !hasProviderSnapshot) {
     return 'loading';
   }
   return 'ready';
@@ -2652,7 +2658,8 @@ function ModelSelectorContentView({
       return isCodexGatewayWireModel(id) && !hasSavedKey;
     }
     if (remoteModelListStatus !== 'ready') return true;
-    if (remoteProviders.error) return remoteProviders.unsupported ? false : true;
+    // Legacy hosts provide selectable models through capabilities without a provider catalog.
+    if (remoteProviders.unsupported) return false;
     const rowAgentKind = rowAgent ?? resolveVisibleModelAgentKind({
       modelId: id,
       agentKind,
@@ -4934,6 +4941,7 @@ export function ModelSelector({
     },
     [discovery, resetDiscoveryPresentation],
   );
+  const remoteModelListStatusRef = useRef<RemoteModelListStatus>('idle');
   const handleOpenChange = useCallback(
     (next: boolean): void => {
       const nextOpen = disabled ? false : next;
@@ -4941,6 +4949,16 @@ export function ModelSelector({
       openRef.current = nextOpen;
       if (nextOpen && !wasOpen && providersOverrideState) {
         providersOverrideState.refresh();
+      } else if (nextOpen && !wasOpen && deviceId && !providersOverride && !pluginEngineSessionActive) {
+        // Stale remote catalogs keep cached models visible across brief disconnects and
+        // refreshes; opening the picker triggers a quiet background re-sync when the fresh
+        // cache is empty (0 RPCs when already warm).
+        if (remoteModelListStatusRef.current === 'ready') {
+          void Promise.allSettled([
+            prefetchDeviceProviders(deviceId),
+            prefetchDeviceCapabilities(deviceId),
+          ]);
+        }
       } else if (nextOpen && !wasOpen && !deviceId && !providersOverride && !pluginEngineSessionActive) {
         // 插件引擎任务的面板只列该引擎的模型，不读供应商目录，也就不触发目录发现。
         // SSH:远端 Codex 清单按需读取(首次打开才读),其余引擎照常刷新本机目录。
@@ -5052,6 +5070,7 @@ export function ModelSelector({
     pi,
     providers: remoteProviders,
   });
+  remoteModelListStatusRef.current = remoteModelListStatus;
   const remoteModelLoading = draftModelPending || providersOverrideState?.status === 'loading' ||
     (sshCodexCurrent && sshCodex?.status === 'loading') || (!!deviceId && remoteModelListStatus === 'loading');
   const localModelLoading = !deviceId && !providersOverride && !sshCodexCurrent && !localProviders.loadFailed && (
