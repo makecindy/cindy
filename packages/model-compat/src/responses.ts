@@ -32,24 +32,38 @@ export interface ResponsesCompatibilityPolicy {
 
 /** One request owns both forward conversion and reverse tool identities. */
 export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCompatibilityPolicy) {
+  // Allocate wire identities while original declaration/selector kinds are still intact.
+  // Custom conversion then sees unique names rather than ambiguous namespace spellings.
+  const namespace = policy.namespaceTools === 'functions'
+    ? rewriteRoutedNamespaceToolsForUpstream(body, undefined, true)
+    : { body, aliases: new Map(), declarations: new Map() };
+  // Preserve the route's apply_patch exception by original name, even after alias allocation.
+  const passthroughNames = new Set(['apply_patch']);
+  for (const [wireName, identity] of namespace.declarations) {
+    if (identity.kind === 'custom' && identity.name === 'apply_patch') passthroughNames.add(wireName);
+  }
   const custom = policy.customTools && policy.customTools !== 'native'
-    ? rewriteRoutedCustomToolsForUpstream(body, policy.customTools === 'functions' ? false : undefined)
-    : { body, names: new Set<string>(), repairNames: new Set<string>() };
+    ? rewriteRoutedCustomToolsForUpstream(namespace.body, policy.customTools === 'functions' ? false : undefined, passthroughNames)
+    : { body: namespace.body, names: new Set<string>(), repairNames: new Set<string>() };
   const search = policy.toolSearch === 'function'
     ? rewriteRoutedToolSearchForUpstream(custom.body)
     : { body: custom.body, names: new Set<string>() };
-  const namespace = policy.namespaceTools === 'functions'
-    ? rewriteRoutedNamespaceToolsForUpstream(search.body, custom.names)
-    : { body: search.body, aliases: new Map() };
   const schemas = policy.repairFunctionArguments ? collectFunctionCallRepairSchemas(body) : new Map();
-  const declared = collectDeclaredWireToolNames(body);
-  const scrubAuthorization = collectSelfNamedNamespaceScrubAuthorization(body, new Set([...custom.names, ...custom.repairNames]), new Set(schemas.keys()));
+  const declared = collectDeclaredWireToolNames(namespace.body);
+  const functionWireNames = new Set<string>();
+  for (const schema of schemas.values()) {
+    if (!schema.namespace) functionWireNames.add(schema.name);
+    else for (const [wireName, identity] of namespace.aliases) {
+      if (identity.namespace === schema.namespace && identity.name === schema.name) functionWireNames.add(wireName);
+    }
+  }
+  const scrubAuthorization = collectSelfNamedNamespaceScrubAuthorization(namespace.body, new Set([...custom.names, ...custom.repairNames]), functionWireNames);
   const restoreNamespace = (text: string) => restoreRoutedNamespaceCallsInJson(text, namespace.aliases);
   return {
-    body: policy.namespaceTools === 'functions' ? stripCanonicalOnlyToolFields(namespace.body, false) : namespace.body,
+    body: policy.namespaceTools === 'functions' ? stripCanonicalOnlyToolFields(search.body, false) : search.body,
     needsResponseTransform: Boolean(policy.itemIdRepair || policy.snapshotRepair || policy.contentChannelReasoning) || custom.names.size > 0 || custom.repairNames.size > 0 || search.names.size > 0 || namespace.aliases.size > 0 || schemas.size > 0 || policy.backfillResponseFields === true,
     restoreJson(text: string): string {
-      let next = restoreNamespace(scrubSelfNamedToolCallNamespaceInJson(text, scrubAuthorization));
+      let next = scrubSelfNamedToolCallNamespaceInJson(text, scrubAuthorization);
       if (policy.itemIdRepair) {
         const parsed: unknown = JSON.parse(next);
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) next = JSON.stringify(repairResponsesJsonItemIds(parsed as Record<string, unknown>, policy.itemIdRepair));
@@ -58,6 +72,7 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
       if (policy.contentChannelReasoning) next = rewriteReasoningSummaryInJsonString(next);
       next = restoreRoutedCustomCallsInJson(next, custom.names, custom.repairNames, declared);
       next = restoreRoutedToolSearchCallsInJson(next, search.names);
+      next = restoreNamespace(next);
       next = repairFunctionCallsInJson(next, schemas);
       return policy.backfillResponseFields ? backfillResponsesFieldsJson(next) : next;
     },
@@ -65,9 +80,9 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
       const budget = createTranslatorBudget();
       const stages: SseBlockRewrite[] = [
         payloadRewriteAsBlockRewrite(createSelfNamedToolCallNamespaceScrubRewrite(scrubAuthorization)),
-        payloadRewriteAsBlockRewrite(restoreNamespace),
         createRoutedCustomToolRestoreBlockRewrite(custom.names, budget, custom.repairNames, declared),
         createRoutedToolSearchRestoreBlockRewrite(search.names, budget),
+        payloadRewriteAsBlockRewrite(restoreNamespace),
         createResponsesFunctionToolRepairBlockRewrite(schemas, budget),
       ];
       // Transport/id reconstruction precedes tool completion; all stages share one budget.

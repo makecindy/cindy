@@ -7683,7 +7683,9 @@ describe('codex proxy host', () => {
     ['x-ai-grok/grok-4.7', 'text/event-stream'],
     ['deepseek/deepseek-v4.1-flash', 'application/json'],
     ['deepseek/deepseek-v4.1-flash', 'text/event-stream'],
-  ])('round-trips XD Gateway namespace tools for %s (%s)', async (model, contentType) => {
+  // #10085, unit: exercise the configured production route with a bare tool competing
+  // for the namespace's wire name; the previous non-colliding case could not catch 400s.
+  ])('round-trips XD Gateway colliding namespace tools for %s (%s)', async (model, contentType) => {
     const host = await freshCodexProxyHost();
     const { setXdGatewayModels } = await import('../active-catalog.js');
     const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
@@ -7699,7 +7701,8 @@ describe('codex proxy host', () => {
       const config = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0];
       let current: unknown = {
         model,
-        tools: [{ type: 'namespace', name: 'files', tools: [{
+        tools: [{ type: 'function', name: 'files__read', parameters: { type: 'object', properties: {} } },
+          { type: 'namespace', name: 'files', tools: [{
           type: 'function', name: 'read', parameters: { type: 'object', properties: {} },
         }] }],
         tool_choice: { type: 'function', namespace: 'files', name: 'read' },
@@ -7714,8 +7717,8 @@ describe('codex proxy host', () => {
       };
       for (const transform of config.transformRequest) current = transform(current, ctx) ?? current;
       expect(current).toMatchObject({
-        tools: [expect.objectContaining({ type: 'function', name: 'files__read' })],
-        tool_choice: { type: 'function', name: 'files__read' },
+        tools: [expect.objectContaining({ type: 'function', name: 'files__read' }), expect.objectContaining({ type: 'function', name: 'files__read_2' })],
+        tool_choice: { type: 'function', name: 'files__read_2' },
       });
 
       const responseTransform = config.transformResponse({
@@ -7730,7 +7733,7 @@ describe('codex proxy host', () => {
         responseTransform.once('error', reject);
       });
       const upstreamResponse = { output: [{
-        type: 'function_call', name: 'files__read', call_id: 'call_read', arguments: '{}',
+        type: 'function_call', name: 'files__read_2', call_id: 'call_read', arguments: '{}',
       }] };
       const wire = contentType === 'text/event-stream'
         ? 'data: ' + JSON.stringify({ type: 'response.completed', response: upstreamResponse }) + '\n\n'
