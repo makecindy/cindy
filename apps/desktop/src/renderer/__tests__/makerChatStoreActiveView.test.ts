@@ -235,6 +235,32 @@ describe('makerChatStore active view tracking', () => {
     expect(makerChatStore.getSnapshot(c.id).messages).toBe(c.messages);
   });
 
+  // The session page's heavy subscription caches messages/taskUpdates. After the
+  // page unmounts nobody reads that cache again, so trim and soft eviction must
+  // drop it; otherwise it keeps the reclaimed window alive outside the budget.
+  it.each(['trim', 'soft-evict'] as const)(
+    'does not keep the reclaimed window in the transcript snapshot cache after %s',
+    async (path) => {
+      const view = await readingWindow(`heavy-cache-${path}`);
+      if (path === 'trim') {
+        saveSessionScroll(view.id, { windowAnchorKey: null, viewportTopKey: 'msg-client-0', offset: 0, isNearBottom: true });
+      }
+      expect(makerChatStore.getHeavySnapshot(view.id).messages).toBe(view.messages);
+      view.leave();
+      if (path === 'soft-evict') {
+        try {
+          makerChatStore.__activeViewTest.setSoftEvictionBudget({ messages: 0, characters: 0 });
+          vi.advanceTimersByTime(30_000);
+        } finally {
+          makerChatStore.__activeViewTest.setSoftEvictionBudget(null);
+        }
+      }
+      const current = makerChatStore.getSnapshot(view.id).messages;
+      expect(current).toHaveLength(path === 'trim' ? 200 : 0);
+      expect(makerChatStore.__activeViewTest.peekHeavySnapshot(view.id)?.messages).not.toBe(view.messages);
+    },
+  );
+
   it('does not reserve tail views, oversized row counts or oversized text windows', async () => {
     const tail = await readingWindow('tail');
     saveSessionScroll(tail.id, { windowAnchorKey: null, viewportTopKey: 'msg-client-0', offset: 0, isNearBottom: true });

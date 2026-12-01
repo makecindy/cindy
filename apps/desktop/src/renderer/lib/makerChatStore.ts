@@ -5293,6 +5293,12 @@ function setState(
   if (!existing) {
     _evictLruIfNeeded(sessionId);
   }
+  // Trim and soft eviction run after the page unmounts, when nobody reads the
+  // transcript snapshot again; drop it so it cannot keep the reclaimed rows alive.
+  const heavy = heavySnapshotCache.get(sessionId);
+  if (heavy && (heavy.messages !== next.messages || heavy.taskUpdates !== next.taskUpdates)) {
+    heavySnapshotCache.delete(sessionId);
+  }
   if (
     prev.askUserDraft !== next.askUserDraft ||
     prev.askUserDrafts !== next.askUserDrafts ||
@@ -20891,6 +20897,8 @@ export const makerChatStore = {
     setSoftEvictionBudget: (budget: { messages: number; characters: number } | null) => {
       softEvictionBudget = budget ?? SOFT_EVICTION_DEFAULT_BUDGET;
     },
+    /** Reads the cached transcript snapshot without refreshing it (refreshing would hide retention). */
+    peekHeavySnapshot: (sessionId: string) => heavySnapshotCache.get(sessionId),
   },
 };
 
