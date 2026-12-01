@@ -167,6 +167,22 @@ it('keeps only the wake that arrived after a zero-text failure', async () => {
   expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([card('b')]);
 });
 
+it('does not recover a wake that a text-less turn already consumed', async () => {
+  receipt();
+  sqlite.prepare('UPDATE messages SET agent_meta=? WHERE client_id=?')
+    .run(JSON.stringify({ botCompletionRoundEnded: true }), ids.completionRun('job', 1));
+  row('final', 'assistant', 'Later answer');
+  expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([]);
+});
+
+it('keeps only the wake that arrived after a text-less turn', async () => {
+  receipt('a');
+  sqlite.prepare('UPDATE messages SET agent_meta=? WHERE client_id=?')
+    .run(JSON.stringify({ botCompletionRoundEnded: true }), ids.completionRun('a', 1));
+  receipt('b'); row('final', 'assistant', 'Both ready');
+  expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([card('b')]);
+});
+
 it('does not recover a wake once a new human question starts the next turn', async () => {
   receipt(); row('ask', 'user', 'And now?');
   row('final', 'assistant', 'Answer');

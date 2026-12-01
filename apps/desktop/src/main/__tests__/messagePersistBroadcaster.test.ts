@@ -1,9 +1,10 @@
 import { materializeToolProcessMedia } from '../cindy-media/toolProcessMedia.js';
 import { taskMediaFromBytes } from '../cindy-media/taskMediaProvenance.js';
+const dbQuery = vi.hoisted(() => vi.fn(async () => [] as { clientId: string }[]));
 vi.mock('../cindy-media/toolProcessMedia.js', () => ({ materializeToolProcessMedia: vi.fn(async () => [
   { kind: 'image', url: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png' },
 ]) }));
-vi.mock('../localDb/client/current.js', () => ({ getDbClient: vi.fn(() => ({ drizzle: {} })) }));
+vi.mock('../localDb/client/current.js', () => ({ getDbClient: vi.fn(() => ({ drizzle: {}, query: dbQuery })) }));
 import type { PendingSamplingSettlement } from '../assistantSamplingSettlement.js';
 import type { Message } from '../../renderer/lib/ccAgent.types';
 const settlements = vi.hoisted(() => ({ entries: new Map<string, PendingSamplingSettlement>(), sequence: 0 }));
@@ -266,6 +267,7 @@ import {
   consumeLastTopLevelAssistantPersistId,
   markAssistantTurnCompleted,
   markAssistantTurnFailed,
+  markCompletionWakeRoundEnded,
   noteSessionClearBoundary,
   noteSessionAgentKind,
   noteAgentMeta,
@@ -4138,6 +4140,27 @@ describe('consumeLastAssistantPersistId(per-turn 费用挂载的目标消息追�
     await expect(markAssistantTurnCompleted(SESSION, undefined)).resolves.toBe(false);
     await expect(markAssistantTurnFailed(SESSION, undefined)).resolves.toBe(false);
     expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
+  });
+
+  it('给没有 assistant 正文的一轮消费掉的完成唤醒盖轮次边界印记', async () => {
+    await markCompletionWakeRoundEnded(SESSION, ['bot-delegation-completion:job', 'human']);
+    expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'bot-delegation-completion:job', {
+      botCompletionRoundEnded: true,
+    });
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalledWith(SESSION, 'human', expect.anything());
+    expect(broadcastMessageAgentMetaUpdate).toHaveBeenCalledWith(
+      SESSION,
+      'bot-delegation-completion:job',
+      expect.objectContaining({ ownerStamp: undefined }),
+    );
+  });
+
+  it('没有输入快照时给最近一条完成唤醒行盖轮次边界印记', async () => {
+    dbQuery.mockResolvedValueOnce([{ clientId: 'bot-delegation-completion:latest' }]);
+    await markCompletionWakeRoundEnded(SESSION, []);
+    expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'bot-delegation-completion:latest', {
+      botCompletionRoundEnded: true,
+    });
   });
 });
 

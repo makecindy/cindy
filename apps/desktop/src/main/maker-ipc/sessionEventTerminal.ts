@@ -20,6 +20,7 @@ import {
   isSuccessfulCodexDoneEventData,
   markAssistantTurnCompleted,
   markAssistantTurnFailed,
+  markCompletionWakeRoundEnded,
   clearCodexPlanRowsForSession,
   persistAcpPlanTerminal,
   persistCodexPlanOnDone,
@@ -231,6 +232,8 @@ export function finishSessionTerminalEvent(
           prepared.botTaskResultInputIds,
         );
       }
+    } else if (!isContinuationBoundary) {
+      void markCompletionWakeRoundEnded(session.id, prepared.botTaskResultInputIds);
     }
     if (!isContinuationBoundary) {
       botLearningTracker.seal(session.id, learningTurnIdentity(session, event.sessionTurnGeneration), turnBoundaryAssistantPersistId);

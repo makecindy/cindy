@@ -7,6 +7,7 @@ import {
   type NativeToolMedia,
 } from '@cindy/maker-shared/tool-process-media';
 import { readTaskResultsForReply } from './botTaskReplyResults.js';
+import { taskResultClientIdForInput } from '../shared/botCollaboration.js';
 
 import {
   isAskUserDecisionCancelled,
@@ -620,6 +621,34 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     clientId: string | undefined,
   ): Promise<boolean> {
     return markAssistantTurnBoundary(sessionId, clientId, false);
+  }
+
+  function markCompletionWakeRoundEnded(
+    sessionId: string,
+    inputClientIds: readonly string[] | undefined,
+  ): Promise<void> {
+    if (!sessionId) return Promise.resolve();
+    const consumed = (inputClientIds ?? []).filter(id => taskResultClientIdForInput(id) !== null);
+    return enqueueDurableWrite(`completion-round-ended:${sessionId}`, async ownerScope => {
+      const targets = consumed.length ? consumed : await findLatestCompletionWakeClientId(sessionId);
+      for (const clientId of targets) {
+        const patched = await patchMessageAgentMetaWithResult(sessionId, clientId, {
+          botCompletionRoundEnded: true,
+        });
+        if (patched) await broadcastMessageAgentMetaUpdate(sessionId, clientId, ownerScope);
+      }
+    });
+  }
+
+  async function findLatestCompletionWakeClientId(sessionId: string): Promise<string[]> {
+    const rows = await getDbClient().query<{ clientId: string }>(`
+      SELECT client_id AS clientId FROM messages
+      WHERE session_id = ? AND role = 'user' AND rewind_at IS NULL
+        AND client_id GLOB 'bot-delegation-completion:*'
+      ORDER BY created_at DESC, rowid DESC
+      LIMIT 1
+    `, [sessionId]);
+    return rows.map(row => row.clientId);
   }
 
   function isSuccessfulCodexDoneEventData(data: unknown): boolean {
@@ -3198,6 +3227,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     consumeLastTopLevelAssistantPersistId,
     markAssistantTurnCompleted,
     markAssistantTurnFailed,
+    markCompletionWakeRoundEnded,
     isSuccessfulCodexDoneEventData,
     markAutoResumeOutcome,
     enqueueDurableWrite,

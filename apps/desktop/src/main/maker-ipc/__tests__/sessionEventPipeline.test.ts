@@ -194,6 +194,7 @@ vi.mock('../../messagePersistBroadcaster.desktop.js', () => ({
   isSuccessfulCodexDoneEventData: effects.fn('isSuccessfulCodexDoneEventData'),
   markAssistantTurnCompleted: effects.fn('markAssistantTurnCompleted'),
   markAssistantTurnFailed: effects.fn('markAssistantTurnFailed'),
+  markCompletionWakeRoundEnded: effects.fn('markCompletionWakeRoundEnded'),
   clearCodexPlanRowsForSession: effects.fn('clearCodexPlanRowsForSession'),
   persistAcpPlanTerminal: effects.fn('persistAcpPlanTerminal'),
   persistCodexPlanOnDone: effects.fn('persistCodexPlanOnDone'),
@@ -1987,6 +1988,7 @@ describe('production Session event pipeline', () => {
       h.emit(event('done', { status: 'completed' }, { source }));
       expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'completed-row', undefined, []);
       expect(effects.fn('markAssistantTurnFailed')).not.toHaveBeenCalled();
+      expect(effects.fn('markCompletionWakeRoundEnded')).not.toHaveBeenCalled();
       await h.dispose();
     },
   );
@@ -4909,6 +4911,15 @@ it('passes an empty completion input list to the seal so an idle wake can recove
   effects.fn('consumeLastTopLevelAssistantPersistId').mockReturnValueOnce('summary');
   h.emit(event('done', { status: 'completed', result: 'Summary' }));
   expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'summary', undefined, []);
+  await h.dispose();
+});
+
+it('marks the consumed completion wake as a round boundary when the turn produced no assistant row', async () => {
+  const h = harness();
+  h.deps.agentInputCoordinatorHolder.getActiveInputClientIds.mockReturnValue([]);
+  h.emit(event('done', { status: 'completed' }));
+  expect(effects.fn('markCompletionWakeRoundEnded')).toHaveBeenCalledWith('task', []);
+  expect(effects.fn('markAssistantTurnCompleted')).not.toHaveBeenCalled();
   await h.dispose();
 });
 
