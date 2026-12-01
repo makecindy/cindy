@@ -166,8 +166,8 @@ export function PickerSubTabs({ tabs, active, onSelect, disabled = false, label,
                   disabled && 'cursor-not-allowed opacity-50',
                 )}
               >
-                <span aria-hidden className="flex h-4 w-4 items-center justify-center [&_svg]:max-h-[14px] [&_svg]:max-w-[14px]">{tab.icon}</span>
-                {selected && <span className="whitespace-nowrap">{tab.label}</span>}
+                <span aria-hidden className="flex h-4 w-4 shrink-0 items-center justify-center [&_svg]:max-h-[14px] [&_svg]:max-w-[14px]">{tab.icon}</span>
+                {selected && <span className="max-w-[160px] truncate">{tab.label}</span>}
               </button>
             </Tip>
           );

@@ -5,9 +5,22 @@
  * 所有远程数据均按不可信输入逐字段校验、设上限，不信任任意键或类型。旧电脑不返回 `sourceRoutes` /
  * `expandedRoutes` 时自然退化为空数组，不影响已有自定义路由列表。
  */
+import { scrubProviderShareLabel } from '@cindy/device-link';
 import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
-import { resolveProviderLogoKind } from '@cindy/model-providers/branding';
+import { CONNECTION_BRANDS, CONNECTION_BRAND_OPTIONS, resolveProviderLogoKind } from '@cindy/model-providers/branding';
 import { parseCompanionModelGroups, type CompanionModelGroup } from './companionProfileData';
+
+const COPY_SUFFIX = /\s\((?:[2-9]|[1-9]\d+)\)$/;
+const BRAND_FALLBACK_NAME = new Map<string, string>(
+  CONNECTION_BRAND_OPTIONS.map(({ value, label }) => [CONNECTION_BRANDS[value], label]),
+);
+
+function mobileSourceRouteShortName(route: Pick<HostSourceRoute, 'id' | 'name'>, logoKind?: string | null): string {
+  if (!route.id.startsWith('auto:')) return route.name;
+  const fallback = (logoKind && BRAND_FALLBACK_NAME.get(logoKind)) || route.name;
+  const cleaned = scrubProviderShareLabel(route.name, [], fallback).replace(COPY_SUFFIX, '').trim();
+  return cleaned || fallback;
+}
 
 export const MOBILE_SOURCE_ROUTE_PROVIDER_PREFIX = 'sroute:';
 /** 来源页里「模型组」那一项的筛选编号(与 Desktop 侧栏的模型组那一格对应)。 */
@@ -324,13 +337,15 @@ export function withMobileSourceRouteProviders(
       ?? members[0]).provider;
     const lead = usableMembers[0] ?? members[0];
     if (lead) usageMembers.set(id, { provider: lead.provider, agentDeviceId: lead.agentDeviceId ?? null });
+    const logoKind = base.logoKind ?? resolveProviderLogoKind(base.id, base.routing) ?? undefined;
+    const cleanName = mobileSourceRouteShortName(route, logoKind);
     virtual.push({
       ...base,
       id,
       // 来源数与电脑上写的相同：只并同名模型的来源没关掉的也算一个。
-      name: label ? label(route.name, members.length + route.sources.filter((source) => !source.off && source.sameModelsOnly).length) : route.name,
+      name: label ? label(cleanName, members.length + route.sources.filter((source) => !source.off && source.sameModelsOnly).length) : cleanName,
       agents,
-      logoKind: base.logoKind ?? resolveProviderLogoKind(base.id, base.routing) ?? undefined,
+      logoKind,
       models: models as ProviderView['models'],
       routing: Object.assign({}, ...members.map((member) => member.provider.routing)) as ProviderView['routing'],
       connected: usableMembers.length > 0,

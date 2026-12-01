@@ -282,6 +282,11 @@ export interface UnifiedModelPanelProps {
    * (「Anthropic · 供应商组 · 3 台电脑」，provider-groups.md §10)，每行的来源名不带。
    */
   providerHeading?: (providerId: string) => string;
+  /**
+   * 合并供应商在「智能路由」顶部二级页签里显示的简短名称(不带「· 路由（N 个来源）」与账号详情)；
+   * 完整标题留在悬停提示与下方分组标题里。缺省同 providerHeading。
+   */
+  routeTabLabel?: (providerId: string) => string;
   effortLabelOf: (agent: AgentKind, effort: Effort) => string;
   interactionDisabled?: boolean;
   /** Whose subscription accounts the directory may show: this desktop or its linked device. */
@@ -583,6 +588,7 @@ function UnifiedModelPanelContent({
   priceOf,
   providerLabel,
   providerHeading = providerLabel,
+  routeTabLabel,
   effortLabelOf,
   interactionDisabled = false,
   providerUsage = null,
@@ -1378,12 +1384,17 @@ function UnifiedModelPanelContent({
   const routeTabs = useMemo<PickerSubTab[] | null>(() => (routeSub === null ? null : [
     { key: ROUTE_ALL, label: t('newChat.modelSelector.unified.railAll'), icon: <LayoutGrid size={15} /> },
     ...(hasUserRoutes ? [{ key: ROUTE_GROUPS, label: t('modelGroups.kinds.byModel'), icon: <Sparkles size={15} /> }] : []),
-    ...mergedRouteIds.map((providerId) => ({
-      key: providerId,
-      label: providerHeading(providerId),
-      icon: <ProviderRailMark providerId={providerId} providers={providers} />,
-    })),
-  ]), [routeSub, hasUserRoutes, mergedRouteIds, providerHeading, providers, t]);
+    ...mergedRouteIds.map((providerId) => {
+      const full = providerHeading(providerId);
+      const short = routeTabLabel?.(providerId)?.trim() || full;
+      return {
+        key: providerId,
+        label: short,
+        ...(full && full !== short ? { tip: full } : {}),
+        icon: <ProviderRailMark providerId={providerId} providers={providers} />,
+      };
+    }),
+  ]), [routeSub, hasUserRoutes, mergedRouteIds, providerHeading, routeTabLabel, providers, t]);
   const sections = useMemo(() => {
     const all = hiddenShown ? [...listedSections, ...hiddenSections] : listedSections;
     if (activeBrand === BRAND_ALL) return all;

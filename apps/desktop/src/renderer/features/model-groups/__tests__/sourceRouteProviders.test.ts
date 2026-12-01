@@ -670,6 +670,35 @@ describe('modelSelectorSmartRouting', () => {
     );
     expect(resolveStoredSourceRouteIdentity(shareOnlyMerged, 'sroute:manual:share-only', 'gpt-6-luna')).toBeNull();
   });
+
+  // 2026-12-02 用户反馈（PR #14390）：顶部二级页签只展示简短路由名，不带「· 路由（N 个来源）」；
+  // 远端旧主机下发的 auto 路由若带单账号邮箱，渲染层也兜底剥离。Tier: unit。
+  it('exposes shortName without merged-label suffix and strips account details on auto routes', () => {
+    const xai = { ...provider('xai', ['grok-4.7']), name: 'xAI · dashhuang@gmail.com', logoKind: 'xai' } as ProviderView;
+    const xai2 = { ...provider('xai-2', ['grok-4.7']), name: 'xAI', logoKind: 'xai' } as ProviderView;
+    const cfg: ModelGroupsConfig = {
+      sourceRoutes: [
+        { id: 'auto:xai', name: 'xAI · dashhuang@gmail.com', strategy: 'expiring', auto: true, sources: [{ providerId: 'xai' }, { providerId: 'xai-2' }] },
+        { id: 'manual:team', name: '团队主力', strategy: 'order', sources: [{ providerId: 'xai' }, { providerId: 'xai-2' }] },
+      ],
+      routes: [
+        { id: 'src:auto-grok', name: 'Grok 4.7', strategy: 'expiring', parent: { id: 'auto:xai', name: 'xAI · dashhuang@gmail.com' }, candidates: [
+          { agentKind: 'codex', providerId: 'xai', model: 'grok-4.7' },
+          { agentKind: 'codex', providerId: 'xai-2', model: 'grok-4.7' },
+        ] },
+        { id: 'src:manual-grok', name: 'Grok 4.7', strategy: 'order', parent: { id: 'manual:team', name: '团队主力' }, candidates: [
+          { agentKind: 'codex', providerId: 'xai', model: 'grok-4.7' },
+          { agentKind: 'codex', providerId: 'xai-2', model: 'grok-4.7' },
+        ] },
+      ],
+    };
+    const listed = withSourceRouteProviders([xai, xai2], cfg, undefined, (name, count) => `${name} · 路由（${count} 个来源）`);
+    expect(listed.shortName('sroute:auto:xai')).toBe('xAI');
+    expect(listed.providers.find((item) => item.id === 'sroute:auto:xai')?.name).toBe('xAI · 路由（2 个来源）');
+    expect(listed.shortName('sroute:manual:team')).toBe('团队主力');
+    expect(listed.providers.find((item) => item.id === 'sroute:manual:team')?.name).toBe('团队主力 · 路由（2 个来源）');
+    expect(listed.shortName('xai')).toBeNull();
+  });
 });
 
 // 测试价值

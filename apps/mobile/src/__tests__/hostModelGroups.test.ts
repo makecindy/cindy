@@ -537,4 +537,28 @@ describe('host model group strategies', () => {
       listed.isModelVisible('sroute:auto:openai', 'byok/gpt-6', 'codex', () => false),
     ).toBe(false);
   });
+
+  // 2026-12-02 用户反馈（PR #14390）：连接旧主机时，自动合成路由名若仍带单账号邮箱，手机端也剥离后再拼来源数，手工路由保持原名。Tier: unit。
+  it('strips single-account email from auto source route names while preserving manual names', () => {
+    const xai = {
+      id: 'xai', name: 'xAI · dashhuang@gmail.com', source: 'builtin', agents: ['pi'], auth: { method: 'oauth' },
+      connected: true, logoKind: 'xai', routing: { pi: {} },
+      models: { pi: [{ id: 'grok-4.7', name: 'Grok 4.7', defaultEnabled: true, efforts: [] }] },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const payload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [
+        { id: 'auto:xai', name: 'xAI · dashhuang@gmail.com', sources: [{ providerId: 'xai' }, { providerId: 'xai', agentDeviceId: 'mac-2' }] },
+        { id: 'manual:team', name: '团队 xAI', sources: [{ providerId: 'xai' }] },
+      ],
+      expandedRoutes: [
+        { id: 'src:auto', name: 'Grok 4.7', parent: { id: 'auto:xai', name: 'xAI · dashhuang@gmail.com' }, candidates: [{ agentKind: 'pi', providerId: 'xai', model: 'grok-4.7' }] },
+        { id: 'src:manual', name: 'Grok 4.7', parent: { id: 'manual:team', name: '团队 xAI' }, candidates: [{ agentKind: 'pi', providerId: 'xai', model: 'grok-4.7' }] },
+      ],
+    });
+    const remote = new Map([['mac-2', [{ ...xai, name: 'xAI' }]]]);
+    const listed = withMobileSourceRouteProviders([xai], payload, remote, (name, count) => `${name} · 智能路由（${count} 个来源）`);
+    expect(listed.providers.find((item) => item.id === 'sroute:auto:xai')?.name).toBe('xAI · 智能路由（2 个来源）');
+    expect(listed.providers.find((item) => item.id === 'sroute:manual:team')?.name).toBe('团队 xAI · 智能路由（1 个来源）');
+  });
 });

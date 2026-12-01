@@ -5,6 +5,7 @@
  * 「能不能为新任务选用」由调用方给，与解析路由时用的是同一个判断。
  */
 import { createHash } from 'node:crypto';
+import { scrubProviderShareLabel } from '@cindy/device-link';
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import {
   listedSourceFolds,
@@ -14,7 +15,7 @@ import {
   type AgentKind,
   type ProviderView,
 } from '@cindy/model-providers';
-import { resolveProviderLogoKind } from '@cindy/model-providers/branding';
+import { CONNECTION_BRANDS, CONNECTION_BRAND_OPTIONS, resolveProviderLogoKind } from '@cindy/model-providers/branding';
 import {
   MODEL_GROUP_AUTO_PREFIX,
   MODEL_GROUP_EXPANDED_LIMIT,
@@ -286,10 +287,31 @@ function withoutRepeatedAccounts(
   });
 }
 
+const COPY_SUFFIX = /\s\((?:[2-9]|[1-9]\d+)\)$/;
+const PLUGIN_ACCOUNT_SUFFIX = /~[a-z0-9]{8}$/;
+const FAMILY_FALLBACK_NAME = new Map<string, string>(
+  CONNECTION_BRAND_OPTIONS.map(({ value, label }) => [CONNECTION_BRANDS[value], label]),
+);
+
+/**
+ * 自动合成路由代表整个品牌/引擎家族，不应把首个成员的账号邮箱、登录名或副本序号带进路由名
+ * (例如「xAI · dashhuang@gmail.com」→「xAI」)。
+ */
+function autoSourceRouteName(family: string, own: readonly FamilyMember[]): string {
+  const lead = own.find((member) => !PLUGIN_ACCOUNT_SUFFIX.test(member.id)) ?? own[0];
+  const fallback = FAMILY_FALLBACK_NAME.get(family) ?? lead.name;
+  const raw = PLUGIN_ACCOUNT_SUFFIX.test(lead.id)
+    ? lead.name.replace(/\s*·[\s\S]*$/, '').trim() || lead.name
+    : lead.name;
+  const identities = [lead.view?.subscriptionAccount?.identity, lead.view?.openAiAccount?.identity];
+  const cleaned = scrubProviderShareLabel(raw, identities, fallback).replace(COPY_SUFFIX, '').trim();
+  return (cleaned || fallback).slice(0, MODEL_GROUP_LIMITS.name);
+}
+
 /**
  * 同一家有两个以上能用的独立来源时自动合成一条：本机多账号池先拆平为各自独立的账号来源（不再两层自动），
  * 再与本机其他同品牌供应商、其他电脑上的、别人分享来的一并汇总。同一个登录在几处出现只算一个；
- * 名字用这一家里排在最前的那个的名字。
+ * 名字用这一家里排在最前的那个的品牌/基础名（去掉单账号详情与副本编号）。
  */
 export function buildAutoSourceRoutes(
   catalog: Pick<SourceCatalog, 'views' | 'agents' | 'available' | 'remote' | 'localAccounts' | 'pluginEngines' | 'remotePluginEngines'>,
@@ -405,7 +427,7 @@ export function buildAutoSourceRoutes(
       }));
     routes.push({
       id,
-      name: own[0].name.slice(0, MODEL_GROUP_LIMITS.name),
+      name: autoSourceRouteName(family, own),
       strategy: config.autoStrategy?.[id] ?? 'expiring',
       sources: ordered.slice(0, MODEL_GROUP_LIMITS.candidates),
       ...(switchOff.has(id) ? { autoSwitch: false as const } : {}),

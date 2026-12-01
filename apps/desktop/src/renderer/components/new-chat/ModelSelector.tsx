@@ -3838,6 +3838,14 @@ function ModelSelectorContentView({
     (providerId: string): string => withLocalGroupSize(providerId, unifiedProviderLabel(providerId)),
     [unifiedProviderLabel, withLocalGroupSize],
   );
+  // 「智能路由」顶部二级页签里只写合并供应商的简短名称(不带「· 路由（N 个来源）」和账号详情)，完整标题留在悬停提示与下方分组标题里。
+  const unifiedRouteTabLabel = useCallback(
+    (providerId: string): string =>
+      sourceRoutes.shortName(providerId)
+      ?? homeSourceRoutes.shortName(providerId)
+      ?? unifiedProviderHeading(providerId),
+    [sourceRoutes, homeSourceRoutes, unifiedProviderHeading],
+  );
   // 档名多语言按**该行自己的引擎**取 capabilities 兜底名(不同 agent 的同名档可能有
   // 各自的英文名),优先仍是 i18n 词表 effortLevels.*。
   const unifiedEffortLabel = useCallback(
@@ -4326,6 +4334,7 @@ function ModelSelectorContentView({
             }
             // 供应商组的分组标题与左栏提示带上台数(其他电脑的组已在 remoteAgentLabelOf 里带上)。
             {...(remoteBrowse ? {} : { providerHeading: unifiedProviderHeading })}
+            routeTabLabel={unifiedRouteTabLabel}
             effortLabelOf={unifiedEffortLabel}
             interactionDisabled={interactionDisabled}
             includePaymentRequired

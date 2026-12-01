@@ -7,17 +7,20 @@
  * 普通行完全一样(思考深度、Fast、收藏照常能用)；选中其中一行时，草稿里记的仍是一个真实成员的模型(显示名、思考深度、
  * Fast 都按它来)，另外记下那条展开的路由——开任务时由路由按选法决定这次到底用哪个成员。面板外的代码看不到这个拼出来的条目。
  */
+import { scrubProviderShareLabel } from '@cindy/device-link';
 import type { AgentKind, CatalogModel, ProviderView } from '@cindy/model-providers';
-import { resolveProviderLogoKind } from '@cindy/model-providers/branding';
+import { CONNECTION_BRANDS, CONNECTION_BRAND_OPTIONS, resolveProviderLogoKind } from '@cindy/model-providers/branding';
 
 import { isPluginEngineSelectable, type PluginEngineChoice } from '@/lib/pluginEngineSelection';
 import {
+  MODEL_GROUP_AUTO_PREFIX,
   isMergedRouteSource,
   modelGroupSourceKey,
   type ModelGroupCandidate,
   type ModelGroupRoute,
   type ModelGroupsConfig,
   type ModelGroupSelection,
+  type ModelGroupSourceRoute,
 } from '../../../shared/modelGroups';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, pluginEngineKeyFromProviderId, type PluginEngineModel } from '../../../shared/pluginEngines';
 
@@ -69,6 +72,26 @@ export interface SourceRouteProviders {
    * 不是合并条目或成员都停用了返回 null。
    */
   usageMember(providerId: string): { provider: ProviderView; agentDeviceId: string | null } | null;
+  /**
+   * 合并后的条目在「智能路由」顶部二级页签里显示的简短名称(不带「· 路由（N 个来源）」与单账号详情)；
+   * 不是合并条目返回 null。
+   */
+  shortName(providerId: string): string | null;
+}
+
+const COPY_SUFFIX = /\s\((?:[2-9]|[1-9]\d+)\)$/;
+const BRAND_FALLBACK_NAME = new Map<string, string>(
+  CONNECTION_BRAND_OPTIONS.map(({ value, label }) => [CONNECTION_BRANDS[value], label]),
+);
+
+function sourceRouteShortName(
+  route: Pick<ModelGroupSourceRoute, 'id' | 'name' | 'auto'>,
+  logoKind?: string | null,
+): string {
+  if (!route.auto && !route.id.startsWith(MODEL_GROUP_AUTO_PREFIX)) return route.name;
+  const fallback = (logoKind && BRAND_FALLBACK_NAME.get(logoKind)) || route.name;
+  const cleaned = scrubProviderShareLabel(route.name, [], fallback).replace(COPY_SUFFIX, '').trim();
+  return cleaned || fallback;
 }
 
 const agentOf = (kind: 'cc' | 'codex' | 'pi'): AgentKind => (kind === 'cc' ? 'claude-code' : kind);
@@ -178,6 +201,7 @@ export function withSourceRouteProviders(
     shownModelId: () => null,
     mergedOf: () => null,
     usageMember: () => null,
+    shortName: () => null,
   };
   if (!config || routes.length === 0) return none;
   const viewsAt = (agentDeviceId: string | undefined) => (agentDeviceId ? remote?.get(agentDeviceId) ?? [] : providers);
@@ -189,6 +213,7 @@ export function withSourceRouteProviders(
   const routeMembers = new Map<string, { provider: ProviderView; agentDeviceId: string | undefined }[]>();
   const virtual: { entry: ProviderView }[] = [];
   const usageMembers = new Map<string, { provider: ProviderView; agentDeviceId: string | null }>();
+  const shortNames = new Map<string, string>();
   for (const route of routes) {
     // 已被用户取消参与路由的成员(source.off)不再并入合并条目，恢复在选择器里独立显示与选用。
     // 只并同名模型的来源(别家的插件引擎)同样不并入：它别的模型还要在自己那一格里选。
@@ -236,16 +261,19 @@ export function withSourceRouteProviders(
       ?? members[0]).provider;
     const lead = usableMembers[0] ?? members[0];
     if (lead) usageMembers.set(id, { provider: lead.provider, agentDeviceId: lead.agentDeviceId ?? null });
+    const logoKind = base.logoKind ?? resolveProviderLogoKind(base.id, base.routing) ?? undefined;
+    const cleanName = sourceRouteShortName(route, logoKind);
+    shortNames.set(id, cleanName);
     // 以选中的底成员沿用品牌、接入方式与图标；模型与各引擎的路由信息取全部成员的，成员私有的隐藏/停用/账号状态一律剥离。
     virtual.push({
       entry: {
         ...base,
         id,
         // 来源数与设置里那一行数的相同：只并同名模型的来源没关掉的也算一个。
-        name: label ? label(route.name, members.length + route.sources.filter((source) => !source.off && source.sameModelsOnly).length) : route.name,
+        name: label ? label(cleanName, members.length + route.sources.filter((source) => !source.off && source.sameModelsOnly).length) : cleanName,
         agents,
         // 合并后的条目自己的 id 认不出品牌：明确沿用底成员的品牌图标。
-        logoKind: base.logoKind ?? resolveProviderLogoKind(base.id, base.routing) ?? undefined,
+        logoKind,
         models: models as ProviderView['models'],
         routing: Object.assign({}, ...members.map((member) => member.provider.routing)) as ProviderView['routing'],
         connected: usableMembers.length > 0,
@@ -299,6 +327,7 @@ export function withSourceRouteProviders(
       return { providerId: merged, modelId: mapped?.routeProviderId === merged ? mapped.modelId : modelId };
     },
     usageMember: (providerId) => usageMembers.get(providerId) ?? null,
+    shortName: (providerId) => shortNames.get(providerId) ?? null,
   };
 }
 
@@ -385,13 +414,14 @@ export function withSourceRoutePluginEngines(
     const base = members.find((member) => isMemberUsable(member) && member.hidden !== true)
       ?? members.find(isMemberUsable)
       ?? members[0];
+    const cleanName = sourceRouteShortName(route);
     virtual.push({
       ...base,
       key: id,
       providerId: id,
       deviceId: undefined,
       deviceName: undefined,
-      name: label ? label(route.name, members.length) : route.name,
+      name: label ? label(cleanName, members.length) : cleanName,
       models: orderedModels,
       defaultModelAllowed: allowDefault,
       availability: hasUsableCandidate

@@ -93,6 +93,10 @@ export default {
     assert.equal(await page.locator('[data-picker-sub-tab="sroute:auto:openai"] svg').count() > 0, true);
     await ui.capture('routing-cell');
     await page.locator('[data-picker-sub-tab="sroute:auto:openai"]').click();
+    // Selected pill shows only the short route name ("OpenAI"), keeping the full source-count heading in aria-label/Tip.
+    const mergedPill = page.locator('[data-picker-sub-tab="sroute:auto:openai"]');
+    assert.equal((await mergedPill.textContent())?.trim(), 'OpenAI');
+    assert.match((await mergedPill.getAttribute('aria-label')) ?? '', /OpenAI · .*2/);
     const rows = page.getByRole('option');
     await rows.filter({ hasText: 'GPT-6-LUNA' }).first().waitFor();
     assert.equal(await rows.filter({ hasText: 'GPT-6-LUNA' }).count(), 1);

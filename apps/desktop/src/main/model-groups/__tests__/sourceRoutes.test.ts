@@ -704,6 +704,54 @@ describe('provider routes', () => {
       ['openai', 'default', true],
     ]);
   });
+
+  // 2026-12-02 用户反馈（PR #14390）：自动合成路由不应带上单个成员的账号邮箱或副本序号（如「xAI · dashhuang@gmail.com」），
+  // 否则选择器的二级页签和分组标题被单个账号拉得过长且语义不准。最小失败输入：首个成员名含「· 邮箱」或插件多账号后缀。Tier: unit。
+  it('strips single-account details and copy suffixes from auto-merged source route names', () => {
+    const xaiLocal = view('xai-1', 'xAI · dashhuang@gmail.com', 'pi', ['grok-4.7'], {
+      logoKind: 'xai',
+      subscriptionAccount: { source: 'oauth', identity: 'dashhuang@gmail.com' },
+    });
+    const xaiRemote = view('xai', 'xAI', 'pi', ['grok-4.7'], { logoKind: 'xai', remoteInvocationEnabled: true });
+    const openaiCopy = view('openai-2', 'OpenAI · alice@corp.com (2)', 'codex', ['gpt-6-luna'], {
+      logoKind: 'openai',
+      openAiAccount: { source: 'oauth', identity: 'alice@corp.com' },
+    });
+    const openaiByok = view('byok-1', 'OpenAI-Codex', 'codex', ['byok-codex/gpt-6-luna'], {
+      source: 'organization',
+      logoKind: 'openai-spectrum',
+    });
+    const agyAccount = {
+      key: '_root__cindy-antigravity-acp:agy~ab12cd34',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy~ab12cd34',
+      ghostId: 'cindy-antigravity-acp',
+      harnessId: 'agy',
+      name: 'Antigravity · alice',
+      availability: { state: 'available' as const },
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask' as const,
+      defaultModelAllowed: true,
+      remoteUse: { supported: true, enabled: true, shareSupported: true },
+    };
+    const agyRemote = {
+      ...agyAccount,
+      key: '_root__cindy-antigravity-acp:agy',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      name: 'Antigravity',
+    };
+    const config = effectiveModelGroupsConfig({ routes: [] }, {
+      views: [xaiLocal, openaiCopy, openaiByok],
+      pluginEngines: [agyAccount],
+      remote: new Map([['mac-2', [xaiRemote]]]),
+      remotePluginEngines: new Map([['share:s1', [agyRemote]]]),
+      agents: AGENTS,
+      available: () => true,
+    });
+    expect(config.sourceRoutes?.find((r) => r.id === 'auto:xai')?.name).toBe('xAI');
+    expect(config.sourceRoutes?.find((r) => r.id === 'auto:openai')?.name).toBe('OpenAI');
+    expect(config.sourceRoutes?.find((r) => r.id === 'auto:antigravity')?.name).toBe('Antigravity');
+  });
 });
 
 // Unit: current placement must not add old connection names alongside the
