@@ -564,7 +564,16 @@ describe('removeWorktreeForSession', () => {
       expect(ignoredFilesMock).toHaveBeenNthCalledWith(2, base, quarantinePath);
       expect(gitExecMock).not.toHaveBeenCalledWith(['worktree', 'remove', quarantinePath], base);
       expect(storeMap.get('s1')).toEqual(meta);
-      expect(storeSetMock).toHaveBeenCalledWith('s1', expect.objectContaining({ quarantinePath }));
+      // Quarantining and restoring must leave the session's DB binding untouched.
+      expect(storeSetMock).toHaveBeenCalledTimes(2);
+      expect(storeSetMock).toHaveBeenNthCalledWith(
+        1,
+        's1',
+        expect.objectContaining({ quarantinePath }),
+        undefined,
+        { syncDb: false },
+      );
+      expect(storeSetMock).toHaveBeenNthCalledWith(2, 's1', meta, undefined, { syncDb: false });
     } finally {
       fsSync.rmSync(tmpRoot, { recursive: true, force: true });
     }
