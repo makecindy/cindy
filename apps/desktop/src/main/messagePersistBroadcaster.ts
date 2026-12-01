@@ -589,7 +589,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       `turn-boundary:${sessionId}:${clientId}:${completed}`,
       async (ownerScope) => {
         const botTaskResults =
-          completed && taskResultInputIds?.length
+          completed && taskResultInputIds !== undefined
             ? await readTaskResultsForReply(sessionId, clientId, taskResultInputIds).catch(() => {
                 log.warn('Could not attach teammate results; standalone receipts remain available');
                 return [];

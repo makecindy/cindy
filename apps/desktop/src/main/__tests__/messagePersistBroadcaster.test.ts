@@ -5119,6 +5119,10 @@ it('persists bound results with the final seal, and a failed result lookup canno
   vi.mocked(readTaskResultsForReply).mockRejectedValueOnce(new Error('DB unavailable'));
   await expect(markAssistantTurnCompleted(SESSION, 'other', undefined, ['bot-delegation-completion:job'])).resolves.toBe(true);
   expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'other', { turnCompleted: true });
+  vi.mocked(readTaskResultsForReply).mockResolvedValueOnce(results);
+  await markAssistantTurnCompleted(SESSION, 'idle-summary', undefined, []);
+  expect(vi.mocked(readTaskResultsForReply)).toHaveBeenLastCalledWith(SESSION, 'idle-summary', []);
+  expect(patchMessageAgentMetaWithResult).toHaveBeenCalledWith(SESSION, 'idle-summary', { turnCompleted: true, botTaskResults: results });
 });
 
 it('persists process media on its accepted result and broadcasts the durable row', async () => {

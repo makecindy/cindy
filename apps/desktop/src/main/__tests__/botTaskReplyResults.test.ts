@@ -113,6 +113,23 @@ it.each([-1, 0])('does not mistake a delayed flush for post-input text (time off
   expect(await bind()).toEqual([]);
 });
 
+it('recovers the completion input from durable rows when the teammate was idle', async () => {
+  receipt(); row('final', 'assistant', 'Both reports are ready');
+  expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([card()]);
+});
+
+it('does not recover a wake that a sealed reply already consumed', async () => {
+  receipt(); row('old-final', 'assistant', 'First answer', { turnCompleted: true });
+  row('final', 'assistant', 'Second answer');
+  expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([]);
+});
+
+it('does not recover completion inputs outside a canonical teammate conversation', async () => {
+  receipt(); row('final', 'assistant', 'Answer');
+  sqlite.prepare('UPDATE sessions SET source=?').run('task');
+  expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([]);
+});
+
 it('requires the exact visible input boundary and leaves missing or rewound input unbound', async () => {
   receipt(); row('final', 'assistant', 'Ready');
   sqlite.prepare('UPDATE messages SET rewind_at=1 WHERE client_id=?').run(ids.completionRun('job', 1));

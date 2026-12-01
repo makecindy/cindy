@@ -2,15 +2,46 @@ import { getDbClient } from './localDb/client/current.js';
 import type { DbClient } from './localDb/client/DbClient.js';
 import { botTaskResultKey, readBotCollaborationMeta, readBotTaskResults, taskResultClientIdForInput, type BotCollaborationMeta } from '../shared/botCollaboration.js';
 
+type ResultInput = { inputClientId: string; receiptId: string };
+
+function toResultInputs(inputClientIds: readonly string[]): ResultInput[] {
+  return [...new Set(inputClientIds)].flatMap(inputClientId => {
+    const receiptId = taskResultClientIdForInput(inputClientId);
+    return receiptId ? [{ inputClientId, receiptId }] : [];
+  });
+}
+
+async function recoverCompletionInputIds(
+  sessionId: string,
+  reply: { createdAt: number; rowid: number },
+  db: Pick<DbClient, 'query'>,
+): Promise<string[]> {
+  const rows = await db.query<{ clientId: string }>(`
+    SELECT input.client_id AS clientId
+    FROM messages input
+    JOIN sessions s ON s.id = input.session_id
+    JOIN bot_session_links b ON b.session_id = s.id
+    WHERE input.session_id = ? AND input.role = 'user' AND input.rewind_at IS NULL
+      AND input.client_id GLOB 'bot-delegation-completion:*'
+      AND s.source = 'bot' AND b.role IN ('canonical', 'history')
+      AND input.created_at < ? AND input.rowid < ?
+      AND NOT EXISTS (SELECT 1 FROM messages sealed
+        WHERE sealed.session_id = input.session_id AND sealed.role = 'assistant' AND sealed.rewind_at IS NULL
+          AND json_extract(CASE WHEN json_valid(sealed.agent_meta) THEN sealed.agent_meta ELSE '{}' END, '$.turnCompleted') = 1
+          AND (sealed.created_at > input.created_at OR (sealed.created_at = input.created_at AND sealed.rowid > input.rowid))
+          AND (sealed.created_at < ? OR (sealed.created_at = ? AND sealed.rowid < ?)))
+  `, [
+    sessionId,
+    reply.createdAt, reply.rowid,
+    reply.createdAt, reply.createdAt, reply.rowid,
+  ]);
+  return rows.map(row => row.clientId);
+}
+
 export async function readTaskResultsForReply(
   sessionId: string, replyClientId: string, inputClientIds: readonly string[],
   db: Pick<DbClient, 'queryOne' | 'query'> = getDbClient(),
 ): Promise<BotCollaborationMeta[]> {
-  const inputs = [...new Set(inputClientIds)].flatMap(inputClientId => {
-    const receiptId = taskResultClientIdForInput(inputClientId);
-    return receiptId ? [{ inputClientId, receiptId }] : [];
-  });
-  if (!inputs.length) return [];
   const reply = await db.queryOne<{
     botId: string; content: string; agentMeta: string | null; createdAt: number; rowid: number;
   }>(`
@@ -24,6 +55,9 @@ export async function readTaskResultsForReply(
         AND (later.created_at > m.created_at OR (later.created_at = m.created_at AND later.rowid > m.rowid)))
   `, [sessionId, replyClientId]);
   if (!reply) return [];
+  const snapshot = [...new Set(inputClientIds)];
+  const inputs = toResultInputs(snapshot.length ? snapshot : await recoverCompletionInputIds(sessionId, reply, db));
+  if (!inputs.length) return [];
   let meta: Record<string, unknown>;
   let content: unknown;
   try { meta = JSON.parse(reply.agentMeta ?? '{}'); content = JSON.parse(reply.content); } catch { return []; }
