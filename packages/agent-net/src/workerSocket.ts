@@ -498,8 +498,8 @@ export class AgentNetWorkerSocket extends EventEmitter implements AgentNetAppSoc
     if (message.type === 'relay-replaced') { this.options.onRelayReplaced?.(); return; }
     if (message.type === 'relay-closed') {
       // The worker ended this relay connection itself (a frame it refused): the only record of why, it reconnects by itself.
-      if (typeof message.reason === 'string' && /^[A-Z0-9_]{1,80}$/.test(message.reason)) {
-        this.options.log?.warn(`agent-net relay connection was ended by this device (${message.reason}); reconnecting`);
+      if (typeof message.localReason === 'string' && /^[A-Z0-9_]{1,80}$/.test(message.localReason)) {
+        this.options.log?.warn(`agent-net relay connection was ended by this device (${message.localReason}); reconnecting`);
       }
       return;
     }

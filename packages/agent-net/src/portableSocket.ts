@@ -862,11 +862,11 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.updateDirectory(uplink.devices, true, uplink.delegations ?? []);
       this.options.onDelegationRequests?.(uplink.delegationRequests ?? []);
     });
-    uplink.once('close', (code: number, reason?: string) => {
+    uplink.once('close', (code: number, serverReason?: string, localReason?: string) => {
       if (this.uplink !== uplink || this.closed) return;
       this.uplink = null;
       if (Date.now() - connectedAt >= RELAY_STABLE_MS) this.retryMs = 500;
-      this.options.onRelayClosed?.(code, reason);
+      this.options.onRelayClosed?.(code, serverReason, localReason);
       if ([4410, 4401, 4403].includes(code)) { this.closeOnIdentityRefusal('AGENT_NET_CLOSED_' + code); return; }
       if (code === 4409) {
         this.options.onRelayReplaced?.();
@@ -878,7 +878,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       }
       // Unexpected 1006 closure (not ended by this side) commonly accompanies a transparent proxy / VPN toggle or route
       // drop: notify the transport once the relay reconnects so it can rebind a stale UDP socket and re-probe direct/UDP.
-      if (code === 1006 && !reason) this.resendWhenRelayBack = true;
+      if (code === 1006 && !localReason) this.resendWhenRelayBack = true;
       this.acknowledgeHello();
       // Existing direct connections remain alive; loss of one relay does not tear down the app socket.
       this.scheduleReconnect();
