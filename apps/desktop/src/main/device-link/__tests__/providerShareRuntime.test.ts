@@ -31,12 +31,19 @@ const state = vi.hoisted(() => ({
   boundaryPending: false,
   legacyHidden: new Set<string>(),
   executorProof: null as null | { ownerDeviceId: string; expiresAt: number; generation: string; delegation: { id: string } },
+  linkedExecutorProof: null as null | { ownerDeviceId: string; expiresAt: number; generation: string; delegation: { id: string } },
 }));
 
 // This fixture exercises owner/delegation access without a cloud standby registration.
 vi.mock('../providerShareAvailability.js', () => ({ prepareShareAvailability: vi.fn(async () => null) }));
 vi.mock('../agentNetSharing.js', () => ({ agentNetProviderExecutorProof: () => state.executorProof,
   hasAgentNetProviderGuestRoute: () => state.receivedTransport }));
+vi.mock('../agentNetLinkedShares.js', () => ({
+  linkedProviderShareExecutorProof: () => state.linkedExecutorProof,
+  linkReceivedProviderShares: vi.fn(),
+  reconcileLinkedProviderShares: vi.fn(),
+  revokeLinkedProviderShareGuests: vi.fn(),
+}));
 let tempRoot = '';
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => state.scope,
@@ -448,6 +455,27 @@ describe('delegated executor access', () => {
     expect(delegatedProviderShareSessionAllowed(peer, 'child')).toBe(false);
     expect(delegatedProviderShareSessionAllowed(peer, 'anchor')).toBe(true);
     await expect(admitAgentNetProviderStandby(peer, { ...request, sessionId: 'sibling' }, readLoad)).rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+  });
+
+  // Unit: linked V1 share executor leases carry linkedShareAgentNet: true and verify against linkedProviderShareExecutorProof.
+  // Regression: locallyProvenProviderShareDelegation ignored linkedShareAgentNet, forcing unnecessary cloud lookups on task open.
+  it('recognizes locally proven linked-share Agent-Net executor leases without a native V2 route', async () => {
+    const peer = guest('m-linked'), generation = '77777777-7777-4777-8777-777777777777';
+    const expiresAt = Date.now() + 60_000;
+    state.executorProof = null;
+    state.linkedExecutorProof = { ownerDeviceId: 'owner-pc', generation, expiresAt, delegation: { id: 'linked-grant' } };
+    try {
+      await applyProviderShareDelegation('owner-pc', {
+        op: 'delegate', action: 'grant', shareId: 'share-1', memberId: 'm-linked',
+        guestDeviceId: 'laptop', providerId: 'anthropic', sessionId: 'linked-task',
+        model: 'model-one', generation, linkedShareAgentNet: true,
+      }, async () => ({ active: true, ownerDeviceId: 'owner-pc', generation, expiresAt, proofId: 'linked-grant' }));
+      expect(locallyProvenProviderShareDelegation(peer)).toBe(true);
+      state.linkedExecutorProof = null;
+      expect(locallyProvenProviderShareDelegation(peer)).toBe(false);
+    } finally {
+      state.linkedExecutorProof = null;
+    }
   });
 
   it('clears an expired task accounting authority on account change', async () => {
