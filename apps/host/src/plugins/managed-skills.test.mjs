@@ -120,6 +120,7 @@ async function hostRuntime(t, { profile, owner, manager, credentials }, user = n
     credentials: credentials ?? { read: key => secrets.get(key) ?? null, write: (key, value) => { secrets.set(key, value); }, remove: key => { secrets.delete(key); } },
     getLoginEmail: () => user?.email ?? null, getUser: () => user,
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
+    toolRetainedDir: () => path.join(profile, 'pi-agent-home', 'tool-retention'),
     log,
     chromium,
     appContext: () => ({ ok: false, error: 'unavailable' }), getSession: () => undefined,

@@ -176,6 +176,7 @@ import {
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { desktopPiAgentHome } from '../maker-host/pi-host.js';
 import { isDeepStrictEqual } from 'node:util';
 import type { GhostInstallConsentFacts } from '../../shared/ghostInstallConsent.js';
 
@@ -3192,6 +3193,14 @@ const runtimePluginHost = createDesktopRuntimePluginHost({
     && (getAppCapabilities().canUseCindyAccountServices || !ghostRequiresCindyAccount(ghost.manifest)),
   sendToGhostLogic, broadcastGhostWindowPush, ghostOwnerScope, log, getGhostOwnerPushStamp,
   isGhostOwnerStampCurrent, findGhostForInstanceId,
+  // Originals a Pi bridge reports live on the machine that runs the session. Only a local session's
+  // directory is readable here; the store trusts exactly the agent home the host hands Pi
+  // (desktopPiAgentHome), so a claimed path is checked against where the host told Pi to write.
+  resolveToolRetainedDir: async sessionId => {
+    const snapshot = await getSessionFsSnapshot(sessionId);
+    if (!snapshot || snapshot.remoteHostId) return null;
+    return path.join(desktopPiAgentHome(null), 'tool-retention');
+  },
   remoteSources: () => ({
     locations: listGhostAgentLocations,
     remoteViews: readGhostAgentRemoteViews,

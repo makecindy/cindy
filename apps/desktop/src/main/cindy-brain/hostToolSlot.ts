@@ -1,8 +1,8 @@
 import { declaredGhostHostToolGroups, GHOST_HOST_TOOL_GROUPS, type GhostHostToolGroup } from '@cindy/plugin-protocol';
 import type { HostToolCaller, HostToolRuntime } from '@cindy/mcps';
-import type { GhostPipeHostToolRequest, InstalledGhost } from '../../shared/ghost.js';
-import { ghostControlPointActive, ghostInstallApprovalToken } from '../../shared/ghost.js';
+import { ghostControlPointActive, ghostInstallApprovalToken, type GhostPipeHostToolRequest, type InstalledGhost } from '../../shared/ghost.js';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
+import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { hasPluginHostToolGroupApproval } from './taskCapability.js';
 import { getToolResultRetention, ownerScopeKey, type ToolResultRetention } from './toolResultRetention.js';
 import { runPluginHostToolCall } from '../mcp-integrations/hostToolCaller.js';
@@ -41,7 +41,9 @@ function readRetainedOriginal(ghost: InstalledGhost, tool: string, args: Record<
   if (typeof token !== 'string' || !/^[0-9a-f]{16}$/.test(token)) return fail('INVALID_PARAMS');
   const offset = typeof args.offset === 'number' ? args.offset : undefined;
   const limit = typeof args.limit === 'number' ? args.limit : undefined;
-  const page = (ports.retainedToolResults?.() ?? getToolResultRetention()).read(token, ownerScopeKey(), ghost.manifest.id, offset, limit);
+  // The selecting plugin is keyed the way the settings store it: the instance key, not the bare
+  // manifest id, so a plugin the task selected is matched and not refused.
+  const page = (ports.retainedToolResults?.() ?? getToolResultRetention()).read(token, ownerScopeKey(), installedGhostStoragePart(ghost), offset, limit);
   return { isError: false, content: [{ type: 'text' as const,
     text: JSON.stringify({ ok: true, text: page.text, nextOffset: page.nextOffset, chars: page.chars }) }] };
 }

@@ -94,11 +94,17 @@ export interface RuntimePluginHostPorts extends DeliveryPorts {
   isGhostOwnerStampCurrent(stamp: DataOwnerPushStamp | undefined): boolean;
   findGhostForInstanceId(id: string, namespace?: string | null): InstalledGhost | null;
   modelRouteSources(): Parameters<typeof isGhostCardModelRouteAvailable>[1];
+  /**
+   * Where this session's tool originals live: the agent home the host gave the session's Pi
+   * process, plus `tool-retention`. Answered by the host from its own record, so a path claimed
+   * by a plugin is checked against a fact rather than against a guess.
+   */
+  resolveToolRetainedDir(sessionId: string): Promise<string | null>;
 }
 
 export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   const { availableGhosts, findGhostNotificationTarget, getGhostOwnerPushStamp,
-    isGhostOwnerStampCurrent, findGhostForInstanceId, log } = ports;
+    isGhostOwnerStampCurrent, findGhostForInstanceId, log, resolveToolRetainedDir } = ports;
   const { getGhostSubscriptionGateway, dropGhost } = createSubscriptionGatewayReader(ports);
   /**
    * 会话是否在订阅事件的投递范围。默认只允许非 Orca 用户主任务；session-switch
@@ -226,6 +232,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
       // the task stops selecting loses the readback with it.
       selectedPlugins: (sessionId) =>
         (readRuntimePluginSettings(sessionId)?.['did-tool-result'] ?? []).map((target) => target.pluginId),
+      rootDir: resolveToolRetainedDir,
     });
   let ghostRuntimeContexts: ReturnType<typeof createRuntimeContextProviders> | undefined;
   function runtimeContextProviders() {

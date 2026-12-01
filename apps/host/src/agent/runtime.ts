@@ -648,6 +648,14 @@ export function createHostMakerLifecycleHooks(
   });
 }
 
+/**
+ * Where the host puts each Pi session's agent home. Pi writes retained tool originals under it,
+ * and the tool-result store trusts exactly this directory — one expression for both.
+ */
+export function hostPiAgentHome(userDataDir: string): string {
+  return path.join(userDataDir, 'pi-agent-home');
+}
+
 export function createHostAgentGraph(options: HostAgentGraphOptions) {
   const mcpProviders = options.mcpProviders ?? [];
   const codexAuth = createCodexLocalCliAuth(options.gateway, options.resolveProviderRoute, path.join(options.userDataDir, 'codex-home'), options.providerConfig.codexAccounts, options.providerConfig,
@@ -930,7 +938,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
         getMcpToolApprovalEvidence: undefined,
         reviewAutoPermissionAction: autoReview.reviewAutoPermissionAction,
         mcpProviders,
-        resolvePiAgentHome: () => path.join(options.userDataDir, 'pi-agent-home'),
+        resolvePiAgentHome: () => hostPiAgentHome(options.userDataDir),
         // As the desktop (pi-host.ts): the user's own Pi context root (AGENTS.md and the like),
         // separate from Cindy's models and auth runtime home.
         resolvePiGlobalContextHome: (remoteHostId) => {

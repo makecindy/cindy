@@ -708,7 +708,7 @@ describe('retained tool result readback', () => {
   it('denies a plugin that never declared the result hook', async () => {
     const f = fixture();
     const store = newStore();
-    store.put(TOKEN, { sessionId: 'session-1', toolUseId: 'call-1', file: keepFile('original'), chars: 8, owner: ownerScopeKey(), plugins: ['dashboard'] });
+    store.put(TOKEN, { sessionId: 'session-1', toolUseId: 'call-1', file: keepFile('original'), chars: 8, owner: ownerScopeKey(), plugins: ['dashboard'], dir });
     f.ghost.manifest.subscribe = { hooks: ['will-tool-call'] };
     expect(code(await lifecycleCall(f, store))).toBe('PERMISSION_DENIED');
   });
@@ -716,7 +716,7 @@ describe('retained tool result readback', () => {
   it('serves pages to the approved plugin and answers past the end with an empty page', async () => {
     const f = fixture();
     const store = newStore();
-    store.put(TOKEN, { sessionId: 'session-1', toolUseId: 'call-1', file: keepFile('x'.repeat(25_000)), chars: 25_000, owner: ownerScopeKey(), plugins: ['dashboard'] });
+    store.put(TOKEN, { sessionId: 'session-1', toolUseId: 'call-1', file: keepFile('x'.repeat(25_000)), chars: 25_000, owner: ownerScopeKey(), plugins: ['dashboard'], dir });
     f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
 
     const first = await lifecycleCall(f, store);

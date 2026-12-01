@@ -88,6 +88,8 @@ type InspectedPackage = Exclude<Awaited<ReturnType<GhostManager['inspect']>>, { 
 
 interface PluginRuntimeOptions {
   modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
+  /** Directory the host tells each Pi session to write retained originals to (`<agent home>/tool-retention`). */
+  toolRetainedDir: () => string;
   /** Coexistence plan A: whether a Cindy desktop app running on its own uses this profile (plugin OAuth). */
   isProfileHeld?(): boolean;
   profileDir: string;
@@ -503,6 +505,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       if (current() && (!stamp || stampCurrent(stamp))) publish(channel, payload);
     },
     modelRouteSources: options.modelRouteSources,
+    resolveToolRetainedDir: async () => options.toolRetainedDir(),
     log,
   });
   class HostGhostPipeDispatcher extends GhostPipeDispatcher {

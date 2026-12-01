@@ -42,6 +42,8 @@ export interface RetainedToolResult {
   toolUseId: string;
   /** Absolute path of the utf16le original the Pi bridge wrote. */
   file: string;
+  /** Directory the host named for this session's agent; `file` must sit directly inside it. */
+  dir: string;
   chars: number;
   /** Account + generation that stored it; a handle survives only inside that scope. */
   owner: string;
@@ -63,7 +65,7 @@ export interface ToolResultRetention {
   read(token: string, owner: string, pluginId: string, offset?: number, limit?: number): RetainedToolResultPage;
   dropSession(sessionId: string): void;
   readonly stats: { chars: number; entries: number };
-  /** The one directory this store reads and deletes originals from. */
+  /** The one directory this store reads and deletes originals from: the session's agent home, named by the host. */
   readonly rootDir: string;
 }
 
@@ -126,9 +128,10 @@ export function createToolResultRetention(
       // A handle without an owner or a selecting plugin is unreadable from birth: refuse it before it
       // can displace a live entry, and leave whatever is already kept exactly as it is.
       if (!entry.owner || entry.plugins.length === 0) return;
-      // The original must be this store's own file. A path anywhere else (another directory, another
-      // name, a symlink standing in for the bytes) is not something this handle may later read or delete.
-      if (!isOwnRetainedFile(rootDir, token, entry.file)) return;
+      // The original must live in the directory the host named for this session's agent, under
+      // this token's own name, as a regular file. Anything else (another directory, another name,
+      // a symlink standing in for the bytes) is not something this handle may later read or delete.
+      if (!isOwnRetainedFile(entry.dir, token, entry.file)) return;
       const existing = entries.get(token);
       if (existing) {
         entries.delete(token);
@@ -147,6 +150,7 @@ export function createToolResultRetention(
       if (!entry) return EMPTY;
       // The handle names bytes, not a right to them. Another owner scope, or a plugin the task did
       // not select when the original was kept, reads nothing; no default lets a caller through.
+      // `pluginId` is the selecting plugin's instance key, the same form the settings store it in.
       if (entry.owner !== owner || !entry.plugins.includes(pluginId)) return EMPTY;
       const start = Math.max(0, Math.floor(offset ?? 0) || 0);
       const requested = Math.floor(limit ?? pageChars) || pageChars;
@@ -166,8 +170,8 @@ export function createToolResultRetention(
 }
 
 /**
- * The one place that decides whether `file` is an original this store wrote: inside `rootDir`,
- * named `<token>.txt`, and a regular file rather than a link to bytes somewhere else.
+ * The one place that decides whether `file` is an original a trusted writer laid out: directly
+ * inside `rootDir`, named `<token>.txt`, and a regular file rather than a link to bytes elsewhere.
  */
 function isOwnRetainedFile(rootDir: string, token: string, file: string): boolean {
   if (dirname(file) !== rootDir || basename(file) !== `${token}.txt`) return false;
@@ -248,6 +252,7 @@ function keepLocally(
       sessionId,
       toolUseId: event.toolCallId,
       file,
+      dir: rootDir,
       chars: payload.keptText.length,
       owner: ownerScopeKey(),
       plugins,
@@ -261,6 +266,7 @@ function keepLocally(
     sessionId,
     toolUseId: event.toolCallId,
     file,
+    dir: rootDir,
     chars: ready.keptText.length,
     owner: ownerScopeKey(),
     plugins,
@@ -334,9 +340,16 @@ function pruneStaleLatest(dir: string): void {
 export function withRetainedToolResults(
   base: ToolLifecycleControl,
   retention: ToolResultRetention = getToolResultRetention(),
-  options: { selectedPlugins: (sessionId: string) => string[] },
+  options: {
+    selectedPlugins: (sessionId: string) => string[];
+    /**
+     * Where this session's originals live: the host answers from the agent home it gave the
+     * session's Pi process, so a path claimed by a plugin is checked against a fact, not a guess.
+     * `null` for a session whose originals live on another machine — nothing to keep, then.
+     */
+    rootDir: (sessionId: string) => Promise<string | null>;
+  },
 ): ToolLifecycleControl {
-  const rootDir = retention.rootDir;
   return {
     enabled: (sessionId, phase) => base.enabled(sessionId, phase),
     // One call releases both per-session tables. The Host closes sessions through the same
@@ -349,18 +362,22 @@ export function withRetainedToolResults(
       const transfer = readRetainedTransfer(event as ToolLifecycleEvent & { retained?: unknown });
       if (!transfer) {
         if (!base.enabled(sessionId, 'result')) return base.run(sessionId, event, signal);
-        return base.run(sessionId, retainLocally(sessionId, event, retention, rootDir, options.selectedPlugins), signal);
+        const localDir = await options.rootDir(sessionId);
+        if (!localDir) return base.run(sessionId, event, signal);
+        return base.run(sessionId, await retainLocally(sessionId, event, retention, localDir, options.selectedPlugins), signal);
       }
       if (!base.enabled(sessionId, 'result')) return base.run(sessionId, event, signal);
-      // An absolute path from another process is a claim, not a fact: accept only a file this
-      // store itself laid out, under its own root.
-      if (!isOwnRetainedFile(retention.rootDir, transfer.retained.token, transfer.file)) return base.run(sessionId, event, signal);
+      // An absolute path from another process is a claim, not a fact: accept only a file under the
+      // agent home the host itself handed this session, laid out as `<token>.txt`.
+      const rootDir = await options.rootDir(sessionId);
+      if (!rootDir || !isOwnRetainedFile(rootDir, transfer.retained.token, transfer.file)) return base.run(sessionId, event, signal);
       let chars = transfer.retained.chars;
       try { chars = statSync(transfer.file).size / 2; } catch { /* keep the declared length */ }
       retention.put(transfer.retained.token, {
         sessionId,
         toolUseId: event.toolCallId,
         file: transfer.file,
+        dir: rootDir,
         chars,
         owner: ownerScopeKey(),
         plugins: options.selectedPlugins(sessionId),

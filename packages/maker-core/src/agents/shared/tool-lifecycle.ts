@@ -197,8 +197,9 @@ export function lifecyclePayloadForPlugin(
     // file answers `"ok"`) still has to fit. Same rule as the result: preview the longest string,
     // keep every other field and the record shape. `shrinkLongestString` looks one record deep
     // and only at strings, so point it at the `input` record itself (its `content` is the long one).
+    // It stays a record: the receiver types `input` as a record, and a plugin reads `file_path` off it.
     const trimmedInput = shrinkLongestString(record?.input, 4_000);
-    if (trimmedInput) preview = { ...preview, input: retainedToolResultText(trimmedInput) };
+    if (trimmedInput) preview = { ...preview, input: trimmedInput };
     if ((JSON.stringify(preview)?.length ?? 0) > limit) throw new Error('Tool result exceeds the transport budget');
   }
   // The frame that goes out is the preview, so that is what the transport has to carry.
