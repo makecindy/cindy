@@ -1633,9 +1633,10 @@ it('keeps the Android companion task title in the selectable paragraph and opens
 
 it('renders companion task letters as a collapsible left-aligned pill instead of a user bubble', () => {
   const onOpenOriginSession = vi.fn();
+  const bodyText = '群聊表情头像已恢复并推回原分支。\n第二行补充细节。'.padEnd(1799, '文') + '🦊' + '**原文**'.repeat(400);
   const letter = msg(
     'letter-1',
-    '群聊表情头像已恢复并推回原分支。\n第二行补充细节。',
+    bodyText,
     { origin: { kind: 'session', senderSessionId: 'dev-1::task-emoji', senderSessionTitle: '优化群聊emoji交互体验' } },
   );
   const mounted = mount([letter], {
@@ -1657,7 +1658,9 @@ it('renders companion task letters as a collapsible left-aligned pill instead of
 
     act(() => pill!.click());
     const body = mounted.host.querySelector<HTMLElement>('[data-testid="companion.taskLetterBody"]');
-    expect(body?.textContent).toContain('第二行补充细节。');
+    const runs = [...body!.querySelectorAll('[data-native-text-view] [data-selectable="true"]')].map(node => node.textContent!);
+    expect(runs.join('')).toBe(bodyText);
+    expect(runs.every(run => run.length <= 1800 && !/[\uD800-\uDBFF]$/.test(run))).toBe(true);
     const openBtn = mounted.host.querySelector<HTMLElement>('[data-testid="companion.taskLetterOpen"]');
     expect(openBtn?.textContent).toContain('打开任务');
     act(() => openBtn!.click());

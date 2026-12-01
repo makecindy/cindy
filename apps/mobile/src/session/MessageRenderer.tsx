@@ -270,6 +270,7 @@ import {
 } from '@/session/filePreview';
 import {
   groupMobileMarkdownSelectableBlocks,
+  safeUtf16SliceEnd,
   mobileMarkdownListMarkerText,
   mobileMarkdownTableToTsv,
   mobileMarkdownManagedImagePreviewUrl,
@@ -541,11 +542,11 @@ const MOBILE_HISTORY_PREPEND_USES_APP_OWNED_ANCHOR = mobileHistoryPrependUsesApp
 );
 const MOBILE_SCROLL_HISTORY_EVALUATION_INTERVAL_MS = 64;
 const ANDROID_SELECTABLE_TEXT_RUN_MAX_BLOCKS = 12;
-const ANDROID_SELECTABLE_TEXT_RUN_MAX_UTF16_LENGTH = 1800;
+const SELECTABLE_TEXT_RUN_MAX_UTF16_LENGTH = 1800;
 const ANDROID_SELECTABLE_TEXT_RUN_MAX_INLINE_FRAGMENTS = 20;
 const ANDROID_SELECTABLE_TEXT_RUN_GROUPING_OPTIONS: MobileMarkdownTextRunGroupingOptions = {
   maxTextRunBlocks: ANDROID_SELECTABLE_TEXT_RUN_MAX_BLOCKS,
-  maxTextRunUtf16Length: ANDROID_SELECTABLE_TEXT_RUN_MAX_UTF16_LENGTH,
+  maxTextRunUtf16Length: SELECTABLE_TEXT_RUN_MAX_UTF16_LENGTH,
   maxTextRunInlineFragments: ANDROID_SELECTABLE_TEXT_RUN_MAX_INLINE_FRAGMENTS,
 };
 // LegendList 预渲距离(px,视口外每侧):约 1 屏,挂载集小 → 滚动 mount 帧压进一帧内(见 listperf 实测)。
@@ -4531,9 +4532,7 @@ function MessageBubble({
       {letterExpanded ? (
         <View style={styles.companionLetterExpanded} testID="companion.taskLetterBody">
           {displayBubbleBody ? (
-            <MarkdownSelectableText selectable={bubbleTextSelectable} style={styles.companionLetterBody}>
-              {displayBubbleBody}
-            </MarkdownSelectableText>
+            <CompanionTaskLetterText text={displayBubbleBody} selectable={bubbleTextSelectable} style={styles.companionLetterBody} />
           ) : null}
           <CompanionTaskLetterOpen
             senderSessionId={item.message.sessionOrigin?.senderSessionId}
@@ -9803,6 +9802,19 @@ function isOwnerTypedMessage(message: NormalizedRemoteMessage | undefined): mess
     !!message && message.kind === 'user' && !message.isSyntheticTrigger && !message.automationOrigin
     && !message.hookSource && !message.sessionOrigin && !message.systemCardType
   );
+}
+
+function CompanionTaskLetterText({ text, selectable, style }: { text: string; selectable: boolean; style: StyleProp<TextStyle> }) {
+  if (Platform.OS !== 'ios' || text.length <= SELECTABLE_TEXT_RUN_MAX_UTF16_LENGTH) {
+    return <MarkdownSelectableText selectable={selectable} style={style}>{text}</MarkdownSelectableText>;
+  }
+  const runs = [];
+  for (let start = 0; start < text.length;) {
+    const end = safeUtf16SliceEnd(text, start, SELECTABLE_TEXT_RUN_MAX_UTF16_LENGTH);
+    runs.push(<MarkdownSelectableText key={start} selectable={selectable} style={style}>{text.slice(start, end)}</MarkdownSelectableText>);
+    start = end;
+  }
+  return <View>{runs}</View>;
 }
 
 /**
