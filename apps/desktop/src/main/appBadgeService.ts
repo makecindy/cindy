@@ -191,6 +191,16 @@ function applyBadge(updateFlash = true): void {
   applyCountBadge(count);
 }
 
+/**
+ * GNOME Shell turns window urgency into its own "<app> is ready" banner, which would
+ * duplicate Cindy's message notification. Other desktops only highlight the taskbar entry,
+ * matching Windows, so only they get the attention flash; the badge count is set everywhere.
+ */
+function linuxUrgencyStaysInTaskbar(env: NodeJS.ProcessEnv = process.env): boolean {
+  const desktops = `${env.XDG_CURRENT_DESKTOP ?? ''}:${env.XDG_SESSION_DESKTOP ?? ''}`.toLowerCase();
+  return !desktops.split(/[:;]/).some((name) => name === 'gnome' || name.endsWith('-gnome'));
+}
+
 function applyLinuxBadge(count: number, updateFlash = true): void {
   try {
     // Uses Unity LauncherEntry D-Bus API on supported Linux desktops (Ubuntu GNOME, KDE Plasma, etc.);
@@ -200,7 +210,7 @@ function applyLinuxBadge(count: number, updateFlash = true): void {
     log.warn('[app-badge] setBadgeCount failed:', err);
   }
 
-  if (!updateFlash) return;
+  if (!updateFlash || !linuxUrgencyStaysInTaskbar()) return;
   const win = getWindow?.();
   if (!win || win.isDestroyed() || typeof win.flashFrame !== 'function') return;
   try {

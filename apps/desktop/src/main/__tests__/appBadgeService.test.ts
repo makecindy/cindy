@@ -124,6 +124,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   setPlatform(originalPlatform);
 });
 
@@ -445,6 +446,8 @@ describe('appBadgeService', () => {
   // Minimal failing input: Linux session receiving attention mark/projection and clearing back to 0.
   // Tier: unit (Electron app/BrowserWindow mocked in-process).
   it('Linux sets Unity badge count and flashes taskbar for attention, clearing on zero and focus', async () => {
+    vi.stubEnv('XDG_CURRENT_DESKTOP', 'KDE');
+    vi.stubEnv('XDG_SESSION_DESKTOP', 'KDE');
     const service = await freshService('linux');
 
     service.markSessionNeedsAttention('s1');
@@ -458,6 +461,8 @@ describe('appBadgeService', () => {
   });
 
   it('Linux follows Windows flash semantics for projection updates and suppresses flash while focused', async () => {
+    vi.stubEnv('XDG_CURRENT_DESKTOP', 'KDE');
+    vi.stubEnv('XDG_SESSION_DESKTOP', 'KDE');
     const service = await freshService('linux');
     const send = registeredHandlers.get('notification:set-app-attention-count')!;
     const snapshot = { sessionIds: [], dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation };
@@ -493,7 +498,23 @@ describe('appBadgeService', () => {
     expect(flashFrame).toHaveBeenLastCalledWith(false);
   });
 
+  // GNOME Shell turns window urgency into its own "<app> is ready" banner on top of Cindy's
+  // notification, so GNOME keeps the badge count but never raises the attention flash.
+  it.each(['ubuntu:GNOME', 'GNOME', 'pop:GNOME', 'GNOME-Classic:GNOME'])(
+    'Linux keeps the badge but skips the attention flash on GNOME (%s)',
+    async (desktop) => {
+      vi.stubEnv('XDG_CURRENT_DESKTOP', desktop);
+      vi.stubEnv('XDG_SESSION_DESKTOP', '');
+      const service = await freshService('linux');
+      service.markSessionNeedsAttention('s1');
+      expect(setBadgeCount).toHaveBeenLastCalledWith(1);
+      expect(flashFrame).not.toHaveBeenCalledWith(true);
+    },
+  );
+
   it('Linux degrades safely when setBadgeCount or flashFrame is unsupported or throws', async () => {
+    vi.stubEnv('XDG_CURRENT_DESKTOP', 'KDE');
+    vi.stubEnv('XDG_SESSION_DESKTOP', 'KDE');
     const service = await freshService('linux');
     setBadgeCount.mockReturnValue(false);
     service.markSessionNeedsAttention('s1');
