@@ -331,7 +331,34 @@ export function codexAccountRpc(
     .then(([result]) => result);
 }
 
-function runCodexAccountRpc(
+const CODEX_RPC_RETRY_DELAY_MS = 150;
+
+class CodexAccountConnectionClosedError extends Error {
+  constructor() {
+    super('Codex account connection closed');
+    this.name = 'CodexAccountConnectionClosedError';
+  }
+}
+
+/**
+ * Only strictly read-only control RPCs may retry once after an unexpected app-server
+ * exit. Mutating calls (token refresh, reset-credit consume) must never retry.
+ */
+function isReadOnlyCodexAccountRpc(
+  requests: ReadonlyArray<{ method: string; params: unknown }>,
+): boolean {
+  return requests.length > 0 && requests.every((request) => {
+    if (request.method === 'account/rateLimits/read' || request.method === 'model/list') return true;
+    if (request.method === 'account/read') {
+      const params = request.params as { refreshToken?: unknown } | null | undefined;
+      return params?.refreshToken !== true;
+    }
+    return false;
+  });
+}
+
+function runCodexAccountRpcOnce(
+  binary: string,
   directory: string,
   requests: ReadonlyArray<{ method: string; params: unknown; checkPrevious?: (result: unknown) => void }>,
   { canDispatch, refreshId, checkCredential }: {
@@ -339,9 +366,9 @@ function runCodexAccountRpc(
     refreshId?: string;
     checkCredential?: () => void;
   },
+  attempt: number,
+  willRetryOnClose: boolean,
 ): Promise<unknown[]> {
-  const binary = getReadyBinaryPath('codex');
-  if (!binary) return Promise.reject(new Error('Codex CLI unavailable'));
   return new Promise((resolve, reject) => {
     const args = ['app-server'];
     // Quota reads need no plugin catalogs, including when paired with an identity check.
@@ -354,7 +381,7 @@ function runCodexAccountRpc(
       windowsHide: true,
     });
     // Codex's own model-manager log identifies each probe by process id.
-    if (refreshId) desktopMakerLogger.debug('Codex model/list probe started', { refreshId, pid: child.pid });
+    if (refreshId) desktopMakerLogger.debug('Codex model/list probe started', { refreshId, pid: child.pid, attempt });
     let settled = false;
     let buffer = '';
     const results: unknown[] = [];
@@ -393,9 +420,30 @@ function runCodexAccountRpc(
         finish(new Error('Codex account changed before dispatch'));
       }
     };
-    child.stdin.on('error', () => finish(new Error('Codex account connection closed')));
+    child.stdin.on('error', (error: NodeJS.ErrnoException) => {
+      if (settled) return;
+      desktopMakerLogger.warn('Codex account app-server stdin closed unexpectedly', {
+        methods: requests.map((request) => request.method),
+        completed: results.length,
+        code: error?.code ?? null,
+        attempt,
+        willRetry: willRetryOnClose,
+      });
+      finish(new CodexAccountConnectionClosedError());
+    });
     child.on('error', () => finish(new Error('Codex CLI unavailable')));
-    child.on('close', () => finish(new Error('Codex account connection closed')));
+    child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
+      if (settled) return;
+      desktopMakerLogger.warn('Codex account app-server exited before completing RPC', {
+        methods: requests.map((request) => request.method),
+        completed: results.length,
+        exitCode: code,
+        signal,
+        attempt,
+        willRetry: willRetryOnClose,
+      });
+      finish(new CodexAccountConnectionClosedError());
+    });
     child.stdout.on('data', (chunk: Buffer) => {
       buffer += chunk.toString('utf8');
       if (buffer.length > 1_048_576) return finish(new Error('Codex account response too large'));
@@ -436,6 +484,43 @@ function runCodexAccountRpc(
         capabilities: { experimentalApi: true },
       },
     });
+  });
+}
+
+function runCodexAccountRpc(
+  directory: string,
+  requests: ReadonlyArray<{ method: string; params: unknown; checkPrevious?: (result: unknown) => void }>,
+  options: {
+    canDispatch?: () => boolean | Promise<boolean>;
+    refreshId?: string;
+    checkCredential?: () => void;
+  },
+): Promise<unknown[]> {
+  const binary = getReadyBinaryPath('codex');
+  if (!binary) return Promise.reject(new Error('Codex CLI unavailable'));
+  const retryable = isReadOnlyCodexAccountRpc(requests);
+  const firstAttempt = runCodexAccountRpcOnce(binary, directory, requests, options, 1, retryable);
+  if (!retryable) return firstAttempt;
+  return firstAttempt.catch(async (error) => {
+    if (!(error instanceof CodexAccountConnectionClosedError)) throw error;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, CODEX_RPC_RETRY_DELAY_MS);
+      timer.unref?.();
+    });
+    try {
+      if (options.canDispatch) {
+        const allowed = options.canDispatch();
+        if (!(typeof allowed === 'boolean' ? allowed : await allowed)) {
+          throw new Error('Codex account changed before dispatch');
+        }
+      }
+      options.checkCredential?.();
+    } catch {
+      throw new Error('Codex account changed before dispatch');
+    }
+    const retryBinary = getReadyBinaryPath('codex');
+    if (!retryBinary) throw new Error('Codex CLI unavailable');
+    return runCodexAccountRpcOnce(retryBinary, directory, requests, options, 2, false);
   });
 }
 

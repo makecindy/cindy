@@ -412,10 +412,10 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
   schedule();
   return {
     core, trackAutoContinueRoom,
-    refreshOwnership() {
+    refreshOwnership(force = false) {
       const actors = support.actors.filter(actor => actor.id !== ports.assistantActorId && core.claimable(actor)).map(actor => actor.id);
       if (ports.assistantActorId && ports.boundAssistantDevice) actors.push(ports.assistantActorId);
-      if (actors.sort().join(',') === ownership) return;
+      if (!force && actors.sort().join(',') === ownership) return;
       reconcileFeed(null);
     },
     dispose() {
