@@ -12,6 +12,7 @@ import {
 } from '@cindy/maker-core';
 
 import { claudeToolSearchMode } from './claude-behavior-flags.js';
+import { readUserToolSearchOverride } from './claude-user-tool-search.js';
 import { isAnthropicWireModel } from './claude-gateway-config.js';
 import { hasClaudeNativeLogin } from './claude-native-auth.js';
 import {
@@ -369,8 +370,9 @@ export function shouldCloseSessionForCredentialSwitch(
       hasClaudeNativeLogin()
     ) return true;
     // Tool Search is also spawn-time state, independent of the credential family.
-    if (claudeToolSearchMode(currentProviderId, currentMode, current?.auth.native, current?.routing['claude-code']?.supportsDeferredTools) !==
-      claudeToolSearchMode(nextProviderId, nextMode, next?.auth.native, next?.routing['claude-code']?.supportsDeferredTools)) return true;
+    const currentDefault = claudeToolSearchMode(currentProviderId, currentMode, current?.auth.native, current?.routing['claude-code']?.supportsDeferredTools);
+    const nextDefault = claudeToolSearchMode(nextProviderId, nextMode, next?.auth.native, next?.routing['claude-code']?.supportsDeferredTools);
+    if (currentDefault !== nextDefault && readUserToolSearchOverride() === undefined) return true;
   }
 
   // ── 远端压缩身份边界(codex, proxy-active)────────────────────────────────

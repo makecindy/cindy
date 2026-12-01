@@ -13,6 +13,8 @@ vi.mock('electron-store', () => ({ default: class {
 } }));
 
 const nativeLogin = vi.hoisted(() => ({ connected: false }));
+const toolSearchOverride = vi.hoisted(() => vi.fn<() => string | undefined>());
+vi.mock('../claude-user-tool-search.js', () => ({ readUserToolSearchOverride: toolSearchOverride }));
 vi.mock('../claude-native-auth.js', () => ({ hasClaudeNativeLogin: () => nativeLogin.connected }));
 
 import {
@@ -27,6 +29,7 @@ import { rehydrateCloseSuppression } from '../rehydrateCloseSuppression.js';
 import { setActiveCatalog } from '../active-catalog.js';
 
 afterEach(() => {
+  toolSearchOverride.mockReset();
   rehydrateCloseSuppression.resetForTest();
   setActiveCatalog(BUNDLED_CATALOG);
   nativeLogin.connected = false;
@@ -518,9 +521,14 @@ describe('shouldCloseSessionForCredentialSwitch', () => {
       } },
     }));
     setActiveCatalog({ ...BUNDLED_CATALOG, providers: [...BUNDLED_CATALOG.providers, ...providers] });
-    expect(shouldCloseSessionForCredentialSwitch({ agentKind: 'claude-code',
+    const input = { agentKind: 'claude-code' as const,
       currentProviderId: providers[1]!.id, nextProviderId: providers[0]!.id, currentModel: 'local', nextModel: 'local',
-    })).toBe(true);
+    };
+    expect(shouldCloseSessionForCredentialSwitch(input)).toBe(true);
+    for (const override of ['true', 'false', 'auto:10']) {
+      toolSearchOverride.mockReturnValue(override);
+      expect(shouldCloseSessionForCredentialSwitch(input)).toBe(false);
+    }
   });
   it('closes local Claude sessions when switching from XD key to Anthropic OAuth', () => {
     expect(shouldCloseSessionForCredentialSwitch({
