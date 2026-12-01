@@ -8,15 +8,17 @@
  * Maker / Desktop is a separate step; this module has no host dependencies.
  */
 
+import { AcpSubagents } from './subagents.js';
 import { randomUUID } from 'node:crypto';
 import { readFile as fsReadFile } from 'node:fs/promises';
 import { basename, extname, resolve as resolvePath } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import type { Logger } from '../../interfaces/logger.js';
-import { ACP_INLINE_IMAGES_TOO_LARGE_MESSAGE } from '../../session-send-outcome.js';
 import {
   TurnDispatchRejectedError,
   TurnPermissionPolicyUnsupportedError,
+  type AgentDeps,
   type AgentSessionHandle,
   type SendOptions,
   type StartSessionOptions,
@@ -24,17 +26,44 @@ import {
   type TurnChangeCaptureHooks,
   type TurnPermissionPolicy,
 } from '../base-agent.js';
-import { NotSupportedError, type Capabilities } from '../../types/capabilities.js';
+import { ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE, ACP_SIGN_IN_REQUIRED_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { NotSupportedError, type Capabilities, type ManualCompactResult } from '../../types/capabilities.js';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
 import type { ContextUsageData } from '../../types/context-usage.js';
 import type { AgentEvent, InteractionRequest, InteractionResolver, UsageSnapshot } from '../../types/events.js';
 import { createAsyncQueue } from '../shared/async-queue.js';
+import type { ReviewableAction } from '../shared/auto-review.js';
+import {
+  annotatePermissionRequestForAutoReview,
+  appendAutoReviewUserIntent,
+  composeAutoReviewIntentWithClarification,
+  createAutoReviewActionContext,
+  createAutoReviewAgentTextTracker,
+  createAutoReviewConfirmUndeliveredNotice,
+  createAutoReviewUnavailableNotice,
+  isAutoReviewNewUserInput,
+  isSystemPermissionDenialReason,
+  normalizeAutoReviewUserIntent,
+  resolveAutoReviewDecision,
+  sameAutoReviewAuthority,
+  toolAutoReviewAction,
+  withAutoReviewContext,
+  type AutoReviewDecision,
+  type AutoReviewRequest,
+  type AutoReviewUserIntent,
+} from '../shared/auto-review-decision.js';
 import { libraryNativeReadContext } from '../shared/library-native-read.js';
 import {
   assertReviewMessageContentPaths,
   type ReviewReadGrant,
 } from '../shared/review-read-scope.js';
 import {
+  normalizeAcpToolCallForAutoReview,
+  resolveAcpMcpApprovalTarget,
+  type ResolvedAcpMcpApprovalTarget,
+} from './auto-review.js';
+import {
+  ACP_COMPACT_COMMAND,
   ACP_SUPPORTED_PERMISSION_MODES,
   findModeOption,
   mapModeValues,
@@ -69,6 +98,7 @@ import {
   acpCindyErrorSignals,
   asNonEmptyString,
   readAcpCindyError,
+  readAcpCindyRequestUsage,
   type AcpCindyError,
   asRecord,
   normalizeAvailableCommandNames,
@@ -77,6 +107,7 @@ import {
   normalizePermissionOptions,
   normalizeStopReason,
   normalizeToolCallFields,
+  normalizeTurnThoughtTokens,
   normalizeTurnUsage,
   type AcpAuthMethod,
   type AcpConfigOption,
@@ -87,12 +118,20 @@ import {
   type AcpPermissionOption,
   type AcpPermissionOutcome,
   type AcpRecord,
+  type AcpPromptUsageReceipt,
   type AcpToolCallFields,
   type AcpTurnUsage,
 } from './protocol.js';
+import { AcpGenerationTiming } from './generation-timing.js';
 import { acpToolDisplayName, AcpUpdateTranslator, type AcpTurnOutcome } from './translator.js';
 
 const DEFAULT_CANCEL_GRACE_MS = 15_000;
+
+function oversizedImagePrompt(): TurnDispatchRejectedError {
+  return new TurnDispatchRejectedError('Send fewer images at once or reduce their size and try again.', {
+    diagnostic: 'acp-image-prompt-too-large',
+  });
+}
 const SESSION_CLOSE_TIMEOUT_MS = 5_000;
 /** Matched by the host's no-active-turn handling, which then delivers the message as the next turn. */
 const NO_ACTIVE_TURN_TO_STEER = 'No active turn to steer';
@@ -114,6 +153,16 @@ export const ACP_OPEN_TOOL_QUIET_CAP_MS = 30 * 60_000;
  * instead of streaming forever and being lost on reload.
  */
 export const ACP_BACKGROUND_SEGMENT_IDLE_MS = 2_000;
+/** A native `/compact` still running after this long is cancelled and reported as failed. */
+export const ACP_COMPACT_TIMEOUT_MS = 10 * 60_000;
+/**
+ * Agents send `available_commands_update` right after a session opens (agy 1.5.20: within 10 ms
+ * of the session/new or session/resume reply). A compaction asked for this soon after opening
+ * waits for that list rather than deciding the agent has no `/compact`.
+ */
+export const ACP_COMMAND_LIST_GRACE_MS = 3_000;
+/** Status label of manual compaction, as for Codex and Pi. */
+const COMPACTING_STATUS = 'Compacting context…';
 
 const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
   '.png': 'image/png',
@@ -130,7 +179,36 @@ const STATE_UPDATES: ReadonlySet<unknown> = new Set([
   'session_info_update',
   'available_commands_update',
   'current_mode_update',
+  'context_compacted',
 ]);
+
+/** Heuristic thresholds for detecting context compaction from `usage_update` token drops. */
+const ACP_COMPACT_MIN_PEAK_TOKENS = 40_000;
+const ACP_COMPACT_PEAK_WINDOW_RATIO = 0.25;
+const ACP_COMPACT_DROP_RATIO = 0.55;
+const ACP_COMPACT_MIN_DROP_TOKENS = 25_000;
+
+/** Persisted per-native-session usage watermark so cold resume preserves compaction awareness. */
+export interface AcpContextWatermarkState {
+  /** Highest context token usage seen since the last durable briefing delivery. */
+  peakContextTokens: number;
+  /** Context window size associated with `peakContextTokens` (0 if unknown). */
+  contextWindow: number;
+  /** True when compaction was observed and durable briefing has not yet been re-sent. */
+  briefingRefreshPending: boolean;
+}
+
+/** Optional host persistence port for ACP compaction watermarks across idle release / restarts. */
+export interface AcpContextWatermarkStore {
+  read(nativeSessionId: string): AcpContextWatermarkState | undefined;
+  write(nativeSessionId: string, state: AcpContextWatermarkState): void;
+  delete?(nativeSessionId: string): void;
+}
+
+export interface AcpDurableBriefingRefreshResult {
+  text: string;
+  skillCommandNames?: readonly string[];
+}
 
 export interface AcpClientInfo {
   name: string;
@@ -189,8 +267,7 @@ export interface OpenAcpSessionOptions {
   /** How long a cancelled prompt may take to settle before Cindy ends the turn itself. */
   cancelGraceMs?: number;
   readFile?: (path: string) => Promise<Uint8Array>;
-  /** Host-selected aggregate Base64 budget per message. Unset when the endpoint has no known limit. */
-  inlineImageBudgetBytes?: number;
+  imagePromptByteLimit?: number;
   /**
    * Host text sent ahead of the first message of a newly created agent session (for example
    * collaboration role instructions). A resumed or
@@ -198,11 +275,24 @@ export interface OpenAcpSessionOptions {
    * the names of the MCP servers the agent accepted, so the text only names tools it really has.
    */
   briefing?: string | ((acceptedMcpServers: readonly string[]) => string);
+  /**
+   * Lazy builder invoked only after context compaction (or when a resumed session restores a
+   * pending compaction refresh) to re-inject durable Cindy memory, plugin roster, and Skills.
+   */
+  refreshDurableBriefing?: (
+    acceptedMcpServers: readonly string[],
+  ) => Promise<AcpDurableBriefingRefreshResult | string>;
+  /** Restored compaction watermark for a resumed/loaded native session (host-persisted). */
+  initialContextWatermark?: AcpContextWatermarkState;
+  /** Called when the session's compaction watermark or pending-refresh state changes. */
+  onContextWatermarkChange?: (nativeSessionId: string, state: AcpContextWatermarkState) => void;
   bindOrcaDiscoveryBriefing?: StartSessionOptions['bindPluginEngineOrcaDiscoveryBriefing'];
   /** Current companion settings for the first prompt after restoring the native conversation. */
   resumedCompanionBriefing?: string;
   /** Host-owned one-shot role briefing, including when resuming after promotion. */
   readRoleBriefing?: () => { text: string; onSent: () => void } | undefined;
+  /** Initial Orca role contract, read at send time so a revoked role cannot survive a queued refresh. */
+  getPersistentRoleBriefing?: () => string | undefined;
   /** Lowercase Skill names discovered for this session, so host briefings defuse `/skill` mentions. */
   skillCommandNames?: readonly string[];
   /**
@@ -218,12 +308,28 @@ export interface OpenAcpSessionOptions {
   onEnded?: () => void;
   /** Cindy session id used for host-side turn change capture (defaults to the ACP session id). */
   captureSessionId?: string;
+  /** Cindy task session id used for host auto-review context resolution (distinct from ACP native sessionId). */
+  cindySessionId?: string;
+  /** Task provider id (`acp-plugin:<ghostId>:<harnessId>`) reported to auto-review requests. */
+  providerId?: string | null;
+  /** Working directory on the task's own computer when running as a device-hosted runtime. */
+  deviceHostedWorkingDir?: string;
+  /** Host-provided AI Auto-Review delegate for `auto` mode and Host-side permission checks. */
+  reviewAutoPermissionAction?: AgentDeps['reviewAutoPermissionAction'];
+  /** Host-provided MCP tool approval policy classifier. */
+  getMcpToolApprovalPolicy?: AgentDeps['getMcpToolApprovalPolicy'];
+  /** Host-provided MCP tool approval evidence extractor (for example, startup plugin tool unwrapping). */
+  getMcpToolApprovalEvidence?: AgentDeps['getMcpToolApprovalEvidence'];
   /** Host-side file change capture callbacks for local ACP turns. */
   turnChangeCapture?: TurnChangeCaptureHooks;
   /** Backfills empty MCP tool results from the host HTTP MCP bridge when the engine omits them. */
   takeMcpToolResult?: TakeMcpToolResult;
   /** Overrides ACP_OPEN_TOOL_QUIET_CAP_MS (tests). */
   openToolQuietCapMs?: number;
+  /** Overrides ACP_COMPACT_TIMEOUT_MS (tests). */
+  compactTimeoutMs?: number;
+  /** Overrides ACP_COMMAND_LIST_GRACE_MS (tests). */
+  commandListGraceMs?: number;
   now?: () => number;
 }
 
@@ -238,7 +344,7 @@ export class AcpProtocolVersionError extends Error {
 
 export class AcpAuthRequiredError extends Error {
   constructor(readonly authMethods: readonly AcpAuthMethod[]) {
-    super('The agent needs you to sign in before it can start a session');
+    super(ACP_SIGN_IN_REQUIRED_MESSAGE);
     this.name = 'AcpAuthRequiredError';
   }
 }
@@ -312,13 +418,21 @@ class AcpRouter {
   private target: AcpSession | null = null;
   private buffered: AcpRecord[] = [];
   private replayCutoff = 0;
+  private announced = new Set<string>();
 
   notification(method: string, params: AcpRecord): void {
     if (this.target) {
       this.target.handleNotification(method, params);
       return;
     }
-    if (method === 'session/update' && STATE_UPDATES.has(asRecord(params.update).sessionUpdate)) this.buffered.push(params);
+    if (method !== 'session/update') return;
+    const update = asRecord(params.update);
+    if (update.sessionUpdate === 'subagent_update') {
+      const childId = asNonEmptyString(update.sessionId);
+      if (childId && this.announced.size < 1024) this.announced.add(childId);
+    }
+    if (STATE_UPDATES.has(update.sessionUpdate) || update.sessionUpdate === 'subagent_update'
+      || (this.buffered.length < 2048 && typeof params.sessionId === 'string' && this.announced.has(params.sessionId))) this.buffered.push(params);
   }
 
   async request(method: string, params: AcpRecord, signal: AbortSignal): Promise<unknown> {
@@ -338,13 +452,16 @@ class AcpRouter {
     const buffered = this.buffered;
     const cutoff = this.replayCutoff;
     this.buffered = [];
+    this.announced.clear();
     this.replayCutoff = 0;
     for (let i = 0; i < buffered.length; i += 1) {
       const params = buffered[i]!;
       // The handshake response carries the newest configuration up to cutoff; only earlier updates are stale replay.
       const kind = asRecord(params.update).sessionUpdate;
       if (dropConfigUpdates && i < cutoff && (kind === 'config_option_update' || kind === 'current_mode_update')) continue;
-      session.handleNotification('session/update', params);
+      const history = session.resumeOutcome === 'loaded' && i < cutoff;
+      if (history && params.sessionId !== session.id && kind !== 'subagent_update') continue;
+      session.handleNotification('session/update', params, history);
     }
   }
 }
@@ -386,6 +503,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
+        subagents: {},
         elicitation: { form: {} },
       },
       clientInfo: { name: opts.clientInfo.name, version: opts.clientInfo.version, ...(opts.clientInfo.title ? { title: opts.clientInfo.title } : {}) },
@@ -498,13 +616,18 @@ interface TurnGate {
 }
 
 interface QueuedPrompt {
+  admission?: { resolve(): void; reject(error: Error): void };
   blocks: AcpContentBlock[];
   gate: TurnGate | null;
+  userMessageContent: UserMessage['content'];
+  sendOpts?: SendOptions;
 }
 
 interface ActiveTurn {
-  usageModel: string;
+  usageReceipts: AcpPromptUsageReceipt[];
   usage?: AcpTurnUsage;
+  thoughtTokens?: number;
+  allPromptsReportedThought: boolean;
   verification?: AbortController;
   token: number;
   permissionTurnId: string | null;
@@ -512,6 +635,19 @@ interface ActiveTurn {
   settled: boolean;
   cancelTimer: ReturnType<typeof setTimeout> | null;
   gate: TurnGate | null;
+  /** Set on the host turn that runs the agent's own `/compact` (AcpSession.compactSession). */
+  compaction?: AcpCompaction;
+}
+
+interface AcpCompaction {
+  /** Context the agent last reported before compacting; unknown after a resume with no report yet. */
+  tokensBefore: number | undefined;
+  /** `used` of the agent's last `usage_update` during the compaction. */
+  reportedUsed?: number;
+  timedOut: boolean;
+  timer: ReturnType<typeof setTimeout>;
+  resolve: (result: ManualCompactResult) => void;
+  reject: (error: Error) => void;
 }
 
 /** Tool names Cindy's channel rules know, for the ACP v1 tool kinds that have one. */
@@ -545,27 +681,9 @@ const ACP_FILE_PATH_INPUT_KEYS = [
 ] as const;
 const ACP_MOVE_PATH_INPUT_KEYS = ['source', 'destination', 'from', 'to'] as const;
 
-interface AcpStructuredDiff {
+interface AcpCaptureTarget {
   path: string;
-  beforeExists: boolean;
-  beforeText: string;
-}
-
-function extractAcpStructuredDiffs(content: readonly unknown[] | undefined): AcpStructuredDiff[] {
-  if (!Array.isArray(content) || content.length === 0) return [];
-  const diffs: AcpStructuredDiff[] = [];
-  for (const entry of content) {
-    const item = asRecord(entry);
-    if (item.type !== 'diff') continue;
-    const targetPath = asNonEmptyString(item.path)?.trim();
-    if (!targetPath) continue;
-    if (typeof item.oldText === 'string') {
-      diffs.push({ path: targetPath, beforeExists: true, beforeText: item.oldText });
-    } else if (item.oldText === null) {
-      diffs.push({ path: targetPath, beforeExists: false, beforeText: '' });
-    }
-  }
-  return diffs;
+  created?: boolean;
 }
 
 function extractAcpToolTargetPaths(toolCall: AcpToolCallFields): string[] {
@@ -601,13 +719,33 @@ function extractAcpToolTargetPaths(toolCall: AcpToolCallFields): string[] {
   return [...seen];
 }
 
+function stricterAutoReviewContext(
+  prior: TurnPermissionPolicy['autoReviewContext'],
+  next: TurnPermissionPolicy['autoReviewContext'],
+): TurnPermissionPolicy['autoReviewContext'] {
+  if (!prior) return next;
+  if (!next) return prior;
+  const rank = (authority: 'owner' | 'guest' | 'unknown'): number =>
+    authority === 'owner' ? 2 : authority === 'guest' ? 1 : 0;
+  return {
+    requesterAuthority: rank(prior.requesterAuthority) <= rank(next.requesterAuthority)
+      ? prior.requesterAuthority
+      : next.requesterAuthority,
+    source: prior.source === 'group' || next.source === 'group' ? 'group' : 'direct',
+  };
+}
+
 function mergeGates(running: TurnGate, incoming: TurnGate): TurnGate {
   const prior = running.policy;
   const next = incoming.policy;
   // A steered message can add restrictions to the running turn, never remove the current ones.
   const policy = prior && next && prior !== next
-    ? { ...next, forceConfirmToolCall: (name: string, input: unknown) =>
-        prior.forceConfirmToolCall(name, input) || next.forceConfirmToolCall(name, input) }
+    ? {
+        ...next,
+        autoReviewContext: stricterAutoReviewContext(prior.autoReviewContext, next.autoReviewContext),
+        forceConfirmToolCall: (name: string, input: unknown) =>
+          prior.forceConfirmToolCall(name, input) || next.forceConfirmToolCall(name, input),
+      }
     : next ?? prior;
   return { policy, toolsDisabled: running.toolsDisabled || incoming.toolsDisabled };
 }
@@ -673,31 +811,59 @@ export class AcpSession {
   private directoryGrantsDirty = false;
   private initialDirectoryBriefingPending: boolean;
   private readonly captureSessionId: string;
+  private readonly cindySessionId: string | undefined;
+  private readonly providerId: string | null | undefined;
+  private readonly deviceHostedWorkingDir: string | undefined;
+  private readonly reviewAutoPermissionActionDelegate: AgentDeps['reviewAutoPermissionAction'];
+  private readonly getMcpToolApprovalPolicy: AgentDeps['getMcpToolApprovalPolicy'];
+  private readonly getMcpToolApprovalEvidence: AgentDeps['getMcpToolApprovalEvidence'];
   private readonly turnChangeCapture: TurnChangeCaptureHooks | undefined;
   private readonly logger: Logger | undefined;
   private readonly readImage: (path: string) => Promise<Uint8Array>;
-  private readonly inlineImageBudgetBytes: number | undefined;
+  private readonly imagePromptByteLimit?: number;
   private readonly expandSlashInvocation: ((text: string) => Promise<string | null>) | undefined;
   private readonly cancelGraceMs: number;
   private readonly onVendorOptionsChange: ((patch: Record<string, unknown>) => void) | undefined;
   private readonly onEnded: (() => void) | undefined;
   private readonly queue = createAsyncQueue<AgentEvent>();
   private readonly translator: AcpUpdateTranslator;
+  private readonly subagents: AcpSubagents;
   private readonly acceptedMcpServers: readonly string[];
   private readonly getOrcaRole: OpenAcpSessionOptions['getOrcaRole'];
+  private readonly getPersistentRoleBriefing: OpenAcpSessionOptions['getPersistentRoleBriefing'];
   private readonly pendingPrompts: QueuedPrompt[] = [];
   private readonly inFlightCaptures = new Map<string, Promise<void>>();
+  // ACP updates replace content and locations, but a tool can report files in separate batches.
+  private readonly targetsByTool = new Map<string, Map<string, AcpCaptureTarget>>();
   private readonly reliablePathsByTool = new Map<string, Set<string>>();
   private readonly capturedOpaqueTools = new Set<string>();
   private readonly pendingOpaqueTools = new Set<string>();
   private readonly rejectedTools = new Set<string>();
   /** Sent once, ahead of the first prompt of a new session. */
   private pendingBriefing: string | null;
+  private initialBriefingDelivered: boolean;
+  private readonly refreshDurableBriefing?: OpenAcpSessionOptions['refreshDurableBriefing'];
+  private readonly onContextWatermarkChange?: OpenAcpSessionOptions['onContextWatermarkChange'];
+  private peakContextTokens = 0;
+  private watermarkWindow = 0;
+  private durableBriefingRefreshPending = false;
+  private durableBriefingRefreshResolvedEmpty = false;
+  private pendingDurableBriefingRefresh: string | null = null;
+  private durableBriefingRefreshPromise: Promise<void> | null = null;
+  private pumpRefreshWaiting = false;
   private readOrcaDiscoveryBriefing: OpenAcpSessionOptions['readRoleBriefing'];
   private pendingLegacyRoleBriefing: string | undefined;
+  private lastDeliveredRoleBriefing: string | undefined;
   private readRoleBriefing: OpenAcpSessionOptions['readRoleBriefing'];
   /** Slash-command names advertised by Skills or `available_commands_update`. */
   private readonly commandNames = new Set<string>();
+  /** The agent's own commands from its latest `available_commands_update`, without host Skills. */
+  private agentCommands: ReadonlySet<string> = new Set();
+  private agentCommandsReported = false;
+  private readonly agentCommandWaiters = new Set<() => void>();
+  private readonly openedAt: number;
+  private readonly compactTimeoutMs: number;
+  private readonly commandListGraceMs: number;
   private sendChain: Promise<void> = Promise.resolve();
   private stopGeneration = 0;
   private readonly interactionControllers = new Set<AbortController>();
@@ -726,6 +892,7 @@ export class AcpSession {
   private elicitationSeq = 0;
   private usage: UsageSnapshot = { tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 };
   private lastTurnUsage: AcpTurnUsage | null = null;
+  private readonly generationTiming: AcpGenerationTiming;
   private title: string | undefined;
   private closing: Promise<void> | null = null;
   private ended = false;
@@ -736,9 +903,18 @@ export class AcpSession {
   private lastBackgroundAt = 0;
   private openToolCapTimer: ReturnType<typeof setTimeout> | null = null;
   private backgroundSegmentTimer: ReturnType<typeof setTimeout> | null = null;
+  private currentAutoReviewIntent: AutoReviewUserIntent = '';
+  private autoReviewIntentInitialized = false;
+  private currentAutoReviewAuthority: TurnPermissionPolicy['autoReviewContext'] | null | undefined = undefined;
+  private readonly autoReviewActionContext = createAutoReviewActionContext();
+  private readonly autoReviewAgentText = createAutoReviewAgentTextTracker();
+  private readonly autoReviewDecisionCache = new Map<string, Promise<AutoReviewDecision>>();
+  private readonly autoReviewUnavailableNotice: ReturnType<typeof createAutoReviewUnavailableNotice>;
+  private readonly autoReviewConfirmUndeliveredNotice: ReturnType<typeof createAutoReviewConfirmUndeliveredNotice>;
 
   constructor(init: AcpSessionInit) {
     this.connection = init.connection;
+    this.imagePromptByteLimit = init.options.imagePromptByteLimit;
     this.cwd = init.options.cwd;
     this.reviewMode = init.options.reviewMode === true;
     this.reviewReadGrants = this.reviewMode ? [...(init.options.reviewReadGrants ?? [])] : [];
@@ -750,6 +926,12 @@ export class AcpSession {
     this.libraryRoot = this.reviewMode ? undefined : init.options.libraryRoot;
     this.initialDirectoryBriefingPending = !this.reviewMode && init.resumeOutcome === 'new';
     this.captureSessionId = init.options.captureSessionId ?? init.sessionId;
+    this.cindySessionId = init.options.cindySessionId;
+    this.providerId = init.options.providerId;
+    this.deviceHostedWorkingDir = init.options.deviceHostedWorkingDir;
+    this.reviewAutoPermissionActionDelegate = init.options.reviewAutoPermissionAction;
+    this.getMcpToolApprovalPolicy = init.options.getMcpToolApprovalPolicy;
+    this.getMcpToolApprovalEvidence = init.options.getMcpToolApprovalEvidence;
     this.turnChangeCapture = this.reviewMode ? undefined : init.options.turnChangeCapture;
     this.initializeResult = init.init;
     this.id = init.sessionId;
@@ -757,6 +939,7 @@ export class AcpSession {
     this.droppedMcpServers = init.droppedMcpServers;
     this.acceptedMcpServers = init.acceptedMcpServers;
     this.getOrcaRole = init.options.getOrcaRole;
+    this.getPersistentRoleBriefing = init.options.getPersistentRoleBriefing;
     this.configOptions = init.configOptions;
     this.rememberNonPlanMode();
     this.requireSelectedModel = init.options.requireSelectedModel === true;
@@ -766,7 +949,6 @@ export class AcpSession {
     this.capabilitiesSnapshot = this.buildCapabilities();
     this.logger = init.options.logger;
     this.readImage = init.options.readFile ?? ((path) => fsReadFile(path));
-    this.inlineImageBudgetBytes = init.options.inlineImageBudgetBytes;
     this.expandSlashInvocation = this.reviewMode ? undefined : init.options.expandSlashInvocation;
     this.cancelGraceMs = init.options.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS;
     this.onVendorOptionsChange = init.options.onVendorOptionsChange;
@@ -774,11 +956,36 @@ export class AcpSession {
     this.recoverVerification = init.options.recoverVerification;
     this.onEnded = init.options.onEnded;
     this.now = init.options.now ?? Date.now;
+    this.generationTiming = new AcpGenerationTiming(this.model, this.now, () => {
+      if (this.turn) this.emitRunningStatus();
+    });
+    this.openedAt = this.now();
     this.openToolQuietCapMs = init.options.openToolQuietCapMs ?? ACP_OPEN_TOOL_QUIET_CAP_MS;
+    this.compactTimeoutMs = init.options.compactTimeoutMs ?? ACP_COMPACT_TIMEOUT_MS;
+    this.commandListGraceMs = init.options.commandListGraceMs ?? ACP_COMMAND_LIST_GRACE_MS;
     const briefing = this.reviewMode
       ? ''
       : init.resumeOutcome === 'new' ? init.briefing : init.options.resumedCompanionBriefing;
     this.pendingBriefing = briefing?.trim() ? briefing : null;
+    this.initialBriefingDelivered = init.resumeOutcome !== 'new' || !this.pendingBriefing;
+    this.refreshDurableBriefing = this.reviewMode ? undefined : init.options.refreshDurableBriefing;
+    this.onContextWatermarkChange = this.reviewMode ? undefined : init.options.onContextWatermarkChange;
+    if (!this.reviewMode && init.resumeOutcome !== 'new' && init.options.initialContextWatermark) {
+      const restored = init.options.initialContextWatermark;
+      if (Number.isFinite(restored.peakContextTokens) && restored.peakContextTokens > 0) {
+        this.peakContextTokens = Math.floor(restored.peakContextTokens);
+      }
+      if (Number.isFinite(restored.contextWindow) && restored.contextWindow > 0) {
+        this.watermarkWindow = Math.floor(restored.contextWindow);
+      }
+      if (restored.briefingRefreshPending && this.refreshDurableBriefing) {
+        this.durableBriefingRefreshPending = true;
+        if (this.extraDirs.length > 0 || this.writableDirs.length > 0) {
+          this.initialDirectoryBriefingPending = true;
+        }
+        void this.prefetchDurableBriefingRefresh();
+      }
+    }
     if (!this.getOrcaRole?.()) this.readOrcaDiscoveryBriefing = init.options.bindOrcaDiscoveryBriefing?.({
       nativeId: init.sessionId,
       fresh: init.resumeOutcome === 'new',
@@ -789,11 +996,19 @@ export class AcpSession {
       const trimmed = name.trim().replace(/^\/+/, '').toLowerCase();
       if (trimmed) this.commandNames.add(trimmed);
     }
-    this.translator = new AcpUpdateTranslator({
-      blockIdPrefix: `acp-${init.sessionId}`,
+    const createTranslator = (blockIdPrefix: string) => new AcpUpdateTranslator({
+      blockIdPrefix,
       ...(init.options.takeMcpToolResult ? { takeMcpToolResult: init.options.takeMcpToolResult } : {}),
       mcpServerNames: init.acceptedMcpServers,
     });
+    this.translator = createTranslator(`acp-${init.sessionId}`);
+    this.subagents = new AcpSubagents(events => this.emit(events), createTranslator);
+    const emitAutoReviewRuntimeNotice = (message: string): void => {
+      if (this.ended) return;
+      this.queue.push({ type: 'error', data: { message, isTerminal: false } });
+    };
+    this.autoReviewUnavailableNotice = createAutoReviewUnavailableNotice(emitAutoReviewRuntimeNotice);
+    this.autoReviewConfirmUndeliveredNotice = createAutoReviewConfirmUndeliveredNotice(emitAutoReviewRuntimeNotice);
     if (this.reviewMode) this.applyPermissionMode('ask');
     else if (init.options.permissionMode) this.applyPermissionMode(init.options.permissionMode);
     this.connection.onClose((info) => this.handleConnectionClosed(info));
@@ -890,6 +1105,11 @@ export class AcpSession {
     return this.hasBackgroundWork();
   }
 
+  /** Synchronous mirror of `hasLiveBackgroundWork` for lock-held update guards. */
+  hasActiveBackgroundWork(): boolean {
+    return this.hasBackgroundWork();
+  }
+
   /** The next send reopens this session with `session/resume` or `session/load`; without either a resume fails. */
   canResumeAfterClose(): boolean {
     const { loadSession, sessionCapabilities } = this.initializeResult.agentCapabilities;
@@ -898,12 +1118,19 @@ export class AcpSession {
 
   private hasBackgroundWork(): boolean {
     if (this.ended || this.turn) return false;
-    if (this.translator.openToolCount() > 0) return true;
+    if (this.translator.openToolCount() > 0 || this.subagents.hasRunningChild) return true;
     return this.lastBackgroundAt > 0 && this.now() - this.lastBackgroundAt <= ACP_BACKGROUND_QUIET_MS;
   }
 
   setInteractionResolver(resolver: InteractionResolver): void {
     this.resolver = resolver;
+  }
+
+  /** AgentSessionHandle: reviews a Host-side permission action against the session's live authorization. */
+  async reviewAutoPermissionAction(action: ReviewableAction): Promise<AutoReviewDecision> {
+    const decision = await this.reviewAutoAction(action);
+    if (decision.unavailable) this.autoReviewUnavailableNotice.notify(decision);
+    return decision;
   }
 
   /**
@@ -952,8 +1179,24 @@ export class AcpSession {
       if (this.ended || this.closing) throw new Error('ACP session is closed');
       // Stop also discards messages that were still being prepared, like queued ones.
       if (generation !== this.stopGeneration) return;
+      if (this.durableBriefingRefreshPending && !this.pendingDurableBriefingRefresh && this.refreshDurableBriefing) {
+        await this.prefetchDurableBriefingRefresh();
+        if (this.ended || this.closing || generation !== this.stopGeneration) return;
+      }
       this.assertOrcaTools();
-      this.pendingPrompts.push({ blocks: prompt, gate });
+      const queued: QueuedPrompt = {
+        blocks: prompt,
+        gate,
+        userMessageContent: message.content,
+        ...(opts ? { sendOpts: opts } : {}),
+      };
+      if (this.imagePromptByteLimit !== undefined && prompt.some(block => block.type === 'image')) {
+        return new Promise<void>((resolve, reject) => {
+          this.pendingPrompts.push({ ...queued, admission: { resolve, reject } });
+          this.pump();
+        });
+      }
+      this.pendingPrompts.push(queued);
       this.pump();
     });
     this.sendChain = accepted.catch(() => {});
@@ -976,7 +1219,8 @@ export class AcpSession {
     const gate = this.turnGate(opts);
     const turn = this.turn;
     if (this.ended || this.closing) throw new Error('ACP session is closed');
-    if (!turn || turn.cancelTimer || turn.verification) throw new Error(NO_ACTIVE_TURN_TO_STEER);
+    // A compaction is not the user's turn: the message waits for its own turn after it.
+    if (!turn || turn.cancelTimer || turn.verification || turn.compaction) throw new Error(NO_ACTIVE_TURN_TO_STEER);
     // The agent was not told to ask before each call of an ungated turn: the message waits for its own turn.
     if (gate && !turn.gate && !this.reviewMode) throw new Error(NO_ACTIVE_TURN_TO_STEER);
     if (this.reviewMode) {
@@ -992,19 +1236,41 @@ export class AcpSession {
     if (this.readRoleBriefing?.() || requiredOrcaMcpServers(this.getOrcaRole?.()).some(name => !this.acceptedMcpServers.includes(name))) {
       throw new Error(NO_ACTIVE_TURN_TO_STEER);
     }
+    const params = {
+      sessionId: this.id,
+      prompt,
+      // Without this an agent whose turn just ended starts a turn of its own, which Cindy does not track.
+      _meta: { steering: { idleBehavior: 'promptRequired' } },
+    };
+    if (prompt.some(block => block.type === 'image')) this.checkImagePromptSize(ACP_STEERING_METHOD, params);
     // Before the agent can act on the message; a steer that is not taken leaves the turn stricter, never looser.
     if (gate && turn.gate) turn.gate = mergeGates(turn.gate, gate);
+    const prevIntent = this.currentAutoReviewIntent;
+    const prevInitialized = this.autoReviewIntentInitialized;
+    const prevAuthority = this.currentAutoReviewAuthority;
+    const steerAuthority = this.autoReviewContextForPolicy(turn.gate?.policy);
+    this.setAutoReviewIntent(
+      appendAutoReviewUserIntent(this.priorAutoReviewIntent(steerAuthority), message.content, opts),
+      { authority: steerAuthority },
+      isAutoReviewNewUserInput(opts),
+    );
+    const appliedIntent = this.currentAutoReviewIntent;
+    const rollbackSteerIntent = (): void => {
+      if (this.currentAutoReviewIntent !== appliedIntent) return;
+      this.currentAutoReviewIntent = prevIntent;
+      this.autoReviewIntentInitialized = prevInitialized;
+      this.currentAutoReviewAuthority = prevAuthority;
+      this.autoReviewDecisionCache.clear();
+    };
     let result: AcpRecord;
     try {
-      result = await this.connection.request(ACP_STEERING_METHOD, {
-        sessionId: this.id,
-        prompt,
-        // Without this an agent whose turn just ended starts a turn of its own, which Cindy does not track.
-        _meta: { steering: { idleBehavior: 'promptRequired' } },
-      }, {
+      result = await this.connection.request(ACP_STEERING_METHOD, params, {
         onResult: (reply) => {
           // Finish the old segment before the decoder handles any following update.
-          if (reply.outcome === 'injected' && this.turn === turn) this.emit(this.translator.flushPending());
+          if (reply.outcome === 'injected' && this.turn === turn) {
+            this.generationTiming.noteSteerInjected(this.now());
+            this.emit(this.translator.flushPending());
+          }
         },
       });
     } catch (error) {
@@ -1012,6 +1278,7 @@ export class AcpSession {
         throw new Error(`ACP steering delivery uncertain: ${error instanceof Error ? error.message : String(error)}`);
       }
       if (error.code === JSONRPC_METHOD_NOT_FOUND) {
+        rollbackSteerIntent();
         this.logger?.warn('acp: agent advertised steering but does not handle it; later messages wait for the next turn');
         this.steeringOffered = false;
         this.refreshCapabilities();
@@ -1029,6 +1296,7 @@ export class AcpSession {
         this.logger?.info('acp: agent queued the steered message for delivery');
         return;
       case 'promptRequired':
+        rollbackSteerIntent();
         throw new Error(NO_ACTIVE_TURN_TO_STEER);
       case 'startedNewTurn':
         // Agents older than the idle opt-in run it themselves; its output arrives as background work.
@@ -1041,7 +1309,8 @@ export class AcpSession {
 
   async abort(): Promise<void> {
     this.stopGeneration += 1;
-    this.pendingPrompts.length = 0;
+    this.discardPendingPrompts();
+    this.autoReviewDecisionCache.clear();
     const turn = this.turn;
     if (!turn) {
       this.backgroundPermission = null;
@@ -1056,6 +1325,12 @@ export class AcpSession {
       this.finishTurn(turn.token, { stopReason: 'cancelled' });
       return;
     }
+    this.cancelActiveTurn(turn);
+  }
+
+  /** Cancels the running prompt; queued messages stay queued. */
+  private cancelActiveTurn(turn: ActiveTurn): void {
+    if (turn.settled || turn.cancelTimer) return;
     turn.cancelTimer = setTimeout(() => {
       this.logger?.warn('acp: agent did not settle a cancelled prompt in time', { graceMs: this.cancelGraceMs });
       // Mark the handle as closing before emitting done so no queued or later prompt
@@ -1093,7 +1368,12 @@ export class AcpSession {
     }
     if (!option) throw new NotSupportedError('switchModel', { supported: false, reason: 'sdk-missing' });
     if (!option.options.some((entry) => entry.value === model)) throw new Error(`The agent does not offer model "${model}"`);
-    if (option.currentValue !== model) await this.setConfigValue(option.id, model);
+    if (option.currentValue !== model) {
+      await this.setConfigValue(option.id, model);
+      this.autoReviewDecisionCache.clear();
+      this.autoReviewUnavailableNotice.reset();
+      this.autoReviewConfirmUndeliveredNotice.reset();
+    }
     if (this.requireSelectedModel && this.model !== model) throw new Error(`The agent did not select model "${model}"`);
   }
 
@@ -1129,6 +1409,7 @@ export class AcpSession {
       this.rememberNonPlanMode();
       if (option.currentValue !== planEntry.value) {
         await this.setConfigValue(option.id, planEntry.value);
+        this.autoReviewDecisionCache.clear();
       }
       return;
     }
@@ -1141,6 +1422,7 @@ export class AcpSession {
       ?? mapped.find((entry) => entry.mode !== 'plan')?.value;
     if (targetValue && targetValue !== option.currentValue) {
       await this.setConfigValue(option.id, targetValue);
+      this.autoReviewDecisionCache.clear();
     }
   }
 
@@ -1170,6 +1452,7 @@ export class AcpSession {
     this.extraDirs = normalized;
     this.libraryRoot = nextLibraryRoot;
     this.directoryGeneration += 1;
+    this.autoReviewDecisionCache.clear();
     if (!this.initialDirectoryBriefingPending) this.directoryGrantsDirty = true;
   }
 
@@ -1177,6 +1460,7 @@ export class AcpSession {
     if (this.reviewMode) return;
     this.writableDirs = [...dirs];
     this.directoryGeneration += 1;
+    this.autoReviewDecisionCache.clear();
     if (!this.initialDirectoryBriefingPending) this.directoryGrantsDirty = true;
   }
 
@@ -1193,6 +1477,7 @@ export class AcpSession {
     if (patch.orcaRole === null) {
       this.readRoleBriefing = undefined;
       this.pendingLegacyRoleBriefing = undefined;
+      this.lastDeliveredRoleBriefing = undefined;
       return;
     }
     const roleBriefing = patch.pluginEngineRoleBriefing;
@@ -1236,6 +1521,197 @@ export class AcpSession {
           }
         : null,
     };
+  }
+
+  /**
+   * AgentSessionHandle: compacts with the agent's own `/compact`, sent as a host turn in this
+   * same session, so the agent keeps its conversation and prompt cache. The turn is not shown
+   * as a message: the host sees a compacting status, a manual `compact_boundary` and the closing
+   * status, all background-scoped like Pi's idle manual compaction.
+   *
+   * Throws NotSupportedError before doing anything when the agent has not advertised `compact`;
+   * the Desktop host then rebuilds the task from its handoff instead. Focus instructions are
+   * refused: what an ACP command does with text after it is up to the agent (`agy acp` answers
+   * `/compact <message>` as a new request once compacted), so they are never appended.
+   */
+  async compactSession(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult> {
+    this.assertOpenForCompaction();
+    await this.awaitAgentCommands();
+    this.assertOpenForCompaction();
+    if (!this.agentCommands.has(ACP_COMPACT_COMMAND)) {
+      throw new NotSupportedError('manualCompact', {
+        supported: false,
+        reason: 'sdk-missing',
+        message: 'This plugin engine does not offer its own /compact command.',
+      });
+    }
+    if (instructions?.trim()) {
+      throw Object.assign(
+        new Error('This plugin engine compacts with its own /compact command, which takes no focus instructions.'),
+        { code: 'UNSUPPORTED_CAPABILITY' },
+      );
+    }
+    this.assertIdleForCompaction();
+    // Nothing to compact before the first turn of a new session; an agent may answer a bare
+    // `/compact` there as an ordinary message (agy 1.5.20 does).
+    if (this.resumeOutcome === 'new' && this.turnSeq === 0) return { noop: true };
+    await beforeDispatch?.();
+    this.assertOpenForCompaction();
+    this.assertIdleForCompaction();
+    return this.runCompaction();
+  }
+
+  private assertOpenForCompaction(): void {
+    if (this.ended || this.closing || this.connection.closed) throw new Error('ACP session is closed');
+  }
+
+  private assertIdleForCompaction(): void {
+    if (this.turn || this.pendingPrompts.length > 0 || this.hasBackgroundWork()) {
+      throw Object.assign(new Error('Cannot compact while the plugin engine is working'), { code: 'SESSION_RUNNING' });
+    }
+  }
+
+  /** Waits, only shortly after the session opened, for the agent's first command list. */
+  private async awaitAgentCommands(): Promise<void> {
+    const remaining = this.openedAt + this.commandListGraceMs - this.now();
+    if (this.agentCommandsReported || remaining <= 0) return;
+    await new Promise<void>((resolve) => {
+      const wake = (): void => {
+        clearTimeout(timer);
+        this.agentCommandWaiters.delete(wake);
+        resolve();
+      };
+      const timer = setTimeout(wake, remaining);
+      this.agentCommandWaiters.add(wake);
+    });
+  }
+
+  private runCompaction(): Promise<ManualCompactResult> {
+    // Output the agent wrote between turns is closed off first, as before an ordinary turn.
+    this.emit(this.translator.flushPending());
+    this.clearBackgroundSegmentClose();
+    this.clearOpenToolCap();
+    return new Promise<ManualCompactResult>((resolve, reject) => {
+      const turn: ActiveTurn = {
+        token: ++this.turnSeq,
+        usageReceipts: [],
+        allPromptsReportedThought: true,
+        permissionTurnId: null,
+        contextSelection: this.reportedSelection,
+        settled: false,
+        cancelTimer: null,
+        gate: null,
+        compaction: {
+          tokensBefore: this.usage.contextTokens > 0 ? this.usage.contextTokens : undefined,
+          timedOut: false,
+          resolve,
+          reject,
+          timer: setTimeout(() => {
+            if (this.turn !== turn || turn.settled) return;
+            turn.compaction!.timedOut = true;
+            this.logger?.warn('acp: compaction did not finish in time; cancelling it', { timeoutMs: this.compactTimeoutMs });
+            this.cancelActiveTurn(turn);
+          }, this.compactTimeoutMs),
+        },
+      };
+      turn.compaction!.timer.unref?.();
+      this.turn = turn;
+      this.backgroundPermission = null;
+      this.resetTurnChangeCaptureState();
+      const usageModel = this.model;
+      const choices = findModelOption(this.configOptions)?.options.filter(choice => choice.value === usageModel);
+      const usagePrice = choices?.length === 1 ? choices[0]?.referencePrice : undefined;
+      this.pushCompactionEvent(this.compactionStatus(true));
+      this.connection.request('session/prompt', {
+        sessionId: this.id,
+        prompt: [{ type: 'text', text: `/${ACP_COMPACT_COMMAND}` }],
+      }, { timeoutMs: null }).then(
+        (result) => {
+          if (this.turn !== turn) return;
+          const usage = normalizeTurnUsage(result);
+          if (usage) {
+            turn.usageReceipts.push({ usage, usageModel, ...(usagePrice && { usagePrice }) });
+            turn.usage = usage;
+          }
+          this.finishTurn(turn.token, { stopReason: normalizeStopReason(result) });
+        },
+        (error: unknown) => this.finishTurn(turn.token, this.errorOutcome(error)),
+      );
+    });
+  }
+
+  private settleCompaction(
+    compaction: AcpCompaction,
+    outcome: AcpTurnOutcome,
+    receipt?: AcpPromptUsageReceipt & { usageParts?: AcpPromptUsageReceipt[] },
+  ): void {
+    clearTimeout(compaction.timer);
+    if (receipt) {
+      this.pushCompactionEvent({
+        type: 'account_usage',
+        turnScope: 'background',
+        data: {
+          type: 'acp/compact_usage',
+          ...receipt,
+        },
+      });
+    }
+    if ('error' in outcome || outcome.stopReason !== 'end_turn') {
+      this.pushCompactionEvent(this.compactionStatus(false));
+      compaction.reject(new Error(compaction.timedOut
+        ? 'The plugin engine did not finish compacting in time.'
+        : 'error' in outcome
+          ? outcome.error
+          : outcome.stopReason === 'cancelled'
+            ? 'Compaction was cancelled.'
+            : `The plugin engine stopped compacting (${outcome.stopReason}).`));
+      return;
+    }
+    const { tokensBefore, reportedUsed } = compaction;
+    // ACP defines `used` as the tokens now in context. A reading that did not go down is the
+    // summarizing request itself (agy 1.5.20 reports that request's size here), not the result,
+    // so the size after stays unknown until the agent reports its next turn.
+    const tokensAfter = tokensBefore !== undefined && reportedUsed !== undefined && reportedUsed < tokensBefore
+      ? reportedUsed
+      : undefined;
+    if (tokensAfter !== undefined) this.usage = { ...this.usage, contextTokens: tokensAfter };
+    this.markCompacted(tokensAfter ?? 0, this.usage.contextWindow > 0 ? this.usage.contextWindow : undefined);
+    this.pushCompactionEvent({
+      type: 'compact_boundary',
+      turnScope: 'background',
+      data: {
+        trigger: 'manual',
+        ...(tokensBefore !== undefined ? { preTokens: tokensBefore } : {}),
+        ...(tokensAfter !== undefined ? { postTokens: tokensAfter } : {}),
+      },
+    });
+    this.pushCompactionEvent(this.compactionStatus(false));
+    compaction.resolve({
+      ...(tokensBefore !== undefined ? { tokensBefore } : {}),
+      ...(tokensAfter !== undefined ? { estimatedTokensAfter: tokensAfter } : {}),
+    });
+  }
+
+  /** Background-scoped, so the host neither opens nor closes a product turn for it. */
+  private compactionStatus(running: boolean): AgentEvent {
+    const { contextTokens, contextWindow } = this.usage;
+    return {
+      type: 'status',
+      turnScope: 'background',
+      data: {
+        status: running ? COMPACTING_STATUS : 'Done',
+        isRunning: running,
+        ...(running ? { manualCompact: true } : {}),
+        // Only a usage the session knows: after a resume nothing is known until a turn reports it,
+        // and a window from the compaction itself comes without one (settleCompaction). The task
+        // keeps its saved usage instead of being set to zero.
+        ...(contextWindow > 0 && contextTokens > 0 ? { contextTokens, contextWindow } : {}),
+      },
+    };
+  }
+
+  private pushCompactionEvent(event: AgentEvent): void {
+    if (!this.ended) this.queue.push(event);
   }
 
   private rememberNonPlanMode(): void {
@@ -1298,9 +1774,14 @@ export class AcpSession {
   }
 
   /** @internal Called by the connection router. */
-  handleNotification(method: string, params: AcpRecord): void {
-    if (method !== 'session/update' || params.sessionId !== this.id) return;
+  handleNotification(method: string, params: AcpRecord, replay = false): void {
+    if (method !== 'session/update' || typeof params.sessionId !== 'string') return;
     const update = asRecord(params.update);
+    if (replay && update.sessionUpdate === 'subagent_update') {
+      this.subagents.announce(this.id, params.sessionId, update, true);
+      return;
+    }
+    if (this.subagents.handle(this.id, params.sessionId, update) || params.sessionId !== this.id) return;
     switch (update.sessionUpdate) {
       case 'config_option_update':
         if (Array.isArray(update.configOptions)) this.replaceConfigOptions(update.configOptions);
@@ -1318,24 +1799,37 @@ export class AcpSession {
         if (modeId) this.applyCurrentModeUpdate(modeId);
         return;
       }
-      case 'available_commands_update':
-        for (const name of normalizeAvailableCommandNames(update.availableCommands)) {
-          this.commandNames.add(name.toLowerCase());
-        }
+      case 'available_commands_update': {
+        const names = normalizeAvailableCommandNames(update.availableCommands).map((name) => name.toLowerCase());
+        for (const name of names) this.commandNames.add(name);
+        if (Array.isArray(update.availableCommands)) this.applyAgentCommands(names);
+        return;
+      }
+      case 'context_compacted':
+        if (!this.turn?.compaction) this.markCompacted(0);
         return;
       default:
         if (STATE_UPDATES.has(update.sessionUpdate)) return;
-        this.emit(this.translator.handleUpdate(update));
-        if (
-          this.turn
-          && this.turnChangeCapture
-          && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')
-        ) {
-          const toolCallId = asNonEmptyString(update.toolCallId);
-          const merged = toolCallId ? this.translator.getToolCall(toolCallId) : undefined;
-          if (merged) this.captureFromToolCallUpdate(merged);
+        if (this.turn?.compaction) {
+          // The agent's own compaction turn is not a reply: none of it is shown or saved.
+          this.logger?.debug('acp: dropped output of the compaction turn', { update: String(update.sessionUpdate) });
+          return;
         }
-        if (this.turn) return;
+        this.emit(this.translator.handleUpdate(update));
+        if (this.turn) {
+          if (this.observeTurnSpeedUpdate(update)) {
+            this.emitRunningStatus();
+          }
+          if (
+            this.turnChangeCapture
+            && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')
+          ) {
+            const toolCallId = asNonEmptyString(update.toolCallId);
+            const merged = toolCallId ? this.translator.getToolCall(toolCallId) : undefined;
+            if (merged) this.captureFromToolCallUpdate(merged);
+          }
+          return;
+        }
         // Progress on a running call may change nothing on screen, yet it proves the agent
         // is still working: it keeps the runtime busy and restarts the open-call quiet bound.
         this.lastBackgroundAt = this.now();
@@ -1362,25 +1856,55 @@ export class AcpSession {
 
   /** @internal Called by the connection router. */
   async handleRequest(method: string, params: AcpRecord, signal: AbortSignal): Promise<unknown> {
-    if (method === 'session/request_permission' && params.sessionId === this.id) {
+    if (method === 'session/request_permission' && (params.sessionId === this.id || this.subagents.get(params.sessionId))) {
       return { outcome: await this.decidePermission(params, signal) };
     }
     if (method === ACP_ELICITATION_CREATE_METHOD
-      && (params.sessionId === undefined || params.sessionId === this.id)) {
+      && (params.sessionId === undefined || params.sessionId === this.id || this.subagents.get(params.sessionId))) {
       return this.handleElicitation(params, signal);
     }
     // fs/* and terminal/* are not advertised in phase 1.
     throw methodNotFound(method);
   }
 
-  private pump(): void {
+  private discardPendingPrompts(): void {
+    for (const prompt of this.pendingPrompts.splice(0)) {
+      prompt.admission?.reject(new TurnDispatchRejectedError('Queued image message was not sent.'));
+    }
+  }
+
+  private checkImagePromptSize(method: string, params: AcpRecord): void {
+    if (this.imagePromptByteLimit !== undefined && this.connection.nextRequestBytes(method, params) > this.imagePromptByteLimit) {
+      throw oversizedImagePrompt();
+    }
+  }
+
+  private pump(refreshAttempted = false): void {
     if (this.turn || this.ended || this.closing) return;
+    if (this.pumpRefreshWaiting) return;
+    const queued = this.pendingPrompts[0];
+    const queuedText = queued?.blocks.find((block): block is Extract<AcpContentBlock, { type: 'text' }> => block.type === 'text')?.text ?? '';
+    if (!refreshAttempted && queued && !isLeadingSlashCommand(queuedText)
+      && this.durableBriefingRefreshPending && !this.pendingDurableBriefingRefresh
+      && !this.durableBriefingRefreshResolvedEmpty && this.refreshDurableBriefing) {
+      const generation = this.stopGeneration;
+      this.pumpRefreshWaiting = true;
+      void this.prefetchDurableBriefingRefresh().then(() => {
+        this.pumpRefreshWaiting = false;
+        if (!this.ended && !this.closing && generation === this.stopGeneration) this.pump(true);
+      });
+      return;
+    }
     let next: QueuedPrompt | undefined;
     while ((next = this.pendingPrompts.shift())) {
       try {
         this.assertOrcaTools();
         break;
       } catch (err) {
+        if (next.admission) {
+          next.admission.reject(err instanceof Error ? err : new Error(String(err)));
+          continue;
+        }
         this.queue.push({ type: 'error', data: {
           message: (err instanceof Error ? err.message : String(err)) + (err instanceof AcpRequiredMcpUnavailableError ? ' The message was not sent.' : ''),
           isTerminal: true,
@@ -1389,31 +1913,40 @@ export class AcpSession {
       }
     }
     if (!next) return;
-    // Output produced between turns (autonomous agent work) is closed off as background.
-    this.emit(this.translator.flushPending());
-    this.clearBackgroundSegmentClose();
-    this.clearOpenToolCap();
     const turn: ActiveTurn = {
       token: ++this.turnSeq,
-      usageModel: this.model,
+      usageReceipts: [],
+      allPromptsReportedThought: true,
       permissionTurnId: this.initializeResult.permissionGate ? randomUUID() : null,
       contextSelection: this.reportedSelection,
       settled: false,
       cancelTimer: null,
       gate: next.gate,
     };
-    this.turn = turn;
-    this.resetTurnChangeCaptureState();
-    this.backgroundPermission = null;
-    this.usage = { ...this.usage, tokenUsage: 0 };
-    this.emit([{ type: 'status', data: { status: 'running', ...this.usage, isRunning: true } }]);
     const firstText = next.blocks.find((block): block is Extract<AcpContentBlock, { type: 'text' }> => block.type === 'text')?.text ?? '';
     const ordinary = !isLeadingSlashCommand(firstText);
     const roleBriefing = ordinary ? this.readRoleBriefing?.() : undefined;
     const discovery = ordinary ? this.readOrcaDiscoveryBriefing?.() : undefined;
+    const consumedInitialBriefing = ordinary && Boolean(this.pendingBriefing);
+    const refreshText = ordinary && this.durableBriefingRefreshPending ? this.pendingDurableBriefingRefresh : null;
+    const consumedDurableRefresh = ordinary && this.durableBriefingRefreshPending
+      && (Boolean(refreshText) || this.durableBriefingRefreshResolvedEmpty);
+    const deliveredRoleText = [this.pendingLegacyRoleBriefing, roleBriefing?.text]
+      .filter((part): part is string => Boolean(part?.trim()))
+      .map((part) => part.trim())
+      .join('\n\n');
     if (ordinary) {
+      const baseBriefing = refreshText ?? this.pendingBriefing;
       const discoveryText = roleBriefing || this.pendingLegacyRoleBriefing || this.getOrcaRole?.() ? undefined : discovery?.text;
-      const hostParts = [this.pendingBriefing, discoveryText, this.pendingLegacyRoleBriefing, roleBriefing?.text];
+      const currentRoleText = this.lastDeliveredRoleBriefing ?? this.getPersistentRoleBriefing?.();
+      const restoredRoleText = consumedDurableRefresh
+        && !deliveredRoleText
+        && this.getOrcaRole?.()
+        && currentRoleText
+        && !baseBriefing?.includes(currentRoleText)
+        ? currentRoleText
+        : undefined;
+      const hostParts = [baseBriefing, discoveryText, this.pendingLegacyRoleBriefing, roleBriefing?.text, restoredRoleText];
       if (!this.reviewMode) {
         if (this.initialDirectoryBriefingPending) {
           hostParts.push(formatPluginEngineDirectoryGrants(this.extraDirs, this.writableDirs, this.libraryRoot));
@@ -1441,9 +1974,49 @@ export class AcpSession {
         ...(next.gate || this.reviewMode ? { scope: ACP_PERMISSION_GATE_SCOPE } : {}),
       } };
     }
+    if (next.admission) {
+      try {
+        this.checkImagePromptSize('session/prompt', params);
+      } catch (error) {
+        next.admission.reject(error instanceof Error ? error : new Error(String(error)));
+        this.pump();
+        return;
+      }
+      next.admission.resolve();
+    }
+    // Only an admitted turn supersedes ongoing background work.
+    this.emit(this.translator.flushPending());
+    this.clearBackgroundSegmentClose();
+    this.clearOpenToolCap();
+    this.turn = turn;
+    this.resetTurnChangeCaptureState();
+    this.backgroundPermission = null;
+    this.usage = { ...this.usage, tokenUsage: 0 };
+    this.generationTiming.setModel(this.model);
+    this.generationTiming.beginTurn(this.now());
+    this.emitRunningStatus();
+    const nextAuthority = this.autoReviewContextForPolicy(next.gate?.policy);
+    this.setAutoReviewIntent(
+      appendAutoReviewUserIntent(
+        this.priorAutoReviewIntent(nextAuthority),
+        next.userMessageContent,
+        next.sendOpts,
+      ),
+      { authority: nextAuthority },
+      isAutoReviewNewUserInput(next.sendOpts),
+    );
     this.runPrompt(turn, params, true, ordinary ? () => {
       this.pendingBriefing = null;
+      if (consumedInitialBriefing) this.initialBriefingDelivered = true;
+      if (consumedDurableRefresh) {
+        this.durableBriefingRefreshPending = false;
+        this.durableBriefingRefreshResolvedEmpty = false;
+        this.pendingDurableBriefingRefresh = null;
+        this.durableBriefingRefreshPromise = null;
+        this.publishContextWatermark();
+      }
       this.readOrcaDiscoveryBriefing = undefined;
+      if (deliveredRoleText) this.lastDeliveredRoleBriefing = deliveredRoleText;
       this.pendingLegacyRoleBriefing = undefined;
       this.initialDirectoryBriefingPending = false;
       this.directoryGrantsDirty = false;
@@ -1453,24 +2026,45 @@ export class AcpSession {
   }
 
   private runPrompt(turn: ActiveTurn, params: AcpRecord, allowRecovery: boolean, onSent?: () => void): void {
+    const usageModel = this.model;
+    const choices = findModelOption(this.configOptions)?.options.filter(choice => choice.value === usageModel);
+    const usagePrice = choices?.length === 1 ? choices[0]?.referencePrice : undefined;
     this.connection.request('session/prompt', params, { timeoutMs: null, onSent }).then(
       (result) => {
         if (this.turn !== turn) return;
         // Each native prompt reports its own tokens, including one interrupted by verification.
         const usage = normalizeTurnUsage(result);
+        const thoughtTokens = normalizeTurnThoughtTokens(result);
         if (usage) {
           this.lastTurnUsage = usage;
           const prior = turn.usage;
+          turn.usageReceipts.push({ usage, usageModel, ...(usagePrice && { usagePrice }) });
           turn.usage = prior ? {
             inputTokens: prior.inputTokens + usage.inputTokens,
             outputTokens: prior.outputTokens + usage.outputTokens,
             cacheReadTokens: prior.cacheReadTokens + usage.cacheReadTokens,
             cacheCreationTokens: prior.cacheCreationTokens + usage.cacheCreationTokens,
           } : usage;
+          if (thoughtTokens !== undefined) {
+            if (prior === undefined) {
+              turn.thoughtTokens = thoughtTokens;
+              turn.allPromptsReportedThought = true;
+            } else if (turn.allPromptsReportedThought) {
+              turn.thoughtTokens = (turn.thoughtTokens ?? 0) + thoughtTokens;
+            }
+          } else {
+            turn.allPromptsReportedThought = false;
+            turn.thoughtTokens = undefined;
+          }
         }
         const stopReason = normalizeStopReason(result);
         if (!turn.cancelTimer && this.recoverVerification && stopReason === 'end_turn' && this.translator.verificationWarning()) {
           if (allowRecovery) {
+            this.generationTiming.observeIntermediatePromptUsage(
+              turn.usage,
+              turn.allPromptsReportedThought ? turn.thoughtTokens : undefined,
+              this.now(),
+            );
             void this.recoverPrompt(turn, params, this.recoverVerification);
           } else {
             this.finishTurn(turn.token, { error: 'Google account verification is still required.', reason: 'acp-auth-required' });
@@ -1486,15 +2080,19 @@ export class AcpSession {
   private async recoverPrompt(turn: ActiveTurn, params: AcpRecord, recover: AcpVerificationRecovery): Promise<void> {
     const controller = new AbortController();
     turn.verification = controller;
-    const probe = () => this.connection.request('_cindy/checkAccountVerification', { sessionId: this.id },
-      { timeoutMs: 15000, signal: controller.signal });
-    const outcome = await recover(probe, controller.signal).catch(() => 'unavailable');
+    if (this.generationTiming.pauseInteraction('acp-verification', this.now())) {
+      this.emitRunningStatus();
+    }
+    let outcome: Awaited<ReturnType<AcpVerificationRecovery>> = 'unavailable';
+    try {
+      const probe = () => this.connection.request('_cindy/checkAccountVerification', { sessionId: this.id },
+        { timeoutMs: 15000, signal: controller.signal });
+      outcome = await recover(probe, controller.signal).catch(() => 'unavailable');
+    } finally {
+      this.generationTiming.resumeInteraction('acp-verification', this.now());
+    }
     if (this.turn !== turn || this.closing || controller.signal.aborted) return;
     delete turn.verification;
-    if (outcome === 'unconfirmed') {
-      this.finishTurn(turn.token, { stopReason: 'end_turn' });
-      return;
-    }
     if (outcome === 'ready') {
       // The role may have changed while verification was pending. Do not
       // continue in a runtime that was started without the newly required tools.
@@ -1510,7 +2108,9 @@ export class AcpSession {
         'Account verification succeeded. Continue the interrupted task from the existing conversation. Inspect prior tool results before acting. Never repeat completed actions.' }] }, false);
     } else {
       this.finishTurn(turn.token, outcome === 'cancelled' ? { stopReason: 'cancelled' }
-        : { error: 'Google account verification is required.', reason: 'acp-auth-required' });
+        // Unavailable or unconfirmed (no card for this account): still an account failure, so the
+        // pool can move the task and the user sees verification guidance rather than the warning.
+        : { error: ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE, reason: 'acp-auth-required' });
     }
   }
 
@@ -1529,13 +2129,44 @@ export class AcpSession {
       });
     }
     this.resetTurnChangeCaptureState();
+    const finishNow = this.now();
+    const { timing, publishFinalStatus } = this.generationTiming.finishTurn(
+      turn.usage,
+      turn.allPromptsReportedThought ? turn.thoughtTokens : undefined,
+      finishNow,
+    );
     this.turn = null;
+    const [first] = turn.usageReceipts;
+    const receipt = first && turn.usage ? {
+      usage: turn.usage,
+      usageModel: first.usageModel,
+      ...(turn.usageReceipts.every(part => part.usageModel === first.usageModel && isDeepStrictEqual(part.usagePrice, first.usagePrice))
+        ? first.usagePrice && { usagePrice: first.usagePrice }
+        : { usageParts: turn.usageReceipts }),
+    } : undefined;
+    if (turn.compaction) {
+      this.backgroundPermission = null;
+      this.settleCompaction(turn.compaction, outcome, receipt);
+      this.pump();
+      if (!this.turn) this.armOpenToolCap();
+      return;
+    }
     this.backgroundPermission = turn.cancelTimer || 'error' in outcome || outcome.stopReason === 'cancelled'
       ? null
       : { permissionTurnId: turn.permissionTurnId, gate: turn.gate };
     // Turn-closing events belong to the turn that just ended, so they are not tagged background.
-    const receipt = turn.usage && { usage: turn.usage, ...(turn.usageModel && { usageModel: turn.usageModel }) };
-    for (const event of this.translator.finish(outcome, receipt)) this.queue.push(event);
+    if (publishFinalStatus) {
+      const finalStatus: AgentEvent = {
+        type: 'status',
+        data: { status: 'running', ...this.generationTiming.statusData(this.usage, finishNow), isRunning: true },
+      };
+      this.autoReviewAgentText.observe(finalStatus);
+      this.queue.push(finalStatus);
+    }
+    for (const event of this.translator.finish(outcome, receipt, timing)) {
+      this.autoReviewAgentText.observe(event);
+      this.queue.push(event);
+    }
     this.pump();
     // Calls the agent left running continue as background work.
     if (!this.turn) this.armOpenToolCap();
@@ -1587,19 +2218,120 @@ export class AcpSession {
   private emit(events: readonly AgentEvent[]): void {
     if (events.length === 0) return;
     const background = this.turn === null;
-    for (const event of events) this.queue.push(background ? { ...event, turnScope: 'background' } : event);
+    for (const event of events) {
+      const outgoing = background ? { ...event, turnScope: 'background' as const } : event;
+      this.autoReviewAgentText.observe(outgoing);
+      this.queue.push(outgoing);
+    }
     if (!background) return;
     this.lastBackgroundAt = this.now();
     this.armOpenToolCap();
   }
 
+  private emitRunningStatus(now = this.now()): void {
+    this.emit([{
+      type: 'status',
+      data: { status: 'running', ...this.generationTiming.statusData(this.usage, now), isRunning: true },
+    }]);
+  }
+
+  private observeTurnSpeedUpdate(update: AcpRecord): boolean {
+    switch (update.sessionUpdate) {
+      case 'agent_message_chunk': {
+        const block = asRecord(update.content);
+        if (block.type !== 'text' || typeof block.text !== 'string' || block.text.length === 0) return false;
+        return this.generationTiming.observeChunk('visible', block.text, this.now());
+      }
+      case 'agent_thought_chunk': {
+        const block = asRecord(update.content);
+        if (block.type !== 'text' || typeof block.text !== 'string' || block.text.length === 0) return false;
+        return this.generationTiming.observeChunk('thinking', block.text, this.now());
+      }
+      case 'tool_call':
+      case 'tool_call_update': {
+        const fields = normalizeToolCallFields(update);
+        if (!fields) return false;
+        return this.generationTiming.observeToolCall(fields.toolCallId, fields.status, this.now());
+      }
+      default:
+        return false;
+    }
+  }
+
+  private publishContextWatermark(): void {
+    if (this.reviewMode || !this.onContextWatermarkChange) return;
+    try {
+      this.onContextWatermarkChange(this.id, {
+        peakContextTokens: this.peakContextTokens,
+        contextWindow: this.watermarkWindow,
+        briefingRefreshPending: this.durableBriefingRefreshPending,
+      });
+    } catch (error) {
+      this.logger?.warn('acp: context watermark observer failed', { error: String(error) });
+    }
+  }
+
+  private markCompacted(nextUsed: number, nextWindow?: number): void {
+    this.peakContextTokens = nextUsed > 0 ? Math.floor(nextUsed) : 0;
+    if (nextWindow !== undefined && nextWindow > 0) this.watermarkWindow = nextWindow;
+    if (!this.reviewMode && this.refreshDurableBriefing && this.initialBriefingDelivered) {
+      this.durableBriefingRefreshPending = true;
+      this.durableBriefingRefreshResolvedEmpty = false;
+      this.pendingDurableBriefingRefresh = null;
+      this.durableBriefingRefreshPromise = null;
+      if (this.extraDirs.length > 0 || this.writableDirs.length > 0) {
+        this.initialDirectoryBriefingPending = true;
+      }
+      void this.prefetchDurableBriefingRefresh();
+    }
+    this.publishContextWatermark();
+  }
+
+  private prefetchDurableBriefingRefresh(): Promise<void> {
+    if (!this.durableBriefingRefreshPending || !this.refreshDurableBriefing || this.reviewMode || this.ended) {
+      return Promise.resolve();
+    }
+    if (this.durableBriefingRefreshPromise) return this.durableBriefingRefreshPromise;
+    const promise = Promise.resolve()
+      .then(() => this.refreshDurableBriefing!(this.acceptedMcpServers))
+      .then((result) => {
+        if (!this.durableBriefingRefreshPending || this.ended) return;
+        const text = typeof result === 'string' ? result : result.text;
+        const skillNames = typeof result === 'string' ? [] : (result.skillCommandNames ?? []);
+        for (const name of skillNames) {
+          const trimmed = name.trim().replace(/^\/+/, '').toLowerCase();
+          if (trimmed) this.commandNames.add(trimmed);
+        }
+        const trimmedText = text.trim();
+        this.pendingDurableBriefingRefresh = trimmedText ? text : null;
+        this.durableBriefingRefreshResolvedEmpty = !trimmedText;
+      })
+      .catch((error) => {
+        this.logger?.warn('acp: durable briefing refresh failed (continuing without refresh)', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        if (this.durableBriefingRefreshPromise === promise) {
+          this.durableBriefingRefreshPromise = null;
+        }
+      });
+    this.durableBriefingRefreshPromise = promise;
+    return promise;
+  }
+
   private applyUsage(update: AcpRecord): void {
+    const now = this.now();
+    const requestUsage = this.turn ? readAcpCindyRequestUsage(update) : null;
+    const speedRefresh = requestUsage ? this.generationTiming.observeRequestUsage(requestUsage, now) : false;
     const used = typeof update.used === 'number' && update.used >= 0 ? update.used : null;
     const size = typeof update.size === 'number' && update.size >= 0 ? update.size : null;
-    if (used === null || size === null) return;
+    if (used === null || size === null) {
+      if (speedRefresh && this.turn) this.emitRunningStatus(now);
+      return;
+    }
     const window = Number.isSafeInteger(size) && size > 0 ? size : undefined;
-    if (this.contextSelectionPending === 0
-      && (!this.turn || this.turn.contextSelection === this.reportedSelection)) {
+    const selectionStable = this.contextSelectionPending === 0
+      && (!this.turn || this.turn.contextSelection === this.reportedSelection);
+    if (selectionStable) {
       if (window !== undefined && this.observeContextWindow && !this.ended) {
         const modelId = this.model;
         if (modelId) {
@@ -1614,29 +2346,231 @@ export class AcpSession {
         this.reportedContextWindow = window;
         this.publishReportedModelDetails();
       }
+      if (!this.reviewMode && !this.ended && !this.turn?.compaction) {
+        const explicitCompacted = asRecord(asRecord(update._meta).cindy).compacted === true;
+        if (explicitCompacted) {
+          this.markCompacted(used, window);
+        } else if (used > 0) {
+          const effectiveWindow = window ?? (this.watermarkWindow > 0 ? this.watermarkWindow : 0);
+          const minPeak = effectiveWindow > 0
+            ? Math.min(ACP_COMPACT_MIN_PEAK_TOKENS, Math.floor(effectiveWindow * ACP_COMPACT_PEAK_WINDOW_RATIO))
+            : ACP_COMPACT_MIN_PEAK_TOKENS;
+          if (
+            this.initialBriefingDelivered
+            && this.peakContextTokens >= minPeak
+            && used <= this.peakContextTokens * ACP_COMPACT_DROP_RATIO
+            && this.peakContextTokens - used >= ACP_COMPACT_MIN_DROP_TOKENS
+          ) {
+            this.logger?.info('acp: detected context compaction from usage drop; scheduling durable briefing refresh', {
+              sessionId: this.id,
+              previousPeak: this.peakContextTokens,
+              nextUsed: used,
+              contextWindow: effectiveWindow,
+            });
+            this.markCompacted(used, window);
+          } else {
+            let changed = false;
+            const flooredUsed = Math.floor(used);
+            if (flooredUsed > this.peakContextTokens) {
+              this.peakContextTokens = flooredUsed;
+              changed = true;
+            }
+            if (window !== undefined && window !== this.watermarkWindow) {
+              this.watermarkWindow = window;
+              changed = true;
+            }
+            if (changed) this.publishContextWatermark();
+          }
+        }
+      }
     }
     const cost = asRecord(update.cost);
+    const compaction = this.turn?.compaction;
+    if (compaction) compaction.reportedUsed = used;
     this.usage = {
       ...this.usage,
-      contextTokens: used,
+      // A reading taken while compacting is judged when the compaction ends (settleCompaction).
+      contextTokens: compaction ? this.usage.contextTokens : used,
       contextWindow: size,
       ...(cost.currency === 'USD' && typeof cost.amount === 'number' ? { costUsd: cost.amount } : {}),
     };
-    if (this.turn) this.emit([{ type: 'status', data: { status: 'running', ...this.usage, isRunning: true } }]);
+    if (this.turn && !this.turn.compaction) this.emitRunningStatus(now);
   }
 
   private applyPermissionMode(mode: PermissionMode): void {
+    const changed = mode !== this.selectedPermissionMode;
     this.selectedPermissionMode = mode;
     // Modes Cindy cannot enforce for ACP fall back to asking, never to auto-approval.
+    // `auto` stays `'ask'` on this fast path and is evaluated via Cindy Auto-Review in decidePermission.
     this.permissionMode = mode === 'bypassPermissions' ? 'bypassPermissions' : 'ask';
+    if (changed) {
+      this.autoReviewDecisionCache.clear();
+      this.autoReviewUnavailableNotice.reset();
+      this.autoReviewConfirmUndeliveredNotice.reset();
+    }
     if (!ACP_SUPPORTED_PERMISSION_MODES.has(mode)
+      && mode !== 'auto'
       && !mapModeValues(findModeOption(this.configOptions)).some((entry) => entry.mode === mode)) {
       this.logger?.debug('acp: permission mode mapped to ask', { mode });
     }
   }
 
+  private autoReviewContextForPolicy(
+    policy: TurnPermissionPolicy | null | undefined,
+  ): TurnPermissionPolicy['autoReviewContext'] {
+    return policy?.autoReviewContext
+      ?? (policy?.origin.kind === 'im'
+        ? { requesterAuthority: 'unknown' as const, source: 'direct' as const }
+        : undefined);
+  }
+
+  private priorAutoReviewIntent(
+    nextAuthority: TurnPermissionPolicy['autoReviewContext'],
+  ): AutoReviewUserIntent | undefined {
+    if (!this.autoReviewIntentInitialized) return undefined;
+    return sameAutoReviewAuthority(this.currentAutoReviewAuthority, nextAuthority)
+      ? this.currentAutoReviewIntent
+      : '';
+  }
+
+  private setAutoReviewIntent(
+    content: AutoReviewUserIntent,
+    source?: { authority: TurnPermissionPolicy['autoReviewContext'] | null },
+    newUserInput = true,
+  ): void {
+    const nextAuthority = source ? source.authority : this.currentAutoReviewAuthority;
+    this.autoReviewActionContext.advance(
+      typeof content !== 'string'
+      && sameAutoReviewAuthority(this.currentAutoReviewAuthority, nextAuthority),
+    );
+    if (newUserInput) this.autoReviewAgentText.beginUserInput();
+    this.currentAutoReviewIntent = normalizeAutoReviewUserIntent(content);
+    this.autoReviewIntentInitialized = true;
+    this.currentAutoReviewAuthority = nextAuthority ? { ...nextAuthority } : nextAuthority;
+    this.autoReviewDecisionCache.clear();
+    this.autoReviewUnavailableNotice.reset();
+    this.autoReviewConfirmUndeliveredNotice.reset();
+  }
+
+  private autoReviewWorkspaceRoots(primaryRoot: string): string[] {
+    return [...new Set([
+      primaryRoot,
+      ...this.extraDirs,
+      ...this.writableDirs,
+      ...(typeof this.libraryRoot === 'string' && this.libraryRoot.trim() ? [this.libraryRoot.trim()] : []),
+    ])];
+  }
+
+  private autoReviewWritableRoots(primaryRoot: string): string[] {
+    return [...new Set([primaryRoot, ...this.writableDirs])];
+  }
+
+  private classifyMcpToolApprovalPolicy(
+    mcpTarget: ResolvedAcpMcpApprovalTarget | null,
+    toolParams: unknown,
+  ): 'auto-approve' | 'prompt' | 'prompt-each-time' | null {
+    const classifier = this.getMcpToolApprovalPolicy;
+    if (!classifier || !mcpTarget) return null;
+    try {
+      const policy = classifier({
+        serverName: mcpTarget.serverName,
+        toolName: mcpTarget.toolName,
+        toolParams,
+      });
+      if (policy === 'auto-approve' || policy === 'prompt' || policy === 'prompt-each-time') {
+        return policy;
+      }
+      this.logger?.error('acp: invalid MCP approval policy -> user confirmation', {
+        serverName: mcpTarget.serverName,
+        policy,
+      });
+    } catch (error) {
+      this.logger?.error('acp: MCP approval policy threw -> user confirmation', {
+        serverName: mcpTarget.serverName,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return 'prompt-each-time';
+  }
+
+  private reviewAutoAction(
+    action: ReviewableAction,
+    opts?: {
+      hostAutoApprove?: boolean;
+      hostShortcutOnly?: boolean;
+      toolDescription?: string;
+    },
+  ): Promise<AutoReviewDecision> {
+    if (this.ended || this.closing) {
+      return Promise.resolve({ verdict: 'block', reason: 'ACP session is closed.' });
+    }
+    if (this.currentAutoReviewAuthority === null) {
+      return Promise.resolve({
+        verdict: 'block',
+        reason: 'User request was not accepted; retry with the current request.',
+      });
+    }
+    const hostAutoApprove = opts?.hostAutoApprove === true;
+    const hostShortcutOnly = opts?.hostShortcutOnly === true;
+    const directoryGeneration = this.directoryGeneration;
+    const primaryRoot = this.deviceHostedWorkingDir ?? this.cwd;
+    const agentContext = this.autoReviewAgentText.snapshot(opts?.toolDescription);
+    const request: AutoReviewRequest = {
+      ...(this.cindySessionId ? { sessionId: this.cindySessionId } : {}),
+      agentKind: 'acp',
+      ...(this.providerId !== undefined ? { providerId: this.providerId } : {}),
+      model: this.model,
+      userIntent: this.currentAutoReviewIntent,
+      precedingBlockedActions: this.autoReviewActionContext.precedingBlockedActions,
+      ...(agentContext ? { agentContext } : {}),
+      ...(this.currentAutoReviewAuthority ? { authorizationContext: this.currentAutoReviewAuthority } : {}),
+      action,
+      workspaceRoots: this.autoReviewWorkspaceRoots(primaryRoot),
+      writableRoots: this.autoReviewWritableRoots(primaryRoot),
+      platform: process.platform,
+    };
+    let cacheKey: string | undefined;
+    let pending: Promise<AutoReviewDecision> | undefined;
+    return withAutoReviewContext(request, this.reviewAutoPermissionActionDelegate, (prepared) => {
+      if (this.ended || this.closing
+        || request.userIntent !== this.currentAutoReviewIntent
+        || request.authorizationContext !== (this.currentAutoReviewAuthority ?? undefined)) {
+        return Promise.resolve({
+          verdict: 'block',
+          reason: 'User instructions changed; retry against the current request.',
+        });
+      }
+      cacheKey = JSON.stringify([prepared, hostAutoApprove, hostShortcutOnly]);
+      pending = this.autoReviewDecisionCache.get(cacheKey);
+      if (!pending) {
+        pending = resolveAutoReviewDecision(
+          prepared,
+          this.reviewAutoPermissionActionDelegate,
+          hostAutoApprove,
+          hostShortcutOnly,
+        );
+        this.autoReviewDecisionCache.set(cacheKey, pending);
+      }
+      return pending;
+    }, (decision) => {
+      if (!pending || !cacheKey) return decision;
+      if (this.ended || this.closing
+        || request.userIntent !== this.currentAutoReviewIntent
+        || request.authorizationContext !== (this.currentAutoReviewAuthority ?? undefined)
+        || this.autoReviewDecisionCache.get(cacheKey) !== pending) {
+        return { verdict: 'block', reason: 'User instructions changed; retry against the latest authorization.' };
+      }
+      if (directoryGeneration !== this.directoryGeneration) {
+        return { verdict: 'block', reason: 'Directory permissions changed; retry with the current scope.' };
+      }
+      this.autoReviewActionContext.record(action, decision);
+      return decision;
+    });
+  }
+
   private async decidePermission(params: AcpRecord, signal: AbortSignal): Promise<AcpPermissionOutcome> {
-    if (signal.aborted || this.closing || this.turn?.cancelTimer) return { outcome: 'cancelled' };
+    // Compacting runs no tools on the user's behalf, so nothing is put to the user meanwhile.
+    if (signal.aborted || this.closing || this.turn?.cancelTimer || this.turn?.compaction) return { outcome: 'cancelled' };
     const options = normalizePermissionOptions(params.options);
     const reject = firstOfKind(options, ['reject_once']);
     const permission = this.turn ?? this.backgroundPermission;
@@ -1650,8 +2584,18 @@ export class AcpSession {
     const allowOnce = firstOfKind(options, ['allow_once']);
     const fields = normalizeToolCallFields(params.toolCall);
     if ((gate?.policy || this.reviewMode) && !fields) return selected(reject);
-    const { events, toolCall } = this.translator.noteToolCall(fields ?? { toolCallId: `acp-permission-${this.permissionSeq + 1}` });
-    this.emit(events);
+    const child = this.subagents.get(params.sessionId);
+    // A relative path in a different child cwd cannot be authorized as a path in the root.
+    if (child && (this.subagents.effectiveCwd(child.id, this.cwd) !== this.cwd
+      || this.subagents.usesDifferentDirectories(child.id, this.writableDirs))) return selected(reject);
+    const { events, toolCall: nativeCall } = (child?.translator ?? this.translator)
+      .noteToolCall(fields ?? { toolCallId: `acp-permission-${this.permissionSeq + 1}` });
+    if (child) this.subagents.tools(child, events);
+    else this.emit(events);
+    const toolCall = child ? { ...nativeCall, toolCallId: child.taskId + '/' + nativeCall.toolCallId } : nativeCall;
+    if (!child && this.turn && this.generationTiming.observeToolCall(toolCall.toolCallId, toolCall.status, this.now())) {
+      this.emitRunningStatus();
+    }
     const rejectDecision = (): AcpPermissionOutcome => {
       this.notePermissionRejected(toolCall.toolCallId);
       return selected(reject);
@@ -1687,10 +2631,17 @@ export class AcpSession {
     // owner's review of guest writes. Only explicitly read-only kinds can skip that chain.
     const canRunRoutine = gate?.policy?.origin.kind !== 'im'
       || toolCall.kind === 'read' || toolCall.kind === 'search';
+    const turnPolicyForcePrompt = Boolean(
+      gate?.policy && (
+        (policyToolName && this.policyForcesConfirmation(gate.policy, policyToolName, requestInput))
+        || (toolCall.name && toolCall.name !== policyToolName
+          && this.policyForcesConfirmation(gate.policy, toolCall.name, requestInput))
+        || (!policyToolName && !toolCall.name
+          && this.policyForcesConfirmation(gate.policy, acpToolDisplayName(toolCall), requestInput))
+      ),
+    );
     if (gate?.policy && canRunRoutine && policyToolName && hasInputRecord && requestGate.routine === true
-      && !this.policyForcesConfirmation(gate.policy, policyToolName, requestInput)
-      && (!toolCall.name || toolCall.name === policyToolName
-        || !this.policyForcesConfirmation(gate.policy, toolCall.name, requestInput))) {
+      && !turnPolicyForcePrompt) {
       let writeOutsideAllowedDirs = false;
       let verifiedGeneration: number | undefined;
       if (isAcpWriteToolKind(toolCall.kind)) {
@@ -1729,14 +2680,86 @@ export class AcpSession {
         }
       }
     }
+
+    const mcpTarget = resolveAcpMcpApprovalTarget(toolCall, this.acceptedMcpServers);
+    const mcpPolicy = this.classifyMcpToolApprovalPolicy(mcpTarget, toolCall.rawInput);
+    const nonOwnerImAction = gate?.policy?.origin.kind === 'im'
+      && !canRunRoutine
+      && this.currentAutoReviewAuthority?.requesterAuthority !== 'owner';
+    const hostAutoApprove = mcpPolicy === 'auto-approve' && !turnPolicyForcePrompt && !nonOwnerImAction;
+    const reviewPermissionMode = this.selectedPermissionMode;
+    const inAutoReview = reviewPermissionMode === 'auto' && this.getPlanMode() !== true;
+
+    let autoReviewDecision: AutoReviewDecision | undefined;
+    if (inAutoReview || hostAutoApprove) {
+      // Path normalization awaits realpath. A directory grant revoked during that
+      // await must not be paired with the old writable roots and a new generation.
+      const normalizationGeneration = this.directoryGeneration;
+      const primaryRoot = this.deviceHostedWorkingDir ?? this.cwd;
+      const reviewInput = (mcpTarget && this.getMcpToolApprovalEvidence?.({
+        ...mcpTarget,
+        toolParams: toolCall.rawInput,
+      })) ?? toolCall.rawInput;
+      const normalizedAction = await normalizeAcpToolCallForAutoReview({
+        toolCall,
+        mcpTarget,
+        reviewInput,
+        cwd: primaryRoot,
+        workspaceRoots: this.autoReviewWorkspaceRoots(primaryRoot),
+        writableRoots: this.autoReviewWritableRoots(primaryRoot),
+        libraryRoot: this.libraryRoot,
+        deviceHosted: this.deviceHostedWorkingDir !== undefined,
+      });
+      if (signal.aborted || this.closing || this.turn?.cancelTimer) return { outcome: 'cancelled' };
+      if (normalizationGeneration !== this.directoryGeneration) return rejectDecision();
+
+      const actionToReview = turnPolicyForcePrompt || nonOwnerImAction
+        ? toolAutoReviewAction(toolName, reviewInput, undefined, normalizedAction)
+        : normalizedAction;
+
+      const decision = await this.reviewAutoAction(actionToReview, {
+        hostAutoApprove,
+        hostShortcutOnly: !inAutoReview,
+        toolDescription: toolCall.title,
+      });
+      if (signal.aborted || this.closing || this.turn?.cancelTimer) return { outcome: 'cancelled' };
+
+      // Re-check live permission and plan mode after async review (hot-switch invariant).
+      const livePermissionMode = this.selectedPermissionMode;
+      if (livePermissionMode === 'bypassPermissions') {
+        return allowDecision();
+      }
+      const modeChanged = livePermissionMode !== reviewPermissionMode
+        || (inAutoReview && this.getPlanMode() === true);
+      if (!modeChanged) {
+        if (decision.verdict === 'allow') {
+          return allowDecision();
+        }
+        if (inAutoReview && decision.verdict === 'block') {
+          this.logger?.debug('acp: auto-review blocked tool call', {
+            toolName,
+            ...(decision.policyReason ? { reason: decision.reason } : {}),
+          });
+          return rejectDecision();
+        }
+        if (inAutoReview) {
+          if (decision.unavailable) this.autoReviewUnavailableNotice.notify(decision);
+          autoReviewDecision = decision;
+        }
+      }
+    }
+
     const resolver = this.resolver;
-    if (!resolver) return rejectDecision();
+    if (!resolver) {
+      if (autoReviewDecision?.unavailable) this.autoReviewConfirmUndeliveredNotice.notify();
+      return rejectDecision();
+    }
 
     const controller = new AbortController();
     const forwardAbort = (): void => controller.abort();
     signal.addEventListener('abort', forwardAbort, { once: true });
     this.interactionControllers.add(controller);
-    const request: InteractionRequest = {
+    const baseRequest: InteractionRequest = {
       kind: 'permission',
       requestId: `acp-permission-${++this.permissionSeq}`,
       toolUseId: toolCall.toolCallId,
@@ -1753,24 +2776,37 @@ export class AcpSession {
         acpOptions: options.map((option) => ({ name: option.name, kind: option.kind })),
       },
     };
+    const request = annotatePermissionRequestForAutoReview(baseRequest, autoReviewDecision);
+    const pauseId = request.requestId;
+    if (this.turn && this.generationTiming.pauseInteraction(pauseId, this.now())) {
+      this.emitRunningStatus();
+    }
     try {
       // Stop must answer the agent at once, even while a confirmation card is still open.
       const decision = await untilAborted(resolver(request, controller.signal), controller.signal);
       if (decision === ABORTED || controller.signal.aborted) return { outcome: 'cancelled' };
-      if (decision.kind !== 'permission' || decision.behavior !== 'allow') return rejectDecision();
+      if (decision.kind !== 'permission' || decision.behavior !== 'allow') {
+        if (autoReviewDecision?.unavailable
+          && (decision.kind !== 'permission' || isSystemPermissionDenialReason(decision.reason))) {
+          this.autoReviewConfirmUndeliveredNotice.notify();
+        }
+        return rejectDecision();
+      }
       return await allowDecision();
     } catch (error) {
       if (controller.signal.aborted) return { outcome: 'cancelled' };
+      if (autoReviewDecision?.unavailable) this.autoReviewConfirmUndeliveredNotice.notify();
       this.logger?.warn('acp: permission resolver failed; rejecting', { error: String(error) });
       return rejectDecision();
     } finally {
+      this.generationTiming.resumeInteraction(pauseId, this.now());
       signal.removeEventListener('abort', forwardAbort);
       this.interactionControllers.delete(controller);
     }
   }
 
   private async handleElicitation(params: AcpRecord, signal: AbortSignal): Promise<AcpElicitationResult> {
-    if (signal.aborted || this.closing || this.turn?.cancelTimer) return { action: 'cancel' };
+    if (signal.aborted || this.closing || this.turn?.cancelTimer || this.turn?.compaction) return { action: 'cancel' };
     const form = parseAcpElicitationForm(params);
     if (!form) {
       // Reject unsupported modes (e.g. `url`) or schemas with INVALID_PARAMS so the agent can fall back.
@@ -1790,15 +2826,36 @@ export class AcpSession {
       ...(toolCallId ? { toolUseId: toolCallId } : {}),
       questions: form.questions,
     };
+    const pauseId = request.requestId;
+    if (this.turn && this.generationTiming.pauseInteraction(pauseId, this.now())) {
+      this.emitRunningStatus();
+    }
     try {
       const decision = await untilAborted(resolver(request, controller.signal), controller.signal);
       if (decision === ABORTED || controller.signal.aborted) return { action: 'cancel' };
-      return encodeAcpElicitationResponse(form, decision);
+      const encoded = encodeAcpElicitationResponse(form, decision);
+      if (encoded.action === 'accept' && decision.kind === 'ask_user_question') {
+        const clarifications = form.fields.flatMap((field) => {
+          const answer = decision.answers[field.id] ?? decision.answers[field.questionText];
+          return typeof answer === 'string' && answer.trim()
+            ? [{ question: field.questionText, answer }]
+            : [];
+        });
+        if (clarifications.length > 0) {
+          this.setAutoReviewIntent(
+            composeAutoReviewIntentWithClarification(this.currentAutoReviewIntent, clarifications),
+            undefined,
+            false,
+          );
+        }
+      }
+      return encoded;
     } catch (error) {
       if (controller.signal.aborted) return { action: 'cancel' };
       this.logger?.warn('acp: elicitation resolver failed; cancelling', { error: String(error) });
       return { action: 'cancel' };
     } finally {
+      this.generationTiming.resumeInteraction(pauseId, this.now());
       signal.removeEventListener('abort', forwardAbort);
       this.interactionControllers.delete(controller);
     }
@@ -1806,6 +2863,7 @@ export class AcpSession {
 
   private resetTurnChangeCaptureState(): void {
     this.inFlightCaptures.clear();
+    this.targetsByTool.clear();
     this.reliablePathsByTool.clear();
     this.capturedOpaqueTools.clear();
     this.pendingOpaqueTools.clear();
@@ -1835,22 +2893,21 @@ export class AcpSession {
 
   private notePermissionRejected(toolCallId: string): void {
     if (this.reliablePathsByTool.has(toolCallId) || this.capturedOpaqueTools.has(toolCallId)) return;
+    this.targetsByTool.delete(toolCallId);
     this.rejectedTools.add(toolCallId);
     this.pendingOpaqueTools.delete(toolCallId);
   }
 
-  private isToolReliablyCovered(toolCall: AcpToolCallFields): boolean {
-    const reliable = this.reliablePathsByTool.get(toolCall.toolCallId);
-    if (!reliable || reliable.size === 0) return false;
-    const paths = extractAcpToolTargetPaths(toolCall);
-    return paths.every((targetPath) => reliable.has(this.normalizeCapturePath(targetPath)));
+  private isToolReliablyCovered(toolCallId: string, targets: ReadonlyMap<string, unknown>): boolean {
+    const reliable = this.reliablePathsByTool.get(toolCallId);
+    return targets.size > 0 && !!reliable && [...targets.keys()].every(path => reliable.has(path));
   }
 
-  private startDiffPreimageCapture(toolCallId: string, diff: AcpStructuredDiff): Promise<void> | null {
+  private startCreationCapture(toolCallId: string, targetPath: string): Promise<void> | null {
     const turn = this.turn;
     const capture = this.turnChangeCapture;
     if (!turn || !capture?.recordKnownFilePreimage) return null;
-    const norm = this.normalizeCapturePath(diff.path);
+    const norm = this.normalizeCapturePath(targetPath);
     const key = this.captureKey(toolCallId, norm);
     const existing = this.inFlightCaptures.get(key);
     if (existing) return existing;
@@ -1868,9 +2925,9 @@ export class AcpSession {
         sessionId: this.captureSessionId,
         provider: 'acp',
         cwd: this.cwd,
-        targetPath: diff.path,
-        beforeExists: diff.beforeExists,
-        beforeText: diff.beforeText,
+        targetPath,
+        beforeExists: false,
+        beforeText: '',
       });
     } catch (error) {
       raw = Promise.reject(error);
@@ -1949,35 +3006,59 @@ export class AcpSession {
       this.markToolOpaque(toolCall.toolCallId);
       return;
     }
-    const diffs = extractAcpStructuredDiffs(toolCall.content);
     const isMutation = kind !== undefined && ACP_FILE_MUTATION_KINDS.has(kind);
-    if (!isMutation && diffs.length === 0) return;
-    for (const diff of diffs) {
-      const task = this.startDiffPreimageCapture(toolCall.toolCallId, diff);
-      if (task) {
-        await task;
-      } else {
-        await this.startPermissionPathCapture(toolCall.toolCallId, diff.path);
-      }
-    }
-    const paths = isMutation ? extractAcpToolTargetPaths(toolCall) : [];
-    for (const targetPath of paths) {
-      await this.startPermissionPathCapture(toolCall.toolCallId, targetPath);
+    const current = this.captureTargetsInMessage(toolCall);
+    const targets = this.rememberCaptureTargets(toolCall.toolCallId, current);
+    if (!isMutation && !targets.size) return;
+    // Only snapshot paths in the tool call being authorized. A path seen solely
+    // in an earlier update may already have been edited before this pause.
+    for (const target of current) {
+      await this.startPermissionPathCapture(toolCall.toolCallId, target.path);
     }
     if (this.turn?.token !== turnToken) return;
-    if (isMutation && !this.isToolReliablyCovered(toolCall)) {
+    if (isMutation && !this.isToolReliablyCovered(toolCall.toolCallId, targets)) {
       this.pendingOpaqueTools.add(toolCall.toolCallId);
     } else {
       this.pendingOpaqueTools.delete(toolCall.toolCallId);
     }
   }
 
+  private captureTargetsInMessage(toolCall: AcpToolCallFields): AcpCaptureTarget[] {
+    const targets: AcpCaptureTarget[] = toolCall.kind && ACP_FILE_MUTATION_KINDS.has(toolCall.kind)
+      ? extractAcpToolTargetPaths(toolCall).map(path => ({ path }))
+      : [];
+    for (const entry of toolCall.content ?? []) {
+      const item = asRecord(entry);
+      if (item.type !== 'diff') continue;
+      const path = asNonEmptyString(item.path)?.trim();
+      if (path) targets.push({ path, created: item.oldText === null });
+    }
+    return targets;
+  }
+
+  private rememberCaptureTargets(toolCallId: string, current: AcpCaptureTarget[]) {
+    const targets = this.targetsByTool.get(toolCallId) ?? new Map<string, AcpCaptureTarget>();
+    for (const target of current) {
+      const key = this.normalizeCapturePath(target.path);
+      const previous = targets.get(key);
+      // A path alone adds no evidence about prior existence. Conflicting diffs
+      // cannot prove absence, so only consistently declared creations qualify.
+      if (!previous || (target.created !== undefined && previous.created !== false)) {
+        targets.set(key, target);
+      }
+    }
+    if (targets.size) this.targetsByTool.set(toolCallId, targets);
+    return targets;
+  }
+
   private captureFromToolCallUpdate(toolCall: AcpToolCallFields): void {
     if (!this.turn || !this.turnChangeCapture) return;
     if (this.rejectedTools.has(toolCall.toolCallId)) return;
-    const diffs = extractAcpStructuredDiffs(toolCall.content);
-    for (const diff of diffs) {
-      void this.startDiffPreimageCapture(toolCall.toolCallId, diff);
+    const targets = this.rememberCaptureTargets(toolCall.toolCallId, this.captureTargetsInMessage(toolCall));
+    if (toolCall.status === 'completed') {
+      for (const target of targets.values()) {
+        if (target.created) void this.startCreationCapture(toolCall.toolCallId, target.path);
+      }
     }
     const kind = toolCall.kind;
     if (kind === 'execute') {
@@ -1988,12 +3069,9 @@ export class AcpSession {
       }
       return;
     }
-    if (!kind || !ACP_FILE_MUTATION_KINDS.has(kind)) return;
-    // Never read from disk on un-paused notifications: under bypassPermissions or after
-    // a pathless permission approval, the agent may already have mutated the file before
-    // this notification arrives. Only pre-permission snapshots and exact structured diffs
-    // count as reliable preimages; any remaining path or pathless write stays opaque.
-    if (this.isToolReliablyCovered(toolCall)) {
+    if ((!kind || !ACP_FILE_MUTATION_KINDS.has(kind)) && !targets.size) return;
+    // A path alone cannot establish a baseline once execution has started.
+    if (this.isToolReliablyCovered(toolCall.toolCallId, targets)) {
       this.pendingOpaqueTools.delete(toolCall.toolCallId);
     } else if (toolCall.status === 'completed' || toolCall.status === 'failed') {
       this.markToolOpaque(toolCall.toolCallId);
@@ -2043,6 +3121,7 @@ export class AcpSession {
             }
             // Agents that omit the response state still applied the change.
             this.configOptions = this.configOptions.map((option) => option.id === configId ? { ...option, currentValue: value } : option);
+            this.generationTiming.setModel(this.model);
             this.refreshCapabilities();
           },
         },
@@ -2053,8 +3132,16 @@ export class AcpSession {
   }
 
   private replaceConfigOptions(raw: unknown[]): void {
+    const prevPlanMode = this.getPlanMode();
+    const prevModel = this.model;
     this.configOptions = normalizeConfigOptions(raw);
     this.rememberNonPlanMode();
+    if (this.getPlanMode() !== prevPlanMode || this.model !== prevModel) {
+      this.autoReviewDecisionCache.clear();
+    }
+    if (this.model !== prevModel) {
+      this.generationTiming.setModel(this.model);
+    }
     this.refreshCapabilities();
   }
 
@@ -2064,10 +3151,20 @@ export class AcpSession {
     if (!option.options.some((entry) => entry.value === modeId)) return;
     this.configOptions = this.configOptions.map((entry) => entry.id === option.id ? { ...entry, currentValue: modeId } : entry);
     this.rememberNonPlanMode();
+    this.autoReviewDecisionCache.clear();
   }
 
   private buildCapabilities(): Capabilities {
-    return buildAcpCapabilities({ ...this.initializeResult, steering: this.steeringOffered }, this.configOptions);
+    return buildAcpCapabilities({ ...this.initializeResult, steering: this.steeringOffered }, this.configOptions, this.agentCommands);
+  }
+
+  /** `available_commands_update` replaces the agent's command list; `/compact` decides manual compaction. */
+  private applyAgentCommands(names: readonly string[]): void {
+    const hadCompact = this.agentCommands.has(ACP_COMPACT_COMMAND);
+    this.agentCommands = new Set(names);
+    this.agentCommandsReported = true;
+    for (const wake of [...this.agentCommandWaiters]) wake();
+    if (hadCompact !== this.agentCommands.has(ACP_COMPACT_COMMAND)) this.refreshCapabilities();
   }
 
   private refreshCapabilities(): void {
@@ -2092,22 +3189,16 @@ export class AcpSession {
       return message.content.length > 0 ? [{ type: 'text', text: await this.expandText(message.content) }] : [];
     }
     const blocks: AcpContentBlock[] = [];
-    let remainingImageBytes = this.inlineImageBudgetBytes ?? Infinity;
-    const consumeImageBytes = (sourceBytes: number): void => {
-      remainingImageBytes -= 4 * Math.ceil(sourceBytes / 3);
-      if (remainingImageBytes < 0) {
-        throw new TurnDispatchRejectedError(ACP_INLINE_IMAGES_TOO_LARGE_MESSAGE, {
-          diagnostic: 'acp-inline-images-too-large',
-        });
-      }
-    };
     // Only the message's opening text can be a slash invocation: its first text block, the same text
     // the host keeps its notes off (desktop `shouldPrependMobileClientPromptNote`).
     const opening = message.content.findIndex((block) => block.type === 'text');
+    let remainingImageBytes = this.imagePromptByteLimit;
     for (const [index, block] of message.content.entries()) {
-      blocks.push(index === opening && block.type === 'text'
+      const converted: AcpContentBlock = index === opening && block.type === 'text'
         ? { type: 'text', text: await this.expandText(block.text) }
-        : await this.toContentBlock(block, consumeImageBytes));
+        : await this.toContentBlock(block, remainingImageBytes);
+      if (converted.type === 'image' && remainingImageBytes !== undefined) remainingImageBytes -= converted.data.length;
+      blocks.push(converted);
     }
     return blocks;
   }
@@ -2117,7 +3208,7 @@ export class AcpSession {
     return (await this.expandSlashInvocation(text)) ?? text;
   }
 
-  private async toContentBlock(block: UserContentBlock, consumeImageBytes: (sourceBytes: number) => void): Promise<AcpContentBlock> {
+  private async toContentBlock(block: UserContentBlock, remainingImageBytes?: number): Promise<AcpContentBlock> {
     switch (block.type) {
       case 'text':
         return { type: 'text', text: block.text };
@@ -2125,8 +3216,10 @@ export class AcpSession {
         const mimeType = block.mimeType ?? IMAGE_MIME_BY_EXTENSION[extname(block.path).toLowerCase()];
         if (this.initializeResult.agentCapabilities.promptCapabilities.image && mimeType) {
           const bytes = await this.readImage(block.path);
-          consumeImageBytes(bytes.byteLength);
-          return { type: 'image', data: Buffer.from(bytes).toString('base64'), mimeType };
+          if (remainingImageBytes !== undefined && 4 * Math.ceil(bytes.byteLength / 3) > remainingImageBytes) {
+            throw oversizedImagePrompt();
+          }
+          return { type: 'image', data: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'), mimeType };
         }
         return { type: 'resource_link', uri: pathToFileURL(block.path).href, name: basename(block.path), ...(mimeType ? { mimeType } : {}) };
       }
@@ -2142,7 +3235,7 @@ export class AcpSession {
     if (info.reason !== 'closed-by-client') {
       this.logger?.warn('acp: agent connection ended', { reason: info.reason, ...(info.detail ? { detail: info.detail } : {}) });
     }
-    this.pendingPrompts.length = 0;
+    this.discardPendingPrompts();
     const turn = this.turn;
     if (turn) {
       this.finishTurn(turn.token, info.reason === 'closed-by-client'
@@ -2174,7 +3267,7 @@ export class AcpSession {
   }
 
   private async doClose(): Promise<void> {
-    this.pendingPrompts.length = 0;
+    this.discardPendingPrompts();
     await this.abort();
     if (this.initializeResult.agentCapabilities.sessionCapabilities.close && !this.connection.closed) {
       try {
@@ -2194,7 +3287,10 @@ export class AcpSession {
 
   private endEvents(): void {
     if (this.ended) return;
+    this.subagents.close();
     this.ended = true;
+    this.generationTiming.dispose();
+    this.autoReviewDecisionCache.clear();
     this.notifyReportedModelDetails(undefined);
     this.modelDetailsListener = undefined;
     this.clearBackgroundSegmentClose();

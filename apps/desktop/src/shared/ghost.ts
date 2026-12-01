@@ -7,6 +7,7 @@ import { pluginHasToolUi, pluginToolVisible, pluginUiDomains, pluginUiPermission
 import { getPluginHostUi, hostUiApprovalSubjects, HOST_UI_CAPABILITIES, isHostUiPosition, type GhostHostUi } from '@cindy/plugin-protocol';
 import { PLUGIN_APPEARANCE_FIELDS } from '@cindy/plugin-protocol/appearance';
 import { parseGhostSecretCheck, type GhostSecretCheckDecl } from '@cindy/plugin-protocol';
+import { parseGhostAgentSettings, type GhostAgentSetting } from '@cindy/plugin-protocol';
 import { parseGhostRoutineEvents, type GhostRoutineEvents } from '@cindy/plugin-protocol';
 import { parseGhostModelsNeeds, type GhostModelsNeeds } from '@cindy/plugin-protocol';
 import { activeGhostHarnesses, parseGhostHarnesses, type GhostHarnessDecl } from '@cindy/plugin-protocol';
@@ -1894,6 +1895,7 @@ export interface GhostManifest {
   mailReader?: import('@cindy/maker-shared/mail-message').MailReaderDeclaration;
   /** 注册给 agent 的工具声明；字段本身就是能力声明。 */
   tools?: GhostToolDecl[];
+  agentSettings?: GhostAgentSetting[];
   /** `@` 面板入口由已安装插件的 command 提供；不支持资源搜索字段。 */
   /**
    * Cindy 代办能力及范围。v2 清单里的旧字段名 model 在兼容校验层收入本字段。
@@ -7259,6 +7261,9 @@ function validateGhostManifestInput(
       ...(raw.githubRelease !== undefined ? { githubRelease: raw.githubRelease } : {}),
       ...(raw.imEntrance !== undefined ? { imEntrance: raw.imEntrance as boolean } : {}),
       ...(tools !== undefined ? { tools } : {}),
+      ...(prepared.schemaVersion === 3 && raw.agentSettings !== undefined
+        ? { agentSettings: parseGhostAgentSettings(raw.agentSettings, tools) }
+        : {}),
       ...(raw.mail === true ? { mail: true as const } : {}),
       ...(mailReader ? { mailReader: { ...(raw.mailReader as Record<string, unknown>), ...mailReader } } : {}),
       ...(card !== undefined || prepared.v3BaseCard || slots.includes('card')
@@ -8554,7 +8559,7 @@ export function ghostCardDeclaresModelSelect(html: string, actionId: string): bo
  * 卡内图标位:插件在 span / div 上标 `data-ghost-icon="<名字>"`,宿主换成 App 里同一个
  * Lucide 图标(跟随主题颜色),与 App 其它地方统一。不认识的宿主保留插件写在里面的兜底图形。
  */
-export const GHOST_CARD_ICONS = ['settings', 'copy'] as const;
+export const GHOST_CARD_ICONS = ['settings', 'copy', 'rotate-ccw'] as const;
 export type GhostCardIconName = (typeof GHOST_CARD_ICONS)[number];
 export function isGhostCardIconName(value: string): value is GhostCardIconName {
   return (GHOST_CARD_ICONS as readonly string[]).includes(value);

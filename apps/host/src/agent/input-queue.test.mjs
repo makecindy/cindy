@@ -36,6 +36,7 @@ import { createTurnExecutor } from './turn-executor.mjs';
 import { CredentialModeSwitchBusyError } from '../../../desktop/src/main/maker-host/credentialSwitchError.ts';
 import { SILENT_STOP_DECISION_DELAY_MS } from '../../../desktop/src/main/maker-ipc/silentStopAutoResume.ts';
 import { SILENT_STOP_AUTO_RESUME_SETTINGS_FILE } from '../../../desktop/src/main/maker-host/silentStopAutoResumeSettingsCore.ts';
+import { INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS } from '../../../desktop/src/main/maker-ipc/interruptedTurnAutoResume.ts';
 import { lockSessionRoute } from './session-route-lock.mjs';
 import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { CONTEXT_OVERFLOW_REASON } from '../../../../packages/maker-core/src/agents/shared/context-overflow-error.ts';
@@ -55,6 +56,7 @@ import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.t
 import { configureHostOwner } from './claude-auth.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
+import { buildDialogueWorkspaceDir } from '../../../desktop/src/main/localDb/dialogueWorkspace.ts';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.ts';
 import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.ts';
@@ -194,6 +196,46 @@ function createHarness(overrides = {}) {
   const onHubEvent = listener => { hubListeners.add(listener); return () => hubListeners.delete(listener); };
   return { maker, events, persisted, queue, onHubEvent };
 }
+
+// v1 control must invoke the engine's actual compaction capability. The relay
+// test covers the wire; this test covers the Host runtime boundary it delegates to.
+test('session control compaction uses native Pi capability and rejects unsupported engines', async () => {
+  const h = createHarness();
+  try {
+    const live = await h.maker.createSession({ id: 'compact-control', agentKind: 'pi',
+      model: 'stored-model', workingDir: os.tmpdir() });
+    const calls = [];
+    live.capabilities.manualCompact = { supported: true };
+    live.compactSession = async (instructions, beforeDelivery) => {
+      calls.push(instructions);
+      await beforeDelivery();
+      return { noop: false, tokensBefore: 120 };
+    };
+    const result = await h.queue.compactControl('compact-control', 'Keep the decision',
+      async () => calls.push('admitted'), async () => calls.push('delivered'));
+    assert.deepEqual(result, { noop: false, tokensBefore: 120 });
+    assert.deepEqual(calls, ['admitted', 'admitted', 'Keep the decision', 'delivered', 'admitted']);
+    live.capabilities.manualCompact = { supported: false };
+    await assert.rejects(h.queue.compactControl('compact-control', undefined,
+      async () => {}), { code: 'UNSUPPORTED_CAPABILITY' });
+    assert.deepEqual(calls, ['admitted', 'admitted', 'Keep the decision', 'delivered', 'admitted']);
+  } finally { await h.queue.dispose(); }
+});
+
+// A remote resume must release Host interaction answers deferred while paused.
+// The previous v1 assembly resumed only the queue, leaving answered cards stuck.
+test('session control resume delivers deferred Host interactions after its queue command', async () => {
+  const delivered = [];
+  const h = createHarness({ interactions: { pending: () => [], resume: id => delivered.push(id), detach: () => {} } });
+  try {
+    const result = await h.queue.sessionControlCommand('resume-control', () => ({ ok: true }),
+      { resumeInteractions: true });
+    assert.deepEqual(result, { ok: true });
+    assert.deepEqual(delivered, ['resume-control']);
+    await h.queue.sessionControlCommand('resume-control', () => ({ ok: false }), { resumeInteractions: true });
+    assert.deepEqual(delivered, ['resume-control'], 'a failed resume cannot deliver a deferred answer');
+  } finally { await h.queue.dispose(); }
+});
 
 // Unit: preparation of a cold remote Pi task must use the stored route and never create a user turn.
 test('remote Pi skill preparation uses the stored session without sending input', async () => {
@@ -946,8 +988,8 @@ test('production startup marker failure prevents dispatch and leaves input recov
   assert.equal(typeof sqlite.prepare('SELECT active_turn_started_at AS started FROM sessions').get().started, 'number');
 });
 
-// Host has no remote/teammate/Orca/group launcher yet. Persisted task facts,
-// not a forgeable wire field, must reject before runtime creation (unit).
+// Runtime admission uses persisted task facts. This fixture does not bind an
+// Orca authority, and all of these routes must fail before runtime creation.
 for (const facts of [{ remoteHostId: 'ssh-host' }, { agentDeviceId: 'another-device' },
   { orcaRole: 'lead' }, { botId: 'teammate' }, { source: 'review' }, { grouped: true }]) {
   test(`shared send refuses an unsupported stored task: ${JSON.stringify(facts)}`, async t => {
@@ -961,7 +1003,7 @@ for (const facts of [{ remoteHostId: 'ssh-host' }, { agentDeviceId: 'another-dev
     t.after(() => h.queue.dispose());
     await h.queue.enqueue('unsupported', { clientId: 'one', text: 'do work' });
     await waitFor(() => Boolean(h.queue.projection('unsupported').error));
-    assert.match(h.queue.projection('unsupported').error, /Host does not yet support/);
+    assert.match(h.queue.projection('unsupported').error, /\[UNSUPPORTED_CAPABILITY\]/);
     assert.equal(h.maker.getSession('unsupported'), null);
     assert.equal(h.persisted.length, 0);
   });
@@ -1443,7 +1485,8 @@ test('steer shares note memory and preserves question classification and persist
   assert.equal(session.sent.at(-1), 'steer:yes', 'the already delivered phone note is not repeated');
   session.emit({ type: 'compact_boundary', data: {} });
   await remote(() => h.queue.steer('steer-notes', { clientId: 'follow-up', text: 'change direction' }));
-  assert.equal(session.steerOptions[1][SUPERSEDE_ASYNC_QUESTIONS], true);
+  // Ordinary user steer no longer wipes pending async questions.
+  assert.equal(session.steerOptions[1][SUPERSEDE_ASYNC_QUESTIONS], undefined);
   assert.notEqual(session.sent.at(-1), 'steer:change direction', 'compaction requires the environment note again');
   assert.equal(h.persisted.find(row => row.clientId === 'follow-up').content, 'change direction');
 });
@@ -4503,6 +4546,7 @@ const deviceLinkCreate = (r, groups = {}, stored = {}) => {
   const ports = {
     serverDeps: { createSession: async input => { rows.push(input); await createTaskOn('created', input.providerId ?? null); return { id: 'created' }; } },
     readStoredSession: async id => stored[id] ?? null,
+    isPiSelectionInvalid: () => false,
     getAgentGraph: () => ({ maker: { createSession: async opts => { started.push(opts); return r.h.maker.createSession(opts); } } }),
     assertProviderExecutionSupported: createHostProviderExecutionCheck({
       hostProviderBindings: { readProviderGroupBinding: () => null },
@@ -4517,15 +4561,39 @@ const deviceLinkCreate = (r, groups = {}, stored = {}) => {
 test('route admission: a Device Link create is refused before its row, or created on the rerouted copy', { timeout: 30_000 }, async t => {
   const r = await modelChangeRuntime(t);
   const { ports, rows, started, input } = deviceLinkCreate(r);
-  // Real Device Link create entry, unit fixture: with no installed Agent
-  // graph the phone receives the existing precondition envelope, before
-  // model admission or any task row. The other cases have a running graph.
+  const changes = () => r.db.db.prepare('SELECT total_changes() AS count').get().count;
+  const before = changes();
+  // A graph that is still unavailable is distinct from a resolved empty graph.
+  const noEngineGraph = {
+    maker: { ...ports.getAgentGraph().maker, listAvailableAgents: () => [] },
+    hasEngine: () => false,
+  };
   await assert.rejects(createHostRuntimeSession({ ...ports, getAgentGraph: () => null }, input('prov-a')), {
+    code: 'PRECONDITION_FAILED',
+    message: '[PRECONDITION_FAILED] Agent runtime is not ready',
+  });
+  await assert.rejects(createHostRuntimeSession({ ...ports, getAgentGraph: () => noEngineGraph }, input('prov-a')), {
     code: 'PRECONDITION_FAILED',
     message: /^\[PRECONDITION_FAILED\] binary_not_ready: No Agent engine is available/,
   });
   assert.deepEqual(rows, []);
   assert.deepEqual(started, []);
+  // A selected Pi install known to be unusable has a distinct recovery path.
+  // The remote create refusal must still precede the task row and runtime.
+  await assert.rejects(createHostRuntimeSession({
+    ...ports,
+    getAgentGraph: () => noEngineGraph,
+    isPiSelectionInvalid: () => true,
+  }, input('prov-a')), {
+    code: 'PRECONDITION_FAILED',
+    message: /^\[PRECONDITION_FAILED\] pi_selection_invalid:/,
+  });
+  assert.deepEqual(rows, []);
+  assert.deepEqual(started, []);
+  assert.equal(r.row('created'), undefined);
+  assert.equal(changes(), before, 'refusals leave the owner SQLite unchanged');
+  // A known Pi error must not block an available engine.
+  ports.isPiSelectionInvalid = () => true;
   r.views.current = withDisabledCopy(r.views.current, 'claude-code', 'prov-a', 'big');
   await assert.rejects(createHostRuntimeSession(ports, input('prov-a')), /\[INVALID_PARAMS\] provider "prov-a" is disabled for model "big"/);
   assert.equal(rows.length, 0, 'no task row');
@@ -4569,6 +4637,31 @@ test('Device Link create: a retried id reuses its stored task row instead of ins
     /\[PRECONDITION_FAILED\] This task id already belongs to a different task/);
   assert.equal(other.rows.length, 0);
   assert.equal(other.started.length, 0);
+});
+
+// Unit through the ordinary Device Link create. Only Orca open may establish
+// or bootstrap a cross-device Worker. A marker on one request or a Worker id
+// on a folderless request must leave the task store, runtime and directory alone.
+test('Device Link create refuses a supplied or persisted remote Worker before allocation', { timeout: 30_000 }, async t => {
+  const r = await modelChangeRuntime(t);
+  const id = 'reserved-remote-worker';
+  const dir = buildDialogueWorkspaceDir(id, Date.now());
+  const row = { status: 'active', workingDir: dir, agentKind: 'cc', model: 'big', providerId: 'prov-a',
+    orcaRemoteLead: '{"leadDeviceId":"lead-device","leadSessionId":"lead-task"}' };
+  const { ports, rows, started, input } = deviceLinkCreate(r, {}, { [id]: row });
+  for (const marker of [{ orcaRemoteLead: {} }, { vendorOptions: { orcaRemoteWorker: {} } }]) {
+    await assert.rejects(createHostRuntimeSession(ports, { ...input('prov-a'), ...marker }),
+      { code: 'INVALID_PARAMS' });
+  }
+  await assert.rejects(createHostRuntimeSession(ports, {
+    ...input('prov-a'), id, workingDir: undefined, workspaceKind: 'dialogue',
+  }), /This Worker must be opened from its Lead/);
+  await assert.rejects(createHostRuntimeSession(ports, {
+    ...input('prov-a'), id, workingDir: dir,
+  }), /This Worker must be opened from its Lead/);
+  assert.deepEqual(rows, []);
+  assert.deepEqual(started, []);
+  assert.equal(existsSync(dir), false);
 });
 
 // Rule (send-preflight.ts createHostProviderExecutionCheck: the Host has no provider group assignment, so
@@ -6221,7 +6314,7 @@ test('auto-resume exit 1: the resumed turn answers the input and ends its stream
 
 test('auto-resume exit 2: interruptions until the budget is spent end the stream on the last error, written once', async t => {
   const r = await resumeHarness(t);
-  for (let sent = 2; sent < 20; sent += 1) {
+  for (let sent = 2; sent < INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS * 2 + 2; sent += 1) {
     await r.interrupt({ reason: 'codex_reconnect_stalled', message: 'Model reconnect timed out.', isTerminal: true });
     if (r.response.writableEnded) break;
     await r.backoff(sent);
@@ -6246,7 +6339,7 @@ test('auto-resume exit 2: interruptions until the budget is spent end the stream
 test('auto-resume budget: a person\'s message after a spent budget is resumed again', async t => {
   const r = await resumeHarness(t);
   let sent = 2;
-  for (; sent < 20; sent += 1) {
+  for (; sent < INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS * 2 + 2; sent += 1) {
     await r.interrupt();
     if (r.response.writableEnded) break;
     await r.backoff(sent);
@@ -7522,6 +7615,7 @@ for (const held of [true, false]) {
 const taskListUpdate = r => {
   const taskRestore = createHostTaskRestore({ getOwner: () => getDbClient(), publish: event => r.h.events.push(event) });
   return lockSessionRoute(createHostSessionUpdate({
+    isBusyForArchive: () => false,
     restoreTaskToActive: taskRestore.restoreTaskToActive,
     persistSessionFields: (...args) => r.selection.persistSessionFields(...args),
     publish: event => r.h.events.push(event),
@@ -9807,6 +9901,31 @@ test('silent stop: with the continuation switched off in the profile, the turn e
   assert.deepEqual(r.rows('error'), []);
   assert.deepEqual(r.turnEnds(), [doneAt]);
   assert.equal(r.session.continuationClaim, null, 'the claim is released');
+});
+
+// #13806 regression (unit): the real queue and /api/chat must settle even when
+// the first of two subscribers throws. Existing settle cases have no failing
+// listener. node:test fails this test on any unhandled rejection.
+test('silent stop: a throwing subscriber cannot block the next subscriber or the input receipt', async t => {
+  const r = await silentStopHarness(t, { disabled: true });
+  const notifications = [];
+  const offFirst = r.h.queue.onSilentStopSettled('s', () => {
+    throw new Error('fixture silent-stop subscriber failure');
+  });
+  const offSecond = r.h.queue.onSilentStopSettled('s', (id, reason) => notifications.push([id, reason]));
+  try {
+    await r.turn('half done');
+    await r.decide();
+    await r.ended();
+
+    assert.deepEqual(notifications, [['s', 'skip']]);
+    assert.deepEqual(r.streamed().filter(event => event.type === 'input_receipt')
+      .map(({ sessionId, clientId, status }) => ({ sessionId, clientId, status })),
+      [{ sessionId: 's', clientId: 'a', status: 'recorded' }]);
+  } finally {
+    offSecond();
+    offFirst();
+  }
 });
 
 test('silent stop: a resumed turn that stops silently continues too; the stream of the input it resumed ends with it', async t => {

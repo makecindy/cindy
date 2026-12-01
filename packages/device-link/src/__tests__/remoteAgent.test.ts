@@ -443,7 +443,7 @@ describe('remote agent channel', () => {
   it.each([
     ['TURN_DISPATCH_REJECTED', undefined],
     ['TURN_DISPATCH_REJECTED', 'future-diagnostic'],
-    ['AGENT_ERROR', 'acp-inline-images-too-large'],
+    ['AGENT_ERROR', 'acp-image-prompt-too-large'],
   ])('ignores unrecognized dispatch metadata for %s (%s)', (code, dispatchDiagnostic) => {
     expect(parseRemoteAgentStreamItem(JSON.stringify({
       t: 'result', callId: otherId, ok: false,

@@ -80,8 +80,10 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     deps.store().save(cards);
   }
 
-  /** Turn ends of tasks whose card is still being posted, noted in order once the card is saved. */
-  const posting = new Map<string, Array<[BotGroupLaneTerminal, boolean]>>();
+  /** Turn ends of the card's task or its opener, noted once the card is saved. */
+  type PendingCard = { openerTaskId: string; turns: Array<[BotGroupLaneTerminal, boolean]>; answers: BotGroupLaneTerminal[] };
+  const posting = new Map<string, PendingCard>();
+  const isRecent = (card: ChatLiveTaskCardRecord) => Date.now() - card.createdAt <= FOLLOW_MS;
 
   /**
    * Posts the card of a task just opened from a group request. `quote` is that request, when it can
@@ -97,8 +99,9 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     if (!deps.current()) return;
     const view: BotGroupLiveTaskView = { taskId: card.taskId, deviceId: card.deviceId ?? deps.deviceId() ?? null, title: card.title,
       state: 'running', requesterName: card.requesterName, botName: card.botName };
-    const ended = posting.get(card.taskId) ?? [];
-    posting.set(card.taskId, ended);
+    const pending: PendingCard = { openerTaskId: card.openerTaskId, turns: [], answers: [] };
+    posting.set(card.taskId, pending);
+    let saved = false;
     try {
       const quote = await card.quote.catch(() => undefined);
       const body = { operationId: `task-card:${card.executionId}:${card.taskId}`.slice(0, 160),
@@ -119,13 +122,15 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
       cards[posted.id] = { ...view, roomId: card.roomId, botId: card.botId, threadRootId: card.threadRootId, requesterId: card.requesterId,
         openerTaskId: card.openerTaskId, ...(quote ? { quote } : {}), revision: posted.revision ?? 1, createdAt: Date.now() };
       deps.store().save(cards);
+      saved = true;
       deps.changed(card.roomId);
     } catch (error) {
       warn('Group task card could not be posted')(error);
     } finally {
       // A fast task can end its first turn before its card is saved (an end arriving now still joins the list).
-      for (const [terminal, fromThread] of ended) await noteTurn(terminal, fromThread, true).catch(warn('Group task card turn could not be noted'));
-      if (posting.get(card.taskId) === ended) posting.delete(card.taskId);
+      for (const [terminal, fromThread] of pending.turns) await noteTurn(terminal, fromThread, true).catch(warn('Group task card turn could not be noted'));
+      if (posting.get(card.taskId) === pending) posting.delete(card.taskId);
+      if (saved) for (const terminal of pending.answers) await noteAnswer(terminal).catch(warn('Group task answer could not be noted'));
     }
   }
 
@@ -149,7 +154,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     if (!deps.current() || !terminal.sessionId) return;
     if (!replay) await noteAnswer(terminal);
     const waiting = replay ? undefined : posting.get(terminal.sessionId);
-    if (waiting) { waiting.push([{ ...terminal }, fromThread]); return; }
+    if (waiting) { waiting.turns.push([{ ...terminal }, fromThread]); return; }
     const cards = Object.entries(deps.store().read()).filter(([, card]) => card.taskId === terminal.sessionId && mine(card));
     if (!cards.length) return;
     const text = await replyOf(terminal);
@@ -172,12 +177,21 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
    * the group hears of the result, where the request was. Saying nothing for the group posts nothing.
    */
   async function noteAnswer(terminal: BotGroupLaneTerminal) {
-    const cards = Object.entries(deps.store().read()).filter(([, card]) => card.openerTaskId === terminal.sessionId && mine(card));
     const turn = turnOf(terminal);
-    if (!cards.length || !turn || !terminal.activeInputClientId) return;
+    if (!turn || !terminal.activeInputClientId) return;
+    const forOpener = () => Object.entries(deps.store().read()).filter(([, card]) => card.openerTaskId === terminal.sessionId && mine(card));
+    const cards = forOpener();
+    const hasPending = [...posting.values()].some(card => card.openerTaskId === terminal.sessionId);
+    if (!cards.length && !hasPending) return;
     const sender = await deps.inputSender(terminal.sessionId, terminal.activeInputClientId).catch(() => null);
-    const answered = cards.filter(([, card]) => card.taskId === sender);
-    if (!answered.length) return;
+    if (!sender || !deps.current()) return;
+    // The card may have arrived while the sender lookup was in flight.
+    const answered = (hasPending ? forOpener() : cards).filter(([, card]) => card.taskId === sender);
+    if (!answered.length) {
+      const pending = posting.get(sender);
+      if (pending?.openerTaskId === terminal.sessionId) pending.answers.push({ ...terminal });
+      return;
+    }
     const text = await replyOf(terminal);
     if (!text) return;
     for (const [messageId] of answered) update(messageId, card => {
@@ -244,7 +258,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     try {
       for (const [messageId, card] of Object.entries(deps.store().read())) {
         if (!deps.current()) return;
-        if (Date.now() - card.createdAt > FOLLOW_MS) { update(messageId, () => null); continue; }
+        if (!isRecent(card)) { update(messageId, () => null); continue; }
         if (!mine(card) || !all && !followed(card)) continue;
         await postOutbox(messageId);
         const task = await deps.readTask(card.taskId).catch(() => undefined);
@@ -284,6 +298,14 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
 
   return {
     post, noteTurn, sync, update,
+    hasFollowedCards(): boolean {
+      return deps.current() && Object.values(deps.store().read()).some(card => mine(card) && isRecent(card));
+    },
+    /** The task can return a result to its own opener without inheriting a group lease. */
+    isTaskCardOpener(taskId: string, openerTaskId: string): boolean {
+      return deps.current() && (posting.get(taskId)?.openerTaskId === openerTaskId ||
+        Object.values(deps.store().read()).some(card => card.taskId === taskId && card.openerTaskId === openerTaskId && mine(card) && isRecent(card)));
+    },
     /** The card a Thread hangs under, when this computer runs its task. */
     ofThread(roomId: string, rootId: string): ChatLiveTaskCardRecord | null {
       const card = deps.store().read()[rootId];

@@ -8,6 +8,7 @@ import {
   type GhostManifest,
   type InstalledGhost,
 } from '../../../shared/ghost.js';
+import { evaluateGhostInstallConsent } from '../../../shared/ghostInstallConsent.js';
 import {
   abortAllGhostInstallConsentPrompts,
   assertGhostInstallConsent,
@@ -93,6 +94,96 @@ it('uses the installed Host declarations without re-confirming the same version'
   const decision = await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin: 'local-file' }, old, next, reviewedDigest);
   expect(prompt).not.toHaveBeenCalled();
   expect(decision.mode).toBe('unprompted');
+});
+
+// Unit: the install preview uses real permission projection. Mixed declarations
+// catch silent omissions among the fixed risks and blanket warnings on read-only capabilities.
+it('shows only the fixed grants that allow serious actions in a mixed install', () => {
+  const next: GhostManifest = {
+    ...manifest(['api.weather.test']),
+    fs: true,
+    liveScreen: true,
+    node: { entry: 'worker.js', protocol: 'json-rpc-stdio', lifecycle: 'resident', entries: ['engine.js'] },
+    harnesses: [{ id: 'engine', name: 'Engine', protocol: 'acp', entry: 'engine.js' }],
+    browserExtension: {
+      protocol: 'cindy-browser-extension/3', extensionIds: ['a'.repeat(32)], pageControl: true,
+      nativeHost: { name: 'com.example.app', binary: 'native-host' },
+    },
+    agent: {
+      tasks: true, targets: true, background: true, companions: true,
+      hostTools: ['terminal', 'ssh', 'files', 'computer', 'browser', 'control', 'settings', 'scheduler', 'history', 'handoff'],
+    },
+    tools: [{ name: 'inspect', description: 'Inspect weather', approval: 'auto' }],
+    mail: true, mailReader: { tool: 'inspect', hosts: ['api.weather.test'], markRead: true },
+    subscribe: { topics: ['message', 'tool-execution'], hooks: [
+      'will-start-task', 'will-start-turn', 'will-model-request', 'will-schedule-run', 'will-routine-run', 'will-user-message',
+      'will-assistant-message', 'will-tool-call', 'did-tool-result',
+    ] },
+    systemPrompt: [{ id: 'style', scope: 'selected-task', order: 1, text: 'Keep headings short.' }],
+  };
+  expect(evaluateGhostInstallConsent(null, next)?.risks?.map(risk => risk.permission.key).sort()).toEqual([
+    'agent:host-tools:browser', 'agent:host-tools:computer', 'agent:host-tools:control', 'agent:host-tools:files',
+    'agent:host-tools:scheduler', 'agent:host-tools:settings', 'agent:host-tools:ssh', 'agent:host-tools:terminal',
+    'browser-extension', 'browser-native-host:com.example.app', 'harnesses', 'node:execute', 'node:resident',
+  ]);
+});
+
+// Unit: plugin-owned task creation has a write-capable permission override even without target dispatch.
+it('warns about plugin-selected full access on task creation when the host has no plugin task settings', () => {
+  const next: GhostManifest = { ...manifest(['api.weather.test']), agent: { tasks: true }, showTaskPreferences: false };
+  expect(evaluateGhostInstallConsent(null, next)?.risks).toMatchObject([
+    { permission: { key: 'agent:tasks' }, consequence: 'unrestrictedTasks' },
+  ]);
+  expect(evaluateGhostInstallConsent(null, { ...next, showTaskPreferences: true })?.risks ?? []).toEqual([]);
+});
+
+it('includes verified UI presentation only in the confirmation request', async () => {
+  const next: GhostManifest = { ...manifest(['api.weather.test']), description: 'Insert saved prompts into a draft.', mcpApps: {
+    ui: { resources: [{ uri: 'ui://append', file: 'append.html' }], tools: {} },
+    host: { views: [{ id: 'append', title: 'Append', resourceUri: 'ui://append', scope: 'task' }],
+      contributions: [{ id: 'append', title: 'Append', position: 'composer.header', composerAction: 'inline', view: 'append' }],
+      capabilities: ['draft'] },
+  } };
+  const prompt = vi.fn<GhostInstallConsentPrompt>(async () => true);
+  const decision = await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin: 'local-file' }, null, next, reviewedDigest);
+  expect(prompt.mock.calls[0][0].facts.summary).toBe('Insert saved prompts into a draft.');
+  expect(prompt.mock.calls[0][0].facts.uiPresentation?.next).toEqual({
+    conversationPage: false, inlineButtons: [{ id: 'append', position: 'composer.header' }], backingViews: ['append'],
+  });
+  expect(() => assertGhostInstallConsent(decision, null, next, reviewedDigest)).not.toThrow();
+});
+
+it('describes the new version and distinguishes retained risk from new grants', async () => {
+  const node = { entry: 'worker.js', protocol: 'json-rpc-stdio' as const };
+  const before: GhostManifest = { ...manifest(['api.weather.test']), fs: true, node };
+  const next: GhostManifest = { ...before, version: '2.0.0', releaseNotes: 'Starts the helper in the background.',
+    node: { ...node, lifecycle: 'resident' } };
+  const prompt = vi.fn<GhostInstallConsentPrompt>(async () => true);
+  await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin: 'local-file' }, installed(before), next, reviewedDigest);
+  const facts = prompt.mock.calls[0][0].facts;
+  expect(facts.summary).toBe('Starts the helper in the background.');
+  expect(facts.risks).toMatchObject([
+    { permission: { key: 'node:resident' }, consequence: 'residentProgram' },
+    { permission: { key: 'node:execute' }, consequence: 'localProgram', retained: true },
+  ]);
+  expect(facts.kind === 'update' && facts.added.map(item => item.key)).toEqual(['node:resident']);
+});
+
+// Unit: adding a binding extends the consequence of an existing native grant.
+it('surfaces a newly shared credential with the native program warning on update', () => {
+  const before: GhostManifest = { ...manifest(['api.weather.test']), node: { entry: 'worker.js', protocol: 'json-rpc-stdio' } };
+  const next: GhostManifest = { ...before, version: '2.0.0', node: {
+    ...before.node!, secretBindings: [{ key: 'service_key', label: 'Service key', methods: ['render'] }],
+  } };
+  const facts = evaluateGhostInstallConsent(installed(before), next);
+  expect(facts?.risks).toEqual([
+    expect.objectContaining({
+      permission: expect.objectContaining({ key: 'node:execute' }),
+      consequence: 'localProgram',
+      credentialNames: ['Service key'],
+    }),
+  ]);
+  expect(facts?.risks?.[0]?.retained).toBeUndefined();
 });
 
 it('keeps unsupported Host UI capabilities inert while projecting installed resources', () => {

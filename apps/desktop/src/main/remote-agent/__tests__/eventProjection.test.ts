@@ -329,7 +329,9 @@ describe('remote file references on the task computer', () => {
 
   // 远程供应商(尤其 macOS 宿主)的影子目录含空格(Library/Application Support/...)，模型输出
   // 未编码空格的 `[文件名](file:///...)`、`<file:///...>` 或裸 `file:///...` 时，旧逻辑在空格处
-  // 截断 URL 导致影子路径原样露出且 Markdown 链接失效。tier：unit(内存与临时目录)。
+  // 截断 URL 导致影子路径原样露出且 Markdown 链接失效。插件引擎(Antigravity)还会把绝对路径直接接在
+  // `file:///` 后，写成 `file:////Users/...`，旧逻辑把多出的斜杠当成路径的一部分而漏掉还原。
+  // tier：unit(内存与临时目录)。
   describe.each([['完整回复', true], ['逐字流式', false]])('file:// links with bare spaces (%s)', (_delivery, final) => it.each([
     ['macOS 影子目录', '/Users/agent/Library/Application Support/Cindy/remote-agent/workspaces/run-1/fs/workspace'],
     ['Windows 影子目录', 'C:\\Users\\Agent Name\\Cindy\\workspaces\\run-1\\fs\\workspace'],
@@ -339,6 +341,7 @@ describe('remote file references on the task computer', () => {
     const native = virtual.startsWith('C:') ? path.win32 : path.posix;
     const prefix = 'file://' + (virtual.startsWith('C:') ? '/' : '');
     const spell = (rel: string) => prefix + native.join(virtual, ...rel.split('/')).replace(/\\/g, '/');
+    const extraSlash = (rel: string) => spell(rel).replace(/^file:\/\//, 'file:///');
     const fileA = path.join(real, 'Client', 'CursorSystem_InputMode.cs');
     const fileB = path.join(real, 'Client', 'Gamepad (1).cs');
     fs.mkdirSync(path.dirname(fileA), { recursive: true });
@@ -351,6 +354,7 @@ describe('remote file references on the task computer', () => {
       `1. M1 ([CursorSystem_InputMode.cs](${spell('Client/CursorSystem_InputMode.cs')})、[Gamepad (1).cs](${spell('Client/Gamepad (1).cs')}#L10-L20))`,
       `标题：[双引号](${spell('Client/CursorSystem_InputMode.cs')} "章节)说明")、[单引号](${spell('Client/CursorSystem_InputMode.cs')} '章节)说明')、[括号](${spell('Client/CursorSystem_InputMode.cs')} (报告标题))、[空白]( ${spell('Client/CursorSystem_InputMode.cs')} )`,
       `尖括号：[A](<${spell('Client/CursorSystem_InputMode.cs')}#L3>)`,
+      `多一个斜杠：[A](${extraSlash('Client/CursorSystem_InputMode.cs')})、${extraSlash('Client/CursorSystem_InputMode.cs')}`,
       `裸链接：${spell('Client/CursorSystem_InputMode.cs')}，保持：[原样](${unmapped})`,
     ].join('\n');
     const output = await eventsFrom(controller, final ? [
@@ -363,6 +367,7 @@ describe('remote file references on the task computer', () => {
       `1. M1 ([CursorSystem_InputMode.cs](${encodeLink(fileA)})、[Gamepad (1).cs](${encodeLink(fileB, '#L10-L20')}))`,
       `标题：[双引号](${encodeLink(fileA)} "章节)说明")、[单引号](${encodeLink(fileA)} '章节)说明')、[括号](${encodeLink(fileA)} (报告标题))、[空白]( ${encodeLink(fileA)} )`,
       `尖括号：[A](<${pathToFileURL(fileA).href}#L3>)`,
+      `多一个斜杠：[A](${encodeLink(fileA)})、${pathToFileURL(fileA).href}`,
       `裸链接：${pathToFileURL(fileA).href}，保持：[原样](${unmapped})`,
     ].join('\n'));
     expect(fs.readFileSync(fileURLToPath(encodeLink(fileA)), 'utf8')).toBe('input-mode');

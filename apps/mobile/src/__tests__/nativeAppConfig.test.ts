@@ -27,6 +27,7 @@ const managedEnvKeys = [
   'CINDY_USE_LOCAL_REGION_CONFIG',
   'CINDY_SELF_HOST_REGIONS_FILE',
   'CINDY_MOBILE_OTA_NATIVE',
+  'CINDY_MOBILE_CARPLAY',
   'CINDY_MOBILE_UPDATES_URL',
 ];
 let previousEnv: Record<string, string | undefined>;
@@ -584,6 +585,29 @@ describe('mobile native app config', () => {
       // SDK 58 generates UIScene support by default; the old opt-in was removed.
       expect(properties?.[1]?.ios?.enableSceneSupport).toBeUndefined();
     }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：解析真实 app.config.js，确认普通构建的 resolved Expo
+  //   config 不含 CarPlay config plugin，而显式 CarPlay 构建才注册它。
+  // - Bug／规则依据：PR #14088 review P1；config plugin 会进入 iOS / Android
+  //   runtime fingerprint，即使插件收到 enabled: false 也会污染普通构建。
+  // - 现有覆盖缺口：此前没有断言 CarPlay 插件是否从 resolved config 完全剥离。
+  // - 最小失败输入：未设置 CINDY_MOBILE_CARPLAY 的普通构建仍包含 with-carplay。
+  // - tier：unit；不启动原生工程，只验证生产配置入口的 resolved plugin 列表。
+  it('keeps the CarPlay config plugin out of ordinary resolved configs', () => {
+    const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
+    const ordinary = buildConfig();
+    expect(ordinary.plugins).not.toContainEqual(
+      expect.arrayContaining(['./plugins/with-carplay']),
+    );
+
+    process.env.CINDY_MOBILE_CARPLAY = '1';
+    const carPlay = buildConfig();
+    expect(carPlay.plugins).toContainEqual([
+      './plugins/with-carplay',
+      { enabled: true },
+    ]);
   });
 
   it('keeps audio capture foreground-only in native builds', () => {

@@ -59,8 +59,8 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_START_TIMEOUT_MS = 10_000;
 /** 停止后先给进程自行收尾的窗口；到点再 SIGKILL。 */
 const PROCESS_STOP_GRACE_MS = 2_000;
-/** 原位更新绝不能无限等退出；给 SIGKILL 的 exit 事件留一个小缓冲。 */
-const PROCESS_STOP_WAIT_TIMEOUT_MS = PROCESS_STOP_GRACE_MS + 500;
+/** 原位更新绝不能无限等退出；给 SIGKILL 的 exit 事件留足缓冲，避免高负载下误判超时。 */
+const PROCESS_STOP_WAIT_TIMEOUT_MS = PROCESS_STOP_GRACE_MS + 1_000;
 /**
  * 启动失败重试(2026-07-24):Windows 上杀软实时扫描刚写入的 .vite 产物 /
  * 刚更新的 app.asar 时,子进程读引导入口会瞬时 ACCESS_DENIED(表现为
@@ -198,6 +198,8 @@ export interface GhostNodeRuntimeBrokerDeps {
     inheritEnv?: boolean,
   ) => NodeWorkerProcess;
   sendToGhost?: (ghostId: string, payload: GhostPipeEventPush) => void;
+  /** Optional host activity timestamp hook for idle-time update cooldowns. */
+  onActivity?(ghostId: string): void;
   now?: () => number;
   /** 测试注入；生产诊断时钟与业务计时分离。 */
   diagnosticNow?: () => number;
@@ -619,6 +621,27 @@ export class GhostNodeRuntimeBroker {
     return 'off';
   }
 
+  isRunningInstall(ghost: InstalledGhost): boolean {
+    for (const { ghost: loaded, startupPhase, stoppingStartedAt } of this.workers.values()) {
+      if (!startupPhase && stoppingStartedAt === undefined &&
+          GhostNodeRuntimeBroker.instanceId(loaded) === GhostNodeRuntimeBroker.instanceId(ghost) &&
+          loaded.approval.state === 'approved' && ghost.approval.state === 'approved' &&
+          loaded.approval.revision === ghost.approval.revision) return true;
+    }
+    return false;
+  }
+
+  /** Whether any Node worker of this plugin currently has in-flight RPCs or autonomous host/network requests. */
+  hasPendingRequestsFor(ghostId: string): boolean {
+    for (const entry of this.workers.values()) {
+      if (GhostNodeRuntimeBroker.instanceId(entry.ghost) !== ghostId) continue;
+      if (entry.pending.size > 0 || entry.hostToolRequests > 0 || entry.networkRequests > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** resident 档在插件启用/启动时调用；按需档保持零进程。常驻只覆盖主入口。
    *  同时也是 stop() 的对称点:上层完成更新/重启后调用此方法,清除停止标记。 */
   async startResident(ghost: InstalledGhost): Promise<void> {
@@ -643,7 +666,12 @@ export class GhostNodeRuntimeBroker {
   }
 
   /** main.js 的 node-request 入口。 */
-  async handleRequest(ghostId: string, payload: unknown): Promise<GhostPipeNodeResult> {
+  async handleRequest(
+    ghostId: string,
+    payload: unknown,
+    options?: { recordActivity?: boolean },
+  ): Promise<GhostPipeNodeResult> {
+    const recordActivity = options?.recordActivity !== false;
     const ghost = this.deps.getGhost(ghostId);
     if (!ghost?.enabled || !ghost.manifest.node) {
       return errorResult('PERMISSION_DENIED', '插件未申请本地 Node 权限，或当前未启用');
@@ -912,6 +940,7 @@ export class GhostNodeRuntimeBroker {
           if (v) entry.exposedSecretValues.add(v);
         }
       }
+      if (recordActivity) this.deps.onActivity?.(ghostId);
       const pendingResult = this.sendRpc(
         entry,
         request.method,
@@ -941,6 +970,7 @@ export class GhostNodeRuntimeBroker {
       }
       return errorResult('INTERNAL', error instanceof Error ? error.message : String(error));
     } finally {
+      if (recordActivity) this.deps.onActivity?.(ghostId);
       clearHostSecrets(hostSecrets);
       this.scheduleIdleStop(entry);
     }
@@ -990,6 +1020,7 @@ export class GhostNodeRuntimeBroker {
   }
 
   private async handleNetworkRequest(entry: WorkerEntry, message: Extract<GhostNodeChildToHostMessage, { type: 'network-request' }>) {
+    const ghostId = GhostNodeRuntimeBroker.instanceId(entry.ghost);
     let acquired = false;
     try {
       if (!this.workerHostCurrent(entry) || !this.deps.networkRequest) throw new Error('NODE_HOST_UNAVAILABLE');
@@ -997,7 +1028,8 @@ export class GhostNodeRuntimeBroker {
       this.clearIdleTimer(entry);
       entry.networkRequests += 1;
       acquired = true;
-      const result = await this.deps.networkRequest(GhostNodeRuntimeBroker.instanceId(entry.ghost), { ...message.request, callId: undefined });
+      this.deps.onActivity?.(ghostId);
+      const result = await this.deps.networkRequest(ghostId, { ...message.request, callId: undefined });
       if (!this.workerHostCurrent(entry)) throw new Error('NODE_HOST_UNAVAILABLE');
       this.replyToWorker(entry, { type: 'node-host-result', reqId: message.reqId, ok: true, result });
     } catch {
@@ -1005,6 +1037,7 @@ export class GhostNodeRuntimeBroker {
     } finally {
       if (acquired) {
         entry.networkRequests -= 1;
+        this.deps.onActivity?.(ghostId);
         this.scheduleIdleStop(entry);
       }
     }
@@ -1016,6 +1049,7 @@ export class GhostNodeRuntimeBroker {
     const denied = { isError: true, content: [{ type: 'text', text: '{"ok":false,"errorCode":"PERMISSION_DENIED"}' }] };
     this.clearIdleTimer(entry);
     entry.hostToolRequests += 1;
+    this.deps.onActivity?.(id);
     try {
       const result = current() && this.deps.hostToolRequest ? await this.deps.hostToolRequest(id, message, current) : denied;
       this.replyToWorker(entry, { type: 'node-host-result', reqId: message.reqId, ok: true, result: current() ? result : denied });
@@ -1023,6 +1057,7 @@ export class GhostNodeRuntimeBroker {
       this.replyToWorker(entry, { type: 'node-host-result', reqId: message.reqId, ok: true, result: denied });
     } finally {
       entry.hostToolRequests -= 1;
+      this.deps.onActivity?.(id);
       this.scheduleIdleStop(entry);
     }
   }

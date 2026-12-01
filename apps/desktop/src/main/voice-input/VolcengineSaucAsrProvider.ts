@@ -303,14 +303,23 @@ export class VolcengineSaucAsrProvider implements AsrProvider {
         this.connected = true;
         this.started = true;
         const readyAt = performance.now();
-        log.debug('connected', {
+        const totalMs = Math.round(readyAt - openStartedAt);
+        const timingSummary = {
           connectionMs: Math.round(connectionResolvedAt - openStartedAt),
           proxyResolveMs: Math.round(dialStartedAt - connectionResolvedAt),
           socketOpenMs: socketOpenedAt ? Math.round(socketOpenedAt - dialStartedAt) : undefined,
           firstResponseMs: socketOpenedAt ? Math.round(readyAt - socketOpenedAt) : undefined,
-          totalMs: Math.round(readyAt - openStartedAt),
-          transport: { viaProxy: Boolean(agent), ...handshakeTiming.snapshot() },
-        });
+          totalMs,
+          viaProxy: Boolean(agent),
+        };
+        if (totalMs >= 1_000) {
+          log.info('volcengine sauc slow connect breakdown', timingSummary);
+        } else {
+          log.debug('connected', {
+            ...timingSummary,
+            transport: { viaProxy: Boolean(agent), ...handshakeTiming.snapshot() },
+          });
+        }
         this.callback({ type: 'connected', at: Date.now() });
         resolve();
       };

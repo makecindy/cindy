@@ -34,6 +34,7 @@ import { createPortal } from 'react-dom';
 import { Copy, Download, FileText, Folder, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
+import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { cn, basename } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -122,7 +123,9 @@ export function ToolPayloadLightbox({
   const [isVisible, setIsVisible] = useState(false);
   const [draftText, setDraftText] = useState(() => (payload.kind === 'text' ? payload.text : ''));
   const isClosingRef = useRef(false);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  useLightboxLayerPresence();
   const isEditingText = payload.kind === 'text' && textEdit !== undefined;
   const diffFiles = payload.kind === 'diff' ? payload.files : [];
   const singleDiffFile = diffFiles.length === 1 ? diffFiles[0] : null;
@@ -189,7 +192,12 @@ export function ToolPayloadLightbox({
   // Esc key
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') handleClose();
+      if (e.key !== 'Escape' || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return;
+      const overlay = overlayRef.current;
+      if (overlay && isLightboxCovered(overlay)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      handleClose();
     };
     document.addEventListener('keydown', handler);
     return () => document.removeEventListener('keydown', handler);
@@ -283,7 +291,9 @@ export function ToolPayloadLightbox({
 
   const overlay = (
     <div
+      ref={overlayRef}
       data-tool-payload-lightbox-overlay
+      data-lightbox-layer
       style={{
         position: 'fixed',
         inset: 0,

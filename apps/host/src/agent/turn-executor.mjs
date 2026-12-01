@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { getActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
 import { createMakerSteerTransaction } from '../../../desktop/src/main/maker-ipc/makerSteerTransaction.ts';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION } from '../../../desktop/src/main/maker-ipc/autoReviewUserIntent.ts';
@@ -13,7 +14,7 @@ import { createWireNoteMemory } from '../../../desktop/src/main/maker-ipc/wireNo
 import { createLogger } from '../../../desktop/src/main/logger.ts';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { DEFAULT_CLASSICAL_REPLY_STYLE } from '@cindy/maker-shared/classical-reply';
-import { assertHostTaskExecutionSupported, prepareHostUserMessage } from './send-preflight.ts';
+import { assertHostTaskExecutionSupported as assertSupported, prepareHostUserMessage } from './send-preflight.ts';
 import { createHostLearnInvocationCapture } from './learn-capture.ts';
 import { createHostEventPersistence } from './event-persistence.ts';
 import { createHostContextRecovery } from './context-recovery.ts';
@@ -55,6 +56,7 @@ import { isForegroundRunningStatus, noteAutoResumeProgress, noteForegroundTurnSt
   settleAutoResumeAttemptOnTerminalError } from '../../../desktop/src/main/maker-ipc/sessionEventAutoResumeSteps.ts';
 import { applySessionRuntimeOverrideForStart } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.ts';
 import { isSuccessfulAssistantReplyDoneData } from '../../../desktop/src/main/cindy-brain/assistantReplyHook.ts';
+import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic } from '../../../desktop/src/main/maker-ipc/botGroupRuntimeFailure.ts';
 
 const makerKind = kind => kind === 'cc' ? 'claude-code' : kind;
 const dbKind = kind => kind === 'claude-code' ? 'cc' : kind;
@@ -87,6 +89,9 @@ export function createTurnExecutor(deps) {
   const bindings = new Map();
   const wireNotes = createWireNoteMemory();
   const log = createLogger('host-input');
+  const assertHostTaskExecutionSupported = (facts, id = facts.id) =>
+    assertSupported(facts, Boolean(deps.getOrca?.()),
+      facts.companionReady === true || deps.assertGroupLaneAdmission?.(id, facts) === true);
   // Context recovery of a terminal error (context-recovery.ts); without a recovery factory the
   // listener behaves as before.
   const recovery = deps.getRecoveryRollover ? createHostContextRecovery({ getRollover: deps.getRecoveryRollover,
@@ -142,6 +147,7 @@ export function createTurnExecutor(deps) {
     if (!history) {
       history = createHostEventPersistence({ getOwner: deps.getOwner, isCurrent: deps.isCurrent,
         persistMessage: deps.persistMessage, publish: event => deps.hub.publish(event),
+        getOrcaTeam: () => deps.getOrca?.()?.team,
         onPersistenceError: error => {
           const turn = turns.get(id);
           if (turn) turn.persistenceError = errorText(error);
@@ -305,8 +311,18 @@ export function createTurnExecutor(deps) {
           deps.hub.publish({ type: 'input_receipt', sessionId, inputClientId: turn.clientId,
             clientId: turn.clientId, status: 'interrupted' });
         }
+        const failure = event?.data ?? error;
+        const groupClientId = turn.groupInputId ?? (deps.groupCardsActive?.() ? turn.clientId : undefined);
+        const groupHeld = turn.groupInputId && (recoveryOwnsError || turn.groupResumeHeld);
+        const groupTerminal = groupClientId && !groupHeld && !turn.interruptedByShutdown && deps.isCurrent() ? {
+          sessionId, activeInputClientId: groupClientId, outcome: error ? 'error' : 'done',
+          resultText: typeof event?.data?.result === 'string' ? event.data.result : '',
+          resultMessageClientId: consumed,
+          ...(error ? { failureCode: botGroupRuntimeFailureCode(failure),
+            failureDiagnostic: buildBotGroupLocalFailureDiagnostic(failure, 'runtime', sessionId) } : {}),
+        } : undefined;
         deps.onTerminal(sessionId, error ? 'error' : 'done', error, turn.terminalMeta, turn.direct === true,
-          turn.terminalHandedOver === true);
+          turn.terminalHandedOver === true, groupTerminal);
       }
     });
     return turn.settlement;
@@ -357,10 +373,22 @@ export function createTurnExecutor(deps) {
   // hands the coordinator its done and runs the settled-turn hooks. Host-only (/api/chat, chat.mjs): a
   // stream that followed the silent stop ends with the recorded receipt (skipped, or its decision failed);
   // an exhausted one already ended on its banner's error, a stopped one on its interrupted receipt.
+  const silentStopSettled = new EventEmitter();
   function endSilentStopTurn(sessionId, turn, reason) {
     turn.silentStopPending = false;
     if (turn.resumeOf !== undefined) deps.resumeAnswered?.(sessionId, turn.resumeOf);
     void finish(sessionId, turn).then(() => {
+      if (deps.isCurrent()) {
+        // A failing subscriber must not block the other subscribers or the receipt.
+        // If once subscribers are added, use rawListeners() so their wrappers remove themselves.
+        for (const listener of silentStopSettled.listeners('task:' + sessionId)) {
+          try {
+            listener.call(silentStopSettled, sessionId, reason);
+          } catch {
+            log.warn('Silent-stop settlement listener failed');
+          }
+        }
+      }
       // A turn the owner boundary interrupted gets no receipt from here (/api/chat ends on the boundary's).
       if (reason === 'exhausted' || turn.abortRequested || turn.interruptedByShutdown
         || typeof turn.clientId !== 'string' || !deps.isCurrent()) return;
@@ -669,7 +697,10 @@ export function createTurnExecutor(deps) {
       // and a stream that waits for this input follows the resume instead of ending here.
       if (handedOver && event.turnScope !== 'background' && isTerminalTurnErrorEvent(event)) {
         const pending = deps.autoResumePendingOf?.(sessionId, turn.resumeOf ?? turn.clientId);
-        if (pending) fields.autoResumePending = pending;
+        if (pending) {
+          fields.autoResumePending = pending;
+          turn.groupResumeHeld = true;
+        }
       }
       // Recovery claims a turn's terminal error synchronously, after the coordinator has it (above), as on
       // the desktop: its preparation hands it over first, its delivery and terminal stages claim it.
@@ -683,7 +714,17 @@ export function createTurnExecutor(deps) {
         ? { session, event, history, fields, isStopping: deps.isStoppingRuntime(), isGatewayProxyTokenRecovery: gatewayKeyRejected,
           // A recovery that claims the terminal holds its failure; its final failure settles it.
           deferProductTurn: () => { if (productOwner) deps.productTurn.defer(productOwner); },
-          notifyProductTurn: () => { if (productOwner) deps.productTurn.interrupt(sessionId, productOwner); } }
+          notifyProductTurn: () => {
+            if (productOwner) deps.productTurn.interrupt(sessionId, productOwner);
+            if (turn.groupInputId && !turn.interruptedByShutdown && deps.isCurrent()) {
+              void history.drain().then(() => {
+                if (history.hasFailedWrites() || !deps.isCurrent()) return;
+                deps.onGroupRecoveryFailed?.({ sessionId, activeInputClientId: turn.groupInputId, outcome: 'error', resultText: '',
+                  failureCode: botGroupRuntimeFailureCode(event.data),
+                  failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', sessionId) });
+              });
+            }
+          } }
         : null;
       const claim = recoveryTerminal ? recovery.claim(recoveryTerminal) : 'idle';
       if (claim === 'idle') publishAgentEvent(deps.hub, sessionId, event, fields);
@@ -748,7 +789,9 @@ export function createTurnExecutor(deps) {
     deps.assertCurrent();
     const row = await deps.readSession(id);
     deps.assertCurrent();
-    assertHostTaskExecutionSupported(row);
+    assertHostTaskExecutionSupported(row, id);
+    await deps.getOrca?.()?.assertLocalExecution(id, row);
+    deps.assertCurrent();
     deps.assertProviderExecutionSupported?.(id, row.providerId, row.sdkSessionId);
     return row;
   }
@@ -899,14 +942,18 @@ export function createTurnExecutor(deps) {
     statDirectory,
     readSessionWorkingDirFromDb: async id => (await readExecutionSession(id)).workingDir ?? null,
     readSessionWorkingDirState: async id => ({ exists: true, workingDir: (await readExecutionSession(id)).workingDir ?? null }),
-    // Admission above rejects Orca; ordinary tasks must not enter hydration.
-    isOrcaMcpHydrated: () => true,
+    isOrcaMcpHydrated: id => deps.getOrca?.()?.isHydrated(id) ?? true,
     synthesizeOrcaVendorOptionsFromDb: async (id, opts) => {
       assertHostTaskExecutionSupported(opts);
-      await readExecutionSession(id);
-      return false;
+      const row = await readExecutionSession(id);
+      return deps.getOrca?.()?.synthesize(id, opts, row) ?? false;
     },
-    markOrcaRoleIfNeeded: async (_id, orcaRole) => { assertHostTaskExecutionSupported({ orcaRole }); },
+    // The shared send transaction can rebuild a persisted role; only the
+    // Orca creation service may assign a new one.
+    markOrcaRoleIfNeeded: async (id, role) => {
+      if (role && (await readExecutionSession(id)).orcaRole !== role)
+        throwIpcError('PERMISSION_DENIED', 'Task collaboration role changed');
+    },
     buildCreateOptsWithStderr: createSessionStderrOptions(log),
     readSessionExtraDirsFromDb: deps.readSessionExtraDirs ?? (async () => []),
     readSessionWritableDirsFromDb: deps.readSessionWritableDirs ?? (async () => []),
@@ -1164,14 +1211,19 @@ export function createTurnExecutor(deps) {
   // every dispatch, an input's send or a context recovery's replay, opens one.
   function openTurn(sessionId, createOpts, sendOpts, clientId) {
     // Until this turn reserves its own generation, events of the previous one are recognised by theirs.
+    const group = deps.groupInput?.(sessionId);
     const turn = { running: true, terminal: false, dbKind: dbKind(createOpts.agentKind),
-      createOpts, sendOpts, clientId, previousGeneration: turns.get(sessionId)?.generation };
+      createOpts, sendOpts: group?.toolsDisabled ? { ...sendOpts, toolsDisabled: true } : sendOpts,
+      clientId, groupInputId: group?.clientId,
+      previousGeneration: turns.get(sessionId)?.generation };
     turns.set(sessionId, turn);
     const ownerGeneration = getActiveAppSession().generation;
     turn.check = () => {
       if (getActiveAppSession().generation !== ownerGeneration) throw new Error('input runtime owner changed');
       deps.assertCurrent();
+      group?.assertCurrent();
       sendOpts.signal?.throwIfAborted();
+      sendOpts.assertOrcaAuthority?.();
       if (turns.get(sessionId) !== turn) throw new Error('input runtime was replaced');
     };
     return turn;
@@ -1212,6 +1264,7 @@ export function createTurnExecutor(deps) {
   async function sendUnlocked(sessionId, message, createOpts, sendOpts) {
     createOpts = { ...createOpts };
     sendOpts = sendOpts ?? {};
+    if (deps.isStoppingRuntime?.()) throwIpcError('PRECONDITION_FAILED', 'The service is stopping');
     const turn = openTurn(sessionId, createOpts, sendOpts, sendOpts.persistUserMessage?.clientId);
     // An automatic resume continues an earlier input whose stream (/api/chat) still waits for it.
     if (sendOpts.persistUserMessage?.autoResume === true) turn.resumeOf = deps.resumeOriginOf?.(sessionId);
@@ -1308,6 +1361,7 @@ export function createTurnExecutor(deps) {
       readSessionWritableDirsFromDb: transactionDeps.readSessionWritableDirsFromDb,
       ensureRemoteReadyForSessionStart: transactionDeps.ensureRemoteReadyForSessionStart,
       bootstrapSession: transactionDeps.bootstrapSession,
+      bindSession: listen,
       broadcastSessionCreated: transactionDeps.broadcastSessionCreated,
     },
     /** Forgets a task's working-directory recovery at its archive or delete (working-directory.ts). */
@@ -1355,6 +1409,18 @@ export function createTurnExecutor(deps) {
       if (deps.getMaker()?.getSession(session.id) !== session) throw new Error('Host Session was replaced');
       listen(session.id, session);
     },
+    noteSilentStopUserSend(id) {
+      deps.getAutoResume?.()?.silentStopAutoResumeGuard.noteUserSend(id);
+    },
+    onSilentStopSettled(id, listener) {
+      const event = 'task:' + id;
+      silentStopSettled.on(event, listener);
+      return () => silentStopSettled.off(event, listener);
+    },
+    async cancelUndispatchedHostTurn(id) {
+      const turn = turns.get(id);
+      if (turn?.direct && turn.running) await finish(id, turn);
+    },
     async beginHostTurn(id) {
       deps.assertCurrent();
       const session = deps.getMaker()?.getSession(id);
@@ -1376,6 +1442,15 @@ export function createTurnExecutor(deps) {
       })();
       try { await turn.preparing; }
       catch (error) { turn.running = false; throw error; }
+      // A failed Session.send rolls back its reserved generation. Compare our
+      // captured record instead of the Session's live generation after the send.
+      return async () => {
+        if (turns.get(id) !== turn || turn.session !== session || turn.generation !== generation
+          || !turn.running || turn.terminal) return;
+        const live = deps.getMaker()?.getSession(id);
+        if (live && live !== session) return;
+        await finish(id, turn);
+      };
     },
     steer,
     readExecutionSession,
@@ -1455,10 +1530,17 @@ export function createTurnExecutor(deps) {
     isRunning(id) { return turns.get(id)?.running === true; },
     // The turn has its terminal and its rows are still settling: still running for dispatch (isRunning).
     isSettling(id) { const turn = turns.get(id); return turn?.terminal === true && turn.running === true; },
-    isInputRunning(id, clientId) { const turn = turns.get(id); return turn?.clientId === clientId && turn.running; },
+    isInputRunning(id, clientId) {
+      const turn = turns.get(id);
+      return turn?.running && (turn.clientId === clientId || turn.groupInputId === clientId);
+    },
     // Context recovery has claimed this input's terminal error and is rebuilding before its replay:
     // the input is still being answered (the replay carries its client id).
-    isInputRecovering(id, clientId) { return recovery?.replayClientId(id) === clientId; },
+    isInputRecovering(id, clientId) {
+      return recovery?.replayClientId(id) === clientId
+        || (recovery?.isRecovering(id) === true && turns.get(id)?.groupInputId === clientId);
+    },
+    recoveryGroupInputId(id) { return recovery?.isRecovering(id) ? turns.get(id)?.groupInputId : undefined; },
     /** A context recovery of the task is running: part of its turn (input-queue.mjs releaseDesktopHold). */
     isRecovering(id) { return recovery?.isRecovering(id) === true; },
     reconcileIdle(id) {
@@ -1506,20 +1588,24 @@ export function createTurnExecutor(deps) {
       await history.drain();
       await retryHistoryWrites(id, history, turn);
     },
-    async close(id, canRetryPersistence) {
+    async close(id, canRetryPersistence, { deleted = false } = {}) {
       deps.interactions?.detach(id);
       const turn = turns.get(id);
-      await turn?.settlement;
       const history = histories.get(id);
-      await history?.drain();
-      if (history && (history.hasFailedWrites() || (canRetryPersistence && turn?.persistenceError))) {
-        if (!canRetryPersistence?.()) throw new Error(turn?.persistenceError || 'Reply persistence is incomplete');
-        deps.assertCurrent();
-        try { await retryHistoryWrites(id, history, turn); }
-        catch (error) {
-          if (turn) turn.persistenceError = errorText(error);
-          deps.onPersistenceError(id, error);
-          throw error;
+      // 0163 makes a committed deletion the history boundary. Pending or failed
+      // history writes cannot be recovered and must not prevent closing the task.
+      if (!deleted) {
+        await turn?.settlement;
+        await history?.drain();
+        if (history && (history.hasFailedWrites() || (canRetryPersistence && turn?.persistenceError))) {
+          if (!canRetryPersistence?.()) throw new Error(turn?.persistenceError || 'Reply persistence is incomplete');
+          deps.assertCurrent();
+          try { await retryHistoryWrites(id, history, turn); }
+          catch (error) {
+            if (turn) turn.persistenceError = errorText(error);
+            deps.onPersistenceError(id, error);
+            throw error;
+          }
         }
       }
       releaseBinding(id);

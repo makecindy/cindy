@@ -23,20 +23,12 @@ export {
   type CachedPluginEngineModel,
 } from './pluginEngineModelCache.js';
 
-const ANTIGRAVITY_HARNESS_KEY = '_root__cindy-antigravity-acp:agy';
-// Antigravity's relay has a 16 MiB pending-line limit (#13471). Leave room
-// for the JSON-RPC envelope, text and host context outside the image budget.
-const ANTIGRAVITY_INLINE_IMAGE_BUDGET_BYTES = 15 * 1024 * 1024;
-
-const desktopInlineImageBudgetForHarness: NonNullable<AcpAgentDeps['inlineImageBudgetBytesForHarness']> =
-  (key) => key === ANTIGRAVITY_HARNESS_KEY ? ANTIGRAVITY_INLINE_IMAGE_BUDGET_BYTES : undefined;
-
 const desktopVerificationForTask: NonNullable<AcpAgentDeps['verificationForTask']> = (key, sessionId) =>
-  key === ANTIGRAVITY_HARNESS_KEY
+  key === '_root__cindy-antigravity-acp:agy'
     ? async (probe, signal) => (await import('./antigravityVerification.desktop.js')).verifyAntigravityAccount(sessionId, probe, signal)
     : undefined;
 
-export type BuildAcpAgentOpts = Omit<BuildAcpAgentCoreOpts, 'preparePiExtraSpawnConfig' | 'inlineImageBudgetBytesForHarness'> & {
+export type BuildAcpAgentOpts = Omit<BuildAcpAgentCoreOpts, 'preparePiExtraSpawnConfig'> & {
   preparePiExtraSpawnConfig?: BuildAcpAgentCoreOpts['preparePiExtraSpawnConfig'];
 };
 
@@ -47,11 +39,10 @@ export function buildAcpAgent(opts: BuildAcpAgentOpts): AcpAgent {
     preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig
       ?? ((providers, ctx) => getPiExtraSpawnConfig(providers, logger, ctx)),
     verificationForTask: opts.verificationForTask ?? desktopVerificationForTask,
-    inlineImageBudgetBytesForHarness: desktopInlineImageBudgetForHarness,
   });
 }
 
-export type InstallPluginEnginesOpts = Omit<InstallPluginEnginesCoreOpts, 'preparePiExtraSpawnConfig' | 'inlineImageBudgetBytesForHarness'> & {
+export type InstallPluginEnginesOpts = Omit<InstallPluginEnginesCoreOpts, 'preparePiExtraSpawnConfig'> & {
   preparePiExtraSpawnConfig?: InstallPluginEnginesCoreOpts['preparePiExtraSpawnConfig'];
 };
 
@@ -62,6 +53,5 @@ export function installPluginEngines(opts: InstallPluginEnginesOpts): () => void
     preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig
       ?? ((providers, ctx) => getPiExtraSpawnConfig(providers, logger, ctx)),
     verificationForTask: opts.verificationForTask ?? desktopVerificationForTask,
-    inlineImageBudgetBytesForHarness: desktopInlineImageBudgetForHarness,
   });
 }

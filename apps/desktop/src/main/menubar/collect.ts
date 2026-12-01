@@ -710,12 +710,20 @@ export function usageScope(
   const scope = emptyScope(days, devices);
   scope.currency = payload?.totals?.today?.currency;
   if (!payload) return scope;
+  // History covers 90 days here. Daily spend is independent of model-level estimates.
+  const month = new Set(days.slice(-30));
+  const monthAmounts = { recorded: 0, estimated: 0 };
+  for (const row of payload.days ?? []) {
+    if (month.has(row.day)) monthAmounts.recorded += finite(row.money.amount);
+  }
+  scope.monthAmounts = monthAmounts;
   const indexOfDay = new Map(days.map((day, index) => [day, index]));
   const windows: Array<keyof MenubarUsageScopeData['models']> = ['7', '30', '90'];
   const modelRows: Record<string, MenubarModelUsage[]> = { '7': [], '30': [], '90': [] };
   for (const row of payload.modelDaily) {
     const index = indexOfDay.get(row.day);
     if (index === undefined) continue;
+    if (month.has(row.day)) monthAmounts.estimated += finite(row.subscriptionEstimateMoney?.amount);
     const daily = scope.daily[index];
     if (row.agentKind === 'auxiliary') {
       daily.tokens[3] = (daily.tokens[3] ?? 0) + finite(row.tokens);
@@ -725,6 +733,8 @@ export function usageScope(
     const money = finite(row.money?.amount);
     if (harness === 'acp') {
       // Keep the three built-in slots and the existing auxiliary slot stable for older clients.
+      if (row.acpHasEstimate) daily.acpEstimate = (daily.acpEstimate ?? 0) + money;
+      if (row.acpMissingPrice || !row.acpHasEstimate) daily.acpMissingPrice = true;
       daily.tokens[3] ??= 0;
       daily.tokens[4] = (daily.tokens[4] ?? 0) + finite(row.tokens);
     } else {
@@ -984,6 +994,7 @@ export function pluginEngineSource(
     .map((row) => ({
       kind: 'custom',
       label: row.label,
+      ...(row.models !== undefined ? { models: row.models } : {}),
       usedPercent: clampPercent(100 - row.remainingPercent),
       resetsAtMs: row.resetsAt ?? null,
       windowMinutes: 0,

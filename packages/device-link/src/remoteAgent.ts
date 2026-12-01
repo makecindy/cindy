@@ -131,7 +131,7 @@ export interface RemoteAgentErrorInfo {
   /** 原错误类名(仅用于控制端还原 maker-core 的特定错误类型)。 */
   name?: string;
   /** Allowlisted diagnostic for a send rejected before dispatch. */
-  dispatchDiagnostic?: 'acp-inline-images-too-large';
+  dispatchDiagnostic?: 'acp-image-prompt-too-large';
 }
 
 /** 被控端请控制端处理的反向请求。 */
@@ -1035,7 +1035,7 @@ function errorInfo(value: unknown, callResult = false): RemoteAgentErrorInfo {
     code: typeof v.code === 'string' ? v.code.slice(0, 128) : 'INTERNAL',
     message: typeof v.message === 'string' ? v.message.slice(0, MAX_MESSAGE) : '',
     ...(typeof v.name === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(v.name) ? { name: v.name } : {}),
-    ...(callResult && v.code === 'TURN_DISPATCH_REJECTED' && v.dispatchDiagnostic === 'acp-inline-images-too-large'
+    ...(callResult && v.code === 'TURN_DISPATCH_REJECTED' && v.dispatchDiagnostic === 'acp-image-prompt-too-large'
       ? { dispatchDiagnostic: v.dispatchDiagnostic } : {}),
   };
 }

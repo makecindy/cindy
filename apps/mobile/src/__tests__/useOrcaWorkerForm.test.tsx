@@ -4,6 +4,9 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
+import { Alert } from 'react-native';
+import { i18n } from '@/i18n';
+import { buildOrcaEnableOptions } from '@/session/orcaTeam';
 
 const storage = new Map<string, string>();
 vi.mock('@react-native-async-storage/async-storage', () => ({
@@ -54,10 +57,96 @@ function fakeMaker(): MobileMakerTransport {
   } as unknown as MobileMakerTransport;
 }
 
-function ExecutionProbe({ maker, target, enabled = true }: { maker: MobileMakerTransport; target: (id: string) => MobileMakerTransport; enabled?: boolean }) {
-  latest = useOrcaWorkerForm({ maker, executionMakerForDevice: target, executionDevicesEnabled: enabled, prefsScope: 'user-1', active: true, setSheetOpen: () => undefined });
+function ExecutionProbe({ maker, target, enabled = true, active = true }: { maker: MobileMakerTransport; target: (id: string) => MobileMakerTransport; enabled?: boolean; active?: boolean }) {
+  latest = useOrcaWorkerForm({ maker, executionMakerForDevice: target, executionDevicesEnabled: enabled, prefsScope: 'user-1', active, setSheetOpen: () => undefined });
   return null;
 }
+
+// O1 unit: drive the real phone form and existing Full access dialog. The
+// transport receives no reset on cancel, and subsequent creation omits mode.
+it('requires Full access confirmation and keeps the cloud default on submission', async () => {
+  const refresh = Promise.withResolvers<unknown>();
+  let reads = 0;
+  const workerPermissionPreference = vi.fn(async (request?: { kind: 'reset' }) => {
+    if (!request && ++reads > 1) return refresh.promise;
+    return { defaultMode: 'bypassPermissions', override: request ? null : 'auto' };
+  });
+  const maker = {
+    ...fakeMaker(),
+    orca: { ...oldComputer(), workerPermissionPreference, listExecutionDevices: vi.fn(async () => ({ devices: [] })) },
+  } as unknown as MobileMakerTransport;
+  await act(async () => { root.render(<ExecutionProbe maker={maker} target={() => maker} />); await flush(); });
+  expect(latest!.form.permissionMode).toBe('auto');
+  const alert = vi.mocked(Alert.alert);
+  let reset!: Promise<void>;
+  act(() => { reset = latest!.restoreDefaultPermission(); });
+  expect(alert.mock.lastCall?.[2]).toHaveLength(2);
+  await act(async () => { alert.mock.lastCall?.[2]?.[0]?.onPress?.(); await reset; });
+  expect(workerPermissionPreference.mock.calls.filter(([operation]) => operation)).toEqual([]);
+  act(() => { reset = latest!.restoreDefaultPermission(); });
+  await act(async () => { alert.mock.lastCall?.[2]?.[1]?.onPress?.(); await reset; });
+  expect(workerPermissionPreference).toHaveBeenLastCalledWith({ kind: 'reset', confirmedFullAccess: true });
+  expect(latest!.form).toMatchObject({ permissionMode: 'bypassPermissions', followPermissionDefault: true });
+  expect(buildOrcaEnableOptions(latest!.submission)).not.toHaveProperty('workerPermissionMode');
+  // Model picker hides the sheet. Returning to it must not re-save Auto
+  // while the fresh preference query is still in flight.
+  await act(async () => {
+    latest!.modelPicker.openPicker();
+    root.render(<ExecutionProbe maker={maker} target={() => maker} active={false} />);
+  });
+  await act(async () => {
+    latest!.modelPicker.closed();
+    root.render(<ExecutionProbe maker={maker} target={() => maker} />);
+  });
+  expect(reads).toBe(2);
+  expect(latest!.form).toMatchObject({ permissionMode: 'bypassPermissions', followPermissionDefault: true });
+  expect(buildOrcaEnableOptions(latest!.submission)).not.toHaveProperty('workerPermissionMode');
+  await act(async () => refresh.resolve({ defaultMode: 'bypassPermissions', override: null }));
+});
+
+// Capable execution computers recheck the override when clearing it without an upgrade.
+it.each([false, true])('clears an explicit Full access default with execution-side check support %s', async (supported) => {
+  const workerPermissionPreference = vi.fn(async (request?: { kind: 'reset' }) => ({
+    defaultMode: 'bypassPermissions',
+    override: request ? null : 'bypassPermissions',
+    ...(supported ? { canSkipFullAccessConfirmation: true } : {}),
+  }));
+  const maker = {
+    ...fakeMaker(),
+    orca: { ...oldComputer(), workerPermissionPreference, listExecutionDevices: vi.fn(async () => ({ devices: [] })) },
+  } as unknown as MobileMakerTransport;
+  await act(async () => { root.render(<ExecutionProbe maker={maker} target={() => maker} />); await flush(); });
+  vi.mocked(Alert.alert).mockClear();
+  await act(async () => {
+    const reset = latest!.restoreDefaultPermission();
+    // On an older computer, use the confirmation instead of trusting a stale mirror.
+    vi.mocked(Alert.alert).mock.lastCall?.[2]?.[1]?.onPress?.();
+    await reset;
+  });
+  expect(Alert.alert).toHaveBeenCalledTimes(supported ? 0 : 1);
+  expect(workerPermissionPreference).toHaveBeenLastCalledWith({ kind: 'reset', confirmedFullAccess: !supported });
+  expect(latest!.form.followPermissionDefault).toBe(true);
+});
+
+// The real phone form must point to the task computer only for this reason.
+it.each([
+  ['[PRECONDITION_FAILED] worker-prefs-window-unavailable', 'permissionRestoreWindowUnavailable'],
+  ['[PRECONDITION_FAILED] Worker permission preference was not cleared', 'permissionRestoreFailed'],
+] as const)('shows the appropriate recovery step for %s', async (message, key) => {
+  const workerPermissionPreference = vi.fn(async (request?: { kind: 'reset' }) => {
+    if (request) throw new Error(message);
+    return { defaultMode: 'bypassPermissions', override: 'bypassPermissions', canSkipFullAccessConfirmation: true };
+  });
+  const maker = {
+    ...fakeMaker(),
+    orca: { ...oldComputer(), workerPermissionPreference, listExecutionDevices: vi.fn(async () => ({ devices: [] })) },
+  } as unknown as MobileMakerTransport;
+  await act(async () => { root.render(<ExecutionProbe maker={maker} target={() => maker} />); await flush(); });
+  vi.mocked(Alert.alert).mockClear();
+  await act(async () => { await latest!.restoreDefaultPermission(); });
+  expect(Alert.alert).toHaveBeenCalledExactlyOnceWith(i18n.t(`session.collab.${key}`));
+  expect(latest!.form.followPermissionDefault).toBe(false);
+});
 
 // Unit regression: a Worker on B may use C's provider, with model/effort kept
 // as one explicit route. Old execution hosts must retain the local-only form.
@@ -475,6 +564,43 @@ it('never lets a late memory read overwrite a permission the user already chose'
   await act(async () => { await latest!.changePermission('auto'); });
   await act(async () => { await flush(); });
   expect(latest!.form.permissionMode).toBe('auto');
+});
+
+// #13994, unit: the team hook used to suppress host-managed Leads entirely.
+// A completed Worker also catches accidental acknowledgements during read-only navigation.
+it('browses a companion Lead team and opens its Worker without managing it', async () => {
+  const { useSessionOrcaCollab } = await import('@/session/useSessionOrcaCollab');
+  let collab: ReturnType<typeof useSessionOrcaCollab> | null = null;
+  const listWorkers = vi.fn(async () => [{ id: 'w', sessionId: 'worker', status: 'done' }]);
+  const getCollaborationSettings = vi.fn();
+  const acknowledgeDone = vi.fn(async () => undefined);
+  const maker = { ...fakeMaker(), orca: { ...oldComputer(), listWorkers, getCollaborationSettings, acknowledgeDone } } as unknown as MobileMakerTransport;
+  const setSheetView = vi.fn();
+  const openSession = vi.fn();
+  function Host({ browse }: { browse: boolean }) {
+    collab = useSessionOrcaCollab({
+      maker, deviceId: 'dev', sessionId: 'buddy', prefsScope: null,
+      session: { id: 'buddy', source: 'bot', orcaRole: 'lead' } as RemoteSession,
+      enabled: false, browseCompanionTeam: browse, sheetView: 'collab', sheetOpen: true,
+      setSheetView, setSheetOpen: () => undefined, openSession,
+    });
+    return null;
+  }
+  await act(async () => root.render(<Host browse={false} />));
+  expect(collab!.isLead).toBe(false);
+  expect(listWorkers).not.toHaveBeenCalled();
+  setSheetView.mockClear();
+  await act(async () => root.render(<Host browse />));
+  expect(listWorkers).toHaveBeenCalledWith('buddy');
+  expect(collab!.isLead).toBe(true);
+  expect(collab!.eligible).toBe(false);
+  expect(setSheetView).not.toHaveBeenCalled();
+  act(() => collab!.openFromMain());
+  expect(setSheetView).toHaveBeenCalledWith('collab');
+  act(() => collab!.openWorker(collab!.team.workers[0]!));
+  expect(openSession).toHaveBeenCalledWith('worker');
+  expect(acknowledgeDone).not.toHaveBeenCalled();
+  expect(getCollaborationSettings).not.toHaveBeenCalled();
 });
 
 it('opens a Worker on tap and keeps the long-press action menu within three buttons for Android', async () => {
