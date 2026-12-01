@@ -19368,6 +19368,7 @@
         "onFailure": {
           "allow": "평소대로 실행",
           "skip": "이번 실행 건너뛰기",
+          "skip-optimization": "원래 결과 유지",
           "block": "중지하고 실패로 기록"
         }
       },

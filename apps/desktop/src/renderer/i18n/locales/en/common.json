@@ -19456,6 +19456,7 @@
         "onFailure": {
           "allow": "Run as usual",
           "skip": "Skip this run",
+          "skip-optimization": "Keep the original result",
           "block": "Stop and mark as failed"
         }
       },

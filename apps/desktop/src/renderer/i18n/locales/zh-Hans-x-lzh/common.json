@@ -19376,7 +19376,8 @@
         "onFailure": {
           "allow": "照常运行",
           "block": "止之并录为未成",
-          "skip": "略此番"
+          "skip": "略此番",
+          "skip-optimization": "棄改寫，存其原文"
         },
         "onFailureLabel": "法器有失时",
         "source": {

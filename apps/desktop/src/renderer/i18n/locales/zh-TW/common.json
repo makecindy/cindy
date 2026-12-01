@@ -19368,6 +19368,7 @@
         "onFailure": {
           "allow": "照常執行",
           "skip": "跳過這次",
+          "skip-optimization": "放棄改寫，保留原始結果",
           "block": "停止並記為失敗"
         }
       },

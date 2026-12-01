@@ -19456,6 +19456,7 @@
         "onFailure": {
           "allow": "Normal ausführen",
           "skip": "Diese Ausführung überspringen",
+          "skip-optimization": "Originales Ergebnis behalten",
           "block": "Stoppen und als fehlgeschlagen markieren"
         }
       },
