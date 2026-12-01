@@ -61,6 +61,7 @@ function setup(
   const approved = new Set<string>();
   const pending: Array<{ action: ExecutorAction; answer(allowed: boolean): void }> = [];
   const replies: Array<Record<string, unknown>> = [];
+  const warnings = vi.fn();
   const isSecret = (action: ExecutorAction) => action.kind !== 'fetch' && action.kind !== 'exec' && action.path.endsWith('.env');
   const relay = new ExecServerRelay({
     codexPath: 'codex',
@@ -84,12 +85,13 @@ function setup(
       for (const frame of frames) if (frame.kind === 'message' && frame.data) replies.push(JSON.parse(frame.data));
     },
     ...(managed ? { managedSkillOverlays: () => managed.overlays } : {}),
+    log: { warn: warnings },
   });
   relay.handle({ t: 'ws', connId: 'c1', kind: 'open', path: '/ws/exec-server' });
   const send = (message: Record<string, unknown>) =>
     relay.handle({ t: 'ws', connId: 'c1', kind: 'message', data: JSON.stringify(message) });
   const sentIds = () => spawned.lines.map((line) => (JSON.parse(line) as { id?: unknown }).id);
-  return { relay, workspace, pending, replies, send, sentIds };
+  return { relay, workspace, pending, replies, send, sentIds, warnings };
 }
 
 // 测试价值：异步 realpath 后，真实 stdout 入口必须保序、背压，关闭/重连不能收到旧回复，退出不丢尾部。
@@ -396,7 +398,10 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
     context.workspace.setVirtualRoot('/agent/runs/task-1');
     const reply = async (id: number, line: Record<string, unknown>) => {
       spawned.outputs[0].write(JSON.stringify({ id, ...line }) + '\n');
-      await vi.waitFor(() => expect(context.replies.some((item) => item.id === id)).toBe(true));
+      await vi.waitFor(() => expect(
+        context.replies.some((item) => item.id === id),
+        `reply ${id}; received ${JSON.stringify(context.replies.map((item) => item.id))}; warnings ${JSON.stringify(context.warnings.mock.calls)}`,
+      ).toBe(true));
       return context.replies.find((item) => item.id === id)!;
     };
     return { ...context, shadow, project, reply, uri: (agentPath: string) => `file://${agentPath}` };
