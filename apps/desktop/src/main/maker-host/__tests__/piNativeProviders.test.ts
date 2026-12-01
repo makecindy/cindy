@@ -3562,24 +3562,46 @@ it('keeps mixed OpenCode protocols and image inputs in the native Pi launch', ()
   expect(providers[0]?.models[3]).toMatchObject({ input: ['text', 'image'] });
 });
 
-// #10269, unit: OAuth Carbon needs both a per-model Chat API and IDE headers.
-// The existing Astra launch test uses an API key and never covers this failure.
-it('launches ID-only Copilot Carbon with the shared IDE Chat configuration', () => {
+// #10269 / #14355, unit: ID-only Copilot Chat rows on a Messages connection
+// need the IDE headers and a system role for Pi 1.5.2. The newer runtime's
+// HTTP integration can pass even when the launch descriptor omits the role.
+it.each([
+  'gemini-4-carbon', 'gemini-4-argon', 'gemini-3.8-flash', 'kimi-k3',
+  'gemini-4-neon', 'gemini-4-hydrogen',
+])('launches ID-only Copilot Chat %s with IDE headers and the old Pi system role', model => {
   const { providers } = buildPiNativeProvidersFromConfigs([{
-    id: 'copilot-carbon', name: 'Copilot', auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! }, runtimes: { pi: {
+    id: 'copilot-chat', name: 'Copilot', auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! }, runtimes: { pi: {
       baseUrl: 'https://api.individual.githubcopilot.com', wireProtocol: 'anthropic-messages',
-      catalogPresetId: 'github-copilot', models: [{ id: 'gemini-4-carbon', name: 'Carbon' }],
+      catalogPresetId: 'github-copilot', models: [{ id: model, name: model }],
     } },
   }], () => null, undefined, undefined, undefined, 'http://127.0.0.1:12345');
   expect(providers).toHaveLength(1);
   expect(providers[0].api).toBe('anthropic-messages');
   expect(providers[0].models[0]).toMatchObject({
-    id: 'gemini-4-carbon', api: 'openai-completions',
+    id: model, api: 'openai-completions',
     headers: { 'Copilot-Integration-Id': 'vscode-chat', 'Editor-Version': expect.any(String),
       'Editor-Plugin-Version': expect.any(String), 'User-Agent': expect.any(String) },
-    compat: { supportsStrictMode: true, supportsStore: false, supportsReasoningEffort: true },
+    compat: {
+      supportsStrictMode: true, supportsStore: false, supportsReasoningEffort: true, supportsDeveloperRole: false,
+    },
   });
   expect(providers[0].adapterProvider).toBe('github-copilot');
+});
+
+// A future Copilot model can be known only to the installed Pi catalog. Keep
+// its explicit role support when the official endpoint triggers the fallback.
+it('preserves explicit developer role support on an official Copilot Chat model', () => {
+  const baseUrl = 'https://api.business.githubcopilot.com';
+  const model = { id: 'future-chat-model', name: 'Future Chat', baseUrl, api: 'openai-completions' as const,
+    reasoning: true, input: ['text' as const], contextWindow: 200_000, maxTokens: 4096,
+    compat: { supportsDeveloperRole: true } };
+  const bundled = new Map([['github-copilot', new Map([[model.id, model]])]]);
+  const { providers } = buildPiNativeProvidersFromConfigs([{
+    id: 'copilot-explicit', name: 'Copilot', runtimes: { pi: {
+      baseUrl, wireProtocol: 'openai-chat', models: [{ id: model.id }],
+    } },
+  }], () => 'fixture-key', undefined, bundled);
+  expect(providers[0].models[0].compat).toEqual({ supportsDeveloperRole: true });
 });
 
 // #9863, unit: ID-only Copilot Astra must reach the actual native launch descriptor

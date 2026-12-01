@@ -1,6 +1,6 @@
 /** Pure Pi catalog projection shared by the desktop and headless launchers.
  * Keep protocol, endpoint, model limits and per-provider credential isolation together. */
-import { providerPresetModelRecord, providerModelAdapterId, providerBaseUrlForApi } from '@cindy/model-providers';
+import { copilotModelsUrl, providerPresetModelRecord, providerModelAdapterId, providerBaseUrlForApi } from '@cindy/model-providers';
 import type { PiNativeApi, PiNativeModelSpec, PiNativeProviderSpec, PiNativeProvidersResult } from '@cindy/maker-core';
 import { PI_REASONING_EFFORTS, resolvePiModelRoute, runtimeCustomProviderId } from '@cindy/model-providers';
 import { providerCatalogForPi, providerModelRecord, providerModelGenerationRecord } from '@cindy/model-providers';
@@ -404,17 +404,17 @@ export function buildPiNativeProvidersFromConfigs(
       onSkip?.(cfg.id, 'native SDK requires an approved cloud endpoint');
       continue;
     }
-    const adapterIds = new Set(rt.models.flatMap((model, index) => {
+    const modelAdapters = rt.models.map((model, index) => {
       const api = modelApis[index];
       // The native ChatGPT subscription transport owns its authentication separately.
-      if (!api || api === 'openai-codex-responses') return [];
+      if (!api || api === 'openai-codex-responses') return undefined;
       const upstream = catalogUpstreams[index]!;
       const row = providerModelRecord(model.id, upstream, api)
         ?? providerPresetModelRecord(rt.catalogPresetId, model.id, api, upstream)
         ?? providerModelGenerationRecord(model.id, upstream, api, rt.catalogPresetId);
-      const adapter = row ? providerModelAdapterId(row, rt.catalogPresetId) : undefined;
-      return adapter ? [adapter] : [];
-    }));
+      return row ? providerModelAdapterId(row, rt.catalogPresetId) : undefined;
+    });
+    const adapterIds = new Set(modelAdapters.filter(adapter => adapter !== undefined));
     providers.push({
       ...(adapterIds.size === 1 ? { adapterProvider: [...adapterIds][0] } : {}),
       id: runtimeCustomProviderId(cfg.id),
@@ -568,6 +568,11 @@ export function buildPiNativeProvidersFromConfigs(
             ? { samplingParams: structuredClone(bundledModel.samplingParams) }
             : {}),
         };
+        // Pi 1.5.2 can still run this descriptor and defaults to the developer role.
+        if (modelApi === 'openai-completions' && spec.compat?.supportsDeveloperRole === undefined &&
+          (modelAdapters[index] === 'github-copilot' || copilotModelsUrl(modelBaseUrl ?? rt.baseUrl))) {
+          spec.compat = { ...spec.compat, supportsDeveloperRole: false };
+        }
         // Google's Chat endpoint rejects even store:false (#10200). Dynamic
         // models may have no bundled compat; apply this to the final endpoint,
         // without changing the selected API, other compat, or custom proxies.

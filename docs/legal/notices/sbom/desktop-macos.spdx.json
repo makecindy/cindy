@@ -3,7 +3,7 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "cindy-desktop-macos",
-  "documentNamespace": "https://cindy.app/spdx/desktop-macos/973bf3c4027752200ab2b43cccd77bbd97f91fbb6281788ad0f9d0e628422170",
+  "documentNamespace": "https://cindy.app/spdx/desktop-macos/cf954b0e3232080c4e60ebea6e9e38b0192e985d1f1d30f6516d24b5cdcaf556",
   "creationInfo": {
     "created": "2026-11-26T11:54:25Z",
     "creators": [
@@ -223,8 +223,8 @@
     },
     {
       "name": "pi coding agent (runtime-downloaded binary)",
-      "SPDXID": "SPDXRef-Package-5e31973826ede72e",
-      "versionInfo": "1.5.2",
+      "SPDXID": "SPDXRef-Package-39a26af27b88b4dc",
+      "versionInfo": "1.7.0",
       "downloadLocation": "https://github.com/earendil-works/pi",
       "filesAnalyzed": false,
       "licenseConcluded": "MIT",
@@ -16425,7 +16425,7 @@
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
       "relationshipType": "DESCRIBES",
-      "relatedSpdxElement": "SPDXRef-Package-5e31973826ede72e"
+      "relatedSpdxElement": "SPDXRef-Package-39a26af27b88b4dc"
     },
     {
       "spdxElementId": "SPDXRef-DOCUMENT",
