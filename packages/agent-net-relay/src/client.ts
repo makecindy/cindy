@@ -41,6 +41,7 @@ export interface AgentNetClientTransport {
   ownerPinnedHttp?: boolean;
   fetch?: typeof globalThis.fetch;
   createWebSocket?: (url: string, options: WebSocket.ClientOptions) => WebSocket | Promise<WebSocket>;
+  directReadTimeoutMs?: number;
 }
 /** The host supplies its existing account-authenticated HTTP client for enrollment/renewal. */
 export function createEnrollmentRequest(identity: Identity, name: string): EnrollmentRequest {
@@ -104,6 +105,7 @@ export async function pollTenantJoin(base: string, requestId: string, pollToken:
 }
 /** How long a client whose network could not reach the attachment storage keeps using the relay for media. */
 const DIRECT_STORAGE_RETRY_MS = 10 * 60_000;
+export const DIRECT_READ_HEADER_TIMEOUT_MS = 6_000;
 export class AgentNetClient {
   readonly base: string;
   /** Uploads the relay granted direct transfer for (until complete). */
@@ -328,7 +330,7 @@ export class AgentNetClient {
   }
   private async directRead(target: DirectMediaRequest, range: string | undefined, signal?: AbortSignal): Promise<Response | undefined> {
     const deadline = new AbortController();
-    const timer = setTimeout(() => deadline.abort(), 30_000); unrefTimer(timer);
+    const timer = setTimeout(() => deadline.abort(), this.transport.directReadTimeoutMs ?? DIRECT_READ_HEADER_TIMEOUT_MS); unrefTimer(timer);
     try {
       let response: Response;
       try {
