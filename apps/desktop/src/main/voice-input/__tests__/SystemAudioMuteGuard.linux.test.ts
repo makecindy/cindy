@@ -155,17 +155,16 @@ it('restores a mute that took effect even though the command reported failure', 
   expect(guard.hasPendingOrActiveMute).toBe(false);
 });
 
-// Review P1: headphones unplugged during dictation. Restoring the vanished
-// output fails; the next dictation must mute the new default instead of
-// retrying the removed device forever.
-it('forgets an unplugged output and mutes the new default next time', async () => {
+// Unit: restore() must discard an unplugged output even if there is no default
+// to probe until another output is connected. Earlier coverage kept a default available.
+it('forgets an unplugged output even when no default is available', async () => {
   const server = soundServer();
   const guard = await loadGuard(server);
   await guard.mute(1);
   server.state.nodes.delete('52');
-  server.state.defaultId = '60';
   await guard.restore(1);
   expect(guard.hasPendingOrActiveMute).toBe(false);
+  server.state.defaultId = '60';
   await guard.mute(2);
   expect(server.state.muted.get('60')).toBe(true);
   await guard.restore(2);
@@ -184,19 +183,31 @@ it('treats a reused PipeWire id that now names another device as removed', async
   expect(guard.hasPendingOrActiveMute).toBe(false);
 });
 
-it('keeps the snapshot when presence cannot be checked, so a later restore can retry', async () => {
+// Unit: restore() must retain the snapshot when the original output's identity
+// is unknown. #13884 discarded it after a timeout or an unrecognized reply.
+it.each([
+  {
+    outcome: 'times out',
+    inspect: async () => {
+      throw Object.assign(new Error('wpctl inspect timed out'), { killed: true, signal: 'SIGTERM' });
+    },
+  },
+  {
+    outcome: 'returns no node name',
+    inspect: async () => 'id 52, type PipeWire:Interface:Node\n',
+  },
+])('keeps the snapshot when inspecting the muted output $outcome', async ({ inspect }) => {
   const server = soundServer();
   const guard = await loadGuard(server);
   await guard.mute(1);
-  const working = server.run.getMockImplementation()!;
-  server.run.mockImplementation(async () => {
-    throw new Error('wpctl: cannot connect to PipeWire');
-  });
+  server.state.defaultId = '60';
+  server.run.mockImplementationOnce(inspect);
   await expect(guard.restore(1)).rejects.toThrow();
   expect(guard.hasPendingOrActiveMute).toBe(true);
-  server.run.mockImplementation(working);
+  expect(server.state.muted.get('52')).toBe(true);
   await guard.restore(1);
   expect(server.state.muted.get('52')).toBe(false);
+  expect(guard.hasPendingOrActiveMute).toBe(false);
 });
 
 it('forgets an unplugged PulseAudio sink', async () => {

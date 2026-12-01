@@ -50,6 +50,7 @@ const m = vi.hoisted(() => {
     listeners: new Map<string, (...args: any[]) => any>(),
     restore: vi.fn(async (_id: number | symbol | 'remote-desktop') => {}), unregister: vi.fn(),
     setMuted: vi.fn(async (_value: boolean) => {}),
+    quitDisposers: new Map<string, { dispose: () => void | Promise<void>; phase: string }>(),
   };
 });
 vi.mock('electron', () => ({ app: { isPackaged: true, once: vi.fn(), on: vi.fn(),
@@ -58,6 +59,11 @@ vi.mock('electron', () => ({ app: { isPackaged: true, once: vi.fn(), on: vi.fn()
     on: (name: string, fn: (...args: any[]) => any) => m.listeners.set(name, fn) },
   shell: {}, systemPreferences: { getMediaAccessStatus: () => 'granted' } }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ debug: vi.fn(), info: m.logInfo, warn: m.logWarn }) }));
+vi.mock('../../lifecycle.js', () => ({
+  onQuit: (name: string, dispose: () => void | Promise<void>, phase: string) => {
+    m.quitDisposers.set(name, { dispose, phase });
+  },
+}));
 vi.mock('../../voice-conversation/index.js', () => ({
   registerVoiceConversationIpc: vi.fn(() => ({
     canSuspendForDictation: () => m.canSuspendVoiceCall,
@@ -180,6 +186,19 @@ afterEach(async () => {
 });
 
 describe('registered main dictation lifecycle (#6656)', () => {
+  // Unit: the awaited quit disposer retries one failed restore before exit.
+  // Before this, the before-quit listener discarded the rejected promise.
+  it('restores system audio on quit after a transient failure', async () => {
+    const disposer = m.quitDisposers.get('voice-input-system-audio');
+    expect(disposer?.phase).toBe('async');
+    await systemAudioMuteGuard.mute(1);
+    expect(m.muted).toBe(true);
+    m.setMuted.mockRejectedValueOnce(new Error('system audio unavailable'));
+    await disposer?.dispose();
+    expect(m.muted).toBe(false);
+    expect(systemAudioMuteGuard.hasPendingOrActiveMute).toBe(false);
+  });
+
   // PR #13807: the setting can hide the download row immediately; cancelling
   // centrally must stop the transfer even if the user leaves this page.
   it('cancels the model transfer when offline recognition is switched off', () => {

@@ -1,4 +1,4 @@
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, type ExecFileException } from 'node:child_process';
 
 import { createLogger } from '../logger.js';
 
@@ -139,7 +139,12 @@ export class SystemAudioMuteGuard {
    * different device). Unknown presence keeps the snapshot for a later retry. */
   private async dropRemovedOutput(): Promise<boolean> {
     const sink = this.snapshot?.linuxSink;
-    if (!sink || (await linuxSinkPresence(sink)) !== 'gone') return false;
+    if (!sink) return false;
+    const presence = await linuxSinkPresence(sink);
+    // A transient probe failure must retain the snapshot and avoid writing to
+    // an unverified output. A later restore can check the identity again.
+    if (presence === 'unknown') throw new Error('SYSTEM_AUDIO_UNAVAILABLE');
+    if (presence === 'present') return false;
     this.snapshot = null;
     log.info('muted output was removed; nothing to restore', { tool: sink.tool });
     return true;
@@ -260,15 +265,12 @@ export async function linuxSinkPresence(sink: LinuxSink): Promise<'present' | 'g
   if (sink.tool === 'wpctl') {
     try {
       const node = parseWpctlInspect(await runLinuxTool('wpctl', ['inspect', sink.id]));
-      return node?.id === sink.id && node.name === sink.name ? 'present' : 'gone';
-    } catch {
-      try {
-        // wpctl itself works, so the id is no longer there.
-        await runLinuxTool('wpctl', ['inspect', WPCTL_DEFAULT_SINK]);
-        return 'gone';
-      } catch {
-        return 'unknown';
-      }
+      if (!node) return 'unknown';
+      return node.id === sink.id && node.name === sink.name ? 'present' : 'gone';
+    } catch (error) {
+      // With a concrete numeric ID, wpctl inspect exits 3 if the object is gone.
+      // A timeout or connection failure says nothing about that output.
+      return (error as ExecFileException | undefined)?.code === 3 ? 'gone' : 'unknown';
     }
   }
   try {
