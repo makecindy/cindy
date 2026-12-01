@@ -1690,6 +1690,7 @@ export class DeviceLinkClient {
    * 的入站请求不在其中,所以不会把「纯被控端方向」误判成可重开。
    */
   hasPendingRequestsTo(dst: string): boolean {
+    if (this.invokeScheduler.hasQueued(dst)) return true;
     for (const request of this.pending.values()) {
       if (request.dst === dst && request.expectKind === 'invoke-result') return true;
     }
@@ -4699,6 +4700,7 @@ export class DeviceLinkClient {
       if (decoded !== push.payload) env = { ...env, payload: { ...push, payload: decoded } };
       this.messageReuse.receive(env.src!, push.channel, decoded);
       this.historyViewDelta.receive(env.src!, push.channel, decoded);
+      this.listingReadCoalescer.onSourcePush(env.src!, push.channel);
     }
     let ok = true;
     let chain: Promise<void> | null = null;

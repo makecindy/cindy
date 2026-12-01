@@ -416,7 +416,7 @@ export const GHOST_NODE_STDIO_B64_MAX_CHARS = 2 * 1024 * 1024;
 
 /** worker → 主机:代启/喂 stdin/收 stdin/杀进程。 */
 export type GhostNodeChildToHostMessage =
-  | (GhostPipeHostToolRequest & { reqId: string })
+  | (Omit<GhostPipeHostToolRequest, 'callId'> & { reqId: string; rpcId?: string })
   | { type: 'network-request'; reqId: string; request: Record<string, unknown> }
   | { type: 'authenticated-fetch'; reqId: string; rpcId: string; authorization: string; request: Record<string, unknown> }
   | { type: 'plugin-authorize'; reqId: string; rpcId: string; request: PluginAuthorizationRequest }
@@ -452,10 +452,16 @@ export function parseGhostNodeChildToHostMessage(raw: unknown): GhostNodeChildTo
     return { type: m.type, reqId: m.reqId, request: m.request as Record<string, unknown> };
   }
   if (m.type === 'host-tool-request') {
-    if (Object.keys(m).sort().join(',') !== 'args,reqId,server,tool,type' || !isChildId(m.reqId) ||
+    const keys = Object.keys(m).sort().join(',');
+    const hasRpcId = keys === 'args,reqId,rpcId,server,tool,type';
+    if ((!hasRpcId && keys !== 'args,reqId,server,tool,type') || !isChildId(m.reqId) ||
+      (hasRpcId && (typeof m.rpcId !== 'string' || !/^\d{1,16}$/.test(m.rpcId))) ||
       typeof m.server !== 'string' || typeof m.tool !== 'string' || !m.args || typeof m.args !== 'object' || Array.isArray(m.args)) return null;
     try { JSON.stringify(m.args); } catch { return null; }
-    return { type: m.type, reqId: m.reqId, server: m.server, tool: m.tool, args: m.args as Record<string, unknown> };
+    return {
+      type: m.type, reqId: m.reqId, server: m.server, tool: m.tool, args: m.args as Record<string, unknown>,
+      ...(hasRpcId ? { rpcId: m.rpcId as string } : {}),
+    };
   }
   if (m.type === 'authenticated-fetch') {
     if (!isChildId(m.reqId) || typeof m.rpcId !== 'string' || !/^\d{1,16}$/.test(m.rpcId)) return null;
@@ -7514,6 +7520,8 @@ export interface GhostPipeHostToolRequest {
   server: string;
   tool: string;
   args: Record<string, unknown>;
+  /** 可选：发起该宿主请求的在途 tool-call 配对号（仅经宿主派发器核验，不授予 session 身份）。 */
+  callId?: string;
 }
 
 export type GhostPipeHostRequest =
