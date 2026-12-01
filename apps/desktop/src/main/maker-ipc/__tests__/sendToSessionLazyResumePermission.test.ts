@@ -1262,19 +1262,20 @@ describe('idle forwarded request authorization', () => {
       where: () => dbChain,
       limit: async () => [parentRow],
     };
-    const prepare = vi.fn()
-      .mockResolvedValueOnce({
-        token: 'mg-start-token',
-        route: {
-          agentKind: 'codex' as const,
-          model: 'gpt-6',
-          providerId: 'openai',
-          accountId: 'second',
-          effort: 'high',
-          agentDeviceId: null,
-        },
-      })
-      .mockResolvedValueOnce({ token: 'mg-unavailable-token' });
+    const prepare = vi.fn(async (groupId: string) => groupId === 'empty-group'
+      ? { token: 'mg-unavailable-token' }
+      : {
+          token: 'mg-start-token',
+          route: {
+            agentKind: 'codex' as const,
+            model: 'gpt-6',
+            providerId: 'openai',
+            accountId: 'second',
+            effort: 'medium',
+            agentDeviceId: null,
+          },
+        });
+    const prepareHandoffWorktree = vi.fn(async () => ({ ok: false, message: 'worktree fixture' }));
     const pinRoutedLocalSource = vi.fn(async () => undefined);
     const markModelGroupSessionTaskEffort = vi.fn();
     const h = botTaskDispatchHarness({ 'parent-1': parentRow, 'child-mg': childRow }, {}, {
@@ -1284,6 +1285,20 @@ describe('idle forwarded request authorization', () => {
         pickedKey: 'codex\u0000openai\u0000gpt-6',
         at: 1,
       })),
+      maker: {
+        getSession: () => undefined,
+        getSessionMeta: async () => ({
+          id: 'parent-1', agentKind: 'claude-code', model: 'claude-opus-fixture',
+          workDir: '/tmp/fixture/parent-1', workspaceKind: 'project',
+        }),
+        getCapabilities: () => ({ availableModels: [{ id: 'gpt-6', efforts: ['medium', 'high'] }] }),
+      },
+      readClaudeApiKey: () => 'fixture-key',
+      getProviderRoutingContext: async () => ({
+        availability: { codex: [{ id: 'openai', name: 'OpenAI', models: ['gpt-6'], fastModels: [] }] },
+        resolveDefaultProviderIdForModel: () => 'openai',
+      }),
+      worktreeManager: {}, resolveFreshSourceBranch: vi.fn(), prepareHandoffWorktree,
       modelGroupSessionStart: { prepare, attach: vi.fn(), dispatched: vi.fn() },
       pinRoutedLocalSource,
       markModelGroupSessionTaskEffort,
@@ -1299,6 +1314,20 @@ describe('idle forwarded request authorization', () => {
       assertDesktopSendDispatched,
     });
 
+    const unsupportedEffort = await h.sendToSessionInternal({
+      dispatcherSessionId: 'parent-1', message: 'Delegate work', useWorktree: true,
+      execution: { effort: 'max' },
+    });
+    expect(unsupportedEffort).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS', message: expect.stringContaining('effort') });
+    const unsupportedFast = await h.sendToSessionInternal({
+      dispatcherSessionId: 'parent-1', message: 'Delegate work', useWorktree: true,
+      modelGroup: 'frontline', execution: { fastMode: true },
+    });
+    expect(unsupportedFast).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS', message: expect.stringContaining('fast mode') });
+    expect(prepareHandoffWorktree).not.toHaveBeenCalled();
+    expect(h.bootstrapped).toHaveLength(0);
+    expect(pinRoutedLocalSource).not.toHaveBeenCalled();
+
     const inherited = await h.sendToSessionInternal({
       dispatcherSessionId: 'parent-1',
       message: 'Delegate work',
@@ -1312,6 +1341,7 @@ describe('idle forwarded request authorization', () => {
       providerId: 'openai',
     });
     expect(prepare).toHaveBeenCalledWith('frontline', expect.objectContaining({ keptModelName: 'claude-opus-fixture' }));
+    expect(h.bootstrapped[0]).toMatchObject({ effort: 'high' });
     expect(pinRoutedLocalSource).toHaveBeenCalledWith('child-mg', 'openai', 'second');
     expect(h.bootstrapped[0]).toMatchObject({ id: 'child-mg', modelGroupStart: 'mg-start-token' });
     expect(markModelGroupSessionTaskEffort).toHaveBeenCalledWith('child-mg');

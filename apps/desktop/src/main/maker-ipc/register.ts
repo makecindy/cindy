@@ -13560,26 +13560,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             if (prepared?.route) {
               const routeAgentKind: EngineKind =
                 prepared.route.agentKind === 'cc' ? 'claude-code' : prepared.route.agentKind;
-              if (routeAgentKind === 'acp' && executionOverrides?.fastMode) {
-                return {
-                  ok: false,
-                  errorCode: 'INVALID_ARGS',
-                  message: 'fast mode is not supported by plugin engine (acp)',
-                };
-              }
               inheritedAgentDeviceId = prepared.route.agentDeviceId ?? undefined;
               inherited = {
                 ...inheritedBase,
                 agentKind: routeAgentKind,
                 model: prepared.route.model,
                 providerId: prepared.route.providerId,
-                effort:
-                  executionOverrides?.effort
-                  ?? (prepared.route.effort as SendToSessionCreateDefaults['effort'] | undefined),
-                fastMode:
-                  routeAgentKind === 'acp'
-                    ? false
-                    : (executionOverrides?.fastMode ?? prepared.route.fastMode ?? false),
+                effort: prepared.route.effort as SendToSessionCreateDefaults['effort'],
+                fastMode: routeAgentKind === 'acp' ? false : (prepared.route.fastMode ?? false),
               };
               preparedModelGroup = {
                 token: prepared.token,
@@ -13590,17 +13578,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               };
             }
           }
-          if (!preparedModelGroup) {
+          // Both routes use the same execution admission. For a model group, validate explicit
+          // axes against the selected model and provider on the selected computer.
+          const hasExplicitAxes = executionOverrides?.effort !== undefined || executionOverrides?.fastMode !== undefined;
+          if (!preparedModelGroup || hasExplicitAxes) {
             const route = await resolveSendToSessionCreateRoute({
-              source: {
-                agentKind: inheritedBase.agentKind,
-                model: inheritedBase.model,
-                effort: inheritedBase.effort,
-                fastMode: (inheritedBase.fastMode ?? false),
-                providerId: inheritedBase.providerId,
-                permissionMode: inheritedBase.permissionMode,
-              },
-              sourceAgentDeviceId,
+              source: { ...inherited, fastMode: inherited.fastMode ?? false },
+              sourceAgentDeviceId: preparedModelGroup ? inheritedAgentDeviceId ?? null : sourceAgentDeviceId,
               sourceIsSsh: Boolean(meta.remoteHostId),
               ...(requestedAgentDeviceId !== undefined ? { requestedAgentDeviceId } : {}),
               ...(executionOverrides ? { overrides: executionOverrides } : {}),
@@ -13629,7 +13613,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               return { ok: false, errorCode: route.errorCode, message: route.message };
             }
             inheritedAgentDeviceId = route.agentDeviceId ?? undefined;
-            inherited = { ...inheritedBase, ...route.config };
+            inherited = { ...inherited, ...route.config };
           }
           // 所有可能提前失败的 workingDir / 执行配置校验完成后才创建 worktree，
           // 避免非法 agent/model/effort/Fast 组合留下无主目录与 store 绑定。
