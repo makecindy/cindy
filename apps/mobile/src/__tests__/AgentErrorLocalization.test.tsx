@@ -588,3 +588,24 @@ it.each(['live', 'tail'] as const)('renders quota guidance in the mobile %s surf
   expect(host.textContent).not.toMatch(/PRIVATE_PROVIDER_BODY|完全访问/);
   expect(normalizeRemoteMessages([row(message)])[0].body).toBe(i18n.t('session.remoteError.AUTO_REVIEW_UNAVAILABLE_QUOTA'));
 });
+
+it.each(['live', 'tail'] as const)('classifies Codex premature SSE close as streamInterrupted with explain on mobile %s', async surface => {
+  await i18n.changeLanguage('zh-CN');
+  const error = 'stream disconnected before completion: stream closed before response.completed';
+  const state = resolveSessionTailBanner({
+    messages: [row(error)], session: null, projection: { error: null, credentialSwitchWait: null },
+    isSessionStreaming: false, continuationInFlight: false, sessionMetadataSyncedForConnection: true,
+    interruptAcked: false, hiddenErrorClientIds: new Set(),
+  });
+  await act(async () => root.render(surface === 'live'
+    ? <InlineQueueSection projection={{ error, errorRetryText: 'original' } as InputProjection}
+        onRecoverHistory={vi.fn()} onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />
+    : <SessionTailBanner state={state!} onRecoverHistory={vi.fn()} onContinue={vi.fn()} onDismiss={vi.fn()} />));
+  expect(host.textContent).toContain(
+    i18n.t(surface === 'live' ? 'session.tail.streamInterrupted' : 'session.tail.streamInterruptedRetry'),
+  );
+  expect(host.textContent).not.toContain(i18n.t('session.tail.replyFailed'));
+  expect(host.textContent).toContain(i18n.t('session.tail.readableHistoryRecoveryDescription'));
+  expect(host.querySelector('[data-testid="agentError.explain"]')).not.toBeNull();
+  expect(normalizeRemoteMessages([row(error)])[0].body).toBe(i18n.t('session.tail.streamInterrupted'));
+});

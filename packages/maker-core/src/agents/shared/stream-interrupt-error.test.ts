@@ -14,6 +14,21 @@ describe('isStreamInterruptedErrorMessage', () => {
     ).toBe(true);
   });
 
+  it('matches Codex premature SSE stream close without matching reconnect progress or bare wrapper', () => {
+    expect(
+      isStreamInterruptedErrorMessage(
+        'stream disconnected before completion: stream closed before response.completed',
+      ),
+    ).toBe(true);
+    expect(
+      isStreamInterruptedErrorMessage(
+        'Reconnecting... 2/5 (stream disconnected before completion: stream closed before response.completed)',
+      ),
+    ).toBe(false);
+    expect(isStreamInterruptedErrorMessage('stream disconnected before completion')).toBe(false);
+    expect(isStreamInterruptedErrorMessage('stream disconnected before completion: timeout')).toBe(false);
+  });
+
   it('does not treat ordinary 5xx / overload / overflow as a stream interrupt', () => {
     expect(isStreamInterruptedErrorMessage('provider 500 from upstream')).toBe(false);
     expect(isStreamInterruptedErrorMessage('HTTP status 529: overloaded')).toBe(false);

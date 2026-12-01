@@ -113,6 +113,44 @@ describe('ErrorBanner — LiteLLM 流中断', () => {
     expect(screen.getByText('chat.errorBanner.streamInterruptedNoRetry')).toBeTruthy();
     expect(screen.queryByTitle('chat.errorBanner.retryTitle')).toBeNull();
   });
+
+  it('Codex 提前闭流展示 streamInterrupted、保留重试与可读历史恢复，且不劫持 Reconnecting 进度', () => {
+    const streamClosed = 'stream disconnected before completion: stream closed before response.completed';
+    const onRetry = vi.fn();
+    const onForkStripEncrypted = vi.fn();
+
+    const view = render(
+      createElement(ErrorBanner, {
+        error: streamClosed,
+        retryText: 'retry-token',
+        onRetry,
+        onForkStripEncrypted,
+        agentKind: 'codex',
+      }),
+    );
+
+    expect(screen.getByText('chat.errorBanner.streamInterrupted')).toBeTruthy();
+    expect(screen.getByText('chat.errorBanner.readableHistoryRecoveryDescription')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'chat.errorBanner.readableHistoryRecovery' })).toBeTruthy();
+    expect(screen.getByTestId('notice-explain-trigger')).toBeTruthy();
+    view.unmount();
+
+    const card = render(createElement(ErrorMessageCard, { message: streamClosed, onRetry }));
+    expect(screen.getByText('chat.errorBanner.streamInterrupted')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /chat\.errorBanner\.retry$/ })).toBeTruthy();
+    card.unmount();
+
+    render(
+      createElement(ErrorBanner, {
+        error: `Reconnecting... 1/5 (${streamClosed})`,
+        isRecoverable: true,
+        onRetry,
+        agentKind: 'codex',
+      }),
+    );
+    expect(screen.getByText('chat.errorBanner.networkReconnecting')).toBeTruthy();
+    expect(screen.queryByText('chat.errorBanner.streamInterruptedNoRetry')).toBeNull();
+  });
 });
 
 describe('runtime-selection-cancelled 本地化', () => {

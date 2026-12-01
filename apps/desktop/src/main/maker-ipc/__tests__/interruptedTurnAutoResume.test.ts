@@ -80,6 +80,17 @@ describe('isInterruptedTurnError', () => {
     expect(classifyTurnUsageLimit(data)).toBe(false);
   });
 
+  it('keeps Codex premature SSE close presentation-only and out of host auto-resume', () => {
+    const data = classifyCodexError({
+      message: 'stream disconnected before completion: stream closed before response.completed',
+      codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } } as never,
+    }).data;
+    expect(data.reason).toBe('upstream-stream-interrupted');
+    expect(isInterruptedTurnError(data)).toBe(false);
+    expect(classifyTurnOverload(data)).toBe(false);
+    expect(classifyTurnUsageLimit(data)).toBe(false);
+  });
+
   // #11484 unit: a definitive account denial must not replay the same input even
   // if the preserved upstream explanation also contains transport vocabulary.
   it('does not retry an explicitly denied upstream account', () => {
