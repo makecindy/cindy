@@ -1625,7 +1625,8 @@ export function RolePillDropdown({
     ),
   );
   const currentAttention = workerAttention[workers.findIndex((item) => item.workerId === worker.workerId)];
-  const triggerAttention = (['error', 'awaiting', 'done'] as const).find((kind) => workerAttention.includes(kind));
+  // The collapsed trigger surfaces urgent attention; completed unread stays on the Worker.
+  const triggerAttention = (['error', 'awaiting'] as const).find((kind) => workerAttention.includes(kind));
 
   return (
     <div className="relative" onMouseEnter={handleMouseEnter} onMouseLeave={handleMouseLeave}>

@@ -201,7 +201,7 @@ export default {
 };
 
 // UI regression. The previous error badge and blue dot occupied a different vertical slot
-// from unread. Exercise the same actual row, tab, card and aggregate trigger for each tone.
+// from unread. Exercise the actual row, tab and card, plus the trigger's urgent-only aggregation.
 async function checkAttention(page, ui) {
   const tone = ui.case.split('-').at(-1);
   const compact = ui.case.includes('-narrow-');
@@ -214,9 +214,13 @@ async function checkAttention(page, ui) {
   const trigger = dropdown.getByRole('button', { name: /^frontend/ });
   const signal = (owner) => owner.getByRole('img', { name: label, exact: true });
   const dot = (owner) => signal(owner).locator('[aria-hidden=true]');
-  await signal(trigger).waitFor();
-  await assertDot(trigger, label, tone);
   await tab.scrollIntoViewIfNeeded();
+  await signal(tab).waitFor();
+  if (tone === 'done') {
+    assert.equal(await signal(trigger).count(), 0, 'completed unread is visible on the Worker, never on the collapsed trigger');
+  } else {
+    await assertDot(trigger, label, tone);
+  }
   const pillBounds = await tab.boundingBox();
   const pillDot = await dot(tab).boundingBox();
   await assertDot(tab, label, tone);

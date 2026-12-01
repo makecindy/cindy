@@ -305,12 +305,16 @@ describe('Worker list task attention', () => {
       });
       expect(screen.queryByLabelText('orca.rolePill.errorBadgeAria')).toBeNull();
       expect(screen.queryByLabelText('orca.rolePill.awaitingBadgeAria')).toBeNull();
-      const visibleUnread = layout === 'dropdown'
-        ? within(screen.getByRole('button', { name: /^developer/ }))
-        : screen;
-      expect(visibleUnread.getByRole('img', { name: 'orca.rolePill.unread' }).textContent).toBe('');
+      const unreadDot = { name: 'orca.rolePill.unread' };
+      if (layout === 'dropdown') {
+        const trigger = screen.getByRole('button', { name: /^developer/ });
+        expect(within(trigger).queryByRole('img', unreadDot)).toBeNull();
+      } else {
+        expect(screen.getByRole('img', unreadDot).textContent).toBe('');
+      }
       openList();
-      expect(screen.getAllByLabelText('orca.rolePill.unread').length).toBeGreaterThan(0);
+      const unreadRow = screen.getByRole('button', { name: /reviewer.*gpt-5.4/ });
+      expect(within(unreadRow).getByRole('img', unreadDot).textContent).toBe('');
       // 选中完成 Worker 后绿点隐藏，原来的「完成未读」语义不变。
       view.rerender(
         <WorkerListToolbar
