@@ -1118,10 +1118,17 @@ export class MakerScheduleRunner implements ScheduleRunner {
     throw new Error(errMsg);
   }
 
-  private closeEphemeralAfterInputs(holder: EphemeralSessionHolder): void {
-    const sessionId = holder.sessionId!;
+  private getEphemeralAsyncQuestionState(session: Session | undefined): 'none' | 'pending' | 'in_flight' {
+    if (session?.getStatus() !== 'active' || session.hasStartedClosing()) return 'none';
+    const questions = session.manageAsyncUserQuestions({ action: 'list' }).questions ?? [];
+    if (questions.length === 0) return 'none';
+    return questions.some(question => question.status === 'answer_in_flight') ? 'in_flight' : 'pending';
+  }
+
+  private deferEphemeralClose(holder: EphemeralSessionHolder, sessionId: string): boolean {
     const session = this.deps.maker.getSession(sessionId);
-    if (!session) return;
+    if (!session || (!this.deps.schedulerQueue?.hasPendingInput?.(sessionId)
+      && this.getEphemeralAsyncQuestionState(session) === 'none')) return false;
     // The fire is finished, but accepted follow-ups still own this runtime.
     // Retain cleanup ownership across preparing, pauses and recoveries; queue
     // removal need not emit a vendor event, so an unref'ed poll also covers it.
@@ -1140,14 +1147,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
       || this.deps.schedulerQueue?.hasPendingInput?.(sessionId)
       || session.listBackgroundTasks().length > 0
       || session.countPendingWakeContinuations() > 0;
-    const asyncQuestionState = (): 'none' | 'pending' | 'in_flight' => {
-      const questions = session.manageAsyncUserQuestions({ action: 'list' }).questions ?? [];
-      if (questions.length === 0) return 'none';
-      return questions.some((q) => q.status === 'answer_in_flight') ? 'in_flight' : 'pending';
-    };
     const busy = () => {
       if (coreBusy()) return true;
-      const qState = asyncQuestionState();
+      const qState = this.getEphemeralAsyncQuestionState(session);
       if (qState === 'none') return false;
       if (qState === 'in_flight') return true;
       return asyncOnlySinceMs === null || Date.now() - asyncOnlySinceMs < ASYNC_ONLY_MAX_HOLD_MS;
@@ -1158,7 +1160,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         holder.assertOwner?.();
         if (!current()) return;
         const isCoreBusy = coreBusy();
-        const qState = isCoreBusy ? 'none' : asyncQuestionState();
+        const qState = isCoreBusy ? 'none' : this.getEphemeralAsyncQuestionState(session);
         if (isCoreBusy || qState !== 'pending') {
           asyncOnlySinceMs = null;
         } else {
@@ -1194,6 +1196,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       timer.unref?.();
     };
     arm();
+    return true;
   }
 
   /**
@@ -1209,8 +1212,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
    * 不关的两类:
    *   - heartbeat(复用 targetSessionId):用户既有会话,生命周期不归 runner 管。
    *   - persistentSession:产品语义就是「持续会话」,跨 fire 复用同一 session。
-   * 另外收尾时会话上若有新的 turn 或已接受的排队/派发中输入，
-   * 延后回收 —— 后续输入结束或被移除后，再关闭同一个空闲运行时。
+   * 另外收尾时若有新的 turn、已接受的排队/派发中输入或异步待答问题，则不立即回收。
    *
    * 用 wrapper + holder 而非在 fireInner 内部套 try/finally:fireInner 里 createSession
    * 之后仍有未捕获 throw 点(backfillSessionMeta / wireSessionToIpc 等),wrapper 的
@@ -1291,14 +1293,11 @@ export class MakerScheduleRunner implements ScheduleRunner {
       holder.headlessGhostSetupTurn?.close();
       holder.releaseUnattendedTurn?.();
       holder.releaseUnattendedTurn = undefined;
-      if (holder.sessionId && !holder.keepAlive && !holder.closeOnAbort
-        && this.deps.schedulerQueue?.hasPendingInput?.(holder.sessionId)) {
-        this.closeEphemeralAfterInputs(holder);
-      }
       if (
         holder.sessionId &&
         !holder.keepAlive &&
         (holder.closeOnAbort || (
+          !this.deferEphemeralClose(holder, holder.sessionId) &&
           !this.runtime.isSessionInTurn(holder.sessionId) &&
           // A successful done can precede the coordinator's queued dispatch.
           // Include preparing/recovery work, not just the current vendor turn.
