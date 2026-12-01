@@ -19,6 +19,7 @@ import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { SearchInput } from '@/components/ui/search-input';
 import { usePluginReviewUpdates } from '@/contexts/PluginReviewUpdatesContext';
 import { useWindowShown } from '@/hooks/useWindowVisible';
+import { useRecoverWhenShown } from './useRecoverWhenShown';
 import {
   COLLEAGUE_SEARCH_MAX_LENGTH,
   ORGANIZATION_REVIEW_ID_PREFIX,
@@ -90,6 +91,8 @@ export function TeamPluginDetail({
   const [maintainers, setMaintainers] = useState<PluginMaintainer[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState<string | null>(null);
+  /** The last detail read failed (writes report through `failure` too, but never recover by reading). */
+  const [readFailed, setReadFailed] = useState(false);
   /**
    * A failed write started from the audience dialog or the add-maintainer search: shown there, next
    * to the choice the user is still looking at, not at the top of the page behind the dialog.
@@ -166,9 +169,12 @@ export function TeamPluginDetail({
         setDetail(plugin);
         setMaintainers(people);
         setFailure(null);
+        setReadFailed(false);
       },
       (error: unknown) => {
-        if (request.current === id) setFailure(contributionErrorKey(error));
+        if (request.current !== id) return;
+        setFailure(contributionErrorKey(error));
+        setReadFailed(true);
       },
     ).finally(() => {
       if (request.current === id) setLoading(false);
@@ -193,6 +199,14 @@ export function TeamPluginDetail({
       setHistory(null);
     }
   }, [load, loadHistory]);
+  // A minimized or hidden window can still report visibilityState 'visible' while background
+  // throttling is off, so Main's window-hidden signal must also say the window is shown.
+  const visible = useWindowShown();
+  // A failed read (the detail, or a page of 「发布记录」) reads again when the page recovers.
+  useRecoverWhenShown((readFailed && !loading) || Boolean(history?.failed && !history.loading), visible, () => {
+    if (readFailed) reload();
+    else if (history?.failed) loadHistory(history.nextCursor);
+  });
 
   // A publish started from this page, or any other change, must not leave the detail (and its
   // submit button) on the old state (Greptile review on #12469). The first value is the mount read.
@@ -215,9 +229,6 @@ export function TeamPluginDetail({
   const shownReview = unreadReview && detail?.id === pluginId && detail.latestReviewEvent?.id === unreadReview.key
     ? unreadReview : null;
   const { markRead } = reviews;
-  // A minimized or hidden window can still report visibilityState 'visible' while background
-  // throttling is off, so Main's window-hidden signal must also say the window is shown.
-  const visible = useWindowShown();
   const [freshResult, setFreshResult] = useState<'done' | 'error' | null>(null);
   useEffect(() => {
     if (!shownReview || !visible) return;

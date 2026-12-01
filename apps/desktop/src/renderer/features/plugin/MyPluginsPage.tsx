@@ -52,6 +52,7 @@ import { TeamPluginRows } from './team/TeamPluginRows';
 import { TeamPublishResults } from './team/TeamPublishResults';
 import { matchesTeamFilter, matchesTeamQuery } from './team/teamPluginModel';
 import { useTeamPlugins } from './team/useTeamPlugins';
+import { useRecoverWhenShown } from './team/useRecoverWhenShown';
 import { ORGANIZATION_REVIEW_ID_PREFIX } from '../../../shared/pluginAuthor';
 export type { PluginSubmitOptions } from './PluginPublishDialog';
 import { usePluginMarketForegroundRefresh } from './lib/usePluginMarketForegroundRefresh';
@@ -70,6 +71,17 @@ export interface MyPluginsPageCache {
   installationRevision?: string;
   scroll?: number;
   selectedRelease?: { pluginId: string; key: string };
+}
+
+/** The team detail's scroll container, with its own top-bar scroll state. */
+function TeamDetailScrollFrame({ children }: { children: (scrolled: boolean) => ReactNode }) {
+  const { scrolled, onScroll } = usePluginDetailScrolled();
+  return (
+    <main data-testid="team-detail-scroll" onScroll={onScroll}
+      className="app-wallpaper-surface plugin-publish-detail min-h-0 flex-1 overflow-y-auto bg-[var(--surface)]">
+      {children(scrolled)}
+    </main>
+  );
 }
 
 /** Kept independent of transport DTOs; the Host supplies an owner-fenced read projection. */
@@ -219,6 +231,9 @@ export function MyPluginsPage({
   }
   const team = useTeamPlugins(Boolean(isOrg) && ownerMatches && !teamPluginId && !selectedId, ownerKey,
     JSON.stringify([teamRefresh, shownTeamSignal.current, teamDetailReturns.current]));
+  // A failed team list reads again when the page recovers, like the public list (MagicLizi review).
+  useRecoverWhenShown(Boolean(isOrg) && ownerMatches && !teamPluginId && !selectedId && team.status === 'failed',
+    windowShown, () => setTeamRefresh((value) => value + 1));
   // The public list is hidden while a team detail is open: its first read, review-result and
   // foreground refreshes are skipped and remembered, and coming back reads once only if one was
   // skipped, nothing was read yet, or a read was cut off when the detail opened.
@@ -479,10 +494,11 @@ export function MyPluginsPage({
     window.addEventListener('offline', offline);
     return () => { window.removeEventListener('online', online); window.removeEventListener('offline', offline); };
   }, [refreshAll]);
+  // Coming back from a team detail mounts the list's scroll container again: restore its position.
   useLayoutEffect(() => {
     if (scrollFrame.current)
       scrollFrame.current.scrollTop = selectedId ? 0 : listScroll.current;
-  }, [selectedId, page]);
+  }, [selectedId, page, teamPluginId]);
 
   const loadSnapshot = useCallback(
     async (submissionId: string) => {
@@ -910,7 +926,9 @@ export function MyPluginsPage({
   if (teamPluginId) {
     return (
       <div className="flex h-full min-h-0 flex-col">
-        <main className="app-wallpaper-surface plugin-publish-detail min-h-0 flex-1 overflow-y-auto bg-[var(--surface)]" onScroll={onScroll}>
+        {/* Its own scroll container per plugin, never the list's: the detail opens at the top and the
+            list keeps its position for the way back (MagicLizi review on #12495). */}
+        <TeamDetailScrollFrame key={JSON.stringify([ownerKey, teamPluginId])}>{(detailScrolled) => (
           <TeamPluginDetail
             key={JSON.stringify([ownerKey, teamPluginId])}
             pluginId={teamPluginId}
@@ -929,13 +947,13 @@ export function MyPluginsPage({
             )}
             // Same frame as the public detail (#12773): back and refresh in the top bar.
             renderFrame={(headerAction, body) => <>
-              <PluginDetailTopBar label={t(`${copy}.backToPublish`)} onBack={closeTeamDetail} scrolled={scrolled}
+              <PluginDetailTopBar label={t(`${copy}.backToPublish`)} onBack={closeTeamDetail} scrolled={detailScrolled}
                 actions={headerAction}
                 frameClassName={`${PLUGIN_MANAGEMENT_FRAME_CLASS} plugin-publish-detail-frame`} />
               <PluginManagementPage className="plugin-publish-detail-frame pt-6">{body}</PluginManagementPage>
             </>}
           />
-        </main>
+        )}</TeamDetailScrollFrame>
       </div>
     );
   }
@@ -943,6 +961,7 @@ export function MyPluginsPage({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <main
+        key="list"
         ref={scrollFrame}
         className={`app-wallpaper-surface min-h-0 flex-1 overflow-y-auto bg-[var(--surface)] ${isDetail ? 'plugin-publish-detail' : 'plugin-publish-list'}`}
         onScroll={(event) => {
@@ -1212,7 +1231,8 @@ export function MyPluginsPage({
           reader={reader}
           localPlugins={localPlugins}
           team={teamPublishing}
-          teamPlugins={team.status === 'ready' ? team.plugins : null}
+          // A re-read keeps the last list, so under-review marks do not vanish while it runs.
+          teamPlugins={teamPlugins}
           installedPluginCount={installedPluginCount}
           onPrepare={onPrepare}
           onSubmitUpdate={onSubmitUpdate}

@@ -1,6 +1,7 @@
 /**
  * Organization plugins the member creates or maintains. Read on page visit, owner change, explicit
- * refresh and when the review-change signal moves; never polled as a whole list.
+ * refresh, when the review-change signal moves, and after a failure when the page recovers (the
+ * caller moves `refreshKey`); never polled as a whole list.
  * Long lists are read in bounded batches; `nextCursor` lets the page continue instead of
  * silently truncating.
  */
@@ -34,7 +35,13 @@ export function useTeamPlugins(
 
   const read = useCallback((cursor: string | null, keep: PersonalPluginSummary[]) => {
     const id = ++request.current;
-    setState({ owner: ownerKey, value: { status: 'loading', plugins: keep.length || cursor ? keep : null, nextCursor: cursor } });
+    // Re-reading the first page keeps what this account last showed — the list, and the publish
+    // dialog's under-review marks that depend on it — until the answer replaces it; a failed re-read
+    // keeps it too (engineering-conventions §7; MagicLizi review on #12495). `latest` only ever
+    // holds this owner's state, so another account's list is never shown.
+    const shown = latest.current && 'plugins' in latest.current ? latest.current : null;
+    const shownFirstPage = { plugins: shown?.plugins ?? null, nextCursor: shown?.nextCursor ?? null };
+    setState({ owner: ownerKey, value: { status: 'loading', ...(cursor ? { plugins: keep, nextCursor: cursor } : shownFirstPage) } });
     window.electronAPI.pluginAuthor.listPlugins(cursor ?? undefined).then(
       (page) => {
         if (request.current !== id) return;
@@ -48,7 +55,11 @@ export function useTeamPlugins(
         }
         setState({
           owner: ownerKey,
-          value: { status: 'failed', plugins: keep.length ? keep : null, nextCursor: cursor, errorKey: contributionErrorKey(error) },
+          value: {
+            status: 'failed',
+            ...(cursor ? { plugins: keep.length ? keep : null, nextCursor: cursor } : shownFirstPage),
+            errorKey: contributionErrorKey(error),
+          },
         });
       },
     );

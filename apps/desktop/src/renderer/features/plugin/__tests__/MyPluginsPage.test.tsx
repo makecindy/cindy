@@ -1531,6 +1531,145 @@ describe('lists hidden behind a detail', () => {
   });
 });
 
+// MagicLizi review on #12495 (findings 8–10). Minimal failing inputs on the old code: re-reading
+// the team list emptied it to 「正在加载…」 and dropped the publish dialog's marks, so a version
+// already submitted became selectable; a failed team list stayed failed after the network came
+// back; the team detail reused the list's scroll container, opening mid-page and returning the list
+// to the detail's offset. Tier: jsdom, through the real page and useTeamPlugins.
+describe('team list reads, recovery and scrolling', () => {
+  const team1 = { id: 'team-1', ghostId: 'meeting-notes', name: 'Meeting Notes', myRole: 'creator', status: 'active',
+    currentRelease: { id: 'r1', version: '1.0.0', reviewStatus: 'approved' },
+    latestRelease: { id: 'r1', version: '1.0.0', reviewStatus: 'approved' }, pendingRelease: null };
+  const team2 = { ...team1, id: 'team-2', ghostId: 'ticket-router', name: 'Ticket Router' };
+  const teamDetail = { ...team1, namespace: 'acme', description: '', disabledByAdmin: false, latestReviewEvent: null,
+    visibilityAudience: { type: 'all' }, visibilityAudienceMembers: [] };
+  const local = [{ id: 'local-1', ghostId: 'meeting-notes', name: 'Meeting Notes', version: '1.0.0' } as GhostPluginListItem];
+  const teamPublishing = { orgName: 'Acme', plugins: local, onStart: vi.fn(async () => true) };
+  let listPlugins: ReturnType<typeof vi.fn>;
+  let hidden: ((value: boolean) => void) | null;
+  beforeEach(() => {
+    hidden = null;
+    listPlugins = vi.fn(async () => ({ nextCursor: null, plugins: [team1] }));
+    Object.assign(window, { electronAPI: {
+      pluginAuthor: { listPlugins, plugin: vi.fn(async () => teamDetail), maintainers: vi.fn(async () => []),
+        releases: vi.fn(async () => ({ nextCursor: null, releases: [] })) },
+      onWindowHiddenChange: (callback: (value: boolean) => void) => { hidden = callback; return () => { hidden = null; }; },
+    } });
+    auth.membershipKind = 'org';
+  });
+  afterEach(() => {
+    auth.membershipKind = 'personal';
+    auth.owner = 'A';
+    Object.assign(window, { electronAPI: undefined });
+  });
+  const page = (api: PluginContributionsApi) => <StrictMode><MemoryRouter initialEntries={['/plugins?myPlugins=1']}>
+    <MyPluginsPage localPlugins={[]} installedPluginCount={0} reader={api} cache={{}} onSubmitUpdate={vi.fn()}
+      onViewLocal={vi.fn()} teamPublishing={teamPublishing} />
+  </MemoryRouter></StrictMode>;
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  const teamGroup = () => screen.getByRole('region', { name: 'settings.ghosts.page.origin.organization' });
+  const deferred = () => {
+    let settleWith!: { resolve: (value: unknown) => void; reject: (error: Error) => void };
+    const promise = new Promise((resolve, reject) => { settleWith = { resolve, reject }; });
+    return { promise, ...settleWith };
+  };
+
+  it('keeps the team list while re-reading, replaces it once read and keeps it when the read fails', async () => {
+    render(page(reader()));
+    expect(await within(teamGroup()).findByText('Meeting Notes')).toBeTruthy();
+    await settle();
+    const before = listPlugins.mock.calls.length;
+    const next = deferred();
+    listPlugins.mockImplementationOnce(() => next.promise);
+    fireEvent.click(screen.getByRole('button', { name: `${prefix}.refreshList` }));
+    await waitFor(() => expect(listPlugins).toHaveBeenCalledTimes(before + 1));
+    expect(within(teamGroup()).getByText('Meeting Notes')).toBeTruthy();
+    expect(within(teamGroup()).queryByText(`${prefix}.loading`)).toBeNull();
+    await act(async () => next.resolve({ nextCursor: null, plugins: [team1, team2] }));
+    expect(await within(teamGroup()).findByText('Ticket Router')).toBeTruthy();
+    expect(within(teamGroup()).getAllByText('Meeting Notes')).toHaveLength(1);
+    listPlugins.mockRejectedValueOnce(new Error('[NETWORK_UNREACHABLE] offline'));
+    fireEvent.click(screen.getByRole('button', { name: `${prefix}.refreshList` }));
+    expect(await within(teamGroup()).findByRole('alert')).toBeTruthy();
+    expect(within(teamGroup()).getByText('Meeting Notes')).toBeTruthy();
+    expect(within(teamGroup()).getByText('Ticket Router')).toBeTruthy();
+  });
+
+  it('keeps the publish dialog marks while the team list is re-read', async () => {
+    render(page(reader()));
+    expect(await within(teamGroup()).findByText('Meeting Notes')).toBeTruthy();
+    await settle();
+    const before = listPlugins.mock.calls.length;
+    listPlugins.mockImplementationOnce(() => new Promise(() => undefined));
+    fireEvent.click(screen.getByRole('button', { name: `${prefix}.refreshList` }));
+    await waitFor(() => expect(listPlugins).toHaveBeenCalledTimes(before + 1));
+    fireEvent.click(screen.getByRole('button', { name: `${prefix}.publishPlugin` }));
+    const option = within(screen.getByRole('dialog')).getByRole('button', { name: 'Meeting Notes · 1.0.0 · local-1' });
+    expect(option).toHaveProperty('disabled', true);
+  });
+
+  it('does not show the previous account team list after switching accounts', async () => {
+    const view = render(page(reader()));
+    expect(await within(teamGroup()).findByText('Meeting Notes')).toBeTruthy();
+    listPlugins.mockImplementation(() => new Promise(() => undefined));
+    auth.owner = 'B';
+    view.rerender(page(reader()));
+    await settle();
+    expect(screen.queryByText('Meeting Notes')).toBeNull();
+  });
+
+  it('reads a failed team list again once when the page recovers, and not while the window is hidden', async () => {
+    listPlugins.mockRejectedValue(new Error('[NETWORK_UNREACHABLE] offline'));
+    render(page(reader()));
+    expect(await within(teamGroup()).findByRole('alert')).toBeTruthy();
+    await settle();
+    const failedReads = listPlugins.mock.calls.length;
+    // Hidden: a recovery signal does nothing.
+    act(() => hidden?.(true));
+    act(() => { window.dispatchEvent(new Event('online')); });
+    await settle();
+    expect(listPlugins.mock.calls.length).toBe(failedReads);
+    // Shown again (no other event): one read.
+    act(() => hidden?.(false));
+    await waitFor(() => expect(listPlugins.mock.calls.length).toBe(failedReads + 1));
+    await settle();
+    expect(listPlugins.mock.calls.length).toBe(failedReads + 1);
+    expect(await within(teamGroup()).findByRole('alert')).toBeTruthy();
+    // Still failed: several signals together read once more and recover the list.
+    listPlugins.mockResolvedValue({ nextCursor: null, plugins: [team1] });
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(await within(teamGroup()).findByText('Meeting Notes')).toBeTruthy();
+    await settle();
+    expect(listPlugins.mock.calls.length).toBe(failedReads + 2);
+    // Ready: recovery signals read nothing.
+    act(() => { window.dispatchEvent(new Event('online')); });
+    await settle();
+    expect(listPlugins.mock.calls.length).toBe(failedReads + 2);
+  });
+
+  it('opens the team detail at the top and returns the list to where it was', async () => {
+    render(page(reader()));
+    expect(await within(teamGroup()).findByText('Meeting Notes')).toBeTruthy();
+    await settle();
+    const list = screen.getByRole('main');
+    fireEvent.scroll(list, { target: { scrollTop: 640 } });
+    // Coming back reads the team list once; it keeps showing the old rows meanwhile.
+    const before = listPlugins.mock.calls.length;
+    listPlugins.mockImplementationOnce(() => new Promise(() => undefined));
+    fireEvent.click(within(teamGroup()).getByText('Meeting Notes'));
+    const detail = await screen.findByTestId('team-detail-scroll');
+    expect(detail.scrollTop).toBe(0);
+    fireEvent.click(screen.getByRole('button', { name: `${prefix}.backToPublish` }));
+    await waitFor(() => expect(listPlugins).toHaveBeenCalledTimes(before + 1));
+    expect(within(teamGroup()).getByText('Meeting Notes')).toBeTruthy();
+    expect(screen.getByRole('main').scrollTop).toBe(640);
+  });
+});
+
 describe('cancelling a version review', () => {
   it.each(['cancelled', 'approved'] as const)('shows the actual %s outcome and sends the displayed revision only', async status => {
     const api = reader();

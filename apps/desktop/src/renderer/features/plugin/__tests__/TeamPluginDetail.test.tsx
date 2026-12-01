@@ -645,4 +645,39 @@ describe('TeamPluginDetail', () => {
     expect(api.plugin).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole('alert')).toBeNull();
   });
+
+  // MagicLizi review on #12495 (finding 10): a failed first read only recovered by hand. Minimal
+  // failing input: plugin() rejects, the network comes back — the detail reads again once (several
+  // signals together still read once) and shows; a page of 「发布记录」 that failed reads again too.
+  // Tier: jsdom.
+  it('reads a failed detail or release history again once when the page recovers', async () => {
+    const page = <TeamPluginDetail pluginId="p1" memberId="m-li" orgName="Acme" localPlugins={[]} onStartPublish={vi.fn(async () => true)} />;
+    const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    api.plugin.mockRejectedValueOnce(new Error('[NETWORK_UNREACHABLE] offline')).mockResolvedValue(plugin());
+    render(page);
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    act(() => { window.dispatchEvent(new Event('online')); window.dispatchEvent(new Event('focus')); });
+    expect(await screen.findByRole('list', { name: `${team}.maintainers` })).toBeTruthy();
+    await settle();
+    expect(api.plugin).toHaveBeenCalledTimes(2);
+    act(() => { window.dispatchEvent(new Event('online')); });
+    await settle();
+    expect(api.plugin).toHaveBeenCalledTimes(2);
+
+    // A failed page of 「发布记录」 on a detail that read fine.
+    cleanup();
+    api.plugin.mockClear();
+    api.releases.mockRejectedValueOnce(new Error('[NETWORK_UNREACHABLE] offline'));
+    render(page);
+    await screen.findByRole('list', { name: `${team}.maintainers` });
+    await settle();
+    const releases = api.releases.mock.calls.length;
+    act(() => { window.dispatchEvent(new Event('online')); window.dispatchEvent(new Event('online')); });
+    await waitFor(() => expect(api.releases.mock.calls.length).toBe(releases + 1));
+    await settle();
+    act(() => { window.dispatchEvent(new Event('online')); });
+    await settle();
+    expect(api.releases.mock.calls.length).toBe(releases + 1);
+    expect(api.plugin).toHaveBeenCalledTimes(1);
+  });
 });

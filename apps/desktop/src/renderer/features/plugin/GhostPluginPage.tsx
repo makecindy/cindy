@@ -2105,7 +2105,7 @@ function LocalPluginCatalogSource({
       initialInstanceId={publicationDialog.instanceId}
       team={teamPublishing}
       initialTarget="team"
-      teamPlugins={detailTeamPlugins.status === 'ready' ? detailTeamPlugins.plugins : null}
+      teamPlugins={detailTeamPlugins.status === 'unsupported' ? null : detailTeamPlugins.plugins}
       reader={window.electronAPI.pluginContributions}
       localPlugins={publishableInstalledItems}
       installedPluginCount={allInstalledItems.length}
