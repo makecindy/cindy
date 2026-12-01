@@ -8,7 +8,7 @@ import { createGroupToolAuthorityRegistry, GroupToolDenial, type GroupToolAuthor
 import type { ChatExecutionCorePorts } from '../../../desktop/src/main/maker-ipc/chatExecutionCore.js';
 import { createChatReplyImagePreparer } from '../../../desktop/src/main/maker-ipc/chatServerReplyImagesCore.js';
 import { prepareChatReplyFiles } from '../../../desktop/src/main/maker-ipc/chatServerReplyFiles.js';
-import { chatServerAssistantSessions, chatServerTaskCards, chatServerWorkspaces } from '../../../desktop/src/main/maker-ipc/chatServerWorkspaces.js';
+import { chatServerAssistantSessions, chatServerAutoContinueRooms, chatServerTaskCards, chatServerWorkspaces } from '../../../desktop/src/main/maker-ipc/chatServerWorkspaces.js';
 import { readPersistedInputSenderTask, readPersistedReplyText } from '../../../desktop/src/main/maker-ipc/groupTaskPersistence.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import { createHostCompanionMedia } from './companion-media.js';
@@ -62,6 +62,7 @@ export function createHostGroupExecutionLocal(ports: {
   registeredProject: (dir: string) => Promise<string | null>;
 }): LocalExecutionPorts & {
   ensureLane: ChatExecutionCorePorts['runtime']['ensureLane'];
+  autoContinueRooms: ReturnType<typeof chatServerAutoContinueRooms>;
 } {
   const current = () => ports.current() && getCurrentDbClientSnapshot() === ports.owner;
   const assertCurrent = () => { if (!current()) throw new Error('OWNER_CHANGED'); };
@@ -87,6 +88,7 @@ export function createHostGroupExecutionLocal(ports: {
     taskCardStore: () => chatServerTaskCards(ports.endpoint, ports.actorId, current),
     assistantSessionStore: () => chatServerAssistantSessions(ports.endpoint, ports.actorId, current),
     workspaces: () => chatServerWorkspaces(ports.endpoint, ports.actorId, current),
+    autoContinueRooms: chatServerAutoContinueRooms(ports.endpoint, ports.actorId, current),
     media: createHostCompanionMedia((...args) => ports.request(...args), current, ports.endpoint),
     storedReply: (sessionId, clientId) => readPersistedReplyText(db(), sessionId, clientId),
     inputSender: (sessionId, clientId) => readPersistedInputSenderTask(db(), sessionId, clientId),

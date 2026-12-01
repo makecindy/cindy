@@ -61,7 +61,7 @@ async function until(predicate, label) {
   throw new Error(`Did not observe ${label}`);
 }
 
-async function fixture(t, { legacy = false, recovery } = {}) {
+async function fixture(t, { legacy = false, recovery, crossDevicePlan = false } = {}) {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-g2-host-'));
   const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
   delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
@@ -104,8 +104,13 @@ async function fixture(t, { legacy = false, recovery } = {}) {
     groupAssistant: 1, groupAssistantDevice: 1, executionExecutor: 1, groupSingleSpeaker: 1, groupDiscussionParity: 1 };
   let cursor = 0;
   let authority = true;
-  let lostClaim = false;
-  let lostComplete = false;
+  const lostReceipts = new Map();
+  function lose(phase) {
+    const remaining = lostReceipts.get(phase) ?? 0;
+    if (remaining < 1) return;
+    lostReceipts.set(phase, remaining - 1);
+    throw new Error('REQUEST_TIMEOUT');
+  }
   function push(socket, roomId, changes) {
     socket.emit('message', JSON.stringify({ type: 'changes',
       scope: roomId ? `conversation:${roomId}` : `actor:${humanId}`, cursor: String(++cursor), changes }));
@@ -133,15 +138,20 @@ async function fixture(t, { legacy = false, recovery } = {}) {
     beforeHop?.();
     requests.push({ route, method, body, actorId });
     if (route === '/me') return { actor: human, deviceId: hostId, capabilities: legacy ? {} : sendCaps, groupAssistantActorId: assistantId };
-    if (route === '/actors') return structuredClone(actors);
+    if (route === '/actors') { lose('directory'); return structuredClone(actors); }
     if (route === '/conversations?limit=100') return [scope];
     if (route === '/executions/availability') {
       assert.equal(actorId, undefined, 'availability uses the signed-in account, not a delegated bot');
+      lose('availability');
       return { items: body.botIds.map(id => ({ botId: id, enabled: true,
         pending: [...executions.values()].some(e => e.bot_id === id && e.status === 'queued') })) };
     }
     if (route === '/executions/claim') {
-      if (receipts.has(body.operationId)) return receipts.get(body.operationId);
+      if (receipts.has(body.operationId)) {
+        const confirmed = receipts.get(body.operationId);
+        if (confirmed.execution) lose('claim');
+        return confirmed;
+      }
       const bot = actors.find(a => a.id === actorId);
       const owner = body.executorId.startsWith('host-group:') ? hostId : deskId;
       const value = [...executions.values()].find(e => e.bot_id === actorId && e.status === 'queued'
@@ -152,7 +162,7 @@ async function fixture(t, { legacy = false, recovery } = {}) {
       }
       const result = { execution: value ? structuredClone(value) : null };
       receipts.set(body.operationId, result);
-      if (value && lostClaim) { lostClaim = false; throw new Error('REQUEST_TIMEOUT'); }
+      if (value) lose('claim');
       return result;
     }
     const endpoint = route.replace(`/conversations/${scope.id}`, '');
@@ -227,7 +237,7 @@ async function fixture(t, { legacy = false, recovery } = {}) {
           plan.revision++;
         }
         receipts.set(body.operationId, {});
-        if (body.action === 'complete' && lostComplete) { lostComplete = false; throw new Error('REQUEST_TIMEOUT'); }
+        if (body.action === 'complete') lose('complete');
       }
       return {};
     }
@@ -289,6 +299,7 @@ async function fixture(t, { legacy = false, recovery } = {}) {
           sessionCreated: () => {}, sessionPatched: () => {}, pendingInteraction: () => false, translate: key => key,
           decidePlan: async () => ({ needsPlan: true, steps: [
             { botId: botActor, task: 'Draft the proposal' }, { botId: peerActor, task: 'Review the proposal' },
+            ...(crossDevicePlan ? [{ botId: botActor, task: 'Apply the review' }] : []),
           ] }), log: { warn: (message, fields) => failures.push({ message, fields }) },
         }),
       },
@@ -321,7 +332,7 @@ async function fixture(t, { legacy = false, recovery } = {}) {
       actors.find(actor => actor.id === id).homeDeviceId = homeDeviceId;
       push(sockets.at(-1), null, [{ type: 'actor.changed', entityId: id }]);
     },
-    queue: () => queue, maker: () => maker, chat: request, loss: (phase) => { if (phase === 'claim') lostClaim = true; else lostComplete = true; },
+    queue: () => queue, maker: () => maker, chat: request, loss: (phase, count = 1) => lostReceipts.set(phase, count),
     async restart() { bound.dispose(); await queue.dispose(); launch(); await until(() => bound.executionReady(), 'G2 restart'); },
     revoke: () => { authority = false; },
   };
@@ -339,28 +350,33 @@ test('uses the account socket and same claim and result receipts on loss and rec
   await assert.rejects(f.act('send', {}, false), { code: 'UNSUPPORTED_CAPABILITY' });
   assert.equal(f.sockets.length, 1, 'execution and the remote viewer share the G1 socket');
   assert.deepEqual(f.sockets[0].sent[0], { type: 'auth', token: 'test-account-token' });
-  f.loss('claim');
+  f.loss('claim', 2);
   await f.send('Write an owner reply');
   const row = [...f.executions.values()][0];
   f.notice([row, row, row]);
   await f.advance();
   await until(() => row.status === 'running', 'the server commit without a claim reply');
+  f.sockets[0].terminate();
+  await f.advance(1_000);
+  await until(() => f.sockets[1]?.sent.length, 'the resumed account subscription during claim recovery');
+  for (let i = 0; i < 7; i++) await f.advance(1_000);
   await f.advance();
   const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the persisted Host input reaching the vendor');
   assert.match(session.sent[0], /Write an owner reply/);
   assert.equal(session.sendOptions[0].toolsDisabled, undefined);
   const claim = f.requests.filter(req => req.route === '/executions/claim');
-  assert.equal(claim.length, 2);
+  assert.equal(claim.length, 3);
   assert.deepEqual(claim[1].body, claim[0].body);
+  assert.deepEqual(claim[2].body, claim[0].body);
   assert.equal(claim[0].actorId, f.botActor);
   assert.equal(claim[0].body.directRoomVersion, undefined);
   assert.equal(await dbLaneCount(session.id), 1);
   f.loss('complete');
   done(session);
   await until(() => row.status === 'succeeded', 'the committed completion');
-  f.sockets[0].terminate();
-  await f.advance(1_000);
-  await until(() => f.sockets[1]?.sent.length, 'the resumed account subscription');
+  f.sockets[1].terminate();
+  await f.advance(2_000);
+  await until(() => f.sockets[2]?.sent.length, 'the resumed account subscription during completion recovery');
   for (let i = 0; i < 10; i++) await f.advance(2_000);
   const deliveries = f.requests.filter(req => req.body?.action === 'complete');
   assert.equal(deliveries.length, 2);
@@ -376,6 +392,25 @@ test('uses the account socket and same claim and result receipts on loss and rec
   assert.equal(f.requests.length, idleRequests, 'an idle G2 view never polls Chat Server');
   f.revoke();
   await assert.rejects(f.send('Revoked controller'));
+});
+
+test('retries the directory and availability after reconnect with no new work notice', async t => {
+  const f = await fixture(t);
+  const reads = route => f.requests.filter(request => request.route === route).length;
+  const beforeDirectory = reads('/actors');
+  const beforeAvailability = reads('/executions/availability');
+  f.loss('directory');
+  f.loss('availability', 2);
+  f.sockets[0].terminate();
+  f.enqueue(f.say(f.human, 'Queued while the account socket was down'));
+  await f.advance(1_000);
+  await until(() => f.sockets[1]?.sent.length, 'the reconnected account feed');
+  for (let i = 0; i < 19; i++) await f.advance(1_000);
+  const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the work discovered by the retried availability');
+  assert.match(session.sent[0], /Queued while the account socket was down/);
+  assert.equal(reads('/actors') - beforeDirectory, 2);
+  assert.equal(reads('/executions/availability') - beforeAvailability, 3);
+  assert.equal(reads('/executions/claim'), 1);
 });
 
 function dbLaneCount(id) {
@@ -593,8 +628,8 @@ test('creates a shared division card, starts it, and advances the next step on c
   assert.equal([...f.executions.values()].at(-1).bot_id, f.peerActor);
 });
 
-test('automatically continues the locally initiated division only once', async t => {
-  const f = await fixture(t);
+test('automatically hands off Host → Desktop → Host without a group viewer', async t => {
+  const f = await fixture(t, { crossDevicePlan: true });
   await f.send('Draft and hand off the review', [], true);
   const plan = await until(() => f.plans[0], 'the proposed division card');
   await f.act('plan-auto-continue', { planId: plan.id, autoContinue: true, expectedPlanRevision: plan.revision });
@@ -603,9 +638,30 @@ test('automatically continues the locally initiated division only once', async t
   const session = await until(() => f.maker().listActiveSessions().find(routeActor), 'the first step');
   done(session, 'Drafted');
   await until(() => plan.current_step === 1, 'automatic hand-off to the reviewer');
-  await f.advance(15_000);
-  assert.equal(f.requests.filter(request => request.body?.action === 'continue').length, 1);
-  assert.equal([...f.executions.values()].at(-1).bot_id, f.peerActor);
+  const desktop = await f.chat('/executions/claim', null, 'POST', { operationId: randomUUID(), executorId: 'desktop-fixture' }, f.peerActor);
+  assert.equal(desktop.execution.plan_step, 1);
+  const scope = `conversation:${f.scope.id}`;
+  await f.advance(1_000);
+  assert.ok(f.sockets[0].sent.some(message => message.type === 'subscribe' && message.scope === scope));
+  assert.ok(!f.sockets[0].sent.some(message => message.type === 'unsubscribe' && message.scope === scope));
+  await f.restart();
+  // The Host currently has no lease or controller. Only the persisted plan keeps this scope alive.
+  await until(() => f.sockets[1]?.sent.some(message => message.type === 'subscribe' && message.scope.startsWith('actor:')), 'the restarted account feed');
+  await f.advance(1_000);
+  await until(() => f.sockets[1]?.sent.some(message => message.type === 'subscribe' && message.scope === scope), 'the plan watch after restart');
+  await f.chat(`/conversations/${f.scope.id}/executions/${desktop.execution.id}`, null, 'POST', {
+    operationId: randomUUID(), executorId: 'desktop-fixture', action: 'complete', epoch: desktop.execution.epoch,
+    content: [{ type: 'text', text: 'Desktop review complete' }],
+  }, f.peerActor);
+  f.push(f.sockets[1], f.scope.id, [{ type: 'plan.changed', entityId: plan.id }]);
+  await until(() => plan.current_step === 2, 'automatic hand-off back to the Host');
+  await f.advance(1_000);
+  const third = await until(() => f.maker().listActiveSessions().find(routeActor), 'the third step on the restarted Host');
+  done(third, 'Applied the review');
+  await until(() => plan.status === 'done', 'the completed plan');
+  for (let i = 0; i < 3; i++) await f.advance(1_000);
+  assert.equal(f.requests.filter(request => request.body?.action === 'continue').length, 2);
+  assert.ok(f.sockets[1].sent.some(message => message.type === 'unsubscribe' && message.scope === scope));
 });
 
 test('keeps old Chat Server capabilities at G1 without idle probes', async t => {

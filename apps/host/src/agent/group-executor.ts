@@ -3,8 +3,8 @@ import { z } from 'zod';
 import { createChatExecutionCore, type ChatExecutionCorePorts, type Execution } from '../../../desktop/src/main/maker-ipc/chatExecutionCore.js';
 import { chatId, type Actor, type ChatRequest } from '../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
 import { ChatResponseError, chatErrorDiagnostic, retryableResponse } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
-import { createWorkRequestGate, WorkRequestDeferred } from '../../../desktop/src/main/maker-ipc/chatWorkPolling.js';
-import type { createHostGroupChanges, HostGroupExecutionFeed } from './group-changes.js';
+import { chatWorkBackoffMs, createWorkRequestGate, WorkRequestDeferred } from '../../../desktop/src/main/maker-ipc/chatWorkPolling.js';
+import { MAX_ROOM_SCOPES, type createHostGroupChanges, type HostGroupExecutionFeed } from './group-changes.js';
 
 const WAKE_COALESCE_MS = 250;
 const LEASE_HEARTBEAT_MS = 15_000;
@@ -18,11 +18,14 @@ const availability = z.object({ items: z.array(z.object({ botId: chatId, enabled
 
 type ExecutionSupport = Pick<ChatExecutionCorePorts, 'localBot' | 'actors'>;
 type ClaimBody = { operationId: string; executionId?: string };
+type PendingClaim = { body: ClaimBody; failures: number; retryAt: number };
+const canRetry = (error: unknown) => !(error instanceof ChatResponseError) || retryableResponse(error);
 
 /** The account feed discovers work. Timers renew live leases, coalesce events or retry a receipt. */
 export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<ChatExecutionCorePorts,
   'workRequest' | 'actors' | 'localBot' | 'executorId' | 'subscribe' | 'changed' | 'wakeWork'> & {
   feed: ReturnType<typeof createHostGroupChanges>;
+  autoContinueRooms: { read(): string[]; save(rooms: string[]): void };
   refreshActors(): Promise<ExecutionSupport>;
   changed(roomId: string): void;
 }) {
@@ -33,15 +36,22 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
   let refreshDirectory = false;
   let directoryStale = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let scheduledAt = Infinity;
+  let reconcileFailures = 0;
+  let reconcileAfter = 0;
   let checking: ReturnType<typeof setInterval> | undefined;
   let retrying: ReturnType<typeof setInterval> | undefined;
+  let restoringPlanWatches = false;
+  let planRetry: ReturnType<typeof setTimeout> | undefined;
+  let planFailures = 0;
   const current = () => !disposed && ports.current();
   const gate = createWorkRequestGate(error => error instanceof ChatResponseError ? error : {});
-  const requests = new Map<string, ClaimBody>();
-  const wakeAfterRetry = new Set<string>();
+  const requests = new Map<string, PendingClaim>();
   const pending = new Map<string, Set<string>>();
   const waitingForLane = new Set<string>();
   const acting = new Set<string>();
+  const runCursors = new Map<string, string>();
+  const planRooms = new Set<string>();
   const roomWatches = new Map<string, () => void>();
   let ownership = '';
   const claimable = (actorId: string) => !directoryStale && (actorId === ports.assistantActorId ? ports.boundAssistantDevice
@@ -55,21 +65,18 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     if (route !== '/executions/claim' || !actor) return observedRequest<T>(route, method, data, actor);
     if (!current() || !claimable(actor)) return { execution: null } as T;
     const submitted = data as ClaimBody;
-    const prior = requests.get(actor);
-    if (prior && prior.executionId !== submitted.executionId) throw new WorkRequestDeferred(Date.now());
-    const body = prior ?? submitted;
-    requests.set(actor, body);
+    const claim = requests.get(actor) ?? { body: submitted, failures: 0, retryAt: 0 };
+    if (claim.body.executionId !== submitted.executionId || Date.now() < claim.retryAt) throw new WorkRequestDeferred(claim.retryAt);
+    requests.set(actor, claim);
     try {
-      const result = await observedRequest<T>(route, method, body, actor);
+      const result = await observedRequest<T>(route, method, claim.body, actor);
       requests.delete(actor);
-      wakeAfterRetry.delete(actor);
       return result;
     } catch (error) {
-      if (error instanceof ChatResponseError && !retryableResponse(error)) {
-        requests.delete(actor);
-        wakeAfterRetry.delete(actor);
-      } else if (!wakeAfterRetry.has(actor)) {
-        wakeAfterRetry.add(actor);
+      if (!canRetry(error)) requests.delete(actor);
+      else {
+        claim.retryAt = Date.now() + chatWorkBackoffMs(++claim.failures);
+        // Only this unanswered receipt remains pending. A work notice cannot skip its delay.
         noteWork(actor);
       }
       throw error;
@@ -81,12 +88,11 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     get actors() { return support.actors; },
     localBot(id) { return support.localBot(id); },
     subscribe(roomId, cursor) {
-      if (!roomWatches.has(roomId)) {
-        const release = ports.feed.watchExecutionRoom(roomId, cursor);
-        if (release) roomWatches.set(roomId, release);
-      }
+      if (!current()) return;
+      runCursors.set(roomId, cursor);
       maintainLeases();
     },
+    trackAutoContinueRoom,
     wakeWork(actor, room) {
       waitingForLane.delete(actor);
       maintainLeases();
@@ -97,10 +103,63 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
       if (waitingForLane.delete(actor)) noteWork(actor);
     },
   });
+  function releaseRoom(id: string) {
+    roomWatches.get(id)?.();
+    roomWatches.delete(id);
+  }
+  function watchRoom(id: string, cursor: string) {
+    if (!current() || roomWatches.has(id) || roomWatches.size >= MAX_ROOM_SCOPES) return;
+    const release = ports.feed.watchExecutionRoom(id, cursor);
+    if (release) roomWatches.set(id, release);
+  }
+  function trackAutoContinueRoom(id: string, active: boolean) {
+    if (!current() || planRooms.has(id) === active) return;
+    if (active) planRooms.add(id);
+    else planRooms.delete(id);
+    try { ports.autoContinueRooms.save([...planRooms]); }
+    catch (error) { report(error, 'auto-continue rooms'); }
+    maintainLeases();
+  }
+  async function restorePlanWatches() {
+    if (!current() || restoringPlanWatches || planRetry || roomWatches.size >= MAX_ROOM_SCOPES) return;
+    restoringPlanWatches = true;
+    try {
+      for (const id of planRooms) {
+        if (!current() || roomWatches.size >= MAX_ROOM_SCOPES) break;
+        if (roomWatches.has(id)) continue;
+        try {
+          gate.check();
+          const snapshot = await ports.readSnapshot(id);
+          if (!current() || !planRooms.has(id)) continue;
+          watchRoom(id, snapshot.cursor);
+          if (roomWatches.has(id)) core.autoContinuePlans(id);
+          planFailures = 0;
+        } catch (error) {
+          gate.observe(error);
+          report(error, 'auto-continue snapshot');
+          if (!canRetry(error)) { trackAutoContinueRoom(id, false); continue; }
+          if (!current() || !planRooms.has(id)) continue;
+          const delay = Math.min(60_000, Math.max(chatWorkBackoffMs(++planFailures), gate.until - Date.now()));
+          planRetry = setTimeout(() => { planRetry = undefined; void restorePlanWatches(); }, delay);
+          planRetry.unref();
+          break;
+        }
+      }
+    } finally { restoringPlanWatches = false; }
+  }
   function maintainLeases() {
+    if (!current()) return;
     const rooms = core.activeRooms();
-    for (const [id, release] of roomWatches) {
-      if (!rooms.has(id)) { release(); roomWatches.delete(id); }
+    for (const id of roomWatches.keys()) if (!rooms.has(id) && !planRooms.has(id)) releaseRoom(id);
+    for (const [id, cursor] of runCursors) {
+      if (!rooms.has(id)) { runCursors.delete(id); continue; }
+      if (roomWatches.has(id)) continue;
+      // An active lease takes precedence over a plan running on another device.
+      if (roomWatches.size >= MAX_ROOM_SCOPES) {
+        const optional = [...roomWatches.keys()].find(roomId => !rooms.has(roomId));
+        if (optional) releaseRoom(optional);
+      }
+      watchRoom(id, cursor);
     }
     if (current() && rooms.size) {
       checking ??= setInterval(core.heartbeat, LEASE_HEARTBEAT_MS);
@@ -110,11 +169,22 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
       clearInterval(checking); checking = undefined;
       clearInterval(retrying); retrying = undefined;
     }
+    void restorePlanWatches();
   }
   function schedule() {
-    if (!current() || timer || (!needsReconcile && !pending.size)) return;
-    const delay = Math.min(60_000, Math.max(WAKE_COALESCE_MS, gate.until - Date.now()));
-    timer = setTimeout(() => { timer = undefined; pump(); }, delay);
+    if (!current() || reconciling) return;
+    let due = needsReconcile ? reconcileAfter : Infinity;
+    const limit = gate.recoveringFromRateLimit ? 1 : MAX_PARALLEL_ACTIONS;
+    if (!directoryStale && acting.size < limit) for (const actor of pending.keys()) {
+      if (!acting.has(actor)) due = Math.min(due, requests.get(actor)?.retryAt ?? 0);
+    }
+    if (!Number.isFinite(due)) return;
+    const now = Date.now();
+    const next = Math.min(now + 60_000, Math.max(now + WAKE_COALESCE_MS, due, gate.until));
+    if (timer && scheduledAt <= next) return;
+    clearTimeout(timer);
+    scheduledAt = next;
+    timer = setTimeout(() => { timer = undefined; scheduledAt = Infinity; pump(); }, next - now);
     timer.unref();
   }
   function noteWork(actor: string, room?: string) {
@@ -138,7 +208,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     const uncertain = requests.get(actor);
     const status = core.workStatus(actor);
     if (uncertain || !status.busy) {
-      const execution = await core.claim(actor, uncertain?.executionId);
+      const execution = await core.claim(actor, uncertain?.body.executionId);
       if (current() && execution) {
         if (rooms.size) waitingForLane.add(actor);
         accept(execution, actor);
@@ -176,7 +246,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
       }
       for (const actor of requests.keys()) {
         if (actors.has(actor)) noteWork(actor);
-        else { requests.delete(actor); wakeAfterRetry.delete(actor); }
+        else requests.delete(actor);
       }
       const ids = [...actors];
       for (let offset = 0; offset < ids.length && current() && !directoryStale; offset += AVAILABILITY_BATCH) {
@@ -189,11 +259,18 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
           || result.items.some(item => !botIds.includes(item.botId))) throw new Error('INVALID_WORK_AVAILABILITY');
         for (const item of result.items) if (item.pending && item.enabled) noteWork(item.botId);
       }
+      reconcileFailures = 0;
+      reconcileAfter = 0;
     } catch (error) {
+      gate.observe(error);
+      if (current() && canRetry(error)) {
+        needsReconcile = true;
+        reconcileAfter = Date.now() + chatWorkBackoffMs(++reconcileFailures);
+      }
       report(error, 'availability');
     } finally {
       reconciling = false;
-      if (!directoryStale || needsReconcile) schedule();
+      schedule();
     }
   }
   function report(error: unknown, phase: string) {
@@ -202,24 +279,29 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
   }
   function pump() {
     if (!current()) return;
-    if (Date.now() < gate.until) { schedule(); return; }
+    const now = Date.now();
+    if (now < gate.until) { schedule(); return; }
     if (reconciling) return;
-    if (needsReconcile) { void reconcile(); return; }
+    if (needsReconcile && now >= reconcileAfter) { void reconcile(); return; }
     const limit = gate.recoveringFromRateLimit ? 1 : MAX_PARALLEL_ACTIONS;
     for (const [actor, rooms] of pending) {
       if (acting.size >= limit) break;
-      if (acting.has(actor)) continue;
+      if (directoryStale || acting.has(actor) || now < (requests.get(actor)?.retryAt ?? 0)) continue;
       pending.delete(actor);
       if (!claimable(actor)) continue;
       acting.add(actor);
-      void takeWork(actor, rooms).catch(error => report(error, 'claim')).finally(() => {
+      void takeWork(actor, rooms).catch(error => {
+        if (error instanceof WorkRequestDeferred) noteWork(actor);
+        else report(error, 'claim');
+      }).finally(() => {
         acting.delete(actor); schedule();
       });
     }
+    schedule();
   }
   function reconcileFeed(roomId: string | null, reconnected = false) {
     if (roomId) {
-      if (!core.activeRooms().has(roomId) && !roomWatches.has(roomId)) return;
+      if (!core.activeRooms().has(roomId) && !planRooms.has(roomId)) return;
       core.checkRoomLeases(roomId);
       core.autoContinuePlans(roomId);
     } else {
@@ -227,6 +309,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
       refreshDirectory = true;
       needsReconcile = true;
       if (reconnected) core.heartbeat();
+      void restorePlanWatches();
       schedule();
     }
   }
@@ -261,9 +344,12 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     },
   };
   const stopListening = ports.feed.watchExecutor(ports.selfId, listener);
+  try { for (const id of ports.autoContinueRooms.read()) planRooms.add(id); }
+  catch (error) { report(error, 'auto-continue rooms'); }
+  void restorePlanWatches();
   schedule();
   return {
-    core,
+    core, trackAutoContinueRoom,
     refreshOwnership() {
       const actors = support.actors.filter(actor => actor.id !== ports.assistantActorId && core.claimable(actor)).map(actor => actor.id);
       if (ports.assistantActorId && ports.boundAssistantDevice) actors.push(ports.assistantActorId);
@@ -273,9 +359,8 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     dispose() {
       disposed = true;
       stopListening();
-      clearTimeout(timer); clearInterval(checking); clearInterval(retrying);
-      for (const release of roomWatches.values()) release();
-      roomWatches.clear();
+      clearTimeout(timer); clearTimeout(planRetry); clearInterval(checking); clearInterval(retrying);
+      for (const id of roomWatches.keys()) releaseRoom(id);
       core.dispose();
     },
   };

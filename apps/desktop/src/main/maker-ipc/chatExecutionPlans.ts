@@ -9,7 +9,7 @@ import { ChatResponseError, chatErrorDiagnostic, retryableResponse } from './cha
 import { chatId as id, type Member, type Message } from './chatServerGroupCore.js';
 
 type PlanPorts = Pick<ChatExecutionCorePorts, 'actors' | 'changed' | 'current' | 'groupRoom' | 'hasPlanning'
-  | 'projection' | 'recentSnapshot' | 'replacePlanIntent' | 'request' | 'runtime' | 'selfId' | 'workspaces'>;
+  | 'projection' | 'recentSnapshot' | 'replacePlanIntent' | 'request' | 'runtime' | 'selfId' | 'trackAutoContinueRoom' | 'workspaces'>;
 
 /** A person's request that 「继续讨论」 may restart; a re-posted thread reply is not a new request. */
 export const discussionSource = (m: Message) => !m.deleted && m.origin !== 'system' && m.author.kind === 'human'
@@ -70,6 +70,7 @@ export function createChatExecutionPlans(
     try {
       const settings = workspaces().read(roomId) ?? { projectDir: null, plans: {} };
       workspaces().save(roomId, { ...settings, startedHere: [...(settings.startedHere ?? []).filter(known => known !== planId), planId].slice(-50) });
+      if (settings.autoContinue) ports.trackAutoContinueRoom?.(roomId, true);
     } catch (error) { deps.log?.warn('Group 分工 origin could not be saved', { groupId: roomId, ...chatErrorDiagnostic(error) }); }
   }
   const autoContinued = new Set<string>();
@@ -80,9 +81,11 @@ export function createChatExecutionPlans(
     void (async () => {
       do {
         autoContinueRuns.set(roomId, false);
-        if (!workspaces().read(roomId)?.autoContinue) return;
+        if (!workspaces().read(roomId)?.autoContinue) { ports.trackAutoContinueRoom?.(roomId, false); return; }
         const plans = await api<ServerPlan[]>(`/conversations/${roomId}/plans`);
         const workspace = workspaces().read(roomId);
+        ports.trackAutoContinueRoom?.(roomId, workspace?.autoContinue === true && plans.some(plan =>
+          startedHere(plan, workspace) && ['proposed', 'running', 'waiting'].includes(plan.status)));
         for (const plan of plans) {
           const at = plan.current_step ?? 0;
           if (!startedHere(plan, workspace) || plan.status !== 'waiting'
@@ -103,7 +106,10 @@ export function createChatExecutionPlans(
           }
         }
       } while (current() && autoContinueRuns.get(roomId));
-    })().catch(error => deps.log?.warn('Group 分工 auto-continue failed', { groupId: roomId, ...chatErrorDiagnostic(error) }))
+    })().catch(error => {
+      if (error instanceof ChatResponseError && [403, 404, 410].includes(error.status)) ports.trackAutoContinueRoom?.(roomId, false);
+      deps.log?.warn('Group 分工 auto-continue failed', { groupId: roomId, ...chatErrorDiagnostic(error) });
+    })
       .finally(() => autoContinueRuns.delete(roomId));
   }
   // Personal companions belong to their owner; the group's Cindy belongs to this turn's requester.

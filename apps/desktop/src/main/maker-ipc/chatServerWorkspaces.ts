@@ -31,6 +31,25 @@ export function chatServerWorkspaces(endpoint: string, actorId: string, current:
   };
 }
 
+/** Host rooms with unfinished local auto-continue plans, for resubscribing after a restart. */
+export function chatServerAutoContinueRooms(endpoint: string, actorId: string, current: () => boolean) {
+  const root = ownerScopedUserDataPath('chat-workspace-settings', createHash('sha256').update(`${endpoint}\n${actorId}`).digest('hex'));
+  const file = path.join(root, 'auto-continue-rooms.json');
+  const rooms = z.array(z.string().uuid());
+  const check = () => { if (!current()) throw new Error('OWNER_CHANGED'); };
+  return {
+    read(): string[] {
+      check();
+      const raw = readAtomicFileSync(file);
+      return raw ? rooms.parse(JSON.parse(raw)) : [];
+    },
+    save(ids: string[]) {
+      check(); mkdirSync(root, { recursive: true, mode: 0o700 });
+      atomicWriteFileSync(file, JSON.stringify(rooms.parse(ids)));
+    },
+  };
+}
+
 const quote = z.object({ messageId: z.string().uuid(), authorName: z.string(), authorKind: z.enum(['user', 'bot']), excerpt: z.string(),
   attachmentCount: z.number().int().nonnegative(), attachmentName: z.string().nullable(), sequence: z.number().int().positive().nullable() });
 const liveTaskCard = z.object({

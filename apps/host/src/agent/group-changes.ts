@@ -6,7 +6,7 @@ const PING_MS = 30_000;
 const CHANGE_COALESCE_MS = 150;
 const VIEW_IDLE_MS = 2 * 60_000;
 const SCOPE_SPACING_MS = 250;
-const MAX_ROOM_SCOPES = 4;
+export const MAX_ROOM_SCOPES = 4;
 const MAX_TARGETED_CHANGES = 32;
 
 interface RoomInterest { until: number; cursor: string; reset: boolean; execution?: symbol }

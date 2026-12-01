@@ -115,6 +115,7 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
     settleLaneTurn: executor.core.settleLaneTurn,
     setAutoContinue(roomId: string, autoContinue: boolean) {
       local.workspaces().save(roomId, { projectDir: null, plans: {}, ...local.workspaces().read(roomId), autoContinue });
+      executor.trackAutoContinueRoom(roomId, autoContinue);
       changed(roomId);
       if (autoContinue) executor.core.autoContinuePlans(roomId);
     },

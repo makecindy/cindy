@@ -90,6 +90,7 @@ export interface ChatExecutionCorePorts {
   laneReady?(actorId: string): void;
   hasPlanning: (roomId: string) => boolean;
   replacePlanIntent: (roomId: string) => Promise<unknown>;
+  trackAutoContinueRoom?: (roomId: string, active: boolean) => void;
   quoteSnapshot: (roomId: string, messageId: string, members: Promise<Member[]>, direct: boolean) => Promise<BotGroupQuoteView>;
   projection: Pick<GroupProjection, 'memberName' | 'messageView' | 'isAssistant'>;
   workspaces: () => WorkspaceStore;
