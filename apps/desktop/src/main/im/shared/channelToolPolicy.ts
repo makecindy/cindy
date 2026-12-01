@@ -17,9 +17,24 @@ import {
   type GuardResult,
 } from '../../destructiveGuard';
 
+/**
+ * 只认对象。但桥接层(Pi 网关、agy-cli 等)转发工具调用时会把 `args` 整个
+ * JSON.stringify 成字符串,内层动作名就藏在那段字符串里 —— 照原样判就看不见
+ * 破坏性动作,硬拒与强制确认都会被绕过(issue #12445 的同一处归一化)。
+ * 这里只解析一次:不是字符串原样透传,坏 JSON 与解析成数组/null 的文本仍按
+ * "不是对象"处理,不吞坏数据。
+ */
 function record(value: unknown): Record<string, unknown> | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  return value as Record<string, unknown>;
+  let candidate = value;
+  if (typeof candidate === 'string') {
+    try {
+      candidate = JSON.parse(candidate);
+    } catch {
+      return null;
+    }
+  }
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return null;
+  return candidate as Record<string, unknown>;
 }
 
 /**
