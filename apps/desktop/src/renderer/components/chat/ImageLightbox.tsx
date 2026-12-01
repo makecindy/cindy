@@ -2159,7 +2159,10 @@ function ImageLightboxContent({
       aria-label={filename ?? t('attachmentPreview.image')}
       className={PREVIEW_PANEL_CLASS}
       style={panelStyle}
-      onPointerDownCapture={activatePreviewPanel}
+      // Pointer activation also owns keyboard focus: controls with keepPointerFocus
+      // suppress native focus, so shortcuts would otherwise stay with the background.
+      // focusPreviewPanel is a no-op for focus already inside this layer.
+      onPointerDownCapture={focusPreviewPanel}
       onFocusCapture={activatePreviewPanel}
       onClick={(e) => {
         // 右键菜单刚关闭、标注模式(防误触丢笔迹)、拖拽平移松手时都不关闭;
