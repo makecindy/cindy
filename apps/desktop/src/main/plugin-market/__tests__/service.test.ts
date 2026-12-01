@@ -126,7 +126,7 @@ vi.mock('../../clientEndpointsService.js', () => ({
   getClientEndpoint: vi.fn(() => runtime.pluginApiBaseUrl),
 }));
 vi.mock('../../logger.js', () => ({
-  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 vi.mock('../../cindy-brain/index.js', () => ({
   refreshPluginUsageBindings: vi.fn(async () => undefined),
@@ -8102,5 +8102,124 @@ describe('download authorization failure semantics (#6357)', () => {
     expect(release).toHaveBeenCalledOnce();
     expect(downloadVerifiedPlugin).not.toHaveBeenCalled();
     expect(runtime.install).not.toHaveBeenCalled();
+  });
+});
+
+// Protects against /api/plugins 429 retry storms while guaranteeing existing
+// installed/approved/enabled local plugins stay unaffected and resume offline.
+describe('429 Retry-After cooldown for background market sync', () => {
+  it('suppresses background periodic/resume/foreground calls during Retry-After, resumes local residents offline, and recovers after expiry', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+    try {
+      const installed = ghostEntry('existing-local-plugin');
+      runtime.ghosts = [installed];
+      const item = summary({ defaultInstall: false });
+      const h = harness([item]);
+      h.api.defaults.mockRejectedValueOnce(
+        Object.assign(new Error('请求失败 (429)'), {
+          statusCode: 429,
+          code: 'RATE_LIMITED',
+          retryAt: 160_000,
+          servedBaseUrl: 'https://plugin.test.invalid',
+        }),
+      );
+
+      const firstRateLimit = vi.fn();
+      const first = await h.service.snapshot({
+        trigger: 'owner-ready',
+        onRateLimited: firstRateLimit,
+      });
+      expect(first.unavailableReason).toBe('请求失败 (429)');
+      expect(firstRateLimit).toHaveBeenCalledExactlyOnceWith({
+        retryAt: 160_000,
+        suppressedByCooldown: false,
+      });
+      expect(h.api.defaults).toHaveBeenCalledTimes(1);
+      // Existing installed local plugin must remain untouched and resume offline.
+      expect(runtime.uninstall).not.toHaveBeenCalled();
+      expect(runtime.resumeOfflineResidents).toHaveBeenCalledWith(
+        expect.arrayContaining([expect.objectContaining({ manifest: installed.manifest, enabled: true })]),
+      );
+
+      // During the 60s cooldown, foreground / resume / periodic background syncs send 0 requests.
+      await vi.advanceTimersByTimeAsync(20_000);
+      await expect(h.service.refreshCatalogForForeground()).resolves.toBe('failed');
+      const suppressedRateLimit = vi.fn();
+      const second = await h.service.snapshot({
+        trigger: 'resume',
+        onRateLimited: suppressedRateLimit,
+      });
+      expect(second.unavailableReason).toBe('请求失败 (429)');
+      expect(suppressedRateLimit).toHaveBeenCalledExactlyOnceWith({
+        retryAt: 160_000,
+        suppressedByCooldown: true,
+      });
+      expect(h.api.defaults).toHaveBeenCalledTimes(1);
+
+      // Same-account generation bump preserves the active cooldown, while another owner is isolated.
+      runtime.session = { ...runtime.session, generation: runtime.session.generation + 1 };
+      await expect(h.service.refreshCatalogForForeground()).resolves.toBe('failed');
+      expect(h.api.defaults).toHaveBeenCalledTimes(1);
+
+      const originalOwner = { ...runtime.session };
+      runtime.session = { mode: 'cloud', dataOwnerId: 'user-2', generation: 1 };
+      await expect(h.service.snapshot({ trigger: 'periodic' })).resolves.toMatchObject({
+        unavailableReason: null,
+      });
+      expect(h.api.defaults).toHaveBeenCalledTimes(2);
+
+      // Switch back to user-1; after Retry-After expires, compensation sync succeeds.
+      runtime.session = originalOwner;
+      await vi.advanceTimersByTimeAsync(40_000);
+      await expect(h.service.snapshot({ trigger: 'owner-ready' })).resolves.toMatchObject({
+        unavailableReason: null,
+      });
+      expect(h.api.defaults).toHaveBeenCalledTimes(3);
+      expect(runtime.uninstall).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('records 429 cooldown during default install detail/download, halts remaining installs in the round, and notifies onRateLimited', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(200_000);
+    try {
+      const firstDefault = summary({ id: `c${'a'.repeat(24)}`, ghostId: 'default-one', defaultInstall: true });
+      const secondDefault = summary({ id: `c${'b'.repeat(24)}`, ghostId: 'default-two', defaultInstall: true });
+      const h = harness([firstDefault, secondDefault]);
+      h.api.detail.mockRejectedValueOnce(
+        Object.assign(new Error('请求失败 (429)'), {
+          statusCode: 429,
+          code: 'RATE_LIMITED',
+          retryAt: 260_000,
+          servedBaseUrl: 'https://plugin.test.invalid',
+        }),
+      );
+
+      const onOutcome = vi.fn();
+      const onRateLimited = vi.fn();
+      await h.service.snapshot({
+        trigger: 'owner-ready',
+        onDefaultReconciliationOutcome: onOutcome,
+        onRateLimited,
+      });
+
+      // Stops after the first 429 without requesting the second default plugin in the same round.
+      expect(h.api.detail).toHaveBeenCalledTimes(1);
+      expect(onOutcome).toHaveBeenCalledWith('failed');
+      expect(onRateLimited).toHaveBeenCalledExactlyOnceWith({
+        retryAt: 260_000,
+        suppressedByCooldown: false,
+      });
+      expect(h.service.getActiveRateLimitRetryAt()).toBe(260_000);
+
+      // Subsequent background foreground check during the cooldown sends 0 network requests.
+      await expect(h.service.refreshCatalogForForeground()).resolves.toBe('failed');
+      expect(h.api.defaults).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
