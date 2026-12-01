@@ -440,7 +440,20 @@ function fakeAgent(input: HostedStartInput): AgentSessionHandle {
           scenario.releaseHold = resolve;
         });
       } else if (text === 'bg') {
-        say(await tool('Bash', { command: 'while [ ! -e bg.go ]; do sleep 0.01; done; echo bg-finished', run_in_background: true }));
+        // One Node timer waits for the gate. Git Bash's external sleep starts
+        // another Windows process on every iteration, coupling this pool test to
+        // MSYS process scheduling even after the test has written bg.go.
+        fs.rmSync(path.join(project, 'bg.ready'), { force: true });
+        fs.writeFileSync(path.join(project, 'bg.cjs'), `
+          const fs = require('node:fs');
+          fs.writeFileSync('bg.ready', '');
+          const timer = setInterval(() => {
+            if (!fs.existsSync('bg.go')) return;
+            clearInterval(timer);
+            console.log('bg-finished');
+          }, 10);
+        `);
+        say(await tool('Bash', { command: 'node bg.cjs', run_in_background: true }));
       } else if (text.startsWith('read ')) {
         say(await tool('BashOutput', { bash_id: text.slice(5) }));
       } else if (text === 'cat') {
@@ -597,6 +610,24 @@ async function ask(handle: AgentSessionHandle, watcher: ReturnType<typeof watch>
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The real command must be waiting in the controller's project before releasing its Agent. */
+async function waitForBackgroundReady(): Promise<void> {
+  await vi.waitFor(() => expect(fs.existsSync(path.join(project, 'bg.ready'))).toBe(true), { timeout: 5_000, interval: 20 });
+}
+
+/** BashOutput is incremental: keep earlier bytes while waiting for a natural, successful exit. */
+async function finishBackground(handle: AgentSessionHandle, events: ReturnType<typeof watch>, id: string): Promise<void> {
+  fs.writeFileSync(path.join(project, 'bg.go'), '');
+  let output = '';
+  await vi.waitFor(async () => {
+    const latest = await ask(handle, events, `read ${id}`);
+    output += /<output>\n([\s\S]*?)\n<\/output>/.exec(latest)?.[1] ?? '';
+    expect(latest).toContain('<status>completed</status>');
+    expect(latest).toContain('<exit_code>0</exit_code>');
+  }, { timeout: 5_000, interval: 20 });
+  expect(output).toContain('bg-finished');
+}
 
 beforeEach(() => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-ra-pool-')));
@@ -1147,6 +1178,10 @@ describe('remote connection pool with a real host', () => {
     expect(await ask(b, bEvents, 'again')).toBe('ok:again');
   });
 
+  // Windows CI run 46708454094's failure is reproducible when external sleep
+  // outlives the 5s output budget. The real startRemoteAgentSession + Host +
+  // cindy_exec path remains under test; only the finite child fixture changes.
+  // Unit: a ready local child, one released slot, and reads by the original ID.
   it('keeps background commands on this computer across a release and reads them by the same id', async () => {
     const pool = newPool();
     const a = await start(pool);
@@ -1154,6 +1189,7 @@ describe('remote connection pool with a real host', () => {
     const started = await ask(a, events, 'bg');
     const id = /with ID: (\S+?)\./.exec(started)?.[1];
     expect(id).toBeTruthy();
+    await waitForBackgroundReady();
     // 本机执行器里的后台命令不算忙：a 照样有资格让出。
     await sleep(5);
     await start(pool);
@@ -1162,8 +1198,8 @@ describe('remote connection pool with a real host', () => {
     await sleep(5);
     expect(await ask(a, events, `read ${id}`)).toContain('<status>running</status>');
     expect(scenario.started[2].options.resumeSessionId).toBe(a.id);
-    fs.writeFileSync(path.join(project, 'bg.go'), '');
-    await vi.waitFor(async () => expect(await ask(a, events, `read ${id}`)).toContain('bg-finished'), { timeout: 5_000, interval: 20 });
+    await finishBackground(a, events, id!);
+    expect(await ask(a, events, 'after-background')).toBe('ok:after-background');
     expect(scenario.started).toHaveLength(3);
   });
 
@@ -1178,6 +1214,7 @@ describe('remote connection pool with a real host', () => {
       const started = await ask(a, events, 'bg');
       const id = /with ID: (\S+?)\./.exec(started)?.[1];
       expect(id).toBeTruthy();
+      await waitForBackgroundReady();
       const nativeA = a.id;
       await sleep(5);
       // 对方巡检：不忙且闲置满设置的时长，收回。
@@ -1187,8 +1224,8 @@ describe('remote connection pool with a real host', () => {
       expect(await ask(a, events, `read ${id}`)).toContain('<status>running</status>');
       expect(scenario.started).toHaveLength(2);
       expect(scenario.started[1].options.resumeSessionId).toBe(nativeA);
-      fs.writeFileSync(path.join(project, 'bg.go'), '');
-      await vi.waitFor(async () => expect(await ask(a, events, `read ${id}`)).toContain('bg-finished'), { timeout: 5_000, interval: 20 });
+      await finishBackground(a, events, id!);
+      expect(await ask(a, events, 'after-background')).toBe('ok:after-background');
     } finally {
       vi.useRealTimers();
     }
