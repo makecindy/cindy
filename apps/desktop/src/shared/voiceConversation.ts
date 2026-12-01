@@ -59,6 +59,7 @@ export type VoiceCallSnapshot = {
   } | null;
 };
 export type VoiceCallBot = {
+  deviceId?: string;
   id: string;
   name: string;
   templateId?: string;
@@ -90,6 +91,7 @@ export type VoiceCallCommand =
   | { type: 'start'; bot: VoiceCallBot; sessionId: string }
   | {
       type: 'end' | 'mute' | 'interrupt' | 'send' | 'cancel-exit' | 'resume';
+      deviceId?: string;
       sessionId: string;
     };
 
@@ -188,6 +190,7 @@ export type VoiceConversationEvent = {
 };
 export type VoiceCallSelection = VoiceConversationSelection | RealtimeVoiceSelection;
 export type VoiceConversationStart = VoiceCallSelection & {
+  deviceId?: string;
   callId: string;
   botId: string;
   sessionId: string;

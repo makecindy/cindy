@@ -11,6 +11,8 @@ import { PluginUiEnablePrompt } from '@/components/new-chat/PluginUiEnablePrompt
 import { McpSetupPrompt, useMcpSetupRequest } from '@/components/new-chat/McpSetupPrompt';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { VoiceCallComposerSlot } from '../bots/voice/GlobalVoiceCall';
+import { useRemoteVoiceCapability } from '../bots/voice/useRemoteVoiceCapability';
+import { remoteVoicePreferenceKey, voiceCallPageKey } from '../../../shared/remoteCompanionVoice';
 import { readVoiceCallConfiguration } from '../bots/voice/voiceConfiguration';
 import { sendVoiceCallCommand, useVoiceCallSummary } from '../bots/voice/voiceCallStore';
 import { visibleVoiceCallMessages } from '../bots/voice/VoiceCallTranscript';
@@ -1234,8 +1236,9 @@ function CCAgentSessionContent({
   // snapshot may be absent during load/reconnect; it must never change the skin.
   // The call is app-wide; this page only tells whether it belongs to this task.
   const voiceCall = useVoiceCallSummary();
-  const voiceModeOpen = voiceCall.open && voiceCall.sessionId === sessionId;
-  const activeVoiceCallId = voiceCall.sessionId === sessionId ? voiceCall.callId : null;
+  const voicePageKey = sessionId ? voiceCallPageKey(sessionId, botChatIdentity?.deviceId) : undefined;
+  const voiceModeOpen = voiceCall.open && voiceCall.sessionId === voicePageKey;
+  const activeVoiceCallId = voiceCall.sessionId === voicePageKey ? voiceCall.callId : null;
   const voiceQuestionBridge = useRef<VoiceQuestionTarget | null>(null);
   const companionSettingsOpen = new URLSearchParams(location.search).get('settings') === '1';
   const openVoiceSettings = useCallback(() => {
@@ -5521,7 +5524,9 @@ function CCAgentSessionContent({
 
   const voiceSurfaceAvailable = Boolean(botChatIdentity && !botChatIdentity.deviceId && sessionId
     && !remoteDeviceId && !session?.remoteHostId && !readOnly && ownsRoute && viewVisible);
-  const voiceModeAvailable = voiceSurfaceAvailable && !companionSettingsOpen;
+  const remoteVoiceAvailable = useRemoteVoiceCapability(botChatIdentity?.canonicalChat && !readOnly && !remoteWritesBlocked
+    && ownsRoute && viewVisible && sessionId ? botChatIdentity.deviceId : undefined);
+  const voiceModeAvailable = (voiceSurfaceAvailable || remoteVoiceAvailable) && !companionSettingsOpen;
   const voiceModeBlocked = Boolean(pendingPermission || pendingPlanReview
     || pendingPluginSetup || pendingIssueConfirm || pendingRenameSessionsConfirm
     || pendingGhostGrantConfirm || pendingRemoteDesktopConfirmation || pendingInputHandoff || sessionBinding.attached
@@ -5533,7 +5538,7 @@ function CCAgentSessionContent({
   const messageReadAloud = useMessageReadAloud({
     botId: botChatIdentity?.id,
     sessionId: sessionId ?? '',
-    enabled: voiceModeAvailable,
+    enabled: voiceModeAvailable && voiceSurfaceAvailable,
     voiceModeOpen: voiceCall.open,
   });
   const voiceEntryRef = useRef({ sessionId, available: voiceModeAvailable, bot: botChatIdentity });
@@ -5541,14 +5546,16 @@ function CCAgentSessionContent({
   const startVoiceMode = useCallback(() => {
     const target = sessionId;
     const entry = () => voiceEntryRef.current;
-    const isCurrent = () => entry().sessionId === target && entry().available;
+    const targetBot = entry().bot;
+    const isCurrent = () => entry().sessionId === target && entry().bot?.id === targetBot?.id
+      && entry().bot?.deviceId === targetBot?.deviceId && entry().available;
     // Release message playback before the host starts its exclusive voice lease.
     void messageReadAloud.stopForVoiceMode().then(async (current) => {
       const bot = entry().bot;
       if (!current || !isCurrent() || !bot || !target) return;
       const voice = window.electronAPI.voiceConversation;
       // Missing configuration opens settings here, not in a possibly hidden main window.
-      const configured = await readVoiceCallConfiguration(voice, bot.id).then(
+      const configured = await readVoiceCallConfiguration(voice, bot.deviceId ? remoteVoicePreferenceKey(bot.deviceId, bot.id) : bot.id, !!bot.deviceId).then(
         ({ selection }) => Boolean(selection),
         // The host re-reads these and reports a failed read on the toolbar.
         () => true,
@@ -5562,7 +5569,7 @@ function CCAgentSessionContent({
       const started = await sendVoiceCallCommand({
         type: 'start',
         sessionId: target,
-        bot: { id, name, templateId, avatar, avatarColor },
+        bot: { id, name, templateId, avatar, avatarColor, ...(bot.deviceId && { deviceId: bot.deviceId }) },
       }).catch(() => false);
       if (!started) toast.warning(t('bots.voiceMode.errors.busy'));
     });
@@ -7356,8 +7363,8 @@ function CCAgentSessionContent({
               {!isSharedTaskPeer(remoteDeviceId ?? '') && <GoalIndicator sessionId={sessionId} />}
               {/* Only the compact bar reserves composer space; its transcript is a
                   dismissible popover, so expansion does not move the main timeline. */}
-              {voiceSurfaceAvailable && sessionId ? (
-                <VoiceCallComposerSlot sessionId={sessionId} questionBridge={voiceQuestionVisible ? voiceQuestionBridge : undefined} blocked={voicePageBlocked} openTask={openVoiceTask} />
+              {(voiceSurfaceAvailable || remoteVoiceAvailable) && sessionId ? (
+                <VoiceCallComposerSlot sessionId={voicePageKey!} questionBridge={voiceQuestionVisible ? voiceQuestionBridge : undefined} blocked={voicePageBlocked} openTask={openVoiceTask} />
               ) : null}
               {/* 互斥:控制端能终结的 pending interaction 会接管 composer；
                  Desktop-only 只读确认只能提示等待，必须保留 ChatInput，避免控制端
@@ -7408,9 +7415,9 @@ function CCAgentSessionContent({
                 />
               ) : (
                 <div
-                  className={voiceModeOpen && voiceSurfaceAvailable ? 'w-full opacity-60' : 'contents'}
-                  inert={voiceModeOpen && voiceSurfaceAvailable}
-                  aria-hidden={voiceModeOpen && voiceSurfaceAvailable ? true : undefined}
+                  className={voiceModeOpen && (voiceSurfaceAvailable || remoteVoiceAvailable) ? 'w-full opacity-60' : 'contents'}
+                  inert={voiceModeOpen && (voiceSurfaceAvailable || remoteVoiceAvailable)}
+                  aria-hidden={voiceModeOpen && (voiceSurfaceAvailable || remoteVoiceAvailable) ? true : undefined}
                 >
                 {projectSettingsOpen && session && (
                   <SessionProjectSettingsDialog key={session.id} session={session}
@@ -7504,7 +7511,7 @@ function CCAgentSessionContent({
                   steeringQueueClientIds={steeringQueueClientIds}
                   messages={sideChatMessages}
                   placeholder={
-                    voiceModeOpen && voiceSurfaceAvailable
+                    voiceModeOpen && (voiceSurfaceAvailable || remoteVoiceAvailable)
                       ? t('bots.voiceMode.composerPaused')
                       : botChatIdentity
                       ? t(botChatIdentity.deviceId ? 'bots.devicePicker.remotePlaceholder' : botComposerPlaceholderKey(botChatIdentity.name), {

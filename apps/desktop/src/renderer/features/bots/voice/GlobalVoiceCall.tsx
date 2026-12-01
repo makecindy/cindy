@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { voiceCallPageKey } from '../../../../shared/remoteCompanionVoice';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import type {
@@ -36,10 +37,11 @@ import {
 
 const LEVEL_PUBLISH_INTERVAL_MS = 100;
 
-const conversationPath = (botId: string, sessionId: string) =>
+const conversationPath = (botId: string, sessionId: string, deviceId?: string) =>
+  deviceId ? `/bots/remote/${encodeURIComponent(deviceId)}/${encodeURIComponent(botId)}` :
   `/bots/${encodeURIComponent(botId)}/session/${encodeURIComponent(sessionId)}`;
-const settingsPath = (botId: string, sessionId: string) =>
-  `${conversationPath(botId, sessionId)}?settings=1&settingsPage=voice`;
+const settingsPath = (botId: string, sessionId: string, deviceId?: string) =>
+  `${conversationPath(botId, sessionId, deviceId)}?settings=1&settingsPage=voice`;
 
 function sameExceptLevel(a: VoiceCallStatus, b: VoiceCallStatus): boolean {
   const { state: stateA, ...restA } = a;
@@ -93,18 +95,19 @@ function HostedVoiceCall({
   onStatus,
 }: HostedCallProps) {
   const navigate = useNavigate();
+  const pageKey = voiceCallPageKey(sessionId, bot.deviceId);
   const light = useSyncExternalStore(
-    (listener) => makerChatStore.subscribeLight(sessionId, listener),
-    () => makerChatStore.getLightSnapshot(sessionId),
+    (listener) => makerChatStore.subscribeLight(pageKey, listener),
+    () => makerChatStore.getLightSnapshot(pageKey),
   );
   const { messages } = useSyncExternalStore(
-    (listener) => makerChatStore.subscribe(sessionId, listener),
-    () => makerChatStore.getSnapshot(sessionId),
+    (listener) => makerChatStore.subscribe(pageKey, listener),
+    () => makerChatStore.getSnapshot(pageKey),
   );
-  const binding = useSessionBinding(sessionId);
-  const slot = useVoiceCallSlot(sessionId);
-  const pageBlocked = useVoiceCallPageBlocked(sessionId);
-  useEffect(() => () => clearVoiceCallPageBlocked(sessionId), [sessionId]);
+  const binding = useSessionBinding(bot.deviceId ? undefined : sessionId);
+  const slot = useVoiceCallSlot(pageKey);
+  const pageBlocked = useVoiceCallPageBlocked(pageKey);
+  useEffect(() => () => clearVoiceCallPageBlocked(pageKey), [pageKey]);
   const floating = useFloatingVoiceCallSlot();
   const [callId, setCallId] = useState<string | null>(null);
   const [frame, setFrame] = useState<VoicePresentation | null>(null);
@@ -131,12 +134,12 @@ function HostedVoiceCall({
     if (frame) onStatus({ open, bot, sessionId, callId, ...frame, questionElsewhere });
   }, [open, bot, sessionId, callId, frame, questionElsewhere, onStatus]);
   const openConversation = useCallback(
-    () => navigate(conversationPath(bot.id, sessionId)),
-    [navigate, bot.id, sessionId],
+    () => navigate(conversationPath(bot.id, sessionId, bot.deviceId)),
+    [navigate, bot.id, sessionId, bot.deviceId],
   );
   const openSettings = useCallback(
-    () => navigate(settingsPath(bot.id, sessionId)),
-    [navigate, bot.id, sessionId],
+    () => navigate(settingsPath(bot.id, sessionId, bot.deviceId)),
+    [navigate, bot.id, sessionId, bot.deviceId],
   );
   return (
     <CompanionVoicePanel
@@ -201,7 +204,7 @@ export function GlobalVoiceCallHost() {
         setHosted(next);
         return true;
       }
-      if (!current || current.phase === 'closing' || current.sessionId !== command.sessionId)
+      if (!current || current.phase === 'closing' || current.sessionId !== command.sessionId || current.bot.deviceId !== command.deviceId)
         return false;
       const controls = controlsRef.current;
       if (command.type === 'end') close();
@@ -247,7 +250,7 @@ export function GlobalVoiceCallHost() {
   );
   return hosted ? (
     <HostedVoiceCall
-      key={`${hosted.bot.id}:${hosted.sessionId}`}
+      key={`${hosted.bot.deviceId ?? ''}:${hosted.bot.id}:${hosted.sessionId}`}
       bot={hosted.bot}
       sessionId={hosted.sessionId}
       open={hosted.phase === 'open'}
@@ -262,15 +265,15 @@ export function GlobalVoiceCallHost() {
 export function RemoteVoiceCallSurface() {
   const navigate = useNavigate();
   const status = useVoiceCallStatus();
-  const slot = useVoiceCallSlot(status?.sessionId);
+  const slot = useVoiceCallSlot(status && voiceCallPageKey(status.sessionId, status.bot.deviceId));
   const floating = useFloatingVoiceCallSlot();
   const titleRef = useRef<HTMLHeadingElement>(null);
   const surface = slot?.element ?? floating;
   if (!status || !surface) return null;
   const { bot, sessionId } = status;
   const send = (type: Exclude<VoiceCallCommand['type'], 'start'>) =>
-    void sendVoiceCallCommand({ type, sessionId } as VoiceCallCommand).catch(() => undefined);
-  const openConversation = () => navigate(conversationPath(bot.id, sessionId));
+    void sendVoiceCallCommand({ type, sessionId, ...(bot.deviceId && { deviceId: bot.deviceId }) } as VoiceCallCommand).catch(() => undefined);
+  const openConversation = () => navigate(conversationPath(bot.id, sessionId, bot.deviceId));
   return createPortal(
     <SectionCollapse
       collapsed={!status.open}
@@ -294,7 +297,7 @@ export function RemoteVoiceCallSurface() {
         onSend={() => send('send')}
         onCancelExit={() => send('cancel-exit')}
         onClose={() => send('end')}
-        onConfigure={() => navigate(settingsPath(bot.id, sessionId))}
+        onConfigure={() => navigate(settingsPath(bot.id, sessionId, bot.deviceId))}
         onOpenConversation={slot ? undefined : openConversation}
         onOpenTask={(clientId) => {
           if (slot) slot.openTask(clientId);

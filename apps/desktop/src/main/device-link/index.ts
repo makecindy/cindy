@@ -817,6 +817,20 @@ export function isDeviceDataPathAvailable(deviceId: string): boolean {
   });
 }
 
+// A voice call owns one live peer link. A recovered or replaced connection needs a fresh call.
+export function captureRemoteVoiceLink(deviceId: string, direction: 'outbound' | 'inbound' = 'outbound'): (() => boolean) | undefined {
+  const peer = client?.connectionFor(deviceId);
+  if (!peer) return;
+  // The home accepts this capture only within an authenticated owner invoke.
+  // An inbound call does not grant the home outbound control of the caller.
+  const ready = direction === 'inbound' ? () => peer.canSendPush(deviceId) : () => isDeviceDataPathAvailable(deviceId);
+  if (!ready()) return;
+  const generation = peer.getPeerLinkGeneration(deviceId);
+  const epoch = peer.getConnectionEpoch();
+  return () => client?.connectionFor(deviceId) === peer && peer.getConnectionEpoch() === epoch
+    && peer.getPeerLinkGeneration(deviceId) === generation && ready();
+}
+
 /** Last verified availability; unknown is not an explicit refusal. */
 export function isPeerControlAvailable(deviceId: string): boolean {
   return !isAppSessionBoundaryPending() && presenceAvailableByDevice.get(deviceId) !== false

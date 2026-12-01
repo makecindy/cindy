@@ -7,7 +7,7 @@
   - **双档隐藏别名 `cindy/realtime` 与 `cindy/realtime-pro`**：参照 `cindy/auto-review`，`cindy/*` 隐藏别名不经 `/api/model-access/models` 下发，由网关在背后统一路由与按实际用量计费（标准轻量档 `cindy/realtime` 对应 `gpt-realtime-mini`，进阶档 `cindy/realtime-pro` 对应 `gpt-realtime-2`，成本差异由用户自选承担）。客户端在 `gatewayAllowed` 为真、网关地址与非空密钥齐全且对应别名未被停用覆盖禁用时，直接暴露两档入口（设置页以本地化「实时语音 · Cindy AI」与「实时语音 Pro · Cindy AI」展示，选中 Pro 档时给出费率提示），使用 `/credentials` 下发的网关凭证直连 `<ws base>/v1/realtime?model=<alias>`。远程手机端在伙伴未显式配置实时模型时仍默认回退标准档 `cindy/realtime`，不自动升档。
   - **目录动态发现保留（供按区域／组织开放具体型号）**：客户端继续在 `/api/model-access/models?schemaVersion=5` 的 `X-Cindy-Model-Capabilities` 头中声明 `realtime` 能力，对服务端按账号／组织权限下发的 `mode: 'realtime'` 独立能力条目（`agents: []`）保持原有准入与过滤（与 `cindy/realtime`、`cindy/realtime-pro` 自动去重）：仅在 `gatewayAllowed` 为真、网关凭证齐全、条目 `availability === 'available'` 且未禁用时放行；显式声明其他 `nativeApi` 或 `null` 的型号以及非双向对话实时模型（如 `qwen3-asr-flash-realtime`、`fun-asr-realtime-*`、`volc.seedasr.sauc.duration`、`gpt-realtime-whisper`、`gpt-realtime-translate` 或缺少音频输入／输出模态的型号）均不进入伙伴实时通话选择器，只放行已知 OpenAI 双向对话 Realtime 型号或显式声明 `nativeApi: 'openai-realtime'` 的网关路由。
   - 所有 Cindy AI Gateway 实时路由的执行合同均固定为 `openai-realtime`（`protocolLocked: true`，`providerId: 'xd'` 无 `agent`），仅在本地 Gateway Realtime 连接中补齐末尾 `/v1` 并连接到 `<ws base>/v1/realtime?model=<id>`（`Authorization: Bearer <gatewayKey>`），不回写聊天或其他媒体共用的 endpoint，也不开放第三方自定义音色查询。OpenAI Realtime（含 Cindy AI Gateway `cindy/realtime` 与 BYOK OpenAI）不再开启上游附带输入转写（`session.audio.input.transcription`），避免无上下文小转写模型在中文与中英混说中把专有名词听错并污染任务交接；需要用户侧字幕、提问卡语音填选与本地退出指令时，由宿主在后台以非阻塞、故障隔离方式复用现有本机语音听写 ASR 链（如火山 SAUC + 个人词典）作为纯字幕旁路，旁路无配置、失败或断连时静默降级，绝不中断实时通话。
-- 添加「智谱 GLM（中国大陆）」普通 API Key 预设或刷新已保存连接时，各运行时照常拉取聊天模型，同一把 Key 在本次操作中共用一次对官方实时端点的探测。智谱确认 `glm-realtime-flash` 后，添加向导显示「实时语音」分区，保存的型号可供伙伴选择。探测不开麦、不生成回复。专用 Coding Plan 预设不参与补探。超时保留同一连接上次验证的结果，明确拒绝时取消其可用状态；普通列表照常返回。按官方普通 API 路由锁定 GLM 协议，默认音色为 `tongtong`。试听发送示例文本，通话使用服务端 VAD 和客户端显式请求回复。工具回执缺少调用 ID 时，只交接能对应单次工具请求和用户原话的工作；同一回复内出现无法区分的多个工具请求时结束本次通话。协议参考见[智谱实时通话指南](https://docs.bigmodel.cn/cn/guide/models/sound-and-video/glm-realtime)。
+- 添加「智谱 GLM（中国大陆）」普通 API Key 预设或刷新已保存连接时，各运行时照常拉取聊天模型，同一把 Key 在本次操作中共用一次对官方实时端点的探测。智谱确认 `glm-realtime-flash` 后，添加向导显示「实时语音」分区，保存的型号可供伙伴选择。探测不开麦、不生成回复。专用 Coding Plan 预设不参与补探。超时保留同一连接上次验证的结果，明确拒绝时取消其可用状态；普通列表照常返回。按官方普通 API 路由锁定 GLM 协议，默认音色为 `tongtong`。试听发送示例文本。本机伙伴通话使用服务端 VAD，由客户端显式请求回复，以便协调用户发言和后台任务结果。工具回执缺少调用 ID 时，只交接能对应单次工具请求和用户原话的工作；同一回复内出现无法区分的多个工具请求时结束本次通话。协议参考见[智谱实时通话指南](https://docs.bigmodel.cn/cn/guide/models/sound-and-video/glm-realtime)。
 - 添加供应商和已有连接的模型管理沿用 `audio_speech` 的入口与追加规则，实时模型单独分组，并过滤掉非双向对话实时型号（如 Whisper/Translate/ASR/TTS 流式型号）。OpenAI 官方 API 与阿里云百炼官方/Token Plan 端点在新建向导及「添加实时语音模型」弹窗中提供常用双向实时参考型号（新建向导默认不勾选，仅用户显式勾选或手动添加时写入配置；不暗示账号已开通）。伙伴语音设置中的实时语音区提供「自带 API Key」快捷入口直达模型供应商配置。公共 Registry 按精确 ID 或别名补充缺失的类型和输入输出能力，不添加连接成员；发现目录的明确类型优先，未知兼容路由需声明音频输入、音频输出和协议。凭证始终由 Main 从原连接读取，不跨 origin 借用。
 - 伙伴语音设置单独保存实时模型和音色；启用后下一次通话直接使用原生音频输入/输出，不再串接 ASR、文字聊天和 TTS。未启用时继续原语音链路，消息朗读与已有 TTS 偏好独立。所选模型失效时显示设置入口，不静默换模型或退回另一种计费路径。
 - 选择实时模型时，通话区显示实时模型和音色，原有 TTS 设置收在默认折叠的「消息朗读」里。分别标注实时通话音色与朗读音色，朗读的重置入口属于朗读区域。整页底部的伙伴保存范围说明在展开和收起时均可见。逐句播放只在使用语音合成通话时显示。切回语音合成会记住上次保存的实时模型和音色，再选回同一型号时恢复。
@@ -28,6 +28,13 @@
 - **移动端交互、语音设置与生命周期**：伙伴一对一主对话在空闲无草稿时于发送槽位展示声波通话按钮（输入文字、添加附件或启动听写时无跳动切回发送按钮）；同一时间全端仅允许一通通话，已有通话时其他伙伴入口置灰并提示「正在与 X 通话」。伙伴设置页（「语音通话」入口，iOS/Android 一致）与实时通话字幕抽屉顶栏均支持打开移动端语音通话设置页（经 `device-link:voice:call` 的 `get-settings` / `set-settings` 读写桌面端偏好，零凭证下发），可切换默认策略、Cindy AI 标准档／Pro 档、本机已配置的 BYOK 实时模型、兼容协议与音色（含手动输入自定义音色 ID），通话中修改仅在下一通生效；旧版桌面端优雅提示升级。通话归属于全局 `MobileVoiceCallHost`，所属会话页在输入框位置呈现紧凑行内通话栏，切走页面后自动转为底部悬浮通话条，点击可回到对话或展开全屏实时字幕抽屉；断链重连与错误状态以醒目横幅与「重新连接」按钮提示；App 退入后台时主动释放麦克风与扬声器并挂断远端通话、保留一键重连入口，登出或切换账号立即清理。协议细节见 [移动端伙伴实时语音通话协议兼容](../dev-rules/protocol-compatibility/mobile-companion-voice-call.md)。
 
 协议参考：[OpenAI Realtime](https://developers.openai.com/api/docs/guides/realtime-conversations)、[Qwen-Audio Realtime](https://help.aliyun.com/zh/model-studio/qwen-audio-realtime-user-guides)、[Token Plan](https://help.aliyun.com/zh/model-studio/token-plan-realtime-voice)。下文 ASR、TTS 规则继续适用于原语音链路。
+
+## Desktop 远程伙伴原生实时通话
+
+- 同账号的 Desktop 可以在在线、可写且主力端声明支持的伙伴一对一主聊天中发起通话。话题、群聊、访客、离线缓存和旧主力端不展示入口。点击声波后，尚未选模型时直接打开这个远程伙伴的语音设置。
+- 发起电脑使用自己的实时模型连接、音色、麦克风和播放器。选择按发起电脑、主力设备及伙伴保存。供应商密钥和原始音频留在发起端及所选供应商之间。
+- 主力电脑验证设备、伙伴和主聊天归属，仅提供有长度限制的伙伴名称和身份说明。转写和插话通过通话专用操作更新主聊天的一张记录。发起端只保留通话中的内存视图。供应商连接恢复时，只用伙伴身份与本次通话最近已完成的发言恢复上下文。挂断、切换账号或失去当前连接时释放通话；主力端通过租约收尾。
+- 这类通话支持交谈和打断。智谱由供应商自动生成回复，检测到插话即停止发起端的旧音频播放。供应商会话不注册后台任务工具。本机伙伴保留现有任务交接、语音合成和听写行为。
 
 ## 范围与行为
 

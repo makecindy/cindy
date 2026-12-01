@@ -13724,6 +13724,8 @@
         "systemVoices": "System voices",
         "myVoices": "My voices",
         "refreshMyVoices": "Refresh my voices",
+        "localCallModel": "Realtime model on this computer",
+        "chooseLocalModel": "Choose a model",
         "callMode": "Voice call mode",
         "messageReadAloud": "Read messages aloud",
         "callVoice": "Realtime call voice",

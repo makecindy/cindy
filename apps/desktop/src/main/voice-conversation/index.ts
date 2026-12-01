@@ -1,3 +1,5 @@
+import { RemoteCallDialogue } from './remoteDialogue.js';
+import { isRemoteVoicePreferenceKey } from '../../shared/remoteCompanionVoice.js';
 import { createHash } from 'node:crypto';
 import { CompanionCallDialogue } from './dialogue.js';
 import { normalizeRealtimeVoiceSelection } from '../../shared/realtimeVoice.js';
@@ -103,6 +105,7 @@ function readVoiceCallCommand(raw: unknown): VoiceCallCommand {
       bot: {
         id: boundedString(bot.id, 'botId', 256),
         name: boundedString(bot.name, 'botName', 256),
+        ...(bot.deviceId !== undefined && { deviceId: boundedString(bot.deviceId, 'deviceId', 128) }),
         ...optional('templateId', 256),
         ...optional('avatar', 4_096),
         ...optional('avatarColor', 64),
@@ -115,7 +118,7 @@ function readVoiceCallCommand(raw: unknown): VoiceCallCommand {
     )
   )
     throwIpcError('INVALID_PARAMS', 'Invalid call command');
-  return { type: value.type, sessionId } as VoiceCallCommand;
+  return { type: value.type, sessionId, ...(value.deviceId !== undefined && { deviceId: boundedString(value.deviceId, 'deviceId', 128) }) } as VoiceCallCommand;
 }
 
 function boundedString(value: unknown, name: string, limit: number): string {
@@ -166,9 +169,11 @@ export function registerVoiceConversationIpc(deps: {
   const preferenceBot = async <T>(
     raw: unknown,
     action: (botId: string) => T,
+    remoteRealtime = false,
   ): Promise<T> => {
     if (isAppSessionBoundaryPending()) throw new Error('changing_account');
     const owner = activeOwnerScopeKey();
+    if (remoteRealtime && typeof raw === 'string' && isRemoteVoicePreferenceKey(raw)) return action(raw);
     const botId = boundedString(raw, 'botId', 256);
     const bot = await getBotRemoteResourceSource(botId);
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner || bot.hiddenAt !== null)
@@ -177,6 +182,7 @@ export function registerVoiceConversationIpc(deps: {
   };
   let remoteBridge: RemoteVoiceCallBridge | null = null;
   const service = new VoiceConversationService({
+    createRemoteDialogue: (target, emit, lost) => new RemoteCallDialogue(target, emit, lost),
     createDialogue: (selection, emit, nativeResult, nativeProgress, locale) =>
       new CompanionCallDialogue({
         ...selection,
@@ -334,7 +340,7 @@ export function registerVoiceConversationIpc(deps: {
     service.stopPreview(event.sender.id, boundedString(id, 'previewId', 64)),
   );
   const readPreference = (raw: unknown) =>
-    preferenceBot(raw, (botId) => companionVoicePreference(deps.getSettings(), botId));
+    preferenceBot(raw, (botId) => companionVoicePreference(deps.getSettings(), botId), true);
   const writePreference = (raw: unknown, value: unknown, sentencePlayback: unknown, expectedRevision?: string) =>
     preferenceBot(raw, (botId) => {
       const settings = deps.getSettings();
@@ -367,7 +373,7 @@ export function registerVoiceConversationIpc(deps: {
     return companionVoicePreference(deps.updateSettings(
       updateRealtimeVoicePreference(deps.getSettings(), botId, selection),
     ), botId);
-  }));
+  }, true));
   handle('realtime-question', (event, id, pending) => {
     if (typeof pending !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid question state');
     service.setRealtimeQuestion(event.sender.id, boundedString(id, 'callId', 64), pending);
@@ -396,8 +402,10 @@ export function registerVoiceConversationIpc(deps: {
         ? normalizeRealtimeVoiceSelection(value) : normalizeVoiceConversationSelection(value);
       if (!selection) throwIpcError('INVALID_PARAMS', 'Invalid speech selection');
       observe(event);
+      if (value.deviceId !== undefined && (operation !== 'start' || selection.mode !== 'realtime')) throw Error('remote_realtime_required');
       const input = {
         ...selection,
+        ...(value.deviceId !== undefined && { deviceId: boundedString(value.deviceId, 'deviceId', 128) }),
         callId: boundedString(value.callId, 'callId', 64),
         botId: boundedString(value.botId, 'botId', 256),
         sessionId: boundedString(value.sessionId, 'sessionId', 256),

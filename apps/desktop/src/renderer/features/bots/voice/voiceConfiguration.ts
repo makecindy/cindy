@@ -60,13 +60,14 @@ export function resolveVoiceConfiguration(
 }
 
 /** The composer and the call host must validate the same saved route. */
-export async function readVoiceCallConfiguration(api: VoiceConversationApi, botId: string) {
+export async function readVoiceCallConfiguration(api: VoiceConversationApi, botId: string, realtimeOnly = false) {
   const { realtimeSelection, selection: speechSelection, sentencePlayback = true } = await api.preference(botId);
   if (realtimeSelection) {
     const models = await api.realtimeModels?.();
     const available = models?.some(model => voiceModelKey(model) === voiceModelKey(realtimeSelection));
     return { selection: available ? realtimeSelection : null, sentencePlayback };
   }
+  if (realtimeOnly) return { selection: null, sentencePlayback };
   const { selection, protocol } = resolveVoiceConfiguration(await api.models(), speechSelection);
   return { selection: protocol ? selection : null, sentencePlayback };
 }

@@ -13673,6 +13673,8 @@
         "systemVoices": "시스템 음성",
         "myVoices": "내 음성",
         "refreshMyVoices": "내 음성 새로 고침",
+        "localCallModel": "이 컴퓨터의 실시간 모델",
+        "chooseLocalModel": "모델 선택",
         "callMode": "통화 방식",
         "messageReadAloud": "메시지 읽어주기",
         "callVoice": "실시간 통화 목소리",

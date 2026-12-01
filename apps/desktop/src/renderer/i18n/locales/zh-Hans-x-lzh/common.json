@@ -13673,6 +13673,8 @@
         "systemVoices": "预设声",
         "myVoices": "吾声",
         "refreshMyVoices": "更新吾声",
+        "localCallModel": "本机实时语音模型",
+        "chooseLocalModel": "择模型",
         "callMode": "通话之法",
         "messageReadAloud": "诵读消息",
         "callVoice": "即时通话之声",

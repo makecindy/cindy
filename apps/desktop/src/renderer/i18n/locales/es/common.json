@@ -13835,6 +13835,8 @@
         "systemVoices": "Voces del sistema",
         "myVoices": "Mis voces",
         "refreshMyVoices": "Actualizar mis voces",
+        "localCallModel": "Modelo en tiempo real de este equipo",
+        "chooseLocalModel": "Elegir modelo",
         "callMode": "Modo de llamada",
         "messageReadAloud": "Lectura de mensajes en voz alta",
         "callVoice": "Voz para llamadas en tiempo real",

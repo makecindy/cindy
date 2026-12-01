@@ -13724,6 +13724,8 @@
         "systemVoices": "Systemstimmen",
         "myVoices": "Meine Stimmen",
         "refreshMyVoices": "Meine Stimmen aktualisieren",
+        "localCallModel": "Echtzeitmodell auf diesem Computer",
+        "chooseLocalModel": "Modell auswählen",
         "callMode": "Anrufmodus",
         "messageReadAloud": "Nachrichten vorlesen",
         "callVoice": "Stimme für Echtzeitanrufe",

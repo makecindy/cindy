@@ -13673,6 +13673,8 @@
         "systemVoices": "系统音色",
         "myVoices": "我的音色",
         "refreshMyVoices": "刷新我的音色",
+        "localCallModel": "这台电脑的实时语音模型",
+        "chooseLocalModel": "选择模型",
         "callMode": "通话方式",
         "messageReadAloud": "消息朗读",
         "callVoice": "实时通话音色",

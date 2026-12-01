@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   realtimeSpeedRange,
   type RealtimeProtocol,
@@ -115,6 +116,7 @@ type SessionOptions = { model: string; voice: string; speed?: number } & (
   | {
       kind: 'call';
       instructions: string;
+      conversationOnly?: boolean;
       transcriptionModel?: string;
       transcriptionPrompt?: string;
       transcriptionLanguage?: string;
@@ -132,6 +134,7 @@ function normalizeTranscriptionLanguage(raw: string | undefined): string | undef
 function sessionUpdate(protocol: RealtimeProtocol, options: SessionOptions) {
   const { model, voice } = options;
   const call = options.kind === 'call';
+  const toolsEnabled = call && !options.conversationOnly;
   const instructions = call ? { instructions: options.instructions } : {};
   const vad = { type: 'server_vad', silence_duration_ms: 850 };
   let session;
@@ -151,7 +154,7 @@ function sessionUpdate(protocol: RealtimeProtocol, options: SessionOptions) {
           : undefined;
       session = {
         type: 'realtime', ...instructions, output_modalities: ['audio'],
-        ...(call && { tools: [{ type: 'function', ...handoff }] }),
+        ...(toolsEnabled && { tools: [{ type: 'function', ...handoff }] }),
         audio: {
           input: call ? {
             format: { type: 'audio/pcm', rate: 24000 },
@@ -179,7 +182,8 @@ function sessionUpdate(protocol: RealtimeProtocol, options: SessionOptions) {
     case 'qwen-audio-realtime':
       session = {
         ...instructions, modalities: ['text', 'audio'], voice, output_audio_format: 'pcm',
-        ...(call && { input_audio_format: 'pcm', tools: [{ type: 'function', function: handoff }] }),
+        ...(call && { input_audio_format: 'pcm' }),
+        ...(toolsEnabled && { tools: [{ type: 'function', function: handoff }] }),
         turn_detection: call ? { ...vad, threshold: 0.5 } : null,
       };
       break;
@@ -188,9 +192,9 @@ function sessionUpdate(protocol: RealtimeProtocol, options: SessionOptions) {
         ...instructions, model, modalities: ['audio', 'text'], voice,
         input_audio_format: 'pcm16', output_audio_format: 'pcm',
         beta_fields: { chat_mode: 'audio', auto_search: false, greeting_config: { enable: false } },
-        turn_detection: call ? { type: 'server_vad', create_response: false, interrupt_response: true }
+        turn_detection: call ? { type: 'server_vad', create_response: !!options.conversationOnly, interrupt_response: true }
           : { type: 'client_vad' },
-        ...(call && { tools: [{ type: 'function', ...handoff }] }),
+        ...(toolsEnabled && { tools: [{ type: 'function', ...handoff }] }),
       };
       break;
   }
@@ -222,12 +226,20 @@ function toolRequest(event: WireEvent, requestKey: string): RealtimeToolRequest 
 export class RealtimeProtocolAdapter {
   private readonly resampler?: RealtimePcmResampler;
 
-  constructor(readonly protocol: RealtimeProtocol) {
+  constructor(readonly protocol: RealtimeProtocol, private readonly conversationOnly = false) {
     if (protocol === 'openai-realtime') this.resampler = new RealtimePcmResampler();
   }
 
   get untaggedToolResults() { return this.protocol === 'glm-realtime'; }
-  get requestsUserResponses() { return this.protocol === 'glm-realtime'; }
+  get serverManagedVoiceTurns() { return this.protocol === 'glm-realtime' && this.conversationOnly; }
+  get requestsUserResponses() { return this.protocol === 'glm-realtime' && !this.serverManagedVoiceTurns; }
+
+  // GLM can use the very same wire item for the input and the audio reply.
+  // Only the transcript ledger needs distinct keys; never send these IDs upstream.
+  recordItemId(role: 'user' | 'assistant', itemId: string) {
+    if (!this.serverManagedVoiceTurns) return itemId;
+    return role + ':' + createHash('sha256').update(itemId).digest('hex');
+  }
 
   checkCallAcknowledgement(event: WireEvent) {
     // A provider that enables automatic generation could attach its response to
@@ -242,7 +254,9 @@ export class RealtimeProtocolAdapter {
   }
 
   finishDiscardedItem(id: string) {
-    if (this.protocol !== 'openai-realtime') return { type: 'conversation.item.delete', item_id: id };
+    // With a shared input/output item GLM's server VAD owns its interruption.
+    if (!this.serverManagedVoiceTurns && this.protocol !== 'openai-realtime')
+      return { type: 'conversation.item.delete', item_id: id };
   }
 
   interruptItem(id: string, output: { total: number; index: number; done: boolean }, playedMs: number) {

@@ -145,6 +145,7 @@ export class CompanionCallDialogue {
       sessionId: string;
       mode?: 'speech' | 'realtime';
       emit(record: VoiceCallRecord): void;
+      remoteRealtime?: boolean;
       nativeResult?(taskId: string, text: string): void;
       nativeProgress?(taskId: string, progress: VoiceCallTaskProgress): boolean | void;
       getLocale?(): string;
@@ -233,8 +234,8 @@ export class CompanionCallDialogue {
 
   async start(): Promise<void> {
     this.assertActive();
-    const route = await readVoiceCompanionRoute(this.input.botId, this.input.sessionId);
-    const bindingValid = route !== null || (this.input.mode === 'realtime' && (await this.hasValidCompanionBinding()));
+    const route = this.input.remoteRealtime ? null : await readVoiceCompanionRoute(this.input.botId, this.input.sessionId);
+    const bindingValid = this.input.remoteRealtime || route !== null || (this.input.mode === 'realtime' && (await this.hasValidCompanionBinding()));
     if (!bindingValid || !this.db) throw new Error('call_model_unavailable');
     const profile = await this.db.client.queryOne<{
       name: string;
@@ -251,7 +252,7 @@ export class CompanionCallDialogue {
     );
     if (!profile) throw new Error('call_profile_unavailable');
     this.clearBoundary = profile.clearedAt;
-    const recent = await this.db.client.query<{ role: string; content: string; createdAt?: number | string | null }>(
+    const recent = this.input.remoteRealtime ? [] : await this.db.client.query<{ role: string; content: string; createdAt?: number | string | null }>(
       `SELECT role, content, created_at AS createdAt FROM messages WHERE session_id = ? AND rewind_at IS NULL
         AND role IN ('user','assistant') AND content NOT IN ('','""')
         AND (? IS NULL OR created_at > ?) ORDER BY created_at DESC LIMIT 12`,
@@ -266,9 +267,9 @@ export class CompanionCallDialogue {
         userContextSource?: unknown;
         memory?: boolean;
       };
-      if (typeof config.userContextSource === 'string')
+      if (!this.input.remoteRealtime && typeof config.userContextSource === 'string')
         userContext = config.userContextSource.slice(0, 16_000);
-      if (config.memory !== false) {
+      if (!this.input.remoteRealtime && config.memory !== false) {
         botMemory = (await readVoiceCallMemory(this.input.botId).catch(() => '')).slice(0, 16_000);
         try {
           if (typeof readVoiceCallUserMemory === 'function') {
@@ -281,7 +282,7 @@ export class CompanionCallDialogue {
     } catch {
       /* Identity still works with an old incomplete profile. */
     }
-    const activeTasks = await this.readActiveTasksSnapshot();
+    const activeTasks = this.input.remoteRealtime ? [] : await this.readActiveTasksSnapshot();
     this.assertActive();
     const locale = (() => {
       try {
@@ -303,7 +304,7 @@ export class CompanionCallDialogue {
       .filter((row) => row.content.trim().length > 0);
     const userName = (() => {
       try {
-        return typeof readVoiceCallUserName === 'function' ? readVoiceCallUserName() : '';
+        return !this.input.remoteRealtime && typeof readVoiceCallUserName === 'function' ? readVoiceCallUserName() : '';
       } catch {
         return '';
       }
@@ -372,7 +373,7 @@ export class CompanionCallDialogue {
       },
       handoff: async ({ id, inputId, original, supplement }) => {
         this.assertCurrent();
-        if (this.ended) return false;
+        if (this.ended || this.input.remoteRealtime) return false;
         // The owner said this in the call (2026-11-05): it is the owner's request, reviewed as
         // their own words. The ids let the call find the background work it started.
         const source: ForwardedRequestSource = { sessionId: this.input.sessionId, clientId: inputId,

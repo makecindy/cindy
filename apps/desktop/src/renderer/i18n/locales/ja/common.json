@@ -13673,6 +13673,8 @@
         "systemVoices": "システム音声",
         "myVoices": "マイボイス",
         "refreshMyVoices": "マイボイスを更新",
+        "localCallModel": "このコンピューターのリアルタイムモデル",
+        "chooseLocalModel": "モデルを選択",
         "callMode": "通話モード",
         "messageReadAloud": "メッセージの読み上げ",
         "callVoice": "リアルタイム通話の声",

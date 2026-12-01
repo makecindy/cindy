@@ -4,6 +4,7 @@ import type {
   VoiceCallStatus,
   VoiceCallStatusUpdate,
 } from '@/../shared/voiceConversation';
+import { voiceCallPageKey } from '../../../../shared/remoteCompanionVoice';
 import type { VoiceQuestionBridge } from '@/components/new-chat/voiceQuestionSelection';
 
 /** Where one window can show the call of a task it currently has on screen. */
@@ -43,14 +44,15 @@ function notify(listeners: Set<() => void>): void {
 function setStatus(next: VoiceCallStatus | null): void {
   status = next;
   const open = next?.open ?? false;
+  const pageKey = next ? voiceCallPageKey(next.sessionId, next.bot.deviceId) : null;
   if (
     summary.open !== open ||
-    summary.sessionId !== (next?.sessionId ?? null) ||
+    summary.sessionId !== pageKey ||
     summary.callId !== (next?.callId ?? null) ||
     summary.botName !== (next?.bot.name ?? null)
   )
     summary = next
-      ? { open, botName: next.bot.name, sessionId: next.sessionId, callId: next.callId }
+      ? { open, botName: next.bot.name, sessionId: pageKey, callId: next.callId }
       : CLOSED;
   notify(statusListeners);
 }
