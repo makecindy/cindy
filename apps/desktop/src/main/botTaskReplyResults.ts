@@ -1,6 +1,7 @@
 import { getDbClient } from './localDb/client/current.js';
 import type { DbClient } from './localDb/client/DbClient.js';
 import { botTaskResultKey, readBotCollaborationMeta, readBotTaskResults, taskResultClientIdForInput, type BotCollaborationMeta } from '../shared/botCollaboration.js';
+import { recordBotCompletionWakeSnapshot } from './botCompletionWakeDiagnostics.js';
 
 type ResultInput = { inputClientId: string; receiptId: string };
 
@@ -97,6 +98,15 @@ export async function readTaskResultsForReply(
   const inputs = toResultInputs(snapshot.length
     ? snapshot
     : await recoverCompletionInputIds(sessionId, reply, reply.clearedAt, db));
+  // 投递分支证据：快照项数是 done 时刻未过滤的输入快照，唤醒 id 是本轮消费掉的那些。
+  // 快照为空说明这一轮没有登记 activeTurn（直发），快照非空说明走了输入协调器。
+  if (!snapshot.length || inputs.length) {
+    recordBotCompletionWakeSnapshot({
+      sessionId,
+      clientIds: inputs.map(input => input.inputClientId),
+      snapshotSize: snapshot.length,
+    });
+  }
   if (!inputs.length) return [];
   let meta: Record<string, unknown>;
   let content: unknown;

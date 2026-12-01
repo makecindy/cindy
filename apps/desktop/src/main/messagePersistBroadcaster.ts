@@ -6,6 +6,7 @@ import {
   type NativeToolMedia,
 } from '@cindy/maker-shared/tool-process-media';
 import { readTaskResultsForReply } from './botTaskReplyResults.js';
+import { recordBotCompletionWakeSnapshot } from './botCompletionWakeDiagnostics.js';
 import { taskResultClientIdForInput } from '../shared/botCollaboration.js';
 /**
  * messagePersistBroadcaster — 把 agent 消息的持久化从 renderer 收口到 main 单点。
@@ -815,6 +816,15 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const consumed = inputClientIds.filter(id => taskResultClientIdForInput(id) !== null);
     return enqueueDurableWrite(`completion-round-ended:${sessionId}`, async ownerScope => {
       const targets = consumed.length ? consumed : await findLatestCompletionWakeClientId(sessionId);
+      // 这一轮没有收尾正文，seal 路径拿不到「done 时刻未过滤快照」；这里补记同一份证据
+      // （快照项数 + 本轮消费掉的唤醒），验收方不用只靠 seal 那条记录判断分支。
+      if (targets.length) {
+        recordBotCompletionWakeSnapshot({
+          sessionId,
+          clientIds: targets,
+          snapshotSize: inputClientIds.length,
+        });
+      }
       for (const clientId of targets) {
         const patched = await patchMessageAgentMetaWithResult(sessionId, clientId, {
           botCompletionRoundEnded: true,

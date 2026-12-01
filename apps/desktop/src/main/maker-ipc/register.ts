@@ -1999,6 +1999,7 @@ import {
   type ProductTurnFailureOwner,
 } from './productTurnFailureOwner.js';
 import { installSessionTurnObserver } from './sessionTurnObserver.js';
+import { isBotCompletionWakeClientId, recordBotCompletionWakeDelivery } from '../botCompletionWakeDiagnostics.js';
 
 const log = createLogger('maker-ipc');
 setForwardedRequestLocaleReader(getResolvedMainLocale);
@@ -16215,6 +16216,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           content: persistedContent ?? message,
           ...(inputAgentMeta ? { agentMeta: inputAgentMeta } : {}),
         });
+        // 完成唤醒直发：这一轮不经过输入协调器、不登记 activeTurn，本轮输入快照恒为空。
+        // 记一笔分支证据，验收方据此区分「直发」与「协调器派发」。
+        if (isBotCompletionWakeClientId(clientId)) {
+          recordBotCompletionWakeDelivery({
+            sessionId: targetSessionId,
+            clientId,
+            delivery: 'direct',
+          });
+        }
         await runAcceptedCallback(onAccepted, targetSessionId, clientId);
       };
 

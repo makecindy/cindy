@@ -135,6 +135,10 @@ const ALLOWED_EXACT_SCOPES: readonly string[] = [
   // 只有固定阶段名、Agent 种类枚举、启动方式、结果与毫秒数,不带任务 id、路径、模型名、供应商或错误原文。
   'session-start-timing',
   'explicit-stop', // Fixed stage, short request ref, hashed session, source and generation only.
+  // 完成唤醒的投递分支诊断(#5270 验收):只有固定枚举(直发/协调器)、done 时刻未过滤
+  // 输入快照的项数,以及 sha256 前 12 位的脱敏 session/client 引用。不含消息正文、
+  // 任务标题与路径。精确放行:将来这个 scope 下新增的子 scope 默认不上报。
+  'bot-completion-wake',
 ];
 
 /**
