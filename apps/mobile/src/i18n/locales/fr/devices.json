@@ -838,7 +838,11 @@
     "offline": "Reconnectez-vous à {{deviceName}} pour continuer. Vos modifications sont conservées.",
     "hostUpgrade": "Mettez à jour Cindy sur {{deviceName}} et réessayez, ou modifiez les paramètres de cet ami depuis cet ordinateur.",
     "readFailed": "Impossible de confirmer l'état le plus récent. Actualisez avant de réessayer ; l'action a peut-être déjà abouti. Vos modifications sont conservées.",
-    "deleteFailed": "L’ami n'a pas été supprimé.",
+    "deleteFailed": "Impossible de supprimer l’ami",
+    "deleteUnconfirmed": "Suppression non confirmée",
+    "deleteSucceeded": "Compagnon supprimé",
+    "deleteReceiptMissing": "Aucune confirmation n’est arrivée. L’ami a peut-être déjà été supprimé.",
+    "deleteCheckList": "Retournez à la liste et actualisez-la. Avant de réessayer, vérifiez si le compagnon y figure toujours.",
     "artifactsEmpty": "Aucune production pour l'instant. Demandez à votre ami de créer quelque chose.",
     "openSourceTask": "Ouvrir la session source",
     "modelFollowsDefault": "Suivre la chaîne de modèles par défaut",
@@ -871,7 +875,8 @@
       "wecom": "WeCom",
       "dingtalk": "DingTalk",
       "discord": "Discord"
-    }
+    },
+    "voice": "Appel vocal"
   },
   "companionImport": {
     "title": "Importer un ami",

@@ -137,6 +137,9 @@ export function useBotGroupSettingsManagement(source: BotGroupRemoteChatData, en
     const current = verified.current?.binding === binding ? verified.current.settings : undefined;
     const actorId = current?.managerId ?? (current?.group.canInvite ? chatGroupMembership(current.group).self?.actorId : undefined);
     if (!valid() || !actorId || current?.group.dissolvedAt || current?.group.archived) throw new Error('PERMISSION_DENIED');
+    // A group with a public address is always shared by it; it is managed by Cindy, never revoked here.
+    const address = current?.group.publicAddress;
+    if (address && !revoke) return { link: api.client.publicAddressLink(address), expiresAt: null, reusable: true, publicAddress: true };
     if (revoke) { await api.client.revokeInvite(groupId, actorId, revoke, randomUUID()); return null; }
     // Share publication may fail after the invite was created. Retry its original
     // receipt so the Chat Server returns the same token instead of another invite.

@@ -13,7 +13,7 @@ import { hostRuntimeLayout } from '../runtime-layout.mjs';
 /**
  * @param {'cn' | 'global'} region
  * @param {string} [overrideDir]
- * @returns {{ authApiBaseUrl: string, authDesktopCallbackUrl?: string, deviceLinkApiBaseUrl?: string, oauthBrokerApiBaseUrl?: string, modelAccessApiBaseUrl?: string, agentNetApiBaseUrl?: string, chatApiBaseUrl?: string, ossApiBaseUrl?: string, telegramHookWsUrl?: string, feishuHookWsUrl?: string }}
+ * @returns {{ authApiBaseUrl: string, authDesktopCallbackUrl?: string, deviceLinkApiBaseUrl?: string, oauthBrokerApiBaseUrl?: string, modelAccessApiBaseUrl?: string, agentNetApiBaseUrl?: string, chatApiBaseUrl?: string, ossApiBaseUrl?: string, cdnBaseUrl?: string, telegramHookWsUrl?: string, feishuHookWsUrl?: string, discordHookWsUrl?: string }}
  */
 export function readAuthEndpoints(region, overrideDir = process.env.CINDY_HOST_ENDPOINT_DIR) {
   const dir = overrideDir?.trim() || hostRuntimeLayout().configDir;
@@ -36,14 +36,18 @@ export function readAuthEndpoints(region, overrideDir = process.env.CINDY_HOST_E
   };
   const telegramHookWsUrl = readHookUrl(manifest.telegramHookWsUrl);
   const feishuHookWsUrl = readHookUrl(manifest.feishuHookWsUrl);
+  const discordHookWsUrl = readHookUrl(manifest.discordHookWsUrl);
   return {
     authApiBaseUrl: base,
     ...(telegramHookWsUrl ? { telegramHookWsUrl } : {}),
     ...(feishuHookWsUrl ? { feishuHookWsUrl } : {}),
+    ...(discordHookWsUrl ? { discordHookWsUrl } : {}),
     ...(typeof manifest.chatApiBaseUrl === 'string' && /^https:\/\//.test(manifest.chatApiBaseUrl)
       ? { chatApiBaseUrl: manifest.chatApiBaseUrl.replace(/\/+$/, '') } : {}),
     ...(typeof manifest.ossApiBaseUrl === 'string' && /^https:\/\//.test(manifest.ossApiBaseUrl)
       ? { ossApiBaseUrl: manifest.ossApiBaseUrl.replace(/\/+$/, '') } : {}),
+    ...(typeof manifest.cdnBaseUrl === 'string' && /^https:\/\//.test(manifest.cdnBaseUrl)
+      ? { cdnBaseUrl: manifest.cdnBaseUrl.replace(/\/+$/, '') } : {}),
     ...(typeof manifest.oauthBrokerApiBaseUrl === 'string' && /^https:\/\//.test(manifest.oauthBrokerApiBaseUrl)
       ? { oauthBrokerApiBaseUrl: manifest.oauthBrokerApiBaseUrl } : {}),
     ...(typeof manifest.deviceLinkApiBaseUrl === 'string' && /^https:\/\//.test(manifest.deviceLinkApiBaseUrl)

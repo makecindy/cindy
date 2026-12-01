@@ -1,4 +1,5 @@
 import { useRightSidebarMaximizeEscape } from './useRightSidebarMaximizeEscape';
+import { useRememberedPluginMaximize } from './useRememberedPluginMaximize';
 import { toast } from '@/lib/toast';
 import { openSettingsNavigation } from '@/lib/settingsNavigation';
 import { FirstRunGuide } from '@/features/first-run-guide/FirstRunGuide';
@@ -9,7 +10,7 @@ import { usePluginUiWindowCandidates, PluginUiSlotControls } from '@/cindy-brain
 import { installedGhostStoragePart, resolvePluginInstanceQuery } from '../../../shared/pluginIdentity';
 import { pluginEngineSettingsPath } from '../../../shared/pluginEngines';
 import { drainPendingDeepLinks } from '@/lib/pendingDeepLinks';
-import { ChatInviteHost, reportMalformedChatInvite, requestChatInvite } from '@/features/bots/ChatInviteHost';
+import { ChatInviteHost, reportMalformedChatInvite, requestChatInvite, requestPublicGroup } from '@/features/bots/ChatInviteHost';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { buildSharedTaskInvitationLink, isSharedTaskPeer } from '@cindy/device-link';
 import { JoinSharedTaskDialog } from '@/features/device-link/JoinSharedTaskDialog';
@@ -764,6 +765,7 @@ export function MainLayout() {
         | { type: 'shared-task-join'; invitation: string; server: string; link?: string }
         | { type: 'chat-invite'; token: string }
         | { type: 'chat-invite-malformed' }
+        | { type: 'public-group'; address: string }
         | { type: 'provider-share-join'; link: string }
         | { type: 'plugin'; pluginId: string }
         | { type: 'local-plugin-share'; snapshotId: string }
@@ -786,6 +788,10 @@ export function MainLayout() {
       }
       if (payload.type === 'chat-invite-malformed') {
         reportMalformedChatInvite();
+        return;
+      }
+      if (payload.type === 'public-group') {
+        requestPublicGroup(payload.address);
         return;
       }
       if (payload.type === 'provider-share-join') {
@@ -899,7 +905,8 @@ export function MainLayout() {
 
   useEffect(() => {
     const unsubscribe = window.electronAPI.onDeepLinkNavigate((payload) => {
-      if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed') {
+      // Main queues every invitation (public addresses included); take it from there so a closed dialog never returns.
+      if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed' || payload.type === 'public-group') {
         void pullChatInvitations();
         return;
       }
@@ -1126,11 +1133,10 @@ export function MainLayout() {
   // - true:`<main>` 加 hidden(display:none),RSB 走 flex-1 占满整个非左栏区
   // - 全局 Esc 拦截退出 maximize(只在 maximize 态绑监听,避免抢占其它 Esc 行为)
   // - 折叠 RSB 时自动退出(否则 maximize 状态下点折叠会导致主区 hidden + RSB 也 0 宽 → 全黑)
-  // - 不持久化:刷新 / 切 session 默认非 maximize,跟"临时聚焦视图"语义一致
+  // - 不持久化:刷新 / 切 session 默认非 maximize,跟"临时聚焦视图"语义一致;
+  //   例外是插件页签:用户亲手最大化过的插件,其页签再成为当前页签时自动最大化
+  //   (useRememberedPluginMaximize,记忆存在插件放置记忆里)
   const [isRightSidebarMaximized, setIsRightSidebarMaximized] = useState(false);
-  const handleMaximizeRightSidebar = useCallback(() => {
-    setIsRightSidebarMaximized((v) => !v);
-  }, []);
   // 左 / 上 / 下边页签组:按「组里有没有可见页签」注册 / 注销 pane,并保证树里有它。
   const globalRightViewAvailable = useTabGroupPanes({
     sessionId: rightSidebarSessionId,
@@ -1160,7 +1166,21 @@ export function MainLayout() {
       loaded: rsbWindow.loaded,
       detached: rsbDetached,
     });
-  const exitRightSidebarMaximize = useCallback(() => setIsRightSidebarMaximized(false), []);
+  const {
+    onActiveTabChange: handleRightSidebarActiveTabChange,
+    toggleMaximize: handleMaximizeRightSidebar,
+    exitMaximize: exitRightSidebarMaximize,
+  } = useRememberedPluginMaximize({
+    sessionId: rightSidebarSessionId,
+    maximized: isRightSidebarMaximized,
+    setMaximized: setIsRightSidebarMaximized,
+    canMaximize:
+      rightSidebarMounted &&
+      rightSidebarPaneAvailable &&
+      !rightSidebarForceCollapsed &&
+      !isRightSidebarCollapsed &&
+      !rsbDetached,
+  });
   useRightSidebarMaximizeEscape(isRightSidebarMaximized, exitRightSidebarMaximize);
   // 折叠 RSB / session 切换 / 主路由切走聊天视图 → 自动退出 maximize。
   useEffect(() => {
@@ -2027,6 +2047,7 @@ export function MainLayout() {
                   // 面板自属的分离、最大化和关闭按钮随面板停靠位置移动。
                   panelSide={rightSidebarSide}
                   onAllTabsClosed={handleRightSidebarEmptied}
+                  onActiveTabChange={handleRightSidebarActiveTabChange}
                 />
               ) : null,
           }}

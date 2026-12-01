@@ -47,7 +47,7 @@ import {
   usePluginEngineFor,
 } from '@/session/pluginEngines';
 import { iconSize, iconStroke, lineHeight, radius, typeScale, useTheme } from '@/theme';
-import type { OrcaExecutionDeviceView } from '@cindy/device-link';
+import type { OrcaExecutionDeviceView, OrcaWorkerPermissionPreference } from '@cindy/device-link';
 
 /** iOS 的下拉行(Picker menu)自带行名、分段控件选项自明;Android 的药丸 / 选择行没有行名,要靠分组标题。 */
 const ROW_NAMES_ITSELF = Platform.OS === 'ios';
@@ -77,6 +77,8 @@ export interface OrcaWorkerFormViewProps {
   onAgentChange(agent: OrcaWorkerAgentKind): void;
   /** 权限切换交给页面:进入完全访问前需要确认。 */
   onPermissionChange(mode: OrcaWorkerPermissionMode): void;
+  permissionPreference?: OrcaWorkerPermissionPreference | null;
+  onRestoreDefaultPermission?(): void;
   agents: readonly OrcaWorkerAgentKind[];
   onPickModel(): void;
   onPickDirectory(): void;
@@ -102,6 +104,8 @@ export function OrcaWorkerFormView({
   onChange,
   onAgentChange,
   onPermissionChange,
+  permissionPreference,
+  onRestoreDefaultPermission,
   agents,
   onPickModel,
   onPickDirectory,
@@ -131,6 +135,9 @@ export function OrcaWorkerFormView({
       : form.model?.id)
     ?? `${orcaAgentLabel(form.agent)} · ${t('session.collab.modelDefault')}`;
   const permission = permissionPresentation(form.permissionMode);
+  const defaultModeLabel = permissionPreference
+    ? t(permissionPreference.defaultMode === 'auto' ? 'session.collab.permissionAuto' : 'session.collab.permissionFull')
+    : null;
   const remoteDirInvalid = form.remoteDirMode === 'path' && !!form.remoteDir && !isAbsoluteOrcaWorkerDir(form.remoteDir);
   const executionDeviceMissing = !!form.executionDeviceId
     && !executionDevices.some((device) => device.deviceId === form.executionDeviceId && device.supported);
@@ -191,7 +198,10 @@ export function OrcaWorkerFormView({
               testID: 'collab.modelRow',
             },
             menu: {
-              accessibilityLabel: t('models.picker.permissionModeAccessibility', { mode: permission.label }),
+              accessibilityLabel: t('models.picker.permissionModeAccessibility', {
+                mode: form.followPermissionDefault && defaultModeLabel
+                  ? t('session.collab.permissionFollowingDefault', { mode: defaultModeLabel }) : permission.label,
+              }),
               icon: (
                 <permission.Icon
                   color={permissionAccentColor(permission.accent, colors)}
@@ -199,13 +209,21 @@ export function OrcaWorkerFormView({
                   strokeWidth={iconStroke.regular}
                 />
               ),
-              onChange: (mode) => onPermissionChange(mode as OrcaWorkerPermissionMode),
+              onChange: (mode) => {
+                if (mode === 'followDefault') onRestoreDefaultPermission?.();
+                else onPermissionChange(mode as OrcaWorkerPermissionMode);
+              },
               options: [
                 { id: 'auto', label: t('session.collab.permissionAuto') },
                 { id: 'bypassPermissions', label: t('session.collab.permissionFull') },
+                ...(defaultModeLabel && onRestoreDefaultPermission ? [{
+                  id: 'followDefault',
+                  label: t(form.followPermissionDefault
+                    ? 'session.collab.permissionFollowingDefault' : 'session.collab.permissionRestoreDefault', { mode: defaultModeLabel }),
+                }] : []),
               ],
               testID: 'collab.permissionOptions',
-              value: form.permissionMode,
+              value: form.followPermissionDefault ? 'followDefault' : form.permissionMode,
             },
           }}
           value={form.initialTask}

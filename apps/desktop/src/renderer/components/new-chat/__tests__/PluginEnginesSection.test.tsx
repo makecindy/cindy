@@ -13,6 +13,8 @@
  *   没有已知模型时不是 'default'；'acp' 任务的 trigger 写成内置 Harness 名。
  * - 2026-11-19 补：插件引擎的思考深度(行尾档位、配置浮层滑杆、建任务带档、任务内换档)；最小失败输入：
  *   行尾不显示档位、滑杆改档不回调、建任务丢档或带上模型不提供的档。
+ * - PR #13993 评论：行尾拉杆保存被拒时仍显示目标档；现有用例只覆盖成功回调。
+ *   最小失败输入：已存 max、调至 high、onSelectEffort 返回 false；unit 实际渲染入口。
  * - PR #11549：同名引擎装在不同电脑，各自使用各自的模型目录；退出账号后旧回包不更新当前选择器。
  * - 2026-11-20 补(第三期：自己其他电脑上开了「允许被远程调用」的引擎)：同一个插件装在两台电脑时引擎标识相同，
  *   靠所在电脑区分。最小失败输入：选了另一台的引擎却点亮／解析成本机同名引擎；建任务时丢了那台电脑；
@@ -122,6 +124,8 @@ vi.mock('@/hooks/useDevicesProviders', () => {
 });
 
 import { ModelSelector, ModelSelectorContent } from '../ModelSelector';
+import { MixedBalanceLookupProvider } from '../MixedBalance';
+import { PluginEnginesSection } from '../PluginEnginesSection';
 import { PermissionSelector } from '../PermissionSelector';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
@@ -131,6 +135,7 @@ import {
   remotePluginEngineChoices,
   resolveActivePluginEngine,
   resolvePluginEngineSessionSwitchEffort,
+  visiblePluginEngineChoices,
 } from '@/lib/pluginEngineSelection';
 import {
   pluginEngineFavoriteConfig,
@@ -205,7 +210,7 @@ const levelOf = (row: HTMLElement) => row.querySelector('[data-plugin-engine-eff
 
 function renderDraftPicker(pluginEngines?: React.ComponentProps<typeof ModelSelectorContent>['pluginEngines']) {
   return render(
-    React.createElement(ModelSelectorContent, {
+    React.createElement(ModelSelectorContent, { purpose: 'chat',
       modelId: 'claude-opus-5',
       effort: 'high',
       onModelChange: vi.fn(),
@@ -585,7 +590,7 @@ describe('plugin engines in the new-task picker', () => {
   it('refreshes the plugin engine catalogue when opening ModelSelector, not while closed', async () => {
     const readCatalogue = vi.fn();
     render(
-      React.createElement(ModelSelector, {
+      React.createElement(ModelSelector, { purpose: 'chat',
         modelId: 'claude-opus-5',
         effort: 'high',
         onModelChange: vi.fn(),
@@ -595,7 +600,7 @@ describe('plugin engines in the new-task picker', () => {
         onUnifiedSelect: vi.fn(),
         vendorKey: 'cc',
         remoteAgent: undefined,
-        triggerVariant: 'settings',
+        triggerVariant: 'field',
         unifiedPanel: true,
         pluginEngines: { engines: [dsh], active: null, onSelect: vi.fn(), readCatalogue },
       }),
@@ -617,7 +622,7 @@ describe('plugin engines in the new-task picker', () => {
       .mockResolvedValueOnce(true);
     const remote = { ...dsh, deviceId: 'studio', deviceName: 'Studio' };
     render(
-      React.createElement(ModelSelector, {
+      React.createElement(ModelSelector, { purpose: 'chat',
         modelId: 'claude-opus-5',
         effort: 'high',
         onModelChange: vi.fn(),
@@ -627,7 +632,7 @@ describe('plugin engines in the new-task picker', () => {
         onUnifiedSelect: vi.fn(),
         vendorKey: 'cc',
         remoteAgent: undefined,
-        triggerVariant: 'settings',
+        triggerVariant: 'field',
         unifiedPanel: true,
         pluginEngines: { engines: [remote], active: null, onSelect, readCatalogue: vi.fn() },
       }),
@@ -704,7 +709,7 @@ describe('plugin engines in the new-task picker', () => {
     const onRelocate = vi.fn(async () => true);
     const remote = { ...dsh, deviceId: 'studio', deviceName: 'Studio' };
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         modelId: 'default',
         effort: 'high',
         onModelChange: vi.fn(),
@@ -799,6 +804,21 @@ describe('plugin engines in the new-task picker', () => {
     // This computer's engine carries no computer.
     expect(pluginEngineSessionCreateFields(resolveActivePluginEngine([dsh, ...choices], { providerId: dsh.providerId, modelId: 'default' })!))
       .not.toHaveProperty('agentDeviceId');
+
+    // Local remote-disable / hide preferences hide or disable same-account remote plugin engines in pickers,
+    // without touching received shares or the currently active choice.
+    const gated = remotePluginEngineChoices(devices, remoteCatalogues, (id, name) => name ?? id, [], {
+      isDisabled: (deviceId, providerId) => deviceId === 'computer-b' && providerId === 'acp-plugin:cursor-plugin:cursor',
+      isHidden: (deviceId, providerId) => deviceId === 'computer-b' && providerId === 'acp-plugin:_root__dsh-plugin:dsh',
+    });
+    expect(visiblePluginEngineChoices(gated).map((choice) => [choice.providerId, choice.deviceId])).toEqual([
+      ['acp-plugin:dsh-acp:dsh', 'share:s1'],
+    ]);
+    expect(visiblePluginEngineChoices(gated, { providerId: 'acp-plugin:_root__dsh-plugin:dsh', deviceId: 'computer-b' })
+      .map((choice) => [choice.providerId, choice.deviceId])).toEqual([
+      ['acp-plugin:_root__dsh-plugin:dsh', 'computer-b'],
+      ['acp-plugin:dsh-acp:dsh', 'share:s1'],
+    ]);
   });
 
   // 2026-11-19 用户要求插件引擎可选思考深度，展示与内置模型一致，且插件基座通用。
@@ -856,6 +876,23 @@ describe('plugin engines in the new-task picker', () => {
     expect(onSelectEffort).toHaveBeenCalledExactlyOnceWith({ providerId: leveled.providerId, modelId: 'pro', effort: 'high' });
     expect(onSelect).not.toHaveBeenCalled();
     expect(screen.getByRole('listbox', { name: 'Models' })).toBeTruthy();
+  });
+
+  it('restores the saved level when the row quick menu change is rejected', async () => {
+    const onSelectEffort = vi.fn(() => false);
+    renderDraftPicker({
+      engines: [leveled],
+      active: { providerId: leveled.providerId, modelId: 'pro', effort: 'max' },
+      onSelect: vi.fn(),
+      onSelectEffort,
+    });
+    const list = screen.getByRole('listbox', { name: 'Models' });
+    const row = within(within(list).getByRole('group', { name: 'DeepSeek Harness' })).getAllByRole('option')[0]!;
+    await act(async () => fireEvent.click(row.querySelector<HTMLElement>('[data-row-quick-config]')!));
+    const slider = await screen.findByRole('slider', { hidden: true });
+    await act(async () => fireEvent.keyDown(slider, { key: 'ArrowLeft' }));
+    expect(onSelectEffort).toHaveBeenCalledWith({ providerId: leveled.providerId, modelId: 'pro', effort: 'high' });
+    expect(slider.getAttribute('aria-valuetext')).toBe('max');
   });
 
   it.each([
@@ -931,7 +968,7 @@ describe('agent working modes of a plugin engine', () => {
 describe('a task running on a plugin engine', () => {
   const renderTaskTrigger = (view: PluginEngineView | null, onSelectModel = vi.fn(async () => true)) =>
     render(
-      React.createElement(ModelSelector, {
+      React.createElement(ModelSelector, { purpose: 'chat',
         modelId: 'oc-large',
         effort: 'high',
         onModelChange: vi.fn(),
@@ -971,7 +1008,7 @@ describe('a task running on a plugin engine', () => {
 
   it('shows the task’s level on the trigger and applies level changes and model switches to the task', async () => {
     const onSelectModel = vi.fn(async () => true);
-    render(React.createElement(ModelSelector, {
+    render(React.createElement(ModelSelector, { purpose: 'chat',
       modelId: 'pro',
       effort: 'max',
       onModelChange: vi.fn(),
@@ -1033,7 +1070,7 @@ describe('a task running on a plugin engine', () => {
     });
     expect(pluginEngineSessionCreateFields(active).effort).toBe('low');
 
-    render(React.createElement(ModelSelector, {
+    render(React.createElement(ModelSelector, { purpose: 'chat',
       modelId: 'pro',
       effort: '',
       onModelChange: vi.fn(),
@@ -1116,6 +1153,20 @@ describe('a task running on a plugin engine', () => {
     } finally {
       window.electronAPI = prevApi;
     }
+  });
+
+  it('uses the mixed balance in a local multi-account engine header', () => {
+    const reporting = engine('quota-demo:dsh', 'Quota Demo', { reportsUsage: true });
+    render(
+      <MixedBalanceLookupProvider lookup={(id) => id === reporting.providerId
+        ? { name: 'Quota Demo', left: 65, usageCard: { title: 'Quota Demo', windows: [] }, resetSoon: [] }
+        : null}>
+        <PluginEnginesSection picker={{ engines: [reporting], active: null, onSelect: vi.fn() }} query="" onPicked={vi.fn()} />
+      </MixedBalanceLookupProvider>,
+    );
+    const group = screen.getByRole('group', { name: 'Quota Demo' });
+    expect(group.querySelector('[data-mixed-balance-summary]')?.textContent).toContain('65%');
+    expect(group.querySelector('[data-plugin-engine-quota]')).toBeNull();
   });
 
   // 生产入口与可观察结果：真实的 ModelSelectorContent (UnifiedModelRail + PluginEnginesSection) 与 PluginEngineSessionPanel；
@@ -1211,7 +1262,7 @@ describe('a task running on a plugin engine', () => {
         models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
       });
       render(
-        React.createElement(ModelSelector, {
+        React.createElement(ModelSelector, { purpose: 'chat',
           modelId: 'gemini-4-neon',
           effort: 'medium',
           onModelChange: vi.fn(),
@@ -1381,7 +1432,7 @@ describe('a task running on a plugin engine', () => {
         models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
       });
       render(
-        React.createElement(ModelSelectorContent, {
+        React.createElement(ModelSelectorContent, { purpose: 'chat',
           modelId: 'claude-opus-5',
           effort: 'high',
           onModelChange: vi.fn(),
@@ -1533,7 +1584,7 @@ describe('plugin engine favorites', () => {
 
     // Official policy hides both star buttons and favorites.
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         modelId: 'claude-opus-5',
         effort: 'high',
         onModelChange: vi.fn(),

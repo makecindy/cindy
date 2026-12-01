@@ -26,6 +26,8 @@ export interface BotGroupMentionMember {
 export interface BotGroupTrackedMention {
   botId: string;
   label: string;
+  /** Inserted by the reply action; a new reply can replace its intact prefix. */
+  replyAuthor?: true;
   /** UTF-16 index of this picked token's `@` in the untrimmed draft. */
   start: number;
 }
@@ -333,6 +335,24 @@ export function insertBotGroupMention(
   const inserted = after.startsWith(' ') ? `@${label}` : `@${label} `;
   const caret = range.start + inserted.length + (after.startsWith(' ') ? 1 : 0);
   return { text: text.slice(0, range.start) + inserted + after, caret };
+}
+
+/** A quote tap edits only the automatic prefix. Manual picks keep their identity and position in the body. */
+export function botGroupReplyMention(
+  text: string, tracked: readonly BotGroupTrackedMention[], author: BotGroupMentionMember | undefined,
+) {
+  const previous = tracked.find(pick => pick.replyAuthor && pick.start === 0 && validPickedLabel(text, pick));
+  const label = author?.name.trim();
+  if (!previous && !label) return null;
+  let end = previous ? previous.label.length + 1 : 0;
+  if (previous && text[end] === ' ') end++;
+  const next = author && label ? insertBotGroupMention(text, { start: 0, end }, label)
+    : { text: text.slice(end), caret: 0 };
+  const delta = next.text.length - text.length;
+  const picks = tracked.filter(pick => pick !== previous)
+    .map(pick => ({ ...pick, start: pick.start + delta }));
+  if (author && label) picks.unshift({ botId: author.botId, label, start: 0, replyAuthor: true });
+  return { ...next, tracked: picks };
 }
 
 export interface BotGroupTextSegment {

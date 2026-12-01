@@ -312,6 +312,7 @@ vi.mock('../store.js', () => ({
 import {
   acquireSubscriptionAccount,
   codexPoolResetAccountGone,
+  codexResetProviderIdForAccount,
   hasUnavailableSubscriptionPoolAccount,
   isSubscriptionPoolReadUnreachable,
   needsSubscriptionAccountHandoff as probeSubscriptionAccountHandoff,
@@ -365,7 +366,7 @@ import { prepareSubscriptionAccountForSend } from '../prepareSend.js';
 import { getActiveCatalog, getActiveCatalogWithCodexModels, setActiveCatalog, setCustomProviders } from '../../maker-host/active-catalog.js';
 import { refreshCatalogDerivedModels } from '../../maker-host/catalog-to-descriptors.js';
 import type { SessionRowSnapshot } from '../../localDb/sessionDispatchSnapshot.js';
-import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch } from '../failover.js';
+import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch } from '../failover.js';
 import { UsageLimitAutoResume, USAGE_LIMIT_RESUME_BUFFER_MS } from '../../maker-ipc/usageLimitAutoResume.js';
 import { createProviderGroupDirectory } from '../../provider-group/directory.js';
 import { createProviderGroupRouter, type ProviderGroupPersistedCooling } from '../../provider-group/router.js';
@@ -651,7 +652,7 @@ it.each(['billing', 'partial-output', 'rate-limit', 'subscription'] as const)(
 // Unit through real Orca dispatch acceptance, Session, input coordinator,
 // allocator, group recovery and product terminal ownership. The vendor and DB
 // are fixtures; neither the subscription failure nor Key health is pre-set.
-it.each(['subscription-to-key', 'subscription-to-subscription', 'key-to-subscription',
+it.each(['subscription-to-key', 'subscription-to-key-overload', 'subscription-to-subscription', 'key-to-subscription',
   'disabled', 'no-candidate', 'candidate-disappears', 'candidate-model-mismatch', 'tool-progress', 'migrated-binding'] as const)('continues one dispatched Orca Worker within its mixed pool (%s)', async scenario => {
   const task = 'worker-pool-task';
   const model = 'gpt-6';
@@ -700,8 +701,11 @@ it.each(['subscription-to-key', 'subscription-to-subscription', 'key-to-subscrip
               queue.push({ type: 'tool_result', source: 'codex', data: { toolUseIds: ['fixture-tool'], summary: 'artifact PINEAPPLE-42' } });
               queue.push({ type: 'text', source: 'codex', data: { text: 'Tool already ran: artifact PINEAPPLE-42' } });
             }
-            queue.push({ type: 'error', source: 'codex', data: { isTerminal: true, codexErrorInfo: 'usageLimitExceeded',
-              message: keyFirst ? 'Quota exceeded. Check your plan and billing details.' : "You've hit your usage limit",
+            queue.push({ type: 'error', source: 'codex', data: { isTerminal: true,
+              codexErrorInfo: scenario === 'subscription-to-key-overload' ? 'serverOverloaded' : 'usageLimitExceeded',
+              ...(scenario === 'subscription-to-key-overload' ? { reason: 'upstream-overload', errorStatus: 529 } : {}),
+              message: scenario === 'subscription-to-key-overload' ? 'Selected model is at capacity'
+                : keyFirst ? 'Quota exceeded. Check your plan and billing details.' : "You've hit your usage limit",
             } });
             wake?.();
           });
@@ -3461,6 +3465,9 @@ describe('pooled Codex resets', () => {
     h.pools.openai = { strategy: 'expiring', accounts: [account('default'), account('second')], legacyCodexAccounts: { 'openai-old': 'second' } };
     const view = await readSubscriptionPool('openai');
     expect(view.accounts[1].codexResetProviderId).toBe('openai-old');
+    expect(codexResetProviderIdForAccount('default')).toBe('openai');
+    expect(codexResetProviderIdForAccount('second')).toBe('openai-old');
+    expect(codexResetProviderIdForAccount('third')).toBe('openai-account:third');
     expect(() => pooledCodexResetTarget('openai-account:second')).toThrow('original account connection');
   });
 
@@ -3474,6 +3481,25 @@ describe('pooled Codex resets', () => {
     } } } });
     await pooledCodexResetTarget('openai-account:second')!.refresh();
     expect(await hasRestoredPooledCodexQuota('openai-account:second', 'mine', null)).toBe(true);
+  });
+
+  // Regression: routine non-redeemed auto-reset checks must not announce a fake resetAccountId event.
+  it('emits a routine usage notification instead of resetAccountId when announceReset is false', async () => {
+    h.pools.openai = { strategy: 'expiring', accounts: [account('default'), account('second')] };
+    const events: Array<{ provider: string; resetAccountId?: string; change?: string }> = [];
+    const unsubscribe = onSubscriptionAccountsChanged((provider, resetAccountId, change) => {
+      events.push({ provider, resetAccountId, change });
+    });
+    try {
+      await pooledCodexResetTarget('openai-account:second')!.refresh({ announceReset: false });
+      await pooledCodexResetTarget('openai-account:second')!.refresh({ announceReset: true });
+      expect(events).toEqual([
+        { provider: 'openai', resetAccountId: undefined, change: 'usage' },
+        { provider: 'openai', resetAccountId: 'second', change: undefined },
+      ]);
+    } finally {
+      unsubscribe();
+    }
   });
 });
 
@@ -4238,6 +4264,42 @@ describe('tasks using imported Codex connections', () => {
     await expect(agent.startSession({ ...options, ...execution, providerId: 'openai-other' }))
       .rejects.toThrow('The task subscription account changed');
     expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  // Regression (unit): starting fresh (no resumeSessionId) on a merged legacy alias when the
+  // task binding points at another account through the target pool must re-pin the alias's own
+  // account instead of looping on "The task subscription account changed", while resumes still reject.
+  it('allows a fresh start on a merged legacy alias with a cross-provider task binding while rejecting resumes', async () => {
+    const model = 'gpt-5.4';
+    const target = 'openai-sub-target';
+    h.pools.openai = {
+      strategy: 'order',
+      accounts: [account('imported'), account('second')],
+      legacyCodexAccounts: { 'openai-old': 'imported' },
+    };
+    h.created[target] = { kind: 'openai', name: 'Target Pool', account: 'second' };
+    h.placement['openai:imported'] = target;
+    h.placement['openai:second'] = target;
+    h.bindings.set('task:cross', { providerId: 'openai', accountId: 'second', via: target });
+    const start = vi.fn<BaseAgent['startSession']>(async () =>
+      ({ id: 'fresh-thread', close: async () => {} } as AgentSessionHandle));
+    const agent = withSubscriptionAccounts({ kind: 'codex', startSession: start } as unknown as BaseAgent);
+    // Resuming an existing native thread across accounts must still fail closed.
+    await expect(agent.startSession({
+      sessionId: 'cross', model, providerId: 'openai-old', resumeSessionId: 'old-thread', workingDir: '.',
+    })).rejects.toThrow('The task subscription account changed');
+    expect(start).not.toHaveBeenCalled();
+    // Fresh start without native history drops the stale cross-provider binding and pins the alias's own account.
+    const fresh = await agent.startSession({
+      sessionId: 'cross', model, providerId: 'openai-old', workingDir: '.',
+    });
+    try {
+      expect(start).toHaveBeenCalledOnce();
+      expect(start.mock.calls[0][0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/imported');
+      expect(h.bindings.get('task:cross')).toMatchObject({ accountId: 'imported', via: 'openai-old' });
+    } finally {
+      await fresh.close();
+    }
   });
 
   // Hosted forks have a validated hostedForkAccess instead of deviceHosted.
@@ -6184,6 +6246,12 @@ describe('native account assignment on the executing computer', () => {
     const row = (providerId: string) => ({ providerId, agentKind: kind === 'anthropic' ? 'cc' : 'codex', sdkSessionId: 'switch-history' });
     expect(await needsSubscriptionAccountHandoff('switch', row(kind))).toBe(false);
     expect(await needsSubscriptionAccountHandoff('switch', row(created!))).toBe(true);
+    // Once native history is already cleared (sdkSessionId=null), local probes must not request
+    // repeated handoffs for cross-provider or paused bindings.
+    expect(await needsSubscriptionAccountHandoff('switch', { ...row(created!), sdkSessionId: null })).toBe(false);
+    h.pools[kind]!.accounts[0]!.paused = true;
+    expect(await needsSubscriptionAccountHandoff('switch', { ...row(kind), sdkSessionId: null })).toBe(false);
+    h.pools[kind]!.accounts[0]!.paused = false;
     // Isolated-sandbox regression: the picker showed the task's account and quota under every
     // provider of the kind, although another provider would hand the task over to its own account.
     expect((await readSubscriptionPool(kind, false, 'switch')).boundAccountId).toBe('default');
@@ -10447,6 +10515,42 @@ describe('pooled Claude shared quota throttling and live-window retention', () =
       expect(h.usage).toHaveBeenCalledTimes(3);
     } finally {
       clock.mockRestore();
+    }
+  });
+
+  // 测试价值：验证 isLocalSubscriptionMultiAccountTurn 仅在纯订阅多账号池的本机存活会话上返回 true，
+  // 排除单账号池、混合 OpenAI 池（由 isLocalAccountPoolTurn 负责）、已断开池与远端托管会话，避免误触 provider-group hold。
+  // 生产入口 isLocalSubscriptionMultiAccountTurn + registerSessionSubscriptionAccount；最小失败输入为单/双账号绑定；tier: unit。
+  it('identifies live local pure-subscription multi-account turns accurately', () => {
+    const accountHandle = (provider: 'openai' | 'anthropic', id: string) => ({
+      id: `local:owner:${provider}:${id}`,
+      configDir: `/tmp/${provider}/${id}`,
+      defaultProfile: id === 'default',
+      assertCurrent: () => {},
+      readState: async () => ({ authenticated: true, identity: `${id}@example.test` }),
+    });
+    h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+    const cleanSingle = registerSessionSubscriptionAccount('s-single', accountHandle('openai', 'default'), 'default');
+    try {
+      expect(isLocalSubscriptionMultiAccountTurn('s-single')).toBe(false);
+    } finally {
+      cleanSingle();
+    }
+
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    const cleanMulti = registerSessionSubscriptionAccount('s-multi', accountHandle('openai', 'default'), 'default');
+    const cleanMixed = registerSessionSubscriptionAccount('s-mixed', accountHandle('openai', 'default'), 'default', { mixedOpenAiPool: true });
+    const cleanHosted = registerSessionSubscriptionAccount('s-hosted', accountHandle('openai', 'default'), 'default', { deviceHosted: true });
+    try {
+      expect(isLocalSubscriptionMultiAccountTurn('s-multi')).toBe(true);
+      expect(isLocalSubscriptionMultiAccountTurn('s-mixed')).toBe(false);
+      expect(isLocalSubscriptionMultiAccountTurn('s-hosted')).toBe(false);
+      h.pools.openai = { strategy: 'order', disconnected: true, accounts: [account('default'), account('second')] };
+      expect(isLocalSubscriptionMultiAccountTurn('s-multi')).toBe(false);
+    } finally {
+      cleanMulti();
+      cleanMixed();
+      cleanHosted();
     }
   });
 });

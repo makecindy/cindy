@@ -11,7 +11,8 @@ import { eq } from 'drizzle-orm';
 import { WebSocketServer } from 'ws';
 import {
   HOOK_FEATURE_FEISHU_MULTI_APP, HOOK_FEATURE_FEISHU_STORE_MULTI_BIND,
-  HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_FEISHU, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_TELEGRAM,
+  HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_DISCORD, HOOK_FEATURE_PROVIDER_FEISHU,
+  HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_TELEGRAM,
   HOOK_FEATURE_SESSION_PICKER, makeProviderBindSelection, makeProviderBindState, makeProviderBindUpdate,
   makeProviderPrefsState, makeQueryRequest, makeTaskDispatch, makeWelcome, parseHookMessage, serializeHookMessage,
 } from '../../../packages/slack-hook-protocol/src/index.ts';
@@ -29,6 +30,9 @@ import { hostRuntimeLayout } from './runtime-layout.mjs';
 import { initializeHostTelegramRuntime } from './telegram-runtime.ts';
 import { runTelegramCommand } from './telegram-cli.mjs';
 import { runFeishuCommand } from './feishu-cli.mjs';
+import { runDiscordCommand } from './discord-cli.mjs';
+import { createDiscordPlatformFixture } from './test-support/discord-platform.mjs';
+import { createDiscordIM } from '../../../packages/lizi-im/src/discord/index.ts';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
@@ -38,6 +42,7 @@ import { messages, sessions } from '../../desktop/src/main/localDb/schema.ts';
 import { initLogger } from '../../desktop/src/main/logger.ts';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { getSharedProjectPref } from '../../desktop/src/main/hook-control/sharedProjectPrefs.ts';
+import { recordGroupMessage } from '../../desktop/src/main/hook-control/groupWindow.ts';
 import { imAttachmentsRoot, removeImSessionAttachmentDirs } from '../../desktop/src/main/im/shared/inboundFileStaging.ts';
 
 async function listen(server) {
@@ -82,6 +87,8 @@ test('local Telegram management validates, receives, resumes and removes the enc
   const canary = '123456:cindy_synthetic_telegram_canary';
   const rejected = '123456:cindy_synthetic_rejected_canary';
   const hookCanary = 'synthetic_official_telegram_test_link'.padEnd(43, '_');
+  const discordPlatform = await createDiscordPlatformFixture();
+  const discordInputs = [];
   const hookLink = 'https://t.me/cindy_fixture_bot?start=' + hookCanary;
   const hookUnbound = {
     provider: 'telegram', replyTo: null, state: 'none', attemptId: null, bindingId: null,
@@ -149,8 +156,8 @@ test('local Telegram management validates, receives, resumes and removes the enc
   const feishuBindCodeCanary = '7KQ4-M2XD';
   const feishuLink = (app, state = feishuCanary) =>
     `https://accounts.${app.brand === 'lark' ? 'larksuite.com' : 'feishu.cn'}/open-apis/authen/v1/authorize?client_id=${app.appId}&redirect_uri=https%3A%2F%2Ffixture.invalid%2Fcallback&state=${state}`;
-  const storeApp = { appId: 'cli_fixture_store', brand: 'lark', appType: 'store', botName: 'Store test bot', organization: null };
-  const orgApp = { appId: 'cli_fixture_org', brand: 'feishu', appType: 'self_built', botName: 'Org test bot', organization: 'Fixture' };
+  const storeApp = { appId: 'cli_f17e000000000001', brand: 'lark', appType: 'store', botName: 'Store test bot', organization: null };
+  const orgApp = { appId: 'cli_f17e000000000002', brand: 'feishu', appType: 'self_built', botName: 'Org test bot', organization: 'Fixture' };
   const unboundFeishu = {
     ...hookUnbound, provider: 'feishu', scopeId: storeApp.appId, scopeName: storeApp.botName,
     bindCode: null,
@@ -262,6 +269,79 @@ test('local Telegram management validates, receives, resumes and removes the enc
     });
   });
   await once(feishuRelay, 'listening');
+  const discordRelay = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/discord' });
+  await once(discordRelay, 'listening');
+  const discordFeatures = [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_DISCORD];
+  const discordAppId = '555555555555555555';
+  const discordCode = 'FIXT-DCRD';
+  const discordLink = `https://discord.com/oauth2/authorize?client_id=${discordAppId}`;
+  const discordUnbound = { ...hookUnbound, provider: 'discord', scopeId: discordAppId };
+  const discordBound = {
+    ...discordUnbound, state: 'confirmed', bindingId: 'fixture-official-discord-binding',
+    principalId: discordPlatform.ownerUserId, actions: ['revoke'],
+  };
+  const discordRelayFrames = [];
+  let officialDiscordSocket;
+  let officialDiscordBinding = discordUnbound;
+  let discordAuthorization;
+  let discordRelayMode = 'ready';
+  let discordConnections = 0;
+  const sendDiscord = frame => {
+    const encoded = serializeHookMessage(frame);
+    assert.ok(parseHookMessage(encoded).ok, `Invalid synthetic ${frame.type} fixture`);
+    officialDiscordSocket.send(encoded);
+  };
+  discordRelay.on('connection', (socket, request) => {
+    officialDiscordSocket = socket;
+    discordConnections++;
+    assert.equal(request.headers.authorization, 'Bearer synthetic-hook-account');
+    socket.on('message', raw => {
+      const decoded = parseHookMessage(raw.toString());
+      assert.ok(decoded.ok);
+      const frame = decoded.message;
+      discordRelayFrames.push(frame);
+      if (frame.type === 'hello') {
+        assert.equal(frame.payload.deviceId, 'fixture-host');
+        assert.deepEqual([...frame.payload.features].sort(), [...discordFeatures].sort());
+        if (discordRelayMode === 'reject-hello') {
+          socket.close(4001, discordCode);
+          return;
+        }
+        sendDiscord(makeWelcome({ serverName: 'Fixture Discord relay',
+          features: discordRelayMode === 'unsupported' ? discordFeatures.slice(0, 2) : discordFeatures }));
+        if (discordRelayMode !== 'defer-snapshot') sendDiscord(makeProviderBindState(officialDiscordBinding));
+      }
+      if (frame.type === 'provider.bind.start') {
+        assert.equal(frame.payload.provider, 'discord');
+        assert.equal(frame.payload.scopeId, undefined);
+        if (discordRelayMode === 'reject-bind') {
+          sendDiscord(makeProviderBindUpdate({ ...discordUnbound, replyTo: frame.payload.requestId,
+            state: 'failed', attemptId: frame.payload.requestId, reason: 'invalid-device-identity', actions: ['retry'] }));
+          return;
+        }
+        discordAuthorization = {
+          ...discordUnbound, replyTo: frame.payload.requestId, state: 'pending',
+          attemptId: `discord-attempt-${discordConnections}`, connectUrl: discordLink, bindCode: discordCode,
+          expiresAt: Date.now() + 60_000, actions: ['copy_bind_code', 'open_connect_url', 'copy_connect_url', 'cancel'],
+        };
+        sendDiscord(makeProviderBindUpdate(discordAuthorization));
+      }
+      if (frame.type === 'provider.bind.cancel') {
+        assert.equal(frame.payload.attemptId, discordAuthorization.attemptId);
+        sendDiscord(makeProviderBindUpdate({
+          ...discordUnbound, replyTo: frame.payload.requestId, state: 'failed',
+          attemptId: discordAuthorization.attemptId, reason: 'cancelled', actions: ['retry'],
+        }));
+      }
+      if (frame.type === 'provider.bind.revoke') {
+        assert.equal(frame.payload.bindingId, officialDiscordBinding.bindingId);
+        officialDiscordBinding = discordUnbound;
+        sendDiscord(makeProviderBindUpdate({
+          ...discordBound, replyTo: frame.payload.requestId, state: 'revoked', reason: 'user-revoked', actions: [],
+        }));
+      }
+    });
+  });
   const owner = { id: 845, is_bot: false, first_name: 'Fixture' };
   const methods = [];
   const incoming = [];
@@ -305,6 +385,14 @@ test('local Telegram management validates, receives, resumes and removes the enc
       onCardAction() { return () => {}; },
       onStatusChange() { return () => {}; },
       async getChatName() { return null; },
+      async fetchChatHistoryPage() {
+        return { messages: [{
+          messageId: 'om_host_history', threadId: '', senderOpenId: 'ou_history',
+          senderName: 'Fixture member', senderIsBot: false, text: 'Lark history proof',
+          attachments: [{ kind: 'image', imageKey: 'img_fixture' }], createTimeMs: Date.now() - 1_000,
+        }], nextPageToken: null };
+      },
+      async downloadMessageAttachments() { return { attachments: [], unsupported: [] }; },
       async sendText(_id, value) { feishuDelivered.push(value); return { messageId: `om_${feishuDelivered.length}` }; },
       async sendMarkdownText(_id, value) { feishuDelivered.push(value); return { messageId: `om_${feishuDelivered.length}` }; },
       async sendInteractiveCard(_id, card) { feishuDelivered.push(JSON.stringify(card)); return { messageId: `om_${feishuDelivered.length}` }; },
@@ -347,12 +435,12 @@ test('local Telegram management validates, receives, resumes and removes the enc
     response.end(JSON.stringify({ ok: true, result }));
   });
   const fakeUrl = await listen(fake);
-  const push = text => {
+  const push = (text, details = {}) => {
     updateId++;
     incoming.push({
       update_id: updateId,
       message: { message_id: updateId, text, date: Math.floor(Date.now() / 1000), from: owner,
-        chat: { id: owner.id, type: 'private' } },
+        chat: { id: owner.id, type: 'private' }, ...details },
     });
   };
   await fs.writeFile(path.join(profile, 'host-api-token'), 'synthetic-local-bearer', { mode: 0o600 });
@@ -360,6 +448,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     token: 'synthetic-local-bearer', instanceId: 'telegram-fixture',
     telegramControl: body => telegram.control(body),
     feishuControl: body => telegram.feishuControl(body),
+    discordControl: body => telegram.discordControl(body),
     async deleteSession(id) {
       const root = imAttachmentsRoot();
       await queue.disposeSession(id);
@@ -380,6 +469,9 @@ test('local Telegram management validates, receives, resumes and removes the enc
     removeEndpoint();
     await stop(server);
     await stop(fake);
+    await discordPlatform.close();
+    for (const socket of discordRelay.clients) socket.terminate();
+    await new Promise(resolve => discordRelay.close(resolve));
     for (const socket of hookRelay.clients) socket.terminate();
     await new Promise(resolve => hookRelay.close(resolve));
     for (const socket of feishuRelay.clients) socket.terminate();
@@ -414,6 +506,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
       session.getStatus = () => 'active';
       session.hasStartedClosing = () => false;
       session.onStatusChange = () => () => {};
+      session.acquireTurnLease = () => () => {};
       const send = session.send;
       session.send = async (message, options) => {
         const failure = sendFailure;
@@ -435,6 +528,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
     };
     maker.onSent(id => {
       const session = maker.getSession(id);
+      if (id.startsWith('discord_')) discordInputs.push(session.sent.at(-1));
       const answer = `Fixture reply for ${JSON.stringify(session.sent.at(-1))}`;
       setImmediate(() => {
         session.emit({ type: 'text', data: { text: answer, isFinal: true } });
@@ -488,27 +582,29 @@ test('local Telegram management validates, receives, resumes and removes the enc
         refreshAuthToken: async () => false,
         getTelegramUrl: () => `ws://127.0.0.1:${hookRelay.address().port}`,
         getFeishuUrl: () => `ws://127.0.0.1:${feishuRelay.address().port}`,
+        getDiscordUrl: () => `ws://127.0.0.1:${discordRelay.address().port}/discord`,
         createDraft: draft => new OwnerSessionStorage({ db: () => client }).create(draft),
         async touchUserSendInDb() {},
         async restoreArchivedSession() {},
         readHiddenProjects: () => [],
       },
       createFeishuIm,
+      discordMakeRequest: discordPlatform.makeRequest,
       fetch: (input, init) => fetch(fakeUrl + new URL(input).pathname, init),
     }, { warn: (message, fields) => initializationWarnings.push({ message, fields }) });
     telegram?.start();
   };
   const cli = (args, token) => runTelegramCommand(profile, args, Readable.from(token ? [token + '\n'] : []));
-  const hasNoCanary = value => ![canary, rejected, hookCanary, feishuCanary, feishuBindCodeCanary].some(secret => {
+  const secretsCanary = [canary, rejected, hookCanary, feishuCanary, feishuBindCodeCanary, discordCode, discordLink,
+    discordPlatform.token, discordPlatform.rejectedToken];
+  const hasNoCanary = value => !secretsCanary.some(secret => {
     const serialized = JSON.stringify(value);
     return serialized.includes(secret) || serialized.includes(encodeURIComponent(secret));
   });
   const readTestLog = async () => {
     const files = (await fs.readdir(logDir)).filter(name => name.startsWith('main-') && name.endsWith('.log'));
     const lines = (await Promise.all(files.map(name => fs.readFile(path.join(logDir, name), 'utf8')))).join('\n');
-    return lines.replaceAll(canary, '[redacted]').replaceAll(rejected, '[redacted]')
-      .replaceAll(hookCanary, '[redacted]').replaceAll(feishuCanary, '[redacted]')
-      .replaceAll(feishuBindCodeCanary, '[redacted]').slice(-5000);
+    return secretsCanary.reduce((value, secret) => value.replaceAll(secret, '[redacted]'), lines).slice(-5000);
   };
 
   await boot(new TypeError(rejected));
@@ -579,6 +675,22 @@ test('local Telegram management validates, receives, resumes and removes the enc
   await until(async () => (await cli(['list'])).status.kind === 'connected');
   push('after restart');
   await until(() => delivered.some(text => text.includes('Fixture reply for') && text.includes('after restart')), readTestLog);
+
+  // Integration, #14267: one history image before a group @ exercises Host
+  // assembly, which the desktop group-window tests cannot cover.
+  const groupChat = { id: -100845, type: 'supergroup', title: 'Fixture group' };
+  push(undefined, {
+    chat: groupChat, caption: 'Telegram history proof',
+    photo: [{ file_id: 'fixture-photo', file_unique_id: 'fixture-photo', width: 1, height: 1 }],
+  });
+  push('@fixture_bot Telegram group turn', {
+    chat: groupChat, entities: [{ type: 'mention', offset: 0, length: '@fixture_bot'.length }],
+  });
+  const telegramGroupReply = () => delivered.find(text => text.includes('Fixture reply for') && text.includes('Telegram group turn'));
+  await until(telegramGroupReply, readTestLog);
+  assert.match(telegramGroupReply(), /Telegram history proof/);
+  assert.doesNotMatch(telegramGroupReply(), /cindy_group_history|cindy_telegram_bot/);
+
   conflict = true;
   await until(async () => (await cli(['list'])).status.kind === 'conflict');
   assert.equal((await cli(['offline'])).status.kind, 'offline');
@@ -662,6 +774,28 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal(queue.isTurnRunning(row.id), false);
     sendHook(makeTaskDispatch({ ...dispatch, sessionId: row.id, requestId: 'official-hook-next' }));
     assert.equal((await finish('official-hook-next')).payload.status, 'ok');
+
+    // Integration, #14267: use a saved history row outside eager image-fetch
+    // time, and dispatch the next group turn through the actual Host hook.
+    const hookGroupChatId = '-100846';
+    await recordGroupMessage({
+      provider: 'telegram', chatId: hookGroupChatId, threadId: null, chatName: 'Fixture hook group',
+      messageId: '512', author: { name: 'Fixture member' }, text: 'Official Telegram history proof',
+      imageRefs: [{ fileId: 'fixture-hook-photo', name: 'photo.png', mimeType: 'image/png' }],
+      sentAt: Date.now() - 180_000,
+    }, hookConfirmed.principalId);
+    sendHook(makeTaskDispatch({
+      ...dispatch,
+      requestId: 'official-hook-group-turn',
+      externalKey: `telegram:group:${hookConfirmed.scopeId}:${hookGroupChatId}:${hookConfirmed.principalId}:g1`,
+      prompt: 'Official Telegram group turn',
+      source: { im: 'telegram', userText: 'Official Telegram group turn', triggerMessageId: '513' },
+    }));
+    const groupCompletion = await finish('official-hook-group-turn');
+    assert.equal(groupCompletion.payload.status, 'ok', JSON.stringify(groupCompletion));
+    assert.match(groupCompletion.payload.finalText, /Official Telegram history proof/);
+    assert.doesNotMatch(groupCompletion.payload.finalText, /cindy_group_history/);
+
     assert.equal((await officialCli('offline')).status, 'disabled');
     assert.equal((await officialCli('list')).bindingId, hookConfirmed.bindingId);
     await officialCli('online');
@@ -698,15 +832,15 @@ test('local Telegram management validates, receives, resumes and removes the enc
   await t.test('personal Lark dispatches a Host turn and resumes without another CLI connect', async () => {
     const secret = 'synthetic_feishu_dispatch_canary';
     const cliFeishu = (args, input = '') => runFeishuCommand(profile, args, Readable.from(input ? [input + '\n'] : []));
-    const linked = await cliFeishu(['connect', 'lark', 'cli_test_app'], secret);
-    assert.equal(linked.appId, 'cli_test_app');
+    const linked = await cliFeishu(['connect', 'lark', 'cli_0000000000000003'], secret);
+    assert.equal(linked.appId, 'cli_0000000000000003');
     assert.equal(linked.service, 'lark');
     assert.ok(!JSON.stringify(linked).includes(secret));
     assert.equal(typeof feishuMessage, 'function');
-    const emit = async text => feishuMessage({
+    const emit = async (text, details = {}) => feishuMessage({
       channelName: 'feishu', senderId: 'ou_feishu_owner', chatId: 'oc_feishu_owner',
-      contextId: 'cli_test_app', messageId: `om_trigger_${text.replace(/\W/g, '_')}`,
-      text, attachments: [], unsupported: [],
+      contextId: 'cli_0000000000000003', messageId: `om_trigger_${text.replace(/\W/g, '_')}`,
+      text, attachments: [], unsupported: [], ...details,
     });
     await emit('Lark first');
     const firstReply = () => feishuDelivered.find(value => value.includes('Fixture reply for') && value.includes('Lark first'));
@@ -716,7 +850,19 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.doesNotMatch(firstReply(), /cindy_feishu_bot/);
     const feishuSessions = opened.db.prepare("SELECT working_dir FROM sessions WHERE source = 'feishu'").all();
     assert.equal(feishuSessions.length, 1);
-    assert.equal(feishuSessions[0].working_dir, path.join(ownerRoot, 'im-working-dir', 'cli_test_app'));
+    assert.equal(feishuSessions[0].working_dir, path.join(ownerRoot, 'im-working-dir', 'cli_0000000000000003'));
+    // Integration, #14267: the real Host adapter receives a history image
+    // whose download fails. The desktop adapter should still offer lookup.
+    await emit('Lark group turn', {
+      senderId: 'g/oc_fixture_lark_group', chatId: 'oc_fixture_lark_group',
+      speaker: { id: 'ou_feishu_owner', name: 'Fixture owner', isOwner: true },
+    });
+    const larkGroupReply = () => feishuDelivered.find(value =>
+      value.includes('Fixture reply for') && value.includes('Lark group turn'));
+    await until(larkGroupReply, readTestLog);
+    assert.match(larkGroupReply(), /Lark history proof/);
+    assert.doesNotMatch(larkGroupReply(), /cindy_group_history|cindy_feishu_bot/);
+
     await shutdownRuntime();
     const connections = feishuConnected;
     await boot();
@@ -733,6 +879,315 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal((await cliFeishu(['list'])).appId, null);
     for (const filename of await fs.readdir(logDir)) {
       if (filename.endsWith('.log')) assert.ok(!(await fs.readFile(path.join(logDir, filename), 'utf8')).includes(secret));
+    }
+  });
+
+  // Integration: a real native CLI request and Discord SDK reach the shared
+  // task runner. Stopping one receiver before starting the next keeps the
+  // platform delivery, durable input and terminal POST on a single receiver.
+  await t.test('personal Discord switches receivers and restores only saved credentials', async t => {
+    const platform = discordPlatform;
+    const desktopValues = new Map([
+      ['discord-bot-token', platform.token], ['discord-owner-user-id', platform.ownerUserId],
+      ['discord-bot-lifecycle-announcement', 'false'],
+    ]);
+    const desktop = createDiscordIM({
+      secrets: { read: key => desktopValues.get(key) ?? null, write(key, value) { desktopValues.set(key, value); return true; },
+        remove: key => desktopValues.delete(key), isAvailable: () => true },
+      ipc: { handle() {}, broadcast() {}, throwIpcError() { throw new Error('No fixture IPC'); } },
+      paths: { feishuMediaDir: '' }, async httpPostForm() { throw new Error('No fixture form POST'); },
+    }, { gatewayOptions: { makeRequest: platform.makeRequest } });
+    t.after(() => desktop.dispose());
+    let desktopInputs = 0;
+    desktop.onMessage(() => { desktopInputs++; });
+    await desktop.init();
+    assert.equal(platform.connected, 1);
+    platform.push('Desktop before switching');
+    await until(() => desktopInputs === 1);
+    await desktop.disconnect();
+    await until(() => platform.connected === 0);
+
+    let notice = '';
+    const discord = (args, token) => runDiscordCommand(profile, args,
+      Readable.from(token ? [token + '\n'] : []), { write: line => { notice += line; } });
+    assert.equal((await discord(['list'])).configured, false);
+    await assert.rejects(runDiscordCommand(profile, ['connect', platform.ownerUserId], { isTTY: true }), /hidden stdin/);
+    const invalid = await discord(['connect', platform.ownerUserId], platform.rejectedToken);
+    assert.equal(invalid.saveErrorStatus.kind, 'error');
+    assert.equal(invalid.configured, false);
+    assert.equal(notice, '');
+    assert.ok(hasNoCanary(invalid));
+
+    // The real Host SDK must CONNECT to both the advertised gateway and the
+    // resume host without any local DNS lookup for either (PR #14000).
+    const proxy = await platform.useProxiedGateway(t);
+    secretsCanary.push(...proxy.canaries);
+    const linked = await discord(['connect', platform.ownerUserId], platform.token);
+    assert.equal(linked.status.kind, 'connected');
+    assert.equal(linked.appId, platform.appId);
+    assert.equal(platform.connected, 1);
+    assert.deepEqual({ connects: proxy.connects, directLookups: proxy.directLookups },
+      { connects: [proxy.initial], directLookups: [] });
+    assert.match(notice, /^Enable the same Discord bot on only one computer\..*disable it on the other computer first, then enable it here\.\n$/);
+    assert.ok(hasNoCanary({ linked, notice }));
+    const files = await fs.readdir(path.join(profile, 'safe-storage'));
+    const encryptedToken = files.find(name => name.endsWith('discord-bot-token.enc'));
+    assert.ok(encryptedToken);
+    assert.ok(hasNoCanary(await fs.readFile(path.join(profile, 'safe-storage', encryptedToken), 'utf8')));
+
+    const discordRemote = telegram.discordRemote();
+    const allowedChannel = { guildId: platform.guildId, channelId: platform.allowedChannelId };
+    const channelAccess = { channels: [{ ...allowedChannel, allowMembers: true }] };
+    await assert.rejects(discordRemote.setChannelAccess('obsolete', channelAccess, () => {}), /Discord connection changed/);
+    const updated = await discordRemote.setChannelAccess(linked.connectionId, channelAccess, () => {});
+    assert.deepEqual(updated.access, { channels: [allowedChannel] });
+    assert.deepEqual(updated.guilds[0].channels.map(channel => [channel.id, channel.name, channel.permissions.view]),
+      [[platform.allowedChannelId, 'allowed-', true], [platform.blockedChannelId, 'blocked', true]]);
+    assert.ok(hasNoCanary(updated));
+    const accessFile = path.join(ownerRoot, 'discord-channel-access.json');
+    const snapshot = await fs.readFile(accessFile, 'utf8');
+    runtimeCurrent = false;
+    try {
+      await assert.rejects(discordRemote.setChannelAccess(linked.connectionId, { channels: [] }, () => {}), /Account changed/);
+      assert.equal(await fs.readFile(accessFile, 'utf8'), snapshot);
+    } finally {
+      runtimeCurrent = true;
+    }
+    const encryptedBeforePause = await fs.readFile(path.join(profile, 'safe-storage', encryptedToken), 'utf8');
+    await telegram.pause();
+    try {
+      await until(() => platform.connected === 0);
+      await assert.rejects(discordRemote.setChannelAccess(linked.connectionId, { channels: [] }, () => {}), /IM_NOT_READY/);
+      await assert.rejects(discord(['remove']), /Host control request failed \(409\)/);
+      assert.equal(await fs.readFile(accessFile, 'utf8'), snapshot);
+      assert.equal(await fs.readFile(path.join(profile, 'safe-storage', encryptedToken), 'utf8'), encryptedBeforePause);
+    } finally {
+      telegram.start();
+    }
+    await until(() => platform.connected === 1 && discordRemote.readStatus().status.kind === 'connected');
+    assert.throws(() => discordRemote.listChannels(linked.connectionId), /Discord connection changed/);
+
+    const beforeResume = platform.opens;
+    platform.dropGateway();
+    await until(() => platform.resumes === 1 && discordRemote.readStatus().status.kind === 'connected', readTestLog);
+    assert.equal(platform.opens, beforeResume);
+    assert.ok(hasNoCanary(await discord(['list'])));
+    assert.ok(hasNoCanary(discordRemote.readStatus()));
+    assert.deepEqual({ connects: proxy.connects, directLookups: proxy.directLookups },
+      { connects: [proxy.initial, proxy.initial, proxy.resume], directLookups: [] });
+
+    const request = 'Discord receiver switch proof';
+    platform.push('Unconfigured Discord user', { id: '999999999999999999', username: 'Other', discriminator: '0', avatar: null });
+    platform.push(request);
+    await until(() => platform.terminal.some(text => text.includes(request)), readTestLog);
+    const taskRows = await client.drizzle.select().from(sessions).where(eq(sessions.source, 'discord'));
+    assert.equal(taskRows.length, 1);
+    assert.equal(taskRows[0].workingDir, path.join(ownerRoot, 'im-working-dir', `discord-${platform.appId}`));
+    const dmMessages = await client.drizzle.select().from(messages).where(eq(messages.sessionId, taskRows[0].id));
+    assert.deepEqual(dmMessages.filter(row => row.role === 'user').map(row => row.content), [request]);
+    const delivered = platform.terminal.filter(text => text.includes(request));
+    assert.deepEqual([desktopInputs, discordInputs.length, delivered.length], [1, 1, 1]);
+    assert.doesNotMatch(discordInputs[0], /cindy_discord/);
+    const guildRequest = 'Discord allowed channel proof';
+    // Integration, #14267: an oversized history image stays in the context
+    // as an unavailable attachment without contacting an external CDN.
+    platform.addHistoryMessage(platform.allowedChannelId, 'Discord history proof', [{
+      id: '555555555555555555', filename: 'fixture-history.png', content_type: 'image/png',
+      size: 60 * 1024 * 1024, url: 'https://cdn.discordapp.com/attachments/fixture-history.png',
+    }]);
+    platform.mention(platform.blockedChannelId, 'Discord blocked channel');
+    platform.mention(platform.allowedChannelId, guildRequest);
+    await until(() => platform.terminal.some(text => text.includes(guildRequest)), readTestLog);
+    assert.equal(discordInputs.length, 2);
+    assert.match(discordInputs[1], /Discord history proof.*fixture-history\.png/);
+    assert.doesNotMatch(discordInputs[1], /cindy_discord|cindy_group_history|Discord blocked channel/);
+    const guildTasks = await client.drizzle.select().from(sessions).where(eq(sessions.source, 'discord'));
+    assert.deepEqual(guildTasks.map(row => row.imUserId).sort(), [
+      platform.ownerUserId, `g/${platform.guildId}/${platform.allowedChannelId}`,
+    ]);
+
+    await shutdownRuntime();
+    await until(() => platform.connected === 0);
+    const previousOpens = platform.opens;
+    proxy.useDirect();
+    await boot();
+    await until(() => platform.opens === previousOpens + 1);
+    assert.deepEqual({ connects: proxy.connects, directLookups: proxy.directLookups },
+      { connects: [proxy.initial, proxy.initial, proxy.resume], directLookups: [proxy.initial.split(':')[0]] });
+    assert.equal((await discord(['list'])).configured, true);
+    assert.equal((await discord(['remove'])).configured, false);
+    await until(() => platform.connected === 0);
+
+    const restoredDesktop = await desktop.setConfig({ token: platform.token, ownerUserId: platform.ownerUserId });
+    assert.equal(restoredDesktop.status.kind, 'connected');
+    platform.push('Desktop after switching back');
+    await until(() => desktopInputs === 2);
+    assert.equal(discordInputs.length, 2);
+    await desktop.dispose();
+    await shutdownRuntime();
+    const opensAfterRemove = platform.opens;
+    await boot();
+    assert.equal((await discord(['list'])).configured, false);
+    assert.equal(platform.opens, opensAfterRemove);
+    assert.deepEqual(platform.unexpected, []);
+    for (const file of (await fs.readdir(logDir)).filter(name => name.endsWith('.log'))) {
+      assert.ok(hasNoCanary(await fs.readFile(path.join(logDir, file), 'utf8')), 'Discord errors must not log credentials');
+    }
+  });
+
+  // Use the actual local CLI and owner runtime. The Discord service and Maker
+  // are the only substitutes, so the binding must reach the shared dispatcher.
+  await t.test('official Discord only dispatches the current app and user and unlinks the exact binding', async () => {
+    let terminal = '';
+    const cli = (...args) => runDiscordCommand(profile, ['official', ...args], Readable.from([]),
+      { write() {} }, { isTTY: true, write(line) { terminal += line; } });
+    const frames = type => discordRelayFrames.filter(frame => frame.type === type);
+    const closed = () => until(() => discordRelay.clients.size === 0, readTestLog);
+    const bind = async () => {
+      terminal = '';
+      assert.equal(await cli('connect'), null);
+      assert.ok(terminal.includes(discordLink) && terminal.includes(`/bind code:${discordCode}`));
+      const state = await cli('list');
+      assert.equal(state.binding, null);
+      assert.equal(state.authorizing, true);
+      assert.ok(hasNoCanary(state));
+      assert.ok(hasNoCanary(await fs.readFile(path.join(ownerRoot, 'official-hook-settings.json'), 'utf8')));
+    };
+    const replacement = () => ({
+      ...discordAuthorization, replyTo: null, state: 'awaiting_confirmation', connectUrl: null,
+      bindCode: null, principalId: discordBound.principalId, actions: ['cancel'],
+    });
+    const reconnectDuringBind = async () => {
+      await bind();
+      // The relay can accept the old code while the Host is disconnected.
+      const beforeReconnect = discordConnections;
+      const beforeReconnectStarts = frames('provider.bind.start').length;
+      discordRelayMode = 'defer-snapshot';
+      officialDiscordSocket.close(1011);
+      await closed();
+      await until(async () => !(await cli('list')).authoritative, readTestLog);
+      assert.equal((await cli('list')).enabled, true, 'keep trying to read the binding after disconnect');
+      await until(async () => discordConnections === beforeReconnect + 1 &&
+        (await cli('list')).status === 'connected', readTestLog);
+      assert.equal((await cli('list')).authoritative, false);
+      assert.equal(frames('provider.bind.start').length, beforeReconnectStarts, 'never replay the binding request');
+      discordRelayMode = 'ready';
+    };
+    const dispatch = async (id, appId = discordAppId, userId = discordBound.principalId) => {
+      sendDiscord(makeTaskDispatch({
+        requestId: id, externalKey: `discord:dm:${appId}:${userId}:g1`,
+        workspace: 'chat', prompt: id, source: { im: 'discord', userText: id },
+        options: { agentKind: 'claude-code', model: 'claude-opus-4-8', permissionMode: 'ask' },
+      }));
+      const ack = () => frames('task.ack').find(frame => frame.payload.requestId === id);
+      await until(ack, readTestLog);
+      return ack().payload;
+    };
+    assert.equal((await cli('list')).status, 'disabled');
+    await assert.rejects(runDiscordCommand(profile, ['official', 'connect'], Readable.from([]),
+      { write() {} }, { isTTY: false }), /interactive terminal/);
+    const browser = await fetch(addr + '/control/discord', {
+      method: 'POST', headers: { ...auth, 'x-cindy-host-instance': 'telegram-fixture', origin: 'http://127.0.0.1' },
+      body: JSON.stringify({ action: 'official-connect' }),
+    });
+    assert.equal(browser.status, 403);
+    assert.equal(discordConnections, 0);
+
+    await bind();
+    assert.equal(frames('provider.bind.start').length, 1);
+    await assert.rejects(cli('connect'));
+    assert.deepEqual(await cli('cancel'), { cancelled: true });
+    await closed();
+    assert.equal(frames('provider.bind.cancel').length, 1);
+
+    await bind();
+    sendDiscord(makeProviderBindUpdate(replacement()));
+    await closed();
+    assert.equal(frames('provider.bind.cancel').length, 2);
+    assert.equal((await cli('list')).status, 'disabled');
+    assert.equal(frames('provider.bind.revoke').length, 0);
+
+    await reconnectDuringBind();
+    sendDiscord(makeProviderBindState(discordUnbound));
+    await closed();
+    assert.equal((await cli('list')).status, 'disabled');
+
+    // The relay can push a replacement after welcome while its binding snapshot is still in flight.
+    await reconnectDuringBind();
+    sendDiscord(makeProviderBindUpdate({ ...replacement(), attemptId: 'unrelated-attempt' }));
+    sendDiscord(makeProviderBindUpdate(discordBound));
+    assert.equal((await dispatch('discord-unverified-replacement')).result, 'rejected');
+    assert.equal(frames('provider.bind.cancel').length, 2);
+    sendDiscord(makeProviderBindUpdate(replacement()));
+    sendDiscord(makeProviderBindState(discordUnbound));
+    await closed();
+    assert.deepEqual(frames('provider.bind.cancel').slice(2).map(frame => frame.payload.attemptId),
+      [discordAuthorization.attemptId], 'cancel only this authorization after reconnect');
+    assert.equal(frames('provider.bind.revoke').length, 0);
+
+    await bind();
+    officialDiscordBinding = discordBound;
+    sendDiscord(makeProviderBindUpdate(discordBound));
+    await until(async () => (await cli('list')).binding?.bindingId === discordBound.bindingId, readTestLog);
+    assert.equal((await dispatch('discord-crossed-app', discordPlatform.appId)).result, 'rejected');
+    assert.equal((await dispatch('discord-crossed-user', discordAppId, '999999999999999999')).result, 'rejected');
+    const requestId = 'discord-official-first-turn';
+    const ack = await dispatch(requestId);
+    const result = () => frames('turn.end').find(frame => frame.payload.requestId === requestId);
+    await until(result, readTestLog);
+    assert.equal(result().payload.status, 'ok');
+    assert.ok(result().payload.finalText.includes(requestId));
+    const tasks = await client.drizzle.select().from(sessions).where(eq(sessions.source, 'discord-hook'));
+    assert.deepEqual(tasks.map(row => row.id), [ack.sessionId]);
+
+    // The cached row on a restarted Host grants no dispatch or unlink authority.
+    const beforeRestart = discordConnections;
+    discordRelayMode = 'defer-snapshot';
+    await shutdownRuntime();
+    await boot();
+    await until(() => discordConnections === beforeRestart + 1 &&
+      frames('hello').length === discordConnections, readTestLog);
+    assert.equal((await cli('list')).authoritative, false);
+    assert.equal((await dispatch('discord-stale-cache')).result, 'rejected');
+    await assert.rejects(cli('remove', discordBound.bindingId));
+    sendDiscord(makeProviderBindState(officialDiscordBinding));
+    await until(async () => (await cli('list')).binding?.bindingId === discordBound.bindingId, readTestLog);
+    await assert.rejects(cli('remove', 'another-device-binding'));
+    assert.equal(frames('provider.bind.revoke').length, 0);
+    assert.equal((await cli('remove', discordBound.bindingId)).binding, null);
+    await closed();
+    assert.equal(frames('provider.bind.revoke').length, 1);
+    const afterUnlink = discordConnections;
+    await shutdownRuntime();
+    await boot();
+    assert.equal((await cli('list')).status, 'disabled');
+    assert.equal(discordConnections, afterUnlink);
+
+    discordRelayMode = 'ready';
+    await reconnectDuringBind();
+    officialDiscordBinding = discordBound;
+    sendDiscord(makeProviderBindState(discordBound));
+    await until(async () => (await cli('list')).binding?.bindingId === discordBound.bindingId, readTestLog);
+    assert.equal((await cli('list')).authoritative, true);
+    await cli('remove', discordBound.bindingId);
+    await closed();
+
+    for (const [mode, rejection] of [
+      ['reject-hello', { stage: 'hello', code: 4001 }],
+      ['unsupported', { stage: 'negotiation', code: 'DISCORD_CAPABILITY_UNAVAILABLE' }],
+      ['reject-bind', { stage: 'binding', code: 'DISCORD_DEVICE_IDENTITY_REJECTED' }],
+    ]) {
+      discordRelayMode = mode;
+      const starts = frames('provider.bind.start').length;
+      await assert.rejects(cli('connect'));
+      await closed();
+      const status = await cli('list');
+      assert.deepEqual(status.rejection, rejection);
+      assert.ok(hasNoCanary(status));
+      assert.equal(frames('provider.bind.start').length, starts + (mode === 'reject-bind' ? 1 : 0));
+    }
+    for (const file of (await fs.readdir(logDir)).filter(name => name.endsWith('.log'))) {
+      assert.ok(hasNoCanary(await fs.readFile(path.join(logDir, file), 'utf8')), 'Discord authorization must not reach logs');
     }
   });
 
