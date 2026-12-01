@@ -19,6 +19,7 @@ import { FileBodyView } from '@/features/cc-agent/workdir-browse/FileBodyView';
 import { useFileContent, type FileContent } from '@/features/cc-agent/workdir-browse/hooks/useFileContent';
 import { isImagePath } from '@/features/cc-agent/workdir-browse/lib/imageExt';
 import { isPdfPath } from '@/features/cc-agent/workdir-browse/lib/pdfExt';
+import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { toLocalFileUrl } from '@/lib/localPathResolver';
 import { fetchChatFileToCache } from '@/lib/remoteFileOpen';
 import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
@@ -75,6 +76,7 @@ export function FileLightbox({
   const [copyStale, setCopyStale] = useState(false);
   const [retry, setRetry] = useState(0);
   const overlay = useRef<HTMLDivElement>(null);
+  useLightboxLayerPresence();
   const name = fileName ?? filePath.split(/[\\/]/).pop() ?? filePath;
   const kind = attachmentPreviewKind(filePath);
   const downloadOnly = isSafetyDowngradedAttachment({ name, path: filePath });
@@ -136,10 +138,15 @@ export function FileLightbox({
       if (
         event.key === 'Escape' &&
         !event.defaultPrevented &&
+        !event.repeat &&
+        !event.isComposing &&
+        event.keyCode !== 229 &&
         !document.fullscreenElement &&
+        !(overlay.current && isLightboxCovered(overlay.current)) &&
         !document.querySelector('[data-radix-popper-content-wrapper]')
       ) {
         event.preventDefault();
+        event.stopPropagation();
         close();
       }
     };
@@ -218,6 +225,7 @@ export function FileLightbox({
     >
       <div
         ref={overlay}
+        data-lightbox-layer
         tabIndex={-1}
         role="dialog"
         aria-modal="true"

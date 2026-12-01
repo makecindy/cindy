@@ -90,6 +90,10 @@ const modifierShortcutRecordingCleanupWebContentsIds = new Set<number>();
 const modifierShortcutRecordingSessionIds = new Set<number>();
 const activeInlineVoiceInputWebContentsIds = new Set<number>();
 const activeInlineVoiceInputCleanupWebContentsIds = new Set<number>();
+let escapeLayerSeq = 0;
+let overlayEscapePresentedSeq = 0;
+const foregroundLightboxSeqByWebContents = new Map<number, number>();
+const foregroundLightboxCleanupWebContentsIds = new Set<number>();
 
 /**
  * 有任何窗口的快捷键录制框开着时，全局快捷键的**新激活**一律丢弃。
@@ -734,6 +738,32 @@ export function registerActiveInlineVoiceInputWebContents(sender: WebContents): 
 
 export function unregisterActiveInlineVoiceInputWebContents(webContentsId: number): void {
   activeInlineVoiceInputWebContentsIds.delete(webContentsId);
+}
+
+function setForegroundLightboxOpenForWebContents(sender: WebContents, open: boolean): void {
+  if (isGlobalVoiceInputOverlaySender(sender)) return;
+  const webContentsId = sender.id;
+  if (!open) {
+    foregroundLightboxSeqByWebContents.delete(webContentsId);
+    return;
+  }
+  foregroundLightboxSeqByWebContents.set(webContentsId, ++escapeLayerSeq);
+  if (foregroundLightboxCleanupWebContentsIds.has(webContentsId)) return;
+  foregroundLightboxCleanupWebContentsIds.add(webContentsId);
+  const clear = (): void => {
+    foregroundLightboxSeqByWebContents.delete(webContentsId);
+  };
+  sender.on?.(
+    'did-start-navigation',
+    (_event, _url, _isInPlace, isMainFrame) => {
+      if (isMainFrame) clear();
+    },
+  );
+  sender.on?.('render-process-gone', clear);
+  sender.once?.('destroyed', () => {
+    foregroundLightboxCleanupWebContentsIds.delete(webContentsId);
+    clear();
+  });
 }
 
 export type GlobalVoiceInputIpcDeps = {
@@ -1449,6 +1479,19 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
     log.debug('focused window claimed global shortcut', { id });
   });
 
+  ipcMain.on(
+    'voice-input:foreground-lightbox-state',
+    (event, payload: { open?: unknown } | undefined) => {
+      try {
+        assertTrustedAppRendererEvent(event);
+      } catch {
+        return;
+      }
+      if (typeof payload?.open !== 'boolean') return;
+      setForegroundLightboxOpenForWebContents(event.sender, payload.open);
+    },
+  );
+
   ipcMain.handle('voice-input:open-accessibility-settings', async (): Promise<VoiceInputGlobalResult> => {
     if (process.platform !== 'darwin') {
       return {
@@ -1628,6 +1671,8 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
     windowsFunctionKeyShortcutListener.stop();
     windowsTextInsertionClient.shutdown();
     unregisterOverlayCancelShortcut();
+    foregroundLightboxSeqByWebContents.clear();
+    foregroundLightboxCleanupWebContentsIds.clear();
     destroyOverlayWindow();
   });
 }
@@ -2294,6 +2339,20 @@ function registerOverlayCancelShortcut(): void {
   releaseOverlayCancel = acquireOverlayEscape(() => {
     const overlay = getOverlayWindow();
     if (!overlay) return;
+    const focusedWindow = BrowserWindow.getFocusedWindow();
+    if (
+      focusedWindow &&
+      !focusedWindow.isDestroyed() &&
+      focusedWindow !== overlay &&
+      !focusedWindow.webContents.isDestroyed()
+    ) {
+      const lightboxSeq = foregroundLightboxSeqByWebContents.get(focusedWindow.webContents.id);
+      if (lightboxSeq !== undefined && lightboxSeq > overlayEscapePresentedSeq) {
+        focusedWindow.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+        focusedWindow.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+        return;
+      }
+    }
     overlay.webContents.send('voice-input:global-overlay-command', { type: 'cancel' });
   });
   if (!releaseOverlayCancel) {
@@ -2638,6 +2697,7 @@ function startLoadedOverlaySession(window: BrowserWindow, shortcutInvokedAt: num
       log.warn('capture paste target failed', { error: stringifyError(error) });
     });
 
+  overlayEscapePresentedSeq = ++escapeLayerSeq;
   registerOverlayCancelShortcut();
   window.setAlwaysOnTop(true, 'floating');
   // macOS transforms the whole process type by default when changing
@@ -2720,6 +2780,7 @@ function showPassiveOverlayWindow(window: BrowserWindow): void {
   } else {
     positionOverlayWindow(window);
   }
+  overlayEscapePresentedSeq = ++escapeLayerSeq;
   registerOverlayCancelShortcut();
   window.setAlwaysOnTop(true, 'floating');
   window.setVisibleOnAllWorkspaces(true, {

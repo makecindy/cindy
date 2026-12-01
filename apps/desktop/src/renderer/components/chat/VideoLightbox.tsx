@@ -33,6 +33,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
 import { useVideoContextMenu } from './useVideoContextMenu';
 import { PREVIEW_PANEL_CLASS, PREVIEW_PANEL_STYLE, PreviewHeader, PreviewFooter, PreviewScrim } from './PreviewChrome';
@@ -94,7 +95,9 @@ function VideoLightboxContent({
   const [isVisible, setIsVisible] = useState(false);
   const [failed, setFailed] = useState(false);
   const isClosingRef = useRef(false);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  useLightboxLayerPresence();
   const { menuPos, setMenuPos, portalContainer, restoreVideoFocus } = useVideoContextMenu(videoRef, src);
   const lastMenuCloseAt = useRef(0);
 
@@ -128,8 +131,21 @@ function VideoLightboxContent({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.key !== 'Escape' || document.fullscreenElement) return;
+      if (
+        e.defaultPrevented ||
+        e.key !== 'Escape' ||
+        e.repeat ||
+        e.isComposing ||
+        e.keyCode === 229 ||
+        document.fullscreenElement
+      ) {
+        return;
+      }
+      const overlay = overlayRef.current;
+      if (overlay && isLightboxCovered(overlay)) return;
       if (performance.now() - lastMenuCloseAt.current < 150) return;
+      e.preventDefault();
+      e.stopPropagation();
       handleClose();
     };
     document.addEventListener('keydown', handler);
@@ -191,6 +207,8 @@ function VideoLightboxContent({
       }}
     >
     <div
+      ref={overlayRef}
+      data-lightbox-layer
       className={PREVIEW_PANEL_CLASS}
       style={{
         ...PREVIEW_PANEL_STYLE,

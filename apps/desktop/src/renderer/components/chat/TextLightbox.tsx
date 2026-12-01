@@ -35,7 +35,7 @@ import {
   useCallback,
   useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { isLightboxCovered } from '@/lib/lightboxLayer';
+import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { acquireFindInPage, isPreviewPopupKeyEvent } from '@/components/find-in-page/findInPageOwnership';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
 import { Copy, Search, WrapText, ListOrdered, ExternalLink, TriangleAlert } from 'lucide-react';
@@ -153,6 +153,7 @@ export function TextLightbox(props: TextLightboxProps) {
         <>
           <PreviewScrim onClose={props.onClose} />
           <div
+            data-lightbox-layer
             className={cn('z-fullscreen flex items-center justify-center', PREVIEW_PANEL_CLASS)}
             style={PREVIEW_PANEL_STYLE}
           >
@@ -190,6 +191,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   const [fetchProgressText, setFetchProgressText] = useState<string | null>(null);
   const isClosingRef = useRef(false);
   const overlayRef = useRef<HTMLDivElement | null>(null);
+  useLightboxLayerPresence();
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<PlaintextEditorHandle>(null);
   const initialLineScrollKeyRef = useRef<string | null>(null);
@@ -336,6 +338,8 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
         setSearch(false);
         return;
       }
+      e.preventDefault();
+      e.stopPropagation();
       handleClose();
     };
     document.addEventListener('keydown', onEscape);

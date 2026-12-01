@@ -42,6 +42,7 @@ import { Box, FolderOpen, RotateCcw, Minus, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
+import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { toLocalFileUrl } from '@/lib/localPathResolver';
 import { Spinner } from '@/components/ui/spinner';
 import {
@@ -116,6 +117,7 @@ export function ModelLightbox({ source, onClose, filename }: ModelLightboxProps)
   const modelViewerRef = useRef<HTMLElement | null>(null);
   // FocusScope 挂载焦点的落点:overlay 根(tabIndex=-1 由 FocusScope 合入)。
   const overlayRef = useRef<HTMLDivElement | null>(null);
+  useLightboxLayerPresence();
   // "open" / "reveal" 正在执行时禁用菜单, 避免重复点击。Mirror ChatImageView。
   const [modelPending, setModelPending] = useState<'open' | 'reveal' | null>(null);
 
@@ -158,8 +160,21 @@ export function ModelLightbox({ source, onClose, filename }: ModelLightboxProps)
   // recently-closed context menu doesn't also dismiss the lightbox.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.key !== 'Escape' || document.fullscreenElement) return;
+      if (
+        e.defaultPrevented ||
+        e.key !== 'Escape' ||
+        e.repeat ||
+        e.isComposing ||
+        e.keyCode === 229 ||
+        document.fullscreenElement
+      ) {
+        return;
+      }
+      const overlay = overlayRef.current;
+      if (overlay && isLightboxCovered(overlay)) return;
       if (performance.now() - lastMenuCloseAt.current < 150) return;
+      e.preventDefault();
+      e.stopPropagation();
       handleClose();
     };
     document.addEventListener('keydown', handler);

@@ -95,6 +95,7 @@ export function AttachmentCollectionPreview({
                 <>
                   <PreviewScrim onClose={close} />
                   <div
+                    data-lightbox-layer
                     className={`z-fullscreen flex items-center justify-center ${PREVIEW_PANEL_CLASS}`}
                     style={PREVIEW_PANEL_STYLE}
                   >

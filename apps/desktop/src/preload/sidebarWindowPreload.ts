@@ -120,6 +120,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   preferredSystemLocale: readPreferredSystemLocale(),
   workerPrefsOwnerScopeKey: (ownerId: string): string => workerPrefsOwnerScopeKey(ownerId),
+  setForegroundLightboxOpen: (open: boolean): void =>
+    ipcRenderer.send('voice-input:foreground-lightbox-state', { open }),
   windowMinimize: (): void => ipcRenderer.send('window-minimize'),
   windowMaximize: (): void => ipcRenderer.send('window-maximize'),
   windowClose: (): void => ipcRenderer.send('window-close'),
