@@ -2077,6 +2077,28 @@ describe('BotGroupChatView', () => {
     expect(mocks.sendBotGroupMessage.mock.calls[0][0].text).toBe('keep this draft');
   });
 
+  // §9, integration: with an empty local history, only a previously loaded main page
+  // mentions 小满. The topic opened from the latest page must keep that member first.
+  it('keeps an older main-page mention ahead of other members in the topic picker', async () => {
+    const root = msg({ id: 'u1', sequence: 50, content: 'Topic root' });
+    const old = msg({ id: 'old', sequence: 1, isSelf: true, content: '@小满 帮忙', mentions: { all: false, botIds: ['xiaoman'] } });
+    const base = detail({ serverBacked: true });
+    mocks.getBotGroup.mockImplementation(async (_id: string, options?: { beforeSequence?: number }) => ({
+      ok: true, group: { ...base, hasMoreBefore: !options?.beforeSequence, messages: options?.beforeSequence ? [old] : [root] },
+    }));
+    renderView();
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.groupChat.timeline.loadEarlier' }));
+    await waitFor(() => expect(document.querySelector('[data-bot-group-message-id="old"]')).toBeTruthy());
+    const rootRow = document.querySelector<HTMLElement>('[data-bot-group-message-id="u1"]')!;
+    fireEvent.click(within(rootRow).getByRole('button', { name: 'bots.groupChat.server.startTopic' }));
+    const panel = within(await screen.findByRole('complementary'));
+    const input = await panel.findByRole('textbox');
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '@', selectionStart: 1, selectionEnd: 1 } });
+    const names = (await panel.findAllByRole('option')).map(option => option.textContent);
+    expect(names.filter(name => name?.includes('咪咪') || name?.includes('小满'))).toEqual(['小满', '咪咪']);
+  });
+
   it('uses the configured send shortcut in the topic opened from the group page', async () => {
     localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, 'modifier-enter');
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({
@@ -6253,6 +6275,31 @@ it('replaces queued status with live work when the execution starts', async () =
   expect(screen.getByTestId('bot-group-progress').textContent).not.toContain('bots.groupChat.progress.queued');
   expect(screen.getByTestId('bot-group-progress').textContent).not.toContain('Previous turn');
   expect(screen.getByTestId('content-header').textContent).toContain('bots.groupChat.header.speaking:咪咪');
+});
+
+// Rule: bot-group-chat.md「群里显示什么」第 3 条 (2026-12-01). Before, every running teammate opened its
+// process at once (a one-person group with several teammates filled the screen), and another member's
+// teammate showed an open frame with nothing inside. Minimal input: two of mine and one peer run together.
+it('opens only the newest of my running teammates and keeps another member’s run one plain line', async () => {
+  mocks.activity = null;
+  const now = Date.now();
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({
+    members: [...detail().members, { botId: 'peer', name: '阿杰', avatar: '', avatarColor: 'green', status: 'active', isOwned: false }],
+    speakingBotIds: ['mimi', 'xiaoman', 'peer'],
+    round: { status: 'running', canContinue: false, speakers: [
+      { botId: 'mimi', activity: 'reply', executionId: 'older', sessionId: 'lane-mimi', isSelfRequested: true, executionStatus: 'running', startedAt: now - 60_000 },
+      { botId: 'xiaoman', activity: 'reply', executionId: 'newer', sessionId: 'lane-xiaoman', isSelfRequested: true, executionStatus: 'running', startedAt: now - 10_000 },
+      { botId: 'peer', activity: 'reply', executionId: 'peer-run', sessionId: null, isSelfRequested: false, executionStatus: 'running', startedAt: now - 5_000 },
+    ] },
+  }) });
+  renderView();
+  await waitFor(() => expect(screen.getAllByTestId('bot-group-progress')).toHaveLength(3));
+  const row = (name: string) => screen.getAllByTestId('bot-group-progress').find(item => item.textContent?.includes(name))!;
+  const header = (name: string) => row(name).querySelector('[data-teammate-process] > button');
+  expect(header('小满')?.getAttribute('aria-expanded')).toBe('true');
+  expect(header('咪咪')?.getAttribute('aria-expanded')).toBe('false');
+  expect(row('阿杰').querySelector('[data-teammate-process]')?.getAttribute('data-expandable')).toBe('false');
+  expect(header('阿杰')).toBeNull();
 });
 
 // Unit: a companion home change does not move the group session history.

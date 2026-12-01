@@ -35,15 +35,12 @@ function setup(overrides: Partial<AwayGuardDeps> = {}) {
     events: [] as string[],
     showFails: false,
     lockFails: false,
-    /** An Agent task is running (or a scheduled one is about to start). */
-    working: true,
   };
   const deps: AwayGuardDeps = {
     enabled: () => state.enabled,
     screenLocked: () => state.locked,
     msSinceOwnerInput: () => state.sinceOwner,
     awayAfterMs: () => AWAY_MS,
-    needsDisplay: () => state.working,
     keepDisplayAwake: (awake) => {
       state.awake = awake;
     },
@@ -75,9 +72,6 @@ function setup(overrides: Partial<AwayGuardDeps> = {}) {
 }
 
 describe('AwayGuardController', () => {
-  // User decision 2026-11-14 (docs/product-rules/privacy-screen.md, 只在需要时常亮): an LCD
-  // backlight stays lit behind a black cover, so without work the display is left to the
-  // system. Before this, the guard held the display on around the clock while enabled.
   // Real-device test 2026-11-14: the owner pressed the Touch ID key on the black cover
   // (which locks the Mac) and unlocked 1.6 s later, before the next tick; the cover was
   // still there and needed another touch, lock and unlock. A system lock now drops it.
@@ -94,31 +88,26 @@ describe('AwayGuardController', () => {
     expect(guard.masked).toBe(false);
   });
 
-  it('holds the display only while work needs it, and keeps a cover until the lock', async () => {
+  // User decision 2026-12-01 (docs/product-rules/privacy-screen.md): while the privacy
+  // screen is enabled, keep the display awake and cover after absence even with no task
+  // running so the OS never auto-locks; remote exit covers stay awake until a lock too.
+  it('keeps the display awake and covers after absence even with no task running', async () => {
     const { state, guard, away } = setup();
-    state.working = false;
-    await away(AWAY_MS * 3);
-    expect(state.awake).toBe(false);
+    await away(AWAY_MS - 1_000);
+    expect(state.awake).toBe(true);
     expect(state.events).toEqual([]);
-    // Work starts while the owner is away: awake and covered at once.
-    state.working = true;
     await away(1_000);
     expect(state.awake).toBe(true);
     expect(state.events).toEqual(['show']);
-    // Work ends: the cover stays (never uncover an unlocked desktop) and the display is
-    // released so the system sleeps and locks by itself.
-    state.working = false;
-    await away(1_000);
-    expect(state.awake).toBe(false);
     expect(guard.masked).toBe(true);
-    // A remote exit cover follows the same rule.
-    state.working = true;
-    await guard.coverRemoteExit();
-    await away(1_000);
+    // Long idle after covering still keeps the display awake and covered.
+    await away(AWAY_MS * 3);
     expect(state.awake).toBe(true);
-    state.working = false;
-    await away(1_000);
-    expect(state.awake).toBe(false);
+    expect(guard.masked).toBe(true);
+    // A remote exit cover also stays awake until the system locks.
+    await guard.coverRemoteExit();
+    await away(AWAY_MS);
+    expect(state.awake).toBe(true);
     expect(guard.masked).toBe(true);
   });
   it('keeps the display awake while on and covers only after the chosen away time', async () => {

@@ -730,8 +730,22 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   } | null>(null);
   // 模型浮窗(ContextSheet 同款 Modal;新建页权限已提为独立选择器,浮窗只留模型)。
   const [modelSheetOpen, setModelSheetOpen] = useState(false);
+  const pluginScreenFocused = useIsFocused();
+  const [pluginAppActive, setPluginAppActive] = useState(() => AppState.currentState === 'active');
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      setPluginAppActive(nextState === 'active');
+    });
+    return () => { subscription.remove(); };
+  }, []);
+  const pluginPushRefreshActive = pluginScreenFocused && pluginAppActive;
   const pluginEngineDraftEligible = !!selectedDeviceId && !isSharedTaskPeer(selectedDeviceId);
-  const pluginEngines = usePluginEngines(maker, selectedDeviceId, pluginEngineDraftEligible);
+  const pluginEngines = usePluginEngines(
+    maker,
+    selectedDeviceId,
+    pluginEngineDraftEligible,
+    pluginPushRefreshActive,
+  );
   const pluginEngineKeepDeviceIds = useMemo(
     () => (
       pluginEngineChoice?.controlledDeviceId === selectedDeviceId && pluginEngineChoice.selection.deviceId
@@ -743,6 +757,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const remotePluginEngines = useControlledRemotePluginEngines({
     controlledDeviceId: selectedDeviceId,
     enabled: pluginEngineDraftEligible && (modelSheetOpen || pluginEngineKeepDeviceIds.length > 0),
+    pushRefreshActive: pluginPushRefreshActive,
     discoverAll: pluginEngineDraftEligible && modelSheetOpen,
     invoke,
     keepDeviceIds: pluginEngineKeepDeviceIds,
@@ -834,6 +849,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     modelGroupSelectable: !!selectedDeviceId && !isSharedTaskPeer(selectedDeviceId) && capabilities?.supportsOrcaWorkerModelGroup === true,
     // 任务还没建：没有可审查、可测试的工作，内置角色不带出自带的首条任务。
     leadHasWork: false,
+    screenFocused: pluginPushRefreshActive,
   });
   const collabTarget = useMemo(() => ({
     orcaRole: null,

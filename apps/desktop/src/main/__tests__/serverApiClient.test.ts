@@ -1023,4 +1023,229 @@ describe('serverApiFetch', () => {
     expect(mocks.refresh).not.toHaveBeenCalled();
     expect(mocks.invalidateSession).not.toHaveBeenCalled();
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：`createServerApiClient` 对显式声明 `transientGatewayRetries: 1` 的幂等请求，
+  //   在首次遇到瞬时网关 502/503/504 时按 200–600ms 抖动退避后重试一次并成功返回。
+  // - 依据：供应商组多机日志显示单点瞬时 502 直接导致委托分配与只读查询失败；docs/dev-rules/server-channel-review.md。
+  // - 现有覆盖缺口：此前无任何瞬时网关重试契约测试。
+  // - 最小失败输入：首次 502/503/504，第二次 200；默认不开启重试时首次 502 直接抛错。
+  // - tier：unit（进程内 fake fetch + fake timers）。
+  it.each([
+    { status: 502, body: '<html>502 Bad Gateway</html>', randomValue: 0, expectedDelay: 200 },
+    { status: 503, body: 'Service Temporarily Unavailable', randomValue: 0.5, expectedDelay: 400 },
+    { status: 504, body: '<html>504 Gateway Time-out</html>', randomValue: 0.999, expectedDelay: 599 },
+  ])('retries once with bounded jitter on transient gateway $status when opted in', async ({ status, body, randomValue, expectedDelay }) => {
+    vi.useFakeTimers();
+    try {
+      const transport = vi.fn()
+        .mockResolvedValueOnce(new Response(body, { status }))
+        .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+      const client = createServerApiClient({
+        fetch: transport,
+        locale: () => 'zh-CN',
+        log: mocks.logger,
+        auth: { getAccessToken: () => 'token-a', refresh: mocks.refresh, invalidateSession: mocks.invalidateSession },
+        random: () => randomValue,
+      });
+
+      const pending = client('/api/device-link/provider-shares/delegations/check', {
+        method: 'POST',
+        body: { shareId: 'share-1' },
+        baseUrl: 'https://device-link.example.invalid',
+        timeoutMs: 15_000,
+        transientGatewayRetries: 1,
+        logLabel: '/api/device-link/provider-shares/delegations/check',
+        redactErrorDetails: true,
+      });
+
+      await vi.advanceTimersByTimeAsync(expectedDelay - 1);
+      expect(transport).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toEqual({ ok: true });
+      expect(transport).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { label: 'default opt-out 502', status: 502, body: '{}', retry: undefined, headers: undefined },
+    { label: '429 with Retry-After', status: 429, body: JSON.stringify({ error: { code: 'RATE_LIMITED' } }), retry: 1 as const, headers: { 'Retry-After': '120' } },
+    { label: '400 bad request', status: 400, body: JSON.stringify({ error: { code: 'BAD_REQUEST' } }), retry: 1 as const, headers: undefined },
+    { label: '404 not found', status: 404, body: JSON.stringify({ error: { code: 'NOT_FOUND' } }), retry: 1 as const, headers: undefined },
+    { label: '500 internal error', status: 500, body: JSON.stringify({ error: { code: 'INTERNAL_ERROR' } }), retry: 1 as const, headers: undefined },
+    { label: 'structured app 503', status: 503, body: JSON.stringify({ error: { code: 'SERVICE_UNAVAILABLE', message: 'The assigned executor is busy' } }), retry: 1 as const, headers: undefined },
+  ])('never retries $label', async ({ status, body, retry, headers }) => {
+    vi.useFakeTimers();
+    try {
+      const transport = vi.fn().mockResolvedValueOnce(new Response(body, { status, headers }));
+      const client = createServerApiClient({
+        fetch: transport,
+        locale: () => 'zh-CN',
+        log: mocks.logger,
+        auth: { getAccessToken: () => 'token-a', refresh: mocks.refresh, invalidateSession: mocks.invalidateSession },
+        random: () => 0,
+      });
+
+      const rejected = client('/api/device-link/provider-shares/delegations', {
+        method: 'POST',
+        body: { shareId: 'share-1' },
+        baseUrl: 'https://device-link.example.invalid',
+        timeoutMs: 15_000,
+        ...(retry !== undefined ? { transientGatewayRetries: retry } : {}),
+        redactErrorDetails: true,
+      }).catch((error: unknown) => error);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      const error = await rejected;
+      expect(error).toBeInstanceOf(ServerApiError);
+      expect((error as ServerApiError).statusCode).toBe(status);
+      if (status === 429) expect((error as ServerApiError).retryAt).toBeGreaterThan(Date.now());
+      expect(transport).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('caps consecutive 502 retries to one attempt and preserves redacted ServerApiError', async () => {
+    vi.useFakeTimers();
+    try {
+      const transport = vi.fn().mockImplementation(async () => new Response(
+        JSON.stringify({ error: { code: 'SECRET_UPSTREAM_CODE', message: 'private gateway detail' } }),
+        { status: 502 },
+      ));
+      const client = createServerApiClient({
+        fetch: transport,
+        locale: () => 'zh-CN',
+        log: mocks.logger,
+        auth: { getAccessToken: () => 'token-a', refresh: mocks.refresh, invalidateSession: mocks.invalidateSession },
+        random: () => 0,
+      });
+
+      const pending = client('/api/device-link/provider-shares/secret-share-id/check', {
+        method: 'POST',
+        baseUrl: 'https://device-link.example.invalid',
+        timeoutMs: 15_000,
+        transientGatewayRetries: 1,
+        logLabel: '/api/device-link/provider-shares/delegations/check',
+        redactErrorDetails: true,
+      }).catch((error: unknown) => error);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      const error = await pending;
+      expect(error).toBeInstanceOf(ServerApiError);
+      expect(error).toMatchObject({
+        code: 'INTERNAL_ERROR',
+        statusCode: 502,
+        message: '请求失败 (502)',
+        servedBaseUrl: 'https://device-link.example.invalid',
+      });
+      expect(transport).toHaveBeenCalledTimes(2);
+      const logged = JSON.stringify({ debug: mocks.logger.debug.mock.calls, warn: mocks.logger.warn.mock.calls });
+      expect(logged).not.toContain('secret-share-id');
+      expect(logged).not.toContain('private gateway detail');
+      expect(logged).not.toContain('SECRET_UPSTREAM_CODE');
+      expect(logged).toContain('path=/api/device-link/provider-shares/delegations/check');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['abort-during-backoff', 'insufficient-timeout', 'scope-change-before-backoff', 'scope-change-during-backoff'] as const)(
+    'stops transient retry immediately on %s',
+    async scenario => {
+      vi.useFakeTimers();
+      try {
+        let scopeCurrent = true;
+        const scopeError = new Error('scope changed');
+        const controller = new AbortController();
+        const abortReason = new Error('caller cancelled');
+        const transport = vi.fn().mockImplementationOnce(async () => {
+          if (scenario === 'scope-change-before-backoff') scopeCurrent = false;
+          if (scenario === 'insufficient-timeout') await vi.advanceTimersByTimeAsync(700);
+          return new Response('<html>502</html>', { status: 502 });
+        });
+        const client = createServerApiClient({
+          fetch: transport,
+          locale: () => 'zh-CN',
+          log: mocks.logger,
+          auth: { getAccessToken: () => 'token-a', refresh: mocks.refresh, invalidateSession: mocks.invalidateSession },
+          random: () => 0.5, // 400ms delay
+        });
+
+        const pending = client('/api/device-link/provider-shares/delegations', {
+          method: 'POST',
+          baseUrl: () => {
+            if (!scopeCurrent) throw scopeError;
+            return 'https://device-link.example.invalid';
+          },
+          timeoutMs: scenario === 'insufficient-timeout' ? 1_200 : 15_000,
+          signal: controller.signal,
+          transientGatewayRetries: 1,
+          redactErrorDetails: true,
+        }).catch((error: unknown) => error);
+
+        if (scenario === 'abort-during-backoff') {
+          await vi.advanceTimersByTimeAsync(100);
+          controller.abort(abortReason);
+          expect(await pending).toBe(abortReason);
+        } else if (scenario === 'scope-change-during-backoff') {
+          await vi.advanceTimersByTimeAsync(100);
+          scopeCurrent = false;
+          await vi.advanceTimersByTimeAsync(400);
+          expect(await pending).toBe(scopeError);
+        } else if (scenario === 'scope-change-before-backoff') {
+          await vi.advanceTimersByTimeAsync(0);
+          expect(await pending).toBe(scopeError);
+        } else {
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(await pending).toMatchObject({ statusCode: 502 });
+        }
+        expect(transport).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  // Unit: when a 401 refresh succeeds after the caller's timeoutMs budget is already
+  // exhausted, no post-refresh retry is sent; the client must report a timeout (status 0)
+  // and must never set refreshedAndRetried / invalidateSession on the valid refreshed account.
+  it('returns timeout without invalidating session when 401 refresh finishes after deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const invalidateSession = vi.fn();
+      const refresh = vi.fn(async () => {
+        vi.setSystemTime(Date.now() + 1_600);
+        return true;
+      });
+      const transport = vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { code: 'TOKEN_EXPIRED' } }), { status: 401 }),
+      );
+      const client = createServerApiClient({
+        fetch: transport,
+        locale: () => 'zh-CN',
+        log: mocks.logger,
+        auth: { getAccessToken: () => 'token-a', refresh, invalidateSession },
+        random: () => 0,
+      });
+
+      const error = await client('/api/device-link/provider-shares', {
+        method: 'GET',
+        baseUrl: 'https://device-link.example.invalid',
+        timeoutMs: 1_500,
+        transientGatewayRetries: 1,
+        redactErrorDetails: true,
+      }).catch((err: unknown) => err);
+
+      expect(error).toBeInstanceOf(ServerApiError);
+      expect(error).toMatchObject({ code: 'NETWORK_ERROR', statusCode: 0 });
+      expect(transport).toHaveBeenCalledTimes(1);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(invalidateSession).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -1,6 +1,6 @@
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
-import { extractOwnRecentBotGroupMentions, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
-import { BotGroupProgressStrip, BotGroupSpeakerInteraction, type BotGroupLiveSpeaker } from './BotGroupLiveStatus';
+import { extractOwnRecentBotGroupMentions, interleaveBotGroupWork, mergeBotGroupMentionRecency, type BotGroupMentionRecency } from '@cindy/maker-shared/botGroupPresentation';
+import { BotGroupProgressStrip, BotGroupSpeakerInteraction, botGroupAutoOpenSpeaker, type BotGroupLiveSpeaker } from './BotGroupLiveStatus';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { useProcessDisclosureScroll } from './useProcessDisclosureScroll';
@@ -192,11 +192,12 @@ export function animateThreadPanel(panel: HTMLElement, direction: 'open' | 'clos
  * `quoteSources` are the main timeline's verified messages (older pages included), so a
  * 话题 root's quote reads the same as it does in the timeline; without them, the latest page.
  */
-export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus, sharedReplies, onPostPending, onRevealShare, onBack, onClose, resize }: {
+export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping = false, quoteSources = group.messages, mainMentionRecency, focus, sharedReplies, onPostPending, onRevealShare, onBack, onClose, resize }: {
   speakers?: BotGroupLiveSpeaker[];
   onStop?: (scope?: 'all') => void;
   stopping?: boolean;
   group: BotGroupDetail; rootId: string; quoteSources?: readonly BotGroupMessageView[];
+  mainMentionRecency?: BotGroupMentionRecency;
   /** A reply to bring into view; a new nonce repeats the jump. */
   focus?: { messageId: string; nonce: number } | null;
   sharedReplies?: BotGroupSharedReplies;
@@ -242,8 +243,11 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
   const [executionFailures, setExecutionFailures] = useState<BotGroupExecutionFailureView[]>(initial?.executionFailures ?? []);
   const [replies, setReplies] = useState<BotGroupMessageView[]>(initial?.replies ?? []);
   const recentMentionedAt = useMemo(
-    () => extractOwnRecentBotGroupMentions([...group.messages, ...replies], group.members),
-    [group.messages, group.members, replies],
+    () => mergeBotGroupMentionRecency(
+      mainMentionRecency ?? extractOwnRecentBotGroupMentions(group.messages, group.members),
+      extractOwnRecentBotGroupMentions(replies, group.members),
+    ),
+    [mainMentionRecency, group.messages, group.members, replies],
   );
   const [{ hasMore, pageBefore }, setPaging] = useState({ hasMore: initial?.hasMore ?? false, pageBefore: initial?.pageBefore });
   const [error, setError] = useState('');
@@ -779,6 +783,7 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
   const liveEntries = interleaveBotGroupWork(replyRows, sharing ? [] : speakers);
   const executionSpeakers = liveEntries.flatMap(entry => entry.kind === 'work' && entry.value.activity !== 'planning' ? [entry.value] : []);
   const canStopMine = executionSpeakers.some(speaker => canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId })) && group.round.canStop !== false;
+  const autoOpenSpeaker = botGroupAutoOpenSpeaker(executionSpeakers);
   const stopSpeaker = [...executionSpeakers].reverse().find(speaker => group && canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId }));
   return <ThreadPanel inlineActions={false} panelRef={panelRef} resize={resize} onClose={onClose}
     leading={onBack ? (
@@ -831,6 +836,7 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
                 const speaker = entry.value;
                 return <Fragment key={`work:${speaker.executionId ?? speaker.member.botId}`}>
                   <BotGroupProgressStrip step={null} speakers={[speaker]} onStop={onStop} stopping={stopping}
+                    autoExpand={speaker === autoOpenSpeaker}
                     canStop={canStopMine} showStop={speaker === stopSpeaker}
                     stopPending={stopping || executionSpeakers.filter(item => canStopBotGroupSpeaker(group, { ...item, botId: item.member.botId })).every(item => item.stopping || item.executionStatus === 'stopping')} />
                   <BotGroupSpeakerInteraction speaker={speaker} />

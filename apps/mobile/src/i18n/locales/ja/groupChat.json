@@ -34,7 +34,10 @@
   "list": {
     "noMessages": "メッセージはまだありません",
     "empty": "グループチャットはまだありません。+ をタップして仲間を集めましょう。",
-    "running": "仲間が作業中"
+    "running": "仲間が作業中",
+    "preview": "{{name}}: {{text}}",
+    "previewYou": "あなた: {{text}}",
+    "task": "[タスク] {{text}}"
   },
   "create": {
     "cloudBuddyReplyLimit": "クラウドのコンピューターで動く仲間も参加できますが、グループチャットへの返信はまだできません。",
@@ -260,7 +263,16 @@
       "failed": "失敗",
       "cancelled": "キャンセル済み",
       "timed-out": "タイムアウト"
-    }
+    },
+    "live": {
+      "running": "進行中",
+      "waiting": "返信待ち",
+      "idle": "待機中",
+      "failed": "エラー"
+    },
+    "askedBy": "{{requester}} の依頼",
+    "untitled": "無題のタスク",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "ファイルはパソコンにあります。パソコンで開いてください",

@@ -36,12 +36,14 @@ export function PluginModelPicker({
   request,
   deviceId,
   onAnswer,
+  pushRefreshActive = true,
 }: {
   request: PluginModelPickerRequest;
   deviceId: string;
   onAnswer(
     route: PluginModelSelection | null,
   ): Promise<{ handled: boolean; accepted: boolean }>;
+  pushRefreshActive?: boolean;
 }) {
   const { t } = useTranslation();
   const providers = useDeviceProviders(deviceId),
@@ -70,7 +72,7 @@ export function PluginModelPicker({
           }
         : null,
     );
-  const pluginEngines = usePluginEngines(maker, deviceId, true);
+  const pluginEngines = usePluginEngines(maker, deviceId, true, pushRefreshActive);
   const [agentDeviceId, setAgentDeviceId] = useState<string | null>(
     request.initial?.agentKind === "acp" ? null : (request.initial?.agentDeviceId ?? null),
   );
