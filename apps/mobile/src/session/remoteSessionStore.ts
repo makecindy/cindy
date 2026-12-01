@@ -6517,10 +6517,10 @@ export function useRemoteSessionDetail(deviceId: string, sessionId: string): Rem
 function linkedTaskStatus(sessionId: string, deviceId: string | undefined, session: RemoteSession | undefined): MobileLinkedTaskStatus | null {
   if (session?.status === 'archived' || session?.status === 'deleted') return null;
   const phase = remoteSessionStore.getSessionLiveActivity(sessionId, deviceId)?.phase;
-  if (phase === 'needs-interaction' || (sessionStateReadAllowed(sessionId, deviceId, sessionRuntimeSources)
-      && remoteSessionStore.getVisiblePendingInteractions(sessionId).length)) return 'needs-action';
+  const sameDevice = sessionStateReadAllowed(sessionId, deviceId, sessionRuntimeSources);
+  if (phase === 'needs-interaction' || (sameDevice && remoteSessionStore.getVisiblePendingInteractions(sessionId).length)) return 'needs-action';
   if (phase === 'running' || remoteSessionStore.isSessionRunning(sessionId, deviceId)) return 'running';
-  if (phase === 'error') return 'error';
+  if (phase === 'error' || (sameDevice && remoteSessionStore.getSessionRunStatus(sessionId).hasTerminalError)) return 'error';
   return session?.status === 'active' || phase === 'completed' ? 'idle' : null;
 }
 

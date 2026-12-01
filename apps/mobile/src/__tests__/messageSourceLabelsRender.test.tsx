@@ -1718,6 +1718,8 @@ it('renders companion started tasks in the reply footer and standalone card with
     expect(footer?.textContent).toContain('开了任务');
     expect(footer?.textContent).toContain('盘点模型配置入口的智能路由接入与切换方式');
     expect(footer?.textContent).toContain('运行中');
+    act(() => remoteSessionStore.applySessionActivity('dev-1', { sessionId: 'task-live', phase: 'error', attention: false }));
+    expect(footer?.textContent).toContain('出错');
 
     const footerRow = mounted.host.querySelector<HTMLElement>('[data-testid="companion.startedTaskRow"]');
     act(() => footerRow!.click());
