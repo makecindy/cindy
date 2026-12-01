@@ -137,7 +137,7 @@ function botTaskDispatchSlice(): string {
     ',\n    prepareAttachments:',
     registerSource.indexOf('const botGroupChatDeps: BotGroupChatServiceDeps = {'),
   );
-  const pluginSource = slice('function hostPluginInputSource()', '  const sessionControlService = createSessionControlService(');
+  const pluginSource = slice('function hostPluginInputSource()', '  const keepSessionTaskChoice = createKeepSessionTaskChoice(');
   const sendToSession = slice('sendToSession: async (params', ',\n    enableOrca: enableOrcaInternal,')
     .replace('sendToSession:', 'const sendToSession =');
   return ts.transpileModule(
