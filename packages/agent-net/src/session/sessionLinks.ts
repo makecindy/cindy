@@ -220,6 +220,8 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   private readonly historyViewDelta = new HistoryViewDeltaCache();
   /** 正等着会话就绪的对端：同一个对端的等待共用一个，按到达顺序放行。 */
   private readonly sessionWaits = new Map<string, { promise: Promise<void>; dialing?: boolean; release(): void; until(ms: number): void }>();
+  /** 本进程内已成功建立过 Agent-Net 会话的对端：重连时给予完整中转宽限，避免蜂窝/换网 2～3 秒拨号期间误回退到旧单流 Device Link。 */
+  private readonly sessionCapablePeers = new Set<string>();
   /** 在途请求在等这个对端的控制链路在新会话上重开（awaitReopened）；链路状态一变就各自复查。 */
   private readonly reopenWaiters = new Map<string, Set<() => void>>();
   private readonly streamIds = new WeakMap<SessionHandle, string>();
@@ -359,7 +361,8 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
    * 又拨 3 秒，共 6 秒）。拨不了（对方刚下线）立即放行；连上了却没有会话的旧版对端，只等连接后的那段宽限期。
    */
   private connectFirst(deviceId: string): Promise<void> {
-    const wait = this.awaitSession(deviceId, SESSION_GRACE_MAX_MS);
+    const initialGraceMs = this.sessionCapablePeers.has(deviceId) ? RELAY_SESSION_GRACE_MAX_MS : SESSION_GRACE_MAX_MS;
+    const wait = this.awaitSession(deviceId, initialGraceMs);
     const current = this.sessionWaits.get(deviceId)!;
     if (current.dialing) return wait;
     current.dialing = true;
@@ -415,6 +418,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
 
   /** 交给 socket.useSessions 的每个对端的处理者。 */
   handlers(deviceId: string): SessionHandlers {
+    this.sessionCapablePeers.add(deviceId);
     this.options.log.info(`agent-net session ready peer=${shortDeviceRef(deviceId)}`);
     // 处理者在会话登记到连接上之前取走；等登记完（这一轮同步代码之后）再放行等着的建链与调用。
     const waiting = this.sessionWaits.get(deviceId);
@@ -746,6 +750,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     this.messageReuse.clear();
     this.historyViewDelta.clear();
     this.peers.clear();
+    this.sessionCapablePeers.clear();
     for (const dst of [...this.reopenWaiters.keys()]) this.notifyReopen(dst);
   }
 

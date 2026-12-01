@@ -39,6 +39,7 @@ const ICONS: Record<SetupMigrationChecklistKind, LucideIcon> = {
   'provider-connection': Link2,
   'provider-sign-in': LogIn,
   'local-model': Cpu,
+  'local-mcp': Server,
   'mcp-token': Server,
   'builtin-key': KeyRound,
   'im-channel': MessageSquare,
@@ -57,6 +58,7 @@ const KINDS_WITH_DETAIL: ReadonlySet<SetupMigrationChecklistKind> = new Set([
   'skill-manual',
   'provider-connection',
   'local-model',
+  'local-mcp',
   'im-channel',
   'computer-use',
   'remote-desktop',
@@ -71,6 +73,10 @@ const IM_CHANNEL_NAME_KEYS: Record<string, string> = {
   wecom: 'settings.wecomBot.title',
   dingtalk: 'settings.dingtalkBot.title',
   discord: 'settings.sections.discordBot',
+  wechat: 'settings.wechatBot.title',
+  slack: 'setupMigration.checklist.imChannelNames.slack',
+  imessage: 'setupMigration.checklist.imChannelNames.imessage',
+  x: 'setupMigration.checklist.imChannelNames.x',
 };
 
 export function checklistItemName(t: Translate, item: SetupMigrationChecklistItem): string {

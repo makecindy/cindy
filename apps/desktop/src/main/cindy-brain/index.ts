@@ -793,7 +793,7 @@ import { guardedOutboundFetch, outboundFetch, createOutboundHttpAgent } from '..
 import { setGhostToolApprovalResolver } from '../maker-host/mcp-tool-approval-policy.js';
 import { createHostToolRuntime, disposePluginHostTools, hasPluginHostTools, reconcilePluginHostTools } from '../mcp-integrations/hostToolCaller.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
-import { handlePluginHostToolRequest } from './hostToolSlot.js';
+import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds } from './hostToolSlot.js';
 import { withPluginSchedulerApproval } from './pluginSchedulerApproval.js';
 import { getSharedGhCliTokenSource, invalidateSharedGhCliTokenSource } from '../git-context/ghCliTokenSource.js';
 import { openGithubSignIn, readLocalGithubToken } from '../git-context/githubSetupIpc.js';
@@ -2769,6 +2769,25 @@ export const pluginLiveScreenViews = new PluginLiveScreenViews({
 let dispatcherSingleton: GhostPipeDispatcher | null = null;
 
 /**
+ * 返回当前阻塞在指定插件在途工具调用上的宿主已验身 sessionId 列表。
+ * 仅用于 cindy_scheduler 的 schedule_delete / schedule_pause 豁免发起方 run，
+ * 不向插件暴露 session 身份或改变插件权限边界。
+ *
+ * - 携带 callId 时仅按该条在途调用精确匹配（不回退）；
+ * - 存量插件未传 callId 时，排除正在处理手动卡片点击（card-action）或刚有面板点击手势的场景，
+ *   确保用户手动点停止/暂停时不会错误豁免当前轮次。
+ */
+export function getPendingGhostCallSessionIds(pluginId: string, callId?: string): string[] {
+  if (!dispatcherSingleton) return [];
+  return resolvePendingGhostCallSessionIds(pluginId, callId, {
+    pendingCallSessionIdFor: (id, cid) => dispatcherSingleton!.pendingCallSessionIdFor(id, cid),
+    pendingCallSessionIdsFor: (id) => dispatcherSingleton!.pendingCallSessionIdsFor(id),
+    hasActiveUserGesture: (id) => errandSlotSingleton?.hasActiveUserGesture(id) === true,
+    isSessionCardActionBusy: (sid) => sessionActivityTrackerSingleton?.isSessionBusy(sid) === true,
+  });
+}
+
+/**
  * 管子工具派发器单例:ghost 总机(cindy-tools)的 callGhostTool 真身。
  * deps 全部懒取现查——装/卸/唤醒/沉睡即时反映(网关模式的"现查现报"承诺
  * 从总机一路贯穿到派发器)。
@@ -3315,6 +3334,7 @@ const runtimePluginHost = createDesktopRuntimePluginHost({
     && (getAppCapabilities().canUseCindyAccountServices || !ghostRequiresCindyAccount(ghost.manifest)),
   sendToGhostLogic, broadcastGhostWindowPush, ghostOwnerScope, log, getGhostOwnerPushStamp,
   isGhostOwnerStampCurrent, findGhostForInstanceId,
+  warmNodeWorker: (ghost) => getGhostNodeRuntimeBroker().warmOnDemand(ghost),
   remoteSources: () => ({
     locations: listGhostAgentLocations,
     remoteViews: readGhostAgentRemoteViews,
@@ -7212,6 +7232,16 @@ export function hasGhostUserSecretsForSetup(instanceKey: string): boolean {
   if (!ghost) return false;
   const storeId = installedGhostStoragePart(ghost);
   return ghostUserSecretKeys(ghost.manifest).some((key) => ghostSecretSaved(storeId, key));
+}
+
+/** Target-side check: true when every declared user key of this installed plugin is already saved here. */
+export function hasAllGhostUserSecretsForSetup(instanceKey: string): boolean {
+  const ghost = findGhostForInstanceId(instanceKey);
+  if (!ghost) return false;
+  const keys = ghostUserSecretKeys(ghost.manifest);
+  if (keys.length === 0) return false;
+  const storeId = installedGhostStoragePart(ghost);
+  return keys.every((key) => ghostSecretSaved(storeId, key));
 }
 
 /**

@@ -7,6 +7,7 @@ import { buildBotGroupCapabilityNotice, BOT_GROUP_RUNTIME_FAILURE_CODES, type Bo
 import { chatGroupView, chatRoomRow, createChatServerClient, type ChatMessage, type ChatPage } from '@/chat/chatServerClient';
 import { clearChatServerMediaCache } from '@/chat/chatServerMediaCache';
 import { shareSelectionStore } from '@/session/shareSelectionStore';
+import type { ConversationShareMessage } from '@/session/conversationShareWebViewHtml';
 import { i18n, SUPPORTED_LOCALES } from '@/i18n';
 import { resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import { ProcessDisclosureViewport } from '@/session/useProcessDisclosureViewport';
@@ -80,6 +81,7 @@ const h = vi.hoisted(() => ({
 }));
 
 // Keep production message components; adapt native surfaces for jsdom.
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { resetOptimisticReactionsForTest } from '@/chat/optimisticReactions';
 vi.mock('react-native-webview', () => ({ WebView: () => null }));
 vi.mock('@/session/ConversationShareSvg', () => ({ ConversationShareSvg: ({ ref, messages }: any) => {
@@ -2724,6 +2726,31 @@ describe('group settings', () => {
       .toBe('Cindy (Quinn Example), groupChat.groupSettings.teammateTag · groupChat.groupSettings.accessNone');
   });
 
+  // Unit: Mobile Members tab shares the fixed hierarchy (owner -> admin -> group Cindy -> own buddies ->
+  // other AI/buddies -> human members) with Desktop and restores it after clearing search.
+  it('orders server group members by role and AI identity in the Mobile Members tab', async () => {
+    const data = group({ serverBacked: true, supportsSettingsManagement: true, revision: 5 });
+    data.members = [
+      { botId: 'h1', actorId: 'h1', actorKind: 'human', name: 'Timon', role: 'member', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'other-bot', actorId: 'other-bot', actorKind: 'bot', name: 'ss5 (whoissp)', isOwned: false, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'admin', actorId: 'admin', actorKind: 'human', name: 'Bryan', role: 'admin', isSelf: true, avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'my-bot', actorId: 'my-bot', actorKind: 'bot', name: '小满', isOwned: true, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'cindy', actorId: 'cindy', actorKind: 'bot', assistant: true, name: 'Cindy', isOwned: false, role: 'member', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'owner', actorId: 'owner', actorKind: 'human', name: 'Chris', role: 'owner', avatar: '', avatarColor: '', status: 'active' },
+      { botId: 'h2', actorId: 'h2', actorKind: 'human', name: 'BigOrange', role: 'member', avatar: '', avatarColor: '', status: 'active' },
+    ];
+    await openSettings(data);
+    await click('botGroup.settings.tab.members');
+    const renderedIds = () => Array.from(byId('botGroup.settings.members')!.querySelectorAll('[data-testid^="botGroup.settings.member."]'))
+      .map(el => el.getAttribute('data-testid')!.replace('botGroup.settings.member.', ''));
+    const expected = ['owner', 'admin', 'cindy', 'my-bot', 'other-bot', 'h1', 'h2'];
+    expect(renderedIds()).toEqual(expected);
+    await act(async () => h.inputs['botGroup.settings.memberSearch'].onChangeText('c'));
+    expect(renderedIds()).toEqual(['owner', 'cindy']);
+    await act(async () => h.inputs['botGroup.settings.memberSearch'].onChangeText(''));
+    expect(renderedIds()).toEqual(expected);
+  });
+
   // Unit regression from iOS acceptance: timeline activity is topic-scoped and direct settings
   // metadata has no executions. Group-wide exit confirmation must retain the live activity.
   it.each([true, false])('keeps whole-group activity in settings with an idle permission snapshot (direct=%s)', async direct => {
@@ -3953,6 +3980,8 @@ describe('mobile group threads', () => {
 
   it('supports optimistic emoji reactions, tab retention, abortable reactor loads, read-only inspection, and select-text sheet', async () => {
     resetOptimisticReactionsForTest();
+    setMobileAuthOwner('quick-picker-owner');
+    onTestFinished(() => setMobileAuthOwner(null));
     h.chat.server = true;
     const react = vi.fn(async () => {});
     const reactorSignals: Array<{ emoji: string; signal?: AbortSignal }> = [];
@@ -4023,6 +4052,10 @@ describe('mobile group threads', () => {
 
     // Long-press "Select text" opens the native selectable text sheet.
     await openTopicMenu(rootId);
+    const quickBar = byId('botGroup.messageMenu.quickReactions')!;
+    const shortcuts = [...quickBar.querySelectorAll('[data-testid^="botGroup.messageMenu.react."]')]
+      .map(button => button.getAttribute('data-testid')!.split('.').pop()).filter(id => id !== 'more');
+    expect(shortcuts).toEqual(['🚀', '👍', '❤️', '😂', '🎉', '👀']);
     await click(`botGroup.thread.context.${rootId}.action.selectText`);
     expect(byId('botGroup.selectText.sheet')?.textContent).toContain('Select part of this message');
     await click('botGroup.selectText.sheet.close');
@@ -4210,6 +4243,57 @@ describe('mobile group threads', () => {
     expect(h.chat.act).not.toHaveBeenCalled();
     await click('botGroup.composer.send');
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ text: 'Keep my draft', alsoSendToMain: true }));
+  });
+
+  // PR #14435, unit: the original reply and its forwarder can have opposite identities.
+  // Use the group menu and capture the actual export projection in both directions.
+  it('exports forwarded topic replies with the original speaker and bubble side', async () => {
+    h.chat.server = true;
+    const me = { botId: 'me', name: 'Me', avatar: '', avatarColor: '', isSelf: true, actorKind: 'human' as const, status: 'active' as const };
+    const reply = { messageId: 'source', threadRootId: rootId, status: 'available' as const, authorKind: 'bot' as const,
+      authorBotId: 'mimi', authorName: '咪咪', sharedByAuthor: false, content: 'Buddy reply', attachments: [], edited: false, createdAt: 1 };
+    await render(threadGroup({ members: [...group().members, me], messages: [
+      message('my-forward', 1, { authorKind: 'user', authorBotId: 'me', authorName: 'Me', isSelf: true, threadShare: reply }),
+      message('their-forward', 2, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', threadShare: {
+        ...reply, messageId: 'my-reply', authorKind: 'user', authorBotId: 'me', authorName: 'Me', content: 'My reply' } }),
+    ] }), 'ready', undefined, '');
+    await openTopicMenu('my-forward');
+    await click('botGroup.thread.context.my-forward.action.image');
+    await click('session.shareImage.selectAll');
+    await click('session.shareImage.share');
+    expect(h.exported.at(-1)).toMatchObject([
+      { body: 'Buddy reply', kind: 'assistant', author: { name: '咪咪', isBuddy: true } },
+      { body: 'My reply', kind: 'user', author: { name: 'Me', isBuddy: false } },
+    ]);
+  });
+
+  // PR #14435, unit: the group menu used bubble placement to choose a body parser.
+  // Send identical fenced source from two left-aligned speakers and inspect the export.
+  it('keeps other members’ protocol samples as code and renders buddy answers', async () => {
+    h.chat.server = true;
+    const { buildConversationShareSvgLayout } = await import('@/session/conversationShareSvgLayout');
+    const fence = '```';
+    const operation = JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'sample', kind: 'text', props: { text: 'Visible card' } });
+    const content = [fence + 'cindy-ui', operation, fence].join('\n');
+    await render(threadGroup({ messages: [
+      message('human', 1, { authorKind: 'user', authorBotId: 'other', authorName: 'Alice', isSelf: false, content }),
+      message('buddy', 2, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', content }),
+    ] }), 'ready', undefined, '');
+    await openTopicMenu('human');
+    await click('botGroup.thread.context.human.action.image');
+    await click('session.shareImage.selectAll');
+    await click('session.shareImage.share');
+    const theme = palettes.light;
+    const colors = { ...theme, background: theme.surface, codeSurface: theme.chatCodeSurface,
+      inlineCode: theme.chatInlineCodeText, syntax: {} };
+    const [human, buddy] = h.exported.at(-1);
+    const renderExport = (row: ConversationShareMessage) => {
+      const layout = buildConversationShareSvgLayout({ messages: [row], allShareableIds: [row.clientId], colors, width: 390 });
+      expect(layout.avatars[0]?.x).toBe(16);
+      return layout.bubbles.flatMap(bubble => bubble.textBlocks.flatMap(block => block.lines)).join('');
+    };
+    expect(renderExport(human)).toContain('"op":"create"');
+    expect(renderExport(buddy)).toBe('咪咪Visible card');
   });
 
   // Session parity, unit: an opening failure restores the same selection without losing the draft.
