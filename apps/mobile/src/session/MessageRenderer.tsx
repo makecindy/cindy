@@ -74,6 +74,7 @@ import { errorText, resolvedUrlKind } from '@/debug/fileDiagnostics';
 import { createContext, Fragment, lazy, memo, Suspense, useId, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type Dispatch, type ReactElement, type ReactNode, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MessageLoadingImage, MessageImagePlaceholder } from './MessageLoadingImage';
+import { ChatMediaTintColor } from './ChatMediaTint';
 import {
   ATTACHMENT_INTRINSIC_CACHE_MAX,
   attachmentIntrinsicSizeCache,
@@ -3212,6 +3213,7 @@ export function MessageRenderer({
     <MessageListRevealContext.Provider value={revealContextValue}>
     <MessageListKeepKeyboardContext.Provider value={keepInlineKeyboard}>
     <CompanionChatContext.Provider value={companionChatContext}>
+    <ChatMediaTintColor.Provider value={companion ? colors.textPrimary : undefined}>
     <View
       style={styles.messageFrame}
       onTouchStart={handleHistoryTouchStart}
@@ -3372,6 +3374,7 @@ export function MessageRenderer({
       )}
                 </>
               </View>
+    </ChatMediaTintColor.Provider>
     </CompanionChatContext.Provider>
     </MessageListKeepKeyboardContext.Provider>
     </MessageListRevealContext.Provider>
