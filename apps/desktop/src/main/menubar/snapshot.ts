@@ -47,11 +47,14 @@ export interface MenubarWindowInput {
   kind: 'session' | 'week' | 'scoped' | 'period' | 'custom';
   /** Model name for scoped windows ("Fable"), or plugin-provided label for custom windows. */
   label?: string | null;
+  /** Short model-pool name of a custom window ("Gemini"); windows of one pool limit the same models. */
+  group?: string;
   /** Plugin model IDs: omitted for a shared window, empty when it applies to no model. */
   models?: readonly string[];
   /** 0...100 used. */
   usedPercent: number;
   resetsAtMs: number | null;
+  /** Window length; 0 when unknown, which turns off pace and weekly matching. */
   windowMinutes: number;
 }
 
@@ -75,6 +78,8 @@ export interface MenubarSubscriptionInput {
   plan: string | null;
   /** Empty while the first read is still pending. */
   windows: MenubarWindowInput[];
+  /** Window group the tube and detail lead with when windows span several groups (Antigravity: Gemini). */
+  primaryGroup?: string;
   /** Currency balances reported by a plugin engine (may accompany or replace percentage windows). */
   balances?: readonly MenubarCurrencyBalance[];
   /** Codex extra credits; null when the account reports none. */
@@ -251,6 +256,14 @@ const FAMILY_COLORS: Record<MenubarFamily, MenubarColor[]> = {
   shared: ['fill'],
 };
 const HARNESS_ORDER: MenubarHarness[] = ['claude-code', 'codex', 'pi'];
+/** Plugin windows carry their length when known; 6–8 days counts as the weekly window. */
+const WEEKLY_MIN_MINUTES = 6 * 24 * 60;
+const WEEKLY_MAX_MINUTES = 8 * 24 * 60;
+/**
+ * Detail rings of a multi-group source, lead group first. The neutral ring arc (`fill`) leads,
+ * then `ink2`, which differs from it in both Light and Dark.
+ */
+const GROUP_RING_COLORS: MenubarColor[] = ['fill', 'ink2', 'ink3'];
 
 interface WindowState {
   window: MenubarWindowInput;
@@ -271,6 +284,10 @@ interface SubscriptionState {
   remaining: number | null;
   /** The tightest window that actually limits the account; the detail page reports on it. */
   tightest: WindowState | null;
+  /** Limits of the group the tube reads; every limit when the windows form one group. */
+  groupLimits: WindowState[];
+  /** One entry per window group, the lead group first, each with its tightest window; null with one group. */
+  groups: { name: string; tightest: WindowState }[] | null;
 }
 
 function windowState(window: MenubarWindowInput, nowMs: number): WindowState {
@@ -298,23 +315,54 @@ function windowState(window: MenubarWindowInput, nowMs: number): WindowState {
   return state;
 }
 
+function isWeeklyWindow(window: MenubarWindowInput): boolean {
+  if (window.kind === 'week') return true;
+  return window.kind === 'custom' && window.windowMinutes >= WEEKLY_MIN_MINUTES && window.windowMinutes <= WEEKLY_MAX_MINUTES;
+}
+
+/** Lowest remaining; among used-up windows the later reset wins, as it is when work can resume. */
+function tightestOf(candidates: readonly WindowState[]): WindowState | null {
+  return candidates.reduce<WindowState | null>((tightest, state) => {
+    if (!tightest || state.remaining < tightest.remaining) return state;
+    const laterRecovery = state.remaining <= 0 && state.remaining === tightest.remaining
+      && state.window.resetsAtMs !== null && tightest.window.resetsAtMs !== null
+      && state.window.resetsAtMs > tightest.window.resetsAtMs;
+    return laterRecovery ? state : tightest;
+  }, null);
+}
+
+/** The weekly window when there is one, else the tightest. */
+function readingOf(candidates: readonly WindowState[]): WindowState | null {
+  const weekly = candidates.filter((state) => isWeeklyWindow(state.window));
+  return tightestOf(weekly.length > 0 ? weekly : candidates);
+}
+
 /**
  * Every account reads on its weekly window, so the tubes compare like with like and a short
  * window that has not started (no reset time yet) never blanks the countdown. Accounts without
  * a weekly window fall back to their tightest one.
+ *
+ * A plugin engine can meter several model pools (Antigravity: Gemini, and Claude with GPT). Each
+ * pool limits other models, so the tube and the detail page read one pool: `primaryGroup` when
+ * the source names one, else the pool that holds the tightest weekly window.
  */
 function subscriptionState(source: MenubarSubscriptionInput, nowMs: number): SubscriptionState {
   const windows = source.windows.map((window) => windowState(window, nowMs));
   const limits = windows.filter((state) => state.window.kind !== 'scoped');
-  const weekly = limits.filter((state) => state.window.kind === 'week');
-  const tightestOf = (candidates: WindowState[]) =>
-    candidates.reduce<WindowState | null>(
-      (tightest, state) => (!tightest || state.remaining < tightest.remaining ? state : tightest),
-      null,
-    );
-  const tightest = tightestOf(limits);
-  const limit = tightestOf(weekly.length > 0 ? weekly : limits);
-  return { windows, limit, remaining: limit ? limit.remaining : null, tightest };
+  const names = [...new Set(limits.flatMap((state) => state.window.group ?? []))];
+  if (names.length < 2) {
+    const limit = readingOf(limits);
+    return { windows, limit, remaining: limit ? limit.remaining : null, tightest: tightestOf(limits), groupLimits: limits, groups: null };
+  }
+  const lead = source.primaryGroup && names.includes(source.primaryGroup)
+    ? source.primaryGroup
+    : readingOf(limits)?.window.group ?? names[0]!;
+  const inGroup = (name: string) => limits.filter((state) => !state.window.group || state.window.group === name);
+  const groupLimits = inGroup(lead);
+  const limit = readingOf(groupLimits);
+  const groups = [lead, ...names.filter((name) => name !== lead)]
+    .map((name) => ({ name, tightest: tightestOf(inGroup(name))! }));
+  return { windows, limit, remaining: limit ? limit.remaining : null, tightest: tightestOf(groupLimits), groupLimits, groups };
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -512,11 +560,22 @@ class Builder {
   }
 
   private windowLabel(window: MenubarWindowInput): string {
-    if (window.kind === 'custom') return window.label?.trim() || this.t('window.week');
+    if (window.kind === 'custom') {
+      // "Gemini · Weekly" instead of the plugin's "Gemini Models · weekly", which truncates in captions.
+      const period = window.group ? this.periodLabel(window.windowMinutes) : null;
+      return period ? `${window.group} · ${period}` : window.label?.trim() || this.t('window.week');
+    }
     if (window.kind === 'period') return this.t(window.label === 'limit_month_code' ? 'window.kimiMonthCode' : 'window.kimiMonthTotal');
     if (window.kind === 'session') return this.t('window.session', { hours: Math.round(window.windowMinutes / 60) });
     if (window.kind === 'scoped') return this.t('window.scoped', { model: window.label ?? '' });
     return this.t('window.week');
+  }
+
+  /** Localized name of a window length the panel already names elsewhere; null for other lengths. */
+  private periodLabel(minutes: number): string | null {
+    if (minutes >= WEEKLY_MIN_MINUTES && minutes <= WEEKLY_MAX_MINUTES) return this.t('window.week');
+    if (minutes > 0 && minutes <= 24 * 60 && minutes % 60 === 0) return this.t('window.session', { hours: minutes / 60 });
+    return null;
   }
 
   // ── Identity ──────────────────────────────────────────────────────────────
@@ -1049,16 +1108,25 @@ class Builder {
     const remaining = limit.remaining;
     const level = levelOf(remaining);
     const colors = FAMILY_COLORS[source.family];
-    const multi = state.windows.length > 1;
+    // Several model pools draw one ring per pool, lead pool outermost: four look-alike rings
+    // with truncated "Gemini Models · weekly" legends could not be told apart.
+    const groups = state.groups;
+    const multi = groups !== null || state.windows.length > 1;
     const ringColor = levelColor(level) ?? colors[0]!;
-    const rings = multi
-      ? state.windows.map((window, index) => ({
-          fraction: clamp(window.remaining / 100, 0, 1),
-          color: colors[index % colors.length]!,
+    const rings = groups
+      ? groups.map((group, index) => ({
+          fraction: clamp(group.tightest.remaining / 100, 0, 1),
+          color: GROUP_RING_COLORS[index % GROUP_RING_COLORS.length]!,
         }))
-      : [{ fraction: clamp(remaining / 100, 0, 1), color: ringColor }];
+      : multi
+        ? state.windows.map((window, index) => ({
+            fraction: clamp(window.remaining / 100, 0, 1),
+            color: colors[index % colors.length]!,
+          }))
+        : [{ fraction: clamp(remaining / 100, 0, 1), color: ringColor }];
     const limits = state.windows.filter((window) => window.window.kind !== 'scoped');
-    const refreshList = limits
+    // The sentence narrates the lead pool only; the fact cards below still list every window.
+    const refreshList = state.groupLimits
       .filter((window) => window.window.resetsAtMs !== null)
       .map((window) => this.t('say.windowRefresh', { window: this.windowLabel(window.window), at: this.at(window.window.resetsAtMs!) }))
       .join(this.t('headline.joiner'));
@@ -1096,11 +1164,18 @@ class Builder {
     }
     const facts: MenubarFact[] = [];
     for (const window of limits) {
-      if (window.window.resetsAtMs === null) continue;
+      // One ring per pool shows only each pool's tightest window, so with pools every card
+      // carries its own remaining share; nothing the legend used to show goes missing.
+      const left = groups ? this.t('fact.remainingPercent', { n: Math.round(window.remaining) }) : null;
+      if (window.window.resetsAtMs === null) {
+        if (left) facts.push({ label: this.windowLabel(window.window), value: left, sub: '' });
+        continue;
+      }
+      const timeLeft = this.t('fact.timeLeft', { duration: this.duration(window.leftMs) });
       facts.push({
         label: window.remaining <= 0 ? this.t('fact.resetsFull') : this.t('fact.windowResets', { window: this.windowLabel(window.window) }),
         value: this.at(window.window.resetsAtMs),
-        sub: this.t('fact.timeLeft', { duration: this.duration(window.leftMs) }),
+        sub: left ? `${left} · ${timeLeft}` : timeLeft,
       });
     }
     for (const window of state.windows.filter((entry) => entry.window.kind === 'scoped')) {
@@ -1163,12 +1238,17 @@ class Builder {
       bigColor: null,
       bigCompact: multi,
       bigCaption: this.t('detail.windowLeft', { window: this.windowLabel(limit.window) }),
-      legend: multi
-        ? state.windows.map((window, index) => ({
-            label: `${this.windowLabel(window.window)} ${Math.round(window.remaining)}%`,
-            color: colors[index % colors.length]!,
+      legend: groups
+        ? groups.map((group, index) => ({
+            label: `${group.name} ${Math.round(group.tightest.remaining)}%`,
+            color: GROUP_RING_COLORS[index % GROUP_RING_COLORS.length]!,
           }))
-        : [],
+        : multi
+          ? state.windows.map((window, index) => ({
+              label: `${this.windowLabel(window.window)} ${Math.round(window.remaining)}%`,
+              color: colors[index % colors.length]!,
+            }))
+          : [],
       sayPrimary,
       saySecondary: source.shared?.note ?? saySecondary,
       facts,
