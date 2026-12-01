@@ -1746,6 +1746,17 @@ const restrictedManualEntries = [
   },
   {
     ecosystem: "bundled",
+    name: "SenseVoice-Small int8 by FunAudioLLM (runtime-downloaded model)",
+    version: "sha256:c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
+    license: "LicenseRef-FunASR-Model-License-1.1",
+    category: "restricted-review-required",
+    url: "https://github.com/FunAudioLLM/SenseVoice",
+    note: "离线语音识别模型，不随安装包分发，用户开启后从 Cindy CDN 下载。FunASR 模型许可 v1.1 要求保留模型名并注明来源（设置页与帮助文档已注明）；其第 3 条「仅供参考和学习」是否限制商用尚待许可方确认（https://github.com/QwenAudio/SenseVoice/issues/334）。",
+    licenseText: readBundledLicense("apps/desktop/src/main/voice-input/local-asr/FUNASR-MODEL-LICENSE.txt"),
+    artifacts: ["desktop-win", "desktop-macos", "desktop-linux"],
+  },
+  {
+    ecosystem: "bundled",
     name: "WeChat OpenSDK for iOS",
     version: "2.0.5",
     license: "NOASSERTION",

@@ -40,6 +40,7 @@ import {
   createAcpMcpResultBackfiller,
   LOCAL_AGENT_CLIENT,
 } from '@cindy/maker-core';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
 
 import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../shared/providerShareCredentialConsent';
@@ -61,6 +62,7 @@ import type {
 } from '../wire';
 import { encodeStartOptions, MAX_ANCESTOR_LEVELS } from '../wire';
 import { isRemoteRunLimitError, type PooledRemoteConnection, type RemoteConnectionPool } from './connectionPool';
+import { RemoteExecBackgroundNotifier, type RemoteExecBackgroundContinuation } from './backgroundJobWakeup';
 import {
   createRemoteAgentHandle,
   localizeRemoteError,
@@ -72,6 +74,7 @@ import {
   type SharedReconnectSendEvidence,
 } from './proxyHandle';
 import { ExecServerRelay } from './execServerRelay';
+import type { ManagedSkillOverlay } from './managedSkillOverlay';
 import { createReverseHttpRouter, type LocalMcpTarget } from './router';
 import { RemoteAgentPoller, RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentInvoke } from './runClient';
 import { isSharedTaskAuthorizationDenied } from './poller';
@@ -185,6 +188,10 @@ export interface StartRemoteAgentDeps {
   isGitRepo(workingDir: string): Promise<boolean>;
   /** Read 读 PDF 时取文字(Claude Code)。 */
   extractPdfText?: PdfTextExtractor;
+  /** 远程执行器访问本机工作树（文件/命令工具）前等待后台 worktree 完整检出就绪。 */
+  ensureWorktreeReady?(sessionId: string, signal?: AbortSignal): Promise<void>;
+  /** 远程执行器（cindy_exec）工作类后台命令自然退出时自动唤醒当前会话。 */
+  backgroundContinuation?: RemoteExecBackgroundContinuation;
   /**
    * 在本机抓取网页的出站通道：给 Claude Code 提供 WebFetch(供应商分享的受邀者任务，自带的
    * WebFetch 在对方电脑上已关闭)。缺省时不提供。
@@ -548,11 +555,32 @@ async function prepareAndStartRemoteAgentSession(
   const grantPermission = () => credentialGrantPermission(permissionMode, planMode);
   if (grant?.restore(grantPermission())) gate.restoreCredentialsForSession();
   let controller: RemoteAgentHandleController | null = null;
+  let providerId = opts.providerId;
+  const backgroundNotifier = !hostToolsOnly && opts.sessionId && deps.backgroundContinuation
+    ? new RemoteExecBackgroundNotifier({
+        sessionId: opts.sessionId,
+        continuation: deps.backgroundContinuation,
+        newId: deps.newId,
+        log: deps.log,
+      })
+    : undefined;
   const executor = new RemoteExecutor({
+    // tools/list is stateless; use the task's current engine on each request.
+    get compactToolCatalog() { return pluginEngine && isAntigravityProviderId(providerId); },
     workspace,
     gate,
     rgPath: deps.rgPath,
     capture: deps.capture?.({ kind, opts }),
+    ...(opts.sessionId && deps.ensureWorktreeReady
+      ? { beforeWorktreeAccess: (execSignal) => deps.ensureWorktreeReady!(opts.sessionId!, execSignal) }
+      : {}),
+    ...(backgroundNotifier
+      ? {
+          backgroundNotificationEpoch: () => backgroundNotifier.currentEpoch(),
+          onBackgroundJobExit: (event, startedEpoch) => backgroundNotifier.onJobExited(event, startedEpoch),
+          onBackgroundJobObserved: (id) => backgroundNotifier.onJobObserved(id),
+        }
+      : {}),
     ...(deps.extractPdfText ? { extractPdfText: deps.extractPdfText } : {}),
     // 只有 Claude Code 经 cindy_exec 使用这组工具。
     ...(kind === 'claude-code' && deps.webFetch ? { webFetch: deps.webFetch } : {}),
@@ -586,6 +614,7 @@ async function prepareAndStartRemoteAgentSession(
   let preparedMcp: PreparedRemoteMcp | undefined;
   let executorDisposal: Promise<void> | undefined;
   const disposePreparation = async (): Promise<void> => {
+    backgroundNotifier?.dispose();
     const prepared = preparedMcp;
     preparedMcp = undefined;
     executorDisposal ??= Promise.resolve().then(() => executor.close());
@@ -620,7 +649,6 @@ async function prepareAndStartRemoteAgentSession(
 
   // 连回对方时按最新值打开(换模型、推理强度等在已让出名额时只记在这里)。
   let model = opts.model;
-  let providerId = opts.providerId;
   let effort = opts.effort;
   let fastMode = opts.fastMode;
   let thinkingEnabled = opts.thinkingEnabled;
@@ -646,6 +674,8 @@ async function prepareAndStartRemoteAgentSession(
   let personalRoots: Array<{ relative: string; local: string; managed?: true }> = [];
   /** 上一次打开时托管 Skill 的映射来源：这次不再有的要撤掉。 */
   let managedAliasFroms = new Set<string>();
+  /** 托管 Skill 在对方影子目录里的位置 → 本机目录(Codex 经执行环境找 Skill 时补齐上级目录，见 managedSkillOverlay)。 */
+  let managedSkillOverlays: ManagedSkillOverlay[] = [];
   /** 正在连或连着的那条连接(Codex 的执行环境帧经它推给对方)。 */
   let active: RemoteAgentRunClient | null = null;
   let linkState: LinkState = 'connecting';
@@ -685,6 +715,7 @@ async function prepareAndStartRemoteAgentSession(
         log: deps.log,
         // 后台终端跑完：闲置从这时算起。
         onProcessesEnded: () => touch(),
+        managedSkillOverlays: () => managedSkillOverlays,
       })
     : null;
 
@@ -812,6 +843,8 @@ async function prepareAndStartRemoteAgentSession(
         workspace.addAliases(aliases, new Set([...managedAliasFroms, ...managed]));
       } else workspace.setAliases(aliases);
       managedAliasFroms = managed;
+      const shadow = projection.shadowDir.replace(/[\\/]+$/, '');
+      managedSkillOverlays = personalRoots.filter((root) => root.managed).map((root) => ({ agentDir: `${shadow}/${root.relative}`, localDir: root.local }));
       workspace.setVirtualRoot(virtualRoot);
       if (virtualRoot && attachmentRoots) {
         const native = /^[A-Za-z]:|^\\\\/.test(virtualRoot) ? path.win32 : path.posix;
@@ -1409,6 +1442,7 @@ async function prepareAndStartRemoteAgentSession(
         getExecutorCwd: () => executor.getCwd(),
         recordApproval: (action) => executor.recordApproval(action),
         cancelPendingConfirmations: () => executor.cancelPendingConfirmations(),
+        onAbort: () => backgroundNotifier?.onAbort(),
         onInvalidResumeSession: opts.onInvalidResumeSession,
         // 插件引擎的工具卡片标题由它自己的 Agent 给出，Cindy 不猜测改名；但引擎若省略了 MCP
         // `tool_call_update` 的输出正文，从本机 MCP 桥回填 `tool_result_full`（如 PR 卡片令牌）。

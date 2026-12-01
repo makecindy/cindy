@@ -30,7 +30,10 @@ const {
   setModelVisibilitiesSpy,
   customDialogSpy,
   providerRefetch,
+  routingState,
 } = vi.hoisted(() => ({
+  // 智能路由的配置：默认还没读到(与没有 modelGroups 接口时一样)，个别用例改它。
+  routingState: { loaded: false, config: { routes: [] } as { routes: unknown[]; sourceRoutes?: unknown[] } },
   wizardSpy: vi.fn(),
   wizardPropsSpy: vi.fn(),
   providersState: { providers: [] as unknown[], order: [] as string[] },
@@ -144,8 +147,13 @@ vi.mock('@/components/settings/AddProviderWizard', () => ({
 // The share management sub-page is a boundary here: which provider it opens for and where its
 // 「返回」 lands are this page's state; the page itself has its own tests (ProviderShareManagePage.test.tsx).
 vi.mock('@/features/provider-share/ProviderShareManagePage', () => ({
-  ProviderShareManagePage: (props: { providerId: string; providerName: string; onBack: () => void }) =>
-    React.createElement('div', { 'data-testid': 'share-manage-stub', 'data-provider': props.providerId },
+  ProviderShareManagePage: (props: { providerId: string; providerName: string; deviceId?: string; deviceName?: string; onBack: () => void }) =>
+    React.createElement('div', {
+      'data-testid': 'share-manage-stub',
+      'data-provider': props.providerId,
+      ...(props.deviceId ? { 'data-device': props.deviceId } : {}),
+      ...(props.deviceName ? { 'data-device-name': props.deviceName } : {}),
+    },
       React.createElement('span', null, props.providerName),
       React.createElement('button', { type: 'button', onClick: props.onBack }, 'back to providers')),
 }));
@@ -165,6 +173,18 @@ vi.mock('@/components/settings/useProviderSubscriptionCard', () => ({
 vi.mock('@/components/settings/LlamaCppProviderDetail', () => ({ LlamaCppProviderDetail: () => null }));
 
 vi.mock('@/components/settings/OllamaProviderDetail', () => ({ OllamaProviderDetail: () => null }));
+
+// Other computers of this account; empty unless a test opts in (the real list needs device-link presence).
+const controllableDevices = vi.hoisted(() => ({ value: [] as Array<{ deviceId: string; name: string; platform: string | null }> }));
+vi.mock('@/features/model-groups/modelGroupsClient', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/features/model-groups/modelGroupsClient')>(),
+  useModelGroups: () => routingState,
+}));
+
+vi.mock('@/hooks/useControllableDevices', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/hooks/useControllableDevices')>(),
+  useControllableDevices: () => controllableDevices.value,
+}));
 
 function makeProvider(id: string, over?: Partial<ProviderView>): ProviderView {
   return {
@@ -204,6 +224,8 @@ function renderAt(search: string) {
 }
 
 beforeEach(() => {
+  routingState.loaded = false;
+  routingState.config = { routes: [] };
   providerRefetch.mockReset().mockResolvedValue(undefined);
   vi.mocked(useProviderSubscriptionCard).mockReset().mockReturnValue(null);
   confirmSpy.mockReset().mockResolvedValue(true);
@@ -1683,6 +1705,102 @@ it('lists a shared plugin provider under my shared providers instead of the ordi
   }
 });
 
+// 2026-11-27 user report: the Antigravity plugin on my other computer (XDMacS) was shared out, yet it
+// stayed at the top instead of under 「我分享的供应商」, and opening it offered no 「远程与分享」 management
+// entry. unit/jsdom: real ProvidersSection; the other computer answers through device-link / remote-manage
+// stand-ins. Minimal failing input: one computer offering only a shared engine; verifies rail grouping,
+// remote share management navigation and return, and returning to the ordinary list once nobody uses the share.
+it('lists my other computer’s shared plugin provider under my shared providers and opens its remote share management', async () => {
+  resetProviderShareStoreForTests();
+  resetPluginEnginesStoreForTests();
+  providersState.providers = [makeProvider('anthropic', { name: 'Anthropic', connected: true })];
+  controllableDevices.value = [{ deviceId: 'mac-b', name: 'XDMacS', platform: 'darwin' }];
+  const agy = {
+    key: 'agy-plugin:agy', providerId: 'acp-plugin:agy-plugin:agy', ghostId: 'agy-plugin', harnessId: 'agy', name: 'Antigravity',
+    availability: { state: 'available' }, models: [{ id: 'm1', displayName: 'Model One' }],
+    permissionModes: [{ id: 'ask', displayName: 'Ask' }], defaultPermissionMode: 'ask',
+    remoteUse: { supported: true, enabled: true, shareSupported: true },
+  };
+  let remoteSharedIds = [agy.providerId];
+  const remoteManageCalls: unknown[] = [];
+  Object.assign(window.electronAPI, {
+    deviceLink: {
+      invoke: vi.fn(async (_deviceId: string, channel: string) => {
+        if (channel === 'maker:list-plugin-engines') return [agy];
+        throw new Error(`offline ${channel}`);
+      }),
+      onPresenceChanged: () => () => undefined,
+      onControlTargetChanged: () => () => undefined,
+      onStatusChanged: () => () => undefined,
+      onRemotePush: () => () => undefined,
+    },
+    providerShare: {
+      command: vi.fn(async (cmd: { action: string }) => {
+        if (cmd.action === 'received') return [];
+        if (cmd.action === 'shared-provider-ids') return { ready: true, providerIds: [] };
+        throw new Error(`unexpected ${cmd.action}`);
+      }),
+      onReceivedChanged: () => () => undefined,
+      onOwnedChanged: () => () => undefined,
+    },
+    providerGroup: {
+      command: vi.fn(async (cmd: { action: string; deviceId?: string; request?: { command?: { action: string } } }) => {
+        if (cmd.action === 'remote-manage' && cmd.deviceId === 'mac-b') {
+          remoteManageCalls.push(cmd);
+          if (cmd.request?.command?.action === 'shared-provider-ids') {
+            return { ready: true, providerIds: remoteSharedIds };
+          }
+        }
+        return {};
+      }),
+      onChanged: vi.fn(() => () => undefined),
+    },
+  });
+  Object.assign((window.electronAPI as unknown as { maker: Record<string, unknown> }).maker, {
+    listPluginEngines: vi.fn(async () => []),
+    onPluginEnginesChanged: vi.fn(() => () => undefined),
+    refreshPluginEngines: vi.fn(async () => undefined),
+  });
+  const rows = () => screen.queryAllByTestId('own-remote-plugin-engine-row');
+  try {
+    renderAt('?tab=providers');
+    const owned = await screen.findByTestId('provider-share-owned');
+    await waitFor(() => expect(within(owned).queryAllByTestId('own-remote-plugin-engine-row')
+      .map(row => row.getAttribute('data-listed-source'))).toEqual([`mac-b:${agy.providerId}`]));
+    expect(rows()).toHaveLength(1);
+
+    fireEvent.click(within(owned).getByTestId('own-remote-plugin-engine-row'));
+    const detail = await screen.findByTestId('own-remote-plugin-engine-detail');
+    expect(within(detail).getByText('XDMacS')).toBeTruthy();
+    fireEvent.click(within(detail).getByTestId('provider-share-entry'));
+
+    const sharePage = await screen.findByTestId('share-manage-stub');
+    expect(sharePage.getAttribute('data-provider')).toBe(agy.providerId);
+    expect(sharePage.getAttribute('data-device')).toBe('mac-b');
+    expect(sharePage.getAttribute('data-device-name')).toBe('XDMacS');
+    expect(within(sharePage).getByText('Antigravity')).toBeTruthy();
+    expect(remoteManageCalls).toContainEqual(expect.objectContaining({
+      action: 'remote-manage',
+      deviceId: 'mac-b',
+      request: expect.objectContaining({ action: 'manage-share', command: { action: 'shared-provider-ids' } }),
+    }));
+    fireEvent.click(within(sharePage).getByRole('button', { name: 'back to providers' }));
+    expect(screen.queryByTestId('share-manage-stub')).toBeNull();
+    expect(await screen.findByTestId('own-remote-plugin-engine-detail')).toBeTruthy();
+
+    // Nobody uses the share any more: the next read of that computer puts it back in the ordinary list.
+    remoteSharedIds = [];
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+    await waitFor(() => expect(screen.queryByTestId('provider-share-owned')).toBeNull());
+    expect(rows().map(row => row.getAttribute('data-listed-source'))).toEqual([`mac-b:${agy.providerId}`]);
+  } finally {
+    cleanup();
+    controllableDevices.value = [];
+    resetPluginEnginesStoreForTests();
+    resetProviderShareStoreForTests();
+  }
+});
+
 // 2026-11-27 用户要求：插件设置页的「在模型供应商里管理账号」要直接落到那个插件引擎的页面，而不是让用户自己去找。
 // unit/jsdom：真实的 ProvidersSection 与真实的引擎列表仓，引擎列表来自预加载接口的替身并晚于首帧返回。此前的深链
 // 用例只覆盖 connect／import／receivedShare，没有任何参数能选中插件引擎。
@@ -1761,5 +1879,50 @@ describe('ProvidersSection — pluginEngine=<key>', () => {
       cleanup();
       resetPluginEnginesStoreForTests();
     }
+  });
+});
+
+/**
+ * 2026-11-29 用户裁决：打开模型供应商页时，智能路由里有路由就默认选中智能路由。
+ * 真实入口：ProvidersSection 挂载 + 地址参数 + 智能路由配置。
+ * 失效后果：有路由时仍先落在某个供应商；或带着「连接某个供应商」之类的深链、在页面里已经点了别的，还被拉去智能路由；
+ * 或智能路由是空的也被拉过去。最小输入：一条按供应商合并的路由，分别配上深链、空配置与配置晚到前用户已点击。Tier: unit。
+ */
+describe('opening the providers page on Smart routing', () => {
+  const ROUTE = { id: 'auto:anthropic', name: 'Anthropic', strategy: 'expiring', auto: true, sources: [{ providerId: 'anthropic' }] };
+  function renderPage(search: string, onRoutingChange = vi.fn()) {
+    const view = render(<MemoryRouter initialEntries={[`/settings${search}`]}><ProvidersSection onRoutingChange={onRoutingChange} /></MemoryRouter>);
+    return { onRoutingChange, view };
+  }
+
+  it('opens on Smart routing when it has a route', async () => {
+    routingState.loaded = true;
+    routingState.config = { routes: [], sourceRoutes: [ROUTE] };
+    const { onRoutingChange } = renderPage('?tab=providers');
+    await waitFor(() => expect(onRoutingChange).toHaveBeenCalledWith(true));
+  });
+
+  it('stays on the providers when Smart routing is empty, only holds hidden routes, or the page was opened for a target', async () => {
+    routingState.loaded = true;
+    const hidden = renderPage('?tab=providers');
+    routingState.config = { routes: [], sourceRoutes: [{ ...ROUTE, hidden: true }] };
+    const onlyHidden = renderPage('?tab=providers');
+    routingState.config = { routes: [], sourceRoutes: [ROUTE] };
+    const targeted = renderPage('?tab=providers&connect=anthropic');
+    expect(await screen.findAllByTestId('provider-list-scroll')).toHaveLength(3);
+    await act(async () => { await Promise.resolve(); });
+    expect(hidden.onRoutingChange).not.toHaveBeenCalledWith(true);
+    expect(onlyHidden.onRoutingChange).not.toHaveBeenCalledWith(true);
+    expect(targeted.onRoutingChange).not.toHaveBeenCalledWith(true);
+  });
+
+  it('leaves the user where they are when they acted before the routes were read', async () => {
+    const { onRoutingChange, view } = renderPage('?tab=providers');
+    fireEvent.pointerDown(await screen.findByTestId('provider-list-scroll'));
+    routingState.loaded = true;
+    routingState.config = { routes: [], sourceRoutes: [ROUTE] };
+    view.rerender(<MemoryRouter initialEntries={['/settings?tab=providers']}><ProvidersSection onRoutingChange={onRoutingChange} /></MemoryRouter>);
+    await act(async () => { await Promise.resolve(); });
+    expect(onRoutingChange).not.toHaveBeenCalledWith(true);
   });
 });

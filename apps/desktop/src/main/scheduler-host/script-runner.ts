@@ -19,6 +19,7 @@ import { sessions } from '../localDb/schema';
 import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
 import { withPreRunHookDiagnosis, type DiagnosePreRunHookFailure } from './pre-run-hook-diagnosis';
 import { capAppend, killProcessTree } from './proc-util';
+import { skippedInvalidatedProjectFire } from './fireAdmissionCore';
 import type { SchedulerDrizzleDb } from './storage.desktop';
 import type { isManagedScheduledTarget, restoreScheduledTarget } from './restore-target.desktop';
 
@@ -108,6 +109,8 @@ export interface ScriptScheduleRunnerDeps {
   getDb?: () => SchedulerDrizzleDb;
   /** 检查脚本失败时识别「所属插件未安装或未启用」。 */
   diagnosePreRunHookFailure?: DiagnosePreRunHookFailure;
+  /** Node Host injects a per-fire environment without its service credentials. */
+  hookEnv?: () => NodeJS.ProcessEnv;
 }
 
 interface CompleteFrame {
@@ -246,13 +249,16 @@ export class ScriptScheduleRunner {
       if (retired) return retired;
     }
 
-    if (ctx.canDispatch?.() === false) return { sessionId: '', deferred: true };
+    if ((ctx.confirmDispatch && !await ctx.confirmDispatch()) || ctx.canDispatch?.() === false) {
+      return skippedInvalidatedProjectFire(schedule, ctx, '') ?? { sessionId: '', deferred: true };
+    }
     if (schedule.preRunHook?.command?.trim()) {
       const hook = await withPreRunHookDiagnosis(await executePreRunHook({
         command: schedule.preRunHook.command,
         timeoutMs: schedule.preRunHook.timeoutMs,
         cwd: schedule.workingDir,
         signal: ctx.signal,
+        env: this.deps.hookEnv?.(),
         stdinPayload: {
           event: 'schedule-pre-run',
           scheduleId: schedule.id,
@@ -311,7 +317,9 @@ export class ScriptScheduleRunner {
 
     // A hook or owner lookup may outlive the deadline. Once spawned, the script
     // remains free to finish; this gate only controls starting a new process.
-    if (ctx.canDispatch?.() === false) return { sessionId: '', deferred: true };
+    if ((ctx.confirmDispatch && !await ctx.confirmDispatch()) || ctx.canDispatch?.() === false) {
+      return skippedInvalidatedProjectFire(schedule, ctx, '') ?? { sessionId: '', deferred: true };
+    }
     const granted = new Set(config.capabilities);
     const startedAt = Date.now();
     let child: ChildProcess;

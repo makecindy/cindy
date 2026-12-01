@@ -29,6 +29,7 @@ import type {
   RsbWindowTabHandoff,
 } from '../../shared/rightSidebarWindow.js';
 import {
+  RSB_WINDOW_STATE_CHANGED_CHANNEL,
   RSB_WINDOW_LOCALE_CHANGED_CHANNEL,
   RSB_WINDOW_PRESENTATION_READY_CHANNEL,
   RSB_WINDOW_RENDERER_READY_CHANNEL,
@@ -36,6 +37,18 @@ import {
 } from '../../shared/rightSidebarWindow.js';
 import type { SupportedLocale } from '../../shared/locale.js';
 import type { RsbWindowSettings } from './settings-store.js';
+
+import { sendToLiveWindow } from '../sendToLiveWindow.js';
+
+export function broadcastRsbWindowState(windows: BrowserWindow[], state: Parameters<RsbWindowControllerDeps['broadcastState']>[0]): void {
+  for (const win of windows) {
+    try {
+      sendToLiveWindow(win, RSB_WINDOW_STATE_CHANGED_CHANNEL, state);
+    } catch {
+      // A closing window must not interrupt delivery to the remaining windows.
+    }
+  }
+}
 
 interface ControllerLogger {
   info(message: string, ...args: unknown[]): void;

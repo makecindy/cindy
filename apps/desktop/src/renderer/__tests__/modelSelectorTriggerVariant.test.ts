@@ -44,6 +44,8 @@ vi.mock('react-i18next', async (importOriginal) => ({
         'settings.providers.xd.title': 'Cindy AI',
         'newChat.modelSelector.trigger.placeholder': '选择模型',
         'newChat.modelSelector.trigger.loading': '正在读取模型…',
+        'newChat.modelSelector.preparation.preparing': '准备中…',
+        'newChat.modelSelector.preparation.failed': '切换失败',
         'newChat.modelSelector.trigger.unresolved': '模型信息暂不可用',
         'newChat.modelSelector.trigger.agent.claudeCode': 'Claude Code',
         'newChat.modelSelector.trigger.agent.codex': 'Codex',
@@ -359,8 +361,10 @@ interface VisibleModelFixture {
   codexCompatibilityWireProtocol?: 'openai-chat' | 'anthropic-messages';
 }
 
+type CatalogSelect = typeof import('@/lib/providerModels').selectVisibleModels;
 const visibleModelsRef = vi.hoisted(() => ({
   models: null as VisibleModelFixture[] | null,
+  selectFromCatalog: null as CatalogSelect | null,
 }));
 vi.mock('@/lib/providerModels', () => ({
   providerMonogram: (name: string) => name.slice(0, 1).toUpperCase(),
@@ -378,8 +382,10 @@ vi.mock('@/lib/providerModels', () => ({
       : (overrides[`${agent}:${providerId}:${model.id}`] ?? model.defaultEnabled !== false),
   resolveVisibleModelAgentKind: ({ agentKind }: { agentKind: 'claude-code' | 'codex' | null }) =>
     agentKind ?? 'claude-code',
-  selectVisibleModels: ({ agentKind }: { agentKind: 'claude-code' | 'codex' | null }) => {
+  selectVisibleModels: (options: Parameters<CatalogSelect>[0]) => {
+    if (visibleModelsRef.selectFromCatalog) return visibleModelsRef.selectFromCatalog(options);
     if (visibleModelsRef.models) return visibleModelsRef.models;
+    const { agentKind } = options;
     return [
       {
         id: 'claude-opus-4-8',
@@ -585,6 +591,45 @@ describe('resolveRemoteModelListStatus', () => {
 });
 
 describe('ModelSelector trigger variants', () => {
+  // Unit regression for #9453: the existing trigger tests do not opt into the local shortcut. A connected
+  // multi-effort model must render both controls, then hide the shortcut under route management.
+  // 2026-11-30: the shortcut opens the shared slider + speed menu (EffortQuickMenu), not a radio list.
+  it('only splits out the effort button for an unmanaged task', () => {
+    const props = {
+      remoteAgent: undefined,
+      modelId: 'claude-opus-4-8',
+      currentProviderId: 'anthropic',
+      effort: 'high' as const,
+      onModelChange: vi.fn(),
+      onEffortChange: vi.fn(),
+      vendorKey: 'cc' as const,
+      actualRoute: true,
+      useMorphPopover: true,
+      showEffortShortcut: true,
+    };
+    const effortButton = { name: /newChat.modelSelector.effortLabel/ };
+    const modelButton = { name: /Current: Opus 4\.8/ };
+    const { rerender } = render(React.createElement(ModelSelector, props));
+    expect(screen.getByRole('button', modelButton)).toBeTruthy();
+    // 这个文件里的 Popover 是常开的替身:只核对强度按钮带着「拉杆」这份内容;开合与 Esc 逐层关闭
+    // 由 ui:check 的 model-quick-config 场景在真实窗口里验证。
+    const menu = document.querySelector('[data-effort-quick-menu]') as HTMLElement;
+    expect(within(menu).getByRole('slider').getAttribute('aria-valuetext')).toBeTruthy();
+
+    const selection = { type: 'route' as const, id: 'managed' };
+    rerender(React.createElement(ModelSelector, {
+      ...props,
+      modelGroups: {
+        config: { routes: [] },
+        active: selection,
+        managedMeta: { selection, routeName: 'Managed route', autoSwitch: false },
+        onSelect: vi.fn(),
+      },
+    }));
+    expect(screen.getByRole('button', modelButton)).toBeTruthy();
+    expect(screen.queryByRole('button', effortButton)).toBeNull();
+  });
+
   it('keeps required model status tags as the fluid picker narrows', () => {
     expect(modelTagDensityForWidth(null)).toBe('full');
     // 320px pane 还要扣掉图标、effort、勾选和左右 padding；英文 Subscription
@@ -1421,9 +1466,17 @@ describe('ModelSelector trigger variants', () => {
       expect(trigger.title).not.toContain('previous-model');
       expect(trigger.title).toContain('Next message: Codex · GPT-6 Astra');
       expect(trigger.title.split('Next message:')[1]).not.toContain('快速');
-      expect(trigger.querySelector('[data-model-selection-pending]')).not.toBeNull();
+      // 2026-11-30 用户裁决:胶囊上写的就是下一条消息用的配置,待生效不再单独打标记;当前 / 下条的区分留在 title。
+      expect(trigger.querySelector('[data-model-selection-pending]')).toBeNull();
+      expect(trigger.textContent).not.toContain('下条消息');
       expect(Boolean(trigger.querySelector('[data-composer-engine-mark="codex"]'))).toBe(!ultra);
       expect(trigger.querySelector('.lucide-zap')).toBeNull();
+      // The real selector must distinguish failed/preparing targets from an
+      // applied route; current/next context remains available in both states.
+      view.rerender(React.createElement(ModelSelector, { ...props, selectionPreparation: 'preparing' }));
+      expect(screen.getByRole('status').textContent).toBe('准备中…');
+      view.rerender(React.createElement(ModelSelector, { ...props, selectionPreparation: 'failed' }));
+      expect(screen.getByRole('status').textContent).toBe('切换失败');
       view.rerender(React.createElement(ModelSelector, { ...props, agentIdentity: resolveModelSelectorAgentIdentity('codex', null) }));
       expect(screen.getByRole('button').title).not.toContain('Next message:');
       expect(screen.getByRole('button').querySelector('[data-model-selection-pending]')).toBeNull();
@@ -1469,6 +1522,53 @@ describe('ModelSelector trigger variants', () => {
       fireEvent.click(recovery);
       expect(navigate).toHaveBeenCalledOnce();
     } finally { providersRef.providers = providersRef.DEFAULT_PROVIDERS; }
+  });
+
+  // Unit: a Cindy AI task whose engine lost the model while its next send moves it to the engine the
+  // catalog names (docs/dev-rules/protocol-compatibility/model-access-silent-switch.md). The case above
+  // covers a source that really lacks the model; here sending works, yet the trigger was red and the
+  // panel offered 「管理来源」. A reopened task has no remembered label either, so the trigger read
+  // 「模型信息暂不可用」 instead of the model's name. The button must preview Codex only while
+  // the same Auto selection is pending a silent switch, and keep Pi without that preview.
+  // A different Pi provider can also expose the same model ID under a different display name.
+  it.each([false, true])('previews the target from the saved source (same ID on another source: %s)', async (duplicateId) => {
+    const { selectVisibleModels } = await vi.importActual<typeof import('@/lib/providerModels')>('@/lib/providerModels');
+    const target = {
+      id: 'xd', name: 'Cindy AI', connected: true, agents: ['pi', 'codex'], routing: { pi: {}, codex: {} },
+      models: { pi: [], codex: [{ id: 'auto', name: 'Auto', contextWindow: 400000, efforts: ['high'], defaultEffort: 'high', silentSwitch: true }] },
+    };
+    providersRef.providers = duplicateId ? [{
+      id: 'custom:private', name: 'Private', connected: true, agents: ['pi'], routing: { pi: {} },
+      models: { pi: [{ id: 'auto', name: 'Private Router', contextWindow: 400000, efforts: ['high'], defaultEffort: 'high' }] },
+    }, target] : [target];
+    visibleModelsRef.selectFromCatalog = selectVisibleModels;
+    const props = {
+      remoteAgent: undefined, modelId: 'auto', effort: 'high' as Effort, onModelChange: vi.fn(), onEffortChange: vi.fn(),
+      vendorKey: 'pi' as const, currentProviderId: 'xd', actualRoute: true, sourceDisconnected: true,
+      onProviderChange: vi.fn(), onNavigateToProviders: vi.fn(), onReconnectSource: vi.fn(), unifiedPanel: true,
+      engineMarkVendor: 'pi' as const,
+    };
+    try {
+      const view = render(React.createElement(ModelSelector, props));
+      expect(screen.getByRole('button', { name: /模型不可用/ })
+        .querySelector('[data-composer-engine-mark="pi"]')).not.toBeNull();
+      view.unmount();
+      render(React.createElement(ModelSelector, { ...props, silentSwitchTarget: 'codex' }));
+      const trigger = screen.getByRole('button', { name: /^Select model\. Next message: Codex · Auto$/ });
+      expect(trigger.querySelector('[data-composer-engine-mark="codex"]')).not.toBeNull();
+      expect(trigger.title).toMatch(/Current: Pi · Auto\s+Next message: Codex · Auto/);
+      expect(trigger.getAttribute('aria-label')).toContain('Next message: Codex · Auto');
+      expect(trigger.title).not.toContain('模型不可用');
+      expect(within(trigger).getByText('Auto')).toBeTruthy();
+      expect(trigger.textContent).not.toContain('模型不可用');
+      expect(trigger.textContent).not.toContain('模型信息暂不可用');
+      fireEvent.click(trigger);
+      await screen.findByRole('listbox', { name: '模型列表' });
+      expect(screen.queryByRole('button', { name: '管理来源' })).toBeNull();
+    } finally {
+      providersRef.providers = providersRef.DEFAULT_PROVIDERS;
+      visibleModelsRef.selectFromCatalog = null;
+    }
   });
 
   // Unit: the saved route is unchanged while its first account model read times out.

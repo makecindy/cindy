@@ -263,6 +263,8 @@ export interface RemoteHandleDeps {
   recordApproval(action: ExecutorAction): void;
   /** 用户停止或关闭时立即收起本机确认，不等远端 RPC 返回。 */
   cancelPendingConfirmations?(): void;
+  /** 用户主动停止当前回合时触发（用于抑制本轮之前启动的后台命令完成唤醒）。 */
+  onAbort?(): void;
   onInvalidResumeSession?: (expectedSdkSessionId: string) => Promise<boolean>;
   /** 读本机图片(随消息带给对方)。 */
   readImage?: (path: string) => Promise<Buffer>;
@@ -691,6 +693,7 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       abortRequested = true;
       activeTurn = false;
       deps.cancelPendingConfirmations?.();
+      deps.onAbort?.();
       await callIfLive('abort');
     },
     close: (opts?: AgentSessionTeardownOptions) => teardown('close', opts),

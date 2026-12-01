@@ -2,14 +2,33 @@ export default {
   name: 'model-speed',
   entry: './model-speed-fixture.tsx',
   viewport: { width: 360, height: 500 },
-  real: 'ModelConfigFlyout, SpeedIcon, speed menu, themes and translations',
+  real: 'ModelConfigFlyout, EffortQuickMenu (slider + speed row), SpeedIcon, themes and translations',
   notCovered: 'Account entitlement, live model requests, database persistence and native mobile controls',
   cases: {
     default: { about: 'GPT-6 Astra: catalog reasoning levels and Ultrafast speed' },
     sol: { about: 'GPT-6.1 Sol: catalog reasoning levels and Ultrafast speed' },
+    'third-party-speed': { about: '#13496: a supplier declaration leaves the Standard/Fast toggle available' },
     'remote-context': { about: '#9501: remote 1M is not replaced by local same-model 272K' },
   },
   async check(page, ui) {
+    // Speed is a labelled segmented row under the reasoning slider: Standard / Fast (/ Ultrafast).
+    const speedOption = async (mode) => page.getByRole('radiogroup', { name: await ui.t('newChat.modelSelector.speed.label'), exact: true })
+      .getByRole('radio', { name: await ui.t(`newChat.modelSelector.speed.${mode}`), exact: true });
+    const pick = async (mode) => {
+      const option = await speedOption(mode);
+      await option.click();
+      await page.waitForFunction((node) => node.getAttribute('aria-checked') === 'true', await option.elementHandle());
+    };
+    if (ui.case === 'third-party-speed') {
+      const standard = await speedOption('standard');
+      await standard.waitFor();
+      if (await standard.getAttribute('aria-checked') !== 'true') throw Error('Expected Standard initially');
+      if (await (await speedOption('ultrafast')).count() !== 0) throw Error('A Fast-only model must not offer Ultrafast');
+      await pick('fast');
+      await ui.capture('fast');
+      await pick('standard');
+      return;
+    }
     if (ui.case === 'remote-context') {
       const expected = await ui.t('newChat.modelSelector.meta.context', { value: '1M' });
       if (!(await page.locator('main').innerText()).includes(expected)) {
@@ -18,18 +37,11 @@ export default {
       await ui.capture('remote-context');
       return;
     }
-    const button = page.getByRole('button', { name: await ui.t('newChat.modelSelector.speed.label'), exact: true });
-    await button.click();
-    await page.getByRole('menuitemradio', { name: await ui.t('newChat.modelSelector.speed.ultrafast'), exact: true }).waitFor();
+    await (await speedOption('ultrafast')).waitFor();
     await ui.capture('speed-menu');
-    await page.getByRole('menuitemradio', { name: await ui.t('newChat.modelSelector.speed.standard'), exact: true }).click();
-    if (await button.getAttribute('title') !== await ui.t('newChat.modelSelector.speed.standard')) throw new Error('Standard selection was lost');
-    await button.click();
-    await page.getByRole('menuitemradio', { name: await ui.t('newChat.modelSelector.speed.fast'), exact: true }).click();
-    if (await button.getAttribute('title') !== await ui.t('newChat.modelSelector.speed.fast')) throw new Error('Fast selection was lost');
-    await button.click();
-    await page.getByRole('menuitemradio', { name: await ui.t('newChat.modelSelector.speed.ultrafast'), exact: true }).click();
-    if (await button.getAttribute('title') !== await ui.t('newChat.modelSelector.speed.ultrafast')) throw new Error('Ultrafast selection was lost');
+    await pick('standard');
+    await pick('fast');
+    await pick('ultrafast');
     const slider = page.getByRole('slider');
     await slider.focus();
     await slider.press('End');

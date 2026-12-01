@@ -1,7 +1,7 @@
 import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source';
-import { setMainLocale } from '../../i18n.desktop.js';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { captureAgentRequest, ownerChannelInputEvidence } from '../forwardedRequest.js';
+import { getResolvedMainLocale, setMainLocale } from '../../i18n.desktop.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { captureAgentRequest, ownerChannelInputEvidence, setForwardedRequestLocaleReader } from '../forwardedRequest.js';
 import { beginChannelToolScope, readChannelToolScope } from '../../im/shared/channelToolScope.js';
 import { formatForwardedRequest, matchesForwardedRequest, readForwardedRequestSource, verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
 import { restoreAutoReviewUserIntent } from '../autoReviewUserIntent.js';
@@ -10,6 +10,7 @@ import { restoreAutoReviewUserIntent } from '../autoReviewUserIntent.js';
 // Minimal failure: an Agent says 用户原话："publish" after the owner said "do not publish".
 // Exercise the production capture and projection, including pending input, legacy and restart boundaries.
 describe('host-owned forwarded request', () => {
+  beforeEach(() => setForwardedRequestLocaleReader(getResolvedMainLocale));
   afterEach(() => setMainLocale('en'));
   // Locale regression: host output previously stayed Chinese for every UI language.
   // unit: capture with the real host locale, then verify exact authored bytes and cross-locale receipt validation.

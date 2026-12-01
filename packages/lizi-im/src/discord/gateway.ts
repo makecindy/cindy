@@ -2,12 +2,14 @@ import {
   ChannelType,
   Client,
   DefaultRestOptions,
+  DefaultWebSocketManagerOptions,
   Events,
   GatewayIntentBits,
   MessageType,
   Partials,
+  SimpleShardingStrategy,
 } from 'discord.js';
-import type { ButtonInteraction, Message } from 'discord.js';
+import type { ButtonInteraction, Message, WebSocketFactory } from 'discord.js';
 
 import { defaultLogger } from '../logger.js';
 import type { IMStatus } from '../types.js';
@@ -15,8 +17,10 @@ import type { IMStatus } from '../types.js';
 const DEDUP_CAPACITY = 512;
 const log = defaultLogger('im:discord:gateway');
 
-const makeDiscordRequest: typeof DefaultRestOptions.makeRequest = async (url, init) => {
-  if (!(init.body instanceof FormData)) return DefaultRestOptions.makeRequest(url, init);
+type DiscordRestRequest = typeof DefaultRestOptions.makeRequest;
+
+const makeDiscordRequest = (request: DiscordRestRequest): DiscordRestRequest => async (url, init) => {
+  if (!(init.body instanceof FormData)) return request(url, init);
 
   // The SDK's native FormData crosses undici versions via the shared dispatcher
   // (#5520). Encode with its own realm and keep that encoder's exact boundary.
@@ -24,7 +28,7 @@ const makeDiscordRequest: typeof DefaultRestOptions.makeRequest = async (url, in
   const body = new Uint8Array(await response.arrayBuffer());
   const headers = new Headers(init.headers as HeadersInit);
   headers.set('Content-Type', response.headers.get('Content-Type')!);
-  return DefaultRestOptions.makeRequest(url, { ...init, body, headers: Object.fromEntries(headers) });
+  return request(url, { ...init, body, headers: Object.fromEntries(headers) });
 };
 
 export interface DiscordGatewayEvents {
@@ -43,8 +47,16 @@ export interface DiscordGateway {
   readonly botTag: string;
 }
 
-export function createDiscordGateway(ev: DiscordGatewayEvents): DiscordGateway {
-  return new DiscordJsGateway(ev);
+export interface DiscordGatewayOptions {
+  /** Override REST transport with the option to use the SDK's original request. */
+  makeRequest?: (...args: [...Parameters<DiscordRestRequest>, sdkRequest: DiscordRestRequest]) => ReturnType<DiscordRestRequest>;
+  createWebSocket?: (...args: [...Parameters<WebSocketFactory>, isCurrent: () => boolean]) => ReturnType<WebSocketFactory>;
+  /** A headless host can record the fixed event label without SDK error text. */
+  warn?: (label: string) => void;
+}
+
+export function createDiscordGateway(ev: DiscordGatewayEvents, options: DiscordGatewayOptions = {}): DiscordGateway {
+  return new DiscordJsGateway(ev, options);
 }
 
 /** 只接文字频道和已存在的文字 thread；语音 / 论坛 / 公告等频道类型一律不收。 */
@@ -114,7 +126,7 @@ class DiscordJsGateway implements DiscordGateway {
   #botTag = '';
   #dedup = createDedup(DEDUP_CAPACITY);
 
-  constructor(private readonly ev: DiscordGatewayEvents) {}
+  constructor(private readonly ev: DiscordGatewayEvents, private readonly options: DiscordGatewayOptions) {}
 
   get client(): Client | null {
     return this.#client;
@@ -133,7 +145,10 @@ class DiscordJsGateway implements DiscordGateway {
     if (this.#client?.isReady()) return;
 
     this.ev.onStatus({ kind: 'connecting' });
-    const client = new Client({
+    const createWebSocket = this.options.createWebSocket;
+    const makeRequest = this.options.makeRequest;
+    const sdkRequest: DiscordRestRequest = (url, init) => DefaultRestOptions.makeRequest(url, init);
+    const client: Client = new Client({
       // GuildMessages 是标准 intent（不要 MessageContent 特权 intent）：服务器里只有
       // @ 到机器人的消息才带正文，正好对应「@ 召唤」，其余消息不会被收集。
       intents: [
@@ -144,7 +159,17 @@ class DiscordJsGateway implements DiscordGateway {
       partials: [Partials.Channel],
       // 频道里是公共场合：模型或用户文本里的 @everyone / @here / 角色 / 用户都不得真的提醒别人。
       allowedMentions: { parse: [], repliedUser: false },
-      rest: { makeRequest: makeDiscordRequest },
+      rest: { makeRequest: makeDiscordRequest(makeRequest ? (url, init) => makeRequest(url, init, sdkRequest) : sdkRequest) },
+      ...(createWebSocket && { ws: {
+        buildStrategy: manager => {
+          // discord.js forwards buildStrategy but filters custom options before constructing its manager.
+          // WorkerShardingStrategy serializes its options and cannot transfer this function.
+          const strategy = DefaultWebSocketManagerOptions.buildStrategy(manager);
+          if (!(strategy instanceof SimpleShardingStrategy)) throw new Error('Discord Gateway socket factory requires SimpleShardingStrategy');
+          manager.options.createWebSocket = (url, options) => createWebSocket(url, options, () => this.#client === client);
+          return strategy;
+        },
+      } }),
     });
     this.#client = client;
     this.#dedup = createDedup(DEDUP_CAPACITY);
@@ -158,7 +183,6 @@ class DiscordJsGateway implements DiscordGateway {
           this.ev.onStatus(mapDiscordLoginErrorToStatus(error));
           this.#client = null;
         }
-        client.destroy();
         throw error;
       })
       .finally(() => {
@@ -178,7 +202,7 @@ class DiscordJsGateway implements DiscordGateway {
     this.#appId = '';
     this.#botTag = '';
     if (client) {
-      client.destroy();
+      await client.destroy();
     }
   }
 
@@ -249,7 +273,8 @@ class DiscordJsGateway implements DiscordGateway {
     if (this.#client !== client) return;
 
     try {
-      log.warn(`${label}: ${errorMessage(error)}`);
+      if (this.options.warn) this.options.warn(label);
+      else log.warn(`${label}: ${errorMessage(error)}`);
     } catch {
       // Logging should never make an EventEmitter error handler throw.
     }

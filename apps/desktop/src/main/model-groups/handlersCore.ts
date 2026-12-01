@@ -4,6 +4,7 @@
  */
 import {
   MODEL_GROUP_LIMITS,
+  modelGroupAccountId,
   modelGroupAgentDeviceId,
   modelGroupCandidateKey,
   modelGroupResolveResultForRemote,
@@ -27,22 +28,20 @@ import {
   projectModelGroupSessionBinding,
   readModelGroupSessionBinding,
   unbindModelGroupSession,
+  type ModelGroupSessionTarget,
+  type PendingModelGroupTarget,
 } from './sessionBindings.js';
-import { readModelGroupsConfig, readModelGroupsConfigForSelected, writeModelGroupsConfig } from './store.js';
-
-export interface ModelGroupHandlersSessionTarget {
-  agentKind?: string | null;
-  providerId?: string | null;
-  model?: string | null;
-  agentDeviceId?: string | null;
-}
+import { MODEL_GROUPS_KEPT_FIELDS, readModelGroupsConfig, readModelGroupsConfigForSelected, writeModelGroupsConfig } from './store.js';
 
 export interface ModelGroupHandlersPorts {
   runtime(): ModelGroupRuntime;
   isDeviceLink(): boolean;
   deviceLinkOrigin(): 'owner' | 'scoped' | undefined;
-  readSessionTarget(sessionId: string): Promise<ModelGroupHandlersSessionTarget | null>;
-  readPendingSessionTarget?(sessionId: string): ModelGroupHandlersSessionTarget | null;
+  readSessionTarget(sessionId: string): Promise<ModelGroupSessionTarget | null>;
+  readPendingSessionTarget?(sessionId: string): PendingModelGroupTarget | null;
+  markPendingModelGroupPick?(sessionId: string, pickedKey: string): void;
+  /** 绑定本机来源时固定到选中的账号槽位，并解除同供应商的旧电脑组二次选路。 */
+  pinLocalSource?(sessionId: string, route: { providerId: string; accountId?: string }): Promise<void> | void;
   routeNotePorts: ModelGroupRouteNotePorts;
 }
 
@@ -82,15 +81,18 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       const includeSourceRoutes = opts?.includeSourceRoutes === true;
       const getOptions: ModelGroupGetOptions = includeSourceRoutes ? { includeSourceRoutes: true } : {};
       // 远端旧控制端不要求 sourceRoutes，无需白等 2 秒远程目录读取；新控制端显式请求 includeSourceRoutes 时补齐。
-      await ports.runtime().refreshAutoModelGroupRoutes({ waitRemote: !remoteCaller || includeSourceRoutes });
-      return remoteCaller ? modelGroupsConfigForRemote(readModelGroupsConfig(), getOptions) : readModelGroupsConfig();
+      const runtime = ports.runtime();
+      await runtime.refreshAutoModelGroupRoutes({ waitRemote: !remoteCaller || includeSourceRoutes });
+      if (remoteCaller) return modelGroupsConfigForRemote(readModelGroupsConfig(), getOptions);
+      const autoModelPriorities = await runtime.autoModelPriorities();
+      const localConfig = readModelGroupsConfig();
+      return autoModelPriorities ? { ...localConfig, autoModelPriorities } : localConfig;
     },
 
     set(raw: unknown, assertLocal?: () => void) {
       assertLocalOnly(assertLocal);
       if (!raw || typeof raw !== 'object') throwIpcError('INVALID_PARAMS', 'model groups config must be an object');
-      const keep = (['sourceRoutes', 'hiddenAuto', 'autoStrategy', 'autoSwitchOff', 'autoSources', 'autoExceptions'] as const)
-        .filter((key) => !Object.hasOwn(raw, key));
+      const keep = MODEL_GROUPS_KEPT_FIELDS.filter((key) => !Object.hasOwn(raw, key));
       return writeModelGroupsConfig(normalizeModelGroupsConfig(raw), keep);
     },
 
@@ -110,21 +112,23 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       const sshHostId = typeof value.sshHostId === 'string' && value.sshHostId.trim() && value.sshHostId.trim().length <= 256
         ? value.sshHostId.trim()
         : undefined;
+      // 在 await 之前读：调用来源只在同步段里可靠。
+      const remote = ports.isDeviceLink();
       const request: ModelGroupResolveRequest = {
         selection,
         dryRun: value.dryRun === true,
         ...(value.cachedQuota === true ? { cachedQuota: true } : {}),
+        ...(value.passiveQuota === true ? { passiveQuota: true } : {}),
         ...(context ? { context: {
           ...(context.hasImages === true ? { hasImages: true } : {}),
           ...(typeof context.effort === 'string' && /^[a-z]{1,32}$/.test(context.effort) ? { effort: context.effort } : {}),
           ...(context.fastMode === true || context.fastMode === 'ultrafast' ? { fastMode: context.fastMode } : {}),
+          ...(context.taskEffort === true ? { taskEffort: true } : {}),
         } } : {}),
         ...(rawLocation ? { location: { agentDeviceId: locationId } } : {}),
         ...(value.remoteInvocableOnly === true ? { remoteInvocableOnly: true } : {}),
         ...(sshHostId ? { sshHostId } : {}),
       };
-      // 在 await 之前读：调用来源只在同步段里可靠。
-      const remote = ports.isDeviceLink();
       const result = await ports.runtime().resolver.resolve(request);
       return remote ? modelGroupResolveResultForRemote(result) : result;
     },
@@ -137,7 +141,7 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       return ports.runtime().resolver.commit(decisionId);
     },
 
-    bindSession(raw: unknown, assertLocal?: () => void) {
+    async bindSession(raw: unknown, assertLocal?: () => void) {
       assertCaller(assertLocal);
       const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
       const sessionId = sessionIdOf(value);
@@ -153,14 +157,24 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
       const agentDeviceId = route.agentDeviceId === undefined || route.agentDeviceId === null
         ? undefined
         : modelGroupAgentDeviceId(route.agentDeviceId);
+      const accountId = route.accountId === undefined || route.accountId === null
+        ? undefined
+        : (agentDeviceId ? null : modelGroupAccountId(route.accountId));
       if (!selection || (agentKind !== 'cc' && agentKind !== 'codex' && agentKind !== 'pi' && agentKind !== 'acp')
         || typeof providerId !== 'string' || !providerId || providerId.length > MODEL_GROUP_LIMITS.field
         || (agentKind === 'acp' && !pluginEngineKeyFromProviderId(providerId))
         || typeof model !== 'string' || !model || model.length > MODEL_GROUP_LIMITS.field
-        || agentDeviceId === null) {
+        || agentDeviceId === null || accountId === null) {
         throwIpcError('INVALID_PARAMS', 'model group selection and route are required');
       }
-      bindModelGroupSession(sessionId, selection, modelGroupCandidateKey({ agentKind, providerId, model, agentDeviceId }));
+      const pickedKey = modelGroupCandidateKey({ agentKind, providerId, model, agentDeviceId, accountId });
+      // taskEffort：新建时底栏调过推理强度(只改这一个任务)；没带时沿用原有标记(见 bindModelGroupSession)。
+      if (bindModelGroupSession(sessionId, selection, pickedKey, undefined, value.taskEffort === true ? { taskEffort: true } : {})) {
+        ports.markPendingModelGroupPick?.(sessionId, pickedKey);
+      }
+      if (!agentDeviceId && ports.pinLocalSource) {
+        await ports.pinLocalSource(sessionId, { providerId, ...(accountId ? { accountId } : {}) });
+      }
     },
 
     unbindSession(raw: unknown, assertLocal?: () => void) {
@@ -189,7 +203,9 @@ export function createModelGroupHandlers(ports: ModelGroupHandlersPorts) {
     async switchOffer(raw: unknown, assertLocal?: () => void) {
       assertCaller(assertLocal);
       const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
-      return ports.runtime().readModelGroupRecoveryOffer(sessionIdOf(value));
+      // providerGroupExhausted：新版控制端附带的只读事实(append-only，旧主机忽略)，只会让提议更保守。
+      return ports.runtime().readModelGroupRecoveryOffer(sessionIdOf(value), undefined,
+        value.providerGroupExhausted === true ? { providerGroupExhausted: true } : undefined);
     },
 
     async routeNote(raw: unknown, assertLocal?: () => void) {
