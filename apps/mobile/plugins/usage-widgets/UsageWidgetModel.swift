@@ -3,11 +3,21 @@ import Foundation
 // Mirrors `UsageWidgetState` / `MobileUsageWidgetSnapshot` in the app (TypeScript). The app
 // writes it into the shared App Group; this extension only reads and renders.
 
+/// Recognize the existing provider ID without changing the saved account key.
+func widgetDisplayLogo(id: String, name: String, logo: String?, detailTitle: String? = nil) -> String? {
+  let options: String.CompareOptions = [.regularExpression, .caseInsensitive]
+  let knownId = id.range(of: #"(?:^|:)acp-plugin:(?:_root__|_ns__[a-z0-9-]+__)?(?:agy|agy-acp|agy-plugin|cindy-antigravity-acp|cindy-antigravity-plugin|antigravity):(?:agy|antigravity)(?:~[^:]+)?$"#, options: options) != nil
+  let legacy = [name, detailTitle].contains { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "antigravity" } &&
+    id.range(of: #"(?:^|:)acp-plugin:[^:]+:[^:~]+(?:~[^:]+)?$"#, options: options) != nil
+  return knownId || legacy ? "antigravity" : logo
+}
+
 struct WidgetSource: Decodable, Identifiable {
   let id: String
   let kind: String
   let name: String
   let logo: String?
+  var displayLogo: String? { widgetDisplayLogo(id: id, name: name, logo: logo, detailTitle: detail?.title) }
   let monogram: String
   let value: String?
   let unit: String?
@@ -57,7 +67,10 @@ struct WidgetDay: Decodable {
   /// Tokens per `WidgetUsage.models` entry, then everything else.
   var modelTokens: [Double]? = nil
 
-  var total: Double { money.reduce(0, +) }
+  var acpEstimate: Double? = nil
+  var acpMissingPrice: Bool? = nil
+  var hasMissingEstimate: Bool { acpMissingPrice ?? (acpEstimate == nil && tokens.count > 4 && tokens[4] > 0) }
+  var total: Double { money.reduce(0, +) + (acpEstimate ?? 0) }
   var totalTokens: Double { tokens.reduce(0, +) }
 }
 
@@ -177,8 +190,7 @@ enum WidgetState: Decodable {
   private static func matching(_ keys: [String], in sources: [WidgetSource]) -> [WidgetSource] {
     var found: [WidgetSource] = []
     for key in keys.map(AccountKey.init(encoded:)) {
-      let source = sources.first(where: { $0.id == key.id && $0.logo == key.logo && $0.name == key.name })
-        ?? sources.first(where: { $0.logo == key.logo && $0.name == key.name })
+      let source = key.match(in: sources)
       if let source, !found.contains(where: { $0.id == source.id }) { found.append(source) }
     }
     return found
@@ -208,6 +220,11 @@ struct AccountKey {
   }
 
   var encoded: String { [id, logo ?? "", name].joined(separator: String(Self.separator)) }
+
+  func match(in sources: [WidgetSource]) -> WidgetSource? {
+    sources.first(where: { $0.id == id && $0.logo == logo && $0.name == name })
+      ?? sources.first(where: { $0.logo == logo && $0.name == name })
+  }
 }
 
 /// `UsageWidgetStore` in the app: every computer's latest state and the automatic choice.
@@ -264,6 +281,13 @@ struct WidgetFormat {
     var text = snapshot?.strings[key] ?? WidgetText.fallback(key, locale: locale)
     for (name, value) in values { text = text.replacingOccurrences(of: "{{\(name)}}", with: value) }
     return text
+  }
+
+  func referenceValue(_ value: Double, missing: Bool, hasQuote: Bool) -> String {
+    let formatted = value > 0 && value < 0.01 ? "<" + money(0.01) : money(value)
+    guard missing else { return formatted }
+    if value > 0 || hasQuote { return "\(formatted) · \(WidgetText.text("partialEstimate", locale: locale))" }
+    return WidgetText.text("estimateUnavailable", locale: locale)
   }
 
   func money(_ value: Double) -> String {
@@ -369,6 +393,7 @@ struct WidgetFormat {
 enum WidgetText {
   private static let table: [String: [String: String]] = [
     "zh-Hans": [
+      "estimateUnavailable": "暂无估值", "partialEstimate": "部分用量暂无估值",
       "quotaName": "订阅余量", "quotaDescription": "每个订阅还剩多少、什么时候回满。",
       "usageName": "每日用量", "usageDescription": "今天用了多少，和最近每天的走势。",
       "emptyTitle": "还没读到余量", "emptyBody": "打开 Cindy 连上一台电脑，这里就会显示每个订阅还剩多少、什么时候回满。",
@@ -378,6 +403,7 @@ enum WidgetText {
       "todayNone": "今天还没有用量", "resetsIn": "{{duration}}后重置", "other": "其他",
     ],
     "zh-Hant": [
+      "estimateUnavailable": "暫無估值", "partialEstimate": "部分用量暫無估值",
       "quotaName": "訂閱餘量", "quotaDescription": "每個訂閱還剩多少、什麼時候回滿。",
       "usageName": "每日用量", "usageDescription": "今天用了多少，和最近每天的走勢。",
       "emptyTitle": "還沒讀到餘量", "emptyBody": "打開 Cindy 連上一台電腦，這裡就會顯示每個訂閱還剩多少、什麼時候回滿。",
@@ -387,6 +413,7 @@ enum WidgetText {
       "todayNone": "今天還沒有用量", "resetsIn": "{{duration}}後重置", "other": "其他",
     ],
     "ja": [
+      "estimateUnavailable": "推定額なし", "partialEstimate": "一部の利用量は未推定",
       "quotaName": "サブスクの残り", "quotaDescription": "各サブスクリプションの残りと、いつ満タンに戻るか。",
       "usageName": "毎日の使用量", "usageDescription": "今日の使用量と、最近の日ごとの推移。",
       "emptyTitle": "残りをまだ取得できていません", "emptyBody": "Cindy を開いてコンピュータに接続すると、各サブスクリプションの残りがここに表示されます。",
@@ -404,6 +431,7 @@ enum WidgetText {
       "durationShort.hours": "{{h}}時間", "durationShort.minutes": "{{m}}分",
     ],
     "ko": [
+      "estimateUnavailable": "추정액 없음", "partialEstimate": "일부 사용량 추정 불가",
       "quotaName": "구독 남은 양", "quotaDescription": "구독마다 얼마나 남았는지, 언제 다시 채워지는지.",
       "usageName": "일일 사용량", "usageDescription": "오늘 사용량과 최근 며칠의 추이.",
       "emptyTitle": "아직 남은 양을 읽지 못했어요", "emptyBody": "Cindy를 열고 컴퓨터에 연결하면 구독마다 얼마나 남았는지 여기에 표시돼요.",
@@ -421,6 +449,7 @@ enum WidgetText {
       "durationShort.hours": "{{h}}시간", "durationShort.minutes": "{{m}}분",
     ],
     "de": [
+      "estimateUnavailable": "Keine Schätzung", "partialEstimate": "Teilweise ohne Schätzung",
       "quotaName": "Abo-Kontingent",
       "quotaDescription": "Wie viel jedes Abo noch hat und wann es sich wieder auffüllt.",
       "usageName": "Tägliche Nutzung",
@@ -460,6 +489,7 @@ enum WidgetText {
       "durationShort.minutes": "{{m}} Min.",
     ],
     "es": [
+      "estimateUnavailable": "Sin estimación", "partialEstimate": "Parte del uso sin estimar",
       "quotaName": "Cuota de suscripciones",
       "quotaDescription": "Cuánto le queda a cada suscripción y cuándo se recarga.",
       "usageName": "Uso diario",
@@ -499,6 +529,7 @@ enum WidgetText {
       "durationShort.minutes": "{{m}}m",
     ],
     "fr": [
+      "estimateUnavailable": "Estimation indisponible", "partialEstimate": "Utilisation partiellement estimée",
       "quotaName": "Quota des abonnements",
       "quotaDescription": "Ce qu'il reste à chaque abonnement et quand il se recharge.",
       "usageName": "Usage quotidien",
@@ -538,6 +569,7 @@ enum WidgetText {
       "durationShort.minutes": "{{m}} min",
     ],
     "pt-BR": [
+      "estimateUnavailable": "Sem estimativa", "partialEstimate": "Parte do uso sem estimativa",
       "quotaName": "Cota das assinaturas",
       "quotaDescription": "Quanto resta em cada assinatura e quando ela renova.",
       "usageName": "Uso diário",
@@ -577,6 +609,7 @@ enum WidgetText {
       "durationShort.minutes": "{{m}}m",
     ],
     "pt-PT": [
+      "estimateUnavailable": "Sem estimativa", "partialEstimate": "Parte da utilização sem estimativa",
       "quotaName": "Quota das subscrições",
       "quotaDescription": "Quanto resta em cada subscrição e quando volta a encher.",
       "usageName": "Utilização diária",
@@ -616,6 +649,7 @@ enum WidgetText {
       "durationShort.minutes": "{{m}}m",
     ],
     "en": [
+      "estimateUnavailable": "No estimate", "partialEstimate": "Some usage has no estimate",
       "quotaName": "Subscription quota", "quotaDescription": "What each subscription has left and when it refills.",
       "usageName": "Daily usage", "usageDescription": "Today's usage and the trend of recent days.",
       "emptyTitle": "No quota yet", "emptyBody": "Open Cindy and connect a computer to see what each subscription has left.",

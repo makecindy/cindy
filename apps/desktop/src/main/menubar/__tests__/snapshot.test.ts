@@ -60,6 +60,19 @@ function input(sources: MenubarSourceInput[], options: { locale?: SupportedLocal
 }
 
 describe('buildMenubarView', () => {
+  // Unit: selecting all devices must preserve the currency of local task rates, including the status item.
+  it('keeps a two-dollar local task in USD while the all-device overview displays CNY', () => {
+    const data = input([], { settings: { scope: 'all' } });
+    data.moneySymbol = '¥';
+    data.usage.scopes.local = { ...data.usage.scopes.local, currency: 'USD' };
+    data.usage.scopes.all = { ...data.usage.scopes.all, currency: 'CNY' };
+    data.tasks = [{ sessionId: 'one', title: 'Task', harness: 'codex', model: 'gpt', tokensToday: 10,
+      valueToday: 2, contextPercent: null, running: true, startedAtMs: NOW, lastActiveAtMs: NOW }];
+    const view = buildMenubarView(data);
+    expect(view).toMatchObject({ moneySymbol: '¥', taskMoneySymbol: '$', tasks: [{ value: 2 }] });
+    expect(view.statusTextByMode).toMatchObject({ task: '$2.00', today: '¥2.00' });
+  });
+
   // #10110, unit: two accounts on one peer must have distinct labels in both panel and
   // widget. Provider-only fixtures could not catch identical device labels or a task
   // action falsely promising to pick the displayed pool account.
@@ -68,14 +81,14 @@ describe('buildMenubarView', () => {
     const sources = [codex('alpha', 80, { pooled: true, device: peer }), codex('beta', 20, { pooled: true, device: peer }),
       codex('local', 40, { pooled: true, providerId: 'openai' })];
     const view = buildMenubarView(input(sources, { settings: { privacy: false } }));
-    expect(view.sources.map(source => source.name)).toEqual(expect.arrayContaining(['alpha', 'beta', 'local']));
+    expect(view.sources.map(source => source.name)).toEqual(expect.arrayContaining(['alpha · Same computer', 'beta · Same computer', 'local']));
     expect(view.details.local.action).toEqual({ kind: 'new-task', providerId: 'openai' });
     expect(view.details.local.actionLabel).not.toContain('local');
     expect(buildUsageWidgetSnapshot(view, NOW, key => rawMainString(key, 'en'))?.sources.map(source => source.name))
-      .toEqual(expect.arrayContaining(['alpha', 'beta', 'local']));
+      .toEqual(expect.arrayContaining(['alpha · Same computer', 'beta · Same computer', 'local']));
     const privateView = buildMenubarView(input(sources, { settings: { privacy: true } }));
     expect(JSON.stringify(privateView)).not.toContain('alpha@example.com');
-    expect(privateView.sources.find(source => source.id === 'alpha')?.name).toBe('a•••a');
+    expect(privateView.sources.find(source => source.id === 'alpha')?.name).toBe('a•••a · Same computer');
   });
 
   // #10204 review / #10110, unit: different handles were covered above, but two
@@ -216,21 +229,35 @@ describe('buildMenubarView', () => {
     expect(detail.facts).toContainEqual(expect.objectContaining({ label: 'Usage limit resets', value: '2 resets' }));
   });
 
-  it('names an account on another computer by that computer and does not start a task on it', () => {
+  it('names an account on another computer by its name there plus that computer and does not start a task on it', () => {
     const remote = codex('alpha', 30, {
       id: 'remote:dev-2:anthropic', account: null, device: { id: 'dev-2', name: 'Studio' },
     });
     const view = buildMenubarView(input([remote]));
-    expect(view.sources[0].name).toBe('Studio');
+    expect(view.sources[0].name).toBe('Codex · Studio');
     expect(view.manage[0].subtitle).toBe('Studio · Codex · Pro');
     expect(view.details[remote.id].action).toEqual({ kind: 'open-app' });
     expect(view.details[remote.id].facts).toContainEqual(expect.objectContaining({ label: 'Computer', value: 'Studio' }));
   });
 
-  it('names a signed-in account on another computer by that computer, not the handle', () => {
-    const remote = codex('alpha', 30, { id: 'remote:dev-2:openai', device: { id: 'dev-2', name: 'Studio' } });
-    const view = buildMenubarView(input([remote]));
-    expect(view.sources[0].name).toBe('Studio');
+  // Owner request 2026-11-29, unit: an account read from another computer showed only that
+  // computer's name, so several tubes from one computer were indistinguishable and lost the name
+  // shown there. Real entry: buildMenubarView. Minimal failing input: two signed-in accounts and
+  // one plugin-style brand-only source on the same peer. Tier: unit.
+  it('names signed-in accounts on another computer by their handle there plus that computer', () => {
+    const device = { id: 'dev-2', name: 'Studio' };
+    const sources = [
+      codex('alpha', 30, { id: 'remote:dev-2:openai', device }),
+      codex('beta', 40, { id: 'remote:dev-2:xai', device }),
+      codex('gamma', 50, { id: 'remote:dev-2:plugin', account: null, brand: 'Antigravity', device }),
+    ];
+    const view = buildMenubarView(input(sources, { settings: { privacy: false } }));
+    expect(view.sources.map(source => source.name).sort()).toEqual(['Antigravity · Studio', 'alpha · Studio', 'beta · Studio']);
+    expect(view.details['remote:dev-2:openai'].title).toBe('alpha · Studio');
+    expect(view.details['remote:dev-2:plugin'].title).toBe('Antigravity · Studio');
+    const privateView = buildMenubarView(input(sources, { settings: { privacy: true } }));
+    expect(privateView.sources.find(source => source.id === 'remote:dev-2:openai')?.name).toBe('a•••a · Studio');
+    expect(JSON.stringify(privateView)).not.toContain('alpha@example.com');
   });
 
   // Owner rule 2026-10-31: the reset time colors only when a long window will reset with quota
@@ -515,4 +542,110 @@ it.each(['ready', 'no-windows', 'label-only'])('hides sharer identity across the
   expect(JSON.stringify(hidden)).not.toContain('Private sharer');
   // Projection must not overwrite the received name or lose it when privacy is turned off.
   expect(buildMenubarView(input([source]))).toEqual(visible);
+});
+
+// Unit: plugin engines may report custom percentage windows, currency balances, or both;
+// all forms must project cleanly into the menu bar panel, management rows, low-quota check,
+// and the shared mobile/desktop widget snapshot. Minimal failing input: balance-only plugin
+// falls through to fill=null and disappears from tubes/widgets.
+describe('plugin engine menubar and widget projection', () => {
+  it('renders custom window labels and balance facts for a plugin engine with windows + balance', () => {
+    const source: MenubarSubscriptionInput = {
+      kind: 'subscription',
+      id: 'acp-plugin:dsh:dsh',
+      providerId: 'acp-plugin:dsh:dsh',
+      family: 'plugin',
+      logoSvg: familyLogo('plugin'),
+      brand: 'DeepSeek Harness',
+      account: null,
+      plan: null,
+      windows: [
+        { kind: 'custom', label: 'Pro quota', usedPercent: 25, resetsAtMs: NOW + 2 * DAY, windowMinutes: 0 },
+        { kind: 'custom', label: 'Fast lane', usedPercent: 60, resetsAtMs: NOW + 3 * HOUR, windowMinutes: 0 },
+      ],
+      balances: [{ currency: 'CNY', amount: 42.5 }],
+      credits: null,
+      creditsUnlimited: false,
+      prepaidUsd: null,
+      updatedAtMs: NOW - 60_000,
+    };
+    const view = buildMenubarView(input([source]));
+    expect(view.sources[0]).toMatchObject({ id: source.id, name: 'DeepSeek Harness', value: '40', valueUnit: '%', fill: 0.4 });
+    expect(view.details[source.id]).toMatchObject({
+      title: 'DeepSeek Harness',
+      bigValue: '40',
+      bigUnit: '%',
+      action: { kind: 'new-task', providerId: source.providerId },
+    });
+    expect(view.details[source.id].legend.map((item) => item.label)).toEqual(['Pro quota 75%', 'Fast lane 40%']);
+    expect(view.details[source.id].facts).toContainEqual(expect.objectContaining({ value: '¥42.50' }));
+    const widget = buildUsageWidgetSnapshot(view, NOW, () => null);
+    expect(widget?.sources[0]).toMatchObject({ id: source.id, kind: 'subscription', name: 'DeepSeek Harness', monogram: 'D', value: '40', unit: '%', fill: 0.4 });
+  });
+
+  it('renders a balance-only plugin engine as a filled tube and keeps it in widgets and low-quota checks', () => {
+    const positive: MenubarSubscriptionInput = {
+      kind: 'subscription',
+      id: 'acp-plugin:gem:cli',
+      providerId: 'acp-plugin:gem:cli',
+      family: 'plugin',
+      logoSvg: familyLogo('plugin'),
+      brand: 'Gemini CLI',
+      account: null,
+      plan: null,
+      windows: [],
+      balances: [{ currency: 'USD', amount: 12.5 }],
+      credits: null,
+      creditsUnlimited: false,
+      prepaidUsd: null,
+      updatedAtMs: NOW - 60_000,
+    };
+    const view = buildMenubarView(input([positive]));
+    expect(view.sources[0]).toMatchObject({ id: positive.id, name: 'Gemini CLI', value: '$12.50', valueUnit: null, fill: 1, level: 'normal' });
+    expect(view.details[positive.id]).toMatchObject({ bigValue: '$12.50', bigUnit: null, rings: [{ fraction: 1, color: 'ink' }] });
+    expect(view.manage[0]).toMatchObject({ id: positive.id, value: '$12.50' });
+    expect(isLowOnEverything(input([positive]))).toBe(false);
+    const widget = buildUsageWidgetSnapshot(view, NOW, () => null);
+    expect(widget?.sources[0]).toMatchObject({ id: positive.id, kind: 'subscription', value: '$12.50', unit: null, fill: 1 });
+
+    const depleted: MenubarSubscriptionInput = { ...positive, balances: [{ currency: 'USD', amount: 0 }] };
+    const depletedView = buildMenubarView(input([depleted]));
+    expect(depletedView.sources[0]).toMatchObject({ value: '$0.00', fill: 0, level: 'error' });
+    expect(isLowOnEverything(input([depleted]))).toBe(true);
+  });
+
+  /* 测试价值：菜单栏 snapshot.ts 此前无条件用 source.account.split('@')[0] 覆盖订阅名称，用户无法改掉邮箱前缀。
+   * 真实入口：buildMenubarView -> buildUsageWidgetSnapshot（含隐私模式）。
+   * 可观察结果：自定义 label 替代邮箱前缀出现在柱体标题、顶部推荐句、管理列表、详情标题与桌面小组件，详情账号栏仍保留登录邮箱并在隐私模式下脱敏。
+   * 最小失败输入：account='pricky@gmail.com' 且 label='主力订阅' 的订阅输入。tier：unit。 */
+  it('uses custom subscription labels instead of email prefixes and masks email-shaped labels in privacy mode', () => {
+    const named = codex('openai', 22, {
+      providerId: 'openai',
+      account: 'pricky@gmail.com',
+      label: '主力订阅',
+      providerName: '主力订阅',
+      pooled: true,
+    });
+    const view = buildMenubarView(input([named], { settings: { privacy: false } }));
+    expect(view.sources[0]?.name).toBe('主力订阅');
+    expect(view.headlinePrimary).toBe('主力订阅 has the most left.');
+    expect(view.manage[0]?.title).toBe('主力订阅');
+    expect(view.details.openai).toMatchObject({
+      title: '主力订阅',
+      actionLabel: 'Start a task with 主力订阅',
+    });
+    expect(view.details.openai.facts).toContainEqual(expect.objectContaining({ value: 'pricky@gmail.com' }));
+    expect(buildUsageWidgetSnapshot(view, NOW, () => null)?.sources[0]?.name).toBe('主力订阅');
+
+    const emailNamed = codex('openai', 22, {
+      providerId: 'openai',
+      account: 'pricky@gmail.com',
+      label: 'work@corp.example',
+      providerName: 'work@corp.example',
+    });
+    const privateView = buildMenubarView(input([emailNamed], { settings: { privacy: true } }));
+    expect(JSON.stringify(privateView)).not.toContain('pricky@gmail.com');
+    expect(JSON.stringify(privateView)).not.toContain('work@corp.example');
+    expect(privateView.sources[0]?.name).toBe('w•••k@corp.example');
+  });
 });

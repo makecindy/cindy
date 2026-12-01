@@ -3,12 +3,13 @@
  * Existing delegated-access tests cover permissions, not query counts/cooldown/scope scheduling.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ProviderShareScopeChangedError } from '@cindy/device-link';
 import { createProviderShareDelegationChecks, startProviderShareDelegationRechecks,
   type DelegationCheckResult } from '../providerShareDelegationChecks';
 import { checkProviderShareDelegation, clearProviderShareDelegationChecks,
   grantProviderShareDelegation, revokeProviderShareDelegation } from '../providerShareApi';
 
-const api = vi.hoisted(() => ({ scope: 'account-a', endpoint: 'https://api.example.invalid', fetch: vi.fn() }));
+const api = vi.hoisted(() => ({ scope: 'account-a', endpoint: 'https://api.example.invalid', fetch: vi.fn(), linkedGrant: vi.fn() }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => api.scope,
   isAppSessionBoundaryPending: () => false, getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: api.scope }) }));
 vi.mock('../../authManager.js', () => ({ getAuthState: () => ({ isAuthenticated: true }) }));
@@ -17,6 +18,9 @@ vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: api.fetch }
 vi.mock('../../utils/ipcValidate.js', () => ({ throwIpcError: (code: string) => { throw new Error(code); } }));
 vi.mock('../agentNetSharing.js', () => ({ agentNetProviderExecutorProof: () => null, checkAgentNetProviderExecutor: async () => null,
   grantAgentNetProviderExecutor: async () => null, revokeAgentNetProviderExecutor: async () => false }));
+vi.mock('../agentNetLinkedShares.js', () => ({ grantLinkedProviderShareExecutor: api.linkedGrant,
+  linkedProviderShareExecutorProof: () => null, revokeLinkedProviderShareExecutor: async () => false,
+  waitLinkedProviderShareExecutorProof: async () => null }));
 
 const input = { shareId: 'share', memberId: 'member', guestDeviceId: 'guest', executorDeviceId: 'executor' };
 const approved = { active: true, ownerDeviceId: 'owner', generation: 'generation-1', expiresAt: 1_800_000 };
@@ -38,7 +42,8 @@ function harness() {
 let apiTestEpoch = 0;
 beforeEach(() => {
   vi.useFakeTimers(); vi.setSystemTime(0);
-  api.scope = 'account-' + ++apiTestEpoch; api.endpoint = 'https://api.example.invalid'; api.fetch.mockReset();
+  api.scope = 'account-' + ++apiTestEpoch; api.endpoint = 'https://api.example.invalid';
+  api.fetch.mockReset(); api.linkedGrant.mockReset(); api.linkedGrant.mockResolvedValue(null);
 });
 afterEach(() => { clearProviderShareDelegationChecks(); vi.clearAllTimers(); vi.useRealTimers(); });
 
@@ -114,6 +119,64 @@ describe('authenticated delegation API', () => {
     await first;
     await expect(checkProviderShareDelegation({ ...input, guestDeviceId: 'other' })).rejects.toThrow();
     expect(api.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  // Unit / real grantProviderShareDelegation entry, synthetic Agent-Net & V1 HTTP.
+  // Basis: docs/dev-rules/protocol-compatibility/agent-net-linked-provider-shares.md (mixed-mode fallback).
+  // Gap: transient /grants failure previously aborted allocation/renewal instead of falling back to V1.
+  it('falls back to V1 delegation on transient linked executor failure', async () => {
+    const generation = '11111111-1111-4111-8111-111111111111';
+    api.linkedGrant.mockRejectedValueOnce(new Error('AGENT_NET_GRANTS_TIMEOUT'));
+    api.fetch.mockResolvedValueOnce({ expiresAt: 1_800_000, generation });
+    const fallback = grantProviderShareDelegation(input, { linkedShareExecutor: true });
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(fallback).resolves.toEqual({ expiresAt: 1_800_000, generation });
+    expect(api.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['cancel', 'error'], ['cancel', 'unavailable'],
+    ['account', 'error'], ['account', 'unavailable'],
+    ['region', 'error'], ['region', 'unavailable'],
+  ] as const)('does not issue a V1 delegation after %s during an upgrade returning %s', async (change, outcome) => {
+    const controller = new AbortController();
+    api.linkedGrant.mockImplementationOnce(async () => {
+      if (change === 'cancel') controller.abort(new Error('cancelled'));
+      else if (change === 'account') api.scope = 'account-switched';
+      else api.endpoint = 'https://other-region.example.invalid';
+      if (outcome === 'error') throw new Error('network');
+      return null;
+    });
+    await expect(grantProviderShareDelegation(input, { linkedShareExecutor: true, signal: controller.signal }))
+      .rejects.toThrow(change === 'cancel' ? 'cancelled' : ProviderShareScopeChangedError);
+    expect(api.fetch).not.toHaveBeenCalled();
+  });
+
+  // Unit: verified idempotent delegation endpoints (grant, revoke, check) must opt into
+  // bounded transient 502/503/504 retry so single gateway blips do not abort allocation.
+  it('opts grant, revoke, and check into single transient gateway retry', async () => {
+    const generation = '11111111-1111-4111-8111-111111111111';
+    api.fetch.mockImplementation(async (path: string) => {
+      if (path.endsWith('/delegations/check')) return { active: true, ownerDeviceId: 'owner', expiresAt: 1_800_000, generation };
+      if (path.endsWith('/delegations/revoke')) return { ok: true };
+      return { expiresAt: 1_800_000, generation };
+    });
+    const all = Promise.all([
+      grantProviderShareDelegation(input),
+      revokeProviderShareDelegation({ ...input, generation }),
+      checkProviderShareDelegation(input, generation),
+    ]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await all;
+    expect(api.fetch).toHaveBeenCalledTimes(3);
+    expect(api.fetch.mock.calls.map(([path]) => path).sort()).toEqual([
+      '/api/device-link/provider-shares/delegations',
+      '/api/device-link/provider-shares/delegations/check',
+      '/api/device-link/provider-shares/delegations/revoke',
+    ]);
+    for (const [, opts] of api.fetch.mock.calls) {
+      expect(opts).toMatchObject({ transientGatewayRetries: 1 });
+    }
   });
 });
 
@@ -339,6 +402,37 @@ describe('provider-share delegation checks', () => {
     expect((await jobs).every(x => x.status === 'rejected')).toBe(true);
     expect(h.request).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  // Unit: consecutive 502/503/504 responses apply gentle queue spacing per scope so queued
+  // delegation backlogs do not hammer an unhealthy gateway, without poisoning 429 retryAt
+  // or slowing a switched account, and reset immediately on recovery.
+  it('applies gentle queue spacing on consecutive gateway 502/503/504 and resets on recovery', async () => {
+    const h = harness();
+    const calls: number[] = [];
+    h.request
+      .mockImplementationOnce(async () => { calls.push(Date.now()); throw Object.assign(new Error('bad gateway'), { statusCode: 502 }); })
+      .mockImplementationOnce(async () => { calls.push(Date.now()); throw Object.assign(new Error('service unavailable'), { statusCode: 503 }); })
+      .mockImplementationOnce(async () => { calls.push(Date.now()); throw Object.assign(new Error('gateway timeout'), { statusCode: 504 }); })
+      .mockImplementationOnce(async () => { calls.push(Date.now()); return approved; })
+      .mockImplementationOnce(async () => { calls.push(Date.now()); return approved; });
+
+    const outcomes = Promise.allSettled([
+      h.checks.check({ ...input, guestDeviceId: 'guest-1' }),
+      h.checks.check({ ...input, guestDeviceId: 'guest-2' }),
+      h.checks.check({ ...input, guestDeviceId: 'guest-3' }),
+      h.checks.check({ ...input, guestDeviceId: 'guest-4' }),
+      h.checks.check({ ...input, guestDeviceId: 'guest-5' }),
+    ]);
+
+    await vi.advanceTimersByTimeAsync(12_000);
+    const settled = await outcomes;
+    expect(settled.map(item => item.status)).toEqual(['rejected', 'rejected', 'rejected', 'fulfilled', 'fulfilled']);
+    // 1st fails (502) -> +1500ms; 2nd fails (503) -> +3000ms (t=4500);
+    // 3rd fails (504) -> +6000ms (t=10500); 4th succeeds -> normal +750ms (t=11250).
+    expect(calls).toEqual([0, 1_500, 4_500, 10_500, 11_250]);
+    expect(h.checks.retryAt()).toBe(0);
+    h.checks.clear();
   });
 });
 

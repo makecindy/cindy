@@ -1,3 +1,7 @@
+import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
+import { useFocusedCompanionWallpaper } from '@/theme/useFocusedCompanionWallpaper';
+import { companionWallpaperKey } from '@/theme/wallpaper';
+import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
@@ -35,6 +39,11 @@ export default function CompanionDirectMessages() {
   const deviceId = typeof params.deviceId === 'string' ? params.deviceId : '';
   const botId = typeof params.botId === 'string' ? params.botId : '';
   const threadId = typeof params.threadId === 'string' ? params.threadId : '';
+  const cloudHome = useCloudCompanionHome(Boolean(botId));
+  const isCloudBuddy = Boolean(
+    cloudHome.supported && cloudHome.actors.some((actor) => actor.kind === 'bot' && actor.externalId === botId),
+  );
+  useFocusedCompanionWallpaper(companionWallpaperKey(botId, deviceId, isCloudBuddy));
   const { t, i18n } = useTranslation();
   const router = useRouter();
   const { colors } = useTheme();
@@ -70,6 +79,7 @@ export default function CompanionDirectMessages() {
   const peer = thread ? participant(peerId, thread.botAId === peerId ? thread.botAName : thread.botBName) : null;
   const messages = Array.isArray(thread?.messages) ? thread.messages : [];
   return <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={styles.screen}>
+      <WallpaperBackdrop />
     <SimpleStackHeader scrollEdge title={viewer && peer ? `${viewer.name} ⇄ ${peer.name}` : t('devices.companions.messages')}
       onBack={() => goBackGuarded(router)} />
     <ScrollView {...simpleScrollInsetProps} contentContainerStyle={styles.content} testID="companion.directThread"

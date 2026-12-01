@@ -8,6 +8,7 @@ import {
   type GhostManifest,
   type InstalledGhost,
 } from '../../../shared/ghost.js';
+import { evaluateGhostInstallConsent } from '../../../shared/ghostInstallConsent.js';
 import {
   abortAllGhostInstallConsentPrompts,
   assertGhostInstallConsent,
@@ -15,6 +16,7 @@ import {
   confirmedAutoTools,
   confirmedCindyModelActions,
   confirmedHarnesses,
+  confirmedFileOpenerExtensions,
   confirmedTaskCapability,
   confirmedUiCapability,
   type GhostInstallConsentPrompt,
@@ -61,6 +63,24 @@ const userPrompt = (answer: boolean | Error) =>
 
 const reviewedDigest = 'a'.repeat(64);
 
+// Unit: an ordinary update must confirm inheritance, but the existing verified
+// server-default exemption must still install it without any new approval path.
+it('keeps existing install policies when Node environment inheritance is enabled', async () => {
+  const node = { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio' as const };
+  const previous = installed({ ...manifest(['api.weather.test']), node });
+  const next: GhostManifest = { ...previous.manifest, node: { ...node, inheritEnv: true } };
+  const prompt = vi.fn<GhostInstallConsentPrompt>(async () => true);
+  const decision = await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin: 'market' }, previous, next, reviewedDigest);
+  expect(decision.mode).toBe('confirmed');
+  expect(prompt.mock.calls[0][0].facts).toMatchObject({ kind: 'update',
+    added: [expect.objectContaining({ key: 'node:inherit-env' })] });
+  await expect(obtainGhostInstallConsent({ mode: 'automatic' }, previous, next, reviewedDigest))
+    .rejects.toSatisfy(isGhostInstallConsentRequiredError);
+  const exempt = await obtainGhostInstallConsent({ mode: 'exempt', reason: 'server-default-install' }, previous, next, reviewedDigest);
+  expect(exempt).toEqual({ mode: 'exempt', reason: 'server-default-install' });
+  expect(() => assertGhostInstallConsent(exempt, previous, next, reviewedDigest)).not.toThrow();
+});
+
 // Unit: no supplementary grant for the same installed version; actual updates
 // still show changed Host declarations through ordinary install/update consent.
 it('uses the installed Host declarations without re-confirming the same version', async () => {
@@ -74,6 +94,96 @@ it('uses the installed Host declarations without re-confirming the same version'
   const decision = await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin: 'local-file' }, old, next, reviewedDigest);
   expect(prompt).not.toHaveBeenCalled();
   expect(decision.mode).toBe('unprompted');
+});
+
+// Unit: the install preview uses real permission projection. Mixed declarations
+// catch silent omissions among the fixed risks and blanket warnings on read-only capabilities.
+it('shows only the fixed grants that allow serious actions in a mixed install', () => {
+  const next: GhostManifest = {
+    ...manifest(['api.weather.test']),
+    fs: true,
+    liveScreen: true,
+    node: { entry: 'worker.js', protocol: 'json-rpc-stdio', lifecycle: 'resident', entries: ['engine.js'] },
+    harnesses: [{ id: 'engine', name: 'Engine', protocol: 'acp', entry: 'engine.js' }],
+    browserExtension: {
+      protocol: 'cindy-browser-extension/3', extensionIds: ['a'.repeat(32)], pageControl: true,
+      nativeHost: { name: 'com.example.app', binary: 'native-host' },
+    },
+    agent: {
+      tasks: true, targets: true, background: true, companions: true,
+      hostTools: ['terminal', 'ssh', 'files', 'computer', 'browser', 'control', 'settings', 'scheduler', 'history', 'handoff'],
+    },
+    tools: [{ name: 'inspect', description: 'Inspect weather', approval: 'auto' }],
+    mail: true, mailReader: { tool: 'inspect', hosts: ['api.weather.test'], markRead: true },
+    subscribe: { topics: ['message', 'tool-execution'], hooks: [
+      'will-start-task', 'will-start-turn', 'will-model-request', 'will-schedule-run', 'will-routine-run', 'will-user-message',
+      'will-assistant-message', 'will-tool-call', 'did-tool-result',
+    ] },
+    systemPrompt: [{ id: 'style', scope: 'selected-task', order: 1, text: 'Keep headings short.' }],
+  };
+  expect(evaluateGhostInstallConsent(null, next)?.risks?.map(risk => risk.permission.key).sort()).toEqual([
+    'agent:host-tools:browser', 'agent:host-tools:computer', 'agent:host-tools:control', 'agent:host-tools:files',
+    'agent:host-tools:scheduler', 'agent:host-tools:settings', 'agent:host-tools:ssh', 'agent:host-tools:terminal',
+    'browser-extension', 'browser-native-host:com.example.app', 'harnesses', 'node:execute', 'node:resident',
+  ]);
+});
+
+// Unit: plugin-owned task creation has a write-capable permission override even without target dispatch.
+it('warns about plugin-selected full access on task creation when the host has no plugin task settings', () => {
+  const next: GhostManifest = { ...manifest(['api.weather.test']), agent: { tasks: true }, showTaskPreferences: false };
+  expect(evaluateGhostInstallConsent(null, next)?.risks).toMatchObject([
+    { permission: { key: 'agent:tasks' }, consequence: 'unrestrictedTasks' },
+  ]);
+  expect(evaluateGhostInstallConsent(null, { ...next, showTaskPreferences: true })?.risks ?? []).toEqual([]);
+});
+
+it('includes verified UI presentation only in the confirmation request', async () => {
+  const next: GhostManifest = { ...manifest(['api.weather.test']), description: 'Insert saved prompts into a draft.', mcpApps: {
+    ui: { resources: [{ uri: 'ui://append', file: 'append.html' }], tools: {} },
+    host: { views: [{ id: 'append', title: 'Append', resourceUri: 'ui://append', scope: 'task' }],
+      contributions: [{ id: 'append', title: 'Append', position: 'composer.header', composerAction: 'inline', view: 'append' }],
+      capabilities: ['draft'] },
+  } };
+  const prompt = vi.fn<GhostInstallConsentPrompt>(async () => true);
+  const decision = await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin: 'local-file' }, null, next, reviewedDigest);
+  expect(prompt.mock.calls[0][0].facts.summary).toBe('Insert saved prompts into a draft.');
+  expect(prompt.mock.calls[0][0].facts.uiPresentation?.next).toEqual({
+    conversationPage: false, inlineButtons: [{ id: 'append', position: 'composer.header' }], backingViews: ['append'],
+  });
+  expect(() => assertGhostInstallConsent(decision, null, next, reviewedDigest)).not.toThrow();
+});
+
+it('describes the new version and distinguishes retained risk from new grants', async () => {
+  const node = { entry: 'worker.js', protocol: 'json-rpc-stdio' as const };
+  const before: GhostManifest = { ...manifest(['api.weather.test']), fs: true, node };
+  const next: GhostManifest = { ...before, version: '2.0.0', releaseNotes: 'Starts the helper in the background.',
+    node: { ...node, lifecycle: 'resident' } };
+  const prompt = vi.fn<GhostInstallConsentPrompt>(async () => true);
+  await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin: 'local-file' }, installed(before), next, reviewedDigest);
+  const facts = prompt.mock.calls[0][0].facts;
+  expect(facts.summary).toBe('Starts the helper in the background.');
+  expect(facts.risks).toMatchObject([
+    { permission: { key: 'node:resident' }, consequence: 'residentProgram' },
+    { permission: { key: 'node:execute' }, consequence: 'localProgram', retained: true },
+  ]);
+  expect(facts.kind === 'update' && facts.added.map(item => item.key)).toEqual(['node:resident']);
+});
+
+// Unit: adding a binding extends the consequence of an existing native grant.
+it('surfaces a newly shared credential with the native program warning on update', () => {
+  const before: GhostManifest = { ...manifest(['api.weather.test']), node: { entry: 'worker.js', protocol: 'json-rpc-stdio' } };
+  const next: GhostManifest = { ...before, version: '2.0.0', node: {
+    ...before.node!, secretBindings: [{ key: 'service_key', label: 'Service key', methods: ['render'] }],
+  } };
+  const facts = evaluateGhostInstallConsent(installed(before), next);
+  expect(facts?.risks).toEqual([
+    expect.objectContaining({
+      permission: expect.objectContaining({ key: 'node:execute' }),
+      consequence: 'localProgram',
+      credentialNames: ['Service key'],
+    }),
+  ]);
+  expect(facts?.risks?.[0]?.retained).toBeUndefined();
 });
 
 it('keeps unsupported Host UI capabilities inert while projecting installed resources', () => {
@@ -211,6 +321,27 @@ it('asks for task engines as their own permission and records only the engines t
   // An engine whose protocol this Host cannot run is kept as data and asks for nothing.
   const inactive = withNode([{ ...dsh, protocol: 'acp/2' }]);
   expect(confirmedHarnesses(await obtainGhostInstallConsent({ ...policy, prompt: userPrompt(true) }, null, inactive, reviewedDigest), null, inactive)).toEqual([]);
+});
+
+// Unit regression through the install/update consent entry point. An older
+// installation with a declaration but no grant must show the extensions.
+it('requires consent for previously unknown file opener declarations', async () => {
+  const next: GhostManifest = {
+    ...manifest(['example.com']),
+    node: { entry: 'worker.js', protocol: 'json-rpc-stdio' },
+    fileOpener: { extensions: ['.docx', '.xlsx'] },
+  };
+  const prompt = vi.fn<GhostInstallConsentPrompt>(async () => true);
+  const policy = { mode: 'prompt' as const, prompt, initiator: 'user' as const, origin: 'market' as const };
+  const legacy = installed(next);
+  const decision = await obtainGhostInstallConsent(policy, legacy, next, reviewedDigest);
+  expect(prompt.mock.calls[0][0].facts).toMatchObject({ kind: 'update',
+    added: [expect.objectContaining({ key: 'file-opener', detail: '.docx .xlsx' })] });
+  expect(confirmedFileOpenerExtensions(decision, legacy, next)).toEqual(['.docx', '.xlsx']);
+  const approved = { ...legacy, approvedFileOpenerExtensions: ['.docx', '.xlsx'] };
+  const narrowed = { ...next, fileOpener: { extensions: ['.docx'] } };
+  await expect(obtainGhostInstallConsent(policy, approved, narrowed, reviewedDigest))
+    .resolves.toEqual({ mode: 'unprompted' });
 });
 
 const replacedDigest = 'b'.repeat(64);

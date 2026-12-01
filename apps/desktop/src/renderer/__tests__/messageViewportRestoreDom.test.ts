@@ -1,13 +1,28 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { Provider as TooltipProvider } from '@radix-ui/react-tooltip';
 import ts from 'typescript';
+import { act, fireEvent } from '@testing-library/react';
 import { createElement, useLayoutEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
-import { describe, expect, it } from 'vitest';
-import { findRestorableViewportItemIdx, pickIntersectingChildAnchor, readViewportChildAnchorClientId, viewportRestoreNeedsMoreContent } from '../components/chat/MessageStream';
+import { MemoryRouter } from 'react-router-dom';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  MessageStream,
+  findRestorableViewportItemIdx,
+  pickIntersectingChildAnchor,
+  readViewportChildAnchorClientId,
+  resolveViewportRestoreMessage,
+  viewportRestoreNeedsMoreContent,
+  type RenderItem,
+} from '../components/chat/MessageStream';
+import { requestFollowLatest } from '../components/chat/autoFollowIntent';
 import { findRenderItemElement, measureRestoredScrollGeometry, viewportAnchorCorrection } from '../components/chat/messageViewportCompensation';
+import { ConfirmDialogProvider } from '../components/ui/confirm-dialog-provider';
+import { makerChatStore, type ChatMessage } from '../lib/makerChatStore';
+import { clearSessionScroll, readSessionScroll, resetSessionScrollToLatest, saveSessionScroll } from '../lib/sessionScrollStore';
 
 // Run the actual capture and positioning callbacks with a deterministic layout.
 // jsdom cannot lay out, so rectangles model a message moving into a work group.
@@ -16,17 +31,19 @@ const source = ts.createSourceFile('MessageStream.tsx', readFileSync(
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const component = source.statements.find((node): node is ts.FunctionDeclaration =>
   ts.isFunctionDeclaration(node) && node.name?.text === 'MessageStream')!;
-const names = ['measureViewportTop', 'scrollMessageToViewportTop'];
+const names = ['measureViewportTop', 'scrollMessageToViewportTop', 'applyRestore'];
 const statements = component.body!.statements.filter(node => ts.isVariableStatement(node) &&
   node.declarationList.declarations.some(d => names.includes(d.name.getText(source))));
 if (statements.length !== names.length) throw new Error('Viewport callbacks not found');
 const query = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'queryMessageElement')!;
 const code = ts.transpileModule([query, ...statements].map(node => node.getText(source)).join('\n') +
-  '\nreturn {capture:measureViewportTop,restore:scrollMessageToViewportTop};', {
+  '\nreturn {capture:measureViewportTop,restore:scrollMessageToViewportTop,restoreSnapshot:applyRestore};', {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
 
-function setup() {
+type ViewportSnapshot = Parameters<typeof resolveViewportRestoreMessage>[1];
+
+function setup(renderItems: RenderItem[] = []) {
   const container = document.createElement('div');
   const items = container.appendChild(document.createElement('div'));
   container.scrollTop = 100;
@@ -39,6 +56,10 @@ function setup() {
       bottom: y - container.scrollTop + height, height }) as DOMRect;
   };
   measure(row, 120);
+  Object.defineProperties(container, {
+    clientHeight: { value: 400 },
+    scrollHeight: { value: 2000 },
+  });
   const bindings = {
     useCallback: (callback: unknown) => callback,
     messageViewportRef: { current: null }, scrollRef: { current: container }, itemsRef: { current: items },
@@ -47,9 +68,15 @@ function setup() {
     prevScrollHeightRef: { current: 0 }, prevScrollTopAtLoadRef: { current: 0 },
     beginProgrammaticScroll: () => 1, finishProgrammaticScroll: () => false,
     requestAnimationFrame: (callback: () => void) => { callback(); return 1; },
+    restoreSnapshotRef: { current: null as ViewportSnapshot | null },
+    visibleRenderItemsRef: { current: renderItems },
+    findRestorableViewportItemIdx, findRenderItemElement, resolveViewportRestoreMessage,
+    viewportRestoreNeedsMoreContent, windowCoversEndRef: { current: true },
+    restoreLoadRef: { current: 'idle' }, refreshViewportAnchor: () => {},
+    restoredScrollGeometryRef: { current: null }, measureRestoredScrollGeometry,
   };
   const callbacks = new Function(...Object.keys(bindings), code)(...Object.values(bindings));
-  return { container, row, measure, ...callbacks };
+  return { container, row, measure, snapshotRef: bindings.restoreSnapshotRef, ...callbacks };
 }
 
 describe('message viewport capture and restore across remount', () => {
@@ -90,6 +117,36 @@ describe('message viewport capture and restore across remount', () => {
     expect(view.restore(saved.messageClientId, saved.messageOffset)).toBe(true);
     expect(view.row.getBoundingClientRect().top).toBe(52);
   });
+
+  // Unit regression for #7594: the earlier DOM cases keep the same message.
+  // Two merged cards suffice: the old detail offset can exceed the new card's height.
+  it('restores to the remaining card when the removed card had open details', () => {
+    const groupKey = 'work-journal-old';
+    const view = setup([{
+      type: 'work_group', key: groupKey, teammateJournal: true, isStreaming: false,
+      children: [{
+        type: 'message', key: 'msg-kept', collapsedClientIds: ['old'],
+        message: { clientId: 'kept', role: 'assistant', content: '',
+          systemCardType: 'context-rebuild', systemCardData: { reason: 'idle-gap' } },
+      }],
+    }]);
+    view.row.dataset.renderItemKey = groupKey;
+    delete view.row.dataset.messageClientId;
+    const card = view.row.appendChild(document.createElement('div'));
+    card.dataset.messageClientId = 'old';
+    view.measure(view.row, 100, 600);
+    view.measure(card, 130, 500);
+    view.container.scrollTop = 530;
+    view.snapshotRef.current = view.capture();
+    expect(view.snapshotRef.current).toMatchObject({ messageClientId: 'old', messageOffset: 440 });
+
+    card.dataset.messageClientId = 'kept';
+    view.measure(view.row, 100, 90);
+    view.measure(card, 130, 34);
+    view.container.scrollTop = 0;
+    expect(view.restoreSnapshot()).toBe(true);
+    expect(card.getBoundingClientRect().top).toBe(view.container.getBoundingClientRect().top);
+  });
 });
 
 it('finishes a required forward-window expansion in the layout commit before paint', () => {
@@ -124,11 +181,11 @@ it('finishes a required forward-window expansion in the layout commit before pai
   }
   const root = createRoot(document.createElement('div'));
   try {
-    flushSync(() => root.render(createElement(Fixture)));
+    act(() => flushSync(() => root.render(createElement(Fixture))));
     expect(commits).toEqual([15, 55]);
     expect(restoreLoadRef.current).toBe('settled');
   } finally {
-    flushSync(() => root.unmount());
+    act(() => flushSync(() => root.unmount()));
   }
 });
 
@@ -148,7 +205,7 @@ it('bounds synchronous expansion rounds through thousands of non-rendering rows'
     restoreSnapshotRef: { current: { viewportTopKey: 'anchor', offset: 0 } },
     scrollRef: { current: container }, itemsRef: { current: { children: [row] } },
     visibleRenderItemsRef: { current: [{ key: 'anchor' }] },
-    findRestorableViewportItemIdx, findRenderItemElement, viewportAnchorCorrection,
+    findRestorableViewportItemIdx, findRenderItemElement, viewportAnchorCorrection, resolveViewportRestoreMessage,
     viewportRestoreNeedsMoreContent, windowCoversEndRef: coversEnd,
     restoreLoadRef: { current: 'idle' }, anchoredForwardItemsRef: count,
     restoredScrollGeometryRef: { current: null }, measureRestoredScrollGeometry,
@@ -164,4 +221,143 @@ it('bounds synchronous expansion rounds through thousands of non-rendering rows'
   expect(rounds).toBeLessThan(10);
   coversEnd.current = true;
   expect(restore()).toBe(true);
+});
+
+// Unit regression for PR #14171. The real MessageStream owns both the layout
+// cleanup and scroll effects, which the search navigation tests don't mount.
+// One mounted row is enough to save a stale anchor during a route change, and
+// one absent message is enough to defer a search focus or a history restore.
+// The assertions check the saved reading position and the actual viewport.
+// Single-file Vitest run: 13.54 s including 12.00 s of module collection on
+// the loaded host, with 181 ms spent executing all 10 tests.
+describe('MessageStream follow-latest lifecycle', () => {
+  const recent: ChatMessage = { clientId: 'recent', role: 'user', content: 'Latest message' };
+  const older: ChatMessage = { clientId: 'older', role: 'user', content: 'Earlier message' };
+
+  function mountStream(sessionId: string, focusMessageClientId?: string) {
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    const renderStream = (messages: ChatMessage[]) => {
+      const stream = createElement(MessageStream, {
+        sessionId, messages, focusMessageClientId, workingDir: '', historyLoaded: true,
+      });
+      root.render(createElement(MemoryRouter, null,
+        createElement(ConfirmDialogProvider, { children: createElement(TooltipProvider, null, stream) }),
+      ));
+    };
+    vi.stubGlobal('electronAPI', { onSelectionContextMenuAddToChat: () => () => {} });
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)' }));
+    vi.stubGlobal('CSS', { ...globalThis.CSS, escape: (id: string) => id });
+    let viewport: HTMLElement | null = null;
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.renderItemKey === 'msg-recent') return new DOMRect(0, -20, 600, 400);
+      if (this.dataset.renderItemKey === 'msg-older') {
+        return new DOMRect(0, 80 - (viewport?.scrollTop ?? 0), 600, 400);
+      }
+      return originalRect.call(this);
+    });
+    const dispose = () => {
+      act(() => root.unmount());
+      container.remove();
+      clearSessionScroll(sessionId);
+      geometry.mockRestore();
+      vi.unstubAllGlobals();
+    };
+    try {
+      act(() => renderStream([recent]));
+      const scrollContainer = container.querySelector<HTMLElement>('[data-scroll-container]')!;
+      viewport = scrollContainer;
+      const viewportHeight = 400;
+      const contentHeight = 2000;
+      let scrollTop = 0;
+      Object.defineProperties(scrollContainer, {
+        clientHeight: { value: viewportHeight },
+        scrollHeight: { value: contentHeight },
+        scrollTop: {
+          get: () => scrollTop,
+          set: (top: number) => { scrollTop = Math.max(0, Math.min(top, contentHeight - viewportHeight)); },
+        },
+        scrollTo: { value: ({ top }: { top: number }) => { scrollContainer.scrollTop = top; } },
+      });
+      scrollContainer.getBoundingClientRect = () => new DOMRect(0, 0, 600, 400);
+      return { root, viewport: scrollContainer, renderStream, dispose };
+    } catch (error) {
+      dispose();
+      throw error;
+    }
+  }
+
+  it.each([false, true])('saves the viewport on leave only for a consumed follow request (%s)', (consumeBeforeLeaving) => {
+    const sessionId = `follow-on-leave-${consumeBeforeLeaving}`;
+    const view = mountStream(sessionId);
+    try {
+      const openLatest = () => {
+        resetSessionScrollToLatest(sessionId);
+        requestFollowLatest(sessionId);
+      };
+      if (consumeBeforeLeaving) act(openLatest);
+      view.viewport.scrollTop = 100;
+      fireEvent.wheel(view.viewport, { deltaY: -100 });
+      act(() => flushSync(() => {
+        if (!consumeBeforeLeaving) openLatest();
+        view.root.render(null);
+      }));
+
+      expect(readSessionScroll(sessionId)).toMatchObject({
+        viewportTopKey: consumeBeforeLeaving ? 'msg-recent' : '',
+        isNearBottom: !consumeBeforeLeaving,
+      });
+    } finally {
+      view.dispose();
+    }
+  });
+
+  it('stays at the latest messages when an old search target arrives later', () => {
+    const sessionId = 'follow-after-missing-search-target';
+    const view = mountStream(sessionId, older.clientId);
+    try {
+      act(() => requestFollowLatest(sessionId));
+      act(() => view.renderStream([older, recent]));
+      act(() => view.root.render(null));
+
+      expect(readSessionScroll(sessionId)).toMatchObject({ isNearBottom: true });
+    } finally {
+      view.dispose();
+    }
+  });
+
+  it('stays at the latest messages when an old reading-position lookup finishes later', async () => {
+    const sessionId = 'follow-during-reading-position-lookup';
+    saveSessionScroll(sessionId, {
+      windowAnchorKey: null, viewportTopKey: 'msg-older',
+      restoreClientId: older.clientId, offset: 20, isNearBottom: false,
+    });
+    let finishLookup!: (row: ChatMessage | null) => void;
+    const lookup = vi.spyOn(makerChatStore, 'loadAroundMessageClientId').mockReturnValue(new Promise(resolve => {
+      finishLookup = resolve;
+    }));
+    const view = mountStream(sessionId);
+    try {
+      expect(lookup).toHaveBeenCalledWith(sessionId, older.clientId, { radius: 60 });
+      act(() => {
+        resetSessionScrollToLatest(sessionId);
+        requestFollowLatest(sessionId);
+      });
+      await act(async () => {
+        view.renderStream([older, recent]);
+        finishLookup(older);
+      });
+
+      expect(view.viewport.scrollTop).toBe(view.viewport.scrollHeight - view.viewport.clientHeight);
+    } finally {
+      view.dispose();
+      lookup.mockRestore();
+    }
+  });
 });

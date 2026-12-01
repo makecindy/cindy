@@ -6,6 +6,7 @@
  * handler 时拉起 Electron / runtime config 副作用。
  */
 
+import { captureScheduledBillingRecovery } from '../scheduler-host/billingHolds.js';
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
 import type { XaiSubscriptionUsageSnapshot } from '../../shared/xaiSubscriptionUsage.js';
 import { createHash } from 'node:crypto';
@@ -15,6 +16,7 @@ import { subscriptionAccountKind } from '../maker-host/subscription-account-auth
 import { setClaudeRateLimitInfoListener, type Maker } from '@cindy/maker-core';
 import { createLogger } from '../logger.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { cloudManagementProviderRegistry } from '../host-settings/managementCalls.js';
 import {
   readClaudeAccountUsageSnapshot,
   readClaudeAccountQuotaClear,
@@ -41,7 +43,7 @@ import {
 import { app, powerMonitor } from 'electron';
 import { requireAppCapability } from '../appCapabilities.js';
 import { emptyUsageHistoryPayload, readUsageHistory } from '../usage/usageHistory.js';
-import { readUsageDeviceRows } from '../usage/usageDeviceRows.js';
+import { createUsageTaskDeltaCache, readUsageDeviceRows } from '../usage/usageDeviceRows.js';
 import {
   configurePeerUsageSync,
   peerUsageCacheFilePath,
@@ -74,12 +76,24 @@ import { desktopCodexAuthAdapter } from '../maker-host/auth-adapters.js';
 import { hasClaudeNativeLogin } from '../maker-host/claude-native-auth.js';
 import { peekClaudeCliLoginStatus } from '../maker-host/claude-native-cli-status.js';
 import { readClaudeCliPlanUsage } from '../maker-host/claude-native-cli.desktop.js';
-import { observeSubscriptionAccountUsage, pooledCodexResetTarget, onSubscriptionAccountsChanged } from '../subscription-accounts/runtime.js';
+import {
+  codexPoolResetAccountGone,
+  codexResetProviderIdForAccount,
+  observeSubscriptionAccountUsage,
+  onSubscriptionAccountsChanged,
+  pooledCodexResetTarget,
+  refreshCodexSubscriptionAccountAfterReset,
+} from '../subscription-accounts/runtime.js';
 import { getGrokAccessToken, hasGrokOAuthLogin } from '../maker-host/grok-oauth-login.desktop.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
-import { CodexResetAutoUse, parseCodexResetAutoUse } from '../usage/codexResetAutoUse.js';
+import {
+  CodexResetAutoUse,
+  parseCodexResetAutoUse,
+  resolveCodexAutoUseAccountChangeAction,
+} from '../usage/codexResetAutoUse.js';
 import {
   detachedDefaultCodexHome,
+  readCodexWebUsageCredentials,
   readDefaultCodexHomeIdentity,
   withDetachedDefaultCodexHome,
 } from '../usage/codexDefaultAccountHome.js';
@@ -132,12 +146,18 @@ const claudeSubscriptionUsageReader = createClaudeSubscriptionUsageReader({
 });
 
 /**
- * Claude turn done 后的订阅余量刷新钩子 (register.ts 消费) —— fire-and-forget,
- * 节流 / 429 退避在 reader 内部。未连订阅时 no-op。
+ * Claude turn done / 面板轮询后的订阅余量刷新钩子 (register.ts / quota-overview 消费) ——
+ * fire-and-forget, 活跃度自适应节流 / 退避在 reader 内部。未连订阅时 no-op。
  */
-export function triggerClaudeSubscriptionUsageRefresh(providerId?: string): void {
-  if (providerId && providerId !== 'anthropic') { triggerSubscriptionAccountUsage(providerId); return; }
-  claudeSubscriptionUsageReader.triggerRefresh();
+export function triggerClaudeSubscriptionUsageRefresh(
+  providerId?: string,
+  options?: { source?: 'turn' | 'poll' | 'manual' },
+): void {
+  if (providerId && providerId !== 'anthropic') { triggerSubscriptionAccountUsage(providerId, options); return; }
+  const source = options?.source ?? 'turn';
+  claudeSubscriptionUsageReader.triggerRefresh(
+    source === 'manual' ? { manual: true } : { activity: source === 'turn' },
+  );
 }
 
 /**
@@ -165,6 +185,7 @@ async function readXaiCredentialsInfo(): Promise<{ accessToken: string } | null>
 }
 
 const xaiSubscriptionUsageReader = createXaiSubscriptionUsageReader({
+  captureBillingRecovery: () => captureScheduledBillingRecovery('xai'),
   readCredentials: readXaiCredentialsInfo,
   fetchSnapshot: (credentials) =>
     fetchXaiSubscriptionUsageSnapshot({
@@ -185,10 +206,16 @@ const xaiSubscriptionUsageReader = createXaiSubscriptionUsageReader({
   },
 });
 
-/** SuperGrok 周用量:turn-done 钩子,节流 / 退避 / 未登录 no-op 都在 reader 内。 */
-export function triggerXaiSubscriptionUsageRefresh(providerId?: string): void {
-  if (providerId && providerId !== 'xai') { triggerSubscriptionAccountUsage(providerId); return; }
-  xaiSubscriptionUsageReader.triggerRefresh();
+/** SuperGrok 周用量:turn-done / 面板轮询钩子,节流 / 退避 / 未登录 no-op 都在 reader 内。 */
+export function triggerXaiSubscriptionUsageRefresh(
+  providerId?: string,
+  options?: { source?: 'turn' | 'poll' | 'manual' },
+): void {
+  if (providerId && providerId !== 'xai') { triggerSubscriptionAccountUsage(providerId, options); return; }
+  const source = options?.source ?? 'turn';
+  xaiSubscriptionUsageReader.triggerRefresh(
+    source === 'manual' ? { manual: true } : { activity: source === 'turn' },
+  );
 }
 
 /**
@@ -229,26 +256,34 @@ function normalizeCodexResetProvider(providerId?: string): string | undefined {
 }
 let codexReadersOwner = '';
 const codexUsageReaders = new Map<string, ReturnType<typeof createCodexAccountUsageSnapshotReader>>();
-export function readCodexAccountUsageSnapshotWithWebRefresh(requestedProviderId?: string, options?: { fresh?: boolean }) {
+export function readCodexAccountUsageSnapshotWithWebRefresh(
+  requestedProviderId?: string,
+  options?: { fresh?: boolean; activity?: boolean; manual?: boolean },
+) {
   const providerId = normalizeCodexUsageProvider(requestedProviderId);
   const scope = activeOwnerScopeKey();
   if (scope !== codexReadersOwner) { codexUsageReaders.clear(); codexReadersOwner = scope; }
   const key = providerId ?? 'openai';
   const existing = codexUsageReaders.get(key);
   if (existing) return existing(options);
-const reader = createCodexAccountUsageSnapshotReader({
-  readAccessToken: () => scope === activeOwnerScopeKey() ? desktopCodexAuthAdapter.getAccessToken(providerId) : Promise.reject(new Error('Account scope changed')),
-  readAccountId: () => desktopCodexAuthAdapter.getAccountId(providerId),
-  fetchWebUsageSnapshot: fetchCodexWebUsageSnapshot,
-  recordSnapshot: (snapshot) => scope === activeOwnerScopeKey() ? recordCodexAccountUsageSnapshot(snapshot, providerId) : Promise.resolve(),
-  clearSnapshot: () => scope === activeOwnerScopeKey() ? clearCodexAccountUsageSnapshot(providerId) : Promise.resolve(),
-  readCachedSnapshot: () => scope === activeOwnerScopeKey() ? readCodexAccountUsageSnapshot(providerId) : Promise.resolve(null),
-  now: () => Date.now(),
-  isUnauthorizedError: (err) => err instanceof CodexWebUsageUnauthorizedError,
-  onRefreshError: (err) => {
-    log.warn('codex web usage refresh failed:', err instanceof Error ? err.message : String(err));
-  },
-});
+  const reader = createCodexAccountUsageSnapshotReader({
+    readCredentials: async () => {
+      const current = () => scope === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
+      if (!current()) throw new Error('Account scope changed');
+      const credentials = await readCodexWebUsageCredentials(providerId, desktopCodexAuthAdapter);
+      if (!current()) throw new Error('Account scope changed');
+      return credentials;
+    },
+    fetchWebUsageSnapshot: fetchCodexWebUsageSnapshot,
+    recordSnapshot: (snapshot) => scope === activeOwnerScopeKey() ? recordCodexAccountUsageSnapshot(snapshot, providerId) : Promise.resolve(),
+    clearSnapshot: () => scope === activeOwnerScopeKey() ? clearCodexAccountUsageSnapshot(providerId) : Promise.resolve(),
+    readCachedSnapshot: () => !isAppSessionBoundaryPending() && scope === activeOwnerScopeKey() ? readCodexAccountUsageSnapshot(providerId) : Promise.resolve(null),
+    now: () => Date.now(),
+    isUnauthorizedError: (err) => err instanceof CodexWebUsageUnauthorizedError,
+    onRefreshError: (err) => {
+      log.warn('codex web usage refresh failed:', err instanceof Error ? err.message : String(err));
+    },
+  });
 
   codexUsageReaders.set(key, reader);
   return reader(options);
@@ -256,12 +291,21 @@ const reader = createCodexAccountUsageSnapshotReader({
 
 /**
  * 触发 ChatGPT 订阅额度(wham/usage)后台刷新 —— 复用带 web-refresh 的 reader:拉到新快照即
- * recordSnapshot → 广播 usage:codex-account-changed(reader 内部 10s 节流 + in-flight 去重)。
- * 供 claude-code 框架下 `chatgpt/` bridge 轮结束后调用,让底部 chip 的 ChatGPT 额度实时更新
- * (bridge 轮不产生 codex account_usage 事件,需主动触发)。fire-and-forget。
+ * recordSnapshot → 广播 usage:codex-account-changed(reader 内部活跃度自适应节流 + in-flight 去重)。
+ * 供 claude-code / pi 订阅轮结束后调用 (`source: 'turn'`)，以及菜单栏/概览轮询 (`source: 'poll'`)。
+ * fire-and-forget。
  */
-export function triggerCodexAccountUsageRefresh(providerId?: string): void {
-  void readCodexAccountUsageSnapshotWithWebRefresh(providerId).catch(() => {
+export function triggerCodexAccountUsageRefresh(
+  providerId?: string,
+  options?: { source?: 'turn' | 'poll' | 'manual' },
+): void {
+  const source = options?.source ?? 'turn';
+  const readOptions = source === 'manual'
+    ? { manual: true }
+    : source === 'turn'
+      ? { activity: true }
+      : undefined;
+  void readCodexAccountUsageSnapshotWithWebRefresh(providerId, readOptions).catch(() => {
     /* best-effort: 失败保留上一次快照, 不影响 turn 收尾 */
   });
 }
@@ -353,19 +397,30 @@ export function registerMakerUsageIpc(maker: Maker): void {
   }
 
   // Account identity and automatic rules belong to the same owner and selected login as the read.
-  const readCodexRateLimits: CodexRateLimitsReader = async (providerId) => {
+  const readCodexRateLimits = async (providerId?: string, automatic = false): Promise<MobileCodexRateLimitsResult> => {
     const scope = activeOwnerScopeKey();
     const accountKey = await accountKeyFor(providerId);
     const service = getResetService(providerId);
-    const result = await service.read();
+    const result = await service.read(automatic);
     if (scope !== activeOwnerScopeKey()) throw new Error('PRECONDITION_FAILED: Account scope changed');
     if (accountKey !== await accountKeyFor(providerId)) throw new Error('ChatGPT account changed');
     return { ...result, providerId: providerId ?? 'openai', autoUse: codexResetAutoUseStore.read(providerId ?? 'openai', accountKey) };
   };
   codexRateLimitsReader = readCodexRateLimits;
 
+  const selfRefreshingProviders = new Map<string, number>();
+  const withSelfRefresh = async (providerId: string, fn: () => Promise<void>) => {
+    selfRefreshingProviders.set(providerId, (selfRefreshingProviders.get(providerId) ?? 0) + 1);
+    try {
+      await fn();
+    } finally {
+      const remaining = (selfRefreshingProviders.get(providerId) ?? 1) - 1;
+      if (remaining > 0) selfRefreshingProviders.set(providerId, remaining);
+      else selfRefreshingProviders.delete(providerId);
+    }
+  };
   const automatic = new CodexResetAutoUse({
-    scope: activeOwnerScopeKey, now: Date.now, read: readCodexRateLimits,
+    scope: activeOwnerScopeKey, now: Date.now, read: providerId => readCodexRateLimits(providerId, true),
     authorized: (providerId, snapshot) => {
       if (isAppSessionBoundaryPending() || !snapshot.autoUse?.accountKey) return false;
       const current = codexResetAutoUseStore.read(providerId, snapshot.autoUse.accountKey);
@@ -373,33 +428,86 @@ export function registerMakerUsageIpc(maker: Maker): void {
     },
     consume: (providerId, key, authorized) => getResetService(providerId).consume(key, authorized),
     record: (providerId, snapshot, at) => codexResetAutoUseStore.record(providerId, snapshot.autoUse!.accountKey, at),
-    refreshWeb: async (providerId) => {
-      const pooled = pooledCodexResetTarget(providerId);
-      if (pooled) await pooled.refresh();
-      else await readCodexAccountUsageSnapshotWithWebRefresh(providerId, { fresh: true });
+    refreshWeb: async (providerId, options) => {
+      await withSelfRefresh(providerId, async () => {
+        const pooled = pooledCodexResetTarget(providerId);
+        if (pooled) await pooled.refresh({ announceReset: options?.redeemed === true });
+        else await readCodexAccountUsageSnapshotWithWebRefresh(providerId, { fresh: true });
+      });
     },
     restored: async (providerId) => {
       for (const listener of resetRestoredListeners) await listener(providerId);
     },
-    warn: () => log.warn('Codex automatic reset check could not complete'),
+    warn: (info) => {
+      if (!info) {
+        log.warn('Codex automatic reset check could not complete');
+        return;
+      }
+      log.warn('Codex automatic reset check could not complete', {
+        providerKind: info.providerId.startsWith('openai-account:')
+          ? 'pooled'
+          : info.providerId === 'openai'
+            ? 'default'
+            : 'legacy',
+        stage: info.stage,
+        category: info.category,
+        failures: info.failures,
+        backoffMs: info.backoffMs,
+      });
+    },
   });
+  const checkProvider = (providerId: string) => {
+    if (isAppSessionBoundaryPending()) return;
+    // 已删除的订阅池账号(#12390):探针永远失败且不会自愈,按退避上限(15 分钟)持续产生
+    // 失败与告警。发现即清掉残留规则并退订,不再调度。
+    if (codexPoolResetAccountGone(providerId)) {
+      log.info('dropping stale Codex auto-reset rule for a deleted pool account', { providerId });
+      codexResetAutoUseStore.remove(providerId)
+        .then(() => automatic.resetFailureBackoff(providerId))
+        .catch(() => { /* 属主切换时 updateAtomic 会拒写;下一轮枚举自然再清。 */ });
+      return;
+    }
+    void automatic.check(providerId);
+  };
   const checkEnabled = () => {
     if (isAppSessionBoundaryPending()) return;
-    for (const providerId of codexResetAutoUseStore.providers()) void automatic.check(providerId);
+    for (const providerId of codexResetAutoUseStore.providers()) {
+      checkProvider(providerId);
+    }
   };
   // Checks run on the execution computer even with no renderer or remote phone connected.
   const timer = setInterval(checkEnabled, 60_000);
   timer.unref();
   const unobserve = observeUsageChanges(kind => { if (kind === 'codex') checkEnabled(); });
-  const unobservePool = onSubscriptionAccountsChanged((provider, resetAccountId) => {
-    if (provider === 'openai' && resetAccountId) checkEnabled();
+  const unobservePool = onSubscriptionAccountsChanged((provider, resetAccountId, change) => {
+    const action = resolveCodexAutoUseAccountChangeAction(
+      provider,
+      resetAccountId,
+      change,
+      codexResetProviderIdForAccount,
+    );
+    if (action.kind === 'ignore') return;
+    if (action.kind === 'reset-provider') {
+      if (selfRefreshingProviders.has(action.providerId)) return;
+      automatic.resetFailureBackoff(action.providerId);
+      if (codexResetAutoUseStore.providers().includes(action.providerId)) {
+        checkProvider(action.providerId);
+      }
+      return;
+    }
+    automatic.resetFailureBackoff();
   });
-  powerMonitor.on('resume', checkEnabled);
-  app.once('will-quit', () => { clearInterval(timer); unobserve(); unobservePool(); powerMonitor.removeListener('resume', checkEnabled); });
+  const onResume = () => {
+    automatic.resetFailureBackoff();
+    checkEnabled();
+  };
+  powerMonitor.on('resume', onResume);
+  app.once('will-quit', () => { clearInterval(timer); unobserve(); unobservePool(); powerMonitor.removeListener('resume', onResume); });
   checkEnabled();
 
+  const usageTaskDeltaCache = createUsageTaskDeltaCache();
   setSubscriptionAccountUsageBroadcaster(broadcastSubscriptionAccountUsage, clearXaiRateLimitSnapshot);
-  registerMakerUsageHandlers(createElectronIpcHandlerRegistry(), {
+  registerMakerUsageHandlers(cloudManagementProviderRegistry(createElectronIpcHandlerRegistry()), {
     readAgentTodayUsage,
     readCodexAccountUsageSnapshot: readCodexAccountUsageSnapshotWithWebRefresh,
     readCodexRateLimits,
@@ -410,6 +518,7 @@ export function registerMakerUsageIpc(maker: Maker): void {
       if (patch !== null) parseCodexResetAutoUse({ ...codexResetAutoUseStore.read(providerId, key).settings, ...patch });
       await codexResetAutoUseStore.write(providerId, key, patch as Partial<CodexResetAutoUseSettings> | null);
       if (scope !== activeOwnerScopeKey() || key !== await accountKeyFor(providerId)) throw new Error('PRECONDITION_FAILED: Account changed');
+      automatic.resetFailureBackoff(providerId);
       checkEnabled();
       return readCodexRateLimits(providerId);
     },
@@ -419,12 +528,13 @@ export function registerMakerUsageIpc(maker: Maker): void {
       const result = await getResetService(providerId).consume(key);
       if (scope !== activeOwnerScopeKey()) throw new Error('PRECONDITION_FAILED: Account scope changed');
       if (accountKey !== await accountKeyFor(providerId)) throw new Error('PRECONDITION_FAILED: ChatGPT account changed');
-      if (providerId && (result.outcome === 'reset' || result.outcome === 'alreadyRedeemed')) {
-        await pooledCodexResetTarget(providerId)?.refresh().catch(() => {
+      if (scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throw new Error('PRECONDITION_FAILED: Account scope changed');
+      if (result.outcome === 'reset' || result.outcome === 'alreadyRedeemed') {
+        // The completed redemption can return while the account pool re-reads its full quota.
+        void refreshCodexSubscriptionAccountAfterReset(providerId).catch(() => {
           log.warn('Codex account quota refresh after reset could not complete');
         });
       }
-      if (scope !== activeOwnerScopeKey()) throw new Error('PRECONDITION_FAILED: Account scope changed');
       return { ...result, providerId: providerId ?? 'openai',
         rateLimits: result.rateLimits ? { ...result.rateLimits, providerId: providerId ?? 'openai',
           autoUse: codexResetAutoUseStore.read(providerId ?? 'openai', accountKey) } : null };
@@ -453,6 +563,8 @@ export function registerMakerUsageIpc(maker: Maker): void {
             return new Set(ids.filter((id) => (access.get(id) ?? 'hidden') !== 'hidden'));
           },
           todayKey: () => localDayKey(),
+          taskDeltaCache: usageTaskDeltaCache,
+          scopeKey: activeOwnerScopeKey,
         },
         request,
       ),
@@ -475,11 +587,12 @@ export function registerMakerUsageIpc(maker: Maker): void {
 
   // 订阅会话的 CLI 在会话里上报 SDK rate_limit_event → 落库 + 广播(maker-core 只对本机
   // Claude 订阅会话转发)。事件晚于登出 / 断开到达时丢弃,不复活刚清掉的快照。
-  setClaudeRateLimitInfoListener((info, account) => {
-    if (account) { observeSubscriptionAccountUsage(account, info); return; }
+  setClaudeRateLimitInfoListener((info, account, longLivedTokenVersion) => {
+    if (account) { observeSubscriptionAccountUsage(account, info, { claudeTokenVersion: longLivedTokenVersion }); return; }
     if (!hasClaudeNativeLogin()) return;
     const snapshot = parseClaudeSdkRateLimitInfo(info, Date.now());
     if (!snapshot) return;
+    claudeSubscriptionUsageReader.markActivity();
     const fingerprint = currentClaudeAccountFingerprint();
     const subscriptionType = peekClaudeCliLoginStatus()?.subscriptionType;
     const planTier = peekClaudeCliLoginStatus()?.planTier;

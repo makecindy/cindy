@@ -1,5 +1,6 @@
 import { serializeModelRoutes } from '@cindy/maker-shared/model-route';
-import { normalizeBotModelChain } from '../../../shared/botModelChain.js';
+import { parseRemoteBotModelChain, type BotModelRoute } from '../../../shared/botModelChain.js';
+import type { ModelGroupsConfig } from '../../../shared/modelGroups.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { RemoteActionDescriptor, RemoteActionInvokeRequest, RemoteActionInvokeResponse, RemoteLocalizedText, RemoteResource } from '@cindy/device-link';
 import type { getBotRemoteSettingsSource } from './bots.js';
@@ -11,7 +12,7 @@ import { throwIpcError } from '../../utils/ipcValidate.js';
 type Settings = Awaited<ReturnType<typeof getBotRemoteSettingsSource>>;
 type Operation = 'profile' | 'models' | 'memory' | 'permissions' | 'restart' | 'delete' | 'resume';
 type Grant = { owner: string; controller: string; botId: string; version: number; revision: string; operation: Operation; expires: number };
-type BoundGrant = { owner: string; controller: string; ref: NonNullable<RemoteActionInvokeRequest['resourceRef']>; expires: number; check: () => Promise<void>; run: (request: RemoteActionInvokeRequest) => Promise<RemoteActionInvokeResponse> };
+type BoundGrant = { owner: string; controller: string; ref: NonNullable<RemoteActionInvokeRequest['resourceRef']>; expires: number; check: () => Promise<void>; run: (request: RemoteActionInvokeRequest, assertAccess: () => void) => Promise<RemoteActionInvokeResponse> };
 export interface BotRemoteSettingsDeps {
   owner(): string;
   assertOwner(owner: string): void;
@@ -20,6 +21,10 @@ export interface BotRemoteSettingsDeps {
   lifecycle(botId: string, operation: 'restart' | 'delete' | 'resume', confirmName: string | undefined, guard: () => Promise<void>): Promise<{ warnings?: string[] }>;
   skills(botId: string): Promise<Array<{ slug: string; name: string; description: string; updatedAt: string | number }>>;
   directHistory?(botId: string): Promise<string>;
+  /** This computer's model groups, offered in the model picker of the controller (model-groups.md §6.2). */
+  modelGroups?(): ModelGroupsConfig;
+  /** Fill a chosen group's saved model with its current pick before saving. */
+  fillModelGroups?(chain: BotModelRoute[]): Promise<BotModelRoute[]>;
   now?: () => number;
 }
 const text = (fallback: string, cn: string, tw: string, ja: string, ko: string, additionalTranslations: Record<string, string> = {}): RemoteLocalizedText =>
@@ -58,34 +63,27 @@ const settingsRevision = ({ source, ...settings }: Settings) => createHash('sha2
 ])).digest('hex');
 
 /** Bounded, expiring, owner/controller/version-bound opaque actions. No raw IPC or filesystem grants. */
-export function createBotRemoteSettingsResource(deps: BotRemoteSettingsDeps) {
-  const grants = new Map<string, Grant>();
+export function createBoundBotResourceActions(
+  deps: Pick<BotRemoteSettingsDeps, 'owner' | 'assertOwner' | 'now'>,
+  submitting = new Set<string>(),
+) {
   const now = deps.now ?? Date.now;
   const bound = new Map<string, BoundGrant>();
-  const submitting = new Set<string>();
   /** All module-specific actions use this same opaque admission boundary.
    * The fixed inner action ids are display semantics only, never public mutation authority. */
-  const bindResource = async (context: RemoteResourceHostContext, resource: RemoteResource,
-    readRevision: () => Promise<string>, run: (request: RemoteActionInvokeRequest) => Promise<RemoteActionInvokeResponse>) => {
+  const bind = (context: RemoteResourceHostContext, resource: RemoteResource,
+    check: BoundGrant['check'], run: BoundGrant['run']) => {
     const owner = deps.owner();
     deps.assertOwner(owner);
-    const revision = resource.revision;
-    if (await readRevision() !== revision) throwIpcError('PRECONDITION_FAILED', 'Resource changed while reading');
-    deps.assertOwner(owner);
-    const check = async () => {
-      deps.assertOwner(owner);
-      if (await readRevision() !== revision) throwIpcError('PRECONDITION_FAILED', 'Resource changed; refresh before retrying');
-      deps.assertOwner(owner);
-    };
     const ids: Record<string, string> = {};
     const actions = (resource.actions ?? []).map(action => {
       for (const [id, grant] of bound) if (grant.expires <= now()) bound.delete(id);
       while (bound.size >= 2048) bound.delete(bound.keys().next().value!);
       const id = randomUUID(); ids[action.id] = id;
       bound.set(id, { owner, controller: context.controllerDeviceId, ref: resource.ref, expires: now() + 15 * 60_000, check,
-        run: request => {
+        run: (request, assertAccess) => {
           if (action.disabled) throwIpcError('PRECONDITION_FAILED', 'Action unavailable');
-          return run({ ...request, actionId: action.id });
+          return run({ ...request, actionId: action.id }, assertAccess);
         } });
       return { ...action, id };
     });
@@ -94,6 +92,73 @@ export function createBotRemoteSettingsResource(deps: BotRemoteSettingsDeps) {
       return { ...block, data: { ...data, operationActions: ids,
         ...(typeof data.actionId === 'string' ? { actionId: ids[data.actionId] } : {}) } };
     }) };
+  };
+  const invoke = async (context: RemoteResourceHostContext, request: RemoteActionInvokeRequest, assertAccess = () => {}) => {
+    const external = bound.get(request.actionId);
+    if (!external) return;
+    if (external.expires <= now() || external.controller !== context.controllerDeviceId
+      || request.collectionId !== external.ref.collectionId || request.resourceRef?.collectionId !== external.ref.collectionId
+      || request.resourceRef?.kind !== external.ref.kind || request.resourceRef?.id !== external.ref.id)
+      throwIpcError('PRECONDITION_FAILED', 'Refresh before retrying');
+    deps.assertOwner(external.owner);
+    assertAccess();
+    const lock = `${external.owner}:${external.ref.collectionId}:${external.ref.id}`;
+    if (submitting.has(lock)) throwIpcError('PRECONDITION_FAILED', 'Resource is being updated');
+    submitting.add(lock);
+    try {
+      await external.check();
+      assertAccess();
+      if (bound.get(request.actionId) !== external || external.expires <= now()) throwIpcError('PRECONDITION_FAILED', 'Action already submitted or expired');
+      bound.delete(request.actionId);
+      const response = await external.run(request, assertAccess);
+      deps.assertOwner(external.owner);
+      assertAccess();
+      return response;
+    } finally { submitting.delete(lock); }
+  };
+  return { bind, invoke };
+}
+
+export function botDeleteAction(id: string) {
+  return { id, label: copy.delete, tone: 'destructive',
+    confirmation: { title: copy.delete, body: copy.deleteBody, confirmLabel: copy.delete },
+    fields: [{ id: 'confirmName', label: copy.name, kind: 'text', required: true }] } satisfies RemoteActionDescriptor;
+}
+
+// Keep the trusted receipt identity in this process. The response carries only
+// static copy and a collection refresh, so it can outlive the deleted resource.
+const botDeletionReceipts = new WeakMap<object, string>();
+
+export function botDeleteResponse(botId: string, cleanupPending: boolean): RemoteActionInvokeResponse {
+  const receipt: RemoteActionInvokeResponse = { effects: [
+    { kind: 'refresh-collection', collectionId: 'teammates' },
+    { kind: 'toast', message: cleanupPending ? copy.warning : copy.deleted },
+  ] };
+  botDeletionReceipts.set(receipt, botId);
+  return receipt;
+}
+
+export function isBotDeletionReceipt(response: unknown, botId: string): boolean {
+  return response !== null && typeof response === 'object' && botDeletionReceipts.get(response) === botId;
+}
+
+export function createBotRemoteSettingsResource(deps: BotRemoteSettingsDeps) {
+  const grants = new Map<string, Grant>();
+  const now = deps.now ?? Date.now;
+  const submitting = new Set<string>();
+  const bound = createBoundBotResourceActions(deps, submitting);
+  const bindResource = async (context: RemoteResourceHostContext, resource: RemoteResource,
+    readRevision: () => Promise<string>, run: (request: RemoteActionInvokeRequest) => Promise<RemoteActionInvokeResponse>) => {
+    const owner = deps.owner();
+    deps.assertOwner(owner);
+    const revision = resource.revision;
+    if (await readRevision() !== revision) throwIpcError('PRECONDITION_FAILED', 'Resource changed while reading');
+    deps.assertOwner(owner);
+    return bound.bind(context, resource, async () => {
+      deps.assertOwner(owner);
+      if (await readRevision() !== revision) throwIpcError('PRECONDITION_FAILED', 'Resource changed; refresh before retrying');
+      deps.assertOwner(owner);
+    }, request => run(request));
   };
   const issue = (context: RemoteResourceHostContext, owner: string, settings: Settings, operation: Operation): string => {
     const { source } = settings;
@@ -112,6 +177,11 @@ export function createBotRemoteSettingsResource(deps: BotRemoteSettingsDeps) {
     const resource = botRemoteResourceFromSource(source);
     resource.revision = settingsRevision(settings);
     const actions: RemoteActionDescriptor[] = [];
+    // Older controllers ignore the extra field and keep showing the saved model of a group entry.
+    const modelGroupsData = () => {
+      const groups = deps.modelGroups?.();
+      return groups?.routes.length ? { modelGroups: groups } : {};
+    };
     const form = (operation: Operation, fields: RemoteActionDescriptor['fields'], values: Record<string, unknown>) => {
       // A file-imported personality can exceed the portable editor's limit. Never expose a
       // truncated draft as editable: retaining the original is more important than a save button.
@@ -124,7 +194,7 @@ export function createBotRemoteSettingsResource(deps: BotRemoteSettingsDeps) {
       actions.push({ id, label: copy[operation], fields,
         ...(operation === 'profile' && preparing ? { disabled: true } : {}),
         ...(operation === 'permissions' ? { confirmation: { title: copy.permissions, body: copy.permissionWarning, confirmLabel: copy.save } } : {}) });
-      return { id: operation, primitive: 'form', title: copy[operation], fallbackMarkdown: operation === 'models' ? settings.modelChain.map(route => [route.model, route.providerId, route.harness, route.effort, `Fast: ${route.fastMode}`].filter(Boolean).join(' · ')).join('\n') : copy[operation].fallback, data: { actionId: id, values, ...(operation === 'models' ? { acceptsModelSelection: true } : {}) } };
+      return { id: operation, primitive: 'form', title: copy[operation], fallbackMarkdown: operation === 'models' ? settings.modelChain.map(route => [route.model, route.providerId, route.harness, route.effort, `Fast: ${route.fastMode}`].filter(Boolean).join(' · ')).join('\n') : copy[operation].fallback, data: { actionId: id, values, ...(operation === 'models' ? { acceptsModelSelection: true, ...modelGroupsData() } : {}) } };
     };
     resource.blocks = [
       form('profile', [{ id: 'name', kind: 'text', label: copy.name, required: true }, { id: 'description', kind: 'multiline', label: copy.description }, { id: 'identity', kind: 'multiline', label: copy.identity }], { name: source.name, description: source.description, identity: settings.identity }),
@@ -151,9 +221,11 @@ export function createBotRemoteSettingsResource(deps: BotRemoteSettingsDeps) {
       } catch { deps.assertOwner(owner); }
     }
     for (const operation of (source.status === 'paused' ? ['resume', 'delete'] : ['restart', 'delete']) as Array<'restart' | 'delete' | 'resume'>) {
-      actions.push({ id: issue(context, owner, settings, operation), label: copy[operation], tone: operation === 'delete' ? 'destructive' : 'neutral',
-        confirmation: { title: copy[operation], body: { restart: copy.restartBody, delete: copy.deleteBody, resume: copy.resumeBody }[operation], confirmLabel: copy[operation] },
-        ...(operation === 'delete' ? { fields: [{ id: 'confirmName', label: copy.name, kind: 'text', required: true }] } : {}) });
+      const id = issue(context, owner, settings, operation);
+      actions.push(operation === 'delete' ? botDeleteAction(id) : {
+        id, label: copy[operation], tone: 'neutral',
+        confirmation: { title: copy[operation], body: operation === 'resume' ? copy.resumeBody : copy.restartBody, confirmLabel: copy[operation] },
+      });
       resource.blocks.push({ id: operation, primitive: 'action', fallbackMarkdown: copy[operation].fallback, data: { actionId: actions.at(-1)!.id } });
     }
     resource.actions = actions;
@@ -161,25 +233,8 @@ export function createBotRemoteSettingsResource(deps: BotRemoteSettingsDeps) {
     return resource;
   };
   const invoke = async (context: RemoteResourceHostContext, request: RemoteActionInvokeRequest): Promise<RemoteActionInvokeResponse> => {
-    const external = bound.get(request.actionId);
-    if (external) {
-      if (external.expires <= now() || external.controller !== context.controllerDeviceId
-        || request.collectionId !== external.ref.collectionId || request.resourceRef?.collectionId !== external.ref.collectionId
-        || request.resourceRef?.kind !== external.ref.kind || request.resourceRef?.id !== external.ref.id)
-        throwIpcError('PRECONDITION_FAILED', 'Refresh before retrying');
-      deps.assertOwner(external.owner);
-      const lock = `${external.owner}:${external.ref.collectionId}:${external.ref.id}`;
-      if (submitting.has(lock)) throwIpcError('PRECONDITION_FAILED', 'Resource is being updated');
-      submitting.add(lock);
-      try {
-        await external.check();
-        if (bound.get(request.actionId) !== external || external.expires <= now()) throwIpcError('PRECONDITION_FAILED', 'Action already submitted or expired');
-        bound.delete(request.actionId);
-        const response = await external.run(request);
-        deps.assertOwner(external.owner);
-        return response;
-      } finally { submitting.delete(lock); }
-    }
+    const response = await bound.invoke(context, request);
+    if (response) return response;
     const grant = grants.get(request.actionId);
     if (!grant || grant.expires <= now() || grant.controller !== context.controllerDeviceId || grant.botId !== request.resourceRef?.id
       || request.collectionId !== 'teammates' || request.resourceRef?.collectionId !== 'teammates' || request.resourceRef?.kind !== 'bot')
@@ -225,8 +280,10 @@ export function createBotRemoteSettingsResource(deps: BotRemoteSettingsDeps) {
       if ('modelChain' in input) {
         let value: unknown;
         try { value = JSON.parse(string('modelChain')); } catch { throwIpcError('INVALID_PARAMS', 'Invalid model chain'); }
-        chain = normalizeBotModelChain(value);
-        if (!Array.isArray(value) || !chain.length || chain.length !== value.length || value.some(route => !['claude', 'codex', 'pi'].includes(route?.harness))) throwIpcError('INVALID_PARAMS', 'Invalid model chain');
+        const submitted = parseRemoteBotModelChain(value);
+        if (!submitted) throwIpcError('INVALID_PARAMS', 'Invalid model chain');
+        chain = submitted;
+        if (deps.fillModelGroups) { chain = await deps.fillModelGroups(chain); deps.assertOwner(grant.owner); }
       }
       // The retired task model fields (`taskFollowsPrimary`, `taskModel`) of an older controller are
       // accepted and ignored; sent alone they change nothing and are refused as an empty change.
@@ -251,10 +308,11 @@ export function createBotRemoteSettingsResource(deps: BotRemoteSettingsDeps) {
       ({ warnings } = await deps.lifecycle(grant.botId, grant.operation, grant.operation === 'delete' ? string('confirmName', 200) : undefined, guard));
     else throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Action unavailable');
     deps.assertOwner(grant.owner);
+    if (grant.operation === 'delete') return botDeleteResponse(grant.botId, !!warnings?.length);
     return { effects: [
       { kind: 'refresh-collection', collectionId: request.collectionId },
-      ...(grant.operation === 'delete' ? [] : [{ kind: 'refresh-resource' as const, ref: request.resourceRef! }]),
-      { kind: 'toast', message: warnings?.length ? copy.warning : grant.operation === 'delete' ? copy.deleted : grant.operation === 'restart' ? copy.restarted : copy.saved },
+      { kind: 'refresh-resource', ref: request.resourceRef! },
+      { kind: 'toast', message: warnings?.length ? copy.warning : grant.operation === 'restart' ? copy.restarted : copy.saved },
     ] };
     } finally { submitting.delete(lock); }
   };

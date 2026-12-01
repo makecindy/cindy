@@ -13,6 +13,8 @@
  * 会话内恒定。
  */
 
+import type { z } from 'zod';
+
 /** 意识注册的单个工具(来自 ghost.json 的 tools 声明,host 透传)。 */
 export interface CindyGhostToolInfo {
   name: string;
@@ -252,6 +254,11 @@ export type CindyForgePackResult =
       version: string;
       /** 仅 intent=publish 返回；一次性、不可解析的 Host 发布票据。 */
       publishToken?: string;
+      /**
+       * 当前登录身份可用的发布目标；只有 public 表示个人身份，直接走公开市场。
+       * null 表示当前 Host 无法判断（未接入组织发布），按原规则：目标不明确时询问。
+       */
+      publishTargets?: Array<'organization' | 'public'> | null;
       /** 打包结果说明；成功仅表示产物已生成，不表示已经安装。 */
       note: string;
     }
@@ -268,6 +275,11 @@ export type CindyForgeInstallResult =
       enabled: boolean;
       instanceId?: string;
       namespace?: string | null;
+      /**
+       * 当前登录身份可用的发布目标；只有 public 表示个人身份，直接走公开市场。
+       * null 表示当前 Host 无法判断（未接入组织发布），按原规则：目标不明确时询问。
+       */
+      publishTargets?: Array<'organization' | 'public'> | null;
       note: string;
     }
   | {
@@ -278,9 +290,21 @@ export type CindyForgeInstallResult =
       copyNamespace?: string | null;
     };
 
+/**
+ * 用户在对话里主动说出的可见范围（原话里的名字），由 Host 在确认屏上预先选好；
+ * 对不上的名字在确认屏标出，由用户在选择器里补。
+ */
+export interface CindyForgePublishAudienceHint {
+  departments?: string[];
+  members?: string[];
+  emails?: string[];
+}
+
 /** ghost_forge_publish 立即返回时的失败分类。传输开始后的失败走 status.errorCode。 */
 export type CindyForgePublishErrorCode =
   | 'NOT_ORG_MEMBER'
+  /** 无法确认组织身份（未登录、身份信息不完整）；不是个人身份，不改投公开市场。 */
+  | 'PUBLISHER_IDENTITY_UNAVAILABLE'
   | 'SESSION_BOUNDARY_PENDING'
   | 'PUBLISH_TOKEN_INVALID'
   | 'PUBLISH_TOKEN_OWNER_MISMATCH'
@@ -377,10 +401,25 @@ export interface CindyEvaluateToolRequest {
 export type CindyHostConnectionId = 'grok' | 'im-telegram' | 'im-feishu' | 'im-wecom' | 'im-dingtalk' | 'im-discord' | 'im-imessage';
 
 /** host 注入的依赖:总机的全部真实能力都在这几个回调里。 */
+export type PluginManagementTarget = { ghostId: string; namespace: string | null; device?: string };
+
+export type PluginSettingsAction =
+  | { action: 'list' }
+  | { action: 'get'; key: string }
+  | { action: 'update'; key: string; value: unknown; revision: string };
+
+export type PluginAutomationHostAction = { action: 'read' } | { action: 'select'; revision: number };
+
 export interface CindyGhostsMcpDeps {
   /** Cindy's own catalog, separate from installed plugins and provider app marketplaces. */
-  searchMarket?(query: string): Promise<Record<string, unknown>>;
+  searchMarket?(query: string, device?: string, signal?: AbortSignal): Promise<Record<string, unknown>>;
   installMarket?(request: { pluginId: string; releaseId: string }, signal?: AbortSignal): Promise<Record<string, unknown>>;
+  updateMarket?(request: {
+    pluginId: string; releaseId: string; ghostId: string; namespace: string | null; device?: string;
+  }, signal?: AbortSignal): Promise<Record<string, unknown>>;
+  pluginSettings?(target: PluginManagementTarget, operation: PluginSettingsAction, signal?: AbortSignal): Promise<Record<string, unknown>>;
+  pluginOperationReceipt?(device: string, operationId: string, signal?: AbortSignal): Promise<Record<string, unknown>>;
+  pluginAutomationHost?(target: PluginManagementTarget, operation: PluginAutomationHostAction, signal?: AbortSignal): Promise<Record<string, unknown>>;
   /** Host-owned connection card. No URLs or credentials may be supplied by the model. */
   connectAccount?(target: { kind: 'plugin'; id: string; namespace?: string | null; reauthorize?: boolean } | { kind: 'host'; id: CindyHostConnectionId; reauthorize?: boolean }, signal?: AbortSignal): Promise<Record<string, unknown>>;
   /** Host-owned synchronous decision and reranking endpoints. */
@@ -414,6 +453,8 @@ export interface CindyGhostsMcpDeps {
     namespace?: string | null;
     tool: string;
     args: Record<string, unknown>;
+    /** Host-selected startup alias. Never sourced from tool arguments. */
+    startupToolName?: string;
     /** Host-only cancellation from the MCP request; never enters plugin args. */
     signal?: AbortSignal;
     /**
@@ -478,6 +519,15 @@ export interface CindyGhostsMcpDeps {
    * 实时清单仍以 ghost_list 为准。缺省 = 不注入(描述与今日基线一致)。
    */
   getRosterItems?(): Array<Pick<CindyGhostInfo, 'id' | 'name' | 'command' | 'recall' | 'namespace'>>;
+  /** Fixed by the host when constructing this session's existing MCP server. */
+  startupTools?: readonly {
+    name: string;
+    ghostId: string;
+    namespace: string | null;
+    tool: string;
+    description: string;
+    inputSchema: z.ZodType<{ args: Record<string, unknown> }>;
+  }[];
   /** 意识编写手册(markdown,随主机版本走;agent 写意识前先读)。 */
   forgeGuide(): Promise<string>;
   /**
@@ -522,7 +572,7 @@ export interface CindyGhostsMcpDeps {
    * 消费 forgePack(intent=publish) 签发的一次性票据，把该次打包的确切字节
    * 提交到当前组织发布。立即返回 transferId / uploadId,传输在后台跑。
    */
-  forgePublish(request: { token: string }): Promise<CindyForgePublishResult>;
+  forgePublish(request: { token: string; audienceHint?: CindyForgePublishAudienceHint }): Promise<CindyForgePublishResult>;
   /** 查询一次后台发布传输的当前状态。 */
   forgePublishStatus(request: { transferId: string }): Promise<CindyForgePublishStatusResult>;
   /** Ordinary personal community author capability, separate from organization Forge publishing. */

@@ -18,11 +18,15 @@ vi.mock('@/platform/gestureHandler', () => {
 vi.mock('react-native-webview', () => ({ WebView: () => null }));
 // Card previews are covered separately; retain this suite's attachment/message rendering assertions.
 vi.mock('@/plugins/PluginNativeIntent', () => ({ PluginNativeIntent: () => null }));
+// Model selection has its own card regression; keep native catalogs out of this message test.
+vi.mock('@/plugins/PluginModelPicker', () => ({ PluginModelPicker: () => null }));
 vi.mock('expo-modules-core', () => ({
   requireOptionalNativeModule: () => null,
   requireNativeViewManager: () => () => null,
 }));
 vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: () => null }));
+// Explanation sheet behavior is covered separately; this suite checks message warnings.
+vi.mock('@/session/NoticeExplainSheet', () => ({ NoticeExplainButton: () => null, NoticeExplainSheet: () => null }));
 
 // Keep the production list, bubble gate, invocation header, and message model.
 // Only native surfaces and unrelated heavy viewers are replaced for Node rendering.
@@ -97,7 +101,7 @@ vi.mock('@/session/messageActions', async (original) => ({ ...await original<obj
 
 import { MessageRenderer } from '@/session/MessageRenderer';
 import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
-import { companionConversationItems } from '@/session/companionConversationPresentation';
+import { companionConversationItems, companionProcessItems } from '@/session/companionConversationPresentation';
 import type { RemoteMessage } from '@/session/types';
 const msg = (id: string, role: RemoteMessage['role'], content: unknown, extra: Partial<RemoteMessage> = {}): RemoteMessage => ({ id, clientId: id, sessionId: 's', role, content, toolUseId: null, agentMeta: null, createdAt: '2026-01-01T00:00:00Z', ...extra });
 
@@ -189,6 +193,59 @@ describe('partner work feedback', () => {
     const completed = renderToStaticMarkup(<MessageRenderer items={done} companion companionWorkingLabel="Saving memory…" />);
     expect(completed).not.toContain('Saving memory…');
     expect(completed).toContain('message.workGroupToggle');
+  });
+
+  // Row-storm regression (Android: each teammate step re-rendered every visible row). LegendList
+  // re-runs renderItem for all visible rows when extraData changes, so a new progress label must
+  // update the running row without a new extraData. Minimal failure: label A -> B. Tier: unit/jsdom.
+  it('updates the live work title without invalidating every row', () => {
+    const messages = [msg('u', 'user', 'Remember this'), msg('c', 'tool_use', {
+      toolName: 'bot_memory', toolUseId: 'c', input: { action: 'write' },
+    }, { toolUseId: 'c' })];
+    const items = buildMobileMessageRenderItems(messages, { isSessionStreaming: true });
+    const { act } = require('react') as typeof import('react');
+    const { createRoot } = require('react-dom/client') as typeof import('react-dom/client');
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    act(() => root.render(<MessageRenderer items={items} companion isSessionStreaming companionWorkingLabel="Saving memory…"
+      onCopyMessageLink={() => {}} />));
+    const before = viewportHarness.list.extraData;
+    expect(host.innerHTML).toContain('Expand Saving memory…');
+    act(() => root.render(<MessageRenderer items={items} companion isSessionStreaming companionWorkingLabel="Reading memory…"
+      onCopyMessageLink={() => {}} />));
+    expect(host.innerHTML).toContain('Expand Reading memory…');
+    expect(host.innerHTML).not.toContain('Saving memory…');
+    expect(viewportHarness.list.extraData).toBe(before);
+    act(() => root.unmount());
+  });
+});
+
+describe('settled Markdown body reuse', () => {
+  // Reopen/scroll regression (Android: ~108 full parses per 30 s for 371 messages). Production rows
+  // remount on every task reopen; a settled body must reuse its parse, a streaming one must not be
+  // kept. Minimal failure: mount the same settled reply twice. Tier: unit/jsdom.
+  it('parses a settled reply once across remounts and does not keep streaming text', async () => {
+    const { setMobileDebugSink } = await import('@/debug/mobileDebugLog');
+    const metrics = await import('@/session/mobileMarkdownRenderMetrics');
+    const { clearMobileMarkdownDocumentCache } = await import('@/session/messageMarkdown');
+    clearMobileMarkdownDocumentCache();
+    setMobileDebugSink(() => {});
+    try {
+      const settled = buildMobileMessageRenderItems([msg('a', 'assistant', 'Settled **reply** body')], { isSessionStreaming: false });
+      metrics.resetMobileMarkdownRenderMetrics();
+      renderClient(<MessageRenderer items={settled} />);
+      renderClient(<MessageRenderer items={settled} />);
+      expect(metrics.getMobileMarkdownRenderMetrics()).toMatchObject({ fullParseCount: 1, cacheHitCount: 1 });
+      const streaming = buildMobileMessageRenderItems([msg('b', 'assistant', 'Streaming **reply** so far', { agentMeta: { isStreaming: true } })], { isSessionStreaming: true });
+      metrics.resetMobileMarkdownRenderMetrics();
+      renderClient(<MessageRenderer items={streaming} isSessionStreaming />);
+      renderClient(<MessageRenderer items={streaming} isSessionStreaming />);
+      expect(metrics.getMobileMarkdownRenderMetrics()).toMatchObject({ fullParseCount: 2, cacheHitCount: 0 });
+    } finally {
+      setMobileDebugSink(undefined);
+      clearMobileMarkdownDocumentCache();
+    }
   });
 });
 
@@ -366,6 +423,30 @@ describe('partner conversation presentation', () => {
     } finally {
       viewportHarness.expanded = false;
     }
+  });
+
+  it.each([true, false])('places the five-minute reply stamp before its process (streaming=%s)', streaming => {
+    const items = companionProcessItems(buildMobileMessageRenderItems([
+      msg('ask', 'user', 'Check it', { createdAt: '2026-01-01T09:00:00Z' }),
+      msg('work', 'tool_use', { toolName: 'Read', toolUseId: 'work', input: {} }, {
+        toolUseId: 'work', createdAt: '2026-01-01T09:04:59Z',
+      }),
+      msg('answer', 'assistant', 'Here is the result', {
+        createdAt: '2026-01-01T09:05:00Z', agentMeta: { assistantPhase: 'final_answer', turnCompleted: !streaming, isStreaming: streaming },
+      }),
+    ], { isSessionStreaming: streaming }), streaming);
+    const html = renderClient(<MessageRenderer items={items} companion isSessionStreaming={streaming} companionAvatar={<i />} />);
+    const host = document.createElement('div');
+    host.innerHTML = html;
+    const stamps = host.querySelectorAll('[data-testid="companion.timeGroup"]');
+    const process = host.querySelector('[data-testid="companion.processRow"]')!;
+    const reply = host.querySelector('[data-testid="companion.replyRow"]')!;
+    expect(stamps).toHaveLength(2);
+    expect(stamps[1]?.textContent).toMatch(/:05/);
+    expect(process).toBeTruthy();
+    expect(reply).toBeTruthy();
+    expect(stamps[1]!.compareDocumentPosition(process) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(process.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('hangs replies from the partner portrait and stamps five-minute groups like Desktop', () => {

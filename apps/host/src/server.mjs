@@ -14,6 +14,8 @@ import path from 'node:path';
 
 import { isAuthorized } from './api-token.mjs';
 import { clientErrorMessage } from './client-error.mjs';
+import { createLogger } from '../../desktop/src/main/logger.ts';
+import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
 import { buildWebShim } from './web-client-build.mjs';
 import { HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_PREFIX } from '@cindy/maker-shared/host-ipc-registry';
@@ -95,14 +97,34 @@ export function createHostServer(input) {
   let authDrain;
   const cancelPendingAuth = () => authDrain ??= Promise.resolve().then(() => deps.cancelPendingAuth?.());
   const unsubscribeSessions = deps.webAuth.onSessionRevoke?.(caller => deps.releaseAuthCaller?.(caller));
+  const log = deps.serverLog ?? createLogger('host-server');
+  // Only the step and the error's code or name: a message can carry account or sign-in details.
+  const signOutStep = (step, run) => {
+    const warn = (error) => {
+      const code = typeof error?.code === 'string' ? error.code : (error instanceof Error ? error.name : typeof error);
+      log.warn('a sign-out step failed; the sign-out continues', { step, error: code });
+    };
+    try { return Promise.resolve(run()).catch(warn); }
+    catch (error) { warn(error); return Promise.resolve(); }
+  };
   const logout = () => {
     if (logoutFlight) return logoutFlight;
-    // Revoke browser streams immediately and drain existing database callers
-    // before the owner runtime closes. Concurrent sign-out clicks share a result.
-    deps.webAuth.clear();
-    deps.platformClient?.()?.close();
-    logoutFlight = cancelPendingAuth().then(() => Promise.all([...ownerRequests])).then(() => deps.logout())
-      .finally(() => { logoutFlight = undefined; });
+    // The owner boundary's stop comes first (agent/owner-boundary.ts): a turn that fails on the
+    // teardown below is an interruption, not an ended turn with an error row. Once begun, the boundary
+    // must reach dispose: whatever fails before it, deps.logout() still runs (its runOwnerBoundary
+    // disposes the stopped input runtime, which rebuilds it) and the stop is released.
+    const releaseStop = deps.beginOwnerBoundaryStop?.() ?? (() => {});
+    // Revoke browser streams immediately and drain existing database callers before the owner runtime
+    // closes. Concurrent sign-out clicks share a result. As in runOwnerBoundary, each step runs whatever
+    // the one before it did: a failed revoke must not leave the platform client open, nor a sign-in in
+    // progress that completes after the sign-out. A step that fails is not the logout's failure: the user
+    // still signs out, and the logout's own result (or error) is what the caller gets.
+    const revoked = signOutStep('revoke web sessions', () => deps.webAuth.clear());
+    const closed = signOutStep('close platform client', () => deps.platformClient?.()?.close());
+    logoutFlight = Promise.all([revoked, closed])
+      .then(() => signOutStep('cancel pending sign-in', () => cancelPendingAuth()))
+      .then(() => Promise.all([...ownerRequests])).then(() => deps.logout())
+      .finally(() => { releaseStop(); logoutFlight = undefined; });
     return logoutFlight;
   };
   const server = createServer(async (request, response) => {
@@ -142,10 +164,12 @@ export function createHostServer(input) {
         return;
       }
       const ownerRequest = (url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/auth/') && url.pathname !== '/api/me')
-        || ['/control/platform', '/control/remote', '/events', '/chat', '/sessions', '/plugins'].includes(url.pathname) || url.pathname.startsWith('/sessions/');
+        || ['/control/platform', '/control/remote', '/control/telegram', '/control/feishu', '/control/discord', '/events', '/chat', '/sessions', '/plugins'].includes(url.pathname) || url.pathname.startsWith('/sessions/');
       if (ownerRequest) {
         if (ownerPaused || logoutFlight || deps.isOwnerReady?.() === false) {
-          send(response, 409, { error: 'owner_runtime_unavailable' }); return;
+          // Why, when the Host can say it (coexistence plan A: its start was refused because a desktop
+          // uses this profile): a reason code and a sentence for the window. Older clients read only `error`.
+          send(response, 409, { error: 'owner_runtime_unavailable', ...(deps.ownerUnavailableReason?.() ?? {}) }); return;
         }
         const completion = new Promise(resolve => { finishOwnerRequest = resolve; });
         ownerRequests.add(completion);
@@ -166,6 +190,70 @@ export function createHostServer(input) {
         if (body.instanceId !== deps.instanceId || !deps.instanceId) { send(response, 409, { error: 'host_instance_changed' }); return; }
         if (!deps.remoteControl || logoutFlight || deps.isOwnerReady?.() === false) { send(response, 409, { error: 'owner_runtime_unavailable' }); return; }
         send(response, 200, await deps.remoteControl(body.action, body));
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/control/telegram') {
+        if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
+        if (expectedInstance === undefined) { send(response, 428, { error: 'host_instance_required' }); return; }
+        if (!deps.telegramControl) { send(response, 404, { error: 'not_found' }); return; }
+        // This is the local CLI entry. A paired browser and Device Link have
+        // no credential write operation.
+        if (request.headers.origin) { send(response, 403, { error: 'origin_not_allowed' }); return; }
+        let body;
+        try { body = await readJson(request, 1024); } catch {
+          send(response, 400, { error: 'invalid_telegram_request' }); return;
+        }
+        if (stopping || ownerPaused || logoutFlight || deps.isOwnerReady?.() === false) {
+          send(response, 409, { error: 'owner_runtime_unavailable' }); return;
+        }
+        try { send(response, 200, await deps.telegramControl(body)); } catch (error) {
+          // Only fixed codes leave this credential ingress.
+          const code = parseTypedError(error)?.code;
+          const status = code ? typedErrorStatus(code) : null;
+          send(response, status ?? 500, { error: status ? code : 'telegram_request_failed' });
+        }
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/control/feishu') {
+        if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
+        if (expectedInstance === undefined) { send(response, 428, { error: 'host_instance_required' }); return; }
+        if (!deps.feishuControl) { send(response, 404, { error: 'not_found' }); return; }
+        // App secrets enter only through the local CLI. Never accept a browser origin.
+        if (request.headers.origin) { send(response, 403, { error: 'origin_not_allowed' }); return; }
+        let body;
+        try { body = await readJson(request, 1024); } catch {
+          send(response, 400, { error: 'invalid_feishu_request' }); return;
+        }
+        if (stopping || ownerPaused || logoutFlight || deps.isOwnerReady?.() === false) {
+          send(response, 409, { error: 'owner_runtime_unavailable' }); return;
+        }
+        try { send(response, 200, await deps.feishuControl(body)); } catch (error) {
+          const code = parseTypedError(error)?.code;
+          const status = code ? typedErrorStatus(code) : null;
+          send(response, status ?? 500, { error: status ? code : 'feishu_request_failed' });
+        }
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/control/discord') {
+        if (!isAuthorized(request.headers.authorization, deps.token)) { send(response, 401, { error: 'unauthorized' }); return; }
+        if (expectedInstance === undefined) { send(response, 428, { error: 'host_instance_required' }); return; }
+        if (!deps.discordControl) { send(response, 404, { error: 'not_found' }); return; }
+        if (request.headers.origin) { send(response, 403, { error: 'origin_not_allowed' }); return; }
+        let body;
+        try { body = await readJson(request, 1024); } catch {
+          send(response, 400, { error: 'invalid_discord_request' }); return;
+        }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          send(response, 400, { error: 'invalid_discord_request' }); return;
+        }
+        if (stopping || ownerPaused || logoutFlight || deps.isOwnerReady?.() === false) {
+          send(response, 409, { error: 'owner_runtime_unavailable' }); return;
+        }
+        try { send(response, 200, await deps.discordControl(body)); } catch (error) {
+          const code = parseTypedError(error)?.code;
+          const status = code ? typedErrorStatus(code) : null;
+          send(response, status ?? 500, { error: status ? code : 'discord_request_failed' });
+        }
         return;
       }
       if (request.method === 'POST' && url.pathname === '/control/stop') {
@@ -245,7 +333,10 @@ export function createHostServer(input) {
           send(response, routed.status, routed.body);
           return;
         }
-        const result = await service(url.pathname, body, { caller });
+        const trustedNativeClient = isLoopbackRequest(request) && !request.headers.origin
+          && isAuthorized(request.headers.authorization, deps.token)
+          && Boolean(deps.instanceId && request.headers['x-cindy-host-instance'] === deps.instanceId);
+        const result = await service(url.pathname, body, { caller, trustedNativeClient });
         send(response, result.status, result.body);
         return;
       }
@@ -322,7 +413,19 @@ export function createHostServer(input) {
       }
 
       if (request.method === 'GET' && url.pathname === '/health') {
-        send(response, 200, isWebAuthorized(request, deps) ? await deps.probe() : { status: 'ok', service: 'cindy-host' });
+        if (!isWebAuthorized(request, deps)) {
+          send(response, 200, { status: 'ok', service: 'cindy-host' });
+          return;
+        }
+        const health = await deps.probe();
+        // Plugin identities are local diagnostics. Browser pairing does not grant this read.
+        const localClient = request.headers.origin === undefined && isAuthorized(request.headers.authorization, deps.token);
+        const legacyPluginApprovals = localClient ? deps.legacyPluginApprovals?.() : undefined;
+        const pluginChromium = localClient ? deps.pluginChromium?.() : undefined;
+        send(response, 200, { ...health,
+          ...(legacyPluginApprovals === undefined ? {} : { legacyPluginApprovals }),
+          ...(pluginChromium === undefined ? {} : { pluginChromium }),
+        });
         return;
       }
 
@@ -375,6 +478,13 @@ export function createHostServer(input) {
         response.end();
         return;
       }
+      // A typed error whose code is in the shared table answers with its status and code
+      // (typed-error.mjs, as the IPC route). The message stays the whole `[CODE] message`: the web
+      // client reads the code from the response text (apps/web/shim.js requestHost). Anything else
+      // stays the 500 below.
+      const typed = parseTypedError(error);
+      const status = typed ? typedErrorStatus(typed.code) : null;
+      if (typed && status !== null) { send(response, status, { error: typed.code, message: `[${typed.code}] ${typed.message}`, ...(typed.reason && { reason: typed.reason }) }); return; }
       send(response, 500, { error: 'internal_error', message: clientErrorMessage(error) });
     } finally {
       finishOwnerRequest?.();
@@ -424,12 +534,12 @@ export function createHostServer(input) {
 }
 
 /** Bound request memory before parsing; aborted requests must not hang forever. */
-async function readJson(request) {
+async function readJson(request, limit = 1024 * 1024) {
   const chunks = [];
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 1024 * 1024) throw new Error('request too large');
+    if (size > limit) throw new Error('request too large');
     chunks.push(chunk);
   }
   const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');

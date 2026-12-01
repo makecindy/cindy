@@ -236,7 +236,7 @@ function renderPanel(
   const onRelocate = vi.fn(async () => true);
   const onProviderChange = vi.fn();
   render(
-    React.createElement(ModelSelectorContent, {
+    React.createElement(ModelSelectorContent, { purpose: 'chat',
       modelId: 'a-model',
       effort: 'high',
       onModelChange: vi.fn(),
@@ -400,7 +400,7 @@ describe('本机这份用不了：可明确选择另一台电脑上的同一供�
     const onUnifiedSelect = vi.fn(async (_selection: { agentDevice?: unknown }) => true);
     render(
       <ConfirmDialogProvider>
-        <ModelSelectorContent
+        <ModelSelectorContent purpose="chat"
           modelId="a-model" effort="high" onModelChange={vi.fn()} onEffortChange={vi.fn()}
           currentProviderId="a-local" onProviderChange={vi.fn()} vendorKey="cc"
           onUnifiedSelect={onUnifiedSelect} remoteAgent={{ devices: askDevices, selectedDeviceId: null }}
@@ -472,7 +472,7 @@ describe('被控电脑上的任务:收藏读写被控电脑那一份', () => {
       { uid: 'fav-9', providerId: 'b-main', modelId: 'b-model', agent: 'cc' },
     ];
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         remoteAgent: undefined,
         modelId: 'b-model',
         effort: 'high',
@@ -618,10 +618,12 @@ describe('收藏 / 全部聚合来源，供应商只筛自己的收藏', () => {
     expect(within(list()).queryByRole('group', { name: '收藏' })).toBeNull();
   });
 
-  it('分享下线或授权变化后，缓存目录不能把旧收藏重新显示出来', async () => {
+  // 2026-11-23 用户裁决「保留并标注」: the owner computer being briefly offline no longer hides the
+  // favorite (it used to vanish and come back with each presence change); a changed grant still does.
+  it('分享者电脑暂时离线时收藏保留；授权变化后缓存目录不能把旧收藏重新显示出来', async () => {
     renderPanel({ devices: allDevices });
     await act(async () => publish([{ ...shares[0]!, hostOnline: false }, shares[1]!]));
-    expect(within(favoritesGroup()).queryByText('Shared one')).toBeNull();
+    expect(within(favoritesGroup()).getByText('Shared one')).toBeTruthy();
     expect(listModelFavorites()).toHaveLength(4);
     await act(async () => publish());
     expect(within(favoritesGroup()).getByText('Shared one')).toBeTruthy();
@@ -817,10 +819,12 @@ describe('Cindy AI(xd)第二行：保留分享与电脑来源，原简介行显�
     for (const row of rowsOf(list(), LOCAL)) expectSupplier(row);
   });
 
-  it('定宽测量保留模型与本机供应商文字，省去来源详情与交互节点', async () => {
+  it('定宽测量保留一个代表模型及供应商文字，省去来源详情与交互节点', async () => {
     renderPanel({ devices: xdDevices });
     await clickRail('favorites');
-    const sizer = expectWidthProbe(SHARED, REMOTE, LOCAL);
+    const sizer = expectWidthProbe();
+    const modelLabels = [SHARED, REMOTE, LOCAL].flatMap(name => within(sizer).queryAllByText(name));
+    expect(modelLabels).toHaveLength(1);
     expect(within(sizer).getAllByTitle('Cindy AI').length).toBeGreaterThan(0);
   });
 
@@ -840,7 +844,7 @@ describe('Cindy AI(xd)第二行：保留分享与电脑来源，原简介行显�
 
   it('直接打开分享的目录(不经远程 Agent)时，分享的 Cindy AI 同样带来源', async () => {
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         remoteAgent: undefined,
         modelId: 'qwen3.8-flash',
         effort: 'high',
@@ -861,7 +865,7 @@ describe('Cindy AI(xd)第二行：保留分享与电脑来源，原简介行显�
   it('远程控制被控电脑时，那台自己的 Cindy AI 仍按任务所在电脑的目录显示供应商', async () => {
     catalogs.byDevice['device-b'] = [xdProvider([['glm-5.3-flash', LOCAL]])];
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         remoteAgent: undefined,
         modelId: 'glm-5.3-flash',
         effort: 'high',

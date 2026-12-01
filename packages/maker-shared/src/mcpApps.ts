@@ -1,5 +1,62 @@
 /** Data-only, additive MCP Apps contract shared by Desktop and Mobile. */
 export const MCP_APPS_INVOKE = 'maker:mcp-apps:v1';
+/** Local renderer-only event for a page resource added to the task composer. */
+export const MCP_APP_COMPOSER_ATTACHMENT_EVENT = 'maker:mcp-apps:composer-attachment';
+export type McpAppComposerAttachment = {
+  sessionId: string;
+  viewId: string;
+  requestId: string;
+  resourceKey: string;
+  kind: 'contains';
+} | {
+  sessionId: string;
+  viewId: string;
+  attachment: {
+    id: string;
+    mcpAppResourceKey: string;
+    url?: string;
+    originalName?: string;
+    name: string;
+    path: string;
+    ext: string;
+    size: number;
+    category: 'image' | 'pdf' | 'text';
+    mimeType: string;
+  };
+}
+/** Public task-list metadata. The resource binding stays on the providing host. */
+export interface PluginSessionSource {
+  instanceId: string;
+  name: string;
+}
+
+export function parsePluginSessionSource(value: unknown): PluginSessionSource | undefined {
+  if (!value || typeof value !== 'object') return;
+  const entry = value as Partial<PluginSessionSource>;
+  if (typeof entry.instanceId !== 'string' || !entry.instanceId || entry.instanceId.length > 256 ||
+      typeof entry.name !== 'string' || !entry.name.trim() || entry.name.length > 200) return;
+  return { instanceId: entry.instanceId, name: entry.name };
+}
+
+export type PluginSessionFilter = 'all' | 'ordinary' | 'plugins' | PluginSessionSource[];
+
+export function parsePluginSessionFilter(value: unknown): PluginSessionFilter {
+  if (value === 'ordinary' || value === 'plugins') return value;
+  const sources = Array.isArray(value) ? value.slice(0, 100).flatMap(source => parsePluginSessionSource(source) ?? []) : [];
+  return sources.length ? sources : 'all';
+}
+
+export function matchesPluginSessionSource(
+  session: { source?: string | null; pluginSession?: PluginSessionSource },
+  filter: PluginSessionFilter | readonly string[] = 'all',
+): boolean {
+  if (filter === 'all') return true;
+  const page = session.source === 'plugin-page';
+  if (filter === 'ordinary') return !page;
+  if (filter === 'plugins') return page;
+  return page && filter.some(item => (typeof item === 'string' ? item : item.instanceId) === session.pluginSession?.instanceId);
+}
+
 export const MCP_APP_CARD = 'mcp-app';
 export const MCP_APP_LINK_GRANT_MS = 30_000;
 /** Public Host-owned display provenance; never a permission or publisher identity. */
@@ -92,10 +149,15 @@ export interface McpAppRecord {
 export { McpAppSdkCache, mcpAppSdkCacheText } from './mcpAppSdkCache.js';
 
 export interface McpAppDocument {
+  /** Original provider's bound Session view declaration; absence means SDK readiness. */
+  readyWhen?: 'document-load';
   /** Optional hash reference, only in response to advertised SDK bytes. */
   sdkRef?: string;
   /** Executor-owned SDK bytes for this View; absent on older hosts. Never persisted in cards. */
-  sdk?: { source: string; addons?: { 'cindy/view-state'?: { source: string; reactSource: string } } };
+  sdk?: { source: string; addons?: {
+    'cindy/view-state'?: { source: string; reactSource: string };
+    'cindy/composer-attachment'?: { source: string };
+  } };
   viewId: string;
   transport?: undefined;
   html: string;
@@ -113,11 +175,13 @@ export interface McpAppDocument {
 export const HOST_APP_SDK_PATH = '/__cindy/sdk/ext-apps/app.js';
 export const CINDY_VIEW_STATE_SDK_PATH = '/__cindy/sdk/cindy/view-state.js';
 export const CINDY_VIEW_STATE_REACT_SDK_PATH = '/__cindy/sdk/cindy/view-state-react.js';
+export const CINDY_COMPOSER_ATTACHMENT_SDK_PATH = '/__cindy/sdk/cindy/composer-attachment.js';
 /** Desktop UI metadata only; credential-backed App content stays in Main. */
 export interface McpAppSandboxView {
   viewId: string;
   transport: 'sandbox';
   prefersBorder: boolean;
+  readyWhen?: McpAppDocument['readyWhen'];
 }
 export type McpAppOpenResult = McpAppDocument | McpAppSandboxView;
 export function parseMcpAppRecord(content: unknown): McpAppRecord | undefined {
@@ -153,10 +217,15 @@ export function mcpAppHistoryText(record: McpAppRecord): string {
 
 /** Public history has no server identity, tool inputs, schema or View-only result. */
 export interface McpAppHistory {
+  initialHeight?: number;
   plugin?: { name: string; source?: Pick<PluginInstallationSource, 'kind'> };
   customMcp?: true | { name: string };
   title: string;
   text: string;
+}
+
+export function mcpAppInitialHeight(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(80, Math.min(720, Math.round(value))) : undefined;
 }
 
 function parseHistoryPlugin(value: unknown): McpAppHistory['plugin'] {
@@ -172,7 +241,8 @@ export function parseMcpAppHistory(content: unknown): McpAppHistory | undefined 
   if (record) {
     const plugin = parseHistoryPlugin((record.tool._meta as Record<string, unknown> | undefined)?.['cindy/plugin']);
     const customMcp = parseMcpAppCustomMcp((record.tool._meta as Record<string, unknown> | undefined)?.['cindy/custom-mcp']) ?? true;
-    return { title: plugin?.name ?? (customMcp !== true ? customMcp.name : typeof record.tool.title === 'string' ? record.tool.title : record.tool.name),
+    const initialHeight = plugin && mcpAppInitialHeight((record.tool._meta as Record<string, unknown> | undefined)?.['cindy/initial-height']);
+    return { ...(initialHeight !== undefined ? { initialHeight } : {}), title: plugin?.name ?? (customMcp !== true ? customMcp.name : typeof record.tool.title === 'string' ? record.tool.title : record.tool.name),
       text: mcpAppHistoryText(record), ...(plugin ? { plugin } : { customMcp }) };
   }
   if (!content || typeof content !== 'object' || Array.isArray(content)) return;
@@ -182,7 +252,8 @@ export function parseMcpAppHistory(content: unknown): McpAppHistory | undefined 
   if (summary.version === 1 && typeof summary.title === 'string' && typeof summary.text === 'string') {
     const plugin = parseHistoryPlugin(summary.plugin);
     const customMcp = parseMcpAppCustomMcp(summary.customMcp);
-    return { title: summary.title, text: summary.text,
+    const initialHeight = plugin && mcpAppInitialHeight(summary.initialHeight);
+    return { title: summary.title, text: summary.text, ...(initialHeight !== undefined ? { initialHeight } : {}),
       ...(plugin ? { plugin } : customMcp ? { customMcp } : {}) };
   }
 }
@@ -199,8 +270,15 @@ export function projectMcpAppContent(content: unknown, marked = false): unknown 
   // Unknown/malformed cards must not fall back to sending the private original.
   const history = parseMcpAppHistory(value);
   return { mcpAppHistory: { version: 1, title: history?.title ?? '', text: history?.text ?? '',
+    ...(history?.initialHeight !== undefined ? { initialHeight: history.initialHeight } : {}),
     ...(history?.plugin ? { plugin: history.plugin } : {}), ...(history?.customMcp ? { customMcp: history.customMcp } : {}) } };
 }
+
+// A served document can finish loading without an App SDK handshake. The
+// resource's load event distinguishes it from an iframe's browser error page.
+export const MCP_APP_RESOURCE_PRESENTED_SCRIPT = `<script data-cindy-resource-presented>
+window.addEventListener('load', () => parent.postMessage({type:'cindy:resource-presented'}, '*'), {once:true});
+</script>`;
 
 /** Trusted proxy. No privileged host API; relay only the actual inner window. */
 export const MCP_APP_SANDBOX_SCRIPT = `
@@ -217,14 +295,16 @@ window.addEventListener('keydown',event=>{
 });
 window.addEventListener('message',event=>{
  const message=event.data;
- if(!message||message.jsonrpc!=='2.0')return;
  if(event.source===frame.contentWindow){
   // WindowProxy identity survives navigation; a replacement document gets no bridge.
   if(!loaded||event.origin!==resourceOrigin)return;
-  if(typeof message.method==='string'&&message.method.startsWith('ui/notifications/sandbox-'))return;
+  if(message?.type==='cindy:resource-presented'){
+   post({jsonrpc:'2.0',method:'ui/notifications/sandbox-resource-loaded'});return;
+  }
+  if(!message||message.jsonrpc!=='2.0'||typeof message.method==='string'&&message.method.startsWith('ui/notifications/sandbox-'))return;
   post(message);return;
  }
- if(event.source!==window.parent&&event.source!==window)return;
+ if(!message||message.jsonrpc!=='2.0'||event.source!==window.parent&&event.source!==window)return;
  if(message.method==='ui/notifications/sandbox-resource-ready'){
   if(loaded)return;
   const resourceUrl=typeof expectedResourceUrl==='string'?expectedResourceUrl:message.params.resourceUrl;

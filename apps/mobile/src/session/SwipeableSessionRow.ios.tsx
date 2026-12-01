@@ -1,10 +1,11 @@
+import { useWallpaper } from '@/theme/wallpaper';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
-import { useWindowWidth } from '@/platform/windowDimension';
+import { useTaskRowSwipeWidth } from './useTaskRowSwipeWidth';
 /**
  * SwipeableSessionRow —— 首页会话行的 iOS 式滑动操作包装。
  *
  * 交互契约(2026-07-07 与产品确认):
- *  - 右滑露出「置顶/取消置顶」和「已读」,全滑(超过屏宽 55%)松手标为已读;
+ *  - 右滑露出「置顶/取消置顶」和「已读」,全滑(达到任务行宽的 55%)松手标为已读;
  *  - 左滑露出「选项」+「归档」,全滑=归档(归档按钮越过阈值时扩展盖满,预告松手即触发);
  *  - 删除不做滑动直达,只在「选项」菜单里(带系统 Alert 确认),由页面层承接;
  *  - 同一时间只允许一行滑开:互斥由页面级 SwipeRowRegistry 驱动(开新关旧、滚动关行)。
@@ -24,9 +25,10 @@ import { useWindowWidth } from '@/platform/windowDimension';
  *  - 全滑判定在 onSwipeableWillOpen(松手后的 JS 回调)同步读 translation,不在
  *    worklet 拖动中触发 —— 手指还按着时行被移除会拆手势树。
  */
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
-import { Pressable, StyleSheet, View } from "react-native";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Pressable, StyleSheet, View, type GestureResponderEvent, type ViewInstance } from "react-native";
 import { Text } from "@/components/AppText";
+import { recordInboxOrigin, type InboxClearOrigin } from "@/session/inboxClearCelebration";
 import {
   ReanimatedSwipeable as Swipeable,
   SwipeDirection,
@@ -54,6 +56,7 @@ import { useTranslation } from "react-i18next";
 import {
   pinToggleAction,
   statusToggleAction,
+  type SessionOptionsContext,
   type SwipeRowRegistry,
 } from "@/session/swipeRowRegistry";
 import type { RemoteSession } from "@/session/types";
@@ -77,8 +80,6 @@ const BUTTON_GAP = spacing.md;
 /** 两侧面板都放两个按钮:gap + 圆 + gap + 圆 + gap。 */
 const LEFT_PANEL_WIDTH = BUTTON_GAP * 3 + BUTTON_SIZE * 2;
 const RIGHT_PANEL_WIDTH = BUTTON_GAP * 3 + BUTTON_SIZE * 2;
-/** 全滑触发阈值:位移超过屏宽的这个比例,松手即执行(iOS Mail 惯例的 50-60% 区间)。 */
-const FULL_SWIPE_RATIO = 0.55;
 /** 「归档」按钮越过全滑阈值时扩展盖满右侧面板的过渡时长。 */
 const ARM_ANIMATION_MS = 150;
 const ICON_SIZE = iconSize.swipeAction;
@@ -109,7 +110,7 @@ export interface SessionSwipeControls {
   onTogglePin(session: RemoteSession): void;
   onMarkRead(session: RemoteSession): void;
   onArchive(session: RemoteSession): void;
-  onShowOptions(session: RemoteSession): void;
+  onShowOptions(session: RemoteSession, context?: SessionOptionsContext): void;
   onSnooze?(session: RemoteSession): void;
   /** Inbox: one-tap Done (archives without the automation reminder). */
   onComplete?(session: RemoteSession): void;
@@ -117,6 +118,8 @@ export interface SessionSwipeControls {
 
 export interface SwipeableSessionRowProps {
   inboxMode?: boolean;
+  /** Row sits in the pinned section: its options sheet leaves out the inbox actions. */
+  pinnedSection?: boolean;
   /** 目标会话:id 作互斥 key,pinnedAt 决定右滑按钮图标(Pin/PinOff)与动作方向。 */
   session: RemoteSession;
   registry: SwipeRowRegistry;
@@ -130,7 +133,7 @@ export interface SwipeableSessionRowProps {
   /** 左滑「归档」按钮 / 左滑全滑(不关行:乐观更新立即把行移出列表,失败由页面层回滚收口)。 */
   onArchive(session: RemoteSession): void;
   /** 左滑「选项」按钮:先关行,再由页面层弹出操作菜单。 */
-  onShowOptions(session: RemoteSession): void;
+  onShowOptions(session: RemoteSession, context?: SessionOptionsContext): void;
   onSnooze?(session: RemoteSession): void;
   /** Inbox: one-tap Done (archives without the automation reminder). */
   onComplete?(session: RemoteSession): void;
@@ -148,6 +151,7 @@ function SwipeableSessionRowInner({
   onSnooze,
   onComplete,
   inboxMode = false,
+  pinnedSection = false,
   testID,
   children,
 }: SwipeableSessionRowProps) {
@@ -159,12 +163,16 @@ function SwipeableSessionRowInner({
   const instanceId = useId();
   const rowKey = `${instanceId}:${session.id}`;
   const pinnedAt = session.pinnedAt;
+  const { selected: wallpaper } = useWallpaper();
+  const [swipingRow, setSwipingRow] = useState<string | null>(null);
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
-  const windowWidth = useWindowWidth();
-  const fullSwipeThreshold = windowWidth * FULL_SWIPE_RATIO;
+  const { fullSwipeThreshold, onRowLayout } = useTaskRowSwipeWidth();
+  const rowSurface = wallpaper === 'none' || swipingRow === rowKey ? colors.surface : 'transparent';
 
   const methodsRef = useRef<SwipeableMethods | null>(null);
+  const rowContainerRef = useRef<ViewInstance>(null);
+  const rowOriginRef = useRef<InboxClearOrigin | null>(null);
   // Leave the pane edge's drag band to resizing (see usePaneEdgeInset).
   const edgeInset = usePaneEdgeInset();
   const hitSlop = useMemo(() => ({ right: -edgeInset }), [edgeInset]);
@@ -201,17 +209,26 @@ function SwipeableSessionRowInner({
 
   // RNGH rebuilds its serialized worklet graph when these JS callbacks change.
   // Row refreshes and rotation only update the action's committed inputs.
-  const gestureInputs = useRef({ registry, rowKey, fullSwipeThreshold, onMarkRead, onArchive, session });
+  const gestureInputs = useRef({ registry, rowKey, fullSwipeThreshold, onMarkRead, onArchive, session, completeAction });
   useLayoutEffect(() => {
-    gestureInputs.current = { registry, rowKey, fullSwipeThreshold, onMarkRead, onArchive, session };
+    gestureInputs.current = { registry, rowKey, fullSwipeThreshold, onMarkRead, onArchive, session, completeAction };
   });
   const handleOpenStartDrag = useCallback(() => {
-    const { registry, rowKey } = gestureInputs.current;
+    const { registry, rowKey, completeAction } = gestureInputs.current;
+    if (wallpaper !== 'none') setSwipingRow(rowKey);
+    if (completeAction) {
+      rowContainerRef.current?.measureInWindow?.((x, y, width, height) => {
+        if (width > 0 && height > 0) {
+          rowOriginRef.current = { x: x + width / 2, y: y + height / 2 };
+        }
+      });
+    }
     registry.onRowOpen(rowKey, close);
-  }, [close]);
+  }, [close, wallpaper]);
 
   const handleClose = useCallback(() => {
     const { registry, rowKey } = gestureInputs.current;
+    setSwipingRow(null);
     registry.onRowClose(rowKey);
   }, []);
 
@@ -219,7 +236,7 @@ function SwipeableSessionRowInner({
   // direction 语义:RIGHT = 右滑(露出左面板/置顶),LEFT = 左滑(露出右面板/归档)。
   const handleWillOpen = useCallback(
     (direction: (typeof SwipeDirection)[keyof typeof SwipeDirection]) => {
-      const { fullSwipeThreshold, onMarkRead, onArchive, session } = gestureInputs.current;
+      const { fullSwipeThreshold, onMarkRead, onArchive, session, completeAction } = gestureInputs.current;
       const translation = translationRef.current;
       if (!translation) return;
       if (direction === SwipeDirection.RIGHT) {
@@ -231,6 +248,7 @@ function SwipeableSessionRowInner({
         return;
       }
       if (-translation.value >= fullSwipeThreshold) {
+        if (completeAction) recordInboxOrigin(rowOriginRef.current);
         // 归档刻意不先关:乐观更新立即把行移出列表(卸载即收行);失败由页面层回滚 + Alert 收口。
         onArchive(session);
       }
@@ -248,19 +266,29 @@ function SwipeableSessionRowInner({
     onTogglePin(session);
   }, [close, onTogglePin, session]);
 
-  const snoozeAction = inboxMode && !session.pinnedAt && session.status !== 'archived' && !!onSnooze;
+  const snoozeAction = inboxMode && session.status !== 'archived' && !!onSnooze;
   const secondaryLabel = snoozeAction
     ? t(taskSnoozeUntil(session) > Date.now() ? 'devices.list.menu.inbox.wake' : 'devices.list.menu.inbox.snooze')
     : t('session.row.moreOptions');
   const handleOptionsPress = useCallback(() => {
     close();
     if (snoozeAction) onSnooze?.(session);
+    else if (pinnedSection) onShowOptions(session, { pinnedSection: true });
     else onShowOptions(session);
-  }, [close, onShowOptions, onSnooze, snoozeAction, session]);
+  }, [close, onShowOptions, onSnooze, pinnedSection, snoozeAction, session]);
 
-  const handleArchivePress = useCallback(() => {
+  const handleArchivePress = useCallback((event?: GestureResponderEvent) => {
+    if (completeAction) {
+      const pageX = event?.nativeEvent?.pageX;
+      const pageY = event?.nativeEvent?.pageY;
+      recordInboxOrigin(
+        typeof pageX === 'number' && typeof pageY === 'number' && Number.isFinite(pageX) && Number.isFinite(pageY)
+          ? { x: pageX, y: pageY }
+          : rowOriginRef.current,
+      );
+    }
     onArchive(session);
-  }, [onArchive, session]);
+  }, [completeAction, onArchive, session]);
 
   const pinned = !!pinnedAt;
   const pinLabel = pinToggleAction(pinnedAt).label;
@@ -331,8 +359,8 @@ function SwipeableSessionRowInner({
     <Swipeable
       ref={methodsRef}
       hitSlop={hitSlop}
-      childrenContainerStyle={{ backgroundColor: colors.surface }}
-      containerStyle={{ backgroundColor: colors.surface }}
+      childrenContainerStyle={{ backgroundColor: rowSurface }}
+      containerStyle={{ backgroundColor: rowSurface }}
       onSwipeableClose={handleClose}
       onSwipeableOpenStartDrag={handleOpenStartDrag}
       onSwipeableWillOpen={handleWillOpen}
@@ -340,7 +368,7 @@ function SwipeableSessionRowInner({
       renderRightActions={renderRightActions}
       testID={testID}
     >
-      {children}
+      <View ref={rowContainerRef} collapsable={false} onLayout={onRowLayout}>{children}</View>
     </Swipeable>
   );
 }
@@ -496,7 +524,7 @@ function RightActionsPanel({
   archived: boolean;
   complete?: boolean;
   fullSwipeThreshold: number;
-  onArchive(): void;
+  onArchive(event?: GestureResponderEvent): void;
   onOptions(): void;
   secondaryLabel: string;
   snoozeAction: boolean;

@@ -1168,7 +1168,7 @@ describe('renderer input queue facade', () => {
       expect.objectContaining({ text: 'interrupt me' }),
       { touchUserSend: true },
     );
-    expect(input.stop).toHaveBeenCalledWith(sid, { keepQueue: true, pauseQueue: true });
+    expect(input.stop).toHaveBeenCalledWith(sid, { keepQueue: true, pauseQueue: true, stopRequestId: expect.stringMatching(/^[a-f0-9]{8}$/) });
     expect(input.resume).toHaveBeenCalledWith(sid);
     expect(input.retryLastError).toHaveBeenCalledWith(sid);
     expect(input.clearError).toHaveBeenCalledWith(sid);

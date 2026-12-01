@@ -10,7 +10,7 @@ const chatInputSource = normalizeSourceText(
 
 describe('ChatInput model source switching wiring', () => {
   it('preserves an explicit connection for submission even when its catalog row is unavailable', () => {
-    expect(chatInputSource).toContain('const sendProviderId = activeProviderId || null;');
+    expect(chatInputSource).toContain('const sendProviderId = (sendCurrentSelection ? composerSelection.current.providerId : activeProviderId) || null;');
     expect(chatInputSource).toContain('providerId: sendProviderId');
     expect(chatInputSource).not.toContain('effectiveSourceIdForModel(sendProviders, activeProviderId');
   });
@@ -302,7 +302,7 @@ describe('ChatInput model source switching wiring', () => {
     expect(guard.slice(confirmPath)).toContain('return targetContextWindow ?? true;');
   });
 
-  it('lets a disconnected source reselect the highlighted fallback provider row', () => {
+  it('lets a disconnected session or unavailable draft explicitly reselect the highlighted provider', () => {
     const selectorStart = chatInputSource.lastIndexOf('<ModelSelector');
     expect(selectorStart).toBeGreaterThanOrEqual(0);
 
@@ -312,7 +312,8 @@ describe('ChatInput model source switching wiring', () => {
     const selectorBlock = chatInputSource.slice(selectorStart, selectorEnd + 2);
 
     expect(selectorBlock).toContain('sourceDisconnected={selectedSourceDisconnected}');
-    expect(selectorBlock).toContain('reselectEmitsChange={selectedSourceDisconnected}');
+    // A highlighted same-model replacement must still emit the user's explicit source choice.
+    expect(selectorBlock).toContain('reselectEmitsChange={selectedSourceDisconnected || draftModelUnavailable}');
   });
 
   it('routes unknown target-window failures through the provider-aware settings action', () => {

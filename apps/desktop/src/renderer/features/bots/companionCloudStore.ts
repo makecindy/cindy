@@ -55,9 +55,9 @@ function persist(): void {
   if (writing || !pendingWrite) return;
   const next = pendingWrite;
   pendingWrite = null;
-  // A queued identity decision predates a newer receipt. Actively re-read and
-  // reconfirm against the live registry; no further push may arrive to rescue it.
-  if ([...pendingRetirements.values(), ...pendingRevivals.values()].some(intent => intent.fence !== retirementRevision)) {
+  // Reconfirm queued work after a failed write or a newer receipt invalidates
+  // its basis. There may be no further push to trigger another refresh.
+  if (!hydratedOwner || [...pendingRetirements.values(), ...pendingRevivals.values()].some(intent => intent.fence !== retirementRevision)) {
     hydratedOwner = '';
     void refreshCompanionCloudSettled();
     return;
@@ -88,10 +88,9 @@ function persist(): void {
     if (changed) apply({ ...snapshot, actors: snapshot.actors.filter(actor => !retiredBotIds.has(actor.externalId)) });
   }).catch(() => {
     if (!isDataOwnerGenerationCurrent(requestOwner) || writing !== flight) return;
-    // Main can reject an obsolete deletion fence, or disk I/O can fail. Keep
-    // the intents, but require a new read + authoritative update before retry.
+    // The write may have failed or committed without a receipt. Require a
+    // cache read before persisting any newer queued work.
     hydratedOwner = '';
-    pendingWrite = null;
   }).finally(() => {
     if (!isDataOwnerGenerationCurrent(requestOwner) || writing !== flight) return;
     writing = null;

@@ -81,26 +81,39 @@ it('keeps refresh and pushes live while the display cache is unreadable', async 
   expect(cache.mock.calls.every(args => (args[0] as { action: string }).action === 'read')).toBe(true);
 });
 
-// Controlled real write ordering: Main commits the first snapshot before its
-// acknowledgement arrives. Later live decisions must be reconfirmed, not lost.
-it.each(['revive', 'delete-bo'])('reconciles a late deletion receipt with the latest roster (%s)', async change => {
+// #9760: the next live decision arrives before the first write settles.
+// Cover both a committed write with a delayed receipt and a rejected write;
+// neither case should require another push to survive an offline restart.
+it.each([
+  ['revive', 'receipt'],
+  ['delete-bo', 'receipt'],
+  ['revive', 'failure'],
+  ['delete-bo', 'failure'],
+])('persists queued %s after a delayed deletion %s', async (change, result) => {
   const bo = { ...old.actors[0]!, id: 'actor-bo', externalId: 'bo', name: 'Bo' };
   const initial = { ...old, actors: [...old.actors, bo] };
+  const deleted = { ...old, actors: [bo] };
   let finish!: () => void;
   let attempts = 0;
   h.cacheRoot = mkdtempSync(path.join(tmpdir(), 'cindy-9760-roster-'));
   const request = { owner: h.owner, key: 'cloud-homes' };
   const seed = accessChatDisplayCache({ ...request, action: 'read' }) as { retirementRevision: number };
-  accessChatDisplayCache({ ...request, action: 'write', value: { ...initial, ...seed } });
-  fresh = { ...old, actors: [bo] };
+  accessChatDisplayCache({ ...request, action: 'write', value: result === 'failure' && change === 'revive'
+    ? { ...deleted, ...seed, newlyRetiredBotIds: ['mia'] } : { ...initial, ...seed } });
+  saved = accessChatDisplayCache({ ...request, action: 'read' });
+  fresh = deleted;
   const cloud = vi.spyOn(window.electronAPI.maker, 'getCompanionCloudState');
   window.electronAPI.maker.chatDisplayCache = (async (request: { action: string; key: string; value?: unknown }) => {
     if (request.key !== 'cloud-homes') return null;
     if (request.action === 'read') return accessChatDisplayCache(request);
     if (request.action !== 'write') return null;
+    const first = ++attempts === 1;
+    if (first && result === 'failure') return new Promise((_resolve, reject) => {
+      finish = () => reject(new Error('temporary cache write failure'));
+    });
     const receipt = accessChatDisplayCache(request);
     saved = accessChatDisplayCache({ ...request, action: 'read' });
-    if (++attempts === 1) return new Promise(resolve => { finish = () => resolve(receipt); });
+    if (first) return new Promise(resolve => { finish = () => resolve(receipt); });
     return receipt;
   }) as never;
   localStorage.setItem(`cindy.remoteBots.v1.${h.owner.dataOwnerId}`, JSON.stringify([row, { ...row, id: 'bo' }]));
@@ -110,6 +123,7 @@ it.each(['revive', 'delete-bo'])('reconciles a late deletion receipt with the la
   await act(async () => refreshCompanionCloudSettled());
   await act(async () => finish());
   await waitFor(() => expect(saved).toMatchObject({ retiredBotIds: change === 'revive' ? [] : ['mia', 'bo'] }));
+  expect(attempts).toBe(2);
   expect(cloud.mock.calls.length).toBeGreaterThanOrEqual(3);
   expect(probe.result.current.map(bot => bot.id).sort()).toEqual(change === 'revive' ? ['bo', 'mia'] : []);
   probe.unmount();

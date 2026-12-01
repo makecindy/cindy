@@ -18,7 +18,7 @@ import type { TextInputInstance } from 'react-native';
  * （与桌面同一套规则，见 @cindy/maker-shared/botGroupMentions），clientId 作为幂等键：同一段
  * 文字、点名目标和附件未变时重试沿用同一个 clientId。支持附件时，「+」打开附件面板。
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
 import { Alert, Keyboard, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import { Camera, Circle, CircleCheck, Folder, Image as ImageIcon, Plus, Square, Users } from 'lucide-react-native';
@@ -30,14 +30,25 @@ import {
   filterBotGroupMentionCandidates,
   findBotGroupMentionQuery,
   insertBotGroupMention,
+  botGroupReplyMention,
   resolveBotGroupMentions,
   retainBotGroupTrackedMentions,
   type BotGroupTrackedMention,
 } from '@cindy/maker-shared/botGroupMentions';
+import { createBotGroupMemberSearch } from '@cindy/maker-shared/botGroupMemberSearch';
 import {
+  botGroupMentionMemberRoleBadge,
+  chatGroupMentionRoster,
   isActiveBotGroupMember,
+  mergeBotGroupMentionRecency,
+  sortBotGroupMentionCandidates,
   type BotGroupComposerPlanState,
+  type BotGroupMentionRecency,
 } from '@cindy/maker-shared/botGroupPresentation';
+import {
+  recordMobileBotGroupMentionedTargets,
+  useMobileBotGroupMentionRecency,
+} from './botGroupMentionRecency';
 import { Text } from '@/components/AppText';
 import { PaperPlaneIcon } from '@/components/PaperPlaneIcon';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
@@ -78,13 +89,33 @@ type MentionOption =
   | { kind: 'all' | 'allBots'; label: string }
   | { kind: 'member'; label: string; member: BotGroupMemberView };
 
+export interface BotGroupComposerHandle {
+  mentionBot(botId: string): void;
+  replyToAuthor(authorId: string | null): void;
+}
+
+function focusFromTimeline(input: TextInputInstance | null) {
+  if (!input) return;
+  // Android can keep the input focused after Back hides the keyboard.
+  // Avoid blurring on iOS: resigning first responder commits active IME composition
+  // and drops the pending controlled value update until a second long press.
+  if (Platform.OS === 'android' && input.isFocused() && !Keyboard.isVisible()) input.blur();
+  input.focus();
+}
+
 export function BotGroupComposer({
-  pullThrough, members, identityFor, deviceId, online, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, uploadAttachment, quoteMessageId, focusRequest, onSend, onStop, topic = false, placeholder: placeholderOverride, maskIndicator, onParticipate,
+  ref, pullThrough, groupId, members, recentMentionedAt, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, uploadAttachment, quoteMessageId, onSend, onStop, topic = false, placeholder: placeholderOverride, maskIndicator, onParticipate,
 }: {
+  ref?: Ref<BotGroupComposerHandle>;
   pullThrough?: ComposerPullThroughBridge;
   maskIndicator?: import('react').ReactNode;
   onParticipate?(): void;
+  groupId?: string;
   members: readonly BotGroupMemberView[];
+  recentMentionedAt?: BotGroupMentionRecency | null;
+  assistantEnabled?: boolean;
+  conversationKind?: 'direct';
+  allowMentionAll?: boolean;
   allowMentionAllBots?: boolean;
   identityFor: BotGroupIdentityLookup;
   deviceId: string;
@@ -100,8 +131,6 @@ export function BotGroupComposer({
   placeholder?: string;
   /** The message being replied to; part of the send intent. */
   quoteMessageId?: string;
-  /** Bumped on every reply tap, so replying to the same message again still focuses the input. */
-  focusRequest?: number;
   /** Rejects with the host's error; the draft comes back and the attachments stay. */
   onSend(input: BotGroupSendInput): Promise<void>;
   onStop(): Promise<void>;
@@ -120,15 +149,11 @@ export function BotGroupComposer({
   const waitForLeaveDecision = useConfirmLeaveWhileUploading(waitingUploads);
   const [stopping, setStopping] = useState(false);
   const inputRef = useRef<TextInputInstance>(null);
-  useEffect(() => {
-    const input = inputRef.current;
-    if (!focusRequest || !input) return;
-    // focus() is a no-op on an input that is already focused, and Android keeps focus after Back
-    // hides the keyboard. Re-focus only then; with the keyboard up, an IME composition is left alone.
-    if (input.isFocused() && !Keyboard.isVisible()) input.blur();
-    input.focus();
-  }, [focusRequest]);
-  const textRef = useRef(text); textRef.current = text;
+  const textRef = useRef(text);
+  const updateText = (value: string) => {
+    textRef.current = value;
+    setText(value);
+  };
   const selectionRef = useRef({ start: 0, end: 0 });
   const sendingRef = useRef(false);
   const stoppingRef = useRef(false);
@@ -157,23 +182,37 @@ export function BotGroupComposer({
   const mediaLibraryEnabled = canBrowsePhotoLibraryDirectly(Platform.OS);
 
   const activeMembers = useMemo(() => members.filter(isActiveBotGroupMember), [members]);
-  const mentionMembers = useMemo(() => members.filter(member => member.isSelf !== true), [members]);
-  const mentionCandidates = useMemo(() => mentionMembers.filter(isActiveBotGroupMember), [mentionMembers]);
+  const mentionMembers = useMemo(() => chatGroupMentionRoster(members, conversationKind, assistantEnabled), [members, conversationKind, assistantEnabled]);
+  const selfActorId = useMemo(() => members.find(member => member.isSelf === true)?.actorId, [members]);
+  const recencyScopeKey = selfActorId || deviceId || 'local';
+  const persistedMentionRecency = useMobileBotGroupMentionRecency(
+    recencyScopeKey, groupId, !deviceId && selfActorId && conversationKind !== 'direct' ? recentMentionedAt : undefined,
+  );
+  const effectiveMentionRecency = useMemo(
+    () => mergeBotGroupMentionRecency(persistedMentionRecency, recentMentionedAt),
+    [persistedMentionRecency, recentMentionedAt],
+  );
+  const mentionCandidates = useMemo(
+    () => sortBotGroupMentionCandidates(mentionMembers.filter(isActiveBotGroupMember), effectiveMentionRecency),
+    [mentionMembers, effectiveMentionRecency],
+  );
+  const searchMembers = useMemo(() => createBotGroupMemberSearch(mentionCandidates), [mentionCandidates]);
   const allLabel = t('groupChat.mention.all');
   const allBotsLabel = t('groupChat.mention.allBots');
   const allBotLabels = [allBotsLabel, 'bots'];
-  const query = focused ? findBotGroupMentionQuery(text, caret) : null;
+  const query = focused ? findBotGroupMentionQuery(text, caret, mentionCandidates) : null;
+  const queryText = query?.query;
   const options = useMemo<MentionOption[]>(() => {
-    if (!query || mentionCandidates.length === 0) return [];
-    const everyone: MentionOption[] = filterBotGroupMentionCandidates(query.query, [{ name: allLabel }]).length > 0
+    if (queryText === undefined || mentionCandidates.length === 0) return [];
+    const everyone: MentionOption[] = allowMentionAll && filterBotGroupMentionCandidates(queryText, [{ name: allLabel }]).length > 0
       ? [{ kind: 'all', label: allLabel }]
       : [];
-    const people = filterBotGroupMentionCandidates(query.query, mentionCandidates)
+    const people = searchMembers(queryText)
       .map((member): MentionOption => ({ kind: 'member', label: member.name, member }));
-    const allBots: MentionOption[] = allowMentionAllBots && filterBotGroupMentionCandidates(query.query, [{ name: allBotsLabel }]).length
+    const allBots: MentionOption[] = allowMentionAllBots && filterBotGroupMentionCandidates(queryText, [{ name: allBotsLabel }]).length
       ? [{ kind: 'allBots', label: allBotsLabel }] : [];
     return [...everyone, ...allBots, ...people];
-  }, [mentionCandidates, allLabel, allBotsLabel, allowMentionAllBots, query]);
+  }, [mentionCandidates.length, allLabel, allBotsLabel, allowMentionAll, allowMentionAllBots, queryText, searchMembers]);
   const pickerOpen = query !== null && options.length > 0;
 
   const trimmed = text.trim();
@@ -217,22 +256,55 @@ export function BotGroupComposer({
   useEffect(() => { if (!text) resetResize(); }, [text, resetResize]);
 
 
-  const choose = (option: MentionOption) => {
-    if (!query) return;
-    const next = insertBotGroupMention(text, { start: query.start, end: caret }, option.label);
-    setText(next.text);
+  const applyTextAndCaret = (next: { text: string; caret: number }) => {
+    updateText(next.text);
     selectionRef.current = { start: next.caret, end: next.caret };
     setCaret(next.caret);
     setForcedSelection({ start: next.caret, end: next.caret });
+  };
+
+  const insertMention = (option: MentionOption, draft: string, range: { start: number; end: number }) => {
+    const next = insertBotGroupMention(draft, range, option.label);
+    applyTextAndCaret(next);
     setTracked(current => {
-      const remaining = retainBotGroupTrackedMentions(text, next.text, {
-        members: members.map(member => ({ botId: member.botId, name: member.name })),
-        allLabels: [allLabel], allBotLabels, tracked: current, editStart: query.start, editEnd: caret,
+      const remaining = retainBotGroupTrackedMentions(draft, next.text, {
+        members: mentionMembers,
+        allLabels: [allLabel], allBotLabels, tracked: current, editStart: range.start, editEnd: range.end,
       });
-      return option.kind === 'member' ? [...remaining, { botId: option.member.botId, label: option.label, start: query.start }] : remaining;
+      return option.kind === 'member' ? [...remaining, { botId: option.member.botId, label: option.label, start: range.start }] : remaining;
     });
+  };
+
+  const choose = (option: MentionOption) => {
+    if (!query) return;
+    insertMention(option, text, { start: query.start, end: caret });
     inputRef.current?.focus();
   };
+
+  useImperativeHandle(ref, () => ({
+    replyToAuthor(authorId) {
+      if (online && conversationKind !== 'direct') {
+        const author = mentionCandidates.find(member => member.botId === authorId);
+        const next = botGroupReplyMention(textRef.current, tracked, author);
+        if (next) {
+          applyTextAndCaret(next);
+          setTracked(next.tracked);
+        }
+      }
+      focusFromTimeline(inputRef.current);
+    },
+    mentionBot(botId) {
+      if (!online) return;
+      const member = mentionCandidates.find(candidate => candidate.botId === botId && candidate.actorKind !== 'human');
+      if (!member?.name.trim()) return;
+      onParticipate?.();
+      const current = textRef.current;
+      // A timeline gesture keeps the whole draft, including any selected text.
+      const draft = current && !/\s$/.test(current) ? `${current} ` : current;
+      insertMention({ kind: 'member', label: member.name.trim(), member }, draft, { start: draft.length, end: draft.length });
+      focusFromTimeline(inputRef.current);
+    },
+  }));
 
   const send = async () => {
     if (!canSend || sendingRef.current) return;
@@ -241,7 +313,7 @@ export function BotGroupComposer({
     const draftTracked = tracked;
     // One @ names one member: a typed name several members share stays in the draft to be picked.
     const [ambiguousName] = ambiguousBotGroupMentionLabels(draft, {
-      members: mentionMembers.map((member) => ({ botId: member.botId, name: member.name })),
+      members: mentionMembers,
       allLabels: [allLabel], allBotLabels, tracked: draftTracked,
     });
     if (ambiguousName) {
@@ -251,12 +323,12 @@ export function BotGroupComposer({
     sendingRef.current = true;
     setSending(true);
     // Clear at once like any chat; a failed send puts the draft back if nothing new was typed.
-    setText('');
+    updateText('');
     setCaret(0);
     setTracked([]);
     const restoreDraft = () => {
       if (textRef.current) return;
-      setText(draft);
+      updateText(draft);
       setTracked(draftTracked);
       // The tag comes back only with its own draft, never onto newly typed text.
     };
@@ -277,7 +349,7 @@ export function BotGroupComposer({
       }
       const attachmentIds = attachments.map((attachment) => attachment.id);
       const mentions = resolveBotGroupMentions(draft, {
-        members: mentionMembers.map((member) => ({ botId: member.botId, name: member.name })),
+        members: mentionMembers,
         allLabels: [allLabel], allBotLabels,
         tracked: draftTracked,
       });
@@ -287,6 +359,8 @@ export function BotGroupComposer({
       release = tray.holdForSend(attachmentIds);
       await onSend({ text: attempt.text, mentions, clientId: attempt.clientId, division: attempt.division, attachments,
         ...(topic && alsoSendToMain ? { alsoSendToMain: true as const } : {}) });
+      // Computer-backed sends have a receipt here; direct Chat Server sends are still queued.
+      if (deviceId && mentions.botIds.length > 0) recordMobileBotGroupMentionedTargets(recencyScopeKey, groupId, mentions.botIds);
       attemptRef.current = null;
       setAlsoSendToMain(false);
       tray.clearSent(attachmentIds);
@@ -370,7 +444,16 @@ export function BotGroupComposer({
             ? <View style={styles.everyone}><Users size={iconSize.sm} color={colors.textSecondary} /></View>
             : <BotGroupAvatar deviceId={deviceId} identity={identityFor(option.member.botId, option.member.name)} size={BOT_GROUP_STEP_AVATAR_SIZE} online={online} />}
           <Text numberOfLines={1} style={styles.pickerName}>{option.label}</Text>
-          {option.kind !== 'member' ? <Text numberOfLines={1} style={styles.pickerHint}>{t(option.kind === 'allBots' ? 'groupChat.mention.allBotsHint' : 'groupChat.mention.allHint')}</Text> : null}
+          {(() => {
+            const trailingHint = option.kind !== 'member'
+              ? t(option.kind === 'allBots' ? 'groupChat.mention.allBotsHint' : 'groupChat.mention.allHint')
+              : (() => {
+                  const badge = botGroupMentionMemberRoleBadge(option.member);
+                  if (!badge) return null;
+                  return t(badge === 'buddy' ? 'groupChat.groupSettings.teammateTag' : `groupChat.settings.roles.${badge}`);
+                })();
+            return trailingHint ? <Text numberOfLines={1} style={styles.pickerHint}>{trailingHint}</Text> : null;
+          })()}
           </Pressable>
         </CompanionFadeIn>)}
       </ScrollView>
@@ -383,6 +466,8 @@ export function BotGroupComposer({
       pullThrough={pullThrough}
       grabberTestID="botGroup.composerResizeGrabber"
       collapsedHeight={composerGeometry.pillHeight}
+      // Text longer than the folded pill reads from its first non-blank line; same overflow rule the resize uses.
+      collapsedOverflowText={!cardActive && contentHeight > resize.visibleContentHeight + 1 ? text.trimStart() || undefined : undefined}
       onCollapsedPress={pill.onCollapsedPress}
       expandToken={pill.expandToken}
       bodyScrollEnabled={shellScrolls && !resize.dragging}
@@ -401,9 +486,10 @@ export function BotGroupComposer({
       onChangeText={(value) => {
         onParticipate?.();
         const { start: editStart, end: editEnd } = selectionRef.current;
-        setText(value);
-        setTracked(current => retainBotGroupTrackedMentions(text, value, {
-          members: members.map(member => ({ botId: member.botId, name: member.name })),
+        const previous = textRef.current;
+        updateText(value);
+        setTracked(current => retainBotGroupTrackedMentions(previous, value, {
+          members: mentionMembers,
           allLabels: [allLabel], allBotLabels,
           tracked: current,
           editStart,

@@ -42,6 +42,7 @@ import { Box, FolderOpen, RotateCcw, Minus, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
+import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { toLocalFileUrl } from '@/lib/localPathResolver';
 import { Spinner } from '@/components/ui/spinner';
 import {
@@ -50,6 +51,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
 /** Where the model bytes come from — decides URL building and menu actions. */
 export type ModelLightboxSource =
@@ -73,6 +75,7 @@ export type ModelLightboxSource =
     };
 
 interface ModelLightboxProps {
+  trackPresence?: boolean;
   source: ModelLightboxSource;
   onClose: () => void;
   filename?: string;
@@ -95,7 +98,7 @@ function isModelViewerDefined(): boolean {
   return customElements.get('model-viewer') !== undefined;
 }
 
-export function ModelLightbox({ source, onClose, filename }: ModelLightboxProps) {
+export function ModelLightbox({ source, onClose, filename, trackPresence }: ModelLightboxProps) {
   const restorePreviewFocus = usePreviewFocusReturn();
   const { t } = useTranslation();
   const [isVisible, setIsVisible] = useState(false);
@@ -115,6 +118,7 @@ export function ModelLightbox({ source, onClose, filename }: ModelLightboxProps)
   const modelViewerRef = useRef<HTMLElement | null>(null);
   // FocusScope 挂载焦点的落点:overlay 根(tabIndex=-1 由 FocusScope 合入)。
   const overlayRef = useRef<HTMLDivElement | null>(null);
+  useLightboxLayerPresence(trackPresence);
   // "open" / "reveal" 正在执行时禁用菜单, 避免重复点击。Mirror ChatImageView。
   const [modelPending, setModelPending] = useState<'open' | 'reveal' | null>(null);
 
@@ -157,8 +161,21 @@ export function ModelLightbox({ source, onClose, filename }: ModelLightboxProps)
   // recently-closed context menu doesn't also dismiss the lightbox.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.key !== 'Escape' || document.fullscreenElement) return;
+      if (
+        e.defaultPrevented ||
+        e.key !== 'Escape' ||
+        e.repeat ||
+        e.isComposing ||
+        e.keyCode === 229 ||
+        document.fullscreenElement
+      ) {
+        return;
+      }
+      const overlay = overlayRef.current;
+      if (overlay && isLightboxCovered(overlay)) return;
       if (performance.now() - lastMenuCloseAt.current < 150) return;
+      e.preventDefault();
+      e.stopPropagation();
       handleClose();
     };
     document.addEventListener('keydown', handler);
@@ -286,7 +303,7 @@ export function ModelLightbox({ source, onClose, filename }: ModelLightboxProps)
       className={PREVIEW_PANEL_CLASS}
       style={{
         ...PREVIEW_PANEL_STYLE,
-        zIndex: 9999,
+        zIndex: Z_INDEX_LAYERS.fullscreen,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -405,7 +422,7 @@ export function ModelLightbox({ source, onClose, filename }: ModelLightboxProps)
               pointerEvents: 'none',
               display: 'flex',
               alignItems: 'center',
-              gap: 8,
+              gap: 'var(--space-2)',
               fontSize: 13,
             }}
           >
@@ -416,7 +433,7 @@ export function ModelLightbox({ source, onClose, filename }: ModelLightboxProps)
       </div>
 
         {failed ? (
-          <div className="absolute inset-x-0 top-20 z-10 flex items-center justify-center gap-3 bg-[var(--surface)] p-3 text-sm">
+          <div className="absolute inset-x-0 top-20 z-raised flex items-center justify-center gap-3 bg-[var(--surface)] p-3 text-sm">
             <span>{t('chat.media.modelLoadFailed')}</span>
             <button
               type="button"
@@ -473,7 +490,7 @@ export function ModelLightbox({ source, onClose, filename }: ModelLightboxProps)
             }}
           />
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" sideOffset={2} className="z-[10000]">
+        <DropdownMenuContent align="start" sideOffset={2}>
           <DropdownMenuItem
             disabled={modelPending !== null}
             onSelect={(e) => {

@@ -1,3 +1,4 @@
+import { sessionSwipeReturnsToSource } from '@/session/sessionDrawerNavigation';
 import { forwardNavigationLock } from '@/utils/navigationLock';
 import { SessionDrawerNavigationContext } from '@/session/SessionDrawerNavigationContext';
 // @vitest-environment jsdom
@@ -50,8 +51,11 @@ vi.mock('../session/remoteSessionStore', () => ({
       return () => { state.listeners.delete(listener); };
     },
   },
+  useRemoteSessionLinkTarget: () => null,
   useRemoteSessionDetail: () => ({ source: state.source }),
 }));
+// Plugin pages are a separate content boundary; this suite drives side-chat chrome.
+vi.mock('../session/PluginSessionPage', () => ({ PluginSessionPage: () => null }));
 vi.mock('../session/CindyMakeSessionGate', () => ({
   CindyMakeSessionGate: ({ children }: { children: React.ReactNode }) => children,
 }));
@@ -242,7 +246,7 @@ describe('side chat task lifecycle', () => {
     } as unknown as RemoteSessionListItem;
     act(() => state.sidebar!.onSelectSession!(target));
     if (search) expect(state.replaceParams).toHaveBeenCalledExactlyOnceWith({
-      deviceId: 'host', deviceName: 'another computer', sessionId: 'child',
+      deviceId: 'host', deviceName: 'another computer', sessionId: 'child', sessionEntry: 'taskList',
     });
     else expect(state.replaceParams).not.toHaveBeenCalled();
   });
@@ -273,7 +277,7 @@ describe('side chat task lifecycle', () => {
       resourceCollectionId: 'teammates', resourceKind: 'bot', resourceId: 'bot', companionSettings: 'capabilities' };
     act(() => expect(dispatch!({ pathname: '/sessions/[sessionId]', params })).toBe(true));
     expect(order).toEqual(['discard', 'navigate']);
-    expect(state.replaceParams).toHaveBeenCalledExactlyOnceWith(params);
+    expect(state.replaceParams).toHaveBeenCalledExactlyOnceWith({ ...params, resourceHistorySessionId: undefined, sessionEntry: 'taskList' });
     state.route = params;
     act(() => root.render(<SessionTaskLayout>{() => <Probe />}</SessionTaskLayout>));
     expect(host.querySelector('[aria-label="Sidebar search"]')).toBe(sidebar);
@@ -300,8 +304,82 @@ describe('side chat task lifecycle', () => {
     act(() => state.sidebar!.onSelectSession!(target));
     expect(order).toEqual(['discard', 'navigate']);
     expect(state.replaceParams).toHaveBeenCalledExactlyOnceWith({
-      deviceId: 'canonical-host', deviceName: 'Mac', sessionId: 'next', focusClientId: 'message-42',
+      deviceId: 'canonical-host', deviceName: 'Mac', sessionId: 'next', focusClientId: 'message-42', sessionEntry: 'taskList',
     });
+    expect(sessionSwipeReturnsToSource({ routes: [
+      { key: 'source', name: 'sessions/[sessionId]' },
+      { key: 'selected', name: 'sessions/[sessionId]', params: state.replaceParams.mock.calls[0][0] },
+    ] }, 'selected')).toBe(false);
+  });
+
+  // PR #11841 split (send handoff navigation): persistent wide-screen sidebar switches,
+  // companion drawer navigation, and sidebar route actions must wait for an in-flight
+  // local send handoff before discarding composer state or leaving the originating
+  // session. Unit, real SessionTaskLayout.
+  it('defers persistent sidebar switches and sidebar routes until send handoff finishes', () => {
+    const order: string[] = [];
+    let pendingLeave: (() => void) | null = null;
+    let handoffActive = true;
+    let dispatch: React.ContextType<typeof SessionDrawerNavigationContext>;
+    function Probe() { dispatch = React.useContext(SessionDrawerNavigationContext); return <textarea />; }
+    state.replaceParams.mockImplementation(() => order.push('navigate'));
+    act(() => root.render(<SessionTaskLayout>{chrome => {
+      chrome.beforeSessionSwitchRef.current = () => order.push('discard');
+      chrome.deferSendNavigationRef.current = (leave) => {
+        if (!handoffActive) return false;
+        pendingLeave ??= leave;
+        return true;
+      };
+      return <Probe />;
+    }}</SessionTaskLayout>));
+
+    // 1. Direct sidebar task switch waits for handoff release before discard + navigate.
+    const target = {
+      session: { id: 'next', canonicalDeviceId: 'canonical-host', deviceLinkDeviceId: 'old-host', deviceLinkDeviceName: 'Mac' },
+    } as unknown as RemoteSessionListItem;
+    act(() => state.sidebar!.onSelectSession!(target));
+    expect(order).toEqual([]);
+    expect(state.replaceParams).not.toHaveBeenCalled();
+
+    act(() => {
+      const release = pendingLeave;
+      pendingLeave = null;
+      release?.();
+    });
+    expect(order).toEqual(['discard', 'navigate']);
+    expect(state.replaceParams).toHaveBeenCalledTimes(1);
+
+    // 2. SessionDrawerNavigationContext switch returns true immediately and replays on release.
+    order.length = 0;
+    const companionParams = {
+      sessionId: 'companion-chat', deviceId: 'other-host', deviceName: 'Mac',
+      resourceCollectionId: 'teammates', resourceKind: 'bot', resourceId: 'bot',
+    };
+    act(() => expect(dispatch!({ pathname: '/sessions/[sessionId]', params: companionParams })).toBe(true));
+    expect(order).toEqual([]);
+    act(() => {
+      const release = pendingLeave;
+      pendingLeave = null;
+      release?.();
+    });
+    expect(order).toEqual(['discard', 'navigate']);
+    expect(state.replaceParams).toHaveBeenCalledTimes(2);
+
+    // 3. Sidebar route navigation (e.g. New Session / Settings) defers while active and runs immediately once idle.
+    const routeAction = vi.fn();
+    act(() => state.sidebar!.runNavigation!(routeAction));
+    expect(routeAction).not.toHaveBeenCalled();
+    act(() => {
+      const release = pendingLeave;
+      pendingLeave = null;
+      release?.();
+    });
+    expect(routeAction).toHaveBeenCalledTimes(1);
+
+    handoffActive = false;
+    const immediateAction = vi.fn();
+    act(() => state.sidebar!.runNavigation!(immediateAction));
+    expect(immediateAction).toHaveBeenCalledTimes(1);
   });
 
   it.each([

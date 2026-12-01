@@ -4,16 +4,29 @@ import type { GithubConnectionState } from '../../shared/githubSetup.js';
 export async function githubConnection(deps: {
   readGh(): Promise<string | null>;
   readFallback(): string | null;
+  readApp?(): Promise<string | null>;
   fetch: typeof fetch;
 }): Promise<GithubConnectionState> {
-  let source: 'gh-cli' | 'token' = 'gh-cli';
+  let source: 'gh-cli' | 'token' | 'github-app' = 'gh-cli';
   try {
     let token = await deps.readGh();
+    let appReadFailed = false;
+    if (!token && deps.readApp) {
+      source = 'github-app';
+      try {
+        token = await deps.readApp();
+      } catch {
+        appReadFailed = true;
+        token = null;
+      }
+    }
     if (!token) {
       source = 'token';
       token = deps.readFallback();
     }
-    if (!token) return { status: 'missing' };
+    if (!token) {
+      return appReadFailed ? { status: 'network', source: 'github-app' } : { status: 'missing' };
+    }
     const response = await deps.fetch('https://api.github.com/user', {
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' },
       redirect: 'error',

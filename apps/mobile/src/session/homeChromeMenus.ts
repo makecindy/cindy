@@ -1,3 +1,4 @@
+import { parsePluginSessionSource, type PluginSessionFilter, type PluginSessionSource } from "@cindy/maker-shared/mcp-apps";
 import { ListChecks } from "lucide-react-native";
 import type {
   ChromeActionMenuItem,
@@ -142,6 +143,8 @@ export function buildHomeScopePullDownActions(
  */
 export interface HomeDisplayMenuState {
   groupByProject: boolean;
+  groupDevice?: boolean;
+  hasDeviceGroups?: boolean;
   groupDialogue: boolean;
   groupAutomation?: boolean;
   sortBy: HomeListSortBy;
@@ -149,6 +152,7 @@ export interface HomeDisplayMenuState {
   statusFilter: HomeStatusFilter;
   projectFilter: HomeProjectFilter;
   teammateFilter?: HomeTeammateFilter;
+  pluginFilter?: PluginSessionFilter;
   vendorFilter: HomeVendorFilter;
   lastActivityFilter: HomeLastActivityFilter;
   hideAutomations?: boolean;
@@ -219,12 +223,14 @@ export function buildHomeDisplayPullDownActions(input: {
   /** 项目筛选的候选:完整项目集,不受最近活跃等筛选收窄。 */
   projects: readonly HomeDisplayMenuProject[];
   teammates?: readonly { key: string; title: string; subtitle?: string }[];
+  plugins?: readonly PluginSessionSource[];
   dialogueCount: number;
   t: Translate;
 }): NativePullDownAction[] {
   const { state, t } = input;
   const inboxMode = state.taskListMode === 'inbox';
   const groupSummary = [
+    state.hasDeviceGroups && state.groupDevice ? t(`${MENU}.groupDevice`) : null,
     state.groupByProject ? t(`${MENU}.groupProject`) : null,
     state.groupDialogue ? t(`${MENU}.groupDialogue`) : null,
     state.groupAutomation ? t(`${MENU}.groupAutomation`) : null,
@@ -233,6 +239,7 @@ export function buildHomeDisplayPullDownActions(input: {
     hideAutomations: state.hideAutomations,
     projects: state.projectFilter,
     teammates: state.teammateFilter,
+    plugins: state.pluginFilter,
     vendor: state.vendorFilter,
     lastActivity: state.lastActivityFilter,
   });
@@ -240,11 +247,15 @@ export function buildHomeDisplayPullDownActions(input: {
     ? t(`${MENU}.filterAll`)
     : t(`${MENU}.filterSelectedProjects`, { count: state.projectFilter.length });
 
+  const pluginFilter = state.pluginFilter ?? "all";
+  const selectedPlugins = Array.isArray(pluginFilter) ? pluginFilter : [];
+  const plugins = [...new Map([...selectedPlugins, ...(input.plugins ?? [])].map(source => [source.instanceId, source])).values()];
   const organize: NativePullDownAction[] = [
     submenu("group", t(`${MENU}.groupHeading`), groupSummary, "list.bullet.indent", [
       // 「按项目分组」会增删下方「项目排序」整个子菜单,菜单结构变了 iOS 只能整份替换、
       // 打开中的菜单会退回根层,所以它选完收起;只改勾选 / 副标题 / 禁用的项才保持展开。
       checkable("group.project", t(`${MENU}.groupProject`), state.groupByProject),
+      ...(state.hasDeviceGroups ? [checkable("group.device", t(`${MENU}.groupDevice`), !!state.groupDevice, true)] : []),
       checkable("group.dialogue", t(`${MENU}.groupDialogue`), state.groupDialogue, true),
       checkable("group.automation", t(`${MENU}.groupAutomation`), state.groupAutomation === true, true),
     ]),
@@ -304,6 +315,14 @@ export function buildHomeDisplayPullDownActions(input: {
           ...(teammate.subtitle ? { subtitle: teammate.subtitle } : {}),
         })),
       ]),
+      ...((plugins.length || pluginFilter !== "all") ? [submenu("filter.plugins", t("mcpApps.sessionSource"),
+        Array.isArray(pluginFilter) ? selectedPlugins.map(source => source.name).join(" · ") : t(`mcpApps.sessionSource_${pluginFilter}`),
+        "puzzlepiece.extension", [
+          ...(["all", "ordinary", "plugins"] as const).map(kind =>
+            checkable(`filter.plugins.${kind}`, t(`mcpApps.sessionSource_${kind}`), pluginFilter === kind)),
+          ...plugins.map(source => checkable(`filter.plugin:${JSON.stringify(source)}`, source.name,
+            selectedPlugins.some(item => item.instanceId === source.instanceId), true)),
+        ])] : []),
       submenu("filter.vendor", t(`${MENU}.filterVendorHeading`), t(`${MENU}.filterVendor.${state.vendorFilter}`), "cpu",
         HOME_VENDOR_FILTERS.map((vendor) =>
           checkable(`filter.vendor.${vendor}`, t(`${MENU}.filterVendor.${vendor}`), state.vendorFilter === vendor))),
@@ -363,14 +382,28 @@ export function homeDisplayActionPatch(
   state: HomeDisplayMenuState,
 ): HomeDisplayPatch | null {
   if (id === "teammates.showCollapsedAvatars") return { showCollapsedTeammateAvatars: !(state.showCollapsedTeammateAvatars ?? true) };
+  if (id === "group.device") return { groupDevice: !state.groupDevice };
   if (id === "group.project") return { groupByProject: !state.groupByProject };
   if (id === "group.dialogue") return { groupDialogue: !state.groupDialogue };
   if (id === "group.automation") return { groupAutomation: !state.groupAutomation };
   if (id === "filter.hideAutomations") return { hideAutomations: !state.hideAutomations };
   if (id === "filter.reset") return {
     ...DEFAULT_HOME_FILTERS,
+    ...(state.pluginFilter ? { pluginFilter: "all" } : {}),
     hideAutomations: false,
   };
+  if (id === "filter.plugins.all") return { pluginFilter: "all" };
+  if (id === "filter.plugins.ordinary") return { pluginFilter: "ordinary" };
+  if (id === "filter.plugins.plugins") return { pluginFilter: "plugins" };
+  if (id.startsWith("filter.plugin:")) {
+    let source: PluginSessionSource | undefined;
+    try { source = parsePluginSessionSource(JSON.parse(id.slice("filter.plugin:".length))); } catch { return null; }
+    if (!source) return null;
+    const current = Array.isArray(state.pluginFilter) ? state.pluginFilter : [];
+    const next = current.some(item => item.instanceId === source.instanceId)
+      ? current.filter(item => item.instanceId !== source.instanceId) : [...current, source];
+    return { pluginFilter: next.length ? next : "all" };
+  }
   if (id === "filter.teammates.none") return { teammateFilter: "none" };
   if (id === "filter.teammates.all") return { teammateFilter: "all" };
   if (id.startsWith("filter.teammate:")) {

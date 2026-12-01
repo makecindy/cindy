@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { decodeRemoteErrorMessage, remoteErrorMessageForBanner, makerChatStore } from '@/lib/makerChatStore';
 import { sharedTaskRecoveryError, sharedTaskRecoveryFor } from '../../shared/sharedTaskRecovery';
+import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits';
 import { i18n } from '@/i18n';
 
 describe('decodeRemoteErrorMessage', () => {
@@ -68,7 +69,7 @@ describe('decodeRemoteErrorMessage', () => {
       'Control for this device is off; the message was not sent.',
     );
     expect(decodeRemoteErrorMessage('[DEVICE_LINK_MEDIA_TRANSFER_FAILED] upload failed')).toBe(
-      'Attachment transfer failed; the message was not sent. Please try again.',
+      'Attachment transfer failed; the message was not sent. Try again.',
     );
   });
 
@@ -144,6 +145,16 @@ describe('remote session limit guidance', () => {
     expect(decodeRemoteErrorMessage(message)).toBe(i18n.t('chat.remoteError.REMOTE_AGENT_' + reason));
     expect(remoteErrorMessageForBanner(message)).toBe(message);
   });
+
+  // Unit: [REMOTE_AGENT_BUSY] with [SHARED_TASK_RECOVERY_capacity|rate] must not
+  // be misclassified by remoteAgentLimitErrorKey as single-host REMOTE_AGENT_BUSY.
+  it.each(['capacity', 'rate'] as const)('does not hijack shared-task %s recovery errors as single-host REMOTE_AGENT_BUSY', reason => {
+    const error = sharedTaskRecoveryError('allocation', reason);
+    expect(remoteAgentLimitErrorKey(error)).toBeNull();
+    expect(decodeRemoteErrorMessage(error.message)).toBe(i18n.t(`sharedTaskRecovery.reason.${reason}`));
+    expect(decodeRemoteErrorMessage(error.message)).not.toBe(i18n.t('chat.remoteError.REMOTE_AGENT_BUSY'));
+    expect(remoteAgentLimitErrorKey('[REMOTE_AGENT_BUSY] too many sessions')).toBe('chat.remoteError.REMOTE_AGENT_BUSY');
+  });
 });
 
 // #10187: exercise the actual queue rejection projection. The old code kept
@@ -184,6 +195,9 @@ describe('a send refused while a desktop app uses the Host data', () => {
       expect(i18n.t(key)).not.toBe(key);
       expect(decodeRemoteErrorMessage(raw)).toBe(i18n.t(key));
       expect(enqueue).toHaveBeenCalledOnce();
+      enqueue.mockResolvedValue({ sessionId: id, pendingQueue: [], queuePaused: false, error: null });
+      expect(await makerChatStore.sendMessage(id, 'retry', 'test-model', 'medium', 'auto', '/test')).toBe(true);
+      expect(makerChatStore.getSnapshot(id).error).toBeFalsy();
     } finally { vi.unstubAllGlobals(); }
   });
 

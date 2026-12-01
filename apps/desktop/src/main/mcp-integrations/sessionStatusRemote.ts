@@ -1,6 +1,10 @@
-import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
-import type { ArchiveSessionsDeps, SessionStatusChangeItem } from '@cindy/mcps';
+import {
+  confirmRemoteSessionDeletion, DeviceLinkError, isRemoteSessionDeletionUnknown,
+  remoteSessionDeleteTargetRefusal, SESSION_DELETE_STATUS_CHANNEL, unwrapSessionDeletionInvoke, type InvokeResultPayload,
+} from '@cindy/device-link';
+import type { ArchiveSessionsDeps, SessionSnoozeChangeItem, SessionStatusChangeItem, SnoozeSessionsDeps } from '@cindy/mcps';
 import { assertTaskActionCurrent, captureTaskActionSyncGuard } from '../maker-ipc/taskActionAuthorization.js';
+import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../localDb/archiveBusyGuard.js';
 
 type Failure = { errorCode: string; message: string };
 export { failure as remoteSessionMutationFailure };
@@ -39,6 +43,10 @@ function failure(code: string, message: string, beforeSend = false): Failure {
     case 'INVALID_PARAMS':
       return { errorCode: 'INVALID_ARGS', message: '目标电脑拒绝了任务状态参数。' };
     case 'PRECONDITION_FAILED':
+      if (message.includes(`[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`)
+          || (code === 'PRECONDITION_FAILED' && message.includes(TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE))) {
+        return { errorCode: 'PRECONDITION_FAILED', message: '目标任务仍在运行或准备运行，无法归档。' };
+      }
       if (message.includes('[PRECONDITION_FAILED] 已删除的任务不能恢复或归档') ||
           message.includes('[PRECONDITION_FAILED] Bot task lifecycle is managed by teammate recovery and history controls')) {
         return { errorCode: 'PRECONDITION_FAILED', message: '目标任务已删除或由专属生命周期管理，不能通过此工具恢复或归档。' };
@@ -56,21 +64,53 @@ function failure(code: string, message: string, beforeSend = false): Failure {
   }
 }
 
-/** Reuse the remote UI's narrow patch-meta service; no new channel, DB writes or retries. */
-export function createRemoteSessionsStatusSetter(deps: {
+type RemoteInvokeDeps = {
   captureAccess(): () => void;
+  captureTargetAccess?(deviceId: string): () => void;
   invoke(
     deviceId: string,
     channel: string,
     args: unknown[],
     options?: { preSend?: () => void },
   ): Promise<InvokeResultPayload>;
-}) {
+};
+type RemoteChange = { status: SessionStatusChangeItem['status'] } | { snoozedUntil: string | null } | { pinnedAt: string | null };
+type RemoteItem = { sessionId: string; title: string | null; workingDir: string | null };
+
+/** Reuse the remote UI's narrow patch-meta service and read-back rule. */
+export function createRemoteSessionsStatusSetter(deps: RemoteInvokeDeps) {
+  const patch = createRemoteSessionsPatcher(deps);
   return async ({ deviceId, sessionIds, status }: {
     deviceId: string; sessionIds: string[]; status: SessionStatusChangeItem['status'];
   }): Promise<Awaited<ReturnType<NonNullable<ArchiveSessionsDeps['setRemoteSessionsStatus']>>>> => {
+    const result = await patch(deviceId, sessionIds, { status });
+    const changed = result.changed.map((item) => ({ ...item, status }));
+    return result.ok ? { ok: true, changed } : { ...result, changed };
+  };
+}
+
+/** The inbox's snooze / wake on another computer, through the same patch-meta as its UI. */
+export function createRemoteSessionsSnoozeSetter(deps: RemoteInvokeDeps): NonNullable<SnoozeSessionsDeps['setRemoteSessionsSnooze']> {
+  const patch = createRemoteSessionsPatcher(deps);
+  return async ({ deviceId, sessionIds, snoozedUntil }) => {
+    const result = await patch(deviceId, sessionIds, { snoozedUntil });
+    const changed: SessionSnoozeChangeItem[] = result.changed.map((item) => ({ ...item, snoozedUntil }));
+    return result.ok ? { ok: true, changed } : { ...result, changed };
+  };
+}
+
+function confirmsRemoteChange(row: Record<string, unknown>, change: RemoteChange): boolean {
+  if ('status' in change) return row.status === change.status;
+  if ('snoozedUntil' in change) return row.snoozedUntil === change.snoozedUntil;
+  if (change.pinnedAt === null) return row.pinnedAt === null && row.summary === null;
+  return typeof row.pinnedAt === 'string' && Number.isFinite(Date.parse(row.pinnedAt));
+}
+
+export function createRemoteSessionsPatcher(deps: RemoteInvokeDeps) {
+  return async (deviceId: string, sessionIds: string[], change: RemoteChange) => {
+    const status = 'status' in change ? change.status : undefined;
     const assertActionCurrent = captureTaskActionSyncGuard();
-    const changed: SessionStatusChangeItem[] = [];
+    const changed: RemoteItem[] = [];
     const fail = (index: number, reason: Failure) => ({
       ok: false as const,
       ...reason,
@@ -78,6 +118,7 @@ export function createRemoteSessionsStatusSetter(deps: {
       failedSessionId: sessionIds[index],
       remainingSessionIds: sessionIds.slice(index + 1),
     });
+    const assertTargetCurrent = status === 'deleted' ? deps.captureTargetAccess?.(deviceId) : undefined;
     let assertCurrent: () => void;
     try {
       assertCurrent = deps.captureAccess();
@@ -106,15 +147,53 @@ export function createRemoteSessionsStatusSetter(deps: {
       let response: InvokeResultPayload;
       let actionExpiredBeforeSend = false;
       try {
-        response = await deps.invoke(deviceId, 'local-db:sessions:patch-meta', [sessionId, { status }], {
+        const options = {
           preSend: () => {
             assertCurrent();
+            assertTargetCurrent?.();
             try { assertActionCurrent?.(); } catch (error) {
               actionExpiredBeforeSend = true;
               throw error;
             }
           },
-        });
+        };
+        let promoted = false;
+        if (status === 'deleted' || 'pinnedAt' in change) {
+          const snapshot = await deps.invoke(deviceId, 'local-db:sessions:get', [sessionId], options);
+          assertCurrent();
+          if (!snapshot.ok) return fail(index, failure(snapshot.error.code, snapshot.error.message));
+          const task = snapshot.result as { id?: string; sideChatPromoted?: boolean; pinnedAt?: unknown; status?: string; summary?: unknown } | null;
+          if (task?.id !== sessionId) return fail(index, { errorCode: 'NOT_FOUND', message: '目标任务不存在。' });
+          if ('pinnedAt' in change) {
+            if (task.status === 'deleted') return fail(index, { errorCode: 'PRECONDITION_FAILED', message: '目标任务已删除。' });
+            if (task.pinnedAt !== null && (typeof task.pinnedAt !== 'string' || !Number.isFinite(Date.parse(task.pinnedAt))))
+              return fail(index, { errorCode: 'REMOTE_UNSUPPORTED', message: '目标电脑未返回置顶状态。' });
+            // Older hosts replace the timestamp on every patch; skip already-satisfied pins.
+            if (confirmsRemoteChange(task, change)) {
+              changed.push({ sessionId, title: null, workingDir: null });
+              continue;
+            }
+          }
+          promoted = status === 'deleted' && task.sideChatPromoted === true;
+        }
+        const write = () => deps.invoke(deviceId, 'local-db:sessions:patch-meta',
+          [sessionId, promoted ? { status, deleteTarget: 'task' } : change], options);
+        if (status === 'deleted') {
+          const assertDeletionCurrent = () => {
+            assertCurrent();
+            assertTargetCurrent?.();
+            assertActionCurrent?.();
+          };
+          const receipt = await confirmRemoteSessionDeletion(sessionId, {
+            write: async () => unwrapSessionDeletionInvoke(await write()),
+            readStatus: async () => unwrapSessionDeletionInvoke(await deps.invoke(deviceId,
+              SESSION_DELETE_STATUS_CHANNEL, [sessionId], { preSend: assertDeletionCurrent })),
+            assertCurrent: assertDeletionCurrent,
+          });
+          response = { ok: true, result: receipt };
+        } else {
+          response = await write();
+        }
       } catch (error) {
         if (actionExpiredBeforeSend) {
           changed.forEach((item) => { item.title = null; item.workingDir = null; });
@@ -126,6 +205,11 @@ export function createRemoteSessionsStatusSetter(deps: {
         try { assertCurrent(); } catch {
           changed.forEach((item) => { item.title = null; item.workingDir = null; });
         }
+        if (isRemoteSessionDeletionUnknown(error)) return fail(index, {
+          errorCode: 'REMOTE_RESULT_UNKNOWN', message: '暂未确认删除。',
+        });
+        const deleteTargetRefusal = status === 'deleted' ? remoteSessionDeleteTargetRefusal(error) : undefined;
+        if (deleteTargetRefusal) return fail(index, { errorCode: 'PRECONDITION_FAILED', message: deleteTargetRefusal });
         const reason = error instanceof DeviceLinkError
           ? (error.inFlight ? unknownOutcome() : failure(error.code, error.message, true))
           : failure('IPC_ERROR', error instanceof Error ? error.message : '');
@@ -139,16 +223,16 @@ export function createRemoteSessionsStatusSetter(deps: {
       }
       if (!response.ok) return fail(index, failure(response.error.code, response.error.message));
       const row = response.result as Record<string, unknown> | null;
-      if (!row || typeof row !== 'object' || Array.isArray(row) || row.id !== sessionId || row.status !== status) {
+      if (!row || typeof row !== 'object' || Array.isArray(row) || row.id !== sessionId
+        || !confirmsRemoteChange(row, change)) {
         return fail(index, unknownOutcome());
       }
       changed.push({
         sessionId,
-        status,
         title: typeof row.title === 'string' ? row.title : null,
         workingDir: typeof row.workingDir === 'string' ? row.workingDir : null,
       });
     }
-    return { ok: true, changed };
+    return { ok: true as const, changed };
   };
 }
