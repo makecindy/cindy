@@ -625,8 +625,9 @@ async function finishBackground(handle: AgentSessionHandle, events: ReturnType<t
     output += /<output>\n([\s\S]*?)\n<\/output>/.exec(latest)?.[1] ?? '';
     expect(latest).toContain('<status>completed</status>');
     expect(latest).toContain('<exit_code>0</exit_code>');
+    // The child may exit after readBackground sampled the output file's size.
+    expect(output).toContain('bg-finished');
   }, { timeout: 5_000, interval: 20 });
-  expect(output).toContain('bg-finished');
 }
 
 beforeEach(() => {
