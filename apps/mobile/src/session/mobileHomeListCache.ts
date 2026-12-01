@@ -203,9 +203,11 @@ export async function clearCachedHomeListSnapshot(): Promise<void> {
     persistTimer = null;
   }
   pendingCollect = null;
-  const keys = await AsyncStorage.getAllKeys().catch(() => [] as readonly string[]);
-  const targets = keys.filter((key) => key.startsWith(STORAGE_KEY_PREFIX));
-  await AsyncStorage.multiRemove([...targets, LEGACY_STORAGE_KEY]).catch(() => undefined);
+  await enqueueHomeCacheWrite(async () => {
+    const keys = await AsyncStorage.getAllKeys().catch(() => [] as readonly string[]);
+    const targets = keys.filter((key) => key.startsWith(STORAGE_KEY_PREFIX));
+    await AsyncStorage.multiRemove([...targets, LEGACY_STORAGE_KEY]).catch(() => undefined);
+  });
 }
 
 // 按物理设备 id(deviceLinkDeviceId)分组:store 种入时按 shard 维度回放,与 setDeviceSessions 对齐。
