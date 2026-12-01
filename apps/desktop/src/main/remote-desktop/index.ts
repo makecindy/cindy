@@ -1229,12 +1229,21 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
           displays.length > 1 &&
           displays.some((display) => display.scaleFactor !== displays[0]?.scaleFactor);
         const randr = mixed ? await linuxX11Modes.readOutputs().catch(() => null) : undefined;
+        const space = randr ? ('absolute' as const) : ('normalized' as const);
         const primaryId = screen.getPrimaryDisplay?.()?.id;
         return linuxX11Modes.available(
           displays.flatMap((display) => {
             try {
               return [
-                x11PhysicalBounds(displays, String(display.id), randr ?? undefined, primaryId),
+                {
+                  bounds: x11PhysicalBounds(
+                    displays,
+                    String(display.id),
+                    randr ?? undefined,
+                    primaryId,
+                  ),
+                  space,
+                },
               ];
             } catch {
               return [];

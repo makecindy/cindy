@@ -26,17 +26,17 @@ import { readDesktopDisplayModes, setDesktopDisplayMode } from '../inputHost';
 const platform = process.platform;
 afterEach(() => Object.defineProperty(process, 'platform', { value: platform }));
 
-it('passes X11 pixel bounds of a 200% display to RandR when reading and switching', async () => {
+it('passes X11 pixel bounds with explicit normalized coordinate space for uniform scaling', async () => {
   Object.defineProperty(process, 'platform', { value: 'linux' });
-  const pixels = { x: 1920, y: 0, width: 3840, height: 2160 };
+  const target = { bounds: { x: 1920, y: 0, width: 3840, height: 2160 }, space: 'normalized' };
   await readDesktopDisplayModes('2');
-  expect(h.read).toHaveBeenLastCalledWith(pixels);
+  expect(h.read).toHaveBeenLastCalledWith(target);
   const before = vi.fn();
   await setDesktopDisplayMode('2', '82', before);
-  expect(h.set).toHaveBeenLastCalledWith(pixels, '82', before);
+  expect(h.set).toHaveBeenLastCalledWith(target, '82', before);
 });
 
-it('resolves mixed-DPI X11 display modes via RandR physical bounds and fails closed when RandR is unavailable', async () => {
+it('resolves mixed-DPI X11 display modes via RandR absolute physical bounds and fails closed when RandR is unavailable', async () => {
   Object.defineProperty(process, 'platform', { value: 'linux' });
   const original = h.displays[0].scaleFactor;
   h.displays[0].scaleFactor = 1;
@@ -46,7 +46,10 @@ it('resolves mixed-DPI X11 display modes via RandR physical bounds and fails clo
       { name: 'DP-2', primary: true, normal: true, bounds: { x: 960, y: 0, width: 3840, height: 2160 } },
     ]);
     await readDesktopDisplayModes('2');
-    expect(h.read).toHaveBeenLastCalledWith({ x: 960, y: 0, width: 3840, height: 2160 });
+    expect(h.read).toHaveBeenLastCalledWith({
+      bounds: { x: 960, y: 0, width: 3840, height: 2160 },
+      space: 'absolute',
+    });
 
     h.readOutputs.mockRejectedValueOnce(new Error('xrandr unavailable'));
     await expect(readDesktopDisplayModes('2')).rejects.toThrow('DESKTOP_DISPLAY_MODES_UNAVAILABLE');

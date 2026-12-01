@@ -19,7 +19,7 @@ import {
   resolveLinuxInputBinary,
   isX11Desktop,
   resolveX11InputGeometry,
-  resolveX11PhysicalBounds,
+  resolveX11PhysicalTarget,
   x11LayoutSignature,
   type X11DisplayLike,
 } from './linuxInput';
@@ -779,10 +779,11 @@ export async function isEditableDesktopPoint(displayId: string, x: number, y: nu
 }
 
 /** RandR works in X11 pixels; Electron bounds are scaled (e.g. 1920x1080 for a
- * 3840x2160 output at 200%). Mixed scale factors resolve via RandR outputs. */
-async function x11ModeBounds(displays: readonly X11DisplayLike[], displayId: string) {
+ * 3840x2160 output at 200%). Carries explicit coordinate space (`normalized` vs
+ * `absolute`) so offset multi-monitor setups always target the intended output. */
+async function x11ModeTarget(displays: readonly X11DisplayLike[], displayId: string) {
   try {
-    return await resolveX11PhysicalBounds(displays, displayId, {
+    return await resolveX11PhysicalTarget(displays, displayId, {
       primaryDisplayId: screen.getPrimaryDisplay?.()?.id,
     });
   } catch {
@@ -798,7 +799,7 @@ export async function readDesktopDisplayModes(
     if (GNOME_DISPLAY.test(displayId)) return readGnomeDisplayModes(displayId);
     const displays = screen.getAllDisplays();
     if (isX11Desktop() && displays.some(({ id }) => String(id) === displayId))
-      return linuxX11Modes.read(await x11ModeBounds(displays, displayId));
+      return linuxX11Modes.read(await x11ModeTarget(displays, displayId));
     return readLinuxDisplayModes(displayId);
   }
   if (process.platform !== 'darwin' || !/^[0-9]{1,10}$/.test(displayId))
@@ -845,7 +846,7 @@ export async function setDesktopDisplayMode(
         });
       const displays = screen.getAllDisplays();
       return await (isX11Desktop() && displays.some(({ id }) => String(id) === displayId)
-        ? linuxX11Modes.set(await x11ModeBounds(displays, displayId), modeId, beforeChange)
+        ? linuxX11Modes.set(await x11ModeTarget(displays, displayId), modeId, beforeChange)
         : setLinuxDisplayMode(displayId, modeId, beforeChange));
     }
     if (

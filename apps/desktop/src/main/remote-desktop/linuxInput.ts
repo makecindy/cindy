@@ -5,7 +5,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { isWaylandDesktop } from './waylandCapture';
-import { linuxX11Modes, type X11RandrOutput } from './linuxX11Modes';
+import {
+  linuxX11Modes,
+  type X11BoundsSpace,
+  type X11ModeTarget,
+  type X11RandrOutput,
+} from './linuxX11Modes';
 
 const exec = promisify(execFile);
 const binaryName = 'cindy-linux-desktop-input';
@@ -125,45 +130,12 @@ export function x11LayoutSignature(displays: readonly X11DisplayLike[]): string 
     .join('|');
 }
 
-function pairSpatialConsistent(
-  dA: X11DisplayLike,
-  dB: X11DisplayLike,
-  rA: X11PhysicalRect,
-  rB: X11PhysicalRect,
-): boolean {
-  const dCenterAX = dA.bounds.x + dA.bounds.width / 2;
-  const dCenterAY = dA.bounds.y + dA.bounds.height / 2;
-  const dCenterBX = dB.bounds.x + dB.bounds.width / 2;
-  const dCenterBY = dB.bounds.y + dB.bounds.height / 2;
-  const rCenterAX = rA.x + rA.width / 2;
-  const rCenterAY = rA.y + rA.height / 2;
-  const rCenterBX = rB.x + rB.width / 2;
-  const rCenterBY = rB.y + rB.height / 2;
-  // Strictly separated in RandR => preserve directional order in DIP.
-  if (rA.x + rA.width <= rB.x && !(dA.bounds.x < dB.bounds.x && dCenterAX < dCenterBX))
-    return false;
-  if (rB.x + rB.width <= rA.x && !(dB.bounds.x < dA.bounds.x && dCenterBX < dCenterAX))
-    return false;
-  if (rA.y + rA.height <= rB.y && !(dA.bounds.y < dB.bounds.y && dCenterAY < dCenterBY))
-    return false;
-  if (rB.y + rB.height <= rA.y && !(dB.bounds.y < dA.bounds.y && dCenterBY < dCenterAY))
-    return false;
-  // Conversely, strictly separated in DIP => preserve directional order in RandR.
-  if (dA.bounds.x + dA.bounds.width <= dB.bounds.x && !(rA.x < rB.x && rCenterAX < rCenterBX))
-    return false;
-  if (dB.bounds.x + dB.bounds.width <= dA.bounds.x && !(rB.x < rA.x && rCenterBX < rCenterAX))
-    return false;
-  if (dA.bounds.y + dA.bounds.height <= dB.bounds.y && !(rA.y < rB.y && rCenterAY < rCenterBY))
-    return false;
-  if (dB.bounds.y + dB.bounds.height <= dA.bounds.y && !(rB.y < rA.y && rCenterBY < rCenterAY))
-    return false;
-  return true;
-}
-
 /** Unambiguously map an Electron display to its RandR physical root pixel rectangle.
- * Handles mixed-DPI multi-monitor setups by matching physical sizes, primary flag,
- * connector label (when present), and pairwise spatial ordering; fails closed if
- * zero or multiple distinct RandR rectangles could correspond to `displayId`. */
+ * Handles mixed-DPI multi-monitor setups ONLY via deterministic identity signals:
+ * physical pixel dimensions (`DIP * scale` within rounding tolerance), exact
+ * connector label equality, and primary display flag — never DIP position/center
+ * ordering. Fails closed if zero or multiple distinct RandR rectangles could
+ * correspond to `displayId`. */
 function matchX11RandrBounds(
   displays: readonly X11DisplayLike[],
   displayId: string,
@@ -257,21 +229,6 @@ function matchX11RandrBounds(
     }
     for (const outIdx of candidates[index]) {
       if (used[outIdx]) continue;
-      let ok = true;
-      for (let prev = 0; prev < index; prev++) {
-        if (
-          !pairSpatialConsistent(
-            displays[prev],
-            displays[index],
-            uniqueOutputs[assignment[prev]].bounds,
-            uniqueOutputs[outIdx].bounds,
-          )
-        ) {
-          ok = false;
-          break;
-        }
-      }
-      if (!ok) continue;
       used[outIdx] = true;
       assignment[index] = outIdx;
       search(index + 1);
@@ -320,6 +277,39 @@ export function x11PhysicalBounds(
   return rect;
 }
 
+/** Resolve an X11 display's physical root pixel bounds together with its coordinate
+ * space (`normalized` when derived from uniform-scale Electron bounds relative to the
+ * top-left display; `absolute` when resolved from RandR CRTC root coordinates). */
+export async function resolveX11PhysicalTarget(
+  displays: readonly X11DisplayLike[],
+  displayId: string,
+  options: {
+    primaryDisplayId?: number;
+    readOutputs?: () => Promise<readonly (X11RandrOutput | X11RandrOutputBounds)[]>;
+  } = {},
+): Promise<X11ModeTarget> {
+  const display = displays.find((d) => String(d.id) === displayId);
+  if (!display) throw new Error('DESKTOP_DISPLAY_MISSING');
+  const scale = display.scaleFactor;
+  if (!Number.isFinite(scale) || scale <= 0) throw new Error('DESKTOP_INPUT_UNSUPPORTED');
+  if (!displays.some((d) => d.scaleFactor !== scale)) {
+    return {
+      bounds: x11PhysicalBounds(displays, displayId),
+      space: 'normalized' as X11BoundsSpace,
+    };
+  }
+  let outputs: readonly (X11RandrOutput | X11RandrOutputBounds)[];
+  try {
+    outputs = await (options.readOutputs ?? (() => linuxX11Modes.readOutputs()))();
+  } catch {
+    throw new Error('DESKTOP_INPUT_UNSUPPORTED');
+  }
+  return {
+    bounds: x11PhysicalBounds(displays, displayId, outputs, options.primaryDisplayId),
+    space: 'absolute' as X11BoundsSpace,
+  };
+}
+
 /** Resolve an X11 display's physical root pixel bounds. Uniform-scale layouts
  * compute directly without spawning a subprocess; mixed-DPI multi-monitor
  * layouts query RandR physical CRTC bounds instead of rejecting outright. */
@@ -331,18 +321,7 @@ export async function resolveX11PhysicalBounds(
     readOutputs?: () => Promise<readonly (X11RandrOutput | X11RandrOutputBounds)[]>;
   } = {},
 ): Promise<X11PhysicalRect> {
-  const display = displays.find((d) => String(d.id) === displayId);
-  if (!display) throw new Error('DESKTOP_DISPLAY_MISSING');
-  const scale = display.scaleFactor;
-  if (!Number.isFinite(scale) || scale <= 0) throw new Error('DESKTOP_INPUT_UNSUPPORTED');
-  if (!displays.some((d) => d.scaleFactor !== scale)) return x11PhysicalBounds(displays, displayId);
-  let outputs: readonly (X11RandrOutput | X11RandrOutputBounds)[];
-  try {
-    outputs = await (options.readOutputs ?? (() => linuxX11Modes.readOutputs()))();
-  } catch {
-    throw new Error('DESKTOP_INPUT_UNSUPPORTED');
-  }
-  return x11PhysicalBounds(displays, displayId, outputs, options.primaryDisplayId);
+  return (await resolveX11PhysicalTarget(displays, displayId, options)).bounds;
 }
 
 export function x11InputGeometry(
