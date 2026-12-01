@@ -5088,6 +5088,40 @@ describe('native account assignment on the executing computer', () => {
     creditsFallback!.release();
   });
 
+  // Unit, PR #14279: exercise new-task acquisition and its scheduling preview.
+  // The pure subscription cases above cannot expose a full API key counting as
+  // plan quota. One full key plus one exhausted, idle subscription must allow Credits.
+  it('allows Credits fallback when only a metered API key is at its concurrency limit', async () => {
+    const connection = 'fixture-metered-openai';
+    h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+    h.apiMembers = [{
+      ...account('key-fixture'), limitSet: true, connectionId: connection, providerId: 'openai',
+    }];
+    h.usage.mockImplementation(async () => ({ codexUsage: { appServerBuckets: { codex: {
+      limitId: 'codex', updatedAt: Date.now(),
+      primary: { usedPercent: 100, windowMinutes: 10080, resetsAt: Date.now() / 1000 + 86400 },
+      secondary: null,
+    } }, webSnapshot: null }, codexCredits: { hasCredits: true, unlimited: false, balance: '10' } }));
+    setCustomProviderKeyReader(id => id === connection ? 'synthetic-key' : null);
+    const options = { includeApiKeys: true, resuming: false };
+    try {
+      const metered = await acquireSubscriptionAccount('openai', 'gpt-6', ['task:metered'], false, options);
+      try {
+        expect(metered?.apiConnectionId).toBe(connection);
+        expect(await readSubscriptionPoolScheduling('openai', 'gpt-6')).toMatchObject({ accounts: 1, full: false });
+        expect(await readSubscriptionPoolScheduling('openai', 'gpt-6', { planQuotaOnly: true }))
+          .toMatchObject({ accounts: 0, full: false });
+        const fallback = await acquireSubscriptionAccount('openai', 'gpt-6', ['task:credits'], false, options);
+        fallback?.release();
+        expect(fallback?.accountId).toBe('default');
+      } finally {
+        metered?.release();
+      }
+    } finally {
+      setCustomProviderKeyReader(() => null);
+    }
+  });
+
   // 2026-12-01 user report: transient overload cooling on a sibling that still has free plan quota
   // fell back to credits on a 100%-used account and permanently pinned new tasks there.
   // Production entries: acquireSubscriptionAccount + observeFailure + isSubscriptionPoolAccountCooling;

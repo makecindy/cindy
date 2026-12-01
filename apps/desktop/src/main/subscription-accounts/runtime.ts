@@ -3320,7 +3320,7 @@ export async function acquireSubscriptionAccount(
       const api = provider === 'openai' ? apiKeyPoolMember(a.id) : undefined;
       if (api) {
         const usable = !planQuotaOnly && apiAllowed(api.connectionId, !!boundFork && a.id === pinnedTarget);
-        return { ...a, key: a.id, usable, auth: { authenticated: usable } as AuthState,
+        return { ...a, key: a.id, isApiKey: true, usable, auth: { authenticated: usable } as AuthState,
           unavailable: !usable, loggingIn: false, cooling: undefined, planQuotaCooling: false,
           usage: providerGroupMemberUsageState({}, undefined, now, agent),
           running: state.running.get(keyOf(provider, a.id))?.size ?? 0, limit: effectiveConcurrencyLimit(a) };
@@ -3359,6 +3359,7 @@ export async function acquireSubscriptionAccount(
         ...a,
         cooling,
         planQuotaCooling,
+        isApiKey: false,
         paused: control ? false : a.paused,
         key: a.id,
         accountKey: known?.auth.authenticated && !known.unavailable ? known.accountKey : undefined,
@@ -3399,7 +3400,7 @@ export async function acquireSubscriptionAccount(
     let grouped = groupCandidates(members);
     // Do not fall back to spending credits on an exhausted account when another account still
     // has plan quota left and is merely at its concurrency limit or in transient overload cooling.
-    const planQuotaProtected = routeMembersFull(grouped.candidates, grouped)
+    const planQuotaProtected = routeMembersFull(grouped.candidates.filter(m => !m.isApiKey), grouped)
       || members.some(m => m.planQuotaCooling);
     if (provider === 'openai' && !control && pinned === undefined
       && !planQuotaProtected
