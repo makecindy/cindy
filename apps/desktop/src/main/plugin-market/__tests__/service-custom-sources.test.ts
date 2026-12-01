@@ -3628,12 +3628,11 @@ describe('installed operation attribution through remote management (V2.10)', ()
         query: (input) => gated('catalog', service.query(input)),
         recommendations: () => service.recommendations(),
         detail: (id) => gated('detail', service.detail(id)),
-        install: async (id, installOptions, prompt, assertCurrent, assertScope, remoteOperation) => {
-          await service.install(id, installOptions, {
+        install: (id, installOptions, prompt, assertCurrent, assertScope, remoteOperation) =>
+          service.install(id, installOptions, {
             consent: { prompt, initiator: 'user' }, assertCurrent, assertScope,
             ...(remoteOperation ? { remoteOperation } : {}),
-          });
-        },
+          }),
         installedOperations: (items, controller, live) => service.withInstalledOperationIds(items, controller, live),
       },
       setEnabled: async () => {},

@@ -114,6 +114,8 @@ export interface BotGroupLaneTerminal {
   failureDiagnostic?: import('../../shared/botGroupChat.js').BotGroupLocalFailureDiagnostic;
   /** Delivery failed before an Agent turn existed; discard the hidden queued input. */
   undispatched?: boolean;
+  /** The local adapter refused this image prompt before writing it. */
+  imageBudgetRejected?: boolean;
 }
 
 /** Ordinary and recovery-held replies must read their fallback text after queued writes. */

@@ -19506,6 +19506,16 @@
       "boundPluginEngineTaskLocationRecovery": "紐づけたタスクのプラグインエンジンの実行場所では、この自動化を実行できません。タスクのエンジンを対応するコンピューターに移すか、対応するタスクに紐づけてください。",
       "boundPluginEngineModelRecovery": "自動化のモデル設定が、紐づけたタスクのプラグインエンジンに対応していません。自動化でタスクのモデルを使うように設定してください。",
       "queueWaitTimeoutRecovery": "待機時間を超えたため、プロンプトは送信されませんでした。対象のセッションが空いたら「{{action}}」で実行できます。",
+      "automationHost": {
+        "notSelected": "このプラグインの自動化用コンピューターが選択されていません。",
+        "mismatch": "実行を試みたコンピューターは、選択された自動化用コンピューターではありません。",
+        "leaseDenied": "自動化用コンピューターで今回の実行許可を取得できませんでした。",
+        "unavailable": "自動化用コンピューターを確認できませんでした。",
+        "targetInvalid": "選択した自動化用コンピューターでこのタスクを実行してください。",
+        "contextChanged": "開始前に実行環境が変更されました。",
+        "selectedDevice": "選択したコンピューター：{{name}}",
+        "attemptedDevice": "実行を試みたコンピューター：{{id}}"
+      },
       "status": {
         "running": "実行中",
         "success": "成功",
