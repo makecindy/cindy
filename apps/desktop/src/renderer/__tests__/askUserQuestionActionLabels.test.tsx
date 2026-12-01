@@ -551,4 +551,104 @@ describe('AskUserQuestionPrompt action labels', () => {
     );
     expect(ownerView.getByTestId('ask-user-collaborator-badge').textContent).toBe('Answered by owner');
   });
+
+  // Regression (PR #14278 Codex review): clearing or modifying a previously confirmed multi-select
+  // or free-text answer and switching away via step pills / Back must drop confirmation and stale
+  // answers so submitting another question cannot send deselected choices or unvalidated drafts.
+  // Entry: AskUserQuestionPrompt; minimal input: confirm Q1 -> jump back -> clear/edit -> jump Q2 -> answer Q2; tier: unit.
+  it('clears confirmation and stale answers when clearing or editing a confirmed question before switching', async () => {
+    const onAnswer = vi.fn();
+    const pending: PendingAskUser = {
+      requestId: 'req-clear-confirm',
+      delivery: 'async',
+      questions: [
+        {
+          id: 'q1',
+          header: 'Targets',
+          question: 'Pick targets',
+          multiSelect: true,
+          options: [{ label: 'Alpha' }, { label: 'Beta' }],
+        },
+        {
+          id: 'q2',
+          header: 'Note',
+          question: 'Write note',
+          answerConstraints: { required: true, minLength: 3 },
+        },
+      ],
+    };
+
+    const view = render(
+      createElement(
+        Tooltip.Provider,
+        null,
+        createElement(AskUserQuestionPrompt, {
+          sessionId: 'clear-confirm',
+          pending,
+          onAnswer,
+          viewerState: 'expanded',
+          onViewerStateChange: () => {},
+          draft: null,
+          onDraftChange: () => {},
+        }),
+      ),
+    );
+
+    // Confirm Q1 multi-select ("Alpha"), advance to Q2.
+    fireEvent.click(view.getByText('Alpha'));
+    fireEvent.click(view.getByRole('button', { name: 'Next' }));
+    await waitFor(() => {
+      expect(view.queryByText('Write note')).not.toBeNull();
+      expect((view.getByTestId('ask-user-step-0') as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    // Jump back to Q1, uncheck "Alpha", and jump to Q2 without confirming.
+    fireEvent.click(view.getByTestId('ask-user-step-0'));
+    expect(view.getByText('Pick targets')).toBeTruthy();
+    fireEvent.click(view.getByText('Alpha'));
+    fireEvent.click(view.getByTestId('ask-user-step-1'));
+    expect(view.getByText('Write note')).toBeTruthy();
+
+    // Answering Q2 must NOT submit the cleared stale Q1 answer; it wraps back to Q1 (unchecked).
+    const q2Input = view.getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(q2Input, { target: { value: 'hello' } });
+    fireEvent.keyDown(q2Input, { key: 'Enter' });
+    expect(onAnswer).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(view.queryByText('Pick targets')).not.toBeNull();
+      expect((view.getByTestId('ask-user-step-1') as HTMLButtonElement).disabled).toBe(false);
+    });
+    const alphaBox = view.getAllByRole('checkbox')[0] as HTMLInputElement;
+    expect(alphaBox.checked).toBe(false);
+
+    // Jump to Q2, clear the previously confirmed free-text ("hello"), then use Back to return to Q1.
+    fireEvent.click(view.getByTestId('ask-user-step-1'));
+    const q2InputAgain = view.getByRole('textbox') as HTMLTextAreaElement;
+    expect(q2InputAgain.value).toBe('hello');
+    fireEvent.change(q2InputAgain, { target: { value: '' } });
+    fireEvent.click(view.getByRole('button', { name: /Back/ }));
+    await waitFor(() => {
+      expect(view.queryByText('Pick targets')).not.toBeNull();
+      expect((view.getByTestId('ask-user-step-1') as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    // Now confirming Q1 ("Beta") must NOT submit stale Q2 ("hello"); it advances to Q2 with empty text.
+    fireEvent.click(view.getByText('Beta'));
+    fireEvent.click(view.getByRole('button', { name: 'Next' }));
+    expect(onAnswer).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(view.queryByText('Write note')).not.toBeNull();
+      expect((view.getByTestId('ask-user-step-0') as HTMLButtonElement).disabled).toBe(false);
+    });
+    const q2Empty = view.getByRole('textbox') as HTMLTextAreaElement;
+    expect(q2Empty.value).toBe('');
+
+    // Re-enter valid Q2 and submit: only current confirmed answers are emitted.
+    fireEvent.change(q2Empty, { target: { value: 'final' } });
+    fireEvent.keyDown(q2Empty, { key: 'Enter' });
+    expect(onAnswer).toHaveBeenCalledWith('req-clear-confirm', {
+      q1: JSON.stringify(['Beta']),
+      q2: 'final',
+    });
+  });
 });

@@ -1514,3 +1514,139 @@ it('supports unstarted async close, close-all overview, and history card follow-
     'interaction.panel.addFollowUp',
   );
 });
+
+// Regression (PR #14278 Codex review): bulk close-all must verify terminal status for a withdrawn
+// retainedDraft (accepted: false + host ask_user row cancelled) and clean it up locally without
+// failing or aborting the remaining queued async questions.
+// Entry: remoteSessionStore + InteractionPanel close-all; tier: unit.
+it('closes withdrawn retained drafts alongside live async questions during Close all', async () => {
+  remoteSessionStore.setPendingInteractions('s1', [
+    {
+      persistId: 'row-withdrawn',
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-withdrawn-1',
+        delivery: 'async',
+        questions: [{ question: 'Withdrawn first?' }],
+      },
+    },
+    {
+      persistId: 'row-live',
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-live-2',
+        delivery: 'async',
+        questions: [{ question: 'Live second?', options: [{ label: 'Yes' }] }],
+      },
+    },
+  ]);
+
+  await act(async () => root.render(<Harness />));
+  // Start editing the first question so remoteSessionStore retains it when withdrawn.
+  await type('interaction.ask.textInput', 'Half typed');
+  await act(async () =>
+    remoteSessionStore.applyRemotePush('d1', 'maker:interaction-dismissed', {
+      sessionId: 's1',
+      requestId: 'ask-withdrawn-1',
+      reason: 'question_withdrawn',
+      withdrawalReason: 'Resolved from logs',
+    }),
+  );
+  expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toHaveLength(2);
+  expect(remoteSessionStore.getVisiblePendingInteractions('s1')[0].retainedDraft).toBe(true);
+
+  resolveInteraction.mockImplementation(async (id: string) =>
+    id === 'ask-withdrawn-1' ? { accepted: false } : { accepted: true },
+  );
+  asyncReply.aroundMessagesByClientId.mockResolvedValue([
+    {
+      clientId: 'row-withdrawn',
+      role: 'ask_user',
+      content: { requestId: 'ask-withdrawn-1', status: 'cancelled', withdrawalReason: 'Resolved from logs' },
+    },
+  ]);
+
+  await click('interaction.queueOverview.closeAll');
+  expect(onError).toHaveBeenLastCalledWith(null);
+  expect(resolveInteraction).toHaveBeenCalledWith('ask-withdrawn-1', {
+    kind: 'ask_user_question',
+    answers: {},
+  });
+  expect(resolveInteraction).toHaveBeenCalledWith('ask-live-2', {
+    kind: 'ask_user_question',
+    answers: {},
+  });
+  expect(remoteSessionStore.getVisiblePendingInteractions('s1')).toHaveLength(0);
+  expect(readAskUserDraft('ask-withdrawn-1')).toBeNull();
+});
+
+// Regression (PR #14278 Codex review, Mobile symmetric half): clearing a confirmed multi-select
+// or free-text answer before jumping steps or pressing Previous must clear answers/confirmedKeys
+// (never persisting empty "[]" or keeping stale confirmation).
+// Entry: InteractionPanel AskUserQuestionForm; tier: unit.
+it('clears stale answers and confirmation on Mobile when clearing multi-select or free-text before switching', async () => {
+  remoteSessionStore.setPendingInteractions('s1', [
+    {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-mobile-clear',
+        delivery: 'async',
+        questions: [
+          {
+            id: 'q1',
+            header: 'Modes',
+            question: 'Pick modes',
+            multiSelect: true,
+            options: [{ label: 'Fast' }, { label: 'Safe' }],
+          },
+          {
+            id: 'q2',
+            header: 'Note',
+            question: 'Enter note',
+          },
+        ],
+      },
+    },
+  ]);
+  resolveInteraction.mockResolvedValue({ accepted: true });
+  await act(async () => root.render(<Harness />));
+
+  // Confirm Q1 ("Fast") -> advances to Q2.
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.submitButton');
+  expect(host.textContent).toContain('Enter note');
+
+  // Jump back to Q1, uncheck "Fast", jump to Q2 without confirming.
+  await click('interaction.ask.step.0');
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.step.1');
+  expect(host.textContent).toContain('Enter note');
+  expect(readAskUserDraft('ask-mobile-clear')?.answers.q1).toBeUndefined();
+
+  // Submitting Q2 must NOT submit cleared Q1 ("Fast" or "[]"); it wraps back to Q1.
+  await type('interaction.ask.textInput', 'first note');
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).not.toHaveBeenCalled();
+  expect(host.textContent).toContain('Pick modes');
+
+  // Jump to Q2, clear free-text, press Previous -> Q2 confirmation is cleared too.
+  await click('interaction.ask.step.1');
+  await type('interaction.ask.textInput', '');
+  await click('interaction.ask.previousButton');
+  expect(host.textContent).toContain('Pick modes');
+  expect(readAskUserDraft('ask-mobile-clear')?.answers.q2).toBeUndefined();
+
+  // Confirm Q1 ("Safe") -> advances to Q2 instead of submitting stale "first note".
+  await click('interaction.ask.option.2');
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).not.toHaveBeenCalled();
+  expect(host.textContent).toContain('Enter note');
+
+  // Enter final Q2 and submit -> emits only fresh confirmed answers.
+  await type('interaction.ask.textInput', 'final note');
+  await click('interaction.ask.submitButton');
+  expect(resolveInteraction).toHaveBeenCalledWith('ask-mobile-clear', {
+    kind: 'ask_user_question',
+    answers: { q1: JSON.stringify(['Safe']), q2: 'final note' },
+  });
+});

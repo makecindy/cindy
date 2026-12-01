@@ -255,26 +255,44 @@ function InteractionPanelContent({
       for (const entry of closeableAsyncAskItems) {
         const reqId = readRequestId(entry);
         if (!reqId) continue;
-        const optimistic = entry.retainedDraft !== true;
+        const isRetained = entry.retainedDraft === true;
+        const isEntryStillVisible = () =>
+          remoteSessionStore.getVisiblePendingInteractions(sessionId).includes(entry);
+        if (isRetained && !isEntryStillVisible()) continue;
+        const optimistic = !isRetained;
         if (optimistic) remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, reqId);
         try {
-          await resolveInteractionResilient(maker, sessionId, reqId, decision);
-          if (entry.retainedDraft) remoteSessionStore.confirmProtectedQuestion(sessionId, reqId);
+          if (isRetained) {
+            await asyncQuestionNeedsSupplement(
+              () => maker.resolveInteraction(reqId, decision),
+              async () => {
+                if (!isEntryStillVisible() || !entry.persistId) return undefined;
+                const rows = await maker.aroundMessagesByClientId(sessionId, entry.persistId, { radius: 0 });
+                return rows.find((row) => row.clientId === entry.persistId && row.role === 'ask_user')?.content;
+              },
+              reqId,
+            );
+            if (!isEntryStillVisible()) continue;
+            remoteSessionStore.confirmProtectedQuestion(sessionId, reqId);
+          } else {
+            await resolveInteractionResilient(maker, sessionId, reqId, decision);
+          }
           remoteSessionStore.releaseProtectedQuestion(sessionId, reqId);
           clearAskUserDraft(reqId);
           if (optimistic) remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, reqId, { kind: 'confirmed' });
         } catch (err) {
+          if (isRetained && !isEntryStillVisible()) continue;
           if (optimistic) {
             remoteSessionStore.settleOptimisticInteractionDismiss(sessionId, reqId, { kind: 'restore', item: entry });
           }
-          onError(formatRemoteError(err));
+          onError(isRetained ? t('interaction.panel.decisionNotAccepted') : formatRemoteError(err));
           break;
         }
       }
     } finally {
       setClosingAllAsync(false);
     }
-  }, [closeableAsyncAskItems, closingAllAsync, maker, onError, sessionId]);
+  }, [closeableAsyncAskItems, closingAllAsync, maker, onError, sessionId, t]);
   const [localActiveRequestId, setLocalActiveRequestId] = useState<string | null>(null);
   const activeRequestId = controlledActiveRequestId !== undefined
     ? controlledActiveRequestId
@@ -1375,7 +1393,7 @@ function AskUserQuestionForm({
       skippedKeys: [...skippedKeys],
       confirmedKeys: [...confirmedKeys],
     });
-  }, [answers, currentIndex, customInput, requestId, selectedLabels, showCustomInput, skippedKeys]);
+  }, [answers, confirmedKeys, currentIndex, customInput, questionsIdentity, requestId, selectedLabels, showCustomInput, skippedKeys]);
 
   if (questions.length === 0) {
     return (
@@ -1454,12 +1472,44 @@ function AskUserQuestionForm({
 
   const jumpToQuestion = (targetIndex: number) => {
     if (targetIndex < 0 || targetIndex >= questions.length || targetIndex === currentIndex) return;
+    const hasMultiSelection =
+      options.some((option) => selectedLabels.has(option.label)) || customInput.trim().length > 0;
     const draftAnswer = isMulti
-      ? encodeMultiSelectAnswer(options, selectedLabels, customInput)
+      ? (hasMultiSelection ? encodeMultiSelectAnswer(options, selectedLabels, customInput) : '')
       : customModeActive ? customInput.trim() : (existingAnswer ?? '');
     setValidationError(null);
-    if (draftAnswer.trim().length > 0) {
+    const prevAnswer = answers[currentAnswerKey];
+    const wasSkipped = skippedKeys.has(currentAnswerKey);
+    if (draftAnswer.trim().length === 0) {
+      if (!(wasSkipped && (prevAnswer ?? '') === '')) {
+        if (Object.prototype.hasOwnProperty.call(answers, currentAnswerKey)) {
+          setAnswers((prev) => {
+            const next = { ...prev };
+            delete next[currentAnswerKey];
+            return next;
+          });
+        }
+        setConfirmedKeys((prev) => {
+          if (!prev.has(currentAnswerKey)) return prev;
+          const next = new Set(prev);
+          next.delete(currentAnswerKey);
+          return next;
+        });
+        setSkippedKeys((prev) => {
+          if (!prev.has(currentAnswerKey)) return prev;
+          const next = new Set(prev);
+          next.delete(currentAnswerKey);
+          return next;
+        });
+      }
+    } else if (draftAnswer !== prevAnswer || wasSkipped) {
       setAnswers((prev) => ({ ...prev, [currentAnswerKey]: draftAnswer }));
+      setConfirmedKeys((prev) => {
+        if (!prev.has(currentAnswerKey)) return prev;
+        const next = new Set(prev);
+        next.delete(currentAnswerKey);
+        return next;
+      });
       setSkippedKeys((prev) => {
         if (!prev.has(currentAnswerKey)) return prev;
         const next = new Set(prev);
@@ -1498,6 +1548,28 @@ function AskUserQuestionForm({
       : Math.min(currentIndex + 1, questions.length - 1);
 
     if (shouldSubmit) {
+      if (!isWithdrawn) {
+        for (let i = 0; i < questions.length; i += 1) {
+          if (i === currentIndex) continue;
+          const otherQ = questions[i];
+          if (!otherQ) continue;
+          const otherKey = answerKey(otherQ);
+          if (nextSkipped.has(otherKey)) continue;
+          const otherErr = askAnswerError(otherQ, nextAnswers[otherKey] ?? '');
+          if (otherErr) {
+            const targetSelection = selectionFromAnswer(
+              { ...otherQ, options: askQuestionOptions(otherQ) },
+              nextAnswers[otherKey],
+            );
+            setSelectedLabels(targetSelection.selectedLabels);
+            setCustomInput(targetSelection.customInput);
+            setShowCustomInput(targetSelection.showCustomInput);
+            setCurrentIndex(i);
+            setValidationError(t(`interaction.panel.validation.${otherErr.key}`, { count: otherErr.count }));
+            return;
+          }
+        }
+      }
       draftCompletedRef.current = !item.retainedDraft;
       // Optimistic dismissal unmounts this form immediately. Save the final
       // choice now so a refused/lost receipt can restore exactly this draft.
@@ -1567,6 +1639,18 @@ function AskUserQuestionForm({
       delete next[currentAnswerKey];
       return next;
     });
+    setConfirmedKeys((prev) => {
+      if (!prev.has(currentAnswerKey)) return prev;
+      const next = new Set(prev);
+      next.delete(currentAnswerKey);
+      return next;
+    });
+    setSkippedKeys((prev) => {
+      if (!prev.has(currentAnswerKey)) return prev;
+      const next = new Set(prev);
+      next.delete(currentAnswerKey);
+      return next;
+    });
   };
 
   const submitAnswer = async () => {
@@ -1597,6 +1681,14 @@ function AskUserQuestionForm({
       setCustomInput('');
       setSelectedLabels(new Set([label]));
       setAnswers((prev) => ({ ...prev, [currentAnswerKey]: label }));
+      if (label !== existingAnswer) {
+        setConfirmedKeys((prev) => {
+          if (!prev.has(currentAnswerKey)) return prev;
+          const next = new Set(prev);
+          next.delete(currentAnswerKey);
+          return next;
+        });
+      }
       setSkippedKeys((prev) => {
         if (!prev.has(currentAnswerKey)) return prev;
         const next = new Set(prev);
@@ -1648,7 +1740,7 @@ function AskUserQuestionForm({
           {questions.map((q, idx) => {
             const key = answerKey(q);
             const active = idx === currentIndex;
-            const answered = (answers[key] ?? '').trim().length > 0;
+            const answered = confirmedKeys.has(key) && (answers[key] ?? '').trim().length > 0;
             const skipped = skippedKeys.has(key);
             const stepLabel = q.header?.trim() || q.question.trim();
             const prefix = answered ? '✓' : skipped ? '–' : `${idx + 1}.`;
@@ -1886,14 +1978,7 @@ function AskUserQuestionForm({
           <InteractionTouchButton
             accessibilityLabel={t('interaction.panel.previous')}
             disabled={busy || voiceLocked}
-            onPress={() => {
-              const answer = isMulti
-                ? encodeMultiSelectAnswer(options, selectedLabels, customInput)
-                : customModeActive ? customInput : existingAnswer ?? '';
-              setValidationError(null);
-              setAnswers((prev) => ({ ...prev, [currentAnswerKey]: answer }));
-              setCurrentIndex((idx) => Math.max(0, idx - 1));
-            }}
+            onPress={() => jumpToQuestion(Math.max(0, currentIndex - 1))}
             style={[
               styles.secondaryButton,
               resolveButtonLayoutStyle(touchLayout, 'secondary', companion),

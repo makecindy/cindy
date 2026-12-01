@@ -615,6 +615,84 @@ function AskUserQuestionForm({
     );
   }, [currentIndex, isMultiSelect, isCompletingBatch, existingAnswer, selectedLabels, customInput, pending.resumeOnSubmit, pending.withdrawalReason, t]);
 
+  // ── Save or clear in-progress draft when leaving a question without confirming ──
+  // Confirmed state only survives when the user leaves the question untouched.
+  // Modifying or clearing a previously confirmed answer removes its confirmation
+  // so submitting another question cannot silently send stale or unvalidated input.
+  const syncDraftBeforeLeave = useCallback((): Record<string, string> => {
+    if (!currentQ) return answers;
+    const k = answerKey(currentQ);
+    let hasEditableState = false;
+    let draftAnswer = '';
+    if (isMultiSelect) {
+      hasEditableState = true;
+      const parts = options.filter((o) => selectedLabels.has(o.label)).map((o) => o.label);
+      if (customInput.trim()) parts.push(customInput.trim());
+      draftAnswer = parts.length > 0 ? JSON.stringify(parts) : '';
+    } else if (options.length === 0) {
+      hasEditableState = true;
+      draftAnswer = customInput.trim();
+    } else if (showCustomInput || singleSelectDraftMode) {
+      const selectedOption = singleSelectDraftMode
+        ? options.find((o) => selectedLabels.has(o.label))?.label ?? ''
+        : '';
+      const trimmed = customInput.trim();
+      draftAnswer = selectedOption && trimmed
+        ? JSON.stringify([selectedOption, trimmed])
+        : selectedOption || trimmed;
+      const existingIsOption = existingAnswer !== undefined && options.some((o) => o.label === existingAnswer);
+      hasEditableState = draftAnswer !== '' || !existingIsOption || singleSelectDraftMode;
+    }
+    if (!hasEditableState) return answers;
+
+    const prevAnswer = answers[k];
+    const wasSkipped = skippedKeys.has(k);
+    if (draftAnswer === '') {
+      if (wasSkipped && (prevAnswer ?? '') === '') return answers;
+      if (
+        !Object.prototype.hasOwnProperty.call(answers, k) &&
+        !confirmedKeys.has(k) &&
+        !wasSkipped
+      ) {
+        return answers;
+      }
+      const nextAnswers = { ...answers };
+      delete nextAnswers[k];
+      setAnswers(nextAnswers);
+      setConfirmedKeys((prev) => {
+        if (!prev.has(k)) return prev;
+        const next = new Set(prev);
+        next.delete(k);
+        return next;
+      });
+      setSkippedKeys((prev) => {
+        if (!prev.has(k)) return prev;
+        const next = new Set(prev);
+        next.delete(k);
+        return next;
+      });
+      return nextAnswers;
+    }
+
+    if (draftAnswer === prevAnswer && !wasSkipped) return answers;
+
+    const nextAnswers = { ...answers, [k]: draftAnswer };
+    setAnswers(nextAnswers);
+    setConfirmedKeys((prev) => {
+      if (!prev.has(k)) return prev;
+      const next = new Set(prev);
+      next.delete(k);
+      return next;
+    });
+    setSkippedKeys((prev) => {
+      if (!prev.has(k)) return prev;
+      const next = new Set(prev);
+      next.delete(k);
+      return next;
+    });
+    return nextAnswers;
+  }, [answers, confirmedKeys, currentQ, customInput, existingAnswer, isMultiSelect, options, selectedLabels, showCustomInput, singleSelectDraftMode, skippedKeys]);
+
   // ── Jump directly to any question in a multi-question batch ──
   const jumpToQuestion = useCallback(
     (targetIdx: number) => {
@@ -624,41 +702,14 @@ function AskUserQuestionForm({
       ++voiceRevision.current;
       setVoiceFeedback('hint');
       setValidationError(null);
-      // Save any in-progress multi-select/custom draft for the question being left without skipping it.
-      let updatedAnswers = answers;
-      if (currentQ) {
-        const k = answerKey(currentQ);
-        if (isMultiSelect) {
-          const parts = options.filter((o) => selectedLabels.has(o.label)).map((o) => o.label);
-          if (customInput.trim()) parts.push(customInput.trim());
-          if (parts.length > 0) {
-            updatedAnswers = { ...answers, [k]: JSON.stringify(parts) };
-            setAnswers(updatedAnswers);
-            setSkippedKeys((prev) => {
-              if (!prev.has(k)) return prev;
-              const next = new Set(prev);
-              next.delete(k);
-              return next;
-            });
-          }
-        } else if ((showCustomInput || options.length === 0) && customInput.trim()) {
-          updatedAnswers = { ...answers, [k]: customInput.trim() };
-          setAnswers(updatedAnswers);
-          setSkippedKeys((prev) => {
-            if (!prev.has(k)) return prev;
-            const next = new Set(prev);
-            next.delete(k);
-            return next;
-          });
-        }
-      }
+      const updatedAnswers = syncDraftBeforeLeave();
       const nextState = computeSelectionForIndex(targetIdx, updatedAnswers);
       setSelectedLabels(nextState.labels);
       setCustomInput(nextState.custom);
       setShowCustomInput(nextState.showCustom);
       setCurrentIndex(targetIdx);
     },
-    [answers, computeSelectionForIndex, currentIndex, currentQ, customInput, isAnimating, isMultiSelect, options, selectedLabels, showCustomInput, totalQuestions],
+    [computeSelectionForIndex, currentIndex, isAnimating, syncDraftBeforeLeave, totalQuestions],
   );
 
   // ── Advance to next unanswered question or submit all ──
@@ -678,10 +729,14 @@ function AskUserQuestionForm({
       const key = answerKey(currentQ);
       const updated = { ...answers, [key]: answer };
       const nextSkipped = new Set(skippedKeys);
-      if (isExplicitSkip || (answer === '' && !hasImages)) nextSkipped.add(key);
-      else nextSkipped.delete(key);
       const nextConfirmed = new Set(confirmedKeys);
-      nextConfirmed.add(key);
+      if (isExplicitSkip || (answer === '' && !hasImages)) {
+        nextSkipped.add(key);
+        nextConfirmed.delete(key);
+      } else {
+        nextSkipped.delete(key);
+        nextConfirmed.add(key);
+      }
       setAnswers(updated);
       setSkippedKeys(nextSkipped);
       setConfirmedKeys(nextConfirmed);
@@ -694,6 +749,25 @@ function AskUserQuestionForm({
           : -1;
 
       if (nextIdx === -1) {
+        if (!isWithdrawn) {
+          for (let i = 0; i < totalQuestions; i += 1) {
+            if (i === currentIndex) continue;
+            const otherQ = questions[i];
+            if (!otherQ) continue;
+            const otherKey = answerKey(otherQ);
+            if (nextSkipped.has(otherKey)) continue;
+            const otherErr = askAnswerError(otherQ, updated[otherKey] ?? '');
+            if (otherErr) {
+              const targetState = computeSelectionForIndex(i, updated);
+              setSelectedLabels(targetState.labels);
+              setCustomInput(targetState.custom);
+              setShowCustomInput(targetState.showCustom);
+              setCurrentIndex(i);
+              setValidationError(t(`chat.askUserQuestion.validation.${otherErr.key}`, { count: otherErr.count }));
+              return;
+            }
+          }
+        }
         // Every question in this batch now has an explicit answer or skip — submit all.
         emitAnswer(updated, nextSkipped, hasImages ? submitAttachments : undefined);
       } else {
@@ -721,6 +795,8 @@ function AskUserQuestionForm({
       currentIndex,
       currentQ,
       imageAttachmentsEnabled,
+      isWithdrawn,
+      questions,
       totalQuestions,
       isCompletingBatch,
       findNextUnaddressedIndex,
@@ -793,16 +869,17 @@ function AskUserQuestionForm({
 
   // ── Back ──
   const handleBack = useCallback(() => {
-    if (voiceSubmitRef.current || currentIndex === 0) return;
+    if (voiceSubmitRef.current || isAnimating || currentIndex === 0) return;
     ++voiceRevision.current;
     setVoiceFeedback('hint');
     setValidationError(null);
+    const updatedAnswers = syncDraftBeforeLeave();
     snapshotButtons();
     setSlideDirection('right');
     setIsAnimating(true);
     setTimeout(() => {
       const prevIdx = currentIndex - 1;
-      const prevState = computeSelectionForIndex(prevIdx, answers);
+      const prevState = computeSelectionForIndex(prevIdx, updatedAnswers);
       setSelectedLabels(prevState.labels);
       setCustomInput(prevState.custom);
       setShowCustomInput(prevState.showCustom);
@@ -812,7 +889,7 @@ function AskUserQuestionForm({
         setSlideDirection(null);
       });
     }, 200);
-  }, [currentIndex, answers, computeSelectionForIndex, snapshotButtons]);
+  }, [currentIndex, isAnimating, computeSelectionForIndex, snapshotButtons, syncDraftBeforeLeave]);
 
   // ── Skip ──
   const handleSkip = useCallback(() => {
@@ -1246,10 +1323,13 @@ function AskUserQuestionForm({
     return totalQuestions > 1 ? `${currentIndex + 1} / ${totalQuestions}` : undefined;
   }, [currentIndex, pendingQuestions, queueIndex, totalQuestions]);
 
-  const closeableAsyncQuestions = useMemo(
-    () => (pendingQuestions ?? []).filter((item) => item.delivery === 'async'),
-    [pendingQuestions],
-  );
+  const closeableAsyncQuestions = useMemo(() => {
+    const queued = (pendingQuestions ?? []).filter((item) => item.delivery === 'async');
+    if (pending.delivery === 'async' && !queued.some((item) => item.requestId === pending.requestId)) {
+      return [pending, ...queued];
+    }
+    return queued;
+  }, [pending, pendingQuestions]);
 
   const footerActions = (
     <div className="flex gap-2.5">
@@ -1701,8 +1781,8 @@ function AskUserQuestionForm({
         >
           {questions.map((q, idx) => {
             const k = answerKey(q);
-            const hasAns = Object.prototype.hasOwnProperty.call(answers, k) && Boolean(answers[k]?.trim());
-            const isSkipped = skippedKeys.has(k) || (!hasAns && Object.prototype.hasOwnProperty.call(answers, k));
+            const hasAns = confirmedKeys.has(k);
+            const isSkipped = skippedKeys.has(k);
             const active = idx === currentIndex;
             const headerLabel = q.header?.trim();
             return (
