@@ -5086,14 +5086,15 @@ describe('native account assignment on the executing computer', () => {
         } }, webSnapshot: null },
         codexCredits: { hasCredits: true, unlimited: false, balance: '32402.89' },
       }));
-      let eventsToYield: Array<{ type: string; data: Record<string, unknown> }> = [];
-      const agent = withSubscriptionAccounts({
-        kind: 'codex',
-        startSession: async () => ({
-          id: 'native-thread', close: async () => {}, send: async () => {},
+      let eventsToYield: AgentEvent[] = [];
+      const makeAgent = (kind: 'codex' | 'pi') => withSubscriptionAccounts({
+        kind,
+        startSession: async (options: StartSessionOptions) => ({
+          id: `native-${options.sessionId}`, close: async () => {}, send: async () => {},
           events: async function* () { for (const event of eventsToYield) yield event; },
         }),
       } as unknown as BaseAgent);
+      const agent = makeAgent('codex');
       const consume = async (handle: AgentSessionHandle) => {
         for await (const _event of handle.events()) { /* drive wrapper */ }
       };
@@ -5108,7 +5109,7 @@ describe('native account assignment on the executing computer', () => {
         type: 'done',
         data: { type: 'codex/event/task_complete' },
       }];
-      await handleB.send({ text: 'go' });
+      await handleB.send({ type: 'user', content: 'go' });
       await consume(handleB);
       await handleB.close();
 
@@ -5136,16 +5137,32 @@ describe('native account assignment on the executing computer', () => {
       const probe = await agent.startSession({ sessionId: 'probe-1', providerId: 'openai', model: 'gpt-6.1-sol' } as StartSessionOptions);
       expect(h.bindings.get('task:probe-1')?.accountId).toBe('second');
       eventsToYield = [{ type: 'done', data: { type: 'codex/event/task_complete', cancelled: true } }];
-      await probe.send({ text: 'probe' });
+      await probe.send({ type: 'user', content: 'probe' });
       await consume(probe);
       expect(await readSubscriptionAccountSwitch('task-b', async () => row)).toBeNull();
+
+      const piProbe = await makeAgent('pi').startSession({
+        sessionId: 'pi-probe', providerId: 'openai', model: 'chatgpt/gpt-6.1-sol',
+      } as StartSessionOptions);
+      expect(h.bindings.get('task:pi-probe')?.accountId).toBe('second');
+      for (const data of [
+        { type: 'pi/agent_settled', status: 'cancelled' },
+        { type: 'pi/auto_retry_end', status: 'failed' },
+        { type: 'pi/extension_command', result: '' },
+      ]) {
+        eventsToYield = [{ type: 'done', data, source: 'pi' }];
+        await piProbe.send({ type: 'user', content: 'probe' });
+        await consume(piProbe);
+        expect(await readSubscriptionAccountSwitch('task-b', async () => row), data.type).toBeNull();
+      }
+      await piProbe.close();
 
       // A second overload after the 2-minute window escalates probation to 30 minutes.
       eventsToYield = [{
         type: 'error',
         data: { message: 'Selected model is at capacity', reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded', isTerminal: true },
       }];
-      await probe.send({ text: 'probe-2' });
+      await probe.send({ type: 'user', content: 'probe-2' });
       await consume(probe);
       await probe.close();
       // Still held off 20 minutes after the second overload (30-minute escalated probation).
@@ -5153,10 +5170,12 @@ describe('native account assignment on the executing computer', () => {
       expect(await readSubscriptionAccountSwitch('task-b', async () => row)).toBeNull();
 
       // Once a real turn succeeds on `second` for this model, probation clears immediately.
-      const healthyProbe = await agent.startSession({ sessionId: 'probe-2', providerId: 'openai', model: 'gpt-6.1-sol' } as StartSessionOptions);
-      expect(h.bindings.get('task:probe-2')?.accountId).toBe('second');
-      eventsToYield = [{ type: 'done', data: { type: 'codex/event/task_complete' } }];
-      await healthyProbe.send({ text: 'ok' });
+      const healthyProbe = await makeAgent('pi').startSession({
+        sessionId: 'pi-probe-2', providerId: 'openai', model: 'chatgpt/gpt-6.1-sol',
+      } as StartSessionOptions);
+      expect(h.bindings.get('task:pi-probe-2')?.accountId).toBe('second');
+      eventsToYield = [{ type: 'done', data: { type: 'pi/agent_settled', status: 'completed' }, source: 'pi' }];
+      await healthyProbe.send({ type: 'user', content: 'ok' });
       await consume(healthyProbe);
       await healthyProbe.close();
 
