@@ -614,6 +614,22 @@ export function KeyboardShortcutsSection({
     const isRecording = recordingId === def.id;
     const customized = def.id in overrides;
     const combos = getAppShortcutCombos(def.id);
+    const hasBinding = combos.length > 0;
+    const deleteButton = (
+      <Button
+        data-setting-id={controlSetting.id}
+        variant="secondary"
+        tone="quiet"
+        size="sm"
+        type="button"
+        disabled={!hasBinding}
+        onClick={() => handleDeleteOne(def.id)}
+        className={cn(iconButtonClass, !hasBinding && 'pointer-events-none')}
+        aria-label={t('settings.shortcuts.deleteAria', { name: itemLabel(def) })}
+      >
+        <Trash2 size={15} aria-hidden />
+      </Button>
+    );
     const conflict = pendingConflict?.targetId === def.id ? pendingConflict : null;
     const rowError =
       error?.id === def.id
@@ -720,32 +736,19 @@ export function KeyboardShortcutsSection({
                     className={cn(
                       'inline-flex min-w-[76px] items-center justify-center rounded-[4px] px-2.5 py-1 text-12 font-medium transition-colors',
                       'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-                      combos.length === 0
-                        ? 'border border-dashed border-[var(--border-default)] bg-transparent text-[var(--text-tertiary)] hover:border-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                        : 'border border-[var(--settings-theme-card-border)] bg-[var(--surface-chip)] text-[var(--text-primary)] hover:border-[var(--focus-ring)]',
+                      hasBinding
+                        ? 'border border-[var(--settings-theme-card-border)] bg-[var(--surface-chip)] text-[var(--text-primary)] hover:border-[var(--focus-ring)]'
+                        : 'border border-dashed border-[var(--border-default)] bg-transparent text-[var(--text-tertiary)] hover:border-[var(--text-secondary)] hover:text-[var(--text-primary)]',
                     )}
                   >
-                    {combos.length === 0
-                      ? t('settings.shortcuts.clickToSet')
-                      : combos.map((c) => formatAppShortcutCombo(c, platform)).join(' / ')}
+                    {hasBinding
+                      ? combos.map((c) => formatAppShortcutCombo(c, platform)).join(' / ')
+                      : t('settings.shortcuts.clickToSet')}
                   </button>
                 </Tip>
-                {combos.length > 0 && (
-                  <Tip text={t('settings.shortcuts.delete')}>
-                    <Button
-                      data-setting-id={controlSetting.id}
-                      variant="secondary"
-                      tone="quiet"
-                      size="sm"
-                      type="button"
-                      onClick={() => handleDeleteOne(def.id)}
-                      className={iconButtonClass}
-                      aria-label={t('settings.shortcuts.deleteAria', { name: itemLabel(def) })}
-                    >
-                      <Trash2 size={15} aria-hidden />
-                    </Button>
-                  </Tip>
-                )}
+                <Tip text={t(hasBinding ? 'settings.shortcuts.delete' : 'settings.shortcuts.none')}>
+                  {hasBinding ? deleteButton : <span className="inline-flex">{deleteButton}</span>}
+                </Tip>
               </>
             )}
           </div>
