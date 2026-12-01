@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
+import { isSessionReadingTailFresh, syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import { shouldKeepOlderMessagesAffordance, type MessagePageRetryResult } from '@/session/messagePaging';
 import type { RemoteMessage, RemoteSession } from '@/session/types';
 import { resolveSessionMessageEmptyState, type MessageHistoryRead, type SessionMessageEmptyStateInput } from '@/session/sessionEmptyState';
@@ -58,6 +58,32 @@ function historyFixture() {
 // Legacy AST callback cases bypassed this import boundary. Empty history plus a
 // failed sibling read, reconnect, or late visit is the smallest missing input.
 describe('history confirmation and empty presentation', () => {
+  // Unit regression #14561: a cached outline may downgrade before listMessages
+  // settles. Only the resulting raw window can settle entry scroll positioning.
+  it('checks the reading tail only after a downgraded raw window is confirmed', async () => {
+    const f = historyFixture();
+    const fallback = { ready: false, stale: true, error: new Error('[UNSUPPORTED_CAPABILITY] history') };
+    let source: 'raw' | 'outline' = 'outline';
+    const input = { ...f.input, historyConfirmation: { ...f.input.historyConfirmation, source: () => source } };
+    const fresh = (snapshot = fallback) => isSessionReadingTailFresh({
+      snapshot, cacheRestoring: false, remoteHistoryAvailable: true,
+      historyRead: f.state.historyRead, subscriptionIdentity: input.historyConfirmation.key,
+    });
+    expect(fresh({ ...fallback, ready: true })).toBe(false);
+    await syncSessionMessageWindow(input);
+    expect(fresh({ ...fallback, ready: true, stale: false })).toBe(true);
+    expect(fresh({ ...fallback, stale: false })).toBe(false);
+    expect(fresh()).toBe(false);
+    source = 'raw';
+    f.input.readLatest.mockRejectedValueOnce(new Error('[INVOKE_TIMEOUT] raw history'));
+    await expect(syncSessionMessageWindow(input)).rejects.toThrow('raw history');
+    expect(fresh()).toBe(false);
+    await syncSessionMessageWindow(input);
+    expect(fresh()).toBe(true);
+    input.historyConfirmation.key = JSON.stringify(['d1', 's1', 2]);
+    expect(fresh()).toBe(false);
+  });
+
   it('preserves invalidation across reconnect and a failed history read', async () => {
     const f = historyFixture();
     await syncSessionMessageWindow(f.input);

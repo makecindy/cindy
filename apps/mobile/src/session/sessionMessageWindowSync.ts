@@ -6,6 +6,22 @@ import type { RemoteSession } from '@/session/types';
 import type { MessageHistoryRead } from '@/session/sessionEmptyState';
 import { readProgressiveMessageWindow } from '@/device-link/sessionSnapshotSingleFlight';
 
+export function isSessionReadingTailFresh(input: {
+  snapshot: { ready: boolean; stale?: boolean };
+  cacheRestoring: boolean;
+  remoteHistoryAvailable: boolean;
+  historyRead: MessageHistoryRead | null;
+  subscriptionIdentity: string;
+}): boolean {
+  const { snapshot, cacheRestoring, remoteHistoryAvailable, historyRead, subscriptionIdentity } = input;
+  if (cacheRestoring) return false;
+  if (snapshot.ready) return !snapshot.stale;
+  // After a downgrade, only a raw window confirmed for this visit is usable.
+  // Its freshness is independent of the discarded outline's stale flag.
+  return (historyRead?.source === 'raw' && historyRead.synced && historyRead.key === subscriptionIdentity)
+    || (!remoteHistoryAvailable && !snapshot.stale);
+}
+
 interface SessionMessageWindowSync {
   isReopen: boolean;
   eager?: boolean;
@@ -21,6 +37,7 @@ interface SessionMessageWindowSync {
     key: string;
     generation: number;
     generationRef: { current: number };
+    source?(): NonNullable<MessageHistoryRead['source']>;
     commit(read: MessageHistoryRead): void;
   };
 }
@@ -36,7 +53,8 @@ export async function syncSessionMessageWindow(input: SessionMessageWindowSync):
     const confirmation = input.historyConfirmation;
     if (confirmation && input.isCurrent()
       && confirmation.generationRef.current === confirmation.generation) {
-      confirmation.commit({ key: confirmation.key, synced: true });
+      const source = confirmation.source?.();
+      confirmation.commit({ key: confirmation.key, synced: true, ...(source ? { source } : {}) });
     }
   };
   const { metadata: session, history: page } = await readProgressiveMessageWindow({

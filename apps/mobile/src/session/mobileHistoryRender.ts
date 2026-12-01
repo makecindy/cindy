@@ -110,7 +110,9 @@ export function buildMobileSessionRenderWindow({
   const liveTail = !!rawTail && (rawTail.agentMeta?.isStreaming === true
     || history.pendingHandoff?.has(rawTail.clientId) || history.staleTail?.has(rawTail.clientId)
     || history.localUserClientIds?.has(rawTail.clientId));
-  const readingTail = resolveHistoryReadingTail(history.snapshot.ready ? history.snapshot.items : undefined, rawTail, liveTail);
+  const readingTail = resolveHistoryReadingTail(
+    history.snapshot.ready ? history.snapshot.items : undefined, rawTail, liveTail, raw.messages.at(-2),
+  );
   const historyItems = builtWindow ? builtWindow.items : buildMobileHistoryRenderItems({ ...history, cacheKey: raw.cacheKey });
   let items = insertMobileForkOriginItem(
     historyItems,

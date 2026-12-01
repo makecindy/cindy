@@ -3447,7 +3447,7 @@ export function MessageStream({
     || handoff?.pending.has(rawTail.clientId) || handoff?.tail.has(rawTail.clientId));
   const currentTail = historyView && !historySnapshot?.ready && !isHistoryViewUnavailable(historySnapshot?.error)
     ? undefined
-    : resolveHistoryReadingTail(historySnapshot?.ready ? historySnapshot.items : undefined, rawTail, liveTail);
+    : resolveHistoryReadingTail(historySnapshot?.ready ? historySnapshot.items : undefined, rawTail, liveTail, messages.at(-2));
   const readingTailRef = useRef<HistoryReadingTail | undefined>(undefined);
   readingTailRef.current = currentTail;
   const initialSavedScrollRef = useRef<SessionScrollSnapshot | undefined>(

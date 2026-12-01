@@ -3151,6 +3151,7 @@ export function MessageRenderer({
     else if (!saved.atEnd) readingPosition?.write({ anchor: null, atEnd: true });
   }, [historyActive, historyPositioning, readingTailFresh, readingPosition, listData.length, focusedItemKey, scrollToBottom]);
 
+  // 会话切换(scrollResetKey):清掉上一条对话的定位与新消息提示。
   useEffect(() => {
     lastAppliedFocusKeyRef.current = null;
     setHasNewMessages(false);

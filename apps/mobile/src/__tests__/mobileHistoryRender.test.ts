@@ -82,6 +82,12 @@ describe('remote history preserves original folding', () => {
       await cold.view.refresh();
       const storedWork = window(cold.view).readingTail;
       expect(storedWork?.storedId).toBe(live.readingTail?.storedId);
+      const lastStored = { ...saved, readingTail: storedWork };
+      const liveReply = { ...row(5, 'assistant', 'Latest reply'), id: 'client-5', agentMeta: { isStreaming: true } };
+      expect(shouldRestoreMobileReadingPosition(lastStored, window(cold.view, [...rows, liveReply]).readingTail)).toBe(false);
+      // The confirmed raw fallback also contains the original row before the live overlay.
+      const rawFallback = harness(rows, false, true);
+      expect(shouldRestoreMobileReadingPosition(lastStored, window(rawFallback.view, [...rows, liveReply]).readingTail)).toBe(false);
 
       // A fresh collapsed host outline can see live work before the local
       // mirror does. Compare both directions across the stored/live boundary.
@@ -90,7 +96,6 @@ describe('remote history preserves original folding', () => {
       await cold.view.refresh();
       const liveWork = window(cold.view, rows.slice(0, -1)).readingTail;
       expect(liveWork?.clientId).toBe(liveThought.clientId);
-      const lastStored = { ...saved, readingTail: storedWork };
       expect(shouldRestoreMobileReadingPosition(lastStored, liveWork)).toBe(false);
       rows[rows.length - 1] = { ...liveThought, id: 'id-5' };
       await cold.view.refresh();

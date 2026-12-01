@@ -201,7 +201,7 @@ import {
   runSessionPendingInteractionsSnapshotSingleFlight,
   runSessionProjectionSnapshotSingleFlight,
 } from '@/device-link/sessionSnapshotSingleFlight';
-import { syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
+import { isSessionReadingTailFresh, syncSessionMessageWindow } from '@/session/sessionMessageWindowSync';
 import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
 import { shouldClearOperationErrorAfterSync, type SessionOperationError } from '@/session/sessionSyncErrorRecovery';
 import { createTransientTopicSubscriptionCoordinator } from '@/device-link/transientTopicSubscription';
@@ -4312,6 +4312,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           key: subscriptionIdentityAtStart,
           generation: readAckGateGenAtStart,
           generationRef: readAckGateGenRef,
+          source: () => usedHistoryView ? 'outline' : 'raw',
           commit: setMessageHistoryRead,
         },
         readMetadata: () => retryRead(fetchSessionMetadata),
@@ -12185,9 +12186,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     items={messageListItems}
                     itemsStructureKey={messageListStructureKey}
                     readingTail={renderWindow.readingTail}
-                    readingTailFresh={!historyView.cacheRestoring && !historyView.snapshot.stale
-                      && (historyView.snapshot.ready || !remoteHistoryAvailable
-                        || isHistoryViewUnavailable(historyView.snapshot.error))}
+                    readingTailFresh={isSessionReadingTailFresh({
+                      snapshot: historyView.snapshot, cacheRestoring: historyView.cacheRestoring,
+                      remoteHistoryAvailable, historyRead: messageHistoryRead, subscriptionIdentity: sessionSubscriptionIdentity,
+                    })}
                     pendingSend={pendingSendActions}
                     pendingSendGroupKeys={pendingSendGroupKeys}
                     getSentImagePreview={getSentImagePreview}

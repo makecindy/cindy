@@ -32,7 +32,7 @@ export function shouldSuppressEmptyMessageState(input: MessageEmptyStateInput): 
 }
 
 /** 当前访问的历史结果：切换任务/设备时重置，通知或新活动作废旧结果，重连保留。 */
-export type MessageHistoryRead = { key: string; synced: boolean };
+export type MessageHistoryRead = { key: string; synced: boolean; source?: 'outline' | 'raw' };
 
 export interface SessionMessageEmptyStateInput {
   loading: boolean;
