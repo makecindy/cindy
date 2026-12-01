@@ -1,6 +1,6 @@
 /** Read-only, owner-scoped directory continuity. Never used for execution grants or mutations. */
 import { createHash } from 'node:crypto';
-import { MetadataContinuityReader, PROVIDER_GROUP_REMOTE_CHANNEL, PROVIDER_SHARE_GROUP_STATUS_REQUEST, parseProviderSharePeer,
+import { CATALOG_SOURCE_PUSH_CHANNELS, MetadataContinuityReader, PROVIDER_GROUP_REMOTE_CHANNEL, PROVIDER_SHARE_GROUP_STATUS_REQUEST, parseProviderSharePeer,
   readProviderMetadataContinuity, isProviderAccessDeniedError,
   PROVIDER_METADATA_TRUST_MS, REMOTE_CATALOG_FRESH_MS,
   type Envelope, type InvokeResultPayload, type MetadataContinuityScope } from '@cindy/device-link';
@@ -14,7 +14,6 @@ import {
   modelCatalogKey,
   parseModelCatalogKey,
 } from '../../shared/controlledModelCatalog.js';
-import { PROVIDER_GROUP_IPC } from '../../shared/providerGroup.js';
 
 const log = createLogger('device-link:metadata');
 const READ_CHANNELS = new Set<string>(MODEL_CATALOG_READ_CHANNELS);
@@ -181,12 +180,7 @@ type LiveOnlyScope = MetadataContinuityScope & {
   liveFence?: LiveFenceMeta;
 };
 /** Main push entry used by the controller's accepted frame handler. */
-const PROVIDER_METADATA_SOURCE_CHANGE_CHANNELS = new Set<string>([
-  'maker:provider:changed',
-  'maker:agents:changed',
-  CONTROLLED_MODEL_CATALOG_CHANGED,
-  PROVIDER_GROUP_IPC.CHANGED,
-]);
+const PROVIDER_METADATA_SOURCE_CHANGE_CHANNELS = CATALOG_SOURCE_PUSH_CHANNELS;
 
 export function handleProviderMetadataSourcePush(env: Envelope): boolean {
   if (env.kind !== 'push' || !env.src) return false;

@@ -42,6 +42,7 @@ function makeHarness(overrides: Partial<MobileVoiceCallControllerDeps> = {}) {
     enqueuePlayback: vi.fn(async () => true),
     stopPlayback: vi.fn(async () => ({ itemId: 'item-1', playedMs: 640 })),
     setCaptureMuted: vi.fn(async () => undefined),
+    setAllowBackground: vi.fn(async () => undefined),
     playCue: vi.fn(async () => undefined),
   };
 
@@ -381,5 +382,100 @@ describe('MobileVoiceCallController', () => {
       phase: 'error',
       error: 'host_offline',
     });
+  });
+
+  it('waits for Desktop standby wake on unmute before opening capture and stamps fresh inputGeneration', async () => {
+    let resolveUnmute!: (value: { muted: boolean; inputGeneration: number }) => void;
+    let setMutedFalseCount = 0;
+    const h = makeHarness({
+      invoke: vi.fn(async (_deviceId: string, _channel: string, args?: unknown[]) => {
+        const req = args?.[0] as { op?: string; muted?: boolean } | undefined;
+        if (req?.op === 'start') {
+          return {
+            callId: 'call-1',
+            inputGeneration: 1,
+            modelName: 'Cindy Realtime',
+            voice: 'marin',
+            sampleRate: 16_000,
+            playbackSampleRate: 24_000,
+          };
+        }
+        if (req?.op === 'set-muted' && req.muted === true) {
+          return { muted: true, inputGeneration: 2 };
+        }
+        if (req?.op === 'set-muted' && req.muted === false) {
+          setMutedFalseCount += 1;
+          return new Promise((resolve) => {
+            resolveUnmute = resolve;
+          });
+        }
+        return { ok: true };
+      }) as MobileVoiceCallControllerDeps['invoke'],
+    });
+    await h.controller.start();
+    await h.controller.toggleMute();
+    expect(h.controller.getSnapshot().muted).toBe(true);
+    (h.audioHandle.setCaptureMuted as ReturnType<typeof vi.fn>).mockClear();
+
+    // Unmuting stays muted until Desktop finishes waking from realtimeStandby; duplicate taps coalesce.
+    const unmutePromise = h.controller.toggleMute();
+    const duplicatePromise = h.controller.toggleMute();
+    await Promise.resolve();
+    expect(setMutedFalseCount).toBe(1);
+    expect(h.controller.getSnapshot().muted).toBe(true);
+    expect(h.audioHandle.setCaptureMuted).not.toHaveBeenCalled();
+
+    // Audio arriving while Desktop is still waking must NOT be uploaded.
+    h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
+    await Promise.resolve();
+    expect(
+      (h.invokeImpl as ReturnType<typeof vi.fn>).mock.calls.filter(
+        ([, , a]) => (a?.[0] as { op?: string })?.op === 'audio',
+      ),
+    ).toHaveLength(0);
+
+    resolveUnmute({ muted: false, inputGeneration: 3 });
+    await Promise.all([unmutePromise, duplicatePromise]);
+    expect(h.controller.getSnapshot().muted).toBe(false);
+    expect(h.audioHandle.setCaptureMuted).toHaveBeenCalledWith(false);
+
+    // Subsequent audio carries the updated inputGeneration (3) returned by Desktop wake.
+    h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
+    await Promise.resolve();
+    const audioCalls = (h.controller as unknown as { deps: MobileVoiceCallControllerDeps }).deps.invoke as ReturnType<typeof vi.fn>;
+    const lastAudio = audioCalls.mock.calls.find(([, , a]) => (a?.[0] as { op?: string })?.op === 'audio');
+    expect(lastAudio?.[2]?.[0]).toMatchObject({ op: 'audio', inputGeneration: 3 });
+    await h.controller.end();
+  });
+
+  it('suppresses high-frequency level snapshots while shouldEmitLevel is false without breaking phase or barge-in', async () => {
+    let emitLevel = false;
+    const h = makeHarness({ shouldEmitLevel: () => emitLevel });
+    await h.controller.start();
+    const listener = vi.fn();
+    h.controller.subscribe(listener);
+
+    // Listening PCM chunks should not spam level snapshot updates while the phone screen is locked.
+    for (let i = 0; i < 4; i += 1) {
+      vi.advanceTimersByTime(100);
+      h.getAudioCallbacks()!.onChunk(makePcmChunk(640));
+    }
+    expect(listener).not.toHaveBeenCalled();
+
+    // First playback level still transitions phase -> 'speaking', subsequent ticks stay silent.
+    h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-bg', level: 0.6, playedMs: 120 });
+    expect(h.controller.getSnapshot()).toMatchObject({ phase: 'speaking', level: 0 });
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-bg', level: 0.8, playedMs: 240 });
+    h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-bg', level: 0.3, playedMs: 360 });
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // Unlocking the phone resumes live level updates immediately.
+    emitLevel = true;
+    h.getAudioCallbacks()!.onPlaybackLevel({ itemId: 'item-bg', level: 0.75, playedMs: 480 });
+    expect(h.controller.getSnapshot()).toMatchObject({ phase: 'speaking', level: 0.75 });
+    expect(listener).toHaveBeenCalledTimes(2);
+    await h.controller.end();
   });
 });

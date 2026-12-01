@@ -39,7 +39,88 @@ export function ghostInstallSourceNoticeKey(origin: GhostInstallConsentOrigin | 
   return undefined;
 }
 
-export type GhostInstallConsentFacts =
+/** Verified manifest facts for copy only; never used to calculate or grant a permission. */
+export interface GhostInstallUiPresentation {
+  conversationPage: boolean;
+  inlineButtons: { id: string; position: 'composer.header' | 'composer.toolbar' }[];
+  backingViews: string[];
+}
+
+const consentRiskConsequences = {
+  'node:execute': 'localProgram',
+  'node:resident': 'residentProgram',
+  harnesses: 'taskEngine',
+  'agent:host-tools:terminal': 'localProgram',
+  'agent:host-tools:ssh': 'remoteCommands',
+  'agent:host-tools:computer': 'computerControl',
+  'agent:host-tools:browser': 'browserControl',
+  'agent:host-tools:files': 'userFiles',
+  'agent:host-tools:control': 'taskControl',
+  'agent:host-tools:scheduler': 'automationControl',
+  'agent:host-tools:settings': 'safetySettings',
+} as const;
+
+type ConsentRiskConsequence = typeof consentRiskConsequences[keyof typeof consentRiskConsequences] | 'unrestrictedTasks';
+
+/** Host-derived display facts. These are independent of the approval projection and fingerprint. */
+export interface GhostInstallConsentRisk {
+  permission: GhostPermissionItem;
+  consequence: ConsentRiskConsequence;
+  retained?: true;
+  credentialNames?: string[];
+}
+
+function mayStartUnrestrictedTask(manifest: GhostManifest | undefined): boolean {
+  return manifest?.showTaskPreferences === false && manifest.agent?.tasks === true;
+}
+
+function consentRiskConsequence(item: GhostPermissionItem, unrestrictedDispatch: boolean): ConsentRiskConsequence | undefined {
+  if (Object.hasOwn(consentRiskConsequences, item.key)) {
+    return consentRiskConsequences[item.key as keyof typeof consentRiskConsequences];
+  }
+  if (item.key.startsWith('browser-native-host:')) return 'localProgram';
+  if (item.key === 'browser-extension' && item.detailKey === 'browserExtensionPageControlDetail') return 'browserControl';
+  // Task creation can choose Full Access when the Host task settings are disabled.
+  // OAuth scope names, tool names and author text do not establish write authority.
+  if (item.key === 'agent:tasks' && unrestrictedDispatch) return 'unrestrictedTasks';
+  return undefined;
+}
+
+function installConsentRisks(
+  manifest: GhostManifest,
+  changed: readonly GhostPermissionItem[],
+  unchanged: readonly GhostPermissionItem[] = [],
+  previous?: GhostManifest,
+): GhostInstallConsentRisk[] {
+  const unrestrictedDispatch = mayStartUnrestrictedTask(manifest);
+  const changedKeys = new Set(changed.map(item => item.key));
+  const addedNativeCredentials = changed.some(item => item.key.startsWith('node:secret:'));
+  const permissions = [...changed, ...unchanged];
+  const credentialNames = [...new Set(permissions.flatMap(item => {
+    const name = item.labelArgs?.name;
+    return item.key.startsWith('node:secret:') && name ? [name] : [];
+  }))];
+  return permissions.flatMap(permission => {
+    const consequence = consentRiskConsequence(permission, unrestrictedDispatch);
+    if (!consequence) return [];
+    const nativeProgram = permission.key === 'node:execute';
+    const scopeExpanded = (nativeProgram && addedNativeCredentials)
+      || (consequence === 'unrestrictedTasks' && !mayStartUnrestrictedTask(previous));
+    const retained = !changedKeys.has(permission.key) && !scopeExpanded;
+    return [{
+      permission,
+      consequence,
+      ...(retained ? { retained: true as const } : {}),
+      ...(nativeProgram && credentialNames.length ? { credentialNames } : {}),
+    }];
+  });
+}
+
+export type GhostInstallConsentFacts = {
+  summary?: string;
+  risks?: GhostInstallConsentRisk[];
+  uiPresentation?: { next?: GhostInstallUiPresentation; previous?: GhostInstallUiPresentation };
+} & (
   | {
       kind: 'install';
       ghostId: string;
@@ -62,7 +143,7 @@ export type GhostInstallConsentFacts =
       unchangedCount: number;
       /** 同一凭证的内置 OAuth 客户端身份变化，可能需要重新授权。 */
       builtinOauthClientChanged: boolean;
-    };
+    });
 
 /** Main 投给确认界面的一次确认请求。 */
 export interface GhostInstallConsentRequest {
@@ -105,17 +186,22 @@ export function evaluateGhostInstallConsent(
   force = false,
 ): GhostInstallConsentFacts | null {
   if (!installed) {
+    const permissions = ghostConsentPermissionItems(next);
+    const risks = installConsentRisks(next, permissions);
     return {
       kind: 'install',
       ghostId: next.id,
       name: next.name,
       version: next.version,
-      permissions: ghostConsentPermissionItems(next),
+      permissions,
+      ...(risks.length ? { risks } : {}),
     };
   }
   const diff = diffInstalledGhostPermissionItems(installed, next);
   const added = withoutTools(diff.added);
   if (!force && added.length === 0 && !diff.builtinOauthClientChanged) return null;
+  const unchanged = withoutTools(diff.unchanged);
+  const risks = installConsentRisks(next, added, unchanged, installed.manifest);
   return {
     kind: 'update',
     ghostId: next.id,
@@ -124,8 +210,9 @@ export function evaluateGhostInstallConsent(
     previousVersion: installed.manifest.version,
     added,
     removed: withoutTools(diff.removed),
-    unchangedCount: withoutTools(diff.unchanged).length,
+    unchangedCount: unchanged.length,
     builtinOauthClientChanged: diff.builtinOauthClientChanged,
+    ...(risks.length ? { risks } : {}),
   };
 }
 

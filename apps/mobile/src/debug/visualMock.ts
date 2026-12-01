@@ -682,16 +682,104 @@ async function visualMockInvoke<T = unknown>(
       return { account: {}, rateLimits: {}, rateLimitsByLimitId: null,
         rateLimitResetCredits: null, resetOffer: null } as T;
     case 'maker:schedule:list':
-      return visualMockSchedules() as T;
+      return getVisualMockSchedules() as T;
     case 'maker:schedule:get':
-      return (visualMockSchedules().find((item) => item.id === args[0]) ?? visualMockSchedules()[0]) as T;
+      return (getVisualMockSchedules().find((item) => item.id === args[0]) ?? getVisualMockSchedules()[0]) as T;
     case 'maker:schedule:list-runs':
-      return visualMockScheduleRuns(String(args[0] ?? 'visual-schedule-1')) as T;
+      return getVisualMockScheduleRuns(String(args[0] ?? 'visual-schedule-1')) as T;
     case 'maker:schedule:list-sidebar-index-runs': {
-      const schedule = visualMockSchedules()[0];
-      return { runs: visualMockScheduleRuns(schedule.id).map(run => ({
+      const schedule = getVisualMockSchedules()[0];
+      return { runs: getVisualMockScheduleRuns(schedule.id).map(run => ({
         ...run, runId: run.id, scheduleName: schedule.name, scheduleStatus: schedule.status,
       })) } as T;
+    }
+    case 'maker:schedule:get-inflight-count':
+      return getVisualMockScheduleRuns(String(args[0] ?? '')).filter((r) => r.status === 'running').length as T;
+    case 'maker:schedule:pause':
+      return updateVisualMockScheduleStatus(String(args[0] ?? ''), 'paused') as T;
+    case 'maker:schedule:resume':
+      return updateVisualMockScheduleStatus(String(args[0] ?? ''), 'active') as T;
+    case 'maker:schedule:run-now': {
+      const sid = String(args[0] ?? 'visual-schedule-1');
+      const now = Date.now();
+      const runs = ensureVisualMockRunsMap().get(sid) ?? [];
+      runs.unshift({
+        id: `visual-run-${now}`,
+        scheduleId: sid,
+        sessionId: 'visual-automation-running',
+        status: 'running',
+        firedAt: now,
+      });
+      ensureVisualMockRunsMap().set(sid, runs);
+      const target = getVisualMockSchedules().find((item) => item.id === sid);
+      if (target) target.lastFiredAt = now;
+      return undefined as T;
+    }
+    case 'maker:schedule:create': {
+      const input = (args[0] ?? {}) as Record<string, unknown>;
+      const now = Date.now();
+      const created = {
+        id: `visual-schedule-${now}`,
+        name: String(input.name ?? 'New Automation'),
+        prompt: String(input.prompt ?? ''),
+        status: 'active' as const,
+        recurring: Boolean(input.recurring ?? false),
+        manual: Boolean(input.manual ?? false),
+        cronExpr: typeof input.cronExpr === 'string' ? input.cronExpr : undefined,
+        timezone: typeof input.timezone === 'string' ? input.timezone : 'Asia/Shanghai',
+        agentKind: 'claude-code' as const,
+        workspaceKind: input.workspaceKind === 'project' ? ('project' as const) : ('dialogue' as const),
+        workingDir: typeof input.workingDir === 'string' ? input.workingDir : undefined,
+        persistentSession: Boolean(input.persistentSession ?? false),
+        silentWhenIdle: Boolean(input.silentWhenIdle ?? false),
+        updatedAt: now,
+        lastFiredAt: null,
+        nextFireAt: input.manual ? null : now + 3_600_000,
+      };
+      getVisualMockSchedules().push(created);
+      return created as T;
+    }
+    case 'maker:schedule:update': {
+      const sid = String(args[0] ?? '');
+      const patch = (args[1] ?? {}) as Record<string, unknown>;
+      const list = getVisualMockSchedules();
+      const target = list.find((item) => item.id === sid);
+      if (target) {
+        Object.assign(target, patch, { updatedAt: Date.now() });
+      }
+      return (target ?? list[0]) as T;
+    }
+    case 'maker:schedule:delete': {
+      const sid = String(args[0] ?? '');
+      const list = getVisualMockSchedules();
+      const idx = list.findIndex((item) => item.id === sid);
+      if (idx >= 0) list.splice(idx, 1);
+      return undefined as T;
+    }
+    case 'maker:schedule:mark-run-read': {
+      const runId = String(args[0] ?? '');
+      const now = Date.now();
+      for (const runs of ensureVisualMockRunsMap().values()) {
+        const hit = runs.find((r) => r.id === runId);
+        if (hit) hit.readAt = now;
+      }
+      return undefined as T;
+    }
+    case 'maker:schedule:mark-schedule-runs-read': {
+      const sid = String(args[0] ?? '');
+      const now = Date.now();
+      for (const run of ensureVisualMockRunsMap().get(sid) ?? []) {
+        run.readAt = now;
+      }
+      return undefined as T;
+    }
+    case 'maker:schedule:delete-run': {
+      const runId = String(args[0] ?? '');
+      for (const [sid, runs] of ensureVisualMockRunsMap().entries()) {
+        const next = runs.filter((r) => r.id !== runId);
+        if (next.length !== runs.length) ensureVisualMockRunsMap().set(sid, next);
+      }
+      return undefined as T;
     }
     case 'maker:schedule:list-templates':
       return visualMockScheduleTemplates() as T;
@@ -872,14 +960,14 @@ function realDataProjection(snapshot: VisualRealDataSnapshot, sessionId: string)
 }
 
 function visualMockSessions(statusFilter?: string): RemoteSession[] {
-  const catalog = getUiMockRows().sessions.map(catalogSession).map(session => ({ ...session, ...taskMetaOverrides.get(session.id) }));
-  if (statusFilter === 'archived') return catalog.filter((session) => session.status === 'archived');
-  const sessions = [
+  const catalogBase = getUiMockRows().sessions.map(catalogSession);
+  const richBase = catalogBase.find(session => session.id === 'ui-mock-rich-answer')!;
+  const allSessions = [
     visualMockSession(AUDIO_ATTACHMENT_FIXTURE),
-    { ...catalog.find(session => session.id === 'ui-mock-rich-answer')!, id: retainedInputSession,
+    { ...richBase, id: retainedInputSession,
       title: '评审记录', preview: '先核对今天的交付时间。', _count: { messages: 2 } },
-    { ...catalog.find(session => session.id === 'ui-mock-rich-answer')!, id: 'visual-teammate-process', source: 'bot' as const, title: 'Cindy', companion: { id: 'cindy-default', role: 'canonical' as const } },
-    ...catalog.filter((session) => statusFilter === 'all' || session.status === 'active'),
+    { ...richBase, id: 'visual-teammate-process', source: 'bot' as const, title: 'Cindy', companion: { id: 'cindy-default', role: 'canonical' as const } },
+    ...catalogBase,
     sessionFromShared(SHARED_REMOTE_CONTROL_FIXTURE.sessions.primary, {
       preview: '请检查手机版远程控制的 shared core 迁移。',
     }),
@@ -889,9 +977,11 @@ function visualMockSessions(statusFilter?: string): RemoteSession[] {
     sessionFromShared(SHARED_REMOTE_CONTROL_FIXTURE.sessions.orcaWorker, {
       preview: 'Worker 正在回传截图证据。',
     }),
-  ];
-  if (statusFilter === 'automation') return sessions.filter((session) => session.source === 'scheduler');
-  return sessions;
+  ].map(session => ({ ...session, ...taskMetaOverrides.get(session.id) }));
+  if (statusFilter === 'archived') return allSessions.filter((session) => session.status === 'archived');
+  if (statusFilter === 'automation') return allSessions.filter((session) => session.source === 'scheduler' && session.status === 'active');
+  if (statusFilter === 'all') return allSessions;
+  return allSessions.filter((session) => session.status === 'active');
 }
 
 /** Shared UI mock catalog (`@cindy/maker-shared/ui-mock`), shown as tasks on the mock Mac. */
@@ -1276,6 +1366,67 @@ function visualMockCapabilities(): unknown {
   };
 }
 
+type VisualMockSchedule = (ReturnType<MobileMakerTransport['schedule']['list']> extends Promise<infer T> ? T : never)[number];
+type VisualMockScheduleRun = (ReturnType<MobileMakerTransport['schedule']['listRuns']> extends Promise<infer T> ? T : never)[number];
+
+let visualMockSchedulesState: VisualMockSchedule[] | null = null;
+let visualMockScheduleRunsState: Map<string, VisualMockScheduleRun[]> | null = null;
+
+function getVisualMockSchedules(): VisualMockSchedule[] {
+  if (!visualMockSchedulesState) {
+    visualMockSchedulesState = visualMockSchedules();
+  }
+  return visualMockSchedulesState;
+}
+
+function ensureVisualMockRunsMap(): Map<string, VisualMockScheduleRun[]> {
+  if (!visualMockScheduleRunsState) {
+    visualMockScheduleRunsState = new Map([
+      ['visual-schedule-1', visualMockScheduleRuns('visual-schedule-1')],
+      [
+        'visual-schedule-2',
+        [
+          {
+            id: 'visual-run-daily-1',
+            scheduleId: 'visual-schedule-2',
+            sessionId: 'ui-mock-showcase-feedback-zh',
+            status: 'success',
+            firedAt: NOW - 3_600_000,
+            finishedAt: NOW - 3_562_000,
+            resultText: '已完成 240 条试玩反馈汇总并更新日报',
+          },
+          {
+            id: 'visual-run-daily-2',
+            scheduleId: 'visual-schedule-2',
+            sessionId: 'ui-mock-showcase-plan-zh',
+            status: 'success',
+            firedAt: NOW - 90_000_000,
+            finishedAt: NOW - 89_955_000,
+            readAt: NOW - 80_000_000,
+            resultText: '前一日巡检无异常',
+          },
+        ],
+      ],
+      ['visual-schedule-3', []],
+    ]);
+  }
+  return visualMockScheduleRunsState;
+}
+
+function getVisualMockScheduleRuns(scheduleId: string): VisualMockScheduleRun[] {
+  return [...(ensureVisualMockRunsMap().get(scheduleId) ?? [])];
+}
+
+function updateVisualMockScheduleStatus(scheduleId: string, status: 'active' | 'paused'): VisualMockSchedule {
+  const list = getVisualMockSchedules();
+  const target = list.find((item) => item.id === scheduleId) ?? list[0];
+  if (target) {
+    target.status = status;
+    target.updatedAt = Date.now();
+  }
+  return target;
+}
+
 function visualMockSchedules(): ReturnType<MobileMakerTransport['schedule']['list']> extends Promise<infer T> ? T : never {
   return [
     {
@@ -1290,6 +1441,40 @@ function visualMockSchedules(): ReturnType<MobileMakerTransport['schedule']['lis
       workingDir: '/repo/xdt-maker',
       updatedAt: NOW,
       lastFiredAt: NOW - 120000,
+      nextFireAt: null,
+    },
+    {
+      id: 'visual-schedule-2',
+      name: '每日工作区巡检',
+      prompt: '汇总最新试玩反馈、检查未解决的阻塞项并整理成简报',
+      status: 'active',
+      recurring: true,
+      manual: false,
+      cronExpr: '0 9 * * *',
+      timezone: 'Asia/Shanghai',
+      agentKind: 'claude-code',
+      workspaceKind: 'project',
+      workingDir: '/Users/demo/Projects/orbit-garden-zh',
+      updatedAt: NOW - 1800000,
+      lastFiredAt: NOW - 3600000,
+      nextFireAt: NOW + 7200000,
+    },
+    {
+      id: 'visual-schedule-3',
+      name: '周报草稿整理',
+      prompt: '按本周提交记录和任务进展生成周报草稿',
+      status: 'paused',
+      recurring: true,
+      manual: false,
+      cronExpr: '0 18 * * 1-5',
+      timezone: 'Asia/Shanghai',
+      agentKind: 'claude-code',
+      workspaceKind: 'dialogue',
+      persistentSession: true,
+      targetSessionId: 'ui-mock-showcase-plan-zh',
+      silentWhenIdle: true,
+      updatedAt: NOW - 86400000,
+      lastFiredAt: NOW - 86400000,
       nextFireAt: null,
     },
   ];

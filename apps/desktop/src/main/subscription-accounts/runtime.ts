@@ -85,9 +85,11 @@ import {
   placeSubscriptionAccount,
   providerAccounts,
   readProviderStrategy,
+  readSubscriptionAccountName,
   renameCreatedSubscriptionProvider,
   resolveSubscriptionPoolProvider,
   writeProviderStrategy,
+  writeSubscriptionAccountName,
   type SubscriptionPoolProviderRef,
 } from './placement.js';
 import {
@@ -160,6 +162,21 @@ const SLOW_ACCOUNT_SELECTION_LOG_MS = 500;
 // A broken CLI must not keep a provider read spawning fresh RPC processes.
 const CODEX_MODEL_MAX_PAGES = 10;
 const CODEX_MODEL_MAX_ITEMS = 1_000;
+/**
+ * Proactive `plan-exhausted` migration holdoff after upstream overload: keeps warm credit-backed
+ * tasks from bouncing back onto a capacity-flapping plan-quota sibling every 2 minutes, while
+ * still allowing new tasks and unusable-account failovers to probe after the 2-minute hard
+ * cooldown. Escalates across repeated overloads and clears immediately on a successful turn.
+ */
+const OVERLOAD_PROACTIVE_HOLD_BASE_MS = 15 * 60_000;
+const OVERLOAD_PROACTIVE_HOLD_MAX_MS = 60 * 60_000;
+const OVERLOAD_PROACTIVE_DECAY_MS = 2 * 60 * 60_000;
+
+interface OverloadProbationEntry {
+  until: number;
+  count: number;
+  lastAt: number;
+}
 
 type Usage = {
   claudeUsage?: ReturnType<typeof parseClaudeSdkRateLimitInfo>;
@@ -276,6 +293,11 @@ interface OwnerRuntime {
   }>;
   /** Actual account failures outrank optimistic cached quota for new assignments. */
   quotaCooling: Map<string, Record<string, number>>;
+  /**
+   * Recent overload holdoff for proactive `plan-exhausted` failovers, keyed by `provider:accountId`
+   * and normalized model scope. Separate from the 2-minute hard cooldown (`quotaCooling`).
+   */
+  overloadProbation: Map<string, Record<string, OverloadProbationEntry>>;
   codexModels: Map<string, CodexModelSnapshot>;
   codexModelFlights: Map<string, CodexModelFlight>;
   codexCatalogs?: Map<string, readonly CatalogModel[]>;
@@ -400,6 +422,7 @@ function currentRuntime(): OwnerRuntime {
       storedLoginReadSeq: 0,
       claudeUsageThrottle: new Map(),
       quotaCooling: loadCooling(),
+      overloadProbation: new Map(),
       codexModels: new Map(),
       codexModelFlights: new Map(),
       defaultCodexAuthEpoch: 0,
@@ -568,6 +591,85 @@ function accountCooling(state: OwnerRuntime, provider: SubscriptionProvider, id:
     if (scope && scopes[scope]) modelLimited = true;
   }
   return until ? { until, modelLimited } : undefined;
+}
+function overloadProbationScope(provider: SubscriptionProvider, model?: string): string {
+  return coolingScope(provider === 'openai' ? model?.replace(/^chatgpt\//, '') : model);
+}
+function pruneOverloadProbation(
+  scopes: Record<string, OverloadProbationEntry> | undefined,
+  now: number,
+): Record<string, OverloadProbationEntry> {
+  if (!scopes) return {};
+  return Object.fromEntries(
+    Object.entries(scopes).filter(([, entry]) => entry.until > now || now - entry.lastAt < OVERLOAD_PROACTIVE_DECAY_MS),
+  );
+}
+function accountOverloadProbation(
+  state: OwnerRuntime,
+  provider: SubscriptionProvider,
+  id: string,
+  model?: string,
+): boolean {
+  const now = Date.now();
+  const scope = overloadProbationScope(provider, model);
+  for (const accountId of accountProfilePeers(state, provider, id)) {
+    const key = keyOf(provider, accountId);
+    const scopes = pruneOverloadProbation(state.overloadProbation.get(key), now);
+    if (Object.keys(scopes).length) state.overloadProbation.set(key, scopes);
+    else state.overloadProbation.delete(key);
+    if ((scopes['']?.until ?? 0) > now) return true;
+    if (scope && (scopes[scope]?.until ?? 0) > now) return true;
+  }
+  return false;
+}
+function recordOverloadProbation(
+  state: OwnerRuntime,
+  provider: SubscriptionProvider,
+  id: string,
+  model: string | undefined,
+  now: number,
+): void {
+  const key = keyOf(provider, id);
+  const scope = overloadProbationScope(provider, model);
+  const scopes = pruneOverloadProbation(state.overloadProbation.get(key), now);
+  const previous = scopes[scope];
+  const repeated = previous && (previous.until > now || now - previous.lastAt < OVERLOAD_PROACTIVE_DECAY_MS);
+  // Concurrent failures within the same 2-minute overload burst do not escalate backoff;
+  // a fresh failure after that window doubles the proactive-migration holdoff up to 60 minutes.
+  const count = !repeated
+    ? 1
+    : now >= previous.lastAt + PROVIDER_GROUP_FAILURE_COOLDOWN_MS
+      ? previous.count + 1
+      : previous.count;
+  const holdMs = Math.min(
+    OVERLOAD_PROACTIVE_HOLD_MAX_MS,
+    OVERLOAD_PROACTIVE_HOLD_BASE_MS * (2 ** Math.min(count - 1, 2)),
+  );
+  delete scopes[scope];
+  scopes[scope] = {
+    until: Math.max(previous?.until ?? 0, now + holdMs),
+    count,
+    lastAt: now,
+  };
+  state.overloadProbation.set(key, Object.fromEntries(Object.entries(scopes).slice(-PROVIDER_GROUP_COOLING_SCOPE_CAP)));
+}
+function clearOverloadProbation(
+  state: OwnerRuntime,
+  provider: SubscriptionProvider,
+  id: string,
+  model?: string,
+): void {
+  const scope = overloadProbationScope(provider, model);
+  for (const accountId of accountProfilePeers(state, provider, id)) {
+    const key = keyOf(provider, accountId);
+    const existing = state.overloadProbation.get(key);
+    if (!existing) continue;
+    const next = { ...existing };
+    delete next[''];
+    if (scope) delete next[scope];
+    if (Object.keys(next).length) state.overloadProbation.set(key, next);
+    else state.overloadProbation.delete(key);
+  }
 }
 function legacyCodexDefault(provider: SubscriptionProvider): boolean {
   if (provider !== 'openai') return false;
@@ -2780,11 +2882,13 @@ async function readSubscriptionPoolView(
         provider === 'openai' ? 'codex' : 'claude-code',
       );
       const { lastConfirmedIdentity: _lastIdentity, reloginIdentity: _renewalIdentity, linkedLogin: _linkedLogin, longLivedToken: tokenRecord, ...visibleAccount } = account;
+      const customLabel = !preview ? readSubscriptionAccountName(provider, account.id) : undefined;
       return {
         ...visibleAccount,
         directory: directoryFor(provider, account.id),
         ...(provider === 'openai' ? { codexResetProviderId: codexResetProviderIdForAccount(account.id) } : {}),
         ...(account.id === 'default' && legacyCodexDefault(provider) ? { legacy: true } : {}),
+        ...(customLabel ? { label: customLabel } : {}),
         identity: info.auth.identity,
         ...(info.auth.authenticated && !info.unavailable && info.accountKey ? { accountKey: info.accountKey } : {}),
         plan: info.auth.plan,
@@ -3077,6 +3181,8 @@ export interface SubscriptionAccountLease {
    * briefly) and returns whether the group policy would move this work to another member.
    */
   observeFailure(error: unknown, model: string | undefined, phase: 'start' | 'run'): boolean;
+  /** Clears recent overload probation for this account/model once a real turn succeeds. */
+  observeSuccess?(model?: string): void;
   changeModel(model: string, apply: () => Promise<void>): Promise<void>;
   bind(keys: string[]): Promise<void>;
   /** Transfer this reservation to a task until its next runtime takes over. */
@@ -3327,6 +3433,8 @@ export async function acquireSubscriptionAccount(
       );
       const cooling = !control && info?.auth.authenticated && (!binding || rebind) && distinctAccounts >= 2
         ? accountCooling(state, provider, a.id, model) : undefined;
+      const overloadHold = !control && planQuotaOnly && info?.auth.authenticated && (!binding || rebind) && distinctAccounts >= 2
+        && accountOverloadProbation(state, provider, a.id, model);
       return {
         ...a,
         cooling,
@@ -3340,7 +3448,7 @@ export async function acquireSubscriptionAccount(
         // A used-up ChatGPT plan window does not prove upstream rejects the request (it may spend
         // credits), so with `credits` such an account stays admissible; real failures still cool it.
         usable: !loggingIn && info?.auth.authenticated === true && (control || ((!usage.limited
-          || (provider === 'openai' && credits)) && !cooling))
+          || (provider === 'openai' && credits)) && !cooling && !overloadHold))
           && !(options.userSettingsLoaded === false && settingsTokenWithoutLogin(info.auth))
           && (!createdImage || (info.codexImageAuth === true && !info.unavailable))
           && (!needsModelMembership || codexAccountSupportsModel(state, a.id, model))
@@ -3635,7 +3743,15 @@ export async function acquireSubscriptionAccount(
       scopes[scope] = Math.max(previous, until);
       state.quotaCooling.set(key, Object.fromEntries(Object.entries(scopes).slice(-PROVIDER_GROUP_COOLING_SCOPE_CAP)));
       persistCooling(state);
+      if (decision.cause === 'overload') {
+        recordOverloadProbation(state, provider, selected, failedModel, now);
+      }
       return true;
+    },
+    observeSuccess(succeededModel) {
+      try { assertCurrent(); } catch { return; }
+      if (api) return;
+      clearOverloadProbation(state, provider, selected, succeededModel);
     },
     ...(api ? { apiConnectionId: api.connectionId } : { account: {
       id: `${accountOwnerPrefix()}:${provider}:${selected}`,
@@ -3866,6 +3982,8 @@ export async function runSubscriptionAccountCommand(
   let resultProviderId = owned;
   if (command.action === 'configure') {
     if (command.strategy && owned !== provider) await writeProviderStrategy(owned, command.strategy);
+    if (command.label !== undefined && managed.size > 0)
+      await writeSubscriptionAccountName(provider, [...managed], command.label);
     await updatePool(provider, (pool) => ({
       ...pool,
       ...(command.strategy && owned === provider ? { strategy: command.strategy } : {}),
@@ -3906,6 +4024,13 @@ export async function runSubscriptionAccountCommand(
       ...pool,
       accounts: pool.accounts.filter((a) => !managed.has(a.id)),
     }));
+    // The removal is already committed; a broken placement file must not skip the cleanup below.
+    await writeSubscriptionAccountName(provider, [...managed], null).catch((error: unknown) => {
+      log.warn('failed to clear removed subscription account names', {
+        provider,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
     for (const id of managed) {
       assertOwner(state);
       state.cache.delete(keyOf(provider, id));
@@ -3914,6 +4039,7 @@ export async function runSubscriptionAccountCommand(
       await writeStoredAccountUsage(provider, id, null);
       assertOwner(state);
       state.quotaCooling.delete(keyOf(provider, id));
+      state.overloadProbation.delete(keyOf(provider, id));
       await clearSubscriptionAccountCooling(provider, id);
     }
   } else {
@@ -4124,6 +4250,7 @@ export async function runSubscriptionAccountCommand(
       await clearSubscriptionAccountCooling(provider, accountId);
       assertOwner(state);
       state.quotaCooling.delete(keyOf(provider, accountId));
+      state.overloadProbation.delete(keyOf(provider, accountId));
       // A separate provider is named after its account once the official CLI confirms who it is.
       if (createdProviderId && verified.auth.identity?.trim()) {
         await renameCreatedSubscriptionProvider(createdProviderId,
@@ -4338,6 +4465,7 @@ async function changeAccountPlacement(
     await writeStoredAccountUsage(kind, id, null);
     assertOwner(state);
     state.quotaCooling.delete(keyOf(kind, id));
+    state.overloadProbation.delete(keyOf(kind, id));
     await clearSubscriptionAccountCooling(kind, id);
   }
   // The provider leaves the catalog; tasks that named it show the source as unavailable.

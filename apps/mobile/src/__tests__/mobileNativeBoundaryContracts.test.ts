@@ -162,9 +162,20 @@ describe('mobile native boundary contracts', () => {
       'utf8',
     );
 
-    // iOS full-duplex VoiceProcessingIO + in-engine 24 kHz player
+    // iOS full-duplex VoiceProcessingIO + in-engine 24 kHz player + CarAudio-scoped fallback & interruption resume
     expect(iosModule).toContain('mode: .voiceChat');
+    expect(iosModule).toContain('mode: .default');
+    expect(iosModule).toContain('isCarAudioRoute');
+    expect(iosModule).toContain('.allowBluetoothA2DP');
+    expect(iosModule).toContain('ownedSessionMode');
+    expect(iosModule).toContain('AVAudioEngineConfigurationChange');
+    expect(iosModule).toContain('AVAudioSession.InterruptionType.ended');
+    expect(iosModule).toContain('.shouldResume');
+    expect(iosModule).toContain('chunkIndexBase');
     expect(iosCapture).toContain('setVoiceProcessingEnabled:YES');
+    expect(iosCapture).toContain('allowCarRouteFallback:(BOOL)allowCarRouteFallback');
+    expect(iosCapture).toContain('if (!allowCarRouteFallback)');
+    expect(iosCapture).toContain('enableVoiceProcessing:NO');
     expect(iosCapture).toContain('enqueuePlaybackItemId:');
     expect(iosCapture).toContain('stopPlayback');
     expect(iosCapture).toContain('captureMuted');
@@ -172,7 +183,40 @@ describe('mobile native boundary contracts', () => {
     expect(iosModule).toContain('AsyncFunction("enqueuePlayback")');
     expect(iosModule).toContain('AsyncFunction("stopPlayback")');
     expect(iosModule).toContain('AsyncFunction("setCaptureMuted")');
+    expect(iosModule).toContain('AsyncFunction("setAllowBackground")');
     expect(iosModule).toContain('AsyncFunction("playCue")');
+    expect(iosModule).toContain('let allowBackground = voiceProcessing && ((options?["allowBackground"] as? Bool) ?? false)');
+    expect(iosModule).toContain('guard !((self.isCapturing || self.interruptedVoiceCall) && self.allowBackgroundCapture) else { return }');
+
+    // CarPlay glossary terminology, native on-demand CPInformationTemplate live captions, host metadata, background survival, non-cancelling disconnect, and pop-race guard
+    const carPlayStrings = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-carplay/ios/en.lproj/Localizable.strings'),
+      'utf8',
+    );
+    const carPlayDelegate = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-carplay/ios/CindyCarPlaySceneDelegate.swift'),
+      'utf8',
+    );
+    const carPlayModule = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-carplay/ios/CindyCarPlayModule.swift'),
+      'utf8',
+    );
+    expect(carPlayStrings).toContain('"companions" = "Buddies";');
+    expect(carPlayStrings).not.toMatch(/=\s*"[^"]*companions?/i);
+    expect(carPlayModule).toContain('AsyncFunction("setTranscript")');
+    expect(carPlayModule).toContain('CarPlayTranscriptPayloadRecord');
+    expect(carPlayDelegate).toContain('Self.liveCallStates.contains(self.state)');
+    expect(carPlayDelegate).not.toContain('AVAudioSession.interruptionNotification');
+    expect(carPlayDelegate).toContain('isPoppingToRoot');
+    expect(carPlayDelegate).toContain('contentStyleDidChange');
+    expect(carPlayDelegate).not.toContain('maybeAutoOpenCaptions');
+    expect(carPlayDelegate).toContain('makeCaptionsBarButton');
+    expect(carPlayDelegate).toContain('CPInformationTemplate');
+    expect(carPlayDelegate).toContain('refreshCaptionsIfVisible');
+    expect(carPlayDelegate).toContain('row["hostName"]');
+    expect(carPlayDelegate).toContain('row["hostOnline"]');
+    const disconnectBlock = carPlayDelegate.slice(carPlayDelegate.indexOf('func disconnect()'));
+    expect(disconnectBlock).not.toContain('command?("cancel")');
 
     // Android full-duplex MODE_IN_COMMUNICATION + AcousticEchoCanceler + AudioTrack player
     expect(androidCapture).toContain('VOICE_COMMUNICATION');
@@ -187,6 +231,15 @@ describe('mobile native boundary contracts', () => {
     // Cold-update capability probe gracefully detects older native binaries
     expect(jsBridge).toContain('isMobileVoiceCallAudioSupported');
     expect(jsBridge).toContain('startMobileVoiceCallAudio');
+
+    // Voice call bar waveform must run on the GPU native driver (never JS-driven setNativeProps height)
+    // to prevent iOS background CPU watchdog kills during locked-screen CarPlay calls.
+    const voiceCallBar = readFileSync(
+      resolve(process.cwd(), 'src/voice-call/MobileVoiceCallBar.tsx'),
+      'utf8',
+    );
+    expect(voiceCallBar).not.toContain('useNativeDriver: false');
+    expect(voiceCallBar).toContain('useNativeDriver: true');
   });
 
   it('cancels voice runs in both composers when the app enters the background', () => {

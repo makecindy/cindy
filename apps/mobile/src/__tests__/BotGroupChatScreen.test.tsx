@@ -59,6 +59,7 @@ const h = vi.hoisted(() => ({
   scroll: null as any,
   placeCell: new Map<string, (y: number) => void>(),
   rowWindow: null as null | [number, number],
+  retainListCells: false,
   scrollToItem: vi.fn(),
   scrolls: {} as Record<string, any>,
   speakerDisclosure: false,
@@ -122,7 +123,8 @@ vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ ref, data, rende
     scrollToOffset: ({ offset, animated }: any) => h.scrollTo({ y: offset, animated }), scrollToItem: h.scrollToItem, }));
   const cells = useMemo(() => data.flatMap((item: any, index: number) =>
     h.rowWindow && (index < h.rowWindow[0] || index >= h.rowWindow[1]) ? [] : [el('div',
-      { key: props.keyExtractor(item, index) }, renderItem({ item, index }))]), [data, renderItem, props.keyExtractor, h.rowWindow]);
+      { key: props.keyExtractor(item, index) }, renderItem({ item, index }))]),
+    [data, props.extraData, h.rowWindow, h.retainListCells ? null : renderItem, h.retainListCells ? null : props.keyExtractor]);
   return el('div', { 'data-testid': props.testID }, ListHeaderComponent, cells, ListFooterComponent);
 } }));
 vi.mock('react-native', () => {
@@ -478,6 +480,7 @@ import { BotGroupChatScreen } from '@/session/BotGroupChatScreen';
 import { BotGroupQuote } from '@/session/BotGroupQuote';
 import { palettes } from '@/theme/tokens';
 import { BotGroupComposer } from '@/session/BotGroupComposer';
+import { resetMobileBotGroupMentionRecencyForTests } from '@/session/botGroupMentionRecency';
 import { parseBotGroupChatData } from '@/session/botGroupRemote';
 import { GeometryContext } from '@/platform/AdaptiveWindowContext';
 import { CHAT_HEADER_MIN_HEIGHT } from '@/session/ChatIdentityHeader';
@@ -564,9 +567,11 @@ async function render(data: BotGroupRemoteChatData | null = group(), kind: 'read
 beforeEach(() => {
   h.translate = null; h.themeMode = 'light';
   h.scrolls = {}; h.placeCell.clear(); h.rowWindow = null; h.speakerDisclosure = false;
+  h.retainListCells = false;
   h.nativeMenus = true;
   shareSelectionStore.exit();
   clearChatServerMediaCache();
+  resetMobileBotGroupMentionRecencyForTests();
   h.management = null;
   h.cloudRows = null;
   h.navigation = { index: 0, routes: [{ params: {} }] }; h.hardwareBack = null;
@@ -701,6 +706,25 @@ describe('group timeline', () => {
       await click('botGroup.openDiagram');
       expect(byId('diagramModal')?.getAttribute('data-source')).toBe(nextSource);
     } else expect(byId('botGroup.openDiagram')).toBeNull();
+  });
+
+  // bot-group-chat.md「群里显示什么」/ component: alone with the group Cindy my own Cindy reads 「Cindy」,
+  // and a server message without mention ids still says 「@Cindy (Me)」. Real Screen -> Timeline must
+  // style the whole spelling and open my companion, not split it at 「@Cindy」 into an ambiguous name.
+  it('keeps an 「@伙伴名 (主人)」 spelling whole and opens my own companion', async () => {
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'en' });
+    const data = group({ serverBacked: true, messages: [message('legacy-owner-label', 1, {
+      authorKind: 'user', isSelf: true, content: '@Cindy (Me) 先看', mentions: { all: false, botIds: [] },
+    })] });
+    data.members = [
+      { botId: 'mine', actorKind: 'bot', name: 'Cindy', ownerName: 'Me', avatar: '', avatarColor: '', status: 'active', isOwned: true },
+      { botId: 'cindy', actorKind: 'bot', assistant: true, name: 'Cindy', avatar: '', avatarColor: '', status: 'active', isOwned: false },
+    ];
+    await render(data);
+    const mention = [...node.querySelectorAll('span')].find(span => span.textContent === '@Cindy (Me)');
+    expect(mention).toBeDefined();
+    await act(async () => mention!.click());
+    expect(byId('botGroup.mention.identity')?.textContent).toContain('Me');
   });
 
   // PR #8818 / component: the identity matcher cannot reject a complete foreign
@@ -1207,6 +1231,9 @@ describe('group timeline', () => {
   });
 
   it('collapses consecutive joined notices into one line and expands inline for 3+ members', async () => {
+    // #13171: keep the three-member row mounted as LegendList does between taps.
+    // An eager renderItem mock showed the full list even when the phone kept the summary.
+    h.retainListCells = true;
     const joined = (id: string, sequence: number, authorName: string) => message(id, sequence, {
       kind: 'notice', authorKind: 'system', authorName, authorBotId: null, noticeCode: 'member-joined', content: 'Fallback text',
     });
@@ -2169,6 +2196,96 @@ describe('group composer', () => {
     await type('@Me @阿布 hello');
     await click('botGroup.composer.send');
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ mentions: { all: false, botIds: direct ? ['abu'] : ['self', 'abu'] } }));
+  });
+
+  // Unit UI regression (bot-group-chat.md): mobile `@` picker ranks recent own mentions first
+  // (seeded from loaded own messages and updated on send), then managers with trailing role tags,
+  // companions, other humans, and sinks self. Enabled group Cindy leads all members.
+  it('orders mobile @ mention candidates by own recency, managers with role tags, companions, and sinks self', async () => {
+    h.chat.server = true;
+    const data = group({
+      openPlan: null,
+      serverBacked: true,
+      assistantEnabled: true,
+      members: [
+        { botId: 'h-bob', actorId: 'h-bob', name: 'Bob', actorKind: 'human', role: 'member', status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'self-me', actorId: 'self-me', name: 'Me', actorKind: 'human', role: 'owner', isSelf: true, status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'bot-other', actorId: 'bot-other', name: 'ss5 (whoissp)', actorKind: 'bot', isOwned: false, status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'admin-timon', actorId: 'admin-timon', name: 'Timon', actorKind: 'human', role: 'admin', status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'bot-mine', actorId: 'bot-mine', name: 'Cindy (Chris)', actorKind: 'bot', isOwned: true, status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'cindy', actorId: 'cindy', name: 'Cindy', actorKind: 'bot', assistant: true, status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'owner-chris', actorId: 'owner-chris', name: 'Chris', actorKind: 'human', role: 'owner', status: 'active', avatar: '', avatarColor: '' },
+        { botId: 'h-alice', actorId: 'h-alice', name: 'Alice', actorKind: 'human', role: 'member', status: 'active', avatar: '', avatarColor: '' },
+      ],
+      messages: [
+        message('seed-own', 1, { authorKind: 'user', isSelf: true, createdAt: 5000, mentions: { all: false, botIds: ['h-alice'] } }),
+        message('seed-other', 2, { authorKind: 'user', isSelf: false, createdAt: 9000, mentions: { all: false, botIds: ['h-bob'] } }),
+      ],
+    });
+    await render(data, 'ready', undefined, '');
+    await type('@');
+    const optionIds = () => [...node.querySelectorAll('[data-testid^="botGroup.mention."]')].map(entry => entry.getAttribute('data-testid'));
+    expect(optionIds()).toEqual([
+      'botGroup.mention.all',
+      'botGroup.mention.cindy',
+      'botGroup.mention.h-alice',
+      'botGroup.mention.owner-chris',
+      'botGroup.mention.admin-timon',
+      'botGroup.mention.bot-mine',
+      'botGroup.mention.bot-other',
+      'botGroup.mention.h-bob',
+      'botGroup.mention.self-me',
+    ]);
+    expect(byId('botGroup.mention.owner-chris')?.textContent).toContain('groupChat.settings.roles.owner');
+    expect(byId('botGroup.mention.admin-timon')?.textContent).toContain('groupChat.settings.roles.admin');
+    expect(byId('botGroup.mention.cindy')?.textContent).toContain('groupChat.groupSettings.teammateTag');
+    expect(byId('botGroup.mention.bot-mine')?.textContent).toContain('groupChat.groupSettings.teammateTag');
+    expect(byId('botGroup.mention.bot-other')?.textContent).toContain('groupChat.groupSettings.teammateTag');
+    expect(byId('botGroup.mention.h-alice')?.textContent).not.toContain('groupChat.settings.roles.');
+    expect(byId('botGroup.mention.h-alice')?.textContent).not.toContain('groupChat.groupSettings.teammateTag');
+    // Queue admission alone leaves the order intact; confirmed history promotes Bob.
+    await type('@Bob 看看');
+    await click('botGroup.composer.send');
+    await type('@');
+    expect(optionIds().slice(1, 4)).toEqual(['botGroup.mention.cindy', 'botGroup.mention.h-alice', 'botGroup.mention.owner-chris']);
+    await render({ ...data, messages: [...data.messages, message('confirmed', 3, { isSelf: true, authorKind: 'user',
+      createdAt: 10000, mentions: { all: false, botIds: ['h-bob'] } })] }, 'ready', undefined, '');
+    expect(optionIds().slice(0, 5)).toEqual([
+      'botGroup.mention.all',
+      'botGroup.mention.cindy',
+      'botGroup.mention.h-bob',
+      'botGroup.mention.h-alice',
+      'botGroup.mention.owner-chris',
+    ]);
+    // §9: stale membership and a personal buddy named Cindy survive a settings refresh.
+    await render({ ...data, assistantEnabled: false }, 'ready', undefined, '');
+    expect(optionIds()).not.toContain('botGroup.mention.cindy');
+    await type('@Cindy');
+    expect(optionIds()).toEqual(['botGroup.mention.bot-mine']);
+  });
+
+  // §9, unit: the server returns separate main and topic pages. No local send
+  // has populated the picker when the user's first mention came from another device.
+  it('keeps main and topic mentions in timestamp order when switching mobile pages', async () => {
+    const data = group({ serverBacked: true, openPlan: null });
+    const members = [...data.members, { ...data.members[0]!, botId: 'me', actorId: 'me', isSelf: true }];
+    const main = message('main', 1, { authorKind: 'user', isSelf: true, content: '@小满', mentions: { all: false, botIds: ['xiaoman'] } });
+    const topic = message('reply', 2, { authorKind: 'user', isSelf: true, threadRootId: 'root', content: '@阿布',
+      mentions: { all: false, botIds: ['abu'] } });
+    await render({ ...data, members, messages: [main] }, 'ready', undefined, '');
+    await render({ ...data, members, messages: [topic] }, 'ready', 'root', '');
+    await type('@');
+    const order = () => [...node.querySelectorAll<HTMLElement>('[data-testid^="botGroup.mention."]')]
+      .map(option => option.dataset.testid!.slice('botGroup.mention.'.length))
+      .filter(id => ['mimi', 'abu', 'xiaoman'].includes(id));
+    expect(order()).toEqual(['abu', 'xiaoman', 'mimi']);
+    await render({ ...data, id: 'other', members, messages: [] }, 'ready', 'root', '', 'other');
+    await type('@');
+    expect(order()).toEqual(['mimi', 'abu', 'xiaoman']);
+    const otherAccount = members.map(member => member.isSelf ? { ...member, actorId: 'another-user' } : member);
+    await render({ ...data, members: otherAccount, messages: [] }, 'ready', 'root', '');
+    await type('@');
+    expect(order()).toEqual(['mimi', 'abu', 'xiaoman']);
   });
 
   it.each(['picked', 'manual'])('removes only the %s token identity when same-name mentions coexist', async removed => {
@@ -4863,6 +4980,21 @@ it('enforces >= 44pt touch targets across reaction pills, quick reactions, and t
   // Quick reaction buttons (40 + 2*2 = 44pt) & more-picker '+' button (36 + 4*2 = 44pt).
   expect(effectiveTarget('botGroup.messageMenu.react.👍')).toEqual({ height: 44, width: 44 });
   expect(effectiveTarget('botGroup.messageMenu.react.more')).toEqual({ height: 44, width: 44 });
+});
+
+// Rule: bot-group-chat.md「群里显示什么」第 3 条. Before #14252 the phone showed a live task card as its
+// fallback line (which carried the PR link) or an empty bubble; the card must keep that link (#14252 review).
+it('draws a teammate live task card with who asked, its state and its pull request link', async () => {
+  const data = group();
+  const liveTask = { taskId: 't1', deviceId: null, title: '修登录', state: 'waiting' as const, requesterName: '小满', botName: '阿布',
+    summary: '等你确认改法', prUrl: 'https://github.com/makecindy/cindy/pull/14252' };
+  await render({ ...data, messages: [...data.messages, message('m10', 10, { authorBotId: 'abu', authorName: '阿布', content: '', liveTask })] });
+  const card = byId('botGroup.liveTask')!;
+  expect(card.textContent).toContain('修登录');
+  expect(card.textContent).toContain('等你确认改法');
+  expect(card.textContent).not.toContain('[');
+  await act(async () => (byId('botGroup.liveTask.pr') as HTMLElement).click());
+  expect(h.linkingOpenURL).toHaveBeenCalledWith('https://github.com/makecindy/cindy/pull/14252');
 });
 
 it('keeps default BotGroupQuote plain for companion DM while group timeline quotes use the accent card', async () => {
