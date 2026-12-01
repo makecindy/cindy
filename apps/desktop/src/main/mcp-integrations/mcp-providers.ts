@@ -1059,7 +1059,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         },
       },
       sessionTags: async (callerSessionId, request) => {
-        const result = await executeTaskTags(request, { sessionId: callerSessionId });
+        const plugin = getPluginHostToolCaller();
+        const result = await executeTaskTags(request, { sessionId: callerSessionId }, plugin?.assertCurrent);
         return ['update', 'delete'].includes(request.action) ? { ...result, sessions: [] } : result;
       },
       ...createProjectToolCallbacks({

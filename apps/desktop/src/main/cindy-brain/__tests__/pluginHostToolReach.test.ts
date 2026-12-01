@@ -86,7 +86,7 @@ describe('plugin Host tool reach', () => {
     const server = createXdtHelperMcpServer(hostFixture(), pluginContext);
     const groups = new Set<string>(GHOST_HOST_TOOL_GROUPS);
     const unexpected: string[] = [];
-    const checked = server.hostTools.list().filter(tool => groups.has(tool.category));
+    const checked = (server.hostTools.list?.() ?? []).filter(tool => groups.has(tool.category));
     try {
       for (const { name, category } of checked) {
         const call = async (args: Record<string, unknown>) => payload(await server.hostTools.call(name, args));

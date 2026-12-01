@@ -43,3 +43,18 @@ it.each([
     );
   },
 );
+
+// Unit: the shared service must forward the captured plugin guard to the
+// transaction. A revoked label write must fail without sending any patches.
+it('does not broadcast changes when the transaction rejects a revoked plugin', async () => {
+  const revoked = new Error('Plugin disabled');
+  h.tx.mockImplementationOnce(async (_name, _args, _transferList, preSend?: () => void) => {
+    preSend?.();
+    return { tags: [], sessions: [] };
+  });
+  await expect(executeTaskTags({ action: 'create', name: 'Queued', color: 'red' }, {}, () => {
+    throw revoked;
+  })).rejects.toBe(revoked);
+  expect(h.tap).not.toHaveBeenCalled();
+  expect(h.send).not.toHaveBeenCalled();
+});

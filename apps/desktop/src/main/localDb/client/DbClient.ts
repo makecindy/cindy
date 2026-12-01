@@ -25,8 +25,9 @@ export interface DbClient {
     name: N,
     args: DbTxArgsByName[N],
     transferList?: unknown[],
+    preSend?: () => void,
   ): Promise<DbTxResultByName[N]>;
-  tx<R = unknown>(name: string, args: unknown, transferList?: unknown[]): Promise<R>;
+  tx<R = unknown>(name: string, args: unknown, transferList?: unknown[], preSend?: () => void): Promise<R>;
   drizzle: BetterSQLite3Database<typeof schema>;
   readonly vecAvailable: boolean;
   /** Present after this instance has observed reliable SQLite corruption. */
@@ -95,8 +96,8 @@ export async function createDbClient(opts: CreateDbClientOptions = {}): Promise<
       withTransport('queryOne', () => transport.send('queryOne', { sql, params: params ?? [] })),
     exec: (sql, params) =>
       withTransport('exec', () => transport.send('exec', { sql, params: params ?? [] })),
-    tx: (name: string, args: unknown, transferList?: unknown[]) =>
-      withTransport('tx', () => transport.send('tx', { name, args }, transferList)),
+    tx: (name: string, args: unknown, transferList?: unknown[], preSend?: () => void) =>
+      withTransport('tx', () => transport.send('tx', { name, args }, transferList, preSend)),
     drizzle: createDrizzleProxy(() => transport) as BetterSQLite3Database<typeof schema>,
     get corruptionError() { return boundary.failure; },
     get vecAvailable() {

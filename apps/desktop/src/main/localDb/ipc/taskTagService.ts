@@ -23,6 +23,7 @@ export function createTaskTagService(ports: Pick<typeof BroadcastTap,
 async function executeTaskTags(
   request: TaskTagRequest,
   toolCaller?: DbTxArgsByName['taskTags.execute']['toolCaller'],
+  assertToolCurrent?: () => void,
 ): Promise<TaskTagResult> {
   const scope = captureDataOwnerBroadcastScope();
   const assertCurrent = () => {
@@ -43,11 +44,17 @@ async function executeTaskTags(
     throw new Error('[INVALID_PARAMS] Invalid task tag preset');
   }
   const client = getDbClient();
-  const result = await client.tx('taskTags.execute', {
+  const args = {
     ...request,
     newId: preset?.id ?? randomUUID(),
     toolCaller,
-  });
+  };
+  const result = assertToolCurrent
+    ? await client.tx('taskTags.execute', args, undefined, () => {
+        assertToolCurrent();
+        assertCurrent();
+      })
+    : await client.tx('taskTags.execute', args);
   assertCurrent();
   if (['create', 'update', 'delete', 'attach', 'detach'].includes(request.action)) {
     for (const row of result.sessions)

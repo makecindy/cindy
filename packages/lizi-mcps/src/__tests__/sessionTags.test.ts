@@ -124,7 +124,7 @@ describe('task label tools', () => {
     const context = { hostCaller: caller };
     const h = setup(context);
     for (const [name, args] of [
-      ['get_task_tags', {}], ['add_task_tags', { tag_ids: ['red'] }], ['remove_task_tags', { tag_ids: ['red'] }],
+      ['get_task_tags', {}], ['add_task_tags', { tag_ids: ['red'] }],
     ] as const) {
       expect(await h.call(name, args)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
     }

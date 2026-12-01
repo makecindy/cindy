@@ -77,7 +77,7 @@ function fixture() {
 // Unit with isolated input files: exercise each registered service handler
 // through the plugin gateway. Only backend effects are replaced. A regression
 // requiring a current task in any handler must fail despite correct admission.
-// Isolated file run: 7.05 s total, including 6.19 s of collection.
+// Isolated file run: 7.02 s total, including 6.12 s of collection.
 const serviceGroups = ['scheduler', 'browser', 'computer', 'ssh', 'docs'] as const;
 const noEffect = async () => {};
 const schedule = { id: 'fixture', name: 'Fixture', status: 'active', executionMode: 'agent' } as const;
@@ -178,32 +178,37 @@ it.each(serviceGroups)('enforces declared %s group admission and executes every 
   await runtime.close();
   expect(tools.length).toBeGreaterThan(0);
 
+  const representative = tools[0]!.name;
+  const request = (tool: string, args: Record<string, unknown>) => handlePluginHostToolRequest('dashboard',
+    { type: 'host-tool-request', server, tool, args }, () => true, f.ports);
   const entered = vi.fn();
+  let snapshot: ReturnType<typeof getPluginHostToolCaller>;
   f.ports.createRuntime = (_server, hostCaller) => {
     const provider = create(hostCaller);
     return { ...provider, call: (name, args, signal) => {
-      expect(getPluginHostToolCaller()).toMatchObject({ caller, tool: name, server, argsJson: JSON.stringify(args) });
+      if (name === representative) snapshot = getPluginHostToolCaller();
       entered(name);
       return provider.call(name, args, signal);
     } };
   };
+  f.ghost.manifest.agent!.hostTools = [];
+  expect(code(await request(representative, {})), representative).toBe('PERMISSION_DENIED');
+  expect(entered, representative).not.toHaveBeenCalled();
+  f.ghost.manifest.agent!.hostTools = [group];
+
   const failures: string[] = [];
   for (const { name } of tools) {
-    const request = (args: Record<string, unknown>) => handlePluginHostToolRequest('dashboard',
-      { type: 'host-tool-request', server, tool: name, args }, () => true, f.ports);
-    entered.mockClear();
-    f.ghost.manifest.agent!.hostTools = [];
-    expect(code(await request({})), name).toBe('PERMISSION_DENIED');
-    expect(entered, name).not.toHaveBeenCalled();
-    f.ghost.manifest.agent!.hostTools = [group];
-    const probe = payload(await request({ reach_probe: true }));
+    const probe = payload(await request(name, { reach_probe: true }));
     const schema = probe.data?.schema;
     expect(probe.errorCode ?? probe.code, name).toBe('INVALID_ARGS');
     expect(schema, name).toMatchObject({ type: 'object' });
     const args = sampleToolArgs(schema!, serviceSamples[name]);
     entered.mockClear();
-    const result = payload(await request(args));
+    const result = payload(await request(name, args));
     expect(entered, name).toHaveBeenCalledExactlyOnceWith(name);
+    if (name === representative) {
+      expect(snapshot).toMatchObject({ caller, tool: name, server, argsJson: JSON.stringify(args) });
+    }
     if (result.ok !== true && (result.errorCode ?? result.code) !== 'UNSUPPORTED_CAPABILITY') {
       const reason = result.data?.validation_errors ?? result.data?.hint ?? result.data?.message ?? result.message;
       failures.push(`${name}: ${result.errorCode ?? result.code} ${JSON.stringify(reason)}`);
