@@ -423,11 +423,12 @@ export default {
         },
         integration: {
           status: 'manual',
-          reason: 'Local Agent protocol tests use real sockets; Skill archive regressions transfer large encrypted files; Host compatibility and Pi parity run isolated subprocesses.',
+          reason: 'Local Agent protocol tests use real sockets; Skill archive regressions transfer large encrypted files; Host compatibility, Pi parity and plugin engine proxy routing run isolated subprocesses.',
           execution: 'exclusive',
           coverage: 'allowlist',
           command: vitestBin('run', '--maxWorkers=2'),
           include: [
+            'src/main/cindy-brain/__tests__/harnessProxyRoute.integration.test.ts',
             'src/main/local-agent/__tests__/*.integration.test.ts',
             'src/main/device-link/__tests__/linkTraffic.integration.test.ts',
             'src/main/bot-import/__tests__/skillArchive.integration.test.ts',

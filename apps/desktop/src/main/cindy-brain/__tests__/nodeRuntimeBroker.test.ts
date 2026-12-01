@@ -20,11 +20,13 @@ import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js
 import {
   createUtilityNodeWorkerProcess,
   GhostNodeRuntimeBroker,
+  resolveDesktopHarnessHttpsProxy,
   type GhostNodeRuntimeBrokerDeps,
   type NodeWorkerStartupObservation,
   type NodeWorkerStartupState,
   type NodeWorkerProcess,
 } from '../nodeRuntimeBroker.desktop';
+import { closeCliProxyBridge, ensureCliProxyBridge } from '../../maker-host/cli-proxy-bridge.js';
 
 const TEST_APP_RUN_ID = 'a'.repeat(16);
 const TEST_ATTEMPT_ID = 'b'.repeat(16);
@@ -3678,6 +3680,89 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       await broker.spawnHarness('node-ghost', 'dsh');
       expect(spawned[2].args).toEqual([]);
     } finally { broker.destroyAll(); }
+  });
+
+  /*
+   * 测试价值
+   * - 生产入口与可观察结果：GhostNodeRuntimeBroker.spawnHarness → createUtilityNodeWorkerProcess 交给 Desktop
+   *   fork 的引擎环境；引擎（如 agy）只能从这里拿到 HTTPS 出口。
+   * - Bug／规则依据：#14456（GUI 启动、仅系统代理时 agy 直连超时）；plugin-security-and-authoring.md §2 的
+   *   inheritEnv／代理兼容段落。
+   * - 现有覆盖缺口：「passes safe CLI proxy routes」只覆盖显式代理变量透传，没有宿主仅系统代理 / PAC 的分支。
+   * - 最小失败输入：宿主没有任何代理变量；修复前两种 inheritEnv 模式下引擎环境都没有 HTTPS_PROXY。
+   * - tier：unit（fork 假体 + 回环桥 listen(0)）。真实子进程与 HTTPS 夹具见 harnessProxyRoute.integration.test.ts。
+   */
+  describe('host HTTPS route for approved engines (#14456)', () => {
+    const PROXY_KEYS = ['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy'];
+    afterEach(() => closeCliProxyBridge());
+
+    async function startEngine(
+      hostEnv: NodeJS.ProcessEnv,
+      inheritEnv: boolean,
+      resolveHarnessHttpsProxy: GhostNodeRuntimeBrokerDeps['resolveHarnessHttpsProxy'] = () => resolveDesktopHarnessHttpsProxy(() => null),
+    ) {
+      const environment = process.env;
+      const host: NodeJS.ProcessEnv = { ...environment };
+      for (const key of PROXY_KEYS) delete host[key];
+      process.env = { ...host, ...hostEnv };
+      const ghost = harnessGhost(g => { g.manifest.node!.inheritEnv = inheritEnv; });
+      const fork = vi.fn((_module: string, _args: string[], _options: { env: NodeJS.ProcessEnv }) => {
+        const child = new FakeUtilityProcess();
+        child.pid = undefined;
+        child.kill = vi.fn(() => { queueMicrotask(() => child.emit('exit', null)); return true; });
+        queueMicrotask(() => { child.emit('spawn'); child.emit('message', { type: 'ready' }); });
+        return child;
+      });
+      const warn = vi.fn();
+      const broker = new GhostNodeRuntimeBroker({
+        getGhost: () => ghost,
+        spawnProcess: () => { throw new Error('worker must not start'); },
+        spawnChildProcess: (entry, cwd, id, args, inherit, httpsProxy) =>
+          createUtilityNodeWorkerProcess(entry, cwd, id, fork as never, args, inherit, httpsProxy),
+        resolveHarnessHttpsProxy,
+        log: { info: vi.fn(), warn },
+      });
+      try {
+        await broker.spawnHarness('node-ghost', 'dsh');
+        return { env: fork.mock.calls[0][2].env, warn };
+      } finally {
+        broker.destroyAll();
+        process.env = environment;
+      }
+    }
+
+    it.each([false, true])('routes HTTPS through the host bridge when the host only has a system proxy (inheritEnv=%s)', async inheritEnv => {
+      const { env } = await startEngine({ NO_PROXY: 'corp.test', CUSTOM_PLUGIN_ENV: 'kept' }, inheritEnv);
+      const bridge = await ensureCliProxyBridge(() => null);
+      expect(bridge).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+      expect(env.HTTPS_PROXY).toBe(bridge);
+      expect(env.https_proxy).toBe(bridge);
+      for (const list of [env.NO_PROXY, env.no_proxy]) {
+        expect(list?.split(',')).toEqual(['corp.test', 'localhost', '127.0.0.1', '::1']);
+      }
+      // The bridge only tunnels CONNECT; plaintext keeps its direct route.
+      expect(env.HTTP_PROXY ?? env.http_proxy).toBeUndefined();
+      expect(env.CUSTOM_PLUGIN_ENV).toBe(inheritEnv ? 'kept' : undefined);
+    });
+
+    it.each([
+      ['an explicit host proxy keeps its pass-through', { HTTPS_PROXY: 'http://127.0.0.1:18080' }, 'http://127.0.0.1:18080'],
+      ['a credentialed host proxy stays filtered', { HTTPS_PROXY: 'http://probe:synthetic-pass@127.0.0.1:18080' }, undefined],
+      ['a SOCKS-only host proxy is unchanged', { ALL_PROXY: 'socks5://127.0.0.1:1080' }, undefined],
+      ['a malformed bypass list disables routing', { no_proxy: 'corp.test bad!entry' }, undefined],
+    ] as const)('leaves the engine environment as before when %s', async (_label, hostEnv, expected) => {
+      const { env } = await startEngine(hostEnv, false);
+      expect(env.HTTPS_PROXY).toBe(expected);
+      expect(env.HTTPS_PROXY ?? '').not.toContain('synthetic-pass');
+    });
+
+    it('starts the engine without a route when the bridge cannot start', async () => {
+      const { env, warn } = await startEngine({}, false, () => Promise.reject(new Error('listen EACCES')));
+      expect(env.HTTPS_PROXY).toBeUndefined();
+      expect(warn).toHaveBeenCalledWith('ghost harness proxy route unavailable; starting without it', {
+        ghostId: 'node-ghost', harnessId: 'dsh', message: 'listen EACCES',
+      });
+    });
   });
 
   it.each([

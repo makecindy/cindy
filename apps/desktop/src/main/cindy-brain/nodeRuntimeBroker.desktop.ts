@@ -1,9 +1,12 @@
 /** Electron process wiring for the shared plugin Node broker. */
 import { utilityProcess } from 'electron';
 import os from 'node:os';
+import { hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
 import { adaptPluginNodeProcess, pluginNodeEnvironment } from './nodeRuntimeProcessAdapter.js';
 import path from 'node:path';
 import { GHOST_NODE_CHILD_MODE_FLAG } from '../../shared/ghost.js';
+import { ensureCliProxyBridge, type CliProxyResolver } from '../maker-host/cli-proxy-bridge.js';
+import { resolveDesktopOutboundProxy } from '../maker-host/outbound-proxy-resolver.js';
 import { GhostNodeRuntimeBroker as SharedGhostNodeRuntimeBroker } from './nodeRuntimeBroker.js';
 import type { GhostNodeRuntimeBrokerDeps as SharedBrokerDeps, NodeWorkerProcess,
   NodeWorkerStartupObservation, NodeWorkerStartupState } from './nodeRuntimeBroker.js';
@@ -14,19 +17,34 @@ export type GhostNodeRuntimeBrokerDeps = Omit<SharedBrokerDeps, 'spawnProcess' |
   Partial<Pick<SharedBrokerDeps, 'spawnProcess' | 'spawnChildProcess'>>;
 type UtilityFork = typeof utilityProcess.fork;
 
+const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '::1'];
+type NoProxyKey = 'no_proxy' | 'NO_PROXY';
+
+/** The host's bypass lists by spelling; null when any list is malformed. */
+function hostNoProxyEntries(): Partial<Record<NoProxyKey, string[]>> | null {
+  const lists: Partial<Record<NoProxyKey, string[]>> = {};
+  for (const key of ['no_proxy', 'NO_PROXY'] as const) {
+    const value = process.env[key];
+    if (!value) continue;
+    // A malformed bypass list must never silently redirect private traffic.
+    const entries = value.split(/[,\t ]+/).filter(Boolean);
+    if (!entries.every(entry => /^[a-z0-9_.*:[\]-]+(?:\/\d{1,3})?$/i.test(entry))) return null;
+    lists[key] = entries;
+  }
+  return lists;
+}
+
 /** Only Desktop plugin processes inherit the CLI's existing HTTP proxy route. */
 function desktopPluginEnvironment(ghostId: string): NodeJS.ProcessEnv {
   const env = pluginNodeEnvironment(ghostId);
   const endpoints: NodeJS.ProcessEnv = {};
   const exclusions: NodeJS.ProcessEnv = {};
-  const loopback = ['localhost', '127.0.0.1', '::1'];
-  for (const key of ['no_proxy', 'NO_PROXY']) {
-    const value = process.env[key];
-    if (!value) continue;
-    // A malformed bypass list must never silently redirect private traffic.
-    const entries = value.split(/[,\t ]+/).filter(Boolean);
-    if (!entries.every(entry => /^[a-z0-9_.*:[\]-]+(?:\/\d{1,3})?$/i.test(entry))) return env;
-    exclusions[key] = [...new Set([...entries, ...loopback])].join(',');
+  const loopback = LOOPBACK_HOSTS;
+  const lists = hostNoProxyEntries();
+  if (!lists) return env;
+  for (const key of ['no_proxy', 'NO_PROXY'] as const) {
+    const entries = lists[key];
+    if (entries) exclusions[key] = [...new Set([...entries, ...loopback])].join(',');
   }
   for (const name of ['http_proxy', 'https_proxy']) {
     const keys = [name, name.toUpperCase()];
@@ -51,6 +69,32 @@ function desktopPluginEnvironment(ghostId: string): NodeJS.ProcessEnv {
 }
 
 /**
+ * #14456: an approved task engine (e.g. agy) started from a GUI launch has no proxy
+ * variables, while the host itself routes through the system proxy or PAC. Like Pi and
+ * Claude Code, point HTTPS at the loopback CONNECT bridge, which picks direct, HTTP or
+ * SOCKS5 per destination with the host's resolver. Only HTTPS is routed: the bridge
+ * refuses plaintext requests. Explicit proxy variables and malformed bypass lists keep
+ * the environment unchanged.
+ */
+function withHarnessHttpsProxy(env: NodeJS.ProcessEnv, bridge: string): NodeJS.ProcessEnv {
+  if (hasProxyEnvConfig(env)) return env;
+  const lists = hostNoProxyEntries();
+  if (!lists) return env;
+  const noProxy = [...new Set([...lists.no_proxy ?? [], ...lists.NO_PROXY ?? [], ...LOOPBACK_HOSTS])].join(',');
+  return Object.assign(env, { HTTPS_PROXY: bridge, https_proxy: bridge, NO_PROXY: noProxy, no_proxy: noProxy });
+}
+
+/**
+ * The HTTPS route handed to approved task engines; undefined while the host has explicit
+ * proxy variables, which keep their existing pass-through. Same decision as Pi's spawn.
+ */
+export async function resolveDesktopHarnessHttpsProxy(
+  resolveRoute: CliProxyResolver = resolveDesktopOutboundProxy,
+): Promise<string | undefined> {
+  return hasProxyEnvConfig() ? undefined : ensureCliProxyBridge(resolveRoute);
+}
+
+/**
  * 用 Electron 官方 utilityProcess 承载第三方 Node 代码。
  *
  * 正式包关闭 RunAsNode fuse，因此不能把 process.execPath 当 node 二进制 spawn。
@@ -64,9 +108,12 @@ export function createUtilityNodeWorkerProcess(
   /** 提供即为"原样 stdio 子进程"模式(childSpawn 代启):透传启动参数,不参与协议。 */
   childArgs?: string[],
   inheritEnv = false,
+  /** Only set for approved task engines (spawnHarness). */
+  httpsProxy?: string,
 ): NodeWorkerProcess {
   const isChild = childArgs !== undefined;
-  const env = inheritEnv ? pluginNodeEnvironment(ghostId, process.env, true) : desktopPluginEnvironment(ghostId);
+  const baseEnv = inheritEnv ? pluginNodeEnvironment(ghostId, process.env, true) : desktopPluginEnvironment(ghostId);
+  const env = httpsProxy ? withHarnessHttpsProxy(baseEnv, httpsProxy) : baseEnv;
   const workerEntry = path.join(__dirname, 'nodeRuntimeWorkerProcess.desktop.js');
   const forkArgs = isChild
     ? [entryPath, GHOST_NODE_CHILD_MODE_FLAG, ...childArgs]
@@ -93,8 +140,9 @@ const defaultSpawnChildProcess = (
   ghostId: string,
   args: string[],
   inheritEnv = false,
+  httpsProxy?: string,
 ): NodeWorkerProcess =>
-  createUtilityNodeWorkerProcess(entryPath, cwd, ghostId, utilityProcess.fork, args, inheritEnv);
+  createUtilityNodeWorkerProcess(entryPath, cwd, ghostId, utilityProcess.fork, args, inheritEnv, httpsProxy);
 
 export class GhostNodeRuntimeBroker extends SharedGhostNodeRuntimeBroker {
   constructor(deps: GhostNodeRuntimeBrokerDeps) {

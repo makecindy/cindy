@@ -189,14 +189,24 @@ export interface GhostNodeRuntimeBrokerDeps {
     { ok: true; accessToken: string } | { ok: false; error: string }
   >;
   spawnProcess: (entryPath: string, cwd: string, ghostId: string, inheritEnv?: boolean) => NodeWorkerProcess;
-  /** 代启原样 stdio 子进程(childSpawn;缺省用 utilityProcess 适配器)。 */
+  /**
+   * 代启原样 stdio 子进程(childSpawn;缺省用 utilityProcess 适配器)。httpsProxy 只来自
+   * spawnHarness 经 resolveHarnessHttpsProxy 取得的宿主出口,childSpawn 从不携带。
+   */
   spawnChildProcess: (
     entryPath: string,
     cwd: string,
     ghostId: string,
     args: string[],
     inheritEnv?: boolean,
+    httpsProxy?: string,
   ) => NodeWorkerProcess;
+  /**
+   * 已批准的任务执行引擎启动前取宿主的 HTTPS 出口(#14456)。只有 Desktop 装配:宿主没有
+   * 显式代理变量时返回本机 CONNECT 桥,让引擎与 Pi / Claude Code 一样按目标跟随系统代理 /
+   * PAC。缺省或返回 undefined = 引擎沿用原有网络环境;插件 worker 与 childSpawn 不经过这里。
+   */
+  resolveHarnessHttpsProxy?: () => Promise<string | undefined>;
   sendToGhost?: (ghostId: string, payload: GhostPipeEventPush) => void;
   /** Optional host activity timestamp hook for idle-time update cooldowns. */
   onActivity?(ghostId: string): void;
@@ -1457,6 +1467,18 @@ export class GhostNodeRuntimeBroker {
     return this.harnessProcesses.get(ghostId)?.size ?? 0;
   }
 
+  /** 取不到出口时照旧启动:引擎回到修复前的网络环境,不因此拒绝任务。 */
+  private async harnessHttpsProxy(ghostId: string, harnessId: string): Promise<string | undefined> {
+    try {
+      return await this.deps.resolveHarnessHttpsProxy?.();
+    } catch (error) {
+      this.deps.log?.warn('ghost harness proxy route unavailable; starting without it', {
+        ghostId, harnessId, message: error instanceof Error ? error.message : String(error),
+      });
+      return undefined;
+    }
+  }
+
   /**
    * 以原样 stdio 模式启动插件声明的任务执行引擎入口(Cindy 主进程发起,一个任务一个进程)。
    *
@@ -1485,6 +1507,10 @@ export class GhostNodeRuntimeBroker {
       logRejection(reason);
       throw new AgentStartupStoppedError(new Error(reason));
     };
+    // 出口先取好,下面的准入守门仍紧贴 fork 同步执行;没有该端口时不引入任何等待。
+    const httpsProxy = this.deps.resolveHarnessHttpsProxy
+      ? await this.harnessHttpsProxy(ghostId, harnessId)
+      : undefined;
     if (this.destroyed) reject('Plugin runtime is shutting down');
     if (this.harnessSpawnBlocked.has(ghostId)) {
       reject('The plugin is stopping or updating; try again after it is enabled');
@@ -1511,7 +1537,9 @@ export class GhostNodeRuntimeBroker {
             : []),
         ...(options?.accountDir ? [GHOST_HARNESS_ACCOUNT_DIR_ARG, options.accountDir] : []),
       ];
-      proc = this.deps.spawnChildProcess(resolved.entryPath, resolved.root, ghostId, entryArgs, ghost.manifest.node?.inheritEnv === true);
+      proc = this.deps.spawnChildProcess(
+        resolved.entryPath, resolved.root, ghostId, entryArgs, ghost.manifest.node?.inheritEnv === true, httpsProxy,
+      );
     } catch (error) {
       return reject(error instanceof Error ? error.message : 'Task engine failed to start');
     }

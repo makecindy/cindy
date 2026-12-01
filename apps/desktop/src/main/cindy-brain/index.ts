@@ -584,6 +584,7 @@ import { GhostErrandSlot, type GhostErrandRunner } from './errandSlot.js';
 import { readPluginTaskConfig, writePluginTaskConfig, validatePluginTaskConfig, relocateGhostErrandPrefs } from './pluginTaskPrefsStore.js';
 import {
   GhostNodeRuntimeBroker,
+  resolveDesktopHarnessHttpsProxy,
   type NodeRuntimeStartAttemptContext,
 } from './nodeRuntimeBroker.desktop.js';
 import { GhostPickSlot } from './pickSlot.js';
@@ -2956,6 +2957,8 @@ export function getGhostNodeRuntimeBroker(): GhostNodeRuntimeBroker {
   if (!nodeRuntimeBrokerSingleton) {
     nodeRuntimeBrokerSingleton = new GhostNodeRuntimeBroker({
       getGhost: findGhostForInstanceId,
+      // #14456: approved task engines follow the host's system proxy / PAC route, as Pi and Claude Code do.
+      resolveHarnessHttpsProxy: () => resolveDesktopHarnessHttpsProxy(),
       onActivity: noteGhostRuntimeActivity,
       startBlockedReason: libraryRestartRequiredReason,
       // 更新/卸载等因旧进程迟迟不退而失败：旧版本仍在原位，进程真正退出后回到它该在的状态。
