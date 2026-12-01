@@ -476,3 +476,15 @@ it('serves the market demo consents in the Host shape, including updates that ad
   expect((await client.snapshot('installed')).ghosts.find((ghost) => ghost.instanceKey === '_root__demo-weather-board')?.manifest.version).toBe('1.4.2');
   expect((await client.detail('demo-market/demo-weather-board')).installState).toBe('installed');
 });
+
+it('applies archive overrides consistently to shared and synthetic mock fixtures', async () => {
+  const mock = await import('@/debug/visualMock');
+  const link = mock.createVisualMockDeviceLinkContext();
+  const request = <T>(channel: string, args: unknown[]) => link.invoke<T>(mock.VISUAL_MOCK_DEVICE_ID, channel, args);
+  await request('local-db:sessions:patch-meta', ['session-orca-lead', { status: 'archived' }]);
+  await request('local-db:sessions:patch-meta', ['session-primary', { status: 'archived' }]);
+  const active = await request<RemoteSession[]>('local-db:sessions:list', ['active']);
+  const archived = await request<RemoteSession[]>('local-db:sessions:list', ['archived']);
+  expect(active.some(item => item.id === 'session-orca-lead' || item.id === 'session-primary')).toBe(false);
+  expect(archived.map(item => item.id)).toEqual(expect.arrayContaining(['session-orca-lead', 'session-primary']));
+});
