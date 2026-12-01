@@ -2,15 +2,20 @@ import { describe, expect, it, vi } from 'vitest';
 import { connectGithubSignInResult, githubConnection } from '../git-context/githubConnection';
 
 describe('GitHub account verification', () => {
-  it('uses App user authorization only after existing gh and PAT credentials', async () => {
+  it('prefers App user authorization over backup PAT after local gh', async () => {
     const readApp = vi.fn(async () => 'synthetic-app');
-    const deps = { readGh: async () => null, readFallback: () => null, readApp,
+    const readFallback = vi.fn(() => 'synthetic-pat');
+    const deps = { readGh: async () => null, readFallback, readApp,
       fetch: vi.fn(async () => Response.json({ login: 'app-user' })) };
     expect(await githubConnection(deps)).toEqual({ status: 'connected', source: 'github-app', login: 'app-user' });
     expect(JSON.stringify(await githubConnection(deps))).not.toContain('synthetic-app');
-    readApp.mockClear();
-    await githubConnection({ ...deps, readFallback: () => 'synthetic-pat' });
-    expect(readApp).not.toHaveBeenCalled();
+    expect(readFallback).not.toHaveBeenCalled();
+    expect(await githubConnection({ ...deps, readApp: async () => null })).toEqual({
+      status: 'connected',
+      source: 'token',
+      login: 'app-user',
+    });
+    expect(readFallback).toHaveBeenCalledOnce();
   });
   it('verifies the selected credential without returning secrets or unrelated user data', async () => {
     const fallback = vi.fn(() => 'fake-fallback');

@@ -710,6 +710,172 @@ describe('TurnPrPublishTracker', () => {
     });
     expect(tracker.finishTurn(true)).toEqual([]);
   });
+
+  // 回归依据：PR #14180 在 ACP 会话中经 cindy-github call_tool(create_pull_request) 建 PR 且漏调 pr_card，
+  // 原 TurnPrPublishTracker 只识别 shell `gh pr create`，导致漏卡兜底不触发。
+  // 覆盖缺口：缺少插件 create_pull_request 完整 JSON、PR 正文含其他 PR 链接、ACP 截断回退、错误返回与非 /bin shell 路径测试。
+  // 最小失败输入：cindy-github call_tool(name: 'create_pull_request') 返回新 PR 后直接 done，不调 pr_card（tier: unit）。
+  it('tracks cindy-github call_tool(create_pull_request), including PR body links, ACP truncation, and error payloads', () => {
+    const tracker = new TurnPrPublishTracker();
+    tracker.beginTurn();
+    tracker.handleEvent({
+      type: 'tool_use',
+      source: 'acp',
+      data: {
+        toolUseId: 'gh-create-1',
+        toolName: 'mcp__cindy__ghost_call',
+        mcpToolName: 'mcp:cindy:ghost_call',
+        input: {
+          ghost_id: 'cindy-github',
+          tool: 'call_tool',
+          args: {
+            name: 'create_pull_request',
+            args: { owner: 'makecindy', repo: 'cindy', title: 'fix', head: 'feat/a', base: 'main' },
+          },
+        },
+      },
+    });
+    tracker.handleEvent({
+      type: 'tool_result_full',
+      source: 'acp',
+      data: {
+        toolUseId: 'gh-create-1',
+        fullText: JSON.stringify({
+          ok: true,
+          result: {
+            data: {
+              number: 14180,
+              html_url: 'https://github.com/makecindy/cindy/pull/14180',
+              body: 'Supersedes https://github.com/makecindy/cindy/pull/14000',
+            },
+          },
+        }),
+        isError: false,
+      },
+    });
+    expect(tracker.finishTurn(true)).toEqual([
+      {
+        owner: 'makecindy',
+        repo: 'cindy',
+        prNumber: 14180,
+        url: 'https://github.com/makecindy/cindy/pull/14180',
+      },
+    ]);
+
+    // Truncated ACP tool_result falls back cleanly to assistant final reply scoped by targetRepo
+    tracker.beginTurn();
+    tracker.handleEvent({
+      type: 'tool_use',
+      source: 'acp',
+      data: {
+        toolUseId: 'gh-create-trunc',
+        toolName: 'mcp__cindy__ghost_call',
+        mcpToolName: 'mcp:cindy:ghost_call',
+        input: {
+          ghost_id: 'cindy-github',
+          tool: 'call_tool',
+          args: {
+            name: 'create_pull_request',
+            args: { owner: 'makecindy', repo: 'cindy', title: 'fix', head: 'feat/b', base: 'main' },
+          },
+        },
+      },
+    });
+    tracker.handleEvent({
+      type: 'tool_result',
+      source: 'acp',
+      data: {
+        toolUseId: 'gh-create-trunc',
+        summary: 'The tool output was truncated before html_url...',
+        isError: false,
+      },
+    });
+    tracker.handleEvent({
+      type: 'text',
+      source: 'acp',
+      data: { text: '已发 PR：https://github.com/makecindy/cindy/pull/14181', isFinal: true },
+    });
+    expect(tracker.finishTurn(true)).toEqual([
+      {
+        owner: 'makecindy',
+        repo: 'cindy',
+        prNumber: 14181,
+        url: 'https://github.com/makecindy/cindy/pull/14181',
+      },
+    ]);
+
+    // Plugin error payload (`ok: false`) must NOT trigger fallback even if reply mentions a PR URL
+    tracker.beginTurn();
+    tracker.handleEvent({
+      type: 'tool_use',
+      source: 'acp',
+      data: {
+        toolUseId: 'gh-create-err',
+        toolName: 'mcp__cindy__ghost_call',
+        input: {
+          ghost_id: 'cindy-github',
+          tool: 'call_tool',
+          args: {
+            name: 'create_pull_request',
+            args: { owner: 'makecindy', repo: 'cindy', title: 'fix', head: 'feat/c', base: 'main' },
+          },
+        },
+      },
+    });
+    tracker.handleEvent({
+      type: 'tool_result_full',
+      source: 'acp',
+      data: {
+        toolUseId: 'gh-create-err',
+        fullText: '{"ok":false,"errorCode":"INTERNAL","message":"Validation Failed"}',
+        isError: false,
+      },
+    });
+    tracker.handleEvent({
+      type: 'text',
+      source: 'acp',
+      data: { text: 'Related PR: https://github.com/makecindy/cindy/pull/14182', isFinal: true },
+    });
+    expect(tracker.finishTurn(true)).toEqual([]);
+  });
+
+  it('unwraps non-/bin shell wrapper paths and Codex commandActions for gh pr create', () => {
+    expect(isGhPrCreateCommand("/opt/homebrew/bin/zsh -lc 'gh pr create --fill'")).toBe(true);
+    expect(isGhPrCreateCommand('"/Users/dev/Application Support/runtime/zsh" -lc \'gh pr create --fill\'')).toBe(true);
+    expect(isGhPrCreateCommand("/bin/echo /bin/zsh -c 'gh pr create --fill'")).toBe(false);
+
+    const tracker = new TurnPrPublishTracker();
+    tracker.beginTurn();
+    tracker.handleEvent({
+      type: 'tool_use',
+      source: 'codex',
+      data: {
+        toolUseId: 'codex-exec-1',
+        toolName: 'exec',
+        input: {
+          command: "/Users/dev/Application Support/runtime/zsh -lc 'gh pr create --repo makecindy/cindy --fill'",
+          commandActions: [{ type: 'unknown', command: 'gh pr create --repo makecindy/cindy --fill' }],
+        },
+      },
+    });
+    tracker.handleEvent({
+      type: 'tool_result_full',
+      source: 'codex',
+      data: {
+        toolUseId: 'codex-exec-1',
+        fullText: 'https://github.com/makecindy/cindy/pull/14192\n',
+        isError: false,
+      },
+    });
+    expect(tracker.finishTurn(true)).toEqual([
+      {
+        owner: 'makecindy',
+        repo: 'cindy',
+        prNumber: 14192,
+        url: 'https://github.com/makecindy/cindy/pull/14192',
+      },
+    ]);
+  });
 });
 
 describe('PR publish fallback session & turn eligibility', () => {
@@ -817,5 +983,33 @@ describe('runPublishedPrCardFallback', () => {
     await expect(runPublishedPrCardFallback(deps, 'sess-err', [samplePr])).resolves.toBeUndefined();
     expect(finalizeCardCall).toHaveBeenCalledWith('fallback-call-1');
     expect(deps.log?.warn).toHaveBeenCalled();
+  });
+
+  // 回归依据：兜底补调 pr_card 后原先仅入 ghost_cards 无消息流锚点，聊天区看不到 PR 卡片。
+  // 最小失败输入：finalizeCardCall 返回 true 时必须调用 anchorFallbackCard；未出卡或切号时不调用（tier: unit）。
+  it('anchors the fallback PR card into chat only when pr_card succeeded with a rendered card', async () => {
+    const anchorFallbackCard = vi.fn(async () => undefined);
+    const withCard = makeDeps({
+      finalizeCardCall: vi.fn(() => true),
+      anchorFallbackCard,
+    });
+    await runPublishedPrCardFallback(withCard.deps, 'sess-1', [samplePr]);
+    expect(anchorFallbackCard).toHaveBeenCalledOnce();
+    expect(anchorFallbackCard).toHaveBeenCalledWith({
+      sessionId: 'sess-1',
+      callId: 'fallback-call-1',
+      target: expect.objectContaining({ instanceId: 'cindy-github' }),
+      repo: 'makecindy/cindy',
+      prNumber: 12736,
+      result: { follow_state: 'active' },
+    });
+
+    anchorFallbackCard.mockClear();
+    const withoutCard = makeDeps({
+      finalizeCardCall: vi.fn(() => false),
+      anchorFallbackCard,
+    });
+    await runPublishedPrCardFallback(withoutCard.deps, 'sess-1', [samplePr]);
+    expect(anchorFallbackCard).not.toHaveBeenCalled();
   });
 });

@@ -10,13 +10,13 @@ export async function githubConnection(deps: {
   let source: 'gh-cli' | 'token' | 'github-app' = 'gh-cli';
   try {
     let token = await deps.readGh();
-    if (!token) {
-      source = 'token';
-      token = deps.readFallback();
-    }
     if (!token && deps.readApp) {
       source = 'github-app';
       token = await deps.readApp();
+    }
+    if (!token) {
+      source = 'token';
+      token = deps.readFallback();
     }
     if (!token) return { status: 'missing' };
     const response = await deps.fetch('https://api.github.com/user', {
