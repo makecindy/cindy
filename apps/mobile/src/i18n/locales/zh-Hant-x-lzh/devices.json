@@ -474,6 +474,32 @@
         "restore": "恢復任務",
         "process": "標記已處理（封存）",
         "empty": "匣中已清",
+        "cleared": {
+          "coffee": {
+            "title": "諸事畢矣",
+            "body": "待理已清，烹茶一盞，少憩可也。"
+          },
+          "sun": {
+            "title": "今日勞矣",
+            "body": "當親為者皆已理畢，出戶行行，沐日之光。"
+          },
+          "moon": {
+            "title": "可安寢矣",
+            "body": "暫無待君之務，新果既至，復見於此。"
+          },
+          "sprout": {
+            "title": "清朗無事",
+            "body": "深息伸腰，留白於己。"
+          },
+          "armchair": {
+            "title": "匣中空矣",
+            "body": "擇安適之姿，舒懷片刻，君所宜得也。"
+          },
+          "music": {
+            "title": "賞己一曲",
+            "body": "手中之事已告一段，戴耳機而樂之。"
+          }
+        },
         "snoozeFailed": "無法儲存稍後處理時間，請檢查連線並確認任務所在電腦已更新。",
         "hours": "{{count}} 小時後",
         "hours_one": "{{count}} 小時後",
@@ -868,7 +894,8 @@
       "dingtalk": "DingTalk",
       "discord": "Discord"
     },
-    "voice": "語音通話"
+    "voice": "語音通話",
+    "wallpaper": "桌布"
   },
   "companionImport": {
     "title": "納同伴",

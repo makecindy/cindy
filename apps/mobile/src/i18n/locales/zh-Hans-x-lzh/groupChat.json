@@ -34,7 +34,10 @@
   "list": {
     "noMessages": "尚无讯",
     "empty": "尚无群议。点 + 邀数字同伴，聚而成群，共论天下事。",
-    "running": "有同伴方忙"
+    "running": "有同伴方忙",
+    "preview": "{{name}}：{{text}}",
+    "previewYou": "君：{{text}}",
+    "task": "[事] {{text}}"
   },
   "create": {
     "cloudBuddyReplyLimit": "以云端电脑为主力之同伴可入群，暂未能于群中作答。",
@@ -260,7 +263,16 @@
       "failed": "未成",
       "cancelled": "已罢",
       "timed-out": "逾时"
-    }
+    },
+    "live": {
+      "running": "方行",
+      "waiting": "待复",
+      "idle": "闲",
+      "failed": "有误"
+    },
+    "askedBy": "{{requester}} 所托",
+    "untitled": "无题之事",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "卷在机上，请归机打开",
@@ -658,6 +670,7 @@
     "resetAvatar": "复预设头像",
     "avatarFailed": "此群头像未能更换，请再试。",
     "inviteLinkNote": "将链接传予友人，彼确认后即加入。",
+    "publicAddressHint": "此乃本群公开之址，众人所分享者皆同一链。",
     "copy": "录之",
     "close": "阖",
     "copied": "邀请链接已录",
@@ -673,6 +686,7 @@
     "inviteLink": "邀请链接",
     "pasteLink": "贴邀请链接",
     "invitedBy": "{{name}} 邀君加入",
+    "publicGroup": "公群：持此链者皆可入",
     "accept": "应邀而入",
     "previewInvite": "续",
     "loadingInvite": "方读邀请…",

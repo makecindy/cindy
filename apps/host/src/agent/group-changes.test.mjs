@@ -77,6 +77,64 @@ test('identity mismatch stops reconnecting until owner credentials change', asyn
   assert.equal(sockets.length, 1);
 });
 
+// G2 compatibility contract, unit: a controller's view can expire while its
+// Host still needs account work hints. Use the production feed with an expired
+// view and a cursor reset, then verify reconciliation and socket release.
+test('shares the controller socket with execution and reconciles a reset without a controller view', async t => {
+  const { sockets, pushes, changes, tick } = fixture(t);
+  const work = [], reconcile = [];
+  changes.watchList(actorId, [groupId]);
+  const stop = changes.watchExecutor(actorId, {
+    changes: (room, batch) => work.push([room, batch]),
+    reconcile: room => reconcile.push(room),
+  });
+  await next();
+  const socket = sockets[0];
+  accepted(socket);
+  tick(listIdle);
+  assert.equal(sockets.length, 1);
+  assert.equal(socket.readyState, 1);
+  const hint = { type: 'work.available', data: { work: [{ botId: actorId, conversationId: groupId }] } };
+  frame(socket, { type: 'changes', scope: actorScope, cursor: '1', changes: [hint] });
+  frame(socket, { type: 'scope_error', scope: actorScope, error: { code: 'RESET_REQUIRED', details: { head: '7' } } });
+  assert.deepEqual(work, [[null, [hint]]]);
+  assert.deepEqual(reconcile, [null]);
+  assert.deepEqual(scoped(socket).at(-1), { type: 'subscribe', scope: actorScope, after: '7' });
+  tick(150);
+  assert.deepEqual(pushes, []);
+  stop();
+  assert.equal(socket.readyState, 3);
+});
+
+// G2 unit: an active execution and controller share a room lease even after
+// the last view expires. A release cannot evict a newer lease for that room.
+test('keeps an active execution room across view expiry and caps the combined scopes', async t => {
+  const { sockets, pushes, changes, tick } = fixture(t);
+  const batches = [];
+  changes.watchRoom(actorId, groupId, '9');
+  changes.watchExecutor(actorId, { changes: (...args) => batches.push(args), reconcile: () => {} });
+  const stale = changes.watchExecutionRoom(groupId, '2');
+  const release = changes.watchExecutionRoom(groupId, '3');
+  stale();
+  for (let i = 1; i <= 3; i++) assert.ok(changes.watchExecutionRoom(i.toString(), '0'));
+  assert.equal(changes.watchExecutionRoom('extra', '0'), undefined);
+  await next();
+  const socket = sockets[0];
+  accepted(socket);
+  for (let i = 0; i < 4; i++) tick(roomSpacing);
+  assert.equal(scoped(socket).length, 5, 'there is one actor scope and four room scopes');
+  assert.deepEqual(scoped(socket)[1], { type: 'subscribe', scope: roomScope(groupId), after: '9' });
+  tick(listIdle);
+  const row = { type: 'execution.changed', data: { status: 'stopping' } };
+  frame(socket, { type: 'changes', scope: roomScope(groupId), cursor: '10', changes: [row] });
+  tick(150);
+  assert.deepEqual(batches, [[groupId, [row]]]);
+  assert.deepEqual(pushes, []);
+  release();
+  tick(roomSpacing);
+  assert.deepEqual(scoped(socket).at(-1), { type: 'unsubscribe', scope: roomScope(groupId) });
+});
+
 test('a socket opened after account change cannot subscribe as the former account', async t => {
   const sockets = [];
   let releaseOld;

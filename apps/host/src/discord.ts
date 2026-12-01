@@ -112,6 +112,7 @@ export function createHostDiscord(ports: HostDiscordPorts) {
     admitMember: lane => imChatMembersAllowed('discord', im.botContextId, `${lane.guildId}/${lane.channelId}`, ports.ownerRoot),
     expiredCardNotice: () => t('imBot.text.discord.expiredCardNotice'),
     ownerOnlyCardNotice: () => t('settings.discordBot.channels.ownerOnlyCardNotice'),
+    lifecycleAnnouncement: false,
     ownerNoticeText: phase => t(`settings.discordBot.ownerNotice.${phase}`),
     gatewayOptions: {
       makeRequest: (url, init) => {

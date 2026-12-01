@@ -11,7 +11,7 @@ import {
 } from '@cindy/maker-shared/botGroupChat';
 import {
   chatGroupInvitationActor, chatGroupManagementActor, chatGroupMemberName, chatGroupOwnerName,
-  chatGroupOwnCompanionRemoval, latestBotGroupMessage,
+  chatGroupOwnCompanionRemoval, botGroupListMessage, botGroupListTaskTitle,
 } from '@cindy/maker-shared/botGroupPresentation';
 import { notificationPreview } from '../notificationPreview.js';
 
@@ -43,6 +43,8 @@ export interface Room {
   project?: GroupRepository | null;
   /** The group's own Cindy is on (servers with `groupAssistant`); absent means on. */
   assistant?: boolean;
+  /** The group's live public address (servers with `groupPublicAddress`), e.g. `cindy` for `<shareBaseUrl>/g/cindy`. */
+  public_address?: string | null;
 }
 /**
  * `reads`: this reader's read position per Thread (`thread_key` = root ID, `main` for the main timeline); older servers omit it.
@@ -126,8 +128,15 @@ export function chatGroupCapabilities(me: ChatMe): GroupCapabilities {
     supportsNotificationSettings: caps?.groupNotificationSettings === 1, supportsMemberInvites: caps?.groupMemberInvites === 1,
     supportsMemberMentionAll: caps?.groupMemberMentionAll === 1, supportsMentionAudiences: caps?.groupMentionAudiences === 1,
     supportsPersonalMentionHistory: caps?.personalMentionHistory === 1, independentReplies: caps?.independentReplies === 1,
-    groupAssistant: groupAssistantId(me) !== null,
+    groupAssistant: groupAssistantId(me) !== null, supportsPublicAddress: caps?.groupPublicAddress === 1,
   };
+}
+
+/** A group's live public address, only where the server supports them and the group is still open. */
+export function chatGroupPublicAddress(room: Room, supported: boolean): string | null {
+  const address = room.public_address;
+  return supported && room.kind === 'group' && !room.archived && !room.dissolved_at
+    && typeof address === 'string' && /^[a-z0-9][a-z0-9-]{1,22}[a-z0-9]$/.test(address) ? address : null;
 }
 
 interface GroupCapabilities {
@@ -142,6 +151,7 @@ interface GroupCapabilities {
   supportsPersonalMentionHistory: boolean;
   independentReplies: boolean;
   groupAssistant: boolean;
+  supportsPublicAddress: boolean;
 }
 
 export function createChatGroupProjection(ports: {
@@ -281,19 +291,30 @@ export function createChatGroupProjection(ports: {
     return s.reads ? { readSequence: s.reads.find(read => read.thread_key === 'main')?.read_seq ?? '0' } : {};
   }
 
-  function summary(s: Snapshot, direct: boolean, capabilities: GroupCapabilities) {
+  /**
+   * `mainChat`: newest main-chat messages read separately (the server's message page without
+   * `threadRootId`). The snapshot holds the newest 100 messages including topic replies, so a busy
+   * topic can push every main-chat message out of it; the row then quotes this page instead of
+   * claiming the group is empty (bot-group-chat.md「群里显示什么」第 2 条).
+   */
+  function summary(s: Snapshot, direct: boolean, capabilities: GroupCapabilities, mainChat: readonly Message[] = []) {
     const { supportsListRemoval, supportsDissolve, supportsMemberAvatar, supportsMessageReaders, supportsNotificationSettings,
-      supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory } = capabilities;
+      supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory, supportsPublicAddress } = capabilities;
+    // Every member may share a group's public address; personal links keep their own permission.
+    const publicAddress = direct ? null : chatGroupPublicAddress(s.room, supportsPublicAddress);
     const selfId = ports.selfId();
     const ownerMembers = direct ? [] : s.members;
     const reads = s.reads ? new Map(s.reads.map(read => [read.thread_key, BigInt(read.read_seq)])) : null;
     const unread = reads ? s.messages.filter(m => !m.deleted && m.origin !== 'system' && m.origin !== 'import' && m.authorId !== selfId
       && (!m.threadRootId || m.mentions?.includes(selfId) || s.reads?.some(read => read.thread_key === m.threadRootId && read.following))
       && BigInt(m.seq) > (reads.get(m.threadRootId ?? 'main') ?? 0n)) : null;
-    const last = latestBotGroupMessage(s.messages);
+    // What the group's row shows (bot-group-chat.md「群里显示什么」): only what this account may see, said to the group.
+    const shown = (messages: readonly Message[]) => shownMessages([...messages], s.members, s.room.assistant_device_id ?? null);
+    const last = botGroupListMessage(shown(s.messages)) ?? botGroupListMessage(shown(mainChat));
     const lastView = last ? messageView(last, s.members, ownerMembers) : null;
     // The sidebar never resolves shares: it names the sharer and never quotes the card's text.
     const lastIsShare = !!last && !!readBotGroupThreadShareCard(last);
+    const lastTask = last && lastView && !lastView.content.trim() ? botGroupListTaskTitle(last) : undefined;
     const mainRead = s.reads?.find(read => read.thread_key === 'main');
 
     return {
@@ -308,8 +329,9 @@ export function createChatGroupProjection(ports: {
       supportsMentionAudiences: !direct && supportsMentionAudiences, allowMentionAllBots: !direct && s.room.allow_mention_all_bots === true,
       dissolvedAt: s.room.dissolved_at ?? null, archived: s.room.archived, selfActorId: selfId, topic: s.room.topic,
       description: s.room.description, revision: s.room.revision,
-      canInvite: !direct && !s.room.archived && !s.room.dissolved_at && !!chatGroupInvitationActor(s.members, selfId,
-        supportsMemberInvites && s.room.kind === 'group' && s.room.allow_member_invites === true),
+      canInvite: !direct && !s.room.archived && !s.room.dissolved_at && (!!publicAddress || !!chatGroupInvitationActor(s.members, selfId,
+        supportsMemberInvites && s.room.kind === 'group' && s.room.allow_member_invites === true)),
+      ...(publicAddress ? { publicAddress } : {}),
       ...(!direct && independentReplies ? { independentReplies: true } : {}),
       id: s.room.id, name: direct ? s.members.filter(m => m.state === 'joined' && m.id !== selfId)
         .map(member => memberName(member, [])).join(', ') || s.room.name : s.room.name,
@@ -343,7 +365,8 @@ export function createChatGroupProjection(ports: {
       lastMessage: last && lastView ? {
         messageId: last.id, threadRootId: last.threadRootId ?? null,
         isSelf: lastView.isSelf, authorKind: lastView.authorKind, authorName: lastView.authorName, noticeCode: lastView.noticeCode,
-        preview: lastIsShare ? '' : notificationPreview(botGroupMessageSummaryText(lastView) || chatMediaNames(last, ports.attachmentName), 80), createdAt: lastView.createdAt, ...(lastIsShare ? { threadShare: true } : {}),
+        preview: lastIsShare ? '' : notificationPreview(lastTask ?? (botGroupMessageSummaryText(lastView) || chatMediaNames(last, ports.attachmentName)), 80), createdAt: lastView.createdAt, ...(lastIsShare ? { threadShare: true } : {}),
+        ...(lastTask !== undefined ? { task: true } : {}),
       } : null,
       lastReplyAt: s.messages.reduce((latest, m) => !m.deleted && m.origin !== 'system' && m.authorId !== selfId
         ? Math.max(latest, Date.parse(m.createdAt)) : latest, 0),

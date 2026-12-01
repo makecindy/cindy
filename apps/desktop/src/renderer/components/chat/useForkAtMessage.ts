@@ -34,6 +34,8 @@ import { isCodexResumeNotReadyProjectionError } from '@cindy/maker-shared/agent-
 import { remoteAgentErrorCode } from '@cindy/device-link';
 import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { sharedTaskRecoveryI18nKey } from '../../../shared/sharedTaskRecovery';
+import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
 
 const log = createLogger('useForkAtMessage');
 
@@ -203,12 +205,22 @@ export function useForkAtMessage({
             if (!current()) return;
             if (shouldForgetForkRequest(attempt.action, error)) forget(attempt);
             if (attempt.action === 'status') throw error;
+            const formatted = formatRemoteError(error);
+            const recoveryKey = sharedTaskRecoveryI18nKey(formatted);
+            const limitKey = remoteAgentLimitErrorKey(formatted);
             const targetFailure = confirmedFailure && Boolean(attempt.target);
-            if (!targetFailure && !remoteAgentErrorCode(formatRemoteError(error))) throw error;
-            const choice = await confirmThree({ title: t(targetFailure ? 'chat.forkRecovery.choose' : 'chat.forkRecovery.unavailableTitle'),
-              description: t(targetFailure ? 'settings.ghosts.modelPicker.unavailable' : 'chat.forkRecovery.unavailableDescription'), confirmText: t('chat.forkRecovery.retry'),
+            if (!targetFailure && !recoveryKey && !remoteAgentErrorCode(formatted)) throw error;
+            const choice = await confirmThree({
+              title: t(targetFailure ? 'chat.forkRecovery.choose' : 'chat.forkRecovery.unavailableTitle'),
+              description: t(
+                targetFailure
+                  ? (recoveryKey ?? limitKey ?? 'settings.ghosts.modelPicker.unavailable')
+                  : (recoveryKey ?? limitKey ?? 'chat.forkRecovery.unavailableDescription'),
+              ),
+              confirmText: t('chat.forkRecovery.retry'),
               tertiaryText: capabilities.historyHandoff ? t('chat.forkRecovery.choose') : t('chat.forkRecovery.update'),
-              cancelText: t('chat.messageActionBar.forkCancel') });
+              cancelText: t('chat.messageActionBar.forkCancel'),
+            });
             if (!current() || choice === 'cancel') return;
             if (choice === 'tertiary') {
               if (!capabilities.historyHandoff) { toast.error(t('chat.forkRecovery.update')); return; }
@@ -225,7 +237,18 @@ export function useForkAtMessage({
         }
         try { newSession = await forkAtMessage(sessionId, messageClientId); }
         catch (error) {
-          if (remoteAgentErrorCode(formatRemoteError(error))) {
+          const formatted = formatRemoteError(error);
+          const recoveryKey = sharedTaskRecoveryI18nKey(formatted);
+          const limitKey = remoteAgentLimitErrorKey(formatted);
+          if (recoveryKey && recoveryKey !== 'sharedTaskRecovery.reason.unsupported') {
+            if (current()) toast.error(t(recoveryKey));
+            return;
+          }
+          if (limitKey) {
+            if (current()) toast.error(t(limitKey));
+            return;
+          }
+          if (remoteAgentErrorCode(formatted)) {
             if (current()) toast.error(t('chat.forkRecovery.update'));
             return;
           }
@@ -271,21 +294,28 @@ export function useForkAtMessage({
       if (!current()) return;
       const code = err instanceof ApiError ? err.code : 'UNKNOWN';
       const detail = err instanceof Error ? err.message : String(err);
-      const remoteCode = remoteAgentErrorCode(formatRemoteError(err));
+      const formattedRemote = formatRemoteError(err);
+      const recoveryKey = sharedTaskRecoveryI18nKey(formattedRemote);
+      const limitKey = remoteAgentLimitErrorKey(formattedRemote);
+      const remoteCode = remoteAgentErrorCode(formattedRemote);
       const msg =
-        remoteCode
-          ? t(`chat.remoteError.${remoteCode}`, { defaultValue: t('chat.userMessage.forkErrors.generic') })
-          : code === 'FORK_UNSUPPORTED_HISTORY'
-          ? t('chat.userMessage.forkErrors.unsupportedHistory')
-          : code === 'NO_PRIOR_ASSISTANT'
-            ? t('chat.userMessage.forkErrors.noPriorAssistant')
-            : code === 'SOURCE_NEVER_RAN'
-              ? t('chat.userMessage.forkErrors.sourceNeverRan')
-              : code === 'CODEX_FORK_STATE_UNAVAILABLE'
-                ? isCodexResumeNotReadyProjectionError(detail)
-                  ? t('chat.errorBanner.codexResumeNotReady')
-                  : t('chat.userMessage.forkErrors.codexStateUnavailable', { detail })
-                : t('chat.userMessage.forkErrors.generic');
+        recoveryKey
+          ? t(recoveryKey, { defaultValue: t('chat.userMessage.forkErrors.generic') })
+          : limitKey
+            ? t(limitKey, { defaultValue: t('chat.userMessage.forkErrors.generic') })
+            : remoteCode
+              ? t(`chat.remoteError.${remoteCode}`, { defaultValue: t('chat.userMessage.forkErrors.generic') })
+              : code === 'FORK_UNSUPPORTED_HISTORY'
+                ? t('chat.userMessage.forkErrors.unsupportedHistory')
+                : code === 'NO_PRIOR_ASSISTANT'
+                  ? t('chat.userMessage.forkErrors.noPriorAssistant')
+                  : code === 'SOURCE_NEVER_RAN'
+                    ? t('chat.userMessage.forkErrors.sourceNeverRan')
+                    : code === 'CODEX_FORK_STATE_UNAVAILABLE'
+                      ? isCodexResumeNotReadyProjectionError(detail)
+                        ? t('chat.errorBanner.codexResumeNotReady')
+                        : t('chat.userMessage.forkErrors.codexStateUnavailable', { detail })
+                      : t('chat.userMessage.forkErrors.generic');
       toast.error(msg);
       // Re-throw so MessageActionBar's `forking` state knows to clear via
       // its finally{} (it doesn't actually re-throw further — just resets).
