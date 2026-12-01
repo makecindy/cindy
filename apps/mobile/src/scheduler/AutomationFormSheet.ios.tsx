@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Host } from '@expo/ui';
 import {
   BottomSheet,
@@ -122,32 +122,61 @@ export function AutomationFormSheet({
   const [selectedDeviceId, setSelectedDeviceId] = useState(
     initialDeviceId || onlineTargets[0]?.deviceId || '',
   );
-  const initialForm = useMemo(
-    () => createInitialAutomationFormState(mode === 'edit' ? initialSchedule : null),
-    [initialSchedule, mode],
+  const [draft, setDraft] = useState(
+    () => createInitialAutomationFormState(mode === 'edit' ? initialSchedule : null).draft,
   );
-  const [draft, setDraft] = useState(initialForm.draft);
-  const [cadence, setCadence] = useState(initialForm.cadence);
+  const [cadence, setCadence] = useState(
+    () => createInitialAutomationFormState(mode === 'edit' ? initialSchedule : null).cadence,
+  );
   const [cadenceTouched, setCadenceTouched] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  const onlineTargetsRef = useRef(onlineTargets);
+  onlineTargetsRef.current = onlineTargets;
+  const initialScheduleRef = useRef(initialSchedule);
+  initialScheduleRef.current = initialSchedule;
+  const initialDeviceIdRef = useRef(initialDeviceId);
+  initialDeviceIdRef.current = initialDeviceId;
+
+  // Initialize only when opening the sheet or switching the edited target so
+  // background presence/connectivity updates never wipe user input or `saving`.
+  const formSessionKey = visible
+    ? mode === 'edit'
+      ? `edit:${initialDeviceId ?? ''}:${initialSchedule?.id ?? ''}`
+      : 'create'
+    : null;
+
   useEffect(() => {
-    if (!visible) return;
-    const next = createInitialAutomationFormState(mode === 'edit' ? initialSchedule : null);
+    if (!formSessionKey) return;
+    const currentOnlineTargets = onlineTargetsRef.current;
+    const currentInitialDeviceId = initialDeviceIdRef.current;
+    const next = createInitialAutomationFormState(mode === 'edit' ? initialScheduleRef.current : null);
     setDraft(next.draft);
     setCadence(next.cadence);
     setCadenceTouched(false);
     setErrorText(null);
     setSaving(false);
-    if (mode === 'edit' && initialDeviceId) {
-      setSelectedDeviceId(initialDeviceId);
-    } else if (initialDeviceId && onlineTargets.some((target) => target.deviceId === initialDeviceId)) {
-      setSelectedDeviceId(initialDeviceId);
+    if (mode === 'edit' && currentInitialDeviceId) {
+      setSelectedDeviceId(currentInitialDeviceId);
+    } else if (
+      currentInitialDeviceId &&
+      currentOnlineTargets.some((target) => target.deviceId === currentInitialDeviceId)
+    ) {
+      setSelectedDeviceId(currentInitialDeviceId);
     } else {
-      setSelectedDeviceId(onlineTargets[0]?.deviceId ?? initialDeviceId ?? '');
+      setSelectedDeviceId(currentOnlineTargets[0]?.deviceId ?? currentInitialDeviceId ?? '');
     }
-  }, [visible, mode, initialSchedule, initialDeviceId, onlineTargets]);
+    // Intentionally keyed only on `formSessionKey` (which encodes visible + mode + edit target).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [formSessionKey]);
+
+  // Fill an empty computer selection in create mode if a computer comes online after opening.
+  useEffect(() => {
+    if (!visible || mode !== 'create' || selectedDeviceId) return;
+    const fallback = onlineTargets[0]?.deviceId ?? '';
+    if (fallback) setSelectedDeviceId(fallback);
+  }, [visible, mode, selectedDeviceId, onlineTargets]);
 
   const nameField = useNativeTextDraft(draft.name, (name) =>
     setDraft((prev) => ({ ...prev, name })),
@@ -156,6 +185,7 @@ export function AutomationFormSheet({
     setDraft((prev) => ({ ...prev, prompt })),
   );
   const cronField = useNativeTextDraft(cadence.cronExpr, (cronExpr) => {
+    if (cronExpr === cadence.cronExpr) return;
     setCadenceTouched(true);
     setCadence((prev) => ({ ...prev, cronExpr }));
   });
@@ -421,6 +451,7 @@ export function AutomationFormSheet({
                   label={t('automations.form.schedule')}
                   selection={cadence.preset}
                   onSelectionChange={(preset) => {
+                    if (preset === cadence.preset) return;
                     setCadenceTouched(true);
                     setCadence((prev) => ({
                       ...prev,
@@ -446,7 +477,7 @@ export function AutomationFormSheet({
                     displayedComponents={['hourAndMinute']}
                     onDateChange={(nextDate) => {
                       const nextClock = dateToClock(nextDate);
-                      if (!nextClock) return;
+                      if (!nextClock || nextClock === cadence.clock) return;
                       setCadenceTouched(true);
                       setCadence((prev) => ({ ...prev, clock: nextClock }));
                     }}
@@ -464,6 +495,7 @@ export function AutomationFormSheet({
                     label={t('automations.form.selectInterval')}
                     selection={String(activeIntervalMinutes)}
                     onSelectionChange={(nextMinutes) => {
+                      if (nextMinutes === cadence.intervalMinutes) return;
                       setCadenceTouched(true);
                       setCadence((prev) => ({ ...prev, intervalMinutes: nextMinutes }));
                     }}

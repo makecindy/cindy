@@ -38,6 +38,11 @@ export interface AutomationCadenceState {
   clock: string;
   intervalMinutes: string;
   cronExpr: string;
+  /**
+   * True when editing an existing one-shot schedule (`recurring === false && !manual`) so
+   * saving unrelated fields preserves one-shot semantics instead of converting to recurring.
+   */
+  preserveOneShot?: boolean;
 }
 
 export const QUICK_INTERVAL_MINUTES: readonly number[] = [5, 15, 30, 60, 120];
@@ -109,15 +114,36 @@ const SCHEDULE_STATUS_RANK: Record<RemoteScheduleStatus, number> = {
 };
 
 /**
+ * Single freshness predicate shared by detail hydration and merge paths:
+ * a cached full schedule from `maker:schedule:get` is authoritative only when its
+ * `updatedAt` version is at least as fresh as the list item's `updatedAt`.
+ */
+export function isHydratedScheduleFresh(
+  summary: RemoteSchedule,
+  hydrated: RemoteSchedule | null | undefined,
+): boolean {
+  if (!hydrated || hydrated.id !== summary.id) return false;
+  const summaryUpdatedMs = toMillis(summary.updatedAt);
+  const hydratedUpdatedMs = toMillis(hydrated.updatedAt);
+  if (summaryUpdatedMs > 0) {
+    return hydratedUpdatedMs > 0 && hydratedUpdatedMs >= summaryUpdatedMs;
+  }
+  if (hydratedUpdatedMs > 0) return true;
+  return summary.updatedAt === hydrated.updatedAt;
+}
+
+/**
  * Overlays live list status and timing patches onto a hydrated full schedule from
  * `maker:schedule:get` so Detail & Edit screens keep full configuration (`prompt`,
  * `preRunHook`, `notify`, model routing) while reflecting real-time status/timing updates.
+ * When the cached detail lags behind the list item's `updatedAt`, returns `item` unchanged
+ * so `summaryOnly` stays set and stale config can never overwrite newer computer-side edits.
  */
 export function mergeHydratedSchedule(
   item: HostedAutomationItem,
   hydrated: RemoteSchedule | null | undefined,
 ): HostedAutomationItem {
-  if (!hydrated) return item;
+  if (!hydrated || !isHydratedScheduleFresh(item.schedule, hydrated)) return item;
   const merged: RemoteSchedule = {
     ...hydrated,
     status: item.schedule.status,
@@ -223,6 +249,15 @@ export function deriveAutomationCadenceState(schedule?: RemoteSchedule | null): 
       clock: '09:00',
       intervalMinutes: '',
       cronExpr: schedule.cronExpr?.trim() || '0 9 * * *',
+    };
+  }
+  if (schedule.recurring === false) {
+    return {
+      preset: 'custom',
+      clock: '09:00',
+      intervalMinutes: '',
+      cronExpr: schedule.cronExpr?.trim() || '0 9 * * *',
+      preserveOneShot: true,
     };
   }
   if (typeof schedule.intervalMs === 'number' && schedule.intervalMs > 0) {
@@ -355,7 +390,18 @@ export function buildValidatedAutomationWriteInput(input: {
   if (validation) {
     return { ok: false, message: validation.message, validation };
   }
-  return { ok: true, payload: buildMobileScheduleInput(nextDraft) };
+  const payload = buildMobileScheduleInput(nextDraft);
+  if (cadence.preserveOneShot && !cadenceTouched && cadence.preset !== 'manual') {
+    return {
+      ok: true,
+      payload: {
+        ...payload,
+        recurring: false,
+        manual: false,
+      },
+    };
+  }
+  return { ok: true, payload };
 }
 
 export function createInitialAutomationFormState(schedule?: RemoteSchedule | null): {

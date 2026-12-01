@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Alert,
   StyleSheet,
@@ -52,6 +52,7 @@ import {
   LIST_INITIAL_VISIBLE_COUNT,
   LIST_VISIBLE_PAGE_STEP,
   countHostedAutomationsByStatus,
+  isHydratedScheduleFresh,
   mergeHydratedSchedule,
   selectHostedAutomations,
   type AutomationsStatusFilter,
@@ -63,6 +64,10 @@ import { useAutomationsData } from './useAutomationsData';
 const NOW_TICK_INTERVAL_MS = 30_000;
 const RUNS_EVENT_DEBOUNCE_MS = 800;
 const EMPTY_RUNS: readonly RemoteScheduleRun[] = [];
+
+function subscribeScheduleStore(listener: () => void): () => void {
+  return remoteScheduleEventStore.subscribe(listener);
+}
 
 export default function AutomationsScreen({ initialDeviceId = '' }: { initialDeviceId?: string }) {
   const auth = useAuth();
@@ -199,51 +204,60 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
     if (visibleItems[0]) setSelectedKey(visibleItems[0].key);
   }, [rawSelectedItem, visibleItems, wide]);
 
+  const selectedDeviceId = rawSelectedItem?.deviceId ?? null;
+  const selectedScheduleId = rawSelectedItem?.schedule.id ?? null;
+  const selectedOnline = Boolean(rawSelectedItem?.online);
+
+  // Subscribe only to the currently selected computer's runsVersion so events on other
+  // computers (or timing patches on the same item) never cancel a pending runs refresh.
+  const selectedDeviceRunsVersion = useSyncExternalStore(
+    subscribeScheduleStore,
+    () => (selectedDeviceId ? remoteScheduleEventStore.getSnapshot(selectedDeviceId).runsVersion : 0),
+    () => 0,
+  );
+
   // Hydrate full schedule config (`prompt`, `preRunHook`, `notify`, model routing) on demand
-  // whenever opening a `summaryOnly` item from the lightweight directory projection.
+  // whenever opening a `summaryOnly` item or when cached detail lags behind the list `updatedAt`.
   useEffect(() => {
     if (!rawSelectedItem || !rawSelectedItem.online || !rawSelectedItem.schedule.summaryOnly) return;
     const cached = data.detailByKey[rawSelectedItem.key]?.schedule;
-    const isFresh = Boolean(cached && cached.updatedAt === rawSelectedItem.schedule.updatedAt);
-    if (isFresh) return;
-    void data.loadScheduleDetail(rawSelectedItem.deviceId, rawSelectedItem.schedule.id, {
-      silent: Boolean(cached),
-    });
+    if (isHydratedScheduleFresh(rawSelectedItem.schedule, cached)) return;
+    void data.loadScheduleDetail(rawSelectedItem.deviceId, rawSelectedItem.schedule.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rawSelectedItem?.key, rawSelectedItem?.online, rawSelectedItem?.schedule.summaryOnly, rawSelectedItem?.schedule.updatedAt]);
 
-  // Load initial page of run history on demand when an automation is selected.
+  // Load initial page of run history on demand when selection changes and own the debounce
+  // timer's cancellation lifecycle (cancelling only on selection change, offline, or unmount).
   useEffect(() => {
-    if (runsEventTimerRef.current) {
-      clearTimeout(runsEventTimerRef.current);
-      runsEventTimerRef.current = null;
+    if (!selectedDeviceId || !selectedScheduleId || !selectedOnline) {
+      lastRunsEventVersionRef.current = null;
+      return;
     }
-    if (!rawSelectedItem || !rawSelectedItem.online) return;
-    lastRunsEventVersionRef.current = remoteScheduleEventStore.getSnapshot(rawSelectedItem.deviceId).runsVersion;
-    const hasCachedRuns = Boolean(data.runsByKey[rawSelectedItem.key]?.runs.length);
-    void data.loadRuns(rawSelectedItem.deviceId, rawSelectedItem.schedule.id, { silent: hasCachedRuns });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rawSelectedItem?.key, rawSelectedItem?.online]);
-
-  // Coalesce real-time run events for the currently open detail sheet.
-  useEffect(() => {
-    if (!rawSelectedItem || !rawSelectedItem.online) return;
-    const currentVersion = remoteScheduleEventStore.getSnapshot(rawSelectedItem.deviceId).runsVersion;
-    if (lastRunsEventVersionRef.current === currentVersion) return;
-    lastRunsEventVersionRef.current = currentVersion;
-    if (runsEventTimerRef.current) clearTimeout(runsEventTimerRef.current);
-    const { deviceId, schedule } = rawSelectedItem;
-    runsEventTimerRef.current = setTimeout(() => {
-      runsEventTimerRef.current = null;
-      void loadRuns(deviceId, schedule.id, { silent: true });
-    }, RUNS_EVENT_DEBOUNCE_MS);
+    lastRunsEventVersionRef.current = remoteScheduleEventStore.getSnapshot(selectedDeviceId).runsVersion;
+    const key = rawSelectedItem?.key ?? '';
+    const hasCachedRuns = Boolean(key && data.runsByKey[key]?.runs.length);
+    void data.loadRuns(selectedDeviceId, selectedScheduleId, { silent: hasCachedRuns });
     return () => {
       if (runsEventTimerRef.current) {
         clearTimeout(runsEventTimerRef.current);
         runsEventTimerRef.current = null;
       }
     };
-  }, [data.eventStateKey, loadRuns, rawSelectedItem]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedDeviceId, selectedScheduleId, selectedOnline]);
+
+  // Coalesce real-time run events strictly for the selected computer without cancelling
+  // pending timers when unrelated devices emit events or `rawSelectedItem` re-projects.
+  useEffect(() => {
+    if (!selectedDeviceId || !selectedScheduleId || !selectedOnline) return;
+    if (lastRunsEventVersionRef.current === selectedDeviceRunsVersion) return;
+    lastRunsEventVersionRef.current = selectedDeviceRunsVersion;
+    if (runsEventTimerRef.current) clearTimeout(runsEventTimerRef.current);
+    runsEventTimerRef.current = setTimeout(() => {
+      runsEventTimerRef.current = null;
+      void loadRuns(selectedDeviceId, selectedScheduleId, { silent: true });
+    }, RUNS_EVENT_DEBOUNCE_MS);
+  }, [selectedDeviceId, selectedScheduleId, selectedOnline, selectedDeviceRunsVersion, loadRuns]);
 
   const onlineTargets = useMemo(
     () => data.targets.filter((target) => target.online),
@@ -373,8 +387,11 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
     async (target: HostedAutomationItem, closeDetailFirst: boolean) => {
       let resolved = target;
       if (target.schedule.summaryOnly) {
-        const hydrated = await loadScheduleDetail(target.deviceId, target.schedule.id);
-        if (!hydrated) {
+        let hydrated = await loadScheduleDetail(target.deviceId, target.schedule.id);
+        if (hydrated && !isHydratedScheduleFresh(target.schedule, hydrated)) {
+          hydrated = await loadScheduleDetail(target.deviceId, target.schedule.id, { force: true });
+        }
+        if (!hydrated || !isHydratedScheduleFresh(target.schedule, hydrated)) {
           Alert.alert(t('automations.title'), t('automations.detail.loadConfigError'));
           return;
         }

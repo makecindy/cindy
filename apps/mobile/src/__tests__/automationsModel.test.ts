@@ -8,6 +8,7 @@ import {
   countHostedAutomationsByStatus,
   createInitialAutomationFormState,
   deriveAutomationCadenceState,
+  isHydratedScheduleFresh,
   mergeHydratedSchedule,
   selectHostedAutomations,
   type HostedAutomationItem,
@@ -225,5 +226,114 @@ describe('automationsModel', () => {
     expect(merged.schedule.status).toBe('paused');
     expect(merged.schedule.lastFiredAt).toBe(99_000);
     expect(merged.schedule.nextFireAt).toBe(120_000);
+  });
+
+  // Basis: editing non-trigger fields of a one-shot automation (`recurring: false && !manual`)
+  // must keep `recurring: false, manual: false` so active one-shots stay one-shot and expired
+  // one-shots are not reactivated by the scheduler engine.
+  // Gap: prior tests only exercised recurring and manual schedules.
+  // Minimal failing input: one-shot schedule with daily-shaped cronExpr (`0 9 * * *`), edited name only.
+  // Tier: unit.
+  it('preserves one-shot recurring:false semantics until cadence is explicitly edited', () => {
+    const oneShot = makeSchedule({
+      id: 'once-1',
+      name: 'One-off Release Reminder',
+      cronExpr: '0 9 * * *',
+      recurring: false,
+      manual: false,
+      status: 'expired',
+      lastFiredAt: 5_000,
+    });
+    const initial = createInitialAutomationFormState(oneShot);
+    expect(initial.cadence.preset).toBe('custom');
+    expect(initial.cadence.preserveOneShot).toBe(true);
+
+    // Renaming only (cadenceTouched = false) must keep recurring: false, manual: false.
+    const untouched = buildValidatedAutomationWriteInput({
+      draft: { ...initial.draft, name: 'Renamed Reminder' },
+      cadence: initial.cadence,
+      cadenceTouched: false,
+      invalidClockMessage: 'Bad HH:MM',
+    });
+    expect(untouched.ok).toBe(true);
+    if (untouched.ok) {
+      expect(untouched.payload.recurring).toBe(false);
+      expect(untouched.payload.manual).toBe(false);
+      expect(untouched.payload.cronExpr).toBe('0 9 * * *');
+      expect(untouched.payload.name).toBe('Renamed Reminder');
+    }
+
+    // Explicitly switching trigger preset to daily converts it to recurring: true.
+    const convertedRecurring = buildValidatedAutomationWriteInput({
+      draft: initial.draft,
+      cadence: { ...initial.cadence, preset: 'daily', clock: '10:30' },
+      cadenceTouched: true,
+      invalidClockMessage: 'Bad HH:MM',
+    });
+    expect(convertedRecurring.ok).toBe(true);
+    if (convertedRecurring.ok) {
+      expect(convertedRecurring.payload.recurring).toBe(true);
+      expect(convertedRecurring.payload.manual).toBe(false);
+      expect(convertedRecurring.payload.cronExpr).toBe('30 10 * * *');
+    }
+
+    // Explicitly switching to manual preserves manual: true, recurring: false.
+    const convertedManual = buildValidatedAutomationWriteInput({
+      draft: initial.draft,
+      cadence: { ...initial.cadence, preset: 'manual' },
+      cadenceTouched: true,
+      invalidClockMessage: 'Bad HH:MM',
+    });
+    expect(convertedManual.ok).toBe(true);
+    if (convertedManual.ok) {
+      expect(convertedManual.payload.recurring).toBe(false);
+      expect(convertedManual.payload.manual).toBe(true);
+    }
+  });
+
+  // Basis: cached detail from `maker:schedule:get` must never overwrite a newer summary item
+  // or clear `summaryOnly` when its `updatedAt` lags behind the refreshed list.
+  // Gap: prior merge test used matching `updatedAt: 1_000` on both sides.
+  // Minimal failing input: summary item at `updatedAt: 2_000` merged with cached detail at `updatedAt: 1_000`.
+  // Tier: unit.
+  it('keeps summaryOnly when cached detail updatedAt lags behind list summary and merges once fresh', () => {
+    const newerSummary = makeHostedItem(
+      'pc-1',
+      'XD-PC',
+      makeSchedule({
+        id: 's-updated',
+        name: 'Updated on Desktop',
+        prompt: undefined,
+        cronExpr: '0 10 * * *',
+        summaryOnly: true,
+        updatedAt: 2_000,
+      }),
+    );
+    const staleCache = makeSchedule({
+      id: 's-updated',
+      name: 'Old Mobile Cache',
+      prompt: 'Stale prompt that must not overwrite desktop edits',
+      cronExpr: '0 9 * * *',
+      updatedAt: 1_000,
+    });
+
+    expect(isHydratedScheduleFresh(newerSummary.schedule, staleCache)).toBe(false);
+    const mergedStale = mergeHydratedSchedule(newerSummary, staleCache);
+    expect(mergedStale).toBe(newerSummary);
+    expect(mergedStale.schedule.summaryOnly).toBe(true);
+    expect(mergedStale.schedule.name).toBe('Updated on Desktop');
+    expect(mergedStale.schedule.prompt).toBeUndefined();
+
+    const freshDetail = makeSchedule({
+      id: 's-updated',
+      name: 'Updated on Desktop',
+      prompt: 'Fresh desktop prompt',
+      cronExpr: '0 10 * * *',
+      updatedAt: 2_000,
+    });
+    expect(isHydratedScheduleFresh(newerSummary.schedule, freshDetail)).toBe(true);
+    const mergedFresh = mergeHydratedSchedule(newerSummary, freshDetail);
+    expect(mergedFresh.schedule.summaryOnly).toBeUndefined();
+    expect(mergedFresh.schedule.prompt).toBe('Fresh desktop prompt');
   });
 });

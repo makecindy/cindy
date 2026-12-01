@@ -23,6 +23,7 @@ import type {
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
@@ -168,6 +169,8 @@ export function useAutomationsData(focused: boolean) {
   const {
     invoke,
     openLink,
+    subscribe,
+    unsubscribe,
     getPresenceAvailability,
     presenceVersion,
     connectionEpoch,
@@ -193,8 +196,8 @@ export function useAutomationsData(focused: boolean) {
     [targets],
   );
 
-  // Separate list/timing version tracking from run-history version so detail run bursts
-  // never force thousands of directory items to re-project.
+  // Track only list/timing versions here; run-history refreshes subscribe per selected device
+  // inside AutomationsScreen so bursts on other computers never re-render the directory.
   const listEventKey = useSyncExternalStore(
     subscribeScheduleStore,
     () => targets
@@ -202,14 +205,6 @@ export function useAutomationsData(focused: boolean) {
         const snap = remoteScheduleEventStore.getSnapshot(t.deviceId);
         return `${t.deviceId}:${snap.scheduleListVersion}:${getTimingsMapId(snap.scheduleTimings)}`;
       })
-      .join('|'),
-    () => '',
-  );
-
-  const runsEventKey = useSyncExternalStore(
-    subscribeScheduleStore,
-    () => targets
-      .map((t) => `${t.deviceId}:${remoteScheduleEventStore.getSnapshot(t.deviceId).runsVersion}`)
       .join('|'),
     () => '',
   );
@@ -234,7 +229,18 @@ export function useAutomationsData(focused: boolean) {
   const inFlightLoadMoreKeysRef = useRef(new Set<string>());
   const deviceItemsCacheRef = useRef(new Map<string, CachedDeviceItemsEntry>());
   const fetchedEpochByDeviceRef = useRef(new Map<string, number>());
+  const topicSubscriptionsRef = useRef(new Map<string, () => void>());
   const prevRunningKeysRef = useRef<ReadonlySet<string>>(new Set());
+
+  useEffect(() => {
+    const subs = topicSubscriptionsRef.current;
+    return () => {
+      for (const stop of subs.values()) {
+        stop();
+      }
+      subs.clear();
+    };
+  }, [auth.accountGeneration, subscribe, unsubscribe]);
 
   useEffect(() => {
     ownerRef.current = getMobileAuthOwner();
@@ -373,6 +379,49 @@ export function useAutomationsData(focused: boolean) {
     },
     [isCurrent, loadDeviceSchedules],
   );
+
+  // Hold our own focused `sessions` topic subscription per online computer so the host
+  // delivers `maker:schedule:event` pushes even when Automations is opened directly without
+  // the Home screen mounted. Diff per device to avoid churning untouched peers on presence flaps.
+  useEffect(() => {
+    const subs = topicSubscriptionsRef.current;
+    if (!focused) {
+      for (const stop of subs.values()) {
+        stop();
+      }
+      subs.clear();
+      for (const timer of eventDebounceTimersRef.current.values()) {
+        clearTimeout(timer);
+      }
+      eventDebounceTimersRef.current.clear();
+      return;
+    }
+    const onlineIds = new Set<string>();
+    for (const target of targets) {
+      if (target.online) onlineIds.add(target.deviceId);
+    }
+    for (const [deviceId, stop] of subs.entries()) {
+      if (!onlineIds.has(deviceId)) {
+        stop();
+        subs.delete(deviceId);
+      }
+    }
+    for (const deviceId of onlineIds) {
+      if (subs.has(deviceId)) continue;
+      subs.set(
+        deviceId,
+        startFocusedTopicSubscription({
+          deviceId,
+          owner: `automations:${deviceId}`,
+          topic: 'sessions',
+          subscribe,
+          unsubscribe,
+        }),
+      );
+    }
+    // Intentionally keyed on focused + targetSignature + subscribe/unsubscribe to diff only membership/online changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focused, targetSignature, subscribe, unsubscribe]);
 
   // Initial & presence/connection-driven fetch across online computers independently.
   // Clear fetched-epoch markers when leaving the screen so re-entering refreshes fresh data,
@@ -1002,7 +1051,6 @@ export function useAutomationsData(focused: boolean) {
     refreshing,
     devicesError: devicesState.error,
     deviceErrors,
-    eventStateKey: runsEventKey,
     refresh,
     retryFailedDevices,
     loadScheduleDetail,

@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -293,10 +293,27 @@ export function AutomationFormSheet({
   const [saving, setSaving] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
 
+  const onlineTargetsRef = useRef(onlineTargets);
+  onlineTargetsRef.current = onlineTargets;
+  const initialScheduleRef = useRef(initialSchedule);
+  initialScheduleRef.current = initialSchedule;
+  const initialDeviceIdRef = useRef(initialDeviceId);
+  initialDeviceIdRef.current = initialDeviceId;
+
+  // Initialize only when opening the sheet or switching the edited target so
+  // background presence/connectivity updates never wipe user input or `saving`.
+  const formSessionKey = visible
+    ? mode === 'edit'
+      ? `edit:${initialDeviceId ?? ''}:${initialSchedule?.id ?? ''}`
+      : 'create'
+    : null;
+
   useEffect(() => {
-    if (!visible) return;
+    if (!formSessionKey) return;
+    const currentOnlineTargets = onlineTargetsRef.current;
+    const currentInitialDeviceId = initialDeviceIdRef.current;
     setSnap('full');
-    const initial = createInitialAutomationFormState(mode === 'edit' ? initialSchedule : null);
+    const initial = createInitialAutomationFormState(mode === 'edit' ? initialScheduleRef.current : null);
     setDraft(initial.draft);
     setCadence(initial.cadence);
     setCadenceTouched(false);
@@ -304,14 +321,26 @@ export function AutomationFormSheet({
     setErrorText(null);
     setSaving(false);
 
-    if (mode === 'edit' && initialDeviceId) {
-      setSelectedDeviceId(initialDeviceId);
-    } else if (initialDeviceId && onlineTargets.some((item) => item.deviceId === initialDeviceId)) {
-      setSelectedDeviceId(initialDeviceId);
+    if (mode === 'edit' && currentInitialDeviceId) {
+      setSelectedDeviceId(currentInitialDeviceId);
+    } else if (
+      currentInitialDeviceId &&
+      currentOnlineTargets.some((item) => item.deviceId === currentInitialDeviceId)
+    ) {
+      setSelectedDeviceId(currentInitialDeviceId);
     } else {
-      setSelectedDeviceId(onlineTargets[0]?.deviceId ?? initialDeviceId ?? '');
+      setSelectedDeviceId(currentOnlineTargets[0]?.deviceId ?? currentInitialDeviceId ?? '');
     }
-  }, [visible, mode, initialSchedule, initialDeviceId, onlineTargets]);
+    // Intentionally keyed only on `formSessionKey` (which encodes visible + mode + edit target).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [formSessionKey]);
+
+  // Fill an empty computer selection in create mode if a computer comes online after opening.
+  useEffect(() => {
+    if (!visible || mode !== 'create' || selectedDeviceId) return;
+    const fallback = onlineTargets[0]?.deviceId ?? '';
+    if (fallback) setSelectedDeviceId(fallback);
+  }, [visible, mode, selectedDeviceId, onlineTargets]);
 
   const heights = useMemo(
     () =>
@@ -546,6 +575,7 @@ export function AutomationFormSheet({
                 disabled={saving}
                 onSelect={(nextPreset) => {
                   const preset = nextPreset as AutomationCadencePreset;
+                  if (preset === cadence.preset) return;
                   setCadenceTouched(true);
                   setTimePickerOpen(false);
                   setCadence((prev) => ({

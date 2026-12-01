@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteSchedule, RemoteScheduleRun } from '@cindy/maker-shared/schedule-types';
 import AutomationsScreen from '@/scheduler/AutomationsScreen';
+import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
 
 /**
  * Behavioral component tests for `AutomationsScreen`:
@@ -18,6 +19,10 @@ const h = vi.hoisted(() => ({
   alert: vi.fn(),
   invoke: vi.fn(),
   openLink: vi.fn(),
+  subscribe: vi.fn(),
+  unsubscribe: vi.fn(),
+  focused: true,
+  presenceVersion: 1,
   devices: [] as Array<{
     deviceId: string;
     name: string;
@@ -129,7 +134,7 @@ vi.mock('react-native-safe-area-context', async () => {
 });
 
 vi.mock('expo-router', () => ({
-  useIsFocused: () => true,
+  useIsFocused: () => h.focused,
   useRouter: () => ({ back: vi.fn(), replace: vi.fn(), push: h.push }),
 }));
 
@@ -409,8 +414,10 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
   useDeviceLink: () => ({
     invoke: h.invoke,
     openLink: h.openLink,
+    subscribe: h.subscribe,
+    unsubscribe: h.unsubscribe,
     getPresenceAvailability: (id: string) => h.presence.get(id) ?? null,
-    presenceVersion: 1,
+    presenceVersion: h.presenceVersion,
     connectionEpoch: 1,
   }),
 }));
@@ -432,7 +439,12 @@ describe('AutomationsScreen', () => {
     h.alert.mockReset();
     h.invoke.mockReset();
     h.openLink.mockReset().mockResolvedValue({});
+    h.subscribe.mockReset().mockResolvedValue(undefined);
+    h.unsubscribe.mockReset().mockResolvedValue(undefined);
+    h.focused = true;
+    h.presenceVersion = 1;
     h.presence.clear();
+    remoteScheduleEventStore.clearAll();
     h.devices = [
       { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
       { deviceId: 'win-2', name: 'Workstation', platform: 'win32', remoteControlEnabled: true, online: true },
@@ -920,5 +932,264 @@ describe('AutomationsScreen', () => {
     await act(async () => buttons[1]?.onPress?.());
     await flush();
     expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:delete', ['sched-1']);
+  });
+
+  // Basis: AutomationsScreen must hold its own focused `sessions` subscriptions per online
+  // computer and release them on blur/offline/unmount without depending on Home.
+  // Gap: prior tests never asserted subscribe/unsubscribe lifecycle across focus and presence changes.
+  // Minimal failing input: direct mount with two online computers, one goes offline, then screen blurs.
+  // Tier: unit/component (real AutomationsScreen + useAutomationsData + startFocusedTopicSubscription).
+  it('acquires focused sessions subscriptions for online computers and releases them on offline/blur', async () => {
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return [];
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    expect(h.subscribe).toHaveBeenCalledWith(expect.stringMatching(/^automations:mac-1:focus:/), 'mac-1', ['sessions']);
+    expect(h.subscribe).toHaveBeenCalledWith(expect.stringMatching(/^automations:win-2:focus:/), 'win-2', ['sessions']);
+    expect(h.subscribe).toHaveBeenCalledTimes(2);
+
+    // Going offline on win-2 releases only win-2 without churning mac-1.
+    h.presence.set('win-2', false);
+    h.presenceVersion = 2;
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    expect(h.unsubscribe).toHaveBeenCalledWith(expect.stringMatching(/^automations:win-2:focus:/), 'win-2', ['sessions']);
+    expect(h.subscribe).toHaveBeenCalledTimes(2);
+
+    // Blurring the screen releases the remaining mac-1 subscription.
+    h.focused = false;
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    expect(h.unsubscribe).toHaveBeenCalledWith(expect.stringMatching(/^automations:mac-1:focus:/), 'mac-1', ['sessions']);
+  });
+
+  // Basis: background presenceVersion updates on another computer must never reset form input,
+  // selected computer, or saving state while AutomationFormSheet is open.
+  // Gap: prior tests kept presenceVersion constant while editing the form.
+  // Minimal failing input: user types name + selects pc-2 + begins saving, then presenceVersion increments.
+  // Tier: unit/component (real AutomationsScreen + AutomationFormSheet).
+  it('preserves form draft, computer selection, and saving state across background presence updates', async () => {
+    h.devices = [
+      { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
+      { deviceId: 'pc-2', name: 'XD-PC', platform: 'win32', remoteControlEnabled: true, online: true },
+    ];
+    h.presence.set('mac-1', true);
+    h.presence.set('pc-2', true);
+
+    let resolveCreate!: () => void;
+    h.invoke.mockImplementation((_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') return Promise.resolve([]);
+      if (channel === 'maker:schedule:create') {
+        return new Promise((resolve) => {
+          resolveCreate = () => resolve({ id: 'created-stable' });
+        });
+      }
+      return Promise.resolve(null);
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    const createBtn = container.querySelector('[data-testid="automations.headerCreate"]') as HTMLDivElement;
+    await act(async () => createBtn.click());
+    await flush();
+
+    const deviceDropdown = container.querySelector('[data-testid="automations.form.deviceDropdown"]') as HTMLDivElement;
+    await act(async () => deviceDropdown.click());
+    const pcOption = container.querySelector('[data-testid="automations.form.device.pc-2"]') as HTMLDivElement;
+    await act(async () => pcOption.click());
+
+    const nameInput = container.querySelector('[data-testid="automations.form.name"]') as HTMLInputElement;
+    const promptInput = container.querySelector('[data-testid="automations.form.prompt"]') as HTMLInputElement;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(nameInput, 'Keep My Draft');
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+      setter.call(promptInput, 'Run nightly audit');
+      promptInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    // Simulate another peer presence flap while typing -> draft and selected computer must stay intact.
+    h.presence.set('mac-1', false);
+    h.presenceVersion = 2;
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    expect((container.querySelector('[data-testid="automations.form.name"]') as HTMLInputElement).value).toBe('Keep My Draft');
+    expect((container.querySelector('[data-testid="automations.form.prompt"]') as HTMLInputElement).value).toBe('Run nightly audit');
+
+    // Start saving and trigger another presence flip mid-save -> submit must stay disabled (saving: true).
+    const submitBtn = container.querySelector('[data-testid="automations.form.submit"]') as HTMLDivElement;
+    await act(async () => submitBtn.click());
+    await flush();
+    expect(submitBtn.getAttribute('data-disabled')).toBe('true');
+
+    h.presence.set('mac-1', true);
+    h.presenceVersion = 3;
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+    expect(container.querySelector('[data-testid="automations.form.submit"]')?.getAttribute('data-disabled')).toBe('true');
+
+    await act(async () => resolveCreate());
+    await flush();
+    expect(h.invoke).toHaveBeenCalledWith(
+      'pc-2',
+      'maker:schedule:create',
+      [expect.objectContaining({ name: 'Keep My Draft', prompt: 'Run nightly audit' })],
+    );
+  });
+
+  // Basis: when desktop updates a schedule (`updatedAt` advances) and detail reload fails,
+  // mobile must not treat stale cached config as complete or open Edit with stale prompt.
+  // Gap: prior hydration test only tested first-time load with no prior cached version.
+  // Minimal failing input: cached detail at updatedAt=1000, refreshed summary at updatedAt=2000, failing schedule:get.
+  // Tier: unit/component (real AutomationsScreen + useAutomationsData + mergeHydratedSchedule).
+  it('blocks opening edit with stale cached config when desktop updatedAt advanced and detail refresh fails', async () => {
+    h.devices = [
+      { deviceId: 'mac-1', name: 'MacBook', platform: 'darwin', remoteControlEnabled: true, online: true },
+    ];
+    h.presence.set('mac-1', true);
+
+    let listVersion = 1;
+    let failGet = false;
+    h.invoke.mockImplementation(async (_deviceId: string, channel: string) => {
+      if (channel === 'maker:schedule:list') {
+        return [
+          {
+            id: 'sched-1',
+            name: listVersion === 1 ? 'Old Title' : 'New Desktop Title',
+            status: 'active',
+            cronExpr: listVersion === 1 ? '0 9 * * *' : '0 10 * * *',
+            timezone: 'Asia/Shanghai',
+            recurring: true,
+            updatedAt: listVersion === 1 ? 1_000 : 2_000,
+            summaryOnly: true,
+          } satisfies RemoteSchedule,
+        ];
+      }
+      if (channel === 'maker:schedule:get') {
+        if (failGet) throw new Error('network timeout');
+        return {
+          id: 'sched-1',
+          name: 'Old Title',
+          prompt: 'Old cached prompt',
+          status: 'active',
+          cronExpr: '0 9 * * *',
+          timezone: 'Asia/Shanghai',
+          recurring: true,
+          updatedAt: 1_000,
+        } satisfies RemoteSchedule;
+      }
+      if (channel === 'maker:schedule:list-runs') return [];
+      return null;
+    });
+
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    // Open detail once to populate cache at updatedAt=1000.
+    const row = container.querySelector('[data-testid="automations.row.sched-1"]') as HTMLDivElement;
+    await act(async () => row.click());
+    await flush();
+    expect(container.querySelector('[data-testid="automations.detail.prompt"]')?.textContent).toBe('Old cached prompt');
+
+    // Desktop edits schedule -> updatedAt advances to 2000, and schedule:get fails.
+    listVersion = 2;
+    failGet = true;
+    await act(async () => {
+      remoteScheduleEventStore.apply('mac-1', { type: 'changed', scheduleId: 'sched-1' });
+    });
+    // Trigger immediate refresh by toggling focus off and back on.
+    h.focused = false;
+    await act(async () => root.render(<AutomationsScreen />));
+    h.focused = true;
+    await act(async () => root.render(<AutomationsScreen />));
+    await flush();
+
+    // Stale cached prompt must not be shown as current; error notice must appear instead.
+    expect(container.querySelector('[data-testid="automations.detail.prompt"]')).toBeNull();
+    expect(container.querySelector('[data-testid="automations.detail.configError"]')).not.toBeNull();
+
+    // Tapping Edit must attempt fresh schedule:get and alert instead of opening stale config.
+    const editBtn = container.querySelector('[data-testid="automations.detail.edit"]') as HTMLDivElement;
+    await act(async () => editBtn.click());
+    await flush();
+    expect(container.querySelector('[data-testid="automations.formSheet"]')).toBeNull();
+    expect(h.alert).toHaveBeenCalledWith('automations.title', 'automations.detail.loadConfigError');
+  });
+
+  // Basis: a run event arriving on another computer during the selected computer's 800ms
+  // debounce window must not cancel the selected computer's scheduled run-history refresh.
+  // Gap: prior tests did not test cross-device run events while a detail sheet was open.
+  // Minimal failing input: open detail on mac-1, emit run event on mac-1, then emit run event on win-2 after 200ms.
+  // Tier: unit/component (real AutomationsScreen + remoteScheduleEventStore).
+  it('does not let another computer run event cancel the selected computer debounced runs refresh', async () => {
+    vi.useFakeTimers();
+    try {
+      h.invoke.mockImplementation(async (deviceId: string, channel: string) => {
+        if (channel === 'maker:schedule:list') {
+          return deviceId === 'mac-1'
+            ? [
+                {
+                  id: 'sched-a',
+                  name: 'Mac Schedule',
+                  prompt: 'Check PRs',
+                  status: 'active',
+                  cronExpr: '0 9 * * *',
+                  timezone: 'Asia/Shanghai',
+                  recurring: true,
+                  updatedAt: 1_000,
+                } satisfies RemoteSchedule,
+              ]
+            : [];
+        }
+        if (channel === 'maker:schedule:list-runs') return [];
+        return null;
+      });
+
+      await act(async () => root.render(<AutomationsScreen />));
+      await flush();
+
+      const row = container.querySelector('[data-testid="automations.row.sched-a"]') as HTMLDivElement;
+      await act(async () => row.click());
+      await flush();
+
+      const initialRunsCalls = h.invoke.mock.calls.filter(
+        (call) => call[0] === 'mac-1' && call[1] === 'maker:schedule:list-runs',
+      ).length;
+      expect(initialRunsCalls).toBe(1);
+
+      // Computer A emits a run event -> schedules 800ms debounced refresh.
+      await act(async () => {
+        remoteScheduleEventStore.apply('mac-1', { type: 'completed', scheduleId: 'sched-a', runId: 'run-a' });
+      });
+
+      // 200ms later, unrelated computer B emits a run event -> must NOT cancel computer A's timer.
+      await act(async () => {
+        vi.advanceTimersByTime(200);
+      });
+      await act(async () => {
+        remoteScheduleEventStore.apply('win-2', { type: 'completed', scheduleId: 'sched-b', runId: 'run-b' });
+      });
+
+      // Remaining 650ms elapses -> computer A's refresh fires cleanly.
+      await act(async () => {
+        vi.advanceTimersByTime(650);
+      });
+      await flush();
+
+      const finalRunsCalls = h.invoke.mock.calls.filter(
+        (call) => call[0] === 'mac-1' && call[1] === 'maker:schedule:list-runs',
+      ).length;
+      expect(finalRunsCalls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
