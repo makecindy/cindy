@@ -22,6 +22,7 @@ import type { HostConfig, HostSnapshot } from './types.js';
 
 export interface ConnectionPoolDeps {
   logger: RemoteHostDeps['logger'];
+  enableSystemOpenSsh?: boolean;
   /**
    * Path to the maker-owned known-hosts store (JSON) used for host key TOFU.
    * A FileHostKeyStore is built from it and shared across all hosts. When
@@ -148,6 +149,7 @@ export class ConnectionPool {
   private register(cfg: HostConfig): RemoteHost {
     const host = new RemoteHost(cfg, {
       logger: this.deps.logger,
+      enableSystemOpenSsh: this.deps.enableSystemOpenSsh,
       hostKeys: this.hostKeys,
       formatHostKeyError: this.deps.formatHostKeyError,
       formatAgentUnavailableError: this.deps.formatAgentUnavailableError,

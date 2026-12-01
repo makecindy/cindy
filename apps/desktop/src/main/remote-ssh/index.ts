@@ -332,6 +332,7 @@ function getPool(): ConnectionPool {
   if (!pool) {
     pool = new ConnectionPool({
       logger: poolLogger,
+      enableSystemOpenSsh: process.platform === 'darwin',
       hostKeys: getSharedHostKeyStore(),
       formatHostKeyError,
       formatAgentUnavailableError,
@@ -1771,6 +1772,7 @@ export function registerRemoteSshIpc(): void {
     createTunnelHost: (cfg) =>
       new RemoteHost(cfg, {
         logger: poolLogger,
+        enableSystemOpenSsh: process.platform === 'darwin',
         hostKeys: getSharedHostKeyStore(),
         formatHostKeyError,
         formatAgentUnavailableError,
