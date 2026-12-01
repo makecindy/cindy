@@ -1,3 +1,4 @@
+import automations from './automations.json';
 import mcpApps from './mcpApps.json';
 import plugins from './plugins.json';
 import taskTags from './taskTags.json';
@@ -45,6 +46,7 @@ export default {
   groupChat,
   home,
   interaction,
+  automations,
   message,
   models,
   providerShare,
