@@ -1,4 +1,4 @@
-import { syncNewMakerDraftCache, getGroupAssistantPluginSelection, getSelectedNewMakerRoute, GroupCindyRemoteEngineError } from '../../maker-host/newMakerDefaultsCache.js';
+import { syncNewMakerDraftCache, getSelectedNewMakerModelGroup, getGroupAssistantPluginSelection, getSelectedNewMakerRoute, GroupCindyRemoteEngineError } from '../../maker-host/newMakerDefaultsCache.js';
 import { admitPluginEngineSwitchTarget } from '../pluginEngineSessionAdmission.js';
 import { resolveSessionExecutionSelection, SessionModelUnavailableError, type SessionModelSelection } from '../sessionExecutionSelection.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines.js';
@@ -331,6 +331,8 @@ function botTaskDispatchHarness(
     isBotGroupInTaskClientId,
     getSelfDeviceId: () => 'self-device',
     tagDirectSessionModelGroupInput: asyncNoop,
+    getSelectedNewMakerModelGroup,
+    refreshAutoModelGroupRoutes: asyncNoop,
   };
   Object.assign(stubs, overrides);
   const scope = new Proxy(stubs, {
@@ -640,6 +642,50 @@ describe('external handoff to hidden group lanes', () => {
     expect(await ordinary.sendToSessionInternal({ ...input, groupAssistantTask: true }))
       .toMatchObject({ ok: true, agentKind: 'acp', wakeKind: 'queued' });
     expect(ordinary.scope.enqueueSendToSessionMessage).toHaveBeenCalledTimes(2);
+  });
+
+  // 群 Cindy 首轮曾绕过新任务的 OpenAI 路由直投 Infra。旧用例只覆盖具体模型；
+  // 2026-12-01 实机：草稿记有分享位置，路由没有可用成员时曾改投本机首个模型。tier: unit。
+  it.each(['selected', 'unselected', 'disabled', 'unavailable-share'] as const)('opens a group task with a %s route before announcing it', async mode => {
+    const owner = { dataOwnerId: 'user', ownerGeneration: 1 };
+    const route = { harness: 'codex', providerId: 'infra', model: 'infra/gpt', effort: '', fastMode: false,
+      ...(mode === 'unavailable-share' ? { agentDeviceId: 'share:fixture' } : {}),
+    };
+    syncNewMakerDraftCache({ ownerStamp: owner, selectedRoute: route, selectedModelGroup: mode === 'unselected' ? undefined : { type: 'route', id: 'openai' },
+      lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user:1', false);
+    const events: string[] = [];
+    const openSession = vi.fn(async () => ({ row: { id: 'created' } }));
+    const h = botTaskDispatchHarness({}, {}, {
+      captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user:1',
+      getSelectedNewMakerRoute, getGroupAssistantPluginSelection, getSelectedNewMakerModelGroup,
+      SessionModelUnavailableError, log: { warn: vi.fn() },
+      inspectAppDefaultModel: async () => ({ available: [{ route: { ...route, providerId: 'outside', model: 'unrelated' } }] }),
+      modelGroupSessionStart: {
+        prepare: async (id: string) => mode === 'unavailable-share' ? { token: 'pick' } : mode === 'disabled' ? { token: 'pick', unavailable: { outcome: 'unavailable',
+          trace: [{ providerId: 'infra', model: 'infra/gpt', agentKind: 'codex', why: 'off' }] } } : id === 'openai' ? { token: 'pick', route: { agentKind: 'codex', model: 'gpt',
+          providerId: 'shared', agentDeviceId: 'share:chris' } } : null,
+        attach: (id: string, token: string) => events.push(id + '/' + token),
+      }, openSession, getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }), permissionModeOrAsk,
+      markGroupCindyTask: vi.fn(), broadcastSessionCreated: () => events.push('visible'),
+    });
+    const opened = await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null });
+    if (mode === 'disabled' || mode === 'unavailable-share') {
+      expect(opened).toMatchObject({ ok: false, errorCode: 'MODEL_UNAVAILABLE' });
+      expect(openSession).not.toHaveBeenCalled();
+      return;
+    }
+    expect(opened).toMatchObject({ ok: true });
+    if (mode === 'unselected') {
+      expect(openSession).toHaveBeenCalledWith(expect.objectContaining({ body: expect.objectContaining({
+        model: route.model, providerId: route.providerId,
+      }) }));
+      expect(events).toEqual(['visible']);
+      return;
+    }
+    expect(openSession).toHaveBeenCalledWith(expect.objectContaining({ body: expect.objectContaining({
+      model: 'gpt', providerId: 'shared', agentDeviceId: 'share:chris', permissionMode: 'ask',
+    }) }));
+    expect(events).toEqual(['created/pick', 'visible']);
   });
 
   // #12496, unit: run the registered group opener and sender up to their DB and queue ports.

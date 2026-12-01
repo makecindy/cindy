@@ -935,6 +935,7 @@ import {
   getWorkerDefaultsFromNewMaker,
   getWorkerCreationSelection,
   getSelectedNewMakerRoute,
+  getSelectedNewMakerModelGroup,
   getGroupAssistantPluginSelection,
   GroupCindyRemoteEngineError,
   getWorkerPermissionModeFromCreationPrefs,
@@ -15045,8 +15046,41 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             permissionMode: permissionModeOrAsk(getRemoteNewMakerDefaults(pickEngineKind).permissionMode),
           } });
         };
+        const draftSource = pluginSelection ?? route;
+        const group = getSelectedNewMakerModelGroup(ownerScope);
+        if (group && !group.deviceId) {
+          await refreshAutoModelGroupRoutes({ waitRemote: true });
+          assertOwner();
+        }
+        const prepared = group && !group.deviceId ? await modelGroupSessionStart.prepare(group.id, {
+          keptModelName: draftSource?.model ?? '',
+          context: { effort: draftSource?.effort || undefined, fastMode: route?.fastMode || undefined },
+        }) : null;
+        assertOwner();
         const { row } = await (async () => {
-          if (remoteEngine || (!pluginSelection && route?.agentDeviceId)) return openAvailableModel('remote-engine');
+          const picked = prepared?.route;
+          if (group && !group.deviceId && !picked) {
+            // A saved share is a possible source of the route. It must not trigger the
+            // unrelated local-model fallback when every candidate in that route is unavailable.
+            log.warn('group-cindy: selected model route unavailable', {
+              reasons: [...new Set(prepared?.unavailable?.trace.map(entry => entry.why) ?? [])],
+            });
+            throw new SessionModelUnavailableError('MODEL_UNAVAILABLE');
+          }
+          if (picked) {
+            const engine = picked.agentKind === 'cc' ? 'claude-code' : picked.agentKind;
+            const tuning = engine === 'acp'
+              ? (picked.agentDeviceId
+                ? await agentSwitchDeps.admitRemotePluginEngineTarget!(picked.agentDeviceId, picked)
+                : admitPluginEngineSwitchTarget(picked, listPluginEngineViews()))
+              : { effort: picked.effort, permissionMode: permissionModeOrAsk(getRemoteNewMakerDefaults(engine).permissionMode) };
+            return openSession({ assertCurrent: assertOwner, body: {
+              title, projectDir, workspaceKind: projectDir ? 'project' : 'dialogue', workingDir: projectDir ?? undefined,
+              agentKind: picked.agentKind, providerId: picked.providerId, model: picked.model, agentDeviceId: picked.agentDeviceId,
+              effort: tuning.effort, fastMode: picked.fastMode, permissionMode: tuning.permissionMode,
+            } });
+          }
+          if (group?.deviceId || remoteEngine || (!pluginSelection && route?.agentDeviceId)) return openAvailableModel('remote-engine');
           try {
             if (pluginSelection) {
               const { model, effort, permissionMode } = admitPluginEngineSwitchTarget(pluginSelection, listPluginEngineViews());
@@ -15066,7 +15100,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             return openAvailableModel(pluginSelection?.model ?? route?.model ?? 'no-selection');
           }
         })();
-        // Before its first turn starts, so the task starts with the 群协作 Skill.
+        assertOwner();
+        // Bind before announcing the task so its first input can switch sources on failure.
+        if (prepared) modelGroupSessionStart.attach(row.id, prepared.token);
         markGroupCindyTask(row.id);
         broadcastSessionCreated(row.id);
         return { ok: true as const, sessionId: row.id, created: true, ...(modelFallback ? { modelFallback } : {}) };

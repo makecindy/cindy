@@ -59,6 +59,7 @@ export interface ModelGroupStartRoute {
 export interface ModelGroupStartPrepared {
   /** 模式里都用不了时没有：入口沿用存下的具体模型(说明里写明沿用了它)。 */
   route?: ModelGroupStartRoute;
+  unavailable?: Exclude<ModelGroupResolveResult, { outcome: 'routed' }>;
   token: string;
 }
 
@@ -89,13 +90,13 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
      * `localOnly`：只在本机的来源里选(只在本机运行的自动化)。
      * `sshHostId`：SSH 远程主机 id，仅允许目标 SSH 主机可运行的来源。
      */
-    async prepare(groupId: string, options: { keptModelName: string; scheduled?: boolean; localOnly?: boolean; sshHostId?: string }): Promise<ModelGroupStartPrepared | null> {
+    async prepare(groupId: string, options: { keptModelName: string; context?: ModelGroupResolveRequest['context']; scheduled?: boolean; localOnly?: boolean; sshHostId?: string }): Promise<ModelGroupStartPrepared | null> {
       const selection: ModelGroupSelection = { type: 'route', id: groupId };
       let result: ModelGroupResolveResult;
       try {
         result = await ports.resolve({
           selection,
-          ...(options.scheduled ? { context: { scheduled: true } } : {}),
+          ...(options.context || options.scheduled ? { context: { ...options.context, ...(options.scheduled ? { scheduled: true } : {}) } } : {}),
           ...(options.localOnly ? { location: { agentDeviceId: null } } : {}),
           ...(options.sshHostId ? { sshHostId: options.sshHostId } : {}),
         });
@@ -109,7 +110,7 @@ export function createModelGroupSessionStart(ports: ModelGroupSessionStartPorts)
       prune(prepared);
       const token = ports.createToken();
       prepared.set(token, { selection, result, keptModelName: options.keptModelName, at: ports.now() });
-      if (result.outcome !== 'routed') return { token };
+      if (result.outcome !== 'routed') return { token, unavailable: result };
       const { route } = result;
       return {
         route: {
