@@ -34,7 +34,7 @@ export function isSecondaryWindow(): boolean {
   return readSearchParam('secondaryWindow') === '1';
 }
 
-/** 启动 URL 带有 `?spare=1` 时表示该窗口最初作为后台预热 spare 创建。 */
+/** 启动 URL 带有 `?spare=1` 时表示该窗口仍在后台待命。 */
 export function isPrewarmedSecondaryWindowQuery(): boolean {
   return isSecondaryWindow() && readSearchParam('spare') === '1';
 }
@@ -65,6 +65,16 @@ export function getSecondaryWindowAssignment(): SecondaryWindowAssignment | null
 
 /** 接收 main 对预热 spare 的任务指派，唤醒离开待命态并武装一次性右侧栏认领权。 */
 export function applySecondaryWindowAssignment(assignment: SecondaryWindowAssignment): void {
+  // Enter the same reload path as a cold task window. Keep the hash route and
+  // React Router history state intact, including reloads before the first navigation.
+  const url = new URL(window.location.href);
+  url.searchParams.delete('spare');
+  url.searchParams.set('bootSession', assignment.sessionId);
+  if (assignment.deviceId) url.searchParams.set('bootDevice', assignment.deviceId);
+  else url.searchParams.delete('bootDevice');
+  if (assignment.messageClientId) url.searchParams.set('bootMessage', assignment.messageClientId);
+  else url.searchParams.delete('bootMessage');
+  window.history.replaceState(window.history.state, '', url);
   activeAssignment = assignment;
   initialRightSidebarClaimArmed = true;
   notifyAssignmentSubscribers();

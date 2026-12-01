@@ -459,16 +459,17 @@ export function MainLayout() {
       if (!sessionId || !rsbWindow.loaded || rsbDetached) return;
       const pendingReveal = pendingRevealSessionIdsRef.current.delete(sessionId);
       const hasInitialCollapsed = typeof opts.initialCollapsed === 'boolean';
-      const nextCollapsed = pendingReveal
-        ? false
-        : hasInitialCollapsed
+      if (pendingReveal) {
+        setIsRightSidebarCollapsed(false);
+        writeCollapsedFor(sessionId, false);
+      } else {
+        const nextCollapsed = hasInitialCollapsed
           ? opts.initialCollapsed === true
           : readCollapsedFor(sessionId);
-      setIsRightSidebarCollapsed(nextCollapsed);
-      if (pendingReveal) {
-        writeCollapsedFor(sessionId, false);
-      } else if (hasInitialCollapsed && opts.writeInitialCollapsedRecord === true) {
-        writeCollapsedFor(sessionId, nextCollapsed);
+        setIsRightSidebarCollapsed(nextCollapsed);
+        if (hasInitialCollapsed && opts.writeInitialCollapsedRecord === true) {
+          writeCollapsedFor(sessionId, nextCollapsed);
+        }
       }
 
       // 「在新窗口打开」首次落地 canonical session 时一次性认领该任务的右侧栏：
