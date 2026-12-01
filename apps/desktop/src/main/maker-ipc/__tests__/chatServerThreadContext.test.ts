@@ -43,6 +43,8 @@ vi.mock('ws', async () => {
   return { default: class extends EventEmitter { static OPEN = 1; readyState = 0; send = vi.fn(); close() { this.emit('close'); } } };
 });
 import { withChatServer } from '../chatServer.js';
+import { settleUndispatchedBotGroupTurn } from '../botGroupRuntimeFailure.js';
+import { ACP_IMAGE_PROMPT_TOO_LARGE } from '@cindy/maker-core';
 import type { BotGroupChatService, BotGroupChatServiceDeps } from '../botGroupChatService.js';
 import { buildBotGroupQuoteCard, buildBotGroupThreadShareCard } from '../../../shared/botGroupChat.js';
 
@@ -908,6 +910,34 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     trigger(quoted);
     await vi.advanceTimersByTimeAsync(2000);
     expect(inputs('nova')[2].attachments?.map(a => a.id)).toEqual([pictures[0].content[1].mediaId]);
+  });
+
+  // #14372 (unit): settle the exact queued input and inspect the next ordinary group dispatch.
+  it.each([true, false])('recovers only from a confirmed history image rejection (budget=%s)', async budget => {
+    const count = budget ? 41 : 1;
+    post('old pictures', { media: Array.from({ length: count }, (_, i) => `old-${i}.png`) });
+    const request = post('@Nova first', { mentions: [bots[0].id] });
+    const [execution] = trigger(request);
+    await vi.advanceTimersByTimeAsync(2000);
+    const first = inputs('nova')[0];
+    expect(first.attachments).toHaveLength(Math.min(count, 40));
+    const error = budget ? `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}` : 'peer-exited';
+    expect(await settleUndispatchedBotGroupTurn(service, first.targetSessionId, first.clientId!, 'failed', error)).toBe(true);
+    expect(execution.status).toBe('failed');
+    expect(await settleUndispatchedBotGroupTurn(service, first.targetSessionId, first.clientId!, 'failed', error)).toBe(false);
+    trigger(request);
+    await vi.advanceTimersByTimeAsync(2000);
+    const retry = inputs('nova')[1];
+    expect(retry.attachments).toEqual(first.attachments);
+    await settleUndispatchedBotGroupTurn(service, retry.targetSessionId, retry.clientId!, 'failed', error);
+    expect(fixture.workspaces.get(roomId) ?? {}).not.toHaveProperty('attachmentAfter');
+    trigger(post('@Nova hello', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs('nova')[2].attachments).toHaveLength(budget ? 0 : 1);
+    await settle('nova', 'hello');
+    trigger(post('@Nova again', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs('nova')[3].attachments).toEqual([]);
   });
 
   // #13589 (unit): a failed history file used to be retried on every unrelated request.

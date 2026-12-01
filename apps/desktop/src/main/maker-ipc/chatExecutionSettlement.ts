@@ -304,6 +304,7 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
         if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
         const action = pending.cancelled ? 'cancel' : pending.terminal.outcome === 'error' ? 'fail' : 'complete';
         await settleRun(run, action, pending);
+        if (!current() || running.get(run.execution.id) !== run || run.settlement !== pending) return;
         run.lifecycle.markSettled();
         if (pending.cancelled || pending.terminal.outcome === 'error') textProgress.delete(run.sessionId);
         else if (run.textProgress) {
@@ -313,14 +314,20 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
           });
           else textProgress.delete(run.sessionId);
         }
-        if (!pending.cancelled && pending.terminal.outcome !== 'error' && run.attachmentAfter !== undefined) {
+        const rejectedBatch = action === 'fail' && pending.terminal.undispatched && pending.terminal.imageBudgetRejected
+          ? run.historyImageBatch : undefined;
+        if (rejectedBatch || (action === 'complete' && run.attachmentAfter !== undefined)) {
           // Remember the attachment window examined by this settled lane. This is local progress,
           // not server authority, and cannot cross an authorization or Thread lane.
           try {
             const settings = workspaces().read(run.execution.conversation_id) ?? { projectDir: null, plans: {} };
             const previous = settings.attachmentAfter?.[run.sessionId] ?? '0';
-            if (BigInt(run.attachmentAfter) > BigInt(previous)) {
+            if (rejectedBatch) {
+              settings.rejectedHistory = { ...settings.rejectedHistory, [run.sessionId]: rejectedBatch };
+              workspaces().save(run.execution.conversation_id, settings);
+            } else if (run.attachmentAfter !== undefined && BigInt(run.attachmentAfter) > BigInt(previous)) {
               settings.attachmentAfter = { ...settings.attachmentAfter, [run.sessionId]: run.attachmentAfter };
+              if (settings.rejectedHistory) delete settings.rejectedHistory[run.sessionId];
               workspaces().save(run.execution.conversation_id, settings);
             }
           } catch (error) {
