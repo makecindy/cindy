@@ -14,6 +14,37 @@ async function responseText(transform: NodeJS.ReadWriteStream, text: string) {
 }
 
 describe('request-owned Responses compatibility', () => {
+  // #14563 review, unit: lowering must retain logical conflict guards. Exercise the
+  // production response pipeline with minimal inline catalogs and no-conflict controls.
+  it.each(['application/json', 'text/event-stream'])('preserves logical conflicts during response repair (%s)', async contentType => {
+    const parameters = { type: 'object', properties: {} };
+    for (const conflict of [false, true]) {
+      const adapter = createCodexResponsesCompatibilityAdapter();
+      adapter.adaptRequest({ input: [{ type: 'additional_tools', tools: [
+        { type: 'custom', name: 'exec' },
+        { type: 'function', name: 'foo', parameters },
+        ...(conflict ? [
+          { type: 'namespace', name: 'mcp', tools: [{ type: 'custom', name: 'apply_patch' }] },
+          { type: 'namespace', name: 'foo', tools: [{ type: 'function', name: 'foo', parameters }] },
+        ] : []),
+      ] }] }, 12, undefined, true);
+      const output = [
+        { type: 'function_call', name: 'apply_patch', call_id: 'patch', arguments: '{"input":"patch"}' },
+        { type: 'function_call', name: 'foo', namespace: 'foo', call_id: 'foo', arguments: '{}' },
+      ];
+      const sse = contentType === 'text/event-stream';
+      const wire = sse ? `data: ${JSON.stringify({ type: 'response.completed', response: { output } })}\n\n` : JSON.stringify({ output });
+      const text = await responseText(adapter.createResponseTransform(12, { contentType, contentEncoding: '' })!, wire);
+      const parsed = JSON.parse(sse ? text.trim().slice(6) : text);
+      const restored = (sse ? parsed.response : parsed).output;
+      if (conflict) expect(restored).toEqual(output);
+      else {
+        expect(restored[0]).toMatchObject({ type: 'custom_tool_call', name: 'exec' });
+        expect(restored[1]).toEqual({ type: 'function_call', name: 'foo', call_id: 'foo', arguments: '{}' });
+      }
+    }
+  });
+
   // #10085, unit: the production adapter must preserve two distinct tool identities whose
   // flat spellings collide. Existing round trips only cover non-colliding catalogs.
   it.each(['application/json', 'text/event-stream'])('round-trips colliding collaboration tools (%s)', async contentType => {

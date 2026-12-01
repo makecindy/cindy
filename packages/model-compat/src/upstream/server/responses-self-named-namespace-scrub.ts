@@ -62,21 +62,25 @@ export function collectSelfNamedNamespaceScrubAuthorization(
   body: unknown,
   authorizedBareCustomToolNames: ReadonlySet<string>,
   authorizedBareFunctionToolNames: ReadonlySet<string>,
+  originalBody?: unknown,
 ): SelfNamedNamespaceScrubAuthorization {
   const bareCustomNames = new Set<string>();
   const bareFunctionNames = new Set<string>();
   const sameNameNamespacedCustomNames = new Set<string>();
   const sameNameNamespacedFunctionNames = new Set<string>();
-  if (isPlainObject(body)) {
+  // Lowered catalogs authorize wire spellings; original catalogs retain genuine
+  // same-name namespace collisions that must never be scrubbed into bare calls.
+  for (const catalog of [body, originalBody]) {
+    if (!isPlainObject(catalog)) continue;
     collectBareToolSpecs(
       bareCustomNames,
       bareFunctionNames,
       sameNameNamespacedCustomNames,
       sameNameNamespacedFunctionNames,
-      body.tools,
+      catalog.tools,
     );
-    if (Array.isArray(body.input)) {
-      for (const item of body.input) {
+    if (Array.isArray(catalog.input)) {
+      for (const item of catalog.input) {
         if (
           isPlainObject(item)
           && (item.type === "additional_tools" || item.type === "tool_search_output")

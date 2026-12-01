@@ -60,7 +60,8 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
     ? rewriteRoutedToolSearchForUpstream(custom.body)
     : { body: custom.body, names: new Set<string>() };
   const schemas = policy.repairFunctionArguments ? collectFunctionCallRepairSchemas(body) : new Map();
-  const declared = collectDeclaredWireToolNames(namespace.body);
+  // Logical names remain conflict guards even after allocating distinct wire names.
+  const declared = new Set([...collectDeclaredWireToolNames(body), ...collectDeclaredWireToolNames(namespace.body)]);
   const functionWireNames = new Set<string>();
   for (const schema of schemas.values()) {
     if (!schema.namespace) functionWireNames.add(schema.name);
@@ -68,7 +69,7 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
       if (identity.namespace === schema.namespace && identity.name === schema.name) functionWireNames.add(wireName);
     }
   }
-  const scrubAuthorization = collectSelfNamedNamespaceScrubAuthorization(namespace.body, new Set([...custom.names, ...custom.repairNames]), functionWireNames);
+  const scrubAuthorization = collectSelfNamedNamespaceScrubAuthorization(namespace.body, new Set([...custom.names, ...custom.repairNames]), functionWireNames, body);
   const restoreNamespace = (text: string) => restoreRoutedNamespaceCallsInJson(text, namespace.aliases);
   return {
     body: policy.namespaceTools === 'functions' ? stripCanonicalOnlyToolFields(search.body, false) : search.body,
