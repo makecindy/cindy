@@ -324,6 +324,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
               ),
               log: { warn: () => log.warn('Feishu group context request failed') },
               contextFailureDetail: () => 'The platform request failed.',
+              historyMediaToolsAvailable: false,
             },
             companionBotId: () => readPersonalChannelChoice('feishu', ports.ownerRoot).companionBotId,
           });

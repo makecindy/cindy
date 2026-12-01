@@ -19,10 +19,12 @@ import {
   GROUP_CONTEXT_CURSOR_RETENTION_MS,
   GROUP_WINDOW_ENTRY_TEXT_MAX_BYTES,
   assembleGroupWindowContext,
+  DEFAULT_GROUP_WINDOW_RETENTION,
   getGroupWindowNamespaceStats,
   recordGroupWindowEntry,
   sweepExpiredGroupWindowCursors,
 } from '../groupWindowCore';
+import { createChannelGroupWindow } from '../channelGroupWindow';
 import { searchGroupHistory, getGroupHistoryImages } from '../groupHistorySearch';
 import { receivedHistoryScope, recordReceivedImageMessage } from '../receivedImageHistory';
 
@@ -241,23 +243,28 @@ describe('group window storage guardrails', () => {
   // MCP bridge. Tier: unit with in-memory SQLite.
   it('does not advertise desktop image history tools when the host has no tool bridge', async () => {
     installGroupHistoryMigrations();
-    await recordGroupWindowEntry({
-      ...LANE,
+    const window = createChannelGroupWindow({
+      providerPrefix: 'telegram-host-test',
+      retention: { ...DEFAULT_GROUP_WINDOW_RETENTION },
+      log: { info: vi.fn(), warn: vi.fn() } as never,
+    });
+    await window.record({
+      botId: 'bot',
+      chatId: LANE.chatId,
+      threadId: LANE.threadId,
       messageId: 'image-history',
       author: { name: 'sender' },
       text: '图片上下文',
       imageRefs: [{ fileId: 'photo-id', name: 'photo.png', mimeType: 'image/png' }],
       sentAt: Date.now(),
     });
-
-    const assemble = (historyMediaToolsAvailable: boolean) => assembleGroupWindowContext({
-      ...LANE,
-      cursors: new Map(),
-      cursorKey: `host-image-tools-${historyMediaToolsAvailable}`,
-      triggerMessageId: null,
+    const assemble = (historyMediaToolsAvailable: boolean) => window.buildContextPrefix({
+      botId: 'bot',
+      chatId: LANE.chatId,
+      threadId: LANE.threadId,
+      cursorScope: `host-image-tools-${historyMediaToolsAvailable}`,
+      triggerMessageId: 'none',
       historyMediaToolsAvailable,
-      neutralize: value => value,
-      log: { info: vi.fn(), warn: vi.fn() } as never,
     });
 
     await expect(assemble(false)).resolves.toMatchObject({

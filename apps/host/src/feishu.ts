@@ -6,6 +6,7 @@ import { createSerializedConnectionLifecycle } from '../../desktop/src/main/im/c
 import { imChatMembersAllowed } from '../../desktop/src/main/im/shared/chatSettingsStore.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
+import { isFeishuAppId } from '../../desktop/src/shared/feishuAppId.js';
 import type { createCredentialStore } from './credentials/store.mjs';
 
 type Feishu = ReturnType<typeof createPersonalFeishuTransport>;
@@ -26,8 +27,6 @@ export interface HostFeishuPorts {
   createIm?: typeof createPersonalFeishuTransport;
 }
 
-const safeAppId = (value: unknown): value is string =>
-  typeof value === 'string' && /^cli_[0-9a-fA-F]{16}$/.test(value);
 const storedAppId = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
 const safeOwnerOpenId = (value: unknown): value is string =>
@@ -126,7 +125,7 @@ export function createHostFeishu(ports: HostFeishuPorts) {
         switch (input.action) {
           case 'connect': {
             const { appId, appSecret, service, ownerOpenId } = input;
-            if (!safeAppId(appId) || typeof appSecret !== 'string' || !appSecret || appSecret.length > 512 ||
+            if (!isFeishuAppId(appId) || typeof appSecret !== 'string' || !appSecret || appSecret.length > 512 ||
                 /[\u0000-\u001f\u007f]/.test(appSecret) || (service !== 'feishu' && service !== 'lark') ||
                 (ownerOpenId !== undefined && !safeOwnerOpenId(ownerOpenId))) {
               throwIpcError('INVALID_PARAMS', 'Invalid Feishu credentials');

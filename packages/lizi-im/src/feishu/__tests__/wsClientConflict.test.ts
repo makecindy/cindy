@@ -178,9 +178,11 @@ describe('Feishu WebSocket conflict handling', () => {
       client.options.onError?.(new Error(
         outcome === 'auth' ? 'pullConnectConfig failed: code=514, msg=invalid credentials'
           : outcome === 'system-busy' ? 'pullConnectConfig failed: code=1, msg=system busy'
-            : outcome === 'forbidden' ? 'pullConnectConfig failed: status=403'
+            : outcome === 'forbidden' ? 'pullConnectConfig failed: code=403, msg=forbidden'
               : 'WebSocket reconnect exhausted after 3 attempts'));
-      if (!['auth'].includes(outcome)) client.options.onError?.(new Error('socket closed'));
+      // A later socket error is itself retryable. Keep platform error cases
+      // isolated so this signal cannot hide a missing code=403 retry.
+      if (outcome === 'recover' || outcome === 'stop') client.options.onError?.(new Error('socket closed'));
       await connecting;
       if (outcome === 'stop') await wsClient.stop({ announceOffline: false });
       await vi.advanceTimersByTimeAsync(2_000);

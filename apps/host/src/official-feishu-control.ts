@@ -1,6 +1,7 @@
 import type { HookControlManager } from '../../desktop/src/main/hook-control/manager.js';
 import type { ProviderHookView } from '../../desktop/src/shared/hookControlIpc.js';
-import { FEISHU_APP_ID_RE, parseFeishuConnectUrl } from '../../desktop/src/main/hook-control/feishuDeepLink.js';
+import { parseFeishuConnectUrl } from '../../desktop/src/main/hook-control/feishuDeepLink.js';
+import { isFeishuAppId } from '../../desktop/src/shared/feishuAppId.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import type { HookIdentityRejection } from '../../desktop/src/main/hook-control/transport.js';
 
@@ -130,7 +131,7 @@ export function createHostOfficialFeishuControl({ manager, assertCurrent, isList
   }
 
   async function connect(appId: unknown) {
-    if (typeof appId !== 'string' || !FEISHU_APP_ID_RE.test(appId)) throwIpcError('INVALID_PARAMS', 'Invalid Feishu app ID');
+    if (!isFeishuAppId(appId)) throwIpcError('INVALID_PARAMS', 'Invalid Feishu app ID');
     if (!getUrl()) throwIpcError('HOOK_ENDPOINT_UNAVAILABLE', 'Official Feishu hook endpoint is not configured for this region');
     if (attempt || busy) throwIpcError('PRECONDITION_FAILED', 'Official Feishu unavailable or busy');
     busy = true;

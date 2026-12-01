@@ -8,7 +8,7 @@
 
 - 一台可运行候选 Host 包的 Linux 测试设备、一个独立的 Cindy 测试账号、一台同账号的开发桌面和按需使用的 iOS 模拟器。先记录区域、Host 与桌面设备身份、候选包版本，以及六个渠道的初始状态和已有绑定。
 - 一个非主力 Telegram 测试账号和数字 ID，一只专用 BotFather 测试机器人及其用户名。该账号不能已有本轮官方 Telegram 绑定。
-- 国内飞书和国际 Lark 各一个测试自建应用、App ID、非主力测试成员和测试群。应用管理员需开启机器人能力、长连接事件和收发权限，并把测试成员加入可用范围。事件订阅需包含 `im.message.receive_v1`，卡片回调需包含 `card.action.trigger`，并授予私聊和群 @ 消息读取、发送消息、资源下载、群信息等权限。创建并发布版本后才能测试。一个应用只在一处启用，切换时先停止原 Host 服务。
+- 国内飞书和国际 Lark 各一个测试自建应用、App ID、两个非主力测试成员和一个测试群。应用管理员需开启机器人能力、长连接事件和收发权限。事件订阅需包含 `im.message.receive_v1`，卡片回调需包含 `card.action.trigger`，并授予私聊和群 @ 消息读取、发送消息、资源下载、群信息等权限。完成配置并发布版本后测试收发。一个应用只在一处启用，切换时先停止原端。
 - 一个测试组织内同时可用的组织应用和 Cindy 商店应用，两个 App ID，以及可操作这两个应用的测试成员。它们用于官方飞书／Lark 的并存、选机和逐条解绑。
 - 一个专用个人 Discord 测试机器人、一个未关联官方 Cindy 应用的测试用户 A、另一个测试用户 B、一个测试服务器、两个文字频道和一个文字线程。个人机器人用 `bot` scope 邀请，并授予查看频道、发送消息、在话题中发消息、添加反应、附加文件和嵌入链接权限。私聊测试用户和机器人必须在同一个服务器。开启开发者模式复制用户 ID。个人机器人在两个频道都应有查看、发消息和读历史权限，验收时只放行其中一个频道。测试成员还需能把官方应用添加到该服务器。
 - 供个人 Discord 使用的隔离 HTTP(S) CONNECT 代理。Host 先读运行服务的 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`
@@ -31,7 +31,7 @@ Bot Token、App Secret、代理口令、Cindy 登录凭据、授权链接、关�
 1. 在 Host 执行 `cindy-host telegram list`，确认未配置。确认 CLI 与服务使用同一个 `CINDY_HOST_DATA_DIR` 和 `CINDY_HOST_REGION`，测试机器人没有 webhook，也没有在其他电脑启用。使用隐藏输入把 BotFather Token 通过 stdin 传给 `cindy-host telegram connect <测试用户数字 ID>`，命令参数只放数字 ID。
 2. 测试用户先向机器人发送 `/start`，再发一条带唯一标记的私聊，确认 Host 创建一个 Telegram 来源任务并回复一次。桌面读取同一任务和消息，关闭桌面与模拟器后再发一条，确认 Host 继续回复。国内区 Host 访问 `api.telegram.org` 可能需要隔离出站代理。
 3. 重启 Host，确认 `telegram list` 仍为已配置并能继续原对话。用测试 Token 做本机输出和日志金丝雀审计，只反馈命中数，预期为 0。
-4. 在开发桌面连接同一测试机器人，用「我的其他设备」执行让位，确认云端变为离线且轮询停止。再执行 `cindy-host telegram online` 恢复。若测试双端冲突，确认主动下线一端后另一端恢复。
+4. 用开发桌面的「我的其他设备」让云端机器人下线，确认 `cindy-host telegram list` 显示离线后再在桌面连接同一机器人。确认桌面能回复后，先断开桌面连接，再执行 `cindy-host telegram online` 恢复云端。
 5. 执行 `cindy-host telegram remove`，确认机器人停止响应，重启后仍未配置。
 
 若 `getWebhookInfo` 发现测试机器人仍有 webhook，先停掉其它接收端，再由授权人用隐藏输入清除。不要把令牌放进命令参数、shell 历史或聊天：
@@ -58,10 +58,10 @@ unset telegram_bot_token
 
 对应验收文档：[个人飞书／Lark 验收](feishu-personal-acceptance.md)。
 
-1. 对飞书和 Lark 分别执行 `cindy-host feishu list`，确认未配置。应用管理员通过开放平台通讯录用户查询或事件调试工具，以测试成员邮箱或 union_id 获取该应用租户内的 `open_id`，只在终端使用，不贴入聊天。使用隐藏输入将 App Secret 通过 stdin 传给 `cindy-host feishu connect feishu <App ID> --owner-open-id <测试成员 open_id>` 或 `cindy-host feishu connect lark <App ID> --owner-open-id <测试成员 open_id>`。若无法取得 open_id，可省略该参数，但应用可用范围必须先限制为唯一测试成员。App ID 使用 SDK 接受的 `cli_` 加 16 位十六进制格式。开发者后台必须先完成机器人、长连接事件、权限、可用范围和发布版本配置，长连接模式在 `connect` 后保存。
-2. 测试成员向应用发一条私聊，确认 `ownerConfigured=true` 且 owner 与预设（如有）一致，任务和回复各发生一次。用第二个测试成员发消息，确认不能替换主人。测试群中再发一次 @ 消息和一次话题消息，确认回复留在原话题。
+1. 对飞书和 Lark 分别执行 `cindy-host feishu list`，确认未配置。若要预设主人，先由应用管理员开通并发布「通过手机号或邮箱获取用户 ID」权限（`contact:user.id:readonly`），再用该测试应用身份在开放平台的接口调试台按邮箱查询用户，选择 `user_id_type=open_id`。使用隐藏输入把 App Secret 通过 stdin 传给 `cindy-host feishu connect feishu <App ID> --owner-open-id <测试成员 open_id>`，Lark 版本把品牌参数换成 `lark`。App ID 使用 `cli_` 加 16 位十六进制格式。若省略 `--owner-open-id`，先把应用可用范围限制为唯一测试成员。在 `connect` 后保存长连接订阅并发布版本。
+2. 由预设主人发一条私聊，确认收到回复。若省略预设参数，由唯一可用的测试成员发第一条私聊完成认领并确认收到回复。确认 `ownerConfigured=true` 后，将第二个测试账号加入可用范围并发一条私聊，确认未为该账号创建任务，原主人仍能在原对话收到回复。测试群中再发一次 @ 消息和一次话题消息，确认回复留在原话题。
 3. 关闭控制端后各发一条消息，确认 Host 继续收发。重启 Host，确认 `feishu list` 仍显示已配置并能继续原对话。输出和日志只应出现状态、品牌和 App ID，秘密金丝雀命中数为 0。
-4. 不要把同一应用同时开在桌面和云端，平台可能随机把消息分给其中一端且两边都显示 connected。切换时先停止原 Host 服务并确认不再收消息，再在另一端连接。用 `cindy-host feishu list` 的 `service` 字段核对品牌，不记录连接 URL 的查询参数。
+4. 切换到桌面前先停止云端 Host 服务并确认已断开，再在桌面连接。切回云端时先断开桌面再启动 Host。两端并存时平台可能随机分流。使用 `cindy-host feishu list` 的 `service` 字段核对品牌。
 5. 执行 `cindy-host feishu remove`，确认连接停止，重启后仍未配置。对另一个品牌重复步骤 1、2、5。
 
 ## 官方飞书／Lark
@@ -88,7 +88,7 @@ unset telegram_bot_token
 
 对应验收文档：[官方 Discord 验收](discord-official-acceptance.md)。
 
-1. 在 Host 实际读取的区域清单中确认存在 `discordHookWsUrl`，缺失时应显示明确的「官方 Discord hook 端点未配置」错误并停止。执行 `cindy-host discord official list`，确认未绑定且未建立连接。执行 `cindy-host discord official connect`，CLI 只在终端打印添加应用链接，关联码和链接只从发起授权的终端读取。
+1. 在 Host 实际读取的区域清单中确认存在 `discordHookWsUrl`。执行 `cindy-host discord official list`，确认未绑定且未建立连接。然后执行 `cindy-host discord official connect`。若端点缺失，CLI 显示 `HOOK_ENDPOINT_UNAVAILABLE`，此项验收停止。正常时只在发起授权的终端读取添加应用的链接和关联码。
 2. 测试用户 A 将官方应用添加到测试服务器，在私信中提交关联码或使用测试服务器的 `/bind`。先单独验证 `cindy-host discord official cancel`，再重新发起。若收到替换提示，Host 会自动取消本轮，终端显示绑定未完成的失败结果，Discord 侧不要确认。频道内能否直接 @ Cindy 取决于官方应用安装时的默认频道设置。
 3. 读取 `list`，等待 `authoritative: true`，核对应用、用户和本轮 `bindingId`。关闭控制端，在私信和测试频道各发一条消息，确认各创建一个任务并各回复一次。重启 Host 后再发一条，确认绑定恢复。
 4. 执行 `cindy-host discord official remove <本轮 binding-id>`，确认连接停止且不再收发。重启后仍未绑定，测试桌面的原有绑定和路由应与步骤 1 一致。

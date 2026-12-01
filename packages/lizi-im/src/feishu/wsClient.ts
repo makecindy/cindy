@@ -285,6 +285,7 @@ function isRetryableSignal(message: string): boolean {
   const normalized = message.toLowerCase();
   return normalized.includes('system busy') ||
     /code\s*[=:]\s*1\b/.test(normalized) ||
+    /\bcode\s*=\s*403\b/.test(normalized) ||
     /(?:status|http)\s*[=:]?\s*403\b/.test(normalized) ||
     normalized.includes('websocket reconnect exhausted') ||
     normalized.includes('socket closed') || normalized.includes('socket error') ||
