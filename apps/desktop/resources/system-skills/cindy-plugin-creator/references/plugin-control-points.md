@@ -309,7 +309,7 @@ if (msg.type === 'event' && msg.name === 'will-tool-call') {
 多个插件沿既有控制节点串行处理，后一个收到前一个改过的输入／结果，补充上下文按顺序连接；
 拒绝短路。Pi 实际执行与权限审核使用同一份变换后的参数。
 
-| 能力 | Claude Code / SDK | Codex 0.167.2 | Pi 1.5.2 |
+| 能力 | Claude Code / SDK | Codex 0.167.2 | Pi ≥ 1.5.2（当前固定 1.7.0） |
 | --- | --- | --- | --- |
 | 调用前 | 原生 PreToolUse：deny、ask、additionalContext；不支持改参，不接管 SDK 的钩子执行顺序 | 不接入：见下方原生信任边界 | cindy-bridge 的 tool_call：改参、block；仍走原有权限门 |
 | 结果后 | PostToolUse 可替换结果、补上下文；PostToolUseFailure 只补上下文／停止，不能替换结果 | 不接入 | tool_result 可返回 `{content?,details?,isError?}`；停止使用原生 `ctx.abort()`，不会撤销工具 |
