@@ -6,6 +6,7 @@ import {
   type ProductTurnFailureOwner,
 } from '../../../desktop/src/main/maker-ipc/productTurnFailureOwner.js';
 import { rebaseRestoredWorkerTerminal, type OrcaTeamService, type WorkerTerminalTurnParams } from '../../../desktop/src/main/maker-ipc/orcaTeamService.js';
+import type { OrcaSuppressedTerminal } from '../../../desktop/src/main/maker-ipc/autoResumeBookkeeping.js';
 import { isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.js';
 import { SessionListActivityTracker } from '../../../desktop/src/main/maker-ipc/sessionTurnActivityTracker.js';
 
@@ -94,6 +95,22 @@ export function createHostProductTurn(deps: {
         } };
       }
       return owner;
+    },
+    /** Reads an unsettled Worker error terminal so autoResumeBookkeeping can hold it across runtime close. */
+    peekWorkerTerminal(owner: ProductTurnFailureOwner): OrcaSuppressedTerminal | null {
+      const state = (owner as OrcaTurnOwner)[workerTerminal];
+      if (!state || state.settled || state.terminal.status !== 'error') return null;
+      return {
+        status: 'error',
+        finalText: state.terminal.finalText,
+        diagnostic: state.terminal.diagnostic,
+        capture: state.terminal.capture,
+      };
+    },
+    /** Marks the Worker terminal owned by autoResumeBookkeeping so productTurn will not double-settle it. */
+    markWorkerTerminalSettled(owner: ProductTurnFailureOwner): void {
+      const state = (owner as OrcaTurnOwner)[workerTerminal];
+      if (state) state.settled = true;
     },
     /** A held terminal: its failure is settled later by its holder (the desktop's deferUnsuccessfulProductTurn). */
     defer: (owner: ProductTurnFailureOwner) => gate.defer(owner),
