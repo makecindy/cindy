@@ -39,7 +39,7 @@ import {
 } from '../botGroupPresentation.js';
 import { buildBotGroupQuoteCard } from '../botGroupQuote.js';
 import { buildBotGroupLiveTaskCard } from '../botGroupTask.js';
-import { ambiguousBotGroupMentionLabels, resolveBotGroupMentions } from '../botGroupMentions.js';
+import { ambiguousBotGroupMentionLabels, resolveBotGroupMentions, splitBotGroupRelaySteps } from '../botGroupMentions.js';
 import { chatGroupTalkRouteKey, groupLaneOfRouteKey, isChatOnlyGroupLane, BOT_GROUP_RUNTIME_FAILURE_CODES, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
 
 // Unit: the settings selector used to display ID-only legacy rows verbatim. Resolve only
@@ -734,6 +734,34 @@ describe('companion labels as the signed-in account reads them', () => {
     for (const member of roster) {
       expect(resolveBotGroupMentions(`@${member.name} 请检查`, { members: roster, allLabels: [] }).botIds)
         .toEqual([member.botId]);
+    }
+  });
+
+  // PR #14308: the earlier collision case required repeated visible names. Here the
+  // two visible names differ, but a literal name steals the other bot's old address (unit).
+  it.each(['multiplayer', 'solo agent', 'solo composer'] as const)('does not retarget a legacy complete name (%s)', mode => {
+    const pico = companion('pico', 'Pico', 'me');
+    const literal = companion('literal', 'Pico (Chris)', 'me');
+    const group = mode === 'multiplayer' ? [me, ann, pico, literal] : [me, pico, literal];
+    const views: BotGroupMemberView[] = [pico, literal].map(member => ({
+      botId: member.id, actorKind: 'bot', isOwned: true, ownerName: 'Chris', displayName: member.name,
+      name: chatGroupMemberName(member, group, 'me', { everyNamesake: mode === 'solo agent' }),
+      avatar: '', avatarColor: '', status: 'active',
+    }));
+    const members = mode === 'solo agent' ? views.map((member, index) => ({
+      ...member, aliases: [chatGroupMemberName([pico, literal][index]!, group)],
+    })) : chatGroupMentionRoster(views);
+    const input = { members, allLabels: [] };
+    const text = '@Pico (Chris) 请检查';
+    expect(resolveBotGroupMentions(text, input).botIds).toEqual(mode === 'solo composer' ? [] : ['pico']);
+    expect(resolveBotGroupMentions('@Pico (Chris) (Chris) 请检查', input).botIds).toEqual(['literal']);
+    if (mode === 'solo composer') {
+      expect(views.map(member => member.name)).toEqual(['Pico', 'Pico (Chris)']);
+      expect(ambiguousBotGroupMentionLabels(text, input)).toEqual(['Pico (Chris)']);
+      expect(splitBotGroupRelaySteps(text, input)).toBeNull();
+      expect(resolveBotGroupMentions(text, {
+        ...input, tracked: [{ botId: 'literal', label: 'Pico (Chris)', start: 0 }],
+      }).botIds).toEqual(['literal']);
     }
   });
 

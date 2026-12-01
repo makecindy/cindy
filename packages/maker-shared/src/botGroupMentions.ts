@@ -2,7 +2,7 @@
  * 群聊输入框里的 @ 点名：纯文本解析，不依赖 React 与 IPC。
  *
  * 输入框是普通 textarea，点名以 `@名字 ` 的形式留在正文里。发送时以正文为准重新解析。
- * 一个 @ 只指向一个身份：从候选里选的按记下的 botId；手打的名字先按完整显示名找，
+ * 一个 @ 只指向一个身份：从候选里选的按记下的 botId；手打的名字先按完整名（显示名或旧完整名）找，
  * 没有人叫这个完整名字时才按短名（昵称／原名）找，仍对应多位成员就谁也不点名，
  * 由输入框提示从列表选择。成员离群后仍保留显式目标，由宿主拒绝失效目标。
  * 宿主按解析结果决定谁回答（docs/product-rules/bot-group-chat.md §4.1）。
@@ -20,7 +20,7 @@ export interface BotGroupMentionMember {
   /** Chat Server's undecorated name, so an existing @name still resolves. */
   displayName?: string;
   nickname?: string | null;
-  /** Other spellings that still name only this member, e.g. 「伙伴名 (主人)」 for one's own companion. */
+  /** Alternate full names (not short aliases), e.g. 「伙伴名 (主人)」 from earlier messages. */
   aliases?: readonly string[];
 }
 
@@ -66,14 +66,14 @@ interface LabelEntry {
   label: string;
   all: boolean;
   allBots?: boolean;
-  /** Members whose full display name is this label. */
+  /** Members whose current or legacy full name is this label. */
   botIds: string[];
   /** Members this label is only a short name (nickname / undecorated name) of. */
   aliasIds: string[];
 }
 
 /**
- * Who an unpicked `@label` names: exactly one identity or nobody. A member whose full name
+ * Who an unpicked `@label` names: exactly one identity or nobody. A member whose current or legacy full name
  * is the label wins over members it is only a short name of (「@Cindy」 is the member named
  * 「Cindy」, not 「Cindy (Chris)」); a label several members still share names none of them.
  */
@@ -97,15 +97,17 @@ function buildLabelEntries(
     if (label) byLabel.set(label, { label, all: false, allBots: true, botIds: [], aliasIds: [] });
   }
   for (const member of members) {
-    const name = member.name.trim();
-    for (const raw of [member.name, member.nickname || member.displayName || '', ...(member.aliases ?? [])]) {
+    const add = (raw: string, full: boolean) => {
       const label = raw.trim();
-      if (!label || byLabel.get(label)?.all || byLabel.get(label)?.allBots) continue;
+      if (!label || byLabel.get(label)?.all || byLabel.get(label)?.allBots) return;
       const entry = byLabel.get(label) ?? { label, all: false, botIds: [], aliasIds: [] };
-      const owners = label === name ? entry.botIds : entry.aliasIds;
+      const owners = full ? entry.botIds : entry.aliasIds;
       if (!owners.includes(member.botId)) owners.push(member.botId);
       byLabel.set(label, entry);
-    }
+    };
+    add(member.name, true);
+    for (const alias of member.aliases ?? []) add(alias, true);
+    add(member.nickname || member.displayName || '', false);
   }
   // 最长优先：`@小满满` 不能先被 `@小满` 截走。
   return [...byLabel.values()].sort((a, b) => b.label.length - a.label.length);

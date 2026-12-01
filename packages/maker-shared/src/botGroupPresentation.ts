@@ -84,9 +84,13 @@ export function chatGroupHumanDisplayName(member: {
  * One's own companion used to read 「伙伴名 (主人)」, and companions still write that for a namesake:
  * the spelling keeps naming it, in the composer and in sent messages alike.
  */
-export function chatGroupOwnedCompanionLabels(member: Pick<BotGroupMemberView, 'actorKind' | 'isOwned' | 'ownerName' | 'name'>): string[] {
+export function chatGroupOwnedCompanionLabels(member: Pick<BotGroupMemberView, 'actorKind' | 'isOwned' | 'ownerName' | 'name' | 'nickname' | 'displayName'>): string[] {
   const owner = member.actorKind === 'bot' && member.isOwned === true ? member.ownerName?.trim() : '';
-  return owner && !member.name.endsWith(` (${owner})`) ? [`${member.name} (${owner})`] : [];
+  if (!owner) return [];
+  const name = member.name.trim();
+  const raw = member.nickname?.trim() || member.displayName?.trim();
+  // A literal nickname may already end in 「(主人)」. Prefer known raw names over the old suffix heuristic.
+  return raw === name || !name.endsWith(` (${owner})`) ? [chatGroupQualifiedName(name, owner)] : [];
 }
 
 export function chatGroupMentionRoster(
@@ -109,8 +113,9 @@ export function chatGroupOwnerName(member: ChatGroupNamedMember, members: readon
   return owner?.name.trim() || member.ownerName?.trim() || '';
 }
 
-const chatGroupQualifiedName = (member: ChatGroupNamedMember, owner: string) =>
-  owner ? `${member.name} (${owner})` : member.name;
+function chatGroupQualifiedName(name: string, owner: string): string {
+  return `${name} (${owner})`;
+}
 
 /**
  * Group-scoped labels shared by Desktop and the direct phone client; raw member records stay unchanged.
@@ -127,30 +132,26 @@ export function chatGroupMemberName(
 ): string {
   const owner = chatGroupOwnerName(member, members);
   if (member.kind !== 'bot' || !owner) return member.name;
-  const labelled = chatGroupQualifiedName(member, owner);
+  const labelled = chatGroupQualifiedName(member.name, owner);
   // Only a group the viewer sits in reads its own companions plainly; a direct room keeps the owner.
   if (!selfId || member.ownerActorId !== selfId
     || !members.some(other => other.id === selfId && other.kind === 'human' && other.state === 'joined')) return labelled;
   const othersHere = members.some(other => other.kind === 'human' && other.state === 'joined' && other.id !== selfId);
   if (!othersHere && !options.everyNamesake) return member.name;
-  function hasNamesake(plain: string): boolean {
-    return members.some(other => {
-      if (other.id === member.id || other.state !== 'joined') return false;
-      const raw = other.name.trim();
-      if (other.assistant === true) return raw === plain || BOT_GROUP_ASSISTANT_NAME === plain;
-      if (other.kind !== 'bot') return raw === plain || chatGroupHumanDisplayName(other) === plain;
-      const own = other.ownerActorId === selfId;
-      // A shared raw name among my own companions cannot be disambiguated by adding the same owner.
-      if (!own && raw === plain) return true;
-      if (!plain.startsWith(`${other.name.trimStart()} (`)) return false;
-      const otherOwner = chatGroupOwnerName(other, members);
-      if (!otherOwner || chatGroupQualifiedName(other, otherOwner).trim() !== plain) return false;
-      // Another of mine occupies its qualified name only if it also needed the suffix.
-      // The lookup strictly shortens the name, so nested suffixes cannot form a cycle.
-      return !own || hasNamesake(raw);
-    });
-  }
-  return hasNamesake(member.name.trim()) ? labelled : member.name;
+  const plain = member.name.trim();
+  const occupied = members.some(other => {
+    if (other.id === member.id || other.state !== 'joined') return false;
+    const raw = other.name.trim();
+    if (other.assistant === true) return raw === plain || BOT_GROUP_ASSISTANT_NAME === plain;
+    if (other.kind !== 'bot') return raw === plain || chatGroupHumanDisplayName(other) === plain;
+    // Identical raw names under one owner cannot be separated by the same suffix. But every
+    // companion's qualified name is reserved, whether displayed or only accepted from older text.
+    if (other.ownerActorId !== selfId && raw === plain) return true;
+    if (!plain.startsWith(`${other.name.trimStart()} (`)) return false;
+    const otherOwner = chatGroupOwnerName(other, members);
+    return !!otherOwner && chatGroupQualifiedName(other.name, otherOwner).trim() === plain;
+  });
+  return occupied ? labelled : member.name;
 }
 
 /** Choose the signed-in account's group manager for server mutations on either runtime. */
