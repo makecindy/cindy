@@ -193,3 +193,17 @@ export function resetLinuxStatusNotifierCacheForTest(): void {
   cachedAt = 0;
   inFlight = null;
 }
+
+/**
+ * X11 sessions can show Electron's XEmbed tray even without a StatusNotifierWatcher
+ * (e.g. classic tray applets), so the tray keeps its previous behaviour there.
+ * Wayland has no XEmbed fallback and needs a watcher host.
+ */
+export function linuxSessionHasXEmbedTrayFallback(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform !== 'linux' || !env.DISPLAY?.trim()) return false;
+  if (env.WAYLAND_DISPLAY?.trim()) return false;
+  return (env.XDG_SESSION_TYPE ?? '').trim().toLowerCase() !== 'wayland';
+}

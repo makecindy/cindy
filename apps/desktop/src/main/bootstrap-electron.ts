@@ -1246,6 +1246,7 @@ import {
 import { createLinuxTrayController } from './linuxTrayLifecycle.js';
 import {
   isLinuxStatusNotifierAvailable,
+  linuxSessionHasXEmbedTrayFallback,
   probeLinuxStatusNotifierWatcher,
 } from './linuxStatusNotifier.js';
 import {
@@ -4189,6 +4190,8 @@ function disposeLinuxQuotaPanel(): void {
 
 function ensureLinuxQuotaPanel(): void {
   if (process.platform !== 'linux' || isQuitting || !linuxTray.isActive()) return;
+  // The quota card and its settings switch exist only with a StatusNotifierWatcher host.
+  if (!isLinuxStatusNotifierAvailable()) return;
   if (linuxQuotaPanel) return;
   linuxQuotaPanel = new WindowsQuotaPanel(
     () => mainWindowRef,
@@ -4216,7 +4219,7 @@ const linuxTray = createLinuxTrayController<Menu>({
   buildMenu: buildDesktopTrayMenu,
   tooltip: BRAND_NAME,
   showWindow: () => focusMainWindow(),
-  hasTrayHost: () => isLinuxStatusNotifierAvailable(),
+  hasTrayHost: () => linuxSessionHasXEmbedTrayFallback() || isLinuxStatusNotifierAvailable(),
   onClick: () => {
     if (linuxQuotaPanel?.state.enabled) linuxQuotaPanel.toggle();
     else focusMainWindow();
@@ -5095,8 +5098,11 @@ const createWindow = () => {
   void ensureMainAppPresence('main-window-created', mainWindow);
   // Keep diagnostics reachable from the tray even before login or if the renderer fails.
   if (process.platform === 'win32') ensureWindowsTray();
-  // Register before the first hide only when a StatusNotifierWatcher host is present.
+  // Register before the first hide; activation and second-instance both reveal the main window.
+  // X11 keeps the tray synchronously (Electron falls back to the XEmbed tray without a
+  // StatusNotifierWatcher); Wayland needs a watcher host, so it waits for the probe.
   if (process.platform === 'linux') {
+    if (linuxSessionHasXEmbedTrayFallback()) linuxTray.ensure();
     void probeLinuxStatusNotifierWatcher().then((available) => {
       if (!available || isQuitting) return;
       if (linuxTray.ensure()) ensureLinuxQuotaPanel();

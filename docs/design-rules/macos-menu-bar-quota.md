@@ -58,6 +58,14 @@ Icon refinement reference (2026-10-18, macOS AppKit rendering; enlarged and actu
 - Keep the main panel's original order: model quota first, tasks second, then the usage chart (owner correction, 2026-10-26). The task section uses three quiet text tabs: Unread, In progress and Today's usage. These are deliberately frameless, with no filled segment track; ink emphasis and a short underline identify selection. Each keeps a 28pt hit height and native keyboard/selected accessibility. Opening with attention selects Unread; otherwise it restores the last manually selected non-unread tab for this helper lifetime. Before any manual choice, prefer In progress when work exists, otherwise Today's usage. Updates never switch an already-open panel, including when the last unread item clears. Opening or switching tabs never acknowledges messages.
 - Unread and In progress reuse the island's full candidate projection before current-card clipping, including remote tasks and restored companion chats. Unread counts the exact attention candidates; In progress includes running and waiting-for-input tasks. Preserve the island's candidate order: waiting items come first in In progress, then the latest user/scheduler prompt; agent output and tool progress never reorder running rows (owner correction, 2026-10-27). Rows show identity, a single-line message/status preview with tail truncation, and time; no full-content hover tooltip (owner correction, 2026-10-27). Privacy mode masks both identity and preview. Clicking uses the island's existing device-aware navigation and read acknowledgement. Two rows on short screens, otherwise three, with an in-place All tasks / Collapse action; usage keeps its existing money ranking and usage-page link.
 
+### Linux tray quota card (2026-12-01)
+
+Linux 复用 Windows 托盘额度卡（同一个 `WindowsQuotaPanel` 和 `styles/quota-tray.css`），内容顺序、
+默认任务数量和视觉与 Windows 一致。差异只有打开方式：Linux 托盘走 StatusNotifierItem，拿不到图标
+坐标和悬停事件，所以改为点击托盘图标打开，托盘菜单顶部另有「配额与任务」入口（Ubuntu 的
+AppIndicator 左键直接弹出菜单，靠这个入口打开）。只有检测到 `org.kde.StatusNotifierWatcher`
+时才创建卡片并在设置页显示对应开关；X11 上没有 watcher 时保留原来的托盘图标，但不提供卡片。
+
 ### Windows tray quota card
 
 - **Windows tray quota card — same picture as the macOS menu bar panel.** `styles/quota-tray.css` keeps the two gradients the Swift panel draws natively: the tube's glass well (`wellTop → wellBottom`, the pair `TubeView` fills with) and the card background that stands in for the macOS blur material (warm glows over one base tone). They belong to this card only; the liquid itself stays one flat tone. See the macOS panel section above.

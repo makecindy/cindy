@@ -3,8 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   isLinuxStatusNotifierAvailable,
   probeLinuxStatusNotifierWatcher,
-  resetLinuxStatusNotifierCacheForTest,
-} from '../linuxStatusNotifier';
+  resetLinuxStatusNotifierCacheForTest, linuxSessionHasXEmbedTrayFallback } from '../linuxStatusNotifier';
 
 // 依据：B6 要求仅在检测到 org.kde.StatusNotifierWatcher 时启用 Linux 托盘与额度卡片，
 // 且外部命令只能走固定绝对路径（禁止 PATH 查找）。覆盖缺口：此前无任何 SNW 探测实现与测试。
@@ -155,4 +154,19 @@ describe('Linux StatusNotifierWatcher D-Bus probe', () => {
       }),
     ).resolves.toBe(true);
   });
+});
+
+// Production entry: linuxSessionHasXEmbedTrayFallback, used as the Linux tray host gate.
+// Basis: on X11 Electron falls back to the XEmbed tray without a StatusNotifierWatcher,
+// so gating X11 on the watcher would remove a tray icon users already have.
+// Tier: unit.
+it.each([
+  [{ DISPLAY: ':0', XDG_SESSION_TYPE: 'x11' }, 'linux', true],
+  [{ DISPLAY: ':0' }, 'linux', true],
+  [{ DISPLAY: ':0', XDG_SESSION_TYPE: 'wayland' }, 'linux', false],
+  [{ DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' }, 'linux', false],
+  [{ XDG_SESSION_TYPE: 'x11' }, 'linux', false],
+  [{ DISPLAY: ':0', XDG_SESSION_TYPE: 'x11' }, 'win32', false],
+] as const)('X11 tray fallback for %o on %s -> %s', (env, platform, expected) => {
+  expect(linuxSessionHasXEmbedTrayFallback(env as NodeJS.ProcessEnv, platform)).toBe(expected);
 });
