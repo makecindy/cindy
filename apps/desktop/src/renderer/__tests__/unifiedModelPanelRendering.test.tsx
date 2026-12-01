@@ -277,6 +277,7 @@ import {
   updateModelFavorite,
   setModelFavoritesOwner,
 } from '@/state/modelFavorites';
+import { __resetForTest as resetPickerView, readModelPickerView } from '@/state/modelPickerView';
 import {
   __resetForTest as resetRecentModels,
   listRecentModels,
@@ -413,7 +414,7 @@ function renderPanel(
   props: Partial<React.ComponentProps<typeof ModelSelectorContent>> = {},
 ): ReturnType<typeof render> {
   return render(
-    React.createElement(ModelSelectorContent, {
+    React.createElement(ModelSelectorContent, { purpose: 'chat',
       modelId: 'claude-opus-5',
       effort: 'medium',
       onModelChange: vi.fn(),
@@ -438,9 +439,9 @@ it('defers a large catalog arriving before the open picker has painted', async (
     return this.getAttribute('role') === 'listbox' ? 400 : 40;
   });
   onTestFinished(() => height.mockRestore());
-  const view = render(<ModelSelectorContent {...props} providersOverride={[]} />);
+  const view = render(<ModelSelectorContent purpose="chat" {...props} providersOverride={[]} />);
   const search = screen.getByRole('textbox');
-  view.rerender(<ModelSelectorContent {...props} providersOverride={[{ ...provider, models: { 'claude-code': models } }]} />);
+  view.rerender(<ModelSelectorContent purpose="chat" {...props} providersOverride={[{ ...provider, models: { 'claude-code': models } }]} />);
   expect(screen.getByRole('textbox')).toBe(search);
   expect(screen.queryByText('Late 79')).toBeNull();
   fireEvent.change(search, { target: { value: 'Late 79' } });
@@ -503,6 +504,7 @@ beforeEach(() => {
   resetEnginePrefs();
   resetFavorites();
   resetRecentModels();
+  resetPickerView();
 });
 
 // #10434, unit: the real unified picker previously dropped thinkingToggle and
@@ -523,7 +525,7 @@ describe('MiMo thinking switch in the actual unified picker', () => {
     const write = vi.fn(async (_enabled: boolean) => {});
     function Picker() {
       const [enabled, setEnabled] = React.useState(true);
-      return <ModelSelectorContent remoteAgent={undefined} vendorKey="pi" unifiedAgents={['pi']}
+      return <ModelSelectorContent purpose="chat" remoteAgent={undefined} vendorKey="pi" unifiedAgents={['pi']}
         modelId="mimo-v2.6-pro" currentProviderId="mimo-fixture" effort="high"
         onModelChange={vi.fn()} onEffortChange={vi.fn()} onProviderChange={vi.fn()}
         thinkingEnabled={enabled} onThinkingChange={async value => { await write(value); setEnabled(value); }}
@@ -582,7 +584,7 @@ describe('MiMo thinking switch in the actual unified picker', () => {
     const resetFast = vi.fn(() => true);
     function Picker() {
       const [enabled, setEnabled] = React.useState(false);
-      return <ModelSelectorContent remoteAgent={undefined} vendorKey="pi" unifiedAgents={['pi']}
+      return <ModelSelectorContent purpose="chat" remoteAgent={undefined} vendorKey="pi" unifiedAgents={['pi']}
         {...(kind === 'session' ? { sessionEngineFilter: {
           currentAgent: 'pi' as const, runtimeAgent: 'pi' as const, onCrossEngineSelect: vi.fn(),
         } } : { onUnifiedSelect: configure })}
@@ -645,7 +647,7 @@ describe('MiMo thinking switch in the actual unified picker', () => {
       function Picker() {
         const [engine, setEngine] = React.useState<'codex' | 'pi'>('codex');
         const [, refreshMemory] = React.useReducer(value => value + 1, 0);
-        return <ModelSelectorContent remoteAgent={undefined} vendorKey={engine} unifiedAgents={['pi', 'codex']}
+        return <ModelSelectorContent purpose="chat" remoteAgent={undefined} vendorKey={engine} unifiedAgents={['pi', 'codex']}
           modelId={kind === 'draft' ? 'mimo-v2.6-pro' : 'other-model'} currentProviderId="mimo-fixture" effort="high"
           onModelChange={vi.fn()} onEffortChange={vi.fn()} onProviderChange={vi.fn()}
           thinkingEnabled={remembered ?? true} onThinkingChange={onThinkingChange}
@@ -720,14 +722,14 @@ it('shows the model-groups rail only while modes exist', async () => {
   const props = { remoteAgent: undefined, modelId: 'claude-opus-5', effort: 'medium', onModelChange: vi.fn(), onEffortChange: vi.fn() };
   const view = renderPanel({ ...props, modelGroups: picker });
   expect(document.querySelector('[data-rail-item="model-groups"]')).toBeNull();
-  view.rerender(<ModelSelectorContent {...props} modelGroups={{ ...picker, config: {
+  view.rerender(<ModelSelectorContent purpose="chat" {...props} modelGroups={{ ...picker, config: {
     routes: [{ id: 'mode', name: 'My mode', strategy: 'order', candidates: [] }],
   } }} />);
   const rail = document.querySelector('[data-rail-item="model-groups"]');
   expect(rail).not.toBeNull();
   await act(async () => fireEvent.click(rail!));
   expect(screen.getByText('My mode')).toBeTruthy();
-  view.rerender(<ModelSelectorContent {...props} modelGroups={picker} />);
+  view.rerender(<ModelSelectorContent purpose="chat" {...props} modelGroups={picker} />);
   expect(document.querySelector('[data-rail-item="model-groups"]')).toBeNull();
   expect(document.querySelector('[data-rail-item="all"][aria-pressed="true"]')).not.toBeNull();
 });
@@ -1575,7 +1577,7 @@ describe('统一面板 · 会话内形态', () => {
     expect(within(screen.getByRole('listbox')).getByText('Opus 5')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /^仅 / })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Cindy AI' }));
-    rerender(React.createElement(ModelSelectorContent, { remoteAgent: undefined, ...props, sessionEngineFilter }));
+    rerender(React.createElement(ModelSelectorContent, { purpose: 'chat', remoteAgent: undefined, ...props, sessionEngineFilter }));
     expect(screen.getByRole('button', { name: '全部' }).getAttribute('aria-pressed')).toBe('true');
     expect(within(screen.getByRole('listbox')).getByText('Opus 5')).toBeTruthy();
   });
@@ -3935,7 +3937,7 @@ describe('统一面板 · 新会话选中直通', () => {
   it('收藏配置是否匹配都只在模型本体标记选中', () => {
     const uid = addModelFavorite({ providerId: 'xd', modelId: 'gpt-5.5', agent: 'codex' });
     const { unmount } = render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         remoteAgent: undefined,
         modelId: 'gpt-5.5',
         // 选中的收藏 = 草稿正在跑它的副本(2026-08-19 review P2 的完整配置校验):
@@ -3957,7 +3959,7 @@ describe('统一面板 · 新会话选中直通', () => {
 
     // 锚点在当前 owner 的收藏里查无此条(删除 / 切账号)→ 不许两头落空。
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         remoteAgent: undefined,
         modelId: 'gpt-5.5',
         effort: 'medium',
@@ -3984,7 +3986,7 @@ describe('统一面板 · 新会话选中直通', () => {
       effort: 'high',
     });
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         remoteAgent: undefined,
         modelId: 'gpt-5.5',
         vendorKey: 'cc',
@@ -5116,10 +5118,13 @@ describe('Teammate settings with the real model picker', () => {
     type Route = { harness: 'codex'; providerId: string; model: string; effort: string; fastMode: boolean; modelGroup?: string };
     const route: Route = { harness: 'codex', providerId: 'xd', model: 'gpt-5.5', effort: 'high', fastMode: false };
     const previews: Array<(value: unknown) => void> = [];
+    let previewing = false;
     vi.stubGlobal('electronAPI', { ...window.electronAPI, modelGroups: {
       get: vi.fn(async () => ({ routes: [{ id: 'grp', name: 'Late group', strategy: 'order',
         candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.6' }] }] })),
-      resolve: vi.fn(() => new Promise((resolve) => { previews.push(resolve); })),
+      // The open picker also reads each route's balance through the same look-only resolve (mixed balance on the rail,
+      // 2026-11-30); only what is asked once a group has been picked is the preview this test holds back.
+      resolve: vi.fn(() => (previewing ? new Promise((resolve) => { previews.push(resolve); }) : Promise.resolve(null))),
     } });
     // The client caches the config per account: leave it empty for the following tests.
     onTestFinished(async () => {
@@ -5137,6 +5142,7 @@ describe('Teammate settings with the real model picker', () => {
     }
     const view = render(<Form />);
     const chooseGroup = async () => {
+      previewing = false;
       fireEvent.click(view.container.querySelector('button[aria-haspopup="listbox"]')!);
       const rail = await waitFor(() => {
         const item = document.querySelector('[data-rail-item="model-groups"]');
@@ -5144,6 +5150,7 @@ describe('Teammate settings with the real model picker', () => {
         return item;
       });
       await act(async () => fireEvent.click(rail));
+      previewing = true;
       await act(async () => fireEvent.click(screen.getByText('Late group')));
     };
 
@@ -5409,7 +5416,7 @@ describe('harness configuration keeps the model menu open', () => {
     }));
     function Picker() {
       const [pendingTarget, setPendingTarget] = React.useState<'claude-code' | undefined>();
-      return <ModelSelector remoteAgent={undefined}
+      return <ModelSelector purpose="chat" remoteAgent={undefined}
         modelId="gpt-5.5" effort="high" vendorKey="codex"
         currentProviderId="xd" onModelChange={vi.fn()} onEffortChange={vi.fn()}
         sessionEngineFilter={{
@@ -5465,7 +5472,7 @@ describe('外层 ModelSelector · 取消当前选中的收藏先应用默认配�
     const onSessionFavoriteAnchorChange = vi.fn();
     function Picker() {
       return (
-        <ModelSelector remoteAgent={undefined}
+        <ModelSelector purpose="chat" remoteAgent={undefined}
           modelId="gpt-5.5"
           effort="low"
           fastMode={false}
@@ -5498,6 +5505,47 @@ describe('外层 ModelSelector · 取消当前选中的收藏先应用默认配�
       resetToRecommended: true,
     });
     expect(listModelFavorites()).toHaveLength(0);
+  });
+});
+
+// 2026-11-30 用户裁决(取代 2026-09-08「默认打开『全部』」，model-selector-unified.md §1.6)：选择器打开时停在上次停的那一格。
+// 真实入口：ModelSelectorContent + 左栏点击。覆盖缺口：此前每次挂载都从「全部」开始，没有任何记忆，也就没有测试约束
+// 「谁记、记什么、记着的那一格没了怎么办」。最小失败输入：对话入口点一格后重开；非对话入口点一格后重开；记着一个这次
+// 目录里没有的供应商。失效后果：设置页的选择器被对话里的习惯带偏、记着的格没了时打开是一片空白，或根本没记住。Tier: unit。
+describe('统一面板 · 打开时停在上次的那一格', () => {
+  const pressed = () => document.querySelector('[data-rail-item][aria-pressed="true"]')?.getAttribute('data-rail-item');
+  const railCell = (key: string) => document.querySelector<HTMLElement>(`[data-rail-item="${key}"]`)!;
+
+  it('对话入口点过的那一格，重开后还在；设置里的选择器不记也不受影响', async () => {
+    const first = renderPanel({ recordRecentUsage: true });
+    expect(pressed()).toBe('all');
+    await act(async () => { fireEvent.click(railCell('provider:openai')); });
+    expect(pressed()).toBe('provider:openai');
+    expect(readModelPickerView().rail).toEqual({ kind: 'provider', providerId: 'openai' });
+    first.unmount();
+
+    // 重开(新的一次挂载)：停在上次那一格，列表里只有那一家的模型。
+    const again = renderPanel({ recordRecentUsage: true });
+    expect(pressed()).toBe('provider:openai');
+    expect(document.querySelector('[data-group-provider="anthropic"]')).toBeNull();
+    again.unmount();
+
+    // 不是对话入口(设置页、定时任务等共用这个面板)：照旧从「全部」开始，在里面点哪一格也不改记着的。
+    const settings = renderPanel();
+    expect(pressed()).toBe('all');
+    await act(async () => { fireEvent.click(railCell('provider:anthropic')); });
+    expect(readModelPickerView().rail).toEqual({ kind: 'provider', providerId: 'openai' });
+    settings.unmount();
+  });
+
+  it('记着的那一格这次不在(供应商断开了)：显示「全部」，不是一片空白', async () => {
+    window.localStorage.setItem('xdt:modelPickerView:v1', JSON.stringify({ rail: { kind: 'provider', providerId: 'gone-provider' }, subs: {} }));
+    renderPanel({ recordRecentUsage: true });
+    expect(pressed()).toBe('all');
+    expect(screen.getAllByRole('option').length).toBeGreaterThan(0);
+    // 别的电脑上的格、认不出的形状都不恢复。
+    window.localStorage.setItem('xdt:modelPickerView:v1', JSON.stringify({ rail: { kind: 'remote-provider', deviceId: 'mini', providerId: 'anthropic' } }));
+    expect(readModelPickerView().rail).toBeNull();
   });
 });
 
@@ -6074,7 +6122,7 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
       providerId: 'anthropic', modelId: 'claude-opus-5', effort: 'medium', engine: 'cc', fast: false,
     });
     return (
-      <ModelSelectorContent
+      <ModelSelectorContent purpose="chat"
         remoteAgent={undefined}
         vendorKey={current.engine}
         currentProviderId={current.providerId}
@@ -6172,7 +6220,7 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
     function QuickSession() {
       const [current, setCurrent] = React.useState({ providerId: 'openai', modelId: 'gpt-5.6', effort: 'medium' as Effort });
       return (
-        <ModelSelectorContent
+        <ModelSelectorContent purpose="chat"
           remoteAgent={undefined}
           vendorKey="codex"
           currentProviderId={current.providerId}
@@ -6218,7 +6266,7 @@ describe('统一面板 · 行尾强度标与对话入口', () => {
     function PendingPluginPicker() {
       const [effort, setEffort] = React.useState<PluginEngineEffort>('low');
       return (
-        <ModelSelectorContent
+        <ModelSelectorContent purpose="chat"
           remoteAgent={undefined}
           modelId="claude-opus-5"
           effort="medium"

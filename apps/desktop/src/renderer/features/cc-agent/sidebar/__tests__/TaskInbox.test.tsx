@@ -606,8 +606,9 @@ describe('clearing Pending', () => {
 });
 
 // Unit regression: clicking View on an automation-stalled alert navigates to the automation
-// and immediately dismisses the inbox banner, while ignoring app-restart interruptions.
-it('dismisses the automation alert box after clicking View and skips app-restart interruptions', async () => {
+// and immediately dismisses the inbox banner, while ignoring app-restart interruptions,
+// transient upstream model overloads, and auto-resume failures superseded by a clean turn.
+it('dismisses the automation alert box after clicking View and skips restarts, overloads, and superseded auto-resume failures', async () => {
   mockNavigate.mockReset();
   const prevElectronApi = (window as unknown as { electronAPI?: unknown }).electronAPI;
   (window as unknown as { electronAPI?: unknown }).electronAPI = {
@@ -624,6 +625,29 @@ it('dismisses the automation alert box after clicking View and skips app-restart
               failureKind: 'execution',
               errorMsg: 'app restarted',
               firedAt: 200,
+            },
+            {
+              runId: 'run-overload',
+              scheduleId: 'sched-overload',
+              scheduleName: 'PR #14128',
+              scheduleStatus: 'active',
+              status: 'failed',
+              failureKind: 'execution',
+              errorMsg: 'scheduled task auto-resume failed: Selected model is at capacity. Please try a different model.',
+              firedAt: 210,
+              finishedAt: 220,
+            },
+            {
+              runId: 'run-superseded',
+              scheduleId: 'sched-superseded',
+              scheduleName: 'PR #14139',
+              scheduleStatus: 'active',
+              sessionId: 'sess-superseded',
+              status: 'failed',
+              failureKind: 'execution',
+              errorMsg: 'scheduled task auto-resume failed: upstream 503',
+              firedAt: 210,
+              finishedAt: 220,
             },
             {
               runId: 'run-failed',
@@ -643,8 +667,23 @@ it('dismisses the automation alert box after clicking View and skips app-restart
     },
   };
   try {
+    const supersededSession = {
+      id: 'sess-superseded',
+      title: 'PR #14139',
+      status: 'active',
+      userSendAt: new Date(200).toISOString(),
+      activeTurnStartedAt: 223,
+      lastTurnEndedAt: 290,
+    } as Session;
+    const scheduleSessions = [supersededSession];
+    const errorSessionIds = new Set<string>();
     function Harness() {
-      const health = useEnvironmentHealthAlerts({ enabled: true, localSessions: [] });
+      const health = useEnvironmentHealthAlerts({
+        enabled: true,
+        localSessions: [],
+        scheduleSessions,
+        errorSessionIds,
+      });
       return (
         <TaskInbox
           sessions={[]}

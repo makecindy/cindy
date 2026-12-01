@@ -97,7 +97,7 @@ vi.mock('../HookWorkspacePrefsEditor', () => ({
     imDefaults: null,
     applyPatch: vi.fn(),
   }),
-  WorkspacePrefsEditor: (props: { alias: string; maxVisibleModelRows?: number }) => {
+  WorkspacePrefsEditor: (props: { alias: string }) => {
     workspacePrefsEditor.render(props);
     return null;
   },

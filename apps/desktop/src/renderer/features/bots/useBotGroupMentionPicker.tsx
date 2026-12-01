@@ -39,6 +39,7 @@ import {
   filterBotGroupMentionCandidates,
   findBotGroupMentionQuery,
   insertBotGroupMention,
+  botGroupReplyMention,
   resolveBotGroupMentions,
   retainBotGroupTrackedMentions,
   type BotGroupTrackedMention,
@@ -53,6 +54,7 @@ type MentionOption =
 export function useBotGroupMentionPicker({
   text,
   onTextChange,
+  initialTracked,
   members,
   conversationKind,
   textareaRef,
@@ -62,6 +64,7 @@ export function useBotGroupMentionPicker({
   allowMentionAllBots = false,
 }: {
   text: string;
+  initialTracked?: BotGroupTrackedMention[];
   /** Read-only composer states close the list and reject pending picks. */
   disabled?: boolean;
   /** Every text change from typing or picking goes through here. */
@@ -82,7 +85,7 @@ export function useBotGroupMentionPicker({
   const [focused, setFocused] = useState(false);
   const [highlight, setHighlight] = useState(0);
   const [dismissedStart, setDismissedStart] = useState<number | null>(null);
-  const [tracked, setTracked] = useState<BotGroupTrackedMention[]>([]);
+  const [tracked, setTracked] = useState<BotGroupTrackedMention[]>(initialTracked ?? []);
   const selectionRef = useRef({ start: 0, end: 0 });
   const textRef = useRef(text);
   textRef.current = text;
@@ -149,12 +152,10 @@ export function useBotGroupMentionPicker({
     setCaret(selectionRef.current.start);
   };
 
-  const applyChoice = (option: MentionOption, value: string, start: number, end: number) => {
-    if (disabledRef.current) return;
-    const next = insertBotGroupMention(value, { start, end }, option.label);
+  const applyTextAndCaret = (next: { text: string; caret: number }) => {
     // A pick obeys the field's own maxLength, as typing does (a programmatic value would skip it).
     const limit = textareaRef.current?.maxLength ?? -1;
-    if (limit >= 0 && next.text.length > limit) return;
+    if (limit >= 0 && next.text.length > limit) return false;
     // Re-picking a namesake can leave the text as is; then no re-render moves the caret.
     if (next.text === textRef.current) textareaRef.current?.setSelectionRange(next.caret, next.caret);
     else pendingCaretRef.current = next.caret;
@@ -163,6 +164,13 @@ export function useBotGroupMentionPicker({
     selectionRef.current = { start: next.caret, end: next.caret };
     setCaret(next.caret);
     setHighlight(0);
+    return true;
+  };
+
+  const applyChoice = (option: MentionOption, value: string, start: number, end: number) => {
+    if (disabledRef.current) return;
+    const next = insertBotGroupMention(value, { start, end }, option.label);
+    if (!applyTextAndCaret(next)) return;
     setTracked((current) => {
       const remaining = retainBotGroupTrackedMentions(value, next.text, {
         members: mentionMembers,
@@ -326,6 +334,12 @@ export function useBotGroupMentionPicker({
     onChange,
     onKeyDown,
     composingRef,
+    mentionReplyAuthor(authorId: string | null) {
+      if (disabledRef.current || conversationKind === 'direct') return;
+      const author = activeMembers.find(member => member.botId === authorId);
+      const next = botGroupReplyMention(textRef.current, tracked, author);
+      if (next && applyTextAndCaret(next)) setTracked(next.tracked);
+    },
     tracked,
     setTracked,
     reset,

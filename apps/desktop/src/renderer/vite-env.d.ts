@@ -1417,12 +1417,7 @@ interface ElectronAPI {
     set: (config: import('../shared/modelGroups').ModelGroupsConfig) => Promise<import('../shared/modelGroups').ModelGroupsConfig>;
     resolve: (request: import('../shared/modelGroups').ModelGroupResolveRequest) => Promise<import('../shared/modelGroups').ModelGroupResolveResult>;
     decisions: () => Promise<import('../shared/modelGroupDecisions').ModelGroupDecision[]>;
-    bindSession: (request: {
-      sessionId: string;
-      selection: import('../shared/modelGroups').ModelGroupSelection;
-      route: Pick<import('../shared/modelGroups').ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId'>;
-      taskEffort?: true;
-    }) => Promise<void>;
+    bindSession: (request: import('../shared/modelGroups').ModelGroupBindSessionRequest) => Promise<import('../shared/modelGroups').ModelGroupBindSessionResult>;
     unbindSession: (request: { sessionId: string }) => Promise<{ ok: boolean; unbound: boolean }>;
     getSessionBinding: (request: { sessionId: string }) => Promise<import('../shared/modelGroups').ModelGroupSessionBindingView | null>;
     switchOffer: (request: { sessionId: string; providerGroupExhausted?: boolean }) => Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null>;
@@ -7632,9 +7627,9 @@ interface ElectronAPI {
     createSideChat: (sourceSessionId: string) => Promise<import('./lib/ccAgent.types').Session>;
     listSideChats: (sourceSessionId: string) => Promise<Array<{ id: string }>>;
     fork: (
-      sourceSessionId: string,
-      messageClientId: string,
-    ) => Promise<import('@/lib/ccAgent.types').Session>;
+      sourceSessionId: string | import('@cindy/maker-shared/fork-request').ForkRequest | { action: 'capabilities' },
+      messageClientId?: string,
+    ) => Promise<unknown>;
 
     /* ── Agent 鉴权 (取代老 codex.auth.*) ── */
     auth: {

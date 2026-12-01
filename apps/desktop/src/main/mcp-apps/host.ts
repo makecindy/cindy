@@ -1903,6 +1903,13 @@ export class McpAppsHost {
     };
   }
 
+  hasActivePluginViews(instance: string): boolean {
+    for (const view of this.views.values()) {
+      if (view.connection.config.plugin?.instance === instance) return true;
+    }
+    return false;
+  }
+
   async revokePluginConnections(instance?: string): Promise<void> {
     // A disabled service has already left the registry, but its process may
     // still be stopping. Keep uninstall/account cleanup bound to owned clients.

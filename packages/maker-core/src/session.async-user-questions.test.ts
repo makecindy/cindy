@@ -282,6 +282,38 @@ describe.each(['claude-code', 'pi', 'codex'] as const)('%s terminal-aligned asyn
       expect(s.handle.steer).toHaveBeenCalledOnce();
     } finally { await s.session.close(); }
   });
+
+  // Issue #13109: pure-image async answers must not be dropped when text answers are empty.
+  // Entry: public Session.submitAsyncQuestionAnswer + fallback steer; tier: unit.
+  it('delivers pure-image async answers with image attachments and no path text', async () => {
+    const s = await setup(agentKind);
+    try {
+      const attachment = {
+        id: 'img-1',
+        name: 'shot.png',
+        path: 'clipboard://paste-1',
+        ext: '.png',
+        size: 128,
+        category: 'image' as const,
+        mimeType: 'image/png',
+        pathOrigin: 'desktop-host' as const,
+        url: `cindy-media://blobs/${'a'.repeat(64)}.png`,
+        originalName: 'shot.png',
+      };
+      const dispatch = vi.fn().mockResolvedValue(undefined);
+      s.session.setAsyncQuestionAnswerDispatcher(dispatch);
+      const id = s.ask();
+      await expect(s.session.submitAsyncQuestionAnswer(id, {
+        kind: 'ask_user_question',
+        answers: {},
+        attachments: [attachment],
+      })).resolves.toBe(true);
+      expect(dispatch).toHaveBeenCalledOnce();
+      expect(dispatch.mock.calls[0][0]).toBe('> Which scope?');
+      expect(dispatch.mock.calls[0][3]).toBe('> Which scope?');
+      expect(dispatch.mock.calls[0][5]).toEqual([attachment]);
+    } finally { await s.session.close(); }
+  });
 });
 
 it('keeps Codex on its native question entry', async () => {

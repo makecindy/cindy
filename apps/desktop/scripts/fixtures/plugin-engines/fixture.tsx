@@ -86,7 +86,7 @@ function DraftPicker({ selected }: { selected: boolean }) {
   return (
     <main className="mx-auto w-full max-w-[720px] p-3">
       <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-primary)] p-2">
-        <ModelSelectorContent
+        <ModelSelectorContent purpose="chat"
           providersOverride={providers}
           providersOverrideState={{ status: 'ready', refresh: () => {} }}
           modelId="claude-opus-5"
@@ -107,7 +107,7 @@ function TaskTrigger({ engineGone }: { engineGone: boolean }) {
   const engine = engineGone ? null : engines[1]!;
   return (
     <main className="flex w-full justify-end p-3 pt-[360px]">
-      <ModelSelector
+      <ModelSelector purpose="chat"
         modelId="oc-large"
         effort="medium"
         onModelChange={() => {}}
@@ -210,7 +210,7 @@ function AntigravityQuotaPicker({ quick = false }: { quick?: boolean }) {
   return (
     <main className="mx-auto w-full max-w-[720px] p-3">
       <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-primary)] p-2">
-        <ModelSelectorContent
+        <ModelSelectorContent purpose="chat"
           providersOverride={providers}
           providersOverrideState={{ status: 'ready', refresh: () => {} }}
           modelId="claude-opus-5"
@@ -233,7 +233,7 @@ function AntigravityTask() {
   const [state, setState] = useState<{ modelId: string; effort: string }>({ modelId: 'gemini-4-neon', effort: 'high' });
   return (
     <main className="flex w-full justify-end p-3 pt-[360px]">
-      <ModelSelector
+      <ModelSelector purpose="chat"
         modelId={state.modelId}
         effort={state.effort}
         onModelChange={() => {}}

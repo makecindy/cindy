@@ -111,6 +111,8 @@ export interface GitExecOpts {
    * `runWithLowPriorityGit` async scope.
    */
   lowPriority?: boolean;
+  /** Optional stdin payload written and closed immediately after spawn. */
+  input?: string | Buffer;
 }
 
 /** Check the caller's monotonic budget before starting another repair step. */
@@ -417,6 +419,10 @@ function execFileOnce(
           }
         }
         opts?.onSpawn?.(child.pid);
+      }
+      if (opts?.input !== undefined) {
+        child.stdin?.once('error', () => undefined);
+        child.stdin?.end(opts.input);
       }
     } catch (error) {
       const cause = error instanceof Error ? error : new Error(String(error));

@@ -60,7 +60,10 @@ export async function checkpointWorktreeForReuse(meta: WorktreeMeta): Promise<vo
   }
   const gitLink = await fs.lstat(path.join(meta.path, '.git'));
   if (!gitLink.isFile() || gitLink.isSymbolicLink()) throw new Error('pooled worktree Git link is missing');
-  const snapshot = await captureWorktreeContent(meta.path, `refs/cindy/worktree-recovery/${record.id}/${randomUUID()}`, { includeUntracked: true });
+  const snapshot = await captureWorktreeContent(
+    meta.path, `refs/cindy/worktree-recovery/${record.id}/${randomUUID()}`,
+    { includeUntracked: true, captureConflictState: true },
+  );
   record.snapshot = snapshot;
   try {
     if (hasLiveSessionReference(meta, await loadLiveSessionPathKeys({ contextPath: meta.path }))
@@ -247,7 +250,8 @@ export async function requestWorktreeRecycle(
           const superseded = previous.snapshot;
           try {
             previous.snapshot = await captureWorktreeContent(
-              meta.path, `refs/cindy/worktree-recovery/${previous.id}/${randomUUID()}`, { includeUntracked: true },
+              meta.path, `refs/cindy/worktree-recovery/${previous.id}/${randomUUID()}`,
+              { includeUntracked: true, captureConflictState: true },
             );
             delete previous.discardUnmerged;
             previous.archive = undefined;
@@ -384,7 +388,8 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
             delete record.discardRecovery;
             delete record.discardUnmerged;
             record.snapshot = await captureWorktreeContent(
-              meta.path, `refs/cindy/worktree-recovery/${record.id}/${randomUUID()}`, { includeUntracked: true },
+              meta.path, `refs/cindy/worktree-recovery/${record.id}/${randomUUID()}`,
+              { includeUntracked: true, captureConflictState: true },
             );
             record.archive = undefined;
           }
@@ -470,7 +475,7 @@ async function isSnapshotClean(
   record: WorktreeRecycleRecord,
   snapshot: NonNullable<WorktreeRecycleRecord['snapshot']>,
 ): Promise<boolean> {
-  if (snapshot.untracked !== true || record.archive) return false;
+  if (snapshot.untracked !== true || record.archive || snapshot.conflictTree) return false;
   try {
     const { stdout } = await gitExec(['rev-parse', '--verify', `${snapshot.head}^{tree}`], baseRepo);
     const headTree = stdout.trim();
