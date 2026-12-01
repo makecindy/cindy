@@ -878,9 +878,22 @@ describe('piEnvironment per-session identity', () => {
     });
     const oldServer = oldConfig!.mcpBridge!.servers[0]!;
     const oldToken = oldConfig!.mcpBridge!.token;
+    const oldHeaders = {
+      authorization: `Bearer ${oldToken}`,
+      accept: 'application/json, text/event-stream',
+      'content-type': 'application/json',
+    };
+    const activeInit = await fetch(oldServer.url, {
+      method: 'POST',
+      headers: oldHeaders,
+      body: INIT_BODY(40),
+    });
+    expect(activeInit.status).toBe(200);
+    const activeSessionId = activeInit.headers.get('mcp-session-id');
+    expect(activeSessionId).toBeTruthy();
+    await activeInit.text();
 
-    // 模拟 MCP / contacts / memory 配置保存：新会话必须换桥，但旧 Pi 子进程保存的
-    // URL/token 仍可继续初始化和调用，直到它自己 close 归还 lease。
+    // #14584：启动就绪时，旧租约上已初始化或仍在握手的 MCP 客户端都必须继续使用原桥。
     invalidatePiEnvironment();
     const newConfig = await getPiExtraSpawnConfig([makeProvider('new_probe')], noopLogger(), {
       sessionId: 'pi-new-generation',
@@ -891,11 +904,21 @@ describe('piEnvironment per-session identity', () => {
     expect(newServer.url).not.toBe(oldServer.url);
     expect(newConfig!.mcpBridge!.token).not.toBe(oldToken);
 
-    const oldHeaders = {
-      authorization: `Bearer ${oldToken}`,
-      accept: 'application/json, text/event-stream',
-      'content-type': 'application/json',
-    };
+    const activeCall = await fetch(oldServer.url, {
+      method: 'POST',
+      headers: { ...oldHeaders, 'mcp-session-id': activeSessionId! },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 43,
+        method: 'tools/call',
+        params: { name: 'current_session', arguments: {} },
+      }),
+    });
+    expect(activeCall.status).toBe(200);
+    expect(await readRpcText(activeCall)).toMatchObject({
+      result: { content: [{ type: 'text', text: 'pi-old-generation' }] },
+    });
+
     const oldInit = await fetch(oldServer.url, {
       method: 'POST',
       headers: oldHeaders,

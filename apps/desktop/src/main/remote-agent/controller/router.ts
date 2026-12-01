@@ -31,11 +31,6 @@ export interface ReverseHttpRouterDeps {
   executor: RemoteExecutor;
   /** 本任务可用的本机 MCP 服务，按名字查。 */
   mcpTarget(name: string): LocalMcpTarget | undefined;
-  /**
-   * 本机共享 MCP 桥连接被拒（ECONNREFUSED）时重建一次本任务的 MCP 目标；
-   * 外部客户端端点（LOCAL_AGENT_CLIENT）不提供此回调。
-   */
-  refreshMcpTarget?(name: string, failedTarget: LocalMcpTarget): Promise<LocalMcpTarget | undefined>;
   fetch?: typeof fetch;
 }
 
@@ -92,29 +87,6 @@ function json(status: number, value: unknown): Extract<RemoteAgentReply, { type:
     headers: [['content-type', 'application/json']],
     body: Buffer.from(JSON.stringify(value)).toString('base64'),
   };
-}
-
-/**
- * 仅在 TCP 建连被拒（ECONNREFUSED）时判定本机共享 MCP 桥已关闭／换端口：
- * 此时零字节送达服务端，不会重放已经开始执行的 tools/call。
- */
-function isConnectionRefusedError(error: unknown, seen = new Set<unknown>()): boolean {
-  if (!error || typeof error !== 'object' || seen.has(error)) return false;
-  seen.add(error);
-  const rec = error as { code?: unknown; cause?: unknown; errors?: unknown; message?: unknown };
-  if (rec.code === 'ECONNREFUSED') return true;
-  if (Array.isArray(rec.errors) && rec.errors.some((item) => isConnectionRefusedError(item, seen))) {
-    return true;
-  }
-  if (rec.cause && isConnectionRefusedError(rec.cause, seen)) return true;
-  return typeof rec.message === 'string' && /\bECONNREFUSED\b/.test(rec.message);
-}
-
-function sameMcpTarget(a: LocalMcpTarget, b: LocalMcpTarget): boolean {
-  if (a.url !== b.url) return false;
-  const aKeys = Object.keys(a.headers);
-  const bKeys = Object.keys(b.headers);
-  return aKeys.length === bKeys.length && aKeys.every((key) => a.headers[key] === b.headers[key]);
 }
 
 function errorStatus(code: string): number {
@@ -201,43 +173,24 @@ export function createReverseHttpRouter(deps: ReverseHttpRouterDeps) {
   ): Promise<RemoteAgentReply> {
     // 推送流(GET)对请求-响应式隧道没有意义，按协议回 405 让客户端不开推送流。
     if (method === 'GET') return { type: 'http', status: 405, headers: [['allow', 'POST, DELETE']] };
-    const buildOutgoing = (candidate: LocalMcpTarget): Headers => {
-      const outgoing = new Headers(candidate.headers);
-      for (const [headerName, value] of headers) {
-        if (FORWARD_REQUEST_HEADERS.has(headerName.toLowerCase())) outgoing.set(headerName, value);
-      }
-      return outgoing;
-    };
-    const requestBody = body && method !== 'GET' && method !== 'HEAD'
-      ? new Uint8Array((() => {
-          try {
-            const message = JSON.parse(body.toString('utf8'));
-            if (message.method === 'tools/call' && message.params?.arguments) {
-              message.params.arguments = mapArguments(message.params.arguments, HANDOFF_TEXT_ARGUMENTS.get(name));
-            }
-            return Buffer.from(JSON.stringify(message));
-          } catch { return body; }
-        })())
-      : undefined;
-    const sendTo = (candidate: LocalMcpTarget) => doFetch(candidate.url, {
+    const outgoing = new Headers(target.headers);
+    for (const [name, value] of headers) {
+      if (FORWARD_REQUEST_HEADERS.has(name.toLowerCase())) outgoing.set(name, value);
+    }
+    const response = await doFetch(target.url, {
       method,
-      headers: buildOutgoing(candidate),
-      ...(requestBody ? { body: requestBody } : {}),
+      headers: outgoing,
+      ...(body && method !== 'GET' && method !== 'HEAD' ? { body: new Uint8Array((() => {
+        try {
+          const message = JSON.parse(body.toString('utf8'));
+          if (message.method === 'tools/call' && message.params?.arguments) {
+            message.params.arguments = mapArguments(message.params.arguments, HANDOFF_TEXT_ARGUMENTS.get(name));
+          }
+          return Buffer.from(JSON.stringify(message));
+        } catch { return body; }
+      })()) } : {}),
       signal,
     });
-    let response: Response;
-    try {
-      response = await sendTo(target);
-    } catch (error) {
-      if (signal?.aborted || !deps.refreshMcpTarget || !isConnectionRefusedError(error)) {
-        throw error;
-      }
-      const refreshed = await deps.refreshMcpTarget(name, target).catch(() => undefined);
-      if (!refreshed || sameMcpTarget(refreshed, target)) {
-        throw error;
-      }
-      response = await sendTo(refreshed);
-    }
     let data = Buffer.from(await response.arrayBuffer());
     if (response.headers.get('content-type')?.includes('application/json')) {
       try { data = Buffer.from(JSON.stringify(projectResult(JSON.parse(data.toString('utf8'))))); } catch { /* 非 JSON 原样透传。 */ }

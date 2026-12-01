@@ -1146,65 +1146,6 @@ describe('virtual workspace', () => {
       await executor.close();
     }
   });
-
-  /**
-   * 回归（2026-12-01 会话 2c66aa84 本机 MCP 桥关闭后远程工具全掉）：
-   * - 生产入口与可观察结果：createReverseHttpRouter 转发 `/mcp/<name>` 遇本机桥 ECONNREFUSED（含
-   *   Node undici AggregateError cause 链）时触发 refreshMcpTarget 换新目标重试一次并返回 200；
-   *   遇 ECONNRESET 时不刷新、不重放已发出的 tools/call。
-   * - 现有覆盖为什么不够：此前测试只验证 200 路径与参数投影，未覆盖本机共享桥端口关闭后的转发自愈与非拒连不重放边界。
-   * - 最小失败输入：首次 fetch 抛 `TypeError('fetch failed', { cause: AggregateError([ECONNREFUSED]) })` 或 `ECONNRESET`。
-   * - tier：unit（内存 fake fetch）。
-   */
-  it('refreshes and retries MCP forwarding once on ECONNREFUSED, but never replays on ECONNRESET', async () => {
-    const { executor } = setup('/home/agent/workspace');
-    let currentTarget = { url: 'http://127.0.0.1:53461/mcp/cindy', headers: { authorization: 'Bearer old-token' } };
-    const seenCalls: Array<{ url: string; auth: string | null }> = [];
-    let failMode: 'refused' | 'reset' | 'none' = 'refused';
-    const refreshMcpTarget = vi.fn(async (_name: string) => {
-      currentTarget = { url: 'http://127.0.0.1:53503/mcp/cindy', headers: { authorization: 'Bearer new-token' } };
-      return currentTarget;
-    });
-    const router = createReverseHttpRouter({
-      executor,
-      mcpTarget: (name) => (name === 'cindy' ? currentTarget : undefined),
-      refreshMcpTarget,
-      fetch: async (url, options) => {
-        const headers = new Headers(options?.headers);
-        seenCalls.push({ url: String(url), auth: headers.get('authorization') });
-        if (failMode === 'refused' && String(url).includes(':53461/')) {
-          const inner = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:53461'), { code: 'ECONNREFUSED' });
-          throw new TypeError('fetch failed', { cause: new AggregateError([inner], 'connect ECONNREFUSED') });
-        }
-        if (failMode === 'reset') {
-          const reset = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
-          throw new TypeError('fetch failed', { cause: reset });
-        }
-        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { ok: true } }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        });
-      },
-    });
-    const body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })).toString('base64');
-    try {
-      const reply = await router({ method: 'POST', path: '/mcp/cindy', headers: [], body });
-      expect(reply).toMatchObject({ type: 'http', status: 200 });
-      expect(refreshMcpTarget).toHaveBeenCalledTimes(1);
-      expect(seenCalls).toEqual([
-        { url: 'http://127.0.0.1:53461/mcp/cindy', auth: 'Bearer old-token' },
-        { url: 'http://127.0.0.1:53503/mcp/cindy', auth: 'Bearer new-token' },
-      ]);
-
-      // ECONNRESET 可能发生在服务端已开始执行 tools/call 之后，绝不能触发刷新或重放。
-      failMode = 'reset';
-      await expect(router({ method: 'POST', path: '/mcp/cindy', headers: [], body })).rejects.toThrow('fetch failed');
-      expect(refreshMcpTarget).toHaveBeenCalledTimes(1);
-      expect(seenCalls).toHaveLength(3);
-    } finally {
-      await executor.close();
-    }
-  });
 });
 
 /**
