@@ -2218,10 +2218,13 @@ describe('group composer', () => {
     expect(byId('botGroup.mention.bot-other')?.textContent).toContain('groupChat.groupSettings.teammateTag');
     expect(byId('botGroup.mention.h-alice')?.textContent).not.toContain('groupChat.settings.roles.');
     expect(byId('botGroup.mention.h-alice')?.textContent).not.toContain('groupChat.groupSettings.teammateTag');
-    // Sending a message mentioning Bob promotes Bob right after Group Cindy above Alice on the next `@`.
+    // Queue admission alone leaves the order intact; confirmed history promotes Bob.
     await type('@Bob 看看');
     await click('botGroup.composer.send');
     await type('@');
+    expect(optionIds().slice(1, 4)).toEqual(['botGroup.mention.cindy', 'botGroup.mention.h-alice', 'botGroup.mention.owner-chris']);
+    await render({ ...data, messages: [...data.messages, message('confirmed', 3, { isSelf: true, authorKind: 'user',
+      createdAt: 10000, mentions: { all: false, botIds: ['h-bob'] } })] }, 'ready', undefined, '');
     expect(optionIds().slice(0, 5)).toEqual([
       'botGroup.mention.all',
       'botGroup.mention.cindy',

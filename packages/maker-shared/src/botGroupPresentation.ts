@@ -106,11 +106,11 @@ const positiveTime = (value: unknown): number =>
 
 /** Extract the viewer's own latest @mention timestamp per target from loaded messages. */
 export function extractOwnRecentBotGroupMentions(
-  messages: readonly Pick<BotGroupMessageView, 'isSelf' | 'authorKind' | 'mentions' | 'createdAt' | 'deleted' | 'kind'>[],
+  messages: readonly Pick<BotGroupMessageView, 'isSelf' | 'authorKind' | 'mentions' | 'createdAt' | 'deleted' | 'kind' | 'threadShare'>[],
 ): Record<string, number> {
   const recent: Record<string, number> = {};
   for (const message of messages) {
-    if (message.deleted || message.kind === 'notice' || message.kind === 'round-end') continue;
+    if (message.deleted || message.threadShare || message.kind === 'notice' || message.kind === 'round-end') continue;
     if (!(message.isSelf === true || (message.isSelf === undefined && message.authorKind === 'user'))) continue;
     const at = positiveTime(message.createdAt);
     // A timeline broadcast carries its expanded recipients. Explicit picks on that send

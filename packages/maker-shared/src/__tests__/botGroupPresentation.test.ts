@@ -876,6 +876,9 @@ describe('group @ mention candidate sorting and recency', () => {
       { isSelf: true, authorKind: 'user' as const, kind: 'notice' as const, createdAt: 850, mentions: { all: false, botIds: ['notice-target'] } },
       { isSelf: true, authorKind: 'user' as const, kind: 'message' as const, createdAt: 901, mentions: { all: true, botIds: ['everyone-recipient'] } },
       { isSelf: true, authorKind: 'user' as const, kind: 'message' as const, createdAt: 902, mentions: { all: false, allBots: true, botIds: ['broadcast-buddy'] } },
+      { isSelf: true, authorKind: 'user' as const, kind: 'message' as const, createdAt: 903, mentions: { all: false, botIds: ['self'] },
+        threadShare: { messageId: 'reply', threadRootId: 'root', status: 'loading' as const, sharedByAuthor: true,
+          authorKind: 'user' as const, authorBotId: null, authorName: '', content: '', attachments: [], createdAt: null, edited: false } },
       { isSelf: undefined, authorKind: 'user' as const, kind: 'message' as const, createdAt: 400, mentions: { all: false, botIds: ['local-bot'] } },
     ];
     expect(extractOwnRecentBotGroupMentions(messages)).toEqual({ a: 300, b: 500, 'local-bot': 400 });
