@@ -4891,7 +4891,7 @@ describe('Bot adapters in the shared event pipeline', () => {
   });
 });
 
-it('captures task completion inputs before queue advancement and binds only a successful final', async () => {
+it('captures the turn input snapshot before queue advancement and binds only a successful final', async () => {
   const h = harness();
   h.deps.agentInputCoordinatorHolder.getActiveInputClientIds.mockReturnValue(['bot-delegation-completion:a', 'human']);
   h.deps.agentInputCoordinatorHolder.onTurnEvent.mockImplementation(() => {
@@ -4899,7 +4899,7 @@ it('captures task completion inputs before queue advancement and binds only a su
   });
   effects.fn('consumeLastTopLevelAssistantPersistId').mockReturnValueOnce('summary');
   h.emit(event('done', { status: 'completed', result: 'Summary' }));
-  expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'summary', undefined, ['bot-delegation-completion:a']);
+  expect(effects.fn('markAssistantTurnCompleted')).toHaveBeenCalledWith('task', 'summary', undefined, ['bot-delegation-completion:a', 'human']);
   await h.dispose();
 });
 
