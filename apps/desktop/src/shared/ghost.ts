@@ -7863,6 +7863,8 @@ export interface GhostSessionContextInjected {
   workdir: string | null;
   workdir_is_local: boolean;
   workdir_is_read_only: boolean;
+  /** 仅当宿主实证该会话当前存在活跃 /goal（active 或 usageLimited）时为 true；旧宿主或无活跃目标时省略。 */
+  goal_active?: boolean;
 }
 
 /**
@@ -7878,6 +7880,7 @@ export function deriveGhostSessionContext(
     workingDir: string | null;
     remoteHostId: string | null;
     workdirIsReadOnly: boolean;
+    goalActive?: boolean;
   } | null,
 ): GhostSessionContextInjected {
   if (!sessionId) {
@@ -7901,6 +7904,7 @@ export function deriveGhostSessionContext(
     workdir: snapshot.workingDir,
     workdir_is_local: snapshot.remoteHostId === null && snapshot.workingDir !== null,
     workdir_is_read_only: snapshot.workdirIsReadOnly,
+    ...(snapshot.goalActive === true ? { goal_active: true } : {}),
   };
 }
 
@@ -8550,7 +8554,7 @@ export function ghostCardDeclaresModelSelect(html: string, actionId: string): bo
  * 卡内图标位:插件在 span / div 上标 `data-ghost-icon="<名字>"`,宿主换成 App 里同一个
  * Lucide 图标(跟随主题颜色),与 App 其它地方统一。不认识的宿主保留插件写在里面的兜底图形。
  */
-export const GHOST_CARD_ICONS = ['settings', 'copy'] as const;
+export const GHOST_CARD_ICONS = ['settings', 'copy', 'rotate-ccw'] as const;
 export type GhostCardIconName = (typeof GHOST_CARD_ICONS)[number];
 export function isGhostCardIconName(value: string): value is GhostCardIconName {
   return (GHOST_CARD_ICONS as readonly string[]).includes(value);

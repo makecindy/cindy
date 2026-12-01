@@ -95,8 +95,10 @@ Cindy 存下最新状态,显示引擎列表时只读这份记录,**不调用插�
 没有可选档位。
 
 **工作模式**:发布了 `modes` 时,输入框的权限菜单列出这些模式,末尾固定是 Cindy 的「全部允许」;没发布时是
-「逐项确认 / 全部允许」。用户切换模式时 Cindy 让 Agent 切到对应模式(ACP 的 `mode` 配置项),Agent 请求权限时
-仍由用户逐个确认,选「全部允许」才自动同意。
+「逐项确认 / 全部允许」。用户切换模式时 Cindy 让 Agent 切到对应模式(ACP 的 `mode` 配置项)。在 `auto` 档
+（非计划模式）,Agent 的 `session/request_permission` 与 Cindy 宿主侧权限复核会走 Cindy 统一自动审批:可放行的操作
+自动同意,需要用户决定或自动审批不可用时再请用户确认。其他非「全部允许」档位的普通权限请求由用户逐个确认;
+普通会话中已挂载的第一方 MCP 工具在这些档位仍遵循 Cindy 的工具审批策略,其中允许自动批准的调用可直接同意。
 
 **插话**:ACP v1 每个会话同一时间只跑一个 prompt,没有「往正在跑的这一轮里补一句」的方法。Agent 支持生态里通行的
 `_session/steering` 扩展(claude-agent-acp、codex-acp 等已实现)时,在 `initialize` 结果的**顶层** `_meta` 里声明
@@ -247,6 +249,25 @@ worker 只返回账号可显示的快照，例如：
 时间使用 Unix 毫秒，额度填剩余百分比（0–100），余额填币种及十进制字符串。只返回有依据的字段：
 可单独提供窗口或余额，也可两者都提供。标签应能区分套餐、模型组和周期。账号用量按需读取，
 请把凭据留在 worker，避免把快照写入引擎列表。任务本身的上下文占用继续由 ACP `usage_update` 上报。
+
+### 上报单次模型请求输出（生成速度更准确，可选）
+
+Cindy 默认会根据 `agent_message_chunk`、`agent_thought_chunk`、工具暂停区间与 `session/prompt` 返回的 `usage`（含可选 `thoughtTokens`）计算插件引擎的实时 `tok/s` 与轮次速度曲线，普通插件无需额外改动。
+
+如果你的入口能在多步工具回合中途拿到单次模型请求的真实输出 token，可以在每次请求结束时的 `usage_update` 通知里附带 `_meta.cindy.requestUsage`（也可省略 `used`/`size` 单独发送一条 `usage_update`）：
+
+```json
+{
+  "sessionUpdate": "usage_update",
+  "_meta": {
+    "cindy": {
+      "requestUsage": { "outputTokens": 420, "thoughtTokens": 180, "durationMs": 3200 }
+    }
+  }
+}
+```
+
+`outputTokens` 为该次模型请求的输出 token（正整数，含思考），`thoughtTokens` 与 `durationMs` 可选。该扩展仅用于展示生成速度与请求刻度，不参与费用或账本统计；旧版 Cindy 会忽略 `_meta`。
 
 ### 多个账号
 

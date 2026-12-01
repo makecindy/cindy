@@ -1,3 +1,5 @@
+import { safeAttachmentFileName } from './chatAttachmentName.js';
+export { safeAttachmentFileName } from './chatAttachmentName.js';
 /**
  * Attachments on group chat messages (docs/product-rules/bot-group-chat.md §3.1,
  * docs/dev-rules/media-storage-and-protocols.md).
@@ -76,12 +78,7 @@ function readEntry(value: unknown): AttachmentEntry | null {
 }
 
 /** A name that is safe as the last segment of a path on every platform. */
-export function safeAttachmentFileName(name: string): string {
-  const base = name.split(/[\\/]/).pop() ?? '';
-  // eslint-disable-next-line no-control-regex
-  const cleaned = base.replace(/[\u0000-\u001f<>:"|?*]/g, '_').replace(/^[.\s]+|[.\s]+$/g, '');
-  return (cleaned || 'attachment').slice(0, 120);
-}
+
 
 function integrityFor(ref: RemoteAttachment): AttachmentIntegrity | undefined {
   return ref.size === undefined ? undefined : { size: ref.size, sha256: ref.sha256! };

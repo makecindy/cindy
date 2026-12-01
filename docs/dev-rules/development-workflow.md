@@ -16,7 +16,9 @@
 ## 1. Dogfooding：在本仓 worktree 会话里工作
 
 托管 worktree 从刚拉取的远端默认分支切出；拉取失败时 `create_task_worktree` 返回
-`base_fetched: false`，说明起点可能不是最新，要告诉用户。
+`base_fetched: false`，说明起点可能不是最新，要告诉用户。要从别的分支切出时传 `base_ref`
+（`create_task_worktree` 与 `send_to_session` 新建任务同名同义）：`origin/<分支>` 会先拉取这一条
+远端分支，本地分支和提交按本机现状使用；解析不了直接失败，不回退默认分支。
 
 Cindy 创建或重建托管 worktree 时，会尽力向 Git 本地 `info/exclude` 追加所用托管目录的
 根级排除规则，避免基础仓库的未跟踪扫描进入这些目录。保留已有规则，不修改项目
@@ -138,8 +140,11 @@ worktree 建成空目录或自动切到项目根继续修改代码。
     改这个脚本时不要放宽 name／邮箱比对，否则会出现「本地绿、PR 红」。
   - 自动 review 沙箱中的平台合成 HEAD 不属于真实 PR 提交；对它运行本地 DCO 检查的失败
     不构成缺签证据。以 PR 的 DCO App check 与真实提交范围（`origin/main..PR head`）为准。
-  - 漏签不要重新造一份提交：用 `git commit --amend -s --no-edit` 或
-    `git rebase --signoff <base>` 补签后 `git push --force-with-lease`。
+  - 漏签时优先追加 remediation commit 补签（格式见 `CONTRIBUTING.md`），不改写历史，PR 上
+    已有的 review 讨论保持有效；这时本地 `pnpm check:dco` 仍会报缺签，以 PR 的 DCO App
+    check 为准。不要为补签重新造一份同内容的提交。只有没有其他人基于它工作、尚未进入
+    review 的分支，才用 `git commit --amend -s --no-edit` 或 `git rebase --signoff <base>`
+    改写后 `git push --force-with-lease`；强推仍需用户对该分支的明确授权。
 - **提交前验证**：提交前完成与改动影响面匹配的测试，并对涉及的每个 package 运行
   `pnpm --filter <包名> run --if-present typecheck`。默认可用仓库根
   `pnpm test:unit:related` 选测；已经完成等效的定向测试与类型检查时，无须为每次 commit
@@ -239,7 +244,7 @@ squash 后分支里的提交不会出现在 `main` 的历史中，对日常开�
 | 实现约束、固定输入、自动判定 | 代码、配置与测试；能机判的同时落到 lint、测试或契约脚本 |
 | 工程规则、环境与工具链的坑、排错结论 | `docs/dev-rules/` 对应专题；单模块的放嵌套 `AGENTS.md`；何时要读写在专题自己的开头（见下），不往根 `AGENTS.md` 登记 |
 | 产品行为裁决与理由 | `docs/product-rules/` 对应专题；跨专题的放 `core-product-principles.md` |
-| 视觉、交互裁决与理由 | `docs/design-rules/`；带日期的取舍记进 `design-decision-log.md` |
+| 视觉、交互裁决与理由 | `docs/design-rules/`：全局规则写 `DESIGN.md`，单个功能的界面规格写对应专题文件，`DESIGN.md` 只留一行入口；新例外写进 `docs/design-rules/exceptions/` 下对应领域的登记文件；新标题和新规则不写日期与来源括号，带日期的取舍记进 `design-decision-log.md`（细则见 [设计专题](../design-rules/README.md)「往哪里写」） |
 | 已发生的回归、复现与验证证据 | 对应测试；任务体验类归 `docs/dev-rules/session-regressions.md`；大图和录屏挂到 issue 或 PR |
 | 未完成的改进 | issue 或计划文档，写明缺口与验收条件，不只记在个人待办 |
 | 个人目录、设备标识、账号偏好、凭据、私聊原文 | 本地；仓库只放脱敏后的结论 |

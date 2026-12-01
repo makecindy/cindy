@@ -1,4 +1,6 @@
 import { FILE_BROWSER_EVENT_CHANNEL, FILE_BROWSER_REMOTE_OP_CHANNEL, fsWatchTopic, isSharedTaskPeer, parseFsWatchTopic, parseSharedTaskPeer, isSharedTaskAttachment, type InvokePayload, type InvokeResultPayload, type SharedTaskQueueItem } from '@cindy/device-link';
+import { MCP_APPS_INVOKE } from '@cindy/maker-shared/mcp-apps';
+import { mcpAppOperationSchema } from '../mcp-apps/operations.js';
 import { GIT_REVIEW_REMOTE_OP_CHANNEL } from '@cindy/device-link';
 import type { SharedTaskHost } from './sharedTaskHost.js';
 import * as subscriptions from './subscriptions.js';
@@ -179,13 +181,20 @@ function assertSharedTaskInteractionResolve(
   if (interaction?.toolName && (OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES.has(interaction.toolName) || ['ghost_contribution_submit', 'ghost_cancel_plugin_review'].includes(interaction.toolName))) deny();
   const decision = record(args[1]);
   if (!decision || typeof decision.kind !== 'string' || !interactionDecisionKinds.has(decision.kind)) deny();
-  // Guests approve the host-displayed input, never substitute executable input.
-  if (decision.updatedInput !== undefined) deny();
+  // Guests approve the host-displayed input, never substitute executable input
+  // or forge responder attribution (Main stamps answeredBy from verified membership).
+  if (decision.updatedInput !== undefined || decision.answeredBy !== undefined) deny();
   if (phase === 'invoke' && interaction?.kind !== decision.kind) deny();
   if (decision.kind === 'permission' || decision.kind === 'plan_review') {
     if (decision.behavior !== 'allow' && decision.behavior !== 'deny') deny();
-  } else if (!record(decision.answers)) {
-    deny();
+  } else {
+    if (!record(decision.answers)) deny();
+    if (
+      decision.skippedKeys !== undefined &&
+      (!Array.isArray(decision.skippedKeys) || decision.skippedKeys.some((k) => typeof k !== 'string'))
+    ) {
+      deny();
+    }
   }
   if (phase === 'invoke' && interaction) assertSharedTaskPermissionUpdates(decision, interaction);
   if (!capture.authorize('approval.resolve')) deny();
@@ -241,6 +250,21 @@ export function assertSharedTaskReferences(value: unknown, sessionId: string, de
  * `verifiedFsWatchTopics` comes from the async workdir admission in
  * sharedTaskFileAccess; a new fs-watch subscription is rejected without it.
  */
+export function assertSharedTaskPluginPageInvoke(
+  capture: SharedTaskPeerCapture, args: unknown[], phase: 'invoke' | 'result' = 'invoke',
+): void {
+  const parsed = mcpAppOperationSchema.safeParse(args[1]);
+  if (!capture.isCurrent() || args.length !== 2 || args[0] !== capture.author.sessionId ||
+      !parsed.success || !['open-session', 'cancel-open', 'message', 'poll', 'context', 'teardown',
+        'display-mode', 'authorize-link', 'link-result'].includes(parsed.data.op) ||
+      !capture.authorize('history.read')) deny();
+  if (phase === 'invoke' && parsed.data.op === 'message') {
+    const rpc = record(parsed.data.message);
+    const handshake = rpc?.method === 'ui/initialize' || rpc?.method === 'ui/notifications/initialized';
+    if (!handshake && !capture.authorize('input.send')) deny();
+  }
+}
+
 export function assertSharedTaskInvoke(
   capture: SharedTaskPeerCapture, payload: InvokePayload, queueItem?: SharedTaskQueueItem,
   phase: 'invoke' | 'result' = 'invoke', verifiedFsWatchTopics: ReadonlySet<string> = new Set(),
@@ -250,6 +274,7 @@ export function assertSharedTaskInvoke(
   const args = payload.args ?? [];
   if (!Array.isArray(args)) deny();
   const sessionId = capture.author.sessionId;
+  if (channel === MCP_APPS_INVOKE) return assertSharedTaskPluginPageInvoke(capture, args, phase);
   if (['local-db:subagent-runs:list', 'local-db:subagent-runs:detail', 'local-db:subagent-runs:transcript'].includes(channel)) {
     const request = record(args[0]);
     if (args.length !== 1 || !request || request.sessionId !== sessionId ||

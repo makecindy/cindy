@@ -315,7 +315,7 @@ function LocalTerminalTabBody({ state, ctx, active, shellVisible = true }: Props
   }, [restarting, tabId, workdir, patchState]);
 
   // 渲染:slot 撑满,exited / runtimeError 在上面叠一层 overlay。
-  // 底色与 xterm 主题同源,固定深色、不跟随主题(DESIGN.md §2「Terminal canvas」)。
+  // 底色与 xterm 主题同源,固定深色、不跟随主题(exceptions/color.md「Terminal canvas」)。
   return (
     <div className="relative h-full w-full" style={{ backgroundColor: TERMINAL_CANVAS.background }}>
       <div ref={slotRef} className="absolute top-2 bottom-0 left-2 right-2" />

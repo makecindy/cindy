@@ -5,14 +5,33 @@ import { bindDetectedProvider } from '../providerDetection.js';
 import { BUNDLED_CATALOG, parseCatalog } from '../catalog.js';
 
 describe('documented supplier interfaces', () => {
-  it('retains the public Magpie preset only while its actual runtime endpoint matches', () => {
+  it('retains the public Magpie preset only while its actual runtime endpoint matches or Magpie protocol discovery verified it', () => {
     const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'magpie')!;
     const runtime = { ...preset.runtimes.pi!, catalogPresetId: preset.id, models: [] };
-    const route = (baseUrl: string) => buildUserProvider({
-      id: 'local-connection', name: 'Private connection label', runtimes: { pi: { ...runtime, baseUrl } },
+    const route = (
+      baseUrl: string,
+      models: NonNullable<Parameters<typeof buildUserProvider>[0]['runtimes']['pi']>['models'] = [],
+      catalogPresetId: string | undefined = preset.id,
+    ) => buildUserProvider({
+      id: 'local-connection',
+      name: 'Private connection label',
+      runtimes: { pi: { ...runtime, catalogPresetId, baseUrl, models } },
     }, { presets: [preset] }).routing.pi!;
     expect(route(runtime.baseUrl).usagePresetId).toBe('magpie');
     expect(route('https://my-proxy.example/v1').usagePresetId).toBeUndefined();
+    // Magpie gateways on custom ports or domains are still identified when /v1/models
+    // carried Magpie's explicit magpie_label discovery marker.
+    expect(
+      route(
+        'http://127.0.0.1:18080/v1',
+        [{ id: 'team-router', name: 'Team Router', discoveredSource: { kind: 'magpie' as const, providerId: 'anthropic' } }],
+        undefined,
+      ).usagePresetId,
+    ).toBe('magpie');
+    expect(route('http://127.0.0.1:18080/v1', [
+      { id: 'team-router', name: 'Team Router', discoveredSource: { kind: 'magpie', providerId: 'anthropic' } },
+      { id: 'other-proxy', name: 'Other Proxy', route: { baseUrl: 'https://my-proxy.example/v1', wireProtocol: 'openai-chat' } },
+    ], undefined).usagePresetId).toBeUndefined();
   });
 
   // #8164: the same key can have Coding Plan quota but no pay-as-you-go balance.

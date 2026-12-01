@@ -146,3 +146,35 @@ export function restoreSessionAutomaticHistoryLoadAttempts(
 export function clearSessionScroll(sessionId: string): void {
   store.delete(sessionId);
 }
+
+/**
+ * Reset saved reading-position restore for a session so its next mount opens at
+ * the latest messages, while preserving active render-window floors and
+ * automatic history-load completion state.
+ */
+export function resetSessionScrollToLatest(sessionId: string): void {
+  const previous = store.get(sessionId);
+  if (!previous?.scroll) return;
+  const { windowFloorClientId, renderFloorsByView } = previous.scroll;
+  if (windowFloorClientId || renderFloorsByView) {
+    store.set(sessionId, {
+      ...previous,
+      scroll: {
+        windowAnchorKey: null,
+        viewportTopKey: '',
+        offset: 0,
+        isNearBottom: true,
+        ...(windowFloorClientId ? { windowFloorClientId } : {}),
+        ...(renderFloorsByView ? { renderFloorsByView } : {}),
+      },
+    });
+    return;
+  }
+  if (previous.automaticHistoryLoadCompleted) {
+    const next = { ...previous };
+    delete next.scroll;
+    store.set(sessionId, next);
+    return;
+  }
+  store.delete(sessionId);
+}

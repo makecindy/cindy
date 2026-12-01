@@ -495,6 +495,8 @@ interface Run {
   groupProviderId?: string;
   id: string;
   sessionId?: string;
+  /** 恢复已有原生会话时记录的原始会话 id（启动完成前即保护对应历史文件不被淘汰）。 */
+  resumeSessionId?: string;
   controller: string;
   trust: RemoteAgentControllerTrust;
   /** 本机侧任务 id：影子目录按它存放，同一任务多次打开共用。 */
@@ -784,6 +786,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   const groupSwitchRounds = new Map<string, { tried: Set<string>; at: number }>();
   /** 影子目录重建按 hostSessionId 串行：同一任务的两次打开不并发争用同一个目录。 */
   const shadowLocks = new Map<string, Promise<unknown>>();
+  /** 受邀者目录按 guestDir 名串行：任务启动与按天淘汰不并发读写或删除同一受邀者目录。 */
+  const guestHomeLocks = new Map<string, Promise<unknown>>();
   let sweepTimer: ReturnType<typeof setInterval> | null = null;
   const key = (controller: string, id: string) => `${controller}\0${id}`;
   const limitDeviceOf = (controller: string) => parseProviderSharePeer(controller)?.deviceId ?? controller;
@@ -1237,6 +1241,17 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return next;
   }
 
+  function withGuestHomeLock<T>(guestDirName: string, fn: () => Promise<T>): Promise<T> {
+    const prev = guestHomeLocks.get(guestDirName) ?? Promise.resolve();
+    const next = prev.then(fn, fn);
+    const tail = next.then(() => undefined, () => undefined);
+    guestHomeLocks.set(guestDirName, tail);
+    void tail.finally(() => {
+      if (guestHomeLocks.get(guestDirName) === tail) guestHomeLocks.delete(guestDirName);
+    });
+    return next;
+  }
+
   function ensureSweep(): void {
     if (sweepTimer) return;
     sweepTimer = setInterval(sweep, SWEEP_INTERVAL_MS);
@@ -1658,7 +1673,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
     // 控制端提供的托管 Skill(字段存在即由控制端决定，本机的不再加载)。Claude Code 以插件挂载，保持 `cindy:pr`
     // 这样的命名：从项目 Skill 目录整体挪进插件目录，同一个 Skill 不出现两次。Codex / Pi 本来就不带插件前缀，
-    // 留在项目 Skill 目录加载。
+    // 留在项目 Skill 目录加载(Codex 经执行环境在任务所在电脑上找项目 Skill，那边的中继补齐这些目录，见
+    // controller/managedSkillOverlay.ts)。
     let controllerManagedSkills: { claudePluginRoots: string[] } | undefined;
     if (personal.managedSkills) {
       const pluginRoots = new Set<string>();
@@ -1739,8 +1755,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         await timing.measure('guest-registration', () =>
           recordGuestSession(run.controller, run.relayKey, hostSessionId, [], undefined, undefined, run.id),
         );
-        guestHome = guestHomeFor(guestScopeOf(run.controller, run.relayKey));
-        await fsp.mkdir(guestHome, { recursive: true, mode: 0o700 });
+        const guestScope = guestScopeOf(run.controller, run.relayKey);
+        const targetGuestHome = guestHomeFor(guestScope);
+        await withGuestHomeLock(controllerDir(guestScope), async () => {
+          await fsp.mkdir(targetGuestHome, { recursive: true, mode: 0o700 });
+        });
+        guestHome = targetGuestHome;
       }
       const { shadowDir, mirrorRoot, shortcutLayout, sessionRoot, extraDirs, writableDirs, projectText, controllerManagedSkills } = await timing.measure('shadow-workspace', () =>
         withShadowLock(hostSessionId, async () => {
@@ -4309,6 +4329,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(!pluginEngine && trust === 'guest' && deps.groupRelay && providerId ? { groupProviderId: providerId } : {}),
           id: request.runId,
           sessionId: payload.sessionId,
+          ...(payload.options.resumeSessionId ? { resumeSessionId: payload.options.resumeSessionId } : {}),
           authorizedModel: payload.options.model,
           acceptsImageDeliveryReceipts: payload.acceptsImageDeliveryReceipts === true,
           acceptsNativeHistoryBackup: payload.acceptsNativeHistoryBackup === true && trust === 'owner'
@@ -4548,6 +4569,24 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     activeControllers(): string[] {
       return [...runs.values()].filter((run) => run.closedAt === undefined && !run.closing).map((run) => run.controller);
     },
+    /** 当前活跃任务占用的受邀者目录名与原生会话 id，供本机 guest-homes 按天清理避开正在使用的记录。 */
+    activeGuestScopes(): { guestDirs: Set<string>; nativeIds: Set<string> } {
+      const guestDirs = new Set<string>();
+      const nativeIds = new Set<string>();
+      for (const run of runs.values()) {
+        if (run.closedAt !== undefined && !startingRuns.has(run)) continue;
+        guestDirs.add(controllerDir(guestScopeOf(run.controller, run.relayKey)));
+        if (typeof run.resumeSessionId === 'string' && run.resumeSessionId) nativeIds.add(run.resumeSessionId);
+        if (typeof run.handle?.id === 'string' && run.handle.id) nativeIds.add(run.handle.id);
+        if (typeof run.handle?.requestSessionId === 'string' && run.handle.requestSessionId) {
+          nativeIds.add(run.handle.requestSessionId);
+        }
+        if (typeof run.sessionId === 'string' && run.sessionId) nativeIds.add(run.sessionId);
+        if (typeof run.hostSessionId === 'string' && run.hostSessionId) nativeIds.add(run.hostSessionId);
+      }
+      return { guestDirs, nativeIds };
+    },
+    withGuestHomeLock,
     /**
      * 正在运行一轮的任务的控制端(每个任务一项)：受邀者读分享目录时据此告诉它自己在本机跑着几个(供应商组的
      * 「N 个任务运行中」)。本机 Agent 的任务现问会话；转给组内电脑的按那台报来的状态。
