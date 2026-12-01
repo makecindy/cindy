@@ -6,6 +6,7 @@ import { Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { captureMobileRemoteControlScope } from '@/device-link/accessRevoked';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
 import { removeMissingHomeSession } from '@/session/mobileHomeListCache';
@@ -98,7 +99,7 @@ export function useSessionListActions(options?: {
     const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
     if (!devices) throw new Error(t('devices.list.error.sessionDeviceNotFound'));
     const { rpcDeviceId, shardId } = devices;
-    const cacheUserId = userIdRef.current;
+    const cacheUserId = getMobileAuthOwner().accountId;
     const removing = patch.status === 'deleted' || patch.status === 'archived';
     const deletionCurrent = removing ? captureMobileRemoteControlScope(rpcDeviceId) : () => true;
     if (!deletionCurrent()) return;
@@ -226,7 +227,7 @@ export function useSessionListActions(options?: {
           if (missingTargetError && err === missingTargetError) {
             remoteSessionStore.applySessionPatch(shardId, session.id, { status: 'deleted' });
             await removeMissingHomeSession(cacheUserId, shardId, session.id,
-              () => write.isLatest() && deletionCurrent() && cacheUserId === userIdRef.current);
+              () => write.isLatest() && deletionCurrent());
             return;
           }
           if (!removing && isExplicitRemoteNotFoundError(err)) {

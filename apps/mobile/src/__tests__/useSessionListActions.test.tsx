@@ -10,6 +10,7 @@ import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mob
 import type { RemoteSession } from '@/session/types';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { markDeviceAccessRevoked, clearDeviceAccessRevoked } from '@/device-link/accessRevoked';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock('@react-native-async-storage/async-storage', () => {
@@ -60,7 +61,7 @@ beforeEach(() => {
   });
   root = createRoot(document.createElement('div'));
 });
-afterEach(() => act(() => root.unmount()));
+afterEach(() => { act(() => root.unmount()); setMobileAuthOwner(null); });
 
 describe('task list mark-read', () => {
   it.each(['unchanged', 'error', 'completed', 'restart-and-complete'])('checks queued attention against the swipe snapshot (%s)', async (change) => {
@@ -366,7 +367,8 @@ it.each([
   remoteSessionStore.upsertDeviceSession('old-shard', 'Computer', original);
   vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
   mocks.invoke.mockRejectedValue(new Error('[NOT_FOUND] Session 不存在'));
-  mount(undefined, undefined, 'owner');
+  setMobileAuthOwner('owner');
+  mount();
   await act(async () => { await actions.patchSession(original, { status }); });
   remoteSessionStore.clear();
   for (const device of await getCachedHomeListSnapshot('owner')) {

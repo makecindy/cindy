@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
+import { patchSessionWithDeleteTarget } from '@cindy/maker-shared/device-link-contract';
 import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
 import { createLatestWriteGuard, pickWriteFields, retryPatchWhileLatest, writeGuardFields } from '@/session/swipeRowRegistry';
 import { createDisclosureController, commitRegisteredLevel, detachDisclosureScope, runDisclosure } from '@/session/listDisclosureController';
@@ -27,7 +28,7 @@ function callback(file: string, name: string, bindings: Record<string, unknown>)
   return new Function(...Object.keys(bindings), `${compiled}; return fn;`)(...Object.values(bindings));
 }
 
-const session = { id: 's1', status: 'active', deviceLinkDeviceId: 'shard', deviceLinkDeviceName: 'PC' };
+const session = { id: 's1', status: 'active', canonicalDeviceId: 'rpc', deviceLinkDeviceId: 'shard', deviceLinkDeviceName: 'PC' };
 function fixture() {
   let reject!: (error: Error) => void;
   let resolve!: (value: unknown) => void;
@@ -43,7 +44,9 @@ function fixture() {
     currentSession: session, deviceId: 'rpc', sessionId: session.id, preferredRpcDeviceId: 'rpc',
     resolveSessionWriteDevices: () => ({ rpcDeviceId: 'rpc', shardId: 'shard' }),
     sessionMetaWriteGuard: { begin: () => ({ isLatest }) },
-    sessionMetaWriteQueue: { enqueue: vi.fn(() => pending) },
+    sessionMetaWriteQueue: { enqueue: vi.fn((_id, _fields, send) => send()) },
+    invoke: () => pending, retryPatchWhileLatest, patchSessionWithDeleteTarget,
+    getMobileAuthOwner: () => ({ accountId: 'owner' }), removeMissingHomeSession: vi.fn(),
     sessionPendingWrites: { track: () => release, consumeMaskedPush: () => false },
     remoteSessionStore: store, isExplicitRemoteNotFoundError, isRemoteSessionDeletionUnknown, pickWriteFields, writeGuardFields,
     captureMobileRemoteControlScope: () => () => true,
@@ -217,11 +220,12 @@ describe('orphan task status actions', () => {
     const f = fixture();
     const patch = callback('src/session/useSessionListActions.ts', 'patchSession', f.bindings);
     const request = patch(session, { status });
-    f.reject(gone());
+    f.reject(new Error('[NOT_FOUND] Session 不存在'));
     await request;
     expect(f.store.applySessionPatch).toHaveBeenLastCalledWith('shard', 's1', { status: 'deleted' });
     expect(f.store.upsertDeviceSession).not.toHaveBeenCalled();
-    expect(f.store.requestReseed).toHaveBeenCalledWith('shard');
+    if (status === 'archived') expect(f.bindings.removeMissingHomeSession).toHaveBeenCalledWith('owner', 'shard', 's1', expect.any(Function));
+    else expect(f.store.requestReseed).toHaveBeenCalledWith('shard');
     expect(f.release).toHaveBeenCalled();
   });
 
@@ -238,6 +242,7 @@ describe('orphan task status actions', () => {
     const f = fixture();
     const patch = callback('src/session/useSessionListActions.ts', 'patchSession', f.bindings);
     const request = patch(session, { status: 'archived' });
+    await tick();
     f.isLatest.mockReturnValue(false);
     f.reject(gone());
     await expect(request).rejects.toThrow('NOT_FOUND');
@@ -254,14 +259,9 @@ describe('orphan task status actions', () => {
     f.reject(gone());
     await tick();
     expect(f.bindings.goBackToHome).toHaveBeenCalledTimes(1);
-    if (status === 'deleted') {
-      // An ordinary lookup miss cannot confirm a committed deletion.
-      expect(f.store.upsertDeviceSession).toHaveBeenCalledWith('shard', 'PC', session);
-      expect(f.bindings.Alert.alert).toHaveBeenCalledWith('session.screen.operationFailed', expect.any(String));
-    } else {
-      expect(f.store.upsertDeviceSession).not.toHaveBeenCalled();
-      expect(f.bindings.Alert.alert).not.toHaveBeenCalled();
-    }
+    // This generic miss is also used for hidden resources.
+    expect(f.store.upsertDeviceSession).toHaveBeenCalledWith('shard', 'PC', session);
+    expect(f.bindings.Alert.alert).toHaveBeenCalledWith('session.screen.operationFailed', expect.any(String));
     expect(f.release).toHaveBeenCalled();
   });
 
