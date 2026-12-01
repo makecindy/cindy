@@ -20,6 +20,8 @@ type RoomMedia = ReturnType<typeof createChatMediaCore>;
 
 const REGISTRY_REFRESH_MS = 45_000;
 const RETIREMENT_RETRY_MS = 60_000;
+// The mobile controller waits 15 seconds for the whole invoke, including the retirement writes.
+const DELETE_CLEANUP_WAIT_MS = 2_000;
 const SOCKET_PING_MS = 30_000;
 const RECONNECT_MIN_MS = 500;
 const RECONNECT_MAX_MS = 60_000;
@@ -207,6 +209,16 @@ export function startHostCompanionRuntime(ports: {
     ports.entry.invalidate();
   }
 
+  function retiredSnapshot(actor: CompanionRuntimeActor) {
+    const snapshot = registry;
+    if (!snapshot?.isFresh()) return null;
+    const matching = snapshot.registeredActors.filter(candidate => candidate.kind === 'bot' && candidate.externalId === actor.externalId);
+    const verified = matching[0];
+    return matching.length === 1 && verified?.id === actor.id && verified.disabled === true
+      && verified.homeDeviceId === null && runtime?.state.bot(actor.externalId)?.actorId === actor.id
+      ? snapshot : null;
+  }
+
   function removeRetiredCopy(actor: CompanionRuntimeActor): Promise<boolean> {
     const { externalId: botId, id: actorId } = actor;
     const pending = retirements.get(actorId);
@@ -215,13 +227,8 @@ export function startHostCompanionRuntime(ports: {
     if (!remove) return Promise.reject(new Error('COMPANION_CLEANUP_UNAVAILABLE'));
     const assertRetired = () => {
       check();
-      const snapshot = registry;
-      const matching = snapshot?.registeredActors.filter(candidate => candidate.kind === 'bot' && candidate.externalId === botId);
-      const verified = matching?.[0];
-      if (!snapshot?.isFresh() || matching?.length !== 1 || verified?.id !== actorId || verified.disabled !== true
-        || verified.homeDeviceId !== null || runtime?.state.bot(botId)?.actorId !== actorId) {
-        throw new Error('COMPANION_RETIREMENT_CHANGED');
-      }
+      const snapshot = retiredSnapshot(actor);
+      if (!snapshot) throw new Error('COMPANION_RETIREMENT_CHANGED');
       snapshot.assertCurrent();
     };
     // Run outside foreground controller access and do not block registry refresh. Schedule shutdown
@@ -253,6 +260,24 @@ export function startHostCompanionRuntime(ports: {
     })).finally(() => retirements.delete(actorId));
     retirements.set(actorId, cleanup);
     return cleanup;
+  }
+
+  async function cleanConfirmedRetirement(actor: CompanionRuntimeActor): Promise<boolean> {
+    if (retiredSnapshot(actor)) {
+      try {
+        return await removeRetiredCopy(actor);
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== 'COMPANION_RETIREMENT_CHANGED') throw error;
+      }
+    }
+    // actor.changed can invalidate the proof during retirement or cleanup.
+    // Join the new registry read, with at most one fresh read as a fallback.
+    await refreshFlight;
+    if (!retiredSnapshot(actor)) {
+      if (registry) invalidate();
+      await refresh();
+    }
+    return removeRetiredCopy(actor);
   }
 
   async function refresh(maxAgeMs?: number): Promise<void> {
@@ -535,9 +560,23 @@ export function startHostCompanionRuntime(ports: {
           });
           if (!retired) throwIpcError('PRECONDITION_FAILED', 'Buddy is no longer available on this computer');
           work.retireChangedHomes(room => room.actorId !== actor.id);
-          return { cleanupPending: !await removeRetiredCopy(actor).catch(() => false) };
-        } finally {
+        } catch (error) {
           removing.delete(botId);
+          throw error;
+        }
+
+        // Bound only the reply. Keep the same cleanup and delivery guard alive after
+        // the deadline, under the Host's owner and retirement checks.
+        const cleanup = actionAccess.exit(() => cleanConfirmedRetirement(actor))
+          .catch(() => false)
+          .finally(() => removing.delete(botId));
+        const deadline = Promise.withResolvers<false>();
+        const timer = setTimeout(deadline.resolve, DELETE_CLEANUP_WAIT_MS, false);
+        timer.unref();
+        try {
+          return { cleanupPending: !await Promise.race([cleanup, deadline.promise]) };
+        } finally {
+          clearTimeout(timer);
         }
       });
     },

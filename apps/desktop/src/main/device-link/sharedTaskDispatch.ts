@@ -181,13 +181,20 @@ function assertSharedTaskInteractionResolve(
   if (interaction?.toolName && (OWNER_ONLY_HOST_CONFIRMATION_TOOL_NAMES.has(interaction.toolName) || ['ghost_contribution_submit', 'ghost_cancel_plugin_review'].includes(interaction.toolName))) deny();
   const decision = record(args[1]);
   if (!decision || typeof decision.kind !== 'string' || !interactionDecisionKinds.has(decision.kind)) deny();
-  // Guests approve the host-displayed input, never substitute executable input.
-  if (decision.updatedInput !== undefined) deny();
+  // Guests approve the host-displayed input, never substitute executable input
+  // or forge responder attribution (Main stamps answeredBy from verified membership).
+  if (decision.updatedInput !== undefined || decision.answeredBy !== undefined) deny();
   if (phase === 'invoke' && interaction?.kind !== decision.kind) deny();
   if (decision.kind === 'permission' || decision.kind === 'plan_review') {
     if (decision.behavior !== 'allow' && decision.behavior !== 'deny') deny();
-  } else if (!record(decision.answers)) {
-    deny();
+  } else {
+    if (!record(decision.answers)) deny();
+    if (
+      decision.skippedKeys !== undefined &&
+      (!Array.isArray(decision.skippedKeys) || decision.skippedKeys.some((k) => typeof k !== 'string'))
+    ) {
+      deny();
+    }
   }
   if (phase === 'invoke' && interaction) assertSharedTaskPermissionUpdates(decision, interaction);
   if (!capture.authorize('approval.resolve')) deny();

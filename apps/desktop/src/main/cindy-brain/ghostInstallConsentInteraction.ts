@@ -143,6 +143,7 @@ export function buildGhostInstallConsentInteraction(
   request: Omit<GhostInstallConsentRequest, 'requestId'>,
   translate: Translate = mainTranslate,
   publisher?: string | null,
+  targetDevice?: string,
 ): Extract<InteractionRequest, { kind: 'permission' }> {
   const text = renderGhostInstallConsentText(request, translate);
   return {
@@ -151,7 +152,7 @@ export function buildGhostInstallConsentInteraction(
     toolName: GHOST_INSTALL_CONSENT_TOOL_NAME,
     input: { ghost_id: request.facts.ghostId, version: request.facts.version, operation: request.facts.kind },
     title: text.title,
-    description: [deviceName(), publisher?.replace(/[\r\n]+/g, ' '), text.description].filter(Boolean).join(' · '),
+    description: [targetDevice?.replace(/[\r\n]+/g, ' ') ?? deviceName(), publisher?.replace(/[\r\n]+/g, ' '), text.description].filter(Boolean).join(' · '),
     metadata: { hostOwnedConfirmation: GHOST_INSTALL_CONSENT_HOST_CONFIRMATION },
   };
 }
@@ -179,6 +180,8 @@ export function createTaskInstallConsentPrompt(
   task: { sessionId: string; sessionInstanceId: string } | null,
   requestHostPermission: HostPermissionRequester | undefined,
   publisher?: string | null,
+  targetDevice?: string,
+  signal?: AbortSignal,
 ): GhostInstallConsentPrompt {
   const prompt: GhostInstallConsentPrompt = async (request) => {
     if (!task || !requestHostPermission) {
@@ -190,8 +193,8 @@ export function createTaskInstallConsentPrompt(
       const decision = await requestHostPermission(
         task.sessionId,
         task.sessionInstanceId,
-        buildGhostInstallConsentInteraction(randomUUID(), request, mainTranslate, publisher),
-        controller.signal,
+        buildGhostInstallConsentInteraction(randomUUID(), request, mainTranslate, publisher, targetDevice),
+        signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
       );
       if (!decision || decision.kind !== 'permission') {
         throw new Error('The calling task is no longer active');

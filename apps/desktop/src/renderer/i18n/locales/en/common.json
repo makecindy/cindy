@@ -33,7 +33,7 @@
       "denied": "Access was denied or remote control was disabled. Retrying cannot bypass this restriction.",
       "model": "The shared provider or model is not allowed for this task.",
       "budget": "The provider reported a usage limit or insufficient quota. Switching computers may still use the same quota.",
-      "capacity": "Task or connection capacity has been reached. Close unused tasks or choose another computer.",
+      "capacity": "The shared provider’s task or connection capacity is full. Retry later, or switch to another provider, model, or computer.",
       "unsupported": "The executor does not support the required shared-task capabilities.",
       "authorization": "Execution authorization could not be installed. This is not proof that the executor is offline.",
       "history": "The original task location cannot be used. Its native history cannot be opened on a different computer.",
@@ -718,6 +718,10 @@
       "idleMinutes": "Reclaim idle sessions after (minutes)",
       "idleHint": "When a session has been idle this long, this computer stops its agent and frees the slot. The next message reconnects to the same conversation. Running sessions are never reclaimed. Enter 0 to never reclaim.",
       "idleInvalid": "Enter a whole number from 0 to {{max}}.",
+      "guestHomeRetentionEnabled": "Auto-delete expired guest data",
+      "guestHomeRetentionDays": "Keep guest data for (days)",
+      "guestHomeRetentionHint": "Automatically removes expired guest task records and caches under this computer’s guest-homes directory after this many days. Running tasks are never removed. Only applies to this computer and is not synced across computer groups. Unchecked or -1 disables cleanup.",
+      "guestHomeRetentionInvalid": "Enter a whole number from 1 to {{max}}.",
       "usage": "{{used}} / {{total}} sessions held by {{devices}} devices; the busiest device holds {{largest}}.",
       "applyHint": "Changes apply immediately. Lowering a limit only blocks new sessions; existing sessions continue. Group relays count toward the directly connected device.",
       "save": "Save",
@@ -2518,7 +2522,7 @@
       "macRestartNote": "On macOS, restart the app for changes to take effect.",
       "awayGuard": {
         "label": "Use privacy screen instead of locking",
-        "hint": "When AI needs the screen, this computer won't turn off its display or lock. A privacy screen covers it and AI keeps working behind it. Pressing a key or clicking locks it right away; unlock with Touch ID or your password. With no tasks running, the display sleeps and locks as usual. After a remote session ends, the privacy screen protects this computer too.",
+        "hint": "While this is on, this computer won’t turn off its display or lock automatically. A privacy screen covers it while you’re away so AI can work behind it anytime. Pressing a key or clicking locks it right away; unlock with Touch ID or your password. After a remote session ends, the privacy screen protects this computer too.",
         "permission": "Allow Cindy in System Settings > Privacy & Security > Accessibility so it can lock the screen as soon as someone touches this Mac. Until then, the screen sleeps and locks as usual.",
         "preview": "Try it now",
         "previewStarting": "Preparing the privacy screen. Let go of the mouse and keyboard. Once the screen is covered, press a key to test locking.",
@@ -2529,11 +2533,11 @@
           "120": "2 min",
           "300": "5 min",
           "label": "Show privacy screen after",
-          "hint": "How long nobody touches the keyboard or mouse while AI is working. Defaults to the system's display-off time.",
+          "hint": "How long nobody touches the keyboard or mouse before the privacy screen appears. Defaults to the system’s display-off time.",
           "system": "System"
         },
-        "hintWindows": "When AI needs the screen, this computer won’t turn off its display or lock. A privacy screen covers it and AI keeps working behind it. Pressing a key or clicking locks it right away; unlock with Windows Hello or your password. With no tasks running, the display turns off and locks as usual. After a remote session ends, the privacy screen protects this computer too.",
-        "hintLinux": "When AI needs the screen, this computer won’t turn off its display or lock. A privacy screen covers it and AI keeps working behind it. Pressing a key or clicking locks it right away; unlock with your password. With no tasks running, the display turns off and locks as usual. After a remote session ends, the privacy screen protects this computer too.",
+        "hintWindows": "While this is on, this computer won’t turn off its display or lock automatically. A privacy screen covers it while you’re away so AI can work behind it anytime. Pressing a key or clicking locks it right away; unlock with Windows Hello or your password. After a remote session ends, the privacy screen protects this computer too.",
+        "hintLinux": "While this is on, this computer won’t turn off its display or lock automatically. A privacy screen covers it while you’re away so AI can work behind it anytime. Pressing a key or clicking locks it right away; unlock with your password. After a remote session ends, the privacy screen protects this computer too.",
         "permissionMissing": "The privacy screen is off. Cindy needs permission to lock the Mac when someone clicks or presses a key.",
         "checkFailed": "Cindy couldn’t check the privacy screen permissions on this computer.",
         "saveFailed": "Could not save the privacy screen setting."
@@ -4288,6 +4292,7 @@
         "disableModel": "Disable This Model",
         "paymentRequired": "Paid",
         "paymentUnlock": "Pay to unlock",
+        "upstreamApplicationRequired": "Access needed",
         "enableModel": "Enable This Model",
         "capabilityGroupHint": "Not shown in the model picker. The switch decides whether the relevant feature can use the model.",
         "accessWriteFailed": "Couldn’t save the change. Try again.",
@@ -4736,6 +4741,7 @@
         "enableProvider": "Enable This Provider",
         "icon": "Connection icon",
         "appearance": "Name and icon",
+        "resetName": "Restore default name",
         "ownImage": "Choose image",
         "imageError": "Choose a PNG, JPG or WebP image under 10 MB.",
         "connectionIcon": {
@@ -4753,6 +4759,7 @@
         "source": "Provided by a plugin",
         "declaredName": "Name in the plugin: {{name}}",
         "note": "This provider comes from an installed plugin and runs tasks on the plugin’s own engine. Sign-in and connection are managed in the plugin. If you turn off or uninstall the plugin, it disappears from this list.",
+        "noteAccounts": "This provider comes from an installed plugin and runs tasks on the plugin’s own engine. Sign in and manage its accounts under Subscription accounts below. If you turn off or uninstall the plugin, it disappears from this list.",
         "openPlugin": "Open plugin",
         "resetName": "Restore name from plugin",
         "suspendedBanner": "This provider is disabled, so new tasks and automations no longer use it, and your other computers and people you share with can’t use it either. The plugin itself is unaffected. To only keep it out of the model picker, hide it instead.",
@@ -7688,9 +7695,6 @@
         "agentUnsupportedOnChannelModeHint": "After switching Agent, send /new; if permission issues persist, send /permission.",
         "permissionModeUnsupportedOnChannelHint": "The current Agent cannot run on this channel in this permission mode, so messages cannot be processed. Send /permission to choose a supported mode.",
         "modelLabel": "Model Configuration",
-        "automatic": "Automatic · Uses an available recommended model",
-        "fixed": "Model pinned",
-        "useAutomatic": "Use automatic selection",
         "automaticUnavailable": "No model is available. Connect or enable a model in model settings.",
         "loading": "Loading new conversation configuration…",
         "loadFailed": "Failed to load new conversation configuration",
@@ -7746,7 +7750,8 @@
           "wechat": "Scan a QR code to connect your WeChat",
           "personal": "Use a bot you create"
         },
-        "companionDedicated": "Buddy’s own: {{names}}"
+        "companionDedicated": "Buddy’s own: {{names}}",
+        "companionBot": "Buddy’s bot"
       },
       "apps": {
         "telegram": "Telegram",
@@ -7767,9 +7772,14 @@
         "personalSetupHint": {
           "telegram": "Create a bot with BotFather, then enter its token and your user ID.",
           "discord": "Create a bot in the Discord Developer Portal, then enter its token.",
-          "feishu": "Create an app on the Feishu or Lark open platform, then enter its App ID and App Secret."
+          "feishu": "Create an app on the Feishu or Lark open platform, then enter its App ID and App Secret.",
+          "wechat": "Scan a QR code to connect your personal WeChat.",
+          "wecom": "Create a smart bot in the WeCom admin console, then enter its Bot ID and Secret.",
+          "dingtalk": "Create a bot app on the DingTalk Open Platform, then enter its Client ID and Client Secret."
         },
-        "officialHint": "No app setup required — connects directly to your Cindy account."
+        "officialHint": "No app setup required — connects directly to your Cindy account.",
+        "added": "Added",
+        "personalOnlyOne": "For now, each app can connect only one bot of your own. To add more, add them for a buddy under Messaging platforms."
       },
       "rows": {
         "model": "Model",
@@ -7802,7 +7812,14 @@
         "projectModel": "Model and permissions",
         "projectModelHint": "Managed in Projects and models",
         "projectModelFollow": "Follows “{{name}}”",
-        "groupReplyHint": "Choose whether the bot replies only when mentioned or to all group messages"
+        "groupReplyHint": "Choose whether the bot replies only when mentioned or to all group messages",
+        "permission": "Permissions",
+        "projectDefaultModel": "Project default",
+        "followProjectField": "{{field}} · Same as project",
+        "defaultsProjectHint": "New tasks go in “{{name}}” and use its model and permissions from Projects and models. To use something else in a group or DM, change it below.",
+        "defaultsDialogueHint": "New tasks go in the bot’s own conversation folder and use the model and permissions here. To use something else in a group or DM, change it below.",
+        "groupPermission": "Permissions for group tasks",
+        "groupPermissionHint": "Used when someone @mentions the bot to start a topic or sends /new in a group"
       },
       "chats": {
         "title": "Group chats",
@@ -7846,7 +7863,8 @@
           "hintFollowProject": "Follows the project “{{project}}” in Projects and models. Changing the model or reasoning effort here applies to this group only.",
           "hintProjectUnavailable": "The model set for “{{project}}” in Projects and models isn’t available right now. Choose another one there, or pick one for this group here.",
           "hintFixed": "This group has its own model. Tasks in this group whose model hasn’t been changed switch on their next message; new tasks use this model.",
-          "reset": "Follow the default model again"
+          "followDefault": "Follow “New conversation” settings",
+          "followProject": "Follow project “{{project}}”"
         },
         "permission": {
           "label": "Permissions",
@@ -7891,12 +7909,33 @@
         },
         "statusCustom": "Own settings",
         "shownHint": "Showing {{shown}} of {{total}}. Type a name to filter.",
-        "fieldsNote": "Project, model and permission changes apply when the next task starts in this group; tasks in progress aren’t moved."
+        "fieldsNote": "Project, model and permission changes apply when the next task starts in this group; tasks in progress aren’t moved.",
+        "dm": {
+          "name": "Direct messages",
+          "kind": "All DMs"
+        }
       },
       "companionBots": {
         "title": "Buddy-specific bots",
         "description": "Configured individually in buddy settings. Existing setups keep working after upgrades.",
         "manage": "Manage"
+      },
+      "sections": {
+        "defaults": "Defaults for new tasks",
+        "defaultsHint": "Used when a message starts a new task.",
+        "chats": "Groups and DMs",
+        "chatsHint": "Open a row to give it its own project, model, and permissions. Anything not set uses the defaults above.",
+        "more": "More settings",
+        "connection": "Connection"
+      },
+      "bots": {
+        "title": "Bots",
+        "description": "Open a bot to choose what happens when a message arrives.",
+        "add": "Add a bot",
+        "emptyTitle": "No bots yet",
+        "emptyDescription": "Connect one now. You can add more later.",
+        "addTitle": "Add a bot",
+        "officialBadge": "Official"
       }
     },
     "shortcuts": {
@@ -8435,6 +8474,122 @@
         "switch-session-9": {
           "label": "Go to session 9",
           "description": "Jump to the 9th visible session in the sidebar"
+        },
+        "command-palette": {
+          "label": "Command palette",
+          "description": "Quickly jump to tasks or run commands; type > to show commands only"
+        },
+        "command-palette-commands": {
+          "label": "Run command",
+          "description": "Open the command palette directly in command mode"
+        },
+        "search-tasks": {
+          "label": "Search tasks",
+          "description": "Focus the sidebar search box to filter tasks and conversations"
+        },
+        "toggle-inbox": {
+          "label": "Toggle Task Inbox",
+          "description": "Switch the sidebar between Task Inbox and the full task list"
+        },
+        "session-prev": {
+          "label": "Previous task in list",
+          "description": "Select the task above the current one in the sidebar"
+        },
+        "session-next": {
+          "label": "Next task in list",
+          "description": "Select the task below the current one in the sidebar"
+        },
+        "session-next-attention": {
+          "label": "Next task needing attention",
+          "description": "Jump to the next unread task or task waiting for your reply"
+        },
+        "shortcut-cheatsheet": {
+          "label": "Keyboard shortcut cheatsheet",
+          "description": "Show a quick reference overlay of all active shortcuts"
+        },
+        "archive-or-complete-task": {
+          "label": "Archive or complete task",
+          "description": "Complete the current task in Task Inbox, or archive it in the regular task list"
+        },
+        "snooze-task": {
+          "label": "Snooze task",
+          "description": "Set a reminder time to temporarily hide the current task from Task Inbox"
+        },
+        "edit-task-tags": {
+          "label": "Edit task tags",
+          "description": "Open the tag editor for the current task"
+        },
+        "delete-task": {
+          "label": "Delete task",
+          "description": "Delete the current task after confirmation"
+        },
+        "toggle-task-pin": {
+          "label": "Pin or unpin task",
+          "description": "Toggle whether the current task stays pinned at the top of the sidebar"
+        },
+        "rename-task": {
+          "label": "Rename task",
+          "description": "Edit the title of the current task inline"
+        },
+        "toggle-task-mute": {
+          "label": "Mute or unmute notifications",
+          "description": "Toggle notification alerts for the current task"
+        },
+        "fork-task": {
+          "label": "Continue in new task",
+          "description": "Fork the current task into a new task"
+        },
+        "copy-conversation-markdown": {
+          "label": "Copy conversation as Markdown",
+          "description": "Copy the current task transcript as Markdown"
+        },
+        "open-task-new-window": {
+          "label": "Open task in new window",
+          "description": "Open the current task in a separate desktop window"
+        },
+        "focus-composer": {
+          "label": "Focus message composer",
+          "description": "Move keyboard focus back to the message input box"
+        },
+        "open-model-picker": {
+          "label": "Switch model",
+          "description": "Open or close the model picker in the composer"
+        },
+        "toggle-plan-mode": {
+          "label": "Toggle Plan mode",
+          "description": "Turn Plan mode on or off in the active composer"
+        },
+        "toggle-fast-mode": {
+          "label": "Toggle Fast mode",
+          "description": "Turn Fast mode on or off in the active composer"
+        },
+        "increase-reasoning-effort": {
+          "label": "Increase reasoning effort",
+          "description": "Raise the reasoning effort level in the active composer"
+        },
+        "decrease-reasoning-effort": {
+          "label": "Decrease reasoning effort",
+          "description": "Lower the reasoning effort level in the active composer"
+        },
+        "toggle-right-sidebar": {
+          "label": "Toggle right sidebar",
+          "description": "Show or hide the right tool panel"
+        },
+        "toggle-review-tab": {
+          "label": "Toggle review panel",
+          "description": "Open or close the Git diff review tab in the right sidebar"
+        },
+        "open-file-browser": {
+          "label": "Toggle file browser",
+          "description": "Switch between the current task conversation and its workspace file browser"
+        },
+        "switch-split-pane": {
+          "label": "Switch split pane",
+          "description": "Move focus to the next pane when multiple tasks are split side by side"
+        },
+        "open-browser-tab": {
+          "label": "Open browser tab",
+          "description": "Open a new tab in the right sidebar built-in browser"
         }
       },
       "none": "Not set",
@@ -8690,6 +8845,62 @@
             "unavailable": "This computer cannot read a controller yet."
           }
         }
+      },
+      "subtitle": "Click any shortcut badge to record a new key combination.",
+      "subtitleWithCheatSheet": "Click any shortcut badge to record a new combination. Press {{shortcut}} anytime to view the shortcut cheatsheet.",
+      "searchPlaceholder": "Search shortcuts by name, description, or key…",
+      "clickToSet": "Click to set",
+      "clickToEdit": "Click to change shortcut",
+      "emptyFilter": "No shortcuts match the current search or filter.",
+      "badges": {
+        "global": "Global",
+        "systemConvention": "System default"
+      },
+      "filter": {
+        "all": "All",
+        "customized": "Customized",
+        "customizedWithCount": "Customized ({{count}})",
+        "unset": "Unset",
+        "aria": "Filter shortcuts"
+      },
+      "groups": {
+        "navigation": "Navigation & Command Palette",
+        "task": "Task Actions",
+        "composer": "Composer & Model",
+        "workspace": "Workspace & Panels",
+        "document": "Documents & Editing",
+        "browser": "Built-in Browser"
+      },
+      "conflictBar": {
+        "message": "“{{combo}}” is already assigned to “{{name}}”.",
+        "shortMessage": "Used by {{name}}",
+        "replace": "Replace binding",
+        "rerecord": "Record again"
+      },
+      "yielded": {
+        "shortcut": "Default key yielded to your existing “{{name}}” binding. Click to assign a new key.",
+        "voice": "Default key yielded to your voice input shortcut. Click to assign a new key."
+      },
+      "quickSwitchRange": {
+        "label": "Quick switch to visible tasks 1–9",
+        "description": "Hold Mod to show sidebar slot badges; expand to customize or clear individual slots",
+        "slot": "Task {{index}}"
+      },
+      "compatibility": {
+        "title": "Terminal & Related Input",
+        "goToSettings": "Open settings",
+        "terminalPreferCtrl": {
+          "label": "Let built-in terminal receive Ctrl shortcuts first",
+          "description": "Keep Shell, Vim, and Tmux keys (Ctrl+B, C, E, K, N, F, R) inside the terminal while reserving Ctrl+` to leave."
+        },
+        "voiceInput": {
+          "label": "Voice input shortcut",
+          "description": "Configure push-to-talk and voice dictation hotkeys in Voice Input settings"
+        },
+        "messageSend": {
+          "label": "Message send shortcut",
+          "description": "Choose between Enter and Mod+Enter to send messages in General settings"
+        }
       }
     },
     "ghosts": {
@@ -8699,7 +8910,6 @@
         "search": "Search plugins",
         "clearSearch": "Clear Plugin Search",
         "secondaryTabsAria": "Plugin page sections",
-        "overviewTab": "Overview",
         "addPlugin": "Add plugin",
         "addPluginAria": "Plugin add options",
         "githubInstall": {
@@ -8983,6 +9193,60 @@
         "cancel": "Cancel"
       },
       "installConsent": {
+        "purposeTitle": "What this plugin does",
+        "risksTitle": "High-risk permissions and their effects",
+        "retainedRisks": "High-risk permissions kept after updating",
+        "noPurpose": "The author has not described what this plugin does.",
+        "changedSummary": "Added or changed",
+        "removedSummary": "Removed",
+        "summaryMore": "{{items}} and {{remaining}} more",
+        "changedRisks": "New or changed risks in this update",
+        "riskScopeExpanded": "This risk existed before. The update changes which permissions can trigger it.",
+        "runInBackground": "Start automatically in the background when enabled",
+        "runTaskCommands": "Run commands in tasks",
+        "runRemoteCommands": "Run commands on connected devices",
+        "riskOutcomes": {
+          "localProgram": "Change or delete files you can access",
+          "taskControl": "Delete tasks or loosen task permissions",
+          "safetySettings": "Turn off file recovery snapshots"
+        },
+        "riskConsequences": {
+          "localProgram": "Programs can use your system account to connect to the internet or start other programs.",
+          "residentProgram": "The background program starts automatically when the plugin is enabled, even if you don’t open its window.",
+          "residentProgramAdded": "The plugin could already run programs on this device. Its background program will now start automatically when enabled, even if you don’t open its window.",
+          "residentProgramRetained": "The existing background program still starts automatically when enabled, even if you don’t open its window.",
+          "taskEngine": "If you select the plugin’s task engine, it can run commands on its own and overwrite project files.",
+          "remoteCommands": "The plugin can run commands through SSH connections you’ve set up. These commands can change or delete files on the remote machine or start and stop services.",
+          "computerControl": "The plugin can click and type on your behalf. It can change app settings, submit forms, or delete content through the apps it controls.",
+          "browserNativeProgram": "The browser extension can start a program bundled with the plugin.",
+          "browserExtensionConnection": "To use this extension, connect it and select “My browser” first.",
+          "browserControl": "Once Cindy uses your browser, it can publish content, change site settings, or delete data using accounts you’re signed in to.",
+          "userFiles": "After you select a folder, the plugin can overwrite or delete files and subfolders in it without asking you each time.",
+          "taskControl": "With looser permissions, a task could run actions that previously needed your approval.",
+          "automationControl": "The plugin can change or start automations that run while you’re away. They can use their task permissions to change files or use connected services, and may use your model quota.",
+          "safetySettings": "If a task overwrites a file, Cindy may have no snapshot to restore it from.",
+          "unrestrictedTasks": "The plugin can create tasks with full access on its own. These tasks can run commands, change files, or delete them without asking you about each action.",
+          "nativeCredentials": "The program can also read the credentials you saved ({{names}}) and keep or send them elsewhere."
+        },
+        "permissionGroups": {
+          "deviceAndFiles": "Device and files",
+          "accountsAndNetwork": "Accounts and network",
+          "tasksAndModels": "Tasks and AI",
+          "codeAndBackground": "Code and background activity",
+          "interfaceAndNotifications": "Interface and notifications"
+        },
+        "allEngines": "All supported engines",
+        "promptFragmentScope": "{{id}} · Order {{order}} · {{engines}}",
+        "valueSeparator": ", ",
+        "routineEventsLabel": "Provide automation triggers",
+        "routineEventsConsentDetail": "Automations can use events from this plugin when you select one as a trigger.",
+        "connectedAccount": "Connect or use a {{name}} account ({{host}})",
+        "taskFilesAccess": "Manage plugin files and access the task folder during a call",
+        "taskFilesAccessDetail": "The plugin can read, list, write and delete its own files. During a call by the AI, it can also read, list and monitor the task folder. Writing or deleting there requires task permission. Monitoring stops when the call ends.",
+        "runPluginCode": "Run plugin code",
+        "toolWithoutConfirmation": "Let AI use some plugin tools without confirmation",
+        "browserRunsLocalProgram": "Start a local program through the browser",
+        "runLocalProgram": "Run a program on this device",
         "installTitle": "Install plugin “{{name}}”?",
         "updateTitle": "Update plugin “{{name}}”?",
         "installMeta": "Version {{version}} · {{source}}",
@@ -9256,6 +9520,7 @@
         "uiHost": "Provide interfaces and Host actions in Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "viewScope": "Show a plugin page ({{scope}})",
           "view": "Show a {{scope}} page using “{{name}}”",
           "resource": "Use the {{kind}} resource “{{name}}”",
           "contribution": "Show a {{kind}} in the {{position}}",
@@ -9439,8 +9704,7 @@
           "workdirClear": "Reset to default folder",
           "followAuxiliary": "Follow system auxiliary model · {{model}}",
           "followAuxiliaryUnset": "Follow system auxiliary model",
-          "remoteQuickAnswerHint": "This model doesn’t run on this computer. Quick answers are sent from this computer, so they use the system auxiliary model.",
-          "restoreModel": "Reset model"
+          "remoteQuickAnswerHint": "This model doesn’t run on this computer. Quick answers are sent from this computer, so they use the system auxiliary model."
         },
         "toolsTitle": "Tools",
         "toolCount_one": "{{count}} tool",
@@ -9706,8 +9970,6 @@
         "skip": "Skip"
       },
       "publish": {
-        "section": "My publishes",
-        "action": "Publish plugin…",
         "confirmTitle": "Publish {{name}}",
         "confirmDescription": "After you confirm, the package is uploaded to the current organization.",
         "org": "Organization",
@@ -9716,33 +9978,25 @@
         "size": "Size",
         "confirm": "Publish",
         "cancel": "Cancel",
-        "disabled": "This organization has not enabled member publishing. Contact an admin.",
-        "loadFailed": "Could not load your publishes",
-        "startFailed": "Could not start publishing",
-        "empty": "No publishes yet",
-        "unknownPlugin": "Plugin",
-        "uploading": "Publishing",
-        "badge": {
-          "validating": "Checking",
-          "processing": "Processing",
-          "pending": "Pending review",
-          "approved": "Published",
-          "rejected": "Rejected",
-          "failed": "Failed",
-          "expired": "Expired"
+        "denied": {
+          "title": "This plugin can't be published",
+          "forbidden": "Member publishing is off for your organization, or you don't have permission to publish. Contact an admin.",
+          "archived": "This plugin is archived and can't get new versions.",
+          "commonManaged": "This plugin is managed by your admins and can't be published or changed here.",
+          "repositoryManaged": "This plugin is published from its code repository. Publish new versions there."
         },
-        "stage": {
-          "confirming": "Waiting for confirmation",
-          "hashing": "Checking the file",
-          "preparing": "Creating the upload",
-          "uploading": "Uploading",
-          "committing": "Submitting",
-          "processing": "Processing",
-          "succeeded": "Finished",
-          "failed": "Failed",
-          "expired": "Expired",
-          "cancelled": "Cancelled",
-          "cancelledTracking": "Stopped watching. The server is still processing."
+        "progress": {
+          "title": "Team sharing publishes",
+          "dismiss": "Dismiss this result",
+          "publishing": "Publishing {{name}}…",
+          "uploading": "Uploading {{name}} · {{percent}}%",
+          "submitted": "{{name}} {{version}} was submitted for review",
+          "published": "{{name}} {{version}} was published",
+          "failed": "Couldn't publish {{name}}. Try again later.",
+          "networkUnreachable": "Couldn't publish {{name}}: no network connection. You can try again.",
+          "versionExists": "{{name}} {{version}}: This version was already submitted. Change the version number and install the updated plugin before submitting for review again.",
+          "notAllowed": "{{name}} wasn't published: this plugin can't be published right now",
+          "expired": "The upload of {{name}} expired. Publish it again."
         }
       },
       "retirement": {
@@ -9901,7 +10155,8 @@
           "superseded": "Replaced by a Later Submission",
           "legacy_unverified": "Historical revision unavailable",
           "current": "Result Unconfirmed",
-          "cancelled": "Cancelled"
+          "cancelled": "Cancelled",
+          "failed": "Upload failed"
         },
         "reason": "Reason",
         "rejectionReason": "Rejection reason",
@@ -9977,7 +10232,15 @@
           "RELEASE_NOTES_REQUIRED": "Not submitted for review: Complete ghost.json.releaseNotes in the plugin source, install the updated plugin, then submit it for review.",
           "VERSION_ALREADY_SUBMITTED": "This version was already submitted. Change the version number and install the updated plugin before submitting for review again.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Another version is under review. View or cancel that review first.",
-          "CONTRIBUTION_PACKAGE_CHANGED": "The installed plugin changed after the summary was shown. Refresh and check it again."
+          "CONTRIBUTION_PACKAGE_CHANGED": "The installed plugin changed after the summary was shown. Refresh and check it again.",
+          "PLUGIN_DISABLED_BY_ADMIN": "Unlisted by an admin. Only an admin can list it again.",
+          "PLUGIN_REVIEW_REQUIRED": "No approved version yet, so it can't be listed.",
+          "PLUGIN_REVIEW_FINAL": "This version has already been reviewed, so its review can't be cancelled.",
+          "PLUGIN_REVIEW_STATE_CHANGED": "The review status changed. Refresh and try again.",
+          "PLUGIN_AUDIENCE_VALIDATION_UNAVAILABLE": "Couldn't check the visibility right now. Try again later.",
+          "PLUGIN_MEMBER_LOOKUP_UNAVAILABLE": "Couldn't confirm the member right now. Try again later.",
+          "PLUGIN_MAINTAINER_EXISTS": "This member is already a maintainer.",
+          "COMMON_PLUGIN_MANAGED": "This plugin is managed by your admins and can't be published or changed here."
         },
         "installForAccount": "The originally selected plugin installation could not be found. Select the plugin again in the current account and check it before submitting for review.",
         "releaseSha": "Release package SHA-256",
@@ -9994,7 +10257,9 @@
           "approvalRequired": "The plugin permissions have not been approved. Complete the permission check in these details first.",
           "installationUnavailable": "This plugin installation is unavailable. Reopen the original plugin details.",
           "sourceUnverified": "This plugin’s installation source could not be verified. Open a local plugin you developed.",
-          "publishingPermissionRequired": "This account does not have permission to submit this plugin."
+          "publishingPermissionRequired": "This account does not have permission to submit this plugin.",
+          "teamReviewing": "This version is under review",
+          "teamOtherReviewing": "{{version}} is under review"
         },
         "intro": "Manage releases, updates and reviews for public marketplace plugins",
         "pluginColumn": "Plugin",
@@ -10025,7 +10290,45 @@
         "cancelReviewCompleted": "Review cancelled. The currently listed version is unchanged.",
         "cancelReviewAlreadyFinal": "Review already finished, so it was not cancelled. The actual result is shown below.",
         "submitFailed": "Submission failed",
-        "viewDetails": "View details"
+        "viewDetails": "View details",
+        "publishTo": "Publish to",
+        "pluginList": "Plugins",
+        "target": {
+          "team": "Team shared",
+          "teamHint": "Members of {{org}} can install it",
+          "publicHint": "Anyone using Cindy can install it",
+          "public": "Public marketplace"
+        },
+        "next": "Next",
+        "teamStartFailed": "Couldn't start publishing. Try again later.",
+        "team": {
+          "delist": "Unlist",
+          "list": "List",
+          "delistTitle": "Unlist “{{name}}”?",
+          "delistDescription": "Members won’t see this plugin or be able to install it. Existing installs keep working but get no more updates. You can list it again later.",
+          "delistedVersion": "Unlisted · {{version}}",
+          "delistedByAdminVersion": "Unlisted · {{version}}. An administrator unlisted it; only an administrator can list it again.",
+          "listTitle": "List plugin",
+          "listDescription": "List this plugin? Once listed, members allowed by the usage policy can use it.",
+          "edit": "Edit",
+          "localDevelopment": "{{version}} · Local development",
+          "save": "Save",
+          "editAudienceTitle": "Edit visibility",
+          "saveImpact": "After saving, {{audience}} can install it. Members outside it keep the plugin they installed but get no more updates.",
+          "audienceChangedElsewhere": "Visibility was changed elsewhere and now shows the latest setting. Review it again before saving.",
+          "maintainers": "Maintainers",
+          "self": " (you)",
+          "addMaintainer": "Add maintainer",
+          "add": "Add",
+          "searchMaintainer": "Search members or departments",
+          "removeMaintainer": "Remove",
+          "removeMaintainerTitle": "Remove maintainer {{name}}?",
+          "removeMaintainerDescription": "You can add them again later.",
+          "role": {
+            "creator": "Creator",
+            "maintainer": "Maintainer"
+          }
+        }
       },
       "fileTransfer": {
         "reading": "Reading files",
@@ -10034,6 +10337,61 @@
         "importing": "Importing files",
         "finished": "File operation finished",
         "importFinished": "File import finished"
+      },
+      "audience": {
+        "title": "Visibility",
+        "all": "All members",
+        "allMembersOf": "All members of {{org}}",
+        "specified": "Specific departments and members",
+        "choose": "Choose departments or members",
+        "add": "Add",
+        "keepCurrent": "Keep current visibility",
+        "requireOne": "Choose at least one department or member",
+        "tooMany": "{{kind}}: up to {{max}}, {{count}} selected. Remove some first.",
+        "notFound": "Not found",
+        "ambiguous": "Several people share this name. Choose in the picker.",
+        "unresolvedLabel": "Unmatched names",
+        "selectedLabel": "Selected scope",
+        "roleLabels": {
+          "owner": "Owner",
+          "admin": "Admin",
+          "finance": "Finance",
+          "department_manager": "Department admin",
+          "member": "Member"
+        },
+        "picker": {
+          "title": "Choose visibility",
+          "search": "Search departments, member names or emails",
+          "departments": "Departments",
+          "members": "Members",
+          "emails": "Emails",
+          "roles": "Roles",
+          "included": "Included",
+          "loadMore": "Load more",
+          "retry": "Retry",
+          "loading": "Loading…",
+          "loadFailed": "Couldn't load",
+          "noMembers": "No matching members",
+          "addEmail": "Add by email {{email}}",
+          "selected": "{{count}} selected",
+          "clear": "Clear",
+          "noneSelected": "Nothing selected yet",
+          "remove": "Remove {{name}}",
+          "unknownDepartment": "Removed department",
+          "memberId": "Member {{id}}",
+          "searchMembersOnly": "Search members by name or email",
+          "expand": "Expand {{name}}",
+          "collapse": "Collapse {{name}}",
+          "cancel": "Cancel",
+          "done": "Done",
+          "confirm": "Use selection"
+        },
+        "namesMore": "{{names}} and {{count}} in total",
+        "separator": ", ",
+        "blocked": "Can't publish with the visibility you asked for",
+        "blockedLocked": "You can't change this plugin's visibility, or it couldn't be read right now. Cancel and publish without setting one, or ask the plugin's author to change it.",
+        "blockedLegacyRoles": "This plugin's current visibility includes legacy role conditions and can't be changed while publishing. Cancel and publish without setting one, then change it in the plugin details.",
+        "legacyRolesNote": "The current visibility includes legacy role conditions. Change it in the plugin details after publishing."
       }
     },
     "mcp": {
@@ -10656,6 +11014,17 @@
         "verifying": "Verifying files",
         "switching": "Switching location",
         "cleaning": "Cleaning up backup"
+      }
+    },
+    "databaseMigration": {
+      "title": "Upgrading local database",
+      "progressLabel": "Local database upgrade progress",
+      "safetyHint": "Backing up your local data before upgrading. Keep Cindy open until it finishes.",
+      "stepCount": "Step {{current}} of {{total}}",
+      "phase": {
+        "backingUp": "Backing up local database",
+        "migrating": "Upgrading database structure",
+        "finalizing": "Cleaning up old backups"
       }
     }
   },
@@ -11904,6 +12273,7 @@
       "scanToOpen": "Scan to open the Cindy app and sign in with the same account",
       "scanAnother": "Scan Another Device",
       "scanAnotherHint": "Open Cindy on another phone",
+      "scanAnotherToLogin": "Sign In on Another Device",
       "myDevices": "My Devices",
       "deviceOffline": "Offline",
       "allowControl": "Allow same-account devices to control this machine",
@@ -12275,7 +12645,6 @@
       "defaultModel": "Default model",
       "defaultModelHint": "For buddies, independently of new-task model choices. Each buddy can choose another model.",
       "title": "Buddies",
-      "description": "Settings shared by all buddies. Anything about one buddy lives on their own page.",
       "rosterNote": "The shipped roster grows with each release.",
       "showReplyTarget": "Show which message a reply answers",
       "showReplyTargetHint": "Above a buddy’s reply, show which of your messages it answers. Older replies don’t show this."
@@ -12465,7 +12834,6 @@
       "unavailableTitle": "This Group Chat Is No Longer Available",
       "unavailableDescription": "It may have been deleted. Go back to Buddies to open another group chat or buddy.",
       "sidebar": {
-        "threadReply": "Thread reply",
         "title": "Group Chats",
         "empty": "No messages yet",
         "preview": "{{name}}: {{text}}",
@@ -12597,6 +12965,12 @@
           "NETWORK_ERROR": "{{name}} could not reply: the network connection failed.\nCheck your network or proxy, then send your message again.",
           "RUNTIME_TIMEOUT": "{{name}} did not reply before the timeout.\nSend your message again, or choose another available model.",
           "RUNTIME_ERROR": "{{name}} could not reply this time.\nSend your message again. If it still fails, check the logs and report the issue."
+        },
+        "runtimeFailureDiagnostic": {
+          "show": "View error details",
+          "hide": "Hide error details",
+          "copy": "Copy",
+          "copied": "Copied"
         },
         "capability": {
           "GROUP_AUTHORIZATION_REQUIRED": "{{name}} could not run this tool: group authorization has expired or does not allow this action. The buddy’s owner can make the request again in this group.",
@@ -12909,6 +13283,8 @@
         "inviteLink": "Invitation link",
         "pasteLink": "Paste invitation link…",
         "invitedBy": "Invited by {{name}}",
+        "publicGroup": "Public group: anyone with this link can join",
+        "publicAddressHint": "This is the group's public link. Every member shares the same one.",
         "copyLink": "Copy invitation link",
         "copied": "Invitation link copied",
         "createLink": "Create invitation link",
@@ -13841,6 +14217,13 @@
       "toggle": "Turn on “{{name}}”",
       "manage": "Manage in Automations",
       "create": "Create in Automations"
+    },
+    "wallpaper": {
+      "title": "Wallpaper",
+      "description": "Applies to the whole app while viewing this buddy. Follows the app wallpaper unless customized.",
+      "aria": "Buddy wallpaper selection",
+      "followApp": "Follow app",
+      "followAppHint": "Currently following app wallpaper: {{name}}"
     }
   },
   "common": {
@@ -15225,6 +15608,15 @@
         "description": "Subscribe to a paid plan or top up your balance to use this model.",
         "action": "View Billing Options"
       },
+      "upstreamApplication": {
+        "badge": "Access needed",
+        "unlock": "Request access",
+        "title": "Request access first",
+        "description": "This provider requires you to request access yourself. Your admin can’t do it for you. You can use this model once your request is approved.",
+        "descriptionNoLink": "This provider requires you to request access yourself. Your admin can’t do it for you. Ask your admin how to apply; you can use this model once your request is approved.",
+        "action": "Request access",
+        "dismiss": "Got it"
+      },
       "hidden": "Hidden",
       "modelListAria": "Model list",
       "subscriptionDirectDisabled": {
@@ -15329,6 +15721,7 @@
         "railFavorites": "Favorites",
         "railRecent": "Recent",
         "railAll": "All",
+        "brandTabs": "Filter by maker",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "Loading models from that computer…",
         "remoteFavoriteUnavailable": "{{source}} · Can't read that computer's models right now",
@@ -15349,7 +15742,6 @@
         "recommendedConfig": "Recommended setup",
         "customized": "Customized",
         "reset": "Reset to recommended",
-        "fastTip": "Fast · priority speed · uses more quota",
         "effortEndFast": "Faster",
         "effortEndSmart": "Smarter",
         "railSameEngine": "{{agent}} only",
@@ -15374,10 +15766,16 @@
         "unavailableOn": "{{provider}} on “{{device}}” isn’t available right now."
       },
       "preparation": {
-        "pending": "Next message",
         "preparing": "Preparing…",
         "failed": "Switch failed",
         "usingPrevious": "This message uses {{actual}}; {{target}} is not ready."
+      },
+      "follow": {
+        "current": "Currently {{model}}",
+        "automatic": "Automatic",
+        "badgeDefault": "Default",
+        "badgeAuto": "Auto",
+        "badgeFollow": "Following"
       }
     },
     "permissionSelector": {
@@ -16271,12 +16669,32 @@
       "close": "Close",
       "customAnswer": "Type something else…",
       "answerPlaceholder": "Type your answer…",
+      "addImage": "Add image",
+      "dropImagesHint": "Drop to attach images",
+      "imageOnlyRejection": "Question cards only support image files (PNG, JPG, GIF, WebP)",
+      "tooManyImages": "You can attach up to {{max}} images",
       "validation": {
         "required": "Complete this required field.",
         "choice": "Choose one of the listed options.",
         "tooShort": "Enter at least {{count}} characters.",
         "tooLong": "Enter no more than {{count}} characters."
-      }
+      },
+      "pendingOverviewTitle": "Pending questions ({{count}})",
+      "questionStepsAria": "Question steps",
+      "answeredByCollaborator": "Answered by another member",
+      "answeredByCollaboratorNamed": "Answered by {{name}}",
+      "partiallyAnswered": "Partially answered ({{answered}}/{{total}})",
+      "answerAsFollowUp": "Answer as follow-up",
+      "cancelFollowUp": "Cancel",
+      "sendFollowUp": "Send follow-up",
+      "followUpDisclaimer": "This question has expired. Your reply will be sent as a new message with the original question so the Agent can check whether it still applies.",
+      "answeredByOwner": "Answered by owner",
+      "closeAll": "Close all",
+      "jumpToSourceImages": "View related images",
+      "jumpToSourceContext": "Jump to original question",
+      "followedUpBelow": "Followed up below",
+      "followUpSending": "Sending follow-up…",
+      "addFollowUp": "Add follow-up"
     },
     "planReviewBubble": {
       "title": "Plan review",
@@ -16442,6 +16860,7 @@
       "codexHelperUnavailable": "cindy_helper is enabled but unavailable in this task. Task result reporting may be unavailable.",
       "codexHelperUnverified": "Could not verify cindy_helper for this task. Task result reporting may be unavailable.",
       "requestFormatError": "The app sent an invalid request, so this reply could not be completed.",
+      "acpImagePromptTooLarge": "Your message was not sent. Send fewer images at once or reduce their size and try again.",
       "piRetryHistoryTooLarge": "Your message was not sent. Pi could not read the history needed to retry after a frame exceeded the local 16 MiB limit. You can continue in a new task.",
       "piRetryHistoryUnavailable": "Your message was not sent. Pi could not read the history needed to send it. You can retry, or continue in a new task.",
       "upstreamStatusError": "The model provider service returned an error (HTTP {{status}}). This reply did not complete.",
@@ -16464,6 +16883,7 @@
       "codexUsageLimit": "The connected Codex account has reached its usage limit. Wait for the limit to reset, or switch to another available account before retrying.",
       "gatewayQuotaExhausted": "Your Cindy AI balance is used up. Add funds to continue.",
       "viewBalance": "View balance",
+      "pluginEngineSignIn": "Sign in",
       "viewBalanceTitle": "Open Usage and billing to check your balance and add funds",
       "credentialSwitchBusy": "Another Codex task is still running, so the provider for this session can't be applied yet (the shared Codex process needs a restart). Retry after those tasks finish.",
       "accountBoundaryPending": "Cindy is still switching account state, so this task can't start yet. Wait a moment, then press Retry. If this keeps happening, restart Cindy.",
@@ -16583,6 +17003,7 @@
       "actionScheduled": "Authorization expired for this action. The next run is still scheduled.",
       "actionExpired": "Task authorization expired for this action. Check the latest automation run.",
       "modelRebuildRetry": "The instruction was not sent. Open the automation on your computer and choose “Run now” to retry.",
+      "modelOverloaded": "The selected model service was temporarily at capacity, so an automatic run could not finish.",
       "actionRecovered": "Authorization expired for this action. A later run of the same automation succeeded.",
       "text": "An automatic run failed.",
       "prCheck_dns": "{{device}} could not resolve {{host}}. Check the network or DNS on that device if this persists. Consecutive failures: {{failures}}. Scheduled checks can retry at or after {{retry}}.",
@@ -17595,6 +18016,21 @@
       "signingIn": "The subscription account used by this task is signing in. Retry after sign-in finishes.",
       "unavailable": "The subscription account assigned to this task is unavailable for this request. Check the account in model provider settings on the computer running the task, or choose another model source.",
       "legacy": "The subscription account assigned to this task is unavailable. Check its sign-in and usage status on the computer running the task, or choose another model source. This task does not switch accounts automatically."
+    },
+    "forkRecovery": {
+      "choose": "Choose another provider to continue",
+      "continue": "Start from chat history",
+      "handoffDescription": "A new task will use chat history up to this point and the provider you select. The task and files stay on the task computer. The handoff has a size limit and may omit older content; native reasoning and tool state are not preserved.",
+      "selectModel": "Select a model and provider",
+      "pendingTitle": "Checking the new task",
+      "pendingDescription": "The creation result is not confirmed. Check the same request to find the task without creating another copy. If you choose another provider, the original request may still complete.",
+      "check": "Check result",
+      "retry": "Retry fork",
+      "update": "Update Cindy on the task computer",
+      "unavailableTitle": "This history is unavailable",
+      "unavailableDescription": "The computer holding this native history is unavailable or cannot fork it. Chat records remain on the task computer. Retry, or choose another provider to continue from those records.",
+      "nativeSuccess": "New task created from native history",
+      "handoffSuccess": "New task created with a chat-history handoff"
     },
     "errorExplain": {
       "providerSafetyRefusal": {
@@ -19009,6 +19445,8 @@
         "label": "Search criteria",
         "active": "{{count}} filters",
         "reset": "Reset",
+        "pinnedOnly": "Pinned only",
+        "removePinned": "Remove pinned filter",
         "allProjects": "All projects"
       },
       "match": {
@@ -19244,6 +19682,16 @@
       "boundPluginEngineTaskLocationRecovery": "The linked task’s plugin engine location cannot run this automation. Move the task’s engine to a supported computer or link a compatible task.",
       "boundPluginEngineModelRecovery": "The automation’s model settings do not match the linked task’s plugin engine. Set the automation to follow the task’s model.",
       "queueWaitTimeoutRecovery": "Queue wait expired before the prompt was sent. When the target session is idle, choose {{action}} to run it.",
+      "automationHost": {
+        "notSelected": "No automation host has been selected for this plugin.",
+        "mismatch": "This computer is not the selected automation host.",
+        "leaseDenied": "This run could not obtain permission to run on the automation host.",
+        "unavailable": "The automation host could not be confirmed.",
+        "targetInvalid": "Run this task on its selected automation host.",
+        "contextChanged": "The execution context changed before this run could start.",
+        "selectedDevice": "Selected host: {{name}}",
+        "attemptedDevice": "Attempted execution device: {{id}}"
+      },
       "status": {
         "running": "Running",
         "success": "Success",
@@ -21211,8 +21659,8 @@
       "piStartupCloudFile": "A cloud-only instruction file may be delaying Pi startup: {{path}}. Download this file in Finder, wait until it is available locally, then retry. The timeout may have another cause.",
       "remoteEngineMissing": "The remote computer has no available engine. Install an engine on that computer, restart Cindy, and try again.",
       "remoteEngineMissingOnDevice": "No engine is available on {{deviceName}}. Install an engine on that computer, restart {{appName}}, and try again.",
-      "remotePiSelectionInvalid": "The selected Pi version is unavailable on the remote computer. Restore a working Pi version on that computer. In the desktop app, use Settings → About → Manage Pi version. Restart {{appName}} and try again.",
-      "remotePiSelectionInvalidOnDevice": "The selected Pi version is unavailable on {{deviceName}}. Restore a working Pi version on that computer. In the desktop app, use Settings → About → Manage Pi version. Restart {{appName}} and try again.",
+      "remotePiSelectionInvalid": "The selected Pi version is unavailable on the remote computer. Restore a working Pi version on that computer. In the desktop app, use Settings → About → Manage Pi version. Restart {{appName}} and try again. For a cloud computer, open its Pi version management card.",
+      "remotePiSelectionInvalidOnDevice": "The selected Pi version is unavailable on {{deviceName}}. Restore a working Pi version on that computer. In the desktop app, use Settings → About → Manage Pi version. Restart {{appName}} and try again. For a cloud computer, open its Pi version management card.",
       "remoteCapabilityUnavailable": "The current server or computer does not support this action yet.",
       "scheduleRemoteAgentLocationUnsupported": "This device cannot run a scheduled task’s Agent on another device yet.",
       "scheduleDesktopNotificationUnsupported": "This device does not support desktop notifications yet",
@@ -23360,6 +23808,7 @@
     },
     "viewLimit": "Too many pages are open. Scroll another page out of view or collapse it, and this page will open automatically.",
     "pluginRevoked": "The plugin was disabled or changed. This page is no longer available.",
+    "invalidCspDomain": "The app declared an invalid domain in its content security policy. The preview was blocked.",
     "pluginCspRejected": "The page requested an undeclared domain and was blocked.",
     "filesOnExecutionComputer": "View file contents on the execution computer",
     "awaitingApproval": "Waiting for your approval",
@@ -23989,6 +24438,10 @@
     "refresh": "Refresh quota"
   },
   "subscriptionAccounts": {
+    "pluginLoginTimeout": "Sign-in timed out. Try signing in again.",
+    "pluginLoginBusy": "A sign-in is already in progress. Wait for it to finish.",
+    "pluginLoginUnsupported": "The plugin does not support this sign-in method.",
+    "pluginLoginInvalidSecret": "The plugin could not use this key. Check the key and try again.",
     "existing": {
       "menu": "More ways to add an account",
       "connect": "Connect an existing login…",
@@ -24277,6 +24730,8 @@
       "chooseModel": "Choose a model",
       "editSource": "Edit source",
       "duplicateSource": "This combination of source, model, and harness is already in the route.",
+      "mergedUnavailable": "Combined provider unavailable",
+      "coveredByMerged": "Already part of combined {{name}}; counted once",
       "notConnected": "Not connected",
       "remove": "Remove from this route",
       "useSource": "Let this route use {{name}}",
@@ -24328,13 +24783,17 @@
       "mapTitle": "How new tasks pick a model",
       "mapDescription": "Left to right: the route a new task takes, the source it lands on and, when that source spans several computers or accounts, the computer and account it gets. Click a route to change it.",
       "columnSources": "Sources",
-      "columnComputers": "Computers",
       "columnAccounts": "Accounts",
       "columnEmpty": "None yet",
+      "fold": {
+        "collapse": "Hide what is behind {{name}} ({{count}})",
+        "expand": "Show what is behind {{name}} ({{count}})",
+        "collapseAll": "Collapse all",
+        "expandAll": "Expand all"
+      },
       "openRoute": "Open route “{{name}}”",
       "openProvider": "Open {{name}} in Model providers",
       "balance": {
-        "average": "{{percent}}% left on average",
         "left": "Quota left",
         "payg": "Pay as you go",
         "paygNote": "Pay as you go, no subscription quota",
@@ -24345,8 +24804,7 @@
       "recentTitle": "Recent choices",
       "recentEmpty": "No task has used a route yet.",
       "keptOriginal": "Nothing in it was available, so the task kept the model you had chosen.",
-      "keptOriginalShort": "Kept your model",
-      "latest": "The path the latest task took"
+      "keptOriginalShort": "Kept your model"
     },
     "switchOffer": {
       "action": "Continue with {{model}}",
@@ -24412,6 +24870,16 @@
       "preflightUnavailable": "Current source unavailable or out of quota; switched before sending",
       "imageInput": "Message includes images; switched to a vision-capable source",
       "cacheExpired": "Task resumed after a long break; re-selected source by route"
+    },
+    "balance": {
+      "current": "In use",
+      "sources": "All sources",
+      "expiringShort": "Expiring",
+      "expiringTitle_one": "{{count}} quota expiring unused",
+      "expiringTitle_other": "{{count}} quotas expiring unused",
+      "expiringMore_one": "{{count}} more",
+      "expiringMore_other": "{{count}} more",
+      "expiringHint": "Unused quota is lost at reset. Use it now."
     }
   },
   "projectSettings": {
@@ -24568,5 +25036,42 @@
     "review": "$t(macControlPermission.selectApp)\nIf offered, Choose Apps limits which apps it can control. Full control gives the app access to all apps and data. If you agree, acknowledge each item, then choose Allow at the bottom.",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\nRemote keyboard and mouse act anywhere on this Mac, so they need control of the whole Mac: when adding with +, choose Override System Protections; for an app already listed, turn on Control Your Entire Mac and All Apps under ⓘ. With chosen apps only, macOS blocks all remote keyboard and mouse input. Review the access macOS lists before you allow it.",
     "chosenAppsOnly": "{{app}} can control only the apps you chose, so macOS blocks all remote keyboard and mouse input. To control this Mac remotely, click ⓘ next to {{app}} in System & App Protection Override and turn on Control Your Entire Mac and All Apps."
+  },
+  "shortcuts": {
+    "palette": {
+      "title": "Command Palette",
+      "placeholder": "Search tasks or type > for commands…",
+      "commandsPlaceholder": "Type a command to run…",
+      "empty": "No matching tasks or commands",
+      "completeTask": "Complete current task",
+      "archiveTask": "Archive current task",
+      "openShortcutSettings": "Customize keyboard shortcuts",
+      "openAutomations": "Open Automations",
+      "openSkills": "Open Skills",
+      "commandPrefixHint": "Type > for commands",
+      "footerNavigate": "Navigate",
+      "footerRun": "Run",
+      "footerClose": "Close",
+      "sections": {
+        "tasks": "Tasks",
+        "commands": "Commands"
+      }
+    },
+    "cheatsheet": {
+      "title": "Keyboard Shortcuts",
+      "customize": "Customize shortcuts",
+      "searchPlaceholder": "Filter shortcuts…",
+      "empty": "No shortcuts match your filter",
+      "hint": "Unset commands appear when you search for them or in Settings > Keyboard Shortcuts."
+    },
+    "toast": {
+      "taskCompleted": "Task marked complete",
+      "taskArchived": "Task archived",
+      "taskMarkedDone": "Marked as read for this round",
+      "undo": "Undo action",
+      "noAttentionTasks": "No tasks currently waiting for your attention",
+      "notificationsMuted": "Muted notifications for this task",
+      "notificationsUnmuted": "Unmuted notifications for this task"
+    }
   }
 }

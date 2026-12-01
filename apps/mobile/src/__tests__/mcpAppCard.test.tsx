@@ -626,6 +626,25 @@ it('returns to the declared height when a reopened card rotates before measureme
   expect(state.props.style.height).toBe(240);
 });
 
+// iOS 26.5, 100-row inline App: a 369⅓ pt slot exposes 369 CSS px. Integer-width
+// fixtures miss the four pixels of overflow that capture a drag halfway down.
+// Unit: deliver the SDK measurement to a mounted card and inspect its native height.
+it('fits a tall iOS resource measured in CSS pixels into a fractional-width card', async () => {
+  state.platform = 'ios';
+  await act(async () => render(<McpAppCard deviceId="dev" sessionId="task" clientId="fractional" title="App" />));
+  const measure = async (width: number, height: number) => {
+    await act(async () => pageMessage('ui/notifications/size-changed', { width, height }));
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    return state.props.style.height;
+  };
+  await act(async () => state.cardLayout!({ nativeEvent: { layout: { width: 369 + 1 / 3 } } }));
+  expect(await measure(369, 4040)).toBe(4044);
+  expect(await measure(369, 6300)).toBe(5000);
+  await act(async () => state.cardLayout!({ nativeEvent: { layout: { width: 700 } } }));
+  expect(await measure(369, 4040)).toBe(4040);
+  expect(await measure(700, 4040)).toBe(4040);
+});
+
 it('persists a live card measurement after a slow account read without writing into the next account', async () => {
   let loaded!: (value: string | null) => void;
   const read = vi.spyOn(AsyncStorage, 'getItem').mockImplementationOnce(() => new Promise(resolve => { loaded = resolve; }));

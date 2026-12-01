@@ -15,6 +15,10 @@ const h = vi.hoisted(() => ({
   sqlite: null as Database.Database | null,
   beforeInsert: undefined as (() => void) | undefined,
   afterInsert: undefined as (() => void) | undefined,
+  route: { providerId: 'selected', agentKind: 'codex', model: 'chosen' } as
+    | { providerId: string; agentKind: 'claude-code' | 'codex' | 'pi'; model: string }
+    | null,
+  bindingValid: true,
   query: vi.fn(),
   queryOne: vi.fn(),
   exec: vi.fn(),
@@ -75,11 +79,8 @@ vi.mock('../../utility-model/oneShotCandidates.js', () => ({
   requestExplicitUtilityText: h.generate,
 }));
 vi.mock('../semanticExit.js', () => ({
-  readVoiceCompanionRoute: async () => ({
-    providerId: 'selected',
-    agentKind: 'codex',
-    model: 'chosen',
-  }),
+  readVoiceCompanionRoute: async () => h.route,
+  isVoiceCompanionBindingValid: async () => h.bindingValid,
 }));
 vi.mock('../taskBridge.js', () => ({
   dispatchVoiceTask: h.dispatch,
@@ -101,6 +102,8 @@ beforeEach(() => {
   h.boundaryPending = false;
   h.beforeInsert = undefined;
   h.afterInsert = undefined;
+  h.route = { providerId: 'selected', agentKind: 'codex', model: 'chosen' };
+  h.bindingValid = true;
   const sqlite = new Database(':memory:');
   h.sqlite = sqlite;
   sqlite.exec(`
@@ -568,8 +571,8 @@ it('emits throttled taskProgress milestones for long handoffs and retries if voi
   const taskId = h.dispatch.mock.calls[0][0].clientId;
   await messageStore.createMessage('main', { clientId: taskId, role: 'user', content: '查一下心动小镇的进度' });
 
-  // Tool call arrives at 4s (before 8s threshold): should not emit progress yet.
-  clock = 14_000;
+  // Tool call arrives at 10s (before 18s threshold): should not emit progress yet.
+  clock = 20_000;
   await messageStore.createMessage('main', {
     clientId: 'tu-1',
     role: 'tool_use',
@@ -582,21 +585,21 @@ it('emits throttled taskProgress milestones for long handoffs and retries if voi
   await vi.advanceTimersByTimeAsync(100);
   expect(progressEvents).toEqual([]);
 
-  // At 9s, voice is still busy (allowProgress = false): attempt returns false without consuming throttle.
-  clock = 19_000;
+  // At 19s, voice is still busy (allowProgress = false): attempt returns false without consuming throttle.
+  clock = 29_000;
   await vi.advanceTimersByTimeAsync(650);
   expect(progressEvents).toEqual([]);
 
-  // At 10s, voice becomes idle: emits the pending milestone cleanly!
+  // At 20s, voice becomes idle: emits the single bounded milestone cleanly!
   allowProgress = true;
-  clock = 20_000;
+  clock = 30_000;
   await vi.advanceTimersByTimeAsync(650);
   expect(progressEvents).toEqual([
-    { taskId, elapsedSec: 10, summary: '正在跨电脑检索关于“心动小镇”的任务记录' },
+    { taskId, elapsedSec: 20, summary: '正在跨电脑检索关于“心动小镇”的任务记录' },
   ]);
 
-  // At 15s (only 5s after last progress), a new tool phase is still throttled by the 12s minimum interval.
-  clock = 25_000;
+  // Later tool phases stay capped at 1 progress update per handoff so long runs stay quiet.
+  clock = 65_000;
   await messageStore.createMessage('main', {
     clientId: 'tu-2',
     role: 'tool_use',
@@ -606,14 +609,8 @@ it('emits throttled taskProgress milestones for long handoffs and retries if voi
     }),
     agentMeta: { replyToClientId: taskId },
   });
-  await vi.advanceTimersByTimeAsync(100);
-  expect(progressEvents).toHaveLength(1);
-
-  // At 23s (13s after last progress), the new milestone is emitted!
-  clock = 33_000;
   await vi.advanceTimersByTimeAsync(650);
-  expect(progressEvents).toHaveLength(2);
-  expect(progressEvents[1].summary).toContain('已定位到目标任务');
+  expect(progressEvents).toHaveLength(1);
 
   // Final result delivers cleanly and ends progress tracking.
   await messageStore.createMessage('main', {
@@ -624,6 +621,187 @@ it('emits throttled taskProgress milestones for long handoffs and retries if voi
   });
   await vi.advanceTimersByTimeAsync(100);
   expect(results).toEqual([[taskId, '心动小镇已完成表情接入']]);
+});
+
+// Regression (P0-1): interrupted-turn autoResume inserts a synthetic user row
+// with agentMeta.autoResume + recoveryCheckpoint.rootUserClientId/failedUserClientId.
+// Poll must follow that chain (ignoring superseded pre-resume error rows) and
+// deliver the final assistant reply instead of stopping at the synthetic user row.
+it('follows interrupted-turn autoResume chains to deliver final taskResult and ignores superseded errors', async () => {
+  const delivered: Array<[string, string]> = [];
+  const call = new CompanionCallDialogue({
+    callId: 'call',
+    botId: 'bot',
+    sessionId: 'main',
+    mode: 'realtime',
+    emit: h.emit,
+    nativeResult: (taskId, text) => delivered.push([taskId, text]),
+  });
+  calls.push(call);
+  await call.start();
+  call.nativeTurn('u1', 'user', '看看最近日志有什么异常', true);
+  expect(await call.nativeHandoff('u1', '查日志')).toBe(true);
+  const taskId = h.dispatch.mock.calls[0][0].clientId;
+  await messageStore.createMessage('main', {
+    clientId: taskId,
+    role: 'user',
+    content: '看看最近日志有什么异常',
+  });
+
+  // Initial attempt hits a transient error and triggers auto-resume #1, then #2.
+  await messageStore.createMessage('main', {
+    clientId: 'err-1',
+    role: 'error',
+    content: 'upstream reset',
+    agentMeta: { replyToClientId: taskId },
+  });
+  const makeCheckpoint = (
+    failedUserClientId: string,
+    rootUserClientId: string,
+    attempt: number,
+  ) => ({
+    version: 1 as const,
+    source: 'automatic' as const,
+    mode: 'fast' as const,
+    attempt,
+    failedUserClientId,
+    rootUserClientId,
+    contextTokens: 0,
+    contextWindow: 128_000,
+    contextRatio: null,
+    progressCount: 0,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    recentProgress: [],
+  });
+  await messageStore.createMessage('main', {
+    clientId: 'auto-resume-1',
+    role: 'user',
+    content: '[UI_ACTION_TRIGGER] continue',
+    agentMeta: {
+      autoResume: true,
+      recoveryCheckpoint: makeCheckpoint(taskId, taskId, 1),
+    },
+  });
+  await messageStore.createMessage('main', {
+    clientId: 'auto-resume-2',
+    role: 'user',
+    content: '[UI_ACTION_TRIGGER] continue',
+    agentMeta: {
+      autoResume: true,
+      recoveryCheckpoint: makeCheckpoint('auto-resume-1', taskId, 2),
+    },
+  });
+  // Unrelated auto-resume belonging to a different root must NOT hijack this task.
+  await messageStore.createMessage('main', {
+    clientId: 'other-auto-resume',
+    role: 'user',
+    content: '[UI_ACTION_TRIGGER] continue',
+    agentMeta: {
+      autoResume: true,
+      recoveryCheckpoint: makeCheckpoint('other-root', 'other-root', 1),
+    },
+  });
+  await messageStore.createMessage('main', {
+    clientId: 'other-reply',
+    role: 'assistant',
+    content: '无关任务的回复',
+    agentMeta: { replyToClientId: 'other-auto-resume', turnCompleted: true },
+  });
+  await vi.advanceTimersByTimeAsync(100);
+  expect(delivered).toEqual([]);
+
+  // Final reply attached to auto-resume-2 delivers to the original voice handoff.
+  await messageStore.createMessage('main', {
+    clientId: 'final-resumed',
+    role: 'assistant',
+    content: '日志查完了，发现静音重连循环。',
+    agentMeta: {
+      replyToClientId: 'auto-resume-2',
+      assistantPhase: 'final_answer',
+      turnCompleted: true,
+    },
+  });
+  await vi.advanceTimersByTimeAsync(100);
+  expect(delivered).toEqual([[taskId, '日志查完了，发现静音重连循环。']]);
+});
+
+// Regression (P0-2): ACP plugin-engine companions have no utility-text route
+// (readVoiceCompanionRoute returns null), but realtime calls and handoff_task
+// must still succeed while the canonical companion binding stays valid.
+it('allows realtime call startup and handoff_task on ACP companions while still rejecting invalid bindings', async () => {
+  h.route = null;
+  h.bindingValid = true;
+  // Legacy speech mode still requires a utility-text route for generate().
+  const speechCall = new CompanionCallDialogue({
+    callId: 'speech-acp',
+    botId: 'bot',
+    sessionId: 'main',
+    mode: 'speech',
+    emit: h.emit,
+  });
+  await expect(speechCall.start()).rejects.toThrow('call_model_unavailable');
+
+  // Realtime mode succeeds on ACP and validates handoff_task cleanly.
+  const realtimeCall = new CompanionCallDialogue({
+    callId: 'realtime-acp',
+    botId: 'bot',
+    sessionId: 'main',
+    mode: 'realtime',
+    emit: h.emit,
+  });
+  calls.push(realtimeCall);
+  await realtimeCall.start();
+  h.dispatch.mockImplementationOnce(async (input) => {
+    await input.authorizationGuard.validate();
+    return true;
+  });
+  realtimeCall.nativeTurn('u1', 'user', '查下 PR 状态', true);
+  expect(await realtimeCall.nativeHandoff('u1', '查 PR')).toBe(true);
+
+  // If the companion binding itself becomes invalid (archived/hidden), handoff fails closed.
+  h.bindingValid = false;
+  h.dispatch.mockImplementationOnce(async (input) => {
+    await input.authorizationGuard.validate();
+    return true;
+  });
+  realtimeCall.nativeTurn('u2', 'user', '再查一次', true);
+  expect(await realtimeCall.nativeHandoff('u2', '再查')).toBe(false);
+});
+
+it('suppresses taskProgress for pure send_to_session forwarding milestones', async () => {
+  let clock = 10_000;
+  const progressEvents: Array<{ taskId: string; elapsedSec: number; summary: string }> = [];
+  const call = new CompanionCallDialogue({
+    callId: 'call',
+    botId: 'bot',
+    sessionId: 'main',
+    mode: 'realtime',
+    emit: h.emit,
+    getLocale: () => 'zh-CN',
+    now: () => clock,
+    nativeProgress: (taskId, progress) => {
+      progressEvents.push({ taskId, ...progress });
+      return true;
+    },
+  });
+  calls.push(call);
+  await call.start();
+  call.nativeTurn('u1', 'user', '帮我转告那个任务', true);
+  expect(await call.nativeHandoff('u1', '转发消息')).toBe(true);
+  const taskId = h.dispatch.mock.calls[0][0].clientId;
+  await messageStore.createMessage('main', { clientId: taskId, role: 'user', content: '帮我转告那个任务' });
+  await messageStore.createMessage('main', {
+    clientId: 'tu-forward',
+    role: 'tool_use',
+    content: JSON.stringify({
+      toolName: 'mcp__cindy_helper__call_tool',
+      input: { name: 'send_to_session', args: { session_id: 'target', message: 'check' } },
+    }),
+    agentMeta: { replyToClientId: taskId },
+  });
+  clock = 35_000;
+  await vi.advanceTimersByTimeAsync(650);
+  expect(progressEvents).toEqual([]);
 });
 
 it('handles unexpected dispatch exceptions gracefully without crashing the call', async () => {

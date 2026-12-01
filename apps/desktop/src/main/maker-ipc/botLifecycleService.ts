@@ -19,6 +19,8 @@ import {
 } from '../localDb/schema.js';
 import { removeBotProfileFolder } from './botProfileFolder.js';
 import { withBotProfileLocks } from './botProfileLock.js';
+import { broadcastCompanionWallpapers } from '../appearance-settings-ipc.js';
+import { deleteCompanionWallpaper } from '../custom-wallpaper.js';
 import { createLogger } from '../logger.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
@@ -379,6 +381,13 @@ export function createBotLifecycleService(deps: BotLifecycleServiceDeps) {
       }
     } catch (cause) {
       log.warn('remove teammate project from project list failed', { botId: request.botId, error: String(cause) });
+    }
+
+    try {
+      const nextWallpapers = await deleteCompanionWallpaper(request.botId);
+      broadcastCompanionWallpapers(nextWallpapers);
+    } catch (cause) {
+      log.warn('remove companion wallpaper failed', { botId: request.botId, error: String(cause) });
     }
 
     const result = lifecycleResult(request.botId, 'delete', 'deleted', {
