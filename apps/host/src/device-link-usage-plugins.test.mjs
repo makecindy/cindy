@@ -31,7 +31,11 @@ import { RICH_ANSWER_CALL_CHANNEL } from '@cindy/maker-shared/rich-answer';
 import { CLAUDE_QUOTA_STATE_READ } from '../../desktop/src/shared/claudeQuotaState.ts';
 import { CONTROLLED_MODEL_CATALOG_CHANNEL } from '../../desktop/src/shared/controlledModelCatalog.ts';
 import { GHOST_COMPOSER_LIST_CHANNEL } from '../../desktop/src/shared/ghostComposer.ts';
-import { SUBSCRIPTION_ACCOUNTS_CHANGED, SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../desktop/src/shared/subscriptionAccounts.ts';
+import {
+  DEFAULT_ACCOUNT_USAGE_SCOPE,
+  SUBSCRIPTION_ACCOUNTS_CHANGED,
+  SUBSCRIPTION_ACCOUNTS_CHANNEL,
+} from '../../desktop/src/shared/subscriptionAccounts.ts';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { openOwnerDatabase } from '../../desktop/src/main/localDb/startupCore.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
@@ -48,7 +52,9 @@ import {
 } from '../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
 import { accountOwnerPrefix, readPool, updatePool, writeAccountBindings } from '../../desktop/src/main/subscription-accounts/store.ts';
 import { createSubscriptionProvider } from '../../desktop/src/main/subscription-accounts/placement.ts';
-import { writeStoredAccountUsage } from '../../desktop/src/main/usage/accountUsageStorage.ts';
+import { readModelDisableOverrides, setModelsDisabled } from '../../desktop/src/main/maker-host/model-disable-store.ts';
+import { subscriptionImageModelId } from '../../desktop/src/main/cindy-media/sharedSubscriptionImage.ts';
+import { readStoredAccountUsage, writeStoredAccountUsage } from '../../desktop/src/main/usage/accountUsageStorage.ts';
 import { decodeUsageDeviceRowsResponse } from '../../desktop/src/main/usage/usageDeviceRows.ts';
 import { createHostEnterpriseQuotaReader } from './agent/enterprise-quota.ts';
 import {
@@ -937,4 +943,151 @@ test('round-2 regressions: remove-provider revokes pool membership, place/config
   clock += 10_001;
   await failingQuota.triggerRefresh(true);
   assert.equal(failingAttempts, 2, 'retry should proceed once 10s cooldown elapses');
+});
+
+test('round-3 regressions: legacy quota & subscriptionSessionId routing, split disable inheritance, pooled reset bucket persistence + push, and reorder exact-member validation', async () => {
+  const prefix = accountOwnerPrefix();
+  const secondaryId = `cindy-${prefix}-00000000-0000-4000-8000-000000000010`;
+  const otherProviderAcctId = `cindy-${prefix}-00000000-0000-4000-8000-000000000011`;
+
+  bindNativeProviderAuth('openai');
+  await updatePool('openai', () => ({
+    strategy: 'order',
+    disconnected: false,
+    accounts: [
+      { id: 'default', paused: false, weight: 1 },
+      { id: secondaryId, paused: false, weight: 1, lastConfirmedIdentity: 'secondary@example.com' },
+      { id: otherProviderAcctId, paused: false, weight: 1, lastConfirmedIdentity: 'other@example.com' },
+    ],
+  }));
+  const otherCreated = await createSubscriptionProvider('openai', otherProviderAcctId, 'Other Pool', () => '11223344');
+
+  const now = Date.now();
+  const resetsAt = Math.floor(now / 1000) + 3600;
+  await writeStoredAccountUsage('openai', 'default', {
+    appServerBuckets: {
+      codex: { limitId: 'codex', limitName: 'Codex', updatedAt: now, primary: { usedPercent: 100, windowMinutes: 300, resetsAt }, secondary: null, planType: 'plus' },
+    },
+    updatedAt: now,
+  });
+  await writeStoredAccountUsage('openai', secondaryId, {
+    appServerBuckets: {
+      codex: { limitId: 'codex', limitName: 'Codex', updatedAt: now, primary: { usedPercent: 14, windowMinutes: 300, resetsAt }, secondary: null, planType: 'pro' },
+    },
+    updatedAt: now,
+  });
+  await recordCodexAccountUsageSnapshot({
+    source: 'codex-app-server',
+    updatedAt: now,
+    accountId: 'acct-default',
+    primary: { usedPercent: 95, windowMinutes: 300, resetsAt },
+    secondary: null,
+  });
+  await writeAccountBindings(['native:sdk-secondary-1'], 'openai', secondaryId);
+
+  // 1. [P1] Legacy controller without scope sees pool-available quota (14%, not exhausted default 100%).
+  const legacyPoolCodex = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_ACCOUNT,
+    args: ['codex'],
+  });
+  assert.equal(legacyPoolCodex.ok, true, JSON.stringify(legacyPoolCodex));
+  assert.equal(legacyPoolCodex.result.primary?.usedPercent, 14);
+
+  // Explicit default-subscription-account scope preserves single default-account read (95%).
+  const explicitDefault = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_ACCOUNT,
+    args: ['codex', 'openai', DEFAULT_ACCOUNT_USAGE_SCOPE],
+  });
+  assert.equal(explicitDefault.ok, true, JSON.stringify(explicitDefault));
+  assert.equal(explicitDefault.result.primary?.usedPercent, 95);
+
+  // subscriptionSessionId resolves the bound secondary pooled account with nativeAccountPool: true.
+  const sessionScoped = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_ACCOUNT,
+    args: ['codex', 'openai', { subscriptionSessionId: 'sdk-secondary-1' }],
+  });
+  assert.equal(sessionScoped.ok, true, JSON.stringify(sessionScoped));
+  assert.equal(sessionScoped.result.primary?.usedPercent, 14);
+  assert.equal(sessionScoped.result.nativeAccountPool, true);
+
+  // 2. [P2] Pooled Codex reset redemption refreshes & persists buckets and emits resetAccountId.
+  const pooledLimits = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMITS,
+    args: [`openai-account:${secondaryId}`],
+  });
+  assert.equal(pooledLimits.ok, true, JSON.stringify(pooledLimits));
+  assert.ok(pooledLimits.result.resetOffer?.idempotencyKey);
+  pushes.length = 0;
+  const pooledReset = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMIT_RESET,
+    args: [pooledLimits.result.resetOffer.idempotencyKey, `openai-account:${secondaryId}`],
+  });
+  assert.equal(pooledReset.ok, true, JSON.stringify(pooledReset));
+  assert.equal(pooledReset.result.outcome, 'reset');
+  const persistedAfterReset = await readStoredAccountUsage('openai', secondaryId);
+  assert.equal(persistedAfterReset?.appServerBuckets?.codex?.primary?.usedPercent, 42);
+  await waitFor(() => pushes.some(
+    p => p.channel === SUBSCRIPTION_ACCOUNTS_CHANGED
+      && p.payload?.providerId === 'openai'
+      && p.payload?.resetAccountId === secondaryId,
+  ));
+
+  // 3. [P2] Reorder validates exact provider member set and leaves other providers untouched.
+  const staleReorder = await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{ action: 'reorder', providerId: 'openai', accountIds: [secondaryId] }],
+  });
+  assert.equal(staleReorder.ok, false);
+  const crossProviderReorder = await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{ action: 'reorder', providerId: 'openai', accountIds: ['default', otherProviderAcctId] }],
+  });
+  assert.equal(crossProviderReorder.ok, false);
+
+  const validReorder = await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{ action: 'reorder', providerId: 'openai', accountIds: [secondaryId, 'default'] }],
+  });
+  assert.equal(validReorder.ok, true, JSON.stringify(validReorder));
+  assert.deepEqual(validReorder.result.accounts.map(a => a.id), [secondaryId, 'default']);
+  // Other created provider's member remains intact and untouched.
+  assert.equal(readPool('openai')?.accounts.some(a => a.id === otherProviderAcctId), true);
+  const otherView = await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{ action: 'read', providerId: otherCreated }],
+  });
+  assert.deepEqual(otherView.result.accounts.map(a => a.id), [otherProviderAcctId]);
+
+  // 4. [P2] Splitting an account to a new independent provider inherits disabled models & mapped image model ID.
+  setModelsDisabled('openai', ['gpt-5-codex', subscriptionImageModelId('openai')], true);
+  const splitReply = await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{ action: 'place', providerId: 'openai', accountId: secondaryId, target: null }],
+  });
+  assert.equal(splitReply.ok, true, JSON.stringify(splitReply));
+  const splitProviderId = splitReply.result.providerId;
+  assert.match(splitProviderId, /^openai-sub-[a-f0-9]{8}$/);
+  const overrides = readModelDisableOverrides();
+  assert.equal(
+    overrides.disabledModels?.[`${splitProviderId}:gpt-5-codex`],
+    true,
+    `expected gpt-5-codex disabled on ${splitProviderId}: ${JSON.stringify(overrides.disabledModels)}`,
+  );
+  assert.equal(
+    overrides.disabledModels?.[`${splitProviderId}:${subscriptionImageModelId(splitProviderId)}`],
+    true,
+    `expected mapped image model ${subscriptionImageModelId(splitProviderId)} disabled: ${JSON.stringify(overrides.disabledModels)}`,
+  );
+
+  // Removing the bound secondary account via remove-provider makes subscriptionSessionId fail closed (null).
+  await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{ action: 'remove-provider', providerId: splitProviderId }],
+  });
+  const removedSessionScoped = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_ACCOUNT,
+    args: ['codex', 'openai', { subscriptionSessionId: 'sdk-secondary-1' }],
+  });
+  assert.equal(removedSessionScoped.ok, true, JSON.stringify(removedSessionScoped));
+  assert.equal(removedSessionScoped.result, null);
 });

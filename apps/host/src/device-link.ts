@@ -1479,6 +1479,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       dispatch.setRemoteClaudeSubscriptionUsageReader(claude);
       dispatch.setRemoteXaiSubscriptionUsageReader(xai);
     },
+    setRemoteSubscriptionPoolQuotaReader: reader => {
+      dispatch.setRemoteSubscriptionPoolQuotaReader(reader);
+    },
   });
   const readSessionMetaForActivity = async (sessionId: string) => {
     if (!current()) return null;

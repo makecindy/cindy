@@ -105,7 +105,10 @@ import {
   XaiSubscriptionUsageRateLimitedError,
   XaiSubscriptionUsageUnauthorizedError,
 } from '../../desktop/src/main/usage/xaiSubscriptionUsage.js';
+import { isXaiSubscriptionProviderId } from '../../desktop/src/main/maker-host/subscription-account-kind.js';
+import type { XaiSubscriptionUsageSnapshot } from '../../desktop/src/shared/xaiSubscriptionUsage.js';
 import {
+  broadcastSubscriptionAccountUsage,
   clearClaudeSubscriptionUsageSnapshot,
   clearXaiSubscriptionUsageSnapshot,
   readClaudeSubscriptionUsageSnapshot,
@@ -3405,9 +3408,9 @@ function startDeviceLink(): void {
   });
   const xaiSubscriptionReader = createXaiSubscriptionUsageReader({
     readCredentials: async () => {
-      if (inputQueue.isHeldForDesktop() || !providerConfig?.grok.hasGrokOAuthLogin()) return null;
+      if (inputQueue.isHeldForDesktop() || !providerConfig?.grok.hasGrokOAuthLogin('xai')) return null;
       try {
-        const accessToken = await providerConfig.grok.getGrokAccessToken();
+        const accessToken = await providerConfig.grok.getGrokAccessToken('xai');
         return accessToken ? { accessToken } : null;
       } catch {
         return null;
@@ -3430,6 +3433,57 @@ function startDeviceLink(): void {
       hostLog.warn('xAI subscription usage refresh failed', { error: err instanceof Error ? err.message : String(err) });
     },
   });
+  // Independent SuperGrok connections keep per-(owner, providerId) isolated caches and readers.
+  const independentXaiReaders = new Map<string, {
+    reader: ReturnType<typeof createXaiSubscriptionUsageReader>;
+    peekCached: () => XaiSubscriptionUsageSnapshot | null;
+  }>();
+  const getIndependentXaiReader = (providerId: string) => {
+    const scope = activeOwnerScopeKey();
+    const key = `${scope}:${providerId}`;
+    const existing = independentXaiReaders.get(key);
+    if (existing) return existing;
+    const isCurrentOwner = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === scope;
+    let cached: XaiSubscriptionUsageSnapshot | null = null;
+    const record = async (value: XaiSubscriptionUsageSnapshot | null) => {
+      if (!isCurrentOwner() || inputQueue.isHeldForDesktop()) return;
+      cached = value;
+      broadcastSubscriptionAccountUsage(providerId, value);
+    };
+    const reader = createXaiSubscriptionUsageReader({
+      readCredentials: async () => {
+        if (!isCurrentOwner() || inputQueue.isHeldForDesktop() || !providerConfig?.grok.hasGrokOAuthLogin(providerId)) {
+          return null;
+        }
+        try {
+          const accessToken = await providerConfig.grok.getGrokAccessToken(providerId);
+          return isCurrentOwner() && accessToken ? { accessToken } : null;
+        } catch {
+          return null;
+        }
+      },
+      fetchSnapshot: (credentials) =>
+        fetchXaiSubscriptionUsageSnapshot({
+          accessToken: credentials.accessToken,
+          fetchFn: hostOutbound.outboundFetch,
+        }),
+      recordSnapshot: record,
+      clearSnapshot: () => record(null),
+      readCachedSnapshot: async () => (isCurrentOwner() ? cached : null),
+      now: () => Date.now(),
+      isUnauthorizedError: (err) => err instanceof XaiSubscriptionUsageUnauthorizedError,
+      isRateLimitedError: (err) => err instanceof XaiSubscriptionUsageRateLimitedError,
+      onRefreshError: (err) => {
+        hostLog.warn('xAI subscription usage refresh failed', {
+          providerId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      },
+    });
+    const entry = { reader, peekCached: () => (isCurrentOwner() ? cached : null) };
+    independentXaiReaders.set(key, entry);
+    return entry;
+  };
   deviceLink = createHostDeviceLink({
     companionEntry,
     groupEntry: (captureAccess, hasViewer) => (groupEntry = createHostGroupEntry({
@@ -3537,11 +3591,20 @@ function startDeviceLink(): void {
         return claudeSubscriptionReader.read(options);
       },
       readXaiSubscriptionUsageSnapshot: async (providerId, options) => {
-        if (providerId && providerId !== 'xai') return null;
-        if (inputQueue.isHeldForDesktop()) {
-          return options?.fresh === true ? null : readXaiSubscriptionUsageSnapshot();
+        if (!providerId || providerId === 'xai') {
+          if (inputQueue.isHeldForDesktop()) {
+            return options?.fresh === true ? null : readXaiSubscriptionUsageSnapshot();
+          }
+          return xaiSubscriptionReader.read();
         }
-        return xaiSubscriptionReader.read();
+        if (!isXaiSubscriptionProviderId(providerId) && !providerConfig?.grok.hasGrokOAuthLogin(providerId)) {
+          return null;
+        }
+        const entry = getIndependentXaiReader(providerId);
+        if (inputQueue.isHeldForDesktop()) {
+          return options?.fresh === true ? null : entry.peekCached();
+        }
+        return entry.reader.read();
       },
       codexRateLimits: {
         readRateLimits: (providerId) => {
