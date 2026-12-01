@@ -1,5 +1,5 @@
 import { foreignChatInvitationRegion } from '@cindy/device-link';
-import { getActiveMobileSessionRealm, getMobileEndpointForRealm } from '@/config/env';
+import { BUILD_AUTH_REGION, getActiveMobileSessionRealm, getMobileEndpointForRealm } from '@/config/env';
 import type { ApiFetchOptions } from '@/api/client';
 
 export interface ChatInviteShares {
@@ -17,11 +17,13 @@ function shareBase(value: () => string): string {
   } catch { throw new Error('CHAT_ENDPOINT_UNAVAILABLE'); }
 }
 
-/** The link's region when it belongs to another region's official Share Server. */
+/** The link's region when it belongs to another region's official Share Server.
+ * Use the install region, the same source as generated links, so an org account in
+ * another realm does not make the app reject its own invitation.
+ */
 export function foreignChatInviteRegion(link: string): 'cn' | 'global' | null {
   try {
-    const realm = getActiveMobileSessionRealm();
-    return foreignChatInvitationRegion(link, getMobileEndpointForRealm(realm, 'shareBaseUrl'), realm);
+    return foreignChatInvitationRegion(link, getMobileEndpointForRealm(BUILD_AUTH_REGION, 'shareBaseUrl'), BUILD_AUTH_REGION);
   } catch { return null; }
 }
 

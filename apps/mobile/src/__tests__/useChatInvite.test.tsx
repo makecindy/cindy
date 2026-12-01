@@ -4,8 +4,8 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const h = vi.hoisted(() => ({ fetch: vi.fn(), owner: 'one', preview: vi.fn(), accept: vi.fn(), close: vi.fn(), joined: vi.fn(), view: vi.fn(), uuid: 0 }));
-vi.mock('@/config/env', () => ({ getActiveMobileSessionRealm: () => 'global', getMobileEndpointForRealm: (realm: string, key: string) => realm === 'global' && key === 'shareBaseUrl' ? 'https://own-share.example.test' : '' }));
+const h = vi.hoisted(() => ({ fetch: vi.fn(), owner: 'one', preview: vi.fn(), accept: vi.fn(), close: vi.fn(), joined: vi.fn(), view: vi.fn(), uuid: 0, buildRegion: 'global' as 'cn' | 'global' }));
+vi.mock('@/config/env', () => ({ get BUILD_AUTH_REGION() { return h.buildRegion; }, getActiveMobileSessionRealm: () => 'global', getMobileEndpointForRealm: (_realm: string, key: string) => key === 'shareBaseUrl' ? 'https://own-share.example.test' : '' }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => `operation-${++h.uuid}` }));
 vi.mock('@/chat/useChatServer', () => ({ useChatClient: () => {
   const owner = h.owner;
@@ -23,7 +23,7 @@ function App() { model = useChatInvite(props); return null; }
 const render = () => act(async () => root.render(createElement(App)));
 const deferred = <T,>() => { let resolve!: (v: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; };
 beforeEach(() => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); vi.useFakeTimers(); vi.clearAllMocks(); h.owner = 'one';
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); vi.useFakeTimers(); vi.clearAllMocks(); h.owner = 'one'; h.buildRegion = 'global';
   vi.stubGlobal('fetch', h.fetch); h.fetch.mockReset().mockImplementation(async () => Response.json({ token }));
   h.preview.mockResolvedValue(preview); h.accept.mockResolvedValue({ groupId: 'group' });
   root = createRoot(document.createElement('div')); props = { visible: true, link: token, onClose: h.close, onJoined: h.joined };
@@ -240,6 +240,17 @@ it.each([false, true])('shows the cross-region guidance without joining (manual=
   expect(view.input).toBe(manual);
   expect(view.primary.label).toBe(manual ? 'groupChat.invitation.previewInvite' : 'groupChat.invitation.close');
   expect(h.fetch).not.toHaveBeenCalled(); expect(h.preview).not.toHaveBeenCalled(); expect(h.accept).not.toHaveBeenCalled();
+});
+// The install region decides the link domain, not the signed-in realm. A CN app with a
+// global org account must not reject the CN link it just generated for itself.
+it('does not reject its own install-region link when the signed-in realm differs', async () => {
+  h.buildRegion = 'cn';
+  props.link = undefined; await render();
+  await act(async () => model.setInput(`https://share.cindy.com.cn/chat-invite/${'s'.repeat(32)}`));
+  await act(async () => model.read());
+  expect(model.error).toBeUndefined(); expect(model.phase).toBe('preview');
+  expect(h.fetch).toHaveBeenCalledOnce(); expect(h.preview).toHaveBeenCalledOnce();
+  expect(h.accept).not.toHaveBeenCalled();
 });
 it('cancels shared-token lookup before a late response can preview or navigate', async () => {
   const pending = deferred<Response>(); h.fetch.mockReturnValueOnce(pending.promise);
