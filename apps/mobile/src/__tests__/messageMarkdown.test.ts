@@ -2581,6 +2581,15 @@ describe('root reference links and images', () => {
     expect(parseMobileMarkdown('[file][s]\n\n[s]: docs/a\\(1\\).md')[0]).toMatchObject({inlines:[{type:'link',url:'docs/a(1).md'}]});
     expect(parseMobileMarkdown('[site][s]\n\n10. item\n\n   [s]: https://example.com/')[0]).toMatchObject({inlines:[{type:'link',url:'https://example.com/'}]});
   });
+  it('collects a root definition after a line-leading comment interrupts prose', () => {
+    const source = '[site][s]\n\ntext\n<!-- note -->\n[s]: https://example.com/';
+    const full = parseMobileMarkdownDocument(source, { srcLines: true });
+    expect(full.blocks[0]).toMatchObject({ srcLine: 0, inlines: [{ type: 'link', text: 'site', url: 'https://example.com/' }] });
+    expect(JSON.stringify(full.blocks)).not.toContain('[s]:');
+    const streamed = parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(source.slice(0, -1)));
+    expect(streamed.blocks).toEqual(parseMobileMarkdownDocument(source).blocks);
+    expect(streamed.ranges).toEqual(full.ranges);
+  });
   it('does not repeatedly search unresolved reference suffixes between code tokens', () => {
     const source = ('[missing] `code` ').repeat(200)+'[site][s]'+definitions;
     const original = RegExp.prototype.exec;
@@ -2627,6 +2636,18 @@ describe('root reference links and images', () => {
       const full = parseMobileMarkdownDocument(previous.source);
       expect(previous.blocks).toEqual(full.blocks);
       expect(previous.ranges).toEqual(full.ranges);
+    }
+  });
+  it('ignores definitions after a raw tag name ending the opening line until its closing tag', () => {
+    const source = '[site][s]\n\n<pre\n\n# hidden\n[s]: https://example.com/\n</pre>\n[s]: https://example.org/';
+    const full = parseMobileMarkdownDocument(source, { srcLines: true });
+    expect(full.blocks[0]).toMatchObject({ srcLine: 0, inlines: [{ type: 'link', text: 'site', url: 'https://example.org/' }] });
+    let previous: ReturnType<typeof parseMobileMarkdownIncremental> | undefined;
+    for (let end = 1; end <= source.length; end++) {
+      previous = parseMobileMarkdownIncremental(source.slice(0, end), previous);
+      const fresh = parseMobileMarkdownDocument(previous.source);
+      expect(previous.blocks).toEqual(fresh.blocks);
+      expect(previous.ranges).toEqual(fresh.ranges);
     }
   });
   it('retains list ownership when excessive marker padding is item content', () => {

@@ -618,7 +618,7 @@ export function parseMobileMarkdownDocument(
     if (hasReferenceContext && !inHtmlComment && !referenceHtmlBlock && !rawHtmlEnd
       && startsReferenceHtmlBlock(line, paragraph.length === 0)) referenceHtmlBlock = true;
     if (hasReferenceContext && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock
-      && paragraph.length === 0 && /^ {0,3}<!--/.test(line)) referenceBlockComment = true;
+      && /^ {0,3}<!--/.test(line)) referenceBlockComment = true;
     const wasBlockComment = referenceBlockComment;
     inHtmlComment = advanceDocumentCommentState(line, inHtmlComment, referenceLineHtmlEnd);
     const closesBlockComment = wasBlockComment && !inHtmlComment;
@@ -2306,7 +2306,7 @@ function startsReferenceHtmlBlock(line: string, atParagraphStart: boolean): bool
 }
 
 function referenceRawHtmlEnd(line: string): RegExp | undefined {
-  const rawTag = /^ {0,3}<(script|pre|style|textarea)(?=[\s>])/i.exec(line);
+  const rawTag = /^ {0,3}<(script|pre|style|textarea)(?=[\t >]|$)/i.exec(line);
   if (rawTag) return new RegExp(`</${rawTag[1]}\\s*>`, 'i');
   if (/^ {0,3}<\?/.test(line)) return /\?>/;
   if (/^ {0,3}<!\[CDATA\[/.test(line)) return /\]\]>/;
