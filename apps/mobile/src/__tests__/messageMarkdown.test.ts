@@ -2442,6 +2442,25 @@ describe('root reference links and images', () => {
       expect(calls).toBeLessThan(1000);
     } finally { spy.mockRestore(); }
   });
+  it('does not collect a definition that exits a child list but remains in its parent', () => {
+    const source = '[site][s]\n\n- parent\n  - child\n\n   [s]: https://example.com/';
+    expect(parseMobileMarkdown(source)[0]).toMatchObject({inlines:[{type:'text',text:'[site][s]'}]});
+    expect(JSON.stringify(parseMobileMarkdown(source))).toContain('[s]:');
+  });
+  it.each([
+    '<![CDATA[[site][s]]]>', '<?pi [site][s]?>', '<!DOCTYPE html "[site][s]">',
+    '<![CDATA[\n\n**[site][s]**\n]]>', '<?pi\n\n[site][s]\n?>',
+    '<pre>\n\n[site][s]\n</pre>',
+  ])('keeps raw markup literal with an outside reference control: %s', raw => {
+    const source = raw+'\n\n[site][s]'+definitions;
+    const links = parseMobileMarkdown(source).flatMap(block => 'inlines' in block ? block.inlines.filter(inline => inline.type === 'link') : []);
+    expect(links).toEqual([{type:'link',text:'site',url:'https://example.com/'}]);
+    let previous: ReturnType<typeof parseMobileMarkdownIncremental> | undefined;
+    for (let n = 1; n <= source.length; n++) {
+      previous = parseMobileMarkdownIncremental(source.slice(0,n), previous);
+      expect(previous.blocks).toEqual(parseMobileMarkdownDocument(source.slice(0,n)).blocks);
+    }
+  });
   it('retains unsupported multiline syntax, footnotes and ordinary plus-list behavior', () => {
     const source = '[site][s]\n\n[s]:\n  https://example.com/\n\n[^note]: note\n\n+ item';
     expect(parseMobileMarkdown(source)[0]).toMatchObject({inlines:[{type:'text',text:'[site][s]'}]});

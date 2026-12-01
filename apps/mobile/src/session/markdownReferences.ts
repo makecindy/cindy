@@ -1,6 +1,42 @@
 /** Reference syntax only; native targets still pass through the inline allowlists. */
 export type MarkdownReferenceDefinitions = ReadonlyMap<string, string>;
 
+/** Literal markup spans, in source order; code/escaped angles are blanked by the caller. */
+export function markdownReferenceLiteralSpans(input: string, inComment: boolean, initialEnd?: RegExp): Array<[number, number]> {
+  const spans: Array<[number, number]> = [];
+  const opening = /<!--|<!\[CDATA\[|<\?|<![A-Z]|<(script|pre|style|textarea)(?=[\s>])/gi;
+  if (initialEnd || inComment) {
+    const close = (initialEnd ?? /-->/).exec(input);
+    const end = close ? close.index + close[0].length : input.length;
+    spans.push([0, end]);
+    opening.lastIndex = end;
+  }
+  let match: RegExpExecArray | null;
+  while ((match = opening.exec(input))) {
+    const delimiter = match[0] === '<!--' ? /-->/ : match[0] === '<![CDATA[' ? /\]\]>/
+      : match[0] === '<?' ? /\?>/ : match[1] ? new RegExp(`</${match[1]}\\s*>`, 'i') : null;
+    let end = input.length;
+    if (delimiter) {
+      const close = delimiter.exec(input.slice(opening.lastIndex));
+      if (close) end = opening.lastIndex + close.index + close[0].length;
+    } else {
+      let quote = '';
+      let brackets = 0;
+      for (let at = opening.lastIndex; at < input.length; at++) {
+        const char = input[at];
+        if (quote) { if (char === quote) quote = ''; continue; }
+        if (char === '"' || char === "'") quote = char;
+        else if (char === '[') brackets++;
+        else if (char === ']') brackets = Math.max(0, brackets - 1);
+        else if (char === '>' && brackets === 0) { end = at + 1; break; }
+      }
+    }
+    spans.push([match.index, end]);
+    opening.lastIndex = end;
+  }
+  return spans;
+}
+
 export function normalizeMarkdownReference(label: string): string {
   return label.trim().replace(/\s+/gu, ' ').toLowerCase().toUpperCase();
 }
