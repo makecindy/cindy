@@ -194,10 +194,12 @@ export function TeammatesSection() {
       setBuddySetNameRequest(null);
       return;
     }
-    updateBuddySets((current) => buddySetNameRequest.kind === 'new'
+    const saved = updateBuddySets((current) => buddySetNameRequest.kind === 'new'
       ? createBuddySet(current, `buddy-set-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, name)
       : renameBuddySet(current, buddySetNameRequest.buddySetId, name));
-    setBuddySetNameRequest(null);
+    // A failed local save keeps the draft open; the hook also retains the
+    // submitted change behind its visible retry path.
+    if (saved !== false) setBuddySetNameRequest(null);
   };
   const [hiddenRemoteState, setHiddenRemoteState] = useState<{ ownerId: string | null; keys: string[] }>(() => ({
     ownerId: dataOwnerId,

@@ -1510,6 +1510,19 @@ describe('buddy-set persistence feedback', () => {
     fireEvent.click(screen.getByTestId('buddy-sets-save-retry'));
     expect(mocks.retrySaveBuddySets).toHaveBeenCalledOnce();
   });
+
+  it('keeps the name draft open when the local save fails', async () => {
+    mocks.updateBuddySets.mockReturnValueOnce(false);
+    await renderSidebar();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /bots\.buddySets\.new/ }));
+    const input = await screen.findByRole('textbox', { name: /bots\.buddySets\.nameLabel/ });
+    fireEvent.change(input, { target: { value: 'Writers' } });
+    fireEvent.click(screen.getByRole('button', { name: /bots\.buddySets\.createAction/ }));
+    expect(mocks.updateBuddySets).toHaveBeenCalledOnce();
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect((screen.getByRole('textbox', { name: /bots\.buddySets\.nameLabel/ }) as HTMLInputElement).value).toBe('Writers');
+  });
 });
 
 it('opens local, remote and icon-strip teammates in a new window on primary-mod click, middle click, and context menu', async () => {

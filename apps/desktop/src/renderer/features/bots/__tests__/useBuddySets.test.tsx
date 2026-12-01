@@ -48,7 +48,7 @@ afterEach(() => {
 });
 
 describe('desktop buddy-set hook', () => {
-  it('gates writes on a confirmed read and keeps the original record', () => {
+  it('gates writes on a confirmed read and replays the submitted change after recovery', () => {
     const original = createBuddySet(emptyBuddySets(), 'set-existing', 'Existing');
     const key = buddySetsStorageKey('owner-a');
     __testing.setOwnerAuthorityReader(authority);
@@ -65,10 +65,10 @@ describe('desktop buddy-set hook', () => {
     __testing.setOwnerAuthorityReader(authority);
     act(() => tuple(view.result)[3]());
     expect(tuple(view.result)[2]).toBe('ready');
-    expect(tuple(view.result)[0]).toEqual(original);
+    expect(readBuddySets('owner-a').sets.map((set) => set.buddySetId)).toEqual(['set-existing', 'set-lost']);
 
     act(() => tuple(view.result)[1]((current) => createBuddySet(current, 'set-added', 'Added')));
-    expect(readBuddySets('owner-a').sets.map((set) => set.buddySetId)).toEqual(['set-existing', 'set-added']);
+    expect(readBuddySets('owner-a').sets.map((set) => set.buddySetId)).toEqual(['set-existing', 'set-lost', 'set-added']);
   });
 
   it('applies a stale window change to the latest stored record', () => {
@@ -130,7 +130,27 @@ describe('desktop buddy-set hook', () => {
     act(() => tuple(view.result)[3]());
     expect(tuple(view.result)[2]).toBe('ready');
     act(() => tuple(view.result)[5]());
-    expect(readBuddySets('owner-a').sets.map((set) => set.buddySetId)).toEqual(['set-new']);
+    expect(readBuddySets('owner-a').sets.map((set) => set.buddySetId)).toEqual(['set-new', 'set-other']);
+  });
+
+  it('replays a submitted change after an initial pre-save read failure', () => {
+    const original = createBuddySet(emptyBuddySets(), 'set-existing', 'Existing');
+    const key = buddySetsStorageKey('owner-a');
+    __testing.setOwnerAuthorityReader(authority);
+    localStorage.setItem(key, serializeBuddySets(original));
+    __testing.setOwnerAuthorityReader(() => null);
+    const view = renderHook(() => useBuddySets());
+    expect(tuple(view.result)[2]).toBe('error');
+
+    act(() => tuple(view.result)[1]((current) => createBuddySet(current, 'set-new', 'New')));
+    expect(tuple(view.result)[4]).toBe(true);
+    expect(localStorage.getItem(key)).toBe(serializeBuddySets(original));
+
+    __testing.setOwnerAuthorityReader(authority);
+    act(() => tuple(view.result)[3]());
+    expect(tuple(view.result)[2]).toBe('ready');
+    expect(tuple(view.result)[4]).toBe(false);
+    expect(readBuddySets('owner-a').sets.map((set) => set.buddySetId)).toEqual(['set-existing', 'set-new']);
   });
 
   it('never persists or reports a failure for an account-less session', () => {

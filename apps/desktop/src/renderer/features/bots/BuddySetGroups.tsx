@@ -69,27 +69,27 @@ export function toBuddySetRosterItem<T extends BuddySetChatEntry>(entry: T): Bud
   };
 }
 
-/** Stable keys with English inline defaults: LQA owns the 12 locales + `buddy-set` term. */
+/** Stable i18n keys resolved from all supported Desktop locales. */
 export function buddySetCopy(t: TFunction) {
   return {
-    new: t('bots.buddySets.new', { defaultValue: 'New buddy set' }),
-    rename: t('bots.buddySets.rename', { defaultValue: 'Rename buddy set' }),
-    delete: t('bots.buddySets.deleteBuddySet', { defaultValue: 'Delete buddy set' }),
-    addBuddy: t('bots.buddySets.addBuddy', { defaultValue: 'Add buddy' }),
-    nameLabel: t('bots.buddySets.nameLabel', { defaultValue: 'Name' }),
-    namePlaceholder: t('bots.buddySets.namePlaceholder', { defaultValue: 'Name this buddy set' }),
-    createTitle: t('bots.buddySets.createTitle', { defaultValue: 'New buddy set' }),
-    renameTitle: t('bots.buddySets.renameTitle', { defaultValue: 'Rename buddy set' }),
-    createAction: t('bots.buddySets.createAction', { defaultValue: 'Create buddy set' }),
-    saveAction: t('bots.buddySets.saveAction', { defaultValue: 'Save name' }),
-    cancel: t('bots.buddySets.cancel', { defaultValue: 'Cancel' }),
-    loadFailed: t('bots.buddySets.loadFailed', { defaultValue: 'Buddy sets could not be loaded' }),
-    saveFailed: t('bots.buddySets.saveFailed', { defaultValue: 'Buddy set changes were not saved' }),
-    retry: t('bots.buddySets.retry', { defaultValue: 'Retry' }),
-    retrySave: t('bots.buddySets.retrySave', { defaultValue: 'Retry save' }),
-    collapse: t('bots.buddySets.collapse', { defaultValue: 'Collapse buddy set' }),
-    expand: t('bots.buddySets.expand', { defaultValue: 'Expand buddy set' }),
-    actions: t('bots.buddySets.actions', { defaultValue: 'Buddy set actions' }),
+    new: t('bots.buddySets.new'),
+    rename: t('bots.buddySets.rename'),
+    delete: t('bots.buddySets.deleteBuddySet'),
+    addBuddy: t('bots.buddySets.addBuddy'),
+    nameLabel: t('bots.buddySets.nameLabel'),
+    namePlaceholder: t('bots.buddySets.namePlaceholder'),
+    createTitle: t('bots.buddySets.createTitle'),
+    renameTitle: t('bots.buddySets.renameTitle'),
+    createAction: t('bots.buddySets.createAction'),
+    saveAction: t('bots.buddySets.saveAction'),
+    cancel: t('bots.buddySets.cancel'),
+    loadFailed: t('bots.buddySets.loadFailed'),
+    saveFailed: t('bots.buddySets.saveFailed'),
+    retry: t('bots.buddySets.retry'),
+    retrySave: t('bots.buddySets.retrySave'),
+    collapse: t('bots.buddySets.collapse'),
+    expand: t('bots.buddySets.expand'),
+    actions: t('bots.buddySets.actions'),
   };
 }
 
@@ -207,7 +207,7 @@ export function BuddySetNameDialog({ open, initialName, onOpenChange, onSubmit }
   open: boolean;
   initialName: string;
   onOpenChange: (open: boolean) => void;
-  onSubmit: (name: string) => void;
+  onSubmit: (name: string) => boolean | void;
 }) {
   const { t } = useTranslation();
   const copy = buddySetCopy(t);

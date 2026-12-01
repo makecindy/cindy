@@ -435,6 +435,8 @@ function SectionContent({ shared, active, refreshKey, visible, query, showCollap
           query={search}
           runDisclosure={runDisclosure}
           prepareDisclosure={prepareDisclosure}
+          exitTailFrom={showAll && hasMore ? preview.length : undefined}
+          tailTestID="home.teammatesTail"
         />
         {hasMore ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: showAll }}
           accessibilityLabel={showAll ? t('devices.companions.section.showLess') : [

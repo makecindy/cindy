@@ -23,6 +23,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
 }));
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createBuddySet, emptyBuddySets } from '@cindy/maker-shared/buddy-sets';
 import { readBuddySets, saveBuddySets, __testing } from '../session/buddySetsStore';
 
@@ -59,6 +60,20 @@ describe('mobile buddy set display preference', () => {
     release();
     await Promise.all([first, second, read]);
     expect((await read).sets[0]!.name).toBe('Second');
+  });
+
+  it('coalesces a burst of whole-state writes to one pending snapshot', async () => {
+    let release!: () => void;
+    pending.writeGate = new Promise<void>((resolve) => { release = resolve; });
+    const saves = Array.from({ length: 50 }, (_, index) =>
+      saveBuddySets('owner-a', createBuddySet(emptyBuddySets(), `set-${index}`, `Name ${index}`)));
+    const read = readBuddySets('owner-a');
+    release();
+    await Promise.all([...saves, read]);
+    expect((await read).sets[0]!.name).toBe('Name 49');
+    const writes = vi.mocked(AsyncStorage.setItem).mock.calls.length;
+    expect(writes).toBeGreaterThan(0);
+    expect(writes).toBeLessThanOrEqual(2);
   });
 
   it('reads corrupt JSON back as the default without touching other records', async () => {

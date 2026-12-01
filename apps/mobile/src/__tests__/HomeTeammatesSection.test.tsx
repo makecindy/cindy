@@ -100,7 +100,10 @@ vi.mock('@/session/HomeSectionOptionsSheet', async () => {
     },
   };
 });
-vi.mock('@/session/listDisclosureTransition', () => ({ DisclosureItem: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children) }));
+vi.mock('@/session/listDisclosureTransition', () => ({ DisclosureItem: ({ children, exit, testID }: any) => el('div', {
+  'data-testid': testID,
+  ...(exit ? { 'data-disclosure-exit': 'true' } : {}),
+}, children) }));
 vi.mock('@/session/TeammateCreateController', () => ({ useTeammateCreateController: (options: any) => {
   h.createOptions = options;
   return {
@@ -289,6 +292,25 @@ it('keeps the expanded roster when the home presentation remounts', async () => 
     await act(async () => root.unmount()); root = createRoot(node);
     await render(0);
     expect(node.querySelectorAll('[data-testid="row.bot"]')).toHaveLength(5);
+  } finally { roster.items = original; }
+});
+
+// PR #11701: the persistent body DisclosureItem never unmounts, so the tail rows
+// need their own exit wrapper when "Show less" removes them from the flat list.
+it('keeps show-less tail rows in an exit-capable wrapper without buddy sets', async () => {
+  const original = roster.items;
+  roster.items = Array.from({ length: 5 }, (_, index) => ({ ...item,
+    key: `host:${index}`, item: { ...item.item, display: { title: `Teammate ${index}` } } }));
+  try {
+    await render(0);
+    expect(byId('home.teammatesTail')).toBeNull();
+    await act(async () => byId('home.teammatesShowAll')!.click());
+    const tail = byId('home.teammatesTail');
+    expect(tail).not.toBeNull();
+    expect(tail!.getAttribute('data-disclosure-exit')).toBe('true');
+    expect(tail!.textContent).toContain('Teammate 4');
+    await act(async () => byId('home.teammatesShowAll')!.click());
+    expect(byId('home.teammatesTail')).toBeNull();
   } finally { roster.items = original; }
 });
 it('retries a cloud roster failure without restarting healthy computer or group lists', async () => {

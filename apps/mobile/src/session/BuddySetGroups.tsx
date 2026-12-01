@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { Fragment, useMemo } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { ChevronDown, ChevronRight } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
@@ -24,9 +24,11 @@ import type { TeammateListEntry } from './TeammateList';
 interface RosterItem extends BuddyRosterRow {
   entry: TeammateListEntry;
   name: string;
+  /** Position in the full expanded list, used only to identify show-less tail rows. */
+  index: number;
 }
 
-export function BuddySetGroups({ entries, buddySets, onChange, onEditSet, renderRow, query, runDisclosure, prepareDisclosure }: {
+export function BuddySetGroups({ entries, buddySets, onChange, onEditSet, renderRow, query, runDisclosure, prepareDisclosure, exitTailFrom, tailTestID }: {
   entries: readonly TeammateListEntry[];
   buddySets: BuddySetsState;
   onChange: (next: BuddySetsState | ((current: BuddySetsState) => BuddySetsState)) => void;
@@ -36,27 +38,45 @@ export function BuddySetGroups({ entries, buddySets, onChange, onEditSet, render
   /** Home's disclosure window must be open before a fold changes the list height. */
   runDisclosure(apply: () => void): void;
   prepareDisclosure(): void;
+  /** When show-all is active, wrap rows at/after this index in one exit block. */
+  exitTailFrom?: number;
+  tailTestID?: string;
 }) {
   const { t, i18n } = useTranslation();
   const copy = mobileBuddySetCopy(t);
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
 
-  const roster = useMemo<RosterItem[]>(() => entries.map((entry) => ({
+  const roster = useMemo<RosterItem[]>(() => entries.map((entry, index) => ({
     entry,
+    index,
     id: `${entry.kind}:${entry.row.key}`,
     kind: entry.kind === 'bot' ? 'buddy' : 'group',
     name: resolveRemoteText(entry.row.item.display.title, i18n.language),
   })), [entries, i18n.language]);
   const partition = useMemo(() => partitionBuddyRoster(roster, buddySets), [roster, buddySets]);
 
+  /** The persistent outer body does not unmount; removed tail rows need their own exit owner. */
+  const renderRows = (rows: RosterItem[], tailID?: string) => {
+    const tailStart = exitTailFrom ?? Number.POSITIVE_INFINITY;
+    const lastID = rows.length > 0 ? rows[rows.length - 1]!.id : null;
+    const head = rows.filter((item) => item.index < tailStart);
+    const tail = exitTailFrom === undefined ? [] : rows.filter((item) => item.index >= tailStart);
+    return <>
+      {head.map((item) => <Fragment key={item.id}>{renderRow(item.entry, item.id === lastID)}</Fragment>)}
+      {tail.length > 0 ? <DisclosureItem exit testID={tailID}>
+        {tail.map((item) => <Fragment key={item.id}>{renderRow(item.entry, item.id === lastID)}</Fragment>)}
+      </DisclosureItem> : null}
+    </>;
+  };
+
   // Search results stay flat, but must include buddies that belong to a set:
   // `entries` is already the full match list, while partition.flat omits them.
   if (query.trim()) {
-    return <>{roster.map((item, index) => renderRow(item.entry, index === roster.length - 1))}</>;
+    return <>{roster.map((item, index) => <Fragment key={item.id}>{renderRow(item.entry, index === roster.length - 1)}</Fragment>)}</>;
   }
   if (buddySets.sets.length === 0) {
-    return <>{partition.flat.map((item, index) => renderRow(item.entry, index === partition.flat.length - 1))}</>;
+    return renderRows(partition.flat, tailTestID);
   }
 
   return <>
@@ -74,14 +94,12 @@ export function BuddySetGroups({ entries, buddySets, onChange, onEditSet, render
           <Text numberOfLines={1} style={styles.title}>{set.name}</Text>
           <Text style={styles.count}>{set.buddyIds.length}</Text>
         </Pressable>
-        {collapsed ? null : <DisclosureItem exit>
-          <View style={styles.rows}>
-            {rows.map((item, index) => renderRow(item.entry, index === rows.length - 1))}
-          </View>
+        {collapsed ? null : <DisclosureItem exit={exitTailFrom === undefined}>
+          <View style={styles.rows}>{renderRows(rows)}</View>
         </DisclosureItem>}
       </View>;
     })}
-    {partition.flat.map((item, index) => renderRow(item.entry, index === partition.flat.length - 1))}
+    {renderRows(partition.flat)}
   </>;
 }
 
