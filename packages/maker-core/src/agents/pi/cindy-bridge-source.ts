@@ -2959,7 +2959,8 @@ class McpHttpClient {
   }
 
   private timeoutError(method: string | undefined, fallback: string): McpBridgeError {
-    if (this.server.remote && this.startupDeadlineAt !== null && (method === 'initialize' || method === 'tools/list')) {
+    if (this.server.remote && this.startupDeadlineAt !== null
+      && (method === 'initialize' || method === 'notifications/initialized' || method === 'tools/list')) {
       const elapsed = Date.now() - (this.startupDeadlineAt - this.startupBudgetMs);
       return new McpBridgeError('startup timed out during ' + method + ' after ' + elapsed
         + 'ms (startup budget ' + this.startupBudgetMs + 'ms, request limit ' + this.requestTimeoutMs + 'ms)');
@@ -3201,6 +3202,8 @@ class McpHttpClient {
       ? (serverInfo as Record<string, unknown>).name : undefined;
     if (typeof name === 'string' && name.trim().length > 0) this.serverInfoName = name.trim();
     await this.notify('notifications/initialized');
+    // The notification is best-effort, but it shares the remote startup deadline.
+    if (this.server.remote) this.nextRequestTimeoutMs('notifications/initialized');
   }
 }
 

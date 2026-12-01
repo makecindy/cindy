@@ -39,6 +39,7 @@ import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from '../
 import { setSharedTaskDispatchHost } from '../../desktop/src/main/device-link/sharedTaskDispatch.ts';
 import { getOfficialAgentNetPeerBase, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.ts';
 import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-link.ts';
+import { createHostPiKernelProvider } from './agent/pi-kernel.ts';
 import { createHostCompanionEntry } from './agent/companion-entry.ts';
 import { createHostGroupEntry } from './agent/group-entry.ts';
 import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
@@ -201,6 +202,14 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const hub = createEventHub();
   const clients = [];
   let host, hold, release, writes = 0, duplicateNext = false;
+  const piKernelCalls = [];
+  const piKernelManager = {
+    state: async () => ({ currentVersion: '1.2.3', restartRequired: false,
+      official: { release: null, checkedAt: null, error: false }, upstream: { release: null, checkedAt: null, error: false }, operation: null }),
+    check: async () => ({ currentVersion: '1.2.3', restartRequired: false,
+      official: { release: null, checkedAt: 1, error: false }, upstream: { release: null, checkedAt: null, error: false }, operation: null }),
+    install: async request => { piKernelCalls.push(request); return request.version; },
+  };
   let hostHello;
   let source;
   // Coexistence plan A: the refusal while a desktop uses the profile (null: not held).
@@ -548,6 +557,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     hasPendingInteraction: id => interactions.hasPending(id) || fileConfirmation.pendingSnapshots(id).length > 0
       || setupBridge.pendingSnapshots(id).length > 0,
     companionEntry,
+    piKernel: createHostPiKernelProvider({ manager: piKernelManager, assertRead: () => {}, assertWrite: () => {} }),
     groupEntry: (captureAccess, hasViewer) => {
       hasGroupViewer = hasViewer;
       return createHostGroupEntry({ captureAccess, hasViewer, request: groupRequest,
@@ -1016,6 +1026,29 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     });
     assert.equal(reply.ok, false);
     assert.equal(reply.error.code, 'CHANNEL_NOT_ALLOWED');
+  });
+  // Production entry: the same Host registry serves the Pi manager to both a desktop and phone
+  // controller. The client sends only a source and explicit version; paths and URLs stay local.
+  await t.test('Host Pi kernel resource exposes status and explicit install through Device Link', async () => {
+    const client = { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION, primitives: ['status', 'form'], locale: 'en' };
+    const manifest = await clients[2].invoke('host', { channel: REMOTE_RESOURCE_MANIFEST_CHANNEL, args: [{ client }] });
+    assert.equal(manifest.ok, true, JSON.stringify(manifest));
+    assert.ok(manifest.result.collections.some(collection => collection.id === 'pi-kernel'));
+    const listed = await clients[0].invoke('host', { channel: REMOTE_RESOURCE_LIST_CHANNEL,
+      args: [{ client, collectionId: 'pi-kernel' }] });
+    assert.equal(listed.ok, true, JSON.stringify(listed));
+    assert.deepEqual(listed.result.items[0].ref, { collectionId: 'pi-kernel', kind: 'pi-kernel', id: 'host' });
+    assert.deepEqual(listed.result.items[0].actions.map(action => action.id), ['check', 'install']);
+    const detail = await clients[2].invoke('host', { channel: REMOTE_RESOURCE_GET_CHANNEL,
+      args: [{ client, ref: { collectionId: 'pi-kernel', kind: 'pi-kernel', id: 'host' } }] });
+    assert.equal(detail.ok, true, JSON.stringify(detail));
+    assert.equal(detail.result.blocks.find(block => block.id === 'state')?.data?.state?.currentVersion, '1.2.3');
+    const installed = await clients[0].invoke('host', { channel: REMOTE_RESOURCE_INVOKE_CHANNEL, args: [{
+      client, collectionId: 'pi-kernel', resourceRef: { collectionId: 'pi-kernel', kind: 'pi-kernel', id: 'host' },
+      actionId: 'install', input: { source: 'official', version: '1.2.3' },
+    }] });
+    assert.equal(installed.ok, true, JSON.stringify(installed));
+    assert.deepEqual(piKernelCalls, [{ source: 'official', version: '1.2.3' }]);
   });
   /*
    * Production entry: a same-account phone and desktop read the Host's group resource through
@@ -2916,6 +2949,21 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   assert.equal(host.state().controllers.length, 0);
   await host.setEnabled(true);
   await waitFor(() => host.state().status === 'online');
+  // Production-entry regression: a provisioned Host with an overlong name must still
+  // advertise a relay-safe hello and reconnect through the real dispatcher.
+  const previousLongName = process.env.CINDY_HOST_DEVICE_NAME;
+  process.env.CINDY_HOST_DEVICE_NAME = 'x'.repeat(100);
+  try {
+    hostHello = undefined;
+    await host.setEnabled(false);
+    await host.setEnabled(true);
+    await waitFor(() => host.state().status === 'online' && typeof hostHello?.deviceName === 'string');
+    assert.ok(hostHello.deviceName.length <= 64);
+  } finally {
+    if (previousLongName === undefined) delete process.env.CINDY_HOST_DEVICE_NAME;
+    else process.env.CINDY_HOST_DEVICE_NAME = previousLongName;
+  }
+
   await clients[1].openLink('host', { controllerName: 'android', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
   hold = new Promise(resolve => { release = resolve; });
   const pendingWrites = writes + 1;
