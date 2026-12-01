@@ -166,6 +166,25 @@ export class AgentNetClient {
       || result.devices.some((d) => !this.trustedDirectoryEntry(d))) throw new Error('UNTRUSTED_DIRECTORY');
     return result.devices;
   }
+  /**
+   * Read the encrypted directory together with any delegations visible to this principal.
+   * Older relays that omit `delegations` still return `{ devices }` without failing.
+   */
+  async directorySnapshot(signal?: AbortSignal): Promise<{ devices: DeviceView[]; delegations?: Delegation[] }> {
+    const result = await this.request<{ rootPublicKey: string; devices: DeviceView[]; delegations?: Delegation[] }>(
+      'GET', '/directory', undefined, signal ? { signal } : undefined);
+    if (result.rootPublicKey !== this.rootPublicKey || !Array.isArray(result.devices)
+      || result.devices.some((d) => !this.trustedDirectoryEntry(d))) throw new Error('UNTRUSTED_DIRECTORY');
+    if (result.delegations !== undefined) {
+      if (!Array.isArray(result.delegations)
+        || result.delegations.some((d) => !verifyDelegation(this.rootPublicKey, d)
+          || d.networkId !== this.certificate.networkId
+          || !delegationVisibleTo(d, this.identity, this.delegation))) {
+        throw new Error('UNTRUSTED_DELEGATION');
+      }
+    }
+    return { devices: result.devices, ...(result.delegations !== undefined ? { delegations: result.delegations } : {}) };
+  }
   private trustedDirectoryEntry(device: DeviceView): boolean {
     const c = device?.certificate;
     // An offline device remains visible after expiry. Its historical binding is verifiable,

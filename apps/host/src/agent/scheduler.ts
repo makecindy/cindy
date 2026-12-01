@@ -68,6 +68,8 @@ export interface HostSchedulerPorts extends TaskPorts {
     readModelChain: Parameters<typeof ownTeammateProjectPrimaryModel>[1];
     captureHome(botId: string): Promise<{ assertCurrent(): void } | 'elsewhere' | null>;
   };
+  /** Optional dedicated-session provisioning callback for `schedule_create({ dedicatedSession })`. */
+  provisionDedicatedSession?: SchedulerMcpDeps['provisionDedicatedSession'];
   /** Tests use a short bound; the production controller waits at most 30 seconds. */
   readyWaitMs?: number;
 }
@@ -509,8 +511,11 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
         resume: (id: string) => importingCompanionAutomation.run(true, () => scheduler.resume(id)),
       };
     },
-    mcp: { getScheduler, listModels, supportsScheduleDesktopNotification, hookScript } satisfies
-      Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript'>,
+    mcp: {
+      getScheduler, listModels, supportsScheduleDesktopNotification, hookScript,
+      ...(ports.provisionDedicatedSession ? { provisionDedicatedSession: ports.provisionDedicatedSession } : {}),
+    } satisfies
+      Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession'>,
     resumeInterruptedScheduleRun(sessionId: string, enqueuePrompt: Parameters<typeof host.resumeInterruptedScheduleRun>[1]) {
       if (stopping || !host.getSchedulerIfInitialized()) return null;
       assertActive();
