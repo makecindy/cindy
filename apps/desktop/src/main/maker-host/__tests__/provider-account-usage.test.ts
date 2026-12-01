@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { AgentKind, Provider } from '@cindy/model-providers';
+import { providerPresetOAuth, type AgentKind, type Provider } from '@cindy/model-providers';
 
 import {
   invalidateKimiAccountUsage,
@@ -1176,5 +1176,114 @@ describe('Command Code subscription quota', () => {
     current.routing['claude-code']!.upstream = 'https://proxy.example/provider';
     current.routing.codex!.upstream = 'https://proxy.example/provider/v1';
     expect(await readProviderAccountUsage({ providerId: 'command-code' })).toEqual({ status: 'unsupported' });
+  });
+});
+
+describe('GitHub Copilot OAuth account quota', () => {
+  const copilotOAuth = providerPresetOAuth('github-copilot')!;
+  const businessBody = {
+    copilot_plan: 'business',
+    quota_reset_date_utc: '2026-12-01T00:00:00.000Z',
+    quota_snapshots: {
+      chat: { entitlement: 0, remaining: 0, percent_remaining: 100, unlimited: true },
+      completions: { entitlement: 0, remaining: 0, percent_remaining: 100, unlimited: true },
+      premium_interactions: {
+        entitlement: 300,
+        remaining: 240,
+        percent_remaining: 80,
+        unlimited: false,
+      },
+    },
+  };
+  let current: Provider;
+  let githubToken: string | null;
+  const fetcher = vi.fn<typeof fetch>();
+
+  beforeEach(() => {
+    resetProviderAccountUsageForTest();
+    nowMs = 1_000_000;
+    githubToken = 'synthetic-github-oauth-token';
+    current = mkProvider({
+      id: 'github-copilot',
+      name: 'GitHub Copilot',
+      source: 'user',
+      auth: { method: 'oauth', oauth: copilotOAuth },
+      routing: {
+        'claude-code': { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' },
+        codex: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' },
+        pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' },
+      },
+    });
+    setAccountUsageProviderReader((id) => (id === 'github-copilot' ? current : undefined));
+    setAccountUsageOAuthReader(() => githubToken, async () => {});
+    setAccountUsageKeyReader(() => 'unexpected-api-key');
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'owner-1', generation: 1 }));
+    setAccountUsageNow(() => nowMs);
+    fetcher.mockReset().mockImplementation(async () => jsonRes(businessBody));
+    setAccountUsageFetch(fetcher);
+  });
+
+  it('queries /copilot_internal/user with the GitHub OAuth token across official Copilot hosts', async () => {
+    const result = await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' });
+    expect(result).toEqual({
+      status: 'ready',
+      stale: false,
+      agent: 'pi',
+      dashboardUrl: 'https://github.com/settings/copilot',
+      snapshot: {
+        kind: 'github-copilot-quota',
+        planLabel: 'Business',
+        windows: [
+          {
+            id: 'premium_interactions',
+            usedPercent: 20,
+            remaining: 240,
+            entitlement: 300,
+            overagePermitted: false,
+            overageCount: 0,
+            resetsAt: Date.parse('2026-12-01T00:00:00.000Z'),
+          },
+        ],
+        included: ['chat', 'completions'],
+        fetchedAt: nowMs,
+      },
+    });
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+      'https://api.github.com/copilot_internal/user',
+      expect.objectContaining({
+        redirect: 'error',
+        headers: {
+          Authorization: 'Bearer synthetic-github-oauth-token',
+          Accept: 'application/json',
+          'X-GitHub-Api-Version': '2025-04-01',
+          'User-Agent': 'GitHubCopilotChat/0.35.0',
+        },
+      }),
+    );
+
+    // Logout / provider mutation invalidates cached Copilot snapshots.
+    invalidateKimiAccountUsage();
+    githubToken = null;
+    expect(await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' })).toEqual({
+      status: 'unavailable',
+      error: 'no-credentials',
+    });
+  });
+
+  it('never sends non-Copilot OAuth or API keys to api.github.com even on official Copilot hosts', async () => {
+    current = { ...current, auth: { method: 'apiKey' } };
+    expect(await readProviderAccountUsage({ providerId: 'github-copilot' })).toEqual({ status: 'unsupported' });
+
+    current = {
+      ...current,
+      auth: { method: 'oauth', oauth: copilotOAuth },
+      routing: {
+        pi: { upstream: 'https://api.business.githubcopilot.com/v1', authStrategy: 'oauth-token' },
+      },
+    };
+    expect(await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' })).toEqual({
+      status: 'unsupported',
+    });
+    expect(fetcher).not.toHaveBeenCalled();
   });
 });

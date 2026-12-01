@@ -8,6 +8,7 @@
  */
 
 import { isCommandCodeProviderView } from '../../../shared/commandCodeUsage';
+import { isGithubCopilotProviderView } from '../../../shared/githubCopilotUsage';
 import { isKimiCodingProviderView } from '../../../shared/kimiCodingUsage';
 import { isOpenCodeGoProviderView } from '../../../shared/opencodeGoUsage';
 import { useTranslation } from 'react-i18next';
@@ -22,7 +23,7 @@ import {
 import { useProviderAccountUsage } from '../../hooks/useProviderAccountUsage';
 import { Button } from '../ui/button';
 import { QuotaHoverCard } from '../status/QuotaHoverCard';
-import { buildCommandCodeUsageCard, buildDeepSeekUsageCard, buildZhipuUsageCard, buildKimiUsageCard, buildOpenCodeGoUsageCard } from '../status/usageCardModel';
+import { buildCommandCodeUsageCard, buildDeepSeekUsageCard, buildGithubCopilotUsageCard, buildZhipuUsageCard, buildKimiUsageCard, buildOpenCodeGoUsageCard } from '../status/usageCardModel';
 
 export function ProviderAccountUsageModule({
   provider,
@@ -38,16 +39,20 @@ export function ProviderAccountUsageModule({
   const kimi = isKimiCodingProviderView(provider);
   const opencodeGo = isOpenCodeGoProviderView(provider);
   const commandCode = isCommandCodeProviderView(provider);
-  const usage = useProviderAccountUsage(deepSeek || zhipu || kimi || opencodeGo || commandCode ? provider : undefined, undefined, null, {}, reader);
+  const githubCopilot = isGithubCopilotProviderView(provider);
+  const usage = useProviderAccountUsage(deepSeek || zhipu || kimi || opencodeGo || commandCode || githubCopilot ? provider : undefined, undefined, null, {}, reader);
   const dashboardUrl = usage.result?.dashboardUrl ?? getProviderAccountUsageDashboardUrlView(provider);
-  if (!deepSeek && !zhipu && !kimi && !opencodeGo && !commandCode) return null;
+  if (!deepSeek && !zhipu && !kimi && !opencodeGo && !commandCode && !githubCopilot) return null;
   const snapshot = usage.result?.status === 'ready' ? usage.result.snapshot : null;
+  const errorPrefix = kimi ? 'kimi.' : githubCopilot ? 'githubCopilot.' : '';
   const errorText =
     usage.result?.status === 'unavailable'
-      ? t(`providerAccountUsage.${kimi ? 'kimi.' : ''}error.${usage.result.error}`)
+      ? t(`providerAccountUsage.${errorPrefix}error.${usage.result.error}`)
       : null;
   const account = kimi
     ? buildKimiUsageCard(snapshot?.kind === 'kimi-coding-quota' ? snapshot : null, t)
+    : githubCopilot
+    ? buildGithubCopilotUsageCard(snapshot?.kind === 'github-copilot-quota' ? snapshot : null, t, locale)
     : opencodeGo
     ? buildOpenCodeGoUsageCard(snapshot?.kind === 'opencode-go-quota' ? snapshot : null, t)
     : commandCode
@@ -57,7 +62,7 @@ export function ProviderAccountUsageModule({
     : buildZhipuUsageCard(snapshot?.kind === 'zhipu-coding-plan-quota' ? snapshot : null, t);
   if (errorText && !snapshot) account.emptyText = errorText;
   // 余额来自哪个引擎的密钥：同一供应商各引擎可用不同账户，标注免得用户误读。
-  if (!kimi && usage.result?.status === 'ready' && usage.result.agent) {
+  if (!kimi && !githubCopilot && usage.result?.status === 'ready' && usage.result.agent) {
     account.identity ??=
       usage.result.agent === 'claude-code'
         ? 'Claude Code'
@@ -66,7 +71,7 @@ export function ProviderAccountUsageModule({
           : 'Pi';
   }
 
-  if ((kimi || opencodeGo || commandCode) && usage.result?.status === 'ready' && usage.result.stale) {
+  if ((kimi || githubCopilot || opencodeGo || commandCode) && usage.result?.status === 'ready' && usage.result.stale) {
     account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
   }
 
@@ -79,10 +84,10 @@ export function ProviderAccountUsageModule({
       <QuotaHoverCard
         variant="embedded"
         account={account}
-        dashboardLabel={opencodeGo || commandCode ? undefined : kimi ? t('providerAccountUsage.kimi.usage') : deepSeek ? t('providerAccountUsage.openDashboard') : t('providerAccountUsage.zhipuCodingPlan.usage')}
+        dashboardLabel={opencodeGo || commandCode ? undefined : kimi ? t('providerAccountUsage.kimi.usage') : githubCopilot ? t('providerAccountUsage.githubCopilot.usage') : deepSeek ? t('providerAccountUsage.openDashboard') : t('providerAccountUsage.zhipuCodingPlan.usage')}
         onOpenDashboard={!opencodeGo && !commandCode && dashboardUrl ? () => void window.electronAPI.openExternal(dashboardUrl) : undefined}
       >
-        {(kimi || opencodeGo || commandCode) && <div className="px-4 pb-2"><Button variant="secondary" tone="quiet" size="sm" disabled={usage.busy} onClick={usage.refresh}>{t('providerAccountUsage.kimi.refresh')}</Button></div>}
+        {(kimi || githubCopilot || opencodeGo || commandCode) && <div className="px-4 pb-2"><Button variant="secondary" tone="quiet" size="sm" disabled={usage.busy} onClick={usage.refresh}>{t('providerAccountUsage.kimi.refresh')}</Button></div>}
       </QuotaHoverCard>
     </div>
   );

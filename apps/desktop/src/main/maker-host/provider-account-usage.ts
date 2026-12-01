@@ -44,6 +44,13 @@ import {
   type CommandCodeSubscriptionInfo,
   type CommandCodeUsageSnapshot,
 } from '../../shared/commandCodeUsage.js';
+import {
+  GITHUB_COPILOT_ACCOUNT_ORIGINS,
+  GITHUB_COPILOT_USAGE_ENDPOINT,
+  githubCopilotUsageEndpoint,
+  isGithubCopilotProvider,
+  parseGithubCopilotUsage,
+} from '../../shared/githubCopilotUsage.js';
 import { isKimiCodingProvider, kimiCodingUsageEndpoint, parseKimiCodingUsage } from '../../shared/kimiCodingUsage.js';
 import { isOpenCodeGoProvider, parseOpenCodeGoUsage } from '../../shared/opencodeGoUsage.js';
 import { ADAPTIVE_QUOTA_TIERS, shouldRefreshAdaptiveQuota } from '../usage/adaptiveQuotaRefresh.js';
@@ -61,6 +68,10 @@ const MAX_ACTIVITY_ENTRIES = 128;
 /** 官方账户接口清单。端点是唯一事实源，不从目录 / 用户配置推导。 */
 const INTEGRATIONS = {
   'kimi-coding-quota-v1': { origins: ['https://api.kimi.com', 'https://api.kimi.ai'], pathPrefixes: ['/coding'], endpointFor: (origin: string) => `${origin}/coding/v1/usages` },
+  'github-copilot-quota-v1': {
+    origins: GITHUB_COPILOT_ACCOUNT_ORIGINS,
+    endpoint: GITHUB_COPILOT_USAGE_ENDPOINT,
+  },
   'opencode-go-quota-v1': {
     origins: ['https://opencode.ai'],
     pathPrefixes: ['/zen/go'],
@@ -223,7 +234,11 @@ const kimiIdentities = new Map<string, { identity: string | null; revision: numb
 export function invalidateKimiAccountUsage(): void {
   kimiMutationEpoch += 1;
   kimiIdentities.clear();
-  for (const key of cache.keys()) if (key.includes(':kimi-coding-quota-v1:')) cache.delete(key);
+  for (const key of cache.keys()) {
+    if (key.includes(':kimi-coding-quota-v1:') || key.includes(':github-copilot-quota-v1:')) {
+      cache.delete(key);
+    }
+  }
 }
 enum QuotaReadFreshness {
   Cached,
@@ -295,7 +310,14 @@ export function resolveProviderAccountUsage(
   agent?: AgentKind,
 ): ProviderAccountUsageResolution | null {
   const provider = providerReader(providerId);
-  if (!provider || (provider.auth.method !== 'apiKey' && !isKimiCodingProvider(provider, agent))) return null;
+  if (
+    !provider
+    || (provider.auth.method !== 'apiKey'
+      && !isKimiCodingProvider(provider, agent)
+      && !isGithubCopilotProvider(provider, agent))
+  ) {
+    return null;
+  }
   // 指定 agent 时只认领该 runtime：同一供应商各引擎可用不同账户的独立密钥，
   // 会话查询必须对准当前会话实际路由的账户。
   const agents = agent ? [agent] : PROVIDER_ACCOUNT_USAGE_AGENTS;
@@ -316,8 +338,20 @@ export function resolveProviderAccountUsage(
     ][]) {
       if (!integration.origins.includes(origin)) continue;
       if (integrationId === 'kimi-coding-quota-v1' && !kimiCodingUsageEndpoint(upstream)) continue;
+      if (
+        integrationId === 'github-copilot-quota-v1'
+        && (!isGithubCopilotProvider(provider, agent) || !githubCopilotUsageEndpoint(upstream))
+      ) {
+        continue;
+      }
       if (integrationId === 'command-code-quota-v1' && !commandCodeUsageEndpoint(upstream)) continue;
-      if (provider.auth.method === 'oauth' && integrationId !== 'kimi-coding-quota-v1') continue;
+      if (
+        provider.auth.method === 'oauth'
+        && integrationId !== 'kimi-coding-quota-v1'
+        && integrationId !== 'github-copilot-quota-v1'
+      ) {
+        continue;
+      }
       if (integration.matchesPath && !integration.matchesPath(url.pathname)) continue;
       if (
         integration.pathPrefixes
@@ -339,7 +373,7 @@ export function resolveProviderAccountUsage(
 /** key 归属该 provider 的哪个 runtime 都不关键；额度对全账号生效，取任一可用 key。 */
 export function providerAccountUsageSupported(providerId: string): boolean {
   const provider = providerReader(providerId);
-  if (isKimiCodingProvider(provider)) return true;
+  if (isKimiCodingProvider(provider) || isGithubCopilotProvider(provider)) return true;
   if (!provider || provider.auth.method !== 'apiKey') return false;
   return PROVIDER_ACCOUNT_USAGE_AGENTS.some((agent) => {
     const upstream = provider.routing[agent]?.upstream;
@@ -360,6 +394,7 @@ function matchesAnyIntegration(upstream: string): boolean {
     const view = integration as IntegrationView;
     if (!view.origins.includes(url.origin)) return false;
     if (view.origins.includes('https://api.kimi.com')) return kimiCodingUsageEndpoint(upstream) !== null;
+    if (view.origins.includes('https://api.githubcopilot.com')) return false;
     if (view.origins.includes(COMMAND_CODE_API_ORIGIN)) return commandCodeUsageEndpoint(upstream) !== null;
     if (view.matchesPath) return view.matchesPath(url.pathname);
     if (view.pathPrefixes) {
@@ -519,6 +554,11 @@ async function fetchAccountJson<T>(
     if (resolution.integrationId === 'opencode-go-quota-v1' || resolution.integrationId === 'command-code-quota-v1') {
       headers.Accept = 'application/json';
     }
+    if (resolution.integrationId === 'github-copilot-quota-v1') {
+      headers.Accept = 'application/json';
+      headers['X-GitHub-Api-Version'] = '2025-04-01';
+      headers['User-Agent'] = 'GitHubCopilotChat/0.35.0';
+    }
     if (resolution.integrationId === 'zhipu-coding-plan-quota-v1') {
       // 与社区工具（cc-switch）实测口径一致：要求 JSON + 英文文案，响应 msg 语言稳定。
       headers['Content-Type'] = 'application/json';
@@ -576,13 +616,14 @@ export async function readProviderAccountUsage(
   const ownerStamp = ownerStampReader();
   const provider = providerReader(request.providerId);
   const hasKimiRoute = isKimiCodingProvider(provider, request.agent);
+  const hasGithubCopilotRoute = isGithubCopilotProvider(provider, request.agent);
   const providerScope = `${ownerStamp.dataOwnerId}:${ownerStamp.generation}:${request.providerId}`;
   const scope = `${providerScope}:${request.agent ?? ''}`;
   const epoch = kimiMutationEpoch;
   const config = JSON.stringify(provider);
   const ownerCurrent = () => JSON.stringify(ownerStampReader()) === JSON.stringify(ownerStamp)
     && JSON.stringify(providerReader(request.providerId)) === config;
-  if (hasKimiRoute && provider?.auth.method === 'oauth') {
+  if ((hasKimiRoute || hasGithubCopilotRoute) && provider?.auth.method === 'oauth') {
     try { await prepareOAuth(request.providerId); }
     catch {
       kimiIdentities.delete(scope);
@@ -594,15 +635,17 @@ export async function readProviderAccountUsage(
   const go = resolution?.integrationId === 'opencode-go-quota-v1';
   const commandCode = resolution?.integrationId === 'command-code-quota-v1';
   const zhipu = resolution?.integrationId === 'zhipu-coding-plan-quota-v1';
-  const kimi = hasKimiRoute && !go && !zhipu && !commandCode;
+  const githubCopilot = resolution?.integrationId === 'github-copilot-quota-v1';
+  const kimi = hasKimiRoute && !go && !zhipu && !commandCode && !githubCopilot;
+  const oauthQuota = kimi || githubCopilot;
   const afterGoLimit = go && reason === 'after-limit';
-  const shareRead = kimi || go || zhipu || commandCode;
+  const shareRead = oauthQuota || go || zhipu || commandCode;
   const identity = resolution ? createHash('sha256').update(JSON.stringify([config, resolution])).digest('hex') : null;
-  if (kimi && kimiIdentities.get(scope)?.identity !== identity) {
+  if (oauthQuota && kimiIdentities.get(scope)?.identity !== identity) {
     kimiIdentities.set(scope, { identity, revision: ++kimiRevision });
   }
   const generation = kimiIdentities.get(scope);
-  const current = () => !shareRead || (ownerCurrent() && (!kimi || kimiIdentities.get(scope) === generation)
+  const current = () => !shareRead || (ownerCurrent() && (!oauthQuota || kimiIdentities.get(scope) === generation)
     && JSON.stringify(resolveProviderAccountUsage(request.providerId, request.agent)) === JSON.stringify(resolution));
   if (!resolution) {
     // 没认领到官方端点，或 key 读不到。区分「本来就没有接口」与「有接口但 key 缺失」。
@@ -611,7 +654,7 @@ export async function readProviderAccountUsage(
     }
     return { status: 'unsupported' };
   }
-  const revision = kimi ? String(generation?.revision) : '';
+  const revision = oauthQuota ? String(generation?.revision) : '';
   // The official GLM endpoint returns account-wide quota even when several connections use the key.
   // Keep this identity local to the owner generation and independent of the requesting engine.
   const zhipuAccountKey = zhipu ? JSON.stringify([
@@ -621,7 +664,7 @@ export async function readProviderAccountUsage(
   const flightKey = zhipuAccountKey ?? `${providerScope}:${identity}:${revision}`;
   const previous = shareRead ? quotaInFlight.get(flightKey) : undefined;
   const freshness = afterGoLimit ? QuotaReadFreshness.AfterGoLimit
-    : (go || zhipu || commandCode) && request.forceRefresh ? QuotaReadFreshness.Manual : QuotaReadFreshness.Cached;
+    : (go || zhipu || commandCode || githubCopilot) && request.forceRefresh ? QuotaReadFreshness.Manual : QuotaReadFreshness.Cached;
   let pending: Promise<ProviderAccountUsageResult>;
   if (previous && previous.freshness >= freshness) {
     previous.glmCallers?.add(current);
@@ -671,6 +714,7 @@ async function readResolvedAccountUsage(
   const now = accountUsageNow();
   const record = cache.get(cacheKey);
   const structuredQuota = resolution.integrationId === 'kimi-coding-quota-v1'
+    || resolution.integrationId === 'github-copilot-quota-v1'
     || resolution.integrationId === 'opencode-go-quota-v1'
     || resolution.integrationId === 'command-code-quota-v1';
   const zhipu = resolution.integrationId === 'zhipu-coding-plan-quota-v1';
@@ -714,6 +758,8 @@ async function readResolvedAccountUsage(
     const snapshot =
       resolution.integrationId === 'kimi-coding-quota-v1'
         ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseKimiCodingUsage)
+        : resolution.integrationId === 'github-copilot-quota-v1'
+        ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseGithubCopilotUsage)
         : resolution.integrationId === 'opencode-go-quota-v1'
         ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseOpenCodeGoUsage)
         : resolution.integrationId === 'command-code-quota-v1'
@@ -723,7 +769,7 @@ async function readResolvedAccountUsage(
         : await fetchDeepSeekBalance(resolution);
     if (!current()) return { status: 'unavailable', error: 'updating' };
     const fetchedAt = accountUsageNow();
-    const resetTimes = snapshot.kind === 'kimi-coding-quota' || snapshot.kind === 'opencode-go-quota' || snapshot.kind === 'command-code-quota'
+    const resetTimes = snapshot.kind === 'kimi-coding-quota' || snapshot.kind === 'github-copilot-quota' || snapshot.kind === 'opencode-go-quota' || snapshot.kind === 'command-code-quota'
       ? snapshot.windows.map(window => window.resetsAt)
       : snapshot.kind === 'zhipu-coding-plan-quota'
         ? [snapshot.fiveHour?.resetsAt, snapshot.weekly?.resetsAt]

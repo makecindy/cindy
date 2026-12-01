@@ -49,6 +49,18 @@ vi.mock('react-i18next', () => ({
       if (key === 'quotaCard.latestMessageTitle') return '最近一轮';
       if (key === 'chat.messageActionBar.userTurnCostDetailsTitle') return '本轮明细';
       if (key === 'quotaCard.staleData') return `quotaCard.staleData:${options.minutes}`;
+      if (key === 'providerAccountUsage.githubCopilot.window.premium_interactions') return '高级请求';
+      if (key === 'providerAccountUsage.githubCopilot.window.chat') return '对话';
+      if (key === 'providerAccountUsage.githubCopilot.window.completions') return '代码补全';
+      if (key === 'providerAccountUsage.githubCopilot.remainingCount') {
+        return `${options.label}剩余 ${options.remaining} / ${options.total}`;
+      }
+      if (key === 'providerAccountUsage.githubCopilot.overageCount') {
+        return `超额请求 ${options.count}`;
+      }
+      if (key === 'providerAccountUsage.githubCopilot.includedItem') {
+        return `${options.label}：已包含`;
+      }
       return key;
     },
   }),
@@ -56,7 +68,7 @@ vi.mock('react-i18next', () => ({
 
 import { useTranslation } from 'react-i18next';
 import { QuotaHoverCard as UsageCard, type QuotaHoverCardProps } from '../QuotaHoverCard';
-import { buildClaudeUsageCard, buildKimiUsageCard } from '../usageCardModel';
+import { buildClaudeUsageCard, buildGithubCopilotUsageCard, buildKimiUsageCard } from '../usageCardModel';
 
 // Exercise the Claude adapter and the shared card together, retaining all existing edge cases.
 function QuotaHoverCard({
@@ -1082,4 +1094,45 @@ it('renders returned Kimi windows without a fabricated empty state or token tota
   expect(screen.getByText('剩余 100%')).toBeTruthy();
   expect(screen.queryByText('quotaCard.noWindows')).toBeNull();
   expect(screen.getAllByRole('progressbar')).toHaveLength(2);
+});
+
+it('renders GitHub Copilot Business plan badge, remaining requests and Included buckets', () => {
+  function CopilotCard() {
+    const { t } = useTranslation();
+    return (
+      <UsageCard
+        account={buildGithubCopilotUsageCard(
+          {
+            kind: 'github-copilot-quota',
+            planLabel: 'Business',
+            fetchedAt: NOW_MS,
+            windows: [
+              {
+                id: 'premium_interactions',
+                usedPercent: 18,
+                remaining: 246,
+                entitlement: 300,
+                overagePermitted: true,
+                overageCount: 3,
+                resetsAt: null,
+              },
+            ],
+            included: ['chat', 'completions'],
+          },
+          t,
+          'zh-CN',
+        )}
+        nowMs={NOW_MS}
+      />
+    );
+  }
+  render(<CopilotCard />);
+  expect(screen.getByText('Business')).toBeTruthy();
+  expect(screen.getByText('剩余 82%')).toBeTruthy();
+  expect(screen.getByText('高级请求剩余 246 / 300')).toBeTruthy();
+  expect(screen.getByText('超额请求 3')).toBeTruthy();
+  expect(screen.getByText('对话：已包含')).toBeTruthy();
+  expect(screen.getByText('代码补全：已包含')).toBeTruthy();
+  expect(screen.queryByText('quotaCard.noWindows')).toBeNull();
+  expect(screen.getAllByRole('progressbar')).toHaveLength(1);
 });

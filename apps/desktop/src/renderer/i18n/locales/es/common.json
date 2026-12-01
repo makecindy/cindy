@@ -83,6 +83,28 @@
       "invalid-response": "El proveedor devolvió datos de saldo ilegibles. Vuelve a intentarlo más tarde.",
       "throttled": "El saldo acaba de actualizarse. Vuelve a intentarlo un poco más tarde.",
       "unknown": "Cindy no puede cargar el saldo del proveedor. Vuelve a intentarlo más tarde."
+    },
+    "githubCopilot": {
+      "usage": "Ver el uso de GitHub Copilot",
+      "window": {
+        "premium_interactions": "Solicitudes prémium",
+        "chat": "Conversación",
+        "completions": "Completaciones"
+      },
+      "remainingCount": "{{label}}: {{remaining}} / {{total}} restantes",
+      "overageCount": "Solicitudes adicionales: {{count}}",
+      "includedItem": "{{label}}: Incluido",
+      "error": {
+        "no-credentials": "No hay credenciales de GitHub Copilot disponibles. Conecta primero este proveedor.",
+        "auth": "GitHub Copilot rechazó las credenciales. Verifica la conexión y vuelve a intentarlo.",
+        "rate-limited": "GitHub Copilot está limitando las consultas de cuota. Vuelve a intentarlo más tarde.",
+        "network": "Cindy no puede conectar con GitHub Copilot. Verifica la red y vuelve a intentarlo.",
+        "server": "GitHub Copilot no puede devolver la cuota en este momento. Vuelve a intentarlo más tarde.",
+        "invalid-response": "GitHub Copilot devolvió datos de cuota ilegibles. Vuelve a intentarlo más tarde.",
+        "throttled": "Se acaba de actualizar la cuota. Vuelve a intentarlo un poco más tarde.",
+        "unknown": "Cindy no puede cargar la cuota de GitHub Copilot. Vuelve a intentarlo más tarde.",
+        "updating": "La conexión cambió. Actualiza para obtener su cuota."
+      }
     }
   },
   "localAgent": {

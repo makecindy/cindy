@@ -83,6 +83,28 @@
       "invalid-response": "供應商回傳了無法辨識的餘額資料，請稍後重試。",
       "throttled": "剛剛重新整理過餘額，請稍後重試。",
       "unknown": "Cindy 無法載入供應商餘額，請稍後重試。"
+    },
+    "githubCopilot": {
+      "usage": "查看 GitHub Copilot 用量",
+      "window": {
+        "premium_interactions": "進階請求",
+        "chat": "對話",
+        "completions": "程式碼補全"
+      },
+      "remainingCount": "{{label}}剩餘 {{remaining}} / {{total}}",
+      "overageCount": "超額請求 {{count}}",
+      "includedItem": "{{label}}：已包含",
+      "error": {
+        "no-credentials": "沒有可用的 GitHub Copilot 憑證，請先連接此供應商。",
+        "auth": "GitHub Copilot 拒絕了憑證，請檢查連線後重試。",
+        "rate-limited": "GitHub Copilot 限制了配額查詢頻率，請稍後重試。",
+        "network": "Cindy 無法連接 GitHub Copilot，請檢查網路後重試。",
+        "server": "GitHub Copilot 暫時無法回傳配額，請稍後重試。",
+        "invalid-response": "GitHub Copilot 回傳了無法辨識的配額資料，請稍後重試。",
+        "throttled": "剛剛重新整理過配額，請稍後重試。",
+        "unknown": "Cindy 無法載入 GitHub Copilot 配額，請稍後重試。",
+        "updating": "連線已變更，請重新整理以取得配額。"
+      }
     }
   },
   "localAgent": {

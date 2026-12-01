@@ -83,6 +83,28 @@
       "invalid-response": "Le fournisseur a renvoyé des données de solde illisibles. Réessayez plus tard.",
       "throttled": "Le solde vient d'être actualisé. Réessayez un peu plus tard.",
       "unknown": "Cindy ne parvient pas à charger le solde du fournisseur. Réessayez plus tard."
+    },
+    "githubCopilot": {
+      "usage": "Voir la consommation GitHub Copilot",
+      "window": {
+        "premium_interactions": "Requêtes premium",
+        "chat": "Conversation",
+        "completions": "Complétions"
+      },
+      "remainingCount": "{{label}} : {{remaining}} / {{total}} restantes",
+      "overageCount": "Requêtes supplémentaires : {{count}}",
+      "includedItem": "{{label}} : Inclus",
+      "error": {
+        "no-credentials": "Aucun identifiant GitHub Copilot n'est disponible. Connectez d'abord ce fournisseur.",
+        "auth": "GitHub Copilot a refusé les identifiants. Vérifiez la connexion et réessayez.",
+        "rate-limited": "GitHub Copilot limite les demandes de quota. Réessayez plus tard.",
+        "network": "Cindy ne parvient pas à joindre GitHub Copilot. Vérifiez le réseau et réessayez.",
+        "server": "GitHub Copilot ne peut pas renvoyer le quota pour le moment. Réessayez plus tard.",
+        "invalid-response": "GitHub Copilot a renvoyé des données de quota illisibles. Réessayez plus tard.",
+        "throttled": "Le quota vient d'être actualisé. Réessayez un peu plus tard.",
+        "unknown": "Cindy ne parvient pas à charger le quota GitHub Copilot. Réessayez plus tard.",
+        "updating": "La connexion a changé. Actualisez pour récupérer son quota."
+      }
     }
   },
   "localAgent": {

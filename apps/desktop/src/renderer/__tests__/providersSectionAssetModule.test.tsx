@@ -305,6 +305,69 @@ it('keeps the manual refresh action after the first OpenCode Go quota snapshot',
   expect(screen.getByRole('button', { name: 'providerAccountUsage.kimi.refresh' })).toBeTruthy();
 });
 
+it('renders GitHub Copilot Business quota without engine identity or API-key error wording', async () => {
+  const copilotProvider = {
+    id: 'github-copilot',
+    connected: true,
+    auth: {
+      method: 'oauth',
+      oauth: {
+        flow: 'device-code',
+        deviceAuthorizationUrl: 'https://github.com/login/device/code',
+        tokenUrl: 'https://github.com/login/oauth/access_token',
+        clientId: 'Iv1.b507a08c87ecfe98',
+        scopes: 'read:user',
+      },
+    },
+    routing: {
+      pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' },
+    },
+  } as ProviderView;
+  Object.assign(window.electronAPI, { openExternal: vi.fn(async () => undefined) });
+  Object.assign(window.electronAPI.maker, {
+    fetchProviderAccountUsage: vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: 'ready',
+        stale: false,
+        agent: 'pi',
+        dashboardUrl: 'https://github.com/settings/copilot',
+        snapshot: {
+          kind: 'github-copilot-quota',
+          planLabel: 'Business',
+          fetchedAt: Date.now(),
+          windows: [
+            {
+              id: 'premium_interactions',
+              usedPercent: 20,
+              remaining: 240,
+              entitlement: 300,
+              overagePermitted: false,
+              overageCount: 0,
+              resetsAt: null,
+            },
+          ],
+          included: ['chat', 'completions'],
+        },
+      })
+      .mockResolvedValueOnce({
+        status: 'unavailable',
+        error: 'auth',
+        dashboardUrl: 'https://github.com/settings/copilot',
+      }),
+  });
+
+  const view = render(<ProviderAccountUsageModule provider={copilotProvider} />);
+  await screen.findByText('Business');
+  expect(screen.queryByText('Pi')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'providerAccountUsage.githubCopilot.usage' }));
+  expect(window.electronAPI.openExternal).toHaveBeenCalledExactlyOnceWith('https://github.com/settings/copilot');
+
+  fireEvent.click(screen.getByRole('button', { name: 'providerAccountUsage.kimi.refresh' }));
+  await screen.findByText('providerAccountUsage.githubCopilot.error.auth');
+  view.unmount();
+});
+
 describe('ProvidersSection — Cindy AI 账户资产模块', () => {
   it.each(['Cindy AI · 个人', 'Cindy AI · 心动', 'Cindy AI · Example Studio'])(
     'shows the source name %s in the provider list and detail header', async (name) => {

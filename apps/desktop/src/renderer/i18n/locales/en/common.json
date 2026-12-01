@@ -83,6 +83,28 @@
       "invalid-response": "The provider returned unreadable balance data. Retry later.",
       "throttled": "The balance was just refreshed. Retry a bit later.",
       "unknown": "Cindy cannot load the provider balance. Retry later."
+    },
+    "githubCopilot": {
+      "usage": "View GitHub Copilot usage",
+      "window": {
+        "premium_interactions": "Premium Requests",
+        "chat": "Chat",
+        "completions": "Completions"
+      },
+      "remainingCount": "{{label}}: {{remaining}} / {{total}} remaining",
+      "overageCount": "Overage requests: {{count}}",
+      "includedItem": "{{label}}: Included",
+      "error": {
+        "no-credentials": "No GitHub Copilot credentials are available. Connect this provider first.",
+        "auth": "GitHub Copilot rejected the credentials. Check the connection and retry.",
+        "rate-limited": "GitHub Copilot is limiting quota queries. Retry later.",
+        "network": "Cindy cannot reach GitHub Copilot. Check the network and retry.",
+        "server": "GitHub Copilot cannot return quota right now. Retry later.",
+        "invalid-response": "GitHub Copilot returned unreadable quota data. Retry later.",
+        "throttled": "Quota was just refreshed. Retry a bit later.",
+        "unknown": "Cindy cannot load GitHub Copilot quota. Retry later.",
+        "updating": "The connection changed. Refresh to retrieve its quota."
+      }
     }
   },
   "localAgent": {

@@ -324,6 +324,7 @@ import {
   remoteProviderDisableKey,
   storedCustomProviderId,
   isOrganizationManagedProvider,
+  providerOAuthContract,
   type ProviderView,
 } from '@cindy/model-providers';
 import { createId } from '@paralleldrive/cuid2';
@@ -1535,6 +1536,7 @@ import {
   removeGenericOAuthCredentialsReversibly,
   runGenericOAuthLogin,
   readCachedGenericOAuthAccessToken,
+  readCachedCopilotGitHubToken,
   refreshGenericOAuthIfNeeded,
 } from '../maker-host/generic-oauth.desktop.js';
 import {
@@ -7992,10 +7994,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   setAccountUsageKeyReader((providerId, agent) => readCustomProviderKey(providerId, agent));
   setAccountUsageFetch(outboundFetch);
   setAccountUsageOAuthReader(
-    (id) => readCachedGenericOAuthAccessToken(storedCustomProviderId(id), undefined),
+    (id) => {
+      const provider = getActiveCatalog().providers.find((p) => p.id === id);
+      const storageId = storedCustomProviderId(id);
+      if (provider?.auth.method === 'oauth' && provider.auth.oauth && providerOAuthContract(provider.auth.oauth) === 'copilot') {
+        return readCachedCopilotGitHubToken(storageId, provider.auth.oauth);
+      }
+      return readCachedGenericOAuthAccessToken(storageId, undefined);
+    },
     async (id) => {
       const provider = getActiveCatalog().providers.find((p) => p.id === id);
-      if (provider?.auth.oauth) await refreshGenericOAuthIfNeeded(storedCustomProviderId(id), provider.auth.oauth);
+      if (provider?.auth.oauth && providerOAuthContract(provider.auth.oauth) !== 'copilot') {
+        await refreshGenericOAuthIfNeeded(storedCustomProviderId(id), provider.auth.oauth);
+      }
     },
   );
   setAccountUsageOwnerStampReader(() => {

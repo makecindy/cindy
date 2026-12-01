@@ -1,5 +1,6 @@
 /** Provider snapshots are adapted here; the card renders only this common presentation model. */
 import type { CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
+import type { GithubCopilotUsageSnapshot } from '../../../shared/githubCopilotUsage';
 import { kimiUsageWindowMinutes, type KimiCodingUsageSnapshot } from '../../../shared/kimiCodingUsage';
 import type { TFunction } from 'i18next';
 import type { CodexRateLimitResetSummary } from '@cindy/maker-shared/session-controls';
@@ -480,5 +481,62 @@ export function buildCommandCodeUsageCard(
     windows,
     updatedAt: snapshot?.fetchedAt,
     emptyText: windows.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
+  };
+}
+
+/** GitHub Copilot exposes monthly allowances (for example Premium Requests on Business/Pro) and unlimited included buckets. */
+export function buildGithubCopilotUsageCard(
+  snapshot: GithubCopilotUsageSnapshot | null,
+  t: TFunction,
+  locale?: string,
+): UsageCardAccount {
+  const numberFormat = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
+  const windows: UsageCardWindow[] = snapshot?.windows.map((window) => ({
+    key: window.id,
+    title: t(`providerAccountUsage.githubCopilot.window.${window.id}`),
+    showRemaining: true,
+    window: {
+      utilization: window.usedPercent,
+      resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000,
+    },
+  })) ?? [];
+  const details: string[] = [];
+  if (snapshot) {
+    for (const window of snapshot.windows) {
+      if (window.remaining !== null && window.entitlement !== null) {
+        details.push(
+          t('providerAccountUsage.githubCopilot.remainingCount', {
+            label: t(`providerAccountUsage.githubCopilot.window.${window.id}`),
+            remaining: numberFormat.format(window.remaining),
+            total: numberFormat.format(window.entitlement),
+          }),
+        );
+      }
+      if (window.overagePermitted && window.overageCount > 0) {
+        details.push(
+          t('providerAccountUsage.githubCopilot.overageCount', {
+            count: numberFormat.format(window.overageCount),
+          }),
+        );
+      }
+    }
+    for (const id of snapshot.included) {
+      details.push(
+        t('providerAccountUsage.githubCopilot.includedItem', {
+          label: t(`providerAccountUsage.githubCopilot.window.${id}`),
+        }),
+      );
+    }
+  }
+  return {
+    title: 'GitHub Copilot',
+    planLabel: snapshot?.planLabel ?? undefined,
+    windows,
+    details: details.length ? details : undefined,
+    updatedAt: snapshot?.fetchedAt,
+    emptyText:
+      windows.length || details.length
+        ? undefined
+        : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
   };
 }

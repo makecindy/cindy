@@ -83,6 +83,28 @@
       "invalid-response": "プロバイダーが認識できない残高データを返しました。後でもう一度お試しください。",
       "throttled": "残高は更新されたばかりです。少し待ってから再試行してください。",
       "unknown": "プロバイダーの残高を読み込めませんでした。後でもう一度お試しください。"
+    },
+    "githubCopilot": {
+      "usage": "GitHub Copilot の使用量を表示",
+      "window": {
+        "premium_interactions": "プレミアムリクエスト",
+        "chat": "チャット",
+        "completions": "コード補完"
+      },
+      "remainingCount": "{{label}}: 残り {{remaining}} / {{total}}",
+      "overageCount": "超過リクエスト: {{count}}",
+      "includedItem": "{{label}}: プラン内",
+      "error": {
+        "no-credentials": "GitHub Copilot の認証情報がありません。先にこのプロバイダーを接続してください。",
+        "auth": "GitHub Copilot が認証情報を拒否しました。接続を確認して再試行してください。",
+        "rate-limited": "GitHub Copilot がクォータの照会を制限しています。後でもう一度お試しください。",
+        "network": "GitHub Copilot に接続できません。ネットワークを確認して再試行してください。",
+        "server": "GitHub Copilot のクォータを取得できません。後でもう一度お試しください。",
+        "invalid-response": "GitHub Copilot のクォータデータを読み取れません。後でもう一度お試しください。",
+        "throttled": "クォータは更新されたばかりです。少し待って再試行してください。",
+        "unknown": "GitHub Copilot のクォータを読み込めません。後でもう一度お試しください。",
+        "updating": "接続が変更されました。更新してクォータを取得してください。"
+      }
     }
   },
   "localAgent": {

@@ -83,6 +83,28 @@
       "invalid-response": "供应商返回了无法识别的余额数据，请稍后重试。",
       "throttled": "刚刚刷新过余额，请稍后重试。",
       "unknown": "Cindy 无法加载供应商余额，请稍后重试。"
+    },
+    "githubCopilot": {
+      "usage": "查看 GitHub Copilot 用量",
+      "window": {
+        "premium_interactions": "高级请求",
+        "chat": "对话",
+        "completions": "代码补全"
+      },
+      "remainingCount": "{{label}}剩余 {{remaining}} / {{total}}",
+      "overageCount": "超额请求 {{count}}",
+      "includedItem": "{{label}}：已包含",
+      "error": {
+        "no-credentials": "没有可用的 GitHub Copilot 凭证，请先连接此供应商。",
+        "auth": "GitHub Copilot 拒绝了凭证，请检查连接后重试。",
+        "rate-limited": "GitHub Copilot 限制了配额查询频率，请稍后重试。",
+        "network": "Cindy 无法连接 GitHub Copilot，请检查网络后重试。",
+        "server": "GitHub Copilot 暂时无法返回配额，请稍后重试。",
+        "invalid-response": "GitHub Copilot 返回了无法识别的配额数据，请稍后重试。",
+        "throttled": "刚刚刷新过配额，请稍后重试。",
+        "unknown": "Cindy 无法加载 GitHub Copilot 配额，请稍后重试。",
+        "updating": "连接已变更，请刷新以获取配额。"
+      }
     }
   },
   "localAgent": {

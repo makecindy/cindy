@@ -26,6 +26,7 @@ import {
   hasGenericOAuthLogin,
   logoutGenericOAuth,
   removeGenericOAuthCredentialsReversibly,
+  readCachedCopilotGitHubToken,
   readCachedGenericOAuthAccessToken,
   readGenericOAuthAccessToken,
   refreshGenericOAuthIfNeeded,
@@ -1245,10 +1246,14 @@ describe('official preset OAuth contracts', () => {
   it('Copilot exchanges the GitHub credential for an inference token and refreshes it', async () => {
     seedBlob('copilot-test', { access_token: 'test-old', refresh_token: 'test-github', expires_at: nowMs - 1 });
     fetchResponder = () => new Response(JSON.stringify({ token: 'test-copilot-inference', expires_at: nowMs / 1000 + 3600 }));
-    await refreshGenericOAuthIfNeeded('copilot-test', providerPresetOAuth('github-copilot')!);
+    const copilotOAuth = providerPresetOAuth('github-copilot')!;
+    await refreshGenericOAuthIfNeeded('copilot-test', copilotOAuth);
     expect(fetchCalls[0]!.url).toBe('https://api.github.com/copilot_internal/v2/token');
     expect(fetchCalls[0]!.headers?.authorization).toBe('Bearer test-github');
     expect(readCachedGenericOAuthAccessToken('copilot-test', undefined)).toBe('test-copilot-inference');
+    expect(readCachedCopilotGitHubToken('copilot-test', copilotOAuth)).toBe('test-github');
+    expect(readCachedCopilotGitHubToken('copilot-test', providerPresetOAuth('nous'))).toBeNull();
+    expect(readCachedCopilotGitHubToken('copilot-test', undefined)).toBeNull();
   });
 });
 

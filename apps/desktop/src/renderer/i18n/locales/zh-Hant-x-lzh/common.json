@@ -83,6 +83,28 @@
       "invalid-response": "供方回報之餘資資料不可辨，請稍後再試。",
       "throttled": "餘資方纔已重察，請稍後再試。",
       "unknown": "Cindy 不能載供方餘資，請稍後再試。"
+    },
+    "githubCopilot": {
+      "usage": "察 GitHub Copilot 耗用",
+      "window": {
+        "premium_interactions": "高階請求",
+        "chat": "言談",
+        "completions": "程式補全"
+      },
+      "remainingCount": "{{label}}餘 {{remaining}} / {{total}}",
+      "overageCount": "逾額請求 {{count}}",
+      "includedItem": "{{label}}：在列",
+      "error": {
+        "no-credentials": "無可用之 GitHub Copilot 憑證，請先連此供方。",
+        "auth": "GitHub Copilot 拒此憑證，請察連線而後再試。",
+        "rate-limited": "GitHub Copilot 限查詢限額之頻，請稍後再試。",
+        "network": "Cindy 不能連 GitHub Copilot，請察網路而後再試。",
+        "server": "GitHub Copilot 暫不能回報限額，請稍後再試。",
+        "invalid-response": "GitHub Copilot 回報之限額資料不可辨，請稍後再試。",
+        "throttled": "限額方纔已重察，請稍後再試。",
+        "unknown": "Cindy 不能載 GitHub Copilot 限額，請稍後再試。",
+        "updating": "連線已易，請重察以取限額。"
+      }
     }
   },
   "localAgent": {

@@ -83,6 +83,28 @@
       "invalid-response": "O fornecedor devolveu dados de saldo ilegíveis. Tente mais tarde.",
       "throttled": "O saldo acabou de ser atualizado. Tente daqui a pouco.",
       "unknown": "O Cindy não consegue carregar o saldo do fornecedor. Tente mais tarde."
+    },
+    "githubCopilot": {
+      "usage": "Ver utilização do GitHub Copilot",
+      "window": {
+        "premium_interactions": "Pedidos premium",
+        "chat": "Conversa",
+        "completions": "Conclusões"
+      },
+      "remainingCount": "{{label}}: {{remaining}} / {{total}} restantes",
+      "overageCount": "Pedidos excedentes: {{count}}",
+      "includedItem": "{{label}}: Incluído",
+      "error": {
+        "no-credentials": "Não existem credenciais do GitHub Copilot disponíveis. Ligue primeiro este fornecedor.",
+        "auth": "O GitHub Copilot rejeitou as credenciais. Verifique a ligação e tente novamente.",
+        "rate-limited": "O GitHub Copilot está a limitar as consultas de quota. Tente mais tarde.",
+        "network": "O Cindy não consegue contactar o GitHub Copilot. Verifique a rede e tente novamente.",
+        "server": "O GitHub Copilot não consegue devolver a quota neste momento. Tente mais tarde.",
+        "invalid-response": "O GitHub Copilot devolveu dados de quota ilegíveis. Tente mais tarde.",
+        "throttled": "A quota acabou de ser atualizada. Tente daqui a pouco.",
+        "unknown": "O Cindy não consegue carregar a quota do GitHub Copilot. Tente mais tarde.",
+        "updating": "A ligação mudou. Atualize para obter a respetiva quota."
+      }
     }
   },
   "localAgent": {

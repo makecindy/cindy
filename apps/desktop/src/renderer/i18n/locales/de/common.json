@@ -83,6 +83,28 @@
       "invalid-response": "Der Anbieter hat unlesbare Guthabendaten zurückgegeben. Versuche es später erneut.",
       "throttled": "Das Guthaben wurde gerade aktualisiert. Versuche es etwas später erneut.",
       "unknown": "Cindy kann das Guthaben beim Anbieter nicht laden. Versuche es später erneut."
+    },
+    "githubCopilot": {
+      "usage": "GitHub Copilot-Nutzung anzeigen",
+      "window": {
+        "premium_interactions": "Premium-Anfragen",
+        "chat": "Chat",
+        "completions": "Vervollständigungen"
+      },
+      "remainingCount": "{{label}}: {{remaining}} / {{total}} verbleibend",
+      "overageCount": "Zusatzanfragen: {{count}}",
+      "includedItem": "{{label}}: Inbegriffen",
+      "error": {
+        "no-credentials": "Keine GitHub Copilot-Zugangsdaten verfügbar. Verbinde zuerst diesen Anbieter.",
+        "auth": "GitHub Copilot hat die Zugangsdaten abgelehnt. Prüfe die Verbindung und versuche es erneut.",
+        "rate-limited": "GitHub Copilot begrenzt Kontingentabfragen. Versuche es später erneut.",
+        "network": "Cindy kann GitHub Copilot nicht erreichen. Prüfe das Netzwerk und versuche es erneut.",
+        "server": "GitHub Copilot kann das Kontingent derzeit nicht zurückgeben. Versuche es später erneut.",
+        "invalid-response": "GitHub Copilot hat unlesbare Kontingentdaten zurückgegeben. Versuche es später erneut.",
+        "throttled": "Das Kontingent wurde gerade aktualisiert. Versuche es etwas später erneut.",
+        "unknown": "Cindy kann das GitHub Copilot-Kontingent nicht laden. Versuche es später erneut.",
+        "updating": "Die Verbindung hat sich geändert. Aktualisiere die Ansicht, um ihr Kontingent abzurufen."
+      }
     }
   },
   "localAgent": {
