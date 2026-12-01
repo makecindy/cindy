@@ -149,7 +149,7 @@ export interface ChatExecutionRun {
   laneLookupAfter?: number;
   replyQuote?: { messageId: string; members: Member[]; multiple: boolean };
   attachmentAfter?: string;
-  historyImageBatch?: { source: string; media: string[] };
+  historyImageBatch?: { sourceSeq: string; media: string[] };
   /** The group's Cindy answered with this computer's model instead of the selected one: said once, before the reply. */
   modelNotice?: string;
   textProgress?: { scope: string; after: string; seen: Map<string, string>; background: string; hadPeerFailures: boolean };
@@ -1102,8 +1102,9 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           const retry = ordinary ? message.id === source?.id || message.id === quotedMessage?.id : focus.has(message.id);
           if (!retry && BigInt(message.seq) <= historyAfter) continue;
           mediaDelivery.set(block.mediaId, 'not-included');
+          const rejectedAt = rejected?.[block.mediaId];
           candidates.push({ mediaId: block.mediaId, name: block.caption ?? block.mediaId,
-            rejected: !retry && !!rejected && rejected.source !== execution.source_message_id && rejected.media.includes(block.mediaId) });
+            rejected: !retry && !!source && rejectedAt !== undefined && BigInt(source.seq) > BigInt(rejectedAt) });
         }
         // The first 40 files in that order that download are attached, as when they were read
         // one by one; a few download at once. A failed file frees its place for the next one.
@@ -1127,8 +1128,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         // Attribute the budget refusal only when all submitted images came from history.
         const images = attachments.filter(file => file.category === 'image');
         const explicitMedia = new Set([source, quotedMessage].flatMap(m => m?.content.map(block => block.mediaId) ?? []));
-        if (ordinary && images.length && images.every(file => !explicitMedia.has(file.id))) {
-          run.historyImageBatch = { source: execution.source_message_id, media: images.map(file => file.id) };
+        if (ordinary && source && images.length && images.every(file => !explicitMedia.has(file.id))) {
+          run.historyImageBatch = { sourceSeq: source.seq, media: images.map(file => file.id) };
         }
         for (const candidate of candidates.slice(next)) missingAttachments.push(candidate.name);
         // Ordinary lanes retire attempted history after successful settlement. Plans keep retry semantics.

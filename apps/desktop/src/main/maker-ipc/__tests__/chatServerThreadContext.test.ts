@@ -940,6 +940,34 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(inputs('nova')[3].attachments).toEqual([]);
   });
 
+  // #14372 (unit): a second refused batch must not re-enable the first on an independent request.
+  it('keeps both rejected history batches isolated when a newer unread image also fails', async () => {
+    const requests = [];
+    for (const name of ['first', 'second']) {
+      const picture = post(name, { media: [name + '.png'] });
+      const request = post('@Nova ' + name, { mentions: [bots[0].id] });
+      requests.push({ request, picture });
+      trigger(request);
+      await vi.advanceTimersByTimeAsync(2000);
+      const input = inputs('nova').at(-1)!;
+      expect(input.attachments?.map(file => file.id)).toEqual([picture.content[1].mediaId]);
+      await settleUndispatchedBotGroupTurn(service, input.targetSessionId, input.clientId!, 'failed',
+        `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}`);
+    }
+    for (const { request, picture } of requests) {
+      trigger(request, { context_seq: request.seq });
+      await vi.advanceTimersByTimeAsync(2000);
+      const input = inputs('nova').at(-1)!;
+      expect(input.attachments?.map(file => file.id)).toEqual([picture.content[1].mediaId]);
+      await settleUndispatchedBotGroupTurn(service, input.targetSessionId, input.clientId!, 'failed',
+        `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}`);
+    }
+    trigger(post('@Nova hello', { mentions: [bots[0].id] }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs('nova').at(-1)!.attachments).toEqual([]);
+    await settle('nova', 'hello');
+  });
+
   // #13589 (unit): a failed history file used to be retried on every unrelated request.
   it.each([1, 42])('retires examined history on the settled lane after a download fails among %i files', async count => {
     const picture = post('截图', { media: Array.from({ length: count }, (_, i) => `board-${i}.png`) });

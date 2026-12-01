@@ -322,12 +322,22 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
           try {
             const settings = workspaces().read(run.execution.conversation_id) ?? { projectDir: null, plans: {} };
             const previous = settings.attachmentAfter?.[run.sessionId] ?? '0';
+            const rejected = settings.rejectedHistory?.[run.sessionId] ?? {};
             if (rejectedBatch) {
-              settings.rejectedHistory = { ...settings.rejectedHistory, [run.sessionId]: rejectedBatch };
+              for (const mediaId of rejectedBatch.media) {
+                const seen = rejected[mediaId];
+                if (seen === undefined || BigInt(seen) > BigInt(rejectedBatch.sourceSeq)) rejected[mediaId] = rejectedBatch.sourceSeq;
+              }
+              settings.rejectedHistory = { ...settings.rejectedHistory, [run.sessionId]: rejected };
               workspaces().save(run.execution.conversation_id, settings);
             } else if (run.attachmentAfter !== undefined && BigInt(run.attachmentAfter) > BigInt(previous)) {
               settings.attachmentAfter = { ...settings.attachmentAfter, [run.sessionId]: run.attachmentAfter };
-              if (settings.rejectedHistory) delete settings.rejectedHistory[run.sessionId];
+              if (settings.rejectedHistory) {
+                for (const [id, seq] of Object.entries(rejected)) {
+                  if (BigInt(seq) <= BigInt(run.attachmentAfter)) delete rejected[id];
+                }
+                if (!Object.keys(rejected).length) delete settings.rejectedHistory[run.sessionId];
+              }
               workspaces().save(run.execution.conversation_id, settings);
             }
           } catch (error) {

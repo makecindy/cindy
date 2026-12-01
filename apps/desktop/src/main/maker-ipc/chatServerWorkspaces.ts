@@ -15,7 +15,7 @@ const record = z.object({ projectDir: z.string().nullable(), fallbackDir: z.stri
   // Successful attachment progress belongs to the exact authorization/Thread Session.
   // Optional for existing files; sequence strings must remain precise beyond Number.MAX_SAFE_INTEGER.
   attachmentAfter: z.record(z.string(), z.string().regex(/^\d+$/)).optional(),
-  rejectedHistory: z.record(z.string(), z.object({ source: z.string(), media: z.array(z.string()).max(40) })).optional() });
+  rejectedHistory: z.record(z.string(), z.record(z.string(), z.string().regex(/^\d+$/))).optional() });
 export function chatServerWorkspaces(endpoint: string, actorId: string, current: () => boolean) {
   const root = ownerScopedUserDataPath('chat-workspace-settings', createHash('sha256').update(`${endpoint}\n${actorId}`).digest('hex'));
   const file = (room: string) => path.join(root, `${z.string().uuid().parse(room)}.json`);
