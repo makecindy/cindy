@@ -1,5 +1,9 @@
-import { randomUUID } from 'node:crypto';
-import type { AgentKind, AccountRateLimitsResponse, ConsumeAccountRateLimitResetCreditParams, ConsumeAccountRateLimitResetCreditResponse } from '@cindy/maker-core';
+import type {
+  AgentKind,
+  AccountRateLimitsResponse,
+  ConsumeAccountRateLimitResetCreditParams,
+  ConsumeAccountRateLimitResetCreditResponse,
+} from '@cindy/maker-core';
 import {
   isProviderSharePeer,
   isScopedPeer,
@@ -11,7 +15,6 @@ import {
 } from '@cindy/device-link';
 import type {
   MobileCodexRateLimitAccount,
-  MobileCodexRateLimitResetResult,
   MobileCodexRateLimitsResult,
 } from '@cindy/maker-shared/device-link-contract';
 import { RICH_ANSWER_CALL_CHANNEL } from '@cindy/maker-shared/rich-answer';
@@ -31,10 +34,8 @@ import {
   pluginLoginErrorKeys,
   SUBSCRIPTION_ACCOUNTS_CHANGED,
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
-  type SubscriptionAccountCommand,
   type SubscriptionAccountUsage,
   type SubscriptionAccountView,
-  type SubscriptionPoolScheduling,
   type SubscriptionPoolView,
   type SubscriptionProvider,
   type SubscriptionSessionAccountQuery,
@@ -57,8 +58,6 @@ import { onClaudeSessionRouteChange, readClaudeSessionRoute } from '../../deskto
 import { isNativeProviderAuthBound } from '../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { codexAccountDisplayKey } from '../../desktop/src/main/maker-host/codex-auth-identity.js';
 import { readCodexLocalAuthState } from '../../desktop/src/main/maker-host/codex-local-auth-state.js';
-import { copyProviderDisableOverrides } from '../../desktop/src/main/maker-host/model-disable-store.js';
-import { subscriptionImageModelId } from '../../desktop/src/main/cindy-media/sharedSubscriptionImage.js';
 import { readLegacySubscriptionQuota } from '../../desktop/src/main/subscription-accounts/legacyQuota.js';
 import { createPluginRegistry, type PluginRegistry } from '../../desktop/src/main/maker-host/plugins/index.js';
 import { MAKER_INVOKE, MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.js';
@@ -81,21 +80,14 @@ import {
   readLegacyCodexAccountId,
   readLegacyCodexProviderId,
   readPool,
-  updatePool,
 } from '../../desktop/src/main/subscription-accounts/store.js';
 import {
-  accountOwnProvider,
   accountProviderId,
-  createSubscriptionProvider,
-  deleteCreatedSubscriptionProvider,
   pinnedOwnAccount,
-  placeSubscriptionAccount,
   providerAccounts,
   readProviderStrategy,
   readSubscriptionAccountName,
   resolveSubscriptionPoolProvider,
-  writeProviderStrategy,
-  writeSubscriptionAccountName,
 } from '../../desktop/src/main/subscription-accounts/placement.js';
 import { subscriptionUsageView } from '../../desktop/src/main/subscription-accounts/usageView.js';
 import {
@@ -115,13 +107,11 @@ import {
   createCodexRateLimitResetService,
   type CodexRateLimitAccountIdentity,
 } from '../../desktop/src/main/usage/codexRateLimitReset.js';
-import { codexResetAccountKey, codexResetAutoUseStore } from '../../desktop/src/main/usage/codexResetAutoUseStore.js';
+import { codexResetAccountKey } from '../../desktop/src/main/usage/codexResetAutoUseStore.js';
 import {
   createUsageTaskDeltaCache,
   parseUsageDeviceRowsRequest,
   readUsageDeviceRows,
-  type UsageDeviceRowsRequest,
-  type UsageDeviceRowsResponse,
 } from '../../desktop/src/main/usage/usageDeviceRows.js';
 import {
   readAgentTodayUsage,
@@ -129,8 +119,6 @@ import {
   readCodexAccountUsageSnapshot,
   readXaiSubscriptionUsageSnapshot,
   recordCodexAccountUsageSnapshot,
-  type AgentTodayUsage,
-  type RateLimitSnapshot,
 } from '../../desktop/src/main/usageBroadcasterCore.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
 import { requireString, throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
@@ -215,40 +203,16 @@ export interface HostCodexRateLimitsPorts {
 
 export interface HostUsagePorts {
   readApiKey?(): string | null;
-  readAgentTodayUsage?(agentKind: AgentKind): Promise<AgentTodayUsage>;
-  readCodexAccountUsageSnapshot?(providerId?: string): Promise<RateLimitSnapshot | null>;
   readClaudeAccountUsageSnapshot?(): ClaudeAccountUsageSnapshot | null;
   readClaudeAccountQuotaClear?(): ClaudeQuotaClear | null;
   triggerClaudeAccountUsageRefresh?(force: boolean): Promise<void>;
   readClaudeSubscriptionUsageSnapshot?(providerId?: string, options?: { fresh?: boolean }): Promise<ClaudeSubscriptionUsageSnapshot | null>;
   readXaiSubscriptionUsageSnapshot?(providerId?: string, options?: { fresh?: boolean }): Promise<XaiSubscriptionUsageSnapshot | null>;
-  readUsageDeviceRows?(request: UsageDeviceRowsRequest): Promise<UsageDeviceRowsResponse>;
   codexRateLimits?: HostCodexRateLimitsPorts;
-  readCodexRateLimitsOverride?(providerId?: string): Promise<MobileCodexRateLimitsResult>;
-  consumeCodexRateLimitResetOverride?(idempotencyKey: string, providerId?: string): Promise<MobileCodexRateLimitResetResult>;
-  setCodexResetAutoUseOverride?(
-    patch: Record<string, unknown> | null,
-    accountKey: string,
-    providerId?: string,
-  ): Promise<MobileCodexRateLimitsResult>;
 }
 
 export interface HostSubscriptionAccountsPorts {
   isPluginEngineRemoteOffered?(providerId: string, model?: string): boolean;
-  readSessionAccount?(
-    provider: SubscriptionProvider,
-    query: SubscriptionSessionAccountQuery,
-    options: { remote: boolean; ownComputer: boolean },
-  ): Promise<SubscriptionSessionAccountView>;
-  readUsage?(providerId?: string): Promise<{ scope: 'local'; accounts: unknown[] }>;
-  executeCommand?(command: SubscriptionAccountCommand): Promise<SubscriptionPoolView>;
-  readPoolUsage?(providerId: string): Promise<unknown>;
-  readPoolModelAvailability?(providerId: string, model: string, options: { remote: boolean; ownComputer: boolean }): Promise<boolean>;
-  readPoolScheduling?(
-    providerId: string,
-    model: string,
-    options: { remote: boolean; ownComputer: boolean; capability?: 'image.generate' },
-  ): Promise<SubscriptionPoolScheduling>;
 }
 
 export interface HostModelCatalogPorts {
@@ -839,7 +803,7 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
   registry.register(MAKER_INVOKE.USAGE_TODAY, async ([agentKind]) => {
     assertCurrent();
     const kind = requireString(agentKind, 'agentKind') as AgentKind;
-    const result = await (usagePorts?.readAgentTodayUsage ?? readAgentTodayUsage)(kind);
+    const result = await readAgentTodayUsage(kind);
     assertCurrent();
     return result;
   });
@@ -849,7 +813,7 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     const kind = requireString(agentKind, 'agentKind');
     if (kind === 'codex') {
       const id = providerId === undefined ? undefined : requireString(providerId, 'providerId');
-      const snapshot = await (usagePorts?.readCodexAccountUsageSnapshot ?? readCodexAccountUsageSnapshot)(id);
+      const snapshot = await readCodexAccountUsageSnapshot(id);
       assertCurrent();
       return snapshot && id && id !== 'openai' ? { ...snapshot, providerId: id } : snapshot;
     }
@@ -870,23 +834,21 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     assertCurrent();
     const parsed = parseUsageDeviceRowsRequest(request);
     if (!parsed) throwIpcError('INVALID_PARAMS', 'sinceDay must be YYYY-MM-DD');
-    const result = usagePorts?.readUsageDeviceRows
-      ? await usagePorts.readUsageDeviceRows(parsed)
-      : await readUsageDeviceRows(
-          {
-            getAllSpendDays,
-            getModelUsageSince,
-            getSessionUsageSince,
-            remoteVisibleTaskIds: async (ids) => {
-              const access = await readRemoteBotSessionAccessBatch(ids, 'session');
-              return new Set(ids.filter((id) => (access.get(id) ?? 'hidden') !== 'hidden'));
-            },
-            todayKey: () => localDayKey(),
-            taskDeltaCache: usageTaskDeltaCache,
-            scopeKey: activeOwnerScopeKey,
-          },
-          parsed,
-        );
+    const result = await readUsageDeviceRows(
+      {
+        getAllSpendDays,
+        getModelUsageSince,
+        getSessionUsageSince,
+        remoteVisibleTaskIds: async (ids) => {
+          const access = await readRemoteBotSessionAccessBatch(ids, 'session');
+          return new Set(ids.filter((id) => (access.get(id) ?? 'hidden') !== 'hidden'));
+        },
+        todayKey: () => localDayKey(),
+        taskDeltaCache: usageTaskDeltaCache,
+        scopeKey: activeOwnerScopeKey,
+      },
+      parsed,
+    );
     assertCurrent();
     return result;
   });
@@ -906,8 +868,6 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     }
     return providerId;
   };
-
-  const hasAutoUseExecutor = () => Boolean(usagePorts?.setCodexResetAutoUseOverride);
 
   const getResetService = (rawProviderId?: string) => {
     const codexPorts = usagePorts?.codexRateLimits;
@@ -974,9 +934,6 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
   };
 
   const readCodexRateLimits = async (providerId?: string): Promise<MobileCodexRateLimitsResult> => {
-    if (usagePorts?.readCodexRateLimitsOverride) {
-      return usagePorts.readCodexRateLimitsOverride(providerId);
-    }
     const scope = activeOwnerScopeKey();
     const normalizedId = normalizeCodexProvider(providerId);
     // Coexistence plan A: while held, answer strictly from read-only cache without issuing
@@ -994,15 +951,11 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
         : null;
       const cached = pooled
         ? await readStoredAccountUsage('openai', pooled.accountId).catch(() => null)
-        : await (usagePorts?.readCodexAccountUsageSnapshot ?? readCodexAccountUsageSnapshot)(normalizedId);
+        : await readCodexAccountUsageSnapshot(normalizedId);
       if (!current() || scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
         throw new Error('PRECONDITION_FAILED: Account scope changed');
       }
-      const accountKey = codexResetAccountKey(identity.email, identity.accountId);
-      return {
-        ...buildReadOnlyHeldCodexRateLimits(providerId ?? 'openai', identity, cached),
-        ...(hasAutoUseExecutor() ? { autoUse: codexResetAutoUseStore.read(providerId ?? 'openai', accountKey) } : {}),
-      };
+      return buildReadOnlyHeldCodexRateLimits(providerId ?? 'openai', identity, cached);
     }
     const accountKey = await accountKeyFor(providerId);
     const service = getResetService(providerId);
@@ -1012,7 +965,6 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     return {
       ...result,
       providerId: providerId ?? 'openai',
-      ...(hasAutoUseExecutor() ? { autoUse: codexResetAutoUseStore.read(providerId ?? 'openai', accountKey) } : {}),
     };
   };
 
@@ -1047,12 +999,6 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     }
     const id = providerId === undefined ? undefined : requireString(providerId, 'providerId');
     try {
-      if (usagePorts?.consumeCodexRateLimitResetOverride) {
-        assertResetAuthorized();
-        const result = await usagePorts.consumeCodexRateLimitResetOverride(key, id);
-        assertCurrent();
-        return result;
-      }
       const scope = activeOwnerScopeKey();
       const accountKey = await accountKeyFor(id);
       assertResetAuthorized();
@@ -1120,7 +1066,6 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
           ? {
               ...result.rateLimits,
               providerId: id ?? 'openai',
-              ...(hasAutoUseExecutor() ? { autoUse: codexResetAutoUseStore.read(id ?? 'openai', accountKey) } : {}),
             }
           : null,
       };
@@ -1143,17 +1088,8 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     ) {
       throwIpcError('INVALID_PARAMS', 'Invalid reset settings');
     }
-    const expectedKey = requireString(accountKey, 'accountKey');
-    const id = providerId === undefined ? 'openai' : requireString(providerId, 'providerId');
-    if (usagePorts?.setCodexResetAutoUseOverride) {
-      const result = await usagePorts.setCodexResetAutoUseOverride(
-        patch as Record<string, unknown> | null,
-        expectedKey,
-        id,
-      );
-      assertCurrent();
-      return result;
-    }
+    requireString(accountKey, 'accountKey');
+    if (providerId !== undefined) requireString(providerId, 'providerId');
     // The Node Host does not run Desktop's CodexResetAutoUse background checker, so never persist
     // rules or claim automatic redemption is enabled without an active executor.
     throwIpcError('UNSUPPORTED_CAPABILITY', 'Automatic reset settings unavailable');
@@ -1244,17 +1180,10 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
       ) {
         throwIpcError('INVALID_PARAMS', 'Invalid subscription scheduling query');
       }
-      // Without real runtime scheduling ports, return null so controllers fall back to physical
-      // member scheduling rather than trusting fabricated running counts or account capacity.
-      const result: SubscriptionPoolScheduling | null = subPorts?.readPoolScheduling
-        ? await subPorts.readPoolScheduling(providerId, model, {
-            remote: true,
-            ownComputer: isOwnComputerContext(context) && scheduling.ownComputer === true,
-            ...(scheduling.capability === 'image.generate' ? { capability: scheduling.capability } : {}),
-          })
-        : null;
+      // Node Host does not run runtime pool scheduling; return null so controllers fall back to
+      // physical member scheduling rather than trusting fabricated running counts or capacity.
       assertCurrent();
-      return { providerId, model, scheduling: result };
+      return { providerId, model, scheduling: null };
     }
     if (!isSubscriptionPoolProviderIdShape(providerId)) {
       throwIpcError('INVALID_PARAMS', 'Invalid subscription provider');
@@ -1263,26 +1192,10 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
       if (typeof model !== 'string' || !model.trim() || model.length > 512) {
         throwIpcError('INVALID_PARAMS', 'Invalid subscription model');
       }
-      // Without real runtime model-admission ports (auth, remote allowlist, cooldown, known windows),
+      // Without runtime model-admission ports (auth, remote allowlist, cooldown, known windows),
       // return null (unknown) rather than fabricating available: true.
-      const available = subPorts?.readPoolModelAvailability
-        ? await subPorts.readPoolModelAvailability(providerId, model, {
-            remote: true,
-            ownComputer: isOwnComputerContext(context),
-          })
-        : null;
       assertCurrent();
-      return { providerId, model, available };
-    }
-    if (subPorts?.readPoolUsage) {
-      const usage = await subPorts.readPoolUsage(providerId);
-      assertCurrent();
-      return {
-        providerId,
-        pooled: usage !== undefined,
-        usage: usage ?? null,
-        ...(usage !== undefined && subPorts.readPoolScheduling ? { schedulingVersion: 1 } : {}),
-      };
+      return { providerId, model, available: null };
     }
     const usage = await readDefaultSubscriptionPoolUsage(providerId);
     assertCurrent();
@@ -1290,7 +1203,6 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
       providerId,
       pooled: usage !== undefined,
       usage: usage ?? null,
-      ...(usage !== undefined && subPorts?.readPoolScheduling ? { schedulingVersion: 1 } : {}),
     };
   });
 
@@ -1320,15 +1232,10 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
         }
       }
       try {
-        const result = subPorts?.readSessionAccount
-          ? await subPorts.readSessionAccount(session.providerId as SubscriptionProvider, session as SubscriptionSessionAccountQuery, {
-              remote: true,
-              ownComputer: isOwnComputerContext(context),
-            })
-          : await readDefaultSubscriptionSessionAccount(
-              session.providerId as SubscriptionProvider,
-              session as SubscriptionSessionAccountQuery,
-            );
+        const result = await readDefaultSubscriptionSessionAccount(
+          session.providerId as SubscriptionProvider,
+          session as SubscriptionSessionAccountQuery,
+        );
         assertCurrent();
         return result;
       } catch {
@@ -1349,9 +1256,7 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
         throwIpcError('INVALID_PARAMS', 'Invalid subscription usage query');
       }
       const owner = activeOwnerScopeKey();
-      const result = subPorts?.readUsage
-        ? await subPorts.readUsage(providerId)
-        : await readDefaultSubscriptionUsage(providerId);
+      const result = await readDefaultSubscriptionUsage(providerId);
       if (!current() || owner !== activeOwnerScopeKey()) {
         throwIpcError('PERMISSION_DENIED', 'Account owner changed');
       }
@@ -1390,12 +1295,7 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
         assertCurrent();
         return result;
       }
-      if (subPorts?.executeCommand) {
-        const result = await subPorts.executeCommand(command);
-        assertCurrent();
-        return result;
-      }
-      if (command.action === 'read' || command.action === 'preview' || command.action === 'cancel') {
+      if (command.action === 'read' || command.action === 'preview') {
         const result = await readDefaultSubscriptionPoolView(
           command.providerId,
           command.action === 'read' ? command.taskId : undefined,
@@ -1403,210 +1303,13 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
         assertCurrent();
         return result;
       }
-      if (command.action === 'configure') {
-        const ref = resolveSubscriptionPoolProvider(command.providerId);
-        if (!ref) throw new Error('Account not found');
-        // A provider manages only its own accounts: verify current ownership before mutating
-        // strategy, label, or member settings, and re-verify inside the atomic pool write.
-        const assertOwnedAccount = (accountId: string) => {
-          if (accountProviderId(ref.kind, accountId) !== ref.providerId) {
-            throw new Error('Account not found');
-          }
-          const latestPool = readPool(ref.kind);
-          if (!latestPool?.accounts.some(account => account.id === accountId)) {
-            throw new Error('Account not found');
-          }
-        };
-        if (command.accountId !== undefined) {
-          assertOwnedAccount(command.accountId);
-        }
-        if (command.strategy !== undefined) {
-          if (ref.providerId === ref.kind) {
-            await updatePool(ref.kind, pool => {
-              if (command.accountId !== undefined) {
-                if (accountProviderId(ref.kind, command.accountId) !== ref.providerId
-                  || !pool.accounts.some(account => account.id === command.accountId)) {
-                  throw new Error('Account not found');
-                }
-              }
-              return { ...pool, strategy: command.strategy! };
-            });
-          } else {
-            if (command.accountId !== undefined) assertOwnedAccount(command.accountId);
-            await writeProviderStrategy(ref.providerId, command.strategy);
-          }
-        }
-        if (command.accountId !== undefined) {
-          if (command.paused !== undefined || command.limit !== undefined || command.weight !== undefined) {
-            await updatePool(ref.kind, pool => {
-              if (accountProviderId(ref.kind, command.accountId!) !== ref.providerId) {
-                throw new Error('Account not found');
-              }
-              const found = pool.accounts.some(account => account.id === command.accountId);
-              if (!found) throw new Error('Account not found');
-              return {
-                ...pool,
-                accounts: pool.accounts.map(account => {
-                  if (account.id !== command.accountId) return account;
-                  return {
-                    ...account,
-                    ...(command.paused !== undefined ? { paused: command.paused } : {}),
-                    ...(command.limit === null
-                      ? { limit: 4, limitSet: undefined }
-                      : command.limit !== undefined
-                        ? { limit: command.limit, limitSet: true as const }
-                        : {}),
-                    ...(command.weight !== undefined ? { weight: command.weight } : {}),
-                  };
-                }),
-              };
-            });
-          }
-          if (command.label !== undefined) {
-            assertOwnedAccount(command.accountId);
-            await writeSubscriptionAccountName(ref.kind, [command.accountId], command.label);
-          }
-        }
-        assertCurrent();
-        emitScoped(SUBSCRIPTION_ACCOUNTS_CHANGED, { providerId: ref.providerId });
-        return readDefaultSubscriptionPoolView(ref.providerId);
-      }
-      if (command.action === 'reorder') {
-        const ref = resolveSubscriptionPoolProvider(command.providerId);
-        if (!ref) throw new Error('Account not found');
-        await updatePool(ref.kind, pool => {
-          const ownedMembers = providerAccounts(ref.kind, pool.accounts, ref.providerId);
-          const ownedIds = new Set(ownedMembers.map(account => account.id));
-          const submitted = new Set(command.accountIds);
-          if (
-            command.accountIds.length !== ownedIds.size
-            || submitted.size !== ownedIds.size
-            || command.accountIds.some(id => !ownedIds.has(id))
-          ) {
-            throw new Error('Subscription accounts changed');
-          }
-          const byId = new Map(ownedMembers.map(account => [account.id, account]));
-          const reorderedOwned = command.accountIds.map(id => byId.get(id)!);
-          let cursor = 0;
-          // Reorder ONLY this provider's owned slots; other providers' accounts stay untouched.
-          const accounts = pool.accounts.map(account =>
-            ownedIds.has(account.id) ? reorderedOwned[cursor++] : account,
-          );
-          return { ...pool, accounts };
-        });
-        assertCurrent();
-        emitScoped(SUBSCRIPTION_ACCOUNTS_CHANGED, { providerId: ref.kind });
-        return readDefaultSubscriptionPoolView(ref.providerId);
-      }
-      if (command.action === 'place') {
-        const ref = resolveSubscriptionPoolProvider(command.providerId);
-        if (!ref) throw new Error('Account not found');
-        const assertCanPlace = (targetProviderId: string | null) => {
-          const latestPool = readPool(ref.kind);
-          if (!latestPool?.accounts.some(account => account.id === command.accountId)) {
-            throw new Error('Account not found');
-          }
-          if (accountProviderId(ref.kind, command.accountId) !== ref.providerId) {
-            throw new Error('Account not found');
-          }
-          if (targetProviderId !== null) {
-            const targetRef = resolveSubscriptionPoolProvider(targetProviderId);
-            if (!targetRef || targetRef.kind !== ref.kind) {
-              throw new Error('Unknown subscription provider');
-            }
-            if (targetRef.providerId === ref.kind && latestPool.disconnected) {
-              throw new Error('Unknown subscription provider');
-            }
-          }
-        };
-        assertCanPlace(command.target);
-        let resultProviderId = ref.providerId;
-        if (command.target === null) {
-          const copyOverrides = (targetProviderId: string) => {
-            if (ref.kind !== 'openai') {
-              copyProviderDisableOverrides(ref.providerId, targetProviderId);
-              return;
-            }
-            copyProviderDisableOverrides(ref.providerId, targetProviderId, {
-              source: subscriptionImageModelId(ref.providerId),
-              target: subscriptionImageModelId(targetProviderId),
-            });
-          };
-          const own = accountOwnProvider(ref.kind, command.accountId);
-          if (own && own !== ref.kind && own !== ref.providerId) {
-            await placeSubscriptionAccount(
-              ref.kind,
-              command.accountId,
-              own,
-              () => {
-                assertCanPlace(own);
-                copyOverrides(own);
-              },
-            );
-            resultProviderId = own;
-          } else {
-            const currentPool = readPool(ref.kind);
-            const currentMembers = currentPool ? providerAccounts(ref.kind, currentPool.accounts, ref.providerId) : [];
-            if (ref.providerId !== ref.kind && currentMembers.every(account => account.id === command.accountId)) {
-              throw new Error('The account already has its own provider');
-            }
-            const fallbackName = readSubscriptionAccountName(ref.kind, command.accountId)
-              ?? (ref.kind === 'anthropic' ? 'Claude' : 'Codex');
-            const createdId = await createSubscriptionProvider(
-              ref.kind,
-              command.accountId,
-              fallbackName,
-              () => randomUUID().replace(/-/g, '').slice(0, 8),
-              (newProviderId) => {
-                assertCanPlace(null);
-                copyOverrides(newProviderId);
-              },
-            );
-            resultProviderId = createdId;
-          }
-        } else {
-          const targetRef = resolveSubscriptionPoolProvider(command.target)!;
-          await placeSubscriptionAccount(
-            ref.kind,
-            command.accountId,
-            targetRef.providerId,
-            () => assertCanPlace(targetRef.providerId),
-          );
-          resultProviderId = targetRef.providerId;
-        }
-        assertCurrent();
-        emitScoped(SUBSCRIPTION_ACCOUNTS_CHANGED, { providerId: ref.kind });
-        return readDefaultSubscriptionPoolView(resultProviderId);
-      }
-      if (command.action === 'remove-provider') {
-        const ref = resolveSubscriptionPoolProvider(command.providerId);
-        if (!ref) throw new Error('Account not found');
-        if (!ref.created) {
-          throw new Error('Only providers created for subscription accounts can be deleted here');
-        }
-        // Deleting a created provider revokes Cindy scheduling for its members (so they are never
-        // silently adopted into the built-in OpenAI/Anthropic pool) while keeping their CLI logins
-        // and histories intact (subscription-account-pools.md + Desktop runtime.ts:4453-4473).
-        const removed = new Set<string>();
-        await updatePool(ref.kind, currentPool => {
-          const members = providerAccounts(ref.kind, currentPool.accounts, ref.providerId);
-          for (const account of members) removed.add(account.id);
-          return {
-            ...currentPool,
-            accounts: currentPool.accounts.filter(account => !removed.has(account.id)),
-          };
-        });
-        assertCurrent();
-        for (const id of removed) {
-          await writeStoredAccountUsage(ref.kind, id, null);
-          assertCurrent();
-        }
-        await deleteCreatedSubscriptionProvider(ref.providerId);
-        assertCurrent();
-        emitScoped(SUBSCRIPTION_ACCOUNTS_CHANGED, { providerId: ref.kind });
-        return readDefaultSubscriptionPoolView(ref.kind);
-      }
-      throwIpcError('UNSUPPORTED_CAPABILITY', 'Interactive subscription sign-in is unavailable on Node Host');
+      // Node Host does not yet dispatch Claude/Codex tasks through multi-account pools;
+      // reject pool-scheduling and login mutations truthfully instead of accepting paused,
+      // strategy, order, or placement changes that would not take effect on Host.
+      throwIpcError(
+        'UNSUPPORTED_CAPABILITY',
+        'Subscription account pool changes are unavailable on Node Host',
+      );
     } catch (error) {
       if (error && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'UNSUPPORTED_CAPABILITY') {
         throw error;

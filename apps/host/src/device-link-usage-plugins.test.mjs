@@ -52,9 +52,7 @@ import {
 } from '../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
 import { accountOwnerPrefix, readPool, updatePool, writeAccountBindings } from '../../desktop/src/main/subscription-accounts/store.ts';
 import { createSubscriptionProvider } from '../../desktop/src/main/subscription-accounts/placement.ts';
-import { readModelDisableOverrides, setModelsDisabled } from '../../desktop/src/main/maker-host/model-disable-store.ts';
 import { codexAccountDisplayKey } from '../../desktop/src/main/maker-host/codex-auth-identity.ts';
-import { subscriptionImageModelId } from '../../desktop/src/main/cindy-media/sharedSubscriptionImage.ts';
 import { readStoredAccountUsage, writeStoredAccountUsage } from '../../desktop/src/main/usage/accountUsageStorage.ts';
 import { decodeUsageDeviceRowsResponse } from '../../desktop/src/main/usage/usageDeviceRows.ts';
 import { createHostEnterpriseQuotaReader } from './agent/enterprise-quota.ts';
@@ -496,7 +494,7 @@ test('usage reads, device-rows, codex rate limits/resets, subscription usage, se
   apiKeyPresent = true;
 });
 
-test('subscription-accounts and subscription-pool:quota support reads, mutations, validation and secret refusal', async () => {
+test('subscription-accounts and subscription-pool:quota support reads, reject pool mutations with UNSUPPORTED_CAPABILITY, and enforce secret refusal', async () => {
   bindNativeProviderAuth('anthropic');
   await updatePool('anthropic', pool => ({ ...pool, disconnected: false }));
   await writeAccountBindings(['task:sess-sub-1'], 'anthropic', 'default');
@@ -526,14 +524,15 @@ test('subscription-accounts and subscription-pool:quota support reads, mutations
   assert.equal(sessionRead.result.state, 'bound');
   assert.equal(sessionRead.result.account.isDefault, true);
 
-  pushes.length = 0;
-  const configured = await controller.invoke('host', {
+  // Host does not dispatch native Claude/Codex tasks through multi-account pools yet, so
+  // pool-scheduling & login mutations must reject truthfully with UNSUPPORTED_CAPABILITY.
+  const configureUnsupported = await controller.invoke('host', {
     channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
-    args: [{ action: 'configure', providerId: 'anthropic', accountId: 'default', label: 'Primary' }],
+    args: [{ action: 'configure', providerId: 'anthropic', accountId: 'default', paused: true }],
   });
-  assert.equal(configured.ok, true, JSON.stringify(configured));
-  assert.equal(configured.result.accounts[0].label, 'Primary');
-  await waitFor(() => pushes.some(p => p.channel === SUBSCRIPTION_ACCOUNTS_CHANGED && p.payload?.providerId === 'anthropic'));
+  assert.equal(configureUnsupported.ok, false);
+  assert.match(configureUnsupported.error.message, /\[UNSUPPORTED_CAPABILITY\]/);
+  assert.equal(readPool('anthropic')?.accounts.find(a => a.id === 'default')?.paused, false);
 
   // Remote plugin engine login secrets are forbidden over device-link.
   const secretRejected = await controller.invoke('host', {
@@ -801,7 +800,7 @@ test('coexistence plan A: read-only channels stay allowed while held, codex-rate
   }
 });
 
-test('round-2 regressions: remove-provider revokes pool membership, place/configure validate ownership & target, disconnected scopes to built-in only, pooled auth resolves, and enterprise quota throttles after failure', async () => {
+test('round-2 & round-5 regressions: disconnected scopes to built-in only, pool mutations return UNSUPPORTED_CAPABILITY without mutating state, pooled auth resolves, and enterprise quota throttles after failure', async () => {
   const pooledId = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000003`;
   const linkedDir = path.join(root, 'linked-pooled-codex');
   fs.mkdirSync(linkedDir, { recursive: true });
@@ -887,49 +886,29 @@ test('round-2 regressions: remove-provider revokes pool membership, place/config
   assert.equal(createdQuota.result.pooled, true);
   assert.equal(createdQuota.result.usage?.codexUsage?.appServerBuckets?.codex?.primary?.usedPercent, 19);
 
-  // 3. P2: stale cross-provider configure and place must be rejected without mutating the account.
-  const staleConfigure = await controller.invoke('host', {
-    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
-    args: [{ action: 'configure', providerId: 'openai', accountId: pooledId, paused: true }],
-  });
-  assert.equal(staleConfigure.ok, false);
-  assert.match(staleConfigure.error.message, /\[NOT_FOUND\]/);
+  // 3. Round-5 P1: every pool-scheduling / login mutation rejects truthfully with UNSUPPORTED_CAPABILITY
+  //    and leaves the pool untouched until Host dispatches native tasks via account pools.
+  for (const mutation of [
+    { action: 'configure', providerId: createdId, accountId: pooledId, paused: true },
+    { action: 'place', providerId: createdId, accountId: pooledId, target: 'openai' },
+    { action: 'merge', providerId: createdId, target: 'openai' },
+    { action: 'reorder', providerId: 'openai', accountIds: ['default', pooledId] },
+    { action: 'remove', providerId: createdId, accountId: pooledId },
+    { action: 'remove-provider', providerId: createdId },
+    { action: 'add', providerId: 'openai', loginKey: 'login-key-1' },
+    { action: 'login', providerId: createdId, accountId: pooledId, loginKey: 'login-key-2' },
+  ]) {
+    const reply = await controller.invoke('host', {
+      channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+      args: [mutation],
+    });
+    assert.equal(reply.ok, false, `${mutation.action} must reject with UNSUPPORTED_CAPABILITY`);
+    assert.match(reply.error.message, /\[UNSUPPORTED_CAPABILITY\]/, `${mutation.action}: ${JSON.stringify(reply)}`);
+  }
   assert.equal(readPool('openai')?.accounts.find(a => a.id === pooledId)?.paused, false);
-
-  const stalePlace = await controller.invoke('host', {
-    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
-    args: [{ action: 'place', providerId: 'openai', accountId: pooledId, target: createdId }],
-  });
-  assert.equal(stalePlace.ok, false);
-  assert.match(stalePlace.error.message, /\[NOT_FOUND\]/);
-
-  const wrongKindPlace = await controller.invoke('host', {
-    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
-    args: [{ action: 'place', providerId: createdId, accountId: pooledId, target: 'anthropic' }],
-  });
-  assert.equal(wrongKindPlace.ok, false);
-  assert.match(wrongKindPlace.error.message, /\[NOT_FOUND\]/);
-
-  // Built-in 'openai' is disconnected, so placing into 'openai' must be rejected.
-  const disconnectedTargetPlace = await controller.invoke('host', {
-    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
-    args: [{ action: 'place', providerId: createdId, accountId: pooledId, target: 'openai' }],
-  });
-  assert.equal(disconnectedTargetPlace.ok, false);
-  assert.match(disconnectedTargetPlace.error.message, /\[NOT_FOUND\]/);
-
-  // 4. P1: deleting a created provider removes its members from the schedulable pool (never silently
-  //    adopted into built-in 'openai') while keeping the native login directory intact on disk.
-  const deleted = await controller.invoke('host', {
-    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
-    args: [{ action: 'remove-provider', providerId: createdId }],
-  });
-  assert.equal(deleted.ok, true, JSON.stringify(deleted));
-  assert.equal(readPool('openai')?.accounts.some(a => a.id === pooledId), false, 'deleted created provider member must leave schedulable pool');
-  assert.equal(deleted.result.accounts.some(a => a.id === pooledId), false, 'built-in openai must not silently adopt deleted provider member');
   assert.equal(fs.existsSync(path.join(linkedDir, 'auth.json')), true, 'native login directory must be preserved');
 
-  // 5. P2: enterprise quota throttles repeated refreshes for 10s even after a failed initial fetch.
+  // 4. P2: enterprise quota throttles repeated refreshes for 10s even after a failed initial fetch.
   let clock = 1_000_000;
   let failingAttempts = 0;
   const failingQuota = createHostEnterpriseQuotaReader({
@@ -950,7 +929,7 @@ test('round-2 regressions: remove-provider revokes pool membership, place/config
   assert.equal(failingAttempts, 2, 'retry should proceed once 10s cooldown elapses');
 });
 
-test('round-3 regressions: legacy quota & subscriptionSessionId routing, split disable inheritance, pooled reset bucket persistence + push, and reorder exact-member validation', async () => {
+test('round-3 regressions: legacy quota & subscriptionSessionId routing and pooled reset bucket persistence + push', async () => {
   const prefix = accountOwnerPrefix();
   const secondaryId = `cindy-${prefix}-00000000-0000-4000-8000-000000000010`;
   const otherProviderAcctId = `cindy-${prefix}-00000000-0000-4000-8000-000000000011`;
@@ -965,7 +944,7 @@ test('round-3 regressions: legacy quota & subscriptionSessionId routing, split d
       { id: otherProviderAcctId, paused: false, weight: 1, lastConfirmedIdentity: 'other@example.com' },
     ],
   }));
-  const otherCreated = await createSubscriptionProvider('openai', otherProviderAcctId, 'Other Pool', () => '11223344');
+  await createSubscriptionProvider('openai', otherProviderAcctId, 'Other Pool', () => '11223344');
 
   const now = Date.now();
   const resetsAt = Math.floor(now / 1000) + 3600;
@@ -1042,58 +1021,11 @@ test('round-3 regressions: legacy quota & subscriptionSessionId routing, split d
       && p.payload?.resetAccountId === secondaryId,
   ));
 
-  // 3. [P2] Reorder validates exact provider member set and leaves other providers untouched.
-  const staleReorder = await controller.invoke('host', {
-    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
-    args: [{ action: 'reorder', providerId: 'openai', accountIds: [secondaryId] }],
-  });
-  assert.equal(staleReorder.ok, false);
-  const crossProviderReorder = await controller.invoke('host', {
-    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
-    args: [{ action: 'reorder', providerId: 'openai', accountIds: ['default', otherProviderAcctId] }],
-  });
-  assert.equal(crossProviderReorder.ok, false);
-
-  const validReorder = await controller.invoke('host', {
-    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
-    args: [{ action: 'reorder', providerId: 'openai', accountIds: [secondaryId, 'default'] }],
-  });
-  assert.equal(validReorder.ok, true, JSON.stringify(validReorder));
-  assert.deepEqual(validReorder.result.accounts.map(a => a.id), [secondaryId, 'default']);
-  // Other created provider's member remains intact and untouched.
-  assert.equal(readPool('openai')?.accounts.some(a => a.id === otherProviderAcctId), true);
-  const otherView = await controller.invoke('host', {
-    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
-    args: [{ action: 'read', providerId: otherCreated }],
-  });
-  assert.deepEqual(otherView.result.accounts.map(a => a.id), [otherProviderAcctId]);
-
-  // 4. [P2] Splitting an account to a new independent provider inherits disabled models & mapped image model ID.
-  setModelsDisabled('openai', ['gpt-5-codex', subscriptionImageModelId('openai')], true);
-  const splitReply = await controller.invoke('host', {
-    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
-    args: [{ action: 'place', providerId: 'openai', accountId: secondaryId, target: null }],
-  });
-  assert.equal(splitReply.ok, true, JSON.stringify(splitReply));
-  const splitProviderId = splitReply.result.providerId;
-  assert.match(splitProviderId, /^openai-sub-[a-f0-9]{8}$/);
-  const overrides = readModelDisableOverrides();
-  assert.equal(
-    overrides.disabledModels?.[`${splitProviderId}:gpt-5-codex`],
-    true,
-    `expected gpt-5-codex disabled on ${splitProviderId}: ${JSON.stringify(overrides.disabledModels)}`,
-  );
-  assert.equal(
-    overrides.disabledModels?.[`${splitProviderId}:${subscriptionImageModelId(splitProviderId)}`],
-    true,
-    `expected mapped image model ${subscriptionImageModelId(splitProviderId)} disabled: ${JSON.stringify(overrides.disabledModels)}`,
-  );
-
-  // Removing the bound secondary account via remove-provider makes subscriptionSessionId fail closed (null).
-  await controller.invoke('host', {
-    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
-    args: [{ action: 'remove-provider', providerId: splitProviderId }],
-  });
+  // Removing the bound secondary account from the pool makes subscriptionSessionId fail closed (null).
+  await updatePool('openai', pool => ({
+    ...pool,
+    accounts: pool.accounts.filter(a => a.id !== secondaryId),
+  }));
   const removedSessionScoped = await controller.invoke('host', {
     channel: MAKER_INVOKE.USAGE_ACCOUNT,
     args: ['codex', 'openai', { subscriptionSessionId: 'sdk-secondary-1' }],
