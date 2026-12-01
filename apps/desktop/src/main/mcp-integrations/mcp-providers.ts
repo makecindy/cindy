@@ -1255,7 +1255,20 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           }
           return wrap((service, p: typeof params) => service.moveSessionQueuedMessage(p))({ ...params, targetSessionId: target.sessionId });
         },
-        holdQueuedMessage: wrap((service, params) => service.holdSessionQueuedMessage(params)),
+        holdQueuedMessage: async (params) => {
+          const target = splitControlTarget(params.targetSessionId);
+          if (!target.ok) return { ok: false as const, errorCode: 'INVALID_ARGS' as const, message: target.message };
+          if (target.remote) {
+            return runRemoteControl(params.callerSessionId, (remote) =>
+              remote.holdQueuedMessage({
+                deviceId: target.deviceId,
+                sessionId: target.sessionId,
+                callerSessionId: params.callerSessionId,
+                queuedMessageId: params.queuedMessageId,
+              }), 'REMOTE_RESULT_UNKNOWN') as ReturnType<NonNullable<XdtHelperMcpDeps['sessionControl']>['holdQueuedMessage']>;
+          }
+          return wrap((service, p: typeof params) => service.holdSessionQueuedMessage(p))({ ...params, targetSessionId: target.sessionId });
+        },
         releaseQueueHold: wrap((service, params) => service.releaseSessionQueueHold(params)),
         steerSession: async (params) => {
           const target = splitControlTarget(params.targetSessionId);

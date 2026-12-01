@@ -25,7 +25,10 @@ import type {
   SessionSteerResult,
   SessionStopResult,
 } from './sessionControlService.js';
-import type { SessionQueueMoveResult, SessionQueueSteerResult } from './sessionQueueControl.js';
+import type {
+  SessionQueueMoveResult,
+  SessionQueueSteerResult,
+} from './sessionQueueControl.js';
 
 /**
  * `maker:session:handoff` 的被控端业务体：同账号另一台电脑上的任务，把一条消息发给
@@ -146,6 +149,13 @@ export interface SessionHandoffControlDeps {
     remotePluginCaller?: SessionControlRemotePluginCaller;
     beforeMutation?: () => Promise<void>;
   }): Promise<SessionQueueMoveResult | { ok: false; errorCode: 'NOT_FOUND'; message: string } | SessionHandoffHostFailure>;
+  holdQueuedMessage(params: {
+    callerSessionId?: string;
+    targetSessionId: string;
+    queuedMessageId: string;
+    remotePluginCaller?: SessionControlRemotePluginCaller;
+    beforeMutation?: () => Promise<void>;
+  }): Promise<SessionQueuedMessageControlResult | SessionHandoffHostFailure>;
   isSelfDeviceId?(deviceId: string): boolean;
 }
 
@@ -160,6 +170,7 @@ const SESSION_CONTROL_ACTIONS = new Set([
   'queue-cancel',
   'queue-steer',
   'queue-move',
+  'queue-hold',
 ]);
 
 const EFFORT_VALUES = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
@@ -468,7 +479,7 @@ async function handleRemoteSessionControlAction(
     }
   }
 
-  if (action === 'queue-cancel' || action === 'queue-steer' || action === 'queue-move') {
+  if (action === 'queue-cancel' || action === 'queue-steer' || action === 'queue-move' || action === 'queue-hold') {
     const queuedMessageId = boundedString(request.queuedMessageId, 'queuedMessageId', 256);
     const parsed = parseHandoffSender(request.sender, false);
     const remotePluginCaller: SessionControlRemotePluginCaller | undefined = parsed.plugin
@@ -487,6 +498,9 @@ async function handleRemoteSessionControlAction(
       }
       if (action === 'queue-steer') {
         return await control.steerQueuedMessage({ callerSessionId, targetSessionId, queuedMessageId, remotePluginCaller, beforeMutation });
+      }
+      if (action === 'queue-hold') {
+        return await control.holdQueuedMessage({ callerSessionId, targetSessionId, queuedMessageId, remotePluginCaller, beforeMutation });
       }
       const position = request.position;
       if (typeof position !== 'number' || !Number.isInteger(position) || position < 0) {

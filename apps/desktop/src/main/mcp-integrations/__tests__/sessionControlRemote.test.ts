@@ -135,8 +135,13 @@ function createRoundTripFixture() {
       return queue.length !== before;
     },
     steerStoredQueuedMessage: vi.fn(async () => ({ kind: 'steered' as const })),
-    holdQueuedMessage: vi.fn(),
-    releaseQueueHold: vi.fn(),
+    holdQueuedMessage: vi.fn((_sessionId, clientId) => {
+      const item = queue.find((candidate) => candidate.clientId === clientId);
+      if (item) item.held = true;
+    }),
+    releaseQueueHold: vi.fn((_sessionId) => {
+      for (const item of queue) delete item.held;
+    }),
     moveQueuedMessage: (_sessionId, clientId, position) => {
       const idx = queue.findIndex((item) => item.clientId === clientId);
       if (idx < 0) return null;
@@ -174,6 +179,7 @@ function createRoundTripFixture() {
     cancelQueuedMessage: (params) => controlService.cancelQueuedMessage(params),
     steerQueuedMessage: (params) => controlService.steerQueuedMessage(params),
     moveQueuedMessage: (params) => controlService.moveQueuedMessage(params),
+    holdQueuedMessage: (params) => controlService.holdQueuedMessage(params),
   };
 
   registerSessionHandoffHandlers(
@@ -205,6 +211,7 @@ function createRoundTripFixture() {
     setQueue: (items: AgentInputQueuedMessage[]) => { queue = items; },
     getQueue: () => queue,
     getSteeredItem: () => steeredItem,
+    releaseHold: () => serviceDeps.releaseQueueHold('studio-task'),
   };
 }
 
@@ -277,6 +284,14 @@ describe('createRemoteSessionControl', () => {
         deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1',
         queuedMessageId: 'q-1', position: 0,
       })).toEqual({ ok: true, queuedMessageId: 'q-1', position: 0 });
+      // 停点走同一条跨机控制通道：挂上后目标端回读 held
+      expect(await f.remote.holdQueuedMessage({
+        deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1', queuedMessageId: 'q-1',
+      })).toEqual({ ok: true, queuedMessageId: 'q-1' });
+      expect(f.getQueue()[0]!.held).toBe(true);
+      // 解除只在目标端本人队列上成立，跨机通道不提供（否则 caller 恒不匹配）
+      f.releaseHold();
+      expect(f.getQueue()[0]!.held).toBeUndefined();
       expect(await f.remote.steerQueuedMessage({
         deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1', queuedMessageId: 'q-1',
       })).toEqual({ ok: true, queuedMessageId: 'q-1', delivery: 'steered' });

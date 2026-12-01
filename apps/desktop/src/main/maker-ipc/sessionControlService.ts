@@ -389,7 +389,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
 
     /** 把队列停点移到这条消息上；权限口径与插话/排序一致。 */
     async holdQueuedMessage(params: {
-      callerSessionId: string;
+      callerSessionId?: string;
       targetSessionId: string;
       queuedMessageId: string;
       beforeMutation?: () => Promise<void>;
@@ -407,7 +407,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
 
     /** 解掉目标队列的停点；只能解自己的队列。 */
     async releaseQueueHold(params: {
-      callerSessionId: string;
+      callerSessionId?: string;
       targetSessionId: string;
       beforeMutation?: () => Promise<void>;
     }): Promise<SessionQueueHoldReleaseResult | Failure<'NOT_FOUND' | 'NOT_AUTHORIZED'>> {
