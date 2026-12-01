@@ -15089,7 +15089,9 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
   // - 生产入口与可观察结果：DeviceLinkClient.invoke -> RemoteListingReadCoalescer。
   //   并发的 maker:get-capabilities / maker:provider:list（模拟多窗口并发读取）按 (dst, channel, args)
   //   合并为单次线上调用并向各等待者返回独立克隆副本；不同 args、noResultCache 显式实时探测与
-  //   provider-share scoped peer 严格隔离；在途收到 maker:provider:changed 推送后新读取开新单飞不复用旧航班。
+  //   provider-share scoped peer 严格隔离；在途收到全部 4 类目录失效推送（maker:provider:changed /
+  //   maker:agents:changed / provider-group:changed / maker:model-catalog:changed）后新读取开新单飞
+  //   不复用旧航班，而无关推送（local-db:sessions:changed）不打断合并。
   // - Bug／规则依据：2026-11-30 供应商组多窗口同机并发重复发送 maker:get-capabilities / maker:provider:list；
   //   CONTROLLER_COALESCIBLE_LISTING_CHANNELS 此前遗漏这两个通道。
   // - 现有覆盖缺口：此前仅覆盖 local-db:sessions:list，未覆盖 maker:get-capabilities / maker:provider:list
@@ -15161,6 +15163,40 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       expect(resProv1.ok && resProv4.ok && resProv1.result !== resProv4.result).toBe(true);
       expect(resProvLive).toEqual({ ok: true, result: { providers: [{ id: 'live' }] } });
       expect(resProvAfter).toEqual({ ok: true, result: { providers: [{ id: 'v2' }] } });
+
+      // 2b) All remaining catalog invalidation push channels (provider-group:changed,
+      //     maker:model-catalog:changed, maker:agents:changed) must also advance catalogEpoch
+      //     so post-push reads open fresh flights instead of joining pre-push ones,
+      //     while unrelated pushes (local-db:sessions:changed) keep coalescing intact.
+      for (const [idx, pushChannel] of (['provider-group:changed', 'maker:model-catalog:changed', 'maker:agents:changed'] as const).entries()) {
+        const beforeCount = pendingHostReplies.length;
+        const preFlight = controller.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 5_000);
+        await pump();
+        expect(pendingHostReplies).toHaveLength(beforeCount + 1);
+
+        // Unrelated push does not bump catalogEpoch -> joins preFlight.
+        host.sendPush('ios', 'local-db:sessions:changed', {});
+        await pump();
+        const sameEpochJoin = controller.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 5_000);
+        await pump();
+        expect(pendingHostReplies).toHaveLength(beforeCount + 1);
+
+        // Catalog invalidation push bumps catalogEpoch -> opens a fresh flight.
+        host.sendPush('ios', pushChannel, {});
+        await pump();
+        const postPushFlight = controller.invoke('desktop', { channel: 'maker:provider:list', args: [] }, 5_000);
+        await pump();
+        expect(pendingHostReplies).toHaveLength(beforeCount + 2);
+
+        const oldWire = pendingHostReplies[beforeCount]!;
+        const freshWire = pendingHostReplies[beforeCount + 1]!;
+        host.sendInvokeResult(oldWire.src, oldWire.id, { ok: true, result: { rev: `old-${idx}` } });
+        host.sendInvokeResult(freshWire.src, freshWire.id, { ok: true, result: { rev: `fresh-${idx}` } });
+        await pump();
+        expect(await preFlight).toEqual({ ok: true, result: { rev: `old-${idx}` } });
+        expect(await sameEpochJoin).toEqual({ ok: true, result: { rev: `old-${idx}` } });
+        expect(await postPushFlight).toEqual({ ok: true, result: { rev: `fresh-${idx}` } });
+      }
 
       // 3) Scoped peers (provider-share) never enter RemoteListingReadCoalescer.
       const coalescer = new RemoteListingReadCoalescer(() => 0);

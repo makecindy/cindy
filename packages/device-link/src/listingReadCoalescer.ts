@@ -10,12 +10,9 @@ import {
   type InvokePayload,
   type InvokeResultPayload,
 } from './protocol.js';
+import { CATALOG_SOURCE_PUSH_CHANNELS } from './metadataContinuity.js';
 
 const MAX_FLIGHT_SLOTS = 256;
-const CATALOG_SOURCE_PUSH_CHANNELS: ReadonlySet<string> = new Set([
-  'maker:provider:changed',
-  'maker:agents:changed',
-]);
 const CATALOG_LISTING_CHANNELS: ReadonlySet<string> = new Set([
   'maker:provider:list',
   'maker:get-capabilities',
@@ -153,7 +150,8 @@ export interface ListingCoalesceExecutionContext {
  * `maker:provider:list`, `maker:schedule:list-sidebar-index-runs`).
  *
  * - Isolation: keyed by `(scopeKey, dst, rerouteMode, catalogEpoch, normalizedArgsKey, priority)`.
- *   When a peer pushes `maker:provider:changed` or `maker:agents:changed` while a
+ *   When a peer pushes any channel in `CATALOG_SOURCE_PUSH_CHANNELS` (`maker:provider:changed`,
+ *   `maker:agents:changed`, `maker:model-catalog:changed`, `provider-group:changed`) while a
  *   catalog/capability flight is in progress, `onSourcePush` advances `catalogEpoch`
  *   so new post-change reads start a fresh flight instead of joining the pre-change read.
  * - Pre-send reroute & error isolation: only the underlying sender emits
