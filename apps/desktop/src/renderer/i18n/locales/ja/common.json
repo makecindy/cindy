@@ -12911,6 +12911,8 @@
         "inviteLink": "招待リンク",
         "pasteLink": "招待リンクを貼り付け…",
         "invitedBy": "{{name}} からの招待",
+        "publicGroup": "公開グループ：このリンクを知っていれば誰でも参加できます",
+        "publicAddressHint": "このグループの公開リンクです。メンバー全員が同じリンクを共有します。",
         "copyLink": "招待リンクをコピー",
         "copied": "招待リンクをコピーしました",
         "createLink": "招待リンクを作成",

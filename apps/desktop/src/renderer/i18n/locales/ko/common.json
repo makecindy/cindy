@@ -12911,6 +12911,8 @@
         "inviteLink": "초대 링크",
         "pasteLink": "초대 링크 붙여 넣기…",
         "invitedBy": "{{name}}님의 초대",
+        "publicGroup": "공개 그룹: 이 링크가 있으면 누구나 참여할 수 있습니다",
+        "publicAddressHint": "이 그룹의 공개 링크입니다. 모든 멤버가 같은 링크를 공유합니다.",
         "copyLink": "초대 링크 복사",
         "copied": "초대 링크를 복사했습니다",
         "createLink": "초대 링크 만들기",

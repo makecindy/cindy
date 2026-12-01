@@ -12961,6 +12961,8 @@
         "inviteLink": "Invitation link",
         "pasteLink": "Paste invitation link…",
         "invitedBy": "Invited by {{name}}",
+        "publicGroup": "Public group: anyone with this link can join",
+        "publicAddressHint": "This is the group's public link. Every member shares the same one.",
         "copyLink": "Copy invitation link",
         "copied": "Invitation link copied",
         "createLink": "Create invitation link",
