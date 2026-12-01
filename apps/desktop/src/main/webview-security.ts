@@ -39,10 +39,12 @@ import { installedGhostStoragePart } from '../shared/pluginIdentity';
 import { getActiveAppSession, type AppSessionMode } from './appSessionState.js';
 import {
   matchesElectronInput,
+  voiceInputShortcutToAppShortcutCombo,
   type AppShortcutCombo,
   type AppShortcutId,
 } from '../shared/appShortcuts';
 import { getAppShortcutStore } from './app-shortcuts/index.js';
+import { voiceInputDataStore } from './voice-input/VoiceInputDataStore.js';
 import {
   handleGhostExternalLinkNavigation,
   handleGhostPreviewNavigation,
@@ -861,10 +863,10 @@ export function installBrowserGuestHandlers(
   // ordinary webviews and adopted popup WebContents.
   guestContents.on('before-input-event', (event, input) => {
     if (!isGuestShortcutKeyDownType(input.type)) return;
-    const store = getAppShortcutStore();
-    const action = resolveGuestShortcutAction(input, (id) =>
-      store.getEffectiveCombos(id),
-    );
+    const voiceShortcut = voiceInputDataStore.getLoadedShortcut();
+    const voiceCombo = voiceShortcut && voiceInputShortcutToAppShortcutCombo(voiceShortcut);
+    const bindings = getAppShortcutStore().getEffectiveMap(voiceCombo ? [voiceCombo] : []);
+    const action = resolveGuestShortcutAction(input, (id) => bindings.get(id) ?? []);
     if (!action) return;
     event.preventDefault();
     let target: WebContents | null = null;

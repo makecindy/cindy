@@ -15,6 +15,8 @@
  * 本 registry 随版本演进; getEffectiveAppShortcuts 负责合并。
  */
 
+import type { VoiceInputShortcut } from './voiceInputData';
+
 /** 规范化组合键: code 为 W3C KeyboardEvent.code, key 仅供显示兜底不参与匹配。 */
 export interface AppShortcutCombo {
   code: string;
@@ -1158,6 +1160,21 @@ export function isGlobalAppShortcutComboUsable(
       ? comboValue.ctrl || comboValue.alt || comboValue.shift
       : comboValue.meta || comboValue.alt || comboValue.shift;
   return !(editingModifier && !otherModifiers && GLOBAL_EDITING_CODES.has(comboValue.code));
+}
+
+/** Only keyboard shortcuts without Fn can collide with app shortcut listeners. */
+export function voiceInputShortcutToAppShortcutCombo(
+  shortcut: VoiceInputShortcut,
+): AppShortcutCombo | null {
+  if (shortcut.trigger === 'modifier' || shortcut.modifiers.fn) return null;
+  return {
+    code: shortcut.code,
+    key: shortcut.key,
+    meta: shortcut.modifiers.meta,
+    ctrl: shortcut.modifiers.ctrl,
+    alt: shortcut.modifiers.alt,
+    shift: shortcut.modifiers.shift,
+  };
 }
 
 export function appShortcutCombosEqual(a: AppShortcutCombo, b: AppShortcutCombo): boolean {
