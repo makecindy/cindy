@@ -115,6 +115,7 @@ import { TEAMMATE_COLLECTION_ID } from '@/session/useTeammateRoster';
 import { AccountSwitcherSheet } from '@/session/AccountSwitcherSheet';
 import { HomeChromeFrost } from '@/session/HomeChromeFrost';
 import { HomeGlassMenuPanel, HomeMenuScrim } from '@/session/HomeGlassMenuPanel';
+import { FilterReminderDot } from '@/components/FilterReminderDot';
 import { HomeHeaderGlassButton } from '@/session/HomeHeaderGlassButton';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { sessionPaneLayout } from './sessionPaneLayout';
@@ -145,8 +146,6 @@ import type { NativePullDownAction } from '@/platform/chrome/NativePullDownMenu'
 import {
   activeContentFilterCount,
   DEFAULT_HOME_TASK_INFO_FIELDS,
-  isPluginHarnessKey,
-  sessionHarnessKey,
   type HomeContentFilters,
   type HomePinnedView,
   type HomePinnedSort,
@@ -168,15 +167,15 @@ import { isAccessRevokedError } from '@/device-link/accessRevoked';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import {
-  findPluginEngine,
-  getCachedControlledPluginEngines,
-  getCachedPluginEngines,
+  hasActiveControlledReader,
+  hasActiveDeviceReader,
   isPluginEngineSessionKind,
   prefetchControlledPluginEngineIcons,
   prefetchPluginEngineIcons,
-  usePluginEngineCacheVersion,
+  retainActiveControlledPluginEngineReader,
+  retainActivePluginEngineReader,
+  usePluginEnginesInvalidationSignature,
 } from './pluginEngines';
-import { isProviderShareAgentDeviceId } from './providerShareAgentDevice';
 import {
   discoverRemoteHomeCollections,
   remoteResourceDiscoveryKey,
@@ -886,15 +885,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   taskListModeRef.current = taskListMode;
   const [taskFilters, setTaskFilters] = useRetainedHomeState<Partial<HomeModeDisplayPreferences>>(viewSession, 'taskFilters', {});
   const [inboxFilters, setInboxFilters] = useRetainedHomeState<Partial<HomeModeDisplayPreferences>>(viewSession, 'inboxFilters', {});
-  const { projectFilter, teammateFilter, pluginFilter, vendorFilter, lastActivityFilter, hideAutomations = false,
-    hideTaskCreated = false, viewMode = 'list', taskInfoFields = DEFAULT_HOME_TASK_INFO_FIELDS } =
+  const { projectFilter, teammateFilter, pluginFilter, vendorFilter, lastActivityFilter, hideAutomations = false, hideTaskCreated = false,
+    viewMode = 'list', taskInfoFields = DEFAULT_HOME_TASK_INFO_FIELDS } =
     { ...DEFAULT_HOME_FILTERS, ...(taskListMode === 'inbox' ? inboxFilters : taskFilters) };
-  const {
-    teammatesViewMode,
-    setTeammatesViewMode,
-    showCollapsedTeammateAvatars,
-    setShowCollapsedTeammateAvatars,
-  } = useHomeMode(taskListMode);
+  const { teammatesViewMode, setTeammatesViewMode, showCollapsedTeammateAvatars, setShowCollapsedTeammateAvatars } = useHomeMode(taskListMode);
   const [hostProjectOrders, setHostProjectOrders] = useState<ReadonlyMap<string, SyncedProjectOrderSnapshot>>(() => new Map());
   const reloadHostProjectOrderRef = useRef<(() => Promise<void>) | null>(null);
   const projectOrderFetchFenceRef = useRef(createProjectOrderFetchFence());
@@ -2620,10 +2614,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const pluginIconTargets = useMemo(() => {
     const locals = new Set<string>();
     const remotes = new Map<string, { deviceId: string; agentDeviceId: string }>();
-    const includeInactive = taskListMode === 'inbox' || statusFilter !== 'active';
     for (const session of homeSessions) {
       const deviceId = session.deviceLinkDeviceId;
-      if (deviceId && (includeInactive || session.status === 'active') && isPluginEngineSessionKind(session.agentKind)
+      if (deviceId && session.status === 'active' && isPluginEngineSessionKind(session.agentKind)
         && homeSyncDeviceIdSet.has(deviceId)) {
         if (session.agentDeviceId && session.agentDeviceId !== deviceId) {
           remotes.set(`${deviceId}\n${session.agentDeviceId}`, { deviceId, agentDeviceId: session.agentDeviceId });
@@ -2637,7 +2630,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       remotes: [...remotes.values()].sort((a, b) =>
         a.deviceId.localeCompare(b.deviceId) || a.agentDeviceId.localeCompare(b.agentDeviceId)),
     };
-  }, [homeSessions, homeSyncDeviceIdSet, statusFilter, taskListMode]);
+  }, [homeSessions, homeSyncDeviceIdSet]);
   const stablePluginIconTargets = useStableValue(pluginIconTargets, (before, after) =>
     before.locals.length === after.locals.length
     && before.locals.every((id, index) => id === after.locals[index])
@@ -2645,20 +2638,60 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     && before.remotes.every((item, index) =>
       item.deviceId === after.remotes[index]?.deviceId
       && item.agentDeviceId === after.remotes[index]?.agentDeviceId));
+  const pluginIconRemoteHostIds = useMemo(
+    () => [...new Set(stablePluginIconTargets.remotes.map((target) => target.deviceId))],
+    [stablePluginIconTargets.remotes],
+  );
+  const pluginInvalidationSignature = usePluginEnginesInvalidationSignature(
+    stablePluginIconTargets.locals,
+    pluginIconRemoteHostIds,
+  );
+  const homeIconsVisible = screenFocused && active && homeAppActive && status === 'online';
   useEffect(() => {
-    if (!screenFocused || !active || !homeAppActive || status !== 'online') return;
+    if (!homeIconsVisible) return;
+    const releases = [
+      ...stablePluginIconTargets.locals.map((deviceId) => retainActivePluginEngineReader(deviceId)),
+      ...pluginIconRemoteHostIds.map((hostId) => retainActiveControlledPluginEngineReader(hostId)),
+    ];
+    return () => {
+      for (const release of releases) release();
+    };
+  }, [homeIconsVisible, stablePluginIconTargets.locals, pluginIconRemoteHostIds]);
+  const pluginInvalidationSignatureRef = useRef(pluginInvalidationSignature);
+  pluginInvalidationSignatureRef.current = pluginInvalidationSignature;
+  const lastPluginInvalidationSignatureRef = useRef(pluginInvalidationSignature);
+  const runHomePluginIconPrefetch = useCallback((onlyStale: boolean) => {
     const owner = getMobileAuthOwner();
     let cancelled = false;
     void runHomeDeviceSyncBatch(stablePluginIconTargets.locals, async (deviceId) => {
       if (cancelled || !isMobileAuthOwnerCurrent(owner)) return;
-      await prefetchPluginEngineIcons(deviceId, createMobileMakerTransport({ deviceId, invoke }));
+      await prefetchPluginEngineIcons(deviceId, createMobileMakerTransport({ deviceId, invoke }), {
+        isActive: () => hasActiveDeviceReader(deviceId),
+        onlyStale,
+      });
     });
     void runHomeDeviceSyncBatch(stablePluginIconTargets.remotes, async (target) => {
       if (cancelled || !isMobileAuthOwnerCurrent(owner)) return;
-      await prefetchControlledPluginEngineIcons(target.deviceId, target.agentDeviceId, invoke);
+      await prefetchControlledPluginEngineIcons(target.deviceId, target.agentDeviceId, invoke, {
+        isActive: () => hasActiveControlledReader(target.deviceId),
+        onlyStale,
+      });
     });
     return () => { cancelled = true; };
-  }, [stablePluginIconTargets, screenFocused, active, homeAppActive, status, invoke, accountGeneration, connectionEpoch]);
+  }, [stablePluginIconTargets, invoke]);
+  useEffect(() => {
+    if (!homeIconsVisible) return;
+    lastPluginInvalidationSignatureRef.current = pluginInvalidationSignatureRef.current;
+    return runHomePluginIconPrefetch(false);
+  }, [homeIconsVisible, runHomePluginIconPrefetch, accountGeneration, connectionEpoch]);
+  useEffect(() => {
+    if (!homeIconsVisible) return;
+    if (pluginInvalidationSignature === lastPluginInvalidationSignatureRef.current) return;
+    lastPluginInvalidationSignatureRef.current = pluginInvalidationSignature;
+    // Push-driven invalidations only re-read targets whose generation is actually stale so
+    // unrelated empty/legacy catalogues are not polled on every peer update.
+    return runHomePluginIconPrefetch(true);
+  }, [homeIconsVisible, runHomePluginIconPrefetch, pluginInvalidationSignature]);
   const home = useMemo(
     () => buildMobileHomePresentation({
       projectAliases,
@@ -3511,12 +3544,12 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     pendingDeviceOptionActionRef.current = action;
     setDeviceOptionsTarget(null);
   }, []);
-  const handleChangeTeammatesViewMode = useCallback((mode: HomeTeammatesViewMode) => {
-    void setTeammatesViewMode(mode);
-  }, [setTeammatesViewMode]);
   const handleChangeShowCollapsedTeammateAvatars = useCallback((value: boolean) => {
     void setShowCollapsedTeammateAvatars(value);
   }, [setShowCollapsedTeammateAvatars]);
+  const handleChangeTeammatesViewMode = useCallback((mode: HomeTeammatesViewMode) => {
+    void setTeammatesViewMode(mode);
+  }, [setTeammatesViewMode]);
   const changePinnedView = useCallback((mode: HomePinnedView) => {
     viewPrefsTouchedRef.current = true;
     setPinnedView(mode);
@@ -3885,57 +3918,24 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     projectFilter,
     pluginFilter,
     teammateFilter: effectiveTeammateFilter,
+    showCollapsedTeammateAvatars,
     projectOrder: displayedProjectOrder,
     sortBy,
     statusFilter,
     taskInfoFields,
     vendorFilter,
     viewMode,
-  }), [taskListMode, groupDevice, hasDeviceGroups, hideAutomations, hideTaskCreated, displayedProjectOrder, groupAutomation, groupByProject, groupDialogue, lastActivityFilter, projectFilter, pluginFilter, effectiveTeammateFilter, sortBy, statusFilter, taskInfoFields, vendorFilter, viewMode]);
-  // 2026-11-28 决定显示设置按钮不再带视觉提醒点；无障碍名称仍保留当前归档状态供读屏识别。
+  }), [taskListMode, groupDevice, hasDeviceGroups, hideAutomations, hideTaskCreated, showCollapsedTeammateAvatars, displayedProjectOrder, groupAutomation, groupByProject, groupDialogue, lastActivityFilter, projectFilter, pluginFilter, effectiveTeammateFilter, sortBy, statusFilter, taskInfoFields, vendorFilter, viewMode]);
+  // 在看已归档任务时,顶栏「⋯」带提醒点(iOS 系统顶栏 / 自绘按钮两条路径共用这一个判据),
+  // 同时把状态写进无障碍名称,读屏用户不用打开菜单也知道列表不是平常的进行中任务。
   const archivedReminder = taskListMode === 'tasks' && statusFilter === 'archived';
+  const displayFilterReminder = archivedReminder || (taskListMode === 'inbox' && contentFilterCount > 0);
   const displayA11y = archivedReminder
     ? t('devices.list.a11y.openDisplaySettingsWithStatus', { status: t('devices.list.search.filter.status.archived') })
     : t('devices.list.a11y.openDisplaySettings');
   const pluginSourceOptions = useMemo(() => [...new Map(homeSessions.flatMap(session =>
     session.source === 'plugin-page' && session.pluginSession ? [[session.pluginSession.instanceId, session.pluginSession] as const] : [],
   )).values()], [homeSessions]);
-  const pluginEngineCacheVersion = usePluginEngineCacheVersion();
-  const pluginHarnessOptions = useMemo(() => {
-    void pluginEngineCacheVersion;
-    const fallbackTitle = t('devices.list.menu.filterVendor.acp');
-    const resolved = new Map<string, { title: string; hasName: boolean }>();
-    const visit = (item: RemoteSessionListItem) => {
-      for (const entry of item.automationGroup?.items ?? [item]) {
-        const session = entry.session as RemoteSession;
-        if (!isPluginEngineSessionKind(session.agentKind)) continue;
-        const key = sessionHarnessKey(session);
-        if (!key || !isPluginHarnessKey(key)) continue;
-        const deviceId = session.deviceLinkDeviceId;
-        const agentDeviceId = session.agentDeviceId;
-        const engine = agentDeviceId && deviceId && agentDeviceId !== deviceId
-          ? (findPluginEngine(getCachedControlledPluginEngines(deviceId, agentDeviceId), session.providerId, agentDeviceId)
-            ?? (!isProviderShareAgentDeviceId(agentDeviceId)
-              ? findPluginEngine(getCachedPluginEngines(agentDeviceId), session.providerId)
-              : null))
-          : findPluginEngine(getCachedPluginEngines(deviceId), session.providerId);
-        const existing = resolved.get(key);
-        if (engine?.name) {
-          resolved.set(key, { title: engine.name, hasName: true });
-        } else if (!existing) {
-          resolved.set(key, { title: fallbackTitle, hasName: false });
-        }
-      }
-    };
-    for (const project of projectFilterUniverse.projects) {
-      for (const item of project.sessions) visit(item);
-    }
-    for (const item of projectFilterUniverse.chats) visit(item);
-    for (const item of projectFilterUniverse.pinned) visit(item);
-    return [...resolved.entries()]
-      .map(([key, info]) => ({ key, title: info.title }))
-      .sort((a, b) => a.title.localeCompare(b.title) || a.key.localeCompare(b.key));
-  }, [pluginEngineCacheVersion, projectFilterUniverse.chats, projectFilterUniverse.pinned, projectFilterUniverse.projects, t]);
   const homeDisplayPullDownActions = useMemo(
     () => buildHomeDisplayPullDownActions({
       // 与项目候选的 sessionCount 同口径:自动化组行按组内运行数计。
@@ -3949,11 +3949,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       })),
       teammates: teammateOptions,
       plugins: pluginSourceOptions,
-      pluginHarnesses: pluginHarnessOptions,
       state: displayMenuState,
       t,
     }),
-    [displayMenuState, teammateOptions, pluginSourceOptions, pluginHarnessOptions, projectFilterUniverse.chats, projectFilterUniverse.projects, selectedDeviceId, t],
+    [displayMenuState, teammateOptions, pluginSourceOptions, projectFilterUniverse.chats, projectFilterUniverse.projects, selectedDeviceId, t],
   );
   const handleDisplayAction = useCallback((id: string) => {
     const patch = homeDisplayActionPatch(id, displayMenuState);
@@ -4351,7 +4350,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           syncing={quietSyncing}
           displayA11y={displayA11y}
           displayActions={stableDisplayActions}
-          displayBadge={false}
+          displayBadge={displayFilterReminder}
           menuA11y={t('devices.list.a11y.openMenu')}
           onDisplayAction={stableDisplayAction}
           onOpenDeviceMenu={openDeviceMenu}
@@ -4442,7 +4441,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             ) : null}
             {/* 侧栏本地菜单完整保留分组和多层筛选;系统顶栏继续使用自己的原生菜单。 */}
             <HomeDisplayMenu actions={stableDisplayActions} onAction={stableDisplayAction} accessibilityLabel={displayA11y}>
-              <Ellipsis color={colors.textPrimary} size={iconSize.action} strokeWidth={iconStroke.regular} />
+              <View>
+                <Ellipsis color={colors.textPrimary} size={iconSize.action} strokeWidth={iconStroke.regular} />
+                {/* 在看已归档任务时标一个点,提醒列表不是平常的进行中任务。 */}
+                {displayFilterReminder ? <FilterReminderDot offset={styles.displayFilterDotOffset} testID="home.displayFilterDot" /> : null}
+              </View>
             </HomeDisplayMenu>
           </View>
         )}
@@ -4576,6 +4579,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         onOpenAccounts={() => {
           pendingMenuActionRef.current = () => setAccountSwitcherOpen(true);
           setChromeMenuOpen(false);
+        }}
+        onOpenAutomations={() => {
+          pendingMenuActionRef.current = null;
+          setChromeMenuOpen(false);
+          guardedPush('/automations');
         }}
         onOpenPlugins={() => {
           pendingMenuActionRef.current = null;
@@ -6536,6 +6544,7 @@ const makeStyles = (colors: ThemeColors, listSurface: string = colors.surface) =
   headerActionsWide: {
     width: navigationChrome.target * 2 + spacing.xs,
   },
+  displayFilterDotOffset: { top: -1, right: -2 },
   // 菜单外层替标题占住顶栏中间的剩余宽度,长设备名在这里截断而不是挤开右侧按钮。
   headerTitleSlot: {
     flex: 1,

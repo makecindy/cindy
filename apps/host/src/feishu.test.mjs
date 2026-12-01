@@ -60,11 +60,12 @@ test('Feishu CLI stores owner secrets, survives restart, and removes both brands
           status = { kind: 'idle' };
           return { verdict: 'error' };
         },
-        async saveCredentials({ appId, appSecret: secret, service }) {
+        async saveCredentials({ appId, appSecret: secret, service, ownerOpenId }) {
           host.createLogger('feishu-sdk').error(`Rejected secret: ${secret}`);
           assert.equal(host.secrets.write('feishu_bot_app_id', appId), true);
           assert.equal(host.secrets.write('feishu_bot_app_secret', secret), true);
           assert.equal(host.secrets.write('feishu_bot_service', service), true);
+          if (ownerOpenId) assert.equal(host.secrets.write('feishu_bot_owner_open_id', ownerOpenId), true);
           connected++;
           status = { kind: 'connected' };
           return { verdict: 'connected' };
@@ -102,8 +103,8 @@ test('Feishu CLI stores owner secrets, survives restart, and removes both brands
 
   runtime.start();
   assert.deepEqual(await cli(['list']), { status: { kind: 'idle' }, appId: null, service: 'feishu', ownerConfigured: false });
-  await assert.rejects(() => runFeishuCommand(profile, ['connect', 'feishu', 'cli_app'], { isTTY: true }), /hidden stdin/);
-  await assert.rejects(() => cli(['connect', 'feishu', 'cli_app'], 'bad\u0000secret'), /Invalid Feishu app secret/);
+  await assert.rejects(() => runFeishuCommand(profile, ['connect', 'feishu', 'cli_0000000000000001'], { isTTY: true }), /hidden stdin/);
+  await assert.rejects(() => cli(['connect', 'feishu', 'cli_0000000000000001'], 'bad\u0000secret'), /Invalid Feishu app secret/);
   const wrongInstance = await fetch(`${address}/control/feishu`, { method: 'POST', headers: {
     authorization: 'Bearer synthetic-local-bearer', 'x-cindy-host-instance': 'wrong', 'content-type': 'application/json',
   }, body: JSON.stringify({ action: 'list' }) });
@@ -114,19 +115,20 @@ test('Feishu CLI stores owner secrets, survives restart, and removes both brands
   }, body: JSON.stringify({ action: 'list' }) });
   assert.equal(browser.status, 403);
 
-  const cnLinked = await cli(['connect', 'feishu', 'cli_cn_app'], appSecret);
-  assert.equal(cnLinked.appId, 'cli_cn_app');
+  const cnLinked = await cli(['connect', 'feishu', 'cli_0000000000000002'], appSecret);
+  assert.equal(cnLinked.appId, 'cli_0000000000000002');
   assert.equal(cnLinked.service, 'feishu');
   noCanary(cnLinked);
-  const linked = await cli(['connect', 'lark', 'cli_app'], appSecret);
-  assert.equal(linked.appId, 'cli_app');
+  const linked = await cli(['connect', 'lark', 'cli_0000000000000001', '--owner-open-id', 'ou_test_owner'], appSecret);
+  assert.equal(linked.appId, 'cli_0000000000000001');
   assert.equal(linked.service, 'lark');
+  assert.equal((await cli(['list'])).ownerConfigured, true);
   noCanary(linked);
   const secretFiles = await fs.readdir(path.join(profile, 'safe-storage'));
   const secretFile = secretFiles.find(name => name.includes('feishu_bot_app_secret'));
   assert.ok(secretFile);
   assert.equal((await fs.readFile(path.join(profile, 'safe-storage', secretFile), 'utf8')).includes(appSecret), false);
-  assert.deepEqual(await runtime.listAdoptable(), { bots: [{ channel: 'feishu', identity: 'cli_app', service: 'lark' }] });
+  assert.deepEqual(await runtime.listAdoptable(), { bots: [{ channel: 'feishu', identity: 'cli_0000000000000001', service: 'lark' }] });
 
   await runtime.close();
   runtime = buildRuntime();
