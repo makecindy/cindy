@@ -5,6 +5,7 @@
  */
 import { deviceDisplayName, type DeviceNameSource } from './deviceList.js';
 import { RichAnswerStream, splitRichAnswer, richMarkdown, richString, richLabel, richResolvedValues, richChart, richOptions, richCalculationUnavailable } from './richAnswer.js';
+import { botGroupMentionRanges } from './botGroupMentions.js';
 import { readBotGroupProcessCard } from './botGroupProcess.js';
 import { readBotGroupQuoteCard } from './botGroupQuote.js';
 import { readBotGroupLiveTaskCard, readBotGroupTaskCard } from './botGroupTask.js';
@@ -106,8 +107,10 @@ const positiveTime = (value: unknown): number =>
 
 /** Extract the viewer's own latest @mention timestamp per target from loaded messages. */
 export function extractOwnRecentBotGroupMentions(
-  messages: readonly Pick<BotGroupMessageView, 'isSelf' | 'authorKind' | 'mentions' | 'createdAt' | 'deleted' | 'kind' | 'threadShare'>[],
+  messages: readonly Pick<BotGroupMessageView, 'isSelf' | 'authorKind' | 'mentions' | 'createdAt' | 'deleted' | 'kind' | 'threadShare' | 'threadRootId' | 'quote' | 'content'>[],
+  members: readonly BotGroupMemberView[],
 ): Record<string, number> {
+  const membersById = new Map(members.map(member => [member.botId, member]));
   const recent: Record<string, number> = {};
   for (const message of messages) {
     if (message.deleted || message.threadShare || message.kind === 'notice' || message.kind === 'round-end') continue;
@@ -116,7 +119,17 @@ export function extractOwnRecentBotGroupMentions(
     // A timeline broadcast carries its expanded recipients. Explicit picks on that send
     // are already known to the sending client and recorded there.
     if (!at || message.mentions?.all || message.mentions?.allBots || !message.mentions?.botIds?.length) continue;
+    // A thread or quote can route to its author automatically. Match each delivered ID
+    // against the actual reply text using the same token boundaries as the composer.
+    const mayHaveImplicitRecipients = message.threadRootId || message.quote;
+    if (mayHaveImplicitRecipients && !message.content.includes('@')) continue;
     for (const botId of message.mentions.botIds) {
+      if (mayHaveImplicitRecipients) {
+        const member = membersById.get(botId);
+        if (!member || ![member.name, member.nickname, member.displayName].some(
+          label => label && botGroupMentionRanges(message.content, label).length > 0,
+        )) continue;
+      }
       if (botId && at > (recent[botId] ?? 0)) recent[botId] = at;
     }
   }

@@ -326,7 +326,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     return { ...value, round: { ...value.round, speakers } };
   }, [chat.state, threadRootId]);
   const recentMentionedAt = useMemo(
-    () => (group ? extractOwnRecentBotGroupMentions(group.messages) : null),
+    () => (group ? extractOwnRecentBotGroupMentions(group.messages, group.members) : null),
     [group],
   );
   const mask = useGroupPersonalMask(groupId, deviceId, !!group?.serverBacked && group.conversationKind !== 'direct' && (!deviceId || group.supportsPersonalMask === true), chat.act, group);

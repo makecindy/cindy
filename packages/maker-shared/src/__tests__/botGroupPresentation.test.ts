@@ -867,6 +867,21 @@ describe('group @ mention candidate sorting and recency', () => {
     expect(sortBotGroupMentionCandidates(localBots, { xiaoman: 100 }).map(member => member.botId)).toEqual(['xiaoman', 'mimi', 'abu']);
   });
 
+  // §9 (unit): a reply may be delivered to the root author even with no explicit mention.
+  it('counts only named recipients of thread replies when seeding the recent picker', () => {
+    const members = [mk({ botId: 'author', name: 'Atlas' }), mk({ botId: 'buddy', name: 'Mimi', nickname: '小米' })];
+    const reply = (content: string, createdAt: number, ...botIds: string[]) => ({
+      kind: 'message' as const, authorKind: 'user' as const, isSelf: true, threadRootId: 'root',
+      content, createdAt, mentions: { all: false, botIds },
+    });
+    expect(extractOwnRecentBotGroupMentions([
+      reply('@Atlas 谢谢', 1, 'author'), reply('收到', 2, 'author'),
+      reply('a@Atlas.com @AtlasX', 3, 'author'), reply('@小米 看一下', 4, 'buddy'),
+      { ...reply('@小米 好', 5, 'author', 'buddy'), threadRootId: null, quote: { messageId: 'quoted',
+        authorName: 'Atlas', authorKind: 'bot', excerpt: '@Atlas 原文', attachmentCount: 0, attachmentName: null, sequence: 1 } },
+    ], members)).toEqual({ author: 1, buddy: 5 });
+  });
+
   it('extracts own recent mentions from loaded messages and bounds persisted recency records', () => {
     const messages = [
       { isSelf: false, authorKind: 'user' as const, kind: 'message' as const, createdAt: 900, mentions: { all: false, botIds: ['other-only'] } },
@@ -881,7 +896,7 @@ describe('group @ mention candidate sorting and recency', () => {
           authorKind: 'user' as const, authorBotId: null, authorName: '', content: '', attachments: [], createdAt: null, edited: false } },
       { isSelf: undefined, authorKind: 'user' as const, kind: 'message' as const, createdAt: 400, mentions: { all: false, botIds: ['local-bot'] } },
     ];
-    expect(extractOwnRecentBotGroupMentions(messages)).toEqual({ a: 300, b: 500, 'local-bot': 400 });
+    expect(extractOwnRecentBotGroupMentions(messages.map(message => ({ content: '', ...message })), [])).toEqual({ a: 300, b: 500, 'local-bot': 400 });
     expect(mergeBotGroupMentionRecency({ a: 100, bad: NaN, zero: 0 }, { a: 250, c: 50 })).toEqual({ a: 250, c: 50 });
     expect(recordBotGroupMentionRecency({ a: 100, b: 200, c: 300 }, ['d', 'a'], 400, 3)).toEqual({ a: 400, d: 400, c: 300 });
   });

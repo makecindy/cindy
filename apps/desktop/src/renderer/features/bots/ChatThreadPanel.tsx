@@ -242,8 +242,8 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
   const [executionFailures, setExecutionFailures] = useState<BotGroupExecutionFailureView[]>(initial?.executionFailures ?? []);
   const [replies, setReplies] = useState<BotGroupMessageView[]>(initial?.replies ?? []);
   const recentMentionedAt = useMemo(
-    () => extractOwnRecentBotGroupMentions([...group.messages, ...replies]),
-    [group.messages, replies],
+    () => extractOwnRecentBotGroupMentions([...group.messages, ...replies], group.members),
+    [group.messages, group.members, replies],
   );
   const [{ hasMore, pageBefore }, setPaging] = useState({ hasMore: initial?.hasMore ?? false, pageBefore: initial?.pageBefore });
   const [error, setError] = useState('');

@@ -754,8 +754,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     [state],
   );
   const recentMentionedAt = useMemo(
-    () => extractOwnRecentBotGroupMentions(realMessages),
-    [realMessages],
+    () => extractOwnRecentBotGroupMentions(realMessages, members),
+    [realMessages, members],
   );
   /** Thread replies already in the loaded main chat, with the share to reveal. */
   const sharedReplies = useMemo(() => {
