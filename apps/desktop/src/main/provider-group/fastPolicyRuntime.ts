@@ -9,6 +9,7 @@ import { activeOwnerScopeKey } from '../appSessionState.js';
 import { readProviderGroup, listProviderGroups } from './store.js';
 import { groupFastPolicyStore } from './fastPolicyStore.js';
 import { checkProviderShareDelegation } from '../device-link/providerShareApi.js';
+import { providerShareDelegationErrorKind } from '../device-link/providerShareDelegationChecks.js';
 import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
 
 const eligible = (group: string) =>
@@ -66,6 +67,13 @@ async function send(
   assertCurrent: () => void,
   bestEffort = false,
 ): Promise<boolean> {
+  const throwTerminal = (error: unknown) => {
+    switch (providerShareDelegationErrorKind(error)) {
+      case 'denied': throw new Error('[REMOTE_AGENT_ACCESS_DENIED] Subscription Fast policy request denied');
+      case 'invalid': throw new Error('[REMOTE_AGENT_INVALID] Invalid Subscription Fast policy request');
+      case 'rate': throw new Error('[REMOTE_AGENT_RATE_LIMITED] Subscription Fast policy rate limited');
+    }
+  };
   assertCurrent();
   const invoke = async (request: Record<string, unknown>) => {
     try {
@@ -74,15 +82,7 @@ async function send(
       // Transport failures can reject instead of returning an IPC error. Keep
       // them retryable without disguising an owner change or rate limit as a link failure.
       assertCurrent();
-      const message = error instanceof Error ? error.message : String(error);
-      const record = error && typeof error === 'object'
-        ? error as { code?: unknown; status?: unknown; statusCode?: unknown }
-        : null;
-      if (record?.status === 429 || record?.statusCode === 429
-        || record?.code === 'RATE_LIMITED' || record?.code === 'BACKPRESSURE'
-        || /\[(?:REMOTE_AGENT_RATE_LIMITED|RATE_LIMITED|BACKPRESSURE)\]/.test(message)) {
-        throw new Error('[REMOTE_AGENT_RATE_LIMITED] Subscription Fast policy rate limited');
-      }
+      throwTerminal(error);
       throw new Error(
         '[REMOTE_AGENT_UNAVAILABLE] Subscription Fast policy executor is unreachable',
       );
@@ -91,6 +91,7 @@ async function send(
   const caps = await invoke({ op: 'caps' });
   assertCurrent();
   if (!caps.ok) {
+    throwTerminal(caps.error);
     throw new Error('[REMOTE_AGENT_UNAVAILABLE] Subscription Fast policy executor is unreachable');
   }
   if (!parseRemoteAgentCaps(caps.result).subscriptionFastPolicy) {
@@ -104,6 +105,7 @@ async function send(
   try { result = await invoke({ op: 'fast-policy', ...command }); }
   catch (error) {
     assertCurrent();
+    throwTerminal(error);
     if (bestEffort && parseRemoteAgentCaps(caps.result).subscriptionFastPolicyCache) return false;
     throw error;
   }
@@ -116,11 +118,8 @@ async function send(
     ack.revision !== command.revision ||
     ack.allowFast !== command.allowFast
   ) {
+    if (!result.ok) throwTerminal(result.error);
     if (bestEffort && parseRemoteAgentCaps(caps.result).subscriptionFastPolicyCache) return false;
-    const remoteMessage = !result.ok ? result.error?.message ?? '' : '';
-    if (/\[(?:REMOTE_AGENT_RATE_LIMITED|RATE_LIMITED|BACKPRESSURE)\]/.test(remoteMessage)) {
-      throw new Error('[REMOTE_AGENT_RATE_LIMITED] Subscription Fast policy rate limited');
-    }
     throw new Error('[REMOTE_AGENT_UNAVAILABLE] Subscription Fast policy has not been confirmed');
   }
   return true;

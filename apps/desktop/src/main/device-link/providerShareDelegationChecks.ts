@@ -7,6 +7,28 @@ export interface DelegationCheckResult {
 }
 interface Scope { key: string; isCurrent(): boolean }
 
+/** A late directory entry or a different executor cannot undo an authority's
+ * refusal. Share the bounded classification at local recovery and wire exit. */
+export function providerShareDelegationErrorKind(error: unknown): 'denied' | 'invalid' | 'rate' | 'transient' | 'unknown' {
+  const row = error && typeof error === 'object'
+    ? error as { code?: unknown; statusCode?: unknown; status?: unknown; message?: unknown } : {};
+  const message = typeof error === 'string' ? error : row.message;
+  const code = typeof row.code === 'string' && row.code !== 'IPC_ERROR' ? row.code
+    : typeof message === 'string' ? /^\[([A-Z][A-Z_]+)\]/.exec(message)?.[1] : undefined;
+  const status = typeof row.statusCode === 'number' ? row.statusCode : row.status;
+  if (['PERMISSION_DENIED', 'ACCESS_REVOKED', 'UNAUTHORIZED', 'UNAUTHENTICATED', 'FORBIDDEN',
+    'NOT_FOUND', 'REMOTE_DISABLED', 'REMOTE_AGENT_ACCOUNT_CHANGED', 'REMOTE_AGENT_ACCESS_DENIED'].includes(code ?? '')
+    || status === 401 || status === 403 || status === 404) return 'denied';
+  if (['INVALID_PARAMS', 'BAD_REQUEST', 'REMOTE_AGENT_INVALID'].includes(code ?? '')
+    || status === 400 || status === 422) return 'invalid';
+  if (status === 429 || ['RATE_LIMITED', 'BACKPRESSURE', 'REMOTE_AGENT_RATE_LIMITED'].includes(code ?? '')) return 'rate';
+  if (typeof status === 'number' && status >= 400 && status < 500 && status !== 408) return 'denied';
+  if (status === 0 || status === 408 || typeof status === 'number' && status >= 500 && status < 600
+    || ['NETWORK_ERROR', 'TIMEOUT', 'INVOKE_TIMEOUT', 'DEVICE_OFFLINE', 'DEVICE_UNRESPONSIVE',
+      'NOT_CONNECTED', 'LINK_NOT_OPEN', 'LINK_CLOSED', 'PEER_RESET'].includes(code ?? '')) return 'transient';
+  return 'unknown';
+}
+
 export class DelegationCheckDeferredError extends Error {
   readonly code = 'RATE_LIMITED';
   readonly statusCode = 429;

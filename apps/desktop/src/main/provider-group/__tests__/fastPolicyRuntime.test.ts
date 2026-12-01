@@ -23,6 +23,7 @@ const state = vi.hoisted(() => ({
   offline: new Set<string>(),
   broken: new Set<string>(),
   beforeCaps: undefined as undefined | (() => Promise<void>),
+  invokeRefusal: undefined as undefined | 'caps' | 'fast-policy',
   calls: [] as Array<{ device: string; command: Record<string, any> }>,
   notify: vi.fn(async () => {}),
   self: 'self',
@@ -214,6 +215,9 @@ vi.mock('../../device-link/index.js', () => ({
   ) => {
     const command = args[0];
     state.calls.push({ device, command });
+    if (state.invokeRefusal && command.op === state.invokeRefusal) {
+      return { ok: false, error: { code: 'IPC_ERROR', message: '[REMOTE_AGENT_ACCESS_DENIED] request denied' } };
+    }
     if (command.action === 'session') {
       await state.beforeAccount?.();
       return { ok: true, result: state.accountView };
@@ -288,6 +292,7 @@ beforeEach(() => {
   state.offline.clear();
   state.broken.clear();
   state.beforeCaps = undefined;
+  state.invokeRefusal = undefined;
   state.accountView = undefined;
   state.beforeAccount = undefined;
   state.switchToken.mockReset().mockImplementation(() => randomUUID());
@@ -1798,6 +1803,37 @@ it('honors disabled autoSwitch and rechecks autoSwitch between fallback attempts
   });
   expect(await allocate('autoswitch-off-2')).toBeNull();
   expect(plannedDevices).toEqual(['one', 'one']);
+});
+
+// Unit / real direct allocator: O must stop after the bounded denial sent by M,
+// even with a healthy second executor. Older tests covered rate limits only.
+it.each(['binding-check', 'caps', 'fast-policy'] as const)(
+  'does not grant another executor after %s reports access denied', async (phase) => {
+  await installDirectHost();
+  const plannedDevices: string[] = [];
+  state.plan.mockImplementation(async ({ exclude }: { exclude?: Set<string> }) => {
+    const candidate = ['one', 'two'].find(device => !exclude?.has(`device:${device}:openai`));
+    if (!candidate) return { kind: 'unavailable' };
+    plannedDevices.push(candidate);
+    return { kind: 'member', agentDeviceId: candidate, providerId: 'openai',
+      memberKey: `device:${candidate}:openai`, sameAccount: true };
+  });
+  if (phase === 'binding-check') {
+    state.check.mockRejectedValueOnce(new Error('[REMOTE_AGENT_ACCESS_DENIED] remote agent request denied'));
+  } else {
+    state.invokeRefusal = phase;
+  }
+  expect(await allocate('owner-denied')).toBeNull();
+  expect(plannedDevices).toEqual(['one']);
+  expect(state.grants).toBe(1);
+});
+
+it('does not suppress an explicit binding denial on a cache-capable executor', async () => {
+  state.supportsFastCache = true;
+  state.invokeRefusal = 'fast-policy';
+  await expect(runtime.bindGroupFastPolicy({ group: 'openai', deviceId: 'one', sessionId: 'denied-binding',
+    providerShareGuest: { shareId: 'share', memberId: 'member', guestDeviceId: 'laptop' },
+  })).rejects.toThrow('[REMOTE_AGENT_ACCESS_DENIED]');
 });
 
 it('does not retry another executor on server/executor/rollback rate-limit, owner storage failure, or pinned failure', async () => {

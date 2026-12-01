@@ -191,7 +191,7 @@ describe('authenticated delegation API', () => {
         expiresAt: 1_800_000,
         delegation: { id: 'proof-late' },
       });
-      throw new Error('HTTP 503');
+      throw Object.assign(new Error('HTTP 503'), { statusCode: 503 });
     });
     const pending = checkProviderShareDelegation(input, generation);
     await vi.advanceTimersByTimeAsync(0);
@@ -202,6 +202,47 @@ describe('authenticated delegation API', () => {
       expiresAt: 1_800_000,
       proofId: 'proof-late',
     });
+  });
+
+  // Unit / real API: an authoritative private or legacy refusal must outrank
+  // a stale directory proof arriving in the error microtask. Old coverage only
+  // supplied transport failures, so both denial paths could become active:true.
+  it.each((['private', 'legacy'] as const).flatMap(source => [
+    { source, label: '401', metadata: { statusCode: 401 } },
+    { source, label: '403', metadata: { status: 403 } },
+    { source, label: '404', metadata: { statusCode: 404 } },
+    { source, label: 'denied despite 503', metadata: { code: 'PERMISSION_DENIED', statusCode: 503 } },
+    { source, label: 'serialized denial', metadata: { code: 'IPC_ERROR' } },
+    { source, label: 'unknown local error', metadata: {} },
+  ]))('keeps $source $label terminal when a late proof appears', async ({ source, label, metadata }) => {
+    const error = Object.assign(new Error(label === 'serialized denial'
+      ? '[PERMISSION_DENIED] private owner details' : 'private owner details'), metadata);
+    const reject = async () => {
+      api.executorProof.mockReturnValue({ ...approved, delegation: { id: 'stale-proof' } });
+      throw error;
+    };
+    if (source === 'private') api.checkAgentNet.mockImplementationOnce(reject);
+    else api.fetch.mockImplementationOnce(reject);
+    const pending = Promise.allSettled([checkProviderShareDelegation(input)]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await pending).toEqual([{ status: 'rejected', reason: error }]);
+    expect(api.executorProof).toHaveBeenCalledTimes(1);
+    expect(api.fetch).toHaveBeenCalledTimes(source === 'private' ? 0 : 1);
+  });
+
+  it.each([
+    { source: 'private', metadata: { status: 503 } },
+    { source: 'legacy', metadata: { statusCode: 0, code: 'NETWORK_ERROR' } },
+  ])('still recovers an explicit transient $source check from a late proof', async ({ source, metadata }) => {
+    const reject = async () => {
+      api.executorProof.mockReturnValue({ ...approved, delegation: { id: 'late-transient' } });
+      throw Object.assign(new Error('transport unavailable'), metadata);
+    };
+    if (source === 'private') api.checkAgentNet.mockImplementationOnce(reject);
+    else api.fetch.mockImplementationOnce(reject);
+    const pending = checkProviderShareDelegation(input);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(pending).resolves.toMatchObject({ active: true, proofId: 'late-transient' });
   });
 
   // Unit / real API entry. #14319 review: the old pre-gate wait captured the
@@ -256,14 +297,14 @@ describe('authenticated delegation API', () => {
     expect(api.fetch).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps 429 cooldown even when a late local proof recovers the current caller', async () => {
+  it('keeps 429 terminal and retains cooldown when a late local proof appears', async () => {
     api.fetch.mockImplementationOnce(async () => {
       api.executorProof.mockReturnValue({ ...approved, delegation: { id: 'late-proof' } });
       throw Object.assign(new Error('limited'), { statusCode: 429, retryAt: 90_000 });
     });
-    const pending = checkProviderShareDelegation(input);
+    const pending = Promise.allSettled([checkProviderShareDelegation(input)]);
     await vi.advanceTimersByTimeAsync(0);
-    await expect(pending).resolves.toMatchObject({ active: true, proofId: 'late-proof' });
+    expect(await pending).toMatchObject([{ status: 'rejected', reason: { statusCode: 429, retryAt: 90_000 } }]);
     api.executorProof.mockReturnValue(null);
     await expect(checkProviderShareDelegation({ ...input, guestDeviceId: 'another' }))
       .rejects.toMatchObject({ retryAt: 90_000 });

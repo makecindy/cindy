@@ -18,7 +18,7 @@ import { getClientEndpoint } from '../clientEndpointsService.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { createIpcError, type IpcErrorCode } from '../../shared/ipc-errors.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import { createProviderShareDelegationChecks, type DelegationCheckInput,
+import { createProviderShareDelegationChecks, providerShareDelegationErrorKind, type DelegationCheckInput,
   type DelegationCheckResult } from './providerShareDelegationChecks.js';
 import { agentNetSelectionKey, isAgentNetActive, agentNetAllowsLegacy, agentNetOnlyEncryptedByUser, agentNetRelayConnected } from './agentNetRuntime.js';
 import { agentNetSharingAlias, agentNetSharingInvitation, agentNetSharingInvitationRoute, agentNetSharingRoute,
@@ -364,10 +364,11 @@ export function checkProviderShareDelegation(input: DelegationCheckInput,
   if (immediate) return Promise.resolve(immediate);
   const scope = captureScope();
   return delegationChecks.check(input, generation, options).catch(error => {
-    // The gate must observe 429 before a late local proof recovers this caller,
-    // so its original account's cooldown still protects other operations.
+    // A directory push can repair a transient read failure, never override an
+    // authority's denial or rate limit. The gate retains the original 429 budget.
     if (!options.background && !options.signal?.aborted && scope.isCurrent()
-      && !(error instanceof ProviderShareScopeChangedError)) {
+      && !(error instanceof ProviderShareScopeChangedError)
+      && providerShareDelegationErrorKind(error) === 'transient') {
       const late = formatExecutorProof(agentNetProviderExecutorProof(input, generation), generation);
       if (late) return late;
     }
