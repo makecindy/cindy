@@ -92,6 +92,7 @@ import {
   activateLightboxLayer,
   isLightboxCovered,
   lightboxOwnsShortcutTarget,
+  useLightboxLayerPresence,
 } from '@/lib/lightboxLayer';
 import { extractIpcError } from '@/utils/ipcError';
 import { getMimeType, extractExt, type AttachedFile } from '@/lib/fileTypes';
@@ -339,6 +340,7 @@ function isMacPlatform(): boolean {
 }
 
 interface ImageLightboxProps {
+  trackPresence?: boolean;
   src: string;
   filename?: string;
   onClose: () => void;
@@ -842,6 +844,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
           key={contentKey}
           {...mergeCollectionImageProps(imageProps)}
           enableGallery={false}
+          trackPresence={false}
         />
       )}
     />
@@ -872,6 +875,7 @@ function ImageLightboxContent({
   onLeaveSettled,
   pendingSourceRef,
   draftOwnedByParent = false,
+  trackPresence,
 }: ImageLightboxContentProps) {
   const { t } = useTranslation();
   // 会话全量图片列表(MessageStream 下发);非聊天场景无 Provider 时为 null。
@@ -963,6 +967,7 @@ function ImageLightboxContent({
   const [isDragging, setIsDragging] = useState(false);
   const [isWheeling, setIsWheeling] = useState(false);
   const overlayRef = useRef<HTMLDivElement>(null);
+  useLightboxLayerPresence(trackPresence);
   // viewportRef 与 React state 同步写(applyViewport 是唯一写入口),让只绑一次的
   // native wheel listener / 拖拽 handler 读到的永远是最新视口,不受闭包过期影响。
   const viewportRef = useRef<LightboxViewport>(FIT_VIEWPORT);
@@ -1774,12 +1779,23 @@ function ImageLightboxContent({
       const annotationShortcutsEnabled =
         !annotationDisabledRef.current && isAnnotatingRef.current;
       if (e.key === 'Escape') {
+        if (e.repeat || e.isComposing || e.keyCode === 229) return;
         const overlay = overlayRef.current;
         if (!overlay || isLightboxCovered(overlay)) return;
         if (performance.now() - lastMenuCloseAt.current < 150) return;
+        if (
+          e.target instanceof Element &&
+          !overlay.contains(e.target) &&
+          e.target.closest(
+            '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]',
+          )
+        ) {
+          return;
+        }
         // One Escape is consumed by the foreground preview only. Other mounted
         // image previews observe defaultPrevented below and stay open.
         e.preventDefault();
+        e.stopPropagation();
         // 标注模式中 Esc = 放弃标注(清笔迹退出),再按一次才关 lightbox。
         if (annotationShortcutsEnabled) {
           if (!hasUnsavedStrokeChanges()) annotationWriterRef.current.discard();

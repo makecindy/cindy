@@ -51,6 +51,7 @@ import { SSH_STATUS_COMMAND } from '../machines/sshStatus.js';
 import { readGithub, manageGithubPrs } from '../git-context/githubReadRuntime';
 import type { GithubReadMethod } from '@cindy/maker-shared';
 import { getDeviceId } from '../authManager.js';
+import { readLastKnownDeviceNames } from '../device-link/settings-store.desktop.js';
 import { buildHistorySessionDeepLink } from '../deepLink.js';
 import { activeCompanionCloud } from '../companion-cloud/runtime.js';
 import { t } from '../i18n.desktop.js';
@@ -221,7 +222,7 @@ export interface DesktopMcpProvidersDeps {
     deviceId: string,
     channel: string,
     args: unknown[],
-    options?: { preSend?: () => void },
+    options?: { preSend?: () => void; beforeDispatch?: () => void },
   ) => ReturnType<ChatHistoryReaderDeps['invokeRemote']>;
   historyRemote?: import('@cindy/mcps').HistoryRemoteDeps;
   captureRemoteControlTargetAccess?: (deviceId: string) => () => void;
@@ -2228,6 +2229,23 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       instance: createCindyGhostsMcpServer(
         getCindyGhostsMcpDeps(ctx, {
           pluginMarket: getPluginMarketService(),
+          ...(deps.captureRemoteControlTargetAccess ? { pluginDevices: {
+            getLocalDeviceId: getDeviceId,
+            deviceLabel: id => readLastKnownDeviceNames()[id] ?? id,
+            captureCaller: context => {
+              const captured = sharedTaskCallerAccess.caller(context);
+              return () => {
+                const live = sharedTaskCallerAccess.caller(context);
+                if (!captured.accountScoped || !captured.current || !live.accountScoped ||
+                    !live.current || live.key !== captured.key) {
+                  throw createIpcError('PERMISSION_DENIED', 'Plugin management requires the account owner’s task input');
+                }
+              };
+            },
+            captureTarget: deps.captureRemoteControlTargetAccess,
+            invoke: deps.invokeRemote,
+            withAccountAccess: (sessionId, work) => withAccountDataAccess(sessionId, work),
+          } } : {}),
           getAppVersion: deps.getAppVersion,
           getLiveSessionGrantState: deps.getLiveSessionGrantState,
           requestHostPermission: deps.requestHostPermission,

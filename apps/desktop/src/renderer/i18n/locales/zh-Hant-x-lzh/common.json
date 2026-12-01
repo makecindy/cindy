@@ -33,7 +33,7 @@
       "denied": "存取遭拒或遠端控制已關閉，重試不能繞過此限制。",
       "model": "此差事不許用該分享之供方或模型。",
       "budget": "供方回報耗用已達上限或限額不足。易機之後或仍耗同一份限額。",
-      "capacity": "差事或連線資源已達容量上限。可闔閒置之差事，或擇他機。",
+      "capacity": "所享供方當前差事或連線容量已滿。請少頃再試，或改擇他供方、他模型或他機。",
       "unsupported": "執行之機不支援此共事所需之能。",
       "authorization": "無法安裝執行授權。這不能證明執行電腦已離線。",
       "history": "原差事之所不可用，其原生歷史不能移至他機開啟。",
@@ -12131,6 +12131,7 @@
       "scanToOpen": "掃碼啟 Cindy App，並登同一名籍",
       "scanAnother": "掃碼增他裝置",
       "scanAnotherHint": "於另一手機啟 Cindy",
+      "scanAnotherToLogin": "掃碼登他裝置",
       "myDevices": "君之裝置",
       "deviceOffline": "失聯",
       "allowControl": "許同名籍裝置操控此機",
@@ -19499,6 +19500,16 @@
       "boundPluginEngineTaskLocationRecovery": "所繫差事之法器引擎所在不可行此自運。宜移其引擎至可用之電腦，或另繫相容差事。",
       "boundPluginEngineModelRecovery": "自運所設模型與所繫差事之法器引擎不合。宜設自運循差事之模型。",
       "queueWaitTimeoutRecovery": "排候逾時，提示詞未發。待所繫任務閒，按「{{action}}」補行。",
+      "automationHost": {
+        "notSelected": "此插件尚未擇定自動化主機。",
+        "mismatch": "本輪擬行之機非所擇自動化主機。",
+        "leaseDenied": "未獲自動化主機本輪運行之許。",
+        "unavailable": "暫不能核實自動化主機。",
+        "targetInvalid": "此務須於所擇自動化主機執行。",
+        "contextChanged": "執行之境已變，本輪未啟。",
+        "selectedDevice": "所擇主機：{{name}}",
+        "attemptedDevice": "擬行之機：{{id}}"
+      },
       "status": {
         "running": "方行",
         "success": "成",

@@ -1,4 +1,9 @@
+import { useEffect } from 'react';
+
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
+
+export const LIGHTBOX_LAYER_SELECTOR =
+  '[data-lightbox-layer], [data-text-lightbox-card], [data-mermaid-lightbox-overlay], [data-tool-payload-lightbox-overlay]';
 
 const BASE_LAYER_Z_INDEX = Z_INDEX_LAYERS.fullscreen;
 const FOREGROUND_LAYER_Z_INDEX = Z_INDEX_LAYERS['modal'];
@@ -7,7 +12,7 @@ let activationLayerCount = 0;
 
 /** The foreground preview owns both keyboard shortcuts and the highest preview stack. */
 function raiseLightboxLayer(foreground: HTMLElement | null): void {
-  document.querySelectorAll<HTMLElement>('[data-lightbox-layer]').forEach((layer) => {
+  document.querySelectorAll<HTMLElement>(LIGHTBOX_LAYER_SELECTOR).forEach((layer) => {
     layer.style.zIndex = String(BASE_LAYER_Z_INDEX);
   });
   if (foreground) foreground.style.zIndex = String(FOREGROUND_LAYER_Z_INDEX);
@@ -16,7 +21,7 @@ function raiseLightboxLayer(foreground: HTMLElement | null): void {
 /** Activated preview layers own shortcuts until a newer layer is mounted. */
 export function activateLightboxLayer(element: HTMLElement | null): void {
   if (!element) return;
-  const layers = document.querySelectorAll<HTMLElement>('[data-lightbox-layer]');
+  const layers = document.querySelectorAll<HTMLElement>(LIGHTBOX_LAYER_SELECTOR);
   activationLayerCount = layers.length;
   layers.forEach((layer) => {
     if (layer !== element) layer.removeAttribute('data-preview-active');
@@ -27,8 +32,8 @@ export function activateLightboxLayer(element: HTMLElement | null): void {
 
 /** A layer mounted after the last activation supersedes the activated layer. */
 function foregroundLayer(): HTMLElement | null {
-  const layers = Array.from(document.querySelectorAll<HTMLElement>('[data-lightbox-layer]'));
-  const active = document.querySelector<HTMLElement>('[data-lightbox-layer][data-preview-active]');
+  const layers = Array.from(document.querySelectorAll<HTMLElement>(LIGHTBOX_LAYER_SELECTOR));
+  const active = layers.find((layer) => layer.hasAttribute('data-preview-active')) ?? null;
   let foreground: HTMLElement | null;
   if (active && layers.length <= activationLayerCount) {
     foreground = active;
@@ -63,4 +68,32 @@ export function lightboxOwnsShortcutTarget(
   if (!panel || isLightboxCovered(panel)) return false;
   if (target === document.body || target === document.documentElement) return false;
   return target instanceof Node && panel.contains(target);
+}
+
+/** True when any full-screen preview lightbox is mounted (optionally excluding one that contains a given node). */
+export function hasOpenLightboxLayer(excludeContaining?: Node | null): boolean {
+  const layers = document.querySelectorAll<HTMLElement>(LIGHTBOX_LAYER_SELECTOR);
+  const foreground = layers.item(layers.length - 1);
+  if (!foreground) return false;
+  return !(excludeContaining && foreground.contains(excludeContaining));
+}
+
+let nextLightboxId = 0;
+
+function reportForegroundLightboxState(layerId: number, open: boolean): void {
+  try {
+    window.electronAPI?.setForegroundLightboxOpen?.(layerId, open);
+  } catch {
+    // Preload bridge may be absent in unit tests or minimal windows.
+  }
+}
+
+/** Reports mounted lightbox presence to main so global voice-input Escape yields to in-app previews. */
+export function useLightboxLayerPresence(enabled = true): void {
+  useEffect(() => {
+    if (!enabled) return;
+    const layerId = ++nextLightboxId;
+    reportForegroundLightboxState(layerId, true);
+    return () => reportForegroundLightboxState(layerId, false);
+  }, [enabled]);
 }

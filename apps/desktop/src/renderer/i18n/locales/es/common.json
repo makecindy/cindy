@@ -33,7 +33,7 @@
       "denied": "Se ha denegado el acceso o desactivado el control remoto. Reintentar no permite eludir esta restricción.",
       "model": "El proveedor compartido o el modelo no están permitidos para esta tarea.",
       "budget": "El proveedor ha indicado un límite de uso o una cuota insuficiente. Aunque cambies de computadora, es posible que se siga usando la misma cuota.",
-      "capacity": "Se ha alcanzado la capacidad de tareas o conexiones. Cierra las tareas que no uses o elige otra computadora.",
+      "capacity": "La capacidad de tareas o conexiones del proveedor compartido está llena. Vuelve a intentarlo más tarde o cambia a otro proveedor, modelo o computadora.",
       "unsupported": "El ejecutor no admite las capacidades necesarias para la tarea compartida.",
       "authorization": "No se pudo instalar la autorización de ejecución. Esto no demuestra que el ejecutor esté desconectado.",
       "history": "No se puede usar la ubicación de la tarea original. Su historial nativo no puede abrirse directamente en otra computadora.",
@@ -12271,6 +12271,7 @@
       "scanToOpen": "Escanea para abrir la aplicación Cindy e iniciar sesión con la misma cuenta",
       "scanAnother": "Escanear otro dispositivo",
       "scanAnotherHint": "Abrir Cindy en otro teléfono",
+      "scanAnotherToLogin": "Iniciar sesión en otro dispositivo",
       "myDevices": "Mis dispositivos",
       "deviceOffline": "Sin conexión",
       "allowControl": "Permitir que los dispositivos de la misma cuenta controlen esta computadora",
@@ -19782,6 +19783,16 @@
       "boundPluginEngineTaskLocationRecovery": "La automatización no puede ejecutarse en la ubicación del motor de complemento de la tarea vinculada. Cambia el motor de la tarea a un equipo compatible o vincula una tarea compatible.",
       "boundPluginEngineModelRecovery": "La configuración del modelo de la automatización no es compatible con el motor de complemento de la tarea vinculada. Configura la automatización para que use el modelo de la tarea.",
       "queueWaitTimeoutRecovery": "La espera en cola venció antes de enviar el mensaje. Cuando la sesión de destino esté libre, elige {{action}} para ejecutarlo.",
+      "automationHost": {
+        "notSelected": "No se ha seleccionado un equipo de automatización para este plugin.",
+        "mismatch": "Este equipo no es el equipo de automatización seleccionado.",
+        "leaseDenied": "No se pudo obtener permiso para esta ejecución en el equipo de automatización.",
+        "unavailable": "No se pudo confirmar el equipo de automatización.",
+        "targetInvalid": "Ejecuta esta tarea en su equipo de automatización seleccionado.",
+        "contextChanged": "El entorno de ejecución cambió antes de que pudiera comenzar.",
+        "selectedDevice": "Equipo seleccionado: {{name}}",
+        "attemptedDevice": "Equipo donde se intentó ejecutar: {{id}}"
+      },
       "status": {
         "running": "En ejecución",
         "success": "Éxito",

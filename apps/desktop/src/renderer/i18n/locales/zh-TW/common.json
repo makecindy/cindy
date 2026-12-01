@@ -33,7 +33,7 @@
       "denied": "存取遭拒或遠端控制已關閉，重試不能繞過此限制。",
       "model": "此任務不允許使用該分享供應商或模型。",
       "budget": "供應商回報用量上限或配額不足。切換電腦後也可能使用同一份配額。",
-      "capacity": "任務或連線資源已達容量上限。可以關閉閒置任務或選擇其他電腦。",
+      "capacity": "分享供應商目前的任務或連線容量已滿。請稍後重試，或切換其他供應商、模型或電腦。",
       "unsupported": "執行電腦不支援此分享任務所需的能力。",
       "authorization": "無法安裝執行授權。這不能證明執行電腦已離線。",
       "history": "原任務位置無法使用，不能把原生歷史直接放到另一台電腦開啟。",
@@ -12131,6 +12131,7 @@
       "scanToOpen": "掃碼開啟 Cindy App，並登入同一帳號",
       "scanAnother": "掃碼新增另一台裝置",
       "scanAnotherHint": "在另一台手機上開啟 Cindy",
+      "scanAnotherToLogin": "掃碼登入另一台裝置",
       "myDevices": "我的裝置",
       "deviceOffline": "離線",
       "allowControl": "允許同帳號裝置控制本機",
@@ -19499,6 +19500,16 @@
       "boundPluginEngineTaskLocationRecovery": "繫結任務的插件引擎所在位置不支援執行此自動化。請將任務的引擎切換到受支援的電腦，或繫結相容的任務。",
       "boundPluginEngineModelRecovery": "自動化的模型設定與繫結任務的插件引擎不符。請將自動化設為沿用任務的模型。",
       "queueWaitTimeoutRecovery": "排隊等待逾時，提示詞未傳送。目標任務閒置後可點擊「{{action}}」補跑。",
+      "automationHost": {
+        "notSelected": "尚未為此插件選擇自動化主機。",
+        "mismatch": "本輪嘗試執行的電腦不是已選自動化主機。",
+        "leaseDenied": "未能取得自動化主機的本輪執行許可。",
+        "unavailable": "暫時無法確認自動化主機。",
+        "targetInvalid": "此任務需要在已選自動化主機上執行。",
+        "contextChanged": "執行環境已變更，本輪未能開始。",
+        "selectedDevice": "已選主機：{{name}}",
+        "attemptedDevice": "嘗試執行電腦：{{id}}"
+      },
       "status": {
         "running": "執行中",
         "success": "成功",
