@@ -3914,9 +3914,10 @@ function _purgeSession(sessionId: string): void {
  * Sessions that are currently streaming or running are skipped — we never evict
  * an in-flight session.
  */
-function _evictLruIfNeeded(): void {
+function _evictLruIfNeeded(protectSessionId?: string): void {
   while (sessions.size > MAX_CACHED_SESSIONS) {
     const candidate = _accessOrder.find((id) => {
+      if (id === protectSessionId) return false;
       const s = sessions.get(id);
       // 与 _trimMessagesIfNeeded / _softEvictIdleSessions 对齐:绝不回收仍被 mounted view
       // 看着的 session(多窗/分屏副屏钉的 idle 会话),否则 _purgeSession 删 listeners
@@ -4966,12 +4967,26 @@ function _isBackgroundOnlySession(sessionId: string): boolean {
  * - 远端会话：行在远端主机上。设备已断开、或远端视图不能再拉详情时取不回来，
  *   此时裁掉的行就永远丢了（device-link 路径下远端任务可以在首次打开前就断连）。
  */
-function _rowsAreReloadable(sessionId: string): boolean {
+function isRemoteDeviceOnline(deviceId: string): boolean {
+  if (isRemoteDeviceMarkedDisconnected(deviceId)) return false;
+  return (
+    typeof remoteProjectsStore.getDeviceIds === 'function' &&
+    remoteProjectsStore.getDeviceIds().includes(deviceId)
+  );
+}
+
+function _rowsAreReloadable(
+  sessionId: string,
+  opts?: { allowUnopenedRemote?: boolean },
+): boolean {
   const deviceId = remoteProjectsStore.getSessionDeviceId(sessionId);
   if (!deviceId) return true;
   if (isRemoteDeviceMarkedDisconnected(deviceId)) return false;
   const view = getRemoteHistoryView(sessionId);
-  return view ? view.canReloadDetails() : false;
+  if (view) return view.canReloadDetails();
+  // 未在本窗口打开过的远端会话尚未创建 remoteHistoryView；只有远端设备明确处于
+  // connected 态时，首次打开才可经 ensureInitialMessages 从远端主库拉取完整历史。
+  return opts?.allowUnopenedRemote === true && isRemoteDeviceOnline(deviceId);
 }
 
 function _capUnopenedSessionMessages(sessionId: string, state: SessionChatState): void {
@@ -4984,7 +4999,7 @@ function _capUnopenedSessionMessages(sessionId: string, state: SessionChatState)
   // 「正在生成的回复」，而后续增量只会去替换那条已经不存在的行。
   if (state.streamingClientId !== null) return;
   // 远端行取不回来（设备断开 / 远端视图不能再拉详情）：不能丢。
-  if (!_rowsAreReloadable(sessionId)) return;
+  if (!_rowsAreReloadable(sessionId, { allowUnopenedRemote: true })) return;
   let characters = 0;
   const kept: ChatMessage[] = [];
   for (let index = state.messages.length - 1; index >= 0; index -= 1) {
@@ -5107,9 +5122,13 @@ function _softEvictIdleSessions(): void {
     // refreshes on return; never-opened sessions will read history on first open.
     const view = getRemoteHistoryView(sessionId);
     const deviceId = remoteProjectsStore.getSessionDeviceId(sessionId);
+    const canRetireUnopenedRemote =
+      deviceId !== undefined && _isBackgroundOnlySession(sessionId) && isRemoteDeviceOnline(deviceId);
     if (_activeViewSessions.has(sessionId)
       || (deviceId && isRemoteDeviceMarkedDisconnected(deviceId))
-      || (view ? !view.canReloadDetails() : state.historyLoaded || !!deviceId)) continue;
+      || (view
+        ? !view.canReloadDetails()
+        : state.historyLoaded || (Boolean(deviceId) && !canRetireUnopenedRemote))) continue;
     const retired = retiredDurableToolPairs(state.messages, () => true);
     if (retired.size) setState(sessionId, current => ({ ...current,
       messages: current.messages.filter(row => !retired.has(row)),
@@ -5200,7 +5219,7 @@ function getOrCreateState(sessionId: string): SessionChatState {
     sessionIncarnations.set(sessionId, nextSessionIncarnation++);
     sessions.set(sessionId, state);
     _touchSession(sessionId);
-    _evictLruIfNeeded();
+    _evictLruIfNeeded(sessionId);
   } else {
     _touchSession(sessionId);
   }
@@ -5212,7 +5231,8 @@ function setState(
   updater: (prev: SessionChatState) => SessionChatState,
   opts: { deferNotification?: boolean; fromInputProjection?: boolean } = {},
 ): void {
-  const prev = getOrCreateState(sessionId);
+  const existing = sessions.get(sessionId);
+  const prev = existing ?? createInitialState();
   let next = updater(prev);
   if (next === prev) return;
   // Only an input projection can confirm eligibility. Every other transition
@@ -5237,7 +5257,14 @@ function setState(
   if (previousIssueRequestId && next.pendingIssueConfirm?.requestId !== previousIssueRequestId) {
     clearIssueConfirmDraft(sessionId, previousIssueRequestId);
   }
+  if (!existing) {
+    sessionIncarnations.set(sessionId, nextSessionIncarnation++);
+  }
   sessions.set(sessionId, next);
+  _touchSession(sessionId);
+  if (!existing) {
+    _evictLruIfNeeded(sessionId);
+  }
   if (
     prev.askUserDraft !== next.askUserDraft ||
     prev.askUserDrafts !== next.askUserDrafts ||
@@ -10482,7 +10509,11 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
               break;
             }
             // fast 开关读 chat in-memory,分片更新不灌它 → 这里把 fastMode 同步进来(以被控端为准)。
-            mirrorSessionFields(p.sessionId, p.patch);
+            // 仅同步本窗口已有 chat slice 的会话：未打开的远端会话已写入 remoteProjectsStore，
+            // 打开时由 ensureInitialMessages / sessions:get 水合，避免无关列表广播建壳挤爆 LRU。
+            if (sessions.has(p.sessionId)) {
+              mirrorSessionFields(p.sessionId, p.patch);
+            }
             // 会话在被控端被删除 / 归档 → 同步清掉活动镜像,避免孤儿状态点。
             if (terminal) {
               removeRemoteSessionActivityEntry(p.sessionId, push.deviceId);
@@ -13022,6 +13053,10 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
 async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
   const existing = remoteOptimisticPumps.get(sessionId);
   if (existing) return existing;
+  // 若当前没有可派发的记录，直接返回，不要往 remoteOptimisticPumps 里挂一个已结束的
+  // Promise 等微任务 finally 清理；否则同拍内紧随其后的 sendMessage 会命中 existing 并漏排。
+  const initialRecord = firstUnacceptedRemoteOptimisticSend(sessionId);
+  if (!initialRecord || initialRecord.dispatching || initialRecord.localDelivery) return;
   // Self-reference is intentional: a detached clear/owner generation must not
   // keep draining after a newer pump replaces this Promise in the registry.
   let run!: Promise<void>;
@@ -14420,6 +14455,13 @@ function dropMessagesFromClientId(sessionId: string, clientId: string): void {
 function reconcileOpenSessionOrigins(): void {
   for (const sessionId of sessions.keys()) {
     const current = remoteProjectsStore.getSessionDeviceId(sessionId);
+    const hasHistoryOrigin = _historyLoadOrigin.has(sessionId);
+    const isActiveView = _activeViewSessions.has(sessionId);
+    const hasTrackedProjectionOrigin = _inputProjectionOrigin.has(sessionId);
+    // 未打开且从未加载历史/请求过 projection 的后台会话（仅因推送留在 sessions Map），
+    // 不参与来源漂移重载，避免 remoteProjectsStore 每次刷新都对后台远端会话发起 4 路首拉风暴。
+    if (!isActiveView && !hasHistoryOrigin && !hasTrackedProjectionOrigin) continue;
+
     // 即使当前来源暂时为空也要推进 projection 代际:否则 A→断连→A 的 ABA 会让
     // 最初按 A 发起的旧查询在来源恢复后重新通过检查,覆盖恢复后的权威投影。
     const originChange = noteInputProjectionOrigin(sessionId, current);
@@ -14428,17 +14470,26 @@ function reconcileOpenSessionOrigins(): void {
       bumpInteractionReconcileEpoch(sessionId);
       // 来源变更后旧设备的 owner / capability 都失效。在新来源 projection 回来前
       // fail closed，不能让 B 的历史沿用 A 的精确 owner 或 legacy 兜底。
-      setState(sessionId, (state) => ({
-        ...state,
-        continuationInFlightClientId: null,
-        continuationTurnClientId: null,
-        continuationInFlightProjectionCapability: 'unknown',
-      }));
+      setState(sessionId, (state) =>
+        state.continuationInFlightClientId === null &&
+        state.continuationTurnClientId === null &&
+        state.continuationInFlightProjectionCapability === 'unknown'
+          ? state
+          : {
+              ...state,
+              continuationInFlightClientId: null,
+              continuationTurnClientId: null,
+              continuationInFlightProjectionCapability: 'unknown',
+            },
+      );
     }
     if (current === undefined) continue;
+    // 从未发起过历史首拉的会话不属于「启动竞速 / 来源漂移需要重载的已打开会话」，
+    // 等用户真正打开时由 ensureInitialMessages 拉取。
+    if (!hasHistoryOrigin) continue;
     const loaded = _historyLoadOrigin.get(sessionId);
     if (current === loaded && !originChange.changed) {
-      if (_activeViewSessions.has(sessionId) && !sessions.get(sessionId)?.historyLoaded && !isRemoteDeviceMarkedDisconnected(current)) {
+      if (isActiveView && !sessions.get(sessionId)?.historyLoaded && !isRemoteDeviceMarkedDisconnected(current)) {
         ensureInitialMessages(sessionId);
       }
       continue;
