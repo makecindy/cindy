@@ -1,4 +1,3 @@
-import { useCallback } from "react";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
 import { useControlledRemotePluginEngines, usePluginEngines } from "@/session/pluginEngines";
 import type { RemoteAgentCatalog } from "@/session/remoteAgentCatalogs";
@@ -26,9 +25,5 @@ export function usePluginPickerEngines(options: {
     invoke,
     connectionEpoch,
   });
-  const refresh = useCallback(() => {
-    local.refresh();
-    if (allowRemote) remote.refresh();
-  }, [local.refresh, remote.refresh, allowRemote]);
-  return { engines: allowRemote ? [...local.engines, ...remote.engines] : local.engines, refresh };
+  return { engines: allowRemote ? [...local.engines, ...remote.engines] : local.engines, refresh: local.refresh };
 }

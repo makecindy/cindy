@@ -222,3 +222,15 @@ it('restores the shared ACP row, edits its effort, and returns its share ID', as
   expect(state.answer).toHaveBeenCalledExactlyOnceWith({ ...initial, effort: 'high' });
   expectNoWrites();
 });
+
+it('reads each catalog once when opening with only a shared engine and no initial pick', async () => {
+  state.invoke.mockImplementation(async (_host, _channel, [query]) => query.op === 'locations'
+    ? { locations: [{ agentDeviceId: 'share:fixture', name: 'Shared' }] }
+    : [{ key: 'fixture:engine', providerId: 'acp-plugin:fixture:engine', name: 'Engine',
+      availability: { state: 'available' }, permissionModes: [], defaultPermissionMode: 'ask',
+      models: [{ id: 'model', displayName: 'Model' }], remoteUse: { supported: true, enabled: true } }]);
+  await mount(undefined, 'remote-only', true);
+  expect(state.view.pluginEngines.groups.flatMap((group: any) => group.rows)).toEqual(
+    expect.arrayContaining([expect.objectContaining({ deviceId: 'share:fixture' })]));
+  expect(state.invoke).toHaveBeenCalledTimes(2);
+});
