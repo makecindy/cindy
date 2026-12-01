@@ -7,7 +7,13 @@
  * Responses are parsed leniently: unknown fields are dropped and statistics stay decimal strings
  * (missing = unavailable, not zero).
  */
-import { VISIBILITY_AUDIENCE_EMAIL_MAX_LENGTH, type ManagedReleaseReview, type ManagedReleaseUploadFailure } from '@cindy/plugin-protocol';
+import {
+  isPluginStatisticCount,
+  parsePluginDownloadStatistics,
+  VISIBILITY_AUDIENCE_EMAIL_MAX_LENGTH,
+  type ManagedReleaseReview,
+  type ManagedReleaseUploadFailure,
+} from '@cindy/plugin-protocol';
 import { z } from 'zod';
 
 const id = z.string().min(1).max(256);
@@ -68,6 +74,22 @@ const reviewEventSchema = z.object({
 });
 export type PersonalReviewEvent = z.infer<typeof reviewEventSchema>;
 
+/**
+ * Optional counters for the plugin header, which renders them with `BigInt`. Same rule as the public
+ * market (`parsePluginDownloadStatistics`): an invalid counter counts as missing and never rejects
+ * the plugin (MagicLizi review on #12495).
+ */
+const downloadStatisticsSchema = z.unknown().transform((value) => parsePluginDownloadStatistics(value));
+const usageStatisticsSchema = z.unknown().transform((value) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  if (!isPluginStatisticCount(raw.usageCount)) return undefined;
+  return {
+    usageCount: raw.usageCount,
+    ...(isPluginStatisticCount(raw.usageCountLast7Days) ? { usageCountLast7Days: raw.usageCountLast7Days } : {}),
+  };
+});
+
 const personalPluginSummarySchema = z.object({
   id,
   ghostId: id,
@@ -82,12 +104,8 @@ const personalPluginSummarySchema = z.object({
   currentRelease: releaseRef.nullable().optional(),
   latestRelease: releaseRef.nullable().optional(),
   pendingRelease: releaseRef.nullable().optional(),
-  downloadStatistics: z
-    .object({ requestCount: z.string(), last7DaysRequestCount: z.string().optional() })
-    .optional(),
-  usageStatistics: z
-    .object({ usageCount: z.string(), usageCountLast7Days: z.string().optional() })
-    .optional(),
+  downloadStatistics: downloadStatisticsSchema.optional(),
+  usageStatistics: usageStatisticsSchema.optional(),
   createdAt: date.optional(),
   updatedAt: date.optional(),
 });

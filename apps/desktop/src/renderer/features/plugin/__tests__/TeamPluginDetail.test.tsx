@@ -8,7 +8,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { PersonalPluginDetail, PluginMaintainer } from '../../../../shared/pluginAuthor';
+import { personalPluginDetailSchema, type PersonalPluginDetail, type PluginMaintainer } from '../../../../shared/pluginAuthor';
 import { TeamPluginDetail } from '../team/TeamPluginDetail';
 
 vi.mock('react-i18next', () => ({
@@ -317,6 +317,20 @@ describe('TeamPluginDetail', () => {
 
   // Like the public detail (product prototype): opening the detail while the window is shown reads
   // its review result, and a dot stays beside 「当前提审」 for this visit.
+  // MagicLizi review on #12495 (finding 11): the header renders counters with BigInt; a malformed
+  // counter from the server used to reach it unchanged and break the whole detail. Minimal failing
+  // input: '1.5' downloads through the real response schema — the detail renders without the
+  // counter; a valid counter still shows. Tier: jsdom.
+  it('renders the detail when the server sends malformed counters', async () => {
+    const parsed = (counts: object) => personalPluginDetailSchema.parse({ plugin: { ...plugin(), ...counts } }).plugin;
+    mount(parsed({ downloadStatistics: { requestCount: '1.5' }, usageStatistics: { usageCount: 'many' } }));
+    expect(await screen.findByRole('region', { name: `${copy}.currentSubmission` })).toBeTruthy();
+    expect(screen.queryByRole('group', { name: 'settings.ghosts.usage.downloadsValue' })).toBeNull();
+    cleanup();
+    mount(parsed({ downloadStatistics: { requestCount: '1200' } }));
+    expect(await screen.findByRole('group', { name: 'settings.ghosts.usage.downloadsValue' })).toBeTruthy();
+  });
+
   it('reads a new review result on opening and marks 当前提审 with a dot', async () => {
     reviews.updates = [
       { pluginId: 'org:p1', key: 'e1', status: 'rejected', unread: true },

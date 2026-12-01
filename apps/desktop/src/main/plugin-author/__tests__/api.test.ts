@@ -272,4 +272,29 @@ describe('organization review updates', () => {
       { code: 'SOME_FUTURE_CODE', message: '插件包校验失败' }, null, null, undefined,
     ]);
   });
+
+  // MagicLizi review on #12495 (finding 11): the team detail header renders these counters with
+  // BigInt, so a counter that is not an exact decimal string threw and broke the whole detail. Same
+  // rule as the public market: an invalid counter is missing, the plugin itself still parses.
+  it('keeps exact counters and treats malformed ones as missing without rejecting the plugin', async () => {
+    const detail = (downloadStatistics: unknown, usageStatistics: unknown) => api(vi.fn(async () => ({
+      plugin: { ...summary('p1', 'a'), downloadStatistics, usageStatistics },
+    })) as unknown as AuthorFetch).detail('p1');
+    const max = '9'.repeat(20);
+    await expect(detail({ requestCount: '0', last7DaysRequestCount: max }, { usageCount: max, usageCountLast7Days: '0' }))
+      .resolves.toMatchObject({ id: 'p1', downloadStatistics: { requestCount: '0', last7DaysRequestCount: max },
+        usageStatistics: { usageCount: max, usageCountLast7Days: '0' } });
+    for (const bad of ['01', '1.5', '-1', '1e3', ' 1', '9'.repeat(21), 12, null]) {
+      const plugin = await detail({ requestCount: bad }, { usageCount: bad });
+      expect(plugin.id).toBe('p1');
+      expect(plugin.downloadStatistics).toBeUndefined();
+      expect(plugin.usageStatistics).toBeUndefined();
+    }
+    // An invalid optional weekly counter is dropped on its own; the total stays.
+    await expect(detail({ requestCount: '5', last7DaysRequestCount: 'x' }, { usageCount: '6', usageCountLast7Days: 'x' }))
+      .resolves.toMatchObject({ downloadStatistics: { requestCount: '5' }, usageStatistics: { usageCount: '6' } });
+    const plain = await detail(undefined, 'garbage');
+    expect(plain.downloadStatistics).toBeUndefined();
+    expect(plain.usageStatistics).toBeUndefined();
+  });
 });
