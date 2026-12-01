@@ -193,9 +193,12 @@ export function prepareSessionEvent(
   const pluginTargetInputIds = event.turnScope !== 'background'
     ? (deps.agentInputCoordinatorHolder?.getActiveInputClientIds?.(session.id, event.sessionTurnGeneration) ?? [])
       .filter(id => id.startsWith('plugin-target:')) : [];
+  // undefined = 本轮没有前台输入快照（后台轮次），不做结果归属；
+  // [] = 前台但快照里没有完成唤醒（伙伴空闲时的完成唤醒直发整份快照为空），
+  // seal 据此从持久化行恢复本轮的完成唤醒输入。
   const botTaskResultInputIds = event.type === 'done' && event.turnScope !== 'background'
     ? (deps.agentInputCoordinatorHolder?.getActiveInputClientIds?.(session.id, event.sessionTurnGeneration) ?? [])
-      .filter(id => taskResultClientIdForInput(id) !== null) : [];
+      .filter(id => taskResultClientIdForInput(id) !== null) : undefined;
   const activeInputId = event.turnScope === 'background' ? null
     : deps.agentInputCoordinatorHolder?.getActiveInputClientId(session.id, event.sessionTurnGeneration);
   const provenance = deps.agentInputCoordinatorHolder?.getAcceptedInputProvenance(session.id);

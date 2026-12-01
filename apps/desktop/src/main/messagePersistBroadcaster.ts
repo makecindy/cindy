@@ -745,7 +745,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     return enqueueDurableWrite(
       `turn-boundary:${sessionId}:${clientId}:${completed}`,
       async (ownerScope) => {
-        // 输入列表为空 = 伙伴空闲时的完成唤醒直发：读取函数会从持久化行恢复本轮输入。
+        // 输入列表为空 = 伙伴空闲时的完成唤醒直发：读取函数会从持久化行恢复本轮输入；
+        // undefined = 本轮没有前台输入快照（后台轮次），不做结果归属。
         const botTaskResults =
           completed && taskResultInputIds !== undefined
             ? await readTaskResultsForReply(sessionId, clientId, taskResultInputIds).catch(() => {

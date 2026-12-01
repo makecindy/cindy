@@ -15,32 +15,46 @@ function toResultInputs(inputClientIds: readonly string[]): ResultInput[] {
  * 伙伴空闲时的完成唤醒直发，绕过 AgentInputCoordinator，没有登记 activeTurn，输入
  * 快照必然为空。改从持久化行恢复本轮的 completion 输入：canonical 伙伴会话里
  * role='user' 且 client_id 形如 bot-delegation-completion:<delegationId>[:<run>] 的行。
- * 输入行与这条回复行之间不得出现 turnCompleted=1 的已 seal 助手回复，否则会把上一轮
- * 的旧唤醒挂到新回复上。
+ *
+ * 只认最近一轮：普通 user 行（新一轮的人工提问）、带 turnCompleted 印记的助手行
+ * （已 seal 的回复，或 turnCompleted:false 的失败轮次）都是轮次边界，跨过边界就会把
+ * 上一轮的旧唤醒挂到新回复上。采样重试（failedSamplingAttempt）留在同一轮里，不算边界。
+ * /clear 之前的行已被会话隐藏，也不参与恢复。
  */
 async function recoverCompletionInputIds(
   sessionId: string,
   reply: { createdAt: number; rowid: number },
+  clearedAt: number | null,
   db: Pick<DbClient, 'query'>,
 ): Promise<string[]> {
   const rows = await db.query<{ clientId: string }>(`
+    WITH boundary AS (
+      SELECT b.created_at AS createdAt, b.rowid AS rowid
+      FROM messages b
+      WHERE b.session_id = ? AND b.rewind_at IS NULL
+        AND (b.created_at < ? OR (b.created_at = ? AND b.rowid < ?))
+        AND ((b.role = 'user' AND b.client_id NOT GLOB 'bot-delegation-completion:*')
+          OR (b.role = 'assistant'
+            AND json_extract(CASE WHEN json_valid(b.agent_meta) THEN b.agent_meta ELSE '{}' END, '$.turnCompleted') IS NOT NULL
+            AND json_extract(CASE WHEN json_valid(b.agent_meta) THEN b.agent_meta ELSE '{}' END, '$.failedSamplingAttempt') IS NULL))
+      ORDER BY b.created_at DESC, b.rowid DESC
+      LIMIT 1
+    )
     SELECT input.client_id AS clientId
     FROM messages input
-    JOIN sessions s ON s.id = input.session_id
-    JOIN bot_session_links b ON b.session_id = s.id
+    LEFT JOIN boundary ON 1 = 1
     WHERE input.session_id = ? AND input.role = 'user' AND input.rewind_at IS NULL
       AND input.client_id GLOB 'bot-delegation-completion:*'
-      AND s.source = 'bot' AND b.role IN ('canonical', 'history')
-      AND input.created_at < ? AND input.rowid < ?
-      AND NOT EXISTS (SELECT 1 FROM messages sealed
-        WHERE sealed.session_id = input.session_id AND sealed.role = 'assistant' AND sealed.rewind_at IS NULL
-          AND json_extract(CASE WHEN json_valid(sealed.agent_meta) THEN sealed.agent_meta ELSE '{}' END, '$.turnCompleted') = 1
-          AND (sealed.created_at > input.created_at OR (sealed.created_at = input.created_at AND sealed.rowid > input.rowid))
-          AND (sealed.created_at < ? OR (sealed.created_at = ? AND sealed.rowid < ?)))
+      AND (input.created_at < ? OR (input.created_at = ? AND input.rowid < ?))
+      AND (boundary.rowid IS NULL OR input.created_at > boundary.createdAt
+        OR (input.created_at = boundary.createdAt AND input.rowid > boundary.rowid))
+      AND (? IS NULL OR input.created_at > ?)
   `, [
     sessionId,
-    reply.createdAt, reply.rowid,
     reply.createdAt, reply.createdAt, reply.rowid,
+    sessionId,
+    reply.createdAt, reply.createdAt, reply.rowid,
+    clearedAt, clearedAt,
   ]);
   return rows.map(row => row.clientId);
 }
@@ -52,9 +66,10 @@ export async function readTaskResultsForReply(
 ): Promise<BotCollaborationMeta[]> {
   // Only canonical teammate conversations participate; ordinary tasks/group lanes do not.
   const reply = await db.queryOne<{
-    botId: string; content: string; agentMeta: string | null; createdAt: number; rowid: number;
+    botId: string; content: string; agentMeta: string | null; createdAt: number; rowid: number; clearedAt: number | null;
   }>(`
-    SELECT b.bot_id AS botId, m.content, m.agent_meta AS agentMeta, m.created_at AS createdAt, m.rowid
+    SELECT b.bot_id AS botId, m.content, m.agent_meta AS agentMeta, m.created_at AS createdAt, m.rowid,
+      s.cleared_at AS clearedAt
     FROM messages m JOIN sessions s ON s.id = m.session_id
     JOIN bot_session_links b ON b.session_id = s.id
     WHERE m.session_id = ? AND m.client_id = ? AND m.role = 'assistant'
@@ -65,9 +80,11 @@ export async function readTaskResultsForReply(
   `, [sessionId, replyClientId]);
   if (!reply) return [];
   const snapshot = [...new Set(inputClientIds)];
-  // 快照非空 = 伙伴忙碌时的正常路径，输入以快照为准；快照为空 = 空闲直发的完成唤醒，
-  // 从持久化行恢复本轮输入。
-  const inputs = toResultInputs(snapshot.length ? snapshot : await recoverCompletionInputIds(sessionId, reply, db));
+  // 快照非空 = 本轮消费了这些输入，结果只从其中认领；快照为空 = 伙伴空闲时的完成唤醒
+  // 直发，从持久化行恢复本轮的完成唤醒输入。
+  const inputs = toResultInputs(snapshot.length
+    ? snapshot
+    : await recoverCompletionInputIds(sessionId, reply, reply.clearedAt, db));
   if (!inputs.length) return [];
   let meta: Record<string, unknown>;
   let content: unknown;

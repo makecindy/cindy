@@ -23,9 +23,9 @@ const bind = (inputs = [ids.completionRun('job', 1)]) => readTaskResultsForReply
 beforeEach(() => {
   createdAt = 1000;
   sqlite = new Database(':memory:');
-  sqlite.exec(`CREATE TABLE sessions(id TEXT,source TEXT); CREATE TABLE bot_session_links(session_id TEXT,bot_id TEXT,role TEXT);
+  sqlite.exec(`CREATE TABLE sessions(id TEXT,source TEXT,cleared_at INTEGER); CREATE TABLE bot_session_links(session_id TEXT,bot_id TEXT,role TEXT);
     CREATE TABLE messages(session_id TEXT,client_id TEXT,role TEXT,content TEXT,agent_meta TEXT,created_at INTEGER,rewind_at INTEGER);
-    INSERT INTO sessions VALUES ('chat','bot'); INSERT INTO bot_session_links VALUES ('chat','bot','canonical');`);
+    INSERT INTO sessions VALUES ('chat','bot',NULL); INSERT INTO bot_session_links VALUES ('chat','bot','canonical');`);
   db = { queryOne: async <T,>(sql: string, args: unknown[] = []) => sqlite.prepare(sql).get(...args) as T | undefined,
     query: async <T,>(sql: string, args: unknown[] = []) => sqlite.prepare(sql).all(...args) as T[] };
 });
@@ -119,10 +119,56 @@ it('recovers the completion input from durable rows when the teammate was idle',
   expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([card()]);
 });
 
+it('recovers every wake of the current turn', async () => {
+  receipt('a'); receipt('b');
+  row('final', 'assistant', 'Both reports are ready');
+  expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([card('a'), card('b')]);
+});
+
 it('does not recover a wake that a sealed reply already consumed', async () => {
   receipt(); row('old-final', 'assistant', 'First answer', { turnCompleted: true });
   row('final', 'assistant', 'Second answer');
   expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([]);
+});
+
+// 失败轮次也是轮次边界：唤醒后的回复失败后，旧唤醒不能附到下一条回复上。
+it('does not recover a wake that a failed turn already consumed', async () => {
+  receipt(); row('failed', 'assistant', 'Turn failed', { turnCompleted: false });
+  row('final', 'assistant', 'Later answer');
+  expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([]);
+});
+
+it('does not recover a wake once a new human question starts the next turn', async () => {
+  receipt(); row('ask', 'user', 'And now?');
+  row('final', 'assistant', 'Answer');
+  expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([]);
+});
+
+// 恢复只认最近一轮：更早的唤醒已经被上一条回复收走，不再复查。
+it('recovers only the wakes of the latest round', async () => {
+  receipt('a'); row('old-final', 'assistant', 'First answer', { turnCompleted: true });
+  receipt('b'); row('final', 'assistant', 'Second answer');
+  expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([card('b')]);
+});
+
+// 采样失败重试仍在同一轮里，不算轮次边界。
+it('keeps the wake bound when the turn only failed a sampling attempt', async () => {
+  receipt(); row('retry', 'assistant', 'Retrying', { turnCompleted: false, failedSamplingAttempt: { attempt: 1 } });
+  row('final', 'assistant', 'Report ready');
+  expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([card()]);
+});
+
+// /clear 只推进 sessions.cleared_at，不删消息：清空前留下的唤醒不能附到清空后的回复上。
+it('does not recover a wake that /clear hid from the conversation', async () => {
+  receipt(); row('final', 'assistant', 'Answer');
+  sqlite.prepare('UPDATE sessions SET cleared_at=?').run(createdAt);
+  expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([]);
+});
+
+// 快照非空说明这一轮消费了别的输入：那是普通轮次，不能按空闲唤醒恢复上一轮的结果。
+it('does not recover a wake when the turn consumed another input', async () => {
+  receipt(); row('final', 'assistant', 'Answer');
+  expect(await readTaskResultsForReply('chat', 'final', ['human-steer'], db)).toEqual([]);
 });
 
 it('does not recover completion inputs outside a canonical teammate conversation', async () => {
