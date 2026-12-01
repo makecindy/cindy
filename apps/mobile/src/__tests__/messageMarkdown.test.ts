@@ -2510,6 +2510,31 @@ describe('root reference links and images', () => {
     expect(blocks[0]).toMatchObject({ inlines: [{ type: 'link', text: 'site', url: 'https://example.com/' }] });
     expect(JSON.stringify(blocks)).not.toContain('[s]:');
   });
+  it.each(['> <!-- open', '- <!-- open', '- <!-- open\n  text', '> <!-- open\n> text'])('keeps an open container comment from leaking across a blank: %s', container => {
+    const source = '[site][s]\n\n' + container + '\n\n[s]: https://example.com/';
+    expect(parseMobileMarkdown(source)[0]).toMatchObject({ inlines: [{ type: 'link', text: 'site', url: 'https://example.com/' }] });
+    let previous: ReturnType<typeof parseMobileMarkdownIncremental> | undefined;
+    for (let end = 1; end <= source.length; end++) {
+      previous = parseMobileMarkdownIncremental(source.slice(0, end), previous);
+      const full = parseMobileMarkdownDocument(previous.source);
+      expect(previous.blocks).toEqual(full.blocks);
+      expect(previous.ranges).toEqual(full.ranges);
+    }
+  });
+  it('ends a nested comment paragraph when a root definition immediately exits the list', () => {
+    const source = '[site][s]\n\n- <!-- open\n  text\n[s]: https://example.com/';
+    const parsed = parseMobileMarkdownDocument(source, { srcLines: true });
+    expect(parsed.blocks[0]).toMatchObject({ inlines: [{ type: 'link', text: 'site', url: 'https://example.com/' }] });
+    expect(parsed.blocks.at(-1)).toMatchObject({ type: 'paragraph', srcLine: 3 });
+    expect(JSON.stringify(parsed.blocks)).not.toContain('[s]:');
+    let previous: ReturnType<typeof parseMobileMarkdownIncremental> | undefined;
+    for (let end = 1; end <= source.length; end++) {
+      previous = parseMobileMarkdownIncremental(source.slice(0, end), previous);
+      const full = parseMobileMarkdownDocument(previous.source);
+      expect(previous.blocks).toEqual(full.blocks);
+      expect(previous.ranges).toEqual(full.ranges);
+    }
+  });
   it('ends the old list when consuming a root definition', () => {
     const source = '- first\n\n[s]: https://example.com/\n  - second';
     const blocks = parseMobileMarkdownDocument(source, { srcLines: true }).blocks;

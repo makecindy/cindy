@@ -345,11 +345,15 @@ export function parseMobileMarkdownDocument(
   let referenceHtmlBlock = false;
   let referenceBlockComment = false;
   let containerParagraphEnd = -1;
+  let listCommentIndent: number | undefined;
 
-  const rememberContainerParagraph = (content: string, endLine: number, startedInHtmlBlock: boolean) => {
+  const rememberContainerParagraph = (content: string, endLine: number, startedInHtmlBlock: boolean, contentIndent?: number) => {
     // Lazy paragraph continuation still belongs to the Markdown container,
     // even though the Mobile renderer draws the next physical line separately.
-    if (!hasReferenceContext || !REFERENCE_DEFINITION_CANDIDATE.test(lines[endLine] ?? '')) return;
+    if (!hasReferenceContext) return;
+    const nextIsDefinition = REFERENCE_DEFINITION_CANDIDATE.test(lines[endLine] ?? '');
+    const openedContainerComment = inHtmlComment && !startedInHtmlBlock;
+    if (!nextIsDefinition && !openedContainerComment) return;
     let tail = content;
     for (let depth = 0; tail && depth < REFERENCE_CONTAINER_PROBE_DEPTH; depth++) {
       const lines = tail.split('\n');
@@ -358,8 +362,12 @@ export function parseMobileMarkdownDocument(
       if (!range || range.endLineExclusive !== lines.length) return;
       const block = parsed.blocks.at(-1);
       if (block?.type === 'paragraph') {
-        if (!endsInReferenceHtml(lines, range.startLine)) containerParagraphEnd = endLine;
-        else if (!startedInHtmlBlock) inHtmlComment = false;
+        if (endsInReferenceHtml(lines, range.startLine)) {
+          if (openedContainerComment && contentIndent === undefined) inHtmlComment = false;
+          if (openedContainerComment && contentIndent !== undefined) listCommentIndent = contentIndent;
+        } else if (nextIsDefinition) {
+          containerParagraphEnd = endLine;
+        }
         return;
       }
       if (block?.type === 'blockquote') {
@@ -372,7 +380,7 @@ export function parseMobileMarkdownDocument(
     }
     // Keep ambiguous source visible if deeply nested markup exhausts the probe.
     // Re-parsing every remaining prefix can otherwise block a streaming update.
-    if (tail) containerParagraphEnd = endLine;
+    if (tail && nextIsDefinition) containerParagraphEnd = endLine;
   };
 
   const advanceReferenceHtmlAcrossFence = (line: string) => {
@@ -402,7 +410,10 @@ export function parseMobileMarkdownDocument(
       if (end && !end.test(line)) referenceHtmlEnd = end;
     }
     const nextComment = advanceReferenceCommentState(line, inComment, initialEnd);
-    if (!nextComment) referenceBlockComment = false;
+    if (!nextComment) {
+      referenceBlockComment = false;
+      listCommentIndent = undefined;
+    }
     return nextComment;
   };
 
@@ -448,6 +459,11 @@ export function parseMobileMarkdownDocument(
 
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
+    if (listCommentIndent !== undefined && line.trim() && leadingIndentColumns(line) < listCommentIndent) {
+      flushParagraph(index);
+      listCommentIndent = undefined;
+      inHtmlComment = false;
+    }
     if (code) {
       advanceReferenceHtmlAcrossFence(line);
       if (isClosingCodeFence(line, code)) {
@@ -689,7 +705,7 @@ export function parseMobileMarkdownDocument(
       const marker = list[2];
       const task = list[3].match(/^\[([ xX])\]\s+(.+)$/);
       const itemText = task ? task[2] : list[3];
-      rememberContainerParagraph(itemText, index + 1, lineStartsInComment || insideReferenceHtml || referenceHtmlBlock);
+      rememberContainerParagraph(itemText, index + 1, lineStartsInComment || insideReferenceHtml || referenceHtmlBlock, contentColumn);
       pushBlock({
         type: 'list_item',
         key: `li:${lineNumber(index)}:${blockNumber()}`,
