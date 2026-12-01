@@ -91,6 +91,13 @@ import { Tip } from '@/components/ui/tooltip';
 import { Spinner } from '@/components/ui/spinner';
 import { TaskTagDots, TaskTagMenuSection, TaskTagEditor } from '@/features/task-tags/TaskTags';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
+import {
+  SessionSnoozeCustomDialog,
+  SessionSnoozePickerDialog,
+  useSessionSnooze,
+} from './sidebar/SessionSnoozeAction';
+import { setSessionNotificationsMuted } from './sidebar/sessionNotificationMute';
 
 const log = createLogger('SessionContentHeader');
 
@@ -194,9 +201,14 @@ export function SessionContentHeader({
   const [menuOpen, setMenuOpen] = useState(false);
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const [tagEditorOpen, setTagEditorOpen] = useState(false);
+  const [snoozePickerOpen, setSnoozePickerOpen] = useState(false);
+  const [customSnoozeOpen, setCustomSnoozeOpen] = useState(false);
+  const snoozeAction = useSessionSnooze(session);
   useEffect(() => {
     setMenuOpen(false);
     setTagEditorOpen(false);
+    setSnoozePickerOpen(false);
+    setCustomSnoozeOpen(false);
   }, [session.id, session.deviceLinkDeviceId]);
   const tagMenu = (
     <TaskTagMenuSection
@@ -319,6 +331,13 @@ export function SessionContentHeader({
 
   const canShowTaskMenu = !isEditing && !readOnly && (!sharedGuest || session.status === 'active');
   const copyShortcut = useAppShortcutDisplay('copy-session-link');
+  const pinShortcut = useAppShortcutDisplay('toggle-task-pin');
+  const snoozeShortcut = useAppShortcutDisplay('snooze-task');
+  const renameShortcut = useAppShortcutDisplay('rename-task');
+  const muteShortcut = useAppShortcutDisplay('toggle-task-mute');
+  const archiveShortcut = useAppShortcutDisplay('archive-or-complete-task');
+  const deleteShortcut = useAppShortcutDisplay('delete-task');
+  const openNewWindowShortcut = useAppShortcutDisplay('open-task-new-window');
   useAppShortcut('copy-session-link', () => {
     void handleCopyDeepLink();
     return true;
@@ -549,6 +568,98 @@ export function SessionContentHeader({
     t,
   ]);
 
+  const handleToggleMute = useCallback(() => {
+    if (remoteWritesBlocked || isArchived || isEmpty || session.deviceLinkDeviceId) {
+      if (remoteWritesBlocked) showRemoteWriteBlockedToast();
+      return;
+    }
+    const nextMuted = session.notificationsMuted !== true;
+    void setSessionNotificationsMuted(session, nextMuted)
+      .then(() => {
+        toast.info(
+          t(
+            nextMuted
+              ? 'shortcuts.toast.notificationsMuted'
+              : 'shortcuts.toast.notificationsUnmuted',
+          ),
+        );
+      })
+      .catch(() => toast.error(t('ccAgent.sidebar.muteNotificationsFailed')));
+  }, [isArchived, isEmpty, remoteWritesBlocked, session, showRemoteWriteBlockedToast, t]);
+
+  useEffect(() => {
+    if (!canShowTaskMenu) return;
+    const unsubNormal = subscribeDesktopShortcutCommand((command) => {
+      switch (command.type) {
+        case 'rename-task':
+          if (sharedGuest) return false;
+          startEdit();
+          return true;
+        case 'edit-task-tags':
+          if (sharedGuest) return false;
+          if (remoteWritesBlocked) {
+            showRemoteWriteBlockedToast();
+          } else {
+            setTagEditorOpen(true);
+          }
+          return true;
+        case 'snooze-task':
+          if (sharedGuest || isArchived) return false;
+          if (remoteWritesBlocked) {
+            showRemoteWriteBlockedToast();
+          } else {
+            setSnoozePickerOpen(true);
+          }
+          return true;
+        case 'delete-task':
+          if (sharedGuest) return false;
+          void handleDelete();
+          return true;
+        case 'open-task-new-window':
+          if (sharedGuest || isEmpty) return false;
+          handleOpenInNewWindow();
+          return true;
+        case 'toggle-task-mute':
+          if (sharedGuest || isArchived || isEmpty || session.deviceLinkDeviceId) return false;
+          handleToggleMute();
+          return true;
+        case 'copy-session-link':
+          void handleCopyDeepLink();
+          return true;
+        default:
+          return false;
+      }
+    });
+    // 副窗收起侧栏时 CCAgentSidebarUpper 未挂载，由当前路由主 header 兜底归档。
+    const unsubFallback = subscribeDesktopShortcutCommand(
+      (command) => {
+        if (command.type !== 'archive-or-complete-task') return false;
+        if (sharedGuest || isArchived || isEmpty) return false;
+        void handleArchive();
+        return true;
+      },
+      { priority: 'fallback' },
+    );
+    return () => {
+      unsubNormal();
+      unsubFallback();
+    };
+  }, [
+    canShowTaskMenu,
+    handleArchive,
+    handleCopyDeepLink,
+    handleDelete,
+    handleOpenInNewWindow,
+    handleToggleMute,
+    isArchived,
+    isEmpty,
+    remoteWritesBlocked,
+    session.deviceLinkDeviceId,
+    sharedGuest,
+    showRemoteWriteBlockedToast,
+    startEdit,
+  ]);
+
   return (
     <div className="flex min-w-0 items-center gap-0.5 pl-1">
       <PluginUiSlot position="session.header" sessionId={session.id} disabled={!!session.remoteHostId || !!session.deviceLinkDeviceId} />
@@ -700,6 +811,7 @@ export function SessionContentHeader({
             session={session}
             open={menuOpen}
             writeBlocked={remoteWritesBlocked}
+            snoozeAction={!isArchived && !sharedGuest ? snoozeAction : undefined}
             returnFocus={() => menuTriggerRef.current?.focus()}
             onRename={startEdit}
             onPin={() => void handleTogglePin()}
@@ -707,6 +819,15 @@ export function SessionContentHeader({
             onUnarchive={() => void handleUnarchive()}
             onDelete={() => void handleDelete()}
             onOpenInNewWindow={handleOpenInNewWindow}
+            shortcuts={{
+              pin: pinShortcut || undefined,
+              snooze: snoozeShortcut || undefined,
+              rename: renameShortcut || undefined,
+              mute: muteShortcut || undefined,
+              archive: archiveShortcut || undefined,
+              delete: deleteShortcut || undefined,
+              openInNewWindow: openNewWindowShortcut || undefined,
+            }}
             tags={tagMenu}
             copy={
               <DropdownMenuItem
@@ -751,6 +872,23 @@ export function SessionContentHeader({
       <TaskMigrationStatus session={session} />
 
       {tagEditorOpen && <TaskTagEditor session={session} onClose={() => setTagEditorOpen(false)} />}
+
+      {snoozePickerOpen && !isArchived && !sharedGuest && (
+        <SessionSnoozePickerDialog
+          session={session}
+          action={snoozeAction}
+          onCustom={() => setCustomSnoozeOpen(true)}
+          onDismiss={() => setSnoozePickerOpen(false)}
+        />
+      )}
+
+      {customSnoozeOpen && !isArchived && !sharedGuest && (
+        <SessionSnoozeCustomDialog
+          session={session}
+          action={snoozeAction}
+          onDismiss={() => setCustomSnoozeOpen(false)}
+        />
+      )}
 
       {newProjectSessionId && (
         <NewProjectFromTaskDialog

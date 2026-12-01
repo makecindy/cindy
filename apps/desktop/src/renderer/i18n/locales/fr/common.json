@@ -8511,6 +8511,122 @@
         "switch-session-9": {
           "label": "Aller à la session 9",
           "description": "Accéder à la 9e session visible dans la barre latérale"
+        },
+        "command-palette": {
+          "label": "Palette de commandes",
+          "description": "Basculer vers une tâche ou lancer une commande (> pour les commandes uniquement)"
+        },
+        "command-palette-commands": {
+          "label": "Exécuter une commande",
+          "description": "Ouvrir directement la palette en mode commandes"
+        },
+        "search-tasks": {
+          "label": "Rechercher des tâches",
+          "description": "Placer le curseur dans la recherche de la barre latérale"
+        },
+        "toggle-inbox": {
+          "label": "Basculer la boîte de réception",
+          "description": "Alterner entre la boîte de réception et la liste complète des tâches"
+        },
+        "session-prev": {
+          "label": "Tâche précédente de la liste",
+          "description": "Sélectionner la tâche au-dessus dans la barre latérale"
+        },
+        "session-next": {
+          "label": "Tâche suivante de la liste",
+          "description": "Sélectionner la tâche au-dessous dans la barre latérale"
+        },
+        "session-next-attention": {
+          "label": "Prochaine tâche à traiter",
+          "description": "Aller à la prochaine tâche non lue ou en attente de réponse"
+        },
+        "shortcut-cheatsheet": {
+          "label": "Aide-mémoire des raccourcis",
+          "description": "Afficher la liste rapide des raccourcis actifs"
+        },
+        "archive-or-complete-task": {
+          "label": "Archiver ou terminer la tâche",
+          "description": "Termine la tâche dans la boîte de réception ou l’archive dans la liste normale"
+        },
+        "snooze-task": {
+          "label": "Reporter la tâche",
+          "description": "Définir un rappel pour masquer temporairement la tâche"
+        },
+        "edit-task-tags": {
+          "label": "Modifier les étiquettes",
+          "description": "Ouvrir l’éditeur d’étiquettes de la tâche actuelle"
+        },
+        "delete-task": {
+          "label": "Supprimer la tâche",
+          "description": "Supprimer la tâche actuelle après confirmation"
+        },
+        "toggle-task-pin": {
+          "label": "Épingler ou désépingler",
+          "description": "Épingler ou retirer la tâche actuelle en haut de la barre latérale"
+        },
+        "rename-task": {
+          "label": "Renommer la tâche",
+          "description": "Modifier le titre de la tâche actuelle directement"
+        },
+        "toggle-task-mute": {
+          "label": "Couper ou rétablir les notifications",
+          "description": "Activer ou désactiver les alertes de la tâche actuelle"
+        },
+        "fork-task": {
+          "label": "Continuer dans une nouvelle tâche",
+          "description": "Créer une nouvelle tâche à partir de la tâche actuelle"
+        },
+        "copy-conversation-markdown": {
+          "label": "Copier la conversation en Markdown",
+          "description": "Copier la transcription de la tâche actuelle en Markdown"
+        },
+        "open-task-new-window": {
+          "label": "Ouvrir dans une nouvelle fenêtre",
+          "description": "Ouvrir la tâche actuelle dans une fenêtre dédiée"
+        },
+        "focus-composer": {
+          "label": "Aller à la zone de saisie",
+          "description": "Replacer le focus clavier dans la zone de saisie"
+        },
+        "open-model-picker": {
+          "label": "Changer de modèle",
+          "description": "Ouvrir ou fermer le sélecteur de modèle"
+        },
+        "toggle-plan-mode": {
+          "label": "Basculer le mode Plan",
+          "description": "Activer ou désactiver le mode Plan dans la saisie active"
+        },
+        "toggle-fast-mode": {
+          "label": "Basculer le mode Rapide",
+          "description": "Activer ou désactiver le mode Rapide dans la saisie active"
+        },
+        "increase-reasoning-effort": {
+          "label": "Augmenter l’effort de raisonnement",
+          "description": "Augmenter le niveau de raisonnement dans la saisie active"
+        },
+        "decrease-reasoning-effort": {
+          "label": "Réduire l’effort de raisonnement",
+          "description": "Réduire le niveau de raisonnement dans la saisie active"
+        },
+        "toggle-right-sidebar": {
+          "label": "Basculer le panneau droit",
+          "description": "Afficher ou masquer le panneau d’outils droit"
+        },
+        "toggle-review-tab": {
+          "label": "Basculer le panneau de revue",
+          "description": "Ouvrir ou fermer l’onglet de revue Git dans le panneau droit"
+        },
+        "open-file-browser": {
+          "label": "Basculer l’explorateur de fichiers",
+          "description": "Passer entre la tâche actuelle et l’explorateur de fichiers du projet"
+        },
+        "switch-split-pane": {
+          "label": "Changer de volet scindé",
+          "description": "Déplacer le focus vers le volet suivant en vue scindée"
+        },
+        "open-browser-tab": {
+          "label": "Ouvrir un onglet navigateur",
+          "description": "Ouvrir un nouvel onglet dans le navigateur intégré"
         }
       },
       "none": "Non défini",
@@ -8765,6 +8881,62 @@
             "error": "Cindy ne peut pas lire la manette pour le moment et réessaie.",
             "unavailable": "Cet ordinateur ne peut pas encore lire de manette."
           }
+        }
+      },
+      "subtitle": "Cliquez sur une touche pour enregistrer un nouveau raccourci.",
+      "subtitleWithCheatSheet": "Cliquez sur un raccourci pour le modifier. Appuyez sur {{shortcut}} à tout moment pour afficher l’aide-mémoire.",
+      "searchPlaceholder": "Rechercher par nom, description ou touche…",
+      "clickToSet": "Cliquer pour définir",
+      "clickToEdit": "Cliquer pour modifier",
+      "emptyFilter": "Aucun raccourci ne correspond à la recherche ou au filtre.",
+      "badges": {
+        "global": "Global",
+        "systemConvention": "Convention système"
+      },
+      "filter": {
+        "all": "Tous",
+        "customized": "Personnalisés",
+        "customizedWithCount": "Personnalisés ({{count}})",
+        "unset": "Non définis",
+        "aria": "Filtrer les raccourcis"
+      },
+      "groups": {
+        "navigation": "Navigation et palette de commandes",
+        "task": "Actions de tâche",
+        "composer": "Zone de saisie et modèle",
+        "workspace": "Espace de travail et panneaux",
+        "document": "Documents et édition",
+        "browser": "Navigateur intégré"
+      },
+      "conflictBar": {
+        "message": "« {{combo}} » est déjà attribué à « {{name}} ».",
+        "shortMessage": "Utilisé par {{name}}",
+        "replace": "Remplacer le raccourci",
+        "rerecord": "Réenregistrer"
+      },
+      "yielded": {
+        "shortcut": "Le raccourci par défaut a cédé devant « {{name}} ». Cliquez pour en définir un autre.",
+        "voice": "Le raccourci par défaut a cédé devant la saisie vocale. Cliquez pour en définir un autre."
+      },
+      "quickSwitchRange": {
+        "label": "Accès rapide aux tâches visibles 1–9",
+        "description": "Maintenez Mod pour afficher les numéros ; dépliez pour personnaliser chaque emplacement",
+        "slot": "Tâche {{index}}"
+      },
+      "compatibility": {
+        "title": "Terminal et saisies associées",
+        "goToSettings": "Ouvrir les paramètres",
+        "terminalPreferCtrl": {
+          "label": "Donner la priorité aux raccourcis Ctrl dans le terminal intégré",
+          "description": "Préserve les touches Shell, Vim et Tmux (Ctrl+B, C, E, K, N, F, R) dans le terminal tout en gardant Ctrl+` pour en sortir."
+        },
+        "voiceInput": {
+          "label": "Raccourci de saisie vocale",
+          "description": "Configurer les raccourcis de dictée dans les paramètres de saisie vocale"
+        },
+        "messageSend": {
+          "label": "Raccourci d’envoi de message",
+          "description": "Choisir entre Entrée et Mod+Entrée dans les paramètres généraux"
         }
       }
     },
@@ -24896,5 +25068,42 @@
     "review": "$t(macControlPermission.selectApp)\nSi l’option est proposée, vous pouvez limiter le contrôle aux apps de votre choix. Le contrôle intégral donne accès à toutes les apps et données. Si vous acceptez, lisez et confirmez chaque élément, puis autorisez l’accès en bas de la fenêtre.",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\nLe clavier et la souris à distance agissent sur tout le Mac et nécessitent donc le contrôle du Mac entier : lors de l’ajout avec +, choisissez « Override System Protections » ; si l’app figure déjà dans la liste, activez « Control Your Entire Mac and All Apps » sous ⓘ. Si seules certaines apps sont autorisées, macOS bloque toute saisie clavier et souris à distance. Vérifiez l’accès indiqué par macOS avant d’autoriser.",
     "chosenAppsOnly": "{{app}} ne peut contrôler que les apps choisies : macOS bloque donc toute saisie clavier et souris à distance. Pour le contrôle à distance, cliquez sur ⓘ à côté de {{app}} dans « System & App Protection Override » et activez « Control Your Entire Mac and All Apps »."
+  },
+  "shortcuts": {
+    "palette": {
+      "title": "Palette de commandes",
+      "placeholder": "Rechercher une tâche ou saisir > pour les commandes…",
+      "commandsPlaceholder": "Saisir une commande à exécuter…",
+      "empty": "Aucune tâche ni commande correspondante",
+      "completeTask": "Terminer la tâche actuelle",
+      "archiveTask": "Archiver la tâche actuelle",
+      "openShortcutSettings": "Personnaliser les raccourcis clavier",
+      "openAutomations": "Ouvrir les automatisations",
+      "openSkills": "Ouvrir les compétences",
+      "commandPrefixHint": "Saisissez > pour les commandes",
+      "footerNavigate": "Naviguer",
+      "footerRun": "Exécuter",
+      "footerClose": "Fermer",
+      "sections": {
+        "tasks": "Tâches",
+        "commands": "Commandes"
+      }
+    },
+    "cheatsheet": {
+      "title": "Raccourcis clavier",
+      "customize": "Personnaliser",
+      "searchPlaceholder": "Filtrer les raccourcis…",
+      "empty": "Aucun raccourci correspondant",
+      "hint": "Les commandes non définies apparaissent lors de la recherche ou dans Paramètres > Raccourcis clavier."
+    },
+    "toast": {
+      "taskCompleted": "Tâche terminée",
+      "taskArchived": "Tâche archivée",
+      "taskMarkedDone": "Marquée comme lue pour ce tour",
+      "undo": "Annuler",
+      "noAttentionTasks": "Aucune tâche en attente de votre attention",
+      "notificationsMuted": "Notifications coupées pour cette tâche",
+      "notificationsUnmuted": "Notifications rétablies pour cette tâche"
+    }
   }
 }

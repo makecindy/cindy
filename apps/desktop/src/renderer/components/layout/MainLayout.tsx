@@ -14,7 +14,7 @@ import { ChatInviteHost, reportMalformedChatInvite, requestChatInvite } from '@/
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { buildSharedTaskInvitationLink, isSharedTaskPeer } from '@cindy/device-link';
 import { JoinSharedTaskDialog } from '@/features/device-link/JoinSharedTaskDialog';
-import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { matchPath, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { setPendingGiftCardCode } from '@/features/billing/giftCardIntent';
 import { useRememberMainEntry } from './MainEntryRedirect';
 import { useTranslation } from 'react-i18next';
@@ -65,6 +65,18 @@ import { ScheduleSessionIndexOwner } from '@/features/scheduler/components/Sched
 import { usePendingAlertAttention } from '@/hooks/usePendingAlertAttention';
 import { FeatureSidebarSlotProvider } from '@/features/feature-context';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
+import {
+  dispatchDesktopShortcutCommand,
+  dispatchForwardedAppShortcut,
+  subscribeDesktopShortcutCommand,
+} from '@/lib/desktopShortcutCommands';
+import { dispatchInputDeviceAction } from '@/lib/inputDeviceActions';
+import {
+  CommandPaletteDialog,
+  type CommandPaletteMode,
+} from '@/components/shortcuts/CommandPaletteDialog';
+import { ShortcutCheatSheetDialog } from '@/components/shortcuts/ShortcutCheatSheetDialog';
+import { useTaskListModeSwitch } from '@/features/cc-agent/sidebar/TaskInboxIntro';
 import { isAppInteractionLocked } from '@/lib/appInteractionLock';
 import { useCloseShortcutShellOwner } from '@/hooks/useCloseWindowShortcut';
 import {
@@ -1571,7 +1583,233 @@ export function MainLayout() {
     return true;
   }, [rightSidebarAvailable, rightSidebarSessionId]);
 
-  useAppShortcut('open-terminal', openTerminalForCurrentTask);
+  useAppShortcut('open-terminal', openTerminalForCurrentTask, { allowInTerminal: true });
+
+  // <webview> guest 内触发的全局快捷键经 main webview-security 转发到 host 渲染进程，
+  // 在此处统一喂给 useAppShortcut 的 forwarded 总线，避免在浏览器标签内快捷键失效。
+  useEffect(() => {
+    return window.electronAPI?.onRsbBrowserCommand?.((payload) => {
+      if (payload.command === 'app-shortcut' && payload.shortcutId) {
+        dispatchForwardedAppShortcut(payload.shortcutId);
+      }
+    });
+  }, []);
+
+  const [commandPaletteState, setCommandPaletteState] = useState<{
+    open: boolean;
+    mode: CommandPaletteMode;
+  }>({ open: false, mode: 'all' });
+  const [shortcutCheatSheetOpen, setShortcutCheatSheetOpen] = useState(false);
+  const {
+    mode: taskListMode,
+    switchMode: switchTaskListMode,
+    intro: taskInboxIntro,
+  } = useTaskListModeSwitch();
+
+  const ensureExpandedSidebar = useCallback((): boolean => {
+    let changed = false;
+    if (isSettingsRoute) {
+      navigate('/cc-agent');
+      changed = true;
+    }
+    if (isSidebarCollapsed) {
+      setIsSidebarCollapsed(false);
+      writePanelCollapsed('session-list', {}, false);
+      changed = true;
+    }
+    if (isRailMode) {
+      resetWidth();
+      changed = true;
+    }
+    return changed;
+  }, [isRailMode, isSettingsRoute, isSidebarCollapsed, navigate, resetWidth]);
+
+  const handleOpenSidebarSearch = useCallback((): boolean => {
+    const expanded = ensureExpandedSidebar();
+    if (!expanded && dispatchDesktopShortcutCommand({ type: 'search-tasks' })) {
+      return true;
+    }
+    window.setTimeout(() => {
+      dispatchDesktopShortcutCommand({ type: 'search-tasks' });
+    }, 0);
+    return true;
+  }, [ensureExpandedSidebar]);
+
+  const handleToggleInboxMode = useCallback((): boolean => {
+    ensureExpandedSidebar();
+    switchTaskListMode(taskListMode === 'inbox' ? 'tasks' : 'inbox');
+    return true;
+  }, [ensureExpandedSidebar, switchTaskListMode, taskListMode]);
+
+  const handleToggleFileBrowser = useCallback((): boolean => {
+    const [pathname, rawSearch = ''] = currentPathRef.current.split('?');
+    const filesMatch = matchPath('/cc-agent/files/:sessionId', pathname);
+    if (filesMatch?.params.sessionId) {
+      const searchSuffix = rawSearch ? `?${rawSearch}` : '';
+      navigate(`/cc-agent/${encodeURIComponent(filesMatch.params.sessionId)}${searchSuffix}`);
+      return true;
+    }
+    const sessionId = rightSidebarSessionIdRef.current;
+    const workdirInfo = rightSidebarWorkdirInfoRef.current;
+    if (!sessionId || !workdirInfo.workdir) return false;
+    const query = workdirInfo.deviceLinkDeviceId
+      ? `?device=${encodeURIComponent(workdirInfo.deviceLinkDeviceId)}`
+      : '';
+    navigate(`/cc-agent/files/${encodeURIComponent(sessionId)}${query}`);
+    return true;
+  }, [navigate]);
+
+  useAppShortcut('command-palette', () => {
+    setShortcutCheatSheetOpen(false);
+    setCommandPaletteState((prev) =>
+      prev.open && prev.mode === 'all' ? { open: false, mode: 'all' } : { open: true, mode: 'all' },
+    );
+    return true;
+  });
+  useAppShortcut('command-palette-commands', () => {
+    setShortcutCheatSheetOpen(false);
+    setCommandPaletteState((prev) =>
+      prev.open && prev.mode === 'commands'
+        ? { open: false, mode: 'commands' }
+        : { open: true, mode: 'commands' },
+    );
+    return true;
+  });
+  useAppShortcut(
+    'shortcut-cheatsheet',
+    () => {
+      setCommandPaletteState((prev) => (prev.open ? { ...prev, open: false } : prev));
+      setShortcutCheatSheetOpen((prev) => !prev);
+      return true;
+    },
+    { yieldToCodeMirror: true },
+  );
+  useAppShortcut('search-tasks', handleOpenSidebarSearch);
+  useAppShortcut('toggle-inbox', handleToggleInboxMode);
+  useAppShortcut(
+    'session-prev',
+    () => {
+      requestSessionSwitch('previous');
+      return true;
+    },
+    { yieldToCodeMirror: true },
+  );
+  useAppShortcut(
+    'session-next',
+    () => {
+      requestSessionSwitch('next');
+      return true;
+    },
+    { yieldToCodeMirror: true },
+  );
+  useAppShortcut('session-next-attention', () =>
+    dispatchDesktopShortcutCommand({ type: 'session-next-attention' }),
+  );
+  useAppShortcut('archive-or-complete-task', () =>
+    dispatchDesktopShortcutCommand({ type: 'archive-or-complete-task' }),
+  );
+  useAppShortcut('snooze-task', () => dispatchDesktopShortcutCommand({ type: 'snooze-task' }));
+  useAppShortcut('edit-task-tags', () =>
+    dispatchDesktopShortcutCommand({ type: 'edit-task-tags' }),
+  );
+  useAppShortcut('delete-task', () => dispatchDesktopShortcutCommand({ type: 'delete-task' }));
+  useAppShortcut('rename-task', () => dispatchDesktopShortcutCommand({ type: 'rename-task' }));
+  useAppShortcut('toggle-task-mute', () =>
+    dispatchDesktopShortcutCommand({ type: 'toggle-task-mute' }),
+  );
+  useAppShortcut('open-task-new-window', () =>
+    dispatchDesktopShortcutCommand({ type: 'open-task-new-window' }),
+  );
+  useAppShortcut('toggle-task-pin', () => {
+    if (!rightSidebarSessionIdRef.current) return false;
+    dispatchInputDeviceAction({ type: 'command', commandId: 'toggleTaskPin' });
+    return true;
+  });
+  useAppShortcut('fork-task', () => {
+    if (!rightSidebarSessionIdRef.current) return false;
+    dispatchInputDeviceAction({ type: 'command', commandId: 'forkTask' });
+    return true;
+  });
+  useAppShortcut('copy-conversation-markdown', () => {
+    if (!rightSidebarSessionIdRef.current) return false;
+    dispatchInputDeviceAction({ type: 'command', commandId: 'copyConversationMarkdown' });
+    return true;
+  });
+  useAppShortcut('focus-composer', () => {
+    dispatchInputDeviceAction({ type: 'command', commandId: 'composer.focus' });
+    return true;
+  });
+  useAppShortcut('open-model-picker', () =>
+    dispatchDesktopShortcutCommand({ type: 'open-model-picker' }),
+  );
+  useAppShortcut('toggle-plan-mode', () => {
+    dispatchInputDeviceAction({ type: 'command', commandId: 'composer.togglePlanMode' });
+    return true;
+  });
+  useAppShortcut('toggle-fast-mode', () => {
+    dispatchInputDeviceAction({ type: 'command', commandId: 'composer.toggleFastMode' });
+    return true;
+  });
+  useAppShortcut('increase-reasoning-effort', () => {
+    dispatchInputDeviceAction({ type: 'command', commandId: 'composer.increaseReasoningEffort' });
+    return true;
+  });
+  useAppShortcut('decrease-reasoning-effort', () => {
+    dispatchInputDeviceAction({ type: 'command', commandId: 'composer.decreaseReasoningEffort' });
+    return true;
+  });
+  useAppShortcut('toggle-right-sidebar', () => {
+    if (!rightSidebarAvailable) return false;
+    handleToggleRightSidebar();
+    return true;
+  });
+  useAppShortcut('toggle-review-tab', () => {
+    if (!rightSidebarAvailable) return false;
+    dispatchInputDeviceAction({ type: 'command', commandId: 'toggleReviewTab' });
+    return true;
+  });
+  useAppShortcut('open-file-browser', handleToggleFileBrowser);
+  useAppShortcut('open-browser-tab', () => {
+    if (!rightSidebarAvailable) return false;
+    dispatchInputDeviceAction({ type: 'command', commandId: 'openBrowserTab' });
+    return true;
+  });
+  useAppShortcut('switch-split-pane', () =>
+    dispatchDesktopShortcutCommand({ type: 'switch-split-pane' }),
+  );
+
+  useEffect(() => {
+    return subscribeDesktopShortcutCommand((command) => {
+      switch (command.type) {
+        case 'open-command-palette':
+          setShortcutCheatSheetOpen(false);
+          setCommandPaletteState({ open: true, mode: command.mode });
+          return true;
+        case 'open-shortcut-cheatsheet':
+          setCommandPaletteState((prev) => (prev.open ? { ...prev, open: false } : prev));
+          setShortcutCheatSheetOpen(true);
+          return true;
+        case 'toggle-inbox':
+          return handleToggleInboxMode();
+        case 'open-file-browser':
+          return handleToggleFileBrowser();
+        case 'search-tasks':
+          if (isSettingsRoute || isSidebarCollapsed || isRailMode) {
+            return handleOpenSidebarSearch();
+          }
+          return false;
+        default:
+          return false;
+      }
+    });
+  }, [
+    handleOpenSidebarSearch,
+    handleToggleFileBrowser,
+    handleToggleInboxMode,
+    isRailMode,
+    isSettingsRoute,
+    isSidebarCollapsed,
+  ]);
 
   useEffect(() => {
     return subscribeWorkLouderCodexAction((action) => {
@@ -2154,6 +2392,17 @@ export function MainLayout() {
       <DeviceIdentityConflictNotice />
       {/* 协议更新确认:同意过旧版协议的个人账号须先确认新版才能继续使用(各窗口都挡)。 */}
       <LegalTermsUpdateGate />
+      <CommandPaletteDialog
+        open={commandPaletteState.open && !legalTermsGateBlocking}
+        mode={commandPaletteState.mode}
+        activeSessionId={rightSidebarSessionId}
+        onClose={() => setCommandPaletteState((prev) => ({ ...prev, open: false }))}
+      />
+      <ShortcutCheatSheetDialog
+        open={shortcutCheatSheetOpen && !legalTermsGateBlocking}
+        onClose={() => setShortcutCheatSheetOpen(false)}
+      />
+      {taskInboxIntro}
     </FeatureSidebarSlotProvider>
   );
 }

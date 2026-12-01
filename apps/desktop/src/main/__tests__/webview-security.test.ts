@@ -1430,6 +1430,31 @@ describe('resolveGuestShortcutAction', () => {
     ).toEqual({ kind: 'command', command: 'close-tab' });
   });
 
+  it('forwards high-frequency app shortcuts from guest webview while keeping browser/close-tab priority', () => {
+    const macCombos = combosFor('darwin');
+    expect(resolveGuestShortcutAction(key('KeyK', { meta: true }), macCombos)).toEqual({
+      kind: 'app-shortcut',
+      shortcutId: 'command-palette',
+    });
+    expect(resolveGuestShortcutAction(key('KeyE', { meta: true }), macCombos)).toEqual({
+      kind: 'app-shortcut',
+      shortcutId: 'archive-or-complete-task',
+    });
+    expect(resolveGuestShortcutAction(key('Slash', { meta: true }), macCombos)).toEqual({
+      kind: 'app-shortcut',
+      shortcutId: 'shortcut-cheatsheet',
+    });
+    expect(resolveGuestShortcutAction(key('KeyB', { meta: true, shift: true }), macCombos)).toEqual({
+      kind: 'app-shortcut',
+      shortcutId: 'toggle-right-sidebar',
+    });
+    // close-tab-or-window stays higher priority than forwarded app shortcuts.
+    expect(resolveGuestShortcutAction(key('KeyW', { meta: true }), macCombos)).toEqual({
+      kind: 'command',
+      command: 'close-tab',
+    });
+  });
+
   it('returns null for unrelated keys or wrong modifier state', () => {
     const getCombos = combosFor('darwin');
     expect(resolveGuestShortcutAction(key('KeyW'), getCombos)).toBeNull();

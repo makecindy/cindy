@@ -71,6 +71,7 @@ import { useCCSessions, useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
 import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
 import { refreshPendingAlerts } from '@/hooks/usePendingAlertAttention';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
+import { subscribeDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
 import { useModifierHold } from '@/hooks/useModifierHold';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { getAppShortcutCombos, getAppShortcutPlatform } from '@/lib/appShortcutStore';
@@ -3635,6 +3636,75 @@ function ExpandedView({
       handleActionClick(id, action, undefined, session),
     [handleActionClick],
   );
+
+  const taskListModeRef = useRef(taskListMode);
+  taskListModeRef.current = taskListMode;
+  useEffect(() => {
+    if (isSecondaryWindow()) return;
+    return subscribeDesktopShortcutCommand(
+      (command) => {
+        if (command.type === 'archive-or-complete-task') {
+          const sessionId = viewedSessionIdRef.current ?? activeSessionIdRef.current;
+          if (!sessionId) return false;
+          const session = sessionsByIdRef.current.get(sessionId);
+          if (session?.status === 'archived') return false;
+          const isInbox = taskListModeRef.current === 'inbox';
+          const action = isInbox ? 'complete' : 'archive';
+          void handleActionClick(sessionId, action, undefined, session).then((result) => {
+            if (result === 'handled') {
+              toast.info(
+                t(
+                  isInbox
+                    ? 'shortcuts.toast.taskCompleted'
+                    : 'shortcuts.toast.taskArchived',
+                ),
+                {
+                  duration: 5000,
+                  action: {
+                    label: t('shortcuts.toast.undo'),
+                    onClick: () => {
+                      void handleActionClick(sessionId, 'unarchive', undefined, session).then(
+                        () => {
+                          void handleSessionClick(sessionId);
+                        },
+                      );
+                    },
+                  },
+                },
+              );
+            } else if (result === 'marked-read') {
+              toast.info(t('shortcuts.toast.taskMarkedDone'));
+            }
+          });
+          return true;
+        }
+        if (command.type === 'session-next-attention') {
+          const hasAttention = (id: string) =>
+            urgentSetRef.current.has(id) ||
+            sidebarNotificationsRef.current.has(id) ||
+            remoteWaitingRowsRef.current.has(id);
+          const visibleIds = getVisibleSidebarSessionIds(sidebarScrollRef.current);
+          let candidates = visibleIds.filter(hasAttention);
+          if (candidates.length === 0) {
+            candidates = [...sessionsByIdRef.current.values()]
+              .filter((s) => s.status !== 'archived' && hasAttention(s.id))
+              .map((s) => s.id);
+          }
+          if (candidates.length === 0) {
+            toast.info(t('shortcuts.toast.noAttentionTasks'));
+            return true;
+          }
+          const activeId = activeSessionIdRef.current;
+          const currentIdx = activeId ? candidates.indexOf(activeId) : -1;
+          const nextId = candidates[(currentIdx + 1) % candidates.length];
+          if (nextId) void handleSessionClick(nextId);
+          return true;
+        }
+        return false;
+      },
+      { priority: 'primary' },
+    );
+  }, [handleActionClick, handleSessionClick, t]);
 
   useLayoutEffect(() => {
     const pinIfRemote = (session?: Session) => {
