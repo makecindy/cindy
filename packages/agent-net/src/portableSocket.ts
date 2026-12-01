@@ -1196,7 +1196,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (frame.sharedTask !== undefined || frame.providerShare !== undefined) return;
     if (!ROUTED_KINDS.has(frame.kind) || frame.dst !== this.deviceId) return;
     if (CONTROL_KINDS.has(frame.kind) && !this.localHello?.remoteControlEnabled) {
-      this.write(peer, { v: PROTOCOL_VERSION, kind: 'relay-error', id: frame.id, payload: {
+      this.route({ v: PROTOCOL_VERSION, kind: 'relay-error', id: frame.id, dst: peer.deviceId, payload: {
         code: 'REMOTE_DISABLED', message: 'REMOTE_DISABLED', dst: this.deviceId,
       } } as Envelope); return;
     }

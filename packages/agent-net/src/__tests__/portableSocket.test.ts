@@ -18,10 +18,13 @@ import { AGENT_NET_SESSION_V2, ChannelEvents, type PeerChannel, type RosterEntry
 // A simultaneous dial can replace an admitted channel while its first link-open
 // is still in flight. Exercise real frame admission, routing and reply handling;
 // an already-established-channel test cannot expose this controlled ordering.
-it.each(['before', 'in-flight', 'preferred-first', 'preferred-inbound-first', 'closed-dial', 'revoked', 'rotated', 'stale-presence', 'replacement-closed', 'guest-restart', 'preferred-inbound-restart'] as const)(
+// Disabled remote control must return its denial on that same selected route,
+// for link-open and invoke, even when authenticated bytes arrived on a retired channel.
+it.each(['before', 'in-flight', 'preferred-first', 'preferred-inbound-first', 'closed-dial', 'remote-disabled', 'remote-disabled-inbound', 'revoked', 'rotated', 'stale-presence', 'replacement-closed', 'guest-restart', 'preferred-inbound-restart'] as const)(
   'handles %s frames during simultaneous-dial channel replacement', async mode => {
     const sameDirection = mode === 'guest-restart' || mode === 'preferred-inbound-restart';
-    const preferredInboundFirst = mode === 'preferred-inbound-first';
+    const denied = mode === 'remote-disabled' || mode === 'remote-disabled-inbound';
+    const preferredInboundFirst = mode === 'preferred-inbound-first' || mode === 'remote-disabled-inbound';
     const local = generateIdentity(mode === 'preferred-inbound-restart' || preferredInboundFirst ? 'z-host' : 'a-host'), remote = generateIdentity('b-controller');
     const { root, bootstrap } = createPrivateNetwork('Channel handover', local);
     const member = (identity: typeof remote): DeviceView => ({
@@ -66,7 +69,7 @@ it.each(['before', 'in-flight', 'preferred-first', 'preferred-inbound-first', 'c
     const request = { v: PROTOCOL_VERSION, kind: 'link-open', id: 'in-flight-open', dst: local.deviceId, payload: {} };
     try {
       socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello', payload: {
-        deviceName: 'Host', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false,
+        deviceName: 'Host', platform: 'test', appVersion: '1', remoteControlEnabled: !denied, busy: false,
       } }));
       // The preferred outgoing handshake is already in progress when the
       // incoming nonpreferred connection is admitted first.
@@ -93,7 +96,16 @@ it.each(['before', 'in-flight', 'preferred-first', 'preferred-inbound-first', 'c
       if (mode === 'replacement-closed') preferred.finish();
       if (mode === 'stale-presence') old.deliver({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { online: true } });
       else if (mode !== 'before' && mode !== 'preferred-first' && !preferredInboundFirst) old.deliver(request);
-      if (sameDirection) {
+      if (denied) {
+        expect(preferred.sent).toContainEqual(expect.objectContaining({ kind: 'relay-error', id: request.id,
+          payload: expect.objectContaining({ code: 'REMOTE_DISABLED' }) }));
+        old.deliver({ ...request, kind: 'invoke', id: 'denied-invoke', payload: { channel: 'test:echo', args: [] } });
+        expect(preferred.sent).toContainEqual(expect.objectContaining({ kind: 'relay-error', id: 'denied-invoke',
+          payload: expect.objectContaining({ code: 'REMOTE_DISABLED' }) }));
+        expect(received).not.toContain('link-open');
+        expect(received).not.toContain('invoke');
+      }
+      else if (sameDirection) {
         // A late old close cannot delete the replacement; new RPCs and the
         // already-written old request both get replies on the selected channel.
         old.finish();
