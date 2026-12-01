@@ -208,6 +208,10 @@ def main():
     assert dpy, f"could not open DISPLAY={os.environ.get('DISPLAY')}"
     screen = lib.XDefaultScreen(dpy)
     root = lib.XRootWindow(dpy, screen)
+    lib.XDisplayWidth.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    lib.XDisplayWidth.restype = ctypes.c_int
+    # Out-of-bounds checks must hold for any Xvfb screen size.
+    root_width = lib.XDisplayWidth(dpy, screen)
 
     a_stacking = lib.XInternAtom(dpy, b"_NET_CLIENT_LIST_STACKING", 0)
     a_wm_pid = lib.XInternAtom(dpy, b"_NET_WM_PID", 0)
@@ -521,7 +525,7 @@ def main():
         assert pixels34[:4] == b"\x99\x66\x33\xff", f"unexpected scaled pixel: {pixels34[:4].hex()}"
 
         r35 = send_req(proc, {
-            "id": 35, "op": "frame", "x": 1270, "y": 0, "width": 50, "height": 50,
+            "id": 35, "op": "frame", "x": root_width - 10, "y": 0, "width": 50, "height": 50,
             "edge": 1920, "encoding": "bgra",
         })
         assert r35 == {"id": 35, "error": "capture-unavailable"}, r35
