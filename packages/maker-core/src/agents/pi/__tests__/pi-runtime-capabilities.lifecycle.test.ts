@@ -24,13 +24,16 @@ const captured = vi.hoisted(() => ({
 vi.mock('../transport.js', () => ({
   createPiStdioTransport: (opts: {
     args: string[];
+    cwd: string;
     env: Record<string, string | undefined>;
     onProcessSpawned?: (pid: number) => void | (() => void);
   }) => {
     // session 身份/env/args 断言移到 transport 工厂(spawn 行为在 stdio transport)。
     const state = {
       sessionId: opts.env.CINDY_PI_SESSION_ID ?? '',
-      sdkSessionId: `/mock/${opts.env.CINDY_PI_SESSION_ID || 'fork'}.jsonl`,
+      sdkSessionId: opts.env.CINDY_PI_SESSION_ID
+        ? `/mock/${opts.env.CINDY_PI_SESSION_ID}.jsonl`
+        : path.join(opts.cwd, 'fork.jsonl'),
       args: [...opts.args],
       requests: [] as Array<Record<string, unknown>>,
       closed: false,
@@ -85,7 +88,7 @@ vi.mock('../rpc-client.js', () => ({
         return { success: true, data: { messages: [{ entryId: 'rewind-entry' }] } };
       }
       if (command.type === 'fork') {
-        this.state.sdkSessionId = `/mock/${this.state.sessionId || 'fork'}-rewind.jsonl`;
+        this.state.sdkSessionId = this.state.sdkSessionId.replace(/\.jsonl$/, '-rewind.jsonl');
         return { success: true, data: {} };
       }
       if (command.type === 'switch_session') return { success: true, data: {} };
@@ -473,7 +476,7 @@ describe('Pi runtime capability lifecycle', () => {
     await handle.close();
   });
 
-  it('refreshes the catalog after switch_session resume and returns a separate fork catalog', async () => {
+  it('refreshes the catalog after switch_session resume', async () => {
     captured.catalogs.s1 = catalog('skill:resumed');
     const resumeFile = path.join(cwd, 'resume.jsonl');
     writeFileSync(resumeFile, '{}');
@@ -485,22 +488,35 @@ describe('Pi runtime capability lifecycle', () => {
       expect(handle.getRuntimeCapabilities?.()).toMatchObject({ status: 'loaded', commands: [{ name: 'skill:resumed' }] });
     });
     await handle.close();
+  });
 
-    captured.catalogs[''] = catalog('skill:fork');
+  // #14457: Pi reads the discovery switches at process startup, before the first RPC.
+  it.each([
+    { tailTurnsToDrop: 0, command: { type: 'clone' } },
+    { tailTurnsToDrop: 1, command: { type: 'fork', entryId: 'rewind-entry' } },
+  ])('disables resource discovery only for the offline $command.type process', async ({ tailTurnsToDrop, command }) => {
     captured.catalogs.forked = catalog('skill:fork');
     const fork = await new PiAgent(deps()).forkSdkSession({
       sourceSdkSessionId: '/mock/source.jsonl', upToMessageId: undefined, workingDir: cwd,
-      hostedGuestHome: home,
+      hostedGuestHome: home, tailTurnsToDrop,
     });
     expect(fork.runtimeCapabilities).toBeUndefined();
-    expect(captured.instances.at(-1)?.args).toEqual(expect.arrayContaining([
-      '--no-approve', '--no-extensions', '--session-dir', path.join(home, 'pi-sessions'),
+    const offline = captured.instances.at(-1)!;
+    expect(offline.requests).toContainEqual(command);
+    expect(offline.args).toEqual(expect.arrayContaining([
+      '--no-approve', '--no-extensions', '--no-skills', '--no-prompt-templates',
+      '--session-dir', path.join(home, 'pi-sessions'),
     ]));
-    expect(captured.instances.at(-1)?.requests.filter((request) => request.type === 'get_commands')).toHaveLength(0);
+    expect(offline.requests.filter((request) => request.type === 'get_commands')).toHaveLength(0);
 
+    writeFileSync(fork.newSdkSessionId, '{}');
     const forkedHandle = await new PiAgent(deps()).startSession({
       sessionId: 'forked', workingDir: cwd, model: 'm', resumeSessionId: fork.newSdkSessionId,
     });
+    const resumed = captured.instances.at(-1)!;
+    expect(resumed.requests).toContainEqual({ type: 'switch_session', sessionPath: fork.newSdkSessionId });
+    expect(resumed.args).not.toContain('--no-skills');
+    expect(resumed.args).not.toContain('--no-prompt-templates');
     await vi.waitFor(() => {
       expect(forkedHandle.getRuntimeCapabilities?.()).toMatchObject({ status: 'loaded', commands: [{ name: 'skill:fork' }] });
     });
