@@ -19,6 +19,7 @@ import {
   type RecvStream,
   type SendStream,
 } from '@cindy/agent-net-core/node';
+import { isIP } from 'node:net';
 import os from 'node:os';
 import { StunClient } from './stun.js';
 import { createPortMapSession, portMappingToCandidate } from './portMap.js';
@@ -131,6 +132,7 @@ class CoreChannel implements PeerChannel {
     private readonly connection: Connection,
     localCandidates: Address[],
     reprobeMs: number,
+    private readonly canSendUdpTo: (address: Address) => boolean,
     private readonly publicOnly = false,
     relayAddress: () => PeerAddress | null = () => null,
     localRelayVia: () => 'udp' | 'websocket' | null = () => null,
@@ -306,7 +308,7 @@ class CoreChannel implements PeerChannel {
     if (!Array.isArray(message.candidates)) return;
     this.router.setCandidates(message.candidates
       .filter((value): value is Address => !!value && typeof value.address === 'string' && value.address.length <= 128 && Number.isInteger(value.port) && value.port > 0 && value.port <= 65535)
-      .filter((value) => !this.publicOnly || !isPrivate(value.address))
+      .filter((value) => this.canSendUdpTo(value) && (!this.publicOnly || !isPrivate(value.address)))
       .sort((a, b) => candidatePriorityRank(a.address) - candidatePriorityRank(b.address))
       .slice(0, MAX_CANDIDATES));
   }
@@ -607,6 +609,11 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
   let triggerRebind: (reason: UdpRebindReason) => boolean = () => false;
   const identity = options.identity ?? generateIdentity();
   const bindAddress = options.bindAddress ?? '0.0.0.0';
+  const supportsIpv6 = bindAddress.includes(':');
+  const canSendUdpTo = ({ address }: Address): boolean => {
+    const family = isIP(address);
+    return udp && (family === 4 || (family === 6 && supportsIpv6));
+  };
   const requestedPort = validBindPort(options.bindPort);
   if (options.bindPort !== undefined && options.bindPort !== 0 && requestedPort === undefined) {
     options.onLog?.('warn', `agent-net ignoring invalid bindPort=${String(options.bindPort)}; using ephemeral UDP port`);
@@ -684,6 +691,7 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
       connection,
       candidates,
       reprobeMs,
+      canSendUdpTo,
       publicOnly,
       () => {
         const id = relay && options.relayIdOf?.(remoteId);
@@ -965,8 +973,9 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     async connect(entry: RosterEntry): Promise<PeerChannel> {
       if (!options.admit(entry.id)) throw new Error('peer is not in the roster');
       const target = entry.dial as CoreDial;
+      const direct = target.udp && canSendUdpTo(target.udp) ? target.udp : null;
       // 有中转先走中转：一定连得上，之后再打洞。没有中转才直接走 UDP。
-      const via: PeerAddress | null = udp && target.udp && target.preferUdp ? target.udp : relay && target.relayId ? linkFor(target.relayId).address : udp && target.udp ? target.udp : null;
+      const via = direct && target.preferUdp ? direct : relay && target.relayId ? linkFor(target.relayId).address : direct;
       if (!via) throw new Error('no way to reach the peer');
       const connection = endpoint.connect(Buffer.from(entry.id, 'hex'), via);
       // 流的监听要在连接建好之前挂上，否则对端开流时的第一批数据没人接。
