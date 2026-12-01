@@ -2159,7 +2159,7 @@
 
    // Deliberately not gated on the plan being non-empty: a turn whose catalog is absent can still
    // replay call items carrying a private `namespace`.
-@@ -392,6 +431,7 @@
+@@ -392,17 +431,20 @@
        ...(toolChoice !== body.tool_choice ? { tool_choice: toolChoice } : {}),
      },
      aliases,
@@ -2167,6 +2167,39 @@
    };
  }
 
+ export function restoreRoutedNamespaceCalls(
+   value: unknown,
+   aliases: RoutedNamespaceToolAliases,
++  originalCoordinates: ReadonlySet<string> = new Set([...aliases.values()].map(identity =>
++    namespaceIdentity(identity.namespace, identity.name))),
+ ): { value: unknown; changed: boolean } {
+   if (Array.isArray(value)) {
+     let changed = false;
+     const restored = value.map(entry => {
+-      const result = restoreRoutedNamespaceCalls(entry, aliases);
++      const result = restoreRoutedNamespaceCalls(entry, aliases, originalCoordinates);
+       changed ||= result.changed;
+       return result.value;
+     });
+@@ -413,7 +455,7 @@
+   let changed = false;
+   const restored: Record<string, unknown> = {};
+   for (const [key, entry] of Object.entries(value)) {
+-    const result = restoreRoutedNamespaceCalls(entry, aliases);
++    const result = restoreRoutedNamespaceCalls(entry, aliases, originalCoordinates);
+     restored[key] = result.value;
+     changed ||= result.changed;
+   }
+@@ -421,6 +463,9 @@
+   if (
+     (value.type === "function_call" || value.type === "custom_tool_call")
+     && typeof value.name === "string"
++    // An explicit declared coordinate wins over another tool's alias spelling.
++    && !(typeof value.namespace === "string"
++      && originalCoordinates.has(namespaceIdentity(value.namespace, value.name)))
+   ) {
+     const identity = aliases.get(value.name);
+     if (identity
 --- a/src/responses/function-call-compat.ts
 +++ b/src/responses/function-call-compat.ts
 @@ -1,5 +1,4 @@

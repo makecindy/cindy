@@ -48,14 +48,45 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
   // Custom restoration runs before namespace restoration, so it must recognize the
   // same authorized aliases, without treating native passthrough tools as converted.
   const convertedCustomIdentities = new Set<string>();
+  const convertedCustomAliases = new Map<string, string>();
+  const selectedNamespaceCoordinates = new Set([...namespace.aliases.values()].map(identity =>
+    JSON.stringify([identity.namespace, identity.name])));
   for (const [wireName, identity] of namespace.declarations) {
     if (identity.kind === 'custom' && custom.names.has(wireName)) {
       convertedCustomIdentities.add(JSON.stringify([identity.namespace, identity.name]));
     }
   }
   for (const [alias, identity] of namespace.aliases) {
-    if (identity.kind === 'custom' && convertedCustomIdentities.has(JSON.stringify([identity.namespace, identity.name]))) custom.names.add(alias);
+    if (identity.kind === 'custom' && convertedCustomIdentities.has(JSON.stringify([identity.namespace, identity.name]))) {
+      custom.names.add(alias);
+      convertedCustomAliases.set(alias, identity.namespace);
+    }
   }
+  // Some providers echo the allocated alias with its original namespace. Remove
+  // only that redundant qualifier before custom conversion; adding concatenated
+  // names to custom.names would also authorize unrelated bare function names.
+  const normalizeCustomAliasNamespace = (text: string): string => {
+    if (convertedCustomAliases.size === 0) return text;
+    let changed = false;
+    let payload: unknown;
+    try {
+      payload = JSON.parse(text, (_key, value: unknown) => {
+        if (value && typeof value === 'object' && !Array.isArray(value)) {
+          const item = value as Record<string, unknown>;
+          if (item.type === 'function_call' && typeof item.name === 'string'
+            && typeof item.namespace === 'string'
+            && !selectedNamespaceCoordinates.has(JSON.stringify([item.namespace, item.name]))
+            && convertedCustomAliases.get(item.name) === item.namespace) {
+            const { namespace: _namespace, ...rest } = item;
+            changed = true;
+            return rest;
+          }
+        }
+        return value;
+      });
+    } catch { return text; }
+    return changed ? JSON.stringify(payload) : text;
+  };
   const search = policy.toolSearch === 'function'
     ? rewriteRoutedToolSearchForUpstream(custom.body)
     : { body: custom.body, names: new Set<string>() };
@@ -95,6 +126,7 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
       }
       if (policy.snapshotRepair) next = repairResponsesSnapshotJson(next, body);
       if (policy.contentChannelReasoning) next = rewriteReasoningSummaryInJsonString(next);
+      next = normalizeCustomAliasNamespace(next);
       next = restoreRoutedCustomCallsInJson(next, custom.names, custom.repairNames, declared);
       next = restoreRoutedToolSearchCallsInJson(next, search.names);
       next = restoreNamespace(next);
@@ -105,6 +137,7 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
       const budget = createTranslatorBudget();
       const stages: SseBlockRewrite[] = [
         payloadRewriteAsBlockRewrite(createSelfNamedToolCallNamespaceScrubRewrite(scrubAuthorization)),
+        payloadRewriteAsBlockRewrite(normalizeCustomAliasNamespace),
         createRoutedCustomToolRestoreBlockRewrite(custom.names, budget, custom.repairNames, declared),
         createRoutedToolSearchRestoreBlockRewrite(search.names, budget),
         payloadRewriteAsBlockRewrite(restoreNamespace),

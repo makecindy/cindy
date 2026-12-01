@@ -438,11 +438,13 @@ export function rewriteRoutedNamespaceToolsForUpstream(
 export function restoreRoutedNamespaceCalls(
   value: unknown,
   aliases: RoutedNamespaceToolAliases,
+  originalCoordinates: ReadonlySet<string> = new Set([...aliases.values()].map(identity =>
+    namespaceIdentity(identity.namespace, identity.name))),
 ): { value: unknown; changed: boolean } {
   if (Array.isArray(value)) {
     let changed = false;
     const restored = value.map(entry => {
-      const result = restoreRoutedNamespaceCalls(entry, aliases);
+      const result = restoreRoutedNamespaceCalls(entry, aliases, originalCoordinates);
       changed ||= result.changed;
       return result.value;
     });
@@ -453,7 +455,7 @@ export function restoreRoutedNamespaceCalls(
   let changed = false;
   const restored: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value)) {
-    const result = restoreRoutedNamespaceCalls(entry, aliases);
+    const result = restoreRoutedNamespaceCalls(entry, aliases, originalCoordinates);
     restored[key] = result.value;
     changed ||= result.changed;
   }
@@ -461,6 +463,9 @@ export function restoreRoutedNamespaceCalls(
   if (
     (value.type === "function_call" || value.type === "custom_tool_call")
     && typeof value.name === "string"
+    // An explicit declared coordinate wins over another tool's alias spelling.
+    && !(typeof value.namespace === "string"
+      && originalCoordinates.has(namespaceIdentity(value.namespace, value.name)))
   ) {
     const identity = aliases.get(value.name);
     if (identity

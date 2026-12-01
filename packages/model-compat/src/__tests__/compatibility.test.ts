@@ -234,17 +234,46 @@ describe('request-owned Responses compatibility', () => {
       tools: [{ type: 'namespace', name: 'mcp', tools: [{ type: 'custom', name: 'run' }] }],
       tool_choice: { type: 'function', namespace: 'mcp', name: 'run' },
     }, { namespaceTools: 'functions', customTools: 'functions' });
-    const response = { output: [{ type: 'function_call', name: 'mcp.run', arguments: '{"input":"task"}' }] };
+    const response = { output: [
+      { type: 'function_call', name: 'mcp.run', arguments: '{"input":"task"}' },
+      { type: 'function_call', name: 'mcp__run', namespace: 'mcp', arguments: '{"input":"task"}' },
+    ] };
     expect(JSON.parse(prepared.restoreJson(JSON.stringify(response)))).toEqual(response);
   });
 
-  it.each(['wire', 'dotted'])('restores incremental custom events after allocating a colliding wire name (%s)', async spelling => {
+  // #14563: provider aliases may retain the original namespace. Exercise the real
+  // JSON/SSE adapter; dotted-only coverage misses the double qualification (unit).
+  it.each(['application/json', 'text/event-stream'])('restores custom aliases retaining their namespace (%s)', async contentType => {
+    for (const name of ['a__b_2', 'a.b']) {
+      const adapter = createCodexResponsesCompatibilityAdapter();
+      adapter.adaptRequest({ tools: [
+        { type: 'function', name: 'a__b' },
+        { type: 'function', name: 'a__a__b_2' },
+        { type: 'namespace', name: 'a', tools: [{ type: 'custom', name: 'b' }] },
+      ] }, 8, undefined, true);
+      const output = [
+        { type: 'function_call', name, namespace: 'a', arguments: '{"input":"task"}' },
+        { type: 'function_call', name, namespace: 'other', arguments: '{}' },
+        { type: 'function_call', name: 'a__a__b_2', arguments: '{}' },
+      ];
+      const sse = contentType === 'text/event-stream';
+      const wire = sse ? `data: ${JSON.stringify({ type: 'response.completed', response: { output } })}\n\n` : JSON.stringify({ output });
+      const text = await responseText(adapter.createResponseTransform(8, { contentType, contentEncoding: '' })!, wire);
+      const parsed = JSON.parse(sse ? text.trim().slice(6) : text);
+      const restored = (sse ? parsed.response : parsed).output;
+      expect(restored[0]).toMatchObject({ type: 'custom_tool_call', namespace: 'a', name: 'b', input: 'task' });
+      expect(restored[0]).not.toHaveProperty('arguments');
+      expect(restored.slice(1)).toEqual(output.slice(1));
+    }
+  });
+
+  it.each(['wire', 'dotted', 'wire-qualified', 'dotted-qualified'])('restores incremental custom events after allocating a colliding wire name (%s)', async spelling => {
     const adapter = createCodexResponsesCompatibilityAdapter();
     const request = adapter.adaptRequest({ tools: [
       { type: 'function', name: 'tasks__continue' },
       { type: 'namespace', name: 'tasks', tools: [{ type: 'custom', name: 'continue' }] },
     ] }, 7, undefined, true) as { tools: Array<{ name: string }> };
-    const item = { type: 'function_call', id: 'fc_task', call_id: 'task', name: spelling === 'dotted' ? 'tasks.continue' : request.tools[1]!.name, arguments: '' };
+    const item = { type: 'function_call', id: 'fc_task', call_id: 'task', name: spelling.startsWith('dotted') ? 'tasks.continue' : request.tools[1]!.name, ...(spelling.endsWith('qualified') ? { namespace: 'tasks' } : {}), arguments: '' };
     const args = '{"input":"continue task"}';
     const events = [
       { type: 'response.output_item.added', output_index: 0, item },
@@ -259,6 +288,24 @@ describe('request-owned Responses compatibility', () => {
       type: 'custom_tool_call', namespace: 'tasks', name: 'continue', call_id: 'task', input: 'continue task',
     });
     expect(restored.some(event => event.type === 'response.function_call_arguments.delta')).toBe(false);
+  });
+
+  // A qualified alias can also be a real declaration's original coordinate.
+  // That explicit identity must win; only the unqualified wire alias is custom.
+  it.each(['json', 'sse'])('preserves declared qualified identities that resemble another tool alias (%s)', format => {
+    const prepared = prepareResponsesCompatibility({ tools: [
+      { type: 'function', name: 'a__b' },
+      { type: 'namespace', name: 'a', tools: [
+        { type: 'custom', name: 'b' }, { type: 'function', name: 'a__b_2' },
+      ] },
+    ] }, { namespaceTools: 'functions', customTools: 'functions' });
+    const original = { type: 'function_call', namespace: 'a', name: 'a__b_2', arguments: '{}' };
+    const output = [original, { type: 'function_call', name: 'a__b_2', arguments: '{"input":"task"}' }];
+    const restored = format === 'json'
+      ? JSON.parse(prepared.restoreJson(JSON.stringify({ output }))).output
+      : JSON.parse(prepared.createStreamRewrite()(`data: ${JSON.stringify({ type: 'response.completed', response: { output } })}`)[0]!.slice(6)).response.output;
+    expect(restored[0]).toEqual(original);
+    expect(restored[1]).toMatchObject({ type: 'custom_tool_call', namespace: 'a', name: 'b', input: 'task' });
   });
 
   it('preserves the original apply_patch policy after namespace lowering', () => {
