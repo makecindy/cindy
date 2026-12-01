@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   deriveWorkflowsDir,
@@ -305,6 +305,41 @@ describe('readWorkflowProgressByTaskId', () => {
       { agentId: 'failed-b', state: 'error', error: 'real failure' },
     ]);
     expect(progress?.agents[0]?.error).toBeUndefined();
+  });
+
+  it('limits historical stop evidence reads and preserves errors beyond the budget', async () => {
+    // Unit, engineering conventions §8.4: the production reader must return after its
+    // I/O budget. Existing coverage only exercises small histories. The 65th failed row
+    // must keep its error even when its unread metadata would indicate a stop.
+    const workflowPath = path.join(dir, 'wf_budget.json');
+    await fs.writeFile(workflowPath, JSON.stringify({
+      runId: 'wf_budget',
+      taskId: 'budget-task',
+      status: 'failed',
+      workflowProgress: Array.from({ length: 65 }, (_, index) => ({
+        type: 'workflow_agent',
+        agentId: `a${index}`,
+        label: `Agent ${index}`,
+        state: 'failed',
+        error: 'original failure',
+      })),
+    }));
+    const readFile = fs.readFile.bind(fs);
+    const read = vi.spyOn(fs, 'readFile').mockImplementation(async (file) =>
+      file === workflowPath ? readFile(workflowPath, 'utf8') : '{"stoppedByUser":true}',
+    );
+
+    try {
+      const progress = await readWorkflowProgressByTaskId(dir, 'budget-task');
+      expect(read).toHaveBeenCalledTimes(65); // 1 progress file and at most 64 metadata files.
+      expect(progress?.agents).toHaveLength(65);
+      expect(progress?.agents[63]).toMatchObject({ agentId: 'a63', state: 'stopped' });
+      expect(progress?.agents[64]).toMatchObject({
+        agentId: 'a64', state: 'failed', error: 'original failure',
+      });
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it('returns null when no file matches the taskId', async () => {

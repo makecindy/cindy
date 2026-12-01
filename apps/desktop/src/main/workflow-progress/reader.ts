@@ -182,11 +182,13 @@ export function extractWorkflowProgress(record: unknown): WorkflowProgress | nul
 
 /** 运行 id 只允许作为单段文件名;异常记录不得借元数据补读逃逸目录。 */
 const SAFE_RUNTIME_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,255}$/;
+const STOP_EVIDENCE_BATCH_SIZE = 8;
+const MAX_STOP_EVIDENCE_BATCHES = 8;
 
 /**
  * 通用 stop_task(agentId) 会把 Workflow 行先写成 error,但 CLI 同时在 Agent 元数据
  * 持久化 stoppedByUser。用后者恢复用户停止;缺文件/布局变化/非法 JSON 均保留原状态。
- * 只补读 error/failed 行,8 个一批,避免大型 Workflow 一次发起过多文件 I/O。
+ * 每次最多补读 8 批 error/failed 行，每批最多 8 个文件。超出预算的行保留原状态。
  */
 async function applyUserStoppedAgentEvidence(
   workflowsDir: string,
@@ -200,8 +202,9 @@ async function applyUserStoppedAgentEvidence(
       (agent.state === 'error' || agent.state === 'failed'),
   );
   const sessionDir = path.dirname(workflowsDir);
-  for (let offset = 0; offset < candidates.length; offset += 8) {
-    await Promise.all(candidates.slice(offset, offset + 8).map(async (agent) => {
+  const readLimit = Math.min(candidates.length, STOP_EVIDENCE_BATCH_SIZE * MAX_STOP_EVIDENCE_BATCHES);
+  for (let offset = 0; offset < readLimit; offset += STOP_EVIDENCE_BATCH_SIZE) {
+    await Promise.all(candidates.slice(offset, offset + STOP_EVIDENCE_BATCH_SIZE).map(async (agent) => {
       const metadataPath = path.join(
         sessionDir,
         'subagents',
