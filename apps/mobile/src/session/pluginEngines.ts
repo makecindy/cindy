@@ -1822,6 +1822,14 @@ export function usePluginEngineFor(
   agentDeviceId?: string | null,
 ): MobilePluginEngine | null {
   useSyncExternalStore(subscribe, getVersion, getVersion);
+  return resolveCachedPluginEngine(deviceId, providerId, agentDeviceId);
+}
+
+export function resolveCachedPluginEngine(
+  deviceId: string | null | undefined,
+  providerId: string | null | undefined,
+  agentDeviceId?: string | null,
+): MobilePluginEngine | null {
   if (agentDeviceId && deviceId && agentDeviceId !== deviceId) {
     const controlled = findPluginEngine(
       getCachedControlledPluginEngines(deviceId, agentDeviceId),
