@@ -1754,6 +1754,7 @@ export function installRemoteAgentHost(options: {
           });
         } catch (error) {
           if ('load' in selected) selected.load?.release();
+          releaseStandbyReservation();
           log.warn('provider group direct allocation failed', {
             op: request.op,
             stage: allocationProgress.step,

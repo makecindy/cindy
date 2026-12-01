@@ -1397,6 +1397,41 @@ it('restores standby authority after one failed same-model renewal commit', asyn
 // Verifies immediate expired-route purge before capacity check, rate-limited
 // redacted WARN on real saturation, and default headroom > 512 active routes.
 describe('directRoutes capacity governance and observability', () => {
+  // Unit: conflict integration between #14319 fallback and upstream standby caps.
+  // Real allocate() + ledger: one failed executor followed by a healthy one must
+  // release the failed attempt's reservation so a later task can use its capacity.
+  // Existing tests cover failure without fallback, not reservation ownership across attempts.
+  it('releases standby headroom on a failed attempt before switching executors', async () => {
+    state.agentNetStandby = true;
+    state.direct = true;
+    state.usage = createProviderShareUsageStore(usageFile());
+    await state.usage.reconcileMemberGenerations(state.owner, 'self', ownedShareSnapshot()!);
+    installRemoteAgentHost({
+      userDataDir: path.join(temporary, state.owner),
+      getMaker: () => { throw Error('Allocation must not start an agent on O'); },
+      directRouteLimits: { maxStandbyRoutesPerExecutor: 1 },
+    });
+    state.plan.mockImplementation(async ({ exclude }: { exclude?: Set<string> }) => {
+      const member = state.config!.members.find(m => m.kind === 'device' && !exclude?.has(m.key));
+      return member ? { kind: 'member', agentDeviceId: member.agentDeviceId,
+        providerId: member.providerId, memberKey: member.key, sameAccount: true } : { kind: 'unavailable' };
+    });
+    let failOne = true;
+    state.check.mockImplementation(async () => {
+      if (failOne && state.pair?.executorDeviceId === 'one') {
+        throw new Error('[REMOTE_AGENT_UNAVAILABLE] remote agent request failed');
+      }
+      return state.pair ? { active: true, ...state.pair, proofId: 'test-signed' } : { active: false };
+    });
+    const prepare = () => state.hostDeps!.directGuestExecution!.allocate(guestPeer,
+      { op: 'standby-prepare', sessionId: randomUUID(), agentKind: 'codex', model: 'gpt-5' });
+    expect(await prepare()).toMatchObject({ deviceId: 'two', standby: true });
+    failOne = false;
+    expect(await prepare(), JSON.stringify(state.warnings)).toMatchObject({ deviceId: 'one', standby: true });
+    // Both executors now hold their single standby slot: a third cannot bypass the cap.
+    expect(await prepare()).toBeNull();
+  });
+
   it('purges expired routes before rejecting and emits rate-limited redacted WARN only when truly full', async () => {
     const baseTime = Date.now();
     let clock = baseTime;
