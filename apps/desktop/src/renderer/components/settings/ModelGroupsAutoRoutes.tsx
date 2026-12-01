@@ -601,11 +601,23 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
       <div data-testid="model-groups-source-route" data-source-route={route.id} className="flex min-w-0 flex-col">
         <SettingsPageHeader
           title={route.name}
-          description={route.auto ? t('modelGroups.sources.note') : undefined}
+          description={route.auto && !route.hidden ? t('modelGroups.sources.note') : undefined}
           onBack={onBack}
           backLabel={t('modelGroups.settings.back')}
         />
-        <div className="mt-6 flex min-w-0 flex-col gap-9">
+        {route.auto && (
+          <SettingsSection className="mt-6">
+            <SettingsCard>
+              <SettingsRow
+                title={t('modelGroups.auto.show')}
+                hint={route.hidden ? t('modelGroups.auto.hiddenHint') : undefined}
+                wrap
+                trailing={<Switch data-settings-search-action="Shows or hides an automatic route in the model picker" checked={!route.hidden} aria-label={t('modelGroups.auto.show')} onCheckedChange={(shown) => setHidden(!shown)} />}
+              />
+            </SettingsCard>
+          </SettingsSection>
+        )}
+        {(!route.auto || !route.hidden) && <div className="mt-6 flex min-w-0 flex-col gap-9">
           {!route.auto && onSwitchToModel && (
             <RouteTypeSection
               value="provider"
@@ -634,13 +646,6 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
                 wrap
                 trailing={<Switch data-settings-search-action="Turns automatic switching to the next source on or off for this route" checked={modelGroupAutoSwitchOn(route)} aria-label={t('modelGroups.settings.autoSwitch.title')} onCheckedChange={setAutoSwitch} />}
               />
-              {route.auto && (
-                <SettingsRow
-                  title={t('modelGroups.auto.show')}
-                  wrap
-                  trailing={<Switch data-settings-search-action="Shows or hides an automatic route in the model picker" checked={!route.hidden} aria-label={t('modelGroups.auto.show')} onCheckedChange={(shown) => setHidden(!shown)} />}
-                />
-              )}
             </SettingsCard>
           </SettingsSection>
           <SettingsSection
@@ -810,7 +815,7 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
               </SettingsCard>
             </SettingsSection>
           )}
-        </div>
+        </div>}
       </div>
     </SettingsPageScope>
   );

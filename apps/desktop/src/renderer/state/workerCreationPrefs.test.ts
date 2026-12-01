@@ -7,6 +7,7 @@ import {
   readWorkerCreationPrefs,
   readWorkerRolePrefs,
   rememberWorkerRoleSubmission,
+  restoreWorkerPermissionModePreference,
   setWorkerPermissionModePreference,
   workerModelSelectionScope,
   workerPermissionOverride,
@@ -92,6 +93,19 @@ it('preserves another owner’s preference, role and route when clearing the cur
   expect(workerPermissionOverride(prefs, ownerB)).toBe('auto');
   expect(readWorkerRolePrefs(prefs, ownerA).memory.tester?.permission).toBe('auto');
   expect(readLocalWorkerCreationSelection(ownerA)).toEqual(route);
+});
+
+// Renderer storage can be newer than the main mirror. Only the current
+// Full access override can be cleared without explicit upgrade confirmation.
+it('rechecks the stored permission at the point of reset', () => {
+  const owner = 'fixture-owner';
+  setWorkerPermissionModePreference('auto', owner);
+  restoreWorkerPermissionModePreference(owner, false);
+  expect(workerPermissionOverride(readWorkerCreationPrefs(), owner)).toBe('auto');
+
+  setWorkerPermissionModePreference('bypassPermissions', owner);
+  restoreWorkerPermissionModePreference(owner, false);
+  expect(workerPermissionOverride(readWorkerCreationPrefs(), owner)).toBeNull();
 });
 
 // Regression: a detached or stale preload may temporarily lack the scope bridge.

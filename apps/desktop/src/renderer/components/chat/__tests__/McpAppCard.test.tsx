@@ -608,6 +608,60 @@ it('restores remembered heights and evicts the oldest cards at the cache limit',
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
 
+// 7affa20c883 removed sidebar height reuse. The chat-cache tests do not render
+// plugin panels. Unit: mount a sidebar View, measure it, then reopen before
+// the fresh iframe reports a size. A second owner must start at the cold height.
+it('reopens the same sidebar section at its measured height in memory', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); }
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const height = () => container.querySelector<HTMLElement>('dialog > div:last-child')?.style.height;
+  const section = (placement: string) => (
+    <McpAppCard sessionId={null} clientId="demo:sidebar" title="Sidebar"
+      chrome="panel" sizing="sidebar-section" composerPlacement={placement}
+      source={{ instanceId: 'demo', viewId: 'sidebar' }} />
+  );
+  setDataOwnerGeneration('sidebar-owner');
+  const persist = vi.spyOn(Storage.prototype, 'setItem');
+  try {
+    await act(async () => root.render(section('first')));
+    expect(height()).toBe('48px');
+    const dialog = container.querySelector('dialog')!;
+    await act(async () => state.intersections.get(dialog)!([{ isIntersecting: true }]));
+    const controller = state.controllers.at(-1)!;
+    await act(async () => {
+      controller.message({ method: 'ui/notifications/initialized' });
+      controller.message({ method: 'ui/notifications/size-changed', params: { height: 132 } });
+    });
+    expect(height()).toBe('132px');
+    await act(async () => root.render(null));
+    await act(async () => root.render(section('first')));
+    expect(height()).toBe('132px');
+    await act(async () => root.render(section('other')));
+    expect(height()).toBe('48px');
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(persist).not.toHaveBeenCalled();
+    await act(async () => root.render(null));
+    setDataOwnerGeneration('another-sidebar-owner');
+    await act(async () => root.render(section('first')));
+    expect(height()).toBe('48px');
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    setDataOwnerGeneration(null);
+  }
+});
+
 // Regression for Windows reconnects: a pre-result size is a transient loading
 // layout and must not replace the remembered outer height or enter the cache.
 // Desktop history regression, unit: drop renderer modules but keep the profile storage.
@@ -1448,12 +1502,14 @@ it.each(['light', 'dark'])('shows the remote local-files placeholder in %s mode'
 // Minimum failure: a lifecycle error containing a code plus HTML, arguments, result
 // and a credential-bearing URL. Only a fixed code/stage and hashed card may cross IPC.
 it.each([
-  ['open', 'MCP_APP_FILES_LOCAL_ONLY'],
-  ['sandbox', 'MCP_APP_SANDBOX_FAILED'],
-  ['initialize', 'MCP_APP_INITIALIZATION_FAILED'],
-  ['timeout', 'MCP_APP_INITIALIZATION_TIMEOUT'],
-  ['open', 'UNKNOWN'],
-] as const)('logs a content-free %s failure (%s) through the renderer logger', async (stage, code) => {
+  ['open', 'MCP_APP_FILES_LOCAL_ONLY', 'mcpApps.filesOnExecutionComputer'],
+  ['open', 'MCP_APP_INVALID_CSP_DOMAIN', 'mcpApps.invalidCspDomain'],
+  ['open', 'MCP_PLUGIN_CSP_DOMAIN_NOT_DECLARED', 'mcpApps.pluginCspRejected'],
+  ['sandbox', 'MCP_APP_SANDBOX_FAILED', 'mcpApps.loadFailed'],
+  ['initialize', 'MCP_APP_INITIALIZATION_FAILED', 'mcpApps.loadFailed'],
+  ['timeout', 'MCP_APP_INITIALIZATION_TIMEOUT', 'mcpApps.loadFailed'],
+  ['open', 'UNKNOWN', 'mcpApps.loadFailed'],
+] as const)('logs a content-free %s failure (%s) through the renderer logger', async (stage, code, messageKey) => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
@@ -1485,7 +1541,7 @@ it.each([
     expect(text).toContain(`"stage":"${stage}"`);
     expect(text).toMatch(/"card":"[a-f0-9]{12}"/);
     expect(text).not.toMatch(/PRIVATE|https:|<html>|args=|result=|Error:|stack/i);
-    expect(container.textContent).toContain(code === 'MCP_APP_FILES_LOCAL_ONLY' ? 'mcpApps.filesOnExecutionComputer' : 'mcpApps.loadFailed');
+    expect(container.textContent).toContain(messageKey);
   } finally {
     await act(async () => root.unmount()); container.remove();
   }

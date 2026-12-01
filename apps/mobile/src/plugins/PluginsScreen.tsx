@@ -120,9 +120,15 @@ function PluginDirectory() {
   );
   const list = useRemoteResourceList("plugins", targets);
   const [deviceId, setDeviceId] = useState("");
+  const selectedComputer = targets.find((host) => host.deviceId === deviceId);
+  const selectedListError = deviceId ? list.errorForDevice(deviceId) : list.error;
   const listFailed = Boolean(
-    devices.error || (targets.length > 0 && (deviceId ? list.errorForDevice(deviceId) : list.error)),
+    devices.error || (targets.length > 0 && selectedListError),
   );
+  const oldComputer = !!selectedComputer && /(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED/.test(selectedListError ?? "")
+    && (selectedListError ?? "").includes("channel 'maker:remote-resources:list' not allowed remotely");
+  const partialListFailure = !deviceId && targets.some(host => !!list.errorForDevice(host.deviceId))
+    && targets.some(host => !list.errorForDevice(host.deviceId));
   const directoryLoading = Boolean(devices.loading || list.loading);
   const [query, setQuery] = useState("");
   const [settingsNotice, setSettingsNotice] = useState("");
@@ -347,6 +353,10 @@ function PluginDirectory() {
     ),
     recent,
   );
+  const listFailureMessage = oldComputer
+    ? t("plugins.updateComputer", { device: selectedComputer.deviceName })
+    : t(partialListFailure ? "plugins.partialListUnavailable"
+      : items.length ? "plugins.listUnavailable" : "plugins.listLoadFailed");
   const refreshDirectory = async () => {
     devices.refresh();
     await management.controller?.reconcile();
@@ -586,6 +596,8 @@ function PluginDirectory() {
           selectedKey={wide ? selected?.row.key : undefined}
           loading={directoryLoading}
           error={listFailed}
+          errorMessage={listFailureMessage}
+          retryable={!oldComputer}
           isOnline={(row) => list.isOnline(row.host)}
           onRefresh={refreshDirectory}
           onOpen={open}
@@ -673,13 +685,9 @@ function PluginDirectory() {
           {androidListFailed ? (
             <View>
               <Text style={styles.note}>
-                {t(
-                  items.length
-                    ? "plugins.listUnavailable"
-                    : "plugins.listLoadFailed",
-                )}
+                {listFailureMessage}
               </Text>
-              {!items.length && !androidDirectoryLoading ? (
+              {!oldComputer && !items.length && !androidDirectoryLoading ? (
                 <Pressable
                   accessibilityRole="button"
                   style={styles.button}
@@ -1030,6 +1038,7 @@ function PluginDirectory() {
                   key={JSON.stringify(["tasks", selected.row.host.deviceId, managed.instanceKey, pluginApprovalToken(managed), connectionEpoch])}
                   deviceId={selected.row.host.deviceId}
                   pluginId={managed.instanceKey}
+                  pushRefreshActive={focused}
                 />
               ) : null}
               {originalSettingsContent}

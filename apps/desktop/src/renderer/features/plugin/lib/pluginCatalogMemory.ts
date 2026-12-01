@@ -127,13 +127,12 @@ async function renewRecommendationIcons(memory: CatalogMemory, visible: readonly
   const missing = [...renewed].filter(([item, cached]) => item === cached).map(([item]) => item);
   if (missing.length) {
     const result = await window.electronAPI.pluginMarket.recommendations(missing.map(item => item.pluginId));
-    const currentById = new Map(result.map(item => [item.pluginId, item]));
+    const iconsById = new Map(result.map(({ pluginId, releaseId, icon }) => [pluginId, { releaseId, icon }]));
     for (const item of missing) {
-      const current = currentById.get(item.pluginId);
-      // A withdrawn or iconless release should not keep an expired URL in the timer.
-      renewed.set(item, current?.icon
-        ? reuseMarketIcon(memory.marketIcons, readReusedMarketIcon(memory.marketIcons, current, true))
-        : { ...item, icon: null });
+      const current = iconsById.get(item.pluginId);
+      // The recommendation snapshot owns the card. Use a renewed URL only for its release.
+      const icon = current?.releaseId === item.releaseId ? current.icon : null;
+      renewed.set(item, reuseMarketIcon(memory.marketIcons, readReusedMarketIcon(memory.marketIcons, { ...item, icon }, true)));
     }
   }
   return memory.todayPool.map(item => renewed.get(item) ?? item);

@@ -48,7 +48,14 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
   codex_compaction_not_converging: 'logic.errors.codexCompactionNotConverging',
   codex_compaction_not_converging_model_switch:
     'logic.errors.codexCompactionNotConvergingModelSwitch',
-  session_event_loop_crashed: 'logic.errors.turnFailed',
+  // 这两个终态码说的都是「这一轮没拿到完成确认」，不是模型报错:
+  // - session_event_loop_crashed:事件循环意外结束。共用 turnFailed 会把未知原因
+  //   说成「模型未返回错误详情」,并默认劝重试 —— 断流与归档都不是模型能重试的问题。
+  // - session_closed_mid_turn:会话在轮次中途被关闭(归档、切换、退出等)。
+  //   此前没有任何映射,界面直接露出 maker-core 的英文原文。
+  // 文案只讲发生了什么,不猜原因、不默认劝重试;原始报错仍由错误详情保留。
+  session_event_loop_crashed: 'logic.errors.sessionInterrupted',
+  session_closed_mid_turn: 'logic.errors.sessionClosedMidTurn',
   turn_no_event_timeout: 'logic.errors.turnNoEventTimeout',
   bridge_turn_no_event_timeout: 'logic.errors.turnNoEventTimeout',
   'context-overflow': 'chat.errorBanner.contextOverflow',
@@ -75,6 +82,9 @@ export function localizeReconnectStall(t: TFunction, handoff?: ReconnectHandoff)
 
 /** Also correct persisted failures from hosts that used the old overflow reason or lacked the safety reason. */
 export function errorReasonI18nKey(reason: string | null | undefined, message: string): string | undefined {
+  if (message.startsWith('provider-rejected-before-dispatch: [ACP_IMAGE_PROMPT_TOO_LARGE] ')) {
+    return 'chat.errorBanner.acpImagePromptTooLarge';
+  }
   if (message.startsWith('provider-rejected-before-dispatch: [PI_RETRY_HISTORY_FRAME_TOO_LARGE] ')) {
     return 'chat.errorBanner.piRetryHistoryTooLarge';
   }

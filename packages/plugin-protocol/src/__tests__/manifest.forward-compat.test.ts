@@ -8,6 +8,21 @@ const base = {
 const extension = { mode: 'future', options: [1, null, { enabled: true }] };
 
 describe('declaration forward compatibility is not Host authorization', () => {
+  it('exposes a setting only when its read and update actions reference declared tools', () => {
+    const tools = [
+      { name: 'read_digest', description: 'Read digest' },
+      { name: 'update_digest', description: 'Update digest' },
+    ];
+    const setting = { key: 'digest', scope: 'account', readTool: 'read_digest', updateTool: 'update_digest' };
+    expect(validateGhostManifest({ ...base, tools, agentSettings: [setting] })).toMatchObject({
+      ok: true, manifest: { agentSettings: [setting] },
+    });
+    const malformed = validateGhostManifest({ ...base, tools, agentSettings: [{ ...setting, updateTool: 'other' }] });
+    expect(malformed).toMatchObject({ ok: true, manifest: { agentSettings: undefined } });
+    const existing = validateGhostManifest({ ...base, tools });
+    expect(existing.ok && Object.hasOwn(existing.manifest, 'agentSettings')).toBe(false);
+  });
+
   // §1.2: group names are forward-compatible data, but the known field must be a string array.
   it('preserves host tool groups and rejects malformed declarations', () => {
     const agent = { hostTools: ['history', 'scheduler', 'future-group'] };

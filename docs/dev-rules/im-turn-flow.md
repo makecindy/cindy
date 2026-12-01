@@ -108,7 +108,10 @@ Telegram、Discord、钉钉和官方 hook 共用调度器，Telegram 长轮询�
   群单独设的 > 绑定项目那一行（没填按完全访问，同插件）> 渠道「群聊新建任务权限档」。群工作目录只在新建与
   `/new` 时生效。选「对话」后，`/new` 会将该群任务移回托管对话目录；「跟随默认」也只在任务确实位于绑定项目目录时才按那一行切换，
   还在对话目录里的旧任务仍跟随渠道。没单独选项目的群跟随机器人自己的「项目」。飞书之外的平台没有「群聊新建
-  任务权限档」，没设的群跟随机器人自己的权限档。项目名表与解析经端口取用（`im/shared/imProjectPorts.ts`，由
+  任务权限档」，没设的群跟随机器人自己的权限档。私聊（2026-11-30 主人裁决）在同一份文件里共用一条
+  `IM_CHAT_DM_KEY`（`chatLanes.ts` 的 `imChatSettingsKeyOfLane`），取值顺序同群；没单独选项目时私聊的工作目录照旧
+  （`imChatWorkingDir` 返回 undefined），渠道自己的权限钩子（访客收紧）优先于私聊设置。群成员准入与群名单仍用
+  `imChatIdOfLane`，不把私聊当群。项目名表与解析经端口取用（`im/shared/imProjectPorts.ts`，由
   `groupProjectPortsWiring.ts` 在 bootstrap 接上），不直接引用 hook-control，避免循环依赖。设置页把群
   改成完全访问、换项目或恢复继承会让群里新任务的权限变宽时先确认；在个人飞书里用 `/model` 只改当前任务，不写回
   「项目与模型」。
@@ -409,6 +412,9 @@ iMessage 伙伴连接可通过当前账号目录的 `imessage/steering.json` 为
 - 项目与模型只读共用那一份（§0），不等并入、不吃服务端便签；Discord 没有 `/model` 卡，不是偏好镜像渠道。
 - 关联只靠一次性关联码（私信或 `/bind`），设置页把它排在动作行之前；`connectUrl` 只是添加应用，
   本机不自动打开。协议约定见 [`protocol-compatibility/official-discord-channel.md`](protocol-compatibility/official-discord-channel.md)。
+- Node Host 复用同一条官方 lane 和 dispatcher，在本机交互终端用 `cindy-host discord official connect`
+  显示添加应用链接和关联码。遇到替换确认即取消这次授权。只有已绑定或正在本机授权时才连接，
+  解绑只接受当前连接确认的绑定 ID。操作与复验步骤见 [Host 验收](../host/discord-official-acceptance.md)。
 
 ### 官方 X 的伙伴路由
 

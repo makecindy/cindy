@@ -12,6 +12,8 @@ export interface PluginDirectoryViewProps {
   selectedKey?: string;
   loading: boolean;
   error: boolean;
+  errorMessage: string;
+  retryable: boolean;
   isOnline(row: HostedRemoteCollectionItem): boolean;
   onRefresh(): Promise<void>;
   onOpen(row: HostedRemoteCollectionItem): void;
