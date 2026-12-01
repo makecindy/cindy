@@ -33,7 +33,18 @@ export interface PendingContextWindowBudgetReconcile {
  * 保持 `Set` 形态：这条集合由 desktop 与 Node Host 共用，Host 侧（含测试桩）按
  * 集合语义 add/has/delete，改成 Map 会让 Host 的注入静默失效。
  */
-export const pendingSessionContextWindowBudgetReconciles = new Set<string>();
+/**
+ * 集合的 `delete` 顺带清掉同名意图：会话关闭等调用点只按 `Set` 语义删这一处
+ * （register.ts 不额外 import 写入口），意图表也不会留下幽灵条目（Greptile P2，2026-12-01）。
+ */
+class PendingReconcileSet extends Set<string> {
+  override delete(sessionId: string): boolean {
+    pendingSessionContextWindowBudgetIntents.delete(sessionId);
+    return super.delete(sessionId);
+  }
+}
+
+export const pendingSessionContextWindowBudgetReconciles = new PendingReconcileSet();
 
 /**
  * 每条待生效意图的登记信息（上一值 + 来源）。
@@ -41,8 +52,10 @@ export const pendingSessionContextWindowBudgetReconciles = new Set<string>();
  * 与上面的集合一一对应，但单独存放：集合本身必须保持 Host 侧认可的 `Set` 形态。
  * 读取方（发送边界重放）拿不到条目时按「任务级未设过」处理，与首次登记同义。
  */
-export const pendingSessionContextWindowBudgetIntents =
-  new Map<string, PendingContextWindowBudgetReconcile>();
+export const pendingSessionContextWindowBudgetIntents = new Map<
+  string,
+  PendingContextWindowBudgetReconcile
+>();
 
 /** 登记一条待生效意图：两个表必须一起写，读的一方只看向集合。 */
 export function registerPendingSessionContextWindowBudget(

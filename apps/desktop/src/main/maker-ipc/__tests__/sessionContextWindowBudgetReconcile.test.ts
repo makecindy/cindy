@@ -29,6 +29,11 @@ vi.mock('../runtimeSetModel.js', () => ({ applyRuntimeSetModelChange: h.applyRun
 
 import { createSessionContextWindowBudgetReconcile, type SessionContextWindowBudgetReconcilePorts } from '../sessionContextWindowBudgetReconcile.js';
 import {
+  pendingSessionContextWindowBudgetIntents,
+  pendingSessionContextWindowBudgetReconciles,
+  registerPendingSessionContextWindowBudget,
+} from '../sessionContextWindowBudgetState.js';
+import {
   appliedContextWindowBudgets as applied,
   pendingSessionContextWindowBudgetIntents as pendingIntents,
   pendingSessionContextWindowBudgetReconciles as pending,
@@ -178,6 +183,15 @@ describe('session context window budget reconciler', () => {
     expect(contextWindowBudgetChangesEffectiveWindow).toHaveBeenCalledWith(
       expect.objectContaining({ previous: 300_000, next: 50_000 }),
     );
+  });
+
+  it('deleting the owed session also clears its intent (Greptile P2, 2026-12-01)', () => {
+    registerPendingSessionContextWindowBudget('task-closed', { previous: 100_000, source: 'bot' });
+    expect(pendingSessionContextWindowBudgetIntents.get('task-closed')).toBeDefined();
+
+    pendingSessionContextWindowBudgetReconciles.delete('task-closed');
+
+    expect(pendingSessionContextWindowBudgetIntents.get('task-closed')).toBeUndefined();
   });
 
   it('skips plugin-engine tasks without coercing them into claude-code', async () => {

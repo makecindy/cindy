@@ -32,7 +32,9 @@ import { useBotTranslation } from './botPronounContext';
 const FOLLOW_DEFAULT_VALUE = 'default';
 
 function positive(value: number | null | undefined): number | null {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : null;
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.round(value)
+    : null;
 }
 
 export function BotContextWindowBudgetSetting({
@@ -55,15 +57,19 @@ export function BotContextWindowBudgetSetting({
   const { providers } = useProviders();
   // 'acp' 插件引擎没有目录窗口；其他电脑上跑的伙伴，目录与模型级上限都在那台电脑，
   // 渲染进程拿不到权威边界 —— 两种情况都不出档位，而不是拿本机目录冒充。
-  const makerAgent = route && route.harness !== 'acp' && !route.agentDeviceId
-    ? (route.harness === 'claude' ? 'claude-code' : route.harness)
-    : null;
+  const makerAgent =
+    route && route.harness !== 'acp' && !route.agentDeviceId
+      ? route.harness === 'claude'
+        ? 'claude-code'
+        : route.harness
+      : null;
   const providerId = route?.providerId ?? null;
   const model = route?.model ?? null;
   const bounds = useMemo(
-    () => (makerAgent && model
-      ? resolveRouteContextWindowBounds({ providers }, makerAgent, providerId, model)
-      : null),
+    () =>
+      makerAgent && model
+        ? resolveRouteContextWindowBounds({ providers }, makerAgent, providerId, model)
+        : null,
     [providers, makerAgent, providerId, model],
   );
   // 同一路由上用户设过的模型级「上下文上限」是更紧的上界（main 的 tighterBudget 一定取更紧者）。
@@ -81,51 +87,72 @@ export function BotContextWindowBudgetSetting({
   const ceiling = [maxWindow, modelLimit]
     .filter((entry): entry is number => entry !== null)
     .reduce<number | null>((min, entry) => (min === null || entry < min ? entry : min), null);
-  const effective = (tokens: number): number => (ceiling === null ? tokens : Math.min(tokens, ceiling));
+  const effective = (tokens: number): number =>
+    ceiling === null ? tokens : Math.min(tokens, ceiling);
 
   const options = useMemo(
-    () => (defaultWindow === null
-      ? []
-      : buildContextWindowBudgetOptions({ defaultWindow, maxWindow, modelLimit })),
+    () =>
+      defaultWindow === null
+        ? []
+        : buildContextWindowBudgetOptions({ defaultWindow, maxWindow, modelLimit }),
     [defaultWindow, maxWindow, modelLimit],
   );
-  if (defaultWindow === null || options.length === 0) return null;
-
-  // 百分比与任务级档位同一基准（`min(目录物理上限, 模型级上限)`，两者缺省时退回默认窗口），
-  // 每行都按同一个分母算，才与上下文圆环里的档位读法一致。
-  const tierBase = resolveContextWindowBudgetBase({ defaultWindow, maxWindow, modelLimit });
-  // 已存值是**用户请求值**（未夹紧）：与 options 里同一口径比较，再按上限夹成生效值显示。
   const stored = normalizeContextWindowBudget(value);
-  const selectedTokens = stored ?? defaultWindow;
-  const selectOptions = options.map((option) => {
-    const tokens = formatTokenCount(effective(option.tokens));
-    if (option.kind === 'default') {
-      return { value: FOLLOW_DEFAULT_VALUE, label: `${t('bots.model.contextWindow.followDefault')} · ${tokens}` };
-    }
-    const percent = contextWindowBudgetTierPercent(option.tokens, tierBase);
-    return {
-      value: String(option.tokens),
-      label: percent === null
-        ? tokens
-        : `${t('ccAgent.contextWindowBudget.optionPercent', { percent })} · ${tokens}`,
-    };
-  });
-  // 只有「没存值」才显示跟随默认：存了与实际默认相同的数字，也要如实显示成那个数字，
-  // 否则用户以为没设过，而后端仍在用它（Greptile P2，2026-11-30）。
-  const selectedValue = stored === null ? FOLLOW_DEFAULT_VALUE : String(stored);
-  // 已存值可能不在当前档位集合里（目录窗口变过、或它来自旧口径）：补一条当前档，
-  // 否则单选组没有匹配项、界面会显示成空。
-  if (!selectOptions.some((option) => option.value === selectedValue)) {
-    selectOptions.push({
-      value: selectedValue,
-      label: formatTokenCount(effective(selectedTokens)),
+  const boundsAvailable = defaultWindow !== null && options.length > 0;
+  // 解不出当前路由的上界时，只要存过值仍要给出「跟随模型默认」这一项当作清除入口：
+  // 换了远程模型或 ACP 后数字还在资料里，藏起整行等于用户再也删不掉它（Greptile P2，2026-12-01）。
+  if (!boundsAvailable && stored === null) return null;
+
+  let cardOptions: { value: string; label: string }[] = [];
+  let cardValue = FOLLOW_DEFAULT_VALUE;
+  if (boundsAvailable) {
+    // 百分比与任务级档位同一基准（`min(目录物理上限, 模型级上限)`，两者缺省时退回默认窗口），
+    // 每行都按同一个分母算，才与上下文圆环里的档位读法一致。
+    const tierBase = resolveContextWindowBudgetBase({ defaultWindow, maxWindow, modelLimit });
+    // 已存值是**用户请求值**（未夹紧）：与 options 里同一口径比较，再按上限夹成生效值显示。
+    const selectedTokens = stored ?? defaultWindow;
+    const selectOptions = options.map((option) => {
+      const tokens = formatTokenCount(effective(option.tokens));
+      if (option.kind === 'default') {
+        return {
+          value: FOLLOW_DEFAULT_VALUE,
+          label: `${t('bots.model.contextWindow.followDefault')} · ${tokens}`,
+        };
+      }
+      const percent = contextWindowBudgetTierPercent(option.tokens, tierBase);
+      return {
+        value: String(option.tokens),
+        label:
+          percent === null
+            ? tokens
+            : `${t('ccAgent.contextWindowBudget.optionPercent', { percent })} · ${tokens}`,
+      };
     });
+    // 只有「没存值」才显示跟随默认：存了与实际默认相同的数字，也要如实显示成那个数字，
+    // 否则用户以为没设过，而后端仍在用它（Greptile P2，2026-11-30）。
+    const selectedValue = stored === null ? FOLLOW_DEFAULT_VALUE : String(stored);
+    // 已存值可能不在当前档位集合里（目录窗口变过、或它来自旧口径）：补一条当前档，
+    // 否则单选组没有匹配项、界面会显示成空。
+    if (!selectOptions.some((option) => option.value === selectedValue)) {
+      selectOptions.push({
+        value: selectedValue,
+        label: formatTokenCount(effective(selectedTokens)),
+      });
+    }
+    // 单选组的值必须唯一（夹紧后两条档位可能落到同一个窗口，例如模型级上限比比例档更紧）：
+    // 保留先出现的那条，否则单选组会出现两条选中同一值的项。
+    const uniqueOptions = selectOptions.filter(
+      (option, index) => selectOptions.findIndex((entry) => entry.value === option.value) === index,
+    );
+    cardOptions = uniqueOptions;
+    cardValue = selectedValue;
+  } else if (stored !== null) {
+    cardValue = String(stored);
+    cardOptions = [
+      { value: FOLLOW_DEFAULT_VALUE, label: t('bots.model.contextWindow.followDefault') },
+      { value: String(stored), label: formatTokenCount(stored) },
+    ];
   }
-  // 单选组的值必须唯一（夹紧后两条档位可能落到同一个窗口，例如模型级上限比比例档更紧）：
-  // 保留先出现的那条，否则单选组会出现两条选中同一值的项。
-  const uniqueOptions = selectOptions.filter(
-    (option, index) => selectOptions.findIndex((entry) => entry.value === option.value) === index,
-  );
 
   return (
     <SettingsCard>
@@ -133,20 +160,22 @@ export function BotContextWindowBudgetSetting({
         title={title ?? t('bots.model.contextWindow.title')}
         hint={t('bots.model.contextWindow.hint')}
         wrap
-        trailing={(
+        trailing={
           <Select
             data-settings-search-action="Sets this buddy's default context window; indexed by the buddy models section entry"
             label={t('bots.model.contextWindow.title')}
-            value={selectedValue}
-            options={uniqueOptions}
+            value={cardValue}
+            options={cardOptions}
             disabled={disabled}
             width="sm"
             onValueChange={(next) => {
               // 选中「跟随模型默认」上报 null（= 不落任何数字），与任务级档位同一语义。
-              onChange(next === FOLLOW_DEFAULT_VALUE ? null : normalizeContextWindowBudget(Number(next)));
+              onChange(
+                next === FOLLOW_DEFAULT_VALUE ? null : normalizeContextWindowBudget(Number(next)),
+              );
             }}
           />
-        )}
+        }
       />
     </SettingsCard>
   );

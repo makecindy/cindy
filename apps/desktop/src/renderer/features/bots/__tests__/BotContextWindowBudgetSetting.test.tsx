@@ -2,15 +2,18 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-// 路由窗口只由这里给出：默认 200K、上限 400K，用于构造「已存值恰好等于默认窗口」的场景。
-vi.mock('../../../../shared/sessionContextWindow', () => ({
-  resolveRouteContextWindowBounds: () => ({
+// 路由窗口只由这里给出：默认 200K、上限 400K；测试可改成 null 模拟「解不出上界」。
+const routeState = vi.hoisted(() => ({
+  bounds: {
     providerId: 'xd',
     agent: 'pi',
     model: 'test-model',
     defaultWindow: 200_000,
     maxWindow: 400_000,
-  }),
+  } as unknown,
+}));
+vi.mock('../../../../shared/sessionContextWindow', () => ({
+  resolveRouteContextWindowBounds: () => routeState.bounds,
 }));
 vi.mock('@/hooks/useProviders', () => ({ useProviders: () => [] }));
 vi.mock('@/hooks/useModelContextLimit', () => ({
@@ -49,5 +52,43 @@ describe('BotContextWindowBudgetSetting', () => {
 
   it('未存值时显示跟随模型默认', () => {
     expect(renderSetting(null)).toContain('followDefault');
+  });
+
+  it('解不出当前路由上界时仍显示已存的数字，保留清除入口', () => {
+    routeState.bounds = null;
+    try {
+      expect(renderSetting(50_000)).toContain('50');
+    } finally {
+      routeState.bounds = {
+        providerId: 'xd',
+        agent: 'pi',
+        model: 'test-model',
+        defaultWindow: 200_000,
+        maxWindow: 400_000,
+      };
+    }
+  });
+
+  it('解不出上界且没存值时整行隐藏', () => {
+    routeState.bounds = null;
+    try {
+      render(
+        <BotContextWindowBudgetSetting
+          title="伙伴的上下文上限"
+          route={{ harness: 'pi', providerId: 'xd', model: 'test-model', effort: 'medium', fastMode: false }}
+          value={null}
+          onChange={() => {}}
+        />,
+      );
+      expect(screen.queryByRole('combobox')).toBeNull();
+    } finally {
+      routeState.bounds = {
+        providerId: 'xd',
+        agent: 'pi',
+        model: 'test-model',
+        defaultWindow: 200_000,
+        maxWindow: 400_000,
+      };
+    }
   });
 });
