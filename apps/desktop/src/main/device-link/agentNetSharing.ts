@@ -53,7 +53,7 @@ function isTransientProviderListFailure(error: unknown): boolean {
   if (status === 401 || status === 403) return false;
   return error instanceof TypeError || row?.name === 'TimeoutError' || row?.name === 'AbortError'
     || row?.message === 'AGENT_NET_DIRECTORY_DEADLINE' || row?.code === 'NETWORK_ERROR' || row?.code === 'RATE_LIMITED'
-    || status === 0 || status === 429 || status !== undefined && status >= 500 && status < 600;
+    || status === 0 || status === 408 || status === 429 || status !== undefined && status >= 500 && status < 600;
 }
 
 type Kind = AgentNetSharingInvitation['kind'];
@@ -951,7 +951,9 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     if (remaining > 0) usable.add(key);
     if (health.failed || health.revision > (health.evidenceRevision ?? 0)) {
       failedSources.add(key);
-      if (health.revision > (health.evidenceRevision ?? 0)) retryAfterMs = Math.min(retryAfterMs, 5_000);
+      // An invalidated receipt needs a quick confirmation, but a completed
+      // failure already owns its retry count and must keep backing off.
+      if (!health.failed && health.revision > (health.evidenceRevision ?? 0)) retryAfterMs = Math.min(retryAfterMs, 5_000);
       // A longstanding outage must not slow the first retry of a new failure.
       if (health.failed) retryAfterMs = Math.min(retryAfterMs, 5_000 * 2 ** Math.min(4, Math.max(0, health.failures - 1)));
     }

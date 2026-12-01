@@ -833,6 +833,107 @@ it('reads once on its own first refusal and waits five seconds before retrying',
   } finally { stopProviderShareHost(); vi.useRealTimers(); }
 });
 
+// G8 / review 4761579962, unit: real API aggregation -> Host polling -> HTTP
+// boundary counts. A confirmed V1 source failing beside healthy empty V2 must
+// back off across polls; prior tests checked only the first five-second retry.
+it('backs off repeated source failures without delaying the original admission expiry', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  try {
+    const { share, second, peer, events } = await authorityHostFixture();
+    let offline = true, reads = 0;
+    state.card.mockImplementation(async (path: string) => {
+      if (!path.endsWith('/provider-shares')) return unitIdentityCard();
+      reads++;
+      if (offline) throw { code: 'NETWORK_ERROR', status: 0 };
+      return { shares: [share, second] };
+    });
+    await refreshProviderShareHost('first-transient');
+    expect(reads).toBe(1);
+    for (const delay of [5_000, 10_000, 20_000, 40_000, 60_000]) {
+      const before = reads;
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(reads).toBe(before);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reads).toBe(before + 1);
+    }
+    expect(providerShareGuestAccess(peer)).toBeNull();
+    expect(events.revoked).toHaveBeenCalledWith({ shareId: share.shareId, memberId: share.members[0].memberId }, false);
+    expect(events.revoked.mock.calls.every(([, purge]) => !purge)).toBe(true);
+    // The healthy origin now fails for the first time: its five-second retry
+    // wins over the original origin's longstanding sixty-second backoff.
+    state.http.mockImplementation(async (url: string) => String(url).endsWith('/sharing-origins')
+      ? Response.json({ origins: [] }) : Response.json({}, { status: 503 }));
+    await refreshProviderShareHost('second-origin-first-failure');
+    const secondFailureReads = reads;
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(reads).toBe(secondFailureReads);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reads).toBe(secondFailureReads + 1);
+    state.http.mockImplementation(async (url: string) => Response.json(String(url).endsWith('/sharing-origins') ? { origins: [] } : { shares: [] }));
+    offline = false;
+    await refreshProviderShareHost('recovered');
+    expect(providerShareGuestAccess(peer)).not.toBeNull();
+    offline = true;
+    await refreshProviderShareHost('new-outage');
+    const before = reads;
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(reads).toBe(before);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reads).toBe(before + 1);
+  } finally { stopProviderShareHost(); vi.useRealTimers(); }
+});
+
+// Same shared aggregate, distinct received-list key: the public Guest API must
+// expose increasing retry delays too. Existing Retry-After tests covered429
+// throttling only, not consecutive transport errors after an empty confirmation.
+it('backs off received-list failures and resets only after fresh confirmation', async () => {
+  state.allowLegacy = true; state.api = null;
+  state.card.mockResolvedValue({ shares: [] });
+  await providerShareApi.listReceived();
+  state.card.mockRejectedValue({ code: 'NETWORK_ERROR', status: 0 });
+  for (const delay of [5_000, 10_000, 20_000, 40_000, 60_000, 60_000]) {
+    const partial = await providerShareApi.listReceived();
+    expect(partial.authorityIncomplete).toBe(true);
+    expect(partial.retryAfterMs).toBe(delay);
+  }
+  state.card.mockResolvedValue({ shares: [] });
+  expect((await providerShareApi.listReceived()).authorityIncomplete).toBeUndefined();
+  state.card.mockRejectedValue({ code: 'NETWORK_ERROR', status: 0 });
+  expect((await providerShareApi.listReceived()).retryAfterMs).toBe(5_000);
+});
+
+// G8 / review4761579968, unit: real Main API + Host admission/revocation.
+// Bare HTTP408 is a timeout, not refusal; old timeout cases used Error.name.
+// No timeout may renew the lease or hide a subsequent fresh401/403.
+it.each([401, 403])('retains an HTTP408 snapshot only to its deadline and obeys later%s', async status => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  try {
+    const { share, second, peer, events } = await authorityHostFixture();
+    state.card.mockImplementation(async (path: string) => {
+      if (path.endsWith('/provider-shares')) throw { status: 408, code: 'HTTP_408' };
+      return unitIdentityCard();
+    });
+    await refreshProviderShareHost('http-timeout');
+    expect(providerShareGuestAccess(peer)).not.toBeNull();
+    expect(getProviderShareHostCompleteSnapshot()).toBeNull();
+    expect(events.revoked).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(PROVIDER_SHARE_AUTHORITY_GRACE_MS - 1);
+    expect(providerShareGuestAccess(peer)).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(providerShareGuestAccess(peer)).toBeNull();
+    expect(events.revoked).toHaveBeenCalledWith({ shareId: share.shareId, memberId: share.members[0].memberId }, false);
+    expect(events.revoked.mock.calls.every(([, purge]) => !purge)).toBe(true);
+    state.card.mockImplementation(async (path: string) => path.endsWith('/provider-shares') ? { shares: [share, second] } : unitIdentityCard());
+    await refreshProviderShareHost('fresh-after-timeout');
+    expect(providerShareGuestAccess(peer)).not.toBeNull();
+    events.revoked.mockClear();
+    state.card.mockRejectedValue({ status });
+    await refreshProviderShareHost('explicit-refusal');
+    expect(providerShareGuestAccess(peer)).toBeNull();
+    expect(events.revoked).toHaveBeenCalledWith({ shareId: share.shareId, memberId: share.members[0].memberId }, false);
+  } finally { stopProviderShareHost(); vi.useRealTimers(); }
+});
+
 // A failed empty source has no share IDs to withdraw, but no external reader
 // may leave a previously complete Host snapshot eligible for full cleanup.
 it('propagates an external incomplete read even when its failed source has no cached shares', async () => {
@@ -1392,6 +1493,7 @@ it.each([false, true])('consumes a completed denial despite a newer in-flight or
 it.each([
   { label: 'network', error: { status: 0 } }, { label: 'gateway', error: { status: 503 } },
   { label: 'limited', error: { status: 429 } },
+  { label: 'http-timeout', error: { status: 408, code: 'HTTP_408' } },
   { label: 'timeout', error: Object.assign(new Error('timeout'), { name: 'TimeoutError' }) },
   { label: 'fetch', error: new TypeError('offline') },
 ])('bounds single-source continuity for a transient failure ($label)', async ({ label, error }) => {
