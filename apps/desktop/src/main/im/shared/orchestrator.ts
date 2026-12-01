@@ -74,7 +74,11 @@ const registry = new Map<string, ImOrchestrator>();
 // Background sends can be the first activity after restart: restore only output
 // routing from the saved channel identity, without creating/resuming a session.
 onChannelTurn(async (session, phase, source, request) => {
-  if (phase !== 'starting') {
+  // Normal IM input already owns an admitted reply route. Restoring its persisted
+  // lane here can encode the same private topic differently and trip the live
+  // destination-change guard before the provider starts. Only background sources
+  // need recovery; unmarked desktop/internal input must not acquire a cold route.
+  if (phase !== 'starting' || source === undefined) {
     for (const orchestrator of registry.values()) orchestrator.turnRunner.noteChannelTurnSource(session, undefined);
     return;
   }
