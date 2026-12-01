@@ -47,6 +47,10 @@ import {
   createWindowBackdropMaterialArgument,
   WINDOW_BACKDROP_MATERIAL_CHANGED_CHANNEL,
 } from '../shared/windowBackdrop.js';
+import {
+  createVoiceGlobalShortcutSupportedArgument,
+  supportsGlobalVoiceShortcut,
+} from '../shared/voiceInputData.js';
 import { isHardwareAccelerationDisabled } from './gpuRenderingPolicy.js';
 import type { WindowsBackdropMaterial } from './vibrancyConfig.js';
 import { installSelectionContextMenu } from './selection-context-menu.js';
@@ -223,6 +227,9 @@ export function openSessionInNewWindow(
       preload: path.join(__dirname, 'preload.js'),
       additionalArguments: [
         createWindowBackdropMaterialArgument(winBackdropConfig.backgroundMaterial ?? 'none'),
+        createVoiceGlobalShortcutSupportedArgument(
+          supportsGlobalVoiceShortcut(process.platform, process.env),
+        ),
         ...(gpuFallback ? [createGpuFallbackArgument()] : []),
       ],
       spellcheck: false,
