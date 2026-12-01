@@ -33,8 +33,10 @@ button.addEventListener('click', async () => {
     anchor: { x, y, width, height },
     // initial: savedRoute,
     // allowRemote: false, // 默认 true；只能消费本机配置的调用方须显式关闭。
+    // ...(window.cindyUI.supportsClearOption ? { clearOption: { label: '跟随当前任务', selected: !savedRoute } } : {}),
   });
-  if (result.ok) savedRoute = result.route; // 完整保存，包括可选 agentDeviceId。
+  if (result.ok && result.cleared) savedRoute = null;
+  else if (result.ok) savedRoute = result.route; // 完整保存，包括可选 agentDeviceId / modelGroup。
 });
 ```
 

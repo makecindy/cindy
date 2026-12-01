@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { ErrorNotice } from '@/components/ui/error-notice';
@@ -14,6 +15,7 @@ import { useModelPickerAgents } from '@/hooks/useAvailableAgents';
 import { usePluginModelPickerEngines } from '@/hooks/usePluginModelPickerEngines';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
 import { refreshLocalCatalogSnapshot } from '@/lib/localCatalogSnapshot';
+import { cn } from '@/lib/utils';
 import type { Effort } from '@/lib/userPreferences.types';
 import type {
   PluginModelPickerRequest,
@@ -27,7 +29,10 @@ export function PluginModelPickerPopover({
   onAnswer,
 }: {
   request: PluginModelPickerPresentation;
-  onAnswer(route: PluginModelPickerRoute | null): Promise<{ handled: boolean; accepted: boolean }>;
+  onAnswer(
+    route: PluginModelPickerRoute | null,
+    options?: { cleared?: true },
+  ): Promise<{ handled: boolean; accepted: boolean }>;
 }) {
   const { t } = useTranslation();
   const [route, setRoute] = useState(request.initial);
@@ -43,7 +48,10 @@ export function PluginModelPickerPopover({
     route?.agentKind === 'cc' ? 'claude-code' : (route?.agentKind === 'codex' || route?.agentKind === 'pi' ? route.agentKind : 'codex'),
     modelCatalogKey(isAcpRoute ? undefined : route?.agentDeviceId),
   );
-  const pickPopoverGroup = async (selection: ModelGroupSelection): Promise<boolean> => {
+  const pickPopoverGroup = async (
+    selection: ModelGroupSelection,
+    override?: { effort?: string; fastMode?: true | 'ultrafast' },
+  ): Promise<boolean> => {
     if (settled.current || lock.current) return false;
     const sequence = answerSequence.current;
     setError(false);
@@ -68,8 +76,8 @@ export function PluginModelPickerPopover({
       providerId: resolved.route.providerId,
       model: isAcp ? (resolved.route.model || PLUGIN_ENGINE_DEFAULT_MODEL) : resolved.route.model,
       agentKind: resolved.route.agentKind,
-      effort: resolved.route.effort ?? '',
-      fastMode: isAcp ? false : (resolved.route.fastMode ?? false),
+      effort: override?.effort ?? resolved.route.effort ?? '',
+      fastMode: isAcp ? false : (override?.fastMode ?? resolved.route.fastMode ?? false),
       modelGroup: selection.id,
     };
     update(next);
@@ -140,16 +148,17 @@ export function PluginModelPickerPopover({
       window.removeEventListener('scroll', scroll, true);
     };
   }, [request.requestId]);
-  const answer = async (value: PluginModelPickerRoute | null) => {
+  const answer = async (value: PluginModelPickerRoute | null, options?: { cleared?: true }) => {
     if (settled.current) return true;
     // Cancellation must reach Main even while a remote source is being checked.
     // Its reply supersedes the in-flight selection, whose late result cannot change this UI.
-    if (lock.current && (value !== null || lock.current === 'cancel')) return false;
+    const isCancel = value === null && !options?.cleared;
+    if (lock.current && (!isCancel || lock.current === 'cancel')) return false;
     const sequence = ++answerSequence.current;
-    lock.current = value === null ? 'cancel' : 'selection';
+    lock.current = isCancel ? 'cancel' : 'selection';
     setError(false);
     try {
-      const result = await onAnswer(value);
+      const result = options?.cleared ? await onAnswer(null, options) : await onAnswer(value);
       if (sequence !== answerSequence.current) return false;
       const accepted = result.handled && result.accepted;
       settled.current = accepted;
@@ -234,6 +243,26 @@ export function PluginModelPickerPopover({
         collisionPadding={8}
         className="flex min-h-0 w-auto max-h-[var(--radix-popover-content-available-height)] flex-col overflow-hidden rounded-xl border-[var(--model-dropdown-border)] bg-[var(--model-dropdown-bg)] p-0"
       >
+        {request.clearOption ? (
+          <div className="border-b border-[var(--border-default)] p-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                void answer(null, { cleared: true });
+              }}
+              className={cn(
+                'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-13 font-medium transition-colors',
+                'hover:bg-[var(--surface-hover-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                request.clearOption.selected ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]',
+              )}
+            >
+              <span className="truncate">{request.clearOption.label}</span>
+              {request.clearOption.selected ? (
+                <Check className="h-3.5 w-3.5 shrink-0 text-[var(--text-primary)]" aria-hidden="true" />
+              ) : null}
+            </button>
+          </div>
+        ) : null}
         <ModelRouteSelectorContent
           purpose="one-shot"
           sshRemote={!request.allowRemote}
@@ -252,12 +281,7 @@ export function PluginModelPickerPopover({
               ? { type: 'route', id: route.modelGroup }
               : null,
             onSelect: (selection) => pickPopoverGroup(selection),
-            onAttach: (selection) => {
-              if (!draft.current) return;
-              const next: PluginModelPickerRoute = { ...draft.current, modelGroup: selection.id };
-              update(next);
-              void answer(next);
-            },
+            onPickMerged: (selection, context) => pickPopoverGroup(selection, context),
           }}
           onModelChange={() => false}
           onEffortChange={(effort) => {
@@ -500,14 +524,16 @@ export function PluginModelPickerHost({
       key={request.requestId}
       request={request}
       deviceId={request.deviceId}
-      onAnswer={(route) =>
+      onAnswer={(route, options) =>
         request.remoteViewId
           ? window.electronAPI.ghosts.answerRemoteModelPicker(
               request.remoteViewId,
               request.requestId,
               route,
             )
-          : window.electronAPI.ghosts.resolveModelPicker(request.requestId, route)
+          : options?.cleared
+            ? window.electronAPI.ghosts.resolveModelPicker(request.requestId, route, options)
+            : window.electronAPI.ghosts.resolveModelPicker(request.requestId, route)
       }
     />
   ) : null;

@@ -10949,10 +10949,15 @@ export function registerGhostIpc(): void {
 
   ipcMain.handle('ghosts:model-picker:resolve', async (event, raw: unknown) => {
     assertTrustedAppRendererEvent(event);
-    const p = raw as { requestId?: unknown; route?: unknown } | null;
+    const p = raw as { requestId?: unknown; route?: unknown; cleared?: unknown } | null;
     if (!p || typeof p.requestId !== 'string' || !p.requestId || p.requestId.length > 128)
       throwIpcError('INVALID_PARAMS', 'Invalid model picker response');
-    return getGhostModelPicker().resolve(event.sender.id, p.requestId, p.route);
+    return getGhostModelPicker().resolve(
+      event.sender.id,
+      p.requestId,
+      p.route,
+      p.cleared === true ? { cleared: true } : undefined,
+    );
   });
 
   // ── 确认弹窗回包(confirm 槽)────────────────────────────────────────

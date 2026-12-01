@@ -85,12 +85,26 @@ vi.mock('@/components/new-chat/ModelRouteSelector', () => ({
         Adjust plugin engine effort
       </button>
       {props.modelGroups ? (
-        <ModelGroupsPickerSection
-          picker={props.modelGroups}
-          query=""
-          onPicked={() => props.onDismiss?.()}
-          variant="all"
-        />
+        <>
+          <ModelGroupsPickerSection
+            picker={props.modelGroups}
+            query=""
+            onPicked={() => props.onDismiss?.()}
+            variant="all"
+          />
+          {props.modelGroups.onPickMerged ? (
+            <button
+              onClick={() =>
+                void props.modelGroups?.onPickMerged?.(
+                  { type: 'route', id: 'src:openai' },
+                  { effort: 'xhigh', fastMode: 'ultrafast' },
+                )
+              }
+            >
+              Pick merged route
+            </button>
+          ) : null}
+        </>
       ) : null}
       <button onClick={() => props.onDismiss?.()}>Dismiss popover</button>
     </>
@@ -376,5 +390,52 @@ it('waits for model group resolution in popover instead of cancelling on synchro
     effort: 'high',
     fastMode: false,
     modelGroup: 'pr-follow',
+  }));
+});
+
+it('renders optional clearOption in popover and resolves an explicit clear reply', async () => {
+  render(<PluginModelPickerHost />);
+  act(() => push({
+    ...request,
+    pageAnchor: { guestId: 42, rect: { x: 20, y: 30, width: 160, height: 32 } },
+    clearOption: { label: '跟随当前任务', selected: false },
+  }));
+
+  fireEvent.click(screen.getByRole('button', { name: '跟随当前任务' }));
+  await waitFor(() =>
+    expect(resolve).toHaveBeenCalledExactlyOnceWith('request', null, { cleared: true }),
+  );
+});
+
+it('resolves merged provider selection in popover with modelGroup, effort, and fastMode atomically', async () => {
+  modelGroupMocks.resolveModelGroup.mockResolvedValueOnce({
+    outcome: 'routed',
+    groupName: 'OpenAI',
+    route: {
+      agentKind: 'codex',
+      providerId: 'openai-sub-1',
+      model: 'gpt-6.2-sol',
+      effort: 'high',
+    },
+    modelName: 'GPT-6.2-Sol',
+    sourceName: 'OpenAI',
+    why: 'order',
+    quota: null,
+    trace: [],
+  });
+  render(<PluginModelPickerHost />);
+  act(() => push({
+    ...request,
+    pageAnchor: { guestId: 42, rect: { x: 20, y: 30, width: 160, height: 32 } },
+  }));
+
+  fireEvent.click(screen.getByText('Pick merged route'));
+  await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', {
+    providerId: 'openai-sub-1',
+    model: 'gpt-6.2-sol',
+    agentKind: 'codex',
+    effort: 'xhigh',
+    fastMode: 'ultrafast',
+    modelGroup: 'src:openai',
   }));
 });
