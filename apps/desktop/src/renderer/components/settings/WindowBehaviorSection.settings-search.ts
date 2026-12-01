@@ -32,6 +32,7 @@ export const windowBehaviorSettings = defineSettings({
     titleKey: 'settings.windowBehavior.trayCard.label',
     sectionKey: 'settings.sections.windowBehavior',
     descriptionKey: 'settings.windowBehavior.trayCard.hint',
+    aliases: ['托盘弹窗', '悬停弹窗', '托盘自动弹出'],
     isVisible: ({ platform }) => platform === 'win32',
   },
   closeBehaviorLabel: {
