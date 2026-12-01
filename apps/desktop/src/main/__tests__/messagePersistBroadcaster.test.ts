@@ -4244,6 +4244,14 @@ describe('consumeLastAssistantPersistId(per-turn 费用挂载的目标消息追�
       botCompletionRoundEnded: true,
     });
   });
+
+  // undefined = 后台轮次，没有前台输入快照。旧的后台工作恰好收尾时不能替前台写边界，
+  // 否则前台那一轮的恢复查询被提前切断，结果卡挂不上。
+  it('后台轮次（没有输入快照）不盖任何轮次边界印记', async () => {
+    await markCompletionWakeRoundEnded(SESSION, undefined);
+    expect(dbQuery).not.toHaveBeenCalled();
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
+  });
 });
 
 describe('onTurnErrorEvent — terminal error 持久化', () => {

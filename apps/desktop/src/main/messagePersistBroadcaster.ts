@@ -803,13 +803,16 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
    * 一条完成唤醒行当作这一轮消费掉的那条。若这一轮中途又来了新的唤醒（排队中），
    * 印记会盖到后到的那条上；那条唤醒由排队轮消费（有输入快照），不经过恢复查询，
    * 结果卡照常挂到那一轮的回复上。
+   *
+   * undefined = 后台轮次（没有前台输入快照）：它的终态与伙伴的前台结果归属无关，
+   * 不能因为「恰好有旧唤醒在那儿」就替前台写边界，否则前台恢复查询被提前切断。
    */
   function markCompletionWakeRoundEnded(
     sessionId: string,
     inputClientIds: readonly string[] | undefined,
   ): Promise<void> {
-    if (!sessionId) return Promise.resolve();
-    const consumed = (inputClientIds ?? []).filter(id => taskResultClientIdForInput(id) !== null);
+    if (!sessionId || inputClientIds === undefined) return Promise.resolve();
+    const consumed = inputClientIds.filter(id => taskResultClientIdForInput(id) !== null);
     return enqueueDurableWrite(`completion-round-ended:${sessionId}`, async ownerScope => {
       const targets = consumed.length ? consumed : await findLatestCompletionWakeClientId(sessionId);
       for (const clientId of targets) {
