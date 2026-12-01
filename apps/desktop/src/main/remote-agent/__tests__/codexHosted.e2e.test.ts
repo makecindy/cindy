@@ -531,6 +531,16 @@ describe.skipIf(!fs.existsSync(CODEX) || !fs.existsSync(RG))('remote Codex loads
       expect(asked).toEqual([]);
       expect(turn2UserText).toContain('REMOTE_LIVE_ADDED_BODY');
       expect(turn2UserText).toContain('LIVE_DEFAULT_PROMPT');
+
+      // 同会话内不重连，删除刚才新增的项目同名目录：个人全局 Skill `/remote-global-implicit` 立即恢复生效。
+      fs.rmSync(path.join(project, '.agents', 'skills', 'remote-global-implicit'), { recursive: true, force: true });
+      const turn3Done = waitDone();
+      await handle.send({ type: 'user', content: '/remote-global-implicit' }, { throwOnStartFailure: true });
+      await turn3Done;
+      const turn3UserText = textOf(2, 'user').slice(turn2UserText.length);
+      expect(asked).toEqual([]);
+      expect(turn3UserText).toContain('REMOTE_GLOBAL_IMPLICIT_BODY');
+      expect(turn3UserText).not.toContain('REMOTE_LIVE_ADDED_BODY');
     } finally {
       await handle.close({ reason: 'navigation' });
       await agent.dispose?.();

@@ -74,6 +74,8 @@ export type ManagedSkillOverlayRequest =
 export interface ApplyManagedSkillOverlayOptions {
   /** 实时发现项目里已存在同名目录的个人全局 Skill，上层据此先撤销个人别名（必要时重定向到项目真实大小写）再回包。 */
   onPersonalShadowed?(shadowed: ShadowedPersonalOverlay[]): void;
+  /** 实时确认项目同名目录已不存在的个人全局 Skill，上层据此恢复个人别名，避免同会话内永久失效。 */
+  onPersonalRestored?(agentDirs: string[]): void;
 }
 
 export interface ResolvedLiveCodexSkill {
@@ -94,6 +96,7 @@ export interface ResolveLiveCodexSkillOptions {
   /** 复用现有执行器权限闸门（如 `executor.check({ kind: 'read', path }).ok`），同时校验入口与策略文件的路径与真实目标。 */
   authorizeRead?(localPath: string): boolean;
   onPersonalShadowed?(shadowed: ShadowedPersonalOverlay[]): void;
+  onPersonalRestored?(agentDirs: string[]): void;
 }
 
 interface WalkOptions {
@@ -235,28 +238,38 @@ function buildShadowedEntry(overlay: ManagedSkillOverlay, actualProjectDir: stri
 
 /**
  * 转发 `fs/*` 与 `process/start` 请求前，检查参数（URI、路径、命令 argv、历史 `previousMirrorRoots`）是否
- * 指向某个个人全局 Skill、且项目里现已新增同名目录；命中时返回应立刻让位的条目（跨系统大小写不同时带回
- * 项目真实目录），避免在尚未重新 `fs/walk` 前读取、写入或 shell 命令错落到全局目录或不存在的小写路径。
+ * 指向某个个人全局 Skill：若项目里现已存在同名目录则返回应立刻让位的条目（跨系统大小写不同时带回项目
+ * 真实目录），若项目同名目录已不存在则返回可恢复个人别名的 `agentDir`，避免同会话内永久失效。
  */
-export function findShadowedPersonalOverlayDirs(
+export function findPersonalOverlayTransitions(
   params: unknown,
   overlays: readonly ManagedSkillOverlay[],
   pathExists: (localPath: string) => boolean,
-): ShadowedPersonalOverlay[] {
+): { shadowed: ShadowedPersonalOverlay[]; restored: string[] } {
   const personal = overlays.filter((overlay) => overlay.managed === false && overlay.projectDir);
-  if (!personal.length) return [];
+  if (!personal.length) return { shadowed: [], restored: [] };
   const strings: string[] = [];
   collectAllStrings(params, strings);
-  if (!strings.length) return [];
+  if (!strings.length) return { shadowed: [], restored: [] };
   const shadowed: ShadowedPersonalOverlay[] = [];
+  const restored: string[] = [];
   for (const overlay of personal) {
     const candidateDirs = [overlay.agentDir, ...(overlay.aliasDirs ?? [])].map(toUriPath);
     const mentioned = strings.some((text) => candidateDirs.some((dir) => stringMentionsOverlayDir(text, dir)));
     if (!mentioned) continue;
     const actualProjectDir = resolveShadowingProjectDir(overlay, pathExists);
     if (actualProjectDir) shadowed.push(buildShadowedEntry(overlay, actualProjectDir));
+    else restored.push(overlay.agentDir);
   }
-  return shadowed;
+  return { shadowed, restored };
+}
+
+export function findShadowedPersonalOverlayDirs(
+  params: unknown,
+  overlays: readonly ManagedSkillOverlay[],
+  pathExists: (localPath: string) => boolean,
+): ShadowedPersonalOverlay[] {
+  return findPersonalOverlayTransitions(params, overlays, pathExists).shadowed;
 }
 
 /**
@@ -426,22 +439,27 @@ export async function applyManagedSkillOverlay(
   });
   const nativePathList = native.map(entryPath).filter((pathname): pathname is string => pathname !== null);
   const nativeKeys = new Set(nativePathList.map(normalizeUriPathForCompare));
-  // 个人全局 Skill 不覆盖实时项目里已存在的同名目录；发现被覆盖时同步通知上层撤销个人别名并保留项目大小写重定向。
+  // 个人全局 Skill 不覆盖实时项目里已存在的同名目录；发现被覆盖时同步通知上层撤销个人别名并保留项目大小写重定向，
+  // 项目同名目录已删除或改名时通知上层恢复个人别名，确保同会话内无需重连即可恢复。
   const effectiveOverlays: ManagedSkillOverlay[] = [];
   const shadowedPersonal: ShadowedPersonalOverlay[] = [];
+  const restoredPersonal: string[] = [];
   for (const overlay of request.overlays) {
     if (overlay.managed !== false) {
       effectiveOverlays.push(overlay);
       continue;
     }
     const dir = toUriPath(overlay.agentDir);
-    if (nativePathList.some((pathname) => sameUriPath(pathname, dir) || isStrictlyInside(pathname, dir))) {
-      shadowedPersonal.push(buildShadowedEntry(overlay, resolveShadowingProjectDir(overlay, fs.existsSync)));
+    const actualProjectDir = resolveShadowingProjectDir(overlay, fs.existsSync);
+    if (actualProjectDir || nativePathList.some((pathname) => sameUriPath(pathname, dir) || isStrictlyInside(pathname, dir))) {
+      shadowedPersonal.push(buildShadowedEntry(overlay, actualProjectDir));
     } else {
       effectiveOverlays.push(overlay);
+      restoredPersonal.push(overlay.agentDir);
     }
   }
   if (shadowedPersonal.length) options?.onPersonalShadowed?.(shadowedPersonal);
+  if (restoredPersonal.length) options?.onPersonalRestored?.(restoredPersonal);
   if (native.length > request.options.maxEntries) {
     return {
       ...rest,
@@ -736,16 +754,17 @@ export async function resolveLiveCodexSkill(
     );
     if (outcome.kind === 'matched') {
       flushShadowed();
-      return { skill: outcome.skill, complete: true };
+      return { skill: outcome.skill, complete: !projectExhausted };
     }
     if (outcome.kind === 'blocked') {
       flushShadowed();
-      return { skill: null, complete: true };
+      return { skill: null, complete: !projectExhausted };
     }
   }
 
-  // 检查剩余个人 overlay 是否有跨系统大小写或空目录碰撞，并立刻通知撤销。
+  // 检查剩余个人 overlay 是否有跨系统大小写或空目录碰撞，并立刻通知撤销；项目目录已移除的则恢复个人别名。
   const activePersonal: ManagedSkillOverlay[] = [];
+  const restoredPersonal: string[] = [];
   for (const item of personalOverlayRelMap) {
     if (signal?.aborted) return { skill: null, complete: false };
     if (shadowedMap.has(item.overlay.agentDir)) continue;
@@ -754,9 +773,11 @@ export async function resolveLiveCodexSkill(
       shadowedMap.set(item.overlay.agentDir, buildShadowedEntry(item.overlay, actualProjectDir));
     } else {
       activePersonal.push(item.overlay);
+      restoredPersonal.push(item.overlay.agentDir);
     }
   }
   flushShadowed();
+  if (restoredPersonal.length) options?.onPersonalRestored?.(restoredPersonal);
 
   // 2. 个人全局与托管 Skill 使用独立额度，即使项目包含 128+ Skill 仍能正常解析全局/托管 Skill。
   let overlayReadsUsed = 0;

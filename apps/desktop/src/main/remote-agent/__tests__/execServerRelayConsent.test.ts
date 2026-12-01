@@ -66,6 +66,7 @@ function setup(
     aliases: Array<{ from: string; to: string }>;
     overlays: ManagedSkillOverlay[];
     onPersonalOverlayShadowed?: (shadowed: readonly ShadowedPersonalOverlay[], workspace: ExecutorWorkspace) => void;
+    onPersonalOverlayRestored?: (agentDirs: readonly string[], workspace: ExecutorWorkspace) => void;
   },
 ) {
   const workspace = new ExecutorWorkspace({ workingDir: root, aliases: managed?.aliases });
@@ -98,6 +99,9 @@ function setup(
       managedSkillOverlays: () => managed.overlays,
       ...(managed.onPersonalOverlayShadowed
         ? { onPersonalOverlayShadowed: (shadowed: readonly ShadowedPersonalOverlay[]) => managed.onPersonalOverlayShadowed!(shadowed, workspace) }
+        : {}),
+      ...(managed.onPersonalOverlayRestored
+        ? { onPersonalOverlayRestored: (agentDirs: readonly string[]) => managed.onPersonalOverlayRestored!(agentDirs, workspace) }
         : {}),
     } : {}),
   });
@@ -565,6 +569,7 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       },
     ];
     const activeOverlays = [...overlays];
+    const shadowedDirs = new Set<string>();
     const context = setup(undefined, {
       aliases: [
         ...overlays.map((item) => ({ from: item.agentDir, to: item.localDir })),
@@ -572,14 +577,25 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       ],
       overlays: activeOverlays,
       onPersonalOverlayShadowed: (shadowedList, workspace) => {
-        const removed = new Set(shadowedList.map((item) => item.agentDir));
-        for (let index = activeOverlays.length - 1; index >= 0; index -= 1) {
-          if (activeOverlays[index].managed === false && removed.has(activeOverlays[index].agentDir)) activeOverlays.splice(index, 1);
-        }
-        const redirects = shadowedList
+        const changed = shadowedList.filter((item) => !shadowedDirs.has(item.agentDir));
+        if (!changed.length) return;
+        const removed = new Set(changed.map((item) => item.agentDir));
+        for (const dir of removed) shadowedDirs.add(dir);
+        const redirects = changed
           .filter((item) => item.redirectProjectDir)
           .map((item) => ({ from: item.agentDir, to: item.redirectProjectDir! }));
         workspace.addAliases(redirects, removed);
+      },
+      onPersonalOverlayRestored: (agentDirs, workspace) => {
+        const toRestore = new Set(agentDirs.filter((dir) => shadowedDirs.has(dir)));
+        if (!toRestore.size) return;
+        const restored: Array<{ from: string; to: string }> = [];
+        for (const overlay of activeOverlays) {
+          if (overlay.managed !== false || !toRestore.has(overlay.agentDir)) continue;
+          shadowedDirs.delete(overlay.agentDir);
+          restored.push({ from: overlay.agentDir, to: overlay.localDir });
+        }
+        if (restored.length) workspace.addAliases(restored, toRestore);
       },
     });
     context.workspace.setVirtualRoot('C:/Agent/Runs/task-1');
@@ -641,11 +657,33 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
       });
       expect(forwardedById(5)?.params?.path).toBe(pathToFileURL(path.join(projectSame, 'SKILL.md')).href);
 
-      // 5. 未经 fs/walk 前项目新增 live-before-walk：直接 fs/readFile 也立刻让位于项目目录。
+      // 5. 未经 fs/walk 前项目新增 live-before-walk：直接 fs/readFile 也立刻让位于项目目录；
+      //    同会话内删除项目同名目录后，fs/walk 与直接 fs/readFile 均立即恢复个人全局 Skill（无需重连）。
       fs.mkdirSync(projectBeforeWalk, { recursive: true });
       fs.writeFileSync(path.join(projectBeforeWalk, 'SKILL.md'), 'PROJECT_BEFORE_WALK\n');
       send({ id: 6, method: 'fs/readFile', params: { path: uri(`${shadow}/.agents/skills/live-before-walk/SKILL.md`) } });
       expect(forwardedById(6)?.params?.path).toBe(pathToFileURL(path.join(projectBeforeWalk, 'SKILL.md')).href);
+
+      fs.rmSync(projectSame, { recursive: true, force: true });
+      send({ id: 9, method: 'fs/walk', params: { path: uri(`${shadow}/.agents/skills`), options: { maxDepth: 6, maxEntries: 100, pruneHiddenDirectories: true } } });
+      const restoredWalk = (await reply(9, {
+        result: {
+          entries: [
+            { path: pathToFileURL(path.join(root, '.agents', 'skills', 'org')).href, kind: 'directory' },
+            { path: pathToFileURL(projectOrgLocal).href, kind: 'directory' },
+            { path: pathToFileURL(path.join(projectOrgLocal, 'SKILL.md')).href, kind: 'file' },
+          ],
+          errors: [],
+          truncated: false,
+        },
+      })).result as { entries: Array<{ path: string }> };
+      expect(restoredWalk.entries.map((entry) => entry.path)).toContain(uri(`${shadow}/.agents/skills/same-name/SKILL.md`));
+      send({ id: 10, method: 'fs/readFile', params: { path: uri(`${shadow}/.agents/skills/same-name/SKILL.md`) } });
+      expect(forwardedById(10)?.params?.path).toBe(pathToFileURL(path.join(shadowed, 'SKILL.md')).href);
+
+      fs.rmSync(projectBeforeWalk, { recursive: true, force: true });
+      send({ id: 11, method: 'fs/readFile', params: { path: uri(`${shadow}/.agents/skills/live-before-walk/SKILL.md`) } });
+      expect(forwardedById(11)?.params?.path).toBe(pathToFileURL(path.join(beforeWalk, 'SKILL.md')).href);
 
       // 6. maxEntries: 0 截断时返回空清单且 truncated=true。
       send({ id: 7, method: 'fs/walk', params: { path: uri(`${shadow}/.codex/skills`), options: { maxDepth: 6, maxEntries: 0, pruneHiddenDirectories: true } } });
@@ -951,14 +989,22 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
     });
 
     // 11. 项目含 130 个合法 Skill 超出单次项目扫描上限：个人全局 Skill 仍由独立额度返回候选，但带 complete: false
-    //     让运行端先校验同步目录里更高优先级的同名项目 Skill；超 128 未命中同样返回 complete: false。
+    //     让运行端先校验同步目录里更高优先级的同名项目 Skill；低优先级 `.codex/skills` 同名也不得在耗尽后以 complete: true 覆盖；
+    //     超 128 未命中同样返回 complete: false。
     const manyProject = path.join(base, 'many-skills-project');
     for (let index = 0; index < 130; index += 1) {
       const id = `proj-${String(index).padStart(3, '0')}`;
       const dir = path.join(manyProject, '.agents', 'skills', id);
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: ${id}\n---\n`);
+      fs.writeFileSync(path.join(dir, 'SKILL.md'), `---\nname: ${index === 129 ? 'shared-tail' : id}\n---\n`);
     }
+    const lowerCodexShared = path.join(manyProject, '.codex', 'skills', 'shared-tail');
+    fs.mkdirSync(lowerCodexShared, { recursive: true });
+    fs.writeFileSync(path.join(lowerCodexShared, 'SKILL.md'), '---\nname: shared-tail\n---\n');
+    expect(await resolveLiveCodexSkill('shared-tail', manyProject, shadow, [])).toEqual({
+      skill: null,
+      complete: false,
+    });
     expect(await resolveLiveCodexSkill('plan-exec-review', manyProject, shadow, [
       {
         agentDir: `${shadow}/.agents/skills/plan-exec-review`,

@@ -91,6 +91,7 @@ export const HOST_NETWORK_MODULES: Readonly<Record<string, { uses: readonly stri
   'packages/lizi-im/src/discord/index.ts': { uses: ['fetch ×1'], route: 'injected', reason: 'discord.ts supplies hostOutbound to download attachments. The global fetch is the default for desktop and unconfigured callers.' },
   'packages/lizi-im/src/localWebhook.ts': { uses: ['imports http', 'imports net', 'network API calls ×5'], route: 'no-connection', reason: 'Loaded by the IM package barrel. The Host does not instantiate the IM LocalWebhookReceiver.' },
   'packages/lizi-im/src/telegram/api.ts': { uses: ['fetch ×2'], route: 'injected', reason: 'telegram.ts supplies hostOutbound for Bot API calls and downloads with redirects refused; only desktop and legacy fixture clients take the global fetch defaults.' },
+  'packages/maker-core/src/agents/codex/index.ts': { uses: ['fetch ×1'], route: 'loopback', reason: 'Calls the remote-agent local tunnel loopback endpoint (/codex/resolve-skill) during hosted Codex explicit slash resolution' },
   'packages/responses-anthropic-bridge/src/handler.ts': { uses: ['fetch ×1'], route: 'injected', reason: 'Global fetch only as the default of fetchImpl; the Host\'s bridges pass outboundFetch' },
   'packages/responses-chat-bridge/src/handler.ts': { uses: ['fetch ×1'], route: 'injected', reason: 'Global fetch only as the default of fetchImpl; anthropicCompatProxyHostCore.ts passes outboundFetch (hostOutbound on the Host)' },
 };

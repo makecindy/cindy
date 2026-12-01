@@ -685,15 +685,20 @@ async function prepareAndStartRemoteAgentSession(
   } finally {
     signal.removeEventListener('abort', cancelPreparation);
   }
+  /** 当前被实时项目目录遮蔽的个人全局 Skill（值记录跨系统大小写重定向目标，无重定向时为 undefined）。 */
+  const shadowedPersonalRedirects = new Map<string, string | undefined>();
   const revokeShadowedPersonalOverlays = (shadowedList: readonly ShadowedPersonalOverlay[]) => {
     if (!shadowedList.length) return;
-    const agentDirs = shadowedList.map((item) => item.agentDir);
-    const shadowed = new Set(agentDirs);
-    managedSkillOverlays = managedSkillOverlays.filter((overlay) => overlay.managed !== false || !shadowed.has(overlay.agentDir));
-    const removeFroms = lastProjection ? expandAliasFromsForProjection(agentDirs, lastProjection) : shadowed;
+    const changed = shadowedList.filter(
+      (item) => !shadowedPersonalRedirects.has(item.agentDir) || shadowedPersonalRedirects.get(item.agentDir) !== item.redirectProjectDir,
+    );
+    if (!changed.length) return;
+    const agentDirs = changed.map((item) => item.agentDir);
+    for (const item of changed) shadowedPersonalRedirects.set(item.agentDir, item.redirectProjectDir);
+    const removeFroms = lastProjection ? expandAliasFromsForProjection(agentDirs, lastProjection) : new Set(agentDirs);
     for (const from of removeFroms) personalSkillAliasFroms.delete(from);
     const redirects: Array<{ from: string; to: string }> = [];
-    for (const item of shadowedList) {
+    for (const item of changed) {
       if (!item.redirectProjectDir) continue;
       const froms = lastProjection ? expandAliasFromsForProjection([item.agentDir], lastProjection) : new Set([item.agentDir]);
       for (const from of froms) {
@@ -702,6 +707,24 @@ async function prepareAndStartRemoteAgentSession(
       }
     }
     workspace.addAliases(redirects, removeFroms);
+  };
+  const restoreShadowedPersonalOverlays = (agentDirs: readonly string[]) => {
+    if (!agentDirs.length || !shadowedPersonalRedirects.size) return;
+    const toRestore = new Set(agentDirs.filter((dir) => shadowedPersonalRedirects.has(dir)));
+    if (!toRestore.size) return;
+    const removeFroms = new Set<string>();
+    const restoredAliases: Array<{ from: string; to: string }> = [];
+    for (const overlay of managedSkillOverlays) {
+      if (overlay.managed !== false || !toRestore.has(overlay.agentDir)) continue;
+      shadowedPersonalRedirects.delete(overlay.agentDir);
+      const froms = lastProjection ? expandAliasFromsForProjection([overlay.agentDir], lastProjection) : new Set([overlay.agentDir]);
+      for (const from of froms) {
+        removeFroms.add(from);
+        restoredAliases.push({ from, to: overlay.localDir });
+        personalSkillAliasFroms.add(from);
+      }
+    }
+    if (restoredAliases.length || removeFroms.size) workspace.addAliases(restoredAliases, removeFroms);
   };
   const router = createReverseHttpRouter({
     executor,
@@ -717,6 +740,7 @@ async function prepareAndStartRemoteAgentSession(
               signal: requestSignal,
               authorizeRead: (localPath) => executor.check({ kind: 'read', path: localPath }).ok,
               onPersonalShadowed: revokeShadowedPersonalOverlays,
+              onPersonalRestored: restoreShadowedPersonalOverlays,
             });
           },
         }
@@ -798,6 +822,7 @@ async function prepareAndStartRemoteAgentSession(
         onProcessesEnded: () => touch(),
         managedSkillOverlays: () => managedSkillOverlays,
         onPersonalOverlayShadowed: revokeShadowedPersonalOverlays,
+        onPersonalOverlayRestored: restoreShadowedPersonalOverlays,
       })
     : null;
 
@@ -928,6 +953,7 @@ async function prepareAndStartRemoteAgentSession(
       } else workspace.setAliases(aliases);
       managedAliasFroms = managed;
       personalSkillAliasFroms = personalSkills;
+      shadowedPersonalRedirects.clear();
       const shadow = projection.shadowDir.replace(/[\\/]+$/, '');
       const overlays: ManagedSkillOverlay[] = [];
       for (const root of personalRoots) {

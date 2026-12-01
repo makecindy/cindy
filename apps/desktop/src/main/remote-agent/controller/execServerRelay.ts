@@ -30,7 +30,7 @@ import { resolveExecutorShell } from '../executor/shell';
 import { ExecutorPathError, type ExecutorAgentProjection, type ExecutorWorkspace } from '../executor/workspace';
 import {
   applyManagedSkillOverlay,
-  findShadowedPersonalOverlayDirs,
+  findPersonalOverlayTransitions,
   managedSkillOverlayRequest,
   type ManagedSkillOverlay,
   type ManagedSkillOverlayRequest,
@@ -68,8 +68,10 @@ export interface ExecServerRelayDeps {
   onProcessesEnded?(): void;
   /** 带给对方的托管与个人全局 Skill(对方路径 → 本机目录)：Codex 找项目 Skill 时在它们的上级目录里补齐(见 managedSkillOverlay)。 */
   managedSkillOverlays?(): readonly ManagedSkillOverlay[];
-  /** 运行中项目新增了与个人全局 Skill 同名的目录：立即撤销个人别名（跨系统大小写不同时定向到真实项目目录）并移出 overlay，确保后续读写指向项目。 */
+  /** 运行中项目新增了与个人全局 Skill 同名的目录：立即撤销个人别名（跨系统大小写不同时定向到真实项目目录），确保后续读写指向项目。 */
   onPersonalOverlayShadowed?(shadowed: readonly ShadowedPersonalOverlay[]): void;
+  /** 运行中项目同名目录被删除或改名后：恢复对应个人全局 Skill 的别名，使同会话内无需重连即可重新生效。 */
+  onPersonalOverlayRestored?(agentDirs: readonly string[]): void;
 }
 
 /**
@@ -550,9 +552,11 @@ export class ExecServerRelay {
     let actions: ExecutorAction[] = [];
     if (message && typeof message.method === 'string' && message.id !== undefined) {
       this.counts.requests += 1;
-      if ((message.method.startsWith('fs/') || message.method === 'process/start') && this.deps.onPersonalOverlayShadowed) {
-        const shadowed = findShadowedPersonalOverlayDirs(message.params, this.deps.managedSkillOverlays?.() ?? [], fs.existsSync);
-        if (shadowed.length) this.deps.onPersonalOverlayShadowed(shadowed);
+      if ((message.method.startsWith('fs/') || message.method === 'process/start')
+        && (this.deps.onPersonalOverlayShadowed || this.deps.onPersonalOverlayRestored)) {
+        const { shadowed, restored } = findPersonalOverlayTransitions(message.params, this.deps.managedSkillOverlays?.() ?? [], fs.existsSync);
+        if (shadowed.length) this.deps.onPersonalOverlayShadowed?.(shadowed);
+        if (restored.length) this.deps.onPersonalOverlayRestored?.(restored);
       }
       const overlay = managedSkillOverlayRequest(message.method, message.params, this.deps.managedSkillOverlays?.() ?? []);
       if (overlay) connection.overlays.set(JSON.stringify(message.id), overlay);
@@ -723,6 +727,7 @@ export class ExecServerRelay {
     connection.overlays.delete(key);
     return JSON.stringify(await applyManagedSkillOverlay(overlay, projected as Record<string, unknown>, {
       onPersonalShadowed: (shadowed) => this.deps.onPersonalOverlayShadowed?.(shadowed),
+      onPersonalRestored: (agentDirs) => this.deps.onPersonalOverlayRestored?.(agentDirs),
     }));
   }
 
