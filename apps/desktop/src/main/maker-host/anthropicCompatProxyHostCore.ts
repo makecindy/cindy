@@ -43,7 +43,7 @@ import { getActiveCatalog } from './active-catalog.js';
 import { providerModelRecord, modelWithInterface, type Provider } from '@cindy/model-providers';
 import { invocationModelRecord, requiresNativeProviderAuth } from './pi-provider-transport.js';
 import { createClaudeProviderBridge } from './claude-provider-bridge.js';
-import { withCopilotForwardHeaders } from './copilot-account-url.js';
+import { isCopilotInferencePath, withCopilotForwardHeaders } from './copilot-account-url.js';
 import {
   OWNER_BOUNDARY_PENDING_ERROR,
   isOwnerBoundaryPendingError,
@@ -980,7 +980,7 @@ function createModelRoutingTransform(): RoutingTransform {
             return refuseGuestProviderRoute(403, 'remote_model_not_allowed', 'This model is not available for this remote task.');
           return withCopilotForwardHeaders(
           resolved?.decision ?? null, !!wireModel && resolved?.routing.authStrategy === 'oauth-token'
-            && /\/responses\/?$/.test(ctx.url.split('?', 1)[0]), ctx,
+            && isCopilotInferencePath(ctx.url), ctx,
           ) ?? unavailablePiProviderRoute(piProviderId);
         })
         .catch(() => unavailablePiProviderRoute(piProviderId));
@@ -1030,7 +1030,7 @@ function createModelRoutingTransform(): RoutingTransform {
         if (requestAgent === 'pi' && wireModel) {
           const routing = getSessionRoutingDescriptor(sessionId, 'pi', wireModel);
           route = withCopilotForwardHeaders(route,
-            routing?.authStrategy === 'oauth-token' && /\/responses\/?$/.test(ctx.url.split('?', 1)[0]), ctx);
+            routing?.authStrategy === 'oauth-token' && isCopilotInferencePath(ctx.url), ctx);
         }
         return isPiGatewayRequest ? sanitizePiGatewayDecision(route, ctx.url) : route;
       };

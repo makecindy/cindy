@@ -1675,8 +1675,8 @@ function isVerifiedImageChatRoute(upstream: string, realModel: string): boolean 
  * Chat bridge 上游只收 host 明确构造的 header。绝不把 Codex/ChatGPT 请求 header
  * 原样透传，防止账号 id、OpenAI OAuth bearer 或内部 session 元数据泄漏给第三方。
  */
-function isCopilotOAuthResponses(model: CatalogModel | undefined, routing: RoutingDescriptor): boolean {
-  return model?.api === 'openai-responses' && model.catalogPresetId === 'github-copilot'
+function isCopilotInferenceOAuth(model: CatalogModel | undefined, routing: RoutingDescriptor): boolean {
+  return !!model?.api && ['openai-responses', 'openai-completions', 'anthropic-messages'].includes(model.api) && model.catalogPresetId === 'github-copilot'
     && routing.authStrategy === 'oauth-token' && !!copilotModelsUrl(routing.upstream);
 }
 
@@ -1778,7 +1778,7 @@ function createChatBridgeDecision(
         }) ?? body;
       }
       if (standard && isPlainObject(body)) {
-        const copilotOAuth = isCopilotOAuthResponses(selected, route.routing);
+        const copilotOAuth = isCopilotInferenceOAuth(selected, route.routing);
         const providerHeaders = Object.fromEntries(Object.entries(headers).filter(([name]) =>
           !['authorization', 'x-api-key'].includes(name.toLowerCase())));
         const nativeHeaders = overrideHeadersCaseInsensitive(

@@ -35,7 +35,19 @@ describe("standard provider catalog", () => {
     const sparse = mergeDiscoveredRuntimeModels(first, discover({}));
     expect(sparse[0].discoveredMetadata?.nativeApi).toBe('openai-responses');
     const updated = mergeDiscoveredRuntimeModels(sparse, discover({ supported_endpoints: ['/chat/completions'] }));
-    expect(updated[0].discoveredMetadata?.nativeApi).toBeNull();
+    expect(updated[0].discoveredMetadata?.nativeApi).toBe('openai-completions');
+    const withdrawn = mergeDiscoveredRuntimeModels(updated, discover({ supported_endpoints: [] }));
+    expect(withdrawn[0].discoveredMetadata?.nativeApi).toBeNull();
+  });
+
+  // #14313, unit: direct account addresses must retain both destination and exact model metadata.
+  it.each(['business', 'enterprise'])('keeps Carbon on the configured %s account', account => {
+    const upstream = `https://api.${account}.githubcopilot.com`;
+    expect(providerModelRecord('gemini-4-carbon', upstream, 'openai-chat')).toMatchObject({
+      upstream, execution: { pi: { headers: { 'Copilot-Integration-Id': 'vscode-chat' },
+        compat: { supportsReasoningEffort: true } } },
+    });
+    expect(providerModelRecord('gemini-4-carbon', upstream + '.example.org')).toBeUndefined();
   });
 
   // #10269, unit: discovery supplies only Carbon's ID on a Messages connection.

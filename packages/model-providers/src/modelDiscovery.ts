@@ -265,7 +265,9 @@ export function parseModelsListResponse(
       && architecture.output_modalities.includes('speech');
     const endpoints = record.supported_endpoints;
     const copilotApi = copilot && Array.isArray(endpoints)
-      ? (endpoints.includes('/responses') ? 'openai-responses' : null) : undefined;
+      ? (endpoints.includes('/responses') ? 'openai-responses'
+        : endpoints.includes('/v1/messages') || endpoints.includes('/messages') ? 'anthropic-messages'
+        : endpoints.includes('/chat/completions') ? 'openai-completions' : null) : undefined;
     const glmRealtime = glmModels && id === 'glm-realtime-flash';
     const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
       nativeApi: record.nativeApi !== undefined ? record.nativeApi

@@ -84,6 +84,12 @@ const generationRows = Object.values(PROVIDER_MODEL_CATALOG.providers).flat();
 const manufacturerGenerationRows = ['openai', 'anthropic', 'google', 'xai', 'deepseek', 'qwen']
   .flatMap(provider => PROVIDER_MODEL_CATALOG.providers[provider] ?? []);
 
+// Account roots share model records, while each account keeps its own destination.
+function copilotCatalogEndpoint(endpoint: string): string {
+  return /^https:\/\/api\.(?:business|enterprise)\.githubcopilot\.com$/.test(endpoint)
+    ? 'https://api.individual.githubcopilot.com' : endpoint;
+}
+
 /** Exact route identity, shared by every harness. */
 export function providerModelRecord(
   modelId: string,
@@ -94,11 +100,14 @@ export function providerModelRecord(
   const api = protocol === "openai-chat" ? "openai-completions" : protocol;
   // A mixed catalog declares per-model APIs. A single-protocol endpoint does not
   // override a caller's explicitly selected transport.
-  const mixed = allowMixedProtocol && (apisByEndpoint.get(normalize(upstream))?.size ?? 0) > 1;
+  const endpoint = normalize(upstream);
+  const catalogEndpoint = copilotCatalogEndpoint(endpoint);
+  const mixed = allowMixedProtocol && (apisByEndpoint.get(catalogEndpoint)?.size ?? 0) > 1;
   const matches = byEndpointAndId
-    .get(`${normalize(upstream)}\n${modelId}`)
+    .get(`${catalogEndpoint}\n${modelId}`)
     ?.filter((row) => mixed || api === undefined || row.execution.pi.api === api);
-  return matches?.length === 1 ? matches[0] : undefined;
+  if (matches?.length !== 1) return undefined;
+  return endpoint === catalogEndpoint ? matches[0] : { ...matches[0], upstream };
 }
 
 /** A new generation reuses parameters, but keeps its own connection and identity. */
@@ -189,7 +198,7 @@ export function providerModelAdapterId(row: ProviderModelRecord, presetId?: stri
   const presetProvider = presetId ? sourceProviderForPreset(presetId) : undefined;
   const matches = Object.entries(PROVIDER_MODEL_CATALOG.providers).filter(([provider, rows]) => {
     const connectionRows = rows.filter(candidate => candidate.execution.pi.api === row.execution.pi.api &&
-      (normalize(candidate.upstream) === normalize(row.upstream) ||
+      (normalize(candidate.upstream) === copilotCatalogEndpoint(normalize(row.upstream)) ||
         (candidate.upstream.includes('{') && providerEndpointBindings(candidate.upstream, row.upstream) !== null) ||
         (row.inheritedFrom !== undefined && provider === presetProvider)));
     return connectionRows.some(candidate => candidate.id === row.id) ||

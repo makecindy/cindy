@@ -3,7 +3,7 @@ import { parseBase64DataUrl } from '@cindy/maker-shared';
 import { reconcileOutboundReasoningEffort } from './outbound-reasoning-effort.js';
 import { withOpenCodeGoSessionHeader } from './opencode-go-session.js';
 import { withProviderAppAttribution } from './provider-app-attribution.js';
-import { withCopilotResponsesHeaders } from './copilot-account-url.js';
+import { withCopilotInferenceHeaders } from './copilot-account-url.js';
 import { once } from 'node:events';
 import type { ServerResponse } from 'node:http';
 import { ChatSseTranslator, translateResponsesRequestWithContext, isUnsupportedResponsesFeatureError, unsupportedFeatureErrorBody, type ResponsesRequest } from '@cindy/responses-chat-bridge';
@@ -230,8 +230,8 @@ function nativeInvocationModel(options: PiProviderTransportOptions, modelId: str
       [level, row.efforts?.includes(level) ? row.execution.pi.thinkingLevelMap?.[level] ?? level : null])) },
     compat: row.execution.pi.compat,
     samplingParams: row.execution.pi.samplingParams,
-    headers: options.copilotOAuth && row.execution.pi.api === 'openai-responses'
-      ? withCopilotResponsesHeaders(destination, headers)
+    headers: options.copilotOAuth && ['openai-responses', 'openai-completions', 'anthropic-messages'].includes(row.execution.pi.api)
+      ? withCopilotInferenceHeaders(destination, headers)
       : headers,
   };
   return model;

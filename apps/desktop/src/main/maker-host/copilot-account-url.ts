@@ -5,7 +5,7 @@ const copilotResponsesHeaders = providerPresetModelRecord('github-copilot', 'gpt
   ?.execution.pi.headers;
 
 /** Fill only missing inference headers on the official account API. */
-export function withCopilotResponsesHeaders(upstream: string, headers: Record<string, string> = {}): Record<string, string> {
+export function withCopilotInferenceHeaders(upstream: string, headers: Record<string, string> = {}): Record<string, string> {
   if (!copilotModelsUrl(upstream) || !copilotResponsesHeaders) return headers;
   const existing = new Set(Object.keys(headers).map(name => name.toLowerCase()));
   return {
@@ -14,13 +14,17 @@ export function withCopilotResponsesHeaders(upstream: string, headers: Record<st
   };
 }
 
+export function isCopilotInferencePath(path: string): boolean {
+  return /^\/(?:v1\/)?(?:responses|chat\/completions|messages)\/?$/.test(path.split('?', 1)[0]);
+}
+
 /** Preserve the transparent route, including its path and payload. */
 export function withCopilotForwardHeaders(
   decision: RoutingDecision | null,
-  oauthResponses: boolean,
+  oauthInference: boolean,
   ctx: RequestTransformCtx,
 ): RoutingDecision | null {
-  if (!oauthResponses || ctx.method !== 'POST' || !decision?.upstreamOverride || decision.localHandler) return decision;
+  if (!oauthInference || ctx.method !== 'POST' || !decision?.upstreamOverride || decision.localHandler) return decision;
   if (!copilotModelsUrl(decision.upstreamOverride) || !copilotResponsesHeaders) return decision;
   const existing = new Set([
     ...Object.keys(ctx.headers), ...Object.keys(decision.headerOverride ?? {}), ...(decision.headerDelete ?? []),

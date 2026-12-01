@@ -590,10 +590,11 @@ export function buildUserProvider(
       // Existing catalog identities keep their established execution path. A
       // predecessor supplies parameters, not permission to switch their adapter.
       const keepExistingApi = imported?.inheritedFrom && registrySources.some(source => findBaseModel(source, m.id));
-      const copilotResponses = discoverCopilotRoute && !m.api && !m.piApi && !m.route
+      const discoveredApi = m.discoveredMetadata?.nativeApi;
+      const useCopilotApi = discoverCopilotRoute && !m.api && !m.piApi && !m.route
         && !presetModel && (!imported || imported.inheritedFrom)
-        && m.discoveredMetadata?.nativeApi === 'openai-responses';
-      const importedApi = copilotResponses ? 'openai-responses' : imported && !keepExistingApi &&
+        && (discoveredApi === 'openai-responses' || discoveredApi === 'openai-completions' || discoveredApi === 'anthropic-messages');
+      const importedApi = useCopilotApi ? discoveredApi : imported && !keepExistingApi &&
         PI_MODEL_APIS.some(api => api === imported.execution.pi.api)
           ? imported.execution.pi.api as NonNullable<ProviderRuntimeModelConfig['piApi']>
           : !m.route && presetApi ? presetApi
