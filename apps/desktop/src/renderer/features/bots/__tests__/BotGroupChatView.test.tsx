@@ -2099,6 +2099,32 @@ describe('BotGroupChatView', () => {
     expect(names.filter(name => name?.includes('咪咪') || name?.includes('小满'))).toEqual(['小满', '咪咪']);
   });
 
+  // §9, integration: only the old topic contains my cross-device mention. Both open
+  // composers must recover it, whether it was in the topic root or in a reply.
+  it.each(['root', 'reply'])('shares a mention found only in the topic %s with the main picker', async source => {
+    const rootId = `40000000-0000-4000-8000-00000000010${source === 'root' ? 1 : 2}`;
+    const replyId = '40000000-0000-4000-8000-000000000103';
+    const mention = { isSelf: true, content: '@小满 帮忙', mentions: { all: false, botIds: ['xiaoman'] } };
+    mocks.locationSearch = `?messageId=${replyId}&threadRootId=${rootId}`;
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, messages: [] }) });
+    mocks.thread.mockResolvedValue({ ok: true, hasMore: false,
+      root: msg({ id: rootId, content: 'Earlier topic', ...(source === 'root' ? mention : {}) }),
+      replies: [msg({ id: replyId, sequence: 2, threadRootId: rootId, content: 'Later reply', ...(source === 'reply' ? mention : {}) })],
+    });
+    renderView();
+    const panel = await screen.findByRole('complementary');
+    await within(panel).findByText(/帮忙/);
+    const topicInput = within(panel).getByRole('textbox');
+    const mainInput = screen.getAllByRole('textbox').find(input => !panel.contains(input))!;
+    for (const input of [topicInput, mainInput]) {
+      fireEvent.focus(input);
+      fireEvent.change(input, { target: { value: '@', selectionStart: 1, selectionEnd: 1 } });
+      const options = await screen.findAllByRole('option');
+      expect(options.map(option => option.textContent).filter(name => name === '咪咪' || name === '小满')).toEqual(['小满', '咪咪']);
+      fireEvent.keyDown(input, { key: 'Escape' });
+    }
+  });
+
   it('uses the configured send shortcut in the topic opened from the group page', async () => {
     localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, 'modifier-enter');
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({

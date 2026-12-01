@@ -206,6 +206,18 @@ export function pruneBotGroupMentionRecencyStore(
   return Object.fromEntries(entries.slice(0, maxGroups));
 }
 
+/** Preserve the snapshot for duplicate or evicted history, so observers and storage stay idle. */
+export function updateBotGroupMentionRecencyStore(
+  store: BotGroupMentionRecencyStore, groupId: string, times: BotGroupMentionRecency,
+): BotGroupMentionRecencyStore {
+  const previous = store[groupId] ?? {};
+  if (!Object.entries(times).some(([id, at]) => at > (previous[id] ?? 0))) return store;
+  const next = pruneBotGroupMentionRecency(mergeBotGroupMentionRecency(previous, times));
+  if (!Object.entries(next).some(([id, at]) => at !== previous[id])) return store;
+  const pruned = pruneBotGroupMentionRecencyStore({ ...store, [groupId]: next });
+  return pruned[groupId] ? pruned : store;
+}
+
 function botGroupMentionBaseTier(member: BotGroupMemberView): number {
   if (member.assistant === true) return 0;
   if (member.isSelf === true) return 6;

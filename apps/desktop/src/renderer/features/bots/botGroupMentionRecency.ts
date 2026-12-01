@@ -5,7 +5,7 @@
 import { useSyncExternalStore } from 'react';
 import {
   parseBotGroupMentionRecencyStore,
-  pruneBotGroupMentionRecencyStore,
+  updateBotGroupMentionRecencyStore,
   recordBotGroupMentionRecency,
   type BotGroupMentionRecency,
   type BotGroupMentionRecencyStore,
@@ -43,12 +43,15 @@ export function readBotGroupMentionRecency(groupId: string): BotGroupMentionRece
 }
 
 export function recordBotGroupMentionedTargets(groupId: string, botIds: readonly string[], now = Date.now()): void {
-  if (!groupId || botIds.length === 0) return;
+  if (botIds.length) recordBotGroupMentionTimes(groupId, recordBotGroupMentionRecency(undefined, botIds, now));
+}
+
+export function recordBotGroupMentionTimes(groupId: string, times: BotGroupMentionRecency): void {
+  if (!groupId) return;
   const owner = ownerId();
   const current = readStore(owner);
-  const nextGroup = recordBotGroupMentionRecency(current[groupId], botIds, now);
-  if (Object.keys(nextGroup).length === 0) return;
-  const pruned = pruneBotGroupMentionRecencyStore({ ...current, [groupId]: nextGroup });
+  const pruned = updateBotGroupMentionRecencyStore(current, groupId, times);
+  if (pruned === current) return;
   if (!owner) {
     sessionOnly.set('__session__', pruned);
   } else {

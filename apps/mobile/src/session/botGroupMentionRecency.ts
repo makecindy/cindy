@@ -10,6 +10,7 @@ import {
   pruneBotGroupMentionRecency,
   pruneBotGroupMentionRecencyStore,
   recordBotGroupMentionRecency,
+  updateBotGroupMentionRecencyStore,
   type BotGroupMentionRecency,
   type BotGroupMentionRecencyStore,
 } from '@cindy/maker-shared/botGroupPresentation';
@@ -61,13 +62,9 @@ export function recordMobileBotGroupMentionedTargets(scopeKey: string, groupId: 
 function saveMentionTimes(scopeKey: string, groupId: string | undefined, times: BotGroupMentionRecency): void {
   if (!scopeKey || !groupId) return;
   const state = stateFor(scopeKey);
-  const previous = state.store[groupId] ?? EMPTY;
-  if (!Object.entries(times).some(([id, at]) => at > (previous[id] ?? 0))) return;
-  const nextGroup = pruneBotGroupMentionRecency(mergeBotGroupMentionRecency(previous, times));
-  if (!Object.entries(nextGroup).some(([id, at]) => at !== previous[id])) return;
+  const nextStore = updateBotGroupMentionRecencyStore(state.store, groupId, times);
+  if (nextStore === state.store) return;
   const loaded = loadScope(scopeKey);
-  const nextStore = pruneBotGroupMentionRecencyStore({ ...state.store, [groupId]: nextGroup });
-  if (!nextStore[groupId]) return;
   state.store = nextStore;
   notify();
   state.writes = state.writes.then(async () => {

@@ -32,6 +32,7 @@ import { refreshBotGroups } from './botGroupStore';
 import { canMentionAllInBotGroup, mergeBotGroupMessages, projectBotGroupExecutionFailures } from './botGroupPresentation';
 import { BotGroupComposer, type BotGroupOutgoingMessage, type BotGroupSendOutcome } from './BotGroupComposer';
 import { focusBotGroupComposer } from './botGroupTextInput';
+import { recordBotGroupMentionTimes } from './botGroupMentionRecency';
 import { BotGroupTimelineItem, BotGroupUnreadDivider } from './BotGroupTimelineItem';
 import { BOT_GROUP_BOT_BROADCAST_LABELS } from './BotGroupMentionCard';
 import {
@@ -242,12 +243,19 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
   const [root, setRoot] = useState<BotGroupMessageView | null>(initial?.root ?? null);
   const [executionFailures, setExecutionFailures] = useState<BotGroupExecutionFailureView[]>(initial?.executionFailures ?? []);
   const [replies, setReplies] = useState<BotGroupMessageView[]>(initial?.replies ?? []);
+  const topicMentionRecency = useMemo(
+    () => extractOwnRecentBotGroupMentions(root ? [root, ...replies] : replies, group.members),
+    [root, replies, group.members],
+  );
+  useEffect(() => {
+    if (isDataOwnerGenerationCurrent(windowOwner.current)) recordBotGroupMentionTimes(group.id, topicMentionRecency);
+  }, [group.id, topicMentionRecency]);
   const recentMentionedAt = useMemo(
     () => mergeBotGroupMentionRecency(
       mainMentionRecency ?? extractOwnRecentBotGroupMentions(group.messages, group.members),
-      extractOwnRecentBotGroupMentions(replies, group.members),
+      topicMentionRecency,
     ),
-    [mainMentionRecency, group.messages, group.members, replies],
+    [mainMentionRecency, group.messages, group.members, topicMentionRecency],
   );
   const [{ hasMore, pageBefore }, setPaging] = useState({ hasMore: initial?.hasMore ?? false, pageBefore: initial?.pageBefore });
   const [error, setError] = useState('');
