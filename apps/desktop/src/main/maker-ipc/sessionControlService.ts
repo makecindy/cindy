@@ -156,6 +156,8 @@ export interface SessionControlServiceDeps {
     targetSessionId: string;
     expectedGeneration?: number;
     beforeMutation?: () => Promise<void>;
+    /** Host-only: keep/replace model-group binding when switching via a model group. */
+    preserveModelGroupBinding?: boolean;
     patch: {
       harness?: AgentKind;
       agentDeviceId?: string | null;
@@ -508,6 +510,7 @@ export function createSessionControlService(deps: SessionControlServiceDeps) {
       targetSessionId: string;
       expectedGeneration?: number;
       beforeMutation?: () => Promise<void>;
+      preserveModelGroupBinding?: boolean;
       patch: {
         harness?: AgentKind;
         agentDeviceId?: string | null;

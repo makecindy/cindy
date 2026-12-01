@@ -9277,7 +9277,13 @@
         "localOidcUnavailable": "This development copy cannot use organization identity. For testing, explicitly install it into your current organization through Forge.",
         "personalTarget": "Personal",
         "sourceChanged": "This update switches to a local source. Existing accounts and data are archived separately. Connect your accounts again after updating.",
-        "otherCopies": "There are {{count}} other copies of this plugin. They will stay installed and keep their current enabled state. A separate copy needs its own account connections."
+        "otherCopies": "There are {{count}} other copies of this plugin. They will stay installed and keep their current enabled state. A separate copy needs its own account connections.",
+        "originRepository": "Repository {{repository}}",
+        "originRepositoryRef": "Repository {{repository}} ({{ref}})",
+        "originLocalFolder": "Local folder",
+        "originSourceChanged": "This update comes from a different source than the installed version. Existing accounts and data are archived separately; connect your accounts again after updating. Continue only if you trust the repository shown above.",
+        "sourceChangedIsolated": "This update comes from a different source than the installed version. Existing accounts and data are archived separately; connect your accounts again after updating.",
+        "marketSourceChanged": "This update switches to the version from the plugin market. Existing accounts and data are archived separately. Connect your accounts again after updating."
       },
       "trust": {
         "official": "Official Cindy plugin",
@@ -16113,6 +16119,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "Engine switched, but the new engine failed to start; it will retry when you send a message",
+        "waitingForCompaction": "Waiting for context compaction before switching models…",
         "failed": "Engine switch failed; not applied",
         "deferred": "Switch scheduled: will change to {{agent}} · {{model}} when your next message is sent"
       }
@@ -21870,6 +21877,19 @@
     },
     "rolePill": {
       "unread": "Unread update",
+      "identifier": "Worker ID",
+      "copyIdentifier": "Copy Worker ID",
+      "identifierCopied": "Worker ID copied",
+      "identifierCopyFailed": "Couldn’t copy the Worker ID.",
+      "deviceLabel": "Execution device",
+      "modelLabel": "Model",
+      "statusAwaiting": "Needs action",
+      "status": {
+        "idle": "Idle",
+        "running": "Running",
+        "done": "Completed",
+        "error": "Error"
+      },
       "worker": "Worker",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} worker · {{activeCount}} running",
@@ -21888,9 +21908,8 @@
       "scrollWorkersRight": "Scroll to more workers",
       "scrollWorkersLeftEdge": "Already at the earliest worker",
       "scrollWorkersRightEdge": "Already at the latest worker",
-      "errorBadge": "ERR",
       "errorBadgeAria": "A worker has an error",
-      "awaitingBadgeAria": "A worker is awaiting your reply",
+      "awaitingBadgeAria": "A Worker needs action",
       "executionDevice": "Runs on {{device}}",
       "deviceUnreachable": "Status unavailable",
       "unknownDevice": "Another computer",

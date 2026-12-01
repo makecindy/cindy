@@ -9234,7 +9234,13 @@
         "localOidcUnavailable": "此开发副本不得企业身份。欲自测，请以 Forge 明确装入当前企业。",
         "personalTarget": "私",
         "sourceChanged": "此次更新将改为此机来源。旧名籍与数据隔离保留，须重新连接名籍。",
-        "otherCopies": "已有同名法器 {{count}} 份；彼等不被覆盖或禁用。另纳之法器须各自连接名籍。"
+        "otherCopies": "已有同名法器 {{count}} 份；彼等不被覆盖或禁用。另纳之法器须各自连接名籍。",
+        "originRepository": "仓库 {{repository}}",
+        "originRepositoryRef": "仓库 {{repository}}（{{ref}}）",
+        "originLocalFolder": "此机卷匣",
+        "originSourceChanged": "此番更新所出之源，与已装之版不同。旧名籍与数据隔离保留，须重新连接名籍。唯信上列之仓库，方可续之。",
+        "sourceChangedIsolated": "此番更新所出之源，与已装之版不同。旧名籍与数据隔离保留，须重新连接名籍。",
+        "marketSourceChanged": "此次更新将改为法器坊之版。旧名籍与数据隔离保留，须重新连接名籍。"
       },
       "trust": {
         "official": "Cindy 官方法器",
@@ -16054,6 +16060,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "引擎已切换，然新引擎启动未成；遣讯时将自再试",
+        "waitingForCompaction": "俟上下文压缩毕，再登记切换模型…",
         "failed": "引擎切换未成，未生效",
         "deferred": "已登记切换：下则讯遣出时，将切换至 {{agent}} · {{model}}"
       }
@@ -21781,6 +21788,19 @@
     },
     "rolePill": {
       "unread": "新报未读",
+      "identifier": "Worker 识别码",
+      "copyIdentifier": "录 Worker 识别码",
+      "identifierCopied": "已录 Worker 识别码",
+      "identifierCopyFailed": "未能录 Worker 识别码。",
+      "deviceLabel": "执行之装置",
+      "modelLabel": "模型",
+      "statusAwaiting": "待处置",
+      "status": {
+        "idle": "闲",
+        "running": "方行",
+        "done": "已毕",
+        "error": "有误"
+      },
       "worker": "Worker",
       "workersHeader": "Workers",
       "workerCountSummary_other": "{{totalCount}} 个 Worker · {{activeCount}} 方行",
@@ -21798,9 +21818,8 @@
       "scrollWorkersRight": "右观更多 Worker",
       "scrollWorkersLeftEdge": "已至最左之 Worker",
       "scrollWorkersRightEdge": "已至最右之 Worker",
-      "errorBadge": "谬",
       "errorBadgeAria": "有 Worker 出谬",
-      "awaitingBadgeAria": "有 Worker 待君回复",
+      "awaitingBadgeAria": "有 Worker 待处置",
       "executionDevice": "行于 {{device}}",
       "deviceUnreachable": "暂不得其状",
       "unknownDevice": "他机",
