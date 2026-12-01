@@ -194,10 +194,11 @@ export function lifecyclePayloadForPlugin(
       preview = { ...preview, result: { ...boundedResult, details: undefined } };
     }
     // The frame carries the whole round-trip: a tiny result with a huge `input` (a Write of a big
-    // file answers `"ok"`) still has to fit. Same rule as a result: preview the longest string,
-    // keep every other field and the record shape.
-    const trimmedInput = shrinkLongestString(preview.input, 4_000);
-    if (trimmedInput) preview = { ...preview, input: trimmedInput };
+    // file answers `"ok"`) still has to fit. Same rule as the result: preview the longest string,
+    // keep every other field and the record shape. `shrinkLongestString` looks one record deep
+    // and only at strings, so point it at the `input` record itself (its `content` is the long one).
+    const trimmedInput = shrinkLongestString(record?.input, 4_000);
+    if (trimmedInput) preview = { ...preview, input: retainedToolResultText(trimmedInput) };
     if ((JSON.stringify(preview)?.length ?? 0) > limit) throw new Error('Tool result exceeds the transport budget');
   }
   // The frame that goes out is the preview, so that is what the transport has to carry.
@@ -206,9 +207,15 @@ export function lifecyclePayloadForPlugin(
   }
   const toolCallId = typeof record?.toolCallId === 'string' ? record.toolCallId
     : typeof record?.toolUseId === 'string' ? record.toolUseId : '';
+  // `retained` promises the host kept an original worth paging back. That is only true when the
+  // preview actually cut result text; a frame over budget through `input` alone (or through
+  // `details`) keeps the whole result in the preview, and must not claim a kept original.
+  const cutResult = keptText.length > 4_000;
   return {
     data: preview,
-    retained: { token: digestHex(sessionId + '\u0000' + toolCallId + '\u0000' + tokenSeed).slice(0, 16), chars: keptText.length },
+    ...(cutResult ? {
+      retained: { token: digestHex(sessionId + '\u0000' + toolCallId + '\u0000' + tokenSeed).slice(0, 16), chars: keptText.length },
+    } : {}),
     keptText,
   };
 }

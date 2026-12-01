@@ -3,7 +3,7 @@ import { completedPiResponsesMessage } from './responses-completion.js';
 import { PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from './native-provider-adapter-source.js';
 import { PI_NATIVE_TOOL_CATALOG_SOURCE } from './native-tool-catalog-source.js';
 import { MAX_JSONL_BUFFER_CHARS } from './rpc-limits.js';
-import { lifecyclePayloadForPlugin, retainedToolResultText, TOOL_LIFECYCLE_PAYLOAD_LIMIT } from '../shared/tool-lifecycle.js';
+import { lifecyclePayloadForPlugin, retainedToolResultText, shrinkLongestString, TOOL_LIFECYCLE_PAYLOAD_LIMIT } from '../shared/tool-lifecycle.js';
 import { PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE } from '../shared/auto-review-decision.js';
 /**
  * cindy-bridge —— 写进 pi agentHome/extensions/ 的扩展源码(字符串常量)。
@@ -5312,7 +5312,12 @@ export default async function cindyBridge(piApi: any) {
   const toolLifecyclePoints = (process.env.CINDY_PI_TOOL_LIFECYCLE ?? '').split(',');
   const lifecyclePayload = ${lifecyclePayloadForPlugin.toString()};
   const retainedToolResultText = ${retainedToolResultText.toString()};
-  const lifecycleDigest = (text: string) => createHash('sha256').update(text).digest('hex');
+  const shrinkLongestString = ${shrinkLongestString.toString()};
+  // lifecyclePayloadForPlugin calls sha256Hex by name (its default digest), so the injected
+  // helper must carry that exact name; lifecycleDigest is the same function under the name
+  // the rest of this extension uses. (No backticks here: this runs inside a template literal.)
+  const sha256Hex = (text: string) => createHash('sha256').update(text).digest('hex');
+  const lifecycleDigest = sha256Hex;
   const lifecycleSessionId = process.env.CINDY_PI_SESSION_ID ?? '';
   const retainedDir = process.env.PI_CODING_AGENT_DIR
     ? path.join(process.env.PI_CODING_AGENT_DIR, 'tool-retention') : '';
