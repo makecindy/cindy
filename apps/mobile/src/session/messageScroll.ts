@@ -593,6 +593,26 @@ function findClientIdInRenderItem(
   return null;
 }
 
+export function mobileMessageTailKey(
+  items: readonly MobileMessageRenderItem[],
+): string | undefined {
+  const last = items[items.length - 1];
+  if (!last) return undefined;
+  if (last.type === 'work_group') {
+    const childKey = last.children[last.children.length - 1]?.key ?? '';
+    return `${last.key}:${childKey}`;
+  }
+  if (last.type === 'tool_group') {
+    const toolKey = last.tools[last.tools.length - 1]?.key ?? '';
+    return `${last.key}:${toolKey}`;
+  }
+  if (last.type === 'subagent_group') {
+    const childKey = last.childItems[last.childItems.length - 1]?.key ?? '';
+    return `${last.key}:${childKey}`;
+  }
+  return last.key;
+}
+
 function mobileMessageClientId(message: NormalizedRemoteMessage): string {
   return message.source.clientId || message.source.id || message.key;
 }

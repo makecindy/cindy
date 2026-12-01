@@ -46,7 +46,10 @@ import { companionReplyQuoteDisplay, companionReplyQuoteFor } from './companionR
 import type { ChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
 import { useMessageHistoryActive, useMessageHistoryPositioning } from './messageHistoryActivity';
 import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
-import { messageReadingPosition } from './messageReadingPosition';
+import {
+  messageReadingPosition,
+  shouldRestoreMobileReadingPosition,
+} from './messageReadingPosition';
 import { PluginInvocationHeader } from './PluginInvocationHeader';
 import { companionPluginWorkEntries, type PluginInvocation } from './pluginInvocations';
 import { useAuth } from '@/auth/AuthContext';
@@ -416,10 +419,13 @@ import { logUnhandledRenderItem } from '@/session/assertNever';
 import type { OrcaCollabCard as OrcaCollabCardModel } from '@/session/orcaCollab';
 import {
   buildMessageLoadEarlierAction,
+  DEFAULT_NEAR_BOTTOM_THRESHOLD,
   evaluateMessageWindowUpdate,
+  isNearMessageListBottom,
   MOBILE_ANCHOR_VERIFY_TOLERANCE,
   mobileLoadEarlierPrefetchThreshold,
   mobileMessageListKeysSignature,
+  mobileMessageTailKey,
   mobileMvcpSettleDeadline,
   mobileMessageListTopPadding,
   MOBILE_FOLLOW_UNPIN_DRAG_DEAD_ZONE,
@@ -914,6 +920,10 @@ export function MessageRenderer({
   const itemStructureIdentity = itemsStructureKey ?? items;
   const itemsForStructureRef = useRef(items);
   itemsForStructureRef.current = items;
+  const shouldRestoreSavedPosition = shouldRestoreMobileReadingPosition(
+    reopeningPosition,
+    mobileMessageTailKey(items),
+  );
   const firstUserMessageClientId = useMemo(
     () => findFirstUserMessageClientId(itemsForStructureRef.current),
     [itemStructureIdentity],
@@ -940,7 +950,7 @@ export function MessageRenderer({
   const wideContentInset = viewportLayout.wideViewport
     ? Math.max(0, (windowDimensions.width - viewportLayout.contentMaxWidth) / 2)
     : 0;
-  const nearBottomRef = useRef(reopeningPosition?.atEnd ?? true);
+  const nearBottomRef = useRef(!shouldRestoreSavedPosition);
   // ── 拖动手势追踪(贴底跟随的意图解除用)──
   // 拖动期间(onScrollBeginDrag ~ onScrollEndDrag)相对起点累计上移超过死区
   // → 立即解除跟随(shouldUnpinMobileFollowOnDrag),不看近底距离阈值——
@@ -1077,7 +1087,7 @@ export function MessageRenderer({
     processViewport.resume();
     visibleCompanionReplyKeysRef.current.clear();
     listMetricsRef.current = { footerSize: 0, headerSize: 0 };
-    nearBottomRef.current = reopeningPosition?.atEnd ?? true;
+    nearBottomRef.current = !shouldRestoreSavedPosition;
     isDraggingRef.current = false;
     isMomentumScrollingRef.current = false;
     dragStartOffsetYRef.current = null;
@@ -2583,7 +2593,8 @@ export function MessageRenderer({
           && !programmaticScrollInFlightRef.current
           && (readingPositionActiveRef.current?.() ?? true)) {
           const anchor = captureCurrentHistoryAnchor(true);
-          if (anchor) readingPosition?.write({ anchor, atEnd: false });
+          const tailKey = mobileMessageTailKey(itemsForStructureRef.current);
+          if (anchor) readingPosition?.write({ anchor, atEnd: false, ...(tailKey ? { tailKey } : {}) });
         }
       }
       // Prepend layout can transiently report an empty/short content range. Never feed those
@@ -2672,7 +2683,17 @@ export function MessageRenderer({
     if (initialAnchorDoneRef.current && !programmaticScrollInFlightRef.current && !readingOlderRef.current
       && (readingPositionActiveRef.current?.() ?? true)) {
       const anchor = captureCurrentHistoryAnchor(true);
-      if (anchor && !reopeningAnchorRef.current) readingPosition?.write({ anchor, atEnd: nearBottomRef.current });
+      const tailKey = mobileMessageTailKey(itemsForStructureRef.current);
+      const withinBottomTolerance = metrics.viewportHeight > 0 && metrics.contentHeight > 0
+        && isNearMessageListBottom(metrics, DEFAULT_NEAR_BOTTOM_THRESHOLD);
+      const savedAtEnd = nearBottomRef.current || withinBottomTolerance;
+      if (anchor && !reopeningAnchorRef.current) {
+        readingPosition?.write({
+          anchor,
+          atEnd: savedAtEnd,
+          ...(!savedAtEnd && tailKey ? { tailKey } : {}),
+        });
+      }
     }
   }, [
     isUserControllingScroll,
@@ -3011,12 +3032,23 @@ export function MessageRenderer({
       ? (mobileMessageHistoryRowKeyByIdentity(listData, saved.anchor.identityKey) ?? saved.anchor.key)
       : saved?.anchor?.key;
     const savedIndex = savedKey ? listData.findIndex((item) => item.key === savedKey) : -1;
+    const tailItem = listData[listData.length - 1];
+    const currentTailKey = tailItem
+      ? (tailItem.type === 'work_group'
+          ? `${tailItem.key}:${tailItem.children[tailItem.children.length - 1]?.key ?? ''}`
+          : tailItem.type === 'tool_group'
+            ? `${tailItem.key}:${tailItem.tools[tailItem.tools.length - 1]?.key ?? ''}`
+            : tailItem.type === 'subagent_group'
+              ? `${tailItem.key}:${tailItem.childItems[tailItem.childItems.length - 1]?.key ?? ''}`
+              : tailItem.key)
+      : undefined;
+    const hasNewerTail = Boolean(saved?.tailKey && currentTailKey && saved.tailKey !== currentTailKey);
     if (focusedItemKeyRef.current) {
       // Explicit message navigation owns the first position, even if its row is
       // still being fetched. Do not seek the tail and then jump back to history.
       nearBottomRef.current = false;
       setIsAwayFromBottom(true);
-    } else if (saved && !saved.atEnd && savedIndex >= 0) {
+    } else if (saved && !saved.atEnd && !hasNewerTail && savedIndex >= 0) {
       reopeningAnchorRef.current = { anchor: saved.anchor!, expires: Date.now() + 1500, corrections: 0 };
       nearBottomRef.current = false;
       setIsAwayFromBottom(true);
@@ -3047,9 +3079,16 @@ export function MessageRenderer({
   // 竞态误触发自动拉历史),此处不重复。
   useEffect(() => {
     lastAppliedFocusKeyRef.current = null;
-    setIsAwayFromBottom(!(reopeningPosition?.atEnd ?? true));
+    const restoreOnEntry = shouldRestoreMobileReadingPosition(
+      reopeningPosition,
+      mobileMessageTailKey(itemsForStructureRef.current),
+    );
+    if (reopeningPosition && !reopeningPosition.atEnd && !restoreOnEntry) {
+      readingPosition?.write({ anchor: null, atEnd: true });
+    }
+    setIsAwayFromBottom(restoreOnEntry);
     setHasNewMessages(false);
-  }, [scrollResetKey, reopeningPosition]);
+  }, [scrollResetKey, reopeningPosition, readingPosition]);
   // 卸载时清掉在飞的定时器/rAF(闭包引用 listRef,卸载后触发是无害 no-op,
   // 但不留悬挂句柄)。
   useEffect(() => () => {

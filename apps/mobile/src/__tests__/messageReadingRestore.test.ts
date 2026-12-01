@@ -26,13 +26,17 @@ function visit(node: ts.Node) {
 }
 visit(source);
 
-function restore(focused: string | null = null, key = 'message') {
+function restore(
+  focused: string | null = null,
+  key = 'message',
+  options?: { listData?: Array<{ key: string }>; tailKey?: string },
+) {
   const scrollToIndex = vi.fn();
   const scrollToEndProgrammatically = vi.fn();
   const bindings = {
     historyPositioning: true,
     initialAnchorDoneRef: { current: false },
-    listData: [{ key: 'message' }],
+    listData: options?.listData ?? [{ key: 'message' }],
     initialRevealProgress: { setValue: vi.fn() },
     setListRevealed: vi.fn(),
     initialRevealGenerationRef: { current: 0 },
@@ -41,7 +45,11 @@ function restore(focused: string | null = null, key = 'message') {
     MOBILE_INITIAL_REVEAL_MAX_MS: 300,
     Easing: { step1: vi.fn() },
     focusedItemKeyRef: { current: focused },
-    reopeningPosition: { atEnd: false, anchor: { key, viewportOffset: -37 } },
+    reopeningPosition: {
+      atEnd: false,
+      anchor: { key, viewportOffset: -37 },
+      ...(options?.tailKey ? { tailKey: options.tailKey } : {}),
+    },
     mobileMessageHistoryRowKeyByIdentity: vi.fn(),
     nearBottomRef: { current: true },
     setIsAwayFromBottom: vi.fn(),
@@ -72,6 +80,15 @@ describe('initial reading position', () => {
   });
   it('falls back to latest when the saved row is no longer in cached history', () => {
     const result = restore(null, 'removed');
+    expect(result.scrollToIndex).not.toHaveBeenCalled();
+    expect(result.scrollToEndProgrammatically).toHaveBeenCalledWith(false);
+    expect(result.nearBottomRef.current).toBe(true);
+  });
+  it('opens at latest when newer messages arrived after the bookmark was saved', () => {
+    const result = restore(null, 'older', {
+      listData: [{ key: 'older' }, { key: 'new-reply' }],
+      tailKey: 'older',
+    });
     expect(result.scrollToIndex).not.toHaveBeenCalled();
     expect(result.scrollToEndProgrammatically).toHaveBeenCalledWith(false);
     expect(result.nearBottomRef.current).toBe(true);

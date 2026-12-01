@@ -1,7 +1,21 @@
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import type { MobileHistoryAnchor } from './messageHistoryAnchor';
 
-export type MessageReadingPosition = { anchor: MobileHistoryAnchor | null; atEnd: boolean };
+export type MessageReadingPosition = {
+  anchor: MobileHistoryAnchor | null;
+  atEnd: boolean;
+  /** Tail item identity when saved; newer arrivals invalidate restoring an old history bookmark. */
+  tailKey?: string;
+};
+
+export function shouldRestoreMobileReadingPosition(
+  saved: MessageReadingPosition | undefined,
+  currentTailKey: string | undefined,
+): boolean {
+  if (!saved || saved.atEnd || !saved.anchor) return false;
+  if (saved.tailKey && currentTailKey && saved.tailKey !== currentTailKey) return false;
+  return true;
+}
 let owner = getMobileAuthOwner();
 const positions = new Map<string, { device: string; session: string; value?: MessageReadingPosition }>();
 

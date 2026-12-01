@@ -418,6 +418,30 @@ describe('streaming follow yields to the reader', () => {
     vi.advanceTimersByTime(300);
     expect(h.initialRevealProgress.setValue).not.toHaveBeenCalled();
   });
+
+  it('saves atEnd: true within bottom tolerance and records tailKey only for genuine history scroll', () => {
+    const h = harness();
+    h.state.itemsForStructureRef.current = [{ key: 'older' }, { key: 'latest' }] as never[];
+    h.captureCurrentHistoryAnchor.mockReturnValue({ key: 'older', viewportOffset: -12 });
+    // Small upward drag (40px from bottom) unpins live streaming, but stays within bottom bookmark tolerance.
+    h.handleScrollBeginDrag(h.scrollEvent(1200));
+    h.handleScroll(h.scrollEvent(1160));
+    h.handleScrollEndDrag();
+    expect(h.state.nearBottomRef.current).toBe(false);
+    expect(h.readingPosition.write).toHaveBeenLastCalledWith({
+      anchor: { key: 'older', viewportOffset: -12 },
+      atEnd: true,
+    });
+    // Scrolling genuinely up into history (800px from bottom) records a bookmark with tailKey.
+    h.handleScrollBeginDrag(h.scrollEvent(1160));
+    h.handleScroll(h.scrollEvent(400));
+    h.handleScrollEndDrag();
+    expect(h.readingPosition.write).toHaveBeenLastCalledWith({
+      anchor: { key: 'older', viewportOffset: -12 },
+      atEnd: false,
+      tailKey: 'latest',
+    });
+  });
   it.each([1196, 1180].flatMap((offset) => ['missing', 'before-verify', 'after-verify'].map((end) => ({ offset, end }))))(
     'releases a cancelled drag at $offset with end event $end', ({ offset, end }) => {
       const h = harness();

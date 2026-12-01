@@ -715,22 +715,23 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
   };
 
   // Follow new replies while the reader is at the bottom, including content that grows later.
+  const { pinToBottom } = processScroll;
   const lastKey = replyRows[replyRows.length - 1]?.id ?? '';
   useLayoutEffect(() => {
     const element = scrollRef.current;
-    if (element && stickToBottomRef.current) element.scrollTop = element.scrollHeight;
-  }, [lastKey, replyRows.length, root]);
+    if (element && stickToBottomRef.current) pinToBottom(element);
+  }, [lastKey, replyRows.length, root, pinToBottom]);
   useEffect(() => {
     const scroller = scrollRef.current;
     const content = contentRef.current;
     if (!scroller || !content || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
-      if (stickToBottomRef.current) scroller.scrollTop = scroller.scrollHeight;
+      if (stickToBottomRef.current) pinToBottom(scroller);
     });
     observer.observe(content);
     observer.observe(scroller);
     return () => observer.disconnect();
-  }, []);
+  }, [pinToBottom]);
 
   const renderRow = (message: BotGroupTimelineMessage, continued: boolean) => {
     const member = message.authorBotId ? memberById.get(message.authorBotId) : undefined;

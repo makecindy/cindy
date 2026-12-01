@@ -1216,12 +1216,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     element.scrollTop = anchor.top + (element.scrollHeight - anchor.height);
   }, [firstRealSequence]);
   // Follow new messages and banner viewport changes only while the reader is at the bottom.
+  const { pinToBottom } = processScroll;
   useLayoutEffect(() => {
     const element = scrollRef.current;
     if (!element || prependAnchorRef.current) return;
-    if (stickToBottomRef.current) element.scrollTop = element.scrollHeight;
+    if (stickToBottomRef.current) pinToBottom(element);
     setNearBottom(element.scrollHeight - element.scrollTop - element.clientHeight < STICK_TO_BOTTOM_PX);
-  }, [lastRowKey, speakingKey, rows.length, hasControlledBanner, controlledBannerCollapsed]);
+  }, [lastRowKey, speakingKey, rows.length, hasControlledBanner, controlledBannerCollapsed, pinToBottom]);
 
   // Markdown, code blocks and avatars finish layout after the first paint, and the composer or
   // progress strip may grow: keep a reader who is at the bottom pinned there.
@@ -1231,13 +1232,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     const content = contentRef.current;
     if (!ready || !scroller || !content || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
-      if (stickToBottomRef.current && !prependAnchorRef.current) scroller.scrollTop = scroller.scrollHeight;
+      if (stickToBottomRef.current && !prependAnchorRef.current) pinToBottom(scroller);
       setNearBottom(scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < STICK_TO_BOTTOM_PX);
     });
     observer.observe(content);
     observer.observe(scroller);
     return () => observer.disconnect();
-  }, [ready]);
+  }, [ready, pinToBottom]);
 
   /** Reads one older page; returns its boundary so 引用 can keep paging toward the original. */
   const loadOlder = async (beforeSequence?: number, rereadOnly = false): Promise<{ messages: BotGroupMessageView[]; nextBefore: number | null } | null> => {

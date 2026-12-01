@@ -1017,6 +1017,23 @@ describe('group timeline', () => {
     expect(h.scrollToEnd).toHaveBeenCalledWith({ animated: false });
   });
 
+  it('keeps following initial content growth across intermediate layout scroll events on open', async () => {
+    await render();
+    h.scrollToEnd.mockClear();
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      h.scroll.onContentSizeChange(400, 2000);
+    });
+    expect(h.scrollToEnd).toHaveBeenCalledWith({ animated: false });
+    // An intermediate native scroll sample before scrollToEnd settles must not unpin initial tail follow.
+    await act(async () => h.scroll.onScroll({ nativeEvent: {
+      contentOffset: { y: 0 }, contentSize: { height: 2000 }, layoutMeasurement: { height: 500 },
+    } }));
+    h.scrollToEnd.mockClear();
+    await act(async () => h.scroll.onContentSizeChange(400, 2600));
+    expect(h.scrollToEnd).toHaveBeenCalledWith({ animated: false });
+  });
+
   // Unit regression: a ready group first used no bottom clearance, then lost 34pt
   // after the native SafeAreaView attached. Header clearance likewise arrived late.
   // Existing header tests skipped the first layout. The window snapshot is already

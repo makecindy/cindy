@@ -198,10 +198,14 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
   const messages = useMemo(() => cloudCompanionMessages(room.messages, actorId), [actorId, room.messages]);
   const scrollRef = useRef<ScrollViewInstance>(null);
   const stickToBottom = useRef(true);
+  const userScrolling = useRef(false);
   const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
-    stickToBottom.current = contentSize.height - contentOffset.y - layoutMeasurement.height < STICK_TO_BOTTOM_PX;
-    if (contentOffset.y < LOAD_OLDER_THRESHOLD_PX && room.before && !room.loadingOlder && contentSize.height > layoutMeasurement.height) {
+    const atBottom = contentSize.height - contentOffset.y - layoutMeasurement.height < STICK_TO_BOTTOM_PX;
+    if (atBottom || userScrolling.current) {
+      stickToBottom.current = atBottom;
+    }
+    if (userScrolling.current && contentOffset.y < LOAD_OLDER_THRESHOLD_PX && room.before && !room.loadingOlder && contentSize.height > layoutMeasurement.height) {
       stickToBottom.current = false;
       void room.loadOlder();
     }
@@ -248,7 +252,11 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     timeline = <ScrollView ref={scrollRef} style={styles.flex} contentContainerStyle={styles.timeline}
       maintainVisibleContentPosition={{ minIndexForVisible: 1 }}
       onScroll={onScroll} scrollEventThrottle={64}
-      onContentSizeChange={() => { if (stickToBottom.current) scrollRef.current?.scrollToEnd({ animated: false }); }}
+      onScrollBeginDrag={() => { userScrolling.current = true; }}
+      onScrollEndDrag={() => { userScrolling.current = false; }}
+      onMomentumScrollBegin={() => { userScrolling.current = true; }}
+      onMomentumScrollEnd={() => { userScrolling.current = false; }}
+      onContentSizeChange={() => { if (stickToBottom.current && !userScrolling.current) scrollRef.current?.scrollToEnd({ animated: false }); }}
       testID="cloudCompanion.timeline">
       <View style={styles.olderSlot}>
         {room.loadingOlder ? <ActivityIndicator color={colors.textTertiary} testID="cloudCompanion.loadingOlder" />

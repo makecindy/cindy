@@ -140,7 +140,9 @@ import { stopAllMedia } from '@/lib/mediaPlaybackBus';
 import { basename, cn } from '@/lib/utils';
 import {
   readSessionScroll,
+  resetSessionScrollToLatest,
   saveSessionScroll,
+  shouldRestoreSessionScrollSnapshot,
   updateRenderWindowFloor,
   clearRenderWindowFloor,
   type SessionScrollSnapshot,
@@ -3435,14 +3437,26 @@ export function MessageStream({
   // ── 切会话恢复浏览位置(默认常开) ──
   // 父组件用 key={sessionId} 重挂载本组件,所以这里在 mount 时一次性读取快照即可:
   // 该 session 的快照在第一次 render 时确定,后续不再变。
-  /** 本次 mount 命中的「上次浏览位置」快照(无快照 / 离开时本就在底部 → undefined)。 */
-  const restoreSnapshotRef = useRef<SessionScrollSnapshot | undefined>(
+  // 离开期间若末尾出现了新消息（tailClientId 变化），直接改落最新消息而非停在旧历史。
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const currentTailClientId = messages[messages.length - 1]?.clientId || undefined;
+  const initialSavedScrollRef = useRef<SessionScrollSnapshot | undefined>(
     sessionId ? readSessionScroll(sessionId) : undefined,
   );
-  /** 是否正处于「还原中」:有快照且离开时不在底部。还原中关闭 auto-follow,
+  const initialRestoreAllowed = shouldRestoreSessionScrollSnapshot(
+    initialSavedScrollRef.current,
+    currentTailClientId,
+  );
+  /** 本次 mount 命中的「上次浏览位置」快照(无快照 / 离开时本就在底部 / 已有新消息 → undefined)。 */
+  const restoreSnapshotRef = useRef<SessionScrollSnapshot | undefined>(
+    initialRestoreAllowed ? initialSavedScrollRef.current : undefined,
+  );
+  /** 是否正处于「还原中」:有快照且离开时不在底部、且末尾未推进。还原中关闭 auto-follow,
    *  并在内容异步settle期间持续按锚点重定位,直到用户第一次手动滚动接管。 */
-  const restoringRef = useRef<boolean>(
-    restoreSnapshotRef.current ? restoreSnapshotRef.current.isNearBottom === false : false,
+  const restoringRef = useRef<boolean>(initialRestoreAllowed);
+  const droppedStaleRestoreOnMountRef = useRef<boolean>(
+    Boolean(initialSavedScrollRef.current?.isNearBottom === false && !initialRestoreAllowed),
   );
   const restoreLoadRef = useRef<'idle' | 'pending' | 'loaded' | 'failed' | 'settled'>('idle');
   const restoredScrollGeometryRef = useRef<RestoredScrollGeometry | null>(null);
@@ -4780,6 +4794,25 @@ export function MessageStream({
   const applyRestoreRef = useRef(applyRestore);
   applyRestoreRef.current = applyRestore;
 
+  // Clean out a stale non-bottom snapshot when newer messages superseded it on mount
+  // or after asynchronous history load, so the stream opens cleanly at the latest tail.
+  useLayoutEffect(() => {
+    if (droppedStaleRestoreOnMountRef.current && sessionId) {
+      droppedStaleRestoreOnMountRef.current = false;
+      resetSessionScrollToLatest(sessionId);
+    }
+    if (!restoringRef.current || !historyLoaded || restoreLoadRef.current !== 'idle') return;
+    const snap = restoreSnapshotRef.current;
+    if (!snap || !sessionId) return;
+    if (shouldRestoreSessionScrollSnapshot(snap, currentTailClientId)) return;
+    restoreLoadRef.current = 'settled';
+    restoringRef.current = false;
+    isNearBottomRef.current = true;
+    setIsNearBottom(true);
+    setFirstVisibleItemKey(null);
+    resetSessionScrollToLatest(sessionId);
+  }, [currentTailClientId, historyLoaded, sessionId]);
+
   // An explicit saved reading position is independent of automatic tail fill.
   // Run after intrinsic-size seeding, before paint, so a bounded remount does
   // not first display the clamped position and then expand on a later frame.
@@ -4846,11 +4879,21 @@ export function MessageStream({
       const measured = refreshViewportAnchor(true);
       if (!sessionId || !measured) return;
       const items = itemsRef.current;
+      const container = scrollRef.current;
+      // 离开时若仍在真实尾部的近底容差内（例如只点开过底部折叠卡或轻碰滚轮），
+      // 不应把这次离开记成「历史书签」；仅真正上翻浏览历史时才记为非贴底。
+      const withinBottomToleranceOnLeave =
+        includeHeights &&
+        windowCoversEndRef.current &&
+        container !== null &&
+        container.clientHeight > 0 &&
+        container.scrollHeight - container.scrollTop - container.clientHeight <= 100;
+      const savedIsNearBottom = isNearBottomRef.current || withinBottomToleranceOnLeave;
       let itemHeights: SessionScrollSnapshot['itemHeights'];
       const visible = visibleRenderItemsRef.current;
       // Only capture sizes on leave, bounded to the last mounted window. Match
       // keys because async cards can disappear without occupying a DOM row.
-      if (includeHeights && !isNearBottomRef.current && items) {
+      if (includeHeights && !savedIsNearBottom && items) {
         const byKey: Record<string, number> = {};
         for (
           let index = Math.max(0, visible.length - RENDER_WINDOW_INITIAL_ITEMS);
@@ -4872,8 +4915,12 @@ export function MessageStream({
       }
       // 渲染窗口覆盖地板:窗口首 item 覆盖的最老原始行(纯数据,无量测)。
       const windowFloorClientId = renderWindowFloorClientId(visible);
+      const tailClientId =
+        !savedIsNearBottom && messagesRef.current.length > 0
+          ? messagesRef.current[messagesRef.current.length - 1]?.clientId || undefined
+          : undefined;
       saveSessionScroll(sessionId, {
-        windowAnchorKey: firstVisibleItemKeyRef.current,
+        windowAnchorKey: savedIsNearBottom ? null : firstVisibleItemKeyRef.current,
         viewportTopKey: measured.viewportTopKey,
         offset: measured.offset,
         messageClientId: measured.messageClientId,
@@ -4885,10 +4932,13 @@ export function MessageStream({
           })(),
         messageOffset: measured.messageOffset,
         itemHeights,
-        isNearBottom: isNearBottomRef.current,
+        isNearBottom: savedIsNearBottom,
+        ...(tailClientId ? { tailClientId } : {}),
         windowFloorClientId,
         anchoredForwardCount:
-          firstVisibleItemKeyRef.current !== null ? anchoredForwardItemsRef.current : undefined,
+          !savedIsNearBottom && firstVisibleItemKeyRef.current !== null
+            ? anchoredForwardItemsRef.current
+            : undefined,
       });
     },
     [sessionId, refreshViewportAnchor],
@@ -7030,8 +7080,8 @@ export function MessageStream({
               态丢失 / 滚动锚点漂走。 */}
                 <MessageViewport apiRef={messageViewportRef} options={{
                   entries: viewportEntries, scrollRef, itemsRef, followRef: isNearBottomRef,
-                  initialAnchor: restoreSnapshotRef.current?.viewportTopKey,
-                  initialHeights: restoreSnapshotRef.current?.itemHeights?.byKey,
+                  initialAnchor: restoringRef.current ? restoreSnapshotRef.current?.viewportTopKey : undefined,
+                  initialHeights: restoringRef.current ? restoreSnapshotRef.current?.itemHeights?.byKey : undefined,
                   disabled: shareSelectionActive,
                   // Refresh ownership before virtualization mutates the DOM.
                   onProgrammaticScroll: () => handleScroll(),

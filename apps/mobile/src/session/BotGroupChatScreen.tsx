@@ -965,6 +965,11 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
         onLayout: event => {
           viewport.current.viewportHeight = event.nativeEvent.layout.height;
           previewVisibility.setHeight(event.nativeEvent.layout.height);
+          if (focused && stickToBottom.current && !processUserScrolling.current
+            && viewport.current.contentHeight > event.nativeEvent.layout.height) {
+            jumpingToBottom.current = true;
+            scrollRef.current?.scrollToEnd({ animated: false });
+          }
           updateAwayFromBottom(processViewport.inspecting.current || !stickToBottom.current && viewport.current.contentHeight - viewport.current.offsetY - viewport.current.viewportHeight >= STICK_TO_BOTTOM_PX);
           acknowledge();
         },
@@ -973,8 +978,12 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
           viewport.current.measuredGroup = group;
           // Keyboard dismissal can resize the timeline before its first drag
           // sample. An imperative scroll here cancels native drag/deceleration.
-          if (focused && stickToBottom.current && !processUserScrolling.current) scrollRef.current?.scrollToEnd({ animated: false });
-          else if (jumpTarget && !messagePositions.current.has(jumpTarget)) {
+          if (focused && stickToBottom.current && !processUserScrolling.current) {
+            // Keep following across intermediate layout/measurement scroll events until
+            // scrollToEnd lands at the tail or the user drags away.
+            jumpingToBottom.current = true;
+            scrollRef.current?.scrollToEnd({ animated: false });
+          } else if (jumpTarget && !messagePositions.current.has(jumpTarget)) {
             scrollToGroupMessage(scrollRef.current, jumpTarget);
           }
           updateAwayFromBottom(processViewport.inspecting.current || !stickToBottom.current && height - viewport.current.offsetY - viewport.current.viewportHeight >= STICK_TO_BOTTOM_PX);

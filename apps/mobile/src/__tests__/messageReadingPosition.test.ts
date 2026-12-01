@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
-import { clearMessageReadingPositions, messageReadingPosition } from '../session/messageReadingPosition';
+import {
+  clearMessageReadingPositions,
+  messageReadingPosition,
+  shouldRestoreMobileReadingPosition,
+} from '../session/messageReadingPosition';
 
 const position = { anchor: { key: 'message-4', viewportOffset: -32 }, atEnd: false };
 describe('recent message reading positions', () => {
@@ -28,5 +32,13 @@ describe('recent message reading positions', () => {
     expect(old.read()).toBeUndefined();
     messageReadingPosition('a', '7').write({ anchor: null, atEnd: true });
     expect(messageReadingPosition('a', '7').read()).toEqual({ anchor: null, atEnd: true });
+  });
+  it('invalidates saved reading bookmarks when newer tail messages arrived', () => {
+    const withTail = { ...position, tailKey: 'message-9' };
+    expect(shouldRestoreMobileReadingPosition(withTail, 'message-9')).toBe(true);
+    expect(shouldRestoreMobileReadingPosition(withTail, undefined)).toBe(true);
+    expect(shouldRestoreMobileReadingPosition(withTail, 'message-10')).toBe(false);
+    expect(shouldRestoreMobileReadingPosition({ anchor: null, atEnd: true }, 'message-9')).toBe(false);
+    expect(shouldRestoreMobileReadingPosition(position, 'message-10')).toBe(true);
   });
 });

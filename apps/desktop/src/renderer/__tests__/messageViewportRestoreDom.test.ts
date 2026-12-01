@@ -360,4 +360,50 @@ describe('MessageStream follow-latest lifecycle', () => {
       lookup.mockRestore();
     }
   });
+
+  it('treats leaving while unpinned near the bottom as following latest instead of saving a history bookmark', () => {
+    const sessionId = 'leave-near-bottom-after-micro-unpin';
+    const view = mountStream(sessionId);
+    try {
+      // Unpin near the tail (within 100px of bottom, e.g. slight trackpad nudge or bottom disclosure).
+      view.viewport.scrollTop = view.viewport.scrollHeight - view.viewport.clientHeight - 40;
+      fireEvent.wheel(view.viewport, { deltaY: -20 });
+      act(() => flushSync(() => {
+        view.root.render(null);
+      }));
+
+      expect(readSessionScroll(sessionId)).toMatchObject({ isNearBottom: true });
+    } finally {
+      view.dispose();
+    }
+  });
+
+  it('opens at the latest message instead of a stale reading bookmark when a newer message arrived while away', () => {
+    const sessionId = 'reopen-after-new-reply';
+    saveSessionScroll(sessionId, {
+      windowAnchorKey: null,
+      viewportTopKey: 'msg-older',
+      restoreClientId: older.clientId,
+      offset: 20,
+      isNearBottom: false,
+      tailClientId: older.clientId,
+    });
+    const lookup = vi.spyOn(makerChatStore, 'loadAroundMessageClientId');
+    const view = mountStream(sessionId);
+    try {
+      // mountStream renders [recent], whose clientId differs from saved tailClientId (older.clientId).
+      expect(lookup).not.toHaveBeenCalled();
+      expect(readSessionScroll(sessionId)).toMatchObject({
+        isNearBottom: true,
+        windowAnchorKey: null,
+        viewportTopKey: '',
+      });
+      // Once layout geometry is populated, the stream auto-follows to the latest tail.
+      act(() => view.renderStream([older, recent]));
+      expect(view.viewport.scrollTop).toBe(view.viewport.scrollHeight - view.viewport.clientHeight);
+    } finally {
+      view.dispose();
+      lookup.mockRestore();
+    }
+  });
 });
