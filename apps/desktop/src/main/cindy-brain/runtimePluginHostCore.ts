@@ -21,7 +21,7 @@ import { GhostSubscriptionGateway, isGhostEligibleSessionRow, isGhostSessionSwit
   isPrPublishFallbackEligibleRow,
   type GhostScreenResult, type GhostSubscriptionGatewayDeps } from './subscriptionGateway.js';
 import { createPluginToolLifecycle } from './toolLifecycleControl.js';
-import { withRetainedToolResults } from './toolResultRetention.js';
+import { selectedToolResultPlugins, withRetainedToolResults } from './toolResultRetention.js';
 import { findStartupGhostToolTarget, startupGhostToolName } from './startupGhostTool.js';
 
 export const GHOST_HOOK_FUSED_CHANNEL = 'ghosts:hook-fused';
@@ -238,8 +238,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
     {
       // The handle is bound to the plugins this task had selected when the result arrived: a plugin
       // the task stops selecting loses the readback with it.
-      selectedPlugins: (sessionId) =>
-        (readRuntimePluginSettings(sessionId)?.['did-tool-result'] ?? []).map((target) => target.pluginId),
+      selectedPlugins: selectedToolResultPlugins,
       rootDir: resolveToolRetainedDir,
     });
   let ghostRuntimeContexts: ReturnType<typeof createRuntimeContextProviders> | undefined;

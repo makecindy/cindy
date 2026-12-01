@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { lifecyclePayloadForPlugin, canRewriteToolResult, TOOL_LIFECYCLE_FRAME_LIMIT, TOOL_LIFECYCLE_PAYLOAD_LIMIT, type ToolLifecycleControl, type ToolLifecycleEvent } from '@cindy/maker-core/tool-lifecycle';
 import { activeDataOwnerId, ownerGeneration } from '../ownerContext.js';
+import { readRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
 
 /** Account + generation: a stored original is readable only inside the scope that stored it. */
 export function ownerScopeKey(): string {
@@ -105,11 +106,21 @@ function readPage(entry: RetainedToolResult, start: number, want: number, pageCh
 }
 
 export function createToolResultRetention(
-  opts: { maxEntries?: number; pageChars?: number; rootDir?: string } = {},
+  opts: {
+    maxEntries?: number;
+    pageChars?: number;
+    rootDir?: string;
+    /**
+     * The task's current `did-tool-result` selection. Reads ask on every page: the list captured
+     * when the bytes were kept says who could read then, not who still may.
+     */
+    selectedPlugins?: (sessionId: string) => readonly string[];
+  } = {},
 ): ToolResultRetention {
   const maxEntries = opts.maxEntries ?? TOOL_RESULT_RETENTION_MAX_ENTRIES;
   const pageChars = opts.pageChars ?? TOOL_RESULT_READ_PAGE_CHARS;
   const rootDir = opts.rootDir ?? defaultRetentionRoot();
+  const selectedNow = opts.selectedPlugins ?? selectedToolResultPlugins;
   // Insertion order is the FIFO order; re-putting a token makes it newest.
   const entries = new Map<string, RetainedToolResult>();
   let chars = 0;
@@ -152,6 +163,9 @@ export function createToolResultRetention(
       // not select when the original was kept, reads nothing; no default lets a caller through.
       // `pluginId` is the selecting plugin's instance key, the same form the settings store it in.
       if (entry.owner !== owner || !entry.plugins.includes(pluginId)) return EMPTY;
+      // Selection is a standing permission, not a memento: a task that has since deselected this
+      // plugin must not keep paging the original with a token it still holds.
+      if (!selectedNow(entry.sessionId).includes(pluginId)) return EMPTY;
       const start = Math.max(0, Math.floor(offset ?? 0) || 0);
       const requested = Math.floor(limit ?? pageChars) || pageChars;
       return readPage(entry, start, requested, pageChars);
@@ -176,6 +190,14 @@ export function createToolResultRetention(
 function isOwnRetainedFile(rootDir: string, token: string, file: string): boolean {
   if (dirname(file) !== rootDir || basename(file) !== `${token}.txt`) return false;
   try { return lstatSync(file).isFile(); } catch { return false; }
+}
+
+/**
+ * The task's current `did-tool-result` selection, as the instance keys the settings store.
+ * One reader for both ends: what is kept now and what may still be read.
+ */
+export function selectedToolResultPlugins(sessionId: string): readonly string[] {
+  return (readRuntimePluginSettings(sessionId)?.['did-tool-result'] ?? []).map(target => target.pluginId);
 }
 
 /** Process-local store shared by the Pi hook path and `host.call('lifecycle')`. */
@@ -211,7 +233,7 @@ function retainLocally(
   event: ToolLifecycleEvent,
   retention: ToolResultRetention,
   rootDir: string,
-  selectedPlugins: (sessionId: string) => string[],
+  selectedPlugins: (sessionId: string) => readonly string[],
 ): ToolLifecycleEvent {
   // Only engines that can actually hand a replacement back to the model keep an original:
   // writing a file for a verdict that will be rejected would promise a readback nobody needs.
@@ -341,7 +363,7 @@ export function withRetainedToolResults(
   base: ToolLifecycleControl,
   retention: ToolResultRetention = getToolResultRetention(),
   options: {
-    selectedPlugins: (sessionId: string) => string[];
+    selectedPlugins: (sessionId: string) => readonly string[];
     /**
      * Where this session's originals live: the host answers from the agent home it gave the
      * session's Pi process, so a path claimed by a plugin is checked against a fact, not a guess.

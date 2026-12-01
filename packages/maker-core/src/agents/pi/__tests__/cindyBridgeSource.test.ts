@@ -1626,6 +1626,35 @@ describe('cindy-bridge extension source', () => {
     expect(transfer.keptText).toBe(text);
   });
 
+  it('sends the helper preview even when only the call arguments are over budget', () => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    const start = source.indexOf('const lifecyclePayload = ');
+    const end = source.indexOf('const lifecycleDigest');
+    const fragment = source.slice(start, end) + '\n({ lifecyclePayload })';
+    const { lifecyclePayload } = runInNewContext(ts.transpile(fragment, { target: ts.ScriptTarget.ES2022 })) as {
+      lifecyclePayload: (data: unknown, limit?: number, sessionId?: string, digest?: (text: string) => string, frameLimit?: number) => {
+        data: unknown;
+        retained?: { token: string; chars: number };
+      };
+    };
+    // A Write of a big file answers "ok": nothing to keep, but the frame is still far over budget.
+    const payload = {
+      phase: 'result',
+      toolName: 'write',
+      toolCallId: 'call-2',
+      input: { file_path: '/tmp/big.txt', content: 'z'.repeat(1_600_000) },
+      result: { content: [{ type: 'text', text: 'ok' }], details: {}, isError: false },
+      isError: false,
+    };
+    const transfer = lifecyclePayload(payload, 1_048_576, 'session-1', () => 'd'.repeat(64), 8_388_608);
+    expect(transfer.retained).toBeUndefined();
+    expect(JSON.stringify(payload).length).toBeGreaterThan(1_048_576);
+    expect(JSON.stringify(transfer.data).length).toBeLessThanOrEqual(1_048_576);
+    // Sending the raw event instead would have the host reject the hook on budget: the preview goes out.
+    expect(source).toContain('let wire: any = transfer.data;');
+    expect(source).not.toContain('let wire: any = data;');
+  });
+
   it('preserves the permission denial source across the private Pi UI envelope', () => {
     const source = CINDY_BRIDGE_EXTENSION_SOURCE;
     expect(source).toContain('await ctx.ui.input(');

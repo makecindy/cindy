@@ -697,7 +697,7 @@ describe('retained tool result readback', () => {
     writeFileSync(file, Buffer.from(text, 'utf16le'));
     return file;
   };
-  const newStore = () => createToolResultRetention({ rootDir: dir });
+  const newStore = () => createToolResultRetention({ rootDir: dir, selectedPlugins: () => ['dashboard'] });
   const lifecycleCall = (f: ReturnType<typeof fixture>, store: ReturnType<typeof createToolResultRetention>,
     args: Record<string, unknown> = { token: TOKEN }, tool = 'original') => handlePluginHostToolRequest('dashboard', {
     type: 'host-tool-request', server: 'lifecycle', tool, args,
@@ -737,7 +737,7 @@ describe('retained tool result readback', () => {
 
   it('rejects a malformed handle or an unsupported operation', async () => {
     const f = fixture();
-    const store = createToolResultRetention();
+    const store = createToolResultRetention({ selectedPlugins: () => ['dashboard'] });
     f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
     expect(code(await lifecycleCall(f, store, { token: '../../etc' }))).toBe('INVALID_PARAMS');
     expect(code(await lifecycleCall(f, store, { token: TOKEN }, 'everything'))).toBe('UNKNOWN_TOOL');
