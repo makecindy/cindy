@@ -147,9 +147,10 @@ export function ResidentHomeList({ children, focused, top, left, right }: {
   const unpublish = context?.unpublish;
   const owner = useId();
   const segments = useSegments() as string[];
-  // The entry carries its own origin so the host can tell a home list from a
-  // detail list even after the route underneath has changed.
-  const kind: Entry['kind'] = isHomeRoute(segments) ? 'home' : 'detail';
+  // The entry carries the origin it was mounted under, not the current route:
+  // a retained detail list must stay a detail entry after the route returns to
+  // Home, otherwise it would publish itself as a home list and cover Home's own.
+  const kindRef = useRef<Entry['kind']>(isHomeRoute(segments) ? 'home' : 'detail');
   const anchor = useRef<ViewInstance>(null);
   const latest = useRef({ children, focused });
   latest.current = { children, focused };
@@ -160,10 +161,10 @@ export function ResidentHomeList({ children, focused, top, left, right }: {
     anchor.current?.measureInWindow((x, y, width, height) => {
       context.host.current?.measureInWindow((hostX, hostY) => {
         if (revision !== measureRevision.current || !latest.current.focused || width <= 0 || height <= 0) return;
-        context.publish({ owner, kind, frame: { left: x - hostX, top: y - hostY, width, height }, children: latest.current.children });
+        context.publish({ owner, kind: kindRef.current, frame: { left: x - hostX, top: y - hostY, width, height }, children: latest.current.children });
       });
     });
-  }, [context, owner, kind]);
+  }, [context, owner]);
   useLayoutEffect(() => {
     measure();
     return () => { ++measureRevision.current; };
