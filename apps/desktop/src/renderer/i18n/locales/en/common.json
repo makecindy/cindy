@@ -4856,8 +4856,7 @@
     },
     "experimental": {
       "title": "Experimental",
-      "toggleAria": "Toggle experimental feature: {{title}}",
-      "features": {}
+      "toggleAria": "Toggle experimental feature: {{title}}"
     },
     "lspMode": {
       "cell": {
@@ -14928,7 +14927,6 @@
       }
     }
   },
-  "markdown": {},
   "diffPanel": {
     "shell": {
       "resizeHandleAria": "Resize panel width",

@@ -119,7 +119,22 @@
       "tooShort": "Masukkan minimal {{count}} karakter.",
       "tooLong": "Masukkan maksimal {{count}} karakter."
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "Dilewati",
+    "answeredByCollaborator": "Dijawab oleh anggota lain",
+    "answeredByCollaboratorNamed": "Dijawab oleh {{name}}",
+    "partiallyAnswered": "Sebagian sudah dijawab ({{answered}}/{{total}})",
+    "answerAsFollowUp": "Jawab sebagai tindak lanjut",
+    "cancelFollowUp": "Batal",
+    "sendFollowUp": "Kirim tindak lanjut",
+    "followUpDisclaimer": "Pertanyaan ini sudah kedaluwarsa. Balasan kamu akan dikirim sebagai pesan baru bersama pertanyaan asli agar Agent bisa memeriksa apakah pertanyaan tersebut masih relevan.",
+    "answeredByOwner": "Dijawab oleh pemilik",
+    "closeAllAsync": "Tutup semua",
+    "jumpToSourceImages": "Lihat gambar terkait",
+    "jumpToSourceContext": "Lompat ke pertanyaan asli",
+    "followedUpBelow": "Ditindaklanjuti di bawah",
+    "followUpSending": "Mengirim tindak lanjut…",
+    "addFollowUp": "Tambahkan tindak lanjut"
   },
   "kinds": {
     "permission": {

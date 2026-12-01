@@ -94,7 +94,8 @@
     "pluginDisabled": "Pemeriksaan otomatis terhalang: Plugin {{name}} belum diaktifkan. Pemeriksaan berlanjut setelah Plugin itu diaktifkan di komputermu.",
     "pluginDisabledUnnamed": "Pemeriksaan otomatis terhalang: Plugin yang diperlukan belum diaktifkan. Pemeriksaan akan berlanjut otomatis setelah Plugin itu diaktifkan di komputermu.",
     "dismissTitle": "Tutup pemberitahuan kegagalan sebelumnya",
-    "modelRebuildRetry": "Instruksi tidak terkirim. Buka otomasi di komputermu dan pilih “Jalankan sekarang” untuk mencoba lagi."
+    "modelRebuildRetry": "Instruksi tidak terkirim. Buka otomasi di komputermu dan pilih “Jalankan sekarang” untuk mencoba lagi.",
+    "modelOverloaded": "Layanan model yang dipilih untuk sementara mencapai kapasitas maksimum, sehingga proses otomatis tidak dapat diselesaikan."
   },
   "common": {
     "modelHiddenReselect": "{{model}} sudah dimatikan. Pilih model yang aktif sebelum mengirim.",
@@ -686,7 +687,13 @@
     "modelAccessDeniedWithProvider": "Akun {{provider}}-mu tidak punya akses ke model ini. Ganti model atau periksa akses model.",
     "providerQuotaExhausted": "Kuota atau saldo akun penyedia modelmu tidak cukup. Periksa akun penyedia.",
     "providerQuotaExhaustedWithProvider": "Akun {{provider}}-mu kekurangan kuota atau saldo. Periksa akunmu.",
-    "usageLimitReachedWithProvider": "Akun {{provider}}-mu sudah mencapai batas pemakaian"
+    "usageLimitReachedWithProvider": "Akun {{provider}}-mu sudah mencapai batas pemakaian",
+    "overloadBusyRetry": "Penyedia model sedang sibuk dan untuk sementara tidak memiliki kapasitas yang tersedia. Ketuk Coba lagi atau beralih ke model lain.",
+    "overloadBusyRetryWithProvider": "{{provider}} sedang sibuk dan untuk sementara tidak memiliki kapasitas yang tersedia. Ketuk Coba lagi atau beralih ke model lain.",
+    "streamInterruptedRetry": "Aliran balasan dari Penyedia model terputus sebelum respons selesai. Ketuk Coba lagi untuk mencoba kembali.",
+    "streamInterruptedRetryWithProvider": "Aliran balasan dari {{provider}} terputus sebelum respons selesai. Ketuk Coba lagi untuk mencoba kembali.",
+    "networkUnreachable": "Kesalahan jaringan: layanan untuk sementara tidak dapat dijangkau.",
+    "networkUnreachableRetry": "Kesalahan jaringan: layanan untuk sementara tidak dapat dijangkau. Ketuk Coba lagi untuk mencoba kembali."
   },
   "row": {
     "markRead": "Tandai sudah dibaca",
@@ -942,5 +949,20 @@
     "uploadsPending": "Lampiran masih diunggah. Tunggu sampai selesai sebelum mengubah pesan.",
     "rollbackHint": "Mengirim akan membatalkan perubahan pada {{count}} berkas dari giliran terakhir",
     "conversationOnlyHint": "Mengirim tidak akan memulihkan berkas proyek; perubahan berkas dari giliran sebelumnya tetap ada"
+  },
+  "forkRecovery": {
+    "choose": "Pilih Penyedia lain untuk melanjutkan",
+    "continue": "Mulai dari riwayat percakapan",
+    "handoffDescription": "Tugas baru akan menggunakan riwayat percakapan hingga titik ini dan Penyedia yang kamu pilih. Tugas dan file tetap berada di komputer Tugas. Pengalihan memiliki batas ukuran dan mungkin tidak menyertakan konten lama; penalaran internal model dan status alat tidak dipertahankan.",
+    "selectModel": "Pilih model dan penyedia",
+    "pendingTitle": "Memeriksa tugas baru",
+    "pendingDescription": "Hasil pembuatan belum dikonfirmasi. Periksa permintaan yang sama untuk menemukan tugas tanpa membuat salinan lain. Jika kamu memilih penyedia lain, permintaan awal mungkin masih akan selesai.",
+    "check": "Periksa hasil",
+    "retry": "Coba buat cabang lagi",
+    "update": "Perbarui Cindy di komputer tugas",
+    "unavailableTitle": "Riwayat ini tidak tersedia",
+    "unavailableDescription": "Komputer yang menyimpan riwayat asli ini tidak tersedia atau tidak dapat membuat cabang darinya. Catatan chat tetap tersimpan di komputer tugas. Coba lagi, atau pilih penyedia lain untuk melanjutkan dari catatan tersebut.",
+    "nativeSuccess": "Tugas baru dibuat dari riwayat asli",
+    "handoffSuccess": "Tugas baru dibuat dengan pengalihan riwayat chat"
   }
 }

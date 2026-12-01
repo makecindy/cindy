@@ -864,7 +864,11 @@
       "dingtalk": "DingTalk",
       "discord": "Discord"
     },
-    "voice": "Panggilan Suara"
+    "voice": "Panggilan Suara",
+    "deleteUnconfirmed": "Penghapusan belum dikonfirmasi",
+    "deleteSucceeded": "Sahabat dihapus",
+    "deleteReceiptMissing": "Komputer belum mengonfirmasi penghapusan. Sahabat mungkin sudah dihapus.",
+    "deleteCheckList": "Kembali ke daftar dan segarkan. Periksa apakah sahabat masih tercantum sebelum mencoba lagi."
   },
   "companionImport": {
     "title": "Impor Rekan",

@@ -100,5 +100,24 @@
     "unclassified": "Tindakan ini tidak selesai. Coba lagi nanti.",
     "notFound": "Item itu sudah tidak ada. Kembali ke daftar dan muat ulang sebelum mencoba lagi.",
     "capabilityUnavailable": "Server atau komputer saat ini belum mendukung tindakan ini."
+  },
+  "piKernel": {
+    "title": "Pengelolaan versi Pi",
+    "statusTitle": "Pengelolaan versi Pi",
+    "selectionInvalid": "Versi yang dipilih tidak tersedia. Instal salah satu versi untuk memulihkan.",
+    "current": "Versi saat ini: {{version}}",
+    "notInstalled": "Belum ada versi Pi yang terinstal",
+    "restartRequired": "Mulai ulang layanan latar belakang Cindy setelah instalasi.",
+    "check": "Periksa pembaruan",
+    "source": "Sumber",
+    "official": "Resmi",
+    "upstream": "Hulu",
+    "version": "Versi",
+    "versionPlaceholder": "mis. 0.1.2",
+    "install": "Instal",
+    "readFailed": "Tidak dapat membaca pengelolaan versi Pi.",
+    "installFailed": "Instalasi gagal.",
+    "checkFailed": "Pemeriksaan gagal.",
+    "offline": "Komputer ini sedang luring."
   }
 }

@@ -271,6 +271,22 @@
       "CLOUD_SETTINGS_QUOTA_EXCEEDED": "Kamu sudah mencapai batas Cindy cloud. Minta administrator menaikkannya.",
       "CLOUD_SETTINGS_INSTANCE_TRANSFERRED": "Cindy cloud ini sudah dialihkan ke orang lain dan tidak bisa dibangunkan lagi. Hubungi administrator jika masih membutuhkannya.",
       "CLOUD_SETTINGS_TRANSFER_IN_PROGRESS": "Berkas yang dialihkan sedang disalin. Tersedia lagi beberapa menit lagi."
+    },
+    "piKernel": {
+      "title": "Pengelolaan versi Pi",
+      "selectionInvalid": "Versi yang dipilih tidak tersedia. Instal versi untuk memulihkan.",
+      "current": "Versi saat ini: {{version}}",
+      "notInstalled": "Belum ada versi Pi yang terinstal",
+      "restartRequired": "Mulai ulang layanan latar belakang Cindy setelah instalasi.",
+      "refresh": "Muat ulang",
+      "source": "Sumber",
+      "official": "Resmi",
+      "upstream": "Hulu",
+      "version": "Versi",
+      "versionPlaceholder": "mis. 0.1.2",
+      "install": "Instal",
+      "error": "Tidak dapat membaca pengelolaan versi Pi.",
+      "installFailed": "Instalasi gagal."
     }
   }
 }

@@ -22,7 +22,10 @@
   "list": {
     "noMessages": "Belum ada pesan",
     "empty": "Belum ada obrolan grup. Ketuk + dan pilih beberapa Rekan untuk membuatnya.",
-    "running": "Ada Rekan yang sedang sibuk"
+    "running": "Ada Rekan yang sedang sibuk",
+    "preview": "{{name}}: {{text}}",
+    "previewYou": "Kamu: {{text}}",
+    "task": "[Tugas] {{text}}"
   },
   "create": {
     "title": "Obrolan grup baru",
@@ -248,7 +251,16 @@
       "failed": "Gagal",
       "cancelled": "Dibatalkan",
       "timed-out": "Waktu habis"
-    }
+    },
+    "live": {
+      "running": "Sedang berlangsung",
+      "waiting": "Menunggu balasan",
+      "idle": "Tidak aktif",
+      "failed": "Gagal"
+    },
+    "askedBy": "Diminta oleh {{requester}}",
+    "untitled": "Tugas tanpa judul",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "Berkasnya ada di komputer. Buka di sana.",
@@ -653,7 +665,8 @@
     "chooseComputer": "Pilih komputer",
     "memberPermissions": "Izin anggota",
     "assistant": "Cindy grup",
-    "assistantHint": "Bekerja di komputer siapa pun yang @menyebutnya."
+    "assistantHint": "Bekerja di komputer siapa pun yang @menyebutnya.",
+    "publicAddressHint": "Ini adalah tautan publik grup. Semua anggota menggunakan tautan yang sama."
   },
   "invitation": {
     "join": "Bergabung ke grup",
@@ -693,7 +706,8 @@
       "network": "Undangan tidak bisa dimuat",
       "uncertain": "Hasil bergabung belum dipastikan"
     },
-    "externalFormatError": "Buka lagi tautan lengkapnya dari pesan asli."
+    "externalFormatError": "Buka lagi tautan lengkapnya dari pesan asli.",
+    "publicGroup": "Grup publik: siapa pun yang memiliki tautan ini bisa bergabung"
   },
   "waitingForOwner": "Menunggu konfirmasi pemilik",
   "newMessagesBoundary": "BARU",
