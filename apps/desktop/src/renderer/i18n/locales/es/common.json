@@ -24968,7 +24968,11 @@
       "quotaOf": "Cuota: {{name}}",
       "managedBy": "Gestionado por «{{name}}»",
       "detach": "Desvincular",
-      "detached": "Desvinculado del enrutamiento inteligente. Se mantiene el modelo actual."
+      "detached": "Desvinculado del enrutamiento inteligente. Se mantiene el modelo actual.",
+      "autoTab": "Auto",
+      "routeDefault": "Predet. de ruta",
+      "taskEffortHint": "Solo para esta tarea; la ruta «{{name}}» mantiene su valor predeterminado",
+      "draftEffortHint": "Solo para esta nueva tarea; la ruta «{{name}}» mantiene su valor predeterminado"
     },
     "why": {
       "expiringQuota": "Le queda un {{left}}% de cuota y se restablece el {{reset}}, así que va primero",

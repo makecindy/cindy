@@ -1767,11 +1767,14 @@ it('clears plugin engine row highlight when a saved model group is selected', as
       },
     },
   }, { keepInitialFilter: true });
-  // 打开时直接停在自定义智能路由那一栏，并只高亮自定义路由行。
+  // 打开时直接停在自定义智能路由那一栏（页签改名为「自动」且隐藏冗余组标题），并只高亮自定义路由行。
   expect(test.view.filter).toBe('model-groups');
+  expect(test.view.filters.find((f: any) => f.id === 'model-groups')?.label).toBe('models.modelGroups.picker.autoTab');
+  expect(test.view.modelGroups.title).toBeUndefined();
   expect(test.view.modelGroups.rows[0].selected).toBe(true);
-  // 切到「全部」看插件引擎行：底层挑中的插件引擎行也不再同时打勾。
+  // 切到「全部」看插件引擎行：底层挑中的插件引擎行也不再同时打勾，且「全部」下仍显示分组标题。
   await act(async () => test.view.onFilter('all'));
+  expect(test.view.modelGroups.title).toBe('models.modelGroups.title');
   const agyGroup = test.view.pluginEngines.groups[0];
   const geminiRow = agyGroup.rows.find((row: any) => row.modelId === 'gemini-4-neon');
   expect(geminiRow?.selected).toBe(false);

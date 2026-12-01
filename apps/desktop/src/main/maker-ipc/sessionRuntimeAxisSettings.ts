@@ -307,13 +307,16 @@ export function createSetSessionEffort(ports: {
   persistSessionFields: PersistSessionFields;
   /** Called where the body read register.ts's holder, line for line. */
   getPendingCredentialSwitchHolder: () => PendingCredentialSwitchService | null;
+  /** 暂存的智能路由待下轮生效时，更新暂存路由的思考强度（并标 taskEffort）而非改写旧模型。 */
+  updateDeferredRouteEffort?: (sessionId: string, effort: string, assertCurrent: () => void) => Promise<boolean>;
   log: Logger;
 }) {
   const {
     maker, updateScheduledPreference, agentSwitchPending, stagePendingUserRuntimeAxis, updateSavedScheduledAxis,
     resolvePendingRuntimeAxisPatch, readSessionRuntimeProfiles, recoverRemoteRuntimeAxisPersistence,
     assertReviewSettingsUnlocked, broadcastSessionRuntimeProjection, captureSharedTaskSettingGuard,
-    markRemoteSettingPersistedInsideHandler, persistSessionFields, getPendingCredentialSwitchHolder, log,
+    markRemoteSettingPersistedInsideHandler, persistSessionFields, getPendingCredentialSwitchHolder,
+    updateDeferredRouteEffort, log,
   } = ports;
   return async (sessionId: unknown, effort: unknown) => {
     if (typeof sessionId !== 'string' || typeof effort !== 'string') {
@@ -364,6 +367,13 @@ export function createSetSessionEffort(ports: {
         const result = await stagePendingUserRuntimeAxis(sessionId, userIntent, { effort }, assertOwnerCurrent);
         if (remoteResponse) markRemoteSettingPersistedInsideHandler(remoteResponse);
         return remoteResponse ?? result;
+      }
+      if (updateDeferredRouteEffort && await updateDeferredRouteEffort(sessionId, effort, () => {
+        assertOwnerCurrent();
+        assertSharedTaskCurrent.admit();
+      })) {
+        if (remoteResponse) markRemoteSettingPersistedInsideHandler(remoteResponse);
+        return remoteResponse;
       }
       if (await updateSavedScheduledAxis(sessionId, { effort: effort as ScheduledModelSelection['effort'] }, () => {
         assertOwnerCurrent();

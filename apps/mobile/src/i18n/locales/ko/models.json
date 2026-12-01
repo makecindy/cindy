@@ -173,7 +173,11 @@
       "chooseUnavailable": "'{{name}}'에 지금 쓸 수 있는 소스가 없어 선택하지 않았습니다.",
       "managedBy": "“{{name}}”에서 계속 관리 중",
       "detach": "관리 해제",
-      "detached": "스마트 라우팅 관리를 해제했습니다. 현재 모델을 유지합니다."
+      "detached": "스마트 라우팅 관리를 해제했습니다. 현재 모델을 유지합니다.",
+      "autoTab": "자동",
+      "routeDefault": "경로 기본",
+      "taskEffortHint": "이 작업에만 적용되며 경로 “{{name}}” 기본값은 유지됩니다",
+      "draftEffortHint": "이 새 작업에만 적용되며 경로 “{{name}}” 기본값은 유지됩니다"
     },
     "anotherDevice": "다른 컴퓨터",
     "sourceRouteTitle_one": "{{name}} · 스마트 라우트({{count}}개 소스)",

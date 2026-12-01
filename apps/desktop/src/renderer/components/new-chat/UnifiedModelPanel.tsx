@@ -206,6 +206,8 @@ export interface UnifiedModelPanelProps {
   pinnedTopHasRows?: boolean;
   /** 左侧栏「智能路由」一格里自己排的路由那一部分；不传 = 没有自己排的路由(有合并后的供应商时这一格照样在)。 */
   modelGroupsView?: ReactNode;
+  /** 停在「自动」二级标签内时的视图（隐藏重复分组标题）；缺省时复用 modelGroupsView。 */
+  modelGroupsAutoView?: ReactNode;
   /** 任务所在电脑上有合并后的供应商：正在看另一台电脑的目录时，`entries` 里没有它们，左栏那一格靠这个留着。 */
   hasMergedRoutes?: boolean;
   /** 打开面板时当前选中的路由归属（自定义路由 / 合并供应商路由），用于默认定位到「智能路由」及对应二级菜单。 */
@@ -557,6 +559,7 @@ function UnifiedModelPanelContent({
   pinnedTop,
   pinnedTopHasRows = false,
   modelGroupsView,
+  modelGroupsAutoView,
   hasMergedRoutes,
   initialRouteTarget = null,
   deviceModelGroupTabs,
@@ -1436,7 +1439,7 @@ function UnifiedModelPanelContent({
   ]), [allSub, hasAllRecentTab, hasAllFavoritesTab, t]);
   const routeTabs = useMemo<PickerSubTab[] | null>(() => (routeSub === null ? null : [
     { key: ROUTE_ALL, label: t('newChat.modelSelector.unified.railAll'), icon: <LayoutGrid size={15} /> },
-    ...(hasUserRoutes ? [{ key: ROUTE_GROUPS, label: t('modelGroups.kinds.byModel'), icon: <Sparkles size={15} /> }] : []),
+    ...(hasUserRoutes ? [{ key: ROUTE_GROUPS, label: t('modelGroups.picker.autoTab'), icon: <Sparkles size={15} /> }] : []),
     ...mergedRouteIds.map((providerId) => {
       const mergedEngine = mergedPluginEngines.find((engine) => engine.providerId === providerId);
       if (mergedEngine) {
@@ -2702,7 +2705,11 @@ function UnifiedModelPanelContent({
                 {t('newChat.modelSelector.trigger.loading')}
               </div>
             ) : effectiveRail.kind === 'model-groups' && (routeSub === null || routeSub === ROUTE_GROUPS) ? (
-            (effectiveRail.deviceId ? renderDeviceModelGroups?.(effectiveRail.deviceId) : modelGroupsView) ?? null
+            (effectiveRail.deviceId
+              ? renderDeviceModelGroups?.(effectiveRail.deviceId)
+              : routeSub === ROUTE_GROUPS
+                ? (modelGroupsAutoView ?? modelGroupsView)
+                : modelGroupsView) ?? null
           ) : effectiveRail.kind === 'model-groups' && selectedMergedPluginEngine && visiblePluginEngines ? (
             <PluginEnginesSection
               picker={{ ...visiblePluginEngines, engines: [selectedMergedPluginEngine] }}

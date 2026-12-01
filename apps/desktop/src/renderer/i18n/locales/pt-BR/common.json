@@ -24969,7 +24969,11 @@
       "quotaOf": "Cota: {{name}}",
       "managedBy": "Gerenciado por “{{name}}”",
       "detach": "Desvincular",
-      "detached": "Desvinculado do roteamento inteligente. Mantendo o modelo atual."
+      "detached": "Desvinculado do roteamento inteligente. Mantendo o modelo atual.",
+      "autoTab": "Auto",
+      "routeDefault": "Padrão da rota",
+      "taskEffortHint": "Vale só para esta tarefa; o padrão da rota “{{name}}” não muda",
+      "draftEffortHint": "Vale só para esta nova tarefa; o padrão da rota “{{name}}” não muda"
     },
     "why": {
       "expiringQuota": "Restam {{left}}% da cota, que é redefinida {{reset}}, por isso vai primeiro",

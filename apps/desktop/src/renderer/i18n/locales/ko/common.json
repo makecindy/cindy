@@ -24622,7 +24622,11 @@
       "quotaOf": "한도: {{name}}",
       "managedBy": "“{{name}}”에서 계속 관리 중",
       "detach": "관리 해제",
-      "detached": "스마트 라우팅 관리를 해제했습니다. 현재 모델을 유지합니다."
+      "detached": "스마트 라우팅 관리를 해제했습니다. 현재 모델을 유지합니다.",
+      "autoTab": "자동",
+      "routeDefault": "경로 기본",
+      "taskEffortHint": "이 작업에만 적용되며 경로 “{{name}}” 기본값은 유지됩니다",
+      "draftEffortHint": "이 새 작업에만 적용되며 경로 “{{name}}” 기본값은 유지됩니다"
     },
     "why": {
       "expiringQuota": "할당량이 {{left}}% 남았고 {{reset}}에 초기화되어 먼저 사용",

@@ -173,7 +173,11 @@
       "chooseUnavailable": "「{{name}}」里现在没有能用的来源，没有选它。",
       "managedBy": "当前由「{{name}}」持续托管",
       "detach": "解除托管",
-      "detached": "已解除智能路由托管，保留当前模型"
+      "detached": "已解除智能路由托管，保留当前模型",
+      "autoTab": "自动",
+      "routeDefault": "路由默认",
+      "taskEffortHint": "只对当前任务生效，路由「{{name}}」默认不变",
+      "draftEffortHint": "只对这个新任务生效，路由「{{name}}」默认不变"
     },
     "anotherDevice": "另一台电脑",
     "sourceRouteTitle_one": "{{name}} · 智能路由（{{count}} 个来源）",

@@ -24725,7 +24725,11 @@
       "quotaOf": "Quota: {{name}}",
       "managedBy": "Managed by “{{name}}”",
       "detach": "Detach",
-      "detached": "Detached from smart routing. Keeping the current model."
+      "detached": "Detached from smart routing. Keeping the current model.",
+      "autoTab": "Auto",
+      "routeDefault": "Route default",
+      "taskEffortHint": "Applies to this task only; route “{{name}}” default stays unchanged",
+      "draftEffortHint": "Applies to this new task only; route “{{name}}” default stays unchanged"
     },
     "why": {
       "expiringQuota": "{{left}}% of its quota is left and resets {{reset}}, so it goes first",

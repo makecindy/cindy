@@ -173,7 +173,11 @@
       "chooseUnavailable": "「{{name}}」今无可用之源，未取之。",
       "managedBy": "今由「{{name}}」常管",
       "detach": "解管",
-      "detached": "已解智能路由常管，仍用今之模型"
+      "detached": "已解智能路由常管，仍用今之模型",
+      "autoTab": "自动",
+      "routeDefault": "路定",
+      "taskEffortHint": "独施此务，路「{{name}}」常设不易",
+      "draftEffortHint": "独施此新务，路「{{name}}」常设不易"
     },
     "anotherDevice": "他机",
     "sourceRouteTitle_one": "{{name}} · 智能路由（{{count}} 源）",

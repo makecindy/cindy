@@ -335,7 +335,7 @@ import { useDeviceApiKeyStatus, useDeviceModelPricing } from '@/device-link/useD
 import type { DeviceApiKeyStatus } from '@/device-link/deviceModelMetaCache';
 import type { MobileModelMemoryAccessors } from '@/session/draftModelMemory';
 import type { MobileModelConfiguration } from '@/session/unifiedMobileModels';
-import { resolveAgentCapability } from '@cindy/model-providers';
+import { compactModelDisplayName, resolveAgentCapability } from '@cindy/model-providers';
 import { ModelPickerSheet } from '@/session/ModelPickerSheet';
 import {
   applyHostModelGroupResult,
@@ -8259,12 +8259,44 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           />
         ) : null}
         {composerRuntimeSummary ? (() => {
-          // 自定义智能路由持续托管且无待生效的手动切引擎意图时，按钮继续显示自定义路由名，不切成实际跑的具体模型名（2026-12-02 用户裁决）。
+          // 自定义智能路由持续托管且无待生效的手动切引擎意图时，按钮保留路由名，
+          // 落定具体模型后在路由名后追加半角括号 + 次级色极简模型短名（2026-12-02 用户裁决）。
           const customManagedRoute = !composerPreparationIntent
             && activeSessionModelGroupBinding
             && !activeSessionModelGroupBinding.isSourceRoute
             ? activeSessionModelGroupBinding
             : null;
+          const customManagedCompactModel = customManagedRoute && !customManagedRoute.pendingSwitch
+            ? compactModelDisplayName(
+                composerPluginEngine
+                  ? (!composerPluginEngine.modelId || composerPluginEngine.modelId === PLUGIN_ENGINE_DEFAULT_MODEL
+                      ? null
+                      : (pluginEngineModelName(composerPluginEngine.engine, composerPluginEngine.modelId) ?? composerPluginEngine.modelId))
+                  : (catalogModelName || composerDisplaySession?.model || null),
+              )
+            : null;
+          const customManagedEffortLabel = customManagedRoute
+            ? (customManagedRoute.pendingSwitch
+                ? (customManagedRoute.deferredEffort
+                    ? t(`models.options.effortLevels.${customManagedRoute.deferredEffort}`, {
+                        defaultValue: customManagedRoute.deferredEffort,
+                      })
+                    : '')
+                : composerPluginEngine
+                  ? (() => {
+                      const pluginEffort = resolvePluginEngineEffort(
+                        composerPluginEngine.engine,
+                        composerPluginEngine.modelId,
+                        composerPluginEngine.effort,
+                      );
+                      return pluginEffort
+                        ? t(`models.options.effortLevels.${pluginEffort}`, { defaultValue: pluginEffort })
+                        : '';
+                    })()
+                  : (composerDisplaySession && composerDisplayRuntimeOptions
+                      ? effortLabelFromRuntime(composerDisplayRuntimeOptions, composerDisplaySession.effort)
+                      : ''))
+            : '';
           const composerRuntimeAccessibilityLabel = [customManagedRoute?.routeName, composerRuntimeAccessibilityDetails]
             .filter(Boolean).join(' · ');
           return (
@@ -8273,6 +8305,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             accessibilityLabel={composerRuntimeAccessibilityLabel}
             fastOn={customManagedRoute || composerPluginEngineLabel ? false : composerPillFastOn}
             label={customManagedRoute ? customManagedRoute.routeName : composerRuntimeLabel}
+            secondaryLabel={customManagedCompactModel ? `(${customManagedCompactModel})` : undefined}
+            suffixLabel={customManagedRoute && customManagedEffortLabel ? ` · ${customManagedEffortLabel}` : undefined}
             leading={customManagedRoute ? (
               <Sparkles color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
             ) : composerPluginEngineLabel ? (
@@ -10297,8 +10331,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           route.agentDeviceId ? { deviceId: route.agentDeviceId } : undefined,
         );
     if (!applied) return false;
-    // 记下是经哪个路由换的，有界等待绑定落盘，使下一轮发送起立即进入持续托管。
-    await applyHostModelGroupResult(maker, sessionId, id, result, null);
+    // 记下是经哪个路由换的，有界等待绑定落盘，使下一轮发送起立即进入持续托管；显式重选路由时清空任务级思考强度覆盖。
+    await applyHostModelGroupResult(maker, sessionId, id, result, null, { taskEffort: false });
     showTransientNotice(t('models.modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
     return true;
   }, [currentSession, canUseRemoteSessionControls, controlBusy, sessionHostModelGroups, deviceId, maker, nextAgentDeviceId,
@@ -10313,6 +10347,89 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     }
     return false;
   }, [sessionId, deviceId, canUseRemoteSessionControls, controlBusy, maker, showTransientNotice, t]);
+  const activeManagedRouteQuickEffort = useMemo(() => {
+    if (
+      !activeSessionModelGroupBinding
+      || activeSessionModelGroupBinding.isSourceRoute
+      || !canConfigureSessionModel
+      || composerPreparationIntent
+    ) {
+      return null;
+    }
+    const matchedGroup = sessionHostModelGroups?.find((item) => item.id === activeSessionModelGroupBinding.selection.id);
+    const routeDefaultEffort = matchedGroup?.effort;
+    if (activeSessionModelGroupBinding.pendingSwitch) {
+      const efforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+      const effort = activeSessionModelGroupBinding.deferredEffort ?? routeDefaultEffort ?? 'medium';
+      return {
+        efforts,
+        effort,
+        effortLabel: t(`models.options.effortLevels.${effort}`, { defaultValue: effort }),
+        ...(routeDefaultEffort && (efforts as readonly string[]).includes(routeDefaultEffort)
+          ? { recommendedEffort: routeDefaultEffort }
+          : {}),
+        hint: t('models.modelGroups.picker.taskEffortHint'),
+        onChange: (next: string) => {
+          void runControlAction(() => maker.setEffort(sessionId, next, { taskChoice: true }), { effort: next });
+        },
+      };
+    }
+    if (pluginEngineTask && currentSession) {
+      const pluginModel = currentPluginEngine?.models.find((item) => item.id === currentSession.model);
+      const efforts = pluginModel?.efforts ?? [];
+      if (efforts.length < 2) return null;
+      const effort = resolvePluginEngineEffort(currentPluginEngine, currentSession.model, currentSession.effort) ?? efforts[0] ?? '';
+      return {
+        efforts,
+        effort,
+        effortLabel: effort ? t(`models.options.effortLevels.${effort}`, { defaultValue: effort }) : '',
+        ...(routeDefaultEffort && (efforts as readonly string[]).includes(routeDefaultEffort)
+          ? { recommendedEffort: routeDefaultEffort }
+          : {}),
+        hint: t('models.modelGroups.picker.taskEffortHint'),
+        onChange: (next: string) => {
+          const model = currentSession.model || PLUGIN_ENGINE_DEFAULT_MODEL;
+          if (!resolvePluginEngineEffort(currentPluginEngine, model, next)) return;
+          void runControlAction(async () => {
+            await maker.setModel(sessionId, model, undefined, { effort: next, fastMode: false, taskChoice: true });
+          }, { effort: next });
+        },
+      };
+    }
+    if (!composerDisplaySession) return null;
+    const efforts = composerCatalogModel?.efforts?.length
+      ? composerCatalogModel.efforts
+      : (composerDisplayRuntimeOptions?.effortOptions.map((item) => item.id) ?? []);
+    if (efforts.length < 2) return null;
+    const effort = composerDisplaySession.effort || efforts[0] || '';
+    return {
+      efforts,
+      effort,
+      effortLabel: effort ? t(`models.options.effortLevels.${effort}`, { defaultValue: effort }) : '',
+      ...(routeDefaultEffort && efforts.includes(routeDefaultEffort)
+        ? { recommendedEffort: routeDefaultEffort }
+        : {}),
+      hint: t('models.modelGroups.picker.taskEffortHint'),
+      onChange: (next: string) => {
+        void runControlAction(() => maker.setEffort(sessionId, next, { taskChoice: true }), { effort: next });
+      },
+    };
+  }, [
+    activeSessionModelGroupBinding,
+    canConfigureSessionModel,
+    composerCatalogModel?.efforts,
+    composerDisplayRuntimeOptions?.effortOptions,
+    composerDisplaySession,
+    composerPreparationIntent,
+    currentPluginEngine,
+    currentSession,
+    maker,
+    pluginEngineTask,
+    runControlAction,
+    sessionHostModelGroups,
+    sessionId,
+    t,
+  ]);
   const composerModelGroupExtra = useMemo(() => ({
     managedMeta: activeSessionModelGroupBinding
       ? {
@@ -10321,12 +10438,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         }
       : null,
     onDetach: activeSessionModelGroupBinding ? detachSessionModelGroup : undefined,
+    quickEffort: activeManagedRouteQuickEffort,
     sourceRoutesPayload: sessionHostModelGroupsPayload,
     unsupported: sessionHostModelGroupsUnsupported,
     activeRouteId: activeSessionModelGroupBinding?.selection.id ?? null,
     onPickMerged: (routeId: string, config: MobileModelConfiguration) =>
       switchSessionByModelGroup(routeId, { effort: config.effort, fast: config.fast }),
-  }), [activeSessionModelGroupBinding, detachSessionModelGroup, sessionHostModelGroupsPayload, sessionHostModelGroupsUnsupported, switchSessionByModelGroup]);
+  }), [activeManagedRouteQuickEffort, activeSessionModelGroupBinding, detachSessionModelGroup, sessionHostModelGroupsPayload, sessionHostModelGroupsUnsupported, switchSessionByModelGroup]);
   const composerModelGroupOptions = useHostModelGroupPickerOptions(
     sessionModelGroupsEligible ? sessionHostModelGroups : null,
     activeSessionModelGroupBinding?.isSourceRoute ? null : (activeSessionModelGroupBinding?.selection.id ?? null),
@@ -10454,18 +10572,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return;
     }
     if (pluginEngineTask) {
-      // 插件引擎任务的思考深度随模型一起经 set-model 交给引擎(Desktop 同一条路)。
+      // 插件引擎任务的思考深度随模型一起经 set-model 交给引擎(Desktop 同一条路)；带 taskChoice 以保留托管绑定并记住目标档位。
       if (!agentSwitchIntent && currentSession) {
         const model = currentSession.model || PLUGIN_ENGINE_DEFAULT_MODEL;
         if (!resolvePluginEngineEffort(currentPluginEngine, model, effort)) return;
         void runControlAction(async () => {
-          await maker.setModel(sessionId, model, undefined, { effort, fastMode: false });
+          await maker.setModel(sessionId, model, undefined, { effort, fastMode: false, taskChoice: true });
         }, { effort });
       }
       return;
     }
     if (modelSheetAgentKind === sessionAgentKind) {
-      void runControlAction(() => maker.setEffort(sessionId, effort), { effort });
+      void runControlAction(() => maker.setEffort(sessionId, effort, { taskChoice: true }), { effort });
     }
   }, [agentSwitchIntent, canConfigureSessionModel, currentPluginEngine, currentSession, maker, modelSheetAgentKind,
     modelSelectionUsesWindowIntent, orcaModelSelectionUsesIntent, pluginEngineTask, runControlAction, sessionAgentKind,
@@ -14771,6 +14889,8 @@ function ComposerRuntimePill({
   icon: Icon,
   fastOn = false,
   label,
+  secondaryLabel,
+  suffixLabel,
   leading,
   onPress,
   testID,
@@ -14783,6 +14903,10 @@ function ComposerRuntimePill({
   /** Fast 已生效 → label 后缀 Zap 闪电(对齐桌面 trigger)。 */
   fastOn?: boolean | 'ultrafast';
   label: string;
+  /** 次级元信息（如自定义智能路由后紧跟的半角括号模型短名），使用次级文字色与常规字重。 */
+  secondaryLabel?: string;
+  /** 追加在次级元信息后的主文本后缀（如 ` · 超高`）。 */
+  suffixLabel?: string;
   /** 前缀节点(模型药丸传来源官方 mark);与 icon 二选一。 */
   leading?: ReactNode;
   onPress(): void;
@@ -14814,6 +14938,10 @@ function ComposerRuntimePill({
         numberOfLines={1}
       >
         {label}
+        {secondaryLabel ? (
+          <Text style={styles.composerRuntimePillSecondary}> {secondaryLabel}</Text>
+        ) : null}
+        {suffixLabel ?? null}
       </Text>
       {fastOn ? (
         <ModelSpeedIcon mode={fastOn} color={colors.textTertiary} size={iconSize.sm} />
@@ -15502,6 +15630,10 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     lineHeight: lineHeight.caption,
     fontWeight: fontWeight.medium,
     minWidth: 0,
+  },
+  composerRuntimePillSecondary: {
+    color: colors.textSecondary,
+    fontWeight: fontWeight.regular,
   },
   composerRuntimePillTextRisky: {
     color: colors.statusAccent,

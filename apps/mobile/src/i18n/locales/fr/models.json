@@ -178,7 +178,11 @@
       "chooseUnavailable": "« {{name}} » n’a pour l’instant aucune source utilisable : il n’a pas été choisi.",
       "managedBy": "Géré par « {{name}} »",
       "detach": "Détacher",
-      "detached": "Détaché du routage intelligent. Le modèle actuel est conservé."
+      "detached": "Détaché du routage intelligent. Le modèle actuel est conservé.",
+      "autoTab": "Auto",
+      "routeDefault": "Défaut de route",
+      "taskEffortHint": "S’applique uniquement à cette tâche ; la route « {{name}} » reste inchangée",
+      "draftEffortHint": "S’applique uniquement à cette nouvelle tâche ; la route « {{name}} » reste inchangée"
     },
     "anotherDevice": "Autre ordinateur",
     "sourceRouteTitle_one": "{{name}} · Route intelligente ({{count}} source)",

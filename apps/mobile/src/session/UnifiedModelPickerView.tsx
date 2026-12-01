@@ -252,7 +252,9 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
         : []),
       ...(modelGroupList && (modelGroupList.rows.length || modelGroupList.unsupportedNotice)
         ? [
-            { kind: "modelGroupHeader" as const, key: "header:model-groups", title: modelGroupList.title },
+            ...(modelGroupList.title
+              ? [{ kind: "modelGroupHeader" as const, key: "header:model-groups", title: modelGroupList.title }]
+              : []),
             ...(modelGroupList.unsupportedNotice ? [{
               kind: "modelGroupNotice" as const, key: "model-group:unsupported", text: modelGroupList.unsupportedNotice,
             }] : []),
@@ -963,30 +965,84 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
     </View>
   ) : null;
 
-  // 模型组行：组图标 + 组名，下方是来源数 · 选法；选中的打勾。点了由被控电脑按组的规则选来源。
-  const modelGroupRow = (row: UnifiedMobileModelGroupRow) => (
-    <Pressable
-      key={row.id}
-      accessibilityLabel={[row.title, row.subtitle].filter(Boolean).join(", ")}
-      accessibilityRole="button"
-      accessibilityState={{ selected: row.selected, disabled: p.busy }}
-      disabled={p.busy}
-      onPress={() => p.modelGroups?.onSelect(row.id)}
-      style={({ pressed }) => [styles.modelMain, pressed && styles.pressed]}
-      testID={`${p.testID}.modelGroup.${row.id}`}
-    >
-      <View style={styles.leading}>
-        <Sparkles color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} />
+  // 模型组行：组图标 + 组名，下方是来源数 · 选法；选中的打勾，支持调思考强度时行尾挂统一强度胶囊（仅思考强度）。
+  const modelGroupRow = (row: UnifiedMobileModelGroupRow) => {
+    const quickEffort = row.selected && p.modelGroups?.quickEffort && p.modelGroups.quickEffort.efforts.length >= 2
+      ? p.modelGroups.quickEffort
+      : null;
+    const mainButton = (
+      <Pressable
+        key={quickEffort ? undefined : row.id}
+        accessibilityLabel={[row.title, row.subtitle].filter(Boolean).join(", ")}
+        accessibilityRole="button"
+        accessibilityState={{ selected: row.selected, disabled: p.busy }}
+        disabled={p.busy}
+        onPress={() => p.modelGroups?.onSelect(row.id)}
+        style={({ pressed }) => [styles.modelMain, pressed && styles.pressed]}
+        testID={`${p.testID}.modelGroup.${row.id}`}
+      >
+        <View style={styles.leading}>
+          <Sparkles color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} />
+        </View>
+        <View style={styles.rowMain}>
+          <Text numberOfLines={1} style={[styles.rowTitle, styles.titleText]}>{row.title}</Text>
+          {row.subtitle ? <Text numberOfLines={1} style={styles.rowSubtitle}>{row.subtitle}</Text> : null}
+        </View>
+        {row.selected ? (
+          <Check color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.medium} />
+        ) : null}
+      </Pressable>
+    );
+    if (!quickEffort) return mainButton;
+    const quickA11yLabel = `${t("models.options.reasoningEffortAccessibility", { label: quickEffort.effortLabel })}, ${row.title}`;
+    const menuTitle = quickEffort.hint
+      ? `${t("models.options.reasoningEffort")} · ${quickEffort.hint}`
+      : t("models.options.reasoningEffort");
+    return (
+      <View key={row.id} style={styles.modelRow}>
+        {mainButton}
+        <NativePullDownMenu
+          accessibilityLabel={quickA11yLabel}
+          actions={[{
+            id: "effort",
+            title: menuTitle,
+            displayInline: true,
+            subactions: quickEffort.efforts.map((effort) => ({
+              id: effort,
+              title: level(effort),
+              ...(effort === quickEffort.recommendedEffort
+                ? { subtitle: t("models.modelGroups.picker.routeDefault") }
+                : {}),
+              state: effort === quickEffort.effort ? "on" as const : "off" as const,
+              keepPresented: true,
+            })),
+          }]}
+          disabled={p.busy}
+          onAction={(id) => {
+            const next = quickEffort.efforts.find((item) => item === id);
+            if (!p.busy && next) quickEffort.onChange(next);
+          }}
+          testID={`${p.testID}.modelGroup.${row.id}.quickMenu`}
+        >
+          <Pressable
+            accessibilityLabel={quickA11yLabel}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: p.busy }}
+            disabled={p.busy}
+            style={({ pressed }) => [styles.quickButton, pressed && styles.pressed]}
+            testID={`${p.testID}.modelGroup.${row.id}.quick`}
+          >
+            <View style={styles.quickChip}>
+              <Text numberOfLines={1} style={styles.quickChipLabel}>
+                {quickEffort.effortLabel || level(quickEffort.efforts[0]!)}
+              </Text>
+              <ChevronDown color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+            </View>
+          </Pressable>
+        </NativePullDownMenu>
       </View>
-      <View style={styles.rowMain}>
-        <Text numberOfLines={1} style={[styles.rowTitle, styles.titleText]}>{row.title}</Text>
-        {row.subtitle ? <Text numberOfLines={1} style={styles.rowSubtitle}>{row.subtitle}</Text> : null}
-      </View>
-      {row.selected ? (
-        <Check color={colors.textPrimary} size={iconSize.lg} strokeWidth={iconStroke.medium} />
-      ) : null}
-    </Pressable>
-  );
+    );
+  };
 
   // 插件引擎的模型行：引擎图标 + 模型名(+ 思考深度)；不可用的引擎可见但不能选，下方是插件给的说明。
   // 选中且该模型有档位时，下面多一行思考深度选择(只改档位，不关闭选择器)；行尾入口打开配置与收藏页。

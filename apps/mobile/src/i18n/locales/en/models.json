@@ -173,7 +173,11 @@
       "chooseUnavailable": "“{{name}}” has no source that can be used right now, so it was not selected.",
       "managedBy": "Managed by “{{name}}”",
       "detach": "Detach",
-      "detached": "Detached from smart routing. Keeping the current model."
+      "detached": "Detached from smart routing. Keeping the current model.",
+      "autoTab": "Auto",
+      "routeDefault": "Route default",
+      "taskEffortHint": "Applies to this task only; route “{{name}}” default stays unchanged",
+      "draftEffortHint": "Applies to this new task only; route “{{name}}” default stays unchanged"
     },
     "anotherDevice": "Another computer",
     "sourceRouteTitle_one": "{{name}} · Smart Route ({{count}} source)",

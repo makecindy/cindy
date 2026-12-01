@@ -1,4 +1,5 @@
 export { parseModelDisplayPricing, type ModelDisplayPricing, type ModelDisplayPricingSummary, type SummaryQuote } from './modelDisplayPricing.js';
+export { compactModelDisplayName } from './compactModelName.js';
 export { providerProtocolCandidates, type ProviderProtocolCandidate } from './providerProtocolProbe.js';
 export { remoteInvocationModels, withEffectiveModelContextWindows } from './remoteModels.js';
 /**

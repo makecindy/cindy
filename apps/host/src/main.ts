@@ -2407,7 +2407,7 @@ const serverDeps = {
    * The desktop's set-effort, set-fast-mode and set-thinking-enabled (runtime-selection.ts, the shared
    * handler bodies of sessionRuntimeAxisSettings.ts), with the desktop IPC's arguments.
    */
-  setSessionEffort: (sessionId: unknown, effort: unknown) => runtimeSelection.setEffort(sessionId, effort),
+  setSessionEffort: (sessionId: unknown, effort: unknown, options?: unknown) => runtimeSelection.setEffort(sessionId, effort, options),
   setSessionFastMode: (sessionId: unknown, requestedSpeed: unknown) => runtimeSelection.setFastMode(sessionId, requestedSpeed),
   setSessionThinkingEnabled: (sessionId: unknown, enabled: unknown) => runtimeSelection.setThinkingEnabled(sessionId, enabled),
   /**

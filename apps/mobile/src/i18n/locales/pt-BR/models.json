@@ -178,7 +178,11 @@
       "chooseUnavailable": "“{{name}}” não tem agora nenhuma fonte utilizável, então não foi selecionado.",
       "managedBy": "Gerenciado por “{{name}}”",
       "detach": "Desvincular",
-      "detached": "Desvinculado do roteamento inteligente. Mantendo o modelo atual."
+      "detached": "Desvinculado do roteamento inteligente. Mantendo o modelo atual.",
+      "autoTab": "Auto",
+      "routeDefault": "Padrão da rota",
+      "taskEffortHint": "Vale só para esta tarefa; o padrão da rota “{{name}}” não muda",
+      "draftEffortHint": "Vale só para esta nova tarefa; o padrão da rota “{{name}}” não muda"
     },
     "anotherDevice": "Outro computador",
     "sourceRouteTitle_one": "{{name}} · Rota inteligente ({{count}} fonte)",

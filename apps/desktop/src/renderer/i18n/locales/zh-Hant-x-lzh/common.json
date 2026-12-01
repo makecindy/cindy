@@ -24622,7 +24622,11 @@
       "quotaOf": "額度：{{name}}",
       "managedBy": "今由「{{name}}」常管",
       "detach": "解管",
-      "detached": "已解智慧路由常管，仍用今之模型"
+      "detached": "已解智慧路由常管，仍用今之模型",
+      "autoTab": "自動",
+      "routeDefault": "路定",
+      "taskEffortHint": "獨施此務，路「{{name}}」常設不易",
+      "draftEffortHint": "獨施此新務，路「{{name}}」常設不易"
     },
     "why": {
       "expiringQuota": "限額尚餘 {{left}}%，{{reset}} 重設，故先用之",

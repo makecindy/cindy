@@ -590,32 +590,79 @@ export function UnifiedModelPickerView(p: UnifiedMobilePickerViewProps) {
       ) : null}
       {/* 模型组(被控电脑上的)：一段，列在收藏之后、插件引擎与内置模型之前；点了由被控电脑按组的规则选来源。 */}
       {p.modelGroups && (p.modelGroups.rows.length || p.modelGroups.unsupportedNotice) ? (
-        <Section title={p.modelGroups.title}>
+        <Section title={p.modelGroups.title || undefined}>
           {p.modelGroups.unsupportedNotice ? (
             <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(colors.textSecondary)]}>
               {p.modelGroups.unsupportedNotice}
             </Text>
           ) : null}
-          {p.modelGroups.rows.map((row) => (
-            <ComposerNativeRow
-              key={row.id}
-              modifiers={[id(`model-group:${row.id}`)]}
-              title={row.title}
-              subtitle={row.subtitle}
-              leading={
-                <RNHostView matchContents>
-                  <View style={{ width: 28, height: 28, justifyContent: "center" }}>
-                    <Sparkles color={colors.textSecondary} size={iconSize.action} />
-                  </View>
-                </RNHostView>
-              }
-              selectionIcon={mark(Check)}
-              selected={row.selected}
-              disabled={p.busy}
-              onPress={() => p.modelGroups?.onSelect(row.id)}
-              testID={`${p.testID}.modelGroup.${row.id}`}
-            />
-          ))}
+          {p.modelGroups.rows.map((row) => {
+            const quickEffort = row.selected && p.modelGroups?.quickEffort && p.modelGroups.quickEffort.efforts.length >= 2
+              ? p.modelGroups.quickEffort
+              : null;
+            return (
+              <ComposerNativeRow
+                key={row.id}
+                modifiers={[id(`model-group:${row.id}`)]}
+                title={row.title}
+                subtitle={row.subtitle}
+                leading={
+                  <RNHostView matchContents>
+                    <View style={{ width: 28, height: 28, justifyContent: "center" }}>
+                      <Sparkles color={colors.textSecondary} size={iconSize.action} />
+                    </View>
+                  </RNHostView>
+                }
+                quickMenu={quickEffort ? (
+                  <Menu
+                    testID={`${p.testID}.modelGroup.${row.id}.quick`}
+                    label={
+                      <HStack modifiers={[frame({ minHeight: 44 }), padding({ leading: 8 }), contentShape(shapes.rectangle())]}>
+                        <HStack
+                          spacing={3}
+                          modifiers={[padding({ horizontal: 10 }), frame({ height: ROW_END_CHIP }), background(colors.surfaceChip, shapes.capsule())]}
+                        >
+                          <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(colors.textPrimary), lineLimit(1)]}>
+                            {quickEffort.effortLabel || level(quickEffort.efforts[0]!)}
+                          </Text>
+                          <Image systemName="chevron.down" size={iconSize.xs} color={colors.textTertiary} />
+                        </HStack>
+                      </HStack>
+                    }
+                    modifiers={[
+                      disabled(p.busy),
+                      accessibilityLabel(`${t("models.options.reasoningEffortAccessibility", { label: quickEffort.effortLabel })}, ${row.title}`),
+                    ]}
+                  >
+                    <Picker
+                      label={quickEffort.hint
+                        ? `${t("models.options.reasoningEffort")} (${quickEffort.hint})`
+                        : t("models.options.reasoningEffort")}
+                      selection={quickEffort.effort || quickEffort.efforts[0]!}
+                      onSelectionChange={(effort: string) => {
+                        if (quickEffort.efforts.includes(effort)) quickEffort.onChange(effort);
+                      }}
+                      modifiers={[pickerStyle("inline")]}
+                      testID={`${p.testID}.modelGroup.${row.id}.quick.effort`}
+                    >
+                      {quickEffort.efforts.map((effort) => (
+                        <Text key={effort} modifiers={[tag(effort)]}>
+                          {effort === quickEffort.recommendedEffort
+                            ? `${level(effort)} · ${t("models.modelGroups.picker.routeDefault")}`
+                            : level(effort)}
+                        </Text>
+                      ))}
+                    </Picker>
+                  </Menu>
+                ) : undefined}
+                selectionIcon={mark(Check)}
+                selected={row.selected}
+                disabled={p.busy}
+                onPress={() => p.modelGroups?.onSelect(row.id)}
+                testID={`${p.testID}.modelGroup.${row.id}`}
+              />
+            );
+          })}
         </Section>
       ) : null}
       {/* 插件引擎：每个引擎一段，列在内置模型之前；组头与内置订阅供应商同构（点按进入来源页查看配额）。 */}

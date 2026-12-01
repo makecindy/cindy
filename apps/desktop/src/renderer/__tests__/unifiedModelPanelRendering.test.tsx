@@ -5651,7 +5651,8 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
       ],
     };
 
-    // 1) 托管中的自定义智能路由：停在「智能路由 → 自定义路由」，且切回 Anthropic 栏时具体模型不再打勾。
+    // 1) 托管中的自定义智能路由：停在「智能路由 → 自动」（原「自定义路由」改名），且不重复渲染「智能路由」分组标题；
+    //    切回 Anthropic 栏时具体模型不再打勾。
     const managedSelection = { type: 'route' as const, id: 'my-route' };
     const managed = renderPanel({
       currentProviderId: 'anthropic',
@@ -5667,6 +5668,8 @@ describe('统一面板 · 打开时定位到当前选中项所在栏', () => {
     }, { keepInitialRail: true });
     expect(pressed()).toBe('model-groups');
     expect(pressedSub()).toBe(':groups');
+    expect(document.querySelector('[data-picker-sub-tab=":groups"]')?.textContent).toContain('modelGroups.picker.autoTab');
+    expect(document.querySelector('[role="group"][aria-label="modelGroups.title"]')?.textContent).not.toContain('modelGroups.title');
     // Antigravity 本身仍在左栏独立显示，合并路由作为二级页签出现在「智能路由」里。
     expect(document.querySelector(`[data-rail-item="plugin-engine:${agyProviderId}"]`)).toBeTruthy();
     expect(document.querySelector('[data-picker-sub-tab="sroute:auto:antigravity"]')).toBeTruthy();

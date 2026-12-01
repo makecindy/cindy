@@ -15,8 +15,8 @@ import {
   expandMergedSources,
   modelGroupCandidateKey,
   modelGroupCandidateRowKey,
-  modelGroupEffortChain,
   modelGroupWeight,
+  resolveModelGroupCandidateEffort,
   type ModelGroupAppliedException,
   type ModelGroupCandidate,
   type ModelGroupResolveRequest,
@@ -414,9 +414,9 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         const sourceRunning = candidate.accountId
           ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? accountFact?.running ?? 0 : 0)
           : running;
+        const supportedEfforts = (modelEntry?.efforts ?? []).filter(isPluginEngineEffort);
         const effort = available
-          ? modelGroupEffortChain(route, candidate, context)
-            .find((value) => isPluginEngineEffort(value) && !!modelEntry?.efforts?.includes(value))
+          ? resolveModelGroupCandidateEffort(route, candidate, supportedEfforts, context)
           : undefined;
         const detail = engine?.reportedModelDetails?.find((item) => item.modelId === candidate.model);
         const acceptsImage = detail?.imageInput === true;
@@ -490,9 +490,13 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       return {
         available,
         ...(() => {
+          const supportedEfforts = available
+            ? (model?.efforts ?? []).filter((value) =>
+                isPluginModelPickerRouteAvailable({ ...exact, effort: value }, catalog.views, catalog.agents),
+              )
+            : [];
           const effort = available
-            ? modelGroupEffortChain(route, candidate, context)
-              .find((value) => isPluginModelPickerRouteAvailable({ ...exact, effort: value }, catalog.views, catalog.agents))
+            ? resolveModelGroupCandidateEffort(route, candidate, supportedEfforts, context)
             : undefined;
           return effort ? { effort } : {};
         })(),

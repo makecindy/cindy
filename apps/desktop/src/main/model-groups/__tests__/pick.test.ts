@@ -28,6 +28,7 @@ import {
   modelGroupsConfigForRemote,
   modelGroupUniformEffort,
   normalizeModelGroupsConfig,
+  resolveModelGroupCandidateEffort,
   sanitizeModelGroupSelection,
   type ModelGroupRoute,
   type ModelGroupResolveResult,
@@ -418,14 +419,16 @@ describe('createModelGroupResolver', () => {
     expect(result.outcome === 'routed' ? result.route.effort : 'unrouted').toBe(expected);
   });
 
-  // 2026-11-29 用户裁决：每个来源可单独配推理强度，新任务还能只给这个任务调。生效顺序 任务 → 来源 → 路由，
-  // 取选中模型支持的第一档。最小失败输入：来源配了 low、路由是 high，旧代码只看路由给 high。tier: unit。
+  // 2026-11-29 / 2026-12-02 用户裁决：每个来源可单独配推理强度，任务内/新建也能只给这个任务调。
+  // 生效顺序 任务 → 来源 → 路由；用户手动选过的任务档位（taskEffort: true）遇到不支持该精确档位的模型时，
+  // 按就近钳位规则落到该模型支持的最接近档位，不再退回来源 / 路由默认值。
   /** 20 点不走时段例外，选中 a 的 claude(只支持 low / high)。 */
   it.each([
     ['the source effort over the route', 'high', 'low', undefined, 'low'],
     ['the route when the source effort is unsupported', 'high', 'xhigh', undefined, 'high'],
     ['the task effort over source and route', 'low', 'low', { effort: 'high', taskEffort: true }, 'high'],
-    ['the source when the task effort is unsupported', 'high', 'low', { effort: 'xhigh', taskEffort: true }, 'low'],
+    ['nearest supported tier when the task effort exceeds target model max', 'high', 'low', { effort: 'xhigh', taskEffort: true }, 'high'],
+    ['nearest supported tier when the task effort is below target model min', 'high', 'high', { effort: 'minimal', taskEffort: true }, 'low'],
     ['no task effort without the task flag', undefined, undefined, { effort: 'high' }, undefined],
   ] as const)('prefers %s', async (_name, routeEffort, sourceEffort, context, expected) => {
     const groups = hoursConfig(toR2(9, 18));
@@ -441,6 +444,19 @@ describe('createModelGroupResolver', () => {
     });
     expect(result).toMatchObject({ outcome: 'routed', route: { providerId: 'a' } });
     expect(result.outcome === 'routed' ? result.route.effort : 'unrouted').toBe(expected);
+  });
+
+  // 2026-12-02 回归：任务手动选了跨厂商高档（如 xhigh / max / medium），切到支持不同档位集合的目标模型时：
+  // 1) xhigh 在仅支持 [low, medium, high, max] 的模型上就近等价为 max；
+  // 2) max 在仅支持 [low, medium, high, xhigh] 的模型上就近等价为 xhigh；
+  // 3) 目标模型不支持任何思考强度（efforts: []）时返回 undefined，不胡乱带档位。
+  it('clamps task effort across vendor equivalents and drops when target model supports no efforts', () => {
+    const baseRoute = { effort: 'low' };
+    const baseCandidate = { effort: 'low' };
+    expect(resolveModelGroupCandidateEffort(baseRoute, baseCandidate, ['low', 'medium', 'high', 'max'], { effort: 'xhigh', taskEffort: true })).toBe('max');
+    expect(resolveModelGroupCandidateEffort(baseRoute, baseCandidate, ['low', 'medium', 'high', 'xhigh'], { effort: 'max', taskEffort: true })).toBe('xhigh');
+    expect(resolveModelGroupCandidateEffort(baseRoute, baseCandidate, ['low', 'high'], { effort: 'medium', taskEffort: true })).toBe('low');
+    expect(resolveModelGroupCandidateEffort(baseRoute, baseCandidate, [], { effort: 'xhigh', taskEffort: true })).toBeUndefined();
   });
 
   // 按钮与说明只在所有开着的来源想用同一档时写一档；来源之间不同时不写，免得写「高」却按「低」跑。

@@ -374,6 +374,7 @@ export function resolveModelSelectorTriggerRouting(
               selection: modelGroups.managedMeta.selection,
               name: modelGroups.managedMeta.routeName,
               hint: '',
+              hintWithoutEffort: '',
             }
           : null);
 

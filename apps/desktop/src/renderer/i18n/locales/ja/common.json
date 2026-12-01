@@ -24622,7 +24622,11 @@
       "quotaOf": "クォータ：{{name}}",
       "managedBy": "「{{name}}」で継続管理中",
       "detach": "管理を解除",
-      "detached": "スマートルーティングの管理を解除しました。現在のモデルを維持します。"
+      "detached": "スマートルーティングの管理を解除しました。現在のモデルを維持します。",
+      "autoTab": "自動",
+      "routeDefault": "ルート既定",
+      "taskEffortHint": "このタスクのみに適用（ルート「{{name}}」の既定は変わりません）",
+      "draftEffortHint": "この新しいタスクのみに適用（ルート「{{name}}」の既定は変わりません）"
     },
     "why": {
       "expiringQuota": "残り {{left}}%、{{reset}} にリセットされるため先に使用",

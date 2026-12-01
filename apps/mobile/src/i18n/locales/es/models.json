@@ -178,7 +178,11 @@
       "chooseUnavailable": "«{{name}}» no tiene ahora ninguna fuente utilizable, así que no se seleccionó.",
       "managedBy": "Gestionado por «{{name}}»",
       "detach": "Desvincular",
-      "detached": "Desvinculado del enrutamiento inteligente. Se mantiene el modelo actual."
+      "detached": "Desvinculado del enrutamiento inteligente. Se mantiene el modelo actual.",
+      "autoTab": "Auto",
+      "routeDefault": "Predet. de ruta",
+      "taskEffortHint": "Solo para esta tarea; la ruta «{{name}}» mantiene su valor predeterminado",
+      "draftEffortHint": "Solo para esta nueva tarea; la ruta «{{name}}» mantiene su valor predeterminado"
     },
     "anotherDevice": "Otro equipo",
     "sourceRouteTitle_one": "{{name}} · Ruta inteligente ({{count}} fuente)",

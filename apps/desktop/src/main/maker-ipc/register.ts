@@ -7232,6 +7232,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return projectModelGroupSessionBinding({
         binding: entry,
         deferredRoute: saved?.kind === 'route' ? saved.selection : undefined,
+        deferredEffort: saved?.kind === 'route' ? saved.options.effort : undefined,
         config: readModelGroupsConfigForSelected(),
         current: target,
         pending: readPendingModelGroupTarget?.(sessionId) ?? null,
@@ -12099,7 +12100,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     ...modelChoiceStore,
     scopeKey: () => !isAppSessionBoundaryPending() && getActiveAppSession().dataOwnerId ? activeOwnerScopeKey() : null,
   });
-  const settleAppliedModelChoice = async (sessionId: string, options: { taskEffort?: boolean } = {}) => {
+  const settleAppliedModelChoice = async (
+    sessionId: string,
+    options: { taskEffort?: boolean; taskEffortLevel?: string } = {},
+  ) => {
     const owner = captureSessionRuntimeControlOwnerEpoch();
     await finalizeAppliedSessionModelChoice(modelChoiceStore, sessionId, (binding) => {
       if (!sessionRuntimeControlOwnerEpochMatches(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed while applying the route');
@@ -13739,7 +13743,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             if (preparedModelGroup) {
               modelGroupSessionStart.attach(provisionedSessionId, preparedModelGroup.token);
               if (executionOverrides?.effort !== undefined) {
-                markModelGroupSessionTaskEffort(provisionedSessionId);
+                markModelGroupSessionTaskEffort(provisionedSessionId, executionOverrides.effort);
               }
               if (preparedModelGroup.account) {
                 await pinRoutedLocalSource(
@@ -13905,7 +13909,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             providerId: row.providerId, effort: (row.effort || undefined) as CreateOpts['effort'],
             fastMode: row.fastMode, workingDir: row.workingDir ?? createOpts.workingDir }, assertCurrent);
           if (preparedModelGroup && executionOverrides?.effort !== undefined) {
-            markModelGroupSessionTaskEffort(created.session.id);
+            markModelGroupSessionTaskEffort(created.session.id, executionOverrides.effort);
           }
           // A later owner check must not reclaim a worktree whose Session already exists.
           createdPreviewSessionId = created.session.id;
@@ -20221,7 +20225,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 } as const;
               }
               await keepSessionTaskChoice(found.sessionId, { changesRoute: true, preserveModelGroupBinding: true });
-              const bindingOptions = patch.effort !== undefined ? { taskEffort: true } : {};
+              const bindingOptions = patch.effort !== undefined
+                ? { taskEffort: true, ...(typeof patch.effort === 'string' ? { taskEffortLevel: patch.effort } : {}) }
+                : {};
               if (modelChoiceCommit) {
                 await settleAppliedModelChoice(found.sessionId, bindingOptions);
               } else {
@@ -20280,7 +20286,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               { type: 'route', id: requestedModelGroup },
               modelGroupCandidateKey(resolved.route),
               Date.now(),
-              patch.effort !== undefined ? { taskEffort: true } : {},
+              patch.effort !== undefined
+                ? { taskEffort: true, ...(typeof patch.effort === 'string' ? { taskEffortLevel: patch.effort } : {}) }
+                : {},
             );
             return { ...result, workerId: found.workerId, sessionId: found.sessionId, modelGroup: requestedModelGroup };
           });
@@ -25382,12 +25390,30 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     agentSwitchDeps, readUsableAgentDeviceProviders, agentSwitchPending, getDesktopProviderService,
     persistSessionFields, wakeSessionInputAfterCredentialSwitch,
   });
+  const updateDeferredRouteEffort = async (
+    sessionId: string,
+    effort: string,
+    assertCurrent: () => void,
+  ): Promise<boolean> => {
+    const saved = await modelChoiceStore.read(sessionId);
+    if (saved?.choice.kind !== 'route') return false;
+    assertCurrent();
+    await modelChoiceStore.write(
+      sessionId,
+      { kind: 'route', selection: saved.choice.selection, options: { ...saved.choice.options, effort, taskEffort: true } },
+      saved.raw,
+    );
+    await broadcastSessionRuntimeProjection(sessionId);
+    return true;
+  };
   const handleSetSessionEffort = createSetSessionEffort({
     maker, updateScheduledPreference, agentSwitchPending, stagePendingUserRuntimeAxis, updateSavedScheduledAxis,
     resolvePendingRuntimeAxisPatch, readSessionRuntimeProfiles, recoverRemoteRuntimeAxisPersistence,
     assertReviewSettingsUnlocked, broadcastSessionRuntimeProjection, captureSharedTaskSettingGuard,
     markRemoteSettingPersistedInsideHandler, persistSessionFields,
-    getPendingCredentialSwitchHolder: () => pendingCredentialSwitchHolder, log,
+    getPendingCredentialSwitchHolder: () => pendingCredentialSwitchHolder,
+    updateDeferredRouteEffort,
+    log,
   });
   const handleSetSessionFastMode = createSetSessionFastMode({
     readSessionRuntimeProfiles, updateScheduledPreference, agentSwitchPending, readUsableAgentDeviceProviders,
@@ -25407,13 +25433,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!isDeviceLinkInvoke()) {
       assertTrustedAppRendererEvent(event as Parameters<typeof assertTrustedAppRendererEvent>[0]);
     }
-    // 输入框里用户自己调的深度(taskChoice)：托管中的任务之后换来源沿用它，不退回来源 / 路由的推理强度。
-    // 换模型、换路由时顺带写的深度不带这个标记。旧版控制端不传，行为不变。
-    if (typeof sessionId === 'string' && options && typeof options === 'object'
+    const result = await handleSetSessionEffort(sessionId, effort);
+    // 输入框里用户自己调的深度(taskChoice)：托管中的任务记住目标档位，之后换来源沿用（不支持时就近钳位），
+    // 不退回来源 / 路由的推理强度。换模型、换路由时顺带写的深度不带这个标记。旧版控制端不传，行为不变。
+    if (typeof sessionId === 'string' && typeof effort === 'string' && options && typeof options === 'object'
       && (options as { taskChoice?: unknown }).taskChoice === true) {
-      markModelGroupSessionTaskEffort(sessionId);
+      markModelGroupSessionTaskEffort(sessionId, effort);
     }
-    return handleSetSessionEffort(sessionId, effort);
+    return result;
   });
 
   ipcMain.handle(

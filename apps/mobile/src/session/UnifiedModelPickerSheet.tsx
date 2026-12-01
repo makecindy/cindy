@@ -254,6 +254,16 @@ export interface UnifiedMobileModelGroupManagedMeta {
   isSourceRoute?: boolean;
 }
 
+/** 选中的自定义智能路由行尾快捷思考强度配置（与普通模型 / 插件引擎行尾强度胶囊同构，仅思考强度）。 */
+export interface UnifiedMobileModelGroupQuickEffort {
+  efforts: readonly string[];
+  effort: string;
+  effortLabel: string;
+  recommendedEffort?: string;
+  hint?: string | null;
+  onChange(effort: string): void;
+}
+
 export interface UnifiedMobileModelGroupOptions {
   unsupported?: boolean;
   rows: readonly UnifiedMobileModelGroupRow[];
@@ -262,6 +272,8 @@ export interface UnifiedMobileModelGroupOptions {
   /** 任务中间由智能路由持续托管时的元信息与一键解除回调(保留当前模型)。 */
   managedMeta?: UnifiedMobileModelGroupManagedMeta | null;
   onDetach?: () => Promise<boolean> | boolean;
+  /** 当前选中的自定义智能路由行的思考强度快捷调节配置（仅思考强度，不污染模型全局偏好）。 */
+  quickEffort?: UnifiedMobileModelGroupQuickEffort | null;
   /** 被控电脑的供应商合并路由载荷(合成面板里的虚拟供应商条目并隐藏成员)。 */
   sourceRoutesPayload?: HostModelGroupsPayload | null;
   /** 当前绑定的路由 id(用于高亮已合并的供应商条目)。 */
@@ -366,12 +378,13 @@ export interface UnifiedMobilePickerViewProps {
   groups: UnifiedMobileGroup[];
   /** 模型组(列在插件引擎与 groups 之前)；搜索时只列命中的。 */
   modelGroups?: {
-    title: string;
+    title?: string;
     unsupportedNotice?: string;
     rows: readonly UnifiedMobileModelGroupRow[];
     onSelect(id: string): void;
     managedMeta?: UnifiedMobileModelGroupManagedMeta;
     onDetach?: () => void;
+    quickEffort?: UnifiedMobileModelGroupQuickEffort | null;
   };
   /** 插件引擎分组(列在内置模型之前)；effort 只改思考深度、不关闭选择器；onOptions 打开配置/收藏详情页。 */
   pluginEngines?: {
@@ -2166,11 +2179,11 @@ export function UnifiedModelPickerSheet(
   // 被控电脑自己目录里的来源(「上次停在哪」只记这些)：「收藏」已收进「全部」页顶上的页签，不再单占来源行。
   const localFilters: UnifiedMobilePickerViewProps["filters"] = [
     { id: "all", label: t("models.unified.all") },
-    // 「智能路由」那一块(2026-11-30 用户裁决，与 Desktop 的「智能路由」那一格对应)：模型组(有自己排的路由，或任务正由
-    // 一条路由托管时才有)，和每个合并后的供应商。在这一块里选模型才是交给路由挑来源；合并进去的成员照常列在下面，
-    // 在成员自己那一项里选就是只用那一家。
+    // 「智能路由」那一块(2026-11-30 / 2026-12-02 用户裁决，与 Desktop 的「智能路由」那一格对应)：自定义路由页签命名为「自动」
+    // (有自己排的路由，或任务正由一条路由托管时才有)，以及每个合并后的供应商。在这一块里选模型才是交给路由挑来源；
+    // 合并进去的成员照常列在下面，在成员自己那一项里选就是只用那一家。
     ...(modelGroupOptions?.rows.length || modelGroupOptions?.managedMeta
-      ? [{ id: MODEL_GROUPS_FILTER_ID, label: t("models.modelGroups.title"), routeBlock: true as const }]
+      ? [{ id: MODEL_GROUPS_FILTER_ID, label: t("models.modelGroups.picker.autoTab"), routeBlock: true as const }]
       : []),
     ...listedProviders.filter((provider) => isMobileSourceRouteProviderId(provider.id)).map(providerFilter),
     ...localPluginFilters,
@@ -2330,13 +2343,13 @@ export function UnifiedModelPickerSheet(
       ]}
       groups={shownGroups}
       quick={{ optionsOf: quickOptions, onChange: (item, config) => change(config, false, item) }}
-      // 模型组那一段只在「全部」、搜索和「模型组」那一项下面出现：选中某个来源时列的就是那个来源的模型(与 Desktop 相同；
-      // 2026-12-01 用户反馈：选了合并的 OpenAI，上面仍然冒出「日常主力」)。
+      // 模型组那一段只在「全部」、搜索和「自动」那一项下面出现：选中某个来源时列的就是那个来源的模型(与 Desktop 相同；
+      // 2026-12-01 用户反馈：选了合并的 OpenAI，上面仍然冒出「日常主力」)。切到「自动」视图时隐藏冗余的「智能路由」组标题。
       {...((all || shownFilter === MODEL_GROUPS_FILTER_ID)
         && (modelGroupRows.length || modelGroupOptions?.managedMeta || modelGroupOptions?.unsupported)
         ? {
             modelGroups: {
-              title: t("models.modelGroups.title"),
+              ...(shownFilter === MODEL_GROUPS_FILTER_ID ? {} : { title: t("models.modelGroups.title") }),
               rows: modelGroupRows,
               ...(modelGroupOptions?.unsupported ? {
                 unsupportedNotice: t("deviceLink.remoteError.capabilityUnavailable"),
@@ -2344,6 +2357,7 @@ export function UnifiedModelPickerSheet(
               onSelect: selectModelGroup,
               ...(modelGroupOptions?.managedMeta ? { managedMeta: modelGroupOptions.managedMeta } : {}),
               ...(detachModelGroup ? { onDetach: detachModelGroup } : {}),
+              ...(modelGroupOptions?.quickEffort ? { quickEffort: modelGroupOptions.quickEffort } : {}),
             },
           }
         : {})}

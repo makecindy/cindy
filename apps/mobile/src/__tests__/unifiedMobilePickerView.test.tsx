@@ -67,6 +67,10 @@ vi.mock('@expo/ui/swift-ui', async () => {
   }, children);
   return {
     ...Object.fromEntries(['Form', 'BottomSheet', 'Group', 'ZStack', 'Image', 'Spacer', 'HStack', 'Picker', 'ProgressView', 'RNHostView', 'VStack', 'Text', 'TextField', 'Toggle'].map(key => [key, Container])),
+    Menu: ({ label, children, testID, modifiers }: any) => createElement('div', {
+      'data-testid': testID,
+      'aria-label': modifiers?.find((m: any) => m.accessibilityLabel)?.accessibilityLabel,
+    }, label, children),
     Button: ({ children, onPress, modifiers }: any) => createElement('button', {onClick:onPress, 'aria-label':modifiers?.find((m:any)=>m.accessibilityLabel)?.accessibilityLabel}, children),
     useNativeState: (initial: string) => useRef({ value: initial, get() { return this.value; }, set(value: string) { this.value = value; } }).current,
   };
@@ -75,13 +79,13 @@ vi.mock('@expo/ui/swift-ui/modifiers', () => ({...Object.fromEntries(
   ['id', 'containerRelativeFrame', 'onGeometryChange'].map(key => [key, (value: any) => ({ [key]: value })]),
 ), ...Object.fromEntries(
   ['background', 'fixedSize', 'accessibilityElement', 'accessibilityHidden', 'opacity', 'scrollDisabled', 'scrollContentBackground', 'presentationDetents', 'presentationDragIndicator', 'interactiveDismissDisabled', 'contentShape', 'accessibilityLabel', 'buttonStyle', 'disabled', 'font', 'foregroundStyle', 'frame', 'pickerStyle', 'progressViewStyle', 'tint', 'tag', 'padding', 'autocorrectionDisabled', 'textInputAutocapitalization', 'lineLimit'].map(key => [key, (value: any) => ({ [key]: value })]),
-), shapes:{rectangle:()=>({}), roundedRectangle:(value: any)=>value}}));
+), shapes:{rectangle:()=>({}), capsule:()=>({}), roundedRectangle:(value: any)=>value}}));
 vi.mock('@expo/ui', () => ({Host:({children}:any)=>children}));
 vi.mock('@/session/ComposerSheet', () => import('@/session/ComposerSheet.ios'));
 vi.mock('@/session/ComposerNativeSection', () => ({ ComposerNativeSection: ({ children, title, header }: any) => createElement('div', null, header ?? title, children) }));
 vi.mock('@/session/ComposerNativeRow', () => ({
-  ComposerNativeRow: ({ leading, title, subtitleContent, subtitle, testID, onPress }: any) =>
-    createElement('div', { 'data-testid': testID, onClick: onPress }, leading, title, subtitleContent ?? subtitle),
+  ComposerNativeRow: ({ leading, title, subtitleContent, subtitle, quickMenu, testID, onPress }: any) =>
+    createElement('div', { 'data-testid': testID, onClick: onPress }, leading, title, subtitleContent ?? subtitle, quickMenu),
 }));
 // 贴着控件弹出的菜单：记下每个菜单此刻的选项和回调(按 testID)，用例直接触发某一项；画出来的仍只有触发控件本身。
 const nativeMenus = vi.hoisted(() => ({ byId: new Map<string, { actions: any[]; onAction(id: string): void }>() }));
@@ -569,6 +573,30 @@ it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as co
       ?? [...host.querySelectorAll('button')].find(node => node.textContent?.includes('Night'));
     await act(async () => (row as HTMLElement).click());
     expect(onSelect).toHaveBeenCalledWith('night');
+  },
+);
+
+// 2026-12-02 用户裁决：双端选中的自定义智能路由行尾带统一思考强度胶囊（仅思考强度），且自动视图隐藏冗余分组标题。
+it.each([['Android', UnifiedModelPickerView], ['iOS', IosModelPickerView]] as const)(
+  'renders trailing quick effort control on selected custom route row on %s', async (_platform, Component) => {
+    const onEffortChange = vi.fn();
+    await act(async () => root.render(createElement(Component, {
+      visible: true, testID: 'picker', query: '', filter: 'model-groups', groups: [], filters: [],
+      modelGroups: {
+        rows: [{ id: 'expert', title: 'Expert', subtitle: '2 sources · Auto', selected: true }],
+        onSelect: vi.fn(),
+        quickEffort: {
+          efforts: ['low', 'medium', 'high', 'xhigh'],
+          effort: 'high',
+          effortLabel: 'High',
+          recommendedEffort: 'xhigh',
+          hint: 'Only adjusts this task',
+          onChange: onEffortChange,
+        },
+      },
+    } as any)));
+    expect(host.querySelector('[data-testid="picker.modelGroup.expert.quick"]')).toBeTruthy();
+    expect(host.textContent).toContain('High');
   },
 );
 

@@ -173,7 +173,11 @@
       "chooseUnavailable": "「{{name}}」には今使えるソースがないため、選択しませんでした。",
       "managedBy": "「{{name}}」で継続管理中",
       "detach": "管理を解除",
-      "detached": "スマートルーティングの管理を解除しました。現在のモデルを維持します。"
+      "detached": "スマートルーティングの管理を解除しました。現在のモデルを維持します。",
+      "autoTab": "自動",
+      "routeDefault": "ルート既定",
+      "taskEffortHint": "このタスクのみに適用（ルート「{{name}}」の既定は変わりません）",
+      "draftEffortHint": "この新しいタスクのみに適用（ルート「{{name}}」の既定は変わりません）"
     },
     "anotherDevice": "別のコンピュータ",
     "sourceRouteTitle_one": "{{name}} · スマートルート（{{count}} 件のソース）",

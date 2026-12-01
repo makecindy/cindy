@@ -303,7 +303,19 @@ describe('host model group strategies', () => {
       parentName: 'Claude Pool',
       isSourceRoute: true,
       autoSwitch: true,
-    })).toMatchObject({ routeName: 'Claude Pool', isSourceRoute: true, autoSwitch: true });
+      taskEffort: true,
+      taskEffortLevel: 'xhigh',
+      pendingSwitch: true,
+      deferredEffort: 'max',
+    })).toMatchObject({
+      routeName: 'Claude Pool',
+      isSourceRoute: true,
+      autoSwitch: true,
+      taskEffort: true,
+      taskEffortLevel: 'xhigh',
+      pendingSwitch: true,
+      deferredEffort: 'max',
+    });
 
     expect(parseHostModelGroupSwitchOffer({
       selection: { type: 'route', id: 'daily' },
