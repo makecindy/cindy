@@ -95,6 +95,20 @@ describe('capToolResultTextForPersist', () => {
     expect(extractToolResultDiagnostics(storedMedia)).toEqual({ ok: true });
     expect(new TextEncoder().encode(storedMedia).length).toBeLessThanOrEqual(8192);
   });
+
+  it('keeps a complete media action object within the persistence budget', () => {
+    const actions = { provider: 'mivo', jobId: 'image-job', buttons: [{ customId: 'upscale', label: 'Upscale' }] };
+    const input = JSON.stringify({ ok: true, result: { _xdt_actions: actions, body: 'x'.repeat(9000) } });
+    expect(JSON.parse(capToolResultTextForPersist(input))).toMatchObject({ ok: true, truncated: true, _xdt_actions: actions });
+    const oversized = JSON.stringify({
+      xdt_card_id: 'image-card',
+      _xdt_actions: { ...actions, buttons: [{ customId: 'upscale', label: '图'.repeat(9000) }] },
+    });
+    const stored = capToolResultTextForPersist(oversized);
+    expect(JSON.parse(stored)).toMatchObject({ xdt_card_id: 'image-card', truncated: true });
+    expect(JSON.parse(stored)).not.toHaveProperty('_xdt_actions');
+    expect(new TextEncoder().encode(stored).length).toBeLessThanOrEqual(8192);
+  });
 });
 
 describe('capImportedToolResultContent', () => {

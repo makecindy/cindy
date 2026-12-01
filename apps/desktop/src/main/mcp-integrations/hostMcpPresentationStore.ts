@@ -107,6 +107,7 @@ function getOrCreateSessionStore(sessionId: string): SessionPresentationStore {
       maxEntries: MAX_ENTRIES_PER_SESSION,
       ttlMs: RECEIPT_TTL_MS,
       maxTextChars: ACP_MCP_RECEIPT_MAX_TEXT_CHARS,
+      exactInputOnly: true,
     }),
   };
   storesBySession.set(sessionId, created);

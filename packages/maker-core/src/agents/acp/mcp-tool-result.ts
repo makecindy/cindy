@@ -46,7 +46,6 @@ const HOST_PRESENTATION_ARRAY_KEYS = [
   '_xdt_audio_tracks',
   'xdt_media_produced',
   '_xdt_model_files',
-  '_xdt_actions',
 ] as const;
 const HOST_PRESENTATION_TOKEN_RE =
   /xdt_(?:card_id|anchor_card_id|card_turn_end|image_url|video_url|audio_url|image_urls|video_urls|audio_urls|audio_tracks|media_produced|images_in_card|audio_in_card)|_xdt_(?:render_image|audio_tracks|model_files|actions)/;
@@ -76,6 +75,7 @@ export interface CreateMcpToolResultBucketOptions {
   ttlMs?: number;
   maxTextChars?: number;
   now?: () => number;
+  exactInputOnly?: boolean;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -131,6 +131,11 @@ export function extractHostPresentationTokens(text: string): Record<string, unkn
     const value = merged[key];
     if (Array.isArray(value) && value.length > 0) tokens[key] = value;
   }
+  const actions = merged._xdt_actions;
+  if (isPlainRecord(actions) && typeof actions.provider === 'string' &&
+      typeof actions.jobId === 'string' && Array.isArray(actions.buttons) && actions.buttons.length > 0) {
+    tokens._xdt_actions = actions;
+  }
   return Object.keys(tokens).length > 0 ? tokens : null;
 }
 
@@ -164,6 +169,8 @@ export function preservesHostPresentationTokens(
       if (typeof actualValue !== 'string' || actualValue.length === 0) return false;
     } else if (Array.isArray(expectedValue)) {
       if (!Array.isArray(actualValue) || actualValue.length < expectedValue.length) return false;
+    } else if (key === '_xdt_actions') {
+      if (!actualValue || canonicalizeJson(actualValue) !== canonicalizeJson(expectedValue)) return false;
     }
   }
   return true;
@@ -172,8 +179,9 @@ export function preservesHostPresentationTokens(
 /**
  * Decides whether a Host MCP receipt should replace the engine's reported
  * `tool_result` text:
- * - Interrupted calls never overwrite the interruption status.
- * - Empty engine outputs always backfill from the Host receipt.
+ * - Interrupted calls preserve the interruption; failed calls only backfill
+ *   when the engine omitted the error text and the Host also reports an error.
+ * - Empty successful engine outputs backfill from the Host receipt.
  * - Non-empty outputs that broke JSON or dropped Host presentation tokens
  *   recover from the authoritative Host receipt.
  * - Intact non-empty outputs (including native JSON carrying its own tokens or
@@ -182,9 +190,10 @@ export function preservesHostPresentationTokens(
 export function shouldUseHostMcpReceipt(
   engineText: string,
   receipt: McpToolResultReceipt,
-  interrupted = false,
+  status: 'done' | 'failed' | 'interrupted' = 'done',
 ): boolean {
-  if (interrupted) return false;
+  if (status === 'interrupted') return false;
+  if (status === 'failed') return engineText.length === 0 && receipt.isError;
   if (engineText.length === 0) return true;
   return !preservesHostPresentationTokens(engineText, receipt.fullText);
 }
@@ -233,6 +242,7 @@ export function clipMcpToolResultText(text: string, maxChars: number): string {
         else delete compacted[key];
       }
     }
+    if ('_xdt_actions' in tokens) trySet('_xdt_actions', tokens._xdt_actions);
     if (parsed && typeof parsed.outer.ok === 'boolean') trySet('ok', parsed.outer.ok);
     trySet('truncated', true);
     if (Object.keys(compacted).some((k) => k !== 'ok' && k !== 'truncated')) {
@@ -329,7 +339,7 @@ function canonicalizeValue(value: unknown, seen: WeakSet<object>): unknown {
       return value.map((item) => (item === undefined ? null : canonicalizeValue(item, seen)));
     }
     const record = value as Record<string, unknown>;
-    const sorted: Record<string, unknown> = {};
+    const sorted: Record<string, unknown> = Object.create(null);
     for (const key of Object.keys(record).sort()) {
       const prop = record[key];
       if (prop === undefined) continue;
@@ -357,8 +367,12 @@ export function canonicalizeMcpToolInput(value: unknown): string {
     const { toolSummary: _summary, ...rest } = root;
     root = rest;
   }
+  return canonicalizeJson(root);
+}
+
+function canonicalizeJson(value: unknown): string {
   try {
-    return JSON.stringify(canonicalizeValue(root, new WeakSet())) ?? '{}';
+    return JSON.stringify(canonicalizeValue(value, new WeakSet())) ?? '';
   } catch {
     return '';
   }
@@ -416,6 +430,9 @@ export function createMcpToolResultBucket(
   const ttlMs = opts.ttlMs ?? DEFAULT_RECEIPT_TTL_MS;
   const maxTextChars = opts.maxTextChars ?? ACP_MCP_RECEIPT_MAX_TEXT_CHARS;
   const now = opts.now ?? Date.now;
+  const inputKeyFor = opts.exactInputOnly
+    ? (input: unknown) => canonicalizeJson(input ?? {})
+    : canonicalizeMcpToolInput;
   const entries: StoredReceipt[] = [];
 
   const prune = (ts: number): void => {
@@ -433,14 +450,16 @@ export function createMcpToolResultBucket(
     record(entry: RecordedMcpToolResult): void {
       if (!entry.serverName || !entry.toolName) return;
       if (entry.fullText.length === 0 && !entry.isError) return;
+      const inputKey = inputKeyFor(entry.input);
+      if (!inputKey) return;
       const ts = now();
       prune(ts);
       while (entries.length >= maxEntries) entries.shift();
       entries.push({
         serverName: entry.serverName,
         toolName: entry.toolName,
-        inputKey: canonicalizeMcpToolInput(entry.input),
-        targetKey: secondaryTargetKey(entry.toolName, entry.input),
+        inputKey,
+        targetKey: opts.exactInputOnly ? null : secondaryTargetKey(entry.toolName, entry.input),
         fullText: clipMcpToolResultText(entry.fullText, maxTextChars),
         isError: entry.isError,
         recordedAt: ts,
@@ -450,7 +469,8 @@ export function createMcpToolResultBucket(
       const ts = now();
       prune(ts);
       if (entries.length === 0) return null;
-      const inputKey = canonicalizeMcpToolInput(query.input);
+      const inputKey = inputKeyFor(query.input);
+      if (!inputKey) return null;
       // 1. Exact match on (serverName, toolName, canonical input), oldest first.
       const exactIdx = entries.findIndex(
         (entry) =>
@@ -459,6 +479,7 @@ export function createMcpToolResultBucket(
           entry.inputKey === inputKey,
       );
       if (exactIdx >= 0) return consumeAt(exactIdx);
+      if (opts.exactInputOnly || query.requireExactInput) return null;
 
       // 2. Gateway target-identity fallback (same ghost_id+tool or inner tool name).
       const targetKey = secondaryTargetKey(query.toolName, query.input);
@@ -521,10 +542,10 @@ export function createAcpMcpResultBackfiller(opts: {
     openTools.set(key, { ...tool, input });
   }
 
-  function take(key: string): McpToolResultReceipt | null {
+  function take(key: string, requireExactInput: boolean): McpToolResultReceipt | null {
     const query = openTools.get(key);
     openTools.delete(key);
-    return query ? opts.takeMcpToolResult(query) : null;
+    return query ? opts.takeMcpToolResult({ ...query, requireExactInput }) : null;
   }
 
   return (event: AgentEvent): AgentEvent => {
@@ -544,12 +565,11 @@ export function createAcpMcpResultBackfiller(opts: {
             openTools.delete(key);
           }
         } else if (entry.toolPhase === 'end') {
-          const receipt = take(key);
-          const interrupted = entry.isError === true && receipt?.isError !== true;
+          const receipt = take(key, entry.isError === true || Boolean(entry.content));
           if (
             receipt &&
             typeof entry.content === 'string' &&
-            shouldUseHostMcpReceipt(entry.content, receipt, interrupted)
+            shouldUseHostMcpReceipt(entry.content, receipt, entry.isError === true ? 'failed' : 'done')
           ) {
             return {
               ...entry,
@@ -573,12 +593,11 @@ export function createAcpMcpResultBackfiller(opts: {
     if (event.type === 'tool_result_full') {
       const toolUseId = typeof data.toolUseId === 'string' ? data.toolUseId : '';
       // Retire even a native-output or interrupted call's receipt.
-      const receipt = take(JSON.stringify([toolUseId]));
-      const interrupted = data.isError === true && receipt?.isError !== true;
+      const receipt = take(JSON.stringify([toolUseId]), data.isError === true || Boolean(data.fullText));
       if (
         !receipt ||
         typeof data.fullText !== 'string' ||
-        !shouldUseHostMcpReceipt(data.fullText, receipt, interrupted)
+        !shouldUseHostMcpReceipt(data.fullText, receipt, data.isError === true ? 'failed' : 'done')
       ) {
         return event;
       }

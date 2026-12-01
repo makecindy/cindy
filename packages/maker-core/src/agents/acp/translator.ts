@@ -436,8 +436,9 @@ export class AcpUpdateTranslator {
           serverName: parsed.serverName,
           toolName: parsed.toolName,
           input: tool.rawInput,
+          requireExactInput: result !== 'done' || rendered.length > 0,
         });
-        if (receipt && shouldUseHostMcpReceipt(rendered, receipt, result === 'interrupted')) {
+        if (receipt && shouldUseHostMcpReceipt(rendered, receipt, result)) {
           rendered = clip(receipt.fullText);
           if (receipt.isError) isError = true;
         }

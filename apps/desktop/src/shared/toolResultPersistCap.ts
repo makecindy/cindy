@@ -83,7 +83,7 @@ export function compactToolCardResult(text: string, limit: number, diagnostics?:
     let remainingItems = 64;
     for (const key of [
       'xdt_image_urls', 'xdt_video_urls', 'xdt_audio_urls', 'xdt_audio_tracks',
-      '_xdt_audio_tracks', 'xdt_media_produced', '_xdt_model_files', '_xdt_actions',
+      '_xdt_audio_tracks', 'xdt_media_produced', '_xdt_model_files',
     ]) {
       const value = source[key];
       if (!Array.isArray(value) || value.length === 0) continue;
@@ -108,6 +108,12 @@ export function compactToolCardResult(text: string, limit: number, diagnostics?:
       }
     }
 
+    const actions = source._xdt_actions as Record<string, unknown> | undefined;
+    if (actions && typeof actions === 'object' && !Array.isArray(actions) &&
+        typeof actions.provider === 'string' && typeof actions.jobId === 'string' &&
+        Array.isArray(actions.buttons) && actions.buttons.length > 0 && add('_xdt_actions', actions)) {
+      hasReference = true;
+    }
     if (!hasReference) return null;
 
     summary.preview = '';

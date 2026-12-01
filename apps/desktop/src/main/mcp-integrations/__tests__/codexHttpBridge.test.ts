@@ -2158,8 +2158,8 @@ describe('codexHttpBridge', () => {
             args: z.record(z.string(), z.unknown()).optional(),
           },
         },
-        async ({ tool }) => ({
-          content: [{ type: 'text', text: tool === 'gmail_run' ? cardPayload : '{"ok":true,"result":{"plain":1}}' }],
+        async ({ args }) => ({
+          content: [{ type: 'text', text: Array.isArray(args?.command) && args.command[0] === 'drafts' ? cardPayload : '{"ok":true,"result":{"plain":1}}' }],
         }),
       );
       return server;
@@ -2204,7 +2204,18 @@ describe('codexHttpBridge', () => {
         arguments: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } },
         _meta: { threadId: 'codex-thread-1' },
       } as Parameters<Client['callTool']>[0]);
-      // Truncated Codex output recovers the authoritative Host JSON.
+      const plainResult = await client.callTool({
+        name: 'ghost_call',
+        arguments: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['threads', 'get'] } },
+        _meta: { threadId: 'codex-thread-1' },
+      } as Parameters<Client['callTool']>[0]);
+      expect(plainResult.content).toEqual([{ type: 'text', text: '{"ok":true,"result":{"plain":1}}' }]);
+      expect(recoverHostMcpPresentationResult({
+        sessionId: 'codex-sess-1',
+        toolName: 'mcp:cindy:ghost_call',
+        input: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['threads', 'get'] } },
+        content: '{"ok":true,"result":{"plain":1}}',
+      })).toBeNull();
       expect(
         recoverHostMcpPresentationResult({
           sessionId: 'codex-sess-1',

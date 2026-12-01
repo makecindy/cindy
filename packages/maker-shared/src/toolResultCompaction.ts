@@ -120,7 +120,7 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
       Array.isArray(root._xdt_audio_tracks) ||
       Array.isArray(root.xdt_media_produced) ||
       Array.isArray(root._xdt_model_files) ||
-      Array.isArray(root._xdt_actions))
+      Array.isArray(object(root._xdt_actions).buttons))
   ) {
     return sanitizeToolResultDiagnostics(root.diagnostics) ?? sanitizeToolResultDiagnostics({ ok: root.ok });
   }

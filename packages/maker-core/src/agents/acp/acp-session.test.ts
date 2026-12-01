@@ -3025,7 +3025,7 @@ describe('AcpAgent (the acp engine)', () => {
 
     expect(preservesHostPresentationTokens(agyTruncatedPreview, mailReceipt)).toBe(false);
     expect(shouldUseHostMcpReceipt(agyTruncatedPreview, { fullText: mailReceipt, isError: false })).toBe(true);
-    expect(shouldUseHostMcpReceipt(agyTruncatedPreview, { fullText: mailReceipt, isError: false }, true)).toBe(false);
+    expect(shouldUseHostMcpReceipt(agyTruncatedPreview, { fullText: mailReceipt, isError: false }, 'interrupted')).toBe(false);
 
     // Local ACP translator recovers truncated non-empty MCP output.
     const localBucket = createMcpToolResultBucket();
@@ -3040,6 +3040,18 @@ describe('AcpAgent (the acp engine)', () => {
       blockIdPrefix: 'acp-trunc',
       mcpServerNames: ['cindy'],
       takeMcpToolResult: (q) => localBucket.take(q),
+    });
+    localTranslator.handleUpdate({
+      sessionUpdate: 'tool_call', toolCallId: 'local-other', name: 'mcp__cindy__ghost_call',
+      rawInput: { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['threads', 'get'] } },
+    });
+    const otherText = '{"ok":true,"result":{"threadId":"t-123"}}';
+    const localOther = localTranslator.handleUpdate({
+      sessionUpdate: 'tool_call_update', toolCallId: 'local-other', status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: otherText } }],
+    });
+    expect(localOther.find((event) => event.type === 'tool_result_full')?.data).toEqual({
+      toolUseId: 'local-other', fullText: otherText, isError: false,
     });
     const localEvents = [
       ...localTranslator.handleUpdate({
@@ -3059,6 +3071,20 @@ describe('AcpAgent (the acp engine)', () => {
       toolUseId: 'call-mail-1',
       fullText: mailReceipt,
       isError: false,
+    });
+    expect(localBucket.size()).toBe(0);
+
+    const localInput = { ghost_id: 'google-gmail', tool: 'gmail_run', args: { command: ['drafts', 'reply'] } };
+    localBucket.record({ serverName: 'cindy', toolName: 'ghost_call', input: localInput, fullText: mailReceipt, isError: false });
+    localTranslator.handleUpdate({
+      sessionUpdate: 'tool_call', toolCallId: 'local-failed', name: 'mcp__cindy__ghost_call', rawInput: localInput,
+    });
+    const localFailed = localTranslator.handleUpdate({
+      sessionUpdate: 'tool_call_update', toolCallId: 'local-failed', status: 'failed',
+      content: [{ type: 'content', content: { type: 'text', text: 'Transport closed while reading result.' } }],
+    });
+    expect(localFailed.find((event) => event.type === 'tool_result_full')?.data).toEqual({
+      toolUseId: 'local-failed', fullText: 'Transport closed while reading result.', isError: true,
     });
     expect(localBucket.size()).toBe(0);
 
@@ -3160,9 +3186,11 @@ describe('AcpAgent (the acp engine)', () => {
     expect(remoteBucket.size()).toBe(0);
 
     // Oversized Host receipt exceeding maxTextChars compacts into valid JSON keeping all presentation tokens.
+    const actions = { provider: 'mivo', jobId: 'image-job', buttons: [{ customId: 'upscale', label: 'Upscale' }] };
+    expect(preservesHostPresentationTokens('{}', JSON.stringify({ _xdt_actions: actions }))).toBe(false);
     const hugeReceipt = JSON.stringify({
       ok: true,
-      result: { bodyHtml: 'x'.repeat(ACP_MCP_RECEIPT_MAX_TEXT_CHARS + 5000) },
+      result: { bodyHtml: 'x'.repeat(ACP_MCP_RECEIPT_MAX_TEXT_CHARS + 5000), _xdt_actions: actions },
       xdt_card_id: 'huge-card-1',
       xdt_card_turn_end: true,
       xdt_media_produced: ['cindy-media://blobs/' + 'b'.repeat(64) + '.png'],
@@ -3175,6 +3203,7 @@ describe('AcpAgent (the acp engine)', () => {
       xdt_card_id: 'huge-card-1',
       xdt_card_turn_end: true,
       xdt_media_produced: ['cindy-media://blobs/' + 'b'.repeat(64) + '.png'],
+      _xdt_actions: actions,
     });
   });
 });
