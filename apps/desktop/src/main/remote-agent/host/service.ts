@@ -343,47 +343,7 @@ export function installRemoteAgentHost(options: {
   const reservedDirectRoutes = new Set<string>();
   let standbyPreparations = 0;
   const standbyInFlightByExecutor = new Map<string, number>();
-  const DIRECT_EXECUTOR_COOLDOWN_MS = 30_000;
-  const DIRECT_EXECUTOR_COOLDOWN_MAX_ENTRIES = 256;
   const DIRECT_ALLOCATION_MAX_ATTEMPTS = 3;
-  const directExecutorCooldowns = new Map<string, number>();
-  lifetime.signal.addEventListener('abort', () => directExecutorCooldowns.clear(), { once: true });
-  const directExecutorCooldownKey = (groupProviderId: string, executorDeviceId: string) =>
-    JSON.stringify([providerShareOwnerKey(), groupProviderId, executorDeviceId]);
-  const pruneDirectExecutorCooldowns = (now: number) => {
-    for (const [key, until] of directExecutorCooldowns) {
-      if (until <= now) directExecutorCooldowns.delete(key);
-    }
-  };
-  const markDirectExecutorCooldown = (groupProviderId: string, executorDeviceId: string) => {
-    const now = Date.now();
-    pruneDirectExecutorCooldowns(now);
-    const key = directExecutorCooldownKey(groupProviderId, executorDeviceId);
-    directExecutorCooldowns.delete(key);
-    while (directExecutorCooldowns.size >= DIRECT_EXECUTOR_COOLDOWN_MAX_ENTRIES) {
-      const oldest = directExecutorCooldowns.keys().next().value;
-      if (oldest === undefined) break;
-      directExecutorCooldowns.delete(oldest);
-    }
-    directExecutorCooldowns.set(key, now + DIRECT_EXECUTOR_COOLDOWN_MS);
-  };
-  const clearDirectExecutorCooldown = (groupProviderId: string, executorDeviceId: string) => {
-    directExecutorCooldowns.delete(directExecutorCooldownKey(groupProviderId, executorDeviceId));
-  };
-  const cooledDirectMemberKeys = (
-    groupProviderId: string,
-    members: ReadonlyArray<{ kind: string; key: string; agentDeviceId?: string | null }>,
-  ) => {
-    const now = Date.now();
-    pruneDirectExecutorCooldowns(now);
-    const cooled = new Set<string>();
-    for (const member of members) {
-      if (member.kind !== 'device' || !member.agentDeviceId) continue;
-      const until = directExecutorCooldowns.get(directExecutorCooldownKey(groupProviderId, member.agentDeviceId));
-      if (until !== undefined && until > now) cooled.add(member.key);
-    }
-    return cooled;
-  };
   const directTaskContext = (controller: string, sessionId: string) => {
     lifetime.signal.throwIfAborted();
     const peer = parseProviderSharePeer(controller);
@@ -1498,7 +1458,7 @@ export function installRemoteAgentHost(options: {
             return null;
           }
         }
-        const canFallbackExecutor = !location && !retained && !preferred && !!group;
+        const canFallbackExecutor = !location && !retained && !preferred && !!group && group.autoSwitch !== false;
         const baseExclude = request.op === 'standby-prepare'
           ? new Set(group!.members.filter(member =>
               member.kind !== 'device' || member.agentDeviceId === request.excludeExecutorDeviceId
@@ -1508,12 +1468,15 @@ export function installRemoteAgentHost(options: {
               || member.agentDeviceId !== preferred).map((member) => member.key))
             : new Set<string>();
         const attemptedFailedDevices = new Set<string>();
-        const failedMemberKeys = () => group
-          ? group.members
-            .filter((member) => member.kind === 'device' && !!member.agentDeviceId
-              && attemptedFailedDevices.has(member.agentDeviceId))
-            .map((member) => member.key)
-          : [];
+        const failedMemberKeys = () => {
+          const currentGroup = readProviderGroup(access.providerId) ?? group;
+          return currentGroup
+            ? currentGroup.members
+              .filter((member) => member.kind === 'device' && !!member.agentDeviceId
+                && attemptedFailedDevices.has(member.agentDeviceId))
+              .map((member) => member.key)
+            : [];
+        };
         const maxAttempts = canFallbackExecutor ? DIRECT_ALLOCATION_MAX_ATTEMPTS : 1;
         const planSelected = async () => {
           if (location) {
@@ -1524,20 +1487,9 @@ export function installRemoteAgentHost(options: {
             return { agentDeviceId: old.executorDeviceId, providerId: old.providerId,
               memberKey: old.memberKey, sameAccount: true as const };
           }
-          const cooled = canFallbackExecutor ? cooledDirectMemberKeys(access.providerId, group!.members) : new Set<string>();
-          const failedMembers = failedMemberKeys();
-          const exclude = new Set([...baseExclude, ...failedMembers, ...cooled]);
-          const planned = await groupRelay.plan({ kind: request.agentKind, model: request.model,
-            direct: true, providerId: access.providerId, exclude, reserve: !preparing });
-          const hasSelectedMember = Boolean(planned && 'sameAccount' in planned && planned.sameAccount);
-          if (hasSelectedMember || !canFallbackExecutor || cooled.size === 0) return planned;
-          if (planned && 'load' in planned) planned.load?.release();
-          // Real `groupRelay.plan()` returns `{ kind: 'unavailable' }` (not `null`)
-          // when every remaining member is excluded. Retry once without the cooldown
-          // exclusion so a single-executor group can recover instead of blackholing.
-          const fallbackExclude = new Set([...baseExclude, ...failedMembers]);
+          const exclude = new Set([...baseExclude, ...failedMemberKeys()]);
           return groupRelay.plan({ kind: request.agentKind, model: request.model,
-            direct: true, providerId: access.providerId, exclude: fallbackExclude, reserve: !preparing });
+            direct: true, providerId: access.providerId, exclude, reserve: !preparing });
         };
         for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         const selected = await planSelected();
@@ -1574,7 +1526,8 @@ export function installRemoteAgentHost(options: {
             | 'journal-register' | 'fast-policy' | 'bind-fast-policy' | 'delegate-grant'
             | 'journal-commit' | 'finalize';
           hadPreviousReceipt: boolean;
-        } = { step: 'caps', hadPreviousReceipt: false };
+          rollbackRateLimited: boolean;
+        } = { step: 'caps', hadPreviousReceipt: false, rollbackRateLimited: false };
         try {
           const assertCurrent = (generation = location?.generation) => {
             const current = directTaskContext(controller, request.sessionId);
@@ -1726,7 +1679,6 @@ export function installRemoteAgentHost(options: {
             if (previousReceipt) await retireDirectReceiptRoutes([previousReceipt]);
             assertCurrent(preparing ? undefined : receiptRoute.generation);
             assertCommittedDirectRoute(receiptRoute);
-            clearDirectExecutorCooldown(access.providerId, selected.agentDeviceId);
             return { deviceId: selected.agentDeviceId, generation: granted.generation,
               ...(granted.linkedShareAgentNet ? { linkedShareExecutor: true as const } : {}),
               ...(standbyCurrent ? { standby: true as const } : {}),
@@ -1769,6 +1721,10 @@ export function installRemoteAgentHost(options: {
                 model: request.model, sessionId: request.sessionId, generation: granted.generation }]),
               revokeUnusedDirectPair(receiptRoute),
             ]);
+            if (revoked.some((result) => result.status === 'rejected'
+              && sharedTaskFailureReason(result.reason) === 'rate')) {
+              allocationProgress.rollbackRateLimited = true;
+            }
             if (revoked.every((result) => result.status === 'fulfilled')) {
               if (memberGrantAttempted && previousReceipt && previousDirectRouteAllowed(previousReceipt)) {
                 // g2 could have missed M entirely. Keep the provisional marker
@@ -1807,7 +1763,7 @@ export function installRemoteAgentHost(options: {
             error: String(error),
           });
           const isExecutorFailure = (() => {
-            if (allocationProgress.hadPreviousReceipt) return false;
+            if (allocationProgress.hadPreviousReceipt || allocationProgress.rollbackRateLimited) return false;
             if (allocationProgress.step !== 'caps'
               && allocationProgress.step !== 'bind-fast-policy'
               && allocationProgress.step !== 'delegate-grant') {
@@ -1832,8 +1788,8 @@ export function installRemoteAgentHost(options: {
             }
             return true;
           })();
-          if (canFallbackExecutor && isExecutorFailure) {
-            markDirectExecutorCooldown(access.providerId, selected.agentDeviceId);
+          if (canFallbackExecutor && isExecutorFailure
+            && readProviderGroup(access.providerId)?.autoSwitch !== false) {
             attemptedFailedDevices.add(selected.agentDeviceId);
             if (attempt < maxAttempts) continue;
           }
