@@ -852,6 +852,10 @@ describe('BotGroupChatView', () => {
   // Unit, reviewed desktop creation design: outlet plus actual header and Radix menu.
   // Unlike private-chat creation above, even a delayed first cloud snapshot should
   // open only the menu. Replaying the history entry must not open it or write links.
+  // PR #14061 / DESIGN §4: the real group invitation's selected paint uses
+  // Radix data-state. The old auto-open test checked contents only, missing the
+  // outer Tooltip overwriting that signal. Minimum: one new server group;
+  // tier: unit/jsdom, with actual paint measured in the group-mask UI fixture.
   it('opens the header invite menu on the first created-group entry until dismissed', async () => {
     const initial = { openGroupInviteMenu: { groupId: 'g1', owner: mocks.ownerGeneration } };
     const pending = Promise.withResolvers<{ ok: true; group: BotGroupDetail }>();
@@ -865,6 +869,7 @@ describe('BotGroupChatView', () => {
     const group = detail({ serverBacked: true, canInvite: true });
     pending.resolve({ ok: true, group });
     const menu = await screen.findByRole('menu');
+    expect(screen.getByTestId('chat-group-invite').getAttribute('data-state')).toBe('open');
     expect(within(menu).getByRole('menuitem', { name: /inviteFriendsItem/ })).toBeTruthy();
     expect(within(menu).getByRole('menuitem', { name: /inviteBotsItem/ })).toBeTruthy();
     expect(mocks.navigate).toHaveBeenCalledWith('/bots/groups/g1', {
@@ -874,6 +879,7 @@ describe('BotGroupChatView', () => {
 
     await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+    expect(screen.getByTestId('chat-group-invite').getAttribute('data-state')).toBe('closed');
     mocks.groupId = 'g2';
     mocks.navigationType = 'POP';
     mocks.locationState = null;
@@ -1924,13 +1930,15 @@ describe('BotGroupChatView', () => {
     // The line under the name reads the group's size, not every member; the names stay in the tooltip.
     expect(within(header).getByTestId('bot-group-header-summary').textContent).toBe('bots.groupChat.memberCount:2');
     expect(header.querySelector('button[title]')?.getAttribute('title')).toBe('咪咪bots.groupChat.memberSeparator小满');
-    fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.settings.open' }));
+    fireEvent.click(within(header).getByRole('button', { name: 'bots.groupChat.settings.open' }));
     expect(mocks.navigate).toHaveBeenCalledWith('/bots/groups/g1?groupSettings=1');
   });
 
-  // Unit regression for the Windows feedback: the existing header test covers the macOS
-  // tooltip. Any nonempty roster reproduces the native title; 175 members match the report.
-  it('keeps the Windows group title clickable without exposing the roster as a native tooltip', async () => {
+  // Unit/jsdom, Windows feedback on #14061: the real group view must keep its title
+  // clickable and place its settings button outside the drag header. The macOS
+  // test only checks the original slot. A single loaded group reproduces placement;
+  // the long roster also retains the existing native-tooltip coverage.
+  it('keeps the Windows group title clickable and places group actions in the chat body', async () => {
     Object.defineProperty(window.electronAPI, 'platform', { configurable: true, value: 'win32' });
     const [member] = detail().members;
     const members = Array.from({ length: 175 }, (_, index) => ({
@@ -1945,6 +1953,12 @@ describe('BotGroupChatView', () => {
     const title = await within(header).findByRole('button', { name: /周末出游/ });
     expect(title.getAttribute('title')).toBeNull();
     expect(within(header).getByTestId('bot-group-header-summary').textContent).toBe('bots.groupChat.memberCount:175');
+    const settings = await screen.findByRole('button', { name: 'bots.groupChat.settings.open' });
+    expect(header.contains(settings)).toBe(false);
+    expect(settings.closest('main')?.contains(screen.getByTestId('bot-group-timeline'))).toBe(true);
+    fireEvent.click(settings);
+    expect(mocks.navigate).toHaveBeenCalledWith('/bots/groups/g1?groupSettings=1');
+    mocks.navigate.mockClear();
     fireEvent.click(title);
     expect(mocks.navigate).toHaveBeenCalledWith('/bots/groups/g1?groupSettings=1');
   });
