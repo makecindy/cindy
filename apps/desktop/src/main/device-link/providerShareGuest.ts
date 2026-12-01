@@ -21,7 +21,7 @@ import {
   type ProviderShareRequestState,
 } from '@cindy/device-link';
 
-import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { activeOwnerScopeKey, getDataOwnerLifetime, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import type { ProviderShareFavoriteRecovery, ProviderShareReceivedSnapshot, ProviderShareRegionBudget } from '../../shared/providerShare.js';
 import { getActiveAuthRealm, getAuthState } from '../authManager.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
@@ -92,7 +92,7 @@ interface PendingRequest {
 }
 
 interface Runtime {
-  ownerGeneration: string;
+  ownerLifetime: number;
   continuity: ProviderShareListContinuity;
   stopAuthority?: () => void;
   shareAuthorities: Map<string, string>;
@@ -178,7 +178,7 @@ function viewAnchorBudget(anchor: ViewAnchor): ProviderShareRegionBudget {
 
 function current(rt: Runtime): boolean {
   return runtime === rt && !rt.stopped && getAuthState().isAuthenticated && !isAppSessionBoundaryPending()
-    && providerShareOwnerKey() === rt.scope && activeOwnerScopeKey() === rt.ownerGeneration;
+    && providerShareOwnerKey() === rt.scope && getDataOwnerLifetime() === rt.ownerLifetime;
 }
 
 /** A definitive refusal ends this account/device's retained local directory. */
@@ -489,7 +489,7 @@ export function startProviderShareGuest(events: ProviderShareGuestEvents, option
   stopProviderShareGuest();
   const scope = providerShareOwnerKey();
   const rt: Runtime = {
-    ownerGeneration: activeOwnerScopeKey(),
+    ownerLifetime: getDataOwnerLifetime(),
     continuity: new ProviderShareListContinuity(() => { if (current(rt)) void emitChanged(rt); }),
     retained: new Set(),
     blockedShareIds: new Set(),
@@ -521,6 +521,11 @@ export function startProviderShareGuest(events: ProviderShareGuestEvents, option
         .filter(([, source]) => event.unavailableSources?.has(source)).map(([id]) => id)]);
       if (event.receivedList) {
         const snapshot = event.receivedList, next = new Map(snapshot.shares.map(share => [share.shareId, share]));
+        if (snapshot.confirmedAt) rt.continuity.confirm(rt.received.filter(share => {
+          const after = next.get(share.shareId);
+          return rt.shareAuthorities.get(share.shareId) === snapshot.sourceKey && after?.status === 'active'
+            && after.memberId === share.memberId && after.providerId === share.providerId && after.hostDeviceId === share.hostDeviceId;
+        }).map(share => share.shareId), snapshot.confirmedAt);
         for (const share of rt.received) if (snapshot.previousShareIds.has(share.shareId)
           || next.has(share.shareId) || rt.shareAuthorities.get(share.shareId) === snapshot.sourceKey) {
           const after = next.get(share.shareId), source = rt.shareAuthorities.get(share.shareId);
@@ -573,11 +578,13 @@ export function refreshReceivedShares(reason: string): Promise<void> {
         const requestedAt = Date.now();
         const requestedMono = performance.now();
         const requestedRegion = getActiveAuthRealm();
+        const requestedGeneration = activeOwnerScopeKey();
         try {
           const received = await providerShareApi.listReceived();
           // A late success belongs to the previous account/region and cannot install
           // a fresh display window. The readiness timestamp keeps its old meaning.
           if (!current(rt) || getActiveAuthRealm() !== requestedRegion) return;
+          if (activeOwnerScopeKey() !== requestedGeneration) continue;
           if (rt.received !== before || received.authorityCurrent?.() === false) continue;
           rt.authorityIncomplete = received.authorityIncomplete === true;
           rt.continuity.update(received, requestedAt, requestedMono);
@@ -629,6 +636,7 @@ export function refreshReceivedShares(reason: string): Promise<void> {
           const changed = emitChanged(rt);
           if (changed) await changed;
         } catch (error) {
+          if (activeOwnerScopeKey() !== requestedGeneration) continue;
           if (current(rt) && rt.received !== before) continue;
           if (current(rt)) {
             const wasConfirmed = rt.listConfirmed;

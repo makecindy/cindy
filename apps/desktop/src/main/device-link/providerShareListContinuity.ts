@@ -1,16 +1,17 @@
 import { PROVIDER_SHARE_AUTHORITY_GRACE_MS, type ProviderShareListing, type ProviderShareOwned, type ProviderShareReceived } from '@cindy/device-link';
 import { createLogger } from '../logger.js';
 
+interface ConfirmedAt { wall: number; mono: number; }
 interface AuthorityObservation {
   received: boolean;
   incomplete: boolean;
   unavailableAll?: true;
   retainedShareIds?: ReadonlySet<string>;
-  receivedList?: { sourceKey: string; previousShareIds: ReadonlySet<string>; shares: readonly ProviderShareReceived[] };
+  receivedList?: { sourceKey: string; previousShareIds: ReadonlySet<string>; shares: readonly ProviderShareReceived[]; confirmedAt?: ConfirmedAt };
   shareIds: ReadonlySet<string>;
   unavailableSources?: ReadonlySet<string>;
   isCurrent(): boolean;
-  owned?: { sourceKey: string; previousShareIds: ReadonlySet<string>; shares: readonly ProviderShareOwned[] };
+  owned?: { sourceKey: string; previousShareIds: ReadonlySet<string>; shares: readonly ProviderShareOwned[]; confirmedAt?: ConfirmedAt };
 }
 const authorityListeners = new Set<(event: AuthorityObservation) => void>();
 const log = createLogger('provider-share:authority');
@@ -49,10 +50,32 @@ export class ProviderShareListContinuity {
   constructor(private readonly expired: () => void) {}
 
   update(list: ProviderShareListing<unknown>, wall: number, mono: number): void {
-    this.stop();
     this.budgets = new Map(list.shareBudgets?.map(item => [item.shareId, Math.min(PROVIDER_SHARE_AUTHORITY_GRACE_MS, item.remainingMs)]));
     this.wall = wall;
     this.mono = mono;
+    this.schedule();
+  }
+
+  /** A completed source renews only its own verified rows, before other sources
+   * finish. Rebase every other budget without adding any time to it. */
+  confirm(shareIds: readonly string[], confirmedAt: ConfirmedAt): void {
+    if (!shareIds.length) return;
+    const elapsed = this.elapsed(), wall = Date.now(), mono = performance.now();
+    this.budgets = new Map([...this.budgets].map(([id, budget]) => [id, Math.max(0, budget - elapsed)]));
+    this.wall = wall;
+    this.mono = mono;
+    const remaining = Math.max(0, PROVIDER_SHARE_AUTHORITY_GRACE_MS
+      - Math.max(0, wall - confirmedAt.wall, mono - confirmedAt.mono));
+    for (const id of shareIds) this.budgets.set(id, remaining);
+    this.schedule();
+    // A wall-clock jump or delayed event loop may have exhausted another
+    // source before its old timer ran. Replacing that timer must deliver the
+    // withdrawal now, even though only positive budgets have a next deadline.
+    if (this.unavailable().size) this.expired();
+  }
+
+  private schedule(): void {
+    this.stop();
     const nextExpiry = this.nextExpiry();
     if (nextExpiry !== undefined) {
       const expire = () => {

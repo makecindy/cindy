@@ -15,6 +15,7 @@ import {
 const state = vi.hoisted(() => ({
   authenticated: true,
   scope: 'cloud:owner:1',
+  projection: 0,
   settingsReads: vi.fn(),
   remoteControl: true,
   revokedControllers: [] as string[],
@@ -46,7 +47,8 @@ vi.mock('../agentNetLinkedShares.js', () => ({
 }));
 let tempRoot = '';
 vi.mock('../../appSessionState.js', () => ({
-  activeOwnerScopeKey: () => state.scope,
+  activeOwnerScopeKey: () => state.scope + ':' + state.projection,
+  getDataOwnerLifetime: () => 0,
   isAppSessionBoundaryPending: () => state.boundaryPending,
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: state.scope, ownerGeneration: 1 }),
   ownerScopedUserDataPath: (...parts: string[]) => path.join(tempRoot, state.scope.replace(/[^a-zA-Z0-9_-]/g, '_'), ...parts),
@@ -178,6 +180,7 @@ beforeEach(() => {
   tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-provider-share-runtime-'));
   state.authenticated = true;
   state.scope = 'cloud:owner:1';
+  state.projection = 0;
   state.remoteControl = true;
   state.revokedControllers = [];
   state.allowed = new Set(['anthropic']);
@@ -1374,6 +1377,64 @@ describe('provider share guest routing', () => {
     shareId: 'share-1', memberId: 'm1', providerId: 'anthropic', providerLabel: 'Anthropic', hostDeviceId: 'owner-mac',
     deviceName: "Magi's Mac Mini", owner: { displayName: 'Magi', avatarUrl: null, region: 'global' }, status,
     hostOnline: true, hostCapable: true,
+  });
+
+  // Codex P1 / unit: a same-owner projection repair bumps request generation
+  // without restarting Device Link. Existing account-switch tests do not cover
+  // this boundary; retain selection after release, then apply a fresh real pause.
+  it.each(['success', 'denial'])('keeps guest routing after projection repair, discards a late %s and still applies a fresh pause', async outcome => {
+    state.received = [received('active')];
+    startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    await refreshReceivedShares('before-repair');
+    const pending = Promise.withResolvers<ProviderShareReceived[]>();
+    const list = vi.spyOn(providerShareApi, 'listReceived').mockImplementationOnce(() => pending.promise);
+    const oldRead = refreshReceivedShares('old-projection');
+    try {
+      state.boundaryPending = true;
+      expect(findReceivedShare('share-1')).toBeNull();
+      state.projection++;
+      state.boundaryPending = false;
+      expect(findReceivedShare('share-1')?.status).toBe('active');
+      if (outcome === 'denial') pending.reject({ status: 403 });
+      else pending.resolve([received('paused')]);
+      await oldRead;
+      expect(findReceivedShare('share-1')?.status).toBe('active');
+      state.received = [received('paused')];
+      await refreshReceivedShares('real-pause');
+      expect(() => resolveRemoteAgentTarget('share:share-1')).toThrow(/REMOTE_AGENT_SHARE_PAUSED/);
+    } finally {
+      pending.resolve([]);
+      await oldRead;
+      list.mockRestore();
+    }
+  });
+
+  // Greptile P1 symmetric guest path / unit: the real source observation renews
+  // one received share before the aggregate settles. The other source's budget
+  // must still expire; previous guest tests checked only final list responses.
+  // The directory event must arrive even when its old expiry callback is late.
+  it.each([false, true])('publishes expiry of a guest source while another renews (old timer delayed: %s)', async delayed => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    const rows = [received('active'), { ...received('active'), shareId: 'other-share', memberId: 'other-member' }];
+    const list = vi.spyOn(providerShareApi, 'listReceived').mockImplementation(async () => Object.assign([...rows], {
+      shareBudgets: rows.map(row => ({ shareId: row.shareId, remainingMs: 5_000 })),
+      authoritySource: (id: string) => id,
+    }));
+    const changed = vi.fn();
+    try {
+      startProviderShareGuest({ changed, settled: vi.fn() });
+      await refreshReceivedShares('near-deadline');
+      changed.mockClear();
+      if (delayed) vi.setSystemTime(Date.now() + 5_001);
+      publishProviderShareAuthorityObservation({ received: true, incomplete: false, shareIds: new Set(), isCurrent: () => true,
+        receivedList: { sourceKey: 'share-1', previousShareIds: new Set(['share-1']), shares: [rows[0]],
+          confirmedAt: { wall: Date.now(), mono: performance.now() } } });
+      if (!delayed) await vi.advanceTimersByTimeAsync(5_001);
+      expect(findReceivedShare('share-1')).not.toBeNull();
+      expect(findReceivedShare('other-share')).toBeNull();
+      expect(getReceivedSharesSnapshot().unavailableShareIds).toEqual(['other-share']);
+      await vi.waitFor(() => expect(changed).toHaveBeenLastCalledWith([rows[0]], true));
+    } finally { stopProviderShareGuest(); list.mockRestore(); vi.useRealTimers(); }
   });
 
   // Unit: successful leave is authoritative even if its follow-up list fails.

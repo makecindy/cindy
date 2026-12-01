@@ -18,7 +18,7 @@ import {
   type ProviderShareRequestItem,
 } from '@cindy/device-link';
 
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { activeOwnerScopeKey, getDataOwnerLifetime, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getAuthState, getDeviceId } from '../authManager.js';
 import { createLogger } from '../logger.js';
 import { isPluginEngineOfferedToGuests } from '../maker-host/pluginEngineRemoteUse.js';
@@ -100,7 +100,7 @@ interface RemoteLinkWatch {
 }
 
 interface Runtime {
-  ownerGeneration: string;
+  ownerLifetime: number;
   events: ProviderShareHostEvents;
   scope: string | null;
   shares: ProviderShareOwned[];
@@ -226,7 +226,7 @@ function restoreRemoteLinkState(scope: string | null): RetainedRemoteLinkState {
 
 function current(rt: Runtime): boolean {
   return runtime === rt && !rt.stopped && getAuthState().isAuthenticated && !isAppSessionBoundaryPending()
-    && providerShareOwnerKey() === rt.scope && activeOwnerScopeKey() === rt.ownerGeneration;
+    && providerShareOwnerKey() === rt.scope && getDataOwnerLifetime() === rt.ownerLifetime;
 }
 
 /** 某个成员的全部设备(本地 peer key 里带设备 id，同一成员可能从多台电脑连进来)。 */
@@ -391,15 +391,17 @@ export function startProviderShareHost(events: ProviderShareHostEvents, options:
     });
   }
   const rt: Runtime = {
-    ownerGeneration: activeOwnerScopeKey(),
+    ownerLifetime: getDataOwnerLifetime(),
     events,
     scope,
     shares: [],
     unavailable: new Set(),
     continuity: new ProviderShareListContinuity(() => {
       if (current(rt)) {
+        const expired = rt.continuity.unavailable();
+        if (![...expired].some(id => !rt.unavailable.has(id))) return;
         log.warn('provider share authority grace expired', { retainedSnapshot: false });
-        withdrawUnavailable(rt, new Set([...rt.unavailable, ...rt.continuity.unavailable()]));
+        withdrawUnavailable(rt, new Set([...rt.unavailable, ...expired]));
       }
     }),
     fetchedAt: 0,
@@ -438,6 +440,11 @@ export function startProviderShareHost(events: ProviderShareHostEvents, options:
       let reduced = false;
       if (event.owned) {
         const next = new Map(event.owned.shares.map(share => [share.shareId, share]));
+        if (event.owned.confirmedAt) rt.continuity.confirm(rt.shares.filter(share => {
+          const after = next.get(share.shareId), source = rt.shareAuthorities.get(share.shareId);
+          return source === event.owned!.sourceKey && after?.providerId === share.providerId
+            && after.hostDeviceId === share.hostDeviceId;
+        }).map(share => share.shareId), event.owned.confirmedAt);
         for (const share of rt.shares) if (event.owned.previousShareIds.has(share.shareId)
           || next.has(share.shareId) || rt.shareAuthorities.get(share.shareId) === event.owned.sourceKey) {
           const source = rt.shareAuthorities.get(share.shareId);
@@ -485,7 +492,7 @@ export function stopProviderShareHost(): void {
 export function refreshProviderShareHost(reason: string): Promise<void> {
   const rt = runtime;
   if (!rt) return Promise.resolve();
-  if (activeOwnerScopeKey() !== rt.ownerGeneration) {
+  if (getDataOwnerLifetime() !== rt.ownerLifetime) {
     rt.complete = false;
     withdrawUnavailable(rt, new Set(rt.shares.map(share => share.shareId)));
     return Promise.resolve();
@@ -496,11 +503,13 @@ export function refreshProviderShareHost(reason: string): Promise<void> {
     while (current(rt)) {
       let before = rt.shares;
       const requestedBlockingRevision = rt.blockingRevision;
+      const requestedGeneration = activeOwnerScopeKey();
       let observedBlockingRevision = requestedBlockingRevision;
       const requestedWall = Date.now(), requestedMono = performance.now();
       try {
         const shares = await providerShareApi.listOwned();
         if (!current(rt)) return;
+        if (activeOwnerScopeKey() !== requestedGeneration) continue;
         if (rt.shares !== before || shares.authorityCurrent?.() === false
           || rt.blockingRevision !== requestedBlockingRevision && !shares.authorityCurrent) continue;
         rt.continuity.update(shares, requestedWall, requestedMono);
@@ -542,6 +551,7 @@ export function refreshProviderShareHost(reason: string): Promise<void> {
         observedBlockingRevision = preparedBlockingRevision;
         await rt.events.prepareSnapshot?.(next);
         if (!current(rt)) return;
+        if (activeOwnerScopeKey() !== requestedGeneration) continue;
         if (rt.shares !== before || rt.blockingRevision !== preparedBlockingRevision || shares.authorityCurrent?.() === false) continue;
         for (const id of rt.continuity.unavailable()) unavailable.add(id);
         withdrawUnavailable(rt, unavailable);
@@ -572,6 +582,7 @@ export function refreshProviderShareHost(reason: string): Promise<void> {
           rt.events.reconcile(new Map(rt.shares.map((share) => [share.shareId, new Set(share.members.map((member) => member.memberId))])));
         }
       } catch (error) {
+        if (activeOwnerScopeKey() !== requestedGeneration) continue;
         const ownEvidence = error instanceof ProviderShareListUnavailableError && error.authorityCurrent?.() === true;
         if (current(rt) && (rt.shares !== before || rt.blockingRevision !== observedBlockingRevision && !ownEvidence)) continue;
         if (current(rt)) {

@@ -12,7 +12,7 @@ import { AgentNetSharingClient, AgentNetSharingTransport, buildAgentNetSharingIn
   type AgentNetSharingInvitation, type SharingRequestOptions } from '@cindy/agent-net';
 import { identityFromSeed, signature, verifyCertificate, verifyDelegation, verifySignature, type Identity } from '@cindy/agent-net-relay';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { activeOwnerScopeKey, getDataOwnerLifetime, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { getCurrentUserId, getDeviceId, getAuthState, getActiveAuthRealm } from '../authManager.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
@@ -162,6 +162,10 @@ function retire(state: Session): void {
   for (const connection of state.connections.values()) connection.stop();
   state.clients.clear(); state.leases.clear(); state.connections.clear(); state.sockets.clear();
 }
+function providerAuthorityOwnerKey(): string {
+  return JSON.stringify([getDataOwnerLifetime(), getCurrentUserId(), getActiveAuthRealm(),
+    getClientEndpoint('authApiBaseUrl'), getDeviceId()]);
+}
 function owner(): Session {
   const account = getCurrentUserId(), key = activeOwnerScopeKey(), auth = getClientEndpoint('authApiBaseUrl');
   if (!account || !getAuthState().isAuthenticated || isAppSessionBoundaryPending()) throw new Error('AGENT_NET_OWNER_CHANGED');
@@ -171,7 +175,7 @@ function owner(): Session {
     if (session?.guard !== guard || !getAuthState().isAuthenticated || getCurrentUserId() !== account || activeOwnerScopeKey() !== key
       || isAppSessionBoundaryPending() || getClientEndpoint('authApiBaseUrl') !== auth) throw new Error('AGENT_NET_OWNER_CHANGED');
   };
-  const authorityKey = JSON.stringify([key, auth, getDeviceId()]);
+  const authorityKey = providerAuthorityOwnerKey();
   if (providerAuthority?.key !== authorityKey) providerAuthority = {
     key: authorityKey, lists: new Map(), providerListHealth: new Map(),
   };
@@ -656,7 +660,7 @@ export function agentNetSharingInvitationRoute(input: string, kind: Kind): { rou
  * local vault followed by a transient read cannot revive the refused snapshot. */
 export function invalidateAgentNetProviderListAuthority(received: boolean): void {
   const state = providerAuthority;
-  if (!state || state.key !== JSON.stringify([activeOwnerScopeKey(), getClientEndpoint('authApiBaseUrl'), getDeviceId()])) return;
+  if (!state || state.key !== providerAuthorityOwnerKey()) return;
   const prefix = '/api/device-link/provider-shares' + (received ? '/received' : '');
   const now = { wall: Date.now(), mono: performance.now() };
   for (const [key, health] of state.providerListHealth) if (key.startsWith(prefix + '[') || key.startsWith(prefix + ':')) {
@@ -809,7 +813,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
         retainedShareIds: new Set(previous.map(item => (item as { shareId: string }).shareId)),
       } : {}) });
     if (result.status === 'fulfilled') {
-      const snapshot = { sourceKey: source.key, previousShareIds: new Set([
+      const snapshot = { sourceKey: source.key, confirmedAt: health.confirmed, previousShareIds: new Set([
         ...previous.map(item => (item as { shareId: string }).shareId),
         ...known.filter(route => source.route && listIdentityKey(route) === listIdentityKey(source.route)).map(route => route.resourceId),
       ]) };

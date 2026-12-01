@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import fsp from 'node:fs/promises';
 import { dialog } from 'electron';
 import { createDelegation, generateIdentity, createPrivateNetwork, issueCertificate, signature, verifyRequestProof } from '@cindy/agent-net-relay';
 import { agentNetSharingSubject, delegationPayload, type Delegation } from '@cindy/agent-net-protocol';
@@ -20,9 +21,8 @@ const state = vi.hoisted(() => ({ key: 'owner-a', pending: false, api: null as a
   files: new Map<string, string>(), writes: [] as string[], http: vi.fn(), card: vi.fn(), agentNetEnabled: true, onlyEncrypted: false,
   relayConnected: true,
   sessionRoute: null as null | ((peer: string) => unknown),
-  scopedTarget: vi.fn(),
   diagnostic: vi.fn(),
-  scopedTarget: vi.fn(), selection: 'selected-private', listEndpoint: 'https://auth.example.test', generation: 0,
+  scopedTarget: vi.fn(), selection: 'selected-private', listEndpoint: 'https://auth.example.test', generation: 0, projection: 0,
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: state.diagnostic, warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) }));
 vi.mock('node:fs', () => ({ default: {
@@ -39,7 +39,8 @@ vi.mock('electron', () => ({ BrowserWindow: { fromWebContents: () => ({}) }, dia
   encryptString: (value: string) => Buffer.from('unit-vault:' + value),
   decryptString: (value: Buffer) => value.toString().slice('unit-vault:'.length),
 } }));
-vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => state.key + ':' + state.generation, isAppSessionBoundaryPending: () => state.pending,
+vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => state.key + ':' + state.generation + ':' + state.projection,
+  getDataOwnerLifetime: () => state.generation, isAppSessionBoundaryPending: () => state.pending,
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: state.key, ownerGeneration: 1 }),
   ownerScopedUserDataPath: (file: string) => '/unit-only-vault/' + state.key + '/' + file,
   getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: state.key }) }));
@@ -80,8 +81,17 @@ import { checkProviderShareDelegation, resolveAgentNetProviderShareLink, provide
 import { openScopedAgentNetAppSocket } from '../agentNetRuntime.js';
 import { exportProviderShareRoster } from '../providerShareRosterExport.js';
 import { onProviderShareAuthorityObservation } from '../providerShareListContinuity.js';
+import { createRemoteAgentHost } from '../../remote-agent/host/runHost.js';
+import { remoteAgentLinkError } from '../../remote-agent/controller/runClient.js';
+import { createInboundDispatch } from '../dispatch.js';
+import { createBroadcastTap } from '../broadcastTapCore.js';
+import * as broadcastTap from '../broadcast-tap.js';
+import { MAX_SHARED_TASK_TOPICS } from '../sharedTaskDispatch.js';
+import { TASK_TAG_CHANNEL } from '../../localDb/ipc/taskTagService.js';
+import { RECOVERY_CHECKPOINT_MARKER } from '../../maker-ipc/recoveryCoordinator.js';
+import { canRetrySharedTaskRecovery, sharedTaskFailureReason } from '../../../shared/sharedTaskRecovery.js';
 import { startProviderShareHost, stopProviderShareHost, refreshProviderShareHost, providerShareGuestAccess,
-  providerShareGuestDenial, getProviderShareHostCompleteSnapshot, getProviderShareHostLoadedSnapshot, applyLocalMemberChange, verifyProviderShareMemberGeneration } from '../providerShareHost.js';
+  providerShareGuestDenial, providerShareMemberMatcher, getProviderShareHostCompleteSnapshot, getProviderShareHostLoadedSnapshot, applyLocalMemberChange, verifyProviderShareMemberGeneration } from '../providerShareHost.js';
 /** Account-service identity card shape: a JWT whose iat/exp the client reads for its lifetime. */
 const UNIT_CARD_SIGNATURE = 'unit-limited-identity-card';
 function unitIdentityCard() {
@@ -91,6 +101,7 @@ function unitIdentityCard() {
 }
 beforeEach(() => {
   state.generation++; // Each unit case starts with a fresh account generation.
+  state.projection = 0;
   state.key = 'owner-a'; state.pending = false; state.files.clear(); state.writes = [];
   state.relay = null; state.config = null; state.agentNetEnabled = true; state.onlyEncrypted = false; state.allowLegacy = false;
   state.relayConnected = true;
@@ -286,7 +297,10 @@ it.each(['renew', 'replace'] as const)('records a %s failure and keeps the five-
 
 
 /** Real source/API/Host fixture; only auth, OS and HTTP boundaries are fake. */
-async function authorityHostFixture(options: { prepareSnapshot?(shares: readonly ProviderShareOwned[]): Promise<void> } = {}) {
+async function authorityHostFixture(options: {
+  prepareSnapshot?(shares: readonly ProviderShareOwned[]): Promise<void>;
+  revoked?: Parameters<typeof startProviderShareHost>[0]['revoked'];
+} = {}) {
   state.allowLegacy = true;
   const old = state.api;
   state.api = new AgentNetClient(old.base, old.identity, old.certificate, old.rootPublicKey, undefined, { fetch: state.http });
@@ -302,6 +316,224 @@ async function authorityHostFixture(options: { prepareSnapshot?(shares: readonly
   await refreshProviderShareHost('loaded');
   return { share, second, events, peer: providerShareGuestPeer(share.shareId, member.memberId, 'guest-device') };
 }
+
+/** Platform boundaries for the real dispatch factory. Unrelated channels fail if reached. */
+function authorityDispatch() {
+  const tap = createBroadcastTap({ activeOwnerScopeKey: () => state.key + ':' + state.generation + ':' + state.projection,
+    getActiveDataOwnerPushStamp: () => ({ dataOwnerId: state.key, ownerGeneration: 1 }),
+    isAppSessionBoundaryPending: () => state.pending });
+  const unsupported = (): never => { throw new Error('Unexpected platform operation'); };
+  return createInboundDispatch({
+    app: { getVersion: () => 'unit' },
+    readDeviceLinkSettings: () => ({ remoteControlEnabled: true, remoteDesktopEnabled: false, keepAwake: false,
+      revokedControllers: [], disabledControlDeviceIds: [], lastKnownDeviceNames: {} }),
+    noteControllerAccessAllowed() {}, noteControllerAccessDenied() {}, syncRemoteControlAccessGeneration: () => 0,
+    dispatchLocalInvoke: unsupported, assertRemoteBotInvocationAllowed: unsupported,
+    projectRemoteSessionResult: unsupported, projectRemoteBotPush: unsupported,
+    hasRemoteBotSessionLookup: () => false, setRemoteBotSessionLookup() {},
+    captureSharedTaskPeer: () => null, captureSharedTaskPush: () => null, assertSharedTaskInvoke: unsupported,
+    sharedTaskMetadataTopic: () => null, sharedTaskAccessFailure: unsupported, MAX_SHARED_TASK_TOPICS,
+    refreshSharedTaskPeer: unsupported, releaseSharedTaskWatchesOnWorkdirChange() {}, admitSharedTaskFsWatchTopics: unsupported,
+    setBroadcastTapListener: tap.setBroadcastTapListener, broadcastTap: { ...broadcastTap, ...tap },
+    RECOVERY_CHECKPOINT_MARKER, sanitizeBotAuthorizationMetaForRemote: unsupported,
+    projectInteractionDismissedForRemote: unsupported, projectInteractionRequestForRemote: unsupported,
+    remoteWorkingDirRejectionToIpcError: unsupported, executeTaskTags: unsupported, TASK_TAG_CHANNEL,
+  });
+}
+
+// Codex P1 / unit: a same-owner Ghost repair changes the request generation,
+// not the data-owner lifetime. Real source/Host refresh must remain usable and
+// retain its original lease; the existing true-owner-generation case stays closed.
+it('keeps a host snapshot through same-owner projection repair without renewing a failed source', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const { peer, events } = await authorityHostFixture();
+    const before = Date.now();
+    state.pending = true;
+    expect(providerShareGuestAccess(peer)).toBeNull();
+    state.projection++;
+    state.pending = false;
+    expect(providerShareGuestAccess(peer)).not.toBeNull();
+    state.card.mockImplementation(async (path: string) => {
+      if (path.endsWith('/provider-shares')) throw { code: 'NETWORK_ERROR', status: 0 };
+      return unitIdentityCard();
+    });
+    await refreshProviderShareHost('same-owner-projection-repair');
+    expect(providerShareGuestAccess(peer)).not.toBeNull();
+    expect(events.revoked).not.toHaveBeenCalled();
+    vi.setSystemTime(before + 120_001);
+    await refreshProviderShareHost('original-lease-expired');
+    expect(providerShareGuestAccess(peer)).toBeNull();
+  } finally { stopProviderShareHost(); vi.useRealTimers(); }
+});
+
+// Greptile P1 / unit: one source confirms with five seconds left while the
+// other hangs. Previous tests checked only completed aggregates, missing the
+// old expiry timer killing a healthy source before aggregation finishes.
+// Also cover an already expired peer whose timer has not run: renewal must
+// deliver that withdrawal rather than cancel its only pending notification.
+it.each([false, true])('renews a completed source and expires only its slow peer (old timer delayed: %s)', async delayed => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+  const pending = Promise.withResolvers<Response>(), confirmed = Promise.withResolvers<void>();
+  let stop = () => {};
+  let refreshing: Promise<void> | undefined;
+  try {
+    const { share, second, peer, events } = await authorityHostFixture();
+    const native = { ...share, shareId: 'native-share', members: [{ ...share.members[0], memberId: 'native-member' }] };
+    state.http.mockImplementation(async (url: string) => Response.json(String(url).endsWith('/sharing-origins') ? { origins: [] } : { shares: [native] }));
+    await refreshProviderShareHost('both-origins-loaded');
+    vi.setSystemTime(Date.now() + 115_000);
+    state.card.mockImplementation(async (path: string) => {
+      if (path.endsWith('/provider-shares')) throw { code: 'NETWORK_ERROR', status: 0 };
+      return unitIdentityCard();
+    });
+    state.http.mockImplementation(async (url: string) => {
+      if (String(url).endsWith('/sharing-origins')) return Response.json({ origins: [] });
+      throw new TypeError('offline');
+    });
+    await refreshProviderShareHost('near-original-expiry');
+    events.revoked.mockClear();
+    // Simulate wall-clock advancement/event-loop delay without running the
+    // pending expiry callback. A's confirmation must still withdraw B now.
+    if (delayed) vi.setSystemTime(Date.now() + 5_001);
+    state.card.mockImplementation(async (path: string) => path.endsWith('/provider-shares') ? { shares: [share, second] } : unitIdentityCard());
+    state.http.mockImplementation((url: string) => String(url).endsWith('/sharing-origins') ? Promise.resolve(Response.json({ origins: [] })) : pending.promise);
+    stop = onProviderShareAuthorityObservation(event => {
+      if (event.owned?.shares.some(row => row.shareId === share.shareId)) confirmed.resolve();
+    });
+    refreshing = refreshProviderShareHost('one-source-recovered');
+    await confirmed.promise;
+    if (!delayed) await vi.advanceTimersByTimeAsync(5_001);
+    expect(providerShareGuestAccess(peer)).not.toBeNull();
+    expect(events.revoked).not.toHaveBeenCalledWith({ shareId: share.shareId, memberId: 'member-a' }, expect.anything());
+    expect(providerShareGuestDenial(providerShareGuestPeer(native.shareId, 'native-member', 'native-guest'))).toBe('snapshot-not-loaded');
+    expect(events.revoked).toHaveBeenCalledWith({ shareId: native.shareId, memberId: 'native-member' }, false);
+    expect(events.revoked).toHaveBeenCalledTimes(1);
+    expect(getProviderShareHostCompleteSnapshot()).toBeNull();
+  } finally {
+    pending.reject(new TypeError('offline'));
+    await refreshing;
+    stop(); stopProviderShareHost(); vi.useRealTimers();
+  }
+});
+
+// Test value / G8 production recurrence: real multi-source REST + Host admission +
+// dispatch + remote run lifecycle, rather than only asserting a revoked callback.
+// Minimal input: a confirmed V1 source fails once while Agent-Net returns [].
+// 93 distinct admitted runs model the observed run count, not 93 users or 93
+// active inference turns. Hold the actual local provider-start boundary before
+// native startup, so this unit test needs neither sockets nor guest workspaces.
+// The healthy source/member control and real 401/403, pause/removal and expiry
+// protect immediate revocation and bounded fail-closed recovery respectively.
+it.each(['401', '403', 'paused', 'removed', 'expired'] as const)(
+  'keeps 93 admitted runs through transient list failure and fences owner recovery on %s', async verdict => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const startup = Promise.withResolvers<string>();
+    void startup.promise.catch(() => undefined);
+    const finishes = vi.fn();
+    const nativeStart = vi.fn<Parameters<typeof createRemoteAgentHost>[0]['startHosted']>();
+    const remote = createRemoteAgentHost({
+      isAgentAvailable: () => true, startHosted: nativeStart,
+      isControllerAuthorized: controller => providerShareGuestAccess(controller) !== null,
+      controllerTrust: () => 'guest', captureOwner: () => state.generation,
+      isOwnerCurrent: generation => generation === state.generation,
+      readLimits: () => ({ perDevice: 100, total: 100, idleMinutes: 0 }),
+      runsRoot: '/unit-only-vault/remote-runs',
+      providerAccess: {
+        resolve: async (_kind, _model, _provider, _controller, _session, options) => options?.groupRouting ? 'claude' : startup.promise,
+        isAllowed: (_provider, controller) => providerShareGuestAccess(controller) !== null,
+      },
+      bindGuestProviderRoute: async () => { throw new Error('Native startup must remain pending'); },
+      groupRelay: { plan: async () => ({ kind: 'local' }), connect: () => { throw new Error('Unexpected member connection'); },
+        noteStartFailure: () => false, noteRunFailure: () => false,
+        trackRun: () => ({ setRunning() {}, release() {} }), forget: async () => undefined },
+      log: { info: finishes, warn: vi.fn() },
+    });
+    const dispatch = authorityDispatch();
+    const stops: Promise<void>[] = [];
+    // This fixture uses the memory OS boundary above. Disposal has no workspace
+    // to remove: keep its harmless attachment cleanup inside the same boundary.
+    const remove = vi.spyOn(fsp, 'rm').mockResolvedValue(undefined);
+    try {
+      const { share, second, peer, events } = await authorityHostFixture({ revoked(member) {
+        stops.push(remote.abortControllers(providerShareMemberMatcher(member)));
+      } });
+      const healthy = providerShareGuestPeer(second.shareId, 'member-b', 'healthy-device');
+      dispatch.setProviderShareAccess({ guestAccess: providerShareGuestAccess, denial: providerShareGuestDenial,
+        ensureKnown: async () => undefined, hasShares: () => true });
+      dispatch.setRemoteAgentHandler(remote);
+      const invoke = (controller: string, request: unknown) => dispatch.runInvoke(controller,
+        { channel: 'maker:remote-agent:v1', args: [request] });
+      const runIds: string[] = Array.from({ length: 93 }, () => randomUUID());
+      for (const [index, runId] of [...runIds, randomUUID()].entries()) {
+        const controller = index === runIds.length ? healthy : peer;
+        expect(await invoke(controller, { op: 'open', runId, agentKind: 'claude-code', payload: { json: {
+          sessionId: runId, virtualWorkspace: true, options: { model: 'claude-opus', providerId: 'claude' },
+          workspace: { workingDir: '/guest/project', platform: 'linux', shell: 'bash' },
+          projectFiles: [], ancestorFiles: [], personal: { files: [] }, mcpServers: [],
+        } } })).toMatchObject({ ok: true });
+      }
+      expect(remote.runCount()).toBe(94);
+      events.reconcile.mockClear();
+      state.card.mockImplementation(async (path: string) => {
+        if (path.endsWith('/provider-shares')) throw { code: 'NETWORK_ERROR', status: 0 };
+        return unitIdentityCard();
+      });
+      await refreshProviderShareHost('recurrence-network-error');
+      await Promise.all(stops);
+      expect(providerShareGuestDenial(peer)).toBeNull();
+      expect(remote.runCount()).toBe(94);
+      expect(finishes.mock.calls.filter(([message]) => message === 'remote agent run finished')).toEqual([]);
+      expect(await invoke(peer, { op: 'caps' })).toMatchObject({ ok: true });
+      expect(getProviderShareHostCompleteSnapshot()).toBeNull();
+      expect(events.reconcile).not.toHaveBeenCalled();
+      // Authentication denial and expiry affect the entire legacy authority;
+      // a confirmed member change must leave its other member's run intact.
+      if (verdict === 'expired') {
+        vi.setSystemTime(Date.now() + 120_001);
+      } else {
+        state.card.mockImplementation(async (path: string) => {
+          if (!path.endsWith('/provider-shares')) return unitIdentityCard();
+          if (verdict === '401' || verdict === '403') throw { status: Number(verdict) };
+          return { shares: [{ ...share, members: verdict === 'removed' ? [] : [{ ...share.members[0], status: 'paused' }] }, second] };
+        });
+      }
+      await refreshProviderShareHost('real-revocation-or-expiry');
+      await Promise.all(stops);
+      const closed = finishes.mock.calls.filter(([message]) => message === 'remote agent run finished')
+        .map(([, details]) => details as { runId: string; reason: string });
+      expect(closed.filter(row => runIds.includes(row.runId))).toHaveLength(93);
+      expect(new Set(closed.filter(row => runIds.includes(row.runId)).map(row => row.runId)).size).toBe(93);
+      expect(closed.every(row => row.reason === 'access-revoked')).toBe(true);
+      const denied = await invoke(peer, { op: 'allocate', sessionId: randomUUID(), agentKind: 'claude-code', model: 'claude-opus' });
+      if (verdict === 'expired' || verdict === '401' || verdict === '403') {
+        expect(providerShareGuestDenial(peer)).toBe('snapshot-not-loaded');
+        expect(denied).toMatchObject({ ok: false, error: { message: expect.stringContaining('[SHARED_TASK_RECOVERY_authorization] [SHARED_TASK_STAGE_owner]') } });
+        if (!denied || denied.ok) throw new Error('Expected owner authorization failure');
+        const error = remoteAgentLinkError(denied.error);
+        expect(error.message).toContain('[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_RECOVERY_authorization] [SHARED_TASK_STAGE_owner]');
+        expect(sharedTaskFailureReason(error)).toBe('authorization');
+        expect(canRetrySharedTaskRecovery(error)).toBe(false);
+      } else {
+        expect(denied).toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+      }
+      if (verdict === 'paused' || verdict === 'removed') {
+        expect(remote.activeControllers()).toEqual([healthy]);
+        expect(await invoke(healthy, { op: 'caps' })).toMatchObject({ ok: true });
+      } else expect(remote.runCount()).toBe(0);
+      expect(nativeStart).not.toHaveBeenCalled();
+    } finally {
+      stopProviderShareHost();
+      // Fail the held native preflight, then drain production teardown. No
+      // suspended startup may survive this test or touch the real filesystem.
+      startup.reject(new Error('Fixture disposed'));
+      await remote.dispose();
+      dispatch.__testing.reset();
+      remove.mockRestore();
+      vi.useRealTimers();
+    }
+  },
+);
 
 // GPT-6.1-Sol G8 review / unit: any actual list caller must propagate completed
 // refusals to the live Host. Prior cases only applied the Host's own return value.
