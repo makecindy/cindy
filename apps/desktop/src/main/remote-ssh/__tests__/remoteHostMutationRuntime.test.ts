@@ -420,6 +420,7 @@ describe('remote SSH mutation runtime semantics', () => {
     await getRemoteSshPool().hydrate([target]);
     const remote = getRemoteSshPool().get(target.id)!;
     const status = vi.spyOn(remote, 'getStatus').mockReturnValue('ready');
+    const identity = vi.spyOn(remote, 'captureReadyHostKey').mockResolvedValue({ fingerprint: 'fixture', assertCurrent() {} });
     const exec = vi.spyOn(remote, 'exec').mockResolvedValue({
       exitCode: 0, signal: null, stdout: 'Welcome\r\n/remote/project \r\n', stderr: '',
     });
@@ -428,6 +429,7 @@ describe('remote SSH mutation runtime semantics', () => {
         .resolves.toEqual({ resolvedPath: '/remote/project ' });
     } finally {
       exec.mockRestore();
+      identity.mockRestore();
       status.mockRestore();
     }
   });
