@@ -971,6 +971,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const homeListFilterChanged = homeListFilterRef.current !== requestedListFilter;
   const [collapsedProjectKeys, setCollapsedProjectKeys] = useRetainedHomeState<string[]>(viewSession, 'collapsedProjectKeys', [],
     (next) => saveHomeCollapse({ collapsedProjectKeys: next }));
+  const [expandedSearchProjects, setExpandedSearchProjects] = useState<string[]>([]);
   const [pinnedCollapsed, setPinnedCollapsed] = useRetainedHomeState(viewSession, 'pinnedCollapsed', false,
     (next) => saveHomeCollapse({ pinnedCollapsed: next }));
   // 已展开的自动化组 key(页面级 state:SectionList 虚拟化回收行组件时展开态不丢)。
@@ -2460,6 +2461,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const searchQuery = indexedSearch.query;
   const normalizedSearchQuery = searchQuery.trim();
   const filterWithoutQuery = !normalizedSearchQuery && indexedSearch.activeFilterCount > 0;
+  useEffect(() => {
+    if (!filterWithoutQuery) setExpandedSearchProjects(current => current.length ? [] : current);
+  }, [filterWithoutQuery]);
   const searchFilterTick = useHomeFilterClock(
     filterWithoutQuery && indexedSearch.lastActivityFilter !== 'all' && screenFocused && active,
   );
@@ -3784,6 +3788,15 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const openProjectSessions = useCallback((project: MobileHomeProjectGroup, search = false) => {
     if (!project.deviceId) return;
     swipeRegistry.closeOpenRow();
+    if (filterWithoutQuery && !search) {
+      // The device page has independent search filters. Expand the filtered
+      // Home projection so View all cannot silently widen its results.
+      runDisclosure(() => {
+        setExpandedSearchProjects(current => current.includes(project.key) ? current : [...current, project.key]);
+        setCollapsedProjectKeys(current => current.includes(project.key) ? current.filter(key => key !== project.key) : current);
+      });
+      return;
+    }
     guardedPush({
       pathname: '/devices/[deviceId]',
       // 带上 workingDir + 项目名,让目标页只显示「这个项目」的会话(名副其实地"查看全部 N 条")。
@@ -3799,7 +3812,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           : {}),
       },
     });
-  }, [guardedPush, listStatus, swipeRegistry]);
+  }, [filterWithoutQuery, guardedPush, listStatus, runDisclosure, setCollapsedProjectKeys, swipeRegistry]);
 
   // renderItem 提取为稳定引用:打开「选项」sheet 等与列表数据无关的页面状态变更不再改变
   // renderItem 身份,SectionList 可见行不随之全量重渲染(review P2:每行 Swipeable 动画树
@@ -3851,12 +3864,15 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       projectCollapsed={isFolderHomeRow(item) && collapsedProjectKeys.includes(item.project.key)}
       registry={swipeRegistry}
       showAllDialogue={dialogueShowAll}
+      showAllFilteredProject={filterWithoutQuery && isFolderHomeRow(item) && expandedSearchProjects.includes(item.project.key)}
       swipe={sessionSwipeControls}
     />
   ), [
     archiveSession,
     collapsedProjectKeys,
     dialogueShowAll,
+    expandedSearchProjects,
+    filterWithoutQuery,
     beginProjectDrag,
     endProjectDrag,
     moveProjectDrag,
@@ -5726,6 +5742,7 @@ function HomeListRowInner({
   viewportHeight,
   registry,
   showAllDialogue,
+  showAllFilteredProject,
   swipe,
 }: {
   inboxMode: boolean;
@@ -5773,6 +5790,7 @@ function HomeListRowInner({
   viewportHeight: number;
   registry: ReturnType<typeof createSwipeRowRegistry>;
   showAllDialogue: boolean;
+  showAllFilteredProject: boolean;
   swipe: SessionSwipeControls;
 }) {
   const { pinnedView, taskInfoFields } = useHomeRowDisplay();
@@ -5845,7 +5863,8 @@ function HomeListRowInner({
         // Cindy Make and Automations span separate workdirs; all tasks stay in the folder
         // (runs of one automation are already one row).
         showAll={item.kind === 'cindy-make' || item.kind === 'automation'
-          || (item.kind === 'dialogue' && showAllDialogue)}
+          || (item.kind === 'dialogue' && showAllDialogue)
+          || (item.kind === 'project' && showAllFilteredProject)}
         suppressTopBorder={prevIsBlock}
         swipe={swipe}
       />
