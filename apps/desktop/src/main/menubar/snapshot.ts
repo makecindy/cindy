@@ -320,11 +320,15 @@ function isWeeklyWindow(window: MenubarWindowInput): boolean {
   return window.kind === 'custom' && window.windowMinutes >= WEEKLY_MIN_MINUTES && window.windowMinutes <= WEEKLY_MAX_MINUTES;
 }
 
+/** Lowest remaining; among used-up windows the later reset wins, as it is when work can resume. */
 function tightestOf(candidates: readonly WindowState[]): WindowState | null {
-  return candidates.reduce<WindowState | null>(
-    (tightest, state) => (!tightest || state.remaining < tightest.remaining ? state : tightest),
-    null,
-  );
+  return candidates.reduce<WindowState | null>((tightest, state) => {
+    if (!tightest || state.remaining < tightest.remaining) return state;
+    const laterRecovery = state.remaining <= 0 && state.remaining === tightest.remaining
+      && state.window.resetsAtMs !== null && tightest.window.resetsAtMs !== null
+      && state.window.resetsAtMs > tightest.window.resetsAtMs;
+    return laterRecovery ? state : tightest;
+  }, null);
 }
 
 /** The weekly window when there is one, else the tightest. */
@@ -1160,11 +1164,18 @@ class Builder {
     }
     const facts: MenubarFact[] = [];
     for (const window of limits) {
-      if (window.window.resetsAtMs === null) continue;
+      // One ring per pool shows only each pool's tightest window, so with pools every card
+      // carries its own remaining share; nothing the legend used to show goes missing.
+      const left = groups ? this.t('fact.remainingPercent', { n: Math.round(window.remaining) }) : null;
+      if (window.window.resetsAtMs === null) {
+        if (left) facts.push({ label: this.windowLabel(window.window), value: left, sub: '' });
+        continue;
+      }
+      const timeLeft = this.t('fact.timeLeft', { duration: this.duration(window.leftMs) });
       facts.push({
         label: window.remaining <= 0 ? this.t('fact.resetsFull') : this.t('fact.windowResets', { window: this.windowLabel(window.window) }),
         value: this.at(window.window.resetsAtMs),
-        sub: this.t('fact.timeLeft', { duration: this.duration(window.leftMs) }),
+        sub: left ? `${left} · ${timeLeft}` : timeLeft,
       });
     }
     for (const window of state.windows.filter((entry) => entry.window.kind === 'scoped')) {

@@ -647,6 +647,10 @@ describe('plugin engine menubar and widget projection', () => {
     expect(detail.facts.map((fact) => fact.label)).toEqual(expect.arrayContaining([
       'Gemini · 5-hour resets', 'Gemini · Weekly resets', 'Claude & GPT · 5-hour resets', 'Claude & GPT · Weekly resets',
     ]));
+    // PR #14520 review: windows that are not a pool's tightest keep their share in the fact cards.
+    const leftOf = (label: string) => detail.facts.find((fact) => fact.label === label)?.sub.split(' · ')[0];
+    expect(leftOf('Gemini · 5-hour resets')).toBe('95% left');
+    expect(leftOf('Claude & GPT · 5-hour resets')).toBe('90% left');
   });
 
   it('leads other multi-pool engines with the pool holding the tightest weekly window', () => {
@@ -654,5 +658,22 @@ describe('plugin engine menubar and widget projection', () => {
     const view = buildMenubarView(input([pluginEngineSource(engine, antigravityUsage, NOW)]));
     expect(view.sources[0]).toMatchObject({ value: '58' });
     expect(view.details[engine.providerId].legend.map((item) => item.label)).toEqual(['Claude & GPT 58%', 'Gemini 80%']);
+  });
+
+  // PR #14520 review: with both Gemini windows used up, sorting 5h before weekly made the detail
+  // promise recovery at the 5-hour reset while the weekly window still blocks work for 5 days.
+  it('reports the later reset when every window of the lead pool is used up', () => {
+    const engine = { key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', name: 'Antigravity' };
+    const usage = {
+      updatedAt: NOW - 60_000,
+      windows: [
+        { label: 'Gemini Models · weekly', remainingPercent: 0, resetsAt: NOW + 5 * DAY },
+        { label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: NOW + 2 * HOUR },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 70, resetsAt: NOW + 2 * DAY },
+      ],
+    };
+    const detail = buildMenubarView(input([pluginEngineSource(engine, usage, NOW)])).details[engine.providerId];
+    expect(detail).toMatchObject({ bigValue: '0', bigCaption: 'Gemini · Weekly left' });
+    expect(detail.sayPrimary).toContain('Gemini · Weekly');
   });
 });
