@@ -14,26 +14,37 @@ function toResultInputs(inputClientIds: readonly string[]): ResultInput[] {
 async function recoverCompletionInputIds(
   sessionId: string,
   reply: { createdAt: number; rowid: number },
+  clearedAt: number | null,
   db: Pick<DbClient, 'query'>,
 ): Promise<string[]> {
   const rows = await db.query<{ clientId: string }>(`
+    WITH boundary AS (
+      SELECT b.created_at AS createdAt, b.rowid AS rowid
+      FROM messages b
+      WHERE b.session_id = ? AND b.rewind_at IS NULL
+        AND (b.created_at < ? OR (b.created_at = ? AND b.rowid < ?))
+        AND ((b.role = 'user' AND b.client_id NOT GLOB 'bot-delegation-completion:*')
+          OR (b.role = 'assistant'
+            AND json_extract(CASE WHEN json_valid(b.agent_meta) THEN b.agent_meta ELSE '{}' END, '$.turnCompleted') IS NOT NULL
+            AND json_extract(CASE WHEN json_valid(b.agent_meta) THEN b.agent_meta ELSE '{}' END, '$.failedSamplingAttempt') IS NULL))
+      ORDER BY b.created_at DESC, b.rowid DESC
+      LIMIT 1
+    )
     SELECT input.client_id AS clientId
     FROM messages input
-    JOIN sessions s ON s.id = input.session_id
-    JOIN bot_session_links b ON b.session_id = s.id
+    LEFT JOIN boundary ON 1 = 1
     WHERE input.session_id = ? AND input.role = 'user' AND input.rewind_at IS NULL
       AND input.client_id GLOB 'bot-delegation-completion:*'
-      AND s.source = 'bot' AND b.role IN ('canonical', 'history')
-      AND input.created_at < ? AND input.rowid < ?
-      AND NOT EXISTS (SELECT 1 FROM messages sealed
-        WHERE sealed.session_id = input.session_id AND sealed.role = 'assistant' AND sealed.rewind_at IS NULL
-          AND json_extract(CASE WHEN json_valid(sealed.agent_meta) THEN sealed.agent_meta ELSE '{}' END, '$.turnCompleted') = 1
-          AND (sealed.created_at > input.created_at OR (sealed.created_at = input.created_at AND sealed.rowid > input.rowid))
-          AND (sealed.created_at < ? OR (sealed.created_at = ? AND sealed.rowid < ?)))
+      AND (input.created_at < ? OR (input.created_at = ? AND input.rowid < ?))
+      AND (boundary.rowid IS NULL OR input.created_at > boundary.createdAt
+        OR (input.created_at = boundary.createdAt AND input.rowid > boundary.rowid))
+      AND (? IS NULL OR input.created_at > ?)
   `, [
     sessionId,
-    reply.createdAt, reply.rowid,
     reply.createdAt, reply.createdAt, reply.rowid,
+    sessionId,
+    reply.createdAt, reply.createdAt, reply.rowid,
+    clearedAt, clearedAt,
   ]);
   return rows.map(row => row.clientId);
 }
@@ -43,9 +54,10 @@ export async function readTaskResultsForReply(
   db: Pick<DbClient, 'queryOne' | 'query'> = getDbClient(),
 ): Promise<BotCollaborationMeta[]> {
   const reply = await db.queryOne<{
-    botId: string; content: string; agentMeta: string | null; createdAt: number; rowid: number;
+    botId: string; content: string; agentMeta: string | null; createdAt: number; rowid: number; clearedAt: number | null;
   }>(`
-    SELECT b.bot_id AS botId, m.content, m.agent_meta AS agentMeta, m.created_at AS createdAt, m.rowid
+    SELECT b.bot_id AS botId, m.content, m.agent_meta AS agentMeta, m.created_at AS createdAt, m.rowid,
+      s.cleared_at AS clearedAt
     FROM messages m JOIN sessions s ON s.id = m.session_id
     JOIN bot_session_links b ON b.session_id = s.id
     WHERE m.session_id = ? AND m.client_id = ? AND m.role = 'assistant'
@@ -56,7 +68,9 @@ export async function readTaskResultsForReply(
   `, [sessionId, replyClientId]);
   if (!reply) return [];
   const snapshot = [...new Set(inputClientIds)];
-  const inputs = toResultInputs(snapshot.length ? snapshot : await recoverCompletionInputIds(sessionId, reply, db));
+  const inputs = toResultInputs(snapshot.length
+    ? snapshot
+    : await recoverCompletionInputIds(sessionId, reply, reply.clearedAt, db));
   if (!inputs.length) return [];
   let meta: Record<string, unknown>;
   let content: unknown;
