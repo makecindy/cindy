@@ -8,7 +8,12 @@ import type { ControlResult } from '@cindy/mcps';
 import type { DbClient } from '../localDb/client/DbClient.js';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import { assertTaskActionCurrent, captureTaskActionSyncGuard } from '../maker-ipc/taskActionAuthorization.js';
+import {
+  assertTaskActionCurrent,
+  captureTaskActionSyncGuard,
+  TaskActionAuthorizationError,
+  taskActionRevocationCode,
+} from '../maker-ipc/taskActionAuthorization.js';
 const log = createLogger('mcp/projects');
 const fail = (errorCode: string, message: string) => ({ ok: false as const, errorCode, message });
 
@@ -74,11 +79,19 @@ export async function withLocalProjectContext<T extends object>(
     return result;
   } catch (error) {
     if (isIpcError(error)) return fail(error.code, error.message);
+    // 授权被撤销是已识别的本地结果，不是「项目操作内部失败」：保留原错误码与可读原因。
+    // 否则会落进下面的 INTERNAL 兜底，界面只看到 "Could not complete the project operation."，
+    // 而宿主发送层还会把它当成 LAZY_CREATE_FAILED(模型组启动失败语义，可能诱发无谓换源)。
+    const revoked = taskActionRevocationCode(error);
+    if (revoked) {
+      const reason = error instanceof TaskActionAuthorizationError ? error.reason : undefined;
+      return fail(revoked, reason ?? (error instanceof Error ? error.message : String(error)));
+    }
     const code = (error as NodeJS.ErrnoException)?.code;
     if (code === 'ENOENT')
       return fail('NOT_FOUND', 'Directory does not exist. Create it with your file tools first.');
     if (code === 'ENOTDIR') return fail('NOT_A_DIRECTORY', 'working_dir is not a directory.');
-    log.warn('project operation failed', { error: String(error) });
+    log.warn('project operation failed', { callerSessionId, error: String(error) });
     return fail('INTERNAL', 'Could not complete the project operation.');
   }
 }
