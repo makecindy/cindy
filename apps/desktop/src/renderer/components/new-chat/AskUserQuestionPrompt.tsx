@@ -41,7 +41,7 @@ import { ArrowUpRight, Check, ChevronLeft, ChevronRight, ImagePlus, Minus } from
 import { InteractionPromptCardShell } from '@/components/interaction-portal';
 import { ChatSessionFileProvider, useChatSessionFile, useChatSessionFileValue } from '@/components/chat/ChatSessionFileContext';
 import { MarkdownRenderer, QuestionReferenceText } from '@/components/chat/MarkdownRenderer';
-import { getTextPreviewHost } from '@/components/find-in-page/findInPageOwnership';
+import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { Tip } from '@/components/ui/tooltip';
 import { useAutoResize } from '@/hooks/useAutoResize';
 import { getVoiceInputSettings, useVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
@@ -973,7 +973,7 @@ function AskUserQuestionForm({
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.repeat || event.isComposing) return;
-      if (event.key === 'Escape' && (referencePreviewOpen || getTextPreviewHost())) return;
+      if (event.key === 'Escape' && (referencePreviewOpen || hasOpenLightboxLayer())) return;
       if (event.key === 'Escape' && dictationRef.current.isBusy && shortcutCard.owns(event.target)) {
         event.preventDefault();
         event.stopPropagation();
@@ -1063,7 +1063,7 @@ function AskUserQuestionForm({
   useEffect(() => {
     if (!imageAttachmentsEnabled || viewerState === 'minimized' || !hostVisible) return;
     const onWindowPaste = (event: ClipboardEvent) => {
-      if (event.defaultPrevented || referencePreviewOpen || getTextPreviewHost()) return;
+      if (event.defaultPrevented || referencePreviewOpen || hasOpenLightboxLayer()) return;
       const target = event.target;
       if (
         target instanceof HTMLElement &&
@@ -1221,7 +1221,7 @@ function AskUserQuestionForm({
     const handler = (e: KeyboardEvent) => {
       // File previews can keep focus on their question or option link. Their keys
       // must never select or skip an answer, including during the closing fade.
-      if (referencePreviewOpen || getTextPreviewHost()) return;
+      if (referencePreviewOpen || hasOpenLightboxLayer()) return;
       // F-AUQ-MIN-5: minimized 时数字键 1-N / 回车 / N+1 全部透传，
       // 避免"无视觉反馈地选中选项"。Escape 仍保留——满足 F-AUQ-MIN-5 的取消语义。
       if (viewerState === 'minimized' && e.key !== 'Escape') return;
