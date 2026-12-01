@@ -1253,6 +1253,43 @@ describe('ImageLightbox annotate mode', () => {
   });
 
   // 测试价值
+  // - 生产入口与可观察结果：已写回附件草稿的笔迹遇到后台只读锁后，标题栏关闭仍结束查看，
+  //   只读锁只阻止继续修改草稿或保存。
+  // - Bug／规则依据：#11952 round 29 review PRRT_kwDOTgdRUs694lbc；
+  //   docs/design-rules/attachment-preview.md「笔迹一经提交就写回待发附件草稿」。
+  // - 现有覆盖缺口：既有 locked 测试只断言标注入口隐藏，未断言已提交草稿后的关闭入口。
+  // - 最小失败输入：画一笔 -> annotationDisabled 变为 true -> 点击标题栏关闭；修复前不关闭。
+  // - tier：unit；复用现有 jsdom 文件，定向套件实测低于 10s。
+  it('closes a locked preview after committed strokes are owned by the parent', async () => {
+    const onDraftChange = vi.fn();
+    const onClose = vi.fn();
+    const props = {
+      src: SRC,
+      onClose,
+      annotationEdit: { initialStrokes: [], onDraftChange, onSave: vi.fn() },
+    };
+    const view = render(
+      <ConfirmDialogProvider>
+        <ImageLightbox {...props} />
+      </ConfirmDialogProvider>,
+    );
+    loadImage(lightboxImage());
+    openAnnotate();
+    drawStroke({ x: 10, y: 10 }, { x: 50, y: 50 });
+    expect(onDraftChange).toHaveBeenCalled();
+
+    view.rerender(
+      <ConfirmDialogProvider>
+        <ImageLightbox {...props} annotationDisabled />
+      </ConfirmDialogProvider>,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('chat.lightbox.close') }));
+    });
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+  });
+
+  // 测试价值
   // - 生产入口与可观察结果：ImageLightbox 在同一张图锁定后解锁，标注入口恢复；
   //   绘制与 Cmd/Ctrl+Z 都写回当前附件草稿，不会只剩浮窗内的笔迹。
   // - Bug／规则依据：#11952 round 10 review PRRT_kwDOTgdRUs66pjK3、

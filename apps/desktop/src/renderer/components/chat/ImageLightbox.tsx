@@ -568,6 +568,8 @@ type ImageLightboxContentProps = Omit<ImageLightboxProps, 'onSourceChangeCancell
   leaveGuardRef?: { current: PreviewLeaveGuard | null };
   onLeaveSettled?: () => void;
   pendingSourceRef?: { current: ImageSourceSnapshot | null };
+  /** The parent attachment already owns committed strokes through onDraftChange. */
+  draftOwnedByParent?: boolean;
 };
 
 /**
@@ -723,6 +725,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
     onClose: props.onClose,
     onLeaveSettled: requestSettleAfterLeave,
     pendingSourceRef,
+    draftOwnedByParent: Boolean(acceptedAnnotationEdit?.onDraftChange),
     annotationDisabled,
     initialStrokes: activeSource.initialStrokes ?? acceptedAnnotationEdit?.initialStrokes,
     annotationEdit:
@@ -784,6 +787,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
       ...imageProps,
       onLeaveSettled: requestSettleAfterLeave,
       pendingSourceRef,
+      draftOwnedByParent: Boolean(annotationEditSource?.onDraftChange),
       annotationDisabled: collectionAnnotationDisabled,
       initialStrokes: liveInitialStrokes ?? contentProps.initialStrokes,
       annotationEdit,
@@ -834,6 +838,7 @@ function ImageLightboxContent({
   leaveGuardRef,
   onLeaveSettled,
   pendingSourceRef,
+  draftOwnedByParent = false,
 }: ImageLightboxContentProps) {
   const { t } = useTranslation();
   // 会话全量图片列表(MessageStream 下发);非聊天场景无 Provider 时为 null。
@@ -950,6 +955,10 @@ function ImageLightboxContent({
     startDrag,
     startResize,
   } = useImagePreviewWindow({ onGestureEnd: suppressPanelGestureClick });
+  const activatePreviewPanel = useCallback(() => {
+    const panel = overlayRef.current;
+    if (panel) activateLightboxLayer(panel);
+  }, []);
   const focusPreviewPanel = useCallback(() => {
     const panel = overlayRef.current;
     if (!panel) return;
@@ -1160,7 +1169,16 @@ function ImageLightboxContent({
       leave();
       return 'applied';
     }
-    if (annotationDisabledRef.current || !confirmDialog) return 'cancelled';
+    // A background voice/send lock only blocks draft mutations. Committed
+    // strokes are already written back by onDraftChange, so closing the existing
+    // viewer must still work; source switches and other leaves keep the guard.
+    if (annotationDisabledRef.current || !confirmDialog) {
+      if (draftOwnedByParent && leave === handleClose) {
+        leave();
+        return 'applied';
+      }
+      return 'cancelled';
+    }
     confirmPendingRef.current = true;
     try {
       const canSave =
@@ -2141,6 +2159,8 @@ function ImageLightboxContent({
       aria-label={filename ?? t('attachmentPreview.image')}
       className={PREVIEW_PANEL_CLASS}
       style={panelStyle}
+      onPointerDownCapture={activatePreviewPanel}
+      onFocusCapture={activatePreviewPanel}
       onClick={(e) => {
         // 右键菜单刚关闭、标注模式(防误触丢笔迹)、拖拽平移松手时都不关闭;
         // 只有点在空白背景上才关闭,点在图片(或其它子元素)上不关,给双击缩放让路。

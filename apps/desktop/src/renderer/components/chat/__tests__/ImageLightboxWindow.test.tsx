@@ -24,9 +24,10 @@
  */
 
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
+import { activateLightboxLayer } from '@/lib/lightboxLayer';
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
 import {
   AttachmentCollectionContext,
@@ -303,6 +304,44 @@ describe('ImageLightbox non-modal window', () => {
     fireEvent.keyDown(document, { key: 'Escape' });
     await waitFor(() => expect(foregroundClose).toHaveBeenCalledTimes(1), { timeout: 1000 });
     expect(backgroundClose).not.toHaveBeenCalled();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：两个浮窗并存时，焦点或指针进入旧浮窗底栏会同步把
+  //   data-preview-active 切回该层，快捷键与 Esc 作用于用户正在操作的浮窗。
+  // - Bug／规则依据：#11952 round 29 review PRRT_kwDOTgdRUs694lbg；
+  //   docs/design-rules/attachment-preview.md「Esc 只由最上层消费」。
+  // - 现有覆盖缺口：既有激活测试只覆盖挂载与图片/标题栏手势，未覆盖底栏按钮和 Tab 焦点。
+  // - 最小失败输入：B 为前景 -> Tab/点击 A 底栏缩放按钮；修复前 active 仍留在 B。
+  // - tier：unit；复用现有 jsdom 文件，定向套件实测低于 10s。
+  it('activates an older preview when focus or pointer enters its footer', () => {
+    render(
+      <>
+        <ImageLightbox src={SRC} onClose={vi.fn()} />
+        <ImageLightbox src={NEXT_SRC} onClose={vi.fn()} />
+      </>,
+    );
+    const [older, newer] = panels();
+    activateLightboxLayer(newer);
+    expect(newer.hasAttribute('data-preview-active')).toBe(true);
+    const footerButton = within(older).getByRole('button', {
+      name: i18n.t('chat.mermaidLightbox.zoomOut'),
+    });
+
+    fireEvent.focus(footerButton);
+    expect(older.hasAttribute('data-preview-active')).toBe(true);
+    expect(newer.hasAttribute('data-preview-active')).toBe(false);
+
+    activateLightboxLayer(newer);
+    fireEvent.pointerDown(footerButton, {
+      pointerId: 13,
+      button: 0,
+      buttons: 1,
+      clientX: 240,
+      clientY: 700,
+    });
+    expect(older.hasAttribute('data-preview-active')).toBe(true);
+    expect(newer.hasAttribute('data-preview-active')).toBe(false);
   });
 
   // 测试价值
