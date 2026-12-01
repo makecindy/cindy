@@ -294,6 +294,21 @@ afterEach(async () => {
 });
 
 describe('ClaudeCodeAgent runtime settings during rewind window', () => {
+  it('exposes the local child Tool Search value independently of later environment changes', async () => {
+    vi.stubEnv('ENABLE_TOOL_SEARCH', 'auto:10');
+    try {
+      const { handle } = await startRewindableSession({});
+      try {
+        expect(sdkMock.query.mock.calls[0]?.[0]?.options?.env?.ENABLE_TOOL_SEARCH).toBe('auto:10');
+        vi.stubEnv('ENABLE_TOOL_SEARCH', 'false');
+        expect(handle.appliedClaudeToolSearch).toBe('auto:10');
+      } finally {
+        await handle.close();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
   // Unit, #14219: inspect the SDK spawn options from real ClaudeCodeAgent startup.
   // Existing rewind cases did not cover a resumed task on a route that rejects system turns.
   it.each([undefined, '00000000-0000-4000-8000-000000000001'])(

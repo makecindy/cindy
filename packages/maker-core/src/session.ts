@@ -2193,6 +2193,10 @@ export class Session {
     return this.handle.codexCindyRemoteCompactionCompatible;
   }
 
+  get appliedClaudeToolSearch(): string | undefined {
+    return this.handle.appliedClaudeToolSearch;
+  }
+
   /** Snapshot used by temporary host overrides to avoid undoing a newer user change. */
   get permissionModeState(): PermissionModeState {
     return { ...this.permissionModeStateValue };

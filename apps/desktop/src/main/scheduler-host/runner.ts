@@ -2251,6 +2251,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             currentModel: liveSession.model,
             nextModel: model,
             currentCodexProxyActive: liveSession.codexProxyActive,
+            appliedClaudeToolSearch: liveSession.appliedClaudeToolSearch,
             currentCodexThreadModelProviderId: liveSession.codexThreadModelProviderId,
             currentCodexCindyRemoteCompactionCompatible:
               liveSession.codexCindyRemoteCompactionCompatible,
@@ -3015,6 +3016,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
               currentModel: runtimeModel,
               nextModel: runtimeModel,
               currentCodexProxyActive: session.codexProxyActive,
+              appliedClaudeToolSearch: session.appliedClaudeToolSearch,
               currentCodexThreadModelProviderId: session.codexThreadModelProviderId,
               currentCodexCindyRemoteCompactionCompatible:
                 session.codexCindyRemoteCompactionCompatible,
@@ -4451,6 +4453,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       currentModel: live.model,
       nextModel: targetModel,
       currentCodexProxyActive: live.codexProxyActive,
+      appliedClaudeToolSearch: live.appliedClaudeToolSearch,
       currentCodexThreadModelProviderId: live.codexThreadModelProviderId,
       currentCodexCindyRemoteCompactionCompatible: live.codexCindyRemoteCompactionCompatible,
     };

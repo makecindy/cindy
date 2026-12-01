@@ -2757,6 +2757,7 @@ export interface AgentSessionHandle {
   ): () => void;
   /** Codex-only: 当前会话绑定的 app-server host 是否经 loopback proxy 出口。 */
   readonly codexProxyActive?: boolean;
+  readonly appliedClaudeToolSearch?: string;
   /** Local runtime identity, never serialized to the remote wire protocol. */
   readonly codexHostKey?: string;
   /**
