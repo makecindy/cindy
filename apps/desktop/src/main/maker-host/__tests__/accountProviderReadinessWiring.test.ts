@@ -75,7 +75,12 @@ describe('account provider readiness wiring', () => {
       'await discoverAccountProviderModels(',
       runtimeReset,
     );
-    const piShutdown = bootstrapSource.indexOf('await shutdownPiEnvironment()', providerRefresh);
+    const readinessSettled = bootstrapSource.indexOf(
+      "accountSwitchLog.info('account provider readiness settled'",
+      providerRefresh,
+    );
+    const readinessTail = bootstrapSource.slice(providerRefresh, readinessSettled);
+    const piInvalidate = bootstrapSource.indexOf('invalidatePiEnvironment()', providerRefresh);
 
     expect(makerRecreated).toBeGreaterThanOrEqual(0);
     expect(initialMcpRefresh).toBeGreaterThan(makerRecreated);
@@ -83,7 +88,29 @@ describe('account provider readiness wiring', () => {
     expect(customProviderRefresh).toBeGreaterThan(customMcpRefresh);
     expect(runtimeReset).toBeGreaterThan(customProviderRefresh);
     expect(providerRefresh).toBeGreaterThan(runtimeReset);
-    expect(piShutdown).toBeGreaterThan(providerRefresh);
+    expect(readinessSettled).toBeGreaterThan(providerRefresh);
+    // 回归：同账号模型发现期间，跳过此屏障的 ACP／远程会话可能已持活跃租约启动了共享 Pi HTTP MCP 桥；
+    // 必须用 invalidatePiEnvironment() 优雅退役而非 shutdownPiEnvironment() 强杀。
+    expect(piInvalidate).toBeGreaterThan(providerRefresh);
+    expect(piInvalidate).toBeLessThan(readinessSettled);
+    expect(readinessTail).not.toContain('shutdownPiEnvironment()');
+
+    // 真正的切账号硬边界（teardownAuthAccountBoundary）必须在 resetMaker() 后强关旧账号 Pi 桥，
+    // 防止旧账号凭据与 MCP 工厂跨界残留到下一个账号。
+    const authTeardown = bootstrapSource.indexOf('async function teardownAuthAccountBoundary(');
+    const teardownResetMaker = bootstrapSource.indexOf('resetMaker();', authTeardown);
+    const teardownPiShutdown = bootstrapSource.indexOf(
+      'await shutdownPiEnvironment()',
+      teardownResetMaker,
+    );
+    const teardownDbDispose = bootstrapSource.indexOf(
+      'await lifecycleDbClientManager.dispose(reason)',
+      teardownResetMaker,
+    );
+    expect(authTeardown).toBeGreaterThanOrEqual(0);
+    expect(teardownResetMaker).toBeGreaterThan(authTeardown);
+    expect(teardownPiShutdown).toBeGreaterThan(teardownResetMaker);
+    expect(teardownPiShutdown).toBeLessThan(teardownDbDispose);
   });
 
   it('registers every agent MCP provider array before the initial custom MCP refresh', () => {

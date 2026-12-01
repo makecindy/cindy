@@ -395,7 +395,10 @@ import {
 import { disposeAndroidAdb } from './mcp-integrations/android.js';
 import { shutdownCodexEnvironment } from './mcp-integrations/codexEnvironment.desktop.js';
 import { countLiveBridgeMcpSessions } from './mcp-integrations/codexHttpBridge.desktop.js';
-import { shutdownPiEnvironment } from './mcp-integrations/piEnvironment.desktop.js';
+import {
+  invalidatePiEnvironment,
+  shutdownPiEnvironment,
+} from './mcp-integrations/piEnvironment.desktop.js';
 import { fetchRemoteMediaImageBytes, openRemoteMediaForSave } from './device-link/remoteMediaProtocol';
 import { saveMediaStream } from './mediaSaveStream';
 import * as imageCacheStore from './imageCacheStore.desktop';
@@ -2803,6 +2806,14 @@ async function teardownAuthAccountBoundary(reason: string): Promise<void> {
         }
         authBoundaryLog.error(`maker shutdown on ${reason} failed (non-fatal):`, err);
         resetMaker();
+      }
+      // 退出/切账号是硬边界：旧账号会话已收口，强制关闭旧账号的 Pi HTTP MCP 桥，
+      // 避免旧桥（及旧账号工厂/凭证）跨过账号边界；若上面因 PI detach 失败中止交接，
+      // 不会走到这里，幸存的旧账号 PI 会话不受影响。
+      try {
+        await shutdownPiEnvironment();
+      } catch (err) {
+        authBoundaryLog.warn(`shutdownPiEnvironment on ${reason} failed (non-fatal):`, err);
       }
       // device-link 单持有者仲裁:必须在 dispose DbClient **之前**释放持有权行
       // (dispose 同步 clearCurrentDbClient,之后 store 不可用,只能等 15s+ 心跳
@@ -11411,15 +11422,12 @@ app.on('ready', async () => {
                 handle.markDiscoveryComplete();
               }
               if (!entryStillLive()) return;
-              // Pi bridge 与 Codex 同源（HTTP bridge + gateway key），账号切换后也必须
-              // 清掉旧账号环境，让下一次 Pi 会话按新账号凭证重建。
-              try {
-                await shutdownPiEnvironment();
-              } catch (err) {
-                accountSwitchLog.warn('shutdownPiEnvironment on account switch failed', {
-                  error: err instanceof Error ? err.message : String(err),
-                });
-              }
+              // 真正的切账号已在 teardownAuthAccountBoundary 强制 shutdownPiEnvironment；
+              // 这里是当前账号的 provider/custom-MCP 就绪收尾：插件引擎（ACP）按设计不等此屏障，
+              // 可能已在 10 秒模型发现期间持活跃租约启动了本账号的共享 Pi HTTP MCP 桥。
+              // 用 invalidatePiEnvironment 按 generation-lease 优雅退役：无活跃租约时立即关桥，
+              // 有活跃会话时保住旧桥直到会话关闭，后续新会话自动重建新代际桥。
+              invalidatePiEnvironment();
             } catch (err) {
               // 与旧 LocalDbGate 屏障一致：provider readiness 是 best-effort；意外失败只记账，
               // 不把已经可读的本地 DB 误报成启动失败，也不让发送入口永久悬挂。

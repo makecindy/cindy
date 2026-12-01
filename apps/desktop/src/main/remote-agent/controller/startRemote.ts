@@ -645,7 +645,68 @@ async function prepareAndStartRemoteAgentSession(
   } finally {
     signal.removeEventListener('abort', cancelPreparation);
   }
-  const router = createReverseHttpRouter({ executor, mcpTarget: (name) => mcp.servers.get(name), hostToolsOnly, attachments });
+  const mcpServerNames = [...mcp.servers.keys()];
+  let refreshingMcp: Promise<PreparedRemoteMcp> | null = null;
+  const refreshMcp = async (failedSnapshot?: PreparedRemoteMcp): Promise<PreparedRemoteMcp> => {
+    if (stateNow() === 'closed' || signal.aborted) {
+      throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
+    }
+    if (failedSnapshot && mcp !== failedSnapshot) return mcp;
+    if (refreshingMcp) return refreshingMcp;
+    const previous = mcp;
+    const attempt = (async () => {
+      const next = await deps.prepareMcp({ kind: builtinKind, opts, vendorOptions });
+      if (stateNow() === 'closed' || signal.aborted) {
+        try { next.dispose(); } catch { /* ignore */ }
+        throw new Error('[REMOTE_AGENT_EXPIRED] The task has ended on this computer.');
+      }
+      // 共享桥瞬时不可用时不要把已有非空服务列表覆盖成空，保留旧快照供后续重试恢复。
+      if (previous.servers.size > 0 && next.servers.size === 0) {
+        try { next.dispose(); } catch { /* ignore */ }
+        deps.log?.warn('remote agent: refreshed MCP bridge returned no servers; keeping previous snapshot', {
+          sessionId: opts.sessionId,
+          previousCount: previous.servers.size,
+        });
+        return previous;
+      }
+      mcp = next;
+      preparedMcp = next;
+      mcpServerNames.splice(0, mcpServerNames.length, ...next.servers.keys());
+      try {
+        previous.dispose();
+      } catch (error) {
+        deps.log?.warn('remote agent: disposing previous MCP preparation after refresh failed', {
+          sessionId: opts.sessionId,
+          error: String(error),
+        });
+      }
+      return next;
+    })();
+    refreshingMcp = attempt;
+    try {
+      return await attempt;
+    } finally {
+      if (refreshingMcp === attempt) refreshingMcp = null;
+    }
+  };
+  const router = createReverseHttpRouter({
+    executor,
+    mcpTarget: (name) => mcp.servers.get(name),
+    ...(client
+      ? {}
+      : {
+          refreshMcpTarget: async (name, failedTarget) => {
+            const current = mcp.servers.get(name);
+            if (current && (current.url !== failedTarget.url || current.headers.authorization !== failedTarget.headers.authorization)) {
+              return current;
+            }
+            const refreshed = await refreshMcp(mcp);
+            return refreshed.servers.get(name);
+          },
+        }),
+    hostToolsOnly,
+    attachments,
+  });
 
   // 连回对方时按最新值打开(换模型、推理强度等在已让出名额时只记在这里)。
   let model = opts.model;
@@ -1449,8 +1510,8 @@ async function prepareAndStartRemoteAgentSession(
         mapEvent: pluginEngine
           ? (mcp.takeMcpToolResult
               ? createAcpMcpResultBackfiller({
-                  takeMcpToolResult: mcp.takeMcpToolResult,
-                  serverNames: [...mcp.servers.keys()],
+                  takeMcpToolResult: (query) => mcp.takeMcpToolResult?.(query) ?? null,
+                  serverNames: mcpServerNames,
                 })
               : undefined)
           : deps.mapEvent?.(builtinKind),
