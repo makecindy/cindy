@@ -10,14 +10,21 @@
 
 import type { TFunction } from 'i18next';
 import { isRemoteSubagentControlUpdateRequired, remoteSubagentStopFailureKind } from '@cindy/maker-shared/agent-task';
+import { extractIpcError } from '@/utils/ipcError';
 
 import { toast } from './toast';
 
 export const isRemoteControlUpdateRequired = isRemoteSubagentControlUpdateRequired;
 
-export function reportBackgroundTaskStopFailure(error: unknown, t: TFunction): void {
+export function reportBackgroundTaskStopFailure(
+  error: unknown,
+  t: TFunction,
+  scope?: 'task' | 'workflow' | 'workflow-agent',
+): void {
   const kind = remoteSubagentStopFailureKind(error);
-  if (kind === 'unsupported') {
+  const workflowStopUnsupported =
+    scope === 'workflow-agent' && extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY';
+  if (kind === 'unsupported' || workflowStopUnsupported) {
     toast.warning(t('chat.backgroundActivity.remoteStopUnsupported'));
     return;
   }

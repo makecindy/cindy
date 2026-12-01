@@ -101,6 +101,7 @@ export function extractWorkflowProgress(record: unknown): WorkflowProgress | nul
       // 提前退出时文件里会留下这种行 —— 丢弃会让重载后的树比 live 少行。
       // label 与 agentId 双缺才跳过(没有任何可展示身份)。
       const agentId = asString(e.agentId);
+      const skipped = e.skipped === true;
       const state = asString(e.state);
       const label = asString(e.label) ?? agentId;
       if (!label || !state) continue;
@@ -116,7 +117,7 @@ export function extractWorkflowProgress(record: unknown): WorkflowProgress | nul
       agents.push({
         label,
         ...(agentId ? { agentId } : {}),
-        state,
+        state: skipped ? 'stopped' : state,
         ...(model ? { model } : {}),
         ...(phaseTitle ? { phaseTitle } : {}),
         ...(phaseIndex != null ? { phaseIndex } : {}),
@@ -125,7 +126,7 @@ export function extractWorkflowProgress(record: unknown): WorkflowProgress | nul
         ...(lastToolSummary ? { lastToolSummary } : {}),
         ...(resultPreview ? { resultPreview } : {}),
         ...(durationMs != null ? { durationMs } : {}),
-        ...(error ? { error } : {}),
+        ...(error && !skipped ? { error } : {}),
       });
     }
   }
@@ -179,6 +180,55 @@ export function extractWorkflowProgress(record: unknown): WorkflowProgress | nul
   };
 }
 
+/** 运行 id 只允许作为单段文件名;异常记录不得借元数据补读逃逸目录。 */
+const SAFE_RUNTIME_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,255}$/;
+const STOP_EVIDENCE_BATCH_SIZE = 8;
+const MAX_STOP_EVIDENCE_BATCHES = 8;
+
+/**
+ * 通用 stop_task(agentId) 会把 Workflow 行先写成 error,但 CLI 同时在 Agent 元数据
+ * 持久化 stoppedByUser。用后者恢复用户停止;缺文件/布局变化/非法 JSON 均保留原状态。
+ * 每次最多补读 8 批 error/failed 行，每批最多 8 个文件。超出预算的行保留原状态。
+ */
+async function applyUserStoppedAgentEvidence(
+  workflowsDir: string,
+  progress: WorkflowProgress,
+): Promise<void> {
+  if (!SAFE_RUNTIME_ID.test(progress.runId)) return;
+  const candidates = progress.agents.filter(
+    (agent) =>
+      agent.agentId &&
+      SAFE_RUNTIME_ID.test(agent.agentId) &&
+      (agent.state === 'error' || agent.state === 'failed'),
+  );
+  const sessionDir = path.dirname(workflowsDir);
+  const readLimit = Math.min(candidates.length, STOP_EVIDENCE_BATCH_SIZE * MAX_STOP_EVIDENCE_BATCHES);
+  for (let offset = 0; offset < readLimit; offset += STOP_EVIDENCE_BATCH_SIZE) {
+    await Promise.all(candidates.slice(offset, offset + STOP_EVIDENCE_BATCH_SIZE).map(async (agent) => {
+      const metadataPath = path.join(
+        sessionDir,
+        'subagents',
+        'workflows',
+        progress.runId,
+        `agent-${agent.agentId}.meta.json`,
+      );
+      try {
+        const metadata = JSON.parse(await fs.readFile(metadataPath, 'utf8')) as unknown;
+        if (
+          metadata &&
+          typeof metadata === 'object' &&
+          (metadata as Record<string, unknown>).stoppedByUser === true
+        ) {
+          agent.state = 'stopped';
+          delete agent.error;
+        }
+      } catch {
+        // 证据不可用 = 保持 CLI 原状态;不能把普通失败猜成用户停止。
+      }
+    }));
+  }
+}
+
 /**
  * 在 session 的 workflows 目录里找到 taskId 匹配的运行记录并解析。
  * 找不到目录 / 无匹配 / 全部解析失败都返回 null(防御式,永不抛)。
@@ -203,7 +253,9 @@ export async function readWorkflowProgressByTaskId(
       const raw = await fs.readFile(path.join(workflowsDir, file), 'utf8');
       const record = JSON.parse(raw) as Record<string, unknown>;
       if (record?.taskId !== taskId) continue;
-      return extractWorkflowProgress(record);
+      const progress = extractWorkflowProgress(record);
+      if (progress) await applyUserStoppedAgentEvidence(workflowsDir, progress);
+      return progress;
     } catch {
       continue; // 单个文件坏了不影响其它
     }
