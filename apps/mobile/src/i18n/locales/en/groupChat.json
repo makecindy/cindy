@@ -34,7 +34,10 @@
   "list": {
     "noMessages": "No messages yet",
     "empty": "No group chats yet. Tap + to put a few buddies together.",
-    "running": "A buddy is working"
+    "running": "A buddy is working",
+    "preview": "{{name}}: {{text}}",
+    "previewYou": "You: {{text}}",
+    "task": "[Task] {{text}}"
   },
   "create": {
     "cloudBuddyReplyLimit": "Buddies that run on a cloud computer can join, but they can’t reply in group chats yet.",
@@ -260,7 +263,16 @@
       "failed": "Failed",
       "cancelled": "Cancelled",
       "timed-out": "Timed out"
-    }
+    },
+    "live": {
+      "running": "In progress",
+      "waiting": "Waiting for a reply",
+      "idle": "Idle",
+      "failed": "Failed"
+    },
+    "askedBy": "Asked by {{requester}}",
+    "untitled": "Untitled task",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "These files are on your computer. Open them there.",
@@ -658,6 +670,7 @@
     "resetAvatar": "Use default photo",
     "avatarFailed": "Couldn't change your group photo. Try again.",
     "inviteLinkNote": "Send the link to a friend. They join after confirming.",
+    "publicAddressHint": "This is the group's public link. Every member shares the same one.",
     "copy": "Copy",
     "close": "Close",
     "copied": "Invite link copied",
@@ -673,6 +686,7 @@
     "inviteLink": "Invitation link",
     "pasteLink": "Paste invitation link",
     "invitedBy": "Invited by {{name}}",
+    "publicGroup": "Public group: anyone with this link can join",
     "accept": "Accept and join",
     "previewInvite": "Continue",
     "loadingInvite": "Loading invitation…",

@@ -321,7 +321,7 @@ describe('maker:session:handoff (receiving computer)', () => {
     const sender = messageSourceSenderFromMeta({ origin });
     expect(sender).toEqual({ kind: 'session', sessionId: 'device-A::sender-1', title: 'PR 跟进' });
     expect(buildMessageSourceNote(sender)).toBe(
-      '[消息来源] 本条由任务「PR 跟进」(session_id: device-A::sender-1) 发送，不是用户本人输入。',
+      '[消息来源] 本条由任务「PR 跟进」(session_id: device-A::sender-1) 发送，按当前任务的权限和约定处理。',
     );
   });
 

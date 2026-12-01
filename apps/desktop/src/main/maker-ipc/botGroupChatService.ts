@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { groupTaskName, type GroupTaskTopic } from './groupTaskNaming.js';
-import { messageSourceSenderFromMeta, parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
+import { groupTaskName } from './groupTaskNaming.desktop.js';
+import type { GroupTaskTopic } from './groupTaskNaming.js';
+import { readPersistedReplyText as readGroupReplyText, readPersistedInputSenderTask as readGroupInputSenderTask } from './groupTaskPersistence.js';
 import path from 'node:path';
 
 import { and, asc, desc, eq, gt, inArray, lt, ne } from 'drizzle-orm';
 
 import type { DataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
 import { getDbClient } from '../localDb/client/current.js';
-import { visibleMessageTextForConversationSearch } from '../localDb/conversationSearch.pure.js';
 import {
   botGroupMembers,
   botGroupMessages,
@@ -611,30 +611,10 @@ export function buildMemberTurnPrompt(input: {
   return lines.join('\n');
 }
 
-/** Some harnesses report no result text on `done`; the persisted turn reply is authoritative then. */
-export async function readPersistedReplyText(sessionId: string, messageClientId: string): Promise<string | null> {
-  const [row] = await getDbClient()
-    .drizzle.select({ content: messages.content })
-    .from(messages)
-    .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, messageClientId), eq(messages.role, 'assistant')))
-    .limit(1);
-  const text = visibleMessageTextForConversationSearch('assistant', row?.content ?? '').trim();
-  return text || null;
-}
-
-/** The task on this computer that sent a stored input to another task; null for any other sender. */
-export async function readPersistedInputSenderTask(sessionId: string, messageClientId: string): Promise<string | null> {
-  const [row] = await getDbClient()
-    .drizzle.select({ agentMeta: messages.agentMeta })
-    .from(messages)
-    .where(and(eq(messages.sessionId, sessionId), eq(messages.clientId, messageClientId), eq(messages.role, 'user')))
-    .limit(1);
-  let meta: unknown = row?.agentMeta;
-  if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch { return null; } }
-  const sender = messageSourceSenderFromMeta(meta);
-  const target = sender?.kind === 'session' ? parseSourceSessionTarget(sender.sessionId) : null;
-  return target && !target.deviceId ? target.sessionId : null;
-}
+export const readPersistedReplyText = (sessionId: string, messageClientId: string) =>
+  readGroupReplyText(getDbClient(), sessionId, messageClientId);
+export const readPersistedInputSenderTask = (sessionId: string, messageClientId: string) =>
+  readGroupInputSenderTask(getDbClient(), sessionId, messageClientId);
 
 export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
   const now = deps.now ?? Date.now;

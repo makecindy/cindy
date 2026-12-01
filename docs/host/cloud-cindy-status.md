@@ -1,6 +1,6 @@
 # 云端 Cindy：验收结果与剩余缺口
 
-截至 2026-11-30。云端 Cindy 使用全新资料、单独登录。桌面和手机通过 Device Link 把它当作
+截至 2026-12-01。云端 Cindy 使用全新资料、单独登录。桌面和手机通过 Device Link 把它当作
 另一台电脑连接。推进顺序和各阶段的完成条件见[分阶段路线](headless-runtime-plan.md#分阶段路线2026-11-25-起)。
 
 ## 阶段 1：自用实例验收
@@ -33,18 +33,39 @@
 | [#13864](https://github.com/makecindy/cindy/pull/13864) | 桌面 Lead 可以把 Worker 派到同账号云端，创建、派活、回报和归档已通过真实 Device Link 回环。2026-11-29（UTC），主线 `d7ff3ece68` 的[发布包](https://github.com/makecindy/cindy/actions/runs/46259486230)在无图形 Linux 云主机上通过合并后验证。从独立桌面创建 Worker 并派活一次，云端只收到一条派活，Lead 只收到一条自动回报。归档后只读核对确认释放凭据已保存、运行时已关闭、没有活跃轮次或待派活。云端任务行按既有逻辑保持 `active`，工作目录仍保留。 |
 | [#13806](https://github.com/makecindy/cindy/pull/13806) | 云端可在控制端离线时运行[普通定时任务](#定时任务的基础运行)并保存结果；云主机候选包上的双端操作与单次执行已验，正式云主机的新包复验待做。 |
 | [#13855](https://github.com/makecindy/cindy/pull/13855) | 同账号控制端可从云端设备的远程资源入口看到伙伴并打开其主对话。设备必须是伙伴的主力设备，且本机已有可见伙伴资料和有效的主对话。已通过真实 Device Link 回环验证正向读取、主力设备不符时过滤，以及共享任务访客和供应商共享对端的拒绝；主力设备变更最多晚 60 秒反映。 |
-| [#13815](https://github.com/makecindy/cindy/pull/13815) | 云端可通过本机 CLI 接入个人 Telegram 机器人，桌面和手机可按既有远程管理能力读取状态。生产入口回环已覆盖，云上实机待做。 |
-| [#13938](https://github.com/makecindy/cindy/pull/13938) | 云端可通过本机 CLI 绑定和解绑官方 Telegram 机器人，并常驻接收、派发和回复消息。生产入口回环已覆盖，云上实机待做。 |
-| [#13960](https://github.com/makecindy/cindy/pull/13960) | 云端可通过本机 CLI 接入个人飞书或 Lark 应用，常驻接收消息、运行普通任务并自动回复。生产入口回环已覆盖，云上实机待做。Agent 直接调用飞书机器人专用工具（主动发文字或文件、加表情、读消息或调用平台 API）留待后续，渠道说明只列 Host 已提供的能力。云端沿用默认群设置，远程和 CLI 的单群成员与权限管理列为后续。 |
-| [官方飞书／Lark](feishu-official-acceptance.md) | 云端可在本机绑定、选择工作电脑、解绑，并常驻收发普通任务。生产入口回环覆盖了组织与商店应用隔离及单应用解绑后的续用，云上实机待做。 |
-| [个人 Discord](discord-personal-acceptance.md) | 云端可在本机接入个人机器人，常驻响应指定用户私聊和白名单频道。生产入口回环覆盖了切换、单次执行、重启和移除，云上实机待做。同一个机器人只在一处启用。换到云端前，先在原桌面的 Discord 机器人设置中解绑。换回桌面前，先在云端执行 `cindy-host discord remove`。 |
-| [Cindy 官方 Discord](discord-official-acceptance.md) | 云端可从本机交互终端发起或取消关联，按确切绑定 ID 解绑。生产入口回环覆盖授权、应用和用户核对、任务收发、重启及解绑，云上实机待做。 |
+| [#13815](https://github.com/makecindy/cindy/pull/13815) | 云端可通过本机 CLI 接入个人 Telegram 机器人，桌面和手机可按既有远程管理能力读取状态。生产入口回环已覆盖，代码级审查已完成，未实测，待同事实测。详见[实测指南](im-cloud-acceptance-guide.md#个人-telegram)。同一个机器人只在一处启用，切换前先停掉原接收端。 |
+| [#13938](https://github.com/makecindy/cindy/pull/13938) | 云端可通过本机 CLI 绑定和解绑官方 Telegram 机器人，并常驻接收、派发和回复消息。生产入口回环已覆盖，代码级审查已完成，未实测，待同事实测。详见[实测指南](im-cloud-acceptance-guide.md#官方-telegram)。 |
+| [#13960](https://github.com/makecindy/cindy/pull/13960) | 云端可通过本机 CLI 接入个人飞书或 Lark 应用，常驻接收消息、运行普通任务并自动回复。生产入口回环已覆盖，代码级审查已完成，未实测，待同事实测。详见[实测指南](im-cloud-acceptance-guide.md#个人飞书lark)。同一个应用只在一处启用，切换前先停掉原接收端。Agent 直接调用飞书机器人专用工具（主动发文字或文件、加表情、读消息或调用平台 API）留待后续，渠道说明只列 Host 已提供的能力。云端沿用默认群设置，远程和 CLI 的单群成员与权限管理列为后续。 |
+| [官方飞书／Lark](feishu-official-acceptance.md) | 云端可在本机绑定、选择工作电脑、解绑，并常驻收发普通任务。生产入口回环覆盖了组织与商店应用隔离及单应用解绑后的续用，代码级审查已完成，未实测，待同事实测。详见[实测指南](im-cloud-acceptance-guide.md#官方飞书lark)。 |
+| [个人 Discord](discord-personal-acceptance.md) | 云端可在本机接入个人机器人，常驻响应指定用户私聊和白名单频道。生产入口回环覆盖了切换、单次执行、重启和移除，代码级审查已完成，未实测，待同事实测。详见[实测指南](im-cloud-acceptance-guide.md#个人-discord)。同一个机器人只在一处启用。换到云端前，先在原桌面的 Discord 机器人设置中解绑。换回桌面前，先在云端执行 `cindy-host discord remove`。 |
+| [Cindy 官方 Discord](discord-official-acceptance.md) | 云端可从本机交互终端发起或取消关联，按确切绑定 ID 解绑。生产入口回环覆盖授权、应用和用户核对、任务收发、重启及解绑，代码级审查已完成，未实测，待同事实测。详见[实测指南](im-cloud-acceptance-guide.md#官方-discord)。 |
 
 以上后台改动沿用已有协议，现有桌面和手机可继续连接，无需随后台升级。较早的客户端仍会使用
 各自版本的错误提示。
 
 后续为官方 Discord 和飞书／Lark 提取共用的 Host 显式绑定控制器，让两者共用授权、取消和
 断线后核对服务端绑定的流程。
+
+### IM 代码审查后的状态与后续项
+
+六个渠道均已完成代码级审查，仍未进行真实平台实测，待同事实测。本轮逐条状态如下：
+
+- P1-1 已修复：飞书 SDK 的 system busy（code=1）、403（pullConnectConfig 的 code=403）、网络错误和重试耗尽会交给共用退避恢复，认证失败和连接冲突停止；这份恢复逻辑由桌面和 Host 共用，桌面遇到 system busy 或 403 的行为因此从停止改为自动重试。
+- P1-2 只完成文档规避：个人飞书／Lark 要求同一应用只在一处启用并按步骤切换，跨端租约仍是后续项。
+- P2-1、P2-4、P2-5、P2-6、P2-7、P2-8 已完成代码修复并有回归。P2-2 已在 Telegram 文档写明单端启用和切换步骤。
+- P2-3 Host 不再向 Telegram、Discord、官方 Telegram hook 和个人飞书／Lark 的群轮次建议 `cindy_group_history` 取图。个人 Telegram、官方 Telegram 和个人飞书的桌面入口仍在适用时提供取图建议，桌面个人 Discord 也保留当前频道或话题的历史取图工具。Host 个人 Telegram 和 Discord 也不会提示使用各自的桌面专用渠道工具。
+- P2-9 已完成 CLI 的本地参数与类型化错误分类，平台原文仍使用固定安全文字；官方 hook 端点缺失返回 `HOOK_ENDPOINT_UNAVAILABLE`。
+- P2-10、P2-11 已同步到六份验收文档和实测指南，包含前置配置、自动取消替换、区域端点和安全录入步骤。
+
+以下 P3 保留在后续工作中：
+
+- 飞书 tenant access token 遇 `99991663`／`99991668` 时清理缓存并重取；事件去重从当前进程内 10 分钟窗口扩展为可评估的持久边界。
+- Telegram 评估长轮询客户端超时和更细的出站网络预算。
+- Discord 评估代理故障时固定 500ms 重连造成的日志和 IDENTIFY 频率压力，以及等待 READY 后再返回 connect 结果。
+- Host Discord 的代理失败路径与 REST 告警的直连回落口径继续统一。
+- 飞书个人应用和 Discord 个人机器人增加跨桌面／云端单实例租约，避免同一应用或机器人同时启用时平台随机分发消息。
+
+测试时直接 @ Discord 机器人的用户消息才会触发；托管角色的 @ 不触发，详见[实测指南](im-cloud-acceptance-guide.md#个人-discord)。
 
 官方 Discord 授权中若服务端长时间不可达，Host 继续按现有退避重连。后续评估在关联码过期后
 留出宽限期，届满仍未核对到服务端状态时结束该轮。期间重启会丢失内存中的授权状态，未缓存绑定的
@@ -172,17 +193,11 @@ Linux 验收时，在客户端现有 Agent 入口选择目标云端设备，新�
 
 按用户影响排序：
 
-**Agent-Net 测试设施（#13918）。** Host regressions 在 GitHub macOS runner 多文件并行运行时，
-`startAgentNetRelay` 加进程内 `AgentNetSocket` 的持证握手在建立 peer link 前关闭；改成
-`udp: false`、只走 WebSocket 中转后仍失败。2026-11-29 的
-[失败作业](https://github.com/makecindy/cindy/actions/runs/46265200962/job/141353572143)
-诊断原文（已剔除地址、证书和密钥）为：
+**Agent-Net hello 名称校验（#13918，已修复）。** macOS CI 的 Host 回归失败是因为 GitHub runner 的主机名经过 Host 的
+`主机名 · Cindy Host` 回退后超过 Agent-Net relay 允许的 64 字符，relay 以 `1008 invalid control` 拒收 `metadata-deviceName`。
+原始[失败作业](https://github.com/makecindy/cindy/actions/runs/46265200962/job/141353572143)记录为
 `code=OTHER message=connection closed; stage=transport-handshake relayConnected=true relayRoute=websocket rosterKnown=true certificatePresent=true dialing=false peerPath=none stun=not-attempted candidates=websocket-relay-only`。
-本机 Mac 与 GitHub Linux、Windows Host regressions 通过。插件管理另有经典 Device Link
-回环用例，在三平台验证准入、撤权和文件票据按传输层设备身份绑定；真实签名链用例继续在
-本机 Mac 和 Linux、Windows CI 验证持证准入、加密链路与撤权传播，仅在 `CI && darwin`
-跳过。真实文件交付和签发者绑定的子用例在 Chromium 可用时执行，本机 Mac 已通过。
-后续抓 Host 一侧 socket 的握手诊断，并对比单独、串行运行该测试文件。
+Host、Desktop、Mobile 以及自建中转的入网和跨区分享路径现在共享 hello 名称规范化，清理控制字符、空值回退固定名称，并按字素安全截断到 64 字符；保留服务端关闭原因转发诊断。产品同时首拨裁决不变，`CI && darwin` 跳过已删除。
 
 1. **macOS 常驻。** 目前提供源码运行、手工安装的模板，尚无 macOS 发布包。用户退出 macOS
    后重新登录时的自启，以及用本模板带真实账号运行时经 Electron 辅助进程访问钥匙串，均尚未实测。
@@ -193,9 +208,8 @@ Linux 验收时，在客户端现有 Agent 入口选择目标云端设备，新�
    的旧租约窗口。伙伴运行时和项目调度器均已就绪后，云端声明接收版本 4。项目调度器未就绪
    时仍按版本 3 显示旧版提示。完整的 V2 伙伴交接与项目计时器见上文联合云端验收。保留副本由云端
    主力运行时，合并暂不可用，界面提示更新。
-   群数据和非执行的控制入口已在 G1 合入客户端主线，仍待云上验收；群里发言和执行
-   留给 G2，候选版只提供查看和群管理。G1 可以建群并加入以云端电脑为主力的伙伴，
-   这些伙伴在 G2 前不会在群里回复。见[群入口兼容记录](../dev-rules/protocol-compatibility/cloud-group-host-entry.md)。
+   G1 提供群查看和管理。G2 候选实现接通云端主力在群里发言、执行、分工、继续和停止，
+   已补本地装配回归，等待 US Host 云上验收。见[群入口兼容记录](../dev-rules/protocol-compatibility/cloud-group-host-entry.md)。
    见[伙伴执行与互通记录](../dev-rules/protocol-compatibility/cloud-companion-host-entry.md#主任务执行b2)。
 3. **模型可用性（复验未再现）。** 2026-11-25 10:54 UTC，使用 Claude Code 和
    `anthropic/claude-haiku-5-5` 建任务成功，执行时 Cindy AI 网关返回 HTTP 400，
@@ -272,9 +286,13 @@ Linux 验收时，在客户端现有 Agent 入口选择目标云端设备，新�
     用 Agent 实机验证。Orca 的创建、派活、回报、归档，以及从团队列表查看 Worker 模型，均走各自已有的流程。
     云端 Agent 本机工具的装配缺口另见[个人版迁移放行表](personal-migration-release-table.md)第 22b 行。
     通用通道见[跨电脑任务运行控制](../dev-rules/protocol-compatibility/cross-computer-task-action-receipt.md#跨电脑任务运行控制队列管理与订阅用量2026-11-28)。
-11. **云主机的 Pi 版本恢复入口（待补）。** 目标是无图形云端 Host 时，桌面和手机会提示到目标电脑恢复
-    可用的 Pi 版本。Host 网页端的 Pi 版本状态为空，安装操作也不受支持，用户目前没有可操作的恢复入口。
-    后续需提供 Host CLI 或远程 Pi 版本管理入口，以便用户恢复可用版本后重试。
+11. **云主机的 Pi 版本恢复入口（已补）。** 无图形云端 Host 现在复用 Pi 的显式选择文件和校验目录，
+    提供 `cindy-host pi status`、`pi check` 和带明确版本的 `pi install --source=official|upstream
+    --version=<semver>`。安装先重新读取并校验用户选择的版本，下载校验通过后原子更新选择；正在运行的
+    Pi 不会被热替换，状态会标记重启后生效。桌面云端设备卡和手机资源页通过既有 Remote Resource
+    通道读取状态、检查来源并安装版本，远端只传状态、阶段和数字进度，不传路径或下载地址。
+    旧端发现不到 `pi-kernel` 集合时继续使用通用恢复提示；桌面提示指向「设置 → 关于 → 管理 Pi 版本」，
+    云端 Host 指向 Pi 版本管理卡。远程写操作仍要求同账号控制权和目标 Host 已开启远程控制，断链时不重放。
 
 ## 从源码验收时的准备
 
