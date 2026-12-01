@@ -102,6 +102,16 @@ it('starts an explicitly selected realtime call without requiring any TTS model'
   expect(configure).not.toHaveBeenCalled();
   expect(ttsModels).not.toHaveBeenCalled();
 });
+it('opens settings before capture when the remote companion has only a speech model', async () => {
+  models = [{ id: 'speech', name: 'Speech', defaultVoice: 'alloy' }];
+  render(<CompanionVoicePanel {...panel().props} bot={{ id: 'bot', name: 'Partner', deviceId: 'home' }} />);
+
+  await waitFor(() => expect(configure).toHaveBeenCalledOnce());
+  expect(window.electronAPI.voiceConversation.preference).toHaveBeenCalledWith('remote-voice:home/bot');
+  expect(start).not.toHaveBeenCalled();
+  expect(audio.start).not.toHaveBeenCalled();
+});
+
 it('opens configuration when a saved realtime connection is unavailable without falling back to TTS', async () => {
   vi.mocked(window.electronAPI.voiceConversation.preference).mockResolvedValue({ selection: { modelId: 'tts', voice: 'alloy' }, customized: false,
     realtimeSelection: { mode: 'realtime', providerId: 'missing', agent: 'codex', modelId: 'gpt-realtime-2', protocol: 'openai-realtime', voice: 'marin' } });

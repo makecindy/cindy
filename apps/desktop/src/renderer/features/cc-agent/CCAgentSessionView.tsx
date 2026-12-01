@@ -12,7 +12,7 @@ import { McpSetupPrompt, useMcpSetupRequest } from '@/components/new-chat/McpSet
 import { deviceDisplayName } from '@/lib/deviceName';
 import { VoiceCallComposerSlot } from '../bots/voice/GlobalVoiceCall';
 import { useRemoteVoiceCapability } from '../bots/voice/useRemoteVoiceCapability';
-import { remoteVoicePreferenceKey, voiceCallPageKey } from '../../../shared/remoteCompanionVoice';
+import { voiceCallPageKey } from '../../../shared/remoteCompanionVoice';
 import { readVoiceCallConfiguration } from '../bots/voice/voiceConfiguration';
 import { sendVoiceCallCommand, useVoiceCallSummary } from '../bots/voice/voiceCallStore';
 import { visibleVoiceCallMessages } from '../bots/voice/VoiceCallTranscript';
@@ -5555,7 +5555,7 @@ function CCAgentSessionContent({
       if (!current || !isCurrent() || !bot || !target) return;
       const voice = window.electronAPI.voiceConversation;
       // Missing configuration opens settings here, not in a possibly hidden main window.
-      const configured = await readVoiceCallConfiguration(voice, bot.deviceId ? remoteVoicePreferenceKey(bot.deviceId, bot.id) : bot.id, !!bot.deviceId).then(
+      const configured = await readVoiceCallConfiguration(voice, bot.id, bot.deviceId).then(
         ({ selection }) => Boolean(selection),
         // The host re-reads these and reports a failed read on the toolbar.
         () => true,

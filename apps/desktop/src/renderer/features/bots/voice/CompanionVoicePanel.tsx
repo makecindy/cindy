@@ -18,7 +18,6 @@ import type { BotChatIdentity } from '../BotSessionContentHeader';
 import { SectionCollapse } from '../../cc-agent/sidebar/SectionCollapse';
 import { VoiceConversationController, type VoiceSnapshot } from './VoiceConversationController';
 import { PcmSpeechPlayer } from './PcmSpeechPlayer';
-import { remoteVoicePreferenceKey } from '../../../../shared/remoteCompanionVoice';
 import { readVoiceCallConfiguration } from './voiceConfiguration';
 import { CompanionVoiceToolbar } from './CompanionVoiceToolbar';
 import type { VoiceTaskFailure } from './VoiceReplyTracker';
@@ -133,7 +132,9 @@ export function CompanionVoicePanel(props: Props) {
     setLoading(true);
     setConfigurationError(false);
     try {
-      const { selection, sentencePlayback } = await readVoiceCallConfiguration(window.electronAPI.voiceConversation, props.bot.deviceId ? remoteVoicePreferenceKey(props.bot.deviceId, props.bot.id) : props.bot.id, !!props.bot.deviceId);
+      const { selection, sentencePlayback } = await readVoiceCallConfiguration(
+        window.electronAPI.voiceConversation, props.bot.id, props.bot.deviceId,
+      );
       if (version !== launchVersion.current || !latest.current.open || latest.current.blocked)
         return;
       if (!selection) {
