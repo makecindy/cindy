@@ -1195,8 +1195,15 @@
     {
       "idx": 170,
       "version": "6",
-      "when": 1796083573057,
-      "tag": "0170_early_blacklash",
+      "when": 1796084739943,
+      "tag": "0170_subagent_transcript_entries",
+      "breakpoints": true
+    },
+    {
+      "idx": 171,
+      "version": "6",
+      "when": 1796137344175,
+      "tag": "0171_stiff_lily_hollister",
       "breakpoints": true
     }
   ]

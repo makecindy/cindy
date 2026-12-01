@@ -2054,6 +2054,9 @@ function messageDelete(
         ) as Array<{ id: string }>;
         for (const row of parentlessRows) subagentRunIds.add(row.id);
       }
+      const deleteTranscript = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'subagent_transcript_entries'").get()
+        ? db.prepare('DELETE FROM subagent_transcript_entries WHERE run_id = ?')
+        : null;
       const scrubSubagent = db.prepare(
         `UPDATE subagent_runs
             SET title = NULL,
@@ -2074,6 +2077,7 @@ function messageDelete(
             code: 'PRECONDITION_FAILED',
           });
         }
+        deleteTranscript?.run(runId);
       }
     }
 

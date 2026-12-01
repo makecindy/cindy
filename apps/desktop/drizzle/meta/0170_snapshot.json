@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "45c9c4ec-f947-4b6c-a849-c3ba7d92cd0f",
+  "id": "cbc50c67-10bb-4bd2-947e-26c7064bda64",
   "prevId": "3346dfe9-4ca3-4423-9f47-9c7c140379f4",
   "tables": {
     "account_usage_snapshots": {
@@ -2109,13 +2109,6 @@
           "notNull": true,
           "autoincrement": false,
           "default": "'{}'"
-        },
-        "stdio": {
-          "name": "stdio",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         },
         "sort_order": {
           "name": "sort_order",
@@ -7373,6 +7366,82 @@
           "tableTo": "sessions",
           "columnsFrom": [
             "session_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "subagent_transcript_entries": {
+      "name": "subagent_transcript_entries",
+      "columns": {
+        "sequence": {
+          "name": "sequence",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": true
+        },
+        "run_id": {
+          "name": "run_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "event_id": {
+          "name": "event_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "entry": {
+          "name": "entry",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "subagent_transcript_event_idx": {
+          "name": "subagent_transcript_event_idx",
+          "columns": [
+            "run_id",
+            "event_id"
+          ],
+          "isUnique": true
+        },
+        "subagent_transcript_page_idx": {
+          "name": "subagent_transcript_page_idx",
+          "columns": [
+            "run_id",
+            "revision"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "subagent_transcript_entries_run_id_subagent_runs_id_fk": {
+          "name": "subagent_transcript_entries_run_id_subagent_runs_id_fk",
+          "tableFrom": "subagent_transcript_entries",
+          "tableTo": "subagent_runs",
+          "columnsFrom": [
+            "run_id"
           ],
           "columnsTo": [
             "id"

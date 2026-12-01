@@ -56,11 +56,11 @@ export interface ApiFetchOptions {
    */
   beforeHop?: (resolvedBaseUrl: string) => void;
   /**
-   * Observe a server-provided 429 deadline as soon as headers arrive, before
-   * reading the body. Read-specific throttles can share it with other callers.
+   * Observe a server-provided 429/503 Retry-After deadline as soon as headers arrive,
+   * before reading the body. Read-specific throttles can share it with other callers.
    * Observer failures are logged without details and never change the response.
    */
-  onRetryAfter?: (retryAt: number, servedBaseUrl: string) => void;
+  onRetryAfter?: (retryAt: number, servedBaseUrl: string, statusCode?: number) => void;
   /** Abort the request after this many milliseconds; 0 disables the deadline. */
   timeoutMs?: number;
   /** Caller lifetime/deadline, including waiting for shared login refresh and retry. */
@@ -205,12 +205,15 @@ async function rawFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<RawR
     // 限流期限必须在**读响应体之前**从响应头取:响应体可能整个卡住(超时),那时这一跳
     // 走的是下面的 catch,状态被归一成 0 —— 期限跟着一起丢掉,调用方就不知道服务端让它
     // 等多久,只能按自己的节奏继续追问,把限流窗口越推越远。
-    const retryAt = response.status === 429 ? retryAfterDeadline(response) : undefined;
+    const retryAt =
+      response.status === 429 || response.status === 503
+        ? retryAfterDeadline(response)
+        : undefined;
     responseRetryAt = retryAt;
     responseStatus = response.ok ? undefined : response.status;
     if (retryAt !== undefined) {
       try {
-        opts.onRetryAfter?.(retryAt, baseUrl);
+        opts.onRetryAfter?.(retryAt, baseUrl, response.status);
       } catch {
         log.warn('rate limit observer failed', opts.logLabel ?? redactedLogPath(apiPath));
       }

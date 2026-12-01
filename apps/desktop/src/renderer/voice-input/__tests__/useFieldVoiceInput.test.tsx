@@ -94,6 +94,7 @@ import { FieldVoiceInputNotice } from '../FieldVoiceInputNotice';
 import { useFieldVoiceInput } from '../useFieldVoiceInput';
 import { VoiceInputButton } from '../VoiceInputButton';
 import { PlanActionCard } from '@/components/new-chat/PlanActionCard';
+import { ImageLightbox } from '@/components/chat/ImageLightbox';
 
 type Trigger = { id: string; phase?: 'start' | 'tap' | 'end' };
 const events = new Set<(event: VoiceInputRendererEvent) => void>();
@@ -762,5 +763,61 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
       fireEvent.keyDown(window, { key: 'Escape' });
     });
     expect(screen.queryByRole('button', { name: 'voiceInputOverlay.retryRecognition' })).toBeNull();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果:真实 useFieldVoiceInput 宿主与真实 ImageLightbox 同屏渲染；
+  //   打开图片后首次 Escape 关闭图片而保持听写，图片卸载后再次 Escape 才取消听写。
+  // - Bug / 规则依据:用户反馈打开语音输入后再打开图片，按 Esc 应关闭图片而非取消语音输入。
+  // - 现有覆盖缺口:原测试仅覆盖 AlertDialog 内听写与 text/mermaid 标记，未覆盖真实 ImageLightbox。
+  // - 最小失败输入:FieldHarness 启动听写后挂载 ImageLightbox，依次触发两次 Escape。
+  // - tier:unit (jsdom)。
+  it('closes an open ImageLightbox on Escape before cancelling field dictation', async () => {
+    const onClose = vi.fn();
+    function FieldWithImageLightbox() {
+      const [imageOpen, setImageOpen] = useState(false);
+      return (
+        <Tooltip.Provider>
+          <FieldHarness id="with-image" />
+          <button type="button" onClick={() => setImageOpen(true)}>open-image</button>
+          {imageOpen ? (
+            <ImageLightbox
+              src="data:image/png;base64,AA=="
+              onClose={() => {
+                onClose();
+                setImageOpen(false);
+              }}
+            />
+          ) : null}
+        </Tooltip.Provider>
+      );
+    }
+
+    render(<FieldWithImageLightbox />);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('with-image-voice'));
+    });
+    expect(screen.getByTestId('with-image-voice').getAttribute('aria-pressed')).toBe('true');
+
+    await act(async () => {
+      fireEvent.click(screen.getByText('open-image'));
+      vi.advanceTimersByTime(200);
+    });
+    expect(document.querySelector('[data-lightbox-layer]')).not.toBeNull();
+
+    await act(async () => {
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+      vi.advanceTimersByTime(250);
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[data-lightbox-layer]')).toBeNull();
+    expect(voiceApi.cancel).not.toHaveBeenCalled();
+    expect(screen.getByTestId('with-image-voice').getAttribute('aria-pressed')).toBe('true');
+
+    await act(async () => {
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+    });
+    expect(voiceApi.cancel).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('with-image-voice').getAttribute('aria-pressed')).toBe('false');
   });
 });
