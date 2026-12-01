@@ -2371,3 +2371,107 @@ it('uses rendered nested-prefix offsets when quoting text with an emoji', () => 
   expect(sliceRenderedSelection([rendered], prefix.length, rendered.length)).toBe('B😀C');
   expect(sliceRenderedSelection([rendered], 0, rendered.length)).toBe('\u2003◦ B😀C');
 });
+
+
+// Issue #9440; production document/stream/gallery/preview entries. Existing coverage
+// only handled inline destinations. Minimal input: [site][s]\n\n[s]: https://example.com/.
+// Engineering conventions ?3.2; tier=unit; no network or native device dependency.
+describe('root reference links and images', () => {
+  const definitions = '\n\n[s]: https://example.com/\n[p]: https://example.com/a.png';
+  it('uses the same nodes as inline links/images, including empty alt, and hides definitions', () => {
+    const reference = '[site][s]\n\n![pic][p]\n\n![][p]' + definitions;
+    const inline = '[site](https://example.com/)\n\n![pic](https://example.com/a.png)\n\n![](https://example.com/a.png)';
+    expect(parseMobileMarkdown(reference)).toEqual(parseMobileMarkdown(inline));
+    expect(collectMobileMarkdownImages(reference)).toEqual(collectMobileMarkdownImages(inline));
+  });
+  it('resolves forward, collapsed and shortcut labels with first-definition precedence', () => {
+    const source = '[SITE][] [site] [label][ Site ]\n\n[site]: https://example.com/\n[SITE]: https://other.example/';
+    expect(parseMobileMarkdown(source)[0]).toMatchObject({ inlines: [
+      {type:'link',text:'SITE',url:'https://example.com/'}, {type:'text',text:' '},
+      {type:'link',text:'site',url:'https://example.com/'}, {type:'text',text:' '},
+      {type:'link',text:'label',url:'https://example.com/'}
+    ] });
+  });
+  it.each([
+    '```md\n[s]: https://example.com/\n```',
+    '<div>\n~~~md\n\n[s]: https://example.com/\n~~~\n</div>',
+    '$$\n[s]: https://example.com/\n$$',
+    '<!--\n\n[s]: https://example.com/\n-->',
+    'paragraph <!-- note -->\n[s]: https://example.com/',
+    '- item\n\n  [s]: https://example.com/',
+    '> [s]: https://example.com/',
+    '<pre>\n\n[s]: https://example.com/\n</pre>',
+    '<span>\n# heading\n[s]: https://example.com/\n</span>',
+    '<!--\n```md\nx\n```\n\n[s]: https://example.com/\n-->',
+    '<!--\n$$\nx\n$$\n\n[s]: https://example.com/\n-->',
+  ])('keeps excluded definition literal: %s', container => {
+    const source = '[site][s]\n\n' + container;
+    expect(parseMobileMarkdown(source)[0]).toMatchObject({inlines:[{type:'text',text:'[site][s]'}]});
+    expect(JSON.stringify(parseMobileMarkdown(source))).toContain('[s]:');
+    let previous: ReturnType<typeof parseMobileMarkdownIncremental> | undefined;
+    for (let n = 1; n <= source.length; n++) {
+      const value = source.slice(0, n);
+      previous = parseMobileMarkdownIncremental(value, previous);
+      expect(previous.blocks).toEqual(parseMobileMarkdownDocument(value).blocks);
+    }
+  });
+  it('keeps HTML attribute and comment references literal while resolving emphasis and code neighbors', () => {
+    const source = '<span title="[site][s]">text</span> <!-- [site][s] --> `code` **[site][s]**'+definitions;
+    const blocks = parseMobileMarkdown(source);
+    expect(blocks[0]).toMatchObject({inlines:expect.arrayContaining([
+      {type:'link',text:'site',url:'https://example.com/',marks:['strong']},
+      {type:'code',text:'code'},
+    ])});
+    expect(blocks[0]).toMatchObject({inlines:expect.arrayContaining([{type:'text',text:expect.stringContaining('title="[site][s]"')}])});
+  });
+  it('keeps local destination escapes and handles definitions outside a list content column', () => {
+    expect(parseMobileMarkdown('[file][s]\n\n[s]: docs/a\\(1\\).md')[0]).toMatchObject({inlines:[{type:'link',url:'docs/a(1).md'}]});
+    expect(parseMobileMarkdown('[site][s]\n\n10. item\n\n   [s]: https://example.com/')[0]).toMatchObject({inlines:[{type:'link',url:'https://example.com/'}]});
+  });
+  it('does not repeatedly search unresolved reference suffixes between code tokens', () => {
+    const source = ('[missing] `code` ').repeat(200)+'[site][s]'+definitions;
+    const original = RegExp.prototype.exec;
+    const spy = vi.spyOn(RegExp.prototype, 'exec');
+    let calls = 0;
+    spy.mockImplementation(function (this: RegExp, input: string) {
+      if (this.source === '!?\\[') calls++;
+      return original.call(this, input);
+    });
+    try {
+      expect(parseMobileMarkdown(source)[0]).toMatchObject({inlines:expect.arrayContaining([{type:'link',text:'site',url:'https://example.com/'}])});
+      expect(calls).toBeLessThan(1000);
+    } finally { spy.mockRestore(); }
+  });
+  it('retains unsupported multiline syntax, footnotes and ordinary plus-list behavior', () => {
+    const source = '[site][s]\n\n[s]:\n  https://example.com/\n\n[^note]: note\n\n+ item';
+    expect(parseMobileMarkdown(source)[0]).toMatchObject({inlines:[{type:'text',text:'[site][s]'}]});
+    expect(JSON.stringify(parseMobileMarkdown(source))).toContain('[^note]: note');
+    expect(parseMobileMarkdown('+ item')).toMatchObject([{type:'paragraph',inlines:[{type:'text',text:'+ item'}]}]);
+  });
+  it.each(['javascript:alert(1)', 'data:text/html,payload', 'https://example.com/&#10;bad'])('rejects unsafe targets %s', url => {
+    const blocks = parseMobileMarkdown('[site][s]\n\n![pic][s]\n\n[s]: '+url);
+    expect(blocks[0]).toMatchObject({inlines:[{type:'text',text:'[site][s]'}]});
+    expect(collectMobileMarkdownImages('![pic][s]\n\n[s]: '+url)).toEqual([]);
+  });
+  it('retains source lines and reads definitions before loose-table heuristics', () => {
+    const blocks = parseMobileMarkdownDocument('[site][s]\n\n[s]: https://example.com/a|b\n\n# title',{srcLines:true}).blocks;
+    expect(blocks).toMatchObject([{type:'paragraph',srcLine:0,inlines:[{type:'link',url:'https://example.com/a|b'}]}, {type:'heading',srcLine:4}]);
+    expect(parseMobileMarkdown('[site][s]\n\na | b\n--- | ---\n[s]: https://example.com/')[0]).toMatchObject({inlines:[{type:'link',text:'site'}]});
+  });
+  it('recomputes earlier references as streamed definitions arrive or change, then reuses blocks', () => {
+    const source = '[site][s]\n\n![pic][p]' + definitions + '\n\nordinary tail';
+    let previous: ReturnType<typeof parseMobileMarkdownIncremental> | undefined;
+    for (let n=1;n<=source.length;n++) {
+      const value=source.slice(0,n);
+      previous=parseMobileMarkdownIncremental(value,previous);
+      expect(previous.blocks).toEqual(parseMobileMarkdownDocument(value).blocks);
+      expect(previous.ranges).toEqual(parseMobileMarkdownDocument(value).ranges);
+    }
+    expect(previous!.blocks[0]).toMatchObject({inlines:[{type:'link',text:'site',url:'https://example.com/'}]});
+    const next=parseMobileMarkdownIncremental(source+' more',previous);
+    expect(next.reusedBlockCount).toBeGreaterThan(0);
+    expect(next.blocks).toEqual(parseMobileMarkdownDocument(source+' more').blocks);
+    expect(parseMobileMarkdownIncremental('[site][s]\n\n[s]: https://other.example/',next).blocks)
+      .toEqual(parseMobileMarkdownDocument('[site][s]\n\n[s]: https://other.example/').blocks);
+  });
+});
