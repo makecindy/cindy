@@ -129,6 +129,22 @@ describe('reply before user echo', () => {
   }
   afterEach(() => { remoteSessionStore.clear(); vi.useRealTimers(); });
 
+  // P3-3 (#14058), unit: a host-retained failed head replaces the local
+  // outbox/settling copies and stays above the next committed user turn.
+  it('keeps one unsent row at its original place after the following turn is delivered', () => {
+    const old = queued('old', 'Keep the original body');
+    push(row('new', 'user', 2));
+    push(row('new-reply', 'assistant', 3));
+    const pending = build({
+      settling: [old],
+      outbox: [outboxItem('old', { historyConfirmation: 'unconfirmed' })],
+      unsent: [{ item: old, generation: 'retained-generation', receivedAt: Date.UTC(2026, 6, 30, 0, 0, 1) }],
+    });
+    expect(pending).toEqual([expect.objectContaining({ clientId: 'old', phase: 'failed',
+      text: 'Keep the original body', unsentGeneration: 'retained-generation' })]);
+    expect(render(pending, []).map(({ key }) => key)).toEqual(['message-old', 'message-new', 'message-new-reply']);
+  });
+
   it.each([false, true])('leaves unreserved busy sends to authoritative history (separate renders: %s)', (separateRenders) => {
     push(row('current', 'user', 0));
     push(row('current-reply', 'assistant', 1));

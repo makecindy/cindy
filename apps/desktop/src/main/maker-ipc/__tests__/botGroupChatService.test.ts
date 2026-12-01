@@ -239,8 +239,9 @@ describe('botGroupChatService', () => {
       .toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
     const groupId = await createGroup(harness);
     const listed = await harness.service.listGroups();
-    expect(listed.ok && listed.groups.map((group) => [group.id, group.members.map((m) => m.name)])).toEqual([
-      [groupId, ['咪咪', '小满', '阿布']],
+    // Group mention picker (§9, unit): legacy local groups also expose each Buddy's kind.
+    expect(listed.ok && listed.groups.map((group) => [group.id, group.members.map((m) => [m.name, m.actorKind])])).toEqual([
+      [groupId, [['咪咪', 'bot'], ['小满', 'bot'], ['阿布', 'bot']]],
     ]);
   });
 

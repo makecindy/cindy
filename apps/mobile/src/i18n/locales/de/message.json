@@ -19,6 +19,89 @@
       "accepted": "An deinen Freund übergeben",
       "failed": "Übergabe fehlgeschlagen. Dein Gesprochenes wurde beibehalten.",
       "completed": "Ergebnis erhalten"
+    },
+    "startCall": "Sprachanruf starten",
+    "inCallWith": "Im Anruf mit {{name}}",
+    "transcriptEmpty": "Sprich einfach los – die Live-Transkription erscheint hier.",
+    "transcriptLiveSpeaker": "Du · Erkennung läuft…",
+    "status": {
+      "connecting": "Verbindung wird hergestellt…",
+      "microphone": "Mikrofon wird gestartet…",
+      "listening": "Hört zu",
+      "thinking": "Denkt nach…",
+      "preparing": "Antwort wird vorbereitet…",
+      "speaking": "Spricht",
+      "muted": "Mikrofon stummgeschaltet",
+      "paused": "Anruf pausiert",
+      "reconnectingShort": "Verbinde neu…",
+      "error": "Anruf unterbrochen"
+    },
+    "hint": {
+      "speakNow": "Einfach lossprechen",
+      "muted": "Stumm – zum Sprechen Mikrofon antippen"
+    },
+    "actions": {
+      "mute": "Stumm",
+      "unmute": "Stummschaltung aufheben",
+      "interrupt": "Unterbrechen",
+      "end": "Auflegen",
+      "reconnect": "Neu verbinden",
+      "dismiss": "Schließen",
+      "showTranscript": "Transkript anzeigen",
+      "hideTranscript": "Transkript schließen",
+      "openConversation": "Unterhaltung öffnen"
+    },
+    "notice": {
+      "reconnecting": "Sprachverbindung unterbrochen – automatische Wiederverbindung ({{attempt}}/{{max}})…",
+      "pausedInBackground": "Anruf im Hintergrund pausiert. Tippe auf „Neu verbinden“, um fortzufahren.",
+      "speakerFiltered": "Andere Stimme ignoriert"
+    },
+    "exit": {
+      "countdown": "Verabschiedung erkannt – Anruf endet in {{seconds}} s",
+      "cancel": "Anruf fortsetzen"
+    },
+    "error": {
+      "unsupportedNative": "Aktualisiere die App auf den neuesten Build, um Echtzeit-Sprachanrufe zu nutzen.",
+      "unsupportedHost": "{{appName}} auf deinem Computer ist zu alt für mobile Sprachanrufe. Aktualisiere die Desktop-App und versuche es erneut.",
+      "permission": "Mikrofonberechtigung erforderlich. Aktiviere sie in den Systemeinstellungen und versuche es erneut.",
+      "microphone": "Mikrofon konnte nicht gestartet werden. Prüfe dein Audiogerät und versuche es erneut.",
+      "busy": "Es läuft bereits ein anderer Sprachanruf. Beende ihn zuerst.",
+      "modelUnavailable": "Auf deinem Computer ist kein Echtzeit-Sprachmodell verfügbar. Prüfe die Spracheinstellungen auf dem Desktop.",
+      "hostOffline": "Dein Computer ist offline oder getrennt. Stelle die Verbindung wieder her und versuche es erneut.",
+      "invalidCompanion": "Sprachanrufe sind in dieser Unterhaltung nicht verfügbar.",
+      "connection": "Sprachverbindung getrennt. Tippe auf „Neu verbinden“."
+    },
+    "settings": {
+      "title": "Sprachanruf-Einstellungen",
+      "open": "Sprachanruf-Einstellungen öffnen",
+      "refresh": "Sprachmodelle aktualisieren",
+      "close": "Sprachanruf-Einstellungen schließen",
+      "cindyProvider": "Cindy AI",
+      "cindyStandard": "Echtzeit-Sprache · Cindy AI",
+      "cindyPro": "Echtzeit-Sprache Pro · Cindy AI",
+      "cindyStandardHint": "Standardstufe · schnelle Antwort und geringere Kosten",
+      "cindyProHint": "Pro-Stufe · besseres Verständnis zu höherem Nutzungstarif auf eigene Kosten",
+      "byokBadge": "Eigener API-Schlüssel (BYOK)",
+      "modelSection": "Echtzeit-Sprachmodell",
+      "protocolSection": "Echtzeit-API-Protokoll",
+      "voiceSection": "Anrufstimme",
+      "followDefault": "Computer-Standard verwenden",
+      "followDefaultHint": "Standard: {{model}}",
+      "defaultNone": "Kein Modell verfügbar",
+      "modelUnavailable": "Das gespeicherte Modell ist derzeit nicht verfügbar. Bitte wähle ein anderes.",
+      "noModelsHint": "Aktiviere Cindy AI oder füge auf „{{device}}“ einen BYOK-Anbieter (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM) in den Einstellungen hinzu.",
+      "byokDesktopHint": "Unterstützt Cindy AI und lokale BYOK-Anbieter; neue API-Schlüssel kannst du auf „{{device}}“ unter Modellanbieter hinzufügen.",
+      "customVoiceActive": "Aktive benutzerdefinierte Stimme",
+      "manualVoice": "Stimmen-ID manuell eingeben",
+      "manualVoicePlaceholder": "Stimmen-ID eingeben, z. B. marin",
+      "applyVoice": "Speichern",
+      "scopeFootnote": "Modell und Stimme gelten nur für diesen Buddy und werden zwischen Mobilgerät und Computer synchronisiert.",
+      "nextCallHint": "Änderungen gelten ab dem nächsten Sprachanruf, ohne das laufende Gespräch zu unterbrechen.",
+      "offline": "„{{device}}“ ist offline. Stelle die Verbindung wieder her, um die Spracheinstellungen zu ändern.",
+      "hostUpgrade": "Cindy auf „{{device}}“ unterstützt noch keine Spracheinstellungen vom Mobilgerät. Aktualisiere die Desktop-App.",
+      "loadFailed": "Spracheinstellungen konnten nicht geladen werden. Bitte erneut versuchen.",
+      "saveFailed": "Speichern fehlgeschlagen. Bitte erneut versuchen.",
+      "retry": "Erneut versuchen"
     }
   },
   "piSubagentControl": {
@@ -495,7 +578,42 @@
     "downloadVideo": "Video herunterladen",
     "openVideoSource": "Originalvideo öffnen",
     "calculationUnavailable": "Dieser Wert kann nicht berechnet werden.",
-    "incomplete": "Einige Inhalte konnten nicht angezeigt werden."
+    "incomplete": "Einige Inhalte konnten nicht angezeigt werden.",
+    "run": "Ausführen",
+    "calling": "Wird ausgeführt…",
+    "callDone": "Gesendet",
+    "callUnavailable": "Die Aktion dieser Schaltfläche ist nicht verfügbar. Bitte den Assistenten, sie zu prüfen.",
+    "callFailed": "Hat nicht geklappt. Deine Eingaben bleiben erhalten; versuche es erneut.",
+    "callNeedsDesktopUpdate": "Aktualisiere Cindy auf dem Computer, der diese Aufgabe ausführt, um diese Schaltfläche zu nutzen.",
+    "resultTooLarge": "Ausgeführt, aber das Ergebnis ist zu groß für diese Ansicht.",
+    "addRow": "Zeile hinzufügen",
+    "removeRow": "Zeile entfernen",
+    "step": {
+      "done": "erledigt",
+      "current": "in Bearbeitung",
+      "pending": "nicht begonnen",
+      "failed": "abgelehnt"
+    },
+    "expand": "Im Vollbild ansehen",
+    "close": "Schließen",
+    "showMore": "Alles anzeigen",
+    "showLess": "Weniger anzeigen",
+    "annotate": {
+      "select": "Auswählen",
+      "pan": "Ansicht verschieben",
+      "point": "Punkt",
+      "box": "Rahmen",
+      "brush": "Pinsel",
+      "arrow": "Pfeil",
+      "undo": "Rückgängig",
+      "redo": "Wiederholen",
+      "remove": "Markierung löschen",
+      "zoomIn": "Vergrößern",
+      "zoomOut": "Verkleinern",
+      "fit": "An Ansicht anpassen",
+      "imageUnavailable": "Dieses Bild ist nicht verfügbar."
+    },
+    "open": "Link öffnen"
   },
   "usageCost": {
     "title": "Kostendetails",

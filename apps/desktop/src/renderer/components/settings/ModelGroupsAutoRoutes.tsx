@@ -3,11 +3,12 @@
  * 来源可以是某个供应商的某个模型，也可以是一整个供应商——后者在选模型时像一个合并后的供应商，照常选模型，
  * 由路由决定这次用哪个成员(shared/modelGroups.ts 的 ModelGroupSourceRoute)。同一家的会自动合好。
  *
- * 一个供应商里的几个账号、几台电脑上同一个供应商合成的组，也是同一套选法、同一个选择函数，选法在这里改。
+ * 一个供应商里的几个账号、几台电脑上同一个供应商合成的组，也是同一套选法、同一个选择函数；它们的选法与先后在供应商页里
+ * 设置(2026-11-28 用户裁决)，这里只写现状、点了过去(ProviderAllocationRows)。
  * 成员可以是本机的供应商，也可以是其他电脑上的或别人分享来的。
  */
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Sparkles, X } from 'lucide-react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Sparkles, X } from 'lucide-react';
 import { useInRouterContext } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
@@ -26,7 +27,6 @@ import {
   SettingsSection,
 } from '@/components/ui/settings-rows';
 import { useLocalProviderGroups } from '@/features/provider-group/useLocalProviderGroups';
-import { useProviderGroup } from '@/features/provider-group/useProviderGroup';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
 import { useDevicesPluginEngines, usePluginEngines } from '@/hooks/usePluginEngines';
@@ -41,42 +41,49 @@ import {
   type PluginEngineView,
 } from '../../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
-import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
 import {
+  isMergedRouteSource,
   MODEL_GROUP_LIMITS,
   MODEL_GROUP_STRATEGIES,
   modelGroupAutoSwitchOn,
   modelGroupSourceKey,
   modelGroupWeight,
+  sourceRouteModelShown,
   type ModelGroupException,
   type ModelGroupsConfig,
   type ModelGroupSource,
+  type ModelGroupRoute,
   type ModelGroupSourceRoute,
 } from '../../../shared/modelGroups';
 import { ModelGroupRouteExceptions } from './ModelGroupRouteExceptions';
+import { ProviderLink, useProviderOpen } from './ProviderLink';
+import { orderByKeys, SortableSettingsRows } from './SortableSettingsRows';
 import { ModelGroupRoutePreview } from './ModelGroupRoutePreview';
 import {
   providerGroupDeviceCount,
   withLocalProviderGroupAccounts,
-  type ProviderGroupAccountAllocation,
   type ProviderGroupConfig,
 } from '../../../shared/providerGroup';
-import { SAME_SOURCE_ROUTE_STRATEGIES, type RouteStrategy } from '../../../shared/routeStrategy';
+import type { RouteStrategy } from '../../../shared/routeStrategy';
 import { routeStrategySelectGroups } from '@/features/model-groups/routeStrategyOptions';
 import type { SubscriptionPoolView } from '../../../shared/subscriptionAccounts';
 import { RouteNameRow, RouteTypeSection, RowIconButton, WeightInput } from './ModelGroupRowControls';
+
+import { sourceRouteMembersShow, sourceRouteRowMember } from '@/features/model-groups/sourceRouteProviders';
+import { isDeviceModelVisible } from '@/lib/providerModels';
+import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
 
 type Provider = ReturnType<typeof useProviders>['providers'][number];
 
 // Subagent 模型与辅助模型两块设置：路由页画出来以后再取，不拖慢它的第一屏。
 const OtherModelSettings = lazy(() => import('./OtherModelSettings').then(module => ({ default: module.OtherModelSettings })));
 
-function StrategySelect({ label, value, disabled, onChange, strategies = SAME_SOURCE_ROUTE_STRATEGIES }: {
+/** 几个不同供应商合成的路由的选法(同一个供应商内部怎么分在它的供应商页里设置，见 RouteStrategyControl.tsx)。 */
+function StrategySelect({ label, value, disabled, onChange, strategies }: {
   label: string; value: RouteStrategy; disabled?: boolean; onChange(next: RouteStrategy): void;
-  /** 默认是同一个供应商的账号／电脑之间能选的那几种；几个供应商之间价格可能不同，再加上「最省钱」。 */
-  strategies?: readonly RouteStrategy[];
+  strategies: readonly RouteStrategy[];
 }) {
   const { t } = useTranslation();
   const groups = useMemo(() => routeStrategySelectGroups(strategies, t), [t, strategies]);
@@ -85,9 +92,6 @@ function StrategySelect({ label, value, disabled, onChange, strategies = SAME_SO
       onValueChange={(next) => { if (next !== value) onChange(next as RouteStrategy); }} />
   );
 }
-
-/** 账号权重能选的值：与供应商页账号行里的同一组。 */
-const ACCOUNT_WEIGHTS = [1, 2, 3, 5, 10, 20, 50, 100];
 
 function ProviderLead({ provider, pluginEngine }: { provider?: Provider; pluginEngine?: PluginEngineView }) {
   if (pluginEngine) {
@@ -106,18 +110,32 @@ function ProviderLead({ provider, pluginEngine }: { provider?: Provider; pluginE
   );
 }
 
+/** 可以调先后的那几行最左边：拖动手柄，后面跟着它排第几。 */
+function OrderLead({ handle, index }: { handle: ReactNode; index: number }) {
+  return (
+    <span className="flex items-center gap-1">
+      {handle}
+      <span className="w-5 text-center text-12 tabular-nums leading-[1.33] text-[var(--text-tertiary)]">{index + 1}</span>
+    </span>
+  );
+}
+
 /**
- * 一个供应商里的几个账号。只在确实有两个以上账号时出现；`plain` 是它作为某条供应商路由的成员时，
- * 账号不足两个或还没读到时显示的那一行(成员本身始终要列出来)。
+ * 可能有几个账号的本机供应商：账号池管着它，或已核实两个以上登录。有没有两个以上账号读了再定；
+ * 「现在怎么走」画账号用的是同一个范围(2026-11-28 dash：图上画了、列表里却没有这一行)。
+ * 不要求每个账号都核实过登录：有一个账号登录失效时，这一行照样要在。
  */
-function AccountsRouteRow({ provider }: { provider: Provider }) {
-  const { t } = useTranslation();
+function mayHaveAccounts(provider: Pick<Provider, 'subscriptionAccountPool' | 'subscriptionAccountKeys'>): boolean {
+  return !!provider.subscriptionAccountPool || (provider.subscriptionAccountKeys?.length ?? 0) >= 2;
+}
+
+/** 读一个供应商的账号池(有几个账号、现在按什么选法分)：只读；`providerId` 为 null 时不读。账号变了重读一次。 */
+function useAccountPool(providerId: string | null): SubscriptionPoolView | null {
   const [view, setView] = useState<SubscriptionPoolView | null>(null);
-  const [saving, setSaving] = useState(false);
   // 正在读时再来的变化合成读完后补读一次：账号池连发变化(额度刷新、几个账号依次更新)时不堆起并发读取。
   const reading = useRef<{ providerId: string; again: boolean } | null>(null);
   const read = useCallback(async () => {
-    const providerId = provider.id;
+    if (!providerId) return;
     if (reading.current?.providerId === providerId) {
       reading.current.again = true;
       return;
@@ -130,7 +148,7 @@ function AccountsRouteRow({ provider }: { provider: Provider }) {
         try {
           next = await window.electronAPI.subscriptionAccounts.command({ action: 'read', providerId });
         } catch {
-          // 读不到就不列这一行；供应商页里仍能看到账号和原因。
+          // 读不到就不写这一句；供应商页里仍能看到账号和原因。
           next = null;
         }
         if (reading.current?.providerId !== providerId) return;
@@ -139,228 +157,75 @@ function AccountsRouteRow({ provider }: { provider: Provider }) {
     } finally {
       if (reading.current?.providerId === providerId) reading.current = null;
     }
-  }, [provider.id]);
+  }, [providerId]);
   useEffect(() => {
+    if (!providerId) {
+      setView(null);
+      return undefined;
+    }
     void read();
     // 只响应这个供应商的账号变化：页上每个供应商各有一行，别的连接变了不重读。
-    const off = window.electronAPI.subscriptionAccounts.onChanged((event) => { if (event.providerId === provider.id) void read(); });
+    const off = window.electronAPI.subscriptionAccounts.onChanged((event) => { if (event.providerId === providerId) void read(); });
     return () => {
       off();
       reading.current = null;
     };
-  }, [provider.id, read]);
-  if (!view || view.accounts.length < 2) return null;
-  const change = async (strategy: RouteStrategy) => {
-    setSaving(true);
-    try {
-      await window.electronAPI.subscriptionAccounts.command({ action: 'configure', providerId: provider.id, strategy });
-      await read();
-    } catch {
-      toast.error(t('modelGroups.settings.saveFailed'));
-    } finally {
-      setSaving(false);
-    }
-  };
-  const setWeight = async (accountId: string, weight: number) => {
-    setSaving(true);
-    try {
-      await window.electronAPI.subscriptionAccounts.command({ action: 'configure', providerId: provider.id, accountId, weight });
-      await read();
-    } catch {
-      toast.error(t('modelGroups.settings.saveFailed'));
-    } finally {
-      setSaving(false);
-    }
-  };
-  // 账号的先后：整份顺序交给账号池，它只在这个供应商的账号之间重排(2026-11-26 补上)。
-  const move = async (index: number, delta: -1 | 1) => {
-    const order = view.accounts.map((account) => account.id);
-    const [item] = order.splice(index, 1);
-    order.splice(index + delta, 0, item!);
-    setSaving(true);
-    try {
-      await window.electronAPI.subscriptionAccounts.command({ action: 'reorder', providerId: provider.id, accountIds: order });
-      await read();
-    } catch {
-      toast.error(t('modelGroups.settings.saveFailed'));
-    } finally {
-      setSaving(false);
-    }
-  };
-  // 「按顺序」「按权重」要看得见每个账号排第几、权重多少：选了这两种就把账号列出来，先后与权重都在这里改
-  // (与供应商页账号行里是同一个设置)。
-  const listed = view.strategy === 'weighted' || view.strategy === 'order';
-  return (
-    <>
-      <SettingsRow
-        media
-        wrap
-        data-auto-route={`accounts:${provider.id}`}
-        lead={<ProviderLead provider={provider} />}
-        title={provider.name}
-        hint={`${t('modelGroups.auto.accounts', { count: view.accounts.length })} · ${t(`modelGroups.strategy.${view.strategy}.hint`)}`}
-        trailing={<StrategySelect label={t('modelGroups.auto.pickFor', { name: provider.name })} value={view.strategy} disabled={saving} onChange={(next) => void change(next)} />}
-      />
-      {listed && view.accounts.map((account, index) => {
-        const name = account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
-        return (
-          <SettingsRow
-            key={account.id}
-            media
-            data-auto-route-account={account.id}
-            lead={<span className="flex w-8 justify-center text-12 tabular-nums leading-[1.33] text-[var(--text-tertiary)]">{index + 1}</span>}
-            title={name}
-            className={cn(account.paused && '[&>span:nth-child(-n+2)]:opacity-60')}
-            trailing={
-              <span className="flex shrink-0 items-center gap-1">
-                {view.strategy === 'weighted' && (
-                  <span className="mr-2 flex items-center">
-                    <Select
-                      data-settings-search-action="Sets how many new tasks one account gets when the pool picks by weight"
-                      label={t('providerGroup.member.weightAria', { name })}
-                      value={String(account.weight)}
-                      disabled={saving}
-                      width="xs"
-                      // 存着的权重不在那组里时照实列出，不悄悄显示成别的值。
-                      options={[...new Set([...ACCOUNT_WEIGHTS, account.weight])].sort((a, b) => a - b)
-                        .map((weight) => ({ value: String(weight), label: t('providerGroup.member.weightOption', { weight }) }))}
-                      onValueChange={(value) => { if (Number(value) !== account.weight) void setWeight(account.id, Number(value)); }}
-                    />
-                  </span>
-                )}
-                <RowIconButton label={t('modelGroups.settings.moveUp')} busy={saving} disabled={index === 0} onClick={() => move(index, -1)}
-                  move={{ row: `account:${account.id}`, direction: 'up' }}><ArrowUp size={15} /></RowIconButton>
-                <RowIconButton label={t('modelGroups.settings.moveDown')} busy={saving} disabled={index === view.accounts.length - 1} onClick={() => move(index, 1)}
-                  move={{ row: `account:${account.id}`, direction: 'down' }}><ArrowDown size={15} /></RowIconButton>
-              </span>
-            }
-          />
-        );
-      })}
-    </>
-  );
+  }, [providerId, read]);
+  return providerId ? view : null;
 }
 
 /**
- * 把几台电脑上的同一个供应商合成的一组；也可以是同一个 OpenAI 供应商下本机的几个账号(订阅与 API key 混合，
- * main 2026-11-25 加入)，或两者都有。账号与电脑在同一份组配置里排先后、按同一个选法分配。
+ * 一个本机供应商自己内部怎么分，写成一句：「2 个账号 · 自动」「3 台电脑 · 按顺序」。没有可分的(只有一个账号、也没有组)为 null。
+ * 怎么分、账号与电脑的先后都在它的供应商页里设置(2026-11-28 用户裁决，取代 11-26 的「选法只在智能路由里改」)，
+ * 智能路由里只写现状，点这一行过去。
  */
-function ComputersRouteRow({ provider, initial }: { provider: Provider; initial: ProviderGroupConfig }) {
+function useAllocationSummary(providerId: string, group: ProviderGroupConfig | undefined, pooled: boolean): string | null {
   const { t } = useTranslation();
-  const { providers } = useProviders();
-  const group = useProviderGroup(provider.id, { initialConfig: initial });
-  const [saving, setSaving] = useState(false);
-  const config = group.view?.config ?? initial;
-  // 本机的几个账号存在 localAccountIds / localAccountSettings 里，要展开才看得到它们各自的先后与权重。
-  const mixed = (config.localAccountIds?.length ?? 0) > 0;
-  const members = mixed ? withLocalProviderGroupAccounts(config, provider.id).members : config.members;
-  const localCount = members.filter((member) => member.kind === 'local').length;
-  const remoteCount = providerGroupDeviceCount(config.members.filter((member) => member.kind !== 'local'));
-  const run = async (save: () => Promise<unknown>) => {
-    setSaving(true);
-    try {
-      await save();
-    } catch {
-      toast.error(t('modelGroups.settings.saveFailed'));
-    } finally {
-      setSaving(false);
-    }
-  };
-  // 本机账号的设置只能经账号分配命令改(带着读到的那份配置，别处改过就拒绝)，与供应商页同一条路。
-  const allocate = (edit: ProviderGroupAccountAllocation) => run(() => window.electronAPI.providerGroup.command({
-    action: 'account-allocation', providerId: provider.id, expectedConfig: config, edit,
-  }));
-  const change = (strategy: RouteStrategy) => (mixed ? allocate({ strategy }) : run(() => group.save({ ...config, strategy })));
-  // 组里各台电脑的先后与权重(2026-11-26 补上，原来只能在供应商页改权重、先后不能调)：与供应商页是同一份组配置。
-  const saveMembers = (next: ProviderGroupConfig['members']) => run(() => group.save({ ...config, members: next }));
-  const setWeight = (member: ProviderGroupConfig['members'][number], weight: number) => (member.kind === 'local' && mixed
-    ? allocate({ accountId: member.providerId, weight })
-    : saveMembers(config.members.map((item) => (item.key === member.key ? { ...item, weight } : item))));
-  // 账号只在账号之间调先后，电脑只在电脑之间调(两种各占各的位置，与供应商页一致)。
-  const neighbour = (index: number, delta: -1 | 1) => {
-    const member = members[index];
-    const other = members[index + delta];
-    return member && other && (member.kind === 'local') === (other.kind === 'local') ? other : undefined;
-  };
-  const move = (index: number, delta: -1 | 1) => {
-    const member = members[index]!;
-    const other = neighbour(index, delta)!;
-    if (member.kind === 'local' && mixed) {
-      const order = members.filter((item) => item.kind === 'local').map((item) => item.providerId);
-      const from = order.indexOf(member.providerId);
-      const to = order.indexOf(other.providerId);
-      [order[from], order[to]] = [order[to]!, order[from]!];
-      return allocate({ order });
-    }
-    return saveMembers(swap(config.members, config.members.findIndex((item) => item.key === member.key),
-      config.members.findIndex((item) => item.key === other.key)));
-  };
-  const nameOf = (member: ProviderGroupConfig['members'][number]) => {
-    if (member.kind === 'local') {
-      return mixed ? providers.find((item) => item.id === member.providerId)?.name ?? member.providerId : t('providerGroup.member.local');
-    }
-    return member.label || member.providerName || member.providerId;
-  };
-  const listed = config.strategy === 'weighted' || config.strategy === 'order';
-  const size = mixed
-    ? [t('modelGroups.auto.accounts', { count: localCount }), ...(remoteCount ? [t('modelGroups.auto.computers', { count: remoteCount + 1 })] : [])].join(' · ')
-    : t('modelGroups.auto.computers', { count: providerGroupDeviceCount(config.members) });
-  return (
-    <>
-      <SettingsRow
-        media
-        wrap
-        data-auto-route={`computers:${provider.id}`}
-        lead={<ProviderLead provider={provider} />}
-        title={provider.name}
-        hint={`${size} · ${t(`modelGroups.strategy.${config.strategy}.hint`)}`}
-        trailing={<StrategySelect label={t('modelGroups.auto.pickFor', { name: provider.name })} value={config.strategy} disabled={saving} onChange={(next) => void change(next)} />}
-      />
-      {listed && members.map((member, index) => {
-        const name = nameOf(member);
-        return (
-          <SettingsRow
-            key={member.key}
-            media
-            data-auto-route-member={member.key}
-            lead={<span className="flex w-8 justify-center text-12 tabular-nums leading-[1.33] text-[var(--text-tertiary)]">{index + 1}</span>}
-            title={name}
-            className={cn(member.paused && '[&>span:nth-child(-n+2)]:opacity-60')}
-            trailing={
-              <span className="flex shrink-0 items-center gap-1">
-                {config.strategy === 'weighted' && (
-                  <span className="mr-2 flex items-center">
-                    <Select
-                      data-settings-search-action="Sets how many new tasks one computer or account gets when the group picks by weight"
-                      label={t('providerGroup.member.weightAria', { name })}
-                      value={String(member.weight)}
-                      disabled={saving}
-                      width="xs"
-                      options={[...new Set([...ACCOUNT_WEIGHTS, member.weight])].sort((a, b) => a - b)
-                        .map((weight) => ({ value: String(weight), label: t('providerGroup.member.weightOption', { weight }) }))}
-                      onValueChange={(value) => { if (Number(value) !== member.weight) void setWeight(member, Number(value)); }}
-                    />
-                  </span>
-                )}
-                <RowIconButton label={t('modelGroups.settings.moveUp')} busy={saving} disabled={!neighbour(index, -1)}
-                  move={{ row: `computer:${member.key}`, direction: 'up' }}
-                  onClick={() => move(index, -1)}><ArrowUp size={15} /></RowIconButton>
-                <RowIconButton label={t('modelGroups.settings.moveDown')} busy={saving} disabled={!neighbour(index, 1)}
-                  move={{ row: `computer:${member.key}`, direction: 'down' }}
-                  onClick={() => move(index, 1)}><ArrowDown size={15} /></RowIconButton>
-              </span>
-            }
-          />
-        );
-      })}
-    </>
-  );
+  const pool = useAccountPool(!group && pooled ? providerId : null);
+  if (group) {
+    // 本机的几个账号存在 localAccountIds 里，要展开才数得出来。
+    const mixed = (group.localAccountIds?.length ?? 0) > 0;
+    const members = mixed ? withLocalProviderGroupAccounts(group, providerId).members : group.members;
+    const localCount = members.filter((member) => member.kind === 'local').length;
+    const remoteCount = providerGroupDeviceCount(group.members.filter((member) => member.kind !== 'local'));
+    const size = mixed
+      ? [t('modelGroups.auto.accounts', { count: localCount }), ...(remoteCount ? [t('modelGroups.auto.computers', { count: remoteCount + 1 })] : [])].join(' · ')
+      : t('modelGroups.auto.computers', { count: providerGroupDeviceCount(group.members) });
+    return `${size} · ${t(`modelGroups.strategy.${group.strategy}.title`)}`;
+  }
+  if (!pool || pool.accounts.length < 2) return null;
+  return `${t('modelGroups.auto.accounts', { count: pool.accounts.length })} · ${t(`modelGroups.strategy.${pool.strategy}.title`)}`;
 }
 
-function swap<T>(items: readonly T[], from: number, to: number): T[] {
-  const next = [...items];
-  [next[from], next[to]] = [next[to]!, next[from]!];
-  return next;
+/** 给一行供应商补上「内部怎么分」那一句(读账号池要用 hook，按行各用一个)。 */
+function AllocationSummary({ providerId, group, pooled, children }: {
+  providerId: string; group: ProviderGroupConfig | undefined; pooled: boolean; children(summary: string | null): ReactNode;
+}) {
+  return <>{children(useAllocationSummary(providerId, group, pooled))}</>;
+}
+
+/**
+ * 路由列表里单个供应商那一行：它不在任何合并路由里，自己内部有几个账号或几台电脑可分。画法与路由那一行一样(图标、名字、
+ * 一句现状、右边箭头，整行可点)，点了去它的供应商页，在那里设置怎么分(2026-11-28 用户裁决)。没有可分的不列。
+ */
+function ProviderAllocationRow({ providerId, name, lead, group, pooled }: {
+  providerId: string; name: string; lead: ReactNode; group: ProviderGroupConfig | undefined; pooled: boolean;
+}) {
+  const summary = useAllocationSummary(providerId, group, pooled);
+  const open = useProviderOpen({ providerId });
+  if (!summary) return null;
+  return (
+    <SettingsRow
+      media
+      data-auto-route={`${group ? 'computers' : 'accounts'}:${providerId}`}
+      data-route-provider={providerId}
+      data-settings-search-action="Opens one provider's page in Model providers, where its accounts and how they are picked are set"
+      lead={lead}
+      title={name}
+      hint={summary}
+      {...(open ? { chevron: true, onClick: open } : {})}
+    />
+  );
 }
 
 /** 可以加进供应商路由的独立来源：本机单账号供应商、本机多账号池拆平后的各个账号、插件执行引擎，以及其他电脑与分享来的来源。 */
@@ -376,6 +241,8 @@ export interface SourceOption {
   usable: boolean;
   /** 本机多账号供应商已拆平为多个单账号项时，原整供应商项仅作历史回退显示，不再放进「添加来源」下拉（避免嵌套两层自动）。 */
   fallbackOnly?: boolean;
+  /** 不在本机的来源：那台电脑自己的模型显示开关(随它的供应商目录带来)；读不到时没有。 */
+  visibility?: Record<string, boolean>;
 }
 
 const optionKey = (source: Pick<ModelGroupSource, 'providerId' | 'agentDeviceId' | 'accountId'>) => modelGroupSourceKey(source);
@@ -494,6 +361,7 @@ export function useSourceOptions(): SourceOption[] {
         usable: usableProvider(provider),
         key: optionKey({ providerId: provider.id, agentDeviceId: device.deviceId }),
         providerId: provider.id, agentDeviceId: device.deviceId,
+        visibility: catalogs.get(device.deviceId)?.modelVisibilityOverrides,
         // 分享的名字已经是「供应商 · 分享者」；其他电脑写「供应商 · 电脑名」。
         label: isProviderShareAgentDeviceId(device.deviceId) ? device.name : `${provider.name} · ${device.name}`,
         provider,
@@ -511,27 +379,61 @@ export function useSourceOptions(): SourceOption[] {
   ], [providers, poolViews, localPluginEngines, devices, catalogs, pluginDeviceList, remotePluginCatalogues, t]);
 }
 
-/** 还没并进任何路由的供应商里，有几个账号或几台电脑的：它们之间怎么分在这一行改。 */
+/** 还没并进任何路由的供应商里，自己有几个账号或几台电脑可分的：各占路由列表里的一行，点了去它的供应商页。 */
 export function ProviderAllocationRows({ config }: { config: ModelGroupsConfig }) {
   const { providers } = useProviders();
+  const engines = usePluginEngines();
   const groups = useLocalProviderGroups();
   // 已隐藏的供应商路由或被取消参与(source.off)的成员恢复独立显示，其账号/电脑分配行一并恢复。
+  // 只并同名模型的来源(别家的插件引擎)一直独立显示：它别的模型不在那条路由里。
   const members = new Set((config.sourceRoutes ?? [])
     .filter((route) => !route.hidden)
-    .flatMap((route) => route.sources.filter((source) => !source.off && !source.agentDeviceId).map((source) => source.providerId)));
+    .flatMap((route) => route.sources.filter((source) => isMergedRouteSource(source) && !source.agentDeviceId).map((source) => source.providerId)));
   return (
     <>
       {providers.filter(usableProvider).flatMap((provider) => {
         if (members.has(provider.id)) return [];
         const group = groups[provider.id];
-        // 账号数以已核实的登录身份为准；只有一个账号的供应商没有可分配的，不列。几台电脑合成了组、又有几个账号时两行都列。
-        return [
-          ...(group ? [<ComputersRouteRow key={`computers:${provider.id}`} provider={provider} initial={group} />] : []),
-          ...((provider.subscriptionAccountKeys?.length ?? 0) >= 2 ? [<AccountsRouteRow key={`accounts:${provider.id}`} provider={provider} />] : []),
-        ];
+        if (!group && !mayHaveAccounts(provider)) return [];
+        return [<ProviderAllocationRow key={provider.id} providerId={provider.id} name={provider.name} lead={<ProviderLead provider={provider} />}
+          group={group} pooled={mayHaveAccounts(provider)} />];
       })}
+      {/* 插件引擎(如 Antigravity)里的几个账号：与内置供应商同一个账号池接口、同一种行。 */}
+      {engines.filter((engine) => engine.accounts && !engine.suspended && !members.has(engine.providerId)).map((engine) => (
+        <ProviderAllocationRow key={engine.providerId} providerId={engine.providerId} name={engine.name} group={undefined} pooled
+          lead={<ProviderLead pluginEngine={engine} />} />
+      ))}
     </>
   );
+}
+
+/**
+ * 合并路由下的一个模型，成员们有没有在各自的模型选择器里显示它：与选择器同一条规则(sourceRouteMembersShow)，
+ * 本机成员看这台电脑的显示开关，别的电脑上的看它随目录带来的那一份。一个成员也查不到时按显示。
+ * 选择器里这个模型只占一行、算在一个引擎下(sourceRouteRowMember)，只问用这个引擎的成员；这里按同一行问，
+ * 成员用的引擎不一样时两边才不会一个显示一个不显示。
+ * 「显示的模型」里每个开关的默认状态跟着它(2026-11-29 用户裁决)。
+ */
+function useMembersShow(options: readonly SourceOption[]): (child: ModelGroupRoute) => boolean {
+  // 显示开关存在界面这一侧，拨动后靠这个版本号重算。
+  const version = useModelVisibilityVersion();
+  return useCallback((child: ModelGroupRoute) => {
+    void version;
+    const optionAt = (providerId: string, agentDeviceId: string | null) =>
+      options.find((item) => item.providerId === providerId && (item.agentDeviceId ?? null) === agentDeviceId && item.provider);
+    const row = sourceRouteRowMember(child, (candidate) => {
+      const provider = optionAt(candidate.providerId, candidate.agentDeviceId ?? null)?.provider;
+      return provider ? { provider } : undefined;
+    });
+    return sourceRouteMembersShow(
+      child,
+      (candidate, agent) => optionAt(candidate.providerId, candidate.agentDeviceId ?? null)?.provider?.models?.[agent]?.find((item) => item.id === candidate.model),
+      (member) => (member.agentDeviceId
+        ? isDeviceModelVisible(optionAt(member.providerId, member.agentDeviceId)?.visibility, member.agent, member.providerId, member.model)
+        : isModelEnabled(member.agent, member.providerId, member.model)),
+      row?.agent,
+    ) ?? true;
+  }, [options, version]);
 }
 
 /** 路由列表里的一行：合并了整个供应商的路由。 */
@@ -540,10 +442,12 @@ export function SourceRouteRow({ route, config, options, onOpen }: {
 }) {
   const { t } = useTranslation();
   const activeSources = route.sources.filter((source) => !source.off);
-  const first = (activeSources.length > 0 ? activeSources : route.sources)
+  // 图标用这一家自己的成员的：只并同名模型的来源(别家的插件引擎)被拖到最前面时，这一行仍是这一家的样子。
+  const first = [...route.sources.filter(isMergedRouteSource), ...activeSources, ...route.sources]
     .map((source) => options.find((option) => option.key === optionKey(source)))
     .find(Boolean);
-  const models = config.routes.filter((item) => item.parent?.id === route.id).length;
+  const membersShow = useMembersShow(options);
+  const models = config.routes.filter((item) => item.parent?.id === route.id && sourceRouteModelShown(route, item, membersShow(item))).length;
   return (
     <SettingsRow
       media
@@ -552,7 +456,8 @@ export function SourceRouteRow({ route, config, options, onOpen }: {
       title={route.name}
       tag={route.hidden ? t('modelGroups.auto.hiddenTag') : route.auto ? t('modelGroups.sources.autoTag') : undefined}
       hint={[
-        t('modelGroups.sources.providers', { count: activeSources.length }),
+        // 数的是来源：本机有几个账号的供应商在路由里每个账号各算一个，写「供应商」会和图上的一格对不上。
+        t('modelGroups.sourceCount', { count: activeSources.length }),
         t('modelGroups.sources.models', { count: models }),
         t(`modelGroups.strategy.${route.strategy}.title`),
       ].join(' · ')}
@@ -607,6 +512,7 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
 }) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
+  const localGroups = useLocalProviderGroups();
   const patchOwn = (patch: (current: ModelGroupSourceRoute) => ModelGroupSourceRoute) => save((latest) => ({
     ...latest, sourceRoutes: (latest.sourceRoutes ?? []).map((item) => (item.id === route.id ? patch(item) : item)),
   }));
@@ -637,9 +543,27 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
     })) return;
     if (await save((latest) => ({ ...latest, sourceRoutes: (latest.sourceRoutes ?? []).filter((item) => item.id !== route.id) }))) onBack();
   };
-  const expanded = useMemo(() => config.routes.filter((item) => item.parent?.id === route.id), [config, route.id]);
+  // 这条路由展开出的每个模型；这条路由下不显示的也在其中(读取时标为隐藏)，下面「显示的模型」里要能再打开。
+  const everyModel = useMemo(() => config.routes.filter((item) => item.parent?.id === route.id), [config, route.id]);
+  const membersShow = useMembersShow(options);
+  const expanded = useMemo(() => everyModel.filter((item) => sourceRouteModelShown(route, item, membersShow(item))), [everyModel, route, membersShow]);
   const expandedCandidates = useMemo(() => expanded.flatMap((item) => item.candidates), [expanded]);
   const models = expanded.length;
+  // 这里的开关只管模型选择器里列不列(与成员供应商页的显示开关同一件事，不是停用)，默认跟着成员(2026-11-29 用户裁决)：
+  // 只记用户定得和成员默认不一样的；改回与默认一致就去掉记录，之后继续跟着成员。成员暂时不提供的模型记录留着。
+  // 自动合成的路由单独存(autoModelShown)，自己建的存在路由上；空的一份保存时去掉。
+  const setModelShown = (model: string, shown: boolean, memberShown: boolean) => save((latest) => {
+    const current = route.auto
+      ? latest.autoModelShown?.[route.id] ?? {}
+      : (latest.sourceRoutes ?? []).find((item) => item.id === route.id)?.modelShown ?? {};
+    const next = {
+      ...Object.fromEntries(Object.entries(current).filter(([key]) => key !== model)),
+      ...(shown === memberShown ? {} : { [model]: shown }),
+    };
+    return route.auto
+      ? { ...latest, autoModelShown: { ...(latest.autoModelShown ?? {}), [route.id]: next } }
+      : { ...latest, sourceRoutes: (latest.sourceRoutes ?? []).map((item) => (item.id === route.id ? { ...item, modelShown: next } : item)) };
+  });
   const setExceptions = (next: ModelGroupException[]) => save((latest) => (route.auto
     ? { ...latest, autoExceptions: { ...(latest.autoExceptions ?? {}), [route.id]: next } }
     : { ...latest, sourceRoutes: (latest.sourceRoutes ?? []).map((item) => (item.id === route.id ? { ...item, exceptions: next } : item)) }));
@@ -659,6 +583,10 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
   });
   const patchSource = (key: string, patch: (source: ModelGroupSource) => ModelGroupSource) =>
     setSources((sources) => sources.map((item) => (optionKey(item) === key ? patch(item) : item)));
+  // 拆成单个账号的成员一时读不到账号(账号池还没读回来、账号已移除)时，退回它所属的整个供应商那一项。
+  const optionOf = (source: ModelGroupSource) => options.find((item) => item.key === optionKey(source))
+    ?? (source.accountId ? options.find((item) => item.key === optionKey({ providerId: source.providerId })) : undefined);
+  const sourceLabel = (source: ModelGroupSource) => optionOf(source)?.label ?? source.providerId;
   const moveSource = (key: string, delta: number) => setSources((sources) => {
     const index = sources.findIndex((item) => optionKey(item) === key);
     const to = index + delta;
@@ -673,11 +601,23 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
       <div data-testid="model-groups-source-route" data-source-route={route.id} className="flex min-w-0 flex-col">
         <SettingsPageHeader
           title={route.name}
-          description={route.auto ? t('modelGroups.sources.note') : undefined}
+          description={route.auto && !route.hidden ? t('modelGroups.sources.note') : undefined}
           onBack={onBack}
           backLabel={t('modelGroups.settings.back')}
         />
-        <div className="mt-6 flex min-w-0 flex-col gap-9">
+        {route.auto && (
+          <SettingsSection className="mt-6">
+            <SettingsCard>
+              <SettingsRow
+                title={t('modelGroups.auto.show')}
+                hint={route.hidden ? t('modelGroups.auto.hiddenHint') : undefined}
+                wrap
+                trailing={<Switch data-settings-search-action="Shows or hides an automatic route in the model picker" checked={!route.hidden} aria-label={t('modelGroups.auto.show')} onCheckedChange={(shown) => setHidden(!shown)} />}
+              />
+            </SettingsCard>
+          </SettingsSection>
+        )}
+        {(!route.auto || !route.hidden) && <div className="mt-6 flex min-w-0 flex-col gap-9">
           {!route.auto && onSwitchToModel && (
             <RouteTypeSection
               value="provider"
@@ -706,13 +646,6 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
                 wrap
                 trailing={<Switch data-settings-search-action="Turns automatic switching to the next source on or off for this route" checked={modelGroupAutoSwitchOn(route)} aria-label={t('modelGroups.settings.autoSwitch.title')} onCheckedChange={setAutoSwitch} />}
               />
-              {route.auto && (
-                <SettingsRow
-                  title={t('modelGroups.auto.show')}
-                  wrap
-                  trailing={<Switch data-settings-search-action="Shows or hides an automatic route in the model picker" checked={!route.hidden} aria-label={t('modelGroups.auto.show')} onCheckedChange={(shown) => setHidden(!shown)} />}
-                />
-              )}
             </SettingsCard>
           </SettingsSection>
           <SettingsSection
@@ -722,28 +655,51 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
               : t('modelGroups.sources.models', { count: models })}
           >
             <SettingsCard>
-              {route.sources.map((source, index) => {
+              <SortableSettingsRows<ModelGroupSource>
+                items={route.sources}
+                getId={optionKey}
+                nameOf={sourceLabel}
+                onReorder={(keys) => setSources((sources) => orderByKeys(sources, optionKey, keys))}
+                onMove={moveSource}
+                renderRow={(source, index, handle) => {
                 const key = optionKey(source);
-                const option = options.find((item) => item.key === key)
-                  ?? (source.accountId ? options.find((item) => item.key === optionKey({ providerId: source.providerId })) : undefined);
-                const label = option?.label ?? source.providerId;
-                // 与按模型排的路由里来源那一行同一套：序号、(按权重时)权重、上移下移、(自己建的)移出、启用开关。
+                const option = optionOf(source);
+                const label = sourceLabel(source);
+                // 与按模型排的路由里来源那一行同一套：拖动手柄与序号、(按权重时)权重、(自己建的)移出、启用开关。
                 // 所有真实来源（本机单账号、本机多账号拆平后的每个账号、其他电脑、分享来源）一律平铺在这一张卡片里，
                 // 逐个可控开关与先后，绝不嵌套第二层自动选路。
+                const local = option && !source.agentDeviceId ? option : undefined;
+                const localGroup = local?.provider ? localGroups[local.provider.id] : undefined;
+                // 只并同名模型的来源(别家的插件引擎，如 Antigravity)：写明这条路由只用它的哪几个模型，多了只写个数。
+                const sameModels = source.sameModelsOnly
+                  ? everyModel.filter((child) => child.candidates.some((candidate) => optionKey(candidate) === key)).map((child) => child.name)
+                  : null;
+                const sameHint = !sameModels ? null
+                  : sameModels.length > 0 && sameModels.length <= 3
+                    ? t('modelGroups.sources.sameModelsNamed', { models: sameModels.join(t('commonUi.listSeparator')) })
+                    : t('modelGroups.sources.sameModelsCount', { count: sameModels.length });
+                // 本机成员是几台电脑合成的组、或自己还有几个账号没拆开(插件引擎)时，名字下面写一句现状；怎么分去它的供应商页里
+                // 设置(点名字过去)。已经拆成单个账号的成员(source.accountId)自己就是一个账号，不再写账号那一句。
                 return (
+                  <AllocationSummary providerId={source.providerId} group={source.accountId ? undefined : localGroup}
+                    pooled={!source.accountId && (local?.provider ? mayHaveAccounts(local.provider) : !!local?.pluginEngine?.accounts)}>
+                  {(summary) => (
                   <SettingsRow
-                    key={key}
                     media
                     data-source-route-member={index}
                     data-source-route-provider={!source.agentDeviceId ? source.providerId : undefined}
+                    {...(source.agentDeviceId ? {} : { 'data-route-provider': source.providerId })}
                     lead={
                       <span className="flex items-center gap-3">
-                        <span className="w-4 text-center text-12 tabular-nums leading-[1.33] text-[var(--text-tertiary)]">{index + 1}</span>
+                        <OrderLead handle={handle} index={index} />
                         {option ? <ProviderLead provider={option.provider} pluginEngine={option.pluginEngine} /> : <SettingsRowIcon><Sparkles size={16} aria-hidden /></SettingsRowIcon>}
                       </span>
                     }
-                    title={label}
-                    tag={!option?.usable ? t('modelGroups.settings.notConnected') : undefined}
+                    title={<ProviderLink source={source} name={label} />}
+                    // 点名了账号的来源只认这个账号自己：账号暂停或移除后退回整个供应商那一项只是为了有名字可写，不算它能用。
+                    tag={(source.accountId ? options.some((item) => item.key === key && item.usable) : option?.usable) ? undefined : t('modelGroups.settings.notConnected')}
+                    {...(sameHint || summary ? { hint: [sameHint, summary].filter(Boolean).join(' · ') } : {})}
+                    {...(source.sameModelsOnly ? { 'data-source-route-same-models': sameModels?.length ?? 0 } : {})}
                     className={cn(source.off && '[&>span:nth-child(-n+2)]:opacity-60')}
                     trailing={
                       <span className="flex shrink-0 items-center gap-1">
@@ -761,10 +717,6 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
                             />
                           </span>
                         )}
-                        <RowIconButton label={t('modelGroups.settings.moveUp')} disabled={index === 0} onClick={() => moveSource(key, -1)}
-                          move={{ row: `source:${key}`, direction: 'up' }}><ArrowUp size={15} /></RowIconButton>
-                        <RowIconButton label={t('modelGroups.settings.moveDown')} disabled={index === route.sources.length - 1} onClick={() => moveSource(key, 1)}
-                          move={{ row: `source:${key}`, direction: 'down' }}><ArrowDown size={15} /></RowIconButton>
                         {!route.auto && (
                           <RowIconButton label={t('modelGroups.sources.removeAria', { name: label })}
                             onClick={() => void setSources((sources) => sources.filter((item) => optionKey(item) !== key))}><X size={15} /></RowIconButton>
@@ -783,8 +735,11 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
                       </span>
                     }
                   />
+                  )}
+                  </AllocationSummary>
                 );
-              })}
+                }}
+              />
               {route.sources.length === 0 && (
                 <SettingsBlock className="text-13 leading-[1.5] text-[var(--text-secondary)]">{t('modelGroups.settings.sourcesEmptyMerged')}</SettingsBlock>
               )}
@@ -794,6 +749,56 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
               )}
             </SettingsCard>
           </SettingsSection>
+          {/* 这条路由下显示哪些模型：每个模型一个开关，默认跟着成员的显示开关(成员都没显示的默认关着，写明原因)；
+              不显示的不再出现在选择器里。成员里停用的是另一回事：这条路由用不了，单独列在下面，不给开关。 */}
+          {everyModel.some((item) => item.parent?.model) && (
+            <SettingsSection title={t('modelGroups.sources.shownModels')} description={t('modelGroups.sources.shownModelsNote')}>
+              <SettingsCard>
+                {everyModel.flatMap((item) => {
+                  const model = item.parent?.model;
+                  if (!model) return [];
+                  const memberShown = membersShow(item);
+                  const shown = sourceRouteModelShown(route, item, memberShown);
+                  return [
+                    <SettingsRow
+                      key={item.id}
+                      data-source-route-model={model}
+                      title={item.name}
+                      data-member-hidden={memberShown ? undefined : ''}
+                      hint={[
+                        t('modelGroups.sourceCount', { count: item.candidates.filter((candidate) => !candidate.off).length }),
+                        ...(memberShown ? [] : [t('modelGroups.sources.memberHidden')]),
+                      ].join(' · ')}
+                      className={cn(!shown && '[&>span:first-child]:opacity-60')}
+                      trailing={
+                        <Switch
+                          data-settings-search-action="Shows or hides one model under this provider route in the model picker"
+                          checked={shown}
+                          aria-label={t('modelGroups.sources.showModel', { name: item.name })}
+                          onCheckedChange={(on) => void setModelShown(model, on, memberShown)}
+                        />
+                      }
+                    />,
+                  ];
+                })}
+              </SettingsCard>
+            </SettingsSection>
+          )}
+          {!!route.stoppedModels?.length && (
+            <SettingsSection title={t('modelGroups.sources.stoppedModels')} description={t('modelGroups.sources.stoppedModelsNote')}>
+              <SettingsCard>
+                {route.stoppedModels.map((item) => (
+                  <SettingsRow
+                    key={item.model}
+                    data-source-route-stopped-model={item.model}
+                    title={item.name}
+                    tag={t('modelGroups.sources.stoppedTag')}
+                    className="[&>span:first-child]:opacity-60"
+                  />
+                ))}
+              </SettingsCard>
+            </SettingsSection>
+          )}
           {/* 例外与「试一下」：与按模型排的路由同一块(2026-11-26 补上)。例外对展开出来的每个模型都生效；
               时段例外只能改走自己排的路由。 */}
           <ModelGroupRouteExceptions
@@ -810,7 +815,7 @@ export function SourceRouteDetail({ route, config, options, save, onBack, onSwit
               </SettingsCard>
             </SettingsSection>
           )}
-        </div>
+        </div>}
       </div>
     </SettingsPageScope>
   );

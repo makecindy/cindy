@@ -12,6 +12,7 @@ export interface ScheduleSidebarIndexRun {
   workingDir?: string;
   projectConfigId?: string;
   sessionId?: string;
+  failureOriginSessionId?: string;
   status: ScheduleRun['status'];
   readAt?: number;
   firedAt?: number;
@@ -19,6 +20,7 @@ export interface ScheduleSidebarIndexRun {
   canSwitchPluginEngine?: true;
   failureKind?: 'precheck' | 'rate-limit' | 'execution';
   preRunBlocked?: true;
+  preRunTransientQuiet?: true;
   errorMsg?: string;
   failureRecovered?: boolean;
   missingPlugin?: ScheduleMissingPlugin;

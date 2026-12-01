@@ -42,7 +42,7 @@ import { projectPiPackageCommandDiagnostic, projectPiManagedCommandFailure } fro
 import { shellInputRedirectionParserSource } from "../shared/shell-input-redirections.js";
 import { PI_SUBAGENT_TOOL_NAME } from "@cindy/maker-shared/agent-task";
 import { CINDY_SUBAGENT_TOOL_NAME } from "./cindy-subagent-source.js";
-import { PI_NATIVE_SUBAGENT_CALL_ENTRY } from "./session-tree.js";
+import { PI_NATIVE_SUBAGENT_CALL_ENTRY, piRetryActiveBranch } from "./session-tree.js";
 
 const SHELL_INPUT_REDIRECTION_PARSER_SOURCE = shellInputRedirectionParserSource();
 const CREDENTIAL_WORD_BOUNDARY = '\u0001';
@@ -2959,7 +2959,8 @@ class McpHttpClient {
   }
 
   private timeoutError(method: string | undefined, fallback: string): McpBridgeError {
-    if (this.server.remote && this.startupDeadlineAt !== null && (method === 'initialize' || method === 'tools/list')) {
+    if (this.server.remote && this.startupDeadlineAt !== null
+      && (method === 'initialize' || method === 'notifications/initialized' || method === 'tools/list')) {
       const elapsed = Date.now() - (this.startupDeadlineAt - this.startupBudgetMs);
       return new McpBridgeError('startup timed out during ' + method + ' after ' + elapsed
         + 'ms (startup budget ' + this.startupBudgetMs + 'ms, request limit ' + this.requestTimeoutMs + 'ms)');
@@ -3201,6 +3202,8 @@ class McpHttpClient {
       ? (serverInfo as Record<string, unknown>).name : undefined;
     if (typeof name === 'string' && name.trim().length > 0) this.serverInfoName = name.trim();
     await this.notify('notifications/initialized');
+    // The notification is best-effort, but it shares the remote startup deadline.
+    if (this.server.remote) this.nextRequestTimeoutMs('notifications/initialized');
   }
 }
 
@@ -5268,6 +5271,28 @@ export default async function cindyBridge(piApi: any) {
   // ── 原生会话树桥 ──────────────────────────────────────────────────────────
   // RPC 没有 navigate_tree command；ExtensionCommandContext 才暴露 navigateTree。
   // 参数用 percent-encoded JSON，避免 prompt 命令的空格/斜杠解析污染 payload。
+  const retryBranch = ${piRetryActiveBranch.toString()};
+  pi.registerCommand('cindy-retry-history', {
+    description: 'Cindy internal retry branch inspection',
+    handler: async (args: string, ctx: any) => {
+      const { nonce, entryId } = JSON.parse(decodeURIComponent(args.trim()));
+      if (typeof nonce !== 'string' || !/^[a-f0-9]{32}$/.test(nonce)) return;
+      const manager = ctx.sessionManager;
+      const leafId = manager.getLeafId();
+      let result;
+      try {
+        const branch = entryId === undefined ? null
+          : retryBranch(manager.getBranch(), entryId, ${JSON.stringify(PI_NATIVE_SUBAGENT_CALL_ENTRY)});
+        result = { leafId, branch };
+      } catch (error) {
+        // Only these two retry decisions are safe to return across the bridge.
+        if (error?.message !== 'Pi retry would discard output or session state' &&
+            error?.message !== 'Pi retry has no failed response') throw error;
+        result = { error: error.message };
+      }
+      ctx.ui.notify('cindy:retry-history:' + nonce + ':' + JSON.stringify(result), 'info');
+    },
+  });
   pi.registerCommand('cindy-branch-switch', {
     description: 'Cindy internal session branch navigation',
     handler: async (args: string, ctx: any) => {

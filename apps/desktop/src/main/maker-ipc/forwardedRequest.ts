@@ -1,4 +1,4 @@
-import { getResolvedMainLocale } from '../i18n.desktop.js';
+import { DEFAULT_LOCALE, type SupportedLocale } from '../../shared/locale.js';
 import type { AutoReviewHistoryMessage } from './autoReviewUserIntent.js';
 import { formatForwardedRequest as formatLocalizedForwardedRequest, readForwardedRequestSource, type AgentRequestReceipt, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
 
@@ -22,6 +22,13 @@ export interface CapturedAgentRequest {
 /** Who the hand-off goes to. A reply to where the request came from never carries authority. */
 export interface DelegationTarget {
   sessionId?: string;
+}
+
+// The common request formatter is used by the headless Host as well as Desktop.
+// Desktop installs its live UI locale at composition time; Node never imports Electron.
+let readLocale: () => SupportedLocale = () => DEFAULT_LOCALE;
+export function setForwardedRequestLocaleReader(reader: () => SupportedLocale): void {
+  readLocale = reader;
 }
 
 export function requestSourceFromInput(sessionId: string, input: RequestInputEvidence): ForwardedRequestSource {
@@ -83,8 +90,28 @@ export async function captureAgentRequest(
       ...(delegated ? { delegatedRequest: delegated } : {}),
     }) : { userText: null };
   }
-  if (source.userText === null || !source.sessionId || !source.clientId)
+  if (source.userText === null || !source.sessionId || !source.clientId) {
+    // When the Host already verified this turn speaks for the owner (e.g. an IM owner turn
+    // or attachment-only owner input), preserve delegation continuity via a plainBody
+    // provenance receipt instead of silently dropping ownerVerified.
+    if (ownerVerified && active?.clientId && !active.clientId.startsWith('teammate-bridge:')) {
+      const fallbackProvenance: ForwardedRequestSource = {
+        sessionId,
+        clientId: active.clientId,
+        plainBody: true,
+      };
+      const legacy = { message: supplement, autoReviewUserText: { kind: 'agent-request' as const } };
+      if (targetSessionId && targetSessionId === fallbackProvenance.sessionId) {
+        return { message: supplement, legacy, autoReviewUserText: { kind: 'agent-request', request: fallbackProvenance } };
+      }
+      return {
+        message: supplement,
+        legacy,
+        autoReviewUserText: { kind: 'agent-request', request: { ...fallbackProvenance, delegatedText: supplement } },
+      };
+    }
     return { message: supplement, autoReviewUserText: { kind: 'agent-request', request: { userText: null } } };
+  }
   // Where the owner's request started; the words themselves are not carried forward.
   const provenance: ForwardedRequestSource = { sessionId: source.sessionId, clientId: source.clientId, plainBody: true };
   // An accepted relay still names the same owner request. Only the current
@@ -110,5 +137,5 @@ export async function captureAgentRequest(
 /** Quote only a real owner request. Missing-source envelopes remain readable through the shared legacy validator. */
 export function formatForwardedRequest(source: ForwardedRequestSource, supplement: string): string {
   return source.plainBody || source.userText == null ? supplement
-    : formatLocalizedForwardedRequest(source, supplement, getResolvedMainLocale());
+    : formatLocalizedForwardedRequest(source, supplement, readLocale());
 }

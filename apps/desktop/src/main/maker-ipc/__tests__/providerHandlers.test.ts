@@ -1,5 +1,6 @@
 import { streamSimple as streamPiChat } from '@earendil-works/pi-ai/api/openai-completions';
 import { remoteProviderDisableKey } from '@cindy/model-providers';
+import { readProviderOrder, setProviderOrder, stageProviderOrderClear, __testing as orderTesting } from '../../maker-host/provider-order-store.js';
 import * as customProviderStore from '../../maker-host/custom-provider-store.js';
 import { configureModelSettingsActions, manageAppModels } from '../../app-settings/models';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -147,6 +148,7 @@ function makeDeps(over: Partial<ProviderHandlerDeps> = {}): ProviderHandlerDeps 
     listProviderIds: () => [],
     setProviderOrder: vi.fn(() => true),
     getProviderOrder: () => [],
+    stageClearProviderOrder: vi.fn(() => () => true),
     listPresets: () => [],
     getModelCatalog: () => BUNDLED_CATALOG,
     testConnection: vi.fn(async () => ({ ok: true, latencyMs: 1 })),
@@ -4160,6 +4162,41 @@ describe('provider:custom:* CRUD handlers', () => {
     expect((await listCustomProviders())[0]?.name).toBe('Second edit');
   });
 
+  // #14211, unit: deleting a connection used to leave its display slot in the owner file.
+  // Exercise the real order store and deletion IPC, including a DB refusal after staging.
+  it.each([false, true])('removes only the deleted provider order slot (DB failure: %s)', async fail => {
+    mountDb();
+    await createCustomProvider(validConfig);
+    const harness = new IpcHarness();
+    let catalog = ['xd', validConfig.id];
+    let staleOrder: Promise<unknown> | undefined;
+    registerProviderHandlers(harness, makeDeps({
+      stageClearProviderOrder: stageProviderOrderClear,
+      setProviderOrder,
+      listProviderIds: () => catalog,
+      refreshCatalog: async () => {
+        staleOrder = harness.invoke(MAKER_INVOKE.PROVIDER_ORDER_SET, {
+          dataOwnerId: null, ownerGeneration: 0, providerIds: catalog,
+        }).catch(error => error);
+        catalog = ['xd'];
+      },
+    }));
+    onTestFinished(() => { orderTesting.reset(); });
+    setProviderOrder(['xd', validConfig.id, 'hidden']);
+    if (fail) raw!.exec("CREATE TRIGGER refuse BEFORE DELETE ON custom_providers BEGIN SELECT RAISE(ABORT, 'refused'); END");
+    const deletion = harness.invoke(MAKER_INVOKE.PROVIDER_CUSTOM_DELETE, validConfig.id);
+    if (fail) {
+      await expect(deletion).rejects.toThrow();
+      expect(readProviderOrder()).toEqual(['xd', validConfig.id, 'hidden']);
+    } else {
+      await expect(deletion).resolves.toEqual({ ok: true });
+      expect(await staleOrder).toMatchObject({ code: 'INVALID_PARAMS' });
+      expect(readProviderOrder()).toEqual(['xd', 'hidden']);
+      setProviderOrder([validConfig.id]);
+      expect(readProviderOrder()).toEqual(['xd', 'hidden', validConfig.id]);
+    }
+  });
+
   // PR #7460 P1: the old delete transaction cleaned prices/disable flags only.
   // Unit: delete + recreate must not revive a saved percentage; failed deletion
   // must preserve it. Existing deletion tests never supplied compaction state.
@@ -7167,5 +7204,27 @@ describe('receiving-client remote provider disable', () => {
     expect(deps.setProviderDisabled).not.toHaveBeenCalled();
     await harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, { ...command, disabled: false });
     expect(deps.setProviderDisabled).toHaveBeenCalledWith(remoteProviderDisableKey('peer', 'missing'), false);
+  });
+  // 测试价值(2026-11-27)：同账号另一台电脑的插件引擎在设置页提供隐藏／停用菜单，此前 MODEL_DISABLE_SET 只查
+  // listRemoteProviders 会以 unknown providerId 拒绝 acp-plugin:*。生产入口：真实 registerProviderHandlers +
+  // MODEL_DISABLE_SET。最小失败输入：peer 上存在一个 acp-plugin:* 引擎、listRemoteProviders 为空。tier: unit。
+  it('validates hiding and disabling a remote plugin engine against listRemotePluginEngines', async () => {
+    const harness = new IpcHarness();
+    const setProviderHidden = vi.fn();
+    const providerId = 'acp-plugin:agy:antigravity';
+    const deps = makeDeps({
+      listRemoteProviders: vi.fn(async () => []),
+      listRemotePluginEngines: vi.fn(async () => [{ providerId }]),
+      setProviderHidden,
+    });
+    registerProviderHandlers(harness, deps);
+    await harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, { kind: 'provider-hidden', providerId, remoteDeviceId: 'peer', hidden: true });
+    expect(setProviderHidden).toHaveBeenLastCalledWith(remoteProviderDisableKey('peer', providerId), true);
+    await harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, { kind: 'provider', providerId, remoteDeviceId: 'peer', disabled: true });
+    expect(deps.setProviderDisabled).toHaveBeenLastCalledWith(remoteProviderDisableKey('peer', providerId), true);
+    await expect(harness.invoke(MAKER_INVOKE.MODEL_DISABLE_SET, {
+      kind: 'provider', providerId: 'acp-plugin:agy:missing', remoteDeviceId: 'peer', disabled: true,
+    })).rejects.toThrow(/INVALID_PARAMS/);
+    expect(deps.listRemoteProviders).not.toHaveBeenCalled();
   });
 });

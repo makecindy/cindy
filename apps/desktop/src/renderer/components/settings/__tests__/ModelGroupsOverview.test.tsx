@@ -7,7 +7,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { createRef } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { ModelSelectorContentProps, ModelSelectorProps } from '@/components/new-chat/ModelSelector';
+import type { ModelSelectorProps } from '@/components/new-chat/ModelSelector';
 import type { ModelGroupResolveResult, ModelGroupsConfig } from '../../../../shared/modelGroups';
 
 // 与真实 i18next 一样，t 与 i18n 在多次渲染之间保持同一个引用。
@@ -15,25 +15,7 @@ const i18nValue = { t: (key: string) => key, i18n: { language: 'en' } };
 vi.mock('react-i18next', () => ({ useTranslation: () => i18nValue }));
 vi.mock('@/lib/logger', () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 const pickerSelections = new Map<string, Parameters<NonNullable<ModelSelectorProps['onUnifiedSelect']>>[0]>();
-const openedEditors = vi.fn();
-vi.mock('@/components/new-chat/ModelSelector', async () => {
-  const { Popover, PopoverContent, PopoverTrigger } = await import('@/components/ui/popover');
-  return {
-  ModelSelectorPopover: ({ open, onOpenChange, trigger, children }: {
-    open: boolean; onOpenChange: (open: boolean) => void; trigger: React.ReactElement; children: React.ReactNode;
-  }) => (
-    <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      <PopoverContent>{children}</PopoverContent>
-    </Popover>
-  ),
-  ModelSelectorContent: ({ onUnifiedSelect, modelId, vendorKey, remoteAgent }: ModelSelectorContentProps) => {
-    openedEditors(remoteAgent?.selectedDeviceId);
-    return <button type="button" data-current-harness={vendorKey} onClick={() => {
-      const selection = pickerSelections.get(modelId);
-      if (selection) void onUnifiedSelect?.(selection);
-    }}>save candidate</button>;
-  },
+vi.mock('@/components/new-chat/ModelSelector', () => ({
   ProviderMark: () => null,
   ModelSelector: ({ onUnifiedSelect, modelId, vendorKey, remoteAgent }: ModelSelectorProps) => (
     <button type="button" data-current-harness={vendorKey} data-current-device={remoteAgent?.selectedDeviceId}
@@ -44,14 +26,16 @@ vi.mock('@/components/new-chat/ModelSelector', async () => {
       {modelId || 'add candidate'}
     </button>
   ),
-  };
-});
+}));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({ useConfirmDialog: () => ({ confirm: vi.fn() }) }));
 vi.mock('@/hooks/useModelRouteDevices', () => ({ useModelRouteDevices: () => ({}) }));
 // 与真实 hook 一样返回稳定的函数(真实实现经 useCallback)。
-const namesOf = (candidate: { model: string; providerId: string }) => ({
-  provider: undefined, modelName: candidate.model, sourceName: candidate.providerId,
+// 别的电脑上的来源：目录里那台电脑的供应商带着账号池(自己的电脑才有)，位置写它的 id。
+const namesOf = (candidate: { model: string; providerId: string; agentDeviceId?: string }) => ({
+  provider: candidate.agentDeviceId ? { subscriptionAccountPool: candidate.providerId } : undefined,
+  modelName: candidate.model, sourceName: candidate.providerId,
   sourceLabel: candidate.providerId, known: true, connected: true,
+  ...(candidate.agentDeviceId ? { location: candidate.agentDeviceId } : {}),
 });
 const saveSpy = vi.fn<(change: (latest: ModelGroupsConfig) => ModelGroupsConfig) => Promise<void>>();
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
@@ -86,7 +70,8 @@ describe('ModelGroupsOverview source quota', () => {
 
     render(<ModelGroupsOverview config={config} onOpenRoute={vi.fn()} />);
 
-    await waitFor(() => expect(screen.getAllByText('97%')).toHaveLength(2));
+    // 两个来源各一个数；路由那一格也写(2026-11-29 用户裁决：每一层都写订阅余额)，是两个来源的平均。
+    await waitFor(() => expect(screen.getAllByText('97%')).toHaveLength(3));
     expect(resolve).toHaveBeenCalledWith({ selection: { type: 'route', id: 'r1' }, dryRun: true });
   });
 
@@ -106,10 +91,11 @@ describe('ModelGroupsOverview source quota', () => {
 
     render(<ModelGroupsOverview config={config} onOpenRoute={vi.fn()} />);
 
-    expect(await screen.findByText('60%')).toBeTruthy();
+    // 来源格与路由格各写一次(路由是它读得到的来源的平均，这里只有一个来源有数)。
+    expect(await screen.findAllByText('60%')).toHaveLength(2);
     expect(resolve).toHaveBeenCalledWith({ selection: { type: 'route', id: 'r1' }, dryRun: true, cachedQuota: true });
     finishUsual(trace(10));
-    expect(await screen.findByText('90%')).toBeTruthy();
+    expect(await screen.findAllByText('90%')).toHaveLength(2);
     expect(screen.queryByText('60%')).toBeNull();
   });
 });
@@ -138,7 +124,94 @@ it.each(['button', 'Escape'])('opens a route at the top and restores the model g
 
 // 2026-11-26 排查(unit)：路由详情里的改动经真实 ModelGroupsSection 存到 saveModelGroups，按「最新配置」改。
 // 覆盖缺口：原来按界面上的序号挪、改名失败后同一个名字再也提交不了，现有用例都不进详情页保存。
-// 最小输入：两个来源的路由，配置推回来之前连点两次「下移」；改名第一次保存失败、原样再回车。
+// 最小输入：两个来源的路由，配置推回来之前在手柄上连按两次下方向键；改名第一次保存失败、原样再回车。
+// 2026-11-28 主干把本机有几个账号的供应商按账号拆成路由里的几个来源；2026-11-29 关系图对齐：图上仍是一个供应商一格，
+// 路由点名的账号画在账号那一列。两条路由点名的账号不一样时各画一格(合成一格会让只用其中一个账号的路由看起来连到了全部账号)，
+// 点名的账号一样时共用一格(同一个东西整张图只画一格)。
+// 真实入口：ModelGroupsOverview 渲染。失效后果：每个账号各画一个供应商格，或两条路由的账号被画成并集。
+// 最小输入：两条合并路由用同一个供应商，一条点名两个账号、一条只点名其中一个。Tier: unit。
+describe('ModelGroupsOverview providers split by account', () => {
+  const account = (accountId: string) => ({ agentKind: 'cc', providerId: 'anthropic', model: 'opus', accountId }) as const;
+  const mapConfig = (workAccounts: string[], workOff: string[] = []) => ({
+    sourceRoutes: [
+      { id: 'auto:anthropic', name: 'Anthropic', strategy: 'expiring', auto: true, sources: ['a', 'b'].map((accountId) => ({ providerId: 'anthropic', accountId })) },
+      { id: 'work', name: 'Work', strategy: 'order', sources: workAccounts.map((accountId) => ({ providerId: 'anthropic', accountId, ...(workOff.includes(accountId) ? { off: true } : {}) })) },
+    ],
+    routes: [
+      { id: 'src:all', name: 'Opus', strategy: 'expiring', parent: { id: 'auto:anthropic', name: 'Anthropic' }, candidates: ['a', 'b'].map(account) },
+      { id: 'src:work', name: 'Opus', strategy: 'order', parent: { id: 'work', name: 'Work' }, candidates: workAccounts.map((accountId) => ({ ...account(accountId), ...(workOff.includes(accountId) ? { off: true } : {}) })) },
+    ],
+  }) as unknown as ModelGroupsConfig;
+  const providerCells = () => [...document.querySelectorAll('[data-model-group-node^="source:provider"]')];
+
+  it('draws one provider cell per route when the routes name different accounts, and one shared cell when they name the same', async () => {
+    Object.assign(window, { electronAPI: { modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) } } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const view = render(<ModelGroupsOverview config={mapConfig(['a'])} onOpenRoute={vi.fn()} />);
+    await waitFor(() => expect(providerCells()).toHaveLength(2));
+    // 合并的供应商那一格第二行写合了几个来源，不写模型数(2026-11-29 用户裁决：写模型数让人以为它是模型列表)。
+    const merged = document.querySelector('[data-model-group-node="route:auto:anthropic"]')!.textContent ?? '';
+    expect(merged).toContain('modelGroups.sourceCount');
+    expect(merged).not.toContain('modelGroups.sources.models');
+    view.rerender(<ModelGroupsOverview config={mapConfig(['b', 'a'])} onOpenRoute={vi.fn()} />);
+    await waitFor(() => expect(providerCells()).toHaveLength(1));
+    view.unmount();
+  });
+
+  // 两条路由点名同一组账号，但开关不同：共用供应商格会把各自可用的账号合成并集，错画连线和余额。
+  // 真实入口为关系图；最小输入是 A、B 两个账号，一条路由关 A，另一条全开。Tier: unit。
+  it('separates provider cells when the same accounts have different route switches', async () => {
+    Object.assign(window, { electronAPI: { modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) } } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    render(<ModelGroupsOverview config={mapConfig(['a', 'b'], ['a'])} onOpenRoute={vi.fn()} />);
+    await waitFor(() => expect(providerCells()).toHaveLength(2));
+  });
+});
+
+// 2026-11-30 用户要求：共享的电脑下也要看得到对应的账号。自己的另一台电脑上的账号走账号管理通道读得到(电脑组页已在用)，
+// 关系图原来只画到那台电脑；别人分享来的读不到，也不该去读。依据 model-groups.md §3.5「在设置里」。
+// 真实入口：ModelGroupsOverview 渲染 + window.electronAPI.deviceLink.invoke。覆盖缺口：关系图此前没有任何远程账号读取。
+// 失效后果：别的电脑后面仍是空的；向别人的分享发账号读取；同一个登录在两台电脑上被画成两份配额。
+// 最小输入：一条路由三个来源——自己的两台电脑(一台两个账号，另一台登着其中同一个)、别人的分享。与本机同一个登录时连到
+// 本机那一格，由界面夹具 model-groups-overview 覆盖。Tier: unit。
+describe('ModelGroupsOverview accounts on another computer of the user', () => {
+  it('draws the accounts read from own computers, shares one cell for the same login on two of them, and never asks a share', async () => {
+    const SHARE = 'share:11111111-1111-4111-8111-111111111111';
+    const claude = (agentDeviceId?: string) => ({ agentKind: 'cc', providerId: 'anthropic', model: 'opus', ...(agentDeviceId ? { agentDeviceId } : {}) }) as const;
+    const routed = { routes: [{ id: 'r1', name: 'Dev', strategy: 'order', candidates: [claude('mini'), claude('studio'), claude(SHARE)] }] } as unknown as ModelGroupsConfig;
+    const usage = (used: number) => ({ claude: { fiveHour: { utilization: used, resetsAt: Math.floor(Date.now() / 1000) + 3_600 } } });
+    const account = (id: string, identity: string, accountKey: string, used: number) => ({
+      id, identity, accountKey, paused: false, limit: 4, weight: 1, directory: id, status: 'ready', running: 0, usage: usage(used),
+    });
+    const there: Record<string, unknown[]> = {
+      mini: [account('default', 'same@example.com', 'login-same', 30), account('second', 'ops@example.com', 'login-ops', 60)],
+      // 另一台电脑上登着的就是 mini 上的第一个账号(同一个账号指纹)，槽位 id 不同。
+      studio: [account('main', 'same@example.com', 'login-same', 30)],
+    };
+    const invoke = vi.fn(async (deviceId: string) => (there[deviceId]
+      ? { providerId: 'anthropic', configured: true, strategy: 'expiring', accounts: there[deviceId] }
+      : Promise.reject(new Error('not an own computer'))));
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      deviceLink: { invoke, onRemotePush: () => () => {}, onPresenceChanged: () => () => {} },
+    } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+
+    render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+
+    const accountCells = () => [...document.querySelectorAll('[data-model-group-node^="account:"]')].map((cell) => cell.getAttribute('data-model-group-node'));
+    // 两台电脑上一共三个账号槽位，同一个登录只画一格：两格。
+    await waitFor(() => expect(accountCells()).toEqual(['account:mini\u0000anthropic\u0000default', 'account:mini\u0000anthropic\u0000second']));
+    // 只在那台电脑上的登录写明余额和它在哪。
+    // (id 里有 NUL，选择器写不了，按属性找。)
+    const onlyThere = [...document.querySelectorAll('[data-model-group-node^="account:"]')]
+      .find((cell) => cell.getAttribute('data-model-group-node') === 'account:mini\u0000anthropic\u0000second');
+    expect(onlyThere?.textContent).toMatch(/ops@example\.com.*40%.*mini/);
+    // 只问了自己的两台电脑，各一次；别人的分享不问。
+    expect(invoke.mock.calls.map((call) => call[0]).sort()).toEqual(['mini', 'studio']);
+  });
+});
+
 describe('ModelGroupsSection route edits', () => {
   const openDetail = async () => {
     Object.assign(window, { electronAPI: { modelGroups: {
@@ -155,10 +228,11 @@ describe('ModelGroupsSection route edits', () => {
     let latest = config;
     saveSpy.mockReset().mockImplementation(async (change) => { latest = change(latest); });
     const detail = await openDetail();
-    const down = within(detail).getAllByRole('button', { name: 'modelGroups.settings.moveDown' })[0]!;
-    fireEvent.click(down);
+    // 2026-11-28(dash)：先后改用每行最左边的拖动手柄，键盘聚焦手柄后按方向键挪一格。
+    const handle = within(detail).getAllByRole('button', { name: 'settings.providers.order.handle' })[0]!;
+    fireEvent.keyDown(handle, { key: 'ArrowDown' });
     await waitFor(() => expect(saveSpy).toHaveBeenCalledTimes(1));
-    fireEvent.click(down);
+    fireEvent.keyDown(handle, { key: 'ArrowDown' });
     await waitFor(() => expect(saveSpy).toHaveBeenCalledTimes(2));
     expect(latest.routes[0]!.candidates.map((item) => item.model)).toEqual(['terra', 'sol']);
   });
@@ -171,17 +245,15 @@ describe('ModelGroupsSection route edits', () => {
       candidates: [{ ...SOL, off: true, weight: 3 }, TERRA],
     }] };
     saveSpy.mockReset().mockImplementation(async (change) => { latest = change(latest); });
-    openedEditors.mockClear();
     pickerSelections.set('', { engine: 'pi', modelId: SOL.model, providerId: SOL.providerId, fast: false, favoriteUid: null });
     pickerSelections.set(SOL.model, { engine: 'cc', modelId: SOL.model, providerId: SOL.providerId,
       fast: false, favoriteUid: null, agentDevice: { deviceId: 'remote', name: 'Office' } });
     const detail = await openDetail();
     try {
-      expect(openedEditors).not.toHaveBeenCalled();
       fireEvent.click(within(detail).getByRole('button', { name: 'add candidate' }));
       await waitFor(() => expect(latest.routes[0]?.candidates).toHaveLength(3));
-      fireEvent.click(within(detail).getByRole('button', { name: 'modelGroups.settings.editSource: sol' }));
-      const editor = await screen.findByRole('button', { name: 'save candidate' });
+      // 已有来源用与「添加来源」同一种字段(ModelSelector)编辑；第一行是原来的 Sol。
+      const editor = within(detail).getAllByRole('button', { name: 'sol' })[0]!;
       expect(editor.getAttribute('data-current-harness')).toBe('codex');
       fireEvent.click(editor);
       await waitFor(() => expect(latest.routes[0]?.candidates).toEqual([
@@ -189,7 +261,6 @@ describe('ModelGroupsSection route edits', () => {
         TERRA,
         { ...SOL, agentKind: 'pi' },
       ]));
-      fireEvent.keyDown(screen.getByRole('button', { name: 'save candidate' }), { key: 'Escape' });
       fireEvent.click(within(detail).getByRole('button', { name: 'add candidate' }));
       await waitFor(() => expect(saveSpy).toHaveBeenCalledTimes(3));
       expect(latest.routes[0]?.candidates).toHaveLength(3);

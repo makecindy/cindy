@@ -71,12 +71,11 @@ void mountPage({
   },
   render: ctx => { const device = ctx.data.device === undefined ? null : studio(ctx.data.device === 'long'); return <main className="flex h-screen items-end justify-end p-8">
     <div data-perf-trigger>
-      <ModelSelector modelId={ctx.data.offlineFavorites ? 'missing-model' : ctx.data.keyboard ? 'openai-model-78' : 'openai-model-0'} currentProviderId="openai"
+      <ModelSelector purpose="chat" modelId={ctx.data.offlineFavorites ? 'missing-model' : ctx.data.keyboard ? 'openai-model-78' : 'openai-model-0'} currentProviderId="openai"
         vendorKey={ctx.data.offlineFavorites ? 'codex' : undefined}
         effort="medium" onModelChange={() => {}} onEffortChange={() => {}}
         useMorphPopover={!ctx.data.readable}
         triggerVariant={ctx.data.readable ? 'field' : 'toolbar'}
-        fieldPanelWidth={ctx.data.readable ? 'readable' : 'trigger'}
         remoteAgent={ctx.data.offlineFavorites ? { devices: [offlineDevice], selectedDeviceId: null } : device ? { devices: [device], selectedDeviceId: null } : undefined}
         {...(ctx.data.offlineFavorites ? {} : { sessionEngineFilter: { currentAgent: 'codex', onCrossEngineSelect: () => {} } })}
         modelGroups={ctx.data.groups === undefined ? undefined : {

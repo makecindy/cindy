@@ -196,7 +196,7 @@ function renderControlledTaskPanel(
   const onRelocate = vi.fn(async () => true);
   const onProviderChange = vi.fn();
   render(
-    React.createElement(ModelSelectorContent, {
+    React.createElement(ModelSelectorContent, { purpose: 'chat',
       modelId: 'b-model',
       effort: 'high',
       onModelChange: vi.fn(),
@@ -256,7 +256,7 @@ it.each(['device-a', 'share:b-only'])('reads %s from B and preserves the selecte
     }));
     cleanup();
     // The closed trigger must resolve the same metadata, not report an unknown model.
-    render(<ModelSelector remoteAgent={undefined}
+    render(<ModelSelector purpose="chat" remoteAgent={undefined}
       modelId="c-model" effort="high" currentProviderId="c-open" vendorKey="cc"
       deviceId={key} onModelChange={vi.fn()} onEffortChange={vi.fn()}
     />);
@@ -278,7 +278,7 @@ describe('统一入口保留远程模型偏好', () => {
     // A matching local provider/model must not borrow this device's memory.
     memory.setEffort('claude-code', 'a-local', 'a-model', 'low');
     const onUnifiedSelect = vi.fn(async () => true);
-    render(<ModelRouteSelectorContent
+    render(<ModelRouteSelectorContent purpose="chat"
       agentDeviceId={agentDeviceId}
       vendorKey="codex" modelId="" effort="high" fastMode={false}
       onModelChange={vi.fn()} onEffortChange={vi.fn()}
@@ -444,7 +444,7 @@ describe('远程控制下新建任务:草稿的模型面板同样列出第三台
     const onUnifiedSelect = vi.fn(async () => true);
     const onProviderChange = vi.fn();
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         modelId: 'b-model',
         effort: 'high',
         onModelChange: vi.fn(),
@@ -551,7 +551,7 @@ describe('本机草稿:浏览其他电脑的目录后选中不写本机「最近
   ) {
     const onUnifiedSelect = vi.fn(async () => true);
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         modelId: 'a-model',
         effort: 'high',
         onModelChange: vi.fn(),
@@ -615,7 +615,7 @@ describe('远程/共享模型目录预热', () => {
     catalogs.byDevice[routedShare] = catalogs.byDevice['share:abc'];
     try {
       render(
-        <ModelSelector
+        <ModelSelector purpose="chat"
           modelId="b-model"
           effort="high"
           currentProviderId="b-main"
@@ -645,7 +645,7 @@ describe('远程/共享模型目录预热', () => {
 
   it('本机闭合选择器不在挂载时扇出预热，悬停触发器时才预热远程/共享来源', async () => {
     render(
-      <ModelSelector
+      <ModelSelector purpose="chat"
         modelId="a-model"
         effort="high"
         currentProviderId="a-local"
@@ -709,7 +709,7 @@ describe('合并供应商路由的成员在分享上：选中行按草稿实际�
     function Draft() {
       const [effort, setEffort] = React.useState<Effort>('high');
       return (
-        <ModelSelectorContent
+        <ModelSelectorContent purpose="chat"
           modelId="r-opus" effort={effort} currentProviderId="r-brand" vendorKey="cc" actualRoute={false}
           onModelChange={vi.fn()}
           onEffortChange={(next: Effort) => { onEffortChange(next); setEffort(next); }}
@@ -830,7 +830,7 @@ describe('远控另一台电脑时的供应商聚合路由（sourceRoutes）', (
     const readDevices = vi.fn();
 
     const panel = (config?: ModelGroupsConfig) => (
-      <ModelSelectorContent
+      <ModelSelectorContent purpose="chat"
         deviceId={hostId}
         modelId="gpt-6.2-astra"
         effort="high"
@@ -887,7 +887,7 @@ describe('远控另一台电脑时的供应商聚合路由（sourceRoutes）', (
     const received = modelGroupsConfigFromRemote(legacyWire);
 
     render(
-      <ModelSelectorContent
+      <ModelSelectorContent purpose="chat"
         deviceId={hostId}
         modelId="gpt-6.2-astra"
         effort="high"

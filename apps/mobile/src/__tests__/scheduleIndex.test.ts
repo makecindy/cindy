@@ -36,6 +36,21 @@ function makerWithSchedules(
 }
 
 describe('scheduleIndex', () => {
+  // Compatibility tier: an older mobile reader must ignore the host's optional
+  // failure-origin metadata without assigning a supplemental run to a task.
+  it('does not restore task ownership from supplemental failure origin metadata', async () => {
+    const latest = { runId: 'latest', scheduleId: 'newer', scheduleName: 'Newer',
+      scheduleStatus: 'active', sessionId: 'task', status: 'success', firedAt: 20, readAt: 20 };
+    const supplemental = { runId: 'old-failure', scheduleId: 'older', scheduleName: 'Older',
+      scheduleStatus: 'active', status: 'failed', firedAt: 10, readAt: 10 };
+    const load = (runs: unknown[]) => loadLightweightSessionScheduleIndex('device', vi.fn().mockResolvedValue({ runs }));
+    const oldHost = await load([supplemental, latest]);
+    const newHost = await load([{ ...supplemental, failureOriginSessionId: 'task' }, latest]);
+    expect(newHost).toEqual(oldHost);
+    expect(newHost.size).toBe(1);
+    expect(newHost.get('task')?.latestFailedRun).toBeUndefined();
+  });
+
   it.each(['lightweight', 'legacy'] as const)('reconciles recovered failure dots with task details through %s reads', async (source) => {
     const failure = { id: 'failure', runId: 'failure', scheduleId: 'sched-1', scheduleName: 'Check',
       scheduleStatus: 'active', sessionId: 'task', status: 'failed', firedAt: 1, errorMsg: 'provider mismatch' };

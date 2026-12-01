@@ -145,7 +145,16 @@ function RemoteBotSessionGate() {
     })().catch((error: unknown) => {
       if (!disposed && isDataOwnerGenerationCurrent(owner)) {
         const code = (error as { code?: string })?.code;
-        const denied = ['NOT_FOUND', 'FORBIDDEN', 'PERMISSION_DENIED', 'ACCESS_REVOKED', 'DEVICE_REVOKED', 'AUTH_REQUIRED'];
+        const denied = [
+          'NOT_FOUND',
+          'FORBIDDEN',
+          'PERMISSION_DENIED',
+          'ACCESS_REVOKED',
+          'DEVICE_REVOKED',
+          'AUTH_REQUIRED',
+          'REMOTE_DISABLED',
+          'DEVICE_LINK_REMOTE_DISABLED',
+        ];
         if (denied.includes(code ?? '') || denied.some(value => String(error).includes(`[${value}]`))) setReady(null);
         setFailed(true);
       }

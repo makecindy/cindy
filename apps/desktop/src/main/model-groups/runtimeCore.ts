@@ -5,7 +5,7 @@
  */
 import { scheduledBillingHold } from '../scheduler-host/billingHolds.js';
 import type { ProviderView } from '@cindy/model-providers';
-import type { ModelGroupAgentKind, ModelGroupResolveRequest, ModelGroupTraceQuota } from '../../shared/modelGroups.js';
+import type { ModelGroupAgentKind, ModelGroupResolveRequest } from '../../shared/modelGroups.js';
 import { pluginEngineKeyFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { ModelPricingCatalog } from '../../shared/regionalMoney.js';
@@ -23,6 +23,7 @@ import { readModelGroupsConfigForSelected, setModelGroupSourceCatalog } from './
 import {
   computeModelGroupSwitchOffer,
   type ModelGroupRecoveryRequest,
+  type ModelGroupSwitchOfferHint,
   type ModelGroupSwitchOfferSessionRow,
 } from './switchOffer.js';
 import {
@@ -56,7 +57,7 @@ export interface ModelGroupRuntimePorts {
   pluginEngines?(): readonly PluginEngineView[];
   localAgents(): readonly string[];
   harnessInstalled(agent: string, agentDeviceId?: string): Promise<boolean>;
-  quotaWindows(options?: { cached?: boolean; dryRun?: boolean }): Promise<ReadonlyMap<string, readonly (ModelGroupTraceQuota & { scopedTo?: string | null })[]>>;
+  quotaWindows: ModelGroupResolverDeps['quotaWindows'];
   innerQuota?(source: { providerId: string; model: string; agentKind: ModelGroupAgentKind }): Promise<ModelGroupInnerQuota | null>;
   usageProfile?(options?: { dryRun?: boolean }): AutoUsageProfileSnapshot | null | Promise<AutoUsageProfileSnapshot | null>;
   runningSessions(): readonly ModelGroupRunningSession[];
@@ -90,6 +91,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
   let lastLocal: { scope: string; views: ProviderView[]; pluginEngines: readonly PluginEngineView[] } | null = null;
   let refreshing: Promise<void> | null = null;
   let refreshedAt = 0;
+  let localCatalogInvalidated = false;
 
   function publishCatalog(): void {
     const scope = ports.scope();
@@ -125,6 +127,16 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     if (lastLocal?.scope === scope) {
       publishCatalog();
     }
+  }
+
+  /**
+   * Provider model discovery can update the provider service without changing the
+   * account list. Drop the local TTL so the next route/config read observes the
+   * same model snapshot that was just broadcast to renderers.
+   */
+  function invalidateLocalCatalog(): void {
+    localCatalogInvalidated = true;
+    refreshedAt = 0;
   }
 
   function readRemoteCatalogs(waitForStartup = false): Promise<void> {
@@ -208,6 +220,17 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     return views;
   }
 
+  async function refreshLocalCatalog(): Promise<void> {
+    while (true) {
+      localCatalogInvalidated = false;
+      await readLocalViews().catch(() => undefined);
+      if (!localCatalogInvalidated) {
+        refreshedAt = now();
+        return;
+      }
+    }
+  }
+
   function localProviderView(providerId: string): ProviderView | undefined {
     return lastLocal?.scope === ports.scope() ? lastLocal.views.find((item) => item.id === providerId) : undefined;
   }
@@ -215,8 +238,8 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
   function refreshAutoModelGroupRoutes(options: { waitRemote?: boolean } = {}): Promise<void> {
     const hasRemoteReader = Boolean(ports.locations && (ports.remoteViews || ports.remotePluginEngines));
     const remoteMissing = Boolean(options.waitRemote && hasRemoteReader && (remoteCatalogs?.scope !== ports.scope() || remoteCatalogs.provisional));
-    if (!refreshing && now() - refreshedAt < LOCAL_CATALOG_TTL_MS) return remoteMissing ? readRemoteCatalogs(true) : Promise.resolve();
-    refreshing ??= readLocalViews().then(() => undefined, () => undefined).finally(() => { refreshedAt = now(); refreshing = null; });
+    if (!refreshing && !localCatalogInvalidated && now() - refreshedAt < LOCAL_CATALOG_TTL_MS) return remoteMissing ? readRemoteCatalogs(true) : Promise.resolve();
+    refreshing ??= refreshLocalCatalog().finally(() => { refreshing = null; });
     return remoteMissing ? refreshing.then(() => readRemoteCatalogs(true)) : refreshing;
   }
 
@@ -273,9 +296,9 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     now,
   };
 
-  async function readModelGroupRecoveryOffer(sessionId: string, recovery?: ModelGroupRecoveryRequest) {
+  async function readModelGroupRecoveryOffer(sessionId: string, recovery?: ModelGroupRecoveryRequest, hint?: ModelGroupSwitchOfferHint) {
     await refreshAutoModelGroupRoutes({ waitRemote: true });
-    return computeModelGroupSwitchOffer(switchOfferDeps, sessionId, recovery);
+    return computeModelGroupSwitchOffer(switchOfferDeps, sessionId, recovery, hint);
   }
 
   async function evaluateTurnRouting(
@@ -338,6 +361,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     lastLocal = null;
     refreshing = null;
     refreshedAt = 0;
+    localCatalogInvalidated = false;
     resolver.dispose();
     ports.onDispose?.();
   }
@@ -348,6 +372,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     autoModelPriorities,
     refreshLocalPluginEngines,
     refreshLocalAccounts,
+    invalidateLocalCatalog,
     refreshAutoModelGroupRoutes,
     readModelGroupRecoveryOffer,
     evaluateTurnRouting,
