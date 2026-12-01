@@ -9,6 +9,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PluginPublisherConfirmPayload } from '../../../../shared/pluginPublisher';
+import { audienceOf, audienceOverLimit, draftOf } from '../audience/audienceDraft';
 import { PluginPublisherConfirmHost } from '../PluginPublisherConfirmHost';
 
 vi.mock('react-i18next', () => ({
@@ -316,30 +317,30 @@ describe('PluginPublisherConfirmHost', () => {
   });
 
   // Greptile review on #12495: 501 emails blocks publishing; 500 may publish.
-  // CI run 46676500878 exceeded 5s by mounting both large drafts in one test and computing
-  // every chip button's accessible name for each footer query. Give each boundary its own case
-  // and select footer actions by button text. All chips/tooltips and the host remain real.
-  // The over-limit case also cancels and opens a small draft to protect request/state cleanup.
-  // Minimal inputs: 501/500 emails through the real preload push; jsdom tier.
-  it.each([501, 500])('enforces the per-kind audience limit for %i emails', async (count) => {
+  // CI run 46676500878: two large trees plus broad accessible-name queries exceeded 5s.
+  // Exercise the exact boundary through the same production predicate used by the Host and
+  // editor; only the integration case below needs the real 501-chip DOM. No copied predicate,
+  // component mock or extra timeout window. Keep these in the existing file (unit/jsdom tier).
+  it.each([500, 501])('checks the production audience boundary for %i emails', (count) => {
     const emails = Array.from({ length: count }, (_, index) => `u${index}@acme.com`);
+    const draft = draftOf({ type: 'matchAny', emails });
+    expect(audienceOverLimit(draft)).toEqual(count === 500 ? null : { kind: 'emails', count: 501, max: 500 });
+    expect(audienceOf(draft)).toEqual({ type: 'matchAny', emails });
+  });
+
+  // Real preload -> Host -> editor: 501 is disabled with the kind/count shown; cancelling
+  // clears the request, warning and draft before a fresh request can actually publish.
+  it('blocks an over-limit audience and clears it on cancellation before the next request', async () => {
+    const emails = Array.from({ length: 501 }, (_, index) => `u${index}@acme.com`);
     render(<PluginPublisherConfirmHost />);
     const dialog = deliver(request({
       kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'matchAny', emails }, members: [], unresolved: [],
     }));
     const publish = within(dialog).getByText('settings.ghosts.publish.confirm', { selector: 'button' });
-    if (count === 500) {
-      expect(within(dialog).queryByRole('alert')).toBeNull();
-      expect(publish).toHaveProperty('disabled', false);
-      fireEvent.click(publish);
-      await waitFor(() => expect(resolveConfirm).toHaveBeenCalledWith('request-1', true, {
-        type: 'matchAny', emails,
-      }));
-      return;
-    }
-
     expect(within(dialog).getByRole('alert').textContent).toBe(`${audience}.tooMany ${audience}.picker.emails 501/500`);
     expect(publish).toHaveProperty('disabled', true);
+    fireEvent.click(publish);
+    expect(resolveConfirm).not.toHaveBeenCalled();
     fireEvent.click(within(dialog).getByText('settings.ghosts.publish.cancel', { selector: 'button' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(resolveConfirm).toHaveBeenCalledWith('request-1', false, undefined);
