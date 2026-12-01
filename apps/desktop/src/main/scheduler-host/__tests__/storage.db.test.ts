@@ -1102,9 +1102,9 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
                 gate = null;
                 await currentGate.promise;
               }
-              const rows = harness.sqlite.prepare(querySql).raw<unknown[]>().all(...params);
+              const rows = harness.sqlite.prepare(querySql).raw().all(...params);
               // The sessionless terminal fixture appears only in the unread rows.
-              if (pauseOldRows && rows.some((row) => row[0] === 'run-sf-1')) {
+              if (pauseOldRows && rows.some((row) => Array.isArray(row) && row[0] === 'run-sf-1')) {
                 pauseOldRows = false;
                 oldRowsCaptured.resolve();
                 await releaseOldRows.promise;
