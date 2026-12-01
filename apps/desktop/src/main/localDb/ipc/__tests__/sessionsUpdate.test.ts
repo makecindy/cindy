@@ -839,6 +839,19 @@ describe('local-db:sessions:update handler wiring', () => {
     expect(getAttentionCount()).toBe(1);
   });
 
+  // #10688: a Bot task that was never used is soft-deleted with its Bot, so the
+  // announcement must carry that task's own state instead of the batch's
+  // "archived desktop history" — otherwise a client keeps listing it as a
+  // startable task.
+  it('announces a blank Bot task as deleted instead of archived desktop history', async () => {
+    h.sqlite!.prepare("UPDATE sessions SET source = 'bot', status = 'deleted' WHERE id = 'bot-local'").run();
+    h.commitBotProfileDeletion.mockResolvedValueOnce({ sessionIds: ['bot-local'], status: 'archived' });
+    await deleteBotProfileAndDetachSessionsInDb('bot', ['bot-local'], true);
+    const announced = h.tapWindowBroadcast.mock.calls.find(call =>
+      call[0] === 'local-db:sessions:patched' && (call[1] as { sessionId?: string } | undefined)?.sessionId === 'bot-local');
+    expect(announced?.[1]).toMatchObject({ patch: { status: 'deleted', source: 'bot' } });
+  });
+
   it('rechecks window trust for both movement broadcasts after navigation', async () => {
     const trusted = {
       trusted: true,

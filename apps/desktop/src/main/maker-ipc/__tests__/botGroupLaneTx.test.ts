@@ -256,7 +256,7 @@ describe('Bot group lane transactions', () => {
   // never-used canonical task in Mobile's "All tasks" list. Existing deletion
   // tests only covered hidden lanes. Minimum failure: keepTaskHistory=true with
   // no user_send_at and no messages. Tier: unit, isolated SQLite.
-  // Measured: 9.16s wall / 142ms tests (existing import graph).
+  // Measured: 9.57s wall / 179ms tests (existing import graph).
   it.each([
     { name: 'empty', userSendAt: null, withMessage: false, source: 'bot', status: 'deleted' },
     { name: 'sent', userSendAt: 5, withMessage: false, source: 'desktop', status: 'archived' },

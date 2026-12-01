@@ -1020,10 +1020,14 @@ test('starts a handed-over companion with its canonical task and fences a move o
     await lstat(definitionPath);
     return { taskId, scheduleId: schedule.id, dir, definitionPath, task };
   };
-  const assertClean = async (id, fixture) => {
+  // A Buddy that was never used leaves a blank task behind: it is soft-deleted
+  // with the Buddy instead of becoming desktop history (#10688), so no client
+  // keeps listing it as a startable task.
+  const blankTask = { status: 'deleted', source: 'bot' };
+  const assertClean = async (id, fixture, expectedTask = { status: 'archived', source: 'desktop' }) => {
     await until(() => !profileRow(id), 'a retired Host profile was not removed');
     assert.equal(opened.db.prepare('SELECT count(*) AS count FROM bot_session_links WHERE bot_id=?').get(id).count, 0);
-    assert.deepEqual(fixture.task.get(fixture.taskId), { status: 'archived', source: 'desktop' });
+    assert.deepEqual(fixture.task.get(fixture.taskId), expectedTask);
     const { items } = await loadAgentInputQueueSnapshotState(fixture.taskId);
     assert.equal(items.filter(item => !item.unsentGeneration).length, 0, 'archiving leaves no runnable input');
     assert.equal(opened.db.prepare('SELECT count(*) AS count FROM schedules WHERE id=?').get(fixture.scheduleId).count, 0);
@@ -1187,7 +1191,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
       slowDeletionPlan = undefined;
       await run;
     }
-    await assertClean(id, fixture);
+    await assertClean(id, fixture, blankTask);
   });
 
   await t.test('cleans an already archived copy on startup after offline retirement', async () => {
@@ -1209,7 +1213,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
     entry.invalidate();
     assembly.refresh();
     runtime = assembly.runtime();
-    await assertClean(id, fixture);
+    await assertClean(id, fixture, blankTask);
   });
 
   // #14116, cloud-companions §3, integration: the real merge disables its

@@ -2777,6 +2777,17 @@ export async function deleteBotProfileAndDetachSessionsInDb(
   const committed = committedResult;
   const status = committed.status;
   const committedSessionIds = [...new Set(committed.sessionIds)];
+  // Read back the committed state of every touched task: the deletion
+  // transaction keeps a task with interaction as desktop history and
+  // soft-deletes a blank one (#10688).
+  const finalStates = new Map<string, { status: string; source: string }>();
+  if (committedSessionIds.length > 0) {
+    const rows = await db
+      .select({ id: sessions.id, status: sessions.status, source: sessions.source })
+      .from(sessions)
+      .where(inArray(sessions.id, committedSessionIds));
+    for (const row of rows) finalStates.set(row.id, { status: row.status, source: row.source });
+  }
 
   for (const closure of prepared) await finalizeSharedTaskClosure(dbClient, closure);
 
@@ -2790,14 +2801,21 @@ export async function deleteBotProfileAndDetachSessionsInDb(
   }
 
   for (const id of committedSessionIds) {
-    if (status === 'deleted' && isOwnerScopeCurrent(ownerScope)) {
+    // A kept task and a task that was never used end in different states
+    // (#10688): only a task with interaction becomes desktop history, a blank
+    // one is soft-deleted with its Bot. Announce each task's own state, so no
+    // client keeps listing a blank task as a startable desktop session.
+    const final = finalStates.get(id);
+    const sessionStatus = final?.status ?? status;
+    const sessionSource = final?.source ?? 'desktop';
+    if (sessionStatus === 'deleted' && isOwnerScopeCurrent(ownerScope)) {
       clearSessionAttention(id, 'explicit');
     }
-    notifyAgentIslandSessionPatch(id, { status });
-    broadcastSessionPatched(id, { status, source: 'desktop' }, ownerScope);
-    notifyGhostSessionStatusChange(id, status, null);
-    removeHookAttachmentDir(id, status);
-    if (status === 'deleted') {
+    notifyAgentIslandSessionPatch(id, { status: sessionStatus });
+    broadcastSessionPatched(id, { status: sessionStatus, source: sessionSource }, ownerScope);
+    notifyGhostSessionStatusChange(id, sessionStatus, null);
+    removeHookAttachmentDir(id, sessionStatus);
+    if (sessionStatus === 'deleted') {
       void imageCacheStore.removeSession(id).catch((error) => {
         log.warn('Bot task image cleanup failed', { sessionId: id, error: String(error) });
       });

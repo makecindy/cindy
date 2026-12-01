@@ -1351,7 +1351,9 @@ function botsDeleteProfile(
       if (keepTaskHistory) {
         // Empty teammate tasks have no history worth keeping. Converting them to
         // desktop archives makes Mobile list them as startable tasks after the
-        // teammate is gone, so only sessions with interaction become desktop history.
+        // teammate is gone, so only sessions with interaction become desktop
+        // history; a task that was never used is soft-deleted with its Bot
+        // (#10688).
         const hasInteraction = `(sessions.user_send_at IS NOT NULL OR EXISTS
           (SELECT 1 FROM messages WHERE messages.session_id = sessions.id))`;
         db.prepare(`UPDATE sessions
