@@ -18,9 +18,12 @@ import type { MobileModelOption } from '@/session/agentCapabilities';
 import {
   archiveOrcaWorker,
   buildOrcaEnableOptions,
+  buildOrcaWorkerUpdatePatch,
   convergeOrcaWorkerModel,
   createOrcaWorker,
   describeOrcaError,
+  dispatchOrcaWorkerTask,
+  idleOrcaWorker,
   isOrcaAmbiguousTimeout,
   isOrcaUnsupportedError,
   parseOrcaExecutionDevices,
@@ -34,6 +37,7 @@ import {
   orcaWorkerDisplayName,
   orcaWorkerStatusLabel,
   readOrcaCollabEntryStatus,
+  updateOrcaWorker,
   type OrcaCollabEntryStatus,
   type OrcaTeamWorker,
   type OrcaWorkerAgentKind,
@@ -41,6 +45,8 @@ import {
   type OrcaWorkerPermissionMode,
 } from '@/session/orcaTeam';
 import {
+  normalizeOrcaWorkerLabel,
+  normalizeOrcaWorkerRole,
   orcaWorkerTaskAfterRoleChange,
   parseOrcaCollaborationSettings,
   parseOrcaTeamWorkers,
@@ -93,7 +99,19 @@ import type { RemoteSession } from '@/session/types';
 import { useOrcaWorkerDirectoryPicker } from './useOrcaWorkerDirectoryPicker';
 import { confirmFullAccessChange } from './fullAccessConfirmation';
 
-export type CollabSheetView = 'collab' | 'collab-create';
+export type CollabSheetView =
+  | 'collab'
+  | 'collab-create'
+  | 'collab-worker'
+  | 'collab-dispatch'
+  | 'collab-edit';
+
+export interface OrcaWorkerEditDraft {
+  role: string;
+  customRoleMode: boolean;
+  label: string;
+  baseline: { role: string; label: string };
+}
 
 const ALL_AGENTS: readonly OrcaWorkerAgentKind[] = ['claude-code', 'codex', 'pi'];
 const EMPTY_MODEL_OPTIONS: readonly MobileModelOption[] = [];
@@ -1247,14 +1265,19 @@ export function useSessionOrcaCollab(params: {
   workerAgentLocationSelectable?: boolean;
   workerModelGroupSelectable?: boolean;
   screenFocused?: boolean;
+  /** 被控电脑支持修改 Worker 身份元数据(supportsOrcaWorkerUpdate)，旧端 fail-closed 隐藏入口。 */
+  canUpdateWorker?: boolean;
 }) {
   const { maker, deviceId, sessionId, session, prefsScope, connectionEpoch, getProviders, enabled, sheetView, sheetOpen, setSheetView, setSheetOpen, openSession } = params;
   // 远端真实任务的团队在另一台电脑，不能走本机团队查询或嵌套开启协同。
-  const role = enabled && !session?.orcaRemoteLead ? session?.orcaRole ?? null : null;
+  const remoteLead = enabled ? session?.orcaRemoteLead ?? null : null;
+  const isRemoteWorker = !!remoteLead;
+  const role = enabled && !remoteLead ? session?.orcaRole ?? null : null;
   const companionLead = params.browseCompanionTeam && session?.id === sessionId && session.source === 'bot'
     && session.orcaRole === 'lead' && !session.orcaRemoteLead;
   const isLead = role === 'lead' || !!companionLead;
   const isWorker = role === 'worker';
+  const canUpdateWorker = params.canUpdateWorker === true;
   const eligible = enabled && (isLead || isOrcaCollabEligible(session));
   const team = useOrcaTeam({ maker, deviceId, leadSessionId: isLead ? sessionId : null, includeSettings: enabled, connectionEpoch });
   const workerLeadSessionId = useOrcaWorkerLeadSessionId({
@@ -1291,21 +1314,42 @@ export function useSessionOrcaCollab(params: {
   const [entryStatus, setEntryStatus] = useState<OrcaCollabEntryStatus>('loading');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(null);
+  const [dispatchTask, setDispatchTask] = useState('');
+  const [editDraft, setEditDraft] = useState<OrcaWorkerEditDraft | null>(null);
   const makerRef = useRef(maker);
   makerRef.current = maker;
   const sessionRef = useRef(session);
   sessionRef.current = session;
 
+  const selectedWorker = useMemo(
+    () => (selectedWorkerId ? team.workers.find((worker) => worker.workerId === selectedWorkerId) ?? null : null),
+    [selectedWorkerId, team.workers],
+  );
+
   // 权威元数据补齐 Worker 身份时收起之前的协同表单。
   useEffect(() => {
-    if (!eligible && ((sheetView === 'collab' && !isLead) || sheetView === 'collab-create')) setSheetView('main');
+    if (!eligible && sheetView !== null && !(sheetView === 'collab' && isLead)) setSheetView('main');
   }, [eligible, isLead, sheetView, setSheetView]);
+
+  // 正在查看 / 编辑 / 派单的 Worker 被归档或消失时，安全退回团队列表。
+  useEffect(() => {
+    if (
+      (sheetView === 'collab-worker' || sheetView === 'collab-dispatch' || sheetView === 'collab-edit')
+      && !selectedWorker
+    ) {
+      setSheetView('collab');
+    }
+  }, [selectedWorker, setSheetView, sheetView]);
 
   // 换任务:错误与入口状态都属于上一个任务,整体复位。
   useEffect(() => {
     setEntryStatus('loading');
     setError(null);
     setBusy(false);
+    setSelectedWorkerId(null);
+    setDispatchTask('');
+    setEditDraft(null);
   }, [sessionId, deviceId]);
 
   // 打开 + 面板时读一次入口状态(能力 + 协同插件开关);Lead 只需确认能力。
@@ -1467,6 +1511,10 @@ export function useSessionOrcaCollab(params: {
           style: 'destructive',
           onPress: () => {
             setError(null);
+            if (selectedWorkerId === worker.workerId) {
+              setSelectedWorkerId(null);
+              setSheetView('collab');
+            }
             void runWorkerArchive(sessionId, worker, { dropWorker: dropTeamWorker, refresh: refreshTeam })
               .then((err) => {
                 if (err) setError(describeOrcaError(err, 'session.collab.errors.archiveFailed'));
@@ -1475,23 +1523,122 @@ export function useSessionOrcaCollab(params: {
         },
       ],
     );
-  }, [dropTeamWorker, refreshTeam, runWorkerArchive, sessionId]);
+  }, [dropTeamWorker, refreshTeam, runWorkerArchive, selectedWorkerId, sessionId, setSheetView]);
 
   /**
-   * 长按 Worker 行:管理操作(点按直接打开 Worker,不弹窗)。手机上只提供归档;「焦点」只决定
-   * 电脑端协同面板展开哪个 Worker,手机上不提供切换。
+   * 进入单个 Worker 的编排管理视图(点按行尾管理按钮或长按行触发；点按行主体仍直达对话)。
+   * 放在同一 ContextSheet 二级视图里，避免 Android Alert 三按钮上限并支持派单 / 编辑 / 置闲 / 归档。
    */
   const showWorkerActions = useCallback((worker: OrcaTeamWorker) => {
     if (!eligible) return;
-    Alert.alert(orcaWorkerDisplayName(worker), orcaWorkerStatusLabel(worker.status), [
-      {
-        text: i18n.t('session.collab.archive'),
-        style: 'destructive',
-        onPress: () => confirmArchive(worker),
-      },
-      { text: i18n.t('session.collab.cancel'), style: 'cancel' },
-    ]);
-  }, [confirmArchive, eligible]);
+    setError(null);
+    setSelectedWorkerId(worker.workerId);
+    setSheetView('collab-worker');
+  }, [eligible, setSheetView]);
+
+  const openDispatchWorker = useCallback((worker: OrcaTeamWorker) => {
+    if (!eligible) return;
+    setError(null);
+    setSelectedWorkerId(worker.workerId);
+    setDispatchTask('');
+    setSheetView('collab-dispatch');
+  }, [eligible, setSheetView]);
+
+  const submitDispatchWorker = useCallback(async () => {
+    if (!eligible || !selectedWorker || !dispatchTask.trim() || busy) return;
+    const ok = await runTeamAction(
+      () => dispatchOrcaWorkerTask(makerRef.current, sessionId, selectedWorker.sessionId, dispatchTask),
+      'session.collab.errors.dispatchFailed',
+    );
+    if (!ok) return;
+    setDispatchTask('');
+    setSheetView('collab');
+  }, [busy, dispatchTask, eligible, runTeamAction, selectedWorker, sessionId, setSheetView]);
+
+  const openEditWorker = useCallback((worker: OrcaTeamWorker) => {
+    if (!eligible || !canUpdateWorker) return;
+    setError(null);
+    setSelectedWorkerId(worker.workerId);
+    const inListedRoles = workerForm.roles.includes(worker.role);
+    setEditDraft({
+      role: worker.role,
+      customRoleMode: !inListedRoles,
+      label: worker.label ?? '',
+      baseline: { role: worker.role.trim(), label: (worker.label ?? '').trim() },
+    });
+    setSheetView('collab-edit');
+  }, [canUpdateWorker, eligible, setSheetView, workerForm.roles]);
+
+  const updateEditDraft = useCallback((patch: Partial<Pick<OrcaWorkerEditDraft, 'role' | 'customRoleMode' | 'label'>>) => {
+    setError(null);
+    setEditDraft((current) => (current ? { ...current, ...patch } : current));
+  }, []);
+
+  const editValidation = useMemo(() => {
+    if (!editDraft || !selectedWorker) {
+      return { valid: false, roleError: null as string | null, labelError: null as string | null, patch: null as { role?: string; label?: string } | null };
+    }
+    const resolvedRole = editDraft.customRoleMode ? resolveOrcaRoleInput(editDraft.role) : editDraft.role;
+    const roleCheck = normalizeOrcaWorkerRole(resolvedRole);
+    const trimmedLabel = editDraft.label.trim();
+    const labelCheck = trimmedLabel ? normalizeOrcaWorkerLabel(trimmedLabel) : null;
+    const labelError = labelCheck?.ok === false ? i18n.t('session.collab.editLabelInvalid') : null;
+    const roleError = !roleCheck.ok ? i18n.t('session.collab.editRoleInvalid') : null;
+    const patch = roleCheck.ok && !labelError
+      ? buildOrcaWorkerUpdatePatch(editDraft.baseline, { role: roleCheck.value, label: trimmedLabel })
+      : null;
+    return {
+      valid: roleCheck.ok && !labelError && patch !== null,
+      roleError,
+      labelError,
+      patch,
+    };
+  }, [editDraft, selectedWorker]);
+
+  const submitEditWorker = useCallback(async () => {
+    if (!eligible || !selectedWorker || !editValidation.valid || !editValidation.patch || busy) return;
+    const ok = await runTeamAction(
+      () => updateOrcaWorker(makerRef.current, {
+        leadSessionId: sessionId,
+        workerId: selectedWorker.workerId,
+        ...editValidation.patch,
+      }),
+      'session.collab.errors.updateFailed',
+    );
+    if (!ok) return;
+    setEditDraft(null);
+    setSheetView('collab');
+  }, [busy, editValidation, eligible, runTeamAction, selectedWorker, sessionId, setSheetView]);
+
+  const runIdleWorker = useCallback(async (worker: OrcaTeamWorker) => {
+    if (!eligible) return;
+    const ok = await runTeamAction(
+      () => idleOrcaWorker(makerRef.current, sessionId, worker.workerId),
+      'session.collab.errors.idleFailed',
+    );
+    if (ok && selectedWorkerId === worker.workerId) {
+      setSheetView('collab');
+    }
+  }, [eligible, runTeamAction, selectedWorkerId, sessionId, setSheetView]);
+
+  const confirmIdleWorker = useCallback((worker: OrcaTeamWorker) => {
+    if (!eligible || worker.status === 'idle' || busy) return;
+    if (worker.status === 'running') {
+      Alert.alert(
+        i18n.t('session.collab.idleConfirmTitle', { name: orcaWorkerDisplayName(worker) }),
+        i18n.t('session.collab.idleConfirmDesc'),
+        [
+          { text: i18n.t('session.collab.cancel'), style: 'cancel' },
+          {
+            text: i18n.t('session.collab.idleConfirm'),
+            onPress: () => { void runIdleWorker(worker); },
+          },
+        ],
+      );
+      return;
+    }
+    void runIdleWorker(worker);
+  }, [busy, eligible, runIdleWorker]);
 
   const confirmEndTeam = useCallback(() => {
     if (!eligible) return;
@@ -1524,9 +1671,44 @@ export function useSessionOrcaCollab(params: {
     if (workerLeadSessionId) openSession(workerLeadSessionId);
   }, [openSession, workerLeadSessionId]);
 
+  /** 跨机远端 Worker：一键跳回所属 Lead 所在电脑上的 Lead 任务。 */
+  const openRemoteLead = useCallback(() => {
+    if (!remoteLead?.leadDeviceId || !remoteLead.leadSessionId) return;
+    openSession(remoteLead.leadSessionId, {
+      deviceId: remoteLead.leadDeviceId,
+      deviceName: remoteLead.leadDeviceName || undefined,
+    });
+  }, [openSession, remoteLead]);
+
   // ─── Worker 任务自身的操作(详情菜单) ─────────────────────────────────────
   const refreshWorkerTeam = workerTeam.refresh;
   const dropWorkerTeamWorker = workerTeam.dropWorker;
+
+  const confirmIdleSelf = useCallback((onConfirmed?: () => void) => {
+    if (!workerLeadSessionId || !workerSelf || workerSelf.status === 'idle') return;
+    const leadId = workerLeadSessionId;
+    const worker = workerSelf;
+    const execute = () => {
+      onConfirmed?.();
+      void idleOrcaWorker(makerRef.current, leadId, worker.workerId)
+        .then(() => refreshWorkerTeam())
+        .catch((err) => {
+          Alert.alert(describeOrcaError(err, 'session.collab.errors.idleFailed'));
+        });
+    };
+    if (worker.status === 'running') {
+      Alert.alert(
+        i18n.t('session.collab.idleConfirmTitle', { name: orcaWorkerDisplayName(worker) }),
+        i18n.t('session.collab.idleConfirmDesc'),
+        [
+          { text: i18n.t('session.collab.cancel'), style: 'cancel' },
+          { text: i18n.t('session.collab.idleConfirm'), onPress: execute },
+        ],
+      );
+      return;
+    }
+    execute();
+  }, [refreshWorkerTeam, workerLeadSessionId, workerSelf]);
 
   /**
    * 归档自身:确认弹窗在调用方的面板上直接弹出;用户确认后先调 onConfirmed(如收起详情面板),
@@ -1561,25 +1743,44 @@ export function useSessionOrcaCollab(params: {
     eligible,
     isLead,
     isWorker,
+    isRemoteWorker,
+    remoteLead,
+    canUpdateWorker,
     entryHint: !eligible || isLead ? null : orcaCollabEntryHint(entryStatus),
     entryBlocked: !eligible || (!isLead && entryStatus !== 'ready'),
     team,
     workerLeadSessionId,
     openLead,
+    openRemoteLead,
     /** Worker 任务自身在团队里的记录;查不到(老被控端 / 读取中)为 null,Worker 操作不出现。 */
     workerSelf,
     refreshWorkerSelf: refreshWorkerTeam,
+    confirmIdleSelf,
     confirmArchiveSelf,
     workerForm,
     busy,
     error,
     canSubmit: eligible && workerForm.valid && !busy,
+    selectedWorker,
+    dispatchTask,
+    setDispatchTask,
+    canSubmitDispatch: !!selectedWorker && dispatchTask.trim().length > 0 && !busy,
+    editDraft,
+    updateEditDraft,
+    editValidation,
+    canSubmitEdit: !!selectedWorker && editValidation.valid && !busy,
     openFromMain,
     openCreateWorker,
+    openDispatchWorker,
+    openEditWorker,
     submitEnable,
     submitCreate,
+    submitDispatchWorker,
+    submitEditWorker,
     openWorker,
     showWorkerActions,
+    confirmIdleWorker,
+    confirmArchive,
     confirmEndTeam,
   };
 }

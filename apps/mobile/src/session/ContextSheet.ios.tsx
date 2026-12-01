@@ -40,6 +40,7 @@ import type {
   ContextSheetChipRowProps,
   ContextSheetChoiceRowProps,
   ContextSheetGroupProps,
+  ContextSheetInfoCardProps,
   ContextSheetSelectRowProps,
   ContextSheetProps,
   ContextSheetRowProps,
@@ -229,6 +230,55 @@ export function ContextSheetNote({ text, tone = 'secondary', testID }: {
 /** 由现有 Section 提供独立操作失败的卡片容器。 */
 export function ContextSheetError({ text, testID }: { text: string; testID?: string }) {
   return <NativeErrorNotice message={text} testID={testID} />;
+}
+
+/** 面板顶部的轻量只读信息卡片（全对比度、非按钮），用于呈现对象状态而非禁用行。 */
+export function ContextSheetInfoCard(props: ContextSheetInfoCardProps) {
+  const { colors } = useTheme();
+  return (
+    <VStack
+      alignment="leading"
+      spacing={spacing.xs}
+      testID={props.testID}
+      modifiers={[listRowInsets({ top: 10, bottom: 10, leading: 16, trailing: 16 })]}
+    >
+      <HStack spacing={spacing.sm}>
+        {props.icon ? (
+          <RNHostView matchContents>
+            <View style={{ justifyContent: 'center' }}>{props.icon}</View>
+          </RNHostView>
+        ) : null}
+        <Text modifiers={[font({ textStyle: 'subheadline', weight: 'medium' }), foregroundStyle(colors.textPrimary), lineLimit(1)]}>
+          {props.title}
+        </Text>
+        <Spacer />
+        {props.badge ? (
+          <Text
+            modifiers={[
+              font({ textStyle: 'footnote' }),
+              foregroundStyle(props.badgeTone === 'error' ? colors.errorText : colors.textSecondary),
+              lineLimit(1),
+            ]}
+          >
+            {props.badge}
+          </Text>
+        ) : null}
+      </HStack>
+      {props.subtitle ? (
+        <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textSecondary), lineLimit(1)]}>
+          {props.subtitle}
+        </Text>
+      ) : null}
+      {props.path ? (
+        <HStack spacing={spacing.xs}>
+          <Image size={iconSize.xs} systemName="folder" color={colors.textTertiary} />
+          <Text modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.textTertiary), lineLimit(1)]}>
+            {props.path}
+          </Text>
+        </HStack>
+      ) : null}
+    </VStack>
+  );
 }
 
 export function ContextSheetChoiceRow<T extends string>(props: ContextSheetChoiceRowProps<T>) {

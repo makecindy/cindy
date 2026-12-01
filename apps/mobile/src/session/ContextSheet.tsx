@@ -11,7 +11,7 @@ import { ErrorNotice } from '@/components/ErrorNotice';
  */
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronDown, ChevronRight, Plus } from 'lucide-react-native';
+import { ChevronDown, ChevronRight, Folder, Plus } from 'lucide-react-native';
 import {
   ActivityIndicator,
   Pressable,
@@ -229,7 +229,7 @@ export function ContextSheetRow({
       disabled={disabled || busy}
       onLongPress={onLongPress}
       onPress={() => (dismissBeforePress ? dismiss(onPress) : onPress())}
-      style={({ pressed }) => [styles.row, pressed && styles.rowPressed, disabled && styles.rowDisabled]}
+      style={({ pressed }) => [styles.row, detail ? styles.rowWithDetail : undefined, pressed && styles.rowPressed, disabled && styles.rowDisabled]}
       testID={testID}
     >
       <View style={styles.rowLeft}>
@@ -245,6 +245,7 @@ export function ContextSheetRow({
       </View>
       <View style={[
         styles.rowTrailing,
+        !value && styles.rowTrailingFixed,
         !busy && trailing && trailing !== 'chevron' && trailingSize != null
           ? { width: trailingSize, height: trailingSize, justifyContent: 'center' as const }
           : undefined,
@@ -304,6 +305,62 @@ export function ContextSheetNote({ text, tone = 'secondary', testID }: {
 /** 独立操作失败；字段校验继续使用 ContextSheetNote。 */
 export function ContextSheetError({ text, testID }: { text: string; testID?: string }) {
   return <ErrorNotice message={text} messageTestID={testID} />;
+}
+
+export interface ContextSheetInfoCardProps {
+  /** 左侧状态点或图标。 */
+  icon?: ReactNode;
+  /** 主行标题（如设备名或目标 Worker）。 */
+  title: string;
+  /** 右侧短状态或来源标记。 */
+  badge?: string;
+  badgeTone?: 'secondary' | 'error';
+  /** 第二行短摘要（如模型名）。 */
+  subtitle?: string | null;
+  /** 单行路径（如跨机工作目录，中间省略）。 */
+  path?: string | null;
+  testID?: string;
+}
+
+/** 面板顶部的轻量只读信息卡片（全对比度、不可点击），用于呈现对象状态而非禁用行。 */
+export function ContextSheetInfoCard({
+  icon,
+  title,
+  badge,
+  badgeTone = 'secondary',
+  subtitle,
+  path,
+  testID,
+}: ContextSheetInfoCardProps) {
+  const styles = useThemedStyles(makeContextSheetStyles);
+  const { colors } = useTheme();
+  return (
+    <View style={styles.infoCard} testID={testID}>
+      <View style={styles.infoHeader}>
+        <View style={styles.infoTitleWrap}>
+          {icon}
+          <Text numberOfLines={1} style={styles.infoTitle}>{title}</Text>
+        </View>
+        {badge ? (
+          <Text
+            numberOfLines={1}
+            style={[styles.infoBadge, badgeTone === 'error' && styles.infoBadgeError]}
+          >
+            {badge}
+          </Text>
+        ) : null}
+      </View>
+      {subtitle ? (
+        <Text numberOfLines={1} style={styles.infoSubtitle}>{subtitle}</Text>
+      ) : null}
+      {path ? (
+        <View style={styles.infoPathRow}>
+          <Folder color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+          <Text ellipsizeMode="middle" numberOfLines={1} style={styles.infoPath}>{path}</Text>
+        </View>
+      ) : null}
+    </View>
+  );
 }
 
 export interface ContextSheetChoiceRowProps<T extends string> {
@@ -663,6 +720,9 @@ function makeContextSheetStyles(colors: ThemeColors) {
       minHeight: ROW_HEIGHT,
       justifyContent: 'space-between' as const,
     },
+    rowWithDetail: {
+      paddingVertical: spacing.sm + 2,
+    },
     rowPressed: mobileInteractionStyles.pressed,
     rowDisabled: {
       opacity: 0.4,
@@ -824,6 +884,66 @@ function makeContextSheetStyles(colors: ThemeColors) {
       flexDirection: 'row' as const,
       flexShrink: 1,
       gap: spacing.sm,
+      marginLeft: spacing.sm,
+    },
+    rowTrailingFixed: {
+      flexShrink: 0,
+    },
+    infoCard: {
+      backgroundColor: colors.surface,
+      borderColor: colors.border,
+      borderRadius: radius.container,
+      borderWidth: StyleSheet.hairlineWidth,
+      gap: spacing.xs,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm + 2,
+    },
+    infoHeader: {
+      alignItems: 'center' as const,
+      flexDirection: 'row' as const,
+      gap: spacing.sm,
+      justifyContent: 'space-between' as const,
+    },
+    infoTitleWrap: {
+      alignItems: 'center' as const,
+      flexDirection: 'row' as const,
+      flexShrink: 1,
+      gap: spacing.sm,
+    },
+    infoTitle: {
+      color: colors.textPrimary,
+      flexShrink: 1,
+      fontSize: typeScale.bodySmall,
+      lineHeight: lineHeight.bodySmall,
+      fontWeight: fontWeight.medium,
+    },
+    infoBadge: {
+      color: colors.textSecondary,
+      flexShrink: 0,
+      fontSize: typeScale.caption,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.regular,
+    },
+    infoBadgeError: {
+      color: colors.errorText,
+    },
+    infoSubtitle: {
+      color: colors.textSecondary,
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.regular,
+    },
+    infoPathRow: {
+      alignItems: 'center' as const,
+      flexDirection: 'row' as const,
+      gap: spacing.xs,
+    },
+    infoPath: {
+      color: colors.textTertiary,
+      flexShrink: 1,
+      fontSize: typeScale.footnote,
+      lineHeight: lineHeight.caption,
+      fontWeight: fontWeight.regular,
     },
   };
 }

@@ -254,6 +254,8 @@ const ORCA_ERROR_CODES = [
   'PRECONDITION_FAILED',
   'WORKER_CREATION_IN_PROGRESS',
   'WORKER_NOT_FOUND',
+  'DUPLICATE_LABEL',
+  'WORKER_STATE_CHANGED',
   'ORCA_CREATE_UNCONFIRMED',
   'ORCA_ACTION_UNCONFIRMED',
 ] as const;
@@ -513,6 +515,99 @@ export async function archiveOrcaWorker(
     if (archived) return;
     throw new Error('[ORCA_ACTION_UNCONFIRMED] worker archive timed out and could not be confirmed');
   }
+}
+
+/**
+ * 置闲 Worker(停止当前运行并释放 runtime，或清除已完成/出错态，保留对话记录与身份)。
+ * 隧道超时不是权威失败：回查被控端列表，已为 idle 即成功。
+ */
+export async function idleOrcaWorker(
+  maker: MobileMakerTransport,
+  leadSessionId: string,
+  workerId: string,
+): Promise<void> {
+  try {
+    await maker.orca.idleWorker(leadSessionId, workerId);
+  } catch (error) {
+    if (!isAmbiguousTimeout(error)) throw error;
+    const isIdle = await maker.orca.listWorkers(leadSessionId)
+      .then((raw) => parseOrcaTeamWorkers(raw).some((worker) => worker.workerId === workerId && worker.status === 'idle'))
+      .catch(() => false);
+    if (isIdle) return;
+    throw new Error('[ORCA_ACTION_UNCONFIRMED] worker idle timed out and could not be confirmed');
+  }
+}
+
+/**
+ * 对比基线构造最小修改 patch，仅提交用户真正改动过的 role / label，避免覆盖期间 Lead 做的更新。
+ * 若未做任何修改返回 null。
+ */
+export function buildOrcaWorkerUpdatePatch(
+  baseline: { role: string; label: string },
+  draft: { role: string; label: string },
+): { role?: string; label?: string } | null {
+  const nextRole = draft.role.trim();
+  const nextLabel = draft.label.trim().toLowerCase();
+  const baseRole = baseline.role.trim();
+  const baseLabel = baseline.label.trim().toLowerCase();
+  const patch: { role?: string; label?: string } = {};
+  if (nextRole && nextRole !== baseRole) patch.role = nextRole;
+  if (nextLabel && nextLabel !== baseLabel) patch.label = nextLabel;
+  return patch.role !== undefined || patch.label !== undefined ? patch : null;
+}
+
+/** 修改 Worker 身份元数据(role / label)，不改执行单元本身。超时不自动重试。 */
+export async function updateOrcaWorker(
+  maker: MobileMakerTransport,
+  input: { leadSessionId: string; workerId: string; role?: string; label?: string },
+): Promise<void> {
+  try {
+    await maker.orca.updateWorker(input);
+  } catch (error) {
+    if (!isAmbiguousTimeout(error)) throw error;
+    throw new Error('[ORCA_ACTION_UNCONFIRMED] worker update timed out and could not be confirmed');
+  }
+}
+
+/**
+ * 由 Lead 直接向指定 Worker 派发任务(UI 派单，不唤醒 Lead，不消耗 Lead token，完成后自动回报 Lead)。
+ * 写操作绝不自动重试，超时抛 ORCA_ACTION_UNCONFIRMED 提示以列表为准。
+ */
+export async function dispatchOrcaWorkerTask(
+  maker: MobileMakerTransport,
+  leadSessionId: string,
+  workerSessionId: string,
+  task: string,
+  nowMs = Date.now(),
+): Promise<void> {
+  const trimmed = task.trim();
+  if (!trimmed) throw new Error('[INVALID_PARAMS] task required');
+  try {
+    await maker.orca.dispatchUiAssignment(leadSessionId, workerSessionId, trimmed, nowMs, false);
+  } catch (error) {
+    if (!isAmbiguousTimeout(error)) throw error;
+    throw new Error('[ORCA_ACTION_UNCONFIRMED] worker dispatch timed out and could not be confirmed');
+  }
+}
+
+export interface OrcaTeamBarSummary {
+  total: number;
+  running: number;
+  errorCount: number;
+  remoteCount: number;
+}
+
+/** 汇总团队状态供 Lead 底部协同条与面板标题展示。 */
+export function summarizeOrcaTeamBar(workers: readonly OrcaTeamWorker[]): OrcaTeamBarSummary {
+  let running = 0;
+  let errorCount = 0;
+  let remoteCount = 0;
+  for (const worker of workers) {
+    if (worker.status === 'running') running += 1;
+    if (worker.status === 'error') errorCount += 1;
+    if (worker.executionDevice) remoteCount += 1;
+  }
+  return { total: workers.length, running, errorCount, remoteCount };
 }
 
 /** 新建页协同草稿所属目标(设备 + 工作区):目标变了草稿作废。 */

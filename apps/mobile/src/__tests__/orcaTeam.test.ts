@@ -3,10 +3,13 @@ import { i18n } from '@/i18n';
 import {
   archiveOrcaWorker,
   buildOrcaEnableOptions,
+  buildOrcaWorkerUpdatePatch,
   convergeOrcaWorkerModel,
   createOrcaWorker,
   describeOrcaError,
+  dispatchOrcaWorkerTask,
   enableOrcaTeam,
+  idleOrcaWorker,
   isOrcaCollabEligible,
   orcaWorkerFormFromPrefs,
   readOrcaCollabEntryStatus,
@@ -16,7 +19,9 @@ import {
   parseOrcaExecutionDevices,
   isAbsoluteOrcaWorkerDir,
   subscribeOrcaStartFailure,
+  summarizeOrcaTeamBar,
   takeOrcaStartFailure,
+  updateOrcaWorker,
 } from '@/session/orcaTeam';
 import type { ProviderView } from '@cindy/model-providers/registry';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
@@ -44,11 +49,14 @@ function fakeMaker(opts: {
       enable: vi.fn(async () => ({ workerSessionId: 'worker-1' })),
       disable: vi.fn(async () => ({ ok: true })),
       createWorker: vi.fn(async () => ({ ok: true, workerSessionId: 'worker-2' })),
+      dispatchUiAssignment: vi.fn(async () => ({ ok: true })),
       listWorkers: vi.fn(async () => []),
       getTeamByWorkerSession: vi.fn(async () => null),
       switchFocus: vi.fn(async () => ({ ok: true })),
+      idleWorker: vi.fn(async () => ({ ok: true })),
       acknowledgeDone: vi.fn(async () => ({ ok: true })),
       archiveWorker: vi.fn(async () => ({ ok: true })),
+      updateWorker: vi.fn(async () => ({ ok: true })),
       getCollaborationSettings: vi.fn(async () => ({})),
       ...opts.orca,
     },
@@ -451,6 +459,66 @@ describe('mobile Orca collaboration mutations', () => {
     expect(narrowOrcaWorkerProvider(explicit, [provider('a', false), provider('b')])).toBe(explicit);
     // 目录未就绪时不猜。
     expect(narrowOrcaWorkerProvider(chosen, null)).toBe(chosen);
+  });
+
+  // 依据：手机端 Orca 进阶编排新增身份编辑 diff、置闲超时回查、UI 派单与团队摘要统计；
+  // 缺口：此前无测试覆盖 update/idle/dispatch 写路径及 DUPLICATE_LABEL/WORKER_STATE_CHANGED 文案；
+  // 最小失败输入：仅改 role 的编辑草稿、超时后已变 idle 的列表、含跨机与出错态的团队；tier: unit。
+  it('submits minimal worker identity patches, recovers timed-out idle calls, and summarizes team state', async () => {
+    expect(buildOrcaWorkerUpdatePatch(
+      { role: 'developer', label: 'frontend' },
+      { role: 'developer', label: 'FRONTEND' },
+    )).toBeNull();
+    expect(buildOrcaWorkerUpdatePatch(
+      { role: 'developer', label: 'frontend' },
+      { role: 'reviewer', label: 'frontend' },
+    )).toEqual({ role: 'reviewer' });
+    expect(buildOrcaWorkerUpdatePatch(
+      { role: 'developer', label: 'frontend' },
+      { role: 'developer', label: 'api-fix' },
+    )).toEqual({ label: 'api-fix' });
+
+    const maker = fakeMaker({});
+    await updateOrcaWorker(maker, { leadSessionId: 'lead-1', workerId: 'w-1', role: 'reviewer' });
+    expect(maker.orca.updateWorker).toHaveBeenCalledWith({
+      leadSessionId: 'lead-1',
+      workerId: 'w-1',
+      role: 'reviewer',
+    });
+
+    await dispatchOrcaWorkerTask(maker, 'lead-1', 'worker-s1', '  Run E2E suite  ', 4200);
+    expect(maker.orca.dispatchUiAssignment).toHaveBeenCalledWith('lead-1', 'worker-s1', 'Run E2E suite', 4200, false);
+
+    // 置闲超时回查：列表已是 idle 即确认成功，不重试写操作。
+    const idleTimeoutMaker = fakeMaker({
+      orca: {
+        idleWorker: vi.fn(async () => { throw new Error('[INVOKE_TIMEOUT] timed out'); }),
+        listWorkers: vi.fn(async () => [{ id: 'w-1', sessionId: 's-1', status: 'idle' }]),
+      },
+    });
+    await expect(idleOrcaWorker(idleTimeoutMaker, 'lead-1', 'w-1')).resolves.toBeUndefined();
+    expect(idleTimeoutMaker.orca.idleWorker).toHaveBeenCalledTimes(1);
+
+    const idleStillRunning = fakeMaker({
+      orca: {
+        idleWorker: vi.fn(async () => { throw new Error('[INVOKE_TIMEOUT] timed out'); }),
+        listWorkers: vi.fn(async () => [{ id: 'w-1', sessionId: 's-1', status: 'running' }]),
+      },
+    });
+    await expect(idleOrcaWorker(idleStillRunning, 'lead-1', 'w-1')).rejects.toThrow('ORCA_ACTION_UNCONFIRMED');
+
+    expect(describeOrcaError(new Error('[DUPLICATE_LABEL] taken'), 'session.collab.errors.updateFailed'))
+      .toBe('团队内已有同名标识，请换一个标识。');
+    expect(describeOrcaError(new Error('[WORKER_STATE_CHANGED] locked'), 'session.collab.errors.updateFailed'))
+      .toBe('Worker 状态已变化或标识已锁定，列表已刷新。');
+
+    expect(summarizeOrcaTeamBar([
+      { workerId: '1', sessionId: 's1', role: 'dev', label: 'a', agentKind: 'codex', model: 'gpt-5.5', status: 'running', focused: false, effort: null, title: null },
+      {
+        workerId: '2', sessionId: 's2', role: 'test', label: 'b', agentKind: 'claude-code', model: 'sonnet', status: 'error', focused: false, effort: null, title: null,
+        executionDevice: { deviceId: 'win', deviceName: 'Win', remoteSessionId: 'rs2', reachable: true },
+      },
+    ])).toEqual({ total: 2, running: 1, errorCount: 1, remoteCount: 1 });
   });
 
   it('hides routes an SSH Lead cannot run for its Workers', () => {
