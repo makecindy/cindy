@@ -1,18 +1,14 @@
 import { getActiveCatalog } from './active-catalog.js';
 import { readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.js';
 import { createModelContextProviderResolver } from './modelContextProvider.js';
-import { isCodexGatewayWireModel, type AgentKind, type Catalog, type Effort } from '@cindy/model-providers';
+import type { AgentKind, Catalog, Effort } from '@cindy/model-providers';
 
 import { desktopMakerLogger } from './logger-adapter.js';
 import { readSessionContextWindowBudget } from './session-context-budget-store.js';
 import { createSessionContextBudget, type SessionContextBudgetOpts } from './sessionContextBudgetCore.js';
 import { desktopCodexAuthAdapter, readClaudeApiKey } from './auth-adapters.js';
 import { hasClaudeNativeLogin } from './claude-native-auth.js';
-import { gatewayDefaultRouteDecision } from './provider-route.js';
-import { resolveModelContextProviderId, resolveVerifiedContextWindow } from './catalog-to-descriptors.js';
-import { readModelContextLimit } from './model-context-limit-store.js';
 import { resolveRouteModelEfforts } from './routeModelEfforts.js';
-import { resolveRouteContextWindowBounds } from '../../shared/sessionContextWindow.js';
 import type { SessionContextWindowBounds } from '../../shared/sessionContextWindowBounds.js';
 
 /** Shared settings identity for startup, refresh and history protection of implicit routes. */
@@ -123,36 +119,7 @@ export function resolveSessionContextWindowBounds(input: {
   budget?: number | null;
   budgetCustomized?: boolean;
 }): SessionContextWindowBounds {
-  const source = resolveDesktopModelContextProviderId(
-    input.catalog, input.agent, input.providerId, input.modelId,
-  );
-  const bounds = resolveRouteContextWindowBounds(input.catalog, input.agent, source, input.modelId);
-  const modelLimit = source ? readModelContextLimit(input.agent, source, input.modelId) : null;
-  const budget = typeof input.budget === 'number' && Number.isFinite(input.budget) && input.budget > 0
-    ? Math.round(input.budget) : null;
-  return {
-    providerId: source,
-    defaultWindow: bounds?.defaultWindow ?? null,
-    maxWindow: bounds?.maxWindow ?? null,
-    // 「清掉任务预算后跟随默认会得到多少」由主进程按同一套 resolveConfiguredContextWindow 算好
-    // 下发（传 null 预算）；调用方不必（也不该）自己重推。刻意不带当前预算：档位表里的「模型默认」
-    // 档选中后会写 null，运行期回到的正是这个值。
-    defaultEffectiveWindow: resolveConfiguredContextWindow(
-      input.catalog, input.agent, source, input.modelId, null,
-    ),
-    // main 会施加的物理上限。用同一支 resolveVerifiedContextWindow 传一个极大的预算取回它的
-    // `contextWindowMax ?? contextWindow`（不为任何值做第二套推导）；路由不唯一/未核实 → null。
-    maxEffectiveWindow: resolveVerifiedContextWindow(
-      input.catalog, input.agent, source, input.modelId, Number.MAX_SAFE_INTEGER,
-    ),
-    // 本进程就是这两个字段的权威来源：显式申报，调用方据此区分「未核实 → 无这道夹」与
-    // 「老被控端根本没申报 → 必须退回只允许收紧」。
-    effectiveWindowsReported: true,
-    modelLimit: typeof modelLimit === 'number' && Number.isFinite(modelLimit) && modelLimit > 0
-      ? modelLimit : null,
-    budget,
-    budgetCustomized: input.budgetCustomized === true,
-  };
+  return desktopContextBudget.resolveSessionContextWindowBounds(input);
 }
 
 /**

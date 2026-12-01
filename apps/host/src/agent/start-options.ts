@@ -197,6 +197,8 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
     readStoredSessionContextWindowBudget: budget.readStoredSessionContextWindowBudget,
     /** Whether a budget change changes a route's effective window (the budget core, as the desktop's). */
     contextWindowBudgetChangesEffectiveWindow: budget.contextWindowBudgetChangesEffectiveWindow,
+    /** Session-level context window bounds resolved against the Host's active catalog and model limits. */
+    resolveSessionContextWindowBounds: budget.resolveSessionContextWindowBounds,
     prepareStartOptions,
     onBeforeStart,
     async onStartFailed({ sessionId, options, runtimeMayBeAlive, error }: SessionStartFailureContext): Promise<void> {

@@ -770,7 +770,7 @@ export function createInputQueue(deps) {
       compactControl(id, instructions, beforeMutation, beforeDelivery) {
         return commandWithRouteLock(id, async () => {
           refuseWhileHeld();
-          const check = async () => { assertCurrent(); refuseWhileHeld(); await beforeMutation(); };
+          const check = async () => { assertCurrent(); refuseWhileHeld(); await beforeMutation?.(); };
           const row = await deps.readSession(id);
           await check();
           if (!row) throwIpcError('NOT_FOUND', 'Session does not exist');
@@ -783,12 +783,44 @@ export function createInputQueue(deps) {
             if (!live?.capabilities.manualCompact?.supported) {
               throwIpcError('UNSUPPORTED_CAPABILITY', 'This agent does not support manual context compaction');
             }
-            const result = await live.compactSession(instructions, live.agentKind === 'pi' ? beforeDelivery : undefined);
+            const deliveryCheck = (live.agentKind === 'pi' || live.agentKind === 'acp') ? beforeDelivery : undefined;
+            const result = await live.compactSession(instructions, deliveryCheck);
             await check();
             return result;
           } finally {
             if (restored) await executor.closeRuntime(id);
           }
+        });
+      },
+      /** Queue or immediately dispatch a Claude Code `/compact` turn through the input coordinator. */
+      compact(id, createOpts, opts) {
+        if (!createOpts || typeof createOpts !== 'object') {
+          throwIpcError('INVALID_PARAMS', 'createOpts required');
+        }
+        if (createOpts.agentKind !== 'claude-code') {
+          throwIpcError('INVALID_PARAMS', 'compact only supports claude-code sessions');
+        }
+        const boundary = parseControlBoundary(id, opts);
+        const userName = opts && typeof opts === 'object' && typeof opts.userName === 'string'
+          ? opts.userName : undefined;
+        return command(id, async () => {
+          refuseWhileHeld();
+          assertControlBoundary(id, boundary);
+          const stored = await deps.readSession(id);
+          assertCurrent();
+          refuseWhileHeld();
+          if (!stored) throwIpcError('NOT_FOUND', 'Session does not exist');
+          if (stored.source === 'review') {
+            throwIpcError('PRECONDITION_FAILED', 'Review tasks cannot accept external input');
+          }
+          if (makerKind(stored.agentKind) !== 'claude-code') {
+            throwIpcError('INVALID_PARAMS', 'compact only supports claude-code sessions');
+          }
+          const result = await coordinator.compact(id, storedSessionOptions(stored), {
+            ...(userName !== undefined ? { userName } : {}),
+            beforeMutation: async () => { assertCurrent(); refuseWhileHeld(); },
+          });
+          return project(result);
         });
       },
       assertOrcaDispatchAllowed() {
