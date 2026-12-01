@@ -2596,6 +2596,29 @@ describe('root reference links and images', () => {
     expect(full.blocks[0]).toMatchObject({ inlines: [{ type: 'link', text: 'site', url: 'https://example.com/' }] });
     expect(JSON.stringify(full.blocks)).not.toContain('[s]:');
   });
+  it.each(['<!-- note -->', '<!-- note\ncontinued -->'])('keeps references on the block-comment closing line literal: %s', comment => {
+    const source = '[s]: https://example.com/\n\n[visible][s]\n' + comment + ' [hidden][s]\n\n[after][s]';
+    const full = parseMobileMarkdownDocument(source);
+    const links = full.blocks.flatMap(block => 'inlines' in block ? block.inlines.filter(inline => inline.type === 'link') : []);
+    expect(links).toEqual([
+      { type: 'link', text: 'visible', url: 'https://example.com/' },
+      { type: 'link', text: 'after', url: 'https://example.com/' },
+    ]);
+    let previous: ReturnType<typeof parseMobileMarkdownIncremental> | undefined;
+    for (let end = 1; end <= source.length; end++) {
+      previous = parseMobileMarkdownIncremental(source.slice(0, end), previous);
+      const fresh = parseMobileMarkdownDocument(previous.source);
+      expect(previous.blocks).toEqual(fresh.blocks);
+      expect(previous.ranges).toEqual(fresh.ranges);
+    }
+  });
+  it('keeps a shortcut reference after an escaped opening bracket', () => {
+    const source = '\\[site][s]\n\n[s]: https://example.com/';
+    expect(parseMobileMarkdown(source)[0]).toMatchObject({ inlines: [
+      { type: 'text', text: expect.stringContaining('[site]') },
+      { type: 'link', text: 's', url: 'https://example.com/' },
+    ] });
+  });
   it('does not repeatedly search unresolved reference suffixes between code tokens', () => {
     const source = ('[missing] `code` ').repeat(200)+'[site][s]'+definitions;
     const original = RegExp.prototype.exec;
