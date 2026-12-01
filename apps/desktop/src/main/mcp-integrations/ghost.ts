@@ -279,6 +279,14 @@ export interface GhostGatewayPorts {
   readGithubConnection: typeof import('../git-context/githubSetupIpc.js').readGithubConnection;
 }
 
+/** Internal binding for settings calls from an already verified local task. */
+interface LocalSettingsToolCall {
+  target: InstalledGhost;
+  context: LiziMcpSessionContext;
+  isCurrent(): boolean;
+  timeoutMs?: number;
+}
+
 /** Shared plugin discovery, authorization and tool execution. The launchers supply
  * their real platform services; all consent, identity and grant rules stay here. */
 type PlatformService = "callEvaluate" | "readEvaluationImageFile" | "resolveEvaluationImage" | "community" | "contributionOwnerKey" | "assertContributionOwner" | "getPreparedContribution" | "createPluginMarketAgentTools" | "createTaskInstallConsentPrompt" | "publishImage" | "ghostForgeForbiddenRootDirs" | "installOrUpdateLocalGhostPackageFromForge" | "writeForgeScaffoldWithStableParent" | "currentPublisherIdentity" | "getPluginPublisherOrchestrator" | "startPluginPublish" | "callCindyMedia" | "forkForgeIconConversionHost" | "openGithubSignIn" | "readGithubConnection";
@@ -2061,6 +2069,7 @@ function getCindyGhostsMcpDeps(
       assertCurrent: () => void,
       label: string,
       targetId: string,
+      context: LiziMcpSessionContext,
     ) => Promise<Record<string, unknown>>,
   ): Promise<Record<string, unknown>> => {
     if (!pluginDevices || pageCall) return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' };
@@ -2103,7 +2112,7 @@ function getCindyGhostsMcpDeps(
             })
           : null;
         if (targetCurrent && !remote) return { ok: false, errorCode: 'REMOTE_UNSUPPORTED' };
-        const result = await work(remote ?? null, assertCurrent, label, targetId);
+        const result = await work(remote ?? null, assertCurrent, label, targetId, context);
         return { ...result, request_device_id: from, execution_device_id: targetId };
       });
     } catch (error) {
@@ -2113,10 +2122,10 @@ function getCindyGhostsMcpDeps(
     }
   };
   const pluginOperation = (target: { ghostId: string; namespace: string | null; device?: string },
-    request: AgentPluginOperation, signal?: AbortSignal) => {
+    request: AgentPluginOperation, signal?: AbortSignal): Promise<Record<string, unknown>> => {
     const select = request.kind === 'automation-host' && request.operation.action === 'select' ? request.operation : null;
     const write = select !== null || (request.kind === 'settings' && request.operation.action === 'update');
-    return runDeviceOperation(target.device, write, signal, async (remote, assertCurrent, label, targetId) => {
+    return runDeviceOperation(target.device, write, signal, async (remote, assertCurrent, label, targetId, context) => {
       const { ghostId, namespace } = target;
       const confirmSelection = select ? async (confirmationSignal = signal) => {
         const context = resolveSessionContext();
@@ -2141,13 +2150,18 @@ function getCindyGhostsMcpDeps(
         return { ok: false, errorCode: resolved.status === 'ambiguous' ? 'GHOST_AMBIGUOUS' : 'GHOST_NOT_FOUND' };
       }
       const id = installedGhostStoragePart(resolved.ghost);
-      const workdir = resolveSessionContext()?.workingDir;
+      const workdir = context.workingDir;
       if (ghostVisibilityDeps.isDisabledForWorkdir(id, workdir ?? null)) {
         return { ok: false, errorCode: 'GHOST_DISABLED_IN_WORKDIR' };
       }
-      return ports.executeAgentPluginOperation!(resolved.ghost, request, () => {
+      const current = () => {
         try { assertCurrent(); return true; } catch { return false; }
-      });
+      };
+      return ports.executeAgentPluginOperation!(resolved.ghost, request, current, request.kind === 'settings'
+        ? ({ tool, args, timeoutMs, isCurrent }) => mcpDeps.callGhostTool({ ghostId, namespace, tool, args, signal }, {
+            target: resolved.ghost, context, timeoutMs, isCurrent: () => isCurrent?.() === true,
+          })
+        : undefined);
     });
   };
   const BUILTIN_MCP_SERVER_HINTS = new Map<string, string>([
@@ -2202,7 +2216,7 @@ function getCindyGhostsMcpDeps(
     await assert();
     return { context: context!, assert: () => assert(), assertAccepted: () => assert(true) };
   };
-  return {
+  const mcpDeps = {
     ...(marketTools ? {
       searchMarket: (query: string, device?: string, signal?: AbortSignal) =>
         !device || device === 'local' ? marketTools.search(query)
@@ -2582,11 +2596,11 @@ function getCindyGhostsMcpDeps(
       grantOnly,
       setupPlan,
       signal,
-    }) {
+    }, settingsCall?: LocalSettingsToolCall): ReturnType<CindyGhostsMcpDeps['callGhostTool']> {
       if (pageCall) await pageCall.assertCurrent();
       // Answer-component calls reach only what the Agent could call (audience model); pages keep app.
       const audience = pageCall ? (pageCall.audience ?? 'app') : 'model' as const;
-      const sessionContext = resolveSessionContext();
+      const sessionContext = settingsCall?.context ?? resolveSessionContext();
       const sessionIdForConfirm = sessionContext?.sessionId ?? null;
       const sessionInstanceIdForGrant = sessionContext?.sessionInstanceId ?? null;
       const sessionWorkdir = sessionContext?.workingDir ?? null;
@@ -2602,8 +2616,8 @@ function getCindyGhostsMcpDeps(
       const startupGhost = startupTarget ? findInstalledGhostForToolCall(startupTarget.instance) : undefined;
       if (startupToolName && (!startupGhost || !startupGhost.manifest.tools?.some(candidate =>
         candidate.name === tool && startupGhostToolName(startupGhost, candidate) === startupToolName))) return startupDenied;
-      const pinnedGhost = startupGhost ?? pageGhost;
-      const installed = pageCall || startupTarget ? (pinnedGhost ? [pinnedGhost] : []) : await listInstalledGhostsAsync();
+      const pinnedGhost = startupGhost ?? pageGhost ?? settingsCall?.target;
+      const installed = pageCall || startupTarget || settingsCall ? (pinnedGhost ? [pinnedGhost] : []) : await listInstalledGhostsAsync();
       const initialVisibility = classifyGhostVisibility(
         ghostId,
         sessionWorkdir,
@@ -2626,6 +2640,7 @@ function getCindyGhostsMcpDeps(
       const grantTarget: GhostGrantTarget = {
         approvalToken,
         isCurrent: () => {
+          if (settingsCall && !settingsCall.isCurrent()) return false;
           if (startupTarget && !isStartupToolContextCurrent()) return false;
           const visibility = classifyInstalledGhostVisibility(target, sessionWorkdir, ghostVisibilityDeps);
           return visibility.ok && ghostInstallApprovalToken(visibility.ghost.approval) === approvalToken;
@@ -2642,6 +2657,7 @@ function getCindyGhostsMcpDeps(
       const handoffExpired = () => handoffChecks.some((isCurrent) => !isCurrent());
       const handoffDenied = { ok: false as const, errorCode: 'PERMISSION_DENIED' as const,
         message: GRANT_AUTHORIZATION_CHANGED_MESSAGE };
+      if (settingsCall && !settingsCall.isCurrent()) return handoffDenied;
       // Runtime setup gate: the shared visibility check above runs before any
       // durable attachment grant, directory ticket, sandbox, card call, or dispatch.
       // grant_only never dispatches and intentionally ignores its tool field.
@@ -2685,7 +2701,7 @@ function getCindyGhostsMcpDeps(
         ghostId: instanceId,
         ...(!grantOnly ? { tool } : {}),
         workingDir: sessionWorkdir,
-        ...(ports.setupFollowsToolCancellation ? { signal } : {}),
+        ...(ports.setupFollowsToolCancellation || settingsCall ? { signal } : {}),
         ...(setupPlan ? { plan: setupPlan } : {}),
       });
       if (!setup.ok) return setup;
@@ -3049,7 +3065,7 @@ function getCindyGhostsMcpDeps(
       // 真供过卡才把 xdt_card_id 注入 result(mcpServer 提升到顶层,renderer
       // 据此配对取卡;没供过 = 结果零变化,模型永远看不到内部 UUID)。
       const cardService = getGhostCardService();
-      const callSessionContext = resolveSessionContext();
+      const callSessionContext = settingsCall?.context ?? resolveSessionContext();
       cardService.registerCall(callId, {
         ghostId: instanceId,
         logicalGhostId: pluginStoragePart(installedGhostLogicalIdentity(target)),
@@ -3066,10 +3082,10 @@ function getCindyGhostsMcpDeps(
       });
       // GhostToolCallResult 与 CindyGhostCallResult 同构(错误码枚举一致),
       // 原样透传;类型层若有漂移 tsc 会拦。
-      const revokePageCall = () => { cardService.finalizeCall(callId); };
-      if (pageCall) {
-        if (signal?.aborted) { revokePageCall(); signal.throwIfAborted(); }
-        signal?.addEventListener('abort', revokePageCall, { once: true });
+      const revokeCall = () => { cardService.finalizeCall(callId); };
+      if (pageCall || settingsCall) {
+        if (signal?.aborted) { revokeCall(); signal.throwIfAborted(); }
+        signal?.addEventListener('abort', revokeCall, { once: true });
       }
       // A failed call publishes no card, so its copies could never be used: drop them
       // instead of letting retries against a broken plugin fill the quota.
@@ -3085,18 +3101,28 @@ function getCindyGhostsMcpDeps(
           callId,
           signal,
           sessionId: callSessionContext?.sessionId,
-          ...(startupTarget ? { isCurrent: grantTarget.isCurrent } : {}),
+          ...(startupTarget || settingsCall ? { isCurrent: grantTarget.isCurrent } : {}),
+          ...(settingsCall?.timeoutMs !== undefined ? { timeoutMs: settingsCall.timeoutMs } : {}),
           onProgress: pageCall?.onProgress,
         });
         // Still held: a source change must not move the copies before they are dropped.
         if (!result.ok) await discardHandoff();
+        if (settingsCall) {
+          // The settings API consumes the value/revision, not a plugin App card.
+          return result.ok && hasViewOnlyResult ? { ...result, result: pluginModelResult(result.result) } : result;
+        }
       } catch (error) {
         await discardHandoff();
         throw error;
       } finally {
+        if (settingsCall) {
+          signal?.removeEventListener('abort', revokeCall);
+          revokeCall();
+          drainGhostCallMedia(instanceId, callId);
+        }
         releaseHandoff();
       }
-      signal?.removeEventListener('abort', revokePageCall);
+      signal?.removeEventListener('abort', revokeCall);
       // 收口取账(ghostMediaLedger):本次调用期间主机实际入库的媒体地址。
       // 失败也 drain(清账防泄漏),但只在成功结果上附带——cindy-tools 层
       // 在意识未声明媒体字段时以 xdt_media_produced 注入,兜底 IM/hook 送达。
@@ -3436,7 +3462,8 @@ function getCindyGhostsMcpDeps(
       };
     },
     logger: log,
-  };
+  } satisfies CindyGhostsMcpDeps;
+  return mcpDeps;
 }
 return { authorizeDesktopSessionPath, setPageControlGhostProvider, setSessionGoalActiveProvider, getGhostRosterPrompt, getCindyGhostsMcpDeps, resolveAgentPluginTool };
 }

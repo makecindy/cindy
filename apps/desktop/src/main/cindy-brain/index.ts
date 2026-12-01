@@ -2700,6 +2700,7 @@ export async function executeAgentPluginOperation(
   ghost: InstalledGhost,
   operation: AgentPluginOperation,
   current: () => boolean,
+  callSettingsTool?: Parameters<typeof executePluginSettings>[3],
 ): Promise<Record<string, unknown>> {
   const instanceId = installedGhostStoragePart(ghost);
   const approval = ghostInstallApprovalToken(ghost.approval);
@@ -2726,7 +2727,7 @@ export async function executeAgentPluginOperation(
   if (!authorized()) return { ok: false, errorCode: 'PLUGIN_UNAVAILABLE' };
   if (operation.kind === 'settings') {
     return executePluginSettings(ghost, operation.operation, authorized,
-      request => getGhostPipeDispatcher().callGhostTool(request));
+      callSettingsTool ?? (request => getGhostPipeDispatcher().callGhostTool(request)));
   }
   if (ghost.namespaceState !== 'confirmed' || ghost.namespace === undefined ||
       ghost.manifest.deviceSync !== true || ghost.manifest.agent?.schedule !== true) {
