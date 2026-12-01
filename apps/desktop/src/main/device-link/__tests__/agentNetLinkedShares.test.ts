@@ -553,14 +553,34 @@ it('retains >64 guests up to 512, keeps active guests alive via throttled LRU pe
   expect(JSON.stringify(warnMeta)).not.toContain(g1.signingKey);
   expect(JSON.stringify(warnMeta)).not.toContain(g1.transportKey);
 
-  // Clock rollback: a 514th guest with a timestamp earlier than existing guests must never evict itself.
+  // Clock rollback: consecutive registrations and activity touches during rollback use monotonic activity order,
+  // so neither the first rollback guest nor an active guest touched during rollback is evicted on the next registration.
   const g513 = generateIdentity('guest-device-513');
+  const g514 = generateIdentity('guest-device-514');
+  const g515 = generateIdentity('guest-device-515');
   vi.setSystemTime(baseTime - 60_000);
   await expect(handleProviderShareAgentNetLink(
     providerShareGuestPeer('share-1', 'member-513', g513.deviceId),
     { version: 1, signingKey: g513.signingKey, transportKey: g513.transportKey },
   )).resolves.toHaveProperty('route');
+  vi.setSystemTime(baseTime - 59_000);
+  await expect(handleProviderShareAgentNetLink(
+    providerShareGuestPeer('share-1', 'member-514', g514.deviceId),
+    { version: 1, signingKey: g514.signingKey, transportKey: g514.transportKey },
+  )).resolves.toHaveProperty('route');
   expect(linkedProviderShareAdmission(request(g513, { scope: { memberId: 'member-513', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
+  expect(linkedProviderShareAdmission(request(g514, { scope: { memberId: 'member-514', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
+  // Touching the oldest remaining guest (guest 4) during rollback promotes it above untouched guest 5.
+  const g4 = guestAt(4);
+  const g5 = guestAt(5);
+  expect(linkedProviderShareAdmission(request(g4, { scope: { memberId: 'member-004', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
+  await expect(handleProviderShareAgentNetLink(
+    providerShareGuestPeer('share-1', 'member-515', g515.deviceId),
+    { version: 1, signingKey: g515.signingKey, transportKey: g515.transportKey },
+  )).resolves.toHaveProperty('route');
+  expect(linkedProviderShareAdmission(request(g4, { scope: { memberId: 'member-004', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
+  expect(linkedProviderShareAdmission(request(g5, { scope: { memberId: 'member-005', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(false);
+  expect(linkedProviderShareAdmission(request(g515, { scope: { memberId: 'member-515', guestSubject: 'guest-account', memberVersion: 1 } }))).toBe(true);
 });
 
 // 2026-12-01 PR #14330 review (Greptile/Codex P1): multiple 512-guest shares with long IDs could push

@@ -711,6 +711,20 @@ describe('replicated official relay: retryable write outages', () => {
     const fullDir = await host.request<{ delegationRequests: DelegationRequest[] }>('GET', '/directory');
     expect(fullDir.delegationRequests).toHaveLength(MAX_DIRECTORY_DELEGATION_REQUESTS);
     expect(fullDir.delegationRequests.some(r => r.id === winner.body.id)).toBe(true);
+    // A second linked share on the same host shares the host-wide 128 pending budget so it cannot be admitted and buried
+    // behind the first share's 128 requests; once one slot is signed, the second share's guest is admitted and delivered in the same frame.
+    expect((await call('/sharing/provider-shares/linked', 'POST', { shareId: 'v1-share-2' }, 'Bearer unit-owner', host)).status).toBe(200);
+    const share2Guest = generateIdentity('guest-device-200');
+    const askShare2 = () => call('/sharing/transport', 'POST', { kind: 'provider-share', resourceId: 'v1-share-2', memberId: 'v1-member-200',
+      signingKey: share2Guest.signingKey, transportKey: share2Guest.transportKey }, 'Bearer guest-200', undefined, share2Guest);
+    expect((await askShare2()).status).toBe(429);
+    const guest1Req = fullDir.delegationRequests.find(r => r.guestDeviceId === 'guest-device-1')!;
+    await host.acceptDelegationRequest(guest1Req, () => undefined);
+    const share2Admitted = await askShare2();
+    expect(share2Admitted.status).toBe(200);
+    const afterSignDir = await host.request<{ delegationRequests: DelegationRequest[] }>('GET', '/directory');
+    expect(afterSignDir.delegationRequests).toHaveLength(MAX_DIRECTORY_DELEGATION_REQUESTS);
+    expect(afterSignDir.delegationRequests.some(r => r.id === share2Admitted.body.id)).toBe(true);
   });
 });
 

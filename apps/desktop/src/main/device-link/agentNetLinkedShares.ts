@@ -252,6 +252,19 @@ function hostAgentNetClient(): AgentNetClient | null {
 const sameRoute = (a: LinkRoute | undefined, b: LinkRoute) => !!a && a.server === b.server && a.networkId === b.networkId
   && a.rootPublicKey === b.rootPublicKey && a.hostDeviceId === b.hostDeviceId && a.region === b.region;
 const hostedGuestKey = (shareId: string, guest: Pick<HostedGuest, 'memberId' | 'deviceId'>) => `${shareId}\0${guest.memberId}\0${guest.deviceId}`;
+/**
+ * 返回全 vault 托管访客中最大的活跃时间戳，用于让登记与活跃刷新在系统时钟回拨期间保持单调递增，
+ * 避免新登记或刚活跃的设备因写入较小的墙钟时间戳而在后续淘汰中被当作最旧记录挤出。
+ */
+function maxHostedGuestAt(vault: VaultFile, exclude?: HostedGuest): number {
+  let maxAt = 0;
+  for (const h of vault.hosted) {
+    for (const g of h.guests) {
+      if (g !== exclude && g.at > maxAt) maxAt = g.at;
+    }
+  }
+  return maxAt;
+}
 
 /**
  * 刷新已登记访客的最近活跃时间：内存立即更新供 LRU 淘汰使用；落盘通过异步 `fs.promises` 在微任务后执行
@@ -260,12 +273,14 @@ const hostedGuestKey = (shareId: string, guest: Pick<HostedGuest, 'memberId' | '
  */
 function touchHostedGuest(s: State, shareId: string, guest: HostedGuest): void {
   const now = Date.now();
-  if (now <= guest.at) return;
+  const maxOtherAt = maxHostedGuestAt(s.vault, guest);
+  const nextAt = now > maxOtherAt ? now : Math.min(Number.MAX_SAFE_INTEGER, maxOtherAt + 1);
+  if (nextAt <= guest.at) return;
   const key = hostedGuestKey(shareId, guest);
   const persistedAt = s.guestPersistedAt.get(key) ?? guest.at;
   if (!s.guestPersistedAt.has(key)) s.guestPersistedAt.set(key, guest.at);
-  guest.at = now;
-  if (s.touchSaveInFlight || now - persistedAt < GUEST_ACTIVITY_PERSIST_MS
+  guest.at = nextAt;
+  if (s.touchSaveInFlight || nextAt - persistedAt < GUEST_ACTIVITY_PERSIST_MS
     || (now >= s.lastTouchSaveAt && now - s.lastTouchSaveAt < GUEST_TOUCH_SAVE_COOLDOWN_MS)) return;
   s.lastTouchSaveAt = now;
   s.touchSaveInFlight = true;
@@ -403,9 +418,12 @@ export async function handleProviderShareAgentNetLink(controller: string, raw: u
   const previous = s.vault.hosted.find(h => h.shareId === peer.shareId);
   const existingGuests = (sameRoute(previous?.route, route) ? previous!.guests : [])
     .filter(g => !(g.memberId === peer.memberId && g.deviceId === peer.deviceId));
+  const maxAt = maxHostedGuestAt(s.vault);
+  const now = Date.now();
   const newGuest: HostedGuest = {
     memberId: peer.memberId, deviceId: peer.deviceId,
-    signingKey: request.signingKey, transportKey: request.transportKey, at: Date.now(),
+    signingKey: request.signingKey, transportKey: request.transportKey,
+    at: now > maxAt ? now : Math.min(Number.MAX_SAFE_INTEGER, maxAt + 1),
   };
   let evicted: HostedGuest[] = [];
   let retained: HostedGuest[];
