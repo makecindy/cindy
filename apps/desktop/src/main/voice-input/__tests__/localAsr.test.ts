@@ -29,6 +29,7 @@ vi.mock('node:worker_threads', async (original) => ({
   ...await original<typeof import('node:worker_threads')>(),
   Worker: class extends EventEmitter {
     private language = '';
+    private availableAt = 0;
     unref() {}
     terminate() { throw new Error('unsafe native worker termination'); }
     postMessage(request: LocalAsrWorkerRequest) {
@@ -37,8 +38,11 @@ vi.mock('node:worker_threads', async (original) => ({
         this.emit('message', { id: request.id, ok: true, text: this.language });
         if (request.op === 'dispose') this.emit('exit', 0);
       };
-      if (vi.isFakeTimers() && request.op === 'init') setTimeout(reply, 35_000);
-      else queueMicrotask(reply);
+      if (vi.isFakeTimers() && request.op === 'init') {
+        const now = Date.now();
+        this.availableAt = Math.max(now, this.availableAt) + 35_000;
+        setTimeout(reply, this.availableAt - now);
+      } else queueMicrotask(reply);
     }
   },
 }));
