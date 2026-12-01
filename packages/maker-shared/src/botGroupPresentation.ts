@@ -134,6 +134,29 @@ export function isActiveBotGroupMember(member: Pick<BotGroupMemberView, 'status'
   return member.status === 'active';
 }
 
+function botGroupMemberListTier(member: BotGroupMemberView): number {
+  if (member.assistant === true) return 2;
+  if (member.actorKind === 'bot' || member.actorKind === 'integration') {
+    return member.isOwned === true ? 3 : 4;
+  }
+  if (member.role === 'owner') return 0;
+  if (member.role === 'admin') return 1;
+  return 5;
+}
+
+/**
+ * Fixed display order for the group Members list on Desktop and Mobile:
+ * owner -> admin -> group Cindy -> user's own buddies -> other AI assistants & buddies -> remaining human members.
+ * Preserves input order within each tier and never reorders by mention recency.
+ */
+export function sortBotGroupMembers(members: readonly BotGroupMemberView[]): BotGroupMemberView[] {
+  if (members.length <= 1) return [...members];
+  return members
+    .map((member, index) => ({ member, index, tier: botGroupMemberListTier(member) }))
+    .sort((a, b) => a.tier - b.tier || a.index - b.index)
+    .map(entry => entry.member);
+}
+
 /** UI affordances only; the server must authorize every mutation against current membership. */
 export function chatGroupMembership(group: Pick<BotGroupSummary, 'serverBacked' | 'members'>) {
   const self = group.members.find(member => member.isSelf === true);
