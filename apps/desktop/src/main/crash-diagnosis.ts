@@ -29,10 +29,13 @@ export function createCrashDiagnosisService(deps: {
     return {
       count: rows.length,
       // Do not return marker paths, PIDs, or arbitrary additional marker fields.
-      details: rows.slice(-10).map(({ kind, marker: m }) => redactSensitiveText(JSON.stringify({
+      details: rows.slice(-10).map(({ kind, marker: m, aliveAtLeastSec }) => redactSensitiveText(JSON.stringify({
         kind, version: m?.version, startedAt: m?.startedAt,
         lastHeartbeatAt: m?.heartbeatAt, shutdownAt: m?.shutdownAt,
         exitedAt: m?.exitedAt, reason: m?.shutdownReason, exitCode: m?.exitCode,
+        // 末次心跳只证明那一刻还活着:给出存活下界与心跳间隔,不臆断退出时刻。
+        aliveAtLeastSec,
+        heartbeatIntervalSec: m?.heartbeatIntervalMs ? Math.round(m.heartbeatIntervalMs / 1000) : null,
       }))).join('\n'),
     };
   }
