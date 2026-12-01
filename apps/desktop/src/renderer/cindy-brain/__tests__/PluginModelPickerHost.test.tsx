@@ -399,3 +399,45 @@ it('keeps a merged provider route on the dialog draft until the user confirms', 
     providerId: 'openai', model: 'gpt-6', agentKind: 'codex', effort: 'high', fastMode: false, modelGroup: 'src:opus',
   }));
 });
+
+// Greptile review on #14392 (P1): while the dialog waited for a merged provider route to pick its
+// source, confirmation still sent the previous draft, and a late pick replaced a model chosen in
+// the meantime. Minimal input: one unresolved route pick, a concrete choice, then the late pick.
+it('waits for a route pick before confirming and ignores a pick overtaken by a newer choice', async () => {
+  let finishRoute!: (value: unknown) => void;
+  resolveGroup.mockImplementationOnce(() => new Promise((done) => { finishRoute = done; }));
+  render(<PluginModelPickerHost />);
+  act(() => push({
+    ...request,
+    allowRemote: true,
+    initial: { agentKind: 'codex', providerId: 'old-provider', model: 'old-model', effort: 'low', fastMode: false },
+  }));
+  const confirm = () => screen.getByRole('button', { name: zh.settings.ghosts.modelPicker.useConfiguration }) as HTMLButtonElement;
+  fireEvent.click(screen.getByText('Choose merged route model'));
+  await waitFor(() => expect(confirm().disabled).toBe(true));
+  fireEvent.click(screen.getByText('Choose model'));
+  await act(async () => {
+    finishRoute(routed({ agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', effort: 'max' }));
+  });
+  await waitFor(() => expect(confirm().disabled).toBe(false));
+  fireEvent.click(confirm());
+  await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', {
+    providerId: 'chosen-provider', model: 'chosen-model', agentKind: 'codex', effort: 'high', fastMode: 'ultrafast',
+  }));
+});
+
+it('does not answer with a popover route pick overtaken by a newer choice', async () => {
+  let finishRoute!: (value: unknown) => void;
+  resolveGroup.mockImplementationOnce(() => new Promise((done) => { finishRoute = done; }));
+  // The newer concrete choice is rejected, so the popover stays open when the old pick returns.
+  resolve.mockResolvedValue({ handled: true, accepted: false });
+  render(<PluginModelPickerHost />);
+  act(() => push(popover));
+  fireEvent.click(screen.getByText('Choose smart route'));
+  fireEvent.click(screen.getByText('Choose model'));
+  await waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+  await act(async () => {
+    finishRoute(routed({ agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', effort: 'max' }));
+  });
+  expect(resolve).toHaveBeenCalledExactlyOnceWith('request', expect.objectContaining({ model: 'chosen-model' }));
+});

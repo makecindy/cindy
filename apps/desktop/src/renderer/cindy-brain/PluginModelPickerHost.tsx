@@ -66,14 +66,20 @@ export function PluginModelPickerPopover({
   // A smart route row asks the selector to dismiss right after the click, before the route has
   // picked a source. Dismissal then waits for this pick, which answers (or reports) by itself.
   const groupPicks = useRef(0);
+  // Only the latest route pick counts, and only if the draft was not changed while it waited.
+  const routeSequence = useRef(0);
+  const draftEdits = useRef(0);
   const pickPopoverGroup = async (selection: ModelGroupSelection, context?: MergedPickContext) => {
     groupPicks.current += 1;
+    const sequence = ++routeSequence.current;
+    const edits = draftEdits.current;
     try {
       const resolved = await resolveModelGroup(
         selection,
         context && Object.keys(context).length > 0 ? context : undefined,
         request.allowRemote ? undefined : { agentDeviceId: null },
       );
+      if (sequence !== routeSequence.current || edits !== draftEdits.current) return false;
       if (resolved?.outcome !== 'routed') {
         setError(true);
         return false;
@@ -174,6 +180,7 @@ export function PluginModelPickerPopover({
     }
   };
   const update = (value: PluginModelPickerRoute) => {
+    draftEdits.current += 1;
     draft.current = value;
     setRoute(value);
   };
@@ -320,13 +327,23 @@ export function PluginModelPickerDialog({
   );
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(false);
+  // While a smart route is picking its source the draft is not final: confirmation waits, and
+  // only the latest pick lands, and only if the draft was not changed meanwhile.
+  const [picking, setPicking] = useState(false);
+  const groupPicks = useRef(0);
+  const routeSequence = useRef(0);
+  const draftEdits = useRef(0);
+  const edit: typeof setRoute = (value) => {
+    draftEdits.current += 1;
+    setRoute(value);
+  };
   const pluginEngines = usePluginModelPickerEngines({
     enabled: true,
     allowRemote: request.allowRemote === true,
     hostDeviceId: deviceId,
     active: route,
     onSelect: (selection) => {
-      setRoute({
+      edit({
         ...(selection.deviceId ? { agentDeviceId: selection.deviceId } : {}),
         agentKind: 'acp',
         providerId: selection.providerId,
@@ -341,16 +358,26 @@ export function PluginModelPickerDialog({
   const pickDialogGroup = async (selection: ModelGroupSelection, context?: MergedPickContext) => {
     const location = request.allowRemote ? undefined : { agentDeviceId: null };
     const routeContext = context && Object.keys(context).length > 0 ? context : undefined;
-    const resolved = deviceId
-      ? await resolveDeviceModelGroup(deviceId, selection, routeContext, location)
-      : await resolveModelGroup(selection, routeContext, location);
-    if (resolved?.outcome !== 'routed') {
-      setError(true);
-      return false;
+    const sequence = ++routeSequence.current;
+    const edits = draftEdits.current;
+    groupPicks.current += 1;
+    setPicking(true);
+    try {
+      const resolved = deviceId
+        ? await resolveDeviceModelGroup(deviceId, selection, routeContext, location)
+        : await resolveModelGroup(selection, routeContext, location);
+      if (sequence !== routeSequence.current || edits !== draftEdits.current) return false;
+      if (resolved?.outcome !== 'routed') {
+        setError(true);
+        return false;
+      }
+      edit(routeFromModelGroup(resolved, selection.id));
+      setError(false);
+      return true;
+    } finally {
+      groupPicks.current -= 1;
+      setPicking(groupPicks.current > 0);
     }
-    setRoute(routeFromModelGroup(resolved, selection.id));
-    setError(false);
-    return true;
   };
   const lock = useRef(false);
   const answer = async (value: PluginModelPickerRoute | null) => {
@@ -374,9 +401,10 @@ export function PluginModelPickerDialog({
       title={t('settings.ghosts.modelPicker.title', { name: request.ghostName })}
       confirmText={t('settings.ghosts.modelPicker.useConfiguration')}
       maxWidth={460}
-      confirmDisabled={!route}
+      confirmDisabled={!route || picking}
       loading={busy}
       onConfirm={() => {
+        if (groupPicks.current > 0) return;
         void answer(route ?? null);
       }}
       onCancel={() => {
@@ -415,13 +443,13 @@ export function PluginModelPickerDialog({
             } : {})}
             onModelChange={() => false}
             onEffortChange={(effort) => {
-              setRoute((r) => (r ? { ...r, effort } : r));
+              edit((r) => (r ? { ...r, effort } : r));
             }}
             onFastModeChange={(fastMode) => {
-              setRoute((r) => (r ? { ...r, fastMode } : r));
+              edit((r) => (r ? { ...r, fastMode } : r));
             }}
             onUnifiedSelect={({ providerId, modelId, engine, effort, fast, agentDevice }) => {
-              setRoute({
+              edit({
                 ...(agentDevice?.deviceId ? { agentDeviceId: agentDevice.deviceId } : {}),
                 providerId,
                 model: modelId,
