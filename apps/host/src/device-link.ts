@@ -69,7 +69,7 @@ import { createHostWebSocketAgent } from './outbound.mjs';
 import { MESSAGE_METADATA_REFRESH } from './events.mjs';
 import { createDnsFallbackLookup } from '../../desktop/src/main/device-link/dnsFallbackLookup.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { MAKER_INVOKE, MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.js';
 import { MCP_APPS_INVOKE } from '../../desktop/src/shared/mcpApps.js';
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, readDeviceLinkInvokeSourceDevice, runDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.js';
@@ -1903,20 +1903,40 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       controllers: dispatch.getActiveControllers(),
       ...(agentNet ? { agentNet: { enabled: settings.readDeviceLinkSettings().agentNetEnabled === true, active: agentNet.active(),
         ...(agentNet.active() && compatibilityIssue ? { compatibilityIssue } : {}) } } : {}) }),
-    async setEnabled(enabled: boolean) {
+    desktopState() {
       assertCurrent();
+      const snapshot = settings.readDeviceLinkSettings();
+      const connectionIssue = client.getConnectionIssue();
+      return {
+        remoteControlEnabled: snapshot.remoteControlEnabled,
+        linkStatus: client.getStatus(),
+        connectionIssue: !deps.canRegister() ? {
+          kind: 'auth-failed' as const, at: Date.now(),
+          detail: 'Sign in with cindy-host login to register an independent Host device.',
+        } : connectionIssue && { kind: connectionIssue.kind, at: connectionIssue.at, closeCode: connectionIssue.closeCode },
+        standby: false,
+        controlledBy: dispatch.getActiveControllers(),
+        revokedControllers: snapshot.revokedControllers,
+        disabledControlDeviceIds: snapshot.disabledControlDeviceIds,
+        unresponsiveDeviceIds: [],
+      };
+    },
+    async setEnabled(enabled: boolean, assertCallerCurrent: () => void = () => {}) {
+      assertCurrent();
+      assertCallerCurrent();
       // Turning remote control on writes the profile's device-link settings outside the service gate, so it
       // refuses a held profile as setAgentNetEnabled does: at entry and again inside the settings lock.
       // Turning it off keeps its current path (disable and revoke under a hold are decided separately).
       if (enabled) refuseWhileHeld();
-      if (enabled && !deps.canRegister()) throw new Error('Sign in with cindy-host login to register an independent Host device.');
-      if (enabled) {
-        await settings.updateDeviceLinkSetting('remoteControlEnabled', () => {
-          assertCurrent();
+      await settings.updateDeviceLinkSetting('remoteControlEnabled', () => {
+        assertCurrent();
+        assertCallerCurrent();
+        if (enabled) {
           refuseWhileHeld();
-          return true;
-        });
-      } else await settings.writeDeviceLinkSetting('remoteControlEnabled', false);
+          if (!deps.canRegister()) throwIpcError('PRECONDITION_FAILED', 'Sign in with cindy-host login to register an independent Host device.');
+        }
+        return enabled;
+      });
       sync(); return this.state();
     },
     /**
@@ -2017,4 +2037,36 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       botBoundary.setRemoteBotSessionLookup(null);
     },
   };
+}
+
+/** Settings for the attached native Desktop, through the authenticated local control route. */
+export async function handleHostDeviceLinkSettings(
+  host: Pick<ReturnType<typeof createHostDeviceLink>, 'desktopState' | 'listAccountDevices' | 'setEnabled'>,
+  action: string,
+  body: { owner?: unknown; enabled?: unknown },
+) {
+  function assertOwner() {
+    const owner = body.owner as Partial<ReturnType<typeof getActiveDataOwnerPushStamp>> | null | undefined;
+    const current = getActiveDataOwnerPushStamp();
+    if (isAppSessionBoundaryPending() || !current.dataOwnerId || owner?.dataOwnerId !== current.dataOwnerId
+      || owner.ownerGeneration !== current.ownerGeneration) {
+      throwIpcError('PRECONDITION_FAILED', 'The Host account changed.');
+    }
+  }
+  assertOwner();
+  switch (action) {
+    case 'desktop-get-state': return host.desktopState();
+    case 'desktop-list-devices': {
+      const result = await host.listAccountDevices();
+      assertOwner();
+      return result;
+    }
+    case 'desktop-set-enabled': {
+      if (typeof body.enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
+      const result = await host.setEnabled(body.enabled, assertOwner);
+      assertOwner();
+      return { remoteControlEnabled: result.enabled };
+    }
+    default: throwIpcError('INVALID_PARAMS', 'Unknown Device Link settings command.');
+  }
 }

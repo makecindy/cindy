@@ -36,7 +36,7 @@ import { createPrivateNetwork, generateIdentity, issueCertificate } from '@cindy
 import { readDeviceLinkInvokeSourceDevice, readDeviceLinkModelSelectionOrigin } from '../../desktop/src/main/device-link/invoke-context.ts';
 import { setSharedTaskDispatchHost } from '../../desktop/src/main/device-link/sharedTaskDispatch.ts';
 import { getOfficialAgentNetPeerBase, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.ts';
-import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-link.ts';
+import { createHostDeviceLink, handleHostDeviceLinkSettings, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-link.ts';
 import { createHostCompanionEntry } from './agent/companion-entry.ts';
 import { createHostGroupEntry } from './agent/group-entry.ts';
 import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
@@ -67,12 +67,13 @@ import { ownerScopedPath } from '../../desktop/src/main/ownerContext.ts';
 import { teammateWorkspaceDir } from '../../desktop/src/main/maker-ipc/botProjectMemory.ts';
 import { bindModelGroupSession } from '../../desktop/src/main/model-groups/sessionBindings.ts';
 import { writeAccountBindings } from '../../desktop/src/main/subscription-accounts/store.ts';
-import { beginAppSessionBoundary, commitVolatileAppSession, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.ts';
+import { beginAppSessionBoundary, commitVolatileAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.ts';
 import { getControllerPlatform } from '../../desktop/src/main/device-link/controllerPlatform.ts';
 import { getCurrentDbClientSnapshot, setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { messageToCamel } from '../../desktop/src/main/localDb/mapper.ts';
-import { startHostEventBridge } from '../../desktop/src/main/host-delegation.ts';
+import { createHostClient, startHostEventBridge } from '../../desktop/src/main/host-delegation.ts';
+import { createHostDeviceLinkSettingsClient } from '../../desktop/src/main/device-link/hostSettingsClient.ts';
 import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, botProfileVersions, botDelegations, recentWorkdirs, projectAliases, schedules, scheduleRuns, scheduleSessionLatestRuns, agentInputQueueSnapshots } from '../../desktop/src/main/localDb/schema.ts';
 import { readHostDeviceName } from './platform/machine-status.ts';
 import { readHostSessionList, readHostSession } from './session-reads.ts';
@@ -613,8 +614,28 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   });
   assert.equal(host.state().enabled, false);
   assert.equal(sockets.has('host'), false);
-  await host.setEnabled(true);
+  // §3.2 integration: the delegated desktop settings entry must enable the
+  // registered Node device over authenticated loopback control. Relay-only
+  // tests used to call host.setEnabled directly and missed this disconnected UI.
+  const settingsServer = createHostServer({ instanceId: 'settings-fixture', token: 'synthetic-settings',
+    remoteControl: (action, body) => handleHostDeviceLinkSettings(host, action, body) });
+  await new Promise(resolve => settingsServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => settingsServer.close(resolve)));
+  const config = { baseUrl: `http://127.0.0.1:${settingsServer.address().port}`, token: 'synthetic-settings', instanceId: 'settings-fixture' };
+  const owner = () => ({ ...getActiveDataOwnerPushStamp(), canEnterApp: true });
+  const settings = createHostDeviceLinkSettingsClient(config, createHostClient(config), owner);
+  assert.equal((await settings.state(false)).linkStatus, 'stopped');
+  const staleSettings = createHostDeviceLinkSettingsClient(config, createHostClient(config), () => ({ ...owner(), ownerGeneration: owner().ownerGeneration + 1 }));
+  await assert.rejects(staleSettings.setEnabled(true), /account changed/i);
+  assert.equal(host.state().enabled, false);
+  const enable = { instanceId: config.instanceId, action: 'desktop-set-enabled', owner: owner(), enabled: true };
+  const unauthenticatedEnable = await fetch(`${config.baseUrl}/control/remote`, { method: 'POST', body: JSON.stringify(enable) });
+  assert.equal(unauthenticatedEnable.status, 401);
+  assert.equal(host.state().enabled, false);
+  assert.deepEqual(await settings.setEnabled(true), { remoteControlEnabled: true });
   await waitFor(() => host.state().status === 'online');
+  assert.equal((await settings.state(true)).linkStatus, 'online');
+  assert.equal((await settings.state(true)).keepAwake, true);
   async function connect(id) {
     const client = new DeviceLinkClient({ getWsUrl: () => url, getToken: async () => `synthetic-${id}`,
       getHello: () => ({ deviceName: id, platform: id === 'desktop' || id === 'schedule-controller' ? 'darwin' : id, appVersion: 'test', remoteControlEnabled: false }),
@@ -1824,6 +1845,33 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     } finally {
       offSource(); offDesktop(); source.stop(); desktop.stop();
     }
+  });
+  // §3.2 integration (acceptance slice): a synthetic phone over the real loopback
+  // relay lists the Host's own task, opens its history, sends, and receives the
+  // agent event back as a push. Before the Host-owned task list this listed nothing.
+  await t.test('a synthetic phone opens an existing Host task and receives the reply', async () => {
+    const phone = clients[0];
+    const listed = await phone.invoke('host', { channel: 'local-db:sessions:list', args: [] });
+    assert.equal(listed.ok, true, JSON.stringify(listed));
+    const task = listed.result.find(row => row.id === 'task');
+    assert.equal(task?.title, 'Shared task');
+    sqlite.prepare(`INSERT INTO messages (id, session_id, client_id, role, content, created_at)
+      VALUES ('phone-history', 'task', 'phone-client', 'assistant', '"earlier reply"', 2)`).run();
+    const history = await phone.invoke('host', { channel: DL_HISTORY_MESSAGES_CHANNEL, args: [{
+      sessionId: 'task', workdir: null, fromMs: null, toMs: null, agentKind: null, roles: null,
+      includeRewound: false, limit: 50, cursor: null, order: 'asc' }] });
+    assert.equal(history.ok, true, JSON.stringify(history));
+    assert.ok(JSON.stringify(history.result).includes('earlier reply'));
+    const frames = [];
+    const off = phone.onFrame(env => { if (env.kind === 'push') frames.push(env); });
+    t.after(off);
+    const sent = await phone.invoke('host', { channel: 'maker:input:enqueue',
+      args: ['task', { clientId: 'phone-send', text: 'from phone' }] });
+    assert.equal(sent.ok, true, JSON.stringify(sent));
+    publishAgentEvent(hub, 'task', { type: 'tool_use', sessionTurnGeneration: 4, sessionInstanceId: 'fixture-runtime',
+      turnAttemptToken: 'phone-attempt', data: { toolUseId: 'phone-reply-probe', toolName: 'probe', input: {} } },
+    { inputClientId: 'phone-send' });
+    await waitFor(() => frames.some(frame => JSON.stringify(frame).includes('phone-reply-probe')));
   });
   /*
    * Test value (engineering-conventions §3.2)

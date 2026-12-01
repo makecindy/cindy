@@ -818,6 +818,7 @@ import {
   handleInvoke as deviceLinkHandleInvoke,
   setMirrorCacheReadGate,
 } from './device-link/ipc';
+import { createHostDeviceLinkSettingsClient, type HostDeviceLinkSettingsClient } from './device-link/hostSettingsClient.js';
 import { getMirrorCache, MirrorCachePurgeError } from './device-link/mirrorCacheStore';
 import { getOfflineInboxIntentStore } from './device-link/offlineInboxIntentStore';
 import { drainPurgeQueue, enqueuePurge } from './device-link/mirrorCachePurgeQueue';
@@ -1435,6 +1436,7 @@ let makerProviderRefreshConfigured = false;
 
 /** Resolved once: client mode is a process-lifetime decision. */
 let hostDelegationConfig: HostDelegationConfig | null | undefined;
+let hostDeviceLinkSettings: HostDeviceLinkSettingsClient | undefined;
 function hostDelegation(): HostDelegationConfig | null {
   if (hostDelegationConfig === undefined) {
     hostDelegationConfig = resolveHostDelegation({
@@ -1466,6 +1468,11 @@ function installHostClientMode(): boolean {
   // The host owns the profile's database too; a local open would be a second writer.
   setHostClientMode(true);
   const hostClient = createHostClient(delegation);
+  // Device Link belongs to the runtime owner. In client mode these Settings
+  // views and actions follow the Host rather than this window's unstarted relay.
+  hostDeviceLinkSettings = createHostDeviceLinkSettingsClient(delegation, hostClient, () => ({
+    ...getActiveDataOwnerPushStamp(), canEnterApp: authManager.getAuthState().canEnterApp,
+  }));
   const pluginConfirmations = new Map<string, { window: BrowserWindow; channel: string }>();
   const confirmationWindows = new WeakSet<BrowserWindow>();
   const cancelWindowConfirmations = (window: BrowserWindow) => {
@@ -11516,7 +11523,7 @@ app.on('ready', async () => {
   const startupPurgeDrain = drainPurgeQueue();
   setMirrorCacheReadGate(startupPurgeDrain);
   registerSettingsNavigationIpc();
-  registerDeviceLinkIpc();
+  registerDeviceLinkIpc(deviceLinkIpcDeps(), hostDeviceLinkSettings);
   registerTaskMigrationIpc((sessionId, workingDir, assertAuthority) =>
     moveSessionProjectFromHost(isSessionInTurn, sessionId, workingDir, assertAuthority),
     {

@@ -33,7 +33,7 @@ import { statWorkingDirectory, workdirProbeHostClient } from '../../desktop/src/
 import { mapMembershipToAuthUser, type User as AccountUser } from '../../desktop/src/shared/authUser.js';
 import { resolveSessionDevice, canRegisterHostDevice } from './auth/device-identity.mjs';
 import { AUTH_SESSION_KEY } from '../../desktop/src/main/authCredentialKeys.js';
-import { createHostDeviceLink } from './device-link.js';
+import { createHostDeviceLink, handleHostDeviceLinkSettings } from './device-link.js';
 import { createHostCompanionEntry } from './agent/companion-entry.js';
 import { createHostGroupEntry } from './agent/group-entry.js';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
@@ -2763,8 +2763,9 @@ const server = createHostServer({ ...serverDeps, allowedWebOrigins, secureWebCoo
     if (!telegram) throwIpcError('PRECONDITION_FAILED', 'Discord is unavailable');
     return telegram.discordControl(body);
   },
-  remoteControl: async (action: string, body: { deviceId?: string; publicKey?: unknown; label?: unknown; fingerprint?: unknown }) => {
+  remoteControl: async (action: string, body: { deviceId?: string; publicKey?: unknown; label?: unknown; fingerprint?: unknown; owner?: unknown; enabled?: unknown }) => {
     if (!deviceLink) throw new Error('Sign in and start the Host runtime first');
+    if (typeof action === 'string' && action.startsWith('desktop-')) return handleHostDeviceLinkSettings(deviceLink, action, body);
     if (action === 'status') return deviceLink.state();
     if (action === 'enable' || action === 'disable') return deviceLink.setEnabled(action === 'enable');
     if (action === 'revoke') return deviceLink.revoke(body.deviceId ?? '');

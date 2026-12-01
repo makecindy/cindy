@@ -176,6 +176,7 @@ import { createLogger } from '../logger';
 import { onQuit } from '../lifecycle';
 import { createDeviceLinkIpcDiagnostics } from './ipcDiagnostics';
 import { getAppCapabilities } from '../appCapabilities.js';
+import type { HostDeviceLinkSettingsClient } from './hostSettingsClient.js';
 
 const log = createLogger('device-link:ipc');
 
@@ -1888,7 +1889,10 @@ export async function retryUnsubscribeAfterWindowGone(
 
 // ─── 注册(Electron adapter)──────────────────────────────────────────────────
 
-export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): void {
+export function registerDeviceLinkIpc(
+  deps: DeviceLinkIpcDeps = defaultDeps(),
+  hostSettings?: HostDeviceLinkSettingsClient,
+): void {
   // 「允许我的其他设备 SSH 到这台电脑」的设置入口(ssh-access/ipc.desktop.ts)，与远程连接设置同一页。
   registerSshAccessIpc();
   const diagnosticsLog = createLogger('device-link:ipc-diagnostics');
@@ -2095,13 +2099,20 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     };
   // Keep the local keep-awake setting available without a Cindy account. The
   // setting is local-only and does not expose any remote-control capability.
-  ipcMain.handle(DEVICE_LINK_INVOKE.GET_STATE, () => handleGetState(deps));
+  ipcMain.handle(DEVICE_LINK_INVOKE.GET_STATE, (event) => {
+    const local = handleGetState(deps);
+    if (!hostSettings || !getAppCapabilities().canUseDeviceLink) return local;
+    assertTrustedAppRendererEvent(event);
+    return hostSettings.state(local.keepAwake);
+  });
   ipcMain.handle(DEVICE_LINK_INVOKE.SET_ENABLED, (e, enabled: unknown) => {
     // Account capability does not identify the local page making a grant.
     // This rejects foreign frames; it is not proof of a human click within
     // a compromised app renderer.
     assertTrustedAppRendererEvent(e);
-    return gated(handleSetEnabled)(deps, enabled);
+    if (!hostSettings) return gated(handleSetEnabled)(deps, enabled);
+    requireDeviceLinkCapability();
+    return hostSettings.setEnabled(enabled);
   });
   ipcMain.handle(DEVICE_LINK_INVOKE.SET_KEEP_AWAKE, (_e, enabled: unknown) =>
     handleSetKeepAwake(deps, enabled),
@@ -2119,10 +2130,12 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
       timeoutMs:5000, redactErrorDetails:true, expectedErrors:[{status:403},{status:404}],
     });
   });
-  ipcMain.handle(
-    DEVICE_LINK_INVOKE.LIST_DEVICES,
-    gated(() => handleListDevices(deps)),
-  );
+  ipcMain.handle(DEVICE_LINK_INVOKE.LIST_DEVICES, (event) => {
+    requireDeviceLinkCapability();
+    if (!hostSettings) return handleListDevices(deps);
+    assertTrustedAppRendererEvent(event);
+    return hostSettings.listDevices();
+  });
   ipcMain.handle(DEVICE_LINK_INVOKE.GET_PEER_LINKS, (e) => {
     // 新增的特权只读(本账号设备的链路拓扑):先拒外来 frame,再看账号能力。
     assertTrustedAppRendererEvent(e);
