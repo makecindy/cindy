@@ -104,8 +104,8 @@ export function sshExistingProjects(
   for (const s of sessions) {
     if (s.remoteHostId !== hostId) continue;
     if (s.workspaceKind !== 'project') continue;
-    const dir = s.workingDir?.trim();
-    if (!dir || seen.has(dir)) continue;
+    const dir = s.workingDir;
+    if (!dir?.trim() || seen.has(dir)) continue;
     seen.add(dir);
     dirs.push(dir);
   }

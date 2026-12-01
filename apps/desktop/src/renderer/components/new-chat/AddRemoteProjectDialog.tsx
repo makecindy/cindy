@@ -570,6 +570,8 @@ export function AddRemoteProjectDialog({
                     ) : (
                       existingProjects.map((project) => {
                         const selected = path === project.path;
+                        // Quote names with edge whitespace so distinct SSH directories are distinguishable.
+                        const quoteName = selectedTarget?.kind === 'ssh' && project.name.trim() !== project.name;
                         return (
                           <button
                             key={project.path}
@@ -590,7 +592,9 @@ export function AddRemoteProjectDialog({
                           >
                             <Folder size={14} className="shrink-0" style={{ color: 'var(--text-tertiary)' }} />
                             <span className="flex min-w-0 flex-col">
-                              <span className="truncate">{project.name}</span>
+                              <span className="truncate" style={quoteName ? { whiteSpace: 'pre' } : undefined}>
+                                {quoteName ? JSON.stringify(project.name) : project.name}
+                              </span>
                               <span
                                 className="truncate text-11"
                                 style={{

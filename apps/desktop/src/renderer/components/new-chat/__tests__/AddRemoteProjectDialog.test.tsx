@@ -5,7 +5,7 @@ import type { BrowseListResult } from '../remoteBrowseAdapters';
 
 const mocks = vi.hoisted(() => ({
   devices: [] as Array<{ deviceId: string; name: string }>,
-  sessions: [],
+  sessions: [] as Array<{ remoteHostId: string | null; workspaceKind: 'project' | 'dialogue'; workingDir: string | null }>,
   t: (key: string) => key,
   listDir: vi.fn(async (): Promise<BrowseListResult> => ({ resolvedPath: '~', parent: null, entries: [] })),
   statPath: vi.fn(),
@@ -27,8 +27,10 @@ import { AddRemoteProjectDialog } from '../AddRemoteProjectDialog';
 afterEach(() => {
   cleanup();
   mocks.devices = [];
+  mocks.sessions = [];
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+  mocks.statPath.mockReset();
 });
 
 function stubReadySshHost() {
@@ -84,6 +86,44 @@ describe('remote project mode selection', () => {
       path: '/home/test',
     });
   });
+});
+
+// Unit: the existing-project picker must distinguish and submit exact SSH paths.
+// PR #12334 covered browse rows, but not two existing sessions differing only in a trailing space.
+it.each([
+  { path: '/srv/project', action: 'select and add' },
+  { path: '/srv/project ', action: 'select and add' },
+  { path: '/srv/project ', action: 'double-click' },
+])('adds existing SSH project $path via $action without changing its path', async ({ path, action }) => {
+  stubReadySshHost();
+  mocks.sessions = [
+    { remoteHostId: 'audit', workspaceKind: 'project', workingDir: '/srv/project' },
+    { remoteHostId: 'audit', workspaceKind: 'project', workingDir: '/srv/project ' },
+    { remoteHostId: 'audit', workspaceKind: 'project', workingDir: '/srv/project ' },
+    { remoteHostId: 'other', workspaceKind: 'project', workingDir: '/srv/other' },
+    { remoteHostId: 'audit', workspaceKind: 'project', workingDir: '   ' },
+  ];
+  mocks.statPath.mockImplementationOnce(async (input: string) => ({ kind: 'dir', resolvedPath: input }));
+  const onProjectAdded = vi.fn();
+  render(<AddRemoteProjectDialog open onOpenChange={vi.fn()} onProjectAdded={onProjectAdded} />);
+
+  await waitFor(() => expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('ssh:audit'));
+  const rows = Array.from(document.querySelectorAll<HTMLButtonElement>('button[title]'));
+  const ordinary = rows.find((row) => row.getAttribute('title') === '/srv/project');
+  const trailingSpace = rows.find((row) => row.getAttribute('title') === '/srv/project ');
+  expect(rows).toHaveLength(2);
+  expect(ordinary?.querySelector('span span')?.textContent).toBe('project');
+  expect(trailingSpace?.querySelector('span span')?.textContent).toBe('"project "');
+  const selected = path.endsWith(' ') ? trailingSpace : ordinary;
+  if (!selected) throw new Error(`Existing project ${JSON.stringify(path)} was not listed`);
+  if (action === 'double-click') {
+    fireEvent.doubleClick(selected);
+  } else {
+    fireEvent.click(selected);
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.addRemoteProject.add' }));
+  }
+  await waitFor(() => expect(onProjectAdded).toHaveBeenCalledWith({ kind: 'ssh', hostId: 'audit', path }));
+  expect(mocks.statPath).toHaveBeenCalledWith(path);
 });
 
 it.each([
