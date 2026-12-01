@@ -338,7 +338,7 @@ function GeneratedFileChip({
                 artifact ? 'w-full max-w-[420px]' : 'min-w-0 flex-1 basis-[220px]',
               ]
             : cn(
-                'inline-flex h-7 max-w-[280px] items-center gap-1.5 rounded-full bg-[var(--msg-md-inline-code-bg)] px-2.5 py-1.5 text-13 font-medium text-[var(--msg-assistant-text)]',
+                'inline-flex h-7 min-w-0 max-w-[280px] items-center gap-1.5 rounded-full bg-[var(--msg-md-inline-code-bg)] px-2.5 py-1.5 text-13 font-medium text-[var(--msg-assistant-text)]',
                 pending ? undefined : 'hover:bg-[var(--cmd-palette-item-hover)]',
               ),
         )}
@@ -435,7 +435,7 @@ function GeneratedFileChip({
           variant="secondary"
           tone="quiet"
           size="sm"
-          className="w-7 px-0"
+          className="w-7 shrink-0 px-0"
           disabled={pending}
           aria-label={`${t(remoteOrigin ? 'chat.remoteFile.downloadToLocal' : 'chat.markdownRenderer.revealFile')}: ${file.name}`}
           onClick={ctxMenu.reveal}
