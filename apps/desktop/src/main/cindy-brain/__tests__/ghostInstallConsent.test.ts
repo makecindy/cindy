@@ -348,6 +348,8 @@ it('asks once whether a pure optimisation plugin applies to every task, and reco
     permissions: expect.arrayContaining([expect.objectContaining({ key: 'runtime-default-on' })]) });
   expect(confirmedRuntimeDefaultOn(fresh, null, next)).toBe(true);
   expect(confirmedRuntimeDefaultOn({ mode: 'unprompted' }, null, next)).toBe(false);
+  // 发行方不代批：服务端默认安装同样拿不到对「读取、改写本机每个任务请求」的知情同意。
+  expect(confirmedRuntimeDefaultOn({ mode: 'exempt', reason: 'server-default-install' }, null, next)).toBe(false);
   // Installed by a Host that did not know `defaultOn`: the next update asks, it never takes effect silently.
   const preDeclared = installed(next);
   prompt.mockClear();

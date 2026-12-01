@@ -127,8 +127,9 @@ export function confirmedHarnesses(
 }
 
 /**
- * 默认生效的同意与执行引擎同口径:服务端默认安装(exempt)视为已同意;未确认/无需确认时为 false;
- * 已同意的由更新延续。
+ * 默认生效的同意。这一项与执行引擎不同口径：它让插件读取、改写本机**所有**任务的模型请求，
+ * 只能由用户本人在安装／更新确认里同意，服务端默认安装与随包种子不代批（其余控制节点仍按
+ * 发行方声明视为已批准）。未确认时为 false，已同意的由更新延续。
  */
 export function confirmedRuntimeDefaultOn(
   decision: GhostInstallConsentDecision,
@@ -136,7 +137,6 @@ export function confirmedRuntimeDefaultOn(
   next: GhostManifest,
 ): boolean {
   if (next.subscribe?.defaultOn !== true) return false;
-  if (decision.mode === 'exempt') return true;
   if (decision.mode !== 'confirmed') return false;
   const facts = evaluateGhostInstallConsent(installed, next);
   const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;

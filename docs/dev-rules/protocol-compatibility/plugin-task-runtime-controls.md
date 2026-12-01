@@ -66,6 +66,6 @@ allow-on-failure。一个 App 轮的插件总等待不包含记忆，每次额�
 
 运行时在任务没有为某优化节点选插件时回落：已安装、已启用、整包安装批准有效、`manifest.subscribe.defaultOn` 为真且该次安装确认同意过（回执字段 `approvedRuntimeDefaultOn`）的插件按 `runtimePlugins`（见下）进入调用集合，排在任务显式选择的插件之后；同一插件不重复（任务已选同一插件时不追加）。默认生效的插件固定按 `skip-optimization` 运行，忽略任务设置里的 `onFailure`，因此不可能阻塞或改坏请求。`will-model-request` 的 `select` 阶段不回落（它选模型，属于提供者）。
 
-同意与回执：安装／更新确认的权限清单单列一项 `runtime-default-on`；同意后写入回执 `approvedRuntimeDefaultOn`，后续无提示更新沿用。Host 认识该字段之前写下的声明按新增权限复核：已装记录没有 `approvedRuntimeDefaultOn` 时，更新差异把 `defaultOn` 当新增项。服务端默认安装与随包种子按已批准处理。停用、卸载或安装批准失效即退出回落集合。
+同意与回执：安装／更新确认的权限清单单列一项 `runtime-default-on`；同意后写入回执 `approvedRuntimeDefaultOn`，后续无提示更新沿用。Host 认识该字段之前写下的声明按新增权限复核：已装记录没有 `approvedRuntimeDefaultOn` 时，更新差异把 `defaultOn` 当新增项。**这一项只能由用户本人在确认里同意**：服务端默认安装与随包种子不代批（其余控制节点与执行引擎仍按发行方声明视为已批准），因为它们拿不到用户对「读取、改写本机每个任务请求」的知情同意。停用、卸载或安装批准失效即退出回落集合。
 
 存量插件影响：无。现有已装插件的 manifest 都不含 `defaultOn`，读取路径与派发结果不变；字段缺省时行为与此前逐位相同。无新远程帧、relay、服务端接口或迁移要求。

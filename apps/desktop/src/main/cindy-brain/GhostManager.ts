@@ -5438,7 +5438,8 @@ export class GhostManager {
         approvedCindyModelActions: current.state === 'approved' ? current.receipt.approvedCindyModelActions : undefined,
         // 随包种子与控制节点同口径：Cindy 自己发布，声明的执行引擎随版本视为已批准。
         approvedHarnesses: declaredGhostHarnesses(approvedManifest).map((harness) => harness.id),
-        approvedRuntimeDefaultOn: approvedManifest.subscribe?.defaultOn === true,
+        // 「对本机所有任务默认生效」不由发行方代批：它让插件读取、改写每个任务的模型请求，
+        // 必须由用户本人在安装／更新确认里同意。随包种子只带声明，不带同意。
         approvedFileOpenerExtensions: approvedManifest.fileOpener?.extensions,
         ...(current.state === 'approved' && current.receipt.observeCapabilityApproved === true &&
           approvedManifest.agent?.observe === true ? { observeCapabilityApproved: true as const } : {}),
