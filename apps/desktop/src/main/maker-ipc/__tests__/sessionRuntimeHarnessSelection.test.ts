@@ -9,6 +9,7 @@ import {
   pendingHarnessRuntimeMutation,
   setSessionRuntimeHarness,
   userStagedSelectionProjection,
+  workerModelGroupRouteAxes,
   type HarnessRuntimeSelectionDeps,
 } from '../sessionRuntimeHarnessSelection';
 import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../sessionControlRuntimeWriter';
@@ -222,6 +223,38 @@ describe('runtime harness selection', () => {
     });
     expect(h.close).not.toHaveBeenCalled();
     expect(h.persist).not.toHaveBeenCalled();
+  });
+
+  // PR #14279 regression, unit: an explicit Worker model group returning to the live
+  // axes must replace a complete next-send choice; ordinary partial revisions retain it.
+  it.each([
+    { targetAgentKind: 'pi', targetAgentDeviceId: null },
+    { targetAgentKind: 'claude-code', targetAgentDeviceId: 'other-computer' },
+  ] as const)('keeps model-group admission on the resolved live axes with $targetAgentKind on $targetAgentDeviceId pending', async (staged) => {
+    const h = setup();
+    await h.pending.set('s1', { ...staged, model: 'staged', providerId: 'staged-provider' });
+    h.switchDeps.selectSameAgentModel = async (id, intent) => {
+      await h.pending.set(id, intent);
+      h.bump();
+      return { deferred: true };
+    };
+    const target = { agentKind: h.effective.agentKind, agentDeviceId: null };
+    expect(workerModelGroupRouteAxes(target, h.effective, false)).toEqual({});
+    const result = await setSessionRuntimeHarness(h.deps, {
+      targetSessionId: 's1', expectedGeneration: 4,
+      patch: {
+        ...workerModelGroupRouteAxes(target, h.effective, Boolean(h.pending.get('s1'))),
+        model: h.effective.model, providerId: 'group-provider',
+      },
+    });
+    expect(h.deps.resolve).toHaveBeenCalledWith(
+      expect.objectContaining({ ...target, providerId: 'group-provider' }),
+      { effort: false, fast: false },
+    );
+    expect(result).toMatchObject({ ok: true, pendingMutation: { profile: {
+      agentKind: target.agentKind, providerId: 'group-provider',
+    } } });
+    expect(h.pending.get('s1')).not.toMatchObject(staged);
   });
 
   // PR #11071: axes-only Agent revisions lost picker provenance. Existing tests only

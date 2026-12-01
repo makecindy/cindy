@@ -1364,6 +1364,7 @@ import {
 import {
   pendingHarnessRuntimeMutation,
   userStagedSelectionProjection,
+  workerModelGroupRouteAxes,
 } from './sessionRuntimeHarnessSelection.js';
 import {
   COMPANION_SESSION_IDS_LIMIT,
@@ -20106,12 +20107,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           return await withSendToSessionLock(found.sessionId, async () => {
             await assertCurrent();
             assertGenerationCurrent();
-            const currentProfiles = await readSessionRuntimeProfiles(found.sessionId);
-            const currentEffective = currentProfiles?.effective;
-            const sameHarness = currentEffective ? currentEffective.agentKind === resolvedHarness : false;
-            const sameDevice = currentEffective
-              ? (currentEffective.agentDeviceId ?? null) === resolvedDeviceId
-              : false;
             const boundAccountId = !resolvedDeviceId && resolved.route.accountId
               ? readSessionBoundSubscriptionAccount(found.sessionId, resolved.route.providerId)
               : undefined;
@@ -20204,14 +20199,19 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 modelGroup: requestedModelGroup,
               } as const;
             }
+            await agentSwitchPending.restore?.(found.sessionId);
+            const currentProfiles = await readSessionRuntimeProfiles(found.sessionId);
             const result = await sessionControlService.setSessionRuntime({
               targetSessionId: found.sessionId,
               expectedGeneration: generation,
               beforeMutation: assertCurrent,
               preserveModelGroupBinding: true,
               patch: {
-                ...(sameHarness ? {} : { harness: resolvedHarness }),
-                ...(sameDevice ? {} : { agentDeviceId: resolvedDeviceId }),
+                ...workerModelGroupRouteAxes(
+                  { agentKind: resolvedHarness, agentDeviceId: resolvedDeviceId },
+                  currentProfiles?.effective,
+                  Boolean(agentSwitchPending.get(found.sessionId)),
+                ),
                 model: resolved.route.model,
                 providerId: resolved.route.providerId,
                 ...(patch.effort !== undefined
