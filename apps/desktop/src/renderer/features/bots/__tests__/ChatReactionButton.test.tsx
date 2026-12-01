@@ -86,6 +86,35 @@ it('puts the latest addition first and keeps that order through timeline echoes'
   expect(mocks.react).toHaveBeenCalledTimes(4);
 });
 
+// Tier: component. A quick pick must follow the user's taps across messages, even if replies arrive backwards.
+it('orders six quick reactions by successful additions across messages for the current account', async () => {
+  setDataOwnerGeneration('quick-reaction-owner');
+  try {
+    render(<>{actions([])}{actions([], { groupId: 'other-room' })}</>);
+    const triggers = screen.getAllByRole('button', { name: 'addReaction' });
+    const select = (index: number, emoji: string) => {
+      fireEvent.click(triggers[index]!);
+      fireEvent.click(screen.getByRole('button', { name: emoji }));
+    };
+    let finishFirst!: (result: { ok: true }) => void;
+    mocks.react.mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }));
+    select(0, '🎉');
+    select(1, '👀');
+    await act(async () => finishFirst({ ok: true }));
+    mocks.react.mockResolvedValueOnce({ ok: false });
+    select(0, '🙏');
+    await act(async () => {});
+    fireEvent.click(triggers[1]!);
+    const order = () => Array.from(screen.getByRole('dialog').querySelectorAll('button[aria-pressed]'),
+      button => button.getAttribute('aria-label'));
+    await waitFor(() => expect(order()).toEqual(['👀', '🎉', '👍', '❤️', '😂', '🙏']));
+    act(() => setDataOwnerGeneration('another-quick-reaction-owner'));
+    expect(order()).toEqual(['👍', '❤️', '😂', '🎉', '👀', '🙏']);
+  } finally {
+    act(() => setDataOwnerGeneration(null));
+  }
+});
+
 describe('reaction avatars', () => {
   it('shows a few reactors as avatars without hovering, matched to members by actor ID', async () => {
     mocks.reactors.mockResolvedValue({ ok: true, reactors: [

@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import type { BotGroupMessageView } from '../../../shared/botGroupChat';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { createRecentGroupReactions } from '@cindy/maker-shared/recent-group-reactions';
+
+export const recentGroupReactions = createRecentGroupReactions({
+  getItem: key => window.localStorage.getItem(key),
+  setItem: (key, value) => window.localStorage.setItem(key, value),
+});
 
 type Reactions = NonNullable<BotGroupMessageView['reactions']>;
 const empty: Reactions = [];
@@ -36,7 +42,7 @@ export class ChatReactionReads {
 
 type ReactionView = (emoji: string, desired: boolean, accepted?: boolean) => void;
 type MessageWrites = {
-  pending: Map<string, { desired: boolean; sent: boolean }>;
+  pending: Map<string, { desired: boolean; sent: boolean; added?: () => void }>;
   views: Set<ReactionView>;
 };
 const messageWrites = new Map<string, MessageWrites>();
@@ -122,7 +128,8 @@ export function useChatReactions(groupId: string | undefined, message: BotGroupM
     if (!writes) return;
     const pending = writes.pending.get(emoji);
     const mine = pending?.desired ?? edits.get(emoji)?.desired ?? server.some(r => r.emoji === emoji && r.me);
-    const write = pending ?? { desired: !mine, sent: !mine };
+    const write = pending ?? { desired: !mine, sent: !mine, added: undefined };
+    write.added = mine ? undefined : recentGroupReactions.addition(owner.dataOwnerId, emoji);
     write.desired = !mine;
     writes.pending.set(emoji, write);
     setGesture(mine ? null : { emoji, from, scope: edits });
@@ -143,6 +150,7 @@ export function useChatReactions(groupId: string | undefined, message: BotGroupM
     writes.pending.delete(emoji);
     if (!writes.views.size && !writes.pending.size) messageWrites.delete(scope);
     if (isDataOwnerGenerationCurrent(owner)) {
+      if (accepted && write.sent) void write.added?.();
       for (const view of writes.views) view(emoji, write.sent, accepted);
     }
   }

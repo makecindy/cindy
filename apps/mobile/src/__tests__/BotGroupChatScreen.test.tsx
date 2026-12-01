@@ -79,6 +79,7 @@ const h = vi.hoisted(() => ({
 }));
 
 // Keep production message components; adapt native surfaces for jsdom.
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { resetOptimisticReactionsForTest } from '@/chat/optimisticReactions';
 vi.mock('react-native-webview', () => ({ WebView: () => null }));
 vi.mock('@/session/ConversationShareSvg', () => ({ ConversationShareSvg: ({ ref, messages }: any) => {
@@ -3836,6 +3837,8 @@ describe('mobile group threads', () => {
 
   it('supports optimistic emoji reactions, tab retention, abortable reactor loads, read-only inspection, and select-text sheet', async () => {
     resetOptimisticReactionsForTest();
+    setMobileAuthOwner('quick-picker-owner');
+    onTestFinished(() => setMobileAuthOwner(null));
     h.chat.server = true;
     const react = vi.fn(async () => {});
     const reactorSignals: Array<{ emoji: string; signal?: AbortSignal }> = [];
@@ -3906,6 +3909,10 @@ describe('mobile group threads', () => {
 
     // Long-press "Select text" opens the native selectable text sheet.
     await openTopicMenu(rootId);
+    const quickBar = byId('botGroup.messageMenu.quickReactions')!;
+    const shortcuts = [...quickBar.querySelectorAll('[data-testid^="botGroup.messageMenu.react."]')]
+      .map(button => button.getAttribute('data-testid')!.split('.').pop()).filter(id => id !== 'more');
+    expect(shortcuts).toEqual(['🚀', '👍', '❤️', '😂', '🎉', '👀']);
     await click(`botGroup.thread.context.${rootId}.action.selectText`);
     expect(byId('botGroup.selectText.sheet')?.textContent).toContain('Select part of this message');
     await click('botGroup.selectText.sheet.close');

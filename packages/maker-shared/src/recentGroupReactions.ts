@@ -1,0 +1,66 @@
+import { CHAT_REACTION_EMOJIS } from './optimisticReactions';
+
+const limit = 6;
+const defaults = CHAT_REACTION_EMOJIS.slice(0, limit);
+interface ReactionUse { emoji: string; usedAt: number }
+interface Storage {
+  getItem(key: string): string | null | Promise<string | null>;
+  setItem(key: string, value: string): void | Promise<void>;
+}
+
+function decode(raw: string | null): ReactionUse[] {
+  if (!raw) return [];
+  try {
+    const items: unknown = JSON.parse(raw);
+    return Array.isArray(items) ? items.slice(0, limit).filter(item =>
+      typeof item?.emoji === 'string' && item.emoji && Number.isFinite(item.usedAt)) : [];
+  } catch { return []; }
+}
+
+/** Both pickers use tap order even when the server acknowledges additions out of order. */
+export function createRecentGroupReactions(storage: Storage) {
+  const history = new Map<string, ReactionUse[]>();
+  const choices = new Map<string, string[]>();
+  const listeners = new Set<() => void>();
+  let pending = Promise.resolve();
+  let lastTap = 0;
+
+  function update(owner: string | null, use?: ReactionUse) {
+    if (!owner) return;
+    const key = 'cindy.group-reactions.recent.v1.' + encodeURIComponent(owner);
+    // Serialize read/merge/write on mobile, including a picker opening during a write.
+    pending = pending.then(async () => {
+      let saved: ReactionUse[] = [];
+      let readable = true;
+      try { saved = decode(await storage.getItem(key)); } catch { readable = false; }
+      const merged = [...(history.get(owner) ?? []), ...saved];
+      if (use) merged.push(use);
+      merged.sort((a, b) => b.usedAt - a.usedAt);
+      const recent = merged.filter((item, i) => merged.findIndex(other => other.emoji === item.emoji) === i).slice(0, limit);
+      history.set(owner, recent);
+      const next = [...new Set([...recent.map(item => item.emoji), ...defaults])].slice(0, limit);
+      const previous = choices.get(owner) ?? defaults;
+      if (next.some((emoji, i) => emoji !== previous[i])) {
+        choices.set(owner, next);
+        for (const listener of listeners) listener();
+      }
+      if (use && readable) await storage.setItem(key, JSON.stringify(recent));
+    }).catch(() => { /* Keep this session's choices if storage is unavailable. */ });
+    return pending;
+  }
+
+  return {
+    choices: (owner: string | null): readonly string[] => (owner && choices.get(owner)) || defaults,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    load: (owner: string | null) => update(owner),
+    // Capture order at selection time. Only the successful final add calls the returned function.
+    addition(owner: string | null, emoji: string) {
+      lastTap = Math.max(Date.now(), lastTap + 1);
+      const usedAt = lastTap;
+      return () => update(owner, { emoji, usedAt });
+    },
+  };
+}
