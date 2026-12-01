@@ -771,6 +771,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     if (decoded !== push.payload) push = { ...push, payload: decoded };
     this.messageReuse.receive(src, push.channel, decoded);
     this.historyViewDelta.receive(src, push.channel, decoded);
+    this.listingReadCoalescer.onSourcePush(src, push.channel);
     const peer = this.peers.get(src);
     if (peer) peer.receivedAt = performance.now();
     return this.emit({ v: PROTOCOL_VERSION, kind: 'push', src, dst: this.options.selfDeviceId() ?? undefined, payload: push } as Envelope);
