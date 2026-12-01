@@ -55,6 +55,7 @@ import type { SubscriptionAccountView, SubscriptionPoolView } from '../../../../
 import { accountResetSoon, shareAccountLeftPercent } from '../providerAccountPools';
 import {
   buildRelationGraph,
+  relatedGraph,
   routeBalanceKey,
   useSelectionBalance,
   type CandidateNames,
@@ -499,4 +500,190 @@ it('draws shared plugin engine accounts, scoped quota, and standalone shared plu
   expect(standaloneSingle.left).toBe(64);
   standaloneSingle.open?.();
   expect(opened).toEqual([{ providerId: pluginProviderId, agentDeviceId: shareSingleId }]);
+});
+
+// 2026-12-02 用户反馈（dash）：关系图里悬停引用「Fable 5.2 · Anthropic」的自定义路由时，把不支持 Fable 的 Antigravity
+// 和它的账号也连带高亮，且引用格第二行误写整条合并供应商的 4 个来源。
+// 覆盖缺口：buildRelationGraph 与 relatedGraph 此前未给合并模型引用边带支持成员/账号范围，也未按该模型展开的候选计来源数。
+// 最小失败输入：合并供应商 Anthropic 有本机 2 账号 + Mac mini + Antigravity(只借 Opus)，自定义路由 A 引用 Fable(3 来源)、
+// 自定义路由 B 引用 Opus(4 来源)。失效后果：悬停 A/Fable 误亮 Antigravity；悬停 Antigravity 误亮 A/Fable。
+it('scopes merged model reference edges, source counts, and hover highlights strictly to members supporting that model', () => {
+  const agyProviderId = 'acp-plugin:antigravity:agy';
+  const anthropicA = account('sub1', 20, 72 * HOUR, {
+    identity: 'sub1@huang.co',
+    usage: {
+      claude: {
+        fiveHour: { utilization: 10, resetsAt: nowSec() + HOUR },
+        sevenDay: { utilization: 20, resetsAt: nowSec() + 72 * HOUR },
+        scoped: [{ modelId: null, modelDisplayName: 'Fable', utilization: 100, resetsAt: nowSec() + 48 * HOUR }],
+      },
+    },
+  });
+  const anthropicB = account('sub3', 30, 72 * HOUR, {
+    identity: 'sub3@huang.co',
+    usage: {
+      claude: {
+        fiveHour: { utilization: 15, resetsAt: nowSec() + HOUR },
+        sevenDay: { utilization: 30, resetsAt: nowSec() + 72 * HOUR },
+        scoped: [{ modelId: null, modelDisplayName: 'Fable', utilization: 100, resetsAt: nowSec() + 48 * HOUR }],
+      },
+    },
+  });
+  const agyAccount = {
+    id: 'agy-1', identity: 'sub1@huang.co', paused: false, limit: 4, weight: 1, directory: 'agy', status: 'ready', running: 0,
+    usage: {
+      plugin: {
+        windows: [
+          { label: 'Claude', remainingPercent: 62, resetsAt: Date.now() + 4 * HOUR * 1000, models: ['claude-opus-5-5'] },
+          { label: 'Gemini', remainingPercent: 40, resetsAt: Date.now() + 4 * HOUR * 1000, models: ['gemini-3-pro'] },
+        ],
+      },
+    },
+  } as unknown as SubscriptionAccountView;
+  const agyAccount2 = {
+    ...agyAccount,
+    id: 'agy-2',
+    identity: 'sub2@huang.co',
+  } as unknown as SubscriptionAccountView;
+
+  const sourceRoute: ModelGroupSourceRoute = {
+    id: 'auto:anthropic',
+    name: 'Anthropic',
+    strategy: 'expiring',
+    auto: true,
+    sources: [
+      { providerId: 'anthropic', accountId: 'sub1' },
+      { providerId: 'anthropic', accountId: 'sub3' },
+      { providerId: 'anthropic', agentDeviceId: 'mini' },
+      { providerId: agyProviderId, sameModelsOnly: true },
+    ],
+  };
+  const fableChild: ModelGroupRoute = {
+    id: 'src:fable',
+    name: 'Fable 5.2',
+    strategy: 'expiring',
+    parent: { id: 'auto:anthropic', name: 'Anthropic', model: 'claude-fable-5-2' },
+    candidates: [
+      { agentKind: 'cc', providerId: 'anthropic', accountId: 'sub1', model: 'claude-fable-5-2' },
+      { agentKind: 'cc', providerId: 'anthropic', accountId: 'sub3', model: 'claude-fable-5-2' },
+      { agentKind: 'cc', providerId: 'anthropic', agentDeviceId: 'mini', model: 'claude-fable-5-2' },
+    ],
+  };
+  const opusChild: ModelGroupRoute = {
+    id: 'src:opus',
+    name: 'Opus 5.5',
+    strategy: 'expiring',
+    parent: { id: 'auto:anthropic', name: 'Anthropic', model: 'claude-opus-5-5' },
+    candidates: [
+      { agentKind: 'cc', providerId: 'anthropic', accountId: 'sub1', model: 'claude-opus-5-5' },
+      { agentKind: 'cc', providerId: 'anthropic', accountId: 'sub3', model: 'claude-opus-5-5' },
+      { agentKind: 'cc', providerId: 'anthropic', agentDeviceId: 'mini', model: 'claude-opus-5-5' },
+      { agentKind: 'acp', providerId: agyProviderId, model: 'claude-opus-5-5' },
+    ],
+  };
+  const topAesthetic: ModelGroupRoute = {
+    id: 'top',
+    name: '顶级审美',
+    strategy: 'order',
+    candidates: [
+      { agentKind: 'cc', providerId: 'anthropic', accountId: 'sub1', model: 'claude-fable-5-2', merged: { id: 'auto:anthropic', model: 'claude-fable-5-2' } },
+    ],
+  };
+  const dailyWork: ModelGroupRoute = {
+    id: 'work',
+    name: '工作主力',
+    strategy: 'order',
+    candidates: [
+      { agentKind: 'cc', providerId: 'anthropic', accountId: 'sub1', model: 'claude-opus-5-5', merged: { id: 'auto:anthropic', model: 'claude-opus-5-5' } },
+    ],
+  };
+  const namesOf = ((candidate: { model: string; providerId: string; agentDeviceId?: string }) => ({
+    modelName: candidate.model === 'claude-fable-5-2' ? 'Fable 5.2' : 'Opus 5.5',
+    sourceName: candidate.providerId === agyProviderId ? 'Antigravity' : 'Anthropic',
+    sourceLabel: candidate.providerId === agyProviderId ? 'Antigravity' : 'Anthropic',
+    ...(candidate.agentDeviceId ? { location: 'Mac mini' } : {}),
+    known: true,
+    connected: true,
+  })) as unknown as CandidateNames;
+
+  const graph = buildRelationGraph({
+    userRoutes: [topAesthetic, dailyWork],
+    providerRoutes: [{ route: sourceRoute, children: [fableChild, opusChild] }],
+    standalone: [],
+    pools: new Map<string, SubscriptionPoolView>([
+      ['anthropic', { providerId: 'anthropic', configured: true, strategy: 'expiring', accounts: [anthropicA, anthropicB] } as unknown as SubscriptionPoolView],
+      [agyProviderId, { providerId: agyProviderId, configured: true, strategy: 'expiring', accounts: [agyAccount, agyAccount2] } as unknown as SubscriptionPoolView],
+    ]),
+    remotePools: new Map<string, SubscriptionPoolView>([
+      ['mini\u0000anthropic', { providerId: 'anthropic', configured: true, strategy: 'expiring', accounts: [account('sub2', 20, 72 * HOUR, { identity: 'sub2@huang.co' })] } as unknown as SubscriptionPoolView],
+    ]),
+    shareQuota: new Map(),
+    providerGroups: {},
+    providerName: (id) => (id === agyProviderId ? 'Antigravity' : 'Anthropic'),
+    providerIcon: () => null,
+    payAsYouGo: () => false,
+    decisions: [],
+    liveQuota: new Map(),
+    liveNames: new Map(),
+    onOpenRoute: () => {},
+    providerOpener: null,
+    namesOf,
+    t,
+    locale: 'en',
+  });
+
+  const modelSources = graph.groups.find((group) => group.key === 'model')!.sources;
+  const providerSources = graph.groups.find((group) => group.key === 'provider')!.sources;
+  const fableRef = modelSources.find((node) => node.name === 'Fable 5.2 · Anthropic')!;
+  const opusRef = modelSources.find((node) => node.name === 'Opus 5.5 · Anthropic')!;
+  const agyMember = providerSources.find((node) => node.name === 'Antigravity')!;
+  const localAnthropicMember = providerSources.find((node) => node.name === 'Anthropic' && !node.detail)!;
+  const miniAnthropicMember = providerSources.find((node) => node.name === 'Anthropic' && node.detail === 'Mac mini')!;
+  const agyAccountIds = graph.accounts.filter((acc) => acc.id.startsWith(`account:${agyProviderId}\u0000`)).map((acc) => acc.id);
+  const anthropicAccountIds = graph.accounts.filter((acc) => acc.id.startsWith('account:anthropic\u0000') || acc.id.startsWith('account:mini\u0000anthropic\u0000')).map((acc) => acc.id);
+
+  // 1) 来源数按该模型展开的启用来源计：Fable 为 3，Opus 为 4。
+  expect(fableRef.detail).toContain('{"count":3}');
+  expect(opusRef.detail).toContain('{"count":4}');
+  // 2) 引用格带单模型 scopedLeft：Opus 引用对本机 Anthropic 账号给出 Opus 剩余(80/70)，而非全账号最紧(Fable=0)。
+  expect(opusRef.scopedLeft?.['account:anthropic\u0000sub1']).toBe(80);
+  expect(opusRef.scopedLeft?.['account:anthropic\u0000sub3']).toBe(70);
+  expect(opusRef.scopedLeft?.[`account:${agyProviderId}\u0000agy-1`]).toBe(62);
+  expect(fableRef.scopedLeft?.['account:anthropic\u0000sub1']).toBe(0);
+  expect(fableRef.scopedLeft?.[`account:${agyProviderId}\u0000agy-1`]).toBeUndefined();
+
+  // 3) 悬停「顶级审美」或「Fable 5.2 · Anthropic」：高亮本机 Anthropic、Mac mini 与它们的账号，绝不高亮 Antigravity 及其账号。
+  for (const hoveredId of [routeBalanceKey('top'), fableRef.id]) {
+    const rel = relatedGraph(hoveredId, graph.edges);
+    expect(rel.nodes.has('route:auto:anthropic')).toBe(true);
+    expect(rel.nodes.has(localAnthropicMember.id)).toBe(true);
+    expect(rel.nodes.has(miniAnthropicMember.id)).toBe(true);
+    for (const accId of anthropicAccountIds) expect(rel.nodes.has(accId)).toBe(true);
+    expect(rel.nodes.has(agyMember.id)).toBe(false);
+    expect(rel.edges.has(`route:auto:anthropic>${agyMember.id}`)).toBe(false);
+    for (const accId of agyAccountIds) expect(rel.nodes.has(accId)).toBe(false);
+  }
+
+  // 4) 悬停「Opus 5.5 · Anthropic」：支持 Opus 的 Antigravity 与其账号正常高亮。
+  const opusRel = relatedGraph(opusRef.id, graph.edges);
+  expect(opusRel.nodes.has(agyMember.id)).toBe(true);
+  expect(opusRel.edges.has(`route:auto:anthropic>${agyMember.id}`)).toBe(true);
+  for (const accId of agyAccountIds) expect(opusRel.nodes.has(accId)).toBe(true);
+
+  // 5) 反向悬停 Antigravity 成员或其账号：只回溯高亮 Opus 与「工作主力」，不误亮「Fable 5.2 · Anthropic」与「顶级审美」。
+  for (const hoveredId of [agyMember.id, agyAccountIds[0]!]) {
+    const rel = relatedGraph(hoveredId, graph.edges);
+    expect(rel.nodes.has('route:auto:anthropic')).toBe(true);
+    expect(rel.nodes.has(opusRef.id)).toBe(true);
+    expect(rel.nodes.has(routeBalanceKey('work'))).toBe(true);
+    expect(rel.nodes.has(fableRef.id)).toBe(false);
+    expect(rel.nodes.has(routeBalanceKey('top'))).toBe(false);
+    expect(rel.edges.has(`${fableRef.id}>route:auto:anthropic`)).toBe(false);
+  }
+
+  // 6) 直接悬停「Anthropic（自动）」：整条合并供应商的所有成员与两个模型引用都高亮。
+  const ownerRel = relatedGraph('route:auto:anthropic', graph.edges);
+  expect(ownerRel.nodes.has(agyMember.id)).toBe(true);
+  expect(ownerRel.nodes.has(fableRef.id)).toBe(true);
+  expect(ownerRel.nodes.has(opusRef.id)).toBe(true);
 });

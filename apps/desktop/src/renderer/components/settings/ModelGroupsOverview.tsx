@@ -23,7 +23,7 @@ import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { ProviderMark } from '@/components/new-chat/ModelSelector';
 import { QuotaHoverCard } from '@/components/status/QuotaHoverCard';
 import { QUOTA_TEXT_COLOR_CLASSES } from '@/components/status/QuotaBar';
-import { remainingQuotaLevel, tightestRemainingPercent } from '@/lib/quotaHeadline';
+import { remainingQuotaLevel } from '@/lib/quotaHeadline';
 import { Collapse } from '@/components/ui/collapse';
 import { SettingsBlock, SettingsCard, SettingsSection } from '@/components/ui/settings-rows';
 import { Tooltip } from '@/components/ui/tooltip';
@@ -34,6 +34,9 @@ import {
 import {
   buildRelationGraph,
   decisionCandidate,
+  mapEdgeKey,
+  relatedGraph,
+  scopedAccountLeft,
   useRelationGraphData,
   type CandidateNames,
   type MapEdge,
@@ -66,67 +69,9 @@ const log = createLogger('ModelGroupsOverview');
 const NO_DECISIONS: readonly ModelGroupDecision[] = [];
 const RECENT_ROWS = 10;
 
-/** 从一个节点沿连线只向前、只向后各走到头：与它同在一条路径上的节点。 */
-function relatedNodes(id: string, edges: readonly MapEdge[]): Set<string> {
-  const out = new Set([id]);
-  const walk = (start: string, forward: boolean) => {
-    const queue = [start];
-    const seen = new Set([start]);
-    while (queue.length > 0) {
-      const current = queue.shift()!;
-      for (const edge of edges) {
-        const [from, to] = forward ? [edge.from, edge.to] : [edge.to, edge.from];
-        if (from !== current || seen.has(to)) continue;
-        seen.add(to);
-        out.add(to);
-        queue.push(to);
-      }
-    }
-  };
-  walk(id, true);
-  walk(id, false);
-  return out;
-}
-
 /** 余额数字的颜色：各端共用的那条规则(剩 30% 以下黄、10% 以下红)，正常时用次要文字色。 */
 function leftTone(left: number): string {
   return QUOTA_TEXT_COLOR_CLASSES[remainingQuotaLevel(left)] ?? 'text-[var(--text-tertiary)]';
-}
-
-/**
- * 悬停一格时，它后面的账号格写哪个数(2026-11-30 用户反馈：选中 Antigravity 的 Claude 那一格，卡片里写的是 Claude 那一组的
- * 余额，右边亮起来的账号格写的却还是几组里最紧的 Gemini 那一组，对不上)：从悬停的这一格往后走，到一个账号的每条路都经过
- * 「只按某几个模型算」的格子时，账号格改写按那几个模型算的数(经过几个这样的格子取最紧的)；只要有一条路不经过这样的格子
- * (整个引擎那一格、账号自己)，仍写它平时的数。不悬停时都写平时的数。
- */
-function scopedAccountLeft(id: string, edges: readonly MapEdge[], nodes: ReadonlyMap<string, MapNode>): Map<string, number> {
-  const next = new Map<string, string[]>();
-  for (const edge of edges) next.set(edge.from, [...(next.get(edge.from) ?? []), edge.to]);
-  const reached = new Map<string, { scopes: Set<string>; whole: boolean }>();
-  const visited = new Set<string>();
-  const walk = (at: string, scope: string | null) => {
-    const key = `${at}\u0000${scope ?? ''}`;
-    if (visited.has(key)) return;
-    visited.add(key);
-    const node = nodes.get(at);
-    const within = node?.scopedLeft ? at : scope;
-    if (node?.kind === 'account') {
-      const entry = reached.get(at) ?? { scopes: new Set<string>(), whole: false };
-      if (within) entry.scopes.add(within);
-      else entry.whole = true;
-      reached.set(at, entry);
-      return;
-    }
-    for (const to of next.get(at) ?? []) walk(to, within);
-  };
-  walk(id, null);
-  const out = new Map<string, number>();
-  for (const [account, entry] of reached) {
-    if (entry.whole) continue;
-    const left = tightestRemainingPercent([...entry.scopes].map((scope) => nodes.get(scope)?.scopedLeft?.[account]));
-    if (left != null) out.set(account, left);
-  }
-  return out;
 }
 
 interface Point { l: number; r: number; y: number }
@@ -430,7 +375,7 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
   // 这张图上有没有收起的格子(别的页面、已经没有的格子留下的记录不算)。
   const anyFolded = [...foldOf.values()].some((item) => item.collapsed);
   const withAccounts = accounts.length > 0;
-  const related = useMemo(() => (hovered ? relatedNodes(hovered, edges) : null), [hovered, edges]);
+  const related = useMemo(() => (hovered ? relatedGraph(hovered, edges) : null), [hovered, edges]);
   const scoped = useMemo(() => {
     if (!hovered) return null;
     const nodes = new Map<string, MapNode>();
@@ -444,12 +389,13 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
       const b = points.get(edge.back ? edge.from : edge.to);
       if (!a || !b) return null;
       const dx = (b.l - a.r) / 2;
-      const on = !!related && related.has(edge.from) && related.has(edge.to);
+      const key = mapEdgeKey(edge);
+      const on = !!related && related.edges.has(key);
       // 接到合并的供应商那一格的线平时不画，悬停到这条路上才画(2026-12-01 用户裁决)：它和路由到来源的线走同一条空当，
       // 引用多了挤成一股，分不出哪一格接到哪。平时那一格靠第二行「合并的供应商 · N 个来源」说明去向。
       if (edge.back && !on) return null;
       return {
-        key: `${edge.from}>${edge.to}`,
+        key,
         d: `M${a.r} ${a.y} C${a.r + dx} ${a.y}, ${b.l - dx} ${b.y}, ${b.l} ${b.y}`,
         on,
         off: edge.off,
@@ -463,7 +409,7 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
     const touching = edges.filter((edge) => edge.from === node.id || edge.to === node.id);
     paths.push({
       key: `${node.id}:through`, d: `M${at.l} ${at.y} L${at.r} ${at.y}`,
-      on: !!related && related.has(node.id), off: touching.every((edge) => edge.from !== node.id || edge.off),
+      on: !!related && related.nodes.has(node.id), off: touching.every((edge) => edge.from !== node.id || edge.off),
     });
   }
   paths
@@ -482,7 +428,7 @@ function RelationMap({ userRoutes, providerRoutes, standalone, pools, remotePool
             key={node.id}
             node={node}
             left={scoped?.get(node.id) ?? node.left}
-            active={!!related?.has(node.id)}
+            active={!!related?.nodes.has(node.id)}
             enterDelayMs={columnIndex * 70 + rowIndex * 25}
             nowMs={nowMs}
             onHover={setHovered}

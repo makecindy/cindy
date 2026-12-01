@@ -43,13 +43,32 @@ export default {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     if (ui.case === 'merged-source-busy') {
       await page.locator('[data-model-group-node="route:code"]').waitFor();
+      await page.waitForFunction(() => document.querySelectorAll('[data-model-group-node^="account:"]').length === 10);
+      const sonnetRef = page.locator('[data-model-group-node^="source:"]').filter({ hasText: 'Sonnet' }).first();
+      const opusRef = page.locator('[data-model-group-node^="source:"]').filter({ hasText: 'Opus' }).first();
+      const agyMember = page.locator('[data-model-group-node^="source:provider"]').filter({ hasText: 'Antigravity' }).first();
+      const agyAccount = page.locator('[data-model-group-node^="account:"]').filter({ hasText: 'kai@example.com' }).first();
+      // Antigravity only lends Claude Opus, not Claude Sonnet: Sonnet shows 3 sources while Opus shows 4.
+      assert.match(await sonnetRef.locator('[data-model-group-node-detail]').textContent(), /3/);
+      assert.match(await opusRef.locator('[data-model-group-node-detail]').textContent(), /4/);
       await ui.capture('map');
       await page.locator('[data-model-group-node="route:code"]').hover();
+      assert.equal(await sonnetRef.getAttribute('data-model-group-related'), '');
+      assert.equal(await agyMember.getAttribute('data-model-group-related'), null, 'hovering route with Sonnet must not highlight Antigravity');
+      assert.equal(await agyAccount.getAttribute('data-model-group-related'), null, 'hovering route with Sonnet must not highlight Antigravity accounts');
       await ui.capture('hover-route');
       await page.locator('[data-model-group-node="route:auto:anthropic"]').hover();
+      assert.equal(await agyMember.getAttribute('data-model-group-related'), '');
       await ui.capture('hover-merged');
-      await page.locator('[data-model-group-node^="source:"]').filter({ hasText: 'Sonnet' }).first().hover();
+      await sonnetRef.hover();
+      assert.equal(await agyMember.getAttribute('data-model-group-related'), null, 'hovering Sonnet reference must not highlight Antigravity');
+      assert.equal(await agyAccount.getAttribute('data-model-group-related'), null, 'hovering Sonnet reference must not highlight Antigravity accounts');
       await ui.capture('hover-reference');
+      // Reverse hover: hovering Antigravity highlights Opus reference and routes using Opus, but never Sonnet or route:code.
+      await agyMember.hover();
+      assert.equal(await opusRef.getAttribute('data-model-group-related'), '');
+      assert.equal(await sonnetRef.getAttribute('data-model-group-related'), null);
+      assert.equal(await page.locator('[data-model-group-node="route:code"]').getAttribute('data-model-group-related'), null);
       return;
     }
     if (ui.case === 'merged-source') {

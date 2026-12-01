@@ -185,9 +185,155 @@ export interface MapEdge {
    * to 在 from 的左边，线从 to 的右边缘画到 from 的左边缘，走两列之间的空当。之后怎么分到账号，看 to 自己连出去的线，不再画一遍。
    */
   back?: boolean;
+  /**
+   * 仅 back 边使用：这一格引用的模型在合并的供应商(to)里实际用到的成员格 id。
+   * 悬停到这条路上时只顺着这些成员继续高亮，不把不支持该模型的成员(如只借了其它同名模型的 Antigravity)和它的账号连带亮起。
+   */
+  scopedMembers?: readonly string[];
+  /**
+   * 仅 back 边使用：当某个本机多账号成员格在这一模型下只用其中一部分账号时，记录它实际用到的账号格 id(成员格 id → 账号格 id[])。
+   */
+  scopedMemberAccounts?: Readonly<Record<string, readonly string[]>>;
 }
 
 export const nodeId = (kind: NodeKind, key: string) => `${kind}:${key}`;
+
+export function mapEdgeKey(edge: Pick<MapEdge, 'from' | 'to'>): string {
+  return `${edge.from}>${edge.to}`;
+}
+
+interface EdgeScope {
+  key: string;
+  ownerId: string;
+  members: ReadonlySet<string>;
+  memberAccounts?: Readonly<Record<string, ReadonlySet<string>>>;
+}
+
+function scopeFromEdge(edge: MapEdge): EdgeScope | null {
+  if (!edge.back || !edge.scopedMembers) return null;
+  const memberAccounts = edge.scopedMemberAccounts
+    ? Object.fromEntries(Object.entries(edge.scopedMemberAccounts).map(([memberId, ids]) => [memberId, new Set(ids)]))
+    : undefined;
+  return {
+    key: mapEdgeKey(edge),
+    ownerId: edge.to,
+    members: new Set(edge.scopedMembers),
+    ...(memberAccounts ? { memberAccounts } : {}),
+  };
+}
+
+function forwardAllowed(edge: MapEdge, scope: EdgeScope | null): boolean {
+  if (!scope) return true;
+  if (edge.from === scope.ownerId) return scope.members.has(edge.to);
+  const allowedAccounts = scope.memberAccounts?.[edge.from];
+  if (allowedAccounts) return allowedAccounts.has(edge.to);
+  return true;
+}
+
+/**
+ * 从一个节点沿连线只向前、只向后各走到头：返回与它同在一条有效路径上的节点和边。
+ * 经过「引用合并供应商某一模型」的回连(edge.back)时，只顺着该模型实际支持的成员与账号继续走；
+ * 反向从成员或账号回溯到合并供应商时，也只高亮实际用到该成员/账号的模型引用，不把不支持该模型的成员或路由连带亮起。
+ */
+export function relatedGraph(id: string, edges: readonly MapEdge[]): { nodes: Set<string>; edges: Set<string> } {
+  const nodes = new Set([id]);
+  const activeEdges = new Set<string>();
+  const outgoing = new Map<string, MapEdge[]>();
+  const incoming = new Map<string, MapEdge[]>();
+  for (const edge of edges) {
+    outgoing.set(edge.from, [...(outgoing.get(edge.from) ?? []), edge]);
+    incoming.set(edge.to, [...(incoming.get(edge.to) ?? []), edge]);
+  }
+
+  const fwdQueue: Array<{ at: string; scope: EdgeScope | null }> = [{ at: id, scope: null }];
+  const fwdSeen = new Set<string>([`${id}\u0000`]);
+  while (fwdQueue.length > 0) {
+    const { at, scope } = fwdQueue.shift()!;
+    for (const edge of outgoing.get(at) ?? []) {
+      if (!forwardAllowed(edge, scope)) continue;
+      const nextScope = scopeFromEdge(edge) ?? scope;
+      const stateKey = `${edge.to}\u0000${nextScope?.key ?? ''}`;
+      activeEdges.add(mapEdgeKey(edge));
+      nodes.add(edge.to);
+      if (fwdSeen.has(stateKey)) continue;
+      fwdSeen.add(stateKey);
+      fwdQueue.push({ at: edge.to, scope: nextScope });
+    }
+  }
+
+  const bwdQueue: Array<{ at: string; viaMember: string | null; viaAccount: string | null }> = [
+    { at: id, viaMember: null, viaAccount: null },
+  ];
+  const bwdSeen = new Set<string>([`${id}\u0000\u0000`]);
+  while (bwdQueue.length > 0) {
+    const { at, viaMember, viaAccount } = bwdQueue.shift()!;
+    for (const edge of incoming.get(at) ?? []) {
+      if (edge.back && edge.scopedMembers && viaMember) {
+        if (!edge.scopedMembers.includes(viaMember)) continue;
+        const allowedAccounts = edge.scopedMemberAccounts?.[viaMember];
+        if (viaAccount && allowedAccounts && !allowedAccounts.includes(viaAccount)) continue;
+      }
+      let nextViaMember = viaMember;
+      let nextViaAccount = viaAccount;
+      if (edge.back) {
+        nextViaMember = null;
+        nextViaAccount = null;
+      } else if (at.startsWith('account:')) {
+        nextViaAccount = at;
+      } else if (at.startsWith('source:')) {
+        nextViaMember = at;
+      }
+      const stateKey = `${edge.from}\u0000${nextViaMember ?? ''}\u0000${nextViaAccount ?? ''}`;
+      activeEdges.add(mapEdgeKey(edge));
+      nodes.add(edge.from);
+      if (bwdSeen.has(stateKey)) continue;
+      bwdSeen.add(stateKey);
+      bwdQueue.push({ at: edge.from, viaMember: nextViaMember, viaAccount: nextViaAccount });
+    }
+  }
+
+  return { nodes, edges: activeEdges };
+}
+
+/**
+ * 悬停一格时，它后面的账号格写哪个数(2026-11-30 用户反馈：选中 Antigravity 的 Claude 那一格，卡片里写的是 Claude 那一组的
+ * 余额，右边亮起来的账号格写的却还是几组里最紧的 Gemini 那一组，对不上)：从悬停的这一格往后走，到一个账号的每条路都经过
+ * 「只按某几个模型算」的格子时，账号格改写按那几个模型算的数(经过几个这样的格子取最紧的)；只要有一条路不经过这样的格子
+ * (整个引擎那一格、账号自己)，仍写它平时的数。不悬停时都写平时的数。
+ */
+export function scopedAccountLeft(id: string, edges: readonly MapEdge[], nodes: ReadonlyMap<string, MapNode>): Map<string, number> {
+  const next = new Map<string, MapEdge[]>();
+  for (const edge of edges) next.set(edge.from, [...(next.get(edge.from) ?? []), edge]);
+  const reached = new Map<string, { scopes: Set<string>; whole: boolean }>();
+  const visited = new Set<string>();
+  const walk = (at: string, leftScope: string | null, edgeScope: EdgeScope | null) => {
+    const key = `${at}\u0000${leftScope ?? ''}\u0000${edgeScope?.key ?? ''}`;
+    if (visited.has(key)) return;
+    visited.add(key);
+    const node = nodes.get(at);
+    // 已带着具体模型引用范围(edgeScope)进入合并供应商时，保留该引用节点按单模型算好的 scopedLeft，不被成员格更宽的多模型 scopedLeft 覆盖。
+    const within = edgeScope && leftScope ? leftScope : (node?.scopedLeft ? at : leftScope);
+    if (node?.kind === 'account') {
+      const entry = reached.get(at) ?? { scopes: new Set<string>(), whole: false };
+      if (within) entry.scopes.add(within);
+      else entry.whole = true;
+      reached.set(at, entry);
+      return;
+    }
+    for (const edge of next.get(at) ?? []) {
+      if (!forwardAllowed(edge, edgeScope)) continue;
+      walk(edge.to, within, scopeFromEdge(edge) ?? edgeScope);
+    }
+  };
+  walk(id, null, null);
+  const out = new Map<string, number>();
+  for (const [account, entry] of reached) {
+    if (entry.whole) continue;
+    const left = tightestRemainingPercent([...entry.scopes].map((scope) => nodes.get(scope)?.scopedLeft?.[account]));
+    if (left != null) out.set(account, left);
+  }
+  return out;
+}
 
 
 /** 一份额度读数还剩多少；读不到或已过重置时刻时为 null。 */
@@ -573,10 +719,11 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         const owner = owners.get(candidate.merged.id)!;
         const child = owner.children.find((item) => (item.parent?.model ?? item.id) === candidate.merged.model);
         const { merged, ...member } = candidate;
+        const activeSourceCount = (child ? child.candidates : owner.route.sources).filter((item) => !item.off).length;
         references.set(key, {
           id, kind: 'source', merged, candidate: member, sameAs: nodeId('route', owner.route.id),
           name: `${child?.name ?? namesOf(member).modelName} · ${owner.route.name}`,
-          detail: [t('modelGroups.kinds.byProvider'), t('modelGroups.sourceCount', { count: owner.route.sources.filter((item) => !item.off).length })].join(' · '),
+          detail: [t('modelGroups.kinds.byProvider'), t('modelGroups.sourceCount', { count: activeSourceCount })].join(' · '),
           ...(onOpenSourceRoute ? { open: () => onOpenSourceRoute(owner.route.id), openLabel: t('modelGroups.overview.openRoute', { name: owner.route.name }) } : {}),
         });
         referenceTargets.set(id, { owner, ...(child ? { child } : {}) });
@@ -611,6 +758,8 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
     const members = new Map<string, MapNode>();
     // 成员格 → 路由点名的账号(账号 id → 在用到它的路由里是不是都被关掉了)。
     const memberAccounts = new Map<string, Map<string, boolean>>();
+    // 合并路由 id → 把这条路由下某个候选映到主图成员格 id(及本机按账号拆开时的账号格 id)，供模型引用边记录实际支持的成员范围。
+    const ownerResolvers = new Map<string, (candidate: CandidateRef) => { memberId: string; accountNodeId?: string }>();
     const providerNodes: MapNode[] = [];
     for (const { route, children } of providerRoutes) {
       const id = nodeId('route', route.id);
@@ -628,6 +777,16 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         routeAccounts.set(provider, accounts);
       }
       const cellKey = (item: CandidateRef) => mapMemberKey(item, routeAccounts.get(memberKey({ providerId: item.providerId })));
+      ownerResolvers.set(route.id, (candidate: CandidateRef) => {
+        const sourceKey = memberKey(candidate);
+        const same = sameOnly.has(sourceKey);
+        const key = same ? `same\u0000${route.id}\u0000${sourceKey}` : cellKey(candidate);
+        const memberId = nodeId('source', `provider\u0000${key}`);
+        const accountNodeId = !candidate.agentDeviceId && candidate.accountId && key !== sourceKey
+          ? nodeId('account', `${candidate.providerId}\u0000${candidate.accountId}`)
+          : undefined;
+        return { memberId, ...(accountNodeId ? { accountNodeId } : {}) };
+      });
       const seen = new Set<string>();
       for (const candidate of routeCandidates) {
         const sourceKey = memberKey(candidate);
@@ -965,6 +1124,19 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           settled.set(node.id, scopedOwner.left ?? null);
           node.scopedResetSoon = scopedOwner.resetSoon ?? [];
           referenceCards.set(node.id, scopedOwner.usageCard ?? null);
+          const memberScopedLeft: Record<string, number> = {};
+          for (const sourceNode of sub.groups.flatMap((group) => group.sources)) {
+            if (!sourceNode.scopedLeft) continue;
+            for (const [accountId, value] of Object.entries(sourceNode.scopedLeft)) {
+              memberScopedLeft[accountId] = accountId in memberScopedLeft ? Math.min(memberScopedLeft[accountId]!, value) : value;
+            }
+          }
+          const refScopedLeft: Record<string, number> = {};
+          for (const account of sub.accounts) {
+            if (account.left != null) refScopedLeft[account.id] = account.left;
+          }
+          Object.assign(refScopedLeft, memberScopedLeft);
+          if (Object.keys(refScopedLeft).length > 0) node.scopedLeft = refScopedLeft;
           continue;
         }
       }
@@ -1021,6 +1193,32 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       const card = referenceCards.get(node.id) ?? all.get(node.sameAs!)?.usageCard;
       if (card) node.usageCard = { ...card, title: `${node.name} · ${node.detail}` };
     }
+    const backEdges: MapEdge[] = [...references.values()].map((node): MapEdge => {
+      const target = referenceTargets.get(node.id);
+      const resolveMember = target ? ownerResolvers.get(target.owner.route.id) : undefined;
+      if (!target || !resolveMember) return { from: node.id, to: node.sameAs!, back: true };
+      const scopedMemberSet = new Set<string>();
+      const scopedAccountsByMember = new Map<string, Set<string>>();
+      for (const candidate of target.child?.candidates ?? []) {
+        const resolved = resolveMember(candidate);
+        scopedMemberSet.add(resolved.memberId);
+        if (resolved.accountNodeId) {
+          const set = scopedAccountsByMember.get(resolved.memberId) ?? new Set<string>();
+          set.add(resolved.accountNodeId);
+          scopedAccountsByMember.set(resolved.memberId, set);
+        }
+      }
+      const scopedMemberAccounts = Object.fromEntries(
+        [...scopedAccountsByMember.entries()].map(([memberId, ids]) => [memberId, [...ids]]),
+      );
+      return {
+        from: node.id,
+        to: node.sameAs!,
+        back: true,
+        scopedMembers: [...scopedMemberSet],
+        ...(Object.keys(scopedMemberAccounts).length > 0 ? { scopedMemberAccounts } : {}),
+      };
+    });
     return {
       // 两种都有时各自写明是哪一种；只有一种时左边仍写「路由」。
       groups: [
@@ -1033,7 +1231,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       ].filter((group) => group.routes.length > 0 || group.sources.length > 0),
       accounts: [...accounts.values()],
       // 引用那一格接到合并的供应商那一格的线最后才加：上面按连线算余额、算快重置的账号时不把它当成员。
-      edges: [...unique.values(), ...[...references.values()].map((node): MapEdge => ({ from: node.id, to: node.sameAs!, back: true }))],
+      edges: [...unique.values(), ...backEdges],
       nowMs: now,
     };
 }

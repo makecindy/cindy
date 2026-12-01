@@ -697,7 +697,7 @@ function ModelGroupsSectionBody({ scrollRef, focusProvider }: {
                               onOpen={() => setView({ kind: 'source', id: merged.owner!.id })} />
                           ) : merged.name}
                           {` · ${t('modelGroups.kinds.byProvider')}`}
-                          {merged.owner ? ` · ${t('modelGroups.sourceCount', { count: merged.owner.sources.filter((item) => !item.off).length })}` : null}
+                          {merged.owner ? ` · ${t('modelGroups.sourceCount', { count: (merged.child ? merged.child.candidates : merged.owner.sources).filter((item) => !item.off).length })}` : null}
                         </>
                       ) : <><ProviderLink source={candidate} name={names.sourceLabel} />{harness ? ` · ${harness}` : null}</>}
                       className={cn(candidate.off && '[&>span:nth-child(-n+2)]:opacity-60')}
