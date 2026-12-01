@@ -20,6 +20,8 @@ export interface BotGroupMentionMember {
   /** Chat Server's undecorated name, so an existing @name still resolves. */
   displayName?: string;
   nickname?: string | null;
+  /** Other spellings that still name only this member, e.g. 「伙伴名 (主人)」 for one's own companion. */
+  aliases?: readonly string[];
 }
 
 /** An explicitly picked mention; `label` is the text after `@`. */
@@ -96,7 +98,7 @@ function buildLabelEntries(
   }
   for (const member of members) {
     const name = member.name.trim();
-    for (const raw of [member.name, member.nickname || member.displayName || '']) {
+    for (const raw of [member.name, member.nickname || member.displayName || '', ...(member.aliases ?? [])]) {
       const label = raw.trim();
       if (!label || byLabel.get(label)?.all || byLabel.get(label)?.allBots) continue;
       const entry = byLabel.get(label) ?? { label, all: false, botIds: [], aliasIds: [] };

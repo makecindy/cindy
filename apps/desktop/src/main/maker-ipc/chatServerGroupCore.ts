@@ -158,7 +158,13 @@ export function createChatGroupProjection(ports: {
   const isAssistant = (m: { id: string; kind: string; assistant?: boolean }) =>
     m.kind === 'bot' && (m.assistant === true || m.id === ports.assistantActorId());
   const isCompanion = (m: { id: string; kind: string; assistant?: boolean }) => m.kind === 'bot' && !isAssistant(m);
-  const memberName = (m: Member, members: readonly Member[]) => isAssistant(m) ? BOT_GROUP_ASSISTANT_NAME : chatGroupMemberName(m, members);
+  /** How this account reads a member: its own companions without the owner suffix (bot-group-chat.md「群里显示什么」). */
+  const memberName = (m: Member, members: readonly Member[]) => isAssistant(m) ? BOT_GROUP_ASSISTANT_NAME : chatGroupMemberName(m, members, ports.selfId());
+  /** A name written into content other members read (quote, share and task cards) keeps every companion's owner. */
+  const publicMemberName = (m: Member, members: readonly Member[]) => isAssistant(m) ? BOT_GROUP_ASSISTANT_NAME : chatGroupMemberName(m, members);
+  /** The names a companion reads and @s by: as this account sees them, but namesakes stay apart even with nobody else here. */
+  const agentMemberName = (m: Member, members: readonly Member[]) => isAssistant(m) ? BOT_GROUP_ASSISTANT_NAME
+    : chatGroupMemberName(m, members, ports.selfId(), { everyNamesake: true });
   /** The group Cindy's computer notice in a message written by the group's Cindy. */
   function assistantNoticeOf(m: Message, members: readonly Member[]) {
     const author = members.find(member => member.id === m.authorId) ?? { id: m.authorId, kind: m.author.kind };
@@ -352,7 +358,7 @@ export function createChatGroupProjection(ports: {
       createdAt: Date.parse(s.room.created_at), updatedAt: Date.parse(s.room.updated_at ?? s.room.created_at),
     };
   }
-  return { isAssistant, isCompanion, memberName, messageView, messageViews, shownMessages, shownSnapshot, summary, readPosition };
+  return { isAssistant, isCompanion, memberName, publicMemberName, agentMemberName, messageView, messageViews, shownMessages, shownSnapshot, summary, readPosition };
 }
 
 /** A share carries identifiers only; display the authorized source, never the share card's fallback. */

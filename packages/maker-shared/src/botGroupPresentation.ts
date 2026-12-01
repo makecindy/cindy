@@ -10,6 +10,7 @@ import { readBotGroupQuoteCard } from './botGroupQuote.js';
 import { readBotGroupLiveTaskCard, readBotGroupTaskCard } from './botGroupTask.js';
 import { isPrHost } from './sessionPrRefs.js';
 import {
+  BOT_GROUP_ASSISTANT_NAME,
   isBotGroupPlanOpen,
   isBotGroupCapabilityNoticeCode,
   readBotGroupRuntimeFailureReason,
@@ -46,7 +47,7 @@ export function groupAssistantComputerOptions(
 }
 
 interface ChatGroupNamedMember {
-  id: string; kind: string; state: string; name: string; ownerActorId?: string; ownerName?: string;
+  id: string; kind: string; state: string; name: string; ownerActorId?: string; ownerName?: string; assistant?: boolean;
 }
 
 /** Language-neutral separator for an enterprise member's default org suffix (`Name · Org`). */
@@ -91,10 +92,31 @@ export function chatGroupOwnerName(member: ChatGroupNamedMember, members: readon
   return owner?.name.trim() || member.ownerName?.trim() || '';
 }
 
-/** Group-scoped labels shared by Desktop and the direct phone client; raw member records stay unchanged. */
-export function chatGroupMemberName(member: ChatGroupNamedMember, members: readonly ChatGroupNamedMember[]): string {
+/**
+ * Group-scoped labels shared by Desktop and the direct phone client; raw member records stay unchanged.
+ * A companion someone else brought reads 「伙伴名 (主人)」. Given `selfId`, the viewer's own companions
+ * read plainly (bot-group-chat.md「群里显示什么」): alone in a group nobody else reads them, and with
+ * other people only a namesake (a person, the group's Cindy or someone else's companion) keeps the
+ * owner, since an @ written with the plain name is read by everyone. `everyNamesake` keeps namesakes
+ * apart even when alone, for the member names a companion reads and @s by. Without `selfId` every
+ * companion names its owner, for text other members read too (quote, share and task cards).
+ */
+export function chatGroupMemberName(
+  member: ChatGroupNamedMember, members: readonly ChatGroupNamedMember[], selfId?: string,
+  options: { everyNamesake?: boolean } = {},
+): string {
   const owner = chatGroupOwnerName(member, members);
-  return member.kind === 'bot' && owner ? `${member.name} (${owner})` : member.name;
+  if (member.kind !== 'bot' || !owner) return member.name;
+  const labelled = `${member.name} (${owner})`;
+  if (!selfId || member.ownerActorId !== selfId) return labelled;
+  const othersHere = members.some(other => other.kind === 'human' && other.state === 'joined' && other.id !== selfId);
+  if (!othersHere && !options.everyNamesake) return member.name;
+  // The viewer's other companions share this suffix, so it could not tell them apart anyway.
+  const plain = member.name.trim();
+  const shared = members.some(other => other.id !== member.id && other.state === 'joined'
+    && !(other.kind === 'bot' && other.ownerActorId === selfId)
+    && [other.name, ...(other.assistant === true ? [BOT_GROUP_ASSISTANT_NAME] : [])].some(name => name.trim() === plain));
+  return shared ? labelled : member.name;
 }
 
 /** Choose the signed-in account's group manager for server mutations on either runtime. */

@@ -405,7 +405,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     attachmentName,
     attachment: (room, mediaId, name) => ensureAttachmentDownload(room, mediaId, name),
   });
-  const { isAssistant, isCompanion, memberName, shownMessages, shownSnapshot, messageView, messageViews } = groupProjection;
+  const { isAssistant, isCompanion, memberName, publicMemberName, shownMessages, shownSnapshot, messageView, messageViews } = groupProjection;
   const groupCapabilities = () => ({
     supportsListRemoval, supportsDissolve, supportsMemberAvatar, supportsMessageReaders, supportsNotificationSettings,
     supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory,
@@ -1885,10 +1885,13 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       throw error;
     }
     const resolvedMembers = await members;
-    const view = messageView(quoted, resolvedMembers, direct ? [] : resolvedMembers);
+    const ownerMembers = direct ? [] : resolvedMembers;
+    const view = messageView(quoted, resolvedMembers, ownerMembers);
+    // The card is posted for everyone, so it names a companion's owner even when the quoter brought it.
+    const author = resolvedMembers.find(member => member.id === quoted.authorId);
     if (quoted.id !== messageId || quoted.deleted || quoted.threadRootId !== null || quoted.origin === 'system'
       || view.kind !== 'message' || view.authorKind === 'system' || readBotGroupThreadShareCard(quoted)) throw new Error('QUOTE_UNAVAILABLE');
-    return { ...botGroupQuoteFromMessage({ ...view, content: quotedText(quoted),
+    return { ...botGroupQuoteFromMessage({ ...view, ...(author ? { authorName: publicMemberName(author, ownerMembers) } : {}), content: quotedText(quoted),
       attachments: quotedAttachments(quoted) }),
       ...(quoted.author.kind === 'bot' ? { recipientActorId: quoted.authorId } : {}) };
   }
@@ -2524,7 +2527,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     // taken for a companion that only shares the short name; it is simply not assignable below.
     const written = splitBotGroupRelaySteps(text, { allLabels: [],
       members: s.members.filter(m => m.kind === 'bot' && m.state === 'joined')
-        .map(m => ({ botId: m.id, name: memberName(m, s.members), displayName: m.name, nickname: m.nickname })) });
+        .map(m => ({ botId: m.id, name: memberName(m, s.members), displayName: m.name, nickname: m.nickname,
+          aliases: [publicMemberName(m, s.members)] })) });
     // A picked teammate whose name no longer reads in the text (renamed meanwhile) would silently
     // drop its step: let the organizer arrange it instead.
     if (written && !picked.every(target => written.some(step => step.botId === target || localBot(step.botId)?.id === target))) return null;
@@ -2906,7 +2910,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const members = await membersRead;
       const author = members.find(member => member.id === source.authorId);
       const card = buildBotGroupThreadShareCard({ messageId: source.id, threadRootId: source.threadRootId!,
-        authorName: author ? memberName(author, members) : source.author.name,
+        authorName: author ? publicMemberName(author, members) : source.author.name,
         text: threadPreviewText(source) || threadPreviewAttachments(source, attachmentName).map(file => file.name).join(', ') });
       try {
         const posted = await api<{ id: string }>(`/conversations/${room}/messages`, 'POST', {

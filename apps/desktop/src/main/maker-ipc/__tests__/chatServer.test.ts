@@ -630,7 +630,7 @@ describe('Chat Server result delivery and refresh', () => {
   });
   // #6907: direct rooms share the adapter but must keep account owner labels, including empty legacy values.
   it.each(['Account B', ''])('keeps direct owner labels from account %s', async ownerName => {
-    const bot = { id: botId, kind: 'bot', name: 'Companion X', state: 'joined', role: 'member', ownerActorId: selfId, ownerName };
+    const bot = { id: botId, kind: 'bot', name: 'Companion X', state: 'joined', role: 'member', ownerActorId: '30000000-0000-4000-8000-000000000009', ownerName };
     const members = [bot, { id: selfId, kind: 'human', name: 'Nickname A', state: 'joined', role: 'member', ownerActorId: selfId }];
     const messages = [{ id: execution.source_message_id, seq: '1', authorId: botId, author: { kind: 'bot', name: 'Companion X' },
       content: [{ type: 'text', text: 'Example reply' }], createdAt: '2026-10-03T00:00:00Z', deleted: false, threadRootId: null }];
@@ -2328,9 +2328,18 @@ describe('Chat Server result delivery and refresh', () => {
     expect(prompt.includes('An @name in your final reply wakes that teammate')).toBe(supported);
     const data = [...prompt.matchAll(/<untrusted-data>\n(.*?)\n<\/untrusted-data>/g)].map(match => JSON.parse(match[1])).find(block => block.participants);
     expect(data.participants.columns).toEqual(['name', 'kind', 'owner', 'description', 'you']);
-    expect(data.participants.rows).toContainEqual(['Bot (Owner)', 'bot', 'Owner', 'Writes the code', true]);
-    expect(data.participants.rows).toContainEqual(['Luna (Owner)', 'bot', 'Owner']);
+    // Own companions read without the owner suffix unless another member shares the name:
+    // the group's Cindy, or Alice's Luna in that case.
+    const namesake = requesterName === 'Luna';
+    expect(data.participants.rows).toContainEqual(['Bot', 'bot', 'Owner', 'Writes the code', true]);
+    expect(data.participants.rows).toContainEqual([namesake ? 'Luna (Owner)' : 'Luna', 'bot', 'Owner']);
+    expect(data.participants.rows).toContainEqual(['Cindy (Owner)', 'bot', 'Owner']);
+    if (namesake) expect(data.participants.rows).toContainEqual(['Luna (Alice)', 'bot', 'Alice']);
     expect(data.currentRequest.replyToMention).toBe(supported ? `@${requesterName} (Owner)` : undefined);
+    // Nobody else is in this group, so the owner's own screen shows every companion plainly.
+    const shown = await service.getGroup(roomId);
+    if (!shown.ok) throw new Error(shown.errorCode);
+    expect(shown.group.members.filter(m => m.isOwned && m.actorKind === 'bot').map(m => m.name)).toEqual(['Bot', 'Luna', 'Cindy']);
     await service.settleLaneTurn({ ...terminal, resultText: `${data.currentRequest.replyToMention ?? ''} review done. @Bot is done. @Cindy, anything to add?` });
     if (supported) expect(deliveries()[0][2].mentions).toEqual([requesterId, groupCindy]);
     else expect(deliveries()[0][2]).not.toHaveProperty('mentions');
@@ -2948,8 +2957,8 @@ describe('Chat Server result delivery and refresh', () => {
       expect(input!.message).toContain('Answer whoever asked.');
       const context = [...input!.message.matchAll(/<untrusted-data>\n(.*?)\n<\/untrusted-data>/g)]
         .map(match => JSON.parse(match[1])).find(block => block.teammates);
-      expect(context.teammates).toContainEqual({ name: 'Luna (Chris)' });
-      expect(context.replyToMention).toBe(sender === 'teammate' ? '@Luna (Chris)' : undefined);
+      expect(context.teammates).toContainEqual({ name: 'Luna' });
+      expect(context.replyToMention).toBe(sender === 'teammate' ? '@Luna' : undefined);
       const reply = { ...terminal, sessionId: input!.targetSessionId, resultText: sender === 'user' ? '@Luna please draft the offer' : `${context.replyToMention} review done` };
       expect(await service.settleLaneTurn({ ...reply, activeInputClientId: null })).toBe(false);
       expect(await service.settleLaneTurn({ ...reply, activeInputClientId: input!.clientId })).toBe(true);
@@ -4914,11 +4923,13 @@ describe('Chat Server result delivery and refresh', () => {
         expect(await service.stopRound(roomId)).toMatchObject({ ok: false, errorCode: 'NOTHING_TO_STOP' });
       });
 
-      it('starts the card a request writes out, without the organizer', async () => {
+      // Own companions are written as plain names now; the earlier 「伙伴名 (主人)」 spelling, still in
+      // teammates' history and old drafts, keeps splitting into the same clean steps.
+      // #6907: that full label uses the human's group name Peer, not account name Owner.
+      it.each(['登录页：@Bot 出方案，然后 @Nova 按方案实现', '登录页：@Bot (Peer) 出方案，然后 @Nova (Peer) 按方案实现'])('starts the card a request writes out, without the organizer: %s', async text => {
         divisionServer();
         deps.decidePlan = vi.fn() as typeof deps.decidePlan;
-        // #6907: full labels use the human's group name Peer, not account name Owner.
-        await send('登录页：@Bot (Peer) 出方案，然后 @Nova (Peer) 按方案实现');
+        await send(text);
         expect(posts().find(([route]) => route === `/conversations/${roomId}/messages`)![2]).toMatchObject({ deferExecution: true });
         expect(posts().find(([route]) => route === `/conversations/${roomId}/plans`)![2]).toMatchObject({ sourceMessageId: sourceId,
           steps: [{ botId, task: '出方案' }, { botId: otherBot, task: '按方案实现' }] });
@@ -7195,7 +7206,7 @@ describe('Chat Server result delivery and refresh', () => {
       if (!result.ok) throw new Error('Expected group');
       const preview = result.group.messages.find(message => message.id === rootId)!.threadPreview!;
       expect(preview.replies.map(reply => reply.id)).toEqual([rows[1]!.id, rows[0]!.id]);
-      expect(preview.responders?.map(author => author.authorName)).toEqual(['Me', 'Alice', 'Bot (Me)']);
+      expect(preview.responders?.map(author => author.authorName)).toEqual(['Me', 'Alice', 'Bot']);
     });
 
     it('previews the newest replies and resolves each share from the server copy, not the card', async () => {
@@ -7203,11 +7214,11 @@ describe('Chat Server result delivery and refresh', () => {
       if (!result.ok) throw new Error('Expected group');
       const byId = new Map(result.group.messages.map(m => [m.id, m]));
       expect(byId.get(rootId)!.threadPreview!.replies.map(r => [r.id, r.authorName, r.text, r.attachments])).toEqual([
-        [botReply, 'Bot (Me)', '@Alice 去爬山', [{ name: 'map.png', category: 'image' }]],
+        [botReply, 'Bot', '@Alice 去爬山', [{ name: 'map.png', category: 'image' }]],
         [aliceReply, 'Alice', `text of ${aliceReply}`, []],
       ]);
       const [mine, alices, forged, deleted] = shares.map(share => byId.get(share.id)!.threadShare!);
-      expect(mine).toMatchObject({ status: 'available', messageId: botReply, threadRootId: rootId, authorName: 'Bot (Me)', authorBotId: 'local-bot',
+      expect(mine).toMatchObject({ status: 'available', messageId: botReply, threadRootId: rootId, authorName: 'Bot', authorBotId: 'local-bot',
         authorKind: 'bot', sharedByAuthor: false, content: '@Alice 去爬山', edited: false });
       expect(alices).toMatchObject({ status: 'available', authorName: 'Alice', sharedByAuthor: true, edited: true });
       // A card that names the wrong thread or a deleted reply shows no borrowed words.
@@ -7228,6 +7239,7 @@ describe('Chat Server result delivery and refresh', () => {
       const posts = fixture.handle.mock.calls.filter(([route, method]) => route === `/conversations/${roomId}/messages` && method === 'POST');
       expect(posts).toHaveLength(2);
       expect(posts[0][2]).toEqual(posts[1][2]);
+      // Everyone reads the posted card, so it names the companion's owner although this account shows plain 「Bot」.
       expect(posts[0][2]).toEqual({
         operationId: `thread-share:${botReply}`, mentions: [selfId],
         content: [{ type: 'card', namespace: 'cindy.thread-share', schemaRevision: 1, fallback: '↪ Bot (Me): @Alice 去爬山', data: { messageId: botReply, threadRootId: rootId } }],

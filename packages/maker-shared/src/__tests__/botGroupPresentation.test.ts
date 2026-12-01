@@ -37,6 +37,7 @@ import {
 } from '../botGroupPresentation.js';
 import { buildBotGroupQuoteCard } from '../botGroupQuote.js';
 import { buildBotGroupLiveTaskCard } from '../botGroupTask.js';
+import { resolveBotGroupMentions } from '../botGroupMentions.js';
 import { chatGroupTalkRouteKey, groupLaneOfRouteKey, isChatOnlyGroupLane, BOT_GROUP_RUNTIME_FAILURE_CODES, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
 
 // Unit: the settings selector used to display ID-only legacy rows verbatim. Resolve only
@@ -640,6 +641,64 @@ describe('enterprise human display name formatting', () => {
     const bot = { id: 'b1', kind: 'bot', state: 'joined', name: 'Cindy', ownerActorId: 'h1', ownerName: '林知行' };
     expect(chatGroupOwnerName(bot, [owner, bot])).toBe('林知行');
     expect(chatGroupMemberName(bot, [owner, bot])).toBe('Cindy (林知行)');
+  });
+});
+
+// Basis: bot-group-chat.md「群里显示什么」— only a companion someone else brought reads
+// 「伙伴名 (主人)」; one's own companions read plainly. With other people in the group a namesake
+// keeps the owner, since a plain @ is read by everyone; alone it never does. Companions read
+// namesakes apart either way. Gap: owner labels were only covered for other accounts' companions,
+// so the test build showed 「青禾策划 (chrisz83+cindyqa1)」 to its own owner. Minimal failure: a
+// joined owner viewing its own companion. The @ roster built from these names must still resolve
+// each spelling to exactly one companion. Unit tier: pure projection, no IPC.
+describe('companion labels as the signed-in account reads them', () => {
+  const me = { id: 'me', kind: 'human', state: 'joined', name: 'Chris' };
+  const ann = { id: 'ann', kind: 'human', state: 'joined', name: 'Ann' };
+  const companion = (id: string, name: string, ownerActorId: string) => ({ id, kind: 'bot', state: 'joined', name, ownerActorId });
+  const mine = companion('mine', '蓝杉', 'me');
+  const myOther = companion('my-other', '蓝杉', 'me');
+  const myNamesake = companion('my-namesake', '青禾', 'me');
+  const hers = companion('hers', '青禾', 'ann');
+  const namesakeOfAnn = companion('ann-namesake', 'Ann', 'me');
+  const namesakeOfCindy = companion('cindy-namesake', 'Cindy', 'me');
+  const groupCindy = { id: 'cindy', kind: 'bot', state: 'joined', name: 'Cindy', assistant: true };
+  const members = [me, ann, mine, myOther, myNamesake, hers, namesakeOfAnn, namesakeOfCindy, groupCindy];
+
+  it.each([
+    ['my own companion reads plainly, also beside another of mine', mine, 'me', '蓝杉'],
+    ['mine as someone else reads it', mine, 'ann', '蓝杉 (Chris)'],
+    ['someone else\'s companion keeps its owner', hers, 'me', '青禾 (Ann)'],
+    ['mine sharing the name of someone else\'s companion keeps the suffix', myNamesake, 'me', '青禾 (Chris)'],
+    ['and so does theirs for its own owner', hers, 'ann', '青禾 (Ann)'],
+    ['mine sharing a person\'s name keeps the suffix', namesakeOfAnn, 'me', 'Ann (Chris)'],
+    ['mine sharing the group Cindy\'s name keeps the suffix', namesakeOfCindy, 'me', 'Cindy (Chris)'],
+    ['text everyone reads keeps every owner', mine, undefined, '蓝杉 (Chris)'],
+  ] as const)('%s', (_case, member, selfId, label) => {
+    expect(chatGroupMemberName(member, members, selfId)).toBe(label);
+  });
+
+  it('never labels my own companions when nobody else is in the group, except for companions reading names', () => {
+    // Ann has left; her companion stays. Nobody but me reads these names.
+    const herLeftBehind = { ...hers, ownerName: 'Ann' };
+    const alone = [me, { ...ann, state: 'left' }, mine, myNamesake, herLeftBehind, namesakeOfCindy, groupCindy];
+    expect([mine, myNamesake, namesakeOfCindy, herLeftBehind].map(member => chatGroupMemberName(member, alone, 'me')))
+      .toEqual(['蓝杉', '青禾', 'Cindy', '青禾 (Ann)']);
+    expect([mine, myNamesake, namesakeOfCindy].map(member => chatGroupMemberName(member, alone, 'me', { everyNamesake: true })))
+      .toEqual(['蓝杉', '青禾 (Chris)', 'Cindy (Chris)']);
+  });
+
+  it('keeps every @ spelling pointing at one companion', () => {
+    const group = [me, ann, mine, hers, myNamesake, namesakeOfCindy, groupCindy];
+    const roster = group.filter(member => member.kind === 'bot').map(member => ({ botId: member.id,
+      name: chatGroupMemberName(member, group, 'me'), displayName: member.name, aliases: [chatGroupMemberName(member, group)] }));
+    const target = (text: string) => resolveBotGroupMentions(text, { members: roster, allLabels: [] }).botIds;
+    expect(target('@蓝杉 看一下')).toEqual(['mine']);
+    // Written before the suffix was dropped, e.g. in a teammate's earlier turns.
+    expect(target('@蓝杉 (Chris) 看一下')).toEqual(['mine']);
+    expect(target('@青禾 (Ann) 看一下')).toEqual(['hers']);
+    expect(target('@青禾 (Chris) 看一下')).toEqual(['my-namesake']);
+    expect(target('@Cindy 看一下')).toEqual(['cindy']);
+    expect(target('@Cindy (Chris) 看一下')).toEqual(['cindy-namesake']);
   });
 });
 

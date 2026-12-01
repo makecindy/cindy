@@ -510,7 +510,8 @@ describe('direct Chat Server client', () => {
   });
   it.each(['Account B', ''])('keeps direct owner labels from account %s', ownerName => {
     const human = { ...snapshot().members[0], name: 'Nickname A' };
-    const bot = { ...human, id: id(12), kind: 'bot' as const, name: 'Companion X', ownerName };
+    // Account B's companion: its owner is not in the direct room.
+    const bot = { ...human, id: id(12), kind: 'bot' as const, name: 'Companion X', ownerActorId: id(13), ownerName };
     const source = { ...snapshot(), room: { ...room(), kind: 'direct' }, members: [human, bot] };
     const messages = [{ ...message(20), authorId: bot.id, author: { kind: 'bot', name: bot.name } }];
     const label = ownerName ? 'Companion X (Account B)' : 'Companion X';
@@ -518,6 +519,23 @@ describe('direct Chat Server client', () => {
     expect(view).toMatchObject({ name: label, messages: [{ authorName: label }] });
     expect(view.members.find(m => m.actorId === bot.id)?.name).toBe(label);
     expect(chatRoomRow(source.room, source).groupMembers?.find(m => m.botId === bot.id)?.name).toBe(label);
+  });
+  // bot-group-chat.md「群里显示什么」: only a companion someone else brought names its owner. The
+  // phone's direct projection labelled this account's own companions too. Minimal failure: an own
+  // and another member's companion read by the owner; a shared name keeps both labelled (unit tier).
+  it('shows my own companion plainly in the timeline, roster and list row while others keep the owner', () => {
+    const self = { ...snapshot().members[0], id: id(11), name: 'Me', ownerActorId: id(11) };
+    const mine = { ...self, id: id(12), kind: 'bot' as const, name: '蓝杉' };
+    const theirs = { ...snapshot().members[0], id: id(13), kind: 'bot' as const, name: '青禾' };
+    const source = { ...snapshot(), members: [...snapshot().members, self, mine, theirs] };
+    const messages = [mine, theirs].map((bot, n) => ({ ...message(20 + n), authorId: bot.id, author: { kind: 'bot', name: bot.name } }));
+    const view = chatGroupView({ snapshot: source, messages, before: null }, self.id);
+    expect(view.messages.map(m => m.authorName)).toEqual(['蓝杉', '青禾 (Other member)']);
+    expect(view.members.map(m => m.name)).toEqual(['Other member', 'Me', '蓝杉', '青禾 (Other member)']);
+    expect(chatRoomRow(source.room, source, self.id).item.display.subtitle).toBe('Other member · Me · 蓝杉 · 青禾 (Other member)');
+    const namesake = { ...source, members: [...source.members, { ...mine, id: id(14), name: '青禾' }] };
+    expect(chatGroupView({ snapshot: namesake, messages: [], before: null }, self.id).members.map(m => m.name).slice(-2))
+      .toEqual(['青禾 (Other member)', '青禾 (Me)']);
   });
   it('preserves thread identity through projection into the history new-message counter', () => {
     const view = chatGroupView({ snapshot: snapshot(), before: null, messages: [message(20),

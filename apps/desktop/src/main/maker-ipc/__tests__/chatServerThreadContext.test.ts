@@ -212,11 +212,11 @@ describe('Chat Server Thread context reaches the Agent input', () => {
       const participants = payload(input.message).participants;
       const { rows, columns } = participants as { rows: unknown[][]; columns: string[] };
       expect(rows).toHaveLength(175);
-      expect(rows.map(row => row[columns.indexOf('name')])).toEqual(members.map(member =>
-        'ownerActorId' in member ? `${member.name} (Alex)` : member.name));
+      // This computer's own companions read without the owner suffix (bot-group-chat.md「群里显示什么」).
+      expect(rows.map(row => row[columns.indexOf('name')])).toEqual(members.map(member => member.name));
       const specialist = rows.find(row => row[columns.indexOf('description')] === specialty);
       const name = specialist?.[columns.indexOf('name')];
-      expect(name).toBe('Pico (Alex)');
+      expect(name).toBe('Pico');
       await settle('nova', turn ? `@${name} 请协助` : '我来看看');
       if (turn) expect(completed.at(-1)?.body.mentions).toEqual([bots[1].id]);
     }
