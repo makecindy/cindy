@@ -203,6 +203,17 @@ describe('home content filters (desktop 筛选 parity)', () => {
     expect(activeContentFilterCount(combined)).toBe(4);
   });
 
+  it('hides task-created children when their source task is removed by another filter', () => {
+    const source = item('source', { agentKind: 'cc' });
+    const child = item('child', { agentKind: 'codex', createdBySession: { sessionId: 'source' } });
+    const input = home({ projects: [project('p', [source, child])] });
+    const filtered = applyHomeContentFilters(input, {
+      ...NO_FILTERS,
+      vendor: ['codex'],
+    }, NOW);
+    expect(filtered.projects).toEqual([]);
+  });
+
   it('normalizes, serializes and toggles multi-select harness filters compatibly', () => {
     expect(normalizeVendorFilter('all')).toBe('all');
     expect(normalizeVendorFilter('codex')).toEqual(['codex']);

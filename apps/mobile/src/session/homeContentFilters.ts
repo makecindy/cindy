@@ -30,6 +30,7 @@ import {
 export function createHomeContentFilter(
   filters: HomeContentFilters,
   nowMs: number,
+  relatedItems: readonly RemoteSessionListItem[] = [],
 ): ((item: RemoteSessionListItem) => RemoteSessionListItem | null) | null {
   if (
     !filters.hideAutomations
@@ -42,7 +43,19 @@ export function createHomeContentFilter(
   const cutoff = filters.lastActivity === 'all'
     ? null
     : nowMs - LAST_ACTIVITY_DAYS[filters.lastActivity] * DAY_MS;
+  const relatedById = new Map(relatedItems.map((item) => [item.session.id, item]));
+  const checking = new Set<string>();
   const keep = (item: RemoteSessionListItem): boolean => {
+    // A task created by a task is only useful while its source task remains
+    // visible.  This matters when the source is removed by another display
+    // filter, since the child does not carry that filter's metadata.
+    const sourceId = item.session.createdBySession?.sessionId;
+    if (sourceId && relatedById.has(sourceId) && !checking.has(item.session.id)) {
+      checking.add(item.session.id);
+      const sourceVisible = keep(relatedById.get(sourceId)!);
+      checking.delete(item.session.id);
+      if (!sourceVisible) return false;
+    }
     if (filters.hideAutomations && isAutomationSidebarSession(item.session)) return false;
     if (filters.hideTaskCreated && isTaskCreatedSession(item.session)) return false;
     if (filters.teammates === 'none') {
@@ -100,7 +113,11 @@ export function applyHomeContentFilters(
   nowMs: number,
 ): MobileHomePresentation {
   if (activeContentFilterCount(filters) === 0) return home;
-  const filter = createHomeContentFilter(filters, nowMs);
+  const relatedItems = [
+    ...home.chats,
+    ...home.projects.flatMap((project) => project.sessions),
+  ];
+  const filter = createHomeContentFilter(filters, nowMs, relatedItems);
   const narrow = (items: readonly RemoteSessionListItem[]) => (filter ? filterItems(items, filter) : [...items]);
   const projects = home.projects.flatMap((project) => {
     if (!projectFilterIncludes(filters.projects, project.key)) return [];
@@ -129,7 +146,7 @@ export function filterSharedHomeRows<Row extends { item?: RemoteSessionListItem 
   filters: HomeContentFilters,
   nowMs: number,
 ): readonly Row[] {
-  const filter = createHomeContentFilter(filters, nowMs);
+  const filter = createHomeContentFilter(filters, nowMs, rows.flatMap((row) => row.item ? [row.item] : []));
   if (!filter) return rows;
   return rows.flatMap((row) => {
     if (!row.item) return Array.isArray(filters.teammates) ? [] : [row];

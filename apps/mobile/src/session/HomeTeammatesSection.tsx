@@ -153,7 +153,10 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const preview = search ? entries : entries.slice(0, HOME_TEAMMATE_PREVIEW_LIMIT);
   const extra = useMemo(() => search ? [] : entries.slice(HOME_TEAMMATE_PREVIEW_LIMIT), [entries, search]);
   // Summarize off-screen attention on the collapsed header or behind “Show all” in list rows.
-  const hiddenEntries = collapsed ? entries : showStrip ? null : showAll ? null : extra;
+  // The strip can extend beyond the viewport. Keep attention from off-screen
+  // companions discoverable through the section header, just like the list's
+  // "Show all" row does for entries beyond the preview.
+  const hiddenEntries = collapsed ? entries : showStrip ? extra : showAll ? null : extra;
   const { unread, waiting, errorLabel } = useHiddenAttention(visible ? hiddenEntries : null, activities, roster.isOnline, groups.isOnline);
   const attentionLabel = [unread ? t('devices.companions.unread') : '', waiting ? t('devices.companions.awaiting') : errorLabel]
     .filter(Boolean).join(', ');
