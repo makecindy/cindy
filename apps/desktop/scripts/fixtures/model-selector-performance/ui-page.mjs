@@ -20,7 +20,7 @@ export default {
     keyboard: { about: 'A selected model deep in a long list, keyboard traversal and Chinese search', data: { count: 200, keyboard: true } },
     threshold: { about: 'Favoriting from an open configuration keeps the anchor when crossing the virtualization threshold', data: { count: 79 } },
     'offline-favorites': { about: 'Tab reaches a selectable model below a viewport of unavailable remote favorites', data: { count: 200, offlineFavorites: true } },
-    'offline-favorites-readable': { about: 'The readable field picker retains keyboard access below unavailable remote favorites', data: { count: 200, offlineFavorites: true, readable: true } },
+    'offline-favorites-readable': { about: 'The field picker (settings width rule) retains keyboard access below unavailable remote favorites', data: { count: 200, offlineFavorites: true, readable: true } },
     'offline-favorites-removal': { about: 'Removing a focused favorite leaves focus at the visible list', data: { count: 200, offlineFavorites: true, removeFavorite: true } },
   },
   async check(page, ui) {

@@ -149,6 +149,16 @@ it('saves realtime choices on selection, retries failed choices and rejects stal
   expect(api.setPreference).not.toHaveBeenCalled();
   expect(screen.queryByRole('button', { name: 'bots.save' })).toBeNull();
 
+  const slider = await screen.findByRole('slider', { name: 'bots.voiceMode.speed' });
+  vi.mocked(api.setRealtimePreference).mockRejectedValueOnce(new Error('speed write failed'));
+  fireEvent.keyDown(slider, { key: 'ArrowRight' });
+  expect(api.setRealtimePreference).toHaveBeenLastCalledWith(
+    'bot',
+    expect.objectContaining({ speed: 1.15 }),
+  );
+  await screen.findByRole('alert');
+  expect(slider.getAttribute('aria-valuenow')).toBe('1.1');
+
   vi.mocked(api.setRealtimePreference).mockRejectedValueOnce(new Error('write failed'));
   fireEvent.click((await openVoices(callVoiceLabel)).getByRole('button', { name: 'cedar' }));
   await screen.findByRole('alert');

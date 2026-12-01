@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Tooltip } from '@/components/ui/tooltip';
 import type { BotGroupAttachment } from '../../../../shared/botGroupChat';
@@ -26,6 +26,18 @@ const sequence = (names: string[]) => names
 afterEach(cleanup);
 
 describe('BotGroupMessageAttachments order', () => {
+  it('opens a clicked HTML attachment in the browser', async () => {
+    const openFileInBrowser = vi.fn().mockResolvedValue({ success: true });
+    vi.stubGlobal('electronAPI', { openFileInBrowser });
+    try {
+      render(view([file('report', 'report.html')]));
+      fireEvent.click(screen.getByRole('button', { name: 'report.html' }));
+      await waitFor(() => expect(openFileInBrowser).toHaveBeenCalledWith('/tmp/report.html'));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keeps two pictures in the sent order while the first is still arriving, then becomes ready or fails', () => {
     const { rerender } = render(view([pending('a', 'a.png', 'loading'), image('b', 'b.png')]));
     expect(sequence(['a.png', 'b.png'])).toEqual(['a.png', 'b.png']);

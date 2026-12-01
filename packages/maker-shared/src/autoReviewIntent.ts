@@ -481,17 +481,23 @@ export function createAutoReviewIntentProjection() {
       }
       const meta = message.agentMeta;
       const receipt = meta?.autoReviewUserText;
+      const isAgentRequestReceipt =
+        receipt !== null && typeof receipt === "object" && "kind" in receipt
+        && (receipt.kind === "agent-request" || receipt.kind === "delegated-continuation");
       const text = typeof receipt === "string" ? receipt
         : !meta?.sourcePlugin && !meta?.sharedTaskAuthor ? verifiedOwnerRequestText(receipt) : undefined;
       if (typeof text === "string" && text.startsWith("[UI_ACTION_TRIGGER]"))
         omitted = true;
-      // delivery/wire alone are not authorship proof: plugin rewrites have the same shape.
-      // Old rows without Host-captured text cannot safely restore authorization.
+      // An unverified inter-task/teammate message (`agent-request`) does not grant new
+      // authority, but it must not wipe out the owner's earlier explicit instructions.
+      // Old rows without Host-captured text still cannot safely restore authorization.
       if (
         typeof text !== "string" ||
         !["turn", "steer"].includes(String(meta?.delivery))
       ) {
-        intent = "";
+        if (!isAgentRequestReceipt) {
+          intent = "";
+        }
         continue;
       }
       if (readAutoReviewUserText(message.content) === null) intent = "";

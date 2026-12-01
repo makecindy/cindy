@@ -168,7 +168,7 @@ import { readProviderGroupBinding } from '../provider-group/bindings.desktop.js'
 import { createSubscriptionFastPolicy } from './subscription-fast-policy.js';
 import { getProviderGroupGuestSwitch } from '../provider-group/guestSwitch.js';
 import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
-import { captureRemoteControlTargetAccess, isSharedTaskAvailable, isSharedTaskRelayOnline, openRemoteLink, remoteBackgroundInvoke, remoteInvoke, waitForSharedTaskRelay } from '../device-link/index.js';
+import { captureRemoteControlTargetAccess, isSharedTaskAvailable, isSharedTaskRelayOnline, openRemoteLink, remoteBackgroundInvoke, remoteInvoke, setProviderShareDirectTargetActiveCheck, waitForSharedTaskRelay } from '../device-link/index.js';
 import { captureSharedTaskAgentCommand } from '../device-link/sharedTaskCommands.js';
 import { tryGetSharedTaskHost } from '../device-link/sharedTaskRuntime.js';
 import { runWithSharedTaskCallerGuard } from '../device-link/sharedTaskApi.js';
@@ -198,7 +198,7 @@ import {
 } from './session-storage.js';
 import { desktopMakerLogger } from './logger-adapter.js';
 import { guardedOutboundFetch } from './outbound-fetch.desktop.js';
-import { captureCodexLocalAuthPolicy, resolveConnectedDefaultProviderIdForModel } from './provider-route.js';
+import { captureCodexLocalAuthPolicy, needsClaudeMidConversationSystemFallback, resolveConnectedDefaultProviderIdForModel } from './provider-route.js';
 import { resolveSessionCcDebugFile, trackSessionCcDebugFile } from '../logger.js';
 import { resetProviderModelAutoRefreshCooldowns } from './provider-model-auto-refresh.js';
 import { getThinkingEnabledFromMemory } from './newMakerDefaultsCache.js';
@@ -271,6 +271,8 @@ import {
   getRipgrepBinaryPath,
 } from './runtime-configs.js';
 import { createDeviceAgentStarter } from '../remote-agent/controller/service.js';
+import type { RemoteExecBackgroundContinuation } from '../remote-agent/controller/backgroundJobWakeup.js';
+import { hasActiveSharedTaskTarget } from '../remote-agent/controller/providerShareTaskLocation.js';
 import { extractReviewPdfTextInChild } from '../reviewer/reviewPdfProcess.js';
 import { disposeRemoteAgentHost, installRemoteAgentHost } from '../remote-agent/host/service.js';
 import { disposeLocalAgentHost, installLocalAgentHost } from '../local-agent/service.js';
@@ -481,10 +483,16 @@ let botRuntimeResourcePreflight:
 let _registerPiAgent: (() => boolean) | null = null;
 let providerAccessRuntimeRefreshListener: (() => void) | null = null;
 let modelContextRuntimeRefreshListener: (() => void) | null = null;
+let modelGroupRuntimeRefreshListener: (() => void) | null = null;
 
 /** Reconcile active tasks after a catalog working-default update. */
 export function setModelContextRuntimeRefreshListener(listener: (() => void) | null): void {
   modelContextRuntimeRefreshListener = listener;
+}
+
+/** Register the model-group cache invalidation that follows provider model changes. */
+export function setModelGroupRuntimeRefreshListener(listener: (() => void) | null): void {
+  modelGroupRuntimeRefreshListener = listener;
 }
 
 /** Register the bootstrap-owned runtime reconciliation that follows provider access changes. */
@@ -530,6 +538,13 @@ let _codexApiModelBackfill: CodexModelBackfillCoordinator | null = null;
 /** Refresh selectable model capabilities, then notify every local/remote renderer. */
 export function refreshSelectableModelsAndBroadcast(payload: Record<string, unknown>): void {
   if (_maker) refreshCatalogDerivedModels(_maker, getDesktopSelectableCatalog());
+  try {
+    modelGroupRuntimeRefreshListener?.();
+  } catch (error) {
+    desktopMakerLogger.warn('model group runtime refresh listener failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
   try {
     providerAccessRuntimeRefreshListener?.();
   } catch (error) {
@@ -675,6 +690,17 @@ let _codexCredentialChangeGuard: CodexLocalCredentialChangeGuard | null = null;
 let _beforeLocalCodexSessionStartHook: (() => Promise<void>) | null = null;
 export function setBeforeLocalCodexSessionStartHook(hook: (() => Promise<void>) | null): void {
   _beforeLocalCodexSessionStartHook = hook;
+}
+
+/**
+ * 远程执行器（`cindy_exec`）后台命令完成自动唤醒通道。
+ * 依赖方向：maker-ipc → maker-host，由 maker-ipc 注册阶段注入，跨 resetMaker 保留。
+ */
+let _remoteExecBackgroundContinuation: RemoteExecBackgroundContinuation | null = null;
+export function setRemoteExecBackgroundContinuation(
+  continuation: RemoteExecBackgroundContinuation | null,
+): void {
+  _remoteExecBackgroundContinuation = continuation;
 }
 
 /** IPC owns the existing idle retry and input queue wake lifecycle. */
@@ -1472,7 +1498,9 @@ export function getMaker(): Maker {
       getManagedSkills: listCindyManagedSkills,
       scanLocalCustomizations,
       auth: desktopClaudeAuthAdapter,
-      runtimeConfig: buildDesktopClaudeRuntimeConfig(getClaudeEndpoint, resolveClaudeAgentEndpoint),
+      runtimeConfig: Object.assign(buildDesktopClaudeRuntimeConfig(getClaudeEndpoint, resolveClaudeAgentEndpoint), {
+        needsClaudeMidConversationSystemFallback,
+      }),
       get binaryPath() { return requireBinary('claude-code'); },
       logger: desktopMakerLogger,
       turnChangeCapture: {
@@ -2589,6 +2617,7 @@ export function getMaker(): Maker {
       },
     });
 
+    setProviderShareDirectTargetActiveCheck(hasActiveSharedTaskTarget);
     _maker = new Maker({
       createOneShotUsageRecorder,
       agents: makerAgents,
@@ -2601,6 +2630,7 @@ export function getMaker(): Maker {
         attachmentStorageRoots: sessionId => attachmentStorageRoots(sessionId),
         ensureWorktreeReady: (sessionId, signal) =>
           WorktreeManager.ensureBackgroundCheckoutReady(sessionId, signal),
+        backgroundContinuation: () => _remoteExecBackgroundContinuation,
         remoteInvoke: remoteBackgroundInvoke,
         renewSharedProviderLink: (peer) => isCrossRegionProviderShareTarget(peer)
           ? renewCrossRegionProviderShareLink(peer) : openRemoteLink(peer),

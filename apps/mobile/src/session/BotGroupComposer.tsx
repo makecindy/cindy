@@ -30,6 +30,7 @@ import {
   filterBotGroupMentionCandidates,
   findBotGroupMentionQuery,
   insertBotGroupMention,
+  botGroupReplyMention,
   resolveBotGroupMentions,
   retainBotGroupTrackedMentions,
   type BotGroupTrackedMention,
@@ -82,6 +83,7 @@ type MentionOption =
 
 export interface BotGroupComposerHandle {
   mentionBot(botId: string): void;
+  replyToAuthor(authorId: string | null): void;
 }
 
 function focusFromTimeline(input: TextInputInstance | null) {
@@ -94,7 +96,7 @@ function focusFromTimeline(input: TextInputInstance | null) {
 }
 
 export function BotGroupComposer({
-  ref, pullThrough, members, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, uploadAttachment, quoteMessageId, focusRequest, onSend, onStop, topic = false, placeholder: placeholderOverride, maskIndicator, onParticipate,
+  ref, pullThrough, members, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, uploadAttachment, quoteMessageId, onSend, onStop, topic = false, placeholder: placeholderOverride, maskIndicator, onParticipate,
 }: {
   ref?: Ref<BotGroupComposerHandle>;
   pullThrough?: ComposerPullThroughBridge;
@@ -118,8 +120,6 @@ export function BotGroupComposer({
   placeholder?: string;
   /** The message being replied to; part of the send intent. */
   quoteMessageId?: string;
-  /** Bumped on every reply tap, so replying to the same message again still focuses the input. */
-  focusRequest?: number;
   /** Rejects with the host's error; the draft comes back and the attachments stay. */
   onSend(input: BotGroupSendInput): Promise<void>;
   onStop(): Promise<void>;
@@ -138,9 +138,6 @@ export function BotGroupComposer({
   const waitForLeaveDecision = useConfirmLeaveWhileUploading(waitingUploads);
   const [stopping, setStopping] = useState(false);
   const inputRef = useRef<TextInputInstance>(null);
-  useEffect(() => {
-    if (focusRequest) focusFromTimeline(inputRef.current);
-  }, [focusRequest]);
   const textRef = useRef(text);
   const updateText = (value: string) => {
     textRef.current = value;
@@ -236,12 +233,16 @@ export function BotGroupComposer({
   useEffect(() => { if (!text) resetResize(); }, [text, resetResize]);
 
 
-  const insertMention = (option: MentionOption, draft: string, range: { start: number; end: number }) => {
-    const next = insertBotGroupMention(draft, range, option.label);
+  const applyTextAndCaret = (next: { text: string; caret: number }) => {
     updateText(next.text);
     selectionRef.current = { start: next.caret, end: next.caret };
     setCaret(next.caret);
     setForcedSelection({ start: next.caret, end: next.caret });
+  };
+
+  const insertMention = (option: MentionOption, draft: string, range: { start: number; end: number }) => {
+    const next = insertBotGroupMention(draft, range, option.label);
+    applyTextAndCaret(next);
     setTracked(current => {
       const remaining = retainBotGroupTrackedMentions(draft, next.text, {
         members: mentionMembers,
@@ -258,6 +259,17 @@ export function BotGroupComposer({
   };
 
   useImperativeHandle(ref, () => ({
+    replyToAuthor(authorId) {
+      if (online && conversationKind !== 'direct') {
+        const author = mentionCandidates.find(member => member.botId === authorId);
+        const next = botGroupReplyMention(textRef.current, tracked, author);
+        if (next) {
+          applyTextAndCaret(next);
+          setTracked(next.tracked);
+        }
+      }
+      focusFromTimeline(inputRef.current);
+    },
     mentionBot(botId) {
       if (!online) return;
       const member = mentionCandidates.find(candidate => candidate.botId === botId && candidate.actorKind !== 'human');
