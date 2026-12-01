@@ -42,6 +42,7 @@ import { messages, sessions } from '../../desktop/src/main/localDb/schema.ts';
 import { initLogger } from '../../desktop/src/main/logger.ts';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { getSharedProjectPref } from '../../desktop/src/main/hook-control/sharedProjectPrefs.ts';
+import { recordGroupMessage } from '../../desktop/src/main/hook-control/groupWindow.ts';
 import { imAttachmentsRoot, removeImSessionAttachmentDirs } from '../../desktop/src/main/im/shared/inboundFileStaging.ts';
 
 async function listen(server) {
@@ -155,8 +156,8 @@ test('local Telegram management validates, receives, resumes and removes the enc
   const feishuBindCodeCanary = '7KQ4-M2XD';
   const feishuLink = (app, state = feishuCanary) =>
     `https://accounts.${app.brand === 'lark' ? 'larksuite.com' : 'feishu.cn'}/open-apis/authen/v1/authorize?client_id=${app.appId}&redirect_uri=https%3A%2F%2Ffixture.invalid%2Fcallback&state=${state}`;
-  const storeApp = { appId: 'cli_fixture_store', brand: 'lark', appType: 'store', botName: 'Store test bot', organization: null };
-  const orgApp = { appId: 'cli_fixture_org', brand: 'feishu', appType: 'self_built', botName: 'Org test bot', organization: 'Fixture' };
+  const storeApp = { appId: 'cli_f17e000000000001', brand: 'lark', appType: 'store', botName: 'Store test bot', organization: null };
+  const orgApp = { appId: 'cli_f17e000000000002', brand: 'feishu', appType: 'self_built', botName: 'Org test bot', organization: 'Fixture' };
   const unboundFeishu = {
     ...hookUnbound, provider: 'feishu', scopeId: storeApp.appId, scopeName: storeApp.botName,
     bindCode: null,
@@ -384,6 +385,14 @@ test('local Telegram management validates, receives, resumes and removes the enc
       onCardAction() { return () => {}; },
       onStatusChange() { return () => {}; },
       async getChatName() { return null; },
+      async fetchChatHistoryPage() {
+        return { messages: [{
+          messageId: 'om_host_history', threadId: '', senderOpenId: 'ou_history',
+          senderName: 'Fixture member', senderIsBot: false, text: 'Lark history proof',
+          attachments: [{ kind: 'image', imageKey: 'img_fixture' }], createTimeMs: Date.now() - 1_000,
+        }], nextPageToken: null };
+      },
+      async downloadMessageAttachments() { return { attachments: [], unsupported: [] }; },
       async sendText(_id, value) { feishuDelivered.push(value); return { messageId: `om_${feishuDelivered.length}` }; },
       async sendMarkdownText(_id, value) { feishuDelivered.push(value); return { messageId: `om_${feishuDelivered.length}` }; },
       async sendInteractiveCard(_id, card) { feishuDelivered.push(JSON.stringify(card)); return { messageId: `om_${feishuDelivered.length}` }; },
@@ -426,12 +435,12 @@ test('local Telegram management validates, receives, resumes and removes the enc
     response.end(JSON.stringify({ ok: true, result }));
   });
   const fakeUrl = await listen(fake);
-  const push = text => {
+  const push = (text, details = {}) => {
     updateId++;
     incoming.push({
       update_id: updateId,
       message: { message_id: updateId, text, date: Math.floor(Date.now() / 1000), from: owner,
-        chat: { id: owner.id, type: 'private' } },
+        chat: { id: owner.id, type: 'private' }, ...details },
     });
   };
   await fs.writeFile(path.join(profile, 'host-api-token'), 'synthetic-local-bearer', { mode: 0o600 });
@@ -666,6 +675,22 @@ test('local Telegram management validates, receives, resumes and removes the enc
   await until(async () => (await cli(['list'])).status.kind === 'connected');
   push('after restart');
   await until(() => delivered.some(text => text.includes('Fixture reply for') && text.includes('after restart')), readTestLog);
+
+  // Integration, #14267: one history image before a group @ exercises Host
+  // assembly, which the desktop group-window tests cannot cover.
+  const groupChat = { id: -100845, type: 'supergroup', title: 'Fixture group' };
+  push(undefined, {
+    chat: groupChat, caption: 'Telegram history proof',
+    photo: [{ file_id: 'fixture-photo', file_unique_id: 'fixture-photo', width: 1, height: 1 }],
+  });
+  push('@fixture_bot Telegram group turn', {
+    chat: groupChat, entities: [{ type: 'mention', offset: 0, length: '@fixture_bot'.length }],
+  });
+  const telegramGroupReply = () => delivered.find(text => text.includes('Fixture reply for') && text.includes('Telegram group turn'));
+  await until(telegramGroupReply, readTestLog);
+  assert.match(telegramGroupReply(), /Telegram history proof/);
+  assert.doesNotMatch(telegramGroupReply(), /cindy_group_history|cindy_telegram_bot/);
+
   conflict = true;
   await until(async () => (await cli(['list'])).status.kind === 'conflict');
   assert.equal((await cli(['offline'])).status.kind, 'offline');
@@ -749,6 +774,28 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.equal(queue.isTurnRunning(row.id), false);
     sendHook(makeTaskDispatch({ ...dispatch, sessionId: row.id, requestId: 'official-hook-next' }));
     assert.equal((await finish('official-hook-next')).payload.status, 'ok');
+
+    // Integration, #14267: use a saved history row outside eager image-fetch
+    // time, and dispatch the next group turn through the actual Host hook.
+    const hookGroupChatId = '-100846';
+    await recordGroupMessage({
+      provider: 'telegram', chatId: hookGroupChatId, threadId: null, chatName: 'Fixture hook group',
+      messageId: '512', author: { name: 'Fixture member' }, text: 'Official Telegram history proof',
+      imageRefs: [{ fileId: 'fixture-hook-photo', name: 'photo.png', mimeType: 'image/png' }],
+      sentAt: Date.now() - 180_000,
+    }, hookConfirmed.principalId);
+    sendHook(makeTaskDispatch({
+      ...dispatch,
+      requestId: 'official-hook-group-turn',
+      externalKey: `telegram:group:${hookConfirmed.scopeId}:${hookGroupChatId}:${hookConfirmed.principalId}:g1`,
+      prompt: 'Official Telegram group turn',
+      source: { im: 'telegram', userText: 'Official Telegram group turn', triggerMessageId: '513' },
+    }));
+    const groupCompletion = await finish('official-hook-group-turn');
+    assert.equal(groupCompletion.payload.status, 'ok', JSON.stringify(groupCompletion));
+    assert.match(groupCompletion.payload.finalText, /Official Telegram history proof/);
+    assert.doesNotMatch(groupCompletion.payload.finalText, /cindy_group_history/);
+
     assert.equal((await officialCli('offline')).status, 'disabled');
     assert.equal((await officialCli('list')).bindingId, hookConfirmed.bindingId);
     await officialCli('online');
@@ -785,15 +832,15 @@ test('local Telegram management validates, receives, resumes and removes the enc
   await t.test('personal Lark dispatches a Host turn and resumes without another CLI connect', async () => {
     const secret = 'synthetic_feishu_dispatch_canary';
     const cliFeishu = (args, input = '') => runFeishuCommand(profile, args, Readable.from(input ? [input + '\n'] : []));
-    const linked = await cliFeishu(['connect', 'lark', 'cli_test_app'], secret);
-    assert.equal(linked.appId, 'cli_test_app');
+    const linked = await cliFeishu(['connect', 'lark', 'cli_0000000000000003'], secret);
+    assert.equal(linked.appId, 'cli_0000000000000003');
     assert.equal(linked.service, 'lark');
     assert.ok(!JSON.stringify(linked).includes(secret));
     assert.equal(typeof feishuMessage, 'function');
-    const emit = async text => feishuMessage({
+    const emit = async (text, details = {}) => feishuMessage({
       channelName: 'feishu', senderId: 'ou_feishu_owner', chatId: 'oc_feishu_owner',
-      contextId: 'cli_test_app', messageId: `om_trigger_${text.replace(/\W/g, '_')}`,
-      text, attachments: [], unsupported: [],
+      contextId: 'cli_0000000000000003', messageId: `om_trigger_${text.replace(/\W/g, '_')}`,
+      text, attachments: [], unsupported: [], ...details,
     });
     await emit('Lark first');
     const firstReply = () => feishuDelivered.find(value => value.includes('Fixture reply for') && value.includes('Lark first'));
@@ -803,7 +850,19 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.doesNotMatch(firstReply(), /cindy_feishu_bot/);
     const feishuSessions = opened.db.prepare("SELECT working_dir FROM sessions WHERE source = 'feishu'").all();
     assert.equal(feishuSessions.length, 1);
-    assert.equal(feishuSessions[0].working_dir, path.join(ownerRoot, 'im-working-dir', 'cli_test_app'));
+    assert.equal(feishuSessions[0].working_dir, path.join(ownerRoot, 'im-working-dir', 'cli_0000000000000003'));
+    // Integration, #14267: the real Host adapter receives a history image
+    // whose download fails. The desktop adapter should still offer lookup.
+    await emit('Lark group turn', {
+      senderId: 'g/oc_fixture_lark_group', chatId: 'oc_fixture_lark_group',
+      speaker: { id: 'ou_feishu_owner', name: 'Fixture owner', isOwner: true },
+    });
+    const larkGroupReply = () => feishuDelivered.find(value =>
+      value.includes('Fixture reply for') && value.includes('Lark group turn'));
+    await until(larkGroupReply, readTestLog);
+    assert.match(larkGroupReply(), /Lark history proof/);
+    assert.doesNotMatch(larkGroupReply(), /cindy_group_history|cindy_feishu_bot/);
+
     await shutdownRuntime();
     const connections = feishuConnected;
     await boot();
@@ -930,11 +989,18 @@ test('local Telegram management validates, receives, resumes and removes the enc
     assert.deepEqual([desktopInputs, discordInputs.length, delivered.length], [1, 1, 1]);
     assert.doesNotMatch(discordInputs[0], /cindy_discord/);
     const guildRequest = 'Discord allowed channel proof';
+    // Integration, #14267: an oversized history image stays in the context
+    // as an unavailable attachment without contacting an external CDN.
+    platform.addHistoryMessage(platform.allowedChannelId, 'Discord history proof', [{
+      id: '555555555555555555', filename: 'fixture-history.png', content_type: 'image/png',
+      size: 60 * 1024 * 1024, url: 'https://cdn.discordapp.com/attachments/fixture-history.png',
+    }]);
     platform.mention(platform.blockedChannelId, 'Discord blocked channel');
     platform.mention(platform.allowedChannelId, guildRequest);
     await until(() => platform.terminal.some(text => text.includes(guildRequest)), readTestLog);
     assert.equal(discordInputs.length, 2);
-    assert.doesNotMatch(discordInputs[1], /cindy_discord|Discord blocked channel/);
+    assert.match(discordInputs[1], /Discord history proof.*fixture-history\.png/);
+    assert.doesNotMatch(discordInputs[1], /cindy_discord|cindy_group_history|Discord blocked channel/);
     const guildTasks = await client.drizzle.select().from(sessions).where(eq(sessions.source, 'discord'));
     assert.deepEqual(guildTasks.map(row => row.imUserId).sort(), [
       platform.ownerUserId, `g/${platform.guildId}/${platform.allowedChannelId}`,
