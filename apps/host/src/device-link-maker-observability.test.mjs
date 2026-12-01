@@ -44,7 +44,9 @@ import {
   setCurrentDbClient,
 } from '../../desktop/src/main/localDb/client/current.ts';
 import { reconcileStrandedOrcaLeads } from '../../desktop/src/main/localDb/orcaStrandedLeadReconcile.ts';
+import { getSessionRowSnapshotStrict } from '../../desktop/src/main/localDb/sessionDispatchSnapshot.ts';
 import { setSessionRouteLockImplementation, withSessionRouteLock } from '../../desktop/src/main/localDb/sessionRouteLock.ts';
+import { evaluateOrcaDeliveryScope } from '../../desktop/src/main/maker-ipc/orcaTeamService.ts';
 import { withSendToSessionLock } from '../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import {
   agentInputQueueSnapshots,
@@ -238,6 +240,36 @@ async function createObservabilityFixture(t) {
       createdAt: now - 1_000,
       updatedAt: now - 1_000,
     },
+    {
+      id: 'sess-acp',
+      title: 'ACP Session',
+      workingDir: root,
+      model: 'acp-model',
+      providerId: 'prov-main',
+      effort: 'high',
+      permissionMode: 'ask',
+      status: 'active',
+      sdkSessionId: 'sdk-acp-1',
+      agentKind: 'acp',
+      workspaceKind: 'project',
+      createdAt: now - 900,
+      updatedAt: now - 900,
+    },
+    {
+      id: 'sess-cc-cold',
+      title: 'Cold Claude Session',
+      workingDir: root,
+      model: 'claude-sonnet',
+      providerId: 'prov-main',
+      effort: 'high',
+      permissionMode: 'ask',
+      status: 'active',
+      sdkSessionId: 'sdk-cc-cold-1',
+      agentKind: 'cc',
+      workspaceKind: 'project',
+      createdAt: now - 800,
+      updatedAt: now - 800,
+    },
   ]);
 
   await database.drizzle.insert(messages).values([
@@ -311,6 +343,7 @@ async function createObservabilityFixture(t) {
   const sentTurns = [];
   const archiveCleanups = [];
   let onFinishSideChatArchive = null;
+  let onRestoreClaudeForContextUsage = null;
   let ccTurnRunning = false;
   let held = null;
 
@@ -371,6 +404,30 @@ async function createObservabilityFixture(t) {
         listBackgroundTasks: () => [],
         countPendingWakeContinuations: () => 0,
         isTurnRunning: () => false,
+      },
+    ],
+    [
+      'sess-acp',
+      {
+        id: 'sess-acp',
+        agentKind: 'acp',
+        remoteHostId: null,
+        // Stale pre-restore snapshot: available_commands_update has not arrived yet.
+        capabilities: { manualCompact: { supported: false } },
+        listBackgroundTasks: () => [],
+        countPendingWakeContinuations: () => 0,
+        isTurnRunning: () => false,
+        compactSession: async (instructions, beforeDelivery) => {
+          await beforeDelivery?.();
+          if (instructions) {
+            throw Object.assign(new Error('Focus instructions are not supported by ACP compact'), {
+              name: 'NotSupportedError',
+              capability: 'manualCompact',
+            });
+          }
+          compactCalls.push({ sessionId: 'sess-acp', instructions });
+          return { tokensBefore: 9_000, tokensAfter: 2_500, noop: false };
+        },
       },
     ],
   ]);
@@ -479,6 +536,13 @@ async function createObservabilityFixture(t) {
         inputQueue.compactControl(id, instructions, beforeMutation, beforeDelivery),
       compactInput: (id, createOpts, opts, beforeMutation) =>
         inputQueue.compact(id, createOpts, opts, beforeMutation),
+      restoreClaudeSessionForContextUsage: async (sessionId, check) => {
+        if (onRestoreClaudeForContextUsage) {
+          return onRestoreClaudeForContextUsage(sessionId, check);
+        }
+        await check();
+        return null;
+      },
       createSideChat: (sourceSessionId, childId, options) =>
         hostFork.createSideChat(sourceSessionId, childId, options),
       finishSideChatArchive: async (sessionId, assertCurrent) => {
@@ -537,6 +601,9 @@ async function createObservabilityFixture(t) {
     },
     setFinishSideChatArchiveHook(hook) {
       onFinishSideChatArchive = hook;
+    },
+    setRestoreClaudeForContextUsageHook(hook) {
+      onRestoreClaudeForContextUsage = hook;
     },
     setHeld(reason) {
       held = reason;
@@ -786,11 +853,27 @@ test('review fixes: review budget lock, revoked queued /compact, revoked lock-wa
   assert.match(reviewBudget.error.message, /\[UNSUPPORTED_CAPABILITY\]/);
   assert.equal(readSessionContextWindowBudget('sess-review'), null);
 
-  // Fix 2 (P1): linked side-chat archive releases the Lead route lock before awaiting
-  // runtime/Orca cleanup, so a concurrent `orca.endTeam` waiting on that route lock never deadlocks.
+  // Fix 2 (P1) + Round-2 Fix 2 (P2): linked side-chat archive releases the Lead route lock before awaiting
+  // runtime/Orca cleanup, AND `getSessionRowSnapshotStrict` surfaces `sideChatClosePending: true` so
+  // Orca delivery authority immediately aborts (`task-gone`) while Phase 2 cleanup is in flight.
   let endTeamFinished = false;
   let concurrentEndTeamPromise = null;
+  let phase2DeliveryVerdict = null;
   f.setFinishSideChatArchiveHook(async (sessionId) => {
+    const snap = await getSessionRowSnapshotStrict(sessionId);
+    assert.equal(snap?.sideChatClosePending, true);
+    phase2DeliveryVerdict = evaluateOrcaDeliveryScope({
+      clearedAtAtCapture: null,
+      persistedAtCapture: { mode: 'ask', planEnabled: false },
+      liveAtCapture: null,
+      row: snap && {
+        ...snap,
+        clearedAt: snap.clearedAt ?? null,
+        permissionMode: snap.permissionMode ?? '',
+        planModeEnabled: snap.planModeEnabled === true,
+      },
+      live: null,
+    });
     // Simulate a concurrent `orca.endTeam` that needs to acquire and release the Lead route lock
     // (exactly like `apps/host/src/agent/orca.ts:766`). If Phase 1 still held the lock, this would deadlock.
     concurrentEndTeamPromise = withSessionRouteLock(sessionId, async () => {
@@ -803,8 +886,18 @@ test('review fixes: review budget lock, revoked queued /compact, revoked lock-wa
     { status: 'archived', archiveSideChatParentId: 'sess-cc' },
   ]);
   assert.equal(archived.ok, true, JSON.stringify(archived.error));
+  assert.equal(phase2DeliveryVerdict, 'task-gone');
   assert.equal(endTeamFinished, true);
   assert.deepEqual(f.archiveCleanups, ['side-promoted']);
+
+  // Round-2 Fix 3 (P2): ACP sessions go through `compactSession` without premature capability rejection
+  // even when the pre-restore capability snapshot reports `manualCompact.supported === false`.
+  const acpCompactOk = await f.invoke(MAKER_INVOKE.COMPACT_SESSION, ['sess-acp']);
+  assert.equal(acpCompactOk.ok, true, JSON.stringify(acpCompactOk.error));
+  assert.deepEqual(acpCompactOk.result, { tokensBefore: 9_000, tokensAfter: 2_500, noop: false });
+  const acpCompactUnsupported = await f.invoke(MAKER_INVOKE.COMPACT_SESSION, ['sess-acp', 'focus']);
+  assert.equal(acpCompactUnsupported.ok, false);
+  assert.match(acpCompactUnsupported.error.message, /\[UNSUPPORTED_CAPABILITY\]/);
 
   // Fix 3 (P2): writable Host startup reconciles stranded sideChatClosePending + active Orca team/workers.
   const now = Date.now();
@@ -895,12 +988,37 @@ test('review fixes: review budget lock, revoked queued /compact, revoked lock-wa
   });
   await lockReady;
 
+  // Round-2 Fix 1 (P1): cold Claude restore in `maker:get-context-usage` rechecks controller authorization
+  // inside its `check()` callback before spawning Claude.
+  let coldRestoreEntered;
+  const coldRestoreReady = new Promise((resolve) => { coldRestoreEntered = resolve; });
+  let releaseColdRestore;
+  const coldRestoreGate = new Promise((resolve) => { releaseColdRestore = resolve; });
+  let coldRestoreSpawns = 0;
+  f.setRestoreClaudeForContextUsageHook(async (_sessionId, check) => {
+    coldRestoreEntered();
+    await coldRestoreGate;
+    await check();
+    coldRestoreSpawns += 1;
+    return {
+      agentKind: 'claude-code',
+      getContextUsage: async () => ({ totalTokens: 100, maxTokens: 200_000 }),
+    };
+  });
+  const pendingColdUsage = f.invoke(MAKER_INVOKE.GET_CONTEXT_USAGE, ['sess-cc-cold', { agentKind: 'claude-code' }]);
+  await coldRestoreReady;
+
   const pendingBudgetInvoke = f.invoke(MAKER_INVOKE.SET_CONTEXT_WINDOW_BUDGET, ['sess-cc', 333_333]);
   // Give the invoke time to reach the Host and wait on the route lock, then revoke the controller.
   await new Promise((resolve) => setTimeout(resolve, 40));
   await f.host.revoke('desktop');
   releaseLock();
+  releaseColdRestore();
   await lockHolder;
+
+  const revokedColdUsage = await pendingColdUsage.catch((err) => ({ ok: false, error: { message: err.message } }));
+  assert.equal(revokedColdUsage.ok, false);
+  assert.equal(coldRestoreSpawns, 0, 'revoked controller must not spawn a cold Claude process');
 
   const revokedBudget = await pendingBudgetInvoke.catch((err) => ({ ok: false, error: { message: err.message } }));
   assert.equal(revokedBudget.ok, false);

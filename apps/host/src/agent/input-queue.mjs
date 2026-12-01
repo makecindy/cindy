@@ -780,11 +780,23 @@ export function createInputQueue(deps) {
             const live = previous ?? await executor.restoreSession(id, storedSessionOptions(row), check);
             restored = !previous;
             await check();
-            if (!live?.capabilities.manualCompact?.supported) {
+            const isAcp = live?.agentKind === 'acp';
+            if (!isAcp && !live?.capabilities.manualCompact?.supported) {
               throwIpcError('UNSUPPORTED_CAPABILITY', 'This agent does not support manual context compaction');
             }
-            const deliveryCheck = (live.agentKind === 'pi' || live.agentKind === 'acp') ? beforeDelivery : undefined;
-            const result = await live.compactSession(instructions, deliveryCheck);
+            if (!live || typeof live.compactSession !== 'function') {
+              throwIpcError('UNSUPPORTED_CAPABILITY', 'This agent does not support manual context compaction');
+            }
+            const deliveryCheck = (live.agentKind === 'pi' || isAcp) ? beforeDelivery : undefined;
+            let result;
+            try {
+              result = await live.compactSession(instructions, deliveryCheck);
+            } catch (error) {
+              if (error instanceof Error && (error.name === 'NotSupportedError' || error.code === 'UNSUPPORTED_CAPABILITY')) {
+                throwIpcError('UNSUPPORTED_CAPABILITY', error.message || 'This agent does not support manual context compaction');
+              }
+              throw error;
+            }
             await check();
             return result;
           } finally {

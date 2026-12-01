@@ -241,8 +241,13 @@ export function registerHostMakerObservabilityChannels(
     if (typeof sessionId !== 'string' || sessionId.length === 0) {
       throwIpcError('INVALID_PARAMS', 'sessionId required');
     }
-    const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
+    const caller = getDeviceLinkInvokeContext();
+    const sharedTask = caller?.sharedTask;
     const sharedTaskAccess = createSharedTaskContextUsageGuard(sharedTask, sessionId);
+    const assertControllerAccess = caller && !sharedTask && !isScopedPeer(caller.controllerDeviceId)
+      ? ctx.captureControllerAccess(caller.controllerDeviceId, false)
+      : undefined;
+    assertControllerAccess?.();
     sharedTaskAccess.assertCurrent();
     let sess = ports.getLiveSession?.(sessionId);
     if (!sess) {
@@ -256,6 +261,7 @@ export function registerHostMakerObservabilityChannels(
         .where(eq(sessions.id, sessionId))
         .limit(1);
       ctx.assertCurrent();
+      assertControllerAccess?.();
       sharedTaskAccess.assertCurrent();
       if (!row) {
         throwIpcError('NOT_FOUND', `Session ${sessionId} is not running`);
@@ -272,6 +278,7 @@ export function registerHostMakerObservabilityChannels(
       const check = async () => {
         ctx.assertCurrent();
         ctx.refuseWhileHeld();
+        assertControllerAccess?.();
         sharedTaskAccess.assertCurrent();
       };
       try {
@@ -293,6 +300,7 @@ export function registerHostMakerObservabilityChannels(
     try {
       const usage = await sess.getContextUsage();
       ctx.assertCurrent();
+      assertControllerAccess?.();
       sharedTaskAccess.assertCurrent();
       return usage;
     } catch (err) {
