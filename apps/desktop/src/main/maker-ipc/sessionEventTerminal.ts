@@ -41,7 +41,7 @@ import {
   isUnsupportedRequestOptionErrorData,
 } from './contextOverflowRollover.js';
 import { isTerminalTurnErrorEvent, type SessionListActivityTracker } from './sessionTurnActivityTracker.js';
-import { botGroupRuntimeFailureCode } from './botGroupRuntimeFailure.js';
+import { botGroupRuntimeFailureCode, buildBotGroupLocalFailureDiagnostic } from './botGroupRuntimeFailure.js';
 import { ProductTurnUsageTargetTracker } from './turnWallClock.js';
 import { createWorkerTurnStartSequencer } from './workerTurnStartSequencer.js';
 import {
@@ -296,7 +296,10 @@ export function finishSessionTerminalEvent(
       outcome: isTerminalTurnErrorEvent(event) ? 'error' : 'done',
       resultText: workerTerminalFinalText,
       resultMessageClientId: turnAssistantPersistId,
-      ...(isTerminalTurnErrorEvent(event) ? { failureCode: botGroupRuntimeFailureCode(event.data) } : {}),
+      ...(isTerminalTurnErrorEvent(event) ? {
+        failureCode: botGroupRuntimeFailureCode(event.data),
+        failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', session.id),
+      } : {}),
     } : null;
     const autoResumeSuppressesPersist = isSessionErrorSuppressed(
       deps.agentInputCoordinatorHolder,
@@ -440,6 +443,7 @@ export function finishSessionTerminalEvent(
           deps.autoResumeBookkeeping.stashBotGroupSuppressedTerminal(session.id, {
             sessionId: session.id, activeInputClientId: groupLaneInputClientId,
             outcome: 'error', resultText: '', failureCode: botGroupRuntimeFailureCode(event.data),
+            failureDiagnostic: buildBotGroupLocalFailureDiagnostic(event.data, 'runtime', session.id),
           });
         }
       }

@@ -124,6 +124,7 @@ describe('automation-generated sessions', () => {
       'review',
       'shared',
       'plugin',
+      'plugin-page',
     ]);
     expect(DESKTOP_VISIBLE_SESSION_SOURCES).toContain('feishu');
     expect(DESKTOP_VISIBLE_SESSION_SOURCES).toContain('telegram');

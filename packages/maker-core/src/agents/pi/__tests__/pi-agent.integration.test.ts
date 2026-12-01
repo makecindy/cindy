@@ -29,7 +29,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { PiAgent } from '../index.js';
-import { ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT } from '@cindy/maker-shared/rich-answer-guide';
+import { ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT, RICH_ANSWER_GUIDE } from '@cindy/maker-shared/rich-answer-guide';
 import { PiRpcProcess } from '../rpc-client.js';
 import * as sessionJsonlScan from '../session-jsonl-scan.js';
 import { providerCatalogForPi, providerModelGenerationRecord, providerPresetModelRecord, BUNDLED_CATALOG } from '@cindy/model-providers';
@@ -1491,7 +1491,9 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const systemText = (request: typeof requests[number]) => request.system.map(block => block.text).join('\n');
       expect(systemText(requests[1])).toContain('Project context verification marker.');
       expect(systemText(requests[1])).toContain('rich-answers');
-      expect(systemText(requests[0]).length - systemText(requests[1]).length).toBeGreaterThan(5_000);
+      // Both engines carry only the short delivery prompt; the full guide is read on demand.
+      for (const request of requests) expect(systemText(request)).not.toContain(RICH_ANSWER_GUIDE);
+      expect(Math.abs(systemText(requests[0]).length - systemText(requests[1]).length)).toBeLessThan(1_000);
     } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
 

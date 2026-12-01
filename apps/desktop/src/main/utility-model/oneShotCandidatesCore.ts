@@ -35,6 +35,7 @@ import {
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { isModelDisabled, isProviderDisabled } from '@cindy/model-providers';
 import { getProviderRouteCredentialRevision, isProviderRouteMutationInProgress } from '../maker-host/provider-route.js';
+import { resolveCopilotAccountUrl, withCopilotInferenceHeaders } from '../maker-host/copilot-account-url.js';
 import { withOpenCodeGoSessionHeader } from '../maker-host/opencode-go-session.js';
 import { withProviderAppAttribution } from '../maker-host/provider-app-attribution.js';
 import { effectiveXdGatewayBaseUrl } from '../model-access/effectiveEndpoint.js';
@@ -2590,10 +2591,19 @@ async function requestCustomProviderText(input: {
   credentialStillCurrent?: () => boolean | Promise<boolean>;
   routeStillCurrent?: () => boolean;
 }): Promise<string> {
+  // A token can select an account tier only for an official Copilot inference root.
+  const copilot = input.authStrategy === 'oauth-token'
+    && /^https:\/\/api\.(?:(?:individual|business|enterprise)\.)?githubcopilot\.com(?:\/v1)?\/?$/i.test(input.baseUrl);
+  const baseUrl = copilot ? resolveCopilotAccountUrl(input.baseUrl, input.credential) : input.baseUrl;
   const headers: Record<string, string> = {
-    ...(input.headers ?? {}),
+    ...(copilot ? withCopilotInferenceHeaders(baseUrl, input.headers) : input.headers),
     'Content-Type': 'application/json',
   };
+  if (copilot) {
+    const explicit = new Set(Object.keys(headers).map(key => key.toLowerCase()));
+    if (!explicit.has('x-initiator')) headers['X-Initiator'] = 'user';
+    if (!explicit.has('openai-intent')) headers['Openai-Intent'] = 'conversation-edits';
+  }
   const wire: ProviderWire =
     input.wireProtocol === 'anthropic-messages'
       || (input.wireProtocol === undefined && input.agentKind === 'claude-code')
@@ -2624,12 +2634,12 @@ async function requestCustomProviderText(input: {
     targets: {
       [wire]: {
         endpoint: input.requestPath
-          ? appendProviderRequestPath(input.baseUrl, input.requestPath)
+          ? appendProviderRequestPath(baseUrl, input.requestPath)
           : wire === 'responses'
-            ? joinProxyPath(input.baseUrl, '/responses')
+            ? joinProxyPath(baseUrl, '/responses')
             : wire === 'chat-completions'
-              ? joinProxyPath(input.baseUrl, '/chat/completions')
-              : joinAnthropicMessagesPath(input.baseUrl),
+              ? joinProxyPath(baseUrl, '/chat/completions')
+              : joinAnthropicMessagesPath(baseUrl),
         headers,
         model: input.model,
       },
@@ -2640,7 +2650,7 @@ async function requestCustomProviderText(input: {
       model: input.model,
       catalogModel: input.catalogModel,
       wire,
-      upstreamBase: input.baseUrl,
+      upstreamBase: baseUrl,
       // Unknown custom routes may reject optional fields from an otherwise compatible wire.
       minimalBodyFallback: true,
       disableReasoning: input.disableReasoning,

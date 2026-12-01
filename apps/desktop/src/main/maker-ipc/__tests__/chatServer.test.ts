@@ -1414,7 +1414,7 @@ describe('Chat Server result delivery and refresh', () => {
     const fields = vi.mocked(deps.log.warn).mock.calls.find(([name]) => name === 'Chat request failed')![1] as Record<string, unknown>;
     expect(fields).toMatchObject({ route: '/conversations/:id/messages', status: 400, code: 'INVALID_INPUT' });
     // Code locations of this build only: a base file name and line, no directory.
-    expect(fields.caller).toMatch(/^[\w$<>]*@chatServer\.ts:\d+( < [\w$<>]*@[\w.$-]+:\d+)?$/);
+    expect(fields.caller).toMatch(/^[\w$<>]*@chatGroupSend\.ts:\d+( < [\w$<>]*@[\w.$-]+:\d+)?$/);
     expect(JSON.stringify(fields)).not.toContain(roomId);
   });
 
@@ -1699,6 +1699,97 @@ describe('Chat Server result delivery and refresh', () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(deps.dispatch).toHaveBeenCalledOnce();
   }
+
+  it('records the execution trace through the production Chat Server entry', async () => {
+    const trace: string[] = [];
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/executions/claim') trace.push('claim');
+      if (method === 'POST' && body?.action) trace.push(String(body.action));
+      return response(route);
+    });
+    deps.dispatch = vi.fn(async input => {
+      trace.push('dispatch');
+      await input.onAccepted?.();
+      trace.push('receipt');
+      return { ok: true as const, targetSessionId: input.targetSessionId, wakeKind: 'queued' };
+    });
+    await start();
+    await service.settleLaneTurn({ ...terminal, activeInputClientId: vi.mocked(deps.dispatch).mock.calls[0]![0].clientId });
+    expect(trace).toEqual(['claim', 'heartbeat', 'dispatch', 'receipt', 'complete']);
+  });
+
+  // PR #14263 / bot-group-chat.md §4.4, unit: the production stop and terminal
+  // entries must retain their wire actions and lane aborts across extraction.
+  // Existing lost-receipt and stale-epoch tests do not hold reply preparation,
+  // the post-completion plan read, or a cancellation receipt while another stop arrives.
+  it.each(['preparing reply', 'reply already posted', 'cancel receipt pending'] as const)('preserves Desktop stop behavior with %s', async phase => {
+    const hold = Promise.withResolvers<void>();
+    const planId = '70000000-0000-4000-8000-000000000001';
+    const plan = { id: planId, kind: 'talk', revision: 1, source_message_id: execution.source_message_id,
+      request_text: 'Discuss', organizer_id: botId, creator_id: selfId, status: 'running', current_step: 0,
+      steps: [{ position: 0, botId, botName: 'Bot', task: 'Discuss', status: 'running' }] };
+    const source = { id: execution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Me' },
+      origin: 'user', deleted: false, threadRootId: null, content: [{ type: 'text', text: 'Discuss' }] };
+    const leased = phase === 'reply already posted' ? { ...execution, plan_id: planId, plan_step: 0 } : execution;
+    const trace: string[] = [];
+    let posted = false;
+    if (phase === 'preparing reply') {
+      replyFiles.prepare.mockImplementation(async text => {
+        trace.push('prepare');
+        await hold.promise;
+        return { text, attachments: [] };
+      });
+    }
+    deps.abortLane = vi.fn(async () => { trace.push('abort'); });
+    deps.onStepSettled = vi.fn();
+    fixture.handle.mockImplementation(async (route, _method, body) => {
+      if (route === '/executions/claim') {
+        const next = claimed ? null : leased;
+        claimed = true;
+        return { body: { execution: next } };
+      }
+      if (route.endsWith('/executions')) return { body: [leased] };
+      if (route.includes('/messages?')) return { body: [source] };
+      if (route.endsWith(`/messages/${source.id}`)) return { body: source };
+      // The round's execution list can be older than the already-published reply.
+      if (route.endsWith(`/plans?ids=${planId}`)) {
+        if (posted) { trace.push('read step'); await hold.promise; }
+        return { body: [plan] };
+      }
+      if (body?.action === 'complete') { trace.push('complete'); posted = true; }
+      if (body?.action === 'stop') trace.push('stop');
+      if (body?.action === 'cancel') {
+        trace.push('cancel');
+        if (phase === 'cancel receipt pending') await hold.promise;
+      }
+      if (body?.action === 'fail') trace.push('fail');
+      return response(route);
+    });
+    await start();
+    const finishing = phase === 'cancel receipt pending' ? undefined : service.settleLaneTurn(terminal);
+    const beforeStop = phase === 'preparing reply' ? ['prepare']
+      : phase === 'reply already posted' ? ['complete', 'read step'] : [];
+    await vi.advanceTimersByTimeAsync(0);
+    expect(trace).toEqual(beforeStop);
+    const stop = service.stopRound(roomId);
+    await vi.advanceTimersByTimeAsync(0);
+    const stopping = [...beforeStop, 'stop', 'abort'];
+    expect(trace).toEqual(phase === 'cancel receipt pending' ? [...stopping, 'cancel'] : stopping);
+    const repeated = phase === 'cancel receipt pending' ? service.stopRound(roomId) : undefined;
+    await vi.advanceTimersByTimeAsync(0);
+    hold.resolve();
+    expect(await stop).toEqual({ ok: true });
+    if (repeated) expect(await repeated).toEqual({ ok: true });
+    if (finishing) expect(await finishing).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(trace).toEqual(repeated ? [...stopping, 'cancel', 'stop'] : [...stopping, 'cancel']);
+    expect(deps.abortLane).toHaveBeenCalledExactlyOnceWith('lane');
+    expect(deps.dispatch).toHaveBeenCalledOnce();
+    expect(fixture.handle.mock.calls.find(([, , body]) => body?.action === 'cancel')?.[2]).toMatchObject({
+      epoch: execution.epoch, operationId: `chat:${execution.id}:${execution.epoch}:cancel`,
+    });
+  });
+
   // bot-group-chat.md §7.5: with no folder chosen here, a reply to the owner works in the one
   // registered project whose origin is the group's repository. Another member's reply never does,
   // even with `tools` access: the folder's work runs with the owner's logins.
@@ -2780,6 +2871,39 @@ describe('Chat Server result delivery and refresh', () => {
         expect(dispatched().at(-1)!.attachments).toEqual([downloaded(1), downloaded(2)]);
       });
     });
+    // #13865 / unit: a refused lane lookup must not repeatedly hit the shared Chat service on
+    // every polling tick; existing tests do not cover failure after a turn is claimed. The real
+    // service processes one source message while its independent lane lookup gets HTTP 400.
+    // Full file: 21.26s wall, including 15.29s collection of the existing large service suite.
+    it('backs off a refused lane lookup and recovers without replaying the active turn', async () => {
+      const source = message(5, selfId, 'hello');
+      const route = `/conversations/${roomId}/messages/${source.id}`;
+      const previous = fixture.handle.getMockImplementation()!;
+      let calls = 0;
+      let restored = false;
+      fixture.handle.mockImplementation((path, method, body) => {
+        if (path === route && method === 'GET') {
+          calls++;
+          if (calls !== 2 && !restored) return { status: 400, body: { error: { code: 'INVALID_INPUT' } } };
+        }
+        return previous(path, method, body);
+      });
+      history.push(source);
+      queue.push(request(5));
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(dispatched()).toHaveLength(1);
+      expect(calls).toBeLessThanOrEqual(4);
+      restored = true;
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(calls).toBeGreaterThan(4);
+      const recoveredCalls = calls;
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(calls).toBe(recoveredCalls);
+      expect(dispatched()).toHaveLength(1);
+      expect(await service.settleLaneTurn({ ...terminal, sessionId: dispatched()[0]!.targetSessionId,
+        activeInputClientId: dispatched()[0]!.clientId, resultText: 'Done' })).toBe(true);
+    });
+
     // The server offers this device requests in either lane.
     async function ask(n: number, text: string, requester = selfId) {
       history.push(message(n, requester, text));
@@ -2971,7 +3095,7 @@ describe('Chat Server result delivery and refresh', () => {
       const removed = new Set<string>();
       const store = { read: () => structuredClone(assistantStore.value) as Record<string, import('../chatServerWorkspaces.js').ChatAssistantSessionRecord>,
         save: (value: Record<string, import('../chatServerWorkspaces.js').ChatAssistantSessionRecord>) => { assistantStore.value = structuredClone(value); } };
-      const tasks = createGroupAssistantTasks({ current: () => true, store: () => store,
+      const tasks = createGroupAssistantTasks({ current: () => true, store: () => store, groupChannel: () => t('bots.groupChat.mask.catchup.main'),
         folders: { registered: async () => true, forWork: async () => ({ dir, auto: false, continueConversation: false }) },
         ensureSession: async ({ sessionId }) => ({ ok: true, sessionId: sessionId && !removed.has(sessionId) ? sessionId : `task-${++count}` }) });
       const group = { id: roomId, name: 'Room', project: null };
@@ -3076,6 +3200,145 @@ describe('Chat Server result delivery and refresh', () => {
       await vi.advanceTimersByTimeAsync(1000);
       expect(dispatched()).toHaveLength(2);
       expect(dispatched()[1]!.message.startsWith('@Cindy from the phone')).toBe(true);
+    });
+
+    // #10454: while the group's Cindy ran one request, the same person's @Cindy in another group was
+    // never read until that turn ended, so the server could settle it as an unclaimed timeout. Real
+    // entry: the account stream's work.available into withChatServer's claim loop. Existing cases only
+    // claim while idle. Minimal input: group A's request stays open, then a notice names group B.
+    // Another member's request in B is read once and left alone. One the server keeps for this
+    // member's other computer (every computer of the account hears the notice) is asked again on the
+    // 2 s doubling ladder, not dropped: an empty claim may also mean "not yet" (#13328 review).
+    it.each([
+      ['takes own request', selfId, true, 1, 1],
+      ['leaves another member\'s request', peerId, false, 0, 1],
+      ['backs off for own request kept for another computer', selfId, false, 4, 4],
+    ] as const)('%s in another group while busy there', async (_label, requester, granted, claims, reads) => {
+      await vi.advanceTimersByTimeAsync(2000);
+      const socket = fixture.sockets.at(-1)!;
+      Object.defineProperty(socket, 'readyState', { value: 1 });
+      socket.emit('message', JSON.stringify({ type: 'ready' }));
+      await ask(5, 'Long work in group A');
+      const otherRoom = '10000000-0000-4000-8000-000000000002';
+      const other = { ...request(7, requester), conversation_id: otherRoom, source_message_id: '50000000-0000-4000-8000-000000000777' };
+      let claimed = false;
+      const base = fixture.handle.getMockImplementation()!;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === `/conversations/${otherRoom}/executions`) return { body: claimed ? [] : [{ ...other, status: 'queued' }] };
+        if (route === '/executions/claim' && body?.executionId === other.id) { claimed = granted; return { body: { execution: granted ? other : null } }; }
+        if (route === `/conversations/${otherRoom}/messages/${other.source_message_id}`) return { body: { ...message(7, requester, 'Quick question in group B'), id: other.source_message_id } };
+        if (route === `/conversations/${otherRoom}/snapshot`) return { body: { room: { ...room(otherRoom), project: null }, members, messages: [], cursor: '1' } };
+        return base(route, method, body);
+      });
+      socket.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor: String(Date.now()),
+        changes: [{ type: 'work.available', data: { work: [{ botId: cindyId, conversationId: otherRoom }] } }] }));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(dispatched().map(input => input.message.split('\n')[0])).toEqual(granted
+        ? ['Long work in group A', 'Quick question in group B'] : ['Long work in group A']);
+      expect(fixture.handle.mock.calls.filter(([route, , body]) => route === '/executions/claim' && body?.executionId === other.id)).toHaveLength(claims);
+      if (!granted) expect(fixture.handle.mock.calls.filter(([route]) => route === `/conversations/${otherRoom}/executions`)).toHaveLength(reads);
+    });
+
+    // #13328 review, with A's request running throughout:
+    // - recovers: B's turn ended while A ran; B's next request got one empty claim, then became
+    //   claimable (the member chose this computer) with no new notice. Dropping the notice left B
+    //   unread until A ended; the backoff keeps it and asks again.
+    // - keeps backing off: B's own Thread runs, so B is swept every 10 s; the same empty main-group
+    //   execution follows the ladder instead of being claimed on every sweep, also while a newer
+    //   request waits behind B's Thread.
+    // - keeps the order: newer requests of B found only by that sweep never go before an older one
+    //   still backing off, and that one is asked at most once per pass.
+    // - execution.changed: the room stream naming the backed-off execution asks it on the next sweep.
+    // - stale empty answer: B's claim is on its way when B is moved to this computer and the notice
+    //   (work.available or execution.changed) arrives first; the old empty answer must not put B back
+    //   to sleep. B runs nothing here, so only that notice's wake can reach it, not a sweep.
+    it.each(['recovers after one empty claim', 'keeps backing off', 'keeps the order', 'asks again on execution.changed',
+      'survives a stale empty answer (work.available)', 'survives a stale empty answer (execution.changed)'] as const)('busy in another group, B %s', async variant => {
+      await vi.advanceTimersByTimeAsync(2000);
+      const socket = fixture.sockets.at(-1)!;
+      Object.defineProperty(socket, 'readyState', { value: 1 });
+      socket.emit('message', JSON.stringify({ type: 'ready' }));
+      const otherRoom = '10000000-0000-4000-8000-000000000002';
+      const recovers = variant === 'recovers after one empty claim';
+      const stale = variant.startsWith('survives a stale empty answer');
+      // B's first turn ends while A runs (recovers, stale), or keeps running in B's Thread.
+      const settlesB7 = recovers || stale;
+      const rootId = message(1, peerId, '').id;
+      const exec = (n: number) => ({ ...request(n), conversation_id: otherRoom, source_message_id: `50000000-0000-4000-8000-00000000077${n}` });
+      const [b7, b8, b9] = [exec(7), exec(8), exec(9)];
+      const b10 = { ...exec(6), id: '40000000-0000-4000-8000-000000000010' };
+      const queuedB = [b7];
+      // B's next request: empty once, then claimable (recovers), or empty until `grantedAt`.
+      let empty8 = 0, grantedAt = Infinity, suspend = false, release = () => {};
+      const base = fixture.handle.getMockImplementation()!;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === `/conversations/${otherRoom}/executions`) return { body: queuedB.map(e => ({ ...e, status: 'queued' })) };
+        if (route === '/executions/claim' && body?.executionId) {
+          const e = queuedB.find(row => row.id === body.executionId);
+          if (e === b8 && suspend) {
+            suspend = false;
+            return new Promise(resolve => { release = () => resolve({ body: { execution: null } }); });
+          }
+          if (!e || (e === b8 && recovers ? empty8++ === 0 : [b8, b9, b10].includes(e) && Date.now() < grantedAt)) return { body: { execution: null } };
+          queuedB.splice(queuedB.indexOf(e), 1); return { body: { execution: e } };
+        }
+        const m = /\/conversations\/10000000-0000-4000-8000-000000000002\/messages\/(50000000-0000-4000-8000-00000000077(\d))$/.exec(route);
+        if (m) return { body: { ...message(Number(m[2]), selfId, `B request ${m[2]}`, { threadRootId: (m[2] === '7' && !settlesB7) || (m[2] === '9' && variant === 'keeps backing off') ? rootId : null }), id: m[1] } };
+        if (route === `/conversations/${otherRoom}/snapshot`) return { body: { room: { ...room(otherRoom), project: null }, members, messages: [], cursor: '1' } };
+        return base(route, method, body);
+      });
+      await ask(5, 'Long work in group A');
+      socket.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor: String(Date.now()),
+        changes: [{ type: 'work.available', data: { work: [{ botId: cindyId, conversationId: otherRoom }] } }] }));
+      await vi.advanceTimersByTimeAsync(5_000);
+      const firstLines = () => dispatched().map(input => input.message.split('\n')[0]);
+      expect(firstLines()).toEqual(['Long work in group A', 'B request 7']);
+      if (settlesB7) await service.settleLaneTurn({ ...terminal, sessionId: dispatched()[1]!.targetSessionId, activeInputClientId: dispatched()[1]!.clientId, resultText: 'B done' });
+      queuedB.push(b8);
+      const claims8 = () => fixture.handle.mock.calls.filter(([route, , body]) => route === '/executions/claim' && body?.executionId === b8.id).length;
+      if (recovers) {
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(firstLines().at(-1)).toBe('B request 8');
+        expect(claims8()).toBe(2);
+      } else if (stale) {
+        for (let second = 0; second < 60 && claims8() < 4; second++) await vi.advanceTimersByTimeAsync(1000);
+        expect(claims8()).toBe(4);
+        // The fifth claim (16 s after the fourth) is held on its way; the next try after it would be 32 s out.
+        suspend = true;
+        for (let second = 0; second < 60 && claims8() < 5; second++) await vi.advanceTimersByTimeAsync(1000);
+        expect(claims8()).toBe(5);
+        grantedAt = Date.now();
+        socket.emit('message', JSON.stringify(variant.endsWith('(work.available)')
+          ? { type: 'changes', scope: `actor:${selfId}`, cursor: String(Date.now()),
+            changes: [{ type: 'work.available', data: { work: [{ botId: cindyId, conversationId: otherRoom }] } }] }
+          : { type: 'changes', scope: `conversation:${otherRoom}`, cursor: '1000',
+            changes: [{ type: 'execution.changed', entityId: b8.id, data: { status: 'queued', botId: cindyId } }] }));
+        release();
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(firstLines().slice(2)).toEqual(['B request 8']);
+      } else if (variant === 'keeps backing off') {
+        queuedB.push(b9);
+        await vi.advanceTimersByTimeAsync(300_000);
+        expect(fixture.handle.mock.calls.filter(([route, , body]) => route === '/executions/claim' && body?.executionId === b9.id)).toHaveLength(0);
+        // B's request is found only by the 10 s sweep of B, so the 2, 4, 8 … 60 s ladder rounds up to
+        // sweeps: 9 claims in 5 min (claiming on every sweep was 30).
+        expect(claims8()).toBe(9);
+      } else {
+        // Right after the fourth empty claim (on a sweep), the next try is 16 s out and the next sweep 10–12 s.
+        for (let second = 0; second < 60 && claims8() < 4; second++) await vi.advanceTimersByTimeAsync(1000);
+        expect(claims8()).toBe(4);
+        if (variant === 'keeps the order') {
+          // Two newer requests of the same conversation, refused too: one sweep asks the older one once.
+          queuedB.push(b9, b10);
+          await vi.advanceTimersByTimeAsync(13_000);
+          expect(claims8()).toBe(5);
+        }
+        grantedAt = Date.now();
+        if (variant !== 'keeps the order') socket.emit('message', JSON.stringify({ type: 'changes', scope: `conversation:${otherRoom}`, cursor: '1000',
+          changes: [{ type: 'execution.changed', entityId: b8.id, data: { status: 'queued', botId: cindyId } }] }));
+        await vi.advanceTimersByTimeAsync(13_000);
+        expect(firstLines().slice(2)).toEqual(['B request 8']);
+      }
     });
 
     // 2026-11-14 owner report: «已连接到某台电脑» said nothing about which computer took the request.
@@ -6666,12 +6929,14 @@ describe('Chat Server result delivery and refresh', () => {
       const initial = await service.getGroup(roomId);
       if (!initial.ok) throw new Error('Expected group');
       expect(initial.group.threads).toEqual([]);
+      expect(initial.group.threadsReady).toBeUndefined();
 
       await service.getGroup(roomId, { includeHistoricalThreads: true });
       await vi.waitFor(async () => {
         const hydrated = await service.getGroup(roomId, { includeHistoricalThreads: true });
         if (!hydrated.ok) throw new Error('Expected group');
         expect(hydrated.group.threadsSyncing).toBeUndefined();
+        expect(hydrated.group.threadsReady).toBe(true);
         expect(hydrated.group.threads).toEqual([expect.objectContaining({
           rootId: oldRootId,
           rootText: 'Earlier architecture thread',
@@ -6681,11 +6946,190 @@ describe('Chat Server result delivery and refresh', () => {
           lastMention: expect.objectContaining({ messageId: oldMention.id }),
         })]);
       });
-      // Closing the panel stops historical thread projection so normal group loads stay lightweight.
+      // Closing and reopening the panel retains the cached thread index with zero extra historical HTTP reads.
+      const countHistoricalReads = () => fixture.handle.mock.calls.filter(([route]) =>
+        route.includes('before=200') || route.includes(`threadRootId=${oldRootId}`) || route === `/conversations/${roomId}/messages/${oldRootId}`).length;
+      const readsBeforeClose = countHistoricalReads();
       const closed = await service.getGroup(roomId);
       if (!closed.ok) throw new Error('Expected group');
-      expect(closed.group.threads).toEqual([]);
+      expect(closed.group.threads).toEqual([expect.objectContaining({
+        rootId: oldRootId,
+        rootText: 'Earlier architecture thread',
+        participated: true,
+        mentionedMe: true,
+        following: true,
+      })]);
+      expect(closed.group.threadsReady).toBe(true);
       expect(closed.group.threadsSyncing).toBeUndefined();
+      const reopened = await service.getGroup(roomId, { includeHistoricalThreads: true });
+      if (!reopened.ok) throw new Error('Expected group');
+      expect(reopened.group.threadsReady).toBe(true);
+      expect(reopened.group.threadsSyncing).toBeUndefined();
+      expect(countHistoricalReads()).toBe(readsBeforeClose);
+    });
+
+    // Real-server regression: GET /messages/:id returns replyCount: 0 for roots older than the
+    // main-chat backfill window that are discovered via s.reads; replies must still hydrate.
+    it('hydrates historical read-tracked threads even when single-message root lookup reports replyCount 0', async () => {
+      const deepRootId = '70000000-0000-4000-8000-000000000080';
+      const deepRoot = { ...msg(deepRootId, 5, aliceId), replyCount: 0, content: [{ type: 'text', text: 'Deep historical thread' }] };
+      const deepReply = msg('70000000-0000-4000-8000-000000000081', 6, selfId, { threadRootId: deepRootId });
+      const filler = Array.from({ length: 100 }, (_, i) => msg(`70000000-0000-4000-8000-000000003${String(i).padStart(3, '0')}`, 200 + i, aliceId)).reverse();
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route.endsWith('/snapshot')) {
+          return { body: { room: room(roomId), members, messages: filler, cursor: '300', reads: [{ thread_key: 'main', read_seq: '300' }, { thread_key: deepRootId, read_seq: '6', following: true }] } };
+        }
+        if (route === `/conversations/${roomId}/messages/${deepRootId}`) return { body: deepRoot };
+        if (route.includes(`threadRootId=${deepRootId}`)) return { body: [deepReply] };
+        if (route.includes('before=200')) return { body: [] };
+        if (route.includes('/messages?limit=100')) return { body: filler };
+        return threadResponse(route, method, body);
+      });
+      await service.getGroup(roomId, { includeHistoricalThreads: true });
+      await vi.waitFor(async () => {
+        const hydrated = await service.getGroup(roomId, { includeHistoricalThreads: true });
+        if (!hydrated.ok) throw new Error('Expected group');
+        expect(hydrated.group.threadsReady).toBe(true);
+        expect(hydrated.group.threads).toEqual([expect.objectContaining({
+          rootId: deepRootId,
+          rootText: 'Deep historical thread',
+          replyCount: 1,
+          participated: true,
+          following: true,
+        })]);
+      });
+    });
+
+    // Review regression (P1 + P2): an offline jump >1 window must keep the prior covered cursor
+    // until gap-fill runs, and an offline edit with identical createdAt must beat stale cached text.
+    it('scans offline gaps after >1 window jump and prefers edited replies over stale cached text', async () => {
+      const initialRootId = '70000000-0000-4000-8000-000000000090';
+      const initialRoot = { ...msg(initialRootId, 50, aliceId), replyCount: 1, content: [{ type: 'text', text: 'Initial thread' }] };
+      const initialReply = {
+        ...msg('70000000-0000-4000-8000-000000000091', 299, aliceId, { threadRootId: initialRootId }),
+        createdAt: '2026-10-01T00:05:00.000Z',
+        mentions: [selfId],
+        content: [{ type: 'text', text: 'Before offline edit @me' }],
+      };
+      const editedReply = {
+        ...initialReply,
+        revision: 2,
+        content: [{ type: 'text', text: 'After offline edit @me' }],
+      };
+      const gapRootId = '70000000-0000-4000-8000-000000000092';
+      const gapRoot = { ...msg(gapRootId, 350, aliceId), replyCount: 1, content: [{ type: 'text', text: 'Offline gap thread' }] };
+      const gapReply = msg('70000000-0000-4000-8000-000000000093', 351, selfId, { threadRootId: gapRootId });
+      const firstWindow = [
+        initialReply,
+        ...Array.from({ length: 99 }, (_, i) => msg(`70000000-0000-4000-8000-000000004${String(i).padStart(3, '0')}`, 200 + i, aliceId)).reverse(),
+      ];
+      const jumpedWindow = [
+        editedReply,
+        ...Array.from({ length: 99 }, (_, i) => msg(`70000000-0000-4000-8000-000000005${String(i).padStart(3, '0')}`, 401 + i, aliceId)).reverse(),
+      ];
+      let phase: 'initial' | 'jumped' = 'initial';
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route.endsWith('/snapshot')) {
+          return {
+            body: {
+              room: room(roomId), members,
+              messages: phase === 'initial' ? firstWindow : jumpedWindow,
+              cursor: phase === 'initial' ? '300' : '500',
+              reads: [{ thread_key: 'main', read_seq: phase === 'initial' ? '300' : '500' }],
+            },
+          };
+        }
+        if (route === `/conversations/${roomId}/messages/${initialRootId}`) return { body: initialRoot };
+        if (route === `/conversations/${roomId}/messages/${gapRootId}`) return { body: gapRoot };
+        if (route.includes(`threadRootId=${initialRootId}`)) return { body: [phase === 'initial' ? initialReply : editedReply] };
+        if (route.includes(`threadRootId=${gapRootId}`)) return { body: [gapReply] };
+        if (route.includes('before=200')) return { body: [initialRoot] };
+        if (route.includes('before=401')) return { body: [gapReply, gapRoot] };
+        if (route.includes('/messages?limit=100')) return { body: phase === 'initial' ? firstWindow : jumpedWindow };
+        return threadResponse(route, method, body);
+      });
+
+      await service.getGroup(roomId, { includeHistoricalThreads: true });
+      await vi.waitFor(async () => {
+        const hydrated = await service.getGroup(roomId, { includeHistoricalThreads: true });
+        if (!hydrated.ok) throw new Error('Expected group');
+        expect(hydrated.group.threadsReady).toBe(true);
+        expect(hydrated.group.threads).toEqual([expect.objectContaining({
+          rootId: initialRootId,
+          lastReply: expect.objectContaining({ text: 'Before offline edit @me' }),
+        })]);
+      });
+
+      // Jump >100 messages ahead with an offline edit to initialReply (same createdAt) and a new thread in seq 350.
+      phase = 'jumped';
+      const normalAfterJump = await service.getGroup(roomId);
+      if (!normalAfterJump.ok) throw new Error('Expected group');
+      // Must NOT claim threadsReady before scanning the 301..400 gap, and must surface the edited text immediately.
+      expect(normalAfterJump.group.threadsReady).toBeUndefined();
+      expect(normalAfterJump.group.threads).toEqual([expect.objectContaining({
+        rootId: initialRootId,
+        lastReply: expect.objectContaining({ text: 'After offline edit @me' }),
+        lastMention: expect.objectContaining({ text: 'After offline edit @me' }),
+      })]);
+
+      await service.getGroup(roomId, { includeHistoricalThreads: true });
+      await vi.waitFor(async () => {
+        const recovered = await service.getGroup(roomId, { includeHistoricalThreads: true });
+        if (!recovered.ok) throw new Error('Expected group');
+        expect(recovered.group.threadsReady).toBe(true);
+        expect(recovered.group.threads).toEqual(expect.arrayContaining([
+          expect.objectContaining({ rootId: initialRootId, lastReply: expect.objectContaining({ text: 'After offline edit @me' }) }),
+          expect.objectContaining({ rootId: gapRootId, rootText: 'Offline gap thread', participated: true }),
+        ]));
+      });
+    });
+
+    // Security regression (P1): HTTP RESET_REQUIRED rotates ChatHistory cacheGeneration (e.g. offline
+    // removal + rejoin) and must invalidate cached thread index entries so prior threads never resurface.
+    it('invalidates cached thread index when ChatHistory resets cacheGeneration after HTTP RESET_REQUIRED', async () => {
+      let savedHistory: ChatHistoryState | undefined;
+      deps.chatHistoryStore = () => ({
+        read: async () => savedHistory ? structuredClone(savedHistory) : undefined,
+        write: async (_room, state) => { savedHistory = state ? structuredClone(state) : undefined; },
+      });
+      const secretRootId = '70000000-0000-4000-8000-000000000095';
+      const secretRoot = { ...msg(secretRootId, 10, aliceId), replyCount: 1, content: [{ type: 'text', text: 'Pre-removal secret thread' }] };
+      const secretReply = msg('70000000-0000-4000-8000-000000000096', 11, selfId, { threadRootId: secretRootId });
+      const postRejoinMsg = msg('70000000-0000-4000-8000-000000000097', 50, aliceId);
+      let rejoined = false;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route.startsWith('/changes?')) {
+          if (rejoined) return { status: 409, body: { error: { code: 'RESET_REQUIRED' } } };
+          return { body: { cursor: '11', changes: [] } };
+        }
+        if (route.endsWith('/snapshot')) {
+          return {
+            body: rejoined
+              ? { room: room(roomId), members, messages: [postRejoinMsg], cursor: '50', reads: [{ thread_key: 'main', read_seq: '50' }] }
+              : { room: room(roomId), members, messages: [secretReply, secretRoot], cursor: '11', reads: [{ thread_key: 'main', read_seq: '11' }] },
+          };
+        }
+        if (route === `/conversations/${roomId}/messages/${secretRootId}`) {
+          return rejoined ? { status: 403, body: { error: { code: 'FORBIDDEN' } } } : { body: secretRoot };
+        }
+        if (route.includes(`threadRootId=${secretRootId}`)) return rejoined ? { status: 403, body: { error: { code: 'FORBIDDEN' } } } : { body: [secretReply] };
+        if (route.includes('/messages?limit=100')) return { body: rejoined ? [postRejoinMsg] : [secretReply, secretRoot] };
+        return threadResponse(route, method, body);
+      });
+
+      const before = await service.getGroup(roomId, { includeHistoricalThreads: true });
+      if (!before.ok) throw new Error('Expected group');
+      const firstGeneration = savedHistory?.generation;
+      expect(firstGeneration).toBeTruthy();
+      expect(before.group.threads).toEqual([expect.objectContaining({ rootId: secretRootId, rootText: 'Pre-removal secret thread' })]);
+
+      // Advance past ChatHistory's 30s sync window and trigger HTTP RESET_REQUIRED on rejoin.
+      rejoined = true;
+      await vi.advanceTimersByTimeAsync(31_000);
+      const after = await service.getGroup(roomId, { includeHistoricalThreads: true });
+      if (!after.ok) throw new Error('Expected group');
+      expect(savedHistory?.generation).not.toBe(firstGeneration);
+      expect(after.group.threads).toEqual([]);
     });
 
     it('records a Thread read once when its latest page is read, and never moves it back', async () => {

@@ -851,6 +851,98 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     }
   });
 
+  it('emits idempotent pi/request_usage receipts for detached host-owned subagents without double-billing extension-owned sync runs', async () => {
+    const hostRunId = '123e4567-e89b-42d3-a456-4266141740f1';
+    const syncRunId = '123e4567-e89b-42d3-a456-4266141740f2';
+    let scansFinished = 0;
+    const scan = vi.spyOn(subagentRuns, 'scanPiSubagentRuns').mockImplementation(async function* (_root, options) {
+      const detached = {
+        version: 1 as const,
+        runId: hostRunId,
+        taskId: 'async-task-1',
+        parentSessionId: 's1',
+        runnerInstanceId: 'runner-1',
+        interactiveOwner: 'host' as const,
+        state: 'completed' as const,
+        startedAt: Date.now() - 1_000,
+        updatedAt: Date.now(),
+        endedAt: Date.now(),
+        totalTokens: 950,
+        usage: { input: 300, output: 150, cacheRead: 400, cacheWrite: 100, cost: 0.015 },
+        usageSegments: [
+          { id: 'c1:1', model: 'claude-haiku-4-5', input: 300, output: 150, cacheRead: 400, cacheWrite: 100, cost: 0.015 },
+        ],
+        tasks: [{
+          childId: 'c1',
+          sessionId: 'c1',
+          agent: 'scout',
+          status: 'completed' as const,
+          model: 'claude-haiku-4-5',
+          usage: { input: 300, output: 150, cacheRead: 400, cacheWrite: 100, cost: 0.015 },
+          usageSegments: [
+            { id: 'c1:1', model: 'claude-haiku-4-5', input: 300, output: 150, cacheRead: 400, cacheWrite: 100, cost: 0.015 },
+          ],
+        }],
+      };
+      const sync = {
+        ...detached,
+        runId: syncRunId,
+        taskId: 'sync-task-1',
+        interactiveOwner: 'extension' as const,
+      };
+      await options?.onRead?.(detached);
+      await options?.onRead?.(sync);
+      yield detached;
+      yield sync;
+      scansFinished++;
+    });
+    let handle: PiTestSessionHandle | undefined;
+    const events: Array<{ type: string; source?: string; data?: unknown }> = [];
+    try {
+      handle = await start('ask');
+      void (async () => {
+        for await (const ev of handle!.events()) events.push(ev);
+      })();
+      await vi.waitFor(() => expect(scansFinished).toBeGreaterThan(0));
+      await vi.waitFor(() =>
+        expect(events.some((e) => e.type === 'account_usage')).toBe(true),
+      );
+      await flush();
+      const usageReceipts = events.filter((e) => e.type === 'account_usage');
+      // Only the detached host-owned run emits a receipt, and only once across onRead + yield.
+      expect(usageReceipts).toHaveLength(1);
+      expect(usageReceipts[0]).toMatchObject({
+        type: 'account_usage',
+        source: 'pi',
+        data: {
+          type: 'pi/request_usage',
+          usage: {
+            settlementId: `pi-subagent:${hostRunId}`,
+            inputTokens: 300,
+            outputTokens: 150,
+            cacheReadTokens: 400,
+            cacheCreationTokens: 100,
+            segmentsComplete: true,
+            receipts: [
+              expect.objectContaining({
+                id: 'pi-child:async-task-1:c1:1',
+                model: 'claude-haiku-4-5',
+                inputTokens: 300,
+                outputTokens: 150,
+                cacheReadTokens: 400,
+                cacheCreateTokens: 100,
+                costUsd: 0.015,
+              }),
+            ],
+          },
+        },
+      });
+    } finally {
+      scan.mockRestore();
+      await handle?.close();
+    }
+  });
+
   it.each([false, true])('backs off an empty root and wakes a launch (scan in flight: %s)', async (inFlight) => {
     const realInterval = globalThis.setInterval;
     let tick: (() => void) | undefined;
@@ -5492,6 +5584,31 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       requestId: 'r26',
       resolvedAs: 'allow',
     });
+  });
+
+  // #13901 unit: an unanswered card must be denied before the explicit abort
+  // RPC acknowledges. A late allow must not send a second permission response.
+  it('denies pending approval while an explicit abort receipt is outstanding', async () => {
+    const handle = await start('ask', undefined, false, { serverNames: ['cindy_browser'], policy: () => 'prompt' });
+    let approve!: () => void;
+    let acknowledge!: (response: { success: boolean }) => void;
+    handle.setInteractionResolver?.(() => new Promise(resolve => {
+      approve = () => resolve({ kind: 'permission', behavior: 'allow' });
+    }));
+    captured.holdAbort = new Promise(resolve => { acknowledge = resolve; });
+    try {
+      firePermissionRequest('pending-stop', 'mcp__cindy_browser__call_tool', { name: 'browser' });
+      await vi.waitFor(() => expect(approve).toBeTypeOf('function'));
+      const stopping = handle.abort();
+      expect(await waitForResponse('pending-stop')).toMatchObject({ confirmed: false });
+      approve();
+      acknowledge({ success: true });
+      await stopping;
+      expect(captured.sent.filter(message => message.id === 'pending-stop')).toHaveLength(1);
+    } finally {
+      acknowledge({ success: true });
+      await handle.close();
+    }
   });
 
   /**

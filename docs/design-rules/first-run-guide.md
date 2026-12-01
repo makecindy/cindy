@@ -12,7 +12,7 @@ The owner asked for a more designed guide whose first page stands apart. It keep
 `.modal-scrim` / `.modal-panel`, pill buttons and the registered wizard step chips, with these
 differences from the general multi-step dialog rule:
 
-- **Fixed size.** 640px wide (`min(640px, 100vw-32px)`) and `min(640px, 88vh)` high on every
+- **Fixed size.** 640px wide (`min(640px, 100vw-32px)`, so a narrow window keeps 16px on each side) and `min(640px, 88vh)` high on every
   step, so the window does not jump between steps; a step that is taller scrolls inside it.
 - **Cover page (new users only).** No step chips, no header title and no footer. Centered: the
   brand block (§15.7), a 28px/500 headline, one 15px sentence, three bordered 12px-radius cards

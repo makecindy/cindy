@@ -22,6 +22,11 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 vi.mock('@/hooks/useAvailableAgents', () => ({ useModelPickerAgents: () => ['codex'] }));
+const { resolveGroup } = vi.hoisted(() => ({ resolveGroup: vi.fn() }));
+vi.mock('@/features/model-groups/modelGroupsClient', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/features/model-groups/modelGroupsClient')>()),
+  resolveModelGroup: (...args: unknown[]) => resolveGroup(...args),
+}));
 vi.mock('@/components/new-chat/ModelRouteSelector', () => ({
   ModelRouteSelectorContent: (
     props: ComponentProps<
@@ -69,6 +74,24 @@ vi.mock('@/components/new-chat/ModelRouteSelector', () => ({
         Adjust plugin engine effort
       </button>
       <button onClick={() => props.onDismiss?.()}>Dismiss popover</button>
+      {/* A smart route row: selects, then asks the selector to dismiss in the same click. */}
+      <button
+        onClick={() => {
+          props.modelGroups?.onSelect({ type: 'route', id: 'r-fast' });
+          props.onDismiss?.();
+        }}
+      >
+        Choose smart route
+      </button>
+      {/* A model row under a merged provider route; the selector dismisses only after success. */}
+      <button
+        onClick={async () => {
+          const picked = await props.modelGroups?.onPickMerged?.({ type: 'route', id: 'src:opus' }, { effort: 'max' });
+          if (picked !== false) props.onDismiss?.();
+        }}
+      >
+        Choose merged route model
+      </button>
     </>
   ),
 }));
@@ -93,6 +116,7 @@ beforeEach(() => {
   });
   document.body.appendChild(guest);
   selectedLocation = undefined;
+  resolveGroup.mockReset().mockResolvedValue(null);
   resolve.mockReset().mockResolvedValue({ handled: true, accepted: true });
   remote.mockReset().mockResolvedValue({ handled: true, accepted: true });
   Object.defineProperty(window, 'electronAPI', {
@@ -308,4 +332,112 @@ it('keeps ACP effort adjustments in popover draft until dismiss and cancels on E
     effort: 'max',
     fastMode: false,
   }));
+});
+
+// Bug 2026-12-01 (WeChat plugin): smart routes could not be chosen from a plugin's picker. A smart
+// route row dismissed the popover before its source was picked, cancelling the choice; a merged
+// provider row answered its representative model before the route was attached, dropping it.
+// Existing tests only choose concrete models. Minimal inputs: one routed resolution per row kind,
+// then an unroutable one. Tier: unit.
+const routed = (route: Record<string, unknown>) => ({
+  outcome: 'routed', groupName: 'Fast', route, modelName: 'm', sourceName: 's', why: {}, quota: null, trace: [],
+});
+const popover = { ...request, allowRemote: true, pageAnchor: { guestId: 42, rect: { x: 20, y: 30, width: 160, height: 32 } } };
+
+it('returns a smart route chosen in the popover with its picked source instead of cancelling', async () => {
+  let finishRoute!: (value: unknown) => void;
+  resolveGroup.mockImplementationOnce(() => new Promise((done) => { finishRoute = done; }));
+  render(<PluginModelPickerHost />);
+  act(() => push(popover));
+  fireEvent.click(screen.getByText('Choose smart route'));
+  // The dismissal in the same click waits for the route instead of returning cancellation.
+  expect(resolve).not.toHaveBeenCalled();
+  await act(async () => {
+    finishRoute(routed({ agentKind: 'acp', providerId: 'acp-plugin:antigravity:agy', model: '', effort: 'high', agentDeviceId: 'mac-mini' }));
+  });
+  await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', {
+    agentDeviceId: 'mac-mini', providerId: 'acp-plugin:antigravity:agy', model: 'default',
+    agentKind: 'acp', effort: 'high', fastMode: false, modelGroup: 'r-fast',
+  }));
+  expect(resolveGroup).toHaveBeenCalledWith({ type: 'route', id: 'r-fast' }, undefined, undefined);
+});
+
+it('lets a merged provider route pick the source with the row effort and keeps the route', async () => {
+  resolveGroup.mockResolvedValueOnce(routed({ agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', effort: 'max', fastMode: false, agentDeviceId: 'share:team' }));
+  render(<PluginModelPickerHost />);
+  act(() => push(popover));
+  fireEvent.click(screen.getByText('Choose merged route model'));
+  await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', {
+    agentDeviceId: 'share:team', providerId: 'anthropic', model: 'claude-opus-5-5',
+    agentKind: 'cc', effort: 'max', fastMode: false, modelGroup: 'src:opus',
+  }));
+  expect(resolveGroup).toHaveBeenCalledWith({ type: 'route', id: 'src:opus' }, { effort: 'max' }, undefined);
+});
+
+it('keeps the popover open and reports it when a smart route has no usable source', async () => {
+  resolveGroup.mockResolvedValueOnce({ outcome: 'unavailable', groupName: 'Fast', trace: [] });
+  render(<PluginModelPickerHost />);
+  act(() => push({ ...popover, allowRemote: false }));
+  fireEvent.click(screen.getByText('Choose smart route'));
+  await screen.findByText(zh.settings.ghosts.modelPicker.unavailable);
+  expect(resolve).not.toHaveBeenCalled();
+  // A plugin that cannot run remotely only gets local sources from the route.
+  expect(resolveGroup).toHaveBeenCalledWith({ type: 'route', id: 'r-fast' }, undefined, { agentDeviceId: null });
+  fireEvent.click(screen.getByText('Dismiss popover'));
+  await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', null));
+});
+
+it('keeps a merged provider route on the dialog draft until the user confirms', async () => {
+  resolveGroup.mockResolvedValueOnce(routed({ agentKind: 'codex', providerId: 'openai', model: 'gpt-6', effort: 'high' }));
+  render(<PluginModelPickerHost />);
+  act(() => push({ ...request, allowRemote: true }));
+  fireEvent.click(screen.getByText('Choose merged route model'));
+  await waitFor(() => expect(resolveGroup).toHaveBeenCalled());
+  expect(resolve).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: zh.settings.ghosts.modelPicker.useConfiguration }));
+  await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', {
+    providerId: 'openai', model: 'gpt-6', agentKind: 'codex', effort: 'high', fastMode: false, modelGroup: 'src:opus',
+  }));
+});
+
+// Greptile review on #14392 (P1): while the dialog waited for a merged provider route to pick its
+// source, confirmation still sent the previous draft, and a late pick replaced a model chosen in
+// the meantime. Minimal input: one unresolved route pick, a concrete choice, then the late pick.
+it('waits for a route pick before confirming and ignores a pick overtaken by a newer choice', async () => {
+  let finishRoute!: (value: unknown) => void;
+  resolveGroup.mockImplementationOnce(() => new Promise((done) => { finishRoute = done; }));
+  render(<PluginModelPickerHost />);
+  act(() => push({
+    ...request,
+    allowRemote: true,
+    initial: { agentKind: 'codex', providerId: 'old-provider', model: 'old-model', effort: 'low', fastMode: false },
+  }));
+  const confirm = () => screen.getByRole('button', { name: zh.settings.ghosts.modelPicker.useConfiguration }) as HTMLButtonElement;
+  fireEvent.click(screen.getByText('Choose merged route model'));
+  await waitFor(() => expect(confirm().disabled).toBe(true));
+  fireEvent.click(screen.getByText('Choose model'));
+  await act(async () => {
+    finishRoute(routed({ agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', effort: 'max' }));
+  });
+  await waitFor(() => expect(confirm().disabled).toBe(false));
+  fireEvent.click(confirm());
+  await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', {
+    providerId: 'chosen-provider', model: 'chosen-model', agentKind: 'codex', effort: 'high', fastMode: 'ultrafast',
+  }));
+});
+
+it('does not answer with a popover route pick overtaken by a newer choice', async () => {
+  let finishRoute!: (value: unknown) => void;
+  resolveGroup.mockImplementationOnce(() => new Promise((done) => { finishRoute = done; }));
+  // The newer concrete choice is rejected, so the popover stays open when the old pick returns.
+  resolve.mockResolvedValue({ handled: true, accepted: false });
+  render(<PluginModelPickerHost />);
+  act(() => push(popover));
+  fireEvent.click(screen.getByText('Choose smart route'));
+  fireEvent.click(screen.getByText('Choose model'));
+  await waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+  await act(async () => {
+    finishRoute(routed({ agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', effort: 'max' }));
+  });
+  expect(resolve).toHaveBeenCalledExactlyOnceWith('request', expect.objectContaining({ model: 'chosen-model' }));
 });

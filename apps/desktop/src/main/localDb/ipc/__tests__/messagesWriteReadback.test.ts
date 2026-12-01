@@ -20,6 +20,7 @@ const h = vi.hoisted(() => ({
   sqlite: null as Database.Database | null,
   client: null as any,
   queries: [] as string[],
+  subagentChange: vi.fn(),
   mediaRefCalls: [] as Array<{ sessionId: string; role: string; content: unknown }>,
   nextIds: [] as string[],
 }));
@@ -29,6 +30,7 @@ vi.mock('@paralleldrive/cuid2', async importOriginal => {
   return { ...original, createId: () => h.nextIds.shift() ?? original.createId() };
 });
 
+vi.mock('../subagentRuns.js', () => ({ broadcastSubagentRunsInvalidated: h.subagentChange }));
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
   BrowserWindow: { getAllWindows: () => [] },
@@ -82,6 +84,8 @@ import type { GhostSubscriptionGateway } from '../../../cindy-brain/subscription
 import type { InstalledGhost } from '../../../../shared/ghost';
 import { getSafeDataOwnerPushStamp } from '../../../device-link/broadcast-tap';
 import { decodeCursor } from '@cindy/mcps/history-cursor';
+import * as messagePersistence from '../../../messagePersistBroadcaster.desktop';
+import { persistSessionStreamEventCore } from '../../../maker-ipc/sessionEventStreamCore';
 
 function setupDb(): void {
   const sqlite = new Database(':memory:', { verbose: (sql) => h.queries.push(String(sql)) });
@@ -140,6 +144,53 @@ describe('message write paths avoid large-content readback', () => {
     h.queries.length = 0;
     h.mediaRefCalls.length = 0;
     setupDb();
+  });
+
+  // #1743, unit with the existing in-memory SQLite fixture: real stream
+  // persistence, SQLite writes and history reader.
+  // Mock-only writer tests cannot show whether interleaved SDK ownership survives
+  // the crash seal and a later full-text update in the user's stored history.
+  it('reads the sealed Claude root and child from history with their SDK identities', async () => {
+    type StreamArgs = Parameters<typeof persistSessionStreamEventCore>;
+    const session = { id: 's1', agentKind: 'claude-code' } as StreamArgs[1];
+    const deps = {
+      persistence: messagePersistence,
+      orcaTeamServiceForEvents: null,
+      broadcastSubagentRunsChanged: vi.fn(),
+      log: { warn: vi.fn() },
+    };
+    const root = { requestId: 'sdk-root', uuid: 'root-uuid' };
+    const child = { requestId: 'sdk-child', uuid: 'child-uuid', parentUuid: 'toolu-child' };
+    const text = (value: string, meta: typeof root, isFinal = false, isFullText = false) =>
+      persistSessionStreamEventCore(deps, session, {
+        event: { type: 'text', source: 'claude-code', data: { text: value, isFinal, isFullText } },
+        eventAgentMeta: meta,
+      }).persistId;
+    const history = () => getMessagesForHistory({ sessionIds: ['s1'], workdir: null, fromMs: null,
+      toMs: null, agentKind: null, roles: ['assistant'], includeRewound: false, limit: 10,
+      cursor: null, order: 'asc' });
+    try {
+      const rootId = text('root partial', root);
+      const childId = text('child complete', child, true);
+      messagePersistence.sealAssistantBlockForLateFinal('s1');
+      messagePersistence.resetTurnPersistState('s1');
+      await messagePersistence.drainPersistQueue();
+      expect((await history()).items).toEqual(expect.arrayContaining([
+        expect.objectContaining({ clientId: rootId, content: 'root partial', agentMeta: root }),
+        expect.objectContaining({ clientId: childId, content: 'child complete', agentMeta: child }),
+      ]));
+
+      expect(text('root partial continued', root, true, true)).toBe(rootId);
+      await messagePersistence.drainPersistQueue();
+      const rows = (await history()).items;
+      expect(rows).toHaveLength(2);
+      expect(rows).toEqual(expect.arrayContaining([
+        expect.objectContaining({ clientId: rootId, content: 'root partial continued', agentMeta: root }),
+        expect.objectContaining({ clientId: childId, content: 'child complete', agentMeta: child }),
+      ]));
+    } finally {
+      messagePersistence.clearSessionPersistState('s1');
+    }
   });
 
   // Unit, #9801 performance contract: the existing tests only checked the index,
@@ -429,6 +480,20 @@ describe('message write paths avoid large-content readback', () => {
         .prepare('SELECT content FROM messages WHERE client_id = ?')
         .get('u1') as { content: string };
       expect(stored.content).toBe('full text output');
+    });
+
+    // DB unit: a terminal child has no local poll, so a late correction needs a
+    // committed invalidation. An ordinary parent result must not wake the panel.
+    it('invalidates child history after backfill only for a Claude child', async () => {
+      for (const [clientId, agentMeta] of [['child', { parentUuid: 'spawn' }], ['root', {}]] as const) {
+        await createMessage('s1', { clientId, role: 'tool_result', agentKind: 'cc', agentMeta, content: 'Summary' });
+      }
+      h.subagentChange.mockClear();
+      await updateMessageContent('s1', 'root', 'Parent result');
+      expect(h.subagentChange).not.toHaveBeenCalled();
+      await updateMessageContent('s1', 'child', 'Child result');
+      expect(h.subagentChange).toHaveBeenCalledTimes(1);
+      expect(h.subagentChange.mock.calls[0][0]).toBe('s1');
     });
 
     it('feeds the media-ref hook with the DB role and the just-written content', async () => {

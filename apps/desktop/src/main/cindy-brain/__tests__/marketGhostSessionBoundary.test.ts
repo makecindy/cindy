@@ -54,7 +54,7 @@ describe('market Ghost session boundary', () => {
     const afterCommitBody = installBody.slice(afterCommitStart, afterCommitEnd);
     expect(afterCommitBody).toContain('this.withCapturedLedgerMutation(ledger, () => {');
     expect(afterCommitBody).not.toContain('requireSameMarketOwner(');
-    expect(automaticBody).toContain("          { mode: 'automatic' },\n          owner,\n        );");
+    expect(automaticBody).toContain("        { mode: 'automatic' },\n        owner,\n      );");
   });
 
   it('releases the custom-source cache lease before waiting for install consent', () => {
@@ -138,7 +138,7 @@ describe('market Ghost session boundary', () => {
     );
     // PR #7924 adds a stored-release source argument; the owner/consent order is unchanged.
     const inspectIndex = body.indexOf('await manager.inspect(cindyFilePath,');
-    const consentIndex = body.indexOf('assertGhostInstallConsent(');
+    const consentIndex = body.indexOf('verifyGhostPackageApproval(');
     const leaseIndex = body.indexOf(
       'releaseMutation = beginGhostMutation(mutationOwner);',
     );

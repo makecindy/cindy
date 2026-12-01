@@ -44,6 +44,8 @@ export function redactEventForRenderer(event: AgentEvent): AgentEvent {
   if (event.type === 'agent_task_update') {
     for (const key of [
       'subagentObservation',
+      'subagentTranscript',
+      'subagentTranscriptChildren',
       'subagentParentContext',
       'returnedResult',
       'returnedResultEmpty',

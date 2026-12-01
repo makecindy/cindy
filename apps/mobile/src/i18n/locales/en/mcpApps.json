@@ -1,4 +1,12 @@
 {
+  "sessionDisabled": "This task’s plugin is disabled.",
+  "sessionUninstalled": "This task’s plugin is uninstalled.",
+  "sessionPluginDetails": "Manage plugin",
+  "sessionSource": "Task source",
+  "sessionSource_all": "All tasks",
+  "sessionSource_ordinary": "Regular tasks",
+  "sessionSource_plugins": "Plugin tasks",
+  "sessionOffline": "The computer that provides this page is offline.",
   "sharedTaskReadOnly": "Only the session owner can interact with this card.",
   "retry": "Reload",
   "viewLimit": "Too many pages are open. Scroll another page out of view or collapse it, and this page will open automatically.",
