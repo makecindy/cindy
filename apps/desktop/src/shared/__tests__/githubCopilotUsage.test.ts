@@ -168,6 +168,20 @@ describe('githubCopilotUsage', () => {
 
     expect(formatGithubCopilotPlanLabel('individual')).toBe('Pro');
     expect(formatGithubCopilotPlanLabel('individual_pro')).toBe('Pro+');
+
+    const emptySnapshotsFree = parseGithubCopilotUsage(
+      {
+        copilot_plan: 'individual',
+        quota_snapshots: {},
+        limited_user_quotas: { chat: 25 },
+        monthly_quotas: { chat: 50 },
+      },
+      30,
+    );
+    expect(emptySnapshotsFree).toMatchObject({
+      planLabel: 'Free',
+      windows: [{ id: 'chat', usedPercent: 50, remaining: 25, entitlement: 50 }],
+    });
   });
 
   it.each([

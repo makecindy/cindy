@@ -321,9 +321,9 @@ export function resolveProviderAccountUsage(
   // 指定 agent 时只认领该 runtime：同一供应商各引擎可用不同账户的独立密钥，
   // 会话查询必须对准当前会话实际路由的账户。
   const agents = agent ? [agent] : PROVIDER_ACCOUNT_USAGE_AGENTS;
-  for (const agent of agents) {
-    const upstream = provider.routing[agent]?.upstream;
-    if (!upstream || provider.routing[agent]?.disabled) continue;
+  for (const candidateAgent of agents) {
+    const upstream = provider.routing[candidateAgent]?.upstream;
+    if (!upstream || provider.routing[candidateAgent]?.disabled) continue;
     let url: URL;
     try {
       url = new URL(upstream);
@@ -337,10 +337,15 @@ export function resolveProviderAccountUsage(
       IntegrationView,
     ][]) {
       if (!integration.origins.includes(origin)) continue;
-      if (integrationId === 'kimi-coding-quota-v1' && !kimiCodingUsageEndpoint(upstream)) continue;
+      if (
+        integrationId === 'kimi-coding-quota-v1'
+        && (!isKimiCodingProvider(provider, candidateAgent) || !kimiCodingUsageEndpoint(upstream))
+      ) {
+        continue;
+      }
       if (
         integrationId === 'github-copilot-quota-v1'
-        && (!isGithubCopilotProvider(provider, agent) || !githubCopilotUsageEndpoint(upstream))
+        && (!isGithubCopilotProvider(provider, candidateAgent) || !githubCopilotUsageEndpoint(upstream))
       ) {
         continue;
       }
@@ -359,25 +364,26 @@ export function resolveProviderAccountUsage(
       ) {
         continue;
       }
-      const key = (provider.auth.method === 'oauth' ? oauthReader : keyReader)(providerId, agent)?.trim();
+      const key = (provider.auth.method === 'oauth' ? oauthReader : keyReader)(providerId, candidateAgent)?.trim();
       if (!key) continue;
       const endpoint = integration.endpointFor
         ? integration.endpointFor(origin)
         : integration.endpoint!;
-      return { integrationId, endpoint, agent, key };
+      return { integrationId, endpoint, agent: candidateAgent, key };
     }
   }
   return null;
 }
 
 /** key 归属该 provider 的哪个 runtime 都不关键；额度对全账号生效，取任一可用 key。 */
-export function providerAccountUsageSupported(providerId: string): boolean {
+export function providerAccountUsageSupported(providerId: string, agent?: AgentKind): boolean {
   const provider = providerReader(providerId);
-  if (isKimiCodingProvider(provider) || isGithubCopilotProvider(provider)) return true;
+  if (isKimiCodingProvider(provider, agent) || isGithubCopilotProvider(provider, agent)) return true;
   if (!provider || provider.auth.method !== 'apiKey') return false;
-  return PROVIDER_ACCOUNT_USAGE_AGENTS.some((agent) => {
-    const upstream = provider.routing[agent]?.upstream;
-    if (!upstream) return false;
+  const agents = agent ? [agent] : PROVIDER_ACCOUNT_USAGE_AGENTS;
+  return agents.some((candidate) => {
+    const upstream = provider.routing[candidate]?.upstream;
+    if (!upstream || provider.routing[candidate]?.disabled) return false;
     return matchesAnyIntegration(upstream);
   });
 }
@@ -542,6 +548,34 @@ async function fetchCommandCodeQuota(
   }
 }
 
+/**
+ * GitHub REST primary (`x-ratelimit-remaining: 0` + `x-ratelimit-reset`) and secondary
+ * (`Retry-After`) rate limits return HTTP 403 rather than 429; align with githubReadTransport.ts
+ * so quota snapshots stay cached as stale and honor backoff instead of clearing as an auth error.
+ */
+function parseGithubRateLimitRetryAt(
+  headers: Headers,
+  status: number,
+  retryAfterMs: number | undefined,
+  now: number,
+): number | null {
+  const primaryExhausted = headers.get('x-ratelimit-remaining')?.trim() === '0';
+  const hasRetryAfter = retryAfterMs !== undefined || Boolean(headers.get('retry-after')?.trim());
+  if (status !== 429 && !(status === 403 && (primaryExhausted || hasRetryAfter))) {
+    return null;
+  }
+  if (primaryExhausted) {
+    const resetSec = Number(headers.get('x-ratelimit-reset'));
+    const resetMs =
+      Number.isFinite(resetSec) && resetSec > 0
+        ? Math.min(resetSec * 1000, now + MAX_RETRY_AFTER_MS)
+        : 0;
+    const until = Math.max(resetMs, retryAfterMs ?? 0);
+    return until > now ? until : now + 60_000;
+  }
+  return retryAfterMs ?? now + 60_000;
+}
+
 async function fetchAccountJson<T>(
   resolution: ProviderAccountUsageResolution,
   authorization: string,
@@ -565,9 +599,21 @@ async function fetchAccountJson<T>(
       headers['Accept-Language'] = 'en-US,en';
     }
     const response = await fetchImpl(resolution.endpoint, { headers, signal: controller.signal, redirect: 'error' });
-    const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'), accountUsageNow());
+    const now = accountUsageNow();
+    const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'), now);
+    if (resolution.integrationId === 'github-copilot-quota-v1') {
+      const githubRateLimitRetryAt = parseGithubRateLimitRetryAt(
+        response.headers,
+        response.status,
+        retryAfterMs,
+        now,
+      );
+      if (githubRateLimitRetryAt !== null) {
+        throw new AccountUsageRequestError('rate-limited', githubRateLimitRetryAt);
+      }
+    }
     const mapped = mapHttpStatusToError(response.status);
-    if (mapped) throw new AccountUsageRequestError(mapped, mapped === 'rate-limited' ? retryAfterMs ?? accountUsageNow() + 60_000 : retryAfterMs);
+    if (mapped) throw new AccountUsageRequestError(mapped, mapped === 'rate-limited' ? retryAfterMs ?? now + 60_000 : retryAfterMs);
     if (!response.ok) throw new AccountUsageRequestError('invalid-response');
     const reader = response.body?.getReader();
     if (!reader) throw new AccountUsageRequestError('invalid-response');
@@ -649,7 +695,7 @@ export async function readProviderAccountUsage(
     && JSON.stringify(resolveProviderAccountUsage(request.providerId, request.agent)) === JSON.stringify(resolution));
   if (!resolution) {
     // 没认领到官方端点，或 key 读不到。区分「本来就没有接口」与「有接口但 key 缺失」。
-    if (providerAccountUsageSupported(request.providerId)) {
+    if (providerAccountUsageSupported(request.providerId, request.agent)) {
       return { status: 'unavailable', error: 'no-credentials' };
     }
     return { status: 'unsupported' };

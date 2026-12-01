@@ -366,6 +366,13 @@ it('renders GitHub Copilot Business quota without engine identity or API-key err
   fireEvent.click(screen.getByRole('button', { name: 'providerAccountUsage.kimi.refresh' }));
   await screen.findByText('providerAccountUsage.githubCopilot.error.auth');
   view.unmount();
+
+  // Disconnected Copilot connections must not stay stuck on a loading card.
+  const disconnected = render(
+    <ProviderAccountUsageModule provider={{ ...copilotProvider, connected: false }} />,
+  );
+  expect(disconnected.container.firstChild).toBeNull();
+  disconnected.unmount();
 });
 
 describe('ProvidersSection — Cindy AI 账户资产模块', () => {

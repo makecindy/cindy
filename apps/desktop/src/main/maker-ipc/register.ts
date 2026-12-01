@@ -1506,6 +1506,7 @@ import {
   setAccountUsageOwnerStampReader,
   setAccountUsageProviderReader,
 } from '../maker-host/provider-account-usage.js';
+import { isGithubCopilotProvider } from '../../shared/githubCopilotUsage.js';
 import { fetchProviderModels, fetchSavedOAuthProviderModels } from '../maker-host/provider-model-fetch.js';
 import { detectProviderDeployment } from '../maker-host/provider-detection.js';
 import {
@@ -7994,11 +7995,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   setAccountUsageKeyReader((providerId, agent) => readCustomProviderKey(providerId, agent));
   setAccountUsageFetch(outboundFetch);
   setAccountUsageOAuthReader(
-    (id) => {
+    (id, agent) => {
       const provider = getActiveCatalog().providers.find((p) => p.id === id);
       const storageId = storedCustomProviderId(id);
-      if (provider?.auth.method === 'oauth' && provider.auth.oauth && providerOAuthContract(provider.auth.oauth) === 'copilot') {
-        return readCachedCopilotGitHubToken(storageId, provider.auth.oauth);
+      if (isGithubCopilotProvider(provider, agent)) {
+        return readCachedCopilotGitHubToken(storageId, provider?.auth.oauth);
+      }
+      if (provider?.auth.oauth && providerOAuthContract(provider.auth.oauth) === 'copilot') {
+        return null;
       }
       return readCachedGenericOAuthAccessToken(storageId, undefined);
     },

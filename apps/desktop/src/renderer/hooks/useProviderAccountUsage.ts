@@ -13,6 +13,7 @@
  */
 
 import { isDeviceLinkRemotePushCurrent } from '../lib/remoteDataOwnerPushFence';
+import { useLiveQuotaForeground } from './useLiveQuotaForeground';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '../contexts/dataOwnerGeneration';
 import { isCommandCodeProviderView } from '../../shared/commandCodeUsage';
 import { isGithubCopilotProviderView } from '../../shared/githubCopilotUsage';
@@ -146,6 +147,8 @@ export function useProviderAccountUsage(
       (runtime) => provider?.routing[runtime],
     ),
   ]);
+  const foreground = useLiveQuotaForeground(!live && supported);
+  const pollingActive = active && (live || foreground);
   // Revision is hook-local; it must not prevent a newly mounted observer from
   // sharing a current query whose credential-change fence already advanced.
   const identity = JSON.stringify([queryIdentity, revision]);
@@ -261,7 +264,7 @@ export function useProviderAccountUsage(
   }, [watchProviderChanges, deviceId, lifecycle, owner]);
 
   useEffect(() => {
-    if (!supported || !active) return;
+    if (!supported || !pollingActive) return;
     const recovery = {};
     lifecycle.recovery = recovery;
     if (live && lifecycle.observed && lifecycle.pending > 0) lifecycle.liveRefreshes.add(recovery);
@@ -274,9 +277,14 @@ export function useProviderAccountUsage(
       window.clearInterval(timer);
       lifecycle.liveRefreshes.delete(recovery);
       if (lifecycle.recovery === recovery) lifecycle.recovery = null;
-      if (!live) requestId.current += 1;
+      if (!live) {
+        requestId.current += 1;
+        if (lifecycle.mounted) {
+          setState((previous) => (previous.busy ? { ...previous, busy: false } : previous));
+        }
+      }
     };
-  }, [supported, provider?.id, load, live, active, refreshEpoch, lifecycle]);
+  }, [supported, provider?.id, load, live, pollingActive, refreshEpoch, lifecycle]);
 
   return {
     supported: supported && active,

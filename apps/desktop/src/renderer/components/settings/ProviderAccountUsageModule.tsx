@@ -43,6 +43,7 @@ export function ProviderAccountUsageModule({
   const usage = useProviderAccountUsage(deepSeek || zhipu || kimi || opencodeGo || commandCode || githubCopilot ? provider : undefined, undefined, null, {}, reader);
   const dashboardUrl = usage.result?.dashboardUrl ?? getProviderAccountUsageDashboardUrlView(provider);
   if (!deepSeek && !zhipu && !kimi && !opencodeGo && !commandCode && !githubCopilot) return null;
+  if (githubCopilot && (!usage.supported || usage.result?.status === 'unsupported')) return null;
   const snapshot = usage.result?.status === 'ready' ? usage.result.snapshot : null;
   const errorPrefix = kimi ? 'kimi.' : githubCopilot ? 'githubCopilot.' : '';
   const errorText =

@@ -7,6 +7,11 @@
  */
 
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
+import {
+  GITHUB_COPILOT_DASHBOARD_URL,
+  isGithubCopilotProviderView,
+} from '../../shared/githubCopilotUsage';
+import { isKimiCodingProviderView } from '../../shared/kimiCodingUsage';
 import { getProviderAccountUsageDashboardUrl, PROVIDER_ACCOUNT_USAGE_AGENTS } from '../../shared/providerAccountUsage';
 
 /** 查询完成前的看板入口；完成后优先消费 main 回带的实际查询端点。 */
@@ -14,7 +19,14 @@ export function getProviderAccountUsageDashboardUrlView(
   provider: ProviderView | undefined,
   agent?: AgentKind,
 ): string | undefined {
+  if (isGithubCopilotProviderView(provider, agent)) return GITHUB_COPILOT_DASHBOARD_URL;
+  if (provider?.auth?.method === 'oauth' && !isKimiCodingProviderView(provider, agent)) {
+    return undefined;
+  }
   for (const runtime of agent ? [agent] : PROVIDER_ACCOUNT_USAGE_AGENTS) {
+    if (provider?.auth?.method === 'oauth' && !isKimiCodingProviderView(provider, runtime)) {
+      continue;
+    }
     const url = getProviderAccountUsageDashboardUrl(provider?.routing[runtime]?.upstream ?? '');
     if (url) return url;
   }

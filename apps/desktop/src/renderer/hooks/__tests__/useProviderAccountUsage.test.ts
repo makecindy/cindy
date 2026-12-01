@@ -5,6 +5,7 @@ import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ProviderAccountUsageResult } from '../../../shared/providerAccountUsage';
+import { installHiddenAnimationGate } from '../../lib/hiddenAnimationGate';
 import { useProviderAccountUsage } from '../useProviderAccountUsage';
 import { setDataOwnerGeneration } from '../../contexts/dataOwnerGeneration';
 
@@ -255,3 +256,94 @@ it('settles live Kimi quota after StrictMode replays the observation', async () 
   expect(fetchUsage).toHaveBeenCalledTimes(2);
   expect(hook.result.current.result).toEqual(kimiReady);
 });
+
+it.each(['native', 'document'] as const)(
+  'skips initial Copilot reads while %s hidden, pauses polling, retains snapshot, and refreshes once on restore',
+  async (mode) => {
+    const copilotProvider = {
+      id: 'github-copilot',
+      connected: true,
+      auth: {
+        method: 'oauth',
+        oauth: {
+          flow: 'device-code',
+          deviceAuthorizationUrl: 'https://github.com/login/device/code',
+          tokenUrl: 'https://github.com/login/oauth/access_token',
+          clientId: 'Iv1.b507a08c87ecfe98',
+          scopes: 'read:user',
+        },
+      },
+      routing: { pi: { upstream: 'https://api.business.githubcopilot.com' } },
+    } as ProviderView;
+    const copilotSnapshot = (usedPercent: number): ProviderAccountUsageResult => ({
+      status: 'ready',
+      stale: false,
+      snapshot: {
+        kind: 'github-copilot-quota',
+        planLabel: 'Business',
+        fetchedAt: 10,
+        windows: [
+          {
+            id: 'premium_interactions',
+            usedPercent,
+            remaining: 300 - usedPercent * 3,
+            entitlement: 300,
+            overagePermitted: false,
+            overageCount: 0,
+            resetsAt: null,
+          },
+        ],
+        included: ['chat', 'completions'],
+      },
+    });
+
+    let emitNativeHidden!: (hidden: boolean) => void;
+    Object.assign(window.electronAPI, {
+      onWindowHiddenChange: (cb: (hidden: boolean) => void) => {
+        emitNativeHidden = cb;
+        return () => {};
+      },
+    });
+    const disposeGate = installHiddenAnimationGate();
+    const visibilitySpy = vi.spyOn(document, 'visibilityState', 'get');
+    const setHidden = async (hidden: boolean) => {
+      await act(async () => {
+        if (mode === 'native') {
+          emitNativeHidden(hidden);
+        } else {
+          visibilitySpy.mockReturnValue(hidden ? 'hidden' : 'visible');
+          document.dispatchEvent(new Event('visibilitychange'));
+        }
+      });
+    };
+
+    try {
+      fetchUsage.mockResolvedValueOnce(copilotSnapshot(20)).mockResolvedValueOnce(copilotSnapshot(35));
+      await setHidden(true);
+
+      const hook = renderHook(() => useProviderAccountUsage(copilotProvider, 'pi'));
+      await act(async () => {});
+      expect(fetchUsage).not.toHaveBeenCalled();
+
+      await setHidden(false);
+      expect(fetchUsage).toHaveBeenCalledTimes(1);
+      expect(hook.result.current.result).toEqual(copilotSnapshot(20));
+
+      await setHidden(true);
+      // Retained snapshot stays rendered while hidden, without polling IPC.
+      expect(hook.result.current.result).toEqual(copilotSnapshot(20));
+      await act(async () => {
+        vi.advanceTimersByTime(180_000);
+      });
+      expect(fetchUsage).toHaveBeenCalledTimes(1);
+
+      await setHidden(false);
+      expect(fetchUsage).toHaveBeenCalledTimes(2);
+      expect(hook.result.current.result).toEqual(copilotSnapshot(35));
+      hook.unmount();
+    } finally {
+      disposeGate();
+      visibilitySpy.mockRestore();
+    }
+  },
+);

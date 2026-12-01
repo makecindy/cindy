@@ -1286,4 +1286,87 @@ describe('GitHub Copilot OAuth account quota', () => {
     });
     expect(fetcher).not.toHaveBeenCalled();
   });
+
+  it('never leaks the GitHub OAuth token to a mixed Kimi route on the same connection', async () => {
+    current = {
+      ...current,
+      routing: {
+        'claude-code': { upstream: 'https://api.kimi.com/coding', authStrategy: 'oauth-token' },
+        pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' },
+      },
+    };
+    // Session scoped to the non-Copilot engine is unsupported and performs zero network calls.
+    expect(
+      await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'claude-code' }),
+    ).toEqual({ status: 'unsupported' });
+    expect(fetcher).not.toHaveBeenCalled();
+
+    // Provider-wide settings view skips the Kimi route and queries GitHub Copilot via the pi route.
+    const settingsResult = await readProviderAccountUsage({ providerId: 'github-copilot' });
+    expect(settingsResult).toMatchObject({
+      status: 'ready',
+      agent: 'pi',
+      snapshot: { kind: 'github-copilot-quota', planLabel: 'Business' },
+    });
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+      'https://api.github.com/copilot_internal/user',
+      expect.anything(),
+    );
+  });
+
+  it.each<{ label: string; headers: Record<string, string> }>([
+    {
+      label: 'primary x-ratelimit-remaining=0',
+      headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1180' },
+    },
+    {
+      label: 'secondary Retry-After',
+      headers: { 'x-ratelimit-remaining': '42', 'x-ratelimit-reset': '1999', 'retry-after': '90' },
+    },
+  ])(
+    'preserves cached Copilot quota as stale and backs off on HTTP 403 rate limit ($label), while bare 403 revokes auth',
+    async ({ headers }) => {
+      await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+
+      nowMs += 30 * 60_000 + 1; // 2_800_001 -> adjust reset header relative to current nowMs
+      const resetOffsetHeaders: Record<string, string> = { ...headers };
+      if (resetOffsetHeaders['x-ratelimit-reset'] === '1180') {
+        resetOffsetHeaders['x-ratelimit-reset'] = String(Math.floor(nowMs / 1000) + 180);
+      }
+      const expectedUntil =
+        headers['x-ratelimit-remaining'] === '0' ? Math.floor(nowMs / 1000) * 1000 + 180_000 : nowMs + 90_000;
+
+      fetcher.mockResolvedValueOnce(jsonRes({ message: 'API rate limit exceeded' }, 403, resetOffsetHeaders));
+      const limited = await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' });
+      expect(limited).toMatchObject({
+        status: 'ready',
+        stale: true,
+        error: 'rate-limited',
+        snapshot: { kind: 'github-copilot-quota', planLabel: 'Business' },
+      });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+
+      // Polling and manual refresh inside the backoff window do not hit GitHub again and expose retryAt.
+      nowMs += 20_000;
+      expect(
+        await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi', forceRefresh: true }),
+      ).toMatchObject({
+        status: 'ready',
+        stale: true,
+        error: 'rate-limited',
+        retryAt: expectedUntil,
+      });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+
+      // Once backoff expires, a real bare 403 (revoked OAuth / org block) clears the cached snapshot.
+      nowMs = expectedUntil + 1;
+      fetcher.mockResolvedValueOnce(jsonRes({ message: 'Resource protected by organization SAML' }, 403));
+      expect(await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' })).toEqual({
+        status: 'unavailable',
+        error: 'auth',
+        dashboardUrl: 'https://github.com/settings/copilot',
+      });
+    },
+  );
 });

@@ -203,6 +203,7 @@ export function parseGithubCopilotUsage(
 
   const windows: GithubCopilotUsageWindow[] = [];
   const included: GithubCopilotQuotaId[] = [];
+  let usedLimitedFallback = false;
 
   if (hasSnapshots) {
     const resetsAt = parseResetTimestamp(
@@ -218,7 +219,9 @@ export function parseGithubCopilotUsage(
       if (parsed.included) included.push(id);
       else windows.push(parsed.window);
     }
-  } else if (hasLimitedQuotas) {
+  }
+  if (windows.length === 0 && included.length === 0 && hasLimitedQuotas) {
+    usedLimitedFallback = true;
     const resetsAt = parseResetTimestamp(
       value.limited_user_reset_date_utc,
       value.limited_user_reset_date,
@@ -250,7 +253,7 @@ export function parseGithubCopilotUsage(
     planLabel: formatGithubCopilotPlanLabel(
       value.copilot_plan,
       value.access_type_sku ?? value.sku,
-      !hasSnapshots && hasLimitedQuotas,
+      usedLimitedFallback,
     ),
     windows,
     included,
