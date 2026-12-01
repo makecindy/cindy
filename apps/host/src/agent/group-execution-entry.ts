@@ -118,7 +118,6 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
       local.workspaces().save(roomId, { projectDir: null, plans: {}, ...local.workspaces().read(roomId), autoContinue });
       executor.trackAutoContinueRoom(roomId, autoContinue);
       changed(roomId);
-      if (autoContinue) executor.core.autoContinuePlans(roomId);
     },
     async detail(value: Snapshot): Promise<Partial<BotGroupDetail>> {
       const id = value.room.id;

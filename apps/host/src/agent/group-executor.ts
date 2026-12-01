@@ -20,6 +20,12 @@ type ExecutionSupport = Pick<ChatExecutionCorePorts, 'localBot' | 'actors'>;
 type ClaimBody = { operationId: string; executionId?: string };
 type ActionRetry = { failures: number; retryAt: number };
 const canRetry = (error: unknown) => !(error instanceof ChatResponseError) || retryableResponse(error);
+function retryAction(prior: number, error: unknown): ActionRetry {
+  if (error instanceof WorkRequestDeferred) return { failures: prior, retryAt: error.retryAt };
+  const failures = prior + 1;
+  const serverAfter = error instanceof ChatResponseError ? error.retryAt ?? 0 : 0;
+  return { failures, retryAt: Math.max(serverAfter, Date.now() + chatWorkBackoffMs(failures)) };
+}
 
 /** The account feed discovers work. Timers renew leases, follow local task cards and recover outstanding requests. */
 export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<ChatExecutionCorePorts,
@@ -42,9 +48,8 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
   let checking: ReturnType<typeof setInterval> | undefined;
   let retrying: ReturnType<typeof setInterval> | undefined;
   let followingCards: ReturnType<typeof setInterval> | undefined;
-  let restoringPlanWatches = false;
-  let planRetry: ReturnType<typeof setTimeout> | undefined;
-  let planFailures = 0;
+  let checkingPlan = false;
+  let planTimer: ReturnType<typeof setTimeout> | undefined;
   const current = () => !disposed && ports.current();
   const gate = createWorkRequestGate(error => error instanceof ChatResponseError ? error : {});
   const requests = new Map<string, ClaimBody>();
@@ -54,6 +59,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
   const acting = new Set<string>();
   const runCursors = new Map<string, string>();
   const planRooms = new Set<string>();
+  const pendingPlans = new Map<string, ActionRetry>();
   const roomWatches = new Map<string, () => void>();
   let ownership = '';
   const claimable = (actorId: string) => !directoryStale && (actorId === ports.assistantActorId ? ports.boundAssistantDevice
@@ -97,10 +103,10 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     wakeWork(actor, room) {
       waitingForLane.delete(actor);
       maintainLeases();
-      core.autoContinuePlans(room);
+      requestPlanCheck(room);
       noteWork(actor);
     },
-    laneReady(actor) {
+    laneLookupSettled(actor) {
       if (waitingForLane.delete(actor)) noteWork(actor);
     },
   });
@@ -122,6 +128,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
   function releaseRoom(id: string) {
     roomWatches.get(id)?.();
     roomWatches.delete(id);
+    rememberPlanCheck(id);
   }
   function watchRoom(id: string, cursor: string) {
     if (!current() || roomWatches.has(id) || roomWatches.size >= MAX_ROOM_SCOPES) return;
@@ -130,38 +137,54 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
   }
   function trackAutoContinueRoom(id: string, active: boolean) {
     if (!current() || planRooms.has(id) === active) return;
-    if (active) planRooms.add(id);
-    else planRooms.delete(id);
+    if (active) { planRooms.add(id); rememberPlanCheck(id); }
+    else { planRooms.delete(id); pendingPlans.delete(id); }
     try { ports.autoContinueRooms.save([...planRooms]); }
     catch (error) { report(error, 'auto-continue rooms'); }
     maintainLeases();
   }
-  async function restorePlanWatches() {
-    if (!current() || restoringPlanWatches || planRetry || roomWatches.size >= MAX_ROOM_SCOPES) return;
-    restoringPlanWatches = true;
+  function rememberPlanCheck(id: string) {
+    if (current() && planRooms.has(id) && !pendingPlans.has(id)) pendingPlans.set(id, { failures: 0, retryAt: 0 });
+  }
+  function requestPlanCheck(id: string) {
+    rememberPlanCheck(id);
+    schedulePlanChecks();
+  }
+  function schedulePlanChecks() {
+    if (!current() || checkingPlan) return;
+    clearTimeout(planTimer);
+    let next: [string, ActionRetry] | undefined;
+    for (const entry of pendingPlans) {
+      if (!roomWatches.has(entry[0]) && roomWatches.size >= MAX_ROOM_SCOPES) continue;
+      if (!next || entry[1].retryAt < next[1].retryAt) next = entry;
+    }
+    if (!next) return;
+    const delay = Math.max(next[1].retryAt, gate.until) - Date.now();
+    if (delay <= 0) { void checkPlanRoom(...next); return; }
+    planTimer = setTimeout(schedulePlanChecks, Math.min(60_000, delay));
+    planTimer.unref();
+  }
+  async function checkPlanRoom(id: string, retry: ActionRetry) {
+    checkingPlan = true;
+    pendingPlans.delete(id);
     try {
-      for (const id of planRooms) {
-        if (!current() || roomWatches.size >= MAX_ROOM_SCOPES) break;
-        if (roomWatches.has(id)) continue;
-        try {
-          gate.check();
-          const snapshot = await ports.readSnapshot(id);
-          if (!current() || !planRooms.has(id)) continue;
-          watchRoom(id, snapshot.cursor);
-          if (roomWatches.has(id)) core.autoContinuePlans(id);
-          planFailures = 0;
-        } catch (error) {
-          gate.observe(error);
-          report(error, 'auto-continue snapshot');
-          if (!canRetry(error)) { trackAutoContinueRoom(id, false); continue; }
-          if (!current() || !planRooms.has(id)) continue;
-          const delay = Math.min(60_000, Math.max(chatWorkBackoffMs(++planFailures), gate.until - Date.now()));
-          planRetry = setTimeout(() => { planRetry = undefined; void restorePlanWatches(); }, delay);
-          planRetry.unref();
-          break;
-        }
+      if (!roomWatches.has(id)) {
+        gate.check();
+        const snapshot = await ports.readSnapshot(id);
+        if (!current() || !planRooms.has(id)) return;
+        watchRoom(id, snapshot.cursor);
+        if (!roomWatches.has(id)) throw new Error('GROUP_WATCH_UNAVAILABLE');
       }
-    } finally { restoringPlanWatches = false; }
+      await core.checkAutoContinue(id, workRequest);
+    } catch (error) {
+      gate.observe(error);
+      report(error, 'auto-continue');
+      if (error instanceof ChatResponseError && [403, 404, 410].includes(error.status)) trackAutoContinueRoom(id, false);
+      else if (current() && planRooms.has(id) && canRetry(error)) pendingPlans.set(id, retryAction(retry.failures, error));
+    } finally {
+      checkingPlan = false;
+      schedulePlanChecks();
+    }
   }
   function maintainLeases() {
     if (!current()) return;
@@ -185,7 +208,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
       clearInterval(checking); checking = undefined;
       clearInterval(retrying); retrying = undefined;
     }
-    void restorePlanWatches();
+    schedulePlanChecks();
   }
   function schedule() {
     if (!current() || reconciling) return;
@@ -231,12 +254,16 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
       } else core.clearWorkHints(actor);
       return;
     }
-    if (!status.ready) { waitingForLane.add(actor); return; }
+    if (!status.ready) {
+      if (Number.isFinite(status.nextLaneLookup)) throw new WorkRequestDeferred(status.nextLaneLookup);
+      waitingForLane.add(actor);
+      return;
+    }
     await core.scan(actor, () => {
       if (!current() || !claimable(actor)) return false;
       gate.check();
       return true;
-    });
+    }, true);
   }
   function accept(execution: Execution, actor: string) {
     if (execution.bot_id !== actor || !chatId.safeParse(execution.id).success
@@ -286,7 +313,9 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
       gate.observe(error);
       if (current() && canRetry(error)) {
         needsReconcile = true;
-        reconcileAfter = Date.now() + chatWorkBackoffMs(++reconcileFailures);
+        const retry = retryAction(reconcileFailures, error);
+        reconcileFailures = retry.failures;
+        reconcileAfter = retry.retryAt;
       }
       report(error, 'availability');
     } finally {
@@ -313,10 +342,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
       acting.add(actor);
       void takeWork(actor, rooms).then(() => { actionRetries.delete(actor); }, error => {
         if (current() && canRetry(error)) {
-          const prior = actionRetries.get(actor)?.failures ?? 0;
-          const failures = error instanceof WorkRequestDeferred ? prior : prior + 1;
-          const retryAt = error instanceof WorkRequestDeferred ? error.retryAt : Date.now() + chatWorkBackoffMs(failures);
-          actionRetries.set(actor, { failures, retryAt });
+          actionRetries.set(actor, retryAction(actionRetries.get(actor)?.failures ?? 0, error));
           // Both a failed room scan and an unanswered claim leave announced work outstanding.
           if (!rooms.size) noteWork(actor);
           else for (const room of rooms) noteWork(actor, room);
@@ -332,13 +358,14 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     if (roomId) {
       if (!core.activeRooms().has(roomId) && !planRooms.has(roomId)) return;
       core.checkRoomLeases(roomId);
-      core.autoContinuePlans(roomId);
+      requestPlanCheck(roomId);
     } else {
       directoryStale = true;
       refreshDirectory = true;
       needsReconcile = true;
       if (reconnected) core.heartbeat();
-      void restorePlanWatches();
+      if (reconnected) for (const id of roomWatches.keys()) rememberPlanCheck(id);
+      schedulePlanChecks();
       schedule();
     }
   }
@@ -374,9 +401,14 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
   };
   const stopListening = ports.feed.watchExecutor(ports.selfId, listener);
   scheduleCardSync();
-  try { for (const id of ports.autoContinueRooms.read()) planRooms.add(id); }
+  try {
+    for (const id of ports.autoContinueRooms.read()) {
+      planRooms.add(id);
+      rememberPlanCheck(id);
+    }
+  }
   catch (error) { report(error, 'auto-continue rooms'); }
-  void restorePlanWatches();
+  schedulePlanChecks();
   schedule();
   return {
     core, trackAutoContinueRoom,
@@ -389,7 +421,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     dispose() {
       disposed = true;
       stopListening();
-      clearTimeout(timer); clearTimeout(planRetry); clearInterval(checking); clearInterval(retrying); clearInterval(followingCards);
+      clearTimeout(timer); clearTimeout(planTimer); clearInterval(checking); clearInterval(retrying); clearInterval(followingCards);
       for (const id of roomWatches.keys()) releaseRoom(id);
       core.dispose();
     },

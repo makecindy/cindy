@@ -198,8 +198,10 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false } 
       return plan;
     }
     if (endpoint.startsWith('/plans/') && method === 'POST') {
+      if (receipts.has(body.operationId)) return receipts.get(body.operationId);
       const plan = plans.find(p => p.id === endpoint.split('/')[2]);
       assert.equal(body.expectedRevision, plan.revision);
+      if (body.action === 'continue') lose('plan-continue');
       plan.revision++;
       if (['start', 'continue', 'retry'].includes(body.action)) {
         plan.current_step = body.action === 'start' ? 0 : body.action === 'continue' ? plan.current_step + 1 : plan.current_step;
@@ -209,9 +211,14 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false } 
           bot_id: plan.steps[plan.current_step].botId, plan_id: plan.id, plan_step: plan.current_step,
         });
       } else plan.status = 'stopped';
+      receipts.set(body.operationId, structuredClone(plan));
+      if (body.action === 'continue') lose('plan-continue-receipt');
       return plan;
     }
-    if (endpoint.startsWith('/plans')) return structuredClone(plans);
+    if (endpoint.startsWith('/plans')) {
+      if (endpoint === '/plans') lose('plan-read');
+      return structuredClone(plans);
+    }
     if (endpoint === '/messages' && method === 'POST') {
       if (receipts.has(body.operationId)) return receipts.get(body.operationId);
       const bot = actors.find(a => a.id === actorId);
@@ -235,6 +242,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false } 
         message.content = body.content;
         return { revision: ++message.revision };
       }
+      lose(`source:${id}`);
       return message;
     }
     if (endpoint.startsWith('/executions/')) {
@@ -470,18 +478,43 @@ test('retries a busy companion scan with the first turn still running', async t 
   const scans = () => f.requests.filter(request => request.route === `/conversations/${f.scope.id}/executions`).length;
   const before = scans();
   f.loss('scan');
-  const second = f.enqueue(f.say(f.human, 'Work independently in the thread', { threadRootId: root.id }));
+  const source = f.say(f.human, 'Work independently in the thread', { threadRootId: root.id });
+  f.loss(`source:${source.id}`);
+  const second = f.enqueue(source);
   await f.advance();
   await until(() => scans() === before + 1, 'the failed room scan');
+  await tick();
   await f.advance(1_000);
   assert.equal(second.status, 'queued');
   assert.equal(scans(), before + 1, 'a fresh scan waits for the backoff');
   await f.advance(1_500);
+  await until(() => scans() === before + 2, 'the scan whose source lookup times out');
+  await tick();
+  assert.equal(second.status, 'queued');
+  await f.advance(4_500);
   const thread = await until(() => f.maker().listActiveSessions().find(candidate => candidate !== main && routeActor(candidate)), 'the other lane after the retried scan');
   assert.match(thread.sent[0], /Work independently in the thread/);
   assert.equal(first.status, 'running');
   assert.equal(second.status, 'running');
-  assert.equal(scans(), before + 2);
+  assert.equal(scans(), before + 3);
+});
+
+test('wakes work deferred while resolving the active companion lane', async t => {
+  const f = await fixture(t);
+  const root = f.say(f.human, 'Stay in the main timeline');
+  f.loss(`source:${root.id}`);
+  const first = f.enqueue(root);
+  await f.advance();
+  const main = await until(() => f.maker().listActiveSessions().find(routeActor), 'the original turn despite a failed lane lookup');
+  const next = f.enqueue(f.say(f.human, 'Continue in another thread', { threadRootId: root.id }));
+  await f.advance();
+  assert.equal(next.status, 'queued');
+  await f.advance(2_000);
+  await f.advance();
+  const thread = await until(() => f.maker().listActiveSessions().find(candidate => candidate !== main && routeActor(candidate)), 'the other lane after lookup recovery');
+  assert.match(thread.sent[0], /Continue in another thread/);
+  assert.equal(first.status, 'running');
+  assert.equal(next.status, 'running');
 });
 
 function dbLaneCount(id) {
@@ -763,7 +796,7 @@ test('creates a shared division card, starts it, and advances the next step on c
   assert.equal([...f.executions.values()].at(-1).bot_id, f.peerActor);
 });
 
-test('automatically hands off Host → Desktop → Host without a group viewer', async t => {
+test('automatically hands off Host → Desktop → Host after failed plan reads and writes', async t => {
   const f = await fixture(t, { crossDevicePlan: true });
   await f.send('Draft and hand off the review', [], true);
   const plan = await until(() => f.plans[0], 'the proposed division card');
@@ -788,14 +821,31 @@ test('automatically hands off Host → Desktop → Host without a group viewer',
     operationId: randomUUID(), executorId: 'desktop-fixture', action: 'complete', epoch: desktop.execution.epoch,
     content: [{ type: 'text', text: 'Desktop review complete' }],
   }, f.peerActor);
+  const reads = () => f.requests.filter(request => request.route === `/conversations/${f.scope.id}/plans`).length;
+  const continuations = () => f.requests.filter(request => request.body?.action === 'continue');
+  const priorReads = reads();
+  f.loss('plan-read');
+  f.loss('plan-continue');
+  f.loss('plan-continue-receipt');
   f.push(f.sockets[1], f.scope.id, [{ type: 'plan.changed', entityId: plan.id }]);
+  await until(() => reads() > priorReads, 'the plan check that times out');
+  await tick();
+  await f.advance(1_000);
+  assert.equal(reads(), priorReads + 1, 'the read does not bypass its backoff');
+  await f.advance(1_500);
+  await until(() => continuations().length === 2, 'the next step write that times out before applying');
+  await tick();
+  assert.equal(plan.status, 'waiting');
+  await f.advance(4_500);
   await until(() => plan.current_step === 2, 'automatic hand-off back to the Host');
   await f.advance(1_000);
   const third = await until(() => f.maker().listActiveSessions().find(routeActor), 'the third step on the restarted Host');
   done(third, 'Applied the review');
   await until(() => plan.status === 'done', 'the completed plan');
-  for (let i = 0; i < 3; i++) await f.advance(1_000);
-  assert.equal(f.requests.filter(request => request.body?.action === 'continue').length, 2);
+  for (let i = 0; i < 12; i++) await f.advance(1_000);
+  assert.equal(continuations().length, 3);
+  assert.deepEqual(continuations()[2].body, continuations()[1].body);
+  assert.equal([...f.executions.values()].filter(row => row.plan_id === plan.id && row.plan_step === 2).length, 1);
   assert.ok(f.sockets[1].sent.some(message => message.type === 'unsubscribe' && message.scope === scope));
 });
 
