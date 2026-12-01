@@ -660,12 +660,12 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
   it('shows the working computer per account and hides selection on this computer', async () => {
     const first: NonNullable<SlackHookView['feishu']['binding']> = {
       provider: 'feishu', state: 'confirmed', attemptId: null, bindingId: 'first', principalId: 'alice', principalName: 'Alice',
-      scopeId: 'cli_app', scopeName: 'Cindy', connectUrl: null, bindCode: null, expiresAt: null, reason: null, remediationUrl: null,
+      scopeId: 'cli_a000000000000001', scopeName: 'Cindy', connectUrl: null, bindCode: null, expiresAt: null, reason: null, remediationUrl: null,
       actions: ['select_device', 'revoke'], workingDevice: { name: 'My Mac', isCurrent: true },
     };
     const second = { ...first, bindingId: 'second', principalId: 'bob', principalName: 'Bob', workingDevice: { name: 'Office PC', isCurrent: false } };
     const hook: SlackHookView = { ...BASE_HOOK, feishu: { ...BASE_HOOK.feishu, enabled: true, available: true, status: 'connected', multiBindAvailable: true,
-      applications: [{ appId: 'cli_app', brand: 'feishu', appType: 'store', botName: 'Cindy', organization: null }], binding: first, bindings: [first, second] } };
+      applications: [{ appId: 'cli_a000000000000001', brand: 'feishu', appType: 'store', botName: 'Cindy', organization: null }], binding: first, bindings: [first, second] } };
     ipc.get.mockResolvedValue({ hook }); ipc.providerBindSelect.mockResolvedValue({ hook });
     const entry = resolveSettingsSearchEntry('im-bot', 'imBot.cindy.feishu.workingDevice');
     render(<SettingsSearchNavigationContext.Provider value={{ entry, activation: 1 }}><HookConnectionsSection /></SettingsSearchNavigationContext.Provider>);
@@ -779,7 +779,7 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
     const hook: SlackHookView = { ...BASE_HOOK, feishu: { ...BASE_HOOK.feishu,
       enabled: true, available: true, status: 'connected', url: 'wss://feishu.example.test',
       binding: { provider: 'feishu', state: 'confirmed', attemptId: null, bindingId: 'local-feishu',
-        principalId: 'ou_user', principalName: 'Alice', scopeId: 'cli_app', scopeName: 'Cindy',
+        principalId: 'ou_user', principalName: 'Alice', scopeId: 'cli_a000000000000001', scopeName: 'Cindy',
         connectUrl: null, bindCode: null, expiresAt: null, reason: null, remediationUrl: null,
         actions: outcome === 'old-server' ? ['revoke'] : ['revoke', 'select_device'] },
     } };
@@ -837,10 +837,10 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
           bindingId: null,
           principalId: null,
           principalName: null,
-          scopeId: 'cli_app',
+          scopeId: 'cli_a000000000000001',
           scopeName: 'Cindy',
           connectUrl:
-            'https://accounts.feishu.cn/open-apis/authen/v1/authorize?client_id=cli_app&redirect_uri=https%3A%2F%2Fexample.test%2Fcb&state=st',
+            'https://accounts.feishu.cn/open-apis/authen/v1/authorize?client_id=cli_a000000000000001&redirect_uri=https%3A%2F%2Fexample.test%2Fcb&state=st',
           bindCode: '7KQ4-M2XD',
           expiresAt: Date.now() + 60_000,
           reason: null,

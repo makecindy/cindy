@@ -219,6 +219,7 @@ export const MOBILE_INVOKE_TIMEOUT_OVERRIDES_MS: Record<string, number> = {
 export const MOBILE_SCHEDULE_CHANNEL_TIMEOUT_MS = 40_000;
 
 export const BOT_GROUP_SEND_TIMEOUT_MS = 180_000;
+export const PI_KERNEL_INSTALL_TIMEOUT_MS = 210_000;
 // MCP Apps Host bounds loading at 90s (connection + discovery + HTML). Leave
 // room for response delivery without changing other MCP App operation budgets.
 export const MCP_APP_OPEN_TIMEOUT_MS = 120_000;
@@ -255,6 +256,8 @@ export function resolveRemoteInvokeTimeoutMs(
   const groupRequest = args?.[0] as { collectionId?: unknown; actionId?: unknown } | undefined;
   if (channel === 'maker:remote-resources:invoke' && groupRequest?.collectionId === 'bot-groups' && groupRequest.actionId === 'send')
     return BOT_GROUP_SEND_TIMEOUT_MS;
+  if (channel === 'maker:remote-resources:invoke' && groupRequest?.collectionId === 'pi-kernel' && groupRequest.actionId === 'install')
+    return PI_KERNEL_INSTALL_TIMEOUT_MS;
   if (channel === TASK_MIGRATION_CHANNEL) {
     const request = args?.[0];
     const action = request && typeof request === 'object' && 'action' in request ? request.action : undefined;

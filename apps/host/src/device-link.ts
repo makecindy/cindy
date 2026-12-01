@@ -321,6 +321,8 @@ export interface HostDeviceLinkPorts {
     captureAccess: (peer: string, write: boolean) => () => void,
     hasViewer: (groupId?: string) => boolean,
   ) => RemoteResourceProvider & { executionReady?(): boolean; dispose?(): void };
+  /** Host Pi kernel management, exposed through the existing remote-resource protocol. */
+  piKernel?: RemoteResourceProvider;
   companionControl?: {
     receiveVersion(): number;
     active(assertAccess: () => void): CompanionCloudControl | null;
@@ -810,6 +812,24 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return result;
     },
   });
+  if (deps.piKernel) {
+    const provider = deps.piKernel;
+    resources.register({
+      collection: provider.collection,
+      async list(context, request) {
+        const assertAccess = captureResourceAccess(context.controllerDeviceId, false); assertAccess();
+        const result = await provider.list(context, request); assertAccess(); return result;
+      },
+      ...(provider.get ? { get: async (context: any, request: any) => {
+        const assertAccess = captureResourceAccess(context.controllerDeviceId, false); assertAccess();
+        const result = await provider.get!(context, request); assertAccess(); return result;
+      } } : {}),
+      ...(provider.invoke ? { invoke: async (context: any, request: any) => {
+        const assertAccess = captureResourceAccess(context.controllerDeviceId, true); assertAccess();
+        const result = await provider.invoke!({ ...context, assertWrite: assertAccess }, request); assertAccess(); return result;
+      } } : {}),
+    });
+  }
   deps.getOrca?.()?.register({
     handle(channel, handler) {
       const readOnly = channel === MAKER_INVOKE.WORKER_LIST || channel.startsWith('local-db:orca-workflows:');
