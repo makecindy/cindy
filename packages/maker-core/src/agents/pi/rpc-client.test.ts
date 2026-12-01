@@ -339,6 +339,22 @@ describe('PiRpcProcess startup failure diagnostics (#4625)', () => {
     );
   });
 
+  it('adds temp dir diagnostics when extension loading failed on a write error', async () => {
+    const child = makeChild();
+    mocks.spawn.mockReturnValue(child);
+    const proc = createProcess();
+    const error = proc.request({ type: 'get_state' }).catch((err: Error) => err);
+    child.stderr.emit('data', Buffer.from(
+      'Error: Failed to load extension "cindy-bridge.ts": Failed to load extension: EDQUOT: unknown error, write\n',
+    ));
+    child.emit('close', 1, null);
+    const result = await error as Error;
+    // 写盘类失败要能看出真正的写入位置（系统临时目录里的 jiti 缓存）与剩余空间。
+    expect(result.message).toContain('Pi extension load failed while writing to the system temp dir');
+    expect(result.message).toContain('jiti cache dir');
+    expect(result.message).toContain('write probe');
+  });
+
   it('redacts complete stderr lines before bounding the diagnostic tail', async () => {
     const child = makeChild();
     mocks.spawn.mockReturnValue(child);

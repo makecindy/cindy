@@ -4925,6 +4925,12 @@ export class PiAgent extends BaseAgent {
         } : {}),
         PI_OFFLINE: '1',
         PI_CACHE_RETENTION: 'long',
+        // Pi 用 jiti 加载 .ts 扩展：转译结果默认写进 `<os.tmpdir()>/jiti` 的文件
+        // 缓存。系统临时目录常是带用户配额(usrquota)的 tmpfs，写满时 write 返回
+        // EDQUOT，Pi 加载扩展直接失败、退出 code=1，任务侧只显示「回复未完成」。
+        // 关掉 jiti 的文件缓存后扩展在内存里转译，不再依赖系统临时卷的剩余空间
+        // （代价：每次启动多几十毫秒转译时间）。
+        JITI_FS_CACHE: '0',
         ...(mcpBridge && mcpBridge.servers.length > 0 ? { [PI_MCP_BRIDGE_ENV]: JSON.stringify(mcpBridge) } : {}),
         CINDY_LOCAL_HOST_TOOLS_ONLY: opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly ? '1' : '',
       };

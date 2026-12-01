@@ -1,6 +1,7 @@
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { Logger } from '../../interfaces/logger.js';
 
+import { describeExtensionLoadFailure } from './extension-load-diagnostics.js';
 import type { PiDisconnectReason, PiTransport } from './transport.js';
 
 export { attachJsonlReader } from './transport.js';
@@ -165,7 +166,9 @@ export class PiRpcProcess {
       return conflict?.[1] === 'cindy-bridge.ts' || conflict?.[2] === 'cindy-bridge.ts';
     });
     const hint = hasBridgeToolConflict ? `\n${CINDY_TOOL_CONFLICT_HINT}` : '';
-    return new Error(`${message}${hint}\nPi startup stderr:\n${this.startupStderr}`);
+    const diagnostics = describeExtensionLoadFailure(this.startupStderr);
+    const head = `${message}${hint}\nPi startup stderr:\n${this.startupStderr}`;
+    return new Error(diagnostics ? `${head}\n${diagnostics}` : head);
   }
 
   get isClosed(): boolean {
