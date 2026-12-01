@@ -136,6 +136,11 @@ bash "$HOME/.local/opt/cindy/current/resources/linux/register-desktop.sh" "$HOME
 "$HOME/.local/opt/cindy/launch"
 ```
 
+Registration also associates `.cindy` (plugin packages) and `.cshare` /
+`.xdtshare` (shared files) with this installation through a per-user
+shared-mime-info file, so double-clicking them opens Cindy. The system `.deb`
+installs the same associations under `/usr/share/mime/packages`.
+
 Replace the package name and digest. An optional fourth argument to
 `--install` chooses another absolute prefix inside your home. The installer
 refuses to overwrite an unmarked existing directory. Desktop integration needs
@@ -268,11 +273,14 @@ fixed forward release, or restore a matching data backup with maintainer help.
 Do not automatically launch `previous` after a successfully activated app has
 already opened its database.
 
-To uninstall, quit Cindy and remove only the chosen managed prefix and its
-prefix-specific `com.xd.cindy.user.h*.desktop` entry (the registration command prints
-the exact filename). Remove any CLI symlink you added and re-register another
-installation if required. User data and the keyring live outside the prefix
-and are retained. Old release directories are not automatically pruned; review
+To uninstall, quit Cindy and run
+`bash PREFIX/current/resources/linux/install-user.sh --uninstall PREFIX`. It
+accepts only a managed prefix inside your home directory, takes the install
+lock, removes this installation's desktop entry, `.cindy` / `.cshare` MIME
+registration and default-application entries (other applications' entries in
+`mimeapps.list` are kept), then deletes the prefix. Remove any CLI symlink you
+added and re-register another installation if required. User data and the
+keyring live outside the prefix and are retained. Old release directories are not automatically pruned; review
 their disk usage and retain a suitable backup before cleaning them.
 
 ## Maintenance and validation
