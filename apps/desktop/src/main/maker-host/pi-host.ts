@@ -10,6 +10,7 @@ import { resolveCompanionRuntimeEnvironment } from '../bot-import/runtime.js';
 import { readCachedGenericOAuthAccessToken } from './generic-oauth.desktop.js';
 import { providerPresetModelRecord, providerModelAdapterId, providerBaseUrlForApi } from '@cindy/model-providers';
 import { readDisabledSkillPaths } from '../skillhub/activationPreferences';
+import { withHostSuppressedSkillPaths } from './capability-routing.js';
 import { subscriptionAccountKind, subscriptionAccountState } from './subscription-account-auth.js';
 /**
  * pi agent 的 desktop host 装配 —— auth / runtimeConfig / 二进制解析 / 构造,
@@ -275,7 +276,7 @@ export function buildPiAgent(opts: BuildPiAgentOpts): PiAgent | null {
       ? undefined
       : ensureCliProxyBridge(resolveDesktopOutboundProxy),
     resolveSessionEnvironment: resolveCompanionRuntimeEnvironment,
-    getDisabledSkillPaths: readDisabledSkillPaths,
+    getDisabledSkillPaths: () => withHostSuppressedSkillPaths(readDisabledSkillPaths()),
     // 执行端动态学习；SSH 独立存储，避免把本机线路结论带到远端。
     resolvePiNativeCompatStorePath: remoteHostId => remoteHostId
       ? '$HOME/.xdt-server/v1/pi-agent-home/pi-native-compat-overrides.json'

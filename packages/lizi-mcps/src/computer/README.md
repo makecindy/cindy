@@ -47,7 +47,10 @@ the secure-field refusal, remote-input and user-activity yield and result
 verification. Cindy keeps them out of reach: the user's own `cua-driver` / `cua`
 MCP registrations are always denied for Claude Code (`maker-host/capability-routing.ts`;
 Cindy's Computer Use setting is the one switch for driving this desktop, and a
-raw driver server would bypass it exactly when it is off), shell-synthesized
+raw driver server would bypass it exactly when it is off), the upstream
+`cua-driver` Skill is suppressed across all Cindy harnesses (Claude Code, Codex,
+Pi, ACP, and `/` skill listings) and skipped during Cindy-managed installation
+via `CUA_DRIVER_NO_CONNECT=1` / `CUA_DRIVER_NO_TEST=1`, shell-synthesized
 input is denied by a Claude PreToolUse guard (local runtimes only; full-access
 included) and, under Ask / Auto, by the shared reviewer policy for the computer
 running Cindy (`maker-core/agents/shared/desktop-input-shell.ts`,

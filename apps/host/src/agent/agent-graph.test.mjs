@@ -204,6 +204,16 @@ test('every engine the Host assembles skips the Skills the user disabled and get
   fs.mkdirSync(skill, { recursive: true });
   fs.writeFileSync(path.join(skill, 'SKILL.md'), '---\nname: fixture-skill\n---\n');
   await setCindySkillEnabled(skill, false);
+  const fakeCuaHome = path.join(profile, 'cua-home');
+  const cuaSkill = path.join(fakeCuaHome, 'skills', 'cua-driver');
+  fs.mkdirSync(cuaSkill, { recursive: true });
+  fs.writeFileSync(path.join(cuaSkill, 'SKILL.md'), '---\nname: cua-driver\n---\n');
+  const prevCuaHome = process.env.CUA_DRIVER_RS_HOME;
+  process.env.CUA_DRIVER_RS_HOME = fakeCuaHome;
+  t.after(() => {
+    if (prevCuaHome === undefined) delete process.env.CUA_DRIVER_RS_HOME;
+    else process.env.CUA_DRIVER_RS_HOME = prevCuaHome;
+  });
   const mcp = createHostMcpRuntime({ appServerIds: () => [], getRemoteMcpBridgeToken: () => null });
   t.after(() => mcp.close());
   const rosterPrompt = ({ workingDir }) => `roster for ${workingDir}`;
@@ -224,7 +234,9 @@ test('every engine the Host assembles skips the Skills the user disabled and get
   const disabled = skillActivationKey(skill);
   for (const [kind, agent] of [['claude-code', graph.agent], ['codex', graph.codex], ['pi', graph.pi]]) {
     assert.equal(typeof agent.deps.getDisabledSkillPaths, 'function', kind);
-    assert.ok(agent.deps.getDisabledSkillPaths().includes(disabled), `${kind} sees the disabled Skill`);
+    const disabledList = agent.deps.getDisabledSkillPaths();
+    assert.ok(disabledList.includes(disabled), `${kind} sees the disabled Skill`);
+    assert.ok(disabledList.includes(cuaSkill), `${kind} suppresses the raw cua-driver Skill`);
     // The desktop gives all three engines the plugin roster (maker-host/index.ts, pi-host.ts).
     assert.equal(agent.deps.getGhostRosterPrompt, rosterPrompt, `${kind} plugin roster`);
     // The desktop gives all three engines listCindyManagedSkills (maker-host/index.ts, pi-host.ts).
