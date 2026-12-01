@@ -10,7 +10,8 @@
  *   update progress (`downloading` -> `relaunching` -> `up-to-date`), stops cleanly on disconnect
  *   during relaunch, and clears watchers/state on account switch.
  * - Verifies list batches stop claiming devices after blur / account switch, untracked `updating`
- *   entries are re-probed and tracked, and terminal `failed` updates surface `errorCode`.
+ *   entries are re-probed and tracked, terminal `failed` updates surface `errorCode`, and a changed
+ *   reported app version invalidates the cached update entry.
  * - Verifies `machineStatusPresentation` formats real byte/percent/idle/power values without
  *   fabricating null metrics.
  */
@@ -282,6 +283,29 @@ describe('peerAppUpdateStore', () => {
     expect(invoke).toHaveBeenCalledTimes(2);
     expect(peerAppUpdateStore.getSnapshot().entries.get('mac-3')).toMatchObject({ kind: 'available' });
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  // 最小失败输入:缓存 available 2.3.1 → 2.4.0,设备经别的途径升到 2.5.0 —— 修复前旧胶囊保留,
+  // 且 15s 冷却内不会重新查询。
+  it('drops a stale cached update when the device reports a different version and re-probes at once', async () => {
+    let clock = 50_000;
+    const invoke = vi.fn()
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION, state: 'available', currentVersion: '2.3.1', targetVersion: '2.4.0',
+      })
+      .mockResolvedValueOnce({ version: PEER_APP_UPDATE_VERSION, state: 'up-to-date', currentVersion: '2.5.0' });
+
+    await probeMobilePeerUpdate(invoke, 'mac-5', { now: () => clock });
+    // Same version reported again: cache and cooldown stay in place.
+    syncMobilePeerUpdateVersion('mac-5', '2.3.1');
+    expect(peerAppUpdateStore.getSnapshot().entries.get('mac-5')).toMatchObject({ kind: 'available' });
+
+    clock += 1_000;
+    expect(await probeMobilePeerUpdate(invoke, 'mac-5', { observedVersion: '2.5.0', now: () => clock })).toEqual({
+      kind: 'up-to-date',
+      currentVersion: '2.5.0',
+    });
+    expect(invoke).toHaveBeenCalledTimes(2);
   });
 
   // 最小失败输入:下载失败的终态只带 errorCode(不带 lastErrorCode)—— 修复前用户收不到失败提示。

@@ -42,6 +42,7 @@ import {
   formatDeviceListHighLoadAlert,
   formatDeviceListLiveHeadline,
 } from './machineStatusPresentation';
+import { canProbeMobilePeerUpdate } from './peerAppUpdateStore';
 
 const UPDATE_PILL_HIT_SLOP = { top: 10, bottom: 10, left: 6, right: 6 };
 
@@ -255,7 +256,10 @@ function OnlineDeviceRow({
     : isLiveBusy
       ? colors.statusAccent
       : colors.statusReady;
-  const updateEntry = liveEligible ? peerUpdates?.get(row.device.deviceId) : undefined;
+  // 更新入口与探测用同一资格判断:远控关闭、开发版等不可更新的设备不显示缓存的版本胶囊。
+  const updateEntry = canProbeMobilePeerUpdate(row.device, row.canOpen)
+    ? peerUpdates?.get(row.device.deviceId)
+    : undefined;
   const statusLine = liveHeadline ?? deviceManagementStatusText(row);
 
   return (

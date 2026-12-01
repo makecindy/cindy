@@ -181,6 +181,11 @@ function device(id: string, online: boolean): DeviceView {
   return { deviceId: id, name: `Mac ${id}`, online, lastSeenAt: null } as DeviceView;
 }
 
+/** Online desktop Cindy with remote control on and a release build: eligible for remote update. */
+function updatable(id: string): DeviceView {
+  return { ...device(id, true), app: 'cindy', appVersion: '2.3.1', remoteControlEnabled: true, isSelf: false } as DeviceView;
+}
+
 function row(target: DeviceView, statusLabel: string, statusDetail: string) {
   return { device: target, statusDetail, statusLabel, canOpen: target.online, state: target.online ? "ready" as const : "offline" as const };
 }
@@ -291,7 +296,7 @@ describe("Android device management follows iOS interactions", () => {
 
   it('keeps healthy online rows calm while surfacing high-load alerts and tappable remote update badges', () => {
     const onRequestPeerUpdate = vi.fn();
-    const calmTarget = { ...device('mac', true), platform: 'darwin', appVersion: '2.3.1' };
+    const calmTarget = { ...updatable('mac'), platform: 'darwin' };
     const hotTarget = { ...device('pc', true), platform: 'win32', appVersion: '2.3.1' };
     const GB = 1024 ** 3;
     const html = renderToStaticMarkup(
@@ -372,7 +377,7 @@ describe("Android device management follows iOS interactions", () => {
   it('lets iOS rows request a remote update from the version capsule and show pending progress', () => {
     const onRequestPeerUpdate = vi.fn();
     const onOpen = vi.fn();
-    const target = { ...device('mac', true), platform: 'darwin', appVersion: '2.3.1' };
+    const target = { ...updatable('mac'), platform: 'darwin' };
     const available = {
       kind: 'available' as const, currentVersion: '2.3.1', targetVersion: '2.4.0', busy: false, platform: 'darwin', ready: true,
     };
@@ -400,7 +405,7 @@ describe("Android device management follows iOS interactions", () => {
   // online but no longer controllable (remote control off / access revoked), kept showing the cached
   // "idle" headline and version capsule instead of its real status, and the update only failed on tap.
   it.each([['android', DeviceManagementList], ['ios', IOSDeviceManagementList]] as const)(
-    '%s ignores cached live status and update entries for offline or uncontrollable rows',
+    '%s ignores cached live status and update entries for offline, uncontrollable or no-longer-updatable rows',
     (platform, List) => {
       const GB = 1024 ** 3;
       const ready = {
@@ -419,16 +424,19 @@ describe("Android device management follows iOS interactions", () => {
       const available = {
         kind: 'available' as const, currentVersion: '2.3.1', targetVersion: '2.4.0', busy: false, platform: 'darwin', ready: true,
       };
-      const locked = { ...device('locked', true), platform: 'darwin', appVersion: '2.3.1' };
-      const gone = { ...device('gone', false), platform: 'darwin', appVersion: '2.3.1' };
+      const locked = { ...updatable('locked'), platform: 'darwin' };
+      const gone = { ...updatable('gone'), online: false, platform: 'darwin' };
+      // Still openable, but no longer eligible for remote update (remote control turned off).
+      const noRemote = { ...updatable('noremote'), platform: 'darwin', remoteControlEnabled: false };
       const html = renderToStaticMarkup(createElement(List, {
         busy: false, onDelete: vi.fn(), onOpen: vi.fn(), onRename: vi.fn(), onRefresh: vi.fn(async () => undefined),
         onRequestPeerUpdate: vi.fn(),
         liveStatuses: new Map([['locked', ready], ['gone', ready]]),
-        peerUpdates: new Map([['locked', available], ['gone', available]]),
+        peerUpdates: new Map([['locked', available], ['gone', available], ['noremote', available]]),
         rows: [
           { ...row(locked, 'Remote control off', 'just now'), canOpen: false },
           row(gone, 'Offline', '2h ago'),
+          row(noRemote, 'Online', 'just now'),
         ],
       }));
       expect(html).toContain('Remote control off · just now');

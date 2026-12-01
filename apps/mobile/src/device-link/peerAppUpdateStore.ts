@@ -220,20 +220,23 @@ async function askPeerUpdate(
   }
 }
 
-/** 当设备重启后以新版本重新上线时，立即把旧的 updating/available 态收敛为 up-to-date。 */
+/**
+ * 设备上报的版本变化时校正缓存:正好升到目标版本 → 立即记为 up-to-date;
+ * 变成其他版本(经别的途径更新或跳到更新的版本)→ 丢弃旧缓存并解除冷却,下一次 probe 重新查询。
+ */
 export function syncMobilePeerUpdateVersion(deviceId: string, observedVersion: string | null | undefined): void {
   const clean = typeof observedVersion === 'string' ? observedVersion.trim() : '';
   if (!clean) return;
   const current = entries.get(deviceId);
-  if (!current) return;
-  if (
-    (current.kind === 'updating' || current.kind === 'available')
-    && current.targetVersion === clean
-  ) {
-    watchAbort.get(deviceId)?.();
+  if (!current || !('currentVersion' in current) || current.currentVersion === clean) return;
+  watchAbort.get(deviceId)?.();
+  if ((current.kind === 'updating' || current.kind === 'available') && current.targetVersion === clean) {
     probedAt.set(deviceId, Date.now());
     setEntry(deviceId, { kind: 'up-to-date', currentVersion: clean });
+    return;
   }
+  probedAt.delete(deviceId);
+  setEntry(deviceId, null);
 }
 
 export async function probeMobilePeerUpdate(

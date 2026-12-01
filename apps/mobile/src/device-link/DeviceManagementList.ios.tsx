@@ -52,6 +52,7 @@ import {
   formatDeviceListHighLoadAlert,
   formatDeviceListLiveHeadline,
 } from './machineStatusPresentation';
+import { canProbeMobilePeerUpdate } from './peerAppUpdateStore';
 
 function DeviceGlyph({
   deviceId,
@@ -130,7 +131,8 @@ export function DeviceManagementList({
         : colors.statusReady;
     const statusLine = liveHeadline ?? deviceManagementStatusText(row);
     const onBattery = liveStatus?.onBattery === true;
-    const updateEntry = liveEligible ? peerUpdates?.get(device.deviceId) : undefined;
+    // 更新入口与探测用同一资格判断:远控关闭、开发版等不可更新的设备不显示缓存的版本胶囊。
+    const updateEntry = canProbeMobilePeerUpdate(device, row.canOpen) ? peerUpdates?.get(device.deviceId) : undefined;
     const updating = updateEntry?.kind === 'updating' || peerUpdateSubmittingDeviceId === device.deviceId;
 
     const trailing = updating ? (
