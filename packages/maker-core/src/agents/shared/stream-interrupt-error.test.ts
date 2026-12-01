@@ -40,4 +40,10 @@ describe('isStreamInterruptedErrorMessage', () => {
     expect(isStreamInterruptedErrorMessage('OpenAI API error (400): invalid_prompt')).toBe(false);
     expect(isStreamInterruptedErrorMessage('')).toBe(false);
   });
+
+  it.each([502, 503, 504])('keeps HTTP %i out of the Codex premature close classification', status => {
+    const message = 'stream disconnected before completion: stream closed before response.completed';
+    expect(isStreamInterruptedErrorMessage(`  ${message}  \n`)).toBe(true);
+    expect(isStreamInterruptedErrorMessage(`${message} (HTTP ${status})`)).toBe(false);
+  });
 });

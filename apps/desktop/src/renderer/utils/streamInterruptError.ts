@@ -12,7 +12,7 @@ export const UPSTREAM_STREAM_INTERRUPTED_REASON = 'upstream-stream-interrupted';
 // 与 packages/maker-core/src/agents/shared/stream-interrupt-error.ts 同源；
 // Codex 提前闭流分支行首锚定，避免误命中 `Reconnecting... N/M (...)` 进行中重连提示。
 const STREAM_INTERRUPTED_RE =
-  /Response API in-stream error|^\s*stream disconnected before completion:\s*stream closed before response\.completed\b/i;
+  /Response API in-stream error|^\s*stream disconnected before completion:\s*stream closed before response\.completed\s*$/i;
 
 export function isStreamInterruptedErrorMessage(message: string, reason?: string | null): boolean {
   if (reason === UPSTREAM_STREAM_INTERRUPTED_REASON) return true;

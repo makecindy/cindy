@@ -2,7 +2,7 @@
 import { act, type ReactNode } from 'react';
 import { readFileSync } from 'node:fs';
 import { parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
-import { localizeUnclassifiedAgentError, remoteActionErrorI18nKey, unclassifiedAgentErrorI18nKey, requiresAgentErrorConfigurationChange } from '@/session/agentErrorI18n';
+import { localizeAgentError, localizeUnclassifiedAgentError, remoteActionErrorI18nKey, unclassifiedAgentErrorI18nKey, requiresAgentErrorConfigurationChange } from '@/session/agentErrorI18n';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
@@ -608,4 +608,11 @@ it.each(['live', 'tail'] as const)('classifies Codex premature SSE close as stre
   expect(host.textContent).toContain(i18n.t('session.tail.readableHistoryRecoveryDescription'));
   expect(host.querySelector('[data-testid="agentError.explain"]')).not.toBeNull();
   expect(normalizeRemoteMessages([row(error)])[0].body).toBe(i18n.t('session.tail.streamInterrupted'));
+});
+
+it.each([502, 503, 504])('keeps Codex premature close with HTTP %i on the mobile network path', async status => {
+  await i18n.changeLanguage('zh-CN');
+  const message = 'stream disconnected before completion: stream closed before response.completed';
+  expect(localizeAgentError(undefined, null, `  ${message}  \n`)).toBe(i18n.t('session.tail.streamInterrupted'));
+  expect(localizeAgentError(undefined, null, `${message} (HTTP ${status})`)).toBe(i18n.t('session.tail.networkUnreachable'));
 });

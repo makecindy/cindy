@@ -24,7 +24,7 @@ export const UPSTREAM_STREAM_INTERRUPTED_REASON = 'upstream-stream-interrupted';
  * 不认裸 `500` / 裸 `API error`。
  */
 const STREAM_INTERRUPTED_RE =
-  /Response API in-stream error|^\s*stream disconnected before completion:\s*stream closed before response\.completed\b/i;
+  /Response API in-stream error|^\s*stream disconnected before completion:\s*stream closed before response\.completed\s*$/i;
 
 /** 是否是 Responses / LiteLLM 流中途被掐或提前闭流错误。 */
 export function isStreamInterruptedErrorMessage(message: string): boolean {

@@ -35,6 +35,7 @@ vi.mock('@/hooks/useCodexSessionExpiredPrompt', () => ({
 
 import { ErrorBanner } from '@/components/chat/ErrorBanner';
 import { ErrorMessageCard } from '@/components/chat/ErrorMessageCard';
+import { classifyCodexError } from '../../../../../packages/maker-core/src/agents/codex/translator.js';
 import { UPSTREAM_STREAM_INTERRUPTED_REASON } from '@/utils/streamInterruptError';
 
 const STREAM_RAW =
@@ -150,6 +151,24 @@ describe('ErrorBanner — LiteLLM 流中断', () => {
     );
     expect(screen.getByText('chat.errorBanner.networkReconnecting')).toBeTruthy();
     expect(screen.queryByText('chat.errorBanner.streamInterruptedNoRetry')).toBeNull();
+  });
+
+  it('renders the status-bearing Codex terminal error as a network failure', () => {
+    const { message, errorStatus, reason } = classifyCodexError({
+      message: 'stream disconnected before completion: stream closed before response.completed',
+      codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } },
+    });
+    expect(errorStatus).toBe(502);
+    expect(reason).toBeUndefined();
+    render(createElement(ErrorBanner, {
+      error: `${message} (HTTP ${errorStatus})`,
+      retryText: 'retry-token',
+      onRetry: vi.fn(),
+      agentKind: 'codex',
+    }));
+
+    expect(screen.getByText('chat.errorBanner.networkUnreachable')).toBeTruthy();
+    expect(screen.queryByText('chat.errorBanner.streamInterrupted')).toBeNull();
   });
 });
 
