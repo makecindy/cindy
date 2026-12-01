@@ -113,7 +113,9 @@ export function extractOwnRecentBotGroupMentions(
     if (message.deleted || message.kind === 'notice' || message.kind === 'round-end') continue;
     if (!(message.isSelf === true || (message.isSelf === undefined && message.authorKind === 'user'))) continue;
     const at = positiveTime(message.createdAt);
-    if (!at || !message.mentions?.botIds?.length) continue;
+    // A timeline broadcast carries its expanded recipients. Explicit picks on that send
+    // are already known to the sending client and recorded there.
+    if (!at || message.mentions?.all || message.mentions?.allBots || !message.mentions?.botIds?.length) continue;
     for (const botId of message.mentions.botIds) {
       if (botId && at > (recent[botId] ?? 0)) recent[botId] = at;
     }

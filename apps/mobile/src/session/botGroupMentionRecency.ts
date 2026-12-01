@@ -15,7 +15,7 @@ import {
 
 const STORAGE_PREFIX = 'cindy.mobile.botGroup.recentMentions.v1.';
 const EMPTY: BotGroupMentionRecency = Object.freeze({});
-const scopes = new Map<string, { store: BotGroupMentionRecencyStore; loaded?: Promise<void>; rev: number; writes: Promise<void> }>();
+const scopes = new Map<string, { store: BotGroupMentionRecencyStore; loaded?: Promise<boolean>; writes: Promise<void> }>();
 const listeners = new Set<() => void>();
 
 const notify = () => listeners.forEach(fn => fn());
@@ -24,25 +24,27 @@ const storageKey = (scopeKey: string) => `${STORAGE_PREFIX}${encodeURIComponent(
 
 function stateFor(scopeKey: string) {
   let state = scopes.get(scopeKey);
-  if (!state) scopes.set(scopeKey, state = { store: {}, rev: 0, writes: Promise.resolve() });
+  if (!state) scopes.set(scopeKey, state = { store: {}, writes: Promise.resolve() });
   return state;
 }
 
-function loadScope(scopeKey: string): void {
+function loadScope(scopeKey: string): Promise<boolean> {
   const state = stateFor(scopeKey);
-  if (state.loaded) return;
-  const rev = state.rev;
+  if (state.loaded) return state.loaded;
   state.loaded = AsyncStorage.getItem(storageKey(scopeKey))
     .then(raw => {
       const stored = parseBotGroupMentionRecencyStore(raw);
-      if (Object.keys(stored).length === 0) return;
-      if (state.rev !== rev) {
-        for (const [id, current] of Object.entries(state.store)) stored[id] = mergeBotGroupMentionRecency(stored[id], current);
-      }
+      if (Object.keys(stored).length === 0) return true;
+      for (const [id, current] of Object.entries(state.store)) stored[id] = mergeBotGroupMentionRecency(stored[id], current);
       state.store = pruneBotGroupMentionRecencyStore(stored);
       notify();
+      return true;
     })
-    .catch(() => undefined);
+    .catch(() => {
+      state.loaded = undefined;
+      return false;
+    });
+  return state.loaded;
 }
 
 export function readMobileBotGroupMentionRecency(scopeKey: string, groupId: string | undefined): BotGroupMentionRecency {
@@ -52,14 +54,13 @@ export function readMobileBotGroupMentionRecency(scopeKey: string, groupId: stri
 export function recordMobileBotGroupMentionedTargets(scopeKey: string, groupId: string | undefined, botIds: readonly string[], now = Date.now()): void {
   if (!scopeKey || !groupId || botIds.length === 0) return;
   const state = stateFor(scopeKey);
-  loadScope(scopeKey);
+  const loaded = loadScope(scopeKey);
   const nextGroup = recordBotGroupMentionRecency(state.store[groupId], botIds, now);
   if (Object.keys(nextGroup).length === 0) return;
-  state.rev += 1;
   state.store = pruneBotGroupMentionRecencyStore({ ...state.store, [groupId]: nextGroup });
   notify();
   state.writes = state.writes.then(async () => {
-    await state.loaded;
+    if (!await loaded) return;
     await AsyncStorage.setItem(storageKey(scopeKey), JSON.stringify(state.store));
   }).catch(() => undefined);
 }

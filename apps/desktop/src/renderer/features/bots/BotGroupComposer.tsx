@@ -621,7 +621,6 @@ export function BotGroupComposer({
       toast.error(t('bots.groupChat.composer.sendFailed'));
       return;
     } finally { sendingRef.current = false; setSending(false); }
-    if (mentions.botIds.length > 0 && isDataOwnerGenerationCurrent(owner)) recordBotGroupMentionedTargets(groupId, mentions.botIds);
     // The quote is part of the message now. Clear it by identity so a quote picked while
     // main was saving survives, and so it leaves the saved draft even if this page is gone.
     if (sentQuote) {

@@ -711,6 +711,7 @@ export function createBotGroupChatService(deps: BotGroupChatServiceDeps) {
   };
 
   const toMemberView = (row: MemberRow): BotGroupMemberView => ({
+    actorKind: 'bot',
     botId: row.botId,
     name: row.name,
     avatar: row.avatar,
