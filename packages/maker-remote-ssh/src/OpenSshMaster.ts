@@ -1,16 +1,47 @@
 import { randomBytes } from 'node:crypto';
 import { execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { createConnection, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import type { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { openSshCommand, signalOpenSshCommand } from './openSshCommand.js';
+import { openSshCommand } from './openSshCommand.js';
 import { openSshReverseRelay } from './openSshReverseRelay.js';
 
 const ssh = '/usr/bin/ssh';
 const execFileAsync = promisify(execFile);
 const remoteDirectory = /^\/tmp\/cindy-forward\.[A-Za-z0-9]{8}$/u;
+
+type CommandState =
+  | { kind: 'starting'; abort: AbortController }
+  | { kind: 'ready'; socket: Socket; pending: Promise<void> };
+
+function waitForReady(stream: Readable, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      stream.off('readable', read);
+      stream.off('end', fail);
+      stream.off('close', fail);
+      stream.off('error', fail);
+      signal.removeEventListener('abort', aborted);
+    };
+    const fail = () => { cleanup(); reject(new Error('OpenSSH exec closed before remote readiness')); };
+    const aborted = () => { cleanup(); reject(signal.reason); };
+    const read = () => {
+      const byte: Buffer | null = stream.read(1);
+      if (!byte) return;
+      cleanup();
+      if (byte[0] === 1) resolve();
+      else reject(new Error('OpenSSH exec returned an invalid readiness response'));
+    };
+    stream.on('readable', read).once('end', fail).once('close', fail).once('error', fail);
+    signal.addEventListener('abort', aborted, { once: true });
+    if (signal.aborted) aborted();
+    else read();
+  });
+}
 
 interface SshEndpoint {
   id: string;
@@ -64,7 +95,7 @@ const readCommand = [
 
 /** An application-owned session for an alias already trusted by system OpenSSH. */
 export class OpenSshMaster {
-  private readonly commands = new Map<ChildProcessWithoutNullStreams, { directory: string; ready: boolean }>();
+  private readonly commands = new Map<ChildProcessWithoutNullStreams, CommandState>();
   private closing: Promise<void> | undefined;
 
   private constructor(
@@ -173,82 +204,102 @@ export class OpenSshMaster {
       return 'export ' + name + '=' + shellArgument(value) + ';';
     }).join(' ');
     const payload = environment + ' ' + command;
-    const directory = '/tmp/cindy-command.' + randomBytes(16).toString('hex');
+    const id = randomBytes(16).toString('hex');
+    const directory = '/tmp/cindy-command.' + id;
+    const localSocket = join(this.directory, 'signal.' + id);
+    const spec = localSocket + ':' + directory + '/control';
     const remoteCommand = readCommand + ' && exec python3 -c ' + shellArgument(openSshCommand)
       + ' ' + directory + ' "$command"';
     const child = spawn(ssh, [
       ...this.muxOptions(), '-T', '-o', 'ClearAllForwardings=yes', this.alias, remoteCommand,
     ], { stdio: 'pipe' });
-    const commandState = { directory, ready: false };
-    this.commands.set(child, commandState);
-    child.once('close', () => this.commands.delete(child));
-    await new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const timer = options?.timeoutMs && options.timeoutMs > 0
-        ? setTimeout(() => fail(new Error(`OpenSSH exec setup timed out after ${options.timeoutMs}ms`)), options.timeoutMs)
-        : undefined;
-      const cleanup = () => {
-        if (timer) clearTimeout(timer);
-        child.stdout.off('readable', onReadable);
-        child.stdout.off('end', onEnd);
-        child.stdout.off('error', onError);
-        child.stdin.off('error', onError);
-        child.off('error', onError);
-        child.off('close', onEnd);
-      };
-      const fail = (error: Error) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        // Absorb teardown errors until close, after the setup caller has left.
-        child.stdin.on('error', () => {});
-        child.stdout.on('error', () => {});
-        child.on('error', () => {});
-        child.kill();
-        reject(error);
-      };
-      const onError = () => fail(new Error('OpenSSH exec failed before remote readiness'));
-      const onEnd = () => fail(new Error('OpenSSH exec closed before remote readiness'));
-      const onReadable = () => {
-        const ready: Buffer | null = child.stdout.read(1);
-        if (!ready) return;
-        if (this.closing) {
-          fail(new Error('OpenSSH connection closed during command setup'));
-          return;
-        }
-        if (ready[0] !== 1) {
-          fail(new Error('OpenSSH exec returned an invalid readiness response'));
-          return;
-        }
-        settled = true;
-        cleanup();
-        // Leave command bytes buffered until the caller installs its listeners.
-        child.stdout.pause();
-        commandState.ready = true;
-        child.stdin.write(Buffer.from([1]));
-        resolve();
-      };
-      child.stdout.on('readable', onReadable);
-      child.stdout.once('end', onEnd);
-      child.stdout.once('error', onError);
-      child.stdin.once('error', onError);
-      child.once('error', onError);
-      child.once('close', onEnd);
-      child.stdin.write(Buffer.from(payload).toString('base64') + '\n');
+    const abort = new AbortController();
+    let socket: Socket | undefined;
+    let forwarded = Promise.resolve();
+    let cleaning: Promise<void> | undefined;
+    const cleanup = () => cleaning ??= (async () => {
+      socket?.destroy();
+      await forwarded.catch(() => {});
+      await this.control('cancel', spec, '-L').catch(() => {});
+      await rm(localSocket, { force: true }).catch(() => {});
+    })();
+    this.commands.set(child, { kind: 'starting', abort });
+    child.once('close', () => {
+      this.commands.delete(child);
+      abort.abort(new Error('OpenSSH exec closed before remote readiness'));
+      void cleanup();
     });
-    return child;
+    // Guards also absorb teardown errors between setup failure and process close.
+    child.stdin.on('error', () => {});
+    child.stdout.on('error', () => {});
+    child.on('error', () => {});
+    const onError = () => abort.abort(new Error('OpenSSH exec failed before remote readiness'));
+    const stop = () => { socket?.destroy(); child.kill(); };
+    child.stdin.once('error', onError);
+    child.once('error', onError);
+    abort.signal.addEventListener('abort', stop, { once: true });
+    const timeoutMs = options?.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : 8_000;
+    const timer = setTimeout(() => abort.abort(new Error(`OpenSSH exec setup timed out after ${timeoutMs}ms`)), timeoutMs);
+    try {
+      const ready = waitForReady(child.stdout, abort.signal);
+      child.stdin.write(Buffer.from(payload).toString('base64') + '\n');
+      await ready;
+      child.stdout.pause();
+      abort.signal.throwIfAborted();
+      // Keep the mux request alive until its reply so teardown can cancel a
+      // late success. Only the caller's wait is aborted at the setup deadline.
+      forwarded = this.control('forward', spec, '-L');
+      await new Promise<void>((resolve, reject) => {
+        const cancelled = () => reject(abort.signal.reason);
+        abort.signal.addEventListener('abort', cancelled, { once: true });
+        void forwarded.then(resolve, reject).finally(() => abort.signal.removeEventListener('abort', cancelled));
+        if (abort.signal.aborted) cancelled();
+      });
+      abort.signal.throwIfAborted();
+      socket = createConnection(localSocket);
+      socket.on('error', () => {});
+      await waitForReady(socket, abort.signal);
+      abort.signal.throwIfAborted();
+      if (this.closing) throw new Error('OpenSSH connection closed during command setup');
+      this.commands.set(child, { kind: 'ready', socket, pending: Promise.resolve() });
+      // No workload starts before its independent signal channel is reserved.
+      child.stdin.write(Buffer.from([1]));
+      return child;
+    } catch (error) {
+      abort.abort();
+      // Teardown must not extend the caller's setup deadline.
+      void cleanup();
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      abort.signal.removeEventListener('abort', stop);
+      child.stdin.off('error', onError);
+      child.off('error', onError);
+    }
   }
 
   async signal(child: ChildProcessWithoutNullStreams, requestedSignal: string): Promise<void> {
     const command = this.commands.get(child);
-    if (!command?.ready) return;
+    if (command?.kind !== 'ready') return;
     const signal = requestedSignal.replace(/^SIG/, '');
     if (!/^[A-Z][A-Z0-9]{0,15}$/u.test(signal)) throw new Error('Invalid remote command signal');
-    const remoteCommand = 'python3 -c ' + shellArgument(signalOpenSshCommand)
-      + ' ' + command.directory + ' ' + signal;
-    await execFileAsync(ssh, [
-      ...this.muxOptions(), '-T', '-o', 'ClearAllForwardings=yes', this.alias, remoteCommand,
-    ], { timeout: 8_000, maxBuffer: 4_096 }).catch(() => {
+    const operation = command.pending.then(async () => {
+      if (command.socket.destroyed) throw new Error('OpenSSH signal channel is closed');
+      const abort = new AbortController();
+      const timer = setTimeout(() => abort.abort(), 8_000);
+      try {
+        const acknowledged = waitForReady(command.socket, abort.signal);
+        command.socket.write(signal + '\n');
+        await acknowledged;
+      } catch (error) {
+        command.socket.destroy();
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+    command.pending = operation.catch(() => {});
+    await operation.catch(() => {
       throw new Error('OpenSSH remote command signal could not be delivered');
     });
   }
@@ -278,10 +329,10 @@ export class OpenSshMaster {
     });
   }
 
-  private async control(command: 'forward' | 'cancel', spec: string): Promise<void> {
+  private async control(command: 'forward' | 'cancel', spec: string, direction: '-R' | '-L' = '-R'): Promise<void> {
     await execFileAsync(ssh, [
       ...this.muxOptions(), '-o', 'ExitOnForwardFailure=yes',
-      '-O', command, '-R', spec, this.alias,
+      '-O', command, direction, spec, this.alias,
     ], { timeout: 8_000 });
   }
 
@@ -342,7 +393,11 @@ export class OpenSshMaster {
 
   private async stop(): Promise<void> {
     await Promise.allSettled([...this.commands.keys()].map(async (child) => {
-      try { await this.signal(child, 'TERM'); }
+      const state = this.commands.get(child);
+      try {
+        if (state?.kind === 'starting') state.abort.abort(new Error('OpenSSH connection is closing'));
+        else await this.signal(child, 'TERM');
+      }
       finally { child.kill(); }
     }));
     if (this.master.exitCode === null && this.master.signalCode === null) {

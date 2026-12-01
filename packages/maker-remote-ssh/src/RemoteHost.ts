@@ -823,6 +823,9 @@ export class RemoteHost {
           else process.kill();
         },
       });
+      // Setup may wait on the reserved signal socket while stdout is paused.
+      // Start delivery only after both channel consumers have been installed.
+      process.stdout.resume();
     }, (error: unknown) => callback(error instanceof Error ? error : new Error('OpenSSH exec setup failed')));
   }
 

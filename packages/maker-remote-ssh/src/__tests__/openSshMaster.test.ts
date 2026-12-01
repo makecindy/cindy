@@ -1,10 +1,14 @@
 import { EventEmitter } from 'node:events';
-import { PassThrough } from 'node:stream';
+import { Duplex, PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OpenSshMaster } from '../OpenSshMaster.js';
 import { RemoteHost } from '../RemoteHost.js';
 
-const mocked = vi.hoisted(() => ({ spawn: vi.fn(), execFile: vi.fn(), mkdtemp: vi.fn(), rm: vi.fn() }));
+const mocked = vi.hoisted(() => ({ spawn: vi.fn(), execFile: vi.fn(), mkdtemp: vi.fn(), rm: vi.fn(), createConnection: vi.fn() }));
+vi.mock('node:net', async importOriginal => ({
+  ...await importOriginal<typeof import('node:net')>(),
+  createConnection: mocked.createConnection,
+}));
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:child_process')>(),
   spawn: mocked.spawn,
@@ -28,6 +32,21 @@ function fakeProcess() {
   return process;
 }
 
+function fakeControl() {
+  const signals: string[] = [];
+  let automatic = true;
+  const socket = new Duplex({
+    read() {},
+    write(chunk, _encoding, done) {
+      signals.push(chunk.toString());
+      if (automatic) queueMicrotask(() => socket.push(Buffer.from([1])));
+      done();
+    },
+  });
+  queueMicrotask(() => socket.push(Buffer.from([1])));
+  return { socket, signals, hold: () => { automatic = false; }, acknowledge: () => socket.push(Buffer.from([1])) };
+}
+
 // Test value: RemoteHost.execStream and exec through the real OpenSshMaster.
 // PR #14530 P2: local spawn previously cleared the setup deadline before remote readiness.
 // Existing tests mock OpenSshMaster.exec, so they cannot catch its premature success.
@@ -37,11 +56,18 @@ describe('OpenSSH remote command readiness', () => {
   let host: RemoteHost;
   let child: ReturnType<typeof fakeProcess>;
   let master: OpenSshMaster;
+  let controls: ReturnType<typeof fakeControl>[];
 
   beforeEach(async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     mocked.mkdtemp.mockResolvedValue('/tmp/cindy-ssh-unit');
     mocked.rm.mockResolvedValue(undefined);
+    controls = [];
+    mocked.createConnection.mockImplementation(() => {
+      const control = fakeControl();
+      controls.push(control);
+      return control.socket;
+    });
     child = fakeProcess();
     const masterProcess = fakeProcess();
     mocked.execFile.mockImplementation((_file, _args, _options, callback) => {
@@ -86,6 +112,41 @@ describe('OpenSSH remote command readiness', () => {
     expect(host.getStatus()).toBe('ready');
   });
 
+  it('keeps the setup deadline until the reserved signal channel is ready', async () => {
+    const control = new Duplex({ read() {}, write(_chunk, _encoding, done) { done(); } });
+    mocked.createConnection.mockReturnValueOnce(control);
+    const input: Buffer[] = [];
+    child.stdin.on('data', chunk => input.push(Buffer.from(chunk)));
+    const pending = host.execStream('cat', { timeoutMs: 30_000 });
+    const failure = expect(pending).rejects.toThrow('setup timed out');
+    child.stdout.write(Buffer.from([1]));
+    await vi.advanceTimersByTimeAsync(30_000);
+    await failure;
+    expect(child.kill).toHaveBeenCalled();
+    expect(control.destroyed).toBe(true);
+    expect(input.some(chunk => chunk.equals(Buffer.from([1])))).toBe(false);
+  });
+
+  it('cancels a signal forward that finishes after the setup deadline', async () => {
+    let finishForward!: () => void;
+    mocked.execFile.mockImplementationOnce((_file, _args, _options, callback) => {
+      finishForward = () => callback(null, '', '');
+      return fakeProcess();
+    });
+    const pending = host.execStream('cat', { timeoutMs: 30_000 });
+    const failure = expect(pending).rejects.toThrow('setup timed out');
+    child.stdout.write(Buffer.from([1]));
+    await vi.advanceTimersByTimeAsync(30_000);
+    await failure;
+    expect(mocked.createConnection).not.toHaveBeenCalled();
+    finishForward();
+    await vi.advanceTimersByTimeAsync(0);
+    const requests: string[][] = mocked.execFile.mock.calls.map(call => call[1]);
+    expect(requests.map(args => args.slice(args.indexOf('-O') + 1, args.indexOf('-O') + 3))).toEqual([
+      ['forward', '-L'], ['cancel', '-L'],
+    ]);
+  });
+
   it('preserves binary stdout following the ready byte in the same chunk', async () => {
     const pending = host.execStream('cat', { timeoutMs: 30_000 });
     const bytes = Buffer.from([0, 255, 195, 169, 10]);
@@ -127,17 +188,13 @@ describe('OpenSSH remote command readiness', () => {
     const pending = host.execStream('cat', { timeoutMs: 30_000 });
     child.stdout.write(Buffer.from([1]));
     const handle = await pending;
-    let acknowledge!: () => void;
-    mocked.execFile.mockImplementationOnce((_file, _args, _options, callback) => {
-      acknowledge = () => callback(null, '', '');
-      return fakeProcess();
-    });
+    const control = controls[0]!;
+    control.hold();
     handle.kill('INT');
+    await vi.advanceTimersByTimeAsync(0);
     expect(child.kill).not.toHaveBeenCalled();
-    const args: string[] = mocked.execFile.mock.lastCall![1];
-    expect(args.slice(0, 2)).toEqual(['-F', '/dev/null']);
-    expect(args.at(-1)).toMatch(/ INT$/u);
-    acknowledge();
+    expect(control.signals).toEqual(['INT\n']);
+    control.acknowledge();
     await vi.advanceTimersByTimeAsync(0);
     expect(child.kill).toHaveBeenCalled();
   });
@@ -160,7 +217,7 @@ describe('OpenSSH remote command readiness', () => {
       .mockReturnValueOnce(reply(''));
     const forward = await master.openReverseForward({ localHost: '127.0.0.1', localPort: 37430, remotePort: 37431 });
     await forward.close();
-    const requests: string[][] = mocked.execFile.mock.calls.map(call => call[1]);
+    const requests: string[][] = mocked.execFile.mock.calls.map(call => call[1]).filter(args => args.includes('-R'));
     for (const action of ['forward', 'cancel']) {
       const args = requests.find(args => args.includes(action));
       expect(args?.slice(0, 2)).toEqual(['-F', '/dev/null']);
