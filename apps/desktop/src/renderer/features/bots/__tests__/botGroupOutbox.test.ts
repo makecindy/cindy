@@ -14,6 +14,7 @@ vi.mock('../../../../main/cindy-media/ledger.js', () => ({}));
 import { createBotGroupOutboxStorage } from '../../../../main/maker-ipc/botGroupOutboxStorage';
 import * as atomic from '../../../../main/utils/atomicWriteFile';
 
+import { readBotGroupMentionRecency } from '../botGroupMentionRecency';
 import type { AttachedFile } from '@/lib/fileTypes';
 import type {
   BotGroupAttachment,
@@ -60,6 +61,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
+  subscribeDataOwnerGeneration: () => () => {},
   getDataOwnerGeneration: () => ({ dataOwnerId: mocks.owner === null ? null : `account-${mocks.owner}`, generation: mocks.generation }),
   isDataOwnerGenerationCurrent: (owner: { dataOwnerId: string | null; generation: number }) =>
     owner.dataOwnerId === (mocks.owner === null ? null : `account-${mocks.owner}`) && owner.generation === mocks.generation,
@@ -207,6 +209,21 @@ describe('botGroupOutbox', () => {
     expect(mocks.send).toHaveBeenCalledTimes(2);
     expect(mocks.send.mock.calls[1]![0]).toMatchObject({ clientId: 'c2', text: '二' });
     expect(visible('g1', [])).toEqual(['c1:sent', 'c2:sending']);
+  });
+
+  // bot-group-chat.md §9 (unit): queue admission and a refused send must not promote the
+  // target. The prior FIFO checks only observed bubble status, not the next mention list.
+  it('records only the confirmed targets in group mention recency', async () => {
+    const delivery = deferred();
+    const groupId = 'mention-receipt';
+    mocks.send.mockResolvedValueOnce({ ok: false, errorCode: 'PERMISSION_DENIED', message: '' }).mockReturnValueOnce(delivery.promise);
+    await enqueueBotGroupSend(draft({ groupId, clientId: 'refused', mentions: { all: false, botIds: ['a'] } }));
+    await enqueueBotGroupSend(draft({ groupId, clientId: 'accepted', mentions: { all: false, botIds: ['b'] } }));
+    await flush();
+    expect(readBotGroupMentionRecency(groupId)).toEqual({});
+    delivery.resolve({ ok: true, messageId: 'm1' });
+    await flush();
+    expect(readBotGroupMentionRecency(groupId)).toEqual({ b: expect.any(Number) });
   });
 
   it('swaps a receipt for the real message whether the receipt or the re-read comes first, and ignores repeats', async () => {

@@ -132,6 +132,23 @@ describe('background push recovery', () => {
     f.lifecycle.dispose();
   });
 
+  it('keeps an explicitly held connection intact across a long background stay when returning to foreground', async () => {
+    const f = fixture();
+    const releaseHold = f.hold();
+    f.lifecycle.background();
+    f.release.resolve();
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(f.stop).not.toHaveBeenCalled();
+
+    // Long CarPlay audio call in background (> suspendMs): unlocking phone must not stop the live socket.
+    vi.setSystemTime(Date.now() + 60_000);
+    f.active();
+    expect(f.stop).not.toHaveBeenCalled();
+    expect(f.connect).toHaveBeenLastCalledWith('active');
+    releaseHold();
+    f.lifecycle.dispose();
+  });
+
   it('keeps the healthy socket for a quick app switch and releases heavy topics immediately', async () => {
     const f = fixture();
     f.lifecycle.background();

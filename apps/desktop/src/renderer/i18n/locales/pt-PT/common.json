@@ -2560,7 +2560,7 @@
       "macRestartNote": "No macOS, reinicie a aplicação para aplicar as alterações.",
       "awayGuard": {
         "label": "Utilizar ecrã de privacidade em vez de bloquear",
-        "hint": "Quando a IA precisa do ecrã, este computador não o desliga nem se bloqueia. Um ecrã de privacidade cobre-o e a IA continua a trabalhar por trás. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com Touch ID ou a sua palavra-passe. Sem tarefas em curso, o ecrã apaga-se e bloqueia como habitualmente. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
+        "hint": "Enquanto estiver ativada, este computador não desliga o ecrã nem se bloqueia automaticamente. Um ecrã de privacidade cobre-o na sua ausência para que a IA possa trabalhar por trás a qualquer momento. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com Touch ID ou a sua palavra-passe. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
         "permission": "Permita o Cindy em Definições do Sistema > Privacidade e segurança > Acessibilidade para que possa bloquear o ecrã assim que alguém tocar neste Mac. Até lá, o ecrã desliga-se e bloqueia como habitualmente.",
         "preview": "Experimentar agora",
         "previewStarting": "A preparar o ecrã de privacidade. Solte o rato e o teclado. Quando o ecrã estiver tapado, prima uma tecla para testar o bloqueio.",
@@ -2571,11 +2571,11 @@
           "120": "2 min",
           "300": "5 min",
           "label": "Mostrar ecrã de privacidade após",
-          "hint": "Tempo sem tocar no teclado nem no rato enquanto a IA trabalha. Por predefinição, o tempo após o qual o sistema desliga o ecrã.",
+          "hint": "Tempo sem tocar no teclado nem no rato antes de mostrar o ecrã de privacidade. Por predefinição, o tempo após o qual o sistema desliga o ecrã.",
           "system": "Sistema"
         },
-        "hintWindows": "Quando a IA precisa do ecrã, este computador não o desliga nem se bloqueia. Um ecrã de privacidade cobre-o e a IA continua a trabalhar por trás. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com o Windows Hello ou a sua palavra-passe. Sem tarefas em curso, o ecrã apaga-se e bloqueia como habitualmente. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
-        "hintLinux": "Quando a IA precisa do ecrã, este computador não o desliga nem se bloqueia. Um ecrã de privacidade cobre-o e a IA continua a trabalhar por trás. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com a sua palavra-passe. Sem tarefas em curso, o ecrã apaga-se e bloqueia como habitualmente. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
+        "hintWindows": "Enquanto estiver ativada, este computador não desliga o ecrã nem se bloqueia automaticamente. Um ecrã de privacidade cobre-o na sua ausência para que a IA possa trabalhar por trás a qualquer momento. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com o Windows Hello ou a sua palavra-passe. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
+        "hintLinux": "Enquanto estiver ativada, este computador não desliga o ecrã nem se bloqueia automaticamente. Um ecrã de privacidade cobre-o na sua ausência para que a IA possa trabalhar por trás a qualquer momento. Premir uma tecla ou clicar bloqueia de imediato; desbloqueie com a sua palavra-passe. No fim de um controlo remoto, o ecrã de privacidade também protege este computador.",
         "permissionMissing": "O ecrã de privacidade está desativado. A Cindy precisa de autorização para bloquear o Mac quando alguém clica ou prime uma tecla.",
         "checkFailed": "O Cindy não conseguiu verificar as permissões do ecrã de privacidade neste computador.",
         "saveFailed": "Não foi possível guardar a definição do ecrã de privacidade."
@@ -7817,7 +7817,8 @@
           "wechat": "Ligue o seu WeChat pessoal com um código QR",
           "personal": "Use um bot criado por si"
         },
-        "companionDedicated": "Próprio do parceiro: {{names}}"
+        "companionDedicated": "Próprio do parceiro: {{names}}",
+        "companionBot": "Bot de um amigo"
       },
       "apps": {
         "telegram": "Telegram",
@@ -7838,9 +7839,14 @@
         "personalSetupHint": {
           "telegram": "Crie um bot com o BotFather e introduza o token e o seu ID de utilizador.",
           "discord": "Crie um bot no Discord Developer Portal e introduza o token.",
-          "feishu": "Crie uma app na plataforma do Feishu ou Lark e introduza o App ID e o App Secret."
+          "feishu": "Crie uma app na plataforma do Feishu ou Lark e introduza o App ID e o App Secret.",
+          "wechat": "Leia um código QR para ligar o seu WeChat pessoal.",
+          "wecom": "Crie um bot inteligente no console do WeCom e informe o Bot ID e o Secret.",
+          "dingtalk": "Crie um app de bot na DingTalk Open Platform e informe o Client ID e o Client Secret."
         },
-        "officialHint": "Sem criar aplicação própria — liga-se diretamente à sua conta Cindy."
+        "officialHint": "Sem criar aplicação própria — liga-se diretamente à sua conta Cindy.",
+        "added": "Adicionado",
+        "personalOnlyOne": "Por agora, cada app liga apenas um bot seu. Para adicionar mais, adicione-os a um amigo em Plataformas de mensagens."
       },
       "rows": {
         "model": "Modelo",
@@ -7873,7 +7879,14 @@
         "projectModel": "Modelo e permissões",
         "projectModelHint": "Gerido em Projetos e modelos",
         "projectModelFollow": "Segue «{{name}}»",
-        "groupReplyHint": "Escolha se o bot responde em grupos apenas quando mencionado ou a todas as mensagens"
+        "groupReplyHint": "Escolha se o bot responde em grupos apenas quando mencionado ou a todas as mensagens",
+        "permission": "Permissões",
+        "projectDefaultModel": "Padrão do projeto",
+        "followProjectField": "{{field}} · Igual ao projeto",
+        "defaultsProjectHint": "Novas tarefas vão para “{{name}}” e usam o modelo e as permissões dele em Projetos e modelos. Para usar outros em um grupo ou mensagem direta, altere abaixo.",
+        "defaultsDialogueHint": "Novas tarefas vão para a pasta de conversa do bot e usam o modelo e as permissões daqui. Para usar outros em um grupo ou mensagem direta, altere abaixo.",
+        "groupPermission": "Permissões de tarefas em grupo",
+        "groupPermissionHint": "Usadas quando alguém menciona o bot em um grupo ou envia /new"
       },
       "chats": {
         "title": "Conversas de grupo",
@@ -7967,12 +7980,33 @@
         "shownHint": "A mostrar {{shown}} de {{total}}. Escreva um nome para filtrar.",
         "fieldsNote": "As alterações de projeto, modelo e permissões aplicam-se à próxima tarefa criada neste grupo; as tarefas em curso não são movidas.",
         "channelCount_many": "{{count}} canais",
-        "membersCount_many": "{{count}} abertos a membros"
+        "membersCount_many": "{{count}} abertos a membros",
+        "dm": {
+          "name": "Mensagens diretas",
+          "kind": "Todas as mensagens diretas"
+        }
       },
       "companionBots": {
         "title": "Bots exclusivos de parceiros",
         "description": "Configurados individualmente nas definições do parceiro. As configurações existentes continuam a funcionar após atualizar.",
         "manage": "Gerir"
+      },
+      "sections": {
+        "defaults": "Padrões de novas tarefas",
+        "defaultsHint": "Usados quando uma mensagem inicia uma nova tarefa.",
+        "chats": "Grupos e mensagens diretas",
+        "chatsHint": "Abra uma linha para dar a ela projeto, modelo e permissões próprios. O resto segue os padrões acima.",
+        "more": "Mais configurações",
+        "connection": "Ligação"
+      },
+      "bots": {
+        "title": "Bots",
+        "description": "Abra um bot para escolher o que acontece quando chega uma mensagem.",
+        "add": "Adicionar bot",
+        "emptyTitle": "Nenhum bot ainda",
+        "emptyDescription": "Ligue um agora. Pode adicionar mais depois.",
+        "addTitle": "Adicionar bot",
+        "officialBadge": "Oficial"
       }
     },
     "shortcuts": {
@@ -8511,6 +8545,122 @@
         "switch-session-9": {
           "label": "Ir para a sessão 9",
           "description": "Ir para a 9.ª sessão visível na barra lateral"
+        },
+        "command-palette": {
+          "label": "Paleta de comandos",
+          "description": "Ir rapidamente para tarefas ou executar comandos; escreva > para ver só comandos"
+        },
+        "command-palette-commands": {
+          "label": "Executar comando",
+          "description": "Abrir a paleta de comandos diretamente no modo de comandos"
+        },
+        "search-tasks": {
+          "label": "Pesquisar tarefas",
+          "description": "Focar a caixa de pesquisa na barra lateral"
+        },
+        "toggle-inbox": {
+          "label": "Alternar caixa de entrada",
+          "description": "Alternar a barra lateral entre a caixa de entrada e a lista completa de tarefas"
+        },
+        "session-prev": {
+          "label": "Tarefa anterior na lista",
+          "description": "Selecionar a tarefa acima na barra lateral"
+        },
+        "session-next": {
+          "label": "Tarefa seguinte na lista",
+          "description": "Selecionar a tarefa abaixo na barra lateral"
+        },
+        "session-next-attention": {
+          "label": "Próxima tarefa pendente",
+          "description": "Ir para a próxima tarefa por ler ou a aguardar resposta"
+        },
+        "shortcut-cheatsheet": {
+          "label": "Guia rápido de atalhos",
+          "description": "Mostrar a lista rápida de todos os atalhos ativos"
+        },
+        "archive-or-complete-task": {
+          "label": "Arquivar ou concluir tarefa",
+          "description": "Conclui a tarefa na caixa de entrada ou arquiva na lista normal"
+        },
+        "snooze-task": {
+          "label": "Adiar tarefa",
+          "description": "Definir um lembrete para ocultar temporariamente da caixa de entrada"
+        },
+        "edit-task-tags": {
+          "label": "Editar etiquetas da tarefa",
+          "description": "Abrir o editor de etiquetas da tarefa atual"
+        },
+        "delete-task": {
+          "label": "Eliminar tarefa",
+          "description": "Eliminar a tarefa atual após confirmação"
+        },
+        "toggle-task-pin": {
+          "label": "Afixar ou desafixar tarefa",
+          "description": "Alternar se a tarefa atual fica afixada no topo da barra lateral"
+        },
+        "rename-task": {
+          "label": "Mudar nome da tarefa",
+          "description": "Editar o título da tarefa atual diretamente"
+        },
+        "toggle-task-mute": {
+          "label": "Silenciar ou reativar notificações",
+          "description": "Alternar os alertas de notificação da tarefa atual"
+        },
+        "fork-task": {
+          "label": "Continuar numa nova tarefa",
+          "description": "Criar uma nova tarefa a partir da atual"
+        },
+        "copy-conversation-markdown": {
+          "label": "Copiar conversa como Markdown",
+          "description": "Copiar o histórico da tarefa atual em Markdown"
+        },
+        "open-task-new-window": {
+          "label": "Abrir tarefa numa nova janela",
+          "description": "Abrir a tarefa atual numa janela separada"
+        },
+        "focus-composer": {
+          "label": "Focar caixa de mensagem",
+          "description": "Mover o foco do teclado de volta para o campo de mensagem"
+        },
+        "open-model-picker": {
+          "label": "Trocar modelo",
+          "description": "Abrir ou fechar o seletor de modelos"
+        },
+        "toggle-plan-mode": {
+          "label": "Alternar modo Plan",
+          "description": "Ativar ou desativar o modo Plan no campo atual"
+        },
+        "toggle-fast-mode": {
+          "label": "Alternar modo Rápido",
+          "description": "Ativar ou desativar o modo Rápido no campo atual"
+        },
+        "increase-reasoning-effort": {
+          "label": "Aumentar esforço de raciocínio",
+          "description": "Elevar o nível de raciocínio no campo atual"
+        },
+        "decrease-reasoning-effort": {
+          "label": "Reduzir esforço de raciocínio",
+          "description": "Reduzir o nível de raciocínio no campo atual"
+        },
+        "toggle-right-sidebar": {
+          "label": "Alternar painel direito",
+          "description": "Mostrar ou ocultar a barra lateral direita de ferramentas"
+        },
+        "toggle-review-tab": {
+          "label": "Alternar painel de revisão",
+          "description": "Abrir ou fechar o separador de revisão Git no painel direito"
+        },
+        "open-file-browser": {
+          "label": "Alternar explorador de ficheiros",
+          "description": "Alternar entre a conversa da tarefa e o explorador de ficheiros"
+        },
+        "switch-split-pane": {
+          "label": "Alternar painel dividido",
+          "description": "Mover o foco para o painel seguinte na vista dividida"
+        },
+        "open-browser-tab": {
+          "label": "Abrir separador do navegador",
+          "description": "Abrir um novo separador no navegador integrado"
         }
       },
       "none": "Não definido",
@@ -8765,6 +8915,62 @@
             "error": "A Cindy não consegue ler os sinais do comando neste momento e está a tentar novamente.",
             "unavailable": "Este computador ainda não consegue ler os sinais de um comando."
           }
+        }
+      },
+      "subtitle": "Clique em qualquer atalho para gravar uma nova combinação.",
+      "subtitleWithCheatSheet": "Clique em qualquer atalho para alterar. Prima {{shortcut}} a qualquer momento para abrir o guia rápido.",
+      "searchPlaceholder": "Pesquisar atalhos por nome, descrição ou tecla…",
+      "clickToSet": "Clicar para definir",
+      "clickToEdit": "Clicar para alterar atalho",
+      "emptyFilter": "Nenhum atalho corresponde à pesquisa ou ao filtro atual.",
+      "badges": {
+        "global": "Global",
+        "systemConvention": "Padrão do sistema"
+      },
+      "filter": {
+        "all": "Todos",
+        "customized": "Personalizados",
+        "customizedWithCount": "Personalizados ({{count}})",
+        "unset": "Sem atalho",
+        "aria": "Filtrar atalhos"
+      },
+      "groups": {
+        "navigation": "Navegação e paleta de comandos",
+        "task": "Ações da tarefa",
+        "composer": "Caixa de mensagem e modelo",
+        "workspace": "Espaço de trabalho e painéis",
+        "document": "Documentos e edição",
+        "browser": "Navegador integrado"
+      },
+      "conflictBar": {
+        "message": "«{{combo}}» já está atribuído a «{{name}}».",
+        "shortMessage": "Usado por {{name}}",
+        "replace": "Substituir atalho",
+        "rerecord": "Gravar novamente"
+      },
+      "yielded": {
+        "shortcut": "O atalho predefinido cedeu lugar à sua definição «{{name}}». Clique para atribuir outra tecla.",
+        "voice": "O atalho predefinido cedeu lugar ao atalho de entrada de voz. Clique para atribuir outra tecla."
+      },
+      "quickSwitchRange": {
+        "label": "Mudança rápida para tarefas visíveis 1–9",
+        "description": "Mantenha Mod para ver os números na barra lateral; expanda para personalizar cada posição",
+        "slot": "Tarefa {{index}}"
+      },
+      "compatibility": {
+        "title": "Terminal e entradas relacionadas",
+        "goToSettings": "Abrir definições",
+        "terminalPreferCtrl": {
+          "label": "Priorizar atalhos Ctrl no terminal integrado",
+          "description": "Mantém teclas do Shell, Vim e Tmux (Ctrl+B, C, E, K, N, F, R) no terminal e reserva Ctrl+` para sair."
+        },
+        "voiceInput": {
+          "label": "Atalho de entrada de voz",
+          "description": "Configure os atalhos de voz nas definições de Entrada de voz"
+        },
+        "messageSend": {
+          "label": "Atalho de envio de mensagem",
+          "description": "Escolha entre Enter e Mod+Enter nas definições gerais"
         }
       }
     },
@@ -11095,7 +11301,7 @@
       "settings": "Definições",
       "resourceUsage": "Monitor de atividade",
       "help": "Ajuda",
-      "issues": "Issues",
+      "issues": "Comunicar um problema",
       "checkForUpdates": "Procurar atualizações"
     },
     "updateCheckToast": {
@@ -12576,7 +12782,6 @@
       "unavailableTitle": "Esta conversa de grupo já não está disponível",
       "unavailableDescription": "Pode ter sido eliminada. Volte a Amigos para abrir outra conversa de grupo ou outro amigo.",
       "sidebar": {
-        "threadReply": "Resposta no tópico",
         "title": "Conversas de grupo",
         "empty": "Ainda não há mensagens",
         "preview": "{{name}}: {{text}}",
@@ -13034,6 +13239,8 @@
         "inviteLink": "Ligação de convite",
         "pasteLink": "Colar ligação de convite…",
         "invitedBy": "Convite de {{name}}",
+        "publicGroup": "Grupo público: qualquer pessoa com esta ligação pode entrar",
+        "publicAddressHint": "Esta é a ligação pública do grupo. Todos os membros partilham a mesma.",
         "copyLink": "Copiar ligação de convite",
         "copied": "Ligação de convite copiada",
         "createLink": "Criar ligação de convite",
@@ -13971,6 +14178,13 @@
       "toggle": "Ativar «{{name}}»",
       "manage": "Gerir em Automatizações",
       "create": "Criar em Automatizações"
+    },
+    "wallpaper": {
+      "title": "Imagem de fundo",
+      "description": "Aplica-se a toda a aplicação enquanto vê este amigo. Segue a imagem de fundo da aplicação, salvo personalização.",
+      "aria": "Seleção de imagem de fundo do amigo",
+      "followApp": "Seguir aplicação",
+      "followAppHint": "Atualmente a seguir a imagem de fundo da aplicação: {{name}}"
     }
   },
   "common": {
@@ -14058,10 +14272,10 @@
           "stopDoneDropped_one": "⏹ A execução atual foi parada e a mensagem em fila também foi descartada. A sessão mantém-se — envie uma nova instrução quando quiser continuar.",
           "stopDoneDropped_other": "⏹ A execução atual foi parada e as {{count}} mensagens em fila também foram descartadas. A sessão mantém-se — envie uma nova instrução quando quiser continuar.",
           "stopDoneDropped_many": "⏹ A execução atual foi parada e as {{count}} mensagens em fila também foram descartadas. A sessão mantém-se — envie uma nova instrução quando quiser continuar.",
-          "stopDone": "⏹ A execução atual foi parada. A sessão mantém-se — envie uma nova instrução quando quiser continuar.",
+          "stopDone": "⏹ A execução atual foi interrompida. A sessão continua disponível — envie uma nova instrução quando quiser continuar.",
           "stopIdle": "🤷 De momento não há nada em execução, por isso o `!stop` não tinha nada para parar. Chame-me quando houver algo para interromper.",
           "scheduledTaskHeader": "🤖 Automatização",
-          "scheduledTaskHeaderNamed": "🤖 Automatização «{{name}}»",
+          "scheduledTaskHeaderNamed": "🤖 Automatização “{{name}}”",
           "unsupportedOnly": "🙏 Não consigo processar esta mensagem:\n{{items}}\n\nO que consigo processar: texto, imagens (jpg/png/gif/webp), PDF e ficheiros de texto, como código e configuração.",
           "unsupportedNotice": "ℹ️ Não consigo processar o seguinte, por isso deixei-o de lado:\n{{items}}\n\nO resto foi recebido e já está a ser processado.",
           "authMissing": {
@@ -14071,7 +14285,7 @@
             "providerDisconnected": "⚠️ Esta conversa do Discord usa o fornecedor «{{provider}}» ({{model}}), mas não está ligado ou a ligação expirou.",
             "agentLogin": "⚠️ Esta conversa do Discord usa o fornecedor «{{provider}}» ({{model}}), que requer primeiro iniciar sessão com as credenciais do {{agentKind}}.",
             "fixAttached": "Corrija a autenticação em Definições → Fornecedores no computador e continue a enviar mensagens.",
-            "fixDetached": "Altere a «Configuração de novas conversas» e continue a enviar mensagens. Se esta conversa tiver um modelo escolhido à parte, envie `/model` para voltar a escolher."
+            "fixDetached": "Depois de alterar a “Configuração de novas conversas”, basta continuar a enviar mensagens. Se esta conversa tiver um modelo escolhido à parte, basta enviar `/model` para escolher novamente."
           }
         },
         "cards": {
@@ -14086,7 +14300,7 @@
             "resolvedDeny": "❌ Recusado"
           },
           "ask": {
-            "noOptionsHint": "_(Esta pergunta não tem opções predefinidas — responda simplesmente por texto.)_",
+            "noOptionsHint": "_(Esta pergunta não tem opções predefinidas — basta responder com texto.)_",
             "resolved": "✅ Selecionado: {{option}}"
           },
           "plan": {
@@ -14254,7 +14468,7 @@
         },
         "agent": {
           "completedNoText": "✅ Concluído (o Agent não disse nada neste turno)",
-          "runtimeError": "⚠️ O Agent teve um problema: {{error}}",
+          "runtimeError": "⚠️ O Agent encontrou um problema: {{error}}",
           "sendInternalError": "❌ Erro interno: {{error}}",
           "apiKeyMissing": "⚠️ A Cindy AI Key ainda não está configurada.\nLigue o Cindy AI no computador em Definições → Fornecedores e depois volte a chamar-me",
           "controlInProgress": "🎮 A escolha do /ctr ainda está a decorrer — termine primeiro o cartão acima (ou toque em 🚪 Sair) antes de enviar outra coisa.",
@@ -14267,10 +14481,10 @@
           "stopDoneDropped_other": "⏹ A execução atual foi interrompida e as {{count}} mensagens em fila também foram retiradas. A sessão continua disponível — envie uma nova instrução quando quiser continuar.",
           "stopIdle": "🤷 Não há nada a correr agora, por isso o `!stop` não teve nada para parar. Chame-me quando houver algo para interromper.",
           "scheduledTaskHeader": "🤖 Automatização",
-          "scheduledTaskHeaderNamed": "🤖 Automatização «{{name}}»",
+          "scheduledTaskHeaderNamed": "🤖 Automatização “{{name}}”",
           "unsupportedOnly": "🙏 Não consigo processar esta mensagem:\n{{list}}\n\nO que consigo processar: texto, imagens (jpg/png/gif/webp), PDF e ficheiros de texto de código ou configuração.",
           "unsupportedNotice": "ℹ️ Não consigo processar o seguinte, por isso pus de lado:\n{{list}}\n\nO resto foi recebido e já está a ser processado.",
-          "companionUnavailable": "⏸ O seu amigo não pode receber mensagens agora: {{reason}}",
+          "companionUnavailable": "⏸ O amigo não pode receber mensagens neste momento: {{reason}}",
           "authMissing": {
             "currentProvider": "fornecedor atual",
             "reasonGatewayKey": "é necessário configurar primeiro uma Cindy AI Key",
@@ -14294,7 +14508,7 @@
             "btnAllowOnce": "✅ Permitir uma vez",
             "btnAllowAlways": "✅ Permitir sempre",
             "btnDeny": "❌ Recusar",
-            "resolvedAllowOnce": "✅ Permitido (só desta vez)",
+            "resolvedAllowOnce": "✅ Permitido (apenas desta vez)",
             "resolvedAllowAlways": "✅ Permitido (esta ferramenta passa a ser sempre permitida)",
             "resolvedDeny": "❌ Recusado"
           },
@@ -14303,7 +14517,7 @@
             "resolved": "✅ Selecionado: {{option}}"
           },
           "plan": {
-            "title": "📋 Eis o que tenciono fazer",
+            "title": "📋 O plano é este",
             "btnApprove": "✅ Avançar",
             "btnReject": "❌ Esperar",
             "resolvedApproved": "✅ Aprovado, mãos à obra",
@@ -14327,8 +14541,8 @@
             "fullAccessConfirmTitle": "⚠️ Ativar o acesso total?",
             "fullAccessConfirmBody": "O acesso total desativa o ambiente isolado do espaço de trabalho e dispensa as aprovações habituais. O Cindy pode modificar ficheiros fora do espaço de trabalho e executar comandos de rede sem perguntar; as operações integradas de alto risco continuarão a exigir confirmação.",
             "btnConfirmFullAccess": "Ativar acesso total",
-            "btnCancelFullAccess": "Manter permissões",
-            "fullAccessCancelled": "Cancelado, as permissões atuais foram mantidas"
+            "btnCancelFullAccess": "Manter permissões atuais",
+            "fullAccessCancelled": "Cancelado — as permissões atuais foram mantidas"
           },
           "project": {
             "title": "📂 Mudar a pasta do projeto",
@@ -14346,7 +14560,7 @@
           "control": {
             "title": "🎮 Escolha um projeto",
             "emptyBody": "_Ainda não há projetos para assumir. Abra ou crie uma sessão no computador e depois volte._",
-            "hint": "Toque num projeto para avançar; toque em 🚪 Sair para cancelar",
+            "hint": "Tocar num projeto para continuar; 🚪 Sair para cancelar",
             "attachedSwitchHint": "🎮 Sob controlo agora: **{{title}}**\nEscolha outra sessão para mudar diretamente; toque em 🚪 Sair para deixar como está",
             "btnExit": "🚪 Sair",
             "resolvedExit": "🚪 Saí. Da próxima vez que quiser controlo remoto, envie /ctr",
@@ -14567,8 +14781,8 @@
           "stopDoneDropped_one": "⏹ A tarefa atual foi parada e {{count}} mensagem em fila foi removida.",
           "stopDoneDropped_many": "⏹ A tarefa atual foi parada e {{count}} mensagens em fila foram removidas.",
           "stopIdle": "Não há nenhuma tarefa em execução nem em fila.",
-          "scheduledTaskHeaderNamed": "🤖 Tarefa automática «{{name}}»",
-          "scheduledTaskHeader": "🤖 Tarefa automática",
+          "scheduledTaskHeaderNamed": "🤖 Automatização “{{name}}”",
+          "scheduledTaskHeader": "🤖 Automatização",
           "unsupportedOnly": "🙏 De momento, não é possível processar esta mensagem:\n{{items}}",
           "unsupportedNotice": "ℹ️ Não foi possível processar o seguinte:\n{{items}}\n\nO restante conteúdo continuará a ser processado.",
           "authMissing": {
@@ -14622,7 +14836,7 @@
             "fullAccessConfirmTitle": "⚠️ Ativar o acesso total?",
             "fullAccessConfirmBody": "O acesso total desativa a sandbox do espaço de trabalho e ignora as aprovações habituais. O Cindy poderá modificar ficheiros fora do espaço de trabalho e executar comandos com acesso à rede; as ações integradas de alto risco continuam a pedir confirmação.",
             "btnConfirmFullAccess": "Ativar acesso total",
-            "btnCancelFullAccess": "Manter permissões",
+            "btnCancelFullAccess": "Manter permissões atuais",
             "fullAccessCancelled": "Cancelado. As permissões atuais foram mantidas"
           },
           "control": {
@@ -14653,7 +14867,7 @@
           "permissionFooter": "Responda «{{allow}}» para executar uma vez ou «{{deny}}» para cancelar. O WeCom não suporta autorizações permanentes.",
           "planIntro": "O Agent apresentou um plano de execução:",
           "planFooter": "Responda «{{approve}}» para continuar ou «{{deny}}» para cancelar.",
-          "askNoQuestion": "O Agent está à espera da sua resposta, mas não há nenhuma pergunta para mostrar. Responda «continuar».",
+          "askNoQuestion": "O Agent está à espera da sua resposta, mas não há nenhuma pergunta para mostrar. Responda “continuar”.",
           "askIntro": "O Agent precisa da sua resposta:",
           "askFooter": "Responda com o número de uma opção ou escreva diretamente a sua resposta."
         }
@@ -14802,7 +15016,7 @@
             "dialogueName": "Conversa (pasta gerida)"
           },
           "control": {
-            "title": "🎮 Escolher um projeto",
+            "title": "🎮 Escolha um projeto",
             "emptyBody": "_Ainda não há projetos para controlar~ Basta abrir ou criar uma sessão na aplicação para computador e voltar_",
             "hint": "Tocar num projeto para continuar; 🚪 Sair para cancelar",
             "attachedSwitchHint": "🎮 Em controlo: **{{title}}**\nEscolher outra sessão muda diretamente; 🚪 Sair mantém tudo como está",
@@ -14858,13 +15072,13 @@
           "unknownCommand": "Não reconheço o comando `{{cmd}}` 🤔\nComandos disponíveis: /new, /model, /permission, /ctr, /exctr, /help",
           "detachedBySlash": "🚪 Controlo remoto terminado — de volta à nossa conversa privada no WeChat. Para voltar a controlar remotamente a app para computador, envie /ctr",
           "detachedByRevoke": "⚠️ Retomou o controlo na app para computador. As próximas mensagens voltam para a nossa conversa privada no WeChat.",
-          "notAttached": "🤷 Não está a controlar nenhuma sessão de momento, por isso o /exctr não tem nada para fazer."
+          "notAttached": "🤷 Não está a controlar nenhuma sessão neste momento, por isso o /exctr não tem nada para fazer."
         },
         "agent": {
           "completedNoText": "✅ Concluído (o Agent não disse nada neste turno)",
           "runtimeError": "⚠️ O Agent teve um problema: {{error}}",
           "sendInternalError": "❌ Erro interno: {{error}}",
-          "apiKeyMissing": "⚠️ A Cindy AI Key ainda não está configurada~\nLigue o Cindy AI na app para computador, em Definições → Fornecedores, e volte a falar comigo",
+          "apiKeyMissing": "⚠️ A Cindy AI Key ainda não está configurada~\nBasta ligar o Cindy AI na aplicação para computador, em Definições → Fornecedores, e depois enviar uma nova mensagem",
           "controlInProgress": "🎮 Ainda está a meio da seleção do /ctr — conclua primeiro o cartão acima (ou toque em 🚪 Sair) antes de enviar outra coisa~",
           "credentialBusy": "⏳ O Agent local está ocupado com outro turno, por isso ainda não é possível mudar o modo de credenciais. Envie novamente quando esse turno terminar.",
           "queuedNext": "⏳ O turno anterior ainda está a decorrer, por isso esta mensagem fica em fila e avança automaticamente quando terminar. Envie `!stop` para parar já",
@@ -14910,7 +15124,7 @@
             "resolved": "✅ Selecionado: {{option}}"
           },
           "plan": {
-            "title": "📋 O meu plano",
+            "title": "📋 O plano é este",
             "btnApprove": "✅ Avançar",
             "btnReject": "❌ Aguardar",
             "resolvedApproved": "✅ Aprovado, a começar",
@@ -14926,7 +15140,7 @@
             "failed": "❌ Não foi possível mudar de modelo: {{reason}}"
           },
           "permissionMode": {
-            "title": "🛡️ Ajustar modo de permissões",
+            "title": "🛡️ Ajustar o modo de permissões",
             "currentLine": "**Atual**: {{label}}\n_{{description}}_",
             "hint": "Toque abaixo para mudar. auto = ações habituais permitidas, ações sensíveis pedem confirmação por cartão; bypass = permitir tudo; ask/default/plan/acceptEdits = aprovação por cartão",
             "resolved": "✅ Modo de permissões mudado para {{label}}",
@@ -14940,7 +15154,7 @@
           "control": {
             "title": "🎮 Escolha um projeto",
             "emptyBody": "_Ainda não há projetos para controlar~ Abra ou crie uma sessão na app para computador e volte depois_",
-            "hint": "Toque num projeto para continuar; toque em 🚪 Sair para cancelar",
+            "hint": "Tocar num projeto para continuar; 🚪 Sair para cancelar",
             "attachedSwitchHint": "🎮 A controlar: **{{sessionTitle}}**\nEscolha uma nova sessão para mudar; toque em 🚪 Sair para manter tudo como está",
             "btnExit": "🚪 Sair",
             "resolvedExit": "🚪 Terminado. Envie /ctr quando quiser voltar a controlar remotamente",
@@ -14951,7 +15165,7 @@
             "btnBack": "↩️ Voltar",
             "resolvedSessionPick": "🎯 Ligado: **{{sessionTitle}}** ({{workspaceName}})\nAs suas mensagens passam a ir diretamente para esta sessão; envie `/exctr` a qualquer momento para sair",
             "resolvedNewSession": "✨ Nova sessão criada e sob o seu controlo (em **{{workspaceName}}**)\nEnvie uma instrução para começar; `/exctr` para sair",
-            "attachFailed": "❌ Não foi possível assumir o controlo: {{reason}}",
+            "attachFailed": "❌ Não foi possível assumir: {{reason}}",
             "sessionBusyOldCardPlaceholder": "⏳ Essa sessão ainda está ocupada — há um novo cartão abaixo, escolha novamente",
             "sessionBusyPrompt1": "⏳ **{{sessionTitle}}** está a meio de uma luta com o chefe~\nO Agent ainda está a pensar ou a programar; espere que este turno acabe e entre com `/ctr`",
             "sessionBusyPrompt2": "🚧 Ainda não dá para entrar — **{{sessionTitle}}** tem um turno por terminar.\nBeba um copo de água e aguarde uns segundos; o Agent avisa quando acabar",
@@ -16413,7 +16627,23 @@
         "choice": "Escolha uma das opções apresentadas.",
         "tooShort": "Introduza pelo menos {{count}} caracteres.",
         "tooLong": "Introduza no máximo {{count}} caracteres."
-      }
+      },
+      "pendingOverviewTitle": "Perguntas pendentes ({{count}})",
+      "questionStepsAria": "Lista de perguntas",
+      "answeredByCollaborator": "Respondido por outro membro",
+      "answeredByCollaboratorNamed": "Respondido por {{name}}",
+      "partiallyAnswered": "Parcialmente respondido ({{answered}}/{{total}})",
+      "answerAsFollowUp": "Responder agora",
+      "cancelFollowUp": "Cancelar",
+      "sendFollowUp": "Enviar resposta",
+      "followUpDisclaimer": "Esta pergunta expirou. A sua resposta será enviada como uma nova mensagem com a pergunta original para que o Agent verifique se ainda se aplica.",
+      "answeredByOwner": "Respondido pelo proprietário",
+      "closeAll": "Fechar tudo",
+      "jumpToSourceImages": "Ver imagens relacionadas",
+      "jumpToSourceContext": "Ir para a pergunta original",
+      "followedUpBelow": "Respondido abaixo",
+      "followUpSending": "A enviar resposta…",
+      "addFollowUp": "Complementar"
     },
     "planReviewBubble": {
       "title": "Revisão do plano",
@@ -24896,5 +25126,42 @@
     "review": "$t(macControlPermission.selectApp)\nSe a opção estiver disponível, pode limitar o controlo às aplicações que escolher. O controlo total dá acesso a todas as aplicações e dados. Se concordar, leia e confirme cada item e permita o acesso no fundo da janela.",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\nO teclado e o rato remotos atuam em todo o Mac, pelo que precisam do controlo do Mac inteiro: ao adicionar com +, escolha «Override System Protections»; se a aplicação já constar da lista, ative «Control Your Entire Mac and All Apps» em ⓘ. Se apenas algumas aplicações forem permitidas, o macOS bloqueia toda a introdução remota por teclado e rato. Reveja o acesso que o macOS indica antes de permitir.",
     "chosenAppsOnly": "{{app}} só pode controlar as aplicações escolhidas, pelo que o macOS bloqueia toda a introdução remota por teclado e rato. Para o controlo remoto, clique em ⓘ junto de {{app}} em «System & App Protection Override» e ative «Control Your Entire Mac and All Apps»."
+  },
+  "shortcuts": {
+    "palette": {
+      "title": "Paleta de comandos",
+      "placeholder": "Pesquise tarefas ou escreva > para comandos…",
+      "commandsPlaceholder": "Escreva um comando para executar…",
+      "empty": "Nenhuma tarefa ou comando encontrado",
+      "completeTask": "Concluir tarefa atual",
+      "archiveTask": "Arquivar tarefa atual",
+      "openShortcutSettings": "Personalizar atalhos de teclado",
+      "openAutomations": "Abrir automatizações",
+      "openSkills": "Abrir Skills",
+      "commandPrefixHint": "Escreva > para comandos",
+      "footerNavigate": "Navegar",
+      "footerRun": "Executar",
+      "footerClose": "Fechar",
+      "sections": {
+        "tasks": "Tarefas",
+        "commands": "Comandos"
+      }
+    },
+    "cheatsheet": {
+      "title": "Atalhos de teclado",
+      "customize": "Personalizar",
+      "searchPlaceholder": "Filtrar atalhos…",
+      "empty": "Nenhum atalho corresponde ao filtro",
+      "hint": "Os comandos sem atalho aparecem na pesquisa ou em Definições > Atalhos de teclado."
+    },
+    "toast": {
+      "taskCompleted": "Tarefa concluída",
+      "taskArchived": "Tarefa arquivada",
+      "taskMarkedDone": "Marcada como lida nesta ronda",
+      "undo": "Anular",
+      "noAttentionTasks": "Nenhuma tarefa a aguardar a sua atenção",
+      "notificationsMuted": "Notificações silenciadas para esta tarefa",
+      "notificationsUnmuted": "Notificações reativadas para esta tarefa"
+    }
   }
 }

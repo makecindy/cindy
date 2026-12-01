@@ -29,6 +29,21 @@ describe("standard provider catalog", () => {
       .toBeUndefined();
   });
 
+  // #14313, unit: Responses-only coverage misses both single-endpoint declarations.
+  it.each(['claude-code', 'codex', 'pi'] as const)('routes newly refreshed Copilot models by their sole endpoint in %s', agent => {
+    const baseUrl = 'https://api.business.githubcopilot.com';
+    const data = [
+      { id: 'future-chat-only', supported_endpoints: ['/chat/completions'] },
+      { id: 'future-messages-only', supported_endpoints: ['/v1/messages'] },
+    ];
+    const models = mergeDiscoveredRuntimeModels([], parseModelsListResponse({ data }, baseUrl + '/models')!);
+    const provider = buildUserProvider({ id: 'copilot-test', name: 'Copilot', runtimes: {
+      [agent]: { baseUrl, wireProtocol: 'openai-responses', catalogPresetId: 'github-copilot', models },
+    } }, { presets: BUNDLED_CATALOG.presets, modelRegistry: BUNDLED_CATALOG.modelRegistry });
+    expect(provider.models[agent]?.map(model => model.route?.wireProtocol))
+      .toEqual(['openai-chat', 'anthropic-messages']);
+  });
+
   it('clears a withdrawn Copilot Responses declaration on refresh', () => {
     const url = 'https://api.business.githubcopilot.com/models';
     const discover = (fields: object) => parseModelsListResponse({ data: [{ id: 'new-model', ...fields }] }, url)!;

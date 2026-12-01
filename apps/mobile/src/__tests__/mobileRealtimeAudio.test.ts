@@ -399,4 +399,46 @@ describe('mobileRealtimeAudio', () => {
 
     expect(shouldShowMobileVoiceUi('android')).toBe(true);
   });
+
+  // Unit: startMobileVoiceCallAudio guards queued starts and scopes allowBackground to CarPlay.
+  it('rechecks a queued voice call after prior capture releases and scopes allowBackground', async () => {
+    const native = {
+      start: vi.fn(async (_options?: unknown) => undefined),
+      stop: vi.fn(async () => undefined),
+      enqueuePlayback: vi.fn(async () => true),
+      stopPlayback: vi.fn(async () => ({ itemId: null, playedMs: 0 })),
+      addListener: vi.fn(() => ({ remove: vi.fn() })),
+    };
+    vi.mocked(requireNativeModule).mockReturnValue(native);
+    const { startMobileRealtimeAudio, startMobileVoiceCallAudio } = await import(
+      '@/session/mobileRealtimeAudio'
+    );
+
+    const stopDictation = await startMobileRealtimeAudio({ onChunk: () => {} });
+    let stillActive = true;
+    const queuedCall = startMobileVoiceCallAudio({
+      allowBackground: true,
+      canStart: () => stillActive,
+      onChunk: () => {},
+    });
+    stillActive = false;
+    await stopDictation();
+    await expect(queuedCall).rejects.toThrow('call_ended');
+    expect(native.start).toHaveBeenCalledTimes(1);
+
+    const carPlayHandle = await startMobileVoiceCallAudio({
+      allowBackground: true,
+      onChunk: () => {},
+    });
+    await carPlayHandle.stop();
+    expect(native.start.mock.calls[1]?.[0]).toMatchObject({
+      voiceProcessing: true,
+      allowBackground: true,
+    });
+
+    const phoneHandle = await startMobileVoiceCallAudio({ onChunk: () => {} });
+    await phoneHandle.stop();
+    expect(native.start.mock.calls[2]?.[0]).toMatchObject({ voiceProcessing: true });
+    expect(native.start.mock.calls[2]?.[0]).not.toHaveProperty('allowBackground');
+  });
 });
