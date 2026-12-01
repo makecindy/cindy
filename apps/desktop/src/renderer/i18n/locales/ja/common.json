@@ -10091,7 +10091,7 @@
         "reset": "ソースを削除",
         "update": "ソースを更新",
         "preparingAction": "ソースを準備中",
-        "path": "経路",
+        "path": "パス",
         "status": {
           "missing": "個人版のソースコードは未準備です",
           "pending": "ソースを準備中",

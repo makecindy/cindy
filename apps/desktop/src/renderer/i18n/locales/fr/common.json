@@ -6318,7 +6318,7 @@
           "runtimeConfirmations": "Les autorisations essentielles sont prêtes. Lors de l'utilisation réelle, macOS peut encore afficher des confirmations supplémentaires pour une application cible ou une action précise ; ne les approuvez que si vous venez de lancer une tâche Computer Use.",
           "granted": "accordée",
           "missing": "non accordée",
-          "unknown": "inconnu",
+          "unknown": "inconnue",
           "notRequired": "non requise",
           "openAccessibility": "Ouvrir les réglages Accessibilité",
           "openScreenRecording": "Ouvrir les réglages Enregistrement de l'écran",
@@ -8165,9 +8165,9 @@
           "status": {
             "connecting": "Connexion…",
             "connected": "Connecté",
-            "not-detected": "Non détectée",
+            "not-detected": "Non détecté",
             "present": "Connecté",
-            "disabled": "Désactivée",
+            "disabled": "Désactivé",
             "error": "Problème de connexion",
             "unavailable": "SDK indisponible"
           },
@@ -8197,7 +8197,7 @@
             "description": "Éteint l'éclairage après une période d'inactivité et le rétablit lorsque le clavier est utilisé ou qu'une tâche change d'état.",
             "aria": "Choisir le délai d'atténuation automatique du Codex Micro",
             "options": {
-              "off": "Désactivées",
+              "off": "Désactivée",
               "30-seconds": "30 secondes",
               "1-minute": "1 minute",
               "3-minutes": "3 minutes",
@@ -9955,7 +9955,7 @@
           "missing": "Non installé sur cet ordinateur",
           "unavailable": "Version locale temporairement indisponible"
         },
-        "listedVersion": "Publié",
+        "listedVersion": "Publiée",
         "pendingVersion": "En attente de revue",
         "notInstalled": "Non installé",
         "versionUnknown": "Version inconnue",
@@ -22160,8 +22160,8 @@
       "states": {
         "completed": "Terminée",
         "awaitingPayment": "En attente de paiement",
-        "canceled": "Résilié",
-        "expired": "Expiré",
+        "canceled": "Annulée",
+        "expired": "Expirée",
         "failed": "Échec du paiement"
       }
     },
@@ -22412,7 +22412,7 @@
           "claimedBy": "Récupérée par {{name}}",
           "claimed": "Récupérée",
           "redeemedByYou": "Utilisée par vous",
-          "refunded": "Remboursé",
+          "refunded": "Remboursée",
           "onHold": "En cours de traitement, indisponible pour le moment"
         },
         "meta": {

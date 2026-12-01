@@ -17593,7 +17593,7 @@
         "mergeApproval": "Esperando aprobación",
         "mergeChanges": "Cambios solicitados",
         "mergeWaiting": "Esperando la fusión",
-        "merged": "Fusionado",
+        "merged": "Fusionada",
         "closed": "Cerrada",
         "draft": "Borrador"
       },
@@ -22412,7 +22412,7 @@
           "claimedBy": "Canjeada por {{name}}",
           "claimed": "Canjeada",
           "redeemedByYou": "Canjeada por ti",
-          "refunded": "Reembolsado",
+          "refunded": "Reembolsada",
           "onHold": "En proceso, no disponible por ahora"
         },
         "meta": {
