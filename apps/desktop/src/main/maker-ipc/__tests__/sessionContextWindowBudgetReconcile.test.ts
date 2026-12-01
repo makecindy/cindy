@@ -104,6 +104,22 @@ describe('session context window budget reconciler', () => {
     expect(pending.has('task-1')).toBe(true);
   });
 
+  it('compares against the buddy default when no task-level value was ever saved', async () => {
+    // 伙伴默认 50K（活实例就是 50K），用户在任务里存了 200K —— 而模型默认窗口也是 200K。
+    // 拿 previous=null 去比较会把两者都当成「模型默认」，判为没变 → 保存后永不生效。
+    const contextWindowBudgetChangesEffectiveWindow = vi.fn(() => true);
+    h.applyRuntimeSetModelChange.mockResolvedValue({ status: 'applied' });
+    const { sessionContextWindowBudgetApplier: applier } = reconcileWith({
+      contextWindowBudgetChangesEffectiveWindow,
+      readBotContextWindowBudget: async () => 50_000,
+      // 对账用的是偏好文件里的当下值，不是入参里的 next。
+      readStoredSessionContextWindowBudget: async () => 200_000,
+    });
+
+    await applier('task-1', { previous: null, next: 200_000 });
+    expect(contextWindowBudgetChangesEffectiveWindow).toHaveBeenCalledWith(expect.objectContaining({ previous: 50_000, next: 200_000 }));
+  });
+
   it.each([
     ['no boundary replay without a pending intent', false, 0],
     ['replays at the send boundary when an intent is pending', true, 1],

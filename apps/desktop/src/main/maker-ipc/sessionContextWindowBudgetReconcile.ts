@@ -29,6 +29,11 @@ type PendingCredentialSwitchTarget = { model: string; providerId: string | null;
 export interface SessionContextWindowBudgetReconcilePorts {
   getMakerIfReady: () => Pick<Maker, 'getSession'> | null;
   readStoredSessionContextWindowBudget: SessionContextBudget['readStoredSessionContextWindowBudget'];
+  /**
+   * 伙伴级默认值；`previous` 为空时它就是活实例当前的窗口（任务级没设过）。
+   * 宿主可省略：省略即不把伙伴级算进「有效窗口是否变化」的比较。
+   */
+  readBotContextWindowBudget?: (sessionId: string) => number | null | Promise<number | null>;
   contextWindowBudgetChangesEffectiveWindow: SessionContextBudget['contextWindowBudgetChangesEffectiveWindow'];
   getPendingCredentialSwitchTarget: (sessionId: string) => PendingCredentialSwitchTarget | undefined;
   registerPendingCredentialSwitchForSession: (sessionId: string, target: PendingCredentialSwitchTarget) => Promise<void>;
@@ -39,7 +44,8 @@ export interface SessionContextWindowBudgetReconcilePorts {
 /** register.ts's budget reconcile, applier and replay, as register.ts defined them. */
 export function createSessionContextWindowBudgetReconcile(ports: SessionContextWindowBudgetReconcilePorts) {
   const {
-    getMakerIfReady, readStoredSessionContextWindowBudget, contextWindowBudgetChangesEffectiveWindow,
+    getMakerIfReady, readStoredSessionContextWindowBudget, readBotContextWindowBudget,
+    contextWindowBudgetChangesEffectiveWindow,
     getPendingCredentialSwitchTarget, registerPendingCredentialSwitchForSession, runtimeMutationDeps, log,
   } = ports;
   let sessionContextWindowBudgetApplier:
@@ -95,9 +101,12 @@ export function createSessionContextWindowBudgetReconcile(ports: SessionContextW
     // 并发改档位（双窗口、连点）时两条通知会乱序到达：`latestBudget` 取的是**当下偏好文件
     // 里的值**（上面已读），让 live 与落库终值对齐（否则后执行的旧通知会把活实例重建回旧窗口）。
     // 有效窗口（预算与模型级上限取更紧者）没变就不重建：避免每次改档位都关活实例。
+    // `previous` 只代表任务级保存值：没设过桩时为 null，但活实例承的是伙伴级默认。
+    // 拿 null 去比较会把「伙伴 50K → 任务 200K」判成没变（模型默认也是 200K），保存后不生效。
+    const previousWindow = previous ?? (readBotContextWindowBudget ? await readBotContextWindowBudget(sessionId) : null);
     if (!contextWindowBudgetChangesEffectiveWindow({
       catalog, agent, providerId, modelId: row.model,
-      previous, next: latestBudget,
+      previous: previousWindow, next: latestBudget,
     })) {
       // **不能**在这里清重放意图：`previous` 只是「上一个保存值」，不是活实例当前的窗口。
       // 例：实例 300K、模型级上限 500K，回合中先存 500K 再存 600K —— 第二次比较的两个保存

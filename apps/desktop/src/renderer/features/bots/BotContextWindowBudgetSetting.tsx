@@ -110,7 +110,9 @@ export function BotContextWindowBudgetSetting({
         : `${t('ccAgent.contextWindowBudget.optionPercent', { percent })} · ${tokens}`,
     };
   });
-  const selectedValue = selectedTokens === defaultWindow ? FOLLOW_DEFAULT_VALUE : String(selectedTokens);
+  // 只有「没存值」才显示跟随默认：存了与实际默认相同的数字，也要如实显示成那个数字，
+  // 否则用户以为没设过，而后端仍在用它（Greptile P2，2026-11-30）。
+  const selectedValue = stored === null ? FOLLOW_DEFAULT_VALUE : String(stored);
   // 已存值可能不在当前档位集合里（目录窗口变过、或它来自旧口径）：补一条当前档，
   // 否则单选组没有匹配项、界面会显示成空。
   if (!selectOptions.some((option) => option.value === selectedValue)) {
