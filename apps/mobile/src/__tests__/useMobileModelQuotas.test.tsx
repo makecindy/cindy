@@ -29,6 +29,8 @@ vi.mock("react-native", () => ({
 vi.mock("@/device-link/DeviceLinkContext", () => ({ useDeviceLink: () => h, subscribeRemoteSubscriptionAccountsChanged: (cb: (device: string) => void) => { h.changed.add(cb); return () => h.changed.delete(cb); } }));
 import { setMobileAuthOwner } from "@/auth/authOwnerGeneration";
 import type { MobilePluginEngine } from "@/session/pluginEngines";
+import { routeQuotaReadingKey } from '@/session/mobileMixedBalance';
+import { useHostRouteQuota } from '@/session/useMobileMixedBalances';
 import { useMobileModelQuotas } from "@/session/useMobileModelQuotas";
 import {
   mobileWeeklyQuota,
@@ -481,4 +483,39 @@ it("discovers reportsUsage directly for same-account remote plugin engines while
     windows: [{ label: "Weekly", remainingPercent: 64 }],
   });
   expect(view.pluginEngineQuotas["share:alice-1\nacp-plugin:dsh:dsh"]).toBeUndefined();
+});
+
+// Real shared hook for the picker and the task menu. A covered reading must survive the
+// shorter window's reset without another Device Link request or an unrelated UI update.
+it('expires fallback quotas while open and stops local expiry work while hidden', async () => {
+  const engine = 'acp-plugin:antigravity:agy';
+  const share = 'share:abc';
+  const key = routeQuotaReadingKey(share, engine, 'a', 'opus');
+  const providerKey = routeQuotaReadingKey(share, engine);
+  const otherKey = routeQuotaReadingKey(share, engine, 'b', 'gemini');
+  h.invoke.mockResolvedValue({ trace: [
+    { agentDeviceId: share, providerId: engine, accountId: 'a', model: 'opus', quota: { usedPercent: 100, resetAtMs: 1_000 } },
+    { agentDeviceId: share, providerId: engine, accountId: 'a', model: 'opus', quota: { usedPercent: 40, resetAtMs: 2_000 } },
+    { agentDeviceId: share, providerId: engine, accountId: 'b', model: 'gemini', quota: { usedPercent: 10 } },
+    { providerId: 'anthropic', model: 'sonnet', quota: { usedPercent: 20, resetAtMs: 3_000 } },
+  ] });
+  let readings: ReadonlyMap<string, number> = new Map();
+  function Fallback({ visible }: { visible: boolean }) {
+    readings = useHostRouteQuota('host', ['route:opus'], visible);
+    return null;
+  }
+  await act(async () => root.render(createElement(Fallback, { visible: true })));
+  expect([readings.get(key), readings.get(providerKey), readings.get(otherKey)]).toEqual([0, 0, 90]);
+  await advance(1_000);
+  expect([readings.get(key), readings.get(providerKey), readings.get(otherKey)]).toEqual([60, 60, 90]);
+  await advance(1_000);
+  expect([readings.get(key), readings.get(providerKey), readings.get(otherKey)]).toEqual([undefined, 90, 90]);
+  expect(h.invoke).toHaveBeenCalledTimes(1);
+
+  expect(vi.getTimerCount()).toBe(1);
+  await act(async () => root.render(createElement(Fallback, { visible: false })));
+  expect(readings.size).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
+  await advance(30_000);
+  expect(h.invoke).toHaveBeenCalledTimes(1);
 });

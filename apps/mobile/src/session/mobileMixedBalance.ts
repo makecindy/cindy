@@ -500,11 +500,10 @@ const text = (value: unknown): string => (typeof value === 'string' ? value.trim
 export const routeQuotaReadingKey = (deviceId: string | null, providerId: string, accountId?: string, modelId?: string) =>
   `${deviceId ?? ''}\u0000${providerId}\u0000${accountId ?? ''}${modelId ? `\u0000${modelId}` : ''}`;
 
-/**
- * 模型余额保留试算返回的模型 ID；总览另存不区分模型的最紧读数。
- * 已过重置时刻的读数不算。
- */
-export function parseRouteQuotaReadings(raw: unknown, nowMs: number, into: Map<string, number> = new Map()): Map<string, number> {
+// 同一来源同一重置时刻只保留最紧读数；不同重置时刻分别保留，避免短窗口到期时丢掉仍有效的读数。
+export type RouteQuotaSamples = Map<string, Map<number | null, number>>;
+
+export function parseRouteQuotaReadings(raw: unknown, nowMs: number, into: RouteQuotaSamples = new Map()): RouteQuotaSamples {
   const trace = record(raw)?.trace;
   if (!Array.isArray(trace)) return into;
   for (const item of trace.slice(0, 64)) {
@@ -513,8 +512,9 @@ export function parseRouteQuotaReadings(raw: unknown, nowMs: number, into: Map<s
     const quota = record(entry?.quota);
     const used = quota?.usedPercent;
     if (!providerId || typeof used !== 'number' || !Number.isFinite(used)) continue;
-    const resetAtMs = quota?.resetAtMs;
-    if (typeof resetAtMs === 'number' && Number.isFinite(resetAtMs) && resetAtMs <= nowMs) continue;
+    const reset = quota?.resetAtMs;
+    const resetAtMs = typeof reset === 'number' && Number.isFinite(reset) ? reset : null;
+    if (resetAtMs !== null && resetAtMs <= nowMs) continue;
     const left = Math.max(0, Math.min(100, Math.round(100 - used)));
     const deviceId = text(entry?.agentDeviceId) || null;
     const accountId = text(entry?.accountId) || undefined;
@@ -522,9 +522,29 @@ export function parseRouteQuotaReadings(raw: unknown, nowMs: number, into: Map<s
     const keys = [routeQuotaReadingKey(deviceId, providerId, accountId), routeQuotaReadingKey(deviceId, providerId)];
     if (modelId) keys.push(routeQuotaReadingKey(deviceId, providerId, accountId, modelId), routeQuotaReadingKey(deviceId, providerId, undefined, modelId));
     for (const key of new Set(keys)) {
-      // 同一个成员读到几份时取最紧的一份：有的额度只管某个模型。
-      into.set(key, Math.min(into.get(key) ?? 100, left));
+      const samples = into.get(key) ?? new Map<number | null, number>();
+      samples.set(resetAtMs, Math.min(samples.get(resetAtMs) ?? 100, left));
+      into.set(key, samples);
     }
   }
   return into;
+}
+
+/** 读取当前还有效的模型/账号读数，并找下一次需要就地重算的时刻。 */
+export function currentRouteQuotaReadings(samples: RouteQuotaSamples, nowMs: number): {
+  readings: ReadonlyMap<string, number>;
+  nextResetAtMs: number | null;
+} {
+  const readings = new Map<string, number>();
+  let nextResetAtMs: number | null = null;
+  for (const [key, windows] of samples) {
+    for (const [resetAtMs, left] of windows) {
+      if (resetAtMs !== null) {
+        if (resetAtMs <= nowMs) continue;
+        nextResetAtMs = nextResetAtMs === null ? resetAtMs : Math.min(nextResetAtMs, resetAtMs);
+      }
+      readings.set(key, Math.min(readings.get(key) ?? 100, left));
+    }
+  }
+  return { readings, nextResetAtMs };
 }

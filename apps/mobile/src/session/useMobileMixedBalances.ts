@@ -12,6 +12,7 @@ import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGe
 import { subscribeRemoteSubscriptionAccountsChanged, useDeviceLink } from '@/device-link/DeviceLinkContext';
 import {
   buildMobileMixedBalances,
+  currentRouteQuotaReadings,
   parseRouteQuotaReadings,
   routeQuotaProbes,
   routeQuotaReadingKey as readingKey,
@@ -19,6 +20,7 @@ import {
   type BalancePoolTarget,
   type MixedBalanceInput,
   type MobileMixedBalance,
+  type RouteQuotaSamples,
 } from './mobileMixedBalance';
 import { isProviderShareAgentDeviceId } from './providerShareAgentDevice';
 import type { HostModelGroupsPayload } from './sourceRouteProviders';
@@ -38,14 +40,14 @@ export function useHostRouteQuota(deviceId: string, routeIds: readonly string[],
     const sub = AppState.addEventListener('change', (next) => setForeground(next === 'active'));
     return () => sub.remove();
   }, [key, visible]);
-  const [state, setState] = useState<{ binding: string; readings: ReadonlyMap<string, number> } | null>(null);
+  const [state, setState] = useState<{ binding: string; samples: RouteQuotaSamples } | null>(null);
   useEffect(() => {
     if (!visible || !key || !deviceId || status !== 'online' || !foreground || AppState.currentState !== 'active') return;
     let active = true;
     const owner = getMobileAuthOwner();
     void (async () => {
       const ids = key.split('\u0001');
-      const readings = new Map<string, number>();
+      const samples: RouteQuotaSamples = new Map();
       // 每批只占四个低优先级调用的位置；隐藏、换账号或退到后台后不再启动下一批。
       for (let offset = 0; offset < ids.length; offset += 4) {
         if (!active || !isMobileAuthOwnerCurrent(owner) || AppState.currentState !== 'active') return;
@@ -54,13 +56,25 @@ export function useHostRouteQuota(deviceId: string, routeIds: readonly string[],
             // 旧电脑没有这个接口、此刻连不上：这个样本保持未知，不重试。
             .catch(() => null)));
         const now = Date.now();
-        for (const result of results) parseRouteQuotaReadings(result, now, readings);
+        for (const result of results) parseRouteQuotaReadings(result, now, samples);
       }
-      if (active && isMobileAuthOwnerCurrent(owner) && AppState.currentState === 'active') setState({ binding, readings });
+      if (active && isMobileAuthOwnerCurrent(owner) && AppState.currentState === 'active') setState({ binding, samples });
     })();
     return () => { active = false; };
   }, [binding, deviceId, key, visible, foreground, status, connectionEpoch, invoke]);
-  return state?.binding === binding ? state.readings : NO_READINGS;
+  const [expiryTick, setExpiryTick] = useState(0);
+  const samples = state?.binding === binding ? state.samples : null;
+  const current = useMemo(() => visible && foreground && samples
+    ? currentRouteQuotaReadings(samples, Date.now()) : null,
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  [visible, foreground, samples, expiryTick]);
+  useEffect(() => {
+    if (current?.nextResetAtMs == null) return;
+    const timer = setTimeout(() => setExpiryTick((tick) => tick + 1),
+      Math.min(Math.max(Math.ceil(current.nextResetAtMs - Date.now()), 0), 2_147_483_647));
+    return () => clearTimeout(timer);
+  }, [current]);
+  return current?.readings ?? NO_READINGS;
 }
 
 export interface MobileMixedBalanceOptions extends Pick<MixedBalanceInput, 'memberName' | 'candidateName' | 'accountName'> {

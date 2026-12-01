@@ -16,6 +16,7 @@ import {
   mixedBalanceKeyOfSourceRoute,
   mixedBalanceKeyOfUserRoute,
   parseRouteQuotaReadings,
+  currentRouteQuotaReadings,
   routeQuotaProbes,
   routeQuotaReadingKey,
   sessionMixedBalanceScope,
@@ -188,7 +189,7 @@ describe('只为读不到账号的成员向被控电脑问选路时的读数', (
         'junk',
       ],
     }, NOW);
-    expect(Object.fromEntries(readings)).toEqual({
+    expect(Object.fromEntries(currentRouteQuotaReadings(readings, NOW).readings)).toEqual({
       [`${SHARE}\u0000anthropic\u0000`]: 25,
       '\u0000openai\u0000b': 45,
       '\u0000openai\u0000': 45,
@@ -211,7 +212,7 @@ describe('只为读不到账号的成员向被控电脑问选路时的读数', (
       { providerId, accountId: 'b', quota: { usedPercent: 20 } },
       { providerId, accountId: 'off', quota: { usedPercent: 100 } },
     ] }, NOW);
-    const balance = build(payload, {}, Object.fromEntries(readings)).get(mixedBalanceKeyOfSourceRoute(id));
+    const balance = build(payload, {}, Object.fromEntries(currentRouteQuotaReadings(readings, NOW).readings)).get(mixedBalanceKeyOfSourceRoute(id));
     expect(balance).toMatchObject({ left: 50, members: [{ left: 50 }] });
   });
 
@@ -247,14 +248,14 @@ describe('只为读不到账号的成员向被控电脑问选路时的读数', (
     expect(routeQuotaProbes(payload, (_device, source) => source === 'anthropic')).toEqual(['x:opus', 'x:sonnet', 'x:gemini']);
     const readings = parseRouteQuotaReadings({ trace: [{ providerId, model: 'gemini', quota: { usedPercent: 100 } }] }, NOW);
     const overview = mixedBalanceKeyOfSourceRoute(parent.id);
-    expect(build(payload, pools, Object.fromEntries(readings)).get(overview)).toMatchObject({
+    expect(build(payload, pools, Object.fromEntries(currentRouteQuotaReadings(readings, NOW).readings)).get(overview)).toMatchObject({
       left: 80, members: [{ left: 80 }, { left: null }],
     });
     parseRouteQuotaReadings({ trace: [
       { providerId, model: 'ag-opus', quota: { usedPercent: 20 } },
       { providerId, model: 'ag-sonnet', quota: { usedPercent: 80 } },
     ] }, NOW, readings);
-    const balances = build(payload, pools, Object.fromEntries(readings));
+    const balances = build(payload, pools, Object.fromEntries(currentRouteQuotaReadings(readings, NOW).readings));
     expect(balances.get(overview)).toMatchObject({ left: 50, members: [{ left: 80 }, { left: 20 }] });
     expect(balances.get(mixedBalanceKeyOfSourceRoute('auto:antigravity'))?.left).toBe(0);
   });
@@ -276,7 +277,7 @@ describe('只为读不到账号的成员向被控电脑问选路时的读数', (
       { providerId: 'anthropic', agentDeviceId: SHARE, model: 'opus', quota: { usedPercent: 20 } },
       { providerId: 'anthropic', agentDeviceId: SHARE, model: 'sonnet', quota: { usedPercent: 80 } },
     ] }, NOW);
-    const balances = build(payload, {}, Object.fromEntries(readings));
+    const balances = build(payload, {}, Object.fromEntries(currentRouteQuotaReadings(readings, NOW).readings));
     expect(balances.get(mixedBalanceKeyOfSourceRoute('auto:anthropic'))?.left).toBe(20);
     expect(balances.get(mixedBalanceKeyOfUserRoute('daily'))).toMatchObject({
       left: 50, members: [{ left: 20 }, { left: 80 }],
