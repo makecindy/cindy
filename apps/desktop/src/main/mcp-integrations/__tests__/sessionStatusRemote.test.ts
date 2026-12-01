@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DeviceLinkError, type InvokeResultPayload } from '@cindy/device-link';
-import { createRemoteSessionsPatcher, createRemoteSessionsSnoozeSetter, createRemoteSessionsStatusSetter } from '../sessionStatusRemote.js';
+import { createRemoteSessionsPatcher, createRemoteSessionsSnoozeSetter, createRemoteSessionsStatusSetter, remoteSessionMutationFailure } from '../sessionStatusRemote.js';
+import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '../../localDb/archiveBusyGuard.js';
 import { createDeviceUnresponsiveError } from '../../device-link/responsivenessTracker.js';
 import { admitTaskAction } from '../../maker-ipc/taskActionAuthorization.js';
 
@@ -95,6 +96,8 @@ describe('remote session archive status', () => {
     ['IPC_ERROR', '[BACKPRESSURE] db worker RPC queue overloaded', 'REMOTE_RESULT_UNKNOWN'],
     ['IPC_ERROR', '[DEVICE_LINK_CONTROL_DISABLED] off', 'REMOTE_DISABLED'],
     ['IPC_ERROR', '[PRECONDITION_FAILED] 已删除的任务不能恢复或归档', 'PRECONDITION_FAILED'],
+    ['IPC_ERROR', `[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`, 'PRECONDITION_FAILED'],
+    ['IPC_ERROR', `Error invoking remote method 'local-db:sessions:patch-meta': Error: [PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`, 'PRECONDITION_FAILED'],
     ['IPC_ERROR', "[PRECONDITION_FAILED] Bot task lifecycle is managed by teammate recovery and history controls", 'PRECONDITION_FAILED'],
     ['IPC_ERROR', '[PRECONDITION_FAILED] Worktree is busy or its recovery record could not be saved', 'REMOTE_RESULT_UNKNOWN'],
     ['IPC_ERROR', '[NOT_FOUND] Session 不存在', 'NOT_FOUND'],
@@ -105,6 +108,13 @@ describe('remote session archive status', () => {
     const s = setup({ ok: false, error: { code, message } });
     expect(await s.setStatus(request)).toMatchObject({ ok: false, errorCode: expected, changed: [], failedSessionId: 's1', remainingSessionIds: ['s2', 's3'] });
     expect(s.invoke).toHaveBeenCalledOnce();
+  });
+
+  it('classifies bare PRECONDITION_FAILED busy archive refusals without returning REMOTE_RESULT_UNKNOWN', () => {
+    expect(remoteSessionMutationFailure('PRECONDITION_FAILED', TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE)).toEqual({
+      errorCode: 'PRECONDITION_FAILED',
+      message: '目标任务仍在运行或准备运行，无法归档。',
+    });
   });
 
   it('classifies the local responsiveness breaker rejection without sending another item', async () => {
@@ -211,4 +221,41 @@ it('preserves a remote pin and reports a missing mutation receipt', async () => 
     ['local-db:sessions:get', ['s1']], ['local-db:sessions:get', ['s2']],
     ['local-db:sessions:patch-meta', ['s2', { pinnedAt }]],
   ]);
+});
+
+// Unit: the Agent uses the same exact receipt as the desktop/mobile flows.
+// Its prior GET only picks the side-chat intent; a missing or foreign receipt
+// cannot confirm the delete after the tunnel acknowledges an in-flight error.
+it.each(['exact', 'foreign', 'owner changed'] as const)('handles an uncertain delete with %s evidence', async outcome => {
+  let current = true;
+  const invoke = vi.fn(async (_device: string, channel: string, _args: unknown[]) => {
+    if (channel === 'local-db:sessions:get') return row('s1');
+    if (channel === 'local-db:sessions:patch-meta') {
+      throw Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'lost reply'), { inFlight: true });
+    }
+    if (outcome === 'owner changed') current = false;
+    return { ok: true as const, result: { id: outcome === 'foreign' ? 's2' : 's1', status: 'deleted' } };
+  });
+  const setStatus = createRemoteSessionsStatusSetter({ invoke, captureAccess: () => () => {
+    if (!current) throw new Error('Account changed');
+  } });
+  const answer = await setStatus({ ...request, sessionIds: ['s1'], status: 'deleted' });
+  if (outcome === 'exact') expect(answer).toMatchObject({ ok: true, changed: [{ sessionId: 's1', status: 'deleted' }] });
+  else expect(answer).toMatchObject({ ok: false, errorCode: 'REMOTE_RESULT_UNKNOWN', changed: [] });
+  expect(invoke.mock.calls).toEqual([
+    ['studio', 'local-db:sessions:get', ['s1'], { preSend: expect.any(Function) }],
+    ['studio', 'local-db:sessions:patch-meta', ['s1', { status: 'deleted' }], { preSend: expect.any(Function) }],
+    ['studio', 'local-db:sessions:delete-status:v1', ['s1'], { preSend: expect.any(Function) }],
+  ]);
+});
+
+// #13953: retain a definite pre-transaction refusal after the shared check.
+it.each(['', '[PRECONDITION_FAILED] '])('reports a pending follow-up close as a definite refusal (%j)', async prefix => {
+  const reason = 'Finish closing the follow-up before deleting it.';
+  const s = setup({ ok: false, error: { code: 'IPC_ERROR', message: prefix + reason } });
+  s.invoke.mockResolvedValueOnce({ ok: true, result: { id: 's1', sideChatPromoted: true } });
+  expect(await s.setStatus({ ...request, sessionIds: ['s1'], status: 'deleted' })).toMatchObject({
+    ok: false, errorCode: 'PRECONDITION_FAILED', message: reason, changed: [],
+  });
+  expect(s.invoke).toHaveBeenCalledTimes(2);
 });

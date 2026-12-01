@@ -1,5 +1,6 @@
 import {
   isDesktopInput,
+  isLinkLocalHostIceCandidate,
   isRemoteDesktopChannelId,
   parseDesktopIceCandidates,
   parseRemoteDesktopChannelRequest,
@@ -271,7 +272,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         };
         const capture = () =>
           navigator.mediaDevices.getDisplayMedia({
-            audio: command.settings?.audio === true,
+            audio: command.settings?.audio === true && !command.nativeAudio,
             video: {
               frameRate: { ideal: fps, max: fps },
             },
@@ -349,7 +350,7 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
           // cursor-free native video while retaining the normal audio track.
           let audioSource: MediaStream | null = null;
           try {
-            if (command.settings?.audio && command.sourceId) {
+            if (command.settings?.audio && command.sourceId && !command.nativeAudio) {
               try {
                 audioSource = await boundedCapture();
               } catch (error) {
@@ -397,14 +398,18 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         stream = captured;
         const rtc = new RTCPeerConnection({
           iceServers: command.iceServers ?? REMOTE_DESKTOP_ICE_SERVERS,
+          bundlePolicy: 'max-bundle',
         });
         peer = rtc;
         rtc.onicecandidate = ({ candidate }) => {
-          if (!command.attemptId || current !== generation || !candidate?.candidate) return;
-          if (localCandidates.length >= REMOTE_DESKTOP_NETWORK.maxCandidates) {
-            stop();
+          if (
+            !command.attemptId ||
+            current !== generation ||
+            !candidate?.candidate ||
+            isLinkLocalHostIceCandidate(candidate.candidate) ||
+            localCandidates.length >= REMOTE_DESKTOP_NETWORK.maxCandidates
+          )
             return;
-          }
           localCandidates.push({
             candidate: candidate.candidate,
             sdpMid: candidate.sdpMid,

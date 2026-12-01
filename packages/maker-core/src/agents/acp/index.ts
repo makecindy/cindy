@@ -9,13 +9,17 @@
 export {
   ACP_ELICITATION_CREATE_METHOD,
   ACP_PROTOCOL_VERSION,
+  readAcpCindyRequestUsage,
   type AcpAuthMethod,
+  type AcpCindyRequestUsage,
   type AcpConfigOption,
   type AcpElicitationResult,
   type AcpElicitationValue,
   type AcpInitializeResult,
   type AcpMcpServer,
+  type AcpTurnTiming,
 } from './protocol.js';
+export { AcpGenerationTiming, isAcpSummarizedThinkingModel } from './generation-timing.js';
 export {
   encodeAcpElicitationResponse,
   parseAcpElicitationForm,
@@ -31,6 +35,12 @@ export {
   type AcpTransportClosed,
 } from './line-transport.js';
 export { AcpConnectionClosedError, AcpRequestTimeoutError, AcpRpcError } from './connection.js';
+export {
+  normalizeAcpToolCallForAutoReview,
+  resolveAcpMcpApprovalTarget,
+  type NormalizeAcpToolCallContext,
+  type ResolvedAcpMcpApprovalTarget,
+} from './auto-review.js';
 export { ACP_PERMISSION_MODES, buildAcpCapabilities, describeAcpModels } from './capabilities.js';
 export {
   AcpAccountError,
@@ -41,6 +51,9 @@ export {
   AcpSession,
   openAcpSession,
   type AcpClientInfo,
+  type AcpContextWatermarkState,
+  type AcpContextWatermarkStore,
+  type AcpDurableBriefingRefreshResult,
   type AcpResumeOutcome,
   type AcpReportedModelDetails,
   type OpenAcpSessionOptions,
@@ -61,6 +74,7 @@ export {
   defusePluginEngineHandoffPrefix,
   defusePluginEngineSlashMentions,
   defusePluginEngineWireEnvelope,
+  formatPluginEngineCompactionBriefing,
   formatPluginEngineDirectoryGrants,
   formatPluginEngineDirectoryGrantsUpdate,
   formatPluginEngineSkillList,

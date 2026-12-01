@@ -8,10 +8,11 @@
 `null` 清空。旧执行端的 `normalizeScheduleWebhookSource` 拒绝未知预设，写入报错而不会静默改成普通 GitHub Webhook；
 旧端读到未知预设时原样保留（`localDb/mapper.ts`）。旧控制端与手机编辑时省略 source，配置保留。
 
-`maker:get-capabilities` 纯增 `supportsSchedulePluginEventTrigger: true`。跨电脑写入插件来源前，调用方
-（`mcp-integrations/schedulerDevices.ts`）先确认此标记，缺失时在写入前返回 `REMOTE_UNSUPPORTED`；插件来源不检查目标的
-`maker:schedule:webhook-receiver`（不需要账号或接收服务）。`maker:schedule:webhook-status` 的返回纯增可选
-`plugins: [{plugin, state, reportedAt?, lastEventAt?}]`，旧控制端忽略。设置密钥、更换地址、重新连接对插件来源返回
+`maker:get-capabilities` 纯增 `supportsSchedulePluginEventTrigger: true` 与 `supportsScheduleWebhookMaxRuns: true`。跨电脑写入插件来源前，调用方
+（`mcp-integrations/schedulerDevices.ts`）先确认 `supportsSchedulePluginEventTrigger`，缺失时在写入前返回 `REMOTE_UNSUPPORTED`；插件来源不检查目标的
+`maker:schedule:webhook-receiver`（不需要账号或接收服务）。2026-11-30 纯增可选字段 `webhookTrigger.maxRuns`（存在既有 JSON 列 `schedules.webhook_trigger` 里，不加 migration；`null` 清空）：
+跨电脑写入非空 `maxRuns` 前先确认 `supportsScheduleWebhookMaxRuns`，缺失时在写入前返回 `REMOTE_UNSUPPORTED`（旧主机 `normalizeWebhookTrigger` 会忽略未知字段导致上限失效；清空 `null` 不要求）。`maker:schedule:webhook-status` 的返回纯增可选
+`plugins: [{plugin, state, reportedAt?, lastEventAt?}]` 及 `dispatched?` / `maxRuns?` / `limitReachedAt?`，旧控制端忽略。设置密钥、更换地址、重新连接对插件来源返回
 `PLUGIN_EVENT_SOURCE`。
 
 插件侧沿用既有 manifest `routineEvents` 与管子 `routine-request`（`packages/plugin-protocol/src/routineEvents.ts`、

@@ -93,12 +93,16 @@ export function readHostModelGroups(deviceId: string, maker: ModelGroupsTranspor
   return run;
 }
 
-/** 被控电脑的完整路由载荷(含可选合并供应商路由)；null = 还没读到、读不到，或那台不支持模型组。 */
-export function useHostModelGroupsPayload(
+type HostModelGroupsState = Pick<CacheEntry, 'payload' | 'unsupported'>;
+
+const UNREAD_MODEL_GROUPS: HostModelGroupsState = Object.freeze({ payload: null, unsupported: false });
+
+/** Keep a confirmed unsupported read separate from a pending or failed read. */
+export function useHostModelGroupsState(
   deviceId: string | null | undefined,
   maker: ModelGroupsTransport | null | undefined,
   enabled: boolean,
-): HostModelGroupsPayload | null {
+): HostModelGroupsState {
   const [, setVersion] = useState(0);
   // 换账号：缓存已清空，重新渲染为「还没读到」，再按新账号读。
   const [ownerGeneration, setOwnerGeneration] = useState(() => getMobileAuthOwner().generation);
@@ -111,7 +115,16 @@ export function useHostModelGroupsPayload(
     });
     return () => { cancelled = true; };
   }, [enabled, deviceId, maker, ownerGeneration]);
-  return enabled && deviceId ? cachedHostModelGroupsPayload(deviceId) : null;
+  const key = enabled && deviceId ? cacheKey(deviceId) : null;
+  return (key ? cache.get(key) : undefined) ?? UNREAD_MODEL_GROUPS;
+}
+
+export function useHostModelGroupsPayload(
+  deviceId: string | null | undefined,
+  maker: ModelGroupsTransport | null | undefined,
+  enabled: boolean,
+): HostModelGroupsPayload | null {
+  return useHostModelGroupsState(deviceId, maker, enabled).payload;
 }
 
 /** 被控电脑的模式列表；null = 还没读到、读不到，或那台不支持模型组。 */
@@ -157,7 +170,8 @@ export function useHostModelGroupPickerOptions(
       selected: group.id === activeId,
     }));
     const hasExtra = Boolean(
-      extra?.managedMeta
+      extra?.unsupported
+      || extra?.managedMeta
       || (extra?.sourceRoutesPayload && extra.sourceRoutesPayload.sourceRoutes.length > 0),
     );
     if (rows.length === 0 && !hasExtra) return undefined;
@@ -184,6 +198,7 @@ export interface HostModelGroupRoute {
 
 export type HostModelGroupResult = {
   decisionId?: string;
+  supportsDeferredSessionSelection?: true;
   groupName: string;
 } & (
   | {
@@ -225,7 +240,10 @@ export function parseHostModelGroupResult(raw: unknown): HostModelGroupResult | 
   if (!value) return null;
   const groupName = str(value.groupName, 40);
   const decisionId = str(value.decisionId, 64);
-  const base = { groupName, ...(decisionId ? { decisionId } : {}) };
+  const base = {
+    groupName, ...(decisionId ? { decisionId } : {}),
+    ...(value.supportsDeferredSessionSelection === true ? { supportsDeferredSessionSelection: true as const } : {}),
+  };
   if (value.outcome === 'missing' || value.outcome === 'unavailable') return { ...base, outcome: value.outcome };
   if (value.outcome !== 'routed') return null;
   const route = record(value.route);
@@ -373,6 +391,7 @@ export function applyHostModelGroupRoute(draft: NewSessionDraft, result: HostMod
         model: route.model,
         effort: route.effort ?? '',
         permissionMode: draft.permissionMode,
+        ...(route.agentDeviceId ? { agentDeviceId: route.agentDeviceId } : {}),
       },
     };
     if (route.agentDeviceId) next.agentDeviceId = route.agentDeviceId;
@@ -399,12 +418,14 @@ export async function resolveHostModelGroup(
   id: string,
   context?: { hasImages?: boolean; effort?: string; fastMode?: boolean | 'ultrafast' },
   location?: { agentDeviceId: string | null; sshHostId?: string },
+  existingSession?: true,
 ): Promise<HostModelGroupResult | null> {
   try {
     const sshHostId = location?.sshHostId?.trim();
     const wireLocation = location ? { agentDeviceId: location.agentDeviceId } : undefined;
     return parseHostModelGroupResult(await maker.resolveModelGroup({
       selection: { type: 'route', id },
+      ...(existingSession ? { existingSession } : {}),
       ...(context ? { context } : {}),
       ...(wireLocation ? { location: wireLocation } : {}),
       ...(sshHostId ? { sshHostId } : {}),
@@ -427,13 +448,21 @@ function whyText(result: Extract<HostModelGroupResult, { outcome: 'routed' }>, t
       return left !== null && reset
         ? t('models.modelGroups.why.expiringQuota', { left, reset })
         : t('models.modelGroups.why.expiring');
+    case 'usageHabit':
+      return left !== null
+        ? t('models.modelGroups.why.usageHabitQuota', { left })
+        : t('models.modelGroups.why.usageHabit');
+    case 'autoBalance':
+      return left !== null
+        ? t('models.modelGroups.why.autoBalanceQuota', { left })
+        : t('models.modelGroups.why.autoBalance');
     case 'soonest':
       return result.limitedUntilMs
         ? t('models.modelGroups.why.soonestUntil', { reset: formatReset(result.limitedUntilMs, locale) })
         : t('models.modelGroups.why.soonest');
     case 'headroom':
       return left !== null ? t('models.modelGroups.why.headroomQuota', { left }) : t('models.modelGroups.why.headroom');
-    case 'order': case 'rotate': case 'only': case 'cheapest': case 'cheapestFree': case 'drain': case 'drainNext': case 'weighted':
+    case 'order': case 'rotate': case 'only': case 'cheapest': case 'cheapestFree': case 'drain': case 'drainNext': case 'weighted': case 'lessBusy': case 'paygFallback':
       return t(`models.modelGroups.why.${result.why}`);
     default:
       return '';
@@ -475,6 +504,29 @@ export function buildHostModelGroupRouteNote(
   };
 }
 
+/** Save a route for the next send through the controlled task's host. */
+export async function stageHostSessionModelGroup(
+  maker: Pick<MakerTransport, 'bindModelGroupSession'>,
+  sessionId: string,
+  groupId: string,
+  options?: { effort?: string; fastMode?: boolean | 'ultrafast'; location?: { agentDeviceId: string | null } },
+): Promise<boolean> {
+  try {
+    const response = await maker.bindModelGroupSession({
+      sessionId,
+      selection: { type: 'route', id: groupId },
+      deferSelection: {
+        ...(options?.effort ? { effort: options.effort } : {}),
+        ...(options?.fastMode !== undefined ? { fastMode: options.fastMode } : {}),
+        ...(options?.location ? { location: { agentDeviceId: options.location.agentDeviceId } } : {}),
+      },
+    });
+    return record(response)?.deferred === true;
+  } catch {
+    return false;
+  }
+}
+
 type ApplyTransport = Pick<MakerTransport, 'commitModelGroupDecision' | 'bindModelGroupSession' | 'writeModelGroupRouteNote'>;
 
 /**
@@ -490,7 +542,7 @@ export function applyHostModelGroupResult(
 ): Promise<void> {
   if (!result) return Promise.resolve();
   if (result.decisionId) void maker.commitModelGroupDecision(result.decisionId).catch(() => undefined);
-  let bindTask: Promise<void> = Promise.resolve();
+  let bindTask: Promise<unknown> = Promise.resolve();
   if (result.outcome === 'routed') {
     const { route } = result;
     bindTask = Promise.resolve(maker.bindModelGroupSession({

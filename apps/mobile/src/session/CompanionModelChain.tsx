@@ -46,7 +46,7 @@ export function readCompanionModelChain(value: unknown): CompanionModelRoute[] {
   } catch { return []; }
 }
 // 伙伴只用一个模型(2026-11-26 用户裁决取消备用，想自动换来源就选智能路由)：默认只编辑这一个。旧版电脑存着的备用项原样带回，不在这里列出。
-export function CompanionModelChain({ deviceId, values, onChange, onPick, disabled, modelGroups }: { deviceId: string; values: ProfileValues; onChange(values: ProfileValues): void; onPick(index: number): void; disabled: boolean; modelGroups?: CompanionModelGroup[] }) {
+export function CompanionModelChain({ deviceId, values, onChange, onPick, disabled, modelGroups, pushRefreshActive = true }: { deviceId: string; values: ProfileValues; onChange(values: ProfileValues): void; onPick(index: number): void; disabled: boolean; modelGroups?: CompanionModelGroup[]; pushRefreshActive?: boolean }) {
   const { t } = useTranslation(); const { colors } = useTheme();
   const catalog = useDeviceProviders(deviceId);
   const link = useDeviceLink();
@@ -57,10 +57,11 @@ export function CompanionModelChain({ deviceId, values, onChange, onPick, disabl
   const remotePluginEngineDeviceIds = chain.flatMap(route => route.harness === 'acp' && route.agentDeviceId ? [route.agentDeviceId] : []);
   const routeCatalogs = useRemoteAgentCatalogs({ enabled: chain.some(route => !!route.agentDeviceId),
     controlledDeviceId: deviceId, keepDeviceIds: chain.flatMap(route => route.agentDeviceId ? [route.agentDeviceId] : []), keepOnly: true });
-  const pluginEngines = usePluginEngines(maker, deviceId, chain.some(route => route.harness === 'acp' && !route.agentDeviceId));
+  const pluginEngines = usePluginEngines(maker, deviceId, chain.some(route => route.harness === 'acp' && !route.agentDeviceId), pushRefreshActive);
   const remotePluginEngines = useControlledRemotePluginEngines({
     controlledDeviceId: deviceId,
     enabled: remotePluginEngineDeviceIds.length > 0,
+    pushRefreshActive,
     invoke: link.invoke,
     remoteCatalogs: routeCatalogs,
     keepDeviceIds: remotePluginEngineDeviceIds,
@@ -111,10 +112,11 @@ export function CompanionModelChain({ deviceId, values, onChange, onPick, disabl
     {chain.length ? routeRow(chain[0]) : addRow}
   </View>;
 }
-export function CompanionModelPicker({ visible, deviceId, route, onClose, onClosed, onSelect, modelGroups }: {
+export function CompanionModelPicker({ visible, deviceId, route, onClose, onClosed, onSelect, modelGroups, pushRefreshActive = true }: {
   visible: boolean; deviceId: string; route?: CompanionModelRoute; onClose(): void; onClosed(): void; onSelect(route: CompanionModelRoute): boolean;
   /** The host computer's model groups; absent from older hosts. */
   modelGroups?: CompanionModelGroup[];
+  pushRefreshActive?: boolean;
 }) {
   const { user } = useAuth(); const { t } = useTranslation();
   const catalog = useDeviceProviders(visible ? deviceId : undefined, visible);
@@ -122,10 +124,11 @@ export function CompanionModelPicker({ visible, deviceId, route, onClose, onClos
   const maker = useMobileMakerTransport(deviceId);
   const remoteCatalogs = useRemoteAgentCatalogs({ enabled: visible, controlledDeviceId: deviceId,
     keepDeviceIds: route?.agentDeviceId ? [route.agentDeviceId] : [] });
-  const pluginEngines = usePluginEngines(maker, deviceId, visible);
+  const pluginEngines = usePluginEngines(maker, deviceId, visible, visible && pushRefreshActive);
   const remotePluginEngines = useControlledRemotePluginEngines({
     controlledDeviceId: deviceId,
     enabled: visible,
+    pushRefreshActive: visible && pushRefreshActive,
     discoverAll: visible,
     invoke: link.invoke,
     remoteCatalogs,
@@ -155,17 +158,19 @@ export function CompanionModelPicker({ visible, deviceId, route, onClose, onClos
     pluginEngines.refresh();
     remotePluginEngines.refresh();
   }, [pluginEngines.refresh, remotePluginEngines.refresh]);
-  // 选组只记下组；这一项暂以原来的内置模型(原本是插件引擎或新加的一项用组里第一个来源)作存下的具体模型，保存时伙伴所在的电脑换成组此刻会选的来源。
+  // 选组只记下组；这一项暂以原来的内置模型(原本是插件引擎或新加的一项优先用组里第一个内置来源，无内置兜底时沿用当前项)作存下的具体模型，保存时伙伴所在的电脑换成组此刻会选的来源。
   const selectGroup = (id: string) => {
     const group = modelGroups?.find(item => item.id === id);
     const base = route?.model && route.harness !== 'acp'
       ? route
       : group?.fallback
         ? { ...group.fallback, effort: group.effort ?? '', fastMode: false as const }
-        : undefined;
+        : route?.model
+          ? route
+          : undefined;
     return !!group && !!base && onSelect({ ...base, modelGroup: group.id });
   };
-  const groupRows = (modelGroups ?? []).filter(group => (route?.model && route.harness !== 'acp') || group.fallback)
+  const groupRows = (modelGroups ?? []).filter(group => !!route?.model || group.fallback)
     .map(group => ({ id: group.id, title: group.name, subtitle: modelGroupHint(group, t), selected: route?.modelGroup === group.id }));
   return <ModelPickerSheet visible={visible} onClose={onClose} onClosed={onClosed} providers={catalog.ready ? catalog.providers : []}
     modelVisibilityOverrides={catalog.modelVisibilityOverrides} providersReady={catalog.ready}

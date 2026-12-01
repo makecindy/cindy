@@ -75,6 +75,12 @@ export interface ScheduleWebhookStatus {
   lastReceivedAt?: number;
   received: number;
   ignored: number;
+  /** 本计数周期内已通过事件派发的轮次数。 */
+  dispatched?: number;
+  /** 配置的事件触发次数熔断上限；缺省 = 不限。 */
+  maxRuns?: number;
+  /** 达到 maxRuns 熔断上限自动暂停时的时间戳。 */
+  limitReachedAt?: number;
   /** 这台电脑到服务器的长连接是否在线。 */
   connected?: boolean;
   problem?: 'limit' | 'failed' | 'unsupported' | 'suspended' | 'quota' | 'released';
@@ -203,6 +209,36 @@ export class ScheduleWebhookHost {
         // 一个已经结束、当时会话还在跑的工具调用去判定现在这次投递（#11370）。
         return runTaskActionRequest(() =>
           scheduler.runNow(id, { deferToCaller: true, webhook, onRunCreated }));
+      },
+      onMaxRunsReached: async (id, { maxRuns, dispatched }) => {
+        if (this.stopped) return;
+        // Wait for any in-flight schedule refresh (e.g. maxRuns raised/cleared or resumed)
+        // before deciding whether the limit is still reached.
+        await this.refreshing;
+        if (this.stopped) return;
+        const current = await scheduler.get(id);
+        const liveMaxRuns = current?.webhookTrigger?.maxRuns;
+        const snapshot = this.queue.snapshot(id);
+        if (
+          !current
+          || current.status !== 'active'
+          || liveMaxRuns === undefined
+          || snapshot.limitReachedAt === undefined
+          || (snapshot.dispatched ?? 0) < liveMaxRuns
+        ) {
+          return;
+        }
+        logger.info?.('[schedule-webhook] maxRuns reached, pausing schedule', {
+          scheduleId: id,
+          maxRuns: liveMaxRuns ?? maxRuns,
+          dispatched: snapshot.dispatched ?? dispatched,
+        });
+        try {
+          await scheduler.pause(id);
+          options.onStatusChanged?.();
+        } catch (error) {
+          logger.warn?.('[schedule-webhook] failed to pause schedule after maxRuns', { scheduleId: id, error: String(error) });
+        }
       },
       now: () => Date.now(),
       onError: (message, detail) => logger.warn?.(`[schedule-webhook] ${message}`, detail),
@@ -337,10 +373,12 @@ export class ScheduleWebhookHost {
     if (!endpointId) return null;
     const receiver = this.receiver();
     const counters = this.queue.snapshot(schedule.id);
+    const maxRuns = schedule.webhookTrigger?.maxRuns;
+    const limitMeta = maxRuns !== undefined ? { maxRuns } : {};
     const source = schedule.webhookTrigger?.source;
     if (source?.preset === 'plugin') {
       // No account, address or secret: receiving depends only on the chosen plugins running here.
-      return { receiver, hasSecret: true, ...counters, plugins: source.sources.map((item) => pluginEventSourceStatus(item.plugin)) };
+      return { receiver, hasSecret: true, ...counters, ...limitMeta, plugins: source.sources.map((item) => pluginEventSourceStatus(item.plugin)) };
     }
     if (receiver === 'local') {
       return {
@@ -348,11 +386,12 @@ export class ScheduleWebhookHost {
         ...(this.server && this.port ? { url: this.urlFor(endpointId) } : {}),
         hasSecret: fs.existsSync(this.secretFile(endpointId)),
         ...counters,
+        ...limitMeta,
       };
     }
-    if (receiver !== 'cloud' || !this.remote) return { receiver, hasSecret: false, ...counters };
+    if (receiver !== 'cloud' || !this.remote) return { receiver, hasSecret: false, ...counters, ...limitMeta };
     if (schedule.webhookTrigger?.source?.preset === 'github-app') {
-      return { receiver, hasSecret: true, ...counters,
+      return { receiver, hasSecret: true, ...counters, ...limitMeta,
         connected: this.remote.isConnected() && this.remote.canDeliverGithub(schedule.id),
         ...(this.remote.canDeliverGithub(schedule.id) ? {} : { problem: 'failed' as const }) };
     }
@@ -369,6 +408,7 @@ export class ScheduleWebhookHost {
       ...(view ? { url: view.url } : {}),
       hasSecret: view?.hasSecret ?? false,
       ...counters,
+      ...limitMeta,
       ...(lastReceivedAt > 0 ? { lastReceivedAt } : {}),
       connected: this.remote.isConnected(),
       ...(problem ? { problem } : {}),
@@ -459,11 +499,22 @@ export class ScheduleWebhookHost {
       const replacement = next.get(endpointId);
       const managed = isManagedWebhookSource(schedule.webhookTrigger?.source)
         || isManagedWebhookSource(replacement?.webhookTrigger?.source);
-      if (replacement?.id === schedule.id && !(managed
-        && (replacement.status !== 'active' || !sameManagedWebhookScope(replacement.webhookTrigger ?? {}, schedule.webhookTrigger ?? {})))) continue;
-      this.secrets.delete(endpointId);
-      fs.rmSync(this.secretFile(endpointId), { force: true });
-      await this.queue.forget(schedule.id);
+      const scopeChanged = managed && replacement?.id === schedule.id
+        && !sameManagedWebhookScope(replacement.webhookTrigger ?? {}, schedule.webhookTrigger ?? {});
+      if (replacement?.id !== schedule.id || scopeChanged) {
+        this.secrets.delete(endpointId);
+        fs.rmSync(this.secretFile(endpointId), { force: true });
+        await this.queue.forget(schedule.id);
+        continue;
+      }
+      if (managed && replacement.status !== 'active') {
+        await this.queue.discardQueued(schedule.id);
+      }
+      const resumed = schedule.status !== 'active' && replacement.status === 'active';
+      const maxRunsChanged = replacement.webhookTrigger?.maxRuns !== schedule.webhookTrigger?.maxRuns;
+      if (resumed || maxRunsChanged) {
+        await this.queue.resetDispatched(schedule.id);
+      }
     }
     this.byEndpoint = next;
     if (this.releasePluginEvents) setPluginEventSubscriptions(pluginEventSubscriptions(schedules));
