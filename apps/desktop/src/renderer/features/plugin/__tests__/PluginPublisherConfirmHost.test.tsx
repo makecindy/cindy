@@ -315,20 +315,31 @@ describe('PluginPublisherConfirmHost', () => {
   // over and publishing stays disabled; at 500 it may publish.
   it('blocks publishing an audience over the per-kind limit and says which kind', async () => {
     const emails = (count: number) => Array.from({ length: count }, (_, index) => `u${index}@acme.com`);
+    // Avoid getByRole scanning getComputedStyle/accessible names across 500+ email chips in jsdom,
+    // and remove one chip to hit the 500 boundary instead of remounting 500 Radix tooltips from scratch.
+    const deliverDialog = (payload: PluginPublisherConfirmPayload) => {
+      act(() => push?.(payload));
+      const dialog = document.querySelector('[role="dialog"]');
+      expect(dialog).toBeTruthy();
+      return dialog as HTMLElement;
+    };
+    const actionButton = (dialog: HTMLElement, label: string) => {
+      const button = within(dialog).getByText(label).closest('button');
+      expect(button).toBeTruthy();
+      return button as HTMLButtonElement;
+    };
     render(<PluginPublisherConfirmHost />);
-    const over = deliver(request({
+    const dialog = deliverDialog(request({
       kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'matchAny', emails: emails(501) }, members: [], unresolved: [],
     }));
-    expect(within(over).getByText(`${audience}.tooMany`)).toBeTruthy();
-    expect(within(over).getByRole('button', { name: 'settings.ghosts.publish.confirm' })).toHaveProperty('disabled', true);
-    fireEvent.click(within(over).getByRole('button', { name: 'settings.ghosts.publish.cancel' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(within(dialog).getByText(`${audience}.tooMany`)).toBeTruthy();
+    expect(actionButton(dialog, 'settings.ghosts.publish.confirm')).toHaveProperty('disabled', true);
 
-    const within500 = deliver(request({
-      kind: 'editable', isNew: true, current: { type: 'all' }, initial: { type: 'matchAny', emails: emails(500) }, members: [], unresolved: [],
-    }, 'request-2'));
-    expect(within(within500).queryByText(`${audience}.tooMany`)).toBeNull();
-    expect(within(within500).getByRole('button', { name: 'settings.ghosts.publish.confirm' })).toHaveProperty('disabled', false);
+    const firstRemove = within(dialog).getByText('u0@acme.com').closest('li')?.querySelector('button');
+    expect(firstRemove).toBeTruthy();
+    fireEvent.click(firstRemove as HTMLButtonElement);
+    expect(within(dialog).queryByText(`${audience}.tooMany`)).toBeNull();
+    expect(actionButton(dialog, 'settings.ghosts.publish.confirm')).toHaveProperty('disabled', false);
   });
 
   // Greptile review on #12469: adding by email waited for a successful colleague search. Minimal
