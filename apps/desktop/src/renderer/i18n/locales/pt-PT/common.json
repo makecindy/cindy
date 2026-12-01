@@ -7761,9 +7761,6 @@
         "agentUnsupportedOnChannelModeHint": "Após mudar de Agent, envie /new; se os problemas de permissões persistirem, envie /permission.",
         "permissionModeUnsupportedOnChannelHint": "O Agent atual não pode funcionar neste canal com este modo de permissões, pelo que as mensagens não podem ser processadas. Envie /permission para escolher um modo compatível.",
         "modelLabel": "Configuração do modelo",
-        "automatic": "Automático · Utiliza um modelo recomendado disponível",
-        "fixed": "Modelo fixado",
-        "useAutomatic": "Utilizar seleção automática",
         "automaticUnavailable": "Não há nenhum modelo disponível. Ligue ou ative um modelo nas definições de modelos.",
         "loading": "A carregar a configuração de novas conversas…",
         "loadFailed": "Falha ao carregar a configuração de novas conversas",
@@ -7922,7 +7919,8 @@
           "hintFollowProject": "Segue o projeto «{{project}}» em Projetos e modelos. Se mudar aqui o modelo ou o esforço de raciocínio, aplica-se apenas a este grupo.",
           "hintProjectUnavailable": "O modelo definido para «{{project}}» em Projetos e modelos não está disponível de momento. Escolha outro lá ou um para este grupo aqui.",
           "hintFixed": "Este grupo tem um modelo próprio. As tarefas deste grupo cujo modelo não foi alterado mudam na mensagem seguinte; as novas tarefas utilizam este modelo.",
-          "reset": "Voltar a seguir o modelo predefinido"
+          "followDefault": "Seguir a configuração de novas conversas",
+          "followProject": "Seguir o projeto “{{project}}”"
         },
         "permission": {
           "label": "Permissões",
@@ -9522,8 +9520,7 @@
           "workdirClear": "Repor pasta predefinida",
           "followAuxiliary": "Usar modelo auxiliar do sistema · {{model}}",
           "followAuxiliaryUnset": "Usar modelo auxiliar do sistema",
-          "remoteQuickAnswerHint": "Este modelo não é executado neste computador. As respostas rápidas são enviadas a partir deste computador, por isso usam o modelo auxiliar do sistema.",
-          "restoreModel": "Repor modelo"
+          "remoteQuickAnswerHint": "Este modelo não é executado neste computador. As respostas rápidas são enviadas a partir deste computador, por isso usam o modelo auxiliar do sistema."
         },
         "toolsTitle": "Ferramentas",
         "toolCount_one": "{{count}} ferramenta",
@@ -15534,6 +15531,13 @@
         "preparing": "A preparar…",
         "failed": "Falha ao mudar",
         "usingPrevious": "Esta mensagem usa {{actual}}; {{target}} ainda não está pronto."
+      },
+      "follow": {
+        "current": "Agora: {{model}}",
+        "automatic": "Automático",
+        "badgeDefault": "Predef.",
+        "badgeAuto": "Auto",
+        "badgeFollow": "Segue"
       }
     },
     "permissionSelector": {

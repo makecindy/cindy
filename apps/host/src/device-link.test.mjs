@@ -3681,9 +3681,9 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   setHistoryWorkPageReader((sid, onShape) => reader.page(sid, undefined, true, { workLines: true, onShape }));
   const hub = createEventHub();
   setOnSessionTurnEndedPersisted(
-    (sessionId, endedAt, capturedScope) => {
+    (sessionId, patch, capturedScope) => {
       if (capturedScope && !broadcastTap.isDataOwnerBroadcastScopeCurrent(capturedScope)) return;
-      hub.publish({ type: 'session_changed', sessionId, patch: { lastTurnEndedAt: endedAt } });
+      hub.publish({ type: 'session_changed', sessionId, patch });
     },
     broadcastTap.captureDataOwnerBroadcastScope,
   );

@@ -150,6 +150,7 @@ export function GhostCardModelSelect({
           </div>
         ) : null}
         <ModelSelectorContent
+          purpose="one-shot"
           preferenceStore={preferenceStore}
           modelId={isAcpRoute ? '' : (route?.model ?? '')}
           currentProviderId={isAcpRoute ? null : (route?.providerId ?? null)}
