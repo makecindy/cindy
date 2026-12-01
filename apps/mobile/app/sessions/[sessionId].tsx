@@ -12184,6 +12184,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     }
                     items={messageListItems}
                     itemsStructureKey={messageListStructureKey}
+                    readingTailKey={renderWindow.readingTailKey}
                     pendingSend={pendingSendActions}
                     pendingSendGroupKeys={pendingSendGroupKeys}
                     getSentImagePreview={getSentImagePreview}

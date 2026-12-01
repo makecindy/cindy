@@ -3,7 +3,6 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { shouldRestoreMobileReadingPosition } from '@/session/messageReadingPosition';
-import { mobileMessageTailKey } from '@/session/messageScroll';
 
 // Execute the production component's layout/passive callbacks in their real
 // order. Only native list/animation APIs are injected; no positioning logic is
@@ -40,7 +39,7 @@ function fixture(focused: string | null = null, saved?: object) {
     markProgrammaticScroll: vi.fn(), dragStartOffsetYRef: ref(null),
     listRef: ref({ scrollToIndex: vi.fn(() => Promise.resolve()) }),
     scrollToEndProgrammatically: vi.fn(), reconcileReopeningAnchor: vi.fn(),
-    shouldRestoreMobileReadingPosition, mobileMessageTailKey,
+    shouldRestoreMobileReadingPosition, tailKeyRef: ref('latest'),
     mobileMessageHistoryRowKeyByIdentity: vi.fn(),
     lastAppliedFocusKeyRef: ref(null), userScrollForOlderRef: ref(false), lastAutoLoadEarlierKeyRef: ref(null),
     focusRunKey: focused ? `request:${focused}` : null, focusedItemKey: focused,

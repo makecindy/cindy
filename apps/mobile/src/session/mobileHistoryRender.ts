@@ -19,6 +19,33 @@ const historyPrefixes = new WeakMap<HistoryViewController<RemoteMessage>, {
   placeholders: WeakMap<HistoryWorkSummary, RemoteMessage>;
 }>();
 
+function historySourceTailKey(
+  snapshot: HistoryViewSnapshot<RemoteMessage>,
+  lastRow: RemoteMessage | undefined,
+  placeholders: WeakMap<HistoryWorkSummary, RemoteMessage>,
+): string | undefined {
+  let leaf = snapshot.items.at(-1);
+  while (leaf?.type === 'work' && leaf.children?.length) leaf = leaf.children.at(-1);
+  const tailSummary = leaf?.type === 'work' ? leaf.summary : leaf?.deferred;
+  if (leaf && tailSummary && lastRow) {
+    // The compiled row order can end in a placeholder or a partial detail page.
+    // Use the same source endpoint for both, but never hide a newer live row
+    // appended by renderHistoryView after that range.
+    const outlineRow = leaf.type === 'messages' ? leaf.messages.at(-1) : undefined;
+    const fromOutline = lastRow.id === outlineRow?.id || lastRow === placeholders.get(tailSummary);
+    const fromDetails = (range: HistoryWorkSummary) => (
+      snapshot.details.get(range.key)?.messages.some(row => row === lastRow) === true
+    );
+    if (fromOutline || lastRow.id === tailSummary.lastMessageId || fromDetails(tailSummary)
+      || (tailSummary.preview && fromDetails(tailSummary.preview))) {
+      return `source:${outlineRow && outlineRow.clientId !== tailSummary.anchorClientId
+        ? outlineRow.id
+        : tailSummary.lastMessageId}`;
+    }
+  }
+  return lastRow ? `source:${lastRow.id}` : undefined;
+}
+
 export function buildMobileHistoryRenderItems(options: {
   view: HistoryViewController<RemoteMessage>;
   snapshot: HistoryViewSnapshot<RemoteMessage>;
@@ -32,6 +59,7 @@ export function buildMobileHistoryRenderItems(options: {
   localUserClientIds?: ReadonlySet<string>;
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>;
   cacheKey?: string;
+  captureSourceTail?: (key: string | undefined) => void;
 }): MobileMessageRenderItem[] {
   const key = JSON.stringify([options.sessionId, options.sessionSource, options.cacheKey]);
   let cache = historyPrefixes.get(options.view);
@@ -47,19 +75,22 @@ export function buildMobileHistoryRenderItems(options: {
     staleTail: options.staleTail,
     isLocalUser: (row) => options.localUserClientIds?.has(row.clientId) === true,
     streaming: options.streaming,
-    build: (rows, streaming) => buildMobileStreamingRenderWindow({
-      messages: rows, cacheKey: key, prefixCache: renderCache.prefix, allowTruncatedTurn: false,
-      // Do not pass the raw store's structure token: history paging, handoff and
-      // lazy work can give these rows a different order. Exact prefix references
-      // prove reuse, including late edits and loaded/expanded work details.
-      options: {
-        isSessionStreaming: streaming,
-        sessionId: options.sessionId,
-        sessionSource: options.sessionSource,
-        pendingQuestionIds: options.pendingQuestionIds,
-        preserveSourceOrder: true,
-      }, taskUpdates: options.taskUpdates,
-    }).items,
+    build: (rows, streaming) => {
+      options.captureSourceTail?.(historySourceTailKey(options.snapshot, rows.at(-1), renderCache.placeholders));
+      return buildMobileStreamingRenderWindow({
+        messages: rows, cacheKey: key, prefixCache: renderCache.prefix, allowTruncatedTurn: false,
+        // Do not pass the raw store's structure token: history paging, handoff and
+        // lazy work can give these rows a different order. Exact prefix references
+        // prove reuse, including late edits and loaded/expanded work details.
+        options: {
+          isSessionStreaming: streaming,
+          sessionId: options.sessionId,
+          sessionSource: options.sessionSource,
+          pendingQuestionIds: options.pendingQuestionIds,
+          preserveSourceOrder: true,
+        }, taskUpdates: options.taskUpdates,
+      }).items;
+    },
     structure: {
       placeholder: (summary) => {
         let row = renderCache.placeholders.get(summary);
@@ -106,7 +137,12 @@ export function buildMobileSessionRenderWindow({
   // before a later fallback, and never normalize a transcript we will not show.
   if (history.snapshot.ready && raw.prefixCache) raw.prefixCache.current = null;
   const builtWindow = history.snapshot.ready ? null : buildMobileStreamingRenderWindow(raw);
-  const historyItems = builtWindow ? builtWindow.items : buildMobileHistoryRenderItems({ ...history, cacheKey: raw.cacheKey });
+  const rawTail = builtWindow ? raw.messages.at(-1) : undefined;
+  let readingTailKey = rawTail ? `source:${rawTail.id}` : undefined;
+  const historyItems = builtWindow ? builtWindow.items : buildMobileHistoryRenderItems({
+    ...history, cacheKey: raw.cacheKey,
+    captureSourceTail: key => { readingTailKey = key; },
+  });
   let items = insertMobileForkOriginItem(
     historyItems,
     forkOrigin,
@@ -140,6 +176,7 @@ export function buildMobileSessionRenderWindow({
       ? countMobileRenderItemDiffs(reconciled)
       : builtWindow.diffCount,
     items: reconciled,
+    readingTailKey,
     prefix: committedPrefix,
     stablePrefixItemCount,
   };

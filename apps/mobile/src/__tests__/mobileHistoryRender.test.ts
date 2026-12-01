@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { HistoryViewController, historyAfter, projectHistoryView, type HistoryWorkReference } from '@cindy/maker-shared/message-window';
+import { HistoryViewController, historyAfter, historyWorkSummaries, projectHistoryView, type HistoryWorkReference } from '@cindy/maker-shared/message-window';
 import { buildMobileHistoryRenderItems, buildMobileSessionRenderWindow, mobileSessionHistoryBoundary } from '../session/mobileHistoryRender';
 import { buildMobileMessageRenderItems, type MobileMessageRenderItem } from '../session/messageRenderModel';
 import type { RemoteMessage } from '../session/types';
 import { reconcileMobileMessageRenderItems } from '../session/messageRenderReconcile';
 import { buildMobileStreamingRenderWindow } from '../session/messageRenderStreamingCache';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import { shouldRestoreMobileReadingPosition } from '../session/messageReadingPosition';
 import { companionConversationItems } from '../session/companionConversationPresentation';
 
 function row(index: number, role: RemoteMessage['role'], content: unknown, toolUseId: string | null = null): RemoteMessage {
@@ -18,8 +19,10 @@ const outline = (items: MobileMessageRenderItem[]): unknown[] => items.map((item
   ? { key: item.key, type: item.type, children: outline(item.children.filter((child) => child.type === 'work_group' || child.type === 'message')) }
   : { key: item.key, type: item.type });
 
-function harness(rows: RemoteMessage[], streaming = false, lazyDetails = false) {
+function harness(rows: RemoteMessage[], streaming = false, lazyDetails = false,
+  beforeDetailPage?: (after: string) => Promise<void>) {
   const details = vi.fn(async (summary: HistoryWorkReference, after?: string) => {
+    if (after && beforeDetailPage) await beforeDetailPage(after);
     const start = rows.findIndex((item) => item.id === (after ?? summary.firstMessageId)) + (after ? 1 : 0);
     const end = rows.findIndex((item) => item.id === summary.lastMessageId) + 1;
     const messages = rows.slice(start, Math.min(start + 2, end));
@@ -35,6 +38,57 @@ function harness(rows: RemoteMessage[], streaming = false, lazyDetails = false) 
 }
 
 describe('remote history preserves original folding', () => {
+  // Unit regression for #14561: the same host history must restore a bookmark
+  // after its lazy details are dropped, while a new source row in that same
+  // group must still take the reader to the latest message.
+  it('preserves a reading bookmark across deferred work detail load and eviction', async () => {
+    const rows = [row(0, 'user', 'Work'), thought(1), call(2), call(3)];
+    let nextPageStarted!: () => void;
+    let releasePage!: () => void;
+    const nextPage = new Promise<void>(resolve => { nextPageStarted = resolve; });
+    const paused = new Promise<void>(resolve => { releasePage = resolve; });
+    const { view } = harness(rows, false, true, () => { nextPageStarted(); return paused; });
+    const cold = harness(rows, false, true);
+    let detailRead: Promise<void> | undefined;
+    const window = (owner: typeof view, messages = rows, staleTail?: ReadonlySet<string>) => buildMobileSessionRenderWindow({
+      history: { view: owner, snapshot: owner.getSnapshot(), messages, streaming: false, sessionId: 'session', staleTail },
+      raw: { cacheKey: 'test', messages, options: { sessionId: 'session' } },
+    });
+    try {
+      const rawTail = window(view).readingTailKey;
+      await view.refresh();
+      const summary = historyWorkSummaries(view.getSnapshot().items).at(-1)!;
+      detailRead = view.loadDetails(summary, { allowCollapsed: true });
+      await Promise.race([nextPage, detailRead]);
+      expect(view.getSnapshot().details.get(summary.key)?.complete).toBe(false);
+      const warm = window(view);
+      const end = warm.items.at(-1);
+      expect(end?.type === 'work_group' && end.children.length).toBeGreaterThan(0);
+      expect(warm.readingTailKey).toBe(rawTail);
+      const saved = {
+        atEnd: false, anchor: { key: 'message-client-0', viewportOffset: 0 },
+        tailKey: warm.readingTailKey,
+      };
+
+      await cold.view.refresh();
+      const reopened = window(cold.view);
+      expect(reopened.items.at(-1)).toMatchObject({ type: 'work_group', children: [] });
+      expect(shouldRestoreMobileReadingPosition(saved, reopened.readingTailKey)).toBe(true);
+
+      const newTool = call(4);
+      const live = window(cold.view, [...rows, newTool], new Set([newTool.clientId]));
+      expect(shouldRestoreMobileReadingPosition(saved, live.readingTailKey)).toBe(false);
+      rows.push(newTool);
+      await cold.view.refresh();
+      expect(window(cold.view).readingTailKey).toBe(live.readingTailKey);
+    } finally {
+      view.setActive(false);
+      cold.view.setActive(false);
+      releasePage();
+      await detailRead;
+    }
+  });
+
   // Unit: ready history previously normalized old message bodies on every delta.
   // Exercise the screen entry; stale/changed history must still invalidate reuse.
   it('reuses ready-history bodies across deltas and rebuilds edited or localized history', async () => {

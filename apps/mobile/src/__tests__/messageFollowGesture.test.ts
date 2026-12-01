@@ -100,6 +100,7 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     processViewport,
     remoteDeviceId: 'remote-device', scrollResetKey: 'session',
     readingPosition: { write: vi.fn() }, reopeningPosition: undefined,
+    tailKeyRef: { get current() { return scrollModel.mobileMessageTailKey(state.itemsForStructureRef.current); } },
     captureCurrentHistoryAnchor: vi.fn((): { key: string; viewportOffset: number } | null => null),
     getCurrentHistoryTopOffsetAdjustment: vi.fn(() => 0),
     resolveMobileMessageHistoryAnchorOffset: vi.fn(() => 600),

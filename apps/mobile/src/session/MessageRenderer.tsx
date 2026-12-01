@@ -769,6 +769,7 @@ export function MessageRenderer({
   followLatestRequestKey,
   items,
   itemsStructureKey,
+  readingTailKey,
   onCopyMessageLink,
   onAddMessageToComposer,
   onSideChatMessage,
@@ -859,6 +860,8 @@ export function MessageRenderer({
   pendingSendGroupKeys?: ReadonlySet<string>;
   /** Stable while streaming only changes row content; structural list derivations key off this. */
   itemsStructureKey?: unknown;
+  /** Latest source message or lazy history endpoint, independent of loaded details. */
+  readingTailKey?: string;
   /** Oldest loaded host cursor; synthetic cards must not mask successful history prepends. */
   loadEarlierProgressKey?: string | null;
   emptyTestID?: string;
@@ -920,10 +923,9 @@ export function MessageRenderer({
   const itemStructureIdentity = itemsStructureKey ?? items;
   const itemsForStructureRef = useRef(items);
   itemsForStructureRef.current = items;
-  const shouldRestoreSavedPosition = shouldRestoreMobileReadingPosition(
-    reopeningPosition,
-    mobileMessageTailKey(items),
-  );
+  const tailKeyRef = useRef<string | undefined>(undefined);
+  tailKeyRef.current = readingTailKey ?? mobileMessageTailKey(items);
+  const shouldRestoreSavedPosition = shouldRestoreMobileReadingPosition(reopeningPosition, tailKeyRef.current);
   const firstUserMessageClientId = useMemo(
     () => findFirstUserMessageClientId(itemsForStructureRef.current),
     [itemStructureIdentity],
@@ -2530,7 +2532,7 @@ export function MessageRenderer({
       && isNearMessageListBottom(metrics, DEFAULT_NEAR_BOTTOM_THRESHOLD));
     const anchor = captureCurrentHistoryAnchor(true);
     if (!anchor) return;
-    const tailKey = !atEnd ? mobileMessageTailKey(itemsForStructureRef.current) : undefined;
+    const tailKey = !atEnd ? tailKeyRef.current : undefined;
     readingPosition.write({ anchor, atEnd, ...(tailKey ? { tailKey } : {}) });
   }, [captureCurrentHistoryAnchor, readingPosition]);
 
@@ -2617,7 +2619,7 @@ export function MessageRenderer({
           && !programmaticScrollInFlightRef.current
           && (readingPositionActiveRef.current?.() ?? true)) {
           const anchor = captureCurrentHistoryAnchor(true);
-          const tailKey = mobileMessageTailKey(itemsForStructureRef.current);
+          const tailKey = tailKeyRef.current;
           if (anchor) readingPosition?.write({ anchor, atEnd: false, ...(tailKey ? { tailKey } : {}) });
         }
       }
@@ -3047,7 +3049,7 @@ export function MessageRenderer({
       ? (mobileMessageHistoryRowKeyByIdentity(listData, saved.anchor.identityKey) ?? saved.anchor.key)
       : saved?.anchor?.key;
     const savedIndex = savedKey ? listData.findIndex((item) => item.key === savedKey) : -1;
-    const restoreSaved = shouldRestoreMobileReadingPosition(saved, mobileMessageTailKey(listData));
+    const restoreSaved = shouldRestoreMobileReadingPosition(saved, tailKeyRef.current);
     if (focusedItemKeyRef.current) {
       // Explicit message navigation owns the first position, even if its row is
       // still being fetched. Do not seek the tail and then jump back to history.
@@ -3086,7 +3088,7 @@ export function MessageRenderer({
     lastAppliedFocusKeyRef.current = null;
     const restoreOnEntry = shouldRestoreMobileReadingPosition(
       reopeningPosition,
-      mobileMessageTailKey(itemsForStructureRef.current),
+      tailKeyRef.current,
     );
     if (reopeningPosition && !reopeningPosition.atEnd && !restoreOnEntry) {
       readingPosition?.write({ anchor: null, atEnd: true });

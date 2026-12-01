@@ -32,7 +32,7 @@ visit(source);
 function restore(
   focused: string | null = null,
   key = 'message',
-  options?: { listData?: Array<Record<string, unknown> & { key: string }>; tailKey?: string },
+  options?: { listData?: Array<{ key: string }>; tailKey?: string },
 ) {
   const scrollToIndex = vi.fn();
   const scrollToEndProgrammatically = vi.fn();
@@ -53,7 +53,8 @@ function restore(
       anchor: { key, viewportOffset: -37 },
       ...(options?.tailKey ? { tailKey: options.tailKey } : {}),
     },
-    shouldRestoreMobileReadingPosition, mobileMessageTailKey,
+    shouldRestoreMobileReadingPosition,
+    tailKeyRef: { current: mobileMessageTailKey((options?.listData ?? [{ key: 'message' }]) as MobileMessageRenderItem[]) },
     mobileMessageHistoryRowKeyByIdentity: vi.fn(),
     nearBottomRef: { current: true },
     setIsAwayFromBottom: vi.fn(),
