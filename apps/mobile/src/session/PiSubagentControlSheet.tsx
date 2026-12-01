@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import type { SubagentChildRun, SubagentRunDetail } from '@cindy/maker-shared/subagent-workspace';
+import type { SubagentChildRun, SubagentRunDetail, SubagentTranscriptEntry, SubagentTranscriptPageResponse } from '@cindy/maker-shared/subagent-workspace';
 import { isRemoteSubagentControlUpdateRequired, remoteSubagentStopFailureKind } from '@cindy/maker-shared/agent-task';
 import { Text, TextInput } from '@/components/AppText';
 import { ErrorNotice } from '@/components/ErrorNotice';
@@ -11,11 +11,13 @@ import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import {
   controlPiSubagent,
   piSubagentAvailableActions,
-  readPiSubagentDetail,
+  readSubagentDetail,
+  subagentActivityLabelKey,
   type PiSubagentControlAction,
-  type PiSubagentTarget,
+  type SubagentDetailTarget,
 } from '@/device-link/piSubagentControl';
 import { fontWeight, lineHeight, radius, spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
+import { SubagentConversation } from './SubagentConversation';
 import { CompanionSheet } from './CompanionSheet';
 
 const POLL_MS = 1_000;
@@ -26,8 +28,9 @@ function currentChild(run: SubagentRunDetail, selectedChildId: string | null): S
   return selected ?? (children.length === 1 ? children[0] : undefined);
 }
 
-export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, onClosed }: {
-  target: PiSubagentTarget;
+export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, onClosed, renderMessage }: {
+  renderMessage?: (text: string, id: string) => React.ReactNode;
+  target: SubagentDetailTarget;
   visible: boolean;
   parentIsPi: boolean;
   onClose(): void;
@@ -45,6 +48,9 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
   const [selectedChildId, setSelectedChildId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [entries, setEntries] = useState<SubagentTranscriptEntry[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const position = useRef<{ run: string; cursor?: string; finished?: number } | null>(null);
   const scope = useRef(0);
   const alive = useRef(false);
   const busyRef = useRef(false);
@@ -67,14 +73,46 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
     const epoch = readEpoch.current;
     const promise = (async () => {
       try {
-        const detail = await readPiSubagentDetail(invoke, target, () => {
+        const detail = await readSubagentDetail(invoke, target, () => {
           if (!isCurrent()) throw new Error('Subagent view changed');
         });
         if (!isCurrent() || readEpoch.current !== epoch) return;
         setRun(detail);
         setLoadError(null);
+        if (!detail?.capabilities.viewFullTranscript) {
+          position.current = null;
+          setEntries([]);
+          setHasMore(false);
+          return;
+        }
+        const previous = position.current?.run === detail.id ? position.current : null;
+        if (previous?.finished !== undefined && previous.finished === detail.updatedAt && detail.status !== 'running') return;
+        const cursor = previous?.cursor;
+        const page = await invoke<SubagentTranscriptPageResponse>(target.deviceId, 'local-db:subagent-runs:transcript', [{
+          sessionId: target.sessionId, provider: detail.provider, runIdOrAlias: detail.id, cursor, limit: 25,
+        }], { noResultCache: true, preSend: () => {
+          if (!isCurrent()) throw new Error('Subagent view changed');
+        } });
+        if (!isCurrent() || epoch !== readEpoch.current) return;
+        if (page.supported && Array.isArray(page.entries)) {
+          setEntries(current => {
+            if (detail.provider === 'acp' || detail.provider === 'codex') {
+              const byId = new Map((cursor ? current : []).map(entry => [entry.id, entry]));
+              for (const entry of page.entries) byId.set(entry.id, entry);
+              return Array.from(byId.values()).sort((a, b) => a.sequence - b.sequence);
+            }
+            if (!cursor) return page.entries;
+            const seen = new Set(current.map(entry => entry.id));
+            const added = page.entries.filter(entry => !seen.has(entry.id));
+            return added.length ? [...current, ...added] : current;
+          });
+          setHasMore(Boolean(page.nextCursor));
+          position.current = { run: detail.id, cursor: page.nextCursor ?? page.tailCursor,
+            ...(!page.nextCursor && detail.status !== 'running' ? { finished: detail.updatedAt } : {}) };
+        }
       } catch (cause) {
         if (isCurrent() && readEpoch.current === epoch) {
+          position.current = null;
           setLoadError(isRemoteSubagentControlUpdateRequired(cause) ? 'upgrade' : 'failed');
         }
       } finally {
@@ -89,12 +127,15 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
   }, [invoke, target]);
 
   useEffect(() => {
+    position.current = null;
+    setEntries([]);
+    setHasMore(false);
     setRun(null);
     setLoading(true);
     setLoadError(null);
     setError(null);
     setSelectedChildId(null);
-  }, [target.deviceId, target.sessionId, target.runIdOrAlias, accountGeneration]);
+  }, [target.provider, target.deviceId, target.sessionId, target.runIdOrAlias, accountGeneration]);
 
   useEffect(() => {
     scope.current++;
@@ -107,7 +148,7 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
     const poll = async () => {
       if (cancelled) return;
       await read();
-      if (!cancelled) timer = setTimeout(() => void poll(), POLL_MS);
+      if (!cancelled) timer = setTimeout(() => void poll(), target.provider === 'pi' ? POLL_MS : 5_000);
     };
     void poll();
     return () => {
@@ -116,10 +157,10 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
       alive.current = false;
       scope.current++;
     };
-  }, [visible, foreground, target.deviceId, target.sessionId, target.runIdOrAlias, accountGeneration, read]);
+  }, [visible, foreground, target.provider, target.deviceId, target.sessionId, target.runIdOrAlias, accountGeneration, read]);
 
   const child = run ? currentChild(run, selectedChildId) : undefined;
-  const actions = run ? piSubagentAvailableActions(run, child, parentIsPi) : null;
+  const actions = run?.provider === 'pi' ? piSubagentAvailableActions(run, child, parentIsPi) : null;
   const draftKey = child?.id ?? 'all';
   const draft = drafts[draftKey] ?? '';
   const send = async (action: PiSubagentControlAction) => {
@@ -162,6 +203,10 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
   };
 
   const childOptions = run?.children ?? [];
+  const visibleEntries = child
+    ? entries.filter(entry => !entry.childId || entry.childId === child.id || child.identityAliases?.includes(entry.childId))
+    : childOptions.length > 1 ? [] : entries;
+  const result = child ? child.output : run?.returnedResult;
   return <CompanionSheet visible={visible} onClose={onClose} onClosed={onClosed}
     initialSnap="full" title={run?.title?.trim() || t('message.piSubagentControl.title')}
     testID="piSubagent.sheet">
@@ -172,7 +217,14 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
         ? 'message.piSubagentControl.upgrade' : 'message.piSubagentControl.loadFailed')}
         actions={<MainWindowActionButton action={{ label: t('chat.retry'), onPress: () => void read(true) }} />} /> : null}
       {run ? <>
-        <Text style={styles.note}>{t(`message.renderer.status${run.status[0].toUpperCase()}${run.status.slice(1)}`)}</Text>
+        <Text style={styles.note}>{t(subagentActivityLabelKey(run.capabilities.reportedActivity) ?? `message.renderer.status${run.status[0].toUpperCase()}${run.status.slice(1)}`)}</Text>
+        {run.provider !== 'pi' && !visibleEntries.length ? <>
+          {(run.activity ?? []).map(entry => (
+            <Text key={entry.sequence} selectable style={styles.note}>
+              {[entry.lastToolName, entry.summary].filter(Boolean).join(' · ') || t(`message.piSubagentControl.status.${entry.status}`)}
+            </Text>
+          ))}
+        </> : null}
         {childOptions.length > 1 ? <View style={styles.children}>
           <MainWindowOptionButton label={t('message.piSubagentControl.overview')} selected={!child} onPress={() => setSelectedChildId(null)} testID="piSubagent.child" />
           {childOptions.map((option, index) => <MainWindowOptionButton key={option.id}
@@ -180,8 +232,9 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
             selected={child?.id === option.id}
             onPress={() => setSelectedChildId(option.id)} testID="piSubagent.child" />)}
         </View> : null}
-        {child ? <Text style={styles.note}>{t(`message.piSubagentControl.status.${child.status}`)}</Text> : null}
-        {child?.output || run.returnedResult ? <Text selectable style={styles.result}>{child?.output ?? run.returnedResult}</Text> : null}
+        {child ? <Text style={styles.note}>{t(child.status === 'unknown' ? 'settings.updateInfo.unknown' : `message.piSubagentControl.status.${child.status}`)}</Text> : null}
+        <SubagentConversation entries={visibleEntries} assignment={child?.task || run.description} result={result ?? undefined} renderMessage={renderMessage} />
+        {hasMore ? <MainWindowActionButton action={{ label: t('devices.glance.showMore'), onPress: () => void read(true) }} /> : null}
         {actions?.followUp || actions?.resume ? <>
           <TextInput accessibilityLabel={t('message.piSubagentControl.message')}
             multiline maxLength={32_000} value={draft}
@@ -200,7 +253,7 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
         </> : null}
         {actions?.stop ? <MainWindowActionButton action={{ label: t('message.piSubagentControl.stop'), tone: 'danger', disabled: busy,
           busy, onPress: () => void send('stop'), testID: 'piSubagent.stop' }} /> : null}
-        {run.status === 'running' && child && child.status !== 'running' && child.status !== 'queued'
+        {run.provider === 'pi' && run.status === 'running' && child && child.status !== 'running' && child.status !== 'queued'
           ? <Text style={styles.note}>{t('message.piSubagentControl.childEndedControlHint')}</Text> : null}
         {error ? <ErrorNotice message={t(error === 'upgrade' ? 'message.piSubagentControl.upgrade'
           : error === 'stopUnsupported' ? 'message.piSubagentControl.remoteStopUnsupported'

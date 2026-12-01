@@ -524,7 +524,7 @@ describe('SubagentsBody', () => {
     expect(listCalls).toBe(afterUnmount);
   }, 15_000);
 
-  it('does not expose Claude or Codex runs through the new remote PI path', async () => {
+  it('shows the remote Codex run in the connected device list', async () => {
     currentDetail = { ...detail('remote codex'), provider: 'codex', title: 'Remote Codex run' };
     render(
       <SubagentsBody
@@ -537,7 +537,7 @@ describe('SubagentsBody', () => {
       />,
     );
     await waitFor(() => expect(deviceInvoke).toHaveBeenCalled());
-    expect(screen.queryByText('Remote Codex run')).toBeNull();
+    expect(await screen.findByText('Remote Codex run')).toBeTruthy();
   });
 
   it('renders the detail with the normal Session message components', async () => {
@@ -651,7 +651,7 @@ describe('SubagentsBody', () => {
   });
 
   it.each(['claude-code', 'codex'] as const)(
-    'does not expose a persisted %s selection through the Pi-only sidebar',
+    'restores the supported read-only provider detail for a persisted %s selection',
     async (provider) => {
       currentDetail = {
         ...detail('legacy summary'),
@@ -672,14 +672,10 @@ describe('SubagentsBody', () => {
           }}
         />,
       );
-      await screen.findByText('rightSidebar.subagents.empty');
-      expect(container.querySelector('[data-subagent-detail-mode="legacy"]')).toBeNull();
-      expect(screen.queryByText('legacy assignment')).toBeNull();
-      expect(screen.queryByText('legacy result')).toBeNull();
-      expect(screen.queryByTestId('session-user-message')).toBeNull();
-      expect(screen.queryByTestId('session-assistant-message')).toBeNull();
+      expect(await screen.findByText('legacy assignment')).toBeTruthy();
+      expect(screen.getByText('legacy result')).toBeTruthy();
+      expect(container.querySelector('[data-subagent-detail-mode="legacy"]')).toBeTruthy();
       expect(screen.queryByLabelText('rightSidebar.subagents.sendDirection')).toBeNull();
-      expect(container.textContent).not.toContain('$9.99');
     },
   );
 

@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   appState: 'active',
   appStateListeners: new Set<(next: string) => void>(),
 }));
+vi.mock('lucide-react-native', () => ({ Check: () => null, ChevronDown: () => null, ChevronRight: () => null, CircleAlert: () => null, LoaderCircle: () => null }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: state.invoke }) }));
@@ -66,6 +67,7 @@ vi.mock('../session/CompanionSheet', async () => {
 vi.mock('@/theme', () => {
   const colors = { textSecondary: '#444', textPrimary: '#111', border: '#aaa', surfaceElevated: '#fff', surfaceChip: '#eee' };
   return {
+    useTheme: () => ({ colors }), iconSize: { sm: 12, md: 16 }, iconStroke: { regular: 1.5 },
     fontWeight: { regular: '400', medium: '500' },
     lineHeight: { caption: 18, bodySmall: 20 },
     radius: { pill: 99, container: 12 },
@@ -84,7 +86,7 @@ const run = {
   capabilities: { viewActivity: true, viewReturnedResult: true, viewFullTranscript: true,
     resume: true, steer: true, stop: true, parentContext: 'live' },
 } as SubagentRunDetail;
-const target = { deviceId: 'desktop', sessionId: 'parent', runIdOrAlias: 'spawn-1' };
+const target = { provider: 'pi' as const, deviceId: 'desktop', sessionId: 'parent', runIdOrAlias: 'spawn-1' };
 let host: HTMLDivElement;
 let root: Root;
 
@@ -99,6 +101,43 @@ beforeEach(() => {
     ? { supported: true, run } : { ok: true, controlled: 1 });
 });
 afterEach(() => { act(() => root.unmount()); vi.restoreAllMocks(); });
+
+// Unit: a Codex spawn previously had no detail view. Its activity must be readable
+// even while running, and it must never acquire the Pi command composer.
+it('shows Codex tool progress as read-only activity', async () => {
+  state.invoke.mockResolvedValue({ supported: true, run: {
+    ...run, provider: 'codex', children: [], activity: [
+      { sequence: 1, status: 'running', lastToolName: 'exec', summary: 'pnpm test' },
+    ],
+  } });
+  await act(async () => root.render(<PiSubagentControlSheet target={{ ...target, provider: 'codex' }}
+    visible parentIsPi={false} onClose={() => {}} onClosed={() => {}} />));
+  expect(host.textContent).toContain('exec · pnpm test');
+  expect(host.querySelector('[data-testid="piSubagent.draft"]')).toBeNull();
+  expect(host.querySelector('[data-testid="piSubagent.stop"]')).toBeNull();
+});
+
+// Unit — a mobile user opens a completed tool before requesting the next page.
+it('expands command output and reads the next page of child dialogue', async () => {
+  state.invoke.mockImplementation(async (_device, channel, args) => {
+    if (channel === 'local-db:subagent-runs:detail') return { supported: true, run: { ...run, provider: 'codex', status: 'completed', children: [] } };
+    if (Array.isArray(args) && args[0]?.cursor) return { supported: true, tailCursor: '2', entries: [{ id: 'result', sequence: 2, role: 'subagent', content: 'Verified 42' }] };
+    return { supported: true, nextCursor: '1', entries: [{ id: 'exec', sequence: 1, role: 'tool', toolName: 'exec', toolPhase: 'end', content: '42', toolInputJson: JSON.stringify(['/bin/zsh', '-lc', 'expr 17 + 25']) }] };
+  });
+  await act(async () => root.render(<PiSubagentControlSheet target={{ ...target, provider: 'codex' }}
+    visible parentIsPi={false} onClose={() => {}} onClosed={() => {}} />));
+  const press = async (text: string) => {
+    const control = [...host.querySelectorAll('button')].find(node => node.textContent?.includes(text));
+    expect(control).toBeTruthy();
+    await act(async () => control!.click());
+  };
+  expect(host.textContent).not.toContain('expr 17 + 25');
+  await press('chat.agentActionRow.verb.ranCommand');
+  expect(host.textContent).toContain('expr 17 + 25');
+  expect(host.textContent).not.toContain('/bin/zsh');
+  await press('devices.glance.showMore');
+  expect(host.textContent).toContain('Verified 42');
+});
 
 async function mount() {
   await act(async () => root.render(<PiSubagentControlSheet target={target} visible parentIsPi onClose={() => {}} onClosed={() => {}} />));

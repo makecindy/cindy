@@ -50,8 +50,9 @@ import { messageReadingPosition } from './messageReadingPosition';
 import { PluginInvocationHeader } from './PluginInvocationHeader';
 import { companionPluginWorkEntries, type PluginInvocation } from './pluginInvocations';
 import { useAuth } from '@/auth/AuthContext';
+import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { isScopedPeer } from '@cindy/device-link';
-import type { PiSubagentTarget } from '@/device-link/piSubagentControl';
+import { subagentActivityLabelKey, type SubagentDetailTarget } from '@/device-link/piSubagentControl';
 import { downloadRemoteMediaShareTemp } from './remoteMediaDiskCacheExpo';
 import { usePluginResultCard } from './usePluginResultCard';
 import { MessageListRevealContext, MessageListKeepKeyboardContext } from './messageListReveal';
@@ -91,7 +92,6 @@ import {
   Ghost,
   Layers,
   ListTodo,
-  LoaderCircle,
   MessageSquare,
   Monitor,
   RefreshCw,
@@ -108,7 +108,6 @@ import {
   X,
 } from 'lucide-react-native';
 import {
-  AccessibilityInfo,
   ActivityIndicator,
   Alert,
   Animated,
@@ -141,6 +140,7 @@ import {
 import { HighlightedCodeText } from './HighlightedCodeText';
 import { buildComposerTouchLayout } from '@/session/composerTouchLayout';
 import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
+import { CompactActivityIndicator, ToolActivityRow, ToolRowStatusIcon, toolActivityStyles } from './ToolActivityRow';
 import {
   joinChatQuoteTextSegments,
   parseChatQuoteSegments,
@@ -371,7 +371,6 @@ import {
   todoStatusPresentation,
   type MessageActionBarItemId,
   type ToolRowPresentation,
-  type ToolRowStatus,
 } from '@/session/messagePresentation';
 import {
   formatRemoteMediaSize,
@@ -585,10 +584,6 @@ interface MobileHistoryPrependTransaction {
   verifyDeadlineAt: number;
 }
 const stylesStatic = StyleSheet.create({
-  compactActivityIndicator: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   workActivityIconSlot: {
     alignItems: 'center',
     height: lineHeight.bodySmall,
@@ -641,7 +636,7 @@ interface CompanionQuoteActions extends CompanionQuoteOptions {
 }
 
 interface MessageActions {
-  onOpenPiSubagent?: (runIdOrAlias: string) => void;
+  onOpenSubagent?: (provider: SubagentDetailTarget['provider'], runIdOrAlias: string) => void;
   onRetryImageDelivery?: (imageId: string) => Promise<void>;
   companion?: boolean;
   intermediateProcess?: boolean;
@@ -1179,17 +1174,17 @@ export function MessageRenderer({
   >([]);
   const [attachmentIndex, setAttachmentIndex] = useState(0);
   const [payload, setPayload] = useState<MessagePayload | null>(null);
-  const [piSubagentTarget, setPiSubagentTarget] = useState<PiSubagentTarget | null>(null);
-  const [piSubagentVisible, setPiSubagentVisible] = useState(false);
-  const openPiSubagent = useCallback((runIdOrAlias: string) => {
+  const [subagentDetailTarget, setSubagentDetailTarget] = useState<SubagentDetailTarget | null>(null);
+  const [subagentDetailVisible, setSubagentDetailVisible] = useState(false);
+  const openSubagent = useCallback((provider: SubagentDetailTarget['provider'], runIdOrAlias: string) => {
     if (!sessionId || !remoteDeviceId || isScopedPeer(remoteDeviceId)) return;
-    setPiSubagentTarget({ deviceId: remoteDeviceId, sessionId, runIdOrAlias });
-    setPiSubagentVisible(true);
+    setSubagentDetailTarget({ provider, deviceId: remoteDeviceId, sessionId, runIdOrAlias });
+    setSubagentDetailVisible(true);
   }, [remoteDeviceId, sessionId]);
   useEffect(() => {
     // A retained message list must not carry controls across a task, device, or account switch.
-    setPiSubagentVisible(false);
-    setPiSubagentTarget(null);
+    setSubagentDetailVisible(false);
+    setSubagentDetailTarget(null);
   }, [sessionId, remoteDeviceId, accountGeneration]);
   /** 当前 payload 的点击来源(顶层 render item key);看图器按它取同一条消息的图集。 */
   const [payloadSourceGroupKey, setPayloadSourceGroupKey] = useState<string | null>(null);
@@ -1960,8 +1955,8 @@ export function MessageRenderer({
     isLastReplyFor: (assistantClientId) => lastReplies.has(assistantClientId),
     };
   }, [companion, companionQuote, lastCompanionReplyKey]);
-  const piSubagentOpenAction = sessionId && remoteDeviceId && !isScopedPeer(remoteDeviceId)
-    ? openPiSubagent : undefined;
+  const subagentOpenAction = sessionId && remoteDeviceId && !isScopedPeer(remoteDeviceId)
+    ? openSubagent : undefined;
   const stableOpenCompanionSettings = useLatestHandler(onOpenCompanionSettings);
   const stableAddMessageToComposer = useLatestHandler(onAddMessageToComposer);
   const stableSideChatMessage = useLatestHandler(onSideChatMessage);
@@ -1984,7 +1979,7 @@ export function MessageRenderer({
     [companionAttentionLabel, companionWorkingLabel],
   );
   const actions: MessageActions & { firstUserMessageClientId?: string } = useMemo(() => ({
-    onOpenPiSubagent: piSubagentOpenAction,
+    onOpenSubagent: subagentOpenAction,
     companion,
     companionQuoteActions,
     companionThreads,
@@ -2034,7 +2029,7 @@ export function MessageRenderer({
     isSessionStreaming,
     screenWidth: viewportLayout.contentWidth,
   }), [
-    piSubagentOpenAction,
+    subagentOpenAction,
     companion,
     companionQuoteActions,
     companionThreads,
@@ -3319,11 +3314,13 @@ export function MessageRenderer({
           testID={hasNewMessages ? 'message.newMessageButton' : 'message.jumpToLatestButton'}
           dotTestID="message.newMessageDot" />
       ) : null}
-      {piSubagentTarget ? <Suspense fallback={null}><PiSubagentControlSheet
-        key={`${accountGeneration}:${piSubagentTarget.deviceId}:${piSubagentTarget.sessionId}:${piSubagentTarget.runIdOrAlias}`}
-        target={piSubagentTarget} visible={piSubagentVisible} parentIsPi={parentIsPi}
-        onClose={() => setPiSubagentVisible(false)}
-        onClosed={() => setPiSubagentTarget(current => current === piSubagentTarget ? null : current)} /></Suspense> : null}
+      {subagentDetailTarget ? <Suspense fallback={null}><PiSubagentControlSheet
+        key={`${accountGeneration}:${subagentDetailTarget.deviceId}:${subagentDetailTarget.sessionId}:${subagentDetailTarget.provider}:${subagentDetailTarget.runIdOrAlias}`}
+        renderMessage={(text, id) => <MarkdownBody text={text} markdownImageCacheKey={id}
+          layout={buildMessageContentLayout({ screenWidth: windowDimensions.width })} selectable />}
+        target={subagentDetailTarget} visible={subagentDetailVisible} parentIsPi={parentIsPi}
+        onClose={() => setSubagentDetailVisible(false)}
+        onClosed={() => setSubagentDetailTarget(current => current === subagentDetailTarget ? null : current)} /></Suspense> : null}
                 <>
                   {imageLightboxOpen && payload?.kind === 'media' && lightboxImages ? (
         // 图片 / 视频走 IM 级全屏查看器(手势缩放/下滑关闭/横滑翻页);其余 payload 走通用查看器。
@@ -4929,7 +4926,6 @@ function ToolActionRow({
   rowKey?: string;
   tool: NormalizedRemoteMessage;
 }) {
-  const { colors } = useTheme();
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   // 明确交付媒体仍由 ToolMediaBlock 承载；原生过程媒体留在所属工具步骤内。
@@ -4947,40 +4943,10 @@ function ToolActionRow({
     : tool;
   const visibleBody = isCollabTool && tool.body === `${tool.label}()` ? '' : tool.body;
   const hasDetails = !!(row.detail || visibleBody || tool.diff || visibleSecondaryBody || onOpenInput);
-  const [expanded, toggleExpanded] = useFoldableExpandedState(`toolrow-${rowKey ?? tool.key}`, false);
-  const showDetails = expanded && hasDetails;
-  const chevronNode = hasDetails
-    ? (expanded
-      ? (
-      <ChevronDown color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-    ) : (
-      <ChevronRight color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-    )
-  )
-    : null;
   return (
-    <View style={styles.toolRow} testID="message.toolRow">
-      <Pressable
-        accessibilityLabel={expanded ? t('message.renderer.collapseRow', { label: row.label }) : t('message.renderer.expandRow', { label: row.label })}
-        accessibilityRole="button"
-        accessibilityState={{ expanded }}
-        disabled={!hasDetails}
-        hitSlop={{ bottom: 10, top: 10 }}
-        onPress={toggleExpanded}
-        style={({ pressed }) => [
-          styles.toolRowHeader,
-          pressed && hasDetails && styles.pressed,
-        ]}
-        testID="message.toolRowToggle"
-      >
-        <ToolRowStatusIcon hasError={row.hasError} status={row.status} />
-        <Text style={[styles.toolName, styles.toolNameFlex]} numberOfLines={1}>{row.label}</Text>
-        {repeatCount && repeatCount > 1 ? (
-          <Text style={styles.toolInputActionText}>×{repeatCount}</Text>
-        ) : null}
-        {chevronNode}
-      </Pressable>
-      {readToolProcessMedia(tool.secondaryBody).map((entry) => (
+    <ToolActivityRow label={row.label} status={row.status} hasError={row.hasError} repeatCount={repeatCount}
+      blockId={`toolrow-${rowKey ?? tool.key}`} hasDetails={hasDetails}
+      preview={readToolProcessMedia(tool.secondaryBody).map((entry) => (
         <MediaPreview key={entry.url} label={mediaLabel({ ...entry, previewable: false })}
           layout={contentLayout} media={{ ...entry, previewable: false }}
           onOpen={actions.onOpenPayload ? () => actions.onOpenPayload!(buildMediaPayload(
@@ -4989,39 +4955,35 @@ function ToolActionRow({
           onOpenAudioPayload={actions.onOpenPayload}
           onResolveRemoteMedia={actions.onResolveRemoteMedia}
           variant={entry.kind === 'image' ? 'attachment' : 'card'} />
-      ))}
-      {showDetails ? (
-        <View style={styles.toolRowDetails}>
-          {row.detail || visibleBody ? (
-            <Text style={styles.toolRowDetailText}>{row.detail ?? visibleBody}</Text>
-          ) : null}
-          {tool.toolInputProjection ? (
-            <ProjectedToolInputButton
-              key={tool.toolInputProjection.toolUseMessageId}
-              actions={actions}
-              projection={tool.toolInputProjection}
-            />
-          ) : onOpenInput ? (
-            <MessageContentOpenButton
-              accessibilityLabel={t('message.renderer.viewToolInput')}
-              onPress={onOpenInput}
-              style={styles.toolInputPreview}
-              testID="message.toolInputPayloadButton"
-            >
-              <View style={styles.toolInputActionRow}>
-                <Text style={styles.toolInputActionText}>{t('message.renderer.viewToolInput')}</Text>
-              </View>
-            </MessageContentOpenButton>
-          ) : null}
-          {tool.diff ? (
-            <DiffPreview diff={tool.diff} layout={contentLayout} onOpen={actions.onOpenPayload} />
-          ) : null}
-          {visibleSecondaryBody ? (
-            <ToolResultPreview layout={contentLayout} tool={displayTool} onOpen={actions.onOpenPayload} onRetryImageDelivery={actions.onRetryImageDelivery} />
-          ) : null}
-        </View>
+        ))}>
+      {row.detail || visibleBody ? (
+        <Text style={styles.toolRowDetailText}>{row.detail ?? visibleBody}</Text>
       ) : null}
-    </View>
+      {tool.toolInputProjection ? (
+        <ProjectedToolInputButton
+          key={tool.toolInputProjection.toolUseMessageId}
+          actions={actions}
+          projection={tool.toolInputProjection}
+        />
+      ) : onOpenInput ? (
+        <MessageContentOpenButton
+          accessibilityLabel={t('message.renderer.viewToolInput')}
+          onPress={onOpenInput}
+          style={styles.toolInputPreview}
+          testID="message.toolInputPayloadButton"
+        >
+          <View style={styles.toolInputActionRow}>
+            <Text style={styles.toolInputActionText}>{t('message.renderer.viewToolInput')}</Text>
+          </View>
+        </MessageContentOpenButton>
+      ) : null}
+      {tool.diff ? (
+        <DiffPreview diff={tool.diff} layout={contentLayout} onOpen={actions.onOpenPayload} />
+      ) : null}
+      {visibleSecondaryBody ? (
+        <ToolResultPreview layout={contentLayout} tool={displayTool} onOpen={actions.onOpenPayload} onRetryImageDelivery={actions.onRetryImageDelivery} />
+      ) : null}
+    </ToolActivityRow>
   );
 }
 
@@ -5168,85 +5130,6 @@ function TodoRow({
   );
 }
 
-/** 桌面同款紧凑 spinner：LoaderCircle 弧形图标、1 秒一圈。
- * 固定外框避免运行态/完成态切换时发生布局位移。 */
-function CompactActivityIndicator({ color, size }: { color: string; size: number;
-}) {
-  const [reduceMotionEnabled, setReduceMotionEnabled] = useState<boolean | null>(null);
-  const rotation = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    let active = true;
-    void AccessibilityInfo.isReduceMotionEnabled()
-      .then((enabled) => {
-        if (active) setReduceMotionEnabled(enabled);
-      })
-      .catch(() => {
-        if (active) setReduceMotionEnabled(false);
-      });
-    const subscription = AccessibilityInfo.addEventListener(
-      'reduceMotionChanged',
-      setReduceMotionEnabled,
-    );
-    return () => {
-      active = false;
-      subscription.remove();
-    };
-  }, []);
-  useEffect(() => {
-    if (reduceMotionEnabled !== false) {
-      rotation.stopAnimation();
-      rotation.setValue(0);
-      return;
-    }
-    const loop = Animated.loop(Animated.timing(rotation, {
-      duration: 1000,
-      easing: Easing.linear,
-      isInteraction: false,
-      toValue: 1,
-      useNativeDriver: true,
-    }));
-    loop.start();
-    return () => {
-      loop.stop();
-      rotation.setValue(0);
-    };
-  }, [reduceMotionEnabled, rotation]);
-  const rotate = rotation.interpolate({
-    inputRange: [0, 1],
-    outputRange: ['0deg', '360deg'],
-  });
-  return (
-    <View style={[stylesStatic.compactActivityIndicator, { height: size, width: size }]}>
-      <Animated.View style={reduceMotionEnabled === false ? { transform: [{ rotate }] } : undefined}>
-        <LoaderCircle color={color} size={size} strokeWidth={iconStroke.regular} />
-      </Animated.View>
-    </View>
-  );
-}
-
-/** 工具动作图标优先表达运行态；结束后再区分失败与成功。 */
-function ToolRowStatusIcon({
-  hasError,
-  status,
-}: {
-  hasError: boolean;
-  status: ToolRowStatus;
-}) {
-  const { colors } = useTheme();
-  return (
-    <View style={stylesStatic.workActivityIconSlot}>
-      {status === 'running'
-        ? (
-        <CompactActivityIndicator color={colors.textTertiary} size={iconSize.sm} />
-      ) : hasError ? (
-        <CircleAlert color={colors.errorText} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-      ) : (
-        <Check color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-      )}
-    </View>
-  );
-}
-
 function TodoStatusIcon({
   animated,
   status,
@@ -5290,6 +5173,7 @@ function agentTaskStatusLabel(status: AgentTaskStatus): string {
 }
 
 const AGENT_TASK_PROVIDER_LABEL: Record<AgentTaskCardModel['provider'], string> = {
+  acp: 'ACP',
   'claude-code': 'Claude Code',
   codex: 'Codex',
   pi: 'Pi',
@@ -5315,18 +5199,12 @@ function AgentTaskStatusIcon({ status, size = iconSize.md }: { status: AgentTask
 }
 
 function buildAgentTaskMeta(model: AgentTaskCardModel): string[] {
-  const parts: string[] = [AGENT_TASK_PROVIDER_LABEL[model.provider], agentTaskStatusLabel(model.status)];
+  const reported = subagentActivityLabelKey(model.reportedActivity);
+  const parts: string[] = [AGENT_TASK_PROVIDER_LABEL[model.provider], reported ? i18n.t(reported) : agentTaskStatusLabel(model.status)];
   if (typeof model.totalTokens === 'number') parts.push(`${formatCompactTokens(model.totalTokens)} tokens`);
   if (typeof model.toolUses === 'number') parts.push(i18n.t('message.renderer.toolUseCount', { n: model.toolUses }));
   if (typeof model.durationMs === 'number') parts.push(formatLocalizedDuration(model.durationMs));
   return parts;
-}
-
-function readAgentTaskToolInput(toolCall: MobileAgentTaskItem['toolCall']): unknown {
-  const content = toolCall?.source.content;
-  return content && typeof content === 'object' && !Array.isArray(content)
-    ? (content as Record<string, unknown>).input
-    : undefined;
 }
 
 /**
@@ -5347,16 +5225,17 @@ function AgentTaskCard({
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { t } = useTranslation();
+  const tool = useMemo(() => item.toolCall ? parseMessageToolUse(item.toolCall.source) : undefined, [item.toolCall]);
   const model = useMemo(
     () => buildAgentTaskCardModel({
       toolName: item.toolCall?.label,
-      toolInput: readAgentTaskToolInput(item.toolCall),
+      toolInput: tool?.input,
       update: item.update,
       // 重连后 live update 为空：协议级子任务错误结果必须恢复为 failed。
       result: item.toolCall?.secondaryBody,
       persistedStatus: item.toolCall?.agentTaskStatus,
     }),
-    [item.toolCall, item.update],
+    [item.toolCall, item.update, tool],
   );
   const title = model.title
     ? `${t('message.renderer.subagent')} · ${model.title}`
@@ -5393,7 +5272,9 @@ function AgentTaskCard({
     || model.lastToolName
     || model.outputFile
   );
-  const runAlias = item.toolCall?.source.toolUseId ?? item.update?.parentToolUseId ?? item.update?.taskId;
+  const detailProvider = model.provider;
+  const openLabel = model.provider !== 'pi' ? t('message.payloadPresentation.viewDetails') : t('message.piSubagentControl.open');
+  const runAlias = tool?.toolUseId ?? item.update?.parentToolUseId ?? item.update?.taskId;
   return (
     <FoldablePanel
       blockId={item.key}
@@ -5405,9 +5286,19 @@ function AgentTaskCard({
       chevronPosition="trailing"
       chevronSize={14}
       leadingIcon={<Bot color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />}
-      trailingMeta={<AgentTaskStatusIcon status={model.status} />}
+      trailingMeta={subagentActivityLabelKey(model.reportedActivity) ? undefined : <AgentTaskStatusIcon status={model.status} />}
       layout={layout}
       variant="card"
+      footer={detailProvider && runAlias && actions.onOpenSubagent ? (
+        <MessageListActionButton
+          accessibilityLabel={openLabel}
+          onPress={() => actions.onOpenSubagent?.(detailProvider, runAlias)}
+          style={[styles.payloadOpenButton, { minHeight: MESSAGE_CONTROL_TOUCH_SIZE }]}
+          testID="message.subagentDetailOpen"
+        >
+          <Text style={styles.payloadOpenButtonText}>{openLabel}</Text>
+        </MessageListActionButton>
+      ) : null}
       testID="message.agentTaskToggle"
     >
       {hasDetails ? (
@@ -5450,16 +5341,6 @@ function AgentTaskCard({
       ) : (
         <Text style={styles.detailText}>{t('message.renderer.noMoreDetail')}</Text>
       )}
-      {model.provider === 'pi' && runAlias && actions.onOpenPiSubagent ? (
-        <MessageListActionButton
-          accessibilityLabel={t('message.piSubagentControl.open')}
-          onPress={() => actions.onOpenPiSubagent?.(runAlias)}
-          style={[styles.payloadOpenButton, { minHeight: MESSAGE_CONTROL_TOUCH_SIZE }]}
-          testID="message.piSubagentControlOpen"
-        >
-          <Text style={styles.payloadOpenButtonText}>{t('message.piSubagentControl.open')}</Text>
-        </MessageListActionButton>
-      ) : null}
     </FoldablePanel>
   );
 }
@@ -5915,6 +5796,12 @@ function SubagentCard({
     >
       {(layout) => (
         <View style={[styles.stack, { gap: layout.stackGap }]}>
+          {item.runAlias && actions.onOpenSubagent ? <MessageListActionButton
+            accessibilityLabel={t('message.payloadPresentation.viewDetails')}
+            onPress={() => actions.onOpenSubagent?.('claude-code', item.runAlias!)}
+            style={styles.payloadOpenButton}>
+            <Text style={styles.payloadOpenButtonText}>{t('message.payloadPresentation.viewDetails')}</Text>
+          </MessageListActionButton> : null}
           {deferred?.loading ? (
             <CompactActivityIndicator color={colors.textTertiary} size={iconSize.md} />
           ) : null}
@@ -10538,27 +10425,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     right: 0,
     top: 0,
   },
-  toolRow: {
-    gap: spacing.xs,
-  },
-  toolRowHeader: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: 6,
-    minHeight: 28,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 2,
-  },
-  toolRowDetails: {
-    gap: spacing.xs,
-    marginBottom: spacing.xs,
-    marginHorizontal: spacing.sm,
-  },
-  toolRowDetailText: {
-    color: colors.textSecondary,
-    fontSize: typeScale.footnote,
-    lineHeight: lineHeight.caption,
-  },
   imageDeliveryHint: {
     color: colors.textSecondary, fontSize: typeScale.footnote,
     lineHeight: lineHeight.caption, fontWeight: fontWeight.regular,
@@ -10581,29 +10447,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     minHeight: MESSAGE_CONTROL_TOUCH_SIZE,
     paddingHorizontal: spacing.sm,
   },
-  toolInputActionText: {
-    color: colors.textTertiary,
-    fontSize: typeScale.caption,
-    fontWeight: fontWeight.regular,
-    lineHeight: lineHeight.caption,
-  },
-  toolName: {
-    color: colors.textSecondary,
-    fontSize: typeScale.bodySmall,
-    fontWeight: fontWeight.regular,
-    lineHeight: lineHeight.bodySmall,
-  },
-  toolNameFlex: { flex: 1, minWidth: 0 },
-  toolResult: {
-    backgroundColor: colors.chatCodeSurface,
-    borderColor: colors.chatCodeBorder,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: radius.container,
-    color: colors.textSecondary,
-    fontSize: typeScale.footnote,
-    lineHeight: lineHeight.caption,
-    padding: spacing.sm,
-  },
+  ...toolActivityStyles(colors),
   toolResultPreview: {
     backgroundColor: colors.chatCodeSurface,
     borderColor: colors.chatCodeBorder,

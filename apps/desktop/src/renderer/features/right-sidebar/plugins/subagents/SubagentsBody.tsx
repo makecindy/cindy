@@ -155,15 +155,11 @@ function ScopedSubagentsBody({
    */
   const detailReadsInFlightRef = useRef(0);
   const transcriptReadsInFlightRef = useRef(0);
-  const selectedProviderHint = state.selectedProvider === 'pi' ? 'pi' : null;
-  const selectedRunAlias = state.selectedProvider && state.selectedProvider !== 'pi'
-    ? null
-    : (state.selectedRunId ?? null);
+  const selectedProviderHint = state.selectedProvider ?? null;
+  const selectedRunAlias = state.selectedRunId ?? null;
   const remoteDevice = ctx.deviceLinkDeviceId !== null;
-
-  // Product surface is Pi-only. Claude Code/Codex collection remains an
-  // internal compatibility layer and never participates in UI selection.
-  const selectedProvider: SubagentProvider | null = selectedRunAlias ? 'pi' : null;
+  // Tabs persisted before provider-scoped selections belonged to Pi.
+  const selectedProvider: SubagentProvider | null = selectedRunAlias ? selectedProviderHint ?? 'pi' : null;
   const selectedDetail = detail && runMatchesSelection(detail, selectedProvider, selectedRunAlias)
     ? detail
     : null;
@@ -190,7 +186,7 @@ function ScopedSubagentsBody({
           setLoadState('unsupported');
           return;
         }
-        const visibleRuns = response.runs.filter((run) => run.provider === 'pi');
+        const visibleRuns = response.runs;
         setRuns((current) => {
           if (!append) return visibleRuns;
           const byId = new Map(current.map((run) => [run.id, run]));
@@ -436,6 +432,11 @@ function ScopedSubagentsBody({
         transcriptTailRef.current = tail;
         setTranscriptCursor(cursor ?? null);
         setTranscript((current) => {
+          if (run.provider === 'acp' || run.provider === 'codex') {
+            const byId = new Map((append ? current : []).map(entry => [entry.id, entry]));
+            for (const entry of collected) byId.set(entry.id, entry);
+            return Array.from(byId.values()).sort((a, b) => a.sequence - b.sequence);
+          }
           if (!append) return collected;
           if (collected.length === 0) return current;
           const seen = new Set(current.map((entry) => entry.id));
@@ -614,7 +615,7 @@ function ScopedSubagentsBody({
       <DetailView
         key={detailKey}
         detail={selectedDetail}
-        loading={detailLoading || selectedDetail === null}
+        loading={detailLoading}
         workdir={ctx.workdir}
         allowPrivilegedLinks={ctx.deviceLinkDeviceId === null && !ctx.remoteHostId}
         stopping={selectedDetail !== null && stoppingRunId === selectedDetail.id}

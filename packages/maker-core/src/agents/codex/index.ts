@@ -6683,6 +6683,10 @@ assertRouteCurrent();
             logicalSubagentId: update.taskId,
             parentToolUseId: update.taskId,
           },
+          ...(update.subagentTranscript ? {
+            subagentTranscript: update.subagentTranscript,
+            subagentTranscriptChildren: [...new Set(update.subagentTranscript.map(entry => entry.childId))],
+          } : {}),
           ...(update.agentPath ? { title: update.agentPath } : {}),
           ...(update.model !== undefined ? { model: update.model } : {}),
           ...(update.lastToolName ? { lastToolName: update.lastToolName } : {}),

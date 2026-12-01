@@ -1922,6 +1922,7 @@ const hostSessionControl = createHostSessionControl({
 bindHostSessionRuntimeHooks(runtimeSelection);
 
 const subagentReads = createSubagentReadService({
+  locateCodexChild: async (parent, child) => codexRuntime?.codexHistory.locateCodexChild(parent, child),
   getUserDataDir,
   isBoundaryPending: () => runtime.state !== 'ready',
   activeOwnerScopeKey: () => {
