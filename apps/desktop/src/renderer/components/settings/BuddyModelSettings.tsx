@@ -102,7 +102,8 @@ export function BuddyModelSettings({ onOpenDevice }: { onOpenDevice?(deviceId: s
                 value={bot.capabilities.contextWindowBudget}
                 onChange={(next) => {
                   void localBotSettingsTarget.profile
-                    .update(bot.id, { capabilities: { ...bot.capabilities, contextWindowBudget: next } })
+                    // 只发这一个字段：主进程按最新资料合并，整份快照会把别处刚改的模型/工具回写成旧值。
+                    .update(bot.id, { capabilities: { contextWindowBudget: next } })
                     .catch(failed);
                 }}
               />
