@@ -158,6 +158,20 @@ it('does not recover a wake that a failed turn already consumed', async () => {
   expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([]);
 });
 
+// 没产出任何 assistant 文本就失败的轮次只落一条 role='error' 行（没有 turnCompleted 印记），
+// 它同样是轮次边界：后面的成功回复不能把那一轮的旧唤醒挂上来。
+it('does not recover a wake that a zero-text failed turn already consumed', async () => {
+  receipt(); row('err', 'error', 'Turn failed');
+  row('final', 'assistant', 'Later answer');
+  expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([]);
+});
+
+it('keeps only the wake that arrived after a zero-text failure', async () => {
+  receipt('a'); row('err', 'error', 'Turn failed');
+  receipt('b'); row('final', 'assistant', 'Both ready');
+  expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([card('b')]);
+});
+
 it('does not recover a wake once a new human question starts the next turn', async () => {
   receipt(); row('ask', 'user', 'And now?');
   row('final', 'assistant', 'Answer');

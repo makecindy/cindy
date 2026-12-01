@@ -17,9 +17,10 @@ function toResultInputs(inputClientIds: readonly string[]): ResultInput[] {
  * role='user' 且 client_id 形如 bot-delegation-completion:<delegationId>[:<run>] 的行。
  *
  * 只认最近一轮：普通 user 行（新一轮的人工提问）、带 turnCompleted 印记的助手行
- * （已 seal 的回复，或 turnCompleted:false 的失败轮次）都是轮次边界，跨过边界就会把
- * 上一轮的旧唤醒挂到新回复上。采样重试（failedSamplingAttempt）留在同一轮里，不算边界。
- * /clear 之前的行已被会话隐藏，也不参与恢复。
+ * （已 seal 的回复，或 turnCompleted:false 的失败轮次）、终态 error 行（没产出任何
+ * assistant 文本就失败的轮次只落一条 role='error'，没有 turnCompleted 印记）都是轮次
+ * 边界，跨过边界就会把上一轮的旧唤醒挂到新回复上。采样重试（failedSamplingAttempt）
+ * 留在同一轮里，不算边界。/clear 之前的行已被会话隐藏，也不参与恢复。
  *
  * 查询形状贴着 (session_id, created_at) 索引：边界从回复时间点倒序限量读，唤醒行只读
  * 边界之后的一小段，不扫整段历史里的完成输入。
@@ -38,6 +39,7 @@ async function recoverCompletionInputIds(
         AND b.created_at <= ?
         AND NOT (b.created_at = ? AND b.rowid >= ?)
         AND ((b.role = 'user' AND b.client_id NOT GLOB 'bot-delegation-completion:*')
+          OR b.role = 'error'
           OR (b.role = 'assistant'
             AND json_extract(CASE WHEN json_valid(b.agent_meta) THEN b.agent_meta ELSE '{}' END, '$.turnCompleted') IS NOT NULL
             AND json_extract(CASE WHEN json_valid(b.agent_meta) THEN b.agent_meta ELSE '{}' END, '$.failedSamplingAttempt') IS NULL))
