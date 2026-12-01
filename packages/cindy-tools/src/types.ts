@@ -379,10 +379,25 @@ export interface CindyEvaluateToolRequest {
 export type CindyHostConnectionId = 'grok' | 'im-telegram' | 'im-feishu' | 'im-wecom' | 'im-dingtalk' | 'im-discord' | 'im-imessage';
 
 /** host 注入的依赖:总机的全部真实能力都在这几个回调里。 */
+export type PluginManagementTarget = { ghostId: string; namespace: string | null; device?: string };
+
+export type PluginSettingsAction =
+  | { action: 'list' }
+  | { action: 'get'; key: string }
+  | { action: 'update'; key: string; value: unknown; revision: string };
+
+export type PluginAutomationHostAction = { action: 'read' } | { action: 'select'; revision: number };
+
 export interface CindyGhostsMcpDeps {
   /** Cindy's own catalog, separate from installed plugins and provider app marketplaces. */
-  searchMarket?(query: string): Promise<Record<string, unknown>>;
+  searchMarket?(query: string, device?: string, signal?: AbortSignal): Promise<Record<string, unknown>>;
   installMarket?(request: { pluginId: string; releaseId: string }, signal?: AbortSignal): Promise<Record<string, unknown>>;
+  updateMarket?(request: {
+    pluginId: string; releaseId: string; ghostId: string; namespace: string | null; device?: string;
+  }, signal?: AbortSignal): Promise<Record<string, unknown>>;
+  pluginSettings?(target: PluginManagementTarget, operation: PluginSettingsAction, signal?: AbortSignal): Promise<Record<string, unknown>>;
+  pluginOperationReceipt?(device: string, operationId: string, signal?: AbortSignal): Promise<Record<string, unknown>>;
+  pluginAutomationHost?(target: PluginManagementTarget, operation: PluginAutomationHostAction, signal?: AbortSignal): Promise<Record<string, unknown>>;
   /** Host-owned connection card. No URLs or credentials may be supplied by the model. */
   connectAccount?(target: { kind: 'plugin'; id: string; namespace?: string | null; reauthorize?: boolean } | { kind: 'host'; id: CindyHostConnectionId; reauthorize?: boolean }, signal?: AbortSignal): Promise<Record<string, unknown>>;
   /** Host-owned synchronous decision and reranking endpoints. */

@@ -1244,6 +1244,8 @@ const remoteReads = createRemoteReadBridge(ipcRenderer);
 contextBridge.exposeInMainWorld('electronAPI', {
   /** Same opaque owner key as owners/<scope>; never persist the raw account id in renderer preferences. */
   workerPrefsOwnerScopeKey: (ownerId: string): string => workerPrefsOwnerScopeKey(ownerId),
+  setForegroundLightboxOpen: (layerId: number, open: boolean): void =>
+    ipcRenderer.send('voice-input:foreground-lightbox-state', { layerId, open }),
   hostConnection: {
     client: 'desktop',
     onStateChanged: (callback: (state: HostConnectionState) => void): (() => void) => {

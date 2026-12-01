@@ -33,7 +33,7 @@
       "denied": "O acesso foi negado ou o controle remoto foi desativado. Tentar novamente não contorna essa restrição.",
       "model": "O provedor compartilhado ou o modelo não são permitidos nesta sessão.",
       "budget": "O provedor informou um limite de uso ou cota insuficiente. Outro computador pode usar a mesma cota.",
-      "capacity": "A capacidade de sessões ou conexões foi atingida. Feche sessões não utilizadas ou escolha outro computador.",
+      "capacity": "A capacidade de sessões ou conexões do provedor compartilhado está cheia. Tente novamente mais tarde ou troque para outro provedor, modelo ou computador.",
       "unsupported": "O executor não oferece os recursos necessários para a sessão compartilhada.",
       "authorization": "Não foi possível instalar a autorização de execução. Isso não prova que o executor esteja offline.",
       "history": "A localização da sessão original não pode ser usada. O histórico nativo não pode ser aberto diretamente em outro computador.",
@@ -12271,6 +12271,7 @@
       "scanToOpen": "Escaneie para abrir o aplicativo Cindy e entrar com a mesma conta",
       "scanAnother": "Escanear outro dispositivo",
       "scanAnotherHint": "Abrir Cindy em outro celular",
+      "scanAnotherToLogin": "Entrar em outro dispositivo",
       "myDevices": "Meus dispositivos",
       "deviceOffline": "Offline",
       "allowControl": "Permitir que dispositivos da mesma conta controlem esta máquina",
@@ -19782,6 +19783,16 @@
       "boundPluginEngineTaskLocationRecovery": "A automação não pode ser executada no local do mecanismo de plug-in da tarefa vinculada. Mova o mecanismo da tarefa para um computador compatível ou vincule uma tarefa compatível.",
       "boundPluginEngineModelRecovery": "As configurações de modelo da automação são incompatíveis com o mecanismo de plug-in da tarefa vinculada. Configure a automação para usar o modelo da tarefa.",
       "queueWaitTimeoutRecovery": "O tempo de espera expirou antes do envio da mensagem. Quando a sessão de destino estiver livre, escolha {{action}} para executá-la.",
+      "automationHost": {
+        "notSelected": "Nenhum computador de automação foi selecionado para este plugin.",
+        "mismatch": "Este computador não é o computador de automação selecionado.",
+        "leaseDenied": "Não foi possível obter permissão para esta execução no computador de automação.",
+        "unavailable": "Não foi possível confirmar o computador de automação.",
+        "targetInvalid": "Execute esta tarefa no computador de automação selecionado.",
+        "contextChanged": "O ambiente de execução mudou antes do início desta execução.",
+        "selectedDevice": "Computador selecionado: {{name}}",
+        "attemptedDevice": "Computador onde a execução foi tentada: {{id}}"
+      },
       "status": {
         "running": "Em execução",
         "success": "Sucesso",
