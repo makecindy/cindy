@@ -97,6 +97,13 @@ Cindy 应用更新（2026-11-11）：`list_tools({query:"更新 Cindy"})`（含�
 确认并执行；没有安装工具时明确列为缺失，并提示在运行 Cindy 的电脑上使用设置中的
 “检查更新”。步骤与不可用时的处理写在工具说明及回执，不再占用所有任务的 system prompt。
 
+工具搜索按词匹配（2026-11-28）：`list_tools({query})` 把请求拆成词再比对能力的名称、别名、
+工具名和说明，英文按词形归一，中文按目录里已有的词切分，词序和中英混写不影响结果；越少能力
+带有的词权重越高，所以「任务」「session」这类人人都有的词压不过点名动作的那个词。没有手写
+条目的已注册工具同样按工具名里的词被搜到。此前整句当作一个字符串比对，`archive session task`
+与「归档任务 archive session」都只返回任务运行设置，主控据此告诉用户没有归档工具。归档／取消
+归档、置顶／取消置顶、稍后处理收在 `tasks.organization`，条目写明默认本机、可跨电脑。
+
 「跨电脑」一列写 Agent 工具的现状，不是用户界面的现状。改动对应能力时把这张表写回去。
 
 | 对象     | 操作                                                       | 本机 | 跨电脑           |
@@ -104,21 +111,21 @@ Cindy 应用更新（2026-11-11）：`list_tools({query:"更新 Cindy"})`（含�
 | Discord | 发现当前连接、白名单频道/thread、读取/搜索、发送/回复/表情、自己的消息编辑/撤回与附件发送（`cindy_discord`） | 有（普通主人任务用个人 bot；公开轮次仅当前 lane，伙伴仅触发 transport） | 工具在执行电脑使用其已配置连接；手机/同账号远控继续操作同一任务，不新增指定其它电脑或 SSH 文件读取 |
 | 原生工具目录 | `get_session_tool_catalog` / `set_session_tool_catalog` 按需直转引擎 MCP／active tools；通过现有工具 registry 第一层搜索发现 | 有（Desktop 本机已有运行实例；Agent 与声明 control 的插件同入口，添加 MCP 限已批准 node 插件自带 HTTP/SSE；原生新方法不向访客／Review 开放，既有 MCP 读取不加新隔离规则） | 无；不启动远程运行时，不新增控制通道 |
 | 供应商分享 | 列出自己分享的成员、暂停／恢复、读改成员模型范围（`list_provider_share_members`、`set_provider_share_member_status`、`get_provider_share_model_access`、`set_provider_share_model_access`）；名单沿原 owned 跳过用量与页面轮询，写入与界面共用处理器，暂停立即关停运行中任务，回执不等待全部实例关停 | 有（Agent 与声明 `settings` 的插件共用；受邀者无管理权） | 有（`device` 指定同账号已授权电脑，沿现有 `provider-group:remote` 管理通道；旧端缺轻读取回执时明确报错） |
-| 模型目录 | `configure_model_provider` 的 `rediscover`：内置供应商复用设置页真实刷新，等待发现完成后返回目录 | 有（2026-11-10；Claude 订阅通过内置 CLI 的 SDK 发现） | 在执行电脑的任务中调用；同账号远控 UI 复用原有刷新 IPC |
+| 模型目录 | `list_model_providers` 先返回全部供应商的摘要（准确 ID、连接与启停状态、顺序、各引擎与媒体类别的型号数量），传 `providerId` 再读取该供应商的型号，可按引擎、名称筛选并分页；单次结果有体积上限，不再一次返回设置页的整份目录（2026-11-28，此前一次 320 KB）。`configure_model_provider` 的 `rediscover`：内置供应商复用设置页真实刷新，等待发现完成后返回该供应商的摘要与型号首页。插件代码调用时保持原有的完整目录结构 | 有（2026-11-10；Claude 订阅通过内置 CLI 的 SDK 发现） | 在执行电脑的任务中调用；同账号远控 UI 复用原有刷新 IPC |
 | 模型供应商 | `configure_model_connection`：查询预设、读取／添加／编辑／删除 API 与免密本机连接、安全填写或更换密钥、发现与设置型号、验证连接 | 有（2026-11-07；复用设置页事务，保存、目录获取与推理验证分别报告） | 在执行电脑的任务中调用；手机及同账号电脑沿原有加密代输入卡填写密钥，不支持指定另一台电脑或 SSH |
 | 媒体模型 | `configure_model_connection` 声明 mode/modalities 与 imageApi/videoApi，读取时保留这些字段；`manage_media_guide` 按需 get、validate、save 自定义调用说明；`media` prepare/request/poll 使用指定连接 | 有（未发布；沿用任务权限，各连接保留自己的 API 声明和凭证，图片／视频各按其来源读取显示开关；保存或校验不等于真实出片，错误原因与后备由 Agent 判断） | 在媒体连接所在电脑的本机任务执行；不新增跨电脑 Guide 同步或 SSH 管理 |
 | 订阅账号 | `configure_model_provider` 的 `subscriptionAccounts`：查看、官方 CLI 登录、暂停、限额、权重与调度策略；2026-11-13 起另含登录为单独供应商（`create`）或加入指定供应商（`add`）、移动／拿出（`place`）、整体并入（`merge`）、删除新建的订阅供应商（`remove-provider`），与设置页共用校验和执行服务 | 有（Claude / Codex；任意同类供应商，每个供应商只用自己的账号；2026-11-16 起所有账号均可移除／移动，读取包含上游已知的 planTier / planType；2026-11-23 起含声明了账号的插件引擎，`add`/`login` 用 `methodId` 选浏览器登录方式，需填 Key 的方式只在设置页由主人填写，没有 `create`） | 工具按目标电脑的本机任务执行；同账号远控 UI 复用管理 IPC，执行电脑版本过旧时拒绝新操作 |
 | 供应商状态与用量 | `get_provider_usage_history` 原样读取已记录用量与 coverageStart；`get_provider_group` 读取既有组视图、成员/设备显示信息、运行状态与已知 quota，未知不当零，不做宿主聚合 | 有（Agent 与声明 usage 的插件共用原处理器；仅 settings 不授权，未声明 usage 的旧插件权限不变，manifest 新增 usage 走整体安装确认，已有该组批准可调用新增组内读取、不补批；不开放原账号身份/目录/指纹） | 有（device 指定同账号已授权电脑，复用原 manage-share/usage-history 与 manage-group/get；旧端不支持时明确报错） |
 | 按任务读取额度 | `get_session_quota` 按当前用户任务的实际执行来源读取已有额度；插件沿用 `usage` 组 | 有（只返回额度和来源类别） | 本机、同账号已授权电脑、允许查看额度的分享连接；无明确归属时返回不可用 |
-| 脚本读取供应商状态 | 只跑脚本的 `settings.read` 允许分享成员名单及模型范围；`usage.read` 允许 get_subscription_usage、已记录用量和组状态；现有 broker 直接调用相同处理器，不启动模型、不开放写操作或原始账号视图 | 有（未授予时拒绝；保留原完整性及套餐字段，组名称沿原投影去身份，不返回邮箱/目录/内部指纹/凭证） | 成员/用量/组状态沿同账号已授权电脑管理；订阅额度仅执行电脑。未装配服务的Host或旧端明确不支持，不降级执行 |
-| 订阅用量 | `get_subscription_usage`（`usage` 分类；搜索「用量／额度」可发现）：逐账号只读标识、套餐、额度窗口与观测时间；插件通过独立 `agent.hostTools:['usage']` 声明调用同一入口 | 有（本机 Claude / Codex，不返回邮箱、凭证、目录或内部身份指纹） | 仅执行电脑当前 Cindy 账号已连接的本机订阅；不汇总远程／分享供应商，Node Host 未接入时明确不支持 |
+| 脚本读取供应商状态 | 只跑脚本的 `settings.read` 允许分享成员名单及模型范围；`usage.read` 允许 get_subscription_usage、已记录用量和组状态；现有 broker 直接调用相同处理器，不启动模型、不开放写操作或原始账号视图 | 有（未授予时拒绝；保留原完整性及套餐字段，组名称沿原投影去身份，不返回邮箱/目录/内部指纹/凭证） | 成员、用量、组状态与订阅用量（`device`）均沿同账号已授权电脑管理；订阅用量由目标电脑直接生成脱敏白名单投影。未装配服务的 Host 或旧端明确不支持，不降级执行 |
+| 订阅用量 | `get_subscription_usage`（`usage` 分类；搜索「用量／额度」可发现）：逐账号只读标识、套餐、额度窗口与观测时间；插件通过独立 `agent.hostTools:['usage']` 声明调用同一入口 | 有（本机 Claude / Codex，不返回邮箱、凭证、目录或内部身份指纹） | 有（2026-11-28：`device` 指定同账号已授权电脑，经既有 `maker:subscription-accounts` 的只读 `action:'usage'` 在目标电脑生成已脱敏投影；不汇总分享供应商，旧端或未接入的 Node Host 明确报 `REMOTE_UNSUPPORTED`） |
 | 任务     | 列出、搜索、读聊天记录、发现电脑；技术消息通过 `get_chat_history.roles` 显式选择，插件 `history` 组共用分页与存储结果限制（作者示例见随包 `plugin-history-and-http.md`） | 有 | 有 |
 | 工具执行过程 | 插件 `subscribe.topics:['tool-execution']` 异步旁听实际 AgentEvent 的工具输入、结果、错误与子任务更新；无订阅不投影，原 message/activity 主题保持 | 有（整体安装授予，原有有界缓冲与 seq/dropped；未进入共享流的引擎原生中间帧不承诺） | 仅执行 Host 实际收到的事件，不主动订阅另一台电脑 |
 | 任务与伙伴 | `list_sessions` 返回隐藏状态；`list_teammates` 分页枚举含隐藏、暂停、归档的伙伴，传 `teammate_id` 分页读取已保存的任务关系（默认100、最多1000） | 有（history 组，普通任务与插件共用） | 有（同账号历史查询；旧端不支持时明确返回未覆盖） |
 | 任务附件 | `read_session_attachment` 只读已有宿主授权的 Cindy 媒体与 grant / deposit / handoff 引用，分块字节与 SHA-256；历史 JSON 文件路径不构成授权，返回 `UNSUPPORTED_CAPABILITY`，不返回宿主路径 | 有（history 组，受上述限制） | 暂不支持，返回 `UNSUPPORTED_CAPABILITY` |
 | 任务包 | `export_session` 原生 `.cshare` 导出、`import_session` 原生任务包导入；插件按安装授权调用，Agent 运行时遵循自身权限流程；Agent 导出存到用户在「设置 → 存储空间」用原生选择器设定的导出位置（宿主命名、不覆盖同名文件、导出到私有临时目录后再落盘；位置失效返回 `EXPORT_DIRECTORY_UNAVAILABLE`，不改弹窗），未设定时由用户在原生保存对话框中选择位置，再返回最终路径，不接受 `output_path`。导入用本机路径，插件用本实例 handoff；加密或需要目录时交原生向导，`awaiting_user` 不算导入完成 | 有（history / control 组；复用原生服务，默认不覆盖） | 暂不支持；沿用已有跨电脑迁移链 |
-| 任务     | 获取可直接引用的任务链接（列表、搜索、聊天记录与摘要返回 sessionUrl） | 有 | 有（链接携带所属电脑；旧远端查询结果由调用端补齐） |
-| 任务     | 读摘要（状态、最后的要求与回答、模型路线、PR、排队数）     | 有   | 有（2026-10-17） |
+| 任务     | 获取可直接引用的任务链接（列表、搜索、聊天记录、摘要与 `send_to_session` 回执返回 `sessionUrl`） | 有 | 有（链接携带所属电脑；旧远端查询结果由调用端补齐） |
+| 任务     | 读摘要（状态、最后的要求与回答、模型路线与供应电脑 `provider_device_id`/脱敏设备名、最近路由切换归因 `last_route_change`、`runtime_generation`、PR、排队数与队列暂停态）     | 有   | 有（2026-10-17；2026-11-28 补充 `provider_device_id`、`source_kind`、`provider_device_name`（分享来源固定 `null`）、`last_route_change`、`runtime_generation`（均复用既有 `local-db:sessions:get`）与 `queued_count`／`queue_paused`（复用既有 `maker:input:get-projection` 的轻量摘要响应；旧端可返回完整投影）；共享任务不暴露宿主来源、切换历史与队列暂停态） |
 | GitHub | 查询明确 PR 的 CI、评审和变化；明确关联、移除、恢复、固定、排序 | 有（桌面与手机关联管理） | 有：helper `github` 类目，同账号跨电脑；脚本 `github.read` |
 | 机器     | 看账号下的电脑与 SSH 主机及实时资源（`list_machines`，[规则](cindy-machines.md)） | 有（含 SSH 普通任务） | 有（2026-11-02） |
 | 终端与后台进程 | `terminal_start/list/read/write/resize/stop/forget`，复用界面 PTY 与宿主作业注册表，当前调用方归属及独立游标 | 有（仅执行电脑本机；SSH 工作区明确拒绝本机代跑） | 尚无独立指定另一台电脑的参数；重连执行电脑后可续读同一作业 |
@@ -127,7 +134,7 @@ Cindy 应用更新（2026-11-11）：`list_tools({query:"更新 Cindy"})`（含�
 | 任务     | 给既有任务发消息（隐藏群专线不是群聊收件地址，返回不支持且说明未送达） | 有 | 有（2026-10-14；接收电脑执行同一判定，隐藏目标仍优先遵守可见性检查） |
 | 任务     | 新建任务（继承项目、选择已有项目或不绑项目；来源不绑项目时按执行目录所在的已登记可见项目归属，2026-11-10） | 有 | 有（2026-11-11，`device` 指定任务电脑；项目与默认模型在目标解析，不继承本机路径）               |
 | 任务     | 新建任务时选择 Agent 所在电脑（`send_to_session` create 的 `provider_device_id`（兼容 `agent_device_id`），取 `list_available_models` 的 `locations[]`；只换 Agent 用的远程或分享供应商，任务与文件仍在 `device` 指定的电脑） | 有 | 有（2026-11-07；SSH 任务不支持；那台没有所需模型或连不上返回 `PROVIDER_ROUTE_UNAVAILABLE`，不自动换电脑） |
-| 任务 | 新建普通任务时选择本机供应商连接（`send_to_session` create 的可选 `provider_id`，取 `list_available_models` 对应模型的 `providers[].provider_id`） | 有。指定连接从首轮生效，省略时沿用原选路。连接不可用或不提供所选模型时返回 `PROVIDER_ROUTE_UNAVAILABLE` | 跨电脑创建、使用远程供应商或从 SSH 任务创建时，显式指定连接返回 `INVALID_ARGS` |
+| 任务 | 新建普通任务时选择供应商连接或插件引擎（`send_to_session` create 的可选 `provider_id` 与 `agent_kind="acp"`；内置引擎取 `list_available_models` 对应模型的 `providers[].provider_id`，插件引擎取 `plugin_engines[].provider_id`） | 有。指定连接或插件引擎从首轮生效，省略时沿用原选路。连接或插件引擎不可用、模型关闭／不在目录、或显式 `effort` 不支持时在创建任务与 worktree 前拒绝（`PROVIDER_ROUTE_UNAVAILABLE` / `INVALID_ARGS`） | 内置引擎的 `provider_id` 仍仅支持本机连接（跨电脑／远程供应商／SSH 返回 `INVALID_ARGS`）；插件引擎（`agent_kind="acp"` + `provider_id="acp-plugin:..."`）支持本机、远程／分享供应商（`provider_device_id`）与跨电脑新建（`device`，经 `ordinaryCreatePluginEngine: 1` 协商，旧端或 Node Host 返回不支持；SSH 不支持） |
 | 任务     | 归档 / 取消归档                                             | 有   | 有（2026-10-16） |
 | 任务     | 置顶 / 取消置顶（`pin_sessions` / `unpin_sessions`）；列表和摘要查回 `pinned` | 有（保留已有置顶顺序） | 有（每批限一台电脑，沿用任务权限及远控授权） |
 | 任务     | 稍后处理（指定时间 / 无限期）与提前取回，与收件箱同一字段和唤回规则（`snooze_sessions`，与归档同在 control 类） | 有（2026-11-22） | 有（2026-11-22，既有 patch-meta，按顺序写，结果不明不重发） |
@@ -135,18 +142,22 @@ Cindy 应用更新（2026-11-11）：`list_tools({query:"更新 Cindy"})`（含�
 | 自动归档 | 设置 → 存储空间中的闲置自动归档开关、保留天数、预览与恢复默认；`tasks.auto-archive` 仍通过 `task-management` 配置分类复用 `get_app_settings` / `update_app_settings` / `reset_app_settings` | 有（当前账号本机） | 无（设置本身为本机范围，远程仍使用现有归档与恢复） |
 | 共享任务 | 为当前原任务生成原生邀请、查询共享状态（`create_shared_task_invitation` / `get_shared_task_state`） | 有（房主；沿用任务权限，Plan 只读） | 手机或同账号其他电脑控制当前任务时在任务宿主执行；不支持指定其他任务 |
 | 跟进收到的共享任务 | 在自己的任务里用复制的链接读取运行状态，查看最近或更早的记录（`get_shared_task_progress`） | 有（使用当前账号的单任务访客权限） | 从手机或另一台电脑发起时，由运行该任务的 Desktop 使用其已有共享连接读取。退出或撤权后，后续查询显示访问失败。 |
+| 给收到的共享任务发消息 | `send_to_session` 的 `target_session_id` 传完整复制任务链接或共享引用；仅发送显式 `message`，保留原任务执行配置 | 有（当前账号已加入的访客权限；需原 Host 支持可靠输入回执） | 复用官方共享任务连接，不转成房主设备的同账号远控。返回 `delivery_id`；带原 ID 再调用只对账，结果不明不重发。 |
 | 任务     | 改名、移动、标签                                            | 有   | 无               |
-| 任务     | 给当前任务新建 Cindy 托管 worktree（默认最新远端默认分支，拉取失败时返回 `base_fetched: false` 与提示；可指定基线分支 `base_ref`；绑定当前任务，随归档回收；不搬任务、不重启） | 有（`create_task_worktree`，2026-10-31；基线分支 2026-11-10；拉取失败提示 2026-11-21） | 无 |
-| 任务     | 看输入队列；编辑 / 撤回 / 调序 / 插话待发消息；任务调用方沿原消息归属，声明 control 的插件可查看、撤回、调序、插话所有来源，编辑范围与任务界面一致，消费中与已消费项不可撤回 | 有（共用唯一队列；插件编辑标明实际插件来源，不沿用原文授权） | 无 |
-| 任务运行 | `control_session` 暂停 / 恢复 / 重试 / 压缩，Agent 与插件共用执行暂停锁、错误恢复与原生压缩事务；送达未知不自动重放 | 有（执行电脑本机；Claude 原 `/compact` 队列、Codex/Pi 原生手动压缩；不打断在途模型和工具） | 无 |
-| 任务     | 模型、推理强度、Fast                                       | 有   | 无               |
+| 任务     | 给当前任务新建 Cindy 托管 worktree（默认最新远端默认分支，拉取失败时返回 `base_fetched: false` 与提示；可指定基线分支 `base_ref`，点名远端分支时先拉取这一条分支；绑定当前任务，随归档回收；不搬任务、不重启） | 有（`create_task_worktree`，2026-10-31；基线分支 2026-11-10；拉取失败提示 2026-11-21；远端基线先拉取 2026-11-28） | 无 |
+| 任务     | 新建任务时为它建独立 worktree 并指定基线（`send_to_session` create 的 `use_worktree` + `base_ref`，写法与 `create_task_worktree` 相同；省略时跟随来源任务所在 worktree 的分支，否则为远端默认分支）。回执返回实际基线 `worktree_base_ref`，远端基线没能拉取时带 `worktree_base_fetched: false` 与提示 | 有（2026-11-28；基线解析不了返回 `WORKTREE_UNAVAILABLE`，没开 `use_worktree` 返回 `INVALID_ARGS`，都不创建任务、不回退默认分支） | 有（2026-11-28，基线在任务所在电脑解析与拉取；经 `ordinaryCreateBaseRef: 1` 协商，目标电脑版本不支持时返回 `REMOTE_UNSUPPORTED`、不创建任务） |
+| 任务     | 新建任务后核对模型由哪台电脑提供（`send_to_session` create 回执的 `provider_device_id`，`local` 为任务所在电脑自己；是另一台电脑时 `provider_note` 说明是继承来源任务还是调用方点名） | 有（2026-11-28；SSH 任务不适用，不返回） | 有（2026-11-28；目标电脑版本较旧不回报时不返回该字段，`provider_note` 说明位置未知，不当作目标电脑自己的供应商） |
+| 任务     | 看输入队列；编辑 / 撤回 / 调序 / 插话待发消息；任务调用方沿原消息归属，声明 control 的插件可查看、撤回、调序、插话所有来源，编辑范围与任务界面一致，消费中与已消费项不可撤回 | 有（共用唯一队列；插件编辑标明实际插件来源，不沿用原文授权） | 有（2026-11-28：`deviceId::sessionId`，经 `maker:session:handoff` 的 `sessionControlVersion: 1`；按服务端认证的 `deviceId::callerSessionId` 或插件身份核验归属，`update` 重新签发并绑定跨电脑行动回执，结果不明报 `REMOTE_RESULT_UNKNOWN` 不重发） |
+| 任务运行 | `control_session` 暂停 / 恢复 / 重试 / 压缩，Agent 与插件共用执行暂停锁、错误恢复与原生压缩事务；送达未知不自动重放 | 有（执行电脑本机；Claude 原 `/compact` 队列、Codex/Pi 原生手动压缩；不打断在途模型和工具） | 有（2026-11-28：`deviceId::sessionId`，经 `maker:session:handoff` 的 `sessionControlVersion: 1`；`compact` 沿用 11 分钟超时预算；结果不明报 `REMOTE_RESULT_UNKNOWN` 不重发，旧端或未接入 Node Host 报 `REMOTE_UNSUPPORTED`） |
+| 任务     | 模型、供应电脑（`provider_device_id`／兼容 `agent_device_id`）、推理强度、Fast、插话（`steer_session`）、优雅停止（`stop_session_turn`）、运行探针与路由切换归因（`get_session_runtime` / `set_session_runtime`） | 有（2026-11-28：`get_session_runtime` 暴露 `provider_device_id`、脱敏 `route_source` 与 `last_route_change`；`set_session_runtime` 支持单换供应电脑或联合切换，接受后撤销陈旧额度等待） | 有（2026-11-28：`deviceId::sessionId`，经 `maker:session:handoff` 的 `sessionControlVersion: 1` 直调目标电脑 `sessionControlService`，保留 `expected_generation` CAS、原子补丁、`provider_device_id` 供应电脑切换与脱敏来源/切换归因回读、`steer` 行动回执与优雅停止语义，绝不静默降级为 UI 通道） |
 | 任务     | `fork_session` 按指定消息分叉；`rewind_session` 恢复指定 user 消息前的历史与检查点 | 有（整体安装授予的 control 声明；共用界面入口的屏障、锁与清理） | 有（既有 fork / rewind 通道，不自动重试） |
-| 任务     | `get_session_runtime` 读权限档；`set_session_runtime(permission_mode)` 复用界面权限提交与回滚 | 有（整体安装授予的 control 声明；持有 admission 的任务修改自身权限含混合请求，在所有写入前返回 `UNSUPPORTED_CAPABILITY`，其余原判定保持） | 任务在目标电脑运行工具；不新增跨电脑设置入口 |
+| 任务     | `set_session_runtime` 只改推理强度或 Fast：任务正在运行时登记到这一轮结束后生效（`deferred` / `next_turn`），不打断当前一轮；Agent 在另一台电脑运行的任务同样如此（2026-11-28，此前这类任务运行中一律报 `CONFLICT`），取值在登记时按那台电脑的目录核对，不支持的档位当场拒绝。`CONFLICT` 的说明区分「generation 已变化」与「任务已归档或已有等待下一条消息的选择」 | 有 | 有（随 `set_session_runtime` 的 `deviceId::sessionId` 入口） |
+| 任务     | `get_session_runtime` 读权限档；`set_session_runtime(permission_mode)` 复用界面权限提交与回滚 | 有（整体安装授予的 control 声明；持有 admission 的任务修改自身权限含混合请求，在所有写入前返回 `UNSUPPORTED_CAPABILITY`，其余原判定保持） | 有（2026-11-28：`deviceId::sessionId`，沿用调用方任务权限档与 `commitSessionPermissionMode` 提交回滚，修改自身权限仍在本机路径拦截） |
 | 任务     | 代用户确认权限或回答提问   | 无   | 无               |
 | 协同 / Worker | 单个 / 批量创建、指定已有目录、查询实际目录与自有 worktree | 有 | 有（运行设备；新建 worktree 仅本机） |
 | 协同 / Worker | Lead 使用远程供应商时派发跨设备 Worker；独立选择工作电脑与模型电脑 | 有 | 有（`execution_device_id` + `agent_device_id`；目录查询支持同一工作电脑范围） |
 | 协同 / Worker | 为 Worker 新建 worktree、指定源分支、归档时回收 | 有 | 无 |
-| 协同 / Worker | 给已开始的本机 Worker 换引擎、模型、来源、推理强度与 Fast（Lead 用 `set_worker_runtime`，也可对 Worker 任务用 `set_session_runtime`；下一条 `send_to_worker` 时生效；已有待生效选择时省略 agent／`harness` 即修改那次选择；`get_session_runtime` 能看到用户在面板里登记的选择） | 有（2026-11-17：撞用量上限的休眠 Worker 派活时先落地新路线，不再先按旧路线唤醒；起不来时回执说明原因与下一步） | 无（运行设备 Worker 不适用） |
+| 协同 / Worker | 给已开始的本机 Worker 换供应电脑（`provider_device_id`／兼容 `agent_device_id`）、引擎、模型、来源、推理强度与 Fast（Lead 用 `set_worker_runtime`，也可对 Worker 任务用 `set_session_runtime`；下一条 `send_to_worker` 时生效；已有待生效选择时省略 agent 与 `provider_device_id` 即修改那次选择；`get_session_runtime` 能看到用户在面板里登记的选择） | 有（2026-11-17：撞用量上限的休眠 Worker 派活时先落地新路线，不再先按旧路线唤醒；2026-11-28 支持 `provider_device_id` 切换供应电脑；起不来时回执说明原因与下一步） | 无（运行设备 Worker 不适用） |
 | 协同 / Worker | 单个／批量创建默认跟随本机手动面板已提交路线，返回实际路线与回退原因 | 有（按当前账号本机 scope；旧逐 Agent 偏好不算选择） | 运行设备与 SSH 保持原策略；远程供应商路线可记忆 |
 | 协同 / Worker | 其他仓库的新 worktree 默认使用主任务记住的源分支，失效回退当前分支 | 有（返回实际源分支与原因；显式参数优先） | 无 |
 | 定时任务 | 列出、详情、运行记录、修改、暂停、恢复、删除、立即运行     | 有   | 有（V1 / V2 各自实时名册判断可用；仅加密连接不依赖 V1 在线状态） |
@@ -154,6 +165,7 @@ Cindy 应用更新（2026-11-11）：`list_tools({query:"更新 Cindy"})`（含�
 | 定时任务 | 新建（可指定目标电脑）                                     | 有 | 有（2026-11-01；目标电脑须支持远程创建） |
 | 定时任务 | `schedule_create/update` 设置 `manual`：关闭定时、仅 Webhook 事件触发或恢复原定时，Agent／脚本执行方式均适用 | 有（省略值保持创建默认／更新 partial 语义） | 有；更新时 `manual` 不与 `cronExpr`、`notify` 三者同时传，避免旧手机全量表单兼容逻辑清除未传设置，可单独修改 `manual` |
 | 定时任务 | 安装检查脚本                                               | 有（绑定远程 Agent 时由本机辅助模型生成脚本） | 无 |
+| 定时任务 | 保存已有前置检查命令（创建或更新时固化单脚本路径）             | 桌面与 Host 均支持 | 有（由执行电脑核对目录与命令） |
 | 定时任务 | 查可选运行位置与模型；设每次新建任务的 Agent 运行位置（其他电脑 / 分享来的供应商） | 有（2026-10-22） | 无 |
 | 定时任务 | 删除单条运行记录、标记已读                                 | 无   | 无               |
 | 项目     | 列出、登记、改名、移除；工作目录列表                       | 有   | 无               |
@@ -220,10 +232,15 @@ Worker 工具省略 working_dir 时保持继承 Lead 任务记录目录，不跟
   `apps/desktop/src/main/maker-ipc/sessionHandoffIpc.ts`。
 - 新建任务的 Agent 所在电脑：`packages/lizi-mcps/src/xdt-helper/send_to_session.ts` 的 `provider_device_id`（兼容 `agent_device_id`），
   host 侧解析见 `apps/desktop/src/main/maker-ipc/sendToSessionExecutionConfig.ts`
-  （`resolveSendToSessionCreateRoute`）。
-- 新建任务的本机供应商连接由 `packages/lizi-mcps/src/xdt-helper/list_available_models.ts` 列出，
-  `send_to_session.ts` 接收可选的 `provider_id`。`apps/desktop/src/main/mcp-integrations/mcp-providers.ts`
-  在转发到其他电脑前检查该参数，本机创建由上述 `resolveSendToSessionCreateRoute` 校验连接和模型。
+  （`resolveSendToSessionCreateRoute`）。创建回执里的实际位置由同一文件的 `providerLocationReceipt` 整形。
+- 新建任务的 worktree 基线：`send_to_session.ts` 的 `base_ref` 与 `create_task_worktree.ts` 的 `base_ref` 同名同义，
+  都落到 `apps/desktop/src/main/maker-ipc/handoffWorktree.ts` 的 `prepareHandoffWorktree`。入参判定见
+  `apps/desktop/src/main/worktree/sourceRef.ts`（`checkWorktreeBaseRefArg`），远端分支的拉取见
+  `apps/desktop/src/main/worktree/freshBase.ts`（`resolveExplicitSourceRef`）。本机、Desktop 接收端与 Node Host
+  共用这一条路径；项目级的默认基线分支尚未提供，工作分支不是默认分支的项目需要每次显式传 `base_ref`。
+- 新建任务的供应商连接与插件引擎由 `packages/lizi-mcps/src/xdt-helper/list_available_models.ts` 列出（内置 `providers` 与插件引擎 `plugin_engines`），
+  `send_to_session.ts` 接收 `agent_kind`（含 `"acp"`）与 `provider_id`。`apps/desktop/src/main/mcp-integrations/mcp-providers.ts`
+  在转发到其他电脑前检查该参数（内置 `provider_id` 仅限本机，插件引擎须为 `acp-plugin:…` 且不支持 `fast`），本机创建由 `resolveSendToSessionCreateRoute`、跨电脑创建由 `remoteSessionCreation.ts` 校验引擎、连接、模型与推理强度。
 - 任务摘要（`get_task_digest`）：`packages/lizi-mcps/src/xdt-helper/get_task_digest.ts`（输出合同 ≤2KB）、
   `apps/desktop/src/main/mcp-integrations/taskDigest.ts` 与 `taskDigestHost.ts`（跨电脑只读，复用
   `local-db:sessions:get`、`maker:list-active`、历史消息与 PR 状态通道）。

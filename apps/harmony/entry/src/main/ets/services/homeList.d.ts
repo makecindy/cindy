@@ -1,5 +1,5 @@
 import type { Companion, Row } from './workspace';
-export interface HomeGroup { key: string; kind: string; head: Row; rows: Row[]; buddies?: Companion[]; total: number }
+export interface HomeGroup { key: string; kind: string; head: Row; rows: Row[]; total: number }
 export function groupHomeRows(rows: Row[], groupProjects: boolean, flat: boolean, searching: boolean, deviceOrder?: string[], collapsed?: string[]): HomeGroup[];
 export function matchingCompanions(rows: Companion[], query: string, scope: string): Companion[];
 
@@ -10,7 +10,7 @@ export interface HomeDisplay {
 export function readHomeDisplay(raw?:string): HomeDisplay;
 export function matchesHomeDisplay(row:Row, opts:HomeDisplay, now:number):boolean;
 export function orderHomeGroups(groups:HomeGroup[], manual:string[]):HomeGroup[];
-export function inboxGroups(rows:Row[], now:number, buddies?:Companion[]):HomeGroup[];
+export function inboxGroups(rows:Row[], now:number):HomeGroup[];
 export function compareHomePriority(a:Row,b:Row):number;
 
 export function buddySidebarTime(timestamp:number, localize:(resource:string,count:number)=>string):string;

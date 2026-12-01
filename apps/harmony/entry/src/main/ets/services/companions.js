@@ -56,7 +56,7 @@ export class Companions {
   rows() {
     const homes = new Map(this.actors.map(a => [a.externalId, a]));
     const rows = new Map();
-    for (const { profile, memberNames, unreadByThread, mentionedSeqs, ...row } of this.groups.rows.values()) {
+    for (const { profile, memberNames, unreadByThread, mentionedSeqs, previewFromMainPage, ...row } of this.groups.rows.values()) {
       if (!this.groups.personal.hidden(row.id)) rows.set(row.key, row);
     }
     const listedGroups = new Set(this.groups.known);

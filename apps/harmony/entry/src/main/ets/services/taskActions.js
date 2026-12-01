@@ -430,10 +430,12 @@ export class TaskActions extends TaskInputActions {
   async usage(refresh = false) {
     this.guard();
     const ws = this.ws;
-    const key = JSON.stringify([this.version,this.host,this.task,ws.locale,ws.state.agent,ws.state.provider,ws.state.model]);
+    const { agent, provider, model, modelInfo } = ws.state;
+    const selected = { agent, provider, model, label: modelInfo?.title };
+    const key = JSON.stringify([this.version, this.host, this.task, ws.locale, selected]);
     let cached = ws.menuUsageCache;
     if (!cached || cached.key !== key || cached.until <= Date.now() || (refresh && cached.until !== Infinity)) {
-      cached = { key, until: Infinity, result: this.readUsage() };
+      cached = { key, until: Infinity, result: this.readUsage(selected) };
       ws.menuUsageCache = cached;
       cached.result.then(() => { cached.until = Date.now() + 30000; }, () => {
         if (ws.menuUsageCache === cached) ws.menuUsageCache = undefined;
@@ -471,7 +473,7 @@ export class TaskActions extends TaskInputActions {
       return result.outcome;
     } catch (err) { if (err.code === 'PRECONDITION_FAILED') this.resetKey = undefined; throw err; }
   }
-  async readUsage() {
+  async readUsage(selected) {
     const row = await this.call('local-db:sessions:get',[this.task]);
     if (row?.id !== this.task) throw unavailable();
     const scoped = async (channel,args,provider) => {
@@ -479,6 +481,8 @@ export class TaskActions extends TaskInputActions {
       if (provider && reply?.providerId !== provider) throw unavailable();
       return reply;
     };
+    const modelLabel = selected.agent === row.agentKind && selected.provider === row.providerId && selected.model === row.model
+      ? selected.label : undefined;
     const readAccount = () => readSessionMenuAccountUsage({...row,model:row.model || ''},{
       getCodexRateLimits:provider => scoped('maker:usage:codex-rate-limits',provider ? [provider] : [],provider && provider !== 'openai' ? provider : undefined),
       getAccountUsage:(agent,provider) => scoped('maker:usage:account',provider ? [agent,provider] : [agent],provider && provider !== 'openai' ? provider : undefined),
@@ -488,7 +492,7 @@ export class TaskActions extends TaskInputActions {
         return scoped(kind === 'xai' ? 'maker:usage:xai-subscription':'maker:usage:claude-subscription',target ? [target] : [],target);
       },
       getPluginEngineUsage:(id,session) => this.call('maker:get-plugin-engine-usage',session ? [id,{ sessionId:session }] : [id])
-    },this.ws.accountProvider?.id === row.providerId ? this.ws.accountProvider : undefined);
+    },this.ws.accountProvider?.id === row.providerId ? this.ws.accountProvider : undefined,modelLabel);
     const [raw,estimate,account] = await Promise.all([
       this.call('maker:get-context-usage',[this.task,{ agentKind:row.agentKind, workingDir:row.workingDir || '',model:row.model,effort:row.effort,permissionMode:row.permissionMode,fastMode:row.fastMode }]).catch(() => undefined),
       this.call('local-db:messages:estimatedSessionValue',[this.task,{includeBreakdown:true}]).catch(() => undefined),

@@ -1,4 +1,4 @@
-import { formatCompactTokens, formatRemoteMoney, resolveSessionTotalMoney, remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, isTeammateOwnInboxTask, taskInboxSection, taskSnoozeUntil, teammateInboxSection, liveTaskPriorityRank, getSessionListCollapseView, hasPendingSessionInterruption, resolveMobileSessionRightStatus,
+import { formatCompactTokens, formatRemoteMoney, resolveSessionTotalMoney, remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, isTeammateOwnInboxTask, taskInboxSection, taskSnoozeUntil, liveTaskPriorityRank, getSessionListCollapseView, hasPendingSessionInterruption, resolveMobileSessionRightStatus,
   sessionTaskProjectIconDirectory } from './protocol.generated';
 
 export function activityFields(signal, interrupted) {
@@ -124,13 +124,11 @@ export function matchesHomeDisplay(row, options, now) {
 const waiting = row => row.interrupted || row.rightStatus === 'awaiting' || row.rightStatus === 'error';
 const rank = row => liveTaskPriorityRank({ waiting: waiting(row), unread: row.rightStatus === 'done', running: row.running });
 export function compareHomePriority(a, b) { return rank(a) - rank(b); }
-export function inboxGroups(rows, now, buddies = []) {
+export function inboxGroups(rows, now) {
   const sections = new Map(['inbox', 'working', 'snoozed', 'archived'].map(kind =>
-    [kind, { key: 'inbox-' + kind, kind: 'inbox', head: { id: kind, title: '' }, rows: [], buddies: [], total: 0 }]));
-  const byHost = new Map();
+    [kind, { key: 'inbox-' + kind, kind: 'inbox', head: { id: kind, title: '' }, rows: [], total: 0 }]));
   const pinned = [];
   for (const row of rows) {
-    byHost.set(JSON.stringify([row.host, row.id]), row);
     if (row.pinnedAt) { pinned.push(row); continue; }
     const kind = taskInboxSection(row, {
       waiting: waiting(row), running: row.running, unread: row.rightStatus === 'done',
@@ -138,15 +136,10 @@ export function inboxGroups(rows, now, buddies = []) {
     }, now);
     if (kind) sections.get(kind).rows.push(row);
   }
-  for (const buddy of buddies) {
-    const snooze = byHost.get(JSON.stringify([buddy.host, buddy.sessionId]));
-    const kind = teammateInboxSection(buddy.badge || 'idle', snooze, now);
-    if (kind) sections.get(kind).buddies.push(buddy);
-  }
   for (const [kind, section] of sections) {
     section.rows.sort((a, b) => (kind === 'snoozed' ? taskSnoozeUntil(a) - taskSnoozeUntil(b) : 0)
       || (Date.parse(b.updated) || 0) - (Date.parse(a.updated) || 0) || a.id.localeCompare(b.id));
-    section.total = section.rows.length + section.buddies.length;
+    section.total = section.rows.length;
   }
   const result = [...sections.values()];
   if (pinned.length) {

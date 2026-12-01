@@ -7,13 +7,15 @@
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { RoutedDeviceLinkClient, sharedTaskHostPeer } from '@cindy/device-link';
+import { DeviceLinkRegistrationRemovedError, RoutedDeviceLinkClient, sharedTaskHostPeer } from '@cindy/device-link';
 import { createPrivateNetwork, generateIdentity, verifyCertificate } from '../../../../packages/agent-net-relay/src/index.js';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { parseAttachmentOssRef } from '@/session/attachmentOssRef';
 
 const fake = vi.hoisted(() => ({ target: vi.fn(), open: vi.fn(), identity: vi.fn(), enabled: false, agentNetOnly: false,
-  onlyEncrypted: false, createTransport: vi.fn(), rawFetch: vi.fn(), verifyCertificate: vi.fn(), readDirectory: vi.fn() }));
+  onlyEncrypted: false, createTransport: vi.fn(), rawFetch: vi.fn(), verifyCertificate: vi.fn(), readDirectory: vi.fn(),
+  setPreferences: vi.fn(async (_patch: unknown) => undefined),
+  modeIdentity: null as null | { seed: string; context: string; deviceId: string } }));
 vi.mock('@cindy/agent-net/portable', async original => ({ ...await original<typeof import('@cindy/agent-net/portable')>(),
   AgentNetSocket: { openWithBindings: fake.open }, NativeTransport: { create: fake.createTransport } }));
 vi.mock('@/api/client', async original => ({
@@ -24,12 +26,16 @@ vi.mock('react-native', () => ({ AppState: { addEventListener: vi.fn(() => ({ re
 vi.mock('@/config/env', () => ({ DEVICE_LINK_API_BASE_URL: 'https://relay.example.test',
   getOfficialDeviceLinkApiBaseUrl: () => 'https://relay.example.test', getOfficialAgentNetApiBaseUrl: () => 'https://agent-net.example.test' }));
 vi.mock('@/device-link/agentNetNative', () => ({ MobileAgentNetEngine: { available: () => true } }));
-vi.mock('@/device-link/agentNetIdentity', () => ({ ensureMobileAgentNetIdentity: fake.identity, clearMobileAgentNetIdentity: vi.fn(), currentMobileAgentNetIdentity: () => null }));
+vi.mock('@/device-link/agentNetIdentity', () => ({ ensureMobileAgentNetIdentity: fake.identity, clearMobileAgentNetIdentity: vi.fn(), currentMobileAgentNetIdentity: () => null,
+  currentMobileAgentNetModeIdentity: () => fake.modeIdentity }));
+// The real signed statement (agentNetMode.ts) is loaded with vi.importActual below; its signer imports expo-crypto.
+vi.mock('expo-crypto', () => ({ getRandomBytes: (size: number) => new Uint8Array(size) }));
 vi.mock('@/device-link/selfHostedRelayRouting', () => ({ getActiveSelfHostedRelay: () => fake.agentNetOnly ? { signing: { agentNet: { certificate: {} } } } : null,
   getSelfHostedRelayRouteGeneration: () => 0, isAgentNetOnlyRoute: () => fake.agentNetOnly,
   subscribeSelfHostedRelayRoute: () => () => {}, deviceLinkMediaApiBaseUrl: () => 'https://relay.example.test' }));
 vi.mock('@/device-link/agentNetPreferences', () => ({ getMobileAgentNetPreferences: () => ({ ready: true, enabled: fake.enabled, onlyEncrypted: fake.onlyEncrypted, generation: 0 }),
-  mobileAgentNetRequiresEncryption: () => fake.onlyEncrypted, subscribeMobileAgentNetPreferences: () => () => {} }));
+  mobileAgentNetRequiresEncryption: () => fake.onlyEncrypted, subscribeMobileAgentNetPreferences: () => () => {},
+  setMobileAgentNetPreferences: fake.setPreferences, waitForMobileAgentNetPreferences: async () => undefined }));
 vi.mock('@/device-link/agentNetNotifications', () => ({ clearMobileAgentNetNotifications: vi.fn(),
   clearMobileAgentNetNotificationDelivery: vi.fn(), refreshMobileAgentNetNotificationPreferences: vi.fn(),
   mobileAgentNetNotificationScope: vi.fn(), mutateMobileAgentNetNotificationRegistration: vi.fn(),
@@ -42,15 +48,18 @@ vi.mock('@/device-link/agentNetSharing', () => ({ mobileAgentNetSharingMediaTarg
 
 import type { PortableSocketOptions } from '@cindy/agent-net/portable';
 import * as Network from 'expo-network';
-import { openMobileAgentNetSocket, isMobileAgentNetActive, mobileAgentNetIdentityRefused,
+import { clearMobileAgentNetIdentityRefusal, openMobileAgentNetSocket, isMobileAgentNetActive, mobileAgentNetIdentityRefused,
   mobileAgentNetShouldUseLegacyPeer, mobileAgentNetShouldProbeLegacyPeer,
   notifyMobileAgentNetNetworkChanged, stopMobileAgentNetRuntime } from '@/device-link/agentNetRuntime';
 import { uploadMobileAttachment } from '@/session/mobileAttachmentUpload';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 beforeEach(() => {
+  fake.modeIdentity = null;
   fake.target.mockReset(); fake.open.mockReset(); fake.identity.mockReset(); fake.enabled = false; fake.agentNetOnly = false; fake.onlyEncrypted = false;
   fake.readDirectory.mockReset().mockResolvedValue(null);
   fake.rawFetch.mockReset().mockResolvedValue({ devices: [] });
   fake.createTransport.mockReset(); fake.verifyCertificate.mockReset().mockImplementation(verifyCertificate);
+  fake.setPreferences.mockClear();
   setMobileAuthOwner('unit-media-owner');
 });
 afterEach(() => setMobileAuthOwner(null));
@@ -217,6 +226,70 @@ it('applies the raw official Device Link list before opening the Agent-Net socke
 });
 
 /** 测试价值
+ * - 生产入口与可观察结果：手机 `openMobileAgentNetSocket`（DeviceLinkProvider 主连接的 createWebSocket 原样调用）：被移除过的手机
+ *   不打开 Agent-Net 连接，开关被关掉并记下「被移除」（设置里提示重新打开即可重新加入），这次运行走 Device Link。
+ * - 依据：2026-11-26 现场与用户定「被删后默认关掉，再打开就重新加入」：被删后重新登录的手机 Device Link 照常，但账号设备列表里
+ *   没有它，同账号的电脑在 Agent-Net 上都拦它，开着 Agent-Net 的手机一台电脑都连不上、干等十几秒；身份被撤销时同样。
+ * - 现有覆盖缺口：上一条只验证列表变成准入规则，没看列表里缺的是自己；撤销只在「仅使用加密连接」时走「已移除」。
+ * - 最小失败输入：设备列表里只有别的电脑；身份准备回 DEVICE_REVOKED；列表读不到；开着「仅使用加密连接」。tier：unit，内存桩。 */
+it('turns Agent-Net off as removed when the account list no longer has this phone or its identity was revoked', async () => {
+  fake.enabled = true;
+  const events = new EventEmitter();
+  const socket = Object.assign(events, { restrictPeers: vi.fn(), close: () => events.emit('close', 1000) });
+  fake.open.mockResolvedValue(socket);
+  const destroy = vi.fn(async () => undefined);
+  const identity = { api: { identity: { deviceId: 'phone' }, certificate: { expiresAt: Date.now() + 48 * 60 * 60_000 } },
+    signer: {}, newTransportEngine: async () => ({ destroy }) };
+  const open = () => openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'unit-only' });
+  const revoked = Object.assign(new Error('DEVICE_REVOKED'), { status: 403, code: 'DEVICE_REVOKED' });
+  for (const [name, list, identityAnswer, removed] of [
+    ['not on the account list', { devices: [{ deviceId: 'desktop' }] }, identity, true],
+    ['identity revoked', { devices: [{ deviceId: 'phone' }] }, revoked, true],
+    // Not a removal: the list cannot be read now, or this phone is on it.
+    ['list unreadable', new Error('AGENT_NET_NETWORK_ERROR'), identity, false],
+    ['on the list', { devices: [{ deviceId: 'phone' }, { deviceId: 'desktop' }] }, identity, false],
+  ] as const) {
+    stopMobileAgentNetRuntime(); fake.setPreferences.mockClear(); fake.open.mockClear();
+    if (list instanceof Error) fake.rawFetch.mockRejectedValue(list); else fake.rawFetch.mockResolvedValue(list);
+    if (identityAnswer instanceof Error) fake.identity.mockRejectedValue(identityAnswer); else fake.identity.mockResolvedValue(identityAnswer);
+    if (removed) {
+      await expect(open(), name).rejects.toThrow('AGENT_NET_IDENTITY_REFUSED');
+      expect(fake.open, name).not.toHaveBeenCalled();
+      expect(fake.setPreferences, name).toHaveBeenCalledExactlyOnceWith({ enabled: false, removed: true });
+      expect(mobileAgentNetIdentityRefused(), name).toBe(true); // The retry of this connection goes to Device Link.
+    } else {
+      await expect(open(), name).resolves.toBe(socket);
+      expect(fake.setPreferences, name).not.toHaveBeenCalled();
+      socket.close();
+    }
+  }
+  // Live 4410 from the official relay also turns the switch off as removed (and stays off-hands under 「仅使用加密连接」).
+  stopMobileAgentNetRuntime(); fake.onlyEncrypted = false; fake.setPreferences.mockClear(); fake.open.mockClear();
+  fake.rawFetch.mockResolvedValue({ devices: [{ deviceId: 'phone' }] }); fake.identity.mockResolvedValue(identity);
+  await expect(open()).resolves.toBe(socket);
+  const liveOptions = fake.open.mock.calls.at(-1)?.[0] as PortableSocketOptions;
+  expect(liveOptions.onIdentityRefused?.('AGENT_NET_CLOSED_4410')).toBe(true);
+  expect(fake.setPreferences).toHaveBeenCalledExactlyOnceWith({ enabled: false, removed: true });
+  socket.close();
+
+  // 「仅使用加密连接」: never turned off (that would fall back to unencrypted Device Link); "removed", with 「重新加入」, instead.
+  // After 「重新加入」 clears the refusal, membership resets so the next connect re-reads the list instead of looping on the old one.
+  stopMobileAgentNetRuntime(); fake.onlyEncrypted = true; fake.setPreferences.mockClear(); fake.open.mockClear();
+  fake.rawFetch.mockResolvedValue({ devices: [{ deviceId: 'desktop' }] }); fake.identity.mockResolvedValue(identity);
+  await expect(open()).rejects.toBeInstanceOf(DeviceLinkRegistrationRemovedError);
+  expect(fake.open).not.toHaveBeenCalled();
+  expect(fake.setPreferences).not.toHaveBeenCalled();
+  clearMobileAgentNetIdentityRefusal();
+  fake.rawFetch.mockResolvedValue({ devices: [{ deviceId: 'desktop' }, { deviceId: 'phone' }] });
+  await expect(open()).resolves.toBe(socket);
+  const encryptedOptions = fake.open.mock.calls.at(-1)?.[0] as PortableSocketOptions;
+  expect(encryptedOptions.onIdentityRefused?.('AGENT_NET_CLOSED_4410')).toBe(false);
+  expect(fake.setPreferences).not.toHaveBeenCalled();
+  socket.close();
+  stopMobileAgentNetRuntime();
+});
+
+/** 测试价值
  * - 生产入口与可观察结果：手机 `openMobileAgentNetSocket` 与 `notifyMobileAgentNetNetworkChanged`。
  *   ① 官方设备列表请求与身份准备并行启动（不等 Keystore 准备完才发 HTTP），且在打开 socket 前收口准入规则；
  *   ② 同账号同局域网 IP 后台重开时传入上次已验证的直连 UDP 候选与 `deferRelay: true`；
@@ -295,14 +368,24 @@ it('starts the official device-list check in parallel with identity setup and sc
  *   手机因 `cachedDirectory` 保持虚活显示「Relay 已连接」，掩盖 `4410` 且重登后仍卡死；对齐桌面端 `agent-net-device-removal.md`。
  * - 现有覆盖缺口：已有离线用例没有 `api.directory` 403 与 0 状态码对照，未覆盖手机身份被拒后的回退。
  * - 最小失败输入：1 次离线（`status: 0`）保持 Agent-Net 开启 + 1 次被拒（`status: 403`）关闭虚活连接并切回 Device Link。
- * - tier：unit，真实 `AgentNetSocket.openWithBindings`，内存传输，无计时器等待；约 15 毫秒。 */
+ * - tier：unit，真实 `AgentNetSocket.openWithBindings`，内存传输，无计时器等待；约 15 毫秒。
+ *
+ * 2026-11-30 补：被拒后手机签给电脑的「开没开 Agent-Net」声明（真实 `mobileAgentNetTransportProof`，Device Link 建链时带上）
+ * 必须说「没开」，并在手机诊断日志里记下服务的回答。现场：开关开着时被拒，手机仍签「开着」，Lizi 与 XDMacS 对它的每个 Device
+ * Link 请求都回 92 字节的「Encrypted transport required」，XDMBP 丢掉它的建链（15 秒超时）；手机日志里没有任何被拒的记录。
+ * 修复前被拒两行的声明为 true、日志里没有原因。 */
 it.each([
-  ['keeps offline cache mode when the directory check fails transiently', 'socket-error-0', false],
-  ['closes the cached socket and falls back to Device Link when the identity is revoked (403)', 'socket-error-403', true],
-  ['shows removal when the encrypted-only phone cold starts with a revoked credential', 'encrypted-revoked', true],
-  ['converts a deferred-relay explicit 403 upgrade rejection into 1006 Device Link fallback instead of terminal 4410', 'deferred-403', true],
-] as const)('verifies a failed initial relay handshake once via directory: %s', async (_label, mode, shouldRefuse) => {
+  ['keeps offline cache mode when the directory check fails transiently', 'socket-error-0', false, null],
+  ['closes the cached socket and falls back to Device Link when the identity is revoked (403)', 'socket-error-403', true, 'DEVICE_REVOKED'],
+  ['shows removal when the encrypted-only phone cold starts with a revoked credential', 'encrypted-revoked', true, null],
+  ['converts a deferred-relay explicit 403 upgrade rejection into 1006 Device Link fallback instead of terminal 4410', 'deferred-403', true, 'AGENT_NET_UPGRADE_403'],
+] as const)('verifies a failed initial relay handshake once via directory: %s', async (_label, mode, shouldRefuse, loggedReason) => {
   fake.enabled = true;
+  const logged: { level: string; args: unknown[] }[] = [];
+  setMobileDebugSink((level, _scope, args) => { logged.push({ level, args }); });
+  fake.modeIdentity = { seed: Buffer.alloc(32, 7).toString('base64url'), context: 'unit-slot', deviceId: 'phone' };
+  const { mobileAgentNetTransportProof } = await vi.importActual<typeof import('@/device-link/agentNetMode')>('@/device-link/agentNetMode');
+  const saysOn = () => (mobileAgentNetTransportProof('desktop-lan', 'unit-request') as { enabled?: unknown } | undefined)?.enabled;
   fake.onlyEncrypted = mode === 'encrypted-revoked';
   const identity = generateIdentity('phone'), desktop = generateIdentity('desktop-lan');
   const { bootstrap } = createPrivateNetwork('Revoked mobile', identity);
@@ -363,7 +446,12 @@ it.each([
       expect(isMobileAgentNetActive()).toBe(true);
       socket?.close();
     }
+    // Running on Device Link after a refusal it says "off"; 「仅使用加密连接」 has no Device Link and keeps "on".
+    expect(saysOn()).toBe(!(shouldRefuse && !fake.onlyEncrypted));
+    const refusals = logged.filter(entry => entry.args[0] === 'agent-net refused this phone; running on Device Link');
+    expect(refusals).toEqual(loggedReason ? [{ level: 'warn', args: [expect.any(String), { reason: loggedReason }] }] : []);
   } finally {
+    setMobileDebugSink(undefined);
     stopMobileAgentNetRuntime();
   }
 });

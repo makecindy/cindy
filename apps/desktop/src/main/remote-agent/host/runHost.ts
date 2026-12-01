@@ -8,7 +8,7 @@ import { generateSharedImage, type SharedImageStart } from '../../cindy-media/sh
 import { remoteAgentStartupTiming } from '../startupTiming';
 import { RemoteTurnTerminalOwnership, startsRemoteProductTurn } from '../turnLifecycle';
 import { NATIVE_HISTORY_CHECKPOINT, parseNativeHistoryCommand, type NativeHistoryCheckpointSnapshot } from '../nativeHistoryTransfer';
-import { isProductTurnDoneEvent } from '@cindy/maker-shared/turn-continuation';
+import { isProductTurnDoneEvent, isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { parseProviderSharePeer, providerShareGuestPeer } from '@cindy/device-link';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines.js';
 import { DEFAULT_REMOTE_AGENT_LIMITS, type RemoteAgentLimits, type RemoteAgentLimitUsage } from '../../../shared/remoteAgentLimits.js';
@@ -209,6 +209,7 @@ export interface HostedStartInput {
 
 /** 一次受邀者任务的出站登记(见 RemoteAgentHostDeps.bindGuestProviderRoute)。 */
 export interface GuestProviderRouteBinding {
+  estimateTurn?(event: AgentEvent): import('../sharedTurnValue.js').SharedTurnValue | undefined;
   receiptMetering?: boolean;
   modelDenial?(model: string): { code: string; message: string } | null;
   routeToken: string;
@@ -254,6 +255,8 @@ export interface RemoteAgentHostDeps {
   };
   startHosted(input: HostedStartInput): Promise<AgentSessionHandle>;
   forkHosted?(kind: RemoteAgentKind, options: ForkSdkSessionOptions): Promise<ForkSdkSessionResult>;
+  /** Scope only synchronous common guest checks; per-task leases still run independently. */
+  withPollAuthorizationSnapshot?<T>(read: () => T): T;
   /** 本机仍允许该控制端远程控制(总开关打开且未撤销)。 */
   isControllerAuthorized(controller: string): boolean;
   /**
@@ -492,6 +495,8 @@ interface Run {
   groupProviderId?: string;
   id: string;
   sessionId?: string;
+  /** 恢复已有原生会话时记录的原始会话 id（启动完成前即保护对应历史文件不被淘汰）。 */
+  resumeSessionId?: string;
   controller: string;
   trust: RemoteAgentControllerTrust;
   /** 本机侧任务 id：影子目录按它存放，同一任务多次打开共用。 */
@@ -547,6 +552,7 @@ interface Run {
   usageMeter?: ReturnType<typeof createGuestUsageMeter>;
   lastState?: string;
   stateTimer?: ReturnType<typeof setInterval>;
+  unsubscribeCapabilities?: () => void;
   /**
    * 组所在电脑替受邀者中转过来的任务(本机是组内电脑)：组所在电脑为这个受邀者取的键。按受邀者隔离，
    * 会话索引、受邀者目录与运行数都按(控制端, relay)分开。
@@ -680,6 +686,12 @@ function safeCall<T>(fn: (() => T) | undefined): T | undefined {
 
 /** 控制端镜像同步读取的会话状态。 */
 export function snapshotHandleState(handle: AgentSessionHandle): Record<string, unknown> {
+  const planMode = safeCall(handle.getPlanMode?.bind(handle));
+  // Handles without getExecutionPlanMode (e.g. ACP) mirror planMode so older controllers
+  // also observe a stable execution Plan state; handles that implement it fail closed to null on throw.
+  const executionPlanMode = handle.getExecutionPlanMode
+    ? (safeCall(handle.getExecutionPlanMode.bind(handle)) ?? null)
+    : planMode;
   const state: Record<string, unknown> = {
     id: handle.id,
     model: handle.model,
@@ -687,8 +699,8 @@ export function snapshotHandleState(handle: AgentSessionHandle): Record<string, 
     turnRunning: safeCall(handle.isTurnRunning?.bind(handle)),
     preparing: safeCall(handle.isPreparingUserTurn?.bind(handle)),
     currentTurnId: safeCall(handle.getCurrentTurnId?.bind(handle)),
-    planMode: safeCall(handle.getPlanMode?.bind(handle)),
-    executionPlanMode: safeCall(handle.getExecutionPlanMode?.bind(handle)),
+    planMode,
+    executionPlanMode,
     fastMode: safeCall(handle.getFastMode?.bind(handle)),
     effort: safeCall(handle.getEffort?.bind(handle)),
     backgroundTasks: safeCall(handle.listBackgroundTasks?.bind(handle)),
@@ -699,6 +711,7 @@ export function snapshotHandleState(handle: AgentSessionHandle): Record<string, 
     disabledSkillPaths: handle.disabledSkillPaths,
     // 插件引擎：模型、思考深度与权限档是它握手时给的，控制端没有这个插件，只能从这里得知(内置引擎没有这一项)。
     negotiatedCapabilities: handle.negotiatedCapabilities,
+    requiresRuntimeRecycleForExtraDirs: safeCall(handle.requiresRuntimeRecycleForExtraDirs?.bind(handle)),
   };
   for (const key of Object.keys(state)) if (state[key] === undefined) delete state[key];
   return JSON.parse(JSON.stringify(state)) as Record<string, unknown>;
@@ -773,6 +786,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   const groupSwitchRounds = new Map<string, { tried: Set<string>; at: number }>();
   /** 影子目录重建按 hostSessionId 串行：同一任务的两次打开不并发争用同一个目录。 */
   const shadowLocks = new Map<string, Promise<unknown>>();
+  /** 受邀者目录按 guestDir 名串行：任务启动与按天淘汰不并发读写或删除同一受邀者目录。 */
+  const guestHomeLocks = new Map<string, Promise<unknown>>();
   let sweepTimer: ReturnType<typeof setInterval> | null = null;
   const key = (controller: string, id: string) => `${controller}\0${id}`;
   const limitDeviceOf = (controller: string) => parseProviderSharePeer(controller)?.deviceId ?? controller;
@@ -1226,6 +1241,17 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     return next;
   }
 
+  function withGuestHomeLock<T>(guestDirName: string, fn: () => Promise<T>): Promise<T> {
+    const prev = guestHomeLocks.get(guestDirName) ?? Promise.resolve();
+    const next = prev.then(fn, fn);
+    const tail = next.then(() => undefined, () => undefined);
+    guestHomeLocks.set(guestDirName, tail);
+    void tail.finally(() => {
+      if (guestHomeLocks.get(guestDirName) === tail) guestHomeLocks.delete(guestDirName);
+    });
+    return next;
+  }
+
   function ensureSweep(): void {
     if (sweepTimer) return;
     sweepTimer = setInterval(sweep, SWEEP_INTERVAL_MS);
@@ -1647,7 +1673,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     }
     // 控制端提供的托管 Skill(字段存在即由控制端决定，本机的不再加载)。Claude Code 以插件挂载，保持 `cindy:pr`
     // 这样的命名：从项目 Skill 目录整体挪进插件目录，同一个 Skill 不出现两次。Codex / Pi 本来就不带插件前缀，
-    // 留在项目 Skill 目录加载。
+    // 留在项目 Skill 目录加载(Codex 经执行环境在任务所在电脑上找项目 Skill，那边的中继补齐这些目录，见
+    // controller/managedSkillOverlay.ts)。
     let controllerManagedSkills: { claudePluginRoots: string[] } | undefined;
     if (personal.managedSkills) {
       const pluginRoots = new Set<string>();
@@ -1728,8 +1755,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         await timing.measure('guest-registration', () =>
           recordGuestSession(run.controller, run.relayKey, hostSessionId, [], undefined, undefined, run.id),
         );
-        guestHome = guestHomeFor(guestScopeOf(run.controller, run.relayKey));
-        await fsp.mkdir(guestHome, { recursive: true, mode: 0o700 });
+        const guestScope = guestScopeOf(run.controller, run.relayKey);
+        const targetGuestHome = guestHomeFor(guestScope);
+        await withGuestHomeLock(controllerDir(guestScope), async () => {
+          await fsp.mkdir(targetGuestHome, { recursive: true, mode: 0o700 });
+        });
+        guestHome = targetGuestHome;
       }
       const { shadowDir, mirrorRoot, shortcutLayout, sessionRoot, extraDirs, writableDirs, projectText, controllerManagedSkills } = await timing.measure('shadow-workspace', () =>
         withShadowLock(hostSessionId, async () => {
@@ -1953,6 +1984,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       });
       append(run, { t: 'started', handle: describeHandle(handle, shadowDir, mirrorRoot, extraDirs, writableDirs, payload.virtualWorkspace === true, previousMirrorRoots) });
       run.lastState = JSON.stringify(snapshotHandleState(handle));
+      run.unsubscribeCapabilities = handle.onCapabilitiesChange?.(() => emitState(run));
       run.stateTimer = setInterval(() => emitState(run), STATE_INTERVAL_MS);
       (run.stateTimer as { unref?: () => void }).unref?.();
       void pumpEvents(run, handle);
@@ -2045,9 +2077,18 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     let groupTurnFailed = false;
     let streamError: unknown;
     let streamFailed = false;
+    // A product turn may span several native Codex turns, each with its own usage delta.
+    const pricedNativeTurns = new Set<string>();
     try {
-      for await (const event of handle.events()) {
+      for await (const nativeEvent of handle.events()) {
         if (run.closing) break;
+        // Only this host can attach a shared value to a local engine event.
+        let event = nativeEvent;
+        if (event.type === 'done' && event.source === 'codex' && event.data && typeof event.data === 'object'
+          && 'sharedTurnValue' in event.data) {
+          const { sharedTurnValue: _discarded, ...data } = event.data;
+          event = { ...event, data };
+        }
         if (startsRemoteProductTurn(event)) {
           run.nativeHistoryCheckpoint = undefined;
           if (!run.abortRequested) {
@@ -2101,7 +2142,24 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             [NATIVE_HISTORY_CHECKPOINT]: { token: checkpoint.token, runId: run.id },
           } } });
         } else {
-          append(run, { t: 'event', event });
+          let outgoing = event;
+          if (run.trust === 'guest' && run.kind === 'codex' && event.source === 'codex' && event.type === 'done'
+            && event.turnScope !== 'background' && !event.agentMeta?.parentUuid && run.guestRoute?.estimateTurn
+            && (currentTerminal || isTurnContinuationBoundaryEvent(event)) && delegatedRunAllowed(run)) {
+            try {
+              const turnId = (data?.raw as { id?: unknown } | undefined)?.id;
+              if (typeof turnId === 'string' && turnId && !pricedNativeTurns.has(turnId)) {
+                const sharedTurnValue = run.guestRoute.estimateTurn(event);
+                if (sharedTurnValue) {
+                  pricedNativeTurns.add(turnId);
+                  outgoing = { ...event, data: { ...data, sharedTurnValue } };
+                }
+              }
+            } catch {
+              // Pricing is optional. A failed local lookup must still deliver the original terminal.
+            }
+          }
+          append(run, { t: 'event', event: outgoing });
         }
         emitState(run);
       }
@@ -2927,6 +2985,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     mode: 'close' | 'detach',
   ): Promise<void> {
     if (run.stateTimer) clearInterval(run.stateTimer);
+    run.unsubscribeCapabilities?.();
+    run.unsubscribeCapabilities = undefined;
     for (const pending of run.pending.values()) pending.reject(new Error('[REMOTE_AGENT_EXPIRED] task has ended'));
     run.pending.clear();
     let stopped = false;
@@ -3288,43 +3348,46 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const run = runs.get(key(controller, runId));
       return run && delegatedRunAllowed(run) && run.log.isValidCursor(cursor) ? [{ run, cursor }] : [];
     });
-    touch(true);
-    const initial = live();
+    const phase = <T>(read: () => T): T => deps.withPollAuthorizationSnapshot
+      ? deps.withPollAuthorizationSnapshot(read) : read();
+    const initial = phase(() => { touch(true); return live(); });
     const anyReady = initial.length < wanted.length || initial.some(({ run, cursor }) => run.log.isReady(cursor));
     if (!anyReady && waitMs > 0) await waitForAny(initial.map(({ run }) => run.log), waitMs, signal);
-    touch(false);
-    const out: RemoteAgentPollResult = { runs: [] };
-    let budget = Math.min(REMOTE_AGENT_POLL_MAX_BYTES, maxBytes);
-    const start = wanted.length ? pollRotation++ % wanted.length : 0;
-    for (let index = 0; index < wanted.length; index += 1) {
-      const { runId, cursor } = wanted[(start + index) % wanted.length];
-      const run = runs.get(key(controller, runId));
-      if (run && !delegatedRunAllowed(run)) {
-        // A sibling task may keep this guest peer authorized after this task's
-        // grant expires. Do not disguise that denial as a missing/restarted run,
-        // and never read the now-unauthorized task's buffered content.
-        void finishRun(run, 'access-revoked', 'navigation');
-        const data = Buffer.from(JSON.stringify({ t: 'closed', reason: 'access-revoked' }) + '\n');
-        out.runs.push({ runId, cursor: cursor + data.length, data: data.toString('base64'), done: true });
-        continue;
+    return phase(() => {
+      touch(false);
+      const out: RemoteAgentPollResult = { runs: [] };
+      let budget = Math.min(REMOTE_AGENT_POLL_MAX_BYTES, maxBytes);
+      const start = wanted.length ? pollRotation++ % wanted.length : 0;
+      for (let index = 0; index < wanted.length; index += 1) {
+        const { runId, cursor } = wanted[(start + index) % wanted.length];
+        const run = runs.get(key(controller, runId));
+        if (run && !delegatedRunAllowed(run)) {
+          // A sibling task may keep this guest peer authorized after this task's
+          // grant expires. Do not disguise that denial as a missing/restarted run,
+          // and never read the now-unauthorized task's buffered content.
+          void finishRun(run, 'access-revoked', 'navigation');
+          const data = Buffer.from(JSON.stringify({ t: 'closed', reason: 'access-revoked' }) + '\n');
+          out.runs.push({ runId, cursor: cursor + data.length, data: data.toString('base64'), done: true });
+          continue;
+        }
+        // 不存在或游标超出已写范围(对端状态与本机不一致)：控制端按任务丢失处理。
+        if (!run || !run.log.isValidCursor(cursor)) {
+          out.runs.push({ runId, cursor, missing: true });
+          continue;
+        }
+        const result = run.log.readNow(cursor, Math.min(REMOTE_AGENT_READ_MAX_BYTES, budget));
+        if (!result.data?.length && !result.done) continue;
+        budget -= result.data?.length ?? 0;
+        out.runs.push({
+          runId,
+          ...(result.from !== cursor ? { from: result.from } : {}),
+          cursor: result.cursor,
+          ...(result.data?.length ? { data: result.data.toString('base64') } : {}),
+          ...(result.done ? { done: true as const } : {}),
+        });
       }
-      // 不存在或游标超出已写范围(对端状态与本机不一致)：控制端按任务丢失处理。
-      if (!run || !run.log.isValidCursor(cursor)) {
-        out.runs.push({ runId, cursor, missing: true });
-        continue;
-      }
-      const result = run.log.readNow(cursor, Math.min(REMOTE_AGENT_READ_MAX_BYTES, budget));
-      if (!result.data?.length && !result.done) continue;
-      budget -= result.data?.length ?? 0;
-      out.runs.push({
-        runId,
-        ...(result.from !== cursor ? { from: result.from } : {}),
-        cursor: result.cursor,
-        ...(result.data?.length ? { data: result.data.toString('base64') } : {}),
-        ...(result.done ? { done: true as const } : {}),
-      });
-    }
-    return out;
+      return out;
+    });
   }
 
   /**
@@ -3945,7 +4008,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           // 能按受邀者隔离运行(供应商级授权与出站边界都已接上)，才接受组所在电脑中转过来的受邀者任务。
           ...(deps.providerAccess && deps.bindGuestProviderRoute ? { guestRelay: true } : {}),
           ...(deps.directGuestExecution && deps.providerAccess && deps.bindGuestProviderRoute
-            ? { directGuestExecution: true } : {}),
+            ? { directGuestExecution: true, linkedShareExecutor: true as const } : {}),
           ...(deps.directGuestExecution?.admitStandby ? { directGuestStandby: true as const } : {}),
           ...(!guest && deps.groupContinuity?.() ? { groupContinuity: true as const } : {}),
           ...(deps.providerAccess && deps.bindGuestProviderRoute ? { relayModelAccess: true } : {}),
@@ -4266,6 +4329,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           ...(!pluginEngine && trust === 'guest' && deps.groupRelay && providerId ? { groupProviderId: providerId } : {}),
           id: request.runId,
           sessionId: payload.sessionId,
+          ...(payload.options.resumeSessionId ? { resumeSessionId: payload.options.resumeSessionId } : {}),
           authorizedModel: payload.options.model,
           acceptsImageDeliveryReceipts: payload.acceptsImageDeliveryReceipts === true,
           acceptsNativeHistoryBackup: payload.acceptsNativeHistoryBackup === true && trust === 'owner'
@@ -4505,6 +4569,24 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     activeControllers(): string[] {
       return [...runs.values()].filter((run) => run.closedAt === undefined && !run.closing).map((run) => run.controller);
     },
+    /** 当前活跃任务占用的受邀者目录名与原生会话 id，供本机 guest-homes 按天清理避开正在使用的记录。 */
+    activeGuestScopes(): { guestDirs: Set<string>; nativeIds: Set<string> } {
+      const guestDirs = new Set<string>();
+      const nativeIds = new Set<string>();
+      for (const run of runs.values()) {
+        if (run.closedAt !== undefined && !startingRuns.has(run)) continue;
+        guestDirs.add(controllerDir(guestScopeOf(run.controller, run.relayKey)));
+        if (typeof run.resumeSessionId === 'string' && run.resumeSessionId) nativeIds.add(run.resumeSessionId);
+        if (typeof run.handle?.id === 'string' && run.handle.id) nativeIds.add(run.handle.id);
+        if (typeof run.handle?.requestSessionId === 'string' && run.handle.requestSessionId) {
+          nativeIds.add(run.handle.requestSessionId);
+        }
+        if (typeof run.sessionId === 'string' && run.sessionId) nativeIds.add(run.sessionId);
+        if (typeof run.hostSessionId === 'string' && run.hostSessionId) nativeIds.add(run.hostSessionId);
+      }
+      return { guestDirs, nativeIds };
+    },
+    withGuestHomeLock,
     /**
      * 正在运行一轮的任务的控制端(每个任务一项)：受邀者读分享目录时据此告诉它自己在本机跑着几个(供应商组的
      * 「N 个任务运行中」)。本机 Agent 的任务现问会话；转给组内电脑的按那台报来的状态。

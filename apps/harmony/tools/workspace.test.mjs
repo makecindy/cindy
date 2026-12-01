@@ -72,7 +72,13 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
   const groupId = '30000000-0000-4000-8000-000000000003';
   const hiddenId = '40000000-0000-4000-8000-000000000004';
   const self = '50000000-0000-4000-8000-000000000005';
-  const groupRoom = { id: groupId, name: 'Writer', kind: 'group', state: 'joined', created_at: '2026-01-01T00:00:00Z', head: '52' };
+  const groupRoom = { id: groupId, name: 'Writer', kind: 'group', state: 'joined', created_at: '2026-01-01T00:00:00Z', head: '53' };
+  const groupPost = { seq: '51', content: [{type:'text',text:'Latest group post'}], createdAt: '2026-02-01T00:00:00Z' };
+  const topicReply = { seq: '53', threadRootId: 'topic', content: [{type:'text',text:'Reply inside a topic'}], createdAt: '2026-02-02T00:00:00Z' };
+  let groupMessages = [topicReply, { seq: '52', deleted: true }, groupPost];
+  let mainPageUnavailable = false;
+  let mainPageReads = 0;
+  let readerName = 'Reader';
   let joined = true, snapshotUnavailable = false;
   const unrelatedRooms = Array.from({length: 100}, (_, i) => ({ id: '60000000-0000-4000-8000-' + String(i).padStart(12, '0'), kind: 'direct', state: 'joined' }));
   const ref = { collectionId: 'teammates', kind: 'bot', id: 'writer' };
@@ -110,8 +116,13 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
       if (url.endsWith('/' + groupId + '/snapshot')) return { room: { ...groupRoom, topic: 'Topic', description: 'About the group' }, members: [
         { id: actor, kind: 'bot', name: 'Mimi', state: 'joined', groupAvatar: publicPhoto + '?group', avatar: '🐱' },
         { id: self, kind: 'human', name: 'Me', state: 'joined', role: 'owner', avatar: '🌱' },
-        ...unrelatedRooms.slice(0, 4).map(({ id }, i) => ({ id, kind: 'human', name: 'Reader', state: 'joined', avatar: i === 3 ? publicPhoto + '?sixth' : null })),
-        { id: hiddenId, kind: 'human', name: 'Former member', state: 'left' }], messages: [{ seq: '52', deleted: true }, { seq: '51', content: [{type:'text',text:'Latest group post'}], createdAt: '2026-02-01T00:00:00Z' }] };
+        ...unrelatedRooms.slice(0, 4).map(({ id }, i) => ({ id, kind: 'human', name: i === 0 ? readerName : 'Reader', state: 'joined', avatar: i === 3 ? publicPhoto + '?sixth' : null })),
+        { id: hiddenId, kind: 'human', name: 'Former member', state: 'left' }], messages: groupMessages };
+      if (url.endsWith('/' + groupId + '/messages?limit=20')) {
+        mainPageReads++;
+        if (mainPageUnavailable) throw new Error('transient group history read failure');
+        return [groupPost];
+      }
       if (url.includes('/' + groupId + '/messages?')) {
         assert.equal(body, undefined);
         if (url.endsWith('&before=2')) return [{ id: 'm1', seq: '1', authorId: actor, author: { name: 'Mimi' }, content: [{ type: 'text', text: 'first' }] }];
@@ -332,6 +343,33 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
   const localGroup = state.companions.find(row => row.id === 'legacy');
   // Integration: the home row used to discard both the portrait members and the last message.
   assert.equal(group.preview, 'Latest group post');
+  assert.equal(group.updated, Date.parse(groupPost.createdAt));
+  assert.equal(mainPageReads, 0);
+  // A topic-only snapshot must keep the public post and its timestamp without fetching a page on each update.
+  groupMessages = [topicReply];
+  groupRoom.head = '54';
+  mainPageUnavailable = true;
+  readerName = 'Renamed reader';
+  await app.refreshCompanions();
+  const partialGroup = state.companions.find(row => row.id === groupId);
+  assert.equal(partialGroup.faces[2].title, readerName);
+  assert.deepEqual(partialGroup.faces[0], group.faces[0]);
+  assert.equal(partialGroup.preview, group.preview);
+  assert.equal(mainPageReads, 1);
+  mainPageUnavailable = false;
+  readerName = 'Reader';
+  for (const head of ['54', '55']) {
+    groupRoom.head = head;
+    await app.refreshCompanions();
+    const refreshed = state.companions.find(row => row.id === groupId);
+    assert.deepEqual([refreshed.preview, refreshed.updated], [group.preview, group.updated]);
+    assert.equal(mainPageReads, 2);
+  }
+  groupRoom.head = '56';
+  groupMessages = [{ ...groupPost, seq: '56', content: [{type:'text',text:'New main post'}] }];
+  await app.refreshCompanions();
+  assert.equal(state.companions.find(row => row.id === groupId).preview, 'New main post');
+  assert.equal(mainPageReads, 2);
   assert.deepEqual(group.faces.slice(0, 2).map(face => face.cloudImage || face.avatar), [publicPhoto + '?group', '🌱']);
   assert.equal(await app.companionAvatar(group.faces[0], () => true), 'data:image/png;base64,' + png.toString('base64'));
   assert.equal(localGroup.faces[0].avatarImage, blobAvatar);
@@ -2079,6 +2117,26 @@ test('share usage reads between a task menu and its detail page without reusing 
   ws.show({ task: 'second' });
   assert.notEqual((await ws.taskActions().usage()).cost, menu.cost);
   assert.deepEqual(estimates, ['first','first','second']);
+
+  // The Host's opaque model ID needs the visible name to select its own plugin quota group.
+  const plugin = { id: 'plugin-task', agentKind: 'acp', providerId: 'acp-plugin:demo:engine', model: 'opaque-slot' };
+  ws.show({ task: plugin.id, agent: plugin.agentKind, provider: plugin.providerId, model: plugin.model });
+  ws.invoke = async (channel, args) => {
+    if (channel === 'local-db:sessions:get') return plugin;
+    if (channel === 'maker:get-context-usage' || channel === 'local-db:messages:estimatedSessionValue') return null;
+    assert.equal(channel, 'maker:get-plugin-engine-usage');
+    assert.deepEqual(args, ['demo:engine', { sessionId: plugin.id }]);
+    return { windows: [
+      { label: 'Claude Models · 5h', remainingPercent: 5 },
+      { label: 'Gemini Models · weekly', remainingPercent: 95 },
+      { label: 'Gemini Models · 5h', remainingPercent: 80 },
+    ] };
+  };
+  assert.deepEqual((await ws.taskActions().usage()).limits.map(row => row.value), ['5%']);
+  ws.modelOptionsAgent = plugin.agentKind;
+  ws.modelOptions = [{ model: plugin.model, provider: plugin.providerId, title: 'Gemini 4 Neon' }];
+  ws.show({ model: plugin.model });
+  assert.deepEqual((await ws.taskActions().usage()).limits.map(row => row.value), ['80%', '95%']);
 });
 
 // Tier 2. Android keeps child logs behind their own header. A real Host may supply the
@@ -2375,7 +2433,7 @@ test('home actions use the advertised owner and acknowledge only visible group m
 
 // Tier 1. Cross-device project names can collide and a pinned task must appear only once when
 // the same filtered directory switches into inbox mode. Android's model tests don't cover this adapter.
-test('compose home filters and keep the pinned task separate from buddy inbox activity', async t => {
+test('compose home filters and keep pinned tasks and teammate-owned work in their inbox sections', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
   const { homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#home-display');
@@ -2389,10 +2447,11 @@ test('compose home filters and keep the pinned task separate from buddy inbox ac
   assert.equal(matchesHomeDisplay({ ...task, host: 'b' }, options, now), false);
   assert.equal(matchesHomeDisplay({ ...task, agentKind: 'pi' }, options, now), false);
   assert.equal(matchesHomeDisplay(task, options, now + 4 * 86_400_000), false);
-  const group = { key: 'group', badge: 'unread' };
-  const sections = inboxGroups([task, { ...task, id: 'two', pinnedAt: '', running: true }], now, [group, { key: 'quiet', badge: 'idle' }]);
+  const teammateTask = { ...task, pinnedAt: '', teammate: true };
+  const sections = inboxGroups([task, { ...teammateTask, id: 'running', running: true },
+    { ...teammateTask, id: 'waiting', interrupted: true }, { ...teammateTask, id: 'idle' }], now);
   assert.deepEqual(sections.map(s => [s.key,s.total]), [['pinned',1],['inbox-inbox',1],['inbox-working',1],['inbox-snoozed',0],['inbox-archived',0]]);
-  assert.deepEqual(sections[1].buddies,[group]);
+  assert.deepEqual(sections.flatMap(section => section.rows.map(row => row.id)), ['one', 'waiting', 'running']);
 });
 
 // Tier 1. Scope the on-demand settings read and cached fallback to the account and computer.

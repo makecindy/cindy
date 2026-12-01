@@ -123,7 +123,9 @@ export async function commitContextRecoveryWithPorts(ports: CommitContextRecover
           ? 'codex'
           : sessionKindRow?.agentKind === 'pi'
             ? 'pi'
-            : 'cc';
+            : sessionKindRow?.agentKind === 'acp'
+              ? 'acp'
+              : 'cc';
       ports.broadcastSessionPatched(
         sessionId,
         {
@@ -186,7 +188,7 @@ export interface ReplayContextRecoveryPorts {
   log: Pick<ReturnType<typeof import('../logger.js').createLogger>, 'info' | 'warn'>;
   readSessionWritableDirsFromDb: typeof import('../maker-host/session-storage.js').readSessionWritableDirsFromDb;
   restoreAutoReviewUserIntent: typeof import('./autoReviewUserIntent.js').restoreAutoReviewUserIntent;
-  readAutoReviewHistory: (sessionId: string) => ReturnType<typeof import('../localDb/ipc/messages.js').listMessagesForAgentHandoff>;
+  readAutoReviewHistory: (sessionId: string) => Promise<import('./autoReviewUserIntent.js').AutoReviewHistory>;
   readContextRecoverySession: (sessionId: string) => ReturnType<typeof readContextRecoverySessionWithPorts>;
   canContinueContextRecovery: typeof import('./contextOverflowRollover.js').canContinueContextRecovery;
   isHeadlessGhostSetupTurn: (sessionId: string) => boolean;
@@ -209,17 +211,19 @@ export async function replayContextRecoveryWithPorts(ports: ReplayContextRecover
         .from(ports.sessions)
         .where(ports.eq(ports.sessions.id, sessionId))
         .limit(1);
-      // Plugin engines manage their own context; Cindy does not replay into a new native session.
-      if (!row?.workingDir || row.agentKind === 'acp') return { accepted: false };
+      if (!row?.workingDir) return { accepted: false };
       if (recovery?.signal?.aborted) return { accepted: false };
+      // A plugin engine task replays into a fresh session on its own engine (the recovery above
+      // retired the overflowing one); dbToMakerAgentKind would read it as Claude Code.
+      const pluginEngine = row.agentKind === 'acp';
       const createOpts = ports.buildCreateOptsWithStderr({
         id: sessionId,
-        agentKind: ports.dbToMakerAgentKind(row.agentKind),
+        agentKind: pluginEngine ? 'acp' : ports.dbToMakerAgentKind(row.agentKind),
         workingDir: row.workingDir,
         model: row.model ?? undefined,
         providerId: row.providerId,
         effort: (row.effort ?? undefined) as CreateOpts['effort'],
-        fastMode: (row.fastMode ?? false),
+        fastMode: pluginEngine ? false : (row.fastMode ?? false),
         permissionMode: (row.permissionMode ?? 'ask') as CreateOpts['permissionMode'],
         planMode: !!row.planModeEnabled,
         title: row.title ?? undefined,
@@ -280,6 +284,7 @@ export interface RecoveryCallbackPorts {
   getCoordinator(): {
     clearError(sessionId: string): void;
     hasPendingQueuedWork(sessionId: string): boolean;
+    hasInFlightPreSendAutoResume?(sessionId: string): boolean;
     getInputAbortSignal(sessionId: string): AbortSignal;
     skippedOversizedInputClientId?(sessionId: string, claim: ClaimedOversizedInput): string | undefined;
   } | null;
@@ -292,7 +297,12 @@ export function contextRecoveryRebuilt(
 ): void {
   // overflow 终态已先走 coordinator onTurnEvent('error')，会留下 active-turn
   // recovery 和错误横幅。重放绕开 coordinator，随后的 done 会被 recovery 吃掉。
-  ports.getCoordinator()?.clearError(sessionId);
+  // 发送前重建若由在途 auto-resume 触发（例如订阅账号切换的 native-session-recovery），
+  // 不能调用 clearError，否则会清除该续跑自身的 pendingAutoResumeRecoveries 与 attemptToken。
+  const coordinator = ports.getCoordinator();
+  if (!coordinator?.hasInFlightPreSendAutoResume?.(sessionId)) {
+    coordinator?.clearError(sessionId);
+  }
   // 新原生上下文没看过任何环境说明:下一轮整体重发(重放路径不经 send 事务)。
   ports.resetWireNotes(sessionId);
 }

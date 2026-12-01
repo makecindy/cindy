@@ -75,13 +75,13 @@ await build({
       export { isSharedTaskPeer } from './packages/device-link/src/sharedTaskPeer.ts';
       export { hasBotGroupCollection, botGroupMemberLinks, botGroupResourceRef, botGroupChatDataFromResource, BOT_GROUP_CLIENT_PRIMITIVES } from './apps/mobile/src/session/botGroupRemote.ts';
       export { createConversationListState } from './packages/maker-shared/src/chatConversationList.ts';
-      export { latestBotGroupMessage, botGroupActivityAt, chatGroupMemberName } from './packages/maker-shared/src/botGroupPresentation.ts';
+      export { botGroupListMessage, botGroupListTaskTitle, botGroupActivityAt, chatGroupMemberName } from './packages/maker-shared/src/botGroupPresentation.ts';
       export { botGroupMessageSummaryText, readBotGroupTaskCard, readBotGroupThreadShareCard } from './packages/maker-shared/src/botGroupChat.ts';
       export { HomeDeviceSyncLimiter } from './apps/mobile/src/session/homeDeviceSync.ts';
       export { resolveMobileSessionRightStatus } from './apps/mobile/src/session/sessionRightStatus.ts';
       export { mobileSessionBulkPatch } from './packages/maker-shared/src/sessionSelection.ts';
       export { resolveTeammateStatus } from './packages/maker-shared/src/teammateStatus.ts';
-      export { taskInboxSection, taskSnoozeUntil, teammateInboxSection, isTeammateOwnInboxTask, liveTaskPriorityRank } from './packages/maker-shared/src/liveTaskPriority.ts';
+      export { taskInboxSection, taskSnoozeUntil, isTeammateOwnInboxTask, liveTaskPriorityRank } from './packages/maker-shared/src/liveTaskPriority.ts';
       export { remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, buildSessionScheduleIndex } from './packages/maker-shared/src/sessionList.ts';
       export { normalizeScheduleList, normalizeScheduleRuns } from './packages/maker-shared/src/scheduleModel.ts';
       export { historyAfter } from './packages/maker-shared/src/historyAfter.ts';

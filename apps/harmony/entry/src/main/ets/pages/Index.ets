@@ -46,9 +46,8 @@ class AfterEditorLayout extends FrameCallback {
 
 interface DirectoryEntry {
   key: string;
-  kind: 'device' | 'heading' | 'buddy' | 'task' | 'moreGroup' | 'empty' | 'more';
+  kind: 'device' | 'heading' | 'task' | 'moreGroup' | 'empty' | 'more';
   group?: HomeGroup;
-  buddy?: Companion;
   task?: Item;
   attention?: string;
 }
@@ -1406,7 +1405,7 @@ struct Index {
 
   private groups(page: string): HomeGroup[] {
     const rows = this.homeRows(page);
-    if (page === 'home' && this.listOptions().inbox) return inboxGroups(rows, Date.now(), this.showsBuddies() ? this.matchingCompanions() : []);
+    if (page === 'home' && this.listOptions().inbox) return inboxGroups(rows, Date.now());
     const groups = groupHomeRows(rows, this.groupProjects, page !== 'home', page === 'home' && this.listIsFiltered(),
       !this.groupDevices || this.scope || this.query.trim() ? [] : this.view.devices.map((device: Item) => device.id), this.collapsed);
     return this.listOptions().projectOrder === 'custom' ? orderHomeGroups(groups, this.listOptions().manual) : groups;
@@ -1429,9 +1428,6 @@ struct Index {
         const attention = this.collapsed.includes(group.key) ? this.groupAttention(group) : '';
         entries.push({ key: group.key, kind: 'heading', group, attention });
         if (this.collapsed.includes(group.key) && !this.listIsFiltered()) continue;
-      }
-      for (const buddy of group.buddies || []) {
-        entries.push({ key: 'inbox-buddy-' + buddy.key, kind: 'buddy', buddy });
       }
       for (const task of group.rows) {
         entries.push({ key: this.homeTaskKey(task), kind: 'task', task });
@@ -2338,7 +2334,7 @@ struct Index {
     }
     Stack({ alignContent: Alignment.BottomEnd }) {
       List({ space: 0, scroller: page === 'project' ? this.projectScroller : page === 'share' ? this.shareScroller : this.homeScroller }) {
-        if (page === 'home' && !this.listOptions().inbox && this.showsBuddies()) {
+        if (page === 'home' && this.showsBuddies()) {
           this.companionSection()
         }
         ForEach(this.directoryEntries(page), (entry: DirectoryEntry) => {
@@ -2356,8 +2352,6 @@ struct Index {
             }
           } else if (entry.kind === 'heading') {
             ListItem() { this.projectHeading({ group: entry.group!, attention: entry.attention || '' }) }
-          } else if (entry.kind === 'buddy') {
-            this.buddyListItem(entry.buddy!)
           } else if (entry.kind === 'task') {
             this.taskListItem({ item: this.currentTask(entry) })
           } else if (entry.kind === 'moreGroup') {
@@ -2388,7 +2382,6 @@ struct Index {
             ListItem() { PillAction({ label: $r('app.string.more_tasks'), available: !this.busy, onTap: () => this.run(() => this.workspace.more()) }) }
           }
         }, (entry: DirectoryEntry) => {
-          if (entry.buddy) return JSON.stringify([entry.key, companionPortraitKey(entry.buddy), entry.buddy.preview, entry.buddy.recentCall, entry.buddy.badge, entry.buddy.updated, entry.buddy.unread, entry.buddy.mentioned, entry.buddy.external]);
           if (entry.kind === 'heading') return JSON.stringify([entry.key, entry.group!.total, entry.attention, entry.group!.head.projectSettings, entry.group!.head.projectName, entry.group!.head.projectIcon, entry.group!.head.id]);
           if (entry.kind === 'moreGroup') return JSON.stringify([entry.key, entry.group!.total]);
           return entry.kind === 'task' ? entry.key + (this.listOptions().fields.includes('pr') ? ':pr' : '') : entry.key;

@@ -28,6 +28,7 @@ import {
   classifyDeviceSendSuccess,
   createResponsivenessTracker,
   isDeviceResponsivenessProbeEligible,
+  isProviderShareHostProbeEligible,
 } from '../responsivenessTracker';
 
 const DEV = 'device-under-test';
@@ -272,6 +273,8 @@ describe('responsivenessTracker', () => {
       'maker:get-capabilities',
       'maker:provider:list',
       'maker:git-safety:get',
+      'maker:list-agent-skills',
+      'maker:scan-at-resources',
     ];
     const timeoutBatch = async (): Promise<void> => {
       const results = await Promise.allSettled(
@@ -520,6 +523,77 @@ describe('responsivenessTracker', () => {
     h.tracker.resetAll();
     expect(h.tracker.getUnresponsiveDeviceIds()).toEqual([]);
     expect(h.onUnresponsiveChanged).toHaveBeenLastCalledWith(DEV, false, false);
+  });
+
+  // Unit regression (2026-11-30): delegated executors share the ps:h:<shareId>:<deviceId> prefix with the
+  // share owner O, but have no standalone lease. Probing an unleased executor caused 30-minute link-open storms.
+  it.each([
+    { label: 'active share owner O', peer: providerShareHostPeer('s1', 'owner-o'), share: { status: 'active', hostDeviceId: 'owner-o' }, activeDirect: false, expected: true },
+    { label: 'paused share owner O', peer: providerShareHostPeer('s1', 'owner-o'), share: { status: 'paused', hostDeviceId: 'owner-o' }, activeDirect: true, expected: false },
+    { label: 'removed share owner O', peer: providerShareHostPeer('s1', 'owner-o'), share: null, activeDirect: true, expected: false },
+    { label: 'delegated executor M without active direct task', peer: providerShareHostPeer('s1', 'exec-m'), share: { status: 'active', hostDeviceId: 'owner-o' }, activeDirect: false, expected: false },
+    { label: 'delegated executor M with active direct task', peer: providerShareHostPeer('s1', 'exec-m'), share: { status: 'active', hostDeviceId: 'owner-o' }, activeDirect: true, expected: true },
+    { label: 'ordinary peer', peer: 'ordinary-device', share: { status: 'active', hostDeviceId: 'ordinary-device' }, activeDirect: true, expected: false },
+  ])('isProviderShareHostProbeEligible gates $label -> $expected', ({ peer, share, activeDirect, expected }) => {
+    expect(isProviderShareHostProbeEligible(peer, {
+      findActiveShare: () => share,
+      hasActiveDirectTarget: () => activeDirect,
+    })).toBe(expected);
+  });
+
+  // Unit regression (2026-11-30): idle delegated executors skip background probeTick,
+  // so an explicit new-task link open must be able to complete one single-flight,
+  // backoff-bounded probeDevice() before guardInvoke runs.
+  it('probeDevice recovers a circuit-open delegated executor on demand while honoring single-flight and backoff', async () => {
+    const target = providerShareHostPeer('s1', 'exec-m');
+    let activeDirect = false;
+    let resolveProbe!: () => void;
+    let rejectProbe!: (err: Error) => void;
+    const probeInvoke = vi.fn(
+      () => new Promise<unknown>((resolve, reject) => {
+        resolveProbe = () => resolve({ ok: true });
+        rejectProbe = reject;
+      }),
+    );
+    const h = harness({
+      probeInvoke,
+      isProbeEligible: () => isProviderShareHostProbeEligible(target, {
+        findActiveShare: () => ({ status: 'active', hostDeviceId: 'owner-o' }),
+        hasActiveDirectTarget: () => activeDirect,
+      }),
+    });
+    await openBreaker(h, target);
+    h.advance(BREAKER_PROBE_BACKOFF_BASE_MS);
+
+    // Idle executor is skipped by background probeTick.
+    h.tracker.probeTick();
+    expect(probeInvoke).not.toHaveBeenCalled();
+
+    // New task activates direct-target tracking; two concurrent on-demand probes share one flight.
+    activeDirect = true;
+    const p1 = h.tracker.probeDevice(target);
+    const p2 = h.tracker.probeDevice(target);
+    expect(probeInvoke).toHaveBeenCalledTimes(1);
+    rejectProbe(timeoutError());
+    await Promise.all([p1, p2]);
+    expect(h.tracker.isUnresponsive(target)).toBe(true);
+
+    // Inside doubled backoff cooldown (20s), another on-demand probe does nothing and guardInvoke stays rejected.
+    h.advance(BREAKER_PROBE_BACKOFF_BASE_MS);
+    await h.tracker.probeDevice(target);
+    expect(probeInvoke).toHaveBeenCalledTimes(1);
+    await expect(h.tracker.guardInvoke(target, REMOTE_AGENT_CHANNEL, async () => 'ok'))
+      .rejects.toMatchObject({ code: 'DEVICE_UNRESPONSIVE' });
+
+    // Once backoff elapses, on-demand probe completes and closes the circuit before guardInvoke.
+    h.advance(BREAKER_PROBE_BACKOFF_BASE_MS);
+    const recover = h.tracker.probeDevice(target);
+    expect(probeInvoke).toHaveBeenCalledTimes(2);
+    resolveProbe();
+    await recover;
+    expect(h.tracker.isUnresponsive(target)).toBe(false);
+    await expect(h.tracker.guardInvoke(target, REMOTE_AGENT_CHANNEL, async () => 'ok'))
+      .resolves.toBe('ok');
   });
 });
 

@@ -2,7 +2,7 @@
 // account. A compatibility row belongs to the authenticated computer that listed it.
 import { REMOTE_RESOURCE_PROTOCOL_VERSION, BOT_GROUP_CLIENT_PRIMITIVES, botGroupResourceRef, resolveRemoteText,
   hasBotGroupCollection, botGroupMemberLinks, botGroupChatDataFromResource, botGroupMessageSummaryText, readBotGroupTaskCard,
-  createConversationListState, latestBotGroupMessage, botGroupActivityAt, chatGroupMemberName } from './protocol.generated';
+  createConversationListState, botGroupListMessage, botGroupListTaskTitle, botGroupActivityAt, chatGroupMemberName } from './protocol.generated';
 
 import { messageTimestamp } from './taskModel';
 import { portraitFields } from './companionAvatar';
@@ -66,6 +66,11 @@ export function cloudMessageBody(message) {
       (message.author?.kind === 'bot' && readBotGroupTaskCard(block)?.title);
     return typeof value === 'string' && value.trim() ? [value] : [];
   }).join('\n').trim();
+}
+
+function lastGroupPost(messages) {
+  return botGroupListMessage(messages.filter(message => chatCursor(message?.seq) && Array.isArray(message.content)
+    && message.content.every(block => block && typeof block === 'object')));
 }
 
 // Keep only unread sequence numbers, grouped by thread. The content stays with the conversation.
@@ -139,7 +144,25 @@ export class ServerGroups {
               !Array.isArray(snapshot.messages)) throw new Error('群聊摘要无效');
             if (snapshot.room.archived || (snapshot.room.state && snapshot.room.state !== 'joined')) continue;
             const members = snapshot.members.filter(m => m?.state === 'joined' && typeof m.name === 'string');
-            const last = latestBotGroupMessage(snapshot.messages.filter(m => chatCursor(m?.seq)));
+            const snapshotPost = lastGroupPost(snapshot.messages);
+            const needsMainPage = !snapshotPost && snapshot.messages.length > 0;
+            let previewReady = true;
+            // Topic traffic can fill the whole snapshot. Reuse the main-page preview until a group post returns.
+            if (!needsMainPage || !previous?.previewFromMainPage) {
+              try {
+                const last = needsMainPage
+                  ? lastGroupPost(await api('/conversations/' + room.id + '/messages?limit=20'))
+                  : snapshotPost;
+                row.preview = last ? singleLinePreview(botGroupListTaskTitle(last) || cloudMessageBody(last)) : '';
+                row.updated = botGroupActivityAt({ createdAt: Date.parse(room.created_at), lastMessage: last ? { createdAt: Date.parse(last.createdAt) } : null });
+              } catch (error) {
+                if (lostRoom(error)) throw error;
+                // Keep the roster and let the next refresh retry even if the room head stays the same.
+                previewReady = false;
+                partial = true;
+              }
+            }
+            row.previewFromMainPage = needsMainPage && previewReady;
             const roster = members.filter(m => chatId(m.id)).map(m => ({
               key: JSON.stringify([row.key, m.id]), id: m.id, host: '', title: chatGroupMemberName(m, members), role: m.role,
               ...portraitFields(m.name, m.groupAvatar ?? m.avatar ?? m.defaultAvatarUrl),
@@ -154,9 +177,7 @@ export class ServerGroups {
             row.memberNames = new Map(roster.map(member => [member.id, member.title]));
             row.searchText = roster.map(member => member.title).join('\n');
             row.faces = roster.slice(0, 5);
-            row.preview = last ? singleLinePreview(cloudMessageBody(last)) : '';
-            row.updated = botGroupActivityAt({ createdAt: Date.parse(room.created_at), lastMessage: last ? { createdAt: Date.parse(last.createdAt) } : null });
-            row.head = room.head;
+            row.head = previewReady ? room.head : undefined;
             row.revision = room.revision;
           } catch (error) {
             if (lostRoom(error)) continue;

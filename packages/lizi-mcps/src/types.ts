@@ -3,6 +3,7 @@ import type {
   BrowserControlRuntime,
 } from '@cindy/browser-control-runtime';
 import type { AgentKind } from '@cindy/maker-core';
+import type { ScheduleUnsupportedReason } from '@cindy/maker-shared/schedule-errors';
 
 import type { Recipe, SiteGuide } from './browser/recipe-loader.js';
 
@@ -306,6 +307,9 @@ export interface SchedulerMcpDeps {
   /** Live per-call check (Bot main tasks may change automations only on their owner's own turn). */
   authorizeCall?: import('./tool-call-authority.js').ToolCallAuthorizer;
   getScheduler(): import('@cindy/maker-scheduler').Scheduler;
+  /** A Host without a desktop notifier opts out of the local create default. */
+  supportsScheduleDesktopNotification?: boolean;
+  describeUnsupportedReason?: (reason: ScheduleUnsupportedReason) => string;
   /** Host approval snapshot for the current schedule mutation, if one exists. */
   getApprovedScheduleGuard?: () => import('@cindy/maker-scheduler').ScheduleMutationGuard | undefined;
   /**
@@ -317,7 +321,7 @@ export interface SchedulerMcpDeps {
    * 前置检查脚本(preRunHook)统一安装服务(host 注入,desktop 实现为
    * scheduler-host/hook-script-generator.installHookScript):落盘路径规范、
    * 命令拼装、落盘后自测全部由 host 代码保证,agent 不允许绕开它手写脚本文件。
-   * 缺省 = host 未接 → schedule_set_pre_run_hook 工具不注册
+   * 只提供路径稳定化时可保存已有检查命令，不注册 schedule_set_pre_run_hook
    * (同 MemoryMcpDeps.searchSessions 模式)。
    */
   hookScript?: SchedulerHookScriptService;
@@ -329,11 +333,26 @@ export interface SchedulerMcpDeps {
     lastReceivedAt?: number;
     received: number;
     ignored: number;
+    dispatched?: number;
+    maxRuns?: number;
+    limitReachedAt?: number;
     connected?: boolean;
     problem?: string;
     quotaLimit?: number;
     quotaResetAt?: number;
+    /** 插件事件来源：每个选中插件的监听状态。 */
+    plugins?: Array<{ plugin: string; state: string; reportedAt?: number; lastEventAt?: number }>;
   } | null;
+  /**
+   * 本机已启用、声明了事件的插件及其事件与字段(host 注入)。缺省 = schedule_list_event_sources
+   * 不注册。只返回声明与监听状态，不含事件内容。
+   */
+  pluginEventSources?: () => Promise<Array<{
+    plugin: string;
+    name: string;
+    state: string;
+    events: Array<{ type: string; name: string; fields: string[] }>;
+  }>>;
   /** 这台电脑的 Webhook 接收方;signed-out / unavailable 时拒绝开启触发条件。缺省 = 不检查。 */
   webhookReceiver?: () => 'cloud' | 'local' | 'signed-out' | 'unavailable';
   /** 同账号云端地址管理；只返回安全摘要，不暴露签名密钥。 */
@@ -365,7 +384,7 @@ export interface SchedulerHookScriptService {
    * 缺少原 cwd 或文件不存在时必须报错，避免改绑后以 fail-open 静默绕过 hook。
    */
   stabilizeCommand?(input: { command: string; workingDir?: string }): Promise<string>;
-  install(input: {
+  install?(input: {
     /** agent 写好的脚本内容(Node ESM);与 description 至少给一个,都给时 script 优先。 */
     script?: string;
     /** 自然语言需求,由 host 侧 utility model 生成脚本(与 UI「AI 生成」同通道)。 */
@@ -644,8 +663,8 @@ export type ControlResult<T extends object = object, E extends string = never> =
  */
 export type ControlWorkerAgent = 'claude-code' | 'codex' | 'pi';
 /**
- * Orca Worker 的执行引擎：内置引擎，或 'acp' = 本机插件提供的执行引擎(docs/plans/acp-plugin-bridge.md)，
- * 配 provider_id = acp-plugin:<插件>:<引擎>。只用于创建 / 读取 Worker，普通任务仍只认内置引擎。
+ * 任务与 Orca Worker 的执行引擎：内置引擎，或 'acp' = 插件提供的执行引擎(docs/plans/acp-plugin-bridge.md)，
+ * 配 provider_id = acp-plugin:<插件>:<引擎>。用于普通任务(send_to_session)与协同 Worker。
  */
 export type ControlWorkerEngine = ControlWorkerAgent | 'acp';
 

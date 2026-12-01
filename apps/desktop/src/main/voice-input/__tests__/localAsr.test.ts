@@ -1,0 +1,230 @@
+/**
+ * Offline voice input: Cindy-managed model download and the on-device provider.
+ *
+ * 测试价值
+ * - 生产入口与可观察结果：LocalAsrModelStore.getState/ensureDownloaded（下载地址、就绪判定、
+ *   失败分类、清理范围）；LocalSherpaAsrProvider 的 partial/stable 事件文本；
+ *   planDecodeSegments/joinDecodedPieces 的切分与拼接结果。
+ * - 规则依据：模型由 Cindy 按内容哈希从区域 CDN 下载、不让用户自选（产品决定）；
+ *   VoiceInputController 把每个 partial/stable 当作完整转写，provider 必须发累计文本；
+ *   voice-models/ 下声纹模型的清理不能误删、离线模型的清理也不能删别人的文件。
+ * - 现有覆盖缺口：上一版是用户自选文件夹，预览只发最近 8 秒，切分固定 28 秒硬切。
+ * - 最小失败输入：被替换过的模型文件仍报 ready；预览只含尾部文字；超长录音 flush 丢字；
+ *   中文分段拼接插入空格；静音点之外切断。
+ * - tier：unit（临时目录 + 注入下载器/解码引擎，无网络、无真实模型）。
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AsrEvent } from '@cindy/voice-input-core';
+
+// Tiny assets with real hashes exercise the same layout and marker checks as production.
+vi.mock('../../../shared/voiceLocalAsr', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../shared/voiceLocalAsr')>();
+  const hash = (size: number) => createHash('sha256').update(Buffer.alloc(size)).digest('hex');
+  return {
+    ...actual,
+    VOICE_LOCAL_ASR_MODEL_ASSETS: [
+      { role: 'model', fileName: 'model.onnx', sha256: hash(8), bytes: 8, extension: 'onnx' },
+      { role: 'tokens', fileName: 'tokens.txt', sha256: hash(4), bytes: 4, extension: 'txt' },
+    ],
+    VOICE_LOCAL_ASR_MODEL_TOTAL_BYTES: 12,
+  };
+});
+
+const { LocalAsrModelStore } = await import('../local-asr/localAsrModelStore.js');
+const { LocalSherpaAsrProvider } = await import('../local-asr/LocalSherpaAsrProvider.js');
+const { joinDecodedPieces, planDecodeSegments } = await import('../local-asr/localAsrSegments.js');
+const { DownloadError } = await import('../../downloader');
+const { VOICE_LOCAL_ASR_MODEL_ASSETS, voiceLocalAsrModelLocalName } = await import('../../../shared/voiceLocalAsr');
+
+let dir = '';
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-offline-asr-'));
+});
+
+afterEach(() => {
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+type DownloadCall = { url: string; targetPath: string; expectedSize?: number; sha256?: string };
+
+function fakeDownload(calls: DownloadCall[], fail?: (call: DownloadCall) => Error | undefined) {
+  return vi.fn(async (options: DownloadCall) => {
+    calls.push(options);
+    const error = fail?.(options);
+    if (error) throw error;
+    fs.writeFileSync(options.targetPath, Buffer.alloc(options.expectedSize ?? 0));
+    return { path: options.targetPath, size: options.expectedSize ?? 0, sha256: options.sha256 ?? '', fromCache: false };
+  });
+}
+
+function createStore(download: ReturnType<typeof fakeDownload>, cdn = 'https://cdn.example.com/') {
+  return new LocalAsrModelStore({ dir: () => dir, cdnBaseUrl: () => cdn, download: download as never });
+}
+
+describe('LocalAsrModelStore', () => {
+  it('downloads every file by content hash from the region CDN and only then reports ready', async () => {
+    const calls: DownloadCall[] = [];
+    const store = createStore(fakeDownload(calls));
+    expect(store.getState().modelState).toBe('missing');
+    expect(store.getModelSpec()).toBeNull();
+
+    await store.ensureDownloaded();
+
+    expect(calls.map((call) => call.url)).toEqual(
+      VOICE_LOCAL_ASR_MODEL_ASSETS.map((asset) => `https://cdn.example.com/voice-models/${asset.sha256}.${asset.extension}`),
+    );
+    expect(calls.every((call) => call.sha256 && call.expectedSize)).toBe(true);
+    expect(store.getState().modelState).toBe('ready');
+    expect(store.getModelSpec()).toEqual({
+      model: path.join(dir, voiceLocalAsrModelLocalName(VOICE_LOCAL_ASR_MODEL_ASSETS[0])),
+      tokens: path.join(dir, voiceLocalAsrModelLocalName(VOICE_LOCAL_ASR_MODEL_ASSETS[1])),
+    });
+  });
+
+  it('stops trusting a model file that was replaced after it was verified', async () => {
+    const store = createStore(fakeDownload([]));
+    await store.ensureDownloaded();
+    const modelFile = path.join(dir, voiceLocalAsrModelLocalName(VOICE_LOCAL_ASR_MODEL_ASSETS[0]));
+    fs.rmSync(modelFile);
+    fs.writeFileSync(modelFile, Buffer.alloc(8, 1));
+
+    expect(store.getState().modelState).toBe('missing');
+    expect(store.getModelSpec()).toBeNull();
+  });
+
+  it.each([
+    ['a CDN that is not https', 'http://cdn.example.com', undefined, 'unavailable'],
+    ['a checksum mismatch', 'https://cdn.example.com', new DownloadError('CHECKSUM', 'bad hash'), 'checksum'],
+    ['a missing CDN object', 'https://cdn.example.com', new DownloadError('HTTP_4XX', 'not found'), 'unavailable'],
+  ] as const)('reports %s as a classified failure', async (_name, cdn, error, expected) => {
+    const store = createStore(fakeDownload([], () => error), cdn);
+    await expect(store.ensureDownloaded()).rejects.toThrow();
+    expect(store.getState()).toMatchObject({ modelState: 'failed', downloadError: expected });
+  });
+
+  it('treats a cancelled download as missing, not failed', async () => {
+    const store = createStore(fakeDownload([], () => new DownloadError('ABORTED', 'cancelled')));
+    await expect(store.ensureDownloaded()).rejects.toThrow();
+    expect(store.getState().modelState).toBe('missing');
+    expect(store.getState().downloadError).toBeUndefined();
+  });
+
+  // PR #13807: filesystem failures need the disk remedy, not a network retry.
+  it.each(['mkdir', 'marker'] as const)('classifies %s filesystem failures as disk errors', async (phase) => {
+    const error = Object.assign(new Error('no space left'), { code: 'ENOSPC' });
+    const realWrite = fs.writeFileSync;
+    const mkdir = vi.spyOn(fs, 'mkdirSync');
+    const write = vi.spyOn(fs, 'writeFileSync');
+    if (phase === 'mkdir') mkdir.mockImplementationOnce(() => { throw error; });
+    else write.mockImplementation(((file: fs.PathOrFileDescriptor, ...args: unknown[]) => {
+      if (String(file).endsWith('.verified.tmp')) throw error;
+      return (realWrite as (...values: unknown[]) => void)(file, ...args);
+    }) as typeof fs.writeFileSync);
+    try {
+      const store = createStore(fakeDownload([]));
+      await expect(store.ensureDownloaded()).rejects.toThrow('no space left');
+      expect(store.getState()).toMatchObject({ modelState: 'failed', downloadError: 'disk' });
+    } finally {
+      mkdir.mockRestore();
+      write.mockRestore();
+    }
+  });
+
+  it('removes older model versions but leaves files it does not own', async () => {
+    fs.writeFileSync(path.join(dir, '0123456789abcdef-old-model.onnx'), 'old');
+    fs.writeFileSync(path.join(dir, '0123456789abcdef-old-model.onnx.verified'), '{}');
+    fs.writeFileSync(path.join(dir, 'notes.txt'), 'keep');
+
+    await createStore(fakeDownload([])).ensureDownloaded();
+
+    expect(fs.readdirSync(dir).sort()).toEqual([
+      ...VOICE_LOCAL_ASR_MODEL_ASSETS.flatMap((asset) => {
+        const name = voiceLocalAsrModelLocalName(asset);
+        return [name, `${name}.verified`];
+      }),
+      'notes.txt',
+    ].sort());
+  });
+});
+
+describe('local ASR decode segments', () => {
+  it('cuts long recordings at the quietest moment before the 28-second limit', () => {
+    const sampleRate = 100;
+    const samples = new Float32Array(40 * sampleRate).fill(0.5);
+    // A pause at 22s–22.5s, inside the search window that ends at 28s.
+    samples.fill(0, 22 * sampleRate, 22.5 * sampleRate);
+    const segments = planDecodeSegments(samples.length, sampleRate, samples);
+    expect(segments).toHaveLength(2);
+    expect(segments[0].end).toBeGreaterThanOrEqual(22 * sampleRate);
+    expect(segments[0].end).toBeLessThanOrEqual(22.5 * sampleRate);
+    expect(segments[1]).toEqual({ start: segments[0].end, end: samples.length });
+  });
+
+  it.each([
+    [['今天开会。', '明天出发。'], '今天开会。明天出发。'],
+    [['Hello there', 'general Kenobi'], 'Hello there general Kenobi'],
+    [['用 Cindy', 'works'], '用 Cindy works'],
+    [['', '只有一段'], '只有一段'],
+  ])('joins %j without spaces around CJK text', (pieces, expected) => {
+    expect(joinDecodedPieces(pieces)).toBe(expected);
+  });
+});
+
+describe('LocalSherpaAsrProvider', () => {
+  const sampleRate = 100;
+  const seconds = (s: number) => new Int16Array(s * sampleRate).fill(1000).buffer;
+
+  it('keeps earlier speech in the preview once it is committed, and returns the full text', async () => {
+    vi.useFakeTimers();
+    try {
+      const transcribe = vi.fn(async (samples: Float32Array) => `[${Math.round(samples.length / sampleRate)}s]`);
+      const provider = new LocalSherpaAsrProvider({
+        engine: { warm: vi.fn(async () => undefined), transcribe },
+        sampleRate,
+        minPartialAudioMs: 0,
+        partialIntervalMs: 700,
+      });
+      const events: AsrEvent[] = [];
+      provider.onEvent((event) => events.push(event));
+      await provider.start();
+
+      provider.appendAudio(seconds(14));
+      await vi.advanceTimersByTimeAsync(700); // commits a piece cut after the 6-second mark
+      await vi.advanceTimersByTimeAsync(700); // previews the open remainder
+      const partial = events.filter((event) => event.type === 'partial').at(-1);
+      expect(partial && 'text' in partial ? partial.text : '').toMatch(/^\[\d+s\] \[\d+s\]$/);
+
+      provider.appendAudio(seconds(2));
+      await provider.flushAudio();
+      const stable = events.find((event) => event.type === 'stable');
+      const pieces = (stable && 'text' in stable ? stable.text : '').match(/\d+/g)?.map(Number) ?? [];
+      // Committed piece + remainder cover the whole 16-second recording.
+      expect(pieces.reduce((sum, value) => sum + value, 0)).toBe(16);
+      await provider.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still returns what was said when a recording passes the memory bound', async () => {
+    const provider = new LocalSherpaAsrProvider({
+      engine: { warm: vi.fn(async () => undefined), transcribe: vi.fn(async () => '前三十分钟') },
+      sampleRate: 1,
+      partialIntervalMs: 0,
+    });
+    const events: AsrEvent[] = [];
+    provider.onEvent((event) => events.push(event));
+    await provider.start();
+    provider.appendAudio(new Int16Array(30 * 60).buffer);
+    provider.appendAudio(new Int16Array(10).buffer);
+    await provider.flushAudio();
+
+    expect(events.some((event) => event.type === 'error')).toBe(false);
+    expect(events.find((event) => event.type === 'stable')).toMatchObject({ text: '前三十分钟' });
+  });
+});

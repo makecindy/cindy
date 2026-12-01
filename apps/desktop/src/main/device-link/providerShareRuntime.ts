@@ -1,5 +1,10 @@
 import { flushStandbyUsage, importStandbyUsage } from './providerShareAvailabilityUsage.js';
 import { publishShareAvailability, refreshStandbyGuests } from './providerShareAvailability.js';
+import {
+  resetAllStandbySyncBackoff,
+  resetStandbyPublishBackoff,
+  resetStandbyUsageBackoff,
+} from './providerShareAvailabilityBackoff.js';
 import { onProviderGroupChanged } from '../provider-group/store.js';
 import { onRemoteProviderAccessChanged } from '../maker-host/remote-provider-access-store.js';
 import { onDeviceLinkSettingChanged } from './settings-store.desktop.js';
@@ -10,7 +15,7 @@ import { isRemoteAgentLimitsPatch } from '../../shared/remoteAgentLimits.js';
 import { supportsSubscriptionFastPolicy, unifiedModelKeyId, type AgentKind } from '@cindy/model-providers';
 import { providerFastPolicy } from '../maker-host/provider-fast-policy-store.js';
 import { notifySubscriptionFastPolicyChanged } from '../maker-host/subscription-fast-policy.js';
-import { notifyProviderShareCatalogChanged } from './dispatch.desktop.js';
+import { invalidateSharedProviderCatalogCache, notifyProviderShareCatalogChanged } from './dispatch.desktop.js';
 import { DEVICE_LINK_PUSH } from '../../shared/deviceLinkIpc.js';
 import { readRemoteAgentLimitsState, saveRemoteAgentLimits } from '../remote-agent/host/limitsStore.js';
 import { remoteAgentLimitUsage, revalidateRemoteModelAccess } from './dispatch.desktop.js';
@@ -110,7 +115,7 @@ import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { tapWindowBroadcast } from './broadcast-tap.js';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { broadcast as broadcastLocal } from './index.js';
-import { providerShareApi, providerShareLinkFor, providerShareOwnerKey } from './providerShareApi.js';
+import { isAgentNetProviderShare, providerShareApi, providerShareLinkFor, providerShareOwnerKey } from './providerShareApi.js';
 import { configureProviderShareApprovalWindows } from './providerShareApprovalWindows.js';
 import {
   findReceivedShare,
@@ -129,7 +134,11 @@ import {
   startProviderShareGuest,
   stopProviderShareGuest,
   withdrawProviderShareRequest,
+  getConfirmedReceivedShareIds,
 } from './providerShareGuest.js';
+import { agentNetSharingRoute } from './agentNetSharing.js';
+import { handleProviderShareAgentNetLink, linkReceivedProviderShares, reconcileLinkedProviderShares,
+  revokeLinkedProviderShareGuests } from './agentNetLinkedShares.js';
 import {
   configureProviderShareGuestPrefs,
   invalidateProviderShareGuestPrefsCache,
@@ -251,6 +260,9 @@ function revoke(match: (controller: string) => boolean, purge: boolean): void {
   void revokeProviderShareControllers(match, purge).catch((error) => {
     log.warn('provider share revoke failed', { purge, error: error instanceof Error ? error.message : String(error) });
   });
+  // A paused or removed guest also loses the Agent-Net lease of a share it moved off Device Link.
+  try { revokeLinkedProviderShareGuests(match); }
+  catch (error) { log.warn('linked share revoke failed', { error: error instanceof Error ? error.message : String(error) }); }
 }
 
 /** O's durable deletion queue survives offline M and an O restart. Only an ACK removes a target. */
@@ -356,6 +368,7 @@ let availabilityPublishing = false;
 let availabilityPublishPending = false;
 let availabilityPublisherEpoch = 0;
 let availabilitySnapshot: string | undefined;
+let availabilityShareSnapshots = new Map<string, string>();
 function queueAvailabilityPublish(): void {
   if (!running) return;
   availabilityPublishPending = true;
@@ -366,8 +379,15 @@ function queueAvailabilityPublish(): void {
       while (running && availabilityPublishPending) {
         availabilityPublishPending = false;
         const epoch = availabilityPublisherEpoch;
+        const selfDeviceId = getDeviceId();
         const shares = getProviderShareHostSnapshot();
-        const standbyShares = shares.filter(share => !pluginEngineKeyFromProviderId(share.providerId));
+        // 原生 Agent-Net V2/V3 分享走直连备用机制，不在旧 device-link-server 存在记录；
+        // 旧 V1 分享（含改走 Agent-Net 链路的 linked shares）不进此路由表，继续同步。
+        const standbyShares = shares.filter(share =>
+          !pluginEngineKeyFromProviderId(share.providerId)
+          && !isAgentNetProviderShare(share.shareId)
+          && (!share.hostDeviceId || !selfDeviceId || share.hostDeviceId === selfDeviceId),
+        );
         for (const work of [refreshStandbyGuests, () => publishShareAvailability(standbyShares), flushStandbyUsage,
           ...standbyShares.map(share => () => importStandbyUsage(share.shareId))]) {
           if (!running || epoch !== availabilityPublisherEpoch) break;
@@ -380,6 +400,7 @@ function queueAvailabilityPublish(): void {
 }
 export function startProviderShareRuntime(broadcast: Broadcast, options: { invoke?: ShareInvoke } = {}): void {
   stopAvailabilityPublisher?.();
+  resetAllStandbySyncBackoff();
   const pluginCatalogSnapshots = new Map<string, string>();
   const syncSharedPluginCatalogs = (syncOptions?: { notify?: boolean }) => {
     const notifyChanged = syncOptions?.notify !== false;
@@ -403,10 +424,21 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
     }
   };
   syncSharedPluginCatalogs({ notify: false });
-  const stopGroup = onProviderGroupChanged(queueAvailabilityPublish);
-  const stopModels = remoteModelAccess.subscribe(queueAvailabilityPublish);
-  const stopAccess = onRemoteProviderAccessChanged(() => {
+  const queuePolicyChangePublish = () => {
+    resetStandbyPublishBackoff({ kind: 'bad_request' });
     queueAvailabilityPublish();
+  };
+  const stopGroup = onProviderGroupChanged(() => {
+    invalidateSharedProviderCatalogCache();
+    queuePolicyChangePublish();
+  });
+  const stopModels = remoteModelAccess.subscribe(() => {
+    invalidateSharedProviderCatalogCache();
+    queuePolicyChangePublish();
+  });
+  const stopAccess = onRemoteProviderAccessChanged(() => {
+    invalidateSharedProviderCatalogCache();
+    queuePolicyChangePublish();
     syncSharedPluginCatalogs();
   });
   const stopPluginRegistry = getPluginHarnessRegistry().onChange(() => syncSharedPluginCatalogs());
@@ -414,14 +446,16 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
   // The owner renamed or turned off a shared engine (or some of its models) in Settings → Model providers:
   // friends it is shared with read its list again. Plugin engine shares have no cloud standby to publish.
   const stopPluginSettings = onPluginEnginePrefsChanged(() => syncSharedPluginCatalogs());
-  const stopSettings = onDeviceLinkSettingChanged(key => { if (key === 'remoteControlEnabled') queueAvailabilityPublish(); });
+  const stopSettings = onDeviceLinkSettingChanged(key => { if (key === 'remoteControlEnabled') queuePolicyChangePublish(); });
   const timer = setInterval(queueAvailabilityPublish, 60_000);
   timer.unref?.();
   availabilitySnapshot = undefined;
+  availabilityShareSnapshots = new Map();
   availabilityPublisherEpoch += 1;
   stopAvailabilityPublisher = () => {
     availabilityPublisherEpoch += 1;
     availabilityPublishPending = false;
+    availabilityShareSnapshots = new Map();
     pluginCatalogSnapshots.clear();
     clearInterval(timer); stopGroup(); stopModels(); stopAccess(); stopPluginRegistry(); stopPluginModels(); stopPluginSettings(); stopSettings();
   };
@@ -481,11 +515,24 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
     changed() {
       // Polling also emits unchanged snapshots. Only permission/identity changes
       // need an immediate full pass; periodic refresh still checks executor health.
-      const snapshot = JSON.stringify(getProviderShareHostSnapshot().map(share => ({
-        shareId: share.shareId, hostDeviceId: share.hostDeviceId, providerId: share.providerId,
-        members: share.members.map(member => [member.memberId, member.joinedAt, member.status]),
-      })));
+      const currentShares = getProviderShareHostSnapshot();
+      const nextByShare = new Map<string, string>();
+      const snapshot = JSON.stringify(currentShares.map(share => {
+        const summary = {
+          shareId: share.shareId, hostDeviceId: share.hostDeviceId, providerId: share.providerId,
+          members: share.members.map(member => [member.memberId, member.joinedAt, member.status]),
+        };
+        if (share.shareId) nextByShare.set(share.shareId, JSON.stringify(summary));
+        return summary;
+      }));
       if (snapshot !== availabilitySnapshot) {
+        for (const [shareId, serialized] of nextByShare) {
+          if (availabilityShareSnapshots.get(shareId) !== serialized) {
+            resetStandbyPublishBackoff({ shareId });
+            resetStandbyUsageBackoff({ shareId });
+          }
+        }
+        availabilityShareSnapshots = nextByShare;
         availabilitySnapshot = snapshot;
         syncSharedPluginCatalogs({ notify: false });
         queueAvailabilityPublish();
@@ -532,6 +579,9 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
       }, true);
       // 转分享记录按账号存放，只会属于这台电脑上的分享：已不在快照里的成员与分享一并删掉。
       pruneReshares((record) => !owned.get(record.shareId)?.has(record.memberId));
+      // 已删除的分享不再登记在 Agent-Net 上（尽力而为，不影响上面的清理）。
+      try { reconcileLinkedProviderShares(owned); }
+      catch (error) { log.warn('linked share cleanup failed', { error: error instanceof Error ? error.message : String(error) }); }
     },
   }, { readWatchedShares: readInvoke ? (hostDeviceId) => readProviderManagementShares(readInvoke, hostDeviceId) : undefined });
   startProviderShareGuest({
@@ -544,6 +594,14 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
       emit(PROVIDER_SHARE_IPC.RECEIVED_CHANGED, received);
       // Pushed to every controlling computer; they re-read capabilities and rosters.
       if (changed) notifyControlledModelCatalogChanged(providerShareReceivedChangeSequence());
+      // Both computers on Agent-Net: move Device Link shares onto it, one background request per share.
+      // Best effort only: whatever happens here, the share list above has already been published.
+      try {
+        linkReceivedProviderShares({ received, confirmedShareIds: getConfirmedReceivedShareIds(), invoke: shareInvoke,
+          isAgentNetShare: (shareId) => { try { return !!agentNetSharingRoute('provider-share', shareId); } catch { return true; } } });
+      } catch (error) {
+        log.warn('moving received shares to Agent-Net failed', { error: error instanceof Error ? error.message : String(error) });
+      }
     },
     settled(state, preview) {
       emit(PROVIDER_SHARE_IPC.SETTLED, { state, preview });
@@ -562,6 +620,7 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
 export function stopProviderShareRuntime(): void {
   stopAvailabilityPublisher?.();
   stopAvailabilityPublisher = undefined;
+  invalidateSharedProviderCatalogCache();
   invalidateProviderShareGuestPrefsCache();
   running = false;
   directForgetEpoch += 1;
@@ -1566,8 +1625,10 @@ export function registerProviderShareIpc(): void {
     },
     insights,
     insightsCurrent: insights.isCurrent,
+    agentNetLink: handleProviderShareAgentNetLink,
     guestAccess: providerShareGuestAccess,
     catalogGuestAccess: ownedProviderShareGuestAccess,
+    revision: providerShareAccessRevision,
     ensureKnown: ensureProviderSharePeerKnown,
     hasShares: () => getProviderShareHostSnapshot().length > 0,
     denial: providerShareGuestDenial,

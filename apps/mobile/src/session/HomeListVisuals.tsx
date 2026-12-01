@@ -1,6 +1,6 @@
-import { useEffect, useRef, type ReactNode } from 'react';
-import { Animated, Easing, StyleSheet, View } from 'react-native';
-import { Archive, UsersRound, RadioTower, Pencil } from 'lucide-react-native';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Animated, Easing, Image, StyleSheet, View } from 'react-native';
+import { Archive, UsersRound, RadioTower, Pencil, Puzzle } from 'lucide-react-native';
 import { MobileVendorIcon } from '@/components/MobileVendorIcon';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
@@ -9,6 +9,60 @@ import { sessionAgentRunsOnOtherComputer } from './sessionAgentSwitch';
 import { useTranslation } from 'react-i18next';
 import { isPluginEngineSessionKind, usePluginEngineFor } from './pluginEngines';
 import type { RemoteSessionListItem } from './sessionList';
+import { PLUGIN_COLLECTION, resolveRemoteText } from '@cindy/device-link';
+import type { PluginSessionSource } from '@cindy/maker-shared/mcp-apps';
+import type { RemoteResourceHostTarget } from '@/device-link/remoteResources';
+import { useRemoteResourceList } from './useRemoteResourceList';
+import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
+
+type PluginRoster = ReadonlyMap<string, { name: string; icon?: string }>;
+const EMPTY_ROSTER: PluginRoster = new Map();
+const PluginSessionRoster = createContext(EMPTY_ROSTER);
+
+function MobilePluginSessionCatalogReader({ targets, generation, publish }: {
+  targets: readonly RemoteResourceHostTarget[];
+  generation: number;
+  publish(value: { generation: number; roster: PluginRoster }): void;
+}) {
+  const { i18n } = useTranslation();
+  const { items } = useRemoteResourceList(PLUGIN_COLLECTION, targets);
+  useEffect(() => {
+    const roster = new Map(items.map(({ host, item }) => [
+      JSON.stringify([host.deviceId, item.ref.id]),
+      { name: resolveRemoteText(item.display.title, i18n.language), icon: item.display.avatar?.kind === 'asset' ? item.display.avatar.value : undefined },
+    ]));
+    publish({ generation, roster });
+  }, [generation, i18n.language, items, publish]);
+  return null;
+}
+
+export function MobilePluginSessionCatalog({ targets, children }: { targets: readonly RemoteResourceHostTarget[]; children: ReactNode }) {
+  const generation = getMobileAuthOwner().generation;
+  const [snapshot, setSnapshot] = useState<{ generation: number; roster: PluginRoster }>();
+  const roster = targets.length && snapshot?.generation === generation ? snapshot.roster : EMPTY_ROSTER;
+  return <PluginSessionRoster.Provider value={roster}>
+    {children}
+    {targets.length > 0 && <MobilePluginSessionCatalogReader key={generation}
+      targets={targets} generation={generation} publish={setSnapshot} />}
+  </PluginSessionRoster.Provider>;
+}
+
+export function useMobilePluginSessionIdentity(source?: PluginSessionSource, deviceId?: string | null) {
+  const roster = useContext(PluginSessionRoster);
+  return source && deviceId ? roster.get(JSON.stringify([deviceId, source.instanceId])) : undefined;
+}
+
+function PluginSessionMark({ item, color }: { item: RemoteSessionListItem; color: string }) {
+  const { t } = useTranslation();
+  const plugin = useMobilePluginSessionIdentity(item.session.pluginSession, item.session.deviceLinkDeviceId);
+  const [failed, setFailed] = useState<string>();
+  const name = plugin?.name ?? item.session.pluginSession?.name ?? t('mcpApps.sessionSource_plugins');
+  const icon = plugin?.icon;
+  return icon && failed !== icon
+    ? <Image accessibilityLabel={name} accessibilityIgnoresInvertColors onError={() => setFailed(icon)}
+        resizeMode="contain" source={{ uri: icon }} style={{ width: iconSize.lg, height: iconSize.lg }} />
+    : <Puzzle accessibilityLabel={name} color={color} size={iconSize.lg} strokeWidth={iconStroke.thin} />;
+}
 const HOME_SESSION_ROW_HEIGHT = 78;
 const HOME_SESSION_SINGLE_LINE_ROW_HEIGHT = 60;
 /**
@@ -46,12 +100,14 @@ export function SessionStatusMark({
     pluginEngineTask ? item.session.deviceLinkDeviceId : null,
     // 列表行的共享类型只声明展示字段；任务行实际是完整的 RemoteSession。
     pluginEngineTask ? (item.session as { providerId?: string | null }).providerId : null,
+    pluginEngineTask ? item.session.agentDeviceId : null,
   );
-  if (hideIdentity && !identityIcon && !archived && !orcaLead && !attached && !showDraftIndicator) return null;
+  const page = item.session.source === 'plugin-page';
+  if (!page && hideIdentity && !identityIcon && !archived && !orcaLead && !attached && !showDraftIndicator) return null;
   return (
     <View style={[styles.sessionIconCell, singleLine && styles.sessionIconCellSingleLine]}>
       <View style={styles.sessionStatusMark}>
-        {identityIcon ?? (archived ? (
+        {page ? <PluginSessionMark item={item} color={glyphColor} /> : identityIcon ?? (archived ? (
           <Archive color={colors.textTertiary} size={iconSize.lg} strokeWidth={iconStroke.thin} />
         ) : orcaLead ? (
           // 与桌面 SessionStatusIcon /「+」菜单协同项同款 UsersRound，不再用旧 Puzzle。

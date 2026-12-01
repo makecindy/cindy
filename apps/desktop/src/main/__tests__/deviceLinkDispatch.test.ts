@@ -7,6 +7,9 @@ vi.mock('../device-link/providerShareAvailability.js', () => ({ prepareShareAvai
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+// This dispatch suite runs without an Electron profile. The dedicated GLM
+// dispatch tests supply the per-provider permission and exercise both verdicts.
+vi.mock('../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => false }));
 let remoteControlEnabled = true;
 let revokedControllers: string[] = [];
 vi.mock('../device-link/settings-store.desktop', () => ({
@@ -16,7 +19,8 @@ const diagnosticLog = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: v
 vi.mock('../logger', () => ({ createLogger: () => diagnosticLog }));
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn(), removeHandler: vi.fn() },
-  app: { getVersion: () => '1.0.0' },
+  app: { getVersion: () => '1.0.0', getPath: () => '/tmp/cindy-dispatch-test' },
+  nativeImage: { createFromPath: () => ({ isEmpty: () => true }) },
 }));
 // Ordinary same-account dispatch has no delegated share lease. Keep the host account
 // boundary isolated; delegated guest admission is exercised in providerShareRuntime.test.ts.
@@ -3234,6 +3238,83 @@ describe('远程 set-* 持久化回流', () => {
       });
     } finally {
       pending.clear(id); clearSessionProvider(id); clearCurrentDbClient();
+    }
+  });
+
+  // #11791 (unit): the existing dispatch cases do not cover a staged Pi pick
+  // whose send-time gate cannot verify either window or the task's usage.
+  it('lists all missing Pi window checks and stops the remote send before changing the model', async () => {
+    const { createHandleSetModel } = await import('../maker-ipc/sessionRuntimeSelectionApply.js');
+    const { createSelectSameAgentModel } = await import('../maker-ipc/sessionRuntimeSelectionLanding.js');
+    const { applyPendingAgentSwitchIfIdle } = await import('../maker-ipc/sessionAgentSwitchHandler.js');
+    const { registerSessionSetModelHandler } = await import('../maker-ipc/sessionSetModelHandler.js');
+    const { createSharedTaskSettingGuard } = await import('../maker-ipc/sharedTaskSetting.js');
+    const { setCurrentDbClient, clearCurrentDbClient } = await import('../localDb/client/current.js');
+    const { setSessionProvider, clearSessionProvider, getSessionProvider } =
+      await import('../maker-host/session-provider-store.js');
+    type SelectionPorts = import('../maker-ipc/sessionRuntimeSelectionApply.js').SessionRuntimeSelectionPorts;
+    type SwitchDeps = import('../maker-ipc/sessionAgentSwitchHandler.js').MakerSessionAgentSwitchHandlerDeps;
+    const id = 'pi-window-task';
+    const row = { status: 'active', agentKind: 'pi', model: 'old', providerId: 'old-source',
+      effort: null, fastMode: false, sdkSessionId: 'pi-history', contextTokens: null };
+    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } };
+    const runtime = { id, model: row.model, agentKind: 'pi' as const, isTurnRunning: () => false,
+      previewModelSwitch: async () => ({ action: 'hot' }), getUsageSnapshot: () => ({}), setModel: vi.fn() };
+    const maker = { getSession: () => runtime, closeSession: vi.fn(), getSessionMeta: async () => row };
+    const pending = new Map();
+    const persistSessionFields = vi.fn();
+    const deliver = vi.fn();
+    const writeBack = vi.fn();
+    const selector = createHandleSetModel(() => ({
+      maker, agentSwitchPending: pending, agentSwitchDeps: {},
+      assertReviewSettingsUnlocked: async () => {}, assertModelRouteUsable: async () => undefined,
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      getSessionDbAgentKind: () => 'pi', isSessionInTurn: () => false,
+      readStoredSessionContextWindowBudget: async () => null, resolveConfiguredContextWindow: () => null,
+      getDesktopProviderService: () => ({ listProviders: async () => [
+        { id: 'next-source', connected: true, models: { pi: [{ id: 'next', efforts: [] }] } },
+      ] }),
+      clearPendingCredentialSwitchForSession: vi.fn(), wakeSessionInputAfterCredentialSwitch: vi.fn(),
+      markRemoteSettingPersistedInsideHandler, persistSessionFields, log: diagnosticLog,
+    } as unknown as SelectionPorts));
+    const switchDeps = {
+      getLiveSession: maker.getSession, pendingSwitches: pending, log: diagnosticLog,
+      selectSameAgentModel: createSelectSameAgentModel({
+        applySessionRuntimeSelection: (sessionId, model, providerId, selection, options) =>
+          selector(sessionId, model, providerId, undefined, selection, options),
+      }),
+    } as unknown as SwitchDeps;
+    setCurrentDbClient(db as never, 'fixture-owner');
+    setSessionProvider(id, row.providerId);
+    setRemoteSettingsPersist(writeBack);
+    registerSessionSetModelHandler({ handle: registry.register }, {
+      isDeviceLinkInvoke, assertTrustedSender: vi.fn(),
+      apply: (...args) => selector(...args, { source: 'user' }),
+    });
+    registry.register('maker:send', async () => {
+      await applyPendingAgentSwitchIfIdle(switchDeps, id);
+      deliver();
+    });
+    try {
+      const pick = await runInvoke('ctrl-a', { channel: 'maker:set-model', args: [id, 'next', 'next-source'] });
+      expect(pick).toMatchObject({ ok: true, result: { pendingUntilSend: true } });
+      expect(pending.get(id)).toMatchObject({ deviceLinkModelSelectionOrigin: 'owner', model: 'next' });
+      const result = await runInvoke('ctrl-a', { channel: 'maker:send', args: [id, 'hello'] });
+      if (result.ok) throw new Error('Remote send unexpectedly succeeded');
+      expect(result.error).toMatchObject({ code: 'IPC_ERROR', message: expect.stringMatching(/^\[PRECONDITION_FAILED\]/) });
+      expect(result.error.message).toContain('the task has no context usage reading');
+      expect(result.error.message).toContain('the current context window could not be verified');
+      expect(result.error.message).toContain('target model next-source/next has no verified context window');
+      expect(result.error.message).toContain('Switch back to the previous model or switch models on the computer running this task.');
+      expect(deliver).not.toHaveBeenCalled();
+      expect(runtime.setModel).not.toHaveBeenCalled();
+      expect(maker.closeSession).not.toHaveBeenCalled();
+      expect(persistSessionFields).not.toHaveBeenCalled();
+      expect(writeBack).not.toHaveBeenCalled();
+      expect(getSessionProvider(id)).toBe(row.providerId);
+    } finally {
+      clearSessionProvider(id);
+      clearCurrentDbClient();
     }
   });
 

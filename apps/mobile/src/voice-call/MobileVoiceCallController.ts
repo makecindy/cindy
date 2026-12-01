@@ -1,0 +1,955 @@
+import {
+  DL_VOICE_CALL_CHANNEL,
+  REMOTE_VOICE_CALL_PING_INTERVAL_MS,
+  type RemoteVoiceCallProbeResult,
+  type RemoteVoiceCallPushPayload,
+  type RemoteVoiceCallRecord,
+  type RemoteVoiceCallSetMutedResult,
+  type RemoteVoiceCallStartResult,
+} from '@cindy/device-link';
+import {
+  SPEAKER_FILTER_NOTICE_MS,
+  type AudioGate,
+} from '@cindy/voice-input-core';
+import type {
+  MobileRealtimeAudioChunk,
+  MobileVoiceCallAudioHandle,
+} from '@/session/mobileRealtimeAudio';
+import { mobileVoiceExitIntent } from './voiceExitIntent';
+
+export type MobileVoiceCallPhase =
+  | 'idle'
+  | 'connecting'
+  | 'microphone'
+  | 'listening'
+  | 'thinking'
+  | 'preparing'
+  | 'speaking'
+  | 'paused'
+  | 'error';
+
+export type MobileVoiceCallErrorCode =
+  | 'unsupported_native'
+  | 'unsupported_host'
+  | 'permission'
+  | 'microphone'
+  | 'busy'
+  | 'model_unavailable'
+  | 'host_offline'
+  | 'connection'
+  | 'invalid_companion';
+
+export type MobileVoiceCallExitCountdown = {
+  reason: 'farewell';
+  secondsRemaining: number;
+};
+
+export type MobileVoiceCallSnapshot = {
+  phase: MobileVoiceCallPhase;
+  callId: string | null;
+  muted: boolean;
+  level: number;
+  transcript: string;
+  callRecord: RemoteVoiceCallRecord | null;
+  modelName: string;
+  voice: string;
+  reconnecting: { attempt: number; maxAttempts: number } | null;
+  speakerFiltered: boolean;
+  exitCountdown: MobileVoiceCallExitCountdown | null;
+  error: MobileVoiceCallErrorCode | null;
+};
+
+export type MobileVoiceCallQuestionTarget = {
+  receive(text: string): void;
+};
+
+export type MobileVoiceCallControllerDeps = {
+  deviceId: string;
+  botId: string;
+  sessionId: string;
+  locale?: string;
+  isAudioSupported(): boolean;
+  requestMicPermission(): Promise<'granted' | 'denied' | 'cancelled'>;
+  invoke<T = unknown>(
+    deviceId: string,
+    channel: string,
+    args?: unknown[],
+    opts?: { noResultCache?: boolean },
+  ): Promise<T>;
+  subscribePush(
+    listener: (deviceId: string, payload: RemoteVoiceCallPushPayload) => void,
+  ): () => void;
+  startAudio(options: {
+    sampleRate: number;
+    playbackSampleRate: number;
+    onChunk: (chunk: MobileRealtimeAudioChunk) => void;
+    onError: (error: Error) => void;
+    onPlaybackLevel: (event: { itemId: string; level: number; playedMs: number }) => void;
+    onPlaybackFinished: (event: { itemId: string; playedMs: number }) => void;
+  }): Promise<MobileVoiceCallAudioHandle>;
+  createSpeakerGate?(onFiltered: () => void): Promise<AudioGate | undefined>;
+  shouldPlayCue?(): boolean;
+  isQuestionPending?(): boolean;
+  getQuestionTarget?(): MobileVoiceCallQuestionTarget | null;
+  onAutoEnd?(): void;
+  createCallId?(): string;
+  pingIntervalMs?: number;
+  micRecoveryDelayMs?: number;
+};
+
+const PCM_SAMPLE_RATE = 16_000;
+const PLAYBACK_SAMPLE_RATE = 24_000;
+/** Coalesce 40ms native chunks to ~80ms (2,560 bytes) per uplink frame. */
+const UPLINK_TARGET_BYTES = 2_560;
+/** Cap buffered uplink audio at ~500ms (16,000 bytes) to prevent runaway latency on weak cellular. */
+const UPLINK_MAX_BUFFER_BYTES = 16_000;
+const MIC_RECOVERY_MAX_ATTEMPTS = 2;
+const MIC_RECOVERY_DEFAULT_DELAY_MS = 350;
+const MIC_HEALTHY_RESET_MS = 10_000;
+const FAREWELL_COUNTDOWN_SECONDS = 5;
+
+const INITIAL_SNAPSHOT: MobileVoiceCallSnapshot = {
+  phase: 'idle',
+  callId: null,
+  muted: false,
+  level: 0,
+  transcript: '',
+  callRecord: null,
+  modelName: '',
+  voice: '',
+  reconnecting: null,
+  speakerFiltered: false,
+  exitCountdown: null,
+  error: null,
+};
+
+function encodeBytesBase64(bytes: Uint8Array): string {
+  const table = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i]!;
+    const b = i + 1 < bytes.length ? bytes[i + 1]! : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2]! : 0;
+    const triple = (a << 16) | (b << 8) | c;
+    out += table[(triple >> 18) & 63];
+    out += table[(triple >> 12) & 63];
+    out += i + 1 < bytes.length ? table[(triple >> 6) & 63] : '=';
+    out += i + 2 < bytes.length ? table[triple & 63] : '=';
+  }
+  return out;
+}
+
+function computePcm16Level(pcm: ArrayBuffer): number {
+  const view = new DataView(pcm);
+  const frames = Math.floor(view.byteLength / 2);
+  if (!frames) return 0;
+  let sumSq = 0;
+  for (let i = 0; i < frames; i += 1) {
+    const s = view.getInt16(i * 2, true) / 32768;
+    sumSq += s * s;
+  }
+  const rms = Math.sqrt(sumSq / frames);
+  return Math.min(1, rms * 3.8);
+}
+
+function classifyStartError(error: unknown): MobileVoiceCallErrorCode {
+  const code =
+    error && typeof error === 'object' && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  if (
+    code === 'CHANNEL_NOT_ALLOWED' ||
+    msg.includes('CHANNEL_NOT_ALLOWED')
+  ) {
+    return 'unsupported_host';
+  }
+  if (
+    code === 'VOICE_CONVERSATION_BUSY' ||
+    msg.includes('VOICE_CONVERSATION_BUSY') ||
+    msg.includes('busy')
+  ) {
+    return 'busy';
+  }
+  if (
+    code === 'VOICE_MODEL_UNAVAILABLE' ||
+    msg.includes('VOICE_MODEL_UNAVAILABLE') ||
+    msg.includes('model_unavailable')
+  ) {
+    return 'model_unavailable';
+  }
+  if (msg.includes('invalid_companion')) {
+    return 'invalid_companion';
+  }
+  if (
+    code === 'DEVICE_OFFLINE' ||
+    code === 'REMOTE_DISABLED' ||
+    code === 'ACCESS_REVOKED' ||
+    msg.includes('DEVICE_OFFLINE') ||
+    msg.includes('REMOTE_DISABLED')
+  ) {
+    return 'host_offline';
+  }
+  return 'connection';
+}
+
+/**
+ * Mobile companion realtime voice call controller.
+ *
+ * Bridges native full-duplex AEC audio (XdtMobileRealtimeAudio) and Desktop Main's
+ * RemoteVoiceCallBridge over both Device-Link and Agent-Net. All model credentials
+ * and companion task context stay exclusively on Desktop Main.
+ */
+export class MobileVoiceCallController {
+  private snapshot: MobileVoiceCallSnapshot = INITIAL_SNAPSHOT;
+  private readonly listeners = new Set<() => void>();
+  private epoch = 0;
+  private callId: string | null = null;
+  private inputGeneration = 0;
+  private audio: MobileVoiceCallAudioHandle | null = null;
+  private speakerGate: AudioGate | null = null;
+  private unsubPush: (() => void) | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private speakerFilteredTimer: ReturnType<typeof setTimeout> | null = null;
+  private farewellTimer: ReturnType<typeof setInterval> | null = null;
+  private micRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  private micRecoveryAttempts = 0;
+  private micHealthySince = 0;
+  private activePlaybackItemId: string | null = null;
+  private activePlaybackPlayedMs = 0;
+  private pendingThinking = false;
+  private lastInputLevelAt = 0;
+  private lastQuestionPending = false;
+
+  // 1-in-flight coalescing uplink audio queue (keeps latency bounded on both LAN & cellular).
+  private uplinkQueue: Uint8Array[] = [];
+  private uplinkQueuedBytes = 0;
+  private uplinkInFlight = false;
+
+  constructor(private readonly deps: MobileVoiceCallControllerDeps) {}
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  getSnapshot = (): MobileVoiceCallSnapshot => this.snapshot;
+
+  private patch(next: Partial<MobileVoiceCallSnapshot>): void {
+    this.snapshot = { ...this.snapshot, ...next };
+    for (const listener of this.listeners) {
+      try {
+        listener();
+      } catch {
+        /* Keep state transitions isolated from listener exceptions. */
+      }
+    }
+  }
+
+  private playCue(kind: 'connected' | 'disconnect' | 'reconnected'): void {
+    if (this.deps.shouldPlayCue && !this.deps.shouldPlayCue()) return;
+    void this.audio?.playCue(kind).catch(() => undefined);
+  }
+
+  async start(): Promise<void> {
+    const epoch = ++this.epoch;
+    const isCurrent = () => this.epoch === epoch;
+    await this.teardownResources(false);
+    if (!isCurrent()) return;
+
+    this.patch({
+      phase: 'connecting',
+      callId: null,
+      muted: false,
+      level: 0,
+      transcript: '',
+      reconnecting: null,
+      speakerFiltered: false,
+      exitCountdown: null,
+      error: null,
+    });
+
+    if (!this.deps.isAudioSupported()) {
+      this.fail('unsupported_native');
+      return;
+    }
+
+    const permission = await this.deps.requestMicPermission();
+    if (!isCurrent()) return;
+    if (permission === 'denied') {
+      this.fail('permission');
+      return;
+    }
+    if (permission !== 'granted') {
+      this.patch({ phase: 'idle', error: null });
+      return;
+    }
+
+    const callId =
+      this.deps.createCallId?.() ??
+      `mcall-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    this.callId = callId;
+    this.inputGeneration = 0;
+    this.micRecoveryAttempts = 0;
+    this.micHealthySince = 0;
+    this.activePlaybackItemId = null;
+    this.activePlaybackPlayedMs = 0;
+    this.lastQuestionPending = Boolean(this.deps.isQuestionPending?.());
+
+    // Subscribe to push events BEFORE `start` resolves so early `call-record` / `realtime-audio-chunk` frames never drop.
+    this.unsubPush = this.deps.subscribePush((deviceId, payload) => {
+      if (!isCurrent() || deviceId !== this.deps.deviceId || payload.callId !== this.callId) {
+        return;
+      }
+      this.handlePushEvent(epoch, payload);
+    });
+
+    let started: RemoteVoiceCallStartResult;
+    try {
+      started = await this.deps.invoke<RemoteVoiceCallStartResult>(
+        this.deps.deviceId,
+        DL_VOICE_CALL_CHANNEL,
+        [
+          {
+            op: 'start',
+            callId,
+            botId: this.deps.botId,
+            sessionId: this.deps.sessionId,
+            ...(this.deps.locale ? { locale: this.deps.locale } : {}),
+          },
+        ],
+        { noResultCache: true },
+      );
+    } catch (error) {
+      if (!isCurrent()) return;
+      this.cleanupPush();
+      this.callId = null;
+      this.fail(classifyStartError(error));
+      return;
+    }
+
+    if (!isCurrent()) {
+      void this.sendEndBestEffort(callId);
+      return;
+    }
+
+    this.inputGeneration = started.inputGeneration ?? 0;
+    this.patch({
+      phase: 'microphone',
+      callId,
+      modelName: started.modelName,
+      voice: started.voice,
+    });
+
+    if (this.lastQuestionPending) {
+      void this.deps
+        .invoke(
+          this.deps.deviceId,
+          DL_VOICE_CALL_CHANNEL,
+          [{ op: 'set-question', callId, pending: true }],
+          { noResultCache: true },
+        )
+        .catch(() => undefined);
+    }
+
+    // Best-effort local Mobile voiceprint filter (runs locally on phone before uplink).
+    if (this.deps.createSpeakerGate) {
+      const gate = await this.deps
+        .createSpeakerGate(() => {
+          if (isCurrent()) this.showSpeakerFiltered();
+        })
+        .catch(() => undefined);
+      if (!isCurrent()) {
+        gate?.abort();
+        void this.sendEndBestEffort(callId);
+        return;
+      }
+      if (gate) {
+        this.speakerGate = gate;
+        gate.begin((pcm) => {
+          if (isCurrent()) this.enqueueUplinkPcm(epoch, pcm);
+        });
+      }
+    }
+
+    try {
+      await this.openNativeAudio(epoch);
+    } catch {
+      if (!isCurrent()) return;
+      void this.sendEndBestEffort(callId);
+      this.fail('microphone');
+      return;
+    }
+    if (!isCurrent()) return;
+
+    this.startKeepalive(epoch);
+    this.patch({ phase: 'listening', error: null });
+    this.playCue('connected');
+  }
+
+  private async openNativeAudio(epoch: number): Promise<void> {
+    const isCurrent = () => this.epoch === epoch;
+    const handle = await this.deps.startAudio({
+      sampleRate: PCM_SAMPLE_RATE,
+      playbackSampleRate: PLAYBACK_SAMPLE_RATE,
+      onChunk: (chunk) => {
+        if (!isCurrent() || this.snapshot.muted || this.snapshot.reconnecting) return;
+        const now = Date.now();
+        if (this.micHealthySince === 0) {
+          this.micHealthySince = now;
+        } else if (
+          this.micRecoveryAttempts > 0 &&
+          now - this.micHealthySince >= MIC_HEALTHY_RESET_MS
+        ) {
+          this.micRecoveryAttempts = 0;
+        }
+        if (this.snapshot.phase === 'listening' && now - this.lastInputLevelAt >= 60) {
+          this.lastInputLevelAt = now;
+          this.patch({ level: computePcm16Level(chunk.pcm16) });
+        }
+        if (this.speakerGate) {
+          this.speakerGate.push(chunk.pcm16, chunk.trace);
+        } else {
+          this.enqueueUplinkPcm(epoch, chunk.pcm16);
+        }
+      },
+      onError: () => {
+        if (!isCurrent()) return;
+        this.scheduleMicRecovery(epoch);
+      },
+      onPlaybackLevel: ({ itemId, level, playedMs }) => {
+        if (!isCurrent()) return;
+        this.activePlaybackItemId = itemId;
+        this.activePlaybackPlayedMs = playedMs;
+        if (this.snapshot.phase !== 'speaking') {
+          this.patch({ phase: 'speaking', level });
+        } else {
+          this.patch({ level });
+        }
+      },
+      onPlaybackFinished: ({ itemId }) => {
+        if (!isCurrent()) return;
+        if (this.activePlaybackItemId === itemId) {
+          this.activePlaybackItemId = null;
+          this.activePlaybackPlayedMs = 0;
+          if (this.snapshot.phase === 'speaking' || this.snapshot.phase === 'preparing') {
+            this.patch({ phase: this.pendingThinking ? 'thinking' : 'listening', level: 0 });
+          }
+        }
+      },
+    });
+    if (!isCurrent()) {
+      await handle.stop().catch(() => undefined);
+      return;
+    }
+    this.audio = handle;
+    if (this.snapshot.muted) {
+      await handle.setCaptureMuted(true).catch(() => undefined);
+    }
+  }
+
+  private scheduleMicRecovery(epoch: number): void {
+    if (this.epoch !== epoch || this.snapshot.muted) return;
+    if (this.micRecoveryAttempts >= MIC_RECOVERY_MAX_ATTEMPTS) {
+      const id = this.callId;
+      if (id) void this.sendEndBestEffort(id);
+      this.fail('microphone');
+      return;
+    }
+    this.micRecoveryAttempts += 1;
+    this.micHealthySince = 0;
+    const prevAudio = this.audio;
+    this.audio = null;
+    void prevAudio?.stop().catch(() => undefined);
+    const delayMs = this.deps.micRecoveryDelayMs ?? MIC_RECOVERY_DEFAULT_DELAY_MS;
+    if (this.micRecoveryTimer) clearTimeout(this.micRecoveryTimer);
+    this.micRecoveryTimer = setTimeout(() => {
+      this.micRecoveryTimer = null;
+      if (this.epoch !== epoch || this.snapshot.muted) return;
+      void this.openNativeAudio(epoch).catch(() => {
+        if (this.epoch === epoch) this.scheduleMicRecovery(epoch);
+      });
+    }, delayMs);
+  }
+
+  private enqueueUplinkPcm(epoch: number, pcm: ArrayBuffer): void {
+    if (this.epoch !== epoch || !this.callId || this.snapshot.muted || this.snapshot.reconnecting) {
+      return;
+    }
+    const bytes = new Uint8Array(pcm);
+    if (!bytes.byteLength) return;
+    this.uplinkQueue.push(bytes);
+    this.uplinkQueuedBytes += bytes.byteLength;
+    while (this.uplinkQueuedBytes > UPLINK_MAX_BUFFER_BYTES && this.uplinkQueue.length > 1) {
+      const dropped = this.uplinkQueue.shift()!;
+      this.uplinkQueuedBytes -= dropped.byteLength;
+    }
+    if (!this.uplinkInFlight && this.uplinkQueuedBytes >= UPLINK_TARGET_BYTES) {
+      void this.flushUplink(epoch);
+    }
+  }
+
+  private async flushUplink(epoch: number): Promise<void> {
+    if (this.uplinkInFlight) return;
+    this.uplinkInFlight = true;
+    try {
+      while (
+        this.epoch === epoch &&
+        this.callId &&
+        !this.snapshot.muted &&
+        !this.snapshot.reconnecting &&
+        this.uplinkQueuedBytes > 0
+      ) {
+        const chunks = this.uplinkQueue.splice(0);
+        const total = this.uplinkQueuedBytes;
+        this.uplinkQueuedBytes = 0;
+        const merged = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+          merged.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        const callId = this.callId;
+        const inputGeneration = this.inputGeneration;
+        try {
+          await this.deps.invoke(
+            this.deps.deviceId,
+            DL_VOICE_CALL_CHANNEL,
+            [
+              {
+                op: 'audio',
+                callId,
+                inputGeneration,
+                pcmBase64: encodeBytesBase64(merged),
+              },
+            ],
+            { noResultCache: true },
+          );
+        } catch (error) {
+          if (this.epoch !== epoch) return;
+          const code = classifyStartError(error);
+          const msg = error instanceof Error ? error.message : String(error ?? '');
+          if (msg.includes('VOICE_CALL_ENDED') || msg.includes('call_ended')) {
+            this.fail('connection');
+            return;
+          }
+          if (code === 'host_offline') {
+            this.fail('host_offline');
+            return;
+          }
+          // Transient blip: keep waiting for the next chunk or ping/push status.
+          break;
+        }
+      }
+    } finally {
+      this.uplinkInFlight = false;
+    }
+  }
+
+  private startKeepalive(epoch: number): void {
+    if (this.pingTimer) clearInterval(this.pingTimer);
+    const intervalMs = this.deps.pingIntervalMs ?? REMOTE_VOICE_CALL_PING_INTERVAL_MS;
+    this.pingTimer = setInterval(() => {
+      if (this.epoch !== epoch || !this.callId) return;
+      const callId = this.callId;
+      void this.deps
+        .invoke(
+          this.deps.deviceId,
+          DL_VOICE_CALL_CHANNEL,
+          [{ op: 'ping', callId }],
+          { noResultCache: true },
+        )
+        .catch((error) => {
+          if (this.epoch !== epoch) return;
+          const msg = error instanceof Error ? error.message : String(error ?? '');
+          if (msg.includes('VOICE_CALL_ENDED') || msg.includes('call_ended')) {
+            this.fail('connection');
+          } else if (classifyStartError(error) === 'host_offline') {
+            this.fail('host_offline');
+          }
+        });
+    }, intervalMs);
+  }
+
+  private handlePushEvent(epoch: number, payload: RemoteVoiceCallPushPayload): void {
+    if (this.epoch !== epoch) return;
+    const ev = payload.event;
+    switch (ev.type) {
+      case 'call-record':
+        this.patch({ callRecord: ev.record });
+        return;
+      case 'draft':
+        if (ev.text.trim()) this.cancelExitCountdown();
+        this.patch({ transcript: ev.text });
+        return;
+      case 'utterance': {
+        this.cancelExitCountdown();
+        const text = ev.text.trim();
+        this.patch({ transcript: '' });
+        if (!text) return;
+        const intent = mobileVoiceExitIntent(text);
+        if (intent === 'command') {
+          void this.end();
+          this.deps.onAutoEnd?.();
+          return;
+        }
+        if (intent === 'farewell') {
+          this.beginFarewellCountdown(epoch);
+          return;
+        }
+        if (this.deps.isQuestionPending?.()) {
+          const target = this.deps.getQuestionTarget?.();
+          if (target) target.receive(text);
+        }
+        return;
+      }
+      case 'realtime-input-start':
+        this.cancelExitCountdown();
+        this.patch({ phase: 'listening', level: 0 });
+        return;
+      case 'realtime-utterance': {
+        const text = ev.text.trim();
+        if (!text) return;
+        const intent = mobileVoiceExitIntent(text);
+        if (intent === 'command') {
+          void this.end();
+          this.deps.onAutoEnd?.();
+          return;
+        }
+        if (intent === 'farewell') {
+          this.beginFarewellCountdown(epoch);
+          return;
+        }
+        if (ev.question && this.deps.isQuestionPending?.()) {
+          this.deps.getQuestionTarget?.()?.receive(text);
+        }
+        return;
+      }
+      case 'realtime-thinking':
+        this.pendingThinking = true;
+        if (
+          !this.activePlaybackItemId &&
+          this.snapshot.phase !== 'speaking' &&
+          this.snapshot.phase !== 'preparing'
+        ) {
+          this.patch({ phase: 'thinking', level: 0 });
+        }
+        return;
+      case 'realtime-interrupt':
+        this.pendingThinking = false;
+        {
+          const callId = this.callId;
+          const itemId = this.activePlaybackItemId;
+          const playedMs = this.activePlaybackPlayedMs;
+          void Promise.resolve(this.audio?.stopPlayback())
+            .then((stopped) => {
+              if (!callId || this.callId !== callId || this.epoch !== epoch) return;
+              const positionItemId = stopped?.itemId ?? itemId;
+              return this.deps.invoke(this.deps.deviceId, DL_VOICE_CALL_CHANNEL, [{
+                op: 'interrupt', callId, throughResponse: ev.throughResponse,
+                ...(positionItemId ? { position: {
+                  itemId: positionItemId,
+                  playedMs: stopped?.playedMs ?? playedMs,
+                } } : {}),
+              }], { noResultCache: true });
+            })
+            .catch(() => undefined);
+        }
+        this.activePlaybackItemId = null;
+        this.activePlaybackPlayedMs = 0;
+        this.patch({ phase: 'listening', level: 0 });
+        return;
+      case 'realtime-audio-chunk': {
+        if (this.deps.isQuestionPending?.()) {
+          void this.interrupt();
+          return;
+        }
+        this.pendingThinking = false;
+        this.activePlaybackItemId = ev.itemId;
+        if (
+          this.snapshot.phase !== 'speaking' &&
+          this.snapshot.phase !== 'preparing'
+        ) {
+          this.patch({ phase: 'preparing' });
+        }
+        void this.audio
+          ?.enqueuePlayback(ev.itemId, ev.pcmBase64, ev.sampleRate, ev.done)
+          .catch(() => undefined);
+        return;
+      }
+      case 'realtime-reconnecting':
+        this.cancelExitCountdown();
+        this.pendingThinking = false;
+        this.activePlaybackItemId = null;
+        this.activePlaybackPlayedMs = 0;
+        this.clearUplink();
+        void this.audio?.stopPlayback().catch(() => undefined);
+        if (ev.attempt === 1) this.playCue('disconnect');
+        this.patch({
+          phase: 'connecting',
+          reconnecting: { attempt: ev.attempt, maxAttempts: ev.maxAttempts },
+          level: 0,
+        });
+        return;
+      case 'realtime-reconnected': {
+        const wasReconnecting = Boolean(this.snapshot.reconnecting);
+        this.pendingThinking = false;
+        this.patch({
+          phase: 'listening',
+          reconnecting: null,
+          level: 0,
+        });
+        if (wasReconnecting) this.playCue('reconnected');
+        return;
+      }
+      case 'speaker-filtered':
+        this.showSpeakerFiltered();
+        return;
+      case 'error':
+        this.fail('connection');
+        return;
+      case 'ended':
+        if (this.snapshot.phase === 'connecting') {
+          this.fail('connection');
+        } else {
+          void this.end();
+        }
+        return;
+    }
+  }
+
+  async toggleMute(): Promise<void> {
+    if (!this.callId) return;
+    const nextMuted = !this.snapshot.muted;
+    const callId = this.callId;
+    this.patch({ muted: nextMuted, level: nextMuted ? 0 : this.snapshot.level });
+    if (nextMuted) this.clearUplink();
+    await this.audio?.setCaptureMuted(nextMuted).catch(() => undefined);
+    try {
+      const result = await this.deps.invoke<RemoteVoiceCallSetMutedResult>(
+        this.deps.deviceId,
+        DL_VOICE_CALL_CHANNEL,
+        [{ op: 'set-muted', callId, muted: nextMuted }],
+        { noResultCache: true },
+      );
+      if (this.callId === callId && typeof result?.inputGeneration === 'number') {
+        this.inputGeneration = result.inputGeneration;
+      }
+    } catch {
+      /* Next ping/push reconciles if link dropped. */
+    }
+  }
+
+  async interrupt(): Promise<void> {
+    if (!this.callId) return;
+    const callId = this.callId;
+    const stopped = await this.audio?.stopPlayback().catch(() => ({
+      itemId: this.activePlaybackItemId,
+      playedMs: this.activePlaybackPlayedMs,
+    }));
+    const itemId = stopped?.itemId ?? this.activePlaybackItemId;
+    const playedMs = stopped?.playedMs ?? this.activePlaybackPlayedMs;
+    this.pendingThinking = false;
+    this.activePlaybackItemId = null;
+    this.activePlaybackPlayedMs = 0;
+    if (this.snapshot.phase === 'speaking' || this.snapshot.phase === 'preparing') {
+      this.patch({ phase: 'listening', level: 0 });
+    }
+    void this.deps
+      .invoke(
+        this.deps.deviceId,
+        DL_VOICE_CALL_CHANNEL,
+        [
+          {
+            op: 'interrupt',
+            callId,
+            ...(itemId ? { position: { itemId, playedMs } } : {}),
+          },
+        ],
+        { noResultCache: true },
+      )
+      .catch(() => undefined);
+  }
+
+  refreshQuestion(): void {
+    const pending = Boolean(this.deps.isQuestionPending?.());
+    if (pending === this.lastQuestionPending) return;
+    this.lastQuestionPending = pending;
+    if (!this.callId) return;
+    void this.deps
+      .invoke(
+        this.deps.deviceId,
+        DL_VOICE_CALL_CHANNEL,
+        [{ op: 'set-question', callId: this.callId, pending }],
+        { noResultCache: true },
+      )
+      .catch(() => undefined);
+  }
+
+  /** Pause and release hardware + remote call when the app enters the background. */
+  async pauseForBackground(): Promise<void> {
+    if (
+      this.snapshot.phase === 'idle' ||
+      this.snapshot.phase === 'paused' ||
+      this.snapshot.phase === 'error'
+    ) {
+      return;
+    }
+    ++this.epoch;
+    await this.teardownResources(true);
+    this.patch({
+      phase: 'paused',
+      level: 0,
+      reconnecting: null,
+      exitCountdown: null,
+    });
+  }
+
+  handleHostDisconnected(): void {
+    if (this.snapshot.phase === 'idle' || this.snapshot.phase === 'error') return;
+    this.fail('host_offline');
+  }
+
+  cancelExitCountdown(): void {
+    if (this.farewellTimer) {
+      clearInterval(this.farewellTimer);
+      this.farewellTimer = null;
+    }
+    if (this.snapshot.exitCountdown) {
+      this.patch({ exitCountdown: null });
+    }
+  }
+
+  async end(): Promise<void> {
+    ++this.epoch;
+    await this.teardownResources(true);
+    this.patch({
+      phase: 'idle',
+      callId: null,
+      muted: false,
+      level: 0,
+      transcript: '',
+      reconnecting: null,
+      speakerFiltered: false,
+      exitCountdown: null,
+      error: null,
+    });
+  }
+
+  private beginFarewellCountdown(epoch: number): void {
+    this.cancelExitCountdown();
+    let remaining = FAREWELL_COUNTDOWN_SECONDS;
+    this.patch({ exitCountdown: { reason: 'farewell', secondsRemaining: remaining } });
+    this.farewellTimer = setInterval(() => {
+      if (this.epoch !== epoch) {
+        this.cancelExitCountdown();
+        return;
+      }
+      remaining -= 1;
+      if (remaining <= 0) {
+        this.cancelExitCountdown();
+        void this.end();
+        this.deps.onAutoEnd?.();
+      } else {
+        this.patch({ exitCountdown: { reason: 'farewell', secondsRemaining: remaining } });
+      }
+    }, 1_000);
+  }
+
+  private showSpeakerFiltered(): void {
+    if (this.speakerFilteredTimer) clearTimeout(this.speakerFilteredTimer);
+    this.patch({ speakerFiltered: true });
+    this.speakerFilteredTimer = setTimeout(() => {
+      this.speakerFilteredTimer = null;
+      this.patch({ speakerFiltered: false });
+    }, SPEAKER_FILTER_NOTICE_MS);
+  }
+
+  private fail(code: MobileVoiceCallErrorCode): void {
+    const shouldPlayDisconnect =
+      this.snapshot.phase !== 'idle' &&
+      this.snapshot.phase !== 'error' &&
+      code !== 'unsupported_native' &&
+      code !== 'permission';
+    if (shouldPlayDisconnect) {
+      this.playCue('disconnect');
+    }
+    ++this.epoch;
+    void this.teardownResources(false);
+    this.patch({
+      phase: 'error',
+      level: 0,
+      reconnecting: null,
+      exitCountdown: null,
+      error: code,
+    });
+  }
+
+  private clearUplink(): void {
+    this.uplinkQueue.length = 0;
+    this.uplinkQueuedBytes = 0;
+  }
+
+  private cleanupPush(): void {
+    const unsub = this.unsubPush;
+    this.unsubPush = null;
+    unsub?.();
+  }
+
+  private async sendEndBestEffort(callId: string): Promise<void> {
+    await this.deps
+      .invoke(
+        this.deps.deviceId,
+        DL_VOICE_CALL_CHANNEL,
+        [{ op: 'end', callId }],
+        { noResultCache: true },
+      )
+      .catch(() => undefined);
+  }
+
+  private async teardownResources(notifyHost: boolean): Promise<void> {
+    this.cancelExitCountdown();
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.speakerFilteredTimer) {
+      clearTimeout(this.speakerFilteredTimer);
+      this.speakerFilteredTimer = null;
+    }
+    if (this.micRecoveryTimer) {
+      clearTimeout(this.micRecoveryTimer);
+      this.micRecoveryTimer = null;
+    }
+    this.cleanupPush();
+    this.clearUplink();
+    const gate = this.speakerGate;
+    this.speakerGate = null;
+    gate?.abort();
+    const audio = this.audio;
+    this.audio = null;
+    await audio?.stop().catch(() => undefined);
+    const callId = this.callId;
+    this.callId = null;
+    this.pendingThinking = false;
+    this.activePlaybackItemId = null;
+    this.activePlaybackPlayedMs = 0;
+    if (notifyHost && callId) {
+      void this.sendEndBestEffort(callId);
+    }
+  }
+}
+
+export async function probeMobileVoiceCall(
+  invoke: MobileVoiceCallControllerDeps['invoke'],
+  deviceId: string,
+  botId: string,
+  sessionId: string,
+): Promise<RemoteVoiceCallProbeResult> {
+  return invoke<RemoteVoiceCallProbeResult>(
+    deviceId,
+    DL_VOICE_CALL_CHANNEL,
+    [{ op: 'probe', botId, sessionId }],
+    { noResultCache: true },
+  );
+}

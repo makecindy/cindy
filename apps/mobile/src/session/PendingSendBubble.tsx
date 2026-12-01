@@ -15,6 +15,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { describeOutboxEnqueueRefusal } from '@/device-link/remoteStatus';
 import { ActivityIndicator, Animated, Easing, Pressable, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent } from 'react-native';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { CompanionFadeIn } from '@/session/CompanionEntering';
@@ -105,6 +106,7 @@ export interface PendingSendBubbleActions {
   onReconnectComputer?(): void;
   onRetryOutbox(clientId: string): void;
   onRemoveOutbox(clientId: string): void;
+  onMutateUnsent?(mutation: import('@cindy/device-link').UnsentInputMutation): void;
   busy?: boolean;
 }
 
@@ -340,6 +342,13 @@ export function PendingSendBubble({
   const spinning = pendingSendSpins(item.phase);
   const editing = item.phase === 'editing';
   const failed = item.phase === 'failed';
+  const mutateFailed = (action: 'retry' | 'delete') => {
+    if (item.unsentGeneration) {
+      actions.onMutateUnsent?.({ clientId: item.clientId, generation: item.unsentGeneration, action });
+    } else if (action === 'retry') actions.onRetryOutbox(item.clientId);
+    else actions.onRemoveOutbox(item.clientId);
+  };
+  const errorText = item.errorText ? describeOutboxEnqueueRefusal(item.errorText) ?? item.errorText : null;
   // Local outbox rows have not reached the desktop queue yet, but users must
   // still be able to cancel them while upload/enqueue is in flight. Settling
   // rows deliberately remain non-interactive: they have already left the
@@ -351,6 +360,7 @@ export function PendingSendBubble({
   const uploadsPending = item.phase === 'uploading';
   const statusShown = useLocalSendStatusShown(item.key);
   const waiting = item.phase === 'waiting';
+  const pendingText = item.pendingDelivery && item.phase === 'sending';
   const queued = item.phase === 'queued' && !!item.actions;
   const failedImages = item.thumbs.filter((thumb) => thumb.failed).length;
   // 只有「正在下方输入框编辑」时淡化:那一刻气泡确实在被改写。
@@ -417,8 +427,11 @@ export function PendingSendBubble({
   };
   const badgePosition = badgeAnchor?.clientId === item.clientId
     ? { left: badgeAnchor.left } : { right: 0 };
-  const statusLabel = failed
-    ? t('message.queue.sendFailedMessage', { text: bubbleLabel })
+  const statusLabel = item.historyConfirmation
+    ? `${bubbleLabel} · ${t('message.queue.deliveryUnconfirmed')}`
+    : failed ? t('message.queue.sendFailedMessage', { text: bubbleLabel })
+    : item.waitingFor === 'previous'
+      ? `${bubbleLabel} · ${t('message.queue.waitingForPrevious')}`
     : waiting || item.waitingForRemoteAccount
       ? t('message.queue.waitingMessage', { text: bubbleLabel })
     : spinning
@@ -525,7 +538,7 @@ export function PendingSendBubble({
               <AttachmentThumbStrip
                 gap={layout.attachmentGap}
                 onOpenImage={onOpenImage}
-                onRetry={failed ? () => actions.onRetryOutbox(item.clientId) : undefined}
+                onRetry={failed && !item.unsentGeneration ? () => actions.onRetryOutbox(item.clientId) : undefined}
                 renderImage={renderImage}
                 resolveRemoteMedia={resolveRemoteMedia}
                 thumbs={item.thumbs}
@@ -618,32 +631,39 @@ export function PendingSendBubble({
       </View>
       {/* 气泡下方这一行:送达后正式消息的「复制 / …」也占这一行,状态与操作都放这里,前后行高不变。 */}
       <View style={styles.statusRow} testID={`pendingSend.statusRow.${item.clientId}`}>
-        {failed ? (
+        {item.historyConfirmation ? (
+          <OutboxHistoryConfirmationRow clientId={item.clientId}
+            requested={item.historyConfirmation === 'requested'} onConfirm={actions.onRetryOutbox}
+            onRemove={actions.onRemoveOutbox} />
+        ) : failed ? (
           <>
             <Text numberOfLines={1} style={styles.statusError}>
               {failedImages > 0 ? t('message.queue.imagesNotUploaded', { count: failedImages }) : t('message.queue.notSent')}
             </Text>
             <View style={styles.statusDivider} />
-            <StatusAction busy={actions.busy} label={t('message.queue.retry')} primary
-              onPress={() => actions.onRetryOutbox(item.clientId)} testID={`pendingSend.outboxRetry.${item.clientId}`} />
+            <StatusAction busy={actions.busy} disabled={!!item.unsentGeneration && !actions.onMutateUnsent}
+              label={t('message.queue.retry')} primary
+              onPress={() => mutateFailed('retry')} testID={`pendingSend.outboxRetry.${item.clientId}`} />
             {item.canCancel !== false ? (
-              <StatusAction busy={actions.busy} label={t('message.queue.delete')}
-                onPress={() => actions.onRemoveOutbox(item.clientId)} testID={`pendingSend.outboxRemove.${item.clientId}`} />
+              <StatusAction busy={actions.busy} disabled={!!item.unsentGeneration && !actions.onMutateUnsent}
+                label={t('message.queue.delete')}
+                onPress={() => mutateFailed('delete')} testID={`pendingSend.outboxRemove.${item.clientId}`} />
             ) : null}
           </>
         ) : waiting && statusShown ? (
           <CompanionFadeIn distance={0} duration={motionDuration.fast} play={statusShown === 'revealed'}>
           <View style={styles.statusActions}>
-            <Text numberOfLines={1} style={styles.statusText}>
-              {item.waitingFor === 'computer' && actions.waitingComputerName
-                ? t('message.queue.waitingForNamedComputer', { name: actions.waitingComputerName })
-                : t(item.waitingFor === 'network' ? 'message.queue.waitingForNetwork' : 'message.queue.waitingForComputer')}
+            <Text numberOfLines={1} style={item.waitingFor === 'previous' ? styles.queueStatusText : styles.statusText}>
+              {item.waitingFor === 'previous' ? t('message.queue.waitingForPrevious')
+                : item.waitingFor === 'computer' && actions.waitingComputerName
+                  ? t('message.queue.waitingForNamedComputer', { name: actions.waitingComputerName })
+                  : t(item.waitingFor === 'network' ? 'message.queue.waitingForNetwork' : 'message.queue.waitingForComputer')}
             </Text>
             {item.waitingFor === 'computer' && actions.onReconnectComputer ? (
               <StatusAction busy={actions.busy} label={t('message.queue.reconnectComputer')}
                 onPress={actions.onReconnectComputer} testID={`pendingSend.reconnect.${item.clientId}`} />
             ) : null}
-            {outbox && item.canCancel !== false ? (
+            {outbox && item.canCancel !== false && (item.waitingFor !== 'previous' || selected) ? (
               <>
                 <View style={styles.statusDivider} />
                 <StatusAction busy={actions.busy} label={t('message.queue.cancel')}
@@ -658,6 +678,18 @@ export function PendingSendBubble({
               ? t('message.queue.withSource', { source: item.source.label, message: statusLabel })
               : statusLabel} />
           </CompanionFadeIn>
+        ) : pendingText && statusShown ? (
+          <CompanionFadeIn distance={0} duration={motionDuration.fast} play={statusShown === 'revealed'}>
+          <View style={styles.statusActions}>
+            <Text accessibilityRole="button" style={styles.statusText} onPress={() => actions.onSelect(selected ? null : item.clientId)}>
+              {t('message.queue.pendingDelivery')}
+            </Text>
+            {selected && item.canCancel !== false ? (
+              <StatusAction busy={actions.busy} label={t('message.queue.cancel')}
+                onPress={() => actions.onRemoveOutbox(item.clientId)} testID={`pendingSend.outboxRemove.${item.clientId}`} />
+            ) : null}
+          </View>
+          </CompanionFadeIn>
         ) : selected && outbox && item.canCancel !== false ? (
           // 还在上传 / 发出途中:轻点气泡才露出「取消」,平时这一行留空,只有左侧图标。
           <View style={styles.statusActions} testID={`pendingSend.outboxActions.${item.clientId}`}>
@@ -668,10 +700,13 @@ export function PendingSendBubble({
       </View>
       {/* 有具体原因的失败(比如模型不支持图片)直接写出来,用户才知道该怎么处理;图片没传上去的
           通用提示由那张图上的重传按钮表达,轻点气泡才看。 */}
-      {item.errorText && (failedImages === 0 || selected) ? (
-        <Text style={styles.errorReason} testID={`pendingSend.error.${item.clientId}`}>{item.errorText}</Text>
+      {!item.historyConfirmation && errorText && (failedImages === 0 || selected) ? (
+        <Text style={styles.errorReason} testID={`pendingSend.error.${item.clientId}`}>{errorText}</Text>
       ) : null}
       {/* 轻点气泡看排队操作为什么不可用。 */}
+      {selected && pendingText && statusShown ? (
+        <Text style={styles.rowHint}>{t('message.queue.pendingDeliveryHint')}</Text>
+      ) : null}
       {selected && item.hint ? (
         <Text style={styles.rowHint} testID={`pendingSend.hint.${item.clientId}`}>{item.hint}</Text>
       ) : null}
@@ -728,6 +763,26 @@ function QueuedSendMenu({ item, actions, accessibilityLabel }: {
       }}>
       {trigger}
     </Menu>
+  );
+}
+
+export function OutboxHistoryConfirmationRow({ clientId, requested, onConfirm, onRemove }: {
+  clientId: string;
+  requested: boolean;
+  onConfirm(clientId: string): void;
+  onRemove(clientId: string): void;
+}) {
+  const { t } = useTranslation();
+  const styles = useThemedStyles(makeStyles);
+  return (
+    <View style={styles.confirmationActions} testID={`pendingSend.outboxConfirmation.${clientId}`}>
+      <Text style={styles.statusError}>{t('message.queue.deliveryUnconfirmed')}</Text>
+      <View style={styles.statusDivider} />
+      <StatusAction busy={requested} disabled={requested} label={t('message.queue.recheckDelivery')} primary
+        onPress={() => onConfirm(clientId)} testID={`pendingSend.outboxRecheck.${clientId}`} />
+      <StatusAction disabled={requested} label={t('message.queue.delete')}
+        onPress={() => onRemove(clientId)} testID={`pendingSend.outboxRemove.${clientId}`} />
+    </View>
   );
 }
 
@@ -844,8 +899,9 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   statusRow: { alignItems: 'center', flexDirection: 'row', gap: spacing.xs, height: 46, justifyContent: 'flex-end', marginTop: -spacing.sm, maxWidth: '100%' },
   // 按钮自带 44 宽的留白,彼此只留 4 的间距。
   statusActions: { maxWidth: '100%', alignItems: 'center', alignSelf: 'stretch', flexDirection: 'row', gap: spacing.xs },
+  confirmationActions: { alignItems: 'center', flexDirection: 'row', gap: spacing.xs, maxWidth: '100%' },
   queueMenuTrigger: { alignItems: 'center', flexDirection: 'row', gap: spacing.xs, minHeight: 44, minWidth: 44 },
-  queueStatusText: { color: colors.textTertiary, fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular },
+  queueStatusText: { color: colors.textTertiary, flexShrink: 1, fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular },
   // 说明 / 报错是成句的话:13/18,二级色;失败用报错色。
   statusText: { color: colors.textSecondary, flexShrink: 1, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   statusError: { color: colors.errorText, flexShrink: 1, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
