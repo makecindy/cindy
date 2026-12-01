@@ -2239,6 +2239,30 @@ describe('group composer', () => {
     expect(optionIds()).toEqual(['botGroup.mention.bot-mine']);
   });
 
+  // §9, unit: the server returns separate main and topic pages. No local send
+  // has populated the picker when the user's first mention came from another device.
+  it('keeps main and topic mentions in timestamp order when switching mobile pages', async () => {
+    const data = group({ serverBacked: true, openPlan: null });
+    const members = [...data.members, { ...data.members[0]!, botId: 'me', actorId: 'me', isSelf: true }];
+    const main = message('main', 1, { authorKind: 'user', isSelf: true, content: '@小满', mentions: { all: false, botIds: ['xiaoman'] } });
+    const topic = message('reply', 2, { authorKind: 'user', isSelf: true, threadRootId: 'root', content: '@阿布',
+      mentions: { all: false, botIds: ['abu'] } });
+    await render({ ...data, members, messages: [main] }, 'ready', undefined, '');
+    await render({ ...data, members, messages: [topic] }, 'ready', 'root', '');
+    await type('@');
+    const order = () => [...node.querySelectorAll<HTMLElement>('[data-testid^="botGroup.mention."]')]
+      .map(option => option.dataset.testid!.slice('botGroup.mention.'.length))
+      .filter(id => ['mimi', 'abu', 'xiaoman'].includes(id));
+    expect(order()).toEqual(['abu', 'xiaoman', 'mimi']);
+    await render({ ...data, id: 'other', members, messages: [] }, 'ready', 'root', '', 'other');
+    await type('@');
+    expect(order()).toEqual(['mimi', 'abu', 'xiaoman']);
+    const otherAccount = members.map(member => member.isSelf ? { ...member, actorId: 'another-user' } : member);
+    await render({ ...data, members: otherAccount, messages: [] }, 'ready', 'root', '');
+    await type('@');
+    expect(order()).toEqual(['mimi', 'abu', 'xiaoman']);
+  });
+
   it.each(['picked', 'manual'])('removes only the %s token identity when same-name mentions coexist', async removed => {
     const data = group({ openPlan: null });
     const namesakes = [{ ...data.members[0]!, name: 'Ann' }, { ...data.members[1]!, name: 'Ann' }];

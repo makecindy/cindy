@@ -7,6 +7,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   mergeBotGroupMentionRecency,
   parseBotGroupMentionRecencyStore,
+  pruneBotGroupMentionRecency,
   pruneBotGroupMentionRecencyStore,
   recordBotGroupMentionRecency,
   type BotGroupMentionRecency,
@@ -35,7 +36,9 @@ function loadScope(scopeKey: string): Promise<boolean> {
     .then(raw => {
       const stored = parseBotGroupMentionRecencyStore(raw);
       if (Object.keys(stored).length === 0) return true;
-      for (const [id, current] of Object.entries(state.store)) stored[id] = mergeBotGroupMentionRecency(stored[id], current);
+      for (const [id, current] of Object.entries(state.store)) {
+        stored[id] = pruneBotGroupMentionRecency(mergeBotGroupMentionRecency(stored[id], current));
+      }
       state.store = pruneBotGroupMentionRecencyStore(stored);
       notify();
       return true;
@@ -52,12 +55,20 @@ export function readMobileBotGroupMentionRecency(scopeKey: string, groupId: stri
 }
 
 export function recordMobileBotGroupMentionedTargets(scopeKey: string, groupId: string | undefined, botIds: readonly string[], now = Date.now()): void {
-  if (!scopeKey || !groupId || botIds.length === 0) return;
+  if (botIds.length) saveMentionTimes(scopeKey, groupId, recordBotGroupMentionRecency(undefined, botIds, now));
+}
+
+function saveMentionTimes(scopeKey: string, groupId: string | undefined, times: BotGroupMentionRecency): void {
+  if (!scopeKey || !groupId) return;
   const state = stateFor(scopeKey);
+  const previous = state.store[groupId] ?? EMPTY;
+  if (!Object.entries(times).some(([id, at]) => at > (previous[id] ?? 0))) return;
+  const nextGroup = pruneBotGroupMentionRecency(mergeBotGroupMentionRecency(previous, times));
+  if (!Object.entries(nextGroup).some(([id, at]) => at !== previous[id])) return;
   const loaded = loadScope(scopeKey);
-  const nextGroup = recordBotGroupMentionRecency(state.store[groupId], botIds, now);
-  if (Object.keys(nextGroup).length === 0) return;
-  state.store = pruneBotGroupMentionRecencyStore({ ...state.store, [groupId]: nextGroup });
+  const nextStore = pruneBotGroupMentionRecencyStore({ ...state.store, [groupId]: nextGroup });
+  if (!nextStore[groupId]) return;
+  state.store = nextStore;
   notify();
   state.writes = state.writes.then(async () => {
     if (!await loaded) return;
@@ -65,9 +76,10 @@ export function recordMobileBotGroupMentionedTargets(scopeKey: string, groupId: 
   }).catch(() => undefined);
 }
 
-export function useMobileBotGroupMentionRecency(scopeKey: string, groupId: string | undefined): BotGroupMentionRecency {
+export function useMobileBotGroupMentionRecency(scopeKey: string, groupId: string | undefined, history?: BotGroupMentionRecency | null): BotGroupMentionRecency {
   const recency = useSyncExternalStore(subscribe, () => readMobileBotGroupMentionRecency(scopeKey, groupId), () => EMPTY);
   useEffect(() => { if (scopeKey && groupId) loadScope(scopeKey); }, [scopeKey, groupId]);
+  useEffect(() => { if (history) saveMentionTimes(scopeKey, groupId, history); }, [scopeKey, groupId, history]);
   return recency;
 }
 

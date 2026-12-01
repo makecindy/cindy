@@ -163,9 +163,16 @@ export function recordBotGroupMentionRecency(
       if (id && stamp > (next[id] ?? 0)) next[id] = stamp;
     }
   }
+  return pruneBotGroupMentionRecency(next, maxEntries);
+}
+
+export function pruneBotGroupMentionRecency(
+  recent: Record<string, number>,
+  maxEntries: number = BOT_GROUP_RECENT_MENTION_MAX_ENTRIES,
+): Record<string, number> {
   const limit = Math.max(1, Math.floor(maxEntries));
-  const entries = Object.entries(next);
-  if (entries.length <= limit) return next;
+  const entries = Object.entries(recent);
+  if (entries.length <= limit) return recent;
   entries.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   return Object.fromEntries(entries.slice(0, limit));
 }

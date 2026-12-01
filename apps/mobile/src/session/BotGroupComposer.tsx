@@ -185,7 +185,9 @@ export function BotGroupComposer({
   const mentionMembers = useMemo(() => chatGroupMentionRoster(members, conversationKind, assistantEnabled), [members, conversationKind, assistantEnabled]);
   const selfActorId = useMemo(() => members.find(member => member.isSelf === true)?.actorId, [members]);
   const recencyScopeKey = selfActorId || deviceId || 'local';
-  const persistedMentionRecency = useMobileBotGroupMentionRecency(recencyScopeKey, groupId);
+  const persistedMentionRecency = useMobileBotGroupMentionRecency(
+    recencyScopeKey, groupId, !deviceId && selfActorId && conversationKind !== 'direct' ? recentMentionedAt : undefined,
+  );
   const effectiveMentionRecency = useMemo(
     () => mergeBotGroupMentionRecency(persistedMentionRecency, recentMentionedAt),
     [persistedMentionRecency, recentMentionedAt],
