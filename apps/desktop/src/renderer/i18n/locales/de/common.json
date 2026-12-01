@@ -19088,6 +19088,7 @@
           }
         },
         "unresolved": "Ungelöste Review-Threads: {{count}}",
+        "checksFailed": "Fehlgeschlagene Prüfungen: {{count}}",
         "summaryAria": "Zusammenfassung von PR #{{number}} anzeigen",
         "unresolvedLabel": "Ungelöste Review-Threads",
         "checks": "Prüfungen",

@@ -19000,6 +19000,7 @@
           }
         },
         "unresolved": "{{count}} 条未解决的 review 评论",
+        "checksFailed": "{{count}} 项检查失败",
         "summaryAria": "查看 PR #{{number}} 汇总",
         "unresolvedLabel": "未解决的 review 评论",
         "checks": "检查",

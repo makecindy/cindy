@@ -19280,6 +19280,7 @@
           }
         },
         "unresolved": "Hilos de revisión sin resolver: {{count}}",
+        "checksFailed": "Verificaciones con errores: {{count}}",
         "summaryAria": "Ver resumen del PR #{{number}}",
         "unresolvedLabel": "Hilos de revisión sin resolver",
         "checks": "Verificaciones",

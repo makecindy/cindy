@@ -19280,6 +19280,7 @@
           }
         },
         "unresolved": "Discussões de revisão não resolvidas: {{count}}",
+        "checksFailed": "Verificações com falha: {{count}}",
         "summaryAria": "Ver resumo do PR #{{number}}",
         "unresolvedLabel": "Discussões de revisão não resolvidas",
         "checks": "Verificações",

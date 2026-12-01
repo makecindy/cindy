@@ -19280,6 +19280,7 @@
           }
         },
         "unresolved": "Fils de revue non résolus : {{count}}",
+        "checksFailed": "Vérifications en échec : {{count}}",
         "summaryAria": "Voir le résumé de la PR #{{number}}",
         "unresolvedLabel": "Fils de revue non résolus",
         "checks": "Vérifications",

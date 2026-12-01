@@ -19000,6 +19000,7 @@
           }
         },
         "unresolved": "미해결 리뷰 코멘트: {{count}}건",
+        "checksFailed": "실패한 검사: {{count}}개",
         "summaryAria": "PR #{{number}} 요약 보기",
         "unresolvedLabel": "미해결 리뷰 코멘트",
         "checks": "검사",
