@@ -822,6 +822,44 @@ it('configures relayUdpServer and stunServers on openScopedAgentNetAppSocket whi
       expect(open.mock.calls[4][0].relayUdpServer).toBe('udp.upgrade.selfhosted.example:3481');
       expect(open.mock.calls[4][0].stunServers).toEqual(['udp.upgrade.selfhosted.example:3481']);
       expect(open.mock.calls[4][0].webrtcRuntime).toBeUndefined();
+
+      // 4. First-time /info failure (timeout/network error, no mode ever cached) must still hit the 60s negative cache
+      // on subsequent sequential opens instead of stalling 3s every time, then retry after TTL expires.
+      let failHits = 0;
+      let shouldFail = true;
+      const failSock1 = makeSocket();
+      const failSock2 = makeSocket();
+      const failSock3 = makeSocket();
+      open.mockResolvedValueOnce(failSock1 as unknown as AgentNetWorkerSocket)
+        .mockResolvedValueOnce(failSock2 as unknown as AgentNetWorkerSocket)
+        .mockResolvedValueOnce(failSock3 as unknown as AgentNetWorkerSocket);
+      vi.mocked(outboundFetch).mockImplementation(async (url) => {
+        if (String(url) === 'https://flaky.selfhosted.example/api/agent-net/info') {
+          failHits += 1;
+          if (shouldFail) throw new Error('network timeout');
+          return Response.json({ protocolVersion: 2, mode: 'self-hosted', udpPort: 3482, stunHost: 'udp.flaky.selfhosted.example', features: [] });
+        }
+        return Response.json({});
+      });
+      try {
+        const flakyClient = new AgentNetClient('https://flaky.selfhosted.example', identity, certificate, publicBytes(root));
+        await openScopedAgentNetAppSocket(flakyClient, () => undefined);
+        expect(failHits).toBe(1);
+        // Sequential reopen within 60s hits negative cache even though mode was never cached.
+        nowMs += 20_000;
+        await openScopedAgentNetAppSocket(flakyClient, () => undefined);
+        expect(failHits).toBe(1);
+        // After 60s TTL expires, retries and picks up UDP.
+        shouldFail = false;
+        nowMs += 45_000;
+        await openScopedAgentNetAppSocket(flakyClient, () => undefined);
+        expect(failHits).toBe(2);
+        expect(open.mock.calls[7][0].relayUdpServer).toBe('udp.flaky.selfhosted.example:3482');
+      } finally {
+        failSock1.close();
+        failSock2.close();
+        failSock3.close();
+      }
     } finally {
       dateNowSpy.mockRestore();
       upgradeSock1.close();

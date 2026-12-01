@@ -780,6 +780,23 @@ it('backs off relay reprobe with bounded jitter and triggers throttled direct re
   router.announceRelayVia();
   expect(measures).toHaveLength(beforeDegrade + 1);
 
+  // When a scheduled reprobe tick itself observes udp -> websocket with >4 candidates,
+  // it must emit at most ONE batch (4 measures), never two overlapping batches (8) that evict each other.
+  localVia = 'udp';
+  router.announceRelayVia();
+  router.setCandidates([
+    { address: '198.51.100.1', port: 41001 },
+    { address: '198.51.100.2', port: 41002 },
+    { address: '198.51.100.3', port: 41003 },
+    { address: '198.51.100.4', port: 41004 },
+    { address: '198.51.100.5', port: 41005 },
+    { address: '198.51.100.6', port: 41006 },
+  ]);
+  const beforeTickDegrade = measures.length;
+  localVia = 'websocket';
+  vi.advanceTimersByTime(10_000);
+  expect(measures).toHaveLength(beforeTickDegrade + 4);
+
   router.stop();
   expect(probes).toEqual([]);
 });

@@ -1924,6 +1924,37 @@ describe('AgentNetSessionLinks', () => {
       // Advancing past 5s grace must not emit a duplicate offline.
       await vi.advanceTimersByTimeAsync(6_000);
       expect(hostStates.filter((s) => s.state === 'offline')).toHaveLength(1);
+
+      // 5. Bidirectional link partial recovery after SESSION_REPLACED:
+      // controller has both outbound AND inbound open (gen = G) -> SESSION_REPLACED -> ONLY outbound reopens (gen = G + 1)
+      // -> new session dies with DEVICE_OFFLINE -> offline MUST use the new generation (G + 1), NOT stale G!
+      links.controller.onFrame((env) => {
+        if (env.kind === 'link-open') {
+          links.controller.sendLinkAccept(env.src!, env.id!, { appVersion: 'controller', allowlistHash: 'hc' });
+        }
+      });
+      connect();
+      const bidirOut = links.controller.openLink('a-host', openPayload);
+      const bidirIn = links.host.openLink('b-controller', openPayload);
+      await vi.advanceTimersByTimeAsync(0);
+      await Promise.all([bidirOut, bidirIn]);
+      const genBeforeReplace = links.controller.getPeerLinkGeneration('a-host');
+      const offlineBeforeBidir = states.filter((s) => s.state === 'offline').length;
+
+      // Replace session; only controller's outbound reopens (via reopenLink), host does NOT reopen its outbound.
+      sessions.controller!.dispose('SESSION_REPLACED');
+      sessions.host!.dispose('SESSION_REPLACED');
+      connect();
+      await vi.advanceTimersByTimeAsync(0);
+      const genAfterPartialRecover = links.controller.getPeerLinkGeneration('a-host');
+      expect(genAfterPartialRecover).toBe(genBeforeReplace + 1);
+
+      // New session now dies with genuine DEVICE_OFFLINE: offline MUST carry genAfterPartialRecover (not stale genBeforeReplace).
+      sessions.controller!.dispose('DEVICE_OFFLINE');
+      sessions.host!.dispose('DEVICE_OFFLINE');
+      const offlineAfterBidir = states.filter((s) => s.state === 'offline');
+      expect(offlineAfterBidir).toHaveLength(offlineBeforeBidir + 1);
+      expect(offlineAfterBidir.at(-1)!.linkGeneration).toBe(genAfterPartialRecover);
     } finally {
       vi.useRealTimers();
     }

@@ -191,13 +191,13 @@ export class PathRouter<R> {
     this.reprobe = setTimeout(() => {
       this.reprobe = null;
       if (!this.running || this.port.closed()) return;
-      this.announceRelayVia();
-      if (this.localPreference === 'auto') this.evaluateAutoRoute(true);
+      const probedOnDegrade = this.announceRelayVia();
+      const autoSwitchedToDirect = this.localPreference === 'auto' && this.evaluateAutoRoute(true) && !this.effectivePreferRelay();
       const current = this.port.path();
       if (current === 'direct') {
         this.resetRelayDiagnostics();
         this.reprobeStep = 0;
-      } else if (current === 'relay' && !this.effectivePreferRelay()) {
+      } else if (current === 'relay' && !this.effectivePreferRelay() && !probedOnDegrade && !autoSwitchedToDirect) {
         this.probeCandidates();
         this.reprobeStep = Math.min(this.reprobeStep + 1, REPROBE_BACKOFF_MULTIPLIERS.length - 1);
       }
@@ -210,18 +210,19 @@ export class PathRouter<R> {
     (this.reprobe as { unref?: () => void }).unref?.();
   }
 
-  /** 中转腿从 UDP 退化到 WebSocket 时，立即解除旧 UDP RTT 的自动切路冷却并在节流保护下轻测直连，不中断现役会话。 */
-  private onRelayDegradedToWebSocket(): void {
-    if (this.port.closed()) return;
+  /** 中转腿从 UDP 退化到 WebSocket 时，立即解除旧 UDP RTT 的自动切路冷却并在节流保护下轻测直连，不中断现役会话。返回本轮是否已发出探测/测速。 */
+  private onRelayDegradedToWebSocket(): boolean {
+    if (this.port.closed()) return false;
     this.reprobeStep = 0;
     this.lastAutoSwitchAt = Number.NEGATIVE_INFINITY;
     if (this.running) this.scheduleReprobe();
-    if (this.port.path() !== 'relay') return;
+    if (this.port.path() !== 'relay') return false;
     const now = this.now();
-    if (now - this.lastRelayDegradeProbeAt < this.reprobeMs) return;
+    if (now - this.lastRelayDegradeProbeAt < this.reprobeMs) return false;
     this.lastRelayDegradeProbeAt = now;
     if (this.effectivePreferRelay()) this.measureStandbyPath();
     else this.probeCandidates();
+    return true;
   }
 
   /** The peer's candidate addresses, already filtered and ordered (public first). */
@@ -263,14 +264,15 @@ export class PathRouter<R> {
    * Tells the peer how this side reaches the relay, when that changed since it was last told. The transport calls it once its
    * control stream is written (its first byte says what the stream is), then every reprobe round checks again.
    */
-  announceRelayVia(): void {
-    if (this.port.closed()) return;
+  announceRelayVia(): boolean {
+    if (this.port.closed()) return false;
     const via = this.port.localRelayVia?.() ?? null;
-    if (via === null || via === this.announcedRelayVia) return;
+    if (via === null || via === this.announcedRelayVia) return false;
     const previous = this.announcedRelayVia;
     this.announcedRelayVia = via;
     this.port.writeControl(`${JSON.stringify({ relayVia: via })}\n`);
-    if (previous === 'udp' && via === 'websocket') this.onRelayDegradedToWebSocket();
+    if (previous === 'udp' && via === 'websocket') return this.onRelayDegradedToWebSocket();
+    return false;
   }
 
   private announcePathPreference(): void {

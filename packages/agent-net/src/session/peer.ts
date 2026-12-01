@@ -335,7 +335,9 @@ export class SessionPeer {
     const sampleUpper = sentMono !== undefined ? peerAt - sentMono : undefined;
     const tightSample = sentMono !== undefined && recvMono - sentMono <= MAX_RESULT_CLOCK_ANCHOR_RTT_MS;
     if (this.peerClockLowerBound !== undefined && sampleUpper !== undefined && this.peerClockLowerBound > sampleUpper) {
-      this.peerClockLowerBound = source === 'accept' || tightSample ? sampleLower : sampleUpper;
+      // Remote monotonic clock paused relative to ours: always re-anchor with `sampleLower` (a proven
+      // lower bound <= H - C), never `sampleUpper`, so `deadline` can never slip late and violate §5.4.
+      this.peerClockLowerBound = sampleLower;
       return;
     }
     if (this.peerClockLowerBound === undefined) {

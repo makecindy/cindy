@@ -686,6 +686,37 @@ it('self-heals skewed deadlines in one RTT without running expired invokes and p
     flushToCaller();
     await expect(onTimeWrite).resolves.toEqual({ ok: true, result: 'write:on-time' });
     expect(ran.map((r) => r.channel)).toEqual(['test:healed', 'write:on-time']);
+
+    // 3. Remote peer monotonic clock paused (-30s behind caller) + slow 3s reply:
+    // downward re-anchor MUST use `sampleLower` (true lower bound <= H - C), NEVER `sampleUpper` (~3s too high),
+    // so a subsequent 20ms write delayed 100ms with cancel withheld still expires on callee with 0 executions (§5.4).
+    const remoteClockLagMs = 30_000;
+    const realNow = performance.now.bind(performance);
+    const slowAfterRemoteSleep = caller.request('test:slow-after-remote-sleep', [], { timeoutMs: 10_000 });
+    const reqFrames = toCallee.splice(0);
+    // Simulate callee clock being 30s behind caller and executing the request for 3000ms before responding.
+    vi.advanceTimersByTime(3_000);
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => realNow() - remoteClockLagMs);
+    try {
+      for (const frame of reqFrames) onCalleeData(frame.lane, frame.bytes);
+    } finally {
+      nowSpy.mockRestore();
+    }
+    flushToCaller();
+    await expect(slowAfterRemoteSleep).resolves.toEqual({ ok: true, result: 'test:slow-after-remote-sleep' });
+
+    const lateAfterRemoteSleep = caller.request('write:late-after-remote-sleep', [], { timeoutMs: 20 });
+    vi.advanceTimersByTime(100);
+    await expect(lateAfterRemoteSleep).resolves.toMatchObject({ ok: false, error: { code: 'INVOKE_TIMEOUT' } });
+    // Deliver ONLY normal lane while callee's clock is still 30s behind caller: callee MUST reject via tight `deadline`.
+    const lateNormalFrames = toCallee.splice(0).filter((f) => f.lane === 'normal');
+    const nowSpy2 = vi.spyOn(performance, 'now').mockImplementation(() => realNow() - remoteClockLagMs);
+    try {
+      for (const frame of lateNormalFrames) onCalleeData(frame.lane, frame.bytes);
+    } finally {
+      nowSpy2.mockRestore();
+    }
+    expect(ran.map((r) => r.channel)).toEqual(['test:healed', 'write:on-time', 'test:slow-after-remote-sleep']);
   } finally {
     vi.useRealTimers();
   }

@@ -720,10 +720,11 @@ export async function openScopedAgentNetAppSocket(api: AgentNetClient, assertCur
   let relayUdpServer: string | undefined = primaryStun ?? undefined;
   let mode: unknown = lastRelayMode.get(api.base);
   // 资源专用连接（供应商分享/共享任务）同样需要中转 UDP 与 STUN 候选，否则从建链起就长期锁在 WebSocket 中转上；
-  // 优先复用已有正向 UDP 缓存，无 UDP 负结果按 SCOPED_NO_UDP_CACHE_TTL_MS（60s）有界过期且单飞重查，
-  // 避免服务升级启用 UDP 后永久锁在 WS，也防止失败覆盖已有正缓存或突刺打 `/info`。
-  const hasFreshNegativeCache = !primaryStun && lastRelayMode.has(api.base)
-    && Date.now() - (lastNoUdpInfoAt.get(api.base) ?? 0) < SCOPED_NO_UDP_CACHE_TTL_MS;
+  // 优先复用已有正向 UDP 缓存，无 UDP 或首次查询失败的负结果按 SCOPED_NO_UDP_CACHE_TTL_MS（60s）有界过期且单飞重查，
+  // 避免服务升级启用 UDP 后永久锁在 WS，也防止首次失败未命中负缓存反复等 3 秒或失败覆盖已有正缓存。
+  const lastNoUdpAt = lastNoUdpInfoAt.get(api.base);
+  const hasFreshNegativeCache = !primaryStun && lastNoUdpAt !== undefined
+    && Date.now() - lastNoUdpAt < SCOPED_NO_UDP_CACHE_TTL_MS;
   if (!primaryStun && !hasFreshNegativeCache) {
     let probe = scopedInfoInFlight.get(api.base);
     if (!probe) {

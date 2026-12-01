@@ -527,7 +527,9 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       peer.outboundLost = false;
       peer.generation += 1;
       peer.linkOnSession = true;
-      this.dischargeReplaceGrace(peer, 'outbound');
+      // 任一方向在新会话上成功恢复即推进了当前 peer.generation（证明对端在线），旧代次的替换离线义务随之作废；
+      // 后续若新会话真断线将按最新 peer.generation 正常结算 offline，避免旧代次覆盖新代次被 Desktop 当过期事件忽略。
+      this.clearReplaceGrace(peer);
       peer.githubRead = Array.isArray(accept.capabilities) && accept.capabilities.includes(DEVICE_LINK_CAPABILITY_GITHUB_READ_V1);
       const resume = accepted as { agentNetInvokeEpoch?: unknown; agentNetResumeOnly?: unknown } | null;
       const epoch = resume?.agentNetInvokeEpoch;
@@ -720,7 +722,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     peer.generation += 1;
     peer.linkOnSession = true;
     peer.inbound = true;
-    this.dischargeReplaceGrace(peer, 'inbound');
+    this.clearReplaceGrace(peer);
     // 推送压缩只认这次 link-open 的声明；对不上（被挤掉、id 不符）时当作不支持，发明文。跨账号和 Device Link 一样不压缩。
     const accepted = offer && !isScopedPeer(dst) && !this.pushDeflateRejected.has(dst) ? acceptedPushDeflateDictionaries(offer.capabilities) : [];
     peer.pushDictionary = accepted.length > 0 ? Math.max(...accepted) : undefined;
@@ -900,11 +902,12 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     if (!peer) return;
     const pendingOffline = peer.pendingReplaceOffline;
     this.clearReplaceGrace(peer);
+    const hadCurrentLink = peer.outbound !== 'idle' || peer.inbound;
     const hadOutbound = peer.outbound !== 'idle' || !!pendingOffline?.hadOutbound;
     const hadInbound = peer.inbound || !!pendingOffline?.hadInbound;
     const hadLink = hadOutbound || hadInbound;
-    const effectiveGeneration = pendingOffline?.generation ?? peer.generation;
-    const effectiveEpoch = pendingOffline?.connectionEpoch ?? this.options.connectionEpoch(src);
+    const effectiveGeneration = hadCurrentLink ? peer.generation : (pendingOffline?.generation ?? peer.generation);
+    const effectiveEpoch = hadCurrentLink ? this.options.connectionEpoch(src) : (pendingOffline?.connectionEpoch ?? this.options.connectionEpoch(src));
     this.options.log.info(`agent-net session closed peer=${shortDeviceRef(src)} code=${code} hadLink=${hadLink}`);
     if (peer.outbound !== 'idle') peer.outboundLost = !peer.outboundClosed;
     peer.outbound = 'idle';
