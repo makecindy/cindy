@@ -110,6 +110,8 @@ import {
 import {
   clearAllDeviceProviders,
   evictDeviceProviders,
+  getCachedDeviceProviders,
+  markDeviceProvidersStale,
   type DeviceProvidersPayload,
 } from '@/device-link/deviceProvidersCache';
 import {
@@ -118,6 +120,7 @@ import {
 } from '@/device-link/providerShareCatalogCache';
 import {
   evictAgentCapabilitiesForDevice,
+  markAgentCapabilitiesStaleForDevice,
   resetAgentCapabilitiesCache,
 } from '@/session/agentCapabilitiesCache';
 import { createDeviceCatalogRefresh } from '@/device-link/deviceCatalogRefresh';
@@ -1913,7 +1916,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       // ≠ 对方重新授权或本机用户主动重开(对方结束链路后一直在线是常态)。
       // 解除点只有:transport-timeout / 新连接代际 / 显式 openLink 成功
       // (见 linkClose.ts 的具名 lift 入口)。
-      if (presence.recovered) void rehydrate(snap.deviceId);
+      if (presence.recovered) {
+        if (!getCachedDeviceProviders(snap.deviceId)
+          && getCachedDeviceProviders(snap.deviceId, { allowRetainedDisplay: true })) {
+          catalogRefresh.notify(snap.deviceId);
+        }
+        void rehydrate(snap.deviceId);
+      }
     };
     const offPresence = client.onPresenceChanged((snap) => applyPresence(snap, 'ws'));
     const offPeerPath = client.onPeerPathChanged(({ deviceId, path }) => {
@@ -3280,10 +3289,10 @@ function markOfflineDeviceMirrors(deviceIds: readonly string[]): void {
   remoteSessionStore.markDevicesOffline(deviceIds);
   for (const deviceId of deviceIds) {
     invalidateScheduleIndexForDevice(deviceId);
-    evictDeviceProviders(deviceId);
+    markDeviceProvidersStale(deviceId);
     evictProviderShareCatalogs(deviceId);
     evictDeviceModelMeta(deviceId);
-    evictAgentCapabilitiesForDevice(deviceId);
+    markAgentCapabilitiesStaleForDevice(deviceId);
     evictComposerPaletteCacheForDevice(deviceId);
     markPluginResultCardCacheStaleForDevice(deviceId);
   }

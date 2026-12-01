@@ -90,6 +90,12 @@ export function commitAgentCapabilities(
   return true;
 }
 
+/** Transient offline/refresh stale mark: fence pre-disconnect in-flight writes while
+ * keeping cached capabilities visible until the next background read commits. */
+export function markAgentCapabilitiesStaleForDevice(deviceId: string): void {
+  deviceGen.set(deviceId, getAgentCapabilitiesGeneration(deviceId) + 1);
+}
+
 /** device-link:设备下线 / 切换时按 deviceId 前缀驱逐(与 providers 缓存同时机由调用方触发)。 */
 export function evictAgentCapabilitiesForDevice(deviceId: string): void {
   const prefix = `${deviceId} `;
