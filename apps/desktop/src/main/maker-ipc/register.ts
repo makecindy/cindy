@@ -7,7 +7,7 @@ import { selectMakerBroadcastTargets } from './broadcastTargets.js';
 import { bindSessionUsageAccount } from '../usage/sessionUsageOwner.js';
 import { readContextRecoverySessionWithPorts, classifyCodexHistoryWithPorts, commitContextRecoveryWithPorts, replayContextRecoveryWithPorts, contextRecoveryRebuilt } from './contextRecoveryAssembly.js';
 import { desktopContextRecoveryAbortSignal } from './contextRecoveryAssembly.desktop.js';
-import { createSessionContextWindowBudgetReconcile } from './sessionContextWindowBudgetReconcile.js';
+import { createSessionContextWindowBudgetReconcile, type SessionContextWindowBudgetChange } from './sessionContextWindowBudgetReconcile.js';
 import { appliedContextWindowBudgets, pendingSessionContextWindowBudgetReconciles } from './sessionContextWindowBudgetState.js';
 import {
   bindSessionSubscriptionAccount,
@@ -4839,12 +4839,12 @@ let contextOverflowRolloverHolder: ReturnType<typeof createContextOverflowRollov
  * 时 no-op —— 预算已落库，下一次启动或恢复同样会按新值启动。
  */
 let sessionContextWindowBudgetApplier:
-  | ((sessionId: string, change: { previous: number | null; next: number | null }) => Promise<void>)
+  | ((sessionId: string, change: SessionContextWindowBudgetChange) => Promise<void>)
   | null = null;
 
 export async function applySessionContextWindowBudgetChange(
   sessionId: string,
-  change: { previous: number | null; next: number | null },
+  change: SessionContextWindowBudgetChange,
 ): Promise<void> {
   await sessionContextWindowBudgetApplier?.(sessionId, change);
 }
@@ -7149,7 +7149,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   sessionContextWindowBudgetApplier = contextWindowBudgetReconcile.sessionContextWindowBudgetApplier;
   // 伙伴级默认预算落库后的运行时通知：走同一支 applier，该伙伴的活任务同样「下一条消息生效」。
-  configureBotContextWindowBudgetApply(applySessionContextWindowBudgetChange);
+  configureBotContextWindowBudgetApply((sessionId, change) =>
+    applySessionContextWindowBudgetChange(sessionId, { ...change, source: 'bot' }));
   const { replayPendingSessionContextWindowBudgetUnderLock } = contextWindowBudgetReconcile;
 
   setModelContextRuntimeRefreshListener(() => {

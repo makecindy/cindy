@@ -24,6 +24,13 @@ import { withSendToSessionLock } from './sendToSessionLock.js';
 import { appliedContextWindowBudgets, pendingSessionContextWindowBudgetReconciles } from './sessionContextWindowBudgetState.js';
 
 type SessionContextBudget = ReturnType<typeof createSessionContextBudget>;
+/** 哪一层报了这次预算变化：任务级档位（session）还是伙伴默认（bot）。 */
+export type SessionContextWindowBudgetChangeSource = 'session' | 'bot';
+export interface SessionContextWindowBudgetChange {
+  previous: number | null;
+  next: number | null;
+  source?: SessionContextWindowBudgetChangeSource;
+}
 type PendingCredentialSwitchTarget = { model: string; providerId: string | null; forceSessionRebuild?: boolean; selectionSource?: 'agent' };
 
 export interface SessionContextWindowBudgetReconcilePorts {
@@ -49,7 +56,7 @@ export function createSessionContextWindowBudgetReconcile(ports: SessionContextW
     getPendingCredentialSwitchTarget, registerPendingCredentialSwitchForSession, runtimeMutationDeps, log,
   } = ports;
   let sessionContextWindowBudgetApplier:
-    | ((sessionId: string, change: { previous: number | null; next: number | null }) => Promise<void>)
+    | ((sessionId: string, change: SessionContextWindowBudgetChange) => Promise<void>)
     | null = null;
 
   /**
@@ -64,6 +71,7 @@ export function createSessionContextWindowBudgetReconcile(ports: SessionContextW
   const reconcileSessionContextWindowBudgetUnderLock = async (
     sessionId: string,
     previous: number | null,
+    source: SessionContextWindowBudgetChangeSource = 'session',
   ): Promise<void> => {
     const live = getMakerIfReady()?.getSession(sessionId);
     if (!live) {
@@ -103,7 +111,13 @@ export function createSessionContextWindowBudgetReconcile(ports: SessionContextW
     // 有效窗口（预算与模型级上限取更紧者）没变就不重建：避免每次改档位都关活实例。
     // `previous` 只代表任务级保存值：没设过桩时为 null，但活实例承的是伙伴级默认。
     // 拿 null 去比较会把「伙伴 50K → 任务 200K」判成没变（模型默认也是 200K），保存后不生效。
-    const previousWindow = previous ?? (readBotContextWindowBudget ? await readBotContextWindowBudget(sessionId) : null);
+    // 两种通知的 `previous` 含义不同：伙伴通知里它就是**旧伙伴值**（null = 之前没设过），
+    // 任务通知里它只是旧任务级保存值（null = 任务没设过，活实例承的是当下伙伴默认）。
+    // 伙伴通知若也做这个替换，首次设置就会被替换成刚落的库的新值而判成「没变」：
+    // 不重建、不登记意图，delegation 任务固定在旧资料版本上继续用旧窗口（Greptile P1）。
+    const previousWindow = source === 'bot'
+      ? previous
+      : previous ?? (readBotContextWindowBudget ? await readBotContextWindowBudget(sessionId) : null);
     if (!contextWindowBudgetChangesEffectiveWindow({
       catalog, agent, providerId, modelId: row.model,
       previous: previousWindow, next: latestBudget,
@@ -175,7 +189,7 @@ export function createSessionContextWindowBudgetReconcile(ports: SessionContextW
     const activeMaker = getMakerIfReady();
     if (!activeMaker || !activeMaker.getSession(sessionId)) return;
     await withSendToSessionLock(sessionId, () => (
-      reconcileSessionContextWindowBudgetUnderLock(sessionId, change.previous)
+      reconcileSessionContextWindowBudgetUnderLock(sessionId, change.previous, change.source)
     ));
   };
   /**

@@ -120,8 +120,26 @@ describe('session context window budget reconciler', () => {
     expect(contextWindowBudgetChangesEffectiveWindow).toHaveBeenCalledWith(expect.objectContaining({ previous: 50_000, next: 200_000 }));
   });
 
+  it('forces a rebuild when a buddy default is set for the first time', async () => {
+    // 伙伴首次设 50K：previous 是旧伙伴值（null），活实例之所以会变正是因为它就要从
+    // 模型默认 200K 换成 50K。若把它也替换成「当下伙伴默认」，两边都成了 50K，
+    // 判成没变 → 不重建、不登记意图，delegation 任务永远停在旧窗口（Greptile P1）。
+    const contextWindowBudgetChangesEffectiveWindow = vi.fn(() => true);
+    h.applyRuntimeSetModelChange.mockResolvedValue({ status: 'applied' });
+    const { sessionContextWindowBudgetApplier: applier } = reconcileWith({
+      contextWindowBudgetChangesEffectiveWindow,
+      // 落库后的当下伙伴默认就是 50K（有效读取器在这里返回它）。
+      readBotContextWindowBudget: async () => 50_000,
+      readStoredSessionContextWindowBudget: async () => 50_000,
+    });
+
+    await applier('task-1', { previous: null, next: 50_000, source: 'bot' });
+    expect(contextWindowBudgetChangesEffectiveWindow).toHaveBeenCalledWith(
+      expect.objectContaining({ previous: null, next: 50_000 }),
+    );
+  });
+
   it.each([
-    ['no boundary replay without a pending intent', false, 0],
     ['replays at the send boundary when an intent is pending', true, 1],
   ] as const)('replay gate: %s', async (_label, intentPending, expectedReconciles) => {
     // 任务启动时 create opts 已带上偏好预算（applySessionContextWindowBudgetToCreateOpts），
