@@ -9289,7 +9289,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               // 品牌行与输入区分行:logo 与按钮排在同一条 flex 行上,按钮排装不下时整排
               // 折到 logo 下方(左边缘与 logo 对齐),不再绝对定位叠在 logo 上——换行点
               // 跟着实测宽度走,窗口一窄就提前换开。输入区 w-full,永远独占一行。
-              // mb 用 margin 而不是 gap-y:各状态下与输入区的间距才是同一个 15px。
+              // mb 用 margin 而不是 gap-y:各状态下与输入区的间距才是同一个 14px
+              // （space-3.5;间距只取 DTCG 刻度，见 DESIGN §5）。
               className="relative flex w-full flex-wrap items-end gap-x-4"
               // 与进行中对话页同源:内容列宽度跟随 useProportionalWidth 算出的
               // inputWidth，为两侧保留边距，窄屏随可用空间收窄。
@@ -9300,7 +9301,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               <ThemeBrandLockup
                 theme={activeColorTheme}
                 testId="create-agent-brand-lockup"
-                className="mb-[15px] mr-auto shrink-0"
+                className="mb-3.5 mr-auto shrink-0"
               />
               {/* mode pill + worktree 高级入口(齿轮在 pill 右侧,对齐旧 F1-E 布局)。
                   2026-07-19 修复:488cb33 对齐 Figma 重排时把 WorktreeChipsRow 注入删丢,
