@@ -71,6 +71,10 @@ export interface ChatExecutionCorePorts {
   readonly personalMask: boolean;
   readonly personalMaskTools: boolean;
   readonly companion?: Pick<CompanionCloudRuntime, 'receivePrivateReport' | 'isDirectRoom' | 'isShadowed' | 'installConfirmed' | 'kickMirror'>;
+  /** A Host may continue work it already leased after another device becomes home. */
+  mayRunClaimedActor?(actor: Actor): boolean;
+  /** A Host only stops the input that took the lease, even in a dedicated lane. */
+  abortClaimedInput?: (sessionId: string, inputClientId: string) => Promise<void>;
   readonly deliverToCanonical?: DeliverToCanonical;
   readonly onStepSettled?: (event: BotGroupStepSettledEvent) => void;
   localBot: (actorId: string) => { id: string; displayName: string; status: string; description?: string | null } | undefined;
@@ -82,7 +86,8 @@ export interface ChatExecutionCorePorts {
   groupRoom: (roomId: string) => Promise<string>;
   subscribe: (roomId: string, cursor: string) => void;
   changed: (roomId: string) => void;
-  wakeWork: (actorId: string) => void;
+  wakeWork: (actorId: string, settledRoomId: string) => void;
+  laneReady?(actorId: string): void;
   hasPlanning: (roomId: string) => boolean;
   replacePlanIntent: (roomId: string) => Promise<unknown>;
   quoteSnapshot: (roomId: string, messageId: string, members: Promise<Member[]>, direct: boolean) => Promise<BotGroupQuoteView>;
@@ -100,7 +105,7 @@ export interface ChatExecutionCorePorts {
   assistantSessionStore: Parameters<typeof createGroupAssistantTasks>[0]['store'];
   storedReply: GroupTaskCardsDeps['storedReply'];
   inputSender: GroupTaskCardsDeps['inputSender'];
-  registerToolAuthority: (sessionId: string, authority: GroupToolAuthority) => () => void;
+  registerToolAuthority: (sessionId: string, authority: GroupToolAuthority, inputClientId: string) => () => void;
   denyTool: () => GroupToolDenial;
 }
 
@@ -330,10 +335,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     running, textProgress, forgetRun, laneContext, failureCodes, recordLocalFailureDiagnostic,
     updateExecution, validateExecutionAuthority,
   });
-  const plans = createChatExecutionPlans(ports, (executionId, epoch) => {
+  function cancelLocalRun(executionId: string, epoch?: number) {
     const run = running.get(executionId);
     if (run && (epoch === undefined || run.execution.epoch === epoch)) return cancelExecution(run);
-  });
+  }
+  const plans = createChatExecutionPlans(ports, cancelLocalRun);
 
   /** A companion this installation runs: active here, homed on this computer, and not shadowed or unconfirmed. */
   const claimable = (a: Actor) => a.kind === 'bot' && !a.disabled && ports.localBot(a.id)?.status === 'active'
@@ -772,7 +778,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         isCurrent: () => live() && !run.settlement,
         validate: () => validateExecutionAuthority(run),
         onTaskCreated: created => void postTaskCard(run, s, threadRootId, created),
-      });
+      }, run.clientId);
       const words = bodyText(source).trim();
       let message = formatGroupRequest({ words, heading, background });
       run.mentionable = mentionableTeammates(s, execution.bot_id);
@@ -867,7 +873,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     resolveLane(run);
     try {
       const owned = ports.actors.find(actor => actor.id === execution.bot_id);
-      if (!owned || !claimable(owned)) throw new Error('MEMBER_UNAVAILABLE');
+      if (!owned || !(ports.mayRunClaimedActor?.(owned) ?? claimable(owned))) throw new Error('MEMBER_UNAVAILABLE');
       z.object({ access_mode: z.enum(['owner', 'chat', 'tools']), access_revision: z.number().int().positive() }).parse(execution);
       // Legacy event work must never create a lane or reach an Agent after upgrade.
       if (!ordinaryExecution(execution)) throw new Error('INVALID_EXECUTION_TRIGGER');
@@ -970,7 +976,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           validate: () => validateExecutionAuthority(run),
           onDenied: error => postCapabilityNotice(run, error.temporary ? 'GROUP_AUTHORIZATION_UNAVAILABLE' : 'GROUP_AUTHORIZATION_REQUIRED', threadRootId),
           onTaskCreated: task => void postTaskCard(run, s, threadRootId, task),
-        });
+        }, run.clientId);
         if (run.plan && run.workspace?.ownerSessionId) {
           const settings = workspaces().read(s.room.id)!;
           const key = `${run.plan.id}:${execution.access_mode}:${execution.access_revision}`;
@@ -1403,7 +1409,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   /** Keep a failed lane lookup local to this turn and retry with bounded backoff. */
   function resolveLane(run: Running) {
     if (run.lane || run.laneLookup || Date.now() < (run.laneLookupAfter ?? 0)) return;
-    run.laneLookup = executionLane(run.execution).then(value => { run.lane = value; }, () => {
+    run.laneLookup = executionLane(run.execution).then(value => {
+      run.lane = value;
+      if (current() && running.get(run.execution.id) === run) ports.laneReady?.(run.execution.bot_id);
+    }, () => {
       const failures = run.laneLookupFailures = (run.laneLookupFailures ?? 0) + 1;
       run.laneLookupAfter = Date.now() + Math.min(60_000, 2_000 * 2 ** Math.min(failures - 1, 5));
     }).finally(() => { run.laneLookup = undefined; });
@@ -1416,7 +1425,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   function forgetRun(run: Running) {
     running.delete(run.execution.id);
     const botId = run.execution.bot_id;
-    ports.wakeWork(botId);
+    ports.wakeWork(botId, run.execution.conversation_id);
     if (!runsOf(botId).length) return;
     const hints = queuedHints.get(botId) ?? new Map<string, WorkHint>();
     hints.set(`room:${run.execution.conversation_id}`, { roomId: run.execution.conversation_id });
@@ -1699,6 +1708,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     runLocation(executionId: string): Readonly<Pick<Running, 'started' | 'sessionId' | 'accepted' | 'clientId' | 'executor'>> | undefined {
       return running.get(executionId);
     },
+    activeRooms() { return new Set([...running.values()].map(run => run.execution.conversation_id)); },
+    cancelLocalRun,
     retrySettlements() {
       for (const run of running.values()) if (run.settlement) void deliverSettlement(run);
     },

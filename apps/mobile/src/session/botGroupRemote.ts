@@ -9,6 +9,7 @@ import { resolveRemoteText, type RemoteActionEffect, type RemoteCollectionItem, 
 import {
   BOT_GROUP_ATTACHMENTS_MAX,
   BOT_GROUP_CHAT_PRIMITIVE,
+  BOT_GROUP_EXECUTION_PRIMITIVE,
   BOT_GROUP_READ_ONLY_PRIMITIVE,
   BOT_GROUP_MEMBER_LINK_REL,
   BOT_GROUP_REMOTE_COLLECTION_ID,
@@ -43,7 +44,7 @@ import { chatGroupMembership } from '@cindy/maker-shared/botGroupPresentation';
 /** Member links point at the teammates collection; avatars come from its cached rows. */
 export const BOT_GROUP_TEAMMATES_COLLECTION_ID = 'teammates';
 /** Declared on `get` so the host sends the structured chat block instead of Markdown. */
-export const BOT_GROUP_CLIENT_PRIMITIVES: readonly string[] = [BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE];
+export const BOT_GROUP_CLIENT_PRIMITIVES: readonly string[] = [BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE];
 
 export function botGroupResourceRef(groupId: string): RemoteResourceRef {
   return { collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, kind: BOT_GROUP_REMOTE_RESOURCE_KIND, id: groupId };
@@ -533,8 +534,13 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
 /** The chat block of a group resource read with `BOT_GROUP_CLIENT_PRIMITIVES`. */
 export function botGroupChatDataFromResource(resource: Pick<RemoteResource, 'blocks'>): BotGroupRemoteChatData | null {
   const block = resource.blocks?.find((candidate) => candidate.primitive === BOT_GROUP_CHAT_PRIMITIVE
-    || candidate.primitive === BOT_GROUP_READ_ONLY_PRIMITIVE);
-  return block ? parseBotGroupChatData(block.data) : null;
+    || candidate.primitive === BOT_GROUP_READ_ONLY_PRIMITIVE || candidate.primitive === BOT_GROUP_EXECUTION_PRIMITIVE);
+  const data = block ? parseBotGroupChatData(block.data) : null;
+  if (!data || !block) return null;
+  if (block.primitive === BOT_GROUP_EXECUTION_PRIMITIVE)
+    return { ...data, supportsGroupExecution: recordOf(block.data)?.supportsGroupExecution === true };
+  if (block.primitive === BOT_GROUP_READ_ONLY_PRIMITIVE) return { ...data, supportsGroupExecution: false };
+  return data;
 }
 
 // ---- Actions ---------------------------------------------------------------

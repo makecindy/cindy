@@ -37,7 +37,7 @@ import { rejoinRemovedDevice } from '../../desktop/src/main/device-link/deviceRe
 import { AgentNetSessionLinks, agentNetSessionLane, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
 import { HOST_CONTRACT_CHANNELS } from '@cindy/maker-shared/host-channel-contract';
 import type { TaskTagRequest } from '@cindy/maker-shared';
-import { BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND, BOT_GROUP_READ_ONLY_PRIMITIVE } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID, BOT_GROUP_REMOTE_RESOURCE_KIND, BOT_GROUP_READ_ONLY_PRIMITIVE } from '@cindy/maker-shared/botGroupChat';
 import { createInboundDispatch, type InboundDispatchPorts } from '../../desktop/src/main/device-link/dispatch.js';
 import type { createScheduleOperations } from '../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { createInvokeRegistry } from '../../desktop/src/main/device-link/invokeRegistryCore.js';
@@ -320,7 +320,7 @@ export interface HostDeviceLinkPorts {
   groupEntry?: (
     captureAccess: (peer: string, write: boolean) => () => void,
     hasViewer: (groupId?: string) => boolean,
-  ) => RemoteResourceProvider & { dispose?(): void };
+  ) => RemoteResourceProvider & { executionReady?(): boolean; dispose?(): void };
   companionControl?: {
     receiveVersion(): number;
     active(assertAccess: () => void): CompanionCloudControl | null;
@@ -438,9 +438,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     const request = parseRemoteResourceManifestRequest(raw);
     if (!request) throwIpcError('INVALID_PARAMS', 'Invalid remote resource manifest request');
     const manifest = resources.manifest(context, request);
-    // A pre-G2 Host cannot present a sendable group to an older controller that does not
-    // understand the read-only chat primitive. Discovery must hide the entry too.
-    return groupEntry && !request.client.primitives.includes(BOT_GROUP_READ_ONLY_PRIMITIVE)
+    const groupSupported = request.client.primitives.includes(BOT_GROUP_READ_ONLY_PRIMITIVE)
+      || (request.client.primitives.includes(BOT_GROUP_EXECUTION_PRIMITIVE) && groupEntry?.executionReady?.());
+    return groupEntry && !groupSupported
       ? { ...manifest, collections: manifest.collections.filter(item => item.id !== BOT_GROUP_REMOTE_COLLECTION_ID) }
       : manifest;
   });
