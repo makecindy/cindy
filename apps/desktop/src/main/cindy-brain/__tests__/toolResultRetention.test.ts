@@ -116,6 +116,71 @@ describe('tool result retention store', () => {
     expect(retention.read('aaaaaaaaaaaaaaaa').text).toBe('');
     expect(retention.read('bbbbbbbbbbbbbbbb').text).toBe('two');
   });
+
+  // Unit, production `createToolResultRetention`: concurrent sessions must not evict each other,
+  // `will-model-request` keeps the latest request set via `pruneSessionPoint` without a fixed count cap,
+  // and the host-wide byte ceiling rejects over-cap entries before writing without touching other sessions.
+  it('isolates sessions, prunes stale model-request tokens, and enforces the host-wide byte cap', async () => {
+    const { existsSync, readdirSync } = await import('node:fs');
+    const retention = createToolResultRetention({ maxEntries: 2, maxTotalBytes: 24 });
+    const fS1a = keep('aaaa'); // 8 bytes
+    const fS1b = keep('bbbb'); // 8 bytes
+    const fS2a = keep('cccc'); // 8 bytes
+    expect(retention.put('1111111111111111', { sessionId: 's1', toolUseId: 'a', file: fS1a, chars: 4, point: 'did-tool-result' })).toBe(true);
+    expect(retention.put('2222222222222222', { sessionId: 's1', toolUseId: 'b', file: fS1b, chars: 4, point: 'did-tool-result' })).toBe(true);
+    expect(retention.put('3333333333333333', { sessionId: 's2', toolUseId: 'c', file: fS2a, chars: 4, point: 'did-tool-result' })).toBe(true);
+    // `s2` was not evicted by `s1`, and `s1` adding a 3rd entry only evicts `s1`'s oldest entry.
+    const fS1c = keep('dddd'); // 8 bytes
+    expect(retention.canPut('4444444444444444', 4, { sessionId: 's1', point: 'did-tool-result' })).toBe(true);
+    expect(retention.put('4444444444444444', { sessionId: 's1', toolUseId: 'd', file: fS1c, chars: 4, point: 'did-tool-result' })).toBe(true);
+    expect(retention.read('1111111111111111').text).toBe('');
+    expect(existsSync(fS1a)).toBe(false);
+    expect(retention.read('3333333333333333').text).toBe('cccc');
+    expect(retention.bytes).toBe(24);
+
+    // At the 24-byte host cap, another session's new model-request entry is rejected without evicting s1/s2.
+    expect(retention.canPut('5555555555555555', 2, { sessionId: 's3', point: 'will-model-request' })).toBe(false);
+    const fOver = keep('zz');
+    expect(retention.put('5555555555555555', { sessionId: 's3', toolUseId: '', file: fOver, chars: 2, point: 'will-model-request' })).toBe(false);
+    expect(retention.read('3333333333333333').text).toBe('cccc');
+    expect(retention.read('5555555555555555').text).toBe('');
+
+    // Freeing s1/s2 makes room for > maxEntries `will-model-request` entries in one session,
+    // and pruning removes only tokens absent from the latest request.
+    retention.dropSession('s1');
+    retention.dropSession('s2');
+    const m1 = keep('aa');
+    const m2 = keep('bb');
+    const m3 = keep('cc');
+    expect(retention.put('aaaaaaaaaaaaaaaa', { sessionId: 'm', toolUseId: '', file: m1, chars: 2, point: 'will-model-request' })).toBe(true);
+    expect(retention.put('bbbbbbbbbbbbbbbb', { sessionId: 'm', toolUseId: '', file: m2, chars: 2, point: 'will-model-request' })).toBe(true);
+    expect(retention.put('cccccccccccccccc', { sessionId: 'm', toolUseId: '', file: m3, chars: 2, point: 'will-model-request' })).toBe(true);
+    expect(retention.stats.entries).toBe(3);
+    expect(retention.pruneSessionPoint('m', 'will-model-request', new Set(['bbbbbbbbbbbbbbbb']))).toBe(2);
+    expect(existsSync(m1)).toBe(false);
+    expect(existsSync(m2)).toBe(true);
+    expect(existsSync(m3)).toBe(false);
+    expect(retention.read('bbbbbbbbbbbbbbbb').text).toBe('bb');
+
+    // Pre-write check in `withRetainedToolResults` skips writing disk files when over the byte cap.
+    const capRoot = tempDir('cindy-retention-cap-');
+    const cappedStore = createToolResultRetention({ maxTotalBytes: 1024 });
+    const run = vi.fn(async () => ({}));
+    const withRetention = withRetainedToolResults(
+      { enabled: () => true, run } as ToolLifecycleControl,
+      cappedStore,
+      { rootDir: capRoot, readOwnerId: () => 'owner-a' },
+    );
+    await withRetention.run('session-cap', event({
+      engine: 'claude-code',
+      toolName: 'Bash',
+      result: { stdout: 'x'.repeat(TOOL_LIFECYCLE_PAYLOAD_LIMIT + 100), stderr: '' },
+    } as unknown as ToolLifecycleEvent), undefined);
+    expect(readdirSync(capRoot)).toEqual([]);
+    const passed = run.mock.calls[0] as unknown as [string, ToolLifecycleEvent & { retained?: { token: string; chars: number } }];
+    expect(passed[1].retained).toBeDefined();
+    expect(cappedStore.read(passed[1].retained!.token, 0, 100, 'owner-a')).toEqual({ text: '', nextOffset: null, chars: 0 });
+  });
 });
 
 describe('withRetainedToolResults', () => {

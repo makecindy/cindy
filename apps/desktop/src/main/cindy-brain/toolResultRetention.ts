@@ -18,7 +18,10 @@ import { activeOwnerScopeKey } from '../appSessionState.js';
  * Access is gated by owner scope, active control point, and current task selection —
  * a handle alone never grants cross-account or cross-task read authority.
  */
+/** Per-session FIFO ceiling for `did-tool-result` handles; concurrent sessions never evict each other. */
 export const TOOL_RESULT_RETENTION_MAX_ENTRIES = 256;
+/** Host-wide UTF-16LE disk ceiling across all sessions and control points (512 MiB). */
+export const TOOL_RESULT_RETENTION_MAX_BYTES = 512 * 1024 * 1024;
 /** One read page; a plugin loops on `nextOffset` instead of asking for everything. */
 export const TOOL_RESULT_READ_PAGE_CHARS = 20_000;
 /** Preview length for native results; the same size the Pi bridge shows. */
@@ -50,13 +53,27 @@ export interface RetainedToolResultPage {
 }
 
 export interface ToolResultRetention {
-  put(token: string, entry: RetainedToolResult): void;
+  /** Pre-write check against the host-wide disk byte cap so over-cap originals skip disk writes. */
+  canPut(
+    token: string,
+    chars: number,
+    scope?: { sessionId?: string; point?: RetainedPayloadPoint },
+  ): boolean;
+  /** Store a handle; returns `false` without mutating or evicting other sessions if over the host byte cap. */
+  put(token: string, entry: RetainedToolResult): boolean;
   meta(token: string): RetainedToolResult | undefined;
   read(token: string, offset?: number, limit?: number, ownerId?: string): RetainedToolResultPage;
   readFull(token: string, ownerId?: string): string | undefined;
+  /** Remove entries for `(sessionId, point)` whose tokens are absent from `keepTokens` and unlink their files. */
+  pruneSessionPoint(
+    sessionId: string,
+    point: RetainedPayloadPoint,
+    keepTokens?: ReadonlySet<string>,
+  ): number;
   dropSession(sessionId: string): void;
   dropOwner(ownerId: string): void;
   readonly stats: { chars: number; entries: number };
+  readonly bytes: number;
 }
 
 const EMPTY: RetainedToolResultPage = { text: '', nextOffset: null, chars: 0 };
@@ -95,42 +112,126 @@ function readPage(entry: RetainedToolResult, start: number, want: number, pageCh
 }
 
 export function createToolResultRetention(
-  opts: { maxEntries?: number; pageChars?: number } = {},
+  opts: { maxEntries?: number; maxTotalBytes?: number; pageChars?: number } = {},
 ): ToolResultRetention {
-  const maxEntries = opts.maxEntries ?? TOOL_RESULT_RETENTION_MAX_ENTRIES;
+  const maxToolResultEntriesPerSession = opts.maxEntries ?? TOOL_RESULT_RETENTION_MAX_ENTRIES;
+  const maxTotalBytes = opts.maxTotalBytes ?? TOOL_RESULT_RETENTION_MAX_BYTES;
   const pageChars = opts.pageChars ?? TOOL_RESULT_READ_PAGE_CHARS;
-  // Insertion order is the FIFO order; re-putting a token makes it newest.
   const entries = new Map<string, RetainedToolResult>();
+  // Per-session token buckets: `did-tool-result` uses per-session FIFO insertion order,
+  // while `will-model-request` keeps the latest request's externalized set without a fixed count cap.
+  const sessionToolResults = new Map<string, Set<string>>();
+  const sessionModelRequests = new Map<string, Set<string>>();
   let chars = 0;
+  let totalBytes = 0;
   const unlinkSafe = (file: string): void => {
     try { rmSync(file, { force: true }); } catch { /* best effort: the dir is swept on exit/restart */ }
   };
-  const evictOldest = (): boolean => {
-    const oldest = entries.keys().next();
-    if (oldest.done) return false;
-    const entry = entries.get(oldest.value)!;
+  const bucketMapFor = (point: RetainedPayloadPoint) =>
+    point === 'will-model-request' ? sessionModelRequests : sessionToolResults;
+  const removeFromBucket = (token: string, entry: RetainedToolResult): void => {
+    const point: RetainedPayloadPoint = entry.point ?? 'did-tool-result';
+    const map = bucketMapFor(point);
+    const set = map.get(entry.sessionId);
+    if (!set) return;
+    set.delete(token);
+    if (set.size === 0) map.delete(entry.sessionId);
+  };
+  const deleteEntry = (token: string, unlinkFile = true): boolean => {
+    const entry = entries.get(token);
+    if (!entry) return false;
+    entries.delete(token);
+    removeFromBucket(token, entry);
     chars -= entry.chars;
-    entries.delete(oldest.value);
-    // The file is the original; a handle table bound that leaves the bytes behind is not a bound.
-    unlinkSafe(entry.file);
+    totalBytes -= entry.chars * 2;
+    if (unlinkFile) unlinkSafe(entry.file);
     return true;
+  };
+  const evictOldestSessionToolResult = (sessionId: string): boolean => {
+    const set = sessionToolResults.get(sessionId);
+    if (!set) return false;
+    const oldest = set.values().next();
+    if (oldest.done) return false;
+    return deleteEntry(oldest.value, true);
+  };
+  const canPut = (
+    token: string,
+    entryChars: number,
+    scope?: { sessionId?: string; point?: RetainedPayloadPoint },
+  ): boolean => {
+    if (!Number.isFinite(entryChars) || entryChars <= 0) return false;
+    const point: RetainedPayloadPoint = scope?.point ?? 'did-tool-result';
+    if (point === 'did-tool-result' && maxToolResultEntriesPerSession <= 0) return false;
+    const neededBytes = entryChars * 2;
+    const existing = entries.get(token);
+    const replacedBytes = existing ? existing.chars * 2 : 0;
+    let evictedBytes = 0;
+    if (point === 'did-tool-result' && scope?.sessionId) {
+      const set = sessionToolResults.get(scope.sessionId);
+      if (set) {
+        const effectiveSize = set.has(token) ? set.size - 1 : set.size;
+        let toEvict = effectiveSize - maxToolResultEntriesPerSession + 1;
+        if (toEvict > 0) {
+          for (const candidate of set) {
+            if (candidate === token) continue;
+            const candidateEntry = entries.get(candidate);
+            if (candidateEntry) evictedBytes += candidateEntry.chars * 2;
+            toEvict -= 1;
+            if (toEvict <= 0) break;
+          }
+        }
+      }
+    }
+    return totalBytes - replacedBytes - evictedBytes + neededBytes <= maxTotalBytes;
+  };
+  const pruneSessionPoint = (
+    sessionId: string,
+    point: RetainedPayloadPoint,
+    keepTokens?: ReadonlySet<string>,
+  ): number => {
+    const set = bucketMapFor(point).get(sessionId);
+    if (!set || set.size === 0) return 0;
+    let removed = 0;
+    for (const token of [...set]) {
+      if (keepTokens?.has(token)) continue;
+      if (deleteEntry(token, true)) removed += 1;
+    }
+    return removed;
   };
   const ownerMatches = (entry: RetainedToolResult, ownerId?: string): boolean => {
     if (entry.ownerId === undefined || ownerId === undefined) return true;
     return entry.ownerId === ownerId;
   };
   return {
+    canPut,
     put(token, entry) {
       const existing = entries.get(token);
-      if (existing) {
-        entries.delete(token);
-        chars -= existing.chars;
-        if (existing.file !== entry.file) unlinkSafe(existing.file);
+      if (!Number.isFinite(entry.chars) || entry.chars <= 0) {
+        if (existing) deleteEntry(token, existing.file !== entry.file);
+        return false;
       }
-      while (entries.size >= maxEntries && evictOldest()) { /* bounded handle table */ }
-      if (entry.chars === 0) return;
+      const point: RetainedPayloadPoint = entry.point ?? 'did-tool-result';
+      if (!canPut(token, entry.chars, { sessionId: entry.sessionId, point })) return false;
+      if (existing) {
+        deleteEntry(token, existing.file !== entry.file);
+      }
+      if (point === 'did-tool-result') {
+        while (
+          (sessionToolResults.get(entry.sessionId)?.size ?? 0) >= maxToolResultEntriesPerSession
+          && evictOldestSessionToolResult(entry.sessionId)
+        ) { /* bounded per-session tool-result table */ }
+      }
       entries.set(token, entry);
+      const map = bucketMapFor(point);
+      let set = map.get(entry.sessionId);
+      if (!set) {
+        set = new Set<string>();
+        map.set(entry.sessionId, set);
+      }
+      set.add(token);
       chars += entry.chars;
+      totalBytes += entry.chars * 2;
+      return true;
     },
     meta(token) {
       return entries.get(token);
@@ -151,23 +252,19 @@ export function createToolResultRetention(
         return undefined;
       }
     },
+    pruneSessionPoint,
     dropSession(sessionId) {
-      for (const [token, entry] of entries) {
-        if (entry.sessionId !== sessionId) continue;
-        chars -= entry.chars;
-        entries.delete(token);
-        unlinkSafe(entry.file);
-      }
+      pruneSessionPoint(sessionId, 'did-tool-result');
+      pruneSessionPoint(sessionId, 'will-model-request');
     },
     dropOwner(ownerId) {
-      for (const [token, entry] of entries) {
+      for (const [token, entry] of [...entries]) {
         if (entry.ownerId !== ownerId) continue;
-        chars -= entry.chars;
-        entries.delete(token);
-        unlinkSafe(entry.file);
+        deleteEntry(token, true);
       }
     },
     get stats() { return { chars, entries: entries.size }; },
+    get bytes() { return totalBytes; },
   };
 }
 
@@ -271,9 +368,12 @@ function keepLocally(
       randomBytes(8).toString('hex'),
     );
     if (!payload.retained || payload.keptText === undefined) return event;
+    if (!retention.canPut(payload.retained.token, payload.keptText.length, { sessionId, point: 'did-tool-result' })) {
+      return { ...(payload.data as ToolLifecycleEvent), retained: payload.retained } as ToolLifecycleEvent;
+    }
     const file = writeRetainedPayloadFile(rootDir, payload.retained.token, payload.keptText);
     if (!file) return event;
-    retention.put(payload.retained.token, {
+    const stored = retention.put(payload.retained.token, {
       sessionId,
       toolUseId: event.toolCallId,
       file,
@@ -281,12 +381,18 @@ function keepLocally(
       ownerId,
       point: 'did-tool-result',
     });
+    if (!stored) {
+      try { rmSync(file, { force: true }); } catch { /* best effort */ }
+    }
     return { ...(payload.data as ToolLifecycleEvent), retained: payload.retained } as ToolLifecycleEvent;
   }
   const token = randomBytes(8).toString('hex');
+  if (!retention.canPut(token, ready.keptText.length, { sessionId, point: 'did-tool-result' })) {
+    return { ...event, result: ready.data, retained: { token, chars: ready.keptText.length } } as ToolLifecycleEvent;
+  }
   const file = writeRetainedPayloadFile(rootDir, token, ready.keptText);
   if (!file) return event;
-  retention.put(token, {
+  const stored = retention.put(token, {
     sessionId,
     toolUseId: event.toolCallId,
     file,
@@ -294,6 +400,9 @@ function keepLocally(
     ownerId,
     point: 'did-tool-result',
   });
+  if (!stored) {
+    try { rmSync(file, { force: true }); } catch { /* best effort */ }
+  }
   // The path stays in the table: plugins get a token, never a host path they could read around.
   return { ...event, result: ready.data, retained: { token, chars: ready.keptText.length } } as ToolLifecycleEvent;
 }
@@ -467,7 +576,7 @@ export function withRetainedToolResults(
       }
       let chars = transfer.retained.chars;
       try { chars = statSync(transfer.file).size / 2; } catch { /* keep the declared length */ }
-      retention.put(transfer.retained.token, {
+      const stored = retention.put(transfer.retained.token, {
         sessionId,
         toolUseId: event.toolCallId,
         file: transfer.file,
@@ -475,6 +584,9 @@ export function withRetainedToolResults(
         ownerId,
         point: 'did-tool-result',
       });
+      if (!stored && !retention.meta(transfer.retained.token)) {
+        try { rmSync(transfer.file, { force: true }); } catch { /* best effort */ }
+      }
       return base.run(sessionId, { ...event, retained: transfer.retained } as ToolLifecycleEvent, signal);
     },
   };

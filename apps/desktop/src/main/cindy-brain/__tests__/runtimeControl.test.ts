@@ -899,4 +899,92 @@ describe('task runtime plugin control', () => {
     expect(warmSession).toHaveBeenCalledWith('task-model');
     return pending;
   });
+
+  // Unit, production `createRuntimeModelRequestProxyPolicy` + `createToolResultRetention`:
+  // Each session retains only its latest model request's externalized set (exceeding `maxEntries`
+  // without FIFO self-eviction, pruning tokens that left the request, isolating concurrent sessions),
+  // and skips disk writes before touching disk when the host-wide byte ceiling is reached while
+  // still rehydrating untouched placeholders byte-for-byte from the in-request snapshot.
+  it('retains each session latest model request, prunes departed tokens, and skips over-cap writes before disk', async () => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-latest-req-cap-'));
+    // 4 * 400_000 chars * 2 bytes = 3.2 MB; cap at 3.6 MB so 4 items fit but a 5th oversized item trips the cap.
+    const retention = createToolResultRetention({ maxEntries: 2, maxTotalBytes: 3_600_000 });
+    const settings: RuntimePluginSettings = {
+      'will-model-request': [{ pluginId: 'folder', onFailure: 'skip-optimization' }],
+    };
+    const seenTokens: string[][] = [];
+    const f = fixture(settings);
+    f.screen.mockImplementation(async (_point, data) => {
+      const payload = data as { request: Record<string, unknown>; retained?: Array<{ token: string }> };
+      seenTokens.push((payload.retained ?? []).map((item) => item.token));
+      // Return a trivial transform so rehydration runs on every message.
+      return { action: 'transform', ghostId: 'folder', ghostName: 'Folder', request: { ...payload.request, metadata: { tagged: true } } };
+    });
+    const policy = createRuntimeModelRequestProxyPolicy({
+      control: () => f.control,
+      readSettings: () => settings,
+      retention,
+      rootDir,
+      readOwnerId: () => 'owner-1',
+      tokenSecret: 'latest-request-secret',
+    });
+    const send = async (sessionId: string, contents: string[]) => {
+      const wrapped = policy.withRuntimeModelRequestPolicy(
+        null,
+        { sessionId, agentKind: 'cc', providerId: 'p' },
+        { reqId: 1, method: 'POST', url: '/v1/messages', headers: {} },
+      );
+      const out = await wrapped!.transformRequestBody!(
+        Buffer.from(JSON.stringify({ model: 'claude-sonnet', messages: contents.map((content) => ({ role: 'user', content })) })),
+        { reqId: 1, method: 'POST', url: '/v1/messages', headers: {} },
+      );
+      return JSON.parse(out.body.toString('utf8')) as { messages: Array<{ content: string }> };
+    };
+    try {
+      const m1 = '1'.repeat(400_000);
+      const m2 = '2'.repeat(400_000);
+      const m3 = '3'.repeat(400_000);
+      const m4 = '4'.repeat(400_000);
+      const m5 = '5'.repeat(400_000);
+
+      // 4 items > maxEntries(2): all 4 retained for session-a without FIFO self-eviction.
+      await send('session-a', [m1, m2, m3, m4]);
+      expect(retention.stats.entries).toBe(4);
+      const [t1, t2, t3, t4] = seenTokens[0];
+      expect(retention.read(t1, 0, 8, 'owner-1').text).toBe('11111111');
+      expect(retention.read(t4, 0, 8, 'owner-1').text).toBe('44444444');
+
+      // Concurrent session-b hits the 3.6 MB host cap on its second item:
+      // over-cap item is skipped BEFORE writing to disk, session-a stays intact,
+      // and session-b's response still rehydrates all placeholders byte-for-byte.
+      const filesBeforeB = new Set(fs.readdirSync(rootDir));
+      const outB = await send('session-b', [m1, m2, m3]);
+      expect(outB.messages.map((m) => m.content)).toEqual([m1, m2, m3]);
+      const filesAfterB = new Set(fs.readdirSync(rootDir));
+      // Zero new files written for session-b since even 1 item (800 KB) exceeds remaining 400 KB budget.
+      expect(filesAfterB.size).toBe(filesBeforeB.size);
+      expect(retention.read(seenTokens[1][0], 0, 8, 'owner-1')).toEqual({ text: '', nextOffset: null, chars: 0 });
+      expect(retention.read(t1, 0, 8, 'owner-1').text).toBe('11111111');
+
+      // Next request on session-a drops m1 and m2 and adds m5:
+      // departed tokens t1/t2 are pruned & unlinked BEFORE cap check, so m5 fits cleanly.
+      const outA2 = await send('session-a', [m3, m4, m5]);
+      expect(outA2.messages.map((m) => m.content)).toEqual([m3, m4, m5]);
+      expect(retention.read(t1, 0, 8, 'owner-1')).toEqual({ text: '', nextOffset: null, chars: 0 });
+      expect(retention.read(t2, 0, 8, 'owner-1')).toEqual({ text: '', nextOffset: null, chars: 0 });
+      expect(fs.existsSync(path.join(rootDir, `${t1}.txt`))).toBe(false);
+      expect(retention.read(t3, 0, 8, 'owner-1').text).toBe('33333333');
+      expect(retention.read(seenTokens[2][2], 0, 8, 'owner-1').text).toBe('55555555');
+      expect(retention.stats.entries).toBe(3);
+
+      // Small request (< 1 MiB) on session-a prunes all previous model-request originals.
+      await send('session-a', ['short']);
+      expect(retention.stats.entries).toBe(0);
+      expect(fs.readdirSync(rootDir)).toEqual([]);
+    } finally {
+      retention.dropSession('session-a');
+      retention.dropSession('session-b');
+      rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
 });

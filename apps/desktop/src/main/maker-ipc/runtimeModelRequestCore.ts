@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from 'node:crypto';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, rmSync, statSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { brotliDecompress, gunzip, zstdDecompress } from 'node:zlib';
 import type { RequestTransformCtx, RoutingDecision } from '@cindy/anthropic-compat-proxy';
@@ -101,26 +101,56 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       const ownerId = readOwnerId();
       if (input.preRetained?.length) {
         // Pi bridge already compacted oversized strings into local `tool-retention` files.
-        const publicItems: ModelRequestRetainedItem[] = [];
+        // Keep only tokens present in this latest request for this session before checking disk caps.
+        const keepTokens = new Set<string>();
+        const parsedItems: Array<{
+          token: string;
+          preview: string;
+          declaredChars: number;
+          trustedFile?: string;
+        }> = [];
         for (const item of input.preRetained) {
           if (typeof item.token !== 'string' || !/^[0-9a-f]{16}$/.test(item.token)) continue;
           const preview = typeof item.preview === 'string' ? item.preview : '';
           const declaredChars = typeof item.chars === 'number' && Number.isFinite(item.chars) && item.chars >= 0
             ? item.chars : 0;
-          if (typeof item.file === 'string' && isTrustedRetentionFile(item.file, item.token, rootDir)) {
+          const trustedFile = typeof item.file === 'string' && isTrustedRetentionFile(item.file, item.token, rootDir)
+            ? item.file
+            : undefined;
+          if (trustedFile) keepTokens.add(item.token);
+          parsedItems.push({ token: item.token, preview, declaredChars, trustedFile });
+        }
+        retention.pruneSessionPoint(input.sessionId, 'will-model-request', keepTokens);
+        const publicItems: ModelRequestRetainedItem[] = [];
+        for (const { token, preview, declaredChars, trustedFile } of parsedItems) {
+          if (trustedFile) {
             let chars = declaredChars;
-            try { chars = statSync(item.file).size / 2; } catch { /* keep declared */ }
-            retention.put(item.token, {
-              sessionId: input.sessionId,
-              toolUseId: '',
-              file: item.file,
-              chars,
-              ownerId,
-              point: 'will-model-request',
-            });
-            publicItems.push({ token: item.token, chars, preview });
+            try { chars = statSync(trustedFile).size / 2; } catch { /* keep declared */ }
+            const existing = retention.meta(token);
+            const alreadyCurrent = Boolean(
+              existing
+              && existing.sessionId === input.sessionId
+              && existing.ownerId === ownerId
+              && existing.chars === chars
+              && existing.point === 'will-model-request'
+              && existing.file === trustedFile,
+            );
+            if (!alreadyCurrent) {
+              const stored = retention.put(token, {
+                sessionId: input.sessionId,
+                toolUseId: '',
+                file: trustedFile,
+                chars,
+                ownerId,
+                point: 'will-model-request',
+              });
+              if (!stored && !retention.meta(token)) {
+                try { rmSync(trustedFile, { force: true }); } catch { /* best effort */ }
+              }
+            }
+            publicItems.push({ token, chars, preview });
           } else {
-            publicItems.push({ token: item.token, chars: declaredChars, preview });
+            publicItems.push({ token, chars: declaredChars, preview });
           }
         }
         if (publicItems.length) retainedForPlugin = publicItems;
@@ -138,6 +168,9 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
             GHOST_MODEL_REQUEST_MAX_CHARS,
           );
           pluginRequest = compacted.request;
+          // Retain only the latest request's externalized set for this session; free stale files before cap checks.
+          const keepTokens = new Set<string>(compacted.retained?.map((item) => item.token) ?? []);
+          retention.pruneSessionPoint(input.sessionId, 'will-model-request', keepTokens);
           if (compacted.retained?.length) {
             retainedForPlugin = compacted.retained;
             localKeptTexts = compacted.keptTexts;
@@ -154,13 +187,16 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
                 && existsSync(existing.file)
                 && isTrustedRetentionFile(existing.file, item.token, rootDir)
               ) {
-                // Stable cross-request handle: refresh FIFO recency in-place without rewriting disk.
-                retention.put(item.token, existing);
+                // Stable cross-request handle already stored on disk; zero write.
+                continue;
+              }
+              if (!retention.canPut(item.token, text.length, { sessionId: input.sessionId, point: 'will-model-request' })) {
+                // Host disk cap reached: skip writing before touching disk; readback truthfully reports unretained.
                 continue;
               }
               const file = writeRetainedPayloadFile(rootDir, item.token, text);
               if (!file) continue;
-              retention.put(item.token, {
+              const stored = retention.put(item.token, {
                 sessionId: input.sessionId,
                 toolUseId: '',
                 file,
@@ -168,6 +204,9 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
                 ownerId,
                 point: 'will-model-request',
               });
+              if (!stored) {
+                try { rmSync(file, { force: true }); } catch { /* best effort */ }
+              }
             }
           }
         } catch (error) {

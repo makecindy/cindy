@@ -1976,14 +1976,29 @@ function installRuntimeModelControl(pi: any) {
 
 const bridgeRetainedDir = process.env.PI_CODING_AGENT_DIR
   ? path.join(process.env.PI_CODING_AGENT_DIR, 'tool-retention') : '';
+const BRIDGE_MODEL_RETENTION_MAX_BYTES = 512 * 1024 * 1024;
 const modelRequestRetentionSecret = randomBytes(32);
 const bridgeRetainedWritten = new Map<string, { file: string; chars: number }>();
+let bridgeRetainedBytes = 0;
 let bridgeRetainedPruned = false;
+function pruneBridgeModelOriginals(keepTokens?: Set<string>): void {
+  for (const [token, entry] of [...bridgeRetainedWritten]) {
+    if (keepTokens?.has(token)) continue;
+    bridgeRetainedWritten.delete(token);
+    bridgeRetainedBytes = Math.max(0, bridgeRetainedBytes - entry.chars * 2);
+    try { rmSync(entry.file, { force: true }); } catch { /* 单个文件失败不影响清理 */ }
+  }
+}
 function retainBridgeOriginal(token: string, text: string): string | undefined {
   if (!bridgeRetainedDir) return undefined;
   const cached = bridgeRetainedWritten.get(token);
   if (cached && cached.chars === text.length && existsSync(cached.file)) {
     return cached.file;
+  }
+  const existingBytes = cached ? cached.chars * 2 : 0;
+  const neededBytes = text.length * 2;
+  if (bridgeRetainedBytes - existingBytes + neededBytes > BRIDGE_MODEL_RETENTION_MAX_BYTES) {
+    return undefined;
   }
   try {
     mkdirSync(bridgeRetainedDir, { recursive: true, mode: 0o700 });
@@ -1999,6 +2014,7 @@ function retainBridgeOriginal(token: string, text: string): string | undefined {
     const file = path.join(bridgeRetainedDir, token + '.txt');
     // 0600:原文可能含密钥类内容,同机其他账户不得读。
     writeFileSync(file, Buffer.from(text, 'utf16le'), { mode: 0o600 });
+    bridgeRetainedBytes = Math.max(0, bridgeRetainedBytes - existingBytes) + neededBytes;
     bridgeRetainedWritten.set(token, { file, chars: text.length });
     return file;
   } catch {
@@ -2027,6 +2043,8 @@ async function runtimeModelControl(ctx: any, input: any): Promise<any> {
           .slice(0, 16),
         ${MODEL_REQUEST_PAYLOAD_LIMIT},
       );
+      const keepTokens = new Set<string>(compacted.retained?.map((item: any) => item.token) ?? []);
+      pruneBridgeModelOriginals(keepTokens);
       if (compacted.retained?.length) {
         keptTexts = compacted.keptTexts;
         const retained = compacted.retained.map((item: any) => {
