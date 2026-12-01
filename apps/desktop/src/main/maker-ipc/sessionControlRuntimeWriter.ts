@@ -147,6 +147,7 @@ export function createSessionControlRuntimeWriter(ports: RuntimeRoutePorts): Ses
           effortExplicit: patch.effort !== undefined,
           fastExplicit: patch.fastMode !== undefined,
           routeExplicit,
+          ...(preserveModelGroupBinding ? { persistRoute: true } : {}),
           ...(keepModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
           routeChangeAttribution: { by: 'agent', reason: 'explicit' },
         },

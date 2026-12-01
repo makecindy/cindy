@@ -20100,7 +20100,83 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const sameDevice = currentEffective
             ? (currentEffective.agentDeviceId ?? null) === resolvedDeviceId
             : false;
+          const boundAccountId = resolved.route.accountId
+            ? readSessionBoundSubscriptionAccount(found.sessionId, resolved.route.providerId)
+            : undefined;
+          const accountChanges = Boolean(
+            resolved.route.accountId && boundAccountId && boundAccountId !== resolved.route.accountId,
+          );
           await assertCurrent();
+          if (accountChanges) {
+            const live = getMaker().getSession(found.sessionId);
+            if (isSessionInTurn(found.sessionId) || live?.isTurnRunning() || (live?.listBackgroundTasks().length ?? 0) > 0) {
+              return {
+                ok: false,
+                errorCode: 'CONFLICT',
+                message: 'Worker 正在运行，账号切换会在 Worker 空闲后重试。',
+              };
+            }
+            const result = await performSessionAgentSwitch(agentSwitchDeps, {
+              sessionId: found.sessionId,
+              targetAgentKind: resolvedHarness,
+              agentDeviceId: resolvedDeviceId,
+              model: resolved.route.model,
+              providerId: resolved.route.providerId,
+              ...(patch.effort !== undefined
+                ? { effort: patch.effort }
+                : resolved.route.effort
+                  ? { effort: resolved.route.effort as Effort }
+                  : {}),
+              ...(patch.fastMode !== undefined
+                ? { fastMode: patch.fastMode }
+                : resolved.route.fastMode !== undefined
+                  ? { fastMode: resolved.route.fastMode }
+                  : {}),
+              applyNow: true,
+              preserveModelGroupBinding: true,
+              routeChangeAttribution: { by: 'model-group', reason: 'explicit' },
+              localSubscriptionAccount: routedLocalAccountStep(
+                found.sessionId,
+                resolved.route.providerId,
+                resolved.route.accountId,
+                true,
+                () => {
+                  if (resolved.decisionId) desktopModelGroupRuntime.resolver.commit(resolved.decisionId);
+                },
+              ),
+            });
+            bindModelGroupSession(
+              found.sessionId,
+              { type: 'route', id: requestedModelGroup },
+              modelGroupCandidateKey(resolved.route),
+              Date.now(),
+              patch.effort !== undefined ? { taskEffort: true } : {},
+            );
+            if (!result.switched && result.deferred) {
+              return {
+                ok: false,
+                errorCode: 'CONFLICT',
+                message: 'Worker 账号切换尚未落地，请在下一条消息前重试。',
+              };
+            }
+            return {
+              ok: true,
+              status: 'applied',
+              generation: getSessionRuntimeControlSnapshot(found.sessionId).generation,
+              effectiveProfile: {
+                agentKind: resolvedHarness,
+                agentDeviceId: resolvedDeviceId,
+                model: resolved.route.model,
+                providerId: resolved.route.providerId,
+                effort: (patch.effort ?? resolved.route.effort ?? null) as Effort | null,
+                fastMode: patch.fastMode ?? resolved.route.fastMode ?? false,
+              },
+              pendingMutation: null,
+              workerId: found.workerId,
+              sessionId: found.sessionId,
+              modelGroup: requestedModelGroup,
+            };
+          }
           const result = await sessionControlService.setSessionRuntime({
             targetSessionId: found.sessionId,
             expectedGeneration: generation,
