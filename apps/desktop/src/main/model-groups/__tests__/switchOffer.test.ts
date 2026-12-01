@@ -1072,6 +1072,50 @@ describe('model group session bindings', () => {
     bindModelGroupSession('bot-s1', { type: 'route', id: 'r1' }, CURRENT, 10);
     expect(await isModelGroupSessionDetachedForDispatch('bot-s1')).toBe(false);
   });
+
+  // 2026-12-01 回归(model-groups.md §6.3)：定时任务发到已有任务且未覆盖模型时，runModelGroupBeforeSend
+  // 不应因 scheduled=true 被整体跳过，并须向候选事实透传 scheduled: true；若 readSession 返回 null
+  // (如存在 scheduledModelBaseline 临时覆盖)，仍安全跳过。tier: unit。
+  it('evaluates and switches bound model group before send on scheduled runs without model override', async () => {
+    bindModelGroupSession('sched-s1', { type: 'route', id: 'r1' }, CURRENT, 10);
+    const evaluateTurnRouting = vi.fn(async () => ({
+      action: 'switch' as const,
+      cause: 'preflight-unavailable' as const,
+      crossEngine: false,
+      crossLocation: false,
+      selection: { type: 'route' as const, id: 'r1' },
+      groupName: '主力',
+      fromLabel: 'GPT · A',
+      toLabel: 'GPT · B',
+      target: { ...CANDIDATES[3], agentDeviceId: null },
+    }));
+    const applySameEngineRoute = vi.fn(async () => ({}));
+    const switched = await runModelGroupBeforeSend({
+      readSession: async () => ({ source: 'desktop', agentKind: 'codex', providerId: 'acct-a', model: 'gpt' }),
+      evaluateTurnRouting,
+      applySameEngineRoute,
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+    }, 'sched-s1', { scheduled: true });
+
+    expect(switched).toMatchObject({ switched: true });
+    expect(evaluateTurnRouting).toHaveBeenCalledWith(
+      'sched-s1',
+      expect.anything(),
+      expect.objectContaining({ scheduled: true }),
+    );
+    expect(applySameEngineRoute).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'acct-b' }));
+
+    // When readSession returns null (e.g. active scheduledModelBaseline override), pre-send stays skipped.
+    evaluateTurnRouting.mockClear();
+    const skipped = await runModelGroupBeforeSend({
+      readSession: async () => null,
+      evaluateTurnRouting,
+      applySameEngineRoute,
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+    }, 'sched-s1', { scheduled: true });
+    expect(skipped).toEqual({ switched: false });
+    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+  });
 });
 
 describe('evaluateModelGroupBeforeSend', () => {
