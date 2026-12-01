@@ -118,6 +118,48 @@ export default {
           `${token} split across lines even though it fits: ${JSON.stringify(result)}`);
         assert.equal(result.copied, `${list ? '- ' : ''}hello ${token}`, `${token}: copy must preserve the text without visual joiners`);
       }
+      // Chromium resolves logical edges; jsdom cannot, so check the CJK and
+      // Pi fragment joins here with the production editor and stylesheet.
+      const cjkPills = await editor.evaluate((root) => {
+        const instance = root.editor;
+        instance.commands.setContent({ type: 'doc', content: [{ type: 'paragraph',
+          content: [{ type: 'text', text: '/中文(写作) /中文(写作) 文字 /skill:中文(写作)' }] }] });
+        instance.view.dispatch(instance.state.tr.setMeta('slashCommandDecoration', [
+          { name: '中文(写作)', description: '', runtimeCommandName: 'skill:中文(写作)' },
+        ]));
+        const pills = [...root.querySelectorAll('.slash-cmd-pill')]
+          .filter(element => getComputedStyle(element).display !== 'none');
+        return {
+          starts: pills.filter(element => parseFloat(getComputedStyle(element).borderLeftWidth) > 0)
+            .map(element => element.textContent),
+          ends: pills.filter(element => parseFloat(getComputedStyle(element).borderRightWidth) > 0)
+            .map(element => element.textContent),
+        };
+      });
+      assert.deepEqual(cjkPills.starts, ['/', '/', '/']);
+      assert.deepEqual(cjkPills.ends, [')', ')', ')']);
+      // Pure RTL commands must join their decoration fragments at the inner
+      // edges. Real Chromium geometry catches the reversed physical borders.
+      const rtlPill = await editor.evaluate((root) => {
+        const instance = root.editor;
+        instance.commands.setContent({ type: 'doc', content: [{ type: 'paragraph',
+          content: [{ type: 'text', text: 'مرحبا /سلام' }] }] });
+        instance.view.dispatch(instance.state.tr.setMeta('slashCommandDecoration', [{ name: 'سلام', description: '' }]));
+        const fragments = [...root.querySelectorAll('.slash-cmd-pill')].map(element => {
+          const style = getComputedStyle(element);
+          const rect = element.getBoundingClientRect();
+          return { left: rect.left, right: rect.right, borderLeft: parseFloat(style.borderLeftWidth),
+            borderRight: parseFloat(style.borderRightWidth), radiusLeft: parseFloat(style.borderTopLeftRadius),
+            radiusRight: parseFloat(style.borderTopRightRadius) };
+        }).filter(fragment => fragment.right > fragment.left);
+        return { direction: getComputedStyle(root.querySelector('p')).direction, fragments };
+      });
+      assert.equal(rtlPill.direction, 'rtl');
+      assert.equal(rtlPill.fragments.length, 2, JSON.stringify(rtlPill));
+      const [start, end] = rtlPill.fragments;
+      assert.ok(start.borderRight > 0 && start.radiusRight > 0 && start.borderLeft === 0 &&
+        end.borderLeft > 0 && end.radiusLeft > 0 && end.borderRight === 0 &&
+        Math.abs(start.left - end.right) < 1, `RTL pill edges must join: ${JSON.stringify(rtlPill)}`);
       // A pill longer than the available line may wrap, but its text must not
       // be hidden outside the composer. This catches nowrap-based fixes.
       const oversized = await editor.evaluate((root) => {
