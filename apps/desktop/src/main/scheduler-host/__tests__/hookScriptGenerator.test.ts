@@ -12,6 +12,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Maker } from '@cindy/maker-core';
 
+import { shellQuotePath } from '../hookCommandCore';
+
 import {
   buildHookCommand,
   buildHookScriptPrompt,
@@ -239,6 +241,20 @@ describe('hookScriptSlug / parseGeneratedScriptPath / buildHookCommand', () => {
     expect(
       remapMissingPluginSkillProjection(`node "${winForeign}" gate.mjs`, winRoot, (p) => p === winTarget, (d) => (d === winRoot ? ['cindy-github--pr'] : []), path.win32),
     ).toBe(`node ${shellQuote(winTarget)} gate.mjs`);
+  });
+
+  it('remaps a missing hook whose generated command quotes apostrophes in the instance and script paths', () => {
+    const projection = ['owners', 'owner', 'ghost-install-state', 'agent-skills', 'skills'];
+    const root = path.join(tmpdir(), "Cindy's current instance", ...projection);
+    const before = path.join(tmpdir(), "Cindy's previous instance", ...projection, '_root__cindy-github--pr', "reviewer's check.mjs");
+    const after = path.join(root, 'cindy-github--pr', "reviewer's check.mjs");
+    const command = `node ${shellQuotePath(before)}&&echo done`;
+    const entries = () => ['cindy-github--pr'];
+
+    expect(stabilizeHookCommand(command, undefined, (filePath) => filePath === after, undefined, root, entries))
+      .toBe(`node ${shellQuotePath(after)}&&echo done`);
+    expect(remapMissingPluginSkillProjection(command, root, (filePath) => filePath === before || filePath === after, entries))
+      .toBe(command);
   });
 
   it('stabilizeHookCommand 在文件不存在或缺少原 cwd 时明确报错', () => {

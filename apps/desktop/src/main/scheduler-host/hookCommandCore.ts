@@ -70,6 +70,14 @@ function parseSingleFileHookCommand(command: string): ParsedSingleFileHookComman
 
 /** Per-process link folder through which Claude Code sees Cindy-managed Skills (maker-core prepareManagedSkillPlugins). */
 const MANAGED_SKILL_LINK_SEGMENT = /^cindy-claude-skills-/;
+const SHELL_TOKEN_RE = process.platform === 'win32'
+  ? /"([^"]*)"|'([^']*)'|([^\s;&|<>()]+)/g
+  : /"([^"]*)"|'((?:[^']|'\\'')*)'|([^\s;&|<>()]+)/g;
+
+function shellTokenPath(doubled?: string, single?: string, bare?: string): string {
+  if (single !== undefined && process.platform !== 'win32') return single.replace(/'\\''/g, "'");
+  return doubled ?? single ?? bare ?? '';
+}
 
 /**
  * An approved plugin snapshot is revision-specific. The sibling projection
@@ -128,8 +136,8 @@ export function stabilizeManagedSkillLinks(
   readdir: (dirPath: string) => string[] = (dirPath) => readdirSync(dirPath),
 ): string {
   // A bare word ends at whitespace or a shell operator, so `…/gate.mjs&&exit 0` keeps `&&exit` out of the path.
-  return command.replace(/"([^"]*)"|'([^']*)'|([^\s;&|<>()]+)/g, (token, doubled?: string, single?: string, bare?: string) => {
-    const value = doubled ?? single ?? bare ?? '';
+  return command.replace(SHELL_TOKEN_RE, (token, doubled?: string, single?: string, bare?: string) => {
+    const value = shellTokenPath(doubled, single, bare);
     const segments = value.split(/[\\/]/);
     const at = segments.findIndex((segment) => MANAGED_SKILL_LINK_SEGMENT.test(segment));
     // <link folder>/<plugin>/skills/<skill>/...: the <skill> entry is the link to the real Skill directory.
@@ -155,8 +163,6 @@ export function stabilizeManagedSkillLinks(
     return shellQuotePath(pluginSkillProjectionPath(resolved, realpath, readdir));
   });
 }
-
-const SHELL_TOKEN_RE = /"([^"]*)"|'([^']*)'|([^\s;&|<>()]+)/g;
 
 interface PluginSkillProjectionRef {
   ownerKey: string;
@@ -242,7 +248,7 @@ export function remapMissingPluginSkillProjection(
     return cachedEntries;
   };
   return command.replace(SHELL_TOKEN_RE, (token, doubled?: string, single?: string, bare?: string) => {
-    const value = doubled ?? single ?? bare ?? '';
+    const value = shellTokenPath(doubled, single, bare);
     if (!value || exists(value)) return token;
     const ref = extractPluginSkillProjectionRef(value);
     if (!ref || ref.ownerKey !== currentOwnerKey) return token;
