@@ -336,6 +336,30 @@ describe('feishu outbound lane routing', () => {
     expect(larkMocks.create.mock.calls[0][0].data.content).toBe(JSON.stringify({ text: '@Alex' }));
   });
 
+  // #14337 (unit): Markdown emphasis can continue a visible name or surround
+  // the whole sentence. Verify the recipient and source in the outgoing card.
+  it.each([
+    ['@Alex**ander**', '@Alex**ander**'],
+    ['**@Alex**ander', '**@Alex**ander'],
+    ['**@Alex**+Team', '**@Alex**+Team'],
+    ['**@Alex**+TeamX', '**@Alex**+TeamX'],
+    ['@Alex.**Dev**', '@Alex.**Dev**'],
+    ['**@Alex 请处理**', '**<at id="ou_short"></at> 请处理**'],
+    ['*@Alexander 请处理*', '*<at id="ou_long"></at> 请处理*'],
+    ['_@Alex 请处理_', '_<at id="ou_short"></at> 请处理_'],
+  ])('uses the visible name boundary in an emphasized Markdown reply: %s', async (text, expected) => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: {
+      items: [
+        { member_id: 'ou_short', name: 'Alex' },
+        { member_id: 'ou_long', name: 'Alexander' },
+        { member_id: 'ou_team', name: 'Alex+Team' },
+      ], has_more: false,
+    } });
+    await outbound.replyMarkdownText('om_here', text, 'g/oc_here');
+    const body = larkMocks.reply.mock.lastCall![0].data as { content: string };
+    expect(JSON.parse(body.content).body.elements[0].content).toBe(expected);
+  });
+
   // Regression: companion streaming handles escape FeishuIM's ALS boundary when
   // an already-running agent emits events. Existing lane cases stayed in the
   // default scope. Exercise real start/outbound routing, with only the SDK faked

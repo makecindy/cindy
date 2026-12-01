@@ -9,7 +9,8 @@ async function markdownSyntax(text: string) {
   const protectedSpans: Array<{ start: number; end: number }> = [];
   const textSpans: Array<{ start: number; end: number }> = [];
   const cells: Array<{ start: number; end: number; contentStart?: number }> = [];
-  const syntax = { protectedSpans, cells, textSpans };
+  const emphasisDelimiters = new Map<number, number>();
+  const syntax = { protectedSpans, cells, textSpans, emphasisDelimiters };
   if (!/ {4}|\t|[`[|*_<>]|~{3}/.test(text)) return undefined;
   const { fromMarkdown } = await import('mdast-util-from-markdown');
   let options;
@@ -32,7 +33,14 @@ async function markdownSyntax(text: string) {
       continue;
     }
     if ('children' in node) {
-      if (node.type === 'link' || node.type === 'linkReference') {
+      if (node.type === 'strong' || node.type === 'emphasis') {
+        const first = node.children[0];
+        const last = node.children.at(-1);
+        if (first && last) {
+          emphasisDelimiters.set(start, first.position!.start.offset!);
+          emphasisDelimiters.set(last.position!.end.offset!, end);
+        }
+      } else if (node.type === 'link' || node.type === 'linkReference') {
         // Keep the visible label eligible, and the whole destination (including
         // balanced parentheses, title or reference identifier) byte-for-byte.
         const labelEnd = node.children.at(-1)?.position?.end.offset ?? start;
@@ -47,6 +55,17 @@ async function markdownSyntax(text: string) {
   return syntax;
 }
 
+// Only parsed emphasis delimiters disappear from the rendered name. Adjacent
+// nested delimiters can share an endpoint (for example, strong inside italic).
+function skipEmphasis(offset: number, delimiters?: Map<number, number>): number {
+  let next = delimiters?.get(offset);
+  while (next !== undefined && next > offset) {
+    offset = next;
+    next = delimiters?.get(offset);
+  }
+  return offset;
+}
+
 // Consume code, existing tags and link destinations before looking for names.
 async function mentionCandidates(text: string, format: 'text' | 'markdown') {
   const syntax = format === 'markdown' ? await markdownSyntax(text) : undefined;
@@ -54,7 +73,7 @@ async function mentionCandidates(text: string, format: 'text' | 'markdown') {
   const cells = syntax?.cells ?? [];
   const textSpans = syntax?.textSpans ?? [];
   const tokens = /^(?: {4}|\t)|(`+|~{3,})|<at\b[^>]*>[\s\S]*?(?:<\/at>|$)|(?:[a-z][\w+.-]{0,31}:\/\/|www\.)[^\s<>]+|\]\([^\s)]*\)|(?<![^\s([{（【，。！？、：；>|])(\*{1,3}|_{1,3})?@(?=\S)/gimu;
-  const candidates: Array<{ start: number; limit: number; emphasis: string }> = [];
+  const candidates: Array<{ start: number; limit: number }> = [];
   let match: RegExpExecArray | null;
   while ((match = tokens.exec(text))) {
     while (cells.length && cells[cells.length - 1].end <= match.index) cells.pop();
@@ -93,15 +112,16 @@ async function mentionCandidates(text: string, format: 'text' | 'markdown') {
     } else if (match[0] === '@' || (format === 'markdown' && match[2])) {
       if (text[match.index - 1] === '|' && cell?.contentStart !== match.index) continue;
       const at = tokens.lastIndex - 1;
+      if (match[2] && skipEmphasis(match.index, syntax?.emphasisDelimiters) !== at) continue;
       while (textSpans.length && textSpans[textSpans.length - 1].end <= at) textSpans.pop();
       const span = textSpans.at(-1);
       // A display name can contain punctuation, but never consume a link,
       // HTML tag or inline code adjacent to the visible @.
       if (syntax && (!span || span.start > at || span.end === at + 1)) continue;
-      candidates.push({ start: at + 1, limit: span?.end ?? text.length, emphasis: match[2] ?? '' });
+      candidates.push({ start: at + 1, limit: span?.end ?? text.length });
     }
   }
-  return candidates;
+  return { candidates, delimiters: syntax?.emphasisDelimiters };
 }
 
 type MarkdownEscapes = Map<number, { value: string; end: number }>;
@@ -119,15 +139,19 @@ async function markdownEscapes(text: string) {
   return escapes;
 }
 
-function aliasEnd(text: string, start: number, limit: number, alias: string, escapes?: MarkdownEscapes): number {
-  if (!escapes?.size) {
+function aliasEnd(
+  text: string, start: number, limit: number, alias: string,
+  escapes?: MarkdownEscapes, delimiters?: Map<number, number>,
+): number {
+  if (!escapes?.size && !delimiters) {
     const end = start + alias.length;
     return end <= limit && text.startsWith(alias, start) ? end : -1;
   }
   let end = start;
   for (let matched = 0; matched < alias.length;) {
+    end = skipEmphasis(end, delimiters);
     if (end >= limit) return -1;
-    const escape = escapes.get(end);
+    const escape = escapes?.get(end);
     const value = escape?.value ?? text[end];
     if (!alias.startsWith(value, matched)) return -1;
     matched += value.length;
@@ -141,15 +165,16 @@ export async function resolveOutboundMentions(
   format: 'text' | 'markdown',
   readPage: (token?: string) => Promise<FeishuChatMembersPage>,
 ): Promise<string> {
-  let candidates;
+  let scan;
   let escapes: MarkdownEscapes | undefined;
   try {
-    candidates = await mentionCandidates(text, format);
-    if (candidates.length && format === 'markdown') escapes = await markdownEscapes(text);
+    scan = await mentionCandidates(text, format);
+    if (scan.candidates.length && format === 'markdown') escapes = await markdownEscapes(text);
   } catch {
     // Cannot establish protected spans: keep the original message deliverable.
     return text;
   }
+  const { candidates, delimiters } = scan;
   if (!candidates.length) return text;
   const aliases = new Map<string, string | null>();
   const tokens = new Set<string>();
@@ -187,18 +212,22 @@ export async function resolveOutboundMentions(
   const names = [...aliases.keys()].sort((a, b) => b.length - a.length);
   let result = '';
   let previous = 0;
-  for (const { start, limit, emphasis } of candidates) {
+  for (const { start, limit } of candidates) {
     const offset = start - 1;
     if (offset < previous) continue;
     let name: string | undefined;
     let sourceEnd = start;
+    // Compare longer names across emphasis before considering a shorter
+    // recipient. A match spanning text nodes is left untouched to keep markup.
+    const continuation = delimiters?.has(limit) ? delimiters : undefined;
     for (const alias of names) {
-      const end = aliasEnd(text, start, limit, alias, escapes);
-      if (end < 0 || !text.startsWith(emphasis, end)) continue;
-      const after = end + emphasis.length;
+      const end = aliasEnd(text, start, continuation ? text.length : limit, alias, escapes, continuation);
+      if (end < 0) continue;
+      if (end > limit) break;
+      const after = skipEmphasis(end, delimiters);
       const next = escapes?.get(after);
       const first = next?.value ?? text.slice(after, after + 1);
-      const second = next?.end ?? after + 1;
+      const second = skipEmphasis(next?.end ?? after + 1, delimiters);
       const suffix = first + (escapes?.get(second)?.value ?? text.slice(second, second + 2));
       if (/^(?:[\p{L}\p{M}\p{N}\p{Emoji_Modifier}_\u200d-]|\.[\p{L}\p{N}])/u.test(suffix)) continue;
       name = alias;
