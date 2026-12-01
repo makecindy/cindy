@@ -145,8 +145,10 @@ export interface PrRemoteState {
 }
 
 export interface PrStatusServiceDeps {
-  /** 读本机 gh 登录 token,拿不到时带原因(见 ghCliTokenSource.readTokenDetailed)。 */
-  readToken: () => Promise<GhCliTokenReadResult>;
+  /** 读本机 gh 登录 / GitHub 凭证,拿不到时带原因(见 readGithubTokenDetailed)。 */
+  readToken: () => Promise<
+    GhCliTokenReadResult & { source?: 'gh-cli' | 'github-app' | 'plugin-pat' }
+  >;
   /** 查单条 PR。404 等错误直接抛(带 status 的错误对象)。 */
   readGitlabToken?: (host: string) => Promise<GlabTokenResult>;
   fetchGitlab?: (token: string, q: PrStatusQuery) => Promise<PrRemoteState>;
@@ -155,6 +157,8 @@ export interface PrStatusServiceDeps {
   fetchPr: (token: string, q: PrStatusQuery) => Promise<PrRemoteState>;
   /** 缓存 TTL,默认 60s。测试可注小值。 */
   cacheTtlMs?: number;
+  /** 403 / rate-limit 失败短退避 TTL,默认 30s;凭证/账号变化或显式 refresh 立即穿透。 */
+  forbiddenCacheTtlMs?: number;
   /** Event-covered PRs may reuse successful summaries longer; evaluated on every read. */
   eventCacheTtlMs?: (query: PrStatusQuery) => number | undefined;
   /** Adaptive low-quota TTL extension for background reads; auto-recovers once quota resets. */
@@ -190,6 +194,7 @@ interface CacheEntry {
 
 const DEFAULT_TTL_MS = 60_000;
 const DEFAULT_STALE_TTL_MS = 10 * 60_000;
+const DEFAULT_FORBIDDEN_BACKOFF_TTL_MS = 30_000;
 /** 单次批量查询上限——renderer 正常只显示前几条,防御异常调用。 */
 const MAX_BATCH = 10;
 
@@ -198,8 +203,10 @@ export class PrStatusService {
     PrStatusServiceDeps;
   private readonly ttlMs: number;
   private readonly staleTtlMs: number;
+  private readonly forbiddenBackoffTtlMs: number;
   private readonly now: () => number;
   private readonly cache = new Map<string, CacheEntry>();
+  private readonly forbiddenBackoffUntil = new Map<string, number>();
   private readonly inFlight = new Map<string, Promise<PrStatusResult>>();
   private generation = 0;
   private scope = '';
@@ -208,6 +215,7 @@ export class PrStatusService {
     this.generation += 1;
     this.deps.onInvalidated?.();
     this.cache.clear();
+    this.forbiddenBackoffUntil.clear();
     this.inFlight.clear();
   }
 
@@ -230,7 +238,27 @@ export class PrStatusService {
     this.deps = deps;
     this.ttlMs = deps.cacheTtlMs ?? DEFAULT_TTL_MS;
     this.staleTtlMs = Math.max(0, deps.staleTtlMs ?? DEFAULT_STALE_TTL_MS);
+    this.forbiddenBackoffTtlMs = Math.max(
+      0,
+      deps.forbiddenCacheTtlMs ?? DEFAULT_FORBIDDEN_BACKOFF_TTL_MS,
+    );
     this.now = deps.now ?? Date.now;
+  }
+
+  private isForbiddenBackoffActive(key: string, now: number): boolean {
+    const until = this.forbiddenBackoffUntil.get(key);
+    if (until === undefined) return false;
+    if (until > now) return true;
+    this.forbiddenBackoffUntil.delete(key);
+    return false;
+  }
+
+  private recordForbiddenBackoff(key: string, now: number): void {
+    if (this.forbiddenBackoffTtlMs <= 0) return;
+    if (this.forbiddenBackoffUntil.size >= 200 && !this.forbiddenBackoffUntil.has(key)) {
+      this.forbiddenBackoffUntil.delete(this.forbiddenBackoffUntil.keys().next().value!);
+    }
+    this.forbiddenBackoffUntil.set(key, now + this.forbiddenBackoffTtlMs);
   }
 
   /**
@@ -283,6 +311,11 @@ export class PrStatusService {
         return { status: mask(cached.result) };
       }
       const previous = cached && cached.staleUntil > now ? cached.result : undefined;
+      if (this.isForbiddenBackoffActive(key, now)) {
+        return {
+          status: mask(previous ?? { ok: false, ...prStatusQuery(q), reason: 'fetch-failed' }),
+        };
+      }
       const warmed = this.revalidate(key, q)
         .then(async (fresh) => {
           if (
@@ -340,6 +373,10 @@ export class PrStatusService {
     const now = this.now();
     const expiresAt = cached ? this.computeExpiresAt(q, cached) : undefined;
     if (!refresh && cached && expiresAt! > now) return cached.result;
+    if (!refresh && this.isForbiddenBackoffActive(key, now)) {
+      if (cached && cached.staleUntil > now) return cached.result;
+      return { ok: false, ...prStatusQuery(q), reason: 'fetch-failed' };
+    }
     if (!refresh && !waitForFresh && cached && cached.staleUntil > now) {
       // Stale-while-revalidate: answer now, refresh once in the background.
       void this.revalidate(key, q).catch(() => undefined);
@@ -356,14 +393,14 @@ export class PrStatusService {
     const generation = this.generation;
     const expectedScope = this.scope;
     const p = this.fetchOne(q)
-      .then(async (result) => {
-        // 只缓存确定性结果(ok / not-found)。其余失败都不缓存:
+      .then(async ({ result, forbiddenBackoff }) => {
+        // 只缓存确定性结果(ok / not-found)。其余失败都不写主缓存:
         //  - gh-missing / gh-not-logged-in / no-token:用户装完 gh 或登录后,
         //    下一次查询应立即生效(token source 自带 30s 负缓存兜底);
-        //  - fetch-failed:瞬时网络抖动 / 临时 5xx 不该把失败钉死满 TTL,
-        //    下次渲染触发查询时立即重试(review 反馈)。过期条目遇到这类失败时
-        //    保留原值继续作为 stale 回答,直到 staleUntil。
-        if (generation === this.generation && (result.ok || result.reason === 'not-found')) {
+        //  - 瞬时网络抖动 / 临时 5xx:不缓存,下次查询立即重试;
+        //  - 403 / 限流:记短退避窗(默认 30s,不覆盖有效 stale,切号/改凭证/refresh 立即清),
+        //    避免无效或受限凭证触发无节制 403 请求风暴。
+        if (generation === this.generation && (result.ok || result.reason === 'not-found' || forbiddenBackoff)) {
           if (this.deps.scope) {
             let currentScope: string | null = null;
             try {
@@ -377,6 +414,11 @@ export class PrStatusService {
             }
           }
           const fetchedAt = this.now();
+          if (forbiddenBackoff) {
+            this.recordForbiddenBackoff(key, fetchedAt);
+            return result;
+          }
+          this.forbiddenBackoffUntil.delete(key);
           if (this.cache.size >= 200 && !this.cache.has(key))
             this.cache.delete(this.cache.keys().next().value!);
           this.cache.set(key, {
@@ -400,68 +442,81 @@ export class PrStatusService {
     return p;
   }
 
-  private async fetchOne(q: PrStatusQuery): Promise<PrStatusResult> {
+  private async fetchOne(
+    q: PrStatusQuery,
+  ): Promise<{ result: PrStatusResult; forbiddenBackoff?: boolean }> {
     const base = prStatusQuery(q);
     const gitlab = q.provider === 'gitlab';
-    let read: GhCliTokenReadResult | GlabTokenResult;
+    let read: (GhCliTokenReadResult & { source?: 'gh-cli' | 'github-app' | 'plugin-pat' }) | GlabTokenResult;
     try {
       read = gitlab
         ? ((await this.deps.readGitlabToken?.(q.host ?? '')) ?? { ok: false, reason: 'no-token' })
         : await this.deps.readToken();
     } catch {
-      return { ok: false, ...base, reason: 'no-token' };
+      return { result: { ok: false, ...base, reason: 'no-token' } };
     }
     if (!read.ok) {
       // 超时 / 执行故障用户做不了什么,不引导;缺失与未登录交给 UI 引导。
       return {
-        ok: false,
-        ...base,
-        reason:
-          read.reason === 'gh-timeout' || read.reason === 'gh-exec-failed'
-            ? 'no-token'
-            : read.reason,
+        result: {
+          ok: false,
+          ...base,
+          reason:
+            read.reason === 'gh-timeout' || read.reason === 'gh-exec-failed'
+              ? 'no-token'
+              : read.reason,
+        },
       };
     }
     const token = read.token;
+    const credentialSource = !gitlab && 'source' in read ? read.source : undefined;
 
     try {
       const fetchPr = gitlab ? this.deps.fetchGitlab : this.deps.fetchPr;
-      if (!fetchPr) return { ok: false, ...base, reason: 'unsupported' };
+      if (!fetchPr) return { result: { ok: false, ...base, reason: 'unsupported' } };
       const remote = await fetchPr(token, q);
       return {
-        ok: true,
-        ...base,
-        status: mapRemoteToStatus(remote),
-        title: remote.title,
-        htmlUrl: remote.html_url,
-        branch: remote.branch,
-        unresolvedCount: remote.unresolved_count ?? null,
-        checks: remote.checks ?? null,
-        mergeState: remote.merge_state ?? null,
-        conflicts:
-          remote.conflicts ??
-          (typeof remote.metadata?.mergeable === 'boolean' ? !remote.metadata.mergeable : null),
-        reviewDecision: remote.review_decision ?? null,
-        headSha: remote.head_sha,
-        baseBranch: remote.base_branch,
-        observedAt: this.now(),
-        revision: randomUUID(),
-        metadata: remote.metadata,
+        result: {
+          ok: true,
+          ...base,
+          status: mapRemoteToStatus(remote),
+          title: remote.title,
+          htmlUrl: remote.html_url,
+          branch: remote.branch,
+          unresolvedCount: remote.unresolved_count ?? null,
+          checks: remote.checks ?? null,
+          mergeState: remote.merge_state ?? null,
+          conflicts:
+            remote.conflicts ??
+            (typeof remote.metadata?.mergeable === 'boolean' ? !remote.metadata.mergeable : null),
+          reviewDecision: remote.review_decision ?? null,
+          headSha: remote.head_sha,
+          baseBranch: remote.base_branch,
+          observedAt: this.now(),
+          revision: randomUUID(),
+          metadata: remote.metadata,
+        },
       };
     } catch (err) {
       const status = (err as { status?: unknown })?.status;
       if (status === 401) {
         if (gitlab) this.deps.rejectGitlabToken?.(q.host!);
-        return { ok: false, ...base, reason: gitlab ? 'glab-not-logged-in' : 'gh-not-logged-in' };
+        return {
+          result: { ok: false, ...base, reason: gitlab ? 'glab-not-logged-in' : 'gh-not-logged-in' },
+        };
       }
-      if (status === 404) return { ok: false, ...base, reason: 'not-found' };
+      if (status === 404) return { result: { ok: false, ...base, reason: 'not-found' } };
       const code = (err as { code?: unknown })?.code;
       log.warn('fetch pr status failed', {
         key: `${q.owner}/${q.repo}#${q.prNumber}`,
         status: typeof status === 'number' ? status : undefined,
         ...(typeof code === 'string' ? { code } : {}),
+        ...(credentialSource ? { credentialSource } : {}),
       });
-      return { ok: false, ...base, reason: 'fetch-failed' };
+      return {
+        result: { ok: false, ...base, reason: 'fetch-failed' },
+        forbiddenBackoff: status === 403 || code === 'GITHUB_RATE_LIMITED',
+      };
     }
   }
 }
