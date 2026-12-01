@@ -293,6 +293,23 @@ export function sortBotGroupMentionCandidates(
   return decorated.map(entry => entry.member);
 }
 
+/** Only the public speaker name and the buddy mark belong in an exported group message. */
+export function groupShareSpeaker(
+  message: Pick<BotGroupMessageView, 'authorKind' | 'authorName' | 'maskAttribution'>,
+  member?: Pick<BotGroupMemberView, 'actorKind' | 'nickname' | 'displayName' | 'name' | 'ownerName' | 'orgName' | 'showOrgName'>,
+  mask: { name: string } | undefined = message.maskAttribution?.self,
+) {
+  const name = member?.name.trim() ?? '';
+  const suffix = member?.actorKind === 'human' && member.showOrgName && member.orgName
+    ? `${BOT_GROUP_ORG_SEPARATOR}${member.orgName}`
+    : member?.ownerName ? ` (${member.ownerName})` : '';
+  const baseName = suffix && name.endsWith(suffix) ? name.slice(0, -suffix.length) : name;
+  return {
+    name: mask?.name.trim() || member?.nickname?.trim() || member?.displayName?.trim() || baseName || message.authorName.trim(),
+    isBuddy: Boolean(mask) || (message.authorKind === 'bot' && (!member?.actorKind || member.actorKind === 'bot')),
+  };
+}
+
 /** The server's member.name already includes that room's nickname override. Display only; never infer ownership from names. */
 export function chatGroupOwnerName(member: ChatGroupNamedMember, members: readonly ChatGroupNamedMember[]): string {
   const owner = member.kind === 'bot' && member.ownerActorId
@@ -374,6 +391,29 @@ export function chatGroupOwnCompanionRemoval<M extends { id: string; ownerActorI
 /** Only active members can be mentioned, speak, or keep a group sendable. */
 export function isActiveBotGroupMember(member: Pick<BotGroupMemberView, 'status'>): boolean {
   return member.status === 'active';
+}
+
+function botGroupMemberListTier(member: BotGroupMemberView): number {
+  if (member.assistant === true) return 2;
+  if (member.actorKind === 'bot' || member.actorKind === 'integration') {
+    return member.isOwned === true ? 3 : 4;
+  }
+  if (member.role === 'owner') return 0;
+  if (member.role === 'admin') return 1;
+  return 5;
+}
+
+/**
+ * Fixed display order for the group Members list on Desktop and Mobile:
+ * owner -> admin -> group Cindy -> user's own buddies -> other AI assistants & buddies -> remaining human members.
+ * Preserves input order within each tier and never reorders by mention recency.
+ */
+export function sortBotGroupMembers(members: readonly BotGroupMemberView[]): BotGroupMemberView[] {
+  if (members.length <= 1) return [...members];
+  return members
+    .map((member, index) => ({ member, index, tier: botGroupMemberListTier(member) }))
+    .sort((a, b) => a.tier - b.tier || a.index - b.index)
+    .map(entry => entry.member);
 }
 
 /** UI affordances only; the server must authorize every mutation against current membership. */
