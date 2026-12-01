@@ -34,6 +34,7 @@ import {
   readSessionBoundPluginEngineAccount,
 } from '../plugin-engine-accounts/runtime.js';
 import {
+  isSubscriptionPoolAccountCooling,
   listSubscriptionPoolSources,
   readSessionBoundSubscriptionAccount,
   onSubscriptionAccountsChanged,
@@ -219,6 +220,7 @@ function readLocalAccountFact(providerId: string, accountId: string, model: stri
   const modelOk = !item.supportedModelIds || item.supportedModelIds.has(model.replace(/^chatgpt\//, ''));
   return {
     available: item.usable && modelOk
+      && !isSubscriptionPoolAccountCooling(providerId, accountId, model)
       && (!item.apiConnectionId || agent === 'acp' || !isOpenAiGroupAccountUnavailable(item.apiConnectionId, agent)),
     label: accountDisplayLabel(item.label, index),
     running: item.running,
@@ -255,8 +257,10 @@ function innerQuota(source: { providerId: string; model: string; agentKind: Mode
     })();
   }
   const view = desktopModelGroupRuntime.localProviderView(source.providerId);
-  if ((view?.subscriptionAccountKeys?.length ?? 0) < 2) return Promise.resolve(null);
-  return readSubscriptionPoolScheduling(source.providerId, source.model, { agent }).then((summary) => summary && {
+  if ((view?.subscriptionAccountKeys?.length ?? 0) < 2 && (listSubscriptionPoolSources(source.providerId)?.length ?? 0) < 2) {
+    return Promise.resolve(null);
+  }
+  return readSubscriptionPoolScheduling(source.providerId, source.model, { agent, excludeCreditsFallback: true }).then((summary) => summary && {
     limited: summary.accounts === 0 && !summary.full,
     urgency: summary.urgency,
     fiveHourTight: summary.fiveHourTight,

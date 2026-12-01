@@ -92,6 +92,7 @@ export const modelGroupSessionStart = createModelGroupSessionStart({
 
 registerModelGroupStartBridge({
   resolve: (request) => resolver.resolve(request),
+  commit: (decisionId) => resolver.commit(decisionId),
   refresh: () => refreshAutoModelGroupRoutes(),
   prepare: modelGroupSessionStart.prepare,
   attach: modelGroupSessionStart.attach,

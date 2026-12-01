@@ -10,7 +10,7 @@
     "nativeHooksUnsupported": "工具钩子惟本机 Claude Code、Pi 可用。",
     "title": "差事法器",
     "description": "为此差事择法器，改动自下一讯起生效。",
-    "unsupported": "逐次请求前处置仅本机 Pi 可用，此差事引擎不支持。",
+    "unsupported": "逐次请求前处置支持本机 Pi、Claude Code 与 Codex，此差事引擎或处所不支持。",
     "failed": "设置未能读取或保存，请重开此页再试。"
   },
   "sharedTaskRecovery": {
@@ -9234,7 +9234,13 @@
         "localOidcUnavailable": "此开发副本不得企业身份。欲自测，请以 Forge 明确装入当前企业。",
         "personalTarget": "私",
         "sourceChanged": "此次更新将改为此机来源。旧名籍与数据隔离保留，须重新连接名籍。",
-        "otherCopies": "已有同名法器 {{count}} 份；彼等不被覆盖或禁用。另纳之法器须各自连接名籍。"
+        "otherCopies": "已有同名法器 {{count}} 份；彼等不被覆盖或禁用。另纳之法器须各自连接名籍。",
+        "originRepository": "仓库 {{repository}}",
+        "originRepositoryRef": "仓库 {{repository}}（{{ref}}）",
+        "originLocalFolder": "此机卷匣",
+        "originSourceChanged": "此番更新所出之源，与已装之版不同。旧名籍与数据隔离保留，须重新连接名籍。唯信上列之仓库，方可续之。",
+        "sourceChangedIsolated": "此番更新所出之源，与已装之版不同。旧名籍与数据隔离保留，须重新连接名籍。",
+        "marketSourceChanged": "此次更新将改为法器坊之版。旧名籍与数据隔离保留，须重新连接名籍。"
       },
       "trust": {
         "official": "Cindy 官方法器",
@@ -9301,6 +9307,8 @@
         "hostTools_handoffDetail": "得循 Cindy 之器传消息于既有任务。需当前任务之境者，须明指任务。",
         "hostTools_usage": "查用量及机组状态",
         "hostTools_usageDetail": "可查现用 Cindy 账号于此机所接 Claude/Codex 之账号标识、方案、配额时段及更新时间，亦可查此机及同账号已授权他机所记每日、型号用量、估算费用、机组配置与状态，及可见成员、设备之标识、名称与头像。不得取订阅登录邮址、账号目录、内部指纹、凭证或档案，亦不得改账号或设置。亦可查有权访问之任务额度，含同账号已授权他机及准予阅额度之分享供应商。",
+        "hostTools_github": "GitHub PR 与差事关联",
+        "hostTools_githubDetail": "可于本机及同一 Cindy 账号下已连线之他机，读取 GitHub PR 的状态、变更及详情，并查找或管理差事的 PR 关联。",
         "hostTools_settings": "应用设置",
         "hostTools_settingsDetail": "得循 Cindy 之器阅改应用设置；不返密钥，秘文仍由主人亲填。",
         "hostTools_scheduler": "自动化治办",
@@ -9542,11 +9550,11 @@
         "subscribeStartTurn": "可于所选差事每次回复前择模型",
         "subscribeStartTurnDetail": "仅在差事选用此法器时，彼可阅本条消息，择已连之模型、思之深浅及 Fast。出错依差事所设处理，不得代君批准操作。",
         "subscribeModelRequest": "可处理所选差事之每次模型请求",
-        "subscribeModelRequestDetail": "仅在差事选用此法器时，彼可阅并调整模型请求之内容、模型及参数。现仅支持本机 Pi；出错依差事所设处理，不含连接凭证。",
+        "subscribeModelRequestDetail": "唯于差事选此法器时，方可阅改发予模型之完整对话上下文、工具输出与参数（含大载荷），适用于本机 Pi、Claude Code 与 Codex；有失则依差事之设处置，不含连接凭证。",
         "subscribeToolCall": "可处理所选任务的工具调用",
         "subscribeToolCallDetail": "可读取、修改或拒绝工具参数，实际支持随引擎而异；不能替你批准操作。",
         "subscribeToolResult": "可处理所选任务的工具结果",
-        "subscribeToolResultDetail": "可读取结果，按引擎能力补充上下文或改写结果；不会撤销已执行的操作。",
+        "subscribeToolResultDetail": "可读取完整工具结果（含大载荷输出），按引擎能力补充上下文或改写结果；不会撤销已执行的操作。",
         "subscribeStartTask": "可为新差事择模型",
         "subscribeStartTaskDetail": "新任务择其所供之模型时，彼阅首条消息，于汝已连之模型中择一。此节唯于首条消息发出前行一次。",
         "agentChecks": "可验诸源有无新增",
@@ -19095,6 +19103,7 @@
           }
         },
         "unresolved": "{{count}} 条未决之 review 评论",
+        "checksFailed": "{{count}} 项查验未成",
         "summaryAria": "览 PR #{{number}} 摘要",
         "unresolvedLabel": "未决之 review 评论",
         "checks": "查验",
@@ -19823,7 +19832,8 @@
         "onFailure": {
           "allow": "照常运行",
           "block": "止之并录为未成",
-          "skip": "略此番"
+          "skip": "略此番",
+          "skip-optimization": "略优化而续行"
         },
         "onFailureLabel": "法器有失时",
         "source": {
@@ -21761,6 +21771,19 @@
     },
     "rolePill": {
       "unread": "新报未读",
+      "identifier": "Worker 识别码",
+      "copyIdentifier": "录 Worker 识别码",
+      "identifierCopied": "已录 Worker 识别码",
+      "identifierCopyFailed": "未能录 Worker 识别码。",
+      "deviceLabel": "执行之装置",
+      "modelLabel": "模型",
+      "statusAwaiting": "待处置",
+      "status": {
+        "idle": "闲",
+        "running": "方行",
+        "done": "已毕",
+        "error": "有误"
+      },
       "worker": "Worker",
       "workersHeader": "Workers",
       "workerCountSummary_other": "{{totalCount}} 个 Worker · {{activeCount}} 方行",
@@ -21778,9 +21801,8 @@
       "scrollWorkersRight": "右观更多 Worker",
       "scrollWorkersLeftEdge": "已至最左之 Worker",
       "scrollWorkersRightEdge": "已至最右之 Worker",
-      "errorBadge": "谬",
       "errorBadgeAria": "有 Worker 出谬",
-      "awaitingBadgeAria": "有 Worker 待君回复",
+      "awaitingBadgeAria": "有 Worker 待处置",
       "executionDevice": "行于 {{device}}",
       "deviceUnreachable": "暂不得其状",
       "unknownDevice": "他机",
@@ -23930,7 +23952,9 @@
         "offline": "离线。打开那台电脑上的 Cindy 后可以迁移",
         "remote-control-off": "需要先在那台电脑开启「允许同账号设备控制本机」",
         "control-disabled": "这台电脑已关闭对它的控制，可在「远程连接」中重新打开"
-      }
+      },
+      "thisComputer": "此机",
+      "refresh": "重读"
     },
     "reading": "方读「{{name}}」之规制…",
     "errors": {
@@ -24007,7 +24031,9 @@
       "sshDescription": "这台电脑会生成一把新的 SSH 密钥，由「{{name}}」加到这些服务器上（同样需要在那台电脑上允许），再逐台测试连接。私钥不会离开各自的电脑。",
       "sshHost": "{{user}}@{{host}}:{{port}}",
       "mcpTokenCopy": "MCP · {{url}} · 访问凭证可随「密钥」一起复制",
-      "checklistDescriptionWithKeys": "登录状态和系统权限不会离开原来的电脑；密钥在「{{name}}」允许后才会复制。迁移完成后，可以按这份清单逐项补上。"
+      "checklistDescriptionWithKeys": "登录状态和系统权限不会离开原来的电脑；密钥在「{{name}}」允许后才会复制。迁移完成后，可以按这份清单逐项补上。",
+      "partialSections": "彼机有部分内容此番未能读取（{{sections}}），下方仅列已读者。",
+      "skillLocalTransfer": "将自「{{name}}」密传至此机（须于彼机允之）"
     },
     "permissions": {
       "title": "确认法器权限",
@@ -24055,7 +24081,16 @@
       "SSH_HOST_NOT_FOUND": "那台电脑上已经没有这台服务器",
       "SSH_AUTH_FAILED": "新密钥已加好，但服务器拒绝了这台电脑的连接",
       "SSH_CONNECT_FAILED": "这台电脑连不上这台服务器，它可能只在那台电脑的网络里可达",
-      "SSH_KEY_FILE_NOT_FOUND": "找不到这台电脑上的新密钥文件"
+      "SSH_KEY_FILE_NOT_FOUND": "找不到这台电脑上的新密钥文件",
+      "SKILL_TOO_LARGE": "技艺压缩包逾 10 MB 之限，请手录至此机",
+      "SKILL_NOT_FOUND": "彼机已无此技艺",
+      "SKILL_INVALID": "技艺包格式有谬，未能自纳",
+      "SKILL_INVALID_NAME": "技艺名不合纳法，请手录之",
+      "SKILL_INVALID_FRONTMATTER": "SKILL.md 元数据未全，请手录之",
+      "SKILL_MISSING_SKILL_MD": "技艺包缺 SKILL.md，未能自纳",
+      "SKILL_CONFLICT_USER_OWNED": "此机已有同名技艺",
+      "SKILL_TRANSFER_FAILED": "未能自彼机传回此技艺，请手录之",
+      "SKILL_BUSY": "此技艺方为他务所占，少顷再试"
     },
     "checklist": {
       "done": "已毕",
@@ -24134,7 +24169,17 @@
         "action": "打开远程连接"
       },
       "startAll_one": "依次办理 {{count}} 项",
-      "startAll_other": "依次办理 {{count}} 项"
+      "startAll_other": "依次办理 {{count}} 项",
+      "local-mcp": {
+        "title": "于此机设本地 MCP「{{name}}」",
+        "detail": "本地 MCP 服务行于旧机，须于此机另行装设并启之",
+        "action": "往规制"
+      },
+      "imChannelNames": {
+        "slack": "Slack",
+        "imessage": "iMessage",
+        "x": "X"
+      }
     },
     "settingsGroups": {
       "appearance": "外观",
@@ -24156,7 +24201,16 @@
       "modelCatalogOverrides": "模型参数调整",
       "modelPriceOverrides": "模型单价",
       "autoUpdate": "空闲时自动安装更新",
-      "updateChannel": "Beta 测试渠道"
+      "updateChannel": "Beta 测试渠道",
+      "displayLanguage": "显示语言",
+      "appShortcuts": "快捷键",
+      "screenshotTranslation": "截图译语",
+      "browserBackend": "浏览器引擎",
+      "lspMode": "LSP 代码解析",
+      "sharedGlobalSkills": "跨 Agent 共享全局技艺",
+      "pluginEnginePrefs": "法器引擎与模型",
+      "providerFastPolicy": "疾速模式",
+      "pluginConcurrency": "法器并发上限"
     },
     "settings": {
       "title": "迁移助理",
@@ -24187,8 +24241,21 @@
         "notice": "如果不是你自己在设置新电脑，请拒绝。",
         "more": "以及另外 {{count}} 项",
         "allow": "允许",
-        "deny": "拒绝"
+        "deny": "拒绝",
+        "skills": "本地技能（加密复制到那台电脑，这台电脑上的技能保持不变）："
       }
+    },
+    "sections": {
+      "settings": "规制",
+      "rendererPrefs": "界面偏好",
+      "plugins": "法器",
+      "skills": "技艺",
+      "mcpServers": "MCP",
+      "providers": "模型供方",
+      "builtinTools": "内置工具",
+      "access": "访问规制",
+      "hints": "连接提点",
+      "sshHosts": "SSH 服务器"
     }
   },
   "featureIntro": {

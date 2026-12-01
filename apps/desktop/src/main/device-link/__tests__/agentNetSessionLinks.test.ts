@@ -326,6 +326,39 @@ describe('AgentNetSessionLinks', () => {
       .toSatisfy((error) => error instanceof DeviceLinkError && error.code === 'LINK_NOT_OPEN' && error.inFlight !== true);
   });
 
+  // #12684（维护者 09:30 复审）：手机插件管理靠本次调用自己的「已写出」回执区分「确定没发出」和「发出了、结果不明」。会话路径和
+  // Device Link 一样：会话收下请求才算写出，回执在调用结束前调用一次；本端检查拦下的、会话已经没了（NOT_SENT → LINK_NOT_OPEN）的都不调用。
+  // 最小失败输入：会话上的调用没有回执，或没写出的调用也有回执。覆盖缺口：此前会话路径只有 inFlight 标记。tier：unit。
+  it('runs the write receipt only for a request the session took, once, before the call settles', async () => {
+    const { links, sessions } = pair();
+    links.host.onFrame((env) => {
+      if (env.kind === 'link-open') links.host.sendLinkAccept(env.src!, env.id!, { appVersion: 'host', allowlistHash: 'hash' });
+      if (env.kind === 'invoke' && (env.payload as InvokePayload).args?.[0] === 'answered') {
+        links.host.sendInvokeResult(env.src!, env.id!, { ok: true, result: 'done' });
+      }
+    });
+    await links.controller.openLink('a-host', openPayload);
+    const refused = vi.fn();
+    const stop = new Error('stopped before the write');
+    await expect(links.controller.invoke('a-host', { channel: 'maker:send-message', args: ['refused'] }, 1_000,
+      { preSend: () => { throw stop; }, onRequestWritten: refused })).rejects.toBe(stop);
+    expect(refused).not.toHaveBeenCalled();
+    const order: string[] = [];
+    await links.controller.invoke('a-host', { channel: 'maker:send-message', args: ['answered'] }, 1_000,
+      { onRequestWritten: () => order.push('written') }).then(() => order.push('result'));
+    expect(order).toEqual(['written', 'result']);
+    const lost = vi.fn();
+    const write = links.controller.invoke('a-host', { channel: 'maker:send-message', args: ['lost'] }, 40, { onRequestWritten: lost });
+    await expect.poll(() => links.controller.hasPendingRequestsTo('a-host')).toBe(true);
+    sessions.controller!.dispose('DEVICE_OFFLINE');
+    await expect(write).rejects.toMatchObject({ code: 'DEVICE_OFFLINE', inFlight: true });
+    expect(lost).toHaveBeenCalledTimes(1);
+    const gone = vi.fn();
+    await expect(links.controller.invoke('a-host', { channel: 'maker:send-message', args: ['gone'] }, 1_000, { onRequestWritten: gone }))
+      .rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    expect(gone).not.toHaveBeenCalled();
+  });
+
   // 2026-11-17 审查：写在途时连接断了（换网、对方重建节点），Device Link 重连后按原序号续传、结果照样回来；会话上原来直接报
   // 「可能已执行」，界面显示发送失败。现在会话回来时请业务重开链路，重开后用原请求号再发，对方按请求号去重，只执行一次。
   it('sends a write that was in flight when the session broke again on the re-opened link, with its request id, so it runs once', async () => {
@@ -890,6 +923,64 @@ describe('AgentNetSessionLinks', () => {
       await expect(second).resolves.toMatchObject({ appVersion: 'host' });
       expect(calls).toEqual(['device-link:openLink:a-host']);
     } finally { vi.useRealTimers(); }
+  });
+
+  /**
+   * 测试价值
+   * - 生产入口与可观察结果：已建立过 Agent-Net 会话的对端在手机休眠/Wi-Fi 切 5G 后重连，
+   *   即使经中转拨号 + 会话宣告需要 2.2 秒（超过直连 1.5 秒宽限），`routeSessionPeers.openLink` 仍等待至中转宽限（4 秒）
+   *   并继续走三通道 Agent-Net 会话，不误回退到旧单流 Device Link；而真正拨号失败时仍立即释放。
+   * - Bug／规则依据：2026-12-01 真机 5G 日志 `connected -> session ready` 耗时 2.155s，`connectFirst` 1.5s 提前超时触发旧单流粘滞。
+   * - 现有覆盖缺口：已有测试只覆盖首次冷启动（1.5s 超时），未覆盖曾建过会话的对端在 1.5s–4s 区间重连。
+   * - 最小失败输入：先建立一次会话并断开，再在 2.2s 后完成重连与会话就绪。
+   * - tier：unit，假计时器与内存会话桩。
+   */
+  it('gives previously session-capable peers the full relay grace window on reconnect instead of falling back at 1.5s', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      const connectedAt = new Map<string, number>();
+      let resolveDial!: (connected: boolean) => void;
+      const { links, sessions, connect } = pair({
+        connected: true,
+        connectedAt: (id) => connectedAt.get(id) ?? null,
+        controllerPath: () => 'relay',
+        agentNetPeer: () => 'online',
+        connect: () => new Promise<boolean>((resolve) => { resolveDial = resolve; }),
+      });
+      answerOnSession(links.host);
+      const calls: string[] = [];
+      const client = routeSessionPeers(idleDeviceLink(calls), links.controller);
+
+      // First link establishes that 'a-host' supports Agent-Net sessions.
+      await expect(client.openLink('a-host', openPayload)).resolves.toMatchObject({ appVersion: 'host' });
+      sessions.controller!.dispose('DEVICE_OFFLINE');
+      sessions.host!.dispose('DEVICE_OFFLINE');
+      connectedAt.delete('a-host');
+
+      // Reconnect over cellular relay takes 2.2s (> 1.5s default dial grace, < 4.0s relay grace).
+      const reopening = client.openLink('a-host', openPayload);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(calls).toEqual([]);
+      connectedAt.set('a-host', performance.now());
+      resolveDial(true);
+      await vi.advanceTimersByTimeAsync(200);
+      connect();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(reopening).resolves.toMatchObject({ appVersion: 'host' });
+      expect(calls).toEqual([]);
+
+      // If the dial actually fails (peer truly offline), it still releases immediately without waiting out 4s.
+      sessions.controller!.dispose('DEVICE_OFFLINE');
+      sessions.host!.dispose('DEVICE_OFFLINE');
+      connectedAt.delete('a-host');
+      const failedReconnect = client.openLink('a-host', openPayload);
+      resolveDial(false);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(failedReconnect).resolves.toMatchObject({ appVersion: 'dl' });
+      expect(calls).toEqual(['device-link:openLink:a-host']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // 同日真机：Host 重启时先连上 Device Link 中转，0.7 秒后才上 Agent-Net；控制端在这段时间里重试建链，中转上的探测拿到它

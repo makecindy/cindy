@@ -10,6 +10,7 @@ import {
   botGroupMentionMemberRoleBadge,
   BOT_GROUP_RECENT_MENTION_LIMIT,
   canMentionAllInBotGroup,
+  groupShareSpeaker,
   extractOwnRecentBotGroupMentions,
   mergeBotGroupMentionRecency,
   recordBotGroupMentionRecency,
@@ -57,6 +58,20 @@ it('labels eligible group computers from the directory without changing their ro
   const expected = [{ id: 'c', name: 'Computer (2)' }, { id: 'a', name: 'Computer (1)' }, { id: 'b', name: 'Studio' }];
   expect(groupAssistantComputerOptions(computers, directory, 'Computer')).toEqual(expected);
   expect(groupAssistantComputerOptions(computers.reverse(), directory, 'Computer')).toEqual(expected.reverse());
+});
+
+// Unit: a public export shares a person's group name, not directory or ownership metadata.
+it('keeps group-share names plain and marks only buddy or delegated replies', () => {
+  const human = { authorKind: 'user', authorName: 'Lin' } as const;
+  const buddy = { authorKind: 'bot', authorName: 'Cindy' } as const;
+  expect(groupShareSpeaker(human, { actorKind: 'human', name: 'Lin · Studio', orgName: 'Studio', showOrgName: true }))
+    .toEqual({ name: 'Lin', isBuddy: false });
+  expect(groupShareSpeaker(human, { name: 'Lin', displayName: 'Lin', nickname: 'Xia' }))
+    .toEqual({ name: 'Xia', isBuddy: false });
+  expect(groupShareSpeaker(buddy, { actorKind: 'bot', name: 'Cindy (Lin)', ownerName: 'Lin' }))
+    .toEqual({ name: 'Cindy', isBuddy: true });
+  expect(groupShareSpeaker(buddy, { actorKind: 'integration', name: 'Inbox' })).toEqual({ name: 'Inbox', isBuddy: false });
+  expect(groupShareSpeaker(human, undefined, { name: 'Lin' })).toEqual({ name: 'Lin', isBuddy: true });
 });
 
 describe('group list activity', () => {

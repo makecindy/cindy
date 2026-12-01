@@ -235,6 +235,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
         (attempt) => {
           return (async () => {
             let fallbackRebuildSession: RuntimeSession | null = null;
+            let fallbackSwitched = false;
             const isCurrent = () => attempt.isCurrent() && !inputCoordinator.isExecutionPaused(sessionId)
               && (!startupAdmission || inputCoordinator.isAutoResumeAttemptCurrent(sessionId, decision.attemptToken) === true);
             const ownsAttempt = () => attempt.isCurrent()
@@ -275,6 +276,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                   fallbackReason,
                 );
               fallbackRebuildSession = fallback.session;
+              fallbackSwitched = fallback.outcome === 'switched';
               if (!mayContinue()) return;
               if (!canResumeAfterRuntimeFallback(requireRouteChange, fallback, sameRouteRetryable && !groupSwitch)) {
                 interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, decision.attemptToken);
@@ -320,6 +322,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                 // 必须把横幅还给用户,否则被静默吞掉(copilot review)。
                 autoResumeBookkeeping.finalizeSuppressedError(sessionId, decision.attemptToken, {
                   surfaceBanner: outcome === 'no-progress',
+                  ...(outcome === 'no-progress' && fallbackSwitched ? { restoredRecovery: true } : {}),
                 });
                 log.debug('interrupted-turn auto-resume not dispatched', { sessionId, outcome });
                 return;
@@ -337,6 +340,9 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
               // 补发本身失败 → 回落成常规错误呈现,让用户能手点重试。
               autoResumeBookkeeping.finalizeSuppressedError(sessionId, decision.attemptToken, {
                 surfaceBanner: true,
+                ...(fallbackSwitched || inputCoordinator.isAutoResumeAttemptCurrent(sessionId, decision.attemptToken) === true
+                  ? { restoredRecovery: true }
+                  : {}),
               });
               log.warn('interrupted-turn auto-resume failed', {
                 sessionId,
