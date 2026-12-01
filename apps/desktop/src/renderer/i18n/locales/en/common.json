@@ -10,7 +10,7 @@
     "nativeHooksUnsupported": "Tool hooks support local Claude Code and Pi only.",
     "title": "Task plugins",
     "description": "Select plugins for this task. Changes apply from your next message.",
-    "unsupported": "Per-request processing is supported only for local Pi. This task’s engine does not support it.",
+    "unsupported": "Per-request processing is supported for local Pi, Claude Code and Codex. This task’s engine or location does not support it.",
     "failed": "Could not load or save these settings. Reopen this panel to try again."
   },
   "sharedTaskRecovery": {
@@ -9446,11 +9446,11 @@
         "subscribeStartTurn": "Can choose a model before each reply in selected tasks",
         "subscribeStartTurnDetail": "Only tasks where you select this plugin share the current message with it. It can choose a connected model, effort and Fast. Errors follow that task’s setting; it cannot approve actions for you.",
         "subscribeModelRequest": "Can process each model request in selected tasks",
-        "subscribeModelRequestDetail": "Only tasks where you select this plugin share their model requests with it. It can adjust models, parameters and request content. Currently supported only for local Pi; errors follow the task’s setting. Connection credentials are excluded.",
+        "subscribeModelRequestDetail": "Only tasks where you select this plugin share their model requests with it. It can read and rewrite full conversation context, tool outputs and parameters sent to the model (including large payloads) on local Pi, Claude Code and Codex. Errors follow the task’s setting. Connection credentials are excluded.",
         "subscribeToolCall": "Can process tool calls in selected tasks",
         "subscribeToolCallDetail": "Can read, change or reject tool parameters as supported by the engine. Cannot approve operations for you.",
         "subscribeToolResult": "Can process tool results in selected tasks",
-        "subscribeToolResultDetail": "Can read results and add context or replace results where the engine supports it. Cannot undo completed operations.",
+        "subscribeToolResultDetail": "Can read full tool results (including large outputs) and add context or replace results where the engine supports it. Cannot undo completed operations.",
         "subscribeStartTask": "Can choose the model for new tasks",
         "subscribeStartTaskDetail": "When a new task uses a model it provides, it reads the first message and picks one of your connected models. This entry point runs only before the first message.",
         "card": "Renders message cards",
@@ -19905,7 +19905,8 @@
         "onFailure": {
           "allow": "Run as usual",
           "skip": "Skip this run",
-          "block": "Stop and mark as failed"
+          "block": "Stop and mark as failed",
+          "skip-optimization": "Skip optimization and continue"
         }
       },
       "validation": {
