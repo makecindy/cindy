@@ -208,6 +208,39 @@ it('resolves a shared link at its own endpoint and reuses the normalized token d
   await act(async () => model.retry());
   expect(h.accept.mock.calls[0][1]).toBe(h.accept.mock.calls[1][1]); expect(h.fetch).toHaveBeenCalledOnce();
 });
+// Incident: a CN app received a global link and resolved it as if it belonged to CN.
+// The current endpoint must never be the silent fallback for the other region's link.
+it('guides a cross-region share link without resolving or previewing it', async () => {
+  props.link = undefined; props.onTargetChange = vi.fn(); await render();
+  await act(async () => model.setInput(`https://share.cindy.com.cn/chat-invite/${'s'.repeat(32)}`));
+  await act(async () => model.read());
+  expect(model.error).toBe('region'); expect(model.preview).toBeUndefined();
+  expect(h.fetch).not.toHaveBeenCalled(); expect(h.preview).not.toHaveBeenCalled(); expect(h.accept).not.toHaveBeenCalled();
+});
+it('keeps a same-region official share link on the configured endpoint', async () => {
+  props.link = `https://share.cindy.app/chat-invite/${'s'.repeat(32)}`; await render();
+  expect(model.phase).toBe('preview');
+  expect(h.fetch).toHaveBeenCalledExactlyOnceWith(`https://own-share.example.test/api/chat-invites/${'s'.repeat(32)}/token`,
+    expect.objectContaining({ method: 'POST', redirect: 'error', signal: expect.any(AbortSignal) }));
+  expect(h.preview).toHaveBeenCalledExactlyOnceWith(token, h.fetch.mock.calls[0][1].signal);
+});
+// The visible contract: a manual link stays editable, an external link only closes,
+// and neither path asks the current region's Share Server for a token.
+it.each([false, true])('shows the cross-region guidance without joining (manual=%s)', async manual => {
+  const link = `https://share.cindy.com.cn/chat-invite/${'s'.repeat(32)}`;
+  props.link = manual ? undefined : link;
+  await act(async () => root.render(createElement(ChatInviteSheet, props)));
+  if (manual) {
+    await act(async () => h.view.mock.lastCall![0].model.setInput(link));
+    await act(async () => h.view.mock.lastCall![0].primary.onPress());
+  }
+  const view = h.view.mock.lastCall![0];
+  expect(view.model.error).toBe('region');
+  expect(view.message).toBe('sharedTask.invitationDifferentServer');
+  expect(view.input).toBe(manual);
+  expect(view.primary.label).toBe(manual ? 'groupChat.invitation.previewInvite' : 'groupChat.invitation.close');
+  expect(h.fetch).not.toHaveBeenCalled(); expect(h.preview).not.toHaveBeenCalled(); expect(h.accept).not.toHaveBeenCalled();
+});
 it('cancels shared-token lookup before a late response can preview or navigate', async () => {
   const pending = deferred<Response>(); h.fetch.mockReturnValueOnce(pending.promise);
   props.link = `https://other.example.test/chat-invite/${'s'.repeat(32)}`; await render();

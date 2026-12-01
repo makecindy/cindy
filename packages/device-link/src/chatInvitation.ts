@@ -4,6 +4,14 @@
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
 
+export type ChatInvitationShareRegion = 'cn' | 'global';
+
+/** Official Share Server hosts, used only to explain a link from the other region. */
+const SHARE_HOST_REGION: Readonly<Record<string, ChatInvitationShareRegion>> = {
+  'share.cindy.com.cn': 'cn',
+  'share.cindy.app': 'global',
+};
+
 /** Legacy bare tokens and native deep links remain local parsing only. */
 export function parseChatInvitationToken(input: string): string | null {
   if (typeof input !== 'string' || input.length > 8192) return null;
@@ -15,7 +23,7 @@ export function parseChatInvitationToken(input: string): string | null {
 /** One complete HTTPS share reference, optionally embedded in human-readable text.
  * Never returns the host or a fetch URL. Plain HTTP is reserved for local previews.
  */
-export function parseChatInvitationShareId(input: string): string | null {
+function chatInvitationShare(input: string): { id: string; url: URL } | null {
   if (typeof input !== 'string' || input.length > 8192) return null;
   const links = input.trim().match(/https?:\/\/(?:\[[0-9A-Fa-f:.]+\])?[^\s<>"'，。！？、（）「」“”‘’[\])]+/g)
     ?.map(link => link.replace(/[.,;!]+$/, ''))
@@ -25,6 +33,30 @@ export function parseChatInvitationShareId(input: string): string | null {
     const url = new URL(links[0]);
     if (url.username || url.password || url.search || url.hash ||
       (url.protocol !== 'https:' && !(url.protocol === 'http:' && LOOPBACK.has(url.hostname)))) return null;
-    return /^\/chat-invite\/([A-Za-z0-9_-]{32})$/.exec(url.pathname)?.[1] ?? null;
+    const id = /^\/chat-invite\/([A-Za-z0-9_-]{32})$/.exec(url.pathname)?.[1];
+    return id ? { id, url } : null;
   } catch { return null; }
+}
+
+export function parseChatInvitationShareId(input: string): string | null {
+  return chatInvitationShare(input)?.id ?? null;
+}
+
+/**
+ * Returns the link's region when it points at another region's official Share Server.
+ * The host is never used as a request target or as a reason to switch regions: callers
+ * still resolve through their own shareBaseUrl. Unknown hosts and native tokens keep
+ * the existing flow, so pasted links from custom or development share servers work.
+ */
+export function foreignChatInvitationRegion(input: string, ownShareBaseUrl: string,
+  ownRegion: 'cn' | 'global' | 'dev'): ChatInvitationShareRegion | null {
+  const share = chatInvitationShare(input);
+  if (!share) return null;
+  let own: URL;
+  try { own = new URL(ownShareBaseUrl); } catch { return null; }
+  const normalize = (host: string) => host.toLowerCase().replace(/\.$/, '');
+  const host = normalize(share.url.hostname);
+  if (host === normalize(own.hostname)) return null;
+  const region = SHARE_HOST_REGION[host];
+  return region && region !== ownRegion ? region : null;
 }

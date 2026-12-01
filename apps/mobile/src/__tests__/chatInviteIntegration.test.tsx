@@ -11,7 +11,7 @@ const h = vi.hoisted(() => ({ auth: { user: null as { id: string } | null }, pus
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push }),
   useNavigationContainerRef: () => ({ getRootState: () => ({ index: 0, routes: [{ name: 'devices/index', key: 'home' }] }) }),
 }));
-vi.mock('@/chat/chatInviteShare', () => ({ resolveChatInviteShare: async () => 'A'.repeat(43) }));
+vi.mock('@/chat/chatInviteShare', () => ({ resolveChatInviteShare: async () => 'A'.repeat(43), foreignChatInviteRegion: () => null }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => `operation-${++h.sequence}` }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => h.auth }));
 vi.mock('expo-clipboard', () => ({ hasStringAsync: async () => true, getStringAsync: h.clipboard }));

@@ -1,3 +1,4 @@
+import { foreignChatInvitationRegion } from '@cindy/device-link';
 import { getActiveMobileSessionRealm, getMobileEndpointForRealm } from '@/config/env';
 import type { ApiFetchOptions } from '@/api/client';
 
@@ -14,6 +15,14 @@ function shareBase(value: () => string): string {
       (base.protocol !== 'https:' && !(base.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname)))) throw new Error();
     return base.origin;
   } catch { throw new Error('CHAT_ENDPOINT_UNAVAILABLE'); }
+}
+
+/** The link's region when it belongs to another region's official Share Server. */
+export function foreignChatInviteRegion(link: string): 'cn' | 'global' | null {
+  try {
+    const realm = getActiveMobileSessionRealm();
+    return foreignChatInvitationRegion(link, getMobileEndpointForRealm(realm, 'shareBaseUrl'), realm);
+  } catch { return null; }
 }
 
 /** Reuse mobile auth refresh; the captured account/realm fences every request. */

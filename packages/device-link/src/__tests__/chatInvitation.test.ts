@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { parseChatInvitationShareId, parseChatInvitationToken } from '../chatInvitation.js';
+import { foreignChatInvitationRegion, parseChatInvitationShareId, parseChatInvitationToken } from '../chatInvitation.js';
 
 const token = 'Ab0_-'.repeat(8) + 'xyz';
 const id = 'A_0-'.repeat(8);
 const page = `https://share.example.test/chat-invite/${id}`;
+const cnPage = `https://share.cindy.com.cn/chat-invite/${id}`;
+const globalPage = `https://share.cindy.app/chat-invite/${id}`;
 
 // D1/D5/D9 wire boundary: IDs are references, never bearer tokens or request origins.
 // Existing tests covered the retired fragment page; these inputs exercise the real parsers.
@@ -39,5 +41,22 @@ describe('chat invitation links', () => {
     for (const input of [undefined as unknown as string, `${page} ${'x'.repeat(8192)}`]) {
       expect(parseChatInvitationShareId(input)).toBeNull(); expect(parseChatInvitationToken(input)).toBeNull();
     }
+  });
+  // The incident: a CN app opened a global link. The region hint must never become a
+  // request target; custom hosts and native tokens keep the existing resolution flow.
+  it('detects only the other official region host and keeps every other link unchanged', () => {
+    expect(foreignChatInvitationRegion(globalPage, 'https://share.cindy.com.cn', 'cn')).toBe('global');
+    expect(foreignChatInvitationRegion(cnPage, 'https://share.cindy.app', 'global')).toBe('cn');
+    expect(foreignChatInvitationRegion(`Join: ${globalPage}`, 'https://share.cindy.com.cn', 'cn')).toBe('global');
+    expect(foreignChatInvitationRegion(globalPage.replace('share.cindy.app', 'share.cindy.app.'), 'https://share.cindy.com.cn', 'cn')).toBe('global');
+    expect(foreignChatInvitationRegion(cnPage, 'https://share.cindy.com.cn', 'cn')).toBeNull();
+    expect(foreignChatInvitationRegion(globalPage, 'https://share.cindy.app', 'global')).toBeNull();
+    expect(foreignChatInvitationRegion(cnPage, 'https://custom.example.test', 'cn')).toBeNull();
+    expect(foreignChatInvitationRegion(globalPage, 'https://custom.example.test', 'global')).toBeNull();
+    expect(foreignChatInvitationRegion(page, 'https://share.cindy.com.cn', 'cn')).toBeNull();
+    expect(foreignChatInvitationRegion(`cindy://chat-invite/${token}`, 'https://share.cindy.com.cn', 'cn')).toBeNull();
+    expect(foreignChatInvitationRegion(token, 'https://share.cindy.com.cn', 'cn')).toBeNull();
+    expect(foreignChatInvitationRegion('not a link', 'https://share.cindy.com.cn', 'cn')).toBeNull();
+    expect(foreignChatInvitationRegion(globalPage, 'not a url', 'cn')).toBeNull();
   });
 });
