@@ -22,6 +22,10 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { sessions } from '../localDb/schema.js';
 import { isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, deviceLinkInvokeControllerSupports } from '../device-link/invoke-context.js';
 import { normalizeSessionProviderId, getSessionProvider, hasSessionProvider, setSessionProvider, hydrateSessionProvider, clearSessionProvider } from '../maker-host/session-provider-store.js';
+import {
+  readExplicitSubscriptionSourceSelection,
+  restoreExplicitSubscriptionSourceSelection,
+} from '../subscription-accounts/sourceSelection.js';
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, isPluginEngineEffort } from '../../shared/pluginEngines.js';
@@ -947,6 +951,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         fastMode: getSessionFastMode(sessionId),
         pendingCredentialSwitch: pendingCredentialSwitchHolder?.get(sessionId),
         hadLiveSession: maker.getSession(sessionId) !== undefined,
+        explicitSourceSelection: readExplicitSubscriptionSourceSelection(sessionId),
       };
       let liveSessionBeforeRouteChange = maker.getSession(sessionId);
       let coldPiRecoveryError: unknown;
@@ -976,6 +981,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         }
         setSessionEffort(sessionId, previousRuntime.effort);
         setSessionFastMode(sessionId, previousRuntime.fastMode);
+        restoreExplicitSubscriptionSourceSelection(sessionId, previousRuntime.explicitSourceSelection);
       };
       const closeRejectedPiRuntime = (reason: string): Promise<void> =>
         closeRejectedRuntimeAndRestoreControlStores({
@@ -1641,6 +1647,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               sessionId,
               model,
               providerId: effectiveProviderId,
+              ...(internalOptions.source === 'user' ? { explicitSubscriptionSourceSelection: true } : {}),
               ...(piConfigurationRefresh ? { refreshPiConfiguration: true } : {}),
               ...(canTransferThread ? {
                 requiresCodexThreadRelink: () => maker.requiresCodexThreadHostTransfer({

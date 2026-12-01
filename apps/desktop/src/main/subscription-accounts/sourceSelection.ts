@@ -28,3 +28,13 @@ export function readExplicitSubscriptionSourceSelection(sessionId: string): stri
 export function clearExplicitSubscriptionSourceSelection(sessionId: string): void {
   selections.delete(sessionId);
 }
+
+/** Restore the note captured before a set-model attempt, or drop it when none existed. */
+export function restoreExplicitSubscriptionSourceSelection(
+  sessionId: string,
+  providerId: string | undefined,
+): void {
+  if (providerId) noteExplicitSubscriptionSourceSelection(sessionId, providerId);
+  else clearExplicitSubscriptionSourceSelection(sessionId);
+}
+
