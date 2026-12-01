@@ -14,11 +14,9 @@ import { resolveSessionProject } from '../mcp-integrations/projectManagementCore
 import { validateHandoffWorkingDir } from './handoffWorkingDir.js';
 import {
   prepareHandoffWorktree,
-  resolveHandoffBaseRepo,
   type HandoffWorktreeDeps,
 } from './handoffWorktree.js';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
-import type { HandoffProvisioningService } from '../worktree/handoffProvisioning.js';
 import { buildSessionCreatedBy } from '../../shared/sessionOrigin.js';
 import { isReviewSessionSource } from '../../shared/sessionSource.js';
 
@@ -39,10 +37,7 @@ export interface DedicatedScheduleSessionPorts {
   resolveSessionProject?: typeof resolveSessionProject;
   validateWorkingDir?: typeof validateHandoffWorkingDir;
   worktree: Omit<HandoffWorktreeDeps, 'createId'>;
-  /** Remove any pre-created or fast-path worktree on rollback. Must be safe when none exists. */
-  discardWorktree: (sessionId: string, worktreePath?: string) => Promise<unknown>;
-  /** Optional two-phase async worktree provisioning service (Desktop & Node Host both provide it). */
-  provisioning?: () => HandoffProvisioningService | null;
+  discardWorktree: (sessionId: string, worktreePath: string) => Promise<unknown>;
   deleteUnsentSessionRow?: typeof deleteUnsentSessionRow;
   removeEmptyDialogueDir?: typeof removeEmptyDialogueDir;
   broadcastCreated: (sessionId: string) => void;
@@ -205,8 +200,8 @@ export function createDedicatedScheduleSessionProvisioner(
       ...(createdBySession ? { createdBySession } : {}),
     });
 
-    const insertRow = async (row: OpenedSessionRow, worktreePath?: string | null) => {
-      await readDb().drizzle
+    const insertRow = async (row: OpenedSessionRow, worktreePath: string | null) => {
+      await db
         .insert(sessions)
         .values(worktreePath ? { ...row, worktreePath } : row)
         .run();
@@ -217,175 +212,71 @@ export function createDedicatedScheduleSessionProvisioner(
       ports.broadcastCreated(sessionId);
     };
 
-    let wantWorktree = useWorktreeMode !== false;
     let worktreeStatus: ProvisionedDedicatedScheduleSession['worktreeStatus'];
-    let asyncBaseRepo: string | null = null;
-
-    if (wantWorktree) {
-      if (!resolvedWorkingDir) {
-        if (useWorktreeMode === true || baseRef) {
-          throw new Error('[INVALID_PARAMS] dedicatedSession.useWorktree requires a project or workingDir');
-        }
-        wantWorktree = false;
-        worktreeStatus = 'skipped-non-git';
-      } else {
-        const preflight = await resolveHandoffBaseRepo(
-          ports.worktree,
-          effectiveDispatcherId,
-          resolvedWorkingDir,
-        );
-        await checkCurrent();
-        if (preflight.baseRepo === null) {
-          if (useWorktreeMode === 'auto' && !baseRef && preflight.reason === 'not-git-repo') {
-            wantWorktree = false;
-            worktreeStatus = 'skipped-non-git';
-          } else {
-            throw new Error(`[WORKTREE_UNAVAILABLE] ${preflight.message}`);
-          }
-        } else {
-          asyncBaseRepo = preflight.baseRepo;
-        }
-      }
-    }
-
-    const provisioning = ports.provisioning?.() ?? null;
-    if (wantWorktree && asyncBaseRepo && resolvedWorkingDir && provisioning && !baseRef) {
-      const sessionId = nextId();
-      await checkCurrent();
-      const { row: openedRow } = await open(
-        {
-          id: sessionId,
-          deferGitInit: true,
-          assertCurrent: assertOwner,
-          body: buildBody(resolvedWorkingDir),
-        },
-        async (row, assertCur) => {
-          await checkCurrent();
-          assertCur();
-          await insertRow(row);
-        },
-      );
-      let outcome: Awaited<ReturnType<HandoffProvisioningService['beginProvisioning']>>;
-      try {
-        outcome = await provisioning.beginProvisioning({
-          sessionId,
-          baseRepo: asyncBaseRepo,
-          workingDir: resolvedWorkingDir,
-          dispatcherSessionId: effectiveDispatcherId,
-        });
-      } catch (err) {
-        provisioning.cancelProvisioning(sessionId);
-        await ports.discardWorktree(sessionId).catch(() => undefined);
-        await deleteRow(sessionId, readDb().drizzle).catch(() => undefined);
-        throw err;
-      }
-      if (outcome.state === 'failed') {
-        await ports.discardWorktree(sessionId).catch(() => undefined);
-        await deleteRow(sessionId, readDb().drizzle).catch(() => undefined);
-        throw new Error(`[WORKTREE_UNAVAILABLE] ${outcome.message}`);
-      }
-      const readyPath = outcome.state === 'ready' ? outcome.meta.path : null;
-      return {
-        sessionId,
-        title: openedRow.title ?? sessionTitle ?? null,
-        worktreeStatus: outcome.state === 'ready' ? 'ready' : 'provisioning',
-        worktreePath: readyPath,
-        commit: makeCommit(sessionId),
-        rollback: async () => {
-          if (outcome.state === 'provisioning') {
-            provisioning.cancelProvisioning(sessionId);
-          }
-          await ports.discardWorktree(sessionId, readyPath ?? undefined).catch(() => undefined);
-          await deleteRow(sessionId, readDb().drizzle).catch(() => undefined);
-        },
-      };
-    }
-
-    if (wantWorktree && resolvedWorkingDir) {
-      const sessionId = nextId();
+    const sessionId = nextId();
+    let worktreePath: string | null = null;
+    if (useWorktreeMode !== false && resolvedWorkingDir) {
       const prep = await prepareHandoffWorktree(
         { ...ports.worktree, createId: () => sessionId },
         effectiveDispatcherId,
         resolvedWorkingDir,
         baseRef ? { sourceRef: baseRef } : undefined,
       );
-      if (!prep.ok) {
+      if (prep.ok) {
+        worktreePath = prep.meta.path;
+        worktreeStatus = 'ready';
+      } else if (useWorktreeMode === 'auto' && !baseRef && prep.reason === 'not-git-repo') {
+        worktreeStatus = 'skipped-non-git';
+      } else {
         const detail = baseRef
           ? `Could not create the worktree from base_ref "${baseRef}": ${prep.message}`
           : prep.message;
         throw new Error(`[WORKTREE_UNAVAILABLE] ${detail}`);
       }
-      try {
-        await checkCurrent();
-        const { row: openedRow } = await open(
-          {
-            id: sessionId,
-            deferGitInit: true,
-            assertCurrent: assertOwner,
-            body: buildBody(prep.meta.path),
-          },
-          async (row, assertCur) => {
-            await checkCurrent();
-            assertCur();
-            await insertRow(row, prep.meta.path);
-          },
-        );
-        return {
-          sessionId,
-          title: openedRow.title ?? sessionTitle ?? null,
-          worktreeStatus: 'ready',
-          worktreePath: prep.meta.path,
-          commit: makeCommit(sessionId),
-          rollback: async () => {
-            await ports.discardWorktree(sessionId, prep.meta.path).catch(() => undefined);
-            await deleteRow(sessionId, readDb().drizzle).catch(() => undefined);
-          },
-        };
-      } catch (err) {
-        await ports.discardWorktree(sessionId, prep.meta.path).catch(() => undefined);
-        await deleteRow(sessionId, readDb().drizzle).catch(() => undefined);
-        throw err;
-      }
+    } else if (useWorktreeMode === true || baseRef) {
+      throw new Error('[INVALID_PARAMS] dedicatedSession.useWorktree requires a project or workingDir');
+    } else if (useWorktreeMode === 'auto') {
+      worktreeStatus = 'skipped-non-git';
     }
 
-    const sessionId = nextId();
-    await checkCurrent();
     let allocatedDialogueDir: string | undefined;
+    const rollback = async () => {
+      if (worktreePath) {
+        await ports.discardWorktree(sessionId, worktreePath).catch(() => undefined);
+      }
+      await deleteRow(sessionId, db).catch(() => undefined);
+      if (allocatedDialogueDir) {
+        cleanupDialogueDir(sessionId, allocatedDialogueDir);
+      }
+    };
     try {
+      await checkCurrent();
       const { row: openedRow } = await open(
         {
           id: sessionId,
           deferGitInit: true,
           assertCurrent: assertOwner,
-          body: buildBody(resolvedWorkingDir),
+          body: buildBody(worktreePath ?? resolvedWorkingDir),
         },
         async (row, assertCur) => {
           await checkCurrent();
           assertCur();
-          if (workspaceKind === 'dialogue' && !resolvedWorkingDir && row.workingDir) {
+          if (workspaceKind === 'dialogue' && !worktreePath && !resolvedWorkingDir && row.workingDir) {
             allocatedDialogueDir = row.workingDir;
           }
-          await insertRow(row);
+          await insertRow(row, worktreePath);
         },
       );
       return {
         sessionId,
         title: openedRow.title ?? sessionTitle ?? null,
         ...(worktreeStatus ? { worktreeStatus } : {}),
-        worktreePath: null,
+        worktreePath,
         commit: makeCommit(sessionId),
-        rollback: async () => {
-          await deleteRow(sessionId, readDb().drizzle).catch(() => undefined);
-          if (allocatedDialogueDir) {
-            cleanupDialogueDir(sessionId, allocatedDialogueDir);
-          }
-        },
+        rollback,
       };
     } catch (err) {
-      await deleteRow(sessionId, readDb().drizzle).catch(() => undefined);
-      if (allocatedDialogueDir) {
-        cleanupDialogueDir(sessionId, allocatedDialogueDir);
-      }
+      await rollback();
       throw err;
     }
   };

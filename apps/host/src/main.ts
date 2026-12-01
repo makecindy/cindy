@@ -1887,14 +1887,11 @@ const hostScheduler = createHostScheduler({
         }),
     },
     discardWorktree: async (sessionId, worktreePath) => {
-      const targetPath = worktreePath ?? getForSession(sessionId)?.path;
-      if (!targetPath) return;
       await (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(resolveHostDataDir())).discardPrecreatedWorktree(
         sessionId,
-        targetPath,
+        worktreePath,
       );
     },
-    provisioning: () => hostWorktreeProvisioning,
     broadcastCreated: (sessionId) => sessionDraftPorts.emitSessionCreated(sessionId),
   }),
   teammateProjects: {

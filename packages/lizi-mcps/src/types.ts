@@ -326,7 +326,7 @@ export interface DedicatedScheduleSessionRequest {
 export interface ProvisionedDedicatedScheduleSession {
   sessionId: string;
   title: string | null;
-  worktreeStatus?: 'ready' | 'provisioning' | 'skipped-non-git';
+  worktreeStatus?: 'ready' | 'skipped-non-git';
   worktreePath?: string | null;
   /** Invoked after `scheduler.create()` succeeds (e.g. to broadcast the newly created session). */
   commit?: () => Promise<void> | void;

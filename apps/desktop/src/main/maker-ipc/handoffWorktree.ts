@@ -68,6 +68,8 @@ export interface HandoffWorktreeDeps {
   ) => Promise<{ sourceBranch: string; fetched?: boolean; reason?: string }>;
 }
 
+type HandoffBaseRepoFailure = 'git-not-installed' | 'not-git-repo' | 'unregistered-worktree';
+
 export type PrepareHandoffWorktreeResult =
   | {
       ok: true;
@@ -76,7 +78,7 @@ export type PrepareHandoffWorktreeResult =
       /** 走了新鲜基底或显式远端基线解析但没能 fetch 时的原因:基底来自本地已有引用,可能落后远端。 */
       staleBaseReason?: string;
     }
-  | { ok: false; message: string };
+  | { ok: false; message: string; reason?: HandoffBaseRepoFailure };
 
 /** 显式远端基线没能刷新、随后又建不出 worktree 时,补在报错后面的原因。 */
 function explicitSourceFailureHint(reason: string | undefined): string {
@@ -103,7 +105,7 @@ export async function resolveHandoffBaseRepo(
   workingDir: string,
 ): Promise<
   | { baseRepo: string }
-  | { baseRepo: null; message: string; reason: 'git-not-installed' | 'not-git-repo' | 'unregistered-worktree' }
+  | { baseRepo: null; message: string; reason: HandoffBaseRepoFailure }
 > {
   // 情况 1:dispatcher 自己是 worktree session,且 workingDir 确实还在那个 worktree 下
   //(防 workingDir 后来被改走后误用旧绑定)。
@@ -178,7 +180,7 @@ export async function prepareHandoffWorktree(
     return { ok: false, message: 'Worktree creation aborted' };
   }
   const resolved = await resolveHandoffBaseRepo(deps, dispatcherSessionId, workingDir);
-  if (resolved.baseRepo === null) return { ok: false, message: resolved.message };
+  if (resolved.baseRepo === null) return { ok: false, message: resolved.message, reason: resolved.reason };
   if (options?.signal?.aborted) {
     return { ok: false, message: 'Worktree creation aborted' };
   }

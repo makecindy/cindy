@@ -7,7 +7,7 @@
  *   Agent 读 todo 调 send_to_session 或误将多个 PR 绑进同一会话。
  * - 既有覆盖缺口：此前无原生 dedicatedSession 宿主配置器的单测，未覆盖非 git 工作区 'auto' 回退、
  *   未登记 worktree fail-closed、权限档防提权、异步/快路径回滚及来源会话准入。
- * - 最小失败输入：内存 SQLite + 伪造 worktree/provisioning 端口，分别以普通 git 仓、非 git 目录、
+ * - 最小失败输入：内存 SQLite + 伪造 worktree 端口，分别以普通 git 仓、非 git 目录、
  *   未登记 worktree、已有托管 worktree、对话任务和受限来源任务调用 provisioner。tier: unit。
  */
 
@@ -30,8 +30,7 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/c
 import * as schema from '../../localDb/schema.js';
 import { setSessionOpeningModelAdmission } from '../../localDb/sessionOpening.js';
 import { sessionCreateToRow } from '../../localDb/mapper.js';
-import type { HandoffProvisioningService } from '../../worktree/handoffProvisioning.js';
-import type { DetectCwdResp, WorktreeMeta } from '../../worktree/types.js';
+import type { CreateWorktreeResp, DetectCwdResp, WorktreeMeta } from '../../worktree/types.js';
 import { createDedicatedScheduleSessionProvisioner } from '../dedicatedScheduleSession.js';
 
 const { botSessionLinks, messages, sessions } = schema;
@@ -113,11 +112,8 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
   function makeHarness(opts: {
     detectCwd?: (cwd: string) => Promise<DetectCwdResp>;
     getForSession?: (id: string) => WorktreeMeta | null;
-    provisioning?: HandoffProvisioningService | null;
     projectDir?: string | null;
-    createWorktree?: () => Promise<
-      { ok: true; meta: WorktreeMeta } | { ok: false; error: { kind: string; message: string } }
-    >;
+    createWorktree?: () => Promise<CreateWorktreeResp>;
   } = {}) {
     const broadcastCreated = vi.fn();
     const discardWorktree = vi.fn().mockResolvedValue(undefined);
@@ -147,7 +143,7 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
         listBranches: async () => ({ current: 'main', branches: ['main'] }),
         resolveCommit: async () => 'abc123',
         createWorktree: async (req) => {
-          if (opts.createWorktree) return opts.createWorktree() as never;
+          if (opts.createWorktree) return opts.createWorktree();
           return {
             ok: true as const,
             meta: makeWorktreeMeta(req.sessionId, `/repo/.cindy-worktrees/${req.name}`, req.baseRepo),
@@ -155,7 +151,6 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
         },
       },
       discardWorktree,
-      provisioning: () => opts.provisioning ?? null,
       removeEmptyDialogueDir,
       broadcastCreated,
       createId: () => `dedicated-${++seq}`,
@@ -164,43 +159,54 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     return { provision, broadcastCreated, discardWorktree, removeEmptyDialogueDir };
   }
 
-  it('inherits permissionMode without escalation, uses async provisioning fast-path, defers broadcast to commit, and cleans up on rollback', async () => {
+  it('waits for checkout before publishing a schedulable session and inherits permissionMode without escalation', async () => {
     await seedSourceSession('src-1', {
       permissionMode: 'ask',
       title: 'Main PR work',
       agentDeviceId: 'dev-remote',
     });
     const meta = makeWorktreeMeta('dedicated-1', '/repo/.cindy-worktrees/pr-647');
-    const beginProvisioning = vi.fn().mockResolvedValue({ state: 'ready', meta });
-    const cancelProvisioning = vi.fn();
-    const h = makeHarness({
-      provisioning: { beginProvisioning, cancelProvisioning } as unknown as HandoffProvisioningService,
+    const checkoutStarted = Promise.withResolvers<void>();
+    const checkoutResult = Promise.withResolvers<CreateWorktreeResp>();
+    const harness = makeHarness({
+      createWorktree: () => {
+        checkoutStarted.resolve();
+        return checkoutResult.promise;
+      },
     });
 
-    const result = await h.provision({
+    const pending = harness.provision({
       sourceSessionId: 'src-1',
       title: '#647 Mac dmg build',
       useWorktree: 'auto',
     });
+    await checkoutStarted.promise;
+    const db = drizzle(sqlite!, { schema });
+    const [beforeCheckout] = await db.select().from(sessions).where(eq(sessions.id, 'dedicated-1')).limit(1);
+    expect(beforeCheckout).toBeUndefined();
+
+    checkoutResult.resolve({ ok: true, meta });
+    const result = await pending;
 
     expect(result.sessionId).toBe('dedicated-1');
     expect(result.worktreeStatus).toBe('ready');
     expect(result.worktreePath).toBe('/repo/.cindy-worktrees/pr-647');
-    expect(h.broadcastCreated).not.toHaveBeenCalled();
+    expect(harness.broadcastCreated).not.toHaveBeenCalled();
 
-    const db = drizzle(sqlite!, { schema });
     const [row] = await db.select().from(sessions).where(eq(sessions.id, 'dedicated-1')).limit(1);
     expect(row).toBeDefined();
     expect(row!.permissionMode).toBe('ask');
     expect(row!.agentDeviceId).toBe('dev-remote');
     expect(row!.title).toBe('#647 Mac dmg build');
     expect(row!.createdBySession).toContain('src-1');
+    expect(row!.workingDir).toBe(meta.path);
+    expect(row!.worktreePath).toBe(meta.path);
 
     result.commit?.();
-    expect(h.broadcastCreated).toHaveBeenCalledExactlyOnceWith('dedicated-1');
+    expect(harness.broadcastCreated).toHaveBeenCalledExactlyOnceWith('dedicated-1');
 
     await result.rollback();
-    expect(h.discardWorktree).toHaveBeenCalledWith('dedicated-1', '/repo/.cindy-worktrees/pr-647');
+    expect(harness.discardWorktree).toHaveBeenCalledWith('dedicated-1', meta.path);
     const [afterRollback] = await db
       .select()
       .from(sessions)
@@ -209,26 +215,18 @@ describe('createDedicatedScheduleSessionProvisioner', () => {
     expect(afterRollback).toBeUndefined();
   });
 
-  it('cancels background worktree provisioning and deletes the unsent row on rollback', async () => {
+  it('fails closed without a schedulable session if checkout fails in auto mode', async () => {
     await seedSourceSession('src-bg', { permissionMode: 'plan' });
-    const beginProvisioning = vi.fn().mockResolvedValue({ state: 'provisioning' });
-    const cancelProvisioning = vi.fn();
-    const h = makeHarness({
-      provisioning: { beginProvisioning, cancelProvisioning } as unknown as HandoffProvisioningService,
+    const harness = makeHarness({
+      createWorktree: async () => ({ ok: false, error: { kind: 'unknown', message: 'Checkout failed' } }),
     });
 
-    const result = await h.provision({
+    await expect(harness.provision({
       sourceSessionId: 'src-bg',
       title: '#648 Huge repo PR',
       useWorktree: 'auto',
-    });
-
-    expect(result.worktreeStatus).toBe('provisioning');
-    expect(result.worktreePath).toBeNull();
-
-    await result.rollback();
-    expect(cancelProvisioning).toHaveBeenCalledExactlyOnceWith('dedicated-1');
-    expect(h.discardWorktree).toHaveBeenCalledWith('dedicated-1', undefined);
+    })).rejects.toThrow('[WORKTREE_UNAVAILABLE] Checkout failed');
+    expect(harness.broadcastCreated).not.toHaveBeenCalled();
     const db = drizzle(sqlite!, { schema });
     const [after] = await db.select().from(sessions).where(eq(sessions.id, 'dedicated-1')).limit(1);
     expect(after).toBeUndefined();

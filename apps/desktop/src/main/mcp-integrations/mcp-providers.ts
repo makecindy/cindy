@@ -717,14 +717,16 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           suggestName: WorktreeManager.suggestName,
           listBranches: WorktreeManager.listBranches,
           resolveCommit: WorktreeManager.revParseCommit,
-          createWorktree: (req, opts) => WorktreeManager.createWorktree(req, opts),
+          createWorktree: (req, opts) => WorktreeManager.createWorktree(req, {
+            ...opts,
+            awaitFullCheckout: true,
+          }),
           resolveFreshSource: resolveFreshSourceBranch,
           resolveExplicitSource: resolveExplicitSourceRef,
         },
         discardWorktree: async (sessionId) => {
           await WorktreeManager.removeWorktreeForSession(sessionId);
         },
-        provisioning: () => getHandoffProvisioningService(),
         broadcastCreated: broadcastSessionCreated,
       }),
       withAccountDataAccess,
