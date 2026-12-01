@@ -2619,6 +2619,26 @@ describe('root reference links and images', () => {
       { type: 'link', text: 's', url: 'https://example.com/' },
     ] });
   });
+  it('protects a block-comment closing line swallowed by a quote without hiding the next quote line', () => {
+    const source = '[s]: https://example.com/\n\n<!-- note\n> --> [hidden][s]\n> [after][s]';
+    const full = parseMobileMarkdownDocument(source);
+    expect(full.blocks.at(-1)).toMatchObject({ type: 'blockquote', inlines: [
+      { type: 'text', text: expect.stringContaining('[hidden][s]') },
+      { type: 'link', text: 'after', url: 'https://example.com/' },
+    ] });
+    expect(parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(source.slice(0, -1))).blocks).toEqual(full.blocks);
+  });
+  it.each([
+    '| --> | [hidden][s] |\n| --- | --- |\n| next | [after][s] |',
+    '| header | value |\n| --- | --- |\n| --> | [hidden][s] |\n| next | [after][s] |',
+  ])('protects a block-comment closing line across table cells', table => {
+    const source = '[s]: https://example.com/\n\n<!-- note\n' + table;
+    const block = parseMobileMarkdown(source).at(-1);
+    expect(block?.type).toBe('table');
+    if (block?.type !== 'table') return;
+    const links = [...block.header, ...block.rows.flatMap(row => row.cells)].flat().filter(inline => inline.type === 'link');
+    expect(links).toEqual([{ type: 'link', text: 'after', url: 'https://example.com/' }]);
+  });
   it('does not repeatedly search unresolved reference suffixes between code tokens', () => {
     const source = ('[missing] `code` ').repeat(200)+'[site][s]'+definitions;
     const original = RegExp.prototype.exec;
