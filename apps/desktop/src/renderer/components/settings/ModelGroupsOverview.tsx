@@ -289,6 +289,7 @@ function MapNodeButton({ node, left, active, enterDelayMs, nowMs, onHover, regis
       <Tooltip.Trigger asChild>{button}</Tooltip.Trigger>
       <Tooltip.Content
         ref={placeTip}
+        data-smart-routing-quota-tooltip
         side={tip.side}
         align={tip.align}
         sideOffset={TIP_GAP}
