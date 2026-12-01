@@ -79,6 +79,24 @@ function skipHiddenMarkdown(offset: number, delimiters?: Map<number, number>): n
   return offset;
 }
 
+// Index balanced targets once, including closed links inside malformed runs.
+// Whitespace ends a plain-text destination; escaped punctuation is literal.
+function plainDestinationEnds(text: string): Map<number, number> {
+  const ends = new Map<number, number>();
+  const opens: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (/\s/.test(ch)) opens.length = 0;
+    else if (ch === '\\' && /[()\\]/.test(text[i + 1] ?? '')) i++;
+    else if (ch === '(') opens.push(i);
+    else if (ch === ')') {
+      const open = opens.pop();
+      if (open !== undefined && text[open - 1] === ']') ends.set(open, i + 1);
+    }
+  }
+  return ends;
+}
+
 // Consume code, existing tags and link destinations before looking for names.
 function mentionCandidates(text: string, format: 'text' | 'markdown') {
   const syntax = format === 'markdown' ? markdownSyntax(text) : undefined;
@@ -89,7 +107,7 @@ function mentionCandidates(text: string, format: 'text' | 'markdown') {
   for (const [start, end] of syntax?.hiddenMarkdown ?? []) {
     if (start < end) hiddenBefore.set(end, start);
   }
-  let destinationEnd = 0;
+  let destinationEnds: Map<number, number> | undefined;
   const lastTagEnd = text.lastIndexOf('>');
   const tokens = /^(?: {4}|\t)|(`+|~{3,})|<at\b|(?:[a-z][\w+.-]{0,31}:\/\/|\/\/(?=[^\s/<>])|www\.)[^\s<>]+|\]\(|(?<![^\s([{（【，。！？、：；>|])(\*{1,3}|_{1,3})?@(?=\S)/gimu;
   const candidates: Array<{ start: number; limit: number }> = [];
@@ -127,12 +145,9 @@ function mentionCandidates(text: string, format: 'text' | 'markdown') {
       continue;
     }
     if (match[0] === '](') {
-      // Markdown link destinations are already covered by parsed spans. In
-      // plain text, reuse the next terminator for openings in the same run.
       if (format === 'text') {
-        destinationEnd = Math.max(destinationEnd, tokens.lastIndex);
-        while (destinationEnd < text.length && !/[\s)]/.test(text[destinationEnd])) destinationEnd++;
-        if (text[destinationEnd] === ')') tokens.lastIndex = destinationEnd + 1;
+        destinationEnds ??= plainDestinationEnds(text);
+        tokens.lastIndex = destinationEnds.get(match.index + 1) ?? tokens.lastIndex;
       }
       continue;
     }

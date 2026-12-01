@@ -289,6 +289,18 @@ describe('feishu outbound lane routing', () => {
     expect(JSON.parse(larkMocks.create.mock.lastCall![0].data.content).text).toBe(prefix + '<at user_id="ou_a">Alex</at>');
   });
 
+  // #14337 (unit): inspect actual plain-text SDK bodies on both routes.
+  it.each(['create', 'reply'])('preserves balanced and escaped file destinations on %s', async route => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    const links = '[docs](https://example.test/foo(bar)/(@Alex)) [x](rel/a\\)b/(@Alex)) [y](rel/a\\(b/(@Alex))';
+    const text = links + ' ](unfinished @Alex';
+    if (route === 'create') await outbound.sendText('g/oc_here', text);
+    else await outbound.replyText('om_here', text, 'g/oc_here');
+    const sdk = route === 'create' ? larkMocks.create : larkMocks.reply;
+    const data = sdk.mock.lastCall![0].data as { content: string };
+    expect(JSON.parse(data.content).text).toBe(links + ' ](unfinished <at user_id="ou_a">Alex</at>');
+  });
+
   // #14337 (unit): preserve existing labels, resume after a closed label or
   // an unclosed label's line, and keep incomplete opening fragments literal.
   it('preserves mention tag boundaries in the outgoing text', async () => {
