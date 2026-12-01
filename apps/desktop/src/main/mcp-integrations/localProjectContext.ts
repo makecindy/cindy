@@ -18,7 +18,7 @@ export interface LocalProjectContext {
   assertCurrent: () => void;
 }
 
-/** All project operations use one captured account and validate the calling local task. */
+/** All project operations use one captured account and validate the calling task when present. */
 export async function withLocalProjectContext<T extends object>(
   callerSessionId: string | undefined,
   run: (context: LocalProjectContext) => Promise<ControlResult<T, string>>,
@@ -43,7 +43,7 @@ export async function withLocalProjectContext<T extends object>(
   };
   try {
     await assertTaskActionCurrent();
-    // Undefined is reserved for authenticated remote host adapters; tools always bind a caller.
+    // Authenticated Host adapters and plugins act on the account without a calling task.
     if (callerSessionId !== undefined) {
       const [caller] = await client.drizzle
         .select({ id: sessions.id, remoteHostId: sessions.remoteHostId })

@@ -24,7 +24,7 @@ export async function createProject({
   icon,
   directories,
 }: {
-  callerSessionId: string;
+  callerSessionId?: string;
   workingDir?: string;
   name?: string;
   repositoryUrl?: string;
@@ -71,7 +71,7 @@ export async function createProject({
       return fail('INTERNAL', 'Could not register the project directory.');
     }
     assertCurrent();
-    await restoreLocalProjectVisibility(directory.workingDir, owner);
+    await restoreLocalProjectVisibility(directory.workingDir, owner, assertCurrent);
     assertCurrent();
     return directory;
   });

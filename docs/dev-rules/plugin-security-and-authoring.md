@@ -247,7 +247,10 @@ Library 请求同时绑定迁移代次和安装批准，根解析、排队及开
   调用方显式为插件实例与请求时 owner 快照，不绑定任务；整体安装批准授予的已声明能力直接进入共享 Host 处理器，不套用 Agent MCP Full/Auto/Ask 逐次策略，不自动弹原生框或插件权限卡，也不另加逐次许可或固定拒绝。真实 Agent 执行继续走自己的既有权限机制。
   每次调用及现有写入、返回和投递边界仍复核账号、安装目录与批准版本、启用状态、声明组和整体安装批准；保留 Host 业务准入，停用、卸载、批准失效与账号变化继续拒绝。
   每次批准查询均重新读取和验证 receipt，不使用授权缓存或同步段去重。
-  依赖当前任务的工具必须显式指定目标，缺省保留 `NO_SESSION_CONTEXT`；插件管理、主人代输入、应用更新、反馈不经此入口开放。
+  需要目标任务的工具要求插件显式指定目标。插件用 `history` 读取标签、用 `control` 写入标签，省略必填的 `session_ids` 返回 `INVALID_ARGS`；按任务读取或修改标签时沿用 Agent 的伙伴任务过滤，标签删除确认绑定插件实例标识与账号快照。
+  项目管理和应用默认模型以当前账号作用域执行。任务移动和批量改名使用显式 ID 并复用既有写入守卫。
+  `set_current_session_title`、`create_task_worktree`、`get_shared_task_state` 和 `create_shared_task_invitation` 仅作用于调用任务，插件调用返回 `UNSUPPORTED_CAPABILITY`。
+  插件管理、主人代输入、应用更新、反馈不经此入口开放。
   浏览器插件调用没有任务归属：选中 `rsb-webview` 时返回现有结构化错误 `BROWSER_RUNTIME_ACTION_FAILED`，
   明确说明不支持侧边栏浏览器，不回退到界面焦点、不伪造任务或新建归属；专用浏览器、我的浏览器与原 Agent/UI 行为保持。
   外部 AI 工具历史的 `scan_importable_sessions`、`get_session_import_status`、`import_sessions` 在共享 handler 中对插件返回 `UNSUPPORTED_CAPABILITY`，不进入扫描、状态或导入回调；前两者会触发既有中断导入恢复，不能作为纯读取开放。Agent 和设置页不变。

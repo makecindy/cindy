@@ -522,19 +522,23 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       return link?.role === 'group' ? authorizeGroupTool(context.sessionId!, link.botId, 'owner-action') : null;
     },
   };
-  const withAccountDataAccess = async <T>(sessionId: string | undefined, operation: (assertCurrent: () => Promise<void>) => Promise<T>): Promise<T> => {
+  const withAccountDataAccess = async <T>(sessionId: string | undefined,
+    operation: (assertCurrent: () => Promise<void>, assertCurrentSync: () => void) => Promise<T>): Promise<T> => {
     const dbClient = tryGetDbClient();
     const plugin = !sessionId ? getPluginHostToolCaller() : undefined;
     if (!dbClient || (!sessionId && !plugin)) throw new Error('Account data caller unavailable');
-    const assertAccess = async () => {
+    const assertAccessSync = () => {
       plugin?.assertCurrent();
       if (isAppSessionBoundaryPending() || dbClient !== tryGetDbClient()) throw new Error('Account changed');
+    };
+    const assertAccess = async () => {
+      assertAccessSync();
       if (sessionId && await resolveHelperSurface(dbClient, sessionId) === 'restricted')
         throw new Error('Account data is unavailable for this task');
-      if (isAppSessionBoundaryPending() || dbClient !== tryGetDbClient()) throw new Error('Account changed');
+      assertAccessSync();
     };
     await assertAccess();
-    const result = await operation(assertAccess);
+    const result = await operation(assertAccess, assertAccessSync);
     await assertAccess();
     return result;
   };
@@ -1055,12 +1059,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         },
       },
       sessionTags: async (callerSessionId, request) => {
-        const result = await executeTaskTags(request, callerSessionId);
+        const result = await executeTaskTags(request, { sessionId: callerSessionId });
         return ['update', 'delete'].includes(request.action) ? { ...result, sessions: [] } : result;
       },
       ...createProjectToolCallbacks({
         deviceId: () => getDeviceId(),
-        withAccountDataAccess: (id, operation) => withAccountDataAccess(id, operation),
+        withAccountDataAccess,
         invokeRemote: (...args) => deps.invokeRemote(...args),
         local: {
           createProject: (...args) => createProject(...args),
@@ -1954,8 +1958,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       },
       appModels: {
         models: ({ callerSessionId }) => withAccountDataAccess(callerSessionId, async (assertCurrent) => {
-          const surface = await resolveHelperSurface(tryGetDbClient()!, callerSessionId);
-          if (surface === 'bot' || surface === 'bot-main') {
+          const surface = callerSessionId ? await resolveHelperSurface(tryGetDbClient()!, callerSessionId) : 'default';
+          if (callerSessionId && (surface === 'bot' || surface === 'bot-main')) {
             if (!deps.botCapabilities.models) throw new Error('HOST_NOT_READY');
             return deps.botCapabilities.models({ callerSessionId });
           }
@@ -1963,8 +1967,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return { ok: true as const, ...await inspectAppDefaultModel() };
         }),
         setDefaultModel: ({ callerSessionId, id, effort, fastMode }) => withAccountDataAccess(callerSessionId, async (assertCurrent) => {
-          const surface = await resolveHelperSurface(tryGetDbClient()!, callerSessionId);
-          if (surface === 'bot' || surface === 'bot-main') {
+          const surface = callerSessionId ? await resolveHelperSurface(tryGetDbClient()!, callerSessionId) : 'default';
+          if (callerSessionId && (surface === 'bot' || surface === 'bot-main')) {
             if (!deps.botCapabilities.setDefaultModel) throw new Error('HOST_NOT_READY');
             return deps.botCapabilities.setDefaultModel({ callerSessionId, id, effort, fastMode });
           }

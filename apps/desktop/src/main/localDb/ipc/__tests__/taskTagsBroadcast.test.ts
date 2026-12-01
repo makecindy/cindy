@@ -18,15 +18,22 @@ vi.mock('../../../device-link/broadcast-tap.js', () => ({
 vi.mock('../sessions', () => ({ broadcastSessionPatched: h.session }));
 import { executeTaskTags } from '../taskTags';
 beforeEach(() => vi.clearAllMocks());
-it.each(['attach', 'detach'] as const)(
-  'broadcasts the revised catalog after %s to local and remote editors',
-  async (action) => {
+// Unit: the trusted service sends its tool scope to the transaction and emits
+// the same owner-scoped patches. An unbound plugin write used to have UI scope.
+it.each([
+  ['attach', undefined],
+  ['detach', {}],
+] as const)(
+  'broadcasts the revised catalog after %s in the supplied scope',
+  async (action, toolCaller) => {
     const tags = [{ id: 'tag', name: 'Tag', color: 'red', revision: 2, favoriteOrder: null }];
     h.tx.mockResolvedValue({
       tags,
       sessions: [{ sessionId: 'task', tags: action === 'attach' ? tags : [] }],
     });
-    await executeTaskTags({ action, sessionIds: ['task'], tagIds: ['tag'] });
+    const request = { action, sessionIds: ['task'], tagIds: ['tag'] };
+    await executeTaskTags(request, toolCaller);
+    expect(h.tx).toHaveBeenCalledWith('taskTags.execute', expect.objectContaining({ ...request, toolCaller }));
     expect(h.tap).toHaveBeenCalledWith('local-db:task-tags:changed', { tags }, 'owner');
     expect(h.send).toHaveBeenCalledWith('local-db:task-tags:changed', { tags }, 'owner');
     expect(h.session).toHaveBeenCalledWith(

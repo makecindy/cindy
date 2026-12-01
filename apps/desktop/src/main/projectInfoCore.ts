@@ -338,7 +338,7 @@ async function writeProjectInfo(
             throwIpcError('INVALID_PARAMS', 'Could not register project directory');
           registered = true;
           assertCurrent();
-          await restoreLocalProjectVisibility(projectKey.slice(6), owner);
+          await restoreLocalProjectVisibility(projectKey.slice(6), owner, assertCurrent);
         }
       } catch (error) {
         assertCurrent();

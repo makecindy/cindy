@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { TASK_TAG_PRESETS, type TaskTagRequest, type TaskTagResult } from '@cindy/maker-shared';
 import { getDbClient } from '../client/current.js';
+import type { DbTxArgsByName } from '../client/tx/types.js';
 import { createLogger } from '../../logger.js';
 import type { broadcastSessionPatched } from '../ipc/sessions.js';
 import type * as BroadcastTap from '../../device-link/broadcast-tap.js';
@@ -17,10 +18,11 @@ export function createTaskTagService(ports: Pick<typeof BroadcastTap,
     tapWindowBroadcast, broadcastSessionPatched } = ports;
 /**
  * All surfaces share validation, transactions and owner-scoped task patches.
+ * The Host supplies the tool scope separately from the incoming request.
  */
 async function executeTaskTags(
   request: TaskTagRequest,
-  callerSessionId?: string,
+  toolCaller?: DbTxArgsByName['taskTags.execute']['toolCaller'],
 ): Promise<TaskTagResult> {
   const scope = captureDataOwnerBroadcastScope();
   const assertCurrent = () => {
@@ -44,7 +46,7 @@ async function executeTaskTags(
   const result = await client.tx('taskTags.execute', {
     ...request,
     newId: preset?.id ?? randomUUID(),
-    callerSessionId,
+    toolCaller,
   });
   assertCurrent();
   if (['create', 'update', 'delete', 'attach', 'detach'].includes(request.action)) {
