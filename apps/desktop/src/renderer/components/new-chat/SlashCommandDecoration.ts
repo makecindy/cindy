@@ -21,6 +21,7 @@ interface SlashCommandPluginState {
   commands: SlashCommandRoster;
   decorations: DecorationSet;
   selection?: { command: UnifiedCommand; to: number };
+  editingRange?: { from: number; to: number };
 }
 
 export interface SlashCommandMatch {
@@ -270,6 +271,42 @@ export function selectedWindowSlashCommand(state: EditorState): UnifiedCommand |
   return PLUGIN_KEY.getState(state)?.selection?.command;
 }
 
+export function getEditedSlashCommandEnd(state: EditorState, from: number): number | undefined {
+  const range = PLUGIN_KEY.getState(state)?.editingRange;
+  return range?.from === from ? range.to : undefined;
+}
+
+function trackEditedRange(
+  tr: Transaction,
+  previous: SlashCommandPluginState,
+  oldState: EditorState,
+): { from: number; to: number } | undefined {
+  const selection = oldState.selection;
+  let range = previous.editingRange;
+  if (!range && tr.docChanged) {
+    range = findSlashCommandMatches(oldState.doc, previous.commands).find(
+      (match) => selection.from > match.from && selection.to <= match.to,
+    );
+  }
+  if (!range || selection.from <= range.from || selection.to > range.to) return undefined;
+
+  let { from, to } = range;
+  for (const map of tr.mapping.maps) {
+    let safe = true;
+    map.forEach((start, end) => {
+      if (start <= from || end > to || (start === to && end === to)) safe = false;
+    });
+    if (!safe) return undefined;
+    from = map.map(from, 1);
+    to = map.map(to, -1);
+  }
+  const nextSelection = tr.selection;
+  if (nextSelection.from <= from || nextSelection.to > to) return undefined;
+  const text = tr.doc.textBetween(from, to, '\n', '\0');
+  if (!/^\/[^\s\0]+$/.test(text)) return undefined;
+  return { from, to };
+}
+
 export function createSlashCommandPlugin(): Plugin<SlashCommandPluginState> {
   return new Plugin<SlashCommandPluginState>({
     key: PLUGIN_KEY,
@@ -277,10 +314,9 @@ export function createSlashCommandPlugin(): Plugin<SlashCommandPluginState> {
       init(_config, state): SlashCommandPluginState {
         return { commands: [], decorations: buildDecorations(state.doc, []) };
       },
-      apply(tr, old): SlashCommandPluginState {
+      apply(tr, old, oldState): SlashCommandPluginState {
         const roster = tr.getMeta(META_KEY) as SlashCommandRoster | undefined;
         const chosen = tr.getMeta(SELECTION_META_KEY) as SlashCommandPluginState['selection'];
-        if (!roster && !tr.docChanged && !chosen) return old;
         let selection = old.selection;
         if (selection && tr.docChanged) {
           const { command, to } = selection;
@@ -302,7 +338,13 @@ export function createSlashCommandPlugin(): Plugin<SlashCommandPluginState> {
         }
         selection = chosen ?? selection;
         const commands = roster ?? old.commands;
-        return { commands, decorations: buildDecorations(tr.doc, commands), selection };
+        const editingRange = trackEditedRange(tr, old, oldState);
+        return {
+          commands,
+          decorations: roster || tr.docChanged ? buildDecorations(tr.doc, commands) : old.decorations,
+          selection,
+          editingRange,
+        };
       },
     },
     appendTransaction(_transactions, _oldState, newState) {
