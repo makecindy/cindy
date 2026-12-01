@@ -51,6 +51,7 @@ import { SSH_STATUS_COMMAND } from '../machines/sshStatus.js';
 import { readGithub, manageGithubPrs } from '../git-context/githubReadRuntime';
 import type { GithubReadMethod } from '@cindy/maker-shared';
 import { getDeviceId } from '../authManager.js';
+import { readLastKnownDeviceNames } from '../device-link/settings-store.desktop.js';
 import { buildHistorySessionDeepLink } from '../deepLink.js';
 import { activeCompanionCloud } from '../companion-cloud/runtime.js';
 import { t } from '../i18n.desktop.js';
@@ -127,6 +128,7 @@ import {
   tryGetBotDirectMessageService,
   tryGetOrcaCollabService,
   readLocalTaskQueuePaused,
+  getHandoffProvisioningService,
   isSessionInTurn,
   getTaskActionInputState,
   isActiveInputAccountScoped,
@@ -222,9 +224,10 @@ export interface DesktopMcpProvidersDeps {
     deviceId: string,
     channel: string,
     args: unknown[],
-    options?: { preSend?: () => void },
+    options?: { preSend?: () => void; beforeDispatch?: () => void },
   ) => ReturnType<ChatHistoryReaderDeps['invokeRemote']>;
   historyRemote?: import('@cindy/mcps').HistoryRemoteDeps;
+  captureRemoteControlTargetAccess?: (deviceId: string) => () => void;
   captureSharedTaskCommand?: (sessionId: string, assertCurrent: () => void) => (command: import('@cindy/device-link').SharedTaskHostCommand) => Promise<unknown>;
   /** list_machines：账号下的电脑从这里读，SSH 主机与本机资源在这个文件里接。 */
   machineDirectory?: Pick<MachineDirectoryDeps, 'listDevices' | 'invokeStatus'>;
@@ -393,7 +396,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     ...(deps.historyRemote ? { listDevices: deps.historyRemote.listDevices } : {}),
     getSessionRuntime: async (sessionId) => {
       const svc = tryGetOrcaCollabService();
-      return svc ? svc.getSessionRuntime({ targetSessionId: sessionId }) : { ok: false as const };
+      return svc ? svc.getLocalSessionRuntime({ targetSessionId: sessionId }) : { ok: false as const };
     },
     readPersistedRouteChange: async (sessionId) =>
       (await import('../localDb/agentSwitchRows.js')).readLatestAgentSwitchAttribution(sessionId),
@@ -402,6 +405,10 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       return svc ? svc.listSessionQueuedCounts(sessionIds) : { ok: false as const };
     },
     readLocalQueuePaused: readLocalTaskQueuePaused,
+    readWorktreeProvisioning: (sessionId) => {
+      // Loaded synchronously via register module cache when Desktop main is active.
+      return getHandoffProvisioningService()?.getSnapshot(sessionId) ?? null;
+    },
     // git-context 牵连 Electron 窗口广播,按需加载,不让工具装配一引用就把它带进来。
     readSessionPrStatuses: async (sessionId) =>
       (await import('../git-context/ipc.js')).readSessionPrStatuses(sessionId),
@@ -696,6 +703,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       ...(deps.historyRemote
         ? {
             remote: createSchedulerRemoteDeps({
+              translate: t,
               listDevices: deps.historyRemote.listDevices,
               captureAccess: deps.historyRemote.captureAccess,
               captureInvocationGuard: () => getPluginHostToolCaller()?.assertCurrent,
@@ -1282,7 +1290,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             return runRemoteControl(params.callerSessionId, (remote) =>
               remote.getSessionRuntime(target.deviceId, target.sessionId)) as ReturnType<NonNullable<XdtHelperMcpDeps['sessionControl']>['getSessionRuntime']>;
           }
-          return wrap((service, p: { targetSessionId: string }) => service.getSessionRuntime(p))({ targetSessionId: target.sessionId });
+          return wrap((service, p: { targetSessionId: string }) => service.getLocalSessionRuntime(p))({ targetSessionId: target.sessionId });
         },
         setSessionRuntime: async (params) => {
           const target = splitControlTarget(params.targetSessionId);
@@ -1355,7 +1363,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         const split = sessionId.indexOf('::');
         if (split > 0) {
           if (!deps.historyRemote) return { ok: false as const, errorCode: 'REMOTE_UNSUPPORTED', message: 'Remote task control is unavailable.' };
-          const result = await createRemoteSessionsStatusSetter({ captureAccess: deps.historyRemote.captureAccess, invoke: deps.invokeRemote })({
+          const setRemoteStatus = createRemoteSessionsStatusSetter({
+            captureAccess: deps.historyRemote.captureAccess,
+            captureTargetAccess: deps.captureRemoteControlTargetAccess,
+            invoke: deps.invokeRemote,
+          });
+          const result = await setRemoteStatus({
             deviceId: sessionId.slice(0, split), sessionIds: [sessionId.slice(split + 2)], status: 'deleted',
           });
           return result.ok ? { ok: true as const, sessionId, status: 'deleted' as const } : result;
@@ -1379,6 +1392,35 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         const remote = split > 0;
         try {
           let result: { id: string };
+          const forkRequest = params.kind === 'fork' && params.requestId ? {
+            version: 1 as const, action: params.checkResult ? 'status' as const : 'create' as const,
+            requestId: params.requestId, sourceSessionId: remote ? params.sessionId.slice(split + 2) : params.sessionId,
+            messageClientId: params.messageClientId, ...(params.target ? { target: params.target } : {}),
+          } : undefined;
+          if (forkRequest) {
+            let receipt;
+            if (remote) {
+              if (!deps.historyRemote) return { ok: false as const, errorCode: 'REMOTE_UNSUPPORTED', message: 'Remote task control is unavailable.' };
+              const access = deps.historyRemote.captureAccess();
+              const action = captureTaskActionSyncGuard();
+              const response = await deps.invokeRemote(params.sessionId.slice(0, split), MAKER_INVOKE.FORK,
+                [forkRequest], { preSend: () => { access(); action?.(); } });
+              await assertCurrent();
+              if (!response.ok) return { ok: false as const, ...remoteSessionMutationFailure(response.error.code, response.error.message) };
+              receipt = response.result as import('@cindy/maker-shared/fork-request').ForkReceipt<{ id: string }>;
+            } else receipt = await forkTaskAtMessage(params.sessionId, params.messageClientId, forkRequest);
+            if (!receipt || receipt.state !== 'complete' || !receipt.session) {
+              const terminalFailure = receipt?.state === 'failed' || receipt?.state === 'not-sent';
+              return {
+                ok: false as const, errorCode: terminalFailure ? 'FORK_FAILED' : 'REMOTE_RESULT_UNKNOWN',
+                message: terminalFailure
+                  ? `Fork request ${params.requestId}: ${receipt.state}. No child task was created; you may retry with a new request_id.`
+                  : `Fork request ${params.requestId}: ${receipt?.state ?? 'unsupported'}. Query the same request_id; do not resend a native write with a new ID.`,
+              };
+            }
+            return { ok: true as const, sessionId: remote ? `${params.sessionId.slice(0, split)}::${receipt.session.id}` : receipt.session.id,
+              forkOutcome: receipt.outcome };
+          }
           if (remote) {
             if (!deps.historyRemote) return { ok: false as const, errorCode: 'REMOTE_UNSUPPORTED', message: 'Remote task control is unavailable.' };
             const access = deps.historyRemote.captureAccess();
@@ -1496,6 +1538,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             : { ok: false, errorCode: 'HOST_NOT_READY', message: 'Model catalog is not ready' };
         });
       },
+      sessionUrl: (sessionId) => buildHistorySessionDeepLink(sessionId, getDeviceId()),
       // 目标在另一台电脑(deviceId::sessionId):交给那台电脑按它本机的同一条通路投递。
       ...(remoteSessionHandoff
         ? {
@@ -1568,10 +1611,15 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           if (!result.ok) return { ...result,
             ...(['DELIVERY_UNKNOWN', 'CREATED_NOT_DELIVERED'].includes(result.errorCode)
               ? { recoverySessionId: qualifiedId, message: `${result.message} Recovery target_session_id: ${qualifiedId}. Do not repeat create.` } : {}) };
-          // The destination reports the provider location relative to itself (null = its own provider).
-          // An older destination reports nothing: keep it unknown.
-          const accepted = { ...result, targetSessionId: qualifiedId, targetDeviceId: device,
-            ...(result.agentDeviceId !== undefined ? { providerDeviceId: result.agentDeviceId } : {}) };
+          const accepted = {
+            ...result,
+            ...(result.worktreeStatus === 'provisioning'
+              ? { wakeKind: 'provisioning' as const, worktreeStatus: 'provisioning' as const }
+              : {}),
+            targetSessionId: qualifiedId,
+            targetDeviceId: device,
+            ...(result.agentDeviceId !== undefined ? { providerDeviceId: result.agentDeviceId } : {}),
+          };
           // Opened from a group: the group shows the task as a card (bot-group-chat.md §10).
           reportGroupTaskCreated(dispatcherSessionId, { taskId: id, deviceId: device, title: result.targetTitle || title?.trim() || normalizeAutoTitle(message) });
           if (recordCreation) {
@@ -1614,10 +1662,11 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
               : {}),
             ...(agentDeviceId !== undefined ? { agentDeviceId } : {}),
           }, true);
-          if (result.ok && result.wakeKind === 'created' && dispatcherSessionId)
+          const localCreated = result.ok && (result.wakeKind === 'created' || result.wakeKind === 'provisioning');
+          if (localCreated && dispatcherSessionId)
             reportGroupTaskCreated(dispatcherSessionId, { taskId: result.targetSessionId, deviceId: null,
               title: result.targetTitle || title?.trim() || normalizeAutoTitle(message) });
-          if (result.ok && result.wakeKind === 'created' && recordCreation) {
+          if (localCreated && recordCreation) {
             try { await recordCreation(result.targetSessionId); }
             catch { return { ...result, responsibilityRecorded: false }; }
           }
@@ -2025,8 +2074,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       archiveWorker: wrap((s, params) => s.archiveWorker(params)),
       updateWorker: wrap((s, params) => s.updateWorker(params)),
       setWorkerRuntime: wrap((s, params) => s.setWorkerRuntime(params)),
-      listAvailableModels: wrap((s, params) => s.listAvailableModels(params)),
-      getWorkspaceInfo: wrap((s, params) => s.getWorkspaceInfo(params)),
+      listAvailableModels: wrap((s, params) => (s.workerApprovalCatalog?.(s) ?? s).listAvailableModels(params)),
+      getWorkspaceInfo: wrap((s, params) => (s.workerApprovalCatalog?.(s) ?? s).getWorkspaceInfo(params)),
       getWorkerStatus: wrap((s, params) => s.getWorkerStatus(params)),
       readWorker: wrap((s, params) => s.readWorker(params)),
     } as OrcaMcpDeps,
@@ -2184,6 +2233,23 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       instance: createCindyGhostsMcpServer(
         getCindyGhostsMcpDeps(ctx, {
           pluginMarket: getPluginMarketService(),
+          ...(deps.captureRemoteControlTargetAccess ? { pluginDevices: {
+            getLocalDeviceId: getDeviceId,
+            deviceLabel: id => readLastKnownDeviceNames()[id] ?? id,
+            captureCaller: context => {
+              const captured = sharedTaskCallerAccess.caller(context);
+              return () => {
+                const live = sharedTaskCallerAccess.caller(context);
+                if (!captured.accountScoped || !captured.current || !live.accountScoped ||
+                    !live.current || live.key !== captured.key) {
+                  throw createIpcError('PERMISSION_DENIED', 'Plugin management requires the account owner’s task input');
+                }
+              };
+            },
+            captureTarget: deps.captureRemoteControlTargetAccess,
+            invoke: deps.invokeRemote,
+            withAccountAccess: (sessionId, work) => withAccountDataAccess(sessionId, work),
+          } } : {}),
           getAppVersion: deps.getAppVersion,
           getLiveSessionGrantState: deps.getLiveSessionGrantState,
           requestHostPermission: deps.requestHostPermission,

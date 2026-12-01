@@ -5,14 +5,27 @@
 import type { BotModelRoute } from '../../../shared/botModelChain';
 import type { BotCapabilities } from './botStore';
 
+function scalarMirror(primary: BotModelRoute) {
+  // `modelGroup` 只存在 modelChain / modelChainOverride 的路由项里，不泄漏到 capabilities 顶层(远程白名单会拒)。
+  const { modelGroup: _group, ...scalar } = primary;
+  return scalar;
+}
+
+function withoutTopLevelModelGroup(current: BotCapabilities): BotCapabilities {
+  if (!('modelGroup' in current)) return current;
+  const { modelGroup: _dropped, ...rest } = current as BotCapabilities & { modelGroup?: unknown };
+  return rest;
+}
+
 /** 选成这个模型(伙伴只用一个模型，2026-11-26 起不再有备用)；是空的时不改。 */
 export function capabilitiesWithModelChain(current: BotCapabilities, modelChain: BotModelRoute[]): BotCapabilities | null {
   const primary = modelChain[0];
   if (!primary) return null;
+  const base = withoutTopLevelModelGroup(current);
   return {
-    ...current,
-    ...primary,
-    ...((current.agentDeviceId != null || primary.agentDeviceId != null)
+    ...base,
+    ...scalarMirror(primary),
+    ...((base.agentDeviceId != null || primary.agentDeviceId != null)
       ? { agentDeviceId: primary.agentDeviceId ?? null } : {}),
     modelChain,
     modelChainOverride: modelChain,
@@ -28,10 +41,11 @@ export function capabilitiesWithModelChain(current: BotCapabilities, modelChain:
 /** 恢复跟随默认：用此刻的默认链，之后默认变了跟着变。 */
 export function capabilitiesFollowingDefault(current: BotCapabilities, defaultChain: BotModelRoute[]): BotCapabilities {
   const primary = defaultChain[0];
+  const base = withoutTopLevelModelGroup(current);
   return {
-    ...current,
-    ...(primary ?? { model: '', providerId: null, effort: '', fastMode: false }),
-    ...((current.agentDeviceId != null || primary?.agentDeviceId != null)
+    ...base,
+    ...(primary ? scalarMirror(primary) : { model: '', providerId: null, effort: '', fastMode: false }),
+    ...((base.agentDeviceId != null || primary?.agentDeviceId != null)
       ? { agentDeviceId: primary?.agentDeviceId ?? null } : {}),
     modelOverride: null,
     modelChain: defaultChain,
@@ -47,4 +61,52 @@ export function followsDefaultModel(capabilities: Pick<BotCapabilities, 'modelCh
 /** 现在显示的链：跟随默认时是默认链。 */
 export function displayedModelChain(capabilities: BotCapabilities, defaultChain: BotModelRoute[]): BotModelRoute[] {
   return capabilities.modelChainOverride === null ? defaultChain : capabilities.modelChain;
+}
+
+/**
+ * 伙伴模型设置页的逐伙伴保存队列：
+ * 1. 同一事件里的连续改动(合并供应商路由的 onUnifiedSelect + onAttach)合并为一次提交；
+ * 2. 选模型组的两步写入(先记组、预览回来再补具体模型)按伙伴串行，避免并发撞上 profile 版本 CAS；
+ * 3. 已由更新一次写入接替的中间态失败不再弹误报。
+ */
+export function createBuddyModelSaveQueue(options: {
+  save(id: string, chain: BotModelRoute[] | null): Promise<void>;
+  onError(): void;
+  onBusyChange?(busy: boolean): void;
+}) {
+  const pending = new Map<string, BotModelRoute[] | null>();
+  const inFlight = new Set<string>();
+  let disposed = false;
+  const flush = async (id: string) => {
+    if (disposed || inFlight.has(id)) return;
+    inFlight.add(id);
+    if (inFlight.size === 1) options.onBusyChange?.(true);
+    try {
+      await Promise.resolve();
+      while (!disposed && pending.has(id)) {
+        const chain = pending.get(id) ?? null;
+        pending.delete(id);
+        try {
+          await options.save(id, chain);
+        } catch {
+          if (!disposed && !pending.has(id)) options.onError();
+        }
+      }
+    } finally {
+      inFlight.delete(id);
+      if (!disposed && inFlight.size === 0) options.onBusyChange?.(false);
+    }
+  };
+  return {
+    enqueue(id: string, chain: BotModelRoute[] | null) {
+      if (disposed) return;
+      pending.set(id, chain);
+      void flush(id);
+    },
+    /** 页面卸载或切换目标时丢弃尚未发出的待写项，已发出的写入照常结束且不再回调旧页面。 */
+    dispose() {
+      disposed = true;
+      pending.clear();
+    },
+  };
 }

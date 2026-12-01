@@ -11,6 +11,21 @@ import {
 afterEach(() => setGhostToolApprovalResolver(null));
 
 describe('desktop Claude read-only allowlist', () => {
+  it('keeps plugin management writes bound to one call, including unnamed RPC envelopes', () => {
+    for (const [toolName, toolParams] of [
+      ['ghost_market_update', { plugin_id: 'catalog', release_id: 'r1', ghost_id: 'demo', namespace: null }],
+      ['ghost_automation_host', { ghost_id: 'demo', operation: { action: 'select', revision: 1 } }],
+      ['ghost_plugin_settings', { ghost_id: 'demo', operation: { action: 'update', key: 'digest', value: false } }],
+    ] as const) {
+      for (const name of [toolName, undefined]) expect(getDesktopMcpToolApprovalPolicy({
+        serverName: 'cindy', toolName: name, toolParams,
+      })).toBe('prompt-each-time');
+    }
+    expect(getDesktopMcpToolApprovalPolicy({
+      serverName: 'cindy', toolName: 'ghost_automation_host', toolParams: { operation: { action: 'read' } },
+    })).toBe('auto-approve');
+  });
+
   // unit: the real approval policy must not reuse a read grant for a later external Discord write.
   it('keeps Discord discovery quiet and multiplexed operations on per-call approval', () => {
     for (const toolName of ['status', 'list_tools']) expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_discord', toolName })).toBe('auto-approve');

@@ -1261,6 +1261,29 @@ describe('switch home from any computer', () => {
       targets: [{ deviceId: 'tablet', name: 'Tablet', online: true, isSelf: false }] });
   });
 
+  // #14006 follow-up / unit: the confirmation needs the current home's answer.
+  // The existing outdated-target test does not distinguish one eligible cloud
+  // destination for a buddy with project plans from a buddy without any.
+  it('only advertises the notice to cloud receivers that can run this buddy’s project plans', async () => {
+    const cloud = 'cloud-device-000000000000000000000002';
+    const olderCloud = 'cloud-device-000000000000000000000003';
+    const t = setup({ home: 'desk', devices: [device(cloud), device(olderCloud), device('laptop')],
+      homeLink: { ...link(4), version: async id => id === olderCloud ? 3 : 4 } });
+    const hasProjectAutomations = vi.fn(async () => true);
+    t.host.hasProjectAutomations = hasProjectAutomations;
+    expect(await t.runtime.homeChoices('bot_mia')).toMatchObject({ targets: [
+      { deviceId: cloud, projectAutomationNotice: true },
+      { deviceId: olderCloud, outdated: true },
+      { deviceId: 'laptop' },
+    ] });
+    expect(hasProjectAutomations).toHaveBeenCalledWith('bot_mia');
+    expect(hasProjectAutomations).toHaveBeenCalledOnce();
+    hasProjectAutomations.mockResolvedValue(false);
+    expect((await t.runtime.homeChoices('bot_mia')).targets.every(target => !target.projectAutomationNotice)).toBe(true);
+    expect((await t.runtime.transferTargets('another-bot')).every(target => !target.projectAutomationNotice)).toBe(true);
+    expect(hasProjectAutomations).toHaveBeenCalledTimes(2);
+  });
+
   it('hands over from here when this computer is the home', async () => {
     const t = setup({ home: 'desk', devices: [device('laptop')] });
     expect(await t.runtime.homeChoices('bot_mia')).toEqual({ homeDeviceId: 'desk', homeName: '', mode: 'local', targets: [{ deviceId: 'laptop', name: 'laptop', online: true }] });
@@ -1378,6 +1401,8 @@ describe('retire', () => {
     t.actors[0]!.disabled = true;
     await t.runtime.reconcile([local]);
     expect(local.status).toBe('active');
+    await t.runtime.reconcile([local]);
+    expect(t.log.warn.mock.calls.filter(([message]) => message === 'Retired companion copy will retry')).toHaveLength(1);
     fail = false;
     await t.runtime.reconcile([local]);
     expect(local.status).toBe('archived');
@@ -1433,9 +1458,14 @@ describe('retire', () => {
   it('disables the cloud companion when it is deleted on its main computer', async () => {
     const t = setup({ home: 'desk' });
     await t.runtime.retire('bot_mia');
-    expect(t.calls.filter(call => call.method === 'PATCH')).toEqual([expect.objectContaining({ route: '/actors/actor-1',
-      data: { disabled: true, homeDeviceId: 'desk', expectedHomeDeviceId: 'desk' } })]);
+    expect(t.calls.filter(call => call.method !== 'GET')).toEqual([
+      expect.objectContaining({ route: '/preferences', method: 'POST', actorId: undefined,
+        data: { operationId: 'companion.deleted.v1:actor-1', key: 'companion.deleted.v1:actor-1', expectedRevision: 0, value: 'actor-1' } }),
+      expect.objectContaining({ route: '/actors/actor-1', method: 'PATCH',
+        data: { disabled: true, homeDeviceId: null, expectedHomeDeviceId: 'desk' } }),
+    ]);
     expect(t.actors[0]!.disabled).toBe(true);
+    expect(t.actors[0]!.homeDeviceId).toBeNull();
     // A retired companion is never revived or demoted again.
     t.runtime.reconcile([]);
     await Promise.resolve();

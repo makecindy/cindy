@@ -14,7 +14,8 @@ const record = z.object({ projectDir: z.string().nullable(), fallbackDir: z.stri
   startedHere: z.array(z.string()).max(50).optional(),
   // Successful attachment progress belongs to the exact authorization/Thread Session.
   // Optional for existing files; sequence strings must remain precise beyond Number.MAX_SAFE_INTEGER.
-  attachmentAfter: z.record(z.string(), z.string().regex(/^\d+$/)).optional() });
+  attachmentAfter: z.record(z.string(), z.string().regex(/^\d+$/)).optional(),
+  rejectedHistory: z.record(z.string(), z.record(z.string(), z.string().regex(/^\d+$/))).optional() });
 export function chatServerWorkspaces(endpoint: string, actorId: string, current: () => boolean) {
   const root = ownerScopedUserDataPath('chat-workspace-settings', createHash('sha256').update(`${endpoint}\n${actorId}`).digest('hex'));
   const file = (room: string) => path.join(root, `${z.string().uuid().parse(room)}.json`);
@@ -27,6 +28,25 @@ export function chatServerWorkspaces(endpoint: string, actorId: string, current:
     save(room: string, value: z.infer<typeof record>) {
       check(); mkdirSync(root, { recursive: true, mode: 0o700 });
       atomicWriteFileSync(file(room), JSON.stringify(record.parse(value)));
+    },
+  };
+}
+
+/** Host rooms with unfinished local auto-continue plans, for resubscribing after a restart. */
+export function chatServerAutoContinueRooms(endpoint: string, actorId: string, current: () => boolean) {
+  const root = ownerScopedUserDataPath('chat-workspace-settings', createHash('sha256').update(`${endpoint}\n${actorId}`).digest('hex'));
+  const file = path.join(root, 'auto-continue-rooms.json');
+  const rooms = z.array(z.string().uuid());
+  const check = () => { if (!current()) throw new Error('OWNER_CHANGED'); };
+  return {
+    read(): string[] {
+      check();
+      const raw = readAtomicFileSync(file);
+      return raw ? rooms.parse(JSON.parse(raw)) : [];
+    },
+    save(ids: string[]) {
+      check(); mkdirSync(root, { recursive: true, mode: 0o700 });
+      atomicWriteFileSync(file, JSON.stringify(rooms.parse(ids)));
     },
   };
 }

@@ -60,9 +60,8 @@ export function buildWecomAdapter(
   wecomIm: WecomIM,
   interactions: WecomTextInteractions,
   config: ImOrchestratorConfig,
-  options: WecomAdapterOptions = {},
+  _options: WecomAdapterOptions = {},
 ): ImChannelAdapter {
-  void options;
   // 群 lane → 入站 contextId(窗口 provider 用); 出站终稿按同一身份入窗, 没见过入站的
   // lane(后台轮次转播)回落到已连接的 bot id。
   const laneBotIds = new Map<string, string>();
