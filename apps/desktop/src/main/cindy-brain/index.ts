@@ -7130,6 +7130,16 @@ export function hasGhostUserSecretsForSetup(instanceKey: string): boolean {
   return ghostUserSecretKeys(ghost.manifest).some((key) => ghostSecretSaved(storeId, key));
 }
 
+/** Target-side check: true when every declared user key of this installed plugin is already saved here. */
+export function hasAllGhostUserSecretsForSetup(instanceKey: string): boolean {
+  const ghost = findGhostForInstanceId(instanceKey);
+  if (!ghost) return false;
+  const keys = ghostUserSecretKeys(ghost.manifest);
+  if (keys.length === 0) return false;
+  const storeId = installedGhostStoragePart(ghost);
+  return keys.every((key) => ghostSecretSaved(storeId, key));
+}
+
 /**
  * New-computer setup, other computer (docs/product-rules/new-device-setup-migration.md): the saved
  * user keys of one installed plugin, after a person allowed the copy there.
