@@ -106,6 +106,10 @@ class InMemoryStorage implements ScheduleStorage {
       (r) => r.status === 'running' && (scheduleId === undefined || r.scheduleId === scheduleId),
     );
   }
+  async hasFreshRunningRuns(scheduleId: string, staleBefore: number): Promise<boolean> {
+    return [...this.runs.values()].some((run) => run.scheduleId === scheduleId && run.status === 'running'
+      && (run.heartbeatAt ?? run.firedAt) >= staleBefore);
+  }
   async hasUnfinishedRuns(scheduleId: string): Promise<boolean> {
     return [...this.runs.values()].some((r) => r.scheduleId === scheduleId &&
       (r.status === 'running' || r.status === 'interrupted'));
@@ -2090,7 +2094,7 @@ describe('multi-PR single-session advisory', () => {
         const created: Schedule = {
           id: 'sch-new',
           name: input.name,
-          prompt: input.prompt,
+          prompt: input.prompt ?? '',
           kind: input.kind,
           cronExpr: input.cronExpr,
           timezone: input.timezone,

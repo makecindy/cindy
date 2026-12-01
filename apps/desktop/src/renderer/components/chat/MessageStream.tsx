@@ -342,7 +342,13 @@ import { AssistantMessage, assistantDisplayContent } from './AssistantMessage';
 import { MessageSourceLabels } from './MessageSourceLabels';
 import { attachBotStartedTasks, BotStartedTasks, collectBotStartedTasks } from './BotStartedTasks';
 import { BotMessageTimelineHeader } from './BotMessageTimelineHeader';
-import { AskUserQuestionBubble } from './AskUserQuestionBubble';
+import { AskUserQuestionBubble, toAskQuestionContextMessages } from './AskUserQuestionBubble';
+import {
+  buildAskUserFollowUpIndex,
+  findAskQuestionContextTarget,
+  type AskQuestionContextTarget,
+  type AskUserFollowUpEntry,
+} from '@cindy/maker-shared/interaction';
 import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 import { ErrorMessageCard } from './ErrorMessageCard';
 import { APP_EXIT_INTERRUPTED_REASON } from '../../../shared/interruptedTurn';
@@ -492,6 +498,7 @@ interface MessageStreamProps {
   /** Task origin. Personal WeChat must not be told to switch to Full access. */
   sessionSource?: string | null;
   canConfigureAutoReview?: boolean;
+  readOnly?: boolean;
   onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
   /** Session working directory; passed down so MarkdownRenderer / UserMessage
    *  can resolve relative paths in markdown links and inline @-chips
@@ -519,6 +526,9 @@ interface MessageStreamProps {
   activeErrorClientId?: string | null;
   /** The session view confirmed that Pi runs on this computer. */
   showSavedPiInterruptedReplies?: boolean;
+  /** Dismissed failure that still ends the idle task; only its history card may offer retry. */
+  retryErrorClientId?: string | null;
+  onRetryError?: () => Promise<void>;
   /** The ongoing call appears only in its transcript popover, including history replays. */
   activeVoiceCallId?: string | null;
   /** This task's preparation card is shown in the composer, including after history reload. */
@@ -559,6 +569,10 @@ interface MessageStreamProps {
   focusMessageClientId?: string | null;
   /** Incremented by the parent for each search navigation, including repeated hits. */
   focusMessageRequestId?: number;
+  /** Jump to another message within this stream (used by ask_user source & follow-up links). */
+  onJumpToMessage?: (clientId: string) => void;
+  /** ClientIds currently queued in pendingQueue (for read-time follow-up sending status). */
+  pendingQueueClientIds?: readonly string[];
   /** Source marker shown for sessions forked from another conversation. */
   forkOrigin?: {
     parentSessionId: string;
@@ -1491,6 +1505,24 @@ export function collectSessionImageSrcs(
             // 标注元数据只在本地会话下发:远程会话里 annotationSourceUrl 指向
             // 被控端本机缓存,控制端拿不到原图,翻页保持普通烧录图预览(与
             // ChatImageView 直接点击分支的 displaySrc !== src 防御同口径)。
+            const meta =
+              !mediaOrigin && img.annotationSourceUrl && img.annotationStrokes?.length
+                ? {
+                    annotationSourceUrl: img.annotationSourceUrl,
+                    annotationStrokes: img.annotationStrokes,
+                  }
+                : undefined;
+            push(img.url, img.originalName ? { ...meta, name: img.originalName } : meta);
+          } else {
+            push(
+              `data:${img.mimeType};base64,${img.base64}`,
+              img.originalName ? { name: img.originalName } : undefined,
+            );
+          }
+        }
+      } else if (msg.role === 'ask_user' && msg.askUserStatus === 'answered' && msg.askUserImages?.length) {
+        for (const img of msg.askUserImages) {
+          if ('url' in img) {
             const meta =
               !mediaOrigin && img.annotationSourceUrl && img.annotationStrokes?.length
                 ? {
@@ -2781,6 +2813,7 @@ export function buildMessageStreamRenderProjection({
         streaming: isSessionStreaming,
         isLive: (row) => row.isStreaming === true,
         pendingHandoff: handoff?.pending,
+        precedingAssistantIds: row => row.awaitingPrecedingAssistantIds ?? row.localSendPrecedingClientIds,
         staleTail: handoff?.tail,
         isLocalMessage: (row) => row.isLocalSystemCard === true,
         isLocalUser: (row) =>
@@ -3107,6 +3140,7 @@ function renderWorkGroupChild(
     errorProviderDirectory?: readonly { id: string; name?: string | null; auth?: { native?: string } }[];
     sessionSource?: string | null;
     canConfigureAutoReview?: boolean;
+    readOnly?: boolean;
     onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
     isSessionStreaming: boolean;
     firstUserMessageClientId: string | null;
@@ -3160,6 +3194,7 @@ function renderWorkGroupChild(
         errorProviderDirectory={props.errorProviderDirectory}
         sessionSource={props.sessionSource}
         canConfigureAutoReview={props.canConfigureAutoReview}
+        readOnly={props.readOnly}
         onDiagnoseError={props.onDiagnoseError}
         sessionRunning={props.isSessionStreaming}
         assistantForkBlocked={shouldBlockAssistantFork(
@@ -3295,6 +3330,7 @@ export function MessageStream({
   errorProviderDirectory,
   sessionSource,
   canConfigureAutoReview,
+  readOnly = false,
   onDiagnoseError,
   workingDir,
   assistantAvatar,
@@ -3304,6 +3340,8 @@ export function MessageStream({
   messages,
   activeErrorClientId = null,
   showSavedPiInterruptedReplies = false,
+  retryErrorClientId = null,
+  onRetryError,
   activeVoiceCallId = null,
   cindyMakeSessionId,
   cindyMakeCompletionInComposer,
@@ -3324,6 +3362,8 @@ export function MessageStream({
   getContentWidth,
   focusMessageClientId,
   focusMessageRequestId,
+  onJumpToMessage,
+  pendingQueueClientIds,
   forkOrigin,
   onOpenForkOrigin,
   isLocalUserSend,
@@ -3569,6 +3609,18 @@ export function MessageStream({
   // findLastUserMessageClientId 注释)。按子代理归属反查的派生(buildSubagentModelMap)
   // 仍吃原始 messages —— 它要的正是这些被隐藏的行。
   const visibleMessages = useMemo(() => selectVisibleMessages(displayMessages), [displayMessages]);
+  const askUserFollowUpIndex = useMemo(
+    () => buildAskUserFollowUpIndex(displayMessages, pendingQueueClientIds),
+    [displayMessages, pendingQueueClientIds],
+  );
+  const hasAskUserContext = useMemo(
+    () => displayMessages.some((message) => message.role === 'ask_user'),
+    [displayMessages],
+  );
+  const askUserContextMessages = useMemo(
+    () => hasAskUserContext ? toAskQuestionContextMessages(displayMessages) : [],
+    [displayMessages, hasAskUserContext],
+  );
   // Text keeps flowing through visibleMessages. Only metadata consumers reuse this snapshot.
   const metadataProjection = useMemo(createMessageMetadataProjection, [sessionId]);
   const metadataMessages = metadataProjection(displayMessages);
@@ -4883,11 +4935,14 @@ export function MessageStream({
         cancelAnimationFrame(saveRafRef.current);
         saveRafRef.current = null;
       }
+      if (readFollowLatestRequestKey(sessionId) !== prevFollowLatestRequestKeyRef.current) {
+        return;
+      }
       saveScrollSnapshot(true);
     };
     // sessionId 在本组件生命周期内不变(parent 用 key 重挂载);saveScrollSnapshot
     // 通过 ref 镜像在 cleanup 时读到最新的位置 / 锚点 / nearBottom。
-  }, [saveScrollSnapshot]);
+  }, [saveScrollSnapshot, sessionId]);
   useLayoutEffect(() => {
     if (!import.meta.env.DEV) return;
     if (!perfFirstPaintLoggedRef.current && visibleRenderItems.length > 0) {
@@ -5556,6 +5611,12 @@ export function MessageStream({
     if (chipJumpGeneration !== null) {
       finishChipJump(chipJumpGeneration, { consumeDeferredDelete: true });
     }
+    setHighlightMessageClientId(null);
+    lastAppliedFocusRef.current = focusMessageClientId
+      ? `${focusMessageRequestId ?? 0}:${focusMessageClientId}`
+      : null;
+    lastMissingFocusRef.current = null;
+    restoreCancelledRef.current = true;
     setFirstVisibleItemKey(null);
     restoringRef.current = false;
     isNearBottomRef.current = true;
@@ -5563,7 +5624,14 @@ export function MessageStream({
     setUnreadKeys(NO_UNREAD_KEYS);
     if (contentRef.current) contentRef.current.style.minHeight = '';
     pinToBottom(true);
-  }, [cancelFocusJump, finishChipJump, followLatestRequestKey, pinToBottom]);
+  }, [
+    cancelFocusJump,
+    finishChipJump,
+    focusMessageClientId,
+    focusMessageRequestId,
+    followLatestRequestKey,
+    pinToBottom,
+  ]);
 
   // F3: 平滑滚到底的按钮回调。
   //   - 乐观更新 unreadCount / isNearBottom / isNearBottomRef → 按钮同一 tick fade-out
@@ -6773,6 +6841,7 @@ export function MessageStream({
       errorProviderDirectory,
       sessionSource,
       canConfigureAutoReview,
+      readOnly,
       onDiagnoseError,
       isSessionStreaming,
       firstUserMessageClientId,
@@ -6797,6 +6866,7 @@ export function MessageStream({
       errorProviderDirectory,
       sessionSource,
       canConfigureAutoReview,
+      readOnly,
       onDiagnoseError,
       isSessionStreaming,
       firstUserMessageClientId,
@@ -7247,13 +7317,34 @@ export function MessageStream({
                         isActiveError={msg.role === 'error' && msg.clientId === activeErrorClientId}
                         savedInterruptedReply={showSavedPiInterruptedReplies && msg.role === 'error'
                           && hasSavedPiInterruptedReply(messages, msg)}
+                        onRetryError={
+                          msg.role === 'error' && msg.clientId === retryErrorClientId ? onRetryError : undefined
+                        }
                         localFileRefs={localFileRefs}
                         assistantAvatar={botContinuationKeys.has(item.key) ? botReplyColumnSpacer : assistantAvatar}
                         simplifiedBotConversation={simplifiedBotConversation}
                         starterOptionsLocked={Boolean(lastUserMessageClientId)}
                         sessionSource={sessionSource}
                         canConfigureAutoReview={canConfigureAutoReview}
+                        readOnly={readOnly}
                         onDiagnoseError={onDiagnoseError}
+                        askUserFollowUpEntry={
+                          msg.role === 'ask_user' && msg.askUserRequestId
+                            ? askUserFollowUpIndex.get(msg.askUserRequestId) ?? null
+                            : null
+                        }
+                        askUserSourceTarget={
+                          msg.role === 'ask_user'
+                            ? findAskQuestionContextTarget(askUserContextMessages, {
+                                messageClientId: msg.clientId,
+                                persistId: msg.id,
+                                requestId: msg.askUserRequestId,
+                                questions: msg.askUserQuestions,
+                                isPending: false,
+                              })
+                            : null
+                        }
+                        onJumpToMessage={onJumpToMessage}
                       />
                     );
                     const highlightClass =
@@ -7443,13 +7534,18 @@ const MessageItem = memo(function MessageItem({
   continuationInFlightProjectionCapability,
   isActiveError,
   savedInterruptedReply,
+  onRetryError,
   localFileRefs,
   assistantAvatar,
   simplifiedBotConversation,
   starterOptionsLocked,
   sessionSource,
   canConfigureAutoReview,
+  readOnly = false,
   onDiagnoseError,
+  askUserFollowUpEntry,
+  askUserSourceTarget,
+  onJumpToMessage,
 }: {
   pluginUi: PluginUiMessageCandidates;
   message: ChatMessage;
@@ -7497,6 +7593,8 @@ const MessageItem = memo(function MessageItem({
   /** The parent actually renders this exact error in a replacement banner. */
   isActiveError?: boolean;
   savedInterruptedReply?: boolean;
+  /** Retry entry for this exact error's history card; see MessageStream.retryErrorClientId. */
+  onRetryError?: () => Promise<void>;
   localFileRefs: readonly KnownLocalFileRef[];
   /** Bot 对话:assistant 气泡左侧的伙伴头像。普通任务不传。 */
   assistantAvatar?: ReactNode;
@@ -7506,7 +7604,11 @@ const MessageItem = memo(function MessageItem({
   starterOptionsLocked?: boolean;
   sessionSource?: string | null;
   canConfigureAutoReview?: boolean;
+  readOnly?: boolean;
   onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
+  askUserFollowUpEntry?: AskUserFollowUpEntry | null;
+  askUserSourceTarget?: AskQuestionContextTarget | null;
+  onJumpToMessage?: (clientId: string) => void;
 }) {
   // silent-stop 自动续跑行(isSyntheticTrigger + systemCardType):渲染成
   // 「已自动继续」分隔线,必须在 synthetic early-return 之前检查,否则分隔线被吞。
@@ -7669,7 +7771,16 @@ const MessageItem = memo(function MessageItem({
       // (consumed by tool_use card or group), but render as fallback
       return null;
     case 'ask_user':
-      return <AskUserQuestionBubble message={message} />;
+      return (
+        <AskUserQuestionBubble
+          message={message}
+          sessionId={sessionId}
+          readOnly={readOnly}
+          followUpEntry={askUserFollowUpEntry}
+          sourceContextTarget={askUserSourceTarget}
+          onJumpToMessage={onJumpToMessage}
+        />
+      );
     case 'plan_review':
       // 计划正文是会话消息内容,解析上下文与 AssistantMessage 保持一致
       // (currentSessionId 缺失会让远程会话里计划内的媒体链接绕过
@@ -7705,6 +7816,7 @@ const MessageItem = memo(function MessageItem({
           sessionSource={sessionSource}
           canConfigureAutoReview={canConfigureAutoReview}
           onDiagnose={onDiagnoseError}
+          onRetry={onRetryError}
         />
       );
     case 'thinking':

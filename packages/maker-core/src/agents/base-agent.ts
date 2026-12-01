@@ -10,7 +10,7 @@
 import type { ChildProcess } from 'node:child_process';
 import type { AutoReviewUserIntent, AutoReviewUserReferences } from './shared/auto-review-decision.js';
 import { LIBRARY_READ_ROOT } from './shared/library-native-read.js';
-import { canonicalSkillPath, isSkillDisabled } from './shared/skill-activation.js';
+import { filterDisabledSkillEntries } from './shared/skill-activation.js';
 
 import type {
   AgentEvent,
@@ -588,7 +588,7 @@ export interface TurnChangeCaptureHooks {
     targetPath: string;
     remote?: boolean;
   }): Promise<void>;
-  /** Record an exact preimage supplied by a structured diff (e.g. ACP tool_call_update). */
+  /** Record a proven baseline, such as an explicit creation with no prior file. */
   recordKnownFilePreimage?(input: {
     sessionId: string;
     provider: 'claude-code' | 'pi' | 'acp';
@@ -759,7 +759,7 @@ export interface AgentDeps {
   /** Opaque companion credential identity, freshly resolved at startup. No values enter the harness. */
   resolveSessionEnvironment?: (sessionId: string) => Promise<{ identity: string; assertCurrent?(): void } | undefined>;
   /** Cindy-only local Skill overrides. Freeze at native runtime startup; never apply to SSH. */
-  getDisabledSkillPaths?: () => readonly string[];
+  getDisabledSkillPaths?: () => readonly string[] | Promise<readonly string[]>;
   /** Optional host isolation for SkillHub discovery; native runtime discovery is unaffected. */
   scanLocalCustomizations?: (
     engine: 'claude-code' | 'codex' | 'pi',
@@ -1984,7 +1984,7 @@ export class TurnDispatchRejectedError extends Error {
    *   by the provider, so the host must say "not sent" rather than "reply
    *   failed".
    */
-  readonly diagnostic?: 'pi-retry-history-frame-too-large' | 'pi-retry-history-unavailable';
+  readonly diagnostic?: 'pi-retry-history-frame-too-large' | 'pi-retry-history-unavailable' | 'acp-image-prompt-too-large';
   /**
    * Bounded HTTP status the upstream answered with (400–599), when the
    * rejection carries one. A number only — never the upstream body.
@@ -2815,7 +2815,8 @@ export interface AgentSessionHandle {
   stopBackgroundTask?(taskId: string): Promise<void>;
 
   /** Resume a terminal durable child on its existing provider session. */
-  resumeBackgroundTask?(taskId: string, message: string, childId?: string): Promise<void>;
+  resumeBackgroundTask?(taskId: string, message: string, childId?: string,
+    assertWriteAuthority?: () => void): Promise<void>;
 
   /**
    * 当前仍在运行的后台任务快照(含 local_bash)。事件流(agent_task_update)是
@@ -2852,6 +2853,9 @@ export interface AgentSessionHandle {
    * Agents whose background work is fully covered by listBackgroundTasks omit it.
    */
   hasLiveBackgroundWork?(): Promise<boolean>;
+
+  /** Synchronous mirror of `hasLiveBackgroundWork` when the engine tracks background work locally. */
+  hasActiveBackgroundWork?(): boolean;
 
   /**
    * Whether closing this runtime keeps the conversation: the next send can reopen
@@ -2982,7 +2986,8 @@ export interface AgentSessionHandle {
   /**
    * 手动压缩会话上下文(可带聚焦指令,由 agent 调 LLM 生成摘要,压缩边界经事件流
    * 上报 —— pi 为 compaction_start/end → compact_boundary)。仅
-   * Capabilities.manualCompact 支持的 agent(pi)实现;不支持的 agent 不实现。
+   * Capabilities.manualCompact 支持的 agent(pi / codex)实现;不支持的 agent 不实现。
+   * acp 总是实现：对端未上报自己的 `compact` 命令时抛 NotSupportedError(见 AcpSession)。
    */
   compactSession?(instructions?: string, beforeDispatch?: () => Promise<void>): Promise<ManualCompactResult>;
 
@@ -3002,7 +3007,12 @@ export interface AgentSessionHandle {
    * 运行时增删 extraDirs(覆盖式)。Claude 与 Codex 都更新 closure，在下一 turn 生效。
    * remote 只由宿主提供目标 SSH 主机已验证的项目子集；不把旧控制端路径当远端授权。
    */
-  setExtraDirs?(dirs: string[], libraryRoot?: string | null, remote?: { hostId: string; directories: string[] }): Promise<void>;
+  setExtraDirs?(
+    dirs: string[],
+    libraryRoot?: string | null,
+    remote?: { hostId: string; directories: string[] },
+    options?: { rollback: true },
+  ): Promise<void>;
 
   /**
    * 附加只读目录变更后是否需要回收并重建运行时（例如 ACP 的 `additionalDirectories`
@@ -3191,11 +3201,10 @@ export abstract class BaseAgent {
   }
 
   /** Filter only the palette projection; management discovery retains disabled sources. */
-  filterActiveSkillCommands(result: ListAgentSkillsResult, remoteHostId?: string, snapshot?: readonly string[], current?: readonly string[]): ListAgentSkillsResult {
-    const disabled = remoteHostId ? [] : snapshot ?? current ?? this.deps.getDisabledSkillPaths?.() ?? [];
+  async filterActiveSkillCommands(result: ListAgentSkillsResult, remoteHostId?: string, snapshot?: readonly string[], current?: readonly string[]): Promise<ListAgentSkillsResult> {
+    const disabled = remoteHostId ? [] : snapshot ?? current ?? await this.deps.getDisabledSkillPaths?.() ?? [];
     if (disabled.length === 0) return result;
-    return { ...result, skills: result.skills.filter((skill) => !skill.path || !(snapshot
-      ? disabled.includes(canonicalSkillPath(skill.path)) : isSkillDisabled(skill.path, disabled))) };
+    return { ...result, skills: await filterDisabledSkillEntries(result.skills, disabled, snapshot) };
   }
 
 

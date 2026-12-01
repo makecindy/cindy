@@ -1,27 +1,30 @@
 import { extractIpcError } from '../../shared/ipcError.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { isSharedTaskPeer, isProviderSharePeer, type RemoteActionInvokeRequest, type RemoteActionInvokeResponse } from '@cindy/device-link';
-import { parseLocalPluginShareSnapshot, type LocalPluginShareSnapshot } from '@cindy/plugin-protocol';
+import { parseLocalPluginShareSnapshot, type LocalPluginShareSnapshot, type PluginRecommendationPublishers } from '@cindy/plugin-protocol';
 import {
+  GHOST_PIPE_CALL_MAX_TOTAL_MS,
   isGhostInstallApprovalToken,
   ghostInstallApprovalToken,
   type InstalledGhost,
 } from '../../shared/ghost.js';
-import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
+import { deliveryNamespaceFields, installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { projectPluginUiConsent } from '../../shared/pluginUiConsent.js';
 import type {
   PluginMarketDetail,
   PluginMarketInstallOptions,
+  PluginMarketInstallResult,
   PluginMarketSnapshot,
   PluginMarketQuery,
   PluginMarketPage,
   PluginMarketItem,
 } from '../../shared/pluginMarket.js';
-import type {
-  PluginManagementProject,
-  PluginManagementProjectState,
-  PluginManagementReceipt,
-  RemotePluginPublicationStatus,
+import {
+  AGENT_PLUGIN_OPERATION_TIMEOUT_MS,
+  type PluginManagementProject,
+  type PluginManagementProjectState,
+  type PluginManagementReceipt,
+  type RemotePluginPublicationStatus,
 } from '../../shared/pluginManagement.js';
 import type {
   ContributionInstallationBinding,
@@ -32,6 +35,7 @@ import type { GhostInstallConsentPrompt } from './ghostInstallConsent.js';
 import { RemoteResourceRegistryError } from '../device-link/remoteResourceRegistry.js';
 import type { RemotePluginPreferences } from './remotePluginPreferences.js';
 import type { RemotePluginProject } from './remotePluginProjects.js';
+import { agentPluginOperationSchema, isAgentWrite, type AgentPluginOperation } from './agentPluginManagement.js';
 
 interface Operation {
   peer: string;
@@ -59,6 +63,9 @@ function publicationStatus(transfer: ContributionTransferView): RemotePluginPubl
 }
 export interface RemotePluginManagementDeps {
   list(): InstalledGhost[];
+  listForRead?(): Promise<InstalledGhost[]>;
+  find?(id: string): InstalledGhost | undefined;
+  exposeLocation?: false;
   preferences?: RemotePluginPreferences;
   settingsPage?: true;
   ui?: {
@@ -85,10 +92,11 @@ export interface RemotePluginManagementDeps {
   };
   capture(peer: string): () => boolean;
   captureReceipt(peer: string): () => boolean;
-  market: {
+  agentOperation?(ghost: InstalledGhost, request: AgentPluginOperation, current: () => boolean): Promise<Record<string, unknown>>;
+  market?: {
     snapshot(legacyCatalog?: boolean): Promise<PluginMarketSnapshot>;
     query?(input: PluginMarketQuery): Promise<PluginMarketPage>;
-    recommendations?(): Promise<PluginMarketItem[]>;
+    recommendations?(publishers: PluginRecommendationPublishers): Promise<PluginMarketItem[]>;
     detail(id: string): Promise<PluginMarketDetail>;
     install(
       id: string,
@@ -96,7 +104,7 @@ export interface RemotePluginManagementDeps {
       prompt: GhostInstallConsentPrompt,
       assertCurrent: () => void,
       assertScope: () => void,
-    ): Promise<void>;
+    ): Promise<PluginMarketInstallResult>;
   };
   setEnabled(
     id: string,
@@ -105,6 +113,8 @@ export interface RemotePluginManagementDeps {
     assertCurrent: () => void,
   ): Promise<void>;
   uninstall(id: string, approval: string, assertCurrent: () => void): Promise<void>;
+  /** Advertise an explicit false when this target cannot receive package files. */
+  advertiseFileInstall?: boolean;
   installShare?(
     snapshot: LocalPluginShareSnapshot,
     prompt: GhostInstallConsentPrompt,
@@ -133,12 +143,18 @@ const str = (v: unknown, max = 256): string =>
   typeof v === 'string' && v.length > 0 && v.length <= max ? v : invalid();
 const approval = (v: unknown): string =>
   isGhostInstallApprovalToken(v) ? (v as string) : invalid();
+const unavailableMarket: PluginMarketSnapshot = {
+  items: [],
+  unavailableReason: 'UNSUPPORTED_CAPABILITY',
+  customSourceNames: [],
+  unavailableCustomSourceNames: [],
+};
 
 /** Project display metadata; mutations use Host-owned instance identity, never the displayed path. */
-export function projectManagedGhost(g: InstalledGhost): InstalledGhost {
+export function projectManagedGhost(g: InstalledGhost, exposeLocation = true): InstalledGhost {
   return {
     manifest: g.manifest,
-    dir: g.dir,
+    dir: exposeLocation ? g.dir : '',
     instanceKey: installedGhostStoragePart(g),
     namespace: g.namespace,
     namespaceState: g.namespaceState,
@@ -167,9 +183,18 @@ export class RemotePluginManagement {
   private readonly publicationPreviews = new Map<string, PublicationPreview>();
   // A browsed directory is a transient scope, like the local picker. Do not add a task or recent project.
   private readonly browsedProjects = new Map<string, { project: RemotePluginProject; current(): boolean }>();
+  private readonly inFlight = new Set<Promise<void>>();
   constructor(private readonly deps: RemotePluginManagementDeps) {}
+  private listForRead() {
+    return this.deps.listForRead?.() ?? this.deps.list();
+  }
+  async drain(): Promise<void> {
+    await Promise.allSettled(this.inFlight);
+  }
   private find(id: string): InstalledGhost {
-    return this.deps.list().find((g) => installedGhostStoragePart(g) === id) ?? unavailable();
+    const ghost = this.deps.find ? this.deps.find(id)
+      : this.deps.list().find((g) => installedGhostStoragePart(g) === id);
+    return ghost ?? unavailable();
   }
   private operation(peer: string, id: string): Operation {
     const op = this.operations.get(id);
@@ -322,19 +347,26 @@ export class RemotePluginManagement {
       if (read !== undefined && !['capabilities', 'installed', 'catalog', 'recommendations'].includes(String(read))) return invalid();
       const current = this.deps.capture(peer);
       if (!current()) return unavailable();
-      if (read === 'capabilities') return result({ catalogPaging: !!this.deps.market.query && !!this.deps.market.recommendations });
+      const marketService = this.deps.market;
+      if (read === 'capabilities') return result({
+        catalogPaging: !!marketService?.query && !!marketService.recommendations,
+        ...(this.deps.agentOperation ? { agentPluginManagement: true, agentPluginWriteReceipts: true } : {}),
+      });
       if (read === 'catalog' || read === 'recommendations') {
-        const value = read === 'catalog' && this.deps.market.query
-          ? await this.deps.market.query(input.query as PluginMarketQuery ?? {})
-          : read === 'recommendations' && this.deps.market.recommendations
-            ? await this.deps.market.recommendations() : null;
+        const publishers = (input.query as { publishers?: unknown } | undefined)?.publishers;
+        const value = read === 'catalog' && marketService?.query
+          ? await marketService.query(input.query as PluginMarketQuery ?? {})
+          : read === 'recommendations' && marketService?.recommendations
+            ? await marketService.recommendations(publishers === 'public' ? 'public' : 'official') : null;
         if (!current()) return unavailable();
         return result(value);
       }
       const [market, projects] = await Promise.all([
-        this.deps.market.snapshot(read === undefined),
+        marketService?.snapshot(read === undefined) ?? unavailableMarket,
         this.deps.projects?.list(),
       ]);
+      if (!current()) return unavailable();
+      const ghosts = await this.listForRead();
       if (!current()) return unavailable();
       const browsed = this.browsedProjects.get(peer)?.project;
       const scopeProjects = browsed && projects
@@ -342,7 +374,7 @@ export class RemotePluginManagement {
         : projects;
       return result({
         version: 1,
-        ghosts: this.deps.list().map(ghost => ({ ...projectManagedGhost(ghost),
+        ghosts: ghosts.map(ghost => ({ ...projectManagedGhost(ghost, this.deps.exposeLocation),
           ...(this.deps.publication && ghost.publishingSource?.kind === 'local' ? { publishingSource: ghost.publishingSource } : {}),
           ...(this.deps.ui?.suppressed(ghost) ? { uiPromptSuppressed: true } : {}),
         })),
@@ -350,6 +382,7 @@ export class RemotePluginManagement {
         market,
         ...(this.deps.preferences ? { hostPreferences: true } : {}),
         ...(this.deps.settingsPage ? { settingsPage: true } : {}),
+        ...(this.deps.advertiseFileInstall ? { installFile: !!this.deps.installFile } : {}),
         ...(this.deps.installShare ? { localShares: true } : {}),
         ...(this.deps.publication ? { communityPublication: true } : {}),
         ...(scopeProjects ? { projects: scopeProjects.map(({ id, name, path }) => ({ id, name, ...(path ? { path } : {}) })) } : {}),
@@ -412,12 +445,36 @@ export class RemotePluginManagement {
       return result(this.projectState(project.id, project.workdir));
     }
     if (request.actionId === 'management:market-detail') {
+      const market = this.deps.market;
+      if (!market) return unavailable();
       if (Object.keys(input).some((k) => k !== 'pluginId')) return invalid();
       const current = this.deps.capture(peer);
       if (!current()) return unavailable();
-      const detail = await this.deps.market.detail(str(input.pluginId, 1024));
+      const detail = await market.detail(str(input.pluginId, 1024));
       if (!current()) return unavailable();
       return result(detail);
+    }
+    if (request.actionId === 'management:agent-plugin') {
+      if (!this.deps.agentOperation) {
+        throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Update Cindy on the target computer');
+      }
+      if (Object.keys(input).some(key => !['ghostId', 'namespace', 'request'].includes(key))) return invalid();
+      const id = str(input.ghostId, 32);
+      const namespace = input.namespace === null ? null : str(input.namespace, 128);
+      const parsed = agentPluginOperationSchema.safeParse(input.request);
+      if (!parsed.success) return invalid();
+      if (isAgentWrite(parsed.data)) return invalid();
+      const current = this.deps.capture(peer);
+      if (!current()) return unavailable();
+      const matches = (await this.listForRead()).filter(ghost =>
+        ghost.manifest.id === id && ghost.namespace === namespace && ghost.namespaceState === 'confirmed');
+      if (!current() || matches.length !== 1) return unavailable();
+      const ghost = matches[0]!;
+      const reply = await this.deps.agentOperation(ghost, parsed.data, current);
+      if (!current()) return unavailable();
+      return result(parsed.data.kind === 'inspect' && reply.ok === true
+        ? { ...reply, instanceId: installedGhostStoragePart(ghost), approval: ghostInstallApprovalToken(ghost.approval) }
+        : reply);
     }
     if (request.actionId === 'management:operation') {
       if (Object.keys(input).some((k) => k !== 'operationId')) return invalid();
@@ -430,11 +487,12 @@ export class RemotePluginManagement {
       )
         return invalid();
       const op = this.operation(peer, str(input.operationId));
-      if (!op.answer || op.receipt.consent?.requestId !== input.requestId) return unavailable();
+      if (!op.answer || (op.receipt.consent?.requestId ?? op.receipt.writeConfirmationId) !== input.requestId) return unavailable();
       this.assertScope(op);
       const answer = op.answer;
       delete op.answer;
       delete op.receipt.consent;
+      delete op.receipt.writeConfirmationId;
       op.receipt.phase = 'running';
       answer(input.confirmed);
       return result(op.receipt);
@@ -465,14 +523,21 @@ export class RemotePluginManagement {
             'attachment',
             'projectId',
             'expectedProjectRevision',
+            'agentRequest',
           ].includes(k),
       )
     )
       return invalid();
     const id = str(input.operationId, 128);
     const kind = str(input.kind, 32);
-    if (!['install', 'enable', 'disable', 'uninstall', 'install-file', 'install-share', 'approve-ui', 'defer-ui'].includes(kind))
+    const market = this.deps.market;
+    if (!['install', 'enable', 'disable', 'uninstall', 'install-file', 'install-share', 'approve-ui', 'defer-ui', 'agent-write'].includes(kind))
       return invalid();
+    const agentRequest = kind === 'agent-write' ? agentPluginOperationSchema.safeParse(input.agentRequest) : undefined;
+    if (kind === 'agent-write' ?
+      (!this.deps.agentOperation || !agentRequest?.success || !isAgentWrite(agentRequest.data)) :
+      input.agentRequest !== undefined) return invalid();
+    if (kind === 'install' && !market) return unavailable();
     if (input.uiConsentVersion !== undefined && input.uiConsentVersion !== 1) return invalid();
     if (['approve-ui', 'defer-ui'].includes(kind) && (!this.deps.ui || input.uiConsentVersion !== 1)) return invalid();
     const projectId = input.projectId === undefined ? undefined : str(input.projectId);
@@ -528,11 +593,14 @@ export class RemotePluginManagement {
       visible: this.deps.captureReceipt(peer),
       abort: new AbortController(),
       receipt: { operationId: id, phase: 'running' },
+      // Agent writes may use the normal tool lifetime, including progress/hold
+      // extensions. Retain the receipt beyond that lifetime without changing
+      // expiry for the existing install/enable/disable operations.
       timer: setTimeout(() => {
         op.abort.abort();
         op.answer?.(false);
         this.operations.delete(id);
-      }, 15 * 60_000),
+      }, 15 * 60_000 + (kind === 'agent-write' ? GHOST_PIPE_CALL_MAX_TOTAL_MS : 0)),
     };
     op.timer.unref?.();
     this.operations.set(id, op);
@@ -560,10 +628,29 @@ export class RemotePluginManagement {
       });
     };
     prompt.uiCapabilityApproval = input.uiConsentVersion === 1;
-    void (async () => {
+    const work = (async () => {
       try {
         assertCurrent();
         switch (kind) {
+          case 'agent-write': {
+            const request = agentRequest!.data!;
+            if (request.kind === 'automation-host') {
+              const pendingConfirmation = new Promise<boolean>(resolve => {
+                op.receipt = { operationId: id, phase: 'confirmation', writeConfirmationId: randomUUID() };
+                op.answer = resolve;
+              });
+              const timeout = setTimeout(() => op.answer?.(false), AGENT_PLUGIN_OPERATION_TIMEOUT_MS);
+              timeout.unref?.();
+              const confirmed = await pendingConfirmation.finally(() => clearTimeout(timeout));
+              assertCurrent();
+              if (!confirmed) throw Object.assign(new Error('Selection cancelled'), { code: 'MUTATION_CANCELLED' });
+            }
+            const value = await this.deps.agentOperation!(ghost!, request, () => {
+              try { assertCurrent(); return true; } catch { return false; }
+            });
+            op.receipt = { operationId: id, phase: value.ok === true ? 'succeeded' : 'failed', value };
+            return;
+          }
           case 'install-share':
             await this.deps.installShare!(sharedSnapshot!, prompt, () => this.assertScope(op));
             break;
@@ -577,8 +664,9 @@ export class RemotePluginManagement {
           case 'defer-ui':
             this.deps.ui!.defer(target!, assertCurrent);
             break;
-          case 'install':
-            await this.deps.market.install(
+          case 'install': {
+            const previousVersion = ghost?.manifest.version;
+            const { ghost: installed } = await market!.install(
               pluginId!,
               {
                 expectedReleaseId: releaseId!,
@@ -593,7 +681,26 @@ export class RemotePluginManagement {
               // The installer owns approval checks; this guard survives its directory swap.
               () => this.assertScope(op),
             );
+            if (previousVersion !== undefined) {
+              const installedVersion = installed.manifest.version;
+              // Inspect the exact committed installation. Runtime observation is best effort after commit.
+              const observed = await this.deps.agentOperation?.(
+                installed, { kind: 'inspect', observeRuntime: true },
+                () => op.current() && !op.abort.signal.aborted,
+              ).catch(() => undefined);
+              op.receipt = {
+                operationId: id, phase: 'succeeded',
+                value: {
+                  status: 'update-committed', ghost_id: installed.manifest.id, ...deliveryNamespaceFields(installed),
+                  plugin_id: pluginId, release_id: releaseId,
+                  previous_version: previousVersion, installed_version: installedVersion,
+                  loaded_version: observed?.ok === true && observed.loaded_version === installedVersion ? installedVersion : null,
+                },
+              };
+              return;
+            }
             break;
+          }
           case 'install-file':
             await this.deps.installFile!(
               peer,
@@ -659,6 +766,9 @@ export class RemotePluginManagement {
         delete op.answer;
       }
     })();
+    this.inFlight.add(work);
+    const forget = () => this.inFlight.delete(work);
+    void work.then(forget, forget);
     return result(op.receipt);
   }
 }

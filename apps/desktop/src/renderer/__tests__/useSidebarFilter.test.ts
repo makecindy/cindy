@@ -30,6 +30,10 @@ import {
   type FilterVendor,
   PROJECTS_KEY,
   GROUP_BY_KEY,
+  GROUP_DIALOGUE_KEY,
+  GROUP_AUTOMATION_KEY,
+  loadGroupPlugin,
+  persistGroupPlugin,
   LAST_ACTIVITY_KEY,
   SORT_BY_KEY,
   PROJECT_ORDER_KEY,
@@ -226,6 +230,25 @@ describe('loadGroupBy', () => {
   it("falls back to 'project' on the removed 'date' legacy value", () => {
     localStorage.setItem(GROUP_BY_KEY, 'date');
     expect(loadGroupBy()).toBe('project');
+  });
+});
+
+describe('plugin-page grouping preference', () => {
+  beforeEach(() => installMemoryLocalStorage());
+  afterEach(uninstallLocalStorage);
+
+  it('uses the shared grouping default and restores its own saved value without rewriting other groups', () => {
+    localStorage.setItem(GROUP_BY_KEY, 'flat');
+    localStorage.setItem(GROUP_DIALOGUE_KEY, 'false');
+    localStorage.setItem(GROUP_AUTOMATION_KEY, 'false');
+    expect(loadGroupPlugin()).toBe(true);
+    persistGroupPlugin(false);
+    expect(loadGroupPlugin()).toBe(false);
+    persistGroupPlugin(true);
+    expect(loadGroupPlugin()).toBe(true);
+    expect(localStorage.getItem(GROUP_BY_KEY)).toBe('flat');
+    expect(localStorage.getItem(GROUP_DIALOGUE_KEY)).toBe('false');
+    expect(localStorage.getItem(GROUP_AUTOMATION_KEY)).toBe('false');
   });
 });
 

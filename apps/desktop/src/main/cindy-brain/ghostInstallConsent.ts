@@ -10,7 +10,7 @@
  * 每条安装路径都必须显式交出一个策略：用户或 Agent 发起的安装走 `prompt`，后台自动
  * 更新走 `automatic`（需要确认就跳过，不替用户点头），只有服务端默认安装走 `exempt`。
  */
-import { pluginHasToolUi } from '@cindy/plugin-protocol';
+import { getPluginHostUi, getPluginToolUi, isInlineComposerAction, pluginHasToolUi } from '@cindy/plugin-protocol';
 import {
   declaredAutoApproveTools,
   declaredGhostCindyModelActions,
@@ -31,6 +31,7 @@ import {
   type GhostInstallConsentInitiator,
   type GhostInstallConsentOrigin,
   type GhostInstallConsentRequest,
+  type GhostInstallUiPresentation,
 } from '../../shared/ghostInstallConsent.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 
@@ -193,6 +194,32 @@ export function isGhostInstallConsentRequiredError(
   return error instanceof GhostInstallConsentRequiredError;
 }
 
+function describeConsentUi(manifest: GhostManifest | undefined): GhostInstallUiPresentation | undefined {
+  if (!manifest) return;
+  const ui = getPluginToolUi(manifest);
+  const host = getPluginHostUi(manifest);
+  if (!ui && !host) return;
+  const contributions = host?.contributions ?? [];
+  const inline = contributions.filter(item => isInlineComposerAction(item, host?.views));
+  const backingViews = (host?.views ?? []).filter(view =>
+    inline.some(item => item.view === view.id) &&
+    !contributions.some(item => item.view === view.id && !inline.includes(item)) &&
+    !host?.commands?.some(command => command.view === view.id),
+  ).map(view => view.id);
+  const inlineButtons: GhostInstallUiPresentation['inlineButtons'] = [];
+  for (const item of inline) {
+    if (item.position === 'composer.header' || item.position === 'composer.toolbar')
+      inlineButtons.push({ id: item.id, position: item.position });
+  }
+  return {
+    conversationPage: !!ui && Object.values(ui.tools).some(tool =>
+      Boolean(tool.resourceUri) && tool.visibility?.includes('model') !== false,
+    ),
+    inlineButtons,
+    backingViews,
+  };
+}
+
 /**
  * 按策略求得确认。`packageSha256` 必须是确认前已核验的那份包摘要；用户拒绝抛
  * `MUTATION_CANCELLED`；确认界面不可用时 fail closed 抛 `PRECONDITION_FAILED`；
@@ -209,6 +236,9 @@ export async function obtainGhostInstallConsent(
   const facts = evaluateGhostInstallConsent(installed, manifest, forced);
   if (!facts) return { mode: 'unprompted' };
   if (policy.mode === 'automatic') throw new GhostInstallConsentRequiredError(facts);
+  const nextUi = describeConsentUi(manifest);
+  const previousUi = describeConsentUi(installed?.manifest);
+  const summary = (facts.kind === 'install' ? manifest.description : manifest.releaseNotes)?.trim();
   let confirmed: boolean;
   try {
     confirmed = await policy.prompt({
@@ -222,7 +252,11 @@ export async function obtainGhostInstallConsent(
       ...(policy.trust ? { trust: policy.trust } : {}),
       ...(policy.originLabel ? { originLabel: policy.originLabel } : {}),
       ...(policy.target ? { target: { ...policy.target, ...(policy.target.namespace === 'local' && manifest.network?.secrets?.some(secret => secret.source === 'oidc-token') ? { organizationIdentityUnavailable: true as const } : {}) } } : {}),
-      facts,
+      facts: {
+        ...facts,
+        ...(summary ? { summary } : {}),
+        ...(nextUi || previousUi ? { uiPresentation: { next: nextUi, previous: previousUi } } : {}),
+      },
     });
   } catch {
     throwIpcError('PRECONDITION_FAILED', '当前无法显示插件安装确认，请稍后重试');
@@ -287,4 +321,29 @@ export function confirmedUiCapability(decision: GhostInstallConsentDecision, ins
   const facts = evaluateGhostInstallConsent(installed, next);
   const shown = facts?.kind === 'install' ? facts.permissions : facts?.added;
   return shown?.some(item => item.key === 'ui:pages') ? decision.uiCapabilityUnsupported !== true : undefined;
+}
+
+/** Bind the commit options to the same package and receiver that were approved. */
+export function verifyGhostPackageApproval(
+  decision: GhostInstallConsentDecision,
+  receiver: InstalledGhost | null | undefined,
+  manifest: GhostManifest,
+  packageSha256: string,
+) {
+  assertGhostInstallConsent(decision, receiver, manifest, packageSha256);
+  return {
+    expectedPackageSha256: packageSha256,
+    taskCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest),
+    targetCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'targets'),
+    uiCapabilityApproved: confirmedUiCapability(decision, receiver, manifest),
+    delegationCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'delegation'),
+    approvedControlPoints: confirmedControlPoints(decision, receiver, manifest),
+    approvedAutoTools: confirmedAutoTools(decision, receiver, manifest),
+    approvedCindyModelActions: confirmedCindyModelActions(decision, receiver, manifest),
+    approvedHarnesses: confirmedHarnesses(decision, receiver, manifest),
+    approvedFileOpenerExtensions: confirmedFileOpenerExtensions(decision, receiver, manifest),
+    observeCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'observe'),
+    companionsCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'companions'),
+    checksCapabilityApproved: confirmedTaskCapability(decision, receiver, manifest, 'checks'),
+  };
 }
