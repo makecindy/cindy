@@ -164,8 +164,9 @@ function createDb(): void {
       ('visible', 'Visible', 'active', 'desktop', 1, 30),
       ('plugin-visible', 'Plugin visible', 'active', 'plugin', 1, 20),
       ('background', 'Background', 'active', 'plugin', 1, 10),
+      ('background-archived', 'Archived background', 'archived', 'plugin', 1, 8),
       ('deleted-bg', 'Deleted', 'deleted', 'plugin', 1, 5);
-    UPDATE sessions SET hidden_at = 7 WHERE id IN ('background', 'deleted-bg');
+    UPDATE sessions SET hidden_at = 7 WHERE id IN ('background', 'background-archived', 'deleted-bg');
   `);
   h.sqlite = sqlite;
   h.db = drizzle(sqlite, { schema: { messages, sessions } });
@@ -230,6 +231,19 @@ describe('plugin background tasks in the local task list', () => {
     expect(h.notifyAgentIslandSessionPatch).not.toHaveBeenCalled();
     expect(isSessionHiddenSync('background')).toBe(false);
     expect(await list()).toEqual(['background', 'visible', 'plugin-visible']);
+  });
+
+  // Unit regression (PR #14408): revealing a hidden archived task must set includeArchived so
+  // renderer refreshes the loaded archived bucket instead of treating it as an active creation.
+  it('marks includeArchived when revealing an archived background task', async () => {
+    expect(await setSessionHidden({ sessionId: 'background-archived', hidden: false, now: 600 })).toBe(true);
+    expect(readRow('background-archived')).toEqual({ hidden_at: null, updated_at: 600 });
+    expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+      sessionId: 'background-archived',
+      patch: { hiddenAt: null, updatedAt: new Date(600).toISOString() },
+    });
+    expect(h.emitSessionCreated).toHaveBeenCalledWith('background-archived', { includeArchived: true });
+    expect(await list('archived')).toEqual(['background-archived']);
   });
 
   it('never touches deleted tasks and runs the caller check before writing', async () => {
