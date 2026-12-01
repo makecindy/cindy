@@ -7,6 +7,8 @@ export interface HistoryReadingTail {
   time?: number;
   /** Last visible message before the lazy tail, proven by outline order. */
   precedingClientId?: string;
+  /** Last stored message before a live tail in the same range. */
+  precedingStoredId?: string;
 }
 
 type TailRow = Pick<HistoryMessageSource, 'clientId'> & Partial<Pick<HistoryMessageSource, 'id' | 'createdAt'>>;
@@ -56,7 +58,7 @@ export function resolveHistoryReadingTail<T extends HistoryMessageSource>(
   const ending = summaryEnd
     ? {
         ...(summaryEnd.startsWith('history-live:')
-          ? { clientId: summaryEnd.slice('history-live:'.length) }
+          ? { clientId: summaryEnd.slice('history-live:'.length), precedingStoredId: summary?.lastStoredMessageId }
           : { storedId: summaryEnd }),
         time: summary?.endedAtMs,
         ...(precedingClientId ? { precedingClientId } : {}),
@@ -82,7 +84,8 @@ export function historyReadingTailChanged(previous?: HistoryReadingTail, current
     : previous.storedId && current.storedId ? previous.storedId === current.storedId : undefined;
   if (same === true) return false;
   // Outline order proves advancement even if live and stored timestamps differ.
-  if (previous.clientId && current.precedingClientId === previous.clientId) return true;
+  if ((previous.clientId && current.precedingClientId === previous.clientId)
+    || (previous.storedId && current.precedingStoredId === previous.storedId)) return true;
   if (previous.time !== undefined && current.time !== undefined && current.time < previous.time) return false;
   return same === false;
 }

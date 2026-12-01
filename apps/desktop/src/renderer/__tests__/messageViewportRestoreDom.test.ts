@@ -384,21 +384,22 @@ describe('MessageStream follow-latest lifecycle', () => {
 
   // Unit regression #14561: the raw mirror ends in the preceding user row
   // when lazy details are evicted. Mount the real viewport with an outline
-  // ending in a folded work range, both with and without an appended action.
-  it.each([false, true])('only invalidates a lazy-history bookmark if its source tail advanced (%s)', async (advanced) => {
-    const sessionId = `reopen-after-lazy-work-${advanced}`;
+  // ending in a folded work range, with no addition, a stored row or a live row.
+  it.each(['unchanged', 'stored', 'live'] as const)('only invalidates a lazy-history bookmark if its source tail advanced (%s)', async (tail) => {
+    const sessionId = `reopen-after-lazy-work-${tail}`;
     const thought: HistoryChatMessage = {
       id: 'stored-thought', clientId: 'thought', role: 'thinking', content: 'Working',
       createdAt: '2026-01-01T00:00:01Z',
     };
-    const next = { ...thought, id: 'stored-next', clientId: 'next', createdAt: '2026-01-01T00:00:02Z' };
+    const next = { ...thought, id: tail === 'live' ? 'history-live:next' : 'stored-next', clientId: 'next',
+      createdAt: '2026-01-01T00:00:02Z' };
     const view = new HistoryViewController<HistoryChatMessage>({
       page: async () => ({
         version: 1, hasMore: false, nextCursor: null,
         items: projectHistoryView([
           { ...recent, id: 'stored-recent', createdAt: '2026-01-01T00:00:00Z' },
-          thought, ...(advanced ? [next] : []),
-        ], false, true),
+          thought, ...(tail === 'unchanged' ? [] : [next]),
+        ], tail === 'live', true),
       }),
       details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
       expanded: async () => {},
@@ -413,7 +414,7 @@ describe('MessageStream follow-latest lifecycle', () => {
     });
     const mounted = mountStream(sessionId);
     try {
-      if (advanced) {
+      if (tail !== 'unchanged') {
         expect(lookup).not.toHaveBeenCalled();
         expect(readSessionScroll(sessionId)?.isNearBottom).toBe(true);
       } else {

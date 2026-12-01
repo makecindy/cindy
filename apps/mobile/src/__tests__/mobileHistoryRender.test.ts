@@ -80,7 +80,21 @@ describe('remote history preserves original folding', () => {
       expect(shouldRestoreMobileReadingPosition(saved, live.readingTail)).toBe(false);
       rows.push(newTool);
       await cold.view.refresh();
-      expect(window(cold.view).readingTail?.storedId).toBe(live.readingTail?.storedId);
+      const storedWork = window(cold.view).readingTail;
+      expect(storedWork?.storedId).toBe(live.readingTail?.storedId);
+
+      // A fresh collapsed host outline can see live work before the local
+      // mirror does. Compare both directions across the stored/live boundary.
+      const liveThought = { ...thought(5), id: 'history-live:client-5' };
+      rows.push(liveThought);
+      await cold.view.refresh();
+      const liveWork = window(cold.view, rows.slice(0, -1)).readingTail;
+      expect(liveWork?.clientId).toBe(liveThought.clientId);
+      const lastStored = { ...saved, readingTail: storedWork };
+      expect(shouldRestoreMobileReadingPosition(lastStored, liveWork)).toBe(false);
+      rows[rows.length - 1] = { ...liveThought, id: 'id-5' };
+      await cold.view.refresh();
+      expect(shouldRestoreMobileReadingPosition({ ...saved, readingTail: liveWork }, window(cold.view).readingTail)).toBe(true);
     } finally {
       view.setActive(false);
       cold.view.setActive(false);
