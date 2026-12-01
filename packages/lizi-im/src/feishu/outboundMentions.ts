@@ -90,7 +90,8 @@ function mentionCandidates(text: string, format: 'text' | 'markdown') {
     if (start < end) hiddenBefore.set(end, start);
   }
   let destinationEnd = 0;
-  const tokens = /^(?: {4}|\t)|(`+|~{3,})|<at\b[^>]*>[\s\S]*?(?:<\/at>|$)|(?:[a-z][\w+.-]{0,31}:\/\/|\/\/(?=[^\s/<>])|www\.)[^\s<>]+|\]\(|(?<![^\s([{（【，。！？、：；>|])(\*{1,3}|_{1,3})?@(?=\S)/gimu;
+  const lastTagEnd = text.lastIndexOf('>');
+  const tokens = /^(?: {4}|\t)|(`+|~{3,})|<at\b|(?:[a-z][\w+.-]{0,31}:\/\/|\/\/(?=[^\s/<>])|www\.)[^\s<>]+|\]\(|(?<![^\s([{（【，。！？、：；>|])(\*{1,3}|_{1,3})?@(?=\S)/gimu;
   const candidates: Array<{ start: number; limit: number }> = [];
   let match: RegExpExecArray | null;
   while ((match = tokens.exec(text))) {
@@ -102,6 +103,27 @@ function mentionCandidates(text: string, format: 'text' | 'markdown') {
     const block = blocks.at(-1);
     if (block && block.start <= match.index) {
       tokens.lastIndex = block.end;
+      continue;
+    }
+    if (match[0].toLowerCase() === '<at') {
+      // An unfinished opener past the final '>' is literal. Otherwise consume
+      // the scanned range before looking for another opener (within this cell).
+      if (tokens.lastIndex <= lastTagEnd) {
+        const limit = cell && cell.start <= match.index ? cell.end : text.length;
+        let end = tokens.lastIndex;
+        while (end < limit && text[end] !== '>') end++;
+        if (end < limit) {
+          end++;
+          while (end < limit && !/[\r\n\u2028\u2029]/.test(text[end])) {
+            if (text[end] === '<' && text.slice(end, end + 5).toLowerCase() === '</at>') {
+              end = Math.min(end + 5, limit);
+              break;
+            }
+            end++;
+          }
+        }
+        tokens.lastIndex = end;
+      }
       continue;
     }
     if (match[0] === '](') {

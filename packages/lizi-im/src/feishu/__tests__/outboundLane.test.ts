@@ -289,6 +289,18 @@ describe('feishu outbound lane routing', () => {
     expect(JSON.parse(larkMocks.create.mock.lastCall![0].data.content).text).toBe(prefix + '<at user_id="ou_a">Alex</at>');
   });
 
+  // #14337 (unit): preserve existing labels, resume after a closed label or
+  // an unclosed label's line, and keep incomplete opening fragments literal.
+  it('preserves mention tag boundaries in the outgoing text', async () => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    const closed = '<AT user_id="ou_old">@Alex</AT>';
+    const unclosed = '<at user_id="ou_old"> @Alex';
+    const mention = '<at user_id="ou_a">Alex</at>';
+    await outbound.sendText('g/oc_here', closed + ' @Alex ' + unclosed + '\n<at <at @Alex');
+    expect(JSON.parse(larkMocks.create.mock.lastCall![0].data.content).text)
+      .toBe(closed + ' ' + mention + ' ' + unclosed + '\n<at <at ' + mention);
+  });
+
   // #14337 review: a Markdown delimiter may wrap a name or be escaped
   // before a real code span. Verify which SDK payloads can actually ping.
   it('converts emphasized Markdown names while keeping protected spans literal', async () => {
