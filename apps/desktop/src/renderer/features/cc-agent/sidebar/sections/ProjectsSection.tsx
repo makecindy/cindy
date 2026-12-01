@@ -435,7 +435,7 @@ export function ProjectsSection({
       visibleNewOrder: string[],
       context: {
         visibleBefore: readonly string[];
-        isOverflowing: boolean;
+        collapsedEntries?: readonly MainListEntry[];
         move?: VisibleProjectReorderMove;
       },
     ) => {
@@ -449,9 +449,12 @@ export function ProjectsSection({
           : scope.kind === 'host' && scope.deviceId
             ? remoteHostProjectOrders.orders.get(scope.deviceId)
             : undefined;
+      const collapsedScope = context.collapsedEntries?.flatMap((entry) =>
+        entry.kind === 'project' ? [entry.project.projectKey] : [],
+      );
       const mergeOrder = (fullOrder: readonly string[], order: readonly string[]) =>
         applyVisibleProjectReorder(fullOrder, context.visibleBefore, order, {
-          isOverflowing: context.isOverflowing,
+          collapsedScope,
           move: context.move,
           comparisonKey: projectComparisonKey,
         });
@@ -1263,13 +1266,13 @@ export function ProjectsSection({
                 onReorder={(newOrder) =>
                   handleReorder(newOrder, {
                     visibleBefore: visibleProjectNodes.map(getProjectId),
-                    isOverflowing: projectsOverflow && !showAllProjects,
+                    collapsedEntries: projectsOverflow && !showAllProjects ? mixedEntries : undefined,
                   })
                 }
                 onReorderMove={(move: SortableReorderMove) =>
                   handleReorder(move.newOrderIds, {
                     visibleBefore: visibleProjectNodes.map(getProjectId),
-                    isOverflowing: projectsOverflow && !showAllProjects,
+                    collapsedEntries: projectsOverflow && !showAllProjects ? mixedEntries : undefined,
                     move,
                   })
                 }
@@ -1403,6 +1406,10 @@ export function ProjectsSection({
                             section.entries,
                             expandedDeviceSections.has(key),
                           );
+                          const collapsedEntries =
+                            sectionView.isOverflowing && !expandedDeviceSections.has(key)
+                              ? section.entries
+                              : undefined;
                           const sectionDialogueTarget = section.deviceId
                             ? { deviceId: section.deviceId, deviceName: name }
                             : null;
@@ -1427,17 +1434,13 @@ export function ProjectsSection({
                                     onReorder={(newOrder) =>
                                       handleReorder(newOrder, {
                                         visibleBefore: sectionProjects.map(getProjectId),
-                                        isOverflowing:
-                                          sectionView.isOverflowing &&
-                                          !expandedDeviceSections.has(key),
+                                        collapsedEntries,
                                       })
                                     }
                                     onReorderMove={(move: SortableReorderMove) =>
                                       handleReorder(move.newOrderIds, {
                                         visibleBefore: sectionProjects.map(getProjectId),
-                                        isOverflowing:
-                                          sectionView.isOverflowing &&
-                                          !expandedDeviceSections.has(key),
+                                        collapsedEntries,
                                         move,
                                       })
                                     }

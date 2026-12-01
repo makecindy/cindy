@@ -1302,45 +1302,45 @@ function resolveCollapsedSingleMove(
 /**
  * 合并可见项目列表的拖拽重排到全量手动序。
  * - 未折叠溢出时沿用 mergeVisibleReorder（保持跨机器/筛选隐藏项原槽位）。
- * - 折叠溢出（超过上限且可能夹带折叠豁免项）时，把被拖项精确插到目标相邻可见项
- *   之前/之后，避免豁免项拖入头部时把原末位可见项错推到隐藏项目之后。
+ * - 折叠溢出时，在当前设备段和筛选范围的完整项目序（含折叠项）内相邻插入，
+ *   再填回该范围原有的槽位；其它设备和被过滤项目不移动。
  */
 export function applyVisibleProjectReorder(
   currentFullOrder: readonly string[],
   visibleBefore: readonly string[],
   visibleNewOrder: readonly string[],
   options: {
-    isOverflowing: boolean;
+    collapsedScope?: readonly string[];
     move?: VisibleProjectReorderMove;
     comparisonKey?: (id: string) => string;
   },
 ): string[] {
   const keyOf = options.comparisonKey ?? ((id: string) => id);
-  if (!options.isOverflowing) {
+  if (!options.collapsedScope) {
     return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
   }
-  const fullIdentities = new Set(currentFullOrder.map(keyOf));
-  if (visibleNewOrder.some((id) => !fullIdentities.has(keyOf(id)))) {
+  const scopeIdentities = new Set(options.collapsedScope.map(keyOf));
+  const scopedOrder = currentFullOrder.filter((id) => scopeIdentities.has(keyOf(id)));
+  const scopedIdentities = new Set(scopedOrder.map(keyOf));
+  if (visibleNewOrder.some((id) => !scopedIdentities.has(keyOf(id)))) {
     return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
   }
   const resolved = resolveCollapsedSingleMove(visibleBefore, visibleNewOrder, keyOf, options.move);
   if (!resolved || resolved.movedIdentity === resolved.targetIdentity) {
     return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
   }
-  const sourceIndex = currentFullOrder.findIndex((id) => keyOf(id) === resolved.movedIdentity);
+  const sourceIndex = scopedOrder.findIndex((id) => keyOf(id) === resolved.movedIdentity);
   if (sourceIndex < 0) {
     return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
   }
-  const sourceRepresentative = currentFullOrder[sourceIndex] as string;
-  const withoutSource = currentFullOrder.slice();
-  withoutSource.splice(sourceIndex, 1);
-  const targetIndex = withoutSource.findIndex((id) => keyOf(id) === resolved.targetIdentity);
+  const [sourceRepresentative] = scopedOrder.splice(sourceIndex, 1);
+  const targetIndex = scopedOrder.findIndex((id) => keyOf(id) === resolved.targetIdentity);
   if (targetIndex < 0) {
     return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
   }
   const insertIndex = resolved.position === 'after' ? targetIndex + 1 : targetIndex;
-  withoutSource.splice(insertIndex, 0, sourceRepresentative);
-  return withoutSource;
+  scopedOrder.splice(insertIndex, 0, sourceRepresentative as string);
+  return mergeVisibleReorder(currentFullOrder, scopedOrder, keyOf);
 }
 
 /** Build the same pinned drag request for the expanded sidebar and collapsed rail. */

@@ -637,10 +637,17 @@ describe('Manual project order under device grouping and collapsed overflow', ()
           `s-p${n}`,
         );
       });
-      const initialOrder = projects.map((project) => project.projectKey);
+      const scopedOrder = projects.map((project) => project.projectKey);
+      const filtered = makeProject('local:/filtered', 'FilteredProject', '2026-10-01T00:00:00Z');
+      const remote = makeProject(
+        'device:remote:/remote', 'RemoteProject', '2026-10-01T00:00:00Z', 'remote',
+      );
+      const outsideScope = groupDevice ? [filtered, remote] : [filtered];
+      const outsideKeys = outsideScope.map((project) => project.projectKey);
+      const initialOrder = [scopedOrder[0], ...outsideKeys, ...scopedOrder.slice(1)];
       const p = props(groupDevice);
-      p.projects = projects;
-      p.allKnownProjects = projects;
+      p.projects = groupDevice ? [...projects, remote] : projects;
+      p.allKnownProjects = [...projects, ...outsideScope];
       p.allProjectKeysForOrder = initialOrder;
       p.filter.projectOrder = 'custom';
       p.filter.manualProjectOrder = initialOrder;
@@ -655,12 +662,12 @@ describe('Manual project order under device grouping and collapsed overflow', ()
       expect(sortable).toBeDefined();
       expect(sortable?.disabled).toBe(false);
       expect(sortable?.items.map((item) => item.projectKey)).toEqual([
-        ...initialOrder.slice(0, 20),
+        ...scopedOrder.slice(0, 20),
         'local:/p22',
       ]);
 
       // Drag exempt p22 from index 20 to index 0.
-      const nextVisible = ['local:/p22', ...initialOrder.slice(0, 20)];
+      const nextVisible = ['local:/p22', ...scopedOrder.slice(0, 20)];
       act(() => {
         if (sortable?.onReorderMove) {
           sortable.onReorderMove({
@@ -675,7 +682,7 @@ describe('Manual project order under device grouping and collapsed overflow', ()
       });
 
       expect(p.filter.setManualProjectOrder).toHaveBeenCalledWith(
-        ['local:/p22', ...initialOrder.slice(0, 20), 'local:/p21'],
+        ['local:/p22', ...outsideKeys, ...scopedOrder.slice(0, 21)],
         initialOrder,
       );
     },
