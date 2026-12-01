@@ -14,6 +14,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTranslation } from "react-i18next";
 import type { PluginNativeIntent } from "@cindy/device-link";
 import {
+  parseScheduleUnsupportedReason,
+  type ScheduleUnsupportedReason,
+} from "@cindy/maker-shared/schedule-errors";
+import {
   createMobileScheduleDraft,
   buildMobileScheduleInput,
   validateMobileScheduleDraft,
@@ -26,7 +30,10 @@ import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
 } from "@/auth/authOwnerGeneration";
-import { normalizeMobileAgentCapabilities } from "@/session/agentCapabilities";
+import {
+  normalizeMobileAgentCapabilities,
+  type MobileAgentCapabilities,
+} from "@/session/agentCapabilities";
 import { ModelPickerSheet } from "@/session/ModelPickerSheet";
 import {
   resolveHostModelGroup,
@@ -54,15 +61,23 @@ import {
   type ThemeColors,
 } from "@/theme";
 
+const SCHEDULE_REFUSAL_KEYS = {
+  'agent-location': 'plugins.automationRemoteAgentLocationUnsupported',
+  'desktop-notifications': 'plugins.automationDesktopNotificationUnsupported',
+  'bound-model-selection': 'plugins.automationBoundModelSelectionUnsupported',
+} as const satisfies Record<ScheduleUnsupportedReason, string>;
+
 /** Opening this draft never writes a schedule. Only the native Save gesture may create one. */
 export function PluginScheduleDraft({
   intent,
   deviceId,
   onClose,
+  pushRefreshActive = true,
 }: {
   intent: Extract<PluginNativeIntent, { kind: "schedule" }>;
   deviceId: string;
   onClose(): void;
+  pushRefreshActive?: boolean;
 }) {
   const { t } = useTranslation(),
     { colors } = useTheme(),
@@ -73,7 +88,8 @@ export function PluginScheduleDraft({
     maker = useMobileMakerTransport(deviceId),
     providers = useDeviceProviders(deviceId);
   // 旧版电脑会静默丢掉运行位置，只有它声明支持定时任务的位置选择才列出远程模型。
-  const [remoteSupported, setRemoteSupported] = useState(false);
+  const [capabilities, setCapabilities] = useState<MobileAgentCapabilities | null>();
+  const remoteSupported = capabilities?.supportsScheduleAgentDeviceSelection === true;
   const owner = useRef(getMobileAuthOwner()).current,
     alive = useRef(true),
     sent = useRef(false),
@@ -112,20 +128,17 @@ export function PluginScheduleDraft({
   const [picker, setPicker] = useState(false),
     [pickerVisible, setPickerVisible] = useState(false),
     [busy, setBusy] = useState(false),
-    [unknown, setUnknown] = useState(false);
+    [saveError, setSaveError] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
+    setCapabilities(undefined);
     maker
       .getCapabilities("claude-code")
       .then((value) => {
-        if (!cancelled)
-          setRemoteSupported(
-            normalizeMobileAgentCapabilities(value)
-              ?.supportsScheduleAgentDeviceSelection === true,
-          );
+        if (!cancelled) setCapabilities(normalizeMobileAgentCapabilities(value));
       })
       .catch(() => {
-        if (!cancelled) setRemoteSupported(false);
+        if (!cancelled) setCapabilities(null);
       });
     return () => {
       cancelled = true;
@@ -140,10 +153,12 @@ export function PluginScheduleDraft({
     maker,
     deviceId,
     picker || draft.agentKind === "acp",
+    pushRefreshActive,
   );
   const remotePluginEngines = useControlledRemotePluginEngines({
     controlledDeviceId: deviceId,
     enabled: (picker || !!draft.modelAgentDeviceId) && remoteSupported,
+    pushRefreshActive,
     discoverAll: picker && remoteSupported,
     invoke: link.invoke,
     remoteCatalogs,
@@ -164,17 +179,15 @@ export function PluginScheduleDraft({
     },
     [],
   );
+  const isCurrent = () => alive.current &&
+    isMobileAuthOwnerCurrent(owner) &&
+    liveEpoch.current === epoch &&
+    AppState.currentState === "active";
   const assertCurrent = () => {
-    if (
-      !alive.current ||
-      !isMobileAuthOwnerCurrent(owner) ||
-      liveEpoch.current !== epoch ||
-      AppState.currentState !== "active"
-    )
-      throw new Error("PLUGIN_DRAFT_CLOSED");
+    if (!isCurrent()) throw new Error("PLUGIN_DRAFT_CLOSED");
   };
   const save = async () => {
-    if (sent.current || !draft.model || !draft.providerId) return;
+    if (sent.current || capabilities === undefined || !draft.model || !draft.providerId) return;
     const validation =
       frequency === "interval" &&
       draft.intervalMinutesTouched &&
@@ -195,11 +208,17 @@ export function PluginScheduleDraft({
     }
     sent.current = true;
     setBusy(true);
+    setSaveError(null);
     try {
       const result = await link.invoke<{ id: string }>(
         deviceId,
         "maker:schedule:create",
-        [{ ...buildMobileScheduleInput(draft),
+        [{ ...buildMobileScheduleInput({
+          ...draft,
+          // The draft has no notification switch. Only apply its desktop
+          // default if the execution device has not opted out.
+          notifyDesktop: draft.notifyDesktop && capabilities?.supportsScheduleDesktopNotification !== false,
+        }),
           ...(checkEnabled && intent.preRunPlugin ? { preRunPlugin: intent.preRunPlugin } : {}),
         }],
         { preSend: assertCurrent },
@@ -208,8 +227,21 @@ export function PluginScheduleDraft({
         throw new Error("PLUGIN_DRAFT_UNCONFIRMED");
       assertCurrent();
       onClose();
-    } catch {
-      if (alive.current) setUnknown(true);
+    } catch (error) {
+      if (alive.current) {
+        // DeviceLinkContext unwraps the peer's IPC message. INVALID_PARAMS is
+        // a pre-write validation receipt, so the draft stays editable.
+        const invalidParamsPrefix = '[INVALID_PARAMS]';
+        const suffix = isCurrent() && error instanceof Error && error.message.startsWith(invalidParamsPrefix)
+          ? error.message.slice(invalidParamsPrefix.length)
+          : '';
+        const reason = suffix.trimStart();
+        const refusal = reason && reason.length < suffix.length ? reason : undefined;
+        const unsupported = refusal && parseScheduleUnsupportedReason(refusal);
+        const localizedRefusal = unsupported ? t(SCHEDULE_REFUSAL_KEYS[unsupported]) : refusal;
+        if (refusal) sent.current = false;
+        setSaveError(localizedRefusal ?? t("plugins.automationUnconfirmed"));
+      }
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -458,11 +490,7 @@ export function PluginScheduleDraft({
           {validation ? (
             <Text style={styles.hint}>{validation.message}</Text>
           ) : null}
-          {unknown ? (
-            <Text style={styles.hint}>
-              {t("plugins.automationUnconfirmed")}
-            </Text>
-          ) : null}
+          {saveError ? <Text style={styles.hint}>{saveError}</Text> : null}
           {busy ? <ActivityIndicator color={colors.textSecondary} /> : null}
           <View style={styles.buttons}>
             <Pressable
@@ -476,6 +504,7 @@ export function PluginScheduleDraft({
               accessibilityRole="button"
               disabled={
                 sent.current ||
+                capabilities === undefined ||
                 !!validation ||
                 !draft.model ||
                 !draft.providerId

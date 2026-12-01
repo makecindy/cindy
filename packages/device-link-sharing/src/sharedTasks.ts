@@ -23,6 +23,7 @@ export interface StoredSharedTask {
   ownerAccountId: string;
   hostDeviceId: string;
   title: string;
+  sessionSource?: string | null;
   status: 'active' | 'closed';
   revision: number;
   inviteSequence: number;
@@ -98,8 +99,11 @@ export function createSharedTaskService(repo: SharedTaskRepository, now: () => n
   }
 
   return {
-    async create(actor: SharedTaskActor, sessionId: string, title: string) {
+    async create(actor: SharedTaskActor, sessionId: string, title: string, sessionSource?: string | null) {
       validateActor(actor); id(sessionId); label(title);
+      if (sessionSource !== undefined && sessionSource !== null && (typeof sessionSource !== 'string' || sessionSource.length > 64 || /[\u0000-\u001f\u007f]/.test(sessionSource))) {
+        throw invalidParams('Invalid sessionSource');
+      }
       return repo.transaction(actor.accountId, async (tx) => {
         const active = await tx.listActive();
         const existing = active.find((item) => item.sessionId === sessionId && item.hostDeviceId === actor.deviceId);
@@ -109,7 +113,8 @@ export function createSharedTaskService(repo: SharedTaskRepository, now: () => n
         }
         const sharedTask: StoredSharedTask = {
           sharedTaskId: randomUUID(), sessionId, ownerAccountId: actor.accountId, hostDeviceId: actor.deviceId,
-          title: label(title), status: 'active', revision: 1, inviteSequence: 0, guests: [],
+          title: label(title), ...(sessionSource !== undefined ? { sessionSource } : {}),
+          status: 'active', revision: 1, inviteSequence: 0, guests: [],
         };
         await tx.save(sharedTask);
         return sharedTask;
@@ -219,6 +224,7 @@ export function createSharedTaskService(repo: SharedTaskRepository, now: () => n
       return {
         sharedTaskId: sharedTask.sharedTaskId, sessionId: sharedTask.sessionId, ownerAccountId: sharedTask.ownerAccountId,
         hostDeviceId: sharedTask.hostDeviceId, revision: sharedTask.revision, status: sharedTask.status, title: sharedTask.title,
+        ...(sharedTask.sessionSource !== undefined ? { sessionSource: sharedTask.sessionSource } : {}),
         guests: sharedTask.guests.filter((item) => item.status === 'joined').map((item) => ({
           memberId: item.memberId, accountId: item.accountId, version: item.version, deviceIds: [...item.deviceIds],
           displayName: item.displayName, joinedAt: item.joinedAt,
@@ -254,6 +260,7 @@ export function createSharedTaskService(repo: SharedTaskRepository, now: () => n
       )).map((sharedTask) => ({
         sharedTaskId: sharedTask.sharedTaskId, sessionId: sharedTask.sessionId, hostDeviceId: sharedTask.hostDeviceId,
         ownerAccountId: sharedTask.ownerAccountId, title: sharedTask.title, revision: sharedTask.revision,
+        ...(sharedTask.sessionSource !== undefined ? { sessionSource: sharedTask.sessionSource } : {}),
       }));
     },
   };

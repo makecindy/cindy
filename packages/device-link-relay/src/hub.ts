@@ -55,6 +55,7 @@ interface Connection {
   deviceId: string;
   ready: boolean;
   remoteControlEnabled: boolean;
+  remoteDesktopEnabled?: boolean;
   busy: boolean;
   lastInboundAt: number;
   helloTimer: ReturnType<typeof setTimeout> | null;
@@ -212,7 +213,8 @@ export class Hub {
     const platform = boundedString(hello?.platform, 32);
     const appVersion = boundedString(hello?.appVersion, 64);
     if (!device || !hello || !deviceName || !platform || !appVersion ||
-      typeof hello.remoteControlEnabled !== 'boolean' || typeof hello.busy !== 'boolean') {
+      typeof hello.remoteControlEnabled !== 'boolean' || typeof hello.busy !== 'boolean' ||
+      (hello.remoteDesktopEnabled !== undefined && typeof hello.remoteDesktopEnabled !== 'boolean')) {
       conn.ws.close(CLOSE_VERSION_MISMATCH, 'invalid hello');
       return;
     }
@@ -226,6 +228,7 @@ export class Hub {
     }
     conn.ready = true;
     conn.remoteControlEnabled = hello.remoteControlEnabled;
+    conn.remoteDesktopEnabled = typeof hello.remoteDesktopEnabled === 'boolean' ? hello.remoteDesktopEnabled : undefined;
     conn.busy = hello.busy;
     this.active.set(conn.deviceId, conn);
     const updated = this.store.update(conn.deviceId, {
@@ -253,6 +256,7 @@ export class Hub {
   private handlePresenceSet(conn: Connection, payload: unknown): void {
     const patch = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
     if (typeof patch.remoteControlEnabled === 'boolean') conn.remoteControlEnabled = patch.remoteControlEnabled;
+    if (typeof patch.remoteDesktopEnabled === 'boolean') conn.remoteDesktopEnabled = patch.remoteDesktopEnabled;
     if (typeof patch.busy === 'boolean') conn.busy = patch.busy;
     const device = this.store.get(conn.deviceId);
     if (device) this.broadcast(this.presenceOf(device));
@@ -302,6 +306,9 @@ export class Hub {
       appVersion: device.appVersion ?? '',
       lastSeenAt: conn ? this.now() : device.lastSeenAt ?? 0,
       remoteControlEnabled: conn?.remoteControlEnabled ?? false,
+      ...(conn && typeof conn.remoteDesktopEnabled === 'boolean'
+        ? { remoteDesktopEnabled: conn.remoteDesktopEnabled }
+        : {}),
       busy: conn?.busy ?? false,
     };
   }
@@ -321,6 +328,9 @@ export class Hub {
       online: Boolean(conn),
       busy: conn?.busy ?? false,
       remoteControlEnabled: conn?.remoteControlEnabled ?? false,
+      ...(conn && typeof conn.remoteDesktopEnabled === 'boolean'
+        ? { remoteDesktopEnabled: conn.remoteDesktopEnabled }
+        : {}),
       isSelf: device.deviceId === selfId,
     };
   }

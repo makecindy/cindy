@@ -19,7 +19,7 @@
  * - tier：unit，两个真实的 SessionPeer 在内存里相连，真实的 Node 压缩编码器。 */
 import { describe, expect, it, vi } from 'vitest';
 import { AgentNetSessionLinks, SESSION_INVOKE_REPLAY, SessionPeer, agentNetSessionLane, routeSessionPeers, type AgentNetSessionLinksOptions, type SessionLane } from '@cindy/agent-net';
-import { DeviceLinkError, DeviceLinkUnsentInvokeError, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, providerShareGuestPeer, providerShareHostPeer, DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope,
+import { DeviceLinkError, DeviceLinkUnsentInvokeError, DL_VOICE_CALL_CHANNEL, DL_VOICE_CALL_EVENT_CHANNEL, REMOTE_DESKTOP_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, providerShareGuestPeer, providerShareHostPeer, DeviceLinkClient, type DeviceLinkPeerRouteStateChanged, type Envelope,
   type InvokePayload, type InvokeResultPayload } from '@cindy/device-link';
 import WebSocket from 'ws';
 import { createRelayFixture } from '../../../../../../scripts/device-link/relayFixture';
@@ -1339,5 +1339,86 @@ describe('AgentNetSessionLinks', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('routes mobile companion voice call live ops on the control lane, delivers audio pushes, and skips replay for ephemeral frames on break', async () => {
+    const { links, sessions, controllerLanes } = pair();
+    const receivedPushes: Envelope[] = [];
+    links.controller.onFrame((env) => {
+      if (env.kind === 'push') receivedPushes.push(env);
+    });
+
+    let holdAudioInvoke = false;
+    links.host.onFrame((env) => {
+      if (env.kind === 'link-open') {
+        links.host.sendLinkAccept(env.src!, env.id!, { appVersion: 'host', allowlistHash: 'hash' });
+      }
+      if (env.kind === 'invoke') {
+        const payload = env.payload as InvokePayload;
+        const req = payload.args?.[0] as { op?: string } | undefined;
+        if (payload.channel === DL_VOICE_CALL_CHANNEL && req?.op === 'audio' && holdAudioInvoke) {
+          return; // Keep in flight so we can break the session and test non-replay.
+        }
+        links.host.sendInvokeResult(env.src!, env.id!, { ok: true, result: { op: req?.op ?? null } });
+      }
+    });
+
+    await links.controller.openLink('a-host', openPayload);
+    controllerLanes.length = 0;
+
+    // Live ops (`start`, `audio`, `interrupt`, `ping`, `end`) must route on Agent-Net's highest-priority `control` lane.
+    for (const req of [
+      { op: 'start', callId: 'call-1', botId: 'bot-1', sessionId: 'sess-1' },
+      { op: 'audio', callId: 'call-1', inputGeneration: 1, pcmBase64: 'AAAA' },
+      { op: 'interrupt', callId: 'call-1', position: { itemId: 'item-1', playedMs: 250 } },
+      { op: 'ping', callId: 'call-1' },
+    ]) {
+      const res = await links.controller.invoke('a-host', {
+        channel: DL_VOICE_CALL_CHANNEL,
+        args: [req],
+      });
+      expect(res.ok).toBe(true);
+    }
+    expect(controllerLanes.length).toBeGreaterThanOrEqual(4);
+    expect(controllerLanes.every((lane) => lane === 'control')).toBe(true);
+
+    // Downlink realtime-audio-chunk push arrives cleanly over Agent-Net without push compression corruption.
+    const pcmBase64 = Buffer.alloc(4800, 0x2a).toString('base64');
+    links.host.sendPush('b-controller', DL_VOICE_CALL_EVENT_CHANNEL, {
+      callId: 'call-1',
+      event: {
+        type: 'realtime-audio-chunk',
+        itemId: 'item-1',
+        pcmBase64,
+        sampleRate: 24_000,
+        done: false,
+      },
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(receivedPushes).toHaveLength(1);
+    expect(receivedPushes[0]!.payload).toMatchObject({
+      channel: DL_VOICE_CALL_EVENT_CHANNEL,
+      payload: {
+        callId: 'call-1',
+        event: { type: 'realtime-audio-chunk', itemId: 'item-1', pcmBase64, sampleRate: 24_000, done: false },
+      },
+    });
+
+    // When the session breaks while an ephemeral `audio` frame is in flight, it must fail as DEVICE_OFFLINE
+    // rather than being replayed across a reconnected session (never replaying stale PCM frames).
+    holdAudioInvoke = true;
+    const inFlightAudio = links.controller
+      .invoke('a-host', {
+        channel: DL_VOICE_CALL_CHANNEL,
+        args: [{ op: 'audio', callId: 'call-1', inputGeneration: 1, pcmBase64: 'BBBB' }],
+      }, 2_000)
+      .catch((err) => err);
+    await new Promise((r) => setTimeout(r, 10));
+    sessions.controller!.dispose('DEVICE_OFFLINE');
+    sessions.host!.dispose('DEVICE_OFFLINE');
+    const audioErr = await inFlightAudio;
+    expect(audioErr).toBeInstanceOf(DeviceLinkError);
+    expect((audioErr as DeviceLinkError).code).toBe('DEVICE_OFFLINE');
+    expect((audioErr as Record<symbol, unknown>)[SESSION_INVOKE_REPLAY]).not.toBe(true);
   });
 });

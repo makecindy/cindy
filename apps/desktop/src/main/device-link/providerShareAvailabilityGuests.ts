@@ -31,12 +31,21 @@ export function knownStandbyGuests(): string[] {
 /** Persist the cleanup fence before deleting; a restart cannot adopt the new approval early. */
 export async function reconcileStandbyGuest(controller: string, joinedAt: number | null): Promise<void> {
   const assertCurrent = captureProviderManagementScope();
+  assertCurrent();
+  store.invalidateIfChanged();
+  const snapshot = store.read();
+  if (snapshot.members === null) throw new Error('Standby membership history could not be read');
+  const existing = snapshot.members[controller];
+  if (joinedAt === null ? !existing : existing?.joinedAt === joinedAt && existing.pendingCleanup !== true) {
+    return;
+  }
   let cleanup = false;
   await store.updateAtomic(({ value }) => {
     assertCurrent();
     if (value.members === null) throw new Error('Standby membership history could not be read');
     const previous = value.members[controller];
-    if (joinedAt === null && !previous) return {};
+    if (joinedAt === null && !previous) return null;
+    if (previous && previous.joinedAt === joinedAt && previous.pendingCleanup !== true) return null;
     if (!previous && Object.keys(value.members).length >= 20_000) throw new Error('Standby membership history is full');
     cleanup = !!previous && (previous.pendingCleanup === true || joinedAt === null || previous.joinedAt !== joinedAt);
     return { members: { ...value.members, [controller]: { joinedAt: joinedAt ?? previous.joinedAt, ...(cleanup ? { pendingCleanup: true } : {}) } } };

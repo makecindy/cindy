@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   canCoalesceRemoteListing,
+  DL_SESSION_HANDOFF_CHANNEL,
   isControllerCoalescibleListingChannel,
   isPeerResetRetryableReadChannel,
   isCompletedInvokeRetryableReadChannel,
@@ -131,6 +132,26 @@ describe('remote invoke policy boundaries', () => {
     expect(budget('receive')).toBe(30 * 60_000);
     expect(budget('status')).toBe(30_000);
     expect(budget('caps')).toBe(30_000);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：resolveRemoteInvokeTimeoutMs(DL_SESSION_HANDOFF_CHANNEL, ...)。
+  //   仅 control-session 的 compact 使用 11 分钟预算，其它 handoff / session-control 动作保持 65 秒，不放开自动重试。
+  // - Bug／规则依据：docs/dev-rules/protocol-compatibility/cross-computer-task-action-receipt.md（跨电脑 compact 超时防误报 REMOTE_RESULT_UNKNOWN）。
+  // - 现有覆盖缺口：此前 handoff 通道仅有静态 65 秒测试，未覆盖按动作区分 compact 预算。
+  // - 最小失败输入：{ action: 'control-session', control: { action: 'compact' } } vs pause / set-runtime。
+  // - tier：unit（纯函数，<5ms）。
+  it.each(['desktop', 'mobile'] as const)('gives cross-computer handoff compact the 11-minute budget on %s while keeping other actions at 65s', (platform) => {
+    expect(resolveRemoteInvokeTimeoutMs(DL_SESSION_HANDOFF_CHANNEL, [{ action: 'control-session', sessionId: 's', control: { action: 'compact' } }], platform)).toBe(11 * 60_000);
+    for (const args of [
+      [{ action: 'control-session', sessionId: 's', control: { action: 'pause' } }],
+      [{ action: 'set-runtime', sessionId: 's' }],
+      [{ sessionId: 's', message: 'hi' }],
+    ]) {
+      expect(resolveRemoteInvokeTimeoutMs(DL_SESSION_HANDOFF_CHANNEL, args, platform)).toBe(65_000);
+    }
+    expect(isPeerResetRetryableReadChannel(DL_SESSION_HANDOFF_CHANNEL)).toBe(false);
+    expect(isCompletedInvokeRetryableReadChannel(DL_SESSION_HANDOFF_CHANNEL)).toBe(false);
   });
 
   // 测试价值

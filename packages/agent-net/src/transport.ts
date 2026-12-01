@@ -24,6 +24,7 @@ import { StunClient } from './stun.js';
 import { createPortMapSession, portMappingToCandidate } from './portMap.js';
 import { RelaySendCounters, RelayUdpPath } from './relayUdp.js';
 import { PathRouter } from './pathRouter.js';
+import { AGENT_NET_WEBRTC_CONTROL_MAX_BYTES, AgentNetWebRtcOverlay, type AgentNetRtcPeerPort } from './webrtcOverlay.js';
 import { UDP_RELAY_UP_OVERHEAD } from '@cindy/agent-net-relay/client';
 import {
   AGENT_NET_SESSION_V1, AGENT_NET_SESSION_V2, ChannelEvents, EARLY_BODY_EVENT_BYTES, MAX_CHANNEL_PENDING_BYTES, MAX_EARLY_SESSION_BYTES,
@@ -120,6 +121,10 @@ class CoreChannel implements PeerChannel {
   private earlyBodies: Array<[number, Uint8Array | null]> = [];
   /** This side declared `AGENT_NET_SESSION_V2`: the peer may open body streams. */
   private bodiesDeclared = false;
+  private readonly pathHandlers: Array<(path: 'direct' | 'relay' | null) => void> = [];
+  private webrtcPort: AgentNetRtcPeerPort | null = null;
+  private lastUnderlyingDirectUdp = false;
+  private earlyRtcControls: Record<string, unknown>[] = [];
 
   constructor(
     private readonly connection: Connection,
@@ -128,6 +133,9 @@ class CoreChannel implements PeerChannel {
     private readonly publicOnly = false,
     relayAddress: () => PeerAddress | null = () => null,
     localRelayVia: () => 'udp' | 'websocket' | null = () => null,
+    private readonly webrtcOverlay: AgentNetWebRtcOverlay | null = null,
+    private readonly webrtcDeviceId: string | null = null,
+    private readonly deliverWebRtcDatagram?: (datagram: Uint8Array) => void,
   ) {
     this.remoteId = hex(connection.remotePublicKey);
     this.outbound = connection.openStream('normal');
@@ -137,9 +145,17 @@ class CoreChannel implements PeerChannel {
     this.localCandidates = localCandidates;
     this.router = new PathRouter<PeerAddress>({
       closed: () => this.events.closed || connection.closed,
-      path: () => this.path(),
+      path: () => {
+        const address = connection.closed ? null : connection.peerAddress();
+        return address ? (isLinkAddress(address) ? 'relay' : 'direct') : null;
+      },
       directAddress: () => { const address = connection.closed ? null : connection.peerAddress(); return address && !isLinkAddress(address) ? address : null; },
-      activeRttMs: () => { const srtt = this.stats()?.srttUs; return typeof srtt === 'number' && srtt > 0 ? srtt / 1000 : null; },
+      activeRttMs: () => {
+        const address = connection.closed ? null : connection.peerAddress();
+        if (address && isLinkAddress(address) && this.webrtcDeviceId && this.webrtcOverlay?.isActive(this.webrtcDeviceId)) return null;
+        const srtt = this.stats()?.srttUs;
+        return typeof srtt === 'number' && srtt > 0 ? srtt / 1000 : null;
+      },
       relayAddress,
       probe: (address) => { connection.probe(address); },
       measure: (address) => { connection.measure(address); },
@@ -177,12 +193,15 @@ class CoreChannel implements PeerChannel {
           if (chunk.length) this.sessionData(lane, chunk);
           return;
         }
-        if (kind !== CONTROL || text.length + chunk.length > 8192) { this.close(); return; }
+        if (kind !== CONTROL || chunk.length > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES * 4) { this.close(); return; }
         text += Buffer.from(chunk).toString('utf8');
         for (let end = text.indexOf('\n'); end >= 0; end = text.indexOf('\n')) {
+          if (end > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES) { this.close(); return; }
           this.onControl(text.slice(0, end));
           text = text.slice(end + 1);
+          if (this.events.closed) return;
         }
+        if (text.length > AGENT_NET_WEBRTC_CONTROL_MAX_BYTES) { this.close(); return; }
       });
       // 对端结束了它的数据流：它要走了，这一端也收尾。
       stream.on('end', () => {
@@ -192,14 +211,53 @@ class CoreChannel implements PeerChannel {
     });
     connection.on('close', () => {
       this.router.stop();
+      if (this.webrtcDeviceId && this.webrtcPort) {
+        this.webrtcOverlay?.detachPeer(this.webrtcDeviceId, this.webrtcPort);
+        this.webrtcPort = null;
+      }
       this.events.close();
     });
     // 还在走中转时每隔一阵再验证一轮（先前没打通，或者直连断了退回了中转），并定期轻测备用路径往返。
     this.router.start();
   }
 
+  onAdopted(): void {
+    if (this.events.closed || this.webrtcPort || !this.webrtcOverlay || !this.webrtcDeviceId || !this.deliverWebRtcDatagram) {
+      return;
+    }
+    const deviceId = this.webrtcDeviceId;
+    const deliver = this.deliverWebRtcDatagram;
+    const port: AgentNetRtcPeerPort = {
+      sendControl: (message) => {
+        if (!this.events.closed) this.control.write(Buffer.from(`${JSON.stringify(message)}\n`));
+      },
+      deliverDatagram: (datagram) => deliver(datagram),
+      relayRttMs: () => {
+        const srtt = this.stats()?.srttUs;
+        return typeof srtt === 'number' && srtt > 0 ? srtt / 1000 : null;
+      },
+      isDirectUdp: () => {
+        const address = this.connection.closed ? null : this.connection.peerAddress();
+        return Boolean(address && !isLinkAddress(address));
+      },
+      isRelayPreferred: () => this.router.effectivePreferRelay(),
+      isDirectPreferred: () => this.router.effectivePreferDirect(),
+      onActiveChanged: () => {
+        if (!this.events.closed) {
+          const current = this.path();
+          for (const handler of this.pathHandlers) handler(current);
+        }
+      },
+    };
+    this.webrtcPort = port;
+    this.webrtcOverlay.attachPeer(deviceId, port);
+    for (const queued of this.earlyRtcControls.splice(0)) {
+      this.webrtcOverlay.onControl(deviceId, queued, port);
+    }
+  }
+
   private onControl(line: string): void {
-    let message: { candidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown; relayVia?: unknown };
+    let message: { candidates?: unknown; session?: unknown; pathPreference?: unknown; autoRelay?: unknown; relayVia?: unknown; rtc?: unknown; rtcSignal?: unknown };
     try {
       message = JSON.parse(line);
     } catch {
@@ -214,6 +272,28 @@ class CoreChannel implements PeerChannel {
       for (const handler of this.sessionCapableHandlers.splice(0)) handler();
     }
     this.router.onPeerPreference(message);
+    if (!this.events.closed && this.webrtcDeviceId) {
+      if (this.webrtcPort) {
+        this.webrtcOverlay?.setRelayPreferred(
+          this.webrtcDeviceId,
+          this.router.effectivePreferRelay(),
+          this.webrtcPort,
+        );
+        this.webrtcOverlay?.setDirectPreferred(
+          this.webrtcDeviceId,
+          this.router.effectivePreferDirect(),
+          this.webrtcPort,
+        );
+      }
+      const record = message as Record<string, unknown>;
+      if (record.rtc !== undefined || record.rtcSignal !== undefined) {
+        if (this.webrtcPort) {
+          this.webrtcOverlay?.onControl(this.webrtcDeviceId, record, this.webrtcPort);
+        } else if (this.earlyRtcControls.length < 8) {
+          this.earlyRtcControls.push(record);
+        }
+      }
+    }
     if (!Array.isArray(message.candidates)) return;
     this.router.setCandidates(message.candidates
       .filter((value): value is Address => !!value && typeof value.address === 'string' && value.address.length <= 128 && Number.isInteger(value.port) && value.port > 0 && value.port <= 65535)
@@ -225,9 +305,36 @@ class CoreChannel implements PeerChannel {
     if (!this.events.closed && this.localCandidates.length) this.control.write(Buffer.from(`${JSON.stringify({ candidates: this.localCandidates })}\n`));
   }
 
-  pathMetrics(): PeerPathMetrics { return this.router.pathMetrics(); }
+  pathMetrics(): PeerPathMetrics {
+    const base = this.router.pathMetrics();
+    const address = this.connection.closed ? null : this.connection.peerAddress();
+    const isLink = Boolean(address && isLinkAddress(address));
+    if (isLink && this.webrtcDeviceId) {
+      const rtcRoute = this.webrtcOverlay?.webrtcRoute(this.webrtcDeviceId) ?? null;
+      const rtcRtt = this.webrtcOverlay?.rttMs(this.webrtcDeviceId) ?? null;
+      const srtt = this.stats()?.srttUs;
+      const coreRtt = typeof srtt === 'number' && srtt > 0 ? srtt / 1000 : null;
+      if (rtcRoute === 'direct') return { ...base, directRttMs: rtcRtt ?? coreRtt ?? base.directRttMs, directTransport: 'webrtc' };
+      if (rtcRoute === 'turn') return { ...base, peerRelayVia: 'webrtc' };
+    }
+    return base;
+  }
 
-  setPathPreference(preference: PathPreference): void { this.router.setPathPreference(preference); }
+  setPathPreference(preference: PathPreference): void {
+    this.router.setPathPreference(preference);
+    if (!this.events.closed && this.webrtcDeviceId && this.webrtcPort) {
+      this.webrtcOverlay?.setRelayPreferred(
+        this.webrtcDeviceId,
+        this.router.effectivePreferRelay(),
+        this.webrtcPort,
+      );
+      this.webrtcOverlay?.setDirectPreferred(
+        this.webrtcDeviceId,
+        this.router.effectivePreferDirect(),
+        this.webrtcPort,
+      );
+    }
+  }
 
   /** 当前连接是否因用户选择或自动选路主动偏好中转（与被动断直连区分）。 */
   isPreferringRelay(): boolean {
@@ -373,16 +480,59 @@ class CoreChannel implements PeerChannel {
     return isPrivate ? 'private' : 'public';
   }
 
+  /** Underlying core path without the WebRTC overlay, for native UDP socket health monitoring. */
+  underlyingPath(): 'direct' | 'relay' | null {
+    const address = this.connection.closed ? null : this.connection.peerAddress();
+    if (!address) return null;
+    return isLinkAddress(address) ? 'relay' : 'direct';
+  }
+
+  /** Synchronizes native direct-UDP transitions so WebRTC yields to UDP and re-offers if UDP drops back to relay. */
+  syncUnderlyingDirectUdp(path: 'direct' | 'relay' | null): void {
+    if (this.events.closed || path === null) return;
+    const isDirectUdp = path === 'direct';
+    if (isDirectUdp === this.lastUnderlyingDirectUdp) return;
+    this.lastUnderlyingDirectUdp = isDirectUdp;
+    if (this.webrtcDeviceId && this.webrtcPort) {
+      this.webrtcOverlay?.setDirectUdp(this.webrtcDeviceId, isDirectUdp, this.webrtcPort);
+    }
+  }
+
   path(): 'direct' | 'relay' | null {
     const address = this.connection.closed ? null : this.connection.peerAddress();
-    return address ? (isLinkAddress(address) ? 'relay' : 'direct') : null;
+    if (!address) return null;
+    if (isLinkAddress(address)) {
+      return this.webrtcDeviceId && this.webrtcOverlay?.webrtcRoute(this.webrtcDeviceId) === 'direct'
+        ? 'direct'
+        : 'relay';
+    }
+    return 'direct';
+  }
+
+  usesSharedRelay(): boolean {
+    const address = this.connection.closed ? null : this.connection.peerAddress();
+    if (!address || !isLinkAddress(address)) return false;
+    return !(this.webrtcDeviceId && this.webrtcOverlay?.isActive(this.webrtcDeviceId));
+  }
+
+  onPathChange(handler: (path: 'direct' | 'relay' | null) => void): void {
+    this.pathHandlers.push(handler);
   }
 
   close(options?: { drain?: boolean }): void {
     if (this.events.closed) return;
     this.router.stop();
     this.events.close();
-    if (options?.drain === false) { this.connection.close(); return; }
+    if (options?.drain === false) {
+      if (this.webrtcDeviceId && this.webrtcPort) {
+        this.webrtcOverlay?.detachPeer(this.webrtcDeviceId, this.webrtcPort);
+        this.webrtcPort = null;
+      }
+      this.connection.close();
+      return;
+    }
+    // Keep `webrtcPort` attached until `connection.on('close')` fires after `closeWhenDrained()`
+    // so Noise FIN/close frames can finish flushing over WebRTC.
     this.outbound.finish();
     this.control.finish();
     if (this.sessionStreams) for (const stream of Object.values(this.sessionStreams)) stream.finish();
@@ -400,11 +550,21 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
   let endpoint: Endpoint;
   // 中继给了 UDP 凭据时经中继的数据报走 UDP，否则（或 UDP 不通时）走中继 WebSocket，见 relayUdp.ts。
   let relayUdp: RelayUdpPath | null = null;
+  const webrtcOverlay = options.webrtcRuntime
+    ? new AgentNetWebRtcOverlay({
+        runtime: options.webrtcRuntime,
+        role: options.webrtcRole ?? 'responder',
+        onLog: options.onLog,
+      })
+    : null;
   const relaySends = new RelaySendCounters();
   const linkFor = (relayId: string): Link => {
     let link = links.get(relayId);
     if (!link) {
-      link = endpoint.createLink((datagram) => { if (!relayUdp?.send(relayId, datagram)) relay!.uplink.send(relayId, datagram); }, 1);
+      link = endpoint.createLink((datagram) => {
+        if (webrtcOverlay?.send(relayId, datagram)) return;
+        if (!relayUdp?.send(relayId, datagram)) relay!.uplink.send(relayId, datagram);
+      }, 1);
       links.set(relayId, link);
       relayIdOf.set(link.id, relayId);
     }
@@ -497,7 +657,7 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
         for (const channel of channels) {
           const stats = channel.stats();
           if (stats) yield {
-            key: channel, relay: channel.addressKind() === 'relay',
+            key: channel, relay: channel.usesSharedRelay(),
             retransmitted: stats.retransmittedSegments ?? 0, sent: stats.packetsSent ?? 0,
             acknowledgedBytes: stats.acknowledgedBytes ?? 0,
           };
@@ -510,10 +670,21 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
   const channels = new Set<CoreChannel>();
   const channelFor = (connection: Connection) => {
     const remoteId = hex(connection.remotePublicKey);
-    const channel = new CoreChannel(connection, candidates, reprobeMs, publicOnly, () => {
-      const id = relay && options.relayIdOf?.(remoteId);
-      return id ? linkFor(id).address : null;
-    }, () => (!relay || closed ? null : relayUdp?.up ? 'udp' : 'websocket'));
+    const peerDeviceId = relay ? (options.relayIdOf?.(remoteId) ?? null) : null;
+    const channel = new CoreChannel(
+      connection,
+      candidates,
+      reprobeMs,
+      publicOnly,
+      () => {
+        const id = relay && options.relayIdOf?.(remoteId);
+        return id ? linkFor(id).address : null;
+      },
+      () => (!relay || closed ? null : relayUdp?.up ? 'udp' : 'websocket'),
+      webrtcOverlay,
+      peerDeviceId,
+      peerDeviceId ? (datagram) => linkFor(peerDeviceId).deliver(datagram) : undefined,
+    );
     channels.add(channel); connection.once('close', () => channels.delete(channel)); return channel;
   };
   // Install admission listeners before any DNS/STUN wait. Relay RPC never waits for a UDP response.
@@ -701,7 +872,8 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     let unwantedRelayCount = 0;
     let collapsedThisTick = false;
     for (const channel of channels) {
-      const path = channel.path();
+      const path = channel.underlyingPath();
+    channel.syncUnderlyingDirectUdp(path);
       const prev = channelDirectState.get(channel);
       const stats = channel.stats();
       const packetsReceived = stats?.packetsReceived ?? prev?.packetsReceived ?? 0;
@@ -788,6 +960,7 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     },
     networkChanged() {
       if (closed) return;
+      webrtcOverlay?.networkChanged();
       // 显式换网（网卡/代理变更、中转意外断线重连等）：解除旧网络的自动重绑上限，优先重建 UDP 套接字以摆脱
       // macOS 透明代理废掉的旧 fd；若刚重建仍在冷却期内，仍刷新核心迁移、候选地址、中转 UDP 与直连重探。
       autoRebindsWithoutInbound = 0;
@@ -819,8 +992,9 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
       closed = true;
       if (healthTimer) clearInterval(healthTimer);
       stun?.close();
-      // 端点先关：各条连接的关闭包经直连、UDP 中转或 WebSocket 中转发出去，等它们交给系统后再关中转。
+      // 端点先关：各条连接的关闭包经直连、WebRTC、UDP 中转或 WebSocket 中转发出去，等它们交给系统后再关中转与 WebRTC。
       await endpoint.close();
+      webrtcOverlay?.close();
       await portMapper?.close().catch(() => undefined);
       relayUdp?.close();
       relay?.uplink.close();

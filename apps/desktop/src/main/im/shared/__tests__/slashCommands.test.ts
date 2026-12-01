@@ -69,6 +69,17 @@ import type { ImSessionRepo, ImSessionRow } from '../sessionRepo';
 import type { ImTurnRunner } from '../turnRunner';
 import type { ImChannelAdapter } from '../types';
 
+import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
+import { readDeviceProviderViews } from '../../../remote-agent/controller/deviceCatalog';
+
+bindImRuntimeFixture({
+  maker: mocks.getMaker,
+  listProviders: mocks.listProviders,
+  listPluginEngineViews: mocks.listPluginEngineViews as never,
+  readRemotePluginEngines: mocks.readRemotePluginEngines,
+  readRemoteProviderViews: async deviceId => readDeviceProviderViews((await import('../../../device-link')).remoteBackgroundInvoke, deviceId),
+});
+
 const defaultRow: ImSessionRow = {
   id: 'feishu-session',
   agentKind: 'claude-code',
