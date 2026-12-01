@@ -279,6 +279,8 @@ export function invokeMergedRoutePick(
 
 export interface ModelSelectorTriggerRoutingInput {
   modelGroups?: ModelGroupsPickerProps;
+  /** Explicit/optimistic model choices already take precedence in the composer. */
+  pendingSelection?: boolean;
   hasUnifiedSelect: boolean;
   providersOverride: boolean;
   sshCatalog: boolean;
@@ -338,8 +340,11 @@ export function resolveModelSelectorTriggerRouting(
         )?.parent?.name ?? null
       : null;
 
-  const activeManagedRouteName = modelGroups?.managedMeta?.routeName ?? null;
-  const activeRouteBadgeName = activeSourceRouteName ?? activeManagedRouteName;
+  // A staged route is accepted for the next send, not the current running model.
+  const pendingRoute = modelGroups?.managedMeta?.pendingSwitch === true;
+  const supersededRoute = pendingRoute && input.pendingSelection;
+  const activeManagedRouteName = pendingRoute ? null : modelGroups?.managedMeta?.routeName ?? null;
+  const activeRouteBadgeName = supersededRoute ? null : activeSourceRouteName ?? modelGroups?.managedMeta?.routeName ?? null;
 
   const activeModelGroupDevice = modelGroups?.active?.deviceId
     ? modelGroups.devices?.find((device) => device.deviceId === modelGroups.active?.deviceId)
@@ -358,9 +363,16 @@ export function resolveModelSelectorTriggerRouting(
       ).find((row) => isModelGroupSelected(modelGroups.active, row.selection)) ?? null
     : null;
 
-  // 供应商路由下的模型在草稿里保留具体模型名；进行中任务托管时也保留实际运行的模型名（图标叠路由角标）。
+  // 待用路由显示选中的路由行；落地托管后才显示实际运行模型（图标叠路由角标）。
+  // 显式/乐观模型选择仍优先于尚未清除的路由回流，目录暂缺时至少保留已接受的路由名。
   const shownModelGroupRow =
-    modelGroups?.managedMeta || (activeModelGroupRow?.parent && (modelGroups?.onAttach || modelGroups?.onPickMerged))
+    supersededRoute ? null
+    : pendingRoute ? (modelGroups?.active?.deviceId && !activeModelGroupDevice ? null : activeModelGroupRow) ?? {
+        selection: modelGroups!.managedMeta!.selection,
+        name: modelGroups!.managedMeta!.routeName,
+        hint: '',
+      }
+    : modelGroups?.managedMeta || (activeModelGroupRow?.parent && (modelGroups?.onAttach || modelGroups?.onPickMerged))
       ? null
       : activeModelGroupRow;
 

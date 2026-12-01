@@ -5343,6 +5343,7 @@ export function ModelSelector({
   // 伙伴已保存的固定来源只有显式选择路由后才交给路由托管。
   const triggerRouting = resolveModelSelectorTriggerRouting({
     modelGroups,
+    pendingSelection: agentIdentity?.state === 'pending' || !!pluginEnginePending,
     hasUnifiedSelect: !!onUnifiedSelect,
     providersOverride: !!providersOverride,
     sshCatalog: sshCodex !== undefined,
@@ -5362,7 +5363,9 @@ export function ModelSelector({
   } = triggerRouting;
   // 草稿在底栏给这个任务单独调过推理强度时，按钮写它，不写路由自己的。
   const routeTaskEffort = shownModelGroupRow ? modelGroups?.taskEffort?.value ?? null : null;
-  const shownModelGroupEffortLabel = routeTaskEffort
+  // Deferred bindings do not carry the accepted row's effort/Fast overrides.
+  // A route default is not evidence of the next message's actual effort.
+  const shownModelGroupEffortLabel = modelGroups?.managedMeta?.pendingSwitch ? undefined : routeTaskEffort
     ? t(`effortLevels.${routeTaskEffort}`, { defaultValue: routeTaskEffort })
     : shownModelGroupRow?.effortLabel;
   // 已建任务的断开态保留模型身份；菜单同时提供重新连接与改选其他来源。
@@ -5435,7 +5438,18 @@ export function ModelSelector({
       selection.effort ? modelEffortLabel(t, model, selection.effort) : null,
       selection.fastMode ? t(selection.fastMode === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.meta.fastBadge') : null].filter(Boolean).join(' · ');
   };
-  const pendingSelectionTitle = silentSwitchAgent && currentAgentKind
+  const pendingRouteTitle = shownModelGroupRow && modelGroups?.managedMeta?.pendingSwitch
+    ? [shownModelGroupRow.name, t('modelGroups.picker.routeDecides', { name: modelGroups.managedMeta.routeName })].join(' · ')
+    : null;
+  const pendingSelectionTitle = pendingRouteTitle && currentSelection
+    ? t('newChat.modelSelector.trigger.currentAndNext', {
+        current: pluginEngineSession
+          ? [pluginEngineSession.engineName, pluginEngineModelName(pluginEngineSession.engine, pluginEngineSession.modelId)
+              ?? t('newChat.modelSelector.trigger.unresolved')].join(' · ')
+          : describeSelection(currentSelection),
+        next: pendingRouteTitle,
+      })
+    : silentSwitchAgent && currentAgentKind
     ? t('newChat.modelSelector.trigger.currentAndNext', {
         current: `${agentOptionOf(currentAgentKind === 'claude-code' ? 'cc' : currentAgentKind).label} · ${displayLabel}`,
         next: `${silentSwitchAgent.label} · ${displayLabel}`,
@@ -5479,7 +5493,7 @@ export function ModelSelector({
         effort: resolvePluginEngineEffort(pluginEnginePending.engine, pluginEnginePending.modelId, pluginEnginePending.effort),
         pending: true,
       }
-    : pluginEngineSession
+    : pluginEngineSession && !pendingRouteTitle
     ? {
         name: pluginEngineSession.engineName,
         engine: pluginEngineSession.engine,
@@ -5530,7 +5544,7 @@ export function ModelSelector({
     : activePluginModel
     ? `${activePluginModel.name} · ${activePluginModel.pluginName}`
     : shownModelGroupRow
-      ? [shownModelGroupRow.name, shownModelGroupRow.hint].filter(Boolean).join(' · ')
+      ? pendingSelectionTitle ?? [shownModelGroupRow.name, shownModelGroupRow.hint].filter(Boolean).join(' · ')
       : triggerTitleBase;
   // 多实例同屏(IM 目录偏好)时前置「字段名 · 行别名」,读屏才能区分行与行。
   const accessibleLabel = triggerEngine

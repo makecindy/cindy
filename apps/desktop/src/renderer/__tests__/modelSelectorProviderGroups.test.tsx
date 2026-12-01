@@ -422,6 +422,55 @@ describe('model selector display identity during switches', () => {
     expect(trigger().title).not.toContain(props.modelId);
   });
 
+  // #14535, unit: the real trigger must consume the host's deferred route binding.
+  // Existing intent tests never supply pendingSwitch without a runtime profile.
+  // Minimal input: current GPT-6 plus a staged route for a different model.
+  it('shows the accepted route before sending, then restores current or settled model identity', () => {
+    providersRef.providers = [{ ...provider, models: { codex: [...provider.models.codex,
+      { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', efforts: ['high'] }] } }];
+    const selection = { type: 'route' as const, id: 'next-model' };
+    const modelGroups = {
+      config: { routes: [{ id: selection.id, name: 'GPT-6.1 Terra', strategy: 'order' as const, effort: 'low' as const,
+        parent: { id: 'openai-route', name: 'OpenAI' },
+        candidates: [{ agentKind: 'codex' as const, providerId: 'openai', model: 'gpt-6.1-terra' }] }] },
+      active: selection,
+      managedMeta: { selection, routeName: 'OpenAI', isSourceRoute: true, autoSwitch: true, pendingSwitch: true },
+      onSelect: vi.fn(), onPickMerged: vi.fn(),
+    };
+    const currentSelection = { agentKind: 'codex' as const, model: props.modelId, providerId: 'openai', effort: 'high' as const, fastMode: false };
+    const view = render(<ModelSelector purpose="chat" remoteAgent={undefined} {...props}
+      currentSelection={currentSelection} modelGroups={modelGroups} />);
+    expect(trigger().textContent).toContain('GPT-6.1 Terra');
+    expect(trigger().querySelector('[data-model-group-trigger-effort]')).toBeNull();
+    expect(trigger().textContent).not.toContain('GPT-6 ·');
+    for (const attribute of ['title', 'aria-label']) {
+      expect(trigger().getAttribute(attribute)).toContain('Codex · GPT-6 · OpenAI');
+      expect(trigger().getAttribute(attribute)).toContain('→ GPT-6.1 Terra');
+      expect(trigger().getAttribute(attribute)).not.toContain('managedBy');
+    }
+    view.rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...props}
+      currentSelection={currentSelection} modelGroups={modelGroups}
+      pluginEngineSession={{ providerId: 'acp-plugin:test:engine', engine: null, engineName: 'Test Plugin Engine',
+        modelId: 'plugin-model', onSelectModel: vi.fn() }} />);
+    expect(trigger().textContent).toContain('GPT-6.1 Terra');
+    expect(trigger().title).toContain('Test Plugin Engine');
+    expect(trigger().title).not.toContain('Codex');
+    view.rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...props}
+      currentSelection={currentSelection} modelGroups={modelGroups}
+      agentIdentity={{ vendorKey: 'codex', state: 'pending' }} />);
+    expect(trigger().textContent).toContain('GPT-6');
+    expect(trigger().textContent).not.toContain('Terra');
+    view.rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...props} />);
+    expect(trigger().textContent).toContain('GPT-6');
+    expect(trigger().textContent).not.toContain('Terra');
+    view.rerender(<ModelSelector purpose="chat" remoteAgent={undefined} {...props}
+      modelId="gpt-6.1-terra"
+      modelGroups={{ ...modelGroups, managedMeta: { ...modelGroups.managedMeta, pendingSwitch: false } }} />);
+    expect(trigger().textContent).toContain('GPT-6.1 Terra');
+    expect(trigger().title).not.toContain('→');
+    expect(trigger().title).toContain('managedBy');
+  });
+
   it.each([false, true])('keeps the long-context product when choosing an implicit source (session=%s)', (actualRoute) => {
     providersRef.providers = [
       { ...provider, models: { codex: [{ id: 'glm-5.2', name: 'Standard GLM' }] } },
