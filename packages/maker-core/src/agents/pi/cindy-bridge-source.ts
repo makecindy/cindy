@@ -68,13 +68,71 @@ export const CINDY_PI_TEXT_ONLY_CLOSED_PREFIX = 'cindy:text-only-unavailable:';
 export const CINDY_PI_REQUEST_DIAGNOSTICS_PREFIX = 'cindy:provider-request:';
 export const CINDY_PI_RESPONSES_COMPLETION_PREFIX = 'cindy:responses-completed:';
 
+/**
+ * Bounded, content-free summary of the image blocks a request is about to carry.
+ * A gateway may bill an image block as pixel tokens or flatten it into base64 text
+ * (~1.4 base64 chars per token), so the encoded size is the only client-side signal
+ * that separates those two cases after the fact. Counts only: no payload bytes.
+ */
+export function projectPiImagePayload(value: unknown): { imageCount: number; imageBase64Chars: number } {
+  const found: { imageCount: number; imageBase64Chars: number } = { imageCount: 0, imageBase64Chars: 0 };
+  const base64Length = (dataUrl: unknown): number => {
+    if (typeof dataUrl !== 'string') return 0;
+    const comma = dataUrl.startsWith('data:') ? dataUrl.indexOf(',') : -1;
+    return comma >= 0 ? dataUrl.length - comma - 1 : dataUrl.length;
+  };
+  const visit = (node: unknown, depth: number): void => {
+    if (depth > 8 || node === null || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item, depth + 1);
+      return;
+    }
+    const block = node as Record<string, unknown>;
+    const type = block.type;
+    if (type === 'image' || type === 'input_image') {
+      // Anthropic: { type: 'image', source: { type: 'base64', data } }
+      const source = block.source && typeof block.source === 'object' ? block.source as Record<string, unknown> : undefined;
+      found.imageCount += 1;
+      found.imageBase64Chars += typeof source?.data === 'string'
+        ? source.data.length
+        : base64Length(block.image_url ?? block.data ?? block.url);
+      return;
+    }
+    if (type === 'image_url') {
+      // openai-completions: { type: 'image_url', image_url: { url: 'data:image/png;base64,...' } }
+      const nested = block.image_url;
+      found.imageCount += 1;
+      found.imageBase64Chars += typeof nested === 'string'
+        ? base64Length(nested)
+        : base64Length((nested as Record<string, unknown> | undefined)?.url);
+      return;
+    }
+    for (const child of Object.values(block)) visit(child, depth + 1);
+  };
+  visit(value, 0);
+  return found;
+}
+
+/** The output ceiling the request actually carries, whichever wire field this API uses. */
+export function piRequestOutputCeiling(value: unknown): number | null {
+  const row = value && typeof value === 'object' ? value as Record<string, unknown> : {};
+  for (const field of ['max_tokens', 'max_completion_tokens', 'max_output_tokens']) {
+    const candidate = row[field];
+    if (typeof candidate === 'number' && Number.isSafeInteger(candidate) && candidate > 0) return candidate;
+  }
+  const generation = row.generation_config && typeof row.generation_config === 'object'
+    ? row.generation_config as Record<string, unknown> : undefined;
+  const gemini = generation?.max_output_tokens;
+  return typeof gemini === 'number' && Number.isSafeInteger(gemini) && gemini > 0 ? gemini : null;
+}
+
 /** Shared with the generated bridge: only bounded counts and known effort names may enter logs. */
 export function projectPiRequestDiagnostics(value: unknown): Record<string, number | string | null> {
   const row = value && typeof value === 'object' ? value as Record<string, unknown> : {};
   const result: Record<string, number | string | null> = {};
-  for (const key of ['toolCount', 'messageCount']) {
+  for (const key of ['toolCount', 'messageCount', 'imageCount', 'imageBase64Chars', 'outputCeiling']) {
     const count = row[key];
-    if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 && count <= 1_000_000) result[key] = count;
+    if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 && count <= 1_000_000_000) result[key] = count;
   }
   if (typeof row.preparationMs === 'number' && Number.isFinite(row.preparationMs)
       && row.preparationMs >= 0 && row.preparationMs <= 60_000) result.preparationMs = Math.round(row.preparationMs);
@@ -192,6 +250,8 @@ const MAX_PI_PACKAGE_SOURCE_LENGTH = 2_048;
 const projectPiPackageCommandDiagnostic = ${projectPiPackageCommandDiagnostic.toString()};
 const projectPiManagedCommandFailure = ${projectPiManagedCommandFailure.toString()};
 const projectPiRequestDiagnostics = ${projectPiRequestDiagnostics.toString()};
+const projectPiImagePayload = ${projectPiImagePayload.toString()};
+const piRequestOutputCeiling = ${piRequestOutputCeiling.toString()};
 
 // Pi 的模型鉴权、localhost proxy 与 MCP bearer 需要留在父进程 env 供 runtime
 // 按请求解析，但绝不能继承进 LLM 可调用的 bash 子进程。名单由 host 按本次会话
@@ -4968,6 +5028,8 @@ export default async function cindyBridge(piApi: any) {
             toolCount: Array.isArray(next?.tools) ? next.tools.length : undefined,
             messageCount: Array.isArray(messages) ? messages.length : undefined,
             wireEffort: next?.reasoning_effort ?? next?.reasoning?.effort ?? next?.output_config?.effort,
+            ...projectPiImagePayload(messages),
+            outputCeiling: piRequestOutputCeiling(next) ?? undefined,
           }),
         ), 'info');
       } catch { /* Diagnostics must never block a model request. */ }
