@@ -2522,7 +2522,7 @@
       "macRestartNote": "Starte unter macOS die App neu, damit die Änderungen wirksam werden.",
       "awayGuard": {
         "label": "Sichtschutz statt Sperren verwenden",
-        "hint": "Wenn die KI den Bildschirm braucht, schaltet dieser Computer den Bildschirm nicht aus und sperrt sich nicht. Ein Sichtschutz verdeckt ihn, und die KI arbeitet dahinter weiter. Ein Tastendruck oder Klick sperrt ihn sofort; entsperre ihn mit Touch ID oder deinem Passwort. Ohne laufende Aufgaben geht der Bildschirm wie gewohnt aus und sperrt sich. Auch nach dem Ende einer Fernsteuerung schützt der Sichtschutz diesen Computer.",
+        "hint": "Solange diese Option aktiv ist, schaltet dieser Computer den Bildschirm nicht automatisch aus und sperrt sich nicht. Ein Sichtschutz verdeckt ihn in deiner Abwesenheit, damit die KI jederzeit dahinter arbeiten kann. Ein Tastendruck oder Klick sperrt ihn sofort; entsperre ihn mit Touch ID oder deinem Passwort. Auch nach dem Ende einer Fernsteuerung schützt der Sichtschutz diesen Computer.",
         "permission": "Erlaube Cindy unter Systemeinstellungen > Datenschutz & Sicherheit > Bedienungshilfen, damit der Bildschirm sofort gesperrt wird, wenn jemand diesen Mac berührt. Bis dahin geht der Bildschirm wie gewohnt in den Ruhezustand und wird gesperrt.",
         "preview": "Jetzt ausprobieren",
         "previewStarting": "Der Sichtschutz wird vorbereitet. Lass Maus und Tastatur los. Sobald der Bildschirm verdeckt ist, drücke zum Testen der Sperre eine Taste.",
@@ -2533,11 +2533,11 @@
           "120": "2 Min.",
           "300": "5 Min.",
           "label": "Sichtschutz anzeigen nach",
-          "hint": "So lange darf niemand Tastatur oder Maus berühren, während die KI arbeitet. Standard ist die Zeit, nach der das System den Bildschirm ausschaltet.",
+          "hint": "So lange darf niemand Tastatur oder Maus berühren, bevor der Sichtschutz erscheint. Standard ist die Zeit, nach der das System den Bildschirm ausschaltet.",
           "system": "System"
         },
-        "hintWindows": "Wenn die KI den Bildschirm braucht, schaltet dieser Computer den Bildschirm nicht aus und sperrt sich nicht. Ein Sichtschutz verdeckt ihn, und die KI arbeitet dahinter weiter. Ein Tastendruck oder Klick sperrt ihn sofort; entsperre ihn mit Windows Hello oder deinem Passwort. Ohne laufende Aufgaben geht der Bildschirm wie gewohnt aus und sperrt sich. Auch nach dem Ende einer Fernsteuerung schützt der Sichtschutz diesen Computer.",
-        "hintLinux": "Wenn die KI den Bildschirm braucht, schaltet dieser Computer den Bildschirm nicht aus und sperrt sich nicht. Ein Sichtschutz verdeckt ihn, und die KI arbeitet dahinter weiter. Ein Tastendruck oder Klick sperrt ihn sofort; entsperre ihn mit deinem Passwort. Ohne laufende Aufgaben geht der Bildschirm wie gewohnt aus und sperrt sich. Auch nach dem Ende einer Fernsteuerung schützt der Sichtschutz diesen Computer.",
+        "hintWindows": "Solange diese Option aktiv ist, schaltet dieser Computer den Bildschirm nicht automatisch aus und sperrt sich nicht. Ein Sichtschutz verdeckt ihn in deiner Abwesenheit, damit die KI jederzeit dahinter arbeiten kann. Ein Tastendruck oder Klick sperrt ihn sofort; entsperre ihn mit Windows Hello oder deinem Passwort. Auch nach dem Ende einer Fernsteuerung schützt der Sichtschutz diesen Computer.",
+        "hintLinux": "Solange diese Option aktiv ist, schaltet dieser Computer den Bildschirm nicht automatisch aus und sperrt sich nicht. Ein Sichtschutz verdeckt ihn in deiner Abwesenheit, damit die KI jederzeit dahinter arbeiten kann. Ein Tastendruck oder Klick sperrt ihn sofort; entsperre ihn mit deinem Passwort. Auch nach dem Ende einer Fernsteuerung schützt der Sichtschutz diesen Computer.",
         "permissionMissing": "Der Sichtschutz ist aus. Cindy benötigt die Berechtigung, den Mac bei einem Klick oder Tastendruck zu sperren.",
         "checkFailed": "Cindy konnte die Berechtigung für den Sichtschutz auf diesem Computer nicht prüfen.",
         "saveFailed": "Die Einstellung für den Sichtschutz konnte nicht gespeichert werden."
@@ -7749,7 +7749,8 @@
           "wechat": "Persönliches WeChat per QR-Code verbinden",
           "personal": "Mit einem eigenen Bot"
         },
-        "companionDedicated": "Buddy-eigen: {{names}}"
+        "companionDedicated": "Buddy-eigen: {{names}}",
+        "companionBot": "Bot eines Freundes"
       },
       "apps": {
         "telegram": "Telegram",
@@ -7770,9 +7771,14 @@
         "personalSetupHint": {
           "telegram": "Erstelle einen Bot mit BotFather und gib dann das Token und deine Nutzer-ID ein.",
           "discord": "Erstelle einen Bot im Discord Developer Portal und gib dann das Token ein.",
-          "feishu": "Erstelle eine App auf der Feishu- oder Lark-Plattform und gib dann App ID und App Secret ein."
+          "feishu": "Erstelle eine App auf der Feishu- oder Lark-Plattform und gib dann App ID und App Secret ein.",
+          "wechat": "Scanne einen QR-Code, um dein persönliches WeChat zu verbinden.",
+          "wecom": "Erstelle in der WeCom-Verwaltung einen Smart-Bot und gib Bot-ID und Secret ein.",
+          "dingtalk": "Erstelle auf der DingTalk Open Platform eine Bot-App und gib Client-ID und Client-Secret ein."
         },
-        "officialHint": "Keine eigene App nötig — verbindet sich direkt mit deinem Cindy-Konto."
+        "officialHint": "Keine eigene App nötig — verbindet sich direkt mit deinem Cindy-Konto.",
+        "added": "Hinzugefügt",
+        "personalOnlyOne": "Vorerst kannst du pro App nur einen eigenen Bot verbinden. Weitere fügst du einem Freund unter Messaging-Plattformen hinzu."
       },
       "rows": {
         "model": "Modell",
@@ -7805,7 +7811,14 @@
         "projectModel": "Modell und Berechtigungen",
         "projectModelHint": "Verwaltet unter Projekte und Modelle",
         "projectModelFollow": "Folgt „{{name}}“",
-        "groupReplyHint": "Festlegen, ob der Bot in Gruppen nur bei Erwähnung oder auf alle Nachrichten antwortet"
+        "groupReplyHint": "Festlegen, ob der Bot in Gruppen nur bei Erwähnung oder auf alle Nachrichten antwortet",
+        "permission": "Berechtigungen",
+        "projectDefaultModel": "Projektstandard",
+        "followProjectField": "{{field}} · Wie im Projekt",
+        "defaultsProjectHint": "Neue Aufgaben landen in „{{name}}“ und nutzen Modell und Berechtigungen aus „Projekte und Modelle“. Für einzelne Gruppen oder DMs kannst du das unten ändern.",
+        "defaultsDialogueHint": "Neue Aufgaben landen im eigenen Gesprächsordner des Bots und nutzen Modell und Berechtigungen von hier. Für einzelne Gruppen oder DMs kannst du das unten ändern.",
+        "groupPermission": "Berechtigungen für Gruppenaufgaben",
+        "groupPermissionHint": "Gilt, wenn jemand den Bot in einer Gruppe erwähnt oder /new sendet"
       },
       "chats": {
         "title": "Gruppenchats",
@@ -7895,12 +7908,33 @@
         },
         "statusCustom": "Eigene Einstellungen",
         "shownHint": "{{shown}} von {{total}} angezeigt. Gib einen Namen ein, um zu filtern.",
-        "fieldsNote": "Änderungen an Projekt, Modell und Berechtigungen gelten ab der nächsten neuen Aufgabe in dieser Gruppe; laufende Aufgaben werden nicht verschoben."
+        "fieldsNote": "Änderungen an Projekt, Modell und Berechtigungen gelten ab der nächsten neuen Aufgabe in dieser Gruppe; laufende Aufgaben werden nicht verschoben.",
+        "dm": {
+          "name": "Direktnachrichten",
+          "kind": "Alle DMs"
+        }
       },
       "companionBots": {
         "title": "Buddy-spezifische Bots",
         "description": "Einzeln in den Buddy-Einstellungen eingerichtet. Bestehende Bots laufen nach Upgrades weiter.",
         "manage": "Verwalten"
+      },
+      "sections": {
+        "defaults": "Standards für neue Aufgaben",
+        "defaultsHint": "Gilt, wenn eine Nachricht eine neue Aufgabe startet.",
+        "chats": "Gruppen und DMs",
+        "chatsHint": "Öffne eine Zeile, um Projekt, Modell und Berechtigungen eigens festzulegen. Alles andere folgt den Standards oben.",
+        "more": "Weitere Einstellungen",
+        "connection": "Verbindung"
+      },
+      "bots": {
+        "title": "Bots",
+        "description": "Öffne einen Bot, um festzulegen, was bei einer neuen Nachricht passiert.",
+        "add": "Bot hinzufügen",
+        "emptyTitle": "Noch keine Bots",
+        "emptyDescription": "Verbinde jetzt einen. Weitere kannst du später hinzufügen.",
+        "addTitle": "Bot hinzufügen",
+        "officialBadge": "Offiziell"
       }
     },
     "shortcuts": {
@@ -12478,7 +12512,6 @@
       "unavailableTitle": "Dieser Gruppenchat ist nicht mehr verfügbar",
       "unavailableDescription": "Er wurde möglicherweise gelöscht. Geh zurück zu den Freunden, um einen anderen Gruppenchat oder einen Freund zu öffnen.",
       "sidebar": {
-        "threadReply": "Antwort im Thread",
         "title": "Gruppenchats",
         "empty": "Noch keine Nachrichten",
         "preview": "{{name}}: {{text}}",
@@ -12928,6 +12961,8 @@
         "inviteLink": "Einladungslink",
         "pasteLink": "Einladungslink einfügen…",
         "invitedBy": "Eingeladen von {{name}}",
+        "publicGroup": "Öffentliche Gruppe: Jeder mit diesem Link kann beitreten",
+        "publicAddressHint": "Das ist der öffentliche Link der Gruppe. Alle Mitglieder teilen denselben.",
         "copyLink": "Einladungslink kopieren",
         "copied": "Einladungslink kopiert",
         "createLink": "Einladungslink erstellen",
@@ -16277,7 +16312,23 @@
         "choice": "Wähle eine der aufgeführten Optionen.",
         "tooShort": "Gib mindestens {{count}} Zeichen ein.",
         "tooLong": "Gib höchstens {{count}} Zeichen ein."
-      }
+      },
+      "pendingOverviewTitle": "Offene Fragen ({{count}})",
+      "questionStepsAria": "Fragenliste",
+      "answeredByCollaborator": "Von einem anderen Mitglied beantwortet",
+      "answeredByCollaboratorNamed": "Beantwortet von {{name}}",
+      "partiallyAnswered": "Teilweise beantwortet ({{answered}}/{{total}})",
+      "answerAsFollowUp": "Nachträglich beantworten",
+      "cancelFollowUp": "Abbrechen",
+      "sendFollowUp": "Antwort senden",
+      "followUpDisclaimer": "Diese Frage ist abgelaufen. Deine Antwort wird zusammen mit der ursprünglichen Frage als neue Nachricht gesendet, damit der Agent prüfen kann, ob sie noch gilt.",
+      "answeredByOwner": "Vom Eigentümer beantwortet",
+      "closeAll": "Alle schließen",
+      "jumpToSourceImages": "Zugehörige Bilder anzeigen",
+      "jumpToSourceContext": "Zur ursprünglichen Frage springen",
+      "followedUpBelow": "Unten nachträglich beantwortet",
+      "followUpSending": "Antwort wird gesendet…",
+      "addFollowUp": "Weiter ergänzen"
     },
     "planReviewBubble": {
       "title": "Planprüfung",
@@ -21269,8 +21320,8 @@
       "piStartupCloudFile": "Eine nur in der Cloud verfügbare Anweisungsdatei verzögert möglicherweise den Start von Pi: {{path}}. Lade diese Datei im Finder herunter, warte, bis sie lokal verfügbar ist, und versuche es erneut. Die Zeitüberschreitung kann eine andere Ursache haben.",
       "remoteEngineMissing": "Auf dem entfernten Computer ist keine Engine verfügbar. Installiere dort eine Engine, starte Cindy neu und versuche es erneut.",
       "remoteEngineMissingOnDevice": "Auf {{deviceName}} ist keine Engine verfügbar. Installiere dort eine Engine, starte {{appName}} neu und versuche es erneut.",
-      "remotePiSelectionInvalid": "Die ausgewählte Pi-Version ist auf dem entfernten Computer nicht verfügbar. Stelle auf diesem Computer eine funktionierende Pi-Version wieder her. In der Desktop-App findest du die Option unter Einstellungen → Info → Pi-Version verwalten. Starte {{appName}} neu und versuche es erneut.",
-      "remotePiSelectionInvalidOnDevice": "Die ausgewählte Pi-Version ist auf {{deviceName}} nicht verfügbar. Stelle auf diesem Computer eine funktionierende Pi-Version wieder her. In der Desktop-App findest du die Option unter Einstellungen → Info → Pi-Version verwalten. Starte {{appName}} neu und versuche es erneut.",
+      "remotePiSelectionInvalid": "Die ausgewählte Pi-Version ist auf dem entfernten Computer nicht verfügbar. Stelle auf diesem Computer eine funktionierende Pi-Version wieder her. In der Desktop-App findest du die Option unter Einstellungen → Info → Pi-Version verwalten. Starte {{appName}} neu und versuche es erneut. Öffnen Sie bei einem Cloud-Computer dessen Karte zur Pi-Versionsverwaltung.",
+      "remotePiSelectionInvalidOnDevice": "Die ausgewählte Pi-Version ist auf {{deviceName}} nicht verfügbar. Stelle auf diesem Computer eine funktionierende Pi-Version wieder her. In der Desktop-App findest du die Option unter Einstellungen → Info → Pi-Version verwalten. Starte {{appName}} neu und versuche es erneut. Öffnen Sie bei einem Cloud-Computer dessen Karte zur Pi-Versionsverwaltung.",
       "remoteCapabilityUnavailable": "Der aktuelle Server oder Computer unterstützt diese Aktion noch nicht.",
       "scheduleRemoteAgentLocationUnsupported": "Dieses Gerät kann den Agenten einer geplanten Aufgabe noch nicht auf einem anderen Gerät ausführen.",
       "scheduleDesktopNotificationUnsupported": "Dieses Gerät unterstützt noch keine Desktop-Benachrichtigungen",

@@ -34,7 +34,10 @@
   "list": {
     "noMessages": "Noch keine Nachrichten",
     "empty": "Noch keine Gruppenchats. Tippe auf +, um einige Freunde zusammenzubringen.",
-    "running": "Ein Freund arbeitet"
+    "running": "Ein Freund arbeitet",
+    "preview": "{{name}}: {{text}}",
+    "previewYou": "Du: {{text}}",
+    "task": "[Aufgabe] {{text}}"
   },
   "create": {
     "cloudBuddyReplyLimit": "Freunde, die auf einem Cloud-Computer laufen, können der Gruppe beitreten. Im Gruppenchat können sie noch nicht antworten.",
@@ -260,7 +263,16 @@
       "failed": "Fehlgeschlagen",
       "cancelled": "Abgebrochen",
       "timed-out": "Zeitüberschreitung"
-    }
+    },
+    "live": {
+      "running": "Läuft",
+      "waiting": "Wartet auf Antwort",
+      "idle": "Inaktiv",
+      "failed": "Fehlgeschlagen"
+    },
+    "askedBy": "Angefragt von {{requester}}",
+    "untitled": "Unbenannte Aufgabe",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "Diese Dateien sind auf deinem Computer. Öffne sie dort.",
@@ -658,6 +670,7 @@
     "resetAvatar": "Standardfoto verwenden",
     "avatarFailed": "Dein Profilbild in dieser Gruppe konnte nicht geändert werden. Versuche es erneut.",
     "inviteLinkNote": "Sende den Link an einen Freund. Nach der Bestätigung tritt er der Gruppe bei.",
+    "publicAddressHint": "Das ist der öffentliche Link der Gruppe. Alle Mitglieder teilen denselben.",
     "copy": "Kopieren",
     "close": "Schließen",
     "copied": "Einladungslink kopiert",
@@ -673,6 +686,7 @@
     "inviteLink": "Einladungslink",
     "pasteLink": "Einladungslink einfügen",
     "invitedBy": "Eingeladen von {{name}}",
+    "publicGroup": "Öffentliche Gruppe: Jeder mit diesem Link kann beitreten",
     "accept": "Annehmen und beitreten",
     "previewInvite": "Weiter",
     "loadingInvite": "Einladung wird geladen…",

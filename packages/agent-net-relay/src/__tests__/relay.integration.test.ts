@@ -542,7 +542,7 @@ describe('independent V2 relay', () => {
     const closed = once(uplink, 'close');
     const revoked = kind === 'shared-task' ? await call('/shared-tasks/' + resourceId + '/members/' + memberId + '/remove', 'POST', {}, true)
       : await call('/provider-shares/members/' + memberId + '/pause', 'POST', {}, true);
-    expect(revoked.status).toBe(200); expect(await closed).toEqual([4410]);
+    expect(revoked.status).toBe(200); expect(await closed).toEqual([4410, expect.any(String), undefined]);
     await expect(guest.directory()).rejects.toMatchObject({ code: 'GRANT_INVALID' });
     expect((await f.client.directory()).some(view => view.certificate.deviceId === 'owner')).toBe(true);
     await f.restart();
@@ -901,7 +901,7 @@ describe('independent V2 relay', () => {
     const uplink = await revived.connect(); f.uplinks.push(uplink);
     const closed = once(uplink, 'close');
     await f.client.request('DELETE', '/tenants/' + encodeURIComponent(networkId));
-    expect(await closed).toEqual([4410]);
+    expect(await closed).toEqual([4410, expect.any(String), undefined]);
     expect(JSON.parse(await readFile(file, 'utf8')).privateSharing).toMatchObject({
       tasks: [{ sharedTaskId: retainedTask }], bindings: [{ networkId: f.certificate.networkId }],
     });
@@ -1218,7 +1218,7 @@ describe('independent V2 relay', () => {
     const mediaId = await f.client.uploadMedia(registered.guestRelayId, ciphertext);
     expect(Buffer.from(decryptMedia(guest.transportPrivateKey, await guestClient.downloadMedia(mediaId))).toString()).toBe('private shared attachment');
     const closed = once(g, 'close');
-    await f.client.request('DELETE', '/grants/' + delegation.id); expect(await closed).toEqual([4410]);
+    await f.client.request('DELETE', '/grants/' + delegation.id); expect(await closed).toEqual([4410, expect.any(String), undefined]);
     await expect(guestClient.directory()).rejects.toMatchObject({ code: 'GRANT_INVALID' });
     await expect(guestClient.downloadMedia(mediaId)).rejects.toMatchObject({ code: 'GRANT_INVALID' });
   });
@@ -1281,7 +1281,7 @@ describe('independent V2 relay', () => {
     await f.client.request('POST', '/notify', { to: 'member', ciphertext: 'encrypted-notification' });
     expect(delivered).toEqual([expect.objectContaining({ to: 'member', registration: expect.objectContaining({ token: 'test-token' }), ciphertext: 'encrypted-notification' })]);
     const uplink = await member.connect(); f.uplinks.push(uplink);
-    const closed = once(uplink, 'close'); await f.client.request('DELETE', '/devices/member'); expect(await closed).toEqual([4410]);
+    const closed = once(uplink, 'close'); await f.client.request('DELETE', '/devices/member'); expect(await closed).toEqual([4410, expect.any(String), undefined]);
     await expect(member.directory()).rejects.toMatchObject({ code: 'DEVICE_REVOKED' });
     await f.restart(); await expect(new AgentNetClient(f.relay.url, m.identity, m.certificate, f.rootPublicKey).directory()).rejects.toMatchObject({ code: 'DEVICE_REVOKED' });
   });
@@ -1296,7 +1296,7 @@ describe('independent V2 relay', () => {
     const delegation = createDelegation(f.owner, f.certificate, { kind: 'shared-task', resourceId: 'task', guest });
     await f.client.request('POST', '/grants', { delegation });
     const g = await new AgentNetClient(f.relay.url, guest, f.certificate, f.rootPublicKey, delegation).connect(); f.uplinks.push(g);
-    const guestClosed = once(g, 'close'); g.send('member', Buffer.from([1])); expect(await guestClosed).toEqual([1008]);
+    const guestClosed = once(g, 'close'); g.send('member', Buffer.from([1])); expect(await guestClosed).toEqual([1008, expect.any(String), undefined]);
     // 2026-11-14: relayed datagrams can also arrive on the UDP port; the same scope applies there.
     const member = await m.client.connect(); f.uplinks.push(member);
     const g2 = await new AgentNetClient(f.relay.url, guest, f.certificate, f.rootPublicKey, delegation).connect(); f.uplinks.push(g2);
@@ -1307,7 +1307,7 @@ describe('independent V2 relay', () => {
     await acked;
     const udpClosed = once(g2, 'close');
     socket.send(encodeUdpUp(g2.udp!, 1n, udpRelayPeerHash('member'), Buffer.from([1])), f.relay.udpAddress!.port, '127.0.0.1');
-    expect(await udpClosed).toEqual([1008]);
+    expect(await udpClosed).toEqual([1008, expect.any(String), undefined]);
   });
 
   it('serves STUN from its own UDP listener without an official traversal server', async () => {
@@ -1360,6 +1360,6 @@ describe('independent V2 relay', () => {
     (bUp as unknown as { ws: { send(data: string): void } }).ws.send(
       JSON.stringify({ type: 'presence', remoteControlEnabled: true, capabilities: [], remoteDesktopEnabled: 'yes' }),
     );
-    expect(await badClosed).toEqual([1008]);
+    expect(await badClosed).toEqual([1008, expect.any(String), undefined]);
   });
 });
