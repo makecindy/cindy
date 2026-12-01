@@ -1872,6 +1872,11 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       turnAttemptToken: 'phone-attempt', data: { toolUseId: 'phone-reply-probe', toolName: 'probe', input: {} } },
     { inputClientId: 'phone-send' });
     await waitFor(() => frames.some(frame => JSON.stringify(frame).includes('phone-reply-probe')));
+    // Everything outside the four wired entries answers with a code, never an
+    // empty success: a phone must not mistake "not supported" for "no data".
+    const unsupported = await phone.invoke('host', { channel: 'maker:goal:get-status', args: [] });
+    assert.equal(unsupported.ok, false, JSON.stringify(unsupported));
+    assert.equal(unsupported.error.code, 'CHANNEL_NOT_ALLOWED');
   });
   /*
    * Test value (engineering-conventions §3.2)
