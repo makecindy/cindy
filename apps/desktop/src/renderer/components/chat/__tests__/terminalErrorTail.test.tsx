@@ -3,7 +3,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type * as ReactI18next from 'react-i18next';
-import { findErrorTailMessage } from '@/lib/errorTailMessage';
+import { findDismissedErrorTailMessage, findErrorTailMessage } from '@/lib/errorTailMessage';
 import { makerChatStore, remoteErrorMessageForBanner, type ChatMessage } from '@/lib/makerChatStore';
 import type { Message } from '@/lib/ccAgent.types';
 import { ErrorTailErrorBanner } from '../InterruptedTurnBanner';
@@ -30,7 +30,7 @@ function restoredRows(): ChatMessage[] {
   } as Message);
   return makerChatStore.__mapServerMessagesForTest([
     row('request', 'user', 'Check the project', 1000),
-    row('timeout', 'error', { message: raw, reason: 'codex_reconnect_stalled' }, 2000),
+    row('timeout', 'error', { message: raw, reason: 'codex_reconnect_stalled', reconnectHandoff: 'disabled' }, 2000),
     row('location', 'agent_switch', { fromAgentKind: 'codex', toAgentKind: 'codex', nativeHistory: 'restored' }, 3000),
   ]);
 }
@@ -46,9 +46,9 @@ describe('terminal error tail across noninteractive boundaries', () => {
     const retry = vi.fn();
     const dismiss = vi.fn();
     render(<ErrorTailErrorBanner errorText={remoteErrorMessageForBanner(error!.content)}
-      errorReason={error!.errorReason} agentKind="codex" onContinue={retry} onDismiss={dismiss} />);
-    expect(screen.getByText('logic.errors.upstreamResponseIdleTimeout')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.retry' }));
+      errorReason={error!.errorReason} reconnectHandoff={error!.reconnectHandoff} agentKind="codex" onContinue={retry} onDismiss={dismiss} />);
+    expect(screen.getByText('logic.errors.codexReconnectStalled logic.errors.reconnectAutoResumeDisabled')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.silentStopContinueTitle' }));
     expect(retry).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.cancelTitle' }));
     expect(dismiss).toHaveBeenCalledOnce();
@@ -78,5 +78,10 @@ describe('terminal error tail across noninteractive boundaries', () => {
     const dismissed = messages.map(message => message.role === 'error' ? { ...message, errorDismissed: true } : message);
     expect(findErrorTailMessage([earlier, ...dismissed])).toBeNull();
     expect(findErrorTailMessage([earlier, ...messages], 'timeout')).toBeNull();
+    // The closed failure still ends the task, so its history card keeps a retry entry.
+    expect(findDismissedErrorTailMessage([earlier, ...dismissed])?.clientId).toBe('timeout');
+    expect(findDismissedErrorTailMessage([earlier, ...messages], 'timeout')?.clientId).toBe('timeout');
+    expect(findDismissedErrorTailMessage(messages)).toBeNull();
+    expect(findDismissedErrorTailMessage([...dismissed, { clientId: 'next', role: 'user', content: 'New task' }])).toBeNull();
   });
 });

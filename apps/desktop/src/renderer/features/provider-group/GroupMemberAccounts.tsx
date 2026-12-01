@@ -25,6 +25,7 @@ import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 
 import {
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
+  isPluginEngineProviderIdShape,
   isSubscriptionPoolProviderIdShape,
   isSubscriptionProvider,
   isUnusedDefaultAccount,
@@ -54,12 +55,14 @@ export function useGroupMemberAccounts(
   providerId: string | null,
   deviceId: string | null,
   enabled: boolean,
-  options?: { poolKind?: SubscriptionProvider },
+  options?: { poolKind?: SubscriptionProvider; pluginEngine?: boolean },
 ): { accounts: GroupMemberAccount[] | null; loading: boolean } {
   const pool = enabled && providerId && (
-    options?.poolKind
-      ? isSubscriptionPoolProviderIdShape(providerId)
-      : isSubscriptionProvider(providerId)
+    options?.pluginEngine
+      ? isPluginEngineProviderIdShape(providerId)
+      : options?.poolKind
+        ? isSubscriptionPoolProviderIdShape(providerId)
+        : isSubscriptionProvider(providerId)
   ) ? providerId : null;
   const changeProviderId = options?.poolKind ?? pool;
   const observed = useLiveQuotaForeground(pool !== null) && pool !== null ? pool : null;

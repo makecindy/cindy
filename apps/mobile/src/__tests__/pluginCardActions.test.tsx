@@ -29,7 +29,7 @@ vi.mock('@/components/FileTypeIcon', () => ({ FileTypeIcon: () => null }));
 vi.mock('lucide-react-native', async () => {
   const { createElement: el } = await import('react');
   const icon = (name: string) => () => el('i', { 'data-icon': name });
-  return Object.fromEntries(['Settings', 'ChevronDown', 'ExternalLink', 'GitPullRequest', 'GitMerge', 'GitPullRequestClosed', 'GitPullRequestDraft', 'Check', 'CircleMinus', 'CircleX', 'Clock'].map((name) => [name, icon(name)]));
+  return Object.fromEntries(['Settings', 'RotateCcw', 'ChevronDown', 'ExternalLink', 'GitBranch', 'GitPullRequest', 'GitMerge', 'GitPullRequestClosed', 'GitPullRequestDraft', 'Check', 'CircleMinus', 'CircleX', 'Clock'].map((name) => [name, icon(name)]));
 });
 
 const h = vi.hoisted(() => ({ noticeFrame: { y: 400, height: 24 }, invoke: vi.fn(), pick: vi.fn(), resolve: vi.fn(), inject: vi.fn(), web: {} as any, preview: {} as any, mode: 'light', focused: true, status: 'online', appStateChange: (_state: string) => {} }));
@@ -47,6 +47,7 @@ vi.mock("react-native", () => {
       children,
       onPress,
       disabled,
+      style,
       accessibilityLabel,
       accessibilityRole,
       accessibilityState,
@@ -54,11 +55,21 @@ vi.mock("react-native", () => {
       children?: ReactNode;
       onPress(): void;
       disabled: boolean;
+      style?: unknown;
       accessibilityLabel?: string;
       accessibilityRole?: string;
-      accessibilityState?: { checked?: boolean; expanded?: boolean; busy?: boolean };
-    }) => createElement("button", { onClick: onPress, disabled, 'aria-label': accessibilityLabel,
-      role: accessibilityRole, 'aria-busy': accessibilityState?.busy, 'aria-checked': accessibilityState?.checked, 'aria-expanded': accessibilityState?.expanded }, children),
+      accessibilityState?: { checked?: boolean; expanded?: boolean; busy?: boolean; disabled?: boolean };
+    }) => {
+      const resolved = typeof style === 'function' ? style({ pressed: false }) : style;
+      const flattened = (Array.isArray(resolved) ? resolved.flat(Infinity) : [resolved]).reduce<Record<string, unknown>>(
+        (acc, item) => (item && typeof item === 'object' ? { ...acc, ...(item as Record<string, unknown>) } : acc),
+        {},
+      );
+      const inlineStyle = typeof flattened.opacity === 'number' ? { opacity: String(flattened.opacity) } : undefined;
+      return createElement("button", { onClick: onPress, disabled, style: inlineStyle, 'aria-label': accessibilityLabel,
+        role: accessibilityRole, 'aria-busy': accessibilityState?.busy, 'aria-checked': accessibilityState?.checked,
+        'aria-expanded': accessibilityState?.expanded, 'aria-disabled': accessibilityState?.disabled }, children);
+    },
     Modal: ({
       children,
       visible,
@@ -68,7 +79,7 @@ vi.mock("react-native", () => {
     }) => (visible ? createElement("div", {}, children) : null),
     Platform: { OS: "ios" },
     useWindowDimensions: () => ({ width: 400, height: 800 }),
-    StyleSheet: { create: (value: unknown) => value },
+    StyleSheet: { create: (value: unknown) => value, hairlineWidth: 1, absoluteFill: {} },
     AppState: {
       currentState: "active",
       addEventListener: (_event: string, listener: (state: string) => void) => {
@@ -115,7 +126,10 @@ vi.mock("@/components/AppText", () => ({
 }));
 vi.mock("@/theme", async () => ({
   ...(await import("../theme/tokens")),
-  useThemedStyles: () => ({}),
+  useThemedStyles: (make: (colors: Record<string, string>) => Record<string, unknown>) =>
+    make(new Proxy({ surface: '#181818', textPrimary: '#eeeeee' }, {
+      get: (target, prop) => (typeof prop === 'string' && prop in target ? target[prop as keyof typeof target] : '#000000'),
+    })),
   useTheme: () => ({ mode: h.mode, colors: { surface: '#181818', textPrimary: '#eeeeee' } }),
 }));
 vi.mock("react-i18next", () => ({
@@ -270,14 +284,16 @@ describe("rich plugin card hints", () => {
       { id: 'prset:archive', label: 'Archive', disabled: false, toggle: { on: true, title: 'Archive after merge' } },
       { id: 'prset:modelTask', label: 'Follow task', disabled: false },
       { id: 'prset:model', label: 'Custom (current)', disabled: false },
-      { id: 'prset:modelPick', label: 'Change model: Sonnet', disabled: false },
+      { id: 'prset:modelPick', label: 'Change model: Sonnet', disabled: false,
+        clearAction: { id: 'prset:clearModel', label: 'Use the task model', selected: false } },
     ] };
     await act(async () => root.render(createElement(PluginCardActions, { deviceId: 'device', sessionId: 's', callId: 'c',
       text: '#42 Fix layout\no/r · Merged\nfeature → main\nPR settings\nFollow-up model', data })));
     expect(container.querySelector('[aria-expanded=true]')?.getAttribute('aria-label')).toBe('Hide PR settings');
-    expect(container.querySelector('[role=radio][aria-checked=true]')?.textContent).toBe('Custom (current)');
+    expect(container.querySelector('[role=radio][aria-checked=true]')?.textContent).toBe('Custom');
+    expect(container.querySelector('[role=radio][aria-checked=true]')?.getAttribute('aria-label')).toBe('Custom (current)');
     expect(container.textContent?.indexOf('Archive after merge')).toBeLessThan(container.textContent!.indexOf('Follow-up model'));
-    for (const [label, actionId] of [['Change model: Sonnet', 'prset:modelPick'], ['Hide PR settings', 'prui:settings']]) {
+    for (const [label, actionId] of [['Change model: Sonnet', 'prset:modelPick'], ['Use the task model', 'prset:clearModel'], ['Hide PR settings', 'prui:settings']]) {
       await act(async () => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());
       expect(h.invoke).toHaveBeenCalledWith('device', expect.any(String), [expect.objectContaining({ actionId })], expect.any(Object));
     }
@@ -292,6 +308,178 @@ describe("rich plugin card hints", () => {
     expect(container.querySelector('[aria-expanded=false]')?.getAttribute('aria-label')).toBe('PR settings');
     expect(container.querySelector('[role=radio]')).toBeNull();
     expect(container.textContent).not.toContain('Follow-up model');
+  });
+
+  // Bug (2026-11-29): cindy-github 1.5.44–1.5.55 emitted prModelRow inline between header and footer
+  // when settings were closed, leaking its heading above the branch line and spilling verbose
+  // aria-label pills into the footer. Keep collapsed PR cards compact (hiding legacy inline model
+  // rows until settings are opened) and format the settings-panel model picker concisely with or
+  // without host displayParts.
+  // Minimal input: collapsed PR card carrying legacy inline model actions (custom & task-model) plus
+  // expanded PR settings (with and without displayParts). Tier: unit.
+  it('keeps collapsed PR cards compact even for older plugins and formats concise model controls inside PR settings', async () => {
+    h.invoke.mockImplementation(async (_d: string, _c: string, args: any[]) => {
+      if (args[0].collectionId === 'plugin-results') return { effects: [] };
+      return { result: { confirms: [] } };
+    });
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    // Older cindy-github (1.5.44–1.5.55) sending an inline follow-up model row while settings are closed.
+    const legacyAsk = {
+      pluginId: 'cindy-github',
+      revision: '1',
+      items: [
+        { id: 'prui:settings', label: 'PR 设置', disabled: false },
+        { id: 'prset:modelTask', label: '跟随当前任务', disabled: false },
+        { id: 'prset:model', label: '指定模型（当前）', disabled: false },
+        { id: 'prset:modelPick', label: '更换模型（当前：GPT-6-Sol · OpenAI · demo@cindy.app）', disabled: false },
+        { id: 'pr:draft', label: '发成草稿', disabled: false },
+        { id: 'pr:publish', label: '发 PR', disabled: false, primary: true },
+      ],
+    };
+    await act(async () => root.render(createElement(PluginCardActions, {
+      deviceId: 'device', sessionId: 's', callId: 'c',
+      text: '要发 PR 吗？\nmakecindy/cindy\n自动跟进用的模型\nfix/plugin-account-verification → main · 23 个文件',
+      data: legacyAsk,
+    })));
+    expect(container.querySelector('[aria-expanded=false]')?.getAttribute('aria-label')).toBe('PR 设置');
+    expect(container.querySelector('[data-icon=GitBranch]')).not.toBeNull();
+    expect(container.querySelectorAll('[role=radio]')).toHaveLength(0);
+    expect(container.querySelector('[aria-label^="更换模型"]')).toBeNull();
+    const collapsedText = container.textContent ?? '';
+    expect(collapsedText).toContain('fix/plugin-account-verification → main · 23 个文件');
+    expect(collapsedText).not.toContain('自动跟进用的模型');
+    expect(collapsedText).not.toContain('跟随当前任务');
+    expect(collapsedText).not.toContain('指定模型');
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="发 PR"]')!.click());
+    expect(h.invoke).toHaveBeenCalledWith('device', expect.any(String), [expect.objectContaining({ actionId: 'pr:publish' })], expect.any(Object));
+
+    // Legacy inline 2-line task-model hint is also stripped while settings are closed.
+    await act(async () => root.render(createElement(PluginCardActions, {
+      deviceId: 'device', sessionId: 's', callId: 'c',
+      text: '要发 PR 吗？\nmakecindy/cindy\n自动跟进用的模型\n每次跟进用这个任务当时的模型\nfix/plugin-account-verification → main · 23 个文件',
+      data: {
+        ...legacyAsk,
+        revision: '2',
+        items: [
+          { id: 'prui:settings', label: 'PR 设置', disabled: false },
+          { id: 'prset:modelTask', label: '跟随当前任务（当前）', disabled: false },
+          { id: 'prset:model', label: '指定模型', disabled: false },
+          { id: 'pr:draft', label: '发成草稿', disabled: false },
+          { id: 'pr:publish', label: '发 PR', disabled: false, primary: true },
+        ],
+      },
+    })));
+    const collapsedTaskText = container.textContent ?? '';
+    expect(collapsedTaskText).toContain('fix/plugin-account-verification → main · 23 个文件');
+    expect(collapsedTaskText).not.toContain('自动跟进用的模型');
+    expect(collapsedTaskText).not.toContain('每次跟进用这个任务当时的模型');
+
+    // Opening PR settings shows clean segmented choices and two-tier model picker (older desktop without displayParts).
+    const openSettingsBase = {
+      pluginId: 'cindy-github',
+      revision: '3',
+      items: [
+        { id: 'prui:settings', label: '收起 PR 设置', disabled: false },
+        { id: 'prset:follow', label: '发完自动跟进', disabled: false, toggle: { title: '发完自动跟进', hint: '后台修 CI', on: true } },
+        { id: 'prset:modelTask', label: '跟随当前任务', disabled: false },
+        { id: 'prset:model', label: '指定模型（当前）', disabled: false },
+        { id: 'prset:modelPick', label: '更换模型（当前：GPT-6-Sol · OpenAI · demo@cindy.app）', disabled: false },
+        { id: 'pr:draft', label: '发成草稿', disabled: false },
+        { id: 'pr:publish', label: '发 PR', disabled: false, primary: true },
+      ],
+    };
+    await act(async () => root.render(createElement(PluginCardActions, {
+      deviceId: 'device', sessionId: 's', callId: 'c',
+      text: '要发 PR 吗？\nmakecindy/cindy\nfix/plugin-account-verification → main · 23 个文件\nPR 设置\n自动跟进用的模型',
+      data: openSettingsBase,
+    })));
+    const radios = Array.from(container.querySelectorAll('[role=radio]'));
+    expect(radios.map(el => el.textContent)).toEqual(['跟随当前任务', '指定模型']);
+    expect(radios[1]?.getAttribute('aria-checked')).toBe('true');
+    const picker = container.querySelector<HTMLButtonElement>('[aria-label="更换模型（当前：GPT-6-Sol · OpenAI · demo@cindy.app）"]')!;
+    expect(picker.textContent).toContain('GPT-6-Sol');
+    expect(picker.textContent).toContain('OpenAI · demo@cindy.app');
+    expect(picker.textContent).not.toContain('更换模型');
+    await act(async () => picker.click());
+    expect(h.invoke).toHaveBeenCalledWith('device', expect.any(String), [expect.objectContaining({ actionId: 'prset:modelPick' })], expect.any(Object));
+
+    // Newer desktop host with displayParts appends effort/speed extras cleanly inside PR settings.
+    await act(async () => root.render(createElement(PluginCardActions, {
+      deviceId: 'device', sessionId: 's', callId: 'c',
+      text: '要发 PR 吗？\nmakecindy/cindy\nfix/plugin-account-verification → main · 23 个文件\nPR 设置\n自动跟进用的模型',
+      data: {
+        ...openSettingsBase,
+        revision: '4',
+        items: openSettingsBase.items.map(item =>
+          item.id === 'prset:modelPick'
+            ? { ...item, displayParts: ['GPT-6-Sol · OpenAI · demo@cindy.app', '高'] }
+            : item.id === 'prset:model'
+              ? { ...item, displayParts: ['指定模型'] }
+              : item,
+        ),
+      },
+    })));
+    expect(container.querySelector('[aria-label="更换模型（当前：GPT-6-Sol · OpenAI · demo@cindy.app）"]')?.textContent).toContain('高');
+  });
+
+  // New 3-scope PR settings on mobile: render scope tabs, context hint + restore all, per-row reset,
+  // followMode choices, inline global auto-merge confirm, and model clearAction without leaking controls
+  // into the card footer. Unit regression: the host has removed the settings notes from the card
+  // body, so verify the confirmation rationale and manual schedule guidance are still shown.
+  it('renders 3-scope PR settings natively and routes scope, reset, followMode and clear actions', async () => {
+    h.invoke.mockImplementation(async (_d: string, _c: string, args: any[]) => {
+      if (args[0].collectionId === 'plugin-results') return { effects: [] };
+      return { result: { confirms: [] } };
+    });
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    await act(async () => root.render(createElement(PluginCardActions, {
+      deviceId: 'device', sessionId: 's', callId: 'c',
+      text: '#559 feat: scope settings\nxindong/xdt · 已发布\nPR 设置',
+      data: {
+        pluginId: 'cindy-github',
+        revision: '1',
+        prSettings: { title: 'PR 设置', lines: ['生效范围', '仅对 #559 生效，优先于 xindong/xdt',
+          '这会影响所有任务。', '在自动化中管理现有调度。'] },
+        items: [
+          { id: 'prui:settings', label: '收起 PR 设置', disabled: false },
+          { id: 'prset:scope:pr', label: '本 PR（当前）', selected: true, displayParts: ['本 PR'], disabled: false },
+          { id: 'prset:scope:repo', label: '本仓库', displayParts: ['本仓库'], disabled: false },
+          { id: 'prset:scope:global', label: '所有任务', displayParts: ['所有任务'], disabled: false },
+          { id: 'prset:resetAll', label: '恢复继承 (1)', displayParts: ['恢复继承 (1)'], disabled: false },
+          { id: 'prset:autoMerge', label: '全绿后自动合并', disabled: false, toggle: { on: false, title: '全绿后自动合并' } },
+          { id: 'prset:autoMergeConfirm', label: '确认开启', primary: true, disabled: false },
+          { id: 'prset:reset:autoMerge', label: '恢复「全绿后自动合并」继承', disabled: false },
+          { id: 'prset:follow', label: '发完自动跟进', disabled: false, toggle: { on: true, title: '发完自动跟进' } },
+          { id: 'prset:followMode:current', label: '当前任务（当前）', selected: true, displayParts: ['当前任务'], disabled: false },
+          { id: 'prset:followMode:independent', label: '独立任务', displayParts: ['独立任务'], disabled: false },
+          {
+            id: 'prset:modelPick',
+            label: '更换模型（当前：GPT-6.2-Sol）',
+            displayParts: ['GPT-6.2-Sol', '超高'],
+            clearAction: { id: 'prset:modelTask', label: '跟随当前任务', selected: false },
+            disabled: false,
+          },
+          { id: 'pr:stop', label: '停止跟进', disabled: false },
+        ],
+      },
+    })));
+    expect(container.querySelectorAll('[role=tab]')).toHaveLength(3);
+    expect(container.textContent).toContain('仅对 #559 生效，优先于 xindong/xdt');
+    expect(container.textContent).toContain('在自动化中管理现有调度。');
+    expect(container.textContent!.indexOf('这会影响所有任务。')).toBeLessThan(container.textContent!.indexOf('确认开启'));
+    expect(container.textContent).toContain('这会影响所有任务。');
+    for (const [selector, actionId] of [
+      ['[aria-label="本仓库"]', 'prset:scope:repo'],
+      ['[aria-label="恢复继承 (1)"]', 'prset:resetAll'],
+      ['[aria-label="恢复「全绿后自动合并」继承"]', 'prset:reset:autoMerge'],
+      ['[aria-label="独立任务"]', 'prset:followMode:independent'],
+      ['[aria-label="跟随当前任务"]', 'prset:modelTask'],
+    ] as const) {
+      await act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
+      expect(h.invoke).toHaveBeenCalledWith('device', expect.any(String), [expect.objectContaining({ actionId })], expect.any(Object));
+    }
   });
 
   // Bug (2026-11-08): after a merge the phone card had no archive button, no auto-archive notice and no way to
@@ -644,6 +832,30 @@ describe("native plugin card deliberate actions", () => {
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ actionId: id }));
     expect(dispatch.mock.calls[0][0]).not.toHaveProperty('input.formValues');
   });
+  // User regression (unit): Mobile must allow cancelling a queued send while
+  // the host is still syncing the draft (state === 'sending' with cancelLabel).
+  it('allows cancel while syncing before sending without unlocking inputs or resubmitting fields', async () => {
+    const dispatch = vi.fn(async (_input: unknown) => ({ effects: [] }));
+    h.invoke.mockImplementation(async (_device: string, _channel: string, args: any[]) => {
+      if (args[0].collectionId === 'plugin-results') return dispatch(args[0]);
+      if (args[0].actionId === 'open-interaction') return { result: { pageId: 'page' } };
+      return { result: { confirms: [] } };
+    });
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    const key = '12345678-1234-1234-1234-123456789abc';
+    const fields = ['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: name }));
+    const id = `mail:cancel:${key}`;
+    await act(async () => root.render(createElement(PluginCardActions, { deviceId: 'device', sessionId: 's', callId: 'preparing', data: {
+      pluginId: 'mail', revision: '1', form: fields, items: [{ id, label: 'Undo', disabled: false }],
+      mail: { accountId: 'a', draftId: 'd', key, from: 'a@example.test', fields, state: 'sending', status: 'Syncing draft before sending…',
+        sendLabel: 'Send', fromLabel: 'From', cancelLabel: 'Undo', attachments: [] },
+    } })));
+    expect([...container.querySelectorAll('textarea')].every(el => el.disabled)).toBe(true);
+    await act(async () => [...container.querySelectorAll('button')].find(b => b.textContent === 'Undo')!.click());
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ actionId: id }));
+    expect(dispatch.mock.calls[0][0]).not.toHaveProperty('input.formValues');
+  });
   it("publishes edits without a click and keeps newer typing through an autosave card update", async () => {
     const dispatch = vi.fn(async (_input: unknown) => ({ effects: [] }));
     h.invoke.mockImplementation(
@@ -897,10 +1109,77 @@ describe("native plugin card deliberate actions", () => {
       await act(async () => button.click());
       expect(dispatch).toHaveBeenCalledTimes(1);
       expect(button.disabled).toBe(unknown);
+      expect(button.style.opacity).toBe(unknown ? '0.45' : '');
       await act(async () => button.click());
       expect(dispatch).toHaveBeenCalledTimes(unknown ? 1 : 2);
     },
   );
+
+  // Bug (2026-12-01): failing `open-interaction` before any write is sent used to set `unknown`,
+  // displaying "sent actions will not be replayed" and permanently locking every card button with
+  // no disabled styling. Existing failure tests only rejected `plugin-results` after opening.
+  // Minimal input: mail draft card whose `open-interaction` fails first, then succeeds. Tier: unit.
+  it('keeps actions retryable with actionFailed when open-interaction fails before dispatch', async () => {
+    let allowOpen = false;
+    const dispatch = vi.fn(async (_input: unknown) => ({ effects: [] }));
+    h.invoke.mockImplementation(async (_device: string, _channel: string, args: any[]) => {
+      if (args[0].collectionId === 'plugin-results') return dispatch(args[0]);
+      if (args[0].actionId === 'open-interaction') {
+        if (!allowOpen) throw new Error('[NOT_FOUND] Plugin page is no longer available');
+        return { result: { pageId: 'mail-page' } };
+      }
+      return { result: { confirms: [] } };
+    });
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    const key = '12345678-1234-1234-1234-123456789abc';
+    const fields = ['to', 'cc', 'bcc', 'subject', 'body'].map(name => ({ name, label: name, value: name, multiline: name === 'body' }));
+    const sendId = `mail:send:${key}`;
+    await act(async () => root.render(createElement(PluginCardActions, {
+      deviceId: 'device', sessionId: 'mail-retry', callId: 'draft-1',
+      data: {
+        pluginId: 'google-gmail', revision: '1', form: fields, changeAction: `mail:change:${key}`,
+        items: [{ id: sendId, label: 'Send', disabled: false, submit: true }],
+        mail: { accountId: 'a', draftId: 'd', key, from: 'a@example.test', fields, state: 'draft', status: 'Synced', sendLabel: 'Send', fromLabel: 'From', attachments: [] },
+      },
+    })));
+    const sendButton = () => [...container.querySelectorAll('button')].find(b => b.textContent === 'Send')!;
+    // First click fails during open-interaction: no write was sent, so do not claim pageUnconfirmed or lock the card.
+    await act(async () => sendButton().click());
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('plugins.actionFailed');
+    expect(container.textContent).not.toContain('plugins.pageUnconfirmed');
+    expect(sendButton().disabled).toBe(false);
+    expect(sendButton().style.opacity).toBe('');
+    // An edit while open-interaction fails still marks the chat delivery barrier unsynced, without locking Send.
+    const body = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="body"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(body, 'Updated body');
+      body.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(await pendingGhostCardFormDelivery(JSON.stringify(['device', 'mail-retry']))).toBe(false);
+    });
+    expect(container.textContent).not.toContain('plugins.pageUnconfirmed');
+    expect(sendButton().disabled).toBe(false);
+    // Once open-interaction succeeds, a deliberate retry sends the latest edited values and clears the error.
+    allowOpen = true;
+    await act(async () => sendButton().click());
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      actionId: sendId,
+      input: expect.objectContaining({
+        pageId: 'mail-page',
+        formValues: expect.objectContaining({ body: 'Updated body' }),
+      }),
+    }));
+    expect(container.textContent).not.toContain('plugins.actionFailed');
+    expect(container.textContent).not.toContain('plugins.pageUnconfirmed');
+    await act(async () => {
+      expect(await pendingGhostCardFormDelivery(JSON.stringify(['device', 'mail-retry']))).toBeUndefined();
+    });
+    // Submit buttons stay disabled with disabled visual cue while awaiting host revision.
+    expect(sendButton().disabled).toBe(true);
+    expect(sendButton().style.opacity).toBe('0.45');
+  });
 });
 
 it('hides empty recipient add controls in sent mail but keeps existing addresses readable', async () => {

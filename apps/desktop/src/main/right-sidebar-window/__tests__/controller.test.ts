@@ -10,7 +10,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BrowserWindow, WebContents } from 'electron';
 
-import { RsbWindowController, type RsbWindowControllerDeps } from '../controller.js';
+import { broadcastRsbWindowState, RsbWindowController, type RsbWindowControllerDeps } from '../controller.js';
+import { RSB_WINDOW_STATE_CHANGED_CHANNEL } from '../../../shared/rightSidebarWindow.js';
 import type { RsbWindowSettings } from '../settings-store.js';
 
 interface FakeWindow {
@@ -102,7 +103,7 @@ function fakeWindow(id = 1): FakeWindow {
 
 function makeHarness(
   initial: Partial<RsbWindowSettings> = {},
-  extras: Pick<RsbWindowControllerDeps, 'resolveHostContext'> = {},
+  extras: Partial<Pick<RsbWindowControllerDeps, 'resolveHostContext' | 'broadcastState'>> = {},
 ) {
   let settings: RsbWindowSettings = { detached: false, lastOpen: false, ...initial };
   let quitting = false;
@@ -127,7 +128,7 @@ function makeHarness(
       return w as unknown as BrowserWindow;
     },
     getMainWindow: () => mainWin as unknown as BrowserWindow,
-    broadcastState: (s) => { broadcasts.push(s); },
+    broadcastState: extras.broadcastState ?? (s => { broadcasts.push(s); }),
     sendToWindow: (win, channel, payload) => {
       sends.push({ channel, payload });
       sendTargets.push((win.webContents as unknown as FakeWindow['webContents']).id);
@@ -1872,6 +1873,27 @@ describe('crash recovery', () => {
 // dispose
 // ═══════════════════════════════════════════════════════════════════════
 describe('dispose', () => {
+  // #14026 / unit: prior dispose tests replaced the entire broadcast. A crashed
+  // main renderer can still own a window while a healthy sibling awaits the closing state.
+  it('finishes disposal and sends closing state only to live frames', () => {
+    const target = (crashed: boolean) => {
+      const send = vi.fn();
+      const contents = { isDestroyed: () => false, isCrashed: () => crashed,
+        mainFrame: { isDestroyed: () => false, detached: false, send }, send };
+      return { isDestroyed: () => false, webContents: contents };
+    };
+    const dead = target(true);
+    const live = target(false);
+    const windows = [dead, live] as unknown as BrowserWindow[];
+    const h = makeHarness({}, { broadcastState: state => broadcastRsbWindowState(windows, state) });
+    h.controller.prewarm();
+    live.webContents.send.mockClear();
+    h.controller.dispose();
+    expect(h.windows[0].isDestroyed()).toBe(true);
+    expect(dead.webContents.send).not.toHaveBeenCalled();
+    expect(live.webContents.send.mock.calls).toEqual([[RSB_WINDOW_STATE_CHANGED_CHANNEL, { detached: false, open: false }]]);
+  });
+
   it('dispose destroys the window and prevents further prewarm', () => {
     const h = makeHarness();
     h.controller.prewarm();

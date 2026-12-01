@@ -191,6 +191,8 @@ export type OAuthProviderDescriptor =
  * 真实上游 + 鉴权 + model id 还原。加新供应商 = 加这份数据，不改路由器代码。
  */
 export interface RoutingDescriptor {
+  /** Originating BYOK preset, available even when this runtime contains no models. */
+  catalogPresetId?: string;
   /** Verified public connection preset for aggregate usage reporting. */
   usagePresetId?: string;
   modelInterface?: ModelInterfaceSnapshot;
@@ -339,6 +341,8 @@ export interface CatalogModel {
   nativeApis?: import("./modelAccessBean.js").ModelNativeApi[] | null;
   /** Catalog-recommended engine for this source and model (Registry `recommendedAgents`). */
   recommendedAgent?: AgentKind;
+  /** This engine is the silent switch target in the current Cindy AI model directory. */
+  silentSwitch?: true;
   /** Same-provider display-only pricing; never inherited through public model metadata. */
   displayPricing?: ModelDisplayPricing;
   currency?: 'USD' | 'CNY';
@@ -366,6 +370,13 @@ export interface CatalogModel {
   id: string;
   /** Server entitlement state. Paid-locked models remain present for UI but are never routable. */
   availability?: "available" | "requires_payment";
+  /**
+   * Organization supplier lock (BYOK directory v3 `upstreamAccess`): the member must apply with
+   * the supplier's upstream first. Always paired with `availability: 'requires_payment'`, so every
+   * existing lock path (route guard, defaults, device-link projection) applies unchanged; only the
+   * copy and the click action differ — apply upstream instead of paying.
+   */
+  upstreamAccess?: import("./byok.js").ByokUpstreamAccess;
   /** Explicit Pi serializer; missing fields may use the matching native transport fallback. */
   /** Upstream execution API, shared by Claude Code, Codex and Pi. */
   api?: PiModelApi;
@@ -589,7 +600,7 @@ export interface Provider {
   name: string;
   /** 内置 / 用户自定义 / 企业下发。企业连接走自定义路由，但不能当个人连接编辑。 */
   source: ProviderSource;
-  /** Server-sanitized BYOK artwork, exposed by ProviderView to the owner. */
+  /** Owner-only display artwork: sanitized organization SVG or a small user connection PNG data URL. */
   customIcon?: string;
   /** ★这家能用在哪些 agent；决定它出现在哪个 agent 的来源列表里 + 路由按哪个 agent 取。 */
   agents: AgentKind[];

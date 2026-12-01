@@ -4,10 +4,8 @@
  * apply to a task the Host runs, in the desktop's order.
  *
  * Deliberately absent here, with where they land:
- * - remote-device lookup, Orca and teammate preparation: Host rejects those tasks
- *   before start (send-preflight.ts); they arrive with M3;
- * - the teammate parts of the shared Skill links and disabled plugin ids (bot
- *   toolsets) and the bot workspace runtime arrive with M3;
+ * - remote-device lookup: a background service starts its own tasks. Orca and
+ *   companion starts enter through their owner-scoped runtime ports;
  * - account-model discovery barrier: the desktop waits for its account provider
  *   discovery (ensureCurrentAccountProviderReadiness). The Host's equivalent is its
  *   provider catalog refresh, which applies the account's gateway models to the
@@ -16,7 +14,7 @@
  */
 
 import type { CreateSessionOptions } from '@cindy/maker-core';
-import { requireBuiltinAgentKind } from '../../../desktop/src/main/maker-host/engineKind.js';
+import { builtinAgentKindOrNull } from '../../../desktop/src/main/maker-host/engineKind.js';
 
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
@@ -37,10 +35,14 @@ import { ACCOUNT_PROVIDER_NOT_READY_CODE } from '../../../desktop/src/shared/acc
 import { prepareSharedProjectSkillLinks } from '../../../desktop/src/main/maker-host/shared-global-skills.js';
 import { createPluginRegistry } from '../../../desktop/src/main/maker-host/plugins/index.js';
 import { CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY } from '../../../desktop/src/main/mcp-integrations/codexBuiltinToolPolicy.js';
+import type { createHostCompanionStart } from './companion-start.js';
 import type { HostModelContext } from './model-context.js';
+import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { collectGroupCollaborationSkillMount, isGroupCindyTask } from '../../../desktop/src/main/maker-ipc/groupCollaborationSkill.js';
 
 export interface HostStartOptionsPorts {
   modelContext: HostModelContext;
+  companion?: ReturnType<typeof createHostCompanionStart>;
   /** Subscription Fast policies of the Host's provider groups; absent without a Codex runtime. */
   fastPolicies?: Pick<ReturnType<typeof createSubscriptionFastPolicies>, 'createSubscriptionFastPolicy'> | null;
   logger: { warn(message: string, fields?: Record<string, unknown>): void };
@@ -103,17 +105,19 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
     // The desktop refreshes these lists on every catalog change; the Host at least
     // before each start, against the catalog it just applied.
     ports.refreshModels?.();
-    // Plugin engines (docs/plans/acp-plugin-bridge.md) run in the Desktop app only.
-    const agentKind = requireBuiltinAgentKind(opts.agentKind, 'Plugin engines in the Node Host');
+    // Plugin engines (`acp`, docs/plans/acp-plugin-bridge.md) are not catalog routes:
+    // skip built-in catalog lookup, Fast policy and built-in pricing hooks while keeping
+    // owner checks, provider freeze, worktree lease, shared Skill links and disabled plugins.
+    const agentKind = builtinAgentKindOrNull(opts.agentKind);
     // The dispatch boundary every creation path shares; providerId is final here.
     freezeSessionProviderAtStart(sessionId, opts.providerId);
-    const interfaceProvider = getActiveCatalog().providers.find(p => p.id === opts.providerId);
-    const interfaceModel = interfaceProvider?.models[agentKind]?.find(m => m.id === opts.model);
-    if (interfaceProvider && interfaceModel) sessionModelInterface(sessionId, interfaceProvider.id, agentKind,
+    const interfaceProvider = agentKind ? getActiveCatalog().providers.find(p => p.id === opts.providerId) : undefined;
+    const interfaceModel = agentKind ? interfaceProvider?.models[agentKind]?.find(m => m.id === opts.model) : undefined;
+    if (agentKind && interfaceProvider && interfaceModel) sessionModelInterface(sessionId, interfaceProvider.id, agentKind,
       interfaceModel, getActiveCatalog().modelRegistry,
       opts.resumeSessionId ? interfaceProvider.routing[agentKind]?.wireProtocol : undefined);
 
-    if (!opts.remoteHostId && !opts.agentDeviceId && ports.fastPolicies) {
+    if (agentKind && !opts.remoteHostId && !opts.agentDeviceId && ports.fastPolicies) {
       opts.fastModePolicy = ports.fastPolicies.createSubscriptionFastPolicy(sessionId, () => getSessionProvider(sessionId)
         ?? ports.modelContext.resolveContextProviderId(ports.modelContext.getSelectableCatalog(), agentKind, null, opts.model));
     }
@@ -123,23 +127,24 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
       const thinkingEnabled = getThinkingEnabledFromMemory(opts.agentKind, opts.providerId, opts.model);
       if (thinkingEnabled !== undefined) opts.thinkingEnabled = thinkingEnabled;
     }
-    // The desktop reads the session's Fast axis from this store; the Host starts it
-    // from the options it is about to run and keeps it in step with later changes.
-    setSessionFastMode(sessionId, opts.fastMode ?? false);
-    // The proxy's provider bridges read the task's effort from this store; the desktop
-    // hydrates it at start against the current model's capabilities (register.ts).
-    setSessionEffort(sessionId, interfaceModel
-      ? resolveCompatibleSessionRuntimeEffort(interfaceModel, (opts.effort ?? null) as Parameters<typeof resolveCompatibleSessionRuntimeEffort>[1])
-      : opts.effort ?? null);
+    if (agentKind) {
+      // The desktop reads the session's Fast axis from this store; the Host starts it
+      // from the options it is about to run and keeps it in step with later changes.
+      setSessionFastMode(sessionId, opts.fastMode ?? false);
+      // The proxy's provider bridges read the task's effort from this store; the desktop
+      // hydrates it at start against the current model's capabilities (register.ts).
+      setSessionEffort(sessionId, interfaceModel
+        ? resolveCompatibleSessionRuntimeEffort(interfaceModel, (opts.effort ?? null) as Parameters<typeof resolveCompatibleSessionRuntimeEffort>[1])
+        : opts.effort ?? null);
+    }
     if (opts.agentKind === 'codex' || opts.agentKind === 'pi') {
-      opts.resolveUsagePriceVariant = registerUsagePricing(sessionId);
+      opts.resolveUsagePriceVariant = registerUsagePricing(sessionId, true);
     }
     if (opts.agentKind === 'pi') {
       opts.getPriceVariant = () => (getSessionFastMode(sessionId) ? 'priority' : 'standard');
     }
-    // As the desktop, before the shared Skill links. The desktop first fills createOpts.id and
-    // prepares the bot workspace runtime, which reads that id; both arrive with M3.
     const createOpts = opts;
+    const companionAuthority = await ports.companion?.prepare(sessionId, createOpts);
     if (!createOpts.remoteHostId && createOpts.workingDir) {
       const lease = await hostWorktreeRuntimeLeases.acquireWorktreeRuntimeLease(sessionId, createOpts.workingDir);
       if (lease) worktreeRuntimeLeases.set(opts, lease);
@@ -153,7 +158,16 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
         ports.logger.warn('shared project skill link warning', { workingDir: opts.workingDir, warning });
       }
     }
-    // Plugins the user disabled for this workdir; the desktop adds a teammate's toolsets (M3).
+    if (companionAuthority) {
+      await ports.companion!.hydrate(sessionId, createOpts, companionAuthority);
+      return;
+    }
+    if (isGroupCindyTask(sessionId)) {
+      const mount = await collectGroupCollaborationSkillMount(getUserDataDir()).catch(() => null);
+      if (!ownerCurrent()) throw providerNotReady();
+      if (mount) opts.hostSkills = [mount];
+    }
+    // Plugins the user disabled for this workdir.
     const disabledPluginIds = [...new Set(createPluginRegistry().getDisabledRuntimePluginIds(opts.workingDir))];
     opts.vendorOptions = {
       ...(opts.vendorOptions ?? {}),
@@ -185,8 +199,9 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
     contextWindowBudgetChangesEffectiveWindow: budget.contextWindowBudgetChangesEffectiveWindow,
     prepareStartOptions,
     onBeforeStart,
-    async onStartFailed({ sessionId, options, runtimeMayBeAlive }: SessionStartFailureContext): Promise<void> {
+    async onStartFailed({ sessionId, options, runtimeMayBeAlive, error }: SessionStartFailureContext): Promise<void> {
       if (!runtimeMayBeAlive) await releaseLease(sessionId, options);
+      await ports.companion?.failed(sessionId, error);
     },
     async onStartCleanupSucceeded(sessionId: string, options: CreateSessionOptions): Promise<void> {
       await releaseLease(sessionId, options);

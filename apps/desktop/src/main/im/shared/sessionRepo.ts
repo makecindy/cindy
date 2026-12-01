@@ -1,4 +1,3 @@
-import { mayRefineTaskTitle } from '../../maker-ipc/createdTaskTitles.js';
 /**
  * main/im/shared/sessionRepo.ts
  * ---------------------------------------------------------------------------
@@ -13,16 +12,18 @@ import { mayRefineTaskTitle } from '../../maker-ipc/createdTaskTitles.js';
  * 只附加 SDK handle。
  */
 
+import { readImRuntimePorts } from './runtimePorts.js';
+import { mayRefineTaskTitle } from '../../maker-ipc/createdTaskTitles.js';
 import { randomUUID } from 'node:crypto';
 
 import { and, desc, eq, sql } from 'drizzle-orm';
 import type { IdentityKey } from '@cindy/im';
-import type { AgentKind, Effort, PermissionMode } from '@cindy/maker-core';
+import type { AgentKind, Effort, EngineKind, PermissionMode } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 
 import { getDbClient } from '../../localDb/client/current';
-import { normalizeDbAgentKind } from '../../../shared/agentKindConversion';
+import { makerToDbEngineKind } from '../../../shared/agentKindConversion';
 import { sessions } from '../../localDb/schema';
 import { withSessionRouteLock } from '../../localDb/sessionRouteLock';
 import { retireDeletedPiSubagentState } from '../../localDb/ipc/piSubagentDeletion';
@@ -34,8 +35,8 @@ import {
   type ResolvedImSessionDefaults,
 } from '../defaultSessionSettings';
 import { buildImDefaultRouteRecord } from './channelDefaultRoute';
-import { broadcastSessionCreated, broadcastSessionPatched } from './sessionBroadcast';
 import { captureChannelAccount, openChannelSession } from './openChannelSession';
+import { getModelGroupStartBridge } from '../../model-groups/startBridge.js';
 import type { ImOrchestratorConfig, ImSessionNamespace } from './types';
 
 const log = createLogger('im:repo');
@@ -44,9 +45,18 @@ export function toCoreAgentKind(kind: string): AgentKind {
   return kind === 'codex' || kind === 'pi' ? kind : 'claude-code';
 }
 
-/** core AgentKind → sessions.agentKind 列的 legacy 存储值。 */
-function toDbAgentKind(kind: AgentKind): string {
-  return normalizeDbAgentKind(kind);
+/**
+ * Task row engine → Maker engine kind for every IM read of a task row. Plugin engines
+ * (docs/plans/acp-plugin-bridge.md) stay 'acp': mapping them to a built-in kind would send a
+ * plugin-engine task through built-in auth checks and restart it on Claude Code.
+ */
+export function toCoreEngineKind(kind: string): EngineKind {
+  return kind === 'acp' ? 'acp' : toCoreAgentKind(kind);
+}
+
+/** core engine kind → sessions.agentKind 列的存储值(插件引擎保持 'acp')。 */
+function toDbAgentKind(kind: EngineKind): string {
+  return makerToDbEngineKind(kind);
 }
 
 export interface ImSessionRow {
@@ -54,11 +64,12 @@ export interface ImSessionRow {
   initialTitle?: string;
   agentDeviceId?: string | null;
   id: string;
-  agentKind: AgentKind;
+  /** 'acp' = the task runs on a plugin engine (providerId names it, docs/plans/acp-plugin-bridge.md). */
+  agentKind: EngineKind;
   workingDir: string;
   model: string;
-  /** Latest persisted effort (may be changed by user via /model card later). */
-  effort: Effort;
+  /** Latest persisted effort (may be changed by user via /model card later; '' for acp default). */
+  effort: Effort | '';
   /** Latest persisted permission mode. */
   permissionMode: PermissionMode;
   fastMode: boolean | 'ultrafast';
@@ -88,12 +99,14 @@ export interface ImSessionRow {
    * 仅 prepareNewSession 产出的行带: `/new` 使用该路由键的项目或渠道对话目录。
    */
   laneWorkingDir?: boolean;
+  /** 仅 prepareNewSession 产出的行带: 智能路由启动凭据，建会话后 attach 绑定。 */
+  modelGroupStart?: string;
 }
 
 export interface SessionModelRouteSnapshot {
   agentDeviceId?: string | null;
   model: string;
-  effort: Effort;
+  effort: Effort | '';
   providerId: string | null;
 }
 
@@ -282,7 +295,7 @@ export function createImSessionRepo(
       if (!row) return null;
       return {
         id: row.id,
-        agentKind: toCoreAgentKind(row.agentKind),
+        agentKind: toCoreEngineKind(row.agentKind),
         workingDir: row.workingDir ?? ns.ensureWorkingDir(botContextId, userId),
         model: row.model,
         effort: row.effort,
@@ -353,15 +366,15 @@ export function createImSessionRepo(
         );
         // 软删行已从 sidebar 消失,patched 增量对不存在的行无效;
         // created 触发 renderer 重拉列表,让会话重新出现。
-        broadcastSessionCreated(row.id);
+        readImRuntimePorts().sessionCreated(row.id);
       } else if (result.workspaceKindCorrected) {
         log.info(`corrected ${ns.source} session workspaceKind id=${row.id} -> ${workspaceKind}`);
         // 行会跨分组移动, patched 增量覆盖不了归组变化 —— 与 switchSessionWorkingDir 同理。
-        broadcastSessionCreated(row.id);
+        readImRuntimePorts().sessionCreated(row.id);
       }
       return {
         id: row.id,
-        agentKind: toCoreAgentKind(row.agentKind),
+        agentKind: toCoreEngineKind(row.agentKind),
         workingDir: row.workingDir ?? ns.ensureWorkingDir(botContextId, userId),
         model: row.model,
         effort: row.effort,
@@ -384,7 +397,7 @@ export function createImSessionRepo(
       if (!row?.workingDir) return null;
       return {
         id: row.id,
-        agentKind: toCoreAgentKind(row.agentKind),
+        agentKind: toCoreEngineKind(row.agentKind),
         workingDir: row.workingDir,
         model: row.model,
         effort: row.effort,
@@ -422,7 +435,7 @@ export function createImSessionRepo(
       }
       // 渠道可按 userId 覆写新会话权限档(telegram guest lane → 只读探索;
       // feishu 群 lane → 这个群单独设置的 > 绑定项目的 > 渠道「群聊新建任务权限档」)。
-      const overridden = ns.permissionModeFor?.(userId, laneProject?.permissionMode ?? null) ?? null;
+      const overridden = ns.permissionModeFor?.(userId, laneProject?.permissionMode ?? null, botContextId) ?? null;
       if (overridden) row.permissionMode = overridden;
       preparedAccounts.set(row, assertAccount);
       return row;
@@ -486,7 +499,7 @@ export function createImSessionRepo(
                 : {}),
               workingDir: row.workingDir,
               model: row.model,
-              effort: row.effort,
+              effort: row.effort as Effort,
               permissionMode: row.permissionMode,
               fastMode: row.fastMode,
               status: 'active',
@@ -530,7 +543,7 @@ export function createImSessionRepo(
       const result: ImSessionRow = persistedRow
         ? {
             id: persistedRow.id,
-            agentKind: toCoreAgentKind(persistedRow.agentKind),
+            agentKind: toCoreEngineKind(persistedRow.agentKind),
             workingDir: persistedRow.workingDir ?? row.workingDir,
             model: persistedRow.model,
             effort: persistedRow.effort,
@@ -548,7 +561,10 @@ export function createImSessionRepo(
           `provider=${result.providerId ?? 'default'} permissionMode=${result.permissionMode}`,
       );
       // 通知 renderer sidebar / device-link 控制端有新会话行,否则要手动刷新才出现
-      broadcastSessionCreated(result.id);
+      if (persisted?.isFreshInsert && defaults.modelGroupStart) {
+        getModelGroupStartBridge()?.attach(result.id, defaults.modelGroupStart);
+      }
+      readImRuntimePorts().sessionCreated(result.id);
       // Native group/channel names are authoritative only while this fresh row still has its draft title.
       if (ns.resolveSessionTitle && persisted?.isFreshInsert) {
         try {
@@ -563,7 +579,7 @@ export function createImSessionRepo(
             assertAccount();
             if (updated.length) {
               result.initialTitle = resolved;
-              broadcastSessionPatched(result.id, { title: resolved });
+              readImRuntimePorts().sessionPatched(result.id, { title: resolved });
             }
           }
         } catch (err) {
@@ -660,15 +676,18 @@ export function createImSessionRepo(
             },
             now,
           });
-          if (fresh.providerId) setSessionProvider(fresh.id, fresh.providerId);
+          if (fresh.providerId && fresh.agentKind !== 'acp') setSessionProvider(fresh.id, fresh.providerId);
+          if (defaults.modelGroupStart) {
+            getModelGroupStartBridge()?.attach(fresh.id, defaults.modelGroupStart);
+          }
           log.info(
             `created fresh ${ns.source} session id=${fresh.id} workingDir=${maskPath(fresh.workingDir)} ` +
               `agent=${fresh.agentKind} model=${fresh.model} effort=${fresh.effort} ` +
               `provider=${fresh.providerId ?? 'default'} permissionMode=${fresh.permissionMode}`,
           );
-          broadcastSessionCreated(fresh.id);
+          readImRuntimePorts().sessionCreated(fresh.id);
           if (previous && result.previousStatus !== 'deleted') {
-            broadcastSessionPatched(previous.id, { status: 'archived' });
+            readImRuntimePorts().sessionPatched(previous.id, { status: 'archived' });
           }
           return { current: fresh, previous };
         };
@@ -693,7 +712,8 @@ function rowFromDefaults(
     agentKind: defaults.agentKind,
     workingDir,
     model: defaults.model,
-    effort: defaults.effort,
+    // Plugin engines without effort modes use '' in storage (matching pluginEngineSessionAdmission).
+    effort: defaults.effort as Effort,
     permissionMode: defaults.permissionMode,
     fastMode: defaults.fastMode,
     sdkSessionId: null,
@@ -701,6 +721,7 @@ function rowFromDefaults(
     providerId: defaults.providerId,
     agentDeviceId: defaults.agentDeviceId ?? null,
     defaultRouteFingerprint: defaults.fingerprint,
+    ...(defaults.modelGroupStart ? { modelGroupStart: defaults.modelGroupStart } : {}),
   };
 }
 
@@ -783,7 +804,7 @@ export async function resetSessionToDefaults(
     .set({
       agentKind: toDbAgentKind(defaults.agentKind),
       model: defaults.model,
-      effort: defaults.effort,
+      effort: defaults.effort as Effort,
       providerId: defaults.providerId,
       agentDeviceId: defaults.agentDeviceId ?? null,
       permissionMode: defaults.permissionMode,
@@ -802,12 +823,15 @@ export async function resetSessionToDefaults(
       listPreviewRole: null,
     })
     .where(eq(sessions.id, sessionId));
+  if (defaults.modelGroupStart) {
+    getModelGroupStartBridge()?.attach(sessionId, defaults.modelGroupStart);
+  }
   setSessionProvider(sessionId, defaults.providerId);
   // 目录变动后侧栏要换分组，沿用 switchSessionWorkingDir 的刷新方式。
   if (laneWorkspace && (
     previousWorkspace?.workingDir !== laneWorkspace.workingDir ||
     previousWorkspace?.workspaceKind !== laneWorkspace.workspaceKind
-  )) broadcastSessionCreated(sessionId);
+  )) readImRuntimePorts().sessionCreated(sessionId);
 }
 
 /**
@@ -835,7 +859,7 @@ export async function switchSessionWorkingDir(
       listPreviewRole: null,
     })
     .where(eq(sessions.id, sessionId));
-  broadcastSessionCreated(sessionId);
+  readImRuntimePorts().sessionCreated(sessionId);
 }
 
 /** 读取 `/model` 修改前的持久化路由快照，用于失败时恢复运行态。 */
@@ -878,7 +902,7 @@ export async function readModelRouteSnapshot(
 export async function updateModelEffort(
   sessionId: string,
   model: string,
-  effort: Effort,
+  effort: Effort | '',
   providerId?: string | null,
 ): Promise<void> {
   const db = getDbClient().drizzle;
@@ -886,7 +910,7 @@ export async function updateModelEffort(
     .update(sessions)
     .set({
       model,
-      effort,
+      effort: effort as Effort,
       ...(providerId !== undefined ? { providerId } : {}),
       updatedAt: Date.now(),
     })

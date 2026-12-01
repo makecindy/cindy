@@ -52,7 +52,7 @@ describe('deriveNavRailEntries', () => {
     expect(entries[1].preview).toBe('第三问');
   });
 
-  // Unit / DESIGN.md §4 Desktop message nav rail preview。既有自动化刻度用例
+  // Unit / chat-surfaces.md「Desktop message nav rail preview」。既有自动化刻度用例
   // 无法区分设备和发送人；同一条 IM 改一次发送人就应改变归属，插件盖章始终优先。
   it('按聊天来源判定本人，兼容只有设备或缺少发送人的旧 IM 消息', () => {
     const hook = { im: 'slack' };

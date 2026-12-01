@@ -188,7 +188,7 @@ export function summarizeSchedule(
     detail: [
       describeScheduleTiming(schedule, localizer),
       describeRunSessionLabel(schedule, localizer),
-      humanizeAgentKind(schedule.agentKind),
+      humanizeAgentKind(schedule.agentKind, localizer),
       describeDestination(schedule, localizer),
     ].filter(Boolean).join(' · '),
     runSessionDetail: describeRunSessionDetail(schedule, localizer),
@@ -238,7 +238,9 @@ export function summarizeRun(
         : presentationText(localizer, 'session.failedScheduleNotice.actionExpired', '这次操作的任务授权已失效。请查看自动化最近一次运行的结果。')
       : run.status === 'failed' && isOneTimeModelRebuildFailure(error)
         ? presentationText(localizer, 'session.failedScheduleNotice.modelRebuildRetry', '指令未发送。请在电脑端打开自动化，选择「立即运行」重试。')
-        : error || previewText(result) || null,
+        : run.status === 'failed' && isScheduleModelOverloaded(error)
+          ? presentationText(localizer, 'session.failedScheduleNotice.modelOverloaded', '所选模型服务暂时满载，自动运行未能完成。')
+          : error || previewText(result) || null,
     markReadLabel: canMarkRead
       ? presentationText(localizer, 'devices.automations.presentation.run.markRead', '已读')
       : null,
@@ -475,9 +477,15 @@ function formatRunDuration(ms: number, localizer?: PresentationLocalizer): strin
       });
 }
 
-function humanizeAgentKind(agentKind: RemoteSchedule['agentKind']): string {
+function humanizeAgentKind(
+  agentKind: RemoteSchedule['agentKind'],
+  localizer?: PresentationLocalizer,
+): string {
   if (agentKind === 'codex') return 'Codex';
   if (agentKind === 'pi') return 'Pi';
+  if (agentKind === 'acp') {
+    return presentationText(localizer, 'models.pluginEngines.genericName', '插件引擎');
+  }
   return 'Claude';
 }
 
@@ -703,6 +711,55 @@ export function isScheduleActionExpired(message?: string): boolean {
   return detail === 'TASK_ACTION_AUTHORIZATION_EXPIRED';
 }
 
+/** Only classify host/provider overload details, not bare numeric tokens or pre-run hook output. */
+export function isScheduleModelOverloaded(message?: string): boolean {
+  const detail = message?.replace(/^scheduled task auto-resume failed: /, '').trim();
+  if (!detail || /^pre-run hook\b/i.test(detail)) return false;
+  return (
+    /\bat capacity\b/i.test(detail) ||
+    /\bcurrently overloaded\b/i.test(detail) ||
+    /\boverloaded_error\b/i.test(detail) ||
+    // Collapse whitespace once so the status pattern never backtracks over whitespace runs.
+    /\b(?:HTTP|API Error:?|status(?: ?code)? ?[:=]?) ?529\b/i.test(detail.replace(/\s+/g, ' '))
+  );
+}
+
+export interface ScheduleSessionProgress {
+  userSendAt?: RemoteTimestamp;
+  activeTurnStartedAt?: RemoteTimestamp;
+  lastTurnEndedAt?: RemoteTimestamp;
+  /** True when the session currently has an unresolved terminal error tail. */
+  hasErrorTail?: boolean;
+}
+
+/**
+ * True when a `scheduled task auto-resume failed` run has already been superseded
+ * by strictly newer progress on its bound session (newer user input, or a newer turn
+ * that started after the failure finished and ended without an active error tail).
+ */
+export function isAutoResumeFailureSupersededBySession(
+  run: Pick<FailedScheduleRunSnapshot, 'finishedAt' | 'errorMsg' | 'failureKind'> | null | undefined,
+  session: ScheduleSessionProgress | null | undefined,
+): boolean {
+  if (!run?.finishedAt || !session) return false;
+  if (run.failureKind && run.failureKind !== 'execution') return false;
+  if (!/^scheduled task auto-resume failed(?::|$)/.test(run.errorMsg ?? '')) return false;
+  const detail = (run.errorMsg ?? '').replace(/^scheduled task auto-resume failed: /, '');
+  if (
+    isScheduleActionExpired(run.errorMsg) ||
+    parseAgentErrorCode(detail)?.code === 'MODEL_CATALOG_UNCONFIRMED'
+  ) {
+    return false;
+  }
+  if (session.hasErrorTail === true) return false;
+  const finishedAt = toMillis(run.finishedAt);
+  if (finishedAt <= 0) return false;
+  if (toMillis(session.userSendAt) > finishedAt) return true;
+  const startedAt = toMillis(session.activeTurnStartedAt);
+  const endedAt = toMillis(session.lastTurnEndedAt);
+  return startedAt > finishedAt && endedAt >= startedAt;
+}
+
 /** The run may be gone by the time a diagnosis task is opened. */
 export function scheduleFailureDetails(run: FailedScheduleRunSnapshot): string {
   const date = new Date(run.firedAt);
@@ -733,6 +790,9 @@ export function scheduleFailureMessageKey(run: FailedScheduleRunSnapshot): strin
   if ((!run.failureKind || run.failureKind === 'execution') && isScheduleActionExpired(run.errorMsg)) {
     return run.nextFireAt && run.nextFireAt > Date.now() ? 'actionScheduled' : 'actionExpired';
   }
+  if ((!run.failureKind || run.failureKind === 'execution') && isScheduleModelOverloaded(run.errorMsg)) {
+    return 'modelOverloaded';
+  }
   return run.failureKind === 'rate-limit' ? 'rateLimited'
     : run.failureKind === 'precheck' ? 'precheck' : 'text';
 }
@@ -743,6 +803,15 @@ export function classifyScheduleFailure(run: RemoteScheduleRun): ScheduleFailure
     return /rate limit/i.test(run.preRunHookResult.stderr ?? '') ? 'rate-limit' : 'precheck';
   }
   return run.errorMsg?.startsWith('pre-run hook') ? 'precheck' : 'execution';
+}
+
+function canRecoverByHealthyCheck(run: RemoteScheduleRun): boolean {
+  if (classifyScheduleFailure(run) !== 'execution') return true;
+  // An unbound script run can already be executing. Agent runs start with
+  // unavailable cost attribution; scripts start with zero before dispatch.
+  return run.status === 'interrupted' && run.errorMsg === 'app restarted'
+    && !run.sessionId?.trim() && !run.preRunHookResult
+    && run.costAttribution === 'unavailable';
 }
 
 /** Full-history callers and lightweight host projections use the same recovery rule. */
@@ -763,7 +832,7 @@ export function activeScheduleFailures(runs: readonly RemoteScheduleRun[]): Set<
   return new Set(runs.filter((run) => {
     if (!isFailedScheduleRun(run) || run.failureRecovered === true) return false;
     const success = successes.get(run.scheduleId);
-    const check = classifyScheduleFailure(run) !== 'execution' ? checks.get(run.scheduleId) : undefined;
+    const check = canRecoverByHealthyCheck(run) ? checks.get(run.scheduleId) : undefined;
     return ![success, check].some((recovered) => recovered
       && compareFailedScheduleRuns(recovered, { runId: run.id, firedAt: toMillis(run.firedAt) }) > 0);
   }).map((run) => run.id));
@@ -774,12 +843,18 @@ export function compareFailedScheduleRuns(a: FailedScheduleRunSnapshot, b: Faile
 export function shouldShowFailedScheduleNotice(state: {
   latestFailedRun?: FailedScheduleRunSnapshot | null;
   userSendAt?: RemoteTimestamp;
+  activeTurnStartedAt?: RemoteTimestamp;
+  lastTurnEndedAt?: RemoteTimestamp;
   readOnly: boolean; tailError: boolean; interrupted: boolean; continuationPending: boolean;
   error: boolean; credentialWait: boolean; streaming: boolean; running: boolean;
 }): boolean {
   const run = state.latestFailedRun;
-  if (run?.finishedAt && toMillis(state.userSendAt) > run.finishedAt
-    && /^scheduled task auto-resume failed(?::|$)/.test(run.errorMsg ?? '')) return false;
+  if (isAutoResumeFailureSupersededBySession(run, {
+    userSendAt: state.userSendAt,
+    activeTurnStartedAt: state.activeTurnStartedAt,
+    lastTurnEndedAt: state.lastTurnEndedAt,
+    hasErrorTail: state.tailError || state.error,
+  })) return false;
   return !!run && !state.readOnly && !state.tailError && !state.interrupted
     && !state.continuationPending && !state.error && !state.credentialWait && !state.streaming && !state.running;
 }

@@ -152,13 +152,75 @@ The command-line entry is `PREFIX/launch`. If desired, create a `cindy` symlink
 to that entry in a directory already on PATH, but do not replace an existing
 command belonging to a different installation.
 
+### Ubuntu 24.04+ prerequisites for user-directory installations
+
+On Ubuntu / Debian, the official system `.deb` remains the recommended route.
+Using the manual user-directory layout on Ubuntu 24.04+ requires one-time
+administrator setup before Cindy can start or update cleanly:
+
+1. **Allow Electron's user-namespace sandbox via AppArmor.** Ubuntu 24.04+ sets
+   `kernel.apparmor_restrict_unprivileged_userns = 1` by default. System `.deb`
+   installations work out of the box because `dpkg` installs
+   `/usr/lib/cindy/chrome-sandbox` as root-owned setuid (`4755`), whereas
+   `install-user.sh` runs without root and strips setuid bits. Without an
+   AppArmor profile for your chosen prefix, Electron exits immediately on
+   launch. Have an administrator add a minimal profile (adjusting `<user>` and
+   the prefix if customized, for example `cindy-cn`) and load it with
+   `sudo apparmor_parser -r /etc/apparmor.d/cindy-user`:
+
+```text
+# /etc/apparmor.d/cindy-user
+abi <abi/4.0>,
+include <tunables/global>
+
+profile cindy-user "/home/<user>/.local/opt/cindy/releases/*/Cindy" flags=(unconfined) {
+  userns,
+}
+```
+
+   Do **not** disable Electron sandboxing, pass `--no-sandbox`, or disable
+   `kernel.apparmor_restrict_unprivileged_userns` system-wide.
+
+2. **Install required packaging tools.** `install-user.sh` requires `bsdtar`
+   from `libarchive-tools` (optional on Ubuntu and not preinstalled), and
+   `register-desktop.sh` requires `desktop-file-utils` and `xdg-utils`:
+
+```sh
+sudo apt install libarchive-tools desktop-file-utils xdg-utils
+```
+
+3. **Uninstall any existing system `.deb` before migrating.** Quit Cindy fully
+   and run `sudo apt remove cindy` before installing and registering the user
+   layout. Keeping both installed causes dual-installation conflicts:
+   - The application menu shows two launchers (`Cindy` from
+     `/usr/share/applications/cindy.desktop` and `Cindy (User)` from
+     `~/.local/share/applications/com.xd.cindy.user.h*.desktop`), and existing
+     pinned Dock icons continue launching the old `.deb`.
+   - `/usr/bin/cindy` continues pointing to `/usr/lib/cindy/Cindy`.
+   - An existing login startup entry (`~/.config/autostart/cindy.desktop`)
+     continues launching the old `.deb` at login rather than the user
+     installation's `com.xd.cindy.user.h*.desktop` entry.
+
+   Removing the system `.deb` does not delete user data (`~/.config/Cindy` or
+   `~/.config/CindyGlobal`) or Secret Service keyring entries. After switching,
+   re-enable "Launch at login" in Settings if you used it previously.
+
 ## Updates, existing installations, and recovery
 
-Choose Update in Cindy, then restart when convenient. Linux never installs
-while idle. Managed user installs need no system password. System `.deb`
-installs still request authorization. Unknown/package-manager-owned layouts
-are rejected **before Cindy quits or stops active work** with a guide prompt.
-The downloaded package remains available.
+Managed user installs need no system password, so they behave like macOS:
+Settings → About offers "Install updates automatically when idle", and a staged
+update is also applied at the next launch. System `.deb` installs request
+pkexec authorization, so they only install when you choose to restart and the
+switch is not shown. An administrator can make a system `.deb` install
+unattended as well by letting polkit grant `org.freedesktop.policykit.exec`
+to the desktop user without a prompt (Cindy checks this with `pkcheck`); the
+switch then appears and idle/startup installs proceed. Only do this where that
+user already has equivalent passwordless root, such as a single-user cloud
+desktop. Unknown/package-manager-owned layouts, and system `.deb`
+installs on a computer without `pkexec`, are rejected **before Cindy quits or
+stops active work** with a guide prompt. The downloaded package remains
+available; switching to a managed user install (above; on Ubuntu 24.04+,
+complete the prerequisites above first) enables unattended updates.
 
 Each update verifies the manifest size and SHA-256 again using a private
 snapshot, checks the package's version/architecture/region, then prepares a new

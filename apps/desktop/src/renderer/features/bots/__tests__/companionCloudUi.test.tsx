@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CompanionCloudSnapshot } from '../../../../shared/companionCloud';
+import type { CompanionCloudSnapshot, CompanionTransferTarget } from '../../../../shared/companionCloud';
 
 const h = vi.hoisted(() => ({
   owner: { dataOwnerId: 'test-owner', generation: 0 },
@@ -412,7 +412,8 @@ describe('BotHomeComputerSetting', () => {
   const bot = { id: 'mia', name: 'Mia' };
   const openMenu = () => fireEvent.keyDown(screen.getByTestId('bot-home-computer-row'), { key: 'ArrowDown' });
   const laptop = { deviceId: 'laptop', name: 'Laptop', online: true };
-  const local = (targets = [laptop]) => ({ homeDeviceId: 'desk', mode: 'local', targets });
+  const cloud = { deviceId: 'cloud-device-0123456789abcdef01234567', name: 'Cloud Cindy', online: true };
+  const local = (targets: CompanionTransferTarget[] = [laptop]) => ({ homeDeviceId: 'desk', mode: 'local', targets });
   const show = (cloud: CompanionCloudSnapshot, props: Partial<typeof bot & { status: string }> = {}) => {
     resetCompanionCloudStoreForTests(cloud);
     maker.getCompanionCloudState.mockResolvedValue(cloud);
@@ -475,6 +476,42 @@ describe('BotHomeComputerSetting', () => {
     expect(await screen.findByText('bots.cloud.homeOutdated:{"name":"Mia","device":"Laptop"}')).toBeTruthy();
   });
 
+  // #13976 follow-up, unit: the same outdated flag needs a different next step
+  // for a cloud target and for a desktop that can be upgraded.
+  it.each([
+    { target: cloud, item: 'projectUnavailableItem', note: 'projectUnavailableNote' },
+    { target: laptop, item: 'targetOutdatedItem', note: 'olderTargetNote' },
+  ])('explains project support in the menu and confirmation for $target.name', async ({ target, item, note }) => {
+    maker.getCompanionHomeChoices.mockResolvedValue(local([{ ...target, outdated: true }]));
+    maker.switchCompanionHome.mockResolvedValue({ ok: true });
+    show(snapshot('desk'));
+    openMenu();
+    const params = JSON.stringify({ device: target.name });
+    fireEvent.click(await screen.findByText(`bots.cloud.${item}:${params}`));
+    expect(await screen.findByText(`bots.cloud.${note}:${params}`)).toBeTruthy();
+    expect(maker.switchCompanionHome).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: `bots.cloud.switchAction:${params}` }));
+    await waitFor(() => expect(maker.switchCompanionHome).toHaveBeenCalledWith('mia', target.deviceId, undefined));
+  });
+
+  // #14006 follow-up (unit): a cloud destination alone does not imply that its
+  // notification limit applies. The old confirmation always showed the caveat.
+  it.each([
+    { target: cloud, hasProjectAutomations: true, showNotice: true },
+    { target: cloud, hasProjectAutomations: false, showNotice: false },
+    { target: laptop, hasProjectAutomations: true, showNotice: false },
+  ])('shows the project notification caveat when applicable ($target.name, $hasProjectAutomations)', async ({ target, hasProjectAutomations, showNotice }) => {
+    maker.getCompanionHomeChoices.mockResolvedValue(local([
+      { ...target, ...(hasProjectAutomations ? { projectAutomationNotice: true } : {}) },
+    ]));
+    show(snapshot('desk'));
+    openMenu();
+    fireEvent.click(await screen.findByText(`bots.cloud.switchTo:${JSON.stringify({ device: target.name })}`));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent?.includes('bots.cloud.projectDesktopNotificationUnavailable')).toBe(showNotice);
+    expect(maker.switchCompanionHome).not.toHaveBeenCalled();
+  });
+
   it('explains a local Cindy conflict when changing the main computer', async () => {
     h.ensureLoaded.mockResolvedValue([{ id: 'local-orphan', status: 'active' }]);
     maker.getCompanionHomeChoices.mockResolvedValue(local());
@@ -507,21 +544,26 @@ describe('BotHomeComputerSetting', () => {
     await waitFor(() => expect(h.navigate).toHaveBeenCalledWith('/bots/local-orphan?settings=1'));
   });
 
-  // #12112, unit: distinguish oversized skills from older hosts' generic version refusals;
-  // either refusal keeps the owner on the current buddy instead of navigating to the target.
+  // #12112 and #13976 follow-up, unit: preserve the refusal and skill detail,
+  // and offer an update only for a desktop destination.
+  const skill = { slug: 'research-paper-writing', bodyBytes: 71_560 };
   it.each([
-    { code: 'OFFLINE', key: 'switchOffline' },
-    { code: 'TARGET_OUTDATED', key: 'targetOutdated' },
-    { code: 'SKILL_TARGET_OUTDATED', key: 'skillTargetOutdated' },
-    { code: 'SKILL_TARGET_OUTDATED', key: 'skillTargetOutdated', oversizedSkill: { slug: 'research-paper-writing', bodyBytes: 71_560 } },
-  ])('shows why a move did not happen ($code)', async ({ code, key, oversizedSkill }) => {
-    maker.getCompanionHomeChoices.mockResolvedValue(local());
+    { target: laptop, code: 'OFFLINE', key: 'switchOffline' },
+    { target: cloud, code: 'TARGET_OUTDATED', key: 'projectMoveRefused' },
+    { target: laptop, code: 'TARGET_OUTDATED', key: 'targetOutdated' },
+    { target: cloud, code: 'SKILL_TARGET_OUTDATED', key: 'skillTargetOutdated' },
+    { target: laptop, code: 'SKILL_TARGET_OUTDATED', key: 'desktopSkillTargetOutdated' },
+    { target: cloud, code: 'SKILL_TARGET_OUTDATED', key: 'skillTargetOutdated', oversizedSkill: skill },
+    { target: laptop, code: 'SKILL_TARGET_OUTDATED', key: 'desktopSkillTargetOutdated', oversizedSkill: skill },
+  ])('shows why a move to $target.name did not happen ($code)', async ({ target, code, key, oversizedSkill }) => {
+    maker.getCompanionHomeChoices.mockResolvedValue(local([target]));
     maker.switchCompanionHome.mockResolvedValue({ ok: false, code, oversizedSkill });
     show(snapshot('desk'));
     openMenu();
-    fireEvent.click(await screen.findByText('bots.cloud.switchTo:{"device":"Laptop"}'));
-    fireEvent.click(await screen.findByRole('button', { name: 'bots.cloud.switchAction:{"device":"Laptop"}' }));
-    const params = { name: 'Mia', device: 'Laptop', ...(oversizedSkill && { context: 'skill', ...oversizedSkill }) };
+    const deviceParams = JSON.stringify({ device: target.name });
+    fireEvent.click(await screen.findByText(`bots.cloud.switchTo:${deviceParams}`));
+    fireEvent.click(await screen.findByRole('button', { name: `bots.cloud.switchAction:${deviceParams}` }));
+    const params = { name: 'Mia', device: target.name, ...(oversizedSkill && { context: 'skill', ...oversizedSkill }) };
     expect((await screen.findByRole('alert')).textContent).toBe(`bots.cloud.${key}:${JSON.stringify(params)}`);
     expect(h.navigate).not.toHaveBeenCalled();
   });
@@ -589,6 +631,23 @@ describe('companionCloudStore', () => {
 });
 
 describe('CompanionShadowBanner', () => {
+  // #13642, unit: a background model diagnosis arrives after an unsuccessful manual take-over.
+  it('replaces the previous take-over error when the local home needs a model', async () => {
+    const { CompanionShadowBanner } = await import('../CompanionShadowBanner');
+    const cloud = snapshot('desk');
+    cloud.demotedBotIds = ['mia'];
+    resetCompanionCloudStoreForTests(cloud);
+    maker.getCompanionCloudState.mockResolvedValue(cloud);
+    maker.takeOverCompanion.mockResolvedValue({ ok: false, code: 'OFFLINE' });
+    render(<CompanionShadowBanner botId="mia" name="Mia" />);
+    fireEvent.click(screen.getByText('bots.cloud.continueHere'));
+    expect(await screen.findByText('bots.cloud.takeOverOffline:{"name":"Mia"}')).toBeTruthy();
+    act(() => resetCompanionCloudStoreForTests({ ...cloud, actors: cloud.actors.map(actor => ({ ...actor, needsModelSetup: true })) }));
+    expect(screen.getByText('bots.cloud.modelSetupHint')).toBeTruthy();
+    act(() => resetCompanionCloudStoreForTests(cloud));
+    expect(screen.getByText('bots.cloud.shadowHint')).toBeTruthy();
+  });
+
   it('explains the local Cindy conflict on the shadowed copy', async () => {
     const { CompanionShadowBanner } = await import('../CompanionShadowBanner');
     resetCompanionCloudStoreForTests(snapshot('laptop'));

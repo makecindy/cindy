@@ -1,6 +1,5 @@
 import { stat } from 'node:fs/promises';
 
-import { app } from 'electron';
 import { and, eq } from 'drizzle-orm';
 
 import { ensureDialogueWorkspaceDir, isManagedDialogueWorkspace } from '../localDb/dialogueWorkspace.js';
@@ -12,6 +11,7 @@ import { getDbClient } from '../localDb/client/current.js';
 import { botGroupPlans, botProfileVersions, botProfiles, botSessionLinks, sessions } from '../localDb/schema.js';
 import { readBotProjectMode } from '../../shared/botProjectMode.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
+import { getUserDataDir } from '../userDataPath.js';
 import { botGroupPlanRouteKey, groupLaneOfRouteKey, groupLaneUsesChatWorkspace, parseBotGroupPlanRouteKey } from '../../shared/botGroupChat.js';
 
 export interface BotWorkspaceRuntimeDeps {
@@ -30,7 +30,7 @@ export async function privateBotWorkspace(botId: string, projectMode: boolean, d
     const projectDir = await (deps.registeredProject ?? registeredTaskProject)(teammateWorkspaceDir(root, botId));
     return { projectDir, workspaceKind: projectDir ? 'project' as const : 'dialogue' as const, workingDir: projectDir ?? undefined };
   }
-  const workingDir = await (deps.ensureWorkspaceDir ?? ensureBotWorkspaceDir)(root, botId, (deps.legacyUserDataPath ?? (() => app.getPath('userData')))());
+  const workingDir = await (deps.ensureWorkspaceDir ?? ensureBotWorkspaceDir)(root, botId, (deps.legacyUserDataPath ?? getUserDataDir)());
   return { projectDir: null, workspaceKind: 'dialogue' as const, workingDir };
 }
 

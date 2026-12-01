@@ -166,6 +166,10 @@ export {
   type SessionQueueControlErrorCode,
   type SessionQueueSteerReason,
   type SessionRuntimeProfile,
+  type SessionRuntimeRouteChange,
+  type SessionRuntimeRouteChangeActor,
+  type SessionRuntimeRouteEndpoint,
+  type SessionRuntimeRouteSource,
   type SessionRuntimeSnapshot,
   type SessionSteerErrorCode,
   type SessionStopErrorCode,
@@ -195,8 +199,11 @@ export {
   TASK_DIGEST_MAX_BYTES,
   TASK_DIGEST_TEXT_MAX,
   type GetTaskDigestToolDeps,
+  type TaskDigestCurrentRoute,
   type TaskDigestPhase,
   type TaskDigestRoute,
+  type TaskDigestRouteChange,
+  type TaskDigestRouteEndpoint,
   type TaskDigestWire,
 } from './get_task_digest.js';
 export {

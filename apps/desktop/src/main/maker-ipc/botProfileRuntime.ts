@@ -22,7 +22,7 @@ import {
   botSessionLinks,
   sessions,
 } from '../localDb/schema.js';
-import { clearBotAttention, noteBotAttention } from './botAttentionService.js';
+import { clearBotAttention, noteBotAttention } from './botAttentionServiceCore.js';
 import { createLogger } from '../logger.js';
 import { PROVIDER_NAME_TO_PLUGIN_ID } from '../maker-host/plugins/builtin-plugins.js';
 import { normalizeBotToolCapabilities } from '../../shared/botCapabilitySelection.js';
@@ -204,6 +204,7 @@ function runtimeFailureMetadata(
 
 export async function markBotProfileRuntimeApplied(
   snapshot: BotProfileRuntimeSnapshot,
+  notify?: (botId: string) => void,
 ): Promise<boolean> {
   const appliedAt = Date.now();
   const transitioned = await getDbClient().tx<boolean>('bots.finishRuntime', {
@@ -225,7 +226,7 @@ export async function markBotProfileRuntimeApplied(
       }),
   });
   if (transitioned) {
-    await clearBotAttention({ botId: snapshot.botId, successfulAt: appliedAt }).catch((error) => {
+    await clearBotAttention({ botId: snapshot.botId, successfulAt: appliedAt }, notify).catch((error) => {
       log.warn('Bot runtime attention clear failed', {
         botId: snapshot.botId,
         error: error instanceof Error ? error.message : String(error),
@@ -238,6 +239,7 @@ export async function markBotProfileRuntimeApplied(
 export async function markBotProfileRuntimeFailed(
   snapshot: BotProfileRuntimeSnapshot,
   input: { stage: BotRuntimeFailureStage; error: unknown },
+  notify?: (botId: string) => void,
 ): Promise<boolean> {
   const failedAt = Date.now();
   const failure = runtimeFailureMetadata(input.stage, input.error);
@@ -261,7 +263,7 @@ export async function markBotProfileRuntimeFailed(
       botId: snapshot.botId,
       failure: input.error,
       observedAt: failedAt,
-    }).catch((error) => {
+    }, notify).catch((error) => {
       log.warn('Bot runtime attention update failed', {
         botId: snapshot.botId,
         error: error instanceof Error ? error.message : String(error),
@@ -531,7 +533,8 @@ export async function hydrateBotProfileRuntime(
   if (!row || !['canonical', 'delegation', 'group', 'channel', 'thread', 'routine'].includes(row.role)) return null;
   // A private-chat topic is the owner's own conversation, so it carries the main
   // Chat's owner-private abilities (cindy-bots-runtime.md「私聊话题」).
-  const ownerChat = row.role === 'canonical' || row.role === 'thread' || row.role === 'routine';
+  const privateChat = row.role === 'canonical' || row.role === 'thread';
+  const ownerChat = privateChat || row.role === 'routine';
   const [profile] = await db
     .select()
     .from(botProfiles)
@@ -1094,6 +1097,11 @@ export async function hydrateBotProfileRuntime(
           // Same local canonical boundary as isBotAuthorizationSession; remote Pi still has plugins.
           pluginAuthorizationCardsEnabled: opts.remoteHostId == null })]
         : []),
+      ...(privateChat ? [
+        'From this private chat you cannot post to a Cindy group or @mention its members there. '
+        + 'If asked, explain that nothing was sent and provide text the user can paste in the target group, '
+        + 'where they can select the member to mention.',
+      ] : []),
     ],
   };
   opts.botProfileContextPrompt = [

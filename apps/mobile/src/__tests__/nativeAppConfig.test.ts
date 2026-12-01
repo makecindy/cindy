@@ -27,6 +27,7 @@ const managedEnvKeys = [
   'CINDY_USE_LOCAL_REGION_CONFIG',
   'CINDY_SELF_HOST_REGIONS_FILE',
   'CINDY_MOBILE_OTA_NATIVE',
+  'CINDY_MOBILE_CARPLAY',
   'CINDY_MOBILE_UPDATES_URL',
 ];
 let previousEnv: Record<string, string | undefined>;
@@ -586,6 +587,29 @@ describe('mobile native app config', () => {
     }
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：解析真实 app.config.js，确认普通构建的 resolved Expo
+  //   config 不含 CarPlay config plugin，而显式 CarPlay 构建才注册它。
+  // - Bug／规则依据：PR #14088 review P1；config plugin 会进入 iOS / Android
+  //   runtime fingerprint，即使插件收到 enabled: false 也会污染普通构建。
+  // - 现有覆盖缺口：此前没有断言 CarPlay 插件是否从 resolved config 完全剥离。
+  // - 最小失败输入：未设置 CINDY_MOBILE_CARPLAY 的普通构建仍包含 with-carplay。
+  // - tier：unit；不启动原生工程，只验证生产配置入口的 resolved plugin 列表。
+  it('keeps the CarPlay config plugin out of ordinary resolved configs', () => {
+    const buildConfig = require(resolve(process.cwd(), 'app.config.js'));
+    const ordinary = buildConfig();
+    expect(ordinary.plugins).not.toContainEqual(
+      expect.arrayContaining(['./plugins/with-carplay']),
+    );
+
+    process.env.CINDY_MOBILE_CARPLAY = '1';
+    const carPlay = buildConfig();
+    expect(carPlay.plugins).toContainEqual([
+      './plugins/with-carplay',
+      { enabled: true },
+    ]);
+  });
+
   it('keeps audio capture foreground-only in native builds', () => {
     const appJson = JSON.parse(
       readFileSync(resolve(process.cwd(), 'app.json'), 'utf8'),
@@ -610,6 +634,19 @@ describe('mobile native app config', () => {
     expect(imagePickerPlugin).toEqual([
       'expo-image-picker',
       expect.objectContaining({
+        microphonePermission:
+          'Cindy needs microphone access for voice input in remote sessions.',
+      }),
+    ]);
+    // 扫码登录的相机插件:microphonePermission 写 false 会删掉 Info.plist 里语音输入要用的
+    // NSMicrophoneUsageDescription,必须与语音输入同一条说明。
+    const cameraPlugin = appJson.expo.plugins.find(
+      (plugin: unknown) => Array.isArray(plugin) && plugin[0] === 'expo-camera',
+    );
+    expect(cameraPlugin).toEqual([
+      'expo-camera',
+      expect.objectContaining({
+        barcodeScannerEnabled: true,
         microphonePermission:
           'Cindy needs microphone access for voice input in remote sessions.',
       }),
