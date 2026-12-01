@@ -151,6 +151,8 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     // The Host has no Orca worker dispatch or scheduled remote teammate quota waits.
     workerInputs: undefined,
     scheduledQuotaInputs: undefined,
+    // The Node Host does not manage local subscription-account pools.
+    canSwitchAccountNow: undefined,
     saveTurnStartedAtForDeferred: sessionId => ports.history(sessionId).saveTurnStartedAtForDeferred(sessionId),
     // Scheduler (see above).
     beginSchedulerAutoResume: () => {},

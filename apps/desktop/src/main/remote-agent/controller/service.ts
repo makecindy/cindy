@@ -69,6 +69,7 @@ import type { LocalMcpTarget } from './router';
 import { RemoteAgentPoller, RemoteAgentRunClient, RemoteAgentRemoteError, remoteAgentInvoker } from './runClient';
 import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy.js';
 import { registerPendingRemoteStart, startRemoteAgentSession, type PreparedRemoteMcp } from './startRemote';
+import type { RemoteExecBackgroundContinuation } from './backgroundJobWakeup';
 import { authorizeSharedTaskExecutor, authorizeSharedTaskHistory, sharedTaskLeaseDeadline,
   trackLiveSharedTaskTarget, rememberSharedTaskAuthorization, forgetSharedTaskAuthorization,
   captureSharedTaskAuthorizationCheck } from './providerShareTaskLocation.js';
@@ -126,6 +127,8 @@ export interface DeviceAgentServiceDeps {
   sharedProviderCredentialNotice?(): string;
   /** 远程执行器访问本机工作树前等待后台 worktree 完整检出就绪。 */
   ensureWorktreeReady?(sessionId: string, signal?: AbortSignal): Promise<void>;
+  /** 远程执行器（cindy_exec）工作类后台命令自然退出时的自动续跑通道（动态读取，兼容延迟注册）。 */
+  backgroundContinuation?(): RemoteExecBackgroundContinuation | null;
   logger: Logger;
 }
 
@@ -841,6 +844,18 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       attachmentPreservation: deps.attachmentPreservation,
       attachmentStorageRoots: deps.attachmentStorageRoots,
       ...(deps.ensureWorktreeReady ? { ensureWorktreeReady: deps.ensureWorktreeReady } : {}),
+      ...(deps.backgroundContinuation
+        ? {
+            backgroundContinuation: {
+              dispatch: async (req) => {
+                const targetContinuation = deps.backgroundContinuation?.();
+                if (!targetContinuation) return { ok: false };
+                return targetContinuation.dispatch(req);
+              },
+              cancelQueued: (sid, cid) => deps.backgroundContinuation?.()?.cancelQueued?.(sid, cid) ?? false,
+            },
+          }
+        : {}),
       invoke: poller.invoke,
       poller,
       pool: poolFor(target),

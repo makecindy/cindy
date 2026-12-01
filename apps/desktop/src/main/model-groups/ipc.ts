@@ -19,7 +19,7 @@ import { desktopModelGroupRuntime, warmDesktopAutoUsageProfile } from './desktop
 import { createModelGroupHandlers, type ModelGroupHandlersPorts } from './handlersCore.js';
 import type { ModelGroupRouteNotePorts } from './routeNote.js';
 
-let pendingSelectionPorts: Pick<ModelGroupHandlersPorts, 'readPendingSessionTarget' | 'markPendingModelGroupPick'> = {};
+let pendingSelectionPorts: Pick<ModelGroupHandlersPorts, 'readPendingSessionTarget' | 'markPendingModelGroupPick' | 'withSelectionLock' | 'readSessionModelChoice' | 'saveDeferredRouteChoice' | 'cancelDeferredRouteChoice'> = {};
 
 export function registerModelGroupPendingSelection(ports: typeof pendingSelectionPorts): void {
   pendingSelectionPorts = ports;
@@ -86,11 +86,17 @@ const routeNotePorts: ModelGroupRouteNotePorts = {
 export const desktopModelGroupHandlers = createModelGroupHandlers({
   runtime: () => desktopModelGroupRuntime,
   isDeviceLink: () => isDeviceLinkInvoke(),
-  restrictDeviceLinkModelSources: true,
   deviceLinkOrigin: () => readDeviceLinkModelSelectionOrigin(),
   readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
   readPendingSessionTarget: (sessionId) => pendingSelectionPorts.readPendingSessionTarget?.(sessionId) ?? null,
   markPendingModelGroupPick: (sessionId, pickedKey) => pendingSelectionPorts.markPendingModelGroupPick?.(sessionId, pickedKey),
+  withSelectionLock: (sessionId, work) => pendingSelectionPorts.withSelectionLock?.(sessionId, work) ?? work(() => {}),
+  readSessionModelChoice: async (sessionId) => pendingSelectionPorts.readSessionModelChoice?.(sessionId) ?? null,
+  saveDeferredRouteChoice: async (...args) => {
+    if (!pendingSelectionPorts.saveDeferredRouteChoice) throw new Error('Model selection is unavailable');
+    await pendingSelectionPorts.saveDeferredRouteChoice(...args);
+  },
+  cancelDeferredRouteChoice: async (sessionId) => pendingSelectionPorts.cancelDeferredRouteChoice?.(sessionId) ?? false,
   pinLocalSource: async (sessionId, { providerId, accountId }) => {
     if (accountId) {
       await bindSessionSubscriptionAccount(sessionId, providerId, accountId).catch(() => undefined);

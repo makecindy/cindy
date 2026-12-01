@@ -156,7 +156,10 @@ vi.mock('../runtime.js', () => ({
   getProviderGroupOwnerScope: () => state.owner,
   hasProviderGroupContinuityHandler: () => false,
 }));
-vi.mock('../../remote-agent/host/limitsStore.js', () => ({ readRemoteAgentLimitsState: () => ({ value: {} }) }));
+vi.mock('../../remote-agent/host/limitsStore.js', () => ({
+  readRemoteAgentLimitsState: () => ({ value: {} }),
+  onRemoteAgentLimitsChanged: () => () => {},
+}));
 vi.mock('../../remote-agent/host/providerAccess', () => ({ createGuestProviderRouteBinder: () => vi.fn() }));
 vi.mock('../../remote-agent/host/transcripts', () => ({}));
 vi.mock('../../cindy-media/generatedImageStorage', () => ({}));

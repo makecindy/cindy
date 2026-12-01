@@ -52,13 +52,16 @@ export function readMobileBotGroupMentionRecency(scopeKey: string, groupId: stri
 export function recordMobileBotGroupMentionedTargets(scopeKey: string, groupId: string | undefined, botIds: readonly string[], now = Date.now()): void {
   if (!scopeKey || !groupId || botIds.length === 0) return;
   const state = stateFor(scopeKey);
+  loadScope(scopeKey);
   const nextGroup = recordBotGroupMentionRecency(state.store[groupId], botIds, now);
   if (Object.keys(nextGroup).length === 0) return;
   state.rev += 1;
   state.store = pruneBotGroupMentionRecencyStore({ ...state.store, [groupId]: nextGroup });
   notify();
-  const payload = JSON.stringify(state.store);
-  state.writes = state.writes.catch(() => undefined).then(() => AsyncStorage.setItem(storageKey(scopeKey), payload)).catch(() => undefined);
+  state.writes = state.writes.then(async () => {
+    await state.loaded;
+    await AsyncStorage.setItem(storageKey(scopeKey), JSON.stringify(state.store));
+  }).catch(() => undefined);
 }
 
 export function useMobileBotGroupMentionRecency(scopeKey: string, groupId: string | undefined): BotGroupMentionRecency {

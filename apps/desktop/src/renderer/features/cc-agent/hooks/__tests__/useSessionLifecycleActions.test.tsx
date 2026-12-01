@@ -321,6 +321,24 @@ describe('archive uses current state after asynchronous checks', () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
+  // #11574, unit: the ID-only lookup resolves to another computer. Archive and
+  // restore from an explicit inbox row must transition only that row's host.
+  it('archives and restores on the explicit row device when the ID lookup points elsewhere', async () => {
+    mocks.resolveStatusWriteTarget.mockResolvedValue({ kind: 'device-link', deviceId: 'other' });
+    const { result } = renderHook(() => useSessionLifecycleActions());
+    const target = { kind: 'device-link', deviceId: 'selected' } as const;
+    await act(async () => {
+      await result.current.runSessionAction('session-1', 'archive', { activeSessionId: null, statusWriteTarget: target });
+      await result.current.unarchiveSession('session-1', target);
+    });
+    expect(mocks.setStatus).toHaveBeenNthCalledWith(1, 'session-1', 'archived', target);
+    expect(mocks.setStatus).toHaveBeenNthCalledWith(2, 'session-1', 'active', target);
+    expect(mocks.beginPendingStatus).toHaveBeenNthCalledWith(1, 'selected', 'session-1', 'archived');
+    expect(mocks.beginPendingStatus).toHaveBeenNthCalledWith(2, 'selected', 'session-1', 'active');
+    expect(mocks.closeSessionQuery).toHaveBeenCalledWith('session-1', 'selected');
+    expect(mocks.purgeSession).not.toHaveBeenCalled();
+  });
+
   it('keeps a route changed while resolving the status write target', async () => {
     mocks.resolveStatusWriteTarget.mockImplementationOnce(async () => {
       window.history.replaceState(null, '', '#/settings');

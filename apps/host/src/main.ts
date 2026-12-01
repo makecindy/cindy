@@ -1493,6 +1493,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         createDraft: draft => telegramStorage.create(draft),
         touchUserSendInDb: touchUserSend,
         restoreArchivedSession: taskRestore.restoreArchivedSessionForSend,
+        isBusyForArchive: isHostTaskBusyForArchive,
         readHiddenProjects: () => currentProfileSettings().sidebar.hiddenProjectKeys,
         worktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(dataDir),
         subscribeProjectsChanged: notify => eventHub.subscribe((event: Record<string, unknown>) => {
@@ -1527,9 +1528,9 @@ const sessionDraftPorts = {
   notifyPluginSessionCreated: (input: { sessionId: string; workdir?: string }) => eventHub.publish({ type: 'session_created', ...input }),
 };
 setOnSessionTurnEndedPersisted(
-  (sessionId, endedAt, capturedScope) => {
+  (sessionId, patch, capturedScope) => {
     if (capturedScope && !isDataOwnerBroadcastScopeCurrent(capturedScope as ReturnType<typeof captureDataOwnerBroadcastScope>)) return;
-    eventHub.publish({ type: 'session_changed', sessionId, patch: { lastTurnEndedAt: endedAt } });
+    eventHub.publish({ type: 'session_changed', sessionId, patch });
   },
   captureDataOwnerBroadcastScope,
 );
@@ -2003,6 +2004,14 @@ const runtimePluginSettings = profileServices.plugins({
   },
   publish: event => eventHub.publish(event),
 });
+const isHostTaskBusyForArchive = (id: string) =>
+  !agentGraph
+  || inputQueue.isTurnRunning(id)
+  || inputQueue.isTurnRecovering(id)
+  || Boolean(agentGraph.maker.getSession(id)?.isTurnRunning())
+  || (agentGraph.maker.getSession(id)?.listBackgroundTasks().length ?? 0) > 0
+  || isProvisionalSession(id);
+
 const serverDeps = {
   runtimePluginSettings,
   pluginChromium: () => chromiumReadiness,
@@ -2280,6 +2289,7 @@ const serverDeps = {
   },
   updateSession: (() => {
     const run = createHostSessionUpdate({
+      isBusyForArchive: isHostTaskBusyForArchive,
       restoreTaskToActive: taskRestore.restoreTaskToActive,
       publish: event => eventHub.publish(event),
       setModel: (sessionId, model, providerId, revision, selection) =>
@@ -3009,6 +3019,11 @@ function startDeviceLink(): void {
   const companionEntry = createHostCompanionEntry({
     selfDeviceId: () => remoteIdentityReady ? currentDeviceId : null,
     projectAutomationRestoreIssues: id => companionAssembly?.runtime()?.projectAutomationRestoreIssues(id),
+    deleteCompanion(...args) {
+      const active = companionAssembly?.runtime();
+      if (!active) throwIpcError('PRECONDITION_FAILED', 'Buddy service is unavailable');
+      return active.deleteHere(...args);
+    },
     profileHoldGeneration: inputQueue.profileHoldGeneration,
     profileHeld: inputQueue.isHeldForDesktop,
     request(route, signal) {
@@ -3034,7 +3049,7 @@ function startDeviceLink(): void {
       enqueueCompanion: inputQueue.enqueueCompanion, stopCompanion: inputQueue.stopCompanion,
       isTurnRunning: inputQueue.isTurnRunning, isTurnRecovering: inputQueue.isTurnRecovering,
       hasPendingQueuedWork: inputQueue.hasPendingQueuedWork, rebuildCompanionContext: inputQueue.rebuildCompanionContext,
-      closeRuntime: inputQueue.closeRuntime, wakeSession: inputQueue.wakeSession,
+      closeRuntime: inputQueue.closeRuntime, withTaskInputSuspended: inputQueue.withTaskInputSuspended, wakeSession: inputQueue.wakeSession,
       profileHoldGeneration: inputQueue.profileHoldGeneration, isHeldForDesktop: inputQueue.isHeldForDesktop,
     },
     entry: companionEntry,
@@ -3072,6 +3087,11 @@ function startDeviceLink(): void {
       memory: () => makerMemory,
       remoteControlEnabled: () => deviceLink?.state().enabled === true,
       onProjectAliasesChanged,
+      deleteProjectSchedules: hostScheduler.deleteCompanionProjectSchedules,
+      onRetiredTasksChanged: (ids, status) => {
+        for (const sessionId of ids) eventHub.publish({ type: 'session_changed', action: 'update',
+          sessionId, status, patch: { status } });
+      },
       onSessionCreated: sessionDraftPorts.emitSessionCreated,
       insertHistory: (id, body, fence) => { fence.assertCurrent(); return insertSessionMessage(id, body); },
     }),
@@ -3190,8 +3210,7 @@ function startDeviceLink(): void {
     hasPendingQueuedWork: id => inputQueue.hasPendingQueuedWork(id),
     readSessionActivityMeta: readHostSessionActivityMeta,
     getHistoryToolName: (id, toolUseId) => inputQueue.getHistoryToolName(id, toolUseId),
-    isBusyForProjectArchive: id => !agentGraph || inputQueue.isTurnRunning(id)
-      || !!agentGraph.maker.getSession(id)?.isTurnRunning() || isProvisionalSession(id),
+    isBusyForProjectArchive: isHostTaskBusyForArchive,
     sessionInTurn: id => agentGraph?.maker.getSession(id)?.isTurnRunning() === true
       || inputQueue.isTurnRunning(id) || inputQueue.isTurnRecovering(id),
     closeRuntimeSession: id => {

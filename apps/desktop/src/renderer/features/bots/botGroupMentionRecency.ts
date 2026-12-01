@@ -54,8 +54,9 @@ export function recordBotGroupMentionedTargets(groupId: string, botIds: readonly
   } else {
     const key = `${STORAGE_PREFIX}${encodeURIComponent(owner)}`;
     const raw = JSON.stringify(pruned);
-    cache = { key, raw, store: pruned };
-    try { window.localStorage.setItem(key, raw); } catch { /* keep in-memory cache */ }
+    let persisted = cache?.key === key ? cache.raw : null;
+    try { window.localStorage.setItem(key, raw); persisted = raw; } catch { /* keep in-memory recency */ }
+    cache = { key, raw: persisted, store: pruned };
   }
   notify();
 }

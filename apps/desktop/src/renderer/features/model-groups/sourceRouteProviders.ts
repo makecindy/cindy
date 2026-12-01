@@ -162,7 +162,11 @@ export function withSourceRouteProviders(
    * - 直接指着某个成员、而合并后的条目里没有这个模型时，那个成员照旧单列，不让当前选择消失；
    * - `keepMember: true` 用于已解除托管 / 未绑定智能路由的进行中任务：保留当前运行的具体成员单列，不强行并回 `sroute:`。
    */
-  current?: { providerId?: string | null; modelId: string; agentDeviceId?: string | null; keepMember?: boolean },
+  current?: {
+    providerId?: string | null; modelId: string; agentDeviceId?: string | null; keepMember?: boolean;
+    /** 合并的条目和它的成员都列出来(路由编辑器里选来源：既能选整个合并的供应商，也能钉死某一个成员)。 */
+    keepMembers?: boolean;
+  },
   /** 其他电脑与分享来的位置上的供应商(成员可以在那里)；没读到的位置不在里面，那里的成员这次不算。 */
   remote?: ReadonlyMap<string, readonly ProviderView[]>,
   /**
@@ -273,7 +277,7 @@ export function withSourceRouteProviders(
         ...({ group: undefined, runLocation: undefined } as object),
       },
     });
-    for (const member of members) {
+    for (const member of current?.keepMembers ? [] : members) {
       const isCurrent = member.provider.id === current?.providerId && (member.agentDeviceId ?? null) === (current.agentDeviceId ?? null);
       if (isCurrent) {
         if (current?.keepMember) continue;
@@ -325,13 +329,14 @@ export interface SourceRoutePluginEngines {
 
 /**
  * 合并了插件执行引擎(如本机 Antigravity + 分享来的 Antigravity)的供应商路由在选择器里的样子：
- * 与内置供应商路由同一条规则，拼成一个带路由角标的插件引擎格，它合并的成员不再各自单列。
+ * 与内置供应商路由同一条规则，拼成一个带路由角标的插件引擎格；添加来源时同时保留真实成员。
  */
 export function withSourceRoutePluginEngines(
   engines: readonly PluginEngineChoice[],
   config: ModelGroupsConfig | null | undefined,
   current?: { providerId: string; modelId: string; deviceId?: string | null; keepMember?: boolean } | null,
   label?: (name: string, members: number) => string,
+  keepMembers = false,
 ): SourceRoutePluginEngines {
   const routes = (config?.sourceRoutes ?? []).filter((route) => !route.hidden);
   const none: SourceRoutePluginEngines = { engines: [...engines], hit: () => null, shownAs: () => null };
@@ -415,7 +420,7 @@ export function withSourceRoutePluginEngines(
       hidden: undefined,
       suspended: undefined,
     });
-    for (const member of members) {
+    for (const member of keepMembers ? [] : members) {
       const isCurrent = member.providerId === current?.providerId && (member.deviceId ?? null) === (current.deviceId ?? null);
       if (isCurrent && (current?.keepMember || !hits.has(`${id}\u0000${current!.modelId}`))) continue;
       memberOf.set(memberKey(member.deviceId, member.providerId), id);

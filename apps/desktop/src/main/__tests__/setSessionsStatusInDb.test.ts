@@ -104,7 +104,11 @@ import { setSessionRouteLockImplementation } from '../localDb/sessionRouteLock.j
 import { setSessionRestoreObserver } from '../localDb/sessionRestoreRetention.js';
 import { queueSessionWorktreeRecycle } from '../worktree/recycleQueue';
 import { admitTaskAction, assertTaskActionCurrent } from '../maker-ipc/taskActionAuthorization.js';
-import { configureTaskArchiveRuntime, isTaskBusyForArchive } from '../task-management/service.js';
+import {
+  configureTaskArchivePlatform,
+  configureTaskArchiveRuntime,
+  isTaskBusyForArchive,
+} from '../task-management/service.js';
 
 function setSessionsStatusInDb(
   sessionIds: string[],
@@ -143,6 +147,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  configureTaskArchivePlatform(null);
   configureTaskArchiveRuntime(null);
   setSessionRestoreObserver(null);
   // Finish queued cleanup before removing its hooks or resetting the next test's mocks.
@@ -154,6 +159,32 @@ afterEach(async () => {
 });
 
 describe('setSessionsStatusInDb', () => {
+  // Windows DB CI regression (run 46420442789, unit): importing task-management/service.ts
+  // must not register the global restore observer as a module top-level side effect; late
+  // dynamic imports otherwise re-install recordTaskArchiveRestores mid-test after beforeEach
+  // clears it. Binding happens only via configureTaskArchivePlatform and tears down on null.
+  it('binds the task-management restore observer only while the platform is configured', async () => {
+    h.tx.mockResolvedValueOnce([]);
+    await expect(setSessionsStatusInDb(['target'], 'active')).resolves.toEqual([]);
+    expect(h.tx).toHaveBeenCalledTimes(1);
+
+    configureTaskArchivePlatform({
+      canRun: () => false,
+      protection: () => ({ ready: false, viewed: new Set(), drafts: new Set(), remoteUnknown: false }),
+      notice: () => {},
+      settingsChanged: () => {},
+    });
+    await expect(setSessionsStatusInDb(['target'], 'active')).rejects.toThrow(
+      '[PRECONDITION_FAILED] Task owner is not ready',
+    );
+    expect(h.tx).toHaveBeenCalledTimes(1);
+
+    configureTaskArchivePlatform(null);
+    h.tx.mockResolvedValueOnce([]);
+    await expect(setSessionsStatusInDb(['target'], 'active')).resolves.toEqual([]);
+    expect(h.tx).toHaveBeenCalledTimes(2);
+  });
+
   // #13601 (unit): existing batch tests cover idle writes and revoked callers.
   // One running target must reject the entire batch before any archive side effect.
   it('rejects the whole batch when a target starts running during archive preparation', async () => {

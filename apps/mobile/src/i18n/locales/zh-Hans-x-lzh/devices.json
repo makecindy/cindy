@@ -830,7 +830,11 @@
     "offline": "请重连 {{deviceName}} 后续之，未存之修改仍在。",
     "hostUpgrade": "请更新 {{deviceName}} 上之 Cindy 后再试，或于彼机修同伴之设。",
     "readFailed": "暂不能确认最新之状。请刷新后再试，所为或已完成。君之修改仍在。",
-    "deleteFailed": "删之未竟。",
+    "deleteFailed": "未能删除同伴",
+    "deleteUnconfirmed": "删除未验",
+    "deleteSucceeded": "同伴已删",
+    "deleteReceiptMissing": "未得删覆，同伴或已除。",
+    "deleteCheckList": "请返同伴之列刷新，察其尚在，而后再试。",
     "artifactsEmpty": "尚无成果。令同伴挥毫一二，自见文章。",
     "openSourceTask": "启来源差事",
     "modelFollowsDefault": "从今之预设模型链",
@@ -863,7 +867,8 @@
       "wecom": "企业微信",
       "dingtalk": "钉钉",
       "discord": "Discord"
-    }
+    },
+    "voice": "语音通话"
   },
   "companionImport": {
     "title": "纳同伴",

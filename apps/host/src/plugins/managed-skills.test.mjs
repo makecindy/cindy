@@ -141,7 +141,7 @@ test('unavailable Chromium hides file installation and preserves the installed a
   assert.ok(before?.enabled);
   const diagnostic = {
     available: false, code: 'CHROMIUM_APPARMOR_USERNS_RESTRICTED',
-    message: 'Chromium sandbox is unavailable: AppArmor restricts unprivileged user namespaces.',
+    message: 'Chromium sandbox is unavailable: AppArmor restricts unprivileged user namespaces. Restart the Host after fixing it.',
   };
   const runtime = await hostRuntime(t, env, null, undefined, diagnostic);
   await runtime.reconcile();
