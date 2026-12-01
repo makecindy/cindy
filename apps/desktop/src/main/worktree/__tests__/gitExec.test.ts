@@ -392,6 +392,46 @@ describe('macOS Git discovery', () => {
     }
   });
 
+  // #8454: xcode-select can echo an invalid DEVELOPER_DIR with exit 0.
+  // Unit tier: the production probe must not launch the Apple shim when the
+  // returned developer directory does not contain an executable Git.
+  it.each([
+    { name: 'missing', error: Object.assign(new Error('not found'), { code: 1 }) },
+    { name: 'timed out', error: Object.assign(new Error('timed out'), { killed: true, signal: 'SIGTERM' }) },
+  ])('keeps a $name selected developer Git unknown and retries safely', async ({ name, error }) => {
+    setPlatform('darwin');
+    resetDetectCwdGitAvailabilityCacheForTests();
+    vi.stubEnv('PATH', '/usr/bin');
+    vi.stubEnv('DEVELOPER_DIR', `/__cindy_nonexistent_developer_dir__/${name}`);
+    let executableChecks = 0;
+    mocks.execFile.mockImplementation((file, args: string[], _options, callback: ExecCb) => {
+      if (file === '/bin/sh' && args[2] === 'selected-developer-git-probe') {
+        executableChecks += 1;
+        callback(executableChecks === 1 ? error : null, '', '');
+      } else if (file === '/bin/sh') callback(null, '0 apple\n', '');
+      else if (file === '/usr/bin/xcode-select') callback(null, '/__cindy_nonexistent_developer_dir__\n', '');
+      else throw new Error(`Unexpected probe: ${file}`);
+      return new EventEmitter();
+    });
+    mocks.spawn.mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+      void Promise.resolve().then(() => {
+        child.stdout.emit('data', Buffer.from('/unknown\nmain\n.git\n.git\n'));
+        child.emit('close', 0, null);
+      });
+      return child;
+    });
+    try {
+      await expect(detectCwd('/unknown')).rejects.toBeInstanceOf(Error);
+      expect(mocks.spawn).not.toHaveBeenCalled();
+      await expect(detectCwd('/unknown')).resolves.toMatchObject({ gitInstalled: true, isGitRepo: true });
+      expect(executableChecks).toBe(2);
+    } finally {
+      resetDetectCwdGitAvailabilityCacheForTests();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('preserves raw Git failures for explicit worktree commands', async () => {
     setPlatform('darwin');
     const fake = installExecFileMock();

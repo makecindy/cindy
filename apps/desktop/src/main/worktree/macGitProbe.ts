@@ -18,6 +18,9 @@ const SELECT_GIT = `
     index=$((index + 1))
   done
 `;
+// xcode-select can echo an invalid DEVELOPER_DIR and exit successfully. Keep
+// filesystem checks in a bounded child, away from Main's shared libuv pool.
+const CHECK_SELECTED_GIT = '[ -f "$1/usr/bin/git" ] && [ -x "$1/usr/bin/git" ]';
 let developerToolsCheck: {
   developerDir: string | undefined;
   expiresAt: number;
@@ -46,8 +49,16 @@ function checkDeveloperTools(env: NodeJS.ProcessEnv): Promise<'available' | 'mis
       execFile('/usr/bin/xcode-select', ['-p'], {
         env: { ...env, LANG: 'C', LC_ALL: 'C' }, timeout: 1_000,
       }, (error, stdout, stderr) => {
-        if (!error && stdout.trim()) resolve('available');
-        else if (error?.code === 2 && !error.killed && !error.signal &&
+        if (!error && stdout.trim()) {
+          // Remove the command's final newline, not whitespace in the path.
+          const selectedDirectory = stdout.replace(/\n$/, '');
+          try {
+            execFile('/bin/sh', ['-c', CHECK_SELECTED_GIT, 'selected-developer-git-probe', selectedDirectory],
+              { env, timeout: 1_000 }, (checkError) => resolve(checkError ? 'unknown' : 'available'));
+          } catch {
+            resolve('unknown');
+          }
+        } else if (error?.code === 2 && !error.killed && !error.signal &&
           /unable to get active developer directory/i.test(stderr)) resolve('missing');
         else resolve('unknown');
       });
