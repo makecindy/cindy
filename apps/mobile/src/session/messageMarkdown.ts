@@ -16,7 +16,7 @@ import { DEEP_LINK_SCHEME_GROUP, unescapeMarkdownLabelBrackets } from '@/session
 // App bootstrap initializes this instance; parsing summaries must not initialize React bindings.
 import i18n from 'i18next';
 import { createMarkdownRegexSearch } from './markdownRegexSearch';
-import { HTML_TAG_SPAN_RE, markdownReferenceLiteralSpans, nextMarkdownReference, readMarkdownReferenceDefinition, type MarkdownReferenceDefinitions } from './markdownReferences';
+import { HTML_TAG_SPAN_RE, RAW_HTML_BLOCK_END_RE, markdownReferenceLiteralSpans, nextMarkdownReference, readMarkdownReferenceDefinition, type MarkdownReferenceDefinitions } from './markdownReferences';
 
 // 加粗 / 斜体 / 删除线里的内容会继续按行内语法解析(`**https://…**` 的链接照样可点,
 // 与桌面 remark 同口径),结果拍平进同一层 inline 列表:里面的纯文本就是该强调类型本身,
@@ -407,6 +407,11 @@ export function parseMobileMarkdownDocument(
     // A blank-line-terminated HTML block owns its contents, including any
     // comment or raw tag opener that would otherwise survive the blank line.
     if (referenceHtmlBlock) return inComment;
+    if (referenceBlockComment) {
+      // The whole closing line belongs to this block; it cannot reopen it.
+      referenceBlockComment = !line.includes('-->');
+      return referenceBlockComment;
+    }
     if (initialEnd?.test(line)) referenceHtmlEnd = undefined;
     if (!inComment && !initialEnd) {
       const end = referenceRawHtmlEnd(line);
@@ -2306,8 +2311,7 @@ function startsReferenceHtmlBlock(line: string, atParagraphStart: boolean): bool
 }
 
 function referenceRawHtmlEnd(line: string): RegExp | undefined {
-  const rawTag = /^ {0,3}<(script|pre|style|textarea)(?=[\t >]|$)/i.exec(line);
-  if (rawTag) return new RegExp(`</${rawTag[1]}\\s*>`, 'i');
+  if (/^ {0,3}<(?:script|pre|style|textarea)(?=[\t >]|$)/i.test(line)) return RAW_HTML_BLOCK_END_RE;
   if (/^ {0,3}<\?/.test(line)) return /\?>/;
   if (/^ {0,3}<!\[CDATA\[/.test(line)) return /\]\]>/;
   if (/^ {0,3}<![A-Z]/.test(line)) return />/;

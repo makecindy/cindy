@@ -5,7 +5,9 @@ export type MarkdownReferenceDefinitions = ReadonlyMap<string, string>;
 export const HTML_TAG_SPAN_RE =
   /<\/?[A-Za-z][\w.-]*(?::[A-Za-z][\w.-]*)*(?:\s(?:"[^"]*"|'[^']*'|[^<>"'])*)?\/?>/g;
 
-const RAW_MARKUP_OPENER = /<!--|<!\[CDATA\[|<\?|<![A-Z]|<(script|pre|style|textarea)(?=[\s>])/;
+const RAW_MARKUP_OPENER = /<!--|<!\[CDATA\[|<\?|<![A-Z]|<(script|pre|style|textarea)(?=[\s>]|$)/;
+// Any of the four exact end tags terminates a CommonMark type-1 HTML block.
+export const RAW_HTML_BLOCK_END_RE = /<\/(?:script|pre|style|textarea)>/i;
 
 /** Literal markup spans, in source order; code/escaped angles are blanked by the caller. */
 export function markdownReferenceLiteralSpans(input: string, inComment: boolean, initialEnd?: RegExp, protectComments = true): Array<[number, number]> {
@@ -26,8 +28,9 @@ export function markdownReferenceLiteralSpans(input: string, inComment: boolean,
       spans.push([match.index, opening.lastIndex]);
       continue;
     }
+    const rawBlock = match[1] && /(?:^|\n) {0,3}$/.test(input.slice(Math.max(0, match.index - 4), match.index));
     const delimiter = match[0] === '<!--' ? /-->/ : match[0] === '<![CDATA[' ? /\]\]>/
-      : match[0] === '<?' ? /\?>/ : match[1] ? new RegExp(`</${match[1]}\\s*>`, 'i') : null;
+      : match[0] === '<?' ? /\?>/ : rawBlock ? RAW_HTML_BLOCK_END_RE : match[1] ? new RegExp(`</${match[1]}\\s*>`, 'i') : null;
     let end = input.length;
     if (delimiter) {
       const close = delimiter.exec(input.slice(opening.lastIndex));

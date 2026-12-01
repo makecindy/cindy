@@ -2590,6 +2590,12 @@ describe('root reference links and images', () => {
     expect(streamed.blocks).toEqual(parseMobileMarkdownDocument(source).blocks);
     expect(streamed.ranges).toEqual(full.ranges);
   });
+  it('does not reopen a block comment from trailing text on its closing line', () => {
+    const source = '[site][s]\n\ntext\n<!-- note --> <!-- leftover\n[s]: https://example.com/';
+    const full = parseMobileMarkdownDocument(source);
+    expect(full.blocks[0]).toMatchObject({ inlines: [{ type: 'link', text: 'site', url: 'https://example.com/' }] });
+    expect(JSON.stringify(full.blocks)).not.toContain('[s]:');
+  });
   it('does not repeatedly search unresolved reference suffixes between code tokens', () => {
     const source = ('[missing] `code` ').repeat(200)+'[site][s]'+definitions;
     const original = RegExp.prototype.exec;
@@ -2638,8 +2644,8 @@ describe('root reference links and images', () => {
       expect(previous.ranges).toEqual(full.ranges);
     }
   });
-  it('ignores definitions after a raw tag name ending the opening line until its closing tag', () => {
-    const source = '[site][s]\n\n<pre\n\n# hidden\n[s]: https://example.com/\n</pre>\n[s]: https://example.org/';
+  it.each(['</pre>', '</PRE>', '</style>'])('ignores definitions inside a raw HTML block until %s', close => {
+    const source = '[site][s]\n\n<pre\n\n# hidden\n[s]: https://example.com/\n' + close + '\n[s]: https://example.org/';
     const full = parseMobileMarkdownDocument(source, { srcLines: true });
     expect(full.blocks[0]).toMatchObject({ srcLine: 0, inlines: [{ type: 'link', text: 'site', url: 'https://example.org/' }] });
     let previous: ReturnType<typeof parseMobileMarkdownIncremental> | undefined;
@@ -2649,6 +2655,10 @@ describe('root reference links and images', () => {
       expect(previous.blocks).toEqual(fresh.blocks);
       expect(previous.ranges).toEqual(fresh.ranges);
     }
+  });
+  it('does not end a raw HTML block at a spaced closing tag', () => {
+    const source = '[site][s]\n\n<pre>\n</pre >\n[s]: https://example.com/\n</pre>\n[s]: https://example.org/';
+    expect(parseMobileMarkdown(source)[0]).toMatchObject({ inlines: [{ type: 'link', text: 'site', url: 'https://example.org/' }] });
   });
   it('retains list ownership when excessive marker padding is item content', () => {
     const source = '[site][s]\n\n-     item\n\n  [s]: https://example.com/';
