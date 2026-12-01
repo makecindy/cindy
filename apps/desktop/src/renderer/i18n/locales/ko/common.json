@@ -2492,7 +2492,7 @@
       "macRestartNote": "macOS에서는 변경 사항을 적용하려면 앱을 다시 시작해야 합니다.",
       "awayGuard": {
         "label": "잠금 대신 프라이버시 화면 사용",
-        "hint": "AI가 화면을 써야 할 때 이 컴퓨터는 화면을 끄거나 잠그지 않습니다. 프라이버시 화면이 화면을 가리고 AI는 그 뒤에서 계속 작업합니다. 키를 누르거나 클릭하면 바로 잠기며, Touch ID나 암호로 잠금을 해제합니다. 작업이 없을 때는 평소처럼 화면이 꺼지고 잠깁니다. 원격 제어가 끝난 뒤에도 프라이버시 화면으로 이 컴퓨터를 보호합니다.",
+        "hint": "켜져 있는 동안 이 컴퓨터는 화면을 자동으로 끄거나 잠그지 않습니다. 자리를 비운 동안 프라이버시 화면이 화면을 가려 AI가 뒤에서 언제든 작업할 수 있습니다. 키를 누르거나 클릭하면 바로 잠기며, Touch ID나 암호로 잠금을 해제합니다. 원격 제어가 끝난 뒤에도 프라이버시 화면으로 이 컴퓨터를 보호합니다.",
         "permission": "누군가 이 Mac을 건드릴 때 즉시 잠그려면 '시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용'에서 Cindy를 허용하세요. 허용하기 전에는 평소처럼 화면이 꺼지고 잠깁니다.",
         "preview": "지금 사용해 보기",
         "previewStarting": "프라이버시 화면을 준비하고 있습니다. 마우스와 키보드에서 손을 떼세요. 화면이 가려지면 키를 눌러 잠금을 테스트하세요.",
@@ -2503,11 +2503,11 @@
           "120": "2분",
           "300": "5분",
           "label": "프라이버시 화면 표시까지의 시간",
-          "hint": "AI가 작업하는 동안 키보드와 마우스를 이 시간만큼 건드리지 않으면 표시합니다. 기본값은 시스템의 화면 끄기 시간입니다.",
+          "hint": "키보드와 마우스를 이 시간만큼 건드리지 않으면 프라이버시 화면을 표시합니다. 기본값은 시스템의 화면 끄기 시간입니다.",
           "system": "시스템"
         },
-        "hintWindows": "AI가 화면을 써야 할 때 이 컴퓨터는 화면을 끄거나 잠그지 않습니다. 프라이버시 화면이 화면을 가리고 AI는 그 뒤에서 계속 작업합니다. 키를 누르거나 클릭하면 바로 잠기며, Windows Hello나 암호로 잠금을 해제합니다. 작업이 없을 때는 평소처럼 화면이 꺼지고 잠깁니다. 원격 제어가 끝난 뒤에도 프라이버시 화면으로 이 컴퓨터를 보호합니다.",
-        "hintLinux": "AI가 화면을 써야 할 때 이 컴퓨터는 화면을 끄거나 잠그지 않습니다. 프라이버시 화면이 화면을 가리고 AI는 그 뒤에서 계속 작업합니다. 키를 누르거나 클릭하면 바로 잠기며, 암호로 잠금을 해제합니다. 작업이 없을 때는 평소처럼 화면이 꺼지고 잠깁니다. 원격 제어가 끝난 뒤에도 프라이버시 화면으로 이 컴퓨터를 보호합니다.",
+        "hintWindows": "켜져 있는 동안 이 컴퓨터는 화면을 자동으로 끄거나 잠그지 않습니다. 자리를 비운 동안 프라이버시 화면이 화면을 가려 AI가 뒤에서 언제든 작업할 수 있습니다. 키를 누르거나 클릭하면 바로 잠기며, Windows Hello나 암호로 잠금을 해제합니다. 원격 제어가 끝난 뒤에도 프라이버시 화면으로 이 컴퓨터를 보호합니다.",
+        "hintLinux": "켜져 있는 동안 이 컴퓨터는 화면을 자동으로 끄거나 잠그지 않습니다. 자리를 비운 동안 프라이버시 화면이 화면을 가려 AI가 뒤에서 언제든 작업할 수 있습니다. 키를 누르거나 클릭하면 바로 잠기며, 암호로 잠금을 해제합니다. 원격 제어가 끝난 뒤에도 프라이버시 화면으로 이 컴퓨터를 보호합니다.",
         "permissionMissing": "프라이버시 화면이 꺼져 있습니다. 키를 누르거나 클릭하면 Mac을 잠글 수 있도록 Cindy에 권한을 부여해야 합니다.",
         "checkFailed": "이 컴퓨터에서 프라이버시 화면 권한을 확인할 수 없습니다.",
         "saveFailed": "프라이버시 화면 설정을 저장하지 못했습니다."
@@ -7706,7 +7706,8 @@
           "wechat": "QR 코드로 개인 WeChat 연결",
           "personal": "직접 만든 봇을 사용합니다"
         },
-        "companionDedicated": "버디 전용: {{names}}"
+        "companionDedicated": "버디 전용: {{names}}",
+        "companionBot": "동반자 전용 봇"
       },
       "apps": {
         "telegram": "Telegram",
@@ -7727,9 +7728,14 @@
         "personalSetupHint": {
           "telegram": "BotFather에서 봇을 만든 뒤 토큰과 내 사용자 ID를 입력합니다.",
           "discord": "Discord 개발자 포털에서 봇을 만든 뒤 토큰을 입력합니다.",
-          "feishu": "Feishu 또는 Lark 오픈 플랫폼에서 앱을 만든 뒤 App ID와 App Secret을 입력합니다."
+          "feishu": "Feishu 또는 Lark 오픈 플랫폼에서 앱을 만든 뒤 App ID와 App Secret을 입력합니다.",
+          "wechat": "QR 코드로 개인 WeChat을 연결합니다.",
+          "wecom": "WeCom 관리 콘솔에서 스마트 봇을 만들고 Bot ID와 Secret을 입력합니다.",
+          "dingtalk": "DingTalk 오픈 플랫폼에서 봇 앱을 만들고 Client ID와 Client Secret을 입력합니다."
         },
-        "officialHint": "별도 앱 생성 없이 Cindy 계정에 바로 연결됩니다."
+        "officialHint": "별도 앱 생성 없이 Cindy 계정에 바로 연결됩니다.",
+        "added": "추가됨",
+        "personalOnlyOne": "지금은 앱마다 내 봇을 하나만 연결할 수 있습니다. 더 추가하려면 동반자의 \"메시지 플랫폼\"에서 동반자에게 추가하세요."
       },
       "rows": {
         "model": "모델",
@@ -7762,7 +7768,14 @@
         "projectModel": "모델 및 권한",
         "projectModelHint": "프로젝트와 모델에서 통합 관리",
         "projectModelFollow": "“{{name}}” 따름",
-        "groupReplyHint": "그룹에서 멘션될 때만 답할지 모든 메시지에 답할지 설정합니다"
+        "groupReplyHint": "그룹에서 멘션될 때만 답할지 모든 메시지에 답할지 설정합니다",
+        "permission": "권한",
+        "projectDefaultModel": "프로젝트 기본값",
+        "followProjectField": "{{field}} · 프로젝트 따름",
+        "defaultsProjectHint": "새 작업은 \"{{name}}\"에 들어가고, \"프로젝트와 모델\"에 있는 그 프로젝트의 모델과 권한을 씁니다. 그룹이나 DM마다 다르게 하려면 아래에서 바꾸세요.",
+        "defaultsDialogueHint": "새 작업은 봇의 대화 폴더에 들어가고, 여기의 모델과 권한을 씁니다. 그룹이나 DM마다 다르게 하려면 아래에서 바꾸세요.",
+        "groupPermission": "그룹 새 작업 권한",
+        "groupPermissionHint": "그룹에서 봇을 @해 새 토픽을 시작하거나 /new를 보낼 때 쓰는 권한"
       },
       "chats": {
         "title": "그룹 채팅",
@@ -7852,12 +7865,33 @@
         },
         "statusCustom": "개별 설정",
         "shownHint": "{{total}}개 중 {{shown}}개 표시. 이름을 입력해 거를 수 있습니다.",
-        "fieldsNote": "프로젝트, 모델, 권한 변경은 이 그룹에서 다음 새 작업을 시작할 때 적용되며 진행 중인 작업은 옮겨지지 않습니다."
+        "fieldsNote": "프로젝트, 모델, 권한 변경은 이 그룹에서 다음 새 작업을 시작할 때 적용되며 진행 중인 작업은 옮겨지지 않습니다.",
+        "dm": {
+          "name": "DM",
+          "kind": "모든 DM"
+        }
       },
       "companionBots": {
         "title": "버디 전용 봇",
         "description": "버디 설정에서 개별 연결된 봇입니다. 업그레이드 후에도 그대로 작동합니다.",
         "manage": "관리"
+      },
+      "sections": {
+        "defaults": "새 작업 기본값",
+        "defaultsHint": "메시지로 새 작업을 열 때 이 설정을 씁니다.",
+        "chats": "그룹과 DM",
+        "chatsHint": "행을 열면 그 채팅만의 프로젝트, 모델, 권한을 정할 수 있습니다. 정하지 않은 항목은 위의 기본값을 따릅니다.",
+        "more": "추가 설정",
+        "connection": "연결"
+      },
+      "bots": {
+        "title": "봇",
+        "description": "봇을 열어 메시지를 받았을 때 어떻게 할지 정합니다.",
+        "add": "봇 추가",
+        "emptyTitle": "아직 봇이 없습니다",
+        "emptyDescription": "먼저 하나를 연결하세요. 나중에 더 추가할 수 있습니다.",
+        "addTitle": "봇 추가",
+        "officialBadge": "공식"
       }
     },
     "shortcuts": {
@@ -9023,8 +9057,8 @@
         "cindyTextOneshot": "Cindy의 빠른 채널에 질문하고 텍스트 답변을 받을 수 있음",
         "cindyTextOneshotDetail": "시스템의 경량 작업 모델 체인(자동 제목과 같은 경로)을 사용합니다. Agent를 사용하지 않고 파일에도 접근하지 않습니다. 모델 비용이 발생할 수 있습니다.",
         "cindyEmbedText": "텍스트를 벡터로 변환할 수 있습니다(의미 검색용)",
-        "cindyModelsDecisions": "의사결정 모델 호출 가능(모델 사용 한도 사용)",
-        "cindyModelsRerank": "재순위화 모델 호출 가능(모델 사용 한도 사용)",
+        "cindyModelsDecisions": "의사결정 모델 호출 가능(모델 할당량 사용)",
+        "cindyModelsRerank": "재순위화 모델 호출 가능(모델 할당량 사용)",
         "cindyModelsMediaRequest": "Cindy AI로 이미지 및 동영상 생성, 음성 합성, 음성 전사를 요청할 수 있음(모델 사용 한도 사용)",
         "cindyEmbedTextDetail": "텍스트가 시스템 벡터 모델로 전송되어 숫자 배열로 변환됩니다. 한 번에 최대 {{max}}개이며 모델 요금이 발생할 수 있습니다. 생성된 벡터는 플러그인만 보관하며 사용자 라이브러리에는 기록되지 않습니다.",
         "cindySearchWeb": "Cindy AI로 공개 웹을 검색할 수 있음",
@@ -12428,7 +12462,6 @@
       "unavailableTitle": "이 그룹 채팅을 더 이상 사용할 수 없습니다",
       "unavailableDescription": "삭제되었을 수 있습니다. 동반자 페이지로 돌아가 다른 그룹 채팅이나 동반자를 열어 보세요.",
       "sidebar": {
-        "threadReply": "스레드 답장",
         "title": "그룹 채팅",
         "empty": "아직 메시지가 없습니다",
         "preview": "{{name}}: {{text}}",
@@ -12878,6 +12911,8 @@
         "inviteLink": "초대 링크",
         "pasteLink": "초대 링크 붙여 넣기…",
         "invitedBy": "{{name}}님의 초대",
+        "publicGroup": "공개 그룹: 이 링크가 있으면 누구나 참여할 수 있습니다",
+        "publicAddressHint": "이 그룹의 공개 링크입니다. 모든 멤버가 같은 링크를 공유합니다.",
         "copyLink": "초대 링크 복사",
         "copied": "초대 링크를 복사했습니다",
         "createLink": "초대 링크 만들기",
@@ -16245,7 +16280,23 @@
         "choice": "목록의 옵션 중 하나를 선택하세요.",
         "tooShort": "{{count}}자 이상 입력하세요.",
         "tooLong": "{{count}}자 이하로 입력하세요."
-      }
+      },
+      "pendingOverviewTitle": "대기 중인 질문 ({{count}})",
+      "questionStepsAria": "질문 목록",
+      "answeredByCollaborator": "다른 멤버가 답변함",
+      "answeredByCollaboratorNamed": "{{name}}님이 답변함",
+      "partiallyAnswered": "일부 답변됨 ({{answered}}/{{total}})",
+      "answerAsFollowUp": "추가 답변",
+      "cancelFollowUp": "취소",
+      "sendFollowUp": "추가 답변 보내기",
+      "followUpDisclaimer": "이 질문은 만료되었습니다. 원래 질문과 함께 새 메시지로 전송되며, Agent가 여전히 유효한지 확인합니다.",
+      "answeredByOwner": "소유자가 답변함",
+      "closeAll": "모두 닫기",
+      "jumpToSourceImages": "관련 이미지 보기",
+      "jumpToSourceContext": "원래 위치로 이동",
+      "followedUpBelow": "아래에서 추가 답변됨",
+      "followUpSending": "추가 답변 전송 중…",
+      "addFollowUp": "추가 보충"
     },
     "planReviewBubble": {
       "title": "계획 검토",
@@ -21180,8 +21231,8 @@
       "piStartupCloudFile": "클라우드에만 있는 지침 파일 때문에 Pi 시작이 지연될 수 있습니다: {{path}}. Finder에서 이 파일을 다운로드하고 로컬에서 사용할 수 있는지 확인한 후 다시 시도하세요. 시간 초과의 원인이 다를 수도 있습니다.",
       "remoteEngineMissing": "원격 컴퓨터에 사용할 수 있는 엔진이 없습니다. 해당 컴퓨터에 엔진을 설치하고 Cindy를 다시 시작한 뒤 다시 시도하세요.",
       "remoteEngineMissingOnDevice": "「{{deviceName}}」에 사용할 수 있는 엔진이 없습니다. 해당 컴퓨터에 엔진을 설치하고 {{appName}}를 다시 시작한 뒤 다시 시도하세요.",
-      "remotePiSelectionInvalid": "원격 컴퓨터에서 선택한 Pi 버전을 사용할 수 없습니다. 해당 컴퓨터에서 Pi를 사용할 수 있는 버전으로 복원하세요. 데스크톱 앱에서는 「설정 → 정보 → Pi 버전 관리」에서 복원할 수 있습니다. {{appName}}를 다시 시작한 뒤 다시 시도하세요.",
-      "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」에서 선택한 Pi 버전을 사용할 수 없습니다. 해당 컴퓨터에서 Pi를 사용할 수 있는 버전으로 복원하세요. 데스크톱 앱에서는 「설정 → 정보 → Pi 버전 관리」에서 복원할 수 있습니다. {{appName}}를 다시 시작한 뒤 다시 시도하세요.",
+      "remotePiSelectionInvalid": "원격 컴퓨터에서 선택한 Pi 버전을 사용할 수 없습니다. 해당 컴퓨터에서 Pi를 사용할 수 있는 버전으로 복원하세요. 데스크톱 앱에서는 「설정 → 정보 → Pi 버전 관리」에서 복원할 수 있습니다. {{appName}}를 다시 시작한 뒤 다시 시도하세요. 클라우드 컴퓨터의 경우 해당 컴퓨터의 Pi 버전 관리 카드를 여세요.",
+      "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」에서 선택한 Pi 버전을 사용할 수 없습니다. 해당 컴퓨터에서 Pi를 사용할 수 있는 버전으로 복원하세요. 데스크톱 앱에서는 「설정 → 정보 → Pi 버전 관리」에서 복원할 수 있습니다. {{appName}}를 다시 시작한 뒤 다시 시도하세요. 클라우드 컴퓨터의 경우 해당 컴퓨터의 Pi 버전 관리 카드를 여세요.",
       "remoteCapabilityUnavailable": "현재 서버 또는 컴퓨터에서 아직 이 작업을 지원하지 않습니다.",
       "scheduleRemoteAgentLocationUnsupported": "이 기기에서는 예약된 작업의 Agent를 다른 기기에서 실행할 수 없습니다.",
       "scheduleDesktopNotificationUnsupported": "이 기기는 아직 데스크톱 알림을 지원하지 않습니다",

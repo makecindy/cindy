@@ -119,7 +119,22 @@
       "tooShort": "{{count}}자 이상 입력하세요.",
       "tooLong": "{{count}}자 이하로 입력하세요."
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "건너뜀",
+    "answeredByCollaborator": "다른 멤버가 답변함",
+    "answeredByCollaboratorNamed": "{{name}}님이 답변함",
+    "partiallyAnswered": "일부 답변됨 ({{answered}}/{{total}})",
+    "answerAsFollowUp": "추가 답변",
+    "cancelFollowUp": "취소",
+    "sendFollowUp": "추가 답변 보내기",
+    "followUpDisclaimer": "이 질문은 만료되었습니다. 원래 질문과 함께 새 메시지로 전송되며, Agent가 여전히 유효한지 확인합니다.",
+    "answeredByOwner": "소유자가 답변함",
+    "closeAllAsync": "모두 닫기",
+    "jumpToSourceImages": "관련 이미지 보기",
+    "jumpToSourceContext": "원래 위치로 이동",
+    "followedUpBelow": "아래에서 추가 답변됨",
+    "followUpSending": "추가 답변 전송 중…",
+    "addFollowUp": "추가 보충"
   },
   "kinds": {
     "permission": {

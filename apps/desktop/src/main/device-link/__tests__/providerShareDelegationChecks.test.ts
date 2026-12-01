@@ -151,6 +151,33 @@ describe('authenticated delegation API', () => {
       .rejects.toThrow(change === 'cancel' ? 'cancelled' : ProviderShareScopeChangedError);
     expect(api.fetch).not.toHaveBeenCalled();
   });
+
+  // Unit: verified idempotent delegation endpoints (grant, revoke, check) must opt into
+  // bounded transient 502/503/504 retry so single gateway blips do not abort allocation.
+  it('opts grant, revoke, and check into single transient gateway retry', async () => {
+    const generation = '11111111-1111-4111-8111-111111111111';
+    api.fetch.mockImplementation(async (path: string) => {
+      if (path.endsWith('/delegations/check')) return { active: true, ownerDeviceId: 'owner', expiresAt: 1_800_000, generation };
+      if (path.endsWith('/delegations/revoke')) return { ok: true };
+      return { expiresAt: 1_800_000, generation };
+    });
+    const all = Promise.all([
+      grantProviderShareDelegation(input),
+      revokeProviderShareDelegation({ ...input, generation }),
+      checkProviderShareDelegation(input, generation),
+    ]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await all;
+    expect(api.fetch).toHaveBeenCalledTimes(3);
+    expect(api.fetch.mock.calls.map(([path]) => path).sort()).toEqual([
+      '/api/device-link/provider-shares/delegations',
+      '/api/device-link/provider-shares/delegations/check',
+      '/api/device-link/provider-shares/delegations/revoke',
+    ]);
+    for (const [, opts] of api.fetch.mock.calls) {
+      expect(opts).toMatchObject({ transientGatewayRetries: 1 });
+    }
+  });
 });
 
 describe('provider-share delegation checks', () => {
@@ -375,6 +402,37 @@ describe('provider-share delegation checks', () => {
     expect((await jobs).every(x => x.status === 'rejected')).toBe(true);
     expect(h.request).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  // Unit: consecutive 502/503/504 responses apply gentle queue spacing per scope so queued
+  // delegation backlogs do not hammer an unhealthy gateway, without poisoning 429 retryAt
+  // or slowing a switched account, and reset immediately on recovery.
+  it('applies gentle queue spacing on consecutive gateway 502/503/504 and resets on recovery', async () => {
+    const h = harness();
+    const calls: number[] = [];
+    h.request
+      .mockImplementationOnce(async () => { calls.push(Date.now()); throw Object.assign(new Error('bad gateway'), { statusCode: 502 }); })
+      .mockImplementationOnce(async () => { calls.push(Date.now()); throw Object.assign(new Error('service unavailable'), { statusCode: 503 }); })
+      .mockImplementationOnce(async () => { calls.push(Date.now()); throw Object.assign(new Error('gateway timeout'), { statusCode: 504 }); })
+      .mockImplementationOnce(async () => { calls.push(Date.now()); return approved; })
+      .mockImplementationOnce(async () => { calls.push(Date.now()); return approved; });
+
+    const outcomes = Promise.allSettled([
+      h.checks.check({ ...input, guestDeviceId: 'guest-1' }),
+      h.checks.check({ ...input, guestDeviceId: 'guest-2' }),
+      h.checks.check({ ...input, guestDeviceId: 'guest-3' }),
+      h.checks.check({ ...input, guestDeviceId: 'guest-4' }),
+      h.checks.check({ ...input, guestDeviceId: 'guest-5' }),
+    ]);
+
+    await vi.advanceTimersByTimeAsync(12_000);
+    const settled = await outcomes;
+    expect(settled.map(item => item.status)).toEqual(['rejected', 'rejected', 'rejected', 'fulfilled', 'fulfilled']);
+    // 1st fails (502) -> +1500ms; 2nd fails (503) -> +3000ms (t=4500);
+    // 3rd fails (504) -> +6000ms (t=10500); 4th succeeds -> normal +750ms (t=11250).
+    expect(calls).toEqual([0, 1_500, 4_500, 10_500, 11_250]);
+    expect(h.checks.retryAt()).toBe(0);
+    h.checks.clear();
   });
 });
 

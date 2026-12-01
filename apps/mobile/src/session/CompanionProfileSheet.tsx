@@ -1,7 +1,7 @@
 import { serializeModelRoutes } from '@cindy/maker-shared/model-route';
 import { CompanionImportSheet } from './CompanionImportSheet';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useRouter } from 'expo-router';
+import { useIsFocused, useRouter } from 'expo-router';
 import { randomUUID } from 'expo-crypto';
 import { ActivityIndicator, Alert, Image, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -68,6 +68,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const { visible, resource, collectionId, deviceId, deviceName, online, onClose, onOpenSearch, onOpenHome } = props;
   const { t, i18n } = useTranslation();
   const router = useRouter();
+  const screenFocused = useIsFocused();
   const pendingTask = useRef<string | null>(null);
   const pendingDeleted = useRef<string | null>(null);
   const { invoke, openLink } = useDeviceLink();
@@ -347,7 +348,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const models = <View style={{ gap: spacing.lg }}>
     {unsupportedModelSelection ? note('hostUpgrade') : null}
     <CompanionModelChain deviceId={deviceId} values={modelValues} disabled={busy || !online || !panel?.action} onChange={next => { setModelSelection(true); changeValues(next); }}
-      onPick={pickModel} modelGroups={hostModelGroups} />
+      onPick={pickModel} modelGroups={hostModelGroups} pushRefreshActive={visible && screenFocused} />
     {/* An older host still lists the retired task model fields; they are not shown and go back unchanged. */}
   </View>;
   const afterClosed = () => {
@@ -385,6 +386,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const retry = () => { if (page === 'editor') void retryEditor(); else void refresh(); };
   const modelPicker = <CompanionModelPicker visible={visible && modelStage === 'picker'} deviceId={deviceId} route={readCompanionModelChain(modelValues.modelChain)[modelIndex]}
     modelGroups={hostModelGroups}
+    pushRefreshActive={visible && screenFocused}
     onClose={() => setModelStage('closing-picker')} onClosed={() => setModelStage('profile')}
     onSelect={route => {
       const chain = readCompanionModelChain(modelValues.modelChain);
@@ -523,6 +525,7 @@ function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, dev
   const { t, i18n } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
+  const screenFocused = useIsFocused();
   const [modelStage, setModelStage] = useState<'form' | 'closing-form' | 'picker' | 'closing-picker'>('form');
   const [modelValues, setModelValues] = useState<ProfileValues>({ followsDefault: true, modelChain: '[]' });
   const [importing, setImporting] = useState(false);
@@ -618,9 +621,11 @@ function CompanionCreateSheetContent({ visible, onClose, onClosed, deviceId, dev
   };
   const models = supportsModel ? <CompanionModelChain deviceId={deviceId} values={modelValues}
     disabled={busy || !online || unconfirmed} onChange={next => { if (!unconfirmed) setModelValues(next); }}
-    onPick={() => setModelStage('closing-form')} modelGroups={data?.panels[0]?.modelGroups} /> : null;
+    onPick={() => setModelStage('closing-form')} modelGroups={data?.panels[0]?.modelGroups}
+    pushRefreshActive={visible && screenFocused} /> : null;
   const modelPicker = <CompanionModelPicker visible={visible && modelStage === 'picker'} deviceId={deviceId} route={modelChain[0]}
     modelGroups={data?.panels[0]?.modelGroups}
+    pushRefreshActive={visible && screenFocused}
     onClose={() => setModelStage('closing-picker')} onClosed={() => setModelStage('form')}
     onSelect={route => { setModelValues({ followsDefault: false, modelChain: serializeModelRoutes([route]) }); return true; }} />;
   if (importing) return <CompanionImportSheet visible={visible} onClose={onClose} onClosed={onClosed} deviceId={deviceId} deviceName={deviceName} online={online} onCreated={onCreated} />;
