@@ -13895,6 +13895,13 @@
       "toggle": "„{{name}}“ einschalten",
       "manage": "Unter Automatisierungen verwalten",
       "create": "Unter Automatisierungen erstellen"
+    },
+    "wallpaper": {
+      "title": "Hintergrundbild",
+      "description": "Gilt für die gesamte App, während dieser Freund geöffnet ist. Folgt dem App-Hintergrundbild, sofern nicht individuell festgelegt.",
+      "aria": "Auswahl des Hintergrundbilds für den Freund",
+      "followApp": "Wie App",
+      "followAppHint": "Folgt derzeit dem App-Hintergrundbild: {{name}}"
     }
   },
   "common": {

@@ -13844,6 +13844,13 @@
       "toggle": "“{{name}}” 켜기",
       "manage": "자동화 페이지에서 관리",
       "create": "자동화 페이지에서 만들기"
+    },
+    "wallpaper": {
+      "title": "배경화면",
+      "description": "이 동반자를 보는 동안 앱 전체에 적용됩니다. 따로 설정하지 않으면 앱 배경화면을 따릅니다.",
+      "aria": "동반자 배경화면 선택",
+      "followApp": "앱 따르기",
+      "followAppHint": "현재 앱 배경화면을 따르는 중: {{name}}"
     }
   },
   "common": {

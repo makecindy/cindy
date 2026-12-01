@@ -13844,6 +13844,13 @@
       "toggle": "啟用「{{name}}」",
       "manage": "在自動化頁面管理",
       "create": "去自動化頁面新建"
+    },
+    "wallpaper": {
+      "title": "桌布",
+      "description": "進入這位夥伴時，整個應用程式會切換為這裡的桌布；未單獨設定時跟隨應用程式桌布。",
+      "aria": "夥伴桌布選擇",
+      "followApp": "跟隨應用程式",
+      "followAppHint": "目前跟隨應用程式桌布：{{name}}"
     }
   },
   "common": {

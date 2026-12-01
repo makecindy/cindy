@@ -155,6 +155,9 @@ import { makeFolderPickerNewMakerRouteState } from '@/features/cc-agent/lib/newM
 import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNewMakerRouteState';
 import { resolveSessionRoute, standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { canonicalBotSessionId, ensureBotProfilesLoaded, getBotProfiles, useBotProfiles } from '@/features/bots/botStore';
+import { useCompanionCloud } from '@/features/bots/companionCloudStore';
+import { companionWallpaperKeyFromLocation } from '@/features/bots/companionWallpaperKey';
+import { useSetRouteCompanionWallpaper } from '@/hooks/useWallpaperSettings';
 import { botRouteForOwnedSession, createSessionEntryNavigator, findBotProfileForSession, remoteBotRouteForSession, resolveBotRouteForSessionEntry } from '@/features/bots/botSessionOwners';
 import { readRemoteBots } from '@/features/bots/useRemoteBots';
 import { useSessionEntryLocationCommits } from '@/features/bots/useSessionEntryLocationCommits';
@@ -281,8 +284,19 @@ function SidebarPinSpacer({ width }: { width: number }) {
   );
 }
 
+function useActiveCompanionWallpaper(): void {
+  const { pathname, search } = useLocation();
+  const cloud = useCompanionCloud();
+  const key = useMemo(
+    () => companionWallpaperKeyFromLocation({ pathname, search }, cloud),
+    [pathname, search, cloud],
+  );
+  useSetRouteCompanionWallpaper(key);
+}
+
 export function MainLayout() {
   useRememberMainEntry();
+  useActiveCompanionWallpaper();
   // 未处理报错的恢复与已处置收敛不依赖当前路由或侧栏是否挂载。
   usePendingAlertAttention();
   const splitGroup = useSplitGroup();

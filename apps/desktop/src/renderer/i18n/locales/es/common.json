@@ -14006,6 +14006,13 @@
       "toggle": "Activar “{{name}}”",
       "manage": "Gestionar en Automatizaciones",
       "create": "Crear en Automatizaciones"
+    },
+    "wallpaper": {
+      "title": "Fondo de pantalla",
+      "description": "Se aplica a toda la aplicación mientras ves a este amigo. Sigue el fondo de pantalla de la aplicación salvo que lo personalices.",
+      "aria": "Selección del fondo de pantalla del amigo",
+      "followApp": "Seguir la app",
+      "followAppHint": "Siguiendo actualmente el fondo de pantalla de la aplicación: {{name}}"
     }
   },
   "common": {

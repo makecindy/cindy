@@ -14006,6 +14006,13 @@
       "toggle": "Ativar “{{name}}”",
       "manage": "Gerenciar em Automações",
       "create": "Criar em Automações"
+    },
+    "wallpaper": {
+      "title": "Papel de parede",
+      "description": "Aplica-se a todo o app enquanto você visualiza este amigo. Segue o papel de parede do app, a menos que seja personalizado.",
+      "aria": "Seleção de papel de parede do amigo",
+      "followApp": "Seguir o app",
+      "followAppHint": "Seguindo o papel de parede do app no momento: {{name}}"
     }
   },
   "common": {

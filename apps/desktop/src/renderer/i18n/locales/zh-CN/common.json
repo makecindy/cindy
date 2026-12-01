@@ -13844,6 +13844,13 @@
       "toggle": "启用「{{name}}」",
       "manage": "在自动化页面管理",
       "create": "去自动化页面新建"
+    },
+    "wallpaper": {
+      "title": "壁纸",
+      "description": "进入这位伙伴时，整个应用会切换为这里的壁纸；未单独设置时跟随应用壁纸。",
+      "aria": "伙伴壁纸选择",
+      "followApp": "跟随应用",
+      "followAppHint": "当前跟随应用壁纸：{{name}}"
     }
   },
   "common": {
