@@ -3,7 +3,7 @@ import { voiceInputSettings } from './VoiceInputSection.settings-search';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { SearchInput } from '@/components/ui/search-input';
 import { Button } from '@/components/ui/button';
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
 import { DefaultOverrideControls } from './DefaultOverrideControls';
 import { VoiceSpeakerFilterCard } from './VoiceSpeakerFilterCard';
@@ -41,7 +41,16 @@ import { getComposerSendShortcutPreference } from '@/hooks/useComposerSendShortc
 import type { useVoiceInputModelSelection } from '@/hooks/useVoiceInputModelSelection';
 import { useVoiceInputUsageStats } from '@/hooks/useVoiceInputUsageStats';
 import { useVoiceInputHistory } from '@/hooks/useVoiceInputHistory';
-import { getAppShortcutCombos, getAppShortcutOverrides } from '@/lib/appShortcutStore';
+import {
+  getAppShortcutCombos,
+  getAppShortcutOverrides,
+  getWaylandGlobalShortcutsStatus,
+  subscribeAppShortcuts,
+} from '@/lib/appShortcutStore';
+import {
+  EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS,
+  type WaylandGlobalShortcutsStatus,
+} from '../../../shared/waylandGlobalShortcuts';
 import { toast } from '@/lib/toast';
 import {
   APP_SHORTCUT_DEFINITIONS,
@@ -943,6 +952,36 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
   const { t, i18n } = useTranslation();
   const supportsGlobalShortcutSetting =
     window.electronAPI.voiceInput?.supportsGlobalShortcut ?? (window.electronAPI.platform !== 'linux');
+  const waylandGlobalShortcutsJson = useSyncExternalStore(subscribeAppShortcuts, () =>
+    JSON.stringify(
+      typeof getWaylandGlobalShortcutsStatus === 'function'
+        ? getWaylandGlobalShortcutsStatus()
+        : EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS,
+    ),
+  );
+  const waylandGlobalShortcuts = JSON.parse(waylandGlobalShortcutsJson) as WaylandGlobalShortcutsStatus;
+  const isLinuxWaylandShortcut =
+    !supportsGlobalShortcutSetting &&
+    window.electronAPI.platform === 'linux' &&
+    waylandGlobalShortcuts.isWayland;
+  const waylandPortalAvailable = isLinuxWaylandShortcut && waylandGlobalShortcuts.portalAvailable;
+  const [configuringWaylandShortcut, setConfiguringWaylandShortcut] = useState(false);
+  const handleConfigureWaylandShortcuts = useCallback(async () => {
+    const configure = window.electronAPI.appShortcuts?.configureWaylandGlobalShortcuts;
+    if (!configure || configuringWaylandShortcut) return;
+    setConfiguringWaylandShortcut(true);
+    try {
+      const result = await configure();
+      if (!result.ok && !result.cancelled) {
+        toast.error(t('settings.shortcuts.errors.saveFailed'));
+      }
+    } catch (error) {
+      log.warn('configureWaylandGlobalShortcuts failed', error);
+      toast.error(t('settings.shortcuts.errors.saveFailed'));
+    } finally {
+      setConfiguringWaylandShortcut(false);
+    }
+  }, [configuringWaylandShortcut, t]);
   const supportsSystemAudioMuteSetting =
     window.electronAPI.platform === 'darwin' ||
     window.electronAPI.platform === 'win32' ||
@@ -1992,7 +2031,11 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
                     ) : null}
                   </>
                 )
-                : t('settings.voiceInput.shortcut.linuxUnsupported')
+                : waylandPortalAvailable
+                  ? t('settings.voiceInput.shortcut.waylandPortalAvailable')
+                  : isLinuxWaylandShortcut
+                    ? t('settings.voiceInput.shortcut.waylandPortalUnavailable')
+                    : t('settings.voiceInput.shortcut.linuxUnsupported')
             }
           trailing={supportsGlobalShortcutSetting ? (
               <div className="flex w-[320px] max-w-full flex-wrap items-center justify-end gap-2">
@@ -2030,6 +2073,30 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
                   className="shrink-0"
                 >
                   {t('settings.voiceInput.shortcut.clear')}
+                </Button>
+              </div>
+            ) : waylandPortalAvailable ? (
+              <div className="flex w-[320px] max-w-full flex-wrap items-center justify-end gap-2">
+                <span
+                  className={cn(
+                    'inline-flex min-w-[72px] items-center justify-center rounded-[4px] border border-[var(--settings-theme-card-border)] bg-[var(--surface-chip)] px-2 py-1 text-12 font-medium',
+                    waylandGlobalShortcuts.triggers['voice-input']
+                      ? 'text-[var(--text-secondary)]'
+                      : 'text-[var(--text-tertiary)]',
+                  )}
+                >
+                  {waylandGlobalShortcuts.triggers['voice-input'] || t('settings.voiceInput.shortcut.none')}
+                </span>
+                <Button data-setting-id={voiceInputSettings.shortcutLabel.id}
+                  variant="secondary"
+                  size="md"
+                  compact
+                  type="button"
+                  disabled={configuringWaylandShortcut}
+                  onClick={() => void handleConfigureWaylandShortcuts()}
+                  className="shrink-0"
+                >
+                  {t('settings.shortcuts.waylandPortalConfigure')}
                 </Button>
               </div>
             ) : null}

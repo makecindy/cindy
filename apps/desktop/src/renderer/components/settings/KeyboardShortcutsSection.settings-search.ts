@@ -70,10 +70,17 @@ export const appShortcutSettings = defineSettings(Object.fromEntries(
     fallbackTargetId: 'settings-panel-shortcuts',
     titleKey: definition.labelKey,
     descriptionKey: definition.descriptionKey,
+    descriptionKeyForContext: definition.id === 'region-screenshot'
+      ? ({ platform, linuxX11, waylandGlobalShortcuts }: SettingsSearchContext) =>
+          platform === 'linux' && !linuxX11 && waylandGlobalShortcuts?.isWayland
+            ? 'settings.shortcuts.waylandScreenshotUnavailable'
+            : undefined
+      : undefined,
     aliases: definition.id === 'region-screenshot' ? ['screen capture'] : undefined,
     sectionKey: 'settings.tabs.shortcuts',
-    isVisible: ({ platform, linuxX11 }: SettingsSearchContext) =>
-      isAppShortcutAvailableOnPlatform(definition.id, platform, linuxX11),
+    isVisible: ({ platform, linuxX11, waylandGlobalShortcuts }: SettingsSearchContext) =>
+      isAppShortcutAvailableOnPlatform(definition.id, platform, linuxX11)
+      || (definition.id === 'region-screenshot' && platform === 'linux' && waylandGlobalShortcuts?.isWayland === true),
   }]),
 ));
 

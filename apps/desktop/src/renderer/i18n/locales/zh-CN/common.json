@@ -3220,7 +3220,9 @@
           "recordingFailed": "无法开始录制快捷键：{{error}}",
           "listenerUnavailable": "无法启动快捷键监听器，请重启 Cindy 后再试",
           "pendingInputMonitoring": "快捷键已保存，授权监听权限后生效"
-        }
+        },
+        "waylandPortalUnavailable": "当前 Wayland 桌面未提供系统全局快捷键接口（GlobalShortcuts），无法注册全局语音快捷键。可在登录时切换为 X11（Xorg），或改用应用内的语音输入按钮。",
+        "waylandPortalAvailable": "通过系统全局快捷键接口（GlobalShortcuts）按住说话。在 Wayland 下，识别结果会复制到剪贴板，请按 Ctrl+V 粘贴。"
       },
       "permissions": {
         "granted": "已授权",
@@ -8857,7 +8859,10 @@
           "label": "消息发送快捷键",
           "description": "在通用设置中选择按 Enter 或组合键发送消息"
         }
-      }
+      },
+      "waylandPortalConfigure": "配置系统快捷键",
+      "waylandUnsupportedBadge": "暂不支持",
+      "waylandScreenshotUnavailable": "Wayland 暂不支持框选截图，可在登录时选择 X11（Xorg）。"
     },
     "ghosts": {
       "title": "插件",
@@ -16453,7 +16458,8 @@
       "inputFailed": "输入失败",
       "transcriptKept": "已保留识别出的文字",
       "permissionRequired": "需要授权",
-      "error": "语音输入失败"
+      "error": "语音输入失败",
+      "copiedToClipboard": "已复制到剪贴板"
     },
     "hint": "再次按快捷键输入",
     "placeholder": "开始说话…",
@@ -16464,7 +16470,8 @@
       "unconfirmed": "无法确认是否已经自动输入。你可以复制文本后手动输入。",
       "permission": "需要开启辅助功能权限，才能自动把语音输入到当前应用。授权后可再次尝试。",
       "appNotAllowed": "{{app}} 未获准控制当前 App，没能自动输入。可在「System & App Protection Override」里为 {{app}} 添加这个 App，或复制文本后手动粘贴。",
-      "failed": "未能自动输入。你可以复制文本后手动输入。"
+      "failed": "未能自动输入。你可以复制文本后手动输入。",
+      "copiedToClipboard": "请按 Ctrl+V 粘贴到当前应用。"
     },
     "permissionPrompts": {
       "microphone": {

@@ -1138,6 +1138,21 @@ function buildLinuxVoiceInputHelper(platform: ForgePlatform): void {
   );
 }
 
+function stageLinuxWaylandShortcutsHelper(platform: ForgePlatform): void {
+  const destDir = path.join(__dirname, 'resources', 'tools', 'linux-wayland-shortcuts');
+  const dest = path.join(destDir, 'global-shortcuts-portal.py');
+  if (platform !== 'linux') {
+    fs.rmSync(destDir, { recursive: true, force: true });
+    return;
+  }
+  fs.mkdirSync(destDir, { recursive: true });
+  fs.copyFileSync(
+    path.join(__dirname, 'native', 'linux-wayland-shortcuts', 'global-shortcuts-portal.py'),
+    dest,
+  );
+  fs.chmodSync(dest, 0o755);
+}
+
 function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void {
   const destDir = path.join(__dirname, 'resources', 'tools', 'remote-desktop');
   fs.mkdirSync(destDir, { recursive: true });
@@ -2312,6 +2327,7 @@ const config: ForgeConfig = {
       }
       buildMacVoiceInputModifierShortcutListener(platform, arch);
       buildLinuxVoiceInputHelper(platform);
+      stageLinuxWaylandShortcutsHelper(platform);
       buildMacAgentIslandHelper(platform, arch);
       buildMacComputerPermissionGuideHelper(platform, arch);
       buildMacSessionDragReleaseHelper(platform, arch);

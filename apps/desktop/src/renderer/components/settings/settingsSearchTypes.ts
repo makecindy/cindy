@@ -12,6 +12,8 @@ export interface SettingsSearchContext extends ImBotIdentity {
   voiceRefinementEnabled?: boolean;
   /** Whether the current desktop session supports global voice shortcuts (false on Linux Wayland). */
   voiceGlobalShortcutSupported?: boolean;
+  /** Linux Wayland GlobalShortcuts portal capability (when running on Wayland). */
+  waylandGlobalShortcuts?: { isWayland: boolean; portalAvailable: boolean };
   /** Capability and profile presence only; never include voiceprint data. */
   speakerFilter?: { supported: boolean; enrolled: boolean };
   agentIsland?: {

@@ -174,9 +174,15 @@ export const voiceInputSettings = defineSettings({
     titleKey: 'settings.voiceInput.shortcut.label',
     sectionKey: 'settings.tabs.voiceInput',
     descriptionKey: 'settings.voiceInput.shortcut.hint',
-    descriptionKeyForContext: ({ platform, voiceGlobalShortcutSupported }) => {
+    descriptionKeyForContext: ({ platform, voiceGlobalShortcutSupported, waylandGlobalShortcuts }) => {
       const supported = voiceGlobalShortcutSupported ?? (platform !== 'linux');
-      return supported ? undefined : 'settings.voiceInput.shortcut.linuxUnsupported';
+      if (supported) return undefined;
+      if (waylandGlobalShortcuts?.isWayland) {
+        return waylandGlobalShortcuts.portalAvailable
+          ? 'settings.voiceInput.shortcut.waylandPortalAvailable'
+          : 'settings.voiceInput.shortcut.waylandPortalUnavailable';
+      }
+      return 'settings.voiceInput.shortcut.linuxUnsupported';
     },
   },
   serviceSource: {

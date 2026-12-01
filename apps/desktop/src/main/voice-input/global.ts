@@ -78,6 +78,12 @@ import {
   executeLinuxX11GuardedPaste,
   linuxTextInsertionClient,
 } from './linuxTextInsertion.js';
+import { ShortcutHoldPhaseController } from './ShortcutHoldPhaseController.js';
+import { isWaylandDesktop } from '../remote-desktop/waylandCapture.js';
+import {
+  isWaylandGlobalShortcutsEnvironment,
+  waylandGlobalShortcutsService,
+} from '../linux-wayland-shortcuts/WaylandGlobalShortcutsService.js';
 
 const log = createLogger('voice-input-global');
 const DISABLE_GLOBAL_SHORTCUTS = process.env.XDT_DISABLE_GLOBAL_SHORTCUTS === '1';
@@ -188,9 +194,15 @@ const windowsFunctionKeyShortcutListener = new WindowsFunctionKeyShortcutListene
   onRestartLimitReached: abandonNativeShortcutAfterRestartLimit,
 });
 
+const waylandPortalHoldController = new ShortcutHoldPhaseController({
+  onTrigger: (phase) => handleNativeGlobalShortcutPhase(phase, 'shortcut'),
+});
+let disposeWaylandPortalShortcut: (() => void) | null = null;
+
 export function releaseActiveGlobalVoiceInputShortcut(): void {
   macModifierShortcutListener.releaseActiveTrigger();
   windowsFunctionKeyShortcutListener.releaseActiveTrigger();
+  waylandPortalHoldController.releaseIfPressed();
 }
 
 /** Drive the existing global overlay from hardware, using the same phases as the system shortcut. */
@@ -216,6 +228,8 @@ type VoiceInputGlobalErrorCode =
   | 'permission'
   /** macOS 27.3+: Cindy may control only chosen apps, and the target is not one of them. */
   | 'appNotAllowed'
+  /** Generic Linux Wayland fallback: recognized text is already on the clipboard for Ctrl+V. */
+  | 'copiedToClipboard'
   | 'failed'
   /**
    * 这次调用在启动 listener 期间被更晚的一轮顶掉了。既不是故障也不该清理状态，
@@ -1166,6 +1180,13 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
   // 两个全局入口共用开关，只在这里记录一次，避免设置同步和窗口聚焦反复刷日志。
   if (DISABLE_GLOBAL_SHORTCUTS) {
     log.info('global voice input and region screenshot shortcuts skipped (XDT_DISABLE_GLOBAL_SHORTCUTS=1)');
+  } else if (isWaylandGlobalShortcutsEnvironment()) {
+    disposeWaylandPortalShortcut?.();
+    disposeWaylandPortalShortcut = waylandGlobalShortcutsService.registerShortcutHandler('voice-input', {
+      onActivated: () => waylandPortalHoldController.setPressed(true),
+      onDeactivated: () => waylandPortalHoldController.setPressed(false),
+    });
+    void waylandGlobalShortcutsService.start();
   }
 
   onVoiceInputReady(prewarmGlobalVoiceInputOverlayAfterReady);
@@ -1354,7 +1375,14 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
         hasPendingTargetCapture: Boolean(overlayPasteTargetPromise),
       });
       try {
-        await pasteTextToFocusedTarget(text, rawTranscriptText);
+        const pasteOutcome = await pasteTextToFocusedTarget(text, rawTranscriptText);
+        if (pasteOutcome === 'copiedToClipboard') {
+          return {
+            ok: false,
+            error: 'Copied to clipboard. Press Ctrl+V to paste.',
+            errorCode: 'copiedToClipboard',
+          };
+        }
         return { ok: true };
       } catch (error) {
         const presentation = getPasteErrorPresentation(error);
@@ -1695,6 +1723,10 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
     registeredShortcut = null;
     registeredNativeShortcutLabel = null;
     registeredNativeShortcutKey = null;
+    disposeWaylandPortalShortcut?.();
+    disposeWaylandPortalShortcut = null;
+    waylandPortalHoldController.reset();
+    waylandGlobalShortcutsService.stop();
     macModifierShortcutListener.stop();
     windowsFunctionKeyShortcutListener.stop();
     windowsTextInsertionClient.shutdown();
@@ -2973,7 +3005,10 @@ function computeDictionaryToastBounds(overlayBounds: Rectangle): Rectangle {
   };
 }
 
-async function pasteTextToFocusedTarget(text: string, rawTranscriptText?: string): Promise<void> {
+async function pasteTextToFocusedTarget(
+  text: string,
+  rawTranscriptText?: string,
+): Promise<'pasted' | 'copiedToClipboard'> {
   // 词典 toast 锚点必须在这里、任何 await 之前拍：renderer 已经把浮窗收起并让粘贴
   // 在后台跑，用户完全可以在 pasteTextToMacTarget() 返回前开下一次会话。等到建 watch
   // 时再读 lastPresentedOverlayBounds / 呈现代次，拿到的就是新会话的现场了。
@@ -2987,15 +3022,36 @@ async function pasteTextToFocusedTarget(text: string, rawTranscriptText?: string
   if (process.platform === 'darwin') {
     await pasteTextToMacTarget(text, pasteTarget);
     scheduleExternalDictionaryLearningWatch(text, rawTranscriptText, pasteTarget, overlayPasteContext, toastAnchor);
-    return;
+    return 'pasted';
   }
   if (process.platform === 'win32') {
     await pasteTextToWindowsTarget(text, pasteTarget);
-    return;
+    return 'pasted';
   }
   if (process.platform === 'linux') {
+    if (isLinuxX11GlobalVoiceSupported(process.platform, process.env)) {
+      await pasteTextToLinuxX11Target(text, pasteTarget);
+      return 'pasted';
+    }
+    if (isWaylandDesktop(process.platform, process.env)) {
+      // Generic Wayland compositors isolate synthetic keyboard injection across
+      // clients. Copy the transcript to the clipboard without overwriting or
+      // clearing it afterward so the user can press Ctrl+V directly.
+      clipboard.writeText(text, 'clipboard');
+      if (clipboard.readText('clipboard') !== text) {
+        throw new PasteCommandError(
+          'Could not copy voice input text to the clipboard.',
+          'Wayland clipboard verification failed.',
+          'failed',
+        );
+      }
+      log.info('copied global voice input text to Wayland clipboard', {
+        chars: text.length,
+      });
+      return 'copiedToClipboard';
+    }
     await pasteTextToLinuxX11Target(text, pasteTarget);
-    return;
+    return 'pasted';
   }
 
   const snapshot = captureClipboardSnapshot();
@@ -3038,6 +3094,7 @@ async function pasteTextToFocusedTarget(text: string, rawTranscriptText?: string
     elapsedMs: Date.now() - pasteStartedAt,
   });
   scheduleClipboardRestore(snapshot, text);
+  return 'pasted';
 }
 
 async function pasteTextToMacTarget(text: string, pasteTarget: MacPasteTarget | null): Promise<void> {

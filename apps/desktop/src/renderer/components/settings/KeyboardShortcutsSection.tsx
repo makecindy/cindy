@@ -77,8 +77,13 @@ import {
   getAppShortcutLinuxX11,
   getAppShortcutOverrides,
   getAppShortcutPlatform,
+  getWaylandGlobalShortcutsStatus,
   subscribeAppShortcuts,
 } from '@/lib/appShortcutStore';
+import {
+  EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS,
+  type WaylandGlobalShortcutsStatus,
+} from '../../../shared/waylandGlobalShortcuts';
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { voiceInputShortcutToAppShortcutCombo } from '@/voice-input/appShortcutConflict';
 import { useTerminalPreferCtrlShortcuts } from '@/lib/terminalShortcutPriority';
@@ -171,11 +176,16 @@ export function KeyboardShortcutsSection({
     JSON.stringify({
       overrides: getAppShortcutOverrides(),
       globalFailures: getAppShortcutGlobalFailures(),
+      waylandGlobalShortcuts:
+        typeof getWaylandGlobalShortcutsStatus === 'function'
+          ? getWaylandGlobalShortcutsStatus()
+          : EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS,
     }),
   );
-  const { overrides, globalFailures } = JSON.parse(snapshotJson) as {
+  const { overrides, globalFailures, waylandGlobalShortcuts } = JSON.parse(snapshotJson) as {
     overrides: Partial<Record<AppShortcutId, AppShortcutCombo | null>>;
     globalFailures: AppShortcutId[];
+    waylandGlobalShortcuts: WaylandGlobalShortcutsStatus;
   };
   const [terminalPreferCtrl, setTerminalPreferCtrl] = useTerminalPreferCtrlShortcuts();
   const [recordingId, setRecordingId] = useState<AppShortcutId | null>(null);
@@ -550,6 +560,24 @@ export function KeyboardShortcutsSection({
     quickSwitchExpanded ||
     ((searchTerms.length > 0 || filterMode !== 'all') && matchedQuickSwitchDefs.length > 0);
 
+  const showWaylandScreenshotRow = useMemo(() => {
+    if (!waylandGlobalShortcuts.isWayland || platformDefs.some((def) => def.id === 'region-screenshot')) {
+      return false;
+    }
+    if (filterMode !== 'all') return false;
+    if (searchTerms.length === 0) return true;
+    const screenshotDef = getAppShortcutDefinition('region-screenshot');
+    const haystack = [
+      itemLabel(screenshotDef),
+      t('settings.shortcuts.waylandScreenshotUnavailable'),
+      t('settings.shortcuts.waylandUnsupportedBadge'),
+      screenshotDef.id,
+    ]
+      .join(' ')
+      .toLowerCase();
+    return searchTerms.every((term) => haystack.includes(term));
+  }, [filterMode, itemLabel, platformDefs, searchTerms, t, waylandGlobalShortcuts.isWayland]);
+
   const groupedSections = useMemo(() => {
     const byGroup = new Map<AppShortcutGroup, AppShortcutDefinition[]>();
     for (const group of APP_SHORTCUT_GROUPS) byGroup.set(group, []);
@@ -561,14 +589,16 @@ export function KeyboardShortcutsSection({
     return APP_SHORTCUT_GROUPS.map((group) => {
       const defs = byGroup.get(group) ?? [];
       const hasQuickSwitch = group === 'navigation' && showQuickSwitchRow;
+      const hasWaylandScreenshot = group === 'navigation' && showWaylandScreenshotRow;
       return {
         group,
         defs,
         hasQuickSwitch,
-        count: defs.length + (hasQuickSwitch ? 1 : 0),
+        hasWaylandScreenshot,
+        count: defs.length + (hasQuickSwitch ? 1 : 0) + (hasWaylandScreenshot ? 1 : 0),
       };
     }).filter((section) => section.count > 0);
-  }, [matchesDefFilter, platformDefs, showQuickSwitchRow]);
+  }, [matchesDefFilter, platformDefs, showQuickSwitchRow, showWaylandScreenshotRow]);
 
   const iconButtonClass = 'w-7 px-0';
 
@@ -1083,6 +1113,35 @@ export function KeyboardShortcutsSection({
           >
             <SettingsCard className="flex flex-col">
               {section.defs.map((def) => renderShortcutRow(def))}
+              {section.hasWaylandScreenshot && (() => {
+                const screenshotDef = getAppShortcutDefinition('region-screenshot');
+                return (
+                  <div
+                    id={appShortcutSettings['region-screenshot']?.targetId}
+                    key="region-screenshot-wayland"
+                    className={cn('flex flex-col px-4 py-3', ROW_DIVIDER_CLASS)}
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <p className="truncate text-13 font-medium text-[var(--text-primary)]">
+                            {itemLabel(screenshotDef)}
+                          </p>
+                          <span className="shrink-0 rounded-[4px] bg-[var(--surface-chip)] px-1.5 py-px text-11 font-normal text-[var(--text-secondary)]">
+                            {t('settings.shortcuts.badges.global')}
+                          </span>
+                        </div>
+                        <p className="text-12 leading-[1.4] text-[var(--text-secondary)]">
+                          {t('settings.shortcuts.waylandScreenshotUnavailable')}
+                        </p>
+                      </div>
+                      <span className="inline-flex min-w-[76px] shrink-0 items-center justify-center rounded-[4px] border border-[var(--settings-theme-card-border)] bg-[var(--surface-chip)] px-2.5 py-1 text-12 font-medium text-[var(--text-tertiary)]">
+                        {t('settings.shortcuts.waylandUnsupportedBadge')}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
               {section.hasQuickSwitch && renderQuickSwitchRangeBlock()}
             </SettingsCard>
           </SettingsSection>
