@@ -10,7 +10,7 @@
  */
 import { matchCodexBucketForModel, type BucketSnapshotLike } from './codexUsageBuckets';
 import { effectivePluginWindowMinutes, selectPluginWindowsForModel, type PluginQuotaModelRef, type PluginQuotaWindow } from './pluginEngineQuota';
-import { resetTimeLevel, strongerQuotaLevel, willLeaveQuotaUnused, type QuotaLevel } from './quotaLevel';
+import { resetTimeLevel, willLeaveQuotaUnused, type QuotaLevel } from './quotaLevel';
 import { claudeModelFamily, matchScopedWindowForModel, scopedWindowBelongsToFamily, type ClaudeScopedUsageWindow } from './subscriptionUsage';
 
 const percent = (value: number): number => Math.round(Math.max(0, Math.min(100, value)));
@@ -75,6 +75,15 @@ function matchClaudeScopedForModel(
   if (normalized.length === 0) return null;
   return matchScopedWindowForModel(normalized, model.id)
     ?? (model.displayName ? matchScopedWindowForModel(normalized, model.displayName) : null);
+}
+
+/** 总览纳入全部分模型周限；指定模型时，余额与提醒共用同一个窗口范围。 */
+function claudeScopedWindows(
+  claude: BalanceAccountUsage['claude'], model?: PluginQuotaModelRef | null,
+): readonly (ClaudeScopedWindowLike | null | undefined)[] {
+  if (!model) return Array.isArray(claude?.scoped) ? claude.scoped : [];
+  const matched = matchClaudeScopedForModel(claude?.scoped, model);
+  return matched ? [matched] : [];
 }
 
 /** Codex 按模型选桶时去掉 chatgpt/ 前缀(与 ModelSourceDetails、provider-group/usage 同一口径)。 */
@@ -162,10 +171,7 @@ export function accountRemainingPercent(
     (finite(used) && !(resetsAt != null && resetsAt * 1000 <= nowMs) ? 100 - used : null);
   if (usage?.claude) {
     const claude = usage.claude;
-    const scopedWindows: readonly (ClaudeWindowLike | null | undefined)[] = model
-      ? [matchClaudeScopedForModel(claude.scoped, model)]
-      : (Array.isArray(claude.scoped) ? claude.scoped : []);
-    return tightestRemainingPercent([claude.fiveHour, claude.sevenDay, ...scopedWindows]
+    return tightestRemainingPercent([claude.fiveHour, claude.sevenDay, ...claudeScopedWindows(claude, model)]
       .map((window) => (window ? live(window.utilization, window.resetsAt) : null)));
   }
   if (!usage?.codex) return null;
@@ -197,17 +203,15 @@ export function accountResetSoon(
   usage: BalanceAccountUsage | null | undefined, nowMs: number, model?: PluginQuotaModelRef | null,
 ): AccountResetSoon | null {
   const codex = usage?.codex ? matchCodexBucketForModel(usage.codex.buckets, codexModelIdOf(model), nowMs) : null;
-  const claudeScoped = model ? matchClaudeScopedForModel(usage?.claude?.scoped, model) : null;
+  const claude = usage?.claude;
   const pluginWindows = usage?.plugin?.windows?.length
     ? (model
         ? selectPluginWindowsForModel(usage.plugin.windows, model, nowMs, { strictModelMatch: false, includeExpired: false }).windows
         : usage.plugin.windows)
     : [];
   const windows: { usedPercent: number | null | undefined; resetsAtMs: number | null | undefined; minutes: number | null | undefined }[] = [
-    ...(usage?.claude?.sevenDay
-      ? [{ usedPercent: usage.claude.sevenDay.utilization, resetsAtMs: (usage.claude.sevenDay.resetsAt ?? 0) * 1000, minutes: 10_080 }] : []),
-    ...(claudeScoped
-      ? [{ usedPercent: claudeScoped.utilization, resetsAtMs: (claudeScoped.resetsAt ?? 0) * 1000, minutes: 10_080 }] : []),
+    ...[claude?.sevenDay, ...claudeScopedWindows(claude, model)].flatMap((window) => (window
+      ? [{ usedPercent: window.utilization, resetsAtMs: (window.resetsAt ?? 0) * 1000, minutes: 10_080 }] : [])),
     ...[codex?.primary, codex?.secondary].flatMap((window) => (window
       ? [{ usedPercent: window.usedPercent, resetsAtMs: (window.resetsAt ?? 0) * 1000, minutes: window.windowMinutes }] : [])),
     ...pluginWindows.map((window) => ({
@@ -225,8 +229,9 @@ export function accountResetSoon(
     const projectedUnused = elapsedMs > 0 ? 100 - window.usedPercent - (window.usedPercent / elapsedMs) * leftMs : 0;
     if (projectedUnused < RESET_SOON_MIN_UNUSED) continue;
     const level = resetTimeLevel(leftMs, willLeaveQuotaUnused({ usedPercent: window.usedPercent, windowMs, leftMs }));
-    if (level === 'normal' || (found && strongerQuotaLevel(found.level, level) === found.level)) continue;
-    found = { level, remaining: percent(100 - window.usedPercent), resetsAt: window.resetsAtMs / 1000 };
+    const resetsAt = window.resetsAtMs / 1000;
+    if (level === 'normal' || (found && found.resetsAt <= resetsAt)) continue;
+    found = { level, remaining: percent(100 - window.usedPercent), resetsAt };
   }
   return found;
 }

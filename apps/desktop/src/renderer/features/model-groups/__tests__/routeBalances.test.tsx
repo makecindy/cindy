@@ -148,20 +148,28 @@ it('scopes account remaining, reset-soon, and share left percentages strictly to
   expect(accountRemainingPercent(fableAccount.usage, now, { id: 'claude-fable-5-2', displayName: 'Fable 5.2' })).toBe(0);
   expect(accountRemainingPercent(fableAccount.usage, now, { id: 'claude-opus-4-7', displayName: 'Opus 4.7' })).toBe(80);
 
-  // 快过期同样按模型：Fable 独立周限 5 小时后重置还剩 50%，跑 Fable 时提醒，跑 Opus 时不提醒。
+  // 总览提醒选最早重置的合格窗口；显式选模型时只纳入对应周限。
+  const reset = Math.floor(now / 1000);
   const fableExpiring = account('b', 20, 72 * HOUR, {
     usage: {
       claude: {
-        fiveHour: { utilization: 10, resetsAt: nowSec() + HOUR },
-        sevenDay: { utilization: 20, resetsAt: nowSec() + 72 * HOUR },
+        fiveHour: { utilization: 10, resetsAt: reset + HOUR },
+        sevenDay: { utilization: 20, resetsAt: reset + 72 * HOUR },
         scoped: [
-          { modelId: null, modelDisplayName: 'Fable', utilization: 50, resetsAt: nowSec() + 5 * HOUR },
+          { modelId: null, modelDisplayName: 'Haiku', utilization: 20, resetsAt: reset },
+          { modelId: null, modelDisplayName: 'Sonnet', utilization: 10, resetsAt: reset + 5 * HOUR },
+          { modelId: null, modelDisplayName: 'Fable', utilization: 50, resetsAt: reset + 2 * HOUR },
         ],
       },
     },
   });
-  expect(accountResetSoon(fableExpiring, now, { id: 'claude-fable-5-2', displayName: 'Fable 5.2' })).toMatchObject({ level: 'crit', remaining: 50 });
+  const fableReminder = { level: 'crit', remaining: 50, resetsAt: reset + 2 * HOUR };
+  expect(accountResetSoon(fableExpiring, now)).toEqual(fableReminder);
+  expect(accountResetSoon(fableExpiring, now, { id: 'claude-fable-5-2', displayName: 'Fable 5.2' })).toEqual(fableReminder);
   expect(accountResetSoon(fableExpiring, now, { id: 'claude-opus-4-7', displayName: 'Opus 4.7' })).toBeNull();
+  expect(accountResetSoon(fableExpiring, (reset + 2 * HOUR) * 1000)).toEqual({
+    level: 'crit', remaining: 90, resetsAt: reset + 5 * HOUR,
+  });
 
   // Codex：指定 chatgpt/gpt-5.3-codex-spark 时匹配 Spark 独立 bucket(剩 15%)，指定 gpt-5.4 用通用 bucket(剩 70%)。
   const codexUsage = {
