@@ -59,6 +59,7 @@ const h = vi.hoisted(() => ({
   scroll: null as any,
   placeCell: new Map<string, (y: number) => void>(),
   rowWindow: null as null | [number, number],
+  retainListCells: false,
   scrollToItem: vi.fn(),
   scrolls: {} as Record<string, any>,
   speakerDisclosure: false,
@@ -122,7 +123,8 @@ vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ ref, data, rende
     scrollToOffset: ({ offset, animated }: any) => h.scrollTo({ y: offset, animated }), scrollToItem: h.scrollToItem, }));
   const cells = useMemo(() => data.flatMap((item: any, index: number) =>
     h.rowWindow && (index < h.rowWindow[0] || index >= h.rowWindow[1]) ? [] : [el('div',
-      { key: props.keyExtractor(item, index) }, renderItem({ item, index }))]), [data, renderItem, props.keyExtractor, h.rowWindow]);
+      { key: props.keyExtractor(item, index) }, renderItem({ item, index }))]),
+    [data, props.extraData, h.rowWindow, h.retainListCells ? null : renderItem, h.retainListCells ? null : props.keyExtractor]);
   return el('div', { 'data-testid': props.testID }, ListHeaderComponent, cells, ListFooterComponent);
 } }));
 vi.mock('react-native', () => {
@@ -564,6 +566,7 @@ async function render(data: BotGroupRemoteChatData | null = group(), kind: 'read
 beforeEach(() => {
   h.translate = null; h.themeMode = 'light';
   h.scrolls = {}; h.placeCell.clear(); h.rowWindow = null; h.speakerDisclosure = false;
+  h.retainListCells = false;
   h.nativeMenus = true;
   shareSelectionStore.exit();
   clearChatServerMediaCache();
@@ -1207,6 +1210,9 @@ describe('group timeline', () => {
   });
 
   it('collapses consecutive joined notices into one line and expands inline for 3+ members', async () => {
+    // #13171: keep the three-member row mounted as LegendList does between taps.
+    // An eager renderItem mock showed the full list even when the phone kept the summary.
+    h.retainListCells = true;
     const joined = (id: string, sequence: number, authorName: string) => message(id, sequence, {
       kind: 'notice', authorKind: 'system', authorName, authorBotId: null, noticeCode: 'member-joined', content: 'Fallback text',
     });
