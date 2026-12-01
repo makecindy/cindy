@@ -1985,8 +1985,9 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
   function reportAcknowledgementToken(item: AgentInputQueuedMessage, leadId: string): string | undefined {
     if (!isAcknowledgableWorkerReport(item, leadId) || item.origin?.kind !== 'orca') return;
     return createHash('sha256').update(JSON.stringify([
-      leadId, item.clientId, item.origin.senderSessionId, item.origin.displayText ?? item.text,
-      item.mergedDeliveryClientIds,
+      leadId, item.clientId, item.origin.senderSessionId,
+      item.origin.displayText ?? null, item.text, item.persistedContent,
+      item.mentions ?? null, item.mergedDeliveryClientIds,
     ])).digest('base64url');
   }
 

@@ -396,6 +396,11 @@ describe('agent input queue snapshot durability boundary', () => {
       ...queued('accepted', 'client-accepted'),
       hostAcceptedAtMs: 301,
     };
+    const acpReport = {
+      ...queued('acp report', 'client-acp-report'),
+      hostAcceptedAtMs: 302,
+      createOpts: { ...queued().createOpts, agentKind: 'acp' as const },
+    };
     const beforeClear = {
       ...queued('before clear', 'client-before-clear'),
       hostAcceptedAtMs: 299,
@@ -424,6 +429,7 @@ describe('agent input queue snapshot durability boundary', () => {
       'session-crash-window',
       JSON.stringify([
         accepted,
+        acpReport,
         beforeClear,
         missingReceipt,
         waiting,
@@ -443,7 +449,7 @@ describe('agent input queue snapshot durability boundary', () => {
     try {
       await expect(
         loadAgentInputQueueSnapshotCounts(['session-crash-window']),
-      ).resolves.toEqual({ 'session-crash-window': 1 });
+      ).resolves.toEqual({ 'session-crash-window': 2 });
       expect(query.mock.calls[0]?.[0]).toContain('NOT EXISTS');
       expect(query.mock.calls[0]?.[0]).toContain('FROM messages');
       expect(query.mock.calls[0]?.[0]).toContain('session.cleared_at');

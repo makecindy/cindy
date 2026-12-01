@@ -3544,8 +3544,11 @@ describe('AgentInputCoordinator send transaction', () => {
   it('seals the current Worker report before publishing removal and draining the next input', async () => {
     const h = createHarness();
     const sid = 'acknowledged-report';
-    const report = makeItem('report', 'review result', {
-      origin: { kind: 'orca', senderSessionId: 'worker', senderLabel: 'Reviewer' },
+    const reportEnvelope = JSON.stringify({ orcaSource: 'worker', content: 'review result' });
+    const report = makeItem('report', '[From Orca Worker]\n\nreview result', {
+      persistedContent: reportEnvelope,
+      chatMessage: { ...makeItem('report', 'review result').chatMessage, content: reportEnvelope },
+      origin: { kind: 'orca', senderSessionId: 'worker', senderLabel: 'Reviewer', displayText: 'review result' },
       orcaReportDelivery: { workerId: 'worker' },
     });
     const seal = vi.fn(async () => true);
@@ -3560,6 +3563,7 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.coordinator.acknowledgeQueuedReport(sid, beforeEdit, seal)).toBe('busy');
     h.coordinator.setEditLock(sid, 'report', false);
     h.coordinator.updateText(sid, 'report', 'updated review result');
+    expect(h.coordinator.getQueueInspection(sid)[0]?.content).toBe('updated review result');
     expect(h.coordinator.acknowledgeQueuedReport(sid, beforeEdit, seal)).toBe('changed');
     expect(seal).not.toHaveBeenCalled();
 

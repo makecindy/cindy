@@ -18,6 +18,7 @@ import {
   listQueuedOrcaReportSessionIds,
   saveAcknowledgedOrcaReportDelivery,
 } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
+import { captureTaskActionGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
 import { isManagedDialogueWorkspace } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import * as store from '../../../desktop/src/main/localDb/orcaTeamStore.js';
@@ -454,7 +455,14 @@ export function createHostOrca(ports: HostOrcaPorts) {
   const team = createOrcaTeamService(remoteWorkers.wrapTeamDeps({
     captureControlAuthority: async () => {
       const assertCurrent = captureAuthority();
-      return async () => { assertCurrent(); };
+      const assertActionCurrent = captureTaskActionGuard();
+      const assertControlCurrent = async () => {
+        assertCurrent();
+        await assertActionCurrent?.();
+        assertCurrent();
+      };
+      await assertControlCurrent();
+      return assertControlCurrent;
     },
     isActiveLead: async id => !!await store.getActiveTeamByLead(id),
     acknowledgeQueuedReport: async (id, item) => {
