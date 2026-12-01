@@ -5,7 +5,7 @@ import { declaredModelInterface } from './providerInterfaceRoutes.js';
 import registryData from "../catalog/model-registry.json" with { type: "json" };
 import generated from "../catalog/provider-models.json" with { type: "json" };
 import { pickModelMetadata, type ModelMetadata } from "./modelMetadataLayers.js";
-import type { ModelCost, PiModelApi, ProviderWireProtocol } from "./types.js";
+import type { CatalogModel, ModelCost, PiModelApi, ProviderWireProtocol } from "./types.js";
 
 export interface ProviderModelRecord extends ModelMetadata {
   /** Internal fallback provenance, not an upstream capability declaration. */
@@ -99,6 +99,22 @@ export function providerModelRecord(
     .get(`${normalize(upstream)}\n${modelId}`)
     ?.filter((row) => mixed || api === undefined || row.execution.pi.api === api);
   return matches?.length === 1 ? matches[0] : undefined;
+}
+
+/** Use the active model declaration first, then the descriptor for this Pi route. */
+export function resolvePiInvocationCapabilities(
+  model: CatalogModel,
+  upstream: string | undefined,
+  api = model.api,
+): { known: ProviderModelRecord | undefined; supportsImageInput: boolean | undefined } {
+  const known = upstream === undefined ? undefined : providerModelRecord(model.id, upstream, api)
+    ?? (api ? providerPresetModelRecord(model.catalogPresetId, model.id, api, upstream) : undefined)
+    ?? providerModelGenerationRecord(model.id, upstream, api, model.catalogPresetId);
+  return {
+    known,
+    supportsImageInput: model.supportsImageInput ?? model.modalities?.input.includes('image')
+      ?? known?.supportsImageInput ?? known?.modalities?.input.includes('image'),
+  };
 }
 
 /** A new generation reuses parameters, but keeps its own connection and identity. */

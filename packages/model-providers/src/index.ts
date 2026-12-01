@@ -341,6 +341,7 @@ export { runtimeUserModelMetadata } from "./modelMetadataLayers.js";
 export { PROVIDER_MEDIA_FIELDS, providerMediaField, projectProviderMediaModels } from "./providerMediaModels.js";
 
 export { PROVIDER_MODEL_CATALOG, providerModelRecord, providerModelGenerationRecord, providerModelAdapterId, providerPresetModelRecord, providerModelMetadata, providerCatalogForPi, providerModelsForRoute } from "./providerModelCatalog.js";
+export { resolvePiInvocationCapabilities } from "./providerModelCatalog.js";
 
 export { copilotModelsUrl, parseModelsListResponse, isOpenRouterModelsUrl, isOpenHubsModelsUrl } from "./modelDiscovery.js";
 

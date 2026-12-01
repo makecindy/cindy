@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ProviderView } from '@cindy/model-providers';
+import { PROVIDER_MODEL_CATALOG, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 import { clearAllSessionRuntimeAxes, getSessionEffort, setSessionEffort } from '../../maker-host/session-effort-store.js';
 import { buildDeferredRuntimeSelectionProfile } from '../../../shared/runtimeModelSwitchGate';
 import { getSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
@@ -764,6 +764,55 @@ describe('session runtime control state', () => {
 });
 
 describe('session runtime fallback selection', () => {
+  // Unit regression for #11802: the real picker used to accept models that
+  // the Pi transport recognizes as text-only without a top-level flag.
+  it.each(['modalities', 'native descriptor'] as const)('excludes a Pi text-only candidate declared by %s', (declaration) => {
+    const native = PROVIDER_MODEL_CATALOG.providers.deepseek.find(model => model.supportsImageInput === false)!;
+    const modelId = declaration === 'native descriptor' ? native.id : 'fallback-model';
+    const base = provider('text', [{ id: modelId }]);
+    const candidate: CatalogModel = {
+      ...base.models.codex![0]!,
+      mode: 'chat',
+      ...(declaration === 'modalities' ? { modalities: { input: ['text'], output: ['text'] } } : {}),
+    };
+    const piProvider: ProviderView = {
+      ...base,
+      agents: ['pi'],
+      routing: { pi: {
+        upstream: declaration === 'native descriptor' ? native.upstream : 'https://example.test/v1',
+        authStrategy: 'none',
+        wireProtocol: 'openai-chat',
+      } },
+      models: { pi: [candidate] },
+    };
+    expect(pickSessionRuntimeFallback({
+      providers: [piProvider],
+      current: { ...current, agentKind: 'pi', model: modelId, providerId: 'active' },
+      visitedRoutes: [], maxHops: 2, currentHop: 0, hasImages: true,
+    })).toBeNull();
+  });
+
+  it.each([
+    [true, true, true, 'vision'],
+    [true, false, true, 'unknown'],
+    [true, false, false, undefined],
+    [false, true, true, 'text'],
+  ] as const)('picks an eligible Pi route with images=%s, visual=%s, unknown=%s', (hasImages, vision, unknown, expected) => {
+    const piProvider = (id: string, supportsImageInput?: boolean, isDefault = false): ProviderView => {
+      const base = provider(id, [{ id: isDefault ? 'alternative' : 'active' }]);
+      return { ...base, agents: ['pi'], routing: { pi: { upstream: 'https://example.test/v1', authStrategy: 'none', wireProtocol: 'openai-chat' } },
+        models: { pi: [{ ...base.models.codex![0]!, mode: 'chat', supportsImageInput,
+        ...(isDefault ? { newSessionDefault: ['pi'] } : {}),
+      }] } };
+    };
+    const providers = [piProvider('active', true), piProvider('text', false)];
+    if (unknown) providers.push(piProvider('unknown'));
+    if (vision) providers.push(piProvider('vision', true, true));
+    const input = { providers, current: { ...current, agentKind: 'pi' as const, model: 'active', providerId: 'active' },
+      visitedRoutes: [], maxHops: 2, currentHop: 0, hasImages };
+    expect(pickSessionRuntimeFallback(input)?.providerId).toBe(expected);
+  });
+
   it('normalizes a user axis patch against the pending target capabilities', () => {
     const fixed = provider('xd', [
       { id: 'gpt-fixed', efforts: [], fast: false },
