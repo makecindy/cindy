@@ -7651,9 +7651,6 @@
         "agentUnsupportedOnChannelModeHint": "切換 Agent 後遣 /new；若仍有權柄之疑，遣 /permission",
         "permissionModeUnsupportedOnChannelHint": "當前 Agent 不支援以此權柄模式於該渠道執行，訊將無從處理。請遣 /permission 調整權柄模式。",
         "modelLabel": "模型之配",
-        "automatic": "自擇 · 用當前可用之推薦模型",
-        "fixed": "模型已定",
-        "useAutomatic": "復自擇",
         "automaticUnavailable": "暫無可用模型，請先於模型設定中連接或啟用模型。",
         "loading": "方讀新言談配置…",
         "loadFailed": "讀新言談配置未成",
@@ -7809,7 +7806,8 @@
           "hintFollowProject": "從專案「{{project}}」於「案與模型」之設。於此換模型或思之深淺，則唯及此群。",
           "hintProjectUnavailable": "專案「{{project}}」於「案與模型」所定之模型今不可用。可往彼處重擇，或於此為此群另擇之。",
           "hintFixed": "此群另定模型。群中未另改模型之差事，得下一言時即換之；新差事徑用之。",
-          "reset": "模型復從"
+          "followDefault": "從「新言談配置」",
+          "followProject": "從項目「{{project}}」"
         },
         "permission": {
           "label": "權柄",
@@ -9388,8 +9386,7 @@
           "workdirClear": "復預設目錄",
           "followAuxiliary": "從系統輔助模型 · {{model}}",
           "followAuxiliaryUnset": "從系統輔助模型",
-          "remoteQuickAnswerHint": "此模型不行於本機。速問速答唯自本機發，故從系統輔助模型。",
-          "restoreModel": "復預設模型"
+          "remoteQuickAnswerHint": "此模型不行於本機。速問速答唯自本機發，故從系統輔助模型。"
         },
         "toolsTitle": "Tools",
         "toolCount_other": "{{count}} 個",
@@ -15349,6 +15346,13 @@
         "preparing": "正備…",
         "failed": "切換未成",
         "usingPrevious": "此則用 {{actual}}，{{target}} 尚未備"
+      },
+      "follow": {
+        "current": "今為 {{model}}",
+        "automatic": "自擇",
+        "badgeDefault": "常例",
+        "badgeAuto": "自擇",
+        "badgeFollow": "從"
       }
     },
     "permissionSelector": {
@@ -24232,6 +24236,8 @@
       "chooseModel": "擇一模型",
       "editSource": "編輯所出",
       "duplicateSource": "此路已有此源、模型與引擎。",
+      "mergedUnavailable": "合併之供應商暫不可用",
+      "coveredByMerged": "已在合併之 {{name}} 中，僅計一次",
       "notConnected": "未連線",
       "remove": "逐出此路",
       "useSource": "令此路用 {{name}}",
@@ -24304,8 +24310,7 @@
       "recentTitle": "近日所擇",
       "recentEmpty": "尚無差事用過路。",
       "keptOriginal": "路中今無可用者，仍用原擇之模型。",
-      "keptOriginalShort": "仍用原模型",
-      "latest": "近一差事所行之路"
+      "keptOriginalShort": "仍用原模型"
     },
     "switchOffer": {
       "action": "易用 {{model}} 續之",

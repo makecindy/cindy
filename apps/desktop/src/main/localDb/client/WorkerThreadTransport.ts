@@ -1,4 +1,5 @@
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
+import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
 import { PROJECT_ARCHIVE_GUARD_SQL } from '../projectArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState, viewStateCardSql, assertViewStateCard } from '../worker/opHandlers/mcpAppViewState.js';
 import { fastModeToStorage } from '@cindy/maker-shared';
@@ -42,6 +43,7 @@ const startDbRequest = ${startDbRequest.toString()};
 const registerPluginPage = ${registerPluginPage.toString()};
 const updatePluginPage = ${updatePluginPage.toString()};
 const installDeletedTaskVectorCleanup = ${installDeletedTaskVectorCleanup.toString()};
+const installHistorySessionWriteCounters = ${installHistorySessionWriteCounters.toString()};
 const isSqliteCorruption = ${isSqliteCorruption.toString()};
 const createCorruptDbUnavailableError = ${createCorruptDbUnavailableError.toString()};
 let corruptionError = null;
@@ -346,6 +348,7 @@ function createDatabase(opts) {
     applyPragmas(nextDb);
     registerCjkSeg(nextDb);
     ensureCjkFtsTempTriggersInstalled(nextDb);
+    installHistorySessionWriteCounters(nextDb);
     if (dbPath !== ':memory:') {
       const vec = loadSqliteVec(nextDb, opts.sqliteVecExtPath);
       postLog(vec.loaded ? 'info' : 'warn', 'db-worker', {

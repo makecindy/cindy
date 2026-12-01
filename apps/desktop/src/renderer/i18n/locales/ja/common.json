@@ -7651,9 +7651,6 @@
         "agentUnsupportedOnChannelModeHint": "Agent を切り替えたら /new を送信し、権限の問題が続く場合は /permission を送信してください。",
         "permissionModeUnsupportedOnChannelHint": "現在の Agent はこの権限モードではこのチャンネルを利用できないため、メッセージを処理できません。/permission を送信して対応する権限モードに変更してください。",
         "modelLabel": "モデル設定",
-        "automatic": "自動選択 · 利用可能な推奨モデルを使用",
-        "fixed": "モデルを固定中",
-        "useAutomatic": "自動選択に戻す",
         "automaticUnavailable": "利用可能なモデルがありません。モデル設定で接続または有効にしてください。",
         "loading": "新規会話設定を読み込み中…",
         "loadFailed": "新規会話設定を読み込めませんでした",
@@ -7809,7 +7806,8 @@
           "hintFollowProject": "「プロジェクトとモデル」のプロジェクト「{{project}}」に従っています。ここでモデルや推論強度を変えると、このグループだけに反映されます。",
           "hintProjectUnavailable": "「プロジェクトとモデル」で「{{project}}」に設定されたモデルは現在使えません。そちらで選び直すか、ここでこのグループ用に選んでください。",
           "hintFixed": "このグループにはモデルを個別に設定しています。モデルを個別に変えていないタスクは次のメッセージで切り替わり、新しいタスクはこのモデルを使います。",
-          "reset": "モデルを既定に戻す"
+          "followDefault": "「新規会話設定」に従う",
+          "followProject": "プロジェクト「{{project}}」に従う"
         },
         "permission": {
           "label": "権限",
@@ -9402,8 +9400,7 @@
           "workdirClear": "既定のフォルダーに戻す",
           "followAuxiliary": "システムの補助モデルに従う · {{model}}",
           "followAuxiliaryUnset": "システムの補助モデルに従う",
-          "remoteQuickAnswerHint": "このモデルはこのコンピュータでは実行されません。クイック回答はこのコンピュータから送信されるため、システムの補助モデルを使います。",
-          "restoreModel": "モデルをリセット"
+          "remoteQuickAnswerHint": "このモデルはこのコンピュータでは実行されません。クイック回答はこのコンピュータから送信されるため、システムの補助モデルを使います。"
         },
         "toolsTitle": "Tools",
         "toolCount_other": "{{count}}件",
@@ -15349,6 +15346,13 @@
         "preparing": "準備中…",
         "failed": "切り替えに失敗",
         "usingPrevious": "このメッセージは {{actual}} を使用します。{{target}} はまだ準備ができていません。"
+      },
+      "follow": {
+        "current": "現在は {{model}}",
+        "automatic": "自動選択",
+        "badgeDefault": "既定",
+        "badgeAuto": "自動",
+        "badgeFollow": "連動"
       }
     },
     "permissionSelector": {
@@ -24232,6 +24236,8 @@
       "chooseModel": "モデルを選択",
       "editSource": "ソースを編集",
       "duplicateSource": "このソース、モデル、実行エンジンの組み合わせはすでにこのルートにあります。",
+      "mergedUnavailable": "まとめたプロバイダーは現在利用できません",
+      "coveredByMerged": "まとめた {{name}} に含まれています。1 回だけ数えます",
       "notConnected": "未接続",
       "remove": "このルートから外す",
       "useSource": "このルートで {{name}} を使う",
@@ -24304,8 +24310,7 @@
       "recentTitle": "最近の選択",
       "recentEmpty": "ルートを使ったタスクはまだありません。",
       "keptOriginal": "ルート内に今使えるものがなかったため、タスクは選んでいたモデルのままにしました。",
-      "keptOriginalShort": "元のモデルを使用",
-      "latest": "直近のタスクが通った経路"
+      "keptOriginalShort": "元のモデルを使用"
     },
     "switchOffer": {
       "action": "{{model}} に切り替えて続行",

@@ -7761,9 +7761,6 @@
         "agentUnsupportedOnChannelModeHint": "Après avoir changé d'Agent, envoyez /new ; si les problèmes d'autorisation persistent, envoyez /permission.",
         "permissionModeUnsupportedOnChannelHint": "L'Agent actuel ne peut pas s'exécuter sur ce canal avec ce mode d'autorisation : les messages ne peuvent donc pas être traités. Envoyez /permission pour choisir un mode pris en charge.",
         "modelLabel": "Configuration du modèle",
-        "automatic": "Automatique · Utilise un modèle recommandé disponible",
-        "fixed": "Modèle épinglé",
-        "useAutomatic": "Utiliser la sélection automatique",
         "automaticUnavailable": "Aucun modèle disponible. Connectez ou activez un modèle dans les paramètres des modèles.",
         "loading": "Chargement de la configuration des nouvelles conversations…",
         "loadFailed": "Échec du chargement de la configuration des nouvelles conversations",
@@ -7922,7 +7919,8 @@
           "hintFollowProject": "Suit le projet « {{project}} » dans Projets et modèles. Changer ici le modèle ou l’effort de raisonnement ne concerne que ce groupe.",
           "hintProjectUnavailable": "Le modèle défini pour « {{project}} » dans Projets et modèles n’est pas disponible pour le moment. Choisissez-en un autre là-bas, ou un pour ce groupe ici.",
           "hintFixed": "Ce groupe a son propre modèle. Les tâches de ce groupe dont le modèle n’a pas été modifié basculent à leur prochain message ; les nouvelles tâches utilisent ce modèle.",
-          "reset": "Revenir au modèle par défaut"
+          "followDefault": "Suivre les réglages des nouvelles conversations",
+          "followProject": "Suivre le projet « {{project}} »"
         },
         "permission": {
           "label": "Autorisations",
@@ -9522,8 +9520,7 @@
           "workdirClear": "Revenir au dossier par défaut",
           "followAuxiliary": "Suivre le modèle auxiliaire du système · {{model}}",
           "followAuxiliaryUnset": "Suivre le modèle auxiliaire du système",
-          "remoteQuickAnswerHint": "Ce modèle ne s’exécute pas sur cet ordinateur. Les réponses rapides sont envoyées depuis cet ordinateur et utilisent donc le modèle auxiliaire du système.",
-          "restoreModel": "Réinitialiser le modèle"
+          "remoteQuickAnswerHint": "Ce modèle ne s’exécute pas sur cet ordinateur. Les réponses rapides sont envoyées depuis cet ordinateur et utilisent donc le modèle auxiliaire du système."
         },
         "toolsTitle": "Outils",
         "toolCount_one": "{{count}} outil",
@@ -15534,6 +15531,13 @@
         "preparing": "Préparation…",
         "failed": "Échec du changement",
         "usingPrevious": "Ce message utilise {{actual}} ; {{target}} n’est pas encore prêt."
+      },
+      "follow": {
+        "current": "Actuellement {{model}}",
+        "automatic": "Automatique",
+        "badgeDefault": "Défaut",
+        "badgeAuto": "Auto",
+        "badgeFollow": "Suivi"
       }
     },
     "permissionSelector": {
@@ -24578,6 +24582,8 @@
       "chooseModel": "Choisir un modèle",
       "editSource": "Modifier la source",
       "duplicateSource": "Cette combinaison de source, de modèle et de moteur existe déjà dans cet itinéraire.",
+      "mergedUnavailable": "Fournisseur regroupé indisponible",
+      "coveredByMerged": "Fait déjà partie de {{name}} regroupé ; compté une seule fois",
       "notConnected": "Non connectée",
       "remove": "Retirer de cette route",
       "useSource": "Autoriser cette route à utiliser {{name}}",
@@ -24650,8 +24656,7 @@
       "recentTitle": "Choix récents",
       "recentEmpty": "Aucune tâche n'a encore utilisé de route.",
       "keptOriginal": "Rien n'y était disponible : la tâche a gardé le modèle que vous aviez choisi.",
-      "keptOriginalShort": "Votre modèle a été conservé",
-      "latest": "Le chemin suivi par la dernière tâche"
+      "keptOriginalShort": "Votre modèle a été conservé"
     },
     "switchOffer": {
       "action": "Continuer avec {{model}}",

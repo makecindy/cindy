@@ -7761,9 +7761,6 @@
         "agentUnsupportedOnChannelModeHint": "Después de cambiar de Agent, envía /new; si los problemas de permisos persisten, envía /permission.",
         "permissionModeUnsupportedOnChannelHint": "El Agent actual no puede ejecutarse en este canal con este modo de permisos, por lo que no se pueden procesar los mensajes. Envía /permission para elegir un modo compatible.",
         "modelLabel": "Configuración del modelo",
-        "automatic": "Automático · Usa un modelo recomendado disponible",
-        "fixed": "Modelo fijado",
-        "useAutomatic": "Usar selección automática",
         "automaticUnavailable": "No hay ningún modelo disponible. Conecta o habilita un modelo en la configuración de modelos.",
         "loading": "Cargando la configuración de conversaciones nuevas…",
         "loadFailed": "No se pudo cargar la configuración de conversaciones nuevas",
@@ -7922,7 +7919,8 @@
           "hintFollowProject": "Sigue el proyecto «{{project}}» en Proyectos y modelos. Si cambias aquí el modelo o la intensidad de razonamiento, solo se aplica a este grupo.",
           "hintProjectUnavailable": "El modelo configurado para «{{project}}» en Proyectos y modelos no está disponible ahora. Elige otro allí o uno para este grupo aquí.",
           "hintFixed": "Este grupo tiene su propio modelo. Las tareas de este grupo cuyo modelo no se haya cambiado cambian con su siguiente mensaje; las tareas nuevas usan este modelo.",
-          "reset": "Volver a seguir el modelo predeterminado"
+          "followDefault": "Seguir la configuración de nuevas conversaciones",
+          "followProject": "Seguir el proyecto «{{project}}»"
         },
         "permission": {
           "label": "Permisos",
@@ -9522,8 +9520,7 @@
           "workdirClear": "Restablecer carpeta predeterminada",
           "followAuxiliary": "Usar modelo auxiliar del sistema · {{model}}",
           "followAuxiliaryUnset": "Usar modelo auxiliar del sistema",
-          "remoteQuickAnswerHint": "Este modelo no se ejecuta en esta computadora. Las respuestas rápidas se envían desde esta computadora, así que usan el modelo auxiliar del sistema.",
-          "restoreModel": "Restablecer modelo"
+          "remoteQuickAnswerHint": "Este modelo no se ejecuta en esta computadora. Las respuestas rápidas se envían desde esta computadora, así que usan el modelo auxiliar del sistema."
         },
         "toolsTitle": "Herramientas",
         "toolCount_one": "{{count}} herramienta",
@@ -15534,6 +15531,13 @@
         "preparing": "Preparando…",
         "failed": "Error al cambiar",
         "usingPrevious": "Este mensaje usa {{actual}}; {{target}} aún no está listo."
+      },
+      "follow": {
+        "current": "Ahora: {{model}}",
+        "automatic": "Automático",
+        "badgeDefault": "Predet.",
+        "badgeAuto": "Auto",
+        "badgeFollow": "Sigue"
       }
     },
     "permissionSelector": {
@@ -24578,6 +24582,8 @@
       "chooseModel": "Elegir un modelo",
       "editSource": "Editar origen",
       "duplicateSource": "Esta ruta ya contiene esta combinación de origen, modelo y motor.",
+      "mergedUnavailable": "Proveedor combinado no disponible",
+      "coveredByMerged": "Ya forma parte de {{name}} combinado; cuenta una sola vez",
       "notConnected": "Sin conexión",
       "remove": "Quitar de esta ruta",
       "useSource": "Permitir que esta ruta use {{name}}",
@@ -24650,8 +24656,7 @@
       "recentTitle": "Elecciones recientes",
       "recentEmpty": "Ninguna tarea ha usado aún una ruta.",
       "keptOriginal": "No había nada disponible en ella, así que la tarea mantuvo el modelo que habías elegido.",
-      "keptOriginalShort": "Se mantuvo tu modelo",
-      "latest": "El camino que siguió la última tarea"
+      "keptOriginalShort": "Se mantuvo tu modelo"
     },
     "switchOffer": {
       "action": "Continuar con {{model}}",

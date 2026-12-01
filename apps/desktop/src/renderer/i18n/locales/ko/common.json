@@ -7651,9 +7651,6 @@
         "agentUnsupportedOnChannelModeHint": "Agent 전환 후 /new를 보내세요. 권한 문제가 계속되면 /permission을 보내세요.",
         "permissionModeUnsupportedOnChannelHint": "현재 Agent는 이 권한 모드로 이 채널에서 실행할 수 없어 메시지를 처리할 수 없습니다. /permission을 보내 지원되는 권한 모드로 변경하세요.",
         "modelLabel": "모델 설정",
-        "automatic": "자동 선택 · 사용 가능한 추천 모델 사용",
-        "fixed": "모델 고정됨",
-        "useAutomatic": "자동 선택으로 복원",
         "automaticUnavailable": "사용 가능한 모델이 없습니다. 모델 설정에서 연결하거나 활성화하세요.",
         "loading": "새 대화 설정을 불러오는 중…",
         "loadFailed": "새 대화 설정을 불러오지 못했습니다",
@@ -7809,7 +7806,8 @@
           "hintFollowProject": "프로젝트 및 모델의 프로젝트 '{{project}}'을(를) 따릅니다. 여기서 모델이나 추론 강도를 바꾸면 이 그룹에만 적용됩니다.",
           "hintProjectUnavailable": "프로젝트 및 모델에서 '{{project}}'에 설정한 모델을 지금 사용할 수 없습니다. 그곳에서 다시 고르거나 여기서 이 그룹에 쓸 모델을 고르세요.",
           "hintFixed": "이 그룹에 모델을 따로 설정했습니다. 모델을 따로 바꾸지 않은 작업은 다음 메시지부터 바뀌고, 새 작업은 이 모델을 사용합니다.",
-          "reset": "모델을 기본값으로 되돌리기"
+          "followDefault": "「새 대화 설정」 따르기",
+          "followProject": "프로젝트 「{{project}}」 따르기"
         },
         "permission": {
           "label": "권한",
@@ -9402,8 +9400,7 @@
           "workdirClear": "기본 폴더로 되돌리기",
           "followAuxiliary": "시스템 보조 모델 따르기 · {{model}}",
           "followAuxiliaryUnset": "시스템 보조 모델 따르기",
-          "remoteQuickAnswerHint": "이 모델은 이 컴퓨터에서 실행되지 않습니다. 빠른 답변은 이 컴퓨터에서 보내므로 시스템 보조 모델을 사용합니다.",
-          "restoreModel": "모델 초기화"
+          "remoteQuickAnswerHint": "이 모델은 이 컴퓨터에서 실행되지 않습니다. 빠른 답변은 이 컴퓨터에서 보내므로 시스템 보조 모델을 사용합니다."
         },
         "toolsTitle": "Tools",
         "toolCount_other": "{{count}}개",
@@ -15349,6 +15346,13 @@
         "preparing": "준비 중…",
         "failed": "전환 실패",
         "usingPrevious": "이 메시지는 {{actual}}을(를) 사용합니다. {{target}}은(는) 아직 준비되지 않았습니다."
+      },
+      "follow": {
+        "current": "현재 {{model}}",
+        "automatic": "자동 선택",
+        "badgeDefault": "기본",
+        "badgeAuto": "자동",
+        "badgeFollow": "따름"
       }
     },
     "permissionSelector": {
@@ -24232,6 +24236,8 @@
       "chooseModel": "모델 선택",
       "editSource": "소스 편집",
       "duplicateSource": "이 소스, 모델, 실행 엔진 조합이 이미 이 경로에 있습니다.",
+      "mergedUnavailable": "묶은 제공자를 지금 사용할 수 없음",
+      "coveredByMerged": "묶은 {{name}}에 이미 포함되어 한 번만 계산됩니다",
       "notConnected": "연결되지 않음",
       "remove": "이 라우트에서 제외",
       "useSource": "이 라우트에서 {{name}} 사용",
@@ -24304,8 +24310,7 @@
       "recentTitle": "최근 선택",
       "recentEmpty": "아직 라우트를 사용한 작업이 없습니다.",
       "keptOriginal": "라우트 안에 지금 쓸 수 있는 것이 없어 원래 선택한 모델을 그대로 사용했습니다.",
-      "keptOriginalShort": "원래 모델 사용",
-      "latest": "가장 최근 작업이 지나간 경로"
+      "keptOriginalShort": "원래 모델 사용"
     },
     "switchOffer": {
       "action": "{{model}}(으)로 바꿔 계속",

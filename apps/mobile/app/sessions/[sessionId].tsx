@@ -324,6 +324,7 @@ import { resolveAgentCapability } from '@cindy/model-providers';
 import { ModelPickerSheet } from '@/session/ModelPickerSheet';
 import {
   applyHostModelGroupResult,
+  stageHostSessionModelGroup,
   resolveHostModelGroup,
   useHostModelGroupPickerOptions,
   useHostModelGroupsState,
@@ -549,7 +550,7 @@ import {
 import { SessionTailBanner } from '@/session/SessionTailBanner';
 import { buildErrorDiagnosisPrompt, type ErrorDiagnosisSource } from '@/session/errorDiagnosisPrompt';
 import { useHistoryRecoveryNavigation } from '@/session/useHistoryRecoveryNavigation';
-import { useSessionActivityInvalidation } from '@/session/useSessionActivityInvalidation';
+import { sessionActivitySignature, useSessionActivityInvalidation } from '@/session/useSessionActivityInvalidation';
 import { useSessionMessageHistoryRead } from '@/session/useSessionMessageHistoryRead';
 import { canOfferCodexHistoryRecovery } from '@cindy/maker-shared/error-redaction';
 import {
@@ -4671,11 +4672,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   // key(reopen 廉价路径也会经远程 getSession 校验缓存是否已含新内容),回执才基于
   // 「已包含本 turn 内容」的窗口发出。attention 回落不触发(那是回执生效后 relay 推回
   // 的收尾)。放在 load 定义之后:effect 依赖里引用 load,先声明会踩 TDZ。
-  const liveActivitySig = useSyncExternalStore(remoteSessionStore.subscribe, () => {
-    const activity = remoteSessionStore.getSessionLiveActivity(sessionId);
-    if (!activity) return 'none';
-    return `${activity.phase}|${activity.attention === true ? 1 : 0}|${activity.compactDetail}`;
-  });
+  const liveActivitySig = useSyncExternalStore(remoteSessionStore.subscribe,
+    () => sessionActivitySignature(remoteSessionStore.getSessionLiveActivity(sessionId)));
   useSessionActivityInvalidation({
     liveActivitySig,
     liveAttention,
@@ -9004,9 +9002,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     setQueueSelectedClientId, steerQueueItem,
   });
 
-  // ⚠️ 临时取证(定位「气泡凭空消失」,定位完成后删):会话页实例身份 + 挂载/卸载。
-  // settlingDiag 只在两次「首帧」打出 prev=0,之后再没跑过 —— 强烈指向组件被换了实例
-  // (整棵树重建会清掉 settling / outbox / 落定基线等全部本地状态)。
   const exitQueueEdit = useCallback((saved: boolean) => {
     const editing = queueEditingRef.current;
     if (!editing) return;
@@ -10093,11 +10088,22 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       id,
       overrides ? { effort: overrides.effort || undefined, fastMode: overrides.fast } : undefined,
       location,
+      true,
     );
     if (deviceIdRef.current !== deviceAtStart) return false;
     if (!result || result.outcome !== 'routed') {
       showTransientNotice(t('models.modelGroups.picker.switchUnavailable', { name: result?.groupName || group?.name || '' }));
       return false;
+    }
+    if (result.supportsDeferredSessionSelection) {
+      const saved = await stageHostSessionModelGroup(maker, sessionId, id, {
+        effort: overrides?.effort,
+        fastMode: overrides?.fast,
+        location,
+      });
+      if (!saved) showTransientNotice(t('models.modelGroups.picker.switchUnavailable', { name: result.groupName }));
+      else showTransientNotice(t('models.modelGroups.picker.switched', { name: result.groupName, model: `${result.modelName} · ${result.sourceName}` }));
+      return saved;
     }
     const { route } = result;
     const applied = route.agentKind === 'acp'
@@ -12097,6 +12103,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                         {shouldShowFailedScheduleNotice({
                           latestFailedRun: scheduleFailure?.source === scheduleNoticeSource ? scheduleFailure.run : null,
                           userSendAt: currentSession?.id === sessionId ? currentSession.userSendAt : undefined,
+                          activeTurnStartedAt: currentSession?.id === sessionId ? currentSession.activeTurnStartedAt : undefined,
+                          lastTurnEndedAt: currentSession?.id === sessionId ? currentSession.lastTurnEndedAt : undefined,
                           readOnly: false,
                           tailError: !!errorTailClientId || !!retryHiddenTailClientId,
                           interrupted: tailBannerState?.kind === 'interrupted',
