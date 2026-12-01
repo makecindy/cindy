@@ -82,26 +82,38 @@ export function useMultiDeviceLiveMonitoring(
   }, [rows]);
 
   const canProbeNow = focused && foreground && link.status === 'online';
+  // 批量探测每领取下一台设备前读一次:页面失焦、切后台或断线后,剩余设备不再发请求。
+  const canProbeNowRef = useRef(canProbeNow);
+  canProbeNowRef.current = canProbeNow;
 
   useEffect(() => {
     if (!canProbeNow) return;
+    let active = true;
     if (statusTargetsRef.current.length > 0) {
-      void probeMachineStatuses(link.invoke, statusTargetsRef.current);
+      void probeMachineStatuses(link.invoke, statusTargetsRef.current, { shouldContinue: () => active });
     }
+    return () => {
+      active = false;
+    };
   }, [canProbeNow, link.connectionEpoch, link.invoke, statusTargetKey]);
 
   useEffect(() => {
     if (!canProbeNow) return;
+    let active = true;
     if (updateTargetsRef.current.length > 0) {
-      void probeMobilePeerUpdates(link.invoke, updateTargetsRef.current);
+      void probeMobilePeerUpdates(link.invoke, updateTargetsRef.current, { shouldContinue: () => active });
     }
+    return () => {
+      active = false;
+    };
   }, [canProbeNow, link.connectionEpoch, link.invoke, updateTargetKey]);
 
   const refreshLive = useCallback(async () => {
     if (link.status !== 'online') return;
+    const shouldContinue = () => canProbeNowRef.current;
     await Promise.all([
-      probeMachineStatuses(link.invoke, statusTargetsRef.current, { force: true }),
-      probeMobilePeerUpdates(link.invoke, updateTargetsRef.current, { force: true }),
+      probeMachineStatuses(link.invoke, statusTargetsRef.current, { force: true, shouldContinue }),
+      probeMobilePeerUpdates(link.invoke, updateTargetsRef.current, { force: true, shouldContinue }),
     ]);
   }, [link.invoke, link.status]);
 
@@ -140,10 +152,11 @@ export function useSingleDeviceLiveMonitoring(
   const [refreshingStatus, setRefreshingStatus] = useState(false);
 
   const deviceId = device?.deviceId ?? '';
-  const statusEligible = Boolean(device && canOpen && isDesktopDevicePlatform(device.platform));
+  const statusEligible = Boolean(device && device.online && canOpen && isDesktopDevicePlatform(device.platform));
   const updateEligible = Boolean(device && canProbeMobilePeerUpdate(device, canOpen));
-  const statusEntry: MachineStatusEntry | undefined = deviceId ? statuses.get(deviceId) : undefined;
-  const updateEntry: PeerUpdateEntry | undefined = deviceId ? updates.get(deviceId) : undefined;
+  // 与列表一致:设备离线或不再可控时不展示缓存的实时状态与更新入口。
+  const statusEntry: MachineStatusEntry | undefined = deviceId && statusEligible ? statuses.get(deviceId) : undefined;
+  const updateEntry: PeerUpdateEntry | undefined = deviceId && updateEligible ? updates.get(deviceId) : undefined;
 
   useEffect(() => {
     if (deviceId) syncMobilePeerUpdateVersion(deviceId, device?.appVersion);

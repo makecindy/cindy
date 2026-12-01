@@ -245,8 +245,9 @@ export async function probeMobilePeerUpdate(
   syncMobilePeerUpdateVersion(deviceId, options.observedVersion);
   const existing = entries.get(deviceId);
 
-  // 正在跟踪中的更新不由普通 probe 覆盖
-  if (existing?.kind === 'updating' && !options.force) {
+  // 只有仍在跟踪的更新才跳过普通 probe;跟踪已结束(到达次数上限或首次 probe 就遇到下载中)
+  // 的 updating 缓存照常查询,否则下载失败或下载完未安装时会一直卡在「更新中」。
+  if (existing?.kind === 'updating' && watchAbort.has(deviceId) && !options.force) {
     return existing;
   }
 
@@ -280,6 +281,10 @@ export async function probeMobilePeerUpdate(
     }
     probedAt.set(deviceId, now());
     setEntry(deviceId, next);
+    // 电脑端已在下载/重启(例如由另一台设备发起)而本机没有跟踪时,接上同一套有界跟踪。
+    if (next.kind === 'updating' && !watchAbort.has(deviceId)) {
+      watchUpdatingPeer(invoke, deviceId, next.targetVersion, next.phase, owner);
+    }
     return next;
   });
 
@@ -290,13 +295,17 @@ export async function probeMobilePeerUpdate(
 export async function probeMobilePeerUpdates(
   invoke: PeerAppUpdateInvoker,
   targets: readonly { deviceId: string; observedVersion?: string | null }[],
-  options: { force?: boolean; now?: () => number } = {},
+  options: { force?: boolean; now?: () => number; shouldContinue?: () => boolean } = {},
 ): Promise<void> {
   if (targets.length === 0) return;
+  // 整批固定在发起时的账号;页面失焦/切后台(shouldContinue=false)或换账号后不再领取剩余设备,
+  // 已发出的请求照常结束。
+  const owner = getMobileAuthOwner();
+  const canContinue = () => isMobileAuthOwnerCurrent(owner) && (options.shouldContinue?.() ?? true);
   let cursor = 0;
   const workerCount = Math.min(MAX_CONCURRENT_PROBES, targets.length);
   const workers = Array.from({ length: workerCount }, async () => {
-    while (cursor < targets.length) {
+    while (cursor < targets.length && canContinue()) {
       const target = targets[cursor++];
       if (target) {
         await probeMobilePeerUpdate(invoke, target.deviceId, {
@@ -382,13 +391,25 @@ function watchUpdatingPeer(
       probedAt.set(deviceId, Date.now());
       setEntry(deviceId, next);
       stop();
-      if (status.lastErrorCode && status.currentVersion !== expectedVersion) {
-        onBackgroundError?.(status.lastErrorCode);
+      // 终态失败由 status.errorCode 表示;lastErrorCode 只是附在正常状态上的近期后台失败。
+      const failureCode = status.state === 'failed'
+        ? status.errorCode ?? status.lastErrorCode ?? 'PEER_APP_UPDATE_FAILED'
+        : status.lastErrorCode;
+      if (failureCode && status.currentVersion !== expectedVersion) {
+        onBackgroundError?.(failureCode);
       }
     }, delay);
   };
 
   schedule();
+}
+
+/**
+ * 失败原因是确认框里的目标版本已过期(版本变了或已无可装更新)。
+ * startMobilePeerUpdate 已强制重新探测,调用方应关闭旧确认框,而不是让用户原样重试旧版本。
+ */
+export function isStalePeerUpdateTarget(result: Extract<StartPeerUpdateResult, { ok: false }>): boolean {
+  return result.code === 'PEER_APP_UPDATE_VERSION_CHANGED' || result.code === 'PEER_APP_UPDATE_NO_UPDATE';
 }
 
 /** 二次确认后触发目标电脑的 Cindy 内置更新。 */

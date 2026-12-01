@@ -19,7 +19,11 @@ import { DeviceManagementList } from '@/device-link/DeviceManagementList';
 import { DeviceManagementDialogs } from '@/device-link/DeviceManagementDialogs';
 import { PeerUpdateConfirmModal } from '@/device-link/PeerUpdateConfirmModal';
 import { useMultiDeviceLiveMonitoring } from '@/device-link/useDeviceLiveMonitoring';
-import type { PeerUpdateConfirmTarget, StartPeerUpdateResult } from '@/device-link/peerAppUpdateStore';
+import {
+  isStalePeerUpdateTarget,
+  type PeerUpdateConfirmTarget,
+  type StartPeerUpdateResult,
+} from '@/device-link/peerAppUpdateStore';
 import {
   SimpleStackHeader,
   simpleScreenSafeAreaEdges,
@@ -193,6 +197,10 @@ function DeviceManagementContent() {
       );
       if (result.ok) {
         setUpdateTarget(null);
+      } else if (isStalePeerUpdateTarget(result)) {
+        // 确认框里的版本已过期,原样重试必然再失败:关掉它,让用户点新版本胶囊重新确认。
+        setUpdateTarget(null);
+        setBackgroundNotice(peerUpdateErrorMessage(result, target.deviceName, t));
       } else {
         setUpdateError(peerUpdateErrorMessage(result, target.deviceName, t));
       }

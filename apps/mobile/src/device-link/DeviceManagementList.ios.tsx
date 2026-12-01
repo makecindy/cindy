@@ -116,7 +116,9 @@ export function DeviceManagementList({
   const renderRow = (row: DeviceManagementListProps['rows'][number]) => {
     const { device } = row;
     const name = deviceDisplayName(device.deviceId, device.name, devices);
-    const statusEntry = liveStatuses?.get(device.deviceId);
+    // 缓存只对当前在线且可控的行生效:离线、远控关闭或访问已撤销时保留原状态文案,也不给更新入口。
+    const liveEligible = device.online && row.canOpen;
+    const statusEntry = liveEligible ? liveStatuses?.get(device.deviceId) : undefined;
     const liveStatus = statusEntry?.kind === 'ready' ? statusEntry.status : null;
     const liveHeadline = liveStatus ? formatDeviceListLiveHeadline(liveStatus, t) : null;
     const highLoadAlert = liveStatus ? formatDeviceListHighLoadAlert(liveStatus, t) : null;
@@ -128,7 +130,7 @@ export function DeviceManagementList({
         : colors.statusReady;
     const statusLine = liveHeadline ?? deviceManagementStatusText(row);
     const onBattery = liveStatus?.onBattery === true;
-    const updateEntry = peerUpdates?.get(device.deviceId);
+    const updateEntry = liveEligible ? peerUpdates?.get(device.deviceId) : undefined;
     const updating = updateEntry?.kind === 'updating' || peerUpdateSubmittingDeviceId === device.deviceId;
 
     const trailing = updating ? (

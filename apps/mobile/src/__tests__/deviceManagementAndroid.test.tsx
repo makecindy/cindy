@@ -396,6 +396,49 @@ describe("Android device management follows iOS interactions", () => {
     expect(captured.listItems.some((item) => item.testID === 'deviceManagement.updateBadge.mac')).toBe(false);
   });
 
+  // Regression: module-level caches outlive a device's reachability. A row that went offline, or is
+  // online but no longer controllable (remote control off / access revoked), kept showing the cached
+  // "idle" headline and version capsule instead of its real status, and the update only failed on tap.
+  it.each([['android', DeviceManagementList], ['ios', IOSDeviceManagementList]] as const)(
+    '%s ignores cached live status and update entries for offline or uncontrollable rows',
+    (platform, List) => {
+      const GB = 1024 ** 3;
+      const ready = {
+        kind: 'ready' as const,
+        fetchedAt: 1,
+        status: {
+          capturedAt: '2026-11-30T12:00:00.000Z',
+          cpu: { logicalCores: 8, busyPercent: 95, loadAverage1m: 6 },
+          memory: { totalBytes: 32 * GB, availableBytes: 20 * GB },
+          disk: { freeBytes: 200 * GB, totalBytes: 512 * GB },
+          idleSeconds: 5,
+          onBattery: true,
+          runningTasks: 3,
+        },
+      };
+      const available = {
+        kind: 'available' as const, currentVersion: '2.3.1', targetVersion: '2.4.0', busy: false, platform: 'darwin', ready: true,
+      };
+      const locked = { ...device('locked', true), platform: 'darwin', appVersion: '2.3.1' };
+      const gone = { ...device('gone', false), platform: 'darwin', appVersion: '2.3.1' };
+      const html = renderToStaticMarkup(createElement(List, {
+        busy: false, onDelete: vi.fn(), onOpen: vi.fn(), onRename: vi.fn(), onRefresh: vi.fn(async () => undefined),
+        onRequestPeerUpdate: vi.fn(),
+        liveStatuses: new Map([['locked', ready], ['gone', ready]]),
+        peerUpdates: new Map([['locked', available], ['gone', available]]),
+        rows: [
+          { ...row(locked, 'Remote control off', 'just now'), canOpen: false },
+          row(gone, 'Offline', '2h ago'),
+        ],
+      }));
+      expect(html).toContain('Remote control off · just now');
+      expect(html).not.toContain('2.4.0');
+      expect(html).not.toContain('95%');
+      const items = platform === 'android' ? captured.pressables : captured.listItems;
+      expect(items.some((item) => String(item.testID ?? '').startsWith('deviceManagement.updateBadge.'))).toBe(false);
+    },
+  );
+
   // Regression: passing no roster made two cached ID-as-name devices indistinguishable.
   // Both production lists must label across sections without changing their action targets.
   it.each([['android', DeviceManagementList], ['ios', IOSDeviceManagementList]] as const)(

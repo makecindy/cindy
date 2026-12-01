@@ -34,7 +34,11 @@ import { PeerUpdateConfirmModal } from '@/device-link/PeerUpdateConfirmModal';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
 import { useSingleDeviceLiveMonitoring } from '@/device-link/useDeviceLiveMonitoring';
-import type { PeerUpdateConfirmTarget, StartPeerUpdateResult } from '@/device-link/peerAppUpdateStore';
+import {
+  isStalePeerUpdateTarget,
+  type PeerUpdateConfirmTarget,
+  type StartPeerUpdateResult,
+} from '@/device-link/peerAppUpdateStore';
 import { ActionInfoRow, SettingsGroup, useSettingsRowStyles } from '@/session/SettingsGroupRows';
 import { useRemoteCompanionQuery } from '@/session/useRemoteCompanionQuery';
 import {
@@ -203,6 +207,10 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
             { name: target.deviceName, version: result.targetVersion },
           ),
         );
+      } else if (isStalePeerUpdateTarget(result)) {
+        // 确认框里的版本已过期,原样重试必然再失败:关掉它,让用户按刷新后的版本重新确认。
+        setUpdateTarget(null);
+        setUpdateFeedback(peerUpdateErrorMessage(result, target.deviceName, t));
       } else {
         setUpdateModalError(peerUpdateErrorMessage(result, target.deviceName, t));
       }

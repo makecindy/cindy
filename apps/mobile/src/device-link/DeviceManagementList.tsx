@@ -243,7 +243,9 @@ function OnlineDeviceRow({
   const styles = useThemedStyles(makeStyles);
   const { t } = useTranslation();
 
-  const statusEntry = liveStatuses?.get(row.device.deviceId);
+  // 缓存只对当前在线且可控的行生效:离线、远控关闭或访问已撤销时保留原状态文案,也不给更新入口。
+  const liveEligible = row.device.online && row.canOpen;
+  const statusEntry = liveEligible ? liveStatuses?.get(row.device.deviceId) : undefined;
   const liveStatus = statusEntry?.kind === 'ready' ? statusEntry.status : null;
   const liveHeadline = liveStatus ? formatDeviceListLiveHeadline(liveStatus, t) : null;
   const highLoadAlert = liveStatus ? formatDeviceListHighLoadAlert(liveStatus, t) : null;
@@ -253,7 +255,7 @@ function OnlineDeviceRow({
     : isLiveBusy
       ? colors.statusAccent
       : colors.statusReady;
-  const updateEntry = peerUpdates?.get(row.device.deviceId);
+  const updateEntry = liveEligible ? peerUpdates?.get(row.device.deviceId) : undefined;
   const statusLine = liveHeadline ?? deviceManagementStatusText(row);
 
   return (

@@ -9,6 +9,8 @@
  *   and error codes (`PEER_APP_UPDATE_VERSION_CHANGED`, `PEER_APP_UPDATE_BUSY`), tracks background
  *   update progress (`downloading` -> `relaunching` -> `up-to-date`), stops cleanly on disconnect
  *   during relaunch, and clears watchers/state on account switch.
+ * - Verifies list batches stop claiming devices after blur / account switch, untracked `updating`
+ *   entries are re-probed and tracked, and terminal `failed` updates surface `errorCode`.
  * - Verifies `machineStatusPresentation` formats real byte/percent/idle/power values without
  *   fabricating null metrics.
  */
@@ -68,6 +70,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** 模拟页面失焦 / 切后台:批量探测的 shouldContinue 读它。 */
+let leaving = false;
+
 describe('machineStatusStore', () => {
   it('probes via background invoke, caches within cooldown, and classifies CHANNEL_NOT_ALLOWED as update-required', async () => {
     let clock = 10_000;
@@ -109,6 +114,29 @@ describe('machineStatusStore', () => {
 
     setMobileAuthOwner('account-b');
     expect(machineStatusStore.getSnapshot().entries.size).toBe(0);
+  });
+
+  // 最小失败输入:6 台设备、首批 4 个请求未返回时离开页面 / 切换账号 —— 修复前仍会继续请求 d5、d6。
+  it.each([
+    ['leaves the screen', () => { leaving = true; }],
+    ['switches account', () => { setMobileAuthOwner('account-b'); }],
+  ])('stops claiming remaining devices when the user %s mid-batch', async (_label, interrupt) => {
+    leaving = false;
+    const releases: (() => void)[] = [];
+    const invoke = vi.fn(<T = unknown>() => new Promise<T>((resolve) => {
+      releases.push(() => resolve(sampleStatus as T));
+    }));
+
+    const batch = probeMachineStatuses(
+      invoke as unknown as Parameters<typeof probeMachineStatuses>[0],
+      ['d1', 'd2', 'd3', 'd4', 'd5', 'd6'],
+      { shouldContinue: () => !leaving },
+    );
+    expect(invoke).toHaveBeenCalledTimes(4);
+    interrupt();
+    for (const release of releases) release();
+    await batch;
+    expect(invoke).toHaveBeenCalledTimes(4);
   });
 });
 
@@ -228,6 +256,56 @@ describe('peerAppUpdateStore', () => {
       [{ action: 'status' }],
       { background: true, noResultCache: true },
     );
+  });
+
+  // 最小失败输入:首次 probe 就遇到电脑端下载中(本机没有跟踪)—— 修复前此后的普通 probe 一律跳过,
+  // 下载失败后仍一直显示「更新中」。
+  it('keeps tracking an update it did not start and re-probes once tracking has ended', async () => {
+    vi.useFakeTimers();
+    const invoke = vi.fn()
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'downloading',
+        currentVersion: '2.3.1',
+        targetVersion: '2.4.0',
+      })
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'available',
+        currentVersion: '2.3.1',
+        targetVersion: '2.4.0',
+        lastErrorCode: 'PEER_APP_UPDATE_DOWNLOAD_FAILED',
+      });
+
+    expect(await probeMobilePeerUpdate(invoke, 'mac-3')).toMatchObject({ kind: 'updating', phase: 'downloading' });
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(peerAppUpdateStore.getSnapshot().entries.get('mac-3')).toMatchObject({ kind: 'available' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  // 最小失败输入:下载失败的终态只带 errorCode(不带 lastErrorCode)—— 修复前用户收不到失败提示。
+  it('surfaces a terminal failed status reported through errorCode', async () => {
+    vi.useFakeTimers();
+    const onBackgroundError = vi.fn();
+    const invoke = vi.fn()
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        accepted: true,
+        state: 'downloading',
+        targetVersion: '2.4.0',
+      })
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'failed',
+        currentVersion: '2.3.1',
+        errorCode: 'PEER_APP_UPDATE_DOWNLOAD_FAILED',
+      });
+
+    await startMobilePeerUpdate(invoke, 'mac-4', '2.4.0', '2.3.1', onBackgroundError);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(onBackgroundError).toHaveBeenCalledExactlyOnceWith('PEER_APP_UPDATE_DOWNLOAD_FAILED');
+    expect(peerAppUpdateStore.getSnapshot().entries.get('mac-4')).toEqual({ kind: 'unavailable' });
   });
 });
 

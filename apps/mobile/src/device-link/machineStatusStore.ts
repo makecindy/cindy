@@ -162,14 +162,18 @@ export async function probeMachineStatus(
 export async function probeMachineStatuses(
   invoke: MachineStatusInvoker,
   deviceIds: readonly string[],
-  options: { force?: boolean; now?: () => number } = {},
+  options: { force?: boolean; now?: () => number; shouldContinue?: () => boolean } = {},
 ): Promise<void> {
   const unique = [...new Set(deviceIds.filter(Boolean))];
   if (unique.length === 0) return;
+  // 整批固定在发起时的账号;页面失焦/切后台(shouldContinue=false)或换账号后不再领取剩余设备,
+  // 已发出的请求照常结束。
+  const owner = getMobileAuthOwner();
+  const canContinue = () => isMobileAuthOwnerCurrent(owner) && (options.shouldContinue?.() ?? true);
   let cursor = 0;
   const workerCount = Math.min(MAX_CONCURRENT_PROBES, unique.length);
   const workers = Array.from({ length: workerCount }, async () => {
-    while (cursor < unique.length) {
+    while (cursor < unique.length && canContinue()) {
       const deviceId = unique[cursor++];
       if (deviceId) {
         await probeMachineStatus(invoke, deviceId, options);

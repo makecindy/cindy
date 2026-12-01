@@ -115,7 +115,7 @@
       "feedback": {
         "started": "Updating “{{name}}” to {{version}}",
         "relaunching": "“{{name}}” is restarting to install {{version}}",
-        "versionChanged": "The available version on “{{name}}” changed. Please check again.",
+        "versionChanged": "The available version on “{{name}}” changed. Review it and update again.",
         "noUpdate": "No installable update is available on “{{name}}”.",
         "busy": "“{{name}}” is already running an update. Try again shortly.",
         "failed": "Could not update Cindy on “{{name}}”."
