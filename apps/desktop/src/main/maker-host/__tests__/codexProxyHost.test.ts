@@ -1753,6 +1753,65 @@ describe('chatBridgeCapabilitiesForRoute', () => {
     }
   });
 
+  // #14313, unit: selecting an API alone doesn't give an uncatalogued model the SDK's Copilot identity.
+  it.each([
+    ['future-chat-only', '/chat/completions', 'openai-completions'],
+    ['future-messages-only', '/v1/messages', 'anthropic-messages'],
+  ] as const)('sends %s with Copilot SDK identity only to its official account', async (id, path, api) => {
+    const host = await freshCodexProxyHost();
+    const { setCustomProviders } = await import('../active-catalog.js');
+    const { setOAuthTokenReader } = await import('../provider-route.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+    const { buildUserProvider, providerPresetOAuth, parseModelsListResponse, mergeDiscoveredRuntimeModels,
+      PROVIDER_MODEL_CATALOG } = await import('@cindy/model-providers');
+    const transport = await vi.importActual<typeof import('../pi-provider-transport.js')>('../pi-provider-transport.js');
+    const official = 'https://api.business.githubcopilot.com';
+    const models = mergeDiscoveredRuntimeModels([], parseModelsListResponse(
+      { data: [{ id, supported_endpoints: [path] }] }, official + '/models',
+    )!);
+    const defaults = PROVIDER_MODEL_CATALOG.providers['github-copilot'].find(row => row.execution.pi.api === api)!.execution.pi.headers!;
+    setOAuthTokenReader(() => 'fixture-token');
+    host.registerComposed('session-future', 'thread-future', 'PRODUCT_PROMPT');
+    setSessionProvider('session-future', 'copilot-account');
+    host.setCodexProxyAuthInjection('env-key');
+    try {
+      for (const baseUrl of [official + '.example.org', official]) {
+        const isAccount = baseUrl === official;
+        setCustomProviders([buildUserProvider({ id: 'copilot-account', name: 'Copilot',
+          auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
+          runtimes: { codex: { baseUrl, wireProtocol: 'openai-responses', catalogPresetId: 'github-copilot',
+            models: isAccount ? models : models.map(model => ({ ...model, api })) } },
+        })]);
+        const body = { model: id, input: 'hello' };
+        const ctx = { reqId: 1, method: 'POST', url: '/responses', headers: { 'thread-id': 'thread-future' } };
+        const decision = await host.createModelRoutingTransform()(body, ctx);
+        if (!decision?.localHandler) throw new Error('expected a native model handler');
+        await decision.localHandler({ rawBody: Buffer.from(JSON.stringify(body)), parsedBody: body, ctx, res: {} as never });
+        const options = vi.mocked(createPiProviderFetch).mock.lastCall![0];
+        const request = vi.mocked(handlePiProviderRequest).mock.lastCall![1];
+        const outbound = vi.fn<typeof fetch>(async () => new Response('{}', { status: 400 }));
+        const send = transport.createPiProviderFetch({ ...options, fetchImpl: outbound });
+        await (await send('https://unused.invalid', { body: JSON.stringify(request) })).text();
+        expect(outbound).toHaveBeenCalledTimes(1);
+        const [url, init] = outbound.mock.calls[0];
+        expect(String(url).split('?')[0]).toBe(baseUrl + path);
+        const headers = new Headers(init?.headers);
+        expect(headers.get('x-initiator')).toBe(isAccount ? 'user' : null);
+        expect(headers.get('openai-intent')).toBe(isAccount ? 'conversation-edits' : null);
+        for (const [name, value] of Object.entries(defaults)) {
+          if (isAccount) expect(headers.get(name)).toBe(value);
+          else if (name.toLowerCase() === 'user-agent') expect(headers.get(name)).not.toBe(value);
+          else expect(headers.get(name)).toBeNull();
+        }
+      }
+    } finally {
+      host.unregister('session-future');
+      clearSessionProvider('session-future');
+      setOAuthTokenReader(() => null);
+      setCustomProviders([]);
+    }
+  });
+
   it('refuses a Codex session pinned to the Claude subscription locally, never borrowing Claude.ai credentials', async () => {
     const host = await freshCodexProxyHost();
     const { setProviderOAuthTokenReader } = await import('../provider-route.js');

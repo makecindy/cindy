@@ -5,7 +5,7 @@ const copilotResponsesHeaders = providerPresetModelRecord('github-copilot', 'gpt
   ?.execution.pi.headers;
 
 /** Fill only missing inference headers on the official account API. */
-export function withCopilotResponsesHeaders(upstream: string, headers: Record<string, string> = {}): Record<string, string> {
+export function withCopilotInferenceHeaders(upstream: string, headers: Record<string, string> = {}): Record<string, string> {
   if (!copilotModelsUrl(upstream) || !copilotResponsesHeaders) return headers;
   const existing = new Set(Object.keys(headers).map(name => name.toLowerCase()));
   return {
