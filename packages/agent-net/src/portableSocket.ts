@@ -878,7 +878,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       }
       // Unexpected 1006 closure (not ended by this side) commonly accompanies a transparent proxy / VPN toggle or route
       // drop: notify the transport once the relay reconnects so it can rebind a stale UDP socket and re-probe direct/UDP.
-      if (code === 1006 && !reason) this.resendWhenRelayBack = true;
+      if (code === 1006 && !localReason) this.resendWhenRelayBack = true;
       this.acknowledgeHello();
       // Existing direct connections remain alive; loss of one relay does not tear down the app socket.
       this.scheduleReconnect();

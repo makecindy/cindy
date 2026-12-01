@@ -2789,21 +2789,24 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   assert.equal(host.state().controllers.length, 0);
   await host.setEnabled(true);
   await waitFor(() => host.state().status === 'online');
-  await clients[1].openLink('host', { controllerName: 'android', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
-  hold = new Promise(resolve => { release = resolve; });
-  const pendingWrites = writes + 1;
   // Production-entry regression: a provisioned Host with an overlong name must still
   // advertise a relay-safe hello and reconnect through the real dispatcher.
   const previousLongName = process.env.CINDY_HOST_DEVICE_NAME;
   process.env.CINDY_HOST_DEVICE_NAME = 'x'.repeat(100);
-  hostHello = undefined;
-  await host.setEnabled(false);
-  await host.setEnabled(true);
-  await waitFor(() => typeof hostHello?.deviceName === 'string');
-  assert.ok(hostHello.deviceName.length <= 64);
-  if (previousLongName === undefined) delete process.env.CINDY_HOST_DEVICE_NAME;
-  else process.env.CINDY_HOST_DEVICE_NAME = previousLongName;
+  try {
+    hostHello = undefined;
+    await host.setEnabled(false);
+    await host.setEnabled(true);
+    await waitFor(() => host.state().status === 'online' && typeof hostHello?.deviceName === 'string');
+    assert.ok(hostHello.deviceName.length <= 64);
+  } finally {
+    if (previousLongName === undefined) delete process.env.CINDY_HOST_DEVICE_NAME;
+    else process.env.CINDY_HOST_DEVICE_NAME = previousLongName;
+  }
 
+  await clients[1].openLink('host', { controllerName: 'android', protocolVersion: PROTOCOL_VERSION, appVersion: 'test' });
+  hold = new Promise(resolve => { release = resolve; });
+  const pendingWrites = writes + 1;
   const inFlight = clients[1].invoke('host', { channel: 'maker:input:enqueue', args: ['task', { clientId: 'pending', text: 'wait' }] }).catch(() => null);
   await waitFor(() => writes === pendingWrites);
   commitVolatileAppSession('cloud', 'another-test-owner', true);

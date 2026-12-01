@@ -13,7 +13,7 @@ export interface SocketUplink {
   presence(enabled: boolean, capabilities: readonly string[], metadata?: import('@cindy/agent-net-protocol').DeviceMetadata): void;
   onDatagram(receive: (deviceId: string, data: Uint8Array) => void): void;
   on(event: 'directory', listener: () => void): unknown;
-  /** `reason`: this side ended the connection itself, for a frame it refused (an error code); absent when the relay or the network did. */
+  /** `serverReason` is the relay's WebSocket close reason; `localReason` is this side's refusal code, when it ended the connection itself. */
   once(event: 'close', listener: (code: number, serverReason?: string, localReason?: string) => void): unknown;
   close(): void;
 }
@@ -60,7 +60,7 @@ export interface PortableSocketOptions {
   peerRule?: PeerRule;
   onDirectory?(directory: DeviceView[]): void;
   onRelayReplaced?(): void;
-  /** The relay connection ended; `reason` as in SocketUplink's 'close'. The socket reconnects it by itself. */
+  /** The relay connection ended; `serverReason` came from the relay and `localReason` came from this client. The socket reconnects itself. */
   onRelayClosed?(code: number, serverReason?: string, localReason?: string): void;
   onDelegationRequests?(requests: DelegationRequest[]): void;
   onDelegations?(delegations: Delegation[]): void;
