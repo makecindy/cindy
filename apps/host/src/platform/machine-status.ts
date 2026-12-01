@@ -10,7 +10,9 @@ const probe = { timeout: 2_000, maxBuffer: 256 * 1024, env: { LC_ALL: 'C' } };
 
 export function readHostDeviceName(): string {
   const suffix = ' · Cindy Host';
-  const host = process.env.CINDY_HOST_DEVICE_NAME?.trim() || os.hostname().trim() || 'Unknown Device';
+  const provisioned = process.env.CINDY_HOST_DEVICE_NAME?.trim();
+  if (provisioned) return normalizeAgentNetReportedName(provisioned, 'Cindy Host');
+  const host = os.hostname().trim() || 'Unknown Device';
   return `${normalizeAgentNetReportedName(host, 'Unknown Device', 64 - suffix.length)}${suffix}`;
 }
 

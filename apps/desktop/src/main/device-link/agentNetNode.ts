@@ -165,7 +165,7 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
       const ready = rejoin ? null : toClient(base, slot, stored);
       if (ready && ready.certificate.expiresAt - Date.now() > RENEWAL_MARGIN_MS) return ready;
       const keys = identity(slot, stored);
-      const request = createEnrollmentRequest(keys, normalizeAgentNetReportedName(ports.deviceName(), 'Cindy Host'));
+      const request = createEnrollmentRequest(keys, normalizeAgentNetReportedName(ports.deviceName(), 'Cindy'));
       let response: unknown;
       try { response = await ports.enroll(base, rejoin ? { ...request, rejoin: true } : request); }
       catch (error) { assertCurrent(); if (ready) return ready; throw error; }

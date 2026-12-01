@@ -1101,7 +1101,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     const settings = readDeviceLinkSettings();
     return {
       capabilities: [SHARED_TASK_CAPABILITY, PROVIDER_SHARE_RELAY_CAPABILITY, PROVIDER_SHARE_AVAILABILITY_CAPABILITY],
-      deviceName: normalizeAgentNetReportedName(deviceName()),
+      deviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy'),
       platform: process.platform,
       app: 'cindy',
       appVersion: app.getVersion(),
