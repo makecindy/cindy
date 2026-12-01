@@ -1031,6 +1031,9 @@ function ImageLightboxContent({
   // 又再次触发放弃(Radix 在 capture 阶段处理 Esc,本组件的 document 监听随后
   // 仍会收到同一事件)。
   const confirmPendingRef = useRef(false);
+  // Direct toolbar save/send and close-confirm save share one in-flight state so
+  // a host source request waits instead of starting a second leave guard.
+  const annotationOperationInFlightRef = useRef(false);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -1188,7 +1191,7 @@ function ImageLightboxContent({
   const activeCollection = useContext(ActivePreviewCollection);
   /** Single leave guard for close, collection switch, source retarget and unmount. */
   const requestClose = async (leave = handleClose): Promise<PreviewLeaveOutcome> => {
-    if (confirmPendingRef.current) return 'busy';
+    if (confirmPendingRef.current || annotationOperationInFlightRef.current) return 'busy';
     const unsaved = hasUnsavedStrokeChanges();
     if (!unsaved) {
       leave();
@@ -1978,7 +1981,8 @@ function ImageLightboxContent({
    * 交还输入框,与手机版"回会话页聚焦 composer"一致)。成功后关闭 lightbox。
    */
   async function handleSendToChat(afterSave = handleClose): Promise<boolean> {
-    if (!chatSessionId) return false;
+    if (!chatSessionId || annotationOperationInFlightRef.current) return false;
+    annotationOperationInFlightRef.current = true;
     setMenuPos(null);
     try {
       const strokes = strokesRef.current;
@@ -2111,6 +2115,10 @@ function ImageLightboxContent({
     } catch (err) {
       toast.error(extractIpcError(err)?.message ?? t('chat.media.sendToChatFailed'));
       return false;
+    } finally {
+      annotationOperationInFlightRef.current = false;
+      // A direct toolbar send has no confirm-dialog finally to settle leaves.
+      if (!confirmPendingRef.current && pendingSourceRef?.current) onLeaveSettled?.();
     }
   }
 
@@ -2120,7 +2128,13 @@ function ImageLightboxContent({
    */
   async function handleAnnotationSave(afterSave = handleClose): Promise<boolean> {
     const writer = annotationEditRef.current;
-    if (annotationDisabledRef.current || !writer) return false;
+    if (
+      annotationDisabledRef.current ||
+      !writer ||
+      annotationOperationInFlightRef.current
+    )
+      return false;
+    annotationOperationInFlightRef.current = true;
     try {
       await writer.onSave({
         strokes: strokesRef.current.map((stroke) => ({ points: [...stroke.points] })),
@@ -2133,6 +2147,9 @@ function ImageLightboxContent({
     } catch (err) {
       toast.error(extractIpcError(err)?.message ?? t('chat.media.annotateSaveFailed'));
       return false;
+    } finally {
+      annotationOperationInFlightRef.current = false;
+      if (!confirmPendingRef.current && pendingSourceRef?.current) onLeaveSettled?.();
     }
   }
 
@@ -2183,6 +2200,11 @@ function ImageLightboxContent({
       ref={overlayRef}
       data-lightbox-layer
       data-preview-window-mode={panelMode}
+      data-preview-annotation-unsaved={
+        hasUnsavedStrokeChanges() || annotationOperationInFlightRef.current
+          ? 'true'
+          : undefined
+      }
       role="dialog"
       aria-modal={false}
       tabIndex={-1}

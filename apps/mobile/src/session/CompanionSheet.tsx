@@ -12,7 +12,6 @@ export type CompanionSheetProps = ComposerSheetProps & {
   leadingAction?: MainWindowAction;
   trailingAction?: MainWindowAction;
   onShow?(): void;
-  initialSnap?: ContextSheetSnap;
   keyboardAvoidingBehavior?: 'height' | 'padding';
 };
 /**

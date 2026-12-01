@@ -47,7 +47,7 @@ import { spawnHostPiSubagentRunner } from './pi-subagent-runner.js';
 import { createHostPiPackages } from './pi-packages.js';
 import { createHostPiKernelManager } from './pi-kernel.js';
 import { deriveAvailableModels, refreshCatalogDerivedModels, resolveModelContextProviderId, resolvePiGatewayDescriptorProviderId, resolvePiRuntimeModelDescriptor } from '../../../desktop/src/main/maker-host/catalog-to-descriptors.js';
-import { DESKTOP_CAPABILITY_ROUTING_POLICY } from '../../../desktop/src/main/maker-host/capability-routing.js';
+import { DESKTOP_CAPABILITY_ROUTING_POLICY, withHostSuppressedSkillPaths } from '../../../desktop/src/main/maker-host/capability-routing.js';
 import { createCodexCapabilityRouting } from '../../../desktop/src/main/maker-host/codexCapabilityRouting.js';
 import { createPluginRegistry } from '../../../desktop/src/main/maker-host/plugins/index.js';
 import { createClaudeModelResolvers, createCodexModelResolvers, createPiModelResolvers } from '../../../desktop/src/main/maker-host/engineModelResolvers.js';
@@ -756,6 +756,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     // As the desktop's getPluginRegistry(): the owner's registry, read at each check.
     createDesktopInputShellGuardHooks(() => createPluginRegistry().isEnabled('computer'), LOGGER),
   );
+  const readRuntimeDisabledSkillPaths = () => withHostSuppressedSkillPaths(readDisabledSkillPaths());
   const agent = options.binaryPath ? new ClaudeCodeAgent(explicitPorts<AgentDeps>({
     ...PORTS_ONLY_CODEX_READS,
     ...PORTS_ONLY_PI_READS,
@@ -784,8 +785,8 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
       readGatewayKey: () => options.gateway?.credential ?? null,
       listProviderViews: () => config.publicViews(Boolean(options.gateway?.credential)),
     }),
-    // Skills the user disabled in Cindy, from the profile's activation preferences.
-    getDisabledSkillPaths: readDisabledSkillPaths,
+    // Skills the user disabled in Cindy, plus host-suppressed desktop-driver Skills.
+    getDisabledSkillPaths: readRuntimeDisabledSkillPaths,
     // The native recovery topic is only published by the Desktop assembly.
     nativeRecoveryObserver: undefined,
     getGhostRosterPrompt: options.getGhostRosterPrompt,
@@ -847,7 +848,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
           readAuthRealm: () => options.readAuthRealm?.() ?? null,
         }),
         ...codexModelResolvers,
-        getDisabledSkillPaths: readDisabledSkillPaths,
+        getDisabledSkillPaths: readRuntimeDisabledSkillPaths,
         getManagedSkills: options.getManagedSkills,
         // A getter, as on the desktop: evaluated after the MCP bridge is prepared.
         get capabilityRouting() { return codexCapabilityRouting.capabilityRouting(); },
@@ -1073,7 +1074,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     // SkillHub discovery isolation is M2 (release table section 4), matching Claude/Codex/Pi above;
     // once M2 adds Host's isolated customization scanner, wire it here too.
     scanCustomizations: (_engine, scanOpts) => scanPiCustomizations(scanOpts),
-    readDisabledSkillPaths: () => readDisabledSkillPaths(),
+    readDisabledSkillPaths: readRuntimeDisabledSkillPaths,
   });
   const disposePluginEngines = installPluginEnginesCore({
     maker,

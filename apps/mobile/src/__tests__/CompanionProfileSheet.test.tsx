@@ -427,3 +427,17 @@ it('opens the original IM task on its computer after the settings sheet closes',
   expect(h.push).toHaveBeenCalledWith({ pathname: '/sessions/[sessionId]', params: { sessionId: 'channel-original', deviceId: 'host' } });
   expect(h.invoke).not.toHaveBeenCalled();
 });
+
+it('opens per-buddy wallpaper settings after dismissing the sheet without requiring the host', async () => {
+  await render();
+  expect(h.view.wallpaperValue).toBe('settings.appearance.wallpaper.followApp');
+  expect(typeof h.view.onOpenWallpaper).toBe('function');
+  await act(async () => h.view.onOpenWallpaper());
+  expect(h.close).toHaveBeenCalledOnce();
+  expect(h.push).not.toHaveBeenCalled();
+  await act(async () => h.view.onClosed());
+  expect(h.push).toHaveBeenCalledWith({
+    pathname: '/settings/wallpaper',
+    params: { companionKey: 'remote:host:bot', companionName: 'Cindy' },
+  });
+});

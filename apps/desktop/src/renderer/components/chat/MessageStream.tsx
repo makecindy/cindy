@@ -5661,6 +5661,16 @@ export function MessageStream({
   //   - 原生 smooth 由浏览器接管（~300ms），不手写 rAF
   //   - 动画期间 ResizeObserver 仍可正常 pinToBottom，auto-follow 无缝接入
   const scrollToBottomSmooth = useCallback(() => {
+    // A historical image preview can own unsaved strokes or an in-flight save.
+    // Clearing the anchor would unmount its message row without requestClose(),
+    // so keep the current render window and return focus to that preview.
+    const blockingPreview = document.querySelector<HTMLElement>(
+      '[data-preview-annotation-unsaved="true"]',
+    );
+    if (blockingPreview) {
+      blockingPreview.focus({ preventScroll: true });
+      return;
+    }
     const el = scrollRef.current;
     if (!el) return;
     if (contentRef.current) contentRef.current.style.minHeight = '';
