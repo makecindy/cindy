@@ -2560,7 +2560,7 @@
       "macRestartNote": "En macOS, reinicia la aplicación para que los cambios surtan efecto.",
       "awayGuard": {
         "label": "Usar pantalla de privacidad en lugar de bloquear",
-        "hint": "Cuando la IA necesita la pantalla, esta computadora no la apaga ni se bloquea. Una pantalla de privacidad la cubre y la IA sigue trabajando detrás. Al presionar una tecla o hacer clic se bloquea de inmediato; desbloquéala con Touch ID o tu contraseña. Si no hay tareas en curso, la pantalla se apaga y se bloquea como siempre. Al terminar un control remoto, la pantalla de privacidad también protege esta computadora.",
+        "hint": "Mientras está activada, esta computadora no apaga la pantalla ni se bloquea automáticamente. Una pantalla de privacidad la cubre cuando no estás para que la IA pueda trabajar detrás en cualquier momento. Al presionar una tecla o hacer clic se bloquea de inmediato; desbloquéala con Touch ID o tu contraseña. Al terminar un control remoto, la pantalla de privacidad también protege esta computadora.",
         "permission": "Permite a Cindy en Ajustes del Sistema > Privacidad y seguridad > Accesibilidad para que pueda bloquear la pantalla en cuanto alguien toque esta Mac. Hasta entonces, la pantalla se apaga y se bloquea como siempre.",
         "preview": "Probar ahora",
         "previewStarting": "Preparando la pantalla de privacidad. Suelta el ratón y el teclado. Cuando la pantalla quede cubierta, pulsa una tecla para probar el bloqueo.",
@@ -2571,11 +2571,11 @@
           "120": "2 min",
           "300": "5 min",
           "label": "Mostrar pantalla de privacidad después de",
-          "hint": "Tiempo sin tocar el teclado ni el mouse mientras la IA trabaja. De forma predeterminada, el tiempo en que el sistema apaga la pantalla.",
+          "hint": "Tiempo sin tocar el teclado ni el mouse antes de mostrar la pantalla de privacidad. De forma predeterminada, el tiempo en que el sistema apaga la pantalla.",
           "system": "Sistema"
         },
-        "hintWindows": "Cuando la IA necesita la pantalla, esta computadora no la apaga ni se bloquea. Una pantalla de privacidad la cubre y la IA sigue trabajando detrás. Al presionar una tecla o hacer clic se bloquea de inmediato; desbloquéala con Windows Hello o tu contraseña. Si no hay tareas en curso, la pantalla se apaga y se bloquea como siempre. Al terminar un control remoto, la pantalla de privacidad también protege esta computadora.",
-        "hintLinux": "Cuando la IA necesita la pantalla, esta computadora no la apaga ni se bloquea. Una pantalla de privacidad la cubre y la IA sigue trabajando detrás. Al presionar una tecla o hacer clic se bloquea de inmediato; desbloquéala con tu contraseña. Si no hay tareas en curso, la pantalla se apaga y se bloquea como siempre. Al terminar un control remoto, la pantalla de privacidad también protege esta computadora.",
+        "hintWindows": "Mientras está activada, esta computadora no apaga la pantalla ni se bloquea automáticamente. Una pantalla de privacidad la cubre cuando no estás para que la IA pueda trabajar detrás en cualquier momento. Al presionar una tecla o hacer clic se bloquea de inmediato; desbloquéala con Windows Hello o tu contraseña. Al terminar un control remoto, la pantalla de privacidad también protege esta computadora.",
+        "hintLinux": "Mientras está activada, esta computadora no apaga la pantalla ni se bloquea automáticamente. Una pantalla de privacidad la cubre cuando no estás para que la IA pueda trabajar detrás en cualquier momento. Al presionar una tecla o hacer clic se bloquea de inmediato; desbloquéala con tu contraseña. Al terminar un control remoto, la pantalla de privacidad también protege esta computadora.",
         "permissionMissing": "La pantalla de privacidad está desactivada. Cindy necesita permiso para bloquear el Mac cuando alguien haga clic o pulse una tecla.",
         "checkFailed": "Cindy no pudo comprobar los permisos de la pantalla de privacidad en este equipo.",
         "saveFailed": "No se pudo guardar el ajuste de la pantalla de privacidad."
@@ -7817,7 +7817,8 @@
           "wechat": "Conecta tu WeChat personal con un código QR",
           "personal": "Usa un bot que crees tú"
         },
-        "companionDedicated": "Propio del buddy: {{names}}"
+        "companionDedicated": "Propio del buddy: {{names}}",
+        "companionBot": "Bot de un amigo"
       },
       "apps": {
         "telegram": "Telegram",
@@ -7838,9 +7839,14 @@
         "personalSetupHint": {
           "telegram": "Crea un bot con BotFather e introduce su token y tu ID de usuario.",
           "discord": "Crea un bot en el Discord Developer Portal e introduce su token.",
-          "feishu": "Crea una app en la plataforma de Feishu o Lark e introduce su App ID y App Secret."
+          "feishu": "Crea una app en la plataforma de Feishu o Lark e introduce su App ID y App Secret.",
+          "wechat": "Escanea un código QR para conectar tu WeChat personal.",
+          "wecom": "Crea un bot inteligente en la consola de WeCom e introduce su Bot ID y Secret.",
+          "dingtalk": "Crea una app de bot en DingTalk Open Platform e introduce su Client ID y Client Secret."
         },
-        "officialHint": "Sin crear una app propia: se conecta directamente a tu cuenta de Cindy."
+        "officialHint": "Sin crear una app propia: se conecta directamente a tu cuenta de Cindy.",
+        "added": "Añadido",
+        "personalOnlyOne": "Por ahora cada app solo puede conectar un bot tuyo. Para añadir más, añádelos a un amigo en Plataformas de mensajería."
       },
       "rows": {
         "model": "Modelo",
@@ -7873,7 +7879,14 @@
         "projectModel": "Modelo y permisos",
         "projectModelHint": "Se gestiona en Proyectos y modelos",
         "projectModelFollow": "Sigue a «{{name}}»",
-        "groupReplyHint": "Elige si el bot responde en grupos solo cuando se le menciona o a todos los mensajes"
+        "groupReplyHint": "Elige si el bot responde en grupos solo cuando se le menciona o a todos los mensajes",
+        "permission": "Permisos",
+        "projectDefaultModel": "Predeterminado del proyecto",
+        "followProjectField": "{{field}} · Igual que el proyecto",
+        "defaultsProjectHint": "Las tareas nuevas van a «{{name}}» y usan su modelo y permisos de Proyectos y modelos. Para usar otros en un grupo o mensaje directo, cámbialos abajo.",
+        "defaultsDialogueHint": "Las tareas nuevas van a la carpeta de conversación del bot y usan el modelo y los permisos de aquí. Para usar otros en un grupo o mensaje directo, cámbialos abajo.",
+        "groupPermission": "Permisos de tareas de grupo",
+        "groupPermissionHint": "Se usan cuando alguien menciona al bot en un grupo o envía /new"
       },
       "chats": {
         "title": "Chats grupales",
@@ -7967,12 +7980,33 @@
         "shownHint": "Mostrando {{shown}} de {{total}}. Escribe un nombre para filtrar.",
         "fieldsNote": "Los cambios de proyecto, modelo y permisos se aplican cuando empieza la siguiente tarea en este grupo; las tareas en curso no se mueven.",
         "channelCount_many": "{{count}} canales",
-        "membersCount_many": "{{count}} abiertos a miembros"
+        "membersCount_many": "{{count}} abiertos a miembros",
+        "dm": {
+          "name": "Mensajes directos",
+          "kind": "Todos los mensajes directos"
+        }
       },
       "companionBots": {
         "title": "Bots exclusivos de buddies",
         "description": "Configurados de forma individual en los ajustes del buddy. Siguen funcionando tras actualizar.",
         "manage": "Gestionar"
+      },
+      "sections": {
+        "defaults": "Predeterminados de tareas nuevas",
+        "defaultsHint": "Se usan cuando un mensaje inicia una tarea nueva.",
+        "chats": "Grupos y mensajes directos",
+        "chatsHint": "Abre una fila para darle su propio proyecto, modelo y permisos. Lo demás sigue los predeterminados de arriba.",
+        "more": "Más ajustes",
+        "connection": "Conexión"
+      },
+      "bots": {
+        "title": "Bots",
+        "description": "Abre un bot para elegir qué pasa cuando llega un mensaje.",
+        "add": "Añadir un bot",
+        "emptyTitle": "Aún no hay bots",
+        "emptyDescription": "Conecta uno ahora. Puedes añadir más después.",
+        "addTitle": "Añadir un bot",
+        "officialBadge": "Oficial"
       }
     },
     "shortcuts": {
@@ -21486,8 +21520,8 @@
       "piStartupCloudFile": "Un archivo de instrucciones que solo está en la nube podría estar retrasando el inicio de Pi: {{path}}. Descarga este archivo en Finder, espera a que esté disponible localmente y vuelve a intentarlo. El tiempo de espera agotado podría tener otra causa.",
       "remoteEngineMissing": "El ordenador remoto no tiene ningún motor disponible. Instala un motor en ese ordenador, reinicia Cindy y vuelve a intentarlo.",
       "remoteEngineMissingOnDevice": "No hay ningún motor disponible en {{deviceName}}. Instala un motor en ese ordenador, reinicia {{appName}} y vuelve a intentarlo.",
-      "remotePiSelectionInvalid": "La versión de Pi seleccionada no está disponible en el ordenador remoto. Restaura una versión de Pi que funcione en ese ordenador. En la aplicación de escritorio, usa Configuración → Acerca de → Administrar la versión Pi. Reinicia {{appName}} y vuelve a intentarlo.",
-      "remotePiSelectionInvalidOnDevice": "La versión de Pi seleccionada no está disponible en {{deviceName}}. Restaura una versión de Pi que funcione en ese ordenador. En la aplicación de escritorio, usa Configuración → Acerca de → Administrar la versión Pi. Reinicia {{appName}} y vuelve a intentarlo.",
+      "remotePiSelectionInvalid": "La versión de Pi seleccionada no está disponible en el ordenador remoto. Restaura una versión de Pi que funcione en ese ordenador. En la aplicación de escritorio, usa Configuración → Acerca de → Administrar la versión Pi. Reinicia {{appName}} y vuelve a intentarlo. Si es un ordenador en la nube, abre su tarjeta de gestión de versiones de Pi.",
+      "remotePiSelectionInvalidOnDevice": "La versión de Pi seleccionada no está disponible en {{deviceName}}. Restaura una versión de Pi que funcione en ese ordenador. En la aplicación de escritorio, usa Configuración → Acerca de → Administrar la versión Pi. Reinicia {{appName}} y vuelve a intentarlo. Si es un ordenador en la nube, abre su tarjeta de gestión de versiones de Pi.",
       "remoteCapabilityUnavailable": "El servidor o computadora actual aún no admite esta acción.",
       "scheduleRemoteAgentLocationUnsupported": "Este dispositivo todavía no puede ejecutar el agente de una tarea programada en otro dispositivo.",
       "scheduleDesktopNotificationUnsupported": "Este dispositivo aún no admite notificaciones de escritorio",

@@ -2492,7 +2492,7 @@
       "macRestartNote": "macOS 上需要重啟應用才能生效。",
       "awayGuard": {
         "label": "用隱私畫面取代鎖定",
-        "hint": "AI 需要使用螢幕時，電腦不關閉螢幕、不鎖定，由隱私畫面遮住螢幕，AI 在後面繼續工作；有人按鍵或點按就立即鎖定，用 Touch ID 或密碼解鎖。沒有任務時照常關閉螢幕並鎖定。遠端控制結束後，也用隱私畫面保護這台電腦。",
+        "hint": "開啟後，電腦不會自動關閉螢幕或鎖定，離開後由隱私畫面遮住螢幕，AI 可隨時在後面工作；有人按鍵或點按就立即鎖定，用 Touch ID 或密碼解鎖。遠端控制結束後，也用隱私畫面保護這台電腦。",
         "permission": "需要在「系統設定 → 隱私權與安全性 → 輔助使用」中允許 Cindy，才能在有人碰電腦時立即鎖定螢幕。允許之前，電腦會照常關閉螢幕並鎖定。",
         "preview": "立即試一下",
         "previewStarting": "正在準備隱私畫面。請放開滑鼠和鍵盤，等畫面遮住後再按鍵測試鎖定。",
@@ -2503,11 +2503,11 @@
           "120": "2 分鐘",
           "300": "5 分鐘",
           "label": "離開多久後開啟隱私畫面",
-          "hint": "AI 正在工作、鍵盤滑鼠無人操作這麼久後，蓋上隱私畫面。預設與系統關閉螢幕的時間一致。",
+          "hint": "鍵盤滑鼠無人操作這麼久後，蓋上隱私畫面。預設與系統關閉螢幕的時間一致。",
           "system": "跟隨系統"
         },
-        "hintWindows": "AI 需要使用螢幕時，電腦不關閉螢幕、不鎖定，由隱私畫面遮住螢幕，AI 在後面繼續工作；有人按鍵或點按就立即鎖定，用 Windows Hello 或密碼解鎖。沒有任務時照常關閉螢幕並鎖定。遠端控制結束後，也用隱私畫面保護這台電腦。",
-        "hintLinux": "AI 需要使用螢幕時，電腦不關閉螢幕、不鎖定，由隱私畫面遮住螢幕，AI 在後面繼續工作；有人按鍵或點按就立即鎖定，用密碼解鎖。沒有任務時照常關閉螢幕並鎖定。遠端控制結束後，也用隱私畫面保護這台電腦。",
+        "hintWindows": "開啟後，電腦不會自動關閉螢幕或鎖定，離開後由隱私畫面遮住螢幕，AI 可隨時在後面工作；有人按鍵或點按就立即鎖定，用 Windows Hello 或密碼解鎖。遠端控制結束後，也用隱私畫面保護這台電腦。",
+        "hintLinux": "開啟後，電腦不會自動關閉螢幕或鎖定，離開後由隱私畫面遮住螢幕，AI 可隨時在後面工作；有人按鍵或點按就立即鎖定，用密碼解鎖。遠端控制結束後，也用隱私畫面保護這台電腦。",
         "permissionMissing": "隱私畫面未開啟。Cindy 需要系統授權，才能在有人按鍵或點按時鎖定 Mac。",
         "checkFailed": "目前無法確認這台電腦的隱私畫面權限。",
         "saveFailed": "無法儲存隱私畫面設定。"
@@ -7706,7 +7706,8 @@
           "wechat": "掃碼連線你的個人微信",
           "personal": "用你自己建立的機器人"
         },
-        "companionDedicated": "夥伴專屬：{{names}}"
+        "companionDedicated": "夥伴專屬：{{names}}",
+        "companionBot": "夥伴專屬機器人"
       },
       "apps": {
         "telegram": "Telegram",
@@ -7727,9 +7728,14 @@
         "personalSetupHint": {
           "telegram": "在 BotFather 建立機器人，填入權杖和你的使用者 ID。",
           "discord": "在 Discord 開發者後台建立機器人，填入權杖。",
-          "feishu": "在飛書或 Lark 開放平台建立應用，填入 App ID 和 App Secret。"
+          "feishu": "在飛書或 Lark 開放平台建立應用，填入 App ID 和 App Secret。",
+          "wechat": "掃碼連接你的個人微信。",
+          "wecom": "在企業微信管理後台建立智慧機器人，填入 Bot ID 和 Secret。",
+          "dingtalk": "在釘釘開放平台建立機器人應用，填入 Client ID 和 Client Secret。"
         },
-        "officialHint": "無需自建應用，直接連接你的 Cindy 帳號。"
+        "officialHint": "無需自建應用，直接連接你的 Cindy 帳號。",
+        "added": "已新增",
+        "personalOnlyOne": "每個平台暫時只能連一個自己的機器人。想再加，可以在夥伴的「訊息平台」裡給夥伴新增。"
       },
       "rows": {
         "model": "模型",
@@ -7762,7 +7768,14 @@
         "projectModel": "模型與權限",
         "projectModelHint": "在「專案與模型」裡統一修改",
         "projectModelFollow": "跟隨「{{name}}」",
-        "groupReplyHint": "控制機器人在群組裡僅 @ 時回覆或全部回應"
+        "groupReplyHint": "控制機器人在群組裡僅 @ 時回覆或全部回應",
+        "permission": "權限",
+        "projectDefaultModel": "專案預設模型",
+        "followProjectField": "{{field}} · 跟隨專案",
+        "defaultsProjectHint": "新任務放進「{{name}}」，模型和權限跟隨它在「專案與模型」裡的設定。某個群組或私訊要用別的，在下面單獨改。",
+        "defaultsDialogueHint": "新任務放在機器人自己的對話目錄，用這裡的模型和權限。某個群組或私訊要用別的，在下面單獨改。",
+        "groupPermission": "群組裡新建任務的權限",
+        "groupPermissionHint": "群組裡 @ 機器人開新話題、發 /new 時用的權限"
       },
       "chats": {
         "title": "群組",
@@ -7852,12 +7865,33 @@
         },
         "statusCustom": "已單獨設定",
         "shownHint": "已顯示前 {{shown}} / {{total}} 個，輸入名稱可篩選。",
-        "fieldsNote": "更換專案、模型或權限後，群組裡下一次新建任務時生效，進行中的任務不會被移走。"
+        "fieldsNote": "更換專案、模型或權限後，群組裡下一次新建任務時生效，進行中的任務不會被移走。",
+        "dm": {
+          "name": "私訊",
+          "kind": "所有私訊"
+        }
       },
       "companionBots": {
         "title": "夥伴專屬機器人",
         "description": "這些機器人在夥伴設定裡單獨配置，升級前已配好的會繼續正常運作。",
         "manage": "去管理"
+      },
+      "sections": {
+        "defaults": "新任務預設",
+        "defaultsHint": "收到訊息開新任務時用這些設定。",
+        "chats": "群組和私訊",
+        "chatsHint": "點開某一行可以單獨設定專案、模型和權限，沒單獨設定的跟隨上面的預設。",
+        "more": "更多設定",
+        "connection": "連線"
+      },
+      "bots": {
+        "title": "機器人",
+        "description": "點開一個機器人，設定它收到訊息後怎麼處理。",
+        "add": "新增機器人",
+        "emptyTitle": "還沒有機器人",
+        "emptyDescription": "選一種方式連上，之後還可以再加。",
+        "addTitle": "新增機器人",
+        "officialBadge": "官方"
       }
     },
     "shortcuts": {
@@ -21185,8 +21219,8 @@
       "piStartupCloudFile": "發現僅在雲端的指令檔案：{{path}}。它可能使 Pi 啟動等待。請在 Finder 中下載該檔案，確認已儲存在本機後重試；逾時也可能另有原因。",
       "remoteEngineMissing": "遠端電腦沒有可用的引擎。請在那台電腦上安裝引擎並重新啟動 Cindy 後再試一次。",
       "remoteEngineMissingOnDevice": "「{{deviceName}}」沒有可用的引擎。請在那台電腦上安裝引擎，重新啟動 {{appName}} 後再試。",
-      "remotePiSelectionInvalid": "遠端電腦上選定的 Pi 版本無法使用。請在那台電腦上恢復可用的 Pi 版本。使用桌面版時，入口在「設定 → 關於 → 管理 Pi 版本」。重新啟動 {{appName}} 後再試。",
-      "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」上選定的 Pi 版本無法使用。請在那台電腦上恢復可用的 Pi 版本。使用桌面版時，入口在「設定 → 關於 → 管理 Pi 版本」。重新啟動 {{appName}} 後再試。",
+      "remotePiSelectionInvalid": "遠端電腦上選定的 Pi 版本無法使用。請在那台電腦上恢復可用的 Pi 版本。使用桌面版時，入口在「設定 → 關於 → 管理 Pi 版本」。重新啟動 {{appName}} 後再試。如果是雲端電腦，請開啟該電腦的 Pi 版本管理卡片。",
+      "remotePiSelectionInvalidOnDevice": "「{{deviceName}}」上選定的 Pi 版本無法使用。請在那台電腦上恢復可用的 Pi 版本。使用桌面版時，入口在「設定 → 關於 → 管理 Pi 版本」。重新啟動 {{appName}} 後再試。如果是雲端電腦，請開啟該電腦的 Pi 版本管理卡片。",
       "remoteCapabilityUnavailable": "目前伺服器或電腦尚不支援此操作。",
       "scheduleRemoteAgentLocationUnsupported": "這台裝置暫不支援在其他裝置上執行排程任務的 Agent",
       "scheduleDesktopNotificationUnsupported": "這台裝置暫不支援桌面通知",
