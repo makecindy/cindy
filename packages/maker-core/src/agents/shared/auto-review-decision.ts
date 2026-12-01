@@ -825,6 +825,22 @@ export function createAutoReviewAgentTextTracker() {
   };
 }
 
+/**
+ * Two auto-review authority snapshots share the same principal when both are the
+ * owner (desktop default `undefined` or explicit `requesterAuthority: 'owner'`),
+ * or when their serialized authority matches verbatim. Guests and unknown senders
+ * stay strictly isolated from owner intent.
+ */
+export function sameAutoReviewAuthority(
+  previous: AutoReviewRequest['authorizationContext'] | null | undefined,
+  next: AutoReviewRequest['authorizationContext'] | null | undefined,
+): boolean {
+  const prevRole = previous?.requesterAuthority ?? 'owner';
+  const nextRole = next?.requesterAuthority ?? 'owner';
+  if (prevRole === 'owner' && nextRole === 'owner') return true;
+  return JSON.stringify(previous ?? null) === JSON.stringify(next ?? null);
+}
+
 /** Keep actual denied actions across one user follow-up, without assistant explanations or grants. */
 export function createAutoReviewActionContext() {
   let blocked: ReviewableAction[] = [];

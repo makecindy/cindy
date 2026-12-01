@@ -10,7 +10,7 @@ import { usePluginUiWindowCandidates, PluginUiSlotControls } from '@/cindy-brain
 import { installedGhostStoragePart, resolvePluginInstanceQuery } from '../../../shared/pluginIdentity';
 import { pluginEngineSettingsPath } from '../../../shared/pluginEngines';
 import { drainPendingDeepLinks } from '@/lib/pendingDeepLinks';
-import { ChatInviteHost, reportMalformedChatInvite, requestChatInvite } from '@/features/bots/ChatInviteHost';
+import { ChatInviteHost, reportMalformedChatInvite, requestChatInvite, requestPublicGroup } from '@/features/bots/ChatInviteHost';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { buildSharedTaskInvitationLink, isSharedTaskPeer } from '@cindy/device-link';
 import { JoinSharedTaskDialog } from '@/features/device-link/JoinSharedTaskDialog';
@@ -164,6 +164,9 @@ import { makeFolderPickerNewMakerRouteState } from '@/features/cc-agent/lib/newM
 import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNewMakerRouteState';
 import { resolveSessionRoute, standardSessionRoute } from '@/lib/orcaSessionIdentity';
 import { canonicalBotSessionId, ensureBotProfilesLoaded, getBotProfiles, useBotProfiles } from '@/features/bots/botStore';
+import { useCompanionCloud } from '@/features/bots/companionCloudStore';
+import { companionWallpaperKeyFromLocation } from '@/features/bots/companionWallpaperKey';
+import { useSetRouteCompanionWallpaper } from '@/hooks/useWallpaperSettings';
 import { botRouteForOwnedSession, createSessionEntryNavigator, findBotProfileForSession, remoteBotRouteForSession, resolveBotRouteForSessionEntry } from '@/features/bots/botSessionOwners';
 import { readRemoteBots } from '@/features/bots/useRemoteBots';
 import { useSessionEntryLocationCommits } from '@/features/bots/useSessionEntryLocationCommits';
@@ -290,6 +293,16 @@ function SidebarPinSpacer({ width }: { width: number }) {
   );
 }
 
+function useActiveCompanionWallpaper(): void {
+  const { pathname, search } = useLocation();
+  const cloud = useCompanionCloud();
+  const key = useMemo(
+    () => companionWallpaperKeyFromLocation({ pathname, search }, cloud),
+    [pathname, search, cloud],
+  );
+  useSetRouteCompanionWallpaper(key);
+}
+
 /** 仅主窗挂载：灵动岛与桌面通知只认主窗上报的远程任务及侧栏可见性，副窗不白跑全量会话查询。 */
 function PrimaryWindowAgentIslandRemoteSync() {
   useAgentIslandRemoteSessionsSync();
@@ -376,6 +389,7 @@ function DeviceLinkRemoteProjectsOwner({
 
 export function MainLayout() {
   useRememberMainEntry();
+  useActiveCompanionWallpaper();
   const isWaitingForSpareAssignment = useIsSecondaryWindowWaitingForAssignment();
   const splitGroup = useSplitGroup();
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(getInitialCollapsed);
@@ -898,6 +912,7 @@ export function MainLayout() {
         | { type: 'shared-task-join'; invitation: string; server: string; link?: string }
         | { type: 'chat-invite'; token: string }
         | { type: 'chat-invite-malformed' }
+        | { type: 'public-group'; address: string }
         | { type: 'provider-share-join'; link: string }
         | { type: 'plugin'; pluginId: string }
         | { type: 'local-plugin-share'; snapshotId: string }
@@ -920,6 +935,10 @@ export function MainLayout() {
       }
       if (payload.type === 'chat-invite-malformed') {
         reportMalformedChatInvite();
+        return;
+      }
+      if (payload.type === 'public-group') {
+        requestPublicGroup(payload.address);
         return;
       }
       if (payload.type === 'provider-share-join') {
@@ -1033,7 +1052,8 @@ export function MainLayout() {
 
   useEffect(() => {
     const unsubscribe = window.electronAPI.onDeepLinkNavigate((payload) => {
-      if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed') {
+      // Main queues every invitation (public addresses included); take it from there so a closed dialog never returns.
+      if (payload.type === 'chat-invite' || payload.type === 'chat-invite-malformed' || payload.type === 'public-group') {
         void pullChatInvitations();
         return;
       }

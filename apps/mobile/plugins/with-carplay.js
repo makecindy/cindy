@@ -1,0 +1,91 @@
+const { withInfoPlist, withEntitlementsPlist, withAppDelegate, withDangerousMod } = require('expo/config-plugins');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+
+const sceneExtension = `// Cindy CarPlay: share the Expo root created by either scene.
+  override func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+                      options connectionOptions: UIScene.ConnectionOptions) {
+    guard let windowScene = scene as? UIWindowScene,
+          let provider = UIApplication.shared.delegate as? ExpoReactNativeFactoryProvider,
+          CindyCarPlayBootstrap.window != nil else {
+      super.scene(scene, willConnectTo: session, options: connectionOptions)
+      CindyCarPlayBootstrap.window = window
+      return
+    }
+    let next = UIWindow(windowScene: windowScene)
+    guard CindyCarPlayBootstrap.adopt(next) else { return }
+    window = next
+    provider.window = next
+    next.makeKeyAndVisible()
+    CindyCarPlayBootstrap.whenReady { [weak self] in
+      self?.forwardCarPlayConnection(scene, windowScene: windowScene, options: connectionOptions)
+    }
+  }
+
+  private func forwardCarPlayConnection(_ scene: UIScene, windowScene: UIWindowScene,
+                                       options connectionOptions: UIScene.ConnectionOptions) {
+    super.scene(scene, openURLContexts: connectionOptions.urlContexts)
+    for activity in connectionOptions.userActivities { super.scene(scene, continue: activity) }
+    if let shortcut = connectionOptions.shortcutItem {
+      super.windowScene(windowScene, performActionFor: shortcut) { _ in }
+    }
+  }`;
+
+const appExtension = `reactNativeFactory = factory
+    CindyCarPlayBootstrap.start = { [weak self] window in
+      self?.window = window
+      factory.startReactNative(withModuleName: "main", in: window, launchOptions: launchOptions)
+    }`;
+
+// Fail on upstream lifecycle changes instead of silently generating two AuthProviders.
+function patchAppDelegate(source, enabled = true) {
+  source = source.replace(/^(?:internal )?import CindyCarPlay\n/m, '').replace(appExtension, 'reactNativeFactory = factory');
+  if (!enabled) return source;
+  const anchor = 'reactNativeFactory = factory';
+  if (!source.includes(anchor)) throw new Error('CarPlay: Expo factory setup changed; review shared-root integration');
+  return 'internal import CindyCarPlay\n' + source.replace(anchor, appExtension);
+}
+function patchSceneDelegate(source, enabled = true) {
+  source = source.replace(/^(?:internal )?import CindyCarPlay\nimport UIKit\n/m, '').replace(sceneExtension, '// Extension point for config plugins.');
+  if (!enabled) return source;
+  const anchor = '// Extension point for config plugins.';
+  if (!source.includes(anchor)) throw new Error('CarPlay: Expo SceneDelegate changed; review shared-root integration');
+  return 'internal import CindyCarPlay\nimport UIKit\n' + source.replace(anchor, sceneExtension);
+}
+
+module.exports = function withCarPlay(config, { enabled = false } = {}) {
+  config = withAppDelegate(config, result => {
+    result.modResults.contents = patchAppDelegate(result.modResults.contents, enabled);
+    return result;
+  });
+  config = withDangerousMod(config, ['ios', async result => {
+    const file = path.join(result.modRequest.platformProjectRoot, result.modRequest.projectName, 'SceneDelegate.swift');
+    await fs.writeFile(file, patchSceneDelegate(await fs.readFile(file, 'utf8'), enabled));
+    return result;
+  }]);
+  config = withEntitlementsPlist(config, result => {
+    if (enabled) result.modResults['com.apple.developer.carplay-voice-based-conversation'] = true;
+    else delete result.modResults['com.apple.developer.carplay-voice-based-conversation'];
+    return result;
+  });
+  return withInfoPlist(config, result => {
+    if (!enabled) {
+      const configurations = result.modResults.UIApplicationSceneManifest?.UISceneConfigurations;
+      if (configurations) delete configurations.CPTemplateApplicationSceneSessionRoleApplication;
+      return result;
+    }
+    const manifest = result.modResults.UIApplicationSceneManifest ?? {};
+    manifest.UISceneConfigurations = {
+      ...manifest.UISceneConfigurations,
+      CPTemplateApplicationSceneSessionRoleApplication: [{
+        UISceneConfigurationName: 'Cindy CarPlay',
+        UISceneClassName: 'CPTemplateApplicationScene',
+        UISceneDelegateClassName: 'CindyCarPlaySceneDelegate',
+      }],
+    };
+    result.modResults.UIApplicationSceneManifest = manifest;
+    return result;
+  });
+};
+module.exports.patchAppDelegate = patchAppDelegate;
+module.exports.patchSceneDelegate = patchSceneDelegate;

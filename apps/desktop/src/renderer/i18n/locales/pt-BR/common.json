@@ -2560,7 +2560,7 @@
       "macRestartNote": "No macOS, reinicie o app para aplicar as alterações.",
       "awayGuard": {
         "label": "Usar tela de privacidade em vez de bloquear",
-        "hint": "Quando a IA precisa da tela, este computador não a desliga nem se bloqueia. Uma tela de privacidade a cobre e a IA continua trabalhando por trás. Pressionar uma tecla ou clicar bloqueia na hora; desbloqueie com Touch ID ou sua senha. Sem tarefas em andamento, a tela apaga e bloqueia como de costume. Ao fim de um controle remoto, a tela de privacidade também protege este computador.",
+        "hint": "Enquanto estiver ativada, este computador não desliga a tela nem se bloqueia automaticamente. Uma tela de privacidade a cobre enquanto você estiver ausente para que a IA possa trabalhar por trás a qualquer momento. Pressionar uma tecla ou clicar bloqueia na hora; desbloqueie com Touch ID ou sua senha. Ao fim de um controle remoto, a tela de privacidade também protege este computador.",
         "permission": "Permita o Cindy em Ajustes do Sistema > Privacidade e Segurança > Acessibilidade para que ele bloqueie a tela assim que alguém tocar neste Mac. Até lá, a tela apaga e é bloqueada normalmente.",
         "preview": "Testar agora",
         "previewStarting": "Preparando a tela de privacidade. Solte o mouse e o teclado. Quando a tela estiver coberta, pressione uma tecla para testar o bloqueio.",
@@ -2571,11 +2571,11 @@
           "120": "2 min",
           "300": "5 min",
           "label": "Mostrar tela de privacidade após",
-          "hint": "Tempo sem tocar no teclado ou no mouse enquanto a IA trabalha. Por padrão, o tempo em que o sistema desliga a tela.",
+          "hint": "Tempo sem tocar no teclado ou no mouse antes de mostrar a tela de privacidade. Por padrão, o tempo em que o sistema desliga a tela.",
           "system": "Sistema"
         },
-        "hintWindows": "Quando a IA precisa da tela, este computador não a desliga nem se bloqueia. Uma tela de privacidade a cobre e a IA continua trabalhando por trás. Pressionar uma tecla ou clicar bloqueia na hora; desbloqueie com o Windows Hello ou sua senha. Sem tarefas em andamento, a tela apaga e bloqueia como de costume. Ao fim de um controle remoto, a tela de privacidade também protege este computador.",
-        "hintLinux": "Quando a IA precisa da tela, este computador não a desliga nem se bloqueia. Uma tela de privacidade a cobre e a IA continua trabalhando por trás. Pressionar uma tecla ou clicar bloqueia na hora; desbloqueie com sua senha. Sem tarefas em andamento, a tela apaga e bloqueia como de costume. Ao fim de um controle remoto, a tela de privacidade também protege este computador.",
+        "hintWindows": "Enquanto estiver ativada, este computador não desliga a tela nem se bloqueia automaticamente. Uma tela de privacidade a cobre enquanto você estiver ausente para que a IA possa trabalhar por trás a qualquer momento. Pressionar uma tecla ou clicar bloqueia na hora; desbloqueie com o Windows Hello ou sua senha. Ao fim de um controle remoto, a tela de privacidade também protege este computador.",
+        "hintLinux": "Enquanto estiver ativada, este computador não desliga a tela nem se bloqueia automaticamente. Uma tela de privacidade a cobre enquanto você estiver ausente para que a IA possa trabalhar por trás a qualquer momento. Pressionar uma tecla ou clicar bloqueia na hora; desbloqueie com sua senha. Ao fim de um controle remoto, a tela de privacidade também protege este computador.",
         "permissionMissing": "A tela de privacidade está desativada. A Cindy precisa de permissão para bloquear o Mac quando alguém clicar ou pressionar uma tecla.",
         "checkFailed": "O Cindy não conseguiu verificar as permissões da tela de privacidade neste computador.",
         "saveFailed": "Não foi possível salvar a configuração da tela de privacidade."
@@ -7817,7 +7817,8 @@
           "wechat": "Conecte seu WeChat pessoal com um código QR",
           "personal": "Use um bot criado por você"
         },
-        "companionDedicated": "Próprio do parceiro: {{names}}"
+        "companionDedicated": "Próprio do parceiro: {{names}}",
+        "companionBot": "Bot de um amigo"
       },
       "apps": {
         "telegram": "Telegram",
@@ -7838,9 +7839,14 @@
         "personalSetupHint": {
           "telegram": "Crie um bot com o BotFather e informe o token e seu ID de usuário.",
           "discord": "Crie um bot no Discord Developer Portal e informe o token.",
-          "feishu": "Crie um app na plataforma do Feishu ou Lark e informe o App ID e o App Secret."
+          "feishu": "Crie um app na plataforma do Feishu ou Lark e informe o App ID e o App Secret.",
+          "wechat": "Escaneie um QR code para conectar seu WeChat pessoal.",
+          "wecom": "Crie um bot inteligente no console do WeCom e informe o Bot ID e o Secret.",
+          "dingtalk": "Crie um app de bot na DingTalk Open Platform e informe o Client ID e o Client Secret."
         },
-        "officialHint": "Sem criar app próprio — conecta-se diretamente à sua conta Cindy."
+        "officialHint": "Sem criar app próprio — conecta-se diretamente à sua conta Cindy.",
+        "added": "Adicionado",
+        "personalOnlyOne": "Por enquanto, cada app conecta só um bot seu. Para adicionar mais, adicione a um amigo em Plataformas de mensagens."
       },
       "rows": {
         "model": "Modelo",
@@ -7873,7 +7879,14 @@
         "projectModel": "Modelo e permissões",
         "projectModelHint": "Gerenciado em Projetos e modelos",
         "projectModelFollow": "Segue “{{name}}”",
-        "groupReplyHint": "Escolha se o bot responde em grupos apenas quando mencionado ou a todas as mensagens"
+        "groupReplyHint": "Escolha se o bot responde em grupos apenas quando mencionado ou a todas as mensagens",
+        "permission": "Permissões",
+        "projectDefaultModel": "Padrão do projeto",
+        "followProjectField": "{{field}} · Igual ao projeto",
+        "defaultsProjectHint": "Novas tarefas vão para “{{name}}” e usam o modelo e as permissões dele em Projetos e modelos. Para usar outros em um grupo ou mensagem direta, altere abaixo.",
+        "defaultsDialogueHint": "Novas tarefas vão para a pasta de conversa do bot e usam o modelo e as permissões daqui. Para usar outros em um grupo ou mensagem direta, altere abaixo.",
+        "groupPermission": "Permissões de tarefas em grupo",
+        "groupPermissionHint": "Usadas quando alguém menciona o bot em um grupo ou envia /new"
       },
       "chats": {
         "title": "Conversas em grupo",
@@ -7967,12 +7980,33 @@
         "shownHint": "Mostrando {{shown}} de {{total}}. Digite um nome para filtrar.",
         "fieldsNote": "Mudanças de projeto, modelo e permissões valem a partir da próxima tarefa criada neste grupo; tarefas em andamento não são movidas.",
         "channelCount_many": "{{count}} canais",
-        "membersCount_many": "{{count}} abertos a membros"
+        "membersCount_many": "{{count}} abertos a membros",
+        "dm": {
+          "name": "Mensagens diretas",
+          "kind": "Todas as mensagens diretas"
+        }
       },
       "companionBots": {
         "title": "Bots exclusivos de parceiros",
         "description": "Configurados individualmente nas configurações do parceiro. Configurações existentes continuam funcionando após atualizar.",
         "manage": "Gerenciar"
+      },
+      "sections": {
+        "defaults": "Padrões de novas tarefas",
+        "defaultsHint": "Usados quando uma mensagem inicia uma nova tarefa.",
+        "chats": "Grupos e mensagens diretas",
+        "chatsHint": "Abra uma linha para dar a ela projeto, modelo e permissões próprios. O resto segue os padrões acima.",
+        "more": "Mais configurações",
+        "connection": "Conexão"
+      },
+      "bots": {
+        "title": "Bots",
+        "description": "Abra um bot para escolher o que acontece quando chega uma mensagem.",
+        "add": "Adicionar bot",
+        "emptyTitle": "Nenhum bot ainda",
+        "emptyDescription": "Conecte um agora. Você pode adicionar mais depois.",
+        "addTitle": "Adicionar bot",
+        "officialBadge": "Oficial"
       }
     },
     "shortcuts": {
@@ -11095,7 +11129,7 @@
       "settings": "Configurações",
       "resourceUsage": "Monitor de atividade",
       "help": "Ajuda",
-      "issues": "Issues",
+      "issues": "Relatar um problema",
       "checkForUpdates": "Verificar atualizações"
     },
     "updateCheckToast": {
@@ -12576,7 +12610,6 @@
       "unavailableTitle": "Esta conversa em grupo não está mais disponível",
       "unavailableDescription": "Ela pode ter sido excluída. Volte para Amigos para abrir outra conversa em grupo ou amigo.",
       "sidebar": {
-        "threadReply": "Resposta no tópico",
         "title": "Conversas em grupo",
         "empty": "Nenhuma mensagem ainda",
         "preview": "{{name}}: {{text}}",
@@ -13034,6 +13067,8 @@
         "inviteLink": "Link de convite",
         "pasteLink": "Cole o link de convite…",
         "invitedBy": "Convidado por {{name}}",
+        "publicGroup": "Grupo público: qualquer pessoa com este link pode entrar",
+        "publicAddressHint": "Este é o link público do grupo. Todos os membros compartilham o mesmo.",
         "copyLink": "Copiar link de convite",
         "copied": "Link de convite copiado",
         "createLink": "Criar link de convite",
@@ -13971,6 +14006,13 @@
       "toggle": "Ativar “{{name}}”",
       "manage": "Gerenciar em Automações",
       "create": "Criar em Automações"
+    },
+    "wallpaper": {
+      "title": "Papel de parede",
+      "description": "Aplica-se a todo o app enquanto você visualiza este amigo. Segue o papel de parede do app, a menos que seja personalizado.",
+      "aria": "Seleção de papel de parede do amigo",
+      "followApp": "Seguir o app",
+      "followAppHint": "Seguindo o papel de parede do app no momento: {{name}}"
     }
   },
   "common": {
@@ -14048,7 +14090,7 @@
         },
         "agent": {
           "completedNoText": "✅ Pronto (o Agent não disse nada neste turno)",
-          "runtimeError": "⚠️ O Agent deu problema: {{error}}",
+          "runtimeError": "⚠️ O Agent teve um problema: {{error}}",
           "sendInternalError": "❌ Erro interno: {{error}}",
           "apiKeyMissing": "⚠️ A Cindy AI Key ainda não foi configurada.\nConecte o Cindy AI em Configurações → Provedores no desktop e depois me chame de novo.",
           "controlInProgress": "🎮 Você ainda está escolhendo no /ctr — termine o cartão acima (ou clique em 🚪 Sair) antes de mandar outra coisa.",
@@ -14058,7 +14100,7 @@
           "stopDoneDropped_one": "⏹ Parei a execução atual e descartei também a mensagem na fila. A sessão continua aqui — mande uma nova instrução quando quiser continuar.",
           "stopDoneDropped_other": "⏹ Parei a execução atual e descartei também as {{count}} mensagens na fila. A sessão continua aqui — mande uma nova instrução quando quiser continuar.",
           "stopDoneDropped_many": "⏹ Parei a execução atual e descartei também as {{count}} mensagens na fila. A sessão continua aqui — mande uma nova instrução quando quiser continuar.",
-          "stopDone": "⏹ Parei a execução atual. A sessão continua aqui — mande uma nova instrução quando quiser continuar.",
+          "stopDone": "⏹ A execução atual foi interrompida. A sessão continua aqui — envie uma nova instrução quando quiser continuar.",
           "stopIdle": "🤷 Não tem nada rodando agora, então o `!stop` não tinha o que parar. Me chame quando tiver algo para interromper.",
           "scheduledTaskHeader": "🤖 Automação",
           "scheduledTaskHeaderNamed": "🤖 Automação “{{name}}”",
@@ -14071,7 +14113,7 @@
             "providerDisconnected": "⚠️ Esta conversa do Discord usa o provedor “{{provider}}” ({{model}}), mas ele não está conectado ou a conexão expirou.",
             "agentLogin": "⚠️ Esta conversa do Discord usa o provedor “{{provider}}” ({{model}}), que exige fazer login primeiro com as credenciais do {{agentKind}}.",
             "fixAttached": "Corrija a autenticação em Configurações → Provedores no desktop e continue enviando mensagens.",
-            "fixDetached": "Altere a “Configuração de novas conversas” e continue enviando mensagens. Se você escolheu um modelo específico para esta conversa, envie `/model` para escolher de novo."
+            "fixDetached": "Altere a “Configuração de novas conversas” e é só continuar enviando mensagens. Se esta conversa tiver um modelo escolhido separadamente, envie `/model` para escolher de novo."
           }
         },
         "cards": {
@@ -14079,20 +14121,20 @@
             "title": "🔧 Chamada de ferramenta: {{toolName}}",
             "paramsLabel": "**Prévia dos parâmetros**",
             "btnAllowOnce": "✅ Permitir uma vez",
-            "btnAllowAlways": "✅ Sempre permitir",
+            "btnAllowAlways": "✅ Permitir sempre",
             "btnDeny": "❌ Negar",
             "resolvedAllowOnce": "✅ Permitido (só desta vez)",
             "resolvedAllowAlways": "✅ Permitido (esta ferramenta será sempre permitida daqui em diante)",
             "resolvedDeny": "❌ Negado"
           },
           "ask": {
-            "noOptionsHint": "_(Esta pergunta não tem opções predefinidas — é só me responder por texto.)_",
+            "noOptionsHint": "_(Esta pergunta não tem opções predefinidas — é só me responder com texto.)_",
             "resolved": "✅ Selecionado: {{option}}"
           },
           "plan": {
             "title": "📋 Este é o meu plano",
-            "btnApprove": "✅ Pode fazer",
-            "btnReject": "❌ Espera aí",
+            "btnApprove": "✅ Pode ir",
+            "btnReject": "❌ Espera",
             "resolvedApproved": "✅ Aprovado, mãos à obra",
             "resolvedRejected": "❌ Pausado"
           },
@@ -14292,10 +14334,10 @@
             "title": "🔧 Chamada de ferramenta: {{tool}}",
             "paramsLabel": "**Prévia dos parâmetros**",
             "btnAllowOnce": "✅ Permitir uma vez",
-            "btnAllowAlways": "✅ Sempre permitir",
+            "btnAllowAlways": "✅ Permitir sempre",
             "btnDeny": "❌ Negar",
             "resolvedAllowOnce": "✅ Permitido (só desta vez)",
-            "resolvedAllowAlways": "✅ Permitido (esta ferramenta fica liberada daqui em diante)",
+            "resolvedAllowAlways": "✅ Permitido (esta ferramenta será sempre permitida daqui em diante)",
             "resolvedDeny": "❌ Negado"
           },
           "ask": {
@@ -14303,9 +14345,9 @@
             "resolved": "✅ Selecionado: {{option}}"
           },
           "plan": {
-            "title": "📋 Veja o que pretendo fazer",
+            "title": "📋 Este é o meu plano",
             "btnApprove": "✅ Pode ir",
-            "btnReject": "❌ Espere",
+            "btnReject": "❌ Espera aí",
             "resolvedApproved": "✅ Aprovado, mãos à obra",
             "resolvedRejected": "❌ Pausado"
           },
@@ -14327,8 +14369,8 @@
             "fullAccessConfirmTitle": "⚠️ Ativar acesso total?",
             "fullAccessConfirmBody": "O acesso total desativa o sandbox do espaço de trabalho e dispensa aprovações de rotina. O Cindy poderá modificar arquivos fora do espaço de trabalho e executar comandos de rede sem perguntar; as operações integradas de alto risco ainda exigirão confirmação.",
             "btnConfirmFullAccess": "Ativar acesso total",
-            "btnCancelFullAccess": "Manter permissões",
-            "fullAccessCancelled": "Cancelado, as permissões atuais foram mantidas"
+            "btnCancelFullAccess": "Manter permissões atuais",
+            "fullAccessCancelled": "Cancelado — as permissões atuais foram mantidas"
           },
           "project": {
             "title": "📂 Trocar a pasta do projeto",
@@ -14346,7 +14388,7 @@
           "control": {
             "title": "🎮 Escolha um projeto",
             "emptyBody": "_Ainda não há projetos para assumir. Abra ou crie uma sessão no desktop e depois volte._",
-            "hint": "Toque em um projeto para seguir; toque em 🚪 Sair para cancelar",
+            "hint": "Toque em um projeto para continuar; toque em 🚪 Sair para cancelar",
             "attachedSwitchHint": "🎮 Controlando agora: **{{title}}**\nEscolha outra sessão para trocar direto; toque em 🚪 Sair para deixar como está",
             "btnExit": "🚪 Sair",
             "resolvedExit": "🚪 Saí. Da próxima vez que quiser controle remoto, envie /ctr",
@@ -14567,8 +14609,8 @@
           "stopDoneDropped_one": "⏹ A tarefa atual foi interrompida e {{count}} mensagem na fila foi removida.",
           "stopDoneDropped_many": "⏹ A tarefa atual foi interrompida e {{count}} mensagens na fila foram removidas.",
           "stopIdle": "Não há nenhuma tarefa em execução nem na fila.",
-          "scheduledTaskHeaderNamed": "🤖 Tarefa automática “{{name}}”",
-          "scheduledTaskHeader": "🤖 Tarefa automática",
+          "scheduledTaskHeaderNamed": "🤖 Automação “{{name}}”",
+          "scheduledTaskHeader": "🤖 Automação",
           "unsupportedOnly": "🙏 No momento, não é possível processar esta mensagem:\n{{items}}",
           "unsupportedNotice": "ℹ️ Não foi possível processar o seguinte:\n{{items}}\n\nO restante continuará sendo processado.",
           "authMissing": {
@@ -14622,7 +14664,7 @@
             "fullAccessConfirmTitle": "⚠️ Ativar o acesso total?",
             "fullAccessConfirmBody": "O acesso total desativa a sandbox do espaço de trabalho e pula as aprovações habituais. O Cindy poderá modificar arquivos fora do espaço de trabalho e executar comandos com acesso à rede; ações integradas de alto risco continuam pedindo confirmação.",
             "btnConfirmFullAccess": "Ativar acesso total",
-            "btnCancelFullAccess": "Manter permissões",
+            "btnCancelFullAccess": "Manter permissões atuais",
             "fullAccessCancelled": "Cancelado. As permissões atuais foram mantidas"
           },
           "control": {
@@ -14653,7 +14695,7 @@
           "permissionFooter": "Responda “{{allow}}” para executar uma vez ou “{{deny}}” para cancelar. O WeCom não oferece suporte a autorizações permanentes.",
           "planIntro": "O Agent enviou um plano de execução:",
           "planFooter": "Responda “{{approve}}” para continuar ou “{{deny}}” para cancelar.",
-          "askNoQuestion": "O Agent está aguardando sua resposta, mas não há nenhuma pergunta para mostrar. Responda “continuar”.",
+          "askNoQuestion": "O Agent está esperando sua resposta, mas não há nenhuma pergunta para mostrar. Responda “continuar”.",
           "askIntro": "O Agent precisa da sua resposta:",
           "askFooter": "Responda com o número de uma opção ou digite sua resposta."
         }
@@ -14755,7 +14797,7 @@
           },
           "plan": {
             "title": "📋 Este é o meu plano",
-            "btnApprove": "✅ Pode seguir",
+            "btnApprove": "✅ Pode ir",
             "btnReject": "❌ Espera aí",
             "resolvedApproved": "✅ Aprovado, mãos à obra",
             "resolvedRejected": "❌ Pausado"
@@ -14902,7 +14944,7 @@
             "btnAllowAlways": "✅ Permitir sempre",
             "btnDeny": "❌ Negar",
             "resolvedAllowOnce": "✅ Permitido (só desta vez)",
-            "resolvedAllowAlways": "✅ Permitido (esta ferramenta fica liberada daqui em diante)",
+            "resolvedAllowAlways": "✅ Permitido (esta ferramenta será sempre permitida daqui em diante)",
             "resolvedDeny": "❌ Negado"
           },
           "ask": {
@@ -14910,7 +14952,7 @@
             "resolved": "✅ Selecionado: {{option}}"
           },
           "plan": {
-            "title": "📋 Meu plano",
+            "title": "📋 Este é o meu plano",
             "btnApprove": "✅ Pode ir",
             "btnReject": "❌ Espera",
             "resolvedApproved": "✅ Aprovado, mãos à obra",
@@ -14926,7 +14968,7 @@
             "failed": "❌ Não foi possível trocar de modelo: {{reason}}"
           },
           "permissionMode": {
-            "title": "🛡️ Ajustar modo de permissão",
+            "title": "🛡️ Ajustar o modo de permissão",
             "currentLine": "**Atual**: {{label}}\n_{{description}}_",
             "hint": "Toque abaixo para trocar. auto = ações comuns liberadas, ações sensíveis pedem confirmação por cartão; bypass = libera tudo; ask/default/plan/acceptEdits = aprovação por cartão",
             "resolved": "✅ Modo de permissão trocado para {{label}}",
@@ -14951,7 +14993,7 @@
             "btnBack": "↩️ Voltar",
             "resolvedSessionPick": "🎯 Conectado: **{{sessionTitle}}** ({{workspaceName}})\nSuas mensagens agora vão direto para esta sessão; envie `/exctr` quando quiser sair",
             "resolvedNewSession": "✨ Nova sessão criada e sob seu controle (em **{{workspaceName}}**)\nMande uma instrução para começar; `/exctr` para sair",
-            "attachFailed": "❌ Não foi possível assumir o controle: {{reason}}",
+            "attachFailed": "❌ Não foi possível assumir: {{reason}}",
             "sessionBusyOldCardPlaceholder": "⏳ Essa sessão ainda está ocupada — mandei um cartão novo abaixo, escolha de novo",
             "sessionBusyPrompt1": "⏳ **{{sessionTitle}}** está no meio da luta contra o chefão~\nO Agent ainda está pensando ou programando; espere este turno acabar e entre com `/ctr`",
             "sessionBusyPrompt2": "🚧 Não dá para entrar ainda — **{{sessionTitle}}** tem um turno para terminar.\nTome um gole de água e espere uns segundos; o Agent chama você quando acabar",
@@ -16413,7 +16455,23 @@
         "choice": "Escolha uma das opções da lista.",
         "tooShort": "Digite pelo menos {{count}} caracteres.",
         "tooLong": "Digite no máximo {{count}} caracteres."
-      }
+      },
+      "pendingOverviewTitle": "Perguntas pendentes ({{count}})",
+      "questionStepsAria": "Lista de perguntas",
+      "answeredByCollaborator": "Respondido por outro membro",
+      "answeredByCollaboratorNamed": "Respondido por {{name}}",
+      "partiallyAnswered": "Parcialmente respondido ({{answered}}/{{total}})",
+      "answerAsFollowUp": "Responder agora",
+      "cancelFollowUp": "Cancelar",
+      "sendFollowUp": "Enviar resposta",
+      "followUpDisclaimer": "Esta pergunta expirou. Sua resposta será enviada como uma nova mensagem com a pergunta original para que o Agent verifique se ainda se aplica.",
+      "answeredByOwner": "Respondido pelo proprietário",
+      "closeAll": "Fechar tudo",
+      "jumpToSourceImages": "Ver imagens relacionadas",
+      "jumpToSourceContext": "Ir para a pergunta original",
+      "followedUpBelow": "Respondido abaixo",
+      "followUpSending": "Enviando resposta…",
+      "addFollowUp": "Complementar"
     },
     "planReviewBubble": {
       "title": "Revisão do plano",
@@ -21481,8 +21539,8 @@
       "piStartupCloudFile": "Um arquivo de instruções disponível apenas na nuvem pode estar atrasando a inicialização do Pi: {{path}}. Baixe este arquivo no Finder, espere até que esteja disponível localmente e tente novamente. O tempo limite excedido pode ter outra causa.",
       "remoteEngineMissing": "O computador remoto não tem um mecanismo disponível. Instale um mecanismo nesse computador, reinicie a Cindy e tente novamente.",
       "remoteEngineMissingOnDevice": "Nenhum mecanismo está disponível em {{deviceName}}. Instale um mecanismo nesse computador, reinicie a {{appName}} e tente novamente.",
-      "remotePiSelectionInvalid": "A versão selecionada do Pi está indisponível no computador remoto. Restaure uma versão funcional do Pi nesse computador. No aplicativo para computador, use Configurações → Sobre → Gerenciar versão do Pi. Reinicie {{appName}} e tente novamente.",
-      "remotePiSelectionInvalidOnDevice": "A versão selecionada do Pi está indisponível em {{deviceName}}. Restaure uma versão funcional do Pi nesse computador. No aplicativo para computador, use Configurações → Sobre → Gerenciar versão do Pi. Reinicie {{appName}} e tente novamente.",
+      "remotePiSelectionInvalid": "A versão selecionada do Pi está indisponível no computador remoto. Restaure uma versão funcional do Pi nesse computador. No aplicativo para computador, use Configurações → Sobre → Gerenciar versão do Pi. Reinicie {{appName}} e tente novamente. Se for um computador na nuvem, abra o cartão de gerenciamento de versões do Pi correspondente.",
+      "remotePiSelectionInvalidOnDevice": "A versão selecionada do Pi está indisponível em {{deviceName}}. Restaure uma versão funcional do Pi nesse computador. No aplicativo para computador, use Configurações → Sobre → Gerenciar versão do Pi. Reinicie {{appName}} e tente novamente. Se for um computador na nuvem, abra o cartão de gerenciamento de versões do Pi correspondente.",
       "remoteCapabilityUnavailable": "O servidor ou computador atual ainda não oferece suporte a esta ação.",
       "scheduleRemoteAgentLocationUnsupported": "Este dispositivo ainda não pode executar o agente de uma tarefa agendada em outro dispositivo.",
       "scheduleDesktopNotificationUnsupported": "Este dispositivo ainda não oferece suporte a notificações na área de trabalho",

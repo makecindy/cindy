@@ -45,6 +45,7 @@ import { createHostPiNativeProviders } from './pi-native-providers.js';
 import type { HostSharedGlobalSkills } from './shared-global-skills.js';
 import { spawnHostPiSubagentRunner } from './pi-subagent-runner.js';
 import { createHostPiPackages } from './pi-packages.js';
+import { createHostPiKernelManager } from './pi-kernel.js';
 import { deriveAvailableModels, refreshCatalogDerivedModels, resolveModelContextProviderId, resolvePiGatewayDescriptorProviderId, resolvePiRuntimeModelDescriptor } from '../../../desktop/src/main/maker-host/catalog-to-descriptors.js';
 import { DESKTOP_CAPABILITY_ROUTING_POLICY } from '../../../desktop/src/main/maker-host/capability-routing.js';
 import { createCodexCapabilityRouting } from '../../../desktop/src/main/maker-host/codexCapabilityRouting.js';
@@ -146,6 +147,8 @@ export interface HostAgentGraphOptions {
   expandRouteRef?: (routeId: string) => string[];
   /** Resolves a Smart Routing Claude subagent route (`route:<id>`) into local CC candidate pairs. */
   subagentRouteMembers?: (routeId: string) => readonly { providerId: string; model: string }[];
+  /** CDN base used by Host Pi kernel management; kept separate from the model gateway. */
+  piKernelOfficialBaseUrl?: string;
 }
 
 /** The desktop's Claude getAuthEnv opens with the shared Skill preparation; the Host adapter keeps its own body. */
@@ -624,7 +627,7 @@ export function createHostMakerLifecycleHooks(
     beforeTurn: applyProjectDirectoriesForTurn,
     prepareStartOptions: async (id, opts) => {
       const row = await options.readSessionForRun?.(id, { allowInactive: true });
-      if (row) assertHostTaskExecutionSupported(row, Boolean(options.orca), row.companionReady);
+      if (row) assertHostTaskExecutionSupported(row, Boolean(options.orca), row.companionReady || row.groupReady);
       await options.orca?.prepareStart(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts, row);
       await startOptions.prepareStartOptions(id, opts);
     },
@@ -903,6 +906,10 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
   // profile; the Pi bridge writes the file and the runtime reads it back.
   const piNativeCompatOverrides = createPiNativeCompatOverridesStore({ app: { getPath: () => options.userDataDir } });
   // As the desktop (pi-host.ts, maker-host/index.ts): Pi packages from this profile's pi-package-home.
+  const piKernel = createHostPiKernelManager(options.userDataDir, {
+    officialBaseUrl: options.piKernelOfficialBaseUrl,
+    current: () => options.piBinaryPath,
+  });
   const piPackages = createHostPiPackages({ userDataDir: options.userDataDir, piBinaryPath: options.piBinaryPath ?? null });
   const piNativeProviders = createHostPiNativeProviders({
     getCatalog: () => modelContext.getRoutingCatalog(),
@@ -1148,7 +1155,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     if (kind !== 'acp') return Boolean(agents[kind]);
     try { maker.getCapabilities('acp'); return true; } catch { return false; }
   };
-  return { maker, agent, codex, pi, gatewayRestart, capabilitiesByAgent, instances: agents, autoReview, piPackages,
+  return { maker, agent, codex, pi, gatewayRestart, capabilitiesByAgent, instances: agents, autoReview, piPackages, piKernel,
     contextRecovery, modelWindow, disposePluginEngines, hasEngine,
     refreshModels: () => refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog()),
     agents: Object.keys(agents) as AgentKind[] };

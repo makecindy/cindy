@@ -34,7 +34,10 @@
   "list": {
     "noMessages": "还没有消息",
     "empty": "还没有群聊。点 + 选几位伙伴建一个。",
-    "running": "有伙伴正在忙"
+    "running": "有伙伴正在忙",
+    "preview": "{{name}}：{{text}}",
+    "previewYou": "你：{{text}}",
+    "task": "[任务] {{text}}"
   },
   "create": {
     "cloudBuddyReplyLimit": "以云端电脑为主力的伙伴可以加入群聊，暂时还不能在群里回复。",
@@ -260,7 +263,16 @@
       "failed": "失败了",
       "cancelled": "已取消",
       "timed-out": "已超时"
-    }
+    },
+    "live": {
+      "running": "进行中",
+      "waiting": "等待回复",
+      "idle": "空闲",
+      "failed": "出错了"
+    },
+    "askedBy": "{{requester}} 让做的",
+    "untitled": "未命名任务",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "文件在电脑上，回电脑打开",
@@ -658,6 +670,7 @@
     "resetAvatar": "恢复默认头像",
     "avatarFailed": "没能更换你在本群的头像，请再试一次。",
     "inviteLinkNote": "把链接发给朋友，对方确认后加入。",
+    "publicAddressHint": "这是本群的公开地址，所有成员分享的都是同一个链接。",
     "copy": "复制",
     "close": "关闭",
     "copied": "已复制邀请链接",
@@ -673,6 +686,7 @@
     "inviteLink": "邀请链接",
     "pasteLink": "粘贴邀请链接",
     "invitedBy": "{{name}} 邀请你加入",
+    "publicGroup": "公开群：任何人都能凭这个链接加入",
     "accept": "接受并加入",
     "previewInvite": "继续",
     "loadingInvite": "正在读取邀请…",

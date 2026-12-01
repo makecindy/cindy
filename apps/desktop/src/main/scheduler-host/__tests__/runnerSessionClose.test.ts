@@ -617,4 +617,73 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
       expect.objectContaining({ sessionId: 'scheduler-session' }),
     );
   });
+
+  // Regression: idle pending async questions in ephemeral scheduler runs previously polled at 1Hz
+  // forever and leaked the CLI subprocess. After a 5s fast grace window, polling must back off to 30s
+  // and release the idle session once the 120m cap elapses (while answer_in_flight stays protected).
+  // Entry: ScheduleRunner.fire -> closeEphemeralAfterInputs; tier: unit.
+  it('backs off ephemeral async-question polling and releases after the 120m cap', async () => {
+    vi.useFakeTimers();
+    const h = createSessionHarness();
+    let pending = true;
+    let questionStatus: 'pending' | 'answer_in_flight' = 'pending';
+    const manageAsyncUserQuestions = vi.fn(() => ({
+      questions: [{ request_id: 'q-sched', question: 'Confirm?', status: questionStatus }],
+    }));
+    Object.assign(h.session, {
+      getStatus: () => 'active',
+      getTurnGeneration: () => 0,
+      listBackgroundTasks: () => [],
+      countPendingWakeContinuations: () => 0,
+      manageAsyncUserQuestions,
+      hasLiveBackgroundWork: async () => false,
+    });
+    const retire = vi.fn(async () => 'closed' as const);
+    const { runner } = createRunnerHarness(h.session, {
+      maker: {
+        createSession: async () => h.session,
+        getSession: () => h.session,
+        getSessionMeta: async () => null,
+        isSessionAlive: () => false,
+        closeSession: vi.fn(),
+        closeSessionIfCurrent: retire,
+        recyclePiRuntimeIfResourcesDrifted: async () => false,
+      } as unknown as Maker,
+      schedulerQueue: {
+        isSessionBusy: () => false,
+        hasPendingInput: () => pending,
+        hasQueuedPrompt: () => false,
+        isPromptTracked: () => false,
+        removeQueuedPrompt: () => {},
+        enqueuePrompt: async () => { throw new Error('initial dispatch failed'); },
+      },
+    });
+    try {
+      await expect(runner.fire(baseSchedule(), createFireContext())).rejects.toThrow('initial dispatch failed');
+      pending = false;
+      expect(retire).not.toHaveBeenCalled();
+
+      // First 5s stays responsive, then backs off to 30s intervals instead of 1Hz.
+      await vi.advanceTimersByTimeAsync(6_000);
+      const callsAfterGrace = manageAsyncUserQuestions.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(manageAsyncUserQuestions.mock.calls.length - callsAfterGrace).toBeLessThanOrEqual(4);
+      expect(retire).not.toHaveBeenCalled();
+
+      // answer_in_flight resets the idle timer and prevents release.
+      questionStatus = 'answer_in_flight';
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(retire).not.toHaveBeenCalled();
+
+      // Return to idle pending and advance past the 120m cap -> retires cleanly.
+      questionStatus = 'pending';
+      await vi.advanceTimersByTimeAsync(119 * 60_000);
+      expect(retire).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2 * 60_000);
+      expect(retire).toHaveBeenCalledExactlyOnceWith(h.session, 'requested', { onlyIfIdle: true });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

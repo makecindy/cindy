@@ -876,7 +876,8 @@
       "dingtalk": "DingTalk",
       "discord": "Discord"
     },
-    "voice": "Chamada de voz"
+    "voice": "Chamada de voz",
+    "wallpaper": "Papel de parede"
   },
   "companionImport": {
     "title": "Importar um amigo",

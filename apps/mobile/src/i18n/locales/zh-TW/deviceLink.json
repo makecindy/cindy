@@ -76,8 +76,8 @@
     "noEncryption": "{{agent}} 無法使用：電腦端系統安全儲存空間不可用，讀不到已儲存的金鑰。請檢查系統鑰匙圈（macOS）或系統帳號加密（Windows），然後重新啟動電腦端 {{appName}}。",
     "engineMissing": "遠端電腦沒有可用的引擎。請在那台電腦上安裝引擎並重新啟動 Cindy 後再試一次。",
     "engineMissingOnDevice": "「{{deviceName}}」沒有可用的引擎。請在那台電腦上安裝引擎，重新啟動 {{appName}} 後再試。",
-    "piSelectionInvalid": "遠端電腦上選定的 Pi 版本無法使用。請在那台電腦上恢復可用的 Pi 版本。使用桌面版時，入口在「設定 → 關於 → 管理 Pi 版本」。重新啟動 {{appName}} 後再試。",
-    "piSelectionInvalidOnDevice": "「{{deviceName}}」上選定的 Pi 版本無法使用。請在那台電腦上恢復可用的 Pi 版本。使用桌面版時，入口在「設定 → 關於 → 管理 Pi 版本」。重新啟動 {{appName}} 後再試。",
+    "piSelectionInvalid": "遠端電腦上選定的 Pi 版本無法使用。請在那台電腦上恢復可用的 Pi 版本。使用桌面版時，入口在「設定 → 關於 → 管理 Pi 版本」。重新啟動 {{appName}} 後再試。如果是雲端電腦，請開啟該電腦的 Pi 版本管理卡片。",
+    "piSelectionInvalidOnDevice": "「{{deviceName}}」上選定的 Pi 版本無法使用。請在那台電腦上恢復可用的 Pi 版本。使用桌面版時，入口在「設定 → 關於 → 管理 Pi 版本」。重新啟動 {{appName}} 後再試。如果是雲端電腦，請開啟該電腦的 Pi 版本管理卡片。",
     "proxyNotReady": "{{agent}} 暫時無法使用：電腦端元件尚未就緒。請稍候重試；若持續出現，請重新啟動電腦端 {{appName}}。",
     "sharedLinkUnavailable": "{{agent}} 暫時無法使用：電腦端的 Codex 已經登入，但 {{appName}} 讀不到那份登入（建立不出指向它的連結，Windows 上通常是一般權限建立不了）。請確認電腦端的 {{appName}} 有權限建立連結（Windows 上可以用系統管理員身分執行一次，或開啟開發人員模式）後重試。",
     "default": "{{agent}} 無法使用：電腦端登入憑證不可用。請在電腦端 {{appName}} 的「設定 → 模型供應商」重新登入後再試。（{{reason}}）"
@@ -100,5 +100,24 @@
     "callFailed": "遠端呼叫沒有完成。請稍後重試。",
     "unclassified": "這個操作沒有完成。請稍後重試。",
     "notFound": "要操作的內容已經不存在。請回到列表重新整理後再試。"
+  },
+  "piKernel": {
+    "title": "Pi 版本管理",
+    "statusTitle": "Pi 版本管理",
+    "selectionInvalid": "選定的 Pi 版本不可用，請安裝一個版本來恢復。",
+    "current": "目前版本：{{version}}",
+    "notInstalled": "尚未安裝 Pi 版本",
+    "restartRequired": "安裝後請重新啟動 Cindy 後台服務。",
+    "check": "檢查更新",
+    "source": "來源",
+    "official": "官方",
+    "upstream": "上游",
+    "version": "版本",
+    "versionPlaceholder": "例如 0.1.2",
+    "install": "安裝",
+    "readFailed": "無法讀取 Pi 版本管理。",
+    "installFailed": "安裝失敗。",
+    "checkFailed": "檢查失敗。",
+    "offline": "這台電腦目前離線。"
   }
 }
