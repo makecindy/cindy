@@ -15820,7 +15820,11 @@
     "worktreeCreatingOverlay": {
       "heading": "worktree 생성 중 · 입력이 비활성화되었습니다",
       "subtitle": "대상 브랜치 {{branch}} · 완료 후 자동 잠금 해제",
-      "elapsed": "{{duration}} 대기 중"
+      "elapsed": "{{duration}} 대기 중",
+      "progressCloningFiles": "파일 {{count}}개 복제 중",
+      "progressCloning": "파일 복제 중",
+      "progressCheckout": "체크아웃 중",
+      "progressRefreshingIndex": "인덱스 새로고침 중"
     },
     "worktree": {
       "detecting": "환경 감지 중…",

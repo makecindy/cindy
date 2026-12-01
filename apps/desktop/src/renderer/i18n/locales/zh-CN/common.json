@@ -15820,7 +15820,11 @@
     "worktreeCreatingOverlay": {
       "heading": "正在创建 worktree · 输入已禁用",
       "subtitle": "目标分支 {{branch}} · 完成后自动解锁",
-      "elapsed": "已等待 {{duration}}"
+      "elapsed": "已等待 {{duration}}",
+      "progressCloningFiles": "正在克隆 {{count}} 个文件",
+      "progressCloning": "正在克隆文件",
+      "progressCheckout": "正在检出文件",
+      "progressRefreshingIndex": "正在刷新索引"
     },
     "worktree": {
       "detecting": "检测环境中…",

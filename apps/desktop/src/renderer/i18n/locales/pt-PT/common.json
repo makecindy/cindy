@@ -16005,7 +16005,11 @@
     "worktreeCreatingOverlay": {
       "heading": "A criar worktree · introdução desativada",
       "subtitle": "Branch de destino {{branch}} · a introdução será desbloqueada automaticamente",
-      "elapsed": "À espera há {{duration}}"
+      "elapsed": "À espera há {{duration}}",
+      "progressCloningFiles": "A clonar {{count}} ficheiros",
+      "progressCloning": "A clonar ficheiros",
+      "progressCheckout": "A fazer checkout",
+      "progressRefreshingIndex": "A atualizar o índice"
     },
     "worktree": {
       "detecting": "A detetar o ambiente…",

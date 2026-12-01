@@ -45,6 +45,7 @@ import {
   parseMultiboxProgressLine,
   probeMultiboxVersion,
   shouldUseMultibox,
+  type MultiboxProgressUpdate,
 } from './multibox';
 import { maybeTriggerMultiboxAutoUpdate } from './multiboxAutoUpdate';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
@@ -1134,7 +1135,7 @@ export interface CreateWorktreeOptions {
   /** Optional stage updates while waiting in queue vs executing Git creation. */
   onStageChange?: (stage: 'queued' | 'creating') => void;
   /** Optional progress updates emitted during large Multibox clones. */
-  onProgress?: (progress: { percent?: number; text: string }) => void;
+  onProgress?: (progress: MultiboxProgressUpdate) => void;
 }
 
 export async function createWorktree(req: CreateWorktreeReq, options?: CreateWorktreeOptions): Promise<CreateWorktreeResp> {
@@ -1360,10 +1361,7 @@ async function createWorktreeInner(
                 onStderrLine: (line: string) => {
                   const update = parseMultiboxProgressLine(line);
                   if (update) {
-                    options.onProgress?.({
-                      ...(update.percent !== undefined ? { percent: update.percent } : {}),
-                      text: update.displayText,
-                    });
+                    options.onProgress?.(update);
                   }
                 },
               }

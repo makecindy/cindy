@@ -845,7 +845,7 @@ describe('createWorktree naming authority', () => {
         return previousGit(args, cwd, opts);
       });
 
-      const progress: Array<{ percent?: number; text: string }> = [];
+      const progress: Array<import('../../shared/worktreeProvisioning').WorktreeProvisioningProgress> = [];
       const resp = await manager.createWorktree(
         { sessionId: 'sess-mb-env', baseRepo, name: 'mb-env', sourceBranch: 'main' },
         { onProgress: (p) => progress.push(p) },
@@ -859,18 +859,20 @@ describe('createWorktree naming authority', () => {
         },
       });
       expect(progress).toEqual([
-        { text: 'cloning 100000 files' },
-        { percent: 42, text: '42% · 12.3/30.0 GiB' },
+        { phase: 'cloning', filesTotal: 100000 },
+        { phase: 'cloning', percent: 42, filesDone: 42400, filesTotal: 100000, bytesText: '12.3/30.0 GiB' },
       ]);
     });
 
     it('copyClaudeSiviDirs preserves relative symlinks verbatim and protects tracked directories from symlink clobber', async () => {
       const worktreePath = path.join(baseRepo, '.cindy-worktrees', 'symlink-check');
+      const expectedSharedTarget = path.join('..', '..', '.agents', 'skills', 'shared-skill');
+      const expectedTrackedTarget = path.join('..', '..', '.agents', 'skills', 'tracked-skill');
       fs.mkdirSync(path.join(baseRepo, '.agents', 'skills', 'shared-skill'), { recursive: true });
       fs.mkdirSync(path.join(baseRepo, '.agents', 'skills', 'tracked-skill'), { recursive: true });
       fs.mkdirSync(path.join(baseRepo, '.claude', 'skills'), { recursive: true });
-      fs.symlinkSync('../../.agents/skills/shared-skill', path.join(baseRepo, '.claude', 'skills', 'shared-skill'));
-      fs.symlinkSync('../../.agents/skills/tracked-skill', path.join(baseRepo, '.claude', 'skills', 'tracked-skill'));
+      fs.symlinkSync(expectedSharedTarget, path.join(baseRepo, '.claude', 'skills', 'shared-skill'));
+      fs.symlinkSync(expectedTrackedTarget, path.join(baseRepo, '.claude', 'skills', 'tracked-skill'));
 
       fs.mkdirSync(path.join(worktreePath, '.agents', 'skills', 'shared-skill'), { recursive: true });
       fs.mkdirSync(path.join(worktreePath, '.claude', 'skills', 'tracked-skill'), { recursive: true });
@@ -886,9 +888,13 @@ describe('createWorktree naming authority', () => {
 
       await manager.copyClaudeSiviDirs(baseRepo, worktreePath);
 
-      // Untracked relative symlink is preserved verbatim (still relative, not rewritten to baseRepo).
-      expect(fs.readlinkSync(path.join(worktreePath, '.claude', 'skills', 'shared-skill'))).toBe(
-        '../../.agents/skills/shared-skill',
+      // Untracked relative symlink is preserved verbatim (still relative, resolves inside worktree, not baseRepo).
+      const copiedSymlinkPath = path.join(worktreePath, '.claude', 'skills', 'shared-skill');
+      const copiedTarget = fs.readlinkSync(copiedSymlinkPath);
+      expect(path.isAbsolute(copiedTarget)).toBe(false);
+      expect(path.normalize(copiedTarget)).toBe(expectedSharedTarget);
+      expect(fs.realpathSync(copiedSymlinkPath)).toBe(
+        fs.realpathSync(path.join(worktreePath, '.agents', 'skills', 'shared-skill')),
       );
       // Tracked directory is NOT replaced by baseRepo's symlink.
       const trackedDirStat = fs.lstatSync(path.join(worktreePath, '.claude', 'skills', 'tracked-skill'));

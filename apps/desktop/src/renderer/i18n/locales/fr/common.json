@@ -16005,7 +16005,11 @@
     "worktreeCreatingOverlay": {
       "heading": "Création du worktree · saisie désactivée",
       "subtitle": "Branche cible {{branch}} · déverrouillage automatique",
-      "elapsed": "En attente depuis {{duration}}"
+      "elapsed": "En attente depuis {{duration}}",
+      "progressCloningFiles": "Clonage de {{count}} fichiers",
+      "progressCloning": "Clonage des fichiers",
+      "progressCheckout": "Extraction des fichiers",
+      "progressRefreshingIndex": "Actualisation de l'index"
     },
     "worktree": {
       "detecting": "Détection de l'environnement…",

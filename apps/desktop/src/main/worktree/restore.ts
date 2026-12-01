@@ -61,6 +61,17 @@ const restoreInFlight = new Map<string, Promise<WorktreeRestoreResult>>();
 const restoreInFlightVersions = new Map<string, number>();
 const sendReadyWorktrees = new Map<string, number>();
 
+interface RestoredWorktreeExtras {
+  multibox?: boolean;
+  multiboxEnv?: Record<string, string>;
+}
+
+const pendingRestoredExtras = new Map<string, RestoredWorktreeExtras>();
+
+function pendingExtrasKey(sessionId: string, worktreePath: string): string {
+  return `${sessionId}\0${pathKey(worktreePath)}`;
+}
+
 export type WorktreeRestoreStatus =
   /** worktree 目录还在，无需恢复。 */
   | { state: 'present'; worktreePath: string; hasSnapshot?: boolean }
@@ -264,7 +275,7 @@ async function addRestoredWorktree(
   worktreePath: string,
   branch: string,
   snapshot?: string,
-): Promise<{ multibox?: boolean; multiboxEnv?: Record<string, string> }> {
+): Promise<RestoredWorktreeExtras> {
   await ensureManagedWorktreeExcluded(baseRepo, worktreePath);
   // Multibox also carries a local untracked .multibox.toml. If the pending stash holds
   // that path, defer only the just-copied base-identical config until snapshot apply.
@@ -336,7 +347,7 @@ function restoredWorktreeMeta(
   parsed: ParsedManagedPath,
   worktreePath: string,
   branch: string,
-  extras?: { multibox?: boolean; multiboxEnv?: Record<string, string> },
+  extras?: RestoredWorktreeExtras,
 ): WorktreeMeta {
   return {
     sessionId,
@@ -358,7 +369,7 @@ async function finishRestoredWorktree(
   parsed: ParsedManagedPath,
   worktreePath: string,
   branch: string,
-  extras?: { multibox?: boolean; multiboxEnv?: Record<string, string> },
+  extras?: RestoredWorktreeExtras,
 ): Promise<void> {
   await copyClaudeSiviDirs(parsed.baseRepo, worktreePath, {
     overwriteExisting: false,
@@ -491,9 +502,12 @@ async function restoreWorktreeForSessionOnce(sessionId: string): Promise<Worktre
   if (status.state === 'present') {
     const parsed = plan.parsed ?? parseManagedWorktreePath(status.worktreePath);
     if (!parsed) return { ok: true, snapshotApplied: true };
+    const extrasKey = pendingExtrasKey(sessionId, status.worktreePath);
     if (!status.hasSnapshot) {
       if (!store.get(sessionId) && plan.branch) {
-        await finishRestoredWorktree(sessionId, parsed, status.worktreePath, plan.branch);
+        const extras = pendingRestoredExtras.get(extrasKey);
+        await finishRestoredWorktree(sessionId, parsed, status.worktreePath, plan.branch, extras);
+        pendingRestoredExtras.delete(extrasKey);
       }
       return { ok: true, snapshotApplied: true };
     }
@@ -515,7 +529,9 @@ async function restoreWorktreeForSessionOnce(sessionId: string): Promise<Worktre
       return { ok: true, snapshotApplied: false };
     }
     if (!store.get(sessionId) && plan.branch) {
-      await finishRestoredWorktree(sessionId, parsed, status.worktreePath, plan.branch);
+      const extras = pendingRestoredExtras.get(extrasKey);
+      await finishRestoredWorktree(sessionId, parsed, status.worktreePath, plan.branch, extras);
+      pendingRestoredExtras.delete(extrasKey);
     }
     return { ok: true, snapshotApplied };
   }
@@ -532,6 +548,7 @@ async function restoreWorktreeForSessionOnce(sessionId: string): Promise<Worktre
     await ensureLocalBranchForRestore(parsed.baseRepo, branch);
     const pending = await findPendingSnapshot(parsed.baseRepo, sessionId, parsed.name);
     const restoredExtras = await addRestoredWorktree(parsed.baseRepo, status.worktreePath, branch, pending?.sha);
+    const extrasKey = pendingExtrasKey(sessionId, status.worktreePath);
     // 快照必须先于本地配置恢复：未跟踪文件可能同时命中 .claude/.sivi 或
     // .xdtworktreeinclude / .worktreeinclude，提前拷贝会让 git stash apply 因目标已存在而失败。
     snapshotApplied = await applyPendingSnapshot(
@@ -541,10 +558,16 @@ async function restoreWorktreeForSessionOnce(sessionId: string): Promise<Worktre
       parsed.name,
     );
     if (!snapshotApplied) {
+      if (restoredExtras.multibox || restoredExtras.multiboxEnv) {
+        pendingRestoredExtras.set(extrasKey, restoredExtras);
+      } else {
+        pendingRestoredExtras.delete(extrasKey);
+      }
       await store.del(sessionId);
       return { ok: true, snapshotApplied: false };
     }
     await finishRestoredWorktree(sessionId, parsed, status.worktreePath, branch, restoredExtras);
+    pendingRestoredExtras.delete(extrasKey);
     clearBackgroundCheckoutFailure(sessionId);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

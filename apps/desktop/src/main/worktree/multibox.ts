@@ -30,6 +30,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+import type { WorktreeProvisioningProgress } from '../../shared/worktreeProvisioning.js';
+
 import { gitExec } from './gitExec';
 import { createLogger } from '../logger';
 
@@ -381,7 +383,7 @@ export interface ShouldUseMultiboxOptions {
  */
 export async function shouldUseMultibox(
   baseRepo: string,
-  _options?: ShouldUseMultiboxOptions,
+  options?: ShouldUseMultiboxOptions,
 ): Promise<boolean> {
   const configPath = path.join(baseRepo, MULTIBOX_CONFIG_FILE);
   let text: string;
@@ -400,8 +402,9 @@ export async function shouldUseMultibox(
   }
 
   if (!config.hasExplicitConfig && !(await hasMultiboxBenefit(baseRepo, config))) {
+    const purpose = options?.purpose ? ` (purpose=${options.purpose})` : '';
     log.info(
-      `[multibox] skipping for ${baseRepo}: bare enabled=true with no local caches or large index; using git worktree`,
+      `[multibox] skipping for ${baseRepo}${purpose}: bare enabled=true with no local caches or large index; using git worktree`,
     );
     return false;
   }
@@ -482,17 +485,11 @@ export function buildMultiboxRemoveArgs(worktreePath: string, opts: { force?: bo
 
 // ── Progress parsing & structured result ───────────────────────────────────
 
-export interface MultiboxProgressUpdate {
-  phase: 'cloning' | 'checkout' | 'refreshing';
-  percent?: number;
-  filesDone?: number;
-  filesTotal?: number;
-  /** Compact human-readable progress text safe for UI display (no local paths). */
-  displayText: string;
-}
+export type MultiboxProgressUpdate = WorktreeProvisioningProgress;
 
 /**
  * Parse a single stderr line from `git multibox add` into a structured progress update.
+ * Renderer formats all user-facing strings via i18n from these structured fields.
  * Examples emitted by `git-multibox`:
  *   - `multibox: cloning 1097082 files ...`
  *   - `multibox: 35.6%  390744/1097082 files  29.7/95.9 GiB  51s`
@@ -512,18 +509,13 @@ export function parseMultiboxProgressLine(rawLine: string): MultiboxProgressUpda
     const percent = Number.isFinite(rawPct) ? Math.max(0, Math.min(100, Math.round(rawPct))) : undefined;
     const filesDone = Number(pctMatch[2]);
     const filesTotal = Number(pctMatch[3]);
-    const bytesPart = pctMatch[4];
-    const displayText = percent !== undefined
-      ? bytesPart
-        ? `${percent}% · ${bytesPart}`
-        : `${percent}% (${filesDone}/${filesTotal})`
-      : `${filesDone}/${filesTotal}`;
+    const bytesText = pctMatch[4]?.trim().slice(0, 48) || undefined;
     return {
       phase: percent === 100 ? 'checkout' : 'cloning',
       ...(percent !== undefined ? { percent } : {}),
       filesDone,
       filesTotal,
-      displayText,
+      ...(bytesText ? { bytesText } : {}),
     };
   }
 
@@ -532,16 +524,15 @@ export function parseMultiboxProgressLine(rawLine: string): MultiboxProgressUpda
     return {
       phase: 'cloning',
       filesTotal: Number(cloningMatch[1]),
-      displayText: `cloning ${cloningMatch[1]} files`,
     };
   }
 
   if (/^checking out|^checked out/i.test(body)) {
-    return { phase: 'checkout', displayText: 'checking out' };
+    return { phase: 'checkout' };
   }
 
   if (/^refreshing index/i.test(body)) {
-    return { phase: 'refreshing', displayText: 'refreshing index' };
+    return { phase: 'refreshing' };
   }
 
   return null;

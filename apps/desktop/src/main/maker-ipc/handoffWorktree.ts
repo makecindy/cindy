@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import { isReviewSessionSource } from '../../shared/sessionSource.js';
+import type { WorktreeProvisioningProgress } from '../../shared/worktreeProvisioning.js';
 import { checkWorktreeSourceRef } from '../worktree/sourceRef.js';
 
 import type {
@@ -44,7 +45,7 @@ export interface HandoffWorktreeDeps {
     options?: {
       signal?: AbortSignal;
       onStageChange?: (stage: 'queued' | 'creating') => void;
-      onProgress?: (progress: { percent?: number; text: string }) => void;
+      onProgress?: (progress: WorktreeProvisioningProgress) => void;
     },
   ) => Promise<CreateWorktreeResp>;
   createId: () => string;
@@ -168,7 +169,7 @@ export async function prepareHandoffWorktree(
     sourceRef?: string;
     signal?: AbortSignal;
     onStageChange?: (stage: 'queued' | 'creating') => void;
-    onProgress?: (progress: { percent?: number; text: string }) => void;
+    onProgress?: (progress: WorktreeProvisioningProgress) => void;
     onNameSelected?: (name: string) => void;
   },
 ): Promise<PrepareHandoffWorktreeResult> {

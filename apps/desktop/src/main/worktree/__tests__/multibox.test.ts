@@ -175,7 +175,6 @@ describe('multibox config parsing & zero-regression routing', () => {
     expect(parseMultiboxProgressLine('multibox: cloning 1097082 files ...')).toEqual({
       phase: 'cloning',
       filesTotal: 1097082,
-      displayText: 'cloning 1097082 files',
     });
     expect(
       parseMultiboxProgressLine('multibox: 35.6%  390744/1097082 files  29.7/95.9 GiB  51s'),
@@ -184,11 +183,13 @@ describe('multibox config parsing & zero-regression routing', () => {
       percent: 36,
       filesDone: 390744,
       filesTotal: 1097082,
-      displayText: '36% · 29.7/95.9 GiB',
+      bytesText: '29.7/95.9 GiB',
     });
     expect(parseMultiboxProgressLine('multibox: checking out ...')).toEqual({
       phase: 'checkout',
-      displayText: 'checking out',
+    });
+    expect(parseMultiboxProgressLine('multibox: refreshing index ...')).toEqual({
+      phase: 'refreshing',
     });
     expect(parseMultiboxProgressLine('unrelated git output')).toBeNull();
 

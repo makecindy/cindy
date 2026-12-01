@@ -24,7 +24,7 @@ import {
   parseMultiboxVersionOutput,
   probeMultiboxVersion,
 } from './multibox';
-import { isMultiboxHeavyOpQueueBusy } from './worktreeConcurrency';
+import { hasActiveMultiboxHeavyOp } from './worktreeConcurrency';
 
 const log = createLogger('WorktreeMultiboxAutoUpdate');
 
@@ -75,6 +75,8 @@ export interface StartMultiboxAutoUpdateOptions {
   isReady?: () => boolean;
   startupDelayMs?: number;
   checkIntervalMs?: number;
+  /** Optional overrides passed to each scheduled check (mainly for deterministic tests). */
+  checkOptions?: Omit<RunMultiboxAutoUpdateOptions, 'stateDir' | 'checkIntervalMs'>;
 }
 
 export function getMultiboxAutoUpdateStatePath(stateDir: string): string {
@@ -200,7 +202,7 @@ async function runMultiboxAutoUpdateCheckInner(
     }
   }
 
-  const isBusy = options.isBusy ?? isMultiboxHeavyOpQueueBusy;
+  const isBusy = options.isBusy ?? hasActiveMultiboxHeavyOp;
   if (isBusy()) {
     return { status: 'skipped-busy' };
   }
@@ -284,27 +286,73 @@ async function runMultiboxAutoUpdateCheckInner(
 
 // ── Background scheduler (shared lifecycle for Desktop & Node Host) ────────
 
+const MIN_SCHEDULED_INTERVAL_MS = 60_000;
+const MIN_COOLDOWN_RESUME_DELAY_MS = 1_000;
+
 interface SchedulerHandle {
   options: StartMultiboxAutoUpdateOptions;
-  startupTimer: ReturnType<typeof setTimeout> | null;
-  intervalTimer: ReturnType<typeof setInterval> | null;
+  timer: ReturnType<typeof setTimeout> | null;
 }
 
 let activeScheduler: SchedulerHandle | null = null;
 
-function triggerFromScheduler(handle: SchedulerHandle): void {
+function scheduleNext(handle: SchedulerHandle, delayMs: number): void {
   if (activeScheduler !== handle) return;
-  if (handle.options.isReady && !handle.options.isReady()) return;
+  if (handle.timer !== null) clearTimeout(handle.timer);
+  handle.timer = setTimeout(() => {
+    handle.timer = null;
+    void runScheduledPass(handle);
+  }, Math.max(0, delayMs));
+  handle.timer.unref?.();
+}
+
+async function computeNextDelayMs(
+  handle: SchedulerHandle,
+  stateDir: string | null,
+  intervalMs: number,
+  outcome?: MultiboxAutoUpdateOutcome,
+): Promise<number> {
+  const now = handle.options.checkOptions?.now?.() ?? Date.now();
+  if (outcome?.status === 'failed') {
+    return Math.max(MIN_SCHEDULED_INTERVAL_MS, outcome.backoffUntil - now);
+  }
+  if (outcome?.status === 'skipped-cooldown') {
+    const state = await readState(stateDir);
+    if (state) {
+      const dueAt = Math.max(state.lastCheckedAt + intervalMs, state.backoffUntil ?? 0);
+      if (dueAt > now) {
+        return Math.max(MIN_COOLDOWN_RESUME_DELAY_MS, dueAt - now);
+      }
+    }
+  }
+  return Math.max(MIN_SCHEDULED_INTERVAL_MS, intervalMs);
+}
+
+async function runScheduledPass(handle: SchedulerHandle): Promise<void> {
+  if (activeScheduler !== handle) return;
+  const intervalMs = handle.options.checkIntervalMs ?? DEFAULT_MULTIBOX_UPDATE_INTERVAL_MS;
   const stateDir = handle.options.getStateDir();
-  void runMultiboxAutoUpdateCheck({
-    stateDir,
-    checkIntervalMs: handle.options.checkIntervalMs,
-  }).catch((err) => {
+  if (handle.options.isReady && !handle.options.isReady()) {
+    scheduleNext(handle, Math.max(MIN_SCHEDULED_INTERVAL_MS, intervalMs));
+    return;
+  }
+  let outcome: MultiboxAutoUpdateOutcome | undefined;
+  try {
+    outcome = await runMultiboxAutoUpdateCheck({
+      ...(handle.options.checkOptions ?? {}),
+      stateDir,
+      checkIntervalMs: intervalMs,
+    });
+  } catch (err) {
     log.info(
       '[multibox:auto-update] scheduled check failed:',
       err instanceof Error ? err.message : String(err),
     );
-  });
+  }
+  if (activeScheduler !== handle) return;
+  if (outcome?.status === 'disabled') return;
+  const nextDelay = await computeNextDelayMs(handle, stateDir, intervalMs, outcome);
+  scheduleNext(handle, nextDelay);
 }
 
 /**
@@ -317,31 +365,18 @@ export function startMultiboxAutoUpdate(options: StartMultiboxAutoUpdateOptions)
     return;
   }
   const startupDelayMs = options.startupDelayMs ?? DEFAULT_MULTIBOX_UPDATE_STARTUP_DELAY_MS;
-  const checkIntervalMs = options.checkIntervalMs ?? DEFAULT_MULTIBOX_UPDATE_INTERVAL_MS;
   const handle: SchedulerHandle = {
     options,
-    startupTimer: null,
-    intervalTimer: null,
+    timer: null,
   };
   activeScheduler = handle;
-
-  handle.startupTimer = setTimeout(() => {
-    handle.startupTimer = null;
-    triggerFromScheduler(handle);
-  }, Math.max(0, startupDelayMs));
-  handle.startupTimer.unref?.();
-
-  handle.intervalTimer = setInterval(() => {
-    triggerFromScheduler(handle);
-  }, Math.max(60_000, checkIntervalMs));
-  handle.intervalTimer.unref?.();
+  scheduleNext(handle, Math.max(0, startupDelayMs));
 }
 
 /** Stop background Multibox auto-update timers (call on app quit / host shutdown). */
 export function stopMultiboxAutoUpdate(): void {
   if (!activeScheduler) return;
-  if (activeScheduler.startupTimer !== null) clearTimeout(activeScheduler.startupTimer);
-  if (activeScheduler.intervalTimer !== null) clearInterval(activeScheduler.intervalTimer);
+  if (activeScheduler.timer !== null) clearTimeout(activeScheduler.timer);
   activeScheduler = null;
 }
 
@@ -351,5 +386,26 @@ export function stopMultiboxAutoUpdate(): void {
  */
 export function maybeTriggerMultiboxAutoUpdate(): void {
   if (!activeScheduler) return;
-  triggerFromScheduler(activeScheduler);
+  const handle = activeScheduler;
+  if (handle.options.isReady && !handle.options.isReady()) return;
+  const intervalMs = handle.options.checkIntervalMs ?? DEFAULT_MULTIBOX_UPDATE_INTERVAL_MS;
+  const stateDir = handle.options.getStateDir();
+  void runMultiboxAutoUpdateCheck({
+    ...(handle.options.checkOptions ?? {}),
+    stateDir,
+    checkIntervalMs: intervalMs,
+  })
+    .then(async (outcome) => {
+      if (activeScheduler !== handle || outcome.status === 'disabled') return;
+      if (outcome.status === 'updated' || outcome.status === 'up-to-date' || outcome.status === 'not-installed' || outcome.status === 'failed') {
+        const nextDelay = await computeNextDelayMs(handle, stateDir, intervalMs, outcome);
+        scheduleNext(handle, nextDelay);
+      }
+    })
+    .catch((err) => {
+      log.info(
+        '[multibox:auto-update] opportunistic check failed:',
+        err instanceof Error ? err.message : String(err),
+      );
+    });
 }

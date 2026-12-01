@@ -112,6 +112,7 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
     } else {
       record.meta = { ...record.meta, multibox: true };
     }
+    await writeRecycleRecord(record);
   }
   const identity = await fs.lstat(worktreePath, { bigint: true });
   const currentIdentity = formatDirectoryIdentity(identity);

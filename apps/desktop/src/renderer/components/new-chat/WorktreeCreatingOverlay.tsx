@@ -24,6 +24,8 @@ import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/utils';
 import { Spinner } from '@/components/ui/spinner';
 import { formatTaskElapsed, useNowTicker } from '@/components/chat/AgentTaskLiveDetails';
+import { formatWorktreeCreationProgress } from '@/lib/worktreeCreationStore';
+import type { WorktreeProvisioningProgress } from '../../../shared/worktreeProvisioning';
 
 /** 创建持续超过这个时长才显示「已等待」计时。 */
 const ELAPSED_VISIBLE_AFTER_MS = 3_000;
@@ -33,15 +35,16 @@ interface WorktreeCreatingOverlayProps {
   branchName: string;
   /** 开始创建的时刻(ms);缺省时不显示计时。 */
   startedAt?: number;
-  /** 可选克隆进度文本（如 `42% · 29.7/95.9 GiB`）。 */
-  progressText?: string;
+  /** 可选结构化克隆进度（渲染层按当前界面语言格式化）。 */
+  progress?: WorktreeProvisioningProgress;
 }
 
-export function WorktreeCreatingOverlay({ branchName, startedAt, progressText }: WorktreeCreatingOverlayProps) {
+export function WorktreeCreatingOverlay({ branchName, startedAt, progress }: WorktreeCreatingOverlayProps) {
   const { t } = useTranslation();
   const now = useNowTicker(startedAt !== undefined);
   const elapsedMs = startedAt === undefined ? 0 : Math.max(0, now - startedAt);
   const showElapsed = startedAt !== undefined && elapsedMs >= ELAPSED_VISIBLE_AFTER_MS;
+  const progressText = formatWorktreeCreationProgress(progress, t);
   const subtitle = progressText
     ? `${t('newChat.worktreeCreatingOverlay.subtitle', { branch: branchName })} · ${progressText}`
     : t('newChat.worktreeCreatingOverlay.subtitle', { branch: branchName });

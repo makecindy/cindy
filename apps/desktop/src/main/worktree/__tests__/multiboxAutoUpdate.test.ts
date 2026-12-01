@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   getMultiboxAutoUpdateStatePath,
   runMultiboxAutoUpdateCheck,
+  startMultiboxAutoUpdate,
   stopMultiboxAutoUpdate,
 } from '../multiboxAutoUpdate';
 
@@ -247,5 +248,81 @@ describe('multiboxAutoUpdate', () => {
     );
     expect(persisted.consecutiveFailures).toBe(0);
     expect(persisted.backoffUntil).toBeUndefined();
+  });
+
+  // Regression (#14454 review): previously startupTimer (45s) and intervalTimer (6h) started
+  // concurrently, so the 6h tick landed 45s before cooldown elapsed and skipped until 12h.
+  // Real entry: startMultiboxAutoUpdate; unit tier with fake timers.
+  it('runs the first periodic check on time after the startup check and resumes persisted cooldown accurately', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    const waitUntilScheduled = async (predicate: () => boolean) => {
+      for (let i = 0; i < 200; i += 1) {
+        if (predicate() && vi.getTimerCount() > 0) return;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      throw new Error('timed out waiting for scheduled auto-update pass to reschedule');
+    };
+    try {
+      const startEpoch = 100_000_000;
+      vi.setSystemTime(startEpoch);
+      const probeVersion = vi.fn(async () => ({ available: true, version: '0.1.14' }));
+      const execGit = vi.fn(async () => ({
+        stdout: 'already on the latest release (v0.1.14)\n',
+        stderr: '',
+      }));
+
+      startMultiboxAutoUpdate({
+        getStateDir: () => stateDir,
+        startupDelayMs: 45_000,
+        checkIntervalMs: 6 * 60 * 60_000,
+        checkOptions: {
+          allowInTest: true,
+          now: () => Date.now(),
+          isBusy: () => false,
+          probeVersion,
+          execGit,
+          env: {},
+        },
+      });
+
+      // Startup pass at t = 45s.
+      vi.advanceTimersByTime(45_000);
+      await waitUntilScheduled(() => execGit.mock.calls.length === 1);
+      expect(execGit).toHaveBeenCalledTimes(1);
+
+      // Next periodic pass at t = 45s + 6h must execute instead of hitting cooldown.
+      vi.advanceTimersByTime(6 * 60 * 60_000);
+      await waitUntilScheduled(() => execGit.mock.calls.length === 2);
+      expect(execGit).toHaveBeenCalledTimes(2);
+
+      // Simulate restart 2h later: startup pass sees 4h remaining cooldown and reschedules for 4h.
+      stopMultiboxAutoUpdate();
+      vi.setSystemTime(Date.now() + 2 * 60 * 60_000);
+      startMultiboxAutoUpdate({
+        getStateDir: () => stateDir,
+        startupDelayMs: 45_000,
+        checkIntervalMs: 6 * 60 * 60_000,
+        checkOptions: {
+          allowInTest: true,
+          now: () => Date.now(),
+          isBusy: () => false,
+          probeVersion,
+          execGit,
+          env: {},
+        },
+      });
+
+      vi.advanceTimersByTime(45_000);
+      await waitUntilScheduled(() => true);
+      expect(execGit).toHaveBeenCalledTimes(2);
+
+      // Advance remaining 4h (minus the 45s startup delay already elapsed) -> third check fires.
+      vi.advanceTimersByTime(4 * 60 * 60_000 - 45_000);
+      await waitUntilScheduled(() => execGit.mock.calls.length === 3);
+      expect(execGit).toHaveBeenCalledTimes(3);
+    } finally {
+      stopMultiboxAutoUpdate();
+      vi.useRealTimers();
+    }
   });
 });
