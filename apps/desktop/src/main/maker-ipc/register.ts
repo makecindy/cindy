@@ -19126,7 +19126,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         },
         commitDeferredSelection: (decisionId) => { desktopModelGroupRuntime.resolver.commit(decisionId); },
         readTaskAccount: readSessionBoundSubscriptionAccount,
-        applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, cause, modelChoiceCommit }) =>
+        applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, routeChangeAttribution, modelChoiceCommit }) =>
           applySessionRuntimeSelection(
             sid,
             model,
@@ -19141,10 +19141,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               preserveModelGroupBinding: true,
               effortExplicit: Boolean(effort),
               fastExplicit: Boolean(fastMode),
-              routeChangeAttribution: { by: 'model-group', reason: cause ?? 'unavailable' },
+              routeChangeAttribution,
             },
           ),
-        performCrossSwitch: ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, cause, accountId, accountChanges, commitLocalRoute, modelChoiceCommit }) =>
+        performCrossSwitch: ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, routeChangeAttribution, accountId, accountChanges, commitLocalRoute, modelChoiceCommit }) =>
           performSessionAgentSwitch(agentSwitchDeps, {
             sessionId: sid,
             targetAgentKind,
@@ -19158,7 +19158,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             skipBootstrap,
             configStaged: true,
             preserveModelGroupBinding: true,
-            routeChangeAttribution: { by: 'model-group', reason: cause ?? 'unavailable' },
+            routeChangeAttribution,
             ...(!agentDeviceId ? {
               localSubscriptionAccount: routedLocalAccountStep(sid, providerId, accountId, accountChanges === true, commitLocalRoute),
             } : {}),

@@ -45,6 +45,7 @@ import {
 } from '../../../shared/pluginEngines';
 import { providersSettings } from './ProvidersSection.settings-search';
 import { PluginModelAdvancedDialog } from './PluginModelAdvancedDialog';
+import { PROVIDER_PANE_HEADER_CLASS } from './ProviderAccountHeader';
 import { SettingsTextInput } from './SettingsTextInput';
 import { SubscriptionAccountsSection } from './SubscriptionAccountsSection';
 
@@ -525,7 +526,7 @@ export function PluginEngineProviderDetail({
         : engineReady(engine) ? 'settings.providers.remote.statusReady' : 'settings.providers.wizard.engineState.unknown';
   return (
     <div data-testid="plugin-engine-provider-detail" className="flex min-h-0 flex-1 flex-col">
-      <div className="shrink-0 px-5 py-4">
+      <div className={PROVIDER_PANE_HEADER_CLASS}>
         <div className="flex flex-wrap items-center gap-3 gap-y-2">
           <div className="flex min-w-0 flex-auto basis-[220px] items-center gap-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg" style={AVATAR_STYLE}>

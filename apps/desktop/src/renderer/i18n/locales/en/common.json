@@ -23900,7 +23900,9 @@
         "offline": "Offline. Open Cindy on that computer to move from it",
         "remote-control-off": "Enable “Allow same-account devices to control this machine” on that computer first",
         "control-disabled": "Control of that computer is disabled here. Enable it again in Remote Connection"
-      }
+      },
+      "thisComputer": "this computer",
+      "refresh": "Refresh"
     },
     "reading": "Reading settings on “{{name}}”…",
     "errors": {
@@ -23978,7 +23980,9 @@
       "sshDescription": "This computer creates a new SSH key, “{{name}}” adds it to these servers once allowed there, and each server is then tested. Private keys never leave their computer.",
       "sshHost": "{{user}}@{{host}}:{{port}}",
       "mcpTokenCopy": "MCP · {{url}} · Credentials can be copied with Keys",
-      "checklistDescriptionWithKeys": "Sign-ins and system permissions stay on the original computer; keys are copied only after “{{name}}” allows it. After moving, finish the rest from this list."
+      "checklistDescriptionWithKeys": "Sign-ins and system permissions stay on the original computer; keys are copied only after “{{name}}” allows it. After moving, finish the rest from this list.",
+      "partialSections": "Some sections on that computer couldn't be read this time ({{sections}}); only what was read is listed below.",
+      "skillLocalTransfer": "Encrypted transfer from “{{name}}” (confirmed there)"
     },
     "permissions": {
       "title": "Confirm Plugin Permissions",
@@ -24026,7 +24030,16 @@
       "SSH_HOST_NOT_FOUND": "This server is no longer on the other computer",
       "SSH_AUTH_FAILED": "The key was added, but the server refused this computer",
       "SSH_CONNECT_FAILED": "This computer can't reach the server; it may only be reachable from the other computer's network",
-      "SSH_KEY_FILE_NOT_FOUND": "The new key file wasn't found on this computer"
+      "SSH_KEY_FILE_NOT_FOUND": "The new key file wasn't found on this computer",
+      "SKILL_TOO_LARGE": "Skill archive exceeds the 10 MB limit; copy it manually",
+      "SKILL_NOT_FOUND": "This skill is no longer on the other computer",
+      "SKILL_INVALID": "The skill package is invalid and couldn't be imported",
+      "SKILL_INVALID_NAME": "The skill name can't be imported automatically; copy it manually",
+      "SKILL_INVALID_FRONTMATTER": "SKILL.md metadata is incomplete; copy it manually",
+      "SKILL_MISSING_SKILL_MD": "SKILL.md is missing from the skill package",
+      "SKILL_CONFLICT_USER_OWNED": "A skill with the same name already exists here",
+      "SKILL_TRANSFER_FAILED": "Couldn't transfer this skill from the other computer; copy it manually",
+      "SKILL_BUSY": "This skill is busy with another install task; try again shortly"
     },
     "checklist": {
       "done": "Done",
@@ -24105,7 +24118,17 @@
         "action": "Open Remote Connection"
       },
       "startAll_one": "Go Through {{count}} Item",
-      "startAll_other": "Go Through {{count}} Items"
+      "startAll_other": "Go Through {{count}} Items",
+      "local-mcp": {
+        "title": "Set up the local MCP “{{name}}” on this computer",
+        "detail": "Local MCP servers run on the original computer; set it up separately on this computer",
+        "action": "Open Tools"
+      },
+      "imChannelNames": {
+        "slack": "Slack",
+        "imessage": "iMessage",
+        "x": "X"
+      }
     },
     "settingsGroups": {
       "appearance": "Appearance",
@@ -24127,7 +24150,16 @@
       "modelCatalogOverrides": "Model Parameter Changes",
       "modelPriceOverrides": "Model Prices",
       "autoUpdate": "Install updates while idle",
-      "updateChannel": "Beta channel"
+      "updateChannel": "Beta channel",
+      "displayLanguage": "Display Language",
+      "appShortcuts": "Keyboard Shortcuts",
+      "screenshotTranslation": "Screenshot Translation Language",
+      "browserBackend": "Browser Engine",
+      "lspMode": "LSP Code Intelligence",
+      "sharedGlobalSkills": "Share Global Skills Across Agents",
+      "pluginEnginePrefs": "Plugin Engines & Models",
+      "providerFastPolicy": "Fast Mode",
+      "pluginConcurrency": "Plugin Concurrency Limits"
     },
     "settings": {
       "title": "Migration Assistant",
@@ -24158,8 +24190,21 @@
         "notice": "If you aren't setting up a new computer yourself, deny.",
         "more": "and {{count}} more",
         "allow": "Allow",
-        "deny": "Deny"
+        "deny": "Deny",
+        "skills": "Local skills (encrypted copy to that computer; skills here stay as they are):"
       }
+    },
+    "sections": {
+      "settings": "Settings",
+      "rendererPrefs": "Interface Preferences",
+      "plugins": "Plugins",
+      "skills": "Skills",
+      "mcpServers": "MCP",
+      "providers": "Model Providers",
+      "builtinTools": "Built-in Tools",
+      "access": "Access Settings",
+      "hints": "Connection Hints",
+      "sshHosts": "SSH Servers"
     }
   },
   "featureIntro": {

@@ -23928,7 +23928,9 @@
         "offline": "離線。開啟那台電腦上的 Cindy 後可以遷移",
         "remote-control-off": "需要先在那台電腦開啟「允許同帳號裝置控制本機」",
         "control-disabled": "這台電腦已關閉對它的控制，可在「遠端連線」中重新開啟"
-      }
+      },
+      "thisComputer": "此機",
+      "refresh": "重讀"
     },
     "reading": "方讀「{{name}}」之規制…",
     "errors": {
@@ -24005,7 +24007,9 @@
       "sshDescription": "這台電腦會產生一把新的 SSH 金鑰，由「{{name}}」加到這些伺服器上（同樣需要在那台電腦上允許），再逐台測試連線。私鑰不會離開各自的電腦。",
       "sshHost": "{{user}}@{{host}}:{{port}}",
       "mcpTokenCopy": "MCP · {{url}} · 存取憑證可隨「金鑰」一起複製",
-      "checklistDescriptionWithKeys": "登入狀態和系統權限不會離開原來的電腦；金鑰在「{{name}}」允許後才會複製。遷移完成後，可以依這份清單逐項補上。"
+      "checklistDescriptionWithKeys": "登入狀態和系統權限不會離開原來的電腦；金鑰在「{{name}}」允許後才會複製。遷移完成後，可以依這份清單逐項補上。",
+      "partialSections": "彼機有部分內容此番未能讀取（{{sections}}），下方僅列已讀者。",
+      "skillLocalTransfer": "將自「{{name}}」密傳至此機（須於彼機允之）"
     },
     "permissions": {
       "title": "確認法器權限",
@@ -24053,7 +24057,16 @@
       "SSH_HOST_NOT_FOUND": "那台電腦上已經沒有這台伺服器",
       "SSH_AUTH_FAILED": "新金鑰已加好，但伺服器拒絕了這台電腦的連線",
       "SSH_CONNECT_FAILED": "這台電腦連不上這台伺服器，它可能只在那台電腦的網路裡可達",
-      "SSH_KEY_FILE_NOT_FOUND": "找不到這台電腦上的新金鑰檔案"
+      "SSH_KEY_FILE_NOT_FOUND": "找不到這台電腦上的新金鑰檔案",
+      "SKILL_TOO_LARGE": "技藝壓縮包逾 10 MB 之限，請手錄至此機",
+      "SKILL_NOT_FOUND": "彼機已無此技藝",
+      "SKILL_INVALID": "技藝包格式有謬，未能自納",
+      "SKILL_INVALID_NAME": "技藝名不合納法，請手錄之",
+      "SKILL_INVALID_FRONTMATTER": "SKILL.md 元資料未全，請手錄之",
+      "SKILL_MISSING_SKILL_MD": "技藝包缺 SKILL.md，未能自納",
+      "SKILL_CONFLICT_USER_OWNED": "此機已有同名技藝",
+      "SKILL_TRANSFER_FAILED": "未能自彼機傳回此技藝，請手錄之",
+      "SKILL_BUSY": "此技藝方為他務所占，少頃再試"
     },
     "checklist": {
       "done": "已畢",
@@ -24132,7 +24145,17 @@
         "action": "開啟遠端連線"
       },
       "startAll_one": "依次辦理 {{count}} 項",
-      "startAll_other": "依次辦理 {{count}} 項"
+      "startAll_other": "依次辦理 {{count}} 項",
+      "local-mcp": {
+        "title": "於此機設本機 MCP「{{name}}」",
+        "detail": "本機 MCP 服務行於舊機，須於此機另行裝設並啟之",
+        "action": "往規制"
+      },
+      "imChannelNames": {
+        "slack": "Slack",
+        "imessage": "iMessage",
+        "x": "X"
+      }
     },
     "settingsGroups": {
       "appearance": "外觀",
@@ -24154,7 +24177,16 @@
       "modelCatalogOverrides": "模型參數調整",
       "modelPriceOverrides": "模型單價",
       "autoUpdate": "空閒時自動安裝更新",
-      "updateChannel": "Beta 測試管道"
+      "updateChannel": "Beta 測試管道",
+      "displayLanguage": "顯示語言",
+      "appShortcuts": "快捷鍵",
+      "screenshotTranslation": "截圖譯語",
+      "browserBackend": "瀏覽器引擎",
+      "lspMode": "LSP 程式碼解析",
+      "sharedGlobalSkills": "跨 Agent 共享全域技藝",
+      "pluginEnginePrefs": "法器引擎與模型",
+      "providerFastPolicy": "疾速模式",
+      "pluginConcurrency": "法器並行上限"
     },
     "settings": {
       "title": "遷移助理",
@@ -24185,8 +24217,21 @@
         "notice": "如果不是你自己在設定新電腦，請拒絕。",
         "more": "以及另外 {{count}} 項",
         "allow": "允許",
-        "deny": "拒絕"
+        "deny": "拒絕",
+        "skills": "本機技能（加密複製到那台電腦，這台電腦上的技能保持不變）："
       }
+    },
+    "sections": {
+      "settings": "規制",
+      "rendererPrefs": "介面偏好",
+      "plugins": "法器",
+      "skills": "技藝",
+      "mcpServers": "MCP",
+      "providers": "模型供方",
+      "builtinTools": "內建工具",
+      "access": "存取規制",
+      "hints": "連線提點",
+      "sshHosts": "SSH 伺服器"
     }
   },
   "featureIntro": {
