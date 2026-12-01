@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
   killProcessTree: vi.fn(),
   withCrossProcessLock: vi.fn(),
+  logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
 vi.mock('node:child_process', () => ({ execFile: mocks.execFile, spawn: mocks.spawn }));
@@ -27,10 +28,11 @@ vi.mock('../../device-link/crossProcessLock', () => ({
   withCrossProcessLock: mocks.withCrossProcessLock,
 }));
 vi.mock('../../logger', () => ({
-  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+  createLogger: () => mocks.logger,
 }));
 
 import {
+  getGitAvailableEpoch,
   gitExec,
   GitExecError,
   isGitProcessTreeAlive,
@@ -182,6 +184,10 @@ beforeEach(() => {
   });
   mocks.killProcessTree.mockReset();
   mocks.withCrossProcessLock.mockReset();
+  mocks.logger.debug.mockReset();
+  mocks.logger.info.mockReset();
+  mocks.logger.warn.mockReset();
+  mocks.logger.error.mockReset();
   // 默认按「持锁成功」直通, 让 dubious-ownership 的 read+add 序列可逐步驱动;
   // 需要验证锁被使用时单独断言 mock 调用即可。
   mocks.withCrossProcessLock.mockImplementation(
@@ -1126,5 +1132,90 @@ describe('lowPriority OS process scheduling', () => {
     } finally {
       prioritySpy.mockRestore();
     }
+  });
+});
+
+// Unit tier: verify spawnEnoentDiagnosticLevel quiets expected missing-git ENOENT
+// only when requested by read-only probes, never masking write-path ENOENT or
+// non-ENOENT execution anomalies (EACCES, timeout), and verify gitAvailableEpoch.
+describe('gitExec spawn ENOENT diagnostics and availability epoch', () => {
+  it.each([
+    { level: undefined, expectWarn: true, expectInfo: false },
+    { level: 'info' as const, expectWarn: false, expectInfo: true },
+    { level: 'silent' as const, expectWarn: false, expectInfo: false },
+  ])(
+    'routes spawn ENOENT diagnostics for spawnEnoentDiagnosticLevel=$level without advancing epoch',
+    async ({ level, expectWarn, expectInfo }) => {
+      setPlatform('win32');
+      const state = installExecFileMock();
+      const epochBefore = getGitAvailableEpoch();
+      const pending = gitExec(
+        ['rev-parse', '--show-toplevel'],
+        '/repo',
+        level ? { spawnEnoentDiagnosticLevel: level } : undefined,
+      );
+      const enoent = Object.assign(new Error('spawn git ENOENT'), {
+        code: 'ENOENT',
+        syscall: 'spawn git',
+      });
+      state.gitCb!(enoent, '', '');
+      await expect(pending).rejects.toMatchObject({ exitCode: null, cause: { code: 'ENOENT' } });
+      expect(getGitAvailableEpoch()).toBe(epochBefore);
+      expect(mocks.logger.warn.mock.calls.length > 0).toBe(expectWarn);
+      expect(mocks.logger.info.mock.calls.length > 0).toBe(expectInfo);
+    },
+  );
+
+  it('keeps non-ENOENT spawn errors and timeouts at warn even when ENOENT is downgraded', async () => {
+    setPlatform('win32');
+    const state = installExecFileMock();
+    const pendingEacces = gitExec(['rev-parse', '--show-toplevel'], '/repo', {
+      spawnEnoentDiagnosticLevel: 'silent',
+    });
+    const eacces = Object.assign(new Error('spawn git EACCES'), {
+      code: 'EACCES',
+      syscall: 'spawn git',
+    });
+    state.gitCb!(eacces, '', '');
+    await expect(pendingEacces).rejects.toMatchObject({ exitCode: null, cause: { code: 'EACCES' } });
+    expect(mocks.logger.warn).toHaveBeenCalledWith(
+      'execFile call failed',
+      expect.objectContaining({ source: 'worktree.git', code: 'EACCES', syscall: 'spawn' }),
+    );
+    expect(mocks.logger.info).not.toHaveBeenCalled();
+
+    mocks.logger.warn.mockReset();
+    const state2 = installExecFileMock();
+    mocks.killProcessTree.mockImplementation((_pid: unknown, _child: unknown, cb?: () => void) => cb?.());
+    const pendingTimeout = gitExec(['--version'], undefined, {
+      timeoutMs: 100,
+      spawnEnoentDiagnosticLevel: 'silent',
+    });
+    const settledTimeout = expect(pendingTimeout).rejects.toMatchObject({ timedOut: true });
+    await vi.advanceTimersByTimeAsync(100);
+    state2.gitCb!(Object.assign(new Error('killed'), { code: null }), '', '');
+    await vi.advanceTimersByTimeAsync(3_500);
+    await settledTimeout;
+    expect(mocks.logger.warn).toHaveBeenCalledWith(
+      'execFile call failed',
+      expect.objectContaining({ source: 'worktree.git' }),
+    );
+  });
+
+  it('advances gitAvailableEpoch on any numeric exit code (0 and non-zero)', async () => {
+    setPlatform('win32');
+    const initial = getGitAvailableEpoch();
+
+    const okState = installExecFileMock();
+    const ok = gitExec(['--version']);
+    okState.gitCb!(null, 'git version 2.45.0\n', '');
+    await expect(ok).resolves.toEqual({ stdout: 'git version 2.45.0\n', stderr: '' });
+    expect(getGitAvailableEpoch()).toBe(initial + 1);
+
+    const errState = installExecFileMock();
+    const nonZero = gitExec(['rev-parse', '--show-toplevel'], '/non-repo');
+    errState.gitCb!(Object.assign(new Error('exit 128'), { code: 128 }), '', 'fatal: not a git repository');
+    await expect(nonZero).rejects.toMatchObject({ exitCode: 128 });
+    expect(getGitAvailableEpoch()).toBe(initial + 2);
   });
 });

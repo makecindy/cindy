@@ -40,7 +40,7 @@ import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-l
 import { createHostPiKernelProvider } from './agent/pi-kernel.ts';
 import { createHostCompanionEntry } from './agent/companion-entry.ts';
 import { createHostGroupEntry } from './agent/group-entry.ts';
-import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
 import { createHostPiSubagentControl } from './agent/pi-subagent-control.ts';
 import { createHostSessionHandoff } from './agent/session-handoff.ts';
 import { createHostSessionControl } from './agent/session-control.ts';
@@ -964,6 +964,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
       'another member’s private computer notice stays out of the list preview');
     assert.equal(chat?.data?.supportsGroupExecution, false);
     assert.equal(chat?.data?.round.canStop, false);
+    const newController = { ...client, primitives: [...client.primitives, BOT_GROUP_EXECUTION_PRIMITIVE] };
+    const stillReadOnly = await clients[2].invoke('host', { channel: REMOTE_RESOURCE_GET_CHANNEL, args: [{ client: newController, ref }] });
+    assert.equal(stillReadOnly.ok, true, JSON.stringify(stillReadOnly));
+    assert.equal(stillReadOnly.result.blocks[0].primitive, BOT_GROUP_READ_ONLY_PRIMITIVE);
     assert.equal(hasGroupViewer(groupId), false, 'a legacy link is not a focused group viewer');
     const update = input => clients[2].invoke('host', { channel: REMOTE_RESOURCE_INVOKE_CHANNEL,
       args: [{ client, collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, actionId: 'update', resourceRef: ref, input }] });

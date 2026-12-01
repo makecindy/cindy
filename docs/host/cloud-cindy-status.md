@@ -208,9 +208,8 @@ Host、Desktop、Mobile 以及自建中转的入网和跨区分享路径现在�
    的旧租约窗口。伙伴运行时和项目调度器均已就绪后，云端声明接收版本 4。项目调度器未就绪
    时仍按版本 3 显示旧版提示。完整的 V2 伙伴交接与项目计时器见上文联合云端验收。保留副本由云端
    主力运行时，合并暂不可用，界面提示更新。
-   群数据和非执行的控制入口已在 G1 合入客户端主线，仍待云上验收；群里发言和执行
-   留给 G2，候选版只提供查看和群管理。G1 可以建群并加入以云端电脑为主力的伙伴，
-   这些伙伴在 G2 前不会在群里回复。见[群入口兼容记录](../dev-rules/protocol-compatibility/cloud-group-host-entry.md)。
+   G1 提供群查看和管理。G2 候选实现接通云端主力在群里发言、执行、分工、继续和停止，
+   已补本地装配回归，等待 US Host 云上验收。见[群入口兼容记录](../dev-rules/protocol-compatibility/cloud-group-host-entry.md)。
    见[伙伴执行与互通记录](../dev-rules/protocol-compatibility/cloud-companion-host-entry.md#主任务执行b2)。
 3. **模型可用性（复验未再现）。** 2026-11-25 10:54 UTC，使用 Claude Code 和
    `anthropic/claude-haiku-5-5` 建任务成功，执行时 Cindy AI 网关返回 HTTP 400，

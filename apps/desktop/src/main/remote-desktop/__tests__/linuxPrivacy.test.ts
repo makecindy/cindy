@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 vi.mock('../../i18n.desktop', () => ({ t: (key: string) => key }));
-import { LinuxPrivacyScreen } from '../linuxPrivacy';
+import { AWAY_GUARD_RETRY_MS } from '../awayGuard';
+import { LinuxAwayCoverController, LinuxPrivacyScreen } from '../linuxPrivacy';
 const owners: LinuxPrivacyScreen[] = [];
 afterEach(() => {
   owners.splice(0).forEach((owner) => owner.stop());
@@ -233,4 +234,79 @@ it('requests native locking on shutdown and reports unsupported adoption for fal
   old.owner.stopSession();
   expect(old.owner.active).toBe(false);
   expect(old.awake).not.toHaveBeenCalledWith(true);
+});
+
+// PR #14180 review (docs/product-rules/privacy-screen.md): on Hyprland, failing to prepare
+// or cover, an unreadable idle clock, or a locked session must release display-awake so the
+// OS can lock and stay off instead of keeping an uncovered or locked screen awake.
+// Unit: fake probes and clock, no hyprctl or Electron process.
+it('releases display-awake when Hyprland is locked, idle is unreadable, or cover/prepare fails with backoff', async () => {
+  let now = 0;
+  let enabled = true;
+  let unlocked = true;
+  let idle: number | null = 1_000;
+  let awake = false;
+  const prepare = vi.fn(async () => {});
+  const cover = vi.fn(async () => {});
+  const onError = vi.fn();
+  const controller = new LinuxAwayCoverController({
+    enabled: () => enabled,
+    coverActive: () => false,
+    remoteSessionActive: () => false,
+    isUnlocked: async () => unlocked,
+    prepare,
+    readIdleMs: async () => idle,
+    awayAfterMs: () => 60_000,
+    cover,
+    keepAwake: (next) => {
+      awake = next;
+    },
+    now: () => now,
+    onError,
+  });
+
+  // Prepare failure releases awake and backs off for AWAY_GUARD_RETRY_MS.
+  prepare.mockRejectedValueOnce(new Error('DESKTOP_PRIVACY_UNAVAILABLE'));
+  await controller.tick();
+  expect(awake).toBe(false);
+  expect(onError).toHaveBeenCalledTimes(1);
+  now += AWAY_GUARD_RETRY_MS - 1;
+  await controller.tick();
+  expect(prepare).toHaveBeenCalledTimes(1);
+  expect(awake).toBe(false);
+
+  // After backoff expires, unlocked + readable idle keeps the display awake.
+  now += 1;
+  await controller.tick();
+  expect(prepare).toHaveBeenCalledTimes(2);
+  expect(awake).toBe(true);
+  expect(cover).not.toHaveBeenCalled();
+
+  // Unreadable idle releases awake immediately so the OS can lock.
+  idle = null;
+  await controller.tick();
+  expect(awake).toBe(false);
+
+  // Locked session keeps awake released (e.g. right after the cover locked the screen).
+  idle = 5_000;
+  unlocked = false;
+  await controller.tick();
+  expect(awake).toBe(false);
+
+  // Unlocked past awayAfterMs covers; a cover failure releases awake and backs off.
+  unlocked = true;
+  idle = 60_000;
+  cover.mockRejectedValueOnce(new Error('DESKTOP_PRIVACY_UNAVAILABLE'));
+  await controller.tick();
+  expect(awake).toBe(false);
+  expect(onError).toHaveBeenCalledTimes(2);
+  now += AWAY_GUARD_RETRY_MS;
+  await controller.tick();
+  expect(awake).toBe(true);
+  expect(cover).toHaveBeenCalledTimes(2);
+
+  // Disabling releases awake.
+  enabled = false;
+  await controller.tick();
+  expect(awake).toBe(false);
 });
