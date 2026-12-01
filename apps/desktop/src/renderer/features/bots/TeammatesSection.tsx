@@ -205,13 +205,15 @@ export function TeammatesSection() {
   const submitBuddySetName = (name: string) => {
     const request = buddySetNameRequest;
     if (!request) return;
-    if (request.kind === 'new' && buddySets.sets.length >= BUDDY_SET_LIMIT) {
-      setBuddySetNameRequest(null);
-      return;
-    }
-    const change: BuddySetsChange = (current) => request.kind === 'new'
-      ? createBuddySet(current, request.buddySetId, name)
-      : renameBuddySet(current, request.buddySetId, name);
+    const change: BuddySetsChange = (current) => {
+      // The storage record is authoritative: another window may have replayed
+      // this request's create while the draft stayed open. Reuse that identity
+      // so the latest edited name wins without minting another set.
+      const exists = current.sets.some((set) => set.buddySetId === request.buddySetId);
+      return exists || request.kind === 'rename'
+        ? renameBuddySet(current, request.buddySetId, name)
+        : createBuddySet(current, request.buddySetId, name);
+    };
     // Same naming request resubmitted after a failure replaces its pending
     // intent, so the latest edited name wins without minting another set.
     change.requestId = request.buddySetId;

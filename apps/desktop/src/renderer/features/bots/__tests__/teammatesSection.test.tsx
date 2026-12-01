@@ -1566,6 +1566,45 @@ describe('buddy-set persistence feedback', () => {
     expect(state.sets).toHaveLength(1);
     expect(state.sets[0]?.name).toBe('Revised name');
   });
+
+  /**
+   * 测试价值(本轮新增命名请求重放成功后的重提交用例)
+   * - 生产入口与可观察结果:TeammatesSection 的 BuddySetNameDialog 在首次保存失败后保持同一请求;
+   *   另一窗口重放建集成功后,用户把名称改成 B 再提交,最终存储记录里的唯一伙伴集名称应为 B。
+   * - Bug／规则依据:PR #11701 的 P2 review thread r4755026388;DESIGN.md §4「表单提交失败恢复编辑」契约。
+   * - 现有覆盖缺口:已有用例只覆盖 pending 重提交时的 requestId 替换,未覆盖 pending 已被其它窗口重放清空后的路径。
+   * - 最小失败输入:A 保存失败 → 记录中出现同名 ID 的集 A → 同一弹窗改为 B 再保存。
+   * - tier:unit(jsdom,真实组件 + hook 替身),纯同步、无真实等待。
+   * - 实测耗时:沿用本文件既有定向单测,不另开文件。
+   */
+  it('applies the latest draft name after another window replayed the create', async () => {
+    mocks.updateBuddySets.mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const view = await renderSidebar();
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /bots\.buddySets\.new/ }));
+    const input = await screen.findByRole('textbox', { name: /bots\.buddySets\.nameLabel/ });
+    fireEvent.change(input, { target: { value: 'First name' } });
+    fireEvent.click(screen.getByRole('button', { name: /bots\.buddySets\.createAction/ }));
+    const firstChange = mocks.updateBuddySets.mock.calls[0]![0] as (state: BuddySetsState) => BuddySetsState;
+    const replayed: BuddySetsState = firstChange(emptyBuddySets());
+    expect(replayed.sets[0]?.name).toBe('First name');
+
+    // A storage event in another window committed the pending create and cleared
+    // the hook's pending slot; this window still owns the open draft.
+    mocks.buddySets = replayed;
+    await act(async () => { view.rerender(<TeammatesSection />); });
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect((screen.getByRole('textbox', { name: /bots\.buddySets\.nameLabel/ }) as HTMLInputElement).value).toBe('First name');
+    fireEvent.change(screen.getByRole('textbox', { name: /bots\.buddySets\.nameLabel/ }), { target: { value: 'Revised name' } });
+    fireEvent.click(screen.getByRole('button', { name: /bots\.buddySets\.createAction/ }));
+
+    const secondChange = mocks.updateBuddySets.mock.calls[1]![0] as (state: BuddySetsState) => BuddySetsState;
+    const finalState = secondChange(replayed);
+    expect(finalState.sets).toHaveLength(1);
+    expect(finalState.sets[0]?.name).toBe('Revised name');
+    expect((secondChange as unknown as { requestId?: string }).requestId)
+      .toBe((firstChange as unknown as { requestId?: string }).requestId);
+  });
 });
 
 it('opens local, remote and icon-strip teammates in a new window on primary-mod click, middle click, and context menu', async () => {

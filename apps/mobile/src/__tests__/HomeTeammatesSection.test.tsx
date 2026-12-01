@@ -463,6 +463,43 @@ it('defers a buddy set fold into the home disclosure window', async () => {
 });
 
 /**
+ * 测试价值(本轮新增显示全部时收起伙伴集的退出宿主用例)
+ * - 生产入口与可观察结果:HomeTeammatesSection 在 showAll 且存在尾部行时给 BuddySetGroups 传
+ *   exitTailFrom=3;集内头部伙伴仍须位于带 exit 的成员块内,尾部行也须有自己的 exit 宿主,
+ *   点「显示更少」后集内成员块仍保留 exit 宿主。
+ * - Bug／规则依据:PR #11701 的 P2 review thread r4755026397;DESIGN.md §14.4 移动端列表 225ms 收起节奏。
+ * - 现有覆盖缺口:已有用例只验无伙伴集时的平铺尾部 exit,未覆盖 showAll 叠加伙伴集收起。
+ * - 最小失败输入:4 个伙伴、集只收第 1 个伙伴、showAll=true,随后收起集或显示更少。
+ * - tier:unit(jsdom,真实首页段落 + 内存 hook 替身),纯同步、无真实等待。
+ * - 实测耗时:沿用本文件既有定向单测,不另开文件。
+ */
+it('keeps a buddy-set member block exit-capable while show-all tail rows are active', async () => {
+  const original = roster.items;
+  roster.items = Array.from({ length: 4 }, (_, index) => ({ ...item,
+    key: `host:${index}`, item: { ...item.item, display: { title: `Teammate ${index}` } } }));
+  try {
+    h.buddySets = { version: 1, sets: [{ buddySetId: 'set-1', name: 'Trio', buddyIds: ['bot:host:0'] }] };
+    await render(0);
+    await act(async () => byId('home.teammatesShowAll')!.click());
+    const body = byId('buddySet.set-1.body');
+    expect(body).not.toBeNull();
+    expect(body!.getAttribute('data-disclosure-exit')).toBe('true');
+    expect(body!.textContent).toContain('Teammate 0');
+    const tail = byId('home.teammatesTail');
+    expect(tail).not.toBeNull();
+    expect(tail!.getAttribute('data-disclosure-exit')).toBe('true');
+    expect(tail!.textContent).toContain('Teammate 3');
+
+    await act(async () => byId('home.teammatesShowAll')!.click());
+    expect(byId('home.teammatesTail')).toBeNull();
+    const afterShowLess = byId('buddySet.set-1.body');
+    expect(afterShowLess).not.toBeNull();
+    expect(afterShowLess!.getAttribute('data-disclosure-exit')).toBe('true');
+    expect(afterShowLess!.textContent).toContain('Teammate 0');
+  } finally { roster.items = original; }
+});
+
+/**
  * 测试价值(本轮新增段头失败反馈用例)
  * - 生产入口与可观察结果:HomeTeammatesSection 在仅显示段头时仍给出伙伴集读/写失败的
  *   可点击重试点,且不渲染被折叠门隐藏的列表内重试行。

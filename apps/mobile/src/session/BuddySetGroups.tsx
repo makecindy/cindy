@@ -94,12 +94,14 @@ export function BuddySetGroups({ entries, buddySets, onChange, onEditSet, render
           <Text numberOfLines={1} style={styles.title}>{set.name}</Text>
           <Text style={styles.count}>{set.buddyIds.length}</Text>
         </Pressable>
-        {collapsed ? null : <DisclosureItem exit={exitTailFrom === undefined}>
+        {/* Collapse owns the whole member block's exit; the show-less tail owns
+            only its own removed rows. They must not share one predicate. */}
+        {collapsed ? null : <DisclosureItem exit testID={`buddySet.${set.buddySetId}.body`}>
           <View style={styles.rows}>{renderRows(rows)}</View>
         </DisclosureItem>}
       </View>;
     })}
-    {renderRows(partition.flat)}
+    {renderRows(partition.flat, tailTestID)}
   </>;
 }
 
