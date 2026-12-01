@@ -3,7 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { DeviceLinkClient, PROTOCOL_VERSION, DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
+import { DeviceLinkClient, PROVIDER_METADATA_TRUST_MS, PROTOCOL_VERSION, DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
   type Envelope, type WsLike, type ProviderPickerModel } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers/registry';
 import { useDeviceProviders, type UseDeviceProvidersResult } from '@/device-link/useDeviceProviders';
@@ -530,6 +530,24 @@ describe('model catalog failure recovery', () => {
   // Regression (2026-12-01): transient offline and push refreshes must keep cached models
   // visible across mounted hooks and newly opened pickers until fresh sync settles, while
   // explicit eviction / revocation still clears immediately.
+  // PR #14296 unit regression: old peers without providerContinuity could leave stale rows
+  // in the picker indefinitely. Feed a successful legacy response through the real hook and go offline.
+  it('expires the mounted legacy provider catalog while offline', async () => {
+    const read = state.makers.get('a')!.listProviders;
+    read.mockResolvedValueOnce(catalog('legacy'));
+    await render();
+    expect(values.a.providers.map(provider => provider.id)).toEqual(['legacy']);
+
+    state.context.status = 'offline';
+    await act(async () => markDeviceProvidersStale('a'));
+    await render();
+    await advance(PROVIDER_METADATA_TRUST_MS - 1);
+    expect(values.a.providers.map(provider => provider.id)).toEqual(['legacy']);
+    await advance(1);
+    expect(values.a.providers).toEqual([]);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
   it('retains bounded display providers across transient offline stale mark and refresh remounts', async () => {
     const read = state.makers.get('a')!.listProviders;
     read.mockResolvedValue(catalog('cached'));

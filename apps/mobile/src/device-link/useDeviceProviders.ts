@@ -8,7 +8,7 @@
  * React 接线。优雅回退:被控端为旧版(allowlist 无 `maker:provider:list`)→ listProviders
  * reject → 暴露 unsupported,调用方才回退到基于 capabilities 的扁平模型列表。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 
 import type { ProviderPickerModel } from '@cindy/device-link';
@@ -86,6 +86,8 @@ export function useDeviceProviders(
   // 拉取,不再永久停在 ready=false 的空目录。
   const { connectionEpoch, status, recoveringDeviceIds } = useDeviceLink(deviceId);
   const recovering = !!deviceId && recoveringDeviceIds.has(deviceId);
+  const canRereadOnEviction = useRef(true);
+  canRereadOnEviction.current = status === 'online' && !recovering;
   const [payload, setPayload] = useState<DeviceProvidersPayload>(
     deviceId ? getCachedDeviceProviders(deviceId, { allowRetainedDisplay: true }) ?? EMPTY_PAYLOAD : EMPTY_PAYLOAD,
   );
@@ -188,8 +190,9 @@ export function useDeviceProviders(
       }
       setStaleDeviceId(null);
       setPayload(EMPTY_PAYLOAD);
-      setLoading(true);
       setError(null);
+      setLoading(canRereadOnEviction.current);
+      if (!canRereadOnEviction.current) return;
       const refreshGen = getDeviceProvidersGen(deviceId);
       const isCurrentRefresh = () => !cancelled && getDeviceProvidersGen(deviceId) === refreshGen;
       void fetchDeviceProviders(deviceId, () => maker.listProviders())

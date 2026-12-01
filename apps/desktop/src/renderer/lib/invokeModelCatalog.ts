@@ -1,4 +1,10 @@
+import { isRemoteDeviceMarkedDisconnected } from '@/features/device-link/remoteProjectsStore';
 import { CONTROLLED_MODEL_CATALOG_CHANNEL, parseModelCatalogKey } from '../../shared/controlledModelCatalog';
+
+/** Routed reads use the task host as their first hop. An unknown peer can still be probed. */
+export function isModelCatalogTargetDisconnected(key: string): boolean {
+  return isRemoteDeviceMarkedDisconnected(parseModelCatalogKey(key)?.taskDeviceId ?? key);
+}
 
 export function invokeModelCatalog(
   link: { invoke(deviceId: string, channel: string, args: unknown[]): Promise<unknown> },

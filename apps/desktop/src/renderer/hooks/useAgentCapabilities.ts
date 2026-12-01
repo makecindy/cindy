@@ -11,7 +11,7 @@
  *   capabilities?.availableModels.map(...);
  */
 import { useEffect, useState } from 'react';
-import { invokeModelCatalog } from '@/lib/invokeModelCatalog';
+import { invokeModelCatalog, isModelCatalogTargetDisconnected } from '@/lib/invokeModelCatalog';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 
 import { MetadataSnapshotExpiry } from '@cindy/device-link';
@@ -375,7 +375,7 @@ const cache = new Map<CacheKey, AgentCapabilities>();
 // in-flight refreshes so newly mounted pickers/tasks keep cached models while re-syncing.
 const displayCache = new Map<CacheKey, AgentCapabilities>();
 /** Remote snapshots inherit the host's bounded directory budget. */
-const expiry = new MetadataSnapshotExpiry();
+const expiry = new MetadataSnapshotExpiry({ boundUnstampedRetention: true });
 const inflight = new Map<CacheKey, Promise<AgentCapabilities | null>>();
 /** 本地能力刷新代际；使刷新前的在途 IPC 结果无法回写旧快照。 */
 let localGen = 0;
@@ -471,6 +471,9 @@ async function fetchCapabilities(
   const key = cacheKey(agentKind, deviceId);
   const cached = expiry.valid(key) ? cache.get(key) : undefined;
   if (cached) return cached;
+  if (deviceId && isModelCatalogTargetDisconnected(deviceId)) {
+    throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] Remote device is offline');
+  }
   const ip = inflight.get(key);
   if (ip) return ip;
 
@@ -510,6 +513,7 @@ async function fetchCapabilities(
           const last = expiryRereadAt.get(key);
           // No mounted consumer, a read already under way, or a re-read moments ago: retire as before.
           if ((remoteListeners.get(key)?.size ?? 0) === 0 || inflight.has(key)
+            || isModelCatalogTargetDisconnected(deviceId)
             || (last !== undefined && now - last < EXPIRY_REREAD_MIN_INTERVAL_MS)) {
             retireDeviceCapabilityKey(deviceId, agentKind, true);
             return;
@@ -824,8 +828,9 @@ export function evictDeviceCapabilities(
     if (!options?.retainDisplaySnapshot) {
       displayCache.delete(k);
       expiry.forget(k);
-    } else if (options?.keepIdle === true && displayCache.has(k) && expiry.valid(k)) {
-      retainedKinds.add(agentKind);
+    } else {
+      expiry.retain(k);
+      if (options.keepIdle && displayCache.has(k) && expiry.valid(k)) retainedKinds.add(agentKind);
     }
   }
   // 代际自增:作废该设备所有在途 fetch 的回写(防其 .then 把陈旧能力复活回 cache)。

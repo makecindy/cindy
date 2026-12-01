@@ -89,6 +89,7 @@ vi.mock('@/hooks/useRemoteClaudeSubscriptionUsage', () => ({
 }));
 vi.mock('@/lib/scrollbarAutoHide', () => ({ flashScrollbar: vi.fn() }));
 
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { ModelSelector, type RemoteAgentRelocation } from '@/components/new-chat/ModelSelector';
 import { evictDeviceCapabilities } from '@/hooks/useAgentCapabilities';
 import { evictDeviceProviders } from '@/hooks/useDeviceProviders';
@@ -193,6 +194,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  remoteProjectsStore.removeDevice('cloud-device');
   for (const deviceId of ['cloud-device', 'task-device']) {
     evictDeviceCapabilities(deviceId);
     evictDeviceProviders(deviceId);
@@ -264,6 +266,36 @@ describe('Agent 所在电脑离线时的真实模型面板(协同任务与普通
     expect((await screen.findByRole('status')).textContent).toContain(expectedText);
   });
 
+  // Regression for PR #14296: the offline cases don't cover a reachable legacy host.
+  // Unit: exercise the actual picker when only provider:list is unsupported and capabilities succeed.
+  it('旧被控端只提供能力目录时仍可选用远程模型', async () => {
+    fixtures.cloudOnline = true;
+    const invoke = fixtures.invoke.getMockImplementation()!;
+    fixtures.invoke.mockImplementation(async (deviceId: string, channel: string) => {
+      if (deviceId === 'cloud-device' && channel === 'maker:provider:list') {
+        throw new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] provider:list is unsupported');
+      }
+      return invoke(deviceId, channel);
+    });
+    const onModelChange = vi.fn();
+    render(
+      <ModelSelector purpose="chat" remoteAgent={undefined}
+        modelId=""
+        effort="medium"
+        vendorKey="cc"
+        deviceId="cloud-device"
+        onModelChange={onModelChange}
+        onEffortChange={vi.fn()}
+      />,
+    );
+
+    await openPicker();
+    const option = await within(screen.getByRole('listbox')).findByRole('option', { name: /Cloud model/ });
+    expect(option.getAttribute('aria-disabled')).toBeNull();
+    fireEvent.click(option);
+    expect(onModelChange).toHaveBeenCalledExactlyOnceWith('cloud-model');
+  });
+
   /**
    * 测试价值
    * - 生产入口与可观察结果：真实 ModelSelector + useDeviceProviders + useAgentCapabilities + refreshRemoteCatalogSnapshot；
@@ -295,6 +327,9 @@ describe('Agent 所在电脑离线时的真实模型面板(协同任务与普通
     // 1. 瞬时断链（keepIdle 标旧）且对端暂时不可达、收藏同步报不可达：模型仍留在列表且可点选，不退回空白加载态。
     fixtures.cloudOnline = false;
     fixtures.favoritesErrorCode = 'DEVICE_LINK_TIMEOUT';
+    remoteProjectsStore.setDeviceSessions('cloud-device', 'Cloud computer', []);
+    remoteProjectsStore.markDeviceDisconnected('cloud-device');
+    fixtures.invoke.mockClear();
     act(() => {
       evictDeviceCapabilities('cloud-device', { retainDisplaySnapshot: true, keepIdle: true });
       evictDeviceProviders('cloud-device', { retainDisplaySnapshot: true, keepIdle: true });
@@ -322,10 +357,14 @@ describe('Agent 所在电脑离线时的真实模型面板(协同任务与普通
     expect(screen.queryByText('正在读取远程设备上的模型…')).toBeNull();
     const anchor = cachedRow.closest('[data-unified-anchor]') as HTMLElement;
     expect(anchor.getAttribute('aria-disabled')).not.toBe('true');
+    expect(fixtures.invoke.mock.calls.filter(([, channel]) =>
+      channel === 'maker:provider:list' || channel === 'maker:get-capabilities',
+    )).toEqual([]);
 
     // 2. 对端恢复并推送目录变化，在刷新挂起期间旧模型依然保留；刷新落定后静默换入新模型。
     fixtures.cloudOnline = true;
     fixtures.favoritesErrorCode = null;
+    remoteProjectsStore.setDeviceSessions('cloud-device', 'Cloud computer', []);
     let releaseRefresh!: () => void;
     const gate = new Promise<void>((resolve) => { releaseRefresh = resolve; });
     const prevImpl = fixtures.invoke.getMockImplementation()!;

@@ -12,7 +12,7 @@
  * 调用方(ModelSelector)回退到基于 capabilities 的扁平列表(`selectVisibleModels`)。
  */
 import { useEffect, useState } from 'react';
-import { invokeModelCatalog } from '@/lib/invokeModelCatalog';
+import { invokeModelCatalog, isModelCatalogTargetDisconnected } from '@/lib/invokeModelCatalog';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 
 import { CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2, MetadataSnapshotExpiry, readProviderMetadataContinuity, isProviderAccessDeniedError,
@@ -55,7 +55,7 @@ const cache = new Map<string, DeviceProvidersPayload>();
 // refreshes so newly mounted pickers/tasks never flash empty while re-syncing. Always
 // bounded by `expiry` and purged immediately on hard eviction, revocation or owner switch.
 const displayCache = new Map<string, DeviceProvidersPayload>();
-const expiry = new MetadataSnapshotExpiry();
+const expiry = new MetadataSnapshotExpiry({ boundUnstampedRetention: true });
 // Retained across a policy refresh failure; discarded on disconnect/owner
 // eviction. Otherwise a failed refresh loses the identity needed to retry it.
 const subscriptionFetchedAt = new Map<string, number>();
@@ -225,6 +225,9 @@ export function subscribeDeviceProviders(
 async function fetchDeviceProviders(deviceId: string): Promise<DeviceProvidersPayload> {
   const cached = getCachedDeviceProviders(deviceId);
   if (cached) return cached;
+  if (isModelCatalogTargetDisconnected(deviceId)) {
+    throw new Error('[DEVICE_LINK_DEVICE_OFFLINE] Remote device is offline');
+  }
   const ip = inflight.get(deviceId);
   if (ip) return ip;
 
@@ -263,6 +266,7 @@ async function fetchDeviceProviders(deviceId: string): Promise<DeviceProvidersPa
             const now = performance.now();
             const last = expiryRereadAt.get(deviceId);
             if ((listeners.get(deviceId)?.size ?? 0) > 0
+              && !isModelCatalogTargetDisconnected(deviceId)
               && (last === undefined || now - last >= EXPIRY_REREAD_MIN_INTERVAL_MS)) {
               if (expiryRereadAt.size >= 256) expiryRereadAt.clear();
               expiryRereadAt.set(deviceId, now);
@@ -587,6 +591,7 @@ export function evictDeviceProviders(
       }
     }
   }
+  if (options?.retainDisplaySnapshot) expiry.retain(deviceId);
   const hasDisplay = options?.keepIdle === true
     && options?.retainDisplaySnapshot === true
     && displayCache.has(deviceId)

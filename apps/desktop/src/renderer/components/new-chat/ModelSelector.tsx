@@ -2660,13 +2660,8 @@ function ModelSelectorContentView({
       return isCodexGatewayWireModel(id) && !hasSavedKey;
     }
     if (remoteModelListStatus !== 'ready') return true;
-    if (
-      remoteProviders.error &&
-      !remoteProviders.unsupported &&
-      !isTemporaryFailureWithSnapshot(remoteProviders.error, remoteProviders.providers.length > 0)
-    ) {
-      return true;
-    }
+    // Legacy hosts provide selectable models through capabilities without a provider catalog.
+    if (remoteProviders.unsupported) return false;
     const rowAgentKind = rowAgent ?? resolveVisibleModelAgentKind({
       modelId: id,
       agentKind,

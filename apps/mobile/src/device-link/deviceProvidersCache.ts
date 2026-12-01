@@ -161,7 +161,7 @@ const cache = new Map<string, DeviceProvidersPayload>();
 // Bounded display-only snapshot retained across transient offline marks and
 // in-flight catalog refreshes so pickers keep cached models while re-syncing.
 const displayCache = new Map<string, DeviceProvidersPayload>();
-const expiry = new MetadataSnapshotExpiry();
+const expiry = new MetadataSnapshotExpiry({ boundUnstampedRetention: true });
 const inflight = new Map<string, Promise<DeviceProvidersPayload>>();
 const readGeneration = new WeakMap<Promise<DeviceProvidersPayload>, number>();
 const deviceGen = new Map<string, number>();
@@ -314,6 +314,7 @@ function joinProviderRead(
 /** Catalog push refresh owns the replacement read; mounted hooks only retire
  * readiness while keeping the bounded display snapshot and host deadline. */
 export function invalidateDeviceProvidersForRefresh(deviceId: string): void {
+  expiry.retain(deviceId);
   cache.delete(deviceId);
   deviceGen.set(deviceId, getDeviceProvidersGen(deviceId) + 1);
   notifyDeviceProvidersGen(deviceId, 'fresh-invalidate');
@@ -402,6 +403,7 @@ export async function fetchDeviceProvidersFresh(
 /** Transient offline stale mark: retire fresh cache & in-flight reads while keeping
  * the bounded display snapshot so cached models stay visible until reconnect re-syncs. */
 export function markDeviceProvidersStale(deviceId: string): void {
+  expiry.retain(deviceId);
   cache.delete(deviceId);
   inflight.delete(deviceId);
   freshInflight.delete(deviceId);
