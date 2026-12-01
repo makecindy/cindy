@@ -82,7 +82,10 @@
         "cindy-scarlet-stroll": "Scarlet Stroll",
         "cindy-neon": "Neon Silhouette",
         "cindy-prism": "Prism Shards"
-      }
+      },
+      "followApp": "Follow app",
+      "followAppHint": "Applies to the whole app while viewing this buddy. Currently following app wallpaper: {{name}}.",
+      "companionHint": "Applies to the whole app while viewing this buddy. Choose Follow app to restore the app wallpaper."
     },
     "userBubble": {
       "title": "My message bubble color",

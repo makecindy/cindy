@@ -16,7 +16,7 @@ import type { ChatUploadAttachment } from './chatServerMediaCore.js';
 import type { ChatContentBlock } from './chatServerMigration.js';
 import { mergeChatReplyAttachments } from './chatServerReplyAttachments.js';
 
-type SettlementPorts = Pick<ChatExecutionCorePorts, 'changed' | 'companion' | 'current' | 'disableTeammateMentions'
+type SettlementPorts = Pick<ChatExecutionCorePorts, 'abortClaimedInput' | 'changed' | 'companion' | 'current' | 'disableTeammateMentions'
   | 'localBot' | 'media' | 'onStepSettled' | 'prepareReplyFiles' | 'prepareReplyImages' | 'quoteSnapshot' | 'request'
   | 'runtime' | 'selfDeviceId' | 'singleSpeaker' | 'snapshot' | 'statFile' | 'storedReply' | 'translate' | 'workspaces'>;
 
@@ -52,7 +52,10 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
    */
   function stopRunSession(run: Running, explicit = false): Promise<void> {
     if (!run.sessionId || (run.inTask && !explicit)) return Promise.resolve();
-    return (run.inTask ? deps.abortLane(run.sessionId, run.clientId) : deps.abortLane(run.sessionId)).catch(() => undefined);
+    const stop = ports.abortClaimedInput
+      ? ports.abortClaimedInput(run.sessionId, run.clientId)
+      : run.inTask ? deps.abortLane(run.sessionId, run.clientId) : deps.abortLane(run.sessionId);
+    return stop.catch(() => undefined);
   }
   /** Keep Desktop stop and receipt delivery ordered by the pending settlement. */
   async function cancelExecution(run: Running): Promise<void> {

@@ -8545,6 +8545,122 @@
         "switch-session-9": {
           "label": "Ir a la sesión 9",
           "description": "Ir a la novena sesión visible en la barra lateral"
+        },
+        "command-palette": {
+          "label": "Paleta de comandos",
+          "description": "Salta rápidamente a tareas o ejecuta comandos; escribe > para ver solo comandos"
+        },
+        "command-palette-commands": {
+          "label": "Ejecutar comando",
+          "description": "Abre la paleta de comandos directamente en modo comandos"
+        },
+        "search-tasks": {
+          "label": "Buscar tareas",
+          "description": "Enfoca el cuadro de búsqueda en la barra lateral"
+        },
+        "toggle-inbox": {
+          "label": "Cambiar bandeja de entrada",
+          "description": "Alterna la barra lateral entre la bandeja de entrada y la lista completa"
+        },
+        "session-prev": {
+          "label": "Tarea anterior en la lista",
+          "description": "Selecciona la tarea superior en la barra lateral"
+        },
+        "session-next": {
+          "label": "Siguiente tarea en la lista",
+          "description": "Selecciona la tarea inferior en la barra lateral"
+        },
+        "session-next-attention": {
+          "label": "Siguiente tarea pendiente",
+          "description": "Salta a la siguiente tarea sin leer o en espera de tu respuesta"
+        },
+        "shortcut-cheatsheet": {
+          "label": "Guía rápida de atajos",
+          "description": "Muestra un resumen de todos los atajos activos"
+        },
+        "archive-or-complete-task": {
+          "label": "Archivar o completar tarea",
+          "description": "Completa la tarea actual en la bandeja de entrada o la archiva en la lista normal"
+        },
+        "snooze-task": {
+          "label": "Posponer tarea",
+          "description": "Programa un recordatorio para ocultar temporalmente la tarea de la bandeja de entrada"
+        },
+        "edit-task-tags": {
+          "label": "Editar etiquetas de tarea",
+          "description": "Abre el editor de etiquetas para la tarea actual"
+        },
+        "delete-task": {
+          "label": "Eliminar tarea",
+          "description": "Elimina la tarea actual tras confirmar"
+        },
+        "toggle-task-pin": {
+          "label": "Fijar o desfijar tarea",
+          "description": "Alterna si la tarea actual permanece fijada en la barra lateral"
+        },
+        "rename-task": {
+          "label": "Renombrar tarea",
+          "description": "Edita el título de la tarea actual en línea"
+        },
+        "toggle-task-mute": {
+          "label": "Silenciar o activar notificaciones",
+          "description": "Alterna las alertas de notificación para la tarea actual"
+        },
+        "fork-task": {
+          "label": "Continuar en nueva tarea",
+          "description": "Crea una nueva tarea bifurcando la actual"
+        },
+        "copy-conversation-markdown": {
+          "label": "Copiar conversación en Markdown",
+          "description": "Copia el historial de la tarea actual en formato Markdown"
+        },
+        "open-task-new-window": {
+          "label": "Abrir tarea en nueva ventana",
+          "description": "Abre la tarea actual en una ventana independiente"
+        },
+        "focus-composer": {
+          "label": "Enfocar cuadro de mensaje",
+          "description": "Devuelve el foco del teclado al cuadro de entrada"
+        },
+        "open-model-picker": {
+          "label": "Cambiar modelo",
+          "description": "Abre o cierra el selector de modelos del editor"
+        },
+        "toggle-plan-mode": {
+          "label": "Alternar modo Plan",
+          "description": "Activa o desactiva el modo Plan en el editor actual"
+        },
+        "toggle-fast-mode": {
+          "label": "Alternar modo Rápido",
+          "description": "Activa o desactiva el modo Rápido en el editor actual"
+        },
+        "increase-reasoning-effort": {
+          "label": "Aumentar esfuerzo de razonamiento",
+          "description": "Sube el nivel de razonamiento en el editor actual"
+        },
+        "decrease-reasoning-effort": {
+          "label": "Reducir esfuerzo de razonamiento",
+          "description": "Baja el nivel de razonamiento en el editor actual"
+        },
+        "toggle-right-sidebar": {
+          "label": "Alternar panel derecho",
+          "description": "Muestra u oculta la barra lateral derecha de herramientas"
+        },
+        "toggle-review-tab": {
+          "label": "Alternar panel de revisión",
+          "description": "Abre o cierra la pestaña de cambios de Git en el panel derecho"
+        },
+        "open-file-browser": {
+          "label": "Alternar explorador de archivos",
+          "description": "Cambia entre la conversación actual y el explorador de archivos del espacio de trabajo"
+        },
+        "switch-split-pane": {
+          "label": "Cambiar panel dividido",
+          "description": "Mueve el foco al siguiente panel en vista dividida"
+        },
+        "open-browser-tab": {
+          "label": "Abrir pestaña de navegador",
+          "description": "Abre una nueva pestaña en el navegador integrado del panel derecho"
         }
       },
       "none": "No establecido",
@@ -8799,6 +8915,62 @@
             "error": "Cindy no puede leer el control en este momento y lo está reintentando.",
             "unavailable": "Esta computadora aún no puede leer un control."
           }
+        }
+      },
+      "subtitle": "Haz clic en cualquier combinación para grabar un nuevo atajo.",
+      "subtitleWithCheatSheet": "Haz clic en cualquier atajo para cambiarlo. Pulsa {{shortcut}} en cualquier momento para ver la guía rápida.",
+      "searchPlaceholder": "Buscar atajos por nombre, descripción o tecla…",
+      "clickToSet": "Clic para asignar",
+      "clickToEdit": "Clic para cambiar atajo",
+      "emptyFilter": "Ningún atajo coincide con la búsqueda o el filtro actual.",
+      "badges": {
+        "global": "Global",
+        "systemConvention": "Estándar del sistema"
+      },
+      "filter": {
+        "all": "Todos",
+        "customized": "Personalizados",
+        "customizedWithCount": "Personalizados ({{count}})",
+        "unset": "Sin asignar",
+        "aria": "Filtrar atajos"
+      },
+      "groups": {
+        "navigation": "Navegación y paleta de comandos",
+        "task": "Acciones de tarea",
+        "composer": "Editor y modelo",
+        "workspace": "Espacio de trabajo y paneles",
+        "document": "Documentos y edición",
+        "browser": "Navegador integrado"
+      },
+      "conflictBar": {
+        "message": "«{{combo}}» ya está asignado a «{{name}}».",
+        "shortMessage": "Usado por {{name}}",
+        "replace": "Reemplazar asignación",
+        "rerecord": "Grabar de nuevo"
+      },
+      "yielded": {
+        "shortcut": "El atajo predeterminado cedió ante tu asignación «{{name}}». Haz clic para asignar otra tecla.",
+        "voice": "El atajo predeterminado cedió ante tu atajo de entrada de voz. Haz clic para asignar otra tecla."
+      },
+      "quickSwitchRange": {
+        "label": "Cambio rápido a tareas visibles 1–9",
+        "description": "Mantén Mod para ver los números en la barra lateral; despliega para personalizar cada posición",
+        "slot": "Tarea {{index}}"
+      },
+      "compatibility": {
+        "title": "Terminal y entradas relacionadas",
+        "goToSettings": "Abrir ajustes",
+        "terminalPreferCtrl": {
+          "label": "Priorizar atajos Ctrl en el terminal integrado",
+          "description": "Conserva teclas de Shell, Vim y Tmux (Ctrl+B, C, E, K, N, F, R) dentro del terminal y reserva Ctrl+` para salir."
+        },
+        "voiceInput": {
+          "label": "Atajo de entrada de voz",
+          "description": "Configura los atajos de dictado por voz en los ajustes de Entrada de voz"
+        },
+        "messageSend": {
+          "label": "Atajo para enviar mensajes",
+          "description": "Elige entre Enter y Mod+Enter para enviar mensajes en Ajustes generales"
         }
       }
     },
@@ -9098,6 +9270,60 @@
         "cancel": "Cancelar"
       },
       "installConsent": {
+        "purposeTitle": "Qué puede hacer este complemento",
+        "risksTitle": "Permisos de alto riesgo y sus efectos",
+        "retainedRisks": "Permisos de alto riesgo que se mantienen tras la actualización",
+        "noPurpose": "El autor no ha explicado para qué sirve este complemento.",
+        "changedSummary": "Añadido o modificado",
+        "removedSummary": "Eliminado",
+        "summaryMore": "{{items}} y {{remaining}} más",
+        "changedRisks": "Riesgos nuevos o modificados en esta actualización",
+        "riskScopeExpanded": "Este riesgo ya existía. La actualización cambia qué permisos pueden activarlo.",
+        "runInBackground": "Iniciarse en segundo plano al activar el complemento",
+        "runTaskCommands": "Ejecutar comandos en tareas",
+        "runRemoteCommands": "Ejecutar comandos en dispositivos conectados",
+        "riskOutcomes": {
+          "localProgram": "Modificar o eliminar archivos a los que tienes acceso",
+          "taskControl": "Eliminar tareas o ampliar sus permisos",
+          "safetySettings": "Desactivar las copias para recuperar archivos"
+        },
+        "riskConsequences": {
+          "localProgram": "Los programas pueden usar tu cuenta del sistema para conectarse a internet o iniciar otros programas.",
+          "residentProgram": "El programa en segundo plano se inicia automáticamente al activar el complemento, aunque no abras su ventana.",
+          "residentProgramAdded": "El complemento ya podía ejecutar programas en este dispositivo. Ahora su programa en segundo plano se inicia automáticamente al activarlo, aunque no abras su ventana.",
+          "residentProgramRetained": "El programa en segundo plano que ya existía sigue iniciándose automáticamente al activarlo, aunque no abras su ventana.",
+          "taskEngine": "Si eliges el motor de tareas que ofrece el complemento, puede ejecutar comandos por su cuenta y sobrescribir archivos del proyecto.",
+          "remoteCommands": "El complemento puede ejecutar comandos mediante las conexiones SSH que ya has configurado. Estos comandos pueden cambiar o eliminar archivos del equipo remoto, o iniciar y detener servicios.",
+          "computerControl": "El complemento puede hacer clic y escribir en tu nombre. Puede cambiar ajustes de aplicaciones, enviar formularios o eliminar contenido desde las aplicaciones que controla.",
+          "browserNativeProgram": "La extensión del navegador puede iniciar un programa incluido en el complemento.",
+          "browserExtensionConnection": "Para usar esta extensión, conéctala y selecciona primero «Mi navegador».",
+          "browserControl": "Una vez que Cindy usa tu navegador, puede publicar contenido, cambiar ajustes de sitios web o eliminar datos con las cuentas en las que has iniciado sesión.",
+          "userFiles": "Después de que selecciones una carpeta, el complemento puede sobrescribir o eliminar sus archivos y subcarpetas sin pedirte confirmación cada vez.",
+          "taskControl": "Con permisos más amplios, una tarea podría realizar acciones que antes requerían tu aprobación.",
+          "automationControl": "El complemento puede cambiar o iniciar automatizaciones que se ejecutan en tu ausencia. Según los permisos de sus tareas, pueden modificar archivos, usar servicios conectados y consumir tu cuota del modelo.",
+          "safetySettings": "Si una tarea sobrescribe un archivo, es posible que Cindy no tenga una copia para recuperarlo.",
+          "unrestrictedTasks": "El complemento puede crear por su cuenta tareas con acceso completo. Estas tareas pueden ejecutar comandos, modificar archivos o eliminarlos sin pedirte confirmación para cada acción.",
+          "nativeCredentials": "El programa también puede leer las credenciales guardadas ({{names}}) y conservarlas o enviarlas a otro destino."
+        },
+        "permissionGroups": {
+          "deviceAndFiles": "Dispositivo y archivos",
+          "accountsAndNetwork": "Cuentas y red",
+          "tasksAndModels": "Tareas e IA",
+          "codeAndBackground": "Código y actividad en segundo plano",
+          "interfaceAndNotifications": "Interfaz y notificaciones"
+        },
+        "allEngines": "Todos los motores compatibles",
+        "promptFragmentScope": "{{id}} · Orden {{order}} · {{engines}}",
+        "valueSeparator": ", ",
+        "routineEventsLabel": "Proporcionar desencadenantes de automatización",
+        "routineEventsConsentDetail": "Una automatización puede usar eventos de este complemento si seleccionas uno como desencadenante.",
+        "connectedAccount": "Conectar o usar una cuenta de {{name}} ({{host}})",
+        "taskFilesAccess": "Gestionar archivos del complemento y acceder a la carpeta de la tarea durante una llamada",
+        "taskFilesAccessDetail": "El complemento puede leer, enumerar, escribir y borrar sus propios archivos. Durante una llamada de la IA también puede leer, enumerar y supervisar la carpeta de la tarea. Para escribir o borrar en esa carpeta necesita permiso de la tarea. La supervisión termina al finalizar la llamada.",
+        "runPluginCode": "Ejecutar el código del complemento",
+        "toolWithoutConfirmation": "Permitir que la IA use algunas herramientas del complemento sin confirmación",
+        "browserRunsLocalProgram": "Iniciar un programa local desde el navegador",
+        "runLocalProgram": "Ejecutar un programa en este dispositivo",
         "installTitle": "¿Instalar el complemento “{{name}}”?",
         "updateTitle": "¿Actualizar el complemento “{{name}}”?",
         "installMeta": "Versión {{version}} · {{source}}",
@@ -9371,6 +9597,7 @@
         "uiHost": "Proporcionar interfaces y acciones del anfitrión en Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "viewScope": "Mostrar una página del complemento ({{scope}})",
           "view": "Mostrar una página {{scope}} con «{{name}}»",
           "resource": "Usar el recurso de {{kind}} «{{name}}»",
           "contribution": "Mostrar un elemento de tipo {{kind}} en {{position}}",
@@ -13067,6 +13294,8 @@
         "inviteLink": "Enlace de invitación",
         "pasteLink": "Pega el enlace de invitación…",
         "invitedBy": "Invitado por {{name}}",
+        "publicGroup": "Grupo público: cualquiera con este enlace puede unirse",
+        "publicAddressHint": "Este es el enlace público del grupo. Todos los miembros comparten el mismo.",
         "copyLink": "Copiar enlace de invitación",
         "copied": "Enlace de invitación copiado",
         "createLink": "Crear enlace de invitación",
@@ -14004,6 +14233,13 @@
       "toggle": "Activar “{{name}}”",
       "manage": "Gestionar en Automatizaciones",
       "create": "Crear en Automatizaciones"
+    },
+    "wallpaper": {
+      "title": "Fondo de pantalla",
+      "description": "Se aplica a toda la aplicación mientras ves a este amigo. Sigue el fondo de pantalla de la aplicación salvo que lo personalices.",
+      "aria": "Selección del fondo de pantalla del amigo",
+      "followApp": "Seguir la app",
+      "followAppHint": "Siguiendo actualmente el fondo de pantalla de la aplicación: {{name}}"
     }
   },
   "common": {
@@ -14091,10 +14327,10 @@
           "stopDoneDropped_one": "⏹ Detuve la ejecución actual y descarté también el mensaje en cola. La sesión sigue ahí: envía una nueva instrucción cuando quieras continuar.",
           "stopDoneDropped_other": "⏹ Detuve la ejecución actual y descarté también los {{count}} mensajes en cola. La sesión sigue ahí: envía una nueva instrucción cuando quieras continuar.",
           "stopDoneDropped_many": "⏹ Detuve la ejecución actual y descarté también los {{count}} mensajes en cola. La sesión sigue ahí: envía una nueva instrucción cuando quieras continuar.",
-          "stopDone": "⏹ Detuve la ejecución actual. La sesión sigue ahí: envía una nueva instrucción cuando quieras continuar.",
+          "stopDone": "⏹ Se detuvo la ejecución actual. La sesión sigue ahí: envía una nueva instrucción cuando quieras continuar.",
           "stopIdle": "🤷 Ahora no hay nada en marcha, así que `!stop` no tenía nada que detener. Avísame cuando haya algo que parar.",
           "scheduledTaskHeader": "🤖 Automatización",
-          "scheduledTaskHeaderNamed": "🤖 Automatización «{{name}}»",
+          "scheduledTaskHeaderNamed": "🤖 Automatización “{{name}}”",
           "unsupportedOnly": "🙏 No puedo procesar este mensaje:\n{{items}}\n\nLo que sí puedo procesar: texto, imágenes (jpg/png/gif/webp), PDF y archivos de texto como código o configuración.",
           "unsupportedNotice": "ℹ️ No puedo procesar lo siguiente, así que lo dejé de lado:\n{{items}}\n\nRecibí el resto y ya estoy en ello.",
           "authMissing": {
@@ -14104,7 +14340,7 @@
             "providerDisconnected": "⚠️ Esta conversación de Discord usa el proveedor «{{provider}}» ({{model}}), pero no está conectado o la conexión ha caducado.",
             "agentLogin": "⚠️ Esta conversación de Discord usa el proveedor «{{provider}}» ({{model}}), que requiere iniciar sesión primero con las credenciales de {{agentKind}}.",
             "fixAttached": "Corrige la autenticación en Configuración → Proveedores en el escritorio y sigue enviando mensajes.",
-            "fixDetached": "Cambia la «Configuración de nuevas conversaciones» y sigue enviando mensajes. Si elegiste un modelo específico para esta conversación, envía `/model` para volver a elegirlo."
+            "fixDetached": "Cambia la “Configuración de nuevas conversaciones” y sigue enviando mensajes. Si esta conversación tiene un modelo elegido aparte, envía `/model` para volver a elegirlo."
           }
         },
         "cards": {
@@ -14119,7 +14355,7 @@
             "resolvedDeny": "❌ Denegado"
           },
           "ask": {
-            "noOptionsHint": "_(Esta pregunta no tiene opciones predefinidas: respóndeme con un mensaje de texto.)_",
+            "noOptionsHint": "_(Esta pregunta no tiene opciones predefinidas; respóndeme con texto.)_",
             "resolved": "✅ Seleccionado: {{option}}"
           },
           "plan": {
@@ -14303,7 +14539,7 @@
           "scheduledTaskHeaderNamed": "🤖 Automatización “{{name}}”",
           "unsupportedOnly": "🙏 No puedo procesar este mensaje:\n{{list}}\n\nLo que sí puedo procesar: texto, imágenes (jpg/png/gif/webp), PDF y archivos de texto de código o configuración.",
           "unsupportedNotice": "ℹ️ No puedo procesar lo siguiente, así que lo dejé a un lado:\n{{list}}\n\nEl resto lo recibí y ya lo estoy procesando.",
-          "companionUnavailable": "⏸ Tu amigo no puede recibir mensajes ahora: {{reason}}",
+          "companionUnavailable": "⏸ Tu amigo no puede recibir mensajes ahora mismo: {{reason}}",
           "authMissing": {
             "currentProvider": "proveedor actual",
             "reasonGatewayKey": "primero hay que configurar una Cindy AI Key",
@@ -14328,15 +14564,15 @@
             "btnAllowAlways": "✅ Permitir siempre",
             "btnDeny": "❌ Denegar",
             "resolvedAllowOnce": "✅ Permitido (solo esta vez)",
-            "resolvedAllowAlways": "✅ Permitido (esta herramienta queda permitida en adelante)",
+            "resolvedAllowAlways": "✅ Permitido (esta herramienta se permitirá siempre a partir de ahora)",
             "resolvedDeny": "❌ Denegado"
           },
           "ask": {
             "noOptionsHint": "_(Esta pregunta no tiene opciones predefinidas; respóndeme con texto.)_",
-            "resolved": "✅ Elegido: {{option}}"
+            "resolved": "✅ Seleccionado: {{option}}"
           },
           "plan": {
-            "title": "📋 Esto es lo que pienso hacer",
+            "title": "📋 Este es mi plan",
             "btnApprove": "✅ Adelante",
             "btnReject": "❌ Espera",
             "resolvedApproved": "✅ Aprobado, manos a la obra",
@@ -14360,8 +14596,8 @@
             "fullAccessConfirmTitle": "⚠️ ¿Habilitar acceso completo?",
             "fullAccessConfirmBody": "El acceso completo desactiva el entorno aislado del espacio de trabajo y omite las aprobaciones habituales. Cindy podrá modificar archivos fuera del espacio de trabajo y ejecutar comandos de red sin preguntar; las operaciones integradas de alto riesgo seguirán requiriendo confirmación.",
             "btnConfirmFullAccess": "Habilitar acceso completo",
-            "btnCancelFullAccess": "Mantener permisos",
-            "fullAccessCancelled": "Cancelado, se mantienen los permisos actuales"
+            "btnCancelFullAccess": "Mantener permisos actuales",
+            "fullAccessCancelled": "Cancelado: se mantienen los permisos actuales"
           },
           "project": {
             "title": "📂 Cambiar de carpeta de proyecto",
@@ -14655,7 +14891,7 @@
             "fullAccessConfirmTitle": "⚠️ ¿Activar el acceso completo?",
             "fullAccessConfirmBody": "El acceso completo desactiva el sandbox del espacio de trabajo y omite las aprobaciones habituales. Cindy podrá modificar archivos fuera del espacio de trabajo y ejecutar comandos con acceso a la red; las acciones integradas de alto riesgo seguirán pidiendo confirmación.",
             "btnConfirmFullAccess": "Activar acceso completo",
-            "btnCancelFullAccess": "Mantener permisos",
+            "btnCancelFullAccess": "Mantener permisos actuales",
             "fullAccessCancelled": "Cancelado. Se mantienen los permisos actuales"
           },
           "control": {
@@ -14686,7 +14922,7 @@
           "permissionFooter": "Responde “{{allow}}” para ejecutarlo una vez o “{{deny}}” para cancelarlo. WeCom no admite autorizaciones permanentes.",
           "planIntro": "El Agent presentó un plan de ejecución:",
           "planFooter": "Responde “{{approve}}” para continuar o “{{deny}}” para cancelar.",
-          "askNoQuestion": "El Agent espera tu respuesta, pero no hay ninguna pregunta que mostrar. Responde “continuar”.",
+          "askNoQuestion": "El Agent está esperando tu respuesta, pero no hay ninguna pregunta que mostrar. Responde “continuar”.",
           "askIntro": "El Agent necesita tu respuesta:",
           "askFooter": "Responde con el número de una opción o escribe tu respuesta."
         }
@@ -14837,7 +15073,7 @@
           "control": {
             "title": "🎮 Elige un proyecto",
             "emptyBody": "_Todavía no hay proyectos que controlar~ Abre o crea una sesión en la app de escritorio y vuelve_",
-            "hint": "Toca un proyecto para continuar; toca 🚪 Salir para cancelar",
+            "hint": "Toca un proyecto para seguir; toca 🚪 Salir para cancelar",
             "attachedSwitchHint": "🎮 Controlando ahora: **{{title}}**\nElige otra sesión para cambiar directamente; toca 🚪 Salir para dejarlo como está",
             "btnExit": "🚪 Salir",
             "resolvedExit": "🚪 Listo, salgo. La próxima vez que quieras control remoto, envía /ctr",
@@ -14897,7 +15133,7 @@
           "completedNoText": "✅ Listo (el Agent no dijo nada en este turno)",
           "runtimeError": "⚠️ El Agent tuvo un problema: {{error}}",
           "sendInternalError": "❌ Error interno: {{error}}",
-          "apiKeyMissing": "⚠️ Todavía no configuraste la Cindy AI Key~\nConecta Cindy AI en la app de escritorio, en Configuración → Proveedores, y vuelve a escribirme",
+          "apiKeyMissing": "⚠️ Todavía no has configurado la Cindy AI Key~\nConecta Cindy AI en la app de escritorio, en Configuración → Proveedores, y vuelve a escribirme",
           "controlInProgress": "🎮 Todavía estás eligiendo en /ctr: termina con la tarjeta de arriba (o toca 🚪 Salir) antes de enviar otra cosa~",
           "credentialBusy": "⏳ El Agent local está ocupado con otro turno, así que todavía no se puede cambiar el modo de credenciales. Vuelve a enviarlo cuando termine.",
           "queuedNext": "⏳ El turno anterior sigue en marcha, así que este mensaje queda en cola y arrancará solo cuando termine. Envía `!stop` para detenerlo ya",
@@ -14935,7 +15171,7 @@
             "btnAllowAlways": "✅ Permitir siempre",
             "btnDeny": "❌ Denegar",
             "resolvedAllowOnce": "✅ Permitido (solo esta vez)",
-            "resolvedAllowAlways": "✅ Permitido (esta herramienta queda permitida a partir de ahora)",
+            "resolvedAllowAlways": "✅ Permitido (esta herramienta se permitirá siempre a partir de ahora)",
             "resolvedDeny": "❌ Denegado"
           },
           "ask": {
@@ -14959,7 +15195,7 @@
             "failed": "❌ No se pudo cambiar de modelo: {{reason}}"
           },
           "permissionMode": {
-            "title": "🛡️ Ajustar modo de permiso",
+            "title": "🛡️ Ajustar el modo de permiso",
             "currentLine": "**Actual**: {{label}}\n_{{description}}_",
             "hint": "Toca abajo para cambiar. auto = permite lo habitual y pide confirmación con tarjeta para lo sensible; bypass = permite todo; ask/default/plan/acceptEdits = aprobación mediante tarjetas",
             "resolved": "✅ Modo de permiso cambiado a {{label}}",
@@ -15036,7 +15272,7 @@
         "cardHint": "Solo quien hizo la solicitud puede responder. Toca una opción; para varias preguntas o selecciones, envía al terminar. También puedes responder a este mensaje con texto. Para varias preguntas, responde «número: respuesta» (p. ej., «2: Español») y luego envía.",
         "submitLabel": "Enviar respuestas",
         "multiSelectHint": " (puedes elegir varias)",
-        "resolved": "✅ Elegido: {{option}}",
+        "resolved": "✅ Seleccionado: {{option}}",
         "resolvedLabeled": "✅ {{label}}: {{option}}",
         "expired": "Esta tarjeta ha caducado",
         "textHint": "Solo puede responder quien hizo la consulta. Escribe {{code}} seguido de tu respuesta. Para varias preguntas: {{code}} 2: respuesta; después {{code}} OK para enviar.",
@@ -24946,5 +25182,42 @@
     "review": "$t(macControlPermission.selectApp)\nSi se ofrece, puedes limitar el control a las apps que elijas. El control total permite acceder a todas las apps y datos. Si estás de acuerdo, lee y confirma cada punto y permite el acceso al final de la ventana.",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\nEl teclado y el ratón remotos actúan en todo el Mac, por lo que necesitan controlar el Mac completo: al añadirla con +, elige «Override System Protections»; si la app ya aparece, activa «Control Your Entire Mac and All Apps» en ⓘ. Si solo se permiten algunas apps, macOS bloquea toda entrada remota de teclado y ratón. Revisa el acceso que indica macOS antes de permitirlo.",
     "chosenAppsOnly": "{{app}} solo puede controlar las apps que elegiste, así que macOS bloquea toda entrada remota de teclado y ratón. Para el control remoto, pulsa ⓘ junto a {{app}} en «System & App Protection Override» y activa «Control Your Entire Mac and All Apps»."
+  },
+  "shortcuts": {
+    "palette": {
+      "title": "Paleta de comandos",
+      "placeholder": "Busca tareas o escribe > para comandos…",
+      "commandsPlaceholder": "Escribe un comando para ejecutar…",
+      "empty": "No hay tareas ni comandos coincidentes",
+      "completeTask": "Completar tarea actual",
+      "archiveTask": "Archivar tarea actual",
+      "openShortcutSettings": "Personalizar atajos de teclado",
+      "openAutomations": "Abrir automatizaciones",
+      "openSkills": "Abrir habilidades",
+      "commandPrefixHint": "Escribe > para comandos",
+      "footerNavigate": "Navegar",
+      "footerRun": "Ejecutar",
+      "footerClose": "Cerrar",
+      "sections": {
+        "tasks": "Tareas",
+        "commands": "Comandos"
+      }
+    },
+    "cheatsheet": {
+      "title": "Atajos de teclado",
+      "customize": "Personalizar",
+      "searchPlaceholder": "Filtrar atajos…",
+      "empty": "No hay atajos que coincidan",
+      "hint": "Los comandos sin asignar aparecen al buscarlos o en Ajustes > Atajos de teclado."
+    },
+    "toast": {
+      "taskCompleted": "Tarea completada",
+      "taskArchived": "Tarea archivada",
+      "taskMarkedDone": "Marcada como leída en esta ronda",
+      "undo": "Deshacer",
+      "noAttentionTasks": "No hay tareas esperando tu atención",
+      "notificationsMuted": "Notificaciones silenciadas para esta tarea",
+      "notificationsUnmuted": "Notificaciones activadas para esta tarea"
+    }
   }
 }
