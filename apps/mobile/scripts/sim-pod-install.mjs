@@ -142,6 +142,10 @@ function readLockOwner(lockDir) {
   return null;
 }
 
+function writeLockOwner(lockDir, owner) {
+  writeFileSync(join(lockDir, 'owner.json'), `${JSON.stringify(owner)}\n`);
+}
+
 function lockDirAgeMs(dir) {
   try {
     return Date.now() - statSync(dir).mtimeMs;
@@ -181,7 +185,7 @@ function tryReclaimStaleLock(lockDir, expectedToken, staleGraceMs, isPidAlive) {
  * 持锁进程异常退出（含 SIGKILL）时按 PID 存活检测自动回收陈旧锁。
  *
  * @template T
- * @param {() => Promise<T>} fn
+ * @param {(context: { setProcessPid: (pid: number) => void }) => Promise<T>} fn
  * @param {{
  *   lockDir?: string | null,
  *   env?: NodeJS.ProcessEnv,
@@ -215,7 +219,6 @@ export async function withPodInstallLock(fn, {
   }
 
   const token = `${process.pid}-${Date.now()}-${randomBytes(6).toString('hex')}`;
-  const ownerFile = join(targetDir, 'owner.json');
   const deadline = Date.now() + timeoutMs;
   let announcedWait = false;
   let lastOwner = null;
@@ -233,14 +236,21 @@ export async function withPodInstallLock(fn, {
     }
 
     if (acquired) {
+      const owner = {
+        pid: process.pid,
+        token,
+        iosDir,
+        startedAt: new Date().toISOString(),
+      };
       try {
-        writeFileSync(ownerFile, `${JSON.stringify({
-          pid: process.pid,
-          token,
-          iosDir,
-          startedAt: new Date().toISOString(),
-        })}\n`);
-        return await fn();
+        writeLockOwner(targetDir, owner);
+        return await fn({
+          setProcessPid(pid) {
+            if (!Number.isInteger(pid) || pid <= 0) return;
+            owner.pid = pid;
+            writeLockOwner(targetDir, owner);
+          },
+        });
       } finally {
         const current = readLockOwner(targetDir);
         if (!current || current.token === token) {
@@ -301,6 +311,7 @@ export function runPodInstallOnce({
   podBin = 'pod',
   stdout = process.stdout,
   stderr = process.stderr,
+  onSpawn,
 }) {
   return new Promise((resolvePromise, rejectPromise) => {
     // detached:让 pod 拿到自己的进程组。pod(ruby)会 spawn curl 等子进程下载
@@ -314,6 +325,7 @@ export function runPodInstallOnce({
       stdio: ['ignore', 'pipe', 'pipe'],
       detached,
     });
+    onSpawn?.(child.pid);
     let lastActivityAt = Date.now();
     let idleKilled = false;
     let settled = false;
@@ -336,6 +348,12 @@ export function runPodInstallOnce({
       }
       child.kill('SIGKILL');
     };
+    const handleTermination = () => {
+      killWholeGroup();
+    };
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+      process.once(signal, handleTermination);
+    }
     const watchdog = setInterval(() => {
       if (Date.now() - lastActivityAt >= idleTimeoutMs) {
         idleKilled = true;
@@ -346,6 +364,9 @@ export function runPodInstallOnce({
       if (settled) return;
       settled = true;
       clearInterval(watchdog);
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+        process.removeListener(signal, handleTermination);
+      }
       child.stdout.destroy();
       child.stderr.destroy();
       fn();
@@ -405,10 +426,12 @@ export async function podInstallBounded({
   isPidAlive,
 }) {
   const podEnv = { ...env, LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8' };
-  const once = (args) => runPodInstallOnce({ iosDir, args, env: podEnv, idleTimeoutMs, podBin });
-  await withPodInstallLock(async () => {
+  const once = (args, setProcessPid) => runPodInstallOnce({
+    iosDir, args, env: podEnv, idleTimeoutMs, podBin, onSpawn: setProcessPid,
+  });
+  await withPodInstallLock(async ({ setProcessPid }) => {
     try {
-      await once([]);
+      await once([], setProcessPid);
       return;
     } catch (error) {
       if (error.code === 'ENOENT') {
@@ -419,7 +442,7 @@ export async function podInstallBounded({
       }
       log.warn?.(`  pod install(本地 specs)失败:${error.message}\n  带 --repo-update 重试一次…`);
     }
-    await once(['--repo-update']);
+    await once(['--repo-update'], setProcessPid);
   }, {
     lockDir,
     env: podEnv,

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { Writable } from 'node:stream';
@@ -273,5 +273,22 @@ describe('withPodInstallLock', () => {
       log: { log: () => {}, warn: () => {} },
     })).rejects.toThrow(/等待 CocoaPods 缓存锁超时.*4242/);
     expect(existsSync(lockDir)).toBe(true);
+  });
+
+  it('records the detached pod PID while the install is running', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'sim-pod-lock-child-'));
+    tempDirs.push(root);
+    const lockDir = join(root, 'pod-install.lock');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const entered = withPodInstallLock(async ({ setProcessPid }) => {
+      setProcessPid(9876);
+      expect(JSON.parse(readFileSync(join(lockDir, 'owner.json'), 'utf8')).pid).toBe(9876);
+      await gate;
+    }, { lockDir, pollIntervalMs: 5, log: { log: () => {}, warn: () => {} } });
+    await vi.waitFor(() => expect(existsSync(join(lockDir, 'owner.json'))).toBe(true));
+    release();
+    await entered;
+    expect(existsSync(lockDir)).toBe(false);
   });
 });
