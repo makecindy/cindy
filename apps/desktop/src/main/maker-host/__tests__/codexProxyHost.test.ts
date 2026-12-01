@@ -1740,7 +1740,7 @@ describe('chatBridgeCapabilitiesForRoute', () => {
       expect(mockState.createPiProviderFetch).toHaveBeenLastCalledWith(expect.objectContaining({
         apiKey: token,
         upstream: `https://api.${account}.githubcopilot.com`,
-        copilotOAuth: api === 'openai-responses',
+        copilotOAuth: true,
         row: expect.objectContaining({ id: modelId, upstream: row.upstream }),
       }));
       const nativeOptions = (mockState.createPiProviderFetch.mock.calls as unknown as Array<[{ row: typeof row }]>).at(-1)![0];
@@ -1755,9 +1755,11 @@ describe('chatBridgeCapabilitiesForRoute', () => {
 
   // #14313, unit: selecting an API alone doesn't give an uncatalogued model the SDK's Copilot identity.
   it.each([
-    ['future-chat-only', '/chat/completions', 'openai-completions'],
-    ['future-messages-only', '/v1/messages', 'anthropic-messages'],
-  ] as const)('sends %s with Copilot SDK identity only to its official account', async (id, path, api) => {
+    ['gemini-5-carbon', '/chat/completions', 'openai-completions', 'individual'],
+    ['claude-opus-6', '/v1/messages', 'anthropic-messages', 'individual'],
+    ['future-chat-only', '/chat/completions', 'openai-completions', 'business'],
+    ['future-messages-only', '/v1/messages', 'anthropic-messages', 'business'],
+  ] as const)('sends %s with Copilot SDK identity only to its official account', async (id, path, api, account) => {
     const host = await freshCodexProxyHost();
     const { setCustomProviders } = await import('../active-catalog.js');
     const { setOAuthTokenReader } = await import('../provider-route.js');
@@ -1765,7 +1767,7 @@ describe('chatBridgeCapabilitiesForRoute', () => {
     const { buildUserProvider, providerPresetOAuth, parseModelsListResponse, mergeDiscoveredRuntimeModels,
       PROVIDER_MODEL_CATALOG } = await import('@cindy/model-providers');
     const transport = await vi.importActual<typeof import('../pi-provider-transport.js')>('../pi-provider-transport.js');
-    const official = 'https://api.business.githubcopilot.com';
+    const official = `https://api.${account}.githubcopilot.com`;
     const models = mergeDiscoveredRuntimeModels([], parseModelsListResponse(
       { data: [{ id, supported_endpoints: [path] }] }, official + '/models',
     )!);

@@ -223,8 +223,8 @@ function nativeInvocationModel(options: PiProviderTransportOptions, modelId: str
   const adapter = providerModelAdapterId(row);
   const api = row.execution.pi.api;
   const copilot = options.copilotOAuth && !!copilotModelsUrl(destination);
-  const missingCopilotAdapter = copilot && !adapter && (api === 'openai-completions' || api === 'anthropic-messages');
-  const model: Model<Api> = { id: modelId, name: row.name, provider: adapter ?? (missingCopilotAdapter ? 'github-copilot' : options.providerId),
+  const copilotChat = copilot && (api === 'openai-completions' || api === 'anthropic-messages');
+  const model: Model<Api> = { id: modelId, name: row.name, provider: adapter ?? (copilotChat ? 'github-copilot' : options.providerId),
     api: row.execution.pi.api, baseUrl: destination, contextWindow: row.contextWindow ?? 200_000,
     maxTokens: row.maxOutput ?? Math.min(4096, row.contextWindow ?? 200_000), reasoning: row.reasoning ?? (row.efforts?.length ?? 0) > 0,
     input: (row.supportsImageInput ?? row.modalities?.input.includes('image') ?? true) ? ['text', 'image'] : ['text'],
@@ -234,7 +234,7 @@ function nativeInvocationModel(options: PiProviderTransportOptions, modelId: str
       [level, row.efforts?.includes(level) ? row.execution.pi.thinkingLevelMap?.[level] ?? level : null])) },
     compat: row.execution.pi.compat,
     samplingParams: row.execution.pi.samplingParams,
-    headers: (copilot && api === 'openai-responses') || missingCopilotAdapter
+    headers: (copilot && api === 'openai-responses') || copilotChat
       ? withCopilotInferenceHeaders(destination, headers)
       : headers,
   };
