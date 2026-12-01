@@ -234,4 +234,65 @@ describe('setup transfer', () => {
     expect(outcome.secrets).toEqual(BUNDLE);
     expect(outcome.skills).toEqual([{ name: 'local-one', outcome: 'failed', code: 'SETUP_SOURCE_OUTDATED' }]);
   });
+
+  it('starts the 5-minute skill grant TTL only after authorizeSsh finishes and leaves no grant on failure or owner switch', async () => {
+    let clock = 1_000;
+    const tiny = Buffer.from('PK\x03\x04slow-ssh');
+    const tinySha = createHash('sha256').update(tiny).digest('hex');
+    const sshKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJfYPtO9L0UmsOJcs+BJ3iMNHFGtQIONiQHLRdZfuvr7 new@mac';
+
+    const slow = source({
+      now: () => clock,
+      describeSkills: async (names) => [...names],
+      packSkill: async () => ({ buffer: tiny, sha256: tinySha }),
+      authorizeSsh: async (req) => {
+        // 4 minutes spent authorizing SSH hosts on the source computer must not consume the skill grant window.
+        clock += 4 * 60_000;
+        return req.hosts.map((host) => ({ host, outcome: 'added' as const }));
+      },
+    });
+    const outcome = await requestSetupTransfer(client(slow.handle), {
+      deviceId: 'dev-old',
+      secrets: null,
+      ssh: { publicKey: sshKey, hosts: ['web'] },
+      skills: ['my-skill'],
+      onCode: () => {},
+    });
+    // 2 more minutes after transfer returned (6 min since confirm, but only 2 min since reply) still succeeds.
+    clock += 2 * 60_000;
+    const downloaded = await outcome.fetchSkillArchive!('my-skill');
+    expect(downloaded.equals(tiny)).toBe(true);
+
+    // If owner switches while authorizeSsh is running, transfer fails and leaves no active skill grant.
+    const box = new SetupTransferBox();
+    const switched = source({
+      now: () => clock,
+      describeSkills: async (names) => [...names],
+      packSkill: async () => ({ buffer: tiny, sha256: tinySha }),
+      authorizeSsh: async (req) => {
+        switched.setOwner('owner-b');
+        return req.hosts.map((host) => ({ host, outcome: 'added' as const }));
+      },
+    });
+    await expect(
+      switched.handle(
+        {
+          action: 'transfer',
+          requestId: 'request-0009',
+          publicKey: box.publicKey,
+          secrets: null,
+          ssh: { publicKey: sshKey, hosts: ['web'] },
+          skills: ['my-skill'],
+        },
+        'dev-new',
+      ),
+    ).rejects.toThrow('SETUP_SOURCE_UNAVAILABLE');
+    switched.setOwner('owner-a');
+    await expect(
+      switched.handle(
+        { action: 'skill-chunk', requestId: 'request-0009', skillName: 'my-skill', chunkIndex: 0 },
+        'dev-new',
+      ),
+    ).rejects.toThrow('SETUP_TRANSFER_DECLINED');
+  });
 });

@@ -387,4 +387,80 @@ describe('least-privilege plugin secrets, URL-credential providers, unverified S
       { id: 'skill-manual:local-big', kind: 'skill-manual', label: 'local-big', ref: 'local-big' },
     ]);
   });
+
+  it('fetches local skills and releases the source grant before applying secrets or slow SSH host checks', async () => {
+    const src = snapshot({
+      transfer: 2,
+      providers: [{ id: 'or', name: 'OpenRouter', auth: 'apiKey', config: { id: 'or', runtimes: {} } }],
+      sshHosts: [
+        { id: 'web', displayName: 'Web', hostname: 'web.example.com', port: 22, user: 'deploy', hostKey: null },
+        { id: 'db', displayName: 'DB', hostname: '10.0.0.5', port: 22, user: 'root', hostKey: null },
+      ],
+      skills: [{ name: 'local-ok', version: null, catalogScope: null, origin: null, enabled: true }],
+    });
+    const plan = buildSetupPlan(planInputs({ snapshot: src }));
+    const order: string[] = [];
+    const { applyDeps } = setup({
+      transfer: vi.fn<SetupTransferApplyDeps['transfer']>(async () => ({
+        secrets: {
+          providers: [{ id: 'or', config: { id: 'or', runtimes: {} }, keys: { codex: 'sk-test-only' } }],
+          mcpServers: [],
+          builtinKeys: [],
+          plugins: [],
+        },
+        ssh: [
+          { host: 'web', outcome: 'added' },
+          { host: 'db', outcome: 'added' },
+        ],
+        skills: [{ name: 'local-ok', outcome: 'approved' }],
+        fetchSkillArchive: async (name) => {
+          order.push(`fetch:${name}`);
+          return Buffer.from('PK\x03\x04zip');
+        },
+        finishSkills: async () => {
+          order.push('finishSkills');
+        },
+      })),
+      importLocalSkill: async (name) => {
+        order.push(`import:${name}`);
+        return { absolutePath: `/home/new/.agents/skills/${name}` };
+      },
+      createProvider: async (config) => {
+        order.push(`provider:${String(config.id)}`);
+        return 'done';
+      },
+      addSshHost: async (host) => {
+        order.push(`ssh:${host.id}`);
+        return { outcome: 'done' };
+      },
+    });
+
+    const result = await applySetupPlan(
+      {
+        plan,
+        snapshot: src,
+        keys: new Set(['provider:or', 'secrets', 'ssh:web', 'ssh:db', 'skill:local-ok']),
+        approvedPluginKeys: new Set(),
+        emit: () => {},
+      },
+      applyDeps,
+    );
+
+    expect(order).toEqual([
+      'fetch:local-ok',
+      'import:local-ok',
+      'finishSkills',
+      'provider:or',
+      'ssh:web',
+      'ssh:db',
+    ]);
+    expect(result.results).toEqual(
+      expect.arrayContaining([
+        { key: 'skill:local-ok', outcome: 'done' },
+        { key: 'secrets', outcome: 'done' },
+        { key: 'ssh:web', outcome: 'done' },
+        { key: 'ssh:db', outcome: 'done' },
+      ]),
+    );
+  });
 });

@@ -270,7 +270,9 @@ export function createSetupTransferSource(deps: SetupTransferSourceDeps) {
           } catch (error) {
             grant.approvedSkills.delete(request.skillName);
             const code = (error as { code?: unknown } | null)?.code;
-            throw transferError(typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(code) ? code : 'SKILL_TRANSFER_FAILED');
+            throw transferError(
+              typeof code === 'string' && /^(?:SETUP|SKILL)_[A-Z0-9_]{1,56}$/.test(code) ? code : 'SKILL_TRANSFER_FAILED',
+            );
           }
           if (deps.ownerKey() !== owner) {
             clearGrant();
@@ -364,6 +366,19 @@ export function createSetupTransferSource(deps: SetupTransferSourceDeps) {
       // The account may have changed while the prompt was open.
       if (deps.ownerKey() !== owner) throw transferError('SETUP_SOURCE_UNAVAILABLE');
       clearGrant();
+      const skillResults = request.skills
+        ? request.skills.map(
+            (name): SetupTransferSkillResult =>
+              skills.includes(name)
+                ? { name, outcome: 'approved' }
+                : { name, outcome: 'failed', code: 'SKILL_NOT_FOUND' },
+          )
+        : undefined;
+      // Start the short-lived skill grant TTL only after reply() finishes (including slow SSH
+      // authorization on the source computer), and leave no dangling grant if reply() fails or
+      // the signed-in account switches while authorizing SSH.
+      const transferReply = await reply(request, deps, skillResults);
+      if (deps.ownerKey() !== owner) throw transferError('SETUP_SOURCE_UNAVAILABLE');
       if (skills.length > 0) {
         activeGrant = {
           requestId: request.requestId,
@@ -375,15 +390,7 @@ export function createSetupTransferSource(deps: SetupTransferSourceDeps) {
           cachedSkill: null,
         };
       }
-      const skillResults = request.skills
-        ? request.skills.map(
-            (name): SetupTransferSkillResult =>
-              skills.includes(name)
-                ? { name, outcome: 'approved' }
-                : { name, outcome: 'failed', code: 'SKILL_NOT_FOUND' },
-          )
-        : undefined;
-      return await reply(request, deps, skillResults);
+      return transferReply;
     } finally {
       pending = false;
     }

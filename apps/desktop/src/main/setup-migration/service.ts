@@ -98,6 +98,11 @@ export interface SetupMigrationServiceDeps {
   writeState(next: PersistedSetupMigrationState): Promise<void>;
   /** Live completion of a checklist item; null when only the user can tell. */
   checklistItemDone(item: SetupMigrationChecklistItem): boolean | null | Promise<boolean | null>;
+  /**
+   * Optional per-pass factory so one `state()` / `apply()` checklist check shares host reads
+   * (e.g. `scanAllSkills`, `listSources`) across all pending items without caching across calls.
+   */
+  createChecklistDoneChecker?(): (item: SetupMigrationChecklistItem) => boolean | null | Promise<boolean | null>;
   /** True when this computer has none of the user's plugins, providers or MCP yet. */
   looksNew(): Promise<boolean>;
   /** Earlier-version data was brought over during this process's sign-in. */
@@ -338,9 +343,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
         },
       );
       // Items finished by this run (keys copied, servers added) are shown done right away.
-      const checklist = await Promise.all(
-        result.checklist.map(async (item) => ((await isChecklistItemDone(item)) ? { ...item, done: true } : item)),
-      );
+      const checklist = await evaluateChecklist(result.checklist);
       if (deps.ownerKey() === owner) {
         const current = deps.readState();
         await deps.writeState({
@@ -359,13 +362,21 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     }
   }
 
-  async function isChecklistItemDone(item: SetupMigrationChecklistItem): Promise<boolean> {
-    if (item.done) return true;
-    try {
-      return (await deps.checklistItemDone(item)) === true;
-    } catch {
-      return false;
-    }
+  async function evaluateChecklist(
+    items: readonly SetupMigrationChecklistItem[],
+  ): Promise<SetupMigrationChecklistItem[]> {
+    if (items.length === 0 || items.every((item) => item.done)) return [...items];
+    const check = deps.createChecklistDoneChecker?.() ?? deps.checklistItemDone;
+    return Promise.all(
+      items.map(async (item) => {
+        if (item.done) return item;
+        try {
+          return (await check(item)) === true ? { ...item, done: true } : item;
+        } catch {
+          return item;
+        }
+      }),
+    );
   }
 
   async function state(): Promise<SetupMigrationState> {
@@ -374,11 +385,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     const lastRun = persisted.lastRun
       ? {
           ...persisted.lastRun,
-          checklist: await Promise.all(
-            persisted.lastRun.checklist.map(async (item) =>
-              (await isChecklistItemDone(item)) ? { ...item, done: true } : item,
-            ),
-          ),
+          checklist: await evaluateChecklist(persisted.lastRun.checklist),
         }
       : null;
     return { lastRun };

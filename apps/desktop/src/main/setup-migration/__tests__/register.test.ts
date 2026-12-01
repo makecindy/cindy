@@ -312,4 +312,47 @@ describe('setup migration Skill scans', () => {
       deps().checklistItemDone({ id: 'skill-manual:my-skill', kind: 'skill-manual', label: 'my-skill', ref: 'my-skill' }),
     ).resolves.toBe(true);
   });
+
+  it('shares host reads within one checklist pass without caching stale results across refreshes', async () => {
+    h.scanAllSkills.mockClear();
+    h.marketListSources.mockClear();
+    h.builtinToolsList.mockClear();
+    h.scanAllSkills.mockResolvedValueOnce({
+      skills: [
+        { scope: 'global', kind: 'skill', builtIn: false, managedByPlugin: false, name: 'skill-a', absolutePath: '/tmp/skill-a' },
+      ],
+      sources: [],
+    });
+    h.marketListSources.mockResolvedValueOnce([{ name: 'Team A' }]);
+    h.builtinToolsList.mockResolvedValueOnce([{ id: 'computer', effectiveEnabled: true }]);
+
+    const pass1 = deps().createChecklistDoneChecker!();
+    const results1 = await Promise.all([
+      pass1({ id: 'skill-manual:skill-a', kind: 'skill-manual', label: 'skill-a', ref: 'skill-a' }),
+      pass1({ id: 'skill-manual:skill-b', kind: 'skill-manual', label: 'skill-b', ref: 'skill-b' }),
+      pass1({ id: 'skill-manual:skill-c', kind: 'skill-manual', label: 'skill-c', ref: 'skill-c' }),
+      pass1({ id: 'market-source:Team A', kind: 'market-source', label: 'Team A' }),
+      pass1({ id: 'market-source:Team B', kind: 'market-source', label: 'Team B' }),
+      pass1({ id: 'computer-use', kind: 'computer-use', label: 'computer', ref: 'computer' }),
+      pass1({ id: 'computer-use:android', kind: 'computer-use', label: 'android', ref: 'android' }),
+    ]);
+    expect(results1).toEqual([true, false, false, true, false, true, false]);
+    expect(h.scanAllSkills).toHaveBeenCalledTimes(1);
+    expect(h.marketListSources).toHaveBeenCalledTimes(1);
+    expect(h.builtinToolsList).toHaveBeenCalledTimes(1);
+
+    // Next refresh pass re-reads fresh state so newly copied skills complete immediately.
+    h.scanAllSkills.mockResolvedValueOnce({
+      skills: [
+        { scope: 'global', kind: 'skill', builtIn: false, managedByPlugin: false, name: 'skill-a', absolutePath: '/tmp/skill-a' },
+        { scope: 'global', kind: 'skill', builtIn: false, managedByPlugin: false, name: 'skill-b', absolutePath: '/tmp/skill-b' },
+      ],
+      sources: [],
+    });
+    const pass2 = deps().createChecklistDoneChecker!();
+    await expect(
+      pass2({ id: 'skill-manual:skill-b', kind: 'skill-manual', label: 'skill-b', ref: 'skill-b' }),
+    ).resolves.toBe(true);
+    expect(h.scanAllSkills).toHaveBeenCalledTimes(2);
+  });
 });

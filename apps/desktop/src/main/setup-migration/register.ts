@@ -411,6 +411,82 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
     broadcastSkillsChanged();
   };
 
+  const createChecklistDoneChecker = () => {
+    let ghosts: ReturnType<typeof listGhosts> | null = null;
+    let skillNamesPromise: Promise<Set<string>> | null = null;
+    let marketSourceNamesPromise: Promise<Set<string>> | null = null;
+    let builtinToolsPromise: ReturnType<ReturnType<typeof getPluginRegistry>['listPlugins']> | null = null;
+    let imChannels: Set<string> | null = null;
+    let deviceLinkSettings: ReturnType<typeof readDeviceLinkSettings> | null = null;
+
+    const getGhosts = () => (ghosts ??= listGhosts());
+    const getSkillNames = () =>
+      (skillNamesPromise ??= globalSkills().then(
+        (skills) => new Set(skills.map((skill) => skill.registrySkillName ?? skill.name)),
+      ));
+    const getMarketSourceNames = () =>
+      (marketSourceNamesPromise ??= market()
+        .listSources()
+        .then((sources) => new Set(sources.map((source) => source.name))));
+    const getBuiltinTools = () => (builtinToolsPromise ??= getPluginRegistry().listPlugins(undefined, true));
+    const getImChannels = () => (imChannels ??= new Set(configuredImChannels()));
+    const getDeviceLinkSettings = () => (deviceLinkSettings ??= readDeviceLinkSettings());
+
+    return (item: SetupMigrationChecklistItem): boolean | null | Promise<boolean | null> => {
+      switch (item.kind) {
+        case 'plugin-setup': {
+          if (!item.ref || !getGhosts().some((ghost) => installedGhostStoragePart(ghost) === item.ref)) {
+            return null;
+          }
+          return pluginSetupMissing(item.ref) === null;
+        }
+        case 'plugin-manual':
+          return item.ref ? getGhosts().some((ghost) => ghost.manifest.id === item.ref) : null;
+        case 'market-source':
+          return item.label ? getMarketSourceNames().then((names) => names.has(item.label)) : null;
+        case 'skill-manual': {
+          const targetName = item.ref ?? item.label;
+          return targetName ? getSkillNames().then((names) => names.has(targetName)) : null;
+        }
+        case 'provider-key':
+          return item.ref
+            ? CUSTOM_PROVIDER_AGENTS.some((agent) => readCustomProviderKey(item.ref!, agent) !== null)
+            : null;
+        case 'provider-connection':
+          return item.providerConnectionCopied === true ? true : null;
+        case 'provider-sign-in':
+          if (!item.ref) return null;
+          if (hasGenericOAuthLogin(item.ref)) return true;
+          return item.ref === 'xai' ? hasGrokOAuthLogin(item.ref) : null;
+        case 'mcp-token':
+          // Unknown/failed copies remain actionable; manual and existing done are kept by service.
+          return item.mcpCredentialsCopied === true;
+        case 'builtin-key':
+          return item.ref && (PROVIDER_SECRET_IDS as readonly string[]).includes(item.ref)
+            ? getProviderSecretStore().has(item.ref as ProviderSecretId)
+            : null;
+        case 'im-channel':
+          return item.ref ? getImChannels().has(item.ref) : null;
+        case 'remote-desktop':
+          return getDeviceLinkSettings().remoteDesktopEnabled === true;
+        case 'computer-use': {
+          const toolId = item.ref ?? 'computer';
+          return getBuiltinTools().then((items) => items.find((tool) => tool.id === toolId)?.effectiveEnabled === true);
+        }
+        case 'ssh-host': {
+          // Configured here since (by the user, or a later setup run). If an earlier run left
+          // an unverified entry after rollback failure, require a live ready connection.
+          if (!item.ref) return null;
+          const host = getRemoteSshPool().get(item.ref);
+          if (!host) return null;
+          return item.sshAddedUnverified === true ? host.getStatus() === 'ready' : true;
+        }
+        default:
+          return null;
+      }
+    };
+  };
+
   const service = createSetupMigrationService({
     platform: process.platform,
     now: () => Date.now(),
@@ -610,69 +686,8 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
     },
     readState: () => stateFile.read(),
     writeState: (next) => stateFile.writePatchAtomic(next, { preserveDefaults: true }),
-    checklistItemDone: (item) => {
-      switch (item.kind) {
-        case 'plugin-setup': {
-          if (!item.ref || !listGhosts().some((ghost) => installedGhostStoragePart(ghost) === item.ref)) {
-            return null;
-          }
-          return pluginSetupMissing(item.ref) === null;
-        }
-        case 'plugin-manual':
-          return item.ref ? listGhosts().some((ghost) => ghost.manifest.id === item.ref) : null;
-        case 'market-source':
-          return item.label
-            ? market()
-                .listSources()
-                .then((sources) => sources.some((source) => source.name === item.label))
-            : null;
-        case 'skill-manual': {
-          const targetName = item.ref ?? item.label;
-          return targetName
-            ? globalSkills().then((skills) =>
-                skills.some((skill) => (skill.registrySkillName ?? skill.name) === targetName),
-              )
-            : null;
-        }
-        case 'provider-key':
-          return item.ref
-            ? CUSTOM_PROVIDER_AGENTS.some((agent) => readCustomProviderKey(item.ref!, agent) !== null)
-            : null;
-        case 'provider-connection':
-          return item.providerConnectionCopied === true ? true : null;
-        case 'provider-sign-in':
-          if (!item.ref) return null;
-          if (hasGenericOAuthLogin(item.ref)) return true;
-          return item.ref === 'xai' ? hasGrokOAuthLogin(item.ref) : null;
-        case 'mcp-token':
-          // Unknown/failed copies remain actionable; manual and existing done are kept by service.
-          return item.mcpCredentialsCopied === true;
-        case 'builtin-key':
-          return item.ref && (PROVIDER_SECRET_IDS as readonly string[]).includes(item.ref)
-            ? getProviderSecretStore().has(item.ref as ProviderSecretId)
-            : null;
-        case 'im-channel':
-          return item.ref ? configuredImChannels().includes(item.ref) : null;
-        case 'remote-desktop':
-          return readDeviceLinkSettings().remoteDesktopEnabled === true;
-        case 'computer-use': {
-          const toolId = item.ref ?? 'computer';
-          return getPluginRegistry()
-            .listPlugins(undefined, true)
-            .then((items) => items.find((tool) => tool.id === toolId)?.effectiveEnabled === true);
-        }
-        case 'ssh-host': {
-          // Configured here since (by the user, or a later setup run). If an earlier run left
-          // an unverified entry after rollback failure, require a live ready connection.
-          if (!item.ref) return null;
-          const host = getRemoteSshPool().get(item.ref);
-          if (!host) return null;
-          return item.sshAddedUnverified === true ? host.getStatus() === 'ready' : true;
-        }
-        default:
-          return null;
-      }
-    },
+    checklistItemDone: (item) => createChecklistDoneChecker()(item),
+    createChecklistDoneChecker,
     legacyMigrated: () => options.getLegacyMigrated(),
     looksNew: async () => {
       // A cloud instance is set up by its provisioning, not as a new computer; Settings still opens migration.

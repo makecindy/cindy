@@ -164,7 +164,7 @@ export async function applySetupTransferStep(
     }
   }
 
-  const codeKey = secretsRequest ? SETUP_MIGRATION_SECRETS_KEY : hosts[0]?.key ?? localSkills[0]?.key;
+  const codeKey = localSkills[0]?.key ?? (secretsRequest ? SETUP_MIGRATION_SECRETS_KEY : hosts[0]?.key);
   let outcome: SetupTransferOutcome | null = null;
   let transferError: string | null = null;
   if (secretsRequest || sshKey || localSkills.length > 0) {
@@ -182,55 +182,10 @@ export async function applySetupTransferStep(
     }
   }
 
+  // Pull approved local skills first while the source's short-lived grant is fresh (secrets are
+  // already decrypted in memory and SSH host checks can wait up to 20s per unreachable server),
+  // and release the grant as soon as local skills finish.
   try {
-    if (wantSecrets) {
-      const mcpFailures = new Map<string, string>();
-      const tokenWrites = { failed: false };
-      await run(SETUP_MIGRATION_SECRETS_KEY, async () => {
-        if (!secretsRequest) return 'skipped';
-        if (transferError) throw new StepError(transferError);
-        const bundle = outcome?.secrets;
-        if (!bundle) return 'skipped';
-        const wrote = await writeSecrets(
-          bundle,
-          { providers, mcpServers },
-          deps,
-          handledKeys,
-          mcpFailures,
-          tokenWrites,
-          copiedMcpCredentials,
-          copiedProviderConnections,
-        );
-        if (tokenWrites.failed) throw new StepError('CREDENTIAL_STORAGE_FAILED');
-        return wrote ? 'done' : 'skipped';
-      });
-      // Saved configuration is handled even when its credential or refresh failed.
-      for (const key of handledKeys) await run(key, async () => {
-        const failure = mcpFailures.get(key);
-        if (failure) throw new StepError(failure);
-        return 'done';
-      });
-    }
-
-    for (const item of hosts) {
-      let sshAddedUnverified: true | undefined;
-      const result = await run(item.key, async () => {
-        const failure = sshKeyError ?? transferError;
-        if (failure || !sshKey) throw new StepError(failure ?? 'SSH_KEYGEN_FAILED');
-        const answer: SetupTransferSshResult | undefined = outcome?.ssh?.find((entry) => entry.host === item.id);
-        if (!answer || answer.outcome === 'failed') throw new StepError(answer?.code ?? 'SSH_AUTHORIZE_FAILED');
-        const source = snapshot.sshHosts.find((host) => host.id === item.id);
-        if (!source) throw new StepError('SSH_HOST_NOT_FOUND');
-        const added = await deps.addSshHost(source, sshKey.privateKeyPath);
-        if (added.outcome === 'failed') {
-          sshAddedUnverified = added.addedUnverified;
-          throw new StepError(added.code);
-        }
-        return 'done';
-      });
-      if (result.outcome === 'failed') checklist.push(sshChecklist(item, sshAddedUnverified));
-    }
-
     for (const item of localSkills) {
       const result = await run(item.key, async () => {
         if (transferError) throw new StepError(transferError);
@@ -256,6 +211,54 @@ export async function applySetupTransferStep(
     }
   } finally {
     await outcome?.finishSkills?.();
+  }
+
+  if (wantSecrets) {
+    const mcpFailures = new Map<string, string>();
+    const tokenWrites = { failed: false };
+    await run(SETUP_MIGRATION_SECRETS_KEY, async () => {
+      if (!secretsRequest) return 'skipped';
+      if (transferError) throw new StepError(transferError);
+      const bundle = outcome?.secrets;
+      if (!bundle) return 'skipped';
+      const wrote = await writeSecrets(
+        bundle,
+        { providers, mcpServers },
+        deps,
+        handledKeys,
+        mcpFailures,
+        tokenWrites,
+        copiedMcpCredentials,
+        copiedProviderConnections,
+      );
+      if (tokenWrites.failed) throw new StepError('CREDENTIAL_STORAGE_FAILED');
+      return wrote ? 'done' : 'skipped';
+    });
+    // Saved configuration is handled even when its credential or refresh failed.
+    for (const key of handledKeys) await run(key, async () => {
+      const failure = mcpFailures.get(key);
+      if (failure) throw new StepError(failure);
+      return 'done';
+    });
+  }
+
+  for (const item of hosts) {
+    let sshAddedUnverified: true | undefined;
+    const result = await run(item.key, async () => {
+      const failure = sshKeyError ?? transferError;
+      if (failure || !sshKey) throw new StepError(failure ?? 'SSH_KEYGEN_FAILED');
+      const answer: SetupTransferSshResult | undefined = outcome?.ssh?.find((entry) => entry.host === item.id);
+      if (!answer || answer.outcome === 'failed') throw new StepError(answer?.code ?? 'SSH_AUTHORIZE_FAILED');
+      const source = snapshot.sshHosts.find((host) => host.id === item.id);
+      if (!source) throw new StepError('SSH_HOST_NOT_FOUND');
+      const added = await deps.addSshHost(source, sshKey.privateKeyPath);
+      if (added.outcome === 'failed') {
+        sshAddedUnverified = added.addedUnverified;
+        throw new StepError(added.code);
+      }
+      return 'done';
+    });
+    if (result.outcome === 'failed') checklist.push(sshChecklist(item, sshAddedUnverified));
   }
   return { handledKeys, checklist, copiedMcpCredentials, copiedProviderConnections };
 }
