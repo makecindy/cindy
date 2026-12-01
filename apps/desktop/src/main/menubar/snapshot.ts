@@ -51,6 +51,8 @@ export interface MenubarWindowInput {
   usedPercent: number;
   resetsAtMs: number | null;
   windowMinutes: number;
+  /** Explicit engine model ids this window limits (when reported by a plugin engine). */
+  models?: readonly string[];
 }
 
 export interface MenubarCurrencyBalance {
@@ -93,6 +95,15 @@ export interface MenubarSubscriptionInput {
   resetCredits?: MenubarResetCredits | null;
   /** Set when the other computer cannot be reached now: the reading is from this time. */
   lastSeenAtMs?: number | null;
+  /**
+   * Stable pool id when a multi-pool plugin engine (e.g. Antigravity's Gemini vs Claude & GPT)
+   * is split into separate quota tubes for the same account.
+   */
+  poolId?: string | null;
+  /** Compact user-facing pool label (e.g. "Gemini", "Claude & GPT") for split multi-pool tubes. */
+  poolLabel?: string | null;
+  /** Original plugin source id before appending a `:pool:<slug>` suffix (used for account/quota grouping). */
+  poolBaseId?: string | null;
 }
 
 export interface MenubarRemoteDevice {
@@ -549,7 +560,10 @@ class Builder {
     if (source.kind === 'subscription') {
       const shared = this.sharedIdentity(source)?.label;
       if (shared) return shared;
-      const name = this.handle(source) ?? source.brand;
+      const handle = this.handle(source);
+      const name = source.poolLabel
+        ? (handle ? `${source.poolLabel} · ${handle}` : source.poolLabel)
+        : (handle ?? source.brand);
       return source.device ? `${name} · ${source.device.name}` : name;
     }
     if (source.kind === 'balance') return this.t('balance.short');
@@ -573,8 +587,17 @@ class Builder {
     return qualifier ? `${qualifier} · ${name}` : name;
   }
 
+  /** Full display label for wider rows (headline / manage / detail) when a split pool has no handle. */
+  private qualifiedName(source: MenubarSourceInput): string {
+    const label = this.who(source);
+    if (source.kind === 'subscription' && source.poolLabel && !source.shared && !label.startsWith(source.brand)) {
+      return `${source.brand} · ${label}`;
+    }
+    return label;
+  }
+
   private sourceTitle(source: MenubarSourceInput): string {
-    if (source.kind === 'subscription') return this.who(source);
+    if (source.kind === 'subscription') return this.qualifiedName(source);
     if (source.kind === 'balance') return this.t(source.quota ? 'balance.quotaName' : 'balance.name');
     return source.name;
   }
@@ -657,11 +680,11 @@ class Builder {
     const parts: string[] = [];
     if (big) {
       const first = big.sources[0]!;
-      const name = big.sources.length > 1 ? first.brand : this.who(first);
+      const name = big.sources.length > 1 ? first.brand : this.qualifiedName(first);
       parts.push(this.t('headline.restore', { name, duration: this.duration(big.atMs - this.input.nowMs) }));
     }
     // A source already named for its reset does not also need "running low".
-    if (soon && !big?.sources.includes(soon.source)) parts.push(this.t('headline.soon', { name: this.who(soon.source) }));
+    if (soon && !big?.sources.includes(soon.source)) parts.push(this.t('headline.soon', { name: this.qualifiedName(soon.source) }));
     const sentence = (items: string[]): string | null =>
       items.length ? this.t('headline.sentence', { text: items.join(this.t('headline.joiner')) }) : null;
     if (!recommended) {
@@ -690,7 +713,7 @@ class Builder {
       };
     }
     return {
-      primary: this.t('headline.recommend', { name: this.who(recommended) }),
+      primary: this.t('headline.recommend', { name: this.qualifiedName(recommended) }),
       secondary: sentence(parts),
       alert: parts.length > 0,
     };
@@ -984,7 +1007,13 @@ class Builder {
   private subscriptionDetail(source: MenubarSubscriptionInput): MenubarDetail {
     const state = this.state(source);
     const ownerName = this.sharedIdentity(source)?.ownerName;
-    const title = ownerName ? `${ownerName} · ${source.brand}` : source.device && !source.shared ? this.who(source) : source.brand;
+    const title = ownerName
+      ? `${ownerName} · ${source.brand}`
+      : source.device && !source.shared
+        ? this.qualifiedName(source)
+        : source.poolLabel
+          ? `${source.brand} · ${source.poolLabel}`
+          : source.brand;
     // The detail page is about what actually limits the account, not the tube's weekly view.
     const limit = state.tightest;
     const handle = this.handle(source);

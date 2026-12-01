@@ -49,8 +49,9 @@ function tightestLeft(values: readonly (number | null)[]): number | null {
   return known.length > 0 ? Math.min(...known) : null;
 }
 
-/** 窗口还剩多少时间(按窗口长度的百分比)；没开始计时为 100，已过重置时刻、用过却没有重置时刻为 null。 */
+/** 窗口还剩多少时间(按窗口长度的百分比)；没开始计时为 100，未知窗口长度、已过重置时刻、用过却没有重置时刻为 null。 */
 function timeLeftPercent(window: ProviderGroupMemberQuota, now: number): number | null {
+  if (!Number.isFinite(window.windowMs) || window.windowMs <= 0) return null;
   if (window.resetAtMs === null) return window.usedPercent > 0 ? null : 100;
   const left = window.resetAtMs - now;
   return left > 0 ? Math.min(100, (left / window.windowMs) * 100) : null;
@@ -131,11 +132,12 @@ export function quotaWindowsScheduleState(windows: readonly ProviderGroupMemberQ
   const full = live.filter((w) => w.usedPercent >= 100);
   const long = live.filter((w) => w.windowMs > FIVE_HOURS_MS);
   const paced = long.length > 0 ? long : live;
+  const short = live.filter((w) => w.windowMs > 0 && w.windowMs <= FIVE_HOURS_MS);
   return {
     limited: full.length > 0,
     resetAtMs: full.length > 0 && full.every((w) => w.resetAtMs !== null) ? Math.max(...full.map((w) => w.resetAtMs!)) : null,
-    fiveHourTight: live.some((w) => w.windowMs <= FIVE_HOURS_MS && fiveHourTight(w.usedPercent, w.resetAtMs, now)),
-    fiveHourLeft: tightestLeft(live.filter((w) => w.windowMs <= FIVE_HOURS_MS).map((w) => fiveHourLeft(w.usedPercent, w.resetAtMs, now))),
+    fiveHourTight: short.some((w) => fiveHourTight(w.usedPercent, w.resetAtMs, now)),
+    fiveHourLeft: tightestLeft(short.map((w) => fiveHourLeft(w.usedPercent, w.resetAtMs, now))),
     ...paceState(paced.length > 0 ? paced : null, now),
   };
 }

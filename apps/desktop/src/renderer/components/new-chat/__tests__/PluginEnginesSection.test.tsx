@@ -1219,17 +1219,65 @@ describe('a task running on a plugin engine', () => {
       expect(claudeRow.querySelector('[data-model-source-details]')?.textContent).toContain('84%');
       expect(claudeRow.querySelector('[data-model-source-details]')?.textContent).not.toContain('8%');
 
-      // Left rail tab keeps one single 22×3px weekly bar for the most constrained pool (Gemini, 5h low).
+      // Left rail tab keeps one single 22×3px track split into one segment per pool (Gemini 89%, Claude & GPT 84%).
       const railTab = screen.getByRole('button', { name: 'Antigravity' });
       const railBars = [...railTab.querySelectorAll('[data-weekly-remaining]')];
       expect(railBars).toHaveLength(1);
-      expect(railBars[0]?.getAttribute('data-weekly-remaining')).toBe('89');
+      expect(railBars[0]?.getAttribute('data-weekly-remaining')).toBe('87');
+      const poolSegments = [...railTab.querySelectorAll('[data-plugin-rail-pool]')];
+      expect(poolSegments.map((el) => el.getAttribute('data-pool-remaining'))).toEqual(['89', '84']);
       expect(railTab.getAttribute('aria-description')).toContain('Gemini');
       expect(railTab.getAttribute('aria-description')).toContain('Claude and GPT models');
 
       // Rail + list header share one single cached usage read.
       expect(getPluginEngineUsage).toHaveBeenCalledTimes(1);
       expect(getPluginEngineUsage).toHaveBeenCalledWith(agy.key);
+    } finally {
+      window.electronAPI = prevApi;
+    }
+  });
+
+  // Bug 依据：Antigravity 中 Claude/GPT 归零而 Gemini 充裕时，左侧 Rail 曾直接取最差池画 0% + 红点 limited。
+  // 生产入口：ModelSelectorContent -> UnifiedModelRail (PluginEngineQuotaButton)。
+  // 最小失败输入：Gemini=100%、Claude & GPT=0% 时应为分段 100/0 且为 low 黄点；双池全 0% 才为 limited 红点。
+  it('keeps Antigravity rail segmented and non-limited when only Claude & GPT pool is exhausted', async () => {
+    const now = Date.now();
+    let windows = [
+      { label: 'Gemini Models · weekly', remainingPercent: 100, resetsAt: now + 6 * 86_400_000, windowMinutes: 10080 },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 3 * 86_400_000, windowMinutes: 10080 },
+    ];
+    const getPluginEngineUsage = vi.fn(async () => ({ updatedAt: now, windows }));
+    const prevApi = window.electronAPI;
+    window.electronAPI = { ...(prevApi ?? {}), maker: { ...(prevApi?.maker ?? {}), getPluginEngineUsage } } as typeof window.electronAPI;
+    try {
+      const agy = engine('_root__cindy-antigravity-partial:agy', 'Antigravity', {
+        reportsUsage: true,
+        models: [
+          { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+          { id: 'claude-sonnet-5-5', displayName: 'Claude Sonnet 5.5' },
+        ],
+      });
+      const first = renderDraftPicker({ engines: [agy], active: null, onSelect: vi.fn() });
+      await screen.findByLabelText(/Gemini · 100%.*Claude & GPT · 0%/);
+      const railTab = screen.getByRole('button', { name: 'Antigravity' });
+      expect([...railTab.querySelectorAll('[data-plugin-rail-pool]')].map((el) => el.getAttribute('data-pool-remaining'))).toEqual(['100', '0']);
+      expect(railTab.querySelector('[data-quota-warning="low"]')).toBeTruthy();
+      expect(railTab.querySelector('[data-quota-warning="limited"]')).toBeNull();
+      first.unmount();
+
+      // When every pool is exhausted, the rail dot escalates to 'limited'.
+      windows = [
+        { label: 'Gemini Models · weekly', remainingPercent: 0, resetsAt: now + 6 * 86_400_000, windowMinutes: 10080 },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 3 * 86_400_000, windowMinutes: 10080 },
+      ];
+      const agyAllEmpty = engine('_root__cindy-antigravity-empty:agy', 'Antigravity', {
+        reportsUsage: true,
+        models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+      });
+      renderDraftPicker({ engines: [agyAllEmpty], active: null, onSelect: vi.fn() });
+      await screen.findByLabelText(/Gemini · 0%.*Claude & GPT · 0%/);
+      const emptyRailTab = screen.getByRole('button', { name: 'Antigravity' });
+      expect(emptyRailTab.querySelector('[data-quota-warning="limited"]')).toBeTruthy();
     } finally {
       window.electronAPI = prevApi;
     }
@@ -1379,10 +1427,11 @@ describe('a task running on a plugin engine', () => {
       addModelFavorite({ providerId: agyEngine.providerId, modelId: 'orchestrator-neon', agent: 'cc', effort: 'high' });
 
       renderDraftPicker({ engines: [agyEngine, sharedEngine], active: null, onSelect: vi.fn() });
-      // Rail button renders weekly remaining bar (tightest weekly = 60%) + short-low warning dot.
+      // Rail button renders one segmented 22×3px bar (Gemini 95% + Claude & GPT 60%, average 78%) + short-low warning dot.
       const railButton = screen.getByRole('button', { name: 'Antigravity' });
       await act(async () => { await Promise.resolve(); });
-      expect(railButton.querySelector('[data-weekly-remaining]')?.getAttribute('data-weekly-remaining')).toBe('60');
+      expect(railButton.querySelector('[data-weekly-remaining]')?.getAttribute('data-weekly-remaining')).toBe('78');
+      expect([...railButton.querySelectorAll('[data-plugin-rail-pool]')].map((el) => el.getAttribute('data-pool-remaining'))).toEqual(['95', '60']);
       expect(railButton.querySelector('[data-quota-warning="low"]')).toBeTruthy();
 
       // Group header uses clickable [data-pool-quota-summary]; separate pools keep separate weekly

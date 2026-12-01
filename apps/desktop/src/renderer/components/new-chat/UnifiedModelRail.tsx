@@ -7,6 +7,7 @@ import { History, LayoutGrid, Share2, Sparkles, Star } from 'lucide-react';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { useTranslation } from 'react-i18next';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
+import type { QuotaLevel } from '@cindy/maker-shared/quota-level';
 import { pickPluginEngineQuotaPools, pickPluginEngineWeeklyQuota } from '@cindy/maker-shared/plugin-engine-quota';
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
@@ -406,10 +407,12 @@ function PluginEngineQuotaButton(props: RailButtonProps & { pluginEngine: { key:
     return () => { active = false; };
   }, [usageDeviceId, props.pluginEngine.key, targetKey]);
   const usage = reading?.targetKey === targetKey ? reading.usage : null;
-  // Engines with separate model pools (Antigravity: Gemini vs Claude & GPT) keep one rail bar for
-  // the tightest pool, but a warning names its pool and never claims the whole engine is exhausted.
+  // Engines with separate model pools (Antigravity: Gemini vs Claude & GPT) split the single
+  // 22×3px rail track into one segment per pool so one exhausted pool never blanks another,
+  // and only show a red 'limited' dot when every pool is exhausted.
   const pools = pickPluginEngineQuotaPools(usage, now);
-  const worstPool = pools?.reduce((worst, pool) => {
+  const multiPools = pools && pools.length > 1 ? pools : null;
+  const worstPool = multiPools?.reduce((worst, pool) => {
     const rank = (candidate: typeof pool) => (candidate.overview.limited ? 2 : candidate.overview.shortLow ? 1 : 0);
     if (rank(pool) !== rank(worst)) return rank(pool) > rank(worst) ? pool : worst;
     return pool.remaining < worst.remaining ? pool : worst;
@@ -421,17 +424,33 @@ function PluginEngineQuotaButton(props: RailButtonProps & { pluginEngine: { key:
     overview.primary && typeof overview.primary.resetsAt === 'number' && overview.primary.resetsAt > 0
       ? overview.primary.resetsAt / 1000
       : null;
-  const quota = overview.primary
-    ? { usedPercent: 100 - overview.primary.remainingPercent, resetsAt: primaryResetsAtSec }
+  const multiPoolAverageRemaining = multiPools
+    ? Math.round(multiPools.reduce((sum, pool) => sum + pool.remaining, 0) / multiPools.length)
     : null;
-  const weeklyRemaining = overview.primary ? Math.round(overview.primary.remainingPercent) : null;
-  const subOverview = weeklyRemaining !== null
-    ? subscriptionQuotaOverview([{ remaining: weeklyRemaining, resetsAt: primaryResetsAtSec }], now)
-    : null;
+  const quota = multiPoolAverageRemaining !== null
+    ? { usedPercent: 100 - multiPoolAverageRemaining, resetsAt: null }
+    : overview.primary
+      ? { usedPercent: 100 - overview.primary.remainingPercent, resetsAt: primaryResetsAtSec }
+      : null;
+  const subOverview = multiPools
+    ? subscriptionQuotaOverview(
+        multiPools.map((pool) => ({
+          remaining: pool.remaining,
+          resetsAt:
+            pool.overview.primary && typeof pool.overview.primary.resetsAt === 'number' && pool.overview.primary.resetsAt > 0
+              ? pool.overview.primary.resetsAt / 1000
+              : null,
+        })),
+        now,
+      )
+    : overview.primary
+      ? subscriptionQuotaOverview([{ remaining: Math.round(overview.primary.remainingPercent), resetsAt: primaryResetsAtSec }], now)
+      : null;
+  const allPoolsLimited = multiPools ? multiPools.every((pool) => pool.overview.limited) : overview.limited;
   const recoverySec = overview.recoveryResetsAt !== null ? overview.recoveryResetsAt / 1000 : null;
   const pluginWarning = overview.limited
     ? {
-        kind: 'limited' as const,
+        kind: (allPoolsLimited ? 'limited' : 'low') as 'limited' | 'low',
         label: poolPrefix + (recoverySec
           ? t('subscriptionAccounts.quotaRecoverIn', { duration: formatQuotaResetDuration(recoverySec, now, t) })
           : t('subscriptionAccounts.quotaExhausted')),
@@ -442,7 +461,13 @@ function PluginEngineQuotaButton(props: RailButtonProps & { pluginEngine: { key:
           label: poolPrefix + t('subscriptionAccounts.quotaFiveHourRemaining', { percent: Math.round(overview.shortWindow.remainingPercent) }),
         }
       : null;
-  const tooltipWindows = pools ? pools.flatMap((pool) => pool.overview.liveWindows) : overview.liveWindows;
+  const pluginPoolBars = multiPools?.map((pool) => ({
+    id: pool.id,
+    label: pool.label,
+    remaining: pool.remaining,
+    level: pool.level,
+  }));
+  const tooltipWindows = multiPools ? multiPools.flatMap((pool) => pool.overview.liveWindows) : overview.liveWindows;
   const pluginTooltipLines = [
     ...tooltipWindows.map((row) =>
       [
@@ -459,6 +484,7 @@ function PluginEngineQuotaButton(props: RailButtonProps & { pluginEngine: { key:
     <RailButtonView
       {...props}
       quota={quota}
+      pluginPoolBars={pluginPoolBars}
       pluginWarning={pluginWarning}
       pluginResetSoon={!!subOverview?.resetSoonCount}
       pluginTooltipLines={pluginTooltipLines.length > 0 ? pluginTooltipLines : undefined}
@@ -508,6 +534,7 @@ function RailButtonView({
   selectedUpload,
   quota: ownQuota,
   pool,
+  pluginPoolBars,
   pluginWarning,
   pluginResetSoon = false,
   pluginTooltipLines,
@@ -515,6 +542,7 @@ function RailButtonView({
 }: RailButtonProps & {
   quota?: ReturnType<typeof useProviderWeeklyQuota>;
   pool?: ModelPoolQuota | null;
+  pluginPoolBars?: ReadonlyArray<{ id: string; label: string; remaining: number; level: QuotaLevel }>;
   pluginWarning?: { kind: 'limited' | 'low'; label: string } | null;
   pluginResetSoon?: boolean;
   pluginTooltipLines?: string[];
@@ -659,28 +687,65 @@ function RailButtonView({
           />
         )}
         {quota && (
-          <span
-            aria-hidden="true"
-            data-weekly-remaining={remaining}
-            data-mixed-remaining={mixed ? remaining : undefined}
-            className="absolute bottom-[3px] h-[3px] w-[22px] overflow-hidden rounded-full"
-            style={{
-              color: isActive
-                ? undefined
-                : 'color-mix(in srgb, var(--text-primary) 40%, var(--text-secondary))',
-              backgroundColor: 'color-mix(in srgb, currentColor 18%, transparent)',
-            }}
-          >
+          pluginPoolBars && pluginPoolBars.length > 1 ? (
             <span
-              className={cn(
-                'block h-full rounded-full',
-                quotaSeverity(quota.usedPercent) === 'normal'
-                  ? 'bg-current'
-                  : QUOTA_FILL_COLOR_CLASSES[quotaSeverity(quota.usedPercent)],
-              )}
-              style={{ width: `${100 - quota.usedPercent}%` }}
-            />
-          </span>
+              aria-hidden="true"
+              data-weekly-remaining={remaining}
+              data-mixed-remaining={mixed ? remaining : undefined}
+              className="absolute bottom-[3px] flex h-[3px] w-[22px] items-center gap-[2px]"
+              style={{
+                color: isActive
+                  ? undefined
+                  : 'color-mix(in srgb, var(--text-primary) 40%, var(--text-secondary))',
+              }}
+            >
+              {pluginPoolBars.map((segment) => {
+                const severity = quotaSeverity(100 - segment.remaining);
+                return (
+                  <span
+                    key={segment.id}
+                    data-plugin-rail-pool={segment.id}
+                    data-pool-remaining={segment.remaining}
+                    className="h-full flex-1 overflow-hidden rounded-full"
+                    style={{
+                      backgroundColor: 'color-mix(in srgb, currentColor 18%, transparent)',
+                    }}
+                  >
+                    <span
+                      className={cn(
+                        'block h-full rounded-full',
+                        severity === 'normal' ? 'bg-current' : QUOTA_FILL_COLOR_CLASSES[severity],
+                      )}
+                      style={{ width: `${segment.remaining}%` }}
+                    />
+                  </span>
+                );
+              })}
+            </span>
+          ) : (
+            <span
+              aria-hidden="true"
+              data-weekly-remaining={remaining}
+              data-mixed-remaining={mixed ? remaining : undefined}
+              className="absolute bottom-[3px] h-[3px] w-[22px] overflow-hidden rounded-full"
+              style={{
+                color: isActive
+                  ? undefined
+                  : 'color-mix(in srgb, var(--text-primary) 40%, var(--text-secondary))',
+                backgroundColor: 'color-mix(in srgb, currentColor 18%, transparent)',
+              }}
+            >
+              <span
+                className={cn(
+                  'block h-full rounded-full',
+                  quotaSeverity(quota.usedPercent) === 'normal'
+                    ? 'bg-current'
+                    : QUOTA_FILL_COLOR_CLASSES[quotaSeverity(quota.usedPercent)],
+                )}
+                style={{ width: `${100 - quota.usedPercent}%` }}
+              />
+            </span>
+          )
         )}
       </button>
     </Tip>

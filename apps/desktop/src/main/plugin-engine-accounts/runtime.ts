@@ -9,6 +9,11 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 
+import {
+  effectivePluginWindowMinutes,
+  pickPluginEngineQuotaPools,
+  selectPluginWindowsForModel,
+} from '@cindy/maker-shared/plugin-engine-quota';
 import type { GhostHarnessAccountStatus, GhostHarnessUsage } from '@cindy/plugin-protocol';
 
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -374,20 +379,51 @@ async function readUsage(
 }
 
 /** Scheduling facts of an account's usage for one model (the windows that limit that model). */
-export function pluginUsageState(usage: GhostHarnessUsage | null | undefined, model: string | undefined, now: number) {
-  const windows = (usage?.windows ?? []).filter(window => !window.models || (!!model && window.models.includes(model)));
-  const live = windows.filter(window => window.resetsAt === undefined || window.resetsAt > now);
+export function pluginUsageState(
+  usage: GhostHarnessUsage | null | undefined,
+  model: string | undefined,
+  now: number,
+  modelDisplayName?: string | null,
+) {
+  const trimmedModel = model?.trim() ?? '';
+  const hasSpecificModel = trimmedModel !== '' && trimmedModel !== PLUGIN_ENGINE_DEFAULT_MODEL;
+  const live = hasSpecificModel
+    ? selectPluginWindowsForModel(
+      usage?.windows,
+      { id: trimmedModel, displayName: modelDisplayName ?? null },
+      now,
+      { strictModelMatch: true, includeExpired: false },
+    ).windows
+    : (usage?.windows ?? []).filter(window => window.resetsAt === undefined || window.resetsAt > now);
+
+  // Without a specific model (account-level status), a multi-pool engine like Antigravity
+  // (Gemini vs Claude & GPT) is only account-wide limited when every pool is exhausted.
+  const multiPools = !hasSpecificModel ? pickPluginEngineQuotaPools(usage, now) : null;
   const full = live.filter(window => window.remainingPercent <= 0);
-  const timed = live.filter(window => window.windowMinutes !== undefined).map(window => ({
-    usedPercent: 100 - window.remainingPercent,
-    resetAtMs: window.resetsAt ?? null,
-    windowMs: window.windowMinutes! * 60_000,
-  }));
+  const limited = multiPools && multiPools.length > 1
+    ? multiPools.every(pool => pool.overview.limited)
+    : full.length > 0;
+  const resetAtMs = multiPools && multiPools.length > 1
+    ? (limited && multiPools.every(pool => pool.overview.recoveryResetsAt !== null)
+      ? Math.min(...multiPools.map(pool => pool.overview.recoveryResetsAt!))
+      : null)
+    : (full.length > 0 && full.every(window => window.resetsAt !== undefined)
+      ? Math.max(...full.map(window => window.resetsAt!))
+      : null);
+
+  const timed = live.flatMap(window => {
+    const minutes = effectivePluginWindowMinutes(window);
+    if (minutes === null || minutes <= 0) return [];
+    return [{
+      usedPercent: 100 - window.remainingPercent,
+      resetAtMs: window.resetsAt ?? null,
+      windowMs: minutes * 60_000,
+    }];
+  });
   const schedule = timed.length ? quotaWindowsScheduleState(timed, now) : null;
   return {
-    limited: full.length > 0,
-    resetAtMs: full.length > 0 && full.every(window => window.resetsAt !== undefined)
-      ? Math.max(...full.map(window => window.resetsAt!)) : null,
+    limited,
+    resetAtMs,
     urgency: schedule?.urgency ?? null,
     fiveHourTight: schedule?.fiveHourTight ?? false,
     fiveHourLeft: schedule?.fiveHourLeft ?? null,
