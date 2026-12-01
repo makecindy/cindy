@@ -34,7 +34,10 @@
   "list": {
     "noMessages": "メッセージはまだありません",
     "empty": "グループチャットはまだありません。+ をタップして仲間を集めましょう。",
-    "running": "仲間が作業中"
+    "running": "仲間が作業中",
+    "preview": "{{name}}: {{text}}",
+    "previewYou": "あなた: {{text}}",
+    "task": "[タスク] {{text}}"
   },
   "create": {
     "cloudBuddyReplyLimit": "クラウドのコンピューターで動く仲間も参加できますが、グループチャットへの返信はまだできません。",
@@ -260,7 +263,16 @@
       "failed": "失敗",
       "cancelled": "キャンセル済み",
       "timed-out": "タイムアウト"
-    }
+    },
+    "live": {
+      "running": "進行中",
+      "waiting": "返信待ち",
+      "idle": "待機中",
+      "failed": "エラー"
+    },
+    "askedBy": "{{requester}} の依頼",
+    "untitled": "無題のタスク",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "ファイルはパソコンにあります。パソコンで開いてください",
@@ -658,6 +670,7 @@
     "resetAvatar": "デフォルトに戻す",
     "avatarFailed": "このグループのアイコンを変更できませんでした。もう一度お試しください。",
     "inviteLinkNote": "リンクを友だちに送ると、相手が確認して参加します。",
+    "publicAddressHint": "このグループの公開リンクです。メンバー全員が同じリンクを共有します。",
     "copy": "コピー",
     "close": "閉じる",
     "copied": "招待リンクをコピーしました",
@@ -673,6 +686,7 @@
     "inviteLink": "招待リンク",
     "pasteLink": "招待リンクを貼り付け",
     "invitedBy": "{{name}} からの招待",
+    "publicGroup": "公開グループ：このリンクを知っていれば誰でも参加できます",
     "accept": "承諾して参加",
     "previewInvite": "続ける",
     "loadingInvite": "招待を読み込んでいます…",

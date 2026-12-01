@@ -82,6 +82,12 @@ export interface ApiFetchOptions {
   allowedRedactedErrorCodes?: readonly string[];
   /** Expected compatibility responses still throw, but log at debug instead of warn. */
   expectedErrors?: readonly { status: number; code?: string }[];
+  /**
+   * 仅用于已确认幂等的请求：遇到瞬时网关故障（502/504 或无应用层错误码的 503）时，
+   * 在遵守 signal、剩余 timeoutMs 与每次 baseUrl scope 校验的前提下，带 200–600ms
+   * 随机抖动退避最多重试 1 次。默认 0（不重试）；绝不对 429、4xx、500 或网络超时重试。
+   */
+  transientGatewayRetries?: 0 | 1;
 }
 
 export interface ServerApiClientPorts {
@@ -89,11 +95,17 @@ export interface ServerApiClientPorts {
   locale(): string;
   auth: Pick<typeof import('./authManager.js'), 'getAccessToken' | 'refresh' | 'invalidateSession'>;
   log: Pick<ReturnType<typeof createLogger>, 'debug' | 'warn' | 'error'>;
+  random?: () => number;
 }
+
+const TRANSIENT_RETRY_MIN_DELAY_MS = 200;
+const TRANSIENT_RETRY_JITTER_MS = 400;
+const TRANSIENT_RETRY_MIN_REMAINING_MS = 500;
 
 /** Common request, refresh, redaction and error contract for both launchers. */
 export function createServerApiClient(ports: ServerApiClientPorts) {
 const { log } = ports;
+const random = ports.random ?? Math.random;
 function redactedLogPath(apiPath: string): string {
   const pathname = apiPath.split(/[?#]/, 1)[0];
   const segments = pathname.split('/').filter(Boolean).slice(0, 3);
@@ -289,31 +301,112 @@ function waitForRefresh(refresh: Promise<boolean>, signal?: AbortSignal): Promis
   });
 }
 
+function waitWithAbort(delayMs: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  if (delayMs <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+      reject(signal!.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort);
+      resolve();
+    }, delayMs);
+    timer.unref?.();
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+}
+
+function isTransientGatewayResponse<T>(result: RawResponse<T>): boolean {
+  if (result.ok) return false;
+  if (result.status === 502 || result.status === 504) return true;
+  // Structured 503 payloads (e.g. SERVICE_UNAVAILABLE when an executor is busy)
+  // are authoritative application rejections, not transient gateway blips.
+  return result.status === 503 && readErrorCode(result.data) === null;
+}
+
 /**
  * 高层 API：成功 → 返回 data；失败 → throw ServerApiError。
  * 可恢复的 401 自动 refresh 一次再重试（除非 `skipAutoRefresh`）。
+ * 显式声明 `transientGatewayRetries: 1` 的幂等请求在瞬时 502/503/504 后带抖动最多重试一次。
  */
 async function serverApiFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<T> {
+  const maxTransientRetries = Math.min(1, Math.max(0, Math.floor(opts.transientGatewayRetries ?? 0)));
+  const totalTimeoutMs = opts.timeoutMs ?? 0;
+  const deadlineAt = totalTimeoutMs > 0 ? Date.now() + totalTimeoutMs : undefined;
+  const remainingTimeoutMs = () => (deadlineAt !== undefined ? Math.max(0, deadlineAt - Date.now()) : 0);
+  const hopOpts = (): ApiFetchOptions => (
+    deadlineAt !== undefined ? { ...opts, timeoutMs: Math.max(1, remainingTimeoutMs()) } : opts
+  );
+
   let result = await rawFetch<T>(apiPath, opts);
   opts.signal?.throwIfAborted();
   let refreshedAndRetried = false;
-  const firstCode = readErrorCode(result.data) ?? statusToCode(result.status);
+  let transientRetriesUsed = 0;
 
-  if (
-    result.status === 401 &&
-    result.sentAuthorization &&
-    !opts.skipAutoRefresh &&
-    firstCode !== 'ACCOUNT_UNAVAILABLE' &&
-    isRefreshableUnauthorizedCode(firstCode)
-  ) {
-    opts.signal?.throwIfAborted();
-    const refreshed = await waitForRefresh(ports.auth.refresh({ serverRejectedToken: true }), opts.signal);
-    opts.signal?.throwIfAborted();
-    if (refreshed) {
-      refreshedAndRetried = true;
-      result = await rawFetch<T>(apiPath, opts);
+  for (;;) {
+    const currentCode = readErrorCode(result.data) ?? statusToCode(result.status);
+    if (
+      !refreshedAndRetried &&
+      result.status === 401 &&
+      result.sentAuthorization &&
+      !opts.skipAutoRefresh &&
+      currentCode !== 'ACCOUNT_UNAVAILABLE' &&
+      isRefreshableUnauthorizedCode(currentCode)
+    ) {
       opts.signal?.throwIfAborted();
+      const refreshed = await waitForRefresh(ports.auth.refresh({ serverRejectedToken: true }), opts.signal);
+      opts.signal?.throwIfAborted();
+      if (refreshed) {
+        if (maxTransientRetries > 0 && deadlineAt !== undefined && remainingTimeoutMs() <= 0) {
+          // 刷新已成功但调用方总预算耗尽：未真正发起刷新后重试，既不得设置
+          // refreshedAndRetried 触发误退登，也不应把刷新前的旧 401 当成当前拒绝返回。
+          result = {
+            ok: false,
+            status: 0,
+            data: null,
+            servedBaseUrl: result.servedBaseUrl,
+            sentAuthorization: result.sentAuthorization,
+          };
+          break;
+        }
+        refreshedAndRetried = true;
+        result = await rawFetch<T>(apiPath, maxTransientRetries > 0 ? hopOpts() : opts);
+        opts.signal?.throwIfAborted();
+        continue;
+      }
+      break;
     }
+
+    if (transientRetriesUsed < maxTransientRetries && isTransientGatewayResponse(result)) {
+      opts.signal?.throwIfAborted();
+      // 提前复验动态 baseUrl（含账号/区域 scope 检查），避免对已失效 scope 空等退避。
+      if (typeof opts.baseUrl === 'function') opts.baseUrl();
+      const delayMs = TRANSIENT_RETRY_MIN_DELAY_MS + Math.floor(random() * TRANSIENT_RETRY_JITTER_MS);
+      if (deadlineAt !== undefined && remainingTimeoutMs() < delayMs + TRANSIENT_RETRY_MIN_REMAINING_MS) {
+        break;
+      }
+      transientRetriesUsed++;
+      log.debug(
+        'serverApiFetch.transient_retry',
+        'path=' + (opts.logLabel ?? redactedLogPath(apiPath)),
+        'method=' + (opts.method ?? 'GET'),
+        'status=' + result.status,
+        'delayMs=' + delayMs,
+      );
+      await waitWithAbort(delayMs, opts.signal);
+      opts.signal?.throwIfAborted();
+      if (deadlineAt !== undefined && remainingTimeoutMs() < TRANSIENT_RETRY_MIN_REMAINING_MS) {
+        break;
+      }
+      result = await rawFetch<T>(apiPath, hopOpts());
+      opts.signal?.throwIfAborted();
+      continue;
+    }
+
+    break;
   }
 
   if (!result.ok) {

@@ -428,6 +428,10 @@ export type InteractionDecision =
       inProgress?: boolean;
       /** Stable question id; legacy callers use question/header text. */
       answers: Record<string, string>;
+      /** Explicit question keys skipped by the user (distinct from omitted/unanswered keys). */
+      skippedKeys?: string[];
+      /** Main-verified responder attribution for shared tasks; never trusted from client payload. */
+      answeredBy?: import('@cindy/maker-shared').AskQuestionResponder;
       /** Local Desktop async question image attachments bound to this requestId. */
       attachments?: AskUserQuestionImageAttachment[];
       /**

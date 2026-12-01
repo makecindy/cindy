@@ -11,7 +11,8 @@ import { readBotTaskResults } from '@cindy/maker-shared/botCollaboration';
 import {
   asyncQuestionNeedsSupplement, asyncQuestionReplyDisplayText, formatAsyncQuestionReplyDisplay,
   formatAsyncQuestionSupplement, isAnsweredAsyncQuestionClientId, isAsyncQuestionReplyClientId,
-  remoteInteractionHandling,
+  normalizeAskQuestionResponder, normalizeAskSkippedKeys, remoteInteractionHandling,
+  type AskQuestionResponder,
 } from '@cindy/maker-shared/interaction';
 import { isComposerTypingRecently } from './composerTypingActivity';
 import { findErrorTailMessage } from './errorTailMessage';
@@ -662,6 +663,10 @@ export interface ChatMessage {
   askUserQuestions?: AskUserQuestionItem[];
   /** All answers: questionText → reply */
   askUserAnswers?: Record<string, string>;
+  /** Explicit keys the user clicked Skip on (distinct from omitted/unanswered keys). */
+  askUserSkippedKeys?: string[];
+  /** Main-verified responder attribution in shared tasks. */
+  askUserAnsweredBy?: AskQuestionResponder;
   /** Images submitted with an async ask_user_question answer */
   askUserImages?: RenderImageAttachment[];
   // Legacy single-question fields (kept for history compat)
@@ -1026,6 +1031,8 @@ export interface AskUserDraft {
   requestId: string;
   currentIndex: number;
   answers: Record<string, string>;
+  skippedKeys?: string[];
+  confirmedKeys?: string[];
   started?: boolean;
   customInput?: string;
   selectedLabels?: string[];
@@ -3914,9 +3921,10 @@ function _purgeSession(sessionId: string): void {
  * Sessions that are currently streaming or running are skipped — we never evict
  * an in-flight session.
  */
-function _evictLruIfNeeded(): void {
+function _evictLruIfNeeded(protectSessionId?: string): void {
   while (sessions.size > MAX_CACHED_SESSIONS) {
     const candidate = _accessOrder.find((id) => {
+      if (id === protectSessionId) return false;
       const s = sessions.get(id);
       // 与 _trimMessagesIfNeeded / _softEvictIdleSessions 对齐:绝不回收仍被 mounted view
       // 看着的 session(多窗/分屏副屏钉的 idle 会话),否则 _purgeSession 删 listeners
@@ -4966,12 +4974,26 @@ function _isBackgroundOnlySession(sessionId: string): boolean {
  * - 远端会话：行在远端主机上。设备已断开、或远端视图不能再拉详情时取不回来，
  *   此时裁掉的行就永远丢了（device-link 路径下远端任务可以在首次打开前就断连）。
  */
-function _rowsAreReloadable(sessionId: string): boolean {
+function isRemoteDeviceOnline(deviceId: string): boolean {
+  if (isRemoteDeviceMarkedDisconnected(deviceId)) return false;
+  return (
+    typeof remoteProjectsStore.getDeviceIds === 'function' &&
+    remoteProjectsStore.getDeviceIds().includes(deviceId)
+  );
+}
+
+function _rowsAreReloadable(
+  sessionId: string,
+  opts?: { allowUnopenedRemote?: boolean },
+): boolean {
   const deviceId = remoteProjectsStore.getSessionDeviceId(sessionId);
   if (!deviceId) return true;
   if (isRemoteDeviceMarkedDisconnected(deviceId)) return false;
   const view = getRemoteHistoryView(sessionId);
-  return view ? view.canReloadDetails() : false;
+  if (view) return view.canReloadDetails();
+  // 未在本窗口打开过的远端会话尚未创建 remoteHistoryView；只有远端设备明确处于
+  // connected 态时，首次打开才可经 ensureInitialMessages 从远端主库拉取完整历史。
+  return opts?.allowUnopenedRemote === true && isRemoteDeviceOnline(deviceId);
 }
 
 function _capUnopenedSessionMessages(sessionId: string, state: SessionChatState): void {
@@ -4984,7 +5006,7 @@ function _capUnopenedSessionMessages(sessionId: string, state: SessionChatState)
   // 「正在生成的回复」，而后续增量只会去替换那条已经不存在的行。
   if (state.streamingClientId !== null) return;
   // 远端行取不回来（设备断开 / 远端视图不能再拉详情）：不能丢。
-  if (!_rowsAreReloadable(sessionId)) return;
+  if (!_rowsAreReloadable(sessionId, { allowUnopenedRemote: true })) return;
   let characters = 0;
   const kept: ChatMessage[] = [];
   for (let index = state.messages.length - 1; index >= 0; index -= 1) {
@@ -5107,9 +5129,13 @@ function _softEvictIdleSessions(): void {
     // refreshes on return; never-opened sessions will read history on first open.
     const view = getRemoteHistoryView(sessionId);
     const deviceId = remoteProjectsStore.getSessionDeviceId(sessionId);
+    const canRetireUnopenedRemote =
+      deviceId !== undefined && _isBackgroundOnlySession(sessionId) && isRemoteDeviceOnline(deviceId);
     if (_activeViewSessions.has(sessionId)
       || (deviceId && isRemoteDeviceMarkedDisconnected(deviceId))
-      || (view ? !view.canReloadDetails() : state.historyLoaded || !!deviceId)) continue;
+      || (view
+        ? !view.canReloadDetails()
+        : state.historyLoaded || (Boolean(deviceId) && !canRetireUnopenedRemote))) continue;
     const retired = retiredDurableToolPairs(state.messages, () => true);
     if (retired.size) setState(sessionId, current => ({ ...current,
       messages: current.messages.filter(row => !retired.has(row)),
@@ -5200,7 +5226,7 @@ function getOrCreateState(sessionId: string): SessionChatState {
     sessionIncarnations.set(sessionId, nextSessionIncarnation++);
     sessions.set(sessionId, state);
     _touchSession(sessionId);
-    _evictLruIfNeeded();
+    _evictLruIfNeeded(sessionId);
   } else {
     _touchSession(sessionId);
   }
@@ -5212,7 +5238,8 @@ function setState(
   updater: (prev: SessionChatState) => SessionChatState,
   opts: { deferNotification?: boolean; fromInputProjection?: boolean } = {},
 ): void {
-  const prev = getOrCreateState(sessionId);
+  const existing = sessions.get(sessionId);
+  const prev = existing ?? createInitialState();
   let next = updater(prev);
   if (next === prev) return;
   // Only an input projection can confirm eligibility. Every other transition
@@ -5237,7 +5264,14 @@ function setState(
   if (previousIssueRequestId && next.pendingIssueConfirm?.requestId !== previousIssueRequestId) {
     clearIssueConfirmDraft(sessionId, previousIssueRequestId);
   }
+  if (!existing) {
+    sessionIncarnations.set(sessionId, nextSessionIncarnation++);
+  }
   sessions.set(sessionId, next);
+  _touchSession(sessionId);
+  if (!existing) {
+    _evictLruIfNeeded(sessionId);
+  }
   if (
     prev.askUserDraft !== next.askUserDraft ||
     prev.askUserDrafts !== next.askUserDrafts ||
@@ -6085,6 +6119,9 @@ function hydratePersistedMessage(
     hydrated.askUserStatus = existing.askUserStatus;
     hydrated.askUserReply = existing.askUserReply;
     hydrated.askUserAnswers = existing.askUserAnswers;
+    hydrated.askUserSkippedKeys = existing.askUserSkippedKeys;
+    hydrated.askUserAnsweredBy = existing.askUserAnsweredBy;
+    hydrated.askUserWithdrawalReason = existing.askUserWithdrawalReason;
     hydrated.askUserImages = existing.askUserImages;
   }
   if (
@@ -7504,10 +7541,6 @@ export function handleStreamEvent(
         // accumulated delta text doesn't linger in memory.
         pendingPermission: null,
         ...retainAsyncQuestions(state),
-        // F-AUQ-MIN-5: same reset as the 'done' path.
-        askUserViewerState: state.askUserViewerState,
-        // F-AUQ-DRAFT: same reset as the 'done' path.
-        askUserDraft: state.askUserDraft,
         pendingPlanReview: null,
         pendingIssueConfirm: null,
         pendingRenameSessionsConfirm: null,
@@ -7653,10 +7686,17 @@ export function handleStreamEvent(
         // 卡片据此渲染 ✓ 选项);无答案关闭只将 pending 标 expired，保留已回答记录。
         // 多窗口输家可能已经乐观写成 answered；仍要用赢家决策覆盖，不能只认 pending。
         const answers = resolved?.answers as Record<string, string> | undefined;
+        const skippedKeys = normalizeAskSkippedKeys(resolved?.skippedKeys);
+        const answeredBy = normalizeAskQuestionResponder(resolved?.answeredBy);
         const resolvedImages = parseAskUserImages(resolved?.images ?? resolved?.attachments);
         const dismissed = resolved?.dismissed === true;
-        const askUserReply = answers && !dismissed ? formatAskUserReply(answers) : '';
+        const hasSettledAnswerOrSkip = Boolean(
+          answers &&
+          !dismissed &&
+          (Object.keys(answers).length > 0 || (skippedKeys?.length ?? 0) > 0 || (resolvedImages?.length ?? 0) > 0),
+        );
         const withdrawalReason = data.reason === 'question_withdrawn' ? data.withdrawalReason : undefined;
+        const askUserReply = hasSettledAnswerOrSkip && answers ? formatAskUserReply(answers) : '';
         const releasesProtectedAsk = data.reason === 'resolved' && !dismissed &&
           state.protectedAskUser?.pending.requestId === data.requestId;
         return {
@@ -7674,12 +7714,14 @@ export function handleStreamEvent(
           } : {}),
           messages: state.messages.map((m) =>
             m.role === 'ask_user' && m.askUserRequestId === data.requestId
-              ? answers && !dismissed
+              ? hasSettledAnswerOrSkip && answers
                 ? {
                     ...m,
                     askUserStatus: 'answered' as const,
                     askUserReply,
                     askUserAnswers: answers,
+                    ...(skippedKeys?.length ? { askUserSkippedKeys: skippedKeys } : { askUserSkippedKeys: undefined }),
+                    ...(answeredBy ? { askUserAnsweredBy: answeredBy } : {}),
                     ...(resolvedImages ? { askUserImages: resolvedImages } : {}),
                   }
                 : m.askUserStatus === 'pending'
@@ -7740,7 +7782,7 @@ export function handleStreamEvent(
       // Compare fields rather than JSON object key order; changed questions must
       // still take the normal initialization path.
       const previousAsk = allPendingQuestions(state).find((q) => q.requestId === data.requestId);
-      const keepAskProgress = previousAsk?.requestId === data.requestId &&
+      const keepAskIdentity = previousAsk?.requestId === data.requestId &&
         previousAsk.questions.length === data.questions.length &&
         previousAsk.questions.every((question, index) => {
           const next = data.questions[index];
@@ -7755,6 +7797,7 @@ export function handleStreamEvent(
               option.preview === next.options?.[optionIndex]?.preview,
             );
         });
+      const keepAskProgress = keepAskIdentity;
       // F1-a: ask_user 消息的落库(+ 在飞 assistant flush)已收口 main
       // (messagePersistBroadcaster.onInteractionMessage,在 setInteractionListener 里),
       // renderer 只做 UI:finalize 在飞气泡 + 用 main 下发的 persistId 建 ask_user 气泡
@@ -10482,7 +10525,11 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
               break;
             }
             // fast 开关读 chat in-memory,分片更新不灌它 → 这里把 fastMode 同步进来(以被控端为准)。
-            mirrorSessionFields(p.sessionId, p.patch);
+            // 仅同步本窗口已有 chat slice 的会话：未打开的远端会话已写入 remoteProjectsStore，
+            // 打开时由 ensureInitialMessages / sessions:get 水合，避免无关列表广播建壳挤爆 LRU。
+            if (sessions.has(p.sessionId)) {
+              mirrorSessionFields(p.sessionId, p.patch);
+            }
             // 会话在被控端被删除 / 归档 → 同步清掉活动镜像,避免孤儿状态点。
             if (terminal) {
               removeRemoteSessionActivityEntry(p.sessionId, push.deviceId);
@@ -10945,9 +10992,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
 
   // ── 插件任务页开页(taskView 槽):main 已做资格审与落点解析,这里只在该任务的
   // 右侧栏打开 / 聚焦任务页页签。只由主窗口处理；显式 focus 才按用户导航打开。
-  bindIpc(
-    (cb: (data: unknown, ownerStamp?: unknown) => void) =>
-      window.electronAPI.ghosts?.onTaskViewOpen?.(cb),
+  bindOptionalIpc(
+    window.electronAPI.ghosts?.onTaskViewOpen,
+    window.electronAPI.ghosts,
     (raw: unknown, ownerStamp?: unknown) => {
       if (!isCurrentLocalLiveIngress(ownerStamp)) return;
       if (isSidebarWindow() || isSecondaryWindow()) return;
@@ -13022,6 +13069,10 @@ function settleRemoteOptimisticFailure(sessionId: string, clientId: string, erro
 async function pumpRemoteOptimisticSends(sessionId: string): Promise<void> {
   const existing = remoteOptimisticPumps.get(sessionId);
   if (existing) return existing;
+  // 若当前没有可派发的记录，直接返回，不要往 remoteOptimisticPumps 里挂一个已结束的
+  // Promise 等微任务 finally 清理；否则同拍内紧随其后的 sendMessage 会命中 existing 并漏排。
+  const initialRecord = firstUnacceptedRemoteOptimisticSend(sessionId);
+  if (!initialRecord || initialRecord.dispatching || initialRecord.localDelivery) return;
   // Self-reference is intentional: a detached clear/owner generation must not
   // keep draining after a newer pump replaces this Promise in the registry.
   let run!: Promise<void>;
@@ -14420,6 +14471,13 @@ function dropMessagesFromClientId(sessionId: string, clientId: string): void {
 function reconcileOpenSessionOrigins(): void {
   for (const sessionId of sessions.keys()) {
     const current = remoteProjectsStore.getSessionDeviceId(sessionId);
+    const hasHistoryOrigin = _historyLoadOrigin.has(sessionId);
+    const isActiveView = _activeViewSessions.has(sessionId);
+    const hasTrackedProjectionOrigin = _inputProjectionOrigin.has(sessionId);
+    // 未打开且从未加载历史/请求过 projection 的后台会话（仅因推送留在 sessions Map），
+    // 不参与来源漂移重载，避免 remoteProjectsStore 每次刷新都对后台远端会话发起 4 路首拉风暴。
+    if (!isActiveView && !hasHistoryOrigin && !hasTrackedProjectionOrigin) continue;
+
     // 即使当前来源暂时为空也要推进 projection 代际:否则 A→断连→A 的 ABA 会让
     // 最初按 A 发起的旧查询在来源恢复后重新通过检查,覆盖恢复后的权威投影。
     const originChange = noteInputProjectionOrigin(sessionId, current);
@@ -14428,17 +14486,26 @@ function reconcileOpenSessionOrigins(): void {
       bumpInteractionReconcileEpoch(sessionId);
       // 来源变更后旧设备的 owner / capability 都失效。在新来源 projection 回来前
       // fail closed，不能让 B 的历史沿用 A 的精确 owner 或 legacy 兜底。
-      setState(sessionId, (state) => ({
-        ...state,
-        continuationInFlightClientId: null,
-        continuationTurnClientId: null,
-        continuationInFlightProjectionCapability: 'unknown',
-      }));
+      setState(sessionId, (state) =>
+        state.continuationInFlightClientId === null &&
+        state.continuationTurnClientId === null &&
+        state.continuationInFlightProjectionCapability === 'unknown'
+          ? state
+          : {
+              ...state,
+              continuationInFlightClientId: null,
+              continuationTurnClientId: null,
+              continuationInFlightProjectionCapability: 'unknown',
+            },
+      );
     }
     if (current === undefined) continue;
+    // 从未发起过历史首拉的会话不属于「启动竞速 / 来源漂移需要重载的已打开会话」，
+    // 等用户真正打开时由 ensureInitialMessages 拉取。
+    if (!hasHistoryOrigin) continue;
     const loaded = _historyLoadOrigin.get(sessionId);
     if (current === loaded && !originChange.changed) {
-      if (_activeViewSessions.has(sessionId) && !sessions.get(sessionId)?.historyLoaded && !isRemoteDeviceMarkedDisconnected(current)) {
+      if (isActiveView && !sessions.get(sessionId)?.historyLoaded && !isRemoteDeviceMarkedDisconnected(current)) {
         ensureInitialMessages(sessionId);
       }
       continue;
@@ -17873,11 +17940,20 @@ function stopSession(
   flushPendingTextDelta(sessionId);
   setState(sessionId, (s) => {
     const id = s.streamingClientId;
-    // F7.6 / FP-3: expire any pending ask_user + plan_review messages on stop
+    const retainedAsync = retainAsyncQuestions(s);
+    const retainedAsyncIds = new Set(
+      (retainedAsync.pendingAskUserQueue ?? []).map((q) => q.requestId),
+    );
+    // F7.6 / FP-3: expire blocking pending ask_user + plan_review messages on stop,
+    // while keeping retained async questions pending so answering later still updates their bubble.
     const msgs = removeResumePendingCards(
       s.messages.map((m) => {
         if (id && m.clientId === id) return { ...m, isStreaming: false };
-        if (m.role === 'ask_user' && m.askUserStatus === 'pending') {
+        if (
+          m.role === 'ask_user' &&
+          m.askUserStatus === 'pending' &&
+          (!m.askUserRequestId || !retainedAsyncIds.has(m.askUserRequestId))
+        ) {
           return { ...m, askUserStatus: 'expired' as const };
         }
         if (m.role === 'plan_review' && m.planReviewStatus === 'pending') {
@@ -17898,7 +17974,7 @@ function stopSession(
       errorRetryText: null,
       pendingPermission: null,
       continuationTurnClientId: null,
-      ...retainAsyncQuestions(s),
+      ...retainedAsync,
       pendingPlanReview: null,
       // 用户主动 Stop:wake 型 running 任务标 stopped、唤醒桥接清零,让 running
       // 快照立即回落。只收 wake 型——后台 bash / codex 任务不因 interrupt 而死,
@@ -18937,18 +19013,34 @@ function answerUserQuestion(
   sessionId: string,
   requestId: string,
   answers: Record<string, string>,
-  attachments?: AttachedFile[],
+  optionsOrAttachments?: AttachedFile[] | { dismissed?: boolean; skippedKeys?: string[]; attachments?: AttachedFile[] },
 ): void {
   if (!sessionId) return;
   const state = getOrCreateState(sessionId);
-  const imageFiles = attachments?.filter((file) => file.category === 'image') ?? [];
+  const options = Array.isArray(optionsOrAttachments)
+    ? { attachments: optionsOrAttachments }
+    : (optionsOrAttachments ?? {});
+  const imageFiles = options.attachments?.filter((file) => file.category === 'image') ?? [];
+  const skippedKeys = normalizeAskSkippedKeys(options.skippedKeys);
+  const dismissed =
+    options.dismissed === true ||
+    (Object.keys(answers).length === 0 && !skippedKeys?.length && imageFiles.length === 0);
   if (state.protectedAskUser?.pending.requestId === requestId) {
+    if (dismissed) {
+      setState(sessionId, (s) => (
+        s.protectedAskUser?.pending.requestId === requestId
+          ? { ...s, ...removePendingQuestion(s, requestId, true) }
+          : s
+      ));
+      syncAskUserDraftAttachmentUrls();
+      return;
+    }
     void sendProtectedQuestionSupplement(sessionId, requestId, answers, imageFiles.length ? imageFiles : undefined);
     return;
   }
-  if (getOrCreateState(sessionId).pendingAskUser?.requestId !== requestId) return;
-  const submittedAnswers = { ...answers };
-  const replySummary = formatAskUserReply(submittedAnswers);
+  if (!allPendingQuestions(getOrCreateState(sessionId)).some((q) => q.requestId === requestId)) return;
+  const submittedAnswers = dismissed ? {} : { ...answers };
+  const replySummary = dismissed ? '' : formatAskUserReply(submittedAnswers);
   const applyAccepted = (answerImages?: RenderImageAttachment[]) => {
     setState(sessionId, (s) => ({
       ...s,
@@ -18959,23 +19051,31 @@ function answerUserQuestion(
       ...removePendingQuestion(s, requestId, true),
       messages: s.messages.map((m) =>
         m.askUserRequestId === requestId && m.askUserStatus === 'pending'
-          ? {
-              ...m,
-              askUserStatus: 'answered' as const,
-              askUserReply: replySummary,
-              askUserAnswers: submittedAnswers,
-              ...(answerImages?.length ? { askUserImages: answerImages } : {}),
-            }
+          ? dismissed
+            ? { ...m, askUserStatus: 'expired' as const }
+            : {
+                ...m,
+                askUserStatus: 'answered' as const,
+                askUserReply: replySummary,
+                askUserAnswers: submittedAnswers,
+                ...(skippedKeys?.length ? { askUserSkippedKeys: skippedKeys } : {}),
+                ...(answerImages?.length ? { askUserImages: answerImages } : {}),
+              }
           : m,
       ),
     }));
     syncAskUserDraftAttachmentUrls();
   };
-  if (imageFiles.length === 0) {
+  if (dismissed || imageFiles.length === 0) {
     submitQuestionDecision(
       sessionId,
       requestId,
-      { kind: 'ask_user_question', answers: submittedAnswers },
+      {
+        kind: 'ask_user_question',
+        answers: submittedAnswers,
+        ...(dismissed ? { dismissed: true } : {}),
+        ...(!dismissed && skippedKeys?.length ? { skippedKeys } : {}),
+      },
       () => applyAccepted(),
     );
     return;
@@ -18990,7 +19090,8 @@ function answerUserQuestion(
       const materialized =
         (await materializeAnnotatedAttachmentsForSend(imageFiles, sessionId, { burnFailure: 'abort' })) ?? imageFiles;
       if (!isDataOwnerGenerationCurrent(owner) || (_messagesEpoch.get(sessionId) ?? 0) !== epoch) return;
-      if (sessions.get(sessionId)?.pendingAskUser?.requestId !== requestId) return;
+      const latestSession = sessions.get(sessionId);
+      if (!latestSession || !allPendingQuestions(latestSession).some((q) => q.requestId === requestId)) return;
       const decisionAttachments = serializeAskUserImageAttachments(materialized);
       const answerImages = buildUserMessageAttachmentPayload(materialized).imageAttachments;
       submitQuestionDecision(
@@ -18999,6 +19100,7 @@ function answerUserQuestion(
         {
           kind: 'ask_user_question',
           answers: submittedAnswers,
+          ...(skippedKeys?.length ? { skippedKeys } : {}),
           ...(decisionAttachments.length ? { attachments: decisionAttachments } : {}),
         },
         () => applyAccepted(answerImages),
@@ -19012,6 +19114,103 @@ function answerUserQuestion(
   })();
   // Persistence belongs exclusively to Main's onInteractionResolved, including
   // local sessions. A late renderer write must not overwrite a winning decision.
+}
+
+/**
+ * Send a delayed answer to an expired/partially-unanswered `ask_user` history card
+ * via the ordinary idempotent user-input path, carrying original question context.
+ * Strictly for `ask_user` questions: never replays permissions or plan approvals
+ * and never treats unanswered items as approved.
+ */
+async function followUpExpiredAskUser(
+  sessionId: string,
+  params: {
+    requestId?: string;
+    questions: AskUserQuestionItem[];
+    answers: Record<string, string>;
+  },
+): Promise<boolean> {
+  if (!sessionId || !params.questions.length) return false;
+  const state = getOrCreateState(sessionId);
+  // If this question is actually still live in the pending queue, focus it instead
+  // of sending a duplicate follow-up message.
+  if (params.requestId && allPendingQuestions(state).some((q) => q.requestId === params.requestId)) {
+    selectAskUserQuestion(sessionId, params.requestId);
+    setAskUserViewerState(sessionId, 'expanded');
+    return true;
+  }
+  const modelText = formatAsyncQuestionSupplement(params.questions, params.answers, { late: true });
+  const displayText = formatAsyncQuestionReplyDisplay(params.questions, params.answers);
+  if (!modelText || !displayText) return false;
+  const requestKey = params.requestId || 'history';
+  const inflightKey = `${sessionId}:${requestKey}:expired-followup`;
+  if (questionDecisionsInFlight.has(inflightKey)) return false;
+  questionDecisionsInFlight.add(inflightKey);
+  const owner = getDataOwnerGeneration();
+  const epoch = _messagesEpoch.get(sessionId) ?? 0;
+  const origin = getStickySessionDeviceId(sessionId);
+  const current = () =>
+    isDataOwnerGenerationCurrent(owner) &&
+    (_messagesEpoch.get(sessionId) ?? 0) === epoch &&
+    getStickySessionDeviceId(sessionId) === origin;
+  try {
+    const session = await getSessionFor(sessionId);
+    if (!current()) return false;
+    const answerText = formatAsyncQuestionSupplement(params.questions, params.answers);
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(answerText));
+    const answerId = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+    if (!current()) return false;
+    const queued = buildQueuedMessage(
+      sessionId,
+      displayText,
+      session.model,
+      session.effort,
+      session.permissionMode,
+      session.workingDir ?? '',
+      undefined,
+      undefined,
+      undefined,
+      { clientId: `question-reply:followup:${requestKey}:${answerId}`, createdAt: new Date().toISOString() },
+    );
+    queued.text = modelText;
+    queued.createOpts = {
+      ...queued.createOpts,
+      planMode: false,
+      agentKind: dbAgentKindToMakerKind(session.agentKind, state.agentKind),
+      ...(session.sdkSessionId ? { resumeSessionId: session.sdkSessionId } : {}),
+      ...(session.remoteHostId ? { remoteHostId: session.remoteHostId } : {}),
+    };
+    const operation = beginInputProjectionOperation(sessionId, origin);
+    const latestState = getOrCreateState(sessionId);
+    if (latestState.agentStatus.isRunning && !latestState.turnStoppedByUser) {
+      const steered = await operation.api.input.steer(sessionId, queued, {
+        touchUserSend: true,
+        ...getRemoteInputClearBoundaryOpts(sessionId),
+      });
+      if (steered === true) return true;
+      if (steered !== false) throw new Error('Follow-up receipt unavailable');
+    }
+    if (!current()) return false;
+    let projection = await operation.api.input.enqueue(sessionId, queued, {
+      sendAtMs: Date.now(),
+      ...getRemoteInputClearBoundaryOpts(sessionId),
+    });
+    if (!current()) return false;
+    if (projection.queuePaused && (latestState.turnStoppedByUser || latestState.queuePaused)) {
+      projection = await operation.api.input.resume(sessionId, getRemoteInputClearBoundaryOpts(sessionId));
+    }
+    if (!current()) return false;
+    applyInputProjectionOperationResponse(sessionId, operation, projection);
+    return true;
+  } catch (error) {
+    if (current()) {
+      log.warn('Expired question follow-up was not confirmed', error);
+      toast.warning(i18n.t('newChat.permissionPrompt.submissionFailed'));
+    }
+    return false;
+  } finally {
+    questionDecisionsInFlight.delete(inflightKey);
+  }
 }
 
 /** Expired async questions are submitted through the ordinary, idempotent user-input path. */
@@ -20476,6 +20675,7 @@ export const makerChatStore = {
   respondToRenameSessionsConfirm,
   respondToGhostGrantConfirm,
   answerUserQuestion,
+  followUpExpiredAskUser,
   respondToPluginSetup,
   respondToPlanReview,
   cancelPlanReview,
@@ -21294,8 +21494,6 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
     if (m.role === 'ask_user' && m.content && typeof m.content === 'object') {
       const c = m.content as Record<string, unknown>;
       const status = c.status as string | undefined;
-      // On restart, pending messages become expired (session is gone)
-      const resolvedStatus = status === 'answered' ? 'answered' : 'expired';
 
       // v2 format: questions[] + answers Record
       const questions = Array.isArray(c.questions)
@@ -21305,6 +21503,17 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         c.answers && typeof c.answers === 'object'
           ? (c.answers as Record<string, string>)
           : undefined;
+      const skippedKeys = normalizeAskSkippedKeys(c.skippedKeys);
+      const answeredBy = normalizeAskQuestionResponder(c.answeredBy);
+      const hasLegacyReply = typeof c.reply === 'string' && c.reply.trim().length > 0;
+      const hasAnswerOrSkip = Boolean(
+        (answers && Object.keys(answers).length > 0) ||
+        (skippedKeys && skippedKeys.length > 0) ||
+        hasLegacyReply,
+      );
+      // On restart, pending messages become expired (session is gone);
+      // empty answered rows with no keys and no skips also surface as unanswered/expired.
+      const resolvedStatus = status === 'answered' && hasAnswerOrSkip ? 'answered' : 'expired';
 
       // Build display content from questions or legacy question field
       const displayContent = questions
@@ -21333,6 +21542,8 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         askUserReply: replySummary,
         askUserQuestions: questions,
         askUserAnswers: answers,
+        askUserSkippedKeys: skippedKeys,
+        askUserAnsweredBy: answeredBy,
         ...(askUserImages ? { askUserImages } : {}),
         // Legacy compat fields
         askUserOptions: c.options as Array<{ label: string; description?: string }> | undefined,

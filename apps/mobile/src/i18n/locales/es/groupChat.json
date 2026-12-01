@@ -35,7 +35,10 @@
   "list": {
     "noMessages": "Aún no hay mensajes",
     "empty": "Aún no hay chats grupales. Toca + para reunir a algunos amigos.",
-    "running": "Un amigo está trabajando."
+    "running": "Un amigo está trabajando.",
+    "preview": "{{name}}: {{text}}",
+    "previewYou": "Tú: {{text}}",
+    "task": "[Tarea] {{text}}"
   },
   "create": {
     "cloudBuddyReplyLimit": "Los amigos que se ejecutan en un ordenador en la nube pueden unirse al grupo, pero aún no pueden responder en el chat.",
@@ -267,7 +270,16 @@
       "failed": "Fallido",
       "cancelled": "Cancelado",
       "timed-out": "Tiempo agotado"
-    }
+    },
+    "live": {
+      "running": "En curso",
+      "waiting": "Esperando respuesta",
+      "idle": "Inactivo",
+      "failed": "Con error"
+    },
+    "askedBy": "Pedida por {{requester}}",
+    "untitled": "Tarea sin título",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "Estos archivos están en tu computadora. Ábrelos allí.",
@@ -668,6 +680,7 @@
     "resetAvatar": "Usar foto predeterminada",
     "avatarFailed": "No se pudo cambiar tu foto en este grupo. Inténtalo de nuevo.",
     "inviteLinkNote": "Envía el enlace a un amigo. Se unirá después de confirmar.",
+    "publicAddressHint": "Este es el enlace público del grupo. Todos los miembros comparten el mismo.",
     "copy": "Copiar",
     "close": "Cerrar",
     "copied": "Enlace de invitación copiado",
@@ -683,6 +696,7 @@
     "inviteLink": "Enlace de invitación",
     "pasteLink": "Pegar enlace de invitación",
     "invitedBy": "Invitado por {{name}}",
+    "publicGroup": "Grupo público: cualquiera con este enlace puede unirse",
     "accept": "Aceptar y unirse",
     "previewInvite": "Continuar",
     "loadingInvite": "Cargando invitación…",

@@ -21,6 +21,8 @@ import type { MinimalAgentEvent } from './subscriptionGateway.js';
 
 export const CINDY_GITHUB_GHOST_ID = 'cindy-github';
 export const CINDY_GITHUB_PR_CARD_TOOL = 'pr_card';
+const CINDY_GITHUB_CALL_TOOL = 'call_tool';
+const CINDY_GITHUB_CREATE_PR_OP = 'create_pull_request';
 
 const SHELL_TOOL_NAMES = new Set([
   'bash',
@@ -34,7 +36,7 @@ const SHELL_TOOL_NAMES = new Set([
   'terminal',
 ]);
 const POSIX_SHELL_WRAPPER_RE =
-  /^\s*(?:\/(?:usr\/)?bin\/)?(?:zsh|bash|sh)\s+(?:-[a-zA-Z]*c[a-zA-Z]*)\s+(['"])([\s\S]*)\1\s*$/;
+  /^\s*(?:"[^"\n]*\/(?:zsh|bash|sh)"|'[^'\n]*\/(?:zsh|bash|sh)'|(?:\S*\/)?(?:zsh|bash|sh))\s+(?:-[a-zA-Z]*c[a-zA-Z]*)\s+(['"])([\s\S]*)\1\s*$/;
 const POWERSHELL_WRAPPER_RE =
   /^\s*(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\s+(?:-[a-zA-Z]+\s+)*(?:-c|-command)\s+(['"])([\s\S]*)\1\s*$/i;
 const GH_PR_CREATE_RE =
@@ -256,6 +258,25 @@ function extractShellCommand(input: unknown, fallbackToolName?: string): string 
   return null;
 }
 
+function extractShellCommands(input: unknown, fallbackToolName?: string): string[] {
+  const candidates: string[] = [];
+  const primary = extractShellCommand(input, fallbackToolName);
+  if (primary) candidates.push(primary);
+  if (input && typeof input === 'object') {
+    const actions = (input as Record<string, unknown>).commandActions;
+    if (Array.isArray(actions)) {
+      for (const action of actions) {
+        if (!action || typeof action !== 'object') continue;
+        const cmd = (action as Record<string, unknown>).command;
+        if (typeof cmd === 'string' && cmd.trim() && !candidates.includes(cmd)) {
+          candidates.push(cmd);
+        }
+      }
+    }
+  }
+  return candidates;
+}
+
 function isShellToolName(toolName: string): boolean {
   const lower = toolName.trim().toLowerCase();
   if (SHELL_TOOL_NAMES.has(lower)) return true;
@@ -269,6 +290,7 @@ export function isPrPublishFallbackTurnOrigin(kind: string | undefined): boolean
 }
 
 interface TrackedCreateCall {
+  kind: 'shell' | 'plugin-create-pr';
   targetRepo: string | null;
   pr: PrRef | null;
   settled: boolean;
@@ -299,9 +321,66 @@ interface TrackedHandoffCall {
 const GITHUB_PR_SHORTHAND_RE =
   /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)#([1-9]\d*)\b/g;
 
-function parsePrCardCall(toolName: string, input: unknown, mcpToolName?: string): TrackedPrCardCall | null {
+function isGhostCallToolNames(toolName: string, mcpToolName?: string): boolean {
   const names = [toolName, mcpToolName].filter((name): name is string => !!name?.trim());
-  if (!names.some((name) => name.trim().toLowerCase().endsWith('ghost_call'))) return null;
+  return names.some((name) => name.trim().toLowerCase().endsWith('ghost_call'));
+}
+
+function parseGithubPluginCreatePrCall(
+  toolName: string,
+  input: unknown,
+  mcpToolName?: string,
+): { targetRepo: string | null } | null {
+  if (!isGhostCallToolNames(toolName, mcpToolName)) return null;
+  if (!input || typeof input !== 'object') return null;
+  const rec = input as Record<string, unknown>;
+  if (rec.ghost_id !== CINDY_GITHUB_GHOST_ID || rec.tool !== CINDY_GITHUB_CALL_TOOL) return null;
+  const callArgs = rec.args && typeof rec.args === 'object' ? (rec.args as Record<string, unknown>) : null;
+  if (!callArgs || callArgs.name !== CINDY_GITHUB_CREATE_PR_OP) return null;
+  const opArgs =
+    callArgs.args && typeof callArgs.args === 'object'
+      ? (callArgs.args as Record<string, unknown>)
+      : null;
+  const owner = typeof opArgs?.owner === 'string' ? opArgs.owner.trim() : '';
+  const repo = typeof opArgs?.repo === 'string' ? opArgs.repo.trim() : '';
+  return {
+    targetRepo: owner && repo ? normalizeGithubRepoSpec(`${owner}/${repo}`) : null,
+  };
+}
+
+function parseCreatedPrFromGhostPayload(text: string, targetRepo: string | null): PrRef | null {
+  const parsed = parseJsonToolPayload(text);
+  if (!parsed || parsed.ok !== true) return null;
+  const result =
+    parsed.result && typeof parsed.result === 'object' && !Array.isArray(parsed.result)
+      ? (parsed.result as Record<string, unknown>)
+      : null;
+  const data =
+    result?.data && typeof result.data === 'object' && !Array.isArray(result.data)
+      ? (result.data as Record<string, unknown>)
+      : result;
+  if (!data) return null;
+  if (typeof data.html_url === 'string') {
+    const ref = extractPrRefs(data.html_url).find((r) => !r.provider || r.provider === 'github');
+    if (ref) return ref;
+  }
+  const num = typeof data.number === 'number' ? data.number : Number(data.number);
+  if (targetRepo && Number.isSafeInteger(num) && num > 0) {
+    const [owner, repo] = targetRepo.split('/');
+    if (owner && repo) {
+      return {
+        owner,
+        repo,
+        prNumber: num,
+        url: `https://github.com/${owner}/${repo}/pull/${num}`,
+      };
+    }
+  }
+  return null;
+}
+
+function parsePrCardCall(toolName: string, input: unknown, mcpToolName?: string): TrackedPrCardCall | null {
+  if (!isGhostCallToolNames(toolName, mcpToolName)) return null;
   if (!input || typeof input !== 'object') return null;
   const rec = input as Record<string, unknown>;
   if (rec.ghost_id !== CINDY_GITHUB_GHOST_ID || rec.tool !== CINDY_GITHUB_PR_CARD_TOOL) return null;
@@ -523,15 +602,42 @@ export class TurnPrPublishTracker {
       if (!toolUseId || (!toolName && !mcpToolName)) return;
 
       if (isShellToolName(toolName) || acpKind === 'execute') {
-        const command = extractShellCommand(data.input, acpKind === 'execute' ? toolName : undefined);
-        const parsed = command ? parseGhPrCreateCommand(command) : null;
+        const commands = extractShellCommands(data.input, acpKind === 'execute' ? toolName : undefined);
+        const parsed = commands.map((cmd) => parseGhPrCreateCommand(cmd)).find((res) => res !== null) ?? null;
         if (parsed) {
           const existing = this.createCalls.get(toolUseId);
           if (existing) {
             if (!existing.targetRepo && parsed.targetRepo) existing.targetRepo = parsed.targetRepo;
           } else {
-            this.createCalls.set(toolUseId, { targetRepo: parsed.targetRepo, pr: null, settled: false, failed: false, settledFull: false });
+            this.createCalls.set(toolUseId, {
+              kind: 'shell',
+              targetRepo: parsed.targetRepo,
+              pr: null,
+              settled: false,
+              failed: false,
+              settledFull: false,
+            });
           }
+        }
+        return;
+      }
+
+      const pluginCreatePrCall = parseGithubPluginCreatePrCall(toolName, data.input, mcpToolName);
+      if (pluginCreatePrCall) {
+        const existing = this.createCalls.get(toolUseId);
+        if (existing) {
+          if (!existing.targetRepo && pluginCreatePrCall.targetRepo) {
+            existing.targetRepo = pluginCreatePrCall.targetRepo;
+          }
+        } else {
+          this.createCalls.set(toolUseId, {
+            kind: 'plugin-create-pr',
+            targetRepo: pluginCreatePrCall.targetRepo,
+            pr: null,
+            settled: false,
+            failed: false,
+            settledFull: false,
+          });
         }
         return;
       }
@@ -585,15 +691,26 @@ export class TurnPrPublishTracker {
         if (!isFull && createCall.settledFull) continue;
         if (isFull) createCall.settledFull = true;
         createCall.settled = true;
-        if (info.isError) {
+        const failed =
+          info.isError ||
+          (createCall.kind === 'plugin-create-pr' && isGhostToolErrorPayload(info.text));
+        if (failed) {
           createCall.failed = true;
           createCall.pr = null;
         } else if (!createCall.failed) {
-          const githubRefs = extractPrRefs(info.text).filter(
-            (ref) => !ref.provider || ref.provider === 'github',
-          );
-          if (githubRefs.length === 1) {
-            createCall.pr = githubRefs[0];
+          const fromPayload =
+            createCall.kind === 'plugin-create-pr'
+              ? parseCreatedPrFromGhostPayload(info.text, createCall.targetRepo)
+              : null;
+          if (fromPayload) {
+            createCall.pr = fromPayload;
+          } else {
+            const githubRefs = extractPrRefs(info.text).filter(
+              (ref) => !ref.provider || ref.provider === 'github',
+            );
+            if (githubRefs.length === 1) {
+              createCall.pr = githubRefs[0];
+            }
           }
         }
       }
@@ -743,7 +860,15 @@ export interface PrPublishFallbackDeps {
     target: PrPublishFallbackTarget,
     sessionId: string,
   ): void;
-  finalizeCardCall(callId: string): void;
+  finalizeCardCall(callId: string): boolean | void;
+  anchorFallbackCard?(request: {
+    sessionId: string;
+    callId: string;
+    target: PrPublishFallbackTarget;
+    repo: string;
+    prNumber: number;
+    result: unknown;
+  }): Promise<void> | void;
   callPrCard(request: {
     instanceId: string;
     callId: string;
@@ -759,7 +884,8 @@ export interface PrPublishFallbackDeps {
 
 /**
  * Invoke `cindy-github` `pr_card(published: true)` for PRs newly created via `gh pr create`
- * when the turn ended without calling `pr_card`. Always fail-open and owner-fenced.
+ * or `cindy-github` `create_pull_request` when the turn ended without calling `pr_card`.
+ * Always fail-open and owner-fenced.
  */
 export async function runPublishedPrCardFallback(
   deps: PrPublishFallbackDeps,
@@ -792,8 +918,10 @@ export async function runPublishedPrCardFallback(
         ...(sessionContext ? { session_context: sessionContext } : {}),
       };
       deps.registerCardCall(callId, target, sessionId);
+      let hasCard = false;
+      let res: { ok: boolean; result?: unknown; errorCode?: string } | undefined;
       try {
-        const res = await deps.callPrCard({
+        res = await deps.callPrCard({
           instanceId: target.instanceId,
           callId,
           sessionId,
@@ -812,7 +940,17 @@ export async function runPublishedPrCardFallback(
           ...(res.errorCode ? { errorCode: res.errorCode } : {}),
         });
       } finally {
-        deps.finalizeCardCall(callId);
+        hasCard = deps.finalizeCardCall(callId) === true;
+      }
+      if (res?.ok && hasCard && deps.isCurrent() && deps.anchorFallbackCard) {
+        await deps.anchorFallbackCard({
+          sessionId,
+          callId,
+          target,
+          repo,
+          prNumber: pr.prNumber,
+          result: res.result,
+        });
       }
     }
   } catch (err) {
