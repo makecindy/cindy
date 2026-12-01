@@ -8,7 +8,23 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
 import { PluginModelPickerHost } from '../PluginModelPickerHost';
 import type { PluginModelPickerPresentation } from '../../../shared/pluginModelPicker';
+import type { ModelGroupResolveResult, ModelGroupsConfig } from '../../../shared/modelGroups';
+import { ModelGroupsPickerSection } from '@/components/new-chat/ModelGroupsPickerSection';
 import zh from '../../i18n/locales/zh-CN/common.json';
+
+const modelGroupMocks = vi.hoisted(() => ({
+  resolveModelGroup: vi.fn<() => Promise<ModelGroupResolveResult | null>>(),
+  config: {
+    routes: [
+      { id: 'pr-follow', name: 'PR跟进', strategy: 'order', candidates: [] },
+    ],
+  } as unknown as ModelGroupsConfig,
+}));
+
+vi.mock('@/features/model-groups/modelGroupsClient', () => ({
+  resolveModelGroup: modelGroupMocks.resolveModelGroup,
+  useModelGroups: () => ({ config: modelGroupMocks.config }),
+}));
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: vi.fn() },
@@ -68,6 +84,14 @@ vi.mock('@/components/new-chat/ModelRouteSelector', () => ({
       >
         Adjust plugin engine effort
       </button>
+      {props.modelGroups ? (
+        <ModelGroupsPickerSection
+          picker={props.modelGroups}
+          query=""
+          onPicked={() => props.onDismiss?.()}
+          variant="all"
+        />
+      ) : null}
       <button onClick={() => props.onDismiss?.()}>Dismiss popover</button>
     </>
   ),
@@ -93,6 +117,7 @@ beforeEach(() => {
   });
   document.body.appendChild(guest);
   selectedLocation = undefined;
+  modelGroupMocks.resolveModelGroup.mockReset();
   resolve.mockReset().mockResolvedValue({ handled: true, accepted: true });
   remote.mockReset().mockResolvedValue({ handled: true, accepted: true });
   Object.defineProperty(window, 'electronAPI', {
@@ -307,5 +332,49 @@ it('keeps ACP effort adjustments in popover draft until dismiss and cancels on E
     agentKind: 'acp',
     effort: 'max',
     fastMode: false,
+  }));
+});
+
+// Bug(2026-12-01): ModelGroupsPickerSection called onPicked->close->answer(null) synchronously
+// before resolveModelGroup completed, cancelling the popover picker instead of submitting the group.
+it('waits for model group resolution in popover instead of cancelling on synchronous dismiss', async () => {
+  let finishResolve!: (value: ModelGroupResolveResult) => void;
+  modelGroupMocks.resolveModelGroup.mockImplementationOnce(
+    () => new Promise((done) => { finishResolve = done; }),
+  );
+  render(<PluginModelPickerHost />);
+  act(() => push({
+    ...request,
+    pageAnchor: { guestId: 42, rect: { x: 20, y: 30, width: 160, height: 32 } },
+  }));
+
+  fireEvent.click(screen.getByText('PR跟进'));
+  expect(resolve).not.toHaveBeenCalled();
+
+  await act(async () => {
+    finishResolve({
+      outcome: 'routed',
+      groupName: 'PR跟进',
+      route: {
+        agentKind: 'codex',
+        providerId: 'openai-a',
+        model: 'gpt-6.2-sol',
+        effort: 'high',
+      },
+      modelName: 'GPT-6.2-Sol',
+      sourceName: 'OpenAI',
+      why: 'order',
+      quota: null,
+      trace: [],
+    });
+  });
+
+  await waitFor(() => expect(resolve).toHaveBeenCalledExactlyOnceWith('request', {
+    providerId: 'openai-a',
+    model: 'gpt-6.2-sol',
+    agentKind: 'codex',
+    effort: 'high',
+    fastMode: false,
+    modelGroup: 'pr-follow',
   }));
 });

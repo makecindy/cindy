@@ -43,15 +43,24 @@ export function PluginModelPickerPopover({
     route?.agentKind === 'cc' ? 'claude-code' : (route?.agentKind === 'codex' || route?.agentKind === 'pi' ? route.agentKind : 'codex'),
     modelCatalogKey(isAcpRoute ? undefined : route?.agentDeviceId),
   );
-  const pickPopoverGroup = async (selection: ModelGroupSelection) => {
-    const resolved = await resolveModelGroup(
-      selection,
-      undefined,
-      request.allowRemote ? undefined : { agentDeviceId: null },
-    );
+  const pickPopoverGroup = async (selection: ModelGroupSelection): Promise<boolean> => {
+    if (settled.current || lock.current) return false;
+    const sequence = answerSequence.current;
+    setError(false);
+    let resolved: Awaited<ReturnType<typeof resolveModelGroup>> | null;
+    try {
+      resolved = await resolveModelGroup(
+        selection,
+        undefined,
+        request.allowRemote ? undefined : { agentDeviceId: null },
+      );
+    } catch {
+      resolved = null;
+    }
+    if (settled.current || lock.current === 'cancel' || sequence !== answerSequence.current) return false;
     if (resolved?.outcome !== 'routed') {
       setError(true);
-      return;
+      return false;
     }
     const isAcp = resolved.route.agentKind === 'acp';
     const next: PluginModelPickerRoute = {
@@ -64,7 +73,7 @@ export function PluginModelPickerPopover({
       modelGroup: selection.id,
     };
     update(next);
-    await answer(next);
+    return answer(next);
   };
   const [anchor, setAnchor] = useState<DOMRect>();
   const answerRef = useRef(onAnswer);
@@ -242,7 +251,7 @@ export function PluginModelPickerPopover({
             active: route?.modelGroup && localGroupsConfig.routes.some((r) => r.id === route.modelGroup)
               ? { type: 'route', id: route.modelGroup }
               : null,
-            onSelect: (selection) => { void pickPopoverGroup(selection); },
+            onSelect: (selection) => pickPopoverGroup(selection),
             onAttach: (selection) => {
               if (!draft.current) return;
               const next: PluginModelPickerRoute = { ...draft.current, modelGroup: selection.id };
@@ -321,14 +330,19 @@ export function PluginModelPickerDialog({
       return true;
     },
   });
-  const pickDialogGroup = async (selection: ModelGroupSelection) => {
+  const pickDialogGroup = async (selection: ModelGroupSelection): Promise<boolean> => {
     const location = request.allowRemote ? undefined : { agentDeviceId: null };
-    const resolved = deviceId
-      ? await resolveDeviceModelGroup(deviceId, selection, undefined, location)
-      : await resolveModelGroup(selection, undefined, location);
+    let resolved: Awaited<ReturnType<typeof resolveModelGroup>> | null;
+    try {
+      resolved = deviceId
+        ? await resolveDeviceModelGroup(deviceId, selection, undefined, location)
+        : await resolveModelGroup(selection, undefined, location);
+    } catch {
+      resolved = null;
+    }
     if (resolved?.outcome !== 'routed') {
       setError(true);
-      return;
+      return false;
     }
     const isAcp = resolved.route.agentKind === 'acp';
     setRoute({
@@ -341,6 +355,7 @@ export function PluginModelPickerDialog({
       modelGroup: selection.id,
     });
     setError(false);
+    return true;
   };
   const lock = useRef(false);
   const answer = async (value: PluginModelPickerRoute | null) => {
@@ -397,7 +412,7 @@ export function PluginModelPickerDialog({
                 active: route?.modelGroup && dialogGroupsConfig.routes.some((r) => r.id === route.modelGroup)
                   ? { type: 'route' as const, id: route.modelGroup }
                   : null,
-                onSelect: (selection: ModelGroupSelection) => { void pickDialogGroup(selection); },
+                onSelect: (selection: ModelGroupSelection) => pickDialogGroup(selection),
                 onAttach: (selection: ModelGroupSelection) => {
                   setRoute((current) => (current ? { ...current, modelGroup: selection.id } : current));
                 },
