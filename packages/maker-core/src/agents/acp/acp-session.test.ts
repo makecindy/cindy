@@ -5188,7 +5188,8 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     let memoryBody = '# Memory Index\n- user_pr-follow-preferences.md — 发 PR 必走 pr 技能并调 pr_card';
     const fakeMemory = {
       isEnabled: () => true,
-      getStore: vi.fn(async () => ({ getIndex: async () => memoryBody })),
+      // loadMemoryContext reads the combined account + project index through getPromptIndex.
+      getPromptIndex: vi.fn(async () => memoryBody),
     } as unknown as NonNullable<AcpAgentDeps['makerMemory']>;
     const roster = vi.fn(() => '<ghost-roster>\n{"id":"cindy-github","recall":"发 PR 用 /pr 与 pr_card"}\n</ghost-roster>');
     const skills = vi.fn(async () => [
