@@ -38,6 +38,7 @@ import { createRuntimePluginTaskPrompt, createPrepareTaskRuntimePluginTurn, crea
 import { RuntimePluginControlError } from '../cindy-brain/runtimeControl.js';
 import { readRuntimePluginSettings, writeRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
 import { resolveGhostControlPointPlugin, getGhostRuntimePluginControl, composeGhostRuntimeContext, ghostTaskSystemPrompt, isPluginModelRouteAvailableNow } from '../cindy-brain/index.js';
+import { getToolResultRetention } from '../cindy-brain/toolResultRetention.js';
 import { registerPreferenceControlIpc } from '../app-settings/preferences.js';
 import { configureModelSettingsActions } from '../app-settings/models.js';
 import { McpSetupBridge } from './mcpSetupBridge.js';
@@ -6555,6 +6556,8 @@ function cleanupClosedSessionRuntime(session: WiredSession): void {
     });
   }
   gitSnapshotCoordinator?.onSessionClosed(session.id);
+  // 会话结束即丢弃宿主内存里的大工具结果原文(插件规则「工具结果大载荷」)。
+  getToolResultRetention().dropSession(session.id);
   clearOrcaMcpHydrated(session.id);
   knownNonOrcaSessionIds.delete(session.id);
   appliedContextWindowBudgets.delete(session.id);
@@ -8006,7 +8009,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   configureModelSettingsActions(registerProviderHandlers(cloudManagementProviderRegistry(createElectronIpcHandlerRegistry()), {
     registerCloudCredentialReplacement: handler => registerPrivateCloudManagementCall('cloud:provider:key-replace', handler),
-    listProviders: (opts) => getDesktopProviderService(opts?.picker ? { allowSideEffects: false } : undefined).listProviders(opts),
+    listProviders: (opts) => getDesktopProviderService({ allowSideEffects: opts?.allowSideEffects === true }).listProviders(opts),
     isOrganizationManagedProviderId: (providerId) =>
       getActiveCatalog().providers.some(
         (provider) => provider.id === providerId && isOrganizationManagedProvider(provider),
@@ -17466,6 +17469,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const orcaInterAgentDispatcher: OrcaInterAgentDispatcher = createOrcaInterAgentDispatcher({
     directWorkerRecovery: {
       getInputAbortSignal: id => inputCoordinator.getInputAbortSignal(id),
+      tagDirectWorkerCreateOpts: (sessionId, createOpts) => tagDirectSessionModelGroupInput(sessionId, createOpts),
       rememberDirectWorkerInput: (runtime, generation, item, signal) => {
         if (item.createOpts.orcaRole === 'worker') workerInputs.add(item.createOpts);
         return inputCoordinator.rememberDirectWorkerInput(runtime, generation, item, signal);
@@ -20135,6 +20139,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   runtimePluginBudgetClearer = runtimePluginControl.forgetSession;
   const prepareRuntimeTurn = createPrepareTaskRuntimePluginTurn({
     maker, runtimePluginControl, readSessionRuntimeProfiles, isPluginModelRouteAvailableNow, log,
+    readClaudeApiKey,
     applyRoute: async (sessionId, route, assertCurrent) => {
       const current = await sessionControlService.getSessionRuntime({ targetSessionId: sessionId });
       if (!current.ok) throw new Error('Task runtime unavailable');
@@ -21887,7 +21892,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       mixedProviderCanRetryTurn(sessionId, signals, workerInputs.has(item.createOpts)) && providerGroupService?.mayHandleTurnError(sessionId, signals)
         ? providerGroupSwitchCause(signals, 'run')
         : null,
-    isLocalMixedPoolWorkerInput: (sessionId, item) => workerInputs.has(item.createOpts) && isLocalAccountPoolTurn(sessionId),
     claimExternalAutomaticRecovery: (sessionId) =>
       interruptedTurnAutoResumeGuard.claimExternalAutomaticRecovery(sessionId).action === 'allow',
     onUsageLimitedTurnError: (sessionId, signals, item, candidateToken) => {

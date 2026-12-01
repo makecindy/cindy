@@ -869,7 +869,6 @@ it.each(['subscription-to-key', 'subscription-to-key-overload', 'subscription-to
     getAgentKind: () => 'codex', getSdkSessionId: async () => row.sdkSessionId ?? undefined, getTurnGeneration: () => live?.getTurnGeneration() ?? null,
     getTurnSessionIdentity: () => live ?? null, hasAssistantProgressAfter: async () => false, emitProjection() {}, persistTerminalSendError: vi.fn(),
     providerGroupSwitchCandidate: (id, signals) => mixedPoolRecoveryDisposition(signals, delivered, isLocalAccountPoolTurn(id)) && service.mayHandleTurnError(id, signals) ? providerGroupSwitchCause(signals, 'run') : null,
-    isLocalMixedPoolWorkerInput: (id, item) => item.createOpts.orcaRole === 'worker' && isLocalAccountPoolTurn(id),
     onUsageLimitedTurnError: (id, signals, _item, token) => {
       const hold = coordinator.getProviderGroupSwitchHoldId(id);
       void service.onTurnError(id, signals, token, {

@@ -10,7 +10,7 @@
     "nativeHooksUnsupported": "工具掛鉤惟本機 Claude Code、Pi 可用。",
     "title": "差事法器",
     "description": "為此差事擇法器，改動自下一訊起生效。",
-    "unsupported": "逐次請求前處置僅本機 Pi 可用，此差事引擎不支援。",
+    "unsupported": "逐次請求前處置支援本機 Pi、Claude Code 與 Codex，此差事引擎或處所不支援。",
     "failed": "設定未能讀取或儲存，請重開此頁再試。"
   },
   "sharedTaskRecovery": {
@@ -9544,11 +9544,11 @@
         "subscribeStartTurn": "可於所選差事每次回覆前擇模型",
         "subscribeStartTurnDetail": "僅在差事選用此法器時，彼可閱本條訊息，擇已連之模型、思之深淺及 Fast。出錯依差事所設處理，不得代君批准操作。",
         "subscribeModelRequest": "可處理所選差事之每次模型請求",
-        "subscribeModelRequestDetail": "僅在差事選用此法器時，彼可閱並調整模型請求之內容、模型及參數。現僅支援本機 Pi；出錯依差事所設處理，不含連接憑證。",
+        "subscribeModelRequestDetail": "唯於差事選此法器時，方可閱改發予模型之完整對話上下文、工具輸出與參數（含大載荷），適用於本機 Pi、Claude Code 與 Codex；有失則依差事之設處置，不含連接憑證。",
         "subscribeToolCall": "可處理所選任務的工具呼叫",
         "subscribeToolCallDetail": "可讀取、修改或拒絕工具參數，實際支援隨引擎而異；不能替你批准操作。",
         "subscribeToolResult": "可處理所選任務的工具結果",
-        "subscribeToolResultDetail": "可讀取結果，按引擎能力補充上下文或改寫結果；不會撤銷已執行的操作。",
+        "subscribeToolResultDetail": "可讀取完整工具結果（含大載荷輸出），按引擎能力補充上下文或改寫結果；不會撤銷已執行的操作。",
         "subscribeStartTask": "可為新差事擇模型",
         "subscribeStartTaskDetail": "新任務擇其所供之模型時，彼閱首條訊息，於汝已連之模型中擇一。此節唯於首條訊息發出前行一次。",
         "agentChecks": "可驗諸源有無新增",
@@ -19097,6 +19097,7 @@
           }
         },
         "unresolved": "{{count}} 條未決之 review 評論",
+        "checksFailed": "{{count}} 項查驗未成",
         "summaryAria": "覽 PR #{{number}} 摘要",
         "unresolvedLabel": "未決之 review 評論",
         "checks": "查驗",
@@ -19825,7 +19826,8 @@
         "onFailure": {
           "allow": "照常運行",
           "block": "止之並錄為未成",
-          "skip": "略此番"
+          "skip": "略此番",
+          "skip-optimization": "略優化而續行"
         },
         "onFailureLabel": "法器有失時",
         "source": {

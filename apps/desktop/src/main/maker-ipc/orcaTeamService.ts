@@ -2445,11 +2445,15 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       noteWorkerProductTerminal(capture);
       let manualInterruptOwnership = capture.manualInterrupt;
       const autoBridgeAtEntry = capture.autoBridgeIdentity;
-      const ownsRuntime = () => capture.runtime === undefined || (capture.runtime === null
-        ? !deps.getLiveSession(params.sessionId) : (
-        deps.getLiveSession(params.sessionId) === capture.runtime
-        && capture.runtime.getTurnGeneration?.() === capture.turnGeneration
-      ));
+      const ownsRuntime = () => {
+        if (capture.runtime === undefined) return true;
+        const live = deps.getLiveSession(params.sessionId);
+        if (capture.runtime === null) return !live;
+        // A runtime that closed without being replaced (e.g. unexpected stream EOF) still
+        // owns this terminal; only a replacement runtime or newer generation supersedes it.
+        if (live && live !== capture.runtime) return false;
+        return capture.runtime.getTurnGeneration?.() === capture.turnGeneration;
+      };
       const link = await deps.getWorkerLinkBySessionId(params.sessionId);
       if (!link) return;
 

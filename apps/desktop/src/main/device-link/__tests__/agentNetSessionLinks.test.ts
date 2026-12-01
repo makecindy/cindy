@@ -892,6 +892,64 @@ describe('AgentNetSessionLinks', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  /**
+   * 测试价值
+   * - 生产入口与可观察结果：已建立过 Agent-Net 会话的对端在手机休眠/Wi-Fi 切 5G 后重连，
+   *   即使经中转拨号 + 会话宣告需要 2.2 秒（超过直连 1.5 秒宽限），`routeSessionPeers.openLink` 仍等待至中转宽限（4 秒）
+   *   并继续走三通道 Agent-Net 会话，不误回退到旧单流 Device Link；而真正拨号失败时仍立即释放。
+   * - Bug／规则依据：2026-12-01 真机 5G 日志 `connected -> session ready` 耗时 2.155s，`connectFirst` 1.5s 提前超时触发旧单流粘滞。
+   * - 现有覆盖缺口：已有测试只覆盖首次冷启动（1.5s 超时），未覆盖曾建过会话的对端在 1.5s–4s 区间重连。
+   * - 最小失败输入：先建立一次会话并断开，再在 2.2s 后完成重连与会话就绪。
+   * - tier：unit，假计时器与内存会话桩。
+   */
+  it('gives previously session-capable peers the full relay grace window on reconnect instead of falling back at 1.5s', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    try {
+      const connectedAt = new Map<string, number>();
+      let resolveDial!: (connected: boolean) => void;
+      const { links, sessions, connect } = pair({
+        connected: true,
+        connectedAt: (id) => connectedAt.get(id) ?? null,
+        controllerPath: () => 'relay',
+        agentNetPeer: () => 'online',
+        connect: () => new Promise<boolean>((resolve) => { resolveDial = resolve; }),
+      });
+      answerOnSession(links.host);
+      const calls: string[] = [];
+      const client = routeSessionPeers(idleDeviceLink(calls), links.controller);
+
+      // First link establishes that 'a-host' supports Agent-Net sessions.
+      await expect(client.openLink('a-host', openPayload)).resolves.toMatchObject({ appVersion: 'host' });
+      sessions.controller!.dispose('DEVICE_OFFLINE');
+      sessions.host!.dispose('DEVICE_OFFLINE');
+      connectedAt.delete('a-host');
+
+      // Reconnect over cellular relay takes 2.2s (> 1.5s default dial grace, < 4.0s relay grace).
+      const reopening = client.openLink('a-host', openPayload);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(calls).toEqual([]);
+      connectedAt.set('a-host', performance.now());
+      resolveDial(true);
+      await vi.advanceTimersByTimeAsync(200);
+      connect();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(reopening).resolves.toMatchObject({ appVersion: 'host' });
+      expect(calls).toEqual([]);
+
+      // If the dial actually fails (peer truly offline), it still releases immediately without waiting out 4s.
+      sessions.controller!.dispose('DEVICE_OFFLINE');
+      sessions.host!.dispose('DEVICE_OFFLINE');
+      connectedAt.delete('a-host');
+      const failedReconnect = client.openLink('a-host', openPayload);
+      resolveDial(false);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(failedReconnect).resolves.toMatchObject({ appVersion: 'dl' });
+      expect(calls).toEqual(['device-link:openLink:a-host']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // 同日真机：Host 重启时先连上 Device Link 中转，0.7 秒后才上 Agent-Net；控制端在这段时间里重试建链，中转上的探测拿到它
   // 「开着 Agent-Net」的签名回答，Device Link 改到主连接上重开，link-open 在会话出现之前作为 Device Link 的帧排进连接。
   it('opens the re-open of a peer that attested Agent-Net on its session once it arrives, and on the main connection otherwise', async () => {

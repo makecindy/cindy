@@ -10,7 +10,7 @@
     "nativeHooksUnsupported": "Werkzeug-Hooks unterstützen nur lokales Claude Code und Pi.",
     "title": "Aufgaben-Plugins",
     "description": "Plugins für diese Aufgabe auswählen. Änderungen gelten ab der nächsten Nachricht.",
-    "unsupported": "Die Verarbeitung jeder Anfrage wird nur mit lokalem Pi unterstützt. Die Engine dieser Aufgabe unterstützt sie nicht.",
+    "unsupported": "Die Verarbeitung jeder Anfrage wird mit lokalem Pi, Claude Code und Codex unterstützt. Die Engine oder der Ausführungsort dieser Aufgabe unterstützt sie nicht.",
     "failed": "Die Einstellungen konnten nicht geladen oder gespeichert werden. Dieses Fenster erneut öffnen und noch einmal versuchen."
   },
   "sharedTaskRecovery": {
@@ -9446,11 +9446,11 @@
         "subscribeStartTurn": "Kann vor jeder Antwort in ausgewählten Aufgaben ein Modell wählen",
         "subscribeStartTurnDetail": "Nur Aufgaben, in denen du dieses Plugin auswählst, geben die aktuelle Nachricht an das Plugin weiter. Es kann ein verbundenes Modell, Denkintensität und Fast wählen. Fehler folgen der Aufgabeneinstellung; es kann keine Aktionen für dich genehmigen.",
         "subscribeModelRequest": "Kann jede Modellanfrage in ausgewählten Aufgaben verarbeiten",
-        "subscribeModelRequestDetail": "Nur Aufgaben, in denen du dieses Plugin auswählst, geben ihre Modellanfragen an das Plugin weiter. Es kann Modelle, Parameter und Inhalte anpassen. Derzeit nur mit lokalem Pi unterstützt; Fehler folgen der Aufgabeneinstellung. Verbindungsdaten werden nicht weitergegeben.",
+        "subscribeModelRequestDetail": "Nur Aufgaben, in denen du dieses Plugin auswählst, geben ihre Modellanfragen weiter. Es kann den vollständigen Gesprächskontext, Werkzeugausgaben und Parameter (einschließlich großer Datenmengen) für lokales Pi, Claude Code und Codex lesen und umschreiben. Fehler folgen der Aufgabeneinstellung. Verbindungsdaten werden nicht weitergegeben.",
         "subscribeToolCall": "Kann Werkzeugaufrufe in ausgewählten Aufgaben verarbeiten",
         "subscribeToolCallDetail": "Kann Parameter lesen, ändern oder ablehnen, soweit die Engine dies unterstützt. Kann keine Vorgänge für dich genehmigen.",
         "subscribeToolResult": "Kann Werkzeugergebnisse in ausgewählten Aufgaben verarbeiten",
-        "subscribeToolResultDetail": "Kann Ergebnisse lesen und je nach Engine Kontext hinzufügen oder Ergebnisse ersetzen. Bereits ausgeführte Vorgänge werden nicht rückgängig gemacht.",
+        "subscribeToolResultDetail": "Kann vollständige Werkzeugergebnisse (einschließlich großer Ausgaben) lesen und je nach Engine Kontext hinzufügen oder Ergebnisse ersetzen. Bereits ausgeführte Vorgänge werden nicht rückgängig gemacht.",
         "subscribeStartTask": "Kann das Modell für neue Aufgaben wählen",
         "subscribeStartTaskDetail": "Wenn eine neue Aufgabe ein Modell dieses Plugins nutzt, liest es die erste Nachricht und wählt eines deiner verbundenen Modelle. Dieser Einstieg wird nur einmal vor der ersten Nachricht ausgeführt.",
         "card": "Stellt Nachrichtenkarten dar",
@@ -19185,6 +19185,7 @@
           }
         },
         "unresolved": "Ungelöste Review-Threads: {{count}}",
+        "checksFailed": "Fehlgeschlagene Prüfungen: {{count}}",
         "summaryAria": "Zusammenfassung von PR #{{number}} anzeigen",
         "unresolvedLabel": "Ungelöste Review-Threads",
         "checks": "Prüfungen",
@@ -19905,7 +19906,8 @@
         "onFailure": {
           "allow": "Normal ausführen",
           "skip": "Diese Ausführung überspringen",
-          "block": "Stoppen und als fehlgeschlagen markieren"
+          "block": "Stoppen und als fehlgeschlagen markieren",
+          "skip-optimization": "Optimierung überspringen und fortfahren"
         }
       },
       "validation": {

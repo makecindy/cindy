@@ -85,6 +85,20 @@ const archived = await cindy.host.call('cindy_helper', 'archive_sessions', {
 
 底层管子消息为 `{type:'host-tool-request',server,tool,args}`。身份由宿主从逻辑页或 Node 私有通道核验，不接受参数中的 `pluginId`、`sessionId` 或账号作为调用方身份。旧宿主和未提供此能力的执行宿主应按不支持处理。
 
+大工具结果或大上下文请求的原文用独立服务名读回，不占上面任何能力组：
+
+```js
+const page = await cindy.host.call('lifecycle', 'original', {
+  token: msg.data.retained.token, offset: 0, limit: 20000
+});
+// content[0].text 是 { ok, text, nextOffset, chars }；nextOffset 为 null 表示读完。
+```
+
+只有声明对应控制点（`did-tool-result` 或 `will-model-request`）、启用、安装批准有效、且当前任务
+仍选中该插件时可调用；每页最多 20 000 字符，越界、跨账号或已淘汰的句柄返回空串 + `nextOffset: null`
+（不是错误）。原文由宿主私有受控目录保存并按会话隔离，不暴露宿主机路径，退出最近一次模型请求、触及全宿主磁盘限额跳过、任务关闭、切号或宿主重启后失效。
+完整语义见 [控制节点](plugin-control-points.md#大结果预览--分页读回)。
+
 ## 项目、任务和应用默认模型
 
 - 已声明 `control` 的插件用 `list_projects`、`create_project`、`get_project_info`、`get_project_icon`、`update_project_info` 管理当前账号项目。需要时用 `device` 选择同账号已授权电脑，能力以目标宿主的版本为准。`rename_project` 和 `remove_project` 管理本机项目，使用 `list_projects` 返回的 `working_dir`。移除只改变项目的可见性。
