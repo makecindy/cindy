@@ -331,7 +331,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     attentionGroups.delete(roomId);
     deps.onChatGroupAttention?.(roomId, null, current);
   };
-  const syncPersonalList = async (force = false, request = api) => {
+  const syncPersonalList = async (force = false, request: ChatApi = chatApi) => {
     if (supportsListRemoval) await (force ? personalList.sync(request) : personalList.ensureSynced(request));
   };
   personalList.subscribe(row => {
@@ -609,8 +609,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (subscribed) pendingSnapshots.set(key, read);
     return read;
   }
-  const chatApi: ChatApi = <T>(route: string, method = 'GET', data?: unknown, actorId?: string, options?: ChatApiOptions) =>
-    api<T>(route, method, data, actorId, false, undefined, undefined, options?.assertCurrent);
+  function chatApi<T>(route: string, method = 'GET', data?: unknown, actorId?: string, options?: ChatApiOptions): Promise<T> {
+    return api<T>(route, method, data, actorId, false, undefined, undefined, options?.assertCurrent);
+  }
   async function request<T>(
     route: string,
     method: string,
@@ -841,7 +842,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       nextRetries.set(group.id, retry);
       return false;
     });
-    await migrateLocalGroups({ api, current, selfId,
+    await migrateLocalGroups({ api: chatApi, current, selfId,
       onRoom: (source, room) => { upgradedGroups.set(source, room); upgradeErrors.delete(source); changed(room); },
       afterMessages: async (source, room) => {
         const [group] = await db.select().from(botGroups).where(eq(botGroups.id, source)).limit(1);

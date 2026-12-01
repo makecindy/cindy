@@ -78,9 +78,10 @@ export function startHostCompanionRuntime(ports: {
     if (action?.active) action.assertAccess();
   };
   const gate = createWorkRequestGate(error => error as { status?: number; retryAt?: number });
-  const api: CompanionApi = async <T>(path: string, method = 'GET', body?: unknown, actorId?: string) => {
+  const api: CompanionApi = async <T>(path: string, method = 'GET', body?: unknown, actorId?: string, options?: { assertCurrent?: () => void | Promise<void> }) => {
     check();
     assertActionAccess();
+    await options?.assertCurrent?.();
     gate.check();
     try {
       const result = await ports.request<T>(path, shutdown.signal, method, body, actorId);

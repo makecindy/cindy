@@ -89,7 +89,10 @@ export function createHostGroupExecutionLocal(ports: {
     assistantSessionStore: () => chatServerAssistantSessions(ports.endpoint, ports.actorId, current),
     workspaces: () => chatServerWorkspaces(ports.endpoint, ports.actorId, current),
     autoContinueRooms: chatServerAutoContinueRooms(ports.endpoint, ports.actorId, current),
-    media: createHostCompanionMedia((...args) => ports.request(...args), current, ports.endpoint),
+    media: createHostCompanionMedia(async (route, method, body, actorId, options) => {
+      await options?.assertCurrent?.();
+      return ports.request(route, method, body, actorId);
+    }, current, ports.endpoint),
     storedReply: (sessionId, clientId) => readPersistedReplyText(db(), sessionId, clientId),
     inputSender: (sessionId, clientId) => readPersistedInputSenderTask(db(), sessionId, clientId),
     registerToolAuthority: (...args) => { assertCurrent(); return ports.authority.registerGroupToolAuthority(...args); },
