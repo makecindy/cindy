@@ -1,0 +1,134 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import type { FeishuIM } from '@cindy/im';
+import { beginInteractionRoute } from '../../../maker-ipc/interactionRouter';
+import { beginChannelToolScope } from '../../shared/channelToolScope';
+import { attachPersonalCards, runFeishuCard } from '../personalCards';
+import { applyCardKit } from '../cardKit';
+import { bindFeishuCardInput, operateTaskCard, receiveTaskCard, recoverPersonalTaskCards, type CardCaller } from '../taskCards';
+
+// feishu-cards-v1: legacy question tests have no durable routing or native entity mutations.
+// Unit, isolated owner directory. One uncertain close or one duplicated click must never
+// create another IM message or send the same input twice.
+let dir: string;
+let sessionActive = true;
+const liveSession = { id: 'card-sender', instanceId: 'card-sender-instance', setInteractionListener() {} };
+vi.mock('../../shared/runtimePorts.js', () => ({
+  readImRuntimePorts: () => ({ maker: () => ({ getSession: () => liveSession }) }),
+}));
+vi.mock('../../shared/personalChannelStore.js', () => ({ personalFeishuCardGeneration: () => 0 }));
+const database = { client: { drizzle: { select: () => ({ from: () => ({ where: () => ({
+  limit: () => sessionActive ? [{ status: 'active' }] : [],
+}) }) }) } } };
+vi.mock('../../../appSessionState.js', () => ({ isAppSessionBoundaryPending: () => false, ownerScopedUserDataPath: () => dir }));
+vi.mock('../../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => database }));
+
+beforeAll(async () => { dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-card-test-')); });
+afterAll(async () => { await fs.rm(dir, { recursive: true, force: true }); });
+const route = { channel: 'personal' as const, scopeId: 'cli_test', bindingId: 'binding', respondent: 'alice',
+  conversation: 'group/topic', group: true, companion: null };
+const caller: CardCaller = { route, requestId: 'dispatch-a', assertCurrent() {}, apply: async () => {} };
+const card = { forms: [{ name: 'booking', fields: [{ name: 'date', type: 'date' as const, required: true, label: 'Date' }] }],
+  actions: [{ name: 'reserve', mode: 'once' as const, form: 'booking', label: 'Reserve' },
+    { name: 'refresh', mode: 'repeat' as const, label: 'Refresh' }] };
+
+it('closes the last stream text and attaches controls to the same message, replaying the same native ids after a lost reply', async () => {
+  let loseReply = true;
+  const api = vi.fn(async (req: Parameters<Parameters<typeof applyCardKit>[0]['callApi']>[0]) => {
+    if (req.path.endsWith('/settings') && loseReply) { loseReply = false; throw new Error('timeout'); }
+    return { code: 0, data: { card_id: 'entity', message_id: 'message', chat_id: 'room' } };
+  });
+  const run: CardCaller = { ...caller, apply: (state, req, save) => applyCardKit({ callApi: api }, { chatId: 'room' },
+    state, req, save, () => {}, [], state.sequence) };
+  const { cardId } = await operateTaskCard('task', run, { op: 'create', operationId: 'stream-open', streaming: true, card: {} });
+  const close = { op: 'close' as const, operationId: 'close', cardId, revision: 2, text: 'Final' };
+  await expect(operateTaskCard('task', run, close)).rejects.toThrow('timeout');
+  await operateTaskCard('task', run, close);
+  expect(api.mock.calls[2]).toEqual(api.mock.calls[4]);
+  expect(api.mock.calls[3]).toEqual(api.mock.calls[5]);
+  await operateTaskCard('task', run, { op: 'update', cardId, operationId: 'attach', revision: 3, card });
+  expect(api.mock.calls.at(-1)?.[0]).toMatchObject({ path: '/open-apis/cardkit/v1/cards/entity', method: 'PUT' });
+  expect(api.mock.calls.filter(([r]) => r.path === '/open-apis/im/v1/messages')).toHaveLength(1);
+  await expect(operateTaskCard('task', run, { ...close, revision: 4 })).rejects.toThrow('INVALID_CARD_STREAM_STATE');
+});
+
+it('delivers only matching actors and valid named fields, distinguishes redelivery from the next press', async () => {
+  const delivered: string[] = [];
+  const unbind = bindFeishuCardInput(async (_id, input) => { delivered.push(input); });
+  try {
+    const { cardId } = await operateTaskCard('task', caller, { op: 'create', operationId: 'form', card });
+    const e = { cardId, action: 'reserve', actorOpenId: 'alice', revision: 1, submissionId: 'event-a', fields: { date: '2028-02-29' } };
+    const submit = (input: Parameters<typeof receiveTaskCard>[0]) => receiveTaskCard(input, () => true);
+    expect((await submit({ ...e, action: '', formButton: 0, actorOpenId: 'bob' })).reason).toBe('revoked');
+    expect((await submit({ ...e, fields: { date: '2027-02-29' } })).reason).toBe('invalid');
+    expect((await submit({ ...e, action: '', formButton: 0, revision: 2 })).reason).toBe('invalid');
+    expect((await submit({ ...e, action: '', formButton: 1 })).reason).toBe('invalid');
+    expect((await submit({ ...e, action: '', formButton: 0 })).status).toBe('accepted');
+    expect((await submit(e)).status).toBe('accepted');
+    expect((await submit({ ...e, submissionId: 'second-submit' })).reason).toBe('invalid');
+    for (const id of ['click1', 'click1', 'click2']) await submit({ ...e, action: 'refresh', fields: {}, submissionId: id });
+    expect(delivered).toHaveLength(3);
+    expect(new Set(delivered).size).toBe(3);
+    expect((await receiveTaskCard(e, () => false)).reason).toBe('revoked');
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 86400000);
+    try { expect((await submit({ ...e, submissionId: 'late', action: '', formButton: 0 })).reason).toBe('expired'); }
+    finally { now.mockRestore(); }
+  } finally { unbind(); }
+});
+
+it('retains a received input until its task accepts it and reuses its durable id on recovery', async () => {
+  const { cardId } = await operateTaskCard('original', caller, { op: 'create', operationId: 'recover', card });
+  const receipt = { cardId, revision: 1, actorOpenId: 'alice', action: 'refresh', fields: {}, submissionId: 'one' };
+  const attempts: string[] = [];
+  const fail = bindFeishuCardInput(async (_id, clientId) => { attempts.push(clientId); throw new Error('disk offline'); });
+  await expect(receiveTaskCard(receipt, () => true)).rejects.toThrow('disk offline');
+  fail();
+  const finish = bindFeishuCardInput(async (id, clientId, body) => {
+    expect(id).toBe('original'); expect(JSON.parse(body)).toMatchObject({ type: 'feishu.card.submit', action: 'refresh' });
+    attempts.push(clientId);
+  });
+  try {
+    await recoverPersonalTaskCards(row => row.cardId === cardId, async () => {});
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]).toBe(attempts[0]);
+    sessionActive = false;
+    expect((await receiveTaskCard({ ...receipt, submissionId: 'next' }, () => true)).reason).toBe('target-gone');
+  } finally { sessionActive = true; finish(); }
+});
+
+// Unit, IM turn-flow. Earlier tests start after recipient selection. A personal channel
+// without a tool scope or an adopted task without vendorOptions must never notify the owner.
+it.each(['wecom', 'adopted-telegram', 'desktop', 'feishu'] as const)(
+  'checks the actual destination before creating a card from %s', async origin => {
+    const send = vi.fn(async (_req: Parameters<FeishuIM['callApi']>[0]) => ({
+      data: { card_id: 'entity', message_id: 'message', chat_id: 'oc_target' },
+    }));
+    const im = { getStatus: () => ({ kind: 'idle' }), onStatusChange: () => () => {}, onTaskCardAction: () => () => {},
+      cardBindingGeneration: () => 'binding', getOwnerOpenId: () => 'ou_owner', getBotAppId: () => 'app', callApi: send } as unknown as FeishuIM;
+    const ctx = { sessionId: liveSession.id, sessionInstanceId: liveSession.instanceId,
+      ...(origin === 'wecom' || origin === 'feishu' ? { vendorOptions: { source: origin } } : {}) };
+    const detach = attachPersonalCards(im, undefined);
+    const lease = origin === 'adopted-telegram' ? beginInteractionRoute(liveSession, {
+      route: { sessionId: ctx.sessionId, turnId: 'adopted', origin: { kind: 'hook', source: 'telegram' }, interactionSurface: 'headless' },
+      handle: async () => { throw new Error('unexpected interaction'); },
+    }) : undefined;
+    const endScope = origin === 'feishu' ? beginChannelToolScope({ ...ctx, scope: {
+      channel: 'feishu', botId: 'app', chatId: 'oc_group', laneUserId: 'g/oc_group', chatKind: 'group',
+      threadId: '', triggerMessageId: 'trigger', requesterIsOwner: false, respondent: 'member', companion: false, im,
+    } }) : undefined;
+    try {
+      const result = runFeishuCard({ op: 'create', operationId: origin, card: { title: 'Notice' } }, ctx);
+      if (origin === 'wecom' || origin === 'adopted-telegram') {
+        await expect(result).rejects.toThrow('CARD_SCOPE_UNAVAILABLE');
+        expect(send).not.toHaveBeenCalled();
+      } else {
+        await expect(result).resolves.toMatchObject({ revision: 1 });
+        expect(send).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+          receive_id: origin === 'desktop' ? 'ou_owner' : 'oc_group',
+        }) }));
+      }
+    } finally { endScope?.(); lease?.release(); detach(); }
+  },
+);

@@ -4,6 +4,7 @@ import { getQuotaOverviewService } from '../quota-overview/service.js';
 import { createBailianPersonalUsageAdapter } from '../maker-host/bailian-personal-usage.desktop.js';
 import { mutateBailianPersonalUsage, setBailianPersonalUsageAdapter } from '../maker-host/provider-account-usage.js';
 import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
+import { bindFeishuCardInput } from '../im/feishu/taskCards.js';
 import { companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
 import { getPluginModelPickerAgents, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
 import { captureManualPiBillingRecovery, scheduledBillingHold } from '../scheduler-host/billingHolds.js';
@@ -16487,6 +16488,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       input.release,
       explainSourceControlDisabled,
     ),
+  });
+
+  bindFeishuCardInput(async (targetSessionId, clientId, message, check) => {
+    await inputCoordinator.ensureQueueRestored(targetSessionId);
+    check();
+    if (inputCoordinator.hasKnownClientId(targetSessionId, clientId) ||
+        (await getPersistedInputClientIds(targetSessionId, [clientId])).has(clientId)) {
+      await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
+      check();
+      return;
+    }
+    check();
+    const result = await sendToSessionInternal({ targetSessionId, clientId, message,
+      autoReviewUserText: { kind: 'delegated-continuation' }, inheritTargetPlanMode: true,
+      forceQueue: true, resumeWithStoredPermissionMode: true, assertDispatchCurrent: check,
+      authorizationGuard: { validate: async () => { check(); }, assertCurrent: check },
+    });
+    if (!result.ok) throw new Error('CARD_INPUT_UNAVAILABLE');
+    await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
+    check();
   });
 
   initializeBotAuthorizationHost(async (card, validate, assertAuthorizationCurrent) => {
