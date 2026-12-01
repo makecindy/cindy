@@ -35,7 +35,7 @@ export type HostGroupExecutionBindings = {
 
 type Executor = ReturnType<typeof createHostGroupExecutor>;
 type Directory = Awaited<ReturnType<Parameters<typeof createHostGroupExecutor>[1]['refreshActors']>>;
-type Projection = ReturnType<typeof createChatGroupProjection>;
+type Projection = Pick<ReturnType<typeof createChatGroupProjection>, 'isCompanion' | 'memberName' | 'messageView' | 'isAssistant'>;
 const active = (execution: Execution) => ['queued', 'running', 'needs_input', 'stopping'].includes(execution.status);
 const open = (plan: ServerPlan) => ['proposed', 'running', 'waiting'].includes(plan.status);
 
