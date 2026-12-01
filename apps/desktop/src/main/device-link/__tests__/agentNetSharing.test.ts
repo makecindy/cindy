@@ -89,7 +89,7 @@ afterEach(() => { stopAgentNetSharing(); vi.useRealTimers(); });
  * The reported two-Agent-Net/30-minute outage had no automatic-renewal coverage.
  * Minimal input: one active guest, then a lease or socket replacement failure.
  * Unit: fake network/socket/clock; verifies successful renewals and original retry cadence. */
-async function runningSharedTaskGuest(fail?: 'renew' | 'replace' | 'connect' | 'handshake', delay: { acquire?: number; connect?: number; replace?: number } = {}) {
+async function runningSharedTaskGuest(fail?: 'renew' | 'replace' | 'connect' | 'handshake' | Error, delay: { acquire?: number; connect?: number; replace?: number } = {}) {
   vi.useFakeTimers();
   const owner = generateIdentity('remote-host'), { bootstrap } = createPrivateNetwork('Remote test network', owner);
   const receipt = { v: 2 as const, kind: 'shared-task' as const, resourceId: 'renewing-task', invitation: 'Q'.repeat(43),
@@ -127,6 +127,7 @@ async function runningSharedTaskGuest(fail?: 'renew' | 'replace' | 'connect' | '
   vi.mocked(openScopedAgentNetAppSocket).mockImplementation(async (_api, _guard, onRelayClosed) => {
     relayClosed = onRelayClosed;
     await wait(delay.connect);
+    if (fail instanceof Error) throw fail;
     if (fail === 'connect') { onRelayClosed?.(4410, 'access unavailable', undefined, _api.delegation); throw new Error('AGENT_NET_CLOSED_4410'); }
     if (fail === 'handshake') throw new Error('AGENT_NET_HANDSHAKE_TIMEOUT');
     setTimeout(() => socket.emit('open'), 0);
@@ -140,20 +141,31 @@ async function runningSharedTaskGuest(fail?: 'renew' | 'replace' | 'connect' | '
   const connection = primary.connectionFor(sharedTaskHostPeer(receipt.resourceId, owner.deviceId));
   connection.start();
   await vi.advanceTimersByTimeAsync((delay.acquire || delay.connect) ? (delay.acquire ?? 0) + (delay.connect ?? 0) + 1 : 0);
-  expect(connection.getStatus()).toBe(fail === 'connect' || fail === 'handshake' ? 'connecting' : 'online');
+  expect(connection.getStatus()).toBe(fail === 'connect' || fail === 'handshake' || fail instanceof Error ? 'connecting' : 'online');
   return { socket, connection, stop, grants, relayClosed: (code: number, reason: string, grant = grants[0]) => relayClosed?.(code, reason, undefined, grant), requests: () => requests };
 }
 
 const sharingDiagnostics = () => state.diagnostic.mock.calls.map(([message]) => JSON.parse(String(message).slice('agent-net sharing diagnostic '.length)));
 
-// Main guest admission, unit: worker reports a fixed hello timeout but retires
-// its own network socket, so no relay-close callback can identify this failure.
-it('preserves a worker handshake timeout in the resource-scoped connection failure', async () => {
-  const h = await runningSharedTaskGuest('handshake');
+// Main guest admission, unit: failed open() may have no relay-close metadata.
+// Preserve fixed hello/upgrade categories (including nested causes); arbitrary
+// suffixes, whitespace and invalid HTTP statuses must never escape as codes.
+it.each([
+  ['hello timeout', new Error('AGENT_NET_HANDSHAKE_TIMEOUT'), 'AGENT_NET_HANDSHAKE_TIMEOUT', undefined],
+  ['upgrade refusal', new Error('AGENT_NET_UPGRADE_401'), 'AGENT_NET_UPGRADE_401', 401],
+  ['nested upgrade failure', Object.assign(new Error('PRIVATE_TEXT', { cause: new Error('AGENT_NET_UPGRADE_503') }), { status: 401 }), 'AGENT_NET_UPGRADE_503', 503],
+  ['status below range', new Error('AGENT_NET_UPGRADE_099'), 'OTHER', undefined],
+  ['status above range', new Error('AGENT_NET_UPGRADE_600'), 'OTHER', undefined],
+  ['private suffix', new Error('AGENT_NET_UPGRADE_401_PRIVATE_TOKEN'), 'OTHER', undefined],
+  ['trailing newline', new Error('AGENT_NET_UPGRADE_401\n'), 'OTHER', undefined],
+] as const)('preserves only safe worker connection failure categories (%s)', async (_label, error, code, status) => {
+  const h = await runningSharedTaskGuest(error);
   try {
     const rows = sharingDiagnostics(), acquired = rows.find(row => row.stage === 'acquire' && row.outcome === 'ok');
     expect(rows).toContainEqual(expect.objectContaining({ stage: 'connect', outcome: 'failed',
-      code: 'AGENT_NET_HANDSHAKE_TIMEOUT', resource: acquired.resource, grant: acquired.grant }));
+      code, resource: acquired.resource, grant: acquired.grant }));
+    expect(rows.find(row => row.stage === 'connect' && row.outcome === 'failed')?.status).toBe(status);
+    expect(JSON.stringify(rows)).not.toContain('PRIVATE_');
     expect(rows.some(row => row.stage === 'relay-close')).toBe(false);
   } finally { h.connection.stop(); h.stop(); }
 });

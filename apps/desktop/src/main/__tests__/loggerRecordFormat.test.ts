@@ -96,7 +96,9 @@ describe('main 日志的记录边界（写侧）', () => {
       }
       diagnostic({ stage: 'relay-close', outcome: 'closed', grant, closeCode: 4410, serverReason: 'access unavailable' });
       diagnostic({ stage: 'replace', outcome: 'ok', grant });
-      await readMainLogContaining('"serverReason":"access unavailable"');
+      diagnostic({ stage: 'connect', outcome: 'failed', grant, error: new Error('AGENT_NET_UPGRADE_401') });
+      diagnostic({ stage: 'connect', outcome: 'failed', grant, error: new Error('AGENT_NET_UPGRADE_401_PRIVATE_TOKEN') });
+      await readMainLogContaining('"failures":2');
       const collected = await collectLogs({
         logDir, listDir: dir => fs.promises.readdir(dir),
         openFile: async file => {
@@ -108,11 +110,13 @@ describe('main 日志的记录边界（写侧）', () => {
       }, { reason: 'manual', anchors: [] });
       const rows = collected.records.filter(row => row.scope === 'device-link' && row.msg.startsWith('agent-net sharing diagnostic '))
         .map(row => JSON.parse(row.msg.slice('agent-net sharing diagnostic '.length)));
-      expect(rows.map(row => row.stage)).toEqual(['renew', 'renew', 'relay-close', 'replace']);
+      expect(rows.map(row => row.stage)).toEqual(['renew', 'renew', 'relay-close', 'replace', 'connect', 'connect']);
       expect(rows[1]).toMatchObject({ outcome: 'failed', code: 'OTHER', status: 503, retryMs: 5000 });
       expect(rows[1].activeGrant).toMatch(/^[a-f0-9]{16}$/);
       expect(rows[1].activeRemainingMs).toBeTypeOf('number');
       expect(rows[2]).toMatchObject({ closeCode: 4410, serverReason: 'access unavailable', failures: 12, suppressed: 11 });
+      expect(rows[4]).toMatchObject({ code: 'AGENT_NET_UPGRADE_401', status: 401 });
+      expect(rows[5]).toMatchObject({ code: 'OTHER' });
       expect(rows.every(row => /^[a-f0-9]{16}$/.test(row.resource) && /^[a-f0-9]{16}$/.test(row.grant))).toBe(true);
       expect(JSON.stringify(rows)).not.toContain('PRIVATE_');
     } finally { setLogLevel('trace'); }

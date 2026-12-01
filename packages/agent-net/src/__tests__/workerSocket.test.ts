@@ -161,14 +161,15 @@ parentPort.on('message', message => {
 
 // Worker/Main protocol, unit: a hello timeout reaches open() through `failed`,
 // without a relay close. Previous tests only covered server-initiated rejection.
-it('preserves the worker handshake timeout when open fails without a relay close', async () => {
+it.each(['AGENT_NET_HANDSHAKE_TIMEOUT', 'AGENT_NET_UPGRADE_401', 'AGENT_NET_UPGRADE_503'])(
+  'preserves the worker open failure without a relay close (%s)', async code => {
   const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
 import { parentPort } from 'node:worker_threads';
-parentPort.once('message', () => parentPort.postMessage({ type: 'failed', code: 'AGENT_NET_HANDSHAKE_TIMEOUT' }));
+parentPort.once('message', () => parentPort.postMessage({ type: 'failed', code: ${JSON.stringify(code)} }));
 `));
   const client = { identity: { deviceId: 'unit-device' }, transport: {} } as unknown as AgentNetClient;
   const onRelayClosed = vi.fn();
-  await expect(AgentNetWorkerSocket.open({ workerFile, client, userId: 'unit-user', onRelayClosed })).rejects.toThrow('AGENT_NET_HANDSHAKE_TIMEOUT');
+  await expect(AgentNetWorkerSocket.open({ workerFile, client, userId: 'unit-user', onRelayClosed })).rejects.toThrow(code);
   expect(onRelayClosed).not.toHaveBeenCalled();
 });
 

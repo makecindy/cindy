@@ -21,6 +21,13 @@ const ERROR_CODES = new Set([
   'ERR_TLS_CERT_ALTNAME_INVALID', 'CERT_HAS_EXPIRED', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
 ]);
 
+// SDK upgrade failures encode the HTTP status in the code. Accept the whole
+// bounded family, never arbitrary suffixes or a match before a trailing newline.
+function upgradeStatus(value: unknown): number | undefined {
+  const match = typeof value === 'string' ? /^AGENT_NET_UPGRADE_([1-5]\d{2})$/.exec(value) : null;
+  return match && match[0] === value ? Number(match[1]) : undefined;
+}
+
 export interface AgentNetSharingDiagnostic {
   stage: 'acquire' | 'connect' | 'renew' | 'replace' | 'authorize' | 'issue' | 'relay-close' | 'close';
   outcome: 'started' | 'ok' | 'denied' | 'failed' | 'closed';
@@ -52,14 +59,15 @@ export function createAgentNetSharingDiagnostics(context: {
     let cause: unknown = error, knownCode: string | undefined;
     for (let depth = 0; depth < 3 && cause && typeof cause === 'object'; depth++) {
       const item = cause as { code?: unknown; message?: unknown; cause?: unknown };
-      knownCode = [item.code, item.message].find(value => typeof value === 'string' && ERROR_CODES.has(value)) as string | undefined;
+      knownCode = [item.code, item.message].find(value => typeof value === 'string'
+        && (ERROR_CODES.has(value) || upgradeStatus(value) !== undefined)) as string | undefined;
       if (knownCode) break;
       cause = item.cause;
     }
     const code = knownCode
       ?? (error?.name === 'AbortError' ? 'ABORTED' : error?.name === 'TimeoutError' ? 'TIMEOUT' : 'OTHER');
-    const status = typeof error?.status === 'number' && Number.isInteger(error.status)
-      && error.status >= 100 && error.status <= 599 ? error.status : undefined;
+    const status = upgradeStatus(knownCode) ?? (typeof error?.status === 'number' && Number.isInteger(error.status)
+      && error.status >= 100 && error.status <= 599 ? error.status : undefined);
     if (context.role === 'guest' && event.outcome === 'failed') {
       failures++;
       const failure = `${event.stage}:${code}:${status ?? ''}`;
