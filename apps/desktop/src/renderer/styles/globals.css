@@ -1100,7 +1100,8 @@ html:lang(ko) {
 .ProseMirror .slash-cmd-runtime-prefix {
   display: none;
 }
-/* 隐藏 runtime 前缀后 ProseMirror 会把胶囊切成相邻 span,接缝拼回一颗。 */
+/* 标点和隐藏的 runtime 前缀会拆分同一命令;只拼接非新命令的片段。 */
+.ProseMirror .slash-cmd-pill:has(+ .slash-cmd-pill:not(.slash-cmd-start)),
 .ProseMirror .slash-cmd-pill:has(+ .slash-cmd-runtime-prefix) {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
@@ -1108,7 +1109,8 @@ html:lang(ko) {
   margin-right: 0;
   padding-right: 0;
 }
-.ProseMirror .slash-cmd-runtime-prefix + .slash-cmd-pill {
+.ProseMirror .slash-cmd-pill + .slash-cmd-pill:not(.slash-cmd-start),
+.ProseMirror .slash-cmd-runtime-prefix + .slash-cmd-pill:not(.slash-cmd-start) {
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
   border-left: 0;

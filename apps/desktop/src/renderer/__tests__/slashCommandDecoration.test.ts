@@ -133,11 +133,11 @@ describe('SlashCommandDecoration', () => {
 
     expect(state.doc.firstChild?.firstChild?.isText).toBe(true);
     expect(state.doc.textContent).toBe('/skill ');
-    expect(decorationRanges(plugin, state)).toEqual([{ from: 1, to: 7 }]);
+    expect(decorationRanges(plugin, state)).toEqual([{ from: 1, to: 2 }, { from: 1, to: 7 }]);
 
     state = state.apply(state.tr.delete(7, 8));
     expect(state.doc.textContent).toBe('/skill');
-    expect(decorationRanges(plugin, state)).toEqual([{ from: 1, to: 7 }]);
+    expect(decorationRanges(plugin, state)).toEqual([{ from: 1, to: 2 }, { from: 1, to: 7 }]);
 
     state = state.apply(state.tr.delete(6, 7));
     expect(state.doc.textContent).toBe('/skil');
@@ -223,7 +223,7 @@ describe('SlashCommandDecoration', () => {
 
     expect(state.doc.textContent).toBe('/skill 参数');
     expect(state.doc.firstChild?.firstChild?.isText).toBe(true);
-    expect(decorationRanges(plugin, state)).toEqual([{ from: 1, to: 7 }]);
+    expect(decorationRanges(plugin, state)).toEqual([{ from: 1, to: 2 }, { from: 1, to: 7 }]);
   });
 
   it('matches Pi runtime aliases and hides the skill: prefix', () => {
@@ -250,8 +250,10 @@ describe('SlashCommandDecoration', () => {
     state = state.apply(state.tr.setMeta('slashCommandDecoration', commands));
 
     expect(decorationRanges(plugin, state)).toEqual([
+      { from: 1, to: 2 },
       { from: 1, to: 11 },
       { from: 2, to: 8 },
+      { from: 19, to: 20 },
       { from: 19, to: 23 },
     ]);
   });
