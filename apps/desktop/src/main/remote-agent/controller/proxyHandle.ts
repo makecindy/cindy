@@ -453,6 +453,15 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
     }
   };
 
+  let confirmedExtraDirs: {
+    client: RemoteAgentRunClient;
+    dirs: string[];
+    root: string | null | undefined;
+  } | undefined;
+  const clientsWithUnconfirmedExtraDirs = new WeakSet<RemoteAgentRunClient>();
+  let extraDirsSequence = 0;
+  let pendingExtraDirs = 0;
+
   async function sendLike(method: 'send' | 'steer', message: UserMessage, opts?: SendOptions): Promise<void> {
     const encoded = await encodeSendOptions(opts, readImage);
     const wireMessage = await encodeUserMessage(message, readImage);
@@ -612,9 +621,52 @@ export function createRemoteAgentHandle(deps: RemoteHandleDeps): RemoteAgentHand
       await callIfLive('setThinkingEnabled', enabled);
       deps.onThinkingEnabled?.(enabled);
     },
-    setExtraDirs: async (dirs: string[], libraryRoot?: string | null) => {
+    setExtraDirs: async (
+      dirs: string[],
+      libraryRoot?: string | null,
+      _remote?: Parameters<NonNullable<AgentSessionHandle['setExtraDirs']>>[2],
+      options?: Parameters<NonNullable<AgentSessionHandle['setExtraDirs']>>[3],
+    ) => {
       deps.onExtraDirs?.(dirs, libraryRoot);
-      await callIfLive('setExtraDirs', deps.workspace.virtualizeDirs(dirs), libraryRoot ? deps.workspace.virtualizeDirs([libraryRoot])[0] : null);
+      const end = link.begin();
+      try {
+        const live = await link.live();
+        if (!live) {
+          confirmedExtraDirs = undefined;
+          return;
+        }
+        const virtualDirs = deps.workspace.virtualizeDirs(dirs);
+        const virtualRoot = libraryRoot ? deps.workspace.virtualizeDirs([libraryRoot])[0] : null;
+        if (!options?.rollback && confirmedExtraDirs?.client === live
+          && confirmedExtraDirs.root === virtualRoot
+          && confirmedExtraDirs.dirs.length === virtualDirs.length
+          && confirmedExtraDirs.dirs.every((dir, index) => dir === virtualDirs[index])) return;
+
+        confirmedExtraDirs = undefined;
+        const sequence = ++extraDirsSequence;
+        const canConfirm = pendingExtraDirs++ === 0;
+        let dispatched = false;
+        try {
+          await live.callWithId(deps.newId(), 'setExtraDirs', [virtualDirs, virtualRoot], undefined, () => {
+            dispatched = true;
+          });
+          if (canConfirm && sequence === extraDirsSequence && !clientsWithUnconfirmedExtraDirs.has(live)) {
+            confirmedExtraDirs = { client: live, dirs: virtualDirs, root: virtualRoot };
+          }
+        } catch (error) {
+          const transport = error instanceof DeviceLinkError ? error : error instanceof Error ? error.cause : undefined;
+          const notWritten = transport instanceof DeviceLinkError && transport.inFlight === false;
+          if (dispatched && !notWritten && !(error instanceof RemoteAgentRemoteError)) {
+            // A later acknowledgement (even for rollback) cannot order this write.
+            clientsWithUnconfirmedExtraDirs.add(live);
+          }
+          throw error;
+        } finally {
+          pendingExtraDirs -= 1;
+        }
+      } finally {
+        end();
+      }
     },
     setWritableDirs: async (dirs: string[]) => {
       await callIfLive('setWritableDirs', deps.workspace.virtualizeDirs(dirs));

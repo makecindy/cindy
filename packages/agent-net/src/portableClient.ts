@@ -183,7 +183,7 @@ export class PortableAgentNetClient implements SocketClient {
         && c.networkId === this.certificate.networkId && c.subject === this.certificate.subject;
     }) && delegations.every(delegation => this.options.verifyDelegation?.(this.rootPublicKey, delegation)
       && delegation.networkId === this.certificate.networkId && delegationVisibleTo(delegation, this.identity, this.delegation))
-      && requests.length <= 128 && (!this.delegation || requests.length === 0)
+      && requests.length <= 512 && (!this.delegation || requests.length === 0)
       && requests.every(request => delegationRequestPolicyValid(request, this.certificate));
   }
   /**

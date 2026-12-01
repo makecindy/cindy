@@ -141,6 +141,7 @@ import {
   formatPermissionDenial,
   isPermissionConfirmationTimeoutReason,
   resolveAutoReviewDecision,
+  sameAutoReviewAuthority,
   withAutoReviewContext,
   toolAutoReviewAction,
   type AutoReviewDecision,
@@ -5475,11 +5476,11 @@ assertRouteCurrent();
         : undefined);
     // Authorization belongs to the accepted input, not the foreground policy's lifetime.
     let currentAutoReviewAuthority: ReturnType<typeof autoReviewContext>;
-    const priorAutoReviewIntent = () => !autoReviewIntentInitialized ? undefined : JSON.stringify(currentAutoReviewAuthority ?? null) === JSON.stringify(autoReviewContext() ?? null) ? currentAutoReviewIntent : '';
+    const priorAutoReviewIntent = () => !autoReviewIntentInitialized ? undefined : sameAutoReviewAuthority(currentAutoReviewAuthority, autoReviewContext()) ? currentAutoReviewIntent : '';
     const autoReviewDecisionCache = new Map<string, Promise<AutoReviewDecision>>();
     // A synthetic continuation is not new user input, so it must not move the reply the user answered.
     const setAutoReviewIntent = (content: AutoReviewUserIntent, source = { authority: currentAutoReviewAuthority }, newUserInput = true): void => {
-      autoReviewActionContext.advance(typeof content !== 'string' && JSON.stringify(currentAutoReviewAuthority ?? null) === JSON.stringify(source.authority ?? null));
+      autoReviewActionContext.advance(typeof content !== 'string' && sameAutoReviewAuthority(currentAutoReviewAuthority, source.authority));
       if (newUserInput) autoReviewAgentText.beginUserInput();
       currentAutoReviewIntent = normalizeAutoReviewUserIntent(content);
       autoReviewIntentInitialized = true;
@@ -6247,7 +6248,8 @@ assertRouteCurrent();
       { 'skills.config': hostSkillPaths.map((skillPath) => ({ path: skillPath, enabled: true })) });
     // 受邀者(另一个账号)不读本机用户的技能停用偏好(本机技能在上面已整体关闭)。
     const disabledSkillPaths = opts.remoteHostId || isolatedBotProfile(opts.botRuntimeProfile) || reviewMode || hostedGuest
-      ? [] : [...(this.deps.getDisabledSkillPaths?.() ?? [])];
+      ? [] : [...(await this.deps.getDisabledSkillPaths?.() ?? [])];
+    assertCurrentHost('Local Skill configuration');
     // 任务所在电脑提供了托管技能(已作为项目技能放在影子目录)：共用 CODEX_HOME 里本机的那份对这个线程停用。
     if (hosted?.controllerManagedSkills && !hostedGuest && !reviewMode) {
       for (const skill of await this.deps.getManagedSkills?.() ?? []) if (skill.path) disabledSkillPaths.push(skill.path);
@@ -6683,6 +6685,10 @@ assertRouteCurrent();
             logicalSubagentId: update.taskId,
             parentToolUseId: update.taskId,
           },
+          ...(update.subagentTranscript ? {
+            subagentTranscript: update.subagentTranscript,
+            subagentTranscriptChildren: [...new Set(update.subagentTranscript.map(entry => entry.childId))],
+          } : {}),
           ...(update.agentPath ? { title: update.agentPath } : {}),
           ...(update.model !== undefined ? { model: update.model } : {}),
           ...(update.lastToolName ? { lastToolName: update.lastToolName } : {}),
