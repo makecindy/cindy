@@ -21,6 +21,7 @@ import { PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
 import { extractIpcError } from '@/utils/ipcError';
 import { cn } from '@/lib/utils';
 import { ModelSelector } from '@/components/new-chat/ModelSelector';
+import { MODEL_FIELD_MIN_WIDTH_CLASS } from '@/components/new-chat/modelFieldWidth';
 import { previewModelGroup, useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { resolveDeviceModelGroup, useDeviceModelGroups } from '@/features/model-groups/remoteModelGroups';
 import { PermissionSelector } from '@/components/new-chat/PermissionSelector';
@@ -232,13 +233,14 @@ export function PluginTaskPrefs({
   const textCls = appearance === 'plugin' ? 'text-13 leading-5' : 'text-12 leading-4';
   // Label column keeps its own width: a full-width field trigger must never
   // squeeze the label to zero and cover it (its title tooltip then appeared over
-  // the label text).
+  // the label text). Controls are at least 200px (MODEL_FIELD_MIN_WIDTH_CLASS);
+  // when the label and a 200px control no longer fit, the control drops under the label.
   const row = (key: string, control: ReactNode): ReactNode => (
-    <div className="flex min-w-0 items-center gap-4" data-plugin-task-row={key}>
+    <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2" data-plugin-task-row={key}>
       <span className={cn('w-24 shrink-0 text-[var(--text-secondary)]', textCls)}>
         {t(`settings.ghosts.detail.errandPrefs.${key}`)}
       </span>
-      <div className="flex min-w-0 flex-1 items-center gap-2">{control}</div>
+      <div className={cn('flex flex-[1_1_200px] items-center gap-2', MODEL_FIELD_MIN_WIDTH_CLASS)}>{control}</div>
     </div>
   );
 
@@ -274,6 +276,9 @@ export function PluginTaskPrefs({
         <>
           <div className="min-w-0 flex-1">
             <ModelSelector
+              // 只有快问快答的插件：一次性请求不拉起引擎，也不读推理强度与速度，只选模型(与辅助模型一致)。
+              purpose={showTaskRows ? 'task-config' : 'model-only'}
+              {...(showTaskRows ? {} : { configurationEnabled: false })}
               {...modelSource}
               {...(triggerCatalogDeviceId ? { deviceId: triggerCatalogDeviceId } : {})}
               agentDevice={!isAcpVendor && agentDeviceId ? { deviceId: agentDeviceId, name: agentDeviceName } : undefined}
@@ -320,9 +325,11 @@ export function PluginTaskPrefs({
               popoverSide="bottom"
               dense={appearance !== 'plugin'}
               ariaContext={t('settings.ghosts.detail.errandPrefs.model')}
+              // 首行「跟随系统辅助模型」就是恢复默认的入口(§1.2)，不再另放「恢复默认模型」按钮。
               fallbackOption={{
                 active: !customized,
                 label: followLabel,
+                badge: t('newChat.modelSelector.follow.badgeFollow'),
                 onSelect: () => (customized ? restoreModel() : undefined),
               }}
               onModelChange={(modelId) => {
@@ -357,19 +364,6 @@ export function PluginTaskPrefs({
               }}
             />
           </div>
-          {customized ? (
-            <Button
-              type="button"
-              variant="secondary"
-              tone="quiet"
-              size="sm"
-              disabled={saving || disabled}
-              className="shrink-0"
-              onClick={() => void restoreModel()}
-            >
-              {t('settings.ghosts.detail.errandPrefs.restoreModel')}
-            </Button>
-          ) : null}
         </>,
       )}
 

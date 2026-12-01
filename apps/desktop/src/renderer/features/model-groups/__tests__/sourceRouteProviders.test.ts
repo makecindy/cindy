@@ -170,7 +170,8 @@ describe('provider routes in the model picker', () => {
         },
       ],
     };
-    const listed = withSourceRoutePluginEngines([localAgy, sharedAgy, otherPlugin], acpConfig, null, (name, n) => `${name} (${n})`);
+    const label = (name: string, n: number) => `${name} (${n})`;
+    const listed = withSourceRoutePluginEngines([localAgy, sharedAgy, otherPlugin], acpConfig, null, label);
     expect(listed.engines.map((e) => e.providerId)).toEqual(['sroute:auto:antigravity', 'acp-plugin:dsh:dsh']);
     expect(listed.engines[0]?.name).toBe('Antigravity (2)');
     expect(listed.engines[0]?.reportsUsage).toBeUndefined();
@@ -180,6 +181,11 @@ describe('provider routes in the model picker', () => {
     });
     expect(listed.shownAs('acp-plugin:antigravity:agy', null, 'share:dash-agy')).toBe('sroute:auto:antigravity');
     expect(listed.shownAs(null, 'src:neon')).toBe('sroute:auto:antigravity');
+    // §3.3, PR #14167 (unit): the Add model picker needs both the group and the
+    // two independently selectable engines. The regular picker above folds them together.
+    const addSources = withSourceRoutePluginEngines([localAgy, sharedAgy, otherPlugin], acpConfig, null, label, true);
+    expect(addSources.engines).toEqual([listed.engines[0], localAgy, sharedAgy, otherPlugin]);
+    expect(addSources.shownAs('acp-plugin:antigravity:agy', null, 'share:dash-agy')).toBeNull();
     // 最后一个模型被隐藏时仍合成空格，不让本机和共享引擎以普通成员重新列出。Tier: unit。
     const hidden = withSourceRoutePluginEngines([localAgy, sharedAgy, otherPlugin], {
       ...acpConfig, routes: acpConfig.routes.map((child) => child.id === 'src:neon' ? { ...child, hidden: true } : child),
