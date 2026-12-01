@@ -5000,6 +5000,7 @@ export class PiAgent extends BaseAgent {
       onRuntimeStartAttempted();
       proc = new PiRpcProcess({
         transport,
+        localExtensionDiagnostics: !remote,
         logger: this.deps.logger,
         onEvent: (event: PiRpcEvent) => {
           if (ctx.turnSettled && (event.type === 'agent_settled' || event.type === 'auto_retry_end')) return;
