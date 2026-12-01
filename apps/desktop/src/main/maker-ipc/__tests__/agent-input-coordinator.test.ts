@@ -1651,8 +1651,8 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     expect(sendOpts).not.toHaveProperty('origin');
   });
 
-  // Regression: source-blind Session cleanup let automatic messages erase unanswered cards.
-  // Entry: production coordinator steering; assert the host-only classification reaching Session.
+  // Regression: ordinary chat messages (owner or guest) and automatic turns must not wipe unanswered async questions.
+  // Entry: production coordinator steering + enqueue; assert SUPERSEDE_ASYNC_QUESTIONS stays unset while onOwnerMessage still tracks owner provenance.
   // Minimum: one input per distinct provenance; tier: unit.
   it.each([
     ['user', {}, true],
@@ -1662,14 +1662,14 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     ['auto-resume', { autoResume: true }, false],
     ['plugin', { sourcePlugin: { pluginId: 'p' } }, false],
     ['shared guest', { sharedTaskAuthor: { accountId: 'guest' } }, false],
-  ] as const)('only marks the user’s ordinary steer for question supersession: %s', async (_label, source, expected) => {
+  ] as const)('keeps pending async questions intact across steer provenances while tracking owner messages: %s', async (_label, source, isOwner) => {
     const h = createHarness();
     h.setRunning(true);
     await h.coordinator.steer('question-source', makeItem('source-input', 'Update', source as never));
     expect(h.steerToAgent).toHaveBeenCalledOnce();
-    expect(h.steerToAgent.mock.calls[0][2]?.[SUPERSEDE_ASYNC_QUESTIONS]).toBe(expected ? true : undefined);
+    expect(h.steerToAgent.mock.calls[0][2]?.[SUPERSEDE_ASYNC_QUESTIONS]).toBeUndefined();
     h.coordinator.enqueue('question-source', makeItem('source-enqueue', 'Queued update', source as never));
-    expect(h.onOwnerMessage).toHaveBeenCalledTimes(expected ? 1 : 0);
+    expect(h.onOwnerMessage).toHaveBeenCalledTimes(isOwner ? 1 : 0);
   });
 
   // Regression (PR #11894 review): a steer reaches the running runtime without the send transaction's

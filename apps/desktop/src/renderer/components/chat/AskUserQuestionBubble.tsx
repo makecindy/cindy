@@ -1,116 +1,223 @@
 /**
  * AskUserQuestionBubble
  * ---------------------------------------------------------------------------
- * Surfaces answered AskUserQuestion calls back into the chat stream as Q/A
- * pairs, so the original prompt and the user's answer remain visible together
- * after the agent moves on.
+ * Surfaces settled AskUserQuestion calls back into the chat stream as Q/A
+ * pairs, accurately distinguishing:
+ *   - answered (✓) and collaborator-answered attribution in shared tasks
+ *   - explicitly skipped (–)
+ *   - genuinely withdrawn with reason (–)
+ *   - unanswered / expired (–), including partially answered multi-question cards
  *
- * Pending questions live in the input overlay. Answered and expired questions
- * reach the stream, preserving the prompt and any explicit withdrawal reason
- * without inventing an answer or marking unanswered cards answered.
- *
- * Answer shapes covered:
- *   - single-select option       → plain label string
- *   - single-select custom input → plain typed string
- *   - multi-select               → JSON array string (multiple items)
- * Multiple selected items render as separate lines under the same A row.
- * Skipped/empty answers render a muted localized placeholder.
- *
- * Design reference: AskUserQuestion answered card — compact Q/A prefix style.
+ * For unanswered/expired questions, provides a safe "Answer as follow-up"
+ * inline flow that sends an ordinary user message carrying the original
+ * question context (never replaying permissions/approvals or treating
+ * unanswered items as approved), plus read-time follow-up and in-session
+ * source-content jump links.
  */
 
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ArrowUpRight } from 'lucide-react';
+import {
+  answerKey,
+  askQuestionOptions,
+  classifyAskUserCard,
+  encodeMultiSelectAnswer,
+  type AskQuestionContextMessage,
+  type AskQuestionContextTarget,
+  type AskUserFollowUpEntry,
+} from '@cindy/maker-shared/interaction';
+import { parseToolResultPayload } from '@cindy/maker-shared';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { cn } from '@/lib/utils';
-import type { ChatMessage } from '@/lib/makerChatStore';
+import { makerChatStore, type AskUserQuestionItem, type ChatMessage } from '@/lib/makerChatStore';
 import { ChatImageView } from './ChatImageView';
 import { repeatIndexes, structuredImageOccurrence } from './ImageGalleryContext';
 
-// ---------------------------------------------------------------------------
-// Props
-// ---------------------------------------------------------------------------
+/** Project Desktop ChatMessages into lightweight context descriptors for source-jump resolution. */
+export function toAskQuestionContextMessages(messages: readonly ChatMessage[]): AskQuestionContextMessage[] {
+  return messages.map((msg) => {
+    if (msg.role === 'tool_result') {
+      const payload = parseToolResultPayload(msg.content);
+      const imageRefs: string[] = [];
+      if (payload && payload._xdt_render_image !== false) {
+        if (Array.isArray(payload.xdt_media_produced)) {
+          for (const url of payload.xdt_media_produced) {
+            if (typeof url === 'string' && url.trim()) imageRefs.push(url.trim());
+          }
+        }
+        const processMedia = (payload as { cindy_process_media?: unknown }).cindy_process_media;
+        if (Array.isArray(processMedia)) {
+          for (const entry of processMedia) {
+            if (!entry || typeof entry !== 'object') continue;
+            const rec = entry as { kind?: unknown; url?: unknown };
+            if (rec.kind === 'image' && typeof rec.url === 'string' && rec.url.trim()) {
+              imageRefs.push(rec.url.trim());
+            }
+          }
+        }
+      }
+      return {
+        clientId: msg.clientId,
+        id: msg.id,
+        role: msg.role,
+        toolUseId: msg.toolUseId,
+        hasImage: imageRefs.length > 0,
+        ...(imageRefs.length > 0 ? { imageRefs } : {}),
+      };
+    }
+    return {
+      clientId: msg.clientId,
+      id: msg.id,
+      role: msg.role,
+      ...(msg.role === 'assistant' ? { text: msg.content } : {}),
+      ...(msg.toolUseId ? { toolUseId: msg.toolUseId } : {}),
+      ...(msg.askUserRequestId ? { askUserRequestId: msg.askUserRequestId } : {}),
+    };
+  });
+}
 
 interface AskUserQuestionBubbleProps {
   message: ChatMessage;
   sessionId?: string;
+  readOnly?: boolean;
+  /** Read-time derived follow-up status for this requestId from messages / pending queue. */
+  followUpEntry?: AskUserFollowUpEntry | null;
+  /** Optional soft link back to an earlier image message in this session. */
+  sourceContextTarget?: AskQuestionContextTarget | null;
+  onJumpToMessage?: (clientId: string) => void;
+  onFollowUp?: (
+    questions: AskUserQuestionItem[],
+    answers: Record<string, string>,
+  ) => Promise<boolean> | boolean | void;
 }
 
-interface QuestionAnswerPair {
-  question: string;
-  answerItems: string[];
-  skipped: boolean;
-}
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/**
- * Decode one stored answer into its individual selected items. Multi-select is
- * persisted as a JSON array string (selected labels + optional custom text) →
- * one item each. Everything else (single label / custom text) is a single
- * plain-string item. Empty/whitespace entries are dropped.
- */
-function parseAnswerItems(answer: string): string[] {
-  const trimmed = answer.trim();
-  if (!trimmed) return [];
-  try {
-    const parsed = JSON.parse(trimmed);
-    if (Array.isArray(parsed)) {
-      return parsed.map((it) => String(it).trim()).filter((s) => s !== '');
-    }
-  } catch {
-    // Not JSON — a plain label / custom string.
-  }
-  return [trimmed];
-}
-
-function buildQuestionAnswerPairs(message: ChatMessage, hasAnswerImages: boolean): QuestionAnswerPair[] {
-  const {
-    askUserQuestions: questions,
-    askUserAnswers: answersMap,
-    askUserReply: legacyReply,
-  } = message;
-
-  if (questions && questions.length > 0) {
-    return questions.map((q, index) => {
-      const rawAnswer = (q.id ? answersMap?.[q.id] : undefined) ?? answersMap?.[q.question] ?? '';
-      const answerItems = parseAnswerItems(rawAnswer);
-      const carriesImages = hasAnswerImages && index === questions.length - 1;
-      return {
-        question: q.question,
-        answerItems,
-        skipped: answerItems.length === 0 && !carriesImages,
-      };
-    });
-  }
-
-  if (legacyReply == null && !hasAnswerImages) return [];
-
-  const answerItems = parseAnswerItems(legacyReply ?? '');
-  return [
-    {
-      question: message.content.trim(),
-      answerItems,
-      skipped: answerItems.length === 0 && !hasAnswerImages,
-    },
-  ];
-}
-
-// ---------------------------------------------------------------------------
-// Component
-// ---------------------------------------------------------------------------
-
-export function AskUserQuestionBubble({ message, sessionId }: AskUserQuestionBubbleProps) {
+export function AskUserQuestionBubble({
+  message,
+  sessionId,
+  readOnly = false,
+  followUpEntry,
+  sourceContextTarget,
+  onJumpToMessage,
+  onFollowUp,
+}: AskUserQuestionBubbleProps) {
   const { t } = useTranslation();
   const { askUserStatus: status } = message;
+  const [followUpOpen, setFollowUpOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [draftAnswers, setDraftAnswers] = useState<Record<string, string>>({});
+  const [multiSelections, setMultiSelections] = useState<Record<string, string[]>>({});
+  const [customTexts, setCustomTexts] = useState<Record<string, string>>({});
+
+  const classification = useMemo(
+    () =>
+      classifyAskUserCard({
+        status,
+        questions: message.askUserQuestions,
+        legacyQuestion: message.content,
+        legacyReply: message.askUserReply,
+        answers: message.askUserAnswers,
+        skippedKeys: message.askUserSkippedKeys,
+        withdrawalReason: message.askUserWithdrawalReason,
+        answeredBy: message.askUserAnsweredBy,
+      }),
+    [
+      status,
+      message.askUserQuestions,
+      message.content,
+      message.askUserReply,
+      message.askUserAnswers,
+      message.askUserSkippedKeys,
+      message.askUserWithdrawalReason,
+      message.askUserAnsweredBy,
+    ],
+  );
 
   // Preserve unanswered history as well as answers and explicit withdrawals.
   if (status !== 'answered' && status !== 'expired') return null;
+  if (classification.items.length === 0) return null;
 
   const answerImages = status === 'answered' ? (message.askUserImages ?? []) : [];
-  const pairs = buildQuestionAnswerPairs(message, answerImages.length > 0);
+  const allowFollowUp =
+    !readOnly &&
+    classification.canFollowUp &&
+    (Boolean(onFollowUp) || Boolean(sessionId));
 
-  if (pairs.length === 0) return null;
+  const collaboratorLabel =
+    classification.answeredCount > 0 && classification.answeredBy?.kind === 'shared_member'
+      ? classification.answeredBy.displayName
+        ? t('chat.askUserQuestion.answeredByCollaboratorNamed', {
+            name: classification.answeredBy.displayName,
+          })
+        : t('chat.askUserQuestion.answeredByCollaborator')
+      : classification.answeredCount > 0 && classification.answeredBy?.kind === 'owner'
+        ? t('chat.askUserQuestion.answeredByOwner')
+        : null;
+
+  const partialLabel =
+    classification.kind === 'partial'
+      ? t('chat.askUserQuestion.partiallyAnswered', {
+          answered: classification.answeredCount,
+          total: classification.items.length,
+        })
+      : null;
+
+  const buildFollowUpAnswers = (): Record<string, string> => {
+    const result: Record<string, string> = {};
+    for (const q of classification.unansweredQuestions) {
+      const k = answerKey(q);
+      const opts = askQuestionOptions(q);
+      if (q.multiSelect) {
+        const selected = new Set(multiSelections[k] ?? []);
+        const custom = (customTexts[k] ?? '').trim();
+        if (selected.size > 0 || custom) {
+          result[k] = encodeMultiSelectAnswer(opts, selected, custom);
+        }
+      } else {
+        const custom = (customTexts[k] ?? '').trim();
+        const chosen = (draftAnswers[k] ?? '').trim();
+        const value = custom || chosen;
+        if (value) result[k] = value;
+      }
+    }
+    return result;
+  };
+
+  const hasAnyFollowUpDraft = Object.keys(buildFollowUpAnswers()).length > 0;
+
+  const handleSubmitFollowUp = async () => {
+    if (submitting) return;
+    const finalAnswers = buildFollowUpAnswers();
+    if (!Object.keys(finalAnswers).length) return;
+    const answeredQuestions = classification.unansweredQuestions.filter((q) => {
+      const k = answerKey(q);
+      return Boolean(finalAnswers[k]?.trim());
+    }) as AskUserQuestionItem[];
+    if (!answeredQuestions.length) return;
+    setSubmitting(true);
+    try {
+      const accepted = onFollowUp
+        ? await onFollowUp(answeredQuestions, finalAnswers)
+        : sessionId
+          ? await makerChatStore.followUpExpiredAskUser(sessionId, {
+              requestId: message.askUserRequestId,
+              questions: answeredQuestions,
+              answers: finalAnswers,
+            })
+          : false;
+      if (accepted !== false) {
+        setFollowUpOpen(false);
+        setDraftAnswers({});
+        setMultiSelections({});
+        setCustomTexts({});
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const showSourceLink = Boolean(sourceContextTarget && sourceContextTarget.kind === 'image' && onJumpToMessage);
 
   const answerImageSrcs = answerImages.map((img) =>
     'url' in img ? img.url : `data:${img.mimeType};base64,${img.base64}`,
@@ -119,6 +226,7 @@ export function AskUserQuestionBubble({ message, sessionId }: AskUserQuestionBub
 
   return (
     <div
+      data-testid="ask-user-history-bubble"
       className={cn(
         'flex w-full min-w-0 flex-col gap-2',
         'rounded-xl border border-[var(--border-default)]',
@@ -126,82 +234,287 @@ export function AskUserQuestionBubble({ message, sessionId }: AskUserQuestionBub
         'select-text',
       )}
     >
-      {pairs.map((pair, index) => {
-        const showImages = answerImages.length > 0 && index === pairs.length - 1;
-        return (
-        <div
-          key={index}
-          className={cn(
-            'flex min-w-0 flex-col gap-2',
-            index > 0 && 'border-t border-[var(--border-default)] pt-2',
-          )}
-        >
-          {pair.question && (
-            <div className="flex min-w-0 items-start gap-2">
-              <span className="mt-0.5 w-[14px] shrink-0 select-none text-11 font-medium leading-[1.4] text-[var(--text-tertiary)]">
-                Q
+      {(collaboratorLabel || partialLabel || followUpEntry || showSourceLink || allowFollowUp) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+          <div className="flex flex-wrap items-center gap-2 text-12 text-[var(--text-tertiary)]">
+            {partialLabel && (
+              <span
+                data-testid="ask-user-partial-badge"
+                className="rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 font-medium text-[var(--text-secondary)]"
+              >
+                {partialLabel}
               </span>
-              <span className="min-w-0 flex-1 whitespace-pre-wrap text-13 font-normal leading-[1.45] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
-                {pair.question}
+            )}
+            {collaboratorLabel && (
+              <span data-testid="ask-user-collaborator-badge" className="text-12 text-[var(--text-secondary)]">
+                {collaboratorLabel}
               </span>
-            </div>
+            )}
+            {followUpEntry && (
+              followUpEntry.status === 'sent' && onJumpToMessage ? (
+                <button
+                  type="button"
+                  data-testid="ask-user-followup-status-badge"
+                  onClick={() => onJumpToMessage(followUpEntry.clientId)}
+                  className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                >
+                  <span>{t('chat.askUserQuestion.followedUpBelow')}</span>
+                  <ArrowUpRight size={11} aria-hidden="true" />
+                </button>
+              ) : (
+                <span
+                  data-testid="ask-user-followup-status-badge"
+                  className="rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 font-medium text-[var(--text-secondary)]"
+                >
+                  {followUpEntry.status === 'sending'
+                    ? t('chat.askUserQuestion.followUpSending')
+                    : t('chat.askUserQuestion.followedUpBelow')}
+                </span>
+              )
+            )}
+            {showSourceLink && sourceContextTarget && onJumpToMessage && (
+              <button
+                type="button"
+                data-testid="ask-user-history-source-jump"
+                onClick={() => onJumpToMessage(sourceContextTarget.clientId)}
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-default)] bg-transparent px-2 py-0.5 text-11 font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+              >
+                <span>{t('chat.askUserQuestion.jumpToSourceImages')}</span>
+                <ArrowUpRight size={11} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          {allowFollowUp && (
+            <Button
+              type="button"
+              variant="secondary"
+              tone={followUpEntry ? 'quiet' : 'default'}
+              size="xs"
+              compact
+              data-testid="ask-user-followup-toggle"
+              onClick={() => setFollowUpOpen((open) => !open)}
+            >
+              {followUpOpen
+                ? t('chat.askUserQuestion.cancelFollowUp')
+                : followUpEntry
+                  ? t('chat.askUserQuestion.addFollowUp')
+                  : t('chat.askUserQuestion.answerAsFollowUp')}
+            </Button>
           )}
+        </div>
+      )}
 
-          <div className="flex min-w-0 items-start gap-2">
-            <span className="mt-px w-[14px] shrink-0 select-none text-12 font-medium leading-[1.4] text-[var(--text-primary)]">
-              {status === 'expired' ? '–' : '✓'}
-            </span>
-            {status === 'expired' ? (
-              <span className="min-w-0 flex-1 whitespace-pre-wrap text-13 leading-[1.45] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
-                {message.askUserWithdrawalReason
-                  ? `${t('chat.askUserQuestion.withdrawn')} · ${message.askUserWithdrawalReason}`
-                  : t('chat.askUserQuestion.unanswered')}
-              </span>
-            ) : pair.skipped ? (
-              <span className="min-w-0 flex-1 whitespace-pre-wrap text-13 font-medium italic leading-[1.45] text-[var(--text-tertiary)] [overflow-wrap:anywhere]">
-                {t('chat.askUserQuestion.skippedAnswer')}
-              </span>
-            ) : (
-              <div className="flex min-w-0 flex-1 flex-col gap-2">
-                {pair.answerItems.length > 0 && (
-                  <div className="flex min-w-0 flex-col gap-0.5">
-                    {pair.answerItems.map((item, itemIndex) => (
-                      <span
-                        key={itemIndex}
-                        className="whitespace-pre-wrap text-13 font-medium leading-[1.45] text-[var(--text-primary)] [overflow-wrap:anywhere]"
-                      >
-                        {item}
-                      </span>
-                    ))}
-                  </div>
+      {classification.items.map((item, index) => {
+        const options = askQuestionOptions(item.question);
+        const showImages = answerImages.length > 0 && index === classification.items.length - 1;
+        const effectiveStatus = showImages && item.status !== 'withdrawn' ? 'answered' : item.status;
+        return (
+          <div
+            key={`${item.key}:${index}`}
+            data-testid={`ask-user-history-item-${index}`}
+            data-question-status={effectiveStatus}
+            className={cn(
+              'flex min-w-0 flex-col gap-2',
+              index > 0 && 'border-t border-[var(--border-default)] pt-2',
+            )}
+          >
+            {item.question.question && (
+              <div className="flex min-w-0 items-start gap-2">
+                <span className="mt-0.5 w-[14px] shrink-0 select-none text-11 font-medium leading-[1.4] text-[var(--text-tertiary)]">
+                  Q
+                </span>
+                <span className="min-w-0 flex-1 whitespace-pre-wrap text-13 font-normal leading-[1.45] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+                  {item.question.question}
+                </span>
+              </div>
+            )}
+
+            <div className="flex min-w-0 items-start gap-2">
+              <span
+                className={cn(
+                  'mt-px w-[14px] shrink-0 select-none text-12 font-medium leading-[1.4]',
+                  effectiveStatus === 'answered' ? 'text-[var(--text-primary)]' : 'text-[var(--text-tertiary)]',
                 )}
-                {showImages && (
-                  <div className="flex flex-wrap items-start gap-2" data-testid="ask-user-answer-images">
-                    {answerImages.map((img, imgIdx) => {
-                      const isUrlMode = 'url' in img;
-                      const src = answerImageSrcs[imgIdx]!;
-                      const filename = img.originalName ?? `image-${imgIdx + 1}`;
+              >
+                {effectiveStatus === 'answered' ? '✓' : '–'}
+              </span>
+              {effectiveStatus === 'withdrawn' ? (
+                <span className="min-w-0 flex-1 whitespace-pre-wrap text-13 leading-[1.45] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+                  {classification.withdrawalReason
+                    ? `${t('chat.askUserQuestion.withdrawn')} · ${classification.withdrawalReason}`
+                    : t('chat.askUserQuestion.withdrawn')}
+                </span>
+              ) : effectiveStatus === 'unanswered' ? (
+                <span className="min-w-0 flex-1 whitespace-pre-wrap text-13 leading-[1.45] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+                  {t('chat.askUserQuestion.unanswered')}
+                </span>
+              ) : effectiveStatus === 'skipped' ? (
+                <span className="min-w-0 flex-1 whitespace-pre-wrap text-13 font-medium italic leading-[1.45] text-[var(--text-tertiary)] [overflow-wrap:anywhere]">
+                  {t('chat.askUserQuestion.skippedAnswer')}
+                </span>
+              ) : (
+                <div className="flex min-w-0 flex-1 flex-col gap-2">
+                  {item.answerItems.length > 0 && (
+                    <div className="flex min-w-0 flex-col gap-0.5">
+                      {item.answerItems.map((ans, ansIndex) => (
+                        <span
+                          key={ansIndex}
+                          className="whitespace-pre-wrap text-13 font-medium leading-[1.45] text-[var(--text-primary)] [overflow-wrap:anywhere]"
+                        >
+                          {ans}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {showImages && (
+                    <div className="flex flex-wrap items-start gap-2" data-testid="ask-user-answer-images">
+                      {answerImages.map((img, imgIdx) => {
+                        const isUrlMode = 'url' in img;
+                        const src = answerImageSrcs[imgIdx]!;
+                        const filename = img.originalName ?? `image-${imgIdx + 1}`;
+                        return (
+                          <ChatImageView
+                            key={`ask-img-${imgIdx}`}
+                            src={src}
+                            filename={filename}
+                            variant="user-attached"
+                            sessionId={sessionId}
+                            annotationSourceUrl={isUrlMode ? img.annotationSourceUrl : undefined}
+                            annotationStrokes={isUrlMode ? img.annotationStrokes : undefined}
+                            galleryOccurrence={structuredImageOccurrence(answerImageRepeats[imgIdx]!)}
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Inline follow-up editor for genuinely unanswered questions */}
+            {followUpOpen && effectiveStatus === 'unanswered' && (
+              <div
+                data-testid={`ask-user-followup-editor-${index}`}
+                className="mt-1 flex flex-col gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-chip)]/40 p-3"
+              >
+                {options.length > 0 && (
+                  <div className="flex flex-col gap-1.5">
+                    {options.map((opt, optIdx) => {
+                      const selected = item.question.multiSelect
+                        ? (multiSelections[item.key] ?? []).includes(opt.label)
+                        : draftAnswers[item.key] === opt.label && !(customTexts[item.key] ?? '').trim();
                       return (
-                        <ChatImageView
-                          key={`ask-img-${imgIdx}`}
-                          src={src}
-                          filename={filename}
-                          variant="user-attached"
-                          sessionId={sessionId}
-                          annotationSourceUrl={isUrlMode ? img.annotationSourceUrl : undefined}
-                          annotationStrokes={isUrlMode ? img.annotationStrokes : undefined}
-                          galleryOccurrence={structuredImageOccurrence(answerImageRepeats[imgIdx]!)}
-                        />
+                        <div
+                          key={`${opt.label}:${optIdx}`}
+                          className={cn(
+                            'flex items-center gap-2.5 rounded-lg border px-2.5 py-2 transition-colors',
+                            selected
+                              ? 'border-[var(--border-strong)] bg-[var(--surface-elevated)]'
+                              : 'border-[var(--border-default)] bg-transparent hover:bg-[var(--ask-option-hover)]',
+                          )}
+                        >
+                          {item.question.multiSelect ? (
+                            <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left">
+                              <Checkbox
+                                checked={selected}
+                                disabled={submitting}
+                                onChange={() => {
+                                  setMultiSelections((prev) => {
+                                    const current = new Set(prev[item.key] ?? []);
+                                    if (current.has(opt.label)) current.delete(opt.label);
+                                    else current.add(opt.label);
+                                    return { ...prev, [item.key]: [...current] };
+                                  });
+                                }}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="text-13 font-medium text-[var(--text-primary)]">{opt.label}</div>
+                                {opt.description && <div className="text-12 text-[var(--text-secondary)]">{opt.description}</div>}
+                              </div>
+                            </label>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={submitting}
+                              onClick={() => {
+                                setDraftAnswers((prev) => ({ ...prev, [item.key]: opt.label }));
+                                setCustomTexts((prev) => ({ ...prev, [item.key]: '' }));
+                              }}
+                              className="flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="text-13 font-medium text-[var(--text-primary)]">{opt.label}</div>
+                                {opt.description && <div className="text-12 text-[var(--text-secondary)]">{opt.description}</div>}
+                              </div>
+                            </button>
+                          )}
+                        </div>
                       );
                     })}
                   </div>
                 )}
+                <input
+                  type="text"
+                  data-testid={`ask-user-followup-input-${index}`}
+                  value={customTexts[item.key] ?? ''}
+                  disabled={submitting}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setCustomTexts((prev) => ({ ...prev, [item.key]: value }));
+                    if (!item.question.multiSelect && value.trim()) {
+                      setDraftAnswers((prev) => {
+                        const next = { ...prev };
+                        delete next[item.key];
+                        return next;
+                      });
+                    }
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                      event.preventDefault();
+                      void handleSubmitFollowUp();
+                    }
+                  }}
+                  placeholder={t('chat.askUserQuestion.answerPlaceholder')}
+                  className="w-full rounded-lg border border-[var(--ask-input-border)] bg-[var(--ask-input-bg)] px-3 py-1.5 text-13 text-[var(--ask-input-text)] placeholder:text-[var(--ask-input-placeholder)] outline-none focus:border-[var(--chat-input-border-focus)]"
+                />
               </div>
             )}
           </div>
-        </div>
         );
       })}
+
+      {followUpOpen && allowFollowUp && (
+        <div className="mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] pt-2.5">
+          <span className="min-w-0 flex-1 text-12 text-[var(--text-tertiary)]">
+            {t('chat.askUserQuestion.followUpDisclaimer')}
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              compact
+              disabled={submitting}
+              onClick={() => setFollowUpOpen(false)}
+            >
+              {t('chat.askUserQuestion.cancelFollowUp')}
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="xs"
+              compact
+              data-testid="ask-user-followup-submit"
+              loading={submitting}
+              disabled={submitting || !hasAnyFollowUpDraft}
+              onClick={() => void handleSubmitFollowUp()}
+            >
+              {t('chat.askUserQuestion.sendFollowUp')}
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

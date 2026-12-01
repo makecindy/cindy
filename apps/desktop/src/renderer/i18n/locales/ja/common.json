@@ -16284,7 +16284,23 @@
         "choice": "一覧の選択肢から選んでください。",
         "tooShort": "{{count}}文字以上で入力してください。",
         "tooLong": "{{count}}文字以内で入力してください。"
-      }
+      },
+      "pendingOverviewTitle": "未回答の質問（{{count}}）",
+      "questionStepsAria": "質問一覧",
+      "answeredByCollaborator": "他のメンバーが回答",
+      "answeredByCollaboratorNamed": "{{name}} が回答",
+      "partiallyAnswered": "一部回答済み（{{answered}}/{{total}}）",
+      "answerAsFollowUp": "あとから回答",
+      "cancelFollowUp": "キャンセル",
+      "sendFollowUp": "追補として送信",
+      "followUpDisclaimer": "この質問は期限切れです。元の質問を添えて新しいメッセージとして送信し、現在も有効か Agent が確認します。",
+      "answeredByOwner": "オーナーが回答",
+      "closeAll": "すべて閉じる",
+      "jumpToSourceImages": "関連画像を見る",
+      "jumpToSourceContext": "元の位置へ移動",
+      "followedUpBelow": "下で補足回答済み",
+      "followUpSending": "補足回答を送信中…",
+      "addFollowUp": "さらに補足"
     },
     "planReviewBubble": {
       "title": "計画レビュー",

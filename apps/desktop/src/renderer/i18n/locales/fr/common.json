@@ -16452,7 +16452,23 @@
         "choice": "Choisissez une des options proposées.",
         "tooShort": "Saisissez au moins {{count}} caractères.",
         "tooLong": "Saisissez au maximum {{count}} caractères."
-      }
+      },
+      "pendingOverviewTitle": "Questions en attente ({{count}})",
+      "questionStepsAria": "Liste des questions",
+      "answeredByCollaborator": "Répondu par un autre membre",
+      "answeredByCollaboratorNamed": "Répondu par {{name}}",
+      "partiallyAnswered": "Partiellement répondu ({{answered}}/{{total}})",
+      "answerAsFollowUp": "Répondre plus tard",
+      "cancelFollowUp": "Annuler",
+      "sendFollowUp": "Envoyer la réponse",
+      "followUpDisclaimer": "Cette question a expiré. Votre réponse sera envoyée comme un nouveau message avec la question d’origine afin que l’Agent vérifie si elle s’applique encore.",
+      "answeredByOwner": "Répondu par le propriétaire",
+      "closeAll": "Tout fermer",
+      "jumpToSourceImages": "Voir les images associées",
+      "jumpToSourceContext": "Aller à la question d'origine",
+      "followedUpBelow": "Complété plus bas",
+      "followUpSending": "Envoi du complément…",
+      "addFollowUp": "Compléter encore"
     },
     "planReviewBubble": {
       "title": "Revue du plan",

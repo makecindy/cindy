@@ -55,11 +55,13 @@ export function PluginTaskSettings({
   deviceId,
   pluginId,
   holder: who,
+  pushRefreshActive = true,
 }: {
   deviceId: string;
   pluginId: string;
   /** Who a save holds the computer's slot for (shown if the page is mounted again while it is out). */
   holder: PluginSlotHolder;
+  pushRefreshActive?: boolean;
 }) {
   const { t } = useTranslation(),
     { invoke } = useDeviceLink(),
@@ -127,7 +129,7 @@ export function PluginTaskSettings({
       : config?.agentKind === "codex" || config?.agentKind === "pi"
         ? config.agentKind
         : "codex";
-  const pluginEngines = usePluginEngines(maker, deviceId, picker || isAcpConfig);
+  const pluginEngines = usePluginEngines(maker, deviceId, picker || isAcpConfig, pushRefreshActive);
   useEffect(() => {
     let cancelled = false;
     if (!picker) return;

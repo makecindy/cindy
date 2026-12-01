@@ -1293,6 +1293,7 @@ function PluginDirectory() {
                   deviceId={selected.row.host.deviceId}
                   pluginId={managed.instanceKey}
                   holder={slotHolderOf(selected.row, managed.manifest.name)}
+                  pushRefreshActive={focused}
                 />
               ) : null}
               {originalSettingsContent}
