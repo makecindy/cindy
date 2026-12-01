@@ -123,7 +123,7 @@ import { BotGroupAssistantDeviceCard } from './BotGroupAssistantDeviceCard';
 import { BotGroupAuthorAvatar } from './BotGroupAuthorAvatar';
 import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
 import { MessageListVisibilityContext, useMessageListItemVisible, useScrollViewMessageVisibility } from './messageListVisibility';
-import { BotGroupTaskCard } from './BotGroupTaskCard';
+import { BotGroupLiveTaskCard, BotGroupTaskCard } from './BotGroupTaskCard';
 import { BotGroupMarkdownText, BotGroupUserText } from './BotGroupMessageText';
 import { SessionQuickSendProvider } from './SessionQuickSendContext';
 import { randomUUID } from 'expo-crypto';
@@ -1869,6 +1869,7 @@ function BotGroupTimelineItem({
             the computer the group was opened through. */}
         {message.task ? <BotGroupTaskCard task={message.task} owned={member !== undefined && member.isOwned !== false}
           deviceId={member?.homeDeviceId || deviceId || ''} /> : null}
+        {message.liveTask ? <BotGroupLiveTaskCard task={message.liveTask} /> : null}
         <BotGroupHandoffFiles files={message.files} />
         {shareFooter}
       </View>

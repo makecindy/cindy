@@ -11,7 +11,7 @@ import {
 } from '@cindy/maker-shared/botGroupChat';
 import {
   chatGroupInvitationActor, chatGroupManagementActor, chatGroupMemberName, chatGroupOwnerName,
-  chatGroupOwnCompanionRemoval, latestBotGroupMessage,
+  chatGroupOwnCompanionRemoval, botGroupListMessage, botGroupListTaskTitle,
 } from '@cindy/maker-shared/botGroupPresentation';
 import { notificationPreview } from '../notificationPreview.js';
 
@@ -287,7 +287,13 @@ export function createChatGroupProjection(ports: {
     return s.reads ? { readSequence: s.reads.find(read => read.thread_key === 'main')?.read_seq ?? '0' } : {};
   }
 
-  function summary(s: Snapshot, direct: boolean, capabilities: GroupCapabilities) {
+  /**
+   * `mainChat`: newest main-chat messages read separately (the server's message page without
+   * `threadRootId`). The snapshot holds the newest 100 messages including topic replies, so a busy
+   * topic can push every main-chat message out of it; the row then quotes this page instead of
+   * claiming the group is empty (bot-group-chat.md「群里显示什么」第 2 条).
+   */
+  function summary(s: Snapshot, direct: boolean, capabilities: GroupCapabilities, mainChat: readonly Message[] = []) {
     const { supportsListRemoval, supportsDissolve, supportsMemberAvatar, supportsMessageReaders, supportsNotificationSettings,
       supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory } = capabilities;
     const selfId = ports.selfId();
@@ -296,10 +302,13 @@ export function createChatGroupProjection(ports: {
     const unread = reads ? s.messages.filter(m => !m.deleted && m.origin !== 'system' && m.origin !== 'import' && m.authorId !== selfId
       && (!m.threadRootId || m.mentions?.includes(selfId) || s.reads?.some(read => read.thread_key === m.threadRootId && read.following))
       && BigInt(m.seq) > (reads.get(m.threadRootId ?? 'main') ?? 0n)) : null;
-    const last = latestBotGroupMessage(s.messages);
+    // What the group's row shows (bot-group-chat.md「群里显示什么」): only what this account may see, said to the group.
+    const shown = (messages: readonly Message[]) => shownMessages([...messages], s.members, s.room.assistant_device_id ?? null);
+    const last = botGroupListMessage(shown(s.messages)) ?? botGroupListMessage(shown(mainChat));
     const lastView = last ? messageView(last, s.members, ownerMembers) : null;
     // The sidebar never resolves shares: it names the sharer and never quotes the card's text.
     const lastIsShare = !!last && !!readBotGroupThreadShareCard(last);
+    const lastTask = last && lastView && !lastView.content.trim() ? botGroupListTaskTitle(last) : undefined;
     const mainRead = s.reads?.find(read => read.thread_key === 'main');
 
     return {
@@ -349,7 +358,8 @@ export function createChatGroupProjection(ports: {
       lastMessage: last && lastView ? {
         messageId: last.id, threadRootId: last.threadRootId ?? null,
         isSelf: lastView.isSelf, authorKind: lastView.authorKind, authorName: lastView.authorName, noticeCode: lastView.noticeCode,
-        preview: lastIsShare ? '' : notificationPreview(botGroupMessageSummaryText(lastView) || chatMediaNames(last, ports.attachmentName), 80), createdAt: lastView.createdAt, ...(lastIsShare ? { threadShare: true } : {}),
+        preview: lastIsShare ? '' : notificationPreview(lastTask ?? (botGroupMessageSummaryText(lastView) || chatMediaNames(last, ports.attachmentName)), 80), createdAt: lastView.createdAt, ...(lastIsShare ? { threadShare: true } : {}),
+        ...(lastTask !== undefined ? { task: true } : {}),
       } : null,
       lastReplyAt: s.messages.reduce((latest, m) => !m.deleted && m.origin !== 'system' && m.authorId !== selfId
         ? Math.max(latest, Date.parse(m.createdAt)) : latest, 0),

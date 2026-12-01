@@ -35,7 +35,10 @@
   "list": {
     "noMessages": "Aún no hay mensajes",
     "empty": "Aún no hay chats grupales. Toca + para reunir a algunos amigos.",
-    "running": "Un amigo está trabajando."
+    "running": "Un amigo está trabajando.",
+    "preview": "{{name}}: {{text}}",
+    "previewYou": "Tú: {{text}}",
+    "task": "[Tarea] {{text}}"
   },
   "create": {
     "cloudBuddyReplyLimit": "Los amigos que se ejecutan en un ordenador en la nube pueden unirse al grupo, pero aún no pueden responder en el chat.",
@@ -267,7 +270,16 @@
       "failed": "Fallido",
       "cancelled": "Cancelado",
       "timed-out": "Tiempo agotado"
-    }
+    },
+    "live": {
+      "running": "En curso",
+      "waiting": "Esperando respuesta",
+      "idle": "Inactivo",
+      "failed": "Con error"
+    },
+    "askedBy": "Pedida por {{requester}}",
+    "untitled": "Tarea sin título",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "Estos archivos están en tu computadora. Ábrelos allí.",
