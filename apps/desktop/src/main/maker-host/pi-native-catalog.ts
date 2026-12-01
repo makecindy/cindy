@@ -24,8 +24,9 @@ function usesStepFunAdaptiveThinking(
     if (endpoint.origin !== 'https://api.stepfun.com') return false;
     // Pi strips the /v1 suffix before appending /v1/messages. Accept both the
     // configured endpoint and the normalized base used by the Anthropic SDK.
-    return new Set(['', '/v1', '/step_plan', '/step_plan/v1'])
-      .has(endpoint.pathname.replace(/\/+$/, ''));
+    return new Set(['', '/v1', '/step_plan', '/step_plan/v1']).has(
+      endpoint.pathname.replace(/\/+$/, ''),
+    );
   } catch {
     return false;
   }
@@ -590,12 +591,15 @@ export function buildPiNativeProvidersFromConfigs(
         // StepFun's Messages API does not consume Anthropic's
         // thinking.budget_tokens. Pi's adaptive compat emits
         // thinking.type=adaptive plus output_config.effort instead.
-        if (!explicitRoute?.requestPath && !rt.requestPath &&
+        if (
+          !explicitRoute?.requestPath &&
+          !rt.requestPath &&
           usesStepFunAdaptiveThinking(
             modelBaseUrl ?? rt.baseUrl,
             m.selectedInterface?.wireModelId ?? m.id,
             modelApi,
-          )) {
+          )
+        ) {
           spec.compat = { ...spec.compat, forceAdaptiveThinking: true };
           // StepFun declares low/medium/high/max, not Pi's xhigh alias.
           if (spec.thinkingLevelMap) {
