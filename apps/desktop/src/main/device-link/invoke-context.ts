@@ -58,6 +58,8 @@ export interface DeviceLinkInvokeContext {
   assertSessionDeleteAccess?: () => void;
   /** Connection and owner scope captured at admission for account preferences. */
   assertWorkerPreferenceAccess?: () => void;
+  /** Only an accepted Desktop link can carry Host-attributed PR writes. */
+  assertGithubPluginWriteAccess?: () => void;
 }
 
 const storage = new AsyncLocalStorage<DeviceLinkInvokeContext>();

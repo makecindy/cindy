@@ -65,6 +65,36 @@ function fixture() {
 }
 const code = (value: Awaited<ReturnType<typeof handlePluginHostToolRequest>>) => JSON.parse(value.content[0].type === 'text' ? value.content[0].text : '{}').errorCode;
 
+// Unit / whole-install Host tool permissions: the real registry and gateway
+// must admit GitHub only for enabled, approved installs that declare it.
+// Existing non-GitHub groups cannot prove that this new group reaches the handler.
+it('admits GitHub through the current whole-install approval and denies missing or revoked grants', async () => {
+  const f = fixture();
+  const call = vi.fn(async () => ({ ok: true, state: 'open' }));
+  const ports: PluginHostToolPorts = { ...f.ports, createRuntime: (_server, caller) => {
+    const server = createXdtHelperMcpServer({ github: { call }, authorizeCall: authorizePluginHostToolCall },
+      { agentKind: 'claude-code', workingDir: '', hostCaller: caller });
+    return { ...server.hostTools, close: () => server.close() };
+  } };
+  const pr = { repo: 'example/repo', number: 1 };
+  const request = () => handlePluginHostToolRequest('dashboard', {
+    type: 'host-tool-request', server: 'cindy_helper', tool: 'get_pr_status', args: { pr },
+  }, () => true, ports);
+  const approval = f.ghost.approval;
+  expect(code(await request())).toBe('PERMISSION_DENIED');
+  f.ghost.manifest.agent!.hostTools!.push('github');
+  f.ghost.approval = { state: 'invalid' };
+  expect(code(await request())).toBe('PERMISSION_DENIED');
+  expect(call).not.toHaveBeenCalled();
+
+  f.ghost.approval = approval;
+  expect(await request()).toMatchObject({ content: [{ type: 'text', text: '{"ok":true,"state":"open"}' }] });
+  expect(call).toHaveBeenCalledExactlyOnceWith(undefined, 'get_pr_status', { pr });
+  f.ghost.enabled = false;
+  expect(code(await request())).toBe('PERMISSION_DENIED');
+  expect(call).toHaveBeenCalledTimes(1);
+});
+
 // Unit: the quota endpoint is new; existing history tests cannot prove that settings
 // permission alone cannot read it. Exercise the actual helper registry through the plugin gateway.
 it('requires usage permission and suppresses a quota result after plugin revocation', async () => {
