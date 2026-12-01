@@ -3772,7 +3772,7 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       expect(env.NO_PROXY).toBe('localhost,127.0.0.1,::1');
     });
 
-    it.each(['account switch', 'stop and re-enable'] as const)('refuses to fork after a %s while the route was resolving', async change => {
+    it.each(['account switch', 'stop and re-enable', 'stop', 'runtime shutdown'] as const)('refuses to fork after a %s while the route was resolving', async change => {
       const ghost = harnessGhost();
       let owner = 1;
       let release: ((route: string | undefined) => void) | undefined;
@@ -3789,7 +3789,9 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
         const starting = broker.spawnHarness('node-ghost', 'dsh');
         await vi.waitFor(() => expect(release).toBeDefined());
         if (change === 'account switch') owner = 2;
-        else { broker.stop('node-ghost'); broker.resumeHarnesses('node-ghost'); }
+        else if (change === 'runtime shutdown') broker.destroyAll();
+        else broker.stop('node-ghost');
+        if (change === 'stop and re-enable') broker.resumeHarnesses('node-ghost');
         release!('http://127.0.0.1:9');
         await expect(starting).rejects.toBeInstanceOf(AgentStartupStoppedError);
         expect(spawnChildProcess).not.toHaveBeenCalled();

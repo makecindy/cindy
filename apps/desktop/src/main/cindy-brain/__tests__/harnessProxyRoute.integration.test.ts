@@ -247,7 +247,9 @@ describe('approved task engine HTTPS route (#14456)', () => {
     expect(upstream.targets).toEqual([`proxied.test:${fixturePort}`]);
   });
 
-  it('before the fix the engine had no route and the proxied destination could not be reached', async () => {
+  // Contrast only, not a regression guard: a broker without the route port (the pre-#14456
+  // wiring) leaves the engine on the direct route, which this fixture blocks for proxied.test.
+  it('control: without the route port the engine connects directly and the blocked destination fails', async () => {
     const report = await runEngine({ NO_PROXY: 'bypass.test' }, false);
 
     expect(report.env.HTTPS_PROXY).toBeNull();
