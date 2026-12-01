@@ -21,7 +21,7 @@ import { groupTeammateStatus } from './teammateRosterStatus';
  * 别人带来的伙伴按「伙伴名 (主人昵称)」显示（与群聊页同一规则）。
  */
 import { useId, type KeyboardEventHandler, type MouseEventHandler, type ReactNode } from 'react';
-import { Sparkles } from 'lucide-react';
+import { Pin, Sparkles } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
@@ -63,6 +63,7 @@ export function BotGroupSidebarRow({
   islandActivity,
   now,
   selected,
+  pinned = false,
   onOpenGroup,
   onContextMenu,
   onKeyDown,
@@ -73,6 +74,7 @@ export function BotGroupSidebarRow({
   islandActivity: ReadonlyMap<string, AgentIslandSessionActivity>;
   now: number;
   selected: boolean;
+  pinned?: boolean;
   onOpenGroup: (groupId: string, event?: SidebarClickModifiers) => void;
   onContextMenu?: MouseEventHandler<HTMLButtonElement>;
   onKeyDown?: KeyboardEventHandler<HTMLButtonElement>;
@@ -187,6 +189,13 @@ export function BotGroupSidebarRow({
       </span>
       <span className="pointer-events-none relative flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex min-w-0 items-center gap-1.5">
+          {pinned ? (
+            <Pin
+              size={11}
+              aria-label={t('bots.list.pinned')}
+              className={cn('shrink-0', mutedClass)}
+            />
+          ) : null}
           <span className="min-w-0 truncate text-14 leading-5" title={group.name}>{group.name}</span>
           {isExternalGroup && <BotGroupExternalBadge />}
           {group.archived && <span className={cn('shrink-0 text-11 leading-4', mutedClass)}>{t('bots.archived')}</span>}

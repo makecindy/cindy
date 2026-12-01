@@ -1,6 +1,5 @@
 import { parsePluginInstallationSource } from '@cindy/maker-shared/mcp-apps';
-import { getPluginToolUi, type GhostReadmeContent } from '@cindy/plugin-protocol';
-import { pluginHasToolUi } from '@cindy/plugin-protocol';
+import { pluginHasToolUi, type GhostReadmeContent } from '@cindy/plugin-protocol';
 import type { PreparedPluginContribution } from '../../../shared/pluginContributions';
 import { PluginShareButton } from './PluginShareButton';
 import { PluginUiMenu } from '@/cindy-brain/PluginUiContributions';
@@ -90,7 +89,7 @@ import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { ghostPluginSummary } from './lib/ghostPluginDetailModel';
 import { ghostPrimaryAction } from './lib/ghostPluginViewModel';
-import { PluginLimitedList, PluginPermissionList, usePluginPermissionFacts, type PluginPermissionFact } from './PluginPermissionList';
+import { PluginLimitedList, PluginPermissionList, usePluginPermissionFacts, usePluginDetailPermissionFacts, type PluginPermissionFact } from './PluginPermissionList';
 import {
   PluginDetailPermissionRow, PluginDetailRecord, PluginDetailRecordRow, PluginDetailSection,
   usePluginDetailChoice, usePluginDetailLayout, usePluginDetailRelaxed,
@@ -255,7 +254,7 @@ export function GhostPluginDetailView({
     ghost ? `${detail.id}@${ghost.manifest.version}@${uiLanguage}` : null,
     ghost?.manifest.readme && !remote ? () => window.electronAPI.ghosts.readme(detail.id, uiLanguage) : null,
   );
-  const permissionFacts = usePluginPermissionFacts(detail.permissions.filter(item => item.kind !== 'tool'));
+  const permissionFacts = usePluginDetailPermissionFacts(detail.permissions.filter(item => item.kind !== 'tool'), ghost?.manifest);
   const toolUiDeclared = Boolean(ghost && pluginHasToolUi(ghost.manifest));
   const accountReuseDeclared = ghost?.manifest.network?.secrets?.some(
     secret => !secret.source || secret.source === 'user' || secret.source === 'oauth',
@@ -650,23 +649,15 @@ export function GhostPluginDetailView({
           />
         ) : null}
 
-        {ghost && toolUiDeclared && <section className="mt-4 space-y-3">
-          {!remote && <PluginUiMenu ghostId={detail.id} />}
-          <h3 className="text-14 font-medium text-[var(--text-primary)]">{t('settings.ghosts.perm.mcpUi')}</h3>
-          <PluginLimitedList items={(ghost.manifest.tools ?? []).filter(tool => getPluginToolUi(ghost.manifest)?.tools[tool.name])}
-            className="space-y-3" choiceKey="interactiveTools" renderItem={tool => (
-              <li key={tool.name} className="text-13 text-[var(--text-secondary)]">
-                <p>{tool.name}</p>
-                <p className="break-all text-12">{getPluginToolUi(ghost.manifest)?.tools[tool.name].visibility && !getPluginToolUi(ghost.manifest)?.tools[tool.name].visibility!.includes('model') ? t('settings.ghosts.perm.mcpAppOnly') : `ghost_call: ${tool.name}`}</p>
-              </li>
-            )} />
-          {!remote && enabled && ghost.uiCapabilityApproved !== true && <Button variant="secondary" size="sm" disabled={taskApprovalPending} onClick={async () => {
+        {ghost && toolUiDeclared && !remote ? <PluginUiMenu ghostId={detail.id} /> : null}
+        {ghost && toolUiDeclared && !remote && enabled && ghost.uiCapabilityApproved !== true ? (
+          <Button className="mt-4" variant="secondary" size="sm" disabled={taskApprovalPending} onClick={async () => {
             setTaskApprovalPending(true);
             try { await window.electronAPI.ghosts.requestUiApproval(detail.id); }
             catch { toast.error(t('settings.ghosts.errors.generic')); }
             finally { setTaskApprovalPending(false); }
-          }}>{t('settings.ghosts.installConsent.updateNeedsConsent')}</Button>}
-        </section>}
+          }}>{t('settings.ghosts.installConsent.updateNeedsConsent')}</Button>
+        ) : null}
 
         {!remote && enabled && ghost?.manifest.agent?.tasks === true && ghost.taskCapabilityApproved !== true ? (
           <Button variant="secondary" size="sm" className="mt-4" disabled={taskApprovalPending} onClick={async () => {

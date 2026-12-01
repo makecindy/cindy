@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveRemoteText } from '@cindy/device-link';
 import { i18n } from '@/i18n';
-import { botGroupNewMessageCount, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
+import { botGroupNewMessageCount, chatGroupMentionRoster, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
+import { ambiguousBotGroupMentionLabels, resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import { createChatHistory, type ChatHistoryState } from '@cindy/maker-shared/chat-history';
 import { chatGroupView, chatRoomRow, chatReadAt, createChatServerClient, type ChatMessage, type ChatPage, type ChatRoom, type ChatSnapshot } from '@/chat/chatServerClient';
 import type { ChatHistory } from '@cindy/maker-shared/chat-history';
@@ -552,6 +553,43 @@ describe('direct Chat Server client', () => {
     expect(view.members.find(m => m.actorId === bot.id)?.name).toBe(label);
     expect(chatRoomRow(source.room, source).groupMembers?.find(m => m.botId === bot.id)?.name).toBe(label);
   });
+  // bot-group-chat.md「群里显示什么」: only a companion someone else brought names its owner. The
+  // phone's direct projection labelled this account's own companions too. Minimal failure: an own
+  // and another member's companion read by the owner; a shared name keeps both labelled (unit tier).
+  it('shows my own companion plainly in the timeline, roster and list row while others keep the owner', () => {
+    const self = { ...snapshot().members[0], id: id(11), name: 'Me', ownerActorId: id(11) };
+    const mine = { ...self, id: id(12), kind: 'bot' as const, name: '蓝杉' };
+    const theirs = { ...snapshot().members[0], id: id(13), kind: 'bot' as const, name: '青禾' };
+    const source = { ...snapshot(), members: [...snapshot().members, self, mine, theirs] };
+    const messages = [mine, theirs].map((bot, n) => ({ ...message(20 + n), authorId: bot.id, author: { kind: 'bot', name: bot.name } }));
+    const view = chatGroupView({ snapshot: source, messages, before: null }, self.id);
+    expect(view.messages.map(m => m.authorName)).toEqual(['蓝杉', '青禾 (Other member)']);
+    expect(view.members.map(m => m.name)).toEqual(['Other member', 'Me', '蓝杉', '青禾 (Other member)']);
+    expect(chatRoomRow(source.room, source, self.id).item.display.subtitle).toBe('Other member · Me · 蓝杉 · 青禾 (Other member)');
+    const namesake = { ...source, members: [...source.members, { ...mine, id: id(14), name: '青禾' }] };
+    expect(chatGroupView({ snapshot: namesake, messages: [], before: null }, self.id).members.map(m => m.name).slice(-2))
+      .toEqual(['青禾 (Other member)', '青禾 (Me)']);
+  });
+  // PR #14308, unit: the mobile server projection used to drop the raw name when optional
+  // identity fields were absent. Two literal names with nested owner suffixes could then
+  // retarget an old full @; the modern-metadata and plain-name tests do not exercise this.
+  it('does not retarget legacy complete mentions when the server only sends member names', () => {
+    const self = { ...snapshot().members[0], name: 'Chris' };
+    const first = { ...self, id: id(12), kind: 'bot' as const, name: 'Pico (Chris)' };
+    const second = { ...first, id: id(13), name: 'Pico (Chris) (Chris)' };
+    const view = chatGroupView({ snapshot: { ...snapshot(), members: [self, first, second] }, before: null, messages: [] }, self.id);
+    expect(view.members.slice(1).map(member => member.name)).toEqual([first.name, second.name]);
+    const members = chatGroupMentionRoster(view.members);
+    const text = '@Pico (Chris) (Chris) 请检查';
+    const input = { members, allLabels: [] };
+    expect(resolveBotGroupMentions(text, input).botIds).toEqual([]);
+    expect(ambiguousBotGroupMentionLabels(text, input)).toEqual([second.name]);
+    expect(resolveBotGroupMentions(text, { ...input, members: members.filter(member => member.botId !== second.id) }).botIds)
+      .toEqual([first.id]);
+    expect(resolveBotGroupMentions(text, { ...input, tracked: [{ start: 0, botId: second.id, label: second.name }] }).botIds)
+      .toEqual([second.id]);
+  });
+
   it('preserves thread identity through projection into the history new-message counter', () => {
     const view = chatGroupView({ snapshot: snapshot(), before: null, messages: [message(20),
       { ...message(21), threadRootId: id(20) }, { ...message(22), threadRootId: id(99) }] }, id(11));
@@ -1119,7 +1157,7 @@ describe('invitation preview and explicit acceptance', () => {
   it('creates a web share and preserves the server invitation lifetime', async () => {
     const link = `https://share.example.invalid/chat-invite/${'b'.repeat(32)}`;
     const request = vi.fn().mockResolvedValue({ token, expiresAt: null, reusable: true });
-    const shares = { create: vi.fn().mockResolvedValue(link), resolve: vi.fn(), revoked: vi.fn() };
+    const shares = { create: vi.fn().mockResolvedValue(link), resolve: vi.fn(), revoked: vi.fn(), publicAddress: vi.fn() };
     const client = createChatServerClient(request, undefined, undefined, shares);
     await expect(client.createInvite(id(1), id(10), 'create-operation')).resolves.toEqual({ link, expiresAt: null, reusable: true });
     expect(shares.create).toHaveBeenCalledExactlyOnceWith(id(1), token, id(10));
@@ -1127,14 +1165,28 @@ describe('invitation preview and explicit acceptance', () => {
   });
   it('does not fall back to a native link when sharing fails', async () => {
     const request = vi.fn().mockResolvedValue({ token, expiresAt: null, reusable: true });
-    const shares = { create: vi.fn().mockRejectedValue(new Error('offline')), resolve: vi.fn(), revoked: vi.fn() };
+    const shares = { create: vi.fn().mockRejectedValue(new Error('offline')), resolve: vi.fn(), revoked: vi.fn(), publicAddress: vi.fn() };
     await expect(createChatServerClient(request, undefined, undefined, shares).createInvite(id(1), id(10), 'op')).rejects.toThrow('offline');
     await expect(createChatServerClient(request).createInvite(id(1), id(10), 'op')).rejects.toThrow('CHAT_ENDPOINT_UNAVAILABLE');
     expect(request).toHaveBeenCalledTimes(1);
   });
+  // Server contract docs/chat-server-public-addresses.md: a group's public address previews and joins by the address,
+  // on this account's Chat Server, and never asks the Share Server for a token. Minimal input: one pasted /g/ link.
+  it('previews and joins a group public address by the address itself', async () => {
+    const request = vi.fn().mockResolvedValueOnce({ groupId: id(1), name: 'Cindy', description: 'Feedback', joined: false, avatar: null, memberCount: 245, memberAvatars: [] })
+      .mockResolvedValueOnce({ groupId: id(1) });
+    const shares = { create: vi.fn(), resolve: vi.fn(), revoked: vi.fn(), publicAddress: vi.fn() };
+    const client = createChatServerClient(request, undefined, undefined, shares);
+    await expect(client.previewInvite('https://share.example.invalid/g/cindy')).resolves.toMatchObject({ groupId: id(1), name: 'Cindy', joined: false,
+      publicAddress: 'cindy', expiresAt: null, reusable: true, memberCount: 245 });
+    expect(request).toHaveBeenLastCalledWith('/public-addresses/preview', 'POST', { address: 'cindy' }, undefined, undefined);
+    await expect(client.acceptInvite('cindy://public-group/cindy', 'join-operation')).resolves.toEqual({ groupId: id(1) });
+    expect(request).toHaveBeenLastCalledWith('/public-addresses/join', 'POST', { address: 'cindy', operationId: 'join-operation' }, undefined, undefined);
+    expect(shares.resolve).not.toHaveBeenCalled();
+  });
   it('revokes the token behind a web link before notifying the share service', async () => {
     const request = vi.fn().mockResolvedValue({ revoked: true });
-    const shares = { create: vi.fn(), resolve: vi.fn().mockResolvedValue(token), revoked: vi.fn() };
+    const shares = { create: vi.fn(), resolve: vi.fn().mockResolvedValue(token), revoked: vi.fn(), publicAddress: vi.fn() };
     const shareId = 'b'.repeat(32);
     const client = createChatServerClient(request, undefined, undefined, shares);
     await client.revokeInvite(id(1), id(10), `https://share.example.invalid/chat-invite/${shareId}`, 'revoke-operation');

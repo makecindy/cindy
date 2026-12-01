@@ -64,6 +64,9 @@ interface Props {
   onDelete: () => void;
   onOpenInNewWindow: () => void;
   openInNewWindowShortcut?: string;
+  shortcuts?: Partial<
+    Record<'pin' | 'snooze' | 'rename' | 'mute' | 'archive' | 'delete' | 'openInNewWindow', string>
+  >;
   move: ReactNode;
   tags: ReactNode;
   copy: ReactNode;
@@ -102,6 +105,7 @@ function ActiveSessionTaskMenu({
   onDelete,
   onOpenInNewWindow,
   openInNewWindowShortcut,
+  shortcuts,
   move,
   tags,
   copy,
@@ -234,14 +238,32 @@ function ActiveSessionTaskMenu({
       declaredGhostControlPoints(ghost.manifest).some(isRuntimePluginPoint))
   );
   const pluginActions = !pluginPage && !guest && !session.deviceLinkDeviceId ? readPluginUiEntries('session.menu') : [];
-  const item = (key: string, action: () => void, disabled = false) => (
-    <DropdownMenuItem className={MENU_ITEM_CLASS} disabled={disabled} onSelect={action}>
-      {t(`ccAgent.sidebar.sessionMenu.${key}`)}
-      {key === 'openInNewWindow' && openInNewWindowShortcut ? (
-        <DropdownMenuShortcut aria-hidden>{openInNewWindowShortcut}</DropdownMenuShortcut>
-      ) : null}
-    </DropdownMenuItem>
-  );
+  const shortcutForKey = (key: string): string | undefined => {
+    switch (key) {
+      case 'pin':
+      case 'unpin':
+        return shortcuts?.pin;
+      case 'rename':
+        return shortcuts?.rename;
+      case 'archived':
+        return shortcuts?.archive;
+      case 'delete':
+        return shortcuts?.delete;
+      case 'openInNewWindow':
+        return openInNewWindowShortcut ?? shortcuts?.openInNewWindow;
+      default:
+        return undefined;
+    }
+  };
+  const item = (key: string, action: () => void, disabled = false) => {
+    const shortcut = shortcutForKey(key);
+    return (
+      <DropdownMenuItem className={MENU_ITEM_CLASS} disabled={disabled} onSelect={action}>
+        {t(`ccAgent.sidebar.sessionMenu.${key}`)}
+        {shortcut ? <DropdownMenuShortcut aria-hidden>{shortcut}</DropdownMenuShortcut> : null}
+      </DropdownMenuItem>
+    );
+  };
   const separator = <DropdownMenuSeparator />;
   return (
     <div
@@ -270,6 +292,7 @@ function ActiveSessionTaskMenu({
                 <SessionSnoozeSubmenu
                   session={session}
                   action={snoozeAction}
+                  shortcut={shortcuts?.snooze}
                   onCustom={() => setDialog({ kind: 'custom-snooze' })}
                 />
               )}
@@ -291,6 +314,9 @@ function ActiveSessionTaskMenu({
                       ? 'ccAgent.sidebar.sessionMenu.unmuteNotifications'
                       : 'ccAgent.sidebar.sessionMenu.muteNotifications',
                   )}
+                  {shortcuts?.mute ? (
+                    <DropdownMenuShortcut aria-hidden>{shortcuts.mute}</DropdownMenuShortcut>
+                  ) : null}
                 </DropdownMenuItem>
               )}
               {tags}

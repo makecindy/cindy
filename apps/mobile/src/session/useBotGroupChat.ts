@@ -229,10 +229,10 @@ export function useBotGroupChat(host: RemoteResourceHostTarget, groupId: string,
   void presenceVersion;
   // Unknown presence still allows actions; the host answers or the link reports offline.
   const online = status === 'online' && !!host.deviceId && getPresenceAvailability(host.deviceId) !== false;
-  // Before G2 the Host projects media references. The signed-in phone resolves each
+  // The Host projects media references. The signed-in phone resolves each
   // attachment through the existing room-authorized Chat Server path, after a verified read.
   const serverMedia = online && state.verified && value.kind === 'ready' && value.group.serverBacked
-    && value.group.supportsGroupExecution === false ? server.media : undefined;
+    && typeof value.group.supportsGroupExecution === 'boolean' ? server.media : undefined;
   return !host.deviceId ? { ...server, server: true } : { state: value, reload, act, online, verified: value.kind === 'ready' && state.verified === true, server: false, listHidden: server.listHidden, loadOlder: undefined, loadingOlder: false, media: serverMedia, markRead,
     uploadAttachment: undefined, pending: NO_PENDING, pendingAction: undefined, canQueue: false, threadMeta: undefined, followThread: undefined, shareToMain: undefined, react: undefined, reactors: undefined, backfillThreads: undefined, threadsSyncing: false };
 }

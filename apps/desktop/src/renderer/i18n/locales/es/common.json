@@ -10,7 +10,7 @@
     "nativeHooksUnsupported": "Los hooks de herramientas solo admiten Claude Code y Pi locales.",
     "title": "Complementos de la tarea",
     "description": "Selecciona los complementos de esta tarea. Los cambios se aplican desde el siguiente mensaje.",
-    "unsupported": "El procesamiento de cada solicitud solo está disponible con Pi local. El motor de esta tarea no lo admite.",
+    "unsupported": "El procesamiento de cada solicitud está disponible para Pi, Claude Code y Codex locales. El motor o la ubicación de esta tarea no lo admiten.",
     "failed": "No se pudieron cargar o guardar los ajustes. Vuelve a abrir este panel para intentarlo de nuevo."
   },
   "sharedTaskRecovery": {
@@ -33,7 +33,7 @@
       "denied": "Se ha denegado el acceso o desactivado el control remoto. Reintentar no permite eludir esta restricción.",
       "model": "El proveedor compartido o el modelo no están permitidos para esta tarea.",
       "budget": "El proveedor ha indicado un límite de uso o una cuota insuficiente. Aunque cambies de computadora, es posible que se siga usando la misma cuota.",
-      "capacity": "Se ha alcanzado la capacidad de tareas o conexiones. Cierra las tareas que no uses o elige otra computadora.",
+      "capacity": "La capacidad de tareas o conexiones del proveedor compartido está llena. Vuelve a intentarlo más tarde o cambia a otro proveedor, modelo o computadora.",
       "unsupported": "El ejecutor no admite las capacidades necesarias para la tarea compartida.",
       "authorization": "No se pudo instalar la autorización de ejecución. Esto no demuestra que el ejecutor esté desconectado.",
       "history": "No se puede usar la ubicación de la tarea original. Su historial nativo no puede abrirse directamente en otra computadora.",
@@ -4797,6 +4797,7 @@
         "enableProvider": "Habilitar este proveedor",
         "icon": "Icono de conexión",
         "appearance": "Nombre e icono",
+        "resetName": "Restaurar el nombre predeterminado",
         "ownImage": "Elegir imagen",
         "imageError": "Elige una imagen PNG, JPG o WebP de menos de 10 MB.",
         "connectionIcon": {
@@ -8545,6 +8546,122 @@
         "switch-session-9": {
           "label": "Ir a la sesión 9",
           "description": "Ir a la novena sesión visible en la barra lateral"
+        },
+        "command-palette": {
+          "label": "Paleta de comandos",
+          "description": "Salta rápidamente a tareas o ejecuta comandos; escribe > para ver solo comandos"
+        },
+        "command-palette-commands": {
+          "label": "Ejecutar comando",
+          "description": "Abre la paleta de comandos directamente en modo comandos"
+        },
+        "search-tasks": {
+          "label": "Buscar tareas",
+          "description": "Enfoca el cuadro de búsqueda en la barra lateral"
+        },
+        "toggle-inbox": {
+          "label": "Cambiar bandeja de entrada",
+          "description": "Alterna la barra lateral entre la bandeja de entrada y la lista completa"
+        },
+        "session-prev": {
+          "label": "Tarea anterior en la lista",
+          "description": "Selecciona la tarea superior en la barra lateral"
+        },
+        "session-next": {
+          "label": "Siguiente tarea en la lista",
+          "description": "Selecciona la tarea inferior en la barra lateral"
+        },
+        "session-next-attention": {
+          "label": "Siguiente tarea pendiente",
+          "description": "Salta a la siguiente tarea sin leer o en espera de tu respuesta"
+        },
+        "shortcut-cheatsheet": {
+          "label": "Guía rápida de atajos",
+          "description": "Muestra un resumen de todos los atajos activos"
+        },
+        "archive-or-complete-task": {
+          "label": "Archivar o completar tarea",
+          "description": "Completa la tarea actual en la bandeja de entrada o la archiva en la lista normal"
+        },
+        "snooze-task": {
+          "label": "Posponer tarea",
+          "description": "Programa un recordatorio para ocultar temporalmente la tarea de la bandeja de entrada"
+        },
+        "edit-task-tags": {
+          "label": "Editar etiquetas de tarea",
+          "description": "Abre el editor de etiquetas para la tarea actual"
+        },
+        "delete-task": {
+          "label": "Eliminar tarea",
+          "description": "Elimina la tarea actual tras confirmar"
+        },
+        "toggle-task-pin": {
+          "label": "Fijar o desfijar tarea",
+          "description": "Alterna si la tarea actual permanece fijada en la barra lateral"
+        },
+        "rename-task": {
+          "label": "Renombrar tarea",
+          "description": "Edita el título de la tarea actual en línea"
+        },
+        "toggle-task-mute": {
+          "label": "Silenciar o activar notificaciones",
+          "description": "Alterna las alertas de notificación para la tarea actual"
+        },
+        "fork-task": {
+          "label": "Continuar en nueva tarea",
+          "description": "Crea una nueva tarea bifurcando la actual"
+        },
+        "copy-conversation-markdown": {
+          "label": "Copiar conversación en Markdown",
+          "description": "Copia el historial de la tarea actual en formato Markdown"
+        },
+        "open-task-new-window": {
+          "label": "Abrir tarea en nueva ventana",
+          "description": "Abre la tarea actual en una ventana independiente"
+        },
+        "focus-composer": {
+          "label": "Enfocar cuadro de mensaje",
+          "description": "Devuelve el foco del teclado al cuadro de entrada"
+        },
+        "open-model-picker": {
+          "label": "Cambiar modelo",
+          "description": "Abre o cierra el selector de modelos del editor"
+        },
+        "toggle-plan-mode": {
+          "label": "Alternar modo Plan",
+          "description": "Activa o desactiva el modo Plan en el editor actual"
+        },
+        "toggle-fast-mode": {
+          "label": "Alternar modo Rápido",
+          "description": "Activa o desactiva el modo Rápido en el editor actual"
+        },
+        "increase-reasoning-effort": {
+          "label": "Aumentar esfuerzo de razonamiento",
+          "description": "Sube el nivel de razonamiento en el editor actual"
+        },
+        "decrease-reasoning-effort": {
+          "label": "Reducir esfuerzo de razonamiento",
+          "description": "Baja el nivel de razonamiento en el editor actual"
+        },
+        "toggle-right-sidebar": {
+          "label": "Alternar panel derecho",
+          "description": "Muestra u oculta la barra lateral derecha de herramientas"
+        },
+        "toggle-review-tab": {
+          "label": "Alternar panel de revisión",
+          "description": "Abre o cierra la pestaña de cambios de Git en el panel derecho"
+        },
+        "open-file-browser": {
+          "label": "Alternar explorador de archivos",
+          "description": "Cambia entre la conversación actual y el explorador de archivos del espacio de trabajo"
+        },
+        "switch-split-pane": {
+          "label": "Cambiar panel dividido",
+          "description": "Mueve el foco al siguiente panel en vista dividida"
+        },
+        "open-browser-tab": {
+          "label": "Abrir pestaña de navegador",
+          "description": "Abre una nueva pestaña en el navegador integrado del panel derecho"
         }
       },
       "none": "No establecido",
@@ -8800,6 +8917,62 @@
             "unavailable": "Esta computadora aún no puede leer un control."
           }
         }
+      },
+      "subtitle": "Haz clic en cualquier combinación para grabar un nuevo atajo.",
+      "subtitleWithCheatSheet": "Haz clic en cualquier atajo para cambiarlo. Pulsa {{shortcut}} en cualquier momento para ver la guía rápida.",
+      "searchPlaceholder": "Buscar atajos por nombre, descripción o tecla…",
+      "clickToSet": "Clic para asignar",
+      "clickToEdit": "Clic para cambiar atajo",
+      "emptyFilter": "Ningún atajo coincide con la búsqueda o el filtro actual.",
+      "badges": {
+        "global": "Global",
+        "systemConvention": "Estándar del sistema"
+      },
+      "filter": {
+        "all": "Todos",
+        "customized": "Personalizados",
+        "customizedWithCount": "Personalizados ({{count}})",
+        "unset": "Sin asignar",
+        "aria": "Filtrar atajos"
+      },
+      "groups": {
+        "navigation": "Navegación y paleta de comandos",
+        "task": "Acciones de tarea",
+        "composer": "Editor y modelo",
+        "workspace": "Espacio de trabajo y paneles",
+        "document": "Documentos y edición",
+        "browser": "Navegador integrado"
+      },
+      "conflictBar": {
+        "message": "«{{combo}}» ya está asignado a «{{name}}».",
+        "shortMessage": "Usado por {{name}}",
+        "replace": "Reemplazar asignación",
+        "rerecord": "Grabar de nuevo"
+      },
+      "yielded": {
+        "shortcut": "El atajo predeterminado cedió ante tu asignación «{{name}}». Haz clic para asignar otra tecla.",
+        "voice": "El atajo predeterminado cedió ante tu atajo de entrada de voz. Haz clic para asignar otra tecla."
+      },
+      "quickSwitchRange": {
+        "label": "Cambio rápido a tareas visibles 1–9",
+        "description": "Mantén Mod para ver los números en la barra lateral; despliega para personalizar cada posición",
+        "slot": "Tarea {{index}}"
+      },
+      "compatibility": {
+        "title": "Terminal y entradas relacionadas",
+        "goToSettings": "Abrir ajustes",
+        "terminalPreferCtrl": {
+          "label": "Priorizar atajos Ctrl en el terminal integrado",
+          "description": "Conserva teclas de Shell, Vim y Tmux (Ctrl+B, C, E, K, N, F, R) dentro del terminal y reserva Ctrl+` para salir."
+        },
+        "voiceInput": {
+          "label": "Atajo de entrada de voz",
+          "description": "Configura los atajos de dictado por voz en los ajustes de Entrada de voz"
+        },
+        "messageSend": {
+          "label": "Atajo para enviar mensajes",
+          "description": "Elige entre Enter y Mod+Enter para enviar mensajes en Ajustes generales"
+        }
       }
     },
     "ghosts": {
@@ -8809,7 +8982,6 @@
         "search": "Buscar complementos",
         "clearSearch": "Borrar búsqueda de complementos",
         "secondaryTabsAria": "Secciones de la página del complemento",
-        "overviewTab": "Descripción general",
         "addPlugin": "Agregar complemento",
         "addPluginAria": "Opciones para agregar complementos",
         "githubInstall": {
@@ -9098,6 +9270,60 @@
         "cancel": "Cancelar"
       },
       "installConsent": {
+        "purposeTitle": "Qué puede hacer este complemento",
+        "risksTitle": "Permisos de alto riesgo y sus efectos",
+        "retainedRisks": "Permisos de alto riesgo que se mantienen tras la actualización",
+        "noPurpose": "El autor no ha explicado para qué sirve este complemento.",
+        "changedSummary": "Añadido o modificado",
+        "removedSummary": "Eliminado",
+        "summaryMore": "{{items}} y {{remaining}} más",
+        "changedRisks": "Riesgos nuevos o modificados en esta actualización",
+        "riskScopeExpanded": "Este riesgo ya existía. La actualización cambia qué permisos pueden activarlo.",
+        "runInBackground": "Iniciarse en segundo plano al activar el complemento",
+        "runTaskCommands": "Ejecutar comandos en tareas",
+        "runRemoteCommands": "Ejecutar comandos en dispositivos conectados",
+        "riskOutcomes": {
+          "localProgram": "Modificar o eliminar archivos a los que tienes acceso",
+          "taskControl": "Eliminar tareas o ampliar sus permisos",
+          "safetySettings": "Desactivar las copias para recuperar archivos"
+        },
+        "riskConsequences": {
+          "localProgram": "Los programas pueden usar tu cuenta del sistema para conectarse a internet o iniciar otros programas.",
+          "residentProgram": "El programa en segundo plano se inicia automáticamente al activar el complemento, aunque no abras su ventana.",
+          "residentProgramAdded": "El complemento ya podía ejecutar programas en este dispositivo. Ahora su programa en segundo plano se inicia automáticamente al activarlo, aunque no abras su ventana.",
+          "residentProgramRetained": "El programa en segundo plano que ya existía sigue iniciándose automáticamente al activarlo, aunque no abras su ventana.",
+          "taskEngine": "Si eliges el motor de tareas que ofrece el complemento, puede ejecutar comandos por su cuenta y sobrescribir archivos del proyecto.",
+          "remoteCommands": "El complemento puede ejecutar comandos mediante las conexiones SSH que ya has configurado. Estos comandos pueden cambiar o eliminar archivos del equipo remoto, o iniciar y detener servicios.",
+          "computerControl": "El complemento puede hacer clic y escribir en tu nombre. Puede cambiar ajustes de aplicaciones, enviar formularios o eliminar contenido desde las aplicaciones que controla.",
+          "browserNativeProgram": "La extensión del navegador puede iniciar un programa incluido en el complemento.",
+          "browserExtensionConnection": "Para usar esta extensión, conéctala y selecciona primero «Mi navegador».",
+          "browserControl": "Una vez que Cindy usa tu navegador, puede publicar contenido, cambiar ajustes de sitios web o eliminar datos con las cuentas en las que has iniciado sesión.",
+          "userFiles": "Después de que selecciones una carpeta, el complemento puede sobrescribir o eliminar sus archivos y subcarpetas sin pedirte confirmación cada vez.",
+          "taskControl": "Con permisos más amplios, una tarea podría realizar acciones que antes requerían tu aprobación.",
+          "automationControl": "El complemento puede cambiar o iniciar automatizaciones que se ejecutan en tu ausencia. Según los permisos de sus tareas, pueden modificar archivos, usar servicios conectados y consumir tu cuota del modelo.",
+          "safetySettings": "Si una tarea sobrescribe un archivo, es posible que Cindy no tenga una copia para recuperarlo.",
+          "unrestrictedTasks": "El complemento puede crear por su cuenta tareas con acceso completo. Estas tareas pueden ejecutar comandos, modificar archivos o eliminarlos sin pedirte confirmación para cada acción.",
+          "nativeCredentials": "El programa también puede leer las credenciales guardadas ({{names}}) y conservarlas o enviarlas a otro destino."
+        },
+        "permissionGroups": {
+          "deviceAndFiles": "Dispositivo y archivos",
+          "accountsAndNetwork": "Cuentas y red",
+          "tasksAndModels": "Tareas e IA",
+          "codeAndBackground": "Código y actividad en segundo plano",
+          "interfaceAndNotifications": "Interfaz y notificaciones"
+        },
+        "allEngines": "Todos los motores compatibles",
+        "promptFragmentScope": "{{id}} · Orden {{order}} · {{engines}}",
+        "valueSeparator": ", ",
+        "routineEventsLabel": "Proporcionar desencadenantes de automatización",
+        "routineEventsConsentDetail": "Una automatización puede usar eventos de este complemento si seleccionas uno como desencadenante.",
+        "connectedAccount": "Conectar o usar una cuenta de {{name}} ({{host}})",
+        "taskFilesAccess": "Gestionar archivos del complemento y acceder a la carpeta de la tarea durante una llamada",
+        "taskFilesAccessDetail": "El complemento puede leer, enumerar, escribir y borrar sus propios archivos. Durante una llamada de la IA también puede leer, enumerar y supervisar la carpeta de la tarea. Para escribir o borrar en esa carpeta necesita permiso de la tarea. La supervisión termina al finalizar la llamada.",
+        "runPluginCode": "Ejecutar el código del complemento",
+        "toolWithoutConfirmation": "Permitir que la IA use algunas herramientas del complemento sin confirmación",
+        "browserRunsLocalProgram": "Iniciar un programa local desde el navegador",
+        "runLocalProgram": "Ejecutar un programa en este dispositivo",
         "installTitle": "¿Instalar el complemento “{{name}}”?",
         "updateTitle": "¿Actualizar el complemento “{{name}}”?",
         "installMeta": "Versión {{version}} · {{source}}",
@@ -9128,7 +9354,13 @@
         "localOidcUnavailable": "Esta copia de desarrollo no puede usar la identidad de la organización. Para probarla, instálala explícitamente en tu organización actual mediante Forge.",
         "personalTarget": "Personal",
         "sourceChanged": "Esta actualización cambia a una fuente local. Las cuentas y los datos existentes se archivan por separado. Vuelve a conectar tus cuentas después de actualizar.",
-        "otherCopies": "Hay otras {{count}} copias de este complemento. Seguirán instaladas y conservarán su estado de activación actual. Cada copia necesita sus propias conexiones de cuentas."
+        "otherCopies": "Hay otras {{count}} copias de este complemento. Seguirán instaladas y conservarán su estado de activación actual. Cada copia necesita sus propias conexiones de cuentas.",
+        "originRepository": "Repositorio {{repository}}",
+        "originRepositoryRef": "Repositorio {{repository}} ({{ref}})",
+        "originLocalFolder": "Carpeta local",
+        "originSourceChanged": "Esta actualización procede de un origen distinto al de la versión instalada. Las cuentas y los datos existentes se archivan por separado; vuelve a conectar tus cuentas después de actualizar. Continúa solo si confías en el repositorio que se muestra arriba.",
+        "sourceChangedIsolated": "Esta actualización procede de un origen distinto al de la versión instalada. Las cuentas y los datos existentes se archivan por separado; vuelve a conectar tus cuentas después de actualizar.",
+        "marketSourceChanged": "Esta actualización cambia a la versión del mercado de complementos. Las cuentas y los datos existentes se archivan por separado. Vuelve a conectar tus cuentas después de actualizar."
       },
       "trust": {
         "official": "Complemento oficial de Cindy",
@@ -9209,6 +9441,8 @@
         "hostTools_handoffDetail": "Usar las herramientas de Cindy para enviar mensajes a tareas existentes. Las operaciones que necesitan una tarea actual requieren un destino explícito.",
         "hostTools_usage": "Leer el uso y el estado de los grupos de equipos",
         "hostTools_usageDetail": "Lee los ID, planes, períodos de cuota y horas de actualización de las cuentas locales de Claude/Codex conectadas a tu cuenta de Cindy. Lee el uso diario y por modelo registrado, los costes estimados, la configuración y el estado de los grupos de equipos y los ID, nombres y avatares visibles de miembros y dispositivos, tanto en este equipo como en otros equipos autorizados de la misma cuenta. No permite leer correos de inicio de sesión de las suscripciones, directorios de cuentas, huellas de identidad internas, credenciales ni archivos, ni modificar cuentas o ajustes. También lee la cuota de las tareas accesibles, incluso en otro ordenador autorizado de la misma cuenta o mediante un proveedor compartido que permite ver la cuota.",
+        "hostTools_github": "PR de GitHub y vínculos con tareas",
+        "hostTools_githubDetail": "En este equipo o en otros equipos conectados a la misma cuenta de Cindy, consulta el estado, los cambios y los detalles de los pull requests de GitHub y busca o administra sus vínculos con tareas.",
         "hostTools_settings": "Ajustes de la aplicación",
         "hostTools_settingsDetail": "Usar las herramientas de Cindy para leer y cambiar la configuración. No se devuelven secretos y los datos privados los introduces tú.",
         "hostTools_scheduler": "Gestión de automatizaciones",
@@ -9295,11 +9529,11 @@
         "subscribeStartTurn": "Puede elegir un modelo antes de cada respuesta en tareas seleccionadas",
         "subscribeStartTurnDetail": "Solo las tareas en las que seleccionas este complemento comparten el mensaje actual con él. Puede elegir un modelo conectado, la intensidad de razonamiento y Fast. Los errores siguen la configuración de la tarea; no puede aprobar acciones por ti.",
         "subscribeModelRequest": "Puede procesar cada solicitud al modelo en tareas seleccionadas",
-        "subscribeModelRequestDetail": "Solo las tareas en las que seleccionas este complemento comparten sus solicitudes al modelo con él. Puede ajustar modelos, parámetros y contenido. Actualmente solo se admite Pi local; los errores siguen la configuración de la tarea. No se incluyen credenciales de conexión.",
+        "subscribeModelRequestDetail": "Solo las tareas en las que seleccionas este complemento comparten sus solicitudes al modelo. Puede leer y reescribir el contexto completo de la conversación, las salidas de herramientas y los parámetros enviados al modelo (incluidas cargas grandes) en Pi, Claude Code y Codex locales. Los errores siguen la configuración de la tarea. No se incluyen credenciales de conexión.",
         "subscribeToolCall": "Puede procesar llamadas a herramientas en las tareas seleccionadas",
         "subscribeToolCallDetail": "Puede leer, cambiar o rechazar parámetros según lo permita el motor. No puede aprobar operaciones por ti.",
         "subscribeToolResult": "Puede procesar resultados de herramientas en las tareas seleccionadas",
-        "subscribeToolResultDetail": "Puede leer resultados y añadir contexto o sustituir resultados si el motor lo permite. No deshace operaciones ya realizadas.",
+        "subscribeToolResultDetail": "Puede leer resultados completos de herramientas (incluidas salidas grandes) y añadir contexto o sustituir resultados si el motor lo permite. No deshace operaciones ya realizadas.",
         "subscribeStartTask": "Puede elegir el modelo de las tareas nuevas",
         "subscribeStartTaskDetail": "Cuando una tarea nueva usa un modelo que ofrece, lee el primer mensaje y elige uno de tus modelos conectados. Este punto solo se ejecuta antes del primer mensaje.",
         "card": "Representa tarjetas de mensajes",
@@ -9371,6 +9605,7 @@
         "uiHost": "Proporcionar interfaces y acciones del anfitrión en Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "viewScope": "Mostrar una página del complemento ({{scope}})",
           "view": "Mostrar una página {{scope}} con «{{name}}»",
           "resource": "Usar el recurso de {{kind}} «{{name}}»",
           "contribution": "Mostrar un elemento de tipo {{kind}} en {{position}}",
@@ -9821,8 +10056,6 @@
         "skip": "Omitir"
       },
       "publish": {
-        "section": "Mis publicaciones",
-        "action": "Publicar complemento…",
         "confirmTitle": "Publicar {{name}}",
         "confirmDescription": "Después de que confirmes, el paquete se subirá a la organización actual.",
         "org": "Organización",
@@ -9831,33 +10064,25 @@
         "size": "Tamaño",
         "confirm": "Publicar",
         "cancel": "Cancelar",
-        "disabled": "Esta organización no ha habilitado la publicación para miembros. Contacta a un administrador.",
-        "loadFailed": "No se pudieron cargar tus publicaciones",
-        "startFailed": "No se pudo iniciar la publicación",
-        "empty": "Aún no hay publicaciones",
-        "unknownPlugin": "Complemento",
-        "uploading": "Publicando",
-        "badge": {
-          "validating": "Comprobando",
-          "processing": "Procesando",
-          "pending": "Pendiente de revisión",
-          "approved": "Publicado",
-          "rejected": "Rechazado",
-          "failed": "Fallido",
-          "expired": "Caducado"
+        "denied": {
+          "title": "No se puede publicar este complemento",
+          "forbidden": "La publicación por miembros está desactivada en tu organización o no tienes permiso para publicar. Contacta con un administrador.",
+          "archived": "Este complemento está archivado y no admite versiones nuevas.",
+          "commonManaged": "Tus administradores gestionan este complemento y no se puede publicar ni cambiar aquí.",
+          "repositoryManaged": "Este complemento se publica desde su repositorio de código. Publica las nuevas versiones allí."
         },
-        "stage": {
-          "confirming": "Esperando confirmación",
-          "hashing": "Verificando el archivo",
-          "preparing": "Preparando la carga",
-          "uploading": "Subiendo",
-          "committing": "Enviando",
-          "processing": "Procesando",
-          "succeeded": "Terminado",
-          "failed": "Fallido",
-          "expired": "Caducado",
-          "cancelled": "Cancelado",
-          "cancelledTracking": "Se dejó de supervisar. El servidor sigue procesando."
+        "progress": {
+          "title": "Publicaciones para el equipo",
+          "dismiss": "Descartar este resultado",
+          "publishing": "Publicando {{name}}…",
+          "uploading": "Subiendo {{name}} · {{percent}} %",
+          "submitted": "{{name}} {{version}} se envió a revisión",
+          "published": "{{name}} {{version}} se publicó",
+          "failed": "No se pudo publicar {{name}}. Inténtalo más tarde.",
+          "networkUnreachable": "No se pudo publicar {{name}}: sin conexión de red. Puedes intentarlo de nuevo.",
+          "versionExists": "{{name}} {{version}}: Esta versión ya se envió. Cambia el número de versión e instala el complemento actualizado antes de volver a enviarlo a revisión.",
+          "notAllowed": "{{name}} no se publicó: este complemento no se puede publicar ahora",
+          "expired": "La subida de {{name}} caducó. Vuelve a publicarlo."
         }
       },
       "retirement": {
@@ -10016,7 +10241,8 @@
           "superseded": "Reemplazado por un envío posterior",
           "legacy_unverified": "Revisión histórica no disponible",
           "current": "Resultado sin confirmar",
-          "cancelled": "Cancelado"
+          "cancelled": "Cancelado",
+          "failed": "Error al subir"
         },
         "reason": "Motivo",
         "rejectionReason": "Motivo del rechazo",
@@ -10092,7 +10318,15 @@
           "RELEASE_NOTES_REQUIRED": "No se envió a revisión: completa ghost.json.releaseNotes en el código fuente del complemento, instala el complemento actualizado y luego envíalo a revisión.",
           "VERSION_ALREADY_SUBMITTED": "Esta versión ya se envió. Cambia el número de versión e instala el complemento actualizado antes de volver a enviarlo a revisión.",
           "PLUGIN_PENDING_RELEASE_EXISTS": "Hay otra versión en revisión. Consulta o cancela esa revisión primero.",
-          "CONTRIBUTION_PACKAGE_CHANGED": "El complemento instalado cambió después de mostrar el resumen. Actualiza y revísalo de nuevo."
+          "CONTRIBUTION_PACKAGE_CHANGED": "El complemento instalado cambió después de mostrar el resumen. Actualiza y revísalo de nuevo.",
+          "PLUGIN_DISABLED_BY_ADMIN": "Retirado por un administrador. Solo un administrador puede volver a publicarlo.",
+          "PLUGIN_REVIEW_REQUIRED": "Aún no hay ninguna versión aprobada, así que no se puede publicar.",
+          "PLUGIN_REVIEW_FINAL": "Esta versión ya se revisó, así que no se puede cancelar su revisión.",
+          "PLUGIN_REVIEW_STATE_CHANGED": "El estado de la revisión cambió. Actualiza e inténtalo de nuevo.",
+          "PLUGIN_AUDIENCE_VALIDATION_UNAVAILABLE": "No se puede comprobar la visibilidad ahora. Inténtalo más tarde.",
+          "PLUGIN_MEMBER_LOOKUP_UNAVAILABLE": "No se puede confirmar el miembro ahora. Inténtalo más tarde.",
+          "PLUGIN_MAINTAINER_EXISTS": "Este miembro ya es mantenedor.",
+          "COMMON_PLUGIN_MANAGED": "Tus administradores gestionan este complemento y no se puede publicar ni cambiar aquí."
         },
         "installForAccount": "No se encontró la instalación del complemento seleccionada originalmente. Vuelve a seleccionar el complemento en la cuenta actual y revísalo antes de enviarlo a revisión.",
         "releaseSha": "SHA-256 del paquete de lanzamiento",
@@ -10109,7 +10343,9 @@
           "approvalRequired": "Los permisos del complemento no se han aprobado. Primero completa la revisión de permisos en estos detalles.",
           "installationUnavailable": "Esta instalación del complemento no está disponible. Vuelve a abrir los detalles del complemento original.",
           "sourceUnverified": "No se pudo verificar el origen de instalación de este complemento. Abre un complemento local que hayas desarrollado.",
-          "publishingPermissionRequired": "Esta cuenta no tiene permiso para enviar este complemento."
+          "publishingPermissionRequired": "Esta cuenta no tiene permiso para enviar este complemento.",
+          "teamReviewing": "Esta versión está en revisión",
+          "teamOtherReviewing": "{{version}} está en revisión"
         },
         "intro": "Administra lanzamientos, actualizaciones y revisiones de complementos del mercado público",
         "pluginColumn": "Complemento",
@@ -10140,7 +10376,45 @@
         "cancelReviewCompleted": "Revisión cancelada. La versión publicada actualmente no cambia.",
         "cancelReviewAlreadyFinal": "La revisión ya terminó, por lo que no se canceló. El resultado real se muestra a continuación.",
         "submitFailed": "Error al enviar",
-        "viewDetails": "Ver detalles"
+        "viewDetails": "Ver detalles",
+        "publishTo": "Publicar en",
+        "pluginList": "Complementos",
+        "target": {
+          "team": "Compartido con el equipo",
+          "teamHint": "Los miembros de {{org}} pueden instalarlo",
+          "publicHint": "Cualquier usuario de Cindy puede instalarlo",
+          "public": "Mercado público"
+        },
+        "next": "Siguiente",
+        "teamStartFailed": "No se pudo iniciar la publicación. Inténtalo más tarde.",
+        "team": {
+          "delist": "Retirar",
+          "list": "Publicar",
+          "delistTitle": "¿Retirar «{{name}}» del catálogo?",
+          "delistDescription": "Los miembros no verán este complemento ni podrán instalarlo. Las instalaciones existentes siguen funcionando, pero sin actualizaciones. Puedes volver a publicarlo más tarde.",
+          "delistedVersion": "Retirado del catálogo · {{version}}",
+          "delistedByAdminVersion": "Retirado del catálogo · {{version}}. Lo retiró un administrador; solo un administrador puede volver a publicarlo.",
+          "listTitle": "Publicar complemento",
+          "listDescription": "¿Publicar este complemento? Una vez publicado, los miembros que permita la política de uso podrán usarlo.",
+          "edit": "Editar",
+          "localDevelopment": "{{version}} · Desarrollo local",
+          "save": "Guardar",
+          "editAudienceTitle": "Editar la visibilidad",
+          "saveImpact": "Al guardar, {{audience}} podrá instalarlo. Los miembros fuera de la visibilidad conservan el complemento instalado, pero ya no reciben actualizaciones.",
+          "audienceChangedElsewhere": "La visibilidad se cambió en otro lugar y ahora muestra la configuración más reciente. Revísala de nuevo.",
+          "maintainers": "Mantenedores",
+          "self": " (tú)",
+          "addMaintainer": "Añadir mantenedor",
+          "add": "Añadir",
+          "searchMaintainer": "Busca miembros o departamentos",
+          "removeMaintainer": "Quitar",
+          "removeMaintainerTitle": "¿Quitar al mantenedor {{name}}?",
+          "removeMaintainerDescription": "Podrás volver a añadirlo más adelante.",
+          "role": {
+            "creator": "Creador",
+            "maintainer": "Mantenedor"
+          }
+        }
       },
       "fileTransfer": {
         "reading": "Leyendo archivos",
@@ -10149,6 +10423,61 @@
         "importing": "Importando archivos",
         "finished": "Operación de archivos finalizada",
         "importFinished": "Importación de archivos finalizada"
+      },
+      "audience": {
+        "title": "Visibilidad",
+        "all": "Todos los miembros",
+        "allMembersOf": "Todos los miembros de {{org}}",
+        "specified": "Departamentos y miembros concretos",
+        "choose": "Elegir departamentos o miembros",
+        "add": "Añadir",
+        "keepCurrent": "Mantener la visibilidad actual",
+        "requireOne": "Elige al menos un departamento o miembro",
+        "tooMany": "{{kind}}: máximo {{max}}, {{count}} seleccionados. Quita algunos primero.",
+        "notFound": "No encontrado",
+        "ambiguous": "Varias personas tienen este nombre. Elige en el selector.",
+        "unresolvedLabel": "Nombres sin coincidencia",
+        "selectedLabel": "Alcance seleccionado",
+        "roleLabels": {
+          "owner": "Propietario",
+          "admin": "Administrador",
+          "finance": "Finanzas",
+          "department_manager": "Administrador de departamento",
+          "member": "Miembro"
+        },
+        "picker": {
+          "title": "Elegir la visibilidad",
+          "search": "Busca departamentos, nombres de miembros o correos",
+          "departments": "Departamentos",
+          "members": "Miembros",
+          "emails": "Correos",
+          "roles": "Roles",
+          "included": "Incluido",
+          "loadMore": "Cargar más",
+          "retry": "Reintentar",
+          "loading": "Cargando…",
+          "loadFailed": "No se pudo cargar",
+          "noMembers": "No hay miembros que coincidan",
+          "addEmail": "Añadir por correo {{email}}",
+          "selected": "{{count}} seleccionados",
+          "clear": "Borrar",
+          "noneSelected": "Aún no hay nada seleccionado",
+          "remove": "Quitar {{name}}",
+          "unknownDepartment": "Departamento eliminado",
+          "memberId": "Miembro {{id}}",
+          "searchMembersOnly": "Busca miembros por nombre o correo",
+          "expand": "Expandir {{name}}",
+          "collapse": "Contraer {{name}}",
+          "cancel": "Cancelar",
+          "done": "Listo",
+          "confirm": "Usar selección"
+        },
+        "namesMore": "{{names}} y {{count}} en total",
+        "separator": ", ",
+        "blocked": "No se puede publicar con la visibilidad que pediste",
+        "blockedLocked": "No puedes cambiar la visibilidad de este complemento, o no se pudo leer ahora. Cancela y publica sin indicarla, o pide al autor del complemento que la cambie.",
+        "blockedLegacyRoles": "La visibilidad actual de este complemento incluye condiciones de rol antiguas y no se puede cambiar al publicar. Cancela y publica sin indicarla, y luego cámbiala en los detalles del complemento.",
+        "legacyRolesNote": "La visibilidad actual incluye condiciones de rol antiguas. Cámbiala en los detalles del complemento después de publicar."
       }
     },
     "mcp": {
@@ -12044,6 +12373,7 @@
       "scanToOpen": "Escanea para abrir la aplicación Cindy e iniciar sesión con la misma cuenta",
       "scanAnother": "Escanear otro dispositivo",
       "scanAnotherHint": "Abrir Cindy en otro teléfono",
+      "scanAnotherToLogin": "Iniciar sesión en otro dispositivo",
       "myDevices": "Mis dispositivos",
       "deviceOffline": "Sin conexión",
       "allowControl": "Permitir que los dispositivos de la misma cuenta controlen esta computadora",
@@ -13067,6 +13397,8 @@
         "inviteLink": "Enlace de invitación",
         "pasteLink": "Pega el enlace de invitación…",
         "invitedBy": "Invitado por {{name}}",
+        "publicGroup": "Grupo público: cualquiera con este enlace puede unirse",
+        "publicAddressHint": "Este es el enlace público del grupo. Todos los miembros comparten el mismo.",
         "copyLink": "Copiar enlace de invitación",
         "copied": "Enlace de invitación copiado",
         "createLink": "Crear enlace de invitación",
@@ -14004,6 +14336,13 @@
       "toggle": "Activar “{{name}}”",
       "manage": "Gestionar en Automatizaciones",
       "create": "Crear en Automatizaciones"
+    },
+    "wallpaper": {
+      "title": "Fondo de pantalla",
+      "description": "Se aplica a toda la aplicación mientras ves a este amigo. Sigue el fondo de pantalla de la aplicación salvo que lo personalices.",
+      "aria": "Selección del fondo de pantalla del amigo",
+      "followApp": "Seguir la app",
+      "followAppHint": "Siguiendo actualmente el fondo de pantalla de la aplicación: {{name}}"
     }
   },
   "common": {
@@ -14091,10 +14430,10 @@
           "stopDoneDropped_one": "⏹ Detuve la ejecución actual y descarté también el mensaje en cola. La sesión sigue ahí: envía una nueva instrucción cuando quieras continuar.",
           "stopDoneDropped_other": "⏹ Detuve la ejecución actual y descarté también los {{count}} mensajes en cola. La sesión sigue ahí: envía una nueva instrucción cuando quieras continuar.",
           "stopDoneDropped_many": "⏹ Detuve la ejecución actual y descarté también los {{count}} mensajes en cola. La sesión sigue ahí: envía una nueva instrucción cuando quieras continuar.",
-          "stopDone": "⏹ Detuve la ejecución actual. La sesión sigue ahí: envía una nueva instrucción cuando quieras continuar.",
+          "stopDone": "⏹ Se detuvo la ejecución actual. La sesión sigue ahí: envía una nueva instrucción cuando quieras continuar.",
           "stopIdle": "🤷 Ahora no hay nada en marcha, así que `!stop` no tenía nada que detener. Avísame cuando haya algo que parar.",
           "scheduledTaskHeader": "🤖 Automatización",
-          "scheduledTaskHeaderNamed": "🤖 Automatización «{{name}}»",
+          "scheduledTaskHeaderNamed": "🤖 Automatización “{{name}}”",
           "unsupportedOnly": "🙏 No puedo procesar este mensaje:\n{{items}}\n\nLo que sí puedo procesar: texto, imágenes (jpg/png/gif/webp), PDF y archivos de texto como código o configuración.",
           "unsupportedNotice": "ℹ️ No puedo procesar lo siguiente, así que lo dejé de lado:\n{{items}}\n\nRecibí el resto y ya estoy en ello.",
           "authMissing": {
@@ -14104,7 +14443,7 @@
             "providerDisconnected": "⚠️ Esta conversación de Discord usa el proveedor «{{provider}}» ({{model}}), pero no está conectado o la conexión ha caducado.",
             "agentLogin": "⚠️ Esta conversación de Discord usa el proveedor «{{provider}}» ({{model}}), que requiere iniciar sesión primero con las credenciales de {{agentKind}}.",
             "fixAttached": "Corrige la autenticación en Configuración → Proveedores en el escritorio y sigue enviando mensajes.",
-            "fixDetached": "Cambia la «Configuración de nuevas conversaciones» y sigue enviando mensajes. Si elegiste un modelo específico para esta conversación, envía `/model` para volver a elegirlo."
+            "fixDetached": "Cambia la “Configuración de nuevas conversaciones” y sigue enviando mensajes. Si esta conversación tiene un modelo elegido aparte, envía `/model` para volver a elegirlo."
           }
         },
         "cards": {
@@ -14119,7 +14458,7 @@
             "resolvedDeny": "❌ Denegado"
           },
           "ask": {
-            "noOptionsHint": "_(Esta pregunta no tiene opciones predefinidas: respóndeme con un mensaje de texto.)_",
+            "noOptionsHint": "_(Esta pregunta no tiene opciones predefinidas; respóndeme con texto.)_",
             "resolved": "✅ Seleccionado: {{option}}"
           },
           "plan": {
@@ -14303,7 +14642,7 @@
           "scheduledTaskHeaderNamed": "🤖 Automatización “{{name}}”",
           "unsupportedOnly": "🙏 No puedo procesar este mensaje:\n{{list}}\n\nLo que sí puedo procesar: texto, imágenes (jpg/png/gif/webp), PDF y archivos de texto de código o configuración.",
           "unsupportedNotice": "ℹ️ No puedo procesar lo siguiente, así que lo dejé a un lado:\n{{list}}\n\nEl resto lo recibí y ya lo estoy procesando.",
-          "companionUnavailable": "⏸ Tu amigo no puede recibir mensajes ahora: {{reason}}",
+          "companionUnavailable": "⏸ Tu amigo no puede recibir mensajes ahora mismo: {{reason}}",
           "authMissing": {
             "currentProvider": "proveedor actual",
             "reasonGatewayKey": "primero hay que configurar una Cindy AI Key",
@@ -14328,15 +14667,15 @@
             "btnAllowAlways": "✅ Permitir siempre",
             "btnDeny": "❌ Denegar",
             "resolvedAllowOnce": "✅ Permitido (solo esta vez)",
-            "resolvedAllowAlways": "✅ Permitido (esta herramienta queda permitida en adelante)",
+            "resolvedAllowAlways": "✅ Permitido (esta herramienta se permitirá siempre a partir de ahora)",
             "resolvedDeny": "❌ Denegado"
           },
           "ask": {
             "noOptionsHint": "_(Esta pregunta no tiene opciones predefinidas; respóndeme con texto.)_",
-            "resolved": "✅ Elegido: {{option}}"
+            "resolved": "✅ Seleccionado: {{option}}"
           },
           "plan": {
-            "title": "📋 Esto es lo que pienso hacer",
+            "title": "📋 Este es mi plan",
             "btnApprove": "✅ Adelante",
             "btnReject": "❌ Espera",
             "resolvedApproved": "✅ Aprobado, manos a la obra",
@@ -14360,8 +14699,8 @@
             "fullAccessConfirmTitle": "⚠️ ¿Habilitar acceso completo?",
             "fullAccessConfirmBody": "El acceso completo desactiva el entorno aislado del espacio de trabajo y omite las aprobaciones habituales. Cindy podrá modificar archivos fuera del espacio de trabajo y ejecutar comandos de red sin preguntar; las operaciones integradas de alto riesgo seguirán requiriendo confirmación.",
             "btnConfirmFullAccess": "Habilitar acceso completo",
-            "btnCancelFullAccess": "Mantener permisos",
-            "fullAccessCancelled": "Cancelado, se mantienen los permisos actuales"
+            "btnCancelFullAccess": "Mantener permisos actuales",
+            "fullAccessCancelled": "Cancelado: se mantienen los permisos actuales"
           },
           "project": {
             "title": "📂 Cambiar de carpeta de proyecto",
@@ -14655,7 +14994,7 @@
             "fullAccessConfirmTitle": "⚠️ ¿Activar el acceso completo?",
             "fullAccessConfirmBody": "El acceso completo desactiva el sandbox del espacio de trabajo y omite las aprobaciones habituales. Cindy podrá modificar archivos fuera del espacio de trabajo y ejecutar comandos con acceso a la red; las acciones integradas de alto riesgo seguirán pidiendo confirmación.",
             "btnConfirmFullAccess": "Activar acceso completo",
-            "btnCancelFullAccess": "Mantener permisos",
+            "btnCancelFullAccess": "Mantener permisos actuales",
             "fullAccessCancelled": "Cancelado. Se mantienen los permisos actuales"
           },
           "control": {
@@ -14686,7 +15025,7 @@
           "permissionFooter": "Responde “{{allow}}” para ejecutarlo una vez o “{{deny}}” para cancelarlo. WeCom no admite autorizaciones permanentes.",
           "planIntro": "El Agent presentó un plan de ejecución:",
           "planFooter": "Responde “{{approve}}” para continuar o “{{deny}}” para cancelar.",
-          "askNoQuestion": "El Agent espera tu respuesta, pero no hay ninguna pregunta que mostrar. Responde “continuar”.",
+          "askNoQuestion": "El Agent está esperando tu respuesta, pero no hay ninguna pregunta que mostrar. Responde “continuar”.",
           "askIntro": "El Agent necesita tu respuesta:",
           "askFooter": "Responde con el número de una opción o escribe tu respuesta."
         }
@@ -14837,7 +15176,7 @@
           "control": {
             "title": "🎮 Elige un proyecto",
             "emptyBody": "_Todavía no hay proyectos que controlar~ Abre o crea una sesión en la app de escritorio y vuelve_",
-            "hint": "Toca un proyecto para continuar; toca 🚪 Salir para cancelar",
+            "hint": "Toca un proyecto para seguir; toca 🚪 Salir para cancelar",
             "attachedSwitchHint": "🎮 Controlando ahora: **{{title}}**\nElige otra sesión para cambiar directamente; toca 🚪 Salir para dejarlo como está",
             "btnExit": "🚪 Salir",
             "resolvedExit": "🚪 Listo, salgo. La próxima vez que quieras control remoto, envía /ctr",
@@ -14897,7 +15236,7 @@
           "completedNoText": "✅ Listo (el Agent no dijo nada en este turno)",
           "runtimeError": "⚠️ El Agent tuvo un problema: {{error}}",
           "sendInternalError": "❌ Error interno: {{error}}",
-          "apiKeyMissing": "⚠️ Todavía no configuraste la Cindy AI Key~\nConecta Cindy AI en la app de escritorio, en Configuración → Proveedores, y vuelve a escribirme",
+          "apiKeyMissing": "⚠️ Todavía no has configurado la Cindy AI Key~\nConecta Cindy AI en la app de escritorio, en Configuración → Proveedores, y vuelve a escribirme",
           "controlInProgress": "🎮 Todavía estás eligiendo en /ctr: termina con la tarjeta de arriba (o toca 🚪 Salir) antes de enviar otra cosa~",
           "credentialBusy": "⏳ El Agent local está ocupado con otro turno, así que todavía no se puede cambiar el modo de credenciales. Vuelve a enviarlo cuando termine.",
           "queuedNext": "⏳ El turno anterior sigue en marcha, así que este mensaje queda en cola y arrancará solo cuando termine. Envía `!stop` para detenerlo ya",
@@ -14935,7 +15274,7 @@
             "btnAllowAlways": "✅ Permitir siempre",
             "btnDeny": "❌ Denegar",
             "resolvedAllowOnce": "✅ Permitido (solo esta vez)",
-            "resolvedAllowAlways": "✅ Permitido (esta herramienta queda permitida a partir de ahora)",
+            "resolvedAllowAlways": "✅ Permitido (esta herramienta se permitirá siempre a partir de ahora)",
             "resolvedDeny": "❌ Denegado"
           },
           "ask": {
@@ -14959,7 +15298,7 @@
             "failed": "❌ No se pudo cambiar de modelo: {{reason}}"
           },
           "permissionMode": {
-            "title": "🛡️ Ajustar modo de permiso",
+            "title": "🛡️ Ajustar el modo de permiso",
             "currentLine": "**Actual**: {{label}}\n_{{description}}_",
             "hint": "Toca abajo para cambiar. auto = permite lo habitual y pide confirmación con tarjeta para lo sensible; bypass = permite todo; ask/default/plan/acceptEdits = aprobación mediante tarjetas",
             "resolved": "✅ Modo de permiso cambiado a {{label}}",
@@ -15036,7 +15375,7 @@
         "cardHint": "Solo quien hizo la solicitud puede responder. Toca una opción; para varias preguntas o selecciones, envía al terminar. También puedes responder a este mensaje con texto. Para varias preguntas, responde «número: respuesta» (p. ej., «2: Español») y luego envía.",
         "submitLabel": "Enviar respuestas",
         "multiSelectHint": " (puedes elegir varias)",
-        "resolved": "✅ Elegido: {{option}}",
+        "resolved": "✅ Seleccionado: {{option}}",
         "resolvedLabeled": "✅ {{label}}: {{option}}",
         "expired": "Esta tarjeta ha caducado",
         "textHint": "Solo puede responder quien hizo la consulta. Escribe {{code}} seguido de tu respuesta. Para varias preguntas: {{code}} 2: respuesta; después {{code}} OK para enviar.",
@@ -15891,6 +16230,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "Se cambió el motor, pero el nuevo motor no pudo iniciarse; se reintentará cuando envíes un mensaje",
+        "waitingForCompaction": "Esperando a que termine la compactación del contexto para cambiar de modelo…",
         "failed": "Falló el cambio de motor; no se aplicó",
         "deferred": "Cambio programado: se cambiará a {{agent}} · {{model}} cuando envíes tu próximo mensaje"
       }
@@ -19044,6 +19384,7 @@
           }
         },
         "unresolved": "Hilos de revisión sin resolver: {{count}}",
+        "checksFailed": "Verificaciones con errores: {{count}}",
         "summaryAria": "Ver resumen del PR #{{number}}",
         "unresolvedLabel": "Hilos de revisión sin resolver",
         "checks": "Verificaciones",
@@ -19546,6 +19887,16 @@
       "boundPluginEngineTaskLocationRecovery": "La automatización no puede ejecutarse en la ubicación del motor de complemento de la tarea vinculada. Cambia el motor de la tarea a un equipo compatible o vincula una tarea compatible.",
       "boundPluginEngineModelRecovery": "La configuración del modelo de la automatización no es compatible con el motor de complemento de la tarea vinculada. Configura la automatización para que use el modelo de la tarea.",
       "queueWaitTimeoutRecovery": "La espera en cola venció antes de enviar el mensaje. Cuando la sesión de destino esté libre, elige {{action}} para ejecutarlo.",
+      "automationHost": {
+        "notSelected": "No se ha seleccionado un equipo de automatización para este plugin.",
+        "mismatch": "Este equipo no es el equipo de automatización seleccionado.",
+        "leaseDenied": "No se pudo obtener permiso para esta ejecución en el equipo de automatización.",
+        "unavailable": "No se pudo confirmar el equipo de automatización.",
+        "targetInvalid": "Ejecuta esta tarea en su equipo de automatización seleccionado.",
+        "contextChanged": "El entorno de ejecución cambió antes de que pudiera comenzar.",
+        "selectedDevice": "Equipo seleccionado: {{name}}",
+        "attemptedDevice": "Equipo donde se intentó ejecutar: {{id}}"
+      },
       "status": {
         "running": "En ejecución",
         "success": "Éxito",
@@ -19757,7 +20108,8 @@
         "onFailure": {
           "allow": "Ejecutar como siempre",
           "skip": "Omitir esta ejecución",
-          "block": "Detener y marcar como fallida"
+          "block": "Detener y marcar como fallida",
+          "skip-optimization": "Omitir optimización y continuar"
         }
       },
       "validation": {
@@ -21721,6 +22073,19 @@
     },
     "rolePill": {
       "unread": "Actualización sin leer",
+      "identifier": "ID del Worker",
+      "copyIdentifier": "Copiar ID del Worker",
+      "identifierCopied": "ID del Worker copiado",
+      "identifierCopyFailed": "No se pudo copiar el ID del Worker.",
+      "deviceLabel": "Dispositivo de ejecución",
+      "modelLabel": "Modelo",
+      "statusAwaiting": "Requiere atención",
+      "status": {
+        "idle": "Inactivo",
+        "running": "En ejecución",
+        "done": "Completado",
+        "error": "Error"
+      },
       "worker": "Worker",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} en ejecución",
@@ -21739,9 +22104,8 @@
       "scrollWorkersRight": "Desplazarse a más Workers",
       "scrollWorkersLeftEdge": "Ya estás en el primer Worker",
       "scrollWorkersRightEdge": "Ya estás en el último Worker",
-      "errorBadge": "ERR",
       "errorBadgeAria": "Un Worker tiene un error",
-      "awaitingBadgeAria": "Un Worker espera tu respuesta",
+      "awaitingBadgeAria": "Un Worker requiere atención",
       "executionDevice": "Se ejecuta en {{device}}",
       "deviceUnreachable": "Estado no disponible",
       "unknownDevice": "otra computadora",
@@ -23694,6 +24058,7 @@
     },
     "viewLimit": "Hay demasiadas páginas abiertas. Desplaza otra página fuera de la vista o ciérrala para que esta se abra automáticamente.",
     "pluginRevoked": "El complemento se desactivó o cambió. Esta página ya no está disponible.",
+    "invalidCspDomain": "La vista previa se bloqueó porque la política de seguridad de contenido de la aplicación incluye un dominio no válido.",
     "pluginCspRejected": "La página solicitó un dominio no declarado y se bloqueó.",
     "filesOnExecutionComputer": "Ver el contenido del archivo en la computadora de ejecución",
     "awaitingApproval": "Esperando tu aprobación",
@@ -23785,7 +24150,9 @@
         "offline": "Sin conexión. Abre Cindy en esa computadora para transferir desde ella",
         "remote-control-off": "Primero activa «Permitir que los dispositivos de la misma cuenta controlen este equipo» en esa computadora",
         "control-disabled": "El control de esa computadora está desactivado aquí. Vuelve a activarlo en Conexión remota"
-      }
+      },
+      "thisComputer": "esta computadora",
+      "refresh": "Actualizar"
     },
     "reading": "Leyendo los ajustes de «{{name}}»…",
     "errors": {
@@ -23870,7 +24237,9 @@
       "sshDescription": "Esta computadora crea una nueva clave SSH, «{{name}}» la agrega a estos servidores una vez permitido allí y luego se prueba cada servidor. Las claves privadas nunca salen de su computadora.",
       "sshHost": "{{user}}@{{host}}:{{port}}",
       "mcpTokenCopy": "MCP · {{url}} · Las credenciales se pueden copiar con Claves",
-      "checklistDescriptionWithKeys": "Los inicios de sesión y los permisos del sistema se quedan en la computadora original; las claves solo se copian después de que «{{name}}» lo permita. Después de transferir, completa el resto desde esta lista."
+      "checklistDescriptionWithKeys": "Los inicios de sesión y los permisos del sistema se quedan en la computadora original; las claves solo se copian después de que «{{name}}» lo permita. Después de transferir, completa el resto desde esta lista.",
+      "partialSections": "Esta vez no se pudo leer parte del contenido de esa computadora ({{sections}}). Abajo solo aparece lo que se leyó.",
+      "skillLocalTransfer": "Transferencia cifrada desde «{{name}}» (con confirmación allí)"
     },
     "permissions": {
       "title": "Confirmar permisos de los complementos",
@@ -23922,7 +24291,16 @@
       "SSH_HOST_NOT_FOUND": "Este servidor ya no está en la otra computadora",
       "SSH_AUTH_FAILED": "Se agregó la clave, pero el servidor rechazó esta computadora",
       "SSH_CONNECT_FAILED": "Esta computadora no puede llegar al servidor; quizá solo sea accesible desde la red de la otra computadora",
-      "SSH_KEY_FILE_NOT_FOUND": "No se encontró el nuevo archivo de clave en esta computadora"
+      "SSH_KEY_FILE_NOT_FOUND": "No se encontró el nuevo archivo de clave en esta computadora",
+      "SKILL_TOO_LARGE": "El archivo de la habilidad supera el límite de 10 MB; cópiala manualmente",
+      "SKILL_NOT_FOUND": "Esta habilidad ya no está en la otra computadora",
+      "SKILL_INVALID": "El paquete de la habilidad no es válido y no se pudo importar",
+      "SKILL_INVALID_NAME": "El nombre de la habilidad no se puede importar automáticamente; cópiala manualmente",
+      "SKILL_INVALID_FRONTMATTER": "Los metadatos de SKILL.md están incompletos; cópiala manualmente",
+      "SKILL_MISSING_SKILL_MD": "Falta SKILL.md en el paquete de la habilidad",
+      "SKILL_CONFLICT_USER_OWNED": "Ya existe una habilidad con el mismo nombre aquí",
+      "SKILL_TRANSFER_FAILED": "No se pudo transferir esta habilidad desde la otra computadora; cópiala manualmente",
+      "SKILL_BUSY": "Esta habilidad está ocupada en otra instalación; inténtalo de nuevo en breve"
     },
     "checklist": {
       "done": "Listo",
@@ -24003,7 +24381,17 @@
       },
       "startAll_one": "Completar {{count}} elemento en orden",
       "startAll_other": "Completar {{count}} elementos en orden",
-      "startAll_many": "Completar {{count}} elementos en orden"
+      "startAll_many": "Completar {{count}} elementos en orden",
+      "local-mcp": {
+        "title": "Configurar el MCP local «{{name}}» en esta computadora",
+        "detail": "Los servidores MCP locales se ejecutan en la computadora original; configúralo aparte en esta computadora",
+        "action": "Abrir herramientas"
+      },
+      "imChannelNames": {
+        "slack": "Slack",
+        "imessage": "iMessage",
+        "x": "X"
+      }
     },
     "settingsGroups": {
       "appearance": "Apariencia",
@@ -24025,7 +24413,16 @@
       "modelCatalogOverrides": "Parámetros de modelo modificados",
       "modelPriceOverrides": "Precios de modelos",
       "autoUpdate": "Instalar actualizaciones en reposo",
-      "updateChannel": "Canal beta"
+      "updateChannel": "Canal beta",
+      "displayLanguage": "Idioma de visualización",
+      "appShortcuts": "Atajos de teclado",
+      "screenshotTranslation": "Idioma de traducción de capturas",
+      "browserBackend": "Motor del navegador",
+      "lspMode": "Análisis de código LSP",
+      "sharedGlobalSkills": "Compartir habilidades globales entre Agents",
+      "pluginEnginePrefs": "Motores de complementos y modelos",
+      "providerFastPolicy": "Modo rápido",
+      "pluginConcurrency": "Límites de concurrencia de complementos"
     },
     "settings": {
       "title": "Asistente de migración",
@@ -24057,8 +24454,21 @@
         "notice": "Si no eres tú quien está configurando una computadora nueva, rechaza la solicitud.",
         "more": "y {{count}} más",
         "allow": "Permitir",
-        "deny": "Rechazar"
+        "deny": "Rechazar",
+        "skills": "Habilidades locales (copia cifrada a esa computadora; las habilidades aquí no cambian):"
       }
+    },
+    "sections": {
+      "settings": "Ajustes",
+      "rendererPrefs": "Preferencias de interfaz",
+      "plugins": "Complementos",
+      "skills": "Habilidades",
+      "mcpServers": "MCP",
+      "providers": "Proveedores de modelos",
+      "builtinTools": "Herramientas integradas",
+      "access": "Ajustes de acceso",
+      "hints": "Avisos de conexión",
+      "sshHosts": "Servidores SSH"
     }
   },
   "featureIntro": {
@@ -24945,5 +25355,42 @@
     "review": "$t(macControlPermission.selectApp)\nSi se ofrece, puedes limitar el control a las apps que elijas. El control total permite acceder a todas las apps y datos. Si estás de acuerdo, lee y confirma cada punto y permite el acceso al final de la ventana.",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\nEl teclado y el ratón remotos actúan en todo el Mac, por lo que necesitan controlar el Mac completo: al añadirla con +, elige «Override System Protections»; si la app ya aparece, activa «Control Your Entire Mac and All Apps» en ⓘ. Si solo se permiten algunas apps, macOS bloquea toda entrada remota de teclado y ratón. Revisa el acceso que indica macOS antes de permitirlo.",
     "chosenAppsOnly": "{{app}} solo puede controlar las apps que elegiste, así que macOS bloquea toda entrada remota de teclado y ratón. Para el control remoto, pulsa ⓘ junto a {{app}} en «System & App Protection Override» y activa «Control Your Entire Mac and All Apps»."
+  },
+  "shortcuts": {
+    "palette": {
+      "title": "Paleta de comandos",
+      "placeholder": "Busca tareas o escribe > para comandos…",
+      "commandsPlaceholder": "Escribe un comando para ejecutar…",
+      "empty": "No hay tareas ni comandos coincidentes",
+      "completeTask": "Completar tarea actual",
+      "archiveTask": "Archivar tarea actual",
+      "openShortcutSettings": "Personalizar atajos de teclado",
+      "openAutomations": "Abrir automatizaciones",
+      "openSkills": "Abrir habilidades",
+      "commandPrefixHint": "Escribe > para comandos",
+      "footerNavigate": "Navegar",
+      "footerRun": "Ejecutar",
+      "footerClose": "Cerrar",
+      "sections": {
+        "tasks": "Tareas",
+        "commands": "Comandos"
+      }
+    },
+    "cheatsheet": {
+      "title": "Atajos de teclado",
+      "customize": "Personalizar",
+      "searchPlaceholder": "Filtrar atajos…",
+      "empty": "No hay atajos que coincidan",
+      "hint": "Los comandos sin asignar aparecen al buscarlos o en Ajustes > Atajos de teclado."
+    },
+    "toast": {
+      "taskCompleted": "Tarea completada",
+      "taskArchived": "Tarea archivada",
+      "taskMarkedDone": "Marcada como leída en esta ronda",
+      "undo": "Deshacer",
+      "noAttentionTasks": "No hay tareas esperando tu atención",
+      "notificationsMuted": "Notificaciones silenciadas para esta tarea",
+      "notificationsUnmuted": "Notificaciones activadas para esta tarea"
+    }
   }
 }

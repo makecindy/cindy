@@ -35,6 +35,7 @@ describe('maker:event hot path ordering', () => {
     const code = source.slice(start, source.indexOf('\n// Keep holder reads', start));
     const js = transpileModule(code, { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText;
     const cleared = vi.fn();
+    const dropRetained = vi.fn();
     // 任务级窗口预算的应用去重表也在这一段的 `delete` 里（见 register.ts 的
     // cleanupClosedSessionRuntime）：沙箱必须把它当依赖注入，否则抽样执行会 ReferenceError。
     const appliedContextWindowBudgets = new Map<string, number | null>([['departing-task', 300_000]]);
@@ -54,6 +55,7 @@ describe('maker:event hot path ordering', () => {
       claudeOutputLagTimingGuard: { clear: vi.fn() }, clearClaudeSessionBackgroundActivity: vi.fn(),
       clearSessionPersistState: vi.fn(), clearSubagentObservationRewindState: () => true,
       handleAgentIslandSessionClosedAfterCleanup: vi.fn(), log: { warn: vi.fn() },
+      getToolResultRetention: () => ({ dropSession: dropRetained }),
     };
     const cleanup = new Function(...Object.keys(deps), `${js}; return cleanupClosedSessionRuntime;`)(...Object.values(deps));
     expect(() => cleanup({ id: 'departing-task' })).not.toThrow();
@@ -63,6 +65,8 @@ describe('maker:event hot path ordering', () => {
     expect(appliedContextWindowBudgets.has('departing-task')).toBe(false);
     expect(pendingSessionContextWindowBudgetReconciles.has('departing-task')).toBe(false);
     expect(deps.clearSessionPersistState).toHaveBeenCalledWith('departing-task');
+    // 原文托管也要随强制清理一起丢，否则关掉的任务会把大结果留在磁盘上。
+    expect(dropRetained).toHaveBeenCalledWith('departing-task');
     expect(deps.handleAgentIslandSessionClosedAfterCleanup).toHaveBeenCalledWith('departing-task', 'process-closed');
   });
 
