@@ -9972,7 +9972,7 @@
           "all": "Tous",
           "pending": "En attente de revue",
           "needs_action": "Action requise",
-          "published": "Publié"
+          "published": "Publiés"
         },
         "loading": "Chargement…",
         "empty": "Aucun plugin soumis pour l'instant. Choisissez un plugin que vous avez développé et utilisé, puis soumettez-le pour revue.",
@@ -23134,8 +23134,8 @@
       "filters": {
         "all": "Tous les builds",
         "pending": "En attente d'intégration",
-        "integrated": "Intégré",
-        "ended": "Terminé"
+        "integrated": "Intégrés",
+        "ended": "Terminés"
       },
       "loadFailed": "Impossible de charger l'historique Make. Veuillez réessayer.",
       "loading": "Chargement de l'historique Make…",

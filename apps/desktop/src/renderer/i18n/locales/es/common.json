@@ -23134,8 +23134,8 @@
       "filters": {
         "all": "Todas las compilaciones",
         "pending": "Pendientes de integración",
-        "integrated": "Integrado",
-        "ended": "Finalizado"
+        "integrated": "Integradas",
+        "ended": "Finalizadas"
       },
       "loadFailed": "No se pudo cargar el historial de creación. Vuelve a intentarlo.",
       "loading": "Cargando historial de creación…",
