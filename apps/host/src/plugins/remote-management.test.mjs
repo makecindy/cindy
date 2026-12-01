@@ -79,14 +79,14 @@ test('Host serves plugin management to certified controllers and binds package c
     new URL('../../../../packages/agent-net-core/prebuilt/core.wasm', import.meta.url),
   ));
   const hostApi = new AgentNetClient(relay.url, hostIdentity, bootstrap.ownerCertificate, bootstrap.rootPublicKey);
-  const socketDiagnostics = [];
-  const openSocket = async (api, label) => {
-    const socket = await AgentNetSocket.open({
-      client: api, userId: ownerId, module, udp: false, lanDiscovery: false,
-      onRelayClosed: (code, reason) => socketDiagnostics.push({ label, event: 'relay-closed', code, reason: reason ?? null, pid: process.pid }),
-    });
-    return socket;
-  };
+  // The first close per fixture endpoint distinguishes a relay rejection from a peer handshake failure.
+  const firstRelayClose = new Map();
+  const openSocket = (api, label) => AgentNetSocket.open({
+    client: api, userId: ownerId, module, udp: false, lanDiscovery: false,
+    onRelayClosed: (code, serverReason, localReason) => {
+      if (!firstRelayClose.has(label)) firstRelayClose.set(label, { code, serverReason, localReason });
+    },
+  });
   async function enroll(name) {
     const member = generateIdentity(name);
     const { joinCode } = await hostApi.request('POST', '/join-codes');
@@ -204,7 +204,7 @@ test('Host serves plugin management to certified controllers and binds package c
         `relayRoute=${socketForLink.relayRoute()?.via ?? 'none'} ` +
         `rosterKnown=${socketForLink.knowsPeer(target)} certificatePresent=${Boolean(socketForLink.certificateFor(target))} ` +
         `dialing=${socketForLink.isDialing(target)} peerPath=${peer?.path ?? 'none'} ` +
-        `diagnostics=${JSON.stringify(socketDiagnostics)} ` +
+        `relayCloses=${JSON.stringify(Object.fromEntries(firstRelayClose))} ` +
         'stun=not-attempted candidates=websocket-relay-only', { cause });
     }
     await client.openLink(target, { controllerName: name, protocolVersion: PROTOCOL_VERSION, appVersion: 'test' }, 5_000);
