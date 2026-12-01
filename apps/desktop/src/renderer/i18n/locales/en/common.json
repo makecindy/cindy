@@ -19185,6 +19185,7 @@
           }
         },
         "unresolved": "Unresolved review threads: {{count}}",
+        "checksFailed": "Failed checks: {{count}}",
         "summaryAria": "View PR #{{number}} Summary",
         "unresolvedLabel": "Unresolved Review Threads",
         "checks": "Checks",

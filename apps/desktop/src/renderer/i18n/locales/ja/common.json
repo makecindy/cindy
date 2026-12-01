@@ -19097,6 +19097,7 @@
           }
         },
         "unresolved": "未解決のレビューコメント: {{count}} 件",
+        "checksFailed": "失敗したチェック: {{count}} 件",
         "summaryAria": "PR #{{number}} の概要を表示",
         "unresolvedLabel": "未解決のレビューコメント",
         "checks": "チェック",

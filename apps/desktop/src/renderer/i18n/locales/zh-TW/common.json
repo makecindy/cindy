@@ -19097,6 +19097,7 @@
           }
         },
         "unresolved": "{{count}} 條未解決的 review 評論",
+        "checksFailed": "{{count}} 項檢查失敗",
         "summaryAria": "查看 PR #{{number}} 摘要",
         "unresolvedLabel": "未解決的 review 評論",
         "checks": "檢查",

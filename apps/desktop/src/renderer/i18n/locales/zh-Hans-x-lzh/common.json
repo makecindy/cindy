@@ -19097,6 +19097,7 @@
           }
         },
         "unresolved": "{{count}} 条未决之 review 评论",
+        "checksFailed": "{{count}} 项查验未成",
         "summaryAria": "览 PR #{{number}} 摘要",
         "unresolvedLabel": "未决之 review 评论",
         "checks": "查验",
