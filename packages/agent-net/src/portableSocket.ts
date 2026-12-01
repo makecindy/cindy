@@ -1022,15 +1022,14 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     // A later inbound redial indicates the remote no longer holds its end of the previous channel.
     const now = performance.now();
     const peerRedialed = previous && !outbound && now - previous.since >= REDIAL_TAKEOVER_MS;
-    if (previous && previous.outbound !== outbound && outbound !== preferredOutbound && !peerRedialed) {
-      channel.close({ drain: false });
-      return;
-    }
+    const retired = previous && previous.outbound !== outbound && outbound !== preferredOutbound && !peerRedialed;
     const peer: Peer = { deviceId, key: channel.remoteId, channel, outbound, since: now };
-    this.peers.set(deviceId, peer); previous?.channel.close();
-    const savedPreference = this.peerPathPreferences.get(deviceId);
-    if (savedPreference) channel.setPathPreference?.(savedPreference);
-    channel.onAdopted?.();
+    if (!retired) {
+      this.peers.set(deviceId, peer); previous?.channel.close();
+      const savedPreference = this.peerPathPreferences.get(deviceId);
+      if (savedPreference) channel.setPathPreference?.(savedPreference);
+      channel.onAdopted?.();
+    }
     const frames = new Frames();
     channel.onData((bytes) => {
       // The replaced, authenticated channel still drains already-written RPCs.
@@ -1054,6 +1053,14 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       if (performance.now() - peer.since >= REDIAL_MAX_MS) this.redialSteps.delete(deviceId);
       this.scheduleRedial(deviceId);
     });
+    if (retired) {
+      // The preferred handshake can finish before this other one. Its peer
+      // may already have written link-open here: read those authenticated bytes
+      // and drain the channel, just as for a channel replaced above. Replies use
+      // the selected connection; this one never publishes presence or sessions.
+      channel.close();
+      return;
+    }
     channel.onDrain?.(() => {
       if (this.peers.get(deviceId) !== peer || !this.drainArmed || this.bufferedAmount > DRAIN_LOW_WATER_BYTES) return;
       this.drainArmed = false;

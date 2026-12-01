@@ -34,7 +34,7 @@ import { StunClient } from '../stun.js';
 import { createCoreTransport } from '../transport.js';
 import { Endpoint, type Connection, type RecvStream } from '@cindy/agent-net-core/node';
 import { LanDiscovery } from '../lan.js';
-import type { PeerChannel, UdpRebindReason } from '../types.js';
+import { ChannelEvents, type PeerChannel, type UdpRebindReason } from '../types.js';
 import WebSocket, { WebSocketServer } from 'ws';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
@@ -153,6 +153,64 @@ function serve(host: DeviceLinkClient) {
     }
   });
 }
+/** Test value: real DeviceLinkClient.openLink, certified relay and encrypted WASM channels.
+ * A cold simultaneous dial can finish its preferred handshake before admitting
+ * the other channel, which already carries link-open. Existing worker shutdown
+ * coverage leaves that ordering to chance. Integration tier; no deadline changes.
+ */
+it('accepts the first link-open buffered on the losing simultaneous-dial channel', async () => {
+  const f = await network(false); f.host.stop(); f.controller.stop();
+  const incoming = new Map<string, Array<() => void>>();
+  const open = AgentNetSocket.openWithBindings;
+  const intercepted = vi.spyOn(AgentNetSocket, 'openWithBindings').mockImplementation(function (options) {
+    return open.call(AgentNetSocket, { ...options, bindings: { ...options.bindings,
+      createTransport: request => options.bindings.createTransport({ ...request, onIncoming(channel) {
+        const pending = incoming.get(options.client.identity.deviceId) ?? [];
+        pending.push(() => request.onIncoming(channel));
+        incoming.set(options.client.identity.deviceId, pending);
+      } }),
+    } });
+  });
+  cleanup.push(() => intercepted.mockRestore());
+  const bytes = vi.spyOn(ChannelEvents.prototype, 'data');
+  cleanup.push(() => bytes.mockRestore());
+  const options = { userId: f.bootstrap.ownerCertificate.subject, module: f.module, udp: false, lanDiscovery: false };
+  const host = await AgentNetSocket.open({ ...options, client: f.a });
+  cleanup.push(() => host.close());
+  const controller = await AgentNetSocket.open({ ...options, client: f.b });
+  cleanup.push(() => controller.close());
+  await vi.waitFor(() => expect(host.knowsPeer('b-controller')).toBe(true));
+  // Finish the core handshakes while admission is held on each receiving end.
+  // Neither socket has a local hello yet, so directory events do not auto-dial.
+  await host.dial('b-controller');
+  await controller.dial('a-host');
+  await vi.waitFor(() => {
+    expect(incoming.get('a-host')).toHaveLength(1);
+    expect(incoming.get('b-controller')).toHaveLength(1);
+    expect(host.pathTo('b-controller')).toBe('relay');
+    expect(controller.pathTo('a-host')).toBe('relay');
+  });
+  const business = (socket: AgentNetSocket, remoteControlEnabled: boolean) => {
+    const client = new DeviceLinkClient({ getWsUrl: () => 'ws://local-node.invalid', getToken: async () => 'local-node-marker',
+      getHello: () => ({ deviceName: socket.deviceId, platform: 'test', appVersion: 'test', remoteControlEnabled, busy: false }),
+      createWebSocket: () => { setImmediate(() => socket.emit('open')); return socket; },
+      timing: { requestTimeoutMs: 4000 }, logger: { debug() {}, info() {}, warn() {}, error() {} },
+    });
+    cleanup.push(() => client.stop()); client.start(); return client;
+  };
+  const hostClient = business(host, true), controllerClient = business(controller, false);
+  await Promise.all([hostClient.waitUntilOnline(3000), controllerClient.waitUntilOnline(3000)]);
+  serve(hostClient);
+  const opening = controllerClient.openLink('a-host', openPayload);
+  // Observe the real decrypted data arriving before releasing admission. No
+  // replacement payload or mock channel stands in for the first business frame.
+  await vi.waitFor(() => expect(bytes.mock.calls.some(([chunk]) => Buffer.from(chunk).includes(Buffer.from('link-open')))).toBe(true));
+  incoming.get('a-host')!.shift()!();
+  incoming.get('b-controller')!.shift()!();
+  await opening;
+  expect(await controllerClient.invoke('a-host', { channel: 'test:echo', args: ['first handshake survived'] }))
+    .toMatchObject({ ok: true, result: 'first handshake survived' });
+});
 it.each(['gateway'] as const)('serves real V1 and encrypted V2 clients on one origin with isolated auth (%s)', async (ingress) => {
   const f = await network(false, ingress); serve(f.host);
   await f.controller.openLink('a-host', openPayload);
