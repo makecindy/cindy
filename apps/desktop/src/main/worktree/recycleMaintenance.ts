@@ -1,4 +1,4 @@
-import { MAX_RECYCLE_FAILURES, recyclePolicy } from './recyclePolicy';
+import { isReferenceWaitReason, MAX_RECYCLE_FAILURES, recyclePolicy } from './recyclePolicy';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
@@ -13,11 +13,15 @@ import {
   type WorktreeRecycleRecord,
 } from './recycleJournal';
 import { listSnapshotRefs, releaseSnapshotRef, SNAPSHOT_REF_PREFIX } from './contentSnapshot';
+import { gitExec } from './gitExec';
+import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
+import { runWithLowPriorityGit } from './gitPriority';
 import type { LocalWorktreeReference } from '../localDb/worker/worktreeReferences';
 import { recycleManagedWorktree } from './managedRecycle';
-import { hasLiveSessionReference, loadLiveSessionPathKeys, pathKey } from './liveSessionRefs';
+import { loadWorktreeReferenceDiagnostics, pathKey } from './liveSessionRefs';
 import * as store from './worktreeStore';
 import { physicalWorktreeKey, withWorktreeResourceLock, withWorktreeResourceLocks } from './resourceLock';
+import { formatDirectoryIdentity, isSameDirectoryIdentity } from './resourceSafety';
 import { subscribeWorktreeRecycleEvents } from './recycleEvents';
 import { retryPendingWorktreeRuntimeLeaseReleases } from './runtimeLeases';
 
@@ -25,9 +29,11 @@ const log = createLogger('worktreeRecycleMaintenance');
 let maintenance: WorktreeRecycleMaintenance | null = null;
 const MAX_ATTEMPTS = 8;
 const EVENT_COALESCE_MS = 100;
-const STARTUP_DELAY_MS = 30_000;
+export const WORKTREE_RECYCLE_STARTUP_DELAY_MS = 60_000;
+const STARTUP_DELAY_MS = WORKTREE_RECYCLE_STARTUP_DELAY_MS;
 const SNAPSHOT_CLEANUP_BUDGET_MS = 5_000;
 const SNAPSHOT_GIT_TIMEOUT_MS = 1_000;
+const MIGRATION_PROBE_GIT_TIMEOUT_MS = 5_000;
 // Amortize the full evidence reads without holding all archive paths at once.
 const ARCHIVE_CLEANUP_BATCH_SIZE = 16;
 const retryDelay = (attempt: number): number => Math.min(30 * 60_000, 5_000 * 2 ** Math.min(attempt, 9));
@@ -39,10 +45,78 @@ export interface WorktreeMaintenanceOptions {
   onAttemptComplete?(): Promise<void>;
 }
 
-/** Paused for the directory's identity or location, not for the old archive flow: never retried. */
+/** Paused for the directory's identity, location, submodule, or merge conflict, not for the old archive flow: never retried. */
 const unsafeResourceReasons = new Set([
-  'legacy-quarantine-needs-review', 'directory-replaced', 'unmanaged-path', 'redirected-worktree-parent',
+  'legacy-quarantine-needs-review', 'legacy-identity-unprovable', 'directory-replaced', 'unmanaged-path', 'redirected-worktree-parent',
+  'unmerged-conflict', 'submodule-unsupported',
 ]);
+
+function candidateForDeviceIdDriftRetry(record: WorktreeRecycleRecord): boolean {
+  return !record.deviceIdDriftRetry
+    && ['pending', 'snapshotted', 'removing'].includes(record.phase)
+    && recyclePolicy(record).state === 'paused'
+    && record.reason === 'directory-replaced'
+    && typeof record.directoryIdentity === 'string';
+}
+
+function candidateForSparseOrSubmoduleRetry(record: WorktreeRecycleRecord): boolean {
+  return !record.sparseOrSubmoduleRetry
+    && record.phase === 'pending'
+    && !record.snapshot
+    && recyclePolicy(record).state === 'paused'
+    && record.reason === 'recycle-failed';
+}
+
+/**
+ * Older clients ran fallback `fs.rm` through Electron's ASAR-patched `node:fs/promises`,
+ * leaving `.asar` residue (such as `default_app.asar`) paused in `removing` with `ENOTEMPTY`.
+ * Grant one fresh failure budget now that removal uses physical `original-fs`.
+ */
+function grantsAsarRemovalRetry(record: WorktreeRecycleRecord): boolean {
+  return !record.asarRmRetry
+    && record.phase === 'removing'
+    && recyclePolicy(record).state === 'paused'
+    && record.reason === 'ENOTEMPTY';
+}
+
+function candidateForConflictSnapshotRetry(record: WorktreeRecycleRecord): boolean {
+  return !record.conflictSnapshotRetry
+    && record.phase === 'pending'
+    && !record.snapshot
+    && recyclePolicy(record).state === 'paused'
+    && record.reason === 'unmerged-conflict';
+}
+
+async function isSparseOrSubmoduleWorktree(worktreePath: string): Promise<boolean> {
+  try {
+    const stat = await fs.lstat(worktreePath);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+    await fs.lstat(path.join(worktreePath, '.git'));
+  } catch {
+    return false;
+  }
+  const gitOpts = { timeoutMs: MIGRATION_PROBE_GIT_TIMEOUT_MS };
+  try {
+    const { stdout } = await gitExec(['config', '--bool', '--get', 'core.sparseCheckout'], worktreePath, gitOpts);
+    if (stdout.trim() === 'true') return true;
+  } catch { /* sparse-checkout unset or unreadable */ }
+  try {
+    const { stdout } = await gitExec(['ls-files', '--stage', '-z'], worktreePath, {
+      ...gitOpts,
+      maxBuffer: GIT_LISTING_MAX_BUFFER,
+    });
+    if (stdout.split('\0').some((entry) => entry.startsWith('160000 '))) return true;
+  } catch { /* ignore probe failure */ }
+  try {
+    const { stdout } = await gitExec(['rev-parse', '--path-format=absolute', '--git-dir'], worktreePath, gitOpts);
+    const gitDir = stdout.trim();
+    if (gitDir) {
+      await fs.lstat(path.join(gitDir, 'modules'));
+      return true;
+    }
+  } catch { /* no modules metadata */ }
+  return false;
+}
 
 /**
  * Older clients paused requests after archive failures (timeouts, a disk filled by archives,
@@ -53,6 +127,23 @@ function grantsLegacyArchiveRetry(record: WorktreeRecycleRecord): boolean {
   return !record.legacyArchiveRetry && !record.snapshot?.untracked
     && ['pending', 'snapshotted', 'removing'].includes(record.phase)
     && recyclePolicy(record).state === 'paused' && record.reason !== undefined && !unsafeResourceReasons.has(record.reason);
+}
+
+/**
+ * Before index-sized listings got a larger output ceiling, every request in a repository with
+ * ~1M files failed its pre-snapshot checks and paused as a generic failure. Nothing was saved or
+ * deleted yet (no snapshot, still pending), so a request whose archive retry was already spent by
+ * such a client gets one more fresh failure budget. Any grant made by this client marks both, so
+ * a failure here pauses the request again for good.
+ */
+function grantsLargeListingRetry(record: WorktreeRecycleRecord): boolean {
+  return !record.largeListingRetry && record.phase === 'pending' && !record.snapshot
+    && recyclePolicy(record).state === 'paused'
+    && (record.reason === 'recycle-failed' || record.reason === 'git-output-too-large');
+}
+
+function grantsRetry(record: WorktreeRecycleRecord): boolean {
+  return grantsLegacyArchiveRetry(record) || grantsLargeListingRetry(record);
 }
 
 /** Event-driven, single-flight maintenance with one timer for the earliest pending deadline. */
@@ -122,7 +213,7 @@ export class WorktreeRecycleMaintenance {
     if (this.running) { this.dirty = true; return this.running; }
     this.clearTimer();
     this.dirty = false;
-    this.running = this.runPass().catch((error) => {
+    this.running = runWithLowPriorityGit(() => this.runPass()).catch((error) => {
       log.warn('worktree retry postponed', { code: (error as NodeJS.ErrnoException).code ?? 'unavailable' });
       if (++this.scanFailures <= MAX_ATTEMPTS) this.schedule(Date.now() + retryDelay(this.scanFailures));
     }).finally(() => {
@@ -181,7 +272,8 @@ export class WorktreeRecycleMaintenance {
   /**
    * Recycling no longer builds recovery archives. Once per start, delete archives nothing can
    * decrypt, and give requests that older clients paused (usually an archive timeout or a disk
-   * filled by archives) one fresh failure budget. Paused-by-user or identity faults stay put.
+   * filled by archives) one fresh failure budget, as well as requests paused by oversized Git
+   * listings before their snapshot. Paused-by-user or identity faults stay put.
    */
   private async retireRecoveryArchives(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
     let granted = false;
@@ -189,22 +281,156 @@ export class WorktreeRecycleMaintenance {
       const pruned = await pruneUnreferencedRecoveryArchives();
       if (pruned > 0) log.info('removed unreferenced worktree recovery archives', { count: pruned });
       for (const candidate of records) {
-        if (!grantsLegacyArchiveRetry(candidate)) continue;
+        if (!grantsRetry(candidate)) continue;
         await withWorktreeResourceLock(candidate.meta.path, async () => {
           const record = await readRecycleRecord(candidate.meta.path);
           if (!record || record.id !== candidate.id || record.generation !== candidate.generation
-            || !grantsLegacyArchiveRetry(record)) return;
+            || !grantsRetry(record)) return;
           record.retryPolicy = { state: 'retrying', failures: 0, failedWorkMs: 0 };
           record.reason = undefined;
           record.attempts = 0;
           record.nextAttemptAt = 0;
           record.legacyArchiveRetry = true;
+          record.largeListingRetry = true;
           await writeRecycleRecord(record);
           granted = true;
         });
       }
     } catch (error) {
       log.warn('worktree recovery archive retirement postponed', { code: (error as NodeJS.ErrnoException).code ?? 'unavailable' });
+    }
+    return granted;
+  }
+
+  /**
+   * Unpause historical `directory-replaced` pauses caused solely by APFS/volume `stat.dev`
+   * reassignment across reboots, after verifying on disk that inode, birthtime, and baseRepo
+   * volume match the exact same directory. Genuine directory replacements remain paused.
+   */
+  private async unpauseDeviceIdDriftRecords(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
+    let granted = false;
+    for (const candidate of records) {
+      if (!candidateForDeviceIdDriftRetry(candidate)) continue;
+      try {
+        await withWorktreeResourceLock(candidate.meta.path, async () => {
+          const record = await readRecycleRecord(candidate.meta.path);
+          if (!record || record.id !== candidate.id || record.generation !== candidate.generation
+            || !candidateForDeviceIdDriftRetry(record)) return;
+          let stat;
+          try { stat = await fs.lstat(record.meta.path, { bigint: true }); } catch { return; }
+          if (!stat.isDirectory() || stat.isSymbolicLink()) return;
+          const currentIdentity = formatDirectoryIdentity(stat);
+          if (!(await isSameDirectoryIdentity(record.directoryIdentity!, currentIdentity, record.meta.baseRepo))) {
+            return;
+          }
+          record.directoryIdentity = currentIdentity;
+          record.retryPolicy = { state: 'retrying', failures: 0, failedWorkMs: 0 };
+          record.reason = undefined;
+          record.attempts = 0;
+          record.nextAttemptAt = 0;
+          record.deviceIdDriftRetry = true;
+          await writeRecycleRecord(record);
+          granted = true;
+        });
+      } catch (error) {
+        log.warn('worktree device-id drift recovery postponed', {
+          resourceId: candidate.id,
+          code: (error as NodeJS.ErrnoException).code ?? 'unavailable',
+        });
+      }
+    }
+    return granted;
+  }
+
+  /**
+   * Unpause historical pre-snapshot `recycle-failed` pauses in sparse-checkout repositories or
+   * repositories with Git submodules once on startup. Sparse-checkout and uninitialized-submodule
+   * worktrees now recycle cleanly; initialized submodules immediately reclassify as
+   * `submodule-unsupported` instead of staying stuck on a generic failure.
+   */
+  private async unpauseSparseOrSubmoduleRecords(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
+    let granted = false;
+    for (const candidate of records) {
+      if (!candidateForSparseOrSubmoduleRetry(candidate)) continue;
+      try {
+        await withWorktreeResourceLock(candidate.meta.path, async () => {
+          const record = await readRecycleRecord(candidate.meta.path);
+          if (!record || record.id !== candidate.id || record.generation !== candidate.generation
+            || !candidateForSparseOrSubmoduleRetry(record)) return;
+          if (!(await isSparseOrSubmoduleWorktree(record.meta.path))) return;
+          record.retryPolicy = { state: 'retrying', failures: 0, failedWorkMs: 0 };
+          record.reason = undefined;
+          record.attempts = 0;
+          record.nextAttemptAt = 0;
+          record.sparseOrSubmoduleRetry = true;
+          await writeRecycleRecord(record);
+          granted = true;
+        });
+      } catch (error) {
+        log.warn('worktree sparse/submodule recovery postponed', {
+          resourceId: candidate.id,
+          code: (error as NodeJS.ErrnoException).code ?? 'unavailable',
+        });
+      }
+    }
+    return granted;
+  }
+
+  private async unpauseAsarRemovalRecords(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
+    let granted = false;
+    for (const candidate of records) {
+      if (!grantsAsarRemovalRetry(candidate)) continue;
+      try {
+        await withWorktreeResourceLock(candidate.meta.path, async () => {
+          const record = await readRecycleRecord(candidate.meta.path);
+          if (!record || record.id !== candidate.id || record.generation !== candidate.generation
+            || !grantsAsarRemovalRetry(record)) return;
+          record.retryPolicy = { state: 'retrying', failures: 0, failedWorkMs: 0 };
+          record.reason = undefined;
+          record.attempts = 0;
+          record.nextAttemptAt = 0;
+          record.asarRmRetry = true;
+          await writeRecycleRecord(record);
+          granted = true;
+        });
+      } catch (error) {
+        log.warn('worktree physical removal retry postponed', {
+          resourceId: candidate.id,
+          code: (error as NodeJS.ErrnoException).code ?? 'unavailable',
+        });
+      }
+    }
+    return granted;
+  }
+
+  /**
+   * Unpause historical `unmerged-conflict` pauses once on startup now that recovery snapshots
+   * capture and restore unresolved merge/rebase/cherry-pick state losslessly. A conflict that
+   * still cannot be captured safely pauses again with `conflictSnapshotRetry` spent.
+   */
+  private async unpauseConflictSnapshotRecords(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
+    let granted = false;
+    for (const candidate of records) {
+      if (!candidateForConflictSnapshotRetry(candidate)) continue;
+      try {
+        await withWorktreeResourceLock(candidate.meta.path, async () => {
+          const record = await readRecycleRecord(candidate.meta.path);
+          if (!record || record.id !== candidate.id || record.generation !== candidate.generation
+            || !candidateForConflictSnapshotRetry(record)) return;
+          record.retryPolicy = { state: 'retrying', failures: 0, failedWorkMs: 0 };
+          record.reason = undefined;
+          record.attempts = 0;
+          record.nextAttemptAt = 0;
+          record.conflictSnapshotRetry = true;
+          await writeRecycleRecord(record);
+          granted = true;
+        });
+      } catch (error) {
+        log.warn('worktree conflict-snapshot recovery postponed', {
+          resourceId: candidate.id,
+          code: (error as NodeJS.ErrnoException).code ?? 'unavailable',
+        });
+      }
     }
     return granted;
   }
@@ -233,7 +459,13 @@ export class WorktreeRecycleMaintenance {
     catch (error) { log.warn('worktree runtime lease release retry postponed', { code: (error as NodeJS.ErrnoException).code ?? 'unavailable' }); pendingLeaseReleases = 1; }
     if (pendingLeaseReleases > 0) this.schedule(Date.now() + retryDelay(1));
     let records = await listRecycleRecords();
-    if (this.initialPass && await this.retireRecoveryArchives(records)) records = await listRecycleRecords();
+    if (this.initialPass) {
+      if (await this.retireRecoveryArchives(records)) records = await listRecycleRecords();
+      if (await this.unpauseDeviceIdDriftRecords(records)) records = await listRecycleRecords();
+      if (await this.unpauseSparseOrSubmoduleRecords(records)) records = await listRecycleRecords();
+      if (await this.unpauseAsarRemovalRecords(records)) records = await listRecycleRecords();
+      if (await this.unpauseConflictSnapshotRecords(records)) records = await listRecycleRecords();
+    }
     if (this.initialPass) await this.releaseObsoleteSnapshots();
     const wakeIds = new Set(this.wakeIds);
     this.wakeIds.clear();
@@ -501,17 +733,21 @@ export async function releaseObsoleteRecoverySnapshots(
       await setImmediate();
       if (!canContinue()) return 0;
     }
-    const snapshot = record.snapshot ?? record.discardedSnapshot;
-    if (!snapshot?.ref.startsWith(SNAPSHOT_REF_PREFIX)) continue;
-    let copy = copies.get(snapshot.ref);
-    if (!copy) {
-      copy = { baseRepo: record.meta.baseRepo, commit: snapshot.commit,
-        restored: false, removed: true, owners: new Set() };
-      copies.set(snapshot.ref, copy);
+    for (const [isDiscarded, snapshot] of [
+      [false, record.snapshot] as const,
+      [true, record.discardedSnapshot] as const,
+    ]) {
+      if (!snapshot?.ref.startsWith(SNAPSHOT_REF_PREFIX)) continue;
+      let copy = copies.get(snapshot.ref);
+      if (!copy) {
+        copy = { baseRepo: record.meta.baseRepo, commit: snapshot.commit,
+          restored: false, removed: true, owners: new Set() };
+        copies.set(snapshot.ref, copy);
+      }
+      copy.restored ||= record.phase === 'restored' || isDiscarded;
+      copy.removed &&= record.phase === 'removed';
+      copy.owners.add(record.meta.sessionId);
     }
-    copy.restored ||= record.phase === 'restored' || Boolean(record.discardedSnapshot);
-    copy.removed &&= record.phase === 'removed';
-    copy.owners.add(record.meta.sessionId);
   }
   const archiveRefs = presentArchives.size > 0
     ? indexArchiveReferences(records, presentArchives)
@@ -632,16 +868,18 @@ export async function releaseObsoleteRecoverySnapshots(
       // Leave this batch for the next sweep if its locks or journal are unavailable.
     }
   }
-  for (const [baseRepo, candidates] of byRepo) {
-    if (!canContinue() || performance.now() >= deadlineAtMs) break;
-    let existing: Map<string, string>;
-    try { existing = await listSnapshotRefs(baseRepo, gitOptions); } catch { continue; }
-    for (const candidate of candidates) {
-      if (++scanned % 128 === 0) await setImmediate();
-      if (!canContinue() || performance.now() >= deadlineAtMs) return released;
-      if (existing.get(candidate.ref) === candidate.commit && await releaseSnapshotRef(baseRepo, candidate, gitOptions)) released++;
+  await runWithLowPriorityGit(async () => {
+    for (const [baseRepo, candidates] of byRepo) {
+      if (!canContinue() || performance.now() >= deadlineAtMs) break;
+      let existing: Map<string, string>;
+      try { existing = await listSnapshotRefs(baseRepo, gitOptions); } catch { continue; }
+      for (const candidate of candidates) {
+        if (++scanned % 128 === 0) await setImmediate();
+        if (!canContinue() || performance.now() >= deadlineAtMs) return;
+        if (existing.get(candidate.ref) === candidate.commit && await releaseSnapshotRef(baseRepo, candidate, gitOptions)) released++;
+      }
     }
-  }
+  });
   return released;
 }
 
@@ -659,14 +897,14 @@ export function stopWorktreeRecycleMaintenance(): void {
 
 /** Read-only classification: upgrading never turns historical registrations into deletion requests. */
 export async function auditRegisteredWorktrees(): Promise<void> {
-  const refs = await loadLiveSessionPathKeys();
+  const diagnostics = await loadWorktreeReferenceDiagnostics();
   const entries = [];
   for (const meta of store.getAll()) {
     let directory: 'present' | 'missing' | 'unreadable' | 'residual' = 'present';
     let physicalPath = pathKey(meta.path);
     try {
       await fs.lstat(meta.path);
-      physicalPath = await physicalWorktreeKey(meta.path);
+      physicalPath = await diagnostics.physicalPath(meta.path);
       try { await fs.lstat(path.join(meta.path, '.git')); } catch (error) {
         directory = (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'residual' : 'unreadable';
       }
@@ -674,9 +912,10 @@ export async function auditRegisteredWorktrees(): Promise<void> {
       directory = (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable';
     }
     const record = await readRecycleRecord(meta.path);
+    const reference = await diagnostics.inspect(meta, record !== null && isReferenceWaitReason(record.reason)
+      && record.generation === worktreeGeneration(meta));
     entries.push({ sessionId: meta.sessionId, path: meta.path, physicalPath, directory,
-      referenced: refs === null ? null : hasLiveSessionReference(meta, refs),
-      recycle: record?.phase ?? 'historical-review', reason: record?.reason,
+      ...reference, recycle: record?.phase ?? 'historical-review', reason: record?.reason,
     });
   }
   const summary = {

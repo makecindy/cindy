@@ -13,11 +13,12 @@
  */
 import type { Maker } from '@cindy/maker-core';
 import { eq } from 'drizzle-orm';
-import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
+import { dbToMakerAgentKind, isPluginEngineKind } from '../../shared/agentKindConversion.js';
 import { hasBuiltinAgentKind } from '../maker-host/engineKind.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
+import { readProvidersForSessionModelRecovery } from '../maker-host/provider-service.js';
 import { getSessionEffort, getSessionFastMode } from '../maker-host/session-effort-store.js';
 import { getSessionProvider, hasSessionProvider } from '../maker-host/session-provider-store.js';
 import type { Logger } from '../logger.js';
@@ -47,7 +48,12 @@ export function createSelectSameAgentModel(ports: {
       // Preserve the exact window acknowledged by the picker until send.
       ...(intent.confirmedContextWindow ? { confirmedContextWindow: intent.confirmedContextWindow } : {}),
     }, { source: 'user', sessionLockHeld: true, applyingUserSelectionOnSend: applyNow,
+      modelChoiceCommit: intent.modelChoiceCommit ?? (applyNow && intent.persistedModelChoice
+        ? { expected: intent.persistedModelChoice, binding: null } : undefined),
       runtimeSource: intent.runtimeSource, configStaged: intent.configStaged === true,
+      ...(intent.preserveModelGroupBinding === true ? { preserveModelGroupBinding: true } : {}),
+      ...(intent.modelGroupPickedKey ? { modelGroupPickedKey: intent.modelGroupPickedKey } : {}),
+      ...(intent.routeChangeAttribution ? { routeChangeAttribution: intent.routeChangeAttribution } : {}),
       credentialSelectionAxes: intent.credentialSelectionAxes ?? {
         effort: !intent.configStaged && intent.effort !== undefined,
         fastMode: !intent.configStaged && intent.fastMode !== undefined,
@@ -84,6 +90,7 @@ export function createReadSessionRuntimeProfiles(ports: {
     // Plugin-engine tasks have no catalog runtime profile; their model lives on the task row.
     if (!meta || !hasBuiltinAgentKind(meta)) return null;
     let baseline: SessionRuntimeProfile = {
+      agentDeviceId: null,
       agentKind: meta.agentKind,
       model: meta.model,
       providerId: null,
@@ -106,7 +113,7 @@ export function createReadSessionRuntimeProfiles(ports: {
       if (row) {
         baseline = {
           agentKind: dbToMakerAgentKind(row.agentKind),
-          agentDeviceId: row.agentDeviceId,
+          agentDeviceId: row.agentDeviceId ?? null,
           model: row.model,
           providerId: row.providerId?.trim() || null,
           effort: row.effort,
@@ -121,17 +128,22 @@ export function createReadSessionRuntimeProfiles(ports: {
     }
     const control = getSessionRuntimeControlSnapshot(sessionId);
     const live = maker.getSession(sessionId);
-    const effective: SessionRuntimeProfile = control.effectiveOverride ?? {
-      agentDeviceId: baseline.agentDeviceId,
-      agentKind: live && hasBuiltinAgentKind(live) ? live.agentKind : meta.agentKind,
-      model: live?.model ?? meta.model,
-      providerId: hasSessionProvider(sessionId)
-        ? getSessionProvider(sessionId)
-        : baseline.providerId,
-      effort:
-        (getSessionEffort(sessionId) as SessionRuntimeProfile['effort']) ?? meta.effort ?? null,
-      fastMode: live ? getSessionFastMode(sessionId) : (meta.fastMode ?? false),
-    };
+    const effective: SessionRuntimeProfile = control.effectiveOverride
+      ? {
+          ...control.effectiveOverride,
+          agentDeviceId: control.effectiveOverride.agentDeviceId ?? baseline.agentDeviceId ?? null,
+        }
+      : {
+          agentDeviceId: baseline.agentDeviceId ?? null,
+          agentKind: live && hasBuiltinAgentKind(live) ? live.agentKind : meta.agentKind,
+          model: live?.model ?? meta.model,
+          providerId: hasSessionProvider(sessionId)
+            ? getSessionProvider(sessionId)
+            : baseline.providerId,
+          effort:
+            (getSessionEffort(sessionId) as SessionRuntimeProfile['effort']) ?? meta.effort ?? null,
+          fastMode: live ? getSessionFastMode(sessionId) : (meta.fastMode ?? false),
+        };
     const pendingMutation = pendingHarnessRuntimeMutation(agentSwitchPending.get(sessionId), control.generation, effective.agentDeviceId)
       ?? control.pending;
     return { baseline, effective, control, pendingMutation };
@@ -145,9 +157,10 @@ export function createRecoverRenamedSessionModelOnSend(ports: {
   getDesktopProviderService: () => Pick<ReturnType<typeof import('../maker-host/createDesktopProviderService.js').getDesktopProviderService>, 'listProviders'>;
   readSessionRuntimeProfiles: ReturnType<typeof createReadSessionRuntimeProfiles>;
   handleSetModel: ReturnType<typeof createHandleSetModel>;
-}): (sessionId: string) => Promise<void> {
+}): (sessionId: string, assertCurrent?: () => void) => Promise<void> {
   const { agentSwitchPending, getDesktopProviderService, readSessionRuntimeProfiles, handleSetModel } = ports;
-  return async (sessionId) => {
+  return async (sessionId, assertCurrent) => {
+    assertCurrent?.();
     if (agentSwitchPending.get(sessionId)) return;
     const [row] = await getDbClient().drizzle.select({
       status: sessions.status,
@@ -160,12 +173,14 @@ export function createRecoverRenamedSessionModelOnSend(ports: {
       fastMode: sessions.fastMode,
     }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
     if (!row || row.status !== 'active' || !row.providerId ||
-        row.remoteHostId || row.agentDeviceId) return;
-    const providers = await getDesktopProviderService().listProviders({
-      allowSideEffects: false,
-      catalog: getActiveCatalog(),
-    });
+        row.remoteHostId || row.agentDeviceId || isPluginEngineKind(row.agentKind)) return;
+    assertCurrent?.();
+    const providers = await readProvidersForSessionModelRecovery(
+      getDesktopProviderService(), getActiveCatalog, row.providerId, dbToMakerAgentKind(row.agentKind),
+    );
+    assertCurrent?.();
     const profiles = await readSessionRuntimeProfiles(sessionId);
+    assertCurrent?.();
     await recoverRenamedSessionModelBeforeSend({
       route: { ...row, agentKind: dbToMakerAgentKind(row.agentKind) },
       effectiveRoute: profiles?.effective ?? null,
@@ -177,6 +192,7 @@ export function createRecoverRenamedSessionModelOnSend(ports: {
         {
           source: 'agent', sessionLockHeld: true, applyingUserSelectionOnSend: true,
           persistRenamedSessionModel: true,
+          assertSelectionCurrent: assertCurrent,
           expectedGeneration: getSessionRuntimeControlSnapshot(sessionId).generation,
         },
       ),

@@ -5,6 +5,7 @@ import { parseAgentMetaRecord, patchMessageAgentMetaWithResultRow, findVisibleTo
   writeMessageContentRow, rollbackAssistantMessageRow, readVisiblePiUserEntry } from '../messageMutations.js';
 import type { MessageAgentMetaPatchResult, VisibleToolUseMessageLink } from '../messageMutations.js';
 export type { MessageAgentMetaPatchResult, VisibleToolUseMessageLink } from '../messageMutations.js';
+import { broadcastSubagentRunsInvalidated } from './subagentRuns.js';
 import { writeMessageRow } from '../messageWrite.js';
 import { scheduleNativeHistoryBackupCleanup } from '../../remote-agent/controller/nativeHistoryBackup.js';
 /**
@@ -69,7 +70,7 @@ import {
   sumMoneyByCurrency,
   type RegionalMoney,
 } from '../../../shared/regionalMoney.js';
-import { capReferenceMessageRows } from './history.js';
+import { capReferenceMessageRows, clampAroundRadius, requireReferenceContentCharLimit } from './history.js';
 import type { Message, MessageRole, AgentMeta } from '../../../renderer/lib/ccAgent.types';
 import { scheduleBotRemoteResourceChangedForSession } from '../../maker-ipc/botRemoteResourceInvalidation';
 import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer';
@@ -89,7 +90,7 @@ import { hasTaskChangeListener, publishTaskChange } from '../taskEvents.js';
 import { createMessageClearRecovery } from '../messageClearRecovery.js';
 import { markLatestAgentHandoffConsumedWithPorts } from '../agentHandoffPendingQueries.js';
 
-export { listMessagesForAgentHandoff } from '../agentHandoffHistory.js';
+export { listMessagesForAgentHandoff, readAutoReviewHistoryPage } from '../agentHandoffHistory.js';
 export { findLatestContextRebuildMeta, findLatestUserMessageForRebuild } from '../contextRebuildQueries.js';
 export { findForkParentSessionId, findPendingAgentHandoff, findPendingForkOrigin } from '../agentHandoffPendingQueries.js';
 
@@ -721,6 +722,30 @@ export async function runMessagesListImportSideEffects(
  * { message: 原文 } 保留原始信息。行不存在或 role 不是 'error' 返回 null(调用方转
  * NOT_FOUND);幂等:重复 dismiss 只是重写同值。
  */
+const sessionBroadcastListeners = new Map<string, Set<() => void>>();
+
+/**
+ * Lightweight main-process wakeup hook for observers waiting on assistant/error
+ * message persistence in a specific session (e.g., CompanionCallDialogue).
+ */
+export function subscribeSessionMessageBroadcast(
+  sessionId: string,
+  listener: () => void,
+): () => void {
+  let set = sessionBroadcastListeners.get(sessionId);
+  if (!set) {
+    set = new Set();
+    sessionBroadcastListeners.set(sessionId, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = sessionBroadcastListeners.get(sessionId);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) sessionBroadcastListeners.delete(sessionId);
+  };
+}
+
 /**
  * 消息行广播:本机全部窗口 + device-link tap 通道(控制端镜像)。renderer 的
  * handleMessageCreatedRaw 对已存在 clientId 走 merge/替换语义,因此**更新**行
@@ -742,6 +767,18 @@ export function broadcastMessageRow(
   if (!localWindowsOnly && (msg.role === 'user' || msg.role === 'assistant')) {
     if (hasTaskChangeListener('message')) publishTaskChange({ kind: 'message', sessionId, message }, ownerStampForBroadcast(ownerScope));
     scheduleBotRemoteResourceChangedForSession(sessionId, ownerScope?.ownerScopeKey);
+  }
+  if (msg.role === 'assistant' || msg.role === 'error' || msg.role === 'tool_use') {
+    const listeners = sessionBroadcastListeners.get(sessionId);
+    if (listeners) {
+      for (const listener of [...listeners]) {
+        try {
+          listener();
+        } catch {
+          /* Best-effort wakeup; observers keep their own fallback poll. */
+        }
+      }
+    }
   }
 }
 
@@ -1045,7 +1082,7 @@ export function commitContextRebuild(
       | 'idle-gap';
     sourceUserClientId: string | null;
     handoffCoverage?: HandoffCoverage;
-    sourceAgentKind?: 'cc' | 'codex' | 'pi';
+    sourceAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
     sourceModel?: string | null;
     sourceProviderId?: string | null;
     expectedClearedAt?: number | null;
@@ -1265,6 +1302,12 @@ export async function updateMessageContent(
   const row: MessageRow | undefined = updated
     ? (await restoreTaskImageRows(dbClient, [updated]))[0] : undefined;
   if (row && (!finalSnapshot || isCurrent())) {
+    // A completed Claude run no longer polls locally. Wake its open detail once
+    // the child's existing message has actually been updated on disk.
+    if (row.rewindAt === null && (row.agentKind === 'cc' || row.agentKind === null)
+      && typeof parseAgentMetaRecord(row.agentMeta)?.parentUuid === 'string') {
+      broadcastSubagentRunsInvalidated(sessionId, ownerScope);
+    }
     // 挂账钩子同样覆盖"先摘要 create、后全文 update"的 tool_result 顺序
     // (review P2:vendor 事件顺序一变,首现于 update 的 blob URL 若不在这里
     // 挂账就永久零引用);幂等,create 时已挂的 hasRef 跳过。
@@ -1288,23 +1331,6 @@ export async function updateMessageContent(
     await reconcileUpdatedMessagePrRefs(dbClient, sessionId, row.id, isCurrent);
   }
   return row ? messageToCamel(row) : null;
-}
-
-function clampAroundRadius(raw: unknown): number {
-  const n = typeof raw === 'number' ? raw : Number(raw);
-  if (!Number.isFinite(n) || n < 0) return 60;
-  return Math.min(Math.max(Math.floor(n), 0), 200);
-}
-
-function requireReferenceContentCharLimit(raw: unknown): number | null {
-  if (raw === undefined || raw === null) return null;
-  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > 8_000) {
-    throwIpcError(
-      'INVALID_PARAMS',
-      'contentCharLimit must be an integer between 1 and 8000 or null',
-    );
-  }
-  return raw;
 }
 
 /**

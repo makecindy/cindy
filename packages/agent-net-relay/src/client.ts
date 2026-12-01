@@ -16,8 +16,9 @@ export type { Identity, TenantJoinRequest } from './identity.js';
 export { createPrivateNetwork } from './bootstrap.js';
 export { uploadEncryptedMedia, openEncryptedMedia } from './media.js';
 export { sealNotification } from './notification.js';
-export { UDP_RELAY_HEADER, UDP_RELAY_REGISTER_ACK, UDP_RELAY_DOWN, UDP_RELAY_UP_OVERHEAD, encodeUdpRegister, encodeUdpUp, isUdpRelayPacket, udpRelayPeerHash,
-  verifyUdpDown, verifyUdpRegisterAck, type UdpRelayCredentials } from './udpRelay.js';
+export { UDP_RELAY_HEADER, UDP_RELAY_REGISTER_ACK, UDP_RELAY_DOWN, UDP_RELAY_PROBE, UDP_RELAY_PROBE_ACK, UDP_RELAY_PROBE_BYTES, UDP_RELAY_PROBE_FEATURE,
+  UDP_RELAY_UP_OVERHEAD, encodeUdpProbe, encodeUdpRegister, encodeUdpUp, isUdpRelayPacket, udpRelayPeerHash,
+  verifyUdpDown, verifyUdpProbeAck, verifyUdpRegisterAck, type UdpRelayCredentials } from './udpRelay.js';
 /**
  * Whether this relay WebSocket URL may carry UDP credentials: they are a reusable secret, so only over TLS or on this
  * machine. Owner-pinned private relays on plain http stay on the WebSocket (2026-11-17 review: the key travelled in clear).
@@ -26,6 +27,8 @@ export function udpCredentialsAllowed(wsUrl: string): boolean {
   const url = new URL(wsUrl);
   return url.protocol === 'wss:' || (url.protocol === 'ws:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname));
 }
+const MAX_ACCEPTED_DELEGATION_REQUESTS = 512;
+
 export class AgentNetClientError extends Error {
   constructor(readonly status: number, readonly code: string) { super(code); }
 }
@@ -176,7 +179,7 @@ export class AgentNetClient {
       if (devices.some((d) => !this.trustedDirectoryEntry(d))) throw new Error('UNTRUSTED_DIRECTORY');
       if (delegations.some((d) => !verifyDelegation(this.rootPublicKey, d) || d.networkId !== this.certificate.networkId
         || !delegationVisibleTo(d, this.identity, this.delegation))) throw new Error('UNTRUSTED_DELEGATION');
-      if (requests.length > 128 || requests.some(r => this.delegation || !delegationRequestPolicyValid(r, this.certificate))) throw new Error('UNTRUSTED_DELEGATION_REQUEST');
+      if (requests.length > MAX_ACCEPTED_DELEGATION_REQUESTS || requests.some(r => this.delegation || !delegationRequestPolicyValid(r, this.certificate))) throw new Error('UNTRUSTED_DELEGATION_REQUEST');
     }, this.transport.createWebSocket);
   }
   /** Only call for requests received from this pinned network's authenticated
@@ -375,7 +378,7 @@ export function createDelegationApprover(client: AgentNetClient, assertCurrent: 
       if (closed) return;
       assertCurrent();
       const previous = new Map(latest); latest.clear(); pending.clear();
-      for (const request of requests.slice(0, 128)) {
+      for (const request of requests.slice(0, MAX_ACCEPTED_DELEGATION_REQUESTS)) {
         if (!delegationRequestPolicyValid(request, client.certificate)) continue;
         const key = version(request), old = previous.get(request.id);
         const current = old && version(old) === key ? old : request;
@@ -395,10 +398,11 @@ export function createDelegationApprover(client: AgentNetClient, assertCurrent: 
 /** A malformed credential only disables UDP for this session; it never fails the WebSocket handshake. */
 function udpCredentials(value: unknown): UdpRelayCredentials | null {
   if (!value || typeof value !== 'object') return null;
-  const { session, key } = value as { session?: unknown; key?: unknown };
+  const { session, key, probe } = value as { session?: unknown; key?: unknown; probe?: unknown };
   if (typeof session !== 'string' || typeof key !== 'string') return null;
   const sessionBytes = Buffer.from(session, 'base64url'), keyBytes = Buffer.from(key, 'base64url');
-  return sessionBytes.length === UDP_RELAY_SESSION_BYTES && keyBytes.length === UDP_RELAY_KEY_BYTES ? { session: sessionBytes, key: keyBytes } : null;
+  if (sessionBytes.length !== UDP_RELAY_SESSION_BYTES || keyBytes.length !== UDP_RELAY_KEY_BYTES) return null;
+  return probe === true ? { session: sessionBytes, key: keyBytes, probe: true } : { session: sessionBytes, key: keyBytes };
 }
 export class AgentNetUplink extends EventEmitter {
   readonly kind = 'agent-net' as const;
@@ -439,9 +443,9 @@ export class AgentNetUplink extends EventEmitter {
       };
       ws.on('error', fail);
       ws.once('unexpected-response', (_request, response) => { response.resume(); fail(new Error('AGENT_NET_UPGRADE_' + response.statusCode)); });
-      ws.on('close', (code) => {
+      ws.on('close', (code, reason) => {
         clearTimeout(timer); if (!established) reject(new Error('AGENT_NET_CLOSED_' + code));
-        if (ended) uplink.emit('close', code, ended); else uplink.emit('close', code);
+        uplink.emit('close', code, reason?.toString() || undefined, ended);
       });
       ws.on('message', (raw, binary) => {
         const bytes = Buffer.isBuffer(raw) ? raw : Array.isArray(raw) ? Buffer.concat(raw) : Buffer.from(raw);
@@ -478,7 +482,7 @@ export class AgentNetUplink extends EventEmitter {
     });
   }
   send(deviceId: string, datagram: Uint8Array): void {
-    if (this.ws.readyState !== WebSocket.OPEN || datagram.length === 0 || datagram.length > 65_000 || this.queuedBytes + datagram.length > 1024 * 1024 || this.queues.size >= 256) return;
+    if (this.ws.readyState !== WebSocket.OPEN || datagram.length === 0 || datagram.length > 65_000 || this.queuedBytes + datagram.length > 1024 * 1024 || this.queues.size >= 512) return;
     const existing = this.queues.get(deviceId) ?? [];
     existing.push(datagram.slice());
     this.queues.set(deviceId, existing);
@@ -509,7 +513,8 @@ export class AgentNetUplink extends EventEmitter {
   }
   presence(remoteControlEnabled: boolean, capabilities: string[], metadata: import('@cindy/agent-net-protocol').DeviceMetadata = {}): void {
     if (this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'presence', remoteControlEnabled, capabilities,
-      platform: metadata.platform, app: metadata.app, appVersion: metadata.appVersion, busy: metadata.busy, deviceName: metadata.deviceName }));
+      platform: metadata.platform, app: metadata.app, appVersion: metadata.appVersion, busy: metadata.busy, deviceName: metadata.deviceName,
+      ...(typeof metadata.remoteDesktopEnabled === 'boolean' ? { remoteDesktopEnabled: metadata.remoteDesktopEnabled } : {}) }));
   }
   close(): void { this.pending = []; this.queues.clear(); this.ws.terminate(); }
 }

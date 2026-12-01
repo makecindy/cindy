@@ -15,6 +15,16 @@ export function copilotModelsUrl(value: string): URL | undefined {
   return url;
 }
 
+function copilotEndpointApi(endpoints: unknown) {
+  if (!Array.isArray(endpoints)) return undefined;
+  if (endpoints.includes('/responses')) return 'openai-responses';
+  if (endpoints.length === 1) {
+    if (endpoints[0] === '/chat/completions') return 'openai-completions';
+    if (endpoints[0] === '/v1/messages') return 'anthropic-messages';
+  }
+  return null;
+}
+
 /** OpenRouter exposes one unpaginated catalog; Anthropic headers select a rewritten CLI view. */
 export function isOpenRouterModelsUrl(value: string): boolean {
   try {
@@ -128,6 +138,7 @@ export function parseModelsListResponse(
     return null;
   })();
   if (!list) return null;
+  const glmModels = /^https:\/\/open\.bigmodel\.cn\/api\/paas\/v4\/models\/?(?:\?[^#]*)?$/.test(sourceUrl ?? '');
   const copilot = sourceUrl && copilotModelsUrl(sourceUrl);
   const magpieCatalog = list.some(item => !!item && typeof item === "object" && !!discoveredMagpieSource(item as Record<string, unknown>));
   const openCode = openCodeModelsChannel(sourceUrl);
@@ -262,9 +273,8 @@ export function parseModelsListResponse(
     const openRouterSpeech = sourceUrl !== undefined && isOpenRouterModelsUrl(sourceUrl)
       && Array.isArray(architecture?.output_modalities)
       && architecture.output_modalities.includes('speech');
-    const endpoints = record.supported_endpoints;
-    const copilotApi = copilot && Array.isArray(endpoints)
-      ? (endpoints.includes('/responses') ? 'openai-responses' : null) : undefined;
+    const copilotApi = copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
+    const glmRealtime = glmModels && id === 'glm-realtime-flash';
     const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
       nativeApi: record.nativeApi !== undefined ? record.nativeApi
         : record.native_api !== undefined ? record.native_api : copilotApi,
@@ -273,9 +283,10 @@ export function parseModelsListResponse(
       )
         ? { name }
         : {}),
-      mode: record.mode ?? info.mode ?? elevenLabsMode ?? (openRouterSpeech ? 'audio_speech' : undefined) ??
+      mode: record.mode ?? info.mode ?? (glmRealtime ? 'realtime' : undefined) ?? elevenLabsMode ?? (openRouterSpeech ? 'audio_speech' : undefined) ??
         (isVercel && record.type === 'language' ? 'chat' : isVercel ? record.type : undefined),
-      modalities,
+      modalities: modalities ?? (glmRealtime && (record.mode ?? info.mode ?? 'realtime') === 'realtime'
+        ? { input: ['audio', 'text'], output: ['audio', 'text'] } : undefined),
       officialDocs: record.officialDocs,
       description: record.description,
       group: record.group,

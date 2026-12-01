@@ -4,7 +4,7 @@ import { mergeChatReplyAttachments } from '../../maker-ipc/chatServerReplyAttach
 import { prepareChatReplyImages } from '../../maker-ipc/chatServerReplyImages';
 import { createHookRequestLedger, HOOK_TERMINAL_DELIVERY_TTL_MS } from '../../hook-control/requestLedger';
 import type { TurnEndPayload } from '@cindy/slack-hook-protocol';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -31,6 +31,8 @@ import { dataOwnerStorageKey } from '../../dataOwnerPath';
 import { ingestMedia } from '../ingest';
 import { reconcileMediaRefCompensationsForOwner } from '../refCompensationJournal.desktop';
 import { materializeLocalMarkdownImages } from '../../im/shared/localMarkdownImages';
+import { bindImRuntimeFixture } from '../../im/__tests__/bindImRuntimeFixture';
+import { resolveSafe as resolveCachedImage } from '../../imageCacheStore.desktop';
 import { collectOutboundAttachments } from '../../hook-control/outbound';
 import {
   materializeTaskImageMarkdown,
@@ -69,6 +71,10 @@ const sdk = '11111111-1111-4111-8111-111111111111';
 let raw: Database.Database;
 let client: DbClient;
 let work: string;
+beforeAll(() => bindImRuntimeFixture({
+  materializeTaskImageText,
+  resolveImageUrl: url => (url.startsWith('cindy-media://') ? resolveSafe(url) : resolveCachedImage(url)).absPath,
+}));
 beforeEach(async () => {
   state.root = await fs.mkdtemp(path.join(os.tmpdir(), 'task-image-'));
   work = path.join(state.root, 'work');
@@ -517,12 +523,12 @@ describe('task image delivery', () => {
     expect(raw.prepare('SELECT count(*) AS n FROM media_refs').get()).toEqual({ n: 1 });
   });
 
-  it('delivers a local image whose path has bare spaces through both channel collectors', async () => {
-    // 2026-11-03 Telegram: `![…](…/Application Support/…png)` is not a CommonMark image,
-    // so the reply carried the raw path with no attachment and no incomplete notice.
+  it('delivers bare-space local images even when the filename parses as emphasis', async () => {
+    // Media storage rules, §多端与远程: both channel collectors must deliver
+    // these references. A plain filename misses the split across AST nodes.
     const folder = path.join(state.root, 'Application Support', 'generated images');
     await fs.mkdir(folder, { recursive: true });
-    const source = path.join(folder, 'design.png');
+    const source = path.join(folder, 'mockup _draft_.png');
     await fs.writeFile(source, PNG);
     const example = `\`![example](${source})\``;
     const text = `Design:\n\n![Credits mockup](${source})\n\n${example}`;

@@ -7,14 +7,89 @@ export default {
     'Engine processes, ACP sessions, task creation and sending, and the full composer and sidebar',
   cases: {
     default: { about: 'New-task picker shows available and unknown engines and hides an unavailable candidate' },
+    'antigravity-quota': { about: 'Antigravity engine shows one rail quota bar, inline Gemini vs Claude & GPT header summary, per-model L2 pool quota, and grouped details tooltip alongside a single-group plugin engine' },
     'draft-selected': { about: 'An engine model is the draft choice: its row carries the selected fill, no built-in model row is selected' },
     'effort-config': { about: 'A plugin engine model with reasoning levels: level at the row end and its configuration flyout with the level slider' },
     'agent-modes': { about: 'Permission menu of an engine whose agent publishes its own modes: the agent modes in its order, then Full access', viewport: { width: 560, height: 640 } },
     'task-icons': { about: 'Sidebar task identity: grey while idle and original colours while breathing', viewport: { width: 320, height: 200 } },
     task: { about: 'Task running on a plugin engine: trigger shows engine · model · level; the panel lists only that engine' },
+    'quick-draft': { about: 'Composer draft on an Antigravity model: the row-end level opens the level slider, and moving it changes the draft level' },
+    'quick-task': { about: 'Composer task running on Antigravity: the effort button beside the model pill changes the task level; the engine panel is as wide as the unified panel' },
     'task-engine-gone': { about: 'The plugin providing the task engine was removed: generic engine label and built-in models for switching' },
   },
   async check(page, ui) {
+    if (ui.case === 'quick-draft' || ui.case === 'quick-task') {
+      // 插件引擎(Antigravity)的强度不在面板底栏调:草稿从行尾强度标点开拉杆,任务从胶囊右侧的强度按钮调。
+      const menu = page.locator('[data-effort-quick-menu]');
+      const high = await ui.t('effortLevels.high');
+      const xhigh = await ui.t('effortLevels.xhigh');
+      const raise = async () => {
+        await menu.waitFor();
+        const slider = menu.locator('[role="slider"]');
+        const before = await slider.getAttribute('aria-valuetext');
+        if (before !== high) throw new Error(`level should start at high, got ${before}`);
+        await ui.capture('level-menu');
+        await slider.focus();
+        await page.keyboard.press('ArrowRight');
+        await page.waitForFunction(
+          ([sel, label]) => document.querySelector(sel)?.getAttribute('aria-valuetext') === label,
+          ['[data-effort-quick-menu] [role="slider"]', xhigh],
+        );
+        if (await menu.getByRole('radio').count() !== 0) throw new Error('plugin engines have no speed row');
+      };
+      if (ui.case === 'quick-task') {
+        await page.locator('[data-composer-effort-trigger]').click();
+        await raise();
+        await ui.capture('level-raised');
+        await page.keyboard.press('Escape');
+        await menu.waitFor({ state: 'detached' });
+        if (!(await page.locator('[data-composer-effort-trigger]').innerText()).includes(xhigh)) {
+          throw new Error('the effort button should show the raised level');
+        }
+        const trigger = page.locator('[data-plugin-engine-trigger]').locator('xpath=..');
+        await trigger.click();
+        const panel = page.locator('[data-plugin-engine-session-panel]');
+        await panel.waitFor();
+        const width = Math.round((await panel.boundingBox())?.width ?? 0);
+        if (width !== 460) throw new Error(`plugin engine task panel should be 460px wide, got ${width}`);
+        if (await panel.locator('[data-model-quick-config] [role="slider"]').count() !== 0) throw new Error('the task panel footer has no slider');
+        await ui.capture('task-panel');
+        return;
+      }
+      const row = page.locator('[data-plugin-engine-model="acp-plugin:_root__cindy-antigravity-acp:agy#gemini-4-neon"]').first();
+      await row.hover();
+      await row.locator('[data-row-quick-config]').click();
+      await raise();
+      await row.locator('[data-plugin-engine-effort="xhigh"]').waitFor();
+      if (await page.locator('[data-model-quick-config] [role="slider"]').count() !== 0) throw new Error('the panel footer has no slider');
+      await ui.capture('level-raised');
+      return;
+    }
+    if (ui.case === 'antigravity-quota') {
+      const agyQuota = page.locator('[data-plugin-engine-quota="acp-plugin:_root__cindy-antigravity-acp:agy"]');
+      await agyQuota.waitFor();
+      const groupParts = agyQuota.locator('[data-plugin-engine-quota-group]');
+      if ((await groupParts.count()) !== 2) {
+        throw new Error(`expected 2 Antigravity quota groups in header, found ${await groupParts.count()}`);
+      }
+      const agyTab = page.getByRole('button', { name: 'Antigravity', exact: true });
+      const railBars = agyTab.locator('[data-weekly-remaining]');
+      if ((await railBars.count()) !== 1) {
+        throw new Error(`expected 1 single rail quota bar for Antigravity, found ${await railBars.count()}`);
+      }
+      await page.locator('[data-plugin-model-quota="label:gemini models"]').first().waitFor();
+      await page.locator('[data-plugin-model-quota="label:claude and gpt models"]').first().waitFor();
+      await ui.capture('antigravity-all');
+      await agyTab.click();
+      if ((await agyTab.getAttribute('aria-pressed')) !== 'true') {
+        throw new Error('Antigravity rail tab did not activate');
+      }
+      await ui.capture('antigravity-tab');
+      await agyQuota.click();
+      await page.getByRole('tooltip').filter({ hasText: 'Gemini Models' }).waitFor();
+      await ui.capture('antigravity-details');
+      return;
+    }
     if (ui.case === 'agent-modes') {
       // 2026-11-19:Agent 公布了自己的模式时，权限菜单列出这些模式并在末尾保留「全部允许」。
       await page.getByRole('button').first().click();

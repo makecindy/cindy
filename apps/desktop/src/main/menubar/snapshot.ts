@@ -10,6 +10,8 @@
  * must not promise that the new task will use that particular account.
  */
 
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import { ANTIGRAVITY_LOGO } from './logos.js';
 import {
   QUOTA_CRIT_REMAINING_PERCENT,
   QUOTA_WARN_REMAINING_PERCENT,
@@ -45,6 +47,8 @@ export interface MenubarWindowInput {
   kind: 'session' | 'week' | 'scoped' | 'period' | 'custom';
   /** Model name for scoped windows ("Fable"), or plugin-provided label for custom windows. */
   label?: string | null;
+  /** Plugin model IDs: omitted for a shared window, empty when it applies to no model. */
+  models?: readonly string[];
   /** 0...100 used. */
   usedPercent: number;
   resetsAtMs: number | null;
@@ -160,6 +164,7 @@ export interface MenubarTaskInput {
   sessionId: string;
   title: string;
   harness: MenubarHarness;
+  logoSvg?: string;
   model: string;
   tokensToday: number;
   valueToday: number;
@@ -181,6 +186,7 @@ export interface MenubarUsageDeviceInput {
 }
 
 export interface MenubarUsageScopeInput {
+  monthAmounts?: { recorded: number; estimated: number };
   currency?: 'USD' | 'CNY';
   daily: MenubarUsageScopeData['daily'];
   models: MenubarUsageScopeData['models'];
@@ -536,10 +542,18 @@ class Builder {
     return this.input.settings.privacy ? { label: source.brand } : source.shared;
   }
 
-  /** Short name under a tube and in sentences: the other computer, else the account handle, else the brand. */
+  /**
+   * Short name under a tube and in sentences: the account handle, else the brand. A source read
+   * from another computer keeps the name that computer shows and appends the computer, so its
+   * tubes stay distinguishable without losing their identity.
+   */
   private baseName(source: MenubarSourceInput): string {
-    if (source.kind === 'subscription') return this.sharedIdentity(source)?.label ??
-      (source.pooled ? this.handle(source) ?? source.device?.name : source.device?.name ?? this.handle(source)) ?? source.brand;
+    if (source.kind === 'subscription') {
+      const shared = this.sharedIdentity(source)?.label;
+      if (shared) return shared;
+      const name = this.handle(source) ?? source.brand;
+      return source.device ? `${name} · ${source.device.name}` : name;
+    }
     if (source.kind === 'balance') return this.t('balance.short');
     return source.name;
   }
@@ -972,7 +986,7 @@ class Builder {
   private subscriptionDetail(source: MenubarSubscriptionInput): MenubarDetail {
     const state = this.state(source);
     const ownerName = this.sharedIdentity(source)?.ownerName;
-    const title = ownerName ? `${ownerName} · ${source.brand}` : source.brand;
+    const title = ownerName ? `${ownerName} · ${source.brand}` : source.device && !source.shared ? this.who(source) : source.brand;
     // The detail page is about what actually limits the account, not the tube's weekly view.
     const limit = state.tightest;
     const handle = this.handle(source);
@@ -1192,7 +1206,7 @@ class Builder {
           sessionId: task.sessionId,
           title: this.input.settings.privacy ? this.t('tasks.private', { harness: this.harnessName(task.harness) }) : task.title,
           harness: task.harness,
-          logoSvg: this.input.harnessLogos[task.harness],
+          logoSvg: task.logoSvg ?? (isAntigravityProviderId(task.providerId) ? ANTIGRAVITY_LOGO : this.input.harnessLogos[task.harness]),
           value: task.valueToday,
           tokens: task.tokensToday,
           running: task.running,
@@ -1215,7 +1229,15 @@ class Builder {
     const scopes = {} as Record<MenubarUsageScope, MenubarUsageScopeData>;
     for (const scope of ['local', 'all'] as const) {
       const data = this.input.usage.scopes[scope];
-      scopes[scope] = { daily: data.daily, models: data.models, note: this.usageNote(scope, data.devices) };
+      const amount = (value: number | undefined) => value === undefined ? '—'
+        : this.exactMoney(value, data.currency ?? (this.input.moneySymbol === '¥' ? 'CNY' : 'USD'));
+      scopes[scope] = {
+        daily: data.daily, models: data.models, note: this.usageNote(scope, data.devices),
+        monthSummary: [
+          this.t('usage.recordedSpend', { amount: amount(data.monthAmounts?.recorded) }),
+          this.t('usage.subscriptionEstimate', { amount: amount(data.monthAmounts?.estimated) }),
+        ],
+      };
     }
     return { days: this.input.usage.days, scopes };
   }

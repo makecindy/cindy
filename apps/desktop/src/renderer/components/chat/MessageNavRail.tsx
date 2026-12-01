@@ -826,6 +826,7 @@ export function MessageNavRail({
                   // --focus-ring token(AgentTaskCard 同款),键盘 Tab 可见
                   // (PR #830 review:纯 outline-none 会让键盘用户丢焦点)。
                   className={cn(
+                    // 导航刻度行没有框：圆角只塑形键盘焦点环（DESIGN.md §5 无框文字按钮登记）
                     'group flex w-full items-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
                     tickEvents,
                   )}
@@ -881,7 +882,7 @@ export function MessageNavRail({
                 >
                   <div className="flex max-w-[344px] flex-col gap-1">
                     <PreviewHeading entry={entry} sessionId={sessionId} />
-                    {/* DESIGN.md §4 Desktop message nav rail preview：只有本人提问可用气泡圆角底框。 */}
+                    {/* chat-surfaces.md「Desktop message nav rail preview」：只有本人提问可用气泡圆角底框。 */}
                     <span className={cn('truncate text-13', entry.isOwn
                       ? 'max-w-full self-start rounded-xl border border-[var(--msg-user-border)] bg-[var(--msg-user-bg)] px-2.5 py-1 font-medium text-[var(--msg-user-text)]'
                       : 'text-[var(--text-secondary)]')}>

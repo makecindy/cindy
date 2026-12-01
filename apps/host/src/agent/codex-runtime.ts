@@ -400,6 +400,8 @@ export function createHostCodexRuntime(options: {
     },
     getCodexSubagentIdentity: ({ childThreadId }) => proxy.getObservedCodexSubagentIdentity(childThreadId),
     getRejectedCodexDownshiftModel: proxy.getRejectedCodexDownshiftModel,
+    getObservedCodexUpstreamCapacity: proxy.getObservedCodexUpstreamCapacity,
+    subscribeCodexUpstreamCapacity: proxy.subscribeCodexUpstreamCapacity,
     armCodexHttpRecovery: proxy.armCodexHttpRecovery,
     registerCodexChildThreadForParent: ({ parentThreadId, childThreadId }) => { check(); proxy.registerChildThread(parentThreadId, childThreadId); },
   } satisfies Partial<AgentDeps>;
@@ -407,6 +409,7 @@ export function createHostCodexRuntime(options: {
     /** This runtime's native Codex history, read only (context recovery's history classification). */
     codexHistory: {
       readCodexThreadStorageReadOnly: threadStorage.readCodexThreadStorageReadOnly,
+      locateCodexChild: threadStorage.locateCodexChild,
       classifyCodexHistoryOversized: threadStorage.classifyCodexHistoryOversized,
     },
     /** Whether this runtime still belongs to the current owner (the agent graph's Codex token reader). */

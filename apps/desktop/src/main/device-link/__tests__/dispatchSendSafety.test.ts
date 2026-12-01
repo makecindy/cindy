@@ -18,14 +18,17 @@ import {
   DL_SUBSCRIBE_CHANNEL,
   MAX_FRAME_BYTES,
   PROTOCOL_VERSION,
+  REMOTE_RESOURCE_INVOKE_CHANNEL,
   type InvokeResultPayload,
   SessionMessageReuse,
   CONTROLLER_CAPABILITY_HISTORY_RELINK_FOLDED_V1,
+  CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1,
   CONTROLLER_CAPABILITY_TOOL_RESULT_EVENT_TEXT_OPTIONAL_V1,
   CONTROLLER_CAPABILITY_TOOL_RESULT_LIVE_LIMIT_V1,
   CONTROLLER_CAPABILITY_TOOL_USE_EVENT_INPUT_OPTIONAL_V1,
 } from '@cindy/device-link';
 import { versionMessageBody } from '../sessionMessageReuse';
+import { createIpcError } from '../../../shared/ipc-errors';
 import { encodeHistoryViewDelta } from '../historyViewDelta';
 
 vi.mock('electron', () => ({
@@ -54,6 +57,7 @@ vi.mock('../settings-store.desktop', () => ({
 import { __testing, dropAllControllers, runInvoke, wireInboundDispatch, setHistoryToolNameReader, setRemoteTurnChangeAction } from '../dispatch.desktop';
 import { __testing as registry } from '../invoke-registry';
 import { setRemoteBotSessionLookup } from '../remoteBotSessionBoundary';
+import { botDeleteResponse } from '../../localDb/ipc/botRemoteSettingsResource';
 import { currentDbRpcAdmissionClass } from '../../localDb/client/rpcAdmission';
 import { getDeviceLinkInvokeContext } from '../invoke-context';
 import { HistoryViewController, type HistoryViewPage, type HistoryMessageSource } from '@cindy/maker-shared/message-window';
@@ -1117,6 +1121,29 @@ describe('[13] forwardPush — 转发失败 best-effort,不冒泡', () => {
 });
 
 
+// Unit: Desktop's actual local handler error crosses remote dispatch; the
+// v1/legacy clients can distinguish an authoritative miss from generic IPC.
+it('preserves structured NOT_FOUND only for the exact client ID read', async () => {
+  const channel = 'local-db:messages:around-client-id';
+  const error = createIpcError('NOT_FOUND', 'Message 不存在');
+  const missing = vi.fn(async () => { throw error; });
+  registry.register(channel, missing);
+  registry.register('local-db:messages:around', missing);
+  setRemoteBotSessionLookup(async () => 'ordinary');
+  subscriptions.subscribe('ctrl-new', ['session:s1'], 'ctrl-new', [CONTROLLER_CAPABILITY_EXACT_MESSAGE_NOT_FOUND_V1]);
+  try {
+    expect(await runInvoke('ctrl-new', { channel, args: ['s1', 'm1'] }))
+      .toEqual({ ok: false, error: { code: 'NOT_FOUND', message: error.message } });
+    expect(await runInvoke('ctrl-old', { channel, args: ['s1', 'm1'] }))
+      .toEqual({ ok: false, error: { code: 'IPC_ERROR', message: error.message } });
+    expect(await runInvoke('ctrl-1', { channel: 'local-db:messages:around', args: ['s1', 'm1'] }))
+      .toEqual({ ok: false, error: { code: 'IPC_ERROR', message: error.message } });
+    expect(missing).toHaveBeenCalledTimes(3);
+  } finally {
+    setRemoteBotSessionLookup(null);
+  }
+});
+
 describe('remote companion Session visibility at the device-link boundary', () => {
   it.each([
     ['local-db:sessions:get', ['s1']],
@@ -1249,6 +1276,38 @@ describe('remote companion Session visibility at the device-link boundary', () =
     await vi.waitFor(() => expect(client.sendInvokeResult).toHaveBeenCalledTimes(2));
     expect(client.sendInvokeResult.mock.calls[1][2]).toMatchObject({ ok: false, error: { message: expect.stringContaining('[NOT_FOUND]') } });
     expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  // #14197 P3 (unit): the Host path covers the first reply. A duplicate
+  // frame during cleanup must get the same receipt only on its original link.
+  it('replays a confirmed buddy deletion to its controller while the buddy is hidden', async () => {
+    let hidden = false;
+    setRemoteBotSessionLookup(async () => hidden ? 'hidden' : 'visible');
+    const handler = vi.fn(() => {
+      hidden = true;
+      return botDeleteResponse('buddy', true);
+    });
+    registry.register(REMOTE_RESOURCE_INVOKE_CHANNEL, handler);
+    const client = mkClient();
+    wireInboundDispatch(client as never);
+    const frame = client.onFrame.mock.calls[0][0];
+    const request = {
+      v: PROTOCOL_VERSION, kind: 'invoke', id: 'delete-buddy', src: 'ctrl-1',
+      payload: { channel: REMOTE_RESOURCE_INVOKE_CHANNEL, args: [{
+        collectionId: 'teammates', resourceRef: { collectionId: 'teammates', kind: 'bot', id: 'buddy' },
+      }] },
+    };
+    frame(request);
+    await vi.waitFor(() => expect(client.sendInvokeResult).toHaveBeenCalledTimes(1));
+    const first = client.sendInvokeResult.mock.calls[0][2];
+    expect(first).toMatchObject({ ok: true, result: { effects: expect.arrayContaining([{ kind: 'refresh-collection', collectionId: 'teammates' }]) } });
+    frame(request);
+    await vi.waitFor(() => expect(client.sendInvokeResult).toHaveBeenCalledTimes(2));
+    expect(client.sendInvokeResult.mock.calls[1][2]).toEqual(first);
+    frame({ ...request, src: 'ctrl-2' });
+    await vi.waitFor(() => expect(client.sendInvokeResult).toHaveBeenCalledTimes(3));
+    expect(client.sendInvokeResult.mock.calls[2][2]).toMatchObject({ ok: false, error: { message: expect.stringContaining('[NOT_FOUND]') } });
+    expect(handler).toHaveBeenCalledOnce();
   });
 
   it('revalidates a queued reply after the companion becomes hidden', async () => {

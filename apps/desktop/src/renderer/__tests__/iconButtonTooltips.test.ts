@@ -10,6 +10,9 @@ const GUARDED_TOOLTIP_ROOTS = [
   'components/sidebar',
   'components/title-bar',
   'features/cc-agent/sidebar',
+  // Organization plugin publishing (#12495, MagicLizi review): new surfaces start guarded.
+  'features/plugin/audience',
+  'features/plugin/team',
   'features/right-sidebar',
 ] as const;
 const WINDOWS_SYSTEM_CONTROL_PATH = 'components/title-bar/WindowControls.tsx';

@@ -16,6 +16,7 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
+import { isAntigravityPluginId } from '@cindy/maker-shared/branding';
 
 import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
 import { useUninstallPlugin } from '@/features/plugin/lib/useUninstallPlugin';
@@ -250,6 +251,7 @@ function RemoteAccessRow({
                 type="button"
                 data-settings-search-action="Open the remote control settings"
                 onClick={() => navigate('/settings?tab=remote-control')}
+                // 无框文字按钮：圆角只塑形键盘焦点环（DESIGN.md §5 登记）
                 className="rounded-sm text-[var(--text-secondary)] underline underline-offset-2 transition-colors hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
               >
                 {t('providerShare.entry.openRemoteControl')}
@@ -454,6 +456,8 @@ function EngineModels({ engine }: { engine: PluginEngineView }) {
         <PluginModelAdvancedDialog
           key={currentModel.id}
           model={currentModel}
+          reported={engine.reportedModelDetails?.find(details => details.modelId === currentModel.id)}
+          antigravity={isAntigravityPluginId(engine.ghostId)}
           providerName={engine.name}
           customized={Object.hasOwn(engine.modelEfforts ?? {}, currentModel.id)}
           enabled={Boolean(enabledModel)}
@@ -620,7 +624,9 @@ export function PluginEngineProviderDetail({
         {!engine.suspended && (
           <div className="border-t px-5 py-3" style={DIVIDER_STYLE}>
             <p className="text-13 leading-[1.5]" style={{ color: 'var(--settings-section-desc)' }}>
-              {t('settings.providers.plugin.note')}
+              {/* 声明了登录方式的引擎在下方账号区登录（插件设置页也指回这里），不能再说「在插件里登录」。
+                  `methods: []` 只报告原有登录、Cindy 里登不了，仍按插件管理登录说。 */}
+              {t(engine.accounts?.methods.length ? 'settings.providers.plugin.noteAccounts' : 'settings.providers.plugin.note')}
             </p>
           </div>
         )}

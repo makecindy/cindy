@@ -29,7 +29,9 @@ import type { MobileTurnChanges } from '@/session/mobileTurnChanges';
 
 const MAX_VALID_DATE_MS = 8.64e15;
 export type MobileTodoItem = MessageRenderTodoItem;
-export type MobileMessageItem = MessageRenderMessageItem<NormalizedRemoteMessage>;
+export type MobileMessageItem = MessageRenderMessageItem<NormalizedRemoteMessage> & {
+  historyConfirmation?: import('./durableOutbox').OutboxHistoryConfirmation;
+};
 export type MobileThinkingItem = MessageRenderThinkingItem<NormalizedRemoteMessage>;
 export type MobileToolGroupItem = MessageRenderToolGroupItem<NormalizedRemoteMessage>;
 export type MobileToolMediaItem = MessageRenderToolMediaItem<NormalizedRemoteMessage>;
@@ -45,6 +47,7 @@ export type MobileWorkGroupItem = MessageRenderWorkGroupItem<NormalizedRemoteMes
  */
 export interface MobileSubagentGroupItem {
   type: 'subagent_group';
+  runAlias?: string;
   sourceClientId?: string;
   deferred?: DeferredHistoryWork;
   key: string;
@@ -72,7 +75,8 @@ export interface MobileForkOrigin {
 }
 
 export type MobileMessageRenderItem =
-  | MessageRenderItem<NormalizedRemoteMessage>
+  | Exclude<MessageRenderItem<NormalizedRemoteMessage>, MessageRenderMessageItem<NormalizedRemoteMessage>>
+  | MobileMessageItem
   | MobileSubagentGroupItem
   | MobileForkOriginItem
   | { type: 'turn_changes'; key: string; summary: MobileTurnChanges }

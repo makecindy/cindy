@@ -59,7 +59,8 @@ export function taskListSessionTarget(
   findDevice: (sessionId: string) => string | null | undefined,
 ): SessionDrawerRouteTarget | null {
   const session = item.session as RemoteSession;
-  const deviceId = session.canonicalDeviceId ?? session.deviceLinkDeviceId ?? findDevice(session.id);
+  const deviceId = (session.source === 'plugin-page' ? session.deviceLinkDeviceId : session.canonicalDeviceId)
+    ?? session.deviceLinkDeviceId ?? findDevice(session.id);
   if (!deviceId) return null;
   const focusClientId = 'searchFocusClientId' in item
     ? (item as { searchFocusClientId?: string }).searchFocusClientId : undefined;
@@ -75,7 +76,7 @@ export function taskListSessionTarget(
  * List selection uses replaceParams instead, clearing this entry mode. */
 export function pushSessionDrillDown(
   router: Pick<ReturnType<typeof useRouter>, 'push'>,
-  params: SessionDrawerRouteTarget & { focusRequestKey?: string },
+  params: SessionDrawerRouteTarget & { focusRequestKey?: string; focusComposerRequestKey?: string },
 ): void {
   router.push({
     pathname: '/sessions/[sessionId]',

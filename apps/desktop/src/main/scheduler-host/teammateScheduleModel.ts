@@ -3,7 +3,7 @@ import type { BotModelRoute } from '../../shared/botModelChain.js';
 import { routeModelFields } from '../maker-ipc/botV2Carryover.js';
 
 /** Only explicitly opted-in Bot project schedules inherit; saved model choices take precedence. */
-export async function resolveTeammateScheduleModel(schedule: Schedule, deps: {
+export async function resolveTeammateScheduleModel(schedule: Pick<Schedule, 'source' | 'projectConfigId' | 'workingDir' | 'model'>, deps: {
   isOwnProject: (workingDir: string) => Promise<boolean>;
   follows: (workingDir: string, id: string) => Promise<boolean>;
   primaryModel: (workingDir: string) => Promise<BotModelRoute>;

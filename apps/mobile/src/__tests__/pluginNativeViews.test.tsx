@@ -268,6 +268,7 @@ vi.mock("@/session/ComposerNativeSection", () => ({
 vi.mock("@/auth/authOwnerGeneration", () => ({
   getMobileAuthOwner: () => "owner",
   isMobileAuthOwnerCurrent: () => bridge.ownerCurrent,
+  subscribeMobileAuthOwner: () => () => {},
 }));
 vi.mock('@/device-link/useDeviceProviders', () => ({ useDeviceProviders: () => ({ providers: [], ready: true }) }));
 vi.mock('@/device-link/useMobileMakerTransport', () => ({ useMobileMakerTransport: () => bridge.maker }));
@@ -351,6 +352,8 @@ const directory = () => ({
   items: [row],
   loading: false,
   error: false,
+  errorMessage: "plugins.listLoadFailed",
+  retryable: true,
   isOnline: () => true,
   onRefresh: vi.fn(),
   onOpen: vi.fn(),
@@ -594,9 +597,10 @@ it("retains rows and a subdued warning for partial list failures", () => {
   const { container } = mount(PluginDirectoryView, {
     ...directory(),
     error: true,
+    errorMessage: "plugins.partialListUnavailable",
   });
   expect(container.textContent).toContain("Demo");
-  expect(container.textContent).toContain("plugins.listUnavailable");
+  expect(container.textContent).toContain("plugins.partialListUnavailable");
   expect(container.textContent).not.toContain("plugins.noPlugins");
   expect(
     container.querySelector('[data-testid="plugins.retryList"]'),

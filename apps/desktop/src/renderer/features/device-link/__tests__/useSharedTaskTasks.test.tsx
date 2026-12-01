@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { clearSharedTaskHostRemoteDisabled } from '../sharedTaskVisibility';
 import { notifySharedTaskMembershipChanged, useSharedTaskTasks } from '../useSharedTaskTasks';
 import { acknowledgeSharedTaskCompletion, applyRemoteSessionActivity, clearRemoteSessionActivity, getRemoteSessionActivity } from '../remoteSessionActivityStore';
 
@@ -187,4 +188,110 @@ it('rereads the guest directory on join, reconnect and return instead of a fixed
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
   await act(async () => { document.dispatchEvent(new Event('visibilitychange')); });
   expect(lists()).toBe(4);
+});
+
+// Regression for B5: a joined shared-task peer returning DEVICE_LINK_REMOTE_DISABLED
+// cools down across 30s polls without affecting healthy peers, and recovers
+// immediately on explicit membership refresh or host presence re-enable.
+it('cools down REMOTE_DISABLED joined peers across 30s polls and recovers on presence re-enable', async () => {
+  let presenceListener: ((snap: { deviceId: string; online: boolean; remoteControlEnabled: boolean }) => void) | undefined;
+  Object.assign(window.electronAPI.deviceLink, {
+    onPresenceChanged: (listener: typeof presenceListener) => {
+      presenceListener = listener;
+      return () => { presenceListener = undefined; };
+    },
+  });
+  const healthy = { ...task, sharedTaskId: 'healthy-share', sessionId: 'healthy-task', hostDeviceId: 'healthy-host', title: 'Healthy shared task' };
+  const healthyPeer = sharedTaskHostPeer(healthy.sharedTaskId, healthy.hostDeviceId);
+  state.account.mockImplementation(async command => command.action === 'list' ? [task, healthy] : {});
+  let disabled = true;
+  state.invoke.mockImplementation(async (targetPeer: string, _channel: string, [sessionId]: [string]) => {
+    if (targetPeer === peer && disabled) {
+      throw new Error('[DEVICE_LINK_REMOTE_DISABLED] remote control is disabled by the target');
+    }
+    return { id: sessionId, source: 'desktop' };
+  });
+
+  await render();
+  const disabledCalls = () => state.invoke.mock.calls.filter(([targetPeer]) => targetPeer === peer).length;
+  const healthyCalls = () => state.invoke.mock.calls.filter(([targetPeer]) => targetPeer === healthyPeer).length;
+  expect(disabledCalls()).toBe(1);
+  expect(healthyCalls()).toBe(1);
+  expect(state.disconnected).toHaveBeenCalledWith(peer);
+  expect(state.setSessions).toHaveBeenCalledWith(healthyPeer, healthy.title, [{ id: healthy.sessionId, source: 'desktop' }]);
+
+  // 30s timed polls skip the cooled-down peer while continuing to poll the healthy peer.
+  await act(async () => vi.advanceTimersByTimeAsync(90_000));
+  expect(disabledCalls()).toBe(1);
+  expect(healthyCalls()).toBeGreaterThan(1);
+
+  // Presence reporting remoteControlEnabled=true on the host device clears cooldown and recovers immediately.
+  disabled = false;
+  await act(async () => {
+    presenceListener?.({ deviceId: task.hostDeviceId, online: true, remoteControlEnabled: true });
+    await Promise.resolve();
+  });
+  expect(disabledCalls()).toBe(2);
+  expect(state.setSessions).toHaveBeenCalledWith(peer, task.title, [{ id: task.sessionId, source: 'desktop' }]);
+});
+
+// Regression for Greptile PR #14077 review issues #1 & #2 + A4 5.1 sessionSource fast-path:
+// 1. Recovering host A must NOT bypass cooldown for an unrelated still-disabled host B.
+// 2. Peer recovery broadcasts to all mounted subscribers (even if another consumer cleared first).
+// 3. Server-provided sessionSource='cindy-make' leaves without opening a link or invoking RPC.
+it('isolates per-host recovery without bypassing other disabled hosts and uses sessionSource fast-path', async () => {
+  let presenceListener: ((snap: { deviceId: string; online: boolean; remoteControlEnabled: boolean }) => void) | undefined;
+  Object.assign(window.electronAPI.deviceLink, {
+    onPresenceChanged: (listener: typeof presenceListener) => {
+      presenceListener = listener;
+      return () => { presenceListener = undefined; };
+    },
+  });
+  const taskB = { ...task, sharedTaskId: 'share-b', sessionId: 'task-b', hostDeviceId: 'desktop-b', title: 'Host B share' };
+  const hiddenByServer = { ...task, sharedTaskId: 'share-hidden', sessionId: 'task-hidden', hostDeviceId: 'desktop-c', title: 'Hidden', sessionSource: 'cindy-make' };
+  const peerB = sharedTaskHostPeer(taskB.sharedTaskId, taskB.hostDeviceId);
+  const peerHidden = sharedTaskHostPeer(hiddenByServer.sharedTaskId, hiddenByServer.hostDeviceId);
+  state.account.mockImplementation(async command => command.action === 'list' ? [task, taskB, hiddenByServer] : {});
+  let hostADisabled = true;
+  state.invoke.mockImplementation(async (targetPeer: string, _channel: string, [sessionId]: [string]) => {
+    if (targetPeer === peer && hostADisabled) {
+      throw new Error('[DEVICE_LINK_REMOTE_DISABLED] remote control is disabled');
+    }
+    if (targetPeer === peerB) {
+      throw new Error('[DEVICE_LINK_ACCESS_REVOKED] access revoked');
+    }
+    return { id: sessionId, source: 'desktop' };
+  });
+
+  await render();
+  const callsFor = (target: string) => state.invoke.mock.calls.filter(([p]) => p === target).length;
+  expect(callsFor(peer)).toBe(1);
+  expect(callsFor(peerB)).toBe(1);
+  // Server-tagged cindy-make share leaves immediately without openLink/invoke.
+  expect(state.account).toHaveBeenCalledWith({ action: 'leave', sharedTaskId: hiddenByServer.sharedTaskId });
+  expect(state.openLink).not.toHaveBeenCalledWith(peerHidden);
+  expect(callsFor(peerHidden)).toBe(0);
+
+  // Host A recovers via presence; Host B MUST stay cooled down (no collateral probe).
+  hostADisabled = false;
+  await act(async () => {
+    presenceListener?.({ deviceId: task.hostDeviceId, online: true, remoteControlEnabled: true });
+    await Promise.resolve();
+  });
+  expect(callsFor(peer)).toBe(2);
+  expect(callsFor(peerB)).toBe(1);
+  expect(state.setSessions).toHaveBeenCalledWith(peer, task.title, [{ id: task.sessionId, source: 'desktop' }]);
+
+  // Greptile #1: even if another consumer (e.g. SharedTasksSection) clears the shared cooldown
+  // entry first, useSharedTaskTasks still receives the peer-recovery broadcast and refreshes Host B.
+  state.invoke.mockImplementation(async (_targetPeer: string, _channel: string, [sessionId]: [string]) => ({
+    id: sessionId,
+    source: 'desktop',
+  }));
+  await act(async () => {
+    expect(clearSharedTaskHostRemoteDisabled(taskB.hostDeviceId)).toBe(true);
+    await Promise.resolve();
+  });
+  expect(callsFor(peerB)).toBe(2);
+  expect(state.setSessions).toHaveBeenCalledWith(peerB, taskB.title, [{ id: taskB.sessionId, source: 'desktop' }]);
 });

@@ -228,6 +228,12 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         relayIdOf: (key) => socket.deviceForKey(key),
         admittedPeers: () => socket.peerIds().filter(id => socket.authorized(id))
           .map(id => ({ id: socket.transportKeyHex(id)!, relayId: id })),
+        onLocalPortChanged: (port, reason) => {
+          const currentDial = socket.transport?.dial as { udp?: { address: string; port: number } } | undefined;
+          if (currentDial?.udp) currentDial.udp = { ...currentDial.udp, port };
+          socket.lan?.updatePort?.(port);
+          options.onUdpRebound?.(reason);
+        },
         onIncoming: (channel) => socket.adopt(channel, false),
       });
       socket.uplink?.onDatagram((id, data) => socket.receive(id, data));
@@ -380,6 +386,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
           },
         } : {}),
         ...(wire.onBody ? { onBody: (handler: Parameters<NonNullable<SessionWire['onBody']>>[0]) => wire.onBody!(handler) } : {}),
+        ...(wire.onDrain ? { onDrain: (handler: () => void) => wire.onDrain!(handler) } : {}),
       };
       // Session v2 only when both ends declared it: an older node closes the connection on a body stream.
       const bodies = !!wire.openBody && peer.channel.sessionBodies === true
@@ -388,6 +395,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         wire: checked, role: scope.role, laneFor: config.laneFor, bodies,
         onOpen: guard(handlers.onOpen), onClose: guard(handlers.onClose), onRequest: guard(handlers.onRequest),
         onPush: guard(handlers.onPush),
+        onDrain: guard(handlers.onDrain),
         // This socket keeps presence for its Device Link client: a peer's session presence becomes the same local event as its frame.
         onPresence: scope.role === 'both' ? guard((payload: unknown) => this.peerPresence(peer, payload)) : guard(handlers.onPresence),
         onBroken: (code) => {
@@ -464,19 +472,29 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   pathTo(deviceId: string): 'direct' | 'relay' | null { return this.peers.get(this.sessionDevice(deviceId) ?? deviceId)?.channel.path?.() ?? null; }
   /** A local dial can be in progress even when the cached directory marks the peer offline. */
   isDialing(deviceId: string): boolean { return this.dialing.has(deviceId) && this.authorized(deviceId); }
-  peerSnapshot(deviceId: string): { path: 'direct' | 'relay'; rttMs: number | null; directRttMs?: number | null; relayRttMs?: number | null; pathPreference?: PathPreference } | null {
+  peerSnapshot(deviceId: string): {
+    path: 'direct' | 'relay'; rttMs: number | null; directRttMs?: number | null; relayRttMs?: number | null; pathPreference?: PathPreference;
+    /** How the peer's datagrams reach the relay, as it said (pathRouter.ts `relayVia`), or `'webrtc'` for TURN; null until known. */
+    peerRelayVia?: 'udp' | 'websocket' | 'webrtc' | null;
+    directTransport?: 'udp' | 'webrtc';
+    usesSharedRelay?: boolean;
+  } | null {
     const resolvedId = this.sessionDevice(deviceId) ?? deviceId;
     const channel = this.peers.get(resolvedId)?.channel, path = channel?.path?.();
     if (!channel || !path) return null;
     const rtt = channel.stats?.()?.srttUs;
     const metrics = channel.pathMetrics?.();
+    const usesSharedRelay = channel.usesSharedRelay?.() ?? (path === 'relay');
     return {
       path,
       rttMs: typeof rtt === 'number' && rtt > 0 ? rtt / 1000 : null,
+      usesSharedRelay,
       ...(metrics ? {
         directRttMs: metrics.directRttMs,
         relayRttMs: metrics.relayRttMs,
         pathPreference: this.peerPathPreferences.get(resolvedId) ?? metrics.preference,
+        peerRelayVia: metrics.peerRelayVia ?? null,
+        ...(metrics.directTransport ? { directTransport: metrics.directTransport } : {}),
       } : {}),
     };
   }
@@ -655,8 +673,10 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     }
     for (const [id, peer] of this.peers) if (peer.info && next.has(id)) {
       const view = next.get(id)!;
-      peer.info = { ...peer.info, app: view.app ?? peer.info.app,
-        deviceName: view.name, selfName: view.selfName ?? peer.info.selfName };
+      const nextApp = view.app ?? peer.info.app;
+      const nextSelfName = view.selfName ?? peer.info.selfName;
+      if (peer.info.app === nextApp && peer.info.deviceName === view.name && peer.info.selfName === nextSelfName) continue;
+      peer.info = { ...peer.info, app: nextApp, deviceName: view.name, selfName: nextSelfName };
       if (this.ready) this.deliver({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: peer.info });
     }
     this.transport?.admissionChanged?.();
@@ -729,9 +749,19 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.transport?.networkChanged?.();
     if (!this.uplink) this.reconnectRelayNow(false);
   }
-  /** Session requests to a relayed peer timed out (see Transport.relayStalled). */
-  relayStalled(): void {
+  /** Updates the STUN server list (e.g. peer official region STUN discovered asynchronously). */
+  setStunServers(servers: readonly string[]): void {
     if (this.closed) return;
+    this.transport?.setStunServers?.(servers);
+  }
+  /** Session requests to a relayed peer timed out (see Transport.relayStalled). */
+  relayStalled(deviceId?: string): void {
+    if (this.closed) return;
+    if (deviceId) {
+      const resolvedId = this.sessionDevice(deviceId) ?? deviceId;
+      const peer = this.peers.get(resolvedId);
+      if (peer?.channel.usesSharedRelay?.() === false) return;
+    }
     this.transport?.relayStalled?.();
     if (this.transport?.relayRoute?.()?.via !== 'udp') this.uplink?.probeRelay?.();
   }
@@ -832,11 +862,11 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.updateDirectory(uplink.devices, true, uplink.delegations ?? []);
       this.options.onDelegationRequests?.(uplink.delegationRequests ?? []);
     });
-    uplink.once('close', (code: number, reason?: string) => {
+    uplink.once('close', (code: number, serverReason?: string, localReason?: string) => {
       if (this.uplink !== uplink || this.closed) return;
       this.uplink = null;
       if (Date.now() - connectedAt >= RELAY_STABLE_MS) this.retryMs = 500;
-      this.options.onRelayClosed?.(code, reason);
+      this.options.onRelayClosed?.(code, serverReason, localReason);
       if ([4410, 4401, 4403].includes(code)) { this.closeOnIdentityRefusal('AGENT_NET_CLOSED_' + code); return; }
       if (code === 4409) {
         this.options.onRelayReplaced?.();
@@ -846,6 +876,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
           this.replacedReconnectUntil = Date.now() + Math.round(floor * (0.7 + Math.random() * 0.3));
         }
       }
+      // Unexpected 1006 closure (not ended by this side) commonly accompanies a transparent proxy / VPN toggle or route
+      // drop: notify the transport once the relay reconnects so it can rebind a stale UDP socket and re-probe direct/UDP.
+      if (code === 1006 && !localReason) this.resendWhenRelayBack = true;
       this.acknowledgeHello();
       // Existing direct connections remain alive; loss of one relay does not tear down the app socket.
       this.scheduleReconnect();
@@ -997,6 +1030,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.peers.set(deviceId, peer); previous?.channel.close();
     const savedPreference = this.peerPathPreferences.get(deviceId);
     if (savedPreference) channel.setPathPreference?.(savedPreference);
+    channel.onAdopted?.();
     const frames = new Frames();
     channel.onData((bytes) => {
       // The replaced, authenticated channel still drains already-written RPCs.
@@ -1112,7 +1146,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (deviceId === this.deviceId) return;
     const view = this.roster.get(deviceId);
     this.deliver({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId, deviceName: view?.name ?? '', selfName: view?.selfName,
-      online, remoteControlEnabled: online && (view?.remoteControlEnabled ?? false), platform: view?.platform ?? '', app: view?.app,
+      online, remoteControlEnabled: online && (view?.remoteControlEnabled ?? false),
+      ...(online && typeof view?.remoteDesktopEnabled === 'boolean' ? { remoteDesktopEnabled: view.remoteDesktopEnabled } : {}),
+      platform: view?.platform ?? '', app: view?.app,
       appVersion: view?.appVersion ?? '', busy: online && !!view?.busy, lastSeenAt: view?.lastSeenAt ?? Date.now() } });
   }
   private fromPeer(peer: Peer, frame: Envelope): void {

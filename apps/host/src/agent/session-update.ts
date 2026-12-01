@@ -1,11 +1,14 @@
+import { types as utilTypes } from 'node:util';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { eq } from 'drizzle-orm';
 import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
-import { getDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { getCurrentDbClientSnapshot, getDbClient, type CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.ts';
 import { sessions as sessionTable } from '../../../desktop/src/main/localDb/schema.ts';
 import { sessionPatchToRow, sessionToCamel } from '../../../desktop/src/main/localDb/mapper.ts';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.ts';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { assertGenericSessionLifecycleAllowed } from '../../../desktop/src/main/localDb/archivedTaskRestore.js';
+import { assertTaskNotBusyForArchive } from '../../../desktop/src/main/localDb/archiveBusyGuard.ts';
 import { assertSessionContextWindowBudgetPatch } from '../../../desktop/src/main/localDb/sessionContextWindowBudgetPatch.js';
 import { isSessionSettingsOnlyPatch } from '../../../desktop/src/main/localDb/sessionSettingsOnlyPatch.ts';
 import { touchRecentWorkdir } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.ts';
@@ -21,6 +24,22 @@ import {
   type SessionWorktreeBindingLookup,
 } from '../../../desktop/src/main/localDb/ipc/sessionWorkingDirMove.ts';
 import { explicitPorts } from './explicit-ports.ts';
+import { createLogger } from '../../../desktop/src/main/logger.ts';
+import { getDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
+
+const log = createLogger('host-session-update');
+
+const DELETE_CLEANUP_ERROR_CODES = new Set([
+  'EACCES', 'EBUSY', 'EIO', 'ENOENT', 'ENOSPC', 'EPERM', 'EROFS',
+  'SQLITE_BUSY', 'SQLITE_IOERR', 'SQLITE_LOCKED', 'SQLITE_READONLY',
+]);
+
+function logDeleteCleanupFailure(sessionId: string, error: unknown): void {
+  // Cleanup errors may contain local paths or SQL. Read only a native Error's own code without invoking getters.
+  const candidate = utilTypes.isNativeError(error) ? Object.getOwnPropertyDescriptor(error, 'code')?.value : undefined;
+  const code = typeof candidate === 'string' && DELETE_CLEANUP_ERROR_CODES.has(candidate) ? candidate : 'UNKNOWN';
+  log.warn('committed task deletion cleanup failed', { sessionId, code });
+}
 
 /** The fields this entry writes; anything else is INVALID_PARAMS, naming the fields. */
 const UPDATABLE_FIELDS = new Set(['title', 'status', 'pinnedAt', 'notificationsMuted', 'model', 'providerId', 'contextWindowBudget',
@@ -58,12 +77,15 @@ const DEDICATED_ENTRIES: Record<string, string> = {
  * one published. The other fields are written here.
  */
 export function createHostSessionUpdate(deps: {
+  /** Refuse archiving while a turn, background work, or provisional creation is active. */
+  isBusyForArchive(sessionId: string): boolean;
   /** The session settings write with the budget hook (runtime-selection.ts persistSessionFields). */
   persistSessionFields(sessionId: string, patch: Record<string, unknown>): Promise<void>;
   publish(event: Record<string, unknown>): void;
   /** Making the task active again (task-restore.ts), the one Host route for it; it also serves sends. */
   restoreTaskToActive(sessionId: string, options?: { publish?: boolean }): Promise<void>;
-  onSoftDelete?(sessionId: string): Promise<void>;
+  onSoftDelete?(sessionId: string, owner: CurrentDbClientSnapshot): Promise<void>;
+  onManualTitleWrite?(sessionId: string): void;
   /** A model or provider change: the desktop's set-model, with the desktop IPC's arguments. */
   setModel(sessionId: string, model: unknown, providerId: unknown, revision: unknown, selection: unknown): Promise<unknown>;
   /** The working-directory move's ports (session-move.ts). */
@@ -77,12 +99,19 @@ export function createHostSessionUpdate(deps: {
   };
 }) {
   // Runs inside the move locks (below), as updateSessionInDb's `update`.
-  const applyUpdate = async (sessionId: string, patch: Record<string, unknown>, fields: string[], dbClient: DbClient, deletedIds: string[], options?: { deleteTarget?: 'side-chat' | 'task' }) => {
+  const applyUpdate = async (sessionId: string, patch: Record<string, unknown>, fields: string[], dbClient: DbClient, deletedIds: string[], assertWriteAllowed: () => void,
+    assertOwnerCurrent: () => void, options?: { deleteTarget?: 'side-chat' | 'task' }) => {
     const db = dbClient.drizzle;
+    if (patch.status === 'archived' || patch.status === 'deleted') {
+      // Reject a managed task before any write, with the same receipt as on Desktop.
+      await assertGenericSessionLifecycleAllowed(db, sessionId);
+      assertWriteAllowed();
+    }
     assertSessionWorkspaceKindPatch(patch);
     assertSessionContextWindowBudgetPatch(patch);
     normalizeSessionWorkingDirPatch(patch);
     await assertReviewSessionPatchAllowed({ db, sid: sessionId, p: patch });
+    if (patch.status === 'archived') assertTaskNotBusyForArchive(sessionId, deps.isBusyForArchive);
     const beforeMove = await prepareSessionWorkingDirMove(explicitPorts<Parameters<typeof prepareSessionWorkingDirMove>[0]>({
       db, sid: sessionId, p: patch,
       moveGuard: undefined, // see the entry below
@@ -99,7 +128,7 @@ export function createHostSessionUpdate(deps: {
     if (hasBudget) {
       // updateSessionInDb answers a missing task NOT_FOUND before it writes the budget; persistSessionFields
       // alone would write the preference (the known difference, release table section 2).
-      const [target] = await getDbClient().drizzle.select({ id: sessionTable.id }).from(sessionTable)
+      const [target] = await db.select({ id: sessionTable.id }).from(sessionTable)
         .where(eq(sessionTable.id, sessionId)).limit(1);
       if (!target) throwIpcError('NOT_FOUND', 'Session 不存在');
     }
@@ -108,7 +137,7 @@ export function createHostSessionUpdate(deps: {
     let runtimeSelection: unknown;
     const routeChange = typeof patch.model === 'string' || Object.hasOwn(patch, 'providerId');
     if (routeChange) {
-      const [before] = await getDbClient().drizzle.select({ model: sessionTable.model }).from(sessionTable)
+      const [before] = await db.select({ model: sessionTable.model }).from(sessionTable)
         .where(eq(sessionTable.id, sessionId)).limit(1);
       if (!before) throwIpcError('NOT_FOUND', 'Session 不存在');
       runtimeSelection = await deps.setModel(sessionId, typeof patch.model === 'string' ? patch.model : before.model,
@@ -125,7 +154,7 @@ export function createHostSessionUpdate(deps: {
     // A budget-only update writes no row (the budget is a preference, not a column), as updateSessionInDb.
     if (budgetOnly) {
       await deps.persistSessionFields(sessionId, { contextWindowBudget: budget });
-      const [row] = await getDbClient().drizzle.select().from(sessionTable).where(eq(sessionTable.id, sessionId)).limit(1);
+      const [row] = await db.select().from(sessionTable).where(eq(sessionTable.id, sessionId)).limit(1);
       if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
       return sessionToCamel({ ...row, messageCount: 0 });
     }
@@ -133,6 +162,7 @@ export function createHostSessionUpdate(deps: {
     // project), with a resume id the Claude transcript move persisted.
     const terminal = patch.status === 'archived' || patch.status === 'deleted';
     const setObj = sessionPatchToRow({
+      projectDir: patch.projectDir,
       workingDir: patch.workingDir,
       workspaceKind: patch.workspaceKind,
       snoozedUntil: patch.status !== undefined ? undefined : patch.snoozedUntil,
@@ -150,6 +180,8 @@ export function createHostSessionUpdate(deps: {
     if (typeof patch.notificationsMuted === 'boolean') update.notificationsMuted = patch.notificationsMuted;
     let deletedSideChats: Array<{ sessionId: string }> = [];
     if (terminal) {
+      assertWriteAllowed();
+      if (patch.status === 'archived') assertTaskNotBusyForArchive(sessionId, deps.isBusyForArchive);
       const txResult = await dbClient.tx('sessions.setTerminalStatus', {
         sessionId, status: patch.status,
         ...(options?.deleteTarget ? { deleteTarget: options.deleteTarget } : {}),
@@ -157,20 +189,29 @@ export function createHostSessionUpdate(deps: {
       deletedSideChats = txResult?.deletedSideChats ?? [];
       if (patch.status === 'deleted') deletedIds.push(sessionId, ...deletedSideChats.map(child => child.sessionId));
     }
+    assertOwnerCurrent();
     if (Object.keys(update).length > 0) {
-      await getDbClient().drizzle.update(sessionTable).set(update).where(eq(sessionTable.id, sessionId));
+      if (typeof update.title === 'string') deps.onManualTitleWrite?.(sessionId);
+      await db.update(sessionTable).set(update).where(eq(sessionTable.id, sessionId));
     }
     if (patch.status === 'active') await deps.restoreTaskToActive(sessionId, { publish: false });
-    const rows = await getDbClient().drizzle.select().from(sessionTable)
+    const rows = await db.select().from(sessionTable)
       .where(eq(sessionTable.id, sessionId)).limit(1);
     const row = rows[0];
     if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
-    cleanupSessionRuntimeForTerminalStatus(sessionId, patch.status);
+    assertOwnerCurrent();
     if (patch.status === 'deleted') {
+      // Route overrides are retired under the same task lock as the commit.
+      // Failures here leave a cleanup diagnostic, independent of the receipt.
+      for (const id of deletedIds) {
+        try { cleanupSessionRuntimeForTerminalStatus(id, 'deleted'); }
+        catch (error) { logDeleteCleanupFailure(id, error); }
+      }
       for (const child of deletedSideChats) {
-        cleanupSessionRuntimeForTerminalStatus(child.sessionId, 'deleted');
         deps.publish({ type: 'session_changed', action: 'update', sessionId: child.sessionId, patch: { status: 'deleted' }, status: 'deleted' });
       }
+    } else {
+      cleanupSessionRuntimeForTerminalStatus(sessionId, patch.status);
     }
     await recordRecentWorkdirForMove({
       projectTargetChanged: patch.workspaceKind !== undefined || patch.workingDir !== undefined,
@@ -182,8 +223,10 @@ export function createHostSessionUpdate(deps: {
     const result = sessionToCamel({ ...row, messageCount: 0 });
     const snooze = patch.snoozedUntil !== undefined || patch.status === 'active' || patch.status === 'archived' || patch.status === 'deleted'
       ? { snoozedUntil: result.snoozedUntil, snoozedAt: result.snoozedAt } : {};
+    const archive = patch.status === 'active' || patch.status === 'archived' || patch.status === 'deleted'
+      ? { archivedAt: result.archivedAt } : {};
     const clearedSummary = patch.pinnedAt === null ? { summary: null } : {};
-    deps.publish({ type: 'session_changed', action: 'update', sessionId, patch: { ...published, ...clearedSummary, ...snooze }, status: row.status });
+    deps.publish({ type: 'session_changed', action: 'update', sessionId, patch: { ...published, ...clearedSummary, ...snooze, ...archive }, status: row.status });
     if (hasBudget) {
       // A mixed update keeps its other fields when the budget cannot be saved (updateSessionInDb).
       try {
@@ -217,22 +260,32 @@ export function createHostSessionUpdate(deps: {
       }
     }
     const deletedIds: string[] = [];
+    const owner = getCurrentDbClientSnapshot();
+    const assertDeleteAccess = getDeviceLinkInvokeContext()?.assertSessionDeleteAccess;
+    const assertOwnerCurrent = () => {
+      if (getCurrentDbClientSnapshot() !== owner) throwIpcError('NOT_FOUND', 'Host account changed');
+    };
+    const assertCurrent = () => {
+      assertOwnerCurrent();
+      assertWriteAllowed?.();
+      assertDeleteAccess?.();
+    };
     try {
       return await withSendToSessionLock(sessionId, () => {
-        assertWriteAllowed?.();
+        assertCurrent();
         const dbClient = getDbClient();
         return withSessionWorkingDirMoveLocks(explicitPorts<Parameters<typeof withSessionWorkingDirMoveLocks>[0]>({
           sid: sessionId, p: patch, moveGuard: undefined, db: dbClient.drizzle,
-          update: () => applyUpdate(sessionId, patch, fields, dbClient, deletedIds, options),
+          update: () => applyUpdate(sessionId, patch, fields, dbClient, deletedIds, assertCurrent, assertOwnerCurrent, options),
         }));
       });
     } finally {
       // A queued send may itself be waiting for the route lock. Drain only after releasing it.
-      const cleanups = await Promise.allSettled(deletedIds.map(async id => {
-        await deps.onSoftDelete?.(id);
-      }));
-      for (const cleanup of cleanups) {
-        if (cleanup.status === 'rejected') throw cleanup.reason;
+      if (owner && getCurrentDbClientSnapshot() === owner) {
+        await Promise.all(deletedIds.map(async id => {
+          try { await runOutsideDeviceLinkInvokeContext(() => deps.onSoftDelete?.(id, owner)); }
+          catch (error) { logDeleteCleanupFailure(id, error); }
+        }));
       }
     }
   };

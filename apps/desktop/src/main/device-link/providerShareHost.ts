@@ -26,7 +26,12 @@ import { isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { providerShareApi, providerShareOwnerKey } from './providerShareApi.js';
-import { delegatedProviderShareGuestAccess, locallyProvenProviderShareDelegation } from './providerShareDelegatedAccess.js';
+import {
+  delegatedProviderShareGuestAccess,
+  delegatedProviderShareGuestDenial,
+  locallyProvenProviderShareDelegation,
+  type DelegatedProviderShareGuestDenial,
+} from './providerShareDelegatedAccess.js';
 import {
   PROVIDER_SHARE_REMOTE_LINK_WINDOW_MS,
   readProviderShareApprovalWindows,
@@ -583,8 +588,8 @@ export function getProviderShareWatchedRequests(): ProviderShareWatchedRequest[]
   return [...(runtime?.watched.values() ?? [])];
 }
 
-/** 受邀者对端被拒的原因(只进日志，不发给对方)。 */
-export type ProviderShareGuestDenial =
+/** 本机拥有分享时的受邀者被拒原因(只进日志，不发给对方)。 */
+export type OwnedProviderShareGuestDenial =
   | 'host-not-running'
   | 'host-scope-stale'
   | 'not-guest-peer'
@@ -597,9 +602,29 @@ export type ProviderShareGuestDenial =
   | 'remote-control-off'
   | 'provider-not-remote';
 
-type GuestAccessCheck = { access: ProviderShareGuestAccess } | { denied: ProviderShareGuestDenial };
+/** 受邀者对端被拒的原因(含委托执行机侧原因；只进日志，不发给对方)。 */
+export type ProviderShareGuestDenial = OwnedProviderShareGuestDenial | DelegatedProviderShareGuestDenial;
+
+type GuestAccessCheck = { access: ProviderShareGuestAccess } | { denied: OwnedProviderShareGuestDenial };
+
+// A poll phase is synchronous: no permission result survives its next await.
+let guestAccessSnapshot: Map<string, GuestAccessCheck> | undefined;
+export function withProviderShareGuestAccessSnapshot<T>(read: () => T): T {
+  const previous = guestAccessSnapshot;
+  guestAccessSnapshot = new Map();
+  try { return read(); }
+  finally { guestAccessSnapshot = previous; }
+}
 
 function checkGuestAccess(controller: string): GuestAccessCheck {
+  const cached = guestAccessSnapshot?.get(controller);
+  if (cached) return cached;
+  const result = readGuestAccess(controller);
+  guestAccessSnapshot?.set(controller, result);
+  return result;
+}
+
+function readGuestAccess(controller: string): GuestAccessCheck {
   const rt = runtime;
   if (!rt || rt.stopped || runtime !== rt) return { denied: 'host-not-running' };
   if (!current(rt)) return { denied: 'host-scope-stale' };
@@ -617,7 +642,7 @@ function checkGuestAccess(controller: string): GuestAccessCheck {
     || rt.events.memberReady?.({ shareId: share.shareId, memberId: member.memberId, joinedAt: member.joinedAt }) === false) {
     return { denied: 'member-cleanup-pending' };
   }
-  if (!readDeviceLinkSettings().remoteControlEnabled) return { denied: 'remote-control-off' };
+  if (!readDeviceLinkSettings(false, 60_000).remoteControlEnabled) return { denied: 'remote-control-off' };
   if (pluginEngineKeyFromProviderId(share.providerId)
     ? !isPluginEngineOfferedToGuests(share.providerId)
     : !isRemoteProviderInvocationAllowed(share.providerId)) {
@@ -641,10 +666,26 @@ export function ownedProviderShareGuestAccess(controller: string): ProviderShare
   return 'access' in result ? result.access : null;
 }
 
+/** An O-only denial check must never consult the executor's delegated state. */
+export function ownedProviderShareGuestDenial(controller: string): OwnedProviderShareGuestDenial | null {
+  const result = checkGuestAccess(controller);
+  return 'denied' in result ? result.denied : null;
+}
+
 /** 受邀者对端为什么被拒；放行时为 null。只用于诊断日志。 */
 export function providerShareGuestDenial(controller: string): ProviderShareGuestDenial | null {
   const result = checkGuestAccess(controller);
-  return 'denied' in result ? result.denied : null;
+  if ('access' in result) return null;
+  if (delegatedProviderShareGuestAccess(controller)) return null;
+  if (
+    result.denied === 'share-unknown'
+    || result.denied === 'share-on-other-device'
+    || result.denied === 'host-not-running'
+    || result.denied === 'snapshot-not-loaded'
+  ) {
+    return delegatedProviderShareGuestDenial(controller) ?? result.denied;
+  }
+  return result.denied;
 }
 
 /** 不认识的受邀者连进来：可能是刚同意的成员，按需立即拉一次(限频)。 */

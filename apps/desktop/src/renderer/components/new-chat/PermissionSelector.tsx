@@ -28,11 +28,12 @@ import {
   type AgentKind,
   type PermissionModeDescriptor,
 } from '@/hooks/useAgentCapabilities';
+import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
 import type { PermissionMode } from '@/lib/userPreferences.types';
 
 interface PermissionSelectorProps {
   /** Optional Host task action, mounted only while the menu is visible. */
-  footer?: ReactNode;
+  footer?: ReactNode | ((close: () => void) => ReactNode);
   permissionMode: PermissionMode;
   onPermissionModeChange: (mode: PermissionMode) => void;
   vendorKey?: 'cc' | 'codex' | 'pi';
@@ -97,10 +98,13 @@ function vendorKeyToAgentKind(v: 'cc' | 'codex' | 'pi'): AgentKind {
   return 'claude-code';
 }
 
-/** Codex 不支持 acceptEdits/plan, 落到 ask 兜底 */
+/** 跨引擎统一识别(ask <-> default)，目标不支持时安全回落。 */
 function normalizeMode(mode: PermissionMode, options: PermissionModeDescriptor[]): PermissionMode {
-  if (options.some((o) => o.id === mode)) return mode;
-  return options[0]?.id ?? mode;
+  if (options.length === 0) return mode;
+  return resolvePermissionModeForOptions(
+    mode,
+    options.map((o) => o.id),
+  ) as PermissionMode;
 }
 
 /**
@@ -137,6 +141,9 @@ export function PermissionSelector({
 }: PermissionSelectorProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const footerContent = open && !disabled
+    ? typeof footer === 'function' ? footer(() => setOpen(false)) : footer
+    : null;
   const [focusedOptionId, setFocusedOptionId] = useState<string | null>(null);
   const selectedOptionRef = useRef<HTMLButtonElement>(null);
   // The panel's glide highlight follows keyboard focus; MorphPopover owns the width.
@@ -428,7 +435,7 @@ export function PermissionSelector({
           )}
         >
           {optionsList}
-          {open && !disabled ? footer : null}
+          {footerContent}
         </PopoverContent>
       </Popover>
     );
@@ -448,7 +455,7 @@ export function PermissionSelector({
       trigger={triggerButton}
     >
       {optionsList}
-      {open && !disabled ? footer : null}
+      {footerContent}
     </MorphPopover>
   );
 }

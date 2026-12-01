@@ -1,4 +1,12 @@
 {
+  "sessionDisabled": "此事所屬法器已停。",
+  "sessionUninstalled": "此事所屬法器已卸。",
+  "sessionPluginDetails": "理法器",
+  "sessionSource": "事之所自",
+  "sessionSource_all": "諸事",
+  "sessionSource_ordinary": "常事",
+  "sessionSource_plugins": "法器之事",
+  "sessionOffline": "供此頁之機今離線。",
   "sharedTaskReadOnly": "此卡唯差事之主可操之。",
   "retry": "重載",
   "viewLimit": "所開之頁過多。移他頁出屏，或收之，此頁即自開。",

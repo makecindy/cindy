@@ -1,3 +1,6 @@
+import { MAPPED_REMOTE_TRANSIENT_ERROR_MARKERS } from '@cindy/maker-shared/agent-task';
+import { remoteProjectAliases } from './remoteProjectAliases';
+import { projectAliasesForSessionList } from '@cindy/maker-shared/project-alias-sync';
 /**
  * refreshRemoteDeviceSessions —— 立即(可 await)重拉某被控设备的会话列表(bootstrap / reconcile)。
  *
@@ -40,11 +43,16 @@ const log = createLogger('device-link-refresh');
  * (review: codex P1)。断连分片是**有意保留**的,快照必须带上它们。
  */
 export function collectSessionListSnapshot(): CachedDeviceSessionsSnapshot[] {
-  return remoteProjectsStore.getAllDeviceIds().map((deviceId) => ({
-    deviceId,
-    deviceName: remoteProjectsStore.getDeviceName(deviceId) ?? deviceId,
-    sessions: [...remoteProjectsStore.getDeviceSessions(deviceId)],
-  }));
+  const snapshots = remoteProjectAliases.getSnapshot();
+  return remoteProjectsStore.getAllDeviceIds().map((deviceId) => {
+    const sessions = [...remoteProjectsStore.getDeviceSessions(deviceId)];
+    return {
+      deviceId,
+      deviceName: remoteProjectsStore.getDeviceName(deviceId) ?? deviceId,
+      sessions,
+      projectAliases: projectAliasesForSessionList(snapshots.get(deviceId), sessions),
+    };
+  });
 }
 
 /** 与 listing tier 的拉取上限一致(useDeviceLinkRemoteProjects 的 LIST_LIMIT)。 */
@@ -69,7 +77,7 @@ const DEFAULT_MAX_ATTEMPTS = 6;
  */
 const MAX_TIMEOUT_ATTEMPTS = 2;
 
-/** 超时标记(renderer 看到的是 main IPC 层映射后的码,见 TRANSIENT_MARKERS 注释)。 */
+/** renderer 看到的是 main IPC 层将 INVOKE_TIMEOUT 映射后的超时码。 */
 const TIMEOUT_MARKER = 'DEVICE_LINK_TIMEOUT';
 
 /** 永久错误标记:命中即立即放弃(被控开关关 / channel 不在白名单)—— 重试也不会变。 */
@@ -82,17 +90,6 @@ const PERMANENT_MARKERS = ['REMOTE_DISABLED', 'CHANNEL_NOT_ALLOWED'] as const;
  * IPC 层映射后的 `[DEVICE_LINK_ACCESS_REVOKED]`(原始 DeviceLinkError('ACCESS_REVOKED') 经映射而来)。
  */
 const ACCESS_REVOKED_MARKER = 'DEVICE_LINK_ACCESS_REVOKED';
-/**
- * 瞬态错误标记:被控端刚上线 DB 未就绪 / 本机链路未连 / 目标暂离线 / invoke 超时 —— 值得退避重试。
- * ⚠️ 超时码用 DEVICE_LINK_TIMEOUT:invoke 超时的原始 DeviceLinkError('INVOKE_TIMEOUT') 在 main IPC
- * 层被映射成 `[DEVICE_LINK_TIMEOUT]` 才到 renderer,这里匹配的是 renderer 实际看到的已映射码。
- */
-const TRANSIENT_MARKERS = [
-  'DbClient not ready',
-  'NOT_CONNECTED',
-  'DEVICE_OFFLINE',
-  'DEVICE_LINK_TIMEOUT',
-] as const;
 
 /**
  * 该远程错误是否「瞬态、值得重试」。永久错误优先(命中即不重试);否则仅当命中已知瞬态标记
@@ -100,7 +97,7 @@ const TRANSIENT_MARKERS = [
  */
 export function isTransientRemoteError(message: string): boolean {
   if (PERMANENT_MARKERS.some((m) => message.includes(m))) return false;
-  return TRANSIENT_MARKERS.some((m) => message.includes(m));
+  return MAPPED_REMOTE_TRANSIENT_ERROR_MARKERS.some((m) => message.includes(m));
 }
 
 function parseRemoteSessionList(value: unknown, expectedStatus: RemoteSessionStatus): Session[] {

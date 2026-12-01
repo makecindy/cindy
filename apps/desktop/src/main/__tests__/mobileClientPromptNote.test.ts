@@ -183,9 +183,6 @@ describe('buildClientEnvironmentNote(设备说明)', () => {
     expect(note).toBe(
       '[客户端说明] 系统追加的环境说明，不是用户消息，不要回应或复述。'
       + '本轮用户在手机「iPhone」(device_id: p-1) 上远程操作本机「Mac」(device_id: mac-1)。'
-      + '产出 HTML 等可预览成品时**优先做成自包含单文件**:样式与脚本内联,'
-      + '图片用 data: URI 或公网地址,避免拆成需要同目录资源的多文件产物;'
-      + '用户明确要求多文件时照常产出。'
       + '给出文件路径时同时给出结论或内容摘要,不要只回一个路径。',
     );
   });
@@ -314,6 +311,18 @@ describe('shouldPrependMobileClientPromptNote(内置命令旁路)', () => {
     )).toBe(true);
     expect(shouldPrependMobileClientPromptNote('/compact', 'pi')).toBe(false);
     expect(shouldPrependMobileClientPromptNote('/compact', 'codex')).toBe(true);
+  });
+
+  it('ACP 插件引擎的句首斜杠指令保持在消息开头，多段文件路径不受影响', () => {
+    expect(shouldPrependMobileClientPromptNote('/plan', 'acp')).toBe(false);
+    expect(shouldPrependMobileClientPromptNote('/plan 重构登录流程', 'acp')).toBe(false);
+    expect(shouldPrependMobileClientPromptNote('/skill:learn', 'acp')).toBe(false);
+    expect(shouldPrependMobileClientPromptNote(
+      { type: 'user', content: [{ type: 'text', text: '/compact\n保留接口契约' }] },
+      'acp',
+    )).toBe(false);
+    expect(shouldPrependMobileClientPromptNote('/tmp/build.log 为什么失败', 'acp')).toBe(true);
+    expect(shouldPrependMobileClientPromptNote('排查一下 /learn 为什么自动触发', 'acp')).toBe(true);
   });
 
   // Review (#12732, Greptile P1)：插件引擎的 `/<skill>` 由 maker-core 在发给引擎前展开，只认消息开头的文字。

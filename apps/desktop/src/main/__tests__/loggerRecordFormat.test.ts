@@ -31,6 +31,9 @@ import {
 import { createLogger, initLogger, setLogLevel } from '../logger';
 import { diagnosticOperation, StallDiagnostics } from '@cindy/device-link';
 import { collectLogs } from '../log-upload/collect';
+import { createSessionStartTimer, logSessionStartTiming } from '../maker-ipc/sessionStartTiming';
+
+import { observeExplicitAbort, receiveExplicitStop } from '../maker-ipc/explicitStopDiagnostics';
 
 let logDir = '';
 
@@ -105,6 +108,79 @@ describe('main 日志的记录边界（写侧）', () => {
       expect(rows.map(row => row.operation)).toEqual(['caps', 'open', 'other-remote-agent', 'call:send']);
       expect(JSON.stringify(rows)).not.toContain('PRIVATE_');
     } finally { diagnostics.flush(); setLogLevel('trace'); }
+  });
+
+  // Field reports of slow phone task creation need the per-stage start timing in an uploaded
+  // log; it must survive packaged INFO -> real writer -> collector and keep unknown kinds out.
+  it('uploads task start timing with fixed stage names only', async () => {
+    setLogLevel('info');
+    try {
+      let clock = 1_000;
+      for (const agentKind of ['codex', 'PRIVATE_KIND']) {
+        const timer = createSessionStartTimer({ agentKind, start: 'new', now: () => clock });
+        clock += 40; timer.lap('prepare');
+        clock += 9_000; timer.lap('providerGroup');
+        timer.attempt();
+        clock += 1_200; timer.lap('agentStart');
+        logSessionStartTiming(timer.finish('started'));
+      }
+      await readMainLogContaining('"agentKind":"other"');
+      const collected = await collectLogs({
+        logDir, listDir: dir => fs.promises.readdir(dir),
+        openFile: async file => {
+          const data = await fs.promises.readFile(file).catch(() => null);
+          return data && { size: async () => data.length,
+            read: async (offset: number, length: number) => data.subarray(offset, offset + length), close: async () => {} };
+        },
+        now: Date.now, homeDir: '/unused-home', joinPath: path.join, yieldToEventLoop: async () => {},
+      }, { reason: 'manual', anchors: [] });
+      const rows = collected.records.filter(row => row.scope === 'session-start-timing')
+        .map(row => JSON.parse(row.msg.slice('session start timing '.length)));
+      expect(rows).toEqual([
+        { agentKind: 'codex', start: 'new', outcome: 'started', attempts: 1, totalMs: 10_240,
+          stagesMs: { prepare: 40, providerGroup: 9_000, agentStart: 1_200 }, restMs: 0 },
+        { agentKind: 'other', start: 'new', outcome: 'started', attempts: 1, totalMs: 10_240,
+          stagesMs: { prepare: 40, providerGroup: 9_000, agentStart: 1_200 }, restMs: 0 },
+      ]);
+      expect(JSON.stringify(collected.records)).not.toContain('PRIVATE_');
+    } finally { setLogLevel('trace'); }
+  });
+
+  // #13901 unit: an unacknowledged abort and an unfinished close must both
+  // survive ordinary INFO collection without copying user-supplied identifiers.
+  it('collects correlated explicit stop outcomes while abort and close are pending', async () => {
+    const record = receiveExplicitStop('PRIVATE_SESSION', true, { stopRequestId: 'PRIVATE_REQUEST' });
+    record('lookup-found');
+    let acknowledge!: () => void;
+    const session = {
+      abort: () => new Promise<void>(resolve => { acknowledge = resolve; }),
+      getTurnGeneration: () => 16, getStatus: () => 'aborting' as const, hasStartedClosing: () => true,
+      isTurnRunning: () => true, getTurnControlSnapshot: () => { throw new Error('closing'); },
+    };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pending = observeExplicitAbort(session, record);
+      vi.advanceTimersByTime(30_000);
+      acknowledge();
+      await pending;
+    } finally { vi.useRealTimers(); }
+    await readMainLogContaining('"stage":"abort-returned"');
+    const collected = await collectLogs({
+      logDir, listDir: dir => fs.promises.readdir(dir),
+      openFile: async file => {
+        const data = await fs.promises.readFile(file).catch(() => null);
+        return data && { size: async () => data.length,
+          read: async (offset: number, length: number) => data.subarray(offset, offset + length), close: async () => {} };
+      },
+      now: Date.now, homeDir: '/unused-home', joinPath: path.join, yieldToEventLoop: async () => {},
+    }, { reason: 'manual', anchors: [] });
+    const rows = collected.records.filter(row => row.scope === 'explicit-stop')
+      .map(row => JSON.parse(row.msg.slice('explicit stop '.length)));
+    expect(rows.map(row => row.stage)).toEqual(['received', 'lookup-found', 'abort-issued',
+      'abort-unconfirmed', 'close-unconfirmed', 'abort-returned']);
+    expect(new Set(rows.map(row => row.request)).size).toBe(1);
+    expect(rows.at(-1)).toMatchObject({ generation: 16, source: 'device-link' });
+    expect(JSON.stringify(rows)).not.toContain('PRIVATE_');
   });
 
   it('打开当天文件时写下格式哨兵，且哨兵本身是一条合法记录', async () => {

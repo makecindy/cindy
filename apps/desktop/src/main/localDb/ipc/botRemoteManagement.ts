@@ -1,4 +1,4 @@
-import { fillBotModelGroupRoutes, listBotModelGroupsForRemote, readEffectiveBotModelChain } from '../../maker-host/bot-model-chain-settings-store.js';
+import { fillBotModelGroupRoutes, listBotModelGroupsForRemote, readEffectiveBotModelChain, writeBotModelChainSettings } from '../../maker-host/bot-model-chain-settings-store.js';
 import type { RemoteResourceHostContext } from '../../device-link/remoteResourceRegistry.js';
 import { botRemoteResourceFromSource } from './botRemoteResourceProjection.js';
 import { resolveAvailableTaskModels } from '../../maker-ipc/appDefaultModelControl.js';
@@ -14,6 +14,7 @@ import {
 import { requestBotRuntimeEpochRefresh } from '../../maker-ipc/botRuntimeEpochRefreshSignal.js';
 import { buildTeammateGuide } from '../../maker-ipc/teammateGuide.js';
 import { createBotRemoteEditors } from './botRemoteEditors.js';
+import { readOfficialTelegramRemoteStatus } from '../../device-link/telegramRemoteControl.js';
 import { decodeBotAvatarImage } from './botAvatarSelection.js';
 import { runRegisteredBotLifecycleAction } from '../../maker-ipc/botLifecycleService.js';
 import { listBotSettingsCapabilities, validateBotCapabilityAdditions } from '../../maker-host/index.js';
@@ -175,6 +176,7 @@ async function settingsVoice() {
  */
 const settingsHost = createBotRemoteSettingsHost({
   owner: deps.owner,
+  readOfficialTelegram: readOfficialTelegramRemoteStatus,
   isOwnerCurrent: owner => !isAppSessionBoundaryPending() && owner === activeOwnerScopeKey(),
   // Same gate as the Skill / plugin management: a same-account controller the owner still allows.
   controllerAllowed: peer => {
@@ -194,6 +196,14 @@ const settingsHost = createBotRemoteSettingsHost({
     retryInvitation: botId => updateBotProfile({ id: botId, retryInvitation: true }),
     lifecycle: (request, guard) => runRegisteredBotLifecycleAction(request, guard),
     defaultModelChain: () => readEffectiveBotModelChain({}),
+    defaultModelGroups: listBotModelGroupsForRemote,
+    async setDefaultModelChain(chain, assertCurrent) {
+      // Same checks as a buddy's own model: a picked smart route gets its current source here, and the route must be usable here.
+      const filled = await fillBotModelGroupRoutes(chain);
+      await validateModelChain(filled);
+      assertCurrent();
+      return (await writeBotModelChainSettings(filled)).value.modelChain;
+    },
     memory: {
       list: (botId, query) => getBotMemoryService().list(botId, query),
       read: (botId, filename) => getBotMemoryService().read(botId, filename),
