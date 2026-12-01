@@ -395,9 +395,9 @@ async function checkWorkerInformation(page, ui) {
   const tabs = scroller.getByRole('button', { name: /^researcher(?:\s|$)/ });
   const narrow = ui.case.endsWith('narrow');
   const unread = await t('unread');
-  const researcher2 = narrow ? null : tabs.nth(1);
+  const researcher2 = tabs.nth(1);
 
-  if (researcher2) {
+  if (!narrow) {
     const pill = await researcher2.boundingBox();
     const dot = await researcher2.getByRole('img', { name: unread }).locator('[aria-hidden=true]').first().boundingBox();
     assert.ok(pill && dot && closeTo(dot.y + dot.height / 2 - pill.y - pill.height / 2, 0));
@@ -534,9 +534,39 @@ async function checkWorkerInformation(page, ui) {
     return unreadRow;
   }
 
+  async function checkListActionTips(row, capture) {
+    const menu = menuHeader.locator('../..');
+    const name = narrow ? 'cross-platform-accessibility-researcher-with-a-long-role-name' : 'researcher #researcher-2';
+    const editLabel = await ui.t('orca.rolePill.editWorkerAria', { name });
+    const archiveLabel = await ui.t('orca.rolePill.archiveWorkerAria', { name });
+    const edit = menu.getByRole('button', { name: editLabel, exact: true });
+    const archive = menu.getByRole('button', { name: archiveLabel, exact: true });
+    const actionRow = narrow ? menu.getByRole('button', { name: new RegExp(`^${name} `) }) : row;
+    await actionRow.scrollIntoViewIfNeeded();
+    await actionRow.hover();
+    if (narrow) {
+      // Hover the action while the clipped row still has keyboard focus.
+      await actionRow.focus();
+      await page.getByRole('tooltip').getByText(name, { exact: true }).waitFor();
+    }
+    await edit.hover();
+    await assertWorkerActionTip(page, edit, editLabel);
+    await ui.capture(capture);
+    await archive.hover();
+    await assertWorkerActionTip(page, archive, archiveLabel);
+    await page.mouse.move(0, 0);
+    await actionRow.focus();
+    await page.keyboard.press('Tab');
+    await assertWorkerActionTip(page, edit, editLabel);
+    await page.keyboard.press('Tab');
+    await assertWorkerActionTip(page, archive, archiveLabel);
+    await page.mouse.move(0, 0);
+  }
+
   await layout.click();
-  await checkList();
+  const tabsRow = await checkList();
   await ui.capture('tabs-list');
+  await checkListActionTips(tabsRow, 'tabs-list-edit-tip');
   const dropdownOption = panel.getByRole('button', { name: await t('layoutDropdown'), exact: true });
   await dropdownOption.scrollIntoViewIfNeeded();
   await dropdownOption.click();
@@ -544,6 +574,7 @@ async function checkWorkerInformation(page, ui) {
   await dropdown.click();
   const row = await checkList();
   await ui.capture('dropdown-list');
+  await checkListActionTips(row, 'dropdown-list-edit-tip');
   if (narrow) {
     const longProject = panel.getByText('cindy-xd-platform-cross-device-integration-tooling', { exact: true });
     await longProject.scrollIntoViewIfNeeded();
@@ -555,10 +586,11 @@ async function checkWorkerInformation(page, ui) {
     assert.match(await full.textContent(), /cindy-xd-platform-cross-device-integration-tooling/);
     assert.match(await full.textContent(), /gpt-enterprise-multimodal-evaluation-preview-2026-11-28/);
     await page.keyboard.press('Escape');
+    await checkTabActionTips();
     return;
   }
 
-  const archive = panel.getByRole('button', {
+  const archive = menuHeader.locator('../..').getByRole('button', {
     name: await ui.t('orca.rolePill.archiveWorkerAria', { name: 'researcher #researcher-2' }),
   });
   const badge = row.getByRole('img', { name: unread });
@@ -578,6 +610,62 @@ async function checkWorkerInformation(page, ui) {
   await row.click();
   await menuHeader.waitFor({ state: 'hidden' });
   assert.equal(await panel.getByRole('button', { name: /^researcher(?:\s|$)/ }).getAttribute('aria-expanded'), 'false');
+  await checkTabActionTips();
+
+  async function checkTabActionTips() {
+    await layout.click();
+    await panel.getByRole('button', { name: await t('layoutTabs'), exact: true }).click();
+    // UI regression (DESIGN.md §14.6): these checks distinguish a visible Tip from
+    // the existing accessible name or native title on the real toolbar's buttons.
+    const copyLabel = await t('copyIdentifier');
+    const tabArchiveLabel = await ui.t('orca.rolePill.archiveWorkerAria', { name: 'researcher #researcher-2' });
+    const tabArchive = scroller.getByRole('button', { name: tabArchiveLabel, exact: true });
+    const details = page.getByRole('dialog', { name: 'researcher', exact: true });
+    const identifier = details.getByText('#researcher-2', { exact: true });
+    const copy = details.getByRole('button', { name: copyLabel, exact: true });
+
+    await researcher2.hover();
+    await identifier.waitFor();
+    await copy.hover();
+    await assertWorkerActionTip(page, copy, copyLabel, identifier);
+    await ui.capture('copy-tip');
+    await page.keyboard.press('Escape');
+    await details.waitFor({ state: 'hidden' });
+    await page.mouse.move(0, 0);
+    await researcher2.focus();
+    await details.waitFor();
+    await page.keyboard.press('Tab');
+    await assertWorkerActionTip(page, copy, copyLabel, identifier);
+    await page.keyboard.press('Escape');
+    await details.waitFor({ state: 'hidden' });
+    assert.equal(await researcher2.evaluate((el) => el === document.activeElement), true);
+    await page.keyboard.press('Tab');
+    await assertWorkerActionTip(page, tabArchive, tabArchiveLabel);
+    await page.keyboard.press('Tab');
+    await researcher2.hover();
+    await tabArchive.hover();
+    await assertWorkerActionTip(page, tabArchive, tabArchiveLabel);
+    await ui.capture('tab-archive-tip');
+  }
+}
+
+async function assertWorkerActionTip(page, button, label, identifier) {
+  const tips = page.locator('[data-state$="-open"]:has(> [role="tooltip"])');
+  const tip = tips.filter({ has: page.getByRole('tooltip', { name: label, exact: true }) });
+  await tip.waitFor();
+  assert.equal(await tips.count(), 1, 'only the action Tip is open');
+  const tipBox = await tip.boundingBox();
+  const buttonBox = await button.boundingBox();
+  const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+  assert.ok(tipBox && buttonBox && tipBox.x >= 0 && tipBox.y >= 0
+    && tipBox.x + tipBox.width <= viewport.width && tipBox.y + tipBox.height <= viewport.height,
+  'the action Tip stays inside the window');
+  const avoid = identifier ? [buttonBox, await identifier.boundingBox()] : [buttonBox];
+  for (const box of avoid) {
+    assert.ok(box && (tipBox.x + tipBox.width <= box.x || box.x + box.width <= tipBox.x
+      || tipBox.y + tipBox.height <= box.y || box.y + box.height <= tipBox.y),
+    'the action Tip does not cover the button or the identifier');
+  }
 }
 
 async function checkUnavailableWorker(page, ui) {

@@ -357,6 +357,7 @@ function clearTimerRef(ref: { current: number | null }): void {
 
 const WORKER_ROW_ACTION_CLASS =
   'pointer-events-none inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-lg opacity-0 transition-opacity group-hover/worker:pointer-events-auto group-hover/worker:opacity-100 group-focus-within/worker:pointer-events-auto group-focus-within/worker:opacity-100 text-[var(--text-tertiary)] hover:text-[var(--text-primary)]';
+const WORKER_ACTION_TIP_CLASS = 'max-w-[min(420px,calc(100vw-16px))]';
 
 function WorkerMenuHeader({ total, running, compact }: { total: number; running: number; compact: boolean }) {
   const { t } = useTranslation();
@@ -454,12 +455,15 @@ function WorkerMenuRow({
   const locationSeparator = location && summary ? '\u00a0· ' : '';
   const isError = kind === 'error';
   const ariaName = label ? `${worker.role} #${label}` : worker.role;
+  const editLabel = t('orca.rolePill.editWorkerAria', { name: ariaName });
+  const archiveLabel = t('orca.rolePill.archiveWorkerAria', { name: ariaName });
   // Preserve the allocated suffix when workers share a long identifier prefix.
   const [identifierBase, identifierSuffix = ''] = label?.split(/(-\d+)$/) ?? [];
   const roleRef = useRef<HTMLSpanElement>(null);
   const identifierRef = useRef<HTMLSpanElement>(null);
   const metadataRef = useRef<HTMLSpanElement>(null);
   const [clipped, setClipped] = useState(false);
+  const [actionHovered, setActionHovered] = useState(false);
   const actionClearance = onEdit ? 'w-12' : 'w-[22px]';
   // Compact rows share the dot's 12px with the actions, borrowing the rest from the title only.
   const compactActionMargin = onEdit
@@ -493,7 +497,7 @@ function WorkerMenuRow({
           {hasMetadata && <div>{location}{locationSeparator}{summary}</div>}
           {path && path !== location && <div>{path}</div>}
         </div>}
-        controlledOpen={clipped ? undefined : false}
+        controlledOpen={clipped && !actionHovered ? undefined : false}
         resetHoverOnControlChange
         side="left"
         delay={650}
@@ -547,29 +551,37 @@ function WorkerMenuRow({
           )}
         </button>
       </Tip>
-      <div className={cn(
-        'pointer-events-none absolute flex items-center gap-1',
-        current ? 'right-[25px]' : 'right-2',
-        compact ? 'top-1' : 'inset-y-0',
-      )}>
+      <div
+        className={cn(
+          'pointer-events-none absolute flex items-center gap-1',
+          current ? 'right-[25px]' : 'right-2',
+          compact ? 'top-1' : 'inset-y-0',
+        )}
+        onPointerEnter={() => setActionHovered(true)}
+        onPointerLeave={() => setActionHovered(false)}
+      >
         {onEdit && (
+          <Tip text={editLabel} contentClassName={WORKER_ACTION_TIP_CLASS}>
+            <button
+              type="button"
+              className={WORKER_ROW_ACTION_CLASS}
+              onClick={() => onEdit(worker.workerId)}
+              aria-label={editLabel}
+            >
+              <Pencil size={12} />
+            </button>
+          </Tip>
+        )}
+        <Tip text={archiveLabel} contentClassName={WORKER_ACTION_TIP_CLASS}>
           <button
             type="button"
             className={WORKER_ROW_ACTION_CLASS}
-            onClick={() => onEdit(worker.workerId)}
-            aria-label={t('orca.rolePill.editWorkerAria', { name: ariaName })}
+            onClick={() => onArchive(worker)}
+            aria-label={archiveLabel}
           >
-            <Pencil size={12} />
+            <X size={13} />
           </button>
-        )}
-        <button
-          type="button"
-          className={WORKER_ROW_ACTION_CLASS}
-          onClick={() => onArchive(worker)}
-          aria-label={t('orca.rolePill.archiveWorkerAria', { name: ariaName })}
-        >
-          <X size={13} />
-        </button>
+        </Tip>
       </div>
     </div>
   );
@@ -957,6 +969,8 @@ function WorkerTab({
   const returningFocus = useRef(false);
   const detailsId = useId();
   const label = duplicateRole || shouldShowWorkerLabel(worker.role, worker.label) ? worker.label : null;
+  const archiveLabel = t('orca.rolePill.archiveWorkerAria', { name: getWorkerArchiveDisplayName(worker) });
+  const copyLabel = t('orca.rolePill.copyIdentifier');
   const isError = attentionKind === 'error';
   const unreachable = worker.executionDevice?.reachable === false;
   const status = unreachable
@@ -990,6 +1004,16 @@ function WorkerTab({
     clearTimerRef(closeTimer);
     cardHovered.current = false;
     onOpenChange(false);
+  }
+
+  function closeDetailsOnEscape(event: KeyboardEvent) {
+    event.preventDefault();
+    if (cardRef.current?.contains(document.activeElement)) {
+      returningFocus.current = true;
+      triggerRef.current?.focus();
+      returningFocus.current = false;
+    }
+    closeDetails();
   }
 
   return (
@@ -1059,18 +1083,20 @@ function WorkerTab({
             />
           </button>
           <div className="pointer-events-none absolute inset-y-0 right-[3px] grid w-[18px] place-items-center">
-            <button
-              type="button"
-              ref={archiveRef}
-              className={cn(
-                'pointer-events-none col-start-1 row-start-1 inline-flex h-[18px] w-[18px] items-center justify-center rounded-full opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100',
-                selected ? 'text-[var(--surface-on-card)]' : 'text-[var(--text-tertiary)] hover:text-[var(--text-primary)]',
-              )}
-              onClick={onArchive}
-              aria-label={t('orca.rolePill.archiveWorkerAria', { name: getWorkerArchiveDisplayName(worker) })}
-            >
-              <X size={12} />
-            </button>
+            <Tip text={archiveLabel} contentClassName={WORKER_ACTION_TIP_CLASS}>
+              <button
+                type="button"
+                ref={archiveRef}
+                className={cn(
+                  'pointer-events-none col-start-1 row-start-1 inline-flex h-[18px] w-[18px] items-center justify-center rounded-full opacity-0 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100',
+                  selected ? 'text-[var(--surface-on-card)]' : 'text-[var(--text-tertiary)] hover:text-[var(--text-primary)]',
+                )}
+                onClick={onArchive}
+                aria-label={archiveLabel}
+              >
+                <X size={12} />
+              </button>
+            </Tip>
           </div>
         </div>
       </PopoverAnchor>
@@ -1088,15 +1114,7 @@ function WorkerTab({
           if (event.target instanceof Node &&
               triggerRef.current?.parentElement?.contains(event.target)) event.preventDefault();
         }}
-        onEscapeKeyDown={(event) => {
-          event.preventDefault();
-          if (cardRef.current?.contains(document.activeElement)) {
-            returningFocus.current = true;
-            triggerRef.current?.focus();
-            returningFocus.current = false;
-          }
-          closeDetails();
-        }}
+        onEscapeKeyDown={closeDetailsOnEscape}
         onPointerEnter={(event) => {
           if (event.pointerType !== 'mouse') return;
           cardHovered.current = true;
@@ -1131,23 +1149,29 @@ function WorkerTab({
             <WorkerDetailField label={t('orca.rolePill.identifier')}>
               <span className="flex w-fit max-w-full items-center gap-1">
                 <span className="min-w-0 select-text [overflow-wrap:anywhere]">#{label}</span>
-                <Button
-                  size="sm"
-                  tone="quiet"
-                  className="-my-[5px] w-7 px-0"
-                  title={t('orca.rolePill.copyIdentifier')}
-                  aria-label={t('orca.rolePill.copyIdentifier')}
-                  onClick={async () => {
-                    try {
-                      await navigator.clipboard.writeText(label);
-                      toast.success(t('orca.rolePill.identifierCopied'));
-                    } catch {
-                      toast.error(t('orca.rolePill.identifierCopyFailed'));
-                    }
-                  }}
+                <Tip
+                  text={copyLabel}
+                  side="bottom"
+                  contentClassName={WORKER_ACTION_TIP_CLASS}
+                  onEscapeKeyDown={closeDetailsOnEscape}
                 >
-                  <Copy size={14} />
-                </Button>
+                  <Button
+                    size="sm"
+                    tone="quiet"
+                    className="-my-[5px] w-7 px-0"
+                    aria-label={copyLabel}
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(label);
+                        toast.success(t('orca.rolePill.identifierCopied'));
+                      } catch {
+                        toast.error(t('orca.rolePill.identifierCopyFailed'));
+                      }
+                    }}
+                  >
+                    <Copy size={14} />
+                  </Button>
+                </Tip>
               </span>
             </WorkerDetailField>
           )}
