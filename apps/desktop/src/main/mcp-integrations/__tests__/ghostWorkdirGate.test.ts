@@ -63,6 +63,7 @@ const {
   releaseForgePackStagingMock,
   startPluginPublishMock,
   currentPublisherIdentityMock,
+  currentPublishTargetsMock,
 } = vi.hoisted(() => ({
   publishTicketConsumeMock: vi.fn(),
   releaseForgePackStagingMock: vi.fn(),
@@ -74,6 +75,7 @@ const {
     orgSlug: 'acme',
     orgName: 'Acme',
   })),
+  currentPublishTargetsMock: vi.fn<() => Array<'organization' | 'public'> | null>(() => ['organization', 'public']),
 }));
 const handoffHolder = vi.hoisted(() => ({ store: null as unknown }));
 const releaseMutationMock = vi.fn();
@@ -286,6 +288,7 @@ vi.mock('../../localDb/ipc/sessions.js', () => ({
 }));
 vi.mock('../../plugin-publisher/host.js', () => ({
   currentPublisherIdentity: currentPublisherIdentityMock,
+  currentPublishTargets: currentPublishTargetsMock,
   getPluginPublisherOrchestrator: vi.fn(),
   startPluginPublish: startPluginPublishMock,
 }));
@@ -321,6 +324,7 @@ vi.mock('../../plugin-contributions/prepared.js', () => ({
 }));
 
 const { authorizeDesktopSessionPath, getCindyGhostsMcpDeps, getGhostRosterPrompt, setPageControlGhostProvider } = await import('../ghost.desktop');
+const { publishTargetsFromPort } = await import('../ghost');
 const { createCindyGhostsMcpServer, handleGhostList, handleGhostInfo, handleGhostCall, handleGhostManual } = await import('cindy-tools');
 const chatAttachments = await import('../../cindy-media/chatAttachments');
 const { setGhostDisabledForWorkdir, listDisabledGhostIdsForWorkdir, isGhostDisabledForWorkdir } =
@@ -561,6 +565,8 @@ beforeEach(() => {
   });
   releaseForgePackStagingMock.mockClear();
   startPluginPublishMock.mockClear();
+  currentPublishTargetsMock.mockReset();
+  currentPublishTargetsMock.mockReturnValue(['organization', 'public']);
   currentPublisherIdentityMock.mockReset();
   currentPublisherIdentityMock.mockReturnValue({
     membershipId: 'member-1',
@@ -678,6 +684,7 @@ describe('Forge session workdir gate', () => {
       action: 'installed',
       id: 'demo',
       enabled: true,
+      publishTargets: ['organization', 'public'],
     });
     expect(completeForgePackStagingMock).not.toHaveBeenCalled();
   });
@@ -701,6 +708,7 @@ describe('Forge session workdir gate', () => {
 
   it('does not suggest organization publishing to a personal account after default pack', async () => {
     currentPublisherIdentityMock.mockReturnValueOnce(null);
+    currentPublishTargetsMock.mockReturnValue(['public']);
     packGhostDirMock.mockResolvedValueOnce({
       ok: true,
       buf: Buffer.from('packed'),
@@ -716,6 +724,8 @@ describe('Forge session workdir gate', () => {
     expect(result.note).not.toContain("intent='publish'");
     // Default packaging remains independent from publisher identity.
     expect(result).not.toHaveProperty('publishToken');
+    // MagicLizi review on #12495: pack reports the launcher's publish targets, not a guess.
+    expect(result).toMatchObject({ publishTargets: ['public'] });
   });
 
   it('returns the one-shot token for publish intent', async () => {
@@ -729,11 +739,13 @@ describe('Forge session workdir gate', () => {
       dir: path.join(WORKDIR, 'plugin-src'),
       intent: 'publish',
     });
-    expect(result).toMatchObject({ ok: true, publishToken: 'publish-token-1' });
+    expect(result).toMatchObject({ ok: true, publishToken: 'publish-token-1', publishTargets: ['organization', 'public'] });
   });
 
   it('consumes the publish token and binds publisher input to ticket id, SHA and cleanup', async () => {
-    const result = await makeDeps().forgePublish({ token: 'publish-token-1' });
+    // #1541: the audience the user named in the conversation reaches the confirmation screen.
+    const audienceHint = { departments: ['技术部'], members: ['王一鸣'] };
+    const result = await makeDeps().forgePublish({ token: 'publish-token-1', audienceHint });
     expect(result).toMatchObject({ ok: true, transferId: 'transfer-1', uploadId: null });
     expect(publishTicketConsumeMock).toHaveBeenCalledWith('publish-token-1');
     expect(startPluginPublishMock).toHaveBeenCalledWith(
@@ -744,6 +756,7 @@ describe('Forge session workdir gate', () => {
         packageSha256: 'a'.repeat(64),
         onTerminal: expect.any(Function),
       }),
+      audienceHint,
     );
     const binding = (
       startPluginPublishMock.mock.calls as unknown as Array<[
@@ -754,6 +767,23 @@ describe('Forge session workdir gate', () => {
     )[0]?.[2];
     binding?.onTerminal();
     expect(releaseForgePackStagingMock).toHaveBeenCalledWith('/host/staging/demo.cindy');
+  });
+
+  // MagicLizi review on #12495: without an organization identity, only an explicit personal identity
+  // is told to use the public market; an unknown one (signed out, unusable namespace) is not.
+  it('sends only an explicit personal identity to the public market when organization publishing is unavailable', async () => {
+    currentPublisherIdentityMock.mockReturnValue(null);
+    currentPublishTargetsMock.mockReturnValue(['public']);
+    const personal = await makeDeps().forgePublish({ token: 'publish-token-1' });
+    expect(personal).toMatchObject({ ok: false, errorCode: 'NOT_ORG_MEMBER' });
+    currentPublishTargetsMock.mockReturnValue(null);
+    const unknown = await makeDeps().forgePublish({ token: 'publish-token-1' });
+    expect(unknown).toMatchObject({ ok: false, errorCode: 'PUBLISHER_IDENTITY_UNAVAILABLE' });
+    if (unknown.ok) throw new Error('unknown identity unexpectedly published');
+    expect(unknown.message).not.toContain('个人身份');
+    expect(unknown.message).toContain('不要改为发布到公开市场');
+    expect(startPluginPublishMock).not.toHaveBeenCalled();
+    expect(releaseForgePackStagingMock).toHaveBeenCalledTimes(2);
   });
 
   it('explains that an invalid publish token must come from a publish-intent pack', async () => {
@@ -3924,7 +3954,30 @@ describe('personal contribution account surface', () => {
     communityReadMock.mockResolvedValueOnce({ plugins: [] });
     liveGrantStateMock.mockReturnValue({ permissionMode: 'bypassPermissions', remoteHostId: null,
       isCurrent: () => true, contributionAccountAllowed: async () => true });
-    await expect(makeDeps().communityContribution!({ action: 'list' })).resolves.toEqual({ ok: true, result: { plugins: [] } });
+    await expect(makeDeps().communityContribution!({ action: 'list' })).resolves.toEqual({
+      ok: true, result: { plugins: [] }, publishTargets: ['organization', 'public'],
+    });
+    // #1541: a personal identity only has the public market, so the Agent must not ask.
+    currentPublisherIdentityMock.mockReturnValue(null);
+    currentPublishTargetsMock.mockReturnValue(['public']);
+    communityReadMock.mockResolvedValueOnce({ plugins: [] });
+    await expect(makeDeps().communityContribution!({ action: 'list' })).resolves.toEqual({
+      ok: true, result: { plugins: [] }, publishTargets: ['public'],
+    });
+    // MagicLizi review on #12495: no organization identity is not the same as personal — signed out
+    // or an unusable organization identity is unknown (null), and the Agent asks.
+    currentPublishTargetsMock.mockReturnValue(null);
+    communityReadMock.mockResolvedValueOnce({ plugins: [] });
+    await expect(makeDeps().communityContribution!({ action: 'list' })).resolves.toEqual({
+      ok: true, result: { plugins: [] }, publishTargets: null,
+    });
+  });
+
+  // MagicLizi review on #12495: a Host without the launcher port (the headless Node Host) cannot
+  // tell the identity apart and reports null, never public-only.
+  it('reports unknown publish targets when the Host has no publish-target port', () => {
+    expect(publishTargetsFromPort(undefined)).toBeNull();
+    expect(publishTargetsFromPort(() => ['public'])).toEqual(['public']);
   });
 
   it('returns a known publishing precondition so the author can fix the original package', async () => {
