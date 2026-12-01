@@ -1339,12 +1339,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
           if (sessions.get(id) !== session || !active(principal)) { ws.close(expiredCredential(principal) ? 4408 : 4410, 'access unavailable'); return; }
           const bytes = Buffer.isBuffer(raw) ? raw : Array.isArray(raw) ? Buffer.concat(raw) : Buffer.from(raw);
           if (!binary) {
-            const rejectControl = (reason: string) => {
-              logger.warn({ deviceId: principal.deviceId, networkId: principal.networkId, reason }, 'agent-net control rejected');
-              ws.close(1008, 'invalid control');
-            };
-            if (principal.delegation) { rejectControl('delegation-control'); return; }
-            if (bytes.length > 4_096) { rejectControl('control-too-large'); return; }
+            if (principal.delegation || bytes.length > 4_096) { ws.close(1008, 'invalid control'); return; }
             try {
               const control = record(JSON.parse(bytes.toString('utf8')));
               if (control.type === 'relay-probe') {
@@ -1357,18 +1352,15 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
                 return;
               }
               if (control.type !== 'presence' || typeof control.remoteControlEnabled !== 'boolean' || !Array.isArray(control.capabilities)
-                || control.capabilities.length > 64 || !control.capabilities.every((v) => typeof v === 'string' && ID_PATTERN.test(v))) {
-                rejectControl('presence-shape'); return;
-              }
+                || control.capabilities.length > 64 || !control.capabilities.every((v) => typeof v === 'string' && ID_PATTERN.test(v))) throw new Error('invalid');
               session.remoteControlEnabled = control.remoteControlEnabled;
               session.capabilities = control.capabilities as string[];
-              const metadataReason = control.platform !== undefined && (typeof control.platform !== 'string' || control.platform.length > 64) ? 'metadata-platform'
-                : control.app !== undefined && (typeof control.app !== 'string' || control.app.length > 64 || !ID_PATTERN.test(control.app)) ? 'metadata-app'
-                  : control.appVersion !== undefined && (typeof control.appVersion !== 'string' || control.appVersion.length > 64) ? 'metadata-appVersion'
-                    : control.deviceName !== undefined && (typeof control.deviceName !== 'string' || !control.deviceName.trim() || control.deviceName.length > 64) ? 'metadata-deviceName'
-                      : control.busy !== undefined && typeof control.busy !== 'boolean' ? 'metadata-busy'
-                        : control.remoteDesktopEnabled !== undefined && typeof control.remoteDesktopEnabled !== 'boolean' ? 'metadata-remoteDesktopEnabled' : null;
-              if (metadataReason) { rejectControl(metadataReason); return; }
+              if ((control.platform !== undefined && (typeof control.platform !== 'string' || control.platform.length > 64))
+                || (control.app !== undefined && (typeof control.app !== 'string' || control.app.length > 64 || !ID_PATTERN.test(control.app)))
+                || (control.appVersion !== undefined && (typeof control.appVersion !== 'string' || control.appVersion.length > 64))
+                || (control.deviceName !== undefined && (typeof control.deviceName !== 'string' || !control.deviceName.trim() || control.deviceName.length > 64))
+                || (control.busy !== undefined && typeof control.busy !== 'boolean')
+                || (control.remoteDesktopEnabled !== undefined && typeof control.remoteDesktopEnabled !== 'boolean')) throw new Error('invalid');
               if (typeof control.remoteDesktopEnabled === 'boolean') session.remoteDesktopEnabled = control.remoteDesktopEnabled;
               // Additive V2 metadata preserves offline device management. An old
               // client can omit it without erasing the last known platform.
@@ -1389,7 +1381,7 @@ export async function startAgentNetRelay(options: RelayOptions): Promise<RelayHa
                   device.lastSeenAt = now(); }
               }).catch(() => ws.close(1011, 'storage unavailable')); }
               announce(principal.networkId);
-            } catch { rejectControl('control-json'); }
+            } catch { ws.close(1008, 'invalid control'); }
             return;
           }
           const frame = decodeDatagrams(bytes);
