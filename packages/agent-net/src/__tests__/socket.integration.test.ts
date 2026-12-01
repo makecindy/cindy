@@ -1272,9 +1272,9 @@ it('measures both direct and relay RTTs and symmetrically switches a live peer b
 // transport to loopback so the result does not depend on a runner's VPN/LAN route.
 // Coverage gap: a completed dial may close before its asynchronous result is
 // admitted. Hold that result, queue the first real link-open, close the channels,
-// then establish the next authenticated LAN connection. Pending RPC must survive
-// without replay or a longer request deadline. Before the admission guard this
-// produces the same 4000ms link-accept timeout (client.ts:2827) on real WASM/UDP.
+// then reject that dial without waiting for another dial or a request timeout.
+// A later independent link-open must be the only request delivered to the host;
+// the failed first request must not linger and flush on that new connection.
 it.each(['normal', 'closed-before-admission'] as const)('rediscovers certified peers on the LAN after both nodes restart without any server (%s)', async mode => {
   const f = await network(true), directory = await f.a.directory();
   f.host.stop(); f.controller.stop(); await f.relay.close();
@@ -1314,24 +1314,30 @@ it.each(['normal', 'closed-before-admission'] as const)('rediscovers certified p
     cleanup.push(() => client.stop()); client.start(); return client;
   };
   const host = makeOffline(f.a, true), guest = makeOffline(f.b, false); serve(host);
+  const receivedOpens: string[] = [];
+  host.onFrame(frame => { if (frame.kind === 'link-open' && frame.id) receivedOpens.push(frame.id); });
   await Promise.all([host.waitUntilOnline(3000), guest.waitUntilOnline(3000)]);
-  let opening: Promise<unknown> | undefined;
   if (mode === 'closed-before-admission') {
     await vi.waitFor(() => expect(outgoing.size).toBe(2), { timeout: 8000 });
-    opening = guest.openLink('a-host', openPayload);
+    const firstOpening = guest.openLink('a-host', openPayload);
+    const rejected = expect(firstOpening).rejects.toMatchObject({ code: 'DEVICE_OFFLINE' });
     // Both handshakes completed, but their connections closed before the
     // asynchronous connect result was admitted by the application socket.
     outgoing.get('b-controller')!.channel.close({ drain: false });
     outgoing.get('a-host')!.channel.close({ drain: false });
     outgoing.get('a-host')!.admit();
     outgoing.get('b-controller')!.admit();
-    await new Promise<void>(resolve => setImmediate(resolve));
     for (const admit of incoming.values()) admit();
     holdAdmission = false;
+    await rejected;
+    expect(receivedOpens).toEqual([]);
+    // Only after the failed request settled, establish an independent route:
+    // the old request must not be delivered when that route appears.
     await opened.find(socket => socket.deviceId === 'a-host')!.dial('b-controller');
   }
   await vi.waitFor(() => expect(opened.some((s) => s.pathTo('a-host') === 'direct')).toBe(true), { timeout: 8000 });
-  await (opening ?? guest.openLink('a-host', openPayload));
+  await guest.openLink('a-host', openPayload);
+  expect(receivedOpens).toHaveLength(1);
   expect(await guest.invoke('a-host', { channel: 'test:echo', args: ['cold-start-offline'] })).toMatchObject({ ok: true, result: 'cold-start-offline' });
 });
 

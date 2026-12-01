@@ -1058,7 +1058,12 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
         this.fromPeer(peer, frame);
       }); } catch { channel.close(); }
     });
-    if (closed) return;
+    if (closed) {
+      // Preserve an existing live route, but do not report a dead first dial as
+      // successful: route() must reject and clear its still-unsent requests.
+      if (outbound && !this.peers.has(deviceId)) throw new Error('CONNECTION_CLOSED');
+      return;
+    }
     if (retired) {
       // The preferred handshake can finish before this other one. Its peer
       // may already have written link-open here: read those authenticated bytes
