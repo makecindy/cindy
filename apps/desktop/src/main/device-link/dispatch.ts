@@ -1268,6 +1268,44 @@ function projectInvokeResultForTunnel(
       ...(row.persistentSession === true ? { persistentSession: true } : {}),
     }));
   }
+  // Opt-in directory summary projection before tunnel serialization: thousands of automations
+  // with multi-KB prompts / preRunHooks can otherwise exceed MAX_TRANSPORT_MESSAGE_BYTES (4 MiB).
+  // Calls without `{ summaryOnly: true }` keep the full list contract unchanged.
+  if (channel === 'maker:schedule:list'
+    && scheduleOptions && typeof scheduleOptions === 'object'
+    && (scheduleOptions as { summaryOnly?: unknown }).summaryOnly === true
+    && Array.isArray(result)) {
+    return result.map((row) => ({
+      id: row.id,
+      name: row.name,
+      status: row.status,
+      ...(row.executionMode === 'agent' || row.executionMode === 'script'
+        ? { executionMode: row.executionMode } : {}),
+      ...(row.source === 'user' || row.source === 'project' || row.source === 'bot'
+        ? { source: row.source } : {}),
+      ...(typeof row.projectConfigId === 'string' ? { projectConfigId: row.projectConfigId } : {}),
+      ...(row.kind === 'cron' ? { kind: row.kind } : {}),
+      ...(typeof row.cronExpr === 'string' ? { cronExpr: row.cronExpr } : {}),
+      ...(typeof row.timezone === 'string' ? { timezone: row.timezone } : {}),
+      ...(typeof row.recurring === 'boolean' ? { recurring: row.recurring } : {}),
+      ...(typeof row.manual === 'boolean' ? { manual: row.manual } : {}),
+      ...(typeof row.intervalMs === 'number' ? { intervalMs: row.intervalMs } : {}),
+      ...(typeof row.agentKind === 'string' ? { agentKind: row.agentKind } : {}),
+      ...(row.workspaceKind === 'project' || row.workspaceKind === 'dialogue'
+        ? { workspaceKind: row.workspaceKind } : {}),
+      ...(typeof row.workingDir === 'string' ? { workingDir: row.workingDir } : {}),
+      ...(typeof row.targetSessionId === 'string' ? { targetSessionId: row.targetSessionId } : {}),
+      ...(row.persistentSession === true ? { persistentSession: true } : {}),
+      ...(row.silentWhenIdle === true ? { silentWhenIdle: true } : {}),
+      ...(row.createdAt !== undefined ? { createdAt: row.createdAt } : {}),
+      ...(row.updatedAt !== undefined ? { updatedAt: row.updatedAt } : {}),
+      ...(row.lastFiredAt !== undefined ? { lastFiredAt: row.lastFiredAt } : {}),
+      ...(row.lastFinishedAt !== undefined ? { lastFinishedAt: row.lastFinishedAt } : {}),
+      ...(row.nextFireAt !== undefined ? { nextFireAt: row.nextFireAt } : {}),
+      ...(row.expireAt !== undefined ? { expireAt: row.expireAt } : {}),
+      summaryOnly: true as const,
+    }));
+  }
   if (channel !== 'maker:provider:list') {
     // New hosts stamp every allowed object-form read. Keeping the original
     // object spread here preserves existing fields and never adds private
@@ -3610,8 +3648,11 @@ function handleLinkOpen(
     if (!guestAccess || !sanitizeControllerCapabilities(payload?.capabilities).includes(PROVIDER_SHARE_RELAY_CAPABILITY)) {
       logProviderShareDenial(src, 'link-open', guestAccess ? 'missing-relay-capability' : undefined);
       // A newly allocated M can see link-open before its delegated lease is
-      // installed. Lack of a lease is never a durable guest revocation.
-      client.closeLink(src, guestAccess ? 'revoked' : 'transport-timeout', 'inbound');
+      // installed. Lack of a lease is never a durable guest revocation; use
+      // 'user' rather than 'transport-timeout' so the peer fails fast with
+      // LINK_NOT_OPEN instead of hanging until timeout, tripping the
+      // responsiveness breaker, or triggering transport-timeout reopen storms.
+      client.closeLink(src, guestAccess ? 'revoked' : 'user', 'inbound');
       return;
     }
     try {
@@ -3765,6 +3806,23 @@ async function handleInvoke(
       fingerprint,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'admission failure invoke-result could not be queued');
+    }
+    if (
+      isProviderSharePeer(src)
+      && !admissionFailure.ok
+      && admissionFailure.error.code === 'ACCESS_REVOKED'
+      && acceptedLinkControllers.has(src)
+      && !providerShareGuestAccess(src)
+    ) {
+      // A delegated lease expired or was invalidated while the inbound link stayed open.
+      // Close the stale inbound link with 'user' so the guest tears down its link
+      // without triggering transport-timeout reopen loops or durable revocation epochs.
+      deactivateController(src, 'provider-share-access-lost');
+      try {
+        client.closeLink(src, 'user', 'inbound');
+      } catch (error) {
+        log.warn(`closeLink failed after provider-share admission refusal for ${shortId(src)}: ${String(error)}`);
+      }
     }
     return;
   }
@@ -4315,7 +4373,7 @@ async function authorizeRemoteBotResult(
   return withRemoteDbAdmission(channel, async () => {
     if (!result.ok) return result;
     try {
-      await assertRemoteBotInvocationAllowed(args ?? [], channel);
+      await assertRemoteBotInvocationAllowed(args ?? [], channel, result.result);
       return {
         ok: true,
         result: await projectRemoteSessionResult(
@@ -6300,7 +6358,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       ),
     ));
     handlerCompleted = true;
-    if (hasRemoteBotSessionLookup()) await timing.measure('authorizeAfter', () => assertRemoteBotInvocationAllowed(args, payload.channel));
+    if (hasRemoteBotSessionLookup()) await timing.measure('authorizeAfter', () => assertRemoteBotInvocationAllowed(args, payload.channel, result));
     if (!broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)) throw new Error('[NOT_FOUND] Session does not exist');
     if (getDeviceLinkInvokeContext()?.sharedTask?.isCurrent() === false &&
         !getDeviceLinkInvokeContext()?.sharedTaskSetting?.admitted) throw new Error('[PERMISSION_DENIED] SharedTask task access denied');

@@ -588,7 +588,7 @@ export interface TurnChangeCaptureHooks {
     targetPath: string;
     remote?: boolean;
   }): Promise<void>;
-  /** Record an exact preimage supplied by a structured diff (e.g. ACP tool_call_update). */
+  /** Record a proven baseline, such as an explicit creation with no prior file. */
   recordKnownFilePreimage?(input: {
     sessionId: string;
     provider: 'claude-code' | 'pi' | 'acp';
@@ -3007,7 +3007,12 @@ export interface AgentSessionHandle {
    * 运行时增删 extraDirs(覆盖式)。Claude 与 Codex 都更新 closure，在下一 turn 生效。
    * remote 只由宿主提供目标 SSH 主机已验证的项目子集；不把旧控制端路径当远端授权。
    */
-  setExtraDirs?(dirs: string[], libraryRoot?: string | null, remote?: { hostId: string; directories: string[] }): Promise<void>;
+  setExtraDirs?(
+    dirs: string[],
+    libraryRoot?: string | null,
+    remote?: { hostId: string; directories: string[] },
+    options?: { rollback: true },
+  ): Promise<void>;
 
   /**
    * 附加只读目录变更后是否需要回收并重建运行时（例如 ACP 的 `additionalDirectories`

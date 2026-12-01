@@ -178,6 +178,7 @@ import {
   isSystemPermissionDenialReason,
   formatPermissionDenial,
   resolveAutoReviewDecision,
+  sameAutoReviewAuthority,
   withAutoReviewContext,
   toolAutoReviewAction,
   type AutoReviewDecision,
@@ -3168,7 +3169,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         : undefined);
     // Authorization belongs to the accepted input, not the foreground policy's lifetime.
     let currentAutoReviewAuthority: ReturnType<typeof autoReviewContext>;
-    const priorAutoReviewIntent = () => !autoReviewIntentInitialized ? undefined : JSON.stringify(currentAutoReviewAuthority ?? null) === JSON.stringify(autoReviewContext() ?? null) ? currentAutoReviewIntent : '';
+    const priorAutoReviewIntent = () => !autoReviewIntentInitialized ? undefined : sameAutoReviewAuthority(currentAutoReviewAuthority, autoReviewContext()) ? currentAutoReviewIntent : '';
     const autoReviewDecisionCache = new Map<string, Promise<AutoReviewDecision>>();
     // Claude's native OAuth Auto classifier bypasses canUseTool. Local sessions keep it with
     // host MCPs attached: nativeAutoPolicyHook (PreToolUse) still runs for every call and
@@ -3187,7 +3188,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       && !activeQueryHasDirectoryGrants;
     // A synthetic continuation is not new user input, so it must not move the reply the user answered.
     const setAutoReviewIntent = (content: AutoReviewUserIntent, source = { authority: currentAutoReviewAuthority }, newUserInput = true): void => {
-      autoReviewActionContext.advance(typeof content !== 'string' && JSON.stringify(currentAutoReviewAuthority ?? null) === JSON.stringify(source.authority ?? null));
+      autoReviewActionContext.advance(typeof content !== 'string' && sameAutoReviewAuthority(currentAutoReviewAuthority, source.authority));
       if (newUserInput) autoReviewAgentText.beginUserInput();
       currentAutoReviewIntent = normalizeAutoReviewUserIntent(content);
       autoReviewIntentInitialized = true;
@@ -5023,11 +5024,38 @@ export class ClaudeCodeAgent extends BaseAgent {
       bridgeSuppressedDoneData = { ...(data as Record<string, unknown>) };
     }
 
+    function attachUnsettledUsageToSyntheticDone(
+      doneData?: Record<string, unknown>,
+    ): Record<string, unknown> | undefined {
+      if (doneData && (doneData.modelUsage !== undefined || doneData.usageSegments !== undefined)) {
+        return doneData;
+      }
+      const turnUsageSegments = usageTracker.getTurnUsageSegments();
+      if (turnUsageSegments.length === 0) return doneData;
+      const turnTotals = usageTracker.getTurnUsage();
+      usageTracker.endTurn();
+      runtimeState.activeUsageSegmentByParent.clear();
+      runtimeState.usageSegmentIdByRequest.clear();
+      return {
+        ...(doneData ?? {}),
+        usage: {
+          input_tokens: turnTotals.input,
+          output_tokens: turnTotals.output,
+          cache_read_input_tokens: turnTotals.cacheRead,
+          cache_creation_input_tokens: turnTotals.cacheCreate,
+        },
+        requestUsage: usageTracker.getRequestMetering(),
+        usageSegments: turnUsageSegments,
+        usageSegmentsComplete: turnUsageSegments.every((seg) => seg.complete === true),
+      };
+    }
+
     function emitTurnBoundary(
       reason: string,
       doneData?: Record<string, unknown>,
       trackContinuationTerminal = false,
     ): boolean {
+      const settledDoneData = attachUnsettledUsageToSyntheticDone(doneData);
       eventQueue.push({
         type: 'status',
         data: { status: 'Done', ...usageTracker.snapshot(), isRunning: false },
@@ -5035,7 +5063,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       });
       const doneEvent: AgentEvent = {
         type: 'done',
-        data: { ...(doneData ?? {}), reason },
+        data: { ...(settledDoneData ?? {}), reason },
         source: 'claude-code',
       };
       if (trackContinuationTerminal) {
@@ -6436,7 +6464,11 @@ export class ClaudeCodeAgent extends BaseAgent {
           flushDeferredResumeFailure();
           log.debug('event loop done (stream_end)');
           if (closed) {
-            eventQueue.push({ type: 'done', data: { reason: 'stream_end' }, source: 'claude-code' });
+            eventQueue.push({
+              type: 'done',
+              data: { ...(attachUnsettledUsageToSyntheticDone() ?? {}), reason: 'stream_end' },
+              source: 'claude-code',
+            });
           } else if (pendingRewindTo || rewindTransitionQueries.has(currentQ) || canceledBridgeQueries.has(currentQ)) {
             // 非 closed 退出 = rewind/bridge cancel 期间旧 q 被 close, 不发 done (新 q 即将接管,
             // 或 bridge cancel 已由 abort/watchdog 直接推过 terminal 事件)。
@@ -6503,7 +6535,11 @@ export class ClaudeCodeAgent extends BaseAgent {
               },
               source: 'claude-code',
             });
-            eventQueue.push({ type: 'done', data: { reason: 'remote_daemon_closed' }, source: 'claude-code' });
+            eventQueue.push({
+              type: 'done',
+              data: { ...(attachUnsettledUsageToSyntheticDone() ?? {}), reason: 'remote_daemon_closed' },
+              source: 'claude-code',
+            });
             // 完整 close 副作用 — 跟 handle.close() 保持一致 (见 teardownDeadHandle 文档)。
             teardownDeadHandle('U2 fallback');
           }

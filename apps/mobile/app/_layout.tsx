@@ -15,6 +15,7 @@ import { AndroidUpdateSheet } from '@/update/AndroidUpdateSheet';
 import { PeerFileTransport } from '@/device-link/peerFileTransport';
 import { noteRootCommitted } from '@/debug/jsErrorGuard';
 import { startLocalDiagnostics } from '@/debug/localDiagnostics';
+import { startHistoryDiskBackgroundFlush } from '@/session/historyDiskBackgroundFlush';
 import { MobileOutboxBridge } from '@/session/MobileOutboxBridge';
 import { RemoteHistoryPrefetchBridge } from '@/session/RemoteHistoryPrefetchBridge';
 import { UsageWidgetBridge } from '@/widgets/UsageWidgetBridge';
@@ -488,6 +489,8 @@ const PlatformWallpaperProvider = supportsAppWallpaper(Platform.OS) ? WallpaperP
 
 function RootLayout() {
   useEffect(() => startLocalDiagnostics(), []);
+  // 离开任务时只暂存历史快照，切到后台时再写盘（见 parkHistoryDiskWrite）。
+  useEffect(() => startHistoryDiskBackgroundFlush(), []);
   // JS 报错兜底的启动窗口从根布局首次提交起算(见 jsErrorGuard):窗口内报错照旧致命,
   // 留给热更新的错误恢复回滚;窗口之后才显示错误页 / 继续运行。
   useEffect(() => {

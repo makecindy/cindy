@@ -14,6 +14,9 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
 import { ModelPickerAccountBoundary, useModelPickerAccount } from './ModelPickerAccount';
 import { ModelPoolQuotaDetails, useModelPoolQuota, type ModelPoolQuota } from './ModelPoolQuota';
+import { MixedBalanceDetails, mixedBalanceDescription, useMixedBalanceLookup } from './MixedBalance';
+import { expiringLeft, QUOTA_PIE_SIZE, QuotaLeftPie } from '@/components/status/MixedBalanceCard';
+import type { RouteBalance } from '@/features/model-groups/relationGraph';
 import { useModelSourceNow } from './ModelSourceDetails';
 import { formatPluginUsageCardWindowTitle, pluginEngineUsageBalances } from '../status/pluginEngineUsageAccount';
 
@@ -102,6 +105,8 @@ export function UnifiedModelRail({
   };
 }) {
   const { t } = useTranslation();
+  // 一条路由、或一个有几个账号的本机供应商：这一格写成员的平均余额(MixedBalance.tsx)，不再只写其中一个账号的。
+  const mixedOf = useMixedBalanceLookup();
   // rail 常驻,不做「项数少就整条隐藏」——设计稿的分类栏在单来源时也在(★/全部/来源),
   // 隐藏会让收藏与快速切换不可发现(Chris 2026-08-13 实测反馈)。
   const activeKey = railItemKey(active);
@@ -192,6 +197,9 @@ export function UnifiedModelRail({
         const routeMember = item.kind === 'provider' && isSourceRouteProviderId(item.providerId)
           ? routeUsageMember?.(item.providerId) ?? null : null;
         const routeMemberShare = routeMember && isProviderShareAgentDeviceId(routeMember.agentDeviceId) ? routeMember.agentDeviceId : null;
+        // 只认任务所在电脑上的格：别的电脑上的供应商与引擎按那台电脑自己读到的显示。读不到混合余额时走下面原来的写法。
+        const mixed = providerUsage !== null && (item.kind === 'provider' || (item.kind === 'plugin-engine' && !item.deviceId))
+          ? mixedOf(item.providerId) : null;
         const routeMemberName = routeMember
           ? (routeMember.agentDeviceId ? remoteSources?.labelOf(routeMember.agentDeviceId, routeMember.provider.id) : undefined)
             ?? routeMember.provider.name
@@ -218,44 +226,7 @@ export function UnifiedModelRail({
                   : item.kind === 'remote-provider'
                     ? (remoteSources?.labelOf(item.deviceId, item.providerId) ?? item.providerId)
                     : (remoteSources?.localProviderLabel ?? providerLabel)(item.providerId);
-        return (
-          <div key={key} className="contents">
-            {separatorBefore && (
-              <div
-                aria-hidden
-                className="my-[3px] w-[22px] border-t border-[var(--model-dropdown-border)]"
-              />
-            )}
-            <RailButton
-              shareDeviceId={
-                routeMember
-                  ? routeMemberShare
-                  : (item.kind === 'provider' || item.kind === 'remote-provider') &&
-                      isProviderShareAgentDeviceId(usageDeviceId)
-                    ? usageDeviceId
-                    : null
-              }
-              label={label}
-              accountIdentity={routeMember ? undefined : accountIdentity}
-              {...(routeMemberName
-                ? { groupNote: t('modelGroups.picker.quotaOf', { name: routeMemberName }) }
-                : groupNote ? { groupNote } : {})}
-              selectedUpload={isActive && !!provider?.customIcon}
-              isActive={isActive}
-              itemKey={key}
-              onClick={() => onSelect(item)}
-              disabled={interactionDisabled}
-              provider={providerUsage ? (routeMember ? (routeMemberShare ? undefined : routeMember.provider) : usageProvider) : undefined}
-              pluginEngine={pluginEngineQuotaTarget}
-              usageDeviceId={
-                routeMember
-                  ? routeMember.agentDeviceId ?? usageDeviceId
-                  : groupUsage?.kind === 'running' && groupUsage.usage
-                    ? groupUsage.usage.scope.deviceId
-                    : usageDeviceId
-              }
-            >
-              {item.kind === 'recent' ? (
+        const railMark = item.kind === 'recent' ? (
                 // 最近格用 History(时钟 + 回拨箭头)表达「用过的时间序」,与 ★ 的「钉住」
                 // 语义区分;与其它非激活格同灰,hover 提亮,不抢视线。
                 <History size={16} />
@@ -309,8 +280,61 @@ export function UnifiedModelRail({
                     <ProviderRailMark providerId={item.providerId} providers={railProviders} />
                   </RemoteSourceMark>
                 )
-              ) : null}
+              ) : null;
+        return (
+          <div key={key} className="contents">
+            {separatorBefore && (
+              <div
+                aria-hidden
+                className="my-[3px] w-[22px] border-t border-[var(--model-dropdown-border)]"
+              />
+            )}
+            {mixed ? (
+              <RailButtonView
+                label={label}
+                selectedUpload={isActive && !!provider?.customIcon}
+                isActive={isActive}
+                itemKey={key}
+                onClick={() => onSelect(item)}
+                disabled={interactionDisabled}
+                usageDeviceId={usageDeviceId}
+                mixed={mixed}
+              >
+                {railMark}
+              </RailButtonView>
+            ) : (
+            <RailButton
+              shareDeviceId={
+                routeMember
+                  ? routeMemberShare
+                  : (item.kind === 'provider' || item.kind === 'remote-provider') &&
+                      isProviderShareAgentDeviceId(usageDeviceId)
+                    ? usageDeviceId
+                    : null
+              }
+              label={label}
+              accountIdentity={routeMember ? undefined : accountIdentity}
+              {...(routeMemberName
+                ? { groupNote: t('modelGroups.picker.quotaOf', { name: routeMemberName }) }
+                : groupNote ? { groupNote } : {})}
+              selectedUpload={isActive && !!provider?.customIcon}
+              isActive={isActive}
+              itemKey={key}
+              onClick={() => onSelect(item)}
+              disabled={interactionDisabled}
+              provider={providerUsage ? (routeMember ? (routeMemberShare ? undefined : routeMember.provider) : usageProvider) : undefined}
+              pluginEngine={pluginEngineQuotaTarget}
+              usageDeviceId={
+                routeMember
+                  ? routeMember.agentDeviceId ?? usageDeviceId
+                  : groupUsage?.kind === 'running' && groupUsage.usage
+                    ? groupUsage.usage.scope.deviceId
+                    : usageDeviceId
+              }
+            >
+              {railMark}
             </RailButton>
+            )}
           </div>
         );
       })}
@@ -482,17 +506,20 @@ function RailButtonView({
   disabled,
   children,
   selectedUpload,
-  quota,
+  quota: ownQuota,
   pool,
   pluginWarning,
   pluginResetSoon = false,
   pluginTooltipLines,
+  mixed,
 }: RailButtonProps & {
   quota?: ReturnType<typeof useProviderWeeklyQuota>;
   pool?: ModelPoolQuota | null;
   pluginWarning?: { kind: 'limited' | 'low'; label: string } | null;
   pluginResetSoon?: boolean;
   pluginTooltipLines?: string[];
+  /** 这一格写成员的平均余额：条、悬停内容和提醒都按它来，不看单个账号。 */
+  mixed?: RouteBalance;
 }) {
   const { t } = useTranslation();
   const mark = useRef<HTMLSpanElement>(null);
@@ -534,6 +561,7 @@ function RailButtonView({
       el.style.removeProperty('color-scheme');
     };
   }, [selectedUpload]);
+  const quota = mixed?.left != null ? { usedPercent: 100 - mixed.left, resetsAt: null } : ownQuota;
   const remaining = quota ? Math.round(100 - quota.usedPercent) : null;
   const quotaLabel = pool?.hasAccountDetails
     ? pool.label
@@ -558,11 +586,18 @@ function RailButtonView({
       .filter(Boolean)
       .join(' · '),
   ) : undefined;
-  const warning = pool?.warning ?? pluginWarning ?? null;
-  const resetSoonCount = pool?.resetSoonCount ?? (pluginResetSoon ? 1 : 0);
+  // 混合余额的格不为「快用完」提醒(换账号是路由的事)，角上只表示有配额快到期还没用完：一个与提示点一样大的小饼图
+  // (黄色的那一块是还没用完的部分)，不用红色(提醒用足，不是报警)。
+  const mixedExpiringLeft = mixed ? expiringLeft(mixed.resetSoon) : null;
+  const warning = mixed ? null : pool?.warning ?? pluginWarning ?? null;
+  const resetSoonCount = mixed ? mixed.resetSoon.length : pool?.resetSoonCount ?? (pluginResetSoon ? 1 : 0);
   const warningText = pool?.warningLabel ?? pluginWarning?.label ?? null;
-  const description = [note, quotaLabel, ...(!pool?.hasAccountDetails ? [warningText] : []), ...(accountLines ?? []), ...(pluginTooltipLines ?? [])].filter(Boolean).join(' · ');
-  const tooltip = pool && (pool.hasAccountDetails || pool.warning) ? (
+  const description = mixed
+    ? mixedBalanceDescription(mixed, t)
+    : [note, quotaLabel, ...(!pool?.hasAccountDetails ? [warningText] : []), ...(accountLines ?? []), ...(pluginTooltipLines ?? [])].filter(Boolean).join(' · ');
+  const tooltip = mixed ? (
+    <MixedBalanceDetails balance={mixed} title={displayLabel} />
+  ) : pool && (pool.hasAccountDetails || pool.warning) ? (
     <>
       <div>{displayLabel}</div>
       {/* 标题已含完整账号时明细不再重复；供应商组标题不带账号、生成名截断到 50 字时只有半个账号，照常列出。 */}
@@ -610,7 +645,11 @@ function RailButtonView({
         )}
       >
         <span ref={mark} className="flex h-[24px] items-center justify-center">{children}</span>
-        {(warning || !!resetSoonCount) && (
+        {mixedExpiringLeft !== null ? (
+          <span aria-hidden data-pool-reset-soon="" className="pointer-events-none absolute right-0.5 top-0.5 flex">
+            <QuotaLeftPie percent={mixedExpiringLeft} size={QUOTA_PIE_SIZE.corner} />
+          </span>
+        ) : (warning || !!resetSoonCount) && (
           <span
             aria-hidden
             data-pool-reset-soon={resetSoonCount ? '' : undefined}
@@ -623,6 +662,7 @@ function RailButtonView({
           <span
             aria-hidden="true"
             data-weekly-remaining={remaining}
+            data-mixed-remaining={mixed ? remaining : undefined}
             className="absolute bottom-[3px] h-[3px] w-[22px] overflow-hidden rounded-full"
             style={{
               color: isActive
