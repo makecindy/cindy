@@ -310,11 +310,15 @@ function commandOutcomeOf(content: unknown): string | undefined {
   });
 }
 
-function commandTextOf(input: Record<string, unknown>): string {
-  const raw = input.command;
+function commandField(raw: unknown): string {
   if (typeof raw === 'string') return raw;
   if (Array.isArray(raw)) return raw.filter((item) => typeof item === 'string').join(' ');
   return '';
+}
+
+function commandTextOf(input: Record<string, unknown>): string {
+  // 导入的 Codex exec_command 把命令记在 cmd，不是 command。
+  return commandField(input.command) || commandField(input.cmd);
 }
 
 function oneLine(text: string): string {

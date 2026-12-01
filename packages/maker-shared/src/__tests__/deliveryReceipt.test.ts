@@ -108,6 +108,24 @@ describe('buildDeliveryReceipt', () => {
     ]);
   });
 
+  it('keeps a failed imported Codex command stored in cmd', () => {
+    const receipt = buildDeliveryReceipt({
+      title: 'Imported history',
+      messages: [
+        {
+          role: 'tool_use',
+          toolUseId: 'imported',
+          content: { toolName: 'exec_command', toolUseId: 'imported', input: { cmd: 'pnpm test' } },
+        },
+        { role: 'tool_result', toolUseId: 'imported', content: { isError: true } },
+      ],
+    });
+    expect(receipt.verification.items).toEqual([
+      { command: 'pnpm test', outcome: 'failed', failed: true },
+    ]);
+    expect(receipt.conversationOnly).toBe(false);
+  });
+
   it('keeps a created file in outputs after a later edit, and drops it after deletion', () => {
     const kept = buildDeliveryReceipt({
       title: 'Report',
