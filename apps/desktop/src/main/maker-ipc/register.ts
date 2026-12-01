@@ -20633,7 +20633,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     inputCoordinator: {
       isExecutionPaused: (sessionId) => inputCoordinator.isExecutionPaused(sessionId),
       isAutoResumeAttemptCurrent: (sessionId, attemptToken) => inputCoordinator.isAutoResumeAttemptCurrent(sessionId, attemptToken),
-      autoRetryLastError: (sessionId, attemptToken, resumeExtra) => inputCoordinator.autoRetryLastError(sessionId, attemptToken, resumeExtra),
+      autoRetryLastError: (...args) => inputCoordinator.autoRetryLastError(...args),
     },
     resumeQuotaWait: (sessionId, item, signals) => inputCoordinator.resumeModelGroupQuotaWait(sessionId, item, signals),
     modelGroupInputs: {
@@ -20642,6 +20642,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     interruptedTurnAutoResumeGuard, autoResumeBookkeeping, botFallbackInputs, scheduledQuotaInputs, workerInputs,
     canSwitchAccountNow: canSwitchTaskAccount,
+    captureCompanionQuotaSwitch: async sessionId => {
+      const live = getStableSessionForTurnBoundary(sessionId);
+      if (live?.agentKind !== 'codex' || live.agentDeviceId || live.remoteHostId) return null;
+      const guard = await captureLocalAccountSwitchGuard(sessionId, readSubscriptionRuntimeSession);
+      return guard && await canSwitchSubscriptionAccount(sessionId, readSubscriptionRuntimeSession) ? guard : null;
+    },
     saveTurnStartedAtForDeferred,
     beginSchedulerAutoResume,
     getStableSessionForTurnBoundary: (sessionId) => getStableSessionForTurnBoundary(sessionId),

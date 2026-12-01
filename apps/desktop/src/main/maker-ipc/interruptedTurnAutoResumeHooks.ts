@@ -39,7 +39,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
   inputCoordinator: {
     isExecutionPaused(sessionId: string): boolean;
     isAutoResumeAttemptCurrent(sessionId: string, attemptToken: number): boolean;
-    autoRetryLastError(sessionId: string, attemptToken: number, resumeExtra?: { agentSwitch?: { from: string; to: string; cause: ModelGroupSwitchCause } }): Promise<'resumed' | 'superseded' | 'no-progress'>;
+    autoRetryLastError(sessionId: string, attemptToken: number, resumeExtra?: { agentSwitch?: { from: string; to: string; cause: ModelGroupSwitchCause } }, accountSwitchGuard?: () => Promise<void>): Promise<'resumed' | 'superseded' | 'no-progress'>;
   };
   interruptedTurnAutoResumeGuard: Pick<InterruptedTurnAutoResumeGuard, 'onInterruptedTurn' | 'noteResumeSendFailed' | 'noteSourceSwitched'>;
   /** Settle a still-current paused retry into history without a banner. Opted into by the Node Host. */
@@ -61,6 +61,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
   scheduledQuotaInputs?: { has(createOpts: object): boolean };
   /** Whether another healthy account in the same pool can take this task right now. */
   canSwitchAccountNow?(sessionId: string): Promise<boolean>;
+  captureCompanionQuotaSwitch?(sessionId: string): Promise<(() => Promise<void>) | null>;
   saveTurnStartedAtForDeferred(sessionId: string): void;
   beginSchedulerAutoResume(sessionId: string, runId: string, attemptToken: number, error?: string): void;
   getStableSessionForTurnBoundary(sessionId: string): RuntimeSession | null | undefined;
@@ -96,7 +97,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
  */
 export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends object>({
   inputCoordinator, interruptedTurnAutoResumeGuard, autoResumeBookkeeping, resumeQuotaWait, botFallbackInputs, modelGroupInputs, scheduledQuotaInputs, workerInputs,
-  canSwitchAccountNow,
+  canSwitchAccountNow, captureCompanionQuotaSwitch,
   settlePausedResumeIntoHistory,
   saveTurnStartedAtForDeferred, beginSchedulerAutoResume, getStableSessionForTurnBoundary,
   pendingContinuationOnlyAutoResumeRebuilds, maybeApplySessionRuntimeFallback, pendingSessionRuntimeFallbackRebuilds,
@@ -255,7 +256,13 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                 : groupScope !== null
                   ? modelGroupSwitchCause(signals, groupScope)
                   : sanitizeRouteChangeReason(signals.reason) ?? undefined;
-              const fallback: RuntimeFallbackResult<RuntimeSession> = reportPreparation || localPreparation
+              // The accepted companion turn can stay on its configured route if its
+              // own pool admits a sibling. Use this attempt and its single queue dispatch.
+              const accountGuard = requireRouteChange && modelGroupPolicy === undefined && !startupAdmission
+                && item.createOpts.agentKind === 'codex' && isAccountUsageLimitError(signals)
+                ? await captureCompanionQuotaSwitch?.(sessionId).catch(() => null) : null;
+              if (!mayContinue()) return;
+              const fallback: RuntimeFallbackResult<RuntimeSession> = accountGuard || reportPreparation || localPreparation
                 ? { session: null, outcome: 'unchanged' }
                 : await maybeApplySessionRuntimeFallback(
                   sessionId,
@@ -276,7 +283,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                 );
               fallbackRebuildSession = fallback.session;
               if (!mayContinue()) return;
-              if (!canResumeAfterRuntimeFallback(requireRouteChange, fallback, sameRouteRetryable && !groupSwitch)) {
+              if (!accountGuard && !canResumeAfterRuntimeFallback(requireRouteChange, fallback, sameRouteRetryable && !groupSwitch)) {
                 interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, decision.attemptToken);
                 const released = autoResumeBookkeeping.finalizeSuppressedError(sessionId, decision.attemptToken, {
                   surfaceBanner: true,
@@ -301,7 +308,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
               const outcome = await inputCoordinator.autoRetryLastError(
                 sessionId,
                 decision.attemptToken,
-                ...(sourceSwitch ? [{ agentSwitch: { ...sourceSwitch, cause: modelGroupSwitchCause(signals, groupScope) } }] as const : []),
+                ...(accountGuard ? [undefined, accountGuard] as const : sourceSwitch ? [{ agentSwitch: { ...sourceSwitch, cause: modelGroupSwitchCause(signals, groupScope) } }] as const : []),
               );
               if (!attempt.isCurrent()) {
                 log.debug('interrupted-turn auto-resume completion superseded', {
