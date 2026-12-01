@@ -15705,6 +15705,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "엔진이 전환되었지만 새 엔진 시작에 실패했습니다. 메시지를 보낼 때 자동으로 재시도됩니다",
+        "waitingForCompaction": "컨텍스트 압축이 끝나면 모델 전환을 예약합니다…",
         "failed": "엔진 전환 실패: 적용되지 않음",
         "deferred": "전환 예약됨: 다음 메시지를 보낼 때 {{agent}} · {{model}}(으)로 전환됩니다"
       }

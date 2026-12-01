@@ -15891,6 +15891,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "Mecanismo alterado, mas o novo mecanismo não iniciou; haverá uma nova tentativa quando você enviar uma mensagem",
+        "waitingForCompaction": "Aguardando o fim da compactação do contexto para trocar de modelo…",
         "failed": "Falha ao trocar o mecanismo; troca não aplicada",
         "deferred": "Troca agendada: mudará para {{agent}} · {{model}} quando sua próxima mensagem for enviada"
       }

@@ -15891,6 +15891,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "Motor alterado, mas o novo motor não arrancou; voltará a tentar quando enviar uma mensagem",
+        "waitingForCompaction": "A aguardar o fim da compactação do contexto para mudar de modelo…",
         "failed": "Falha ao alterar o motor; alteração não aplicada",
         "deferred": "Alteração agendada: mudará para {{agent}} · {{model}} quando enviar a próxima mensagem"
       }

@@ -708,6 +708,7 @@ interface ChatInputProps {
   preserveDraftModel?: boolean;
   /** Freeze model/provider/effort/permission controls for audit-only tasks. */
   settingsLocked?: boolean;
+  manualCompacting?: boolean;
   /** When true, shows Stop button instead of Send button. */
   isStreaming?: boolean;
   /**
@@ -1270,6 +1271,7 @@ export function ChatInput({
   draftModelUnavailable,
   preserveDraftModel = false,
   settingsLocked: settingsLockedProp = false,
+  manualCompacting = false,
   isStreaming = false,
   isAgentBusy,
   onStop,
@@ -10503,6 +10505,7 @@ export function ChatInput({
                     onNavigateToProviders={handleNavigateToProviders}
                     onReconnectSource={handleReconnectSource}
                     switching={remoteSwitchInFlight}
+                    switchWaitingForCompaction={manualCompacting && agentSwitchInFlight}
                     disabled={
                       disabled || settingsLocked || agentSendDispatchInFlight || agentSwitchInFlight
                     }

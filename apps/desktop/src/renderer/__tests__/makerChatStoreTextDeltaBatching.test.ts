@@ -3366,6 +3366,24 @@ describe('makerChatStore text delta batching', () => {
     expect(snap.messages.some((m) => m.role === 'user' && m.content === 'next')).toBe(false);
   });
 
+  it('projects an active native manual compaction until its foreground status ends', () => {
+    onEvent?.({
+      sessionId: SESSION_ID,
+      event: {
+        type: 'status',
+        source: 'codex',
+        data: {
+          status: 'Compacting context…', isRunning: true, manualCompact: true,
+          tokenUsage: 0, contextTokens: 415010, contextWindow: 500000,
+        },
+      },
+    });
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.manualCompact).toBe(true);
+
+    emitStatus({ status: 'Done', isRunning: false });
+    expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.manualCompact).toBeUndefined();
+  });
+
   it('does not flip product isRunning for background compact status', () => {
     emitStatus({ status: 'Done', isRunning: false });
     expect(makerChatStore.getSnapshot(SESSION_ID).agentStatus.isRunning).toBe(false);

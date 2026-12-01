@@ -22,11 +22,31 @@ export default {
     'offline-favorites': { about: 'Tab reaches a selectable model below a viewport of unavailable remote favorites', data: { count: 200, offlineFavorites: true } },
     'offline-favorites-readable': { about: 'The field picker (settings width rule) retains keyboard access below unavailable remote favorites', data: { count: 200, offlineFavorites: true, readable: true } },
     'offline-favorites-removal': { about: 'Removing a focused favorite leaves focus at the visible list', data: { count: 200, offlineFavorites: true, removeFavorite: true } },
+    'compaction-switch': { about: 'A model selection waiting for compaction closes the picker and shows progress', data: { compactionSwitch: true } },
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.evaluate(() => document.fonts.ready);
     const trigger = page.locator('[data-perf-trigger] button').first();
+    if (ui.data.compactionSwitch) {
+      const list = page.getByRole('listbox');
+      const progress = ui.role === 'before' ? null
+        : page.getByText(await ui.t('newChat.chatInput.agentSwitch.waitingForCompaction'));
+      await trigger.click();
+      await list.getByRole('option', { name: /Claude Model 0 Coding/ }).click();
+      if (progress) {
+        await list.waitFor({ state: 'hidden' });
+        await progress.waitFor();
+      } else {
+        await list.getByRole('option', { name: /Claude Model 0 Coding/ }).and(page.locator('[aria-disabled="true"]')).waitFor();
+      }
+      await ui.capture('switch-waiting');
+      await page.getByRole('button', { name: 'Finish compaction' }).click();
+      await list.waitFor({ state: 'hidden' });
+      await trigger.getByText('Claude Model 0 Coding').waitFor();
+      await progress?.waitFor({ state: 'hidden' });
+      return;
+    }
     // Browser regression for #11684: native Tab cannot enter the virtual list
     // when the first viewport contains only disabled options and the next selectable row is offscreen.
     if (ui.data.offlineFavorites) {

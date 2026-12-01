@@ -15705,6 +15705,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "引擎已切換，但新引擎啟動失敗；傳送訊息時會自動重試",
+        "waitingForCompaction": "正在等待上下文壓縮完成，隨後登記模型切換…",
         "failed": "引擎切換失敗，未生效",
         "deferred": "已登記切換：下一則訊息發出時將切換到 {{agent}} · {{model}}"
       }

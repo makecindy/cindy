@@ -15764,6 +15764,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "Engine switched, but the new engine failed to start; it will retry when you send a message",
+        "waitingForCompaction": "Waiting for context compaction before switching models…",
         "failed": "Engine switch failed; not applied",
         "deferred": "Switch scheduled: will change to {{agent}} · {{model}} when your next message is sent"
       }
