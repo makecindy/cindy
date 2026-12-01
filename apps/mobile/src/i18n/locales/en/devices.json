@@ -13,6 +13,7 @@
   "usageTitle": "Usage overview",
   "usageOnlyDevice": "{{name}} only",
   "usagePlans": "Plan allowances",
+  "usagePlanExpiresAt": "Plan expires: {{time}}",
   "usageBudget": "Remaining period budget",
   "usageWaiting": "Plan allowances and today’s usage appear once your computer connects",
   "usageUpdateDesktop": "Update Cindy on your computer to see usage",

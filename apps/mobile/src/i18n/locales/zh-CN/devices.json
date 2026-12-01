@@ -13,6 +13,7 @@
   "usageTitle": "用量概览",
   "usageOnlyDevice": "仅 {{name}}",
   "usagePlans": "套餐余量",
+  "usagePlanExpiresAt": "套餐到期：{{time}}",
   "usageBudget": "本期预算剩余",
   "usageWaiting": "连上电脑后，这里会显示套餐余量和今日用量",
   "usageUpdateDesktop": "更新电脑上的 Cindy 后即可查看用量",

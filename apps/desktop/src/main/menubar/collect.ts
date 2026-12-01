@@ -1012,6 +1012,7 @@ export function pluginEngineSource(
     brand: engine.name,
     account: null,
     plan: null,
+    ...(usage?.planExpiresAt !== undefined ? { planExpiresAtMs: usage.planExpiresAt } : {}),
     windows,
     ...(balances.length > 0 ? { balances } : {}),
     credits: null,

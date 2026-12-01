@@ -13,3 +13,5 @@
 其他电脑离线或单个账号读取失败时，该账号保留最后读数最多 3 天，单元格带可选 `stale` 且 `when` 写成「x 小时前」。
 单元格的可选 `resetsAtMs`、`stale` 只进 Desktop 内部视图模型与快照，菜单栏 helper 忽略未知字段。无服务端、relay
 或数据库变更；手机侧组件扩展需要原生新包，见 [Mobile 冷更边界](../mobile-development.md#原生配置与-runtime-fingerprint冷更边界)。
+
+订阅来源可附加 `planExpiresAtMs`，供移动端前台套餐余量卡显示套餐到期时间。旧端忽略该字段，未上报时不显示到期行。该字段不更改 `resetsAtMs` 或额度计算。

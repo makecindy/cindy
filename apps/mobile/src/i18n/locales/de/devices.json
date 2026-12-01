@@ -13,6 +13,7 @@
   "usageTitle": "Nutzungsübersicht",
   "usageOnlyDevice": "Nur {{name}}",
   "usagePlans": "Verbleibende Kontingente",
+  "usagePlanExpiresAt": "Tarif läuft ab: {{time}}",
   "usageBudget": "Verbleibendes Periodenbudget",
   "usageWaiting": "Kontingente und heutige Nutzung erscheinen, sobald dein Computer verbunden ist",
   "usageUpdateDesktop": "Aktualisiere Cindy auf deinem Computer, um die Nutzung zu sehen",

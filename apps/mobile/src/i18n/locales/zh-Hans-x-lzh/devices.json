@@ -13,6 +13,7 @@
   "usageTitle": "用度总览",
   "usageOnlyDevice": "唯 {{name}}",
   "usagePlans": "诸约余量",
+  "usagePlanExpiresAt": "约满：{{time}}",
   "usageBudget": "本期预算之余",
   "usageWaiting": "既连电脑，诸约余量及今日耗用当见于此",
   "usageUpdateDesktop": "更新电脑之 Cindy，即可观耗用",

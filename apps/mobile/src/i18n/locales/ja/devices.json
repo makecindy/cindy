@@ -13,6 +13,7 @@
   "usageTitle": "使用量",
   "usageOnlyDevice": "{{name}} のみ",
   "usagePlans": "プランの残り利用枠",
+  "usagePlanExpiresAt": "プランの有効期限：{{time}}",
   "usageBudget": "今期の残り予算",
   "usageWaiting": "パソコンに接続すると、プランの残り利用枠と今日の使用量がここに表示されます",
   "usageUpdateDesktop": "パソコンの Cindy をアップデートすると使用量を確認できます",

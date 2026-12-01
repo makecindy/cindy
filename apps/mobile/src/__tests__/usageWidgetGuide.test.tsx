@@ -18,7 +18,6 @@ vi.mock('react-native', () => ({ Platform: mock.platform, View: ({ children, acc
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaView: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
 vi.mock('expo-router', () => ({
   useRouter: () => ({}),
-  useIsFocused: () => true,
   Stack: { Toolbar: Object.assign(({ children }: { children: ReactNode }) => children, {
     Button: (props: { onPress(): void }) => { mock.nativeButton = true; mock.action = props; return null; },
   }) },

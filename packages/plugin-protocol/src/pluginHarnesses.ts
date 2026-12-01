@@ -242,6 +242,8 @@ const HARNESS_MODES_MAX = 16;
 export interface GhostHarnessUsage {
   /** Unix epoch milliseconds at which the source was checked. */
   updatedAt: number;
+  /** Subscription expiry in epoch milliseconds, independently of quota windows. */
+  planExpiresAt?: number;
   /**
    * `models`: the engine model ids this window limits; absent = every model. `windowMinutes`: the
    * window's length, which lets Cindy prefer the account whose quota expires soonest; absent =
@@ -259,6 +261,7 @@ function validTimestamp(value: unknown): value is number {
 export function parseGhostHarnessUsage(raw: unknown): GhostHarnessUsage | undefined {
   if (!isRecord(raw) || !validTimestamp(raw.updatedAt)) return undefined;
   const usage: GhostHarnessUsage = { updatedAt: raw.updatedAt };
+  if (validTimestamp(raw.planExpiresAt)) usage.planExpiresAt = raw.planExpiresAt;
   if (raw.windows !== undefined) {
     if (!Array.isArray(raw.windows) || raw.windows.length > 24) return undefined;
     usage.windows = [];

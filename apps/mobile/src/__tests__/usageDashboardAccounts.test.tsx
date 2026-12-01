@@ -1,11 +1,9 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from 'react';
-import { createRoot } from 'react-dom/client';
+import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, it, expect, vi } from 'vitest';
 import { ANTIGRAVITY_MARK_PATH } from '@cindy/maker-shared/branding';
 import type { MobileUsageWidgetSnapshot as Snapshot, MobileUsageWidgetSource as Source } from '@cindy/maker-shared/device-link-contract';
-import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { UsageQuotaColumns } from '@/widgets/UsageQuotaColumns';
 import { DrawerUsage, UsageDashboard } from '@/widgets/UsageDashboard';
 
@@ -15,10 +13,6 @@ const sync = vi.hoisted(() => ({ state: null as unknown }));
 vi.mock('@/widgets/usageWidgetSync', () => ({
   automaticUsageState: () => sync.state, readUsageWidgetStore: () => null, subscribeUsageWidgetStore: () => () => {},
 }));
-const deviceLink = vi.hoisted(() => ({
-  invoke: vi.fn(), status: 'online', getPresenceAvailability: () => true,
-}));
-vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => deviceLink }));
 vi.mock('@/session/MobileProviderMark', () => ({
   MobileProviderMark: ({ name }: { name: string }) => <span data-monogram={name} />,
 }));
@@ -42,15 +36,14 @@ vi.mock('react-native-svg', () => ({
   Defs: () => null, ClipPath: () => null, LinearGradient: () => null, Stop: () => null,
 }));
 vi.mock('lucide-react-native', () => ({ ChevronRight: () => null }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, options?: { time?: string }) => options?.time ? key + ' ' + options.time : key, i18n: { language: 'en' } }) }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: { children?: ReactNode }) => <span>{children}</span> }));
 vi.mock('react-native', () => ({
   // Chart segments carry their series color as an inline background.
   View: ({ children, style }: { children?: ReactNode; style?: { backgroundColor?: string } }) =>
     <div data-fill={style?.backgroundColor}>{children}</div>,
   Pressable: ({ children }: { children?: ReactNode }) => <button>{children}</button>,
-  Image: ({ source }: { source: { uri: string } }) => <img alt="" src={source.uri} />,
-  AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
+  Image: ({ source }: { source: string }) => <img alt="" src={source} />,
   StyleSheet: { create: (styles: unknown) => styles },
 }));
 // Every theme color resolves to its own token name, so assertions can name colors.
@@ -98,44 +91,6 @@ describe('usage overview for different account types', () => {
   });
 });
 
-// Unit regression: the card previously ignored the device catalogue. A minimal
-// catalogue reply distinguishes the same engine on two computers and a same-name sibling.
-it('shows the reporting computers’ plugin icons and falls back for a missing image', async () => {
-  const providerId = 'acp-plugin:_ns__local__cindy-qoder-acp:qoder';
-  const icon = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mNgAAIAAAUAATHoqMYAAAAASUVORK5CYII=';
-  const remoteIcon = 'data:image/png;base64,AA==';
-  const siblingId = 'acp-plugin:another-qoder:qoder';
-  const entry = { providerId, name: 'Qoder', iconDataUrl: icon };
-  deviceLink.invoke.mockImplementation(async (deviceId: string) => deviceId === 'reporter'
-    ? [entry, { providerId: siblingId, name: 'Qoder' }]
-    : [{ ...entry, iconDataUrl: remoteIcon }]);
-  setMobileAuthOwner('quota-test');
-  const host = document.createElement('div');
-  const root = createRoot(host);
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const source = { ...subscription, name: 'Qoder', monogram: 'Q', value: '93' };
-  try {
-    await act(async () => {
-      root.render(<UsageDashboard deviceId="reporter" snapshot={snapshotOf([
-        { ...source, id: providerId },
-        { ...source, id: `remote:other:${providerId}:account:second` },
-        { ...source, id: siblingId },
-      ])} />);
-    });
-    expect(Array.from(host.querySelectorAll('img'), image => image.getAttribute('src'))).toEqual([icon, remoteIcon]);
-    expect(host.querySelectorAll('[data-monogram="Q"]')).toHaveLength(1);
-    expect(host.textContent).toContain('93%');
-    expect(deviceLink.invoke.mock.calls).toEqual([
-      ['reporter', 'maker:list-plugin-engines', []], ['other', 'maker:list-plugin-engines', []],
-    ]);
-  } finally {
-    await act(async () => root.unmount());
-    setMobileAuthOwner(null);
-    deviceLink.invoke.mockReset();
-    vi.unstubAllGlobals();
-  }
-});
-
 describe('widget quota countdowns', () => {
   const strings = {
     'durationShort.days': '{{d}}d',
@@ -155,6 +110,42 @@ describe('widget quota countdowns', () => {
     expect(columns({ ...legacy, id: 'remote:computer:acp-plugin:legacy:cli', name: 'Office Mac', detail }))
       .toContain(ANTIGRAVITY_MARK_PATH);
     expect(columns(legacy)).not.toContain(ANTIGRAVITY_MARK_PATH);
+  });
+  // Unit: exercise the rendered quota column with only snapshot data. The
+  // stable source ID still works when its name is masked or an account is pooled.
+  it('renders the bundled Qoder mark and keeps the same-name fallback and percentage', () => {
+    const pngLoader = require.extensions['.png'];
+    require.extensions['.png'] = (module, filename) => { module.exports = filename; };
+    try {
+      const source = { ...subscription, value: '93', unit: '%', name: 'Qoder', monogram: 'Q' };
+      const id = 'acp-plugin:_ns__local__cindy-qoder-acp:qoder';
+      for (const [sourceId, compact] of [[id, false], [`remote:computer:${id}:account:second`, true]] as const) {
+        const html = columns({ ...source, id: sourceId, name: compact ? 'Work account' : 'Antigravity' }, compact);
+        const body = new DOMParser().parseFromString(html, 'text/html').body;
+        expect(body.querySelector('img')?.getAttribute('src')).toMatch(/brand-marks\/qoder\.png$/);
+        expect(body.textContent).toContain('93%');
+      }
+      const fallback = columns({ ...source, id: 'acp-plugin:unrelated:qoder' });
+      expect(fallback).toContain('data-monogram="Q"');
+      expect(fallback).not.toContain('<img');
+    } finally {
+      if (pngLoader) require.extensions['.png'] = pngLoader;
+      else delete require.extensions['.png'];
+    }
+  });
+  // Unit: the full card keeps the organization quota and adds the separate
+  // subscription deadline. A legacy snapshot has no deadline line.
+  it('shows plan expiry alongside 93% without treating it as a quota reset', () => {
+    const source = { ...subscription, value: '93', fill: 0.9265 };
+    const planExpiresAtMs = Date.UTC(2026, 11, 22, 16);
+    const text = (input: Source) => new DOMParser().parseFromString(columns(input), 'text/html').body.textContent;
+    expect(text(source)).not.toContain('devices.usagePlanExpiresAt');
+    const rendered = text({ ...source, planExpiresAtMs });
+    expect(rendered).toContain('93%');
+    expect(rendered).toContain('devices.usagePlanExpiresAt ' + new Date(planExpiresAtMs).toLocaleString('en', {
+      year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+    }));
+    expect(rendered).not.toContain('session.menu.usage.awaitingRefresh');
   });
   it('uses the reset deadline in both layouts and rounds compact durations to the largest unit', () => {
     const source = { ...subscription, when: 'old time', resetsAtMs: Date.now() + 36 * 3_600_000 + 30_000 };
