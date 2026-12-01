@@ -24945,7 +24945,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     markRemoteSettingPersistedInsideHandler,
     getDesktopProviderService,
     resolveConfiguredContextWindow,
-    readEffectiveStoredContextWindowBudget,
+    // 共享端口的语义是「本任务的窗口预算」；桌面侧在此绑到有效预算（任务级 ?? 伙伴默认）。
+    readStoredSessionContextWindowBudget: readEffectiveStoredContextWindowBudget,
     listSshCodexProviders,
     getCodexProxyAuthInjectionState,
     recordSessionContextSnapshot,
