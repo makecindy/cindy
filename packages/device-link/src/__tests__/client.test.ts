@@ -7466,6 +7466,54 @@ describe('DeviceLinkClient', () => {
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
+  // Unit, PR #14543 review: Agent-Net's PortableSocket replies to ping inside send().
+  // Registering after the write paired each pong with the previous ping (~20s "slow").
+  it('relay heartbeat pairs a pong delivered synchronously inside send', async () => {
+    vi.useFakeTimers();
+    const h = makeHeartbeatHarness(20_000);
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current(); ws.ack();
+      const write = ws.send.bind(ws);
+      ws.send = (data: string) => {
+        write(data);
+        if ((JSON.parse(data) as Envelope).kind === 'ping') ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      };
+      await vi.advanceTimersByTimeAsync(60_000);
+      h.client.notifyNetworkChanged({ urgent: true }); await vi.advanceTimersByTimeAsync(0);
+      expect(ws.sent.filter(e => e.kind === 'ping')).toHaveLength(4);
+      expect(h.client.getRelayRttMs()).toBe(0);
+      expect(h.records('heartbeat')).toHaveLength(0);
+      h.client.stop();
+      expect(h.records('heartbeat-summary')).toMatchObject([{ samples: 4, medianMs: 0, maxMs: 0, overdue: 0, dropped: 0 }]);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  it('relay heartbeat withdraws a ping that was never written', async () => {
+    vi.useFakeTimers();
+    const h = makeHeartbeatHarness(20_000);
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current(); ws.ack();
+      const write = ws.send.bind(ws);
+      let failNextPing = true;
+      ws.send = (data: string) => {
+        if (failNextPing && (JSON.parse(data) as Envelope).kind === 'ping') {
+          failNextPing = false;
+          throw new Error('socket write failed');
+        }
+        write(data);
+      };
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(ws.sent.filter(e => e.kind === 'ping')).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      // A stale registration would pair this pong with the failed ping (21s) and flag it overdue.
+      expect(h.client.getRelayRttMs()).toBe(1_000);
+      expect(h.records('heartbeat')).toHaveLength(0);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
   it('非 pong 的有效入站流量也能阻止心跳误判共享连接', async () => {
     // 这条验证的是 heartbeat tick 与入站活动的逻辑顺序，不是宿主定时器精度。
     // Windows 高负载 runner 会把 4ms/8ms 真实 timer 一起推迟，再先执行较早注册的

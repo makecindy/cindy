@@ -3500,8 +3500,16 @@ export class DeviceLinkClient {
   }
 
   private sendHeartbeatPing(sentAt: number): void {
-    this.sendEnvelope({ v: PROTOCOL_VERSION, kind: 'ping' });
-    this.relayHeartbeat?.sentPing(sentAt);
+    // Register before writing: Agent-Net's PortableSocket answers inside send(),
+    // so a later registration would pair every pong with the previous ping.
+    const measurement = this.relayHeartbeat;
+    measurement?.sentPing(sentAt);
+    let written = false;
+    try {
+      written = this.sendEnvelope({ v: PROTOCOL_VERSION, kind: 'ping' });
+    } finally {
+      if (!written) measurement?.cancelPing(sentAt);
+    }
   }
 
   private clearTimers(): void {

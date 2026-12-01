@@ -190,6 +190,12 @@ export class RelayHeartbeatMeasurements {
     this.sentAt.push(now);
   }
 
+  /** Withdraw a registration whose ping was never written. An evicted older
+   * ping was already on the wire, so its untracked pong stays expected. */
+  cancelPing(sentAt: number): void {
+    if (this.sentAt[this.sentAt.length - 1] === sentAt) this.sentAt.pop();
+  }
+
   receivedPong(now: number): void {
     if (this.untrackedPongs > 0) {
       this.untrackedPongs--;
