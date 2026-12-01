@@ -16,7 +16,7 @@ import { isAuthorized } from './api-token.mjs';
 import { clientErrorMessage } from './client-error.mjs';
 import { createLogger } from '../../desktop/src/main/logger.ts';
 import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
-import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
+import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_PASSWORD_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
 import { buildWebShim } from './web-client-build.mjs';
 import { HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_PREFIX } from '@cindy/maker-shared/host-ipc-registry';
 
@@ -83,7 +83,16 @@ function serveWebApp(request, response, deps, urlPath) {
 }
 
 export function createHostServer(input) {
-  const deps = { ...input, webAuth: input.webAuth ?? createWebAuth() };
+  const deps = { ...input, webAuth: input.webAuth ?? createWebAuth({ passcode: input.webPasscode }) };
+  const useSecureCookie = (request) => {
+    if (!deps.secureWebCookies) return false;
+    if (!deps.allowLanHttp) return true;
+    try {
+      return (deps.allowedWebOrigins ?? []).includes(new URL(`https://${request.headers.host ?? ''}`).origin);
+    } catch {
+      return false;
+    }
+  };
   const service = input.service ?? createHostService(deps);
   // One compilation per Host, shared by concurrent page loads. A failed build
   // may be retried after its source/dependency is repaired.
@@ -136,7 +145,7 @@ export function createHostServer(input) {
       response.setHeader('referrer-policy', 'no-referrer');
       response.setHeader('x-content-type-options', 'nosniff');
       response.setHeader('x-frame-options', 'DENY');
-      if (!isLoopbackRequest(request, { allowedOrigins: deps.allowedWebOrigins })) { send(response, 403, { error: 'origin_not_allowed' }); return; }
+      if (!isLoopbackRequest(request, { allowedOrigins: deps.allowedWebOrigins, allowLanHttp: deps.allowLanHttp })) { send(response, 403, { error: 'origin_not_allowed' }); return; }
       // An updating Desktop reconnects to the *same* backend. Do not execute a
       // stale client's writes after another Host reuses its address. Existing
       // clients without the optional header retain the original recovery path.
@@ -278,16 +287,28 @@ export function createHostServer(input) {
         const body = await readJson(request);
         // Logout can begin while a request body is arriving.
         if (ownerPaused || logoutFlight) { send(response, 409, { error: 'owner_runtime_unavailable' }); return; }
-        const session = deps.webAuth.exchange(body.code);
-        if (!session) { send(response, 401, { error: 'pairing_expired' }); return; }
-        send(response, 200, { connected: true }, { 'set-cookie': `cindy_host_web=${session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${deps.secureWebCookies ? '; Secure' : ''}` });
+        let session = null;
+        const candidatePasscode = typeof body.passcode === 'string' ? body.passcode : null;
+        if (candidatePasscode !== null && deps.webAuth.hasPassword?.()) {
+          const auth = deps.webAuth.authenticatePassword(candidatePasscode, request.socket?.remoteAddress);
+          if (!auth.ok) {
+            send(response, auth.reason === 'rate_limited' ? 429 : 401, { error: auth.reason });
+            return;
+          }
+          session = auth.session;
+        } else {
+          session = deps.webAuth.exchange(body.code);
+          if (!session) { send(response, 401, { error: 'pairing_expired' }); return; }
+        }
+        send(response, 200, { connected: true }, { 'set-cookie': `cindy_host_web=${session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${useSecureCookie(request) ? '; Secure' : ''}` });
         return;
       }
       if ((request.method === 'GET' || request.method === 'HEAD') && (url.pathname === '/connect' || url.pathname === '/connect.js'
         || (url.pathname === '/' && !isWebAuthorized(request, deps)))) {
         const script = url.pathname === '/connect.js';
+        const page = deps.webAuth.hasPassword?.() ? CONNECT_PASSWORD_PAGE : CONNECT_PAGE;
         response.writeHead(200, { 'content-type': script ? 'text/javascript; charset=utf-8' : 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-        response.end(request.method === 'HEAD' ? undefined : script ? CONNECT_SCRIPT : CONNECT_PAGE);
+        response.end(request.method === 'HEAD' ? undefined : script ? CONNECT_SCRIPT : page);
         return;
       }
 
@@ -320,7 +341,7 @@ export function createHostServer(input) {
         const body = await readJson(request);
         if (url.pathname === '/api/auth/logout') {
           const result = await logout();
-          send(response, 200, result, { 'set-cookie': `cindy_host_web=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${deps.secureWebCookies ? '; Secure' : ''}` });
+          send(response, 200, result, { 'set-cookie': `cindy_host_web=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${useSecureCookie(request) ? '; Secure' : ''}` });
           return;
         }
         const caller = deps.webAuth.caller?.(request.headers.cookie)

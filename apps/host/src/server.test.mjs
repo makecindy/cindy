@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { request as httpRequest } from 'node:http';
-import { createWebAuth, readAllowedWebOrigins } from './web-auth.mjs';
+import { createWebAuth, readAllowedWebOrigins, readHostBindAddress, readWebPassword } from './web-auth.mjs';
+import { parseHostWebArgs, resolveDesktopProfileDir } from '../../../scripts/host-web.mjs';
 import { WebSocket } from 'ws';
 import { createPlatformClientBridge } from './platform/client-bridge.ts';
 import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
@@ -877,4 +878,73 @@ test('host provider settings validate owner/catalog bounds, roll back failed ico
   ]);
   owner = { dataOwnerId: 'owner-1', generation: 3, pending: true };
   await assert.rejects(settings.setModelDisable({ kind: 'reset', providerId: 'custom-relay' }), /active account changed/);
+});
+
+// 测试价值
+// - 生产入口：web-auth.mjs（readWebPassword / readHostBindAddress / createWebAuth）、server.mjs（/connect 与 /web/session）
+//   与 scripts/host-web.mjs（parseHostWebArgs / resolveDesktopProfileDir）。
+// - 依据：快捷启动模式支持网页密码直连与显式局域网 IP 绑定，同时守住安全底线（非回环绑定必须带 ≥8 位密码或可信
+//   HTTPS origin；密码错 10 次触发 429 限速；LAN 模式只接受 IP/.local 同源，拒绝外部域名 DNS 重绑定）。
+// - 现有覆盖缺口：此前无网页密码登录、限速、LAN HTTP 边界及 host:web 参数/配置目录解析单测。
+// - 最小失败输入：未设密码绑 0.0.0.0、短密码、连续输错密码、经外部域名访问 LAN 模式、空目录与多目录查找桌面配置。tier：unit。
+test('web password auth, LAN bind guards, and host:web launcher enforce security and profile reuse', async t => {
+  assert.throws(() => readWebPassword('short'), /at least 8 characters/);
+  assert.equal(readWebPassword('  fixture-passphrase-1234  '), 'fixture-passphrase-1234');
+  assert.throws(() => readHostBindAddress('0.0.0.0', {}), /requires CINDY_HOST_WEB_PASSWORD/);
+  assert.throws(() => readHostBindAddress('not-an-ip', { webPassword: 'fixture-passphrase-1234' }), /IP address or localhost/);
+  assert.deepEqual(readHostBindAddress('0.0.0.0', { webPassword: 'fixture-passphrase-1234' }), { host: '0.0.0.0', isLanBind: true });
+
+  const request = await withServer(t, { webPasscode: 'fixture-passphrase-1234', allowLanHttp: true });
+  const lanHeaders = { host: '198.51.100.20:3456', origin: 'http://198.51.100.20:3456' };
+
+  // LAN HTTP accepts literal IP same-origin, rejects arbitrary public domains and cross-origin CSRF.
+  assert.equal((await request('/api/sessions/list', { method: 'POST', headers: lanHeaders })).status, 401);
+  assert.equal((await request('/api/sessions/list', { method: 'POST', headers: { host: 'evil.example:3456', origin: 'http://evil.example:3456' } })).status, 403);
+  assert.equal((await request('/api/sessions/list', { method: 'POST', headers: { host: '198.51.100.20:3456', origin: 'http://evil.example' } })).status, 403);
+
+  // Connect page exposes login form when passcode auth is enabled.
+  const connectPage = await request('/connect', { headers: lanHeaders });
+  assert.equal(connectPage.status, 200);
+  assert.match(connectPage.body, /id="login-form"/);
+
+  // Wrong passcode fails, then rate limits after 10 attempts; valid passcode on a fresh server issues cookie.
+  for (let i = 0; i < 10; i++) {
+    const wrong = await request('/web/session', { method: 'POST', headers: lanHeaders, body: JSON.stringify({ passcode: 'wrong-passphrase-9999' }) });
+    assert.equal(wrong.status, 401);
+  }
+  const limited = await request('/web/session', { method: 'POST', headers: lanHeaders, body: JSON.stringify({ passcode: 'fixture-passphrase-1234' }) });
+  assert.equal(limited.status, 429);
+
+  const fresh = await withServer(t, { webPasscode: 'fixture-passphrase-1234', allowLanHttp: true });
+  const login = await fresh('/web/session', { method: 'POST', headers: lanHeaders, body: JSON.stringify({ passcode: 'fixture-passphrase-1234' }) });
+  assert.equal(login.status, 200);
+  const setCookie = login.headers.get('set-cookie') ?? '';
+  assert.match(setCookie, /cindy_host_web=/);
+  assert.doesNotMatch(setCookie, /; Secure/);
+  const cookie = setCookie.split(';')[0];
+  assert.equal((await fresh('/api/sessions/list', { method: 'POST', headers: { ...lanHeaders, cookie } })).status, 200);
+
+  // host:web arg parser auto-generates passcode for --lan and supports pnpm's `--` separator.
+  const lanParsed = parseHostWebArgs(['--', '--lan', '--port', '3499'], {});
+  assert.equal(lanParsed.bind, '0.0.0.0');
+  assert.equal(lanParsed.port, 3499);
+  assert.equal(lanParsed.generatedPasscode, true);
+  assert.ok(lanParsed.passcode.length >= 12);
+
+  const httpsParsed = parseHostWebArgs(['--url', 'https://cindy.example', '--password', 'fixture-passphrase-1234'], {});
+  assert.equal(httpsParsed.bind, '127.0.0.1');
+  assert.deepEqual(httpsParsed.allowedOrigins, ['https://cindy.example']);
+
+  // Profile resolver prefers Desktop profile containing an owner DB over empty fallback.
+  const fakeHome = path.join(os.tmpdir(), 'cindy-fixture-home');
+  const globalDir = path.join(fakeHome, '.config', 'CindyGlobal');
+  const cnDir = path.join(fakeHome, '.config', 'Cindy');
+  const chosen = resolveDesktopProfileDir({
+    env: {},
+    platform: 'linux',
+    homeDir: fakeHome,
+    existsSync: p => p === globalDir || p === cnDir,
+    readdirSync: p => (p === cnDir ? ['cindy-owner1.db'] : []),
+  });
+  assert.equal(chosen, cnDir);
 });

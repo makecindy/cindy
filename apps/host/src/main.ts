@@ -210,7 +210,7 @@ import {
 } from './profile-settings.mjs';
 import { createCredentialStore } from './credentials/store.mjs';
 import { createHostServer } from './server.mjs';
-import { readAllowedWebOrigins } from './web-auth.mjs';
+import { readAllowedWebOrigins, readHostBindAddress, readWebPassword } from './web-auth.mjs';
 import { createPlatformClientBridge } from './platform/client-bridge.js';
 import { createSnapshotProcess } from './snapshot-process.mjs';
 import { configureGhostSnapshotProcess } from '../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
@@ -2877,7 +2877,9 @@ let startup: Promise<void> = Promise.resolve();
 
 const service = createHostService(serverDeps);
 const allowedWebOrigins = readAllowedWebOrigins();
-const server = createHostServer({ ...serverDeps, allowedWebOrigins, secureWebCookies: allowedWebOrigins.length > 0, service, platformClient: () => platformClient,
+const webPasscode = readWebPassword();
+const hostBind = readHostBindAddress(process.env.CINDY_HOST_BIND, { webPassword: webPasscode, allowedOrigins: allowedWebOrigins });
+const server = createHostServer({ ...serverDeps, allowedWebOrigins, webPasscode, allowLanHttp: hostBind.isLanBind, secureWebCookies: allowedWebOrigins.length > 0, service, platformClient: () => platformClient,
   telegramControl: (body: Record<string, unknown>) => {
     if (!telegram) throwIpcError('PRECONDITION_FAILED', 'Telegram is unavailable');
     return telegram.control(body);
@@ -3425,10 +3427,11 @@ server.on('error', (error) => {
   stop();
 });
 
-server.listen(PORT, '127.0.0.1', () => {
+server.listen(PORT, hostBind.host, () => {
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Host listener address is unavailable');
-  const baseUrl = `http://127.0.0.1:${address.port}`;
+  const loopbackHost = hostBind.host === '::1' ? '[::1]' : '127.0.0.1';
+  const baseUrl = `http://${loopbackHost}:${address.port}`;
   // Endpoint discovery for clients on this machine: a pid plus the loopback URL.
   // Explicit clients and host:open use this endpoint; desktop startup stays unchanged.
   try {
@@ -3439,10 +3442,11 @@ server.listen(PORT, '127.0.0.1', () => {
     stop();
     return;
   }
-  console.log(`cindy-host listening on ${baseUrl}`);
+  const listenLabel = hostBind.isLanBind ? `http://${hostBind.host}:${address.port}` : baseUrl;
+  console.log(`cindy-host listening on ${listenLabel}`);
   // Packaged logging captures console.* to disk. Operators and service
   // supervisors still need the non-secret loopback readiness address on stdout.
-  process.stdout.write(`cindy-host listening on ${baseUrl}\n`);
+  process.stdout.write(`cindy-host listening on ${listenLabel}\n`);
   startup = (async () => {
     // The loopback endpoint already answers /health while a cold PAC loads.
     await proxyWarmup;
