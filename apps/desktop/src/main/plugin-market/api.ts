@@ -37,6 +37,11 @@ import { getClientEndpoint } from '../clientEndpointsService.js';
 import { createLogger } from '../logger.js';
 import { serverApiFetch, type ApiFetchOptions } from '../serverApiClient.desktop.js';
 import { pluginObjectUrlOptions } from './objectUrlPolicy.js';
+import {
+  extractPluginMarketRateLimitInfo,
+  getActivePluginMarketRateLimitHooks,
+  type PluginMarketRateLimitHooks,
+} from './rateLimit.js';
 
 const log = createLogger('plugin-market-api');
 const PLUGIN_MARKET_API_TIMEOUT_MS = 15_000;
@@ -122,7 +127,66 @@ export class PluginMarketApi {
     private readonly getClientVersion: () => string = () => '0.0.0',
     private readonly getBaseUrl: () => string = () => getClientEndpoint('pluginApiBaseUrl'),
     private readonly now: () => number = Date.now,
+    private readonly rateLimitHooks?: PluginMarketRateLimitHooks,
   ) {}
+
+  private activeRateLimitHooks(): PluginMarketRateLimitHooks | undefined {
+    const scoped = getActivePluginMarketRateLimitHooks();
+    if (!scoped) return this.rateLimitHooks;
+    if (!this.rateLimitHooks) return scoped;
+    const instance = this.rateLimitHooks;
+    return {
+      beforeHop: (baseUrl) => {
+        instance.beforeHop?.(baseUrl);
+        scoped.beforeHop?.(baseUrl);
+      },
+      onRateLimited: (info) => {
+        instance.onRateLimited?.(info);
+        scoped.onRateLimited?.(info);
+      },
+    };
+  }
+
+  private async fetchWithRateLimit<T>(
+    apiPath: string,
+    options: Omit<ApiFetchOptions, 'baseUrl'>,
+  ): Promise<T> {
+    const hooks = this.activeRateLimitHooks();
+    if (!hooks) {
+      return this.fetcher<T>(apiPath, options);
+    }
+    let lastHopBaseUrl: string | undefined;
+    let observedRetryAt: number | undefined;
+    let observedBaseUrl: string | undefined;
+    const wrappedOptions: Omit<ApiFetchOptions, 'baseUrl'> = {
+      ...options,
+      beforeHop: (resolvedBaseUrl) => {
+        lastHopBaseUrl = resolvedBaseUrl;
+        options.beforeHop?.(resolvedBaseUrl);
+        hooks.beforeHop?.(resolvedBaseUrl);
+      },
+      onRetryAfter: (retryAt, servedBaseUrl) => {
+        observedRetryAt = retryAt;
+        observedBaseUrl = servedBaseUrl;
+        options.onRetryAfter?.(retryAt, servedBaseUrl);
+        hooks.onRateLimited?.({ retryAt, servedBaseUrl });
+      },
+    };
+    try {
+      return await this.fetcher<T>(apiPath, wrappedOptions);
+    } catch (error) {
+      const info = extractPluginMarketRateLimitInfo(error);
+      if (!info.suppressedByCooldown && (info.isRateLimited || observedRetryAt !== undefined)) {
+        const servedBaseUrl = info.servedBaseUrl ?? observedBaseUrl ?? lastHopBaseUrl ?? this.getBaseUrl();
+        const retryAt = info.retryAt ?? observedRetryAt;
+        hooks.onRateLimited?.({
+          ...(retryAt !== undefined ? { retryAt } : {}),
+          servedBaseUrl,
+        });
+      }
+      throw error;
+    }
+  }
 
   private isKnownLegacyServer(): boolean {
     const key = this.getBaseUrl();
@@ -146,7 +210,7 @@ export class PluginMarketApi {
     const search = new URLSearchParams({ limit: '100', usage: 'none' });
     if (cursor) search.set('cursor', cursor);
     try {
-      return parsePluginReadPage(await this.fetcher<unknown>(`/api/plugins/defaults?${search}`, this.requestOptions()), pluginObjectUrlOptions());
+      return parsePluginReadPage(await this.fetchWithRateLimit<unknown>(`/api/plugins/defaults?${search}`, this.requestOptions()), pluginObjectUrlOptions());
     } catch (error) {
       const status = httpStatus(error);
       if (status === 404 || status === 405 || (status === 400 && cursor === null)) {
@@ -201,7 +265,7 @@ export class PluginMarketApi {
     if (options.query?.trim()) search.set('query', options.query.trim());
     if (options.cursor) search.set('cursor', options.cursor);
     if (options.sort) search.set('sort', options.sort);
-    const response = await this.fetcher<unknown>(`/api/plugins/catalog?${search}`, {
+    const response = await this.fetchWithRateLimit<unknown>(`/api/plugins/catalog?${search}`, {
       ...this.requestOptions(),
       ...(options.sort && options.cursor ? {
         allowedRedactedErrorCodes: [...PLUGIN_MARKET_PASSTHROUGH_ERROR_CODES, 'INVALID_PARAMS'],
@@ -257,7 +321,7 @@ export class PluginMarketApi {
     if (this.isKnownLegacyServer()) throw new PluginMarketEndpointUnsupportedError();
     try {
       const query = publishers === 'public' ? '?publishers=public&usage=none' : '?usage=none';
-      const response = await this.fetcher<unknown>(`/api/plugins/recommendations${query}`, this.requestOptions());
+      const response = await this.fetchWithRateLimit<unknown>(`/api/plugins/recommendations${query}`, this.requestOptions());
       return parsePluginRecommendations(response, { ...pluginObjectUrlOptions(), publishers });
     } catch (error) {
       if (await this.confirmLegacyServer(error, true)) throw new PluginMarketEndpointUnsupportedError();
@@ -269,7 +333,7 @@ export class PluginMarketApi {
     const body = parsePluginResolveRequest({ targets, ...(query?.trim() ? { query: query.trim() } : {}) });
     if (this.isKnownLegacyServer()) return this.legacyResolve(targets, query);
     try {
-      return parsePluginResolveResponse(await this.fetcher<unknown>('/api/plugins/resolve?usage=none', {
+      return parsePluginResolveResponse(await this.fetchWithRateLimit<unknown>('/api/plugins/resolve?usage=none', {
         ...this.requestOptions(), method: 'POST', body,
       }), targets, pluginObjectUrlOptions());
     } catch (error) {
@@ -345,7 +409,7 @@ export class PluginMarketApi {
       if (query?.trim()) search.set('query', query.trim());
       if (cursor) search.set('cursor', cursor);
       const response = parseListPluginsResponse(
-        await this.fetcher<unknown>(
+        await this.fetchWithRateLimit<unknown>(
           `/api/plugins?${search.toString()}`,
           this.requestOptions(),
         ),
@@ -421,7 +485,7 @@ export class PluginMarketApi {
     const search = new URLSearchParams({ usage: options?.usage ?? 'none' });
     if (options?.readmeLocale) search.set('readmeLocale', options.readmeLocale);
     if (options?.includeUpdates) search.set('includeUpdates', 'true');
-    const response = await this.fetcher<unknown>(
+    const response = await this.fetchWithRateLimit<unknown>(
       `/api/plugins/${encodeURIComponent(pluginId)}${search.size ? `?${search}` : ''}`,
       this.requestOptions(),
     );
@@ -436,7 +500,7 @@ export class PluginMarketApi {
     releaseId: string,
   ): Promise<PluginDownloadResponse> {
     return parsePluginDownloadResponse(
-      await this.fetcher<unknown>(
+      await this.fetchWithRateLimit<unknown>(
         `/api/plugins/${encodeURIComponent(pluginId)}/releases/${encodeURIComponent(releaseId)}/download`,
         this.requestOptions(),
       ),

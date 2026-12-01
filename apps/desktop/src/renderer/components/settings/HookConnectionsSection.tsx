@@ -43,12 +43,13 @@ import { imBotSettings } from './ImBotSection.settings-search';
  */
 
 import { Button } from '@/components/ui/button';
-import { SETTINGS_HINT, SettingsCard, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import { Collapse } from '@/components/ui/collapse';
+import { SETTINGS_HINT, SettingsCard, SettingsRow } from '@/components/ui/settings-rows';
 import { Select } from '@/components/ui/select';
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertTriangle, Check, Plus, Trash2 } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, Plus, Trash2 } from 'lucide-react';
 
 import { Switch } from '@/components/ui/switch';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -77,7 +78,7 @@ type NeutralCardProvider = 'telegram' | 'x' | 'feishu' | 'discord';
 import { useHookWorkspacePrefs, WorkspacePrefsEditor } from './HookWorkspacePrefsEditor';
 import { HOOK_DEFAULT_PERMISSION_MODE } from './hookWorkspacePrefsLogic';
 import { ImChannelSettingsCard } from './ImChannelSettingsCard';
-import { ImProjectModelLinkRow, useImBotNav } from './ImBotPageParts';
+import { ImProjectModelLinkRow } from './ImBotPageParts';
 import { useImEntrancePlugins } from './ImPluginEntrances';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines';
 import { ImReplyTargetField, type ImReplyTarget } from './ImReplyTargetField';
@@ -251,7 +252,6 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
   const { api } = useSettingsTarget();
   const hookControl = api.hookControl;
   const bots = useBotProfiles();
-  const imBotNav = useImBotNav();
   const { entry, activation } = useSettingsSearchNavigation();
   /** 飞书不可用时的去向因身份而异: 组织成员找管理员, 个人账号没有管理员可找。 */
   const personalAccount = useOptionalAuthUser()?.membershipKind === 'personal';
@@ -2016,17 +2016,15 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
             ) : null}
           </> : null}
 
-          {/* 没有行为设置可显示时不留一个只有分割线的空容器。 */}
+          {/* 表情回应、引用、群聊回复这些不常改, 默认收进「更多设置」(2026-11-30 主人: 官方那堆展开的设置收起来)。
+              没有行为设置可显示时不留一个只有分割线的空容器。 */}
           {provider === 'telegram' && cs.confirmed && view.behaviorAvailable === true ? (
-            <div
-              key={cs.binding?.bindingId ?? 'telegram-unbound'}
-              className="mt-2 flex flex-col gap-5 border-t border-[var(--border-default)] pt-4"
-            >
+            <OfficialMoreSettings key={cs.binding?.bindingId ?? 'telegram-unbound'}>
               <TelegramBehaviorSettings
                 source="official"
                 bindingId={cs.binding?.bindingId ?? undefined}
               />
-            </div>
+            </OfficialMoreSettings>
           ) : null}
           {view.enabled && !view.companionBotId && !show ? sharedSettingsPointer : null}
         </div>
@@ -2108,16 +2106,8 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
         ) : null}
       </>
     );
-    return imBotNav.multiWay ? (
-      <SettingsSection
-        title={t('settings.imBot.ways.official')}
-        description={t('settings.imBot.ways.officialHint')}
-      >
-        {inner}
-      </SettingsSection>
-    ) : (
-      <section className="flex min-w-0 flex-col gap-3.5">{inner}</section>
-    );
+    // 每个机器人各有一页(2026-11-30), 官方机器人那一页的标题由 ImBotSection 画。
+    return <section className="flex min-w-0 flex-col gap-3.5">{inner}</section>;
   }
 
   // 本地模式没有「官方」分栏: IM 插件仍读这一份, 由 ImBotSection 把只有这一块的视图放进「插件」分栏。
@@ -2151,5 +2141,29 @@ export function HookConnectionsDescription() {
     <p className="text-12 text-[var(--text-tertiary)]">
       {t('settings.remoteControl.hook.description')}
     </p>
+  );
+}
+
+/** 官方机器人卡里默认收起的「更多设置」。 */
+function OfficialMoreSettings({ children }: { children: ReactNode }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="mt-2 flex flex-col border-t border-[var(--border-default)] pt-3">
+      <button
+        type="button"
+        data-settings-search-action="Show more settings for the official bot"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="flex min-h-8 w-full items-center justify-between gap-3 rounded-[8px] text-left text-13 font-medium text-[var(--text-primary)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+      >
+        <span>{t('settings.imBot.sections.more')}</span>
+        <ChevronDown size={14} aria-hidden
+          className={cn('shrink-0 text-[var(--text-secondary)] transition-transform duration-[var(--motion-fast)]', open && 'rotate-180')} />
+      </button>
+      <Collapse open={open}>
+        {open ? <div className="flex flex-col gap-5 pt-3">{children}</div> : null}
+      </Collapse>
+    </div>
   );
 }

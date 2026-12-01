@@ -2492,7 +2492,7 @@
       "macRestartNote": "macOS 上需要重启应用才能生效。",
       "awayGuard": {
         "label": "用隐私屏代替锁屏",
-        "hint": "AI 需要用屏幕时，电脑不熄屏、不锁屏，由隐私屏遮住屏幕，AI 在后面继续工作；有人按键或点按就立即锁屏，用 Touch ID 或密码解锁。没有任务时照常熄屏锁屏。远程控制结束后，也用隐私屏保护这台电脑。",
+        "hint": "开启后，电脑不自动熄屏或锁屏，离开后由隐私屏遮住屏幕，AI 可随时在后面工作；有人按键或点按就立即锁屏，用 Touch ID 或密码解锁。远程控制结束后，也用隐私屏保护这台电脑。",
         "permission": "需要在「系统设置 → 隐私与安全性 → 辅助功能」中允许 Cindy，才能在有人碰电脑时立即锁屏。允许之前，电脑会照常熄屏、锁屏。",
         "preview": "立即试一下",
         "previewStarting": "正在准备隐私屏。请松开鼠标和键盘，等屏幕被遮住后，再按键测试锁屏。",
@@ -2503,11 +2503,11 @@
           "120": "2 分钟",
           "300": "5 分钟",
           "label": "离开多久后打开隐私屏",
-          "hint": "AI 正在工作、键盘鼠标没人碰这么久后，盖上隐私屏。默认与系统熄屏时间一致。",
+          "hint": "键盘鼠标没人碰这么久后，盖上隐私屏。默认与系统熄屏时间一致。",
           "system": "跟随系统"
         },
-        "hintWindows": "AI 需要用屏幕时，电脑不关屏、不锁定，由隐私屏遮住屏幕，AI 在后面继续工作；有人按键或点按就立即锁定，用 Windows Hello 或密码解锁。没有任务时照常关屏锁定。远程控制结束后，也用隐私屏保护这台电脑。",
-        "hintLinux": "AI 需要用屏幕时，电脑不关屏、不锁定，由隐私屏遮住屏幕，AI 在后面继续工作；有人按键或点按就立即锁定，用密码解锁。没有任务时照常关屏锁定。远程控制结束后，也用隐私屏保护这台电脑。",
+        "hintWindows": "开启后，电脑不自动关屏或锁定，离开后由隐私屏遮住屏幕，AI 可随时在后面工作；有人按键或点按就立即锁定，用 Windows Hello 或密码解锁。远程控制结束后，也用隐私屏保护这台电脑。",
+        "hintLinux": "开启后，电脑不自动关屏或锁定，离开后由隐私屏遮住屏幕，AI 可随时在后面工作；有人按键或点按就立即锁定，用密码解锁。远程控制结束后，也用隐私屏保护这台电脑。",
         "permissionMissing": "隐私屏未开启。Cindy 需要系统授权，才能在有人按键或点击时锁定 Mac。",
         "checkFailed": "暂时无法确认这台电脑的隐私屏权限。",
         "saveFailed": "未能保存隐私屏设置。"
@@ -7706,7 +7706,8 @@
           "wechat": "扫码连接你的个人微信",
           "personal": "用你自己创建的机器人"
         },
-        "companionDedicated": "伙伴专属：{{names}}"
+        "companionDedicated": "伙伴专属：{{names}}",
+        "companionBot": "伙伴专属机器人"
       },
       "apps": {
         "telegram": "Telegram",
@@ -7727,9 +7728,14 @@
         "personalSetupHint": {
           "telegram": "在 BotFather 创建机器人，填入令牌和你的用户 ID。",
           "discord": "在 Discord 开发者后台创建机器人，填入令牌。",
-          "feishu": "在飞书或 Lark 开放平台创建应用，填入 App ID 和 App Secret。"
+          "feishu": "在飞书或 Lark 开放平台创建应用，填入 App ID 和 App Secret。",
+          "wechat": "扫码连接你的个人微信。",
+          "wecom": "在企业微信管理后台创建智能机器人，填入 Bot ID 和 Secret。",
+          "dingtalk": "在钉钉开放平台创建机器人应用，填入 Client ID 和 Client Secret。"
         },
-        "officialHint": "无需自建应用，直接与你的 Cindy 账号绑定。"
+        "officialHint": "无需自建应用，直接与你的 Cindy 账号绑定。",
+        "added": "已添加",
+        "personalOnlyOne": "每个平台暂时只能连一个自己的机器人。想再加，可以在伙伴的「消息平台」里给伙伴添加。"
       },
       "rows": {
         "model": "模型",
@@ -7762,7 +7768,14 @@
         "projectModel": "模型与权限",
         "projectModelHint": "在「项目与模型」里统一修改",
         "projectModelFollow": "跟随「{{name}}」",
-        "groupReplyHint": "控制机器人在群里仅 @ 时回复还是全响应"
+        "groupReplyHint": "控制机器人在群里仅 @ 时回复还是全响应",
+        "permission": "权限",
+        "projectDefaultModel": "项目默认模型",
+        "followProjectField": "{{field}} · 跟随项目",
+        "defaultsProjectHint": "新任务放进「{{name}}」，模型和权限跟随它在「项目与模型」里的设置。某个群或私聊要用别的，在下面单独改。",
+        "defaultsDialogueHint": "新任务放在机器人自己的对话目录，用这里的模型和权限。某个群或私聊要用别的，在下面单独改。",
+        "groupPermission": "群里新建任务的权限",
+        "groupPermissionHint": "群里 @ 机器人开新话题、发 /new 时用的权限"
       },
       "chats": {
         "title": "群聊",
@@ -7852,12 +7865,33 @@
         },
         "statusCustom": "已单独设置",
         "shownHint": "已显示前 {{shown}} / {{total}} 个，输入名字可筛选。",
-        "fieldsNote": "换项目、模型或权限后，群里下一次新建任务时生效，进行中的任务不会被挪走。"
+        "fieldsNote": "换项目、模型或权限后，群里下一次新建任务时生效，进行中的任务不会被挪走。",
+        "dm": {
+          "name": "私聊",
+          "kind": "所有私聊"
+        }
       },
       "companionBots": {
         "title": "伙伴专属机器人",
         "description": "这些机器人在伙伴设置里单独配置，升级前已配好的会继续正常运行。",
         "manage": "去管理"
+      },
+      "sections": {
+        "defaults": "新任务默认",
+        "defaultsHint": "收到消息开新任务时用这些设置。",
+        "chats": "群聊和私聊",
+        "chatsHint": "点开某一行可以单独设置项目、模型和权限，没单独设置的跟随上面的默认。",
+        "more": "更多设置",
+        "connection": "连接"
+      },
+      "bots": {
+        "title": "机器人",
+        "description": "点开一个机器人，设置它收到消息后怎么处理。",
+        "add": "添加机器人",
+        "emptyTitle": "还没有机器人",
+        "emptyDescription": "选一种方式连上，之后还可以再加。",
+        "addTitle": "添加机器人",
+        "officialBadge": "官方"
       }
     },
     "shortcuts": {
@@ -12428,7 +12462,6 @@
       "unavailableTitle": "这个群聊已不可用",
       "unavailableDescription": "它可能已被删除。返回伙伴页可以打开其他群聊和伙伴。",
       "sidebar": {
-        "threadReply": "话题回复",
         "title": "群聊",
         "empty": "还没有消息",
         "preview": "{{name}}：{{text}}",
@@ -16249,7 +16282,23 @@
         "choice": "请选择列出的选项。",
         "tooShort": "请至少输入 {{count}} 个字符。",
         "tooLong": "请最多输入 {{count}} 个字符。"
-      }
+      },
+      "pendingOverviewTitle": "待回答（{{count}}）",
+      "questionStepsAria": "问题列表",
+      "answeredByCollaborator": "由其他成员回答",
+      "answeredByCollaboratorNamed": "由 {{name}} 回答",
+      "partiallyAnswered": "部分已答（{{answered}}/{{total}}）",
+      "answerAsFollowUp": "补答",
+      "cancelFollowUp": "取消",
+      "sendFollowUp": "发送补答",
+      "followUpDisclaimer": "原问题已过期，提交后将附带原题作为新消息发送，由 Agent 核对是否仍适用。",
+      "answeredByOwner": "由房主回答",
+      "closeAll": "全部关闭",
+      "jumpToSourceImages": "查看对应图片",
+      "jumpToSourceContext": "定位原位置",
+      "followedUpBelow": "已在下方补答",
+      "followUpSending": "补答发送中…",
+      "addFollowUp": "继续补充"
     },
     "planReviewBubble": {
       "title": "计划审阅",
