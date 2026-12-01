@@ -11,6 +11,8 @@ import { createPluginPromptReads } from "@/plugins/pluginPromptReads";
 const fixture = vi.hoisted(() => ({
   props: new Map<string, any>(),
   originalSettingsMounts: 0,
+  maker: { getCapabilities: async () => null, listPluginEngines: vi.fn(async (): Promise<any[]> => []) },
+  catalogAccountId: undefined as string | undefined,
   appStateListeners: new Set<(state: string) => void>(),
   promptReads: null as ReturnType<typeof createPluginPromptReads> | null,
   realManagement: false,
@@ -68,7 +70,7 @@ vi.mock("@/device-link/useDeviceProviders", () => ({
   useDeviceProviders: () => ({ providers: [], ready: true, loading: false }),
 }));
 vi.mock("@/device-link/useMobileMakerTransport", () => ({
-  useMobileMakerTransport: () => ({ getCapabilities: async () => null }),
+  useMobileMakerTransport: () => fixture.maker,
 }));
 vi.mock("@/session/useRemoteAgentCatalogs", () => ({
   useRemoteAgentCatalogs: () => [{ deviceId: "share:abc", name: "Shared", providers: [] }],
@@ -162,7 +164,7 @@ vi.mock("@/auth/AuthContext", () => ({
 }));
 vi.mock("@/auth/authOwnerGeneration", () => ({
   subscribeMobileAuthOwner: () => () => {},
-  getMobileAuthOwner: () => ({ accountKey: "demo" }),
+  getMobileAuthOwner: () => ({ accountKey: "demo", accountId: fixture.catalogAccountId }),
   isMobileAuthOwnerCurrent: () => fixture.owner,
 }));
 function resourceListener(listener: (device: string, payload: any) => void) {
@@ -289,6 +291,8 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: ReturnType<typeof createRoot>;
 let element: HTMLDivElement;
 beforeEach(() => {
+  fixture.catalogAccountId = undefined;
+  fixture.maker.listPluginEngines.mockReset().mockResolvedValue([]);
   fixture.props.clear();
   fixture.originalSettingsMounts = 0;
   fixture.realManagement = false;
@@ -1061,6 +1065,47 @@ it.each([
   expect(await picker.unified.onSelect({ agent: "codex", providerId: "shared-provider",
     modelId: "shared-model", effort: "high", fast: false }, { deviceId: "share:abc" })).toBe(false);
   expect(fixture.invoke).toHaveBeenCalledTimes(calls);
+});
+// Tier: unit. The same plugin/model exists on both computers. Persist the actual
+// settings request and remount the screen to verify source-sensitive readback.
+it("saves a shared plugin engine and restores it after reopening task settings", async () => {
+  managedScreen();
+  fixture.catalogAccountId = "demo";
+  fixture.blocks = [{ id: "capabilities", primitive: "plugin-capabilities", data: { tasks: true } }];
+  const engine = { key: "demo:engine", providerId: "acp-plugin:demo:engine", name: "Engine",
+    availability: { state: "available" }, models: [{ id: "model", displayName: "Local model", efforts: [] }] };
+  fixture.maker.listPluginEngines.mockResolvedValue([engine]);
+  fixture.wire.mockImplementation(async (host, channel, [query]) => {
+    if (host !== "mac" || channel !== "maker:model-catalog:read") return;
+    if (query.op === "locations") return { locations: [{ agentDeviceId: "share:abc", name: "Shared" }] };
+    if (query.agentDeviceId === "share:abc") return [{ ...engine,
+      remoteUse: { supported: true, enabled: true }, models: [{ id: "model", displayName: "Shared model", efforts: [] }] }];
+  });
+  let preferences = { revision: "tasks-1", config: {}, remoteRoutes: true, permissionModes: ["ask"], defaultPermissionMode: "ask" };
+  fixture.invoke.mockImplementation(async (_invoke, _device, _plugin, action, input) => {
+    if (action === "task-settings:set") preferences = { ...preferences, revision: "tasks-2", config: input.model };
+    return preferences;
+  });
+  await openDetail();
+  const openPicker = () => act(async () => {
+    [...element.querySelectorAll("button")].find(button => button.textContent?.includes("plugins.taskModel"))!.click();
+  });
+  await openPicker();
+  const options = () => fixture.props.get("taskModelPicker").unified.pluginEngines;
+  const shared = options().engines.find((item: any) => item.deviceId === "share:abc");
+  expect(shared).toBeDefined();
+  await act(async () => options().onSelect({ providerId: shared.providerId, modelId: "model", deviceId: shared.deviceId }));
+  expect(preferences.config).toEqual({ agentKind: "acp", providerId: engine.providerId, model: "model",
+    agentDeviceId: "share:abc", fastMode: false });
+  fixture.management.state.online = false;
+  await act(async () => root.render(createElement(PluginsScreen)));
+  fixture.management.state.online = true;
+  await act(async () => root.render(createElement(PluginsScreen)));
+  expect(element.textContent).toContain("Shared model");
+  await openPicker();
+  expect(options().active).toMatchObject({ providerId: engine.providerId, modelId: "model", deviceId: "share:abc" });
+  await act(async () => options().onSelect({ providerId: engine.providerId, modelId: "model" }));
+  expect(preferences.config).toMatchObject({ agentDeviceId: null });
 });
 // Production screen → hook → controller → client. Transport and visual leaves remain isolated.
 function realManagementHost() {

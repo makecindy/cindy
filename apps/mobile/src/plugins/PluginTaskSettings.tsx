@@ -1,3 +1,4 @@
+import { usePluginPickerEngines } from "./usePluginPickerEngines";
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -29,10 +30,10 @@ import {
   type MobileAgentCapabilities,
 } from "@/session/agentCapabilities";
 import {
+  findPluginEngine,
   isPluginEngineEffort,
   PLUGIN_ENGINE_DEFAULT_MODEL,
   pluginEngineModelName,
-  usePluginEngines,
 } from "@/session/pluginEngines";
 import { useRemoteAgentCatalogs } from "@/session/useRemoteAgentCatalogs";
 import { permissionPresentation } from "@/session/permissionPresentation";
@@ -121,7 +122,6 @@ export function PluginTaskSettings({
       : config?.agentKind === "codex" || config?.agentKind === "pi"
         ? config.agentKind
         : "codex";
-  const pluginEngines = usePluginEngines(maker, deviceId, picker || isAcpConfig, pushRefreshActive);
   useEffect(() => {
     let cancelled = false;
     if (!picker) return;
@@ -210,19 +210,25 @@ export function PluginTaskSettings({
     keepDeviceIds: agentDeviceId ? [agentDeviceId] : [],
     keepOnly: !picker,
   });
+  const pluginEngines = usePluginPickerEngines({
+    maker, deviceId, pickerOpen: picker, activePlugin: isAcpConfig,
+    activeDeviceId: isAcpConfig ? agentDeviceId : null,
+    allowRemote: remoteSupported, pushRefreshActive, remoteCatalogs,
+  });
   const location = agentDeviceId
     ? remoteCatalogs.find((catalog) => catalog.deviceId === agentDeviceId)
     : undefined;
   const activePluginEngine =
-    isAcpConfig && config?.providerId && !agentDeviceId
+    isAcpConfig && config?.providerId && (!agentDeviceId || remoteSupported)
       ? {
+          deviceId: agentDeviceId,
           providerId: config.providerId,
           modelId: config.model || PLUGIN_ENGINE_DEFAULT_MODEL,
           ...(isPluginEngineEffort(config.effort) ? { effort: config.effort } : {}),
         }
       : null;
   const matchedPluginEngine = activePluginEngine
-    ? pluginEngines.engines.find((engine) => engine.providerId === activePluginEngine.providerId)
+    ? findPluginEngine(pluginEngines.engines, activePluginEngine.providerId, agentDeviceId)
     : undefined;
   const modelName = isAcpConfig
     ? pluginEngineModelName(matchedPluginEngine, config?.model)
@@ -238,7 +244,8 @@ export function PluginTaskSettings({
       ?? hostModelGroupsPayload?.expandedRoutes.find((r) => r.id === activeModelGroup)?.parent.name
       ?? null)
     : null;
-  const concreteName = modelName && location ? `${modelName} · ${location.name}` : modelName;
+  const sourceName = matchedPluginEngine?.deviceName ?? location?.name;
+  const concreteName = modelName && sourceName ? `${modelName} · ${sourceName}` : modelName;
   const name = activeRouteLabel
     ? (concreteName ? `${activeRouteLabel} (${concreteName})` : activeRouteLabel)
     : concreteName;
@@ -397,7 +404,7 @@ export function PluginTaskSettings({
                         agentKind: "acp",
                         model: next.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
                         providerId: next.providerId,
-                        ...(remoteSupported ? { agentDeviceId: null } : {}),
+                        ...(remoteSupported ? { agentDeviceId: next.deviceId ?? null } : {}),
                         ...(next.effort ? { effort: next.effort } : {}),
                         fastMode: false,
                       },
