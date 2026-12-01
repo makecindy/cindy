@@ -12462,7 +12462,6 @@
       "unavailableTitle": "このグループチャットは利用できません",
       "unavailableDescription": "削除された可能性があります。仲間のページに戻ると、ほかのグループチャットや仲間を開けます。",
       "sidebar": {
-        "threadReply": "スレッドへの返信",
         "title": "グループチャット",
         "empty": "メッセージはまだありません",
         "preview": "{{name}}: {{text}}",

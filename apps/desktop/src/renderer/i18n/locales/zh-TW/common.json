@@ -12462,7 +12462,6 @@
       "unavailableTitle": "這個群聊已無法使用",
       "unavailableDescription": "它可能已被刪除。返回夥伴頁可以開啟其他群聊和夥伴。",
       "sidebar": {
-        "threadReply": "話題回覆",
         "title": "群聊",
         "empty": "還沒有訊息",
         "preview": "{{name}}：{{text}}",

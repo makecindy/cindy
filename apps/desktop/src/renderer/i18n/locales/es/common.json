@@ -12610,7 +12610,6 @@
       "unavailableTitle": "Este chat grupal ya no está disponible",
       "unavailableDescription": "Es posible que haya sido eliminado. Vuelve a Amigos para abrir otro chat grupal o amigo.",
       "sidebar": {
-        "threadReply": "Respuesta del hilo",
         "title": "Chats grupales",
         "empty": "Aún no hay mensajes",
         "preview": "{{name}}: {{text}}",
