@@ -208,6 +208,12 @@ const agy = engine('agy-plugin:agy', 'Antigravity', {
 });
 const levelOf = (row: HTMLElement) => row.querySelector('[data-plugin-engine-effort]')?.getAttribute('data-plugin-engine-effort') ?? null;
 
+const showAllModels = () => fireEvent.click(document.querySelector<HTMLElement>('[data-rail-item="all"]')!);
+const showFavorites = () => {
+  showAllModels();
+  fireEvent.click(document.querySelector<HTMLElement>('[data-picker-sub-tab=":favorites"]')!);
+};
+
 function renderDraftPicker(pluginEngines?: React.ComponentProps<typeof ModelSelectorContent>['pluginEngines']) {
   return render(
     React.createElement(ModelSelectorContent, { purpose: 'chat',
@@ -460,7 +466,8 @@ describe('plugin engines in the new-task picker', () => {
     ['engines installed', [dsh, gemini, known], ['DeepSeek Harness', 'OpenCode']],
   ] as const)('shows the 「插件引擎」 group and rail tabs only for usable engines (%s)', (_label, engines, expectedNames) => {
     renderDraftPicker(engines ? { engines, active: null, onSelect: vi.fn() } : undefined);
-    expect(screen.getByText('Opus 5')).toBeTruthy();
+    showAllModels();
+    expect(screen.getAllByRole('option', { name: /Opus 5/ }).length).toBeGreaterThan(0);
     expect(screen.queryByRole('group', { name: 'Plugin engines' }) !== null).toBe(expectedNames.length > 0);
     for (const name of ['DeepSeek Harness', 'Gemini CLI', 'OpenCode']) {
       expect(screen.queryByRole('button', { name }) !== null).toBe((expectedNames as readonly string[]).includes(name));
@@ -494,6 +501,7 @@ describe('plugin engines in the new-task picker', () => {
   it('hides unavailable engines from the picker unless one is already the active task choice, and selects the engine default', () => {
     const onSelect = vi.fn();
     const view = renderDraftPicker({ engines: [dsh, gemini, known], active: null, onSelect });
+    showAllModels();
     const group = screen.getByRole('group', { name: 'Plugin engines' });
 
     // Unavailable and not active: completely omitted from both the rail and the model list.
@@ -520,7 +528,7 @@ describe('plugin engines in the new-task picker', () => {
       active: { providerId: gemini.providerId, modelId: PLUGIN_ENGINE_DEFAULT_MODEL },
       onSelect,
     });
-    const activeGeminiGroup = within(screen.getByRole('group', { name: 'Plugin engines' })).getByRole('group', { name: 'Gemini CLI' });
+    const activeGeminiGroup = screen.getByRole('group', { name: 'Gemini CLI' });
     expect(within(activeGeminiGroup).getByText('Install with npm i -g gemini-cli')).toBeTruthy();
     const geminiRow = within(activeGeminiGroup).getByRole('option');
     expect(geminiRow.getAttribute('aria-disabled')).toBe('true');
@@ -568,10 +576,11 @@ describe('plugin engines in the new-task picker', () => {
       onSelect,
     });
     const list = screen.getByRole('listbox', { name: 'Models' });
-    const here = within(list).getByRole('group', { name: 'DeepSeek Harness' });
     const there = within(list).getByRole('group', { name: 'DeepSeek Harness · Studio Mac' });
-    // Only the engine on the other computer is the current choice.
+    // Opening lands on the engine on the other computer. Browsing the local engine does not change the selection.
     expect(within(there).getByRole('option').getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness' }));
+    const here = within(list).getByRole('group', { name: 'DeepSeek Harness' });
     expect(within(here).getByRole('option').getAttribute('aria-selected')).not.toBe('true');
     // Each has its own rail tab; the other computer's one is marked as remote.
     expect(screen.getByRole('button', { name: 'DeepSeek Harness' }).querySelector('[data-remote-source-mark]')).toBeNull();
@@ -579,7 +588,8 @@ describe('plugin engines in the new-task picker', () => {
 
     fireEvent.click(within(here).getByRole('option'));
     expect(onSelect).toHaveBeenLastCalledWith({ providerId: dsh.providerId, modelId: PLUGIN_ENGINE_DEFAULT_MODEL });
-    fireEvent.click(within(there).getByRole('option'));
+    fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness · Studio Mac' }));
+    fireEvent.click(within(within(list).getByRole('group', { name: 'DeepSeek Harness · Studio Mac' })).getByRole('option'));
     expect(onSelect).toHaveBeenLastCalledWith({ providerId: dsh.providerId, modelId: PLUGIN_ENGINE_DEFAULT_MODEL, deviceId: 'computer-b' });
   });
 
@@ -638,6 +648,7 @@ describe('plugin engines in the new-task picker', () => {
       }),
     );
     await act(async () => { fireEvent.click(screen.getByRole('button')); });
+    fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness · Studio' }));
     const group = () => screen.getByRole('group', { name: 'DeepSeek Harness · Studio' });
     const row = () => within(group()).getByRole('option', { name: /Default model/ });
     fireEvent.click(row());
@@ -728,7 +739,10 @@ describe('plugin engines in the new-task picker', () => {
       }),
     );
     await act(async () => {
-      fireEvent.click(screen.getByRole('option', { name: /Opus 5/ }));
+      showAllModels();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('option', { name: /Opus 5.*Anthropic/ }));
     });
     expect(onRelocate).toHaveBeenCalledWith(expect.objectContaining({
       providerId: 'anthropic', modelId: 'claude-opus-5', agentDevice: null,
@@ -1093,9 +1107,15 @@ describe('a task running on a plugin engine', () => {
     const trigger = screen.getByRole('button', { name: 'Select model. Current: DeepSeek Harness · Pro · high' });
     await act(async () => { fireEvent.click(trigger); });
     const list = await screen.findByRole('listbox', { name: 'Models' });
+    if (pendingSwitch) {
+      const pending = within(list).getByRole('group', { name: 'Antigravity' });
+      expect(within(pending).getByRole('option', { name: /Next model/ }).getAttribute('aria-selected')).toBe('true');
+      fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness' }));
+    }
     const group = unifiedMenu ? within(list).getByRole('group', { name: 'DeepSeek Harness' }) : list;
     expect(within(group).getAllByRole('option').map(levelOf)).toEqual(['high', null, null]);
     if (pendingSwitch) {
+      fireEvent.click(screen.getByRole('button', { name: 'Antigravity' }));
       const next = within(list).getByRole('group', { name: 'Antigravity' });
       const nextRow = within(next).getByRole('option', { name: /Next model/ });
       expect(levelOf(nextRow)).toBe('high');
@@ -1142,6 +1162,7 @@ describe('a task running on a plugin engine', () => {
     try {
       const reporting = engine('quota-demo:dsh', 'Quota Demo', { reportsUsage: true });
       renderDraftPicker({ engines: [reporting], active: null, onSelect: vi.fn() });
+      showAllModels();
       const quotaEl = await screen.findByLabelText(/Weekly · 64%/);
       expect(quotaEl.getAttribute('data-plugin-engine-quota')).toBe(reporting.providerId);
       expect(quotaEl.textContent).toContain('64%');
@@ -1198,6 +1219,7 @@ describe('a task running on a plugin engine', () => {
       });
       renderDraftPicker({ engines: [agy], active: null, onSelect: vi.fn() });
 
+      showAllModels();
       // Each pool keeps its own weekly-first value; Gemini's 5h at 8% shows as that pool's warning.
       const quotaHeader = await screen.findByLabelText(/Gemini · 89%.*Claude & GPT · 84%/);
       expect(quotaHeader.getAttribute('data-plugin-engine-quota')).toBe(agy.providerId);
@@ -1312,6 +1334,7 @@ describe('a task running on a plugin engine', () => {
     try {
       const reporting = engine('quota-clock:dsh', 'Quota Clock', { reportsUsage: true });
       renderDraftPicker({ engines: [reporting], active: null, onSelect: vi.fn() });
+      showAllModels();
       await act(async () => { await Promise.resolve(); });
       const quotaButton = screen.getByLabelText(/Weekly · 82%/);
       expect(quotaButton.querySelector('[data-quota-warning]')).toBeTruthy();
@@ -1379,6 +1402,7 @@ describe('a task running on a plugin engine', () => {
       addModelFavorite({ providerId: agyEngine.providerId, modelId: 'orchestrator-neon', agent: 'cc', effort: 'high' });
 
       renderDraftPicker({ engines: [agyEngine, sharedEngine], active: null, onSelect: vi.fn() });
+      showAllModels();
       // Rail button renders weekly remaining bar (tightest weekly = 60%) + short-low warning dot.
       const railButton = screen.getByRole('button', { name: 'Antigravity' });
       await act(async () => { await Promise.resolve(); });
@@ -1408,9 +1432,11 @@ describe('a task running on a plugin engine', () => {
       expect(unmatchedRow.querySelector('[data-model-source-details]')?.textContent).toBe('Antigravity');
 
       // Favorite rows mirror strict matching: Gemini keeps 80%, unmatched Orchestrator shows only Antigravity.
+      showFavorites();
       const favGroup = within(list).getByRole('group', { name: 'Favorites' });
       const favRow = within(favGroup).getByRole('option', { name: /Gemini 4 Neon/ });
       const unmatchedFavRow = within(favGroup).getByRole('option', { name: /Orchestrator \(Neon\)/ });
+      await act(async () => { await Promise.resolve(); });
       expect(favRow.querySelector('[data-model-source-details]')?.textContent).toContain('80%');
       expect(unmatchedFavRow.querySelector('[data-model-source-details]')?.textContent).toBe('Antigravity');
 
@@ -1490,28 +1516,25 @@ describe('plugin engine favorites', () => {
 
     // Also add a second favorite copy for the same model at effort 'low'.
     addModelFavorite({ providerId: leveled.providerId, modelId: 'pro', agent: 'cc', effort: 'low' });
-    // Re-render to observe both copies in All, Favorites, and engine rail tabs.
+    // Re-render and open the Favorites tab to observe both copies.
     cleanup();
     renderDraftPicker({
       engines: [leveled, known],
       active: null,
       onSelect,
     });
-    const favGroupInAll = within(list()).getByRole('group', { name: 'Favorites' });
-    const favRowsInAll = within(favGroupInAll).getAllByRole('option');
-    expect(favRowsInAll.map(levelOf)).toEqual(['max', 'low']);
+    showFavorites();
+    const favGroup = within(list()).getByRole('group', { name: 'Favorites' });
+    const favoriteRows = within(favGroup).getAllByRole('option');
+    expect(favoriteRows.map(levelOf)).toEqual(['max', 'low']);
 
     // Clicking a favorite selects that exact (providerId, modelId, effort).
-    fireEvent.click(favRowsInAll[1]!);
+    fireEvent.click(favoriteRows[1]!);
     expect(onSelect).toHaveBeenLastCalledWith({
       providerId: leveled.providerId,
       modelId: 'pro',
       effort: 'low',
     });
-
-    // Favorites rail tab shows both plugin engine favorites.
-    fireEvent.click(screen.getByRole('button', { name: 'Favorites' }));
-    expect(within(within(list()).getByRole('group', { name: 'Favorites' })).getAllByRole('option')).toHaveLength(2);
 
     // Engine's own rail tab shows its favorites above its model list.
     fireEvent.click(screen.getByRole('button', { name: 'DeepSeek Harness' }));
@@ -1575,6 +1598,7 @@ describe('plugin engine favorites', () => {
       onSelect: vi.fn(),
     });
     const list = () => screen.getByRole('listbox', { name: 'Models' });
+    showFavorites();
     const favRows = within(within(list()).getByRole('group', { name: 'Favorites' })).getAllByRole('option');
     // Only the hidden-but-selectable engine's listed model resolves; unavailable & removed stay hidden but stored.
     expect(favRows).toHaveLength(1);

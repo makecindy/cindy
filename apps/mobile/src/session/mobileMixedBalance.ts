@@ -104,18 +104,18 @@ interface Cell {
   accounts: MixedBalanceMember[];
 }
 
+function sameSource(source: HostSourceRouteMember, candidate: HostExpandedRoute['candidates'][number]): boolean {
+  return (candidate.agentDeviceId ?? null) === (source.agentDeviceId ?? null)
+    && candidate.providerId === source.providerId
+    && (!source.accountId || candidate.accountId === source.accountId);
+}
+
 /** 只保留某条展开路由(单个模型)实际支持的合并来源成员。 */
 function filterSourcesForExpanded(
   sources: readonly HostSourceRouteMember[],
   expanded: HostExpandedRoute,
 ): HostSourceRouteMember[] {
-  return sources.filter((source) =>
-    expanded.candidates.some((candidate) =>
-      (candidate.agentDeviceId ?? null) === (source.agentDeviceId ?? null)
-      && candidate.providerId === source.providerId
-      && (!source.accountId || candidate.accountId === source.accountId),
-    ),
-  );
+  return sources.filter((source) => expanded.candidates.some((candidate) => sameSource(source, candidate)));
 }
 
 /** 这一轮里每个路由、每个多账号供应商的混合余额；键见 mixedBalanceKeyOf*。读不到数的不在结果里。 */
@@ -194,7 +194,7 @@ export function buildMobileMixedBalances(input: MixedBalanceInput): Map<string, 
         // 只读这条路由向插件借用的模型。没读到时保留未知，不能借用其它路由采到的供应商总读数。
         const models = new Map<string, PluginQuotaModelRef>();
         for (const child of expanded ? [expanded] : children) {
-          for (const candidate of child.candidates.filter(inCell)) {
+          for (const candidate of child.candidates.filter((item) => !item.off && cell.sources.some((source) => !source.off && sameSource(source, item)))) {
             models.set(candidate.model, { id: candidate.model, displayName: child.name });
           }
         }
@@ -305,25 +305,25 @@ export function routeQuotaProbes(
   const probes = new Set<string>();
   const userRoutes = payload?.userRoutes ?? [];
   for (const route of (payload?.sourceRoutes ?? []).filter((item) => !item.hidden)) {
-    const wanted = new Set(route.sources
-      .filter((source) => !source.off && !readable(source.agentDeviceId ?? null, source.providerId))
-      .map((source) => `${source.agentDeviceId ?? ''}\u0000${source.providerId}`));
+    const unreadable = route.sources.filter((source) => !source.off && !readable(source.agentDeviceId ?? null, source.providerId));
     const children = (payload?.expandedRoutes ?? []).filter((child) => !child.hidden && child.parent.id === route.id);
+    // 普通成员用一个可读样本；只借同名模型的成员必须覆盖每个实际参与的模型。
+    const needsOf = (child: HostExpandedRoute) => unreadable.flatMap((source) =>
+      child.candidates.filter((member) => !member.off && sameSource(source, member)).map((member) =>
+        routeQuotaReadingKey(source.agentDeviceId ?? null, source.providerId, source.accountId, source.sameModelsOnly ? member.model : undefined),
+      ));
     const referenced = new Set(userRoutes.flatMap((userRoute) => userRoute.candidates.flatMap((candidate) => {
       if (candidate.off || candidate.mergedRouteId !== route.id) return [];
       const child = expandedForCandidate(children, candidate);
       return child ? [child] : [];
     })));
-    const matchesUnreadable = (child: HostExpandedRoute) => child.candidates.filter((member) => !member.off
-      && wanted.has(`${member.agentDeviceId ?? ''}\u0000${member.providerId}`));
-    const sampled = [...referenced].filter((child) => matchesUnreadable(child).length > 0);
-    for (const child of sampled) probes.add(child.id);
-    for (const child of [...sampled, ...children]) {
-      if (wanted.size === 0) break;
-      const hit = matchesUnreadable(child);
-      if (hit.length === 0) continue;
-      for (const candidate of hit) wanted.delete(`${candidate.agentDeviceId ?? ''}\u0000${candidate.providerId}`);
+    const needsByChild = new Map(children.map((child) => [child, needsOf(child)]));
+    const wanted = new Set([...needsByChild.values()].flat());
+    for (const child of [...referenced, ...children]) {
+      const hit = needsByChild.get(child) ?? [];
+      if (hit.length === 0 || (!referenced.has(child) && !hit.some((key) => wanted.has(key)))) continue;
       probes.add(child.id);
+      for (const key of hit) wanted.delete(key);
     }
   }
   for (const route of userRoutes) {

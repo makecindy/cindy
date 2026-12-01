@@ -3321,7 +3321,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const composerRuntimeAccessibilityTarget = nextAgentDeviceName && nextAgentDeviceName !== nextAgentDeviceId
     ? [composerRuntimeAccessibilitySummary, nextAgentDeviceName].filter(Boolean).join(', ')
     : composerRuntimeAccessibilitySummary;
-  const composerRuntimeAccessibilityLabel = [composerPreparationLabel, composerRuntimeAccessibilityTarget]
+  const composerRuntimeAccessibilityDetails = [composerPreparationLabel, composerRuntimeAccessibilityTarget]
     .filter(Boolean).join(' · ');
   // 选择器说明里使用被控电脑的展示名，缺名时不显示设备 ID。
   const controlledComputerName = (() => {
@@ -8265,10 +8265,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             && !activeSessionModelGroupBinding.isSourceRoute
             ? activeSessionModelGroupBinding
             : null;
+          const composerRuntimeAccessibilityLabel = [customManagedRoute?.routeName, composerRuntimeAccessibilityDetails]
+            .filter(Boolean).join(' · ');
           return (
           <ComposerRuntimePill
             disabled={controlBusy || !canConfigureSessionModel}
-            accessibilityLabel={customManagedRoute ? `${customManagedRoute.routeName} · ${composerRuntimeAccessibilityLabel}` : composerRuntimeAccessibilityLabel}
+            accessibilityLabel={composerRuntimeAccessibilityLabel}
             fastOn={customManagedRoute || composerPluginEngineLabel ? false : composerPillFastOn}
             label={customManagedRoute ? customManagedRoute.routeName : composerRuntimeLabel}
             leading={customManagedRoute ? (

@@ -31,24 +31,35 @@ export function useHostRouteQuota(deviceId: string, routeIds: readonly string[],
   const { invoke, status, connectionEpoch } = useDeviceLink();
   const key = routeIds.join('\u0001');
   const binding = `${deviceId}\u0002${key}`;
+  const [foreground, setForeground] = useState(AppState.currentState === 'active');
+  useEffect(() => {
+    if (!visible || !key) return;
+    setForeground(AppState.currentState === 'active');
+    const sub = AppState.addEventListener('change', (next) => setForeground(next === 'active'));
+    return () => sub.remove();
+  }, [key, visible]);
   const [state, setState] = useState<{ binding: string; readings: ReadonlyMap<string, number> } | null>(null);
   useEffect(() => {
-    if (!visible || !key || !deviceId || status !== 'online' || AppState.currentState !== 'active') return;
+    if (!visible || !key || !deviceId || status !== 'online' || !foreground || AppState.currentState !== 'active') return;
     let active = true;
     const owner = getMobileAuthOwner();
-    void Promise.all(key.split('\u0001').map((id) =>
-      invoke<unknown>(deviceId, 'model-groups:resolve', [{ selection: { type: 'route', id }, dryRun: true, cachedQuota: true, passiveQuota: true }])
-        // 旧电脑没有这个接口、此刻连不上：这条路由里读不到账号的成员就没有数，不重试。
-        .catch(() => null)))
-      .then((results) => {
-        if (!active || !isMobileAuthOwnerCurrent(owner)) return;
-        const readings = new Map<string, number>();
+    void (async () => {
+      const ids = key.split('\u0001');
+      const readings = new Map<string, number>();
+      // 每批只占四个低优先级调用的位置；隐藏、换账号或退到后台后不再启动下一批。
+      for (let offset = 0; offset < ids.length; offset += 4) {
+        if (!active || !isMobileAuthOwnerCurrent(owner) || AppState.currentState !== 'active') return;
+        const results = await Promise.all(ids.slice(offset, offset + 4).map((id) =>
+          invoke<unknown>(deviceId, 'model-groups:resolve', [{ selection: { type: 'route', id }, dryRun: true, cachedQuota: true, passiveQuota: true }], { background: true })
+            // 旧电脑没有这个接口、此刻连不上：这个样本保持未知，不重试。
+            .catch(() => null)));
         const now = Date.now();
         for (const result of results) parseRouteQuotaReadings(result, now, readings);
-        setState({ binding, readings });
-      });
+      }
+      if (active && isMobileAuthOwnerCurrent(owner) && AppState.currentState === 'active') setState({ binding, readings });
+    })();
     return () => { active = false; };
-  }, [binding, deviceId, key, visible, status, connectionEpoch, invoke]);
+  }, [binding, deviceId, key, visible, foreground, status, connectionEpoch, invoke]);
   return state?.binding === binding ? state.readings : NO_READINGS;
 }
 

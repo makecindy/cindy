@@ -228,21 +228,34 @@ describe('只为读不到账号的成员向被控电脑问选路时的读数', (
           { agentKind: 'cc', providerId: 'anthropic', model: 'opus' },
           { agentKind: 'acp', providerId, model: 'ag-opus' },
         ] },
+        { id: 'x:sonnet', name: 'Sonnet', parent, candidates: [
+          { agentKind: 'cc', providerId: 'anthropic', model: 'sonnet' },
+          { agentKind: 'acp', providerId, model: 'ag-sonnet' },
+        ] },
+        { id: 'x:opus-alias', name: 'Opus alias', parent, candidates: [
+          { agentKind: 'acp', providerId, model: 'ag-opus' },
+        ] },
+        { id: 'x:off', name: 'Off', parent, candidates: [
+          { agentKind: 'acp', providerId, model: 'disabled', off: true },
+        ] },
         { id: 'x:gemini', name: 'Gemini', parent: { id: 'auto:antigravity', name: 'Antigravity' }, candidates: [
           { agentKind: 'acp', providerId, model: 'gemini' },
         ] },
       ],
     });
     const pools = { '/anthropic': { accounts: [{ left: 80 }] } };
-    expect(routeQuotaProbes(payload, (_device, source) => source === 'anthropic')).toEqual(['x:opus', 'x:gemini']);
+    expect(routeQuotaProbes(payload, (_device, source) => source === 'anthropic')).toEqual(['x:opus', 'x:sonnet', 'x:gemini']);
     const readings = parseRouteQuotaReadings({ trace: [{ providerId, model: 'gemini', quota: { usedPercent: 100 } }] }, NOW);
     const overview = mixedBalanceKeyOfSourceRoute(parent.id);
     expect(build(payload, pools, Object.fromEntries(readings)).get(overview)).toMatchObject({
       left: 80, members: [{ left: 80 }, { left: null }],
     });
-    parseRouteQuotaReadings({ trace: [{ providerId, model: 'ag-opus', quota: { usedPercent: 20 } }] }, NOW, readings);
+    parseRouteQuotaReadings({ trace: [
+      { providerId, model: 'ag-opus', quota: { usedPercent: 20 } },
+      { providerId, model: 'ag-sonnet', quota: { usedPercent: 80 } },
+    ] }, NOW, readings);
     const balances = build(payload, pools, Object.fromEntries(readings));
-    expect(balances.get(overview)).toMatchObject({ left: 80, members: [{ left: 80 }, { left: 80 }] });
+    expect(balances.get(overview)).toMatchObject({ left: 50, members: [{ left: 80 }, { left: 20 }] });
     expect(balances.get(mixedBalanceKeyOfSourceRoute('auto:antigravity'))?.left).toBe(0);
   });
 
