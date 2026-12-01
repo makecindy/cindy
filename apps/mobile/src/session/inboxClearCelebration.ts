@@ -78,10 +78,9 @@ export function forgetInboxDisposition(rowKey: string): void {
   dispositions.delete(rowKey);
 }
 
-/** True while an explicit user disposition for this row is still awaiting write confirmation. */
-export function isInboxDispositionPending(rowKey: string, now = Date.now()): boolean {
+function currentDisposition(rowKey: string, now: number): InboxDisposition | null {
   const entry = dispositions.get(rowKey);
-  return Boolean(entry && entry.status === 'pending' && now - entry.at <= INBOX_DISPOSITION_TTL_MS);
+  return entry && now - entry.at <= INBOX_DISPOSITION_TTL_MS ? entry : null;
 }
 
 /** Called while Pending is empty. Wait for in-flight writes; reject any unrelated departure. */
@@ -90,8 +89,8 @@ export function takeInboxClear(
   now = Date.now(),
 ): { status: 'waiting' | 'invalid' } | { status: 'success'; origin: InboxClearOrigin | null } {
   if (departedKeys.length === 0) return { status: 'invalid' };
-  const entries = departedKeys.map((key) => dispositions.get(key));
-  if (entries.some((entry) => !entry || now - entry.at > INBOX_DISPOSITION_TTL_MS)) {
+  const entries = departedKeys.map((key) => currentDisposition(key, now));
+  if (entries.some((entry) => !entry)) {
     return { status: 'invalid' };
   }
   if (entries.some((entry) => entry?.status === 'pending')) {
@@ -100,6 +99,39 @@ export function takeInboxClear(
   const last = entries.reduce((latest, entry) => (entry!.at >= latest!.at ? entry : latest))!;
   for (const key of departedKeys) dispositions.delete(key);
   return { status: 'success', origin: last.origin };
+}
+
+export function observeInboxClear(
+  departures: Map<string, InboxDisposition | null>,
+  previousKeys: readonly string[],
+  pendingKeys: readonly string[],
+  now = Date.now(),
+): ReturnType<typeof takeInboxClear> | null {
+  const pending = new Set(pendingKeys);
+  const previous = new Set(previousKeys);
+  for (const key of pending) {
+    if (!previous.has(key)) {
+      departures.delete(key);
+      forgetInboxDisposition(key);
+    }
+  }
+  for (const key of previous) {
+    if (!pending.has(key)) departures.set(key, currentDisposition(key, now));
+  }
+  for (const [key, attempt] of departures) {
+    if (!attempt || currentDisposition(key, now) !== attempt) {
+      departures.set(key, null);
+    } else if (pending.size > 0 && attempt.status === 'success') {
+      departures.delete(key);
+      forgetInboxDisposition(key);
+    }
+  }
+  if (pending.size > 0) return null;
+  const clear = [...departures.values()].includes(null)
+    ? { status: 'invalid' as const }
+    : takeInboxClear([...departures.keys()], now);
+  if (clear.status !== 'waiting') departures.clear();
+  return clear;
 }
 
 export function resetInboxClearCelebrationForTest(): void {

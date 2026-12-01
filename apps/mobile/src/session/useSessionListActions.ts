@@ -94,7 +94,7 @@ export function useSessionListActions(options?: {
   const pendingSnoozeActionRef = useRef<(() => void) | null>(null);
   const pendingSheetActionRef = useRef<(() => void) | null>(null);
 
-  const patchSessionWithOutcome = useCallback(async (
+  const patchSession = useCallback(async (
     session: RemoteSession,
     patch: SessionMetaPatch,
     prepare?: (isLatest: () => boolean) => Promise<boolean>,
@@ -250,14 +250,14 @@ export function useSessionListActions(options?: {
     }
   }, [animateListChange, invoke, preferredRpcDeviceId, t]);
 
-  const patchSession = useCallback(async (
+  const patchSessionWithoutOutcome = useCallback(async (
     session: RemoteSession,
     patch: SessionMetaPatch,
     prepare?: (isLatest: () => boolean) => Promise<boolean>,
     onApplied?: () => void,
   ): Promise<void> => {
-    await patchSessionWithOutcome(session, patch, prepare, onApplied);
-  }, [patchSessionWithOutcome]);
+    await patchSession(session, patch, prepare, onApplied);
+  }, [patchSession]);
 
   const applyOfflineInboxAction = useCallback((
     session: RemoteSession,
@@ -348,7 +348,7 @@ export function useSessionListActions(options?: {
       return;
     }
     // Inbox Done is one tap: it archives without the automation reminder (quiet runs re-archive).
-    void patchSessionWithOutcome(session, swipeActionPatch(action), action === 'archive' && !options.skipScheduleConfirm ? async (isLatest) => {
+    void patchSession(session, swipeActionPatch(action), action === 'archive' && !options.skipScheduleConfirm ? async (isLatest) => {
       const devices = resolveSessionWriteDevices(session.id, session, preferredRpcDeviceId);
       const names = devices ? await loadActiveBoundScheduleNames({
         deviceId: devices.rpcDeviceId,
@@ -384,7 +384,7 @@ export function useSessionListActions(options?: {
         }
       },
     );
-  }, [applyOfflineInboxAction, invoke, isSessionHostOffline, patchSessionWithOutcome, preferredRpcDeviceId, swipeRegistry, t]);
+  }, [applyOfflineInboxAction, invoke, isSessionHostOffline, patchSession, preferredRpcDeviceId, swipeRegistry, t]);
 
   const applySessionSheetAction = useCallback((session: RemoteSession, action: SessionSwipeAction) => {
     if (action === 'delete') {
@@ -498,7 +498,7 @@ export function useSessionListActions(options?: {
         else settleDisposition(false);
         return;
       }
-      void patchSessionWithOutcome(session, { snoozedUntil: until }).then(
+      void patchSession(session, { snoozedUntil: until }).then(
         (succeeded) => {
           settleDisposition(succeeded);
         },
@@ -515,7 +515,7 @@ export function useSessionListActions(options?: {
         },
       );
     };
-  }, [applyOfflineInboxAction, isSessionHostOffline, snoozeSessionTarget, patchSessionWithOutcome, t]);
+  }, [applyOfflineInboxAction, isSessionHostOffline, snoozeSessionTarget, patchSession, t]);
   const closeSnooze = useCallback(() => setSnoozeSessionTarget(null), []);
   const handleSnoozeClosed = useCallback(() => {
     const pending = pendingSnoozeActionRef.current;
@@ -627,7 +627,7 @@ export function useSessionListActions(options?: {
 
   return {
     snoozeSessionTarget, confirmSnooze, closeSnooze, handleSnoozeClosed,
-    patchSession,
+    patchSession: patchSessionWithoutOutcome,
     actionSheetSession,
     actionSheetContext,
     archiveSession,

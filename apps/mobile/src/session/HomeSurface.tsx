@@ -11,11 +11,10 @@ import { ConfettiBurst } from '@/components/ConfettiBurst';
 import { TaskSnoozeSheet } from './TaskSnoozeSheet';
 import { TaskInboxClearedState, randomClearedMood } from './TaskInboxClearedState';
 import {
-  forgetInboxDisposition,
-  isInboxDispositionPending,
+  observeInboxClear,
   subscribeInboxDispositions,
-  takeInboxClear,
   type InboxClearOrigin,
+  type InboxDisposition,
 } from './inboxClearCelebration';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { buildInboxHomeSections } from './homeSections';
@@ -3963,67 +3962,46 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       + Math.max(HOME_HEADER_MIN_HEIGHT, navigationChrome.target + spacing.md));
   const inboxPendingHeaderRef = useRef<ViewInstance>(null);
   const inboxContentFiltered = contentFilterCount > 0 || Boolean(searchQuery.trim());
+  const inboxCelebrationEligible = taskListMode === 'inbox' && initialHomeSettled && !inboxContentFiltered
+    && screenFocused && active && homeAppActive;
   const inboxCelebrationScope = JSON.stringify([
-    taskListMode,
     selectedDeviceId,
     preferenceOwner,
-    inboxContentFiltered,
-    initialHomeSettled,
+    accountGeneration,
+    inboxCelebrationEligible,
   ]);
   const lastInboxCelebrationScopeRef = useRef(inboxCelebrationScope);
   const lastInboxPendingKeysRef = useRef<readonly string[]>(inboxPendingKeys);
-  const departedInboxPendingKeysRef = useRef<string[]>([]);
+  const inboxDeparturesRef = useRef(new Map<string, InboxDisposition | null>());
   const [inboxDispositionRevision, setInboxDispositionRevision] = useState(0);
   const [inboxClearedMood, setInboxClearedMood] = useState(randomClearedMood);
-  const [inboxCelebration, setInboxCelebration] = useState<{ nonce: number; origin: InboxClearOrigin } | null>(null);
+  const [inboxCelebration, setInboxCelebration] = useState<{
+    scope: string; nonce: number; origin: InboxClearOrigin;
+  } | null>(null);
   const inboxCelebrationFallbackRef = useRef({ screenWidth, screenHeight, chromeHeight });
   inboxCelebrationFallbackRef.current = { screenWidth, screenHeight, chromeHeight };
   useEffect(() => subscribeInboxDispositions(() => setInboxDispositionRevision(value => value + 1)), []);
-  useEffect(() => {
-    if (
-      taskListMode !== 'inbox' ||
-      !initialHomeSettled ||
-      inboxContentFiltered ||
-      lastInboxCelebrationScopeRef.current !== inboxCelebrationScope
-    ) {
+  useLayoutEffect(() => {
+    const scopeChanged = lastInboxCelebrationScopeRef.current !== inboxCelebrationScope;
+    if (scopeChanged || !inboxCelebrationEligible) {
       lastInboxCelebrationScopeRef.current = inboxCelebrationScope;
       lastInboxPendingKeysRef.current = inboxPendingKeys;
-      departedInboxPendingKeysRef.current = [];
+      inboxDeparturesRef.current.clear();
+      if (scopeChanged) setInboxCelebration(null);
       return;
     }
-    for (const key of lastInboxPendingKeysRef.current) {
-      if (!inboxPendingKeys.includes(key) && !departedInboxPendingKeysRef.current.includes(key)) {
-        departedInboxPendingKeysRef.current.push(key);
-      }
+    const previousKeys = lastInboxPendingKeysRef.current;
+    if (inboxPendingKeys.length > 0 && previousKeys.length === 0) {
+      // Pre-roll the next cleared mood while the empty state is unmounted so clearing
+      // optimistically never swaps moods mid-transition once the RPC settles.
+      setInboxClearedMood(previous => randomClearedMood(Math.random, previous));
     }
-    if (inboxPendingKeys.length > 0) {
-      if (lastInboxPendingKeysRef.current.length === 0) {
-        // Pre-roll the next cleared mood while the empty state is unmounted so clearing
-        // optimistically never swaps moods mid-transition once the RPC settles.
-        setInboxClearedMood(previous => randomClearedMood(Math.random, previous));
-      }
-      for (const key of inboxPendingKeys) {
-        if (!lastInboxPendingKeysRef.current.includes(key)) {
-          forgetInboxDisposition(key);
-        }
-      }
-      // While Pending is still non-empty, only keep departed rows whose explicit write is
-      // still in flight so rapid back-to-back swipes of the final rows wait for all writes,
-      // while clearing a long inbox over >30s never lets earlier settled rows expire and block celebration.
-      departedInboxPendingKeysRef.current = departedInboxPendingKeysRef.current.filter(
-        departed => !inboxPendingKeys.includes(departed) && isInboxDispositionPending(departed),
-      );
-      lastInboxPendingKeysRef.current = inboxPendingKeys;
-      return;
-    }
-    lastInboxPendingKeysRef.current = [];
-    const clear = takeInboxClear(departedInboxPendingKeysRef.current);
-    if (clear.status === 'waiting') return;
-    departedInboxPendingKeysRef.current = [];
-    if (clear.status !== 'success' || !screenFocused || !active) return;
+    lastInboxPendingKeysRef.current = inboxPendingKeys;
+    const clear = observeInboxClear(inboxDeparturesRef.current, previousKeys, inboxPendingKeys);
+    if (clear?.status !== 'success') return;
     const launch = (origin: InboxClearOrigin) => {
       playHaptic('commit');
-      setInboxCelebration(previous => ({ nonce: (previous?.nonce ?? 0) + 1, origin }));
+      setInboxCelebration(previous => ({ scope: inboxCelebrationScope, nonce: (previous?.nonce ?? 0) + 1, origin }));
     };
     if (clear.origin) {
       launch(clear.origin);
@@ -4049,14 +4027,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       cancelled = true;
     };
   }, [
-    active,
+    inboxCelebrationEligible,
     inboxCelebrationScope,
-    inboxContentFiltered,
     inboxDispositionRevision,
     inboxPendingKeys,
-    initialHomeSettled,
-    screenFocused,
-    taskListMode,
   ]);
   const pluginCatalogTargets = useMemo(() => [...new Map(homeSessions.flatMap(session => {
     const deviceId = session.deviceLinkDeviceId;
@@ -4420,11 +4394,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           onPress={(origin) => openNewSession(undefined, undefined, undefined, origin)} />
       )}
 
-      {inboxCelebration ? (
+      {inboxCelebrationEligible && inboxCelebration?.scope === inboxCelebrationScope ? (
         <ConfettiBurst
           key={inboxCelebration.nonce}
           origin={inboxCelebration.origin}
-          onDone={() => setInboxCelebration(null)}
+          onDone={() => setInboxCelebration(current => current === inboxCelebration ? null : current)}
         />
       ) : null}
 

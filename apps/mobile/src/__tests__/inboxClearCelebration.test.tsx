@@ -6,8 +6,8 @@ import {
   INBOX_DISPOSITION_TTL_MS,
   forgetInboxDisposition,
   inboxCelebrationRowKey,
-  isInboxDispositionPending,
   markInboxDisposition,
+  observeInboxClear,
   recordInboxOrigin,
   resetInboxClearCelebrationForTest,
   settleInboxDisposition,
@@ -112,6 +112,31 @@ describe('inboxClearCelebration state machine', () => {
     resetInboxClearCelebrationForTest();
   });
 
+  it.each(['background', 'failed', 'confirmed', 'returned'] as const)(
+    'accounts for a %s earlier departure when the last row is completed', (outcome) => {
+      const departures = new Map();
+      const first = 'inbox:d:first';
+      const last = 'inbox:d:last';
+      const attempt = outcome === 'background' ? null : markInboxDisposition(first, null, 1_000);
+      observeInboxClear(departures, [first, last], [last], 1_000);
+      if (attempt) settleInboxDisposition(first, attempt, outcome === 'confirmed');
+      observeInboxClear(departures, [last], [last], 1_010);
+
+      const lastAt = 1_000 + INBOX_DISPOSITION_TTL_MS + 1;
+      if (outcome === 'returned') {
+        observeInboxClear(departures, [last], [first, last], lastAt);
+        settleInboxDisposition(first, markInboxDisposition(first, null, lastAt), true);
+      }
+      const origin = { x: 32, y: 64 };
+      const lastAttempt = markInboxDisposition(last, origin, lastAt);
+      settleInboxDisposition(last, lastAttempt, true);
+      const beforeClear = outcome === 'returned' ? [first, last] : [last];
+      expect(observeInboxClear(departures, beforeClear, [], lastAt)).toEqual(
+        outcome === 'confirmed' || outcome === 'returned' ? { status: 'success', origin } : { status: 'invalid' },
+      );
+    },
+  );
+
   it('waits while pending, succeeds once settled true, and consumes touch origin', () => {
     const key = inboxCelebrationRowKey({ id: 'task-1', deviceLinkDeviceId: 'mac-1' });
     const listener = vi.fn();
@@ -119,11 +144,9 @@ describe('inboxClearCelebration state machine', () => {
 
     recordInboxOrigin({ x: 320, y: 240 });
     const attempt = markInboxDisposition(key, undefined, 1_000);
-    expect(isInboxDispositionPending(key, 1_100)).toBe(true);
     expect(takeInboxClear([key], 1_100)).toEqual({ status: 'waiting' });
 
     settleInboxDisposition(key, attempt, true);
-    expect(isInboxDispositionPending(key, 1_200)).toBe(false);
     expect(listener).toHaveBeenCalledOnce();
     expect(takeInboxClear([key], 1_200)).toEqual({ status: 'success', origin: { x: 320, y: 240 } });
 
