@@ -25,6 +25,7 @@ if (!crypto.randomUUID) {
 
 interface GroupData {
   topicPreview?: boolean;
+  noAssistantComputers?: boolean;
   /** #9398: message-only push, then an explicitly released full plan read. */
   planRead?: 'talk' | 'work' | 'missing';
   processRecord?: boolean;
@@ -342,8 +343,9 @@ function groupFrom(data: GroupData) {
     organizerBotId: data.members[0]?.botId ?? null,
     projectDir: null,
     lastMessage: data.topicPreview ? { messageId: '40000000-0000-4000-8000-000000000002',
-      threadRootId: '40000000-0000-4000-8000-000000000001', authorKind: 'bot', authorName: 'Cindy',
-      preview: '已经补充了测试结果，详细说明放在这个话题里。', createdAt: Date.now() } : null,
+      // Hosts quote only main-chat messages (bot-group-chat.md「群里显示什么」); a task card reads as its title.
+      threadRootId: null, authorKind: 'bot', authorName: 'Cindy', task: true,
+      preview: '核对登录页跳转并补充测试结果，详细说明放在任务话题里', createdAt: Date.now() } : null,
     speakingBotIds: data.workState ? data.workParallel ? ['a', 'b'] : ['a'] : [],
     planningBotId: data.planningForeign ? 'a' : null,
     openPlan: data.workQueuedStep ? { id: 'queued-plan', kind: 'work', status: 'running', currentStep: 0, stepCount: 2, currentBotName: 'Aster', currentStepStatus: 'running' } : null,
@@ -358,6 +360,11 @@ function groupFrom(data: GroupData) {
       : data.arrangement === 'running' ? { id: 'p1', status: 'running', currentStep: 1, stepCount: 2, currentBotName: 'Nova', currentStepStatus: 'running', kind: planKind } : null,
       singleSpeaker: true } : {}),
     ...(data.bubbles || data.arrangement || data.division || data.readReceipts || data.planningForeign ? { serverBacked: true } : {}),
+    // The requester's own group-Cindy requests held until they choose a computer (bot-group-chat.md 第 9 节).
+    ...(data.assistantDeviceWaits ? { serverBacked: true, assistantDeviceId: null,
+      assistantComputers: data.noAssistantComputers ? [] : [{ id: 'mac', name: 'MacBook Pro' }, { id: 'studio', name: 'Studio · A very long computer name for layout verification' }],
+      assistantDeviceWaits: Array.from({ length: data.assistantDeviceWaits }, (_, i) => ({ executionId: `wait-${i}`, sourceMessageId: `m${i}`,
+        requestText: '@Cindy 帮我把这周的周报整理一下，按项目分组，再列出下周的风险' })) } : {}),
     ...(data.readReceipts ? { supportsMessageReaders: true } : {}),
     ...(data.settings ? { autoContinue: false } : {}),
     ...(data.threadUnread ? { threads: threadSummaries() } : {}),

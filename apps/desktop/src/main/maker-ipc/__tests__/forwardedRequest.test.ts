@@ -1,7 +1,7 @@
 import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source';
-import { setMainLocale } from '../../i18n.desktop.js';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { captureAgentRequest, ownerChannelInputEvidence } from '../forwardedRequest.js';
+import { getResolvedMainLocale, setMainLocale } from '../../i18n.desktop.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { captureAgentRequest, ownerChannelInputEvidence, setForwardedRequestLocaleReader } from '../forwardedRequest.js';
 import { beginChannelToolScope, readChannelToolScope } from '../../im/shared/channelToolScope.js';
 import { formatForwardedRequest, matchesForwardedRequest, readForwardedRequestSource, verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
 import { restoreAutoReviewUserIntent } from '../autoReviewUserIntent.js';
@@ -10,6 +10,7 @@ import { restoreAutoReviewUserIntent } from '../autoReviewUserIntent.js';
 // Minimal failure: an Agent says 用户原话："publish" after the owner said "do not publish".
 // Exercise the production capture and projection, including pending input, legacy and restart boundaries.
 describe('host-owned forwarded request', () => {
+  beforeEach(() => setForwardedRequestLocaleReader(getResolvedMainLocale));
   afterEach(() => setMainLocale('en'));
   // Locale regression: host output previously stayed Chinese for every UI language.
   // unit: capture with the real host locale, then verify exact authored bytes and cross-locale receipt validation.
@@ -149,6 +150,46 @@ describe('host-owned forwarded request', () => {
     expect(verifiedOwnerRequestText(historical.autoReviewUserText)).toBeUndefined();
     const missing = await captureAgentRequest('caller', 'analysis', null, async () => [], true, true);
     expect(missing.autoReviewUserText.request).toEqual({ userText: null });
+
+    // Basis: message-source.md & teammate-authority.md (2026-11-30).
+    // Gap: a Host-verified owner turn without plain text (e.g. attachment-only owner turn) previously dropped
+    // delegatedText, unverified plugin turns must stay without delegatedText/ownerVerified, and an intervening
+    // unverified agent-request must not wipe earlier owner intent in restoreAutoReviewUserIntent.
+    // Minimal failing input: ownerVerified=true with attachment-only active input; ownerVerified=false for plugin turn;
+    // prior owner row followed by unverified agent-request.
+    // Tier: unit.
+    const verifiedAttachmentTurn = await captureAgentRequest(
+      'owner-session',
+      'Process the attached file',
+      { clientId: 'owner-attachment:1' },
+      async () => [],
+      true,
+      true,
+      'target-session',
+    );
+    expect(verifiedAttachmentTurn.autoReviewUserText.request).toEqual({
+      sessionId: 'owner-session',
+      clientId: 'owner-attachment:1',
+      plainBody: true,
+      delegatedText: 'Process the attached file',
+    });
+    expect(verifiedOwnerRequestText(verifiedAttachmentTurn.autoReviewUserText)).toBe('Process the attached file');
+    const unverifiedPluginTurn = await captureAgentRequest(
+      'plugin-session',
+      'Post the intro to the group',
+      { clientId: 'plugin-task:1' },
+      async () => [],
+      false,
+      false,
+      'target-session',
+    );
+    expect(unverifiedPluginTurn.autoReviewUserText).toEqual({ kind: 'agent-request' });
+    expect(verifiedOwnerRequestText(unverifiedPluginTurn.autoReviewUserText)).toBeUndefined();
+    const restoredWithPriorOwner = restoreAutoReviewUserIntent([
+      { clientId: 'owner-1', role: 'user', createdAt: 1, content: 'Fix and ship it', agentMeta: { delivery: 'turn', autoReviewUserText: 'Fix and ship it' } },
+      { clientId: 'peer-1', role: 'user', createdAt: 2, content: 'status update', agentMeta: { delivery: 'turn', autoReviewUserText: { kind: 'agent-request' } } },
+    ]);
+    expect(restoredWithPriorOwner).toBe('Fix and ship it');
   });
 
   // PR #6936 review: IM turns bypass the input coordinator and persist no receipt, so a verified

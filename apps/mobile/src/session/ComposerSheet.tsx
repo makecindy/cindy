@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 export interface ComposerSheetProps {
+  initialSnap?: import('./contextSheetModel').ContextSheetSnap;
   nativeContent?: boolean;
   /** Preserve the RN sheet path for content with its own ScrollView. */
   contentScrolls?: boolean;

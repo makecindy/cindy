@@ -22,10 +22,18 @@ import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import { createLogger } from '../logger';
 import { DEFAULT_GIT_MAX_BUFFER } from './gitOutputLimits';
 import { resolveMacGitProbe } from './macGitProbe.js';
+import { isLowPriorityGitScope } from './gitPriority';
 import {
   beginExecFileDiagnostic,
   execFileWithDiagnostics,
+  type DiagnosticFailureLevel,
 } from '../utils/execFileDiagnostics';
+import {
+  getGitAvailableEpoch,
+  recordGitProcessObserved,
+} from './gitAvailabilityState';
+
+export { getGitAvailableEpoch };
 
 const log = createLogger('gitExec');
 
@@ -47,6 +55,8 @@ export class GitExecError extends Error {
   readonly timedOut: boolean;
   readonly aborted: boolean;
   readonly cleanupUnconfirmed: boolean;
+  /** The Apple Git stub exists, but its selected developer tools are unavailable. */
+  readonly developerToolsUnavailable: boolean;
 
   constructor(opts: {
     args: readonly string[];
@@ -57,6 +67,7 @@ export class GitExecError extends Error {
     timedOut?: boolean;
     aborted?: boolean;
     cleanupUnconfirmed?: boolean;
+    developerToolsUnavailable?: boolean;
   }) {
     super(
       `git ${opts.args.join(' ')} failed${
@@ -72,6 +83,7 @@ export class GitExecError extends Error {
     this.timedOut = opts.timedOut ?? false;
     this.aborted = opts.aborted ?? false;
     this.cleanupUnconfirmed = opts.cleanupUnconfirmed ?? false;
+    this.developerToolsUnavailable = opts.developerToolsUnavailable ?? false;
   }
 }
 
@@ -107,6 +119,21 @@ export interface GitExecOpts {
   onSpawn?: (pid: number) => void;
   /** Output ceiling per stream; see ./gitOutputLimits. Default 16 MiB. */
   maxBuffer?: number;
+  /**
+   * Run the spawned Git process (and its inherited children, e.g. git-multibox)
+   * at below-normal OS priority. When omitted, inherits the active
+   * `runWithLowPriorityGit` async scope.
+   */
+  lowPriority?: boolean;
+  /** Optional stdin payload written and closed immediately after spawn. */
+  input?: string | Buffer;
+  /**
+   * Diagnostic log level for spawn ENOENT failures (exitCode === null, not
+   * timedOut/aborted). Defaults to `'warn'` so write and operational Git calls
+   * keep warning loudly; read-only probes (`detectCwd`) may lower expected
+   * missing-git ENOENT noise to `'info'` or `'silent'`.
+   */
+  spawnEnoentDiagnosticLevel?: DiagnosticFailureLevel;
 }
 
 /** Check the caller's monotonic budget before starting another repair step. */
@@ -327,6 +354,7 @@ async function execFileOnce(
         stdout: '',
         stderr: '',
         cause: Object.assign(new Error('Apple Git requires macOS developer tools'), { code: 'ENOENT' }),
+        developerToolsUnavailable: true,
       });
     }
     file = selected ?? file;
@@ -379,12 +407,26 @@ async function execFileOnce(
     };
     const rejectWithGitError = (error: GitExecError) =>
       settle(() => {
-        if (error.exitCode === null) diagnostic.fail(error.cause ?? error);
-        else diagnostic.succeed();
+        if (error.exitCode === null) {
+          const isSpawnEnoent =
+            !error.timedOut &&
+            !error.aborted &&
+            error.cause?.code === 'ENOENT';
+          diagnostic.fail(
+            error.cause ?? error,
+            isSpawnEnoent && opts?.spawnEnoentDiagnosticLevel
+              ? { failureLevel: opts.spawnEnoentDiagnosticLevel }
+              : undefined,
+          );
+        } else {
+          recordGitProcessObserved();
+          diagnostic.succeed();
+        }
         reject(error);
       });
     const resolveWithResult = (result: GitExecResult) =>
       settle(() => {
+        recordGitProcessObserved();
         diagnostic.succeed();
         resolve(result);
       });
@@ -452,7 +494,20 @@ async function execFileOnce(
           resolveWithResult({ stdout: stdoutStr, stderr: stderrStr });
         },
       );
-      if (child.pid !== undefined) opts?.onSpawn?.(child.pid);
+      if (child.pid !== undefined) {
+        if (opts?.lowPriority ?? isLowPriorityGitScope()) {
+          try {
+            os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+          } catch {
+            // Best-effort: process may have exited already (ESRCH) or OS policy may deny reprioritizing.
+          }
+        }
+        opts?.onSpawn?.(child.pid);
+      }
+      if (opts?.input !== undefined) {
+        child.stdin?.once('error', () => undefined);
+        child.stdin?.end(opts.input);
+      }
     } catch (error) {
       const cause = error instanceof Error ? error : new Error(String(error));
       rejectWithGitError(

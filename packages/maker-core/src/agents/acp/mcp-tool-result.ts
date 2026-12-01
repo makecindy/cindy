@@ -65,6 +65,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
  * - `mcp__<server>__<tool>` (Cindy / Claude / normalized Antigravity MCP format)
  * - `mcp:<server>:<tool>`
  * - `mcp_<sanitizedServer>_<tool>` when `serverNames` is provided (un-normalized ACP agents)
+ * - `<sanitizedServer>___<tool>` when `serverNames` is provided
  */
 export function parseAcpMcpToolName(
   rawName: string,
@@ -112,6 +113,15 @@ export function parseAcpMcpToolName(
       if (rawName.startsWith(prefix) && rawName.length > prefix.length) {
         return { serverName: server, toolName: rawName.slice(prefix.length) };
       }
+    }
+  }
+
+  // Match only a mounted server. Long names truncated with a hash cannot be
+  // recovered from the wire name and are intentionally not supported here.
+  for (const server of sortedServers) {
+    const prefix = `${server.replace(/[^A-Za-z0-9_-]/g, '_')}___`;
+    if (rawName.startsWith(prefix) && rawName.length > prefix.length) {
+      return { serverName: server, toolName: rawName.slice(prefix.length) };
     }
   }
 
@@ -303,40 +313,70 @@ export function createAcpMcpResultBackfiller(opts: {
   maxTextChars?: number;
 }): (event: AgentEvent) => AgentEvent {
   const maxTextChars = opts.maxTextChars ?? ACP_MCP_RECEIPT_MAX_TEXT_CHARS;
-  const openTools = new Map<string, { toolName: string; input: unknown }>();
+  const openTools = new Map<string, McpToolResultQuery>();
   const failedByBackfill = new Set<string>();
+
+  function remember(key: string, name: unknown, input: unknown): void {
+    const tool = typeof name === 'string' && parseAcpMcpToolName(name, opts.serverNames);
+    if (!tool) {
+      openTools.delete(key);
+      return;
+    }
+    if (openTools.size >= MAX_TRACKED_REMOTE_TOOLS && !openTools.has(key)) {
+      const oldest = openTools.keys().next().value;
+      if (oldest !== undefined) openTools.delete(oldest);
+    }
+    openTools.set(key, { ...tool, input });
+  }
+
+  function take(key: string): McpToolResultReceipt | null {
+    const query = openTools.get(key);
+    openTools.delete(key);
+    return query ? opts.takeMcpToolResult(query) : null;
+  }
 
   return (event: AgentEvent): AgentEvent => {
     const data = isPlainRecord(event.data) ? event.data : null;
     if (!data) return event;
 
-    if (event.type === 'tool_use') {
-      const toolUseId = typeof data.toolUseId === 'string' ? data.toolUseId : '';
-      const toolName = typeof data.toolName === 'string' ? data.toolName : '';
-      if (toolUseId && toolName) {
-        if (openTools.size >= MAX_TRACKED_REMOTE_TOOLS && !openTools.has(toolUseId)) {
-          const oldest = openTools.keys().next().value;
-          if (oldest !== undefined) openTools.delete(oldest);
+    if (event.type === 'agent_task_update' && data.provider === 'acp' && Array.isArray(data.subagentTranscript)) {
+      const transcript = data.subagentTranscript.map(entry => {
+        if (!isPlainRecord(entry) || entry.role !== 'tool' ||
+            typeof entry.childId !== 'string' || typeof entry.toolCallId !== 'string') return entry;
+        // Each child translator owns its tool IDs; siblings and the parent can reuse them.
+        const key = JSON.stringify([entry.childId, entry.toolCallId]);
+        if (entry.toolPhase === 'start' && typeof entry.toolInputJson === 'string') {
+          try {
+            remember(key, entry.toolName, JSON.parse(entry.toolInputJson));
+          } catch {
+            openTools.delete(key);
+          }
+        } else if (entry.toolPhase === 'end') {
+          const receipt = take(key);
+          if (receipt && entry.content === '') {
+            return {
+              ...entry,
+              content: clipText(receipt.fullText, maxTextChars),
+              isError: entry.isError === true || receipt.isError,
+            };
+          }
         }
-        openTools.set(toolUseId, { toolName, input: data.input });
+        return entry;
+      });
+      return { ...event, data: { ...data, subagentTranscript: transcript } };
+    }
+
+    if (event.type === 'tool_use') {
+      if (typeof data.toolUseId === 'string' && data.toolUseId) {
+        remember(JSON.stringify([data.toolUseId]), data.mcpToolName ?? data.toolName, data.input);
       }
       return event;
     }
 
     if (event.type === 'tool_result_full') {
       const toolUseId = typeof data.toolUseId === 'string' ? data.toolUseId : '';
-      const tracked = toolUseId ? openTools.get(toolUseId) : undefined;
-      if (toolUseId) openTools.delete(toolUseId);
-      if (!tracked) return event;
-      const parsed = parseAcpMcpToolName(tracked.toolName, opts.serverNames);
-      if (!parsed) return event;
-      // Always retire the matching Host receipt when an MCP call settles so a native-output
-      // or interrupted call cannot leave a stale receipt for a later identical call.
-      const receipt = opts.takeMcpToolResult({
-        serverName: parsed.serverName,
-        toolName: parsed.toolName,
-        input: tracked.input,
-      });
+      // Retire even a native-output or interrupted call's receipt.
+      const receipt = take(JSON.stringify([toolUseId]));
       if (!receipt || typeof data.fullText !== 'string' || data.fullText.length > 0) {
         return event;
       }

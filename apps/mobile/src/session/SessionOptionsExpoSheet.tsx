@@ -30,6 +30,8 @@ type SessionOptionsProps = {
   inboxMode?: boolean;
   onAction(action: SessionSwipeAction): void;
   onMove?(): void;
+  onOpenSharing?(): void;
+  sharingOnly?: boolean;
   onClose(): void;
   onClosed?(): void;
   pinnedAt: string | null | undefined;
@@ -39,7 +41,7 @@ type SessionOptionsProps = {
 
 export function SessionOptionsPresenter(props: SessionOptionsProps) {
   const move = useSessionProjectMoveSheet();
-  const onMove = sessionAllowsProjectMove(props.session)
+  const onMove = !props.sharingOnly && sessionAllowsProjectMove(props.session)
     ? () => move.open(props.session!, props.onClose) : undefined;
   const onClosed = () => { props.onClosed?.(); move.parentClosed(); };
   return <>
@@ -138,6 +140,8 @@ function SessionOptionsExpoSheet({
   inboxMode = false,
   onAction,
   onMove,
+  onOpenSharing,
+  sharingOnly = false,
   onClose,
   onClosed,
   pinnedAt,
@@ -151,7 +155,7 @@ function SessionOptionsExpoSheet({
   useEffect(() => {
     if (!visible) setTagsExpanded(false);
   }, [visible]);
-  const menu = buildSessionActionMenu(pinnedAt, status, inboxMode ? session ?? undefined : undefined);
+  const menu = sharingOnly ? [] : buildSessionActionMenu(pinnedAt, status, inboxMode ? session ?? undefined : undefined);
   const regular = menu.filter(
     (item) => !item.destructive && item.action !== 'archive' && item.action !== 'restore',
   );
@@ -186,9 +190,11 @@ function SessionOptionsExpoSheet({
           ))}
           {onMove ? <ComposerNativeRow title={t('session.menu.moveToProject')}
             onPress={onMove} testID="home.sessionActions.move" /> : null}
+          {onOpenSharing ? <ComposerNativeRow title={t('sharedTask.title')}
+            onPress={onOpenSharing} testID="session.sharingButton" /> : null}
         </Section>
       ) : null}
-      {visible && session ? (
+      {visible && session && !sharingOnly ? (
         <TaskTagsPanel
           key={`${session.canonicalDeviceId ?? session.deviceLinkDeviceId}:${session.id}`}
           session={session}
@@ -201,7 +207,7 @@ function SessionOptionsExpoSheet({
           onPageChange={tagPage.onPageChange}
         />
       ) : null}
-      {!tagsExpanded ? (
+      {!tagsExpanded && destructive.length > 0 ? (
         <Section>
           {destructive.map((item) => (
             <Button

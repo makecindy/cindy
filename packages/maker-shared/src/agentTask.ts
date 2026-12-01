@@ -17,6 +17,38 @@
 export type AgentTaskStatus = 'running' | 'completed' | 'failed' | 'stopped';
 export type AgentTaskTerminalStatus = Exclude<AgentTaskStatus, 'running'>;
 
+/** Only an absent remote control channel proves that the controlled app needs an update. */
+export function isRemoteSubagentControlUpdateRequired(error: unknown): boolean {
+  const record = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown } : null;
+  if (record?.code === 'CHANNEL_NOT_ALLOWED' || record?.code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') return true;
+  if (record?.code && record.code !== 'IPC_ERROR') return false;
+  const message = typeof record?.message === 'string' ? record.message : '';
+  return /^(?:Error invoking remote method '[^']+': Error: )?\[(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\](?:\s|$)/.test(message);
+}
+
+/** Legacy desktop refresh markers, also recognized in stop errors after main IPC mapping. */
+export const MAPPED_REMOTE_TRANSIENT_ERROR_MARKERS = [
+  'DbClient not ready',
+  'NOT_CONNECTED',
+  'DEVICE_OFFLINE',
+  'DEVICE_LINK_TIMEOUT',
+] as const;
+
+const RAW_REMOTE_STOP_UNREACHABLE_CODES = ['INVOKE_TIMEOUT', 'BACKPRESSURE', 'LINK_NOT_OPEN', 'PEER_RESET'] as const;
+
+/** Desktop and mobile use the same remote stop failure classification. */
+export function remoteSubagentStopFailureKind(error: unknown): 'unsupported' | 'unreachable' | null {
+  if (isRemoteSubagentControlUpdateRequired(error)) return 'unsupported';
+  const record = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown } : null;
+  if (RAW_REMOTE_STOP_UNREACHABLE_CODES.some(code => record?.code === code)) return 'unreachable';
+  const message = error instanceof Error ? error.message : String(error);
+  if (record?.code === 'DEVICE_LINK_BUSY' || /\[DEVICE_LINK_BUSY\]/.test(message)) return 'unreachable';
+  if (record?.code === 'REMOTE_DISABLED' || record?.code === 'UNSUPPORTED_CAPABILITY'
+    || message.includes('REMOTE_DISABLED') || message.includes('CHANNEL_NOT_ALLOWED')) return null;
+  return MAPPED_REMOTE_TRANSIENT_ERROR_MARKERS
+    .some(marker => record?.code === marker || message.includes(marker)) ? 'unreachable' : null;
+}
+
 export function normalizeAgentTaskTerminalStatus(
   value: unknown,
 ): AgentTaskTerminalStatus | undefined {
@@ -187,8 +219,15 @@ export function normalizeWorkflowProgressEntries(
   return out.length > 0 ? out : undefined;
 }
 
+export type ReportedSubagentActivity = 'unknown' | 'idle' | 'requires_action' | 'observed';
+
+export function reportedSubagentActivity(value: unknown): ReportedSubagentActivity | undefined {
+  return value === 'unknown' || value === 'idle' || value === 'requires_action' || value === 'observed' ? value : undefined;
+}
+
 export interface AgentTaskUpdate {
-  provider: 'claude-code' | 'codex' | 'pi';
+  reportedActivity?: ReportedSubagentActivity;
+  provider: 'claude-code' | 'codex' | 'pi' | 'acp';
   taskId: string;
   parentToolUseId?: string;
   status: AgentTaskStatus;
@@ -355,7 +394,7 @@ const COLLAB_SPAWN_TOOL_RE = /^collab:spawn/i;
  * Runtime names are projected by parseMessageToolUse before card classification.
  */
 export function isSubagentSpawnToolName(toolName: string): boolean {
-  return toolName === 'Agent'
+  return toolName === 'acp:subagent' || toolName === 'Agent'
     || toolName === 'Task'
     || toolName === PI_SUBAGENT_TOOL_NAME
     // Codex collab 的 spawn 工具名按版本变化(`collab:spawn` / `collab:spawnAgent`),
@@ -398,7 +437,7 @@ export const PI_SUBAGENT_RUNTIME_TOOL_NAME = 'cindy_subagent';
  */
 export function normalizeAgentTaskUpdate(
   data: unknown,
-  source?: 'claude-code' | 'codex' | 'pi',
+  source?: 'claude-code' | 'codex' | 'pi' | 'acp',
 ): AgentTaskUpdate | null {
   if (!data || typeof data !== 'object') return null;
   const raw = data as Record<string, unknown>;
@@ -413,9 +452,9 @@ export function normalizeAgentTaskUpdate(
     rawStatus === 'completed' || rawStatus === 'failed' || rawStatus === 'stopped'
       ? rawStatus
       : 'running';
-  const provider = raw.provider === 'codex' || raw.provider === 'claude-code' || raw.provider === 'pi'
+  const provider = raw.provider === 'codex' || raw.provider === 'claude-code' || raw.provider === 'pi' || raw.provider === 'acp'
     ? raw.provider
-    : source === 'codex' || source === 'pi'
+    : source === 'codex' || source === 'pi' || source === 'acp'
       ? source
       : 'claude-code';
   const usageRaw = raw.usage && typeof raw.usage === 'object' ? raw.usage as Record<string, unknown> : null;
@@ -432,6 +471,7 @@ export function normalizeAgentTaskUpdate(
   const recentActivities = normalizeSubagentRecentActivities(raw.recentActivities);
   return {
     provider,
+    ...(provider === 'acp' ? { reportedActivity: reportedSubagentActivity(raw.reportedActivity) } : {}),
     taskId: taskId ?? parentToolUseId!,
     ...(parentToolUseId ? { parentToolUseId } : {}),
     status,
@@ -507,7 +547,7 @@ export function isSameAgentTaskAlias(left: AgentTaskUpdate, right: AgentTaskUpda
 export function applyAgentTaskUpdateEvent(
   prevMap: ReadonlyMap<string, AgentTaskUpdate> | undefined,
   data: unknown,
-  source: 'claude-code' | 'codex' | 'pi' | undefined,
+  source: 'claude-code' | 'codex' | 'pi' | 'acp' | undefined,
   nowIso: string,
 ): Map<string, AgentTaskUpdate> | null {
   const update = normalizeAgentTaskUpdate(data, source);
@@ -561,8 +601,9 @@ export function findAgentTaskUpdate(
  * data only — each client renders status/provider/usage labels in its own locale.
  */
 export interface AgentTaskCardModel {
+  reportedActivity?: ReportedSubagentActivity;
   status: AgentTaskStatus;
-  provider: 'claude-code' | 'codex' | 'pi';
+  provider: 'claude-code' | 'codex' | 'pi' | 'acp';
   /** Best title, or null when nothing usable was found (caller supplies its own fallback). */
   title: string | null;
   description?: string;
@@ -667,11 +708,11 @@ export function buildAgentTaskCardModel(input: {
   // callers (AgentTaskCard / listSessionTasks). With no tool name (history
   // replay of a legacy update card) fall back to the provider heuristic below,
   // matching AgentTaskCard's claudeProtocolResult.
-  const providerFallback: 'claude-code' | 'codex' | 'pi' =
+  const providerFallback: 'claude-code' | 'codex' | 'pi' | 'acp' =
     update?.provider
     ?? (toolName?.startsWith('collab:')
       ? 'codex'
-      : toolName === PI_SUBAGENT_TOOL_NAME
+      : toolName === 'acp:subagent' ? 'acp' : toolName === PI_SUBAGENT_TOOL_NAME
         ? 'pi'
         : 'claude-code');
   const claudeProtocolResult = toolName !== undefined
@@ -712,6 +753,7 @@ export function buildAgentTaskCardModel(input: {
   return {
     status,
     provider,
+    ...(update?.reportedActivity ? { reportedActivity: update.reportedActivity } : {}),
     title: title ?? null,
     ...(description ? { description } : {}),
     ...(summary ? { summary } : {}),

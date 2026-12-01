@@ -69,8 +69,9 @@ import type { LocalMcpTarget } from './router';
 import { RemoteAgentPoller, RemoteAgentRunClient, RemoteAgentRemoteError, remoteAgentInvoker } from './runClient';
 import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy.js';
 import { registerPendingRemoteStart, startRemoteAgentSession, type PreparedRemoteMcp } from './startRemote';
+import type { RemoteExecBackgroundContinuation } from './backgroundJobWakeup';
 import { authorizeSharedTaskExecutor, authorizeSharedTaskHistory, sharedTaskLeaseDeadline,
-  trackLiveSharedTaskTarget, rememberSharedTaskAuthorization, forgetSharedTaskAuthorization,
+  trackActiveSharedTaskProbe, trackLiveSharedTaskTarget, rememberSharedTaskAuthorization, forgetSharedTaskAuthorization,
   captureSharedTaskAuthorizationCheck } from './providerShareTaskLocation.js';
 
 export interface DeviceAgentServiceDeps {
@@ -96,7 +97,7 @@ export interface DeviceAgentServiceDeps {
   /** 本机的 Cindy 托管 Skill(内置与插件带的，与本机任务同一来源)：对方 Agent 用它们，不用对方自己的。 */
   managedSkills?: AgentDeps['getManagedSkills'];
   /** 本机停用的 Skill(与本机任务同一份偏好)。 */
-  disabledSkillPaths?(): readonly string[];
+  disabledSkillPaths?(kind: EngineKind): readonly string[] | Promise<readonly string[]>;
   captureKnownFileBefore(input: { sessionId: string; provider: 'claude-code' | 'pi' | 'acp'; cwd: string; targetPath: string }): Promise<void>;
   noteOpaqueTurnChange(input: { sessionId: string; provider: 'claude-code' | 'pi' | 'acp'; cwd: string }): void;
   /** 改写来自对方的事件(如 Claude Code 的 Cindy 工具名换回自带工具名)。 */
@@ -124,6 +125,10 @@ export interface DeviceAgentServiceDeps {
   webFetch?: GuardedFetch;
   /** 受邀者任务里凭证类操作确认卡上的说明(按界面语言)。 */
   sharedProviderCredentialNotice?(): string;
+  /** 远程执行器访问本机工作树前等待后台 worktree 完整检出就绪。 */
+  ensureWorktreeReady?(sessionId: string, signal?: AbortSignal): Promise<void>;
+  /** 远程执行器（cindy_exec）工作类后台命令自然退出时的自动续跑通道（动态读取，兼容延迟注册）。 */
+  backgroundContinuation?(): RemoteExecBackgroundContinuation | null;
   logger: Logger;
 }
 
@@ -272,6 +277,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     attempt: ReturnType<typeof registerPendingRemoteStart>, recoverLostHistoryGrant = true,
     reissuedHistory = false): Promise<AgentSessionHandle> => {
     const initialShareId = parseProviderShareAgentDeviceId(input.deviceId);
+    const pluginEngine = input.agentKind === 'acp';
     // 下面的分享组分配、直连与备用记录只认内置引擎；插件引擎走分享者本机直连，这里给内置分支一个兜底种类。
     const agentKind: AgentKind = input.agentKind === 'acp' ? 'pi' : input.agentKind;
     const ownerScope = activeOwnerScopeKey();
@@ -335,7 +341,9 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     }
     requireCurrent();
     const sessionId = opts.sessionId;
-    const groupSwitch = sessionId && deps.groupSwitch ? deps.groupSwitch : null;
+    // 插件引擎不参与供应商组分配与组内换机：即使任务此前归属过供应商组且残留绑定或换机凭证，
+    // 打开插件引擎时也不携带 groupAssigned / groupSwitch，避免被远端宿主按协议拒绝。
+    const groupSwitch = !pluginEngine && sessionId && deps.groupSwitch ? deps.groupSwitch : null;
     const switchToken = groupSwitch && sessionId && !opts.resumeSessionId ? groupSwitch.takeForOpen(sessionId) : undefined;
     if (switchToken && sessionId) {
       directTasks.delete(`${parseProviderShareAgentDeviceId(input.deviceId) ?? ''}:${sessionId}`);
@@ -717,9 +725,15 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
               }
               // A fresh task grant does not refresh G's cached transport state.
               // Confirm only this executor, using the share's existing relay.
-              await deps.renewSharedProviderLink?.(proposed);
-              requireCurrent();
-              const caps = await RemoteAgentRunClient.caps(remoteAgentInvoker(proposed, deps.remoteInvoke));
+              const releaseProbe = trackActiveSharedTaskProbe(proposed);
+              let caps: Awaited<ReturnType<typeof RemoteAgentRunClient.caps>>;
+              try {
+                await deps.renewSharedProviderLink?.(proposed);
+                requireCurrent();
+                caps = await RemoteAgentRunClient.caps(remoteAgentInvoker(proposed, deps.remoteInvoke));
+              } finally {
+                releaseProbe();
+              }
               requireCurrent();
               if (!caps.directGuestExecution || !caps.agents.some(agent => agent.kind === agentKind && agent.available)) {
                 throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] shared executor cannot accept this task');
@@ -835,13 +849,27 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       readImageDeliveryEpoch: deps.readImageDeliveryEpoch,
       attachmentPreservation: deps.attachmentPreservation,
       attachmentStorageRoots: deps.attachmentStorageRoots,
+      ...(deps.ensureWorktreeReady ? { ensureWorktreeReady: deps.ensureWorktreeReady } : {}),
+      ...(deps.backgroundContinuation
+        ? {
+            backgroundContinuation: {
+              dispatch: async (req) => {
+                const targetContinuation = deps.backgroundContinuation?.();
+                if (!targetContinuation) return { ok: false };
+                return targetContinuation.dispatch(req);
+              },
+              cancelQueued: (sid, cid) => deps.backgroundContinuation?.()?.cancelQueued?.(sid, cid) ?? false,
+            },
+          }
+        : {}),
       invoke: poller.invoke,
       poller,
       pool: poolFor(target),
       rgPath: deps.rgPath(),
       codexPath: () => deps.codexPath?.(),
       ...(target !== input.deviceId
-        || (!handoffPlacement && (opts[LOCAL_AGENT_CLIENT]?.groupAssigned || (sessionId && deps.isGroupAssigned?.(sessionId))))
+        || (!handoffPlacement && (opts[LOCAL_AGENT_CLIENT]?.groupAssigned
+          || (!pluginEngine && sessionId && deps.isGroupAssigned?.(sessionId))))
         ? { groupAssigned: true } : {}),
       ...(groupSwitch && sessionId
         ? {
@@ -912,7 +940,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       collectPersonal: async (kind, projectFiles, agent) => {
         // 与本机引擎同一规则：隔离运行的伙伴按授权挑托管 Skill；V2 伙伴在自己项目里的对话按普通任务，
         // 不套伙伴授权。停用的都不带；个人 Skill 只按停用过滤。
-        const disabledSkillPaths = [...(deps.disabledSkillPaths?.() ?? [])];
+        const disabledSkillPaths = [...(await deps.disabledSkillPaths?.(kind) ?? [])];
         let managedSkills: LocalManagedSkill[] | undefined;
         if (deps.managedSkills) {
           try {

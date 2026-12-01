@@ -1,0 +1,441 @@
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：createRemoteSessionControl（与真实 registerSessionHandoffHandlers +
+ *   createSessionControlService + validateRemoteTaskActionReceipt 端到端闭环）与 runSubscriptionUsageRequest。
+ *   验证跨电脑运行控制/队列操作、旧端 REMOTE_UNSUPPORTED 不降级、在途失败 REMOTE_RESULT_UNKNOWN /
+ *   DELIVERY_UNKNOWN 不重试且保留回执、以及跨电脑订阅用量脱敏读与旧端映射。
+ * - Bug／规则依据：docs/product-rules/agent-user-parity.md 与
+ *   docs/dev-rules/protocol-compatibility/cross-computer-task-action-receipt.md（P1-2 跨电脑运行控制与订阅用量）。
+ * - 现有覆盖缺口：新模块 sessionControlRemote.ts 与 subscriptionUsageRemote.ts。
+ * - 最小失败输入：缺 sessionControlVersion 的旧端/Node Host；inFlight=true 断连；发包后切号；
+ *   set_session_runtime CAS 冲突与部分失败 data；queue-update 替换后旧回执释放、新回执绑定；旧端订阅用量报 INVALID_PARAMS。
+ * - tier：unit（进程内依赖注入，无 Electron、数据库与网络）。
+ */
+import { describe, expect, it, vi } from 'vitest';
+import { DeviceLinkError, DL_SESSION_HANDOFF_CHANNEL, type InvokeResultPayload } from '@cindy/device-link';
+import {
+  registerSessionHandoffHandlers,
+  type SessionHandoffControlDeps,
+} from '../../maker-ipc/sessionHandoffCore.js';
+import {
+  createSessionControlService,
+  type SessionControlLiveSession,
+  type SessionControlServiceDeps,
+} from '../../maker-ipc/sessionControlService.js';
+import {
+  bindTaskActionInput,
+  taskActionInputGuard,
+  type TaskActionDeliveryGuard,
+} from '../../maker-ipc/taskActionAuthorization.js';
+import { validateRemoteTaskActionReceipt } from '../../maker-ipc/remoteTaskActionReceipt.js';
+import { runDeviceLinkInvokeContext, type DeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { setRemoteBotSessionLookup } from '../../device-link/remoteBotSessionBoundary.js';
+import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import { createRemoteSessionControl } from '../sessionControlRemote.js';
+import { runSubscriptionUsageRequest } from '../subscriptionUsageRemote.js';
+
+function createRoundTripFixture() {
+  let queue: AgentInputQueuedMessage[] = [];
+  let runtimeGeneration = 3;
+  let currentPermissionMode: 'ask' | 'auto' | 'bypassPermissions' = 'ask';
+  let effort: 'low' | 'medium' | 'high' = 'medium';
+  const live: SessionControlLiveSession = {
+    agentKind: 'codex',
+    capabilities: {
+      sameTurnSteer: { supported: true },
+      permissionModes: [{ id: 'ask' }, { id: 'auto' }, { id: 'bypassPermissions' }],
+      setPermissionModeMidSession: { supported: true },
+    },
+    isTurnRunning: () => true,
+    getTurnGeneration: () => 9,
+    requestGracefulStop: vi.fn(async () => ({ status: 'waiting-for-safe-point' as const, turnGeneration: 9 })),
+    getTurnControlSnapshot: () => ({
+      active: true,
+      activeToolCount: 0,
+      pendingInteractionCount: 0,
+      turnGeneration: 9,
+      gracefulStopState: 'none',
+    }),
+  };
+
+  let steeredItem: AgentInputQueuedMessage | null = null;
+  const serviceDeps: SessionControlServiceDeps = {
+    sessionExists: async (id) => id === 'studio-task',
+    getLiveSession: (id) => (id === 'studio-task' ? live : null),
+    getSessionActivitySnapshot: async (id) => ({
+      sessionId: id, phase: 'running', recordStatus: 'active', attention: false, workflow: null,
+      source: 'live', turnGeneration: 9, startedAtMs: 1000, lastActivityAtMs: 2000,
+      currentActionSummary: null, gracefulStopState: 'none',
+    }),
+    getSessionRuntimeDetails: async (id) => ({
+      sessionId: id, phase: 'running', recordStatus: 'active', attention: false, workflow: null,
+      source: 'live', turnGeneration: 9, startedAtMs: 1000, lastActivityAtMs: 2000,
+      currentActionSummary: null, gracefulStopState: 'none',
+      permissionMode: currentPermissionMode,
+      runtimeGeneration,
+      baselineProfile: { agentKind: 'codex', model: 'gpt-5', providerId: 'openai', effort, fastMode: false },
+      effectiveProfile: { agentKind: 'codex', model: 'gpt-5', providerId: 'openai', effort, fastMode: false },
+      pendingMutation: null,
+      fallbackEnabled: false,
+    }),
+    setSessionPermissionMode: vi.fn(async ({ mode }) => {
+      currentPermissionMode = mode as 'ask' | 'auto' | 'bypassPermissions';
+    }),
+    setSessionRuntime: vi.fn(async ({ expectedGeneration, patch }) => {
+      if (expectedGeneration !== undefined && expectedGeneration !== runtimeGeneration) {
+        return { ok: false as const, errorCode: 'CONFLICT' as const, message: 'generation changed' };
+      }
+      runtimeGeneration += 1;
+      if (patch.effort === 'low' || patch.effort === 'medium' || patch.effort === 'high') effort = patch.effort;
+      return {
+        ok: true as const,
+        status: 'applied' as const,
+        generation: runtimeGeneration,
+        effectiveProfile: { agentKind: 'codex' as const, model: patch.model ?? 'gpt-5', providerId: patch.providerId ?? 'openai', effort, fastMode: patch.fastMode ?? false },
+        pendingMutation: null,
+      };
+    }),
+    runSessionAction: vi.fn(async ({ action }) => ({ ok: true as const, result: { action, done: true } })),
+    assertExternalInputAllowed: async () => {},
+    createQueuedMessage: async ({ targetSessionId, queuedMessageId, message, remoteSender, taskActionDeliveryGuard }) => {
+      const item = {
+        clientId: queuedMessageId,
+        text: message,
+        persistedContent: message,
+        model: 'gpt-5',
+        effort: 'medium',
+        permissionMode: currentPermissionMode,
+        workingDir: '/repo',
+        chatMessage: { clientId: queuedMessageId, role: 'user', content: message, createdAt: new Date(0).toISOString() },
+        createOpts: { agentKind: 'codex', workingDir: '/repo', model: 'gpt-5', permissionMode: currentPermissionMode, userPrompt: '' },
+        ...(remoteSender?.kind === 'session'
+          ? { origin: { kind: 'session', senderSessionId: remoteSender.senderSessionId, displayText: message, senderSessionTitle: remoteSender.senderSessionTitle } }
+          : remoteSender?.kind === 'plugin'
+            ? { sourcePlugin: remoteSender.sourcePlugin }
+            : {}),
+      } as AgentInputQueuedMessage;
+      bindTaskActionInput(targetSessionId, item, taskActionDeliveryGuard);
+      return item;
+    },
+    steerQueuedMessage: vi.fn(async (sessionId, item) => {
+      await taskActionInputGuard(sessionId, item)?.();
+      steeredItem = item;
+      return true;
+    }),
+    getQueueSnapshot: async () => ({ pendingQueue: [...queue], consumingClientIds: [] }),
+    replaceQueuedMessage: (_sessionId, clientId, next) => {
+      const idx = queue.findIndex((item) => item.clientId === clientId);
+      if (idx < 0) return false;
+      queue[idx] = next;
+      return true;
+    },
+    removeQueuedMessage: (_sessionId, clientId) => {
+      const before = queue.length;
+      queue = queue.filter((item) => item.clientId !== clientId);
+      return queue.length !== before;
+    },
+    steerStoredQueuedMessage: vi.fn(async () => ({ kind: 'steered' as const })),
+    moveQueuedMessage: (_sessionId, clientId, position) => {
+      const idx = queue.findIndex((item) => item.clientId === clientId);
+      if (idx < 0) return null;
+      const [item] = queue.splice(idx, 1);
+      const target = Math.min(position, queue.length);
+      queue.splice(target, 0, item!);
+      return target;
+    },
+    createId: () => 'generated-id',
+  };
+  const controlService = createSessionControlService(serviceDeps);
+  const handlers = new Map<string, (event: unknown, value: unknown) => Promise<unknown>>();
+  const sessionControl: SessionHandoffControlDeps = {
+    getSessionRuntime: (params) => controlService.getSessionRuntime(params),
+    setSessionRuntime: (params) => controlService.setSessionRuntime(params),
+    stopSessionTurn: (params) => controlService.stopSessionTurn(params),
+    controlSession: (params) => controlService.controlSession(params),
+    listSessionQueue: async (sessionId) =>
+      sessionId === 'studio-task'
+        ? {
+            ok: true,
+            messages: queue.map((item, position) => ({
+              queuedMessageId: item.clientId,
+              position,
+              source: item.origin?.kind === 'session' ? 'session' : 'user',
+              sourceLabel: item.origin?.kind === 'session' ? (item.origin.senderSessionTitle ?? null) : null,
+              enqueuedAtMs: 1000,
+              content: item.text,
+              consuming: false,
+            })),
+          }
+        : { ok: false, errorCode: 'NOT_FOUND', message: 'missing' },
+    steerSession: (params) => controlService.steerSession(params),
+    updateQueuedMessage: (params) => controlService.updateQueuedMessage(params),
+    cancelQueuedMessage: (params) => controlService.cancelQueuedMessage(params),
+    steerQueuedMessage: (params) => controlService.steerQueuedMessage(params),
+    moveQueuedMessage: (params) => controlService.moveQueuedMessage(params),
+  };
+
+  registerSessionHandoffHandlers(
+    { handle: (channel, fn) => { handlers.set(channel, fn as (event: unknown, value: unknown) => Promise<unknown>); } },
+    {
+      send: async () => ({ ok: true, agentKind: 'codex', wakeKind: 'queued', targetTitle: null, targetLastUserSendAt: null }),
+      sessionControl,
+      validate: (_source, input) => validateRemoteTaskActionReceipt('studio-1', input),
+    },
+  );
+  const receiver = handlers.get(DL_SESSION_HANDOFF_CHANNEL)!;
+  const invoke = async (_deviceId: string, _channel: string, args: unknown[], options?: { preSend?: () => void }): Promise<InvokeResultPayload> => {
+    options?.preSend?.();
+    const result = await runDeviceLinkInvokeContext(
+      { controllerDeviceId: 'macbook-1', channel: DL_SESSION_HANDOFF_CHANNEL } as DeviceLinkInvokeContext,
+      () => receiver({}, args[0]),
+    );
+    return { ok: true, result };
+  };
+  const remote = createRemoteSessionControl({
+    captureAccess: () => () => {},
+    resolveSender: async (callerSessionId) => ({ sessionId: callerSessionId ?? 'lead-1', title: 'Lead' }),
+    invoke,
+  });
+
+  return {
+    remote,
+    queue,
+    setQueue: (items: AgentInputQueuedMessage[]) => { queue = items; },
+    getQueue: () => queue,
+    getSteeredItem: () => steeredItem,
+  };
+}
+
+describe('createRemoteSessionControl', () => {
+  it('completes end-to-end runtime, control, steer, and queue operations across real transport ends', async () => {
+    setRemoteBotSessionLookup(async () => 'ordinary');
+    try {
+      const f = createRoundTripFixture();
+      const oldSettled = vi.fn(async () => {});
+      const oldGuard: TaskActionDeliveryGuard = Object.assign(async () => {}, { onSettled: oldSettled });
+      const existing = {
+        clientId: 'q-1',
+        text: 'initial prompt',
+        persistedContent: 'initial prompt',
+        model: 'gpt-5',
+        effort: 'medium',
+        permissionMode: 'ask',
+        workingDir: '/repo',
+        chatMessage: { clientId: 'q-1', role: 'user', content: 'initial prompt', createdAt: new Date(0).toISOString() },
+        createOpts: { agentKind: 'codex', workingDir: '/repo', model: 'gpt-5', permissionMode: 'ask', userPrompt: '' },
+        origin: { kind: 'session', senderSessionId: 'macbook-1::lead-1', displayText: 'initial prompt' },
+      } as AgentInputQueuedMessage;
+      bindTaskActionInput('studio-task', existing, oldGuard);
+      f.setQueue([existing]);
+
+      expect(await f.remote.getSessionRuntime('studio-1', 'studio-task')).toMatchObject({
+        ok: true,
+        runtime: { runtimeGeneration: 3, permissionMode: 'ask', phase: 'running' },
+      });
+      expect(await f.remote.listSessionQueue('studio-1', 'studio-task')).toMatchObject({
+        ok: true,
+        messages: [{ queuedMessageId: 'q-1', content: 'initial prompt' }],
+      });
+
+      // CAS 冲突被精确透传
+      expect(await f.remote.setSessionRuntime({
+        deviceId: 'studio-1', sessionId: 'studio-task', expectedGeneration: 99, patch: { effort: 'high' },
+      })).toMatchObject({ ok: false, errorCode: 'CONFLICT' });
+
+      // 带 permissionMode 与 effort 的原子修改成功
+      expect(await f.remote.setSessionRuntime({
+        deviceId: 'studio-1', sessionId: 'studio-task', expectedGeneration: 3,
+        patch: { effort: 'high', permissionMode: 'auto' },
+      })).toMatchObject({ ok: true, status: 'applied', generation: 4, permissionMode: 'auto' });
+
+      // steer 通过回执验证后注入目标 turn，并保留跨机来源身份
+      expect(await f.remote.steerSession({
+        deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1', message: 'stop and check logs',
+      })).toMatchObject({ ok: true });
+      expect(f.getSteeredItem()?.origin).toMatchObject({ senderSessionId: 'macbook-1::lead-1', senderSessionTitle: 'Lead' });
+
+      expect(await f.remote.stopSessionTurn('studio-1', 'studio-task')).toMatchObject({
+        ok: true, status: 'waiting-for-safe-point', turnGeneration: 9,
+      });
+      expect(await f.remote.controlSession({
+        deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1', action: 'pause',
+      })).toMatchObject({ ok: true, result: { action: 'pause', done: true } });
+
+      // queue-update 绑定新回执并释放旧回执；新回执在派发前复核通过
+      expect(await f.remote.updateQueuedMessage({
+        deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1',
+        queuedMessageId: 'q-1', message: 'updated prompt',
+      })).toEqual({ ok: true, queuedMessageId: 'q-1' });
+      expect(oldSettled).toHaveBeenCalledOnce();
+      const updatedItem = f.getQueue()[0]!;
+      expect(updatedItem.text).toBe('updated prompt');
+      await expect(taskActionInputGuard('studio-task', updatedItem)!()).resolves.toBeUndefined();
+
+      expect(await f.remote.moveQueuedMessage({
+        deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1',
+        queuedMessageId: 'q-1', position: 0,
+      })).toEqual({ ok: true, queuedMessageId: 'q-1', position: 0 });
+      expect(await f.remote.steerQueuedMessage({
+        deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1', queuedMessageId: 'q-1',
+      })).toEqual({ ok: true, queuedMessageId: 'q-1', delivery: 'steered' });
+      expect(await f.remote.cancelQueuedMessage({
+        deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1', queuedMessageId: 'q-1',
+      })).toEqual({ ok: true, queuedMessageId: 'q-1' });
+      expect(f.getQueue()).toHaveLength(0);
+    } finally {
+      setRemoteBotSessionLookup(null);
+    }
+  });
+
+  // A known v1 peer can reject a read after capability discovery. The sender keeps
+  // the semantic code and presents its own message, even if the peer supplies English.
+  it.each([
+    ['NOT_FOUND', 'Session does not exist', '目标电脑上找不到该任务。'],
+    ['UNSUPPORTED_CAPABILITY', 'Partner sessions cannot be controlled here', '目标电脑不支持此查询。'],
+  ])('uses a local message for a v1 read rejected with %s', async (errorCode, peerMessage, message) => {
+    const remote = createRemoteSessionControl({
+      captureAccess: () => () => {},
+      resolveSender: async () => ({ sessionId: 'lead-1' }),
+      invoke: async (_device, _channel, args) => (args[0] as { action: string }).action === 'task-action-capability'
+        ? { ok: true, result: { sessionControlVersion: 1 } }
+        : { ok: true, result: { ok: false, errorCode, message: peerMessage } },
+    });
+    expect(await remote.listSessionQueue('studio-1', 'studio-task')).toEqual({ ok: false, errorCode, message });
+  });
+
+  it('refuses old peers without sessionControlVersion and reports unknown outcomes on in-flight failures without retrying', async () => {
+    const invoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      if ((args[0] as { action?: string }).action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, plainRequestBody: 1 } };
+      }
+      throw new Error('should not send mutation to old peer');
+    });
+    const oldPeerRemote = createRemoteSessionControl({
+      captureAccess: () => () => {},
+      resolveSender: async () => ({ sessionId: 'lead-1' }),
+      invoke,
+    });
+    expect(await oldPeerRemote.setSessionRuntime({
+      deviceId: 'old-mac', sessionId: 's1', expectedGeneration: 1, patch: { effort: 'low' },
+    })).toMatchObject({ ok: false, errorCode: 'REMOTE_UNSUPPORTED' });
+    expect(await oldPeerRemote.getSessionRuntime('old-mac', 's1')).toMatchObject({
+      ok: false, errorCode: 'REMOTE_UNSUPPORTED',
+    });
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    // inFlight=true 断连/超时：写操作返回 REMOTE_RESULT_UNKNOWN，steer 返回 DELIVERY_UNKNOWN，且绝不自动重试
+    let calls = 0;
+    const flakyInvoke = vi.fn(async (_device: string, _channel: string, args: unknown[]): Promise<InvokeResultPayload> => {
+      calls += 1;
+      if ((args[0] as { action?: string }).action === 'task-action-capability') {
+        return { ok: true, result: { taskActionVersion: 1, plainRequestBody: 1, sessionControlVersion: 1 } };
+      }
+      throw Object.assign(new DeviceLinkError('INVOKE_TIMEOUT', 'timed out waiting for reply'), { inFlight: true });
+    });
+    const flakyRemote = createRemoteSessionControl({
+      captureAccess: () => () => {},
+      resolveSender: async () => ({ sessionId: 'lead-1' }),
+      invoke: flakyInvoke,
+    });
+    expect(await flakyRemote.setSessionRuntime({
+      deviceId: 'studio-1', sessionId: 's1', expectedGeneration: 1, patch: { effort: 'low' },
+    })).toMatchObject({ ok: false, errorCode: 'REMOTE_RESULT_UNKNOWN' });
+    expect(calls).toBe(2); // 1 probe + 1 write, zero retry
+
+    expect(await flakyRemote.steerSession({
+      deviceId: 'studio-1', sessionId: 's1', callerSessionId: 'lead-1', message: 'ping',
+    })).toMatchObject({ ok: false, errorCode: 'DELIVERY_UNKNOWN' });
+    expect(calls).toBe(4); // 1 probe + 1 steer, zero retry
+  });
+
+  it('withholds results after post-send owner switch and aborts cleanly when owner switches before send', async () => {
+    let active = true;
+    const postSendRemote = createRemoteSessionControl({
+      captureAccess: () => () => { if (!active) throw new Error('OWNER_SCOPE_CHANGED'); },
+      resolveSender: async () => ({ sessionId: 'lead-1' }),
+      invoke: async (_device, _channel, args) => {
+        if ((args[0] as { action?: string }).action === 'task-action-capability') {
+          return { ok: true, result: { taskActionVersion: 1, sessionControlVersion: 1 } };
+        }
+        active = false;
+        return { ok: true, result: { ok: true, status: 'no-active-turn' } };
+      },
+    });
+    expect(await postSendRemote.stopSessionTurn('studio-1', 's1')).toMatchObject({
+      ok: false,
+      errorCode: 'REMOTE_RESULT_UNKNOWN',
+    });
+
+    let preSendActive = true;
+    const preSendRemote = createRemoteSessionControl({
+      captureAccess: () => () => { if (!preSendActive) throw new Error('OWNER_SCOPE_CHANGED'); },
+      resolveSender: async () => ({ sessionId: 'lead-1' }),
+      invoke: async (_device, _channel, args, options) => {
+        if ((args[0] as { action?: string }).action === 'task-action-capability') {
+          return { ok: true, result: { taskActionVersion: 1, sessionControlVersion: 1 } };
+        }
+        preSendActive = false;
+        options?.preSend?.();
+        return { ok: true, result: { ok: true, status: 'no-active-turn' } };
+      },
+    });
+    expect(await preSendRemote.stopSessionTurn('studio-1', 's1')).toMatchObject({
+      ok: false,
+      errorCode: 'HOST_NOT_READY',
+    });
+  });
+});
+
+describe('runSubscriptionUsageRequest', () => {
+  it('routes local vs remote usage and maps old peers, offline/revoked peers, and owner switches cleanly', async () => {
+    const local = vi.fn(async () => ({ scope: 'local', accounts: [{ providerId: 'anthropic', accountId: 'default' }] }));
+    const preSendSync = vi.fn();
+    const remote = vi.fn(async (_device, _payload, preSend): Promise<InvokeResultPayload> => {
+      preSend();
+      return {
+        ok: true,
+        result: { scope: 'local', accounts: [{ providerId: 'openai', accountId: 'a2' }] },
+      };
+    });
+    const noop = () => {};
+
+    expect(await runSubscriptionUsageRequest({}, { local, remote }, noop, preSendSync)).toEqual({
+      scope: 'local', accounts: [{ providerId: 'anthropic', accountId: 'default' }],
+    });
+    expect(await runSubscriptionUsageRequest({ device: 'local' }, { local, remote }, noop, preSendSync)).toEqual({
+      scope: 'local', accounts: [{ providerId: 'anthropic', accountId: 'default' }],
+    });
+    expect(remote).not.toHaveBeenCalled();
+
+    expect(await runSubscriptionUsageRequest({ providerId: 'openai', device: 'studio-1' }, { local, remote }, noop, preSendSync)).toEqual({
+      scope: 'remote', device: 'studio-1', accounts: [{ providerId: 'openai', accountId: 'a2' }],
+    });
+    expect(preSendSync).toHaveBeenCalledTimes(1);
+    expect(remote).toHaveBeenCalledWith('studio-1', { action: 'usage', providerId: 'openai' }, expect.any(Function));
+
+    remote.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Invalid subscription provider' } });
+    await expect(runSubscriptionUsageRequest({ device: 'old-mac' }, { local, remote }, noop, noop))
+      .rejects.toMatchObject({ code: 'REMOTE_UNSUPPORTED' });
+
+    remote.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Invalid account command' } });
+    await expect(runSubscriptionUsageRequest({ device: 'old-mac', providerId: 'openai' }, { local, remote }, noop, noop))
+      .rejects.toMatchObject({ code: 'REMOTE_UNSUPPORTED' });
+
+    remote.mockRejectedValueOnce(new DeviceLinkError('DEVICE_OFFLINE', 'offline'));
+    await expect(runSubscriptionUsageRequest({ device: 'sleeping-mac' }, { local, remote }, noop, noop))
+      .rejects.toMatchObject({ code: 'REMOTE_DEVICE_OFFLINE' });
+
+    remote.mockResolvedValueOnce({ ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } });
+    await expect(runSubscriptionUsageRequest({ device: 'revoked-mac' }, { local, remote }, noop, noop))
+      .rejects.toMatchObject({ code: 'REMOTE_ACCESS_REVOKED' });
+
+    let current = true;
+    remote.mockImplementationOnce(async () => {
+      current = false;
+      return { ok: true, result: { scope: 'local', accounts: [{ providerId: 'openai', accountId: 'leaked' }] } };
+    });
+    await expect(
+      runSubscriptionUsageRequest({ device: 'studio-1' }, { local, remote }, () => { if (!current) throw new Error('Account changed'); }, noop),
+    ).rejects.toThrow('Account changed');
+  });
+});

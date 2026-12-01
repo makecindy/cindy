@@ -448,6 +448,59 @@ describe('PrStatusService', () => {
     expect(fetchPr).toHaveBeenCalledTimes(2);
   });
 
+  // 回归依据：无效/缺权限凭证返回 403 时无退避会导致 20 小时内数千次重复 403 请求风暴。
+  // 覆盖缺口：原单测仅覆盖瞬时网络错不缓存，未覆盖 403 短退避窗、stale 保护及 invalidate/refresh 穿透。
+  // 最小失败输入：连续两次 getStatuses 命中 403，第二次在退避窗内仍重新打 fetchPr（tier: unit）。
+  it('403 / 限流走短退避窗防止请求风暴,保留有效 stale 且 invalidate 或 refresh 立即重试', async () => {
+    let now = 1_000_000;
+    let should403 = true;
+    const fetchPr = vi.fn(async () => {
+      if (should403) throw Object.assign(new Error('GITHUB_HTTP_403'), { status: 403 });
+      return remote({});
+    });
+    const svc = new PrStatusService({
+      readToken: TOKEN_OK,
+      fetchPr,
+      cacheTtlMs: 60_000,
+      staleTtlMs: 600_000,
+      forbiddenCacheTtlMs: 30_000,
+      now: () => now,
+    });
+
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    // 退避窗内普通查询与 getCachedOrWarmStatuses 均不再重复打远端
+    now += 10_000;
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    const warmed = await svc.getCachedOrWarmStatuses([Q]);
+    expect(warmed[0].warmed).toBeUndefined();
+    expect(warmed[0].status).toMatchObject({ ok: false, reason: 'fetch-failed' });
+    expect(fetchPr).toHaveBeenCalledTimes(1);
+
+    // 显式 refresh 立即穿透退避窗
+    should403 = false;
+    expect((await svc.getStatuses([Q], { refresh: true }))[0]).toMatchObject({ ok: true, status: 'open' });
+    expect(fetchPr).toHaveBeenCalledTimes(2);
+
+    // 已有缓存进入 stale 后后台复核遇 403：保留原 stale 值，退避窗内不再触发后台复核
+    now += 70_000;
+    should403 = true;
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, status: 'open' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fetchPr).toHaveBeenCalledTimes(3);
+
+    now += 5_000;
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, status: 'open' });
+    await Promise.resolve();
+    expect(fetchPr).toHaveBeenCalledTimes(3);
+
+    // invalidate（切换凭证/重新登录）立即清退避窗
+    should403 = false;
+    svc.invalidate();
+    expect((await svc.getStatuses([Q]))[0]).toMatchObject({ ok: true, status: 'open' });
+    expect(fetchPr).toHaveBeenCalledTimes(4);
+  });
+
   it('not-found 会被缓存(确定性结果,避免对已删 PR 反复打 API)', async () => {
     const fetchPr = vi.fn(async () => {
       throw Object.assign(new Error('nf'), { status: 404 });
@@ -525,7 +578,11 @@ describe('GitLab MR status', () => {
       return 'fixture';
     })).toMatchObject({ ok: false });
     cli.rejectToken(q.host);
-    expect(await readGitlabStatusToken(q.host, cli, () => owner, async () => null)).toEqual({ ok: false, reason: 'glab-not-logged-in' });
+    expect(await readGitlabStatusToken(q.host, cli, () => owner, async () => null)).toEqual({
+      ok: false,
+      reason: 'glab-not-logged-in',
+      authExpired: true,
+    });
   });
 
   // The title bar should remain usable on self-managed instances with an older GraphQL schema.
@@ -729,7 +786,10 @@ describe('GitLab MR status', () => {
     expect(gitlab).not.toHaveBeenCalled();
     read.mockResolvedValue({ ok: true, token: 'fake-token' });
     expect(await service.getStatuses([q])).toEqual([
-      { ...q, ok: false, reason: 'glab-not-logged-in' },
+      { ...q, ok: false, reason: 'glab-not-logged-in', authExpired: true },
+    ]);
+    expect(await service.getStatuses([q], { remote: true })).toEqual([
+      { ...q, ok: false, reason: 'no-token' },
     ]);
     expect(read).toHaveBeenCalledWith(q.host);
     expect(reject).toHaveBeenCalledWith(q.host);
@@ -1414,6 +1474,12 @@ describe('PR follow watch', () => {
           (r) => r.status === 'running' && (scheduleId === undefined || r.scheduleId === scheduleId),
         );
       },
+      async hasFreshRunningRuns(scheduleId: string, staleBefore: number) {
+        return [...runsMap.values()].some(
+          (r) => r.status === 'running' && r.scheduleId === scheduleId
+            && (r.heartbeatAt ?? r.firedAt) >= staleBefore,
+        );
+      },
       async hasUnfinishedRuns(scheduleId: string) {
         return [...runsMap.values()].some(
           (r) => r.scheduleId === scheduleId && (r.status === 'running' || r.status === 'interrupted'),
@@ -2044,5 +2110,71 @@ describe('PR follow watch', () => {
       expect.objectContaining({ id: 'follow-85' }),
       undefined,
     );
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果: PrStatusService.getCachedOrWarmStatuses;冷缓存时立即返回 undefined 不阻塞卡片首屏,
+  //   后台预热完成后报告 changed=true 供宿主推送一次刷新;命中新鲜缓存不发 GitHub 请求;stale 仅在可见字段变化时报告 changed=true;
+  //   失败或切账号(scope 变化)后 changed=false,绝不制造无限推送循环。
+  // - Bug/规则依据: 手机首次加载冷 PR 卡被同步 GitHub 查询阻塞 1~2s;server-channel-review.md 防止失败/无变化推送循环。
+  // - 现有覆盖缺口: 原有测试只覆盖同步阻塞等待的 getStatuses,未覆盖非阻塞冷路径与可见变更判定。
+  // - 最小失败输入: 空缓存发起非阻塞读取,fetchPr 挂起时调用必须立即返回且 warmed 落定后才触发一次更新。
+  // - tier: unit (纯内存 fake,无外网)。
+  it('getCachedOrWarmStatuses answers cold/stale reads immediately and only flags changed ok updates', async () => {
+    let now = 0;
+    let scope = 'account-1';
+    let resolveCold!: (value: PrRemoteState) => void;
+    const fetchPr = vi.fn<() => Promise<PrRemoteState>>()
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveCold = resolve; }));
+    const svc = new PrStatusService({
+      readToken: TOKEN_OK,
+      fetchPr,
+      now: () => now,
+      cacheTtlMs: 60_000,
+      staleTtlMs: 10 * 60_000,
+      scope: async () => scope,
+    });
+
+    // Cold miss: returns immediately without awaiting GitHub, while warming in background.
+    const [cold] = await svc.getCachedOrWarmStatuses([Q], { remote: true });
+    expect(cold.status).toBeUndefined();
+    expect(cold.warmed).toBeDefined();
+    expect(fetchPr).toHaveBeenCalledTimes(1);
+
+    resolveCold(remote({ state: 'open', checks: { total: 2, passed: 1, failed: 0, pending: 1, skipped: 0 } }));
+    expect(await cold.warmed).toMatchObject({ result: { ok: true, status: 'open' }, changed: true });
+
+    // Fresh hit: returns status immediately with zero background fetch or push trigger.
+    const [fresh] = await svc.getCachedOrWarmStatuses([Q], { remote: true });
+    expect(fresh.status).toMatchObject({ ok: true, status: 'open' });
+    expect(fresh.warmed).toBeUndefined();
+    expect(fetchPr).toHaveBeenCalledTimes(1);
+
+    // Stale hit with unchanged visual fields: answers stale immediately, background warm reports changed=false.
+    now = 90_000;
+    fetchPr.mockResolvedValueOnce(remote({ state: 'open', checks: { total: 2, passed: 1, failed: 0, pending: 1, skipped: 0 } }));
+    const [staleSame] = await svc.getCachedOrWarmStatuses([Q], { remote: true });
+    expect(staleSame.status).toMatchObject({ ok: true, status: 'open' });
+    expect(await staleSame.warmed).toMatchObject({ result: { ok: true, status: 'open' }, changed: false });
+
+    // Stale hit where PR merged: answers stale immediately, background warm reports changed=true.
+    now = 180_000;
+    fetchPr.mockResolvedValueOnce(remote({ state: 'closed', merged: true }));
+    const [staleMerged] = await svc.getCachedOrWarmStatuses([Q], { remote: true });
+    expect(staleMerged.status).toMatchObject({ ok: true, status: 'open' });
+    expect(await staleMerged.warmed).toMatchObject({ result: { ok: true, status: 'merged' }, changed: true });
+
+    // Cold fetch failure / scope change never reports changed=true (prevents push loops and cross-account leaks).
+    now = 2_000_000;
+    fetchPr.mockRejectedValueOnce(new Error('network down'));
+    const [coldFail] = await svc.getCachedOrWarmStatuses([Q], { remote: true });
+    expect(await coldFail.warmed).toEqual({ result: { ok: false, ...Q, reason: 'fetch-failed' }, changed: false });
+
+    let resolveScoped!: (value: PrRemoteState) => void;
+    fetchPr.mockImplementationOnce(() => new Promise((resolve) => { resolveScoped = resolve; }));
+    const [coldScoped] = await svc.getCachedOrWarmStatuses([Q], { remote: true });
+    scope = 'account-2';
+    resolveScoped(remote({ state: 'closed', merged: true }));
+    expect(await coldScoped.warmed).toMatchObject({ result: { ok: false, reason: 'no-token' }, changed: false });
   });
 });

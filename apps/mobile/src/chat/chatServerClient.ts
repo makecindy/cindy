@@ -4,12 +4,12 @@ import { readBotGroupProcessCard, type BotGroupMention } from '@cindy/maker-shar
 import type { ChatMaskAction, ChatMaskState, ChatMaskMention, ChatGroupNotificationMode } from '@cindy/maker-shared/botGroupChat';
 import { teammateChatActivity, type TeammateActivity } from '@cindy/maker-shared/teammate-status';
 import { inferBotTemplatePresetId } from '@cindy/maker-shared/bot-template-preset';
-import { parseChatInvitationShareId, parseChatInvitationToken } from '@cindy/device-link';
+import { parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '@cindy/device-link';
 import type { ChatInviteShares } from './chatInviteShare';
 import { createConversationListState } from '@cindy/maker-shared/chatConversationList';
 import type { ChatHistory, ChatHistoryBatch } from '@cindy/maker-shared/chat-history';
-import { readBotGroupAssistantNotice, groupAssistantNoticeCode, readBotGroupCapabilityNotice, botGroupMessageSummaryText, botGroupQuoteFromMessage, buildBotGroupQuoteCard, readBotGroupExecutionFailure, readBotGroupLiveTaskCard, readBotGroupQuote, readBotGroupQuoteCard, readBotGroupTaskCard, readImportedBotGroupRuntimeFailureCode, type BotGroupAttachment, type BotGroupMemberView, type BotGroupMessageView, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
-import { chatGroupMemberName as memberName, chatGroupOwnerName, botGroupActivityAt, latestBotGroupMessage, botGroupExecutionFailureBatches, projectBotGroupExecutionFailures, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
+import { isBotGroupAssistantDeviceWait, isBotGroupAssistantNoticeHidden, isBotGroupAssistantWaitPrivate, type BotGroupAssistantDeviceWait, BOT_GROUP_ASSISTANT_AVATAR, readBotGroupAssistantNotice, groupAssistantNoticeCode, groupAssistantNoticeReason, readBotGroupCapabilityNotice, botGroupMessageSummaryText, botGroupQuoteFromMessage, buildBotGroupQuoteCard, readBotGroupExecutionFailure, readBotGroupLiveTaskCard, readBotGroupQuote, readBotGroupQuoteCard, readBotGroupTaskCard, readImportedBotGroupRuntimeFailureCode, type BotGroupAttachment, type BotGroupMemberView, type BotGroupMessageView, type BotGroupRemoteChatData } from '@cindy/maker-shared/botGroupChat';
+import { chatGroupMemberName as memberName, chatGroupOwnerName, botGroupActivityAt, botGroupListMessage, botGroupListTaskTitle, botGroupExecutionFailureBatches, projectBotGroupExecutionFailures, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 // The app's `@/i18n` sets up this default instance; importing it here would pull React bindings into a plain client.
 import i18next from 'i18next';
@@ -18,12 +18,22 @@ import { mobileMarkdownPreviewText } from '@/session/messageMarkdown';
 import { buildBotGroupThreadShareCard, botGroupThreadShareOperationId, readBotGroupThreadShareCard, type BotGroupThreadShareView, type BotGroupThreadSummary } from '@cindy/maker-shared/botGroupChat';
 import type { RemoteSerializedAttachment } from '@/session/types';
 import type { BotGroupPlanView } from '@cindy/maker-shared/botGroupChat';
+import { noteChatServerMediaAuthorized } from './chatServerMediaCache';
 
+
+/** A Chat Server attachment read; `thumbnail` marks the bounded timeline rendition of an image. */
+export type ChatServerMedia = BotGroupAttachment & { thumbnail?: true };
+export interface ChatServerMediaOptions { thumbnail?: boolean }
+export type ResolveChatServerMedia = (id: string, signal?: AbortSignal, options?: ChatServerMediaOptions) => Promise<ChatServerMedia>;
 export interface MobileChatInviteMemberAvatar { avatar: string | null; initial: string }
 
 /** Preview-only fields are optional for older Chat Servers. Never infer count from an avatar. */
 export interface MobileChatInvitePreview {
-  groupId: string; name: string; inviterName: string; joined: boolean;
+  groupId: string; name: string; joined: boolean;
+  /** Who created a personal invitation; absent for a group's public address. */
+  inviterName?: string;
+  /** Set when the link is the group's own public address rather than someone's invitation. */
+  publicAddress?: string;
   expiresAt?: string | null; reusable?: boolean;
   avatar?: string | null; memberCount?: number;
   /** At most five joined members in server order; not the total member count. */
@@ -35,11 +45,13 @@ function invitationToken(link: string) {
   return token;
 }
 function invitationPreview(value: MobileChatInvitePreview): MobileChatInvitePreview {
-  if (!value || typeof value.name !== 'string' || typeof value.inviterName !== 'string' || typeof value.joined !== 'boolean'
+  if (!value || typeof value.name !== 'string' || (typeof value.inviterName !== 'string' && !value.publicAddress) || typeof value.joined !== 'boolean'
     || (value.expiresAt !== undefined && value.expiresAt !== null && (typeof value.expiresAt !== 'string' || !Number.isFinite(Date.parse(value.expiresAt))))
     || (value.reusable !== undefined && typeof value.reusable !== 'boolean')
     || (value.expiresAt === null && value.reusable !== true)) throw new Error('INVALID_CHAT_RESPONSE');
-  return { groupId: chatId(value.groupId), name: value.name, inviterName: value.inviterName, joined: value.joined,
+  return { groupId: chatId(value.groupId), name: value.name, joined: value.joined,
+    ...(typeof value.inviterName === 'string' ? { inviterName: value.inviterName } : {}),
+    ...(value.publicAddress ? { publicAddress: value.publicAddress } : {}),
     expiresAt: value.expiresAt, reusable: value.reusable,
     ...(Array.isArray(value.memberAvatars) ? { memberAvatars: value.memberAvatars.slice(0, 5).map(member => ({
       avatar: member && typeof member.avatar === 'string' ? member.avatar : null,
@@ -51,11 +63,15 @@ function invitationPreview(value: MobileChatInvitePreview): MobileChatInvitePrev
 }
 
 export interface ChatRoom {
+  /** The group's own Cindy is on (servers with `groupAssistant`); absent means on. */
+  assistant?: boolean;
   assistant_device_id?: string | null;
   default_notification_scope?: 'all' | 'mentions';
   id: string; name: string; state?: string; kind: string; archived: boolean; dissolved_at?: string | null;
   org_id?: string | null; org_name?: string | null; external?: boolean;
   topic?: string; description?: string; allow_mention_all_bots?: boolean; allow_member_mention_all?: boolean; allow_member_invites?: boolean;
+  /** The group's live public address (servers with `groupPublicAddress`). */
+  public_address?: string | null;
   created_at: string; updated_at: string; revision: number; head?: string;
   response_mode: 'all' | 'mentioned'; speaking_mode: 'auto' | 'sequential'; organizer_id?: string | null;
 }
@@ -83,7 +99,9 @@ export interface ChatExecutionFailure {
   id: string; conversation_id?: string; source_message_id: string; bot_id: string; epoch: number; status?: string;
   failure_code?: unknown; updated_at?: string; plan_id?: string | null;
 }
-export interface ChatExecution extends ChatExecutionFailure { threadRootId?: string | null; requester_id?: string; mask_owner_id?: string; created_at?: string; status: string }
+export interface ChatExecution extends ChatExecutionFailure { threadRootId?: string | null; requester_id?: string; mask_owner_id?: string; created_at?: string; status: string;
+  /** The requester's own group-Cindy turn: which of their computers took it (the server shows it to them only). */
+  executor?: { deviceId?: string } | null }
 function mayStopWork(members: ChatMember[], selfId: string, botId: string, requesterId?: string) {
   const member = members.find(member => member.id === botId && member.kind === 'bot');
   return canStopBotGroupWork(member && { assistant: member.assistant, isOwned: member.ownerActorId === selfId }, requesterId === selfId);
@@ -125,7 +143,7 @@ export interface ChatHistoryPage { messages: ChatMessage[]; before: string | nul
 export type ChatGroupSettingsAction =
   | { type: 'assistantDevice'; deviceId: string }
   | { type: 'notifications'; mode: ChatGroupNotificationMode }
-  | { type: 'update'; expectedRevision: number; name?: string; topic?: string; description?: string; responseMode?: 'all' | 'mentioned'; speakingMode?: 'auto' | 'sequential'; organizerId?: string | null; archived?: boolean; allowMentionAllBots?: boolean; allowMemberMentionAll?: boolean; allowMemberInvites?: boolean }
+  | { type: 'update'; expectedRevision: number; name?: string; topic?: string; description?: string; responseMode?: 'all' | 'mentioned'; speakingMode?: 'auto' | 'sequential'; organizerId?: string | null; archived?: boolean; allowMentionAllBots?: boolean; allowMemberMentionAll?: boolean; allowMemberInvites?: boolean; assistant?: boolean }
   | { type: 'member'; actorId: string; action: 'invite' | 'leave' | 'remove' | 'role'; role?: 'admin' | 'member' }
   /** Your own group identity: a nickname, or a public avatar URL (null resets it). */
   | { type: 'nickname'; actorId: string; nickname: string | null }
@@ -139,7 +157,7 @@ const SETTINGS_ROUTES: Record<Exclude<ChatGroupSettingsAction['type'], 'notifica
   transfer: ['/transfer', 'POST'], botAccess: ['/bot-access', 'POST'],
 };
 
-export interface ChatInviteLink { link: string; expiresAt: string | null; reusable?: boolean }
+export interface ChatInviteLink { link: string; expiresAt: string | null; reusable?: boolean; /** The group's public address rather than a personal link; not revocable from the app. */ publicAddress?: boolean }
 const INVITE_TOKEN = /^[A-Za-z0-9_-]{43}$/;
 /** Only a companion's profile row; an older server ignores `key` and returns every row, picked the same way. */
 const PROFILE_ONLY = `/preferences?key=${encodeURIComponent('companion.profile.v1')}`;
@@ -179,6 +197,8 @@ export interface ChatSendInput {
   conversationKind?: 'direct';
   clientId: string; text: string; mentions: BotGroupMention;
   quote?: { messageId: string }; threadRootId?: string;
+  /** Local picker scope, present only when the user explicitly mentioned members. */
+  mentionRecencyActorId?: string;
   /** Local delivery intent; never sent as a new server protocol field. */
   alsoSendToMain?: true;
   attachments?: readonly RemoteSerializedAttachment[];
@@ -192,6 +212,9 @@ export function chatId(value: string): string {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) throw new Error('INVALID_CHAT_ID');
   return value;
 }
+/** Desktop reads `groupAssistantActorId` with Zod's `uuid()` (RFC 9562 version and variant); this is
+ * the same pattern, so a server both clients see offers the group's Cindy to both or to neither. */
+const GROUP_ASSISTANT_ID = /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/;
 export function chatCursor(value: unknown): string {
   if (typeof value !== 'string' || !/^\d{1,30}$/.test(value)) throw new Error('INVALID_CHAT_CURSOR');
   return value;
@@ -214,8 +237,11 @@ export function chatRejection(error: unknown, status: number, code: string): Rec
 // A recognized 引用回复 card renders as the quote; an unknown revision keeps its readable fallback.
 // A task card is the message's task only on a teammate's own message (bot-group-chat.md §10).
 const taskCardOf = (message: ChatMessage) => message.author.kind === 'bot' ? message.content.map(readBotGroupTaskCard).find(Boolean) ?? null : null;
+// The live card (revision 2) is drawn as a card, never as its fallback line (bot-group-chat.md「群里显示什么」第 3 条).
+const liveTaskCardOf = (message: ChatMessage) => message.author.kind === 'bot' ? message.content.map(readBotGroupLiveTaskCard).find(Boolean) ?? null : null;
 const bodyBlocks = (message: ChatMessage) => message.deleted || readImportedBotGroupRuntimeFailureCode(message) ? []
-  : message.content.filter(block => !readBotGroupProcessCard(block) && !readBotGroupQuoteCard(block) && !(message.author.kind === 'bot' && readBotGroupTaskCard(block)));
+  : message.content.filter(block => !readBotGroupProcessCard(block) && !readBotGroupQuoteCard(block)
+    && !(message.author.kind === 'bot' && (readBotGroupTaskCard(block) || readBotGroupLiveTaskCard(block))));
 // Media blocks are the message's attachments; only the list preview falls back to their names.
 const contentText = (message: ChatMessage) => readBotGroupThreadShareCard(message) ? '' : bodyBlocks(message)
   .flatMap(block => block.type === 'media' ? [] : [block.text ?? block.fallback ?? '']).join('\n');
@@ -238,29 +264,61 @@ function joinedMemberName(message: ChatMessage): string | undefined {
   return joined && typeof joined.data?.displayName === 'string' && joined.data.displayName.trim() ? joined.data.displayName : undefined;
 }
 
-function sharedReplyPreview(message: ChatMessage, members: ChatMember[], selfId?: string): string | undefined {
-  if (!readBotGroupThreadShareCard(message)) return;
-  const member = members.find(member => member.id === message.authorId);
-  return i18next.t(message.authorId === selfId ? 'groupChat.thread.sidebarOwn' : 'groupChat.thread.sidebarOther',
-    { name: member ? memberName(member, members) : message.author.name });
+/**
+ * What this account sees of a room's messages: the group Cindy's computer notices speak only to their
+ * requester, who gets an unbound one as a card above the composer (bot-group-chat.md 第 9 节).
+ */
+export function chatShownMessages<T extends ChatMessage>(messages: readonly T[], members: readonly ChatMember[], selfId: string): T[] {
+  return messages.filter(message => {
+    const notice = members.some(member => member.id === message.authorId && member.assistant) ? readBotGroupAssistantNotice(message) : null;
+    return !notice || !isBotGroupAssistantNoticeHidden(notice, selfId);
+  });
+}
+function chatShownSnapshot(snapshot: ChatSnapshot, selfId: string): ChatSnapshot {
+  const messages = chatShownMessages(snapshot.messages, snapshot.members, selfId);
+  return messages.length === snapshot.messages.length ? snapshot : { ...snapshot, messages };
+}
+
+/**
+ * A room row's line, always naming who spoke in a group (「你：」「名字：」); a task card reads as
+ * 「[任务] 标题」. Cached rows resolve their copy at render time, even after an offline language change.
+ */
+function chatRowPreview(last: ChatMessage, room: ChatRoom, members: ChatMember[], ownerMembers: ChatMember[],
+  joinedName: string | undefined, selfId?: string): string | { fallback: string; translations: Record<string, string> } {
+  const member = members.find(candidate => candidate.id === last.authorId);
+  const name = joinedName ?? (member ? memberName(member, ownerMembers) : last.author.name).trim();
+  const taskTitle = !contentText(last).trim() ? botGroupListTaskTitle(last) : undefined;
+  const body = mobileMarkdownPreviewText(taskTitle ?? (botGroupMessageSummaryText({ content: contentText(last), deleted: last.deleted }) || mediaNames(last))).slice(0, 160);
+  const line = (lng?: string) => {
+    if (joinedName !== undefined) return i18next.t('groupChat.notice.memberJoined', { name: joinedName, lng });
+    if (readBotGroupThreadShareCard(last)) {
+      return i18next.t(last.authorId === selfId ? 'groupChat.thread.sidebarOwn' : 'groupChat.thread.sidebarOther', { name, lng });
+    }
+    const text = taskTitle !== undefined ? i18next.t('groupChat.list.task', { text: body, lng }) : body;
+    if (last.origin === 'system') return text;
+    if (last.authorId === selfId) return i18next.t('groupChat.list.previewYou', { text, lng });
+    // A direct chat has one other person; a group always says who.
+    return room.kind === 'direct' || !name ? text : i18next.t('groupChat.list.preview', { name, text, lng });
+  };
+  if (!i18next.isInitialized) return body;
+  return { fallback: line(DEFAULT_LOCALE), translations: Object.fromEntries(SUPPORTED_LOCALES.map(lng => [lng, line(lng)])) };
 }
 
 /** Empty device identity means a server-owned conversation, never a fictitious computer. */
-export function chatRoomRow(room: ChatRoom, snapshot?: ChatSnapshot, selfId?: string, activity?: TeammateActivity): HostedRemoteCollectionItem {
+/**
+ * `mainChat`: the newest main-chat page (`rowMainChat`), used only when the snapshot's newest 100
+ * messages are all topic replies or other things not said to the group, so the row never reads as empty.
+ */
+export function chatRoomRow(room: ChatRoom, serverSnapshot?: ChatSnapshot, selfId?: string, activity?: TeammateActivity, mainChat?: readonly ChatMessage[]): HostedRemoteCollectionItem {
+  const snapshot = serverSnapshot && selfId ? chatShownSnapshot(serverSnapshot, selfId) : serverSnapshot;
   const members = snapshot?.members.filter(member => member.state === 'joined') ?? [];
-  const last = latestBotGroupMessage(snapshot?.messages ?? []);
+  // The row quotes the newest thing said to the group (bot-group-chat.md「群里显示什么」), never topic replies or task progress.
+  const last = botGroupListMessage(snapshot?.messages ?? [])
+    ?? (snapshot && mainChat ? botGroupListMessage(selfId ? chatShownMessages(mainChat, snapshot.members, selfId) : mainChat) : undefined);
   const joinedName = last && joinedMemberName(last);
-  // Cached rows resolve their copy at render time, even after an offline language change.
-  const joinedPreview = joinedName && i18next.isInitialized ? {
-    fallback: i18next.t('groupChat.notice.memberJoined', { name: joinedName, lng: DEFAULT_LOCALE }),
-    translations: Object.fromEntries(SUPPORTED_LOCALES.map(lng => [lng,
-      i18next.t('groupChat.notice.memberJoined', { name: joinedName, lng })])),
-  } : undefined;
   const ownerMembers = room.kind === 'direct' ? [] : members;
   const subtitle = members.map(member => memberName(member, ownerMembers)).join(' · ');
-  const preview = joinedPreview ?? (last
-    ? mobileMarkdownPreviewText(sharedReplyPreview(last, members, selfId) || botGroupMessageSummaryText({ content: contentText(last), task: taskCardOf(last) ?? undefined, deleted: last.deleted }) || mediaNames(last)).slice(0, 160) || subtitle
-    : '');
+  const preview = last ? chatRowPreview(last, room, members, ownerMembers, joinedName, selfId) : '';
   const externalBadge = room.kind !== 'direct' && room.external === true ? (i18next.isInitialized ? {
     fallback: i18next.t('groupChat.externalBadge', { lng: DEFAULT_LOCALE }),
     translations: Object.fromEntries(SUPPORTED_LOCALES.map(lng => [lng, i18next.t('groupChat.externalBadge', { lng })])),
@@ -345,8 +403,11 @@ export function chatMemberAvatar(value: string | null): Pick<BotGroupMemberView,
 }
 
 function chatMemberIdentity(member: ChatMember, members: readonly ChatMember[]) {
-  // The group avatar wins in its group, as on Desktop.
-  return { botId: member.id, name: memberName(member, members), ...chatMemberAvatar(member.groupAvatar ?? member.avatar ?? member.defaultAvatarUrl ?? null), avatarColor: '' };
+  // The group avatar wins in its group, as on Desktop. The group's own Cindy always shows
+  // Cindy's artwork, whatever the server sends, also as on Desktop (chatServer.ts members).
+  const avatar = member.kind === 'bot' && member.assistant === true ? BOT_GROUP_ASSISTANT_AVATAR
+    : member.groupAvatar ?? member.avatar ?? member.defaultAvatarUrl ?? null;
+  return { botId: member.id, name: memberName(member, members), ...chatMemberAvatar(avatar), avatarColor: '' };
 }
 
 function chatMessageMentions(message: ChatMessage): BotGroupMention {
@@ -359,7 +420,10 @@ function chatMessageMentions(message: ChatMessage): BotGroupMention {
  * Sequence strings stay on the wire; numeric positions below are presentation order only.
  * `actors` (the account's own, from `/actors`) tell which computer runs each owned companion.
  */
-export function chatGroupView(page: ChatPage, selfId: string, actors: readonly ChatActor[] = [], activityScope: 'thread' | 'group' = 'thread'): BotGroupRemoteChatData {
+export function chatGroupView(serverPage: ChatPage, selfId: string, actors: readonly ChatActor[] = [], activityScope: 'thread' | 'group' = 'thread'): BotGroupRemoteChatData {
+  const page: ChatPage = { ...serverPage, snapshot: chatShownSnapshot(serverPage.snapshot, selfId),
+    messages: chatShownMessages(serverPage.messages, serverPage.snapshot.members, selfId),
+    ...(serverPage.previewMessages ? { previewMessages: chatShownMessages(serverPage.previewMessages, serverPage.snapshot.members, selfId) } : {}) };
   const { room, members } = page.snapshot;
   const ownerMembers = room.kind === 'direct' ? [] : members;
   const active = members.filter(member => member.state === 'joined');
@@ -387,7 +451,9 @@ export function chatGroupView(page: ChatPage, selfId: string, actors: readonly C
     .sort((a, b) => BigInt(chatCursor(a.seq)) < BigInt(chatCursor(b.seq)) ? -1 : BigInt(a.seq) > BigInt(b.seq) ? 1 : 0);
   const messages: BotGroupMessageView[] = sorted.map((message, index) => {
     const assistantNotice = page.snapshot.members.some(candidate => candidate.id === message.authorId && candidate.assistant) ? readBotGroupAssistantNotice(message) : null;
-    const capabilityNoticeCode = assistantNotice ? groupAssistantNoticeCode(assistantNotice.reason) : readBotGroupCapabilityNotice(message);
+    // Servers that predate per-member binding omit `reason`; the room's own binding decides.
+    const noticeReason = assistantNotice ? groupAssistantNoticeReason(assistantNotice, room.assistant_device_id ?? null) : undefined;
+    const capabilityNoticeCode = assistantNotice ? groupAssistantNoticeCode(noticeReason) : readBotGroupCapabilityNotice(message);
     const requester = assistantNotice && page.snapshot.members.find(candidate => candidate.id === assistantNotice.requesterId);
     const runtimeFailureCode = readImportedBotGroupRuntimeFailureCode(message);
     const legacy = runtimeFailureCode ? message.content.find(block => block.type === 'card' && block.namespace === 'cindy.local-history' && block.schemaRevision === 1)?.data : undefined;
@@ -396,15 +462,24 @@ export function chatGroupView(page: ChatPage, selfId: string, actors: readonly C
       content: '', mentions: { all: false, botIds: [] }, noticeCode: runtimeFailureCode === 'RUNTIME_TIMEOUT' ? 'member-timeout' : 'member-failed',
       runtimeFailureCode, planId: null, files: [], attachments: [], createdAt: Date.parse(message.createdAt) };
     const member = active.find(candidate => candidate.id === message.authorId);
+    // The server's 回复失败／超时 line is a notice, never the teammate speaking (same as Desktop's projection).
+    const groupNotice = message.origin === 'integration' ? message.content.find(block => block.namespace === 'cindy.group-notice' && block.schemaRevision === 1) : undefined;
+    const groupNoticeCode = groupNotice?.data?.noticeCode;
+    if (groupNoticeCode === 'member-failed' || groupNoticeCode === 'member-timeout' || groupNoticeCode === 'plan-failed') return {
+      id: message.id, sequence: index + 1, serverSequence: chatCursor(message.seq), kind: 'notice', authorKind: 'system', isSelf: false,
+      authorBotId: message.authorId, authorName: member ? memberName(member, ownerMembers) : message.author.name,
+      content: contentText(message), threadRootId: message.threadRootId, replyCount: 0, reactions: [], mentions: { all: false, botIds: [] },
+      noticeCode: groupNoticeCode, planId: null, files: [], attachments: [], createdAt: Date.parse(message.createdAt) };
     const joinedName = joinedMemberName(message);
     const planCard = planCardOf(message);
     const quote = message.origin === 'system' || planCard ? null : readBotGroupQuote(message.content);
     const task = message.origin === 'system' || planCard ? null : taskCardOf(message);
+    const liveTask = message.origin === 'system' || planCard ? null : liveTaskCardOf(message);
     const process = !message.deleted && message.origin !== 'system' && message.author.kind === 'bot' ? message.content.map(readBotGroupProcessCard).find(Boolean) : null;
     return { id: message.id, sequence: index + 1, serverSequence: chatCursor(message.seq), kind: capabilityNoticeCode ? 'notice' : planCard ? 'plan' : message.origin === 'system' ? 'notice' : 'message', ...(capabilityNoticeCode ? { capabilityNoticeCode } : {}),
-      ...(assistantNotice?.reason === 'unbound' && assistantNotice.requesterId === selfId && page.snapshot.assistantComputers && !room.assistant_device_id ? { canChooseAssistantDevice: true as const } : {}),
+      ...(noticeReason === 'unbound' && assistantNotice?.requesterId === selfId && page.snapshot.assistantComputers && !room.assistant_device_id ? { canChooseAssistantDevice: true as const } : {}),
       ...(message.maskAttribution ? { maskAttribution: message.maskAttribution } : {}),
-      ...(task ? { task } : {}), ...(process ? { process } : {}), threadRootId: message.threadRootId, replyCount: message.replyCount, reactions: message.reactions,
+      ...(task ? { task } : {}), ...(liveTask ? { liveTask } : {}), ...(process ? { process } : {}), threadRootId: message.threadRootId, replyCount: message.replyCount, reactions: message.reactions,
       authorKind: message.origin === 'system' ? 'system' : message.author.kind === 'human' ? 'user' : 'bot',
       authorBotId: message.authorId, authorName: requester ? memberName(requester, ownerMembers) : joinedName !== undefined ? joinedName
         : member ? memberName(member, ownerMembers) : message.author.name,
@@ -597,8 +672,23 @@ export function chatGroupView(page: ChatPage, selfId: string, actors: readonly C
     const member = members.find(candidate => candidate.id === failure.botId);
     return [{ ...failure, botName: member ? memberName(member, ownerMembers) : '' }];
   });
-  const executions = (page.executions ?? []).filter(row => ['queued', 'running', 'needs_input', 'stopping'].includes(row.status));
+  // A group-Cindy request waiting only on one member is not group activity (bot-group-chat.md 第 9 节):
+  // others see nothing of it, and its requester gets a card to choose a computer.
+  const waitInput = (row: ChatExecution) => ({ assistant: members.some(member => member.id === row.bot_id && member.assistant === true),
+    requesterId: row.requester_id, status: row.status });
+  // A turn one of this account's computers already took is not waiting for one.
+  const deviceWait = (row: ChatExecution) => room.kind === 'group' && !!page.snapshot.assistantComputers && !row.executor?.deviceId
+    && isBotGroupAssistantDeviceWait(waitInput(row), selfId, room.assistant_device_id);
+  const assistantDeviceWaits: BotGroupAssistantDeviceWait[] = (page.executions ?? []).filter(deviceWait).map(row => {
+    const source = messages.find(message => message.id === row.source_message_id);
+    return { executionId: row.id, sourceMessageId: row.source_message_id,
+      requestText: source ? mobileMarkdownPreviewText(botGroupMessageSummaryText(source)).slice(0, 120) : '' };
+  });
+  const executions = (page.executions ?? []).filter(row => ['queued', 'running', 'needs_input', 'stopping'].includes(row.status)
+    && !isBotGroupAssistantWaitPrivate(waitInput(row), selfId) && !deviceWait(row));
   // Enqueue time anchors history; it is not an elapsed-work start.
+  const publicAddress = room.kind === 'group' && !room.archived && !room.dissolved_at && typeof room.public_address === 'string'
+    && /^[a-z0-9][a-z0-9-]{1,22}[a-z0-9]$/.test(room.public_address) ? room.public_address : null;
   const speakers = executions.map(row => {
     const bot = page.snapshot.members.find(member => member.id === row.bot_id);
     const requester = page.snapshot.members.find(member => member.id === row.requester_id);
@@ -614,7 +704,8 @@ export function chatGroupView(page: ChatPage, selfId: string, actors: readonly C
   const plans = (page.plans ?? []).map(plan => chatPlanView(plan, page.snapshot, selfId));
   const open = plans.find(plan => ['proposed', 'running', 'waiting'].includes(plan.status));
   const currentStep = open?.steps.find(step => step.position === open.currentStep);
-  return { ...(page.snapshot.assistantComputers ? { assistantComputers: page.snapshot.assistantComputers, assistantDeviceId: room.assistant_device_id ?? null } : {}), id: room.id, conversationKind: room.kind === 'direct' ? 'direct' : 'group',
+  return { ...(page.snapshot.assistantComputers ? { assistantComputers: page.snapshot.assistantComputers, assistantDeviceId: room.assistant_device_id ?? null } : {}),
+    ...(assistantDeviceWaits.length ? { assistantDeviceWaits } : {}), id: room.id, conversationKind: room.kind === 'direct' ? 'direct' : 'group',
     name: room.kind === 'direct' ? active.filter(member => member.id !== selfId).map(member => memberName(member, [])).join(', ') || room.name : room.name,
     ...(room.kind !== 'direct' && room.org_name ? { orgName: room.org_name } : {}),
     ...(room.kind !== 'direct' && room.external === true ? { external: true } : {}),
@@ -622,7 +713,9 @@ export function chatGroupView(page: ChatPage, selfId: string, actors: readonly C
     serverBacked: true, supportsGroupLeave: room.kind !== 'direct', dissolvedAt: room.dissolved_at ?? null, archived: room.archived, selfActorId: selfId,
     // Invite links are created by an owner or admin this account controls, as on Desktop.
     canStopAll: false, supportsOwnedStop: true,
-    canInvite: room.kind !== 'direct' && !room.archived && !room.dissolved_at && active.some(member => member.ownerActorId === selfId && (['owner', 'admin'].includes(member.role) || (room.kind === 'group' && room.allow_member_invites === true))),
+    // Every member may share a group's public address; personal links keep their own permission. Only servers with it send the field.
+    canInvite: room.kind !== 'direct' && !room.archived && !room.dissolved_at && (!!publicAddress || active.some(member => member.ownerActorId === selfId && (['owner', 'admin'].includes(member.role) || (room.kind === 'group' && room.allow_member_invites === true)))),
+    ...(publicAddress ? { publicAddress } : {}),
     topic: room.topic, description: room.description,
     supportsSettingsManagement: room.kind === 'group', supportsMemberRemoval: room.kind === 'group',
     revision: room.revision, members: memberViews, allowMentionAllBots: room.allow_mention_all_bots === true, allowMemberMentionAll: room.allow_member_mention_all === true, allowMemberInvites: room.allow_member_invites === true, replyMode: room.response_mode, speakingMode: room.speaking_mode,
@@ -633,6 +726,7 @@ export function chatGroupView(page: ChatPage, selfId: string, actors: readonly C
     openPlan: open ? { id: open.id, status: open.status, currentStep: open.currentStep, stepCount: open.steps.length,
       currentBotName: currentStep?.botName ?? null, currentStepStatus: currentStep?.status ?? null, ...(open.kind ? { kind: open.kind } : {}) } : null,
     plans, messages: projectBotGroupExecutionFailures(messages, failures),
+    ...(page.historyRevision ? { historyRevision: page.historyRevision } : {}),
     ...(groupThreads ? { threads: groupThreads } : {}),
     hasMoreBefore: page.before !== null, round: { canStop: (page.plans ?? []).some(p => canStopBotGroupPlan(p, selfId, (bot, requester) => mayStopWork(members, selfId, bot, requester)) && ['proposed', 'running', 'waiting'].includes(p.status)) || executions.some(e => ['queued', 'running', 'needs_input'].includes(e.status)
         && mayStopWork(members, selfId, e.bot_id, e.requester_id)), status: executions.length ? 'running' : 'idle', speakers, canContinue: false,
@@ -640,7 +734,7 @@ export function chatGroupView(page: ChatPage, selfId: string, actors: readonly C
         && !mayStopWork(members, selfId, execution.bot_id, execution.requester_id)) }, supportsAttachments: true };
 }
 
-type ChatMe = { actor: { id: string; kind: string }; capabilities?: { groupLifecycleVersion?: number; conversationListStateVersion?: number; groupSingleSpeaker?: number; independentReplies?: number; personalMentionHistory?: number; personalMask?: number; groupMemberAvatar?: number; groupMentionAudiences?: number; groupMemberMentionAll?: number; groupMemberInvites?: number; groupNotificationSettings?: number } };
+type ChatMe = { actor: { id: string; kind: string }; groupAssistantActorId?: unknown; capabilities?: { groupLifecycleVersion?: number; conversationListStateVersion?: number; groupSingleSpeaker?: number; independentReplies?: number; personalMentionHistory?: number; personalMask?: number; groupMemberAvatar?: number; groupMentionAudiences?: number; groupMemberMentionAll?: number; groupMemberInvites?: number; groupNotificationSettings?: number; groupAssistant?: number } };
 /** What every screen of one signed-in account may share: who it is on the Chat Server and the
  * read in flight for it. `request` must be fenced to the account, never to one screen, so a
  * screen that closes cannot fail the read another screen is waiting on. */
@@ -678,6 +772,23 @@ export interface ChatAccountIdentity {
   known?: { id: string; at: number; capabilities: ChatMe['capabilities'] };
   reading?: Promise<{ id: string; capabilities: ChatMe['capabilities'] }>;
   peekHistory?: (human: string) => ChatHistory | undefined;
+  /** The newest 「群里的 Cindy」 value this account has read for each group, by room revision, keyed by
+   * `<self actor>\n<room>`. Memory only: it goes with the account session and is cleared when the account changes. */
+  groupAssistant?: Map<string, { revision: number; assistant: boolean }>;
+  /** Screens showing 「群里的 Cindy」, told when `groupAssistant` or `known` changes; see chatGroupAssistantChanged. */
+  groupAssistantListeners?: Set<() => void>;
+  groupAssistantNotifying?: boolean;
+}
+
+/** The account's known 「群里的 Cindy」 values or its `/me` (capability, own actor) changed: open screens recompute.
+ * A chat page may record while it renders, so listeners hear about it once that render is over. */
+export function chatGroupAssistantChanged(account: ChatAccountIdentity) {
+  if (!account.groupAssistantListeners?.size || account.groupAssistantNotifying) return;
+  account.groupAssistantNotifying = true;
+  queueMicrotask(() => {
+    account.groupAssistantNotifying = false;
+    for (const listener of [...account.groupAssistantListeners ?? []]) listener();
+  });
 }
 
 const THREAD_BACKFILL_PAGE_SIZE = 100;
@@ -696,6 +807,12 @@ export interface ThreadBackfill {
 export function createChatServerClient(request: ChatRequest, personalList = createConversationListState(),
   openHistory?: (human: string) => Promise<ChatHistory>, inviteShares?: ChatInviteShares, account: ChatAccountIdentity = {}) {
   const threadFailures = new Map<string, { attempts: number; at: number }>();
+  /**
+   * Newest main-chat page per room for its list row, read only while the snapshot holds nothing said
+   * to the group (a busy topic filled its newest 100 messages). A later main-chat message lands in the
+   * snapshot itself, so the entry is dropped once the snapshot has one again (bot-group-chat.md「群里显示什么」第 2 条).
+   */
+  const rowMainChats = new Map<string, Promise<ChatMessage[]>>();
   const retryDelays = [30_000, 60_000, 120_000, 240_000, 480_000];
   let historyCache: Promise<ChatHistory> | undefined;
   const cache = () => openHistory ? historyCache ??= identity().then(openHistory).catch(error => { historyCache = undefined; throw error; }) : undefined;
@@ -780,6 +897,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
   let supportsMentionAudiences = false;
   let supportsMemberMentionAll = false;
   let supportsMemberInvites = false;
+  let supportsGroupAssistant = false;
   function adopt(capabilities: ChatMe['capabilities']) {
     supportsDissolve = capabilities?.groupLifecycleVersion === 1;
     supportsListRemoval = capabilities?.conversationListStateVersion === 1;
@@ -792,6 +910,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     supportsMentionAudiences = capabilities?.groupMentionAudiences === 1;
     supportsMemberMentionAll = capabilities?.groupMemberMentionAll === 1;
     supportsMemberInvites = capabilities?.groupMemberInvites === 1;
+    supportsGroupAssistant = capabilities?.groupAssistant === 1;
   }
   // A screen opened after another already knows what the account's server supports.
   if (account.known) adopt(account.known.capabilities);
@@ -801,8 +920,12 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       const me = await (account.request ?? request)<ChatMe>('/me');
       if (me.actor.kind !== 'human') throw new Error('INVALID_CHAT_IDENTITY');
       const id = chatId(me.actor.id);
-      account.known = { id, at: Date.now(), capabilities: me.capabilities };
-      return { id, capabilities: me.capabilities };
+      // As on Desktop, the group's Cindy needs both the capability and a valid actor.
+      const capabilities = me.capabilities?.groupAssistant === 1 && !(typeof me.groupAssistantActorId === 'string' && GROUP_ASSISTANT_ID.test(me.groupAssistantActorId))
+        ? { ...me.capabilities, groupAssistant: undefined } : me.capabilities;
+      account.known = { id, at: Date.now(), capabilities };
+      chatGroupAssistantChanged(account);
+      return { id, capabilities };
     })().finally(() => { if (account.reading === reading) account.reading = undefined; });
     const me = await reading;
     adopt(me.capabilities);
@@ -829,12 +952,19 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
   const denied = (error: unknown) => [403, 404, 410].includes((error as { status?: number })?.status ?? 0);
   return {
     async previewInvite(link: string, signal?: AbortSignal): Promise<MobileChatInvitePreview> {
+      // A group's public address previews by the address itself; there is no invitation token.
+      const address = parseGroupPublicAddress(link);
+      if (address) return invitationPreview({ ...await request<MobileChatInvitePreview>('/public-addresses/preview', 'POST', { address }, undefined, signal),
+        expiresAt: null, reusable: true, publicAddress: address });
       return invitationPreview(await request<MobileChatInvitePreview>('/invite-links/preview', 'POST', { token: invitationToken(link) }, undefined, signal));
     },
     async acceptInvite(link: string, operationId: string, signal?: AbortSignal): Promise<{ groupId: string }> {
-      const token = invitationToken(link);
+      const address = parseGroupPublicAddress(link);
+      const token = address ? null : invitationToken(link);
       if (!/^[a-zA-Z0-9_.:-]{8,160}$/.test(operationId)) throw new Error('INVALID_OPERATION_ID');
-      const result = await request<{ groupId: string }>('/invite-links/accept', 'POST', { token, operationId }, undefined, signal);
+      const result = address
+        ? await request<{ groupId: string }>('/public-addresses/join', 'POST', { address, operationId }, undefined, signal)
+        : await request<{ groupId: string }>('/invite-links/accept', 'POST', { token, operationId }, undefined, signal);
       const groupId = chatId(result?.groupId);
       this.invalidateHistory(groupId, true);
       return { groupId };
@@ -901,7 +1031,41 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           text: message.reply.content.map(block => block.text ?? block.fallback ?? block.caption ?? '').join('\n') } } : {}),
       })) };
     },
-    lifecycleCapabilities: () => ({ supportsPersonalMentionHistory, supportsDissolve, supportsListRemoval, singleSpeaker, supportsMemberAvatar, supportsMentionAudiences, supportsMemberMentionAll, supportsMemberInvites, supportsNotificationSettings, supportsScopedStop: singleSpeaker }),
+    /** 「群里的 Cindy」 as on Desktop: only with the server's groupAssistant; an absent value means on.
+     * Every room read (the chat page's and the settings') is recorded, and the newest by revision is shown,
+     * so a view built from an older read never shows over a newer one. */
+    groupAssistant(room: Pick<ChatRoom, 'id' | 'revision' | 'assistant'>, self: string): { assistantEnabled?: boolean } {
+      if (!supportsGroupAssistant) return {};
+      const rooms = account.groupAssistant ??= new Map();
+      const key = `${self}\n${room.id}`;
+      const known = rooms.get(key);
+      if (Number.isSafeInteger(room.revision) && (!known || room.revision >= known.revision)) {
+        const assistant = room.assistant !== false;
+        if (known?.revision !== room.revision || known.assistant !== assistant) { rooms.set(key, { revision: room.revision, assistant }); chatGroupAssistantChanged(account); }
+      }
+      return { assistantEnabled: rooms.get(key)?.assistant ?? room.assistant !== false };
+    },
+    /** Tells `listener` whenever knownGroupAssistant may answer differently, until the returned function is called. */
+    subscribeGroupAssistant(listener: () => void) {
+      const listeners = account.groupAssistantListeners ??= new Set();
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    /** The newest value this account has read for a group, looked up by the account's own verified actor and the
+     * room only, never by what a view carries. `null`: the account's latest `/me` says the server has no switch;
+     * `undefined`: nothing known (no `/me` read yet in this account session, or no value read for the room). */
+    knownGroupAssistant(roomId: string): boolean | null | undefined {
+      const known = account.known;
+      if (!known) return undefined;
+      if (known.capabilities?.groupAssistant !== 1) return null;
+      return account.groupAssistant?.get(`${known.id}\n${roomId}`)?.assistant;
+    },
+    /** The room revision of that newest value, when the account's /me offers the switch. */
+    knownGroupAssistantRevision(roomId: string): number | undefined {
+      const known = account.known;
+      return known?.capabilities?.groupAssistant === 1 ? account.groupAssistant?.get(`${known.id}\n${roomId}`)?.revision : undefined;
+    },
+    lifecycleCapabilities: () => ({ supportsPersonalMentionHistory, supportsDissolve, supportsListRemoval, singleSpeaker, supportsMemberAvatar, supportsMentionAudiences, supportsMemberMentionAll, supportsMemberInvites, supportsNotificationSettings, supportsGroupAssistant, supportsScopedStop: singleSpeaker }),
     async groupSettings(roomId: string) {
       const [snapshot, self] = await Promise.all([
         request<ChatSnapshot>(`/conversations/${chatId(roomId)}/snapshot`), identity(),
@@ -927,9 +1091,19 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         const stored = await cache(); stored?.invalidate(roomId, true);
         return saved;
       }
+      // As on Desktop: an older server has no group Cindy switch to write.
+      if (action.type === 'update' && action.assistant !== undefined) {
+        await identity();
+        if (!supportsGroupAssistant) throw new Error('CHAT_UNAVAILABLE');
+      }
       const [route, method] = SETTINGS_ROUTES[action.type];
       const { type: _type, ...body } = action;
       return request(`/conversations/${chatId(roomId)}${route}`, method, { operationId, ...body }, managerId ? chatId(managerId) : undefined);
+    },
+    /** The group's public address under this edition's share site; the same link for every member. */
+    publicAddressLink(address: string): string {
+      if (!inviteShares) throw new Error('CHAT_ENDPOINT_UNAVAILABLE');
+      return inviteShares.publicAddress(address);
     },
     /** A reusable or expiring join link; the server checks current invitation rights. */
     async createInvite(roomId: string, managerId: string, operationId: string): Promise<ChatInviteLink> {
@@ -1077,6 +1251,18 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       return stored ? stored.message<ChatMessage>(room, id) : request<ChatMessage>(`/conversations/${room}/messages/${id}`);
     },
     /** Read-only roster state; independent of message heads because an approval can arrive silently. */
+    async rowMainChat(roomId: string, snapshot: ChatSnapshot): Promise<ChatMessage[] | undefined> {
+      const room = chatId(roomId);
+      if (!snapshot.messages.length || botGroupListMessage(snapshot.messages)) { rowMainChats.delete(room); return undefined; }
+      let entry = rowMainChats.get(room);
+      if (!entry) {
+        // No threadRootId: the server returns main-chat messages only.
+        entry = messagePage(room, 'limit=20').catch(() => { rowMainChats.delete(room); return [] as ChatMessage[]; });
+        rowMainChats.set(room, entry);
+        if (rowMainChats.size > 64) rowMainChats.delete(rowMainChats.keys().next().value!);
+      }
+      return entry;
+    },
     async rosterActivity(roomId: string, snapshot: ChatSnapshot): Promise<TeammateActivity | undefined> {
       const room = chatId(roomId);
       const results = await Promise.allSettled([
@@ -1088,7 +1274,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       const executions = results[0].status === 'fulfilled' ? results[0].value : [];
       let plans = results[1].status === 'fulfilled' ? results[1].value : [];
       if (!Array.isArray(executions) || !Array.isArray(plans)) return undefined;
-      const last = latestBotGroupMessage(snapshot.messages);
+      const last = botGroupListMessage(snapshot.messages);
       const lastMessageAt = last ? Date.parse(last.createdAt) : 0;
       // Closed plans may no longer be in the server's default window. Only a
       // failure inside teammateChatActivity's alert time window needs this read.
@@ -1099,12 +1285,21 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         const closed = await request<Array<Partial<ChatPlan> & { id?: string; status: string }>>(`/conversations/${room}/plans?ids=${missingPlans.join(',')}`).catch(() => []);
         if (Array.isArray(closed)) plans = [...plans, ...closed];
       }
-      return teammateChatActivity({ executions, plans, archived: snapshot.room.archived, lastMessageAt });
+      // Another member's private group-Cindy wait is not this account's to answer (bot-group-chat.md 第 9 节).
+      // The roster reads no identity of its own; before one is known, no such wait is treated as ours.
+      const selfId = account.known?.id ?? '';
+      const answerable = executions.filter(row => !isBotGroupAssistantWaitPrivate({ requesterId: row.requester_id, status: row.status,
+        assistant: snapshot.members.some(member => member.id === row.bot_id && member.assistant === true) }, selfId));
+      return teammateChatActivity({ executions: answerable, plans, archived: snapshot.room.archived, lastMessageAt });
     },
     async snapshot(roomId: string, metadata = false): Promise<ChatSnapshot> {
       const stored = await cache();
-      if (stored) { stored.invalidate(roomId, metadata); return stored.snapshot<ChatSnapshot>(chatId(roomId)); }
-      return request(`/conversations/${chatId(roomId)}/snapshot`);
+      let value: ChatSnapshot;
+      if (stored) { stored.invalidate(roomId, metadata); value = await stored.snapshot<ChatSnapshot>(chatId(roomId)); }
+      else value = await request(`/conversations/${chatId(roomId)}/snapshot`);
+      // A readable room may put images (emoji, previews) in the image cache again.
+      noteChatServerMediaAuthorized(roomId);
+      return value;
     },
     async members(roomId: string): Promise<ChatMember[]> {
       const members = await request<ChatMember[]>(`/conversations/${chatId(roomId)}/members`);
@@ -1245,7 +1440,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     },
     /** Bounded historical backfill for the in-group 话题 index without bloating durable room history. */
     async backfillThreads(roomId: string, snapshot: ChatSnapshot, seedMessages: readonly ChatMessage[], signal?: AbortSignal,
-      mentions: readonly ChatMessage[] = [], previous?: ThreadBackfill): Promise<ThreadBackfill> {
+      mentions: readonly ChatMessage[] = [], previous?: ThreadBackfill, previousCoveredCursor?: string): Promise<ThreadBackfill> {
       const room = chatId(roomId);
       const stored = await cache();
       const byId = new Map<string, ChatMessage>();
@@ -1264,12 +1459,18 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           pendingEdits.delete(id);
         }
       }
-      if (!previous && (seedMessages.length >= THREAD_BACKFILL_PAGE_SIZE || snapshot.messages.length >= THREAD_BACKFILL_PAGE_SIZE)) {
-        let minSeq = [...seedMessages, ...snapshot.messages].filter(m => !m.threadRootId).reduce<bigint | null>((min, m) => {
-          const seq = BigInt(chatCursor(m.seq));
-          return min === null || seq < min ? seq : min;
-        }, null);
-        for (let step = 0; step < THREAD_BACKFILL_MAX_PAGES && minSeq !== null && minSeq > 1n; step += 1) {
+      if (seedMessages.length >= THREAD_BACKFILL_PAGE_SIZE || snapshot.messages.length >= THREAD_BACKFILL_PAGE_SIZE) {
+        const incremental = !!previous && previousCoveredCursor !== undefined;
+        // Incremental gap scans anchor on the contiguous snapshot tail (seedMessages may still carry pre-gap pages).
+        let minSeq = (incremental ? snapshot.messages : [...seedMessages, ...snapshot.messages].filter(m => !m.threadRootId))
+          .reduce<bigint | null>((min, m) => {
+            const seq = BigInt(chatCursor(m.seq));
+            return min === null || seq < min ? seq : min;
+          }, null);
+        const stopAtSeq = incremental ? BigInt(chatCursor(previousCoveredCursor!)) : 0n;
+        const needScan = minSeq !== null && minSeq > 1n
+          && (!previous || (incremental && snapshot.messages.length >= THREAD_BACKFILL_PAGE_SIZE && minSeq > stopAtSeq));
+        for (let step = 0; needScan && step < THREAD_BACKFILL_MAX_PAGES && minSeq !== null && minSeq > 1n && minSeq > stopAtSeq; step += 1) {
           if (signal?.aborted) break;
           const query = new URLSearchParams({ limit: String(THREAD_BACKFILL_PAGE_SIZE), before: String(minSeq) });
           const batch = await request<ChatMessage[]>(`/conversations/${room}/messages?${query}`, 'GET', undefined, undefined, signal);
@@ -1424,6 +1625,19 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       await request(`/conversations/${room}/plans/${planId}`, 'POST',
         { operationId, expectedRevision: plan.revision, action, ...edit }, manager?.id === self ? undefined : manager?.id, signal);
     },
+    /** End this account's own group-Cindy request still waiting for a computer; a settled one needs nothing. */
+    async cancelAssistantDeviceWait(roomId: string, executionId: string, operationId: string) {
+      const room = chatId(roomId);
+      const [self, snapshot, executions] = await Promise.all([identity(),
+        request<ChatSnapshot>(`/conversations/${room}/snapshot`), request<ChatExecution[]>(`/conversations/${room}/executions`)]);
+      const execution = executions.find(row => row.id === executionId);
+      if (!execution || !['queued', 'needs_input'].includes(execution.status)) return;
+      if (!snapshot.members.some(member => member.id === execution.bot_id && member.assistant === true) || execution.requester_id !== self) throw new Error('ROLE_REQUIRED');
+      const epoch = botGroupStopRunEpoch(execution);
+      await request(`/conversations/${room}/executions/${chatId(execution.id)}/control${epoch === undefined ? '' : `?runEpoch=${epoch}`}`, 'POST',
+        { operationId, action: 'stop' });
+      (await cache())?.invalidate(roomId, true);
+    },
     async stop(roomId: string, operationId: string, scope?: 'all', current = () => true) {
       if (scope === 'all') throw new Error('ROLE_REQUIRED');
       const room = chatId(roomId);
@@ -1507,12 +1721,16 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       return { ...page, plans, messages: loaded, failures: executionFailures,
         before: messages.length === 100 ? chatCursor(messages.at(-1)!.seq) : null };
     },
-    async media(roomId: string, mediaId: string, signal?: AbortSignal): Promise<BotGroupAttachment> {
-      const media = await request<{ name: string; type: string; size: string | number; url: string }>(`/conversations/${chatId(roomId)}/media/${chatId(mediaId)}`, 'GET', undefined, undefined, signal);
+    async media(roomId: string, mediaId: string, signal?: AbortSignal, options?: ChatServerMediaOptions): Promise<ChatServerMedia> {
+      // Timeline previews ask for the server-rendered thumbnail; servers without it ignore the
+      // query and return the original, which then carries no `thumbnail` mark.
+      const query = options?.thumbnail ? '?variant=thumbnail' : '';
+      const media = await request<{ name: string; type: string; size: string | number; url: string; variant?: string }>(`/conversations/${chatId(roomId)}/media/${chatId(mediaId)}${query}`, 'GET', undefined, undefined, signal);
       const size = Number(media.size);
       if (!Number.isSafeInteger(size) || size < 0) throw new Error('INVALID_MEDIA_SIZE');
+      noteChatServerMediaAuthorized(roomId);
       return { id: mediaId, name: media.name, mimeType: media.type, size, category: media.type.startsWith('image/') ? 'image' : 'file',
-        url: chatHttpsUrl(media.url), path: null };
+        url: chatHttpsUrl(media.url), path: null, ...(options?.thumbnail && media.variant === 'thumbnail' ? { thumbnail: true as const } : {}) };
     },
     /** Enrich the already visible page without holding its first paint behind extra reads. */
     async hydrateThreads(roomId: string, page: ChatPage): Promise<ChatPage> {
@@ -1655,6 +1873,34 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     async react(roomId: string, messageId: string, emoji: string, present: boolean, operationId: string) {
       return request(`/conversations/${chatId(roomId)}/messages/${chatId(messageId)}/reactions`, 'POST', { operationId, emoji, present });
     },
+    async reactors(roomId: string, messageId: string, emoji: string, signal?: AbortSignal) {
+      if (signal?.aborted) return [];
+      const room = chatId(roomId);
+      const message = chatId(messageId);
+      const [members, self] = await Promise.all([request<ChatMember[]>(`/conversations/${room}/members`, 'GET', undefined, undefined, signal), identity()]);
+      const actorIds = new Set<string>();
+      for (let after = ''; !signal?.aborted;) {
+        const query = new URLSearchParams({ emoji, limit: '100', ...(after ? { after } : {}) });
+        const rows = await request<Array<{ actor_id: string }>>(`/conversations/${room}/messages/${message}/reactions?${query}`, 'GET', undefined, undefined, signal);
+        if (signal?.aborted || !Array.isArray(rows)) break;
+        const known = actorIds.size;
+        for (const row of rows) {
+          if (typeof row?.actor_id === 'string' && row.actor_id) actorIds.add(row.actor_id);
+        }
+        if (rows.length < 100 || actorIds.size === known) break;
+        after = rows[rows.length - 1]!.actor_id;
+      }
+      if (signal?.aborted) return [];
+      return [...actorIds].map(actorId => {
+        const member = members.find(candidate => candidate.id === actorId);
+        return {
+          actorId,
+          name: member ? memberName(member, members) : null,
+          isSelf: actorId === self,
+          formerMember: !!member && member.state !== 'joined',
+        };
+      });
+    },
     async markRead(roomId: string, page: ChatPage, messageIds: readonly string[]) {
       // Old servers omit reads. Never infer a read position from a presentation index.
       if (!page.snapshot.reads) return;
@@ -1692,10 +1938,16 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           request<ChatMember[]>(`/conversations/${chatId(roomId)}/members`),
         ]);
         if (original.deleted || (original.threadRootId && original.threadRootId !== input.threadRootId) || original.origin === 'system') throw new Error('QUOTE_UNAVAILABLE');
-        const member = members.find(member => member.id === original.authorId);
-        const quote = botGroupQuoteFromMessage({ id: original.id, sequence: Number(original.seq), authorKind: original.author.kind === 'human' ? 'user' : 'bot',
-          authorName: member ? memberName(member, input.conversationKind === 'direct' ? [] : members) : original.author.name, content: contentText(original), task: taskCardOf(original) ?? undefined,
-          attachments: original.content.filter(block => block.type === 'media').map(block => ({ name: attachmentName(block) })) });
+        const shareCard = readBotGroupThreadShareCard(original);
+        let source = original;
+        if (shareCard) {
+          source = await request<ChatMessage>(`/conversations/${chatId(roomId)}/messages/${chatId(shareCard.messageId)}`);
+          if (source.deleted || source.origin === 'system') throw new Error('QUOTE_UNAVAILABLE');
+        }
+        const member = members.find(member => member.id === source.authorId);
+        const quote = botGroupQuoteFromMessage({ id: original.id, sequence: Number(original.seq), authorKind: source.author.kind === 'human' ? 'user' : 'bot',
+          authorName: member ? memberName(member, input.conversationKind === 'direct' ? [] : members) : source.author.name, content: contentText(source), task: taskCardOf(source) ?? undefined,
+          attachments: source.content.filter(block => block.type === 'media').map(block => ({ name: attachmentName(block) })) });
         // Quote positions are only an optional UI hint; never round a server cursor into it.
         if (!Number.isSafeInteger(quote.sequence)) quote.sequence = null;
         content.unshift(buildBotGroupQuoteCard(quote));

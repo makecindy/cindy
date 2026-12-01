@@ -28,3 +28,34 @@ export {
   AgentNetMembership, MEMBERSHIP_PERIODIC_MS, MEMBERSHIP_READ_MIN_INTERVAL_MS, MEMBERSHIP_RECHECK_INTERVAL_MS, MEMBERSHIP_RETRY_FIRST_MS,
   type AgentNetMembershipPorts,
 } from './membership.js';
+export {
+  AGENT_NET_WEBRTC_CAPABILITY,
+  AGENT_NET_WEBRTC_RESPONDER_CAPABILITY,
+  AGENT_NET_WEBRTC_CHANNEL_LABEL,
+  AGENT_NET_WEBRTC_CONTROL_MAX_BYTES,
+  AGENT_NET_WEBRTC_MAX_DATAGRAM_BYTES,
+  AGENT_NET_WEBRTC_MAX_SDP_BYTES,
+  DEFAULT_CLOUDFLARE_STUN_SERVERS,
+  AgentNetWebRtcOverlay,
+  parseAgentNetRtcSignal,
+  validateAgentNetIceServers,
+  type AgentNetIceServer,
+  type AgentNetRtcOpenInfo,
+  type AgentNetRtcPeerPort,
+  type AgentNetRtcRoute,
+  type AgentNetRtcRuntime,
+  type AgentNetRtcSession,
+  type AgentNetRtcSessionEvents,
+  type AgentNetRtcSignal,
+  type AgentNetWebRtcOverlayOptions,
+} from './webrtcOverlay.js';
+export {
+  createDomAgentNetRtcRuntime,
+  type DomAgentNetRtcRuntimeOptions,
+} from './webrtcDomRuntime.js';
+export {
+  createAgentNetRtcBridge,
+  createAgentNetRtcHost,
+  type AgentNetRtcBridgeCommand,
+  type AgentNetRtcBridgeEvent,
+} from './webrtcBridge.js';

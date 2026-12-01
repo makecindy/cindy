@@ -35,7 +35,12 @@ import { readTaskResultsForReply } from './botTaskReplyResults.js';
  * 事件循环。调用方需保证"先 broadcastToAllWindows 再让本模块入队落库"。
  */
 
-import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
+import {
+  normalizeAskQuestionResponder,
+  normalizeAskSkippedKeys,
+  parseOutputLimitDetails,
+  type OutputLimitDetails,
+} from '@cindy/maker-shared';
 
 import { createId } from '@paralleldrive/cuid2';
 import type {
@@ -71,6 +76,7 @@ import type * as broadcastTap from './device-link/broadcast-tap.js';
 import type { commitMessageMediaRefs } from './cindy-media/chatAttachments.js';
 import { takeMediaToolResult } from './mcp-integrations/mediaToolResultFallback.js';
 import { capToolResultTextForPersist } from '../shared/toolResultPersistCap.js';
+import { snapshotTurnStallDiagnostics, type TurnStallDiagnostics } from './turnStallDiagnostics.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { redactToolInputForUntrustedBoundary } from './toolInputRedaction.js';
 import {
@@ -109,6 +115,12 @@ export interface MessagePersistencePorts {
     ownerScope: ReturnType<typeof broadcastTap.captureDataOwnerBroadcastScope> | null,
   ) => void;
 }
+
+type TurnErrorData = Partial<Record<
+  | 'message' | 'reason' | 'sdkError' | 'toolLoop' | 'outputLimit' | 'reconnectHandoff'
+  | keyof TurnStallDiagnostics,
+  unknown
+>>;
 
 export interface DeferredTurnErrorRow {
   content: Record<string, unknown>;
@@ -1534,6 +1546,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       toolUseId?: unknown;
       toolName?: unknown;
       input?: unknown;
+      mcpToolName?: unknown;
       acpInputPatch?: unknown;
       runtimeActivity?: unknown;
     },
@@ -1547,7 +1560,9 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const toolUseId = typeof data.toolUseId === 'string' ? data.toolUseId : '';
     const toolName = typeof data.toolName === 'string' ? data.toolName : '';
     const isSnapshot = data.runtimeActivity === 'snapshot';
+    const mcpToolName = acpTool && typeof data.mcpToolName === 'string' ? data.mcpToolName : undefined;
     const persistedInput = redactToolInputForUntrustedBoundary(toolName, data.input);
+    const content = { toolUseId, toolName, input: persistedInput, ...(mcpToolName ? { mcpToolName } : {}) };
 
     if (acpTool && data.acpInputPatch === true) {
       const persistId = updatableToolUsePersistIdBySession.get(sessionId)?.get(toolUseId);
@@ -1562,7 +1577,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
         });
       }
       enqueueWrite(`tool_use_update:${sessionId}:${persistId}`, async (ownerScope) => {
-        const updated = await updateDbMessageContent(sessionId, persistId, { toolUseId, toolName, input: persistedInput });
+        const updated = await updateDbMessageContent(sessionId, persistId, content);
         if (updated) broadcastMessageRow(sessionId, updated, ownerScope);
       });
       return persistId;
@@ -1616,7 +1631,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
       enqueueVisibleDbMessage(`tool_use:${sessionId}:${persistId}`, sessionId, {
         clientId: persistId,
         role: 'tool_use',
-        content: { toolUseId, toolName, input: persistedInput },
+        content,
         toolUseId: toolUseId || undefined,
         agentMeta: persistedMeta,
         createdAt,
@@ -1655,7 +1670,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     enqueueVisibleDbMessage(`tool_use:${sessionId}:${persistId}`, sessionId, {
       clientId: persistId,
       role: 'tool_use',
-      content: { toolUseId, toolName, input: persistedInput },
+      content,
       toolUseId: toolUseId || undefined,
       agentMeta: meta,
       createdAt,
@@ -2458,7 +2473,39 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
     if (kind === 'ask_user_question') {
       const answers = (decision.answers as Record<string, string> | undefined) ?? {};
-      const cancelled = decision.dismissed === true;
+      const skippedKeys = normalizeAskSkippedKeys(decision.skippedKeys);
+      const answeredBy = normalizeAskQuestionResponder(decision.answeredBy);
+      const rawImages = Array.isArray(decision.attachments) ? decision.attachments : [];
+      const hasExplicitAnswerKeys = Object.keys(answers).length > 0;
+      const cancelled =
+        decision.dismissed === true ||
+        (!hasExplicitAnswerKeys && !skippedKeys?.length && rawImages.length === 0);
+      const images = cancelled
+        ? []
+        : rawImages.flatMap((entry) => {
+            if (!entry || typeof entry !== 'object') return [];
+            const item = entry as Record<string, unknown>;
+            const url = typeof item.url === 'string' && item.url ? item.url : '';
+            const mimeType = typeof item.mimeType === 'string' && item.mimeType ? item.mimeType : '';
+            if (!url || !mimeType) return [];
+            const originalName = typeof item.originalName === 'string' && item.originalName
+              ? item.originalName
+              : typeof item.name === 'string' && item.name
+                ? item.name
+                : undefined;
+            const annotationSourceUrl = typeof item.annotationSourceUrl === 'string' && item.annotationSourceUrl
+              ? item.annotationSourceUrl
+              : undefined;
+            const annotationStrokes = annotationSourceUrl && Array.isArray(item.annotationStrokes) && item.annotationStrokes.length > 0
+              ? item.annotationStrokes
+              : undefined;
+            return [{
+              url,
+              mimeType,
+              ...(originalName ? { originalName } : {}),
+              ...(annotationSourceUrl && annotationStrokes ? { annotationSourceUrl, annotationStrokes } : {}),
+            }];
+          });
       // Match the harness clarification projection, including an empty answer.
       const lines = Object.entries(answers)
         .filter(([, answer]) => typeof answer === 'string' && answer.trim())
@@ -2473,8 +2520,11 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
             requestId,
             questions: request.questions ?? [],
             status: cancelled ? 'cancelled' : 'answered',
-        ...(cancelled && typeof decision.withdrawalReason === 'string' ? { withdrawalReason: decision.withdrawalReason } : {}),
+            ...(cancelled && typeof decision.withdrawalReason === 'string' ? { withdrawalReason: decision.withdrawalReason } : {}),
             answers,
+            ...(!cancelled && skippedKeys?.length ? { skippedKeys } : {}),
+            ...(!cancelled && answeredBy ? { answeredBy } : {}),
+            ...(images.length ? { images } : {}),
           },
           {
             acceptedAt,
@@ -3342,17 +3392,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
   function onTurnErrorEvent(
     sessionId: string,
-    data:
-      | {
-          message?: unknown;
-          reason?: unknown;
-          sdkError?: unknown;
-          toolLoop?: unknown;
-          outputLimit?: unknown;
-          reconnectHandoff?: unknown;
-        }
-      | null
-      | undefined,
+    data: TurnErrorData | null | undefined,
     agentMeta: AgentMeta | null = null,
     reservedPersistId?: string,
   ): string | undefined {
@@ -3416,13 +3456,10 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     return persistId;
   }
 
-  /** error 行 content：{ message, reason?, sdkError?, toolLoop?, providerId? }，在入队前同步取值。 */
+  /** 在入队前同步捕获错误内容及适用于该原因的诊断字段。 */
   function buildTurnErrorContent(
     sessionId: string,
-    data:
-      | { reason?: unknown; sdkError?: unknown; toolLoop?: unknown; outputLimit?: unknown; reconnectHandoff?: unknown }
-      | null
-      | undefined,
+    data: TurnErrorData | null | undefined,
     message: string,
   ): Record<string, unknown> {
     const content: Record<string, unknown> = { message };
@@ -3433,6 +3470,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     if (data?.reason === 'codex_reconnect_stalled' && (data.reconnectHandoff === 'disabled' || data.reconnectHandoff === 'exhausted')) {
       content.reconnectHandoff = data.reconnectHandoff;
     }
+    Object.assign(content, snapshotTurnStallDiagnostics(data));
     const toolLoop = parseToolLoopErrorDetails(data?.toolLoop);
     const outputLimit = parseOutputLimitDetails(data?.outputLimit);
     if (toolLoop) content.toolLoop = toolLoop satisfies ToolLoopErrorDetails;
@@ -3525,16 +3563,7 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
   /** 在失败那一轮里(错误到达时)同步调用，取好补落要用的 error 行；没有错误文案时返回 null。 */
   function captureDeferredTurnError(
     sessionId: string,
-    data:
-      | {
-          message?: unknown;
-          reason?: unknown;
-          sdkError?: unknown;
-          toolLoop?: unknown;
-          outputLimit?: unknown;
-        }
-      | null
-      | undefined,
+    data: TurnErrorData | null | undefined,
     agentMeta: AgentMeta | null = null,
   ): DeferredTurnErrorRow | null {
     const message = typeof data?.message === 'string' ? redactSensitiveText(data.message) : '';

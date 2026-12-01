@@ -109,6 +109,20 @@ describe('canonical session activity reader', () => {
     });
   });
 
+  it('keeps a deleted task idle even with an unmatched persisted start', async () => {
+    const { read } = setup({
+      persisted: facts({ status: 'deleted', startedAt: 301, endedAt: 300 }),
+    });
+
+    await expect(read('deleted')).resolves.toMatchObject({
+      recordStatus: 'deleted',
+      phase: 'idle',
+      currentTurnActive: false,
+      attention: false,
+      currentActionSummary: null,
+    });
+  });
+
   it('does not resurrect terminal state from before the clear boundary', async () => {
     const { deps, read } = setup({
       persisted: facts({

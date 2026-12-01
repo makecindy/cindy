@@ -4,6 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   countDirtyWorktreesForRemoval,
   fetchDirtyWorktreeForRemoval,
+  isDirtyWorktree,
+  isUnmergedWorktree,
+  resetDirtyWorktreePreflightCache,
+  resolveWorktreeRemovalPreflight,
 } from '../lib/worktreeRemovalWarning';
 
 const localPreview = vi.fn();
@@ -12,6 +16,7 @@ const remoteInvoke = vi.fn();
 beforeEach(() => {
   localPreview.mockReset();
   remoteInvoke.mockReset();
+  resetDirtyWorktreePreflightCache();
   vi.stubGlobal('window', {
     electronAPI: {
       worktreeRemovalPreview: localPreview,
@@ -57,5 +62,19 @@ describe('fetchDirtyWorktreeForRemoval', () => {
         { id: 'remote', deviceLinkDeviceId: 'device-1' },
       ]),
     ).resolves.toBe(2);
+  });
+
+  it('distinguishes unmerged conflict preflights while keeping dirty and discard flags consistent', async () => {
+    localPreview.mockResolvedValueOnce({ hasWorktree: true, dirty: true, unmerged: true, canDiscardChanges: true });
+    const discardable = await resolveWorktreeRemovalPreflight('s-conflict-local');
+    expect(discardable).toBe('unmerged-discardable');
+    expect(isDirtyWorktree(discardable)).toBe(true);
+    expect(isUnmergedWorktree(discardable)).toBe(true);
+
+    remoteInvoke.mockResolvedValueOnce({ hasWorktree: true, dirty: true, unmerged: true });
+    const nonDiscardable = await resolveWorktreeRemovalPreflight('s-conflict-remote', 'device-1');
+    expect(nonDiscardable).toBe('unmerged');
+    expect(isDirtyWorktree(nonDiscardable)).toBe(true);
+    expect(isUnmergedWorktree(nonDiscardable)).toBe(true);
   });
 });
