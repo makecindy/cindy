@@ -219,6 +219,7 @@ test('restore login and delivery on relaunch, then open the bound host or cloud 
                 }
                 break;
               case 'maker:get-pending-interactions': result = []; break;
+              case 'maker:goal:get-status': result = null; break;
               case 'maker:input:get-projection': result = {inputDeliveryVersion:1, deliveryReceipts:(args[1]?.deliveryClientIds || []).map(id => ({
                 clientId: id, state: rows.some(r => r.id === id) ? 'accepted' : 'unknown'
               }))}; break;
@@ -2152,6 +2153,7 @@ test('scope goal limits, worker choices, title suggestions and PR changes to the
     if (channel==='git-context:pr-refs:manage') return [ref,{...ref,id:'foreign',sessionId:'other'}];
     if (channel==='maker:get-capabilities') return {supportsOrcaWorkerPermissionMode:true};
     if (channel==='maker:plugins:get-state') return {effectiveEnabled:true};
+    if (channel==='maker:orca:execution-devices') return {devices:[]};
     if (channel==='maker:list-available-agents') return ['pi','codex'];
     if (channel==='maker:worker-roles:get') {
       if (!rolesSupported) throw Object.assign(new Error(),{code:'CHANNEL_NOT_ALLOWED'});
@@ -2220,4 +2222,90 @@ test('replace an annotated image in a full draft and retain its original across 
   assert.ok(!JSON.stringify(sent).includes('object:original')); assert.ok(!('annotation' in sent));
   assert.equal(ws.state.draft,'unsent');
   await assert.rejects(ws.addPicture(prepared,'missing'));
+});
+
+test('preserve queued attachments and the composer draft while respecting host locks and late projections',async t => {
+  // Tier 2. Queue actions used to have only a count. One locked synthetic input plus an editable
+  // PNG distinguishes real host restrictions and draft isolation from a purely local queue list.
+  globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#queue-controls');
+  const ws=new Workspace(()=>{});ws.session={id:'account'};ws.taskRow={id:'t',workingDir:'/project'};
+  ws.show({account:'account',device:'h',task:'t',taskTools:true,linked:true,draft:'keep',agent:'codex'});
+  const file={id:'image',name:'x.png'},item={clientId:'q',text:'before',files:[file],
+    persistedContent:JSON.stringify({text:'before',images:[file]}),chatMessage:{content:'before',images:[file]}};
+  let queue=[item], locked=[], update, resolveRead;
+  const projection=()=>({pendingQueue:queue,queueEditLocks:locked});
+  ws.push('maker:input:projection',projection());
+  ws.invoke=async(ch,args)=>{
+    if (ch==='maker:input:set-edit-lock') {locked=[args[1]];ws.push('maker:input:projection',projection());return projection();}
+    if (ch==='maker:input:update-content') {update=args[2];queue=[update];return projection();}
+    if (ch==='maker:input:get-projection') return projection();
+    assert.fail(ch);
+  };
+  ws.requestHost=async(_c,_h,ch,args)=>{assert.equal(ch,'maker:input:set-edit-lock');assert.equal(args[2],false);locked=[];ws.push('maker:input:projection',projection());};
+  const actions=ws.taskActions();
+  assert.equal(await actions.editQueue('q'),'before');
+  await assert.rejects(ws.taskActions().moveQueue('q','remove'));
+  await actions.saveQueue('q','after');
+  assert.equal(ws.state.queue[0].title,'after');assert.equal(ws.state.draft,'keep');
+  assert.deepEqual(update.files,[file]);assert.deepEqual(JSON.parse(update.persistedContent).images,[file]);assert.deepEqual(locked,[]);
+  ws.invoke=()=>new Promise(resolve=>{resolveRead=resolve;});
+  const refreshing=actions.refreshQueue();
+  ws.push('maker:input:projection',{pendingQueue:[{...item,text:'[UI_ACTION_TRIGGER] hidden'}]});
+  resolveRead(projection());await refreshing;
+  assert.equal(ws.state.queue[0].synthetic,true);assert.equal(ws.state.queue[0].title,'');
+  await assert.rejects(actions.editQueue('q'));
+});
+
+test('freeze the shared task identity and the Codex offer before confirming changes',async t=>{
+  // Tier 2. Previous sharing tests cover read-only state. A re-created share with the same reader,
+  // or a provider change while the dialog is open, must not transfer the earlier authorization.
+  globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#confirmed-scope');
+  const ws=new Workspace(()=>{});ws.session={id:'user'};ws.taskRow={id:'t',agentKind:'codex',model:'gpt-5.2'};
+  ws.show({account:'user',device:'h',task:'t',taskTools:true,linked:true,agent:'codex',model:'gpt-5.2',provider:'openai'});
+  let shared='first',members=[{memberId:'reader',displayName:'Visitor'}],resetRequests=0;
+  const writes=[];
+  ws.invoke=async(ch,args)=>{
+    if(ch==='maker:shared-task'){
+      const op=args[0];
+      if(op.action==='state')return {available:true,detail:shared?{sharedTaskId:shared,hostDeviceId:'h',sessionId:'t',status:'active',memberLabels:members}:null};
+      writes.push(op);if(op.action==='remove')members=[];else shared='';return {};
+    }
+    if(ch==='maker:usage:codex-rate-limits')return {account:{},rateLimits:{},rateLimitResetCredits:{availableCount:1,credits:[]},resetOffer:{idempotencyKey:'offer'}};
+    if(ch==='maker:usage:codex-rate-limit-reset'){assert.deepEqual(args,['offer']);if(++resetRequests===1)throw Error('timeout');return {outcome:'alreadyRedeemed'};}
+    assert.fail(ch);
+  };
+  const actions=ws.taskActions(),initial=await actions.sharing('state');assert.equal(initial.members[0].title,'Visitor');
+  shared='replacement';await assert.rejects(actions.sharing('remove','reader',initial.id));
+  const fresh=await actions.sharing('state');await actions.sharing('remove','reader',fresh.id);
+  await actions.sharing('close','',fresh.id);assert.deepEqual(writes.map(v=>[v.action,v.sharedTaskId]),[['remove','replacement'],['close','replacement']]);
+  const offer=await actions.resetOffer();ws.show({provider:'other'});await assert.rejects(actions.resetQuota(offer.key));assert.equal(resetRequests,0);
+  ws.show({provider:'openai'});await assert.rejects(actions.resetQuota(offer.key),/timeout/);
+  assert.equal(await actions.resetQuota(offer.key),'alreadyRedeemed');await assert.rejects(actions.resetQuota(offer.key));assert.equal(resetRequests,2);
+});
+
+test('scope slash, resource and plugin completion to the active task without per-character scans',async t=>{
+  // Tier 2. Menu plugin insertion did not exercise inline completion. A skill named goal
+  // and a project path with spaces exercise command precedence and the shared wire escaping.
+  globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#inline-palette');
+  const ws=new Workspace(()=>{});ws.session={id:'user'};ws.taskRow={id:'t',workingDir:'/project'};
+  ws.show({device:'h',task:'t',taskTools:true,linked:true,agent:'codex',taskDirectory:'/project'});
+  let scans=0;
+  ws.invoke=async(ch)=>{
+    if(ch==='maker:scan-at-resources'){scans++;return {items:[{type:'file',relPath:'docs/a b.md',name:'a b.md'}]};}
+    if(ch==='maker:list-agent-commands')return {success:true,commands:[]};
+    if(ch==='maker:list-agent-skills')return {success:true,skills:[{kind:'agent-skill',name:'goal',runtimeCommandName:'custom:goal'}]};
+    if(ch==='maker:list-desktop-commands')return {success:true,commands:[{kind:'desktop',name:'goal'}]};
+    if(ch==='ghosts:composer-list')return [{manifest:{id:'art',name:'Art',command:'art'},enabled:true}];
+    assert.fail(ch);
+  };
+  const actions=ws.taskActions();
+  const files=await actions.palette('See @');assert.match(files[0].id,/^See @.*a b\.md/);
+  await actions.palette('See @a');assert.equal(scans,1);
+  assert.equal((await actions.palette('/go'))[0].id,'/custom:goal ');assert.equal(await actions.desktopCommand('/goal something'),'');
+  assert.equal(actions.pluginTrigger('try'),'try $');
+  assert.match((await actions.palette('try $ar'))[0].id,/^\$art try\s*$/);
+  ws.version++;await assert.rejects(actions.palette('/'));
 });

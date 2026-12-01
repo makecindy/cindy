@@ -1,5 +1,6 @@
 import { TaskPrompt, TaskRunMetrics } from './taskComposerInfo';
 import { TaskAnswerCards } from './richCards';
+import { queueProjection } from './taskInputActions';
 import { TaskActions } from './taskActions';
 import { isLocalOnlyProviderForAgent, isSubscriptionDirectRoute, boundAgentReferenceText, readAgentInputReferences, expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from './protocol.generated';
 import { TaskTimeline } from './taskTimeline';
@@ -23,7 +24,7 @@ import { accountUrl, directoryUrl, relayUrl, request, patchSelfName, deviceIdent
 
 import { authorize, cancelAuthorization, consumeAuthorization, listenForWant, pendingAuthorization } from './sso';
 
-const taskView = { sideAvailable:false, canMove:false, planEnabled:false, sideParent:undefined, completionRevision: 0, terminalError: false, metrics: undefined, prompt: '', taskDirectory: undefined, taskMark: undefined, taskTools: false, dialogue: false, companionQuote: undefined, canEditHistory: false, editingMessage: '', editFileCount: 0, editRecoverable: false, editSubmitting: false, queuedInputs: 0, taskCompanion: undefined, legacyPicker: false, agent: '', model: '', modelInfo: undefined, effort: '', fastMode: false, provider: '', permission: '', voicePreview: '', voiceCaret: undefined, pendingUploads: [], pickingFiles: false, waitingToCreate: false, failedFile: '', task: '', messages: [], live: '', draft: '', cards: [], running: false,
+const taskView = { goalTitle:'', goalStatus:'', collabActive:false, queue:[], sideAvailable:false, canMove:false, planEnabled:false, sideParent:undefined, completionRevision: 0, terminalError: false, metrics: undefined, prompt: '', taskDirectory: undefined, taskMark: undefined, taskTools: false, dialogue: false, companionQuote: undefined, canEditHistory: false, editingMessage: '', editFileCount: 0, editRecoverable: false, editSubmitting: false, queuedInputs: 0, taskCompanion: undefined, legacyPicker: false, agent: '', model: '', modelInfo: undefined, effort: '', fastMode: false, provider: '', permission: '', voicePreview: '', voiceCaret: undefined, pendingUploads: [], pickingFiles: false, waitingToCreate: false, failedFile: '', task: '', messages: [], live: '', draft: '', cards: [], running: false,
   attachments: [], transfer: '', uploadPending: false, voice: '', activity: '', hasOlder: false, paused: false, retryable: false, delivery: '' };
 const companionDisplayDefaults = { companionsCollapsed: false, showCollapsedCompanionAvatars: true };
 const hostView = { ...taskView, device: '', tasks: [], linked: false, moreTasks: false };
@@ -181,12 +182,6 @@ export class Workspace {
     if (!url || !row) return;
     const label = (row.messageText || row.title || row.media?.[0]?.name || id).replace(/[\[\]\r\n]/g,' ').trim().slice(0,48);
     this.editDraft([this.state.draft, '[' + label + '](' + url + ')'].filter(Boolean).join(' ') + ' ');
-  }
-  choosePlugin(word) {
-    const text = this.state.draft || '';
-    const before = this.pluginChoices?.find(choice => text.trimStart().startsWith(choice + ' '));
-    const rest = before ? text.trimStart().slice(before.length).trimStart() : text.trimStart();
-    this.editDraft(word + ' ' + rest);
   }
   draftReferences(text) {
     const references = [];
@@ -581,11 +576,11 @@ export class Workspace {
   }
   async requestHost(client, host, channel, args, guard) {
     guard();
-    const timeout = (['maker:fork','maker:regenerate-title','maker:goal:set','maker:goal:resume','maker:session:enable-orca','maker:session:disable-orca'].includes(channel) || channel.startsWith('maker:rewind:')) ? resolveRemoteInvokeTimeoutMs(channel, args, 'mobile') : undefined;
+    const timeout = (['maker:fork','maker:regenerate-title','maker:goal:set','maker:goal:resume','maker:session:enable-orca','maker:session:disable-orca','maker:worker:create'].includes(channel) || channel.startsWith('maker:rewind:')) ? resolveRemoteInvokeTimeoutMs(channel, args, 'mobile') : undefined;
     const response = await client.invoke(host, { channel, args }, timeout, { beforeDispatch: guard });
     guard();
     if (!response.ok) {
-      const inner = /^\[(NOT_FOUND|PERMISSION_DENIED|ACCESS_REVOKED|FORBIDDEN|SESSION_RUNNING|REWIND_TARGET_NOT_LATEST|EDIT_NOT_LAST_MESSAGE|NO_PRIOR_ASSISTANT)\]/.exec(response.error.message || '');
+      const inner = /^\[(NOT_FOUND|PERMISSION_DENIED|ACCESS_REVOKED|FORBIDDEN|PRECONDITION_FAILED|CHANNEL_NOT_ALLOWED|DEVICE_LINK_CHANNEL_NOT_ALLOWED|SESSION_RUNNING|REWIND_TARGET_NOT_LATEST|EDIT_NOT_LAST_MESSAGE|NO_PRIOR_ASSISTANT)\]/.exec(response.error.message || '');
       const code = response.error.code === 'IPC_ERROR' && inner ? inner[1] : response.error.code;
       const error = new Error('电脑请求失败（' + code + '）');
       error.code = code;
@@ -669,11 +664,11 @@ export class Workspace {
     else throw feedbackError('network_offline');
   }
   resetTask() {
+    this.queuedItems = []; this.queueEpoch = 0; this.slashCommands = []; this.paletteCache = undefined;
     this.cardMemory = undefined;
     this.taskRow = undefined;
     this.modelQuery = undefined;
     this.modelOptions = undefined;
-    this.pluginChoices = undefined;
     this.legacyPlan = undefined;
     this.accountProvider = undefined;
     this.textStream = new TaskTextStream();
@@ -1005,6 +1000,8 @@ export class Workspace {
       const tools = !this.companion && row.orcaRole !== 'worker' && !isSharedTaskPeer(this.state.device);
       const directory = tools ? row.workingDir : undefined;
       this.show({ sideAvailable:!!this.taskActions().sideAllowed(), canMove:tools && !row.remoteHostId && row.status === 'active' && !['bot','review'].includes(row.source), planEnabled: !!row.planModeEnabled || row.permissionMode === 'plan', sideParent: row.source === 'side-chat' ? row.parentSessionId : undefined, taskDirectory: directory, taskTools: tools, dialogue: row.workspaceKind === 'dialogue', canEditHistory: !!row.workingDir && !row.agentDeviceId && !row.agentSwitchIntent, agent: row.agentKind || '', model: row.model || '', provider: row.providerId || '', effort: row.effort || '', fastMode: !!row.fastMode, permission: row.permissionMode || '' });
+      this.show({collabActive:row.orcaRole === 'lead'});
+      if (tools && !this.botSession) this.taskActions().goal('read','').catch(() => {});
       this.turnStart = row.activeTurnStartedAt > (row.lastTurnEndedAt || 0) ? row.activeTurnStartedAt : undefined;
       if (!row.remoteHostId && tools && !this.botSession && !this.suggestion) {
         this.suggestion = new TaskPrompt(this, JSON.stringify([this.session?.id, this.state.device, id]), this.promptMemory);
@@ -1050,6 +1047,11 @@ export class Workspace {
     }
   }
   push(channel, payload) {
+    if (channel === 'maker:goal:status-changed') {
+      this.goalEpoch = (this.goalEpoch || 0) + 1;
+      this.show({goalTitle:payload.goal?.objective || '',goalStatus:payload.goal?.status || ''});
+      return;
+    }
     if (channel === 'maker:session-sync') {
       consumeRemoteSessionSync(payload, { applyEvent: p => this.push('maker:event', p), invalidateHistory: () => this.scheduleHistory() });
       return;
@@ -1071,6 +1073,7 @@ export class Workspace {
       for (const [wire, field] of [['model','model'], ['agentKind','agent'], ['providerId','provider'], ['permissionMode','permission'], ['effort','effort']]) {
         if (payload.patch && wire in payload.patch) prefs[field] = payload.patch[wire] || '';
       }
+      if (payload.patch && 'orcaRole' in payload.patch) prefs.collabActive = this.taskRow?.orcaRole === 'lead';
       if (payload.patch && 'fastMode' in payload.patch) prefs.fastMode = !!payload.patch.fastMode;
       if (Object.keys(prefs).length) this.show(prefs);
       const start = payload.patch?.activeTurnStartedAt;
@@ -1087,7 +1090,8 @@ export class Workspace {
       return;
     }
     if (channel === 'maker:input:projection') {
-      this.show({ queuedInputs: payload.pendingQueue?.length ?? this.state.queuedInputs, paused: !!payload.queuePaused, error: payload.error || '' });
+      queueProjection(this,payload);
+      this.show({error:payload.error || ''});
     }
     if (channel === 'local-db:messages:deleted') {
       const ids = new Set(payload.clientIds || [payload.clientId]);
@@ -1493,14 +1497,14 @@ export class Workspace {
     });
   }
 
-  async readOptions(kind, v, agent, forWorker = false) {
+  async readOptions(kind, v, agent, forWorker = false, read = (ch,args) => this.invoke(ch,args,v)) {
     let options;
     if (kind === 'model') {
       let directory;
       try {
-        if (!this.newDraft || !this.state.legacyPicker) directory = await this.invoke('maker:provider:list', providerPickerListArgs({
+        if (!this.newDraft || !this.state.legacyPicker) directory = await read('maker:provider:list', providerPickerListArgs({
           agent, providerId: this.state.provider || null, modelId: this.state.model
-        }), v);
+        }));
       } catch (e) {
         const unsupported = ['CHANNEL_NOT_ALLOWED', 'DEVICE_LINK_CHANNEL_NOT_ALLOWED'].includes(e.code);
         if (!unsupported && (this.newDraft || e.code !== 'NOT_FOUND')) throw e;
@@ -1516,7 +1520,7 @@ export class Workspace {
       }
     }
     if (!options) {
-      const caps = await this.invoke('maker:get-capabilities', [agent], v);
+      const caps = await read('maker:get-capabilities', [agent]);
       const reported = kind === 'model' ? caps?.availableModels : caps?.permissionModes;
       options = (reported || []).filter(o => o?.id && !(forWorker && this.taskRow?.remoteHostId && isSubscriptionDirectRoute(o.id))).map(o => {
         const currentSource = o.id === this.state.model && this.state.provider ? providerBrand({ id:this.state.provider }) : undefined;
@@ -1678,9 +1682,10 @@ export class Workspace {
       return false;
     }
     const ids = pending ? [task, { deliveryClientIds: [pending.id] }] : [task];
+    const epoch = this.queueEpoch;
     const projection = await this.invoke('maker:input:get-projection', ids, version);
     this.deliverySupported = projection?.inputDeliveryVersion === 1;
-    this.show({ queuedInputs: projection?.pendingQueue?.length || 0, paused: !!projection?.queuePaused && !!projection.pendingQueue?.length });
+    if (epoch === this.queueEpoch) queueProjection(this,projection);
     if (!pending || this.pending !== pending) return;
     const receipt = projection?.deliveryReceipts?.find(r => r.clientId === pending.id);
     const accepted = ['accepted','pending','removed'].includes(receipt?.state) ||

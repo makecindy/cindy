@@ -1,6 +1,6 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { TaskActions, TaskOption, ProjectDir, ProjectProfile, GoalState, SharingState, SessionUsage, UsageLine, CollaborationState, CostLine, GoalLimits, PrList, PrItem } from '../services/taskActions';
+import { TaskActions, TaskOption, ProjectDir, ProjectProfile, GoalState, SharingState, SessionUsage, UsageLine, CollaborationState, CostLine, GoalLimits, PrList, PrItem, ResetOffer, WorkerDirectories, QueuedRow } from '../services/taskActions';
 import { RunMetrics } from '../services/workspace';
 import { OptionRow, ChoiceRow, PillAction, IconAction } from './Controls';
 import { usageLabel } from './TaskUsageCard';
@@ -14,9 +14,19 @@ export struct TaskActionPanel {
   @Prop draft: string = '';
   @Prop metrics?: RunMetrics = undefined;
   session?: TaskActions;
+  @Prop @Watch('queueChanged') queued:QueuedRow[] = [];
+  @Prop running:boolean = false;
+  @State private queueId:string = '';
+  @State private queueText:string = '';
+  @Prop directory: string = '';
+  openFiles: () => void = () => {};
+  @State private reset?: ResetOffer = undefined;
+  @State private tagEditor: string = '';
+  @State private tagName: string = '';
+  @State private tagColor: string = '';
+  @State private manageTags: boolean = false;
   openUrl: (url:string) => Promise<void> = async () => {};
   close: () => void = () => {};
-  insertPlugin: (value: string) => void = () => {};
   @State private busy: boolean = false;
   @State private failure: string = '';
   @State private loadFailed: boolean = false;
@@ -46,11 +56,16 @@ export struct TaskActionPanel {
   @State private refs?: PrList = undefined;
   @State private legacyRefs: boolean = false;
   @State private archivedRefs: boolean = false;
+  @State private addingWorker:boolean = false;
+  @State private deviceAgents:string[] = [];
+  @State private workerDevice:string = '';
+  @State private workerPath:string = '';
+  @State private folder?:WorkerDirectories = undefined;
   private modelGeneration: number = 0;
   private generation: number = 0;
 
   aboutToAppear(): void { this.load(); }
-  aboutToDisappear(): void { this.generation++; }
+  aboutToDisappear(): void { this.generation++; this.session?.endQueueEdit().catch(() => {}); }
   private swatch(name:string):ResourceColor | undefined {
     if (!name || name==='none') return undefined;
     try { return this.getUIContext().getHostContext()!.resourceManager.getColorByNameSync('tag_'+name); } catch { return undefined; }
@@ -59,16 +74,20 @@ export struct TaskActionPanel {
     const generation = ++this.generation;
     const session = this.session;
     if (!session) return;
+    this.addingWorker = false; this.workerDevice = ''; this.workerPath = ''; this.folder = undefined;
+    this.tagEditor = ''; this.manageTags = false; this.reset = undefined;
     this.busy = true; this.failure = ''; this.loadFailed = false; this.rows = []; this.profile = undefined; this.goal = undefined;
     this.sharing = undefined; this.collab = undefined; this.usage = undefined; this.path = ''; this.name = '';
     this.modelGeneration++; this.modelsBusy = false; this.modelsFailed = false; this.model = ''; this.workerOptions = [];
     this.role = ''; this.customRole = false; this.prompt = ''; this.advanced = false; this.limitsTouched = false;
     this.limits = {maxTurns:null,budgetTokens:null,noProgressLimit:3}; this.refs = undefined; this.legacyRefs = false; this.archivedRefs = false;
     try {
-      if (['x-sides', 'x-move', 'x-tags', 'x-plugins'].includes(this.kind)) {
+      if (['x-sides', 'x-move', 'x-tags'].includes(this.kind)) {
         const rows = this.kind === 'x-sides' ? await session.sides() : this.kind === 'x-move' ? await session.moves() :
-          this.kind === 'x-tags' ? await session.tags() : await session.plugins();
+          await session.tags();
         if (generation === this.generation) this.rows = rows;
+      } else if (this.kind === 'x-queue') {
+        await session.refreshQueue();
       } else if (this.kind === 'x-project') {
         const profile = await session.project();
         if (generation === this.generation) { this.profile = profile; this.name = profile.name; this.icon = profile.icon; this.dirs = profile.directories; }
@@ -81,7 +100,7 @@ export struct TaskActionPanel {
       } else if (this.kind === 'x-collab') {
         const state = await session.collaboration();
         if (generation === this.generation) {
-          this.collab = state; this.agent = state.agents[0] || ''; this.selectRole(state.roles[0]);
+          this.collab = state; this.deviceAgents = state.agents; this.agent = state.agents[0] || ''; this.selectRole(state.roles[0]);
           if (this.agent) this.loadModels(this.agent);
         }
       } else if (this.kind === 'x-prs') {
@@ -90,6 +109,8 @@ export struct TaskActionPanel {
       } else if (this.kind === 'x-usage') {
         const usage = await session.usage();
         if (generation === this.generation) this.usage = usage;
+        const reset = await session.resetOffer().catch(():undefined => undefined);
+        if (generation === this.generation) this.reset = reset;
       }
     } catch (err) { if (generation === this.generation) { this.failure = (err as Error).message; this.loadFailed = true; } }
     finally { if (generation === this.generation) this.busy = false; }
@@ -165,7 +186,7 @@ export struct TaskActionPanel {
     const gen = ++this.modelGeneration, page = this.generation;
     this.agent = agent; this.model = ''; this.workerOptions = []; this.modelsBusy = true; this.modelsFailed = false;
     try {
-      const rows = await this.session!.workerModels(agent);
+      const rows = await this.session!.workerModels(agent,this.workerDevice);
       if (page === this.generation && gen === this.modelGeneration) this.workerOptions = rows;
     } catch { if (page === this.generation && gen === this.modelGeneration) this.modelsFailed = true; }
     finally { if (page === this.generation && gen === this.modelGeneration) this.modelsBusy = false; }
@@ -233,7 +254,7 @@ export struct TaskActionPanel {
       this.valueRow($r('app.string.goal_tokens'),this.goal!.tokens.toLocaleString() + (this.goal!.budgetTokens ? ' / '+this.goal!.budgetTokens.toLocaleString() : ''))
       if (this.goal!.reason && this.goal!.reason !== 'model service at capacity') { Text(this.goal!.reason === 'tool_use_loop_detected' ? $r('app.string.goal_tool_loop') : this.goal!.reason).fontColor($r('app.color.muted')) }
       if (['active','paused','blocked','usageLimited'].includes(this.goal!.state)) {
-        PillAction({label:this.goal!.state === 'active' ? $r('app.string.pause') : $r('app.string.resume'),onTap:() => this.run(async () => {
+        PillAction({label:this.goal!.state === 'active' ? $r('app.string.pause') : $r('app.string.goal_resume'),onTap:() => this.run(async () => {
           this.goal = await this.session!.goal(this.goal!.state === 'active' ? 'pause':'resume','');
         })})
       }
@@ -275,6 +296,101 @@ export struct TaskActionPanel {
       PillAction({label:$r('app.string.pr_add'),available:!!this.path.trim(),onTap:() => this.run(() => this.managePr('add',this.path))})
     }
   }
+  @Builder
+  queueControls() {
+    if (!this.queued.length) { Text($r('app.string.session_empty')).fontColor($r('app.color.muted')) }
+    ForEach(this.queued,(row:QueuedRow,i:number) => {
+      Column({space:4}) {
+        if (this.queueId === row.id) {
+          TextArea({text:this.queueText}).id('queue-editor').onChange((v:string) => { this.queueText = v; })
+          Row({space:8}) {
+            PillAction({label:$r('app.string.save'),prominent:true,onTap:() => this.run(async () => {
+              await this.session!.saveQueue(row.id,this.queueText); this.queueId = '';
+            })}).id('queue-save')
+            PillAction({label:$r('app.string.cancel'),onTap:() => this.run(async () => { await this.session!.endQueueEdit(); this.queueId = ''; })})
+          }
+        } else {
+          Text(row.synthetic ? $r('app.string.queue_system') : row.title).width('100%').maxLines(3).textOverflow({overflow:TextOverflow.Ellipsis}).fontColor($r('app.color.ink'))
+          if (row.detail) { Text(row.detail).fontSize(13*this.uiScale).fontColor($r('app.color.muted')) }
+          if (!this.queueId) {
+            Flex({wrap:FlexWrap.Wrap}) {
+              IconAction({icon:$r('sys.symbol.square_and_pencil'),label:$r('app.string.message_edit'),available:row.edit,controlId:'queue-edit-'+i,onTap:() => this.run(async () => {
+                const text = await this.session!.editQueue(row.id); this.queueId = row.id; this.queueText = text;
+              })})
+              IconAction({icon:$r('sys.symbol.arrow_up'),label:$r('app.string.move_up'),available:row.up,controlId:'queue-up-'+i,onTap:() => this.queueAction(row.id,'up')})
+              IconAction({icon:$r('sys.symbol.arrow_down'),label:$r('app.string.move_down'),available:row.down,controlId:'queue-down-'+i,onTap:() => this.queueAction(row.id,'down')})
+              IconAction({icon:$r('sys.symbol.xmark'),label:$r('app.string.queue_remove'),available:row.remove,controlId:'queue-remove-'+i,onTap:() => this.confirm($r('app.string.queue_remove'),async () => { await this.session!.moveQueue(row.id,'remove'); })})
+              if (this.running) { PillAction({label:$r('app.string.queue_steer'),available:row.steer,onTap:() => this.queueAction(row.id,'steer')}).id('queue-steer-'+i) }
+            }
+          }
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    },(r:QueuedRow) => JSON.stringify([r.id,this.queued.indexOf(r),r.title,r.edit,r.steer,r.remove,r.up,r.down]))
+  }
+  private queueChanged():void {
+    if (this.queueId && !this.queued.some((r:TaskOption) => r.id === this.queueId)) {
+      this.queueId = ''; this.queueText = ''; this.session?.endQueueEdit().catch(() => {});
+    }
+  }
+  private queueAction(id:string,action:string):void {
+    this.run(async () => {
+      const pending = await this.session!.moveQueue(id,action);
+      if (pending && action === 'steer') this.getUIContext().getPromptAction().showToast({message:$r('app.string.queue_kept')});
+    });
+  }
+  private async chooseWorkerDevice(device:string):Promise<void> {
+    const generation = ++this.modelGeneration, page = this.generation;
+    this.workerDevice = device; this.workerPath = ''; this.folder = undefined; this.deviceAgents = [];
+    this.agent = ''; this.model = ''; this.workerOptions = []; this.modelsBusy = true; this.modelsFailed = false;
+    try {
+      const agents = device ? await this.session!.workerAgents(device) : this.collab!.agents;
+      if (page !== this.generation || generation !== this.modelGeneration) return;
+      this.deviceAgents = agents;
+      if (agents.length) await this.loadModels(agents[0]); else this.modelsBusy = false;
+    } catch { if (page === this.generation && generation === this.modelGeneration) { this.modelsBusy = false; this.modelsFailed = true; } }
+  }
+  private listWorkerDirs(path:string):void {
+    const device = this.workerDevice;
+    this.run(async () => {
+      const folder = await this.session!.workerDirectory(device,path);
+      if (this.workerDevice === device) this.folder = folder;
+    });
+  }
+  private tagForm(row?:TaskOption):void {
+    this.tagEditor = row?.id || '+'; this.tagName = row?.title || '';
+    this.tagColor = row?.detail || this.session?.tagColors()[0] || '';
+  }
+  private async editTag(action:string,id:string):Promise<void> {
+    await this.session!.manageTag(action,id,this.tagName,this.tagColor);
+    this.rows = await this.session!.tags(); this.tagEditor = '';
+  }
+  @Builder
+  tagControls() {
+    OptionRow({label:$r('app.string.tags_new'),value:'',control:'tag-create',leadingIcon:$r('sys.symbol.plus'),action:() => this.tagForm()})
+    ChoiceRow({label:$r('app.string.tags_manage'),selected:this.manageTags,multi:true,control:'tag-manage',action:() => { this.manageTags = !this.manageTags; this.tagEditor = ''; }})
+    if (this.tagEditor) {
+      TextInput({text:this.tagName,placeholder:$r('app.string.tags_name')}).id('tag-name').onChange((v:string) => { this.tagName = v; })
+      Flex({wrap:FlexWrap.Wrap}) {
+        ForEach(this.session!.tagColors(),(color:string) => {
+          Button({type:ButtonType.Circle}) {
+            Circle().width(this.tagColor === color ? 28 : 20).height(this.tagColor === color ? 28 : 20)
+              .fill(this.swatch(color) || $r('app.color.chip')).stroke($r('app.color.muted')).strokeWidth(this.tagColor === color ? 2 : 0.5)
+          }.width(44).height(44).padding(0).backgroundColor(Color.Transparent).accessibilityText(color).id('tag-color-'+color).onClick(() => { this.tagColor = color; })
+        })
+      }
+      Row({space:8}) {
+        PillAction({label:$r('app.string.save'),available:!!this.tagName.trim(),prominent:true,onTap:() => this.run(() => this.editTag(this.tagEditor === '+' ? 'create':'update',this.tagEditor))}).id('tag-save')
+        PillAction({label:$r('app.string.cancel'),onTap:() => { this.tagEditor = ''; }})
+        if (this.tagEditor !== '+') {
+          PillAction({label:$r('app.string.tag_delete'),onTap:() => this.run(async () => {
+            const id = this.tagEditor;
+            const count = await this.session!.manageTag('preview',id);
+            this.confirm($r('app.string.tags_delete_confirm',count),() => this.editTag('delete',id));
+          })})
+        }
+      }
+    }
+  }
   private workerModelLabel():ResourceStr {
     const row = this.workerOptions.find((r:TaskOption) => r.id === this.model);
     return row ? row.title : $r('app.string.session_default');
@@ -309,27 +425,48 @@ export struct TaskActionPanel {
               PillAction({label:$r('app.string.use_path'),available:!!this.path.trim(),onTap:() => this.move(this.path.trim())})
             }
           }
-          ForEach(this.rows,(row: TaskOption) => {
+          if (this.kind === 'x-queue') { this.queueControls() }
+          if (this.kind === 'x-tags') { this.tagControls() }
+          ForEach(this.rows,(row: TaskOption,index:number) => {
             if (this.kind === 'x-tags') {
+              if (this.manageTags) {
+                Row() {
+                  OptionRow({label:row.title,value:'',control:'tag-edit-'+row.id,action:() => this.tagForm(row)}).layoutWeight(1)
+                  IconAction({icon:$r('sys.symbol.arrow_up'),label:$r('app.string.move_up'),available:index>0,controlId:'tag-up-'+row.id,onTap:() => this.run(() => this.editTag('up',row.id))})
+                  IconAction({icon:$r('sys.symbol.arrow_down'),label:$r('app.string.move_down'),available:index+1<this.rows.length,controlId:'tag-down-'+row.id,onTap:() => this.run(() => this.editTag('down',row.id))})
+                }.width('100%')
+              } else {
               ChoiceRow({label:row.title,swatch:this.swatch(row.detail || ''),selected:!!row.selected,multi:true,control:'tag-' + row.id,action:() => this.run(async () => {
                 await this.session!.tag(row.id,!row.selected); this.rows = await this.session!.tags();
               })})
+              }
             } else {
               OptionRow({label:row.title || $r('app.string.session_sides'),value:row.detail || '',control:'session-option-' + row.id,action:() => {
                 if (this.kind === 'x-move') this.move(row.id);
                 if (this.kind === 'x-sides') this.run(() => this.session!.openSide(row.id));
-                if (this.kind === 'x-plugins') { this.insertPlugin(row.id); this.close(); }
               }})
             }
-          },(row: TaskOption) => row.id + (row.selected ? '1':'0'))
-          if (!this.rows.length && ['x-tags','x-plugins'].includes(this.kind)) { Text($r('app.string.session_empty')).fontColor($r('app.color.muted')) }
+          },(row: TaskOption) => row.id + row.title + row.detail + (row.selected ? '1':'0') + this.rows.indexOf(row))
+          if (!this.rows.length && this.kind === 'x-tags') { Text($r('app.string.session_empty')).fontColor($r('app.color.muted')) }
           if (this.kind === 'x-prs' && this.refs) { this.prForm() }
           if (this.kind === 'x-project' && this.profile) { this.projectForm() }
           if (this.kind === 'x-goal' && this.goal) { this.goalForm() }
           if (this.kind === 'x-share' && this.sharing) {
             Text($r('app.string.session_share_consent')).fontColor($r('app.color.muted'))
             if (this.sharing.active) {
-              ForEach(this.sharing.members || [],(name: string) => { Text(name).fontColor($r('app.color.ink')) })
+              ForEach(this.sharing.members || [],(member:TaskOption) => {
+                Row() {
+                  Text(member.title).layoutWeight(1).fontColor($r('app.color.ink'))
+                  IconAction({icon:$r('sys.symbol.xmark'),label:$r('app.string.share_remove'),controlId:'remove-member-'+member.id,onTap:() => {
+                    const shared = this.sharing!.id;
+                    this.confirm($r('app.string.share_remove_confirm',member.title),async () => { this.sharing = await this.session!.sharing('remove',member.id,shared); });
+                  }})
+                }.width('100%')
+              },(m:TaskOption) => m.id)
+              PillAction({label:$r('app.string.share_close'),onTap:() => {
+                const shared = this.sharing!.id;
+                this.confirm($r('app.string.share_close_confirm'),async () => { this.sharing = await this.session!.sharing('close','',shared); });
+              }}).id('end-task-sharing')
               PillAction({label:$r('app.string.session_invite'),onTap:() => this.run(async () => {
                 const state = await this.session!.sharing('invite');
                 if (state.link) { await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN,state.link));
@@ -340,11 +477,33 @@ export struct TaskActionPanel {
             }
           }
           if (this.kind === 'x-collab' && this.collab) {
-            if (this.collab.active) {
+            if (this.collab.active && !this.addingWorker) {
+              ForEach(this.collab.workers,(worker:TaskOption) => {
+                OptionRow({label:worker.title,value:worker.detail || '',control:'worker-open-'+worker.id,action:() => this.run(() => this.session!.openWorker(worker.id))})
+              },(worker:TaskOption) => worker.id)
+              if (this.collab.canAdd) { PillAction({label:$r('app.string.worker_add'),onTap:() => { this.addingWorker = true; }}).id('worker-add') }
               PillAction({label:$r('app.string.session_collab_stop'),onTap:() => this.confirm($r('app.string.session_collab_stop_confirm'),async () => {
                 await this.session!.changeCollaboration('','',true); this.close();
               })})
             } else {
+              Text($r('app.string.worker_device')).fontColor($r('app.color.muted'))
+              ChoiceRow({label:$r('app.string.worker_local'),selected:!this.workerDevice,group:'worker-host',control:'worker-local',action:() => {
+                this.chooseWorkerDevice('');
+              }})
+              ForEach(this.collab.devices,(device:TaskOption) => {
+                ChoiceRow({label:device.title,selected:this.workerDevice === device.id,group:'worker-host',control:'worker-host-'+device.id,action:() => {
+                  this.chooseWorkerDevice(device.id);
+                }})
+              },(device:TaskOption) => device.id)
+              if (this.workerDevice) {
+                TextInput({text:this.workerPath,placeholder:$r('app.string.worker_default_dir')}).id('worker-path').onChange((v:string) => { this.workerPath = v; })
+                OptionRow({label:$r('app.string.worker_browse'),value:'',control:'worker-browse',action:() => this.listWorkerDirs(this.workerPath)})
+                if (this.folder) {
+                  OptionRow({label:$r('app.string.worker_use_dir'),value:this.folder.path,control:'worker-use-dir',action:() => { this.workerPath = this.folder!.path; this.folder = undefined; }})
+                  if (this.folder.parent) { OptionRow({label:'..',value:'',action:() => this.listWorkerDirs(this.folder!.parent)}) }
+                  ForEach(this.folder.rows,(dir:TaskOption) => { OptionRow({label:dir.title,value:'',leadingIcon:$r('sys.symbol.folder'),action:() => this.listWorkerDirs(dir.id)}) },(r:TaskOption) => r.id)
+                }
+              }
               Text($r('app.string.worker_role')).fontColor($r('app.color.muted'))
               ForEach(this.collab.roles,(r:TaskOption) => { ChoiceRow({label:this.roleName(r.id),selected:!this.customRole && this.role === r.id,group:'worker-role',action:() => this.selectRole(r)}) })
               if (this.collab.custom) {
@@ -352,7 +511,7 @@ export struct TaskActionPanel {
                 if (this.customRole) { TextInput({text:this.role,placeholder:$r('app.string.worker_role')}).id('worker-role-input').maxLength(32).onChange((v:string) => { this.role = v; }) }
               }
               TextArea({text:this.prompt,placeholder:$r('app.string.worker_prompt')}).id('worker-initial-task').maxLength(2000).onChange((v:string) => { this.prompt = v; })
-              ForEach(this.collab.agents,(agent: string) => { ChoiceRow({label:agent,selected:this.agent === agent,group:'worker-engine',action:() => this.loadModels(agent)}) })
+              ForEach(this.deviceAgents,(agent: string) => { ChoiceRow({label:agent,selected:this.agent === agent,group:'worker-engine',action:() => this.loadModels(agent)}) })
               ForEach(['auto','bypassPermissions'],(mode: string) => { ChoiceRow({label:permissionLabel(mode),selected:this.permission === mode,group:'worker-permission',action:() => { this.permission = mode; }}) })
               Row({space:8}) {
                 Text($r('app.string.model')).fontColor($r('app.color.ink')).layoutWeight(1)
@@ -360,14 +519,36 @@ export struct TaskActionPanel {
                   .value(this.workerModelLabel()).constraintSize({maxWidth:'74%'}).enabled(!this.modelsBusy).id('worker-model')
                   .onSelect((i:number) => { this.model = this.workerOptions[i-1]?.id || ''; })
               }.width('100%').constraintSize({minHeight:44})
-              if (this.modelsFailed) { PillAction({label:$r('app.string.retry'),onTap:() => this.loadModels(this.agent)}) }
-              PillAction({label:$r('app.string.session_collab_start'),available:!!this.agent && !!this.role.trim() && !this.modelsBusy,onTap:() => this.confirm($r('app.string.session_collab_confirm'),async () => {
-                await this.finish(() => this.session!.changeCollaboration(this.agent,this.permission,false,{role:this.role,prompt:this.prompt,model:this.model}));
-              })})
+              if (this.modelsFailed) { PillAction({label:$r('app.string.retry'),onTap:() => { if (this.agent) this.loadModels(this.agent); else this.chooseWorkerDevice(this.workerDevice); }}) }
+              PillAction({label:this.addingWorker ? $r('app.string.worker_add') : $r('app.string.session_collab_start'),available:!!this.agent && !!this.role.trim() && !this.modelsBusy,onTap:() => this.confirm($r('app.string.session_collab_confirm'),async () => {
+                await this.finish(() => this.session!.changeCollaboration(this.agent,this.permission,false,{role:this.role,prompt:this.prompt,model:this.model,device:this.workerDevice,directory:this.workerPath,add:this.addingWorker}));
+              })}).id('worker-submit')
             }
           }
           if (this.kind === 'x-usage' && this.usage) {
-            PillAction({label:$r('app.string.refresh_task_usage'),onTap:() => this.run(async () => { const generation = this.generation; const usage = await this.session!.usage(true); if (generation === this.generation) this.usage = usage; })}).id('usage-refresh')
+            PillAction({label:$r('app.string.refresh_task_usage'),onTap:() => this.run(async () => { const generation = this.generation; const usage = await this.session!.usage(true); if (generation === this.generation) { this.usage = usage; this.reset = await this.session!.resetOffer(); } })}).id('usage-refresh')
+            if (this.directory) {
+              OptionRow({label:$r('app.string.task_files'),value:this.directory,leadingIcon:$r('sys.symbol.folder'),control:'info-directory',action:this.openFiles})
+              OptionRow({label:$r('app.string.path_copy'),value:'',control:'info-copy-path',action:() => this.run(async () => {
+                await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN,this.directory));
+                this.getUIContext().getPromptAction().showToast({message:$r('app.string.copied')});
+              })})
+            }
+            if (this.reset) {
+              PillAction({label:$r('app.string.quota_reset'),onTap:() => {
+                const offer = this.reset!;
+                this.confirm($r('app.string.quota_confirm',offer.count),async () => {
+                  let outcome:string;
+                  try { outcome = await this.session!.resetQuota(offer.key); }
+                  catch (error) {
+                    if (!this.session!.hasResetOffer(offer.key)) this.reset = await this.session!.resetOffer();
+                    throw error as Error;
+                  }
+                  this.getUIContext().getPromptAction().showToast({message:outcome === 'reset' ? $r('app.string.quota_reset_done') : $r('app.string.quota_reset_unused')});
+                  await this.load();
+                });
+              }}).id('info-reset-quota')
+            }
             if (this.usage.cost) { this.valueRow($r('app.string.session_cost'),this.usage.cost) }
             if (this.usage.breakdown.length) {
               Text($r('app.string.usage_breakdown')).fontColor($r('app.color.ink')).fontWeight(FontWeight.Medium)

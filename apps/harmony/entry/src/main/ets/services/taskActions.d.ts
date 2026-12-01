@@ -1,18 +1,31 @@
 export interface TaskOption { id: string; title: string; detail?: string; selected?: boolean }
 export interface ProjectDir { path: string; access: string }
 export interface ProjectProfile { name: string; defaultName: string; icon: string; icons: string[]; directories: ProjectDir[]; allowDirectories: boolean; allowAddDirectory: boolean }
-export interface SharingState { active: boolean; link?: string; members?: string[] }
+export interface SharingState { active: boolean; link?: string; id?: string; members?: TaskOption[] }
+export interface ResetOffer { key:string; count:number }
 export interface UsageLine { label: string; value: string }
 export interface CostLine { model:string; category:string; channel:string; source:string; estimated:boolean; cost:string }
 export interface PrItem { id:string; title:string; url:string; pinned:boolean; archived:boolean; legacy:boolean }
 export interface PrList { rows:PrItem[]; writable:boolean }
 export interface RewindImpact { files:string[]; insertions:number; deletions:number; conversationOnly:boolean }
-export interface WorkerSetup { role:string; prompt:string; model:string }
+export interface QueuedRow extends TaskOption { edit:boolean; steer:boolean; remove:boolean; up:boolean; down:boolean; synthetic:boolean }
+export interface ModeChoices {plan:boolean; collab:boolean}
+export interface WorkerDirectories {path:string;parent:string;rows:TaskOption[]}
+export interface WorkerSetup { role:string; prompt:string; model:string; device?:string; directory?:string; add?:boolean }
 export interface GoalLimits { maxTurns:number|null; budgetTokens:number|null; noProgressLimit:number|null }
 export interface SessionUsage { breakdown:CostLine[]; cost: string; context: string; provider: string; plan: string; accountOnly: boolean; contextRows:UsageLine[]; limits: UsageLine[] }
 export interface GoalState extends GoalLimits { title:string; state:string; turns:number; tokens:number; reason:string }
-export interface CollaborationState { active: boolean; agents: string[]; roles:TaskOption[]; custom:boolean }
+export interface CollaborationState { active: boolean; canAdd:boolean; agents: string[]; roles:TaskOption[]; custom:boolean; devices:TaskOption[]; workers:TaskOption[] }
 export class TaskActions {
+  pluginTrigger(text:string):string;
+  paletteKind(text:string):string;
+  palette(text:string):Promise<TaskOption[]>;
+  desktopCommand(text:string):Promise<string>;
+  refreshQueue():Promise<void>;
+  editQueue(id:string):Promise<string>;
+  endQueueEdit():Promise<void>;
+  saveQueue(id:string,text:string):Promise<void>;
+  moveQueue(id:string,action:string):Promise<boolean>;
   link(): string;
   sideAllowed(): boolean;
   sides(): Promise<TaskOption[]>;
@@ -25,16 +38,24 @@ export class TaskActions {
   move(path: string): Promise<void>;
   tags(): Promise<TaskOption[]>;
   tag(id: string, add: boolean): Promise<void>;
-  sharing(action: string): Promise<SharingState>;
+  tagColors(): string[];
+  manageTag(action:string,id:string,name?:string,color?:string):Promise<number>;
+  resetOffer():Promise<ResetOffer|undefined>;
+  hasResetOffer(key:string):boolean;
+  resetQuota(key:string):Promise<string>;
+  sharing(action: string, memberId?:string, expectedId?:string): Promise<SharingState>;
   project(): Promise<ProjectProfile>;
   saveProject(name: string, icon: string, directories: ProjectDir[]): Promise<void>;
   suggestTitle():Promise<string>;
   prLinks(action?:string,value?:string):Promise<PrList>;
-  workerModels(agent:string):Promise<TaskOption[]>;
+  workerAgents(device:string):Promise<string[]>;
+  workerModels(agent:string,device?:string):Promise<TaskOption[]>;
   usage(refresh?:boolean): Promise<SessionUsage>;
-  plugins(): Promise<TaskOption[]>;
   plan(on: boolean): Promise<void>;
   goal(action: string, objective: string, limits?:GoalLimits): Promise<GoalState>;
+  modes():Promise<ModeChoices>;
+  openWorker(id:string):Promise<void>;
+  workerDirectory(device:string,path:string):Promise<WorkerDirectories>;
   collaboration(): Promise<CollaborationState>;
   changeCollaboration(agent: string, permission: string, stop: boolean, worker?:WorkerSetup): Promise<void>;
 }

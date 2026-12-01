@@ -1975,6 +1975,158 @@
     {
       "name": "subagent_stopped",
       "value": "Stopped"
+    },
+    {
+      "name": "share_close",
+      "value": "End sharing"
+    },
+    {
+      "name": "share_close_confirm",
+      "value": "Members will lose access to this task."
+    },
+    {
+      "name": "share_remove",
+      "value": "Remove member"
+    },
+    {
+      "name": "share_remove_confirm",
+      "value": "Remove access to this task for %s?"
+    },
+    {
+      "name": "tags_new",
+      "value": "New tag"
+    },
+    {
+      "name": "tags_manage",
+      "value": "Manage tags"
+    },
+    {
+      "name": "tags_name",
+      "value": "Tag name"
+    },
+    {
+      "name": "tags_delete_confirm",
+      "value": "Delete this tag from %d tasks?"
+    },
+    {
+      "name": "move_up",
+      "value": "Move up"
+    },
+    {
+      "name": "move_down",
+      "value": "Move down"
+    },
+    {
+      "name": "path_copy",
+      "value": "Copy folder path"
+    },
+    {
+      "name": "quota_reset",
+      "value": "Reset Codex limits"
+    },
+    {
+      "name": "quota_confirm",
+      "value": "Use one reset credit? %d available."
+    },
+    {
+      "name": "quota_reset_done",
+      "value": "Limits reset"
+    },
+    {
+      "name": "quota_reset_unused",
+      "value": "Reset availability updated"
+    },
+    {
+      "name": "tag_delete",
+      "value": "Delete tag"
+    },
+    {
+      "name": "worker_add",
+      "value": "Add Worker"
+    },
+    {
+      "name": "worker_device",
+      "value": "Execution computer"
+    },
+    {
+      "name": "worker_local",
+      "value": "Current computer"
+    },
+    {
+      "name": "worker_browse",
+      "value": "Choose remote folder"
+    },
+    {
+      "name": "worker_default_dir",
+      "value": "Default folder"
+    },
+    {
+      "name": "worker_use_dir",
+      "value": "Use this folder"
+    },
+    {
+      "name": "mode_group",
+      "value": "Mode"
+    },
+    {
+      "name": "add_group",
+      "value": "Add"
+    },
+    {
+      "name": "mode_active",
+      "value": "On"
+    },
+    {
+      "name": "select_plugin",
+      "value": "Choose plugin"
+    },
+    {
+      "name": "share_select_all",
+      "value": "Select all"
+    },
+    {
+      "name": "share_export",
+      "value": "Share image (%d)"
+    },
+    {
+      "name": "queue_title",
+      "value": "Queued messages"
+    },
+    {
+      "name": "queue_count",
+      "value": "Queued messages (%d)"
+    },
+    {
+      "name": "queue_steer",
+      "value": "Steer now"
+    },
+    {
+      "name": "queue_kept",
+      "value": "Kept in the queue"
+    },
+    {
+      "name": "queue_remove",
+      "value": "Remove queued message"
+    },
+    {
+      "name": "palette_empty",
+      "value": "No matches"
+    },
+    {
+      "name": "learn_started",
+      "value": "Learning started on the computer"
+    },
+    {
+      "name": "queue_system",
+      "value": "System instruction"
+    },
+    {
+      "name": "share_too_long",
+      "value": "This selection is too long. Share it in smaller groups."
+    },
+    {
+      "name": "goal_resume",
+      "value": "Resume goal"
     }
   ]
 }

@@ -2,15 +2,19 @@ import { PROJECT_ALIASES_GET_CHANNEL, PROJECT_SETTINGS_SET_CHANNEL, PROJECT_EMOJ
   taskTagNameKey, zhTagNames, enTagNames, readOrcaCollabPolicy, isTeammateProjectPath, projectAliasComparisonKey, resolveProjectIcon, resolveProjectDirectories, parseProjectDirectories, validProjectIcon,
   buildTaskDeepLink, SHARED_TASK_HOST_CHANNEL, patchSessionWithDeleteTarget, buildSharedTaskInvitationLink, deviceLinkApiBaseUrl, isSharedTaskPeer,
   parseOrcaWorkerRoles, sessionPrUrl, parseSessionPrUrl, prNumberLabel, groupUsageCostRows, normalizeUsageCostRows, createWorkerLabel, ORCA_PREDEFINED_WORKER_ROLES, ORCA_WORKER_ROLE_MAX_LENGTH,
-  resolveSessionTotalMoney, normalizeRemoteMoney, formatRemoteMoney, summarizeContextUsage, readSessionMenuAccountUsage, NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS, formatGhostCommandInsertion } from './protocol.generated';
+  resolveSessionTotalMoney, normalizeRemoteMoney, formatRemoteMoney, summarizeContextUsage, readSessionMenuAccountUsage, NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS } from './protocol.generated';
+import { PROTOCOL_VERSION, TASK_TAG_COLORS, canUseLocalCodexRateLimitControl, summarizeCodexRateLimitReset, parseOrcaTeamWorkers,
+  ORCA_EXECUTION_DEVICES_CHANNEL } from './protocol.generated';
+import { TaskInputActions } from './taskInputActions';
 import { homeTask } from './homeList';
 import { projectMark } from './taskTools';
 import { feedbackError } from './interfaceFeedback';
 
 const unavailable = () => feedbackError('action_unavailable');
 const rowsOf = list => Array.isArray(list) ? list : [];
-export class TaskActions {
+export class TaskActions extends TaskInputActions {
   constructor(ws) {
+    super();
     this.ws = ws;
     this.version = ws.version;
     this.task = ws.state.task;
@@ -87,15 +91,22 @@ export class TaskActions {
     this.sideRows = children.filter(Boolean).filter(row => row.id && row.id !== this.task && row.parentSessionId === this.parent && row.source === 'side-chat');
     return this.sideRows.map(row => ({ id: row.id, title: row.title || '' }));
   }
-  async openSide(id, quote = '') {
+  async openSide(id, quote = '', commandDraft) {
     if (!this.sideAllowed() || this.ws.transfer || this.ws.recording || this.ws.editing || this.ws.pending) throw unavailable();
     const parent = this.parent;
     const row = !id ? await this.call('maker:side-chat:v1', [parent]) :
       await this.call('local-db:sessions:get', [id]);
     if (!row?.id || (id && row.id !== id) || (row.id !== parent && (row.source !== 'side-chat' || row.parentSessionId !== parent)) ||
         (!id && row.id === parent) || row.status === 'deleted') throw unavailable();
-    await this.ws.flushDraft();
-    await this.call('device-link:unsubscribe', [{ topics: ['session:' + this.task] }]);
+    const clear = commandDraft !== undefined && this.ws.state.draft === commandDraft;
+    if (clear) this.ws.editDraft('');
+    try {
+      await this.ws.flushDraft();
+      await this.call('device-link:unsubscribe', [{ topics: ['session:' + this.task] }]);
+    } catch (error) {
+      if (clear && this.ws.version === this.version && !this.ws.state.draft) this.ws.editDraft(commandDraft);
+      throw error;
+    }
     this.ws.show({ tasks: [homeTask(row), ...this.ws.state.tasks.filter(item => item.id !== row.id)] });
     await this.ws.enterTask(row.id);
     if (this.ws.state.task === row.id && this.ws.version === this.version + 1 && quote) {
@@ -108,11 +119,52 @@ export class TaskActions {
     const selected = new Set(result?.sessions?.find(row => row.sessionId === this.task)?.tags?.map(tag => tag.id));
     const catalog = await this.call('local-db:task-tags:execute', [{ action:'list' }]);
     const labels = this.ws.locale?.startsWith('en') ? enTagNames : zhTagNames;
-    return rowsOf(catalog?.tags).map(tag => ({id:tag.id,title:labels[taskTagNameKey(tag)?.split('.')[1]] || tag.name,
+    this.catalog = rowsOf(catalog?.tags);
+    this.colors = catalog?.supportedColors || TASK_TAG_COLORS.slice(0,7);
+    return this.catalog.map(tag => ({id:tag.id,title:labels[taskTagNameKey(tag)?.split('.')[1]] || tag.name,
       detail:tag.color,selected:selected.has(tag.id)}));
   }
   async tag(id, add) {
     await this.call('local-db:task-tags:execute', [{ action:add ? 'attach':'detach', tagIds:[id], sessionIds:[this.task] }]);
+  }
+  tagColors() { return this.colors || []; }
+  async manageTag(action, id, name, color) {
+    const run = input => this.call('local-db:task-tags:execute', [input]);
+    const current = this.catalog?.find(row => row.id === id);
+    if (action === 'create') {
+      if (!name.trim() || !this.colors.includes(color)) throw unavailable();
+      if (this.pendingTag?.name !== name.trim()) {
+        const result = await run({action, name:name.trim(), color});
+        const id = result?.tags?.find(row => row.name === name.trim())?.id;
+        if (!id) throw unavailable();
+        this.pendingTag = {id,name:name.trim()};
+      }
+      await this.tag(this.pendingTag.id,true);
+      this.pendingTag = undefined;
+    } else if (!current) throw unavailable();
+    else if (action === 'update') {
+      if (!name.trim() || (color !== current.color && !this.colors.includes(color))) throw unavailable();
+      const labels = this.ws.locale?.startsWith('en') ? enTagNames : zhTagNames;
+      const displayed = labels[taskTagNameKey(current)?.split('.')[1]] || current.name;
+      await run({action, tagId:id, revision:current.revision, ...(name.trim() !== displayed ? {name:name.trim(), nameCustomized:true} : {}), color});
+    } else if (action === 'up' || action === 'down') {
+      const expectedOrder = this.catalog.map(row => row.id), tagIds = [...expectedOrder];
+      const index = tagIds.indexOf(id), target = index + (action === 'up' ? -1 : 1);
+      if (target < 0 || target >= tagIds.length) throw unavailable();
+      [tagIds[target],tagIds[index]] = [id,tagIds[target]];
+      await run({action:'reorder', tagIds, expectedOrder});
+    } else if (action === 'preview') {
+      const {deletion} = await run({action:'previewDelete',tagId:id});
+      if (deletion?.tagId !== id || !Number.isInteger(deletion.count)) throw unavailable();
+      this.tagDeletion = deletion;
+      return deletion.count;
+    } else if (action === 'delete') {
+      const d = this.tagDeletion;
+      if (!d || d.tagId !== id) throw unavailable();
+      this.tagDeletion = undefined;
+      await run({action,tagId:id,revision:d.revision,expectedCount:d.count});
+    } else throw unavailable();
+    return 0;
   }
   async moves() {
     if (this.row.remoteHostId || this.row.source === 'review' || this.row.status !== 'active') throw unavailable();
@@ -131,7 +183,7 @@ export class TaskActions {
       this.ws.show({ tasks:this.ws.state.tasks.map(row => row.id === this.task ? homeTask(latest) : row) });
     }
   }
-  async sharing(action) {
+  async sharing(action, memberId, expectedId) {
     const read = () => this.call(SHARED_TASK_HOST_CHANNEL, [{ action:'state', sessionId:this.task }]);
     let state = await read();
     if (!state?.available) throw unavailable();
@@ -146,8 +198,15 @@ export class TaskActions {
       const result = await this.call(SHARED_TASK_HOST_CHANNEL, [{ action:'invite', sharedTaskId:detail.sharedTaskId }]);
       return { active:true, link:buildSharedTaskInvitationLink(result.invitation, deviceLinkApiBaseUrl, 'cindycn') };
     }
+    if (action === 'remove' || action === 'close') {
+      if (!expectedId || detail?.sharedTaskId !== expectedId || this.shareId !== expectedId ||
+          (action === 'remove' && !detail.memberLabels?.some(m => m.memberId === memberId))) throw unavailable();
+      await this.call(SHARED_TASK_HOST_CHANNEL,[{action,sharedTaskId:expectedId,...(action === 'remove' ? {memberId} : {})}]);
+      return this.sharing('state');
+    }
     this.shareId = detail?.sharedTaskId;
-    return { active:!!detail, members:rowsOf(detail?.memberLabels).map(label => typeof label === 'string' ? label : label.displayName || label.name || '').filter(Boolean) };
+    return { active:!!detail, id:detail?.sharedTaskId, members:rowsOf(detail?.memberLabels).filter(m => m.memberId)
+      .map(m => ({id:m.memberId,title:m.displayName || m.memberId})) };
   }
   async project() {
     const project = homeTask(this.row).project;
@@ -179,13 +238,16 @@ export class TaskActions {
     const mark = await projectMark((ch,args) => this.call(ch,args),info.key,this.ws.session.id);
     this.guard(); this.ws.show({ taskMark:mark });
   }
-  async plugins() {
-    const result = await this.call('ghosts:composer-list', this.row.workingDir ? [this.row.workingDir] : []);
-    const choices = rowsOf(result).filter(plugin => plugin.enabled !== false && plugin.manifest?.command).map(plugin => ({
-      id:formatGhostCommandInsertion(plugin,result), title:plugin.manifest.name, detail:plugin.manifest.command
-    })).filter(row => row.id);
-    this.ws.pluginChoices = choices.map(row => row.id).sort((a,b) => b.length-a.length);
-    return choices;
+  async modes() {
+    const caps = await this.capabilities();
+    const plan = !!caps?.planMode?.supported || rowsOf(caps?.permissionModes).some(m => m.id === 'plan');
+    let collab = this.ws.taskRow?.orcaRole === 'lead';
+    if (!collab && caps?.supportsOrcaWorkerPermissionMode && !this.row.orcaRemoteLead) {
+      const result = await this.call('maker:plugins:get-state',['collab',this.row.remoteHostId ? undefined : this.row.workingDir,this.row.workspaceKind])
+        .catch(err => { if (!['CHANNEL_NOT_ALLOWED','DEVICE_LINK_CHANNEL_NOT_ALLOWED','NOT_FOUND'].includes(err.code)) throw err; });
+      collab = readOrcaCollabPolicy(result,this.row.workspaceKind).enabled;
+    }
+    return {plan,collab};
   }
   async capabilities() { return this.call('maker:get-capabilities', [this.ws.state.agent]); }
   async plan(on) {
@@ -239,22 +301,41 @@ export class TaskActions {
     }));
     return {rows:this.refs, writable:this.row.source !== 'review'};
   }
-  async workerModels(agent) {
+  async deviceRead(device,channel,args) {
     this.guard();
-    const query = { agent, options:[] };
+    if (!device || device === this.host) return this.call(channel,args);
+    const ws = this.ws, client = ws.client;
+    const guard = () => {
+      this.guard();
+      if (ws.client !== client || !ws.available(device)) throw unavailable();
+    };
+    guard();
+    if (!ws.home?.peers.get(device)?.opened) {
+      await client.openLink(device,{controllerName:'Cindy HarmonyOS',protocolVersion:PROTOCOL_VERSION,appVersion:'0.1.0',capabilities:[]});
+      guard();
+    }
+    return ws.requestHost(client,device,channel,args,guard);
+  }
+  async workerAgents(device) {
+    return rowsOf(await this.deviceRead(device,'maker:list-available-agents',[])).filter(id => ['codex','pi','claude-code'].includes(id));
+  }
+  async workerModels(agent,device = '') {
+    this.guard();
+    const query = { agent, device, options:[] };
     this.workerCatalog = query;
-    const options = await this.ws.readOptions('model', this.version, agent, true);
+    const options = await this.ws.readOptions('model', this.version, agent, true,(ch,args) => this.deviceRead(device,ch,args));
     this.guard();
     query.options = options;
     return options.map(row => ({id:row.id, title:row.title, detail:row.summary || row.provider || ''}));
   }
   async collaboration() {
     if (this.row.orcaRole === 'worker' || this.row.orcaRemoteLead) throw unavailable();
-    if (this.ws.taskRow?.orcaRole === 'lead') return { active:true, agents:[], roles:[], custom:false };
+    const active = this.ws.taskRow?.orcaRole === 'lead';
     const caps = await this.capabilities();
-    if (!caps?.supportsOrcaWorkerPermissionMode) throw unavailable();
-    const policy = readOrcaCollabPolicy(await this.call('maker:plugins:get-state',['collab',this.row.remoteHostId ? undefined : this.row.workingDir,this.row.workspaceKind]),this.row.workspaceKind);
-    if (!policy.enabled) throw unavailable();
+    const plugin = await this.call('maker:plugins:get-state',['collab',this.row.remoteHostId ? undefined : this.row.workingDir,this.row.workspaceKind])
+      .catch(err => { if (!active || !['CHANNEL_NOT_ALLOWED','DEVICE_LINK_CHANNEL_NOT_ALLOWED','NOT_FOUND'].includes(err.code)) throw err; });
+    const canAdd = !!caps?.supportsOrcaWorkerPermissionMode && readOrcaCollabPolicy(plugin,this.row.workspaceKind).enabled;
+    if (!canAdd && !active) throw unavailable();
     const agents = rowsOf(await this.call('maker:list-available-agents',[])).filter(id => ['codex','pi','claude-code'].includes(id));
     let roles = ORCA_PREDEFINED_WORKER_ROLES.map(role => ({id:role,title:role})), custom = false;
     try {
@@ -265,7 +346,38 @@ export class TaskActions {
     } catch (error) {
       if (!['CHANNEL_NOT_ALLOWED','DEVICE_LINK_CHANNEL_NOT_ALLOWED','NOT_FOUND'].includes(error.code)) throw error;
     }
-    return { active:false, agents, roles, custom };
+    const [devices,team] = await Promise.all([
+      this.call(ORCA_EXECUTION_DEVICES_CHANNEL,[]).catch(error => {
+        if (['CHANNEL_NOT_ALLOWED','DEVICE_LINK_CHANNEL_NOT_ALLOWED','NOT_FOUND'].includes(error.code)) return {};
+        throw error;
+      }), active ? this.call('local-db:orca-workflows:list-workers-by-lead',[this.task]) : []
+    ]);
+    this.workers = parseOrcaTeamWorkers(team);
+    return { active, canAdd, agents, roles, custom, devices:rowsOf(devices?.devices).filter(d => d.supported && d.deviceId && d.deviceId !== this.host)
+      .map(d => ({id:d.deviceId,title:d.name || d.deviceId})),workers:this.workers.map(w => ({id:w.workerId,title:w.label || w.title || w.role,detail:w.status})) };
+  }
+  async openWorker(id) {
+    const workers = parseOrcaTeamWorkers(await this.call('local-db:orca-workflows:list-workers-by-lead',[this.task]));
+    const worker = workers.find(row => row.workerId === id);
+    if (!worker || this.ws.transfer || this.ws.recording || this.ws.editing || this.ws.pending) throw unavailable();
+    const device = worker.executionDevice?.deviceId || this.host;
+    const task = worker.executionDevice?.remoteSessionId || worker.sessionId;
+    if (!this.ws.available(device)) throw unavailable();
+    await this.ws.flushDraft();
+    await this.call('device-link:unsubscribe',[{topics:['session:'+this.task]}]);
+    if (device !== this.host) {
+      await this.ws.openDevice(device);
+      if (this.ws.version !== this.version+1 || this.ws.state.device !== device || !this.ws.state.linked) throw unavailable();
+    }
+    await this.ws.enterTask(task);
+  }
+  async workerDirectory(device,path) {
+    this.guard();
+    if (!device || !this.ws.available(device) || !this.ws.state.devices.some(row => row.id === device)) throw unavailable();
+    const result = await this.deviceRead(device,'fs:list-dir',[{path:path || '~',canonicalDirectory:true}]);
+    if (!result?.resolvedPath || !Array.isArray(result.entries)) throw unavailable();
+    return {path:result.resolvedPath,parent:result.parent || '',rows:[...(result.drives || []).filter(d => !d.current),
+      ...result.entries.filter(e => e.kind === 'dir' && !e.name.startsWith('.'))].map(e => ({id:e.path,title:e.name}))};
   }
   async changeCollaboration(agent, permission, stop, worker) {
     if (stop) {
@@ -273,27 +385,45 @@ export class TaskActions {
       await this.call('maker:session:disable-orca',[this.task]);
     } else {
       const info = await this.collaboration();
-      if (info.active || !info.agents.includes(agent) || !['auto','bypassPermissions'].includes(permission)) throw unavailable();
-      const caps = await this.call('maker:get-capabilities',[agent]);
+      if (worker?.device && !info.devices.some(d => d.id === worker.device)) throw unavailable();
+      const agents = worker?.device ? await this.workerAgents(worker.device) : info.agents;
+      if (!info.canAdd || (!!worker?.add !== info.active) || !agents.includes(agent) || !['auto','bypassPermissions'].includes(permission)) throw unavailable();
+      const caps = await this.deviceRead(worker?.device,'maker:get-capabilities',[agent]);
       if (!caps?.supportsOrcaWorkerPermissionMode) throw unavailable();
       const options = { workerAgent:agent, workerPermissionMode:permission };
       if (worker) {
         const role = worker.role.trim(), prompt = worker.prompt.trim();
         if (!role || role.length > ORCA_WORKER_ROLE_MAX_LENGTH || (!info.custom && !info.roles.some(r => r.id === role))) throw unavailable();
-        Object.assign(options, {role, label:createWorkerLabel(role,[])});
+        Object.assign(options, {role, label:createWorkerLabel(role,this.workers.map(w => w.label).filter(Boolean))});
+        if (worker.device) {
+          if (!info.devices.some(d => d.id === worker.device) || (worker.directory && !/^(\/|[a-zA-Z]:[\\/]|\\\\)/.test(worker.directory.trim()))) throw unavailable();
+          options.executionDeviceId = worker.device;
+          if (worker.directory) options.workingDir = worker.directory.trim();
+        }
         if (prompt) options.delegateTask = prompt;
         if (worker.model) {
-          const selected = this.workerCatalog?.agent === agent && this.workerCatalog.options.find(row => row.id === worker.model);
+          const selected = this.workerCatalog?.agent === agent && this.workerCatalog.device === (worker.device || '') && this.workerCatalog.options.find(row => row.id === worker.model);
           if (!selected) throw unavailable();
           options.model = selected.model;
           options.fast = false;
           if (selected.provider) options.providerId = selected.provider;
         }
       }
-      await this.call('maker:session:enable-orca',[this.task,options]);
+      try {
+        if (info.active) {
+          const {workerAgent,delegateTask,...fields} = options;
+          await this.call('maker:worker:create',[{leadSessionId:this.task,agent:workerAgent,...fields,...(delegateTask ? {initialTask:delegateTask} : {})}]);
+        } else await this.call('maker:session:enable-orca',[this.task,options]);
+      } catch (error) {
+        // A lost acknowledgement can follow a successful remote creation. Never repeat the write.
+        if (!/timeout|timed out|disconnect/i.test(String(error?.code)+' '+error?.message)) throw error;
+        const current = parseOrcaTeamWorkers(await this.call('local-db:orca-workflows:list-workers-by-lead',[this.task]));
+        if (!current.some(w => w.label === options.label && !this.workers.some(old => old.workerId === w.workerId) &&
+          (w.executionDevice?.deviceId || this.host) === (options.executionDeviceId || this.host))) throw error;
+      }
     }
     const row = await this.call('local-db:sessions:get',[this.task]);
-    if (row?.id === this.task) this.ws.taskRow = this.row = row;
+    if (row?.id === this.task) { this.ws.taskRow = this.row = row; this.ws.show({collabActive:row.orcaRole === 'lead'}); }
   }
   async goal(action, objective, limits) {
     const read = () => this.call('maker:goal:get-status',[this.task]);
@@ -303,8 +433,11 @@ export class TaskActions {
     } else if (['pause','resume','clear'].includes(action)) {
       await this.call('maker:goal:' + action,[this.task]);
     }
+    const epoch = this.ws.goalEpoch, query = (this.ws.goalRead || 0)+1;
+    this.ws.goalRead = query;
     const result = await read();
     const goal = result?.goal || result || {};
+    if (this.ws.goalEpoch === epoch && this.ws.goalRead === query) this.ws.show({goalTitle:goal.objective || '',goalStatus:goal.status || ''});
     return { title:goal.objective || '', state:goal.status || '', turns:goal.turnsUsed ?? 0, tokens:goal.tokensUsed ?? 0,
       maxTurns:goal.maxTurns ?? null, budgetTokens:goal.budgetTokens ?? null, noProgressLimit:goal.noProgressLimit ?? null, reason:typeof goal.lastReason === 'string' ? goal.lastReason : '' };
   }
@@ -323,6 +456,34 @@ export class TaskActions {
     const usage = await cached.result;
     this.guard();
     return usage;
+  }
+  resetScope() {
+    const s = this.ws.state;
+    const provider = s.provider || 'openai';
+    if (this.row.remoteHostId || this.row.agentDeviceId || !canUseLocalCodexRateLimitControl({...this.row,agentKind:s.agent,model:s.model || this.row.model || '',providerId:provider},this.ws.accountProvider)) return '';
+    return provider;
+  }
+  async resetOffer() {
+    this.guard();
+    const provider = this.resetScope();
+    if (!provider) return undefined;
+    const result = await this.call('maker:usage:codex-rate-limits',provider === 'openai' ? [] : [provider]);
+    if (this.resetScope() !== provider || (provider !== 'openai' && result?.providerId !== provider)) throw unavailable();
+    const info = result?.account && summarizeCodexRateLimitReset(result,Date.now());
+    this.resetKey = info?.canReset && result.resetOffer?.idempotencyKey ? {provider,key:result.resetOffer.idempotencyKey} : undefined;
+    return this.resetKey ? {key:this.resetKey.key,count:result.rateLimitResetCredits?.availableCount || 0} : undefined;
+  }
+  hasResetOffer(key) { return !!this.resetKey && this.resetKey.key === key && this.resetKey.provider === this.resetScope(); }
+  async resetQuota(key) {
+    const offer = this.resetKey;
+    if (!offer || offer.key !== key || this.resetScope() !== offer.provider) throw unavailable();
+    try {
+      const result = await this.call('maker:usage:codex-rate-limit-reset', offer.provider === 'openai' ? [key] : [key,offer.provider]);
+      if (this.resetScope() !== offer.provider || (offer.provider !== 'openai' && result?.providerId !== offer.provider)) throw unavailable();
+      this.resetKey = undefined;
+      if (!['reset','nothingToReset','noCredit','alreadyRedeemed'].includes(result?.outcome)) throw unavailable();
+      return result.outcome;
+    } catch (err) { if (err.code === 'PRECONDITION_FAILED') this.resetKey = undefined; throw err; }
   }
   async readUsage() {
     const row = await this.call('local-db:sessions:get',[this.task]);

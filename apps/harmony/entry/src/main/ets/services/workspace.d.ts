@@ -41,7 +41,7 @@ export interface DesktopViewer {
   input(events: DesktopInput[]): Promise<void>; frame(): Promise<string>; stop(): Promise<void>;
 }
 export interface ProjectMark { image?: string; letters?: string }
-export interface ViewState { sideAvailable?: boolean; canMove?: boolean; canEditHistory?: boolean; planEnabled?: boolean; sideParent?: string; metrics?: RunMetrics; prompt?: string; promptEnabled?: boolean;
+export interface ViewState { goalTitle?:string; goalStatus?:string; collabActive?:boolean; queue?:import('./taskActions').QueuedRow[]; sideAvailable?: boolean; canMove?: boolean; canEditHistory?: boolean; planEnabled?: boolean; sideParent?: string; metrics?: RunMetrics; prompt?: string; promptEnabled?: boolean;
   taskDirectory?: string; taskMark?: ProjectMark; dialogue?: boolean; taskTools?: boolean;
   cloudRoot?: Row; cloudThread?: string; cloudPending?: RoomPending; homeMove?: string; homeTarget?: string; companionQuote?: ReplyQuote;
   editingMessage?: string; editSubmitting?: boolean; editFileCount?: number; editRecoverable?: boolean;
@@ -106,7 +106,6 @@ export class Workspace {
   addReference(task: string, id: string): void;
   answerCards(): import('./richCards').TaskAnswerCards | undefined;
   taskActions(): import('./taskActions').TaskActions;
-  choosePlugin(word: string): void;
   searchTask(query: string): string[];
   toggleWork(id: string): void;
   openTask(id: string): Promise<void>;

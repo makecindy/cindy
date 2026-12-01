@@ -1975,6 +1975,158 @@
     {
       "name": "subagent_stopped",
       "value": "已停止"
+    },
+    {
+      "name": "share_close",
+      "value": "结束共享"
+    },
+    {
+      "name": "share_close_confirm",
+      "value": "结束后成员将无法继续访问此任务。"
+    },
+    {
+      "name": "share_remove",
+      "value": "移除成员"
+    },
+    {
+      "name": "share_remove_confirm",
+      "value": "移除 %s 对此任务的访问权限？"
+    },
+    {
+      "name": "tags_new",
+      "value": "新建标签"
+    },
+    {
+      "name": "tags_manage",
+      "value": "管理标签"
+    },
+    {
+      "name": "tags_name",
+      "value": "标签名称"
+    },
+    {
+      "name": "tags_delete_confirm",
+      "value": "删除这个标签？将影响 %d 个任务。"
+    },
+    {
+      "name": "move_up",
+      "value": "上移"
+    },
+    {
+      "name": "move_down",
+      "value": "下移"
+    },
+    {
+      "name": "path_copy",
+      "value": "复制目录路径"
+    },
+    {
+      "name": "quota_reset",
+      "value": "重置 Codex 额度"
+    },
+    {
+      "name": "quota_confirm",
+      "value": "将使用 1 次额度重置，当前可用 %d 次。"
+    },
+    {
+      "name": "quota_reset_done",
+      "value": "额度已重置"
+    },
+    {
+      "name": "quota_reset_unused",
+      "value": "额度状态已更新"
+    },
+    {
+      "name": "tag_delete",
+      "value": "删除标签"
+    },
+    {
+      "name": "worker_add",
+      "value": "添加 Worker"
+    },
+    {
+      "name": "worker_device",
+      "value": "执行电脑"
+    },
+    {
+      "name": "worker_local",
+      "value": "当前电脑"
+    },
+    {
+      "name": "worker_browse",
+      "value": "选择远程目录"
+    },
+    {
+      "name": "worker_default_dir",
+      "value": "默认工作目录"
+    },
+    {
+      "name": "worker_use_dir",
+      "value": "使用此目录"
+    },
+    {
+      "name": "mode_group",
+      "value": "模式"
+    },
+    {
+      "name": "add_group",
+      "value": "添加"
+    },
+    {
+      "name": "mode_active",
+      "value": "已开启"
+    },
+    {
+      "name": "select_plugin",
+      "value": "选择插件"
+    },
+    {
+      "name": "share_select_all",
+      "value": "全选"
+    },
+    {
+      "name": "share_export",
+      "value": "分享图片（%d）"
+    },
+    {
+      "name": "queue_title",
+      "value": "排队消息"
+    },
+    {
+      "name": "queue_count",
+      "value": "排队消息（%d）"
+    },
+    {
+      "name": "queue_steer",
+      "value": "立即引导"
+    },
+    {
+      "name": "queue_kept",
+      "value": "已保留在队列中"
+    },
+    {
+      "name": "queue_remove",
+      "value": "移除排队消息"
+    },
+    {
+      "name": "palette_empty",
+      "value": "没有匹配项"
+    },
+    {
+      "name": "learn_started",
+      "value": "已在电脑上启动学习"
+    },
+    {
+      "name": "queue_system",
+      "value": "系统指令"
+    },
+    {
+      "name": "share_too_long",
+      "value": "所选消息过长，请分次分享。"
+    },
+    {
+      "name": "goal_resume",
+      "value": "恢复目标"
     }
   ]
 }

@@ -130,6 +130,7 @@ export struct OptionRow {
   @Prop showReminder: boolean = false;
   @Prop leadingIcon?: Resource = undefined;
   @Prop leadingImage?: Resource = undefined;
+  @Prop checked?: boolean = undefined;
   control: string = '';
   action: () => void = () => {};
 
@@ -142,7 +143,11 @@ export struct OptionRow {
         Blank()
         Text(this.value).fontSize(14 * this.uiScale).fontColor($r('app.color.muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '60%' })
         if (this.showReminder) { FilterReminderDot() }
-        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(12).fontColor([$r('app.color.faint')])
+        if (this.checked === undefined) {
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(12).fontColor([$r('app.color.faint')])
+        } else if (this.checked) {
+          SymbolGlyph($r('sys.symbol.checkmark')).fontSize(16).fontColor([$r('app.color.ink')])
+        }
       }.width('100%').padding({ left: 12, right: 12 })
     }.id(this.control).height(48).width('100%').borderRadius(8).backgroundColor($r('app.color.panel')).onClick(this.action)
   }

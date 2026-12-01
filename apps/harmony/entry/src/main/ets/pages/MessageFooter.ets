@@ -2,8 +2,6 @@ import { LengthMetrics } from '@kit.ArkUI';
 import { CompanionMessageActions, MessageActionGlyph, MessageCopyButton } from './CompanionMessageActions';
 import { shareMessageImage } from './ShareMessage';
 import { pasteboard } from '@kit.BasicServicesKit';
-import { common } from '@kit.AbilityKit';
-import systemShare from '@hms.collaboration.systemShare';
 import { Row as Message, UsagePart } from '../services/workspace';
 
 @Component
@@ -16,6 +14,7 @@ export struct MessageFooter {
   @Prop managed: boolean = false;
   @Prop canRewind: boolean = false;
   @Prop canSide: boolean = false;
+  selectShare: () => void = () => {};
   manage: (action: string) => void = () => {};
   @Prop editing: boolean = false;
   link: (task: string, id: string) => string = () => '';
@@ -68,13 +67,6 @@ export struct MessageFooter {
       await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, value));
       this.getUIContext().getPromptAction().showToast({ message: $r('app.string.copied') });
     } catch { this.getUIContext().getPromptAction().showToast({ message: $r('app.string.copy_failed') }); }
-  }
-
-  private async share(): Promise<void> {
-    try {
-      const data = new systemShare.SharedData({ utd: 'general.plain-text', content: this.text() });
-      await new systemShare.ShareController(data).show(this.getUIContext().getHostContext() as common.UIAbilityContext, {});
-    } catch { this.getUIContext().getPromptAction().showToast({ message: $r('app.string.message_share_error') }); }
   }
 
   private confirmFork(): void {
@@ -150,7 +142,7 @@ export struct MessageFooter {
         space: { main: LengthMetrics.vp(2), cross: LengthMetrics.vp(2) } }) {
         if (this.row.role === 'user') { this.time() }
         if (this.text()) { MessageCopyButton({ text: this.text() }) }
-        this.icon($r('app.media.message_share'), $r('app.string.message_share'), 'message-share', () => this.share())
+        this.icon($r('app.media.message_share'), $r('app.string.message_share'), 'message-share', () => this.selectShare())
         if (this.row.forkable) {
           this.icon($r('app.media.message_fork'), $r('app.string.message_fork'), 'message-fork', () => this.confirmFork())
         }
