@@ -351,7 +351,11 @@ function watchUpdatingPeer(
     }
     const maxTicks = phase === 'downloading' ? MAX_DOWNLOAD_TICKS : MAX_RELAUNCH_TICKS;
     if (ticks >= maxTicks) {
+      // 跟踪次数用完仍没有终态(例如下载卡住):设备一直在线时不会再有别的查询触发,
+      // 留着 updating 会一直显示「更新中」。丢掉缓存并解除冷却,下一次查询重新取状态。
       stop();
+      probedAt.delete(deviceId);
+      if (entries.get(deviceId)?.kind === 'updating') setEntry(deviceId, null);
       return;
     }
     const delay = phase === 'downloading' ? WATCH_DOWNLOAD_INTERVAL_MS : WATCH_RELAUNCH_INTERVAL_MS;

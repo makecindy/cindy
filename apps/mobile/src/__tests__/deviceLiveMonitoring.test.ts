@@ -7,7 +7,8 @@
  *   ready reading on transient background errors, and clears state on account switch.
  * - Verifies `peerAppUpdateStore` gates probing to non-dev desktop Cindy, maps protocol states
  *   and error codes (`PEER_APP_UPDATE_VERSION_CHANGED`, `PEER_APP_UPDATE_BUSY`), tracks background
- *   update progress (`downloading` -> `relaunching` -> `up-to-date`), stops cleanly on disconnect
+ *   update progress (`downloading` -> `relaunching` -> `up-to-date`), drops a stalled `updating` entry
+ *   once the bounded watcher runs out, stops cleanly on disconnect
  *   during relaunch, and clears watchers/state on account switch.
  * - Verifies list batches stop claiming devices after blur / account switch, untracked `updating`
  *   entries are re-probed and tracked, terminal `failed` updates surface `errorCode`, and a changed
@@ -283,6 +284,29 @@ describe('peerAppUpdateStore', () => {
       [{ action: 'status' }],
       { background: true, noResultCache: true },
     );
+  });
+
+  // 最小失败输入:确认更新后电脑端一直停在 downloading(60 次跟踪全部用完)—— 修复前缓存停在
+  // updating,电脑一直在线时没有任何查询再触发,界面永远显示「更新中」。
+  it('drops a stalled update once the bounded watcher runs out and lets the next probe rediscover it', async () => {
+    vi.useFakeTimers();
+    const stalled = {
+      version: PEER_APP_UPDATE_VERSION, state: 'downloading', currentVersion: '2.3.1', targetVersion: '2.4.0',
+    };
+    const invoke = vi.fn()
+      .mockResolvedValueOnce({ version: PEER_APP_UPDATE_VERSION, accepted: true, state: 'downloading', targetVersion: '2.4.0' });
+    for (let i = 0; i < 60; i += 1) invoke.mockResolvedValueOnce(stalled);
+    invoke.mockResolvedValueOnce({
+      version: PEER_APP_UPDATE_VERSION, state: 'available', currentVersion: '2.3.1', targetVersion: '2.4.0',
+    });
+
+    await startMobilePeerUpdate(invoke, 'mac-6', '2.4.0', '2.3.1');
+    await vi.advanceTimersByTimeAsync(60 * 3_000);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(peerAppUpdateStore.getSnapshot().entries.has('mac-6')).toBe(false);
+
+    expect(await probeMobilePeerUpdate(invoke, 'mac-6')).toMatchObject({ kind: 'available', targetVersion: '2.4.0' });
+    expect(invoke).toHaveBeenCalledTimes(62);
   });
 
   // 最小失败输入:首次 probe 就遇到电脑端下载中(本机没有跟踪)—— 修复前此后的普通 probe 一律跳过,
