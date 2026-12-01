@@ -82,6 +82,7 @@ export function createHostEnterpriseQuotaReader(ports: HostEnterpriseQuotaPorts)
   let fetchIdentity: string | null = null;
   let lastFetchAt = 0;
   let lastFetchIdentity: string | null = null;
+  let lastAttemptFailed = false;
   let generationCounter = 0;
 
   function currentOwner(): { ownerKey: string; endpoint: string; identity: string } | null {
@@ -102,6 +103,7 @@ export function createHostEnterpriseQuotaReader(ports: HostEnterpriseQuotaPorts)
       snapshotEndpoint = owner.endpoint;
       clearReason = 'invalidated';
       lastFetchAt = 0;
+      lastAttemptFailed = false;
       tapWindowBroadcast(HOST_USAGE_CLAUDE_ACCOUNT_CHANGED, null);
     }
   }
@@ -111,6 +113,7 @@ export function createHostEnterpriseQuotaReader(ports: HostEnterpriseQuotaPorts)
     generationCounter += 1;
     lastFetchAt = 0;
     lastFetchIdentity = null;
+    lastAttemptFailed = false;
     if (owner) {
       snapshot = null;
       snapshotOwnerKey = owner.ownerKey;
@@ -136,12 +139,16 @@ export function createHostEnterpriseQuotaReader(ports: HostEnterpriseQuotaPorts)
       }
       return;
     }
-    if (!force && lastFetchIdentity === owner.identity && now() - lastFetchAt < THROTTLE_MS) return;
+    const withinCooldown = lastFetchIdentity === owner.identity && now() - lastFetchAt < THROTTLE_MS;
+    // After a failed initial fetch (404/429/5xx/invalid response), honor the 10s cooldown even
+    // when warm-start callers pass force=true because snapshot is still null.
+    if (withinCooldown && (!force || lastAttemptFailed)) return;
 
     fetchInFlight = true;
     fetchIdentity = owner.identity;
     lastFetchAt = now();
     lastFetchIdentity = owner.identity;
+    lastAttemptFailed = true;
     const myGen = generationCounter;
 
     const pending = (async () => {
@@ -158,6 +165,7 @@ export function createHostEnterpriseQuotaReader(ports: HostEnterpriseQuotaPorts)
         if (ports.isProfileHeld()) return;
         const parsed = parseOrganizationQuotaResponse(raw, now());
         if (parsed === 'unlimited') {
+          lastAttemptFailed = false;
           const changed = snapshotOwnerKey !== owner.ownerKey
             || snapshotEndpoint !== owner.endpoint
             || snapshot !== null
@@ -170,6 +178,7 @@ export function createHostEnterpriseQuotaReader(ports: HostEnterpriseQuotaPorts)
           return;
         }
         if (!parsed) return;
+        lastAttemptFailed = false;
         snapshot = parsed;
         snapshotOwnerKey = owner.ownerKey;
         snapshotEndpoint = owner.endpoint;

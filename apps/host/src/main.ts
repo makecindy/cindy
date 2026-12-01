@@ -95,6 +95,10 @@ import { hostRuntimeLayout } from './runtime-layout.mjs';
 import { createHostServerApi } from './server-api.js';
 import { createHostEnterpriseQuotaReader } from './agent/enterprise-quota.js';
 import { CODEX_POOL_RESET_PREFIX, resolveHostPooledCodexResetAccount } from './device-link-usage-plugins.js';
+import { createClaudeSubscriptionUsageReader } from '../../desktop/src/main/usage/claudeSubscriptionUsageRefresh.js';
+import { parseClaudeOAuthUsageResponse } from '../../desktop/src/shared/claudeSubscriptionUsage.js';
+import { hasClaudeNativeLogin } from '../../desktop/src/main/maker-host/claude-native-auth.js';
+import { peekClaudeCliLoginStatus } from '../../desktop/src/main/maker-host/claude-native-cli-status.js';
 import { createXaiSubscriptionUsageReader } from '../../desktop/src/main/usage/xaiSubscriptionUsageRefresh.js';
 import {
   fetchXaiSubscriptionUsageSnapshot,
@@ -102,8 +106,11 @@ import {
   XaiSubscriptionUsageUnauthorizedError,
 } from '../../desktop/src/main/usage/xaiSubscriptionUsage.js';
 import {
+  clearClaudeSubscriptionUsageSnapshot,
   clearXaiSubscriptionUsageSnapshot,
+  readClaudeSubscriptionUsageSnapshot,
   readXaiSubscriptionUsageSnapshot,
+  recordClaudeSubscriptionUsageSnapshot,
   recordXaiSubscriptionUsageSnapshot,
 } from '../../desktop/src/main/usageBroadcasterCore.js';
 import { accessTokenRefreshDelayMs, decodeAccessTokenOrgSlug } from '../../desktop/src/main/authTokenClaims.js';
@@ -3362,6 +3369,40 @@ function startDeviceLink(): void {
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
     fetchQuota: (baseUrl) => serverApi('/api/model-access/quota', { baseUrl, timeoutMs: 8000, redactErrorDetails: true }),
   });
+  const currentClaudeAccountFingerprint = (): string | null => {
+    const email = peekClaudeCliLoginStatus()?.email;
+    return email ? createHash('sha256').update(`claude-usage:${email}`).digest('hex').slice(0, 16) : null;
+  };
+  const claudeSubscriptionReader = createClaudeSubscriptionUsageReader({
+    readAccount: () => (!inputQueue.isHeldForDesktop() && hasClaudeNativeLogin()
+      ? currentClaudeAccountFingerprint() ?? ''
+      : null),
+    fetchSnapshot: async () => {
+      if (inputQueue.isHeldForDesktop()) throw new Error('Profile held by Desktop');
+      const usage = await providerConfig?.claudeNative.readClaudeCliPlanUsage();
+      if (!usage) return 'empty';
+      const snapshot = parseClaudeOAuthUsageResponse(usage.rateLimits, Date.now());
+      if (!snapshot) throw new Error('claude get_usage returned unrecognized rate_limits');
+      const subscriptionType = usage.subscriptionType ?? peekClaudeCliLoginStatus()?.subscriptionType;
+      const planTier = peekClaudeCliLoginStatus()?.planTier;
+      const planDisplayName = peekClaudeCliLoginStatus()?.planDisplayName ?? null;
+      return {
+        ...snapshot,
+        ...(subscriptionType ? { subscriptionType } : {}),
+        ...(planTier ? { planTier } : {}),
+        planDisplayName,
+      };
+    },
+    recordSnapshot: (snapshot) =>
+      inputQueue.isHeldForDesktop() ? Promise.resolve() : recordClaudeSubscriptionUsageSnapshot(snapshot),
+    clearSnapshot: () =>
+      inputQueue.isHeldForDesktop() ? Promise.resolve() : clearClaudeSubscriptionUsageSnapshot(),
+    readCachedSnapshot: () => readClaudeSubscriptionUsageSnapshot(),
+    now: () => Date.now(),
+    onRefreshError: (err) => {
+      hostLog.warn('Claude subscription usage refresh failed', { error: err instanceof Error ? err.message : String(err) });
+    },
+  });
   const xaiSubscriptionReader = createXaiSubscriptionUsageReader({
     readCredentials: async () => {
       if (inputQueue.isHeldForDesktop() || !providerConfig?.grok.hasGrokOAuthLogin()) return null;
@@ -3488,6 +3529,13 @@ function startDeviceLink(): void {
       readClaudeAccountUsageSnapshot: () => enterpriseQuota.readSnapshot(),
       readClaudeAccountQuotaClear: () => enterpriseQuota.readQuotaClear(),
       triggerClaudeAccountUsageRefresh: (force) => enterpriseQuota.triggerRefresh(force),
+      readClaudeSubscriptionUsageSnapshot: async (providerId, options) => {
+        if (providerId && providerId !== 'anthropic') return null;
+        if (inputQueue.isHeldForDesktop()) {
+          return options?.fresh === true ? null : readClaudeSubscriptionUsageSnapshot();
+        }
+        return claudeSubscriptionReader.read(options);
+      },
       readXaiSubscriptionUsageSnapshot: async (providerId, options) => {
         if (providerId && providerId !== 'xai') return null;
         if (inputQueue.isHeldForDesktop()) {

@@ -46,11 +46,15 @@ import {
   bindNativeProviderAuth,
   unbindNativeProviderAuth,
 } from '../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
-import { accountOwnerPrefix, updatePool, writeAccountBindings } from '../../desktop/src/main/subscription-accounts/store.ts';
+import { accountOwnerPrefix, readPool, updatePool, writeAccountBindings } from '../../desktop/src/main/subscription-accounts/store.ts';
 import { createSubscriptionProvider } from '../../desktop/src/main/subscription-accounts/placement.ts';
 import { writeStoredAccountUsage } from '../../desktop/src/main/usage/accountUsageStorage.ts';
 import { decodeUsageDeviceRowsResponse } from '../../desktop/src/main/usage/usageDeviceRows.ts';
 import { createHostEnterpriseQuotaReader } from './agent/enterprise-quota.ts';
+import {
+  resolveHostPooledCodexAuthEnv,
+  resolveHostPooledCodexAuthState,
+} from './device-link-usage-plugins.ts';
 import {
   recordClaudeSubscriptionUsageSnapshot,
   recordCodexAccountUsageSnapshot,
@@ -784,4 +788,153 @@ test('coexistence plan A: read-only channels stay allowed while held, codex-rate
     onBeforeCodexRateLimitReturn = null;
     held = null;
   }
+});
+
+test('round-2 regressions: remove-provider revokes pool membership, place/configure validate ownership & target, disconnected scopes to built-in only, pooled auth resolves, and enterprise quota throttles after failure', async () => {
+  const pooledId = `cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000003`;
+  const linkedDir = path.join(root, 'linked-pooled-codex');
+  fs.mkdirSync(linkedDir, { recursive: true });
+  const fakeJwtPayload = Buffer.from(JSON.stringify({ email: 'pool3@example.com' })).toString('base64url');
+  const fakeAuthJson = JSON.stringify({
+    tokens: {
+      access_token: 'fixture-access-token',
+      id_token: `hdr.${fakeJwtPayload}.sig`,
+      account_id: 'acct-pool-3',
+    },
+  });
+  fs.writeFileSync(path.join(linkedDir, 'auth.json'), fakeAuthJson, 'utf8');
+
+  await updatePool('openai', pool => ({
+    ...pool,
+    disconnected: true,
+    accounts: [
+      ...pool.accounts.filter(a => a.id !== pooledId),
+      {
+        id: pooledId,
+        paused: false,
+        weight: 1,
+        lastConfirmedIdentity: 'pool3@example.com',
+        linkedLogin: { directory: linkedDir, identity: 'pool3@example.com', accountKey: 'a'.repeat(64) },
+      },
+    ],
+  }));
+  const createdId = await createSubscriptionProvider('openai', pooledId, 'Isolated Pool', () => 'cafebabe');
+  await writeAccountBindings(['task:sess-isolated'], 'openai', pooledId, createdId);
+  await writeStoredAccountUsage('openai', pooledId, {
+    appServerBuckets: {
+      codex: {
+        limitId: 'codex',
+        limitName: 'Codex',
+        updatedAt: Date.now(),
+        primary: { usedPercent: 19, windowMinutes: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 },
+        secondary: null,
+        planType: 'pro',
+      },
+    },
+    updatedAt: Date.now(),
+  });
+
+  // 1. P2: openai-account:<id> auth state & env both resolve the same pool member directory.
+  const pooledState = await resolveHostPooledCodexAuthState(`openai-account:${pooledId}`);
+  assert.equal(pooledState.authenticated, true, JSON.stringify(pooledState));
+  assert.equal(pooledState.authSource, 'oauth');
+  assert.deepEqual(resolveHostPooledCodexAuthEnv(`openai-account:${pooledId}`), { CODEX_HOME: linkedDir });
+  const missingState = await resolveHostPooledCodexAuthState(`openai-account:cindy-${accountOwnerPrefix()}-00000000-0000-4000-8000-000000000098`);
+  assert.equal(missingState.authenticated, false);
+  assert.equal(missingState.errorReason, 'not_connected');
+
+  // 2. P2: pool.disconnected on built-in 'openai' must NOT hide independent created provider members.
+  const createdRead = await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{ action: 'read', providerId: createdId }],
+  });
+  assert.equal(createdRead.ok, true, JSON.stringify(createdRead));
+  assert.equal(createdRead.result.configured, true);
+  assert.equal(createdRead.result.accounts.length, 1);
+  assert.equal(createdRead.result.accounts[0].id, pooledId);
+
+  const createdUsage = await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{ action: 'usage', providerId: createdId }],
+  });
+  assert.equal(createdUsage.ok, true, JSON.stringify(createdUsage));
+  assert.equal(createdUsage.result.accounts.length, 1);
+  assert.equal(createdUsage.result.accounts[0].providerId, createdId);
+
+  const createdSession = await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{ action: 'session', providerId: 'openai', routeProviderId: createdId, sessionId: 'sess-isolated' }],
+  });
+  assert.equal(createdSession.ok, true, JSON.stringify(createdSession));
+  assert.equal(createdSession.result.state, 'bound');
+
+  const createdQuota = await controller.invoke('host', {
+    channel: 'maker:subscription-pool:quota',
+    args: [createdId],
+  });
+  assert.equal(createdQuota.ok, true, JSON.stringify(createdQuota));
+  assert.equal(createdQuota.result.pooled, true);
+  assert.equal(createdQuota.result.usage?.codexUsage?.appServerBuckets?.codex?.primary?.usedPercent, 19);
+
+  // 3. P2: stale cross-provider configure and place must be rejected without mutating the account.
+  const staleConfigure = await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{ action: 'configure', providerId: 'openai', accountId: pooledId, paused: true }],
+  });
+  assert.equal(staleConfigure.ok, false);
+  assert.match(staleConfigure.error.message, /\[NOT_FOUND\]/);
+  assert.equal(readPool('openai')?.accounts.find(a => a.id === pooledId)?.paused, false);
+
+  const stalePlace = await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{ action: 'place', providerId: 'openai', accountId: pooledId, target: createdId }],
+  });
+  assert.equal(stalePlace.ok, false);
+  assert.match(stalePlace.error.message, /\[NOT_FOUND\]/);
+
+  const wrongKindPlace = await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{ action: 'place', providerId: createdId, accountId: pooledId, target: 'anthropic' }],
+  });
+  assert.equal(wrongKindPlace.ok, false);
+  assert.match(wrongKindPlace.error.message, /\[NOT_FOUND\]/);
+
+  // Built-in 'openai' is disconnected, so placing into 'openai' must be rejected.
+  const disconnectedTargetPlace = await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{ action: 'place', providerId: createdId, accountId: pooledId, target: 'openai' }],
+  });
+  assert.equal(disconnectedTargetPlace.ok, false);
+  assert.match(disconnectedTargetPlace.error.message, /\[NOT_FOUND\]/);
+
+  // 4. P1: deleting a created provider removes its members from the schedulable pool (never silently
+  //    adopted into built-in 'openai') while keeping the native login directory intact on disk.
+  const deleted = await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{ action: 'remove-provider', providerId: createdId }],
+  });
+  assert.equal(deleted.ok, true, JSON.stringify(deleted));
+  assert.equal(readPool('openai')?.accounts.some(a => a.id === pooledId), false, 'deleted created provider member must leave schedulable pool');
+  assert.equal(deleted.result.accounts.some(a => a.id === pooledId), false, 'built-in openai must not silently adopt deleted provider member');
+  assert.equal(fs.existsSync(path.join(linkedDir, 'auth.json')), true, 'native login directory must be preserved');
+
+  // 5. P2: enterprise quota throttles repeated refreshes for 10s even after a failed initial fetch.
+  let clock = 1_000_000;
+  let failingAttempts = 0;
+  const failingQuota = createHostEnterpriseQuotaReader({
+    isOrgAccount: () => true,
+    modelAccessApiBaseUrl: () => 'https://model-access.fail.test',
+    isProfileHeld: () => false,
+    fetchQuota: async () => {
+      failingAttempts += 1;
+      throw new Error('HTTP 503');
+    },
+    now: () => clock,
+  });
+  await failingQuota.triggerRefresh(true);
+  await failingQuota.triggerRefresh(true);
+  assert.equal(failingAttempts, 1, 'failed initial fetch must honor 10s cooldown even with force=true');
+  clock += 10_001;
+  await failingQuota.triggerRefresh(true);
+  assert.equal(failingAttempts, 2, 'retry should proceed once 10s cooldown elapses');
 });
