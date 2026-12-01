@@ -286,6 +286,8 @@ import { tx as runWorkerTx } from '../../worker/opHandlers/tx.js';
 import * as modelSettings from '../../../maker-host/bot-model-chain-settings-store.js';
 import * as teammateProjects from '../../../scheduler-host/ownTeammateProject.js';
 import * as appSessionState from '../../../appSessionState.js';
+import * as currentDb from '../../client/current.js';
+import { prepareBotWorkspaceRuntime } from '../../../maker-ipc/botWorkspaceRuntime.js';
 import { assertTrustedAppRendererEvent } from '../../../security/trustedAppRenderer.js';
 import { runDeviceLinkInvokeContext } from '../../../device-link/invoke-context.js';
 import {
@@ -884,6 +886,38 @@ describe('Bot canonical Session lifecycle', () => {
     expect(h.sqlite!.prepare('SELECT agent_device_id, model, provider_id, effort FROM sessions WHERE id = ?')
       .get(canonical.session.id)).toEqual({ agent_device_id: route.agentDeviceId,
         model: route.model, provider_id: route.providerId, effort });
+  });
+
+  // #14478: sidebar membership and the native project-rule directory are independent.
+  it('opens and resumes an unregistered V2 main chat in the workspace containing its rules', async () => {
+    const botId = 'bot-1';
+    h.ownerScopeKey = 'v2-main-chat-workspace:1';
+    const workspace = appSessionState.ownerScopedUserDataPath('bots', botId, 'workspace');
+    await fsPromises.mkdir(workspace, { recursive: true });
+    await fsPromises.writeFile(join(workspace, 'AGENTS.md'), 'hand-off rule marker');
+    h.sqlite!.exec('CREATE TABLE recent_workdirs (path TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL)');
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = json_set(capabilities_json, '$.projectMode', json('true')) WHERE bot_id = ?")
+      .run(botId);
+    const client = vi.spyOn(currentDb, 'tryGetDbClient').mockReturnValue(currentDb.getDbClient());
+    try {
+      const { session } = await invoke('local-db:bots:create-canonical-session', {
+        botId, expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+      });
+      expect(session).toMatchObject({ workingDir: workspace, workspaceKind: 'dialogue', projectDir: null });
+      expect(readFileSync(join(session.workingDir, 'AGENTS.md'), 'utf8')).toBe('hand-off rule marker');
+
+      const oldDir = join(h.userDataDir, 'dialogues', session.id);
+      h.sqlite!.prepare('UPDATE sessions SET working_dir = ? WHERE id = ?').run(oldDir, session.id);
+      const resumed = { ...session, workingDir: oldDir };
+      await prepareBotWorkspaceRuntime(resumed);
+      expect(resumed).toMatchObject({ workingDir: workspace, workspaceKind: 'dialogue', projectDir: undefined });
+      expect(readFileSync(join(resumed.workingDir, 'AGENTS.md'), 'utf8')).toBe('hand-off rule marker');
+      expect(h.sqlite!.prepare('SELECT working_dir, workspace_kind, project_dir FROM sessions WHERE id = ?').get(session.id))
+        .toEqual({ working_dir: workspace, workspace_kind: 'dialogue', project_dir: null });
+      expect(h.sqlite!.prepare('SELECT path FROM recent_workdirs').all()).toEqual([]);
+    } finally {
+      client.mockRestore();
+    }
   });
 
   it('creates the first canonical task on Codex when only its subscription is connected', async () => {
