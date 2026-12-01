@@ -384,7 +384,7 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/input/set-hold') {
         return { status: 200, body: await deps.input.setHold(String(body.sessionId ?? ''),
-          body.clientId === null || body.clientId === undefined ? null : String(body.clientId)) };
+          body.clientId === null || body.clientId === undefined ? null : String(body.clientId), body.options) };
     }
     if (url.pathname === '/api/input/set-expanded') {
         return { status: 200, body: await deps.input.setExpanded(String(body.sessionId ?? ''), Boolean(body.expanded)) };

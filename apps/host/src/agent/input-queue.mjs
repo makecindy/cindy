@@ -1225,10 +1225,15 @@ export function createInputQueue(deps) {
       },
       move: (id, clientId, index) => mutate(id, () => coordinator.move(id, clientId, index)),
       // 停点: clientId 有值 = 从该条开始暂停, null = 继续。与 desktop 的
-      // sessionControlService 走同一个 coordinator 实现。
-      setHold: (id, clientId) => mutate(id, () => (clientId === null
-        ? coordinator.releaseHold(id)
-        : coordinator.hold(id, clientId))),
+      // sessionControlService 走同一个 coordinator 实现。options 里的清空边界
+      // 必须在改队列前核对,否则 /clear 之前发出的旧请求会作用到新队列上。
+      setHold(id, clientId, options) {
+        const expected = readExpectedClearBoundary(options);
+        return mutate(id, () => {
+          assertExpectedClearBoundary(id, expected);
+          return clientId === null ? coordinator.releaseHold(id) : coordinator.hold(id, clientId);
+        });
+      },
       setExpanded: (id, expanded) => command(id, () => coordinator.setExpanded(id, expanded)),
       setInteractionLock: (id, lock, locked) => command(id, () => {
         if (lock === WORKTREE_PROVISIONING_LOCK_ID) {
