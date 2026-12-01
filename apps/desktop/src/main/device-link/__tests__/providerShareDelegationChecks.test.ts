@@ -15,10 +15,12 @@ const api = vi.hoisted(() => ({
   selection: 'relay-a',
   fetch: vi.fn(),
   linkedGrant: vi.fn(),
+  warn: vi.fn(),
   executorProof: vi.fn<() => unknown>(() => null),
   waitExecutorProof: vi.fn<() => unknown>(() => null),
   checkAgentNet: vi.fn<() => Promise<unknown>>(async () => null),
 }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ info() {}, warn: api.warn, debug() {}, error() {} }) }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => api.scope,
   isAppSessionBoundaryPending: () => false, getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: api.scope }) }));
 vi.mock('../../authManager.js', () => ({ getAuthState: () => ({ isAuthenticated: true }) }));
@@ -360,15 +362,24 @@ describe('authenticated delegation API', () => {
 
   // Unit / real grantProviderShareDelegation entry, synthetic Agent-Net & V1 HTTP.
   // Basis: docs/dev-rules/protocol-compatibility/agent-net-linked-provider-shares.md (mixed-mode fallback).
-  // Gap: transient /grants failure previously aborted allocation/renewal instead of falling back to V1.
-  it('falls back to V1 delegation on transient linked executor failure', async () => {
+  // Gap: transient /grants failure previously aborted allocation/renewal or swallowed failures silently without reason classification.
+  it.each([
+    { label: 'timeout', error: new Error('AGENT_NET_GRANTS_TIMEOUT'), expectedReason: 'reason=timeout' },
+    { label: 'exhausted CAS', error: Object.assign(new Error('changed'), { code: 'GRANT_CHANGED', status: 409 }), expectedReason: 'reason=grant_changed_exhausted' },
+    { label: 'relay 503', error: Object.assign(new Error('secret-token-xyz'), { code: 'RELAY_BUSY', status: 503 }), expectedReason: 'reason=relay_error' },
+  ])('falls back to V1 delegation on transient linked executor failure ($label) with a redacted warning', async ({ error, expectedReason }) => {
+    api.warn.mockClear();
     const generation = '11111111-1111-4111-8111-111111111111';
-    api.linkedGrant.mockRejectedValueOnce(new Error('AGENT_NET_GRANTS_TIMEOUT'));
+    api.linkedGrant.mockRejectedValueOnce(error);
     api.fetch.mockResolvedValueOnce({ expiresAt: 1_800_000, generation });
     const fallback = grantProviderShareDelegation(input, { linkedShareExecutor: true });
     await vi.advanceTimersByTimeAsync(0);
     await expect(fallback).resolves.toEqual({ expiresAt: 1_800_000, generation });
     expect(api.fetch).toHaveBeenCalledTimes(1);
+    expect(api.warn).toHaveBeenCalledTimes(1);
+    const logged = String(api.warn.mock.calls[0][0]);
+    expect(logged).toContain(expectedReason);
+    expect(logged).not.toContain('secret-token-xyz');
   });
 
   it.each([
