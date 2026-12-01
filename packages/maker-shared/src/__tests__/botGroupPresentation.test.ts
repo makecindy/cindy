@@ -235,6 +235,9 @@ describe('execution failures are a projection of the current snapshot', () => {
     expect(projectBotGroupExecutionFailures([source], [])).toEqual([source]);
     expect(projectBotGroupExecutionFailures([source], [{ ...failure, epoch: 2, code: 'QUOTA_EXCEEDED' }])[1])
       .toMatchObject({ id: 'execution-failure:run:2', runtimeFailureCode: 'QUOTA_EXCEEDED' });
+    const diagnostic = { stage: 'runtime' as const, httpStatus: 400, errorCode: 'context_length_exceeded', summary: 'context too long', recordedAt: 100 };
+    expect(projectBotGroupExecutionFailures([source], [{ ...failure, localDiagnostic: diagnostic }])[1])
+      .toMatchObject({ runtimeFailureDiagnostic: diagnostic });
     expect(projectBotGroupExecutionFailures([], [failure])).toEqual([]);
   });
 });
@@ -698,11 +701,11 @@ describe('in-group thread index filtering and quiet unread projection', () => {
             taskId: 'task-1',
             deviceId: 'dev-1',
             title: 'Ship fix',
-            state: 'done',
+            state: 'idle',
             requesterName: 'Alice',
             botName: 'Cindy',
             prUrl: 'https://github.com/makecindy/cindy/pull/13097',
-          }, { task: 'Task', untitled: 'Task', states: { running: 'Running', waiting: 'Waiting', done: 'Done', failed: 'Failed', stopped: 'Stopped' } }),
+          }, { task: 'Task', untitled: 'Task', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
         ],
       },
       // Older reply: quoted link is ignored, real older PR & issue are collected.

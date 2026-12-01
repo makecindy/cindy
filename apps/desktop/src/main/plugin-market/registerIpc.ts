@@ -30,6 +30,7 @@ import { parseMarketSource } from './sources/parse.js';
 import { LocalIconRequestGate } from './localIconRequestGate.js';
 import {
   getPluginMarketService as service,
+  type PluginIdleUpgradeRuntimeConfig,
   type PluginMarketSnapshotOptions,
 } from './service.js';
 
@@ -134,6 +135,28 @@ export async function refreshForegroundMarketPlugins(): Promise<'completed' | 'f
     // A removal can succeed before a later maintenance step fails.
     signalRemovalNoticeAvailable();
   }
+}
+
+export function configurePluginIdleUpgradeGate(
+  config: PluginIdleUpgradeRuntimeConfig | null,
+): void {
+  service().configureIdleUpgradeGate(config);
+}
+
+export function notifyPluginIdleGlobalBusyActivity(): void {
+  service().notifyIdleGlobalBusyActivity();
+}
+
+export function notifyPluginIdleSystemResume(): void {
+  service().notifyIdleSystemResume();
+}
+
+export function notifyPluginIdleOwnerChanged(): void {
+  service().notifyIdleOwnerChanged();
+}
+
+export function disposePluginIdleUpgradeGate(): void {
+  service().disposeIdleUpgradeGate();
 }
 
 /**

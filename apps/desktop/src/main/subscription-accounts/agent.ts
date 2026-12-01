@@ -326,7 +326,10 @@ function wrapHandle(
               || event.type === 'tool_result' || event.type === 'tool_result_full' || event.type === 'image'
               || event.type === 'interaction_request' || event.type === 'turn_diff' || event.type === 'agent_task_update'))
               turn.delivered = true;
-            if (event.type === 'account_usage' && lease.account)
+            const isCodexUsageReceipt =
+              event.type === 'account_usage'
+              && (event.data as { type?: unknown } | undefined)?.type === 'codex/usage_receipt';
+            if (event.type === 'account_usage' && !isCodexUsageReceipt && lease.account)
               observeSubscriptionAccountUsage(lease.account, event.data);
             if (event.type === 'error' && isTerminalTurnEvent(event)) {
               lease.observeFailure(event.data, model, 'run');
@@ -369,7 +372,7 @@ function wrapHandle(
                 ...(rejected.code === 'AUTH_INVALID' ? { errorStatus: 401, sdkError: 'authentication_failed' }
                   : { errorStatus: 429, sdkError: 'billing_error' }),
               } }
-              : event.type === 'account_usage' && lease.account
+              : event.type === 'account_usage' && !isCodexUsageReceipt && lease.account
               ? {
                   ...event,
                   data: {

@@ -36,7 +36,10 @@ export async function assertModelRouteUsableWith(
   const verdict = await verdictForModelRoute(agent, model, providerId);
   if (verdict.kind === 'reject') {
     throwIpcError(
-      verdict.reason === 'payment-required' ? 'INVALID_PARAMS' : unavailableCode ?? 'INVALID_PARAMS',
+      // A locked model is not a removed one: keep the saved selection (no fallback restoration).
+      verdict.reason === 'payment-required' || verdict.reason === 'upstream-application-required'
+        ? 'INVALID_PARAMS'
+        : unavailableCode ?? 'INVALID_PARAMS',
       describeModelRouteRejection(verdict.reason, model, providerId),
     );
   }

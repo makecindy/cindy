@@ -124,6 +124,12 @@ function boundedString(value: unknown, name: string, limit: number): string {
   return text;
 }
 
+export type VoiceConversationDictationCoordinator = {
+  canSuspendForDictation(): boolean;
+  suspendForDictation(): Promise<boolean>;
+  resumeFromDictation(): Promise<void>;
+};
+
 /**
  * Local top-level renderer only; the IPC channels are deliberately absent from device-link and plugin
  * allowlists. Model catalog and per-teammate preference are also served to the teammate settings host.
@@ -135,7 +141,7 @@ export function registerVoiceConversationIpc(deps: {
   hasDictation(): boolean;
   getSettings(): VoiceInputSettings;
   updateSettings(patch: Partial<VoiceInputSettings>): VoiceInputSettings;
-}): void {
+}): VoiceConversationDictationCoordinator {
   const catalogDeps = (): SpeechCatalogDeps => {
     if (isAppSessionBoundaryPending()) throw new Error('changing_account');
     return {
@@ -508,4 +514,9 @@ export function registerVoiceConversationIpc(deps: {
       boundedString(requestId, 'requestId', 128),
     ),
   );
+  return {
+    canSuspendForDictation: () => service.canSuspendForDictation(),
+    suspendForDictation: () => service.suspendForDictation(),
+    resumeFromDictation: () => service.resumeFromDictation(),
+  };
 }

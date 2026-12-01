@@ -1,8 +1,16 @@
-import { mountPage, subscription } from '../../ui-page/harness';
+import { ctx as page, mountPage, subscription } from '../../ui-page/harness';
 import { ModelGroupsOverview } from '../../../src/renderer/components/settings/ModelGroupsOverview';
 import { ModelGroupsSection } from '../../../src/renderer/components/settings/ModelGroupsSection';
 import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
 import { ProviderOpenerContext } from '../../../src/renderer/components/settings/ProviderLink';
+import { MixedBalanceProvider } from '../../../src/renderer/components/new-chat/MixedBalance';
+import { UnifiedModelRail } from '../../../src/renderer/components/new-chat/UnifiedModelRail';
+import type { UnifiedRailItem } from '../../../src/renderer/components/new-chat/unifiedModelSelection';
+import { QuotaHoverCard } from '../../../src/renderer/components/status/QuotaHoverCard';
+import { MixedBalanceHeader, mixedBalanceSections, mixedBalanceSegments } from '../../../src/renderer/components/status/MixedBalanceCard';
+import { TaskMixedBalanceScope } from '../../../src/renderer/features/model-groups/TaskMixedBalance';
+import { withSourceRouteProviders } from '../../../src/renderer/features/model-groups/sourceRouteProviders';
+import { useTranslation } from 'react-i18next';
 import type { ProviderView } from '@cindy/model-providers';
 import type { ModelGroupDecision } from '../../../src/shared/modelGroupDecisions';
 import type { ModelGroupCandidate, ModelGroupsConfig, ModelGroupSelection } from '../../../src/shared/modelGroups';
@@ -27,6 +35,8 @@ const groups = {
   anthropic: { strategy: 'expiring', autoSwitch: true, members: [
     { key: 'local', kind: 'local', agentDeviceId: null, providerId: 'anthropic', limit: 4, weight: 1, paused: false },
     { key: 'device:mini:anthropic', kind: 'device', agentDeviceId: 'mini', providerId: 'anthropic', label: 'Mac mini', limit: 4, weight: 1, paused: false },
+    // A third computer of the user's that does not answer the account read (offline): it takes one cell with its name.
+    { key: 'device:studio:anthropic', kind: 'device', agentDeviceId: 'studio', providerId: 'anthropic', label: 'Studio', limit: 4, weight: 1, paused: false },
   ] },
 };
 const shared = () => provider('anthropic', 'Anthropic', 'claude-code', CLAUDE, { remoteInvocationEnabled: true });
@@ -76,9 +86,9 @@ const decisions: ModelGroupDecision[] = [
 // lends Claude Opus to the Anthropic one) and has two accounts of its own (drawn at the end of the by-provider part
 // with nothing on its left).
 const nowSeconds = Math.floor(Date.now() / 1000);
-const codexUsage = (fiveHour: number, weekly: number) => ({ codex: { buckets: { codex: { limitId: 'codex', limitName: null, updatedAt: Date.now(),
+const codexUsage = (fiveHour: number, weekly: number, weeklyResetIn = 3 * 86_400) => ({ codex: { buckets: { codex: { limitId: 'codex', limitName: null, updatedAt: Date.now(),
   primary: { usedPercent: fiveHour, windowMinutes: 300, resetsAt: nowSeconds + 3_600 },
-  secondary: { usedPercent: weekly, windowMinutes: 10_080, resetsAt: nowSeconds + 3 * 86_400 } } }, credits: null } });
+  secondary: { usedPercent: weekly, windowMinutes: 10_080, resetsAt: nowSeconds + weeklyResetIn } } }, credits: null } });
 const claudeUsage = (fiveHour: number, weekly: number) => ({ claude: {
   fiveHour: { utilization: fiveHour, resetsAt: nowSeconds + 3_600 }, sevenDay: { utilization: weekly, resetsAt: nowSeconds + 3 * 86_400 } } });
 // As the real engine reports it: every window belongs to a group of models, none covers all of them. An account's own
@@ -91,21 +101,42 @@ const pluginUsage = (remainingPercent: number) => ({ plugin: { updatedAt: Date.n
 const account = (id: string, identity: string, usage: unknown, extra: Record<string, unknown> = {}) => ({
   id, identity, paused: false, limit: 4, weight: 1, directory: id, status: 'ready', running: 0, usage, ...extra,
 });
+// The `mixed` case: ada's weekly quota resets in five hours with two thirds of it unused, the one thing the picker and
+// the task's usage indicator still point out once they state the mix (2026-11-30 user decision).
+const adaUsage = () => (page.data.mixed ? codexUsage(20, 35, 5 * 3_600) : codexUsage(20, 35));
 const POOLS: Record<string, unknown> = {
-  openai: { providerId: 'openai', configured: true, strategy: 'expiring', accounts: [
-    account('a', 'ada@example.com', codexUsage(20, 35)), account('b', 'lin@example.com', codexUsage(70, 92)),
-  ] },
+  openai: { providerId: 'openai', configured: true, strategy: 'expiring', get accounts() {
+    return [account('a', 'ada@example.com', adaUsage()), account('b', 'lin@example.com', codexUsage(70, 92))];
+  } },
   anthropic: { providerId: 'anthropic', configured: true, strategy: 'expiring', accounts: [
-    account('default', 'sub1@example.com', claudeUsage(5, 5)), account('third', 'sub3@example.com', claudeUsage(30, 20)),
+    account('default', 'sub1@example.com', claudeUsage(5, 5)), account('third', 'sub3@example.com', claudeUsage(30, 20), { accountKey: 'login-sub3' }),
   ] },
   [ENGINE_ID]: { providerId: ENGINE_ID, configured: true, strategy: 'expiring', accounts: [
     account('default', 'kai@example.com', pluginUsage(72)), account('second', 'mo@example.com', pluginUsage(40), { paused: true }),
   ] },
 };
+// The Mac mini in the Anthropic group is the user's own computer, so its accounts can be read over the same account
+// channel: one is the very login this computer has as sub3 (same verified fingerprint, the same quota), one exists only there.
+const REMOTE_POOLS: Record<string, unknown> = {
+  'mini\u0000anthropic': { providerId: 'anthropic', configured: true, strategy: 'expiring', accounts: [
+    account('default', 'sub3@example.com', claudeUsage(30, 20), { accountKey: 'login-sub3' }),
+    account('second', 'ops@example.com', claudeUsage(60, 45), { accountKey: 'login-ops' }),
+  ] },
+};
+// What Ada's share carries when she lets people see what is left: one entry per account of hers, without any name.
+// Lin has not opened that, so her share stays the one cell it was.
+const week = (remainingPercent: number) => ({ kind: 'week', label: null, remainingPercent, resetsAt: Date.now() + 3 * 86_400_000, windowMinutes: 10_080 });
+const SHARE_QUOTA: Record<string, unknown> = {
+  [SHARES[0]!.slice('share:'.length)]: { version: 1, capabilities: { quota: true, usage: false }, status: { quota: 'ready', usage: 'disabled' }, usage: null,
+    quota: { group: false, partial: false, accounts: [
+      { state: 'ready', updatedAt: Date.now(), windows: [week(47)], balance: null },
+      { state: 'ready', updatedAt: Date.now(), windows: [week(81)], balance: null },
+    ] } },
+};
 const engines = [{ key: 'demo-engine:agy', providerId: ENGINE_ID, ghostId: 'demo-engine', harnessId: 'agy', name: 'Antigravity',
   availability: { state: 'available' }, models: [], permissionModes: [], defaultPermissionMode: 'ask', accounts: { methods: [] } }];
 
-const calls: { resolved: string[]; opened: string[]; accountReads: string[] } = { resolved: [], opened: [], accountReads: [] };
+const calls: { resolved: string[]; opened: string[]; accountReads: string[]; remoteReads: string[]; shareReads: string[] } = { resolved: [], opened: [], accountReads: [], remoteReads: [], shareReads: [] };
 const selectable = { devices: [] };
 const shareNames: Record<string, string> = { [SHARES[0]]: 'Shared by Ada', [SHARES[1]]: 'Shared by Lin' };
 const catalog = (providers: ProviderView[]) => ({ providers, providerOrder: providers.map((item) => item.id), loading: false, error: null,
@@ -124,9 +155,78 @@ const dualRuntime = {
   models: { ...local[0]!.models, pi: local[0]!.models.codex },
 } as ProviderView;
 let saved: ModelGroupsConfig = { routes: [config.routes[0]!] };
+// The `merged-source` case (2026-12-01 user decision): a route by model can take a model of a combined provider as one
+// source. It stores a reference to the combined provider (plus one real member for versions that do not know the field),
+// not the accounts it expands into. The route starts with one such source and one plain one; the picker adds more.
+const mergedRef = (routeId: string, member: ModelGroupCandidate): ModelGroupCandidate => ({ ...member, merged: { id: routeId, model: `src:${member.model}` } });
+const expanded = config.routes.filter((item) => item.parent);
+const mergedConfig: ModelGroupsConfig = {
+  ...config,
+  routes: [
+    { id: 'mine', name: '日常主力', strategy: 'order', candidates: [mergedRef('auto:anthropic', claude(null, 'claude-opus')), gpt('byok-1', 'gpt-6-astra')] },
+    ...expanded,
+  ],
+};
+// The busy variant: three routes by model, five sources that refer to a combined provider (two of the routes share
+// one of them) next to plain ones. It is there to look at how crowded the map gets.
+const busyConfig: ModelGroupsConfig = {
+  ...config,
+  routes: [
+    { id: 'mine', name: '日常主力', strategy: 'order', candidates: [mergedRef('auto:anthropic', claude(null, 'claude-opus')), mergedRef('auto:openai', gpt('openai', 'gpt-6-astra')), gpt('byok-1', 'gpt-6-astra')] },
+    { id: 'code', name: '写代码', strategy: 'expiring', candidates: [mergedRef('auto:openai', gpt('openai', 'gpt-6-sol')), mergedRef('auto:anthropic', claude(null, 'claude-sonnet')), claude(SHARES[0], 'claude-opus')] },
+    { id: 'cheap', name: '省钱', strategy: 'cheapest', candidates: [mergedRef('auto:openai', gpt('openai', 'gpt-6-luna')), mergedRef('auto:anthropic', claude(null, 'claude-opus')), gpt('openai', 'gpt-6-luna')] },
+    ...expanded,
+  ],
+};
+
+const RAIL: UnifiedRailItem[] = [
+  { kind: 'all' },
+  { kind: 'provider', providerId: 'sroute:auto:openai' },
+  { kind: 'provider', providerId: 'sroute:auto:anthropic' },
+  { kind: 'plugin-engine', providerId: ENGINE_ID },
+];
+/** What a task bound to this route (or using this provider) shows at its bottom right: the same pieces the real indicator uses. */
+function TaskIndicator({ routeId = null, providerId = null, caption }: { routeId?: string | null; providerId?: string | null; caption: string }) {
+  const { t } = useTranslation();
+  return (
+    <div className="flex flex-col gap-2" data-task-indicator={routeId ?? providerId ?? ''}>
+      <div className="text-12 text-[var(--text-tertiary)]">{caption}</div>
+      <TaskMixedBalanceScope source={{ config, routeId, providerId, running: false }}>{(balance) => (<>
+        <div className="inline-flex h-5 items-center gap-2 text-12 font-medium tabular-nums text-[var(--msg-tool-card-chevron)]" data-task-indicator-label>
+          {balance ? mixedBalanceSegments(balance, t).map((segment, index) => (
+            <span key={index} className="inline-flex items-center gap-2">{index > 0 && <span aria-hidden className="opacity-40">|</span>}{segment}</span>
+          )) : '…'}
+        </div>
+        {balance && <QuotaHoverCard account={{ windows: [] }} nowMs={Date.now()}
+          header={<MixedBalanceHeader balance={balance} t={t} />} sections={mixedBalanceSections(balance, t)} />}
+      </>)}</TaskMixedBalanceScope>
+    </div>
+  );
+}
+/** The same numbers outside the map: the picker's left rail and the task's usage indicator. */
+function MixedElsewhere() {
+  const providers = withSourceRouteProviders(local, config).providers;
+  const names: Record<string, string> = Object.fromEntries(providers.map((item) => [item.id, item.name]));
+  return (
+    <section className="mt-8 flex flex-wrap items-start gap-8" data-mixed-elsewhere>
+      <div className="flex flex-col gap-2">
+        <div className="text-12 text-[var(--text-tertiary)]">Model picker rail</div>
+        <div className="flex h-[220px] rounded-xl border border-[var(--model-dropdown-border)]">
+          <MixedBalanceProvider config={config} enabled>
+            <UnifiedModelRail items={RAIL} active={{ kind: 'all' }} onSelect={() => {}} providers={providers}
+              providerLabel={(id) => names[id] ?? id} providerUsage={{ deviceId: null }}
+              pluginEngineTabs={[{ providerId: ENGINE_ID, name: 'Antigravity', key: 'demo-engine:agy', reportsUsage: true } as never]} />
+          </MixedBalanceProvider>
+        </div>
+      </div>
+      <TaskIndicator routeId="src:gpt-6-astra" caption="Task on the OpenAI route" />
+      <TaskIndicator routeId="mine" caption="Task on Daily driver" />
+    </section>
+  );
+}
 
 void mountPage({
-  host: (ctx) => ({
+  host: (ctx) => (ctx.data.mergedSource ? (saved = ctx.data.busy ? busyConfig : mergedConfig) : null, {
     maker: {
       getModelContextLimit: async () => ({ limit: 400000, isCustomized: false }),
       onProvidersChanged: subscription('providersChanged'),
@@ -139,21 +239,66 @@ void mountPage({
       },
       onChanged: () => () => {},
     },
+    // Another computer of the same account answers the same read; a share would not be asked at all. Other parts of
+    // the page only subscribe to this link (status, presence, control target): they get subscriptions that never fire.
+    deviceLink: new Proxy({
+      invoke: async (deviceId: string, channel: string, args: [{ action: string; providerId: string }]) => {
+        if (channel !== 'maker:subscription-accounts' || args[0]?.action !== 'read') throw new Error(`unexpected remote call ${channel}`);
+        calls.remoteReads.push(`${deviceId}:${args[0].providerId}`);
+        return REMOTE_POOLS[`${deviceId}\u0000${args[0].providerId}`] ?? Promise.reject(new Error('no pool there'));
+      },
+    } as Record<string, unknown>, {
+      get: (target, name) => (name in target ? target[name as string]
+        : typeof name === 'string' && name.startsWith('on') ? () => () => {} : async () => undefined),
+    }),
+    // A share answers only with what its owner opened; nothing about whose accounts they are. Only the map asks; the
+    // route editor of the harness case keeps running without this API, as before.
+    ...(ctx.data.harness ? {} : { providerShare: new Proxy({
+      // The route editor's picker (merged-source case) also starts the list of received shares: it gets none.
+      ...(ctx.data.mergedSource ? { onReceivedChanged: () => () => {}, onRemoteCatalogChanged: () => () => {} } : {}),
+      command: async (command: { action: string; shareId: string; includeUsage?: boolean }) => {
+        if (ctx.data.mergedSource && command.action === 'received') return [];
+        if (command.action !== 'insights' || command.includeUsage) throw new Error(`unexpected share call ${command.action}`);
+        calls.shareReads.push(command.shareId);
+        return SHARE_QUOTA[command.shareId] ?? { version: 1, capabilities: { quota: false, usage: false }, status: { quota: 'disabled', usage: 'disabled' }, quota: null, usage: null };
+      },
+    } as Record<string, unknown>, {
+      get: (target, name) => (name in target ? target[name as string]
+        : typeof name === 'string' && name.startsWith('on') ? () => () => {} : async () => undefined),
+    }) }),
     modelGroups: {
     get: async () => saved,
-    set: async (next: ModelGroupsConfig) => { saved = next; return next; },
+    // The main process keeps what the user arranged and expands the combined providers again on every read.
+    set: async (next: ModelGroupsConfig) => {
+      saved = ctx.data.mergedSource ? { ...next, sourceRoutes: config.sourceRoutes, routes: [...next.routes.filter((item) => !item.parent), ...expanded] } : next;
+      return saved;
+    },
     decisions: async () => (ctx.data.empty === true ? [] : decisions),
     resolve: async ({ selection, cachedQuota }: { selection: ModelGroupSelection; cachedQuota?: boolean }) => {
       // The map asks twice: readings on hand first, then the usual read. Only the first round is counted.
       if (cachedQuota) calls.resolved.push(selection.id);
-      const route = (ctx.data.harness ? saved : config).routes.find((item) => item.id === selection.id)!;
+      const route = (ctx.data.harness || ctx.data.mergedSource ? saved : config).routes.find((item) => item.id === selection.id)!;
       return { outcome: 'routed', trace: route.candidates.map((candidate) => ({ ...candidate, modelName: candidate.model, sourceName: candidate.providerId,
         state: 'standby', why: 'expiring', quota: quotaOf(candidate) })) };
     },
   } }),
   render: (ctx) => {
+    if (ctx.data.mergedSource) {
+      overviewFixture.editDevices = [{ deviceId: SHARES[0]!, name: 'Shared by Ada' }];
+      return (
+        <ConfirmDialogProvider>
+          <ProviderOpenerContext.Provider value={() => () => {}}>
+            <main className="mx-auto w-full max-w-[920px] p-6"><ModelGroupsSection /></main>
+          </ProviderOpenerContext.Provider>
+        </ConfirmDialogProvider>
+      );
+    }
     if (ctx.data.harness) {
-      overviewFixture.local = catalog([dualRuntime, local[1]!]);
+      overviewFixture.local = catalog([dualRuntime, local[1]!, local[2]!]);
+      overviewFixture.remote[SHARES[0]!] = catalog([
+        provider('anthropic', 'Anthropic', 'claude-code',
+          [['claude-opus', 'Shared Opus']], { remoteInvocationEnabled: true }),
+      ]);
       overviewFixture.editDevices = [{ deviceId: SHARES[0]!, name: 'Shared by Ada' }];
       return <ConfirmDialogProvider><main className="mx-auto w-full max-w-[920px] p-6"><ModelGroupsSection /></main></ConfirmDialogProvider>;
     }
@@ -164,6 +309,7 @@ void mountPage({
         : () => { calls.opened.push(`provider:${source.agentDeviceId ?? 'local'}:${source.providerId}`); })}>
         <ModelGroupsOverview config={config} onOpenRoute={(id) => calls.opened.push(`route:${id}`)} onOpenSourceRoute={(id) => calls.opened.push(`source:${id}`)} />
       </ProviderOpenerContext.Provider>
+      {ctx.data.mixed ? <MixedElsewhere /> : null}
     </main>
     );
   },
