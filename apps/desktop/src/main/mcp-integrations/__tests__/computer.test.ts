@@ -2868,6 +2868,8 @@ describe('computer mcp integration', () => {
     vi.useFakeTimers();
     try {
       const ewmhPayload = JSON.stringify({
+        Truncated: true,
+        TotalWindowCount: 300,
         Windows: [
           {
             WindowId: 0x01a00003,
@@ -2909,6 +2911,8 @@ describe('computer mcp integration', () => {
         source: 'xdmaker_linux_x11_ewmh_fallback',
         degraded: true,
         accessibility_unavailable: true,
+        truncated: true,
+        total_window_count: 300,
         windows: [
           {
             window_id: 0x01a00003,
@@ -2947,6 +2951,8 @@ describe('computer mcp integration', () => {
         running_apps_only: true,
         installed_app_metadata_unavailable: true,
         accessibility_unavailable: true,
+        truncated: true,
+        total_window_count: 300,
         apps: [
           {
             pid: 5150,

@@ -1,9 +1,12 @@
+import { execFileSync } from 'node:child_process';
+import { accessSync, constants } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import {
   isLinuxX11EwmhSession,
   LINUX_X11_EWMH_FALLBACK_SOURCE,
   LINUX_X11_EWMH_PYTHON_PATH,
+  LINUX_X11_EWMH_SNAPSHOT_SCRIPT,
   parseLinuxX11EwmhSnapshot,
 } from '../linuxX11Ewmh';
 
@@ -100,5 +103,67 @@ describe('Linux X11 EWMH fallback helpers', () => {
   it('rejects empty or invalid JSON payloads', () => {
     expect(() => parseLinuxX11EwmhSnapshot('')).toThrow();
     expect(() => parseLinuxX11EwmhSnapshot('{bad json')).toThrow();
+  });
+
+  // Review (#14382): _NET_CLIENT_LIST_STACKING is bottom-to-top; capping at 256
+  // must retain the topmost windows and mark truncation, and WM_NAME must decode
+  // according to actual X11 property type (UTF8_STRING / STRING Latin-1 / COMPOUND_TEXT).
+  // Minimal failing input: Truncated=true payload + 300-window stacking slice + b"Caf\xe9".
+  // Tier: unit.
+  it('propagates window truncation metadata from the EWMH snapshot payload', () => {
+    const truncated = parseLinuxX11EwmhSnapshot(
+      JSON.stringify({
+        Processes: [],
+        Windows: [],
+        Truncated: true,
+        TotalWindowCount: 300,
+      }),
+    );
+    expect(truncated.truncated).toBe(true);
+    expect(truncated.totalWindowCount).toBe(300);
+
+    const complete = parseLinuxX11EwmhSnapshot(
+      JSON.stringify({
+        Processes: [],
+        Windows: [],
+        Truncated: false,
+        TotalWindowCount: 2,
+      }),
+    );
+    expect(complete.truncated).toBe(false);
+    expect(complete.totalWindowCount).toBe(2);
+  });
+
+  it('keeps topmost stacking windows when capped and decodes WM_NAME by property type (including Latin-1 Café)', () => {
+    let hasPython = false;
+    try {
+      accessSync(LINUX_X11_EWMH_PYTHON_PATH, constants.X_OK);
+      hasPython = true;
+    } catch {
+      hasPython = false;
+    }
+    if (!hasPython) return;
+
+    const probe = [
+      LINUX_X11_EWMH_SNAPSHOT_SCRIPT,
+      `
+selected, start_idx, truncated, total = select_client_window_ids(list(range(1, 301)), True, 256)
+assert len(selected) == 256
+assert selected[0] == 45 and selected[-1] == 300
+assert start_idx == 44 and truncated is True and total == 300
+
+assert decode_x11_text_property(b"Caf\\xe9", 31, utf8_atom=100, string_atom=31, compound_text_atom=200) == "Caf\\u00e9"
+assert decode_x11_text_property("Caf\\u00e9 \\u4e2d\\u6587".encode("utf-8"), 100, utf8_atom=100, string_atom=31, compound_text_atom=200) == "Caf\\u00e9 \\u4e2d\\u6587"
+assert decode_x11_text_property(b"raw-ct", 200, utf8_atom=100, string_atom=31, compound_text_atom=200, converter=lambda _b: "Converted \\u6d4b\\u8bd5") == "Converted \\u6d4b\\u8bd5"
+assert decode_x11_text_property(b"Caf\\xe9", 200, utf8_atom=100, string_atom=31, compound_text_atom=200, converter=lambda _b: None) == "Caf\\u00e9"
+print("py-ewmh-checks: ok")
+`,
+    ].join('\n');
+    const out = execFileSync(LINUX_X11_EWMH_PYTHON_PATH, ['-I', '-B', '-c', probe, '--self-test'], {
+      encoding: 'utf8',
+      timeout: 5_000,
+    });
+    expect(out).toContain('self-test ok');
+    expect(out).toContain('py-ewmh-checks: ok');
   });
 });

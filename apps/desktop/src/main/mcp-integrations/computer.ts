@@ -2050,6 +2050,10 @@ async function buildLinuxX11EwmhListWindowsFallback(args: Record<string, unknown
       source: LINUX_X11_EWMH_FALLBACK_SOURCE,
       degraded: true,
       accessibility_unavailable: true,
+      ...(fallbackSnapshot.truncated ? { truncated: true } : {}),
+      ...(fallbackSnapshot.truncated && fallbackSnapshot.totalWindowCount !== undefined
+        ? { total_window_count: fallbackSnapshot.totalWindowCount }
+        : {}),
       windows: fallbackSnapshot.windows,
     },
     args,
@@ -2097,6 +2101,10 @@ async function buildLinuxX11EwmhListAppsFallback(): Promise<unknown> {
     running_apps_only: true,
     installed_app_metadata_unavailable: true,
     accessibility_unavailable: true,
+    ...(fallbackSnapshot.truncated ? { truncated: true } : {}),
+    ...(fallbackSnapshot.truncated && fallbackSnapshot.totalWindowCount !== undefined
+      ? { total_window_count: fallbackSnapshot.totalWindowCount }
+      : {}),
     apps,
   };
 }

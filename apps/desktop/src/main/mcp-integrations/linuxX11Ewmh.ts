@@ -19,6 +19,8 @@ export const LINUX_X11_EWMH_TIMEOUT_MS = 4_000;
 export interface LinuxX11EwmhFallbackSnapshot {
   windows: Record<string, unknown>[];
   processSnapshot: LinuxEwmhProcessSnapshotResult;
+  truncated: boolean;
+  totalWindowCount?: number;
 }
 
 const LOCAL_X11_DISPLAY_RE = /^:([0-9]{1,5})(?:\.[0-9]{1,2})?$/;
@@ -44,15 +46,60 @@ export function isLinuxX11EwmhSession(
 export const LINUX_X11_EWMH_SNAPSHOT_SCRIPT = String.raw`
 import ctypes
 import json
+import locale
 import os
 import re
 import stat
 import sys
 
 MAX_WINDOWS = 256
+MAX_CLIENT_LIST_READ = 4096
 MAX_TITLE_CHARS = 512
 MAX_CMDLINE_CHARS = 2048
+XA_STRING = 31
 LOCAL_DISPLAY_RE = re.compile(r"^:([0-9]{1,5})(?:\.[0-9]{1,2})?$")
+
+
+def select_client_window_ids(client_ids, has_stacking, max_windows=MAX_WINDOWS):
+    total = len(client_ids)
+    if total <= max_windows:
+        return list(client_ids), 0, False, total
+    # _NET_CLIENT_LIST_STACKING is ordered bottom-to-top, so keep the tail
+    # (the topmost windows) when capping instead of dropping frontmost windows.
+    start_idx = total - max_windows
+    return list(client_ids[start_idx:]), start_idx, True, total
+
+
+def decode_x11_text_property(
+    raw_bytes,
+    actual_type,
+    utf8_atom,
+    string_atom=XA_STRING,
+    compound_text_atom=0,
+    converter=None,
+):
+    if not isinstance(raw_bytes, (bytes, bytearray)) or not raw_bytes:
+        return ""
+    data = bytes(raw_bytes).rstrip(b"\x00")
+    if not data:
+        return ""
+    if utf8_atom and actual_type == utf8_atom:
+        return data.decode("utf-8", "replace")
+    if string_atom and actual_type == string_atom:
+        return data.decode("latin-1")
+    if compound_text_atom and actual_type == compound_text_atom:
+        if converter is not None:
+            try:
+                converted = converter(data)
+                if isinstance(converted, str) and converted:
+                    return converted
+            except Exception:
+                pass
+        return data.decode("latin-1")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("latin-1")
 
 
 def parse_proc_stat_ppid(stat_text):
@@ -147,6 +194,15 @@ class XWindowAttributes(ctypes.Structure):
     ]
 
 
+class XTextProperty(ctypes.Structure):
+    _fields_ = [
+        ("value", ctypes.c_void_p),
+        ("encoding", ctypes.c_ulong),
+        ("format", ctypes.c_int),
+        ("nitems", ctypes.c_ulong),
+    ]
+
+
 def collect_snapshot():
     if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE") == "wayland":
         raise RuntimeError("Wayland session rejected for X11 EWMH fallback")
@@ -158,6 +214,11 @@ def collect_snapshot():
     st = os.stat(socket_path)
     if not stat.S_ISSOCK(st.st_mode):
         raise RuntimeError("X11 socket missing")
+
+    try:
+        locale.setlocale(locale.LC_CTYPE, "")
+    except locale.Error:
+        pass
 
     x11 = ctypes.CDLL("libX11.so.6")
     XErrorHandler = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
@@ -205,6 +266,17 @@ def collect_snapshot():
     ]
     x11.XTranslateCoordinates.restype = ctypes.c_int
 
+    has_ct_converter = hasattr(x11, "Xutf8TextPropertyToTextList") and hasattr(x11, "XFreeStringList")
+    if has_ct_converter:
+        x11.Xutf8TextPropertyToTextList.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(XTextProperty),
+            ctypes.POINTER(ctypes.POINTER(ctypes.c_char_p)),
+            ctypes.POINTER(ctypes.c_int),
+        ]
+        x11.Xutf8TextPropertyToTextList.restype = ctypes.c_int
+        x11.XFreeStringList.argtypes = [ctypes.POINTER(ctypes.c_char_p)]
+
     x11.XSetErrorHandler(_handler)
     display = x11.XOpenDisplay(None)
     if not display:
@@ -222,8 +294,39 @@ def collect_snapshot():
         a_wm_state = atom("_NET_WM_STATE")
         a_state_hidden = atom("_NET_WM_STATE_HIDDEN")
         a_utf8 = atom("UTF8_STRING")
+        a_compound_text = atom("COMPOUND_TEXT")
 
-        def get_prop_raw(win, prop_atom, max_longs=4096):
+        def convert_compound_text(data):
+            if not has_ct_converter:
+                return None
+            buf = ctypes.create_string_buffer(data, len(data))
+            tp = XTextProperty(
+                ctypes.cast(buf, ctypes.c_void_p),
+                a_compound_text,
+                8,
+                len(data),
+            )
+            list_ptr = ctypes.POINTER(ctypes.c_char_p)()
+            count = ctypes.c_int(0)
+            rc = x11.Xutf8TextPropertyToTextList(
+                display,
+                ctypes.byref(tp),
+                ctypes.byref(list_ptr),
+                ctypes.byref(count),
+            )
+            if rc < 0 or not bool(list_ptr):
+                return None
+            try:
+                parts = []
+                for i in range(max(0, count.value)):
+                    item = list_ptr[i]
+                    if item:
+                        parts.append(item.decode("utf-8", "replace"))
+                return "".join(parts) if parts else None
+            finally:
+                x11.XFreeStringList(list_ptr)
+
+        def get_prop_raw(win, prop_atom, max_longs=4096, long_offset=0):
             actual_type = ctypes.c_ulong(0)
             actual_format = ctypes.c_int(0)
             nitems = ctypes.c_ulong(0)
@@ -233,7 +336,7 @@ def collect_snapshot():
                 display,
                 win,
                 prop_atom,
-                0,
+                long_offset,
                 max_longs,
                 0,
                 0,  # AnyPropertyType
@@ -246,30 +349,47 @@ def collect_snapshot():
             if status != 0 or not prop_ptr.value:
                 if prop_ptr.value:
                     x11.XFree(prop_ptr)
-                return None, 0
+                return None, 0, 0, 0
             try:
                 fmt = actual_format.value
                 count = nitems.value
+                atype = int(actual_type.value)
+                rem = int(bytes_after.value)
                 if fmt == 32:
                     arr = (ctypes.c_ulong * count).from_address(prop_ptr.value)
-                    return [int(arr[i]) for i in range(count)], 32
+                    return [int(arr[i]) for i in range(count)], 32, atype, rem
                 if fmt == 8:
-                    return ctypes.string_at(prop_ptr.value, count), 8
-                return None, fmt
+                    return ctypes.string_at(prop_ptr.value, count), 8, atype, rem
+                return None, fmt, atype, rem
             finally:
                 x11.XFree(prop_ptr)
 
-        client_ids, _ = get_prop_raw(root, a_stacking, MAX_WINDOWS)
+        def read_client_window_ids(prop_atom, stacking):
+            ids, fmt, _, rem = get_prop_raw(root, prop_atom, MAX_CLIENT_LIST_READ, 0)
+            if fmt != 32 or not ids:
+                return [], 0, False, 0
+            if rem > 0:
+                total = len(ids) + (rem // 4)
+                tail_offset = max(0, total - MAX_WINDOWS)
+                tail_ids, tail_fmt, _, _ = get_prop_raw(root, prop_atom, MAX_WINDOWS, tail_offset)
+                if tail_fmt == 32 and tail_ids:
+                    selected = tail_ids[-MAX_WINDOWS:]
+                    return selected, max(0, total - len(selected)), True, total
+                selected = ids[-MAX_WINDOWS:]
+                return selected, max(0, len(ids) - len(selected)), True, total
+            return select_client_window_ids(ids, stacking, MAX_WINDOWS)
+
+        client_ids, start_idx, truncated, total_windows = read_client_window_ids(a_stacking, True)
         has_stacking = bool(client_ids)
         if not client_ids:
-            client_ids, _ = get_prop_raw(root, a_clients, MAX_WINDOWS)
+            client_ids, start_idx, truncated, total_windows = read_client_window_ids(a_clients, False)
         if not client_ids:
-            return {"Processes": [], "Windows": []}
+            return {"Processes": [], "Windows": [], "Truncated": False, "TotalWindowCount": 0}
 
         windows = []
         processes = {}
-        for idx, wid in enumerate(client_ids[:MAX_WINDOWS]):
-            pid_vals, _ = get_prop_raw(wid, a_pid, 4)
+        for offset, wid in enumerate(client_ids):
+            pid_vals, _, _, _ = get_prop_raw(wid, a_pid, 4)
             if not pid_vals or pid_vals[0] <= 0:
                 continue
             pid = int(pid_vals[0])
@@ -284,19 +404,22 @@ def collect_snapshot():
             ):
                 continue
 
-            title_bytes, _ = get_prop_raw(wid, a_net_name, 1024)
+            title_bytes, _, title_type, _ = get_prop_raw(wid, a_net_name, 1024)
             if not isinstance(title_bytes, (bytes, bytearray)) or not title_bytes:
-                title_bytes, _ = get_prop_raw(wid, a_wm_name, 1024)
-            title = (
-                title_bytes.decode("utf-8", "replace")[:MAX_TITLE_CHARS]
-                if isinstance(title_bytes, (bytes, bytearray))
-                else ""
-            )
+                title_bytes, _, title_type, _ = get_prop_raw(wid, a_wm_name, 1024)
+            title = decode_x11_text_property(
+                title_bytes,
+                title_type,
+                utf8_atom=a_utf8,
+                string_atom=XA_STRING,
+                compound_text_atom=a_compound_text,
+                converter=convert_compound_text,
+            )[:MAX_TITLE_CHARS]
 
-            cls_bytes, _ = get_prop_raw(wid, a_wm_class, 256)
+            cls_bytes, _, _, _ = get_prop_raw(wid, a_wm_class, 256)
             wm_class = parse_wm_class(cls_bytes) if isinstance(cls_bytes, (bytes, bytearray)) else None
 
-            states, _ = get_prop_raw(wid, a_wm_state, 64)
+            states, _, _, _ = get_prop_raw(wid, a_wm_state, 64)
             is_iconic = bool(states and a_state_hidden in states)
             is_visible = attrs.map_state == 2
             is_on_screen = bool(is_visible and not is_iconic and attrs.width > 0 and attrs.height > 0)
@@ -314,14 +437,19 @@ def collect_snapshot():
                     "Top": int(ry.value),
                     "Width": int(attrs.width),
                     "Height": int(attrs.height),
-                    "ZIndex": idx if has_stacking else None,
+                    "ZIndex": (start_idx + offset) if has_stacking else None,
                     "IsVisible": is_visible,
                     "IsIconic": is_iconic,
                     "IsOnScreen": is_on_screen,
                 }
             )
 
-        return {"Processes": list(processes.values()), "Windows": windows}
+        return {
+            "Processes": list(processes.values()),
+            "Windows": windows,
+            "Truncated": truncated,
+            "TotalWindowCount": total_windows,
+        }
     finally:
         x11.XCloseDisplay(display)
 
@@ -331,6 +459,13 @@ def self_test():
     assert parse_proc_stat_ppid("bad") is None
     assert parse_wm_class(b"Navigator\x00firefox\x00") == "Navigator.firefox"
     assert parse_wm_class(b"") is None
+    selected, start_idx, truncated, total = select_client_window_ids(list(range(1, 301)), True, 256)
+    assert len(selected) == 256 and selected[0] == 45 and selected[-1] == 300
+    assert start_idx == 44 and truncated is True and total == 300
+    assert decode_x11_text_property(b"Caf\xe9", XA_STRING, utf8_atom=100, string_atom=XA_STRING, compound_text_atom=200) == "Caf\u00e9"
+    assert decode_x11_text_property("Caf\u00e9".encode("utf-8"), 100, utf8_atom=100, string_atom=XA_STRING, compound_text_atom=200) == "Caf\u00e9"
+    assert decode_x11_text_property(b"ct", 200, utf8_atom=100, string_atom=XA_STRING, compound_text_atom=200, converter=lambda _b: "OK") == "OK"
+    assert decode_x11_text_property(b"Caf\xe9", 200, utf8_atom=100, string_atom=XA_STRING, compound_text_atom=200, converter=lambda _b: None) == "Caf\u00e9"
     assert LOCAL_DISPLAY_RE.match(":0") is not None
     assert LOCAL_DISPLAY_RE.match(":12.0") is not None
     assert LOCAL_DISPLAY_RE.match("192.168.1.1:0") is None
@@ -447,11 +582,20 @@ export function parseLinuxX11EwmhSnapshot(stdout: string): LinuxX11EwmhFallbackS
     });
   }
 
+  const totalWindowCount =
+    typeof root.TotalWindowCount === 'number' &&
+    Number.isInteger(root.TotalWindowCount) &&
+    root.TotalWindowCount >= 0
+      ? root.TotalWindowCount
+      : undefined;
+
   return {
     windows,
     processSnapshot: {
       available: true,
       processes,
     },
+    truncated: root.Truncated === true,
+    ...(totalWindowCount !== undefined ? { totalWindowCount } : {}),
   };
 }
