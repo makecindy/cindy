@@ -16,6 +16,7 @@ import { MainWindowActionButton, MainWindowEmptyState } from '@/components/Mobil
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { getRemoteResource, invokeRemoteResourceAction, isMobileRemoteCollectionSupported, type RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { createRemoteReadRecovery } from '@/device-link/remoteReadRecovery';
+import { useTaskListBack } from '@/utils/useTaskListBack';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
 import { SimpleStackHeader, simpleScreenSafeAreaEdges } from '@/platform/chrome';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -40,6 +41,7 @@ function RemoteResourceResolverScreenContent() {
   const { colors } = useTheme();
   const { t, i18n } = useTranslation();
   const router = useRouter();
+  const returnToList = useTaskListBack();
   const { invoke, openLink, connectionEpoch, status, onRemoteResourceChanged, subscribe, unsubscribe } = useDeviceLink();
   const { accountGeneration } = useAuth();
   const binding = `${accountGeneration}:${connectionEpoch}`;
@@ -252,7 +254,7 @@ function RemoteResourceResolverScreenContent() {
         onOpenSearch={historySessionId ? () => { pendingHistory.current = historySessionId; setProfileOpen(false); } : undefined}
         resource={visiblePreparation.resource}
         collectionId={collectionId} deviceId={deviceId} deviceName={deviceName} online={status === 'online'}
-        onDeleted={() => goBackGuarded(router)}
+        onDeleted={returnToList}
       /> : null}
     </SafeAreaView>
   );

@@ -62,6 +62,7 @@ import type {
 } from '../wire';
 import { encodeStartOptions, MAX_ANCESTOR_LEVELS } from '../wire';
 import { isRemoteRunLimitError, type PooledRemoteConnection, type RemoteConnectionPool } from './connectionPool';
+import { RemoteExecBackgroundNotifier, type RemoteExecBackgroundContinuation } from './backgroundJobWakeup';
 import {
   createRemoteAgentHandle,
   localizeRemoteError,
@@ -189,6 +190,8 @@ export interface StartRemoteAgentDeps {
   extractPdfText?: PdfTextExtractor;
   /** 远程执行器访问本机工作树（文件/命令工具）前等待后台 worktree 完整检出就绪。 */
   ensureWorktreeReady?(sessionId: string, signal?: AbortSignal): Promise<void>;
+  /** 远程执行器（cindy_exec）工作类后台命令自然退出时自动唤醒当前会话。 */
+  backgroundContinuation?: RemoteExecBackgroundContinuation;
   /**
    * 在本机抓取网页的出站通道：给 Claude Code 提供 WebFetch(供应商分享的受邀者任务，自带的
    * WebFetch 在对方电脑上已关闭)。缺省时不提供。
@@ -553,6 +556,14 @@ async function prepareAndStartRemoteAgentSession(
   if (grant?.restore(grantPermission())) gate.restoreCredentialsForSession();
   let controller: RemoteAgentHandleController | null = null;
   let providerId = opts.providerId;
+  const backgroundNotifier = !hostToolsOnly && opts.sessionId && deps.backgroundContinuation
+    ? new RemoteExecBackgroundNotifier({
+        sessionId: opts.sessionId,
+        continuation: deps.backgroundContinuation,
+        newId: deps.newId,
+        log: deps.log,
+      })
+    : undefined;
   const executor = new RemoteExecutor({
     // tools/list is stateless; use the task's current engine on each request.
     get compactToolCatalog() { return pluginEngine && isAntigravityProviderId(providerId); },
@@ -562,6 +573,13 @@ async function prepareAndStartRemoteAgentSession(
     capture: deps.capture?.({ kind, opts }),
     ...(opts.sessionId && deps.ensureWorktreeReady
       ? { beforeWorktreeAccess: (execSignal) => deps.ensureWorktreeReady!(opts.sessionId!, execSignal) }
+      : {}),
+    ...(backgroundNotifier
+      ? {
+          backgroundNotificationEpoch: () => backgroundNotifier.currentEpoch(),
+          onBackgroundJobExit: (event, startedEpoch) => backgroundNotifier.onJobExited(event, startedEpoch),
+          onBackgroundJobObserved: (id) => backgroundNotifier.onJobObserved(id),
+        }
       : {}),
     ...(deps.extractPdfText ? { extractPdfText: deps.extractPdfText } : {}),
     // 只有 Claude Code 经 cindy_exec 使用这组工具。
@@ -596,6 +614,7 @@ async function prepareAndStartRemoteAgentSession(
   let preparedMcp: PreparedRemoteMcp | undefined;
   let executorDisposal: Promise<void> | undefined;
   const disposePreparation = async (): Promise<void> => {
+    backgroundNotifier?.dispose();
     const prepared = preparedMcp;
     preparedMcp = undefined;
     executorDisposal ??= Promise.resolve().then(() => executor.close());
@@ -1423,6 +1442,7 @@ async function prepareAndStartRemoteAgentSession(
         getExecutorCwd: () => executor.getCwd(),
         recordApproval: (action) => executor.recordApproval(action),
         cancelPendingConfirmations: () => executor.cancelPendingConfirmations(),
+        onAbort: () => backgroundNotifier?.onAbort(),
         onInvalidResumeSession: opts.onInvalidResumeSession,
         // 插件引擎的工具卡片标题由它自己的 Agent 给出，Cindy 不猜测改名；但引擎若省略了 MCP
         // `tool_call_update` 的输出正文，从本机 MCP 桥回填 `tool_result_full`（如 PR 卡片令牌）。

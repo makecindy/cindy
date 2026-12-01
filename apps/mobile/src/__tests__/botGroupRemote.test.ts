@@ -86,6 +86,35 @@ describe('parseBotGroupChatData', () => {
       runtimeFailureCode: code, runtimeFailureReason: reason }] }))!;
     expect(parsed.messages[0].runtimeFailureReason).toBe(expected);
   });
+
+  it('preserves bounded executor-local runtimeFailureDiagnostic on failure notices and drops malformed ones', () => {
+    const valid = parseBotGroupChatData(chatData({ messages: [{
+      id: 'failure', sequence: 1, kind: 'notice', authorKind: 'system', authorName: 'Cindy', content: '', createdAt: 1,
+      runtimeFailureCode: 'RUNTIME_ERROR',
+      runtimeFailureDiagnostic: {
+        stage: 'runtime',
+        errorCode: 'context_length_exceeded',
+        httpStatus: 400,
+        summary: 'maximum context length exceeded',
+        sessionId: 'session-1',
+        recordedAt: 123,
+      },
+    }] }))!;
+    expect(valid.messages[0].runtimeFailureDiagnostic).toEqual({
+      stage: 'runtime',
+      errorCode: 'context_length_exceeded',
+      httpStatus: 400,
+      summary: 'maximum context length exceeded',
+      sessionId: 'session-1',
+      recordedAt: 123,
+    });
+    const invalid = parseBotGroupChatData(chatData({ messages: [{
+      id: 'failure-bad', sequence: 2, kind: 'notice', authorKind: 'system', authorName: 'Cindy', content: '', createdAt: 2,
+      runtimeFailureCode: 'RUNTIME_ERROR',
+      runtimeFailureDiagnostic: { stage: 'bogus', summary: 'x', recordedAt: 1 },
+    }] }))!;
+    expect(invalid.messages[0].runtimeFailureDiagnostic).toBeUndefined();
+  });
   // Unit regression: Host's optional permission affordance was dropped by the real resource
   // parser, hiding own-companion removal. Old/malformed hosts must not authorize the entry.
   it.each([true, undefined, 'true'])('preserves own-companion removal capability only for explicit true (%s)', flag => {

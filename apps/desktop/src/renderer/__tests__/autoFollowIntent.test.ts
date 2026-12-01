@@ -23,6 +23,7 @@ import {
   shouldBumpSendFollowCancelOnScroll,
   shouldCommitFollowLatestRequest,
   tryRequestFollowLatest,
+  requestFollowLatest,
   readFollowLatestRequestKey,
   resolveNearBottomOnScroll,
   resolveRenderPinDecision,
@@ -661,6 +662,15 @@ describe('tryRequestFollowLatest', () => {
       }),
     ).toBe(false);
     expect(readFollowLatestRequestKey(sessionA)).toBe(0);
+    expect(readFollowLatestRequestKey(sessionB)).toBe(0);
+  });
+
+  it('requestFollowLatest explicitly bumps the target session regardless of prior scroll cancel generation', () => {
+    const sessionA = `follow-explicit-a-${Date.now()}`;
+    const sessionB = `follow-explicit-b-${Date.now()}`;
+    bumpSendFollowCancelGeneration(sessionA);
+    requestFollowLatest(sessionA);
+    expect(readFollowLatestRequestKey(sessionA)).toBe(1);
     expect(readFollowLatestRequestKey(sessionB)).toBe(0);
   });
 });

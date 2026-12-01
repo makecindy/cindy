@@ -124,6 +124,8 @@ vi.mock('@/hooks/useDevicesProviders', () => {
 });
 
 import { ModelSelector, ModelSelectorContent } from '../ModelSelector';
+import { MixedBalanceLookupProvider } from '../MixedBalance';
+import { PluginEnginesSection } from '../PluginEnginesSection';
 import { PermissionSelector } from '../PermissionSelector';
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
@@ -208,7 +210,7 @@ const levelOf = (row: HTMLElement) => row.querySelector('[data-plugin-engine-eff
 
 function renderDraftPicker(pluginEngines?: React.ComponentProps<typeof ModelSelectorContent>['pluginEngines']) {
   return render(
-    React.createElement(ModelSelectorContent, {
+    React.createElement(ModelSelectorContent, { purpose: 'chat',
       modelId: 'claude-opus-5',
       effort: 'high',
       onModelChange: vi.fn(),
@@ -588,7 +590,7 @@ describe('plugin engines in the new-task picker', () => {
   it('refreshes the plugin engine catalogue when opening ModelSelector, not while closed', async () => {
     const readCatalogue = vi.fn();
     render(
-      React.createElement(ModelSelector, {
+      React.createElement(ModelSelector, { purpose: 'chat',
         modelId: 'claude-opus-5',
         effort: 'high',
         onModelChange: vi.fn(),
@@ -598,7 +600,7 @@ describe('plugin engines in the new-task picker', () => {
         onUnifiedSelect: vi.fn(),
         vendorKey: 'cc',
         remoteAgent: undefined,
-        triggerVariant: 'settings',
+        triggerVariant: 'field',
         unifiedPanel: true,
         pluginEngines: { engines: [dsh], active: null, onSelect: vi.fn(), readCatalogue },
       }),
@@ -620,7 +622,7 @@ describe('plugin engines in the new-task picker', () => {
       .mockResolvedValueOnce(true);
     const remote = { ...dsh, deviceId: 'studio', deviceName: 'Studio' };
     render(
-      React.createElement(ModelSelector, {
+      React.createElement(ModelSelector, { purpose: 'chat',
         modelId: 'claude-opus-5',
         effort: 'high',
         onModelChange: vi.fn(),
@@ -630,7 +632,7 @@ describe('plugin engines in the new-task picker', () => {
         onUnifiedSelect: vi.fn(),
         vendorKey: 'cc',
         remoteAgent: undefined,
-        triggerVariant: 'settings',
+        triggerVariant: 'field',
         unifiedPanel: true,
         pluginEngines: { engines: [remote], active: null, onSelect, readCatalogue: vi.fn() },
       }),
@@ -707,7 +709,7 @@ describe('plugin engines in the new-task picker', () => {
     const onRelocate = vi.fn(async () => true);
     const remote = { ...dsh, deviceId: 'studio', deviceName: 'Studio' };
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         modelId: 'default',
         effort: 'high',
         onModelChange: vi.fn(),
@@ -966,7 +968,7 @@ describe('agent working modes of a plugin engine', () => {
 describe('a task running on a plugin engine', () => {
   const renderTaskTrigger = (view: PluginEngineView | null, onSelectModel = vi.fn(async () => true)) =>
     render(
-      React.createElement(ModelSelector, {
+      React.createElement(ModelSelector, { purpose: 'chat',
         modelId: 'oc-large',
         effort: 'high',
         onModelChange: vi.fn(),
@@ -1006,7 +1008,7 @@ describe('a task running on a plugin engine', () => {
 
   it('shows the task’s level on the trigger and applies level changes and model switches to the task', async () => {
     const onSelectModel = vi.fn(async () => true);
-    render(React.createElement(ModelSelector, {
+    render(React.createElement(ModelSelector, { purpose: 'chat',
       modelId: 'pro',
       effort: 'max',
       onModelChange: vi.fn(),
@@ -1068,7 +1070,7 @@ describe('a task running on a plugin engine', () => {
     });
     expect(pluginEngineSessionCreateFields(active).effort).toBe('low');
 
-    render(React.createElement(ModelSelector, {
+    render(React.createElement(ModelSelector, { purpose: 'chat',
       modelId: 'pro',
       effort: '',
       onModelChange: vi.fn(),
@@ -1151,6 +1153,20 @@ describe('a task running on a plugin engine', () => {
     } finally {
       window.electronAPI = prevApi;
     }
+  });
+
+  it('uses the mixed balance in a local multi-account engine header', () => {
+    const reporting = engine('quota-demo:dsh', 'Quota Demo', { reportsUsage: true });
+    render(
+      <MixedBalanceLookupProvider lookup={(id) => id === reporting.providerId
+        ? { name: 'Quota Demo', left: 65, usageCard: { title: 'Quota Demo', windows: [] }, resetSoon: [] }
+        : null}>
+        <PluginEnginesSection picker={{ engines: [reporting], active: null, onSelect: vi.fn() }} query="" onPicked={vi.fn()} />
+      </MixedBalanceLookupProvider>,
+    );
+    const group = screen.getByRole('group', { name: 'Quota Demo' });
+    expect(group.querySelector('[data-mixed-balance-summary]')?.textContent).toContain('65%');
+    expect(group.querySelector('[data-plugin-engine-quota]')).toBeNull();
   });
 
   // 生产入口与可观察结果：真实的 ModelSelectorContent (UnifiedModelRail + PluginEnginesSection) 与 PluginEngineSessionPanel；
@@ -1246,7 +1262,7 @@ describe('a task running on a plugin engine', () => {
         models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
       });
       render(
-        React.createElement(ModelSelector, {
+        React.createElement(ModelSelector, { purpose: 'chat',
           modelId: 'gemini-4-neon',
           effort: 'medium',
           onModelChange: vi.fn(),
@@ -1416,7 +1432,7 @@ describe('a task running on a plugin engine', () => {
         models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
       });
       render(
-        React.createElement(ModelSelectorContent, {
+        React.createElement(ModelSelectorContent, { purpose: 'chat',
           modelId: 'claude-opus-5',
           effort: 'high',
           onModelChange: vi.fn(),
@@ -1568,7 +1584,7 @@ describe('plugin engine favorites', () => {
 
     // Official policy hides both star buttons and favorites.
     render(
-      React.createElement(ModelSelectorContent, {
+      React.createElement(ModelSelectorContent, { purpose: 'chat',
         modelId: 'claude-opus-5',
         effort: 'high',
         onModelChange: vi.fn(),

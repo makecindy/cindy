@@ -1,3 +1,4 @@
+import type { ModelGroupBindSessionResult, ModelGroupDeferredChoice } from '../../../shared/modelGroups';
 /**
  * 模型组在界面这一侧的读写：设置页改完后，选择器不用重开就能看到；新任务发出前把选中的一项解析成具体模型，
  * 并在第一条消息下方写一行用了谁、为什么。配置的事实源在主进程(main/model-groups)。
@@ -158,12 +159,13 @@ export async function resolveModelGroup(
   context?: ModelGroupResolveRequest['context'],
   /** 显式指定位置过滤；省略则按路由自身候选(含跨位置)。 */
   location?: ModelGroupResolveRequest['location'],
-  options?: { sshHostId?: string },
+  options?: { sshHostId?: string; existingSession?: true },
 ): Promise<ModelGroupResolveResult | null> {
   try {
     return await window.electronAPI.modelGroups.resolve({
       selection,
       ...(context ? { context } : {}),
+      ...(options?.existingSession ? { existingSession: true as const } : {}),
       ...(location ? { location } : {}),
       ...(options?.sshHostId ? { sshHostId: options.sshHostId } : {}),
     });
@@ -201,9 +203,8 @@ export async function bindModelGroupSession(
 ): Promise<void> {
   const route: { agentKind: ModelGroupCandidate['agentKind']; providerId: string; model: string; agentDeviceId?: string; accountId?: string } | null =
     !result ? null : 'outcome' in result ? (result.outcome === 'routed' ? result.route : null) : result;
-  if (result && 'outcome' in result) commitModelGroupDecision(result);
   if (!route) return;
-  await window.electronAPI.modelGroups.bindSession({
+  const binding: ModelGroupBindSessionResult = await window.electronAPI.modelGroups.bindSession({
     sessionId,
     selection,
     route: {
@@ -214,6 +215,22 @@ export async function bindModelGroupSession(
     },
     ...(options.taskEffort ? { taskEffort: true as const } : {}),
   }).catch((err: unknown) => log.warn('model group session binding failed', err));
+  if (!binding?.deferred && result && 'outcome' in result) commitModelGroupDecision(result);
+}
+
+export async function stageSessionModelGroup(
+  sessionId: string,
+  selection: ModelGroupSelection,
+  deferSelection: ModelGroupDeferredChoice,
+): Promise<boolean> {
+  try {
+    const response = await window.electronAPI.modelGroups.bindSession({
+      sessionId, selection, deferSelection,
+    });
+    return response?.deferred === true;
+  } catch {
+    return false;
+  }
 }
 
 export async function unbindModelGroupSession(sessionId: string): Promise<boolean> {
