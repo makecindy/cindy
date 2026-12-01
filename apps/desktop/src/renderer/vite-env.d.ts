@@ -1803,7 +1803,11 @@ interface ElectronAPI {
     resolveForm?: (requestId: string, answer: import('../shared/ghostForm').GhostFormAnswer) => Promise<{ handled: boolean }>;
     onModelPickerRequest: (callback: (request: import('../shared/pluginModelPicker').PluginModelPickerPresentation) => void) => () => void;
     onModelPickerDismissed: (callback: (request: { requestId: string }) => void) => () => void;
-    resolveModelPicker: (requestId: string, route: import('../shared/pluginTasks').PluginTaskRoute | null) => Promise<{ handled: boolean; accepted: boolean }>;
+    resolveModelPicker: (
+      requestId: string,
+      route: import('../shared/pluginTasks').PluginTaskRoute | null,
+      options?: { cleared?: true },
+    ) => Promise<{ handled: boolean; accepted: boolean }>;
     answerRemoteModelPicker: (viewId: string, requestId: string, route: import('../shared/pluginTasks').PluginTaskRoute | null) => Promise<{ handled: boolean; accepted: boolean }>;
     /** taskView 槽:插件请求在指定任务的右侧栏打开 / 聚焦它的任务页页签(main 已资格审)。 */
     onTaskViewOpen: (
@@ -2299,6 +2303,12 @@ interface ElectronAPI {
     onTabHandoff: (
       callback: (handoff: import('../shared/rightSidebarWindow').RsbWindowTabHandoff) => void,
     ) => () => void;
+    onYieldToSecondaryWindow?: (
+      callback: (payload: import('../shared/secondaryWindow').SecondaryWindowYieldRightSidebarPayload) => void,
+    ) => () => void;
+    handoffToSecondaryWindow?: (
+      payload: import('../shared/secondaryWindow').SecondaryWindowRightSidebarHandoffPayload,
+    ) => Promise<boolean>;
     onCommand: (cb: (cmd: RsbWindowCommand) => void) => () => void;
   };
 
@@ -6226,7 +6236,7 @@ interface ElectronAPI {
     // 模型供应商目录（只读）—— 内置目录元数据 + 各供应商实时连接状态。
     setProviderPresentation: (input: {
       providerId?: string;
-      action: 'rename' | 'remove' | 'restore' | 'appearance';
+      action: 'rename' | 'resetName' | 'remove' | 'restore' | 'appearance';
       icon?: import('@cindy/model-providers/branding').ConnectionArtwork | null;
       name?: string;
       dataOwnerId: string | null;
@@ -6615,6 +6625,27 @@ interface ElectronAPI {
       sessionId: string,
       deviceId?: string | null,
     ) => Promise<boolean>;
+    notifySecondaryWindowRendererReady?: () => void;
+    notifySecondaryWindowPresentationReady?: (assignmentId: number) => void;
+    onSecondaryWindowAssign?: (
+      callback: (assignment: import('../shared/secondaryWindow').SecondaryWindowAssignment) => void,
+    ) => () => void;
+    claimSecondaryWindowRightSidebar?: (
+      sessionId: string,
+    ) => Promise<import('../shared/secondaryWindow').SecondaryWindowRightSidebarClaimResult>;
+    handoffSecondaryWindowRightSidebar?: (
+      payload: import('../shared/secondaryWindow').SecondaryWindowRightSidebarHandoffPayload,
+    ) => Promise<boolean>;
+    onSecondaryWindowYieldRightSidebar?: (
+      callback: (
+        payload: import('../shared/secondaryWindow').SecondaryWindowYieldRightSidebarPayload,
+      ) => void,
+    ) => () => void;
+    onSecondaryWindowRightSidebarHandoff?: (
+      callback: (
+        payload: import('../shared/secondaryWindow').SecondaryWindowRightSidebarHandoffPayload,
+      ) => void,
+    ) => () => void;
     beginSessionDragPreview: (
       label: string,
       sessionId: string,
