@@ -139,6 +139,41 @@ it('expands command output and reads the next page of child dialogue', async () 
   expect(host.textContent).toContain('Verified 42');
 });
 
+// UI unit: a late edit keeps the same id and terminal time. Retry must expose it
+// even when the detail read succeeded and the transcript request timed out.
+it('keeps visible Claude history on a read failure and retries the revised transcript', async () => {
+  let revision = 'before';
+  let fail = false;
+  const cursors: unknown[] = [];
+  state.invoke.mockImplementation(async (_device, channel, args) => {
+    if (channel === 'local-db:subagent-runs:detail') return { supported: true, run: {
+      ...run, provider: 'claude-code', status: 'completed', transcriptRevision: revision, children: [],
+    } };
+    cursors.push(Array.isArray(args) ? args[0]?.cursor : undefined);
+    if (fail) throw new Error('read timed out');
+    return { supported: true, tailCursor: '5', entries: [
+      { id: 'same', sequence: 5, role: 'subagent', content: revision === 'before' ? 'Initial summary' : 'Full result' },
+    ] };
+  });
+  await act(async () => root.render(<PiSubagentControlSheet target={{ ...target, provider: 'claude-code' }}
+    visible parentIsPi={false} onClose={() => {}} onClosed={() => {}} />));
+  expect(host.textContent).toContain('Initial summary');
+  await changeAppState('background');
+  revision = 'after';
+  fail = true;
+  await changeAppState('active');
+  expect(host.textContent).toContain('Initial summary');
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('message.piSubagentControl.loadFailed');
+  fail = false;
+  await act(async () => host.querySelector<HTMLButtonElement>('[role="alert"] button')!.click());
+  expect(host.textContent).toContain('Full result');
+  expect(host.textContent).not.toContain('Initial summary');
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  await changeAppState('background');
+  await changeAppState('active');
+  expect(cursors).toEqual([undefined, undefined, undefined]);
+});
+
 async function mount() {
   await act(async () => root.render(<PiSubagentControlSheet target={target} visible parentIsPi onClose={() => {}} onClosed={() => {}} />));
 }

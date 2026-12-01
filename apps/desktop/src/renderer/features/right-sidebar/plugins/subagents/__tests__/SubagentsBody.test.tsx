@@ -1500,6 +1500,40 @@ describe('SubagentsBody', () => {
     expect(await screen.findByText('rightSidebar.subagents.completedNoReply')).toBeTruthy();
   });
 
+  // Component regression: a Claude tool result can change while its rowid is unchanged.
+  it('reloads a revised Claude transcript from the first page and skips unchanged history', async () => {
+    currentDetail = {
+      ...detail('running'), provider: 'claude-code', transcriptRevision: 'before',
+      capabilities: { ...detail('running').capabilities, viewFullTranscript: true },
+    };
+    loadTranscript.mockResolvedValueOnce({
+      supported: true, entries: [entry({ id: 'e1', content: 'Old summary' })], tailCursor: '5',
+    }).mockResolvedValueOnce({
+      supported: true, entries: [entry({ id: 'e1', content: 'Completed output' })], tailCursor: '5',
+    });
+    render(<SubagentsBody state={{ selectedRunId: 'run-1', selectedProvider: 'claude-code' }}
+      ctx={{
+        tabId: 'tab-1', sessionId: 'session-1', workdir: '/workspace', remoteHostId: null,
+        deviceLinkDeviceId: null, patchState: vi.fn(), onVisibilityChange: vi.fn(),
+        setCloseInterceptor: vi.fn(() => () => undefined),
+      }} />);
+    expect(await screen.findByText('Old summary')).toBeTruthy();
+    const changed = () => act(() => onChanged({
+      sessionId: 'session-1', runId: 'run-1', created: false, firstForSession: false,
+    }, OWNER_STAMP));
+    const initialDetailReads = loadDetail.mock.calls.length;
+    changed();
+    await waitFor(() => expect(loadDetail.mock.calls.length).toBeGreaterThan(initialDetailReads));
+    expect(loadTranscript).toHaveBeenCalledTimes(1);
+    currentDetail = { ...currentDetail, transcriptRevision: 'after' };
+    changed();
+    expect(await screen.findByText('Completed output')).toBeTruthy();
+    expect(screen.queryByText('Old summary')).toBeNull();
+    expect(loadTranscript).toHaveBeenNthCalledWith(2, {
+      sessionId: 'session-1', provider: 'claude-code', runIdOrAlias: 'run-1', limit: 200,
+    });
+  });
+
   it('appends from tailCursor after a change instead of duplicating entries', async () => {
     currentDetail = {
       ...detail('running'),

@@ -140,6 +140,7 @@ function ScopedSubagentsBody({
   const [transcriptRefreshVersion, setTranscriptRefreshVersion] = useState(0);
   const transcriptTargetRef = useRef<string | null>(null);
   /** Byte offset the last read stopped at; the resume point for tail reads. */
+  const transcriptRevisionRef = useRef<string | undefined>(undefined);
   const transcriptTailRef = useRef<string | null>(null);
   /** Refresh version already consumed, so one push causes exactly one read. */
   const transcriptSyncedVersionRef = useRef<number>(-1);
@@ -404,6 +405,7 @@ function ScopedSubagentsBody({
       const targetRunId = run.id;
       const append = fromCursor !== undefined;
       transcriptTargetRef.current = targetRunId;
+      transcriptRevisionRef.current = run.transcriptRevision;
       setTranscriptLoading(true);
       transcriptReadsInFlightRef.current += 1;
       try {
@@ -415,6 +417,7 @@ function ScopedSubagentsBody({
           if (
             !isCurrentSubagentReadOwner(requestOwner)
             || transcriptTargetRef.current !== targetRunId
+            || transcriptRevisionRef.current !== run.transcriptRevision
           ) return;
           if (!response.supported) {
             if (!append) {
@@ -447,12 +450,14 @@ function ScopedSubagentsBody({
         if (
           !isCurrentSubagentReadOwner(requestOwner)
           || transcriptTargetRef.current !== targetRunId
+          || transcriptRevisionRef.current !== run.transcriptRevision
         ) return;
         // A tail read can fail on a cursor the host now rejects (the record was
         // rewritten, so the offset is past its end). Drop the cursor instead of
         // keeping it: the refresh version is already consumed, so retrying the
         // same bad cursor on every later change would silently freeze the
         // conversation. Clearing it makes the next change do a full read.
+        transcriptRevisionRef.current = undefined;
         transcriptTailRef.current = null;
         if (!append) {
           setTranscript([]);
@@ -463,6 +468,7 @@ function ScopedSubagentsBody({
         if (
           isCurrentSubagentReadOwner(requestOwner)
           && transcriptTargetRef.current === targetRunId
+          && (transcriptRevisionRef.current === run.transcriptRevision || transcriptReadsInFlightRef.current === 0)
         ) setTranscriptLoading(false);
       }
     },
@@ -487,6 +493,11 @@ function ScopedSubagentsBody({
       setTranscriptCursor(null);
       setTranscriptForRunId(detail.id);
       void loadTranscript(detail);
+      return;
+    }
+    // Claude edits existing rows. A rowid cursor only advances within one revision.
+    if (detail.transcriptRevision !== undefined) {
+      if (transcriptRevisionRef.current !== detail.transcriptRevision) void loadTranscript(detail);
       return;
     }
     if (transcriptSyncedVersionRef.current === transcriptRefreshVersion) return;

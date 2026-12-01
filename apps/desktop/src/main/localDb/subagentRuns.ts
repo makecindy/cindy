@@ -15,6 +15,7 @@ import {
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { normalizeSubagentObservation } from '@cindy/maker-shared/subagent-observation';
 import {
+  isSubagentResultError,
   normalizeAgentTaskUpdate,
   reportedSubagentActivity,
   subagentSpawnResultIndicatesRunning,
@@ -1215,7 +1216,7 @@ export async function readClaudeSubagentTranscript(run: SubagentRunDetail, curso
       : content?.text ?? content?.content ?? '';
     if (typeof text !== 'string') return [];
     if (row.role === 'tool_result') return [{ ...base, role: 'tool', toolCallId: row.toolId ?? undefined, toolPhase: 'end',
-      content: truncateUtf8(text, 16384).value, isError: content?.isError === true }];
+      content: truncateUtf8(text, 16384).value, isError: content?.isError === true || isSubagentResultError(text) }];
     return [{ ...base, role: row.role === 'user' ? 'parent' : 'subagent', content: text }];
   });
   return { supported: true, entries, tailCursor, ...(rows.length > limit ? { nextCursor: tailCursor } : {}) };

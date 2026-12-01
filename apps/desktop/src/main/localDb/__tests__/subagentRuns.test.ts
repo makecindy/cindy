@@ -181,11 +181,19 @@ describe('durable Subagent runs', () => {
     const service = createSubagentReadService({ getUserDataDir: () => '', activeOwnerScopeKey: () => 'owner' });
     const input = { sessionId: 'session-1', provider: 'claude-code', runIdOrAlias: 'spawn' };
     const page = await service.transcript({ ...input, limit: 1 });
+    const revision = (await service.detail(input)).run?.transcriptRevision;
+    expect(revision).toEqual(expect.any(String));
     expect(page.entries.map(entry => entry.content)).toEqual(['checking']);
     expect((await service.transcript({ ...input, cursor: page.tailCursor })).entries).toMatchObject([
       { role: 'tool', toolName: 'Bash', toolCallId: 'command', toolPhase: 'start' },
       { role: 'tool', content: '42', toolCallId: 'command', toolPhase: 'end' },
     ]);
+    expect((await service.detail(input)).run?.transcriptRevision).toBe(revision);
+    // The writer backfills this same row after the summary has been displayed.
+    const error = '<tool_use_error>Permission denied</tool_use_error>';
+    rawDb.prepare("UPDATE messages SET content = ? WHERE id = 'output'").run(JSON.stringify(error));
+    expect((await service.detail(input)).run?.transcriptRevision).not.toBe(revision);
+    expect((await service.transcript(input)).entries.at(-1)).toMatchObject({ id: 'output', content: error, isError: true });
   });
 
   it('survives reload, merges aliases, and returns the result sent to the parent', async () => {

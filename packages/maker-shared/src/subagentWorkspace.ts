@@ -167,6 +167,8 @@ export interface SubagentTranscriptEntry {
 }
 
 export interface SubagentRunDetail extends SubagentRun {
+  /** A changed revision invalidates previously loaded pages, including in-place edits. */
+  transcriptRevision?: string;
   activity: SubagentActivityEntry[];
   /** PI durable batches expose their independently addressable children. */
   children?: SubagentChildRun[];

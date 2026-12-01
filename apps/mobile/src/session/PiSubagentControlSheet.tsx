@@ -50,7 +50,7 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [entries, setEntries] = useState<SubagentTranscriptEntry[]>([]);
   const [hasMore, setHasMore] = useState(false);
-  const position = useRef<{ run: string; cursor?: string; finished?: number } | null>(null);
+  const position = useRef<{ run: string; cursor?: string; revision?: string; finished?: number | string } | null>(null);
   const scope = useRef(0);
   const alive = useRef(false);
   const busyRef = useRef(false);
@@ -78,22 +78,31 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
         });
         if (!isCurrent() || readEpoch.current !== epoch) return;
         setRun(detail);
-        setLoadError(null);
         if (!detail?.capabilities.viewFullTranscript) {
+          setLoadError(null);
           position.current = null;
           setEntries([]);
           setHasMore(false);
           return;
         }
         const previous = position.current?.run === detail.id ? position.current : null;
-        if (previous?.finished !== undefined && previous.finished === detail.updatedAt && detail.status !== 'running') return;
-        const cursor = previous?.cursor;
+        const revision = detail.transcriptRevision;
+        const settled = revision ?? (detail.status !== 'running' ? detail.updatedAt : undefined);
+        if (previous?.finished !== undefined && previous.finished === settled) {
+          setLoadError(null);
+          return;
+        }
+        // Finish paging the current snapshot before starting one for an in-place edit.
+        const restart = revision !== undefined && previous?.finished !== undefined;
+        const cursor = restart ? undefined : previous?.cursor;
+        const pageRevision = cursor ? previous?.revision : revision;
         const page = await invoke<SubagentTranscriptPageResponse>(target.deviceId, 'local-db:subagent-runs:transcript', [{
           sessionId: target.sessionId, provider: detail.provider, runIdOrAlias: detail.id, cursor, limit: 25,
         }], { noResultCache: true, preSend: () => {
           if (!isCurrent()) throw new Error('Subagent view changed');
         } });
         if (!isCurrent() || epoch !== readEpoch.current) return;
+        setLoadError(null);
         if (page.supported && Array.isArray(page.entries)) {
           setEntries(current => {
             if (detail.provider === 'acp' || detail.provider === 'codex') {
@@ -107,12 +116,20 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
             return added.length ? [...current, ...added] : current;
           });
           setHasMore(Boolean(page.nextCursor));
-          position.current = { run: detail.id, cursor: page.nextCursor ?? page.tailCursor,
-            ...(!page.nextCursor && detail.status !== 'running' ? { finished: detail.updatedAt } : {}) };
+          position.current = {
+            run: detail.id, cursor: page.nextCursor ?? page.tailCursor, revision: pageRevision,
+            finished: page.nextCursor ? undefined : pageRevision ?? settled,
+          };
+        } else if (page.supported === false) {
+          position.current = null;
+          setEntries([]);
+          setHasMore(false);
         }
       } catch (cause) {
         if (isCurrent() && readEpoch.current === epoch) {
-          position.current = null;
+          if (cause instanceof Error && /cursor/i.test(cause.message)) {
+            position.current = null;
+          }
           setLoadError(isRemoteSubagentControlUpdateRequired(cause) ? 'upgrade' : 'failed');
         }
       } finally {
@@ -213,7 +230,7 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
     <View style={styles.body}>
       {loading && !run ? <Text style={styles.note}>{t('message.piSubagentControl.loading')}</Text> : null}
       {!loading && !run && !loadError ? <Text style={styles.note}>{t('message.piSubagentControl.unavailable')}</Text> : null}
-      {loadError && !run ? <ErrorNotice message={t(loadError === 'upgrade'
+      {loadError ? <ErrorNotice message={t(loadError === 'upgrade'
         ? 'message.piSubagentControl.upgrade' : 'message.piSubagentControl.loadFailed')}
         actions={<MainWindowActionButton action={{ label: t('chat.retry'), onPress: () => void read(true) }} />} /> : null}
       {run ? <>

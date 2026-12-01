@@ -40,6 +40,7 @@ import {
   persistSubagentTaskUpdate,
 } from '../subagentRuns.js';
 
+import { readHistorySessionRevision } from './localHistoryViewReader.js';
 import { readStoredSubagentTranscript } from '../subagentTranscriptStore.js';
 import { describeCodexChild, readCodexChildTranscript, type CodexChildStorage } from '../codexChildTranscript.js';
 
@@ -459,7 +460,12 @@ export function createSubagentReadService(ports: SubagentReadServicePorts) {
     assertCurrent();
     let projectedRun = run;
     if (run && (provider === 'acp' || provider === 'claude-code' && run.parentToolUseId)) {
-      projectedRun = { ...run, capabilities: { ...run.capabilities, viewFullTranscript: true } };
+      projectedRun = {
+        ...run,
+        capabilities: { ...run.capabilities, viewFullTranscript: true },
+        ...(provider === 'claude-code' ? { transcriptRevision: await readHistorySessionRevision(sessionId) } : {}),
+      };
+      assertCurrent();
     }
     if (run && provider === 'codex' && run.capabilities.viewFullTranscript && run.providerRunIds.length > 1) {
       projectedRun = { ...run, children: run.providerRunIds.map(id => ({ id, role: id, status: 'unknown' as const })) };
