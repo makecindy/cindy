@@ -119,7 +119,22 @@
       "tooShort": "所填須足 {{count}} 字。",
       "tooLong": "所填勿逾 {{count}} 字。"
     },
-    "askRestrictedMetaCaption": "{{options}} · {{mode}}"
+    "askRestrictedMetaCaption": "{{options}} · {{mode}}",
+    "questionSkipped": "已略",
+    "answeredByCollaborator": "他員已答",
+    "answeredByCollaboratorNamed": "{{name}} 已答",
+    "partiallyAnswered": "已答其半（{{answered}}/{{total}}）",
+    "answerAsFollowUp": "補答",
+    "cancelFollowUp": "罷",
+    "sendFollowUp": "遣補答",
+    "followUpDisclaimer": "原問已逾時，呈後將附原題作新訊遣出，由 Agent 核察其尚合宜否。",
+    "answeredByOwner": "主人已答",
+    "closeAllAsync": "盡閉",
+    "jumpToSourceImages": "觀對應之圖",
+    "jumpToSourceContext": "尋原處",
+    "followedUpBelow": "下方已補答",
+    "followUpSending": "方遣補答…",
+    "addFollowUp": "續補"
   },
   "kinds": {
     "permission": {

@@ -90,8 +90,14 @@ vi.mock('../../maker-host/active-catalog.js', async (importOriginal) => {
 vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
   getDesktopProviderService: () => ({ listProviders }),
 }));
-vi.mock('../../maker-host/remote-provider-access-store.js', () => ({ isRemoteProviderInvocationAllowed: () => true,
-  onRemoteProviderAccessChanged: () => () => undefined }));
+const remoteAccessListeners = vi.hoisted(() => new Set<(providerId: string) => void>());
+vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
+  isRemoteProviderInvocationAllowed: () => true,
+  onRemoteProviderAccessChanged: (fn: (providerId: string) => void) => {
+    remoteAccessListeners.add(fn);
+    return () => { remoteAccessListeners.delete(fn); };
+  },
+}));
 vi.mock('../../textClipboard.js', () => ({ rememberIssuedClipboardText: remember }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
 vi.mock('../../usage/ledgerCurrency.js', () => ({ currentLedgerCurrency: () => 'USD' }));
@@ -1668,4 +1674,51 @@ it('skips native Agent-Net and foreign-host shares in standby sync and resets ba
   startProviderShareRuntime(vi.fn());
   expect(standbyPublishBackoff.remaining(key404)).toBe(0);
   expect(standbyUsageImportBackoff.remaining(key404)).toBe(0);
+});
+
+// Unit (G3): high-frequency policy edit bursts must debounce into a single
+// publishShareAvailability call without triggering refreshStandbyGuests or usage
+// sync, and provider-scoped events must reset 400/409 backoff only for matching shares.
+it('debounces policy edit bursts into publish-only sync and scopes provider backoff resets', async () => {
+  vi.useFakeTimers();
+  const shareA = { shareId: 'share-a', hostDeviceId: 'host-device', providerId: 'provider-a', members: [{ memberId: 'm1', joinedAt: '1', status: 'active' }] };
+  const shareB = { shareId: 'share-b', hostDeviceId: 'host-device', providerId: 'provider-b', members: [{ memberId: 'm2', joinedAt: '1', status: 'active' }] };
+  host.snapshot.mockReturnValue([shareA, shareB]);
+  try {
+    startProviderShareRuntime(vi.fn());
+    standby.publish.mockClear();
+    standby.refresh.mockClear();
+    standby.flush.mockClear();
+    standby.usage.mockClear();
+
+    const keyA = JSON.stringify(['owner-a', 'owner-a', 'https://share.example.test', 'share-a']);
+    const keyB = JSON.stringify(['owner-a', 'owner-a', 'https://share.example.test', 'share-b']);
+    standbyPublishBackoff.fail(keyA, 'conflict');
+    standbyPublishBackoff.fail(keyB, 'bad_request');
+
+    // Burst of 5 provider-a access events resets only share-a backoff and coalesces into 1 publish.
+    for (let i = 0; i < 5; i++) {
+      for (const listener of remoteAccessListeners) listener('provider-a');
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect(standbyPublishBackoff.remaining(keyA)).toBe(0);
+    expect(standbyPublishBackoff.remaining(keyB)).toBeGreaterThan(0);
+    expect(standby.publish).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(standby.publish).toHaveBeenCalledTimes(1);
+    expect(standby.refresh).not.toHaveBeenCalled();
+    expect(standby.flush).not.toHaveBeenCalled();
+    expect(standby.usage).not.toHaveBeenCalled();
+
+    // Periodic 60s tick still runs guest refresh, publish, flush, and usage import.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(standby.refresh).toHaveBeenCalledTimes(1);
+    expect(standby.publish).toHaveBeenCalledTimes(2);
+    expect(standby.flush).toHaveBeenCalledTimes(1);
+    expect(standby.usage).toHaveBeenCalledTimes(2);
+  } finally {
+    stopProviderShareRuntime();
+    vi.useRealTimers();
+  }
 });

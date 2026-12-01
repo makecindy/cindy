@@ -1,5 +1,5 @@
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
-import { hasActionableGroupThreads, interleaveBotGroupWork, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
+import { chatGroupOwnedCompanionLabels, extractOwnRecentBotGroupMentions, hasActionableGroupThreads, interleaveBotGroupWork, type BotGroupThreadFilter } from '@cindy/maker-shared/botGroupPresentation';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { useProcessDisclosureScroll } from './useProcessDisclosureScroll';
@@ -45,6 +45,7 @@ import { useJumpToBottomVisibility } from '@/components/chat/useJumpToBottomVisi
 import { resolveMessageStreamIndicatorBottomOffset } from '@/components/chat/messageStreamIndicatorPosition';
 import { shareSelectionStore, useShareSelectionActive } from '@/components/chat/shareSelectionStore';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
+import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
@@ -78,6 +79,7 @@ import type {
 import { botGroupQuoteFromMessage, isBotGroupMessageQuotable, patchBotGroupMessageAttachments, resolveBotGroupQuote } from '../../../shared/botGroupChat';
 import { canMentionAllInBotGroup } from './botGroupPresentation';
 import { useSplitPaneFocus } from '../cc-agent/splitPaneFocus';
+import { BotChatContentActions } from './BotChatContentActions';
 import { useRegisterContentHeader } from '../feature-context';
 import { BotGroupAvatarStack } from './BotGroupAvatars';
 import { botGroupAttachmentScope, refreshPendingBotGroupAttachments } from './botGroupAttachments';
@@ -92,6 +94,7 @@ import {
   BotGroupProgressStrip,
   BotGroupSpeakerInteraction,
   BotGroupSpeakingLine,
+  botGroupAutoOpenSpeaker,
   botGroupHeaderStatus,
   type BotGroupLiveSpeaker,
 } from './BotGroupLiveStatus';
@@ -745,13 +748,17 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const allLabel = t('bots.groupChat.mention.all');
   const allBotsLabel = t('bots.groupChat.mention.allBots');
   const mentionLabels = useMemo(
-    () => [allLabel, allBotsLabel, ...BOT_GROUP_BOT_BROADCAST_LABELS, ...members.flatMap((member) => [member.name, botGroupMemberDisplayName(member), member.nickname || member.displayName || member.name])],
+    () => [allLabel, allBotsLabel, ...BOT_GROUP_BOT_BROADCAST_LABELS, ...members.flatMap((member) => [member.name, botGroupMemberDisplayName(member), member.nickname || member.displayName || member.name, ...chatGroupOwnedCompanionLabels(member)])],
     [allLabel, allBotsLabel, members],
   );
 
   const realMessages = useMemo(
     () => (state.kind === 'ready' ? projectBotGroupExecutionFailures(mergeBotGroupMessages(state.older, state.group.messages), state.group.executionFailures) : []),
     [state],
+  );
+  const recentMentionedAt = useMemo(
+    () => extractOwnRecentBotGroupMentions(realMessages, members),
+    [realMessages, members],
   );
   /** Thread replies already in the loaded main chat, with the share to reveal. */
   const sharedReplies = useMemo(() => {
@@ -1112,8 +1119,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   }, [locateMention]);
   const threadsLabel = t('bots.groupChat.server.thread.openIndex');
   const hasUnreadThreads = hasActionableGroupThreads(group?.threads, threadRootId);
-  const header = useMemo(() => {
-    if (!headerGroup) return null;
+  const actionsInContent = !direct && window.electronAPI?.platform === 'win32';
+  const { header, contentActions } = useMemo(() => {
+    if (!headerGroup) return { header: null, contentActions: null };
     const shown = direct ? members.filter(member => !member.isSelf) : members;
     // On Windows the native tooltip can cover the conversation when the group has a long roster.
     const showMemberNames = direct || window.electronAPI?.platform !== 'win32';
@@ -1122,7 +1130,52 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       : undefined;
     // The header shows the group size or live activity. The settings drawer lists members.
     const summary = direct ? names : t('bots.groupChat.memberCount', { count: members.length });
-    return (
+    const actions = (
+      <div className="ml-auto flex shrink-0 items-center gap-0.5 text-[hsl(var(--titlebar-icon))]">
+        {/* One 邀请 entry for every member; what each can use inside follows the server. */}
+        {showInviteMenu &&
+          <ChatGroupInviteMenu key={headerGroup.id} group={{ id: headerGroup.id, members, canInvite: headerGroup.canInvite }}
+            variant="icon" consumeAutoOpen={canAutoOpenInviteMenu ? consumeInviteMenuRequest : undefined} />}
+        {headerGroup.supportsPersonalMentionHistory && !direct && (
+          <GroupMentionHistoryButton key={`mentions-${headerGroup.id}`} groupId={headerGroup.id} onLocate={locateLoadedHistoryMention} />
+        )}
+        {headerGroup.serverBacked && !direct && (
+          <ChromeIconButton
+            tooltip={threadsLabel}
+            data-testid="bot-group-threads-button"
+            onClick={toggleThreadList}
+            aria-label={threadsLabel}
+            aria-pressed={!!threadPanelKey}
+            className={cn(
+              'shrink-0 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+              threadPanelKey && '[--button-face-bg:var(--surface-chip)] text-[var(--text-primary)]',
+            )}
+            style={WINDOW_NO_DRAG_STYLE}
+          >
+            <MessagesSquare size={15} aria-hidden />
+            {hasUnreadThreads && !threadListOpen ? (
+              <span
+                data-testid="bot-group-threads-unread-dot"
+                aria-hidden
+                className="absolute right-1 top-1 size-1.5 rounded-full bg-[var(--bot-unread-bg)]"
+              />
+            ) : null}
+          </ChromeIconButton>
+        )}
+        {!direct &&
+          <ChromeIconButton
+            tooltip={settingsLabel}
+            onClick={openSettings}
+            aria-label={settingsLabel}
+            className="shrink-0 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+            style={WINDOW_NO_DRAG_STYLE}
+          >
+            <Settings2 size={15} aria-hidden />
+          </ChromeIconButton>
+        }
+      </div>
+    );
+    const header = (
       <div ref={threadHeaderRef} data-testid="bot-group-content-header" className="[container-type:inline-size] flex h-full w-full min-w-0 items-center gap-2 pr-2">
         <button
           type="button"
@@ -1143,56 +1196,11 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
               : <span data-testid="bot-group-header-summary" className="min-w-0 truncate text-11 leading-4 tabular-nums text-[var(--text-tertiary)]">{summary}</span>}
           </span>
         </button>
-        <div className="ml-auto flex shrink-0 items-center gap-0.5">
-          {/* One 邀请 entry for every member; what each can use inside follows the server. */}
-          {showInviteMenu &&
-            <ChatGroupInviteMenu key={headerGroup.id} group={{ id: headerGroup.id, members, canInvite: headerGroup.canInvite }}
-              variant="icon" consumeAutoOpen={canAutoOpenInviteMenu ? consumeInviteMenuRequest : undefined} />}
-          {headerGroup.supportsPersonalMentionHistory && !direct && (
-            <GroupMentionHistoryButton key={`mentions-${headerGroup.id}`} groupId={headerGroup.id} onLocate={locateLoadedHistoryMention} />
-          )}
-          {headerGroup.serverBacked && !direct && (
-            <Tip text={threadsLabel}>
-              <button
-                type="button"
-                data-testid="bot-group-threads-button"
-                onClick={toggleThreadList}
-                aria-label={threadsLabel}
-                aria-pressed={!!threadPanelKey}
-                className={cn(
-                  'relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors',
-                  threadPanelKey
-                    ? 'bg-[var(--surface-chip)] text-[var(--text-primary)]'
-                    : 'text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]',
-                )}
-                style={WINDOW_NO_DRAG_STYLE}
-              >
-                <MessagesSquare size={15} aria-hidden />
-                {hasUnreadThreads && !threadListOpen ? (
-                  <span
-                    data-testid="bot-group-threads-unread-dot"
-                    aria-hidden
-                    className="absolute right-1 top-1 size-1.5 rounded-full bg-[var(--bot-unread-bg)]"
-                  />
-                ) : null}
-              </button>
-            </Tip>
-          )}
-          {!direct && <Tip text={settingsLabel}>
-            <button
-              type="button"
-              onClick={openSettings}
-              aria-label={settingsLabel}
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]"
-              style={WINDOW_NO_DRAG_STYLE}
-            >
-              <Settings2 size={15} />
-            </button>
-          </Tip>}
-        </div>
+        {!actionsInContent && actions}
       </div>
     );
-  }, [direct, headerGroup?.name, headerGroup?.external, headerGroup?.id, headerGroup?.serverBacked, headerGroup?.canInvite, headerGroup?.supportsPersonalMentionHistory, showInviteMenu, canAutoOpenInviteMenu, consumeInviteMenuRequest, members, headerStatus, openSettings, separator, settingsLabel, threadsLabel, toggleThreadList, locateLoadedHistoryMention, threadPanelKey, hasUnreadThreads, threadListOpen, t]);
+    return { header, contentActions: actionsInContent ? actions : null };
+  }, [actionsInContent, direct, headerGroup?.name, headerGroup?.external, headerGroup?.id, headerGroup?.serverBacked, headerGroup?.canInvite, headerGroup?.supportsPersonalMentionHistory, showInviteMenu, canAutoOpenInviteMenu, consumeInviteMenuRequest, members, headerStatus, openSettings, separator, settingsLabel, threadsLabel, toggleThreadList, locateLoadedHistoryMention, threadPanelKey, hasUnreadThreads, threadListOpen, t]);
   useRegisterContentHeader(header);
 
   // Group-level stopping remains available even when all visible work belongs to topics.
@@ -1589,6 +1597,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const liveEntries = interleaveBotGroupWork(displayRows.map(row => row.outbox?.messageId
     ? { ...row, serverMessageId: row.outbox.messageId } : row), !sharing && !group?.archived && !group?.dissolvedAt ? speakers : []);
   const orderedSpeakers = liveEntries.flatMap(entry => entry.kind === 'work' && entry.value.activity !== 'planning' ? [entry.value] : []);
+  const autoOpenSpeaker = botGroupAutoOpenSpeaker(speakers);
   const stopSpeaker = [...orderedSpeakers].reverse().find(speaker => group && canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId }));
   const stepSpeaker = runningStep
     ? speakers.find((speaker) => speaker.activity === 'step' && speaker.member.botId === runningStep.step.botId)
@@ -1712,6 +1721,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         dropAttachments(event);
       }}
     >
+      {contentActions && <BotChatContentActions>{contentActions}</BotChatContentActions>}
       <div
         ref={scrollRef}
         data-testid="bot-group-timeline"
@@ -1783,6 +1793,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
               return <Fragment key={`work:${speaker.executionId ?? `${speaker.member.botId}:${speaker.activity}`}`}>
                 {speaker.activity === 'planning' ? <BotGroupSpeakingLine speaker={speaker} /> : <>
                   <BotGroupProgressStrip step={step} speakers={[speaker]} onStop={scope => void stopRound(scope)}
+                    autoExpand={speaker === autoOpenSpeaker}
                     canStop={group.round.canStop !== false && speakers.some(speaker => canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId }))} stopping={stopping}
                     showStop={speaker === stopSpeaker}
                     stopPending={stopping || speakers.filter(item => item.activity !== 'planning' && canStopBotGroupSpeaker(group, { ...item, botId: item.member.botId })).every(item => item.stopping || item.executionStatus === 'stopping')} />
@@ -1911,13 +1922,17 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
               bottomOffset={indicatorBottomOffset} onClick={jumpToBottom} />
           </div>
         </div>}
-        <div data-chat-composer-stack className={sharing ? 'flex justify-center' : undefined}>
+        <div data-chat-composer-stack className={sharing ? 'flex justify-center pb-5' : undefined}>
           {sharing ? <ShareSelectionBar sessionId={shareScope} barWidth="var(--cindy-input-width)"
-            getContentWidth={() => contentRef.current?.querySelector('article')?.getBoundingClientRect().width ?? 914} /> : group.archived || group.dissolvedAt ? <p className="border-t border-[var(--border-default)] p-4 text-center text-13 text-[var(--text-tertiary)]">{t(group.dissolvedAt ? 'bots.groupChat.lifecycle.dissolved' : 'bots.groupChat.server.settings.archived')}</p> : <BotGroupComposer ref={composerRef} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
+            getContentWidth={() => {
+              const article = contentRef.current?.querySelector('article');
+              return article?.parentElement?.getBoundingClientRect().width ?? article?.getBoundingClientRect().width ?? 914;
+            }} /> : group.archived || group.dissolvedAt ? <p className="border-t border-[var(--border-default)] p-4 text-center text-13 text-[var(--text-tertiary)]">{t(group.dissolvedAt ? 'bots.groupChat.lifecycle.dissolved' : 'bots.groupChat.server.settings.archived')}</p> : <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
             groupId={group.id}
             conversationKind={direct ? 'direct' : undefined}
             draftKey={attachmentScope}
             members={group.members}
+            recentMentionedAt={recentMentionedAt}
             running={running} canStop={group.round.canStop !== false && (!group.serverBacked || allSpeakers.some(speaker => canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId })))}
             planState={group.independentReplies ? null : botGroupComposerPlanState(openPlan, group.replyMode)}
             divisionSteps={!!group.singleSpeaker}
@@ -1947,6 +1962,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     </BotGroupChatMain>
     {group.serverBacked && !direct && threadRootId ? (
       <ChatThreadPanel key={`${group.id}:${threadRootId}`} group={group} rootId={threadRootId} speakers={allSpeakers.filter(speaker => speaker.threadRootId === threadRootId)} onStop={scope => void stopRound(scope)} stopping={stopping} quoteSources={quoteSources}
+        mainMentionRecency={recentMentionedAt}
         focus={threadFocus} sharedReplies={sharedReplies} onPostPending={beginPendingShare} onRevealShare={revealMainMessage}
         onBack={threadOpenedFromList ? backToThreadList : undefined} onClose={closeThread} resize={threadResize} />
     ) : group.serverBacked && !direct && threadListOpen ? (

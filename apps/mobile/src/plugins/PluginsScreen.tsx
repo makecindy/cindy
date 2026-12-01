@@ -1038,6 +1038,7 @@ function PluginDirectory() {
                   key={JSON.stringify(["tasks", selected.row.host.deviceId, managed.instanceKey, pluginApprovalToken(managed), connectionEpoch])}
                   deviceId={selected.row.host.deviceId}
                   pluginId={managed.instanceKey}
+                  pushRefreshActive={focused}
                 />
               ) : null}
               {originalSettingsContent}
