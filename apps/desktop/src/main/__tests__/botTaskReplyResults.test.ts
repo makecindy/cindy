@@ -172,6 +172,24 @@ it('keeps only the wake that arrived after a zero-text failure', async () => {
   expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([card('b')]);
 });
 
+// 成功 done 却没产出 assistant 正文的一轮：既没有 turnCompleted 印记，也没有 error 行。
+// 唤醒行上的「本轮已结束」印记就是它的轮次边界。
+it('does not recover a wake that a text-less turn already consumed', async () => {
+  receipt();
+  sqlite.prepare('UPDATE messages SET agent_meta=? WHERE client_id=?')
+    .run(JSON.stringify({ botCompletionRoundEnded: true }), ids.completionRun('job', 1));
+  row('final', 'assistant', 'Later answer');
+  expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([]);
+});
+
+it('keeps only the wake that arrived after a text-less turn', async () => {
+  receipt('a');
+  sqlite.prepare('UPDATE messages SET agent_meta=? WHERE client_id=?')
+    .run(JSON.stringify({ botCompletionRoundEnded: true }), ids.completionRun('a', 1));
+  receipt('b'); row('final', 'assistant', 'Both ready');
+  expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([card('b')]);
+});
+
 it('does not recover a wake once a new human question starts the next turn', async () => {
   receipt(); row('ask', 'user', 'And now?');
   row('final', 'assistant', 'Answer');
