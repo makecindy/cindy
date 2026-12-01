@@ -5882,7 +5882,45 @@
       "title": "Animación de respuesta",
       "label": "Aparición gradual",
       "hint": "Si está activado, el texto nuevo de la respuesta aparece gradualmente; si está desactivado, aparece al instante. Este efecto permanece desactivado cuando el sistema tiene activada la reducción de movimiento.",
-      "toggleAria": "Alternar la aparición gradual del texto de respuesta"
+      "toggleAria": "Alternar la aparición gradual del texto de respuesta",
+      "runningIndicator": {
+        "label": "Animación de estado",
+        "hint": "La animación junto al estado, sobre el cuadro de entrada, mientras Cindy responde. Cambia en cada paso. Se muestra una imagen fija cuando el sistema tiene activada la reducción de movimiento.",
+        "aria": "Elegir la animación de estado",
+        "options": {
+          "sparkle": "Destello",
+          "orb": "Orbe",
+          "cat": "Gato pixelado"
+        }
+      },
+      "sparkleColor": {
+        "label": "Color del destello",
+        "presets": {
+          "orange": "Naranja cálido",
+          "crimson": "Carmesí",
+          "ocean": "Océano",
+          "aurora": "Aurora",
+          "violet": "Violeta",
+          "silver": "Plata"
+        }
+      },
+      "orbColor": {
+        "label": "Color del orbe",
+        "presets": {
+          "crimson": "Carmesí",
+          "aurora": "Aurora",
+          "ocean": "Océano",
+          "sunset": "Atardecer",
+          "mint": "Menta",
+          "silver": "Plata"
+        }
+      },
+      "colorPicker": {
+        "hue": "Tono",
+        "hex": "Código de color",
+        "custom": "Color personalizado",
+        "customSelected": "Color personalizado: {{color}}"
+      }
     },
     "chatEmbedding": {
       "cell": {

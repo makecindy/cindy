@@ -54,6 +54,13 @@ const deps = {
   useState,
   useTranslation: () => ({ t: (key: string) => key }),
   useReducedMotion: vi.fn(() => true),
+  // 默认闪光样式:这里的用例只关心文案、计数与隐藏时序,与可选动画无关。
+  useRunningIndicatorPreference: () => ({ style: 'sparkle', setStyle: () => {} }),
+  RunningIndicator: () => null,
+  useSparkleAccent: () => undefined,
+  runningTextClass: () => undefined,
+  RunningText: ({ text }: { text: string }) => text,
+  resolveRunningIndicatorPhase: () => 'thinking',
   RunningTokenCount,
   localizeAgentStatus: (status: string) => status,
   cn: (...classes: unknown[]) => classes.filter(Boolean).join(' '),
@@ -111,7 +118,8 @@ it.each(['reduced motion', 'reconnect', 'queued input'] as const)(
         outputTokens: 0, generationDurationMs: 0,
       };
       const { container, rerender } = render(<RunningStatusBar {...props} />);
-      const statusLabel = () => container.querySelector('[data-running-status-label]')!;
+      // 呼吸的重挂载在状态文字上(图标自己在动,不跟着重挂载),所以看文字元素是否被替换。
+      const statusLabel = () => container.querySelector('[data-running-status-text]')!;
       const playing = statusLabel();
       const updated = { ...props, tokenUsage: 2 };
       rerender(<RunningStatusBar {...updated} />);

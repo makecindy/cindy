@@ -5882,7 +5882,45 @@
       "title": "Animation des réponses",
       "label": "Apparition progressive du texte",
       "hint": "Activé, le texte des nouvelles réponses apparaît en fondu ; désactivé, il s'affiche immédiatement. Cet effet reste désactivé lorsque votre système réduit les animations.",
-      "toggleAria": "Activer ou désactiver l'apparition progressive du texte des réponses"
+      "toggleAria": "Activer ou désactiver l'apparition progressive du texte des réponses",
+      "runningIndicator": {
+        "label": "Animation d'état",
+        "hint": "L'animation à côté de l'état, au-dessus de la zone de saisie, pendant que Cindy répond. Elle change à chaque étape. Une image fixe s'affiche lorsque votre système réduit les animations.",
+        "aria": "Choisir l'animation d'état",
+        "options": {
+          "sparkle": "Étincelle",
+          "orb": "Orbe",
+          "cat": "Chat pixel"
+        }
+      },
+      "sparkleColor": {
+        "label": "Couleur de l'étincelle",
+        "presets": {
+          "orange": "Orange chaud",
+          "crimson": "Cramoisi",
+          "ocean": "Océan",
+          "aurora": "Aurore",
+          "violet": "Violet",
+          "silver": "Argent"
+        }
+      },
+      "orbColor": {
+        "label": "Couleur de l'orbe",
+        "presets": {
+          "crimson": "Cramoisi",
+          "aurora": "Aurore",
+          "ocean": "Océan",
+          "sunset": "Coucher de soleil",
+          "mint": "Menthe",
+          "silver": "Argent"
+        }
+      },
+      "colorPicker": {
+        "hue": "Teinte",
+        "hex": "Code couleur",
+        "custom": "Couleur personnalisée",
+        "customSelected": "Couleur personnalisée : {{color}}"
+      }
     },
     "chatEmbedding": {
       "cell": {

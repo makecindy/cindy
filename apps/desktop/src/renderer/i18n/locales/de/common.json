@@ -5824,7 +5824,45 @@
       "title": "Antwortanimation",
       "label": "Text einblenden",
       "hint": "Wenn aktiviert, wird neuer Antworttext sanft eingeblendet, andernfalls erscheint er sofort. Dieser Effekt bleibt deaktiviert, wenn dein System Bewegungen reduziert.",
-      "toggleAria": "Sanftes Einblenden von Antworttext umschalten"
+      "toggleAria": "Sanftes Einblenden von Antworttext umschalten",
+      "runningIndicator": {
+        "label": "Statusanimation",
+        "hint": "Die Animation neben dem Status über dem Eingabefeld, während Cindy antwortet. Sie wechselt mit jedem Schritt. Wenn dein System Bewegungen reduziert, wird ein Standbild angezeigt.",
+        "aria": "Statusanimation auswählen",
+        "options": {
+          "sparkle": "Funkeln",
+          "orb": "Kugel",
+          "cat": "Pixelkatze"
+        }
+      },
+      "sparkleColor": {
+        "label": "Farbe des Funkelns",
+        "presets": {
+          "orange": "Warmes Orange",
+          "crimson": "Karmesin",
+          "ocean": "Ozean",
+          "aurora": "Polarlicht",
+          "violet": "Violett",
+          "silver": "Silber"
+        }
+      },
+      "orbColor": {
+        "label": "Farbe der Kugel",
+        "presets": {
+          "crimson": "Karmesin",
+          "aurora": "Polarlicht",
+          "ocean": "Ozean",
+          "sunset": "Sonnenuntergang",
+          "mint": "Minze",
+          "silver": "Silber"
+        }
+      },
+      "colorPicker": {
+        "hue": "Farbton",
+        "hex": "Hex-Farbwert",
+        "custom": "Eigene Farbe",
+        "customSelected": "Eigene Farbe: {{color}}"
+      }
     },
     "chatEmbedding": {
       "cell": {

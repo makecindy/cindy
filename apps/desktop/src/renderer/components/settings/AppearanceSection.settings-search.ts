@@ -282,6 +282,21 @@ export const appearanceSettings = defineSettings({
     aliases: ['fade in', '流式淡入'],
     descriptionKey: 'settings.streamFade.hint',
   },
+  runningIndicatorLabel: {
+    id: 'settings.streamFade.runningIndicator.label',
+    fallbackTargetId: 'settings-search-target-appearance-stream-fade',
+    tab: 'appearance',
+    targetId: 'settings-search-target-appearance-running-indicator',
+    titleKey: 'settings.streamFade.runningIndicator.label',
+    sectionKey: 'settings.sections.streamFade',
+    descriptionKey: 'settings.streamFade.runningIndicator.hint',
+    aliases: ['orb', 'orb color', 'sparkle color', 'pixel cat', 'thinking animation', '光球', '光球颜色', '闪光颜色', '像素猫', '运行动画', '思考动画'],
+    options: [
+      { value: 'sparkle', labelKey: 'settings.streamFade.runningIndicator.options.sparkle' },
+      { value: 'orb', labelKey: 'settings.streamFade.runningIndicator.options.orb' },
+      { value: 'cat', labelKey: 'settings.streamFade.runningIndicator.options.cat' },
+    ],
+  },
 });
 
 export default {
