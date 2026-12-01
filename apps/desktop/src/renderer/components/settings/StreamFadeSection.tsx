@@ -119,6 +119,7 @@ function ColorPickerPanel({ value, onPick }: { value: string; onPick: (hex: stri
     <div className="flex flex-col gap-2">
       <Slider
         className="running-hue-slider"
+        data-settings-search-action="pick-indicator-color-hue"
         aria-label={t('settings.streamFade.colorPicker.hue')}
         min={0}
         max={359}
@@ -132,6 +133,7 @@ function ColorPickerPanel({ value, onPick }: { value: string; onPick: (hex: stri
           size="sm"
           mono
           className="min-w-0 flex-1"
+          data-settings-search-action="type-indicator-color-hex"
           ariaLabel={t('settings.streamFade.colorPicker.hex')}
           value={draft}
           onChange={(next) => {
@@ -183,6 +185,7 @@ function IndicatorColorSwatches({ style }: { style: 'sparkle' | 'orb' }) {
             aria-pressed={color === id}
             title={label}
             onClick={() => setColor(id)}
+            data-settings-search-action="pick-indicator-color-preset"
             className={cn(SWATCH_HIT, SWATCH_FOCUS)}
           >
             <span className={cn(SWATCH_DOT, color === id && SWATCH_SELECTED)} style={fill(id)} />
@@ -196,6 +199,7 @@ function IndicatorColorSwatches({ style }: { style: 'sparkle' | 'orb' }) {
             aria-label={customLabel}
             aria-pressed={custom !== null}
             title={customLabel}
+            data-settings-search-action="open-indicator-color-picker"
             className={cn(SWATCH_HIT, SWATCH_FOCUS)}
           >
             {custom ? (

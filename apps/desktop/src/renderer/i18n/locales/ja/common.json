@@ -33,7 +33,7 @@
       "denied": "アクセスが拒否されたか、リモート制御が無効です。再試行してもこの制限は回避できません。",
       "model": "このセッションでは共有プロバイダーまたはモデルが許可されていません。",
       "budget": "プロバイダーから使用上限またはクォータ不足が報告されました。切り替え後も同じクォータを使用する場合があります。",
-      "capacity": "セッションまたは接続リソースが上限に達しました。未使用のセッションを閉じるか、別のコンピューターを選んでください。",
+      "capacity": "共有プロバイダーのセッションまたは接続の容量がいっぱいです。しばらくしてから再試行するか、別のプロバイダー、モデル、またはコンピューターに切り替えてください。",
       "unsupported": "実行先は必要な共有セッション機能に対応していません。",
       "authorization": "実行権限を設定できませんでした。実行先がオフラインとは限りません。",
       "history": "元のセッションの場所を使用できません。ネイティブ履歴を別のコンピューターで直接開くことはできません。",
@@ -8468,6 +8468,122 @@
         "switch-session-9": {
           "label": "9番目のセッションに移動",
           "description": "サイドバーに表示されている9番目のセッションに移動します"
+        },
+        "command-palette": {
+          "label": "コマンドパレットを開く",
+          "description": "タスクの検索・移動やコマンド実行（> でコマンドのみ表示）"
+        },
+        "command-palette-commands": {
+          "label": "コマンドを実行",
+          "description": "コマンドパレットをコマンドモードで開きます"
+        },
+        "search-tasks": {
+          "label": "タスクを検索",
+          "description": "サイドバーのタスク検索欄を開いてフォーカスします"
+        },
+        "toggle-inbox": {
+          "label": "受信トレイを切り替え",
+          "description": "サイドバーを受信トレイと通常タスク一覧で切り替えます"
+        },
+        "session-prev": {
+          "label": "一覧の前のタスク",
+          "description": "サイドバー上で一つ上のタスクに切り替えます"
+        },
+        "session-next": {
+          "label": "一覧の次のタスク",
+          "description": "サイドバー上で一つ下のタスクに切り替えます"
+        },
+        "session-next-attention": {
+          "label": "次の要確認タスクへ移動",
+          "description": "未読の結果があるタスクや返信待ちタスクへ移動します"
+        },
+        "shortcut-cheatsheet": {
+          "label": "ショートカット一覧",
+          "description": "有効なショートカットの早見表を表示します"
+        },
+        "archive-or-complete-task": {
+          "label": "タスクをアーカイブ / 完了",
+          "description": "受信トレイでは完了にし、通常一覧では現在のタスクをアーカイブします"
+        },
+        "snooze-task": {
+          "label": "スヌーズ",
+          "description": "リマインド時刻を設定して受信トレイから一時的に隠します"
+        },
+        "edit-task-tags": {
+          "label": "タスクのタグを編集",
+          "description": "現在のタスクのタグ編集画面を開きます"
+        },
+        "delete-task": {
+          "label": "タスクを削除",
+          "description": "確認後に現在のタスクを削除します"
+        },
+        "toggle-task-pin": {
+          "label": "ピン留めを切り替え",
+          "description": "現在のタスクのピン留め状態を切り替えます"
+        },
+        "rename-task": {
+          "label": "タスク名を変更",
+          "description": "ヘッダーのタスクタイトルをインライン編集します"
+        },
+        "toggle-task-mute": {
+          "label": "通知のミュートを切り替え",
+          "description": "現在のタスクの通知オン・オフを切り替えます"
+        },
+        "fork-task": {
+          "label": "新しいタスクで続行",
+          "description": "現在のタスクから分岐して新しいタスクを作成します"
+        },
+        "copy-conversation-markdown": {
+          "label": "会話を Markdown でコピー",
+          "description": "現在のタスクの会話を Markdown 形式でコピーします"
+        },
+        "open-task-new-window": {
+          "label": "新しいウィンドウで開く",
+          "description": "現在のタスクを別のデスクトップウィンドウで開きます"
+        },
+        "focus-composer": {
+          "label": "入力欄にフォーカス",
+          "description": "メッセージ入力欄へカーソルを戻します"
+        },
+        "open-model-picker": {
+          "label": "モデルを切り替え",
+          "description": "入力欄のモデル選択パネルを開閉します"
+        },
+        "toggle-plan-mode": {
+          "label": "Plan モードを切り替え",
+          "description": "現在の入力欄で Plan モードを切り替えます"
+        },
+        "toggle-fast-mode": {
+          "label": "Fast モードを切り替え",
+          "description": "現在の入力欄で Fast モードを切り替えます"
+        },
+        "increase-reasoning-effort": {
+          "label": "推論の強さを上げる",
+          "description": "現在の入力欄の推論の強さを一段階上げます"
+        },
+        "decrease-reasoning-effort": {
+          "label": "推論の強さを下げる",
+          "description": "現在の入力欄の推論の強さを一段階下げます"
+        },
+        "toggle-right-sidebar": {
+          "label": "右サイドバーを切り替え",
+          "description": "右側のツールパネルを表示または非表示にします"
+        },
+        "toggle-review-tab": {
+          "label": "レビューパネルを切り替え",
+          "description": "右サイドバーの Git 差分レビューを開閉します"
+        },
+        "open-file-browser": {
+          "label": "ファイルブラウザを切り替え",
+          "description": "現在のタスク会話とワークスペースのファイルブラウザを切り替えます"
+        },
+        "switch-split-pane": {
+          "label": "分割ペインを切り替え",
+          "description": "複数タスクを分割表示中に次のペインへ移動します"
+        },
+        "open-browser-tab": {
+          "label": "ブラウザタブを開く",
+          "description": "右サイドバーに新しい内蔵ブラウザタブを開きます"
         }
       },
       "none": "未設定",
@@ -8723,6 +8839,62 @@
             "unavailable": "このコンピューターはまだコントローラーを読めません。"
           }
         }
+      },
+      "subtitle": "ショートカットのキートップをクリックして新しいキーを登録します。",
+      "subtitleWithCheatSheet": "キートップをクリックして変更できます。いつでも {{shortcut}} でショートカット一覧を表示できます。",
+      "searchPlaceholder": "名前・説明・キーで検索…",
+      "clickToSet": "クリックして設定",
+      "clickToEdit": "クリックして変更",
+      "emptyFilter": "条件に一致するショートカットはありません。",
+      "badges": {
+        "global": "グローバル",
+        "systemConvention": "システム標準"
+      },
+      "filter": {
+        "all": "すべて",
+        "customized": "変更済み",
+        "customizedWithCount": "変更済み ({{count}})",
+        "unset": "未設定",
+        "aria": "ショートカットを絞り込む"
+      },
+      "groups": {
+        "navigation": "ナビゲーションとコマンドパレット",
+        "task": "タスク操作",
+        "composer": "入力欄とモデル",
+        "workspace": "ワークスペースとパネル",
+        "document": "ドキュメントと編集",
+        "browser": "内蔵ブラウザ"
+      },
+      "conflictBar": {
+        "message": "「{{combo}}」はすでに「{{name}}」に割り当てられています。",
+        "shortMessage": "「{{name}}」で使用中",
+        "replace": "割り当てを置換",
+        "rerecord": "やり直す"
+      },
+      "yielded": {
+        "shortcut": "既存の「{{name}}」と競合したため既定キーを譲りました。クリックして再設定できます。",
+        "voice": "音声入力ショートカットと競合したため既定キーを譲りました。クリックして再設定できます。"
+      },
+      "quickSwitchRange": {
+        "label": "表示中のタスク 1–9 へすばやく切替",
+        "description": "修飾キー長押しで番号を表示。展開すると個別に設定・削除できます",
+        "slot": "タスク {{index}}"
+      },
+      "compatibility": {
+        "title": "ターミナル互換と関連入力",
+        "goToSettings": "設定を開く",
+        "terminalPreferCtrl": {
+          "label": "内蔵ターミナルで Ctrl ショートカットを優先する",
+          "description": "ターミナルにフォーカス中、Shell・Vim・Tmux の Ctrl+B/C/E/K/N/F/R などを優先し、Ctrl+` のみ抜けるキーとして維持します。"
+        },
+        "voiceInput": {
+          "label": "音声入力ショートカット",
+          "description": "音声入力設定でプッシュトゥトークや音声入力のキーを設定します"
+        },
+        "messageSend": {
+          "label": "メッセージ送信ショートカット",
+          "description": "一般設定で Enter または修飾キー付き Enter による送信を選びます"
+        }
       }
     },
     "ghosts": {
@@ -8732,7 +8904,6 @@
         "search": "プラグインを検索",
         "clearSearch": "プラグイン検索をクリア",
         "secondaryTabsAria": "プラグインページのセクション",
-        "overviewTab": "概要",
         "addPlugin": "プラグインを追加",
         "addPluginAria": "プラグイン追加オプション",
         "githubInstall": {
@@ -9016,6 +9187,60 @@
         "cancel": "キャンセル"
       },
       "installConsent": {
+        "purposeTitle": "インストールするとできること",
+        "risksTitle": "リスクの高い権限とその影響",
+        "retainedRisks": "更新後も維持されるリスクの高い権限",
+        "noPurpose": "作者はこのプラグインの用途を説明していません。",
+        "changedSummary": "追加または変更",
+        "removedSummary": "削除",
+        "summaryMore": "{{items}}、ほか {{remaining}} 件",
+        "changedRisks": "今回の更新で追加または変更されたリスク",
+        "riskScopeExpanded": "以前からあるリスクです。今回の更新により、このリスクが生じる権限が変わります。",
+        "runInBackground": "有効にするとバックグラウンドで自動起動",
+        "runTaskCommands": "タスクでコマンドを実行",
+        "runRemoteCommands": "接続済みのデバイスでコマンドを実行",
+        "riskOutcomes": {
+          "localProgram": "アクセスできるファイルを変更または削除",
+          "taskControl": "タスクを削除したり権限を緩和したりする",
+          "safetySettings": "ファイルを復元するためのスナップショットを無効化"
+        },
+        "riskConsequences": {
+          "localProgram": "プログラムはシステムアカウントを使ってネットに接続したり、別のプログラムを起動したりできます。",
+          "residentProgram": "プラグインを有効にすると、ウィンドウを開かなくてもバックグラウンドプログラムが自動で起動します。",
+          "residentProgramAdded": "以前からこの端末でプログラムを実行できます。更新後は、有効にするとウィンドウを開かなくてもバックグラウンドプログラムが自動で起動します。",
+          "residentProgramRetained": "既存のバックグラウンドプログラムは、有効にすると引き続きウィンドウを開かなくても自動で起動します。",
+          "taskEngine": "プラグインの実行エンジンをタスクで選ぶと、自動でコマンドを実行したり、プロジェクトファイルを上書きしたりできます。",
+          "remoteCommands": "プラグインは設定済みの SSH 接続を使ってコマンドを実行できます。接続先のファイルの変更や削除、サービスの開始や停止が可能になります。",
+          "computerControl": "プラグインはあなたに代わってクリックや文字入力を行えます。アプリの設定変更、フォームの送信、コンテンツの削除が可能になります。",
+          "browserNativeProgram": "ブラウザー拡張機能は、プラグインに含まれるプログラムを起動できます。",
+          "browserExtensionConnection": "この拡張機能を使うには、先に接続して「自分のブラウザ」を選びます。",
+          "browserControl": "Cindy がブラウザーを使用すると、ログイン中のアカウントで投稿したり、サイト設定を変更したり、データを削除したりできます。",
+          "userFiles": "フォルダーを選択すると、プラグインはその中のファイルやサブフォルダーを、操作ごとの確認なしに上書きしたり削除したりできます。",
+          "taskControl": "権限が緩和されると、以前は承認が必要だった操作をタスクが実行できる場合があります。",
+          "automationControl": "プラグインは自動化を変更したり開始したりでき、あなたが不在の間もタスクが実行されます。タスクは許可された範囲でファイルの変更や接続済みサービスの利用を行い、モデルのクォータを消費する場合があります。",
+          "safetySettings": "タスクがファイルを上書きした場合、Cindy に復元用のスナップショットが残らないことがあります。",
+          "unrestrictedTasks": "プラグインは完全アクセス権を持つタスクを自ら作成できます。そのタスクは操作ごとの確認なしに、コマンドの実行やファイルの変更、削除を行える場合があります。",
+          "nativeCredentials": "プログラムは保存された認証情報（{{names}}）を読み取り、保存したり外部へ送信したりできます。"
+        },
+        "permissionGroups": {
+          "deviceAndFiles": "端末とファイル",
+          "accountsAndNetwork": "アカウントとネットワーク",
+          "tasksAndModels": "タスクと AI",
+          "codeAndBackground": "コードとバックグラウンド動作",
+          "interfaceAndNotifications": "画面と通知"
+        },
+        "allEngines": "対応するすべてのエンジン",
+        "promptFragmentScope": "{{id}} · 順序 {{order}} · {{engines}}",
+        "valueSeparator": "、",
+        "routineEventsLabel": "自動化のトリガーを提供",
+        "routineEventsConsentDetail": "このプラグインのイベントを選ぶと、自動化のトリガーとして使えます。",
+        "connectedAccount": "{{name}} アカウントに接続または使用（{{host}}）",
+        "taskFilesAccess": "プラグインのファイルを管理し、呼び出し中にタスクフォルダーへアクセス",
+        "taskFilesAccessDetail": "プラグインは自身のファイルを読み取り、一覧表示、書き込み、削除できます。AI からの呼び出し中はタスクフォルダーも読み取り、一覧表示、監視できます。タスクフォルダーへの書き込みや削除にはタスクの権限が必要です。呼び出しが終わると監視は停止します。",
+        "runPluginCode": "プラグインのコードを実行",
+        "toolWithoutConfirmation": "AI がプラグインの一部のツールを確認なしで使用",
+        "browserRunsLocalProgram": "ブラウザーからローカルプログラムを起動",
+        "runLocalProgram": "この端末でプログラムを実行",
         "installTitle": "プラグイン「{{name}}」をインストールしますか？",
         "updateTitle": "プラグイン「{{name}}」を更新しますか？",
         "installMeta": "バージョン {{version}} · {{source}}",
@@ -9289,6 +9514,7 @@
         "uiHost": "Cindy に画面とホスト操作を追加",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "viewScope": "プラグインページを表示（{{scope}}）",
           "view": "リソース「{{name}}」で{{scope}}ページを表示する",
           "resource": "{{kind}}リソース「{{name}}」を使用する",
           "contribution": "{{position}}に{{kind}}を表示する",
@@ -9737,8 +9963,6 @@
         "skip": "スキップ"
       },
       "publish": {
-        "section": "自分の公開履歴",
-        "action": "プラグインを公開…",
         "confirmTitle": "{{name}} を公開",
         "confirmDescription": "確認後、現在の組織へアップロードします。",
         "org": "組織",
@@ -9747,33 +9971,25 @@
         "size": "サイズ",
         "confirm": "公開",
         "cancel": "キャンセル",
-        "disabled": "この組織ではメンバー公開が有効になっていません。管理者に連絡してください。",
-        "loadFailed": "公開一覧を読み込めません",
-        "startFailed": "公開を開始できません",
-        "empty": "公開履歴はまだありません",
-        "unknownPlugin": "プラグイン",
-        "uploading": "公開中",
-        "badge": {
-          "validating": "検証中",
-          "processing": "処理中",
-          "pending": "審査待ち",
-          "approved": "公開済み",
-          "rejected": "却下",
-          "failed": "失敗",
-          "expired": "期限切れ"
+        "denied": {
+          "title": "このプラグインは公開できません",
+          "forbidden": "組織でメンバーによる公開がオフになっているか、公開する権限がありません。管理者に連絡してください。",
+          "archived": "このプラグインはアーカイブ済みのため、新しいバージョンを公開できません。",
+          "commonManaged": "このプラグインは管理者が一括管理しているため、ここでは公開や変更はできません。",
+          "repositoryManaged": "このプラグインはコードリポジトリから公開されています。新しいバージョンはリポジトリから公開してください。"
         },
-        "stage": {
-          "confirming": "確認待ち",
-          "hashing": "ファイルを検証中",
-          "preparing": "アップロードを作成中",
-          "uploading": "アップロード中",
-          "committing": "送信中",
-          "processing": "処理中",
-          "succeeded": "完了",
-          "failed": "失敗",
-          "expired": "期限切れ",
-          "cancelled": "キャンセル済み",
-          "cancelledTracking": "追跡を停止しました。サーバー側では処理が続いています。"
+        "progress": {
+          "title": "チーム共有への公開状況",
+          "dismiss": "この結果を閉じる",
+          "publishing": "{{name}} を公開しています…",
+          "uploading": "{{name}} をアップロード中 · {{percent}}%",
+          "submitted": "{{name}} {{version}} を審査に提出しました",
+          "published": "{{name}} {{version}} を公開しました",
+          "failed": "{{name}} を公開できませんでした。しばらくしてから再試行してください。",
+          "networkUnreachable": "{{name}} を公開できませんでした：ネットワークに接続できません。再試行できます。",
+          "versionExists": "{{name}} {{version}}：このバージョンは提出済みです。バージョン番号を変更して更新をインストールしてから、審査に再提出してください。",
+          "notAllowed": "{{name}} は公開されませんでした：このプラグインは現在公開できません",
+          "expired": "{{name}} のアップロードが期限切れになりました。公開し直してください。"
         }
       },
       "retirement": {
@@ -9932,7 +10148,8 @@
           "superseded": "後の提出に置き換え済み",
           "legacy_unverified": "過去の改訂を確認できません",
           "current": "結果未確認",
-          "cancelled": "取り消し済み"
+          "cancelled": "取り消し済み",
+          "failed": "アップロード失敗"
         },
         "reason": "理由",
         "rejectionReason": "却下理由",
@@ -10008,7 +10225,15 @@
           "RELEASE_NOTES_REQUIRED": "審査未提出：プラグインのソースにある ghost.json.releaseNotes に更新内容を記載し、更新したプラグインをインストールしてから審査に提出してください。",
           "VERSION_ALREADY_SUBMITTED": "このバージョンは提出済みです。バージョン番号を変更して更新をインストールしてから、審査に再提出してください。",
           "PLUGIN_PENDING_RELEASE_EXISTS": "別のバージョンが審査中です。その審査を確認するか取り消してください。",
-          "CONTRIBUTION_PACKAGE_CHANGED": "概要の表示後にインストール済みプラグインが変わりました。再読み込みして確認してください。"
+          "CONTRIBUTION_PACKAGE_CHANGED": "概要の表示後にインストール済みプラグインが変わりました。再読み込みして確認してください。",
+          "PLUGIN_DISABLED_BY_ADMIN": "管理者が公開を停止しました。再公開は管理者のみが行えます",
+          "PLUGIN_REVIEW_REQUIRED": "審査を通過したバージョンがまだないため、公開できません。",
+          "PLUGIN_REVIEW_FINAL": "このバージョンは審査が完了しているため、審査を取り消せません。",
+          "PLUGIN_REVIEW_STATE_CHANGED": "審査状況が変わりました。更新してからもう一度お試しください。",
+          "PLUGIN_AUDIENCE_VALIDATION_UNAVAILABLE": "現在、公開範囲を確認できません。しばらくしてから再試行してください。",
+          "PLUGIN_MEMBER_LOOKUP_UNAVAILABLE": "現在、メンバーを確認できません。しばらくしてから再試行してください。",
+          "PLUGIN_MAINTAINER_EXISTS": "このメンバーはすでにメンテナーです。",
+          "COMMON_PLUGIN_MANAGED": "このプラグインは管理者が一括管理しているため、ここでは公開や変更はできません。"
         },
         "installForAccount": "選択した元のプラグインのインストールが見つかりません。現在のアカウントで選び直し、確認してから審査に提出してください。",
         "releaseSha": "リリースパッケージの SHA-256",
@@ -10025,7 +10250,9 @@
           "approvalRequired": "このプラグインの権限はまだ承認されていません。この詳細画面で先に確認を完了してください。",
           "installationUnavailable": "このプラグインのインストールを利用できません。元のプラグインの詳細を開き直してください。",
           "sourceUnverified": "このプラグインのインストール元を確認できません。ご自身が開発したローカルのプラグインを開いてください。",
-          "publishingPermissionRequired": "このアカウントには、このプラグインを審査に提出する権限がありません。"
+          "publishingPermissionRequired": "このアカウントには、このプラグインを審査に提出する権限がありません。",
+          "teamReviewing": "このバージョンは審査中です",
+          "teamOtherReviewing": "{{version}} は審査中です"
         },
         "intro": "公開マーケット向けプラグインの公開・更新・審査状況を管理",
         "pluginColumn": "プラグイン",
@@ -10056,7 +10283,45 @@
         "cancelReviewCompleted": "審査を取り消しました。公開中のバージョンに影響はありません。",
         "cancelReviewAlreadyFinal": "審査は完了しているため取り消されませんでした。実際の結果を下に表示します。",
         "submitFailed": "提出に失敗",
-        "viewDetails": "詳細を見る"
+        "viewDetails": "詳細を見る",
+        "publishTo": "公開先",
+        "pluginList": "プラグイン",
+        "target": {
+          "team": "チーム共有",
+          "teamHint": "{{org}} のメンバーがインストールできます",
+          "publicHint": "Cindy のすべてのユーザーがインストールできます",
+          "public": "公開マーケット"
+        },
+        "next": "次へ",
+        "teamStartFailed": "公開を開始できませんでした。しばらくしてから再試行してください。",
+        "team": {
+          "delist": "公開を停止",
+          "list": "公開",
+          "delistTitle": "「{{name}}」の公開を停止しますか？",
+          "delistDescription": "メンバーにはこのプラグインが表示されず、新しくインストールすることもできません。インストール済みのものは引き続き使えますが、更新は届きません。後で再公開できます。",
+          "delistedVersion": "公開を停止 · {{version}}",
+          "delistedByAdminVersion": "公開を停止 · {{version}}。管理者が公開を停止したため、再公開は管理者のみが行えます。",
+          "listTitle": "プラグインを公開",
+          "listDescription": "このプラグインを公開しますか？公開すると、利用ポリシーで許可されたメンバーが使えるようになります。",
+          "edit": "編集",
+          "localDevelopment": "{{version}} · ローカル開発",
+          "save": "保存",
+          "editAudienceTitle": "公開範囲を編集",
+          "saveImpact": "保存すると、{{audience}}がインストールできるようになります。範囲外のメンバーはインストール済みのプラグインを引き続き使えますが、更新は届きません。",
+          "audienceChangedElsewhere": "公開範囲が別の場所で変更されたため、最新の範囲に更新しました。もう一度確認してください。",
+          "maintainers": "メンテナー",
+          "self": "（あなた）",
+          "addMaintainer": "メンテナーを追加",
+          "add": "追加",
+          "searchMaintainer": "メンバーまたは部門を検索",
+          "removeMaintainer": "削除",
+          "removeMaintainerTitle": "メンテナー {{name}} を外しますか？",
+          "removeMaintainerDescription": "あとで再び追加できます。",
+          "role": {
+            "creator": "作成者",
+            "maintainer": "メンテナー"
+          }
+        }
       },
       "fileTransfer": {
         "reading": "ファイルを読み込み中",
@@ -10065,6 +10330,61 @@
         "importing": "ファイルをインポート中",
         "finished": "ファイル処理が終了しました",
         "importFinished": "ファイルのインポートが終了しました"
+      },
+      "audience": {
+        "title": "公開範囲",
+        "all": "全メンバー",
+        "allMembersOf": "{{org}} の全メンバー",
+        "specified": "部門とメンバーを指定",
+        "choose": "部門またはメンバーを選択",
+        "add": "追加",
+        "keepCurrent": "現在の公開範囲を維持",
+        "requireOne": "部門またはメンバーを 1 つ以上選択してください",
+        "tooMany": "{{kind}}は最大 {{max}} 件です（現在 {{count}} 件）。先に減らしてください。",
+        "notFound": "見つかりません",
+        "ambiguous": "同名のメンバーが複数います。選択画面で選んでください",
+        "unresolvedLabel": "一致しなかった名前",
+        "selectedLabel": "選択中の範囲",
+        "roleLabels": {
+          "owner": "オーナー",
+          "admin": "管理者",
+          "finance": "経理",
+          "department_manager": "部門管理者",
+          "member": "一般メンバー"
+        },
+        "picker": {
+          "title": "公開範囲を選択",
+          "search": "部門、メンバー名、メールアドレスを検索",
+          "departments": "部門",
+          "members": "メンバー",
+          "emails": "メールアドレス",
+          "roles": "ロール",
+          "included": "含まれています",
+          "loadMore": "さらに表示",
+          "retry": "再試行",
+          "loading": "読み込み中…",
+          "loadFailed": "読み込めませんでした",
+          "noMembers": "一致するメンバーはいません",
+          "addEmail": "メールアドレスで追加 {{email}}",
+          "selected": "{{count}} 件を選択中",
+          "clear": "クリア",
+          "noneSelected": "まだ選択していません",
+          "remove": "{{name}} を削除",
+          "unknownDepartment": "無効になった部門",
+          "memberId": "メンバー {{id}}",
+          "searchMembersOnly": "名前またはメールアドレスでメンバーを検索",
+          "expand": "{{name}} を展開",
+          "collapse": "{{name}} を折りたたむ",
+          "cancel": "キャンセル",
+          "done": "完了",
+          "confirm": "決定"
+        },
+        "namesMore": "{{names}} など {{count}} 件",
+        "separator": "、",
+        "blocked": "指定された公開範囲では公開できません",
+        "blockedLocked": "このプラグインの公開範囲を変更できないか、現在読み込めません。キャンセルして範囲を指定せずに公開するか、プラグインの作成者に変更を依頼してください。",
+        "blockedLegacyRoles": "このプラグインの現在の公開範囲には以前のロール条件が含まれているため、公開時には変更できません。キャンセルして範囲を指定せずに公開し、その後プラグインの詳細で変更してください。",
+        "legacyRolesNote": "現在の公開範囲に以前のロール条件が含まれています。公開後にプラグインの詳細で範囲を変更してください。"
       }
     },
     "mcp": {
@@ -11942,6 +12262,7 @@
       "scanToOpen": "スキャンして Cindy アプリを開き、同じアカウントでログイン",
       "scanAnother": "別のデバイスをスキャン",
       "scanAnotherHint": "別のスマートフォンで Cindy を開く",
+      "scanAnotherToLogin": "別のデバイスでログイン",
       "myDevices": "自分のデバイス",
       "deviceOffline": "オフライン",
       "allowControl": "同じアカウントのデバイスによるこのマシンの操作を許可",
@@ -13882,6 +14203,13 @@
       "toggle": "「{{name}}」をオンにする",
       "manage": "自動化ページで管理",
       "create": "自動化ページで作成"
+    },
+    "wallpaper": {
+      "title": "壁紙",
+      "description": "この仲間を開いている間、アプリ全体に適用されます。個別に設定しない場合はアプリの壁紙に従います。",
+      "aria": "仲間の壁紙を選択",
+      "followApp": "アプリに従う",
+      "followAppHint": "現在はアプリの壁紙に従っています：{{name}}"
     }
   },
   "common": {
@@ -19303,6 +19631,16 @@
       "boundPluginEngineTaskLocationRecovery": "紐づけたタスクのプラグインエンジンの実行場所では、この自動化を実行できません。タスクのエンジンを対応するコンピューターに移すか、対応するタスクに紐づけてください。",
       "boundPluginEngineModelRecovery": "自動化のモデル設定が、紐づけたタスクのプラグインエンジンに対応していません。自動化でタスクのモデルを使うように設定してください。",
       "queueWaitTimeoutRecovery": "待機時間を超えたため、プロンプトは送信されませんでした。対象のセッションが空いたら「{{action}}」で実行できます。",
+      "automationHost": {
+        "notSelected": "このプラグインの自動化用コンピューターが選択されていません。",
+        "mismatch": "実行を試みたコンピューターは、選択された自動化用コンピューターではありません。",
+        "leaseDenied": "自動化用コンピューターで今回の実行許可を取得できませんでした。",
+        "unavailable": "自動化用コンピューターを確認できませんでした。",
+        "targetInvalid": "選択した自動化用コンピューターでこのタスクを実行してください。",
+        "contextChanged": "開始前に実行環境が変更されました。",
+        "selectedDevice": "選択したコンピューター：{{name}}",
+        "attemptedDevice": "実行を試みたコンピューター：{{id}}"
+      },
       "status": {
         "running": "実行中",
         "success": "成功",
@@ -23406,6 +23744,7 @@
     },
     "viewLimit": "開いているページが多すぎます。他のページをスクロールして画面外に移すか折りたたむと、このページが自動で開きます。",
     "pluginRevoked": "プラグインが無効化または変更されたため、このページは使用できません。",
+    "invalidCspDomain": "アプリのコンテンツセキュリティポリシーに無効なドメインが含まれているため、プレビューをブロックしました。",
     "pluginCspRejected": "ページが未宣言のドメインを要求したため、読み込みを拒否しました。",
     "filesOnExecutionComputer": "ファイルの内容は実行側のコンピューターで確認してください",
     "awaitingApproval": "確認を待っています",
@@ -24629,5 +24968,42 @@
     "review": "$t(macControlPermission.selectApp)\n「アプリを選択」が表示された場合は、制御できるアプリを限定できます。Mac 全体の制御を許可すると、すべてのアプリとデータにアクセスできます。同意する場合は各項目を読んで確認し、最後に画面下部で許可します。",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\nリモートのキーボードとマウスは Mac 全体を操作するため、Mac 全体の制御が必要です。「＋」で追加するときは「Override System Protections」を選び、一覧にある場合は ⓘ で「Control Your Entire Mac and All Apps」をオンにします。一部のアプリだけを許可していると、macOS はリモートのキーボードとマウス操作をすべてブロックします。許可する前に、macOS が示すアクセス範囲を確認してください。",
     "chosenAppsOnly": "{{app}} は選択したアプリしか制御できないため、macOS がリモートのキーボードとマウス操作をすべてブロックしています。リモート操作するには、「System & App Protection Override」で {{app}} の右の ⓘ をクリックし、「Control Your Entire Mac and All Apps」をオンにします。"
+  },
+  "shortcuts": {
+    "palette": {
+      "title": "コマンドパレット",
+      "placeholder": "タスクを検索、または > でコマンドを実行…",
+      "commandsPlaceholder": "実行するコマンドを入力…",
+      "empty": "一致するタスクやコマンドはありません",
+      "completeTask": "現在のタスクを完了",
+      "archiveTask": "現在のタスクをアーカイブ",
+      "openShortcutSettings": "ショートカットをカスタマイズ",
+      "openAutomations": "自動化を開く",
+      "openSkills": "スキルを開く",
+      "commandPrefixHint": "> でコマンド絞り込み",
+      "footerNavigate": "移動",
+      "footerRun": "実行",
+      "footerClose": "閉じる",
+      "sections": {
+        "tasks": "タスク",
+        "commands": "コマンド"
+      }
+    },
+    "cheatsheet": {
+      "title": "キーボードショートカット一覧",
+      "customize": "カスタマイズ",
+      "searchPlaceholder": "ショートカットを検索…",
+      "empty": "一致するショートカットはありません",
+      "hint": "未設定のコマンドは検索するか「設定 > キーボードショートカット」で確認できます。"
+    },
+    "toast": {
+      "taskCompleted": "タスクを完了にしました",
+      "taskArchived": "タスクをアーカイブしました",
+      "taskMarkedDone": "このラウンドを既読にしました",
+      "undo": "元に戻す",
+      "noAttentionTasks": "確認待ちのタスクはありません",
+      "notificationsMuted": "このタスクの通知をミュートしました",
+      "notificationsUnmuted": "このタスクの通知ミュートを解除しました"
+    }
   }
 }

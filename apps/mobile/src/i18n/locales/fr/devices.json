@@ -477,6 +477,32 @@
         "restore": "Restaurer la tâche",
         "process": "Marquer comme traitée (archiver)",
         "empty": "La boîte de réception est vide",
+        "cleared": {
+          "coffee": {
+            "title": "Tout est fait",
+            "body": "Plus rien en attente. Prenez un café et soufflez un peu."
+          },
+          "sun": {
+            "title": "Beau travail aujourd’hui",
+            "body": "Tout ce qui vous attendait est réglé. Sortez profiter du soleil."
+          },
+          "moon": {
+            "title": "Reposez-vous l’esprit tranquille",
+            "body": "Rien ne vous attend. Les nouveaux résultats apparaîtront ici."
+          },
+          "sprout": {
+            "title": "Tout est clair",
+            "body": "Respirez profondément, étirez-vous et accordez-vous un peu d’espace."
+          },
+          "armchair": {
+            "title": "Boîte vide",
+            "body": "Installez-vous confortablement et détendez-vous. Vous l’avez bien mérité."
+          },
+          "music": {
+            "title": "Offrez-vous une chanson",
+            "body": "Votre travail est bouclé pour l’instant. Mettez votre casque et profitez."
+          }
+        },
         "snoozeFailed": "Impossible de conserver l’heure du report. Vérifiez la connexion et mettez à jour l’ordinateur hébergeant cette tâche.",
         "hours": "Dans {{count}} heures",
         "hours_one": "Dans {{count}} heure",
@@ -876,7 +902,8 @@
       "dingtalk": "DingTalk",
       "discord": "Discord"
     },
-    "voice": "Appel vocal"
+    "voice": "Appel vocal",
+    "wallpaper": "Fond d'écran"
   },
   "companionImport": {
     "title": "Importer un ami",

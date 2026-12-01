@@ -37,10 +37,18 @@ import {
 } from '@cindy/maker-shared/botGroupMentions';
 import { createBotGroupMemberSearch } from '@cindy/maker-shared/botGroupMemberSearch';
 import {
+  botGroupMentionMemberRoleBadge,
   chatGroupMentionRoster,
   isActiveBotGroupMember,
+  mergeBotGroupMentionRecency,
+  sortBotGroupMentionCandidates,
   type BotGroupComposerPlanState,
+  type BotGroupMentionRecency,
 } from '@cindy/maker-shared/botGroupPresentation';
+import {
+  recordMobileBotGroupMentionedTargets,
+  useMobileBotGroupMentionRecency,
+} from './botGroupMentionRecency';
 import { Text } from '@/components/AppText';
 import { PaperPlaneIcon } from '@/components/PaperPlaneIcon';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
@@ -96,13 +104,16 @@ function focusFromTimeline(input: TextInputInstance | null) {
 }
 
 export function BotGroupComposer({
-  ref, pullThrough, members, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, uploadAttachment, quoteMessageId, onSend, onStop, topic = false, placeholder: placeholderOverride, maskIndicator, onParticipate,
+  ref, pullThrough, groupId, members, recentMentionedAt, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, uploadAttachment, quoteMessageId, onSend, onStop, topic = false, placeholder: placeholderOverride, maskIndicator, onParticipate,
 }: {
   ref?: Ref<BotGroupComposerHandle>;
   pullThrough?: ComposerPullThroughBridge;
   maskIndicator?: import('react').ReactNode;
   onParticipate?(): void;
+  groupId?: string;
   members: readonly BotGroupMemberView[];
+  recentMentionedAt?: BotGroupMentionRecency | null;
+  assistantEnabled?: boolean;
   conversationKind?: 'direct';
   allowMentionAll?: boolean;
   allowMentionAllBots?: boolean;
@@ -171,8 +182,20 @@ export function BotGroupComposer({
   const mediaLibraryEnabled = canBrowsePhotoLibraryDirectly(Platform.OS);
 
   const activeMembers = useMemo(() => members.filter(isActiveBotGroupMember), [members]);
-  const mentionMembers = useMemo(() => chatGroupMentionRoster(members, conversationKind), [members, conversationKind]);
-  const mentionCandidates = useMemo(() => mentionMembers.filter(isActiveBotGroupMember), [mentionMembers]);
+  const mentionMembers = useMemo(() => chatGroupMentionRoster(members, conversationKind, assistantEnabled), [members, conversationKind, assistantEnabled]);
+  const selfActorId = useMemo(() => members.find(member => member.isSelf === true)?.actorId, [members]);
+  const recencyScopeKey = selfActorId || deviceId || 'local';
+  const persistedMentionRecency = useMobileBotGroupMentionRecency(
+    recencyScopeKey, groupId, !deviceId && selfActorId && conversationKind !== 'direct' ? recentMentionedAt : undefined,
+  );
+  const effectiveMentionRecency = useMemo(
+    () => mergeBotGroupMentionRecency(persistedMentionRecency, recentMentionedAt),
+    [persistedMentionRecency, recentMentionedAt],
+  );
+  const mentionCandidates = useMemo(
+    () => sortBotGroupMentionCandidates(mentionMembers.filter(isActiveBotGroupMember), effectiveMentionRecency),
+    [mentionMembers, effectiveMentionRecency],
+  );
   const searchMembers = useMemo(() => createBotGroupMemberSearch(mentionCandidates), [mentionCandidates]);
   const allLabel = t('groupChat.mention.all');
   const allBotsLabel = t('groupChat.mention.allBots');
@@ -336,6 +359,8 @@ export function BotGroupComposer({
       release = tray.holdForSend(attachmentIds);
       await onSend({ text: attempt.text, mentions, clientId: attempt.clientId, division: attempt.division, attachments,
         ...(topic && alsoSendToMain ? { alsoSendToMain: true as const } : {}) });
+      // Computer-backed sends have a receipt here; direct Chat Server sends are still queued.
+      if (deviceId && mentions.botIds.length > 0) recordMobileBotGroupMentionedTargets(recencyScopeKey, groupId, mentions.botIds);
       attemptRef.current = null;
       setAlsoSendToMain(false);
       tray.clearSent(attachmentIds);
@@ -419,7 +444,16 @@ export function BotGroupComposer({
             ? <View style={styles.everyone}><Users size={iconSize.sm} color={colors.textSecondary} /></View>
             : <BotGroupAvatar deviceId={deviceId} identity={identityFor(option.member.botId, option.member.name)} size={BOT_GROUP_STEP_AVATAR_SIZE} online={online} />}
           <Text numberOfLines={1} style={styles.pickerName}>{option.label}</Text>
-          {option.kind !== 'member' ? <Text numberOfLines={1} style={styles.pickerHint}>{t(option.kind === 'allBots' ? 'groupChat.mention.allBotsHint' : 'groupChat.mention.allHint')}</Text> : null}
+          {(() => {
+            const trailingHint = option.kind !== 'member'
+              ? t(option.kind === 'allBots' ? 'groupChat.mention.allBotsHint' : 'groupChat.mention.allHint')
+              : (() => {
+                  const badge = botGroupMentionMemberRoleBadge(option.member);
+                  if (!badge) return null;
+                  return t(badge === 'buddy' ? 'groupChat.groupSettings.teammateTag' : `groupChat.settings.roles.${badge}`);
+                })();
+            return trailingHint ? <Text numberOfLines={1} style={styles.pickerHint}>{trailingHint}</Text> : null;
+          })()}
           </Pressable>
         </CompanionFadeIn>)}
       </ScrollView>
