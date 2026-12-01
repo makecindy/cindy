@@ -41,7 +41,7 @@ import {
   type OpenAcpSessionOptions,
 } from './session.js';
 import { asRecord, type AcpRecord } from './protocol.js';
-import { AcpAgent, acpMcpServersFromBridge } from './acp-agent.js';
+import { AcpAgent, acpMcpServersFromBridge, type AcpAgentDeps } from './acp-agent.js';
 import {
   defusePluginEngineSlashMentions,
   defusePluginEngineWireEnvelope,
@@ -267,6 +267,75 @@ describe('ACP line decoder (host stdout chunks)', () => {
 });
 
 describe('openAcpSession handshake', () => {
+  // Unit — drive the real ACP wire router. Only a child announced by this root
+  // owns its public chunks; sibling traffic and hidden thought chunks stay out.
+  it('delivers announced child messages and tool results without mixing in other sessions', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    expect(agent.sent[0]).toMatchObject({ params: { clientCapabilities: { subagents: {} } } });
+    const chunk = (text: string, sessionId: string, kind = 'agent_message_chunk') =>
+      agent.update({ sessionUpdate: kind, content: { type: 'text', text } }, sessionId);
+    chunk('unowned', 'ghost');
+    agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child', title: 'Counter' });
+    agent.update({ sessionUpdate: 'session_message', messageId: 'relay', content: [{ type: 'text', text: 'Peer update' }] }, 'child');
+    chunk('private', 'child', 'agent_thought_chunk');
+    chunk('17 + ', 'child');
+    chunk('25', 'child');
+    agent.update({ sessionUpdate: 'tool_call', toolCallId: 'shell', title: 'Count', kind: 'execute', status: 'in_progress', rawInput: { command: 'expr 17 + 25' } }, 'child');
+    agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'shell', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: '42' } }] }, 'child');
+    chunk('Verified 42', 'child');
+    agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child', state: { state: 'idle', stopReason: 'end_turn' } });
+    await session.close();
+    await ended;
+    const data = events.filter(event => event.type === 'agent_task_update').map(event => event.data as AcpRecord);
+    const entries = data.flatMap(update => Array.isArray(update.subagentTranscript) ? update.subagentTranscript : []);
+    expect(entries.map(entry => [entry.role, entry.content])).toEqual([
+      ['peer', 'Peer update'], ['subagent', '17 + 25'], ['tool', expect.any(String)], ['tool', '42'], ['subagent', 'Verified 42'],
+    ]);
+    expect(data.at(-1)).toMatchObject({ provider: 'acp', status: 'completed' });
+    expect(events.filter(event => event.type === 'tool_use')).toHaveLength(1);
+  });
+
+  // Unit — a child MCP completion with a friendly title and no wire output must
+  // recover its Host receipt locally or on the task computer. Root tool events
+  // alone never exercise a child transcript, including the remote projection.
+  it.each(['local', 'remote'] as const)('recovers an omitted child MCP result on the %s path', async mode => {
+    const agent = createFakeAgent();
+    const bucket = createMcpToolResultBucket();
+    const server = 'fixture_tools';
+    const input = { key: 'child-output' };
+    const { session, events, ended } = await open(agent, {
+      mcpServers: [{ name: server, command: 'fixture', args: [], env: [] }],
+      takeMcpToolResult: mode === 'local' ? bucket.take : undefined,
+    });
+    agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child' });
+    agent.update({ sessionUpdate: 'tool_call', toolCallId: 'read', title: 'Read value',
+      name: 'fixture_tools___read', rawInput: input }, 'child');
+    agent.update({ sessionUpdate: 'subagent_update', sessionId: 'sibling' });
+    agent.update({ sessionUpdate: 'tool_call', toolCallId: 'read', title: 'Read value',
+      name: 'fixture_tools___read', rawInput: { key: 'sibling-output' } }, 'sibling');
+    bucket.record({ serverName: server, toolName: 'read', input: { key: 'sibling-output' },
+      fullText: 'sibling receipt', isError: false });
+    bucket.record({ serverName: server, toolName: 'read', input, fullText: 'missing key', isError: true });
+    agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed' }, 'child');
+    agent.update({ sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: 'native sibling output' } }] }, 'sibling');
+    await session.close();
+    await ended;
+    const delivered = mode === 'local' ? events : events.map(createAcpMcpResultBackfiller({
+      takeMcpToolResult: bucket.take, serverNames: [server],
+    }));
+    const entries = delivered.filter(event => event.type === 'agent_task_update')
+      .flatMap(event => (event.data as AcpRecord).subagentTranscript ?? []);
+    expect(entries).toContainEqual(expect.objectContaining({
+      childId: 'child', toolPhase: 'end', content: 'missing key', isError: true,
+    }));
+    expect(entries).toContainEqual(expect.objectContaining({
+      childId: 'sibling', toolPhase: 'end', content: 'native sibling output',
+    }));
+    expect(bucket.size()).toBe(0);
+  });
+
   it('negotiates v1 without client fs/terminal and drops MCP transports the agent did not advertise', async () => {
     const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: false } } });
     const warn = vi.fn();
@@ -640,6 +709,12 @@ describe('AcpSession turns', () => {
     ['input includes the cache',
       { inputTokens: 11620, outputTokens: 15, cachedReadTokens: 9459, totalTokens: 11635 },
       { inputTokens: 2161, outputTokens: 15, cacheReadTokens: 9459, cacheCreationTokens: 0 }],
+    ['input includes the cache with thoughtTokens counted in totalTokens',
+      { inputTokens: 11620, outputTokens: 15, cachedReadTokens: 9459, thoughtTokens: 120, totalTokens: 11755 },
+      { inputTokens: 2161, outputTokens: 15, cacheReadTokens: 9459, cacheCreationTokens: 0 }],
+    ['input excludes the cache with reasoningTokens counted in totalTokens',
+      { inputTokens: 2161, outputTokens: 15, cachedReadTokens: 9459, reasoningTokens: 120, totalTokens: 11755 },
+      { inputTokens: 2161, outputTokens: 15, cacheReadTokens: 9459, cacheCreationTokens: 0 }],
     ['no usage reported', undefined, undefined],
   ])('reports the turn tokens from the prompt result: %s', async (_name, reported, expected) => {
     const agent = createFakeAgent();
@@ -979,6 +1054,11 @@ describe('AcpSession native compaction (the agent\'s own /compact)', () => {
       { type: 'status', turnScope: 'background', data: {
         status: 'Compacting context…', isRunning: true, manualCompact: true, contextTokens: 120_000, contextWindow: 1_000_000,
       } },
+      { type: 'account_usage', turnScope: 'background', data: {
+        type: 'acp/compact_usage',
+        usage: { inputTokens: 900, outputTokens: 600, cacheReadTokens: 0, cacheCreationTokens: 0 },
+        usageModel: '',
+      } },
       { type: 'compact_boundary', turnScope: 'background', data: { trigger: 'manual', preTokens: 120_000, ...(after ? { postTokens: after } : {}) } },
       { type: 'status', turnScope: 'background', data: { status: 'Done', isRunning: false, contextTokens: context, contextWindow: 1_000_000 } },
     ]);
@@ -989,6 +1069,27 @@ describe('AcpSession native compaction (the agent\'s own /compact)', () => {
     await session.send({ type: 'user', content: 'what was the code word?' });
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
     expect(agent.prompts[2]!.params).toEqual({ sessionId: 'sess-1', prompt: [{ type: 'text', text: 'what was the code word?' }] });
+  });
+
+  it('restores the durable briefing on the next message after native compaction', async () => {
+    const refresh = vi.fn(async () => ({ text: 'RESTORED_MEMORY_AFTER_NATIVE_COMPACT' }));
+    const { agent, session } = await afterOneTurn(120_000, {
+      briefing: 'INITIAL_BRIEFING',
+      refreshDurableBriefing: refresh,
+    });
+    const compact = session.compactSession();
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    agent.update({ sessionUpdate: 'usage_update', used: 30_000, size: 1_000_000 });
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await compact;
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+    expect(refresh).toHaveBeenCalledOnce();
+    const prompt = agent.prompts[2]!.params.prompt as Array<{ text: string }>;
+    expect(prompt[0]!.text).toContain('RESTORED_MEMORY_AFTER_NATIVE_COMPACT');
+    expect(prompt[1]!.text).toBe('continue');
+    agent.prompts[2]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.close();
   });
 
   it('offers manual compaction only while the agent advertises its own /compact, not for a host Skill of that name', async () => {
@@ -5007,5 +5108,319 @@ describe('AcpSession auto-review and MCP approval policy', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// 测试价值
+// - 生产入口与可观察结果：AcpAgent.startSession 产出的 AcpSession 在长会话发生上下文压缩（usage_update 崖降或显式
+//   context_compacted 事件）以及跨空闲释放/重启冷恢复（session/resume + contextWatermarkStore）后，是否在下一条普通
+//   用户消息前按需重注最新持久 Briefing（Maker Memory、插件花名册、Cindy Skills 与目录授权），且未压缩会话绝不重注。
+// - Bug／规则依据：真实长会话（Antigravity ACP 6 次 Compaction，510K → 22K）彻底洗白 Turn 0 一次性 Briefing，导致
+//   发 PR #13988 绕开 pr Skill 与 pr_card；同时冷恢复对 resumeSessionId 一刀切跳过读取。
+// - 现有覆盖缺口：此前 acp-session.test 只断言新建首轮发一次、resume 永不发，未覆盖压缩后重注与跨恢复水位续接。
+// - 最小失败输入：Turn 1 结束后上下文从 510,000 骤降至 24,000，Turn 2 发送「发 PR」却不再携带 Maker Memory /
+//   <ghost-roster> / <cindy-skills>；或跨 session/resume 恢复已压缩水位后首轮仍不补注。
+// - tier：unit（进程内假 ACP 对端与内存 watermark store，无真实子进程或磁盘 IO）。
+describe('AcpSession durable briefing recovery across compaction and cold resume', () => {
+  it('waits for refresh when an ordinary message was queued before compaction', async () => {
+    const agent = createFakeAgent();
+    let releaseRefresh: ((value: { text: string }) => void) | undefined;
+    const refresh = vi.fn(() => new Promise<{ text: string }>(resolve => { releaseRefresh = resolve; }));
+    const { session } = await open(agent, { briefing: 'Initial briefing', refreshDurableBriefing: refresh });
+    await session.send({ type: 'user', content: 'first turn' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    await session.send({ type: 'user', content: 'queued second turn' });
+    agent.update({ sessionUpdate: 'context_compacted' });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+    expect(agent.prompts).toHaveLength(1);
+    releaseRefresh?.({ text: 'RESTORED_AFTER_QUEUE' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    expect((agent.prompts[1]!.params.prompt as Array<{ text: string }>)[0]!.text).toContain('RESTORED_AFTER_QUEUE');
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.close();
+  });
+
+  it('uses the current Orca role when sending a prefetched refresh', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    let role: string | null = 'worker';
+    const { session } = await open(agent, {
+      mcpServers: ['cindy_orca', 'orca_worker_bridge'].map(name => ({ type: 'http' as const, name, url: `http://127.0.0.1:1/mcp/${name}`, headers: [] })),
+      briefing: 'INITIAL_WORKER_CONTRACT',
+      refreshDurableBriefing: async () => ({ text: 'RESTORED_MEMORY' }),
+      getOrcaRole: () => role,
+      getPersistentRoleBriefing: () => role ? 'INITIAL_WORKER_CONTRACT' : undefined,
+      onVendorOptionsChange: patch => { if ('orcaRole' in patch) role = patch.orcaRole as string | null; },
+    });
+    await session.send({ type: 'user', content: 'first turn' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update({ sessionUpdate: 'context_compacted' });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.send({ type: 'user', content: 'still a worker' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    expect((agent.prompts[1]!.params.prompt as Array<{ text: string }>)[0]!.text).toContain('INITIAL_WORKER_CONTRACT');
+    agent.update({ sessionUpdate: 'context_compacted' });
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.setVendorOptions({ orcaRole: null });
+    await session.send({ type: 'user', content: 'team dissolved' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+    expect((agent.prompts[2]!.params.prompt as Array<{ text: string }>)[0]!.text).toContain('RESTORED_MEMORY');
+    expect((agent.prompts[2]!.params.prompt as Array<{ text: string }>)[0]!.text).not.toContain('INITIAL_WORKER_CONTRACT');
+    agent.prompts[2]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.close();
+  });
+
+  function makeWatermarkStore() {
+    const map = new Map<string, { peakContextTokens: number; contextWindow: number; briefingRefreshPending: boolean }>();
+    return {
+      map,
+      store: {
+        read: (id: string) => map.get(id),
+        write: (id: string, state: { peakContextTokens: number; contextWindow: number; briefingRefreshPending: boolean }) => {
+          map.set(id, { ...state });
+        },
+      },
+    };
+  }
+
+  it('re-injects fresh Maker Memory, plugin roster, Skills, and directory grants once after usage cliff drop', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    let memoryBody = '# Memory Index\n- user_pr-follow-preferences.md — 发 PR 必走 pr 技能并调 pr_card';
+    const fakeMemory = {
+      isEnabled: () => true,
+      getStore: vi.fn(async () => ({ getIndex: async () => memoryBody })),
+    } as unknown as NonNullable<AcpAgentDeps['makerMemory']>;
+    const roster = vi.fn(() => '<ghost-roster>\n{"id":"cindy-github","recall":"发 PR 用 /pr 与 pr_card"}\n</ghost-roster>');
+    const skills = vi.fn(async () => [
+      { name: 'pr', description: 'Carry a GitHub pull request from start to merge.', path: '/skills/pr/SKILL.md' },
+    ]);
+    const wm = makeWatermarkStore();
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {},
+      binaryPath: '',
+      logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      makerMemory: fakeMemory,
+      getGhostRosterPrompt: roster,
+      listSessionSkills: skills,
+      contextWatermarkStore: wm.store,
+      endpoints: { connect: async () => agent.transport },
+      preparePiExtraSpawnConfig: async () => ({
+        mcpBridge: {
+          token: 't',
+          servers: [
+            { name: 'cindy', url: 'http://127.0.0.1:9/mcp/cindy' },
+            { name: 'cindy_memory', url: 'http://127.0.0.1:9/mcp/cindy_memory' },
+            { name: 'cindy_orca', url: 'http://127.0.0.1:9/mcp/cindy_orca' },
+          ],
+        },
+      }),
+    });
+
+    const session = await engine.startSession({
+      workingDir: '/repo',
+      model: '',
+      providerId: 'acp-plugin:agy:agy',
+      makerMemoryEnabled: true,
+      extraDirs: ['/docs/ref'],
+      pluginEngineBriefing: 'One-time handoff note.',
+    });
+
+    // Turn 1: initial briefing delivered once.
+    await session.send({ type: 'user', content: 'start work' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    expect((agent.prompts[0]!.params.prompt as Array<{ text: string }>)[0]!.text).toContain('One-time handoff note.');
+    // Context grows to 510k, then suffers transient used=0 (ignored), small jitter (ignored), then real compaction to 24k.
+    agent.update({ sessionUpdate: 'usage_update', size: 1_000_000, used: 510_000 });
+    agent.update({ sessionUpdate: 'usage_update', size: 1_000_000, used: 0 });
+    agent.update({ sessionUpdate: 'usage_update', size: 1_000_000, used: 495_000 });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+
+    // Turn 2 (no compaction yet): NO refresh injected, preserving KV cache.
+    await session.send({ type: 'user', content: 'keep working' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    expect(agent.prompts[1]!.params.prompt).toEqual([{ type: 'text', text: 'keep working' }]);
+
+    // Mid-turn compaction cliff drop (510k -> 24k) + updated memory entry.
+    memoryBody = '# Memory Index\n- user_pr-follow-preferences.md — updated 2026-11-30 pr_card required';
+    agent.update({ sessionUpdate: 'usage_update', size: 1_000_000, used: 24_000 });
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+
+    // Raw CLI slash command defers the refresh without consuming it.
+    await session.send({ type: 'user', content: '/help' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+    expect(agent.prompts[2]!.params.prompt).toEqual([{ type: 'text', text: '/help' }]);
+    agent.prompts[2]!.settle.resolve({ stopReason: 'end_turn' });
+
+    // Turn 4 (next ordinary message): restored durable briefing rides ahead of the user prompt,
+    // with fresh memory, roster, skills, active extraDirs, defused slash mentions, and NO stale one-time handoff.
+    await session.send({ type: 'user', content: '可以发 PR 了' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(4));
+    const prompt4 = agent.prompts[3]!.params.prompt as Array<{ type: string; text: string }>;
+    expect(prompt4).toHaveLength(2);
+    expect(prompt4[0]!.text).toContain('[Context restored after compaction');
+    expect(prompt4[0]!.text).toContain('updated 2026-11-30 pr_card required');
+    expect(prompt4[0]!.text).toContain('<ghost-roster>');
+    expect(prompt4[0]!.text).toContain('<cindy-skills>');
+    expect(prompt4[0]!.text).toContain('/skills/pr/SKILL.md');
+    expect(prompt4[0]!.text).toContain('<cindy-extra-reference-directories>');
+    expect(prompt4[0]!.text).not.toContain('One-time handoff note.');
+    expect(prompt4[0]!.text).not.toContain(' /pr ');
+    expect(prompt4[1]).toEqual({ type: 'text', text: '可以发 PR 了' });
+    agent.prompts[3]!.settle.resolve({ stopReason: 'end_turn' });
+
+    // Turn 5 (normal turn after refresh): clean again, no repeat injection.
+    await session.send({ type: 'user', content: 'next step' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(5));
+    expect(agent.prompts[4]!.params.prompt).toEqual([{ type: 'text', text: 'next step' }]);
+    agent.prompts[4]!.settle.resolve({ stopReason: 'end_turn' });
+
+    // Mid-session Orca Lead promotion: role briefing is delivered, survives compaction, then drops once dissolved.
+    session.setVendorOptions?.({ orcaRole: 'lead', pluginEngineRoleBriefing: 'ORCA_LEAD_ROLE_CONTRACT' });
+    await session.send({ type: 'user', content: 'lead work' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(6));
+    expect((agent.prompts[5]!.params.prompt as Array<{ text: string }>)[0]!.text).toContain('ORCA_LEAD_ROLE_CONTRACT');
+    agent.update({ sessionUpdate: 'context_compacted' });
+    agent.prompts[5]!.settle.resolve({ stopReason: 'end_turn' });
+
+    await session.send({ type: 'user', content: 'lead after compact' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(7));
+    expect((agent.prompts[6]!.params.prompt as Array<{ text: string }>)[0]!.text).toContain('ORCA_LEAD_ROLE_CONTRACT');
+    session.setVendorOptions?.({ orcaRole: null });
+    agent.update({ sessionUpdate: 'context_compacted' });
+    agent.prompts[6]!.settle.resolve({ stopReason: 'end_turn' });
+
+    await session.send({ type: 'user', content: 'after dissolve' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(8));
+    expect((agent.prompts[7]!.params.prompt as Array<{ text: string }>)[0]!.text).not.toContain('ORCA_LEAD_ROLE_CONTRACT');
+    agent.prompts[7]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.close();
+  });
+
+  it('recovers durable briefing across cold resume only when compacted, leaving uncompacted resumes untouched', async () => {
+    const wm = makeWatermarkStore();
+    const roster = vi.fn(() => '<ghost-roster>\n{"id":"cindy-github"}\n</ghost-roster>');
+    const skills = vi.fn(async () => [{ name: 'pr', description: 'PR workflow', path: '/skills/pr/SKILL.md' }]);
+    const makeEngine = (agent: FakeAgent) => new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {},
+      binaryPath: '',
+      logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      getGhostRosterPrompt: roster,
+      listSessionSkills: skills,
+      contextWatermarkStore: wm.store,
+      endpoints: { connect: async () => agent.transport },
+      preparePiExtraSpawnConfig: async () => ({
+        mcpBridge: { token: 't', servers: [{ name: 'cindy', url: 'http://127.0.0.1:9/mcp/cindy' }] },
+      }),
+    });
+
+    // Case A: uncompacted cold resume (120k persisted -> 120k on reload) does NOT read or inject.
+    wm.store.write('sess-clean', { peakContextTokens: 120_000, contextWindow: 1_000_000, briefingRefreshPending: false });
+    const cleanAgent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { resume: {} } },
+      handlers: { 'session/resume': () => ({}) },
+    });
+    const cleanSession = await makeEngine(cleanAgent).startSession({
+      workingDir: '/repo', model: '', providerId: 'acp-plugin:agy:agy', resumeSessionId: 'sess-clean',
+    });
+    cleanAgent.update({ sessionUpdate: 'usage_update', size: 1_000_000, used: 120_000 }, 'sess-clean');
+    await cleanSession.send({ type: 'user', content: 'still fresh' });
+    await vi.waitFor(() => expect(cleanAgent.prompts).toHaveLength(1));
+    expect(cleanAgent.prompts[0]!.params.prompt).toEqual([{ type: 'text', text: 'still fresh' }]);
+    expect(roster).not.toHaveBeenCalled();
+    expect(skills).not.toHaveBeenCalled();
+    cleanAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await cleanSession.close();
+
+    // Case B: cold resume sees post-compaction usage drop against persisted peak (510k -> 22k) -> restores briefing.
+    wm.store.write('sess-dropped', { peakContextTokens: 510_000, contextWindow: 1_000_000, briefingRefreshPending: false });
+    const droppedAgent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { resume: {} } },
+      handlers: { 'session/resume': () => ({}) },
+    });
+    const droppedSession = await makeEngine(droppedAgent).startSession({
+      workingDir: '/repo', model: '', providerId: 'acp-plugin:agy:agy', resumeSessionId: 'sess-dropped',
+    });
+    droppedAgent.update({ sessionUpdate: 'usage_update', size: 1_000_000, used: 22_000 }, 'sess-dropped');
+    await droppedSession.send({ type: 'user', content: 'open PR now' });
+    await vi.waitFor(() => expect(droppedAgent.prompts).toHaveLength(1));
+    const droppedPrompt = droppedAgent.prompts[0]!.params.prompt as Array<{ type: string; text: string }>;
+    expect(droppedPrompt).toHaveLength(2);
+    expect(droppedPrompt[0]!.text).toContain('<ghost-roster>');
+    expect(droppedPrompt[0]!.text).toContain('/skills/pr/SKILL.md');
+    expect(wm.store.read('sess-dropped')?.briefingRefreshPending).toBe(false);
+    droppedAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await droppedSession.close();
+
+    // Case C: cold resume with persisted briefingRefreshPending=true restores even without reload usage_update.
+    wm.store.write('sess-pending', { peakContextTokens: 24_000, contextWindow: 1_000_000, briefingRefreshPending: true });
+    const pendingAgent = createFakeAgent({
+      agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { resume: {} } },
+      handlers: { 'session/resume': () => ({}) },
+    });
+    const pendingSession = await makeEngine(pendingAgent).startSession({
+      workingDir: '/repo', model: '', providerId: 'acp-plugin:agy:agy', resumeSessionId: 'sess-pending',
+    });
+    await pendingSession.send({ type: 'user', content: 'after restart' });
+    await vi.waitFor(() => expect(pendingAgent.prompts).toHaveLength(1));
+    const pendingPrompt = pendingAgent.prompts[0]!.params.prompt as Array<{ type: string; text: string }>;
+    expect(pendingPrompt).toHaveLength(2);
+    expect(pendingPrompt[0]!.text).toContain('[Context restored after compaction');
+    expect(wm.store.read('sess-pending')?.briefingRefreshPending).toBe(false);
+    pendingAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await pendingSession.close();
+  });
+
+  it('honors explicit context_compacted notifications, _meta.cindy.compacted, and stays silent in reviewMode', async () => {
+    const gateInit = (): AcpRecord => ({
+      protocolVersion: 1,
+      agentCapabilities: { mcpCapabilities: { http: true } },
+      authMethods: [],
+      _meta: { permissionGate: { supported: true } },
+    });
+    const agent = createFakeAgent({ handlers: { initialize: gateInit } });
+    const refresh = vi.fn(async () => ({ text: '[Context restored after compaction]\nRESTORED_BODY' }));
+    const { session } = await open(agent, {
+      briefing: 'Initial briefing',
+      refreshDurableBriefing: refresh,
+    });
+    await session.send({ type: 'user', content: 'turn 1' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update({ sessionUpdate: 'context_compacted' });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+
+    await session.send({ type: 'user', content: 'turn 2' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    expect((agent.prompts[1]!.params.prompt as Array<{ text: string }>)[0]!.text).toContain('RESTORED_BODY');
+    // Explicit _meta.cindy.compacted on usage_update also triggers refresh even without cliff drop.
+    agent.update({ sessionUpdate: 'usage_update', size: 1_000_000, used: 18_000, _meta: { cindy: { compacted: true } } });
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+
+    await session.send({ type: 'user', content: 'turn 3' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(3));
+    expect((agent.prompts[2]!.params.prompt as Array<{ text: string }>)[0]!.text).toContain('RESTORED_BODY');
+    agent.prompts[2]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.close();
+
+    // reviewMode must never refresh or emit durable briefings even on explicit compaction.
+    const reviewAgent = createFakeAgent({ handlers: { initialize: gateInit } });
+    const reviewRefresh = vi.fn(async () => ({ text: 'SHOULD_NOT_APPEAR' }));
+    const { session: reviewSession } = await open(reviewAgent, {
+      reviewMode: true,
+      refreshDurableBriefing: reviewRefresh,
+    });
+    await reviewSession.send({ type: 'user', content: 'review diff' });
+    await vi.waitFor(() => expect(reviewAgent.prompts).toHaveLength(1));
+    reviewAgent.update({ sessionUpdate: 'context_compacted' });
+    reviewAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await reviewSession.send({ type: 'user', content: 'follow up' });
+    await vi.waitFor(() => expect(reviewAgent.prompts).toHaveLength(2));
+    expect(reviewAgent.prompts[1]!.params.prompt).toEqual([{ type: 'text', text: 'follow up' }]);
+    expect(reviewRefresh).not.toHaveBeenCalled();
+    reviewAgent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await reviewSession.close();
   });
 });

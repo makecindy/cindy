@@ -749,6 +749,43 @@ html:lang(ko) {
   45% { transform: scaleY(0.85); }
 }
 
+/* ── Sidebar task list ↔ inbox mode toggle (DESIGN.md §14.4). Both icons stay
+   mounted on HTML wrappers so switching retargets mid-flight on motion tokens. ── */
+.task-mode-toggle [data-mode-icon] {
+  opacity: 0;
+  transition:
+    opacity var(--motion-fast) var(--motion-ease-in),
+    transform var(--motion-fast) var(--motion-ease-in);
+}
+.task-mode-toggle [data-mode-icon='tasks'] {
+  transform: translate(-1.5px, 1.5px) scale(0.66) rotate(-12deg);
+}
+.task-mode-toggle [data-mode-icon='inbox'] {
+  transform: translate(1.5px, -1.5px) scale(0.66) rotate(12deg);
+}
+.task-mode-toggle[data-mode='tasks'] [data-mode-icon='tasks'],
+.task-mode-toggle[data-mode='inbox'] [data-mode-icon='inbox'] {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity var(--motion-enter) var(--motion-ease-out) var(--motion-instant),
+    transform var(--motion-enter) var(--motion-ease-out) var(--motion-instant);
+}
+.task-mode-toggle-dot {
+  opacity: 0;
+  transform: scale(0.35);
+  transition:
+    opacity var(--motion-fast) var(--motion-ease-in),
+    transform var(--motion-fast) var(--motion-ease-in);
+}
+.task-mode-toggle-dot[data-mode-unread='visible'] {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity var(--motion-enter) var(--motion-ease-out) var(--motion-instant),
+    transform var(--motion-enter) var(--motion-ease-out) var(--motion-instant);
+}
+
 /* ── Desktop composer send / stop (DESIGN.md §14.4「Desktop composer send / stop」,
    owner-approved Design Lab send-button v5, 2026-11-18). SendButton only sets
    data attributes; every duration here is a motion token. ── */
@@ -1401,6 +1438,11 @@ body.resizing-pane [data-ghost-webview] {
   .first-run-shift {
     animation: none !important;
     will-change: auto;
+  }
+
+  .task-mode-toggle [data-mode-icon],
+  .task-mode-toggle-dot {
+    transition: none;
   }
 }
 
@@ -2300,6 +2342,11 @@ mark.doc-search-mark [class] {
   color: inherit;
 }
 
+/* Keep a lingering Radix wrapper for the display-only quota card from blocking settings navigation. */
+[data-radix-popper-content-wrapper]:has(> [data-smart-routing-quota-tooltip]) {
+  pointer-events: none;
+}
+
 /* Settings search navigation briefly marks the section selected from the
    sidebar. Reuse the existing dual-theme search tokens instead of baking a
    light-only color into the settings surface. */
@@ -2605,6 +2652,11 @@ html[data-plugin-ui-hidden~='windowControls'] [data-plugin-ui-element='windowCon
     backdrop-filter: blur(4px);
     -webkit-backdrop-filter: blur(4px);
     animation: modal-scrim-in var(--motion-enter) var(--motion-ease-out);
+  }
+  .modal-scrim[data-wallpaper-preview='true'] {
+    background-color: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
   }
   .modal-panel.-translate-x-1\/2 {
     animation-name: modal-panel-in-centered;

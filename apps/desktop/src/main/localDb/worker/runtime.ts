@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import type Database from 'better-sqlite3';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
+import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
 import type {
   LogEvent,
   VecStatusEvent,
@@ -52,6 +53,7 @@ export function createWorkerDatabase(
     registerCjkSeg(db);
     assertCjkSegRegistered(db);
     ensureCjkFtsTempTriggersInstalled(db);
+    installHistorySessionWriteCounters(db);
 
     if (dbPath !== ':memory:') {
       const vec = loadSqliteVecAtPath(db, opts.sqliteVecExtPath);

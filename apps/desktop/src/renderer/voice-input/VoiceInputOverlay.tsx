@@ -2221,5 +2221,6 @@ export function VoiceInputOverlay() {
 }
 
 function supportsSystemAudioMute(): boolean {
-  return window.electronAPI.platform === 'darwin' || window.electronAPI.platform === 'win32';
+  const platform = window.electronAPI.platform;
+  return platform === 'darwin' || platform === 'win32' || platform === 'linux';
 }

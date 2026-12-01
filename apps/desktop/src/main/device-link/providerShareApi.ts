@@ -95,15 +95,17 @@ const legacyProviderShareApi = createProviderShareApi({
   async request(path, options) {
     try {
       if (!agentNetAllowsLegacy()) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Encrypted sharing route required');
+      const retryableRead = options.method === 'GET' || path === '/api/device-link/provider-shares/preview';
       return await serverApiFetch<unknown>(path, {
         method: options.method,
         body: options.body,
-        // 每次物理请求(含自动刷新令牌后重试)前复验：换了账号或区域不能提交旧口令。
+        // 每次物理请求(含自动刷新令牌或瞬时网关重试)前复验：换了账号或区域不能提交旧口令。
         baseUrl: () => {
           if (!options.isCurrent()) throw new ProviderShareScopeChangedError();
           return getClientEndpoint('deviceLinkApiBaseUrl');
         },
         timeoutMs: 15_000,
+        ...(retryableRead ? { transientGatewayRetries: 1 as const } : {}),
         cache: 'no-store',
         logLabel: '/api/device-link/provider-shares',
         redactErrorDetails: true,
@@ -134,7 +136,7 @@ const listingApi = createProviderShareApi({ captureScope, request: async (path, 
   const received = path.endsWith('/received');
   const legacy = () => serverApiFetch<unknown>(path, { method: options.method, body: options.body,
     baseUrl: () => { if (!options.isCurrent()) throw new ProviderShareScopeChangedError(); return getClientEndpoint('deviceLinkApiBaseUrl'); },
-    timeoutMs: 1500, cache: 'no-store', logLabel: '/api/device-link/provider-shares', redactErrorDetails: true,
+    timeoutMs: 1500, transientGatewayRetries: 1, cache: 'no-store', logLabel: '/api/device-link/provider-shares', redactErrorDetails: true,
     allowedRedactedErrorCodes: ALLOWED_REDACTED_CODES });
   return await listAgentNetProviderShares(received, legacy) ?? legacy();
 } });
@@ -202,6 +204,13 @@ export function providerShareHiddenByEncryptedOnly(shareId: string): boolean {
   return agentNetOnlyEncryptedByUser() && !agentNetSharingRoute('provider-share', shareId);
 }
 
+/** True when the share lives on a native Agent-Net sharing service (V2/V3) rather than legacy Device Link (including linked V1 shares). */
+export function isAgentNetProviderShare(shareId: string | undefined): boolean {
+  if (!shareId) return false;
+  try { return Boolean(agentNetSharingRoute('provider-share', shareId)); }
+  catch { return false; }
+}
+
 /** A V2 invitation carries its public root and service. Validate before pinning;
  * no account token, private root or transport seed is sent to that service. */
 export function resolveAgentNetProviderShareLink(input: string): { invitation: string; identityCard?: string; api: ProviderShareApi } | null {
@@ -245,7 +254,7 @@ export async function grantProviderShareDelegation(input: {
         if (!scope.isCurrent()) throw new ProviderShareScopeChangedError();
         return getClientEndpoint('deviceLinkApiBaseUrl');
       },
-      timeoutMs, signal, cache: 'no-store',
+      timeoutMs, signal, transientGatewayRetries: 1, cache: 'no-store',
       logLabel: '/api/device-link/provider-shares/delegations',
       redactErrorDetails: true, allowedRedactedErrorCodes: ALLOWED_REDACTED_CODES,
     });
@@ -271,7 +280,7 @@ export async function revokeProviderShareDelegation(input: {
         if (!scope.isCurrent()) throw new ProviderShareScopeChangedError();
         return getClientEndpoint('deviceLinkApiBaseUrl');
       },
-      timeoutMs, signal, cache: 'no-store',
+      timeoutMs, signal, transientGatewayRetries: 1, cache: 'no-store',
       logLabel: '/api/device-link/provider-shares/delegations/revoke',
       redactErrorDetails: true, allowedRedactedErrorCodes: ALLOWED_REDACTED_CODES,
     });
@@ -296,7 +305,7 @@ const delegationChecks = createProviderShareDelegationChecks({
           if (!scope.isCurrent()) throw new ProviderShareScopeChangedError();
           return getClientEndpoint('deviceLinkApiBaseUrl');
         },
-        timeoutMs, signal, cache: 'no-store',
+        timeoutMs, signal, transientGatewayRetries: 1, cache: 'no-store',
         logLabel: '/api/device-link/provider-shares/delegations/check',
         redactErrorDetails: true, allowedRedactedErrorCodes: ALLOWED_REDACTED_CODES,
       });

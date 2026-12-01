@@ -49,9 +49,15 @@ class UsageBreakdown(snapshot: WidgetSnapshot?, val money: Boolean) {
     return if (key >= named.size) palette.otherModel else palette.model(key)
   }
 
-  /** Non-zero parts of `total(key)`, largest first; beyond `limit` the smallest merge into one "other" row (key -1). */
+  /** Rank individual series first. The last model slot is already an aggregate from the host. */
   fun ranked(limit: Int, total: (Int) -> Double): List<Pair<Int, Double>> {
-    val rows = keys.map { it to total(it) }.filter { it.second > 0 }.sortedByDescending { it.second }
+    val otherKey = models?.size
+    val rows = keys.filter { it != otherKey }.map { it to total(it) }
+      .filter { it.second > 0 }.sortedByDescending { it.second }.toMutableList()
+    if (otherKey != null) {
+      val other = total(otherKey)
+      if (other > 0) rows.add(otherKey to other)
+    }
     if (rows.size <= limit) return rows
     return rows.take(limit - 1) + (-1 to rows.drop(limit - 1).sumOf { it.second })
   }

@@ -38,7 +38,17 @@ export interface WorktreeRecycleRecord {
   /** Keeps a failed Git ref deletion eligible for the startup sweep, without exposing recovery. */
   discardedSnapshot?: Pick<NonNullable<WorktreeRecycleRecord['snapshot']>, 'ref' | 'commit'>;
   /** `untracked` marks a tree that also holds new non-ignored files; older snapshots relied on `archive`. */
-  snapshot?: { head: string; headRef?: string | null; tree: string; indexTree: string; commit: string; ref: string; indexHash: string; untracked?: true };
+  snapshot?: {
+    head: string;
+    headRef?: string | null;
+    tree: string;
+    indexTree: string;
+    conflictTree?: string;
+    commit: string;
+    ref: string;
+    indexHash: string;
+    untracked?: true;
+  };
   restoredGeneration?: string;
   /** Temporary checkout used to repair a partially removed worktree. */
   restoreCheckoutPath?: string;
@@ -69,6 +79,11 @@ export interface WorktreeRecycleRecord {
    * ran fallback `fs.rm` through Electron's ASAR-patched `node:fs/promises`.
    */
   asarRmRetry?: true;
+  /**
+   * The one fresh retry budget for a historical `unmerged-conflict` pause created before
+   * recovery snapshots preserved unresolved merge/rebase/cherry-pick conflict state natively.
+   */
+  conflictSnapshotRetry?: true;
   /** When deletion was first allowed to start; files written since stop a resumed removal. */
   removingSince?: number;
   /** Ignored and nested paths a snapshot left out, captured when removal began. */
@@ -115,6 +130,9 @@ function parseRecord(raw: string, id: string): WorktreeRecycleRecord {
     || (record.deviceIdDriftRetry !== undefined && record.deviceIdDriftRetry !== true)
     || (record.sparseOrSubmoduleRetry !== undefined && record.sparseOrSubmoduleRetry !== true)
     || (record.asarRmRetry !== undefined && record.asarRmRetry !== true)
+    || (record.conflictSnapshotRetry !== undefined && record.conflictSnapshotRetry !== true)
+    || (record.snapshot?.conflictTree !== undefined
+      && (typeof record.snapshot.conflictTree !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(record.snapshot.conflictTree)))
     || (record.discardedSnapshot !== undefined && (
       !record.discardedSnapshot || record.phase !== 'removed'
       || typeof record.discardedSnapshot.ref !== 'string'

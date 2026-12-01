@@ -31,13 +31,14 @@ import { SlidersHorizontal, Star } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { MixedBalanceSummary, useMixedBalanceLookup } from './MixedBalance';
 import { EffortQuickMenu, EffortQuickMenuPopover, RowQuickConfigButton } from './EffortQuickMenu';
 import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { Tip } from '@/components/ui/tooltip';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
-import { requestPluginEnginesRefresh } from '@/hooks/usePluginEngines';
+import { requestPluginEnginesRefresh, retainActivePluginEnginePicker } from '@/hooks/usePluginEngines';
 import { formatCompactTimeUntilReset } from '@/lib/compactQuotaCountdown';
 import { toast } from '@/lib/toast';
 import { LOCAL_MODEL_FAVORITE_STORE } from '@/state/agentDeviceFavorites';
@@ -688,6 +689,7 @@ function EngineBlock({
   const effortLabel = usePluginEngineEffortLabel();
   // An engine of another computer carries that computer's name, like a provider of another computer.
   const engineLabel = usePluginEngineChoiceLabel()(engine);
+  const mixed = useMixedBalanceLookup()(engine.providerId);
   const { usage, now } = usePluginEngineUsage(engine, usageScope);
   // The configuration flyout of one row (reasoning level), placed like a built-in row's flyout.
   const [flyout, setFlyout] = useState<{ rowId: string; anchor: HTMLElement } | null>(null);
@@ -717,7 +719,9 @@ function EngineBlock({
       {/* Shared menu group label (DESIGN §4 Menu text): 12px / 500 meta, like the provider headings. */}
       <div className="flex flex-wrap items-center gap-1.5 px-2.5 pb-1 pt-2 text-12 font-medium leading-[1.33] text-[var(--cmd-palette-item-meta,var(--text-tertiary))]">
         <span title={engineLabel} className="truncate">{engineLabel}</span>
-        {selectable && engine.reportsUsage && <PluginEngineGroupQuota engine={engine} usage={usage} now={now} />}
+        {selectable && (mixed && !engine.deviceId
+          ? <MixedBalanceSummary balance={mixed} />
+          : engine.reportsUsage && <PluginEngineGroupQuota engine={engine} usage={usage} now={now} />)}
       </div>
       {hint && (
         <div
@@ -1093,7 +1097,6 @@ export function PluginEngineFavoriteRow({
   active,
   configurationEnabled = true,
   interactionDisabled = false,
-  readable = false,
   measurementOnly = false,
   usageScope,
   tabIndex = 0,
@@ -1110,7 +1113,6 @@ export function PluginEngineFavoriteRow({
   active: boolean;
   configurationEnabled?: boolean;
   interactionDisabled?: boolean;
-  readable?: boolean;
   measurementOnly?: boolean;
   usageScope?: ProviderUsageScope | null;
   tabIndex?: number | undefined;
@@ -1171,11 +1173,11 @@ export function PluginEngineFavoriteRow({
       className={cn(
         COMPOSER_MENU_ROW,
         '[&+[data-unified-anchor]]:mt-1 group/row flex w-full cursor-pointer flex-col px-3 py-2',
-        readable && 'min-w-0',
+        'min-w-0',
         interactionDisabled && 'cursor-not-allowed opacity-50',
       )}
     >
-      <div className={cn('flex gap-2', readable ? 'min-w-0 items-start' : 'items-center')}>
+      <div className="flex min-w-0 items-center gap-2">
         <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center">
           {!measurementOnly && (
             <PluginEngineIcon size={15} iconDataUrl={resolved.engine.iconDataUrl} />
@@ -1185,7 +1187,7 @@ export function PluginEngineFavoriteRow({
           title={label}
           className={cn(
             'min-w-0 font-medium leading-5',
-            readable ? 'flex-1 [overflow-wrap:anywhere]' : 'truncate',
+            'truncate',
           )}
         >
           {label}
@@ -1241,7 +1243,7 @@ export function PluginEngineFavoriteRow({
           )
         )}
         {configurationEnabled && resolved.effort && (
-          <span data-model-row-meta className={cn('flex shrink-0 items-center gap-2', !readable && 'ml-auto')}>
+          <span data-model-row-meta className="ml-auto flex shrink-0 items-center gap-2">
             {adjustable && onQuickConfig && !measurementOnly ? (
               <RowQuickConfigButton
                 open={quickConfigOpen}
@@ -1272,16 +1274,12 @@ export function PluginEngineFavoriteRow({
       {measurementOnly ? (
         <span
           title={engineLabel}
-          className={cn(
-            'min-w-0 max-w-[36ch] truncate text-12 font-normal leading-[1.4] text-[var(--text-secondary)]',
-            !readable && 'pl-[26px] pt-px',
-          )}
+          className="min-w-0 max-w-[36ch] truncate pl-[26px] pt-px text-12 font-normal leading-[1.4] text-[var(--text-secondary)]"
         >
           {engineLabel}
         </span>
       ) : (
         <PluginEngineModelSourceDetails
-          className={readable ? 'w-full min-w-0 pl-0 pt-0' : undefined}
           engineLabel={engineLabel}
           usage={usage}
           modelId={resolved.row.id}
@@ -1423,9 +1421,7 @@ export function PluginEngineSessionPanel({
   useEffect(() => setPending(null), [picker.modelId, picker.effort]);
   const listLabel = t('newChat.modelSelector.modelListAria');
   // Opening the task's model menu refreshes the engine's models like a provider's (cooldown in main).
-  useEffect(() => {
-    (picker.readCatalogue ?? requestPluginEnginesRefresh)();
-  }, [picker.readCatalogue]);
+  useEffect(() => retainActivePluginEnginePicker(picker.readCatalogue ?? requestPluginEnginesRefresh), [picker.readCatalogue]);
   if (!picker.engine) {
     return (
       <div role="status" data-plugin-engine-missing className="w-[280px] max-w-full px-3 py-3 text-13 leading-[1.5] text-[var(--text-secondary)]">

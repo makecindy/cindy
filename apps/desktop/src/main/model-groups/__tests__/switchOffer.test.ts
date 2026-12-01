@@ -1,3 +1,4 @@
+import { testModelChoiceStore } from '../../maker-ipc/__tests__/helpers/modelChoiceStore';
 /**
  * 测试价值
  * - 生产入口与可观察结果：computeModelGroupSwitchOffer(model-groups:switch-offer 的实现)——撞配额横幅里提议换到谁，
@@ -54,8 +55,9 @@ import {
   unbindModelGroupSession,
 } from '../sessionBindings.js';
 import { createModelGroupHandlers } from '../handlersCore.js';
+import * as modelGroupStore from '../store.js';
 import { runDeviceLinkInvokeContext, runOutsideDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
-import { runModelGroupBeforeSend, type RunModelGroupBeforeSendSessionRow } from '../applyTurnRouting.js';
+import { runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts, type RunModelGroupBeforeSendSessionRow } from '../applyTurnRouting.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
 import {
   applyPendingAgentSwitchIfIdle,
@@ -64,6 +66,12 @@ import {
   projectPendingModelGroupTarget,
   type MakerSessionAgentSwitchHandlerDeps,
 } from '../../maker-ipc/sessionAgentSwitchHandler.js';
+
+import {
+  clearSessionRuntimeControlState,
+  getSessionRuntimeControlSnapshot,
+  recordSessionRuntimeRouteChange,
+} from '../../maker-ipc/sessionRuntimeControl.js';
 
 const NOW = Date.UTC(2026, 10, 11, 4);
 const HOUR = 3_600_000;
@@ -423,6 +431,133 @@ describe('model group session bindings', () => {
     expect(await resolve(false, true)).toMatchObject({ outcome: 'routed', route: open });
   });
 
+  // Unit, restart regression: existing matching tests keep the in-memory target.
+  // Go through the real bind, stored projection, resolver and send-time application
+  // with a new switch registry. Disable the previewed source before reopening.
+  it.each(['route-last', 'manual-last', 'route-fast-off'] as const)('keeps the last explicit choice (%s)', async (last) => {
+    const sessionId = 'restart-choice';
+    const selection = { type: 'route' as const, id: 'r' };
+    const a = { agentKind: 'pi', providerId: 'a', model: 'model-a' } as const;
+    const b = { agentKind: 'pi', providerId: 'b', model: 'model-b', agentDeviceId: 'computer-b' } as const;
+    const currentRow = { ...a, source: 'desktop', agentDeviceId: null, fastMode: last === 'route-fast-off' };
+    let bExcluded = false;
+    const config = () => ({ routes: [{ id: 'r', name: 'Route', strategy: 'order' as const,
+      candidates: [{ ...b, ...(bExcluded ? { off: true } : {}) }, a] }] });
+    const view = (id: string, model: string) => ({ id, name: id, connected: true, source: 'user',
+      agents: ['pi'], routing: { pi: { enabled: true } },
+      models: { pi: [{ id: model, name: model, efforts: [] }] },
+    }) as unknown as ProviderView;
+    const resolver = createModelGroupResolver({
+      config, views: async () => [view('a', a.model)], agents: () => ['pi'],
+      locations: async () => ({ status: 'ready', locations: [{ agentDeviceId: 'computer-b' }] }),
+      remoteViews: async () => ({ views: [view('b', b.model)], stale: false }),
+      harnessInstalled: async () => true, quotaWindows: async () => new Map(),
+      remoteInvocable: () => false, scope: () => 'owner-1', now: () => NOW,
+    });
+    const store = testModelChoiceStore(() => 'owner-1');
+    const newRegistry = () => createPendingAgentSwitchRegistry(store);
+    const first = newRegistry();
+    const pickB = () => first.set(sessionId, {
+      targetAgentKind: 'pi', providerId: b.providerId, model: b.model, targetAgentDeviceId: b.agentDeviceId,
+      rememberRemoteSelection: true,
+    });
+    const handlers = createModelGroupHandlers({
+      isDeviceLink: () => true, deviceLinkOrigin: () => 'owner', runtime: () => ({ resolver }),
+      readSessionTarget: async () => currentRow,
+      readPendingSessionTarget: (id: string) => projectPendingModelGroupTarget(first.get(id)),
+      readSessionModelChoice: store.read,
+      saveDeferredRouteChoice: async (...[id, choice, options]: Parameters<NonNullable<Parameters<typeof createModelGroupHandlers>[0]['saveDeferredRouteChoice']>>) => {
+        await store.write(id, { kind: 'route', selection: choice, options });
+        first.forget(id);
+      },
+    } as unknown as Parameters<typeof createModelGroupHandlers>[0]);
+    await pickB();
+    const selected = await handlers.resolve({ selection, existingSession: true });
+    expect(selected).toMatchObject({ outcome: 'routed', route: b, supportsDeferredSessionSelection: true });
+    const readConfig = vi.spyOn(modelGroupStore, 'readModelGroupsConfigForSelected').mockImplementation(config);
+    try {
+      await expect(handlers.bindSession({ sessionId, selection, deferSelection: last === 'route-fast-off' ? { fastMode: false } : {} })).resolves.toEqual({ deferred: true });
+    } finally {
+      readConfig.mockRestore();
+    }
+    if (last === 'manual-last') await pickB();
+    bExcluded = true;
+
+    const reloaded = newRegistry();
+    await reloaded.restore?.(sessionId);
+    const projection = async () => {
+      const saved = await store.read(sessionId);
+      return projectModelGroupSessionBinding({
+      deferredRoute: saved?.choice.kind === 'route' ? saved.choice.selection : undefined,
+      binding: readModelGroupSessionBinding(sessionId), config: config(), current: currentRow,
+      pending: projectPendingModelGroupTarget(reloaded.get(sessionId)),
+      });
+    };
+    if (last === 'manual-last') {
+      expect(await projection()).toBeNull();
+      expect(reloaded.get(sessionId)).toMatchObject({ model: b.model, providerId: b.providerId, targetAgentDeviceId: b.agentDeviceId });
+      const dispatch = vi.fn();
+      await applyPendingAgentSwitchIfIdle({
+        pendingSwitches: reloaded,
+        getSessionRow: async () => ({
+          id: sessionId, ...currentRow, status: 'active', remoteHostId: null, orcaRole: null, sdkSessionId: null,
+        }),
+        getLiveSession: () => null,
+        closeSession: async () => {},
+        listMessagesForHandoff: async () => [],
+        applyAgentSwitchToDb: async (_id, change) => {
+          dispatch({ providerId: change.providerId, agentDeviceId: change.agentDeviceId });
+        },
+        setSessionProvider: () => {},
+        insertBoundaryMessage: async () => 'boundary-1',
+        applyResumeFallbackAtomically: async () => {},
+        setPendingHandoff: () => {},
+        bootstrapSwitchedSession: async () => {},
+        withCloseSuppressed: async (_id, run) => run(),
+        log: { info: vi.fn(), warn: vi.fn() },
+      }, sessionId);
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith({ providerId: b.providerId, agentDeviceId: b.agentDeviceId });
+      expect(reloaded.get(sessionId)).toBeUndefined();
+      return;
+    }
+    expect(await projection()).toMatchObject({ routeName: 'Route', selection, pendingSwitch: true });
+    expect(reloaded.get(sessionId)).toBeUndefined();
+    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    const applySameEngineRoute = vi.fn<Parameters<typeof runModelGroupBeforeSend>[0]['applySameEngineRoute']>(
+      async ({ modelChoiceCommit }) => {
+        if (modelChoiceCommit) store.land(sessionId, modelChoiceCommit);
+        return {};
+      },
+    );
+    await runModelGroupBeforeSend({
+      readSession: async () => currentRow,
+      readDeferredChoice: store.read,
+      commitUnchangedDeferredChoice: async (id, commit) => {
+        await store.write(id, { kind: 'applied', binding: commit.binding }, commit.expected);
+      },
+      settleAppliedChoice: async (id) => {
+        const record = await store.read(id);
+        if (record?.choice.kind !== 'applied' || !record.choice.binding) throw new Error('missing receipt');
+        bindModelGroupSession(id, record.choice.binding.selection, record.choice.binding.pickedKey);
+        await store.clear(id, record.raw);
+      },
+      resolveDeferredSelection: resolver.resolve,
+      commitDeferredSelection: resolver.commit,
+      evaluateTurnRouting: async () => ({ action: 'keep', reason: 'unbound' }),
+      performCrossSwitch, applySameEngineRoute,
+    }, sessionId);
+    const bound = await readActiveModelGroupBindingForDispatch(sessionId, currentRow);
+    expect(bound).toMatchObject({ selection, pickedKey: modelGroupCandidateKey(a) });
+    expect(await store.read(sessionId)).toBeNull();
+    expect(performCrossSwitch).not.toHaveBeenCalled();
+    if (last === 'route-fast-off') {
+      // #14225: the same model with Fast enabled must apply an explicit off choice.
+      expect(applySameEngineRoute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fastMode: false }));
+    } else {
+      expect(applySameEngineRoute).not.toHaveBeenCalled();
+    }
+  });
+
   it('keeps only the newest records', () => {
     const bindings = Object.fromEntries(Array.from({ length: MODEL_GROUP_SESSION_BINDINGS_MAX }, (_, n) =>
       [`s${n}`, { selection: { type: 'route', id: 'r1' }, pickedKey: CURRENT, at: n + 1 }]));
@@ -686,6 +821,94 @@ describe('model group session bindings', () => {
     await applyPendingAgentSwitchIfIdle(deps, sessionId);
     expect(Boolean(readModelGroupSessionBinding(sessionId))).toBe(routed);
   });
+
+  // #14225, unit: dispatch a saved route to a different model or computer and
+  // observe runtime attribution and the cross-computer history boundary. The
+  // pre-send tests previously checked only the target and binding. A normal
+  // unavailable-source fallback is the control for the same dispatch adapters.
+  it.each(['same engine', 'cross computer', 'automatic'] as const)(
+    'records the pre-send route change origin (%s)',
+    async (scenario) => {
+      const sessionId = 'presend-attribution';
+      const selection = { type: 'route', id: 'r1' } as const;
+      const from = { agentKind: 'pi', providerId: 'a', model: 'model-a', agentDeviceId: null } as const;
+      const target = {
+        agentKind: 'pi', providerId: 'b', model: 'model-b',
+        agentDeviceId: scenario === 'cross computer' ? 'computer-b' : null,
+      } as const;
+      const store = testModelChoiceStore(() => 'owner-1');
+      if (scenario !== 'automatic') {
+        await store.write(sessionId, { kind: 'route', selection, options: {} });
+      }
+      const insertBoundaryMessage = vi.fn<MakerSessionAgentSwitchHandlerDeps['insertBoundaryMessage']>(async () => 'boundary');
+      const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+        getSessionRow: async () => ({ id: sessionId, ...from, status: 'active', remoteHostId: null, orcaRole: null, sdkSessionId: null }),
+        getLiveSession: () => null,
+        assertAgentDeviceRouteUsable: async () => null,
+        closeSession: async () => {},
+        listMessagesForHandoff: async () => [],
+        applyAgentSwitchToDb: async (id, _patch, commit) => {
+          if (commit) store.land(id, commit);
+        },
+        setSessionProvider: () => {}, insertBoundaryMessage,
+        applyResumeFallbackAtomically: async () => {}, setPendingHandoff: () => {},
+        bootstrapSwitchedSession: async () => {},
+        withCloseSuppressed: async (_id, run) => run(),
+        log: { info: vi.fn(), warn: vi.fn() },
+      };
+      const applySameEngineRoute = vi.fn<RunModelGroupBeforeSendPorts['applySameEngineRoute']>(async ({
+        sessionId: id, model, providerId, routeChangeAttribution, modelChoiceCommit,
+      }) => {
+        if (modelChoiceCommit) store.land(id, modelChoiceCommit);
+        recordSessionRuntimeRouteChange(id, {
+          ...routeChangeAttribution, from, to: { ...from, model, providerId },
+        });
+        return {};
+      });
+
+      try {
+        const a = { agentKind: from.agentKind, providerId: from.providerId, model: from.model };
+        const b = { ...target, agentDeviceId: target.agentDeviceId ?? undefined };
+        const evaluateTurnRouting = vi.fn<RunModelGroupBeforeSendPorts['evaluateTurnRouting']>((id, current, turn) =>
+          evaluateModelGroupBeforeSend({
+            readBinding: () => ({ selection, pickedKey: modelGroupCandidateKey(a), at: NOW }),
+            config: () => ({ routes: [{ ...route('order'), candidates: [a, b] }] }),
+            candidateFacts: async () => [fact('A', null, false), fact('B', null)],
+            now: () => NOW,
+          }, id, current, turn),
+        );
+        const result = await runModelGroupBeforeSend({
+          applySameEngineRoute,
+          performCrossSwitch: (params) => performSessionAgentSwitch(switchDeps, {
+            ...params, applyNow: true, configStaged: true, preserveModelGroupBinding: true,
+          }),
+          readSession: async () => ({ ...from, source: 'desktop' }),
+          readDeferredChoice: store.read,
+          resolveDeferredSelection: async () => ({
+            outcome: 'routed', groupName: 'Route', route: b,
+            modelName: b.model, sourceName: b.providerId, why: 'only', quota: null, trace: [],
+          }),
+          evaluateTurnRouting,
+        }, sessionId);
+        const attribution = scenario === 'automatic'
+          ? { by: 'model-group', reason: 'preflight-unavailable' }
+          : { by: 'user', reason: 'explicit' };
+        expect(result.switched).toBe(true);
+        expect(evaluateTurnRouting).toHaveBeenCalledTimes(scenario === 'automatic' ? 1 : 0);
+        if (scenario === 'cross computer') {
+          expect(applySameEngineRoute).not.toHaveBeenCalled();
+          expect(insertBoundaryMessage).toHaveBeenCalledTimes(1);
+          expect(insertBoundaryMessage.mock.calls[0]?.[1].attribution).toMatchObject(attribution);
+        } else {
+          expect(applySameEngineRoute).toHaveBeenCalledTimes(1);
+          expect(insertBoundaryMessage).not.toHaveBeenCalled();
+        }
+        expect(getSessionRuntimeControlSnapshot(sessionId).lastRouteChange).toMatchObject({ ...attribution, from, to: target });
+      } finally {
+        clearSessionRuntimeControlState(sessionId);
+      }
+    },
+  );
 
   // #13658 review (unit): the task row has only the base route, but recovery needs
   // to recognize the binding and preserve the suffix when the provider has several accounts.

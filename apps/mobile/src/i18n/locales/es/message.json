@@ -89,16 +89,16 @@
       "followDefaultHint": "Predeterminado: {{model}}",
       "defaultNone": "Sin modelo disponible",
       "modelUnavailable": "El modelo guardado no está disponible. Elige otro.",
-      "noModelsHint": "Activa Cindy AI o añade un proveedor BYOK (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM) en los ajustes de \"{{device}}\".",
-      "byokDesktopHint": "Compatible con Cindy AI y proveedores BYOK locales; añade nuevas claves API en Proveedores de modelos en \"{{device}}\".",
+      "noModelsHint": "Activa Cindy AI o añade un proveedor BYOK (OpenAI, Alibaba Cloud Model Studio, Zhipu GLM) en los ajustes de “{{device}}”.",
+      "byokDesktopHint": "Compatible con Cindy AI y proveedores BYOK locales; añade nuevas claves API en Proveedores de modelos en “{{device}}”.",
       "customVoiceActive": "Voz personalizada activa",
       "manualVoice": "Introducir ID de voz manualmente",
       "manualVoicePlaceholder": "Introduce un ID de voz, p. ej. marin",
       "applyVoice": "Guardar",
       "scopeFootnote": "El modelo y la voz se guardan solo para este amigo y se sincronizan entre móvil y escritorio.",
       "nextCallHint": "Los cambios se aplicarán en tu próxima llamada de voz sin interrumpir la actual.",
-      "offline": "\"{{device}}\" está sin conexión. Vuelve a conectar para cambiar los ajustes de voz.",
-      "hostUpgrade": "Cindy en \"{{device}}\" aún no admite ajustes de voz desde el móvil. Actualiza la app de escritorio.",
+      "offline": "“{{device}}” está sin conexión. Vuelve a conectar para cambiar los ajustes de voz.",
+      "hostUpgrade": "Cindy en “{{device}}” aún no admite ajustes de voz desde el móvil. Actualiza la app de escritorio.",
       "loadFailed": "No se pudieron cargar los ajustes de voz. Inténtalo de nuevo.",
       "saveFailed": "No se pudo guardar. Inténtalo de nuevo.",
       "retry": "Reintentar"
@@ -763,5 +763,24 @@
       "action1": "Revisa la tarjeta de error debajo para conocer la causa exacta y si conviene reintentar.",
       "action2": "Puedes pulsar «Reintentar» o enviar un nuevo mensaje para continuar aprovechando lo ya mostrado."
     }
+  },
+  "botStartedTasks": {
+    "started": "Tareas iniciadas",
+    "handedTo": "Tareas encargadas",
+    "open": "Abrir la tarea «{{title}}»",
+    "untitled": "Tarea sin título",
+    "startedOne": "Iniciada",
+    "handedToOne": "Encargada a",
+    "status": {
+      "running": "En ejecución",
+      "needsAction": "Esperando tu acción",
+      "error": "Error",
+      "idle": "Inactiva"
+    }
+  },
+  "botTaskLetter": {
+    "replied": "respondió",
+    "toggle": "Mostrar u ocultar la respuesta de «{{title}}»",
+    "openTask": "Abrir tarea"
   }
 }
