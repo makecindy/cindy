@@ -649,6 +649,7 @@ export class RemoteHost {
    */
   async exec(cmd: string, opts?: ExecOpts): Promise<ExecResult> {
     const timeoutMs = opts?.timeoutMs ?? 60_000;
+    const deadline = Date.now() + timeoutMs;
     const label = opts?.label ?? 'exec';
     // 轮 40-w4-t7 HIGH:默认输出上限 —— 远端命令失控 flood 时无上限缓冲会把
     // 主进程内存/CPU 拉爆。显式传 maxOutputBytes 的调用可覆盖(保持向后兼容;
@@ -657,7 +658,7 @@ export class RemoteHost {
     const capActive = maxOutputBytes !== 0;
 
     return await new Promise<ExecResult>((resolve, reject) => {
-      this.openExecChannel(cmd, { env: opts?.env }, (err, channel) => {
+      this.openExecChannel(cmd, { env: opts?.env, timeoutMs }, (...[err, channel]) => {
         if (err) return reject(err);
 
         let stdout = '';
@@ -672,7 +673,7 @@ export class RemoteHost {
           try { channel.signal('TERM'); } catch { /* server may reject SIGTERM */ }
           try { channel.close(); } catch { /* already gone */ }
           reject(new Error(`${label} timed out after ${timeoutMs}ms`));
-        }, timeoutMs);
+        }, Math.max(0, deadline - Date.now()));
 
         // maxOutputBytes:边读边计数,越界即停止缓冲并 teardown 远端命令,
         // 防止任意命令把无上限输出攒进 main 进程内存。teardown 后照常等
@@ -748,7 +749,8 @@ export class RemoteHost {
    */
   async execStream(cmd: string, opts?: ExecStreamOpts): Promise<ExecStreamHandle> {
     return await new Promise<ExecStreamHandle>((resolve, reject) => {
-      const execOpts: { pty?: boolean; env?: Record<string, string> } = {};
+      const execOpts: { pty?: boolean; env?: Record<string, string>; timeoutMs?: number } = {};
+      execOpts.timeoutMs = opts?.timeoutMs;
       if (opts?.pty) execOpts.pty = true;
       if (opts?.env) execOpts.env = opts.env;
 
@@ -759,7 +761,8 @@ export class RemoteHost {
       const cleanup = (): void => {
         if (timer) { clearTimeout(timer); timer = undefined; }
       };
-      if (opts?.timeoutMs && opts.timeoutMs > 0) {
+      // OpenSSH owns its setup timer so expiry also closes the pending ssh process.
+      if (!this.openSsh && opts?.timeoutMs && opts.timeoutMs > 0) {
         timer = setTimeout(() => {
           if (settled) return;
           settled = true;
@@ -767,7 +770,7 @@ export class RemoteHost {
         }, opts.timeoutMs);
         timer.unref?.();
       }
-      this.openExecChannel(cmd, execOpts, (err, channel) => {
+      this.openExecChannel(cmd, execOpts, (...[err, channel]) => {
         if (settled) {
           // 超时已 reject:晚到 channel 必须关闭(防孤儿;ClientChannel 无 kill,
           // close 关闭 ssh2 channel 流)。
@@ -784,31 +787,35 @@ export class RemoteHost {
 
   private openExecChannel(
     command: string,
-    options: { pty?: boolean; env?: Record<string, string> },
-    callback: (error: Error | null, channel: ExecChannel) => void,
+    options: { pty?: boolean; env?: Record<string, string>; timeoutMs?: number },
+    callback: (...result: [error: Error] | [error: null, channel: ExecChannel]) => void,
   ): void {
     const master = this.openSsh;
     if (!master || this.status !== 'ready') {
-      this.requireReady().exec(command, options, (error, channel) => callback(error ?? null, channel));
+      this.requireReady().exec(command, options, (error, channel) => {
+        if (error) callback(error);
+        else callback(null, channel);
+      });
       return;
     }
-    const process = master.exec(command, options);
-    const events = new EventEmitter();
-    process.stdout.on('data', (data: Buffer) => events.emit('data', data));
-    process.stdin.on('drain', () => events.emit('drain'));
-    process.stdin.on('error', (error) => events.emit('error', error));
-    process.on('error', (error) => events.emit('error', error));
-    process.on('close', (code, signal) => events.emit('close', code, signal));
-    callback(null, {
-      stderr: process.stderr,
-      on: events.on.bind(events),
-      write: (data) => process.stdin.write(data),
-      end: (data) => { if (data == null) process.stdin.end(); else process.stdin.end(data); },
-      pause: () => process.stdout.pause(),
-      resume: () => process.stdout.resume(),
-      signal: () => process.kill(),
-      close: () => process.kill(),
-    });
+    void master.exec(command, options).then((process) => {
+      const events = new EventEmitter();
+      process.stdout.on('data', (data: Buffer) => events.emit('data', data));
+      process.stdin.on('drain', () => events.emit('drain'));
+      process.stdin.on('error', (error) => events.emit('error', error));
+      process.on('error', (error) => events.emit('error', error));
+      process.on('close', (code, signal) => events.emit('close', code, signal));
+      callback(null, {
+        stderr: process.stderr,
+        on: events.on.bind(events),
+        write: (data) => process.stdin.write(data),
+        end: (data) => { if (data == null) process.stdin.end(); else process.stdin.end(data); },
+        pause: () => process.stdout.pause(),
+        resume: () => process.stdout.resume(),
+        signal: () => process.kill(),
+        close: () => process.kill(),
+      });
+    }, (error: unknown) => callback(error instanceof Error ? error : new Error('OpenSSH exec setup failed')));
   }
 
   // ── remote TCP forwarding (ssh -R) ────────────────────────────────────────

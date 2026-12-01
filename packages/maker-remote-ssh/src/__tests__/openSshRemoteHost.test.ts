@@ -40,7 +40,7 @@ function createMaster() {
   const master = {
     closed: closed.promise,
     close: vi.fn(async () => { closed.resolve(); }),
-    exec: vi.fn(() => {
+    exec: vi.fn(async () => {
       const child = Object.assign(new EventEmitter(), {
         stdin: new PassThrough(),
         stdout: new PassThrough(),
