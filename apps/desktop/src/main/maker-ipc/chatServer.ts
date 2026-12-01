@@ -363,6 +363,12 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   let companion: CompanionCloudRuntime | undefined;
   let companionSelf: string | null = null;
   let actorsStale = false;
+  let registerGeneration = 0;
+  /** Mark the actor registry stale and synchronously revoke write authority of any in-flight register/reconcile pass. */
+  function invalidateActors() {
+    actorsStale = true;
+    registerGeneration++;
+  }
   // Companions the server reported disabled are not polled from the cached registry again until
   // /actors is re-read; a failing re-registration would otherwise repeat the probe every 2s.
   const disabledUntilRead = new Set<string>();
@@ -1054,7 +1060,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const isReadOnlyBot = (botId: string, options: CompanionRefreshOptions): boolean =>
     readOnlyActorFor(botId, options) !== undefined;
   let registryKey = '';
-  let registerGeneration = 0;
   async function register(
     mode: 'background' | 'foreground',
     foregroundApi: ChatApi = chatApi,
@@ -1075,6 +1080,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const request = mode === 'foreground' ? foregroundApi : workApi;
     return groupIdentity.refresh(() => (async () => {
       const passGeneration = ++registerGeneration;
+      const isPassCurrent = () => current() && passGeneration === registerGeneration;
       actorsStale = false;
       const profileRevision = localProfilesRevision;
       profiles = await getDbClient().drizzle.select().from(botProfiles).where(undefined);
@@ -1123,26 +1129,37 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       // A report arriving while this read is in flight may postdate it and stays excluded.
       const reread = [...disabledUntilRead];
       actors = await readChatActors(request);
+      if (!isPassCurrent()) return;
       for (const actorId of reread) disabledUntilRead.delete(actorId);
       let skippedReadOnly = false;
       for (const profile of profiles.filter(p => p.status === 'active')) {
+        if (!isPassCurrent()) return;
         if (isReadOnlyBot(profile.id, options)) { skippedReadOnly = true; continue; }
         if (actors.some(a => a.kind === 'bot' && a.externalId === profile.id)) continue;
         actors.push(await request<Actor>('/actors', 'POST', { operationId: randomUUID(), kind: 'bot', externalId: profile.id, name: profile.displayName }));
+        if (!isPassCurrent()) return;
       }
       // Homes first: only the home's own copy may publish the companion's name and avatar.
       if (await syncCompanionHomes(request, options, passGeneration)) skippedReadOnly = true;
+      if (!isPassCurrent()) return;
       const failures = new Map<string, unknown>();
       for (const profile of profiles.filter(p => p.status === 'active')) {
+        if (!isPassCurrent()) return;
         if (isReadOnlyBot(profile.id, options)) { skippedReadOnly = true; continue; }
         const found = actors.find(a => a.kind === 'bot' && !a.disabled && a.externalId === profile.id);
         if (!found) continue;
-        try { await publishActorProfile(profile, found, request); } catch (error) {
+        try {
+          await publishActorProfile(profile, found, request, {
+            assertActor: () => { if (!isPassCurrent()) throw new Error('NOT_HOME'); },
+          });
+        } catch (error) {
           if (!current()) throw error;
+          if (!isPassCurrent()) return;
           failures.set(profile.id, error);
           deps.log?.warn('Companion name / avatar not published', { actorId: found.id, ...chatErrorDiagnostic(error) });
         }
       }
+      if (!isPassCurrent()) return;
       profileFailures = failures;
       if (skippedReadOnly) actorsStale = true;
       registrationFailures = 0; registrationRetryAt = 0;
@@ -1226,10 +1243,13 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       }, download: (room, mediaId) => media.download(room, mediaId) },
       store: { enabled: () => companionStore, transfer: media.companionTransfer } });
     const runtime = companion;
+    const passActors = actors;
+    const isRefreshCurrent = () => current() && passGeneration === registerGeneration && actors === passActors;
+    if (!isRefreshCurrent()) return false;
     await registerCompanionHomes({ api: request, selfDeviceId: self, actors, log: deps.log,
       botIds: profiles.filter(p => p.status === 'active' && !isReadOnlyBot(p.id, options)).map(p => p.id),
-      isDemoted: botId => runtime.state.isDemoted(botId) || isReadOnlyBot(botId, options) });
-    if (!current()) return false;
+      isDemoted: botId => runtime.state.isDemoted(botId) || isReadOnlyBot(botId, options) || !isRefreshCurrent() });
+    if (!isRefreshCurrent()) return false;
     const skipBotIds = new Set<string>();
     const onlyActorForBot = new Map<string, string>();
     const candidateBotIds = new Set<string>([
@@ -1251,8 +1271,6 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }
     const skippedReadOnly = skipBotIds.size > 0 || onlyActorForBot.size > 0
       || profiles.some(p => p.status === 'active' && isReadOnlyBot(p.id, options));
-    const passActors = actors;
-    const isRefreshCurrent = () => current() && passGeneration === registerGeneration && actors === passActors;
     await runtime.reconcile(
       profiles.map(p => ({ id: p.id, status: p.status })),
       {
@@ -1281,7 +1299,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   /** Publish name and avatar now (before handing `botId` over); unlike refreshHomes, its failure surfaces. */
   async function syncActorProfiles(botId: string, options?: { expectedActorId?: string; assertActor?: () => void }) {
     options?.assertActor?.();
-    actorsStale = true;
+    invalidateActors();
     // A pass already in flight may have read the profiles before the latest edit.
     await groupIdentity.pending()?.catch(() => undefined);
     options?.assertActor?.();
@@ -1314,7 +1332,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   }
   /** Another device moved a companion: re-read actors now instead of after the throttle. */
   async function refreshHomes(mode: 'background' | 'foreground', options?: CompanionRefreshOptions) {
-    actorsStale = true;
+    invalidateActors();
     // A refresh already in flight may have read the previous actor list.
     await groupIdentity.pending()?.catch(() => undefined);
     if (options?.readOnlyForBotId) actorsStale = true;
@@ -2641,9 +2659,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     scan: actorId => executionCore.scan(actorId, () => current() && Date.now() >= workGate.until),
     accept: executionCore.acceptClaim,
     empty: executionCore.clearWorkHints,
-    disabled: actorId => { actorsStale = true; disabledUntilRead.add(actorId); },
+    disabled: actorId => { invalidateActors(); disabledUntilRead.add(actorId); },
     failed: (error, phase) => {
-      if (error instanceof ChatResponseError && [403, 404].includes(error.status)) actorsStale = true;
+      if (error instanceof ChatResponseError && [403, 404].includes(error.status)) invalidateActors();
       deps.log?.warn('Chat work polling failed', { phase, ...chatErrorDiagnostic(error) });
     },
   });

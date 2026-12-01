@@ -4164,3 +4164,99 @@ describe('recoverHere', () => {
     ]);
   });
 });
+
+// #11999 review (zqchris, 2026-12-01T22:45Z P1-2), unit tier through startCompanionCloud + materializeCompanion:
+// while an in-flight automatic take-over pauses inside materializer.readProfile, rebinding botId
+// to a replacement actor and writing its roomId into state must trip the materialize write fence
+// so the stale restore cannot overwrite persisted state, demote the local copy, or edit local files.
+describe('materialize write fence on actor rebind', () => {
+  it('aborts in-flight automatic materialize paused in readProfile without overwriting replacement actor roomId or demoting it', async () => {
+    const t = setup({ home: 'desk' });
+    let notifyReadProfile!: () => void;
+    const readProfileStarted = new Promise<void>(resolve => { notifyReadProfile = resolve; });
+    let releaseReadProfile!: () => void;
+    vi.mocked(t.local.host.readProfile).mockImplementationOnce(async () => {
+      notifyReadProfile();
+      await new Promise<void>(resolve => { releaseReadProfile = resolve; });
+      return { status: 'active', displayName: 'Mia', description: '' };
+    });
+
+    // Mark bot_mia demoted under old actor-1 so reconcile triggers automatic take-over (scheduleAuto -> materialize).
+    t.state.update('bot_mia', 'actor-1', entry => { entry.demoted = true; });
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await readProfileStarted;
+
+    // While readProfile is paused, bot_mia rebinds to actor-replacement and writes its roomId (not demoted).
+    t.actors.splice(0, t.actors.length, {
+      id: 'actor-replacement', kind: 'bot', externalId: 'bot_mia', name: 'Mia Replacement', avatar: null, homeDeviceId: 'desk',
+    });
+    t.state.update('bot_mia', 'actor-replacement', entry => {
+      entry.roomId = 'room-replacement';
+    });
+    expect(t.runtime.isShadowed('bot_mia')).toBe(false);
+
+    // Resume readProfile: stale materializeCompanion must abort before state.update / profile writes.
+    releaseReadProfile();
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    expect(t.state.bot('bot_mia')?.actorId).toBe('actor-replacement');
+    expect(t.state.bot('bot_mia')?.roomId).toBe('room-replacement');
+    expect(t.state.isDemoted('bot_mia')).toBe(false);
+    expect(t.runtime.isShadowed('bot_mia')).toBe(false);
+    const persisted = JSON.parse([...t.files.values()][0] ?? '{}');
+    expect(persisted.bots?.bot_mia?.actorId).toBe('actor-replacement');
+    expect(persisted.bots?.bot_mia?.roomId).toBe('room-replacement');
+    expect(persisted.bots?.bot_mia?.demoted).toBeUndefined();
+    expect(t.local.host.updateProfile).not.toHaveBeenCalled();
+    expect(t.local.host.createProfile).not.toHaveBeenCalled();
+    expect(t.local.host.writeSystemPrompt).not.toHaveBeenCalled();
+  });
+
+  it('propagates fence abort out of apply() when botId rebinds during readMemory without overwriting replacement state', async () => {
+    const t = setup({
+      home: 'desk',
+      handler: (route, method) => {
+        if (route === '/preferences') return method === 'GET' ? [
+          { key: 'companion.profile.v1', value: MIA, revision: 1 },
+          { key: 'companion.memory.v1:notes.md', value: { content: 'old memory' }, revision: 1 },
+        ] : { revision: 1 };
+        if (route === '/conversations') return { id: ROOM };
+        if (route.includes('/messages?')) return [];
+        if (route.endsWith('/import')) return {};
+        if (method === 'PATCH') return {};
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    });
+    let notifyReadMemory!: () => void;
+    const readMemoryStarted = new Promise<void>(resolve => { notifyReadMemory = resolve; });
+    let releaseReadMemory!: () => void;
+    vi.mocked(t.local.host.readMemory).mockImplementationOnce(async () => {
+      notifyReadMemory();
+      await new Promise<void>(resolve => { releaseReadMemory = resolve; });
+      return null;
+    });
+
+    t.state.update('bot_mia', 'actor-1', entry => { entry.demoted = true; });
+    await t.runtime.reconcile([{ id: 'bot_mia', status: 'active' }]);
+    await readMemoryStarted;
+
+    // Rebind bot_mia to replacement actor while materializeCompanion is inside apply('memory').
+    t.actors.splice(0, t.actors.length, {
+      id: 'actor-replacement', kind: 'bot', externalId: 'bot_mia', name: 'Mia Replacement', avatar: null, homeDeviceId: 'desk',
+    });
+    t.state.update('bot_mia', 'actor-replacement', entry => {
+      entry.roomId = 'room-replacement';
+    });
+
+    releaseReadMemory();
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    expect(t.local.host.restoreMemory).not.toHaveBeenCalled();
+    expect(t.state.bot('bot_mia')?.actorId).toBe('actor-replacement');
+    expect(t.state.bot('bot_mia')?.roomId).toBe('room-replacement');
+    expect(t.state.isDemoted('bot_mia')).toBe(false);
+    expect(t.runtime.isShadowed('bot_mia')).toBe(false);
+  });
+});

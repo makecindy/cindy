@@ -1127,4 +1127,83 @@ describe('Chat Server cloud companions', () => {
     expect(calls(`/actors/${replacementActor}`, 'PATCH')).toHaveLength(0);
     expect(calls(`/actors/${replacementActor}/profile`, 'POST')).toHaveLength(0);
   });
+
+  // #11999 review (zqchris, 2026-12-01T22:45Z P1-1), unit tier through Desktop withChatServer:
+  // when an in-flight Desktop register/reconcile pass is paused inside retireLocalCopy(Y) and a
+  // WS actor.changed invalidation arrives because X was replaced by a live actor, the invalidation
+  // must synchronously revoke the old pass's write authority so resuming retireLocalCopy(Y) never
+  // archives or demotes X, and the subsequent fresh pass activates the replacement actor.
+  it('revokes in-flight Desktop reconcile authority synchronously on WS actor.changed so replacement X is not archived', async () => {
+    const actorY = '20000000-0000-4000-8000-000000000022';
+    const replacementX = '20000000-0000-4000-8000-000000000099';
+    claimed = true;
+    home = 'desk-1';
+    let serverActors: Array<{ id: string; kind: string; externalId: string; name: string; homeDeviceId: string | null; disabled?: boolean }> = [
+      { id: actorY, kind: 'bot', externalId: 'bot-y', name: 'Y', homeDeviceId: 'desk-1' },
+      { id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: 'desk-1' },
+    ];
+    fixture.profiles = [
+      { id: 'bot-y', displayName: 'Y', avatar: null, status: 'active' },
+      { id: 'local-bot', displayName: 'Mia', avatar: null, status: 'active' },
+    ];
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/actors' && method === 'GET') return { body: serverActors };
+      return respond(route, method, body);
+    });
+
+    let notifyArchiveY!: () => void;
+    const archiveYStarted = new Promise<void>(resolve => { notifyArchiveY = resolve; });
+    let releaseArchiveY!: () => void;
+    const archivedBots: string[] = [];
+    const postArchiveCallbacks: string[] = [];
+    host.retireLocalCopy = async (botId, isStillCurrent) => {
+      if (!isStillCurrent()) throw new Error('OWNER_CHANGED');
+      archivedBots.push(botId);
+      if (botId === 'bot-y') {
+        notifyArchiveY();
+        await new Promise<void>(resolve => { releaseArchiveY = resolve; });
+      }
+      if (isStillCurrent()) postArchiveCallbacks.push(botId);
+    };
+
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud();
+    expect(companion).not.toBeNull();
+    const socket = fixture.sockets[0]!;
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+
+    // Trigger refresh #1 where both Y and old X are disabled.
+    serverActors = [
+      { id: actorY, kind: 'bot', externalId: 'bot-y', name: 'Y', homeDeviceId: null, disabled: true },
+      { id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: null, disabled: true },
+    ];
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '2',
+      changes: [{ type: 'actor.changed', entityId: actorY }],
+    }));
+    await archiveYStarted;
+
+    // While pass #1 is paused archiving Y, server replaces local-bot with active replacementX and emits actor.changed.
+    serverActors = [
+      { id: replacementX, kind: 'bot', externalId: 'local-bot', name: 'Mia', homeDeviceId: 'desk-1' },
+    ];
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '3',
+      changes: [{ type: 'actor.changed', entityId: replacementX }],
+    }));
+
+    // Resume Y's archive: pass #1 must abort immediately without archiving local-bot, then pass #2 refreshes replacementX.
+    releaseArchiveY();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(archivedBots).toEqual(['bot-y']);
+    expect(postArchiveCallbacks).toEqual([]);
+    expect(companion!.isShadowed('local-bot')).toBe(false);
+    expect(host.homes.homeOf('local-bot')).toBe('desk-1');
+    expect(host.homes.actorIdFor('local-bot')).toBe(replacementX);
+  });
 });

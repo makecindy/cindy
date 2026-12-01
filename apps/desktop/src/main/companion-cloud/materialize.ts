@@ -290,9 +290,14 @@ export async function materializeCompanion(input: {
   if (profileRow && profile) applied.set(COMPANION_PROFILE_KEY, { hash: valueHash(profileRow.value), revision: profileRow.revision });
   const failedKeys = new Set<string>();
   const skippedAutomationKeys = new Map<string, CompanionAutomationRestoreIssue>();
+  const isFenceAborted = (error: unknown) => {
+    const code = errorCode(error);
+    return code === 'OWNER_CHANGED' || code === 'COMPANION_CHANGED' || code === 'NOT_HOME';
+  };
   const apply = async (kind: string, keys: readonly string[], run: () => Promise<void>) => {
     try { await run(); } catch (error) {
-      if (errorCode(error) === 'OWNER_CHANGED') throw error;
+      if (isFenceAborted(error)) throw error;
+      fence.assertCurrent();
       for (const key of keys) failedKeys.add(key);
       log?.warn('Companion content could not be restored', { actorId: actor.id, kind, code: errorCode(error) });
     }
@@ -305,7 +310,7 @@ export async function materializeCompanion(input: {
       const filename = key.slice(COMPANION_MEMORY_PREFIX.length);
       const content = text(record(value)?.content);
       await apply('memory', [key], async () => {
-        const current = await host.readMemory(botId, filename);
+        const current = await step(() => host.readMemory(botId, filename));
         if (value === null) {
           if (current !== null) await step(() => host.removeMemory(botId, filename, fence));
           applied.set(key, { hash: TOMBSTONE_HASH, revision: row.revision });
@@ -319,7 +324,7 @@ export async function materializeCompanion(input: {
       const slug = key.slice(COMPANION_SKILL_PREFIX.length);
       const content = text(record(value)?.content);
       await apply('skill', [key], async () => {
-        const current = await host.readSkill(botId, slug);
+        const current = await step(() => host.readSkill(botId, slug));
         if (value === null) {
           if (current !== null) await step(() => host.removeSkill(botId, slug, fence));
           applied.set(key, { hash: TOMBSTONE_HASH, revision: row.revision });
@@ -346,6 +351,7 @@ export async function materializeCompanion(input: {
         const missing = await step(() => host.applySkillFiles!(botId, slug, list.files, fetch, { removeOthers: !list.truncated, keep: list.omitted }, fence));
         const held = missing.length && host.readSkillFiles ? await step(() => host.readSkillFiles!(botId, slug)) : [];
         const stale = Object.fromEntries(held.filter(file => missing.includes(file.path)).map(file => [file.path, file.sha256]));
+        fence.assertCurrent();
         state.update(botId, actor.id, entry => {
           entry.skillFileMedia = { ...entry.skillFileMedia, ...Object.fromEntries(list.files.filter(file => file.mediaId).map(file => [file.sha256, file.mediaId])) };
           const { [slug]: _previous, ...gaps } = entry.skillFileGaps ?? {};
@@ -441,6 +447,7 @@ export async function materializeCompanion(input: {
   }
 
   if (failedKeys.size > 0) {
+    fence.assertCurrent();
     if (!input.resilient) {
       // Keep what was restored (so the retry does not back the copy up again) and stay demoted.
       state.update(botId, actor.id, entry => {
@@ -464,7 +471,7 @@ export async function materializeCompanion(input: {
     ...(input.download ? { download: input.download } : {}), ...(log ? { log } : {}) });
   // Keep the mirror coherent: everything up to now is already in the room. Imported history
   // (possibly stamped by a peer's clock) never sets the cursor.
-  const [latest] = await host.latestRows(sessionId, 1, { excludeClientIdPrefix: COMPANION_HISTORY_CLIENT_PREFIX });
+  const [latest] = await step(() => host.latestRows(sessionId, 1, { excludeClientIdPrefix: COMPANION_HISTORY_CLIENT_PREFIX }));
   const cursor: CompanionMirrorCursor = latest ? { createdAt: latest.createdAt, id: latest.id } : { createdAt: 0, id: '' };
   const keepCursor = known?.actorId === actor.id && known.mirror?.sessionId === sessionId
     && (known.mirror.createdAt > cursor.createdAt || (known.mirror.createdAt === cursor.createdAt && known.mirror.id >= cursor.id));
@@ -516,13 +523,16 @@ export async function importCloudHistory(input: {
   log?: CompanionLog;
 }): Promise<number> {
   const fence = input.fence ?? noFence;
+  fence.assertCurrent();
   const messages = await readAllRoomMessages(input.api, input.roomId, input.botActorId, { complete: true });
+  fence.assertCurrent();
   if (!messages.length) return 0;
   // Rows already imported, and delivered direct-room messages, name their room message in the
   // client id: exact. Rows mirrored from this Session keep their local timestamp; the server
   // does not return import source ids, so (role, createdAt) identifies only those. Rewound or
   // deleted rows count too: what the owner removed here does not come back.
   const local = await input.host.localMessageTimes(input.sessionId, messages[0]!.createdAt);
+  fence.assertCurrent();
   const known = new Set(local.flatMap(row => (row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)
     ? row.clientId.slice(COMPANION_HISTORY_CLIENT_PREFIX.length) : directRoomSourceId(row.clientId)) ?? []));
   const present = new Set(local.flatMap(row => row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX) ? []
@@ -539,6 +549,7 @@ export async function importCloudHistory(input: {
         if (!input.download) throw new Error('DOWNLOAD_UNAVAILABLE');
         attachments.push(await input.download(input.roomId, file.mediaId));
       } catch (error) {
+        fence.assertCurrent();
         // A file that may still come fails the take-over (retried); this message is not inserted yet.
         if (isTransientAttachmentFailure(error)) throw error;
         missing.push(file.name);

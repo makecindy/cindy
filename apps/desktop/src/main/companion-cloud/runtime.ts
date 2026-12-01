@@ -705,7 +705,10 @@ export function startCompanionCloud(input: {
         input.backgroundMirror?.check();
         if (state.bot(bot.botId)?.pendingRebuild && input.host.materializer) {
           const sessionId = await input.host.canonicalSession(bot.botId);
-          if (sessionId) await rebuildPending({ state, host: input.host.materializer, botId: bot.botId, actorId: bot.actorId, sessionId, fence });
+          if (sessionId) await rebuildPending({
+            state, host: input.host.materializer, botId: bot.botId, actorId: bot.actorId, sessionId,
+            fence: { assertCurrent: assertCurrentActor(bot.botId, bot.actorId), signal: fence.signal },
+          });
         }
         await backgroundMirror.syncBot(bot.botId, bot.actorId, bot.name, { assertActor: assertCurrentActor(bot.botId, bot.actorId) });
       } catch (error) {
@@ -883,14 +886,26 @@ export function startCompanionCloud(input: {
       }
       // Home CAS confirms ownership, but does not refresh the cached avatar. Read the
       // current actor before restoring; once materialized, reconcile will not replay it.
-      fence.assertCurrent();
+      const materializeFence: CompanionWriteFence = {
+        assertCurrent: () => {
+          fence.assertCurrent();
+          const current = input.actors ? actorOf(botId) : undefined;
+          const entry = state.bot(botId);
+          if ((input.actors && (!current || current.disabled || current.id !== actorId || current.homeDeviceId !== input.selfDeviceId))
+            || (entry && entry.actorId !== actorId)) {
+            throw new Error('COMPANION_CHANGED');
+          }
+        },
+        signal: fence.signal,
+      };
+      materializeFence.assertCurrent();
       const actors = await readMaterializeActors();
-      fence.assertCurrent();
+      materializeFence.assertCurrent();
       const current = actorOf(botId);
       const fresh = actors.find(value => value.id === actorId && value.externalId === botId && value.kind === 'bot' && !value.disabled);
       if (current?.id !== actorId || current.homeDeviceId !== input.selfDeviceId
         || !fresh || fresh.homeDeviceId !== input.selfDeviceId) throw new Error('COMPANION_CHANGED');
-      return materializeCompanion({ api: input.api, store, state, log: input.log, fence, correction,
+      return materializeCompanion({ api: input.api, store, state, log: input.log, fence: materializeFence, correction,
         ...(options?.allowMissingProfile ? { allowMissingProfile: true } : {}),
         ...(options?.resilient ? { resilient: true } : {}),
         onDemoted: publish, host: {
@@ -905,7 +920,7 @@ export function startCompanionCloud(input: {
       },
         ...(input.media ? { download: input.media.download } : {}),
         actor: { id: actorId, externalId: botId, name: actor.name, avatar: fresh.avatar ?? null },
-        roomId: () => mirror.ensureRoom(botId, actorId, actor.name) });
+        roomId: () => mirror.ensureRoom(botId, actorId, actor.name, materializeFence.assertCurrent) });
     })()
       .then(result => {
         if (correction && stillActorFor(botId, actorId)) state.update(botId, actorId, entry => {
@@ -1001,7 +1016,7 @@ export function startCompanionCloud(input: {
 
   /** Hide and stop the local copy now (materialize lifts it once the take-over completes). */
   function demoteNow(actor: CompanionRuntimeActor) {
-    if (state.isDemoted(actor.externalId)) return;
+    if (state.bot(actor.externalId)?.actorId === actor.id && state.isDemoted(actor.externalId)) return;
     state.update(actor.externalId, actor.id, entry => { entry.demoted = true; });
     publish();
   }
