@@ -85,7 +85,12 @@ function mentionCandidates(text: string, format: 'text' | 'markdown') {
   const blocks = syntax?.protectedSpans ?? [];
   const cells = syntax?.cells ?? [];
   const textSpans = syntax?.textSpans ?? [];
-  const tokens = /^(?: {4}|\t)|(`+|~{3,})|<at\b[^>]*>[\s\S]*?(?:<\/at>|$)|(?:[a-z][\w+.-]{0,31}:\/\/|\/\/(?=[^\s/<>])|www\.)[^\s<>]+|\]\([^\s)]*\)|(?<![^\s([{（【，。！？、：；>|])(\*{1,3}|_{1,3})?@(?=\S)/gimu;
+  const hiddenBefore = new Map<number, number>();
+  for (const [start, end] of syntax?.hiddenMarkdown ?? []) {
+    if (start < end) hiddenBefore.set(end, start);
+  }
+  let destinationEnd = 0;
+  const tokens = /^(?: {4}|\t)|(`+|~{3,})|<at\b[^>]*>[\s\S]*?(?:<\/at>|$)|(?:[a-z][\w+.-]{0,31}:\/\/|\/\/(?=[^\s/<>])|www\.)[^\s<>]+|\]\(|(?<![^\s([{（【，。！？、：；>|])(\*{1,3}|_{1,3})?@(?=\S)/gimu;
   const candidates: Array<{ start: number; limit: number }> = [];
   let match: RegExpExecArray | null;
   while ((match = tokens.exec(text))) {
@@ -97,6 +102,16 @@ function mentionCandidates(text: string, format: 'text' | 'markdown') {
     const block = blocks.at(-1);
     if (block && block.start <= match.index) {
       tokens.lastIndex = block.end;
+      continue;
+    }
+    if (match[0] === '](') {
+      // Markdown link destinations are already covered by parsed spans. In
+      // plain text, reuse the next terminator for openings in the same run.
+      if (format === 'text') {
+        destinationEnd = Math.max(destinationEnd, tokens.lastIndex);
+        while (destinationEnd < text.length && !/[\s)]/.test(text[destinationEnd])) destinationEnd++;
+        if (text[destinationEnd] === ')') tokens.lastIndex = destinationEnd + 1;
+      }
       continue;
     }
     if (format === 'text' && /^\s/.test(match[0])) {
@@ -126,6 +141,9 @@ function mentionCandidates(text: string, format: 'text' | 'markdown') {
       if (text[match.index - 1] === '|' && cell?.contentStart !== match.index) continue;
       const at = tokens.lastIndex - 1;
       if (match[2] && skipHiddenMarkdown(match.index, syntax?.hiddenMarkdown) !== at) continue;
+      let left = at;
+      while (hiddenBefore.has(left)) left = hiddenBefore.get(left)!;
+      if (left < at && left > 0 && !/[\s([{（【，。！？、：；>|]/u.test(text[left - 1])) continue;
       while (textSpans.length && textSpans[textSpans.length - 1].end <= at) textSpans.pop();
       const span = textSpans.at(-1);
       // A display name can contain punctuation, but never consume a link,

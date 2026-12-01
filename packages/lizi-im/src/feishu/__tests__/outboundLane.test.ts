@@ -271,6 +271,24 @@ describe('feishu outbound lane routing', () => {
     else expect(body.body.elements[0].content).toBe(url + ' <at id="ou_a"></at>');
   });
 
+  // #14337 (unit): check the rendered left boundary of link labels, and keep
+  // destination scanning correct for short closed and unfinished fragments.
+  it('keeps email-shaped link labels while mentioning standalone labels and prose', async () => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex.dev' }], has_more: false } });
+    const email = 'dev[**@Alex.dev**](mailto:dev@Alex.dev)';
+    const label = '[@Alex.dev](dest)';
+    await outbound.replyMarkdownText('om_here', email + ' ' + label + ' @Alex.dev', 'g/oc_here');
+    const payload = larkMocks.reply.mock.lastCall![0].data as { content: string };
+    expect(JSON.parse(payload.content).body.elements[0].content).toBe(email + ' [<at id="ou_a"></at>](dest) <at id="ou_a"></at>');
+  });
+
+  it('preserves closed text destinations and scans past unfinished fragments', async () => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    const prefix = '[label](rel/(@Alex)) ](x](y ';
+    await outbound.sendText('g/oc_here', prefix + '@Alex');
+    expect(JSON.parse(larkMocks.create.mock.lastCall![0].data.content).text).toBe(prefix + '<at user_id="ou_a">Alex</at>');
+  });
+
   // #14337 review: a Markdown delimiter may wrap a name or be escaped
   // before a real code span. Verify which SDK payloads can actually ping.
   it('converts emphasized Markdown names while keeping protected spans literal', async () => {
