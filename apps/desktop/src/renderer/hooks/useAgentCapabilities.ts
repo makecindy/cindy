@@ -11,12 +11,12 @@
  *   capabilities?.availableModels.map(...);
  */
 import { useEffect, useState } from 'react';
-import { invokeModelCatalog } from '@/lib/invokeModelCatalog';
+import { invokeModelCatalog, isModelCatalogTargetDisconnected, MODEL_CATALOG_TARGET_OFFLINE } from '@/lib/invokeModelCatalog';
 import { parseModelCatalogKey } from '../../shared/controlledModelCatalog';
 
 import { MetadataSnapshotExpiry } from '@cindy/device-link';
-import { isDeviceUnresponsiveRemoteError, isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
-import { extractIpcError } from '@/utils/ipcError';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { isTemporaryCatalogFailure } from '@/lib/temporaryCatalogFailure';
 import { createLogger } from '@/lib/logger';
 import type { Effort, PermissionMode } from '@/lib/userPreferences.types';
 
@@ -371,8 +371,11 @@ function cacheKey(agentKind: AgentKind, deviceId?: string): CacheKey {
 }
 
 const cache = new Map<CacheKey, AgentCapabilities>();
+// Bounded remote display-only snapshot retained across transient disconnects and
+// in-flight refreshes so newly mounted pickers/tasks keep cached models while re-syncing.
+const displayCache = new Map<CacheKey, AgentCapabilities>();
 /** Remote snapshots inherit the host's bounded directory budget. */
-const expiry = new MetadataSnapshotExpiry();
+const expiry = new MetadataSnapshotExpiry({ boundUnstampedRetention: true });
 const inflight = new Map<CacheKey, Promise<AgentCapabilities | null>>();
 /** 本地能力刷新代际；使刷新前的在途 IPC 结果无法回写旧快照。 */
 let localGen = 0;
@@ -383,6 +386,7 @@ const localListeners = new Set<(agent: AgentKind, caps: AgentCapabilities | null
 /** 远程能力缓存事件；驱逐时先标 stale，成功 / 失败后再结束这一轮刷新。 */
 export type DeviceCapabilitiesEvent =
   | { status: 'loading'; retainDisplaySnapshot?: boolean }
+  | { status: 'stale' }
   | { status: 'ready'; capabilities: AgentCapabilities }
   | { status: 'error'; error: string };
 /** 已挂载的远程能力订阅者；key 同缓存，provider revision 后可原子换入新快照。 */
@@ -403,6 +407,7 @@ const deviceGen = new Map<string, number>();
 function retireDeviceCapabilityKey(deviceId: string, agentKind: AgentKind, deferNotify = false): void {
   const key = cacheKey(agentKind, deviceId);
   cache.delete(key);
+  displayCache.delete(key);
   expiry.forget(key);
   inflight.delete(key);
   const event: DeviceCapabilitiesEvent = { status: 'error',
@@ -466,6 +471,10 @@ async function fetchCapabilities(
   const key = cacheKey(agentKind, deviceId);
   const cached = expiry.valid(key) ? cache.get(key) : undefined;
   if (cached) return cached;
+  if (deviceId && isModelCatalogTargetDisconnected(deviceId)) {
+    notifyRemoteCapabilities(deviceId, agentKind, { status: 'error', error: MODEL_CATALOG_TARGET_OFFLINE });
+    throw new Error(MODEL_CATALOG_TARGET_OFFLINE);
+  }
   const ip = inflight.get(key);
   if (ip) return ip;
 
@@ -505,6 +514,7 @@ async function fetchCapabilities(
           const last = expiryRereadAt.get(key);
           // No mounted consumer, a read already under way, or a re-read moments ago: retire as before.
           if ((remoteListeners.get(key)?.size ?? 0) === 0 || inflight.has(key)
+            || isModelCatalogTargetDisconnected(deviceId)
             || (last !== undefined && now - last < EXPIRY_REREAD_MIN_INTERVAL_MS)) {
             retireDeviceCapabilityKey(deviceId, agentKind, true);
             return;
@@ -513,18 +523,22 @@ async function fetchCapabilities(
           expiryRereadAt.set(key, now);
           // Retire the expired snapshot now; mounted consumers see `loading`, then the new answer.
           cache.delete(key);
+          displayCache.delete(key);
           expiry.forget(key);
           inflight.delete(key);
+          const expiredGen = deviceGen.get(deviceId) ?? 0;
           queueMicrotask(() => {
-            if (cache.has(key)) return;
+            if (cache.has(key) || (deviceGen.get(deviceId) ?? 0) !== expiredGen) return;
             notifyRemoteCapabilities(deviceId, agentKind, { status: 'loading' });
             void fetchCapabilities(agentKind, deviceId).catch(() => undefined);
           });
         })) {
           cache.delete(key);
+          displayCache.delete(key);
           throw new Error('[MODEL_VISIBILITY_NOT_READY] Agent capabilities snapshot expired');
         }
         cache.set(key, caps);
+        if (deviceId) displayCache.set(key, caps);
         inflight.delete(key);
         if (deviceId)
           notifyRemoteCapabilities(deviceId, agentKind, { status: 'ready', capabilities: caps });
@@ -546,9 +560,14 @@ async function fetchCapabilities(
       if (isCurrent()) {
         inflight.delete(key);
         if (deviceId) {
+          const message = e instanceof Error ? e.message : String(e);
+          if (!isTemporaryCatalogFailure(message)) {
+            cache.delete(key);
+            displayCache.delete(key);
+          }
           notifyRemoteCapabilities(deviceId, agentKind, {
             status: 'error',
-            error: e instanceof Error ? e.message : String(e),
+            error: message,
           });
         }
         throw e;
@@ -572,12 +591,21 @@ export interface UseAgentCapabilitiesResult {
   error: string | null;
 }
 
+function getRetainedCapabilities(
+  agentKind: AgentKind,
+  deviceId?: string,
+): AgentCapabilities | null {
+  const key = cacheKey(agentKind, deviceId);
+  if (!deviceId) return cache.get(key) ?? null;
+  return expiry.valid(key) ? (cache.get(key) ?? displayCache.get(key) ?? null) : null;
+}
+
 export function useAgentCapabilities(
   agentKind: AgentKind | null | undefined,
   deviceId?: string,
 ): UseAgentCapabilitiesResult {
   const selectedKey = agentKind ? cacheKey(agentKind, deviceId) : null;
-  const initialCapabilities = agentKind ? getCachedCapabilities(agentKind, deviceId) ?? undefined : undefined;
+  const initialCapabilities = agentKind ? getRetainedCapabilities(agentKind, deviceId) ?? undefined : undefined;
   const [ownerKey, setOwnerKey] = useState<CacheKey | null>(
     initialCapabilities ? selectedKey : null,
   );
@@ -590,8 +618,23 @@ export function useAgentCapabilities(
   useEffect(() => {
     if (!agentKind) return undefined;
     const key = cacheKey(agentKind, deviceId);
+    let cancelled = false;
+    let retryOwner = getDataOwnerGeneration();
+    let retryGeneration: number | undefined;
+    const retryCurrent = () => !!deviceId && !cancelled && isDataOwnerGenerationCurrent(retryOwner)
+      && retryGeneration !== undefined && retryGeneration === (deviceGen.get(deviceId) ?? 0);
     const applyRemoteEvent = (event: DeviceCapabilitiesEvent): void => {
+      if (cancelled) return;
+      if (event.status === 'stale') {
+        retryOwner = getDataOwnerGeneration();
+        retryGeneration = deviceId ? (deviceGen.get(deviceId) ?? 0) : undefined;
+        setOwnerKey(key);
+        setLoading(false);
+        setError(null);
+        return;
+      }
       if (event.status === 'loading') {
+        retryGeneration = undefined;
         // 仅同账号配置刷新保留显示快照，账号边界不能展示上一账号的模型。
         if (!event.retainDisplaySnapshot) setCapabilities(null);
         setOwnerKey(key);
@@ -600,22 +643,37 @@ export function useAgentCapabilities(
         return;
       }
       if (event.status === 'error') {
+        retryOwner = getDataOwnerGeneration();
+        const recoverable = isTemporaryCatalogFailure(event.error);
+        retryGeneration = deviceId && recoverable ? (deviceGen.get(deviceId) ?? 0) : undefined;
         setOwnerKey(key);
         // Same rule as provider catalogs: a temporary failure keeps the bounded snapshot on screen;
         // an expired budget, a refusal or an unsupported target clears it.
-        const recoverable = (isTransientRemoteError(event.error) || isDeviceUnresponsiveRemoteError(event.error))
-          && extractIpcError(new Error(event.error))?.code !== 'MODEL_VISIBILITY_NOT_READY';
         if (!recoverable) setCapabilities(null);
         setLoading(false);
         setError(event.error);
         return;
       }
+      retryGeneration = undefined;
       setOwnerKey(key);
       setCapabilities(event.capabilities);
       setLoading(false);
       setError(null);
     };
-    if (deviceId) return subscribeDeviceCapabilities(deviceId, agentKind, applyRemoteEvent);
+    if (deviceId) {
+      const onVisibility = () => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'visible' && retryCurrent()) {
+          void fetchCapabilities(agentKind, deviceId).catch(() => undefined);
+        }
+      };
+      if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
+      const unsubscribe = subscribeDeviceCapabilities(deviceId, agentKind, applyRemoteEvent);
+      return () => {
+        cancelled = true;
+        if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
+        unsubscribe();
+      };
+    }
     const applySnapshot = (caps: AgentCapabilities | null): void => {
       setOwnerKey(key);
       setCapabilities(caps);
@@ -654,10 +712,10 @@ export function useAgentCapabilities(
       return;
     }
     let cancelled = false;
-    // cache miss:先清掉上一设备 / 会话的能力,避免 fetch 解析前(失败则永远)UI 残留旧设备的
-    // 模型 / effort 列表 → 远程会话误选目标端不支持的模型。
+    const retained = deviceId ? getRetainedCapabilities(agentKind, deviceId) : null;
+    // cache miss:若有同设备的有界展示快照则先继续显示、后台重拉；绝不残留上一设备的能力。
     setOwnerKey(key);
-    setCapabilities(null);
+    setCapabilities(retained);
     setLoading(true);
     setError(null);
     const remoteGeneration = deviceId ? (deviceGen.get(deviceId) ?? 0) : null;
@@ -671,7 +729,9 @@ export function useAgentCapabilities(
       .catch((e: unknown) => {
         if (cancelled) return;
         if (deviceId && (deviceGen.get(deviceId) ?? 0) !== remoteGeneration) return;
-        setError(e instanceof Error ? e.message : String(e));
+        const message = e instanceof Error ? e.message : String(e);
+        if (deviceId && !isTemporaryCatalogFailure(message)) setCapabilities(null);
+        setError(message);
       })
       .finally(() => {
         if (cancelled) return;
@@ -713,7 +773,7 @@ export async function prefetchDeviceCapabilities(deviceId: string): Promise<void
 }
 
 export function evictControlledDeviceCapabilities(taskDeviceId: string, recovered?: ReadonlySet<string>): void {
-  const devices = new Set([...cache.keys(), ...inflight.keys(), ...remoteListeners.keys()]
+  const devices = new Set([...cache.keys(), ...displayCache.keys(), ...inflight.keys(), ...remoteListeners.keys()]
     .map(key => key.slice(0, key.lastIndexOf(':'))));
   for (const key of devices) {
     if (parseModelCatalogKey(key)?.taskDeviceId === taskDeviceId && !recovered?.has(key)) evictDeviceCapabilities(key);
@@ -738,15 +798,19 @@ export function getCachedControlledDeviceCapabilityTargets(taskDeviceId: string)
 /** device-link:被控设备下线 / 断链时驱逐其能力缓存(只清该设备的 key)。 */
 export function evictDeviceCapabilities(
   deviceId: string,
-  options?: { retainDisplaySnapshot?: boolean; directOnly?: boolean },
+  options?: { retainDisplaySnapshot?: boolean; directOnly?: boolean; keepIdle?: boolean },
 ): void {
   // A provisional direct target must not evict the host's healthy routed aliases.
   if (!options?.directOnly) {
     if (!parseModelCatalogKey(deviceId)) {
       routedCapabilityGenerations.set(deviceId, getRoutedCapabilityGeneration(deviceId) + 1);
     }
-    const scopedDevices = new Set([...cache.keys(), ...inflight.keys(), ...remoteListeners.keys()]
-      .map(key => key.slice(0, key.lastIndexOf(':'))));
+    const scopedDevices = new Set([
+      ...cache.keys(),
+      ...displayCache.keys(),
+      ...inflight.keys(),
+      ...remoteListeners.keys(),
+    ].map(key => key.slice(0, key.lastIndexOf(':'))));
     for (const key of scopedDevices) {
       const route = parseModelCatalogKey(key);
       if (route && (route.taskDeviceId === deviceId || route.agentDeviceId === deviceId)) {
@@ -754,24 +818,36 @@ export function evictDeviceCapabilities(
       }
     }
   }
-  const prefix = `${deviceId}:`;
-  for (const k of [...cache.keys()]) if (k.startsWith(prefix)) {
+  const retainedKinds = new Set<AgentKind>();
+  for (const agentKind of ALL_AGENT_KINDS) {
+    const k = cacheKey(agentKind, deviceId);
     cache.delete(k);
+    inflight.delete(k);
     // A retained refresh preserves the mounted display payload, so its host
     // deadline must survive too. Dropping it would let a hung refresh keep the
     // old capabilities past the forwarded trust window.
-    if (!options?.retainDisplaySnapshot) expiry.forget(k);
+    if (!options?.retainDisplaySnapshot) {
+      displayCache.delete(k);
+      expiry.forget(k);
+    } else {
+      expiry.retain(k);
+      if (options.keepIdle && displayCache.has(k) && expiry.valid(k)) retainedKinds.add(agentKind);
+    }
   }
-  for (const k of [...inflight.keys()]) if (k.startsWith(prefix)) inflight.delete(k);
   // 代际自增:作废该设备所有在途 fetch 的回写(防其 .then 把陈旧能力复活回 cache)。
   deviceGen.set(deviceId, (deviceGen.get(deviceId) ?? 0) + 1);
   // 已挂载 hook 必须同步知道旧快照已失效；否则 provider 新快照先到时会拿旧 capabilities
   // 计算 fallback，并永久覆盖用户原本保存的模型偏好。
   for (const agentKind of ALL_AGENT_KINDS) {
-    notifyRemoteCapabilities(deviceId, agentKind, {
-      status: 'loading',
-      ...(options?.retainDisplaySnapshot ? { retainDisplaySnapshot: true } : {}),
-    });
+    const event: DeviceCapabilitiesEvent = options?.keepIdle
+      ? retainedKinds.has(agentKind)
+        ? { status: 'stale' }
+        : { status: 'error', error: MODEL_CATALOG_TARGET_OFFLINE }
+      : {
+          status: 'loading',
+          ...(options?.retainDisplaySnapshot ? { retainDisplaySnapshot: true } : {}),
+        };
+    notifyRemoteCapabilities(deviceId, agentKind, event);
   }
 }
 
@@ -784,7 +860,7 @@ export function getRoutedCapabilityGeneration(deviceId: string): number {
 /** 只清远程能力，本机目录仍由本地刷新代际管理。 */
 export function evictAllRemoteCapabilities(): void {
   const devices = new Set(deviceGen.keys());
-  for (const key of [...cache.keys(), ...inflight.keys(), ...remoteListeners.keys()]) {
+  for (const key of [...cache.keys(), ...displayCache.keys(), ...inflight.keys(), ...remoteListeners.keys()]) {
     const deviceId = key.slice(0, key.lastIndexOf(':'));
     if (deviceId !== 'local') devices.add(deviceId);
   }

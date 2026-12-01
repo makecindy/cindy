@@ -621,6 +621,16 @@ export class GhostNodeRuntimeBroker {
     return 'off';
   }
 
+  isRunningInstall(ghost: InstalledGhost): boolean {
+    for (const { ghost: loaded, startupPhase, stoppingStartedAt } of this.workers.values()) {
+      if (!startupPhase && stoppingStartedAt === undefined &&
+          GhostNodeRuntimeBroker.instanceId(loaded) === GhostNodeRuntimeBroker.instanceId(ghost) &&
+          loaded.approval.state === 'approved' && ghost.approval.state === 'approved' &&
+          loaded.approval.revision === ghost.approval.revision) return true;
+    }
+    return false;
+  }
+
   /** Whether any Node worker of this plugin currently has in-flight RPCs or autonomous host/network requests. */
   hasPendingRequestsFor(ghostId: string): boolean {
     for (const entry of this.workers.values()) {
