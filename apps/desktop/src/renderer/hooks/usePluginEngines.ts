@@ -568,9 +568,9 @@ function deviceCatalogue(owner: DataOwnerGeneration, deviceId: string): DeviceCa
       stale = true;
       if (pending) {
         invalidatedWhilePending = true;
-        if (isWindowVisible() && catalogue.hasActivePushDemand()) {
-          rereadAfterPending = true;
-        }
+        // Retain trailing-read intent unconditionally; `finally` re-checks current visibility and
+        // demand when the in-flight read settles so consumers that remount before completion still refresh.
+        rereadAfterPending = true;
         return;
       }
       if (!isWindowVisible() || !catalogue.hasActivePushDemand()) return;

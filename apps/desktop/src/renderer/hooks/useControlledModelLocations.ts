@@ -416,6 +416,10 @@ function createEntry(
       ) {
         return;
       }
+      // Do not enqueue into `queuedRequest` while another locations read is in flight: `finally`
+      // will re-check current visibility and picker demand via `schedulePendingPluginRevalidate()`
+      // once the active request settles.
+      if (activeRequest !== null) return;
       revalidate();
     }, DEVICE_PLUGIN_ENGINES_PUSH_COALESCE_MS);
   };
