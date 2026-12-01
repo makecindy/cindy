@@ -71,7 +71,7 @@ import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../../
 import { registerPendingRemoteStart, startRemoteAgentSession, type PreparedRemoteMcp } from './startRemote';
 import type { RemoteExecBackgroundContinuation } from './backgroundJobWakeup';
 import { authorizeSharedTaskExecutor, authorizeSharedTaskHistory, sharedTaskLeaseDeadline,
-  trackLiveSharedTaskTarget, rememberSharedTaskAuthorization, forgetSharedTaskAuthorization,
+  trackActiveSharedTaskProbe, trackLiveSharedTaskTarget, rememberSharedTaskAuthorization, forgetSharedTaskAuthorization,
   captureSharedTaskAuthorizationCheck } from './providerShareTaskLocation.js';
 
 export interface DeviceAgentServiceDeps {
@@ -725,9 +725,15 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
               }
               // A fresh task grant does not refresh G's cached transport state.
               // Confirm only this executor, using the share's existing relay.
-              await deps.renewSharedProviderLink?.(proposed);
-              requireCurrent();
-              const caps = await RemoteAgentRunClient.caps(remoteAgentInvoker(proposed, deps.remoteInvoke));
+              const releaseProbe = trackActiveSharedTaskProbe(proposed);
+              let caps: Awaited<ReturnType<typeof RemoteAgentRunClient.caps>>;
+              try {
+                await deps.renewSharedProviderLink?.(proposed);
+                requireCurrent();
+                caps = await RemoteAgentRunClient.caps(remoteAgentInvoker(proposed, deps.remoteInvoke));
+              } finally {
+                releaseProbe();
+              }
               requireCurrent();
               if (!caps.directGuestExecution || !caps.agents.some(agent => agent.kind === agentKind && agent.available)) {
                 throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] shared executor cannot accept this task');
