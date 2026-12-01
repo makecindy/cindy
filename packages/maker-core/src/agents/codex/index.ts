@@ -7954,16 +7954,21 @@ assertRouteCurrent();
       // Codex answers thread/start only after its own startup work, including an
       // upstream warm-up request; keep the wait visible apart from host start-up.
       const threadStartBeganAt = Date.now();
-      const resp = await withMcpDiscoveryContext(() => {
-          assertCurrentHost('thread/start dispatch');
-          return host.request<ThreadStartResponse>(Method.ThreadStart, params, {
-            ...criticalThreadRpcOptions(), threadOwner,
-            beforeDispatch: () => {
-              assertCurrentHost('thread/start write');
-              startup.threadDispatched = true;
-            },
-          });
+      const resp = await withMcpDiscoveryContext(async () => {
+        assertCurrentHost('thread/start dispatch');
+        const response = await host.request<ThreadStartResponse>(Method.ThreadStart, params, {
+          ...criticalThreadRpcOptions(), threadOwner,
+          beforeDispatch: () => {
+            assertCurrentHost('thread/start write');
+            startup.threadDispatched = true;
+          },
         });
+        assertCurrentHost('thread/start');
+        threadId = response.thread.id;
+        // A mounted server may initialize immediately after the lease ends.
+        registerRootCodexMcpContext();
+        return response;
+      });
       assertCurrentHost('thread/start');
       if (Object.hasOwn(resp, 'serviceTier')) {
         serviceTierState.value = normalizeServiceTier(resp.serviceTier) ?? null;
@@ -7972,7 +7977,6 @@ assertRouteCurrent();
         mutableModel = resp.model;
         mutableCatalogModel = resp.model;
       }
-      threadId = resp.thread.id;
       await recordNativeThreadLocation(resp.thread);
       codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
       refreshCodexAutoReviewerRoute(threadId);
@@ -8892,7 +8896,7 @@ assertRouteCurrent();
     }>();
     const liveAskUserByRequestId = new Map<string, LiveAskUserRequest>();
     const asyncQuestionItemsByTurn = new Map<string, Set<string>>();
-    registerRootCodexMcpContext();
+    if (registeredRootCodexThreadId !== threadId) registerRootCodexMcpContext();
     let mcpElicitationSeq = 0;
 
     const codexSessionApprovalSuggestions = () =>
