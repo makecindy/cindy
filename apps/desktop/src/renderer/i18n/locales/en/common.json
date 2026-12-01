@@ -10,7 +10,7 @@
     "nativeHooksUnsupported": "Tool hooks support local Claude Code and Pi only.",
     "title": "Task plugins",
     "description": "Select plugins for this task. Changes apply from your next message.",
-    "unsupported": "Per-request processing is supported only for local Pi. This task’s engine does not support it.",
+    "unsupported": "Per-request processing is supported for local Pi, Claude Code and Codex. This task’s engine or location does not support it.",
     "failed": "Could not load or save these settings. Reopen this panel to try again."
   },
   "sharedTaskRecovery": {
@@ -4741,6 +4741,7 @@
         "enableProvider": "Enable This Provider",
         "icon": "Connection icon",
         "appearance": "Name and icon",
+        "resetName": "Restore default name",
         "ownImage": "Choose image",
         "imageError": "Choose a PNG, JPG or WebP image under 10 MB.",
         "connectionIcon": {
@@ -9357,6 +9358,8 @@
         "hostTools_handoffDetail": "Use Cindy’s task tools to send messages to existing tasks. Operations needing a current task require an explicit task target.",
         "hostTools_usage": "Read usage and computer group status",
         "hostTools_usageDetail": "Read IDs, plans, quota windows and update times for local Claude/Codex accounts connected to your Cindy account. Read recorded daily/model usage, cost estimates, computer group configuration and status, and visible member/device IDs, names and avatars on this computer or other authorized computers on the same account. Cannot read subscription login emails, account directories, identity fingerprints, credentials or files, or change accounts or settings. Read quota for a task you can access, including on an authorized computer on your account or through a share that allows quota viewing.",
+        "hostTools_github": "GitHub PRs and task associations",
+        "hostTools_githubDetail": "On this computer or other connected computers on the same Cindy account, read GitHub pull request status, changes and details, and find or manage links between pull requests and tasks.",
         "hostTools_settings": "App Settings",
         "hostTools_settingsDetail": "Use Cindy’s settings tools to read and change app configuration. Secrets are not returned, and private input remains yours to provide.",
         "hostTools_scheduler": "Automation Management",
@@ -9443,11 +9446,11 @@
         "subscribeStartTurn": "Can choose a model before each reply in selected tasks",
         "subscribeStartTurnDetail": "Only tasks where you select this plugin share the current message with it. It can choose a connected model, effort and Fast. Errors follow that task’s setting; it cannot approve actions for you.",
         "subscribeModelRequest": "Can process each model request in selected tasks",
-        "subscribeModelRequestDetail": "Only tasks where you select this plugin share their model requests with it. It can adjust models, parameters and request content. Currently supported only for local Pi; errors follow the task’s setting. Connection credentials are excluded.",
+        "subscribeModelRequestDetail": "Only tasks where you select this plugin share their model requests with it. It can read and rewrite full conversation context, tool outputs and parameters sent to the model (including large payloads) on local Pi, Claude Code and Codex. Errors follow the task’s setting. Connection credentials are excluded.",
         "subscribeToolCall": "Can process tool calls in selected tasks",
         "subscribeToolCallDetail": "Can read, change or reject tool parameters as supported by the engine. Cannot approve operations for you.",
         "subscribeToolResult": "Can process tool results in selected tasks",
-        "subscribeToolResultDetail": "Can read results and add context or replace results where the engine supports it. Cannot undo completed operations.",
+        "subscribeToolResultDetail": "Can read full tool results (including large outputs) and add context or replace results where the engine supports it. Cannot undo completed operations.",
         "subscribeStartTask": "Can choose the model for new tasks",
         "subscribeStartTaskDetail": "When a new task uses a model it provides, it reads the first message and picks one of your connected models. This entry point runs only before the first message.",
         "card": "Renders message cards",
@@ -19902,7 +19905,8 @@
         "onFailure": {
           "allow": "Run as usual",
           "skip": "Skip this run",
-          "block": "Stop and mark as failed"
+          "block": "Stop and mark as failed",
+          "skip-optimization": "Skip optimization and continue"
         }
       },
       "validation": {
@@ -23899,7 +23903,9 @@
         "offline": "Offline. Open Cindy on that computer to move from it",
         "remote-control-off": "Enable “Allow same-account devices to control this machine” on that computer first",
         "control-disabled": "Control of that computer is disabled here. Enable it again in Remote Connection"
-      }
+      },
+      "thisComputer": "this computer",
+      "refresh": "Refresh"
     },
     "reading": "Reading settings on “{{name}}”…",
     "errors": {
@@ -23977,7 +23983,9 @@
       "sshDescription": "This computer creates a new SSH key, “{{name}}” adds it to these servers once allowed there, and each server is then tested. Private keys never leave their computer.",
       "sshHost": "{{user}}@{{host}}:{{port}}",
       "mcpTokenCopy": "MCP · {{url}} · Credentials can be copied with Keys",
-      "checklistDescriptionWithKeys": "Sign-ins and system permissions stay on the original computer; keys are copied only after “{{name}}” allows it. After moving, finish the rest from this list."
+      "checklistDescriptionWithKeys": "Sign-ins and system permissions stay on the original computer; keys are copied only after “{{name}}” allows it. After moving, finish the rest from this list.",
+      "partialSections": "Some sections on that computer couldn't be read this time ({{sections}}); only what was read is listed below.",
+      "skillLocalTransfer": "Encrypted transfer from “{{name}}” (confirmed there)"
     },
     "permissions": {
       "title": "Confirm Plugin Permissions",
@@ -24025,7 +24033,16 @@
       "SSH_HOST_NOT_FOUND": "This server is no longer on the other computer",
       "SSH_AUTH_FAILED": "The key was added, but the server refused this computer",
       "SSH_CONNECT_FAILED": "This computer can't reach the server; it may only be reachable from the other computer's network",
-      "SSH_KEY_FILE_NOT_FOUND": "The new key file wasn't found on this computer"
+      "SSH_KEY_FILE_NOT_FOUND": "The new key file wasn't found on this computer",
+      "SKILL_TOO_LARGE": "Skill archive exceeds the 10 MB limit; copy it manually",
+      "SKILL_NOT_FOUND": "This skill is no longer on the other computer",
+      "SKILL_INVALID": "The skill package is invalid and couldn't be imported",
+      "SKILL_INVALID_NAME": "The skill name can't be imported automatically; copy it manually",
+      "SKILL_INVALID_FRONTMATTER": "SKILL.md metadata is incomplete; copy it manually",
+      "SKILL_MISSING_SKILL_MD": "SKILL.md is missing from the skill package",
+      "SKILL_CONFLICT_USER_OWNED": "A skill with the same name already exists here",
+      "SKILL_TRANSFER_FAILED": "Couldn't transfer this skill from the other computer; copy it manually",
+      "SKILL_BUSY": "This skill is busy with another install task; try again shortly"
     },
     "checklist": {
       "done": "Done",
@@ -24104,7 +24121,17 @@
         "action": "Open Remote Connection"
       },
       "startAll_one": "Go Through {{count}} Item",
-      "startAll_other": "Go Through {{count}} Items"
+      "startAll_other": "Go Through {{count}} Items",
+      "local-mcp": {
+        "title": "Set up the local MCP “{{name}}” on this computer",
+        "detail": "Local MCP servers run on the original computer; set it up separately on this computer",
+        "action": "Open Tools"
+      },
+      "imChannelNames": {
+        "slack": "Slack",
+        "imessage": "iMessage",
+        "x": "X"
+      }
     },
     "settingsGroups": {
       "appearance": "Appearance",
@@ -24126,7 +24153,16 @@
       "modelCatalogOverrides": "Model Parameter Changes",
       "modelPriceOverrides": "Model Prices",
       "autoUpdate": "Install updates while idle",
-      "updateChannel": "Beta channel"
+      "updateChannel": "Beta channel",
+      "displayLanguage": "Display Language",
+      "appShortcuts": "Keyboard Shortcuts",
+      "screenshotTranslation": "Screenshot Translation Language",
+      "browserBackend": "Browser Engine",
+      "lspMode": "LSP Code Intelligence",
+      "sharedGlobalSkills": "Share Global Skills Across Agents",
+      "pluginEnginePrefs": "Plugin Engines & Models",
+      "providerFastPolicy": "Fast Mode",
+      "pluginConcurrency": "Plugin Concurrency Limits"
     },
     "settings": {
       "title": "Migration Assistant",
@@ -24157,8 +24193,21 @@
         "notice": "If you aren't setting up a new computer yourself, deny.",
         "more": "and {{count}} more",
         "allow": "Allow",
-        "deny": "Deny"
+        "deny": "Deny",
+        "skills": "Local skills (encrypted copy to that computer; skills here stay as they are):"
       }
+    },
+    "sections": {
+      "settings": "Settings",
+      "rendererPrefs": "Interface Preferences",
+      "plugins": "Plugins",
+      "skills": "Skills",
+      "mcpServers": "MCP",
+      "providers": "Model Providers",
+      "builtinTools": "Built-in Tools",
+      "access": "Access Settings",
+      "hints": "Connection Hints",
+      "sshHosts": "SSH Servers"
     }
   },
   "featureIntro": {

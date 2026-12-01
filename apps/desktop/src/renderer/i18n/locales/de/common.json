@@ -10,7 +10,7 @@
     "nativeHooksUnsupported": "Werkzeug-Hooks unterstützen nur lokales Claude Code und Pi.",
     "title": "Aufgaben-Plugins",
     "description": "Plugins für diese Aufgabe auswählen. Änderungen gelten ab der nächsten Nachricht.",
-    "unsupported": "Die Verarbeitung jeder Anfrage wird nur mit lokalem Pi unterstützt. Die Engine dieser Aufgabe unterstützt sie nicht.",
+    "unsupported": "Die Verarbeitung jeder Anfrage wird mit lokalem Pi, Claude Code und Codex unterstützt. Die Engine oder der Ausführungsort dieser Aufgabe unterstützt sie nicht.",
     "failed": "Die Einstellungen konnten nicht geladen oder gespeichert werden. Dieses Fenster erneut öffnen und noch einmal versuchen."
   },
   "sharedTaskRecovery": {
@@ -4741,6 +4741,7 @@
         "enableProvider": "Diesen Anbieter aktivieren",
         "icon": "Verbindungssymbol",
         "appearance": "Name und Symbol",
+        "resetName": "Standardnamen wiederherstellen",
         "ownImage": "Bild auswählen",
         "imageError": "Wähle ein PNG-, JPG- oder WebP-Bild unter 10 MB.",
         "connectionIcon": {
@@ -9357,6 +9358,8 @@
         "hostTools_handoffDetail": "Mit Cindys Werkzeugen Nachrichten an vorhandene Aufgaben senden. Vorgänge, die eine aktuelle Aufgabe benötigen, erfordern ein ausdrücklich angegebenes Ziel.",
         "hostTools_usage": "Nutzung und Computergruppenstatus lesen",
         "hostTools_usageDetail": "Liest IDs, Tarife, Kontingentzeiträume und Aktualisierungszeiten lokaler Claude/Codex-Konten, die mit deinem Cindy-Konto verbunden sind. Liest erfasste Nutzung nach Tag und Modell, geschätzte Kosten, Konfiguration und Status von Computergruppen sowie sichtbare IDs, Namen und Avatare von Mitgliedern und Geräten auf diesem Computer oder anderen autorisierten Computern desselben Kontos. Kein Zugriff auf Anmelde-E-Mail-Adressen von Abonnements, Kontoverzeichnisse, interne Identitätsfingerabdrücke, Zugangsdaten oder Dateien; keine Änderung von Konten oder Einstellungen. Liest auch das Kontingent für zugängliche Aufgaben, einschließlich autorisierter Computer im selben Konto und Freigaben, bei denen die Kontingentanzeige erlaubt ist.",
+        "hostTools_github": "GitHub-PRs und Aufgabenverknüpfungen",
+        "hostTools_githubDetail": "Liest Status, Änderungen und Details von GitHub-Pull-Requests und sucht oder verwaltet ihre Verknüpfungen mit Aufgaben auf diesem Computer oder anderen verbundenen Computern desselben Cindy-Kontos.",
         "hostTools_settings": "App-Einstellungen",
         "hostTools_settingsDetail": "Mit Cindys Werkzeugen die App-Konfiguration lesen und ändern. Geheimnisse werden nicht zurückgegeben; vertrauliche Eingaben machst du selbst.",
         "hostTools_scheduler": "Automatisierungsverwaltung",
@@ -9443,11 +9446,11 @@
         "subscribeStartTurn": "Kann vor jeder Antwort in ausgewählten Aufgaben ein Modell wählen",
         "subscribeStartTurnDetail": "Nur Aufgaben, in denen du dieses Plugin auswählst, geben die aktuelle Nachricht an das Plugin weiter. Es kann ein verbundenes Modell, Denkintensität und Fast wählen. Fehler folgen der Aufgabeneinstellung; es kann keine Aktionen für dich genehmigen.",
         "subscribeModelRequest": "Kann jede Modellanfrage in ausgewählten Aufgaben verarbeiten",
-        "subscribeModelRequestDetail": "Nur Aufgaben, in denen du dieses Plugin auswählst, geben ihre Modellanfragen an das Plugin weiter. Es kann Modelle, Parameter und Inhalte anpassen. Derzeit nur mit lokalem Pi unterstützt; Fehler folgen der Aufgabeneinstellung. Verbindungsdaten werden nicht weitergegeben.",
+        "subscribeModelRequestDetail": "Nur Aufgaben, in denen du dieses Plugin auswählst, geben ihre Modellanfragen weiter. Es kann den vollständigen Gesprächskontext, Werkzeugausgaben und Parameter (einschließlich großer Datenmengen) für lokales Pi, Claude Code und Codex lesen und umschreiben. Fehler folgen der Aufgabeneinstellung. Verbindungsdaten werden nicht weitergegeben.",
         "subscribeToolCall": "Kann Werkzeugaufrufe in ausgewählten Aufgaben verarbeiten",
         "subscribeToolCallDetail": "Kann Parameter lesen, ändern oder ablehnen, soweit die Engine dies unterstützt. Kann keine Vorgänge für dich genehmigen.",
         "subscribeToolResult": "Kann Werkzeugergebnisse in ausgewählten Aufgaben verarbeiten",
-        "subscribeToolResultDetail": "Kann Ergebnisse lesen und je nach Engine Kontext hinzufügen oder Ergebnisse ersetzen. Bereits ausgeführte Vorgänge werden nicht rückgängig gemacht.",
+        "subscribeToolResultDetail": "Kann vollständige Werkzeugergebnisse (einschließlich großer Ausgaben) lesen und je nach Engine Kontext hinzufügen oder Ergebnisse ersetzen. Bereits ausgeführte Vorgänge werden nicht rückgängig gemacht.",
         "subscribeStartTask": "Kann das Modell für neue Aufgaben wählen",
         "subscribeStartTaskDetail": "Wenn eine neue Aufgabe ein Modell dieses Plugins nutzt, liest es die erste Nachricht und wählt eines deiner verbundenen Modelle. Dieser Einstieg wird nur einmal vor der ersten Nachricht ausgeführt.",
         "card": "Stellt Nachrichtenkarten dar",
@@ -19902,7 +19905,8 @@
         "onFailure": {
           "allow": "Normal ausführen",
           "skip": "Diese Ausführung überspringen",
-          "block": "Stoppen und als fehlgeschlagen markieren"
+          "block": "Stoppen und als fehlgeschlagen markieren",
+          "skip-optimization": "Optimierung überspringen und fortfahren"
         }
       },
       "validation": {
@@ -23899,7 +23903,9 @@
         "offline": "Offline. Öffne Cindy auf dem anderen Computer, um von dort zu übernehmen",
         "remote-control-off": "Aktiviere zuerst auf dem anderen Computer „Geräten desselben Kontos die Steuerung dieses Computers erlauben“",
         "control-disabled": "Die Steuerung des anderen Computers ist hier deaktiviert. Aktiviere sie unter „Remoteverbindung“ wieder"
-      }
+      },
+      "thisComputer": "diesem Computer",
+      "refresh": "Aktualisieren"
     },
     "reading": "Einstellungen auf „{{name}}“ werden gelesen…",
     "errors": {
@@ -23977,7 +23983,9 @@
       "sshDescription": "Dieser Computer erstellt einen neuen SSH-Schlüssel, „{{name}}“ fügt ihn nach deiner Erlaubnis dort zu diesen Servern hinzu, danach wird jeder Server getestet. Private Schlüssel verlassen ihren Computer nie.",
       "sshHost": "{{user}}@{{host}}:{{port}}",
       "mcpTokenCopy": "MCP · {{url}} · Zugangsdaten können mit „Schlüssel“ kopiert werden",
-      "checklistDescriptionWithKeys": "Anmeldungen und Systemberechtigungen bleiben auf dem ursprünglichen Computer; Schlüssel werden erst kopiert, wenn „{{name}}“ es erlaubt. Schließe den Rest nach der Übernahme über diese Liste ab."
+      "checklistDescriptionWithKeys": "Anmeldungen und Systemberechtigungen bleiben auf dem ursprünglichen Computer; Schlüssel werden erst kopiert, wenn „{{name}}“ es erlaubt. Schließe den Rest nach der Übernahme über diese Liste ab.",
+      "partialSections": "Einige Inhalte auf dem anderen Computer konnten diesmal nicht gelesen werden ({{sections}}). Unten steht nur, was gelesen wurde.",
+      "skillLocalTransfer": "Verschlüsselte Übertragung von „{{name}}“ (dort bestätigt)"
     },
     "permissions": {
       "title": "Plugin-Berechtigungen bestätigen",
@@ -24025,7 +24033,16 @@
       "SSH_HOST_NOT_FOUND": "Dieser Server ist auf dem anderen Computer nicht mehr vorhanden",
       "SSH_AUTH_FAILED": "Der Schlüssel wurde hinzugefügt, aber der Server hat diesen Computer abgelehnt",
       "SSH_CONNECT_FAILED": "Dieser Computer erreicht den Server nicht; er ist möglicherweise nur aus dem Netzwerk des anderen Computers erreichbar",
-      "SSH_KEY_FILE_NOT_FOUND": "Die neue Schlüsseldatei wurde auf diesem Computer nicht gefunden"
+      "SSH_KEY_FILE_NOT_FOUND": "Die neue Schlüsseldatei wurde auf diesem Computer nicht gefunden",
+      "SKILL_TOO_LARGE": "Das Skill-Archiv überschreitet das 10-MB-Limit; bitte manuell kopieren",
+      "SKILL_NOT_FOUND": "Dieser Skill ist auf dem anderen Computer nicht mehr vorhanden",
+      "SKILL_INVALID": "Das Skill-Paket ist ungültig und konnte nicht importiert werden",
+      "SKILL_INVALID_NAME": "Der Skill-Name kann nicht automatisch importiert werden; bitte manuell kopieren",
+      "SKILL_INVALID_FRONTMATTER": "Die SKILL.md-Metadaten sind unvollständig; bitte manuell kopieren",
+      "SKILL_MISSING_SKILL_MD": "SKILL.md fehlt im Skill-Paket",
+      "SKILL_CONFLICT_USER_OWNED": "Ein Skill mit demselben Namen existiert hier bereits",
+      "SKILL_TRANSFER_FAILED": "Dieser Skill konnte nicht vom anderen Computer übertragen werden; bitte manuell kopieren",
+      "SKILL_BUSY": "Dieser Skill wird gerade von einer anderen Installation verwendet; bitte gleich erneut versuchen"
     },
     "checklist": {
       "done": "Erledigt",
@@ -24104,7 +24121,17 @@
         "action": "Remoteverbindung öffnen"
       },
       "startAll_one": "{{count}} Element nacheinander erledigen",
-      "startAll_other": "{{count}} Elemente nacheinander erledigen"
+      "startAll_other": "{{count}} Elemente nacheinander erledigen",
+      "local-mcp": {
+        "title": "Lokales MCP „{{name}}“ auf diesem Computer einrichten",
+        "detail": "Lokale MCP-Server laufen auf dem ursprünglichen Computer; richte ihn auf diesem Computer separat ein",
+        "action": "Werkzeuge öffnen"
+      },
+      "imChannelNames": {
+        "slack": "Slack",
+        "imessage": "iMessage",
+        "x": "X"
+      }
     },
     "settingsGroups": {
       "appearance": "Darstellung",
@@ -24126,7 +24153,16 @@
       "modelCatalogOverrides": "Geänderte Modellparameter",
       "modelPriceOverrides": "Modellpreise",
       "autoUpdate": "Updates im Leerlauf installieren",
-      "updateChannel": "Beta-Kanal"
+      "updateChannel": "Beta-Kanal",
+      "displayLanguage": "Anzeigesprache",
+      "appShortcuts": "Tastenkürzel",
+      "screenshotTranslation": "Screenshot-Übersetzungssprache",
+      "browserBackend": "Browser-Engine",
+      "lspMode": "LSP-Codeanalyse",
+      "sharedGlobalSkills": "Globale Skills über Agents teilen",
+      "pluginEnginePrefs": "Plugin-Engines und Modelle",
+      "providerFastPolicy": "Schnellmodus",
+      "pluginConcurrency": "Plugin-Parallelitätslimits"
     },
     "settings": {
       "title": "Migrationsassistent",
@@ -24157,8 +24193,21 @@
         "notice": "Wenn du nicht selbst einen neuen Computer einrichtest, lehne ab.",
         "more": "und {{count}} weitere",
         "allow": "Erlauben",
-        "deny": "Ablehnen"
+        "deny": "Ablehnen",
+        "skills": "Lokale Skills (verschlüsselte Kopie auf den anderen Computer; Skills hier bleiben unverändert):"
       }
+    },
+    "sections": {
+      "settings": "Einstellungen",
+      "rendererPrefs": "Oberflächen-Einstellungen",
+      "plugins": "Plugins",
+      "skills": "Skills",
+      "mcpServers": "MCP",
+      "providers": "Modellanbieter",
+      "builtinTools": "Integrierte Werkzeuge",
+      "access": "Zugriffseinstellungen",
+      "hints": "Verbindungshinweise",
+      "sshHosts": "SSH-Server"
     }
   },
   "featureIntro": {

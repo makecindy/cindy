@@ -59,6 +59,8 @@ const h = vi.hoisted(() => ({
   /** Providers Cindy created for subscription accounts (placement.ts), by provider id. */
   created: {} as Record<string, { kind: 'openai' | 'anthropic'; name: string; account: string }>,
   strategies: {} as Record<string, string>,
+  accountNames: {} as Record<string, string>,
+  accountNameWriteFails: false,
   apiMembers: [] as import('../apiKeyMembers.js').ApiKeyPoolMember[],
   apiAllowed: true,
   apiAutoSwitch: true,
@@ -119,7 +121,10 @@ vi.mock('../placement.js', () => {
     placeSubscriptionAccount: async (kind: string, accountId: string | readonly string[], providerId: string) => {
       for (const id of typeof accountId === 'string' ? [accountId] : accountId) place(kind, id, providerId);
     },
-    discardUnusedSubscriptionAccountPlacement: async (kind: string, id: string) => { delete h.placement[`${kind}:${id}`]; },
+    discardUnusedSubscriptionAccountPlacement: async (kind: string, id: string) => {
+      delete h.placement[`${kind}:${id}`];
+      delete h.accountNames[`${kind}:${id}`];
+    },
     createSubscriptionProvider: async (kind: Kind, accountId: string, name: string, createId: () => string, prepare?: (id: string) => void, additionalAccountIds: readonly string[] = []) => {
       const providerId = `${kind}-sub-${createId()}`;
       prepare?.(providerId);
@@ -130,10 +135,24 @@ vi.mock('../placement.js', () => {
     },
     deleteCreatedSubscriptionProvider: async (providerId: string) => {
       delete h.created[providerId];
-      for (const [key, id] of Object.entries(h.placement)) if (id === providerId) delete h.placement[key];
+      for (const [key, id] of Object.entries(h.placement)) {
+        if (id === providerId) {
+          delete h.placement[key];
+          delete h.accountNames[key];
+        }
+      }
     },
     renameCreatedSubscriptionProvider: async (providerId: string, name: string) => {
       if (h.created[providerId]) h.created[providerId] = { ...h.created[providerId], name };
+    },
+    readSubscriptionAccountName: (kind: string, accountId: string) => h.accountNames[`${kind}:${accountId}`],
+    writeSubscriptionAccountName: async (kind: string, accountIds: readonly string[], label: string | null) => {
+      if (h.accountNameWriteFails) throw new Error('placement write unavailable');
+      for (const id of accountIds) {
+        const key = `${kind}:${id}`;
+        if (label === null) delete h.accountNames[key];
+        else h.accountNames[key] = label.trim();
+      }
     },
     readProviderStrategy: (providerId: string) => h.strategies[providerId],
     writeProviderStrategy: async (providerId: string, strategy: string) => { h.strategies[providerId] = strategy; },
@@ -477,6 +496,8 @@ beforeEach(() => {
   h.placement = {};
   h.created = {};
   h.strategies = {};
+  h.accountNames = {};
+  h.accountNameWriteFails = false;
   h.copyOverrides.mockReset();
   h.storedUsage.clear();
   h.mkdir.mockReset();
@@ -1919,6 +1940,24 @@ it('distinguishes usage and load changes from sign-in, pause and removal', async
       expect(changed).toHaveBeenLastCalledWith('anthropic', undefined, undefined);
     }
   } finally { lease?.release(); unsubscribe(); }
+});
+
+// PR #13558 review (P1), unit: clearing a removed account's custom name ran after the pool
+// commit; a broken placement file threw there and skipped model/usage cleanup and the change
+// event. Real entry: runSubscriptionAccountCommand. Minimal failing input: remove one of two
+// accounts while the name write fails. Tier: unit.
+it('finishes account removal when clearing its custom name fails', async () => {
+  h.pools.anthropic = { strategy: 'order', accounts: [account('default'), account('second')] };
+  h.accountNames['anthropic:second'] = '主力号';
+  h.accountNameWriteFails = true;
+  const changed = vi.fn();
+  const unsubscribe = onSubscriptionAccountsChanged(changed);
+  try {
+    await expect(runSubscriptionAccountCommand({ action: 'remove', providerId: 'anthropic', accountId: 'second' }))
+      .resolves.toBeDefined();
+    expect(h.pools.anthropic?.accounts.map(a => a.id)).toEqual(['default']);
+    expect(changed).toHaveBeenLastCalledWith('anthropic', undefined, undefined);
+  } finally { unsubscribe(); }
 });
 
 // Unit, plugin quota contract (2026-11-16): existing UI reads expose native paths/identity and

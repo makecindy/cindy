@@ -284,6 +284,12 @@ describe('NAT diagnostics and transport port-map integration', () => {
       { address: '161.29.200.234', port: 54520 },
       { address: '120.253.194.70', port: 49538 },
     ], 51458)).toEqual({ natMapping: 'multi-egress', portPreserving: false });
+    // Mixed IPv4 + IPv6 STUN observations must classify IPv4 NAT separately instead of falsely reporting `multi-egress`.
+    expect(classifyNatMapping([
+      { address: '161.29.200.234', port: 54520 },
+      { address: '161.29.200.234', port: 54520 },
+      { address: '2400:cb00:2048:1::1', port: 54526 },
+    ], 54520, 54526)).toEqual({ natMapping: 'cone', portPreserving: true });
 
     const line = formatTransportDiagnosticsLog({
       natMapping: 'symmetric',

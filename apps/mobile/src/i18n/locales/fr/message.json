@@ -763,5 +763,24 @@
       "action1": "Consultez la carte d’erreur ci-dessous pour connaître la cause exacte et voir s’il faut réessayer.",
       "action2": "Cliquez sur « Réessayer » ou envoyez un nouveau message pour poursuivre en vous appuyant sur ce qui est déjà affiché."
     }
+  },
+  "botStartedTasks": {
+    "started": "Tâches lancées",
+    "handedTo": "Tâches confiées",
+    "open": "Ouvrir la tâche « {{title}} »",
+    "untitled": "Tâche sans titre",
+    "startedOne": "Lancée",
+    "handedToOne": "Confiée à",
+    "status": {
+      "running": "En cours d'exécution",
+      "needsAction": "Attend votre action",
+      "error": "Erreur",
+      "idle": "Inactive"
+    }
+  },
+  "botTaskLetter": {
+    "replied": "a répondu",
+    "toggle": "Afficher ou masquer la réponse de « {{title}} »",
+    "openTask": "Ouvrir la tâche"
   }
 }
