@@ -58,5 +58,6 @@ export function createPluginToolLifecycle(deps: {
         throw error;
       }
     },
+    forgetSession(sessionId) { deps.control().forgetSession(sessionId); },
   };
 }

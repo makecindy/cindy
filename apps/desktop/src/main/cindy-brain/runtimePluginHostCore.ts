@@ -219,7 +219,14 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   }
   let ghostRuntimeControl: ReturnType<typeof createRuntimePluginControl> | undefined;
   const ghostToolLifecycleControl = withRetainedToolResults(
-    createPluginToolLifecycle({ readSettings: readRuntimePluginSettings, control: getGhostRuntimePluginControl }));
+    createPluginToolLifecycle({ readSettings: readRuntimePluginSettings, control: getGhostRuntimePluginControl }),
+    undefined,
+    {
+      // The handle is bound to the plugins this task had selected when the result arrived: a plugin
+      // the task stops selecting loses the readback with it.
+      selectedPlugins: (sessionId) =>
+        (readRuntimePluginSettings(sessionId)?.['did-tool-result'] ?? []).map((target) => target.pluginId),
+    });
   let ghostRuntimeContexts: ReturnType<typeof createRuntimeContextProviders> | undefined;
   function runtimeContextProviders() {
     return ghostRuntimeContexts ??= createRuntimeContextProviders(getGhostRuntimePluginControl());

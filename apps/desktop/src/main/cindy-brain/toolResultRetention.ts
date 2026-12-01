@@ -1,7 +1,7 @@
-import { closeSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { lifecyclePayloadForPlugin, canRewriteToolResult, TOOL_LIFECYCLE_FRAME_LIMIT, TOOL_LIFECYCLE_PAYLOAD_LIMIT, type ToolLifecycleControl, type ToolLifecycleEvent } from '@cindy/maker-core/tool-lifecycle';
 import { activeDataOwnerId, ownerGeneration } from '../ownerContext.js';
 
@@ -44,7 +44,9 @@ export interface RetainedToolResult {
   file: string;
   chars: number;
   /** Account + generation that stored it; a handle survives only inside that scope. */
-  owner?: string;
+  owner: string;
+  /** Plugins this task had selected for `did-tool-result` when the original was kept; only they read it back. */
+  plugins: readonly string[];
 }
 
 export interface RetainedToolResultPage {
@@ -58,9 +60,11 @@ export interface RetainedToolResultPage {
 
 export interface ToolResultRetention {
   put(token: string, entry: RetainedToolResult): void;
-  read(token: string, offset?: number, limit?: number, owner?: string): RetainedToolResultPage;
+  read(token: string, owner: string, pluginId: string, offset?: number, limit?: number): RetainedToolResultPage;
   dropSession(sessionId: string): void;
   readonly stats: { chars: number; entries: number };
+  /** The one directory this store reads and deletes originals from. */
+  readonly rootDir: string;
 }
 
 const EMPTY: RetainedToolResultPage = { text: '', nextOffset: null, chars: 0 };
@@ -99,10 +103,11 @@ function readPage(entry: RetainedToolResult, start: number, want: number, pageCh
 }
 
 export function createToolResultRetention(
-  opts: { maxEntries?: number; pageChars?: number } = {},
+  opts: { maxEntries?: number; pageChars?: number; rootDir?: string } = {},
 ): ToolResultRetention {
   const maxEntries = opts.maxEntries ?? TOOL_RESULT_RETENTION_MAX_ENTRIES;
   const pageChars = opts.pageChars ?? TOOL_RESULT_READ_PAGE_CHARS;
+  const rootDir = opts.rootDir ?? defaultRetentionRoot();
   // Insertion order is the FIFO order; re-putting a token makes it newest.
   const entries = new Map<string, RetainedToolResult>();
   let chars = 0;
@@ -118,21 +123,31 @@ export function createToolResultRetention(
   };
   return {
     put(token, entry) {
+      // A handle without an owner or a selecting plugin is unreadable from birth: refuse it before it
+      // can displace a live entry, and leave whatever is already kept exactly as it is.
+      if (!entry.owner || entry.plugins.length === 0) return;
+      // The original must be this store's own file. A path anywhere else (another directory, another
+      // name, a symlink standing in for the bytes) is not something this handle may later read or delete.
+      if (!isOwnRetainedFile(rootDir, token, entry.file)) return;
       const existing = entries.get(token);
       if (existing) {
         entries.delete(token);
         chars -= existing.chars;
+        // A new original under the same token makes the old bytes unreachable; drop them now.
+        if (existing.file !== entry.file) { try { rmSync(existing.file, { force: true }); } catch { /* swept later */ } }
       }
-      while (entries.size >= maxEntries && evictOldest()) { /* bounded handle table */ }
-      if (entry.chars === 0) return;
       entries.set(token, entry);
       chars += entry.chars;
+      // Bound the table after inserting: evicting first would drop a live entry to make room, then
+      // evict again on the next put.
+      while (entries.size > maxEntries && evictOldest()) { /* bounded handle table */ }
     },
-    read(token, offset, limit, owner) {
+    read(token, owner, pluginId, offset, limit) {
       const entry = entries.get(token);
       if (!entry) return EMPTY;
-      // The handle names bytes, not a right to them: a handle from another owner scope is stale.
-      if (entry.owner !== undefined && entry.owner !== owner) return EMPTY;
+      // The handle names bytes, not a right to them. Another owner scope, or a plugin the task did
+      // not select when the original was kept, reads nothing; no default lets a caller through.
+      if (entry.owner !== owner || !entry.plugins.includes(pluginId)) return EMPTY;
       const start = Math.max(0, Math.floor(offset ?? 0) || 0);
       const requested = Math.floor(limit ?? pageChars) || pageChars;
       return readPage(entry, start, requested, pageChars);
@@ -146,7 +161,17 @@ export function createToolResultRetention(
       }
     },
     get stats() { return { chars, entries: entries.size }; },
+    get rootDir() { return rootDir; },
   };
+}
+
+/**
+ * The one place that decides whether `file` is an original this store wrote: inside `rootDir`,
+ * named `<token>.txt`, and a regular file rather than a link to bytes somewhere else.
+ */
+function isOwnRetainedFile(rootDir: string, token: string, file: string): boolean {
+  if (dirname(file) !== rootDir || basename(file) !== `${token}.txt`) return false;
+  try { return lstatSync(file).isFile(); } catch { return false; }
 }
 
 /** Process-local store shared by the Pi hook path and `host.call('lifecycle')`. */
@@ -182,12 +207,20 @@ function retainLocally(
   event: ToolLifecycleEvent,
   retention: ToolResultRetention,
   rootDir: string,
+  selectedPlugins: (sessionId: string) => string[],
 ): ToolLifecycleEvent {
   // Only engines that can actually hand a replacement back to the model keep an original:
   // writing a file for a verdict that will be rejected would promise a readback nobody needs.
   if (!canRewriteToolResult(event.engine)) return event;
+  // `will-tool-call` carries no result to keep; only the result phase has bytes worth an original.
+  if (event.phase !== 'result') return event;
+  // The handle belongs to the plugins this task selected for this point. No selection means nothing
+  // is listening for a preview, so there is no reader to keep an original for.
+  // This takes the selector, not its result: the task's selection is read at the moment of the call.
+  const plugins = selectedPlugins(sessionId);
+  if (plugins.length === 0) return event;
   try {
-    return keepLocally(sessionId, event, retention, rootDir);
+    return keepLocally(sessionId, event, retention, rootDir, plugins);
   } catch {
     // Optimisation only: a shape we cannot preview, or a directory we cannot write, must
     // leave the hook with its old behaviour instead of failing past the callback.
@@ -201,6 +234,7 @@ function keepLocally(
   event: ToolLifecycleEvent,
   retention: ToolResultRetention,
   rootDir: string,
+  plugins: readonly string[],
 ): ToolLifecycleEvent {
   const ready = nativePreview(event.result, NATIVE_PREVIEW_CHARS);
   if (!ready) {
@@ -216,6 +250,7 @@ function keepLocally(
       file,
       chars: payload.keptText.length,
       owner: ownerScopeKey(),
+      plugins,
     });
     return { ...(payload.data as ToolLifecycleEvent), retained: payload.retained } as ToolLifecycleEvent;
   }
@@ -228,6 +263,7 @@ function keepLocally(
     file,
     chars: ready.keptText.length,
     owner: ownerScopeKey(),
+    plugins,
   });
   // The path stays in the table: plugins get a token, never a host path they could read around.
   return { ...event, result: ready.data, retained: { token, chars: ready.keptText.length } } as ToolLifecycleEvent;
@@ -262,7 +298,6 @@ export function defaultRetentionRoot(): string {
   return join(tmpdir(), 'cindy-tool-retention');
 }
 
-/** Write the original the plugin pages back; `null` when there is no place to keep it. */
 function writeOriginal(rootDir: string, token: string, text: string): string | null {
   const file = join(rootDir, token + '.txt');
   try {
@@ -280,6 +315,8 @@ function writeOriginal(rootDir: string, token: string, text: string): string | n
 function pruneStaleLatest(dir: string): void {
   const now = Date.now();
   for (const name of readdirSync(dir)) {
+    // `pruneStaleLatest` must not become a cleaner for files it did not create.
+    if (!/^[0-9a-f]{16}\.txt$/.test(name)) continue;
     const path = join(dir, name);
     try {
       if (now - statSync(path).mtimeMs > STALE_RETENTION_MS) rmSync(path, { force: true });
@@ -297,18 +334,27 @@ function pruneStaleLatest(dir: string): void {
 export function withRetainedToolResults(
   base: ToolLifecycleControl,
   retention: ToolResultRetention = getToolResultRetention(),
-  options: { rootDir?: string } = {},
+  options: { selectedPlugins: (sessionId: string) => string[] },
 ): ToolLifecycleControl {
-  const rootDir = options.rootDir ?? defaultRetentionRoot();
+  const rootDir = retention.rootDir;
   return {
     enabled: (sessionId, phase) => base.enabled(sessionId, phase),
+    // One call releases both per-session tables. The Host closes sessions through the same
+    // method, so its originals go with the turn state instead of outliving the task.
+    forgetSession: (sessionId) => {
+      base.forgetSession(sessionId);
+      retention.dropSession(sessionId);
+    },
     run: async (sessionId, event, signal) => {
       const transfer = readRetainedTransfer(event as ToolLifecycleEvent & { retained?: unknown });
       if (!transfer) {
         if (!base.enabled(sessionId, 'result')) return base.run(sessionId, event, signal);
-        return base.run(sessionId, retainLocally(sessionId, event, retention, rootDir), signal);
+        return base.run(sessionId, retainLocally(sessionId, event, retention, rootDir, options.selectedPlugins), signal);
       }
       if (!base.enabled(sessionId, 'result')) return base.run(sessionId, event, signal);
+      // An absolute path from another process is a claim, not a fact: accept only a file this
+      // store itself laid out, under its own root.
+      if (!isOwnRetainedFile(retention.rootDir, transfer.retained.token, transfer.file)) return base.run(sessionId, event, signal);
       let chars = transfer.retained.chars;
       try { chars = statSync(transfer.file).size / 2; } catch { /* keep the declared length */ }
       retention.put(transfer.retained.token, {
@@ -316,6 +362,8 @@ export function withRetainedToolResults(
         toolUseId: event.toolCallId,
         file: transfer.file,
         chars,
+        owner: ownerScopeKey(),
+        plugins: options.selectedPlugins(sessionId),
       });
       return base.run(sessionId, { ...event, retained: transfer.retained } as ToolLifecycleEvent, signal);
     },

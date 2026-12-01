@@ -37,9 +37,11 @@ const TOOL_NAME_PATTERN = /^[a-z][a-z0-9_:-]{0,127}$/;
 function readRetainedOriginal(ghost: InstalledGhost, tool: string, args: Record<string, unknown>, ports: PluginHostToolPorts) {
   if (tool !== 'original') return fail('UNKNOWN_TOOL');
   if (!ghostControlPointActive(ghost, 'did-tool-result')) return fail('PERMISSION_DENIED');
-  const { token, offset, limit } = args;
+  const { token } = args;
   if (typeof token !== 'string' || !/^[0-9a-f]{16}$/.test(token)) return fail('INVALID_PARAMS');
-  const page = (ports.retainedToolResults?.() ?? getToolResultRetention()).read(token, typeof offset === 'number' ? offset : undefined, typeof limit === 'number' ? limit : undefined, ownerScopeKey());
+  const offset = typeof args.offset === 'number' ? args.offset : undefined;
+  const limit = typeof args.limit === 'number' ? args.limit : undefined;
+  const page = (ports.retainedToolResults?.() ?? getToolResultRetention()).read(token, ownerScopeKey(), ghost.manifest.id, offset, limit);
   return { isError: false, content: [{ type: 'text' as const,
     text: JSON.stringify({ ok: true, text: page.text, nextOffset: page.nextOffset, chars: page.chars }) }] };
 }

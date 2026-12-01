@@ -22,7 +22,7 @@ import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import { createSchedulerMcpServer, createXdtHelperMcpServer, type SchedulerMcpDeps } from '@cindy/mcps';
-import { createToolResultRetention } from '../toolResultRetention.js';
+import { createToolResultRetention, ownerScopeKey } from '../toolResultRetention.js';
 import { Scheduler, type Schedule } from '@cindy/maker-scheduler';
 import { withPluginSchedulerApproval } from '../pluginSchedulerApproval.js';
 import { GhostRuntime, type SandboxHandle } from '../runtime/GhostRuntime.js';
@@ -691,13 +691,13 @@ describe('plugin scheduler command boundary', () => {
 describe('retained tool result readback', () => {
   const TOKEN = 'aaaaaaaaaaaaaaaa';
   const dir = tempDir('cindy-lifecycle-');
-  let seq = 0;
   // The Host keeps only the handle; the original is the bridge-written utf16le file.
   const keepFile = (text: string) => {
-    const file = join(dir, `keep-${++seq}.txt`);
+    const file = join(dir, `${TOKEN}.txt`);
     writeFileSync(file, Buffer.from(text, 'utf16le'));
     return file;
   };
+  const newStore = () => createToolResultRetention({ rootDir: dir });
   const lifecycleCall = (f: ReturnType<typeof fixture>, store: ReturnType<typeof createToolResultRetention>,
     args: Record<string, unknown> = { token: TOKEN }, tool = 'original') => handlePluginHostToolRequest('dashboard', {
     type: 'host-tool-request', server: 'lifecycle', tool, args,
@@ -707,16 +707,16 @@ describe('retained tool result readback', () => {
 
   it('denies a plugin that never declared the result hook', async () => {
     const f = fixture();
-    const store = createToolResultRetention();
-    store.put(TOKEN, { sessionId: 'session-1', toolUseId: 'call-1', file: keepFile('original'), chars: 8 });
+    const store = newStore();
+    store.put(TOKEN, { sessionId: 'session-1', toolUseId: 'call-1', file: keepFile('original'), chars: 8, owner: ownerScopeKey(), plugins: ['dashboard'] });
     f.ghost.manifest.subscribe = { hooks: ['will-tool-call'] };
     expect(code(await lifecycleCall(f, store))).toBe('PERMISSION_DENIED');
   });
 
   it('serves pages to the approved plugin and answers past the end with an empty page', async () => {
     const f = fixture();
-    const store = createToolResultRetention();
-    store.put(TOKEN, { sessionId: 'session-1', toolUseId: 'call-1', file: keepFile('x'.repeat(25_000)), chars: 25_000 });
+    const store = newStore();
+    store.put(TOKEN, { sessionId: 'session-1', toolUseId: 'call-1', file: keepFile('x'.repeat(25_000)), chars: 25_000, owner: ownerScopeKey(), plugins: ['dashboard'] });
     f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
 
     const first = await lifecycleCall(f, store);

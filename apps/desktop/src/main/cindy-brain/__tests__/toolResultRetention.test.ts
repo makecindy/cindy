@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -42,11 +42,20 @@ afterAll(() => {
 
 let seq = 0;
 /** The Pi bridge writes utf16le so one char is two bytes; tests write the same layout. */
-const keep = (text: string): string => {
-  const file = join(dir, `t${seq += 1}.txt`);
+const keep = (text: string, token = 'aaaaaaaaaaaaaaaa'): string => bridgeFile(text, token).file;
+
+/** Mirrors the store layout: an original is `<rootDir>/<token>.txt`. */
+const bridgeFile = (text: string, token: string, rootDir = dir): { file: string; token: string } => {
+  mkdirSync(rootDir, { recursive: true });
+  const file = join(rootDir, token + '.txt');
   writeFileSync(file, Buffer.from(text, 'utf16le'));
-  return file;
+  return { file, token };
 };
+
+const OWNER = ownerScopeKey();
+const PLUGIN = 'ghost-a';
+const BIND = { owner: OWNER, plugins: [PLUGIN] };
+const WHO = [OWNER, PLUGIN] as const;
 
 const event = (overrides: Partial<ToolLifecycleEvent> = {}) => ({
   engine: 'pi' as const,
@@ -61,39 +70,39 @@ const event = (overrides: Partial<ToolLifecycleEvent> = {}) => ({
 
 describe('tool result retention store', () => {
   it('evicts the oldest handles when the table is full', () => {
-    const retention = createToolResultRetention({ maxEntries: 2 });
-    retention.put('aaaaaaaaaaaaaaaa', { sessionId: 's', toolUseId: 'a', file: keep('1111'), chars: 4 });
-    retention.put('bbbbbbbbbbbbbbbb', { sessionId: 's', toolUseId: 'b', file: keep('2222'), chars: 4 });
-    retention.put('cccccccccccccccc', { sessionId: 's', toolUseId: 'c', file: keep('3333'), chars: 4 });
+    const retention = createToolResultRetention({ maxEntries: 2, rootDir: dir });
+    retention.put('aaaaaaaaaaaaaaaa', { sessionId: 's', toolUseId: 'a', file: keep('1111', 'aaaaaaaaaaaaaaaa'), chars: 4 , ...BIND });
+    retention.put('bbbbbbbbbbbbbbbb', { sessionId: 's', toolUseId: 'b', file: keep('2222', 'bbbbbbbbbbbbbbbb'), chars: 4 , ...BIND });
+    retention.put('cccccccccccccccc', { sessionId: 's', toolUseId: 'c', file: keep('3333', 'cccccccccccccccc'), chars: 4 , ...BIND });
     expect(retention.stats).toEqual({ chars: 8, entries: 2 });
-    expect(retention.read('aaaaaaaaaaaaaaaa').text).toBe('');
-    expect(retention.read('cccccccccccccccc')).toMatchObject({ text: '3333', nextOffset: null, chars: 4 });
+    expect(retention.read('aaaaaaaaaaaaaaaa', ...WHO).text).toBe('');
+    expect(retention.read('cccccccccccccccc', ...WHO)).toMatchObject({ text: '3333', nextOffset: null, chars: 4 });
   });
 
   it('pages a read and answers out of range with an empty page instead of throwing', () => {
-    const retention = createToolResultRetention({ pageChars: 4 });
-    retention.put('aaaaaaaaaaaaaaaa', { sessionId: 's', toolUseId: 'a', file: keep('0123456789'), chars: 10 });
-    expect(retention.read('aaaaaaaaaaaaaaaa')).toMatchObject({ text: '0123', nextOffset: 4, chars: 10 });
-    expect(retention.read('aaaaaaaaaaaaaaaa', 4)).toMatchObject({ text: '4567', nextOffset: 8, chars: 10 });
-    expect(retention.read('aaaaaaaaaaaaaaaa', 8)).toMatchObject({ text: '89', nextOffset: null, chars: 10 });
-    expect(retention.read('aaaaaaaaaaaaaaaa', 99)).toEqual({ text: '', nextOffset: null, chars: 10 });
-    expect(retention.read('bbbbbbbbbbbbbbbb')).toEqual({ text: '', nextOffset: null, chars: 0 });
+    const retention = createToolResultRetention({ pageChars: 4, rootDir: dir });
+    retention.put('aaaaaaaaaaaaaaaa', { sessionId: 's', toolUseId: 'a', file: keep('0123456789', 'aaaaaaaaaaaaaaaa'), chars: 10 , ...BIND });
+    expect(retention.read('aaaaaaaaaaaaaaaa', ...WHO)).toMatchObject({ text: '0123', nextOffset: 4, chars: 10 });
+    expect(retention.read('aaaaaaaaaaaaaaaa', ...WHO, 4)).toMatchObject({ text: '4567', nextOffset: 8, chars: 10 });
+    expect(retention.read('aaaaaaaaaaaaaaaa', ...WHO, 8)).toMatchObject({ text: '89', nextOffset: null, chars: 10 });
+    expect(retention.read('aaaaaaaaaaaaaaaa', ...WHO, 99)).toEqual({ text: '', nextOffset: null, chars: 10 });
+    expect(retention.read('bbbbbbbbbbbbbbbb', ...WHO)).toEqual({ text: '', nextOffset: null, chars: 0 });
   });
 
   it('caps one page at the 20k ceiling even when the plugin asks for more', () => {
-    const retention = createToolResultRetention();
-    retention.put('aaaaaaaaaaaaaaaa', { sessionId: 's', toolUseId: 'a', file: keep('y'.repeat(25_000)), chars: 25_000 });
-    const page = retention.read('aaaaaaaaaaaaaaaa', 0, 1_000_000);
+    const retention = createToolResultRetention({ rootDir: dir });
+    retention.put('aaaaaaaaaaaaaaaa', { sessionId: 's', toolUseId: 'a', file: keep('y'.repeat(25_000), 'aaaaaaaaaaaaaaaa'), chars: 25_000 , ...BIND });
+    const page = retention.read('aaaaaaaaaaaaaaaa', ...WHO, 0, 1_000_000);
     expect(page.text).toHaveLength(TOOL_RESULT_READ_PAGE_CHARS);
     expect(page.nextOffset).toBe(TOOL_RESULT_READ_PAGE_CHARS);
   });
 
   it('never hands back half of a surrogate pair at a page edge', () => {
-    const retention = createToolResultRetention({ pageChars: 3 });
+    const retention = createToolResultRetention({ pageChars: 3, rootDir: dir });
     // 'ab😀cd': the emoji occupies char offsets 2..3, so a 3-char page would split it.
     const text = 'ab\u{1f600}cd';
-    retention.put('aaaaaaaaaaaaaaaa', { sessionId: 's', toolUseId: 'a', file: keep(text), chars: text.length });
-    const first = retention.read('aaaaaaaaaaaaaaaa');
+    retention.put('aaaaaaaaaaaaaaaa', { sessionId: 's', toolUseId: 'a', file: keep(text, 'aaaaaaaaaaaaaaaa'), chars: text.length , ...BIND });
+    const first = retention.read('aaaaaaaaaaaaaaaa', ...WHO);
     // A pair that would straddle the page end is taken whole, not dropped from this page.
     expect([...first.text]).toEqual(['a', 'b', '😀']);
     expect(first.nextOffset).toBe(4);
@@ -101,7 +110,7 @@ describe('tool result retention store', () => {
     let rebuilt = first.text;
     let offset = first.nextOffset;
     while (offset !== null) {
-      const page = retention.read('aaaaaaaaaaaaaaaa', offset);
+      const page = retention.read('aaaaaaaaaaaaaaaa', ...WHO, offset);
       rebuilt += page.text;
       offset = page.nextOffset;
     }
@@ -109,45 +118,46 @@ describe('tool result retention store', () => {
   });
 
   it('drops only the closing session', () => {
-    const retention = createToolResultRetention();
-    retention.put('aaaaaaaaaaaaaaaa', { sessionId: 's1', toolUseId: 'a', file: keep('one'), chars: 3 });
-    retention.put('bbbbbbbbbbbbbbbb', { sessionId: 's2', toolUseId: 'b', file: keep('two'), chars: 3 });
+    const retention = createToolResultRetention({ rootDir: dir });
+    retention.put('aaaaaaaaaaaaaaaa', { sessionId: 's1', toolUseId: 'a', file: keep('one', 'aaaaaaaaaaaaaaaa'), chars: 3 , ...BIND });
+    retention.put('bbbbbbbbbbbbbbbb', { sessionId: 's2', toolUseId: 'b', file: keep('two', 'bbbbbbbbbbbbbbbb'), chars: 3 , ...BIND });
     retention.dropSession('s1');
-    expect(retention.read('aaaaaaaaaaaaaaaa').text).toBe('');
-    expect(retention.read('bbbbbbbbbbbbbbbb').text).toBe('two');
+    expect(retention.read('aaaaaaaaaaaaaaaa', ...WHO).text).toBe('');
+    expect(retention.read('bbbbbbbbbbbbbbbb', ...WHO).text).toBe('two');
   });
 });
 
 describe('withRetainedToolResults', () => {
-  const base = (enabled: boolean, run = vi.fn(async () => ({}))) => ({
-    control: { enabled: () => enabled, run } as ToolLifecycleControl,
+  const base = (enabled: boolean, run = vi.fn(async () => ({})), selected: string[] = [PLUGIN]) => ({
+    control: { enabled: () => enabled, run, forgetSession: () => {} } as ToolLifecycleControl,
     run,
+    selectedPlugins: () => selected,
   });
 
   it('keeps only the handle and hands plugins the preview plus the token', async () => {
-    const { control, run } = base(true);
-    const retention = createToolResultRetention();
-    const withRetention = withRetainedToolResults(control, retention);
+    const { control, run, selectedPlugins } = base(true);
+    const retention = createToolResultRetention({ rootDir: dir });
+    const withRetention = withRetainedToolResults(control, retention, { selectedPlugins });
     const preview = { content: [{ type: 'text', text: 'x'.repeat(4_000) }], details: { exitCode: 0 }, isError: false };
-    const file = keep('x'.repeat(5_000));
+    const kept = bridgeFile('x'.repeat(5_000), 'aaaaaaaaaaaaaaaa');
     await withRetention.run('session-1', event({
-      result: preview, retained: { token: 'aaaaaaaaaaaaaaaa', chars: 5_100, file },
+      result: preview, retained: { token: kept.token, chars: 5_100, file: kept.file },
     } as unknown as ToolLifecycleEvent), undefined);
 
     // The declared char count loses to the real file length: the page index must
     // line up with the bytes the plugin can actually read.
-    expect(retention.read('aaaaaaaaaaaaaaaa').chars).toBe(5_000);
+    expect(retention.read('aaaaaaaaaaaaaaaa', ...WHO, 0, TOOL_RESULT_READ_PAGE_CHARS).chars).toBe(5_000);
     const passed = run.mock.calls[0] as unknown as [string, ToolLifecycleEvent];
     expect(passed[0]).toBe('session-1');
     expect(passed[1]).toMatchObject({ result: preview, retained: { token: 'aaaaaaaaaaaaaaaa', chars: 5_100 } });
     // Neither the file path nor the original text may reach the plugin dispatch layer.
-    expect(JSON.stringify(passed[1])).not.toContain(file);
+    expect(JSON.stringify(passed[1])).not.toContain(kept.file);
   });
 
   it('changes nothing while no plugin subscribes to did-tool-result', async () => {
-    const { control, run } = base(false);
-    const retention = createToolResultRetention();
-    const withRetention = withRetainedToolResults(control, retention);
+    const { control, run, selectedPlugins } = base(false);
+    const retention = createToolResultRetention({ rootDir: dir });
+    const withRetention = withRetainedToolResults(control, retention, { selectedPlugins });
     const data = event({ retained: { token: 'aaaaaaaaaaaaaaaa', chars: 5_100, file: keep('abc') } } as unknown as ToolLifecycleEvent);
     await withRetention.run('session-1', data, undefined);
     expect(retention.stats).toEqual({ chars: 0, entries: 0 });
@@ -156,9 +166,9 @@ describe('withRetainedToolResults', () => {
   });
 
   it('trims an oversized result the harness could not trim itself', async () => {
-    const { control, run } = base(true);
-    const retention = createToolResultRetention();
-    const withRetention = withRetainedToolResults(control, retention);
+    const { control, run, selectedPlugins } = base(true);
+    const retention = createToolResultRetention({ rootDir: dir });
+    const withRetention = withRetainedToolResults(control, retention, { selectedPlugins });
     // Claude Code hands the raw 2 M-char result to the hook: only the host can turn it
     // into preview + handle, because no bridge sits between the agent and this callback.
     const original = 'y'.repeat(2_000_000);
@@ -178,18 +188,18 @@ describe('withRetainedToolResults', () => {
     // The promised readback is real: page 0 repeats exactly what the plugin saw, and the
     // last page ends the original.
     const token = passed[1].retained!.token;
-    expect(retention.read(token, 0, 4_000, ownerScopeKey()).text).toBe(shown.content[0].text);
-    const tail = retention.read(token, 1_999_000, TOOL_RESULT_READ_PAGE_CHARS, ownerScopeKey());
+    expect(retention.read(token, OWNER, PLUGIN, 0, 4_000).text).toBe(shown.content[0].text);
+    const tail = retention.read(token, OWNER, PLUGIN, 1_999_000, TOOL_RESULT_READ_PAGE_CHARS);
     expect(tail.text).toBe(original.slice(1_999_000));
     expect(tail.nextOffset).toBeNull();
     retention.dropSession('session-claude');
-    expect(retention.read(token).text).toBe('');
+    expect(retention.read(token, OWNER, PLUGIN, 0, TOOL_RESULT_READ_PAGE_CHARS).text).toBe('');
   });
 
   it('keeps Claude\'s native result shape instead of turning it into a JSON string', async () => {
-    const { control, run } = base(true);
-    const retention = createToolResultRetention();
-    const withRetention = withRetainedToolResults(control, retention);
+    const { control, run, selectedPlugins } = base(true);
+    const retention = createToolResultRetention({ rootDir: dir });
+    const withRetention = withRetainedToolResults(control, retention, { selectedPlugins });
     const stdout = 'o'.repeat(2_000_000);
     await withRetention.run('session-bash', event({
       engine: 'claude-code',
@@ -211,9 +221,9 @@ describe('withRetainedToolResults', () => {
   });
 
   it('passes an oversized result through untouched when only non-text blocks remain', async () => {
-    const { control, run } = base(true);
-    const retention = createToolResultRetention();
-    const withRetention = withRetainedToolResults(control, retention);
+    const { control, run, selectedPlugins } = base(true);
+    const retention = createToolResultRetention({ rootDir: dir });
+    const withRetention = withRetainedToolResults(control, retention, { selectedPlugins });
     // An image block cannot shrink, so no preview fits the budget. The wrapper must not
     // throw past the hook: the event goes on so the caller's onFailure handling decides.
     const data = event({
@@ -228,9 +238,9 @@ describe('withRetainedToolResults', () => {
   });
 
   it('keeps the original readable only by this user', async () => {
-    const { control } = base(true);
+    const { control, selectedPlugins } = base(true);
     const root = tempDir('cindy-retention-mode-');
-    const withRetention = withRetainedToolResults(control, createToolResultRetention(), { rootDir: root });
+    const withRetention = withRetainedToolResults(control, createToolResultRetention({ rootDir: root }), { selectedPlugins });
     await withRetention.run('session-mode', event({
       engine: 'claude-code',
       result: { stdout: 'x'.repeat(2_000_000) },
@@ -244,21 +254,57 @@ describe('withRetainedToolResults', () => {
     if (process.platform !== 'win32') expect(file!.mode).toBe(0o600);
   });
 
-  it('sweeps originals a crashed run left behind before writing a new one', async () => {
-    const { control } = base(true);
+  it('sweeps only its own stale originals, never a file it did not write', async () => {
+    const { control, selectedPlugins } = base(true);
     const root = tempDir('cindy-retention-crash-');
-    const withRetention = withRetainedToolResults(control, createToolResultRetention(), { rootDir: root });
+    const withRetention = withRetainedToolResults(control, createToolResultRetention({ rootDir: root }), { selectedPlugins });
     const { readdirSync, utimesSync, writeFileSync: write } = await import('node:fs');
-    const crash = join(root, 'stale-crash.txt');
-    write(crash, Buffer.from('x'.repeat(10), 'utf16le'));
-    const day = 24 * 60 * 60;
-    utimesSync(crash, new Date(Date.now() - day * 1000 - 60_000), new Date(Date.now() - day * 1000 - 60_000));
+    const stale = new Date(Date.now() - 24 * 60 * 60 * 1000 - 60_000);
+    write(join(root, '0123456789abcdef.txt'), Buffer.from('x'.repeat(10), 'utf16le'));
+    write(join(root, 'stale-crash.txt'), Buffer.from('x'.repeat(10), 'utf16le'));
+    utimesSync(join(root, '0123456789abcdef.txt'), stale, stale);
+    utimesSync(join(root, 'stale-crash.txt'), stale, stale);
 
     await withRetention.run('session-crash', event({
       engine: 'claude-code',
       result: { stdout: 'y'.repeat(2_000_000) },
     } as unknown as ToolLifecycleEvent), undefined);
 
-    expect(readdirSync(root)).not.toContain('stale-crash.txt');
+    const names = readdirSync(root);
+    expect(names).not.toContain('0123456789abcdef.txt');
+    // Not ours to delete: the sweep must not become a cleaner for arbitrary files.
+    expect(names).toContain('stale-crash.txt');
+  });
+
+  it('refuses a bridge path that is not the file this token names', async () => {
+    const { control, selectedPlugins } = base(true);
+    const root = tempDir('cindy-retention-path-');
+    const outside = tempDir('cindy-retention-outside-');
+    const withRetention = withRetainedToolResults(control, createToolResultRetention({ rootDir: root }), { selectedPlugins });
+    const { writeFileSync: write } = await import('node:fs');
+    const forged = join(outside, 'aaaaaaaaaaaaaaaa.txt');
+    write(forged, Buffer.from('secret', 'utf16le'));
+
+    await withRetention.run('session-path', event({
+      result: { content: [{ type: 'text', text: 'preview' }] },
+      retained: { token: 'aaaaaaaaaaaaaaaa', chars: 6, file: forged },
+    } as unknown as ToolLifecycleEvent), undefined);
+
+    // Another process naming a path is a claim: nothing is adopted, so nothing can be read.
+    const store = createToolResultRetention({ rootDir: dir });
+    expect(store.read('aaaaaaaaaaaaaaaa', ownerScopeKey(), 'p', 0, 10).text).toBe('');
+  });
+
+  it('stops a plugin the task no longer selects from reading the original', async () => {
+    const rootDir = tempDir('cindy-retention-sel-');
+    const retention = createToolResultRetention({ rootDir });
+    retention.put('bbbbbbbbbbbbbbbb', {
+      sessionId: 's', toolUseId: 't', file: bridgeFile('bbbb', 'bbbbbbbbbbbbbbbb', rootDir).file,
+      chars: 4, owner: ownerScopeKey(), plugins: ['p1'],
+    });
+
+    expect(retention.read('bbbbbbbbbbbbbbbb', ownerScopeKey(), 'p1', 0, 10).chars).toBe(4);
+    expect(retention.read('bbbbbbbbbbbbbbbb', ownerScopeKey(), 'p2', 0, 10).text).toBe('');
+    expect(retention.read('bbbbbbbbbbbbbbbb', ownerScopeKey(), '', 0, 10).text).toBe('');
   });
 });

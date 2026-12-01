@@ -68,6 +68,8 @@ export function mergeToolResult(base: unknown, patch: unknown, mode: 'patch' | '
 export interface ToolLifecycleControl {
   enabled(sessionId: string, phase?: ToolLifecycleEvent['phase']): boolean;
   run(sessionId: string, event: ToolLifecycleEvent, signal?: AbortSignal): Promise<ToolLifecycleVerdict>;
+  /** Release every per-round resource a closed session still holds. */
+  forgetSession(sessionId: string): void;
 }
 
 /** Stop before copying oversized native JSON; use JSON's own scalar encoding. */
