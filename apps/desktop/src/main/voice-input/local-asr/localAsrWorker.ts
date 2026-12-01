@@ -132,5 +132,7 @@ port.on('message', (request: LocalAsrWorkerRequest) => {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     port.postMessage({ id: request.id, ok: false, error: message } satisfies LocalAsrWorkerResponse);
+  } finally {
+    if (request.op === 'dispose') port.close();
   }
 });

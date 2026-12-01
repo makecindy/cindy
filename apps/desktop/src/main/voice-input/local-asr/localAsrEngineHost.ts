@@ -59,7 +59,9 @@ export class LocalAsrEngineHost implements LocalAsrDecodeEngine {
   }
 
   async transcribe(samples: Float32Array, sampleRate: number, language?: string): Promise<string> {
-    await this.ensureReady(language);
+    const ready = this.ensureReady(language);
+    await ready;
+    if (this.readyPromise !== ready) throw new Error('local ASR engine changed before transcription');
     const copy = samples.slice();
     const audioSeconds = sampleRate > 0 ? copy.length / sampleRate : 0;
     const response = await this.send(
@@ -76,7 +78,9 @@ export class LocalAsrEngineHost implements LocalAsrDecodeEngine {
     this.loadedKey = null;
     this.readyPromise = null;
     this.rejectAll(new Error(`local ASR engine ${reason}`));
-    void worker?.terminate();
+    // The worker drains synchronous native calls before processing dispose.
+    // Terminating inside sherpa's N-API constructor can abort Electron itself.
+    worker?.postMessage({ id: this.nextId++, op: 'dispose' } satisfies LocalAsrWorkerRequest);
   }
 
   private ensureReady(language?: string): Promise<void> {
@@ -89,9 +93,8 @@ export class LocalAsrEngineHost implements LocalAsrDecodeEngine {
     if (this.readyPromise && this.loadedKey === key) {
       return this.readyPromise;
     }
-    if (this.worker && this.loadedKey && this.loadedKey !== key) {
-      this.shutdown('model_changed');
-    }
+    // Init messages run in order on the same worker, including language changes
+    // requested while the initial background warm is still loading the model.
     this.loadedKey = key;
     const ready = this.send({ op: 'init', spec, language }, Math.max(this.requestTimeoutMs, INIT_TIMEOUT_MS)).then(() => undefined);
     this.readyPromise = ready;

@@ -17,8 +17,46 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import type { LocalAsrWorkerRequest } from '../local-asr/localAsrWorkerProtocol.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AsrEvent } from '@cindy/voice-input-core';
+
+// #14592: provider tests inject a decode engine and cannot exercise the
+// background warm racing the first language-specific transcription. This unit
+// worker delivers replies asynchronously like the native worker's FIFO port.
+vi.mock('node:worker_threads', async (original) => ({
+  ...await original<typeof import('node:worker_threads')>(),
+  Worker: class extends EventEmitter {
+    private language = '';
+    unref() {}
+    terminate() { throw new Error('unsafe native worker termination'); }
+    postMessage(request: LocalAsrWorkerRequest) {
+      queueMicrotask(() => {
+        if (request.op === 'init') this.language = request.language ?? 'auto';
+        this.emit('message', { id: request.id, ok: true, text: this.language });
+        if (request.op === 'dispose') this.emit('exit', 0);
+      });
+    }
+  },
+}));
+
+const { LocalAsrEngineHost } = await import('../local-asr/localAsrEngineHost.js');
+
+it('finishes a language-specific first dictation across background warm and recovers after shutdown', async () => {
+  const host = new LocalAsrEngineHost(() => ({ model: 'model', tokens: 'tokens' }));
+  const audio = new Float32Array(1);
+  const warm = host.warm();
+  expect(host.warm('auto')).toBe(warm);
+  const first = host.transcribe(audio, 16_000, 'en');
+  await expect(Promise.all([warm, first])).resolves.toEqual([undefined, 'en']);
+  const cancelled = host.transcribe(audio, 16_000, 'ja');
+  host.shutdown('disabled');
+  const retry = host.transcribe(audio, 16_000, 'zh');
+  await expect(cancelled).rejects.toThrow('disabled');
+  await expect(retry).resolves.toBe('zh');
+  host.shutdown();
+});
 
 // Tiny assets with real hashes exercise the same layout and marker checks as production.
 vi.mock('../../../shared/voiceLocalAsr', async (importOriginal) => {
