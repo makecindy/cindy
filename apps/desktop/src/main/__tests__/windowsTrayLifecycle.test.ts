@@ -4,7 +4,9 @@ import {
   hideWindowToWindowsTray,
   popUpWindowsTrayMenu,
   requestWindowsTrayQuit,
+  type WindowsTrayMenuAnchor,
   type WindowsTrayMenuHost,
+  type WindowsTrayMenuPopupDependencies,
   type WindowsTrayPopupMenu,
   type WindowsTrayWindow,
 } from '../windowsTrayLifecycle';
@@ -103,197 +105,180 @@ function makeTrayMenuHost(): WindowsTrayMenuHost & { destroyed: boolean } {
   };
 }
 
-function makePopupMenu(id: string): WindowsTrayPopupMenu & { id: string } {
+type FakeMenu = WindowsTrayPopupMenu<FakeAnchorWindow> & { id: string };
+type FakeAnchorWindow = { id: string };
+
+function makePopupMenu(id: string): FakeMenu {
   return { id, popup: vi.fn() };
+}
+
+/** Foreground owner fake; `disposed` counts how often the per-popup window was released. */
+function makeAnchor(id: string): WindowsTrayMenuAnchor<FakeAnchorWindow> & { disposed: number } {
+  const anchor = {
+    window: { id },
+    disposed: 0,
+    dispose: () => {
+      anchor.disposed += 1;
+    },
+  };
+  return anchor;
+}
+
+/** Production-shaped dependencies; individual tests override the branch under test. */
+function makePopupDeps(
+  overrides: Partial<WindowsTrayMenuPopupDependencies<FakeMenu, FakeAnchorWindow>> = {},
+): WindowsTrayMenuPopupDependencies<FakeMenu, FakeAnchorWindow> & { activeMenus: Set<FakeMenu> } {
+  const activeMenus = new Set<FakeMenu>();
+  return {
+    tray: makeTrayMenuHost(),
+    menu: null,
+    buildMenu: vi.fn(() => makePopupMenu('built')),
+    retainMenu: vi.fn(),
+    retainActiveMenu: (menu) => activeMenus.add(menu),
+    releaseActiveMenu: (menu) => activeMenus.delete(menu),
+    openAnchor: vi.fn(() => makeAnchor('anchor')),
+    onAnchorError: vi.fn(),
+    onUnavailable: vi.fn(),
+    onError: vi.fn(),
+    activeMenus,
+    ...overrides,
+  };
+}
+
+function lastPopupOptions(menu: FakeMenu): { window?: FakeAnchorWindow; callback(): void } {
+  return vi.mocked(menu.popup).mock.calls.at(-1)![0];
 }
 
 describe('Windows tray menu popup', () => {
   it('builds the menu on first popup and keeps it referenced for the next one', () => {
-    const tray = makeTrayMenuHost();
     const built = makePopupMenu('built');
-    const buildMenu = vi.fn(() => built);
-    let retained: typeof built | null = null;
-    const activeMenus = new Set<WindowsTrayPopupMenu>();
-    const retainMenu = vi.fn((menu: typeof built) => {
-      retained = menu;
+    let retained: FakeMenu | null = null;
+    const deps = makePopupDeps({
+      buildMenu: vi.fn(() => built),
+      retainMenu: vi.fn((menu: FakeMenu) => {
+        retained = menu;
+      }),
     });
 
-    expect(
-      popUpWindowsTrayMenu({
-        tray,
-        menu: retained,
-        buildMenu,
-        retainMenu,
-        retainActiveMenu: (menu) => activeMenus.add(menu),
-        releaseActiveMenu: (menu) => activeMenus.delete(menu),
-        onUnavailable: vi.fn(),
-        onError: vi.fn(),
-      }),
-    ).toBe(true);
-    expect(buildMenu).toHaveBeenCalledTimes(1);
+    expect(popUpWindowsTrayMenu(deps)).toBe(true);
+    expect(deps.buildMenu).toHaveBeenCalledTimes(1);
     expect(retained).toBe(built);
-    expect(activeMenus.has(built)).toBe(true);
-    const firstPopupOptions = vi.mocked(built.popup).mock.calls[0][0];
-    expect(firstPopupOptions).toEqual({ callback: expect.any(Function) });
-    expect(firstPopupOptions).not.toHaveProperty('window');
-    expect(firstPopupOptions).not.toHaveProperty('x');
-    expect(firstPopupOptions).not.toHaveProperty('y');
-    firstPopupOptions.callback();
-    expect(activeMenus.has(built)).toBe(false);
+    expect(deps.activeMenus.has(built)).toBe(true);
+    lastPopupOptions(built).callback();
+    expect(deps.activeMenus.has(built)).toBe(false);
 
     // 第二次右键复用同一个菜单对象。
-    expect(
-      popUpWindowsTrayMenu({
-        tray,
-        menu: retained,
-        buildMenu,
-        retainMenu,
-        retainActiveMenu: (menu) => activeMenus.add(menu),
-        releaseActiveMenu: (menu) => activeMenus.delete(menu),
-        onUnavailable: vi.fn(),
-        onError: vi.fn(),
-      }),
-    ).toBe(true);
-    expect(buildMenu).toHaveBeenCalledTimes(1);
+    expect(popUpWindowsTrayMenu({ ...deps, menu: retained })).toBe(true);
+    expect(deps.buildMenu).toHaveBeenCalledTimes(1);
     expect(built.popup).toHaveBeenCalledTimes(2);
   });
 
+  // #14445: without a foreground owner the menu attaches to the hidden main window and
+  // survives clicks on the desktop or another app. Each popup must be owned by a fresh
+  // anchor, at the native cursor position (#1817: no coordinates), and the anchor must
+  // be released exactly once when the menu closes so no hidden window is left behind.
+  it('opens each menu on its own foreground anchor and releases it when the menu closes', () => {
+    const menu = makePopupMenu('menu');
+    const anchors = [makeAnchor('first'), makeAnchor('second')];
+    const deps = makePopupDeps({
+      menu,
+      openAnchor: vi.fn(() => anchors.shift()!),
+    });
+    const [first, second] = anchors;
+
+    popUpWindowsTrayMenu(deps);
+    const firstOptions = lastPopupOptions(menu);
+    expect(firstOptions.window).toBe(first.window);
+    expect(firstOptions).not.toHaveProperty('x');
+    expect(firstOptions).not.toHaveProperty('y');
+    expect(first.disposed).toBe(0);
+
+    // A repeated right-click while the first menu is still unwinding gets its own owner.
+    popUpWindowsTrayMenu(deps);
+    expect(lastPopupOptions(menu).window).toBe(second.window);
+
+    firstOptions.callback();
+    firstOptions.callback();
+    expect(first.disposed).toBe(1);
+    expect(second.disposed).toBe(0);
+  });
+
+  // #1817: the menu is the only Windows exit entry, so a failing anchor must not
+  // suppress it — fall back to the previous owner-less popup.
+  it('still opens the menu when the foreground anchor cannot be created', () => {
+    const menu = makePopupMenu('menu');
+    const failure = new Error('anchor window rejected');
+    const deps = makePopupDeps({
+      menu,
+      openAnchor: () => {
+        throw failure;
+      },
+    });
+
+    expect(popUpWindowsTrayMenu(deps)).toBe(true);
+
+    expect(deps.onAnchorError).toHaveBeenCalledWith(failure);
+    expect(deps.onError).not.toHaveBeenCalled();
+    expect(lastPopupOptions(menu)).toEqual({ callback: expect.any(Function) });
+  });
+
   it('keeps an open menu alive while rebuilding after a language change', () => {
-    const tray = makeTrayMenuHost();
     const menus = [makePopupMenu('zh-CN'), makePopupMenu('en')];
-    const buildMenu = vi.fn(() => menus.shift() ?? makePopupMenu('exhausted'));
-    const retainMenu = vi.fn();
-    const activeMenus = new Set<WindowsTrayPopupMenu>();
-    const retainActiveMenu = (menu: WindowsTrayPopupMenu): void => {
-      activeMenus.add(menu);
-    };
-    const releaseActiveMenu = (menu: WindowsTrayPopupMenu): void => {
-      activeMenus.delete(menu);
-    };
-
-    popUpWindowsTrayMenu({
-      tray,
-      menu: null,
-      buildMenu,
-      retainMenu,
-      retainActiveMenu,
-      releaseActiveMenu,
-      onUnavailable: vi.fn(),
-      onError: vi.fn(),
+    const opened = [...menus];
+    const deps = makePopupDeps({
+      buildMenu: vi.fn(() => menus.shift() ?? makePopupMenu('exhausted')),
     });
+
+    popUpWindowsTrayMenu(deps);
     // invalidateWindowsTrayMenu() 把缓存置空后的下一次右键。
-    popUpWindowsTrayMenu({
-      tray,
-      menu: null,
-      buildMenu,
-      retainMenu,
-      retainActiveMenu,
-      releaseActiveMenu,
-      onUnavailable: vi.fn(),
-      onError: vi.fn(),
-    });
+    popUpWindowsTrayMenu(deps);
 
-    expect(buildMenu).toHaveBeenCalledTimes(2);
-    expect(activeMenus.size).toBe(2);
-    for (const [menu] of retainMenu.mock.calls) {
-      vi.mocked(menu.popup).mock.calls[0][0].callback();
-    }
-    expect(activeMenus.size).toBe(0);
+    expect(deps.buildMenu).toHaveBeenCalledTimes(2);
+    expect(deps.activeMenus.size).toBe(2);
+    for (const menu of opened) lastPopupOptions(menu).callback();
+    expect(deps.activeMenus.size).toBe(0);
   });
 
-  it('reports a missing tray icon without building a menu', () => {
-    const buildMenu = vi.fn(() => makePopupMenu('unused'));
-    const onUnavailable = vi.fn();
+  it.each([
+    ['no-tray', null],
+    ['destroyed', Object.assign(makeTrayMenuHost(), { destroyed: true })],
+  ] as const)('reports an unavailable tray icon (%s) without building a menu or anchor', (reason, tray) => {
+    const deps = makePopupDeps({ tray });
 
-    expect(
-      popUpWindowsTrayMenu({
-        tray: null,
-        menu: null,
-        buildMenu,
-        retainMenu: vi.fn(),
-        retainActiveMenu: vi.fn(),
-        releaseActiveMenu: vi.fn(),
-        onUnavailable,
-        onError: vi.fn(),
-      }),
-    ).toBe(false);
+    expect(popUpWindowsTrayMenu(deps)).toBe(false);
 
-    expect(onUnavailable).toHaveBeenCalledWith('no-tray');
-    expect(buildMenu).not.toHaveBeenCalled();
+    expect(deps.onUnavailable).toHaveBeenCalledWith(reason);
+    expect(deps.buildMenu).not.toHaveBeenCalled();
+    expect(deps.openAnchor).not.toHaveBeenCalled();
   });
 
-  it('reports a destroyed tray icon without building a menu', () => {
-    const tray = makeTrayMenuHost();
-    tray.destroyed = true;
-    const buildMenu = vi.fn(() => makePopupMenu('unused'));
-    const onUnavailable = vi.fn();
-
-    expect(
-      popUpWindowsTrayMenu({
-        tray,
-        menu: null,
-        buildMenu,
-        retainMenu: vi.fn(),
-        retainActiveMenu: vi.fn(),
-        releaseActiveMenu: vi.fn(),
-        onUnavailable,
-        onError: vi.fn(),
-      }),
-    ).toBe(false);
-
-    expect(onUnavailable).toHaveBeenCalledWith('destroyed');
-    expect(buildMenu).not.toHaveBeenCalled();
-  });
-
-  it('surfaces a failing popup instead of throwing into the tray event handler', () => {
-    const tray = makeTrayMenuHost();
+  it('surfaces a failing popup and releases its menu and anchor', () => {
     const failure = new Error('popup rejected by the shell');
     const menu = makePopupMenu('failing');
     menu.popup = vi.fn(() => {
       throw failure;
     });
-    const onError = vi.fn();
-    const retainActiveMenu = vi.fn();
-    const releaseActiveMenu = vi.fn();
+    const anchor = makeAnchor('anchor');
+    const deps = makePopupDeps({ menu, openAnchor: () => anchor });
 
-    expect(
-      popUpWindowsTrayMenu({
-        tray,
-        menu: null,
-        buildMenu: () => menu,
-        retainMenu: vi.fn(),
-        retainActiveMenu,
-        releaseActiveMenu,
-        onUnavailable: vi.fn(),
-        onError,
-      }),
-    ).toBe(false);
+    expect(popUpWindowsTrayMenu(deps)).toBe(false);
 
-    expect(onError).toHaveBeenCalledWith(failure);
-    expect(retainActiveMenu).toHaveBeenCalledWith(menu);
-    expect(releaseActiveMenu).toHaveBeenCalledWith(menu);
+    expect(deps.onError).toHaveBeenCalledWith(failure);
+    expect(deps.activeMenus.size).toBe(0);
+    expect(anchor.disposed).toBe(1);
   });
 
-  it('surfaces a failing menu build', () => {
-    const tray = makeTrayMenuHost();
+  it('surfaces a failing menu build without creating an anchor window', () => {
     const failure = new Error('menu template rejected');
-    const onError = vi.fn();
+    const deps = makePopupDeps({
+      buildMenu: () => {
+        throw failure;
+      },
+    });
 
-    expect(
-      popUpWindowsTrayMenu({
-        tray,
-        menu: null,
-        buildMenu: () => {
-          throw failure;
-        },
-        retainMenu: vi.fn(),
-        retainActiveMenu: vi.fn(),
-        releaseActiveMenu: vi.fn(),
-        onUnavailable: vi.fn(),
-        onError,
-      }),
-    ).toBe(false);
+    expect(popUpWindowsTrayMenu(deps)).toBe(false);
 
-    expect(onError).toHaveBeenCalledWith(failure);
+    expect(deps.onError).toHaveBeenCalledWith(failure);
+    expect(deps.openAnchor).not.toHaveBeenCalled();
   });
 });

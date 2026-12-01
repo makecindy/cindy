@@ -56,6 +56,7 @@ import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 import { flashScrollbar } from '@/lib/scrollbarAutoHide';
+import { toast } from '@/lib/toast';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { MorphPopover } from '@/components/ui/morph-popover';
@@ -910,6 +911,8 @@ export interface ModelSelectorBaseProps {
   purpose: ModelSelectorPurpose;
   /** Nonzero request from a terminal-error recovery action; selection still uses the normal transaction. */
   openRequest?: number;
+  /** The current model switch is queued behind native context compaction. */
+  switchWaitingForCompaction?: boolean;
   /** Nonzero request from a keyboard shortcut to toggle the picker open/closed. */
   toggleRequest?: number;
   draftModelPending?: boolean;
@@ -4837,6 +4840,7 @@ function useTailCollapse(
 }
 
 export function ModelSelector({
+  switchWaitingForCompaction = false,
   openRequest = 0,
   toggleRequest = 0,
   onOpenRequestConsumed,
@@ -4933,10 +4937,11 @@ export function ModelSelector({
   // 只列该插件引擎模型的面板(任务不能换引擎时)；能换引擎时与内置任务同一个面板。
   const pluginEngineSessionActive = !!pluginEngineSession && !pluginEngines;
   const [keepOpenForAgentSwitch, setKeepOpenForAgentSwitch] = useState(false);
-  const composerResizeGenerationRef = useRef(0);
+  const dismissGenerationRef = useRef(0);
   useProviderShareQuotaViewing(open || keepOpenForAgentSwitch);
   // 打开触发的那次模型发现是否仍在途(并发语义与理由见 useModelDiscoveryPending)。
   const discovery = useModelDiscoveryPending();
+  const resetDiscovery = discovery.reset;
   const [showDiscoveryPending, setShowDiscoveryPending] = useState(false);
   const showDiscoveryPendingRef = useRef(false);
   const discoveryIndicatorTimerRef = useRef<number | null>(null);
@@ -4969,14 +4974,29 @@ export function ModelSelector({
     (next: boolean): void => {
       openRef.current = next;
       if (!next) {
-        discovery.reset();
+        resetDiscovery();
         resetDiscoveryPresentation();
       }
       setOpen(next);
       onOpenChange?.(next);
     },
-    [discovery, resetDiscoveryPresentation, onOpenChange],
+    [resetDiscovery, resetDiscoveryPresentation, onOpenChange],
   );
+  useLayoutEffect(() => {
+    if (!switchWaitingForCompaction) return;
+    // The request is still in flight. Its eventual result must not reopen the closed picker.
+    dismissGenerationRef.current += 1;
+    setKeepOpenForAgentSwitch(false);
+    setOpenWithoutAutoRefresh(false);
+  }, [switchWaitingForCompaction, setOpenWithoutAutoRefresh]);
+  const compactionWaitMessage = switchWaitingForCompaction
+    ? t('newChat.chatInput.agentSwitch.waitingForCompaction')
+    : undefined;
+  useEffect(() => {
+    if (!compactionWaitMessage) return;
+    const id = toast.loading(compactionWaitMessage);
+    return () => toast.dismiss(id);
+  }, [compactionWaitMessage]);
   const remoteModelListStatusRef = useRef<RemoteModelListStatus>('idle');
   const handleOpenChange = useCallback(
     (next: boolean): void => {
@@ -5037,7 +5057,7 @@ export function ModelSelector({
       const nextWidth = composer.clientWidth;
       if (nextWidth === width) return;
       width = nextWidth;
-      composerResizeGenerationRef.current += 1;
+      dismissGenerationRef.current += 1;
       setKeepOpenForAgentSwitch(false);
       handleOpenChange(false);
     });
@@ -5054,17 +5074,17 @@ export function ModelSelector({
       args: Parameters<typeof onCrossEngineSelect>[0],
       configuring: boolean,
     ): Promise<boolean> => {
-      const resizeGeneration = composerResizeGenerationRef.current;
+      const dismissGeneration = dismissGenerationRef.current;
       setKeepOpenForAgentSwitch(true);
       try {
         const applied = await onCrossEngineSelect(args);
         // 配置浮层里的切换保持展开；选中模型行成功后才收起。
-        if (composerResizeGenerationRef.current === resizeGeneration) {
+        if (dismissGenerationRef.current === dismissGeneration) {
           setOpenWithoutAutoRefresh(configuring || applied === false);
         }
         return applied !== false;
       } catch {
-        if (composerResizeGenerationRef.current === resizeGeneration) setOpenWithoutAutoRefresh(true);
+        if (dismissGenerationRef.current === dismissGeneration) setOpenWithoutAutoRefresh(true);
         return false;
       } finally {
         setKeepOpenForAgentSwitch(false);
