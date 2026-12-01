@@ -564,6 +564,7 @@ interface ChatInputProps {
       builtInSkillIntent?: BuiltInSkillDraftIntent;
       providerId?: string | null;
       baselineRecovery?: boolean;
+      managedSourceRecovery?: boolean;
       /** chat-text-quote:message 开头的 blockquote 为引用功能拼接产出。 */
       quotesEncoded?: boolean;
       /** Ordered semantic projection metadata for session/project/message chips. */
@@ -609,6 +610,8 @@ interface ChatInputProps {
   runtimePending?: SessionRuntimePendingProjection | null;
   /** Host offers a baseline restoration attempt for this companion, not a connected source. */
   allowBaselineRecovery?: boolean;
+  /** The bound model group can replace its disconnected source before dispatch. */
+  allowManagedSourceSwitch?: boolean;
   /** Agent offered by the Cindy AI catalog for the next send of the saved task selection. */
   silentSwitchTarget?: AgentKind;
   /**
@@ -1240,6 +1243,7 @@ export function ChatInput({
   runtimeEffective,
   runtimePending,
   allowBaselineRecovery = false,
+  allowManagedSourceSwitch = false,
   silentSwitchTarget,
   sessionOrcaRole,
   sessionOrcaRemoteWorker,
@@ -2321,12 +2325,18 @@ export function ChatInput({
       providersLoading,
     });
 
-  // Only the unchanged host-projected selection may enter recovery. A new user
+  // Only the unchanged session selection may delegate source readiness to the host. A new user
   // selection must pass the normal source checks, including optimistic switches.
-  const canAttemptBaselineRecovery = !!sessionId && allowBaselineRecovery &&
-    !!runtimeEffective && !composerSelection.pending && !agentSwitchIntent && !pendingRemoteSwitch &&
-    activeModel === runtimeEffective.model && currentModelAgentKind === runtimeEffective.agentKind &&
-    (activeProviderId ?? null) === (runtimeEffective.providerId ?? null);
+  const unchangedHostSelection = !!sessionId &&
+    !composerSelection.pending && !agentSwitchIntent && !pendingRemoteSwitch &&
+    activeModel === composerSelection.current.model && currentModelAgentKind === composerSelection.current.agentKind &&
+    (activeProviderId ?? null) === (composerSelection.current.providerId ?? null);
+
+  const canAttemptBaselineRecovery = unchangedHostSelection && !!runtimeEffective && allowBaselineRecovery;
+  const canRecoverManagedSource = unchangedHostSelection && allowManagedSourceSwitch &&
+    !sshCodexSourceUnsupported && (selectedSourceDisconnected || noConnectedSource);
+  const defaultSendCanRecoverSource = canAttemptBaselineRecovery ||
+    (canRecoverManagedSource && defaultDeliveryMode !== 'steer');
 
   // 当前**生效来源 id**(= ModelSelector 高亮的 activeSourceId 同口径):显式选中且仍可连、
   // 且提供当前模型 → 用它;否则只在“提供当前模型”的来源里取原生默认。providerModelMemory
@@ -6125,7 +6135,8 @@ export function ChatInput({
         // 直接 LAZY_CREATE_FAILED(renderer 的 sendProviderId=null 救不了已建会话),所以这里
         // 弹窗给出明确原因 + 去设置入口,而不是让请求出去撞一个原始错误码。
         // Send 按钮已被 selectedSourceDisconnected 禁用,此 guard 兜底覆盖间接派发路径。
-        if (selectedSourceDisconnected && !canAttemptBaselineRecovery) {
+        const managedSourceRecovery = canRecoverManagedSource && deliveryMode !== 'steer';
+        if (selectedSourceDisconnected && !canAttemptBaselineRecovery && !managedSourceRecovery) {
           const goConnect = await confirmDialog({
             title: t('newChat.sourceDisconnected.title'),
             description: t('newChat.sourceDisconnected.description'),
@@ -6153,7 +6164,7 @@ export function ChatInput({
         // 非聊天来源不该被当成"可以发"放行(issue #882 第 3 点,2026-07 review)。
         if (
           enforceConnectedSourceGate && !canAttemptBaselineRecovery &&
-          currentModelAgentKind && !sendRoutesOwnModel &&
+          currentModelAgentKind && !sendRoutesOwnModel && !managedSourceRecovery &&
           // 旧被控端明确不支持 provider:list 时，控制端没有可检查的来源镜像；
           // 与模型列表一致交给 capabilities + 被控端发送链路做兼容回退。
           !(deviceLinkDeviceId && remoteProviders.unsupported)
@@ -6631,6 +6642,7 @@ export function ChatInput({
             {
               deliveryMode,
               providerId: sendProviderId,
+              ...(managedSourceRecovery ? { managedSourceRecovery: true } : {}),
               ...(canAttemptBaselineRecovery ? { baselineRecovery: true } : {}),
               ...(builtInSkillIntent
                 ? {
@@ -6688,6 +6700,7 @@ export function ChatInput({
       sendProviderId,
       selectedSourceDisconnected,
       canAttemptBaselineRecovery,
+      canRecoverManagedSource,
       fastMode,
       hasAttachments,
       attachments,
@@ -9525,9 +9538,9 @@ export function ChatInput({
     : Boolean(
     disabled || sendBlocked || sessionModelLoading || waitingForFolders ||
     // 空態:当前 agent 无已连接来源 → Send 禁用(设计 Q7NYAD「send 置灰」),引导用户先去连接来源。
-    (!makeNeedsNoModel && !canAttemptBaselineRecovery && noConnectedSource) ||
+    (!makeNeedsNoModel && !defaultSendCanRecoverSource && noConnectedSource) ||
     // 会话显式选中的来源已断开 → Send 禁用(trigger 同步显示「已断开」错误态说明原因)。
-    (!makeNeedsNoModel && !canAttemptBaselineRecovery && selectedSourceDisconnected) ||
+    (!makeNeedsNoModel && !defaultSendCanRecoverSource && selectedSourceDisconnected) ||
     // device-link 模型目录仍在读取或真实失败 → 禁止旧快照继续发送；旧端明确
     // unsupported 已由 remoteModelListStatus 归并为 ready，不会误伤兼容回退。
     remoteModelListBlocked ||
@@ -10643,7 +10656,7 @@ export function ChatInput({
                                         shortcut: composerSendShortcutLabel,
                                       })
                                     : t('settings.composer.sendShortcut.hint')
-                                  : selectedSourceDisconnected
+                                  : selectedSourceDisconnected && !defaultSendCanRecoverSource
                                     ? t('newChat.sourceDisconnected.sendBlocked')
                                     // Keep Tip mounted while the action is disabled: removing it
                                     // remounts the button, losing focus and motion.
