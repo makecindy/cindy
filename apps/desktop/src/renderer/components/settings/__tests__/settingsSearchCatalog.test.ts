@@ -304,6 +304,36 @@ describe('settings discoverability regressions', () => {
     }
   });
 
+  // Production entry: buildSettingsSearchDocuments + searchSettings for Linux Wayland voice shortcut copy.
+  // Basis: X11 now supports global voice shortcuts; the unsupported description must explain the Wayland
+  // limitation and X11 (Xorg) login alternative instead of claiming the first Linux release lacks support.
+  // Gap: key-lookup tests above pass even when linuxUnsupported still contains stale "first Linux release" copy.
+  // Minimal failing input: Linux Wayland search for "Wayland" or "X11" in zh-CN / en.
+  // Tier: unit.
+  it('explains the Wayland limitation and X11 fallback in the Linux voice shortcut description', () => {
+    const waylandDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      voiceGlobalShortcutSupported: false,
+    });
+    const x11Docs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      voiceGlobalShortcutSupported: true,
+    });
+
+    for (const query of ['Wayland', 'X11', 'Xorg']) {
+      expect(searchSettings(waylandDocs, query).map(({ entry }) => entry.id))
+        .toContain('settings.voiceInput.shortcut.label');
+      expect(searchSettings(x11Docs, query).map(({ entry }) => entry.id))
+        .not.toContain('settings.voiceInput.shortcut.label');
+    }
+    for (const staleQuery of ['Linux 首版', 'first Linux release']) {
+      expect(searchSettings(waylandDocs, staleQuery).map(({ entry }) => entry.id))
+        .not.toContain('settings.voiceInput.shortcut.label');
+    }
+  });
+
   it.each(['linux', 'win32', 'darwin'])('finds only visible close-behavior choices on %s', (platform) => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, platform });
     for (const lng of ['zh-CN', 'en']) {
