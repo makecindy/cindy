@@ -376,9 +376,12 @@ export function createInputQueue(deps) {
       getOrcaTeam: () => deps.getOrca?.()?.team,
       touchActivity: deps.touchSessionActivity, log });
     const modelGroupInputs = new WeakMap();
+    const workerInputs = new WeakSet();
     // The desktop's auto-resume (auto-resume.ts), one per owner runtime with its coordinator.
     const autoResume = createHostAutoResume({
       productTurn: () => productTurn,
+      getOrcaTeam: () => deps.getOrca?.()?.team,
+      workerInputs,
       userDataDir: deps.userDataDir ?? getUserDataDir,
       coordinator: () => coordinator,
       history: id => executor.autoResumeHistory(id),
@@ -440,8 +443,11 @@ export function createInputQueue(deps) {
       },
       // The terminal error an automatic resume holds (sessionEventTerminal.ts): kept in its attempt,
       // with the coordinator's attempt and deferred owner, and written once if the resume gives up.
-      holdSuppressedError: (id, data) => autoResume.autoResumeBookkeeping.stashSuppressedError(id, data,
-        coordinator.getAutoResumeAttemptToken(id), coordinator.getAutoResumeDeferredOwner(id)),
+      holdSuppressedError: (id, data, orcaTerminal = null) => {
+        autoResume.autoResumeBookkeeping.stashSuppressedError(id, data,
+          coordinator.getAutoResumeAttemptToken(id), coordinator.getAutoResumeDeferredOwner(id));
+        return orcaTerminal ? autoResume.autoResumeBookkeeping.stashOrcaSuppressedTerminal(id, orcaTerminal) : false;
+      },
       assertCurrent, isCurrent,
       prepareUnhealthySession: deps.createContextRecoveryRollover ? async id => {
         assertCurrent();
@@ -505,6 +511,7 @@ export function createInputQueue(deps) {
         if (mode) modelGroupInputs.set(createOpts, mode);
         else modelGroupInputs.delete(createOpts);
       },
+      workerInputs,
     }));
     // The desktop's idle-runtime release (idle-release.ts), one set of watchers per owner runtime.
     const idleRelease = deps.readClaudeIdleMinutes ? createHostIdleRelease({
@@ -769,6 +776,16 @@ export function createInputQueue(deps) {
         refuseWhileHeld();
         assertCurrent();
         if (closing || ownerStopping) throwIpcError('PRECONDITION_FAILED', 'The service is stopping');
+      },
+      async tagDirectWorkerCreateOpts(id, createOpts) {
+        if (!deps.readModelGroupAutoSwitchMode || !createOpts || typeof createOpts !== 'object') return;
+        const mode = await deps.readModelGroupAutoSwitchMode(id, createOpts).catch(() => null);
+        if (mode) modelGroupInputs.set(createOpts, mode);
+        else modelGroupInputs.delete(createOpts);
+      },
+      rememberDirectWorkerInput(runtime, generation, item, signal) {
+        if (item?.createOpts?.orcaRole === 'worker') workerInputs.add(item.createOpts);
+        return coordinator.rememberDirectWorkerInput(runtime, generation, item, signal);
       },
       enqueueOrca(id, item, onQueueOwned, assertAdmission) {
         return command(id, async () => {
