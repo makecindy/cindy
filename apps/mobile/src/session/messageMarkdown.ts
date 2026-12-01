@@ -346,7 +346,7 @@ export function parseMobileMarkdownDocument(
   let referenceBlockComment = false;
   let containerParagraphEnd = -1;
 
-  const rememberContainerParagraph = (content: string, endLine: number) => {
+  const rememberContainerParagraph = (content: string, endLine: number, startedInHtmlBlock: boolean) => {
     // Lazy paragraph continuation still belongs to the Markdown container,
     // even though the Mobile renderer draws the next physical line separately.
     if (!hasReferenceContext || !REFERENCE_DEFINITION_CANDIDATE.test(lines[endLine] ?? '')) return;
@@ -358,7 +358,8 @@ export function parseMobileMarkdownDocument(
       if (!range || range.endLineExclusive !== lines.length) return;
       const block = parsed.blocks.at(-1);
       if (block?.type === 'paragraph') {
-        containerParagraphEnd = endLine;
+        if (!endsInReferenceHtml(lines, range.startLine)) containerParagraphEnd = endLine;
+        else if (!startedInHtmlBlock) inHtmlComment = false;
         return;
       }
       if (block?.type === 'blockquote') {
@@ -397,11 +398,7 @@ export function parseMobileMarkdownDocument(
     if (!hasReferenceContext) return advanceHtmlCommentState(line, inComment);
     if (initialEnd?.test(line)) referenceHtmlEnd = undefined;
     if (!inComment && !initialEnd) {
-      const rawTag = /^ {0,3}<(script|pre|style|textarea)(?=[\s>])/i.exec(line);
-      const end = rawTag ? new RegExp(`</${rawTag[1]}\\s*>`, 'i')
-        : /^ {0,3}<\?/.test(line) ? /\?>/
-        : /^ {0,3}<!\[CDATA\[/.test(line) ? /\]\]>/
-        : /^ {0,3}<![A-Z]/.test(line) ? />/ : undefined;
+      const end = referenceRawHtmlEnd(line);
       if (end && !end.test(line)) referenceHtmlEnd = end;
     }
     const nextComment = advanceReferenceCommentState(line, inComment, initialEnd);
@@ -415,34 +412,37 @@ export function parseMobileMarkdownDocument(
     const text = paragraph.join('\n').trim();
     paragraph = [];
     if (!text) return;
-    let snapshot: ParagraphInlineSnapshot | undefined;
-    let inlines: MobileMarkdownInline[];
+    const block: Extract<MobileMarkdownBlock, { type: 'paragraph' }> = {
+      type: 'paragraph',
+      key: `p:${lineNumber(lineIndex)}:${blockNumber()}`,
+      ...(withSrc ? { srcLine: lineNumber(paragraphStart) } : {}),
+      inlines: [],
+    };
     const imageOnlyParagraph = !paragraphStartsInComment
       ? parseImageOnlyHtmlParagraph(text, allowLocalHtmlImages)
       : null;
     if (imageOnlyParagraph) {
-      inlines = imageOnlyParagraph;
-    } else if (!hasReferenceContext && !paragraphStartsInComment && !allowLocalHtmlImages && text.length >= 1024) {
+      block.inlines = imageOnlyParagraph;
+    } else if (!paragraphStartsInComment && !paragraphReferenceHtmlEnd && !allowLocalHtmlImages && text.length >= 1024) {
       const previous = previousParagraphs.get(lineNumber(paragraphStart));
-      const retained = previous && text.startsWith(previous.source) ? previous : undefined;
-      const from = retained?.safeOffset ?? 0;
-      const safeOffset = safeParagraphInlineEnd(text, from);
-      const stable = joinParagraphInlines(retained?.stable ?? [],
-        safeOffset > from ? parseMobileMarkdownInlines(text.slice(from, safeOffset)) : []);
-      inlines = joinParagraphInlines(stable,
-        safeOffset < text.length ? parseMobileMarkdownInlines(text.slice(safeOffset)) : []);
-      snapshot = { source: text, safeOffset, stable };
-      reusedInlineUtf16Length += from;
+      const resolveParagraph = () => {
+        const retained = previous && text.startsWith(previous.source) ? previous : undefined;
+        const from = retained?.safeOffset ?? 0;
+        const safeOffset = safeParagraphInlineEnd(text, from);
+        // Safe atoms contain no reference brackets. Their cached nodes survive
+        // definition changes, while the tail uses the final map after collection.
+        const stable = joinParagraphInlines(retained?.stable ?? [],
+          safeOffset > from ? parseMobileMarkdownInlines(text.slice(from, safeOffset)) : []);
+        block.inlines = joinParagraphInlines(stable,
+          safeOffset < text.length ? parseMobileMarkdownInlines(text.slice(safeOffset), false, false, definitions) : []);
+        paragraphInlineSnapshots.set(block, { source: text, safeOffset, stable });
+        reusedInlineUtf16Length += from;
+      };
+      if (hasReferenceContext) pendingInlines.push(resolveParagraph);
+      else resolveParagraph();
     } else {
-      inlines = parseDocumentInlines(text, paragraphStartsInComment, allowLocalHtmlImages, paragraphReferenceHtmlEnd);
+      block.inlines = parseDocumentInlines(text, paragraphStartsInComment, allowLocalHtmlImages, paragraphReferenceHtmlEnd);
     }
-    const block: MobileMarkdownBlock = {
-      type: 'paragraph',
-      key: `p:${lineNumber(lineIndex)}:${blockNumber()}`,
-      ...(withSrc ? { srcLine: lineNumber(paragraphStart) } : {}),
-      inlines,
-    };
-    if (snapshot) paragraphInlineSnapshots.set(block, snapshot);
     pushBlock(block, paragraphStart, lineIndex);
   };
 
@@ -586,6 +586,7 @@ export function parseMobileMarkdownDocument(
     }
     const definition = referenceListColumns.length === 0 ? candidate : null;
     if (definition) {
+      listIndents.length = 0;
       if (!definitions.has(definition.label)) {
         definitions.set(definition.label, definition.url);
         referenceEntries.push({ ...definition, line: lineNumber(index) });
@@ -623,7 +624,7 @@ export function parseMobileMarkdownDocument(
       }
       index -= 1;
       const quoteText = quoteLines.join('\n');
-      rememberContainerParagraph(quoteText, index + 1);
+      rememberContainerParagraph(quoteText, index + 1, lineStartsInComment || insideReferenceHtml || referenceHtmlBlock);
       pushBlock({
         type: 'blockquote',
         key: `quote:${lineNumber(quoteStart)}:${blockNumber()}`,
@@ -688,7 +689,7 @@ export function parseMobileMarkdownDocument(
       const marker = list[2];
       const task = list[3].match(/^\[([ xX])\]\s+(.+)$/);
       const itemText = task ? task[2] : list[3];
-      rememberContainerParagraph(itemText, index + 1);
+      rememberContainerParagraph(itemText, index + 1, lineStartsInComment || insideReferenceHtml || referenceHtmlBlock);
       pushBlock({
         type: 'list_item',
         key: `li:${lineNumber(index)}:${blockNumber()}`,
@@ -705,9 +706,7 @@ export function parseMobileMarkdownDocument(
     if (hasReferenceContext && !lineStartsInComment && !insideReferenceHtml) {
       // Type-6 block tags may interrupt a paragraph and need not finish the tag
       // or the line. Generic (type-7) tags still require a complete standalone tag.
-      const tags = paragraph.length === 0 ? line.trim().match(HTML_TAG_SPAN_RE) : null;
-      if (REFERENCE_BLOCK_HTML_PREFIX_RE.test(line)
-        || (tags?.length === 1 && tags[0] === line.trim())) referenceHtmlBlock = true;
+      if (startsReferenceHtmlBlock(line, paragraph.length === 0)) referenceHtmlBlock = true;
     }
     if (paragraph.length === 0) {
       paragraphStartsInComment = lineStartsInComment;
@@ -2279,6 +2278,51 @@ function parseLocalMarkdownDestination(raw: string): string {
 // CommonMark type-6 blocks end at a blank line; a similarly named custom tag
 // must not acquire that boundary merely because its name starts with "div".
 const REFERENCE_BLOCK_HTML_PREFIX_RE = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hgroup|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[\t ]|\/?>|$)/i;
+
+function startsReferenceHtmlBlock(line: string, atParagraphStart: boolean): boolean {
+  if (REFERENCE_BLOCK_HTML_PREFIX_RE.test(line)) return true;
+  if (!atParagraphStart) return false;
+  const trimmed = line.trim();
+  const tags = trimmed.match(HTML_TAG_SPAN_RE);
+  return tags?.length === 1 && tags[0] === trimmed;
+}
+
+function referenceRawHtmlEnd(line: string): RegExp | undefined {
+  const rawTag = /^ {0,3}<(script|pre|style|textarea)(?=[\s>])/i.exec(line);
+  if (rawTag) return new RegExp(`</${rawTag[1]}\\s*>`, 'i');
+  if (/^ {0,3}<\?/.test(line)) return /\?>/;
+  if (/^ {0,3}<!\[CDATA\[/.test(line)) return /\]\]>/;
+  if (/^ {0,3}<![A-Z]/.test(line)) return />/;
+  return undefined;
+}
+
+// Mobile draws literal HTML in paragraphs. For a container's lazy boundary,
+// recognize whether its last paragraph actually ends inside or on an HTML block.
+function endsInReferenceHtml(lines: readonly string[], start: number): boolean {
+  let rawEnd: RegExp | undefined;
+  let atBlockStart = true;
+  let htmlLine = false;
+  for (let index = start; index < lines.length; index++) {
+    const line = lines[index];
+    if (rawEnd) {
+      if (rawEnd.test(line)) {
+        rawEnd = undefined;
+        atBlockStart = true;
+      }
+      continue;
+    }
+    rawEnd = /^ {0,3}<!--/.test(line) ? /-->/ : referenceRawHtmlEnd(line);
+    htmlLine = Boolean(rawEnd);
+    if (rawEnd) {
+      if (rawEnd.test(line)) rawEnd = undefined;
+      atBlockStart = !rawEnd;
+    } else {
+      if (startsReferenceHtmlBlock(line, atBlockStart)) return true;
+      atBlockStart = false;
+    }
+  }
+  return htmlLine;
+}
 
 function isInsideHtmlTagMarkup(input: string, index: number): boolean {
   if (!input.includes('<')) return false;

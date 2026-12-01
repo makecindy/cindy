@@ -93,6 +93,24 @@ describe('incremental mobile Markdown parsing', () => {
       expect(result.blocks).toEqual(parseMobileMarkdownDocument(result.source).blocks);
     }
   });
+  it('reuses safe inline prefixes with root definitions and refreshes late reference targets', () => {
+    const prefix = '**字段** 和 `value` '.repeat(100);
+    const definition = '[s]: https://example.com/';
+    const source = definition + '\n\n' + prefix + '[site][s]';
+    const previous = parseMobileMarkdownIncremental(source);
+    const next = parseMobileMarkdownIncremental(source + ' more', previous);
+    expect(next.reusedInlineUtf16Length).toBeGreaterThan(1000);
+    expect(next.blocks).toEqual(parseMobileMarkdownDocument(next.source).blocks);
+    expect(next.blocks[0]).toMatchObject({ inlines: expect.arrayContaining([
+      { type: 'link', text: 'site', url: 'https://example.com/' },
+    ]) });
+    const unresolved = parseMobileMarkdownIncremental(prefix + '[site][s]');
+    const late = parseMobileMarkdownIncremental(unresolved.source + '\n\n' + definition, unresolved);
+    expect(late.blocks).toEqual(parseMobileMarkdownDocument(late.source).blocks);
+    expect(late.blocks[0]).toMatchObject({ inlines: expect.arrayContaining([
+      { type: 'link', text: 'site', url: 'https://example.com/' },
+    ]) });
+  });
 
   it('reuses completed blocks after a safe blank-line checkpoint', () => {
     const first = parseMobileMarkdownDocument('# title\n\nfirst paragraph');
@@ -2485,6 +2503,23 @@ describe('root reference links and images', () => {
     expect(parseMobileMarkdown(source)[0]).toMatchObject({ inlines: [
       { type: 'link', text: 'site', url: 'https://example.com/' },
     ] });
+  });
+  it.each(['> <!-- note -->', '- <!-- note -->', '> <!-- unclosed', '- <!-- unclosed', '> <div>text</div>', '> <span>', '> > <pre>raw</pre>'])('accepts a root definition after container HTML: %s', container => {
+    const source = '[site][s]\n\n' + container + '\n[s]: https://example.com/';
+    const blocks = parseMobileMarkdown(source);
+    expect(blocks[0]).toMatchObject({ inlines: [{ type: 'link', text: 'site', url: 'https://example.com/' }] });
+    expect(JSON.stringify(blocks)).not.toContain('[s]:');
+  });
+  it('ends the old list when consuming a root definition', () => {
+    const source = '- first\n\n[s]: https://example.com/\n  - second';
+    const blocks = parseMobileMarkdownDocument(source, { srcLines: true }).blocks;
+    expect(blocks).toMatchObject([{ type: 'list_item', srcLine: 0 }, { type: 'list_item', srcLine: 3 }]);
+    expect(blocks[1]).not.toHaveProperty('depth');
+    let previous: ReturnType<typeof parseMobileMarkdownIncremental> | undefined;
+    for (let n = 1; n <= source.length; n++) {
+      previous = parseMobileMarkdownIncremental(source.slice(0, n), previous);
+      expect(previous.blocks).toEqual(parseMobileMarkdownDocument(previous.source).blocks);
+    }
   });
   it('preserves a definition-shaped continuation of a deeply nested quote', () => {
     const source = '[site][s]\n\n' + '> '.repeat(500) + 'text\n[s]: https://example.com/';
