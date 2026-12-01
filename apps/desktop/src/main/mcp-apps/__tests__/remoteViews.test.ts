@@ -47,7 +47,7 @@ function linkFixture(): { closeEpoch: (device: string) => number; close: (device
     remoteLinkCloseListeners: new Map<string, Set<() => void>>(),
     invalidatePluginOauth: vi.fn(), transportTimeoutReopen: { cancel: vi.fn() },
     invalidateProviderMetadataContinuity: vi.fn(),
-    cancelSubscriptionReplay: vi.fn(), client: { closeLink }, stopFilePeers,
+    cancelSubscriptionReplay: vi.fn(), linkedShareUpgrade: null, client: { closeLink }, stopFilePeers,
   };
   const api = new Function(...Object.keys(deps), closeCode +
     '; return { closeEpoch: getRemoteLinkCloseEpoch, close: closeRemoteLink };')(...Object.values(deps));
