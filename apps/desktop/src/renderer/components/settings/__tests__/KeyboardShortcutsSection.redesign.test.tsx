@@ -20,6 +20,7 @@ afterAll(() => {
 
 const storeState = vi.hoisted(() => ({
   overrides: {} as AppShortcutOverrides,
+  voiceShortcut: null as import('@/voice-input/shortcut').VoiceInputShortcut | null,
   listeners: new Set<() => void>(),
 }));
 
@@ -47,7 +48,7 @@ vi.mock('@/lib/appShortcutStore', () => ({
 }));
 
 vi.mock('@/hooks/useVoiceInputSettings', () => ({
-  getVoiceInputSettings: () => ({ shortcut: null }),
+  getVoiceInputSettings: () => ({ shortcut: storeState.voiceShortcut }),
 }));
 
 vi.mock('@/features/skillhub/hooks/useSkillhub', () => ({
@@ -117,6 +118,7 @@ describe('KeyboardShortcutsSection redesign', () => {
 
   beforeEach(() => {
     storeState.overrides = {};
+    storeState.voiceShortcut = null;
     storeState.listeners.clear();
     localStorage.clear();
     setTerminalPreferCtrlShortcuts(true);
@@ -192,6 +194,31 @@ describe('KeyboardShortcutsSection redesign', () => {
         shift: false,
       }),
     );
+  });
+
+  // A yielding default must never offer to replace an active voice binding, even if
+  // voice was rebound after the replacement prompt appeared.
+  it.each([false, true])('rejects a voice collision (voice rebound after recording: %s)', (rebindAfterRecording) => {
+    const voiceShortcut = {
+      trigger: 'keyboard' as const,
+      code: 'KeyK',
+      key: 'k',
+      modifiers: { meta: true, ctrl: false, alt: false, shift: false, fn: false },
+    };
+    if (!rebindAfterRecording) storeState.voiceShortcut = voiceShortcut;
+    render(<KeyboardShortcutsSection />);
+
+    const renameRow = document.getElementById('settings-shortcut-rename-task')!;
+    fireEvent.click(renameRow.querySelector('button[data-setting-id]')!);
+    fireEvent.keyDown(window, { code: 'KeyK', key: 'k', metaKey: true });
+
+    if (rebindAfterRecording) {
+      storeState.voiceShortcut = voiceShortcut;
+      fireEvent.click(screen.getByRole('button', { name: 'settings.shortcuts.conflictBar.replace' }));
+    }
+    expect(screen.getByText('settings.shortcuts.errors.voiceConflict')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'settings.shortcuts.conflictBar.replace' })).toBeNull();
+    expect(setOverride).not.toHaveBeenCalled();
   });
 
   it('toggles terminal Ctrl priority switch and invokes tab jump callback for related settings', () => {

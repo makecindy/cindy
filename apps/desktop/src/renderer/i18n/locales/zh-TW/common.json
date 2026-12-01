@@ -8794,13 +8794,13 @@
         "browser": "內建瀏覽器"
       },
       "conflictBar": {
-        "message": "「{{combo}}」目前已綁定給「{{name}}」",
+        "message": "「{{combo}}」目前是「{{name}}」的快速鍵",
         "shortMessage": "已被「{{name}}」佔用",
-        "replace": "取代原綁定",
+        "replace": "取代原快速鍵",
         "rerecord": "重錄"
       },
       "yielded": {
-        "shortcut": "預設鍵位因與既有「{{name}}」綁定衝突已自動讓位，點擊右側可重新設定",
+        "shortcut": "預設按鍵與「{{name}}」的快速鍵衝突，已停用。點選右側可重新設定。",
         "voice": "預設鍵位因與語音輸入快速鍵衝突已自動讓位，點擊右側可重新設定"
       },
       "quickSwitchRange": {
@@ -24733,7 +24733,7 @@
       "customize": "自訂快速鍵",
       "searchPlaceholder": "搜尋快速鍵…",
       "empty": "沒有相符的快速鍵",
-      "hint": "預設未綁定的進階命令可在搜尋時檢視，或前往「設定 → 鍵盤快速鍵」配置。"
+      "hint": "搜尋可找到預設未設定快速鍵的進階命令。你可以在「設定 → 鍵盤快速鍵」設定按鍵。"
     },
     "toast": {
       "taskCompleted": "已完成目前任務",

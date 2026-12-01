@@ -4,7 +4,7 @@ export default {
   name: 'keyboard-shortcuts-settings',
   entry: './keyboard-shortcuts-fixture.tsx',
   viewport: { width: 820, height: 1080 },
-  real: 'KeyboardShortcutsSection, CommandPaletteDialog, ShortcutCheatSheetDialog, SearchInput, SegmentedControl, Switch, Kbd, settings rows, themes and translations',
+  real: 'KeyboardShortcutsSection, CommandPaletteDialog, ShortcutCheatSheetDialog, SessionSnoozePickerDialog, SearchInput, SegmentedControl, Switch, Kbd, settings rows, themes and translations',
   notCovered:
     'Native macOS menu accelerators, globalShortcut registration, Electron webview forwarding and hardware HID devices (covered by unit tests)',
   stubs: {
@@ -28,16 +28,38 @@ export default {
       about: 'Keyboard shortcuts cheatsheet modal grouped by category',
       viewport: { width: 900, height: 700 },
     },
+    snooze: {
+      about: 'Keyboard snooze picker showing the focused reminder option',
+      viewport: { width: 620, height: 640 },
+    },
   },
   async check(page, ui) {
     if (ui.case === 'palette') {
-      await page.getByTestId('command-palette-dialog').waitFor();
+      const dialog = page.getByTestId('command-palette-dialog');
+      const search = dialog.getByRole('textbox');
+      await search.waitFor();
+      assert.equal(await search.evaluate((element) => element === document.activeElement), true);
+      await page.keyboard.press('Shift+Tab');
+      const closeButton = dialog.getByRole('button', {
+        name: await ui.t('shortcuts.palette.footerClose'),
+      });
+      assert.equal(await closeButton.evaluate((element) => element === document.activeElement), true);
+      await page.keyboard.press('Tab');
+      assert.equal(await search.evaluate((element) => element === document.activeElement), true);
       await ui.capture('palette');
       return;
     }
     if (ui.case === 'cheatsheet') {
       await page.getByTestId('shortcut-cheatsheet-dialog').waitFor();
       await ui.capture('cheatsheet');
+      return;
+    }
+    if (ui.case === 'snooze') {
+      const dialog = page.getByRole('dialog', { name: await ui.t('ccAgent.sidebar.inbox.snooze') });
+      const firstOption = dialog.locator('[data-snooze-option]').first();
+      await firstOption.waitFor();
+      assert.equal(await firstOption.evaluate((element) => element === document.activeElement), true);
+      await ui.capture('snooze');
       return;
     }
     // Expand 1-9 quick switch row and verify all 9 slots render.

@@ -33,6 +33,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import * as Dialog from '@radix-ui/react-dialog';
 import { useLocation, useNavigate } from 'react-router-dom';
 
 import {
@@ -54,6 +55,7 @@ import { getSessionDisplayTitle } from '@/features/cc-agent/lib/sessionDisplayTi
 import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNewMakerRouteState';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
+import { Button } from '@/components/ui/button';
 import { Kbd } from '@/components/ui/kbd';
 import { SearchInput } from '@/components/ui/search-input';
 import { cn } from '@/lib/utils';
@@ -91,12 +93,15 @@ function matchesQuery(entry: PaletteEntry, terms: string[], shortcutText: string
   return terms.every((term) => haystack.includes(term));
 }
 
-export function CommandPaletteDialog({
-  open,
+export function CommandPaletteDialog({ open, ...props }: CommandPaletteDialogProps) {
+  return open ? <CommandPaletteContent {...props} /> : null;
+}
+
+function CommandPaletteContent({
   mode,
   activeSessionId,
   onClose,
-}: CommandPaletteDialogProps) {
+}: Omit<CommandPaletteDialogProps, 'open'>) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
@@ -116,42 +121,21 @@ export function CommandPaletteDialog({
     () => '',
   );
 
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(mode === 'commands' ? '>' : '');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    previousFocusRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setQuery(mode === 'commands' ? '>' : '');
-    setActiveIndex(0);
-    const timer = window.setTimeout(() => {
-      const input = inputRef.current;
-      if (!input) return;
-      input.focus();
-      const len = input.value.length;
-      input.setSelectionRange(len, len);
-    }, 0);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [open, mode]);
+  const restoreFocusRef = useRef(true);
 
-  const closeAndRestoreFocus = useCallback(
-    (restoreFocus: boolean) => {
-      onClose();
-      if (restoreFocus) {
-        const previous = previousFocusRef.current;
-        if (previous && previous.isConnected) {
-          requestAnimationFrame(() => previous.focus());
-        }
-      }
-    },
-    [onClose],
-  );
+  const previousModeRef = useRef(mode);
+  useEffect(() => {
+    if (previousModeRef.current === mode) return;
+    previousModeRef.current = mode;
+    setQuery(mode === 'commands' ? '>' : '');
+    inputRef.current?.focus();
+  }, [mode]);
 
   const formatShortcut = useCallback(
     (id?: AppShortcutId): string => {
@@ -616,175 +600,208 @@ export function CommandPaletteDialog({
   }, [activeIndex, filteredItems.length]);
 
   useEffect(() => {
-    if (!open) return;
     const container = listRef.current;
     if (!container) return;
     const activeEl = container.querySelector<HTMLElement>(`[data-palette-index="${activeIndex}"]`);
     activeEl?.scrollIntoView({ block: 'nearest' });
-  }, [activeIndex, open]);
+  }, [activeIndex]);
 
   const executeEntry = useCallback(
     (entry: PaletteEntry | undefined) => {
       if (!entry) return;
-      closeAndRestoreFocus(false);
+      restoreFocusRef.current = false;
+      onClose();
       // Run on next frame so the dialog unmounts before commands like focus-composer / rename run.
       requestAnimationFrame(() => {
         entry.run();
       });
     },
-    [closeAndRestoreFocus],
+    [onClose],
   );
-
-  if (!open) return null;
 
   const firstTaskIdx = filteredItems.findIndex((item) => item.section === 'tasks');
   const firstCommandIdx = filteredItems.findIndex((item) => item.section === 'commands');
 
   return (
-    <div
-      className="modal-scrim fixed inset-0 z-modal flex items-start justify-center px-4 pt-[12vh]"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) {
-          closeAndRestoreFocus(true);
-        }
+    <Dialog.Root
+      open
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
       }}
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('shortcuts.palette.title')}
-        data-testid="command-palette-dialog"
-        style={WINDOW_NO_DRAG_STYLE}
-        className={cn(
-          'flex w-full max-w-[560px] flex-col overflow-hidden rounded-xl',
-          'border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)]',
-          'shadow-[shadow:var(--cmd-palette-shadow)]',
-        )}
-        onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return;
-          if (event.key === 'Escape') {
-            event.preventDefault();
+      <Dialog.Portal>
+        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
+        <Dialog.Content
+          aria-describedby={undefined}
+          data-testid="command-palette-dialog"
+          style={WINDOW_NO_DRAG_STYLE}
+          className="modal-panel fixed inset-x-4 top-[12vh] z-modal mx-auto flex max-h-[84vh] max-w-[560px] flex-col overflow-hidden"
+          onPointerDownOutside={(event) => event.preventDefault()}
+          onEscapeKeyDown={(event) => {
+            if (event.isComposing) {
+              event.preventDefault();
+              return;
+            }
             event.stopPropagation();
-            closeAndRestoreFocus(true);
-            return;
-          }
-          if (event.key === 'ArrowDown') {
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') event.stopPropagation();
+          }}
+          onOpenAutoFocus={(event) => {
             event.preventDefault();
-            if (filteredItems.length > 0) {
-              setActiveIndex((prev) => (prev + 1) % filteredItems.length);
-            }
-            return;
-          }
-          if (event.key === 'ArrowUp') {
+            previousFocusRef.current =
+              document.activeElement instanceof HTMLElement ? document.activeElement : null;
+            const input = inputRef.current;
+            input?.focus();
+            if (input) input.setSelectionRange(input.value.length, input.value.length);
+          }}
+          onCloseAutoFocus={(event) => {
             event.preventDefault();
-            if (filteredItems.length > 0) {
-              setActiveIndex((prev) => (prev - 1 + filteredItems.length) % filteredItems.length);
+            if (restoreFocusRef.current && document.activeElement === document.body) {
+              previousFocusRef.current?.focus();
             }
-            return;
-          }
-          if (event.key === 'Enter') {
-            event.preventDefault();
-            executeEntry(filteredItems[activeIndex]);
-          }
-        }}
-      >
-        <div className="border-b border-[var(--cmd-palette-border)] p-3">
-          <SearchInput
-            surface="panel"
-            inputRef={inputRef}
-            value={query}
-            onChange={setQuery}
-            placeholder={
-              commandsOnly
-                ? t('shortcuts.palette.commandsPlaceholder')
-                : t('shortcuts.palette.placeholder')
-            }
-            aria-label={t('shortcuts.palette.title')}
-          />
-        </div>
+          }}
+        >
+          <Dialog.Title className="sr-only">{t('shortcuts.palette.title')}</Dialog.Title>
+          <div className="border-b border-[var(--cmd-palette-border)] p-3">
+            <SearchInput
+              surface="panel"
+              inputRef={inputRef}
+              value={query}
+              onChange={setQuery}
+              placeholder={
+                commandsOnly
+                  ? t('shortcuts.palette.commandsPlaceholder')
+                  : t('shortcuts.palette.placeholder')
+              }
+              aria-label={t('shortcuts.palette.title')}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) return;
+                if (event.key === 'ArrowDown') {
+                  event.preventDefault();
+                  if (filteredItems.length > 0) {
+                    setActiveIndex((prev) => (prev + 1) % filteredItems.length);
+                  }
+                  return;
+                }
+                if (event.key === 'ArrowUp') {
+                  event.preventDefault();
+                  if (filteredItems.length > 0) {
+                    setActiveIndex((prev) => (prev - 1 + filteredItems.length) % filteredItems.length);
+                  }
+                  return;
+                }
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  executeEntry(filteredItems[activeIndex]);
+                }
+              }}
+            />
+          </div>
 
-        <div ref={listRef} className="max-h-[380px] overflow-y-auto p-1.5" role="listbox">
-          {filteredItems.length === 0 ? (
-            <div className="px-3 py-8 text-center text-13 text-[var(--cmd-palette-item-meta)]">
-              {t('shortcuts.palette.empty')}
-            </div>
-          ) : (
-            filteredItems.map((item, index) => {
-              const Icon = item.icon;
-              const isSelected = index === activeIndex;
-              const shortcutText = formatShortcut(item.shortcutId);
-              return (
-                <div key={item.id}>
-                  {index === firstTaskIdx && (
-                    <div className="px-2.5 pb-1 pt-1.5 text-11 font-medium text-[var(--cmd-palette-item-meta)]">
-                      {t('shortcuts.palette.sections.tasks')}
-                    </div>
-                  )}
-                  {index === firstCommandIdx && (
-                    <div
+          <div ref={listRef} className="max-h-[380px] overflow-y-auto p-1.5" role="listbox">
+            {filteredItems.length === 0 ? (
+              <div className="px-3 py-8 text-center text-13 text-[var(--cmd-palette-item-meta)]">
+                {t('shortcuts.palette.empty')}
+              </div>
+            ) : (
+              filteredItems.map((item, index) => {
+                const Icon = item.icon;
+                const isSelected = index === activeIndex;
+                const shortcutText = formatShortcut(item.shortcutId);
+                return (
+                  <div key={item.id}>
+                    {index === firstTaskIdx && (
+                      <div className="px-2.5 pb-1 pt-1.5 text-11 font-medium text-[var(--cmd-palette-item-meta)]">
+                        {t('shortcuts.palette.sections.tasks')}
+                      </div>
+                    )}
+                    {index === firstCommandIdx && (
+                      <div
+                        className={cn(
+                          'px-2.5 pb-1 text-11 font-medium text-[var(--cmd-palette-item-meta)]',
+                          firstTaskIdx >= 0 ? 'mt-1.5 border-t border-[var(--cmd-palette-border)] pt-2' : 'pt-1.5',
+                        )}
+                      >
+                        {t('shortcuts.palette.sections.commands')}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      data-palette-index={index}
+                      onMouseEnter={() => setActiveIndex(index)}
+                      onFocus={() => setActiveIndex(index)}
+                      onKeyDown={(event) => {
+                        if (event.nativeEvent.isComposing) return;
+                        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+                        const direction = event.key === 'ArrowDown' ? 1 : -1;
+                        const nextIndex = (index + direction + filteredItems.length) % filteredItems.length;
+                        event.preventDefault();
+                        listRef.current
+                          ?.querySelector<HTMLButtonElement>(`[data-palette-index="${nextIndex}"]`)
+                          ?.focus();
+                      }}
+                      onClick={() => executeEntry(item)}
                       className={cn(
-                        'px-2.5 pb-1 text-11 font-medium text-[var(--cmd-palette-item-meta)]',
-                        firstTaskIdx >= 0 ? 'mt-1.5 border-t border-[var(--cmd-palette-border)] pt-2' : 'pt-1.5',
+                        'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors',
+                        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                        isSelected
+                          ? 'bg-[var(--cmd-palette-item-hover)] text-[var(--cmd-palette-item-text)]'
+                          : 'text-[var(--cmd-palette-item-text)] hover:bg-[var(--cmd-palette-item-hover)]',
                       )}
                     >
-                      {t('shortcuts.palette.sections.commands')}
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={isSelected}
-                    data-palette-index={index}
-                    onMouseEnter={() => setActiveIndex(index)}
-                    onClick={() => executeEntry(item)}
-                    className={cn(
-                      'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors',
-                      'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
-                      isSelected
-                        ? 'bg-[var(--cmd-palette-item-hover)] text-[var(--cmd-palette-item-text)]'
-                        : 'text-[var(--cmd-palette-item-text)] hover:bg-[var(--cmd-palette-item-hover)]',
-                    )}
-                  >
-                    <Icon
-                      size={15}
-                      className="shrink-0 text-[var(--cmd-palette-item-meta)]"
-                      aria-hidden
-                    />
-                    <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate text-13 font-medium">{item.label}</span>
-                      {item.subtitle && (
-                        <span className="truncate text-12 text-[var(--cmd-palette-item-meta)]">
-                          {item.subtitle}
-                        </span>
-                      )}
-                    </span>
-                    {shortcutText && <Kbd className="shrink-0">{shortcutText}</Kbd>}
-                  </button>
-                </div>
-              );
-            })
-          )}
-        </div>
+                      <Icon
+                        size={15}
+                        className="shrink-0 text-[var(--cmd-palette-item-meta)]"
+                        aria-hidden
+                      />
+                      <span className="flex min-w-0 flex-1 flex-col">
+                        <span className="truncate text-13 font-medium">{item.label}</span>
+                        {item.subtitle && (
+                          <span className="truncate text-12 text-[var(--cmd-palette-item-meta)]">
+                            {item.subtitle}
+                          </span>
+                        )}
+                      </span>
+                      {shortcutText && <Kbd className="shrink-0">{shortcutText}</Kbd>}
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
 
-        <div className="flex items-center justify-between border-t border-[var(--cmd-palette-border)] px-3 py-2 text-11 text-[var(--cmd-palette-item-meta)]">
-          <span className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1">
-              <Kbd>↑</Kbd>
-              <Kbd>↓</Kbd>
-              {t('shortcuts.palette.footerNavigate')}
+          <div className="flex items-center justify-between border-t border-[var(--cmd-palette-border)] px-3 py-2 text-11 text-[var(--cmd-palette-item-meta)]">
+            <span className="flex items-center gap-2">
+              <span className="inline-flex items-center gap-1">
+                <Kbd>↑</Kbd>
+                <Kbd>↓</Kbd>
+                {t('shortcuts.palette.footerNavigate')}
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Kbd>↵</Kbd>
+                {t('shortcuts.palette.footerRun')}
+              </span>
+              <Dialog.Close asChild>
+                <Button
+                  variant="secondary"
+                  tone="quiet"
+                  size="xs"
+                  compact
+                  className="gap-1 text-11"
+                  aria-keyshortcuts="Escape"
+                >
+                  <Kbd aria-hidden>Esc</Kbd>
+                  {t('shortcuts.palette.footerClose')}
+                </Button>
+              </Dialog.Close>
             </span>
-            <span className="inline-flex items-center gap-1">
-              <Kbd>↵</Kbd>
-              {t('shortcuts.palette.footerRun')}
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <Kbd>Esc</Kbd>
-              {t('shortcuts.palette.footerClose')}
-            </span>
-          </span>
-          {!commandsOnly && <span>{t('shortcuts.palette.commandPrefixHint')}</span>}
-        </div>
-      </div>
-    </div>
+            {!commandsOnly && <span>{t('shortcuts.palette.commandPrefixHint')}</span>}
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

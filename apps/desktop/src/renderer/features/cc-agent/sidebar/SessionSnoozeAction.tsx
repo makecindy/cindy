@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronRight, Clock, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -257,8 +258,9 @@ export function SessionSnoozePickerDialog({
 }) {
   const { t, i18n } = useTranslation();
   const [menuNow] = useState(() => new Date());
-  const [activeIndex, setActiveIndex] = useState(0);
-  const dialogRef = useRef<HTMLDivElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const firstOptionRef = useRef<HTMLButtonElement>(null);
+  const openingCustomRef = useRef(false);
 
   const items = useMemo(() => {
     const list: Array<{
@@ -306,6 +308,7 @@ export function SessionSnoozePickerDialog({
       id: 'custom',
       label: t('ccAgent.sidebar.inbox.custom'),
       run: () => {
+        openingCustomRef.current = true;
         onDismiss();
         onCustom();
       },
@@ -313,83 +316,88 @@ export function SessionSnoozePickerDialog({
     return list;
   }, [i18n.language, menuNow, onCustom, onDismiss, session, snooze, t]);
 
-  useEffect(() => {
-    dialogRef.current?.focus();
-  }, []);
-
   return (
-    <div
-      className="modal-scrim fixed inset-0 z-modal flex items-start justify-center px-4 pt-[16vh]"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onDismiss();
+    <Dialog.Root
+      open
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onDismiss();
       }}
     >
-      <div
-        ref={dialogRef}
-        tabIndex={-1}
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('ccAgent.sidebar.inbox.snooze')}
-        style={WINDOW_NO_DRAG_STYLE}
-        className={cn(
-          'flex w-full max-w-[340px] flex-col overflow-hidden rounded-xl outline-none',
-          'border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)]',
-          'shadow-[shadow:var(--cmd-palette-shadow)]',
-        )}
-        onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return;
-          if (event.key === 'Escape') {
-            event.preventDefault();
+      <Dialog.Portal>
+        <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
+        <Dialog.Content
+          aria-describedby={undefined}
+          style={WINDOW_NO_DRAG_STYLE}
+          className="modal-panel fixed inset-x-4 top-[16vh] z-modal mx-auto flex max-h-[80vh] max-w-[340px] flex-col overflow-hidden"
+          onPointerDownOutside={(event) => event.preventDefault()}
+          onEscapeKeyDown={(event) => {
+            if (event.isComposing) {
+              event.preventDefault();
+              return;
+            }
             event.stopPropagation();
-            onDismiss();
-          } else if (event.key === 'ArrowDown') {
+          }}
+          onOpenAutoFocus={(event) => {
+            previousFocusRef.current =
+              document.activeElement instanceof HTMLElement ? document.activeElement : null;
+            if (!saving && firstOptionRef.current) {
+              event.preventDefault();
+              firstOptionRef.current.focus();
+            }
+          }}
+          onCloseAutoFocus={(event) => {
             event.preventDefault();
-            setActiveIndex((prev) => (prev + 1) % items.length);
-          } else if (event.key === 'ArrowUp') {
+            if (!openingCustomRef.current && document.activeElement === document.body) {
+              previousFocusRef.current?.focus();
+            }
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') event.stopPropagation();
+            if (event.nativeEvent.isComposing || saving) return;
+            if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+            const options = Array.from(
+              event.currentTarget.querySelectorAll<HTMLButtonElement>('button[data-snooze-option]'),
+            );
+            const currentIndex = options.findIndex((option) => option === event.target);
+            const direction = event.key === 'ArrowDown' ? 1 : -1;
+            const nextIndex = currentIndex < 0
+              ? (direction === 1 ? 0 : options.length - 1)
+              : (currentIndex + direction + options.length) % options.length;
             event.preventDefault();
-            setActiveIndex((prev) => (prev - 1 + items.length) % items.length);
-          } else if (event.key === 'Enter') {
-            event.preventDefault();
-            if (!saving) items[activeIndex]?.run();
-          }
-        }}
-      >
-        <div className="flex items-center justify-between border-b border-[var(--cmd-palette-border)] px-3.5 py-2.5">
-          <div className="flex items-center gap-2 text-13 font-medium text-[var(--cmd-palette-item-text)]">
-            <Clock size={14} className="text-[var(--cmd-palette-item-meta)]" aria-hidden />
-            <span>{t('ccAgent.sidebar.inbox.snooze')}</span>
+            options[nextIndex]?.focus();
+          }}
+        >
+          <div className="flex items-center justify-between border-b border-[var(--cmd-palette-border)] px-3.5 py-2.5">
+            <div className="flex items-center gap-2 text-13 font-medium text-[var(--cmd-palette-item-text)]">
+              <Clock size={14} className="text-[var(--cmd-palette-item-meta)]" aria-hidden />
+              <Dialog.Title className="text-[var(--confirm-title)]">{t('ccAgent.sidebar.inbox.snooze')}</Dialog.Title>
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              tone="quiet"
+              size="sm"
+              className="w-7 px-0"
+              aria-label={t('common.dismiss')}
+              onClick={onDismiss}
+            >
+              <X size={14} aria-hidden />
+            </Button>
           </div>
-          <Button
-            type="button"
-            variant="secondary"
-            tone="quiet"
-            size="sm"
-            className="w-7 px-0"
-            aria-label={t('common.dismiss')}
-            onClick={onDismiss}
-          >
-            <X size={14} aria-hidden />
-          </Button>
-        </div>
-        <div className="flex flex-col p-1.5" role="listbox">
-          {items.map((entry, index) => {
-            const selected = index === activeIndex;
-            return (
+          <div className="flex min-h-0 flex-col overflow-y-auto p-1.5">
+            {items.map((entry, index) => (
               <button
                 key={entry.id}
                 type="button"
-                role="option"
-                aria-selected={selected}
+                ref={index === 0 ? firstOptionRef : undefined}
+                data-snooze-option
                 disabled={saving}
-                onMouseEnter={() => setActiveIndex(index)}
                 onClick={entry.run}
                 className={cn(
                   'flex w-full items-center justify-between gap-4 rounded-lg px-2.5 py-2 text-left text-13 transition-colors',
                   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
                   entry.id === 'custom' && 'mt-1 border-t border-[var(--cmd-palette-border)] pt-2.5',
-                  selected
-                    ? 'bg-[var(--cmd-palette-item-hover)] text-[var(--cmd-palette-item-text)]'
-                    : 'text-[var(--cmd-palette-item-text)] hover:bg-[var(--cmd-palette-item-hover)]',
+                  'text-[var(--cmd-palette-item-text)] hover:bg-[var(--cmd-palette-item-hover)] focus-visible:bg-[var(--cmd-palette-item-hover)]',
                 )}
               >
                 <span>{entry.label}</span>
@@ -399,11 +407,11 @@ export function SessionSnoozePickerDialog({
                   </span>
                 )}
               </button>
-            );
-          })}
-        </div>
-      </div>
-    </div>
+            ))}
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
 

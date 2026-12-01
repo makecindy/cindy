@@ -79,6 +79,7 @@ import {
   subscribeAppShortcuts,
 } from '@/lib/appShortcutStore';
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
+import { voiceInputShortcutToAppShortcutCombo } from '@/voice-input/appShortcutConflict';
 import { useTerminalPreferCtrlShortcuts } from '@/lib/terminalShortcutPriority';
 import { useWorkLouderCodex } from '@/hooks/useWorkLouderCodex';
 import { useXboxGamepad } from '@/hooks/useXboxGamepad';
@@ -304,16 +305,8 @@ export function KeyboardShortcutsSection({
 
   const voiceShortcut = getVoiceInputSettings().shortcut;
   const voiceCombosForYield = useMemo<AppShortcutCombo[]>(() => {
-    if (!voiceShortcut || voiceShortcut.trigger === 'modifier') return [];
-    return [
-      {
-        code: voiceShortcut.code,
-        meta: voiceShortcut.modifiers.meta,
-        ctrl: voiceShortcut.modifiers.ctrl,
-        alt: voiceShortcut.modifiers.alt,
-        shift: voiceShortcut.modifiers.shift,
-      },
-    ];
+    const combo = voiceShortcut && voiceInputShortcutToAppShortcutCombo(voiceShortcut);
+    return combo ? [combo] : [];
   }, [voiceShortcut]);
 
   const cheatsheetDisplay = useMemo(() => {
@@ -347,6 +340,11 @@ export function KeyboardShortcutsSection({
       if (selfDef.scope === 'global' && !isGlobalAppShortcutComboUsable(combo, platform)) {
         return { kind: 'error', message: t('settings.shortcuts.errors.globalUnusable') };
       }
+      const voice = getVoiceInputSettings().shortcut;
+      const voiceCombo = voice && voiceInputShortcutToAppShortcutCombo(voice);
+      if (voiceCombo && appShortcutCombosEqual(voiceCombo, combo)) {
+        return { kind: 'error', message: t('settings.shortcuts.errors.voiceConflict') };
+      }
       // 跨 id 冲突检测：包含所有当前生效的同域快捷键，若对方可改绑则给出「一键替换」选项。
       const conflictId = findInteractiveAppShortcutConflict(
         id,
@@ -365,18 +363,6 @@ export function KeyboardShortcutsSection({
             name: itemLabel(conflictDef),
           }),
         };
-      }
-      const voice = getVoiceInputSettings().shortcut;
-      if (
-        voice &&
-        voice.trigger !== 'modifier' &&
-        voice.code === combo.code &&
-        voice.modifiers.meta === combo.meta &&
-        voice.modifiers.ctrl === combo.ctrl &&
-        voice.modifiers.alt === combo.alt &&
-        voice.modifiers.shift === combo.shift
-      ) {
-        return { kind: 'error', message: t('settings.shortcuts.errors.voiceConflict') };
       }
       return { kind: 'ok' };
     },
@@ -441,8 +427,17 @@ export function KeyboardShortcutsSection({
   const handleReplaceConflict = useCallback(
     async (conflict: PendingConflict) => {
       const requestId = beginShortcutAction();
-      const hadPrevOverride = conflict.conflictId in getAppShortcutOverrides();
-      const prevOverrideValue = getAppShortcutOverrides()[conflict.conflictId];
+      const verdict = validateCombo(conflict.targetId, conflict.combo);
+      if (verdict.kind !== 'conflict' || verdict.conflictId !== conflict.conflictId) {
+        setError({
+          id: conflict.targetId,
+          message: verdict.kind === 'error' ? verdict.message : t('settings.shortcuts.errors.saveFailed'),
+        });
+        return;
+      }
+      const currentOverrides = getAppShortcutOverrides();
+      const hadPrevOverride = conflict.conflictId in currentOverrides;
+      const prevOverrideValue = currentOverrides[conflict.conflictId];
       try {
         await window.electronAPI.appShortcuts.setOverride(conflict.conflictId, null);
         try {
@@ -465,7 +460,7 @@ export function KeyboardShortcutsSection({
         reportMutationError(requestId, err, conflict.targetId);
       }
     },
-    [beginShortcutAction, reportMutationError],
+    [beginShortcutAction, reportMutationError, t, validateCombo],
   );
 
   const handleResetAll = useCallback(() => {

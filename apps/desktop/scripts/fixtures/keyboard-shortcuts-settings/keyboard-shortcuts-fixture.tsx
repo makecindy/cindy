@@ -3,6 +3,7 @@ import { mountPage } from '../../ui-page/harness';
 import { KeyboardShortcutsSection } from '../../../src/renderer/components/settings/KeyboardShortcutsSection';
 import { CommandPaletteDialog } from '../../../src/renderer/components/shortcuts/CommandPaletteDialog';
 import { ShortcutCheatSheetDialog } from '../../../src/renderer/components/shortcuts/ShortcutCheatSheetDialog';
+import { SessionSnoozePickerDialog } from '../../../src/renderer/features/cc-agent/sidebar/SessionSnoozeAction';
 import {
   clearFixtureShortcutOverride,
   resetAllFixtureShortcuts,
@@ -40,6 +41,20 @@ mountPage({
         <MemoryRouter>
           <div className="h-screen w-screen bg-content-area">
             <ShortcutCheatSheetDialog open onClose={noop} />
+          </div>
+        </MemoryRouter>
+      );
+    }
+    if (ctx.case === 'snooze') {
+      return (
+        <MemoryRouter>
+          <div className="h-screen w-screen bg-content-area">
+            <SessionSnoozePickerDialog
+              session={{}}
+              action={{ snooze: async () => {}, saving: false }}
+              onCustom={noop}
+              onDismiss={noop}
+            />
           </div>
         </MemoryRouter>
       );

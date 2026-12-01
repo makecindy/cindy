@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppShortcutId } from '../../../../shared/appShortcuts';
@@ -106,15 +107,49 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('closes CommandPaletteDialog on Escape', () => {
+  // DESIGN.md §4: Escape must remain reachable and Enter must activate the focused result.
+  it('traps Tab in the palette and activates the focused result with Enter', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    render(
+      <MemoryRouter>
+        <button type="button">Background action</button>
+        <CommandPaletteDialog open mode="all" activeSessionId="sess-alpha" onClose={onClose} />
+      </MemoryRouter>,
+    );
+    const input = screen.getByRole('textbox');
+    const close = screen.getByRole('button', { name: 'shortcuts.palette.footerClose' });
+    input.focus();
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(close);
+    await user.tab();
+    expect(document.activeElement).toBe(input);
+
+    await user.tab();
+    await user.keyboard('{ArrowDown}{Enter}');
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/sess-beta'));
+  });
+
+  it('closes CommandPaletteDialog on Escape from a result', async () => {
+    const user = userEvent.setup();
     const onClose = vi.fn();
     render(
       <MemoryRouter>
         <CommandPaletteDialog open mode="commands" activeSessionId={null} onClose={onClose} />
       </MemoryRouter>,
     );
-    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' });
-    expect(onClose).toHaveBeenCalledTimes(1);
+    act(() => screen.getAllByRole('option')[0].focus());
+    // A pending background permission card must not also interpret Escape as Deny.
+    const backgroundKeyDown = vi.fn();
+    window.addEventListener('keydown', backgroundKeyDown);
+    try {
+      await user.keyboard('{Escape}');
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(backgroundKeyDown).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('keydown', backgroundKeyDown);
+    }
   });
 
   it('renders ShortcutCheatSheetDialog groups and navigates to shortcut settings on customize click', () => {

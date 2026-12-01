@@ -285,6 +285,7 @@ import {
   railPanelStore,
 } from './sidebar/railPanelStore';
 import { SessionEntryList } from './sidebar/SessionEntryList';
+import { sessionRowKey } from './sidebar/sessionRowKey';
 import { useInboxUnread } from './sidebar/useInboxUnread';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import {
@@ -3679,16 +3680,20 @@ function ExpandedView({
           return true;
         }
         if (command.type === 'session-next-attention') {
-          const hasAttention = (id: string) =>
-            urgentSetRef.current.has(id) ||
-            sidebarNotificationsRef.current.has(id) ||
-            remoteWaitingRowsRef.current.has(id);
+          const hasAttention = (session: Session) =>
+            urgentSetRef.current.has(session.id) ||
+            sidebarNotificationsRef.current.has(session.id) ||
+            remoteWaitingRowsRef.current.has(sessionRowKey(session));
+          const sessionsById = sessionsByIdRef.current;
           const visibleIds = getVisibleSidebarSessionIds(sidebarScrollRef.current);
-          let candidates = visibleIds.filter(hasAttention);
+          let candidates = visibleIds.filter((id) => {
+            const session = sessionsById.get(id);
+            return session && hasAttention(session);
+          });
           if (candidates.length === 0) {
-            candidates = [...sessionsByIdRef.current.values()]
-              .filter((s) => s.status !== 'archived' && hasAttention(s.id))
-              .map((s) => s.id);
+            candidates = [...sessionsById.values()]
+              .filter((session) => session.status !== 'archived' && hasAttention(session))
+              .map((session) => session.id);
           }
           if (candidates.length === 0) {
             toast.info(t('shortcuts.toast.noAttentionTasks'));
