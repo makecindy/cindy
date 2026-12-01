@@ -39,6 +39,9 @@ export interface UpdateQueuedMessageDeps {
   >;
 }
 
+export const REMOTE_WORKER_QUEUE_LIMIT =
+  '目标是远端 Worker 时会返回 UNSUPPORTED_CAPABILITY。请在执行设备上打开已获授权的原任务处理队列，无需重试此调用。';
+
 const DESCRIPTION =
   '修改一条尚未被 worker 消费的排队消息(整条正文替换)。' +
   'queued_message_id 来自 send_to_worker / create_worker 的排队回传或 get_worker_queue_status。' +
@@ -54,7 +57,7 @@ export function registerUpdateQueuedMessageTool(
   registry.register({
     name: 'update_queued_message',
     category: 'control',
-    description: DESCRIPTION,
+    description: DESCRIPTION + REMOTE_WORKER_QUEUE_LIMIT,
     inputShape: {
       worker_id: z
         .string()
