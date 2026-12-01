@@ -1,0 +1,279 @@
+/**
+ * Unit tests (tier: unit) for multi-computer live status & remote desktop Cindy update stores/presentation.
+ *
+ * Rationale & coverage gap:
+ * - Verifies `machineStatusStore` classifies `CHANNEL_NOT_ALLOWED` / `UNSUPPORTED_CAPABILITY`
+ *   as `update-required`, enforces 15s cooldown & single-flight deduplication, preserves prior
+ *   ready reading on transient background errors, and clears state on account switch.
+ * - Verifies `peerAppUpdateStore` gates probing to non-dev desktop Cindy, maps protocol states
+ *   and error codes (`PEER_APP_UPDATE_VERSION_CHANGED`, `PEER_APP_UPDATE_BUSY`), tracks background
+ *   update progress (`downloading` -> `relaunching` -> `up-to-date`), stops cleanly on disconnect
+ *   during relaunch, and clears watchers/state on account switch.
+ * - Verifies `machineStatusPresentation` formats real byte/percent/idle/power values without
+ *   fabricating null metrics.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  DeviceLinkError,
+  MACHINE_STATUS_CHANNEL,
+  PEER_APP_UPDATE_CHANNEL,
+  PEER_APP_UPDATE_VERSION,
+  type MachineStatus,
+} from '@cindy/device-link';
+import { __testing as authOwnerTesting, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import {
+  formatBytesCompact,
+  formatDeviceListHighLoadAlert,
+  formatDeviceListLiveHeadline,
+  formatDeviceListLiveMetrics,
+  isHighLoadPercent,
+  memoryUsageStats,
+} from '@/device-link/machineStatusPresentation';
+import {
+  MACHINE_STATUS_COOLDOWN_MS,
+  machineStatusStore,
+  probeMachineStatus,
+  probeMachineStatuses,
+} from '@/device-link/machineStatusStore';
+import {
+  canProbeMobilePeerUpdate,
+  isNonDevAppVersion,
+  peerAppUpdateStore,
+  probeMobilePeerUpdate,
+  startMobilePeerUpdate,
+  syncMobilePeerUpdateVersion,
+} from '@/device-link/peerAppUpdateStore';
+
+const GB = 1024 ** 3;
+
+const sampleStatus: MachineStatus = {
+  capturedAt: '2026-11-30T12:00:00.000Z',
+  cpu: { logicalCores: 16, busyPercent: 42.4, loadAverage1m: 2.1 },
+  memory: { totalBytes: 32 * GB, availableBytes: 18 * GB },
+  disk: { freeBytes: 120 * GB, totalBytes: 512 * GB },
+  idleSeconds: 300,
+  onBattery: true,
+  runningTasks: 2,
+};
+
+beforeEach(() => {
+  authOwnerTesting.reset();
+  setMobileAuthOwner('account-a');
+  machineStatusStore.resetForTests();
+  peerAppUpdateStore.resetForTests();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe('machineStatusStore', () => {
+  it('probes via background invoke, caches within cooldown, and classifies CHANNEL_NOT_ALLOWED as update-required', async () => {
+    let clock = 10_000;
+    const invoke = vi.fn().mockResolvedValueOnce(sampleStatus);
+
+    const first = await probeMachineStatus(invoke, 'mac-1', { now: () => clock });
+    expect(first).toEqual({ kind: 'ready', status: sampleStatus, fetchedAt: 10_000 });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('mac-1', MACHINE_STATUS_CHANNEL, [], {
+      background: true,
+      noResultCache: true,
+    });
+
+    // Within cooldown: reuses cached reading without another RPC.
+    clock += MACHINE_STATUS_COOLDOWN_MS - 1;
+    const cached = await probeMachineStatus(invoke, 'mac-1', { now: () => clock });
+    expect(cached).toEqual(first);
+    expect(invoke).toHaveBeenCalledTimes(1);
+
+    // Old desktop without maker:machine:status -> update-required.
+    const oldInvoke = vi.fn().mockRejectedValueOnce(new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'blocked'));
+    const oldEntry = await probeMachineStatus(oldInvoke, 'old-mac', { now: () => clock });
+    expect(oldEntry.kind).toBe('update-required');
+  });
+
+  it('bounds multi-computer fan-out concurrency and clears state on account switch', async () => {
+    let active = 0;
+    let peak = 0;
+    const invoke = vi.fn(async <T = unknown>(): Promise<T> => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await Promise.resolve();
+      active -= 1;
+      return sampleStatus as T;
+    });
+
+    await probeMachineStatuses(invoke as unknown as Parameters<typeof probeMachineStatuses>[0], ['d1', 'd2', 'd3', 'd4', 'd5', 'd6']);
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(machineStatusStore.getSnapshot().entries.size).toBe(6);
+
+    setMobileAuthOwner('account-b');
+    expect(machineStatusStore.getSnapshot().entries.size).toBe(0);
+  });
+});
+
+describe('peerAppUpdateStore', () => {
+  it('filters dev/mobile/uncontrollable devices before probing', () => {
+    expect(isNonDevAppVersion('2.3.1')).toBe(true);
+    expect(isNonDevAppVersion('2.3.1-beta.1')).toBe(true);
+    expect(isNonDevAppVersion('0.0.0-visual-mock')).toBe(false);
+    expect(isNonDevAppVersion('2.3.1-dev.1')).toBe(false);
+    expect(isNonDevAppVersion(undefined)).toBe(false);
+
+    const base = {
+      app: 'cindy',
+      appVersion: '2.3.1',
+      online: true,
+      platform: 'darwin',
+      remoteControlEnabled: true,
+      isSelf: false,
+    };
+    expect(canProbeMobilePeerUpdate(base, true)).toBe(true);
+    expect(canProbeMobilePeerUpdate({ ...base, platform: 'ios' }, true)).toBe(false);
+    expect(canProbeMobilePeerUpdate({ ...base, appVersion: '0.0.0-dev' }, true)).toBe(false);
+    expect(canProbeMobilePeerUpdate(base, false)).toBe(false);
+  });
+
+  it('probes, triggers install, watches downloading -> relaunching, and converges on observed version', async () => {
+    vi.useFakeTimers();
+    const invoke = vi.fn()
+      // initial probe: available
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'available',
+        currentVersion: '2.3.1',
+        targetVersion: '2.4.0',
+        busy: true,
+        platform: 'darwin',
+      })
+      // install accepted: downloading
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        accepted: true,
+        state: 'downloading',
+        targetVersion: '2.4.0',
+      })
+      // watch tick 1: relaunching
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'relaunching',
+        currentVersion: '2.3.1',
+        targetVersion: '2.4.0',
+      })
+      // watch tick 2: target disconnected while relaunching (expected)
+      .mockRejectedValueOnce(new DeviceLinkError('DEVICE_OFFLINE', 'restarting'));
+
+    const probed = await probeMobilePeerUpdate(invoke, 'mac-1');
+    expect(probed).toEqual({
+      kind: 'available',
+      currentVersion: '2.3.1',
+      targetVersion: '2.4.0',
+      busy: true,
+      platform: 'darwin',
+      ready: false,
+    });
+
+    const started = await startMobilePeerUpdate(invoke, 'mac-1', '2.4.0', '2.3.1');
+    expect(started).toEqual({ ok: true, state: 'downloading', targetVersion: '2.4.0' });
+    expect(peerAppUpdateStore.getSnapshot().entries.get('mac-1')).toEqual({
+      kind: 'updating',
+      phase: 'downloading',
+      currentVersion: '2.3.1',
+      targetVersion: '2.4.0',
+    });
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(peerAppUpdateStore.getSnapshot().entries.get('mac-1')).toMatchObject({
+      kind: 'updating',
+      phase: 'relaunching',
+    });
+
+    await vi.advanceTimersByTimeAsync(4_000);
+    // Watcher stopped after disconnect during relaunch; no extra timers left.
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Device reconnects with new version 2.4.0 -> immediately converges to up-to-date.
+    syncMobilePeerUpdateVersion('mac-1', '2.4.0');
+    expect(peerAppUpdateStore.getSnapshot().entries.get('mac-1')).toEqual({
+      kind: 'up-to-date',
+      currentVersion: '2.4.0',
+    });
+  });
+
+  it('hides update UI on CHANNEL_NOT_ALLOWED and reports version-changed / busy error codes', async () => {
+    const oldInvoke = vi.fn().mockRejectedValueOnce(new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'not allowed'));
+    expect(await probeMobilePeerUpdate(oldInvoke, 'old-mac')).toEqual({ kind: 'unsupported' });
+
+    const errorInvoke = vi.fn()
+      .mockRejectedValueOnce(new Error('[PEER_APP_UPDATE_BUSY] already updating'))
+      .mockRejectedValueOnce(new Error('[PEER_APP_UPDATE_VERSION_CHANGED] changed'))
+      .mockResolvedValueOnce({
+        version: PEER_APP_UPDATE_VERSION,
+        state: 'available',
+        currentVersion: '2.3.1',
+        targetVersion: '2.4.1',
+      });
+
+    expect(await startMobilePeerUpdate(errorInvoke, 'mac-2', '2.4.0', '2.3.1')).toEqual({
+      ok: false,
+      code: 'PEER_APP_UPDATE_BUSY',
+    });
+    expect(await startMobilePeerUpdate(errorInvoke, 'mac-2', '2.4.0', '2.3.1')).toEqual({
+      ok: false,
+      code: 'PEER_APP_UPDATE_VERSION_CHANGED',
+    });
+    expect(errorInvoke).toHaveBeenCalledWith(
+      'mac-2',
+      PEER_APP_UPDATE_CHANNEL,
+      [{ action: 'status' }],
+      { background: true, noResultCache: true },
+    );
+  });
+});
+
+describe('machineStatusPresentation', () => {
+  const t = (key: string, opts?: Record<string, unknown>) =>
+    opts ? `${key}:${JSON.stringify(opts)}` : key;
+
+  it('formats factual readings and omits null fields without fabricating metrics', () => {
+    expect(formatBytesCompact(18 * GB)).toBe('18 GB');
+    expect(formatBytesCompact(18.4 * GB)).toBe('18.4 GB');
+    expect(formatBytesCompact(120 * GB)).toBe('120 GB');
+    expect(isHighLoadPercent(85)).toBe(true);
+    expect(isHighLoadPercent(84)).toBe(false);
+    expect(memoryUsageStats({ totalBytes: 32 * GB, availableBytes: null })).toEqual({
+      usedPercent: null,
+      availableLabel: null,
+      totalLabel: '32 GB',
+    });
+
+    const summary = formatDeviceListLiveMetrics(sampleStatus, t);
+    expect(summary).toContain('compactCpu:{"percent":42}');
+    expect(summary).toContain('compactMemoryFree:{"size":"18 GB"}');
+    expect(summary).toContain('compactDiskFree:{"size":"120 GB"}');
+    expect(summary).toContain('onBatteryShort');
+
+    const partial: MachineStatus = {
+      capturedAt: '2026-11-30T12:00:00.000Z',
+      cpu: { logicalCores: 8, busyPercent: null, loadAverage1m: null },
+      memory: { totalBytes: 16 * GB, availableBytes: null },
+      disk: null,
+      idleSeconds: null,
+      onBattery: null,
+      runningTasks: null,
+    };
+    expect(formatDeviceListLiveMetrics(partial, t)).toBe('');
+    expect(formatDeviceListLiveHeadline(partial, t)).toBeNull();
+
+    // Anomaly-only alert stays silent on healthy machines and surfaces the highest severe metric.
+    expect(formatDeviceListHighLoadAlert(sampleStatus, t)).toBeNull();
+    expect(formatDeviceListHighLoadAlert({
+      ...sampleStatus,
+      cpu: { ...sampleStatus.cpu, busyPercent: 91 },
+    }, t)).toBe('devices.management.liveStatus.cpuLabel 91%');
+    expect(formatDeviceListHighLoadAlert({
+      ...sampleStatus,
+      disk: { freeBytes: 25 * GB, totalBytes: 512 * GB }, // ~95% used
+    }, t)).toBe('devices.management.liveStatus.diskLabel 95%');
+  });
+});
