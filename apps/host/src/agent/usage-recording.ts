@@ -313,7 +313,7 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
         recordSessionClaudeTurnUsage(recorderDeps, session, event, persistId, completedTurnWallClockMs, isContinuationBoundary);
         recordSessionCodexTurnUsage(recorderDeps, session, event, persistId);
         recordSessionPiTurnUsage(recorderDeps, session, event, persistId);
-        recordSessionAcpTurnUsage(session, event);
+        recordSessionAcpTurnUsage(session, event, persistId);
       });
     },
 

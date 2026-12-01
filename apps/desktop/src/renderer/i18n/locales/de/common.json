@@ -1948,7 +1948,7 @@
         "write": "Cindy konnte den vertrauenswürdigen Hostschlüssel nicht speichern: {{reason}}. Verbindung abgelehnt.",
         "mismatch": "Der Hostschlüssel für {{host}} hat sich geändert ({{fingerprint}}) und stimmt nicht mehr mit dem Fingerabdruck überein, dem Cindy bisher vertraut hat. Möglicherweise wurde der Server neu installiert, oder es handelt sich um einen Man-in-the-Middle-Angriff. Verbindung abgelehnt.",
         "file": "Datei mit vertrauenswürdigen Hostschlüsseln:\n{{filePath}}",
-        "repair": "Cindy liest ~/.ssh/known_hosts nicht. Der alte Fingerabdruck ist gespeichert in:\n{{filePath}}\nDer Schlüssel des Eintrags lautet \"{{host}}\".\nWenn du geprüft hast, dass diese Änderung vertrauenswürdig ist, beende Cindy, entferne nur diesen Eintrag, behalte die Datei und alle anderen Hosts und verbinde dich dann erneut. Der neue Fingerabdruck wird bei der ersten Verbindung gespeichert. Lösche nicht die gesamte Datei.",
+        "repair": "Cindy liest ~/.ssh/known_hosts nicht. Der alte Fingerabdruck ist gespeichert in:\n{{filePath}}\nDer Schlüssel des Eintrags lautet „{{host}}“.\nWenn du geprüft hast, dass diese Änderung vertrauenswürdig ist, beende Cindy, entferne nur diesen Eintrag, behalte die Datei und alle anderen Hosts und verbinde dich dann erneut. Der neue Fingerabdruck wird bei der ersten Verbindung gespeichert. Lösche nicht die gesamte Datei.",
         "verifyChange": "Prüfe die Änderung mit dem Serveradministrator, bevor du die vertrauenswürdigen Hostschlüssel aktualisierst."
       },
       "footnote": "Phase A: nur SSH-Verbindungsverwaltung. Das Ausführen von Agents auf dem Remote-Rechner folgt in einem späteren Update.",
@@ -3821,8 +3821,8 @@
         "formatStructure": "Die Datei enthält ein JSON-Objekt ohne Base64, einen Importlink oder einen zusätzlichen Wrapper. Die folgenden Felder beschreiben einen benutzerdefinierten API-Schlüsselanbieter. Bei Feldnamen muss die Groß-/Kleinschreibung beachtet werden. JSON erlaubt keine Kommentare.",
         "formatIdentity": "Erforderlich. Setze kind auf \"custom\" und name auf den gewünschten Anzeigenamen des Anbieters.",
         "formatAuth": "Erforderlich. Setze in diesem Beispiel method auf \"apiKey\" und ersetze apiKey durch den Schlüssel deines Anbieters.",
-        "formatEndpoint": "Für jeden Endpunkt erforderlich. protocol akzeptiert \"openai-chat\", \"openai-responses\", \"anthropic-messages\" und \"google-generative-ai\". Setze baseUrl auf die vollständige HTTP(S)-Endpunkt-URL; HTTPS wird empfohlen.",
-        "formatTargets": "Optionales engine-Array: \"claude-code\", \"codex\" oder \"pi\". Lass es weg, um Engines anhand des Protokolls zuzuordnen, oder gib Engines explizit an. Claude Code unterstützt auch OpenAI- und Google-Protokolle. Das Beispiel aktiviert nur Pi.",
+        "formatEndpoint": "Für jeden Endpunkt erforderlich. protocol akzeptiert „openai-chat“, „openai-responses“, „anthropic-messages“ und „google-generative-ai“. Setze baseUrl auf die vollständige HTTP(S)-Endpunkt-URL; HTTPS wird empfohlen.",
+        "formatTargets": "Optionales engine-Array: „claude-code“, \"codex\" oder \"pi\". Lass es weg, um Engines anhand des Protokolls zuzuordnen, oder gib Engines explizit an. Claude Code unterstützt auch OpenAI- und Google-Protokolle. Das Beispiel aktiviert nur Pi.",
         "formatModels": "Optional. Verwende Modell-ID-Strings oder Objekte mit id (name ist optional). Lass die Liste weg oder leer, um Modelle nach der Bestätigung abzurufen. Eine nicht leere Liste überspringt den automatischen Abruf.",
         "formatMetadata": "Optionale Modellfelder: group ist die Modellgruppe, contextWindow die Kontextlänge und maxOutputTokens das Ausgabelimit (beide in Tokens). Die Beispielzahlen dienen der Veranschaulichung; verwende die tatsächlichen Fähigkeiten des Modells.",
         "formatEffort": "Optionale Modellfelder: efforts listet unterstützte Stufen der Denkintensität auf; defaultEffort legt eine davon als Standard fest. Entferne beide Felder, wenn du unsicher bist.",
@@ -7694,9 +7694,6 @@
         "agentUnsupportedOnChannelModeHint": "Sende nach dem Wechsel des Agent /new. Falls Berechtigungsprobleme bestehen bleiben, sende /permission.",
         "permissionModeUnsupportedOnChannelHint": "Der aktuelle Agent kann auf diesem Kanal nicht in diesem Berechtigungsmodus ausgeführt werden. Nachrichten können daher nicht verarbeitet werden. Sende /permission, um einen unterstützten Modus auszuwählen.",
         "modelLabel": "Modellkonfiguration",
-        "automatic": "Automatisch · Verwendet ein verfügbares empfohlenes Modell",
-        "fixed": "Modell festgelegt",
-        "useAutomatic": "Automatische Auswahl verwenden",
         "automaticUnavailable": "Kein Modell verfügbar. Verbinde oder aktiviere ein Modell in den Modelleinstellungen.",
         "loading": "Konfiguration für neue Unterhaltungen wird geladen…",
         "loadFailed": "Konfiguration für neue Unterhaltungen konnte nicht geladen werden",
@@ -7852,7 +7849,8 @@
           "hintFollowProject": "Folgt dem Projekt „{{project}}“ unter Projekte und Modelle. Wenn du hier Modell oder Denkintensität änderst, gilt das nur für diese Gruppe.",
           "hintProjectUnavailable": "Das Modell, das für „{{project}}“ unter Projekte und Modelle eingestellt ist, ist gerade nicht verfügbar. Wähle dort ein anderes oder hier eines für diese Gruppe.",
           "hintFixed": "Diese Gruppe hat ein eigenes Modell. Aufgaben in dieser Gruppe, deren Modell nicht geändert wurde, wechseln bei der nächsten Nachricht; neue Aufgaben nutzen dieses Modell.",
-          "reset": "Wieder dem Standardmodell folgen"
+          "followDefault": "Einstellungen für neue Unterhaltungen folgen",
+          "followProject": "Projekt „{{project}}“ folgen"
         },
         "permission": {
           "label": "Berechtigungen",
@@ -9445,8 +9443,7 @@
           "workdirClear": "Auf Standardordner zurücksetzen",
           "followAuxiliary": "Systemweites Hilfsmodell verwenden · {{model}}",
           "followAuxiliaryUnset": "Systemweites Hilfsmodell verwenden",
-          "remoteQuickAnswerHint": "Dieses Modell läuft nicht auf diesem Computer. Schnellantworten werden von diesem Computer gesendet und verwenden daher das systemweite Hilfsmodell.",
-          "restoreModel": "Modell zurücksetzen"
+          "remoteQuickAnswerHint": "Dieses Modell läuft nicht auf diesem Computer. Schnellantworten werden von diesem Computer gesendet und verwenden daher das systemweite Hilfsmodell."
         },
         "toolsTitle": "Tools",
         "toolCount_one": "{{count}} Tool",
@@ -15407,6 +15404,13 @@
         "preparing": "Wird vorbereitet…",
         "failed": "Wechsel fehlgeschlagen",
         "usingPrevious": "Diese Nachricht verwendet {{actual}}; {{target}} ist noch nicht bereit."
+      },
+      "follow": {
+        "current": "Aktuell {{model}}",
+        "automatic": "Automatisch",
+        "badgeDefault": "Standard",
+        "badgeAuto": "Auto",
+        "badgeFollow": "Folgt"
       }
     },
     "permissionSelector": {
@@ -17631,6 +17635,21 @@
       "signingIn": "Die Anmeldung für das Abonnementkonto dieser Aufgabe läuft. Versuche es nach Abschluss der Anmeldung erneut.",
       "unavailable": "Das dieser Aufgabe zugewiesene Abonnementkonto kann für diese Anfrage nicht verwendet werden. Prüfe das Konto in den Modellanbieter-Einstellungen auf dem ausführenden Computer oder wähle eine andere Modellquelle.",
       "legacy": "Das dieser Aufgabe zugewiesene Abonnementkonto ist nicht verfügbar. Prüfe Anmeldung und Nutzung auf dem ausführenden Computer oder wähle eine andere Modellquelle. Das Konto wird nicht automatisch gewechselt."
+    },
+    "forkRecovery": {
+      "choose": "Mit anderem Anbieter fortfahren",
+      "continue": "Aufgabe aus Chatverlauf starten",
+      "handoffDescription": "Die neue Aufgabe nutzt den Chatverlauf bis zu dieser Stelle und den gewählten Anbieter. Aufgabe und Dateien bleiben auf dem Aufgabencomputer. Die Übergabe ist begrenzt und kann ältere Inhalte auslassen; native Denk- und Werkzeugzustände bleiben nicht erhalten.",
+      "selectModel": "Modell und Anbieter auswählen",
+      "pendingTitle": "Neue Aufgabe wird geprüft",
+      "pendingDescription": "Das Ergebnis ist noch unbestätigt. Prüfe dieselbe Anfrage, um die Aufgabe ohne Duplikat zu finden. Bei einem anderen Anbieter kann die ursprüngliche Anfrage dennoch fertig werden.",
+      "check": "Ergebnis prüfen",
+      "retry": "Verzweigung wiederholen",
+      "update": "Cindy auf dem Aufgabencomputer aktualisieren",
+      "unavailableTitle": "Dieser Verlauf ist nicht verfügbar",
+      "unavailableDescription": "Der Computer mit diesem nativen Verlauf ist nicht verfügbar oder kann ihn nicht verzweigen. Der Chatverlauf bleibt auf dem Aufgabencomputer. Versuche es erneut oder wähle einen anderen Anbieter.",
+      "nativeSuccess": "Neue Aufgabe aus nativem Verlauf erstellt",
+      "handoffSuccess": "Neue Aufgabe mit Chatverlauf-Übergabe erstellt"
     },
     "errorExplain": {
       "providerSafetyRefusal": {
@@ -20192,7 +20211,7 @@
       "marked": "Als Duplikat markiert",
       "bannerPrefix": "Dieses Issue ist ein Duplikat von",
       "bannerSuffix": "",
-      "bannerTitleWrap": "\"{{title}}\"",
+      "bannerTitleWrap": "„{{title}}“",
       "checkPanel": {
         "ariaLabel": "Ähnliche Issues gefunden",
         "close": "Schließen",
@@ -24319,6 +24338,8 @@
       "chooseModel": "Modell auswählen",
       "editSource": "Quelle bearbeiten",
       "duplicateSource": "Diese Kombination aus Quelle, Modell und Ausführungsumgebung ist bereits in dieser Route vorhanden.",
+      "mergedUnavailable": "Zusammengefasster Anbieter nicht verfügbar",
+      "coveredByMerged": "Bereits Teil des zusammengefassten {{name}}; zählt nur einmal",
       "notConnected": "Nicht verbunden",
       "remove": "Aus dieser Route entfernen",
       "useSource": "Diese Route {{name}} verwenden lassen",
@@ -24391,8 +24412,7 @@
       "recentTitle": "Letzte Auswahl",
       "recentEmpty": "Noch keine Aufgabe hat eine Route verwendet.",
       "keptOriginal": "Darin war kein Modell verfügbar, daher blieb die Aufgabe beim Modell, das du gewählt hattest.",
-      "keptOriginalShort": "Dein Modell wurde beibehalten",
-      "latest": "Der Weg der letzten Aufgabe"
+      "keptOriginalShort": "Dein Modell wurde beibehalten"
     },
     "switchOffer": {
       "action": "Mit {{model}} fortfahren",

@@ -2512,17 +2512,17 @@ describe('group settings', () => {
     expect(byId('botGroup.mention.original')?.textContent).toContain('Original was edited');
   });
 
-  // Unit regression: the settings sheet used to search only literal text. Find the
-  // current member by a middle syllable or initials and restore everyone after clearing.
-  it('searches member names by pinyin in the mobile members tab', async () => {
+  // Unit regression: original names used to match only literal text when a group
+  // nickname was set. Search by part of the pinyin, full pinyin, initials and Han text.
+  it('searches original names by pinyin and shows the group nickname in the mobile members tab', async () => {
     const data = group({ serverBacked: true });
-    data.members[0] = { ...data.members[0], actorKind: 'human', name: '徐紫旋', isSelf: true };
+    data.members[0] = { ...data.members[0], actorKind: 'human', name: '小周', displayName: '周雨旎', isSelf: true };
     await openSettings(data);
     await click('botGroup.settings.tab.members');
-    for (const query of ['zi', 'ZX', '紫']) {
+    for (const query of ['ni', 'zhouyuni', 'ZYN', '旎']) {
       await act(async () => h.inputs['botGroup.settings.memberSearch'].onChangeText(query));
-      expect(byId('botGroup.settings.members')?.textContent).toContain('徐紫旋');
-      expect(byId(`botGroup.settings.member.${data.members[1].botId}`)).toBeNull();
+      expect(byId(`botGroup.settings.member.${data.members[0].botId}`)?.textContent ?? '', query).toContain('小周');
+      expect(byId(`botGroup.settings.member.${data.members[1].botId}`), query).toBeNull();
     }
     await act(async () => h.inputs['botGroup.settings.memberSearch'].onChangeText(''));
     expect(byId(`botGroup.settings.member.${data.members[1].botId}`)).not.toBeNull();

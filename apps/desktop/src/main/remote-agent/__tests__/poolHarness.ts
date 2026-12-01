@@ -126,6 +126,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     withPluginTaskService: none, getSessionActiveInputClientIds: () => [],
     extractPlainText: String, assertReviewExternalInputAllowed: none, syncBotLanePermission: none,
     reconcileBotModelRoute: none, refreshBotCapabilityEpochBeforeSend: none, assertSessionNotRestarting: noop,
+    modelChoiceStore: { read: async () => null },
     runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
     handoffProvisioningHolder: null,
     sendToSessionLocks: new Map(), waitForSendToSessionLock: none,
