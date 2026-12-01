@@ -915,7 +915,8 @@ Worker turn 被 vendor 报终止型 error，但 interrupted-turn auto-resume 仍
    左侧 Agent 图标保留运行呼吸和远程供应商天线。标签详情在「引擎 · 状态」右侧显示圆点，
    同名 Worker 或标识和角色名不同的 Worker 在详情显示完整标识。
    平铺菜单与下拉列表复用 `WorkerMenuRows`。首行为角色名，次行为「项目或设备 · 模型 · 档位」，
-   同名 Worker 在两行之间额外显示一行 `#标识`。设备失联时，副行显示设备名和状态不可用提示。
+   同名 Worker 在两行之间额外显示一行 `#标识`。设备失联时，列表和详情显示设备名与状态不可用提示，
+   恢复连接后才显示模型和档位。
    提醒与详情对应 [`WorkerAttentionDot` 和 `WorkerTab`](../../apps/desktop/src/renderer/features/cc-agent/RolePillDropdown.tsx)。
    「运行设备」Worker、远程 Worker 或远程 Lead 下的 Worker 无法读取本机任务提醒，
    保留运行状态为 `error` 的既有表达；远程供应商不改变任务所在电脑，不属于这一兜底范围。

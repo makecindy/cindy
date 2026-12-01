@@ -484,6 +484,7 @@ async function checkWorkerInformation(page, ui) {
     for (const label of ['#researcher', '#researcher-2']) {
       const row = menu.getByRole('button', { name: new RegExp(`^researcher ${label}(?: |$)`) });
       await row.getByText('xd-litellm', { exact: true }).waitFor();
+      await assertColors(row.getByText('gpt-6.2-astra', { exact: true }), { color: '--text-secondary' });
       const information = await row.evaluate((el) => {
         const role = el.querySelector('span.font-medium');
         const [identifier, metadata] = Array.from(role.parentElement.children).slice(1);
@@ -592,6 +593,9 @@ async function checkUnavailableWorker(page, ui) {
   await status.waitFor();
   assert.equal((await status.locator('..').textContent()).trim(), `Codex · ${unavailable}`);
   assert.equal(await details.getByText(running, { exact: true }).count(), 0);
+  await details.getByText('Mac mini', { exact: true }).waitFor();
+  assert.equal(await details.getByText(await t('modelLabel'), { exact: true }).count(), 0);
+  assert.equal(await details.getByText('gpt-6.2-astra', { exact: true }).count(), 0);
   assert.equal(await details.locator('.session-status-breathing').count(), 0);
   await ui.capture('hover-offline');
   await page.keyboard.press('Escape');

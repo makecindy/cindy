@@ -127,7 +127,7 @@ function useWorkerMetadata(worker: WorkerInfo) {
   const { t } = useTranslation();
   const project = useWorkerProjectLabel(worker);
   const device = worker.executionDevice;
-  const model = simplifyModelName(worker.model);
+  const model = device?.reachable === false ? null : simplifyModelName(worker.model);
   const effort = model ? workerEffortLabel(t, worker.effort) : null;
   const location = device ? workerDeviceName(t, device) : project?.name;
   const modelLine = model ? (
