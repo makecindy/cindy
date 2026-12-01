@@ -21,6 +21,7 @@ export type MobileVoiceCallStoreState = {
   settingsOpen: boolean;
   inlineOwner: { deviceId: string; sessionId: string } | null;
   startedAtMs: number | null;
+  carPlayConnected: boolean;
 };
 
 type HostHandlers = {
@@ -55,6 +56,7 @@ let state: MobileVoiceCallStoreState = {
   settingsOpen: false,
   inlineOwner: null,
   startedAtMs: null,
+  carPlayConnected: false,
 };
 
 let pendingSettingsAfterTranscript = false;
@@ -114,6 +116,11 @@ export const mobileVoiceCallStore = {
 
   bindHost(next: HostHandlers | null): void {
     handlers = next;
+  },
+
+  setCarPlayConnected(connected: boolean): void {
+    if (state.carPlayConnected === connected) return;
+    setState({ carPlayConnected: connected });
   },
 
   setTargetAndSnapshot(
@@ -270,6 +277,7 @@ export const mobileVoiceCallStore = {
       settingsOpen: false,
       inlineOwner: null,
       startedAtMs: null,
+      carPlayConnected: false,
     };
     emit();
   },

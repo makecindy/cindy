@@ -18,10 +18,9 @@
 
 - Voice-based conversational 是独立类别，最低 **iOS 26.4**；entitlement 为
   `com.apple.developer.carplay-voice-based-conversation = true`。
-- 加入现有 iPhone App。语音是主要交互方式，不在车端显示回答正文或图片。
-  语音类别允许列表与 Voice Control 等模板，最大三层；本实现只有语音根页和伙伴列表两层。
+- 加入现有 iPhone App。语音是主要交互方式；语音类别允许 Voice Control、列表与信息（`CPInformationTemplate`）等模板，最大三层；本实现保持语音根页 + 伙伴列表 / 按需「实时字幕」两层。
 - 本机 iPhoneSimulator 27.1 SDK 核实：CPVoiceControlTemplate 最多五状态，26.4 起支持
-  actionButtons（最多两个）和导航按钮。本实现不依赖 iOS 27 新增的背景图 API。
+  actionButtons（最多两个）和导航按钮。实机观察到 iOS 27 会对 `CPVoiceControlState.backgroundImage` 叠加全屏 `systemThinMaterial` 毛玻璃模糊，因此背景图仅用于呈现伙伴主题色氛围光晕，实时字幕由原生多行 `CPInformationTemplate` 按需承担（通话默认留在语音主屏、不自动弹出字幕，通过语音主屏左上角「实时字幕」按钮一键进入）。
 - entitlement 需 Apple 审核并同意附加条款，获批后启用 App ID 能力、重建 provisioning profile。
   指南要求 Xcode/Simulator 使用支持 CarPlay 的 profile。分发仍是含 CarPlay 能力的 iPhone App，
   需 Apple Developer Program、合适签名与 App Store 审核。开发签名的当前状态见[复测](#复测)第 2 步。
@@ -56,9 +55,9 @@ JS 端的端点、OTA、登录启动闸门。车端先启动时收到的手机�
 
 - `cindyCompanionIds` 按预设身份识别 Cindy。独立的车端选择仅保存伙伴 actor ID，以 realm 和账号隔离。手机上最后打开的任务不会参与选路。
 - 用户点开始时重新查伙伴主力电脑，并经 `local-db:bots:get` 解析该伙伴的 canonical `sessionId`，再交由 `MobileVoiceCallHost` 发起 `device-link:voice:call`。需要同账号、远控允许、电脑在线且存在可用的实时语音模型。没有可用模型时，车端提示到主力电脑选择模型；旧版电脑或无本地通话能力的 Host 拒绝时，车端提示更新主力电脑上的 Cindy。
-- 复用 `xdt-mobile-realtime-audio` 的全双工硬件 AEC 与 24 kHz 流式播放引擎（`.playAndRecord` / `.voiceChat`）。`allowBackground: true` 仅对显式 CarPlay 语音通话生效，使手机锁屏后通话不中断；普通手机听写与手机发起的通话仍维持切后台立即停止。音频中断、车端 scene 失活或断开会结束 CarPlay 通话，并随 `.notifyOthersOnDeactivation` 归还车载音频。
-- 只有通话中使用音频；初始化和恢复分别使用有上限的系统后台时间，CarPlay 通话期间通过 `holdBackgroundConnection()` 保持链路在线并在结束或出错时释放。停止、切换伙伴、车端断开和账号变化会立即清理控制器并丢弃迟到的录音或下行音频；断链后主机由 watchdog 或断链回调释放通话。
-- 模板有不可用、就绪、聆听、处理和播报五种状态，支持开始、挂断、切换伙伴和重试。列表仅显示伙伴与选择状态，采用原生模板和本地化文案。
+- 复用 `xdt-mobile-realtime-audio` 的全双工硬件 AEC 与 24 kHz 流式播放引擎（`.playAndRecord` / `.voiceChat`）。`allowBackground: true`（及 CarPlay 中途接入时的动态 `setAllowBackground`）仅在全双工语音通话启用，使手机锁屏后 CarPlay 通话（及 CarPlay 在线时的手机通话）不中断；普通手机听写与无 CarPlay 时的手机通话仍维持切后台立即停止。驾驶中切去导航地图或 CarPlay 主屏（`sceneWillResignActive`）保持通话在线，切回时不重复拨号；遇到导航播报等短时 `AVAudioSession` 音频中断时原生层暂挂并在系统发出 `.shouldResume` 后自动恢复采集、静音状态与单调音频序号；`VoiceProcessingIO` 与 `.voiceChat` 回退仅限 CarPlay / `.carAudio` 路由，普通手机通话保持原有硬件 AEC 与 `.allowBluetoothA2DP`；断开 CarPlay 仅结束 CarPlay 归属通话（手机已解锁时的手机发起通话可继续在手机端进行），挂断或切换账号立即释放 `AVAudioSession` 并随 `.notifyOthersOnDeactivation` 归还车载音频。
+- 只有通话中使用音频；初始化和恢复分别使用有上限的系统后台时间，CarPlay 通话期间通过 `holdBackgroundConnection()` 保持链路在线并在结束或出错时释放（手机从锁屏解锁回前台时不因超过 10s 后台阈值而强拆已显式保活的实时通道）。停止、切换伙伴、车端断开和账号变化会立即清理控制器并丢弃迟到的录音或下行音频；锁屏期间关闭 20 Hz 电平派发并让 `VoiceLevelBars` 走原生驱动 `transform: scaleY`、隐藏未打开的字幕与语音设置 Modal，避免锁屏后台触发 iOS `cpu_resource_fatal` 强杀。
+- 模板有不可用、就绪、聆听、处理和播报五种状态，支持开始、静音/取消静音、挂断、按需打开原生「实时字幕」（`CPInformationTemplate`，内置底部静音/挂断按钮）、切换伙伴和重试。列表按在线优先展示伙伴、所在电脑名称与在线状态，采用原生模板和本地化文案。
 
 **锁屏冷启动的凭证路径已实现（2026-11-13 经用户确认），尚待签名真机验收：**
 CarPlay 启用构建仅将以下精确槽位改为 `AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY`：
@@ -103,13 +102,13 @@ Apple 依据：[AfterFirstUnlockThisDeviceOnly](https://developer.apple.com/docu
 
 ### 当前实时通话的验证范围
 
-2026-11-30 将车端通话重建在 PR #13988 的移动端实时语音通话之上（共用 `MobileVoiceCallHost` / `MobileVoiceCallController` / `mobileVoiceCallStore`、`xdt-mobile-realtime-audio` 全双工音频与 `device-link:voice:call` / `device-link:voice:call:event` 通道），不再维护独立的车载通话协议或桌面端宿主代码。
+2026-12-01 在合并最新 `main`（含 #13988 手机实时语音通话与 #14162 静音零连接待机唤醒）后，持续演进并真机验证 CarPlay 语音通话能力（含按需原生多行 `CPInformationTemplate` 实时字幕、切地图/锁屏/短时音频中断保活、CarAudio 路由隔离回退、手机↔CarPlay 通话接力与锁屏后台 CPU 看门狗修复）：
 
 - Mobile TypeScript 类型检查（`pnpm --dir apps/mobile run typecheck`）通过。
-- Mobile 定向 6 个测试文件共 64 项通过（系统默认 `TMPDIR`、`LANG=zh_CN.UTF-8`、取消 `LC_ALL`/`LC_CTYPE`）：`carPlayCompanionBridge.test.tsx`（13 项，覆盖真实 `CarPlayCompanionBridge` + `MobileVoiceCallHost` + `MobileVoiceCallController` 联动、锁屏保活与手机通话切后台暂停隔离、伴侣切换、建连中断开、账号切换丢弃迟到音频、旧主机/缺模型/占线/离线/缺权限错误映射、锁屏冷启动闸门与默认 Cindy 识别）、`mobileVoiceCallController.test.ts`（8 项）、`mobileRealtimeAudio.test.ts`（19 项，含排队通话取消复检与 `allowBackground` 作用域隔离）、`mobileNativeBoundaryContracts.test.ts`（15 项，含 `XdtMobileRealtimeAudioModule.swift` 的 `allowBackground` 边界守卫）、`secureStorage.test.ts`（5 项）与 `mobileVoiceSettingsModel.test.ts`（4 项）。
-- SwiftPM 凭证迁移单测（`swift test --package-path apps/mobile/modules/cindy-carplay --scratch-path "$(mktemp -d)"`）4 项通过（0.003 秒）。
-- 仓库门禁 `pnpm check:dev-docs`、`pnpm check:test-hygiene`、`pnpm check:i18n-glossary` 与 `git diff --check` 全部通过。
-- 本轮基于 PR #13988 改写后尚未重新编译签名 iOS 真机包，车端模板、真实车载音频/回声、锁屏冷启动与 HomeView 兼容仍待签名真机复测；先前 2026-11-30 签出的开发包基于旧独立协议，复测前需用当前代码重新打包。
+- Mobile 定向 Vitest 单测（系统默认 `TMPDIR`、`LANG=zh_CN.UTF-8`、取消 `LC_ALL`/`LC_CTYPE`）：覆盖 `carPlayCompanionBridge.test.tsx`、`mobileVoiceCallController.test.ts`、`mobilePushRecovery.test.ts`、`mobileNativeBoundaryContracts.test.ts`、`mobileRealtimeAudio.test.ts`、`secureStorage.test.ts` 与 `mobileVoiceSettingsModel.test.ts` 全部通过。
+- 原生校验：SwiftPM 凭证与头像路径单测（`swift test --package-path apps/mobile/modules/cindy-carplay`）、iOS 27 SDK `swiftc -typecheck` 与 Objective-C `clang -fsyntax-only` 全部通过。
+- 仓库门禁：`pnpm check:dev-docs`、`pnpm check:test-hygiene`、`pnpm check:i18n-glossary`、`pnpm check:dco` 与 `git diff --check` 全部通过。
+- 真机与模拟器实测：已通过 Xcode CarPlay Simulator + 真机 Release 签名包（`CINDY_MOBILE_CARPLAY=1`）完成端到端语音往返、原生多行实时字幕与锁屏后台 CPU 看门狗根因定位验证；真实车机路测与 HomeView 兼容仍按待验证项保留。
 
 ### 历史记录：旧独立车载通话协议、逐轮语音原型与锁屏迁移
 

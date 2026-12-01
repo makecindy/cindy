@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -75,11 +75,15 @@ export function MobileVoiceCallHost() {
   const { i18n } = useTranslation();
   const insets = useSafeAreaInsets();
   const callState = useMobileVoiceCallState();
+  const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
+  const [settingsMounted, setSettingsMounted] = useState(false);
 
   const controllerRef = useRef<MobileVoiceCallController | null>(null);
+  const carPlayRetentionControllerRef = useRef<MobileVoiceCallController | null>(null);
   const unsubSnapshotRef = useRef<(() => void) | null>(null);
   const activeTargetRef = useRef<ActiveMobileVoiceCallTarget | null>(null);
   const backgroundHoldRef = useRef<(() => void) | null>(null);
+  const pendingEndRef = useRef<Promise<void> | null>(null);
   const invokeRef = useRef(deviceLink.invoke);
   invokeRef.current = deviceLink.invoke;
   const holdBackgroundRef = useRef(deviceLink.holdBackgroundConnection);
@@ -93,19 +97,33 @@ export function MobileVoiceCallHost() {
     return release;
   }, []);
 
+  const trackEnd = useCallback((promise: Promise<void>) => {
+    const prev = pendingEndRef.current;
+    const chained: Promise<void> = (prev ? prev.then(() => promise) : promise)
+      .catch(() => undefined)
+      .finally(() => {
+        if (pendingEndRef.current === chained) {
+          pendingEndRef.current = null;
+        }
+      });
+    pendingEndRef.current = chained;
+    return chained;
+  }, []);
+
   const disposeController = useCallback((endRemote: boolean) => {
     const prev = controllerRef.current;
     controllerRef.current = null;
+    carPlayRetentionControllerRef.current = null;
     unsubSnapshotRef.current?.();
     unsubSnapshotRef.current = null;
     activeTargetRef.current = null;
     const releaseHold = takeBackgroundHold();
     if (prev && endRemote) {
-      void prev.end().finally(() => releaseHold?.());
+      void trackEnd(prev.end()).finally(() => releaseHold?.());
     } else {
       releaseHold?.();
     }
-  }, [takeBackgroundHold]);
+  }, [takeBackgroundHold, trackEnd]);
 
   const syncSnapshot = useCallback(
     (target: ActiveMobileVoiceCallTarget, snapshot: MobileVoiceCallSnapshot) => {
@@ -129,7 +147,8 @@ export function MobileVoiceCallHost() {
       disposeController(true);
       activeTargetRef.current = target;
       const isCarPlay = target.origin === 'carplay';
-      if (isCarPlay) {
+      const keepAliveAtStart = isCarPlay || mobileVoiceCallStore.getState().carPlayConnected;
+      if (keepAliveAtStart) {
         backgroundHoldRef.current = holdBackgroundRef.current?.() ?? null;
       }
       const controller: MobileVoiceCallController = new MobileVoiceCallController({
@@ -151,8 +170,9 @@ export function MobileVoiceCallHost() {
               ),
         invoke: (deviceId, channel, args, opts) => {
           const op = (args?.[0] as { op?: unknown } | undefined)?.op;
+          const keepAlive = isCarPlay || mobileVoiceCallStore.getState().carPlayConnected;
           const preSend =
-            isCarPlay && op !== 'end'
+            keepAlive && op !== 'end'
               ? () => {
                   if (controllerRef.current !== controller) {
                     throw new Error('call_ended');
@@ -161,28 +181,55 @@ export function MobileVoiceCallHost() {
               : opts?.preSend;
           return invokeRef.current(deviceId, channel, args, {
             ...opts,
-            ...(isCarPlay ? { background: true } : {}),
+            ...(keepAlive ? { background: true } : {}),
             ...(preSend ? { preSend } : {}),
           });
         },
         subscribePush: subscribeRemoteVoiceCallEvent,
-        startAudio: (audioOpts) =>
-          startMobileVoiceCallAudio({
+        startAudio: (audioOpts) => {
+          const allowBackground = isCarPlay || mobileVoiceCallStore.getState().carPlayConnected;
+          return startMobileVoiceCallAudio({
             ...audioOpts,
-            ...(isCarPlay ? { allowBackground: true } : {}),
-          }),
+            ...(allowBackground ? { allowBackground: true } : {}),
+          });
+        },
         createSpeakerGate: (onFiltered) => createMobileSpeakerGate(onFiltered),
+        shouldEmitLevel: () => AppState.currentState === 'active',
         isQuestionPending: () =>
           mobileVoiceCallStore.isQuestionPending(target.deviceId, target.sessionId),
         getQuestionTarget: () =>
           mobileVoiceCallStore.getQuestionTarget(target.deviceId, target.sessionId),
       });
+      const waitPreviousEnd = pendingEndRef.current;
       controllerRef.current = controller;
+      if (!isCarPlay && keepAliveAtStart) {
+        carPlayRetentionControllerRef.current = controller;
+      }
       unsubSnapshotRef.current = controller.subscribe(() => {
         if (controllerRef.current !== controller) return;
         syncSnapshot(target, controller.getSnapshot());
       });
-      void controller.start();
+      if (!waitPreviousEnd) {
+        void controller.start();
+        return;
+      }
+      // Wait briefly for any prior call's remote `end` & native audio `stop` to settle
+      // (e.g. mid-call CarPlay buddy switch on the same host computer) so Desktop Main
+      // does not reject the new call with `busy`, bounded so an unreachable old host never stalls.
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
+      void Promise.race([
+        waitPreviousEnd,
+        new Promise<void>((resolve) => {
+          timeoutId = setTimeout(resolve, 2_000);
+        }),
+      ])
+        .finally(() => {
+          if (timeoutId !== undefined) clearTimeout(timeoutId);
+        })
+        .then(() => {
+          if (controllerRef.current !== controller) return;
+          void controller.start();
+        });
     },
     [disposeController, syncSnapshot],
   );
@@ -201,7 +248,7 @@ export function MobileVoiceCallHost() {
         const releaseHold = takeBackgroundHold();
         disposeController(false);
         if (controller) {
-          void controller.end().finally(() => releaseHold?.());
+          void trackEnd(controller.end()).finally(() => releaseHold?.());
         } else {
           releaseHold?.();
         }
@@ -235,7 +282,7 @@ export function MobileVoiceCallHost() {
       mobileVoiceCallStore.bindHost(null);
       disposeController(true);
     };
-  }, [disposeController, startCall, takeBackgroundHold]);
+  }, [disposeController, startCall, takeBackgroundHold, trackEnd]);
 
   // Tear down immediately on sign-out or account switch.
   const accountKey =
@@ -265,16 +312,58 @@ export function MobileVoiceCallHost() {
   }, [accountKey, disposeController]);
 
   // Pause & release hardware mic/speaker when app moves to the background.
-  // CarPlay-origin calls remain active while the phone screen is locked; CarPlay's
-  // scene lifecycle (resign active, disconnect, interruption) owns ending them.
+  // Calls remain active across phone screen lock whenever initiated from CarPlay
+  // or while CarPlay is actively connected.
   useEffect(() => {
     const sub = AppState.addEventListener('change', (next) => {
-      if (next === 'background' && activeTargetRef.current?.origin !== 'carplay') {
+      setAppActive(next === 'active');
+      if (
+        next === 'background' &&
+        activeTargetRef.current?.origin !== 'carplay' &&
+        !mobileVoiceCallStore.getState().carPlayConnected
+      ) {
         void controllerRef.current?.pauseForBackground();
       }
     });
     return () => sub.remove();
   }, []);
+
+  // Dynamically opt phone-originated calls into background retention when CarPlay
+  // connects mid-call, and release retention cleanly when CarPlay disconnects.
+  useEffect(() => {
+    const controller = controllerRef.current;
+    const target = activeTargetRef.current;
+    if (!controller || !target || target.origin === 'carplay') return;
+    const phase = callState.snapshot.phase;
+    const isLive = phase !== 'idle' && phase !== 'paused' && phase !== 'error';
+    if (!isLive) return;
+    if (callState.carPlayConnected) {
+      if (carPlayRetentionControllerRef.current !== controller) {
+        carPlayRetentionControllerRef.current = controller;
+        if (!backgroundHoldRef.current) {
+          backgroundHoldRef.current = holdBackgroundRef.current?.() ?? null;
+        }
+        controller.setAllowBackground(true);
+      }
+    } else if (carPlayRetentionControllerRef.current === controller) {
+      carPlayRetentionControllerRef.current = null;
+      controller.setAllowBackground(false);
+      takeBackgroundHold()?.();
+      if (AppState.currentState === 'background') {
+        void controller.pauseForBackground();
+      }
+    }
+  }, [callState.carPlayConnected, callState.snapshot.phase, takeBackgroundHold]);
+
+  useEffect(() => {
+    if (!callState.target) {
+      setSettingsMounted(false);
+      return;
+    }
+    if (callState.settingsOpen) {
+      setSettingsMounted(true);
+    }
+  }, [callState.target, callState.settingsOpen]);
 
   // Notify controller if the host device permanently disconnects or revokes access.
   useEffect(() => {
@@ -286,6 +375,7 @@ export function MobileVoiceCallHost() {
   }, []);
 
   const showFloating =
+    appActive &&
     mobileVoiceCallStore.isActiveOrVisible(callState) &&
     !(callState.target?.origin === 'carplay' && callState.snapshot.phase === 'error') &&
     !(
@@ -323,7 +413,7 @@ export function MobileVoiceCallHost() {
         </View>
       ) : null}
       <MobileVoiceCallTranscriptSheet />
-      {callState.target ? (
+      {callState.target && (callState.settingsOpen || settingsMounted) ? (
         <MobileVoiceSettingsSheet
           visible={callState.settingsOpen}
           deviceId={callState.target.deviceId}
@@ -332,6 +422,7 @@ export function MobileVoiceCallHost() {
           botName={callState.target.botName}
           online={settingsHostOnline}
           onClose={() => mobileVoiceCallStore.closeSettings()}
+          onClosed={() => setSettingsMounted(false)}
         />
       ) : null}
     </>

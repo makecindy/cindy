@@ -70,6 +70,7 @@ type NativeRealtimeAudioModule = {
   ): Promise<boolean>;
   stopPlayback?(): Promise<{ itemId?: string | null; playedMs: number }>;
   setCaptureMuted?(muted: boolean): Promise<void>;
+  setAllowBackground?(allow: boolean): Promise<void>;
   playCue?(kind: 'connected' | 'disconnect' | 'reconnected'): Promise<void>;
 };
 
@@ -653,6 +654,7 @@ export type MobileVoiceCallAudioHandle = {
   enqueuePlayback(itemId: string, base64Pcm16: string, sampleRate: number, done: boolean): Promise<boolean>;
   stopPlayback(): Promise<{ itemId: string | null; playedMs: number }>;
   setCaptureMuted(muted: boolean): Promise<void>;
+  setAllowBackground?(allow: boolean): Promise<void>;
   playCue(kind: 'connected' | 'disconnect' | 'reconnected'): Promise<void>;
   stop(): Promise<void>;
 };
@@ -715,6 +717,7 @@ export async function startMobileVoiceCallAudio(options: {
         return { itemId: prev, playedMs: prev ? 40 : 0 };
       },
       setCaptureMuted: async () => undefined,
+      setAllowBackground: async () => undefined,
       playCue: async () => undefined,
       stop: stopMock,
     };
@@ -819,6 +822,10 @@ export async function startMobileVoiceCallAudio(options: {
     setCaptureMuted: async (muted) => {
       if (stopped) return;
       await binding.module.setCaptureMuted?.(muted);
+    },
+    setAllowBackground: async (allow) => {
+      if (stopped) return;
+      await binding.module.setAllowBackground?.(allow);
     },
     playCue: async (kind) => {
       if (stopped) return;

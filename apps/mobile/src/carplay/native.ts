@@ -7,6 +7,20 @@ export type CarPlayCompanionRow = {
   avatarUri?: string;
   avatarEmoji?: string;
   avatarText?: string;
+  hostName?: string;
+  hostOnline?: '1' | '0';
+};
+export type CarPlayTranscriptEntry = {
+  id: string;
+  kind: 'user' | 'assistant' | 'task';
+  text: string;
+  handoffState?: 'sending' | 'accepted' | 'completed' | 'failed';
+  failed?: '1';
+  time?: string;
+};
+export type CarPlayTranscriptPayload = {
+  liveDraft: string;
+  items: CarPlayTranscriptEntry[];
 };
 export type NativeCarPlay = {
   enabled: boolean;
@@ -20,6 +34,8 @@ export type NativeCarPlay = {
   detach(scope: string): Promise<void>;
   configure(scope: string, rows: CarPlayCompanionRow[], selected: string, reason: string): Promise<void>;
   update(scope: string, state: string): Promise<void>;
+  setMuted?(scope: string, muted: boolean): Promise<void>;
+  setTranscript?(scope: string, payload: CarPlayTranscriptPayload): Promise<void>;
   addListener(event: 'connection', callback: (value: Connection) => void): { remove(): void };
   addListener(event: 'command', callback: (value: { scope: string; action: string }) => void): { remove(): void };
 };

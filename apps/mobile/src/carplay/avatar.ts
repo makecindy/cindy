@@ -118,11 +118,17 @@ function cachedAvatarForActor(userId: string, actor: Pick<ChatActor, 'externalId
   return cachedBotItem(userId, TEAMMATE_COLLECTION_ID, actor.homeDeviceId, actor.externalId)?.display.avatar ?? null;
 }
 
+export type CarPlayHostMeta = {
+  name?: string;
+  online?: boolean | null;
+};
+
 export function buildCarPlayCompanionRow(
   actor: Pick<ChatActor, 'id' | 'externalId' | 'name' | 'avatar' | 'homeDeviceId'>,
   cindyIds: readonly string[],
   cachedUris: ReadonlyMap<string, string>,
   userId = '',
+  hostMeta?: CarPlayHostMeta,
 ): CarPlayCompanionRow {
   const descriptor = describeCarPlayCompanionAvatar(actor, cindyIds, cachedAvatarForActor(userId, actor));
   const row: CarPlayCompanionRow = { id: actor.id, name: actor.name, avatarText: descriptor.fallbackText };
@@ -133,6 +139,13 @@ export function buildCarPlayCompanionRow(
     if (uri) row.avatarUri = uri;
   } else if (descriptor.kind === 'emoji') {
     row.avatarEmoji = descriptor.emoji;
+  }
+  const hostName = hostMeta?.name?.trim();
+  if (hostName) {
+    row.hostName = hostName;
+  }
+  if (typeof hostMeta?.online === 'boolean') {
+    row.hostOnline = hostMeta.online ? '1' : '0';
   }
   return row;
 }

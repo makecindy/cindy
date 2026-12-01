@@ -2,6 +2,20 @@ import ExpoModulesCore
 import AVFoundation
 import UIKit
 
+private struct CarPlayTranscriptItemRecord: Record {
+  @Field var id: String = ""
+  @Field var kind: String = "user"
+  @Field var text: String = ""
+  @Field var handoffState: String?
+  @Field var failed: String?
+  @Field var time: String?
+}
+
+private struct CarPlayTranscriptPayloadRecord: Record {
+  @Field var liveDraft: String = ""
+  @Field var items: [CarPlayTranscriptItemRecord] = []
+}
+
 public class CindyCarPlayModule: Module {
   private var ownedScope: String?
   private var protectedDataObserver: NSObjectProtocol?
@@ -76,6 +90,36 @@ public class CindyCarPlayModule: Module {
     AsyncFunction("update") { (scope: String, state: String) in
       await MainActor.run {
         if #available(iOS 26.4, *), CarPlayVoiceController.shared.owner == scope { CarPlayVoiceController.shared.update(state) }
+      }
+    }
+    AsyncFunction("setMuted") { (scope: String, muted: Bool) in
+      await MainActor.run {
+        if #available(iOS 26.4, *), CarPlayVoiceController.shared.owner == scope { CarPlayVoiceController.shared.setMuted(muted) }
+      }
+    }
+    AsyncFunction("setTranscript") { (scope: String, payload: CarPlayTranscriptPayloadRecord) in
+      let liveDraft = payload.liveDraft
+      let items: [[String: String]] = payload.items.map { entry in
+        var clean: [String: String] = [
+          "id": entry.id,
+          "kind": entry.kind,
+          "text": entry.text,
+        ]
+        if let handoffState = entry.handoffState, !handoffState.isEmpty {
+          clean["handoffState"] = handoffState
+        }
+        if let failed = entry.failed, !failed.isEmpty {
+          clean["failed"] = failed
+        }
+        if let time = entry.time, !time.isEmpty {
+          clean["time"] = time
+        }
+        return clean
+      }
+      await MainActor.run {
+        if #available(iOS 26.4, *), CarPlayVoiceController.shared.owner == scope {
+          CarPlayVoiceController.shared.setTranscript(liveDraft: liveDraft, items: items)
+        }
       }
     }
     AsyncFunction("configure") { (scope: String, rows: [[String: String]], selected: String, reason: String) in
