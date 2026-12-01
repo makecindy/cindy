@@ -361,6 +361,60 @@ it.each(['fresh', 'offline', 'other-source', 'legacy', 'checkout-fails'] as cons
   30_000,
 );
 
+// #14547 review: a cancelled native creation has no index yet and Git refuses
+// normal removal. Exercise the real create/rollback path with two occupied slots;
+// successful sparse creation alone cannot show a leaked registration or lost files.
+it.each([
+  { sparse: false, userFile: false },
+  { sparse: true, userFile: false },
+  { sparse: true, userFile: true },
+])('rolls back queued checkout and preserves user changes (sparse=$sparse userFile=$userFile)', async ({ sparse, userFile }) => {
+  fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-queued-wt-'));
+  vi.spyOn(app, 'getPath').mockReturnValue(fixture);
+  const refs = await import('../worktree/liveSessionRefs');
+  vi.spyOn(refs, 'loadLiveSessionPathKeys').mockResolvedValue(new Set());
+  const repo = path.join(fixture, 'repo');
+  await fs.mkdir(repo);
+  const git = (...args: string[]) => exec('git', args, { cwd: repo, windowsHide: true });
+  await git('init', '-b', 'main');
+  await fs.writeFile(path.join(repo, 'AGENTS.md'), 'tracked');
+  await git('add', '.');
+  await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'init');
+  if (sparse) await git('sparse-checkout', 'set', '--no-cone', '/AGENTS.md');
+
+  const queue = await import('../worktree/worktreeConcurrency');
+  const hold = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  const enqueue = queue.withCheckoutQueue;
+  const occupied = [enqueue(() => hold.promise), enqueue(() => hold.promise)];
+  vi.spyOn(queue, 'withCheckoutQueue').mockImplementation((fn, signal) => {
+    const result = enqueue(fn, signal);
+    entered.resolve();
+    return result;
+  });
+  const controller = new AbortController();
+  const creating = createWorktree(
+    { sessionId: 'queued', baseRepo: repo, name: 'queued', sourceBranch: 'main' },
+    { signal: controller.signal },
+  );
+  const worktree = path.join(repo, '.cindy-worktrees', 'queued');
+  try {
+    await Promise.race([entered.promise, creating.then(() => { throw new Error('creation ended before checkout'); })]);
+    if (userFile) await fs.writeFile(path.join(worktree, 'notes'), 'keep');
+    controller.abort();
+    expect(await creating).toMatchObject({ ok: false });
+    expect(metadata.has('queued')).toBe(false);
+    const { stdout } = await git('worktree', 'list', '--porcelain');
+    expect(stdout.includes('branch refs/heads/cindy/queued')).toBe(userFile);
+    if (userFile) expect(await fs.readFile(path.join(worktree, 'notes'), 'utf8')).toBe('keep');
+    else await expect(fs.access(worktree)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    controller.abort();
+    hold.resolve();
+    await Promise.allSettled([creating, ...occupied]);
+  }
+});
+
 // #14532: the existing createWorktree git-integration cases start with dense indexes.
 // A single excluded file must stay absent and tracked after either startup mode is ready.
 it.each([false, true])('preserves sparse scope when awaitFullCheckout=%s', async (awaitFullCheckout) => {

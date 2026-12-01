@@ -698,6 +698,7 @@ async function stageCheckout(
         `[stageCheckout] selective checkout done in ${Date.now() - t0}ms (${existingPaths.length} paths)`,
       );
     } catch (err) {
+      if (err instanceof GitExecError && err.cleanupUnconfirmed) throw err;
       throwIfCreateAborted(signal);
       if (strictSelectiveCheckout) throw err;
       log.warn(
@@ -753,8 +754,10 @@ interface CreatedSnapshot {
   backgroundCheckout?: Promise<void>;
   /** Abort an in-flight staged checkout during failed-create rollback so it does not stall cleanup. */
   backgroundCheckoutAbort?: AbortController;
-  /** True once the staged full checkout completed cleanly. */
-  backgroundCheckoutCompleted?: boolean;
+  /** Native worktree add creates an empty index before any checkout can acquire a slot. */
+  checkoutIncomplete?: boolean;
+  /** Keep the lease and the worktree until an unconfirmed Git writer has exited. */
+  checkoutCleanupUnconfirmed?: boolean;
 }
 
 async function rollbackPartialCreate(snap: CreatedSnapshot): Promise<void> {
@@ -763,7 +766,7 @@ async function rollbackPartialCreate(snap: CreatedSnapshot): Promise<void> {
   snap.backgroundCheckoutAbort?.abort();
   await snap.backgroundCheckout?.catch(() => undefined);
   // A failed create may already have launched checkout or acquired a task reference.
-  if (snap.worktreeAdded) {
+  if (snap.worktreeAdded && !snap.checkoutCleanupUnconfirmed) {
     const { path: wp, baseRepo, multibox } = snap.worktreeAdded;
     try {
       await withWorktreeResourceLock(wp, async () => {
@@ -772,8 +775,7 @@ async function rollbackPartialCreate(snap: CreatedSnapshot): Promise<void> {
         // this same, never-published create (engine caches: often 100k+ files, tens of GB), so
         // the byte-by-byte comparison would only hold this repository's create queue for hours.
         if (!multibox && (await listNonReproducibleIgnoredFiles(baseRepo, wp)).length > 0) return;
-        const incompleteCheckout = Boolean(snap.backgroundCheckout && !snap.backgroundCheckoutCompleted);
-        if (!multibox && incompleteCheckout) {
+        if (!multibox && snap.checkoutIncomplete) {
           if (await isIncompleteCheckoutWorktreeDirty(wp)) return;
           // Quarantine the worktree before `--force` removal so concurrent writes to
           // the original path cannot race the final dirty check.
@@ -1339,6 +1341,7 @@ async function createWorktreeInner(
         }
       }
       snap.worktreeAdded = { path: worktreePath, baseRepo, multibox: useMultibox };
+      snap.checkoutIncomplete = !useMultibox;
       throwIfCreateAborted(signal);
 
       // Built-in task startup still gets the staged fast path. Callers that need
@@ -1379,6 +1382,7 @@ async function createWorktreeInner(
                 onSpawn: (pid) => recordWorktreeRuntimeLeaseChild(checkoutLease, pid),
               },
             ), signal));
+            snap.checkoutIncomplete = false;
           } else {
             bgAbortController = new AbortController();
             onCreateAbort = () => bgAbortController?.abort();
@@ -1393,24 +1397,23 @@ async function createWorktreeInner(
               bgAbortController!.signal,
               Boolean(options?.strictSelectiveCheckout),
             ));
-            let bgCleanupUnconfirmed = false;
             bgPromise = stageRes.fullCheckoutPromise
               .then(async () => {
                 bgFinished = true;
-                snap.backgroundCheckoutCompleted = true;
+                snap.checkoutIncomplete = false;
                 if (publishedGeneration) {
                   await clearBackgroundCheckoutPending(publishedGeneration);
                 }
               })
               .catch((err: unknown) => {
                 if (err instanceof GitExecError && err.cleanupUnconfirmed) {
-                  bgCleanupUnconfirmed = true;
+                  snap.checkoutCleanupUnconfirmed = true;
                 }
                 throw err;
               })
               .finally(async () => {
                 if (onCreateAbort) signal?.removeEventListener('abort', onCreateAbort);
-                if (!bgCleanupUnconfirmed) {
+                if (!snap.checkoutCleanupUnconfirmed) {
                   await releaseWorktreeRuntimeLease(checkoutLease);
                 }
               });
@@ -1439,6 +1442,10 @@ async function createWorktreeInner(
             });
           }
         } catch (err) {
+          if (err instanceof GitExecError && err.cleanupUnconfirmed) {
+            snap.checkoutCleanupUnconfirmed = true;
+            throw err;
+          }
           if (requireCompleteCheckout || options?.strictSelectiveCheckout || signal?.aborted) throw err;
           // Preserve the staged path's existing fail-soft behavior.
           log.warn(
@@ -1448,7 +1455,7 @@ async function createWorktreeInner(
         } finally {
           if (!bgPromise) {
             if (onCreateAbort) signal?.removeEventListener('abort', onCreateAbort);
-            await releaseWorktreeRuntimeLease(checkoutLease);
+            if (!snap.checkoutCleanupUnconfirmed) await releaseWorktreeRuntimeLease(checkoutLease);
           }
         }
       }
