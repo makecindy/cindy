@@ -31,6 +31,9 @@ test('every path server.mjs answers itself is classified for a desktop hold', ()
     'startsWith:HOST_IPC_PATH_PREFIX': 'none: the bound IPC channels read only (ipc-bindings)',
     '/chat': 'refused: a new task at the entry check before it is created; input to an existing task by the queue',
     '/control/remote': 'refused for enable and Agent-Net on/off; exception for disable and revoke; status reads',
+    '/control/telegram': 'refused: every action, list included, refuses with the hold reason (telegram.ts control → assertCurrent → assertWritable)',
+    '/control/feishu': 'refused: every action, list included, refuses with the hold reason (feishu.ts control → assertCurrent → assertWritable)',
+    '/control/discord': 'refused: every action, list included, refuses with the hold reason (discord.ts control → assertCurrent → assertWritable)',
     '/control/stop': 'exception: stopping finishes accepted work (queue drain, usage, error rows)',
     '/control/attachment': 'none', HOST_IPC_MANIFEST_PATH: 'none', '/control/platform': 'none',
     '/web/pair': 'none', '/web/session': 'none', '/events': 'none', '/health': 'none', '/me': 'none',
@@ -41,19 +44,42 @@ test('every path server.mjs answers itself is classified for a desktop hold', ()
   assert.deepEqual(Object.keys(classified).filter(path => !found.has(path)).sort(), [], 'classified paths server.mjs no longer answers');
 });
 
-// Guard tier: the integration cases run the real queue and service factories;
-// moving only one main.ts caller to a boolean hold would leave those cases green.
-test('main binds all four profile writers and the installed memory MCP provider to the live queue', () => {
-  const main = fs.readFileSync(new URL('../../apps/host/src/main.ts', import.meta.url), 'utf8');
+const readMain = () => fs.readFileSync(new URL('../../apps/host/src/main.ts', import.meta.url), 'utf8');
+
+function assertMemoryMcpQueueBinding(main) {
   assert.ok(/const profileServices = bindHostProfileServices\(\{\s*profileHoldReason: inputQueue\.profileHoldReason,\s*profileHoldGeneration: inputQueue\.profileHoldGeneration,/.test(main), 'profile queue binding');
   assert.ok(/hostTools = profileServices\.tools\(/.test(main), 'host tools');
   assert.ok(/const memory = profileServices\.memory\(/.test(main), 'memory services');
   assert.ok(/makerMemory = memory\.manager;/.test(main), 'installed memory manager');
-  assert.ok(/mcpProviders: await pluginGateway\.prepareMcpProviders\(\[\.\.\.hostTools\.providers, \.\.\.memory\.providers\(/.test(main), 'installed memory MCP');
+  assert.match(main, /const mcpProviders = await pluginGateway\.prepareMcpProviders\(\[\s*\.\.\.hostTools\.providers,\s*\.\.\.memory\.providers\(/,
+    'prepare installed memory MCP from the profile-bound provider');
+  const graph = main.match(/agentGraph = createHostAgentGraph\(\{([\s\S]*?)\n    \}\);/)?.[1] ?? '';
+  assert.match(graph, /^\s*mcpProviders: mcpProviders,/m, 'install the same memory MCP providers in the live graph');
+}
+
+// Guard tier: the integration cases run the real queue and service factories;
+// moving only one main.ts caller to a boolean hold would leave those cases green.
+test('main binds all four profile writers and the installed memory MCP provider to the live queue', () => {
+  const main = readMain();
+  assertMemoryMcpQueueBinding(main);
   assert.ok(/updateProjectInfo: profileServices\.project\(/.test(main), 'project update');
   assert.ok(/const runtimePluginSettings = profileServices\.plugins\(/.test(main), 'task plugin settings');
   assert.ok(!/\bcreateHost(?:ToolService|MemoryManager|MemoryMcpProviders|ProjectInfoUpdate|RuntimePluginSettings)\s*\(/.test(main),
     'main must obtain profile writers from the bound services');
-  const uninstall = main.match(/onUninstallSourceState:\s*async fromPart => \{([\s\S]*?)\n    \},/)?.[1] ?? '';
-  assert.match(uninstall, /await current\.cleanupUninstalledSource\(fromPart\)/, 'uninstall must use the scoped cleanup lease');
+  const uninstall = main.match(/onUninstallSourceState:\s*async \(fromPart, context\) => \{([\s\S]*?)\n    \},/)?.[1] ?? '';
+  assert.match(uninstall, /current\?\.manager !== ownerPluginManager/, 'uninstall must use the original plugin manager');
+  assert.match(uninstall, /return current\.cleanupUninstalledSource\(fromPart, context\)/,
+    'uninstall must pass the scoped cleanup result back to journal recovery');
+});
+
+// These two faulty assembly choices also typecheck. Mutate the production source in memory
+// so the classifier itself guards the required provider order and the graph connection.
+test('rejects an intervening memory provider or installing a different list in the agent graph', () => {
+  const main = readMain();
+  const interruptedOrder = main.replace(/(\.\.\.hostTools\.providers,\s*)(\.\.\.memory\.providers\()/, '$1...other.providers, $2');
+  const disconnectedGraph = main.replace('mcpProviders: mcpProviders,', 'mcpProviders: [],');
+  assert.notEqual(interruptedOrder, main, 'intervening-provider mutation applied');
+  assert.notEqual(disconnectedGraph, main, 'graph-wiring mutation applied');
+  assert.throws(() => assertMemoryMcpQueueBinding(interruptedOrder), /prepare installed memory MCP/);
+  assert.throws(() => assertMemoryMcpQueueBinding(disconnectedGraph), /install the same memory MCP/);
 });

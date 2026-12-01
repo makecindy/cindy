@@ -55,6 +55,8 @@ export interface SessionTooltipProps {
   prRefs: readonly SessionPrRef[];
   /** 项目来源标签(项目 displayName / "对话" / workingDir basename),无 PR 时使用。 */
   sourceLabel?: string;
+  /** Plain text set by the owner of a plugin page Session. */
+  hoverText?: string | null;
   /**
    * 单独渲染的 automation-generated 会话(未被 AutomationSessionGroupItem 吸走)
    * 需要展示下次运行或停止状态浮层。
@@ -76,11 +78,19 @@ export function SessionTooltip({
   sessionId,
   prRefs,
   sourceLabel,
+  hoverText,
   isAutomationSession,
   controlledOpen,
   onOpenChange,
   children,
 }: SessionTooltipProps) {
+  if (hoverText) {
+    return (
+      <SourceTooltip sourceLabel={hoverText} controlledOpen={controlledOpen} onOpenChange={onOpenChange}>
+        {children}
+      </SourceTooltip>
+    );
+  }
   if (prRefs.length > 0) {
     return (
       <PrTooltip
@@ -241,7 +251,13 @@ function SourceTooltip({
     // 独立 Provider + delayDuration=0:与 PrTooltip 同规,hover 立即弹出。
     <Tooltip.Provider delayDuration={0} skipDelayDuration={0}>
       <Tooltip.Root open={controlledOpen} onOpenChange={closeRequestOnly(onOpenChange)}>
-        <Tooltip.Trigger asChild onFocus={(event) => event.preventDefault()}>
+        <Tooltip.Trigger
+          asChild
+          onFocus={(event) => event.preventDefault()}
+          // The row already opens on pointerover. Letting Radix also open on
+          // pointermove dispatches tooltip.open against the mounted content.
+          onPointerMove={controlledOpen === undefined ? undefined : (event) => event.preventDefault()}
+        >
           {children}
         </Tooltip.Trigger>
         <Tooltip.Content side="right" className={CONTENT_SURFACE_CLASS}>

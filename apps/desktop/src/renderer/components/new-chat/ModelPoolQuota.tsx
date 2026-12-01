@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
 import { Tip } from '@/components/ui/tooltip';
+import { MixedBalanceSummary, useMixedBalanceLookup } from './MixedBalance';
 import { useModelPickerAccount } from './ModelPickerAccount';
 import { useModelSourceNow, useModelSourceUsage } from './ModelSourceDetails';
 import type { SubscriptionAccountUsage } from '../../../shared/subscriptionAccounts';
@@ -111,6 +112,9 @@ export function ModelPoolQuotaSummary({ providerId }: { providerId: string }) {
   const { t } = useTranslation();
   const pool = useModelPoolQuota(providerId);
   const [open, setOpen] = useState(false);
+  // 一条路由、或有几个账号的供应商：与左栏那一格一样写成员的平均余额。
+  const mixed = useMixedBalanceLookup()(providerId);
+  if (mixed) return <MixedBalanceSummary balance={mixed} />;
   if (!pool) return null;
   const warning = pool.resetSoonCount ? t('subscriptionAccounts.quotaResetSoon') : null;
   return (

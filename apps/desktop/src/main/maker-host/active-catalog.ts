@@ -2075,6 +2075,44 @@ export function getActiveCatalog(): Catalog {
   return merged;
 }
 
+/**
+ * 同步返回当前官方基础目录（服务端/OSS 下发快照或内置 `BUNDLED_CATALOG` 兜底），
+ * 严格排除用户自定义供应商、本地 override 与企业 BYOK，专供产品用量统计公开白名单使用。
+ */
+export function getBaseOfficialCatalog(): Catalog {
+  return base ?? BUNDLED_CATALOG;
+}
+
+/**
+ * 返回当前自定义连接中已通过 Magpie `magpie_label` 协议发现的模型映射（小写模型 ID → 去重小写 `owned_by`）。
+ * 仅在本地将 Magpie 不透明别名收敛为闭合公开模型家族枚举，绝不直接上报原始值。
+ */
+export function getMagpieDiscoveredProviderIds(
+  providerId?: string | null,
+): ReadonlyMap<string, readonly string[]> {
+  const byModel = new Map<string, Set<string>>();
+  for (const provider of custom) {
+    if (providerId && provider.id !== providerId) continue;
+    for (const list of Object.values(provider.models ?? {})) {
+      for (const model of list ?? []) {
+        if (model.discoveredSource?.kind !== 'magpie') continue;
+        const key = model.id.trim().toLowerCase();
+        const owner = model.discoveredSource.providerId.trim().toLowerCase();
+        if (!key || !owner) continue;
+        let owners = byModel.get(key);
+        if (!owners) {
+          owners = new Set<string>();
+          byModel.set(key, owners);
+        }
+        owners.add(owner);
+      }
+    }
+  }
+  const result = new Map<string, readonly string[]>();
+  for (const [key, owners] of byModel) result.set(key, [...owners]);
+  return result;
+}
+
 let pooledCodexProjection: { revision: number; catalogs: WeakMap<readonly CatalogModel[], Catalog> } | undefined;
 
 /** Reuse the normal metadata/bridge/override pipeline without mutating default-account discovery. */
@@ -2497,7 +2535,15 @@ export function getXdGatewayModelAccessSnapshot(): {
 
 /** 新一轮 `/models` 未完成或失败后撤销负向证明，但保留 LKG 供 UI 展示。 */
 export function markXdGatewayModelAccessUnknown(): void {
+  if (!xdGatewayModelsAuthoritative) return;
   xdGatewayModelsAuthoritative = false;
+  // Keep the last model list, but withdraw any preview the send path can no longer honor.
+  if (xdGatewayModels.some(model => {
+    const agent = model.agents?.[0];
+    return agent !== undefined && isXdGatewaySilentSwitchTarget(model, agent);
+  })) {
+    markChanged();
+  }
 }
 
 /** 返回当前 active catalog 的单调递增修订号。 */

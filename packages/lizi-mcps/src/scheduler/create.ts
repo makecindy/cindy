@@ -43,7 +43,7 @@ export function registerScheduleCreateTool(
       '(2) timezone 必须是 IANA id（如 "Asia/Shanghai"）；' +
       '(3) 一次性任务用 recurring=false（触发后 status 会自动置 expired）；' +
       '(4) heartbeat 模式（注入到已存 session）：**要跟进当前这条对话就传 bindToCurrentSession=true**（代码自动绑定本会话,无需也不要自己去查 / 传 session id）；只有要绑到另一条已知 session 时才显式传 targetSessionId。heartbeat 模式不传 workingDir；model / providerId / effort 留空沿用绑定会话，传入则改用；' +
-      '(5) 默认 useWorktree=false / notify={desktop:true, feishu:false}；' +
+      '(5) 默认 useWorktree=false。用户没指定通知时省略 notify：支持桌面通知的执行设备默认开启，不支持的设备默认关闭，飞书通知默认关闭；' +
       '(6) 删除已有调度前先用 schedule_get / schedule_list 核对目标和授权；本次自动跟进达到既定停止条件时，可自行停止和清理自身调度，不影响其他调度；' +
       '(7) 用户希望默认不打扰、不需要每轮完成都收到通知时（如说"静默运行 / 没事别打扰我 / 只记录不用每次提醒"）设 silentWhenIdle=true；什么时候需要提醒写进 prompt（如 CI 失败/新评论时提醒），满足时用 schedule_notify_current_run 主动上报。省略此字段按 false 处理；保留用户已有选择；' +
       '(8) 轮询型任务（"有新 PR 才 review / CI 挂了才处理"）优先配 preRunHook 前置检查（exit 0=放行、exit 2=跳过本轮不烧 token；报错/超时 fail-closed 阻止本轮并记录失败）。**脚本一律经 schedule_set_pre_run_hook 创建/修改**（落盘路径、协议、自测由宿主代码统一保证），不要自己写脚本文件再手填 preRunHook.command——先调它拿 command 再来创建，或创建后传 scheduleId 让它直接挂载；' +
@@ -179,10 +179,17 @@ export function registerScheduleCreateTool(
             .optional()
             .describe('只响应这些事件，每项为 event 或 event.action，例 "check_suite"、"pull_request.closed"；省略 = 全部'),
           source: webhookSourceSchema,
+          maxRuns: z
+            .number()
+            .int()
+            .min(1)
+            .max(1_000)
+            .optional()
+            .describe('事件触发次数熔断上限（1–1000）。累计经事件派发满该次数后自动暂停任务，避免无休止来回对话；恢复任务后重新计数。省略 = 不限'),
         })
         .nullable()
         .optional()
-        .describe('Webhook 触发：外部事件到达时运行本任务（事件只作门铃，内容以不可信元数据传入）。manual=false 时与定时条件并存，manual=true 时只由事件触发；不能用于定时的一次性任务（recurring=false 且 manual=false）。同一任务两轮至少间隔 5 分钟。GitHub App 用 source={preset:"github-app",repositories:["owner/repository"]}，复用目标电脑在 GitHub 插件中的账号连接与仓库授权，无需任务地址或密钥。其他发送方创建后用 schedule_get 读 webhookStatus 取接收地址；签名密钥只能由用户在任务详情设置，工具拿不到。支持已登录且有接收服务的目标电脑。'),
+        .describe('Webhook / 事件触发：外部事件到达时运行本任务（事件只作门铃，内容以不可信元数据传入）。manual=false 时与定时条件并存，manual=true 时只由事件触发；不能用于定时的一次性任务（recurring=false 且 manual=false）。普通 Webhook / GitHub App 两轮至少间隔 5 分钟，插件事件来源两轮至少间隔 15 秒；可设 maxRuns 在累计派发满 N 轮后自动暂停熔断。GitHub App 用 source={preset:"github-app",repositories:["owner/repository"]}，复用目标电脑在 GitHub 插件中的账号连接与仓库授权，无需任务地址或密钥。其他发送方创建后用 schedule_get 读 webhookStatus 取接收地址；签名密钥只能由用户在任务详情设置，工具拿不到。支持已登录且有接收服务的目标电脑。'),
       preRunHook: z
         .object({
           command: z
@@ -200,10 +207,11 @@ export function registerScheduleCreateTool(
         .describe('前置检查脚本（Pre-run Hook）。轮询型任务用它把"要不要跑"判断放到脚本里，空转轮次直接跳过不烧 token。建议流程：先写脚本→自测 exit code→再挂到任务上。'),
       notify: z
         .object({
-          desktop: z.boolean().describe('完成时弹桌面通知'),
-          feishu: z.boolean().describe('完成时发飞书消息（当前 desktop notifier 飞书分支只 log，详见 Phase 3 changelog L1296）'),
+          desktop: z.boolean().optional().describe('是否发送桌面通知。仅在用户明确设置时填写；执行设备不支持时显式传 true 会拒绝创建'),
+          feishu: z.boolean().optional().describe('完成时发飞书消息，省略默认关闭'),
         })
-        .describe('通知开关，必填；典型默认 {desktop:true, feishu:false}'),
+        .optional()
+        .describe('通知开关。省略时由执行设备的能力决定默认值'),
       expireAt: z
         .number()
         .int()
@@ -216,7 +224,8 @@ export function registerScheduleCreateTool(
         .describe('local（默认，本机）或要存放这条自动化的电脑 deviceId。闹钟保存在那台电脑上，对方关机则不会触发。workingDir 必须是那台电脑上已存在的目录，或省略。'),
     },
     handler: async (args) => {
-      const { bindToCurrentSession, device, ...rest } = args as CreateScheduleInput & {
+      const { bindToCurrentSession, device, ...rest } = args as Omit<CreateScheduleInput, 'notify'> & {
+        notify?: Partial<CreateScheduleInput['notify']>;
         bindToCurrentSession?: boolean;
         device?: string;
       };
@@ -225,7 +234,7 @@ export function registerScheduleCreateTool(
         if (bindToCurrentSession) {
           throw new Error('invalid request: 在其它电脑上创建不能绑定当前会话');
         }
-        let input = rest as CreateScheduleInput;
+        let input = rest;
         if (input.agentDeviceId === LOCAL_SCHEDULE_AGENT_DEVICE) {
           const { agentDeviceId: _local, ...localInput } = input;
           input = localInput;
@@ -243,6 +252,8 @@ export function registerScheduleCreateTool(
           if (!input.scriptConfig?.command?.trim() || !(input.workingDir ?? '').trim()) {
             throw new Error('invalid request: executionMode="script" 需要 scriptConfig.command 和目标电脑上已存在的 workingDir');
           }
+          // Older receiving devices may still require an explicit empty string.
+          input = { ...input, prompt: input.prompt ?? '', workspaceKind: 'project' };
         } else if (!input.prompt?.trim()) {
           throw new Error('invalid request: prompt 不能为空(agent 模式必填)');
         }
@@ -260,7 +271,13 @@ export function registerScheduleCreateTool(
         }
       }
       return withScheduler(deps, async (scheduler) => {
-        let input = rest as CreateScheduleInput;
+        let input: CreateScheduleInput = {
+          ...rest,
+          notify: {
+            desktop: rest.notify?.desktop ?? (deps.supportsScheduleDesktopNotification !== false),
+            feishu: rest.notify?.feishu ?? false,
+          },
+        };
         if (input.webhookTrigger) assertWebhookReceiverAvailable(deps, input.webhookTrigger);
         if (input.agentDeviceId === LOCAL_SCHEDULE_AGENT_DEVICE) {
           const { agentDeviceId: _local, ...localInput } = input;
@@ -284,7 +301,7 @@ export function registerScheduleCreateTool(
               'invalid request: script 模式不支持 useWorktree / persistentSession',
             );
           }
-          input = { ...input, prompt: input.prompt ?? '', workspaceKind: 'project' };
+          input = { ...input, workspaceKind: 'project' };
         } else if (!input.prompt?.trim()) {
           throw new Error('invalid request: prompt 不能为空(agent 模式必填)');
         }

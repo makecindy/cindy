@@ -380,6 +380,9 @@ export interface CcMeta {
 export type AgentMeta = CcMeta;
 
 export interface Session {
+  pluginSession?: import('@cindy/maker-shared/mcp-apps').PluginSessionSource;
+  pluginPageHoverText?: string | null;
+  pluginPageActivityPhase?: import('@cindy/plugin-protocol').PluginPageActivityPhase;
   tags?: import('@cindy/maker-shared').TaskTag[];
   id: string;
   userId: string;
@@ -412,6 +415,14 @@ export interface Session {
   runtimeBaseline?: SessionRuntimeProfileProjection;
   runtimeEffective?: SessionRuntimeProfileProjection;
   runtimePending?: SessionRuntimePendingProjection | null;
+  /** Host projection of the most recent committed route change; absent on older hosts or unchanged tasks. */
+  runtimeLastRouteChange?: {
+    at: string;
+    by: 'user' | 'agent' | 'fallback' | 'model-group' | 'provider-group' | 'config-sync' | 'scheduler' | 'unknown';
+    reason: string | null;
+    from: { agentKind: string; model: string | null; providerId: string | null; agentDeviceId: string | null };
+    to: { agentKind: string; model: string | null; providerId: string | null; agentDeviceId: string | null };
+  } | null;
   /** Allows a companion input to reach host baseline recovery; does not assert model availability. */
   runtimeBaselineRecoveryPending?: boolean;
   /** Host projection of existing task plugin choices, including uninstalled providers. */

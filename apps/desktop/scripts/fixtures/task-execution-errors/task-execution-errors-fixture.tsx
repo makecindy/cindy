@@ -25,6 +25,10 @@ function Fixture({ kind }: { kind: string }) {
           : kind === 'review-history-narrow'
             ? <ErrorMessageCard message={reviewError} canConfigureAutoReview />
             : <ErrorBanner error={reviewError} />
+      ) : kind.startsWith('plugin-sign-in') ? (
+        <ErrorBanner error="The agent needs you to sign in again." errorReason="acp-auth-required"
+          providerId="acp-plugin:fixture-antigravity:agy" retryText="Continue the task"
+          onRetry={() => setRetryCount((value) => value + 1)} onDiagnose={onDiagnose} />
       ) : kind === 'timeout-live' ? (
         <ErrorBanner error={timeoutError} agentDeviceId="share:timeout-target" retryText="Check task progress first"
           onChooseComputer={() => setChooseCount((value) => value + 1)}
