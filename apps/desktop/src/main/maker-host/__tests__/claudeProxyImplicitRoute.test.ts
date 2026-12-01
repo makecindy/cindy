@@ -65,7 +65,7 @@ import {
 } from '../provider-route';
 import { getActiveCatalog, setCustomProviders } from '../active-catalog';
 import * as providerRoute from '../provider-route';
-import { buildRegistry, buildUserProvider, providerPresetOAuth, PROVIDER_MODEL_CATALOG } from '@cindy/model-providers';
+import { buildRegistry, buildUserProvider, parseModelsListResponse, providerPresetOAuth, PROVIDER_MODEL_CATALOG } from '@cindy/model-providers';
 import { clearSessionProvider, setSessionProvider } from '../session-provider-store';
 import { registerPiProxySession } from '../pi-proxy-session-auth';
 import {
@@ -233,29 +233,55 @@ describe('cc routingTransform — ①.5 隐式来源路由 (智谱 glm-5.3 裸 i
     expect(route?.localHandler).toBeTypeOf('function');
   });
 
-  it.each(['individual', 'business', 'enterprise'])('sends Copilot %s requests with native headers to the assigned host', async account => {
+  // #14313, unit: known Messages IDs already enter the native bridge. Exercise the
+  // actual outbound requests for fresh Chat and Messages IDs from /models as well.
+  it.each<{ account: string; discoveredPath?: string; lookalike?: boolean }>([
+    ...['individual', 'business', 'enterprise'].map(account => ({ account, discoveredPath: undefined })),
+    { account: 'business', discoveredPath: '/chat/completions' },
+    { account: 'business', discoveredPath: '/v1/messages' },
+    { account: 'business', discoveredPath: '/v1/messages', lookalike: true },
+  ])('routes Copilot $account (discovered endpoint: $discoveredPath, lookalike: $lookalike)', async ({ account, discoveredPath, lookalike }) => {
     const row = PROVIDER_MODEL_CATALOG.providers['github-copilot'].find(row => row.execution.pi.api === 'anthropic-messages')!;
     const token = `fixture-token;proxy-ep=proxy.${account}.githubcopilot.com;`;
+    const chat = discoveredPath === '/chat/completions';
+    const modelId = discoveredPath ? (chat ? 'unlisted-chat-only' : 'unlisted-messages-only') : row.id;
+    const accountBase = `https://api.${account}.githubcopilot.com`;
+    const baseUrl = lookalike ? accountBase + '.example.org' : discoveredPath ? accountBase : row.upstream;
+    const models = discoveredPath ? parseModelsListResponse({ data: [
+      { id: modelId, supported_endpoints: [discoveredPath] },
+    ] }, accountBase + '/models')! : [{ id: modelId, name: row.name, api: 'anthropic-messages' as const }];
     setCustomProviders([buildUserProvider({ id: 'copilot-account', name: 'Copilot',
       auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
-      runtimes: { 'claude-code': { baseUrl: row.upstream, catalogPresetId: 'github-copilot',
-        wireProtocol: 'anthropic-messages', models: [{ id: row.id, name: row.name, api: 'anthropic-messages' }] } },
+      runtimes: { 'claude-code': { baseUrl, catalogPresetId: 'github-copilot',
+        wireProtocol: 'anthropic-messages', models } },
     })]);
     setOAuthTokenReader(() => token);
     setClaudeProxySessionIdResolver(() => 'sess-race');
     setSessionProvider('sess-race', 'copilot-account');
-    const body = { model: row.id, stream: true, max_tokens: 2048,
+    const body = { model: modelId, stream: true, max_tokens: 2048,
       messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' },
         { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }] }] };
     const ctx = ctxWith({ 'x-claude-code-session-id': 'sdk-race' });
     const route = await transform(body, ctx);
-    expect(route?.upstreamOverride).toBe(`https://api.${account}.githubcopilot.com`);
+    if (lookalike) {
+      expect(route?.localHandler).toBeUndefined();
+      return;
+    }
+    expect(route?.upstreamOverride).toBe(accountBase);
     expect(route?.localHandler).toBeTypeOf('function');
     let sent: Request | undefined;
     outbound.mockImplementation(async (url, init) => {
       sent = new Request(url, init);
+      if (chat) {
+        const chunks = [
+          { id: 'fixture-reply', model: modelId, choices: [{ index: 0, delta: { role: 'assistant', content: 'Hello' } }] },
+          { id: 'fixture-reply', model: modelId, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+        ];
+        return new Response(chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n',
+          { headers: { 'content-type': 'text/event-stream' } });
+      }
       const events = [
-        { type: 'message_start', message: { id: 'fixture-reply', type: 'message', role: 'assistant', model: row.id, content: [], usage: { input_tokens: 2, output_tokens: 0 } } },
+        { type: 'message_start', message: { id: 'fixture-reply', type: 'message', role: 'assistant', model: modelId, content: [], usage: { input_tokens: 2, output_tokens: 0 } } },
         { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
         { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Hello' } },
         { type: 'content_block_stop', index: 0 },
@@ -274,11 +300,13 @@ describe('cc routingTransform — ①.5 隐式来源路由 (智谱 glm-5.3 裸 i
       const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/messages`);
       expect(await response.text()).toContain('Hello');
       const target = new URL(sent!.url);
-      expect(target.origin + target.pathname).toBe(`https://api.${account}.githubcopilot.com/v1/messages`);
+      expect(target.origin + target.pathname).toBe(accountBase + (discoveredPath ?? '/v1/messages'));
+      expect(sent?.method).toBe('POST');
       expect(sent?.headers.get('authorization')).toBe(`Bearer ${token}`);
       expect(sent?.headers.get('x-api-key')).toBeNull();
       expect(sent?.headers.get('x-initiator')).toBe('user');
-      expect(sent?.headers.get('copilot-vision-request')).toBe('true');
+      if (chat) expect(sent?.headers.get('openai-intent')).toBe('conversation-edits');
+      else expect(sent?.headers.get('copilot-vision-request')).toBe('true');
     } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
   });
 

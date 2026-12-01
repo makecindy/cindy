@@ -3583,6 +3583,46 @@ it('launches ID-only Copilot Carbon with the shared IDE Chat configuration', () 
   expect(providers[0].adapterProvider).toBe('github-copilot');
 });
 
+// #14313, unit: the Carbon/Astra cases only cover known IDs. A connection
+// containing only refreshed IDs must still declare the native adapter at launch.
+it.each(['api.individual', 'api.business', 'api.business.githubcopilot.com.example.org'])(
+  'launches refreshed Copilot models from %s', host => {
+    const official = !host.endsWith('.example.org');
+    const baseUrl = `https://${official ? host + '.githubcopilot.com' : host}`;
+    const discoveryUrl = 'https://api.business.githubcopilot.com/models';
+    const ids = ['unlisted-chat-only', 'unlisted-messages-only'];
+    const models = mergeDiscoveredRuntimeModels(
+      parseModelsListResponse({ data: ids.map(id => ({ id, supported_endpoints: ['/responses'] })) }, discoveryUrl)!,
+      parseModelsListResponse({ data: [
+        { id: ids[0], supported_endpoints: ['/chat/completions'] },
+        { id: ids[1], supported_endpoints: ['/v1/messages'] },
+      ] }, discoveryUrl)!,
+    );
+    const config = { id: 'copilot-refreshed', name: 'Copilot',
+      auth: { method: 'oauth' as const, oauth: providerPresetOAuth('github-copilot')! },
+      runtimes: { pi: { baseUrl, wireProtocol: 'openai-responses' as const, catalogPresetId: 'github-copilot', models } },
+    };
+    const launch = (current: typeof config) => buildPiNativeProvidersFromConfigs([current], () => null,
+      undefined, undefined, { ...BUNDLED_CATALOG, providers: [buildUserProvider(current)] }, 'http://127.0.0.1:12345').providers[0];
+    const provider = launch(config);
+    expect(provider.models.map(model => model.api ?? provider.api)).toEqual(official
+      ? ['openai-completions', 'anthropic-messages'] : ['openai-responses', 'openai-responses']);
+    expect(provider.adapterProvider).toBe(official ? 'github-copilot' : undefined);
+    if (host === 'api.business') {
+      const carbon = launch({ ...config, runtimes: { pi: { ...config.runtimes.pi,
+        models: [{ id: 'gemini-4-carbon', name: 'Carbon' }, ...parseModelsListResponse({ data: [
+          { id: 'gemini-5-carbon', supported_endpoints: ['/chat/completions'] },
+        ] }, discoveryUrl)!],
+      } } });
+      expect(carbon.models[0]).toMatchObject({ id: 'gemini-4-carbon', api: 'openai-completions' });
+      expect(carbon.models[1]).toMatchObject({ id: 'gemini-5-carbon', api: 'openai-completions',
+        compat: { supportsStore: false, supportsDeveloperRole: false },
+      });
+      expect(carbon.adapterProvider).toBe('github-copilot');
+    }
+  },
+);
+
 // #9863, unit: ID-only Copilot Astra must reach the actual native launch descriptor
 // as Responses. The generic catalog audit below supplies an API and mirrors the source.
 it('launches Copilot Astra with Responses while preserving other model APIs', () => {

@@ -1,6 +1,6 @@
 /** Pure Pi catalog projection shared by the desktop and headless launchers.
  * Keep protocol, endpoint, model limits and per-provider credential isolation together. */
-import { providerPresetModelRecord, providerModelAdapterId, providerBaseUrlForApi } from '@cindy/model-providers';
+import { copilotModelsUrl, providerPresetModelRecord, providerModelAdapterId, providerBaseUrlForApi } from '@cindy/model-providers';
 import type { PiNativeApi, PiNativeModelSpec, PiNativeProviderSpec, PiNativeProvidersResult } from '@cindy/maker-core';
 import { PI_REASONING_EFFORTS, resolvePiModelRoute, runtimeCustomProviderId } from '@cindy/model-providers';
 import { providerCatalogForPi, providerModelRecord, providerModelGenerationRecord } from '@cindy/model-providers';
@@ -272,8 +272,13 @@ export function buildPiNativeProvidersFromConfigs(
     const savedRuntime = cfg.runtimes.pi;
     if (!savedRuntime) continue;
     const resolvedProvider = resolvedCatalog?.providers.find(p => p.id === runtimeCustomProviderId(cfg.id));
-    const rt = { ...savedRuntime, models: savedRuntime.models.map(model => {
-      const resolved = resolvedProvider?.models.pi?.find(item => item.id === model.id);
+    const catalogProvider = resolvedCatalog?.providers.find(p => p.id === cfg.id);
+    const resolvedModels = savedRuntime.models.map(model => resolvedProvider?.models.pi?.find(item => item.id === model.id));
+    const resolvedModelApis = savedRuntime.models.map((model, index) =>
+      resolvedModels[index]?.api ?? catalogProvider?.models.pi?.find(item => item.id === model.id)?.api,
+    );
+    const rt = { ...savedRuntime, models: savedRuntime.models.map((model, index) => {
+      const resolved = resolvedModels[index];
       return resolved?.selectedInterface ? { ...model, api: resolved.api, piApi: resolved.piApi,
         route: resolved.route, selectedInterface: resolved.selectedInterface } : model;
     }) };
@@ -321,7 +326,7 @@ export function buildPiNativeProvidersFromConfigs(
     const catalogUpstreams = rt.models.map(model => {
       const upstream = model.route?.baseUrl ?? rt.baseUrl;
       const api = model.api ?? model.piApi ?? model.route?.wireProtocol ?? rt.wireProtocol;
-      return api === 'anthropic-messages' && authMethod !== 'oauth' && !rt.requestPath && !model.route
+      return api === 'anthropic-messages' && authMethod !== 'oauth' && !rt.requestPath && !model.route && !copilotModelsUrl(upstream)
         ? anthropicRootForV1Endpoint(upstream) ?? upstream : upstream;
     });
     const standardModels = rt.models.map((model, index) => {
@@ -332,7 +337,8 @@ export function buildPiNativeProvidersFromConfigs(
         !model.api && !model.piApi && !model.route)
         ?? ((model.api ?? model.piApi) ? providerPresetModelRecord(rt.catalogPresetId, model.id, model.api ?? model.piApi, upstream) : undefined)
         ?? providerModelGenerationRecord(model.id, upstream,
-          model.api ?? model.piApi ?? (model.route ? model.route.wireProtocol : rt.wireProtocol), rt.catalogPresetId);
+          model.api ?? model.piApi ?? (model.route ? model.route.wireProtocol : resolvedModelApis[index] ?? rt.wireProtocol),
+          rt.catalogPresetId);
       if (!row || !PI_NATIVE_APIS.has(row.execution.pi.api as PiNativeApi)) return undefined;
       return {
         id: row.id, name: row.name, baseUrl: row.upstream,
@@ -355,7 +361,7 @@ export function buildPiNativeProvidersFromConfigs(
       (model, index) =>
         model.api ?? model.piApi ??
         (model.route ? wireProtocolToPiApi(model.route.wireProtocol) : undefined) ??
-        resolvedCatalog?.providers.find(provider => provider.id === cfg.id)?.models.pi?.find(item => item.id === model.id)?.api ??
+        resolvedModelApis[index] ??
         standardModels[index]?.api ??
         runtimeApi ??
         metadataModels[index]?.api,
@@ -412,7 +418,10 @@ export function buildPiNativeProvidersFromConfigs(
       const row = providerModelRecord(model.id, upstream, api)
         ?? providerPresetModelRecord(rt.catalogPresetId, model.id, api, upstream)
         ?? providerModelGenerationRecord(model.id, upstream, api, rt.catalogPresetId);
-      const adapter = row ? providerModelAdapterId(row, rt.catalogPresetId) : undefined;
+      if (!row && (model.route?.requestPath || rt.requestPath)) return [];
+      const adapter = providerModelAdapterId(row ?? {
+        id: model.id, name: model.name ?? model.id, upstream, execution: { pi: { api } },
+      }, rt.catalogPresetId);
       return adapter ? [adapter] : [];
     }));
     providers.push({

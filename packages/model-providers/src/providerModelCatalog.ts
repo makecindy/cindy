@@ -1,4 +1,5 @@
 import { previousModelGenerations } from './modelGeneration.js';
+import { copilotModelsUrl } from './modelDiscovery.js';
 import { sourceProviderForPreset } from './providerPresetIdentity.js';
 import { providerEndpointBindings } from './providerEndpointTemplate.js';
 import { declaredModelInterface } from './providerInterfaceRoutes.js';
@@ -64,9 +65,23 @@ const normalize = (url: string) => {
   while (end > 0 && trimmed.charCodeAt(end - 1) === 47) end--;
   return trimmed.slice(0, end);
 };
+const COPILOT_CATALOG_ENDPOINT = 'https://api.individual.githubcopilot.com';
+
+/** The official account roots share catalog data. Keep the saved URL for execution. */
+function canonicalCatalogEndpoint(url: string): string {
+  const trimmed = normalize(url);
+  return copilotModelsUrl(trimmed) && new URL(trimmed).pathname.replace(/\/+$/, '') === ''
+    ? COPILOT_CATALOG_ENDPOINT : trimmed;
+}
+
+const catalogEndpoints = new Map<string, string>();
 for (const rows of Object.values(PROVIDER_MODEL_CATALOG.providers)) {
   for (const row of rows) {
-    const endpoint = normalize(row.upstream);
+    let endpoint = catalogEndpoints.get(row.upstream);
+    if (endpoint === undefined) {
+      endpoint = canonicalCatalogEndpoint(row.upstream);
+      catalogEndpoints.set(row.upstream, endpoint);
+    }
     const apis = apisByEndpoint.get(endpoint) ?? new Set<string>();
     apis.add(row.execution.pi.api);
     apisByEndpoint.set(endpoint, apis);
@@ -92,11 +107,12 @@ export function providerModelRecord(
   allowMixedProtocol = false,
 ): ProviderModelRecord | undefined {
   const api = protocol === "openai-chat" ? "openai-completions" : protocol;
+  const endpoint = canonicalCatalogEndpoint(upstream);
   // A mixed catalog declares per-model APIs. A single-protocol endpoint does not
   // override a caller's explicitly selected transport.
-  const mixed = allowMixedProtocol && (apisByEndpoint.get(normalize(upstream))?.size ?? 0) > 1;
+  const mixed = allowMixedProtocol && (apisByEndpoint.get(endpoint)?.size ?? 0) > 1;
   const matches = byEndpointAndId
-    .get(`${normalize(upstream)}\n${modelId}`)
+    .get(`${endpoint}\n${modelId}`)
     ?.filter((row) => mixed || api === undefined || row.execution.pi.api === api);
   return matches?.length === 1 ? matches[0] : undefined;
 }
@@ -106,8 +122,9 @@ export function providerModelGenerationRecord(modelId: string, upstream: string,
   const api = protocol === 'openai-chat' ? 'openai-completions' : protocol;
   // Transport must already be selected; inheritance never changes a connection's API.
   if (!api) return undefined;
+  const endpoint = canonicalCatalogEndpoint(upstream);
   const endpointRows = generationRows
-    .filter(row => normalize(row.upstream) === normalize(upstream) && row.execution.pi.api === api);
+    .filter(row => row.execution.pi.api === api && catalogEndpoints.get(row.upstream) === endpoint);
   // Manufacturer adapters are reusable across compatible relays. Never borrow another
   // relay's headers, endpoint, prices or adapter identity.
   const manufacturerRows = manufacturerGenerationRows
@@ -132,13 +149,13 @@ function piParametersForEndpoint(
   upstream: string,
 ): ProviderModelRecord['execution']['pi'] {
   const inherited = structuredClone(parameters);
-  let endpoint = normalize(upstream);
-  try { endpoint = normalize(new URL(endpoint).href); } catch { /* Invalid endpoints cannot match a catalog route. */ }
+  let endpoint = canonicalCatalogEndpoint(upstream);
+  try { endpoint = canonicalCatalogEndpoint(new URL(endpoint).href); } catch { /* Invalid endpoints cannot match a catalog route. */ }
   // A saved preset ID survives URL edits; it is not a declaration that the new
   // channel understands message-scoped effort. Match the actual endpoint or a
   // declared account template. SDK path aliases are resolved by the caller.
   if (parameters.api === 'anthropic-messages' && inherited.compat?.supportsMidConvoEffort === true &&
-      providerEndpointBindings(normalize(declaredUpstream), endpoint) === null) {
+      providerEndpointBindings(canonicalCatalogEndpoint(declaredUpstream), endpoint) === null) {
     delete inherited.compat.supportsMidConvoEffort;
   }
   // A vendor thinking dialect is a promise about one endpoint. Pi sends DeepSeek's
@@ -166,7 +183,7 @@ function sameUpstreamTemplate(template: string, endpoint: string): boolean {
     if (template.includes('{endpoint}')) return false;
     return providerEndpointBindings(template, endpoint) !== null;
   }
-  const source = normalize(template);
+  const source = canonicalCatalogEndpoint(template);
   const target = normalize(endpoint);
   if (source === target) return true;
   const withVersion = `${source}/v1`;
@@ -187,9 +204,17 @@ export function providerPresetModelRecord(presetId: string | undefined, modelId:
 /** Preserve the upstream adapter identity, independently of a user's connection UUID. */
 export function providerModelAdapterId(row: ProviderModelRecord, presetId?: string): string | undefined {
   const presetProvider = presetId ? sourceProviderForPreset(presetId) : undefined;
+  const endpoint = canonicalCatalogEndpoint(row.upstream);
   const matches = Object.entries(PROVIDER_MODEL_CATALOG.providers).filter(([provider, rows]) => {
+    // Copilot account discovery is authoritative for membership. A saved
+    // preset hint alone cannot authorize Copilot authentication on another URL.
+    if (provider === 'github-copilot') {
+      return endpoint === COPILOT_CATALOG_ENDPOINT && rows.some(candidate =>
+        candidate.execution.pi.api === row.execution.pi.api &&
+        catalogEndpoints.get(candidate.upstream) === endpoint);
+    }
     const connectionRows = rows.filter(candidate => candidate.execution.pi.api === row.execution.pi.api &&
-      (normalize(candidate.upstream) === normalize(row.upstream) ||
+      (catalogEndpoints.get(candidate.upstream) === endpoint ||
         (candidate.upstream.includes('{') && providerEndpointBindings(candidate.upstream, row.upstream) !== null) ||
         (row.inheritedFrom !== undefined && provider === presetProvider)));
     return connectionRows.some(candidate => candidate.id === row.id) ||
@@ -250,11 +275,12 @@ export function providerModelsForRoute(
   protocol?: ProviderWireProtocol | PiModelApi,
 ): ProviderModelRecord[] {
   const api = protocol === "openai-chat" ? "openai-completions" : protocol;
+  const endpoint = canonicalCatalogEndpoint(upstream);
   const models = Object.values(PROVIDER_MODEL_CATALOG.providers)
     .flat()
     .filter(
       (row) =>
-        normalize(row.upstream) === normalize(upstream) &&
+        catalogEndpoints.get(row.upstream) === endpoint &&
         (api === undefined || row.execution.pi.api === api),
     );
   return models.filter(

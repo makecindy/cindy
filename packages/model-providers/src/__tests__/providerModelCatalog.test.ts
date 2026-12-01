@@ -3,7 +3,10 @@ import { parseModelsListResponse } from '../modelDiscovery.js';
 import { describe, expect, it } from "vitest";
 import {
   providerCatalogForPi,
+  providerModelAdapterId,
+  providerModelGenerationRecord,
   providerModelRecord,
+  providerModelsForRoute,
 } from "../providerModelCatalog.js";
 import { buildUserProvider } from "../user-provider.js";
 import { BUNDLED_CATALOG } from '../builtin.js';
@@ -28,14 +31,91 @@ describe("standard provider catalog", () => {
       .toBeUndefined();
   });
 
-  it('clears a withdrawn Copilot Responses declaration on refresh', () => {
+  it('updates, preserves or clears Copilot API declarations on refresh', () => {
     const url = 'https://api.business.githubcopilot.com/models';
     const discover = (fields: object) => parseModelsListResponse({ data: [{ id: 'new-model', ...fields }] }, url)!;
     const first = mergeDiscoveredRuntimeModels([], discover({ supported_endpoints: ['/responses'] }));
-    const sparse = mergeDiscoveredRuntimeModels(first, discover({}));
-    expect(sparse[0].discoveredMetadata?.nativeApi).toBe('openai-responses');
-    const updated = mergeDiscoveredRuntimeModels(sparse, discover({ supported_endpoints: ['/chat/completions'] }));
-    expect(updated[0].discoveredMetadata?.nativeApi).toBeNull();
+    for (const [fields, expected] of [
+      [{}, 'openai-responses'],
+      [{ supported_endpoints: '/messages' }, 'openai-responses'],
+      [{ supported_endpoints: ['/chat/completions'] }, 'openai-completions'],
+      [{ supported_endpoints: ['/v1/messages'] }, 'anthropic-messages'],
+      [{ supported_endpoints: ['/messages'] }, 'anthropic-messages'],
+      [{ supported_endpoints: [] }, null],
+      [{ supported_endpoints: ['/embeddings'] }, null],
+    ] as const) {
+      const updated = mergeDiscoveredRuntimeModels(first, discover(fields));
+      expect(updated[0].discoveredMetadata?.nativeApi, JSON.stringify(fields)).toBe(expected);
+    }
+  });
+
+  // #14313, unit: Responses coverage misses fresh Chat/Messages IDs and saved account
+  // roots. Project discovered models through the same catalog used by all engines.
+  it.each(['claude-code', 'codex', 'pi'] as const)('routes the advertised Copilot endpoints in %s', agent => {
+    for (const host of ['api.business', 'api.enterprise', 'api']) {
+      const baseUrl = `https://${host}.githubcopilot.com`;
+      const models = parseModelsListResponse({ data: [
+        { id: 'unlisted-chat-only', supported_endpoints: ['/chat/completions'] },
+        { id: 'unlisted-messages-only', supported_endpoints: ['/v1/messages'] },
+        { id: 'unlisted-messages-alias', supported_endpoints: ['/messages'] },
+        { id: 'unlisted-two-apis', supported_endpoints: ['/chat/completions', '/v1/messages'] },
+        { id: 'unlisted-three-apis', supported_endpoints: ['/chat/completions', '/v1/messages', '/responses'] },
+        { id: 'gemini-4-carbon', supported_endpoints: ['/responses'] },
+      ] }, baseUrl + '/models')!;
+      const provider = buildUserProvider({ id: 'copilot-test', name: 'Copilot', runtimes: {
+        [agent]: { baseUrl, wireProtocol: 'openai-responses', catalogPresetId: 'github-copilot', models },
+      } });
+      const projected = provider.models[agent]!;
+      expect(projected.map(model => model.api)).toEqual([
+        'openai-completions', 'anthropic-messages', 'anthropic-messages',
+        'anthropic-messages', 'openai-responses', 'openai-completions',
+      ]);
+      expect(projected.map(model => model.route?.wireProtocol ?? 'openai-responses')).toEqual([
+        'openai-chat', 'anthropic-messages', 'anthropic-messages',
+        'anthropic-messages', 'openai-responses', 'openai-chat',
+      ]);
+      expect(projected.map(model => model.route?.baseUrl ?? baseUrl)).toEqual(models.map(() => baseUrl));
+      expect(projected.map(model => model.userModelConfig)).toEqual(models);
+      const carbon = providerModelRecord('gemini-4-carbon', baseUrl, 'openai-chat');
+      expect(carbon?.id).toBe('gemini-4-carbon');
+      expect(providerModelsForRoute(baseUrl, 'openai-chat')).toContain(carbon);
+      expect(providerModelAdapterId({ ...carbon!, upstream: baseUrl })).toBe('github-copilot');
+      for (const model of projected.slice(0, 2)) {
+        expect(providerModelAdapterId({ id: model.id, name: model.name, upstream: baseUrl,
+          execution: { pi: { api: model.api! } } })).toBe('github-copilot');
+      }
+      expect(providerModelAdapterId({ id: models[0].id, name: models[0].name, upstream: baseUrl,
+        execution: { pi: { api: 'google-generative-ai' } } }, 'github-copilot')).toBeUndefined();
+    }
+  });
+
+  it.each(['claude-code', 'codex', 'pi'] as const)('preserves overrides for advertised Copilot APIs in %s', agent => {
+    const baseUrl = 'https://api.business.githubcopilot.com';
+    const [discovered] = parseModelsListResponse({ data: [
+      { id: 'unlisted-messages-only', supported_endpoints: ['/v1/messages'] },
+    ] }, baseUrl + '/models')!;
+    for (const [upstream, model, requestPath, expectedApi] of [
+      [baseUrl, { ...discovered, api: 'openai-completions' }, undefined, 'openai-completions'],
+      [baseUrl, { ...discovered, piApi: 'openai-completions' }, undefined, agent === 'pi' ? 'openai-completions' : undefined],
+      [baseUrl, { ...discovered, route: { baseUrl, wireProtocol: 'openai-chat' } }, undefined, undefined],
+      [baseUrl, discovered, '/custom/messages', undefined],
+      [baseUrl + '/v1', discovered, undefined, undefined],
+      [baseUrl + '/custom/messages', discovered, undefined, undefined],
+      [baseUrl + '.example.org', discovered, undefined, undefined],
+    ] as const) {
+      const provider = buildUserProvider({ id: 'copilot-test', name: 'Copilot', runtimes: {
+        [agent]: { baseUrl: upstream, wireProtocol: 'openai-chat', catalogPresetId: 'github-copilot', models: [model], requestPath },
+      } });
+      const resolved = provider.models[agent]![0];
+      expect(resolved.api ?? resolved.piApi, upstream).toBe(expectedApi);
+      expect(resolved.route).toEqual('route' in model ? model.route : undefined);
+      expect(resolved.userModelConfig).toEqual(model);
+    }
+    for (const upstream of [baseUrl + '/v1', baseUrl + '/custom/messages', baseUrl + '.example.org']) {
+      expect(providerModelRecord('gemini-4-carbon', upstream)).toBeUndefined();
+      const row = providerModelGenerationRecord('gemini-4-carbon', upstream, 'openai-chat', 'github-copilot')!;
+      expect(providerModelAdapterId(row, 'github-copilot')).toBeUndefined();
+    }
   });
 
   // #10269, unit: discovery supplies only Carbon's ID on a Messages connection.

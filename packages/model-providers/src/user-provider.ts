@@ -509,10 +509,10 @@ export function buildUserProvider(
         withoutTrailingSlashes(model.route.baseUrl) === withoutTrailingSlashes(resolvedBaseUrl)))) {
       routing[agent]!.usagePresetId = 'magpie';
     }
-    // A bound single-API cloud connection keeps its language for new deployment IDs too.
-    // This lends only the endpoint protocol, never another model's window or capabilities.
+    // Copilot's inventory can declare per-model APIs at its official account roots.
     const discoverCopilotRoute = rt.catalogPresetId === 'github-copilot' && !rt.requestPath
-      && !!copilotModelsUrl(resolvedBaseUrl);
+      && !!copilotModelsUrl(withoutTrailingSlashes(resolvedBaseUrl))
+      && new URL(resolvedBaseUrl).pathname.replace(/\/+$/, '') === '';
     const presetApis = new Set<ProviderRuntimeModelConfig['api']>(followsPreset ? presetRuntime.models.map(model => model.api ?? model.piApi) : []);
     const presetApi = presetApis.size === 1 ? [...presetApis][0] : undefined;
     const registrySources = [BUNDLED_CATALOG.modelRegistry, options.modelRegistry].filter(
@@ -577,30 +577,36 @@ export function buildUserProvider(
       // Pi's model API overrides the runtime default. Match that actual API, rather than
       // discarding all metadata when a Responses/Gemini model shares a Chat connection.
       // With no explicit model route/API, an exact endpoint + unique ID supplies Pi's API.
-      const imported = !(m.route?.requestPath ?? rt.requestPath)
-        ? providerModelRecord(m.id, m.route?.baseUrl ?? resolvedBaseUrl,
+      const requestPath = m.route?.requestPath ?? rt.requestPath;
+      const modelUpstream = m.route?.baseUrl ?? resolvedBaseUrl;
+      const exactImported = !requestPath
+        ? providerModelRecord(m.id, modelUpstream,
             m.api ?? (agent === 'pi' ? m.piApi ?? wire : wire),
             !m.api && !m.piApi && !m.route)
           ?? (hasDeclaredProviderInterface(m, agent, rt.catalogPresetId, resolvedBaseUrl, options.modelRegistry ?? BUNDLED_CATALOG.modelRegistry)
-            ? providerPresetModelRecord(rt.catalogPresetId, m.id, undefined, m.route?.baseUrl ?? resolvedBaseUrl) : undefined)
+            ? providerPresetModelRecord(rt.catalogPresetId, m.id, undefined, modelUpstream) : undefined)
           ?? (followsPreset && sameRoute && m.api && presetModel?.api === m.api
-            ? providerPresetModelRecord(preset?.id, m.id, m.api, m.route?.baseUrl ?? resolvedBaseUrl) : undefined)
-          ?? providerModelGenerationRecord(m.id, m.route?.baseUrl ?? resolvedBaseUrl, m.api ?? m.piApi ?? wire, followsPreset ? preset?.id : undefined)
+            ? providerPresetModelRecord(preset?.id, m.id, m.api, modelUpstream) : undefined)
         : undefined;
+      const declaredApi = m.discoveredMetadata?.nativeApi;
+      const discoveredCopilotApi = discoverCopilotRoute && !m.api && !m.piApi && !m.route
+        && !presetModel && !exactImported &&
+        (declaredApi === 'openai-responses' || declaredApi === 'openai-completions' || declaredApi === 'anthropic-messages')
+        ? declaredApi : undefined;
+      const imported = exactImported ?? (!requestPath
+        ? providerModelGenerationRecord(m.id, modelUpstream, m.api ?? m.piApi ?? discoveredCopilotApi ?? wire, followsPreset ? preset?.id : undefined)
+        : undefined);
       // Existing catalog identities keep their established execution path. A
       // predecessor supplies parameters, not permission to switch their adapter.
       const keepExistingApi = imported?.inheritedFrom && registrySources.some(source => findBaseModel(source, m.id));
-      const copilotResponses = discoverCopilotRoute && !m.api && !m.piApi && !m.route
-        && !presetModel && (!imported || imported.inheritedFrom)
-        && m.discoveredMetadata?.nativeApi === 'openai-responses';
-      const importedApi = copilotResponses ? 'openai-responses' : imported && !keepExistingApi &&
+      const importedApi = discoveredCopilotApi ?? (imported && !keepExistingApi &&
         PI_MODEL_APIS.some(api => api === imported.execution.pi.api)
           ? imported.execution.pi.api as NonNullable<ProviderRuntimeModelConfig['piApi']>
           : !m.route && presetApi ? presetApi
-          : wire === 'google-generative-ai' ? 'google-generative-ai' : undefined;
+          : wire === 'google-generative-ai' ? 'google-generative-ai' : undefined);
       // Recompute inherited defaults from declarations, never save them as user edits.
       // Same-connection declarations win within a generation; public defaults fill gaps.
-      const protocol = m.api ?? m.piApi ?? (wire === 'openai-chat' ? 'openai-completions' : wire);
+      const protocol = m.api ?? m.piApi ?? discoveredCopilotApi ?? (wire === 'openai-chat' ? 'openai-completions' : wire);
       const generationCandidates: Array<{ id: string; metadata: ModelMetadata }> =
         publicGenerationCandidates.filter(candidate => candidate.protocol === protocol);
       if (imported?.inheritedFrom) generationCandidates.push({

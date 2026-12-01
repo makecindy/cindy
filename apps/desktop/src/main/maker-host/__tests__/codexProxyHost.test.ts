@@ -1685,11 +1685,14 @@ describe('chatBridgeCapabilitiesForRoute', () => {
 
   // #10269: Carbon discovery has only an ID, unlike the existing explicit API cases.
   // #11326, unit: a discovered Responses entry must enter the native bridge with the OAuth defaults enabled.
+  // #14313: Chat-only and Messages-only IDs absent from both catalogs must use their advertised API.
   it.each([
     ...['individual', 'business', 'enterprise'].flatMap(account => ['anthropic-messages', 'openai-responses', 'openai-completions']
       .map(api => ({ account, api, discovered: false, transparent: false }))),
     { account: 'business', api: 'openai-responses', discovered: true, transparent: false },
     { account: 'business', api: 'openai-responses', discovered: true, transparent: true },
+    { account: 'business', api: 'openai-completions', discovered: true, transparent: false },
+    { account: 'business', api: 'anthropic-messages', discovered: true, transparent: false },
   ])('keeps the Copilot adapter for $api on the $account host (discovered: $discovered, transparent: $transparent)', async ({ account, api, discovered, transparent }) => {
     const host = await freshCodexProxyHost();
     const { setCustomProviders } = await import('../active-catalog.js');
@@ -1700,17 +1703,22 @@ describe('chatBridgeCapabilitiesForRoute', () => {
     const row = PROVIDER_MODEL_CATALOG.providers['github-copilot'].find(model => api === 'openai-completions'
       ? model.id === 'gemini-4-carbon' : model.execution.pi.api === api)!;
     const token = `fixture-token;proxy-ep=proxy.${account}.githubcopilot.com;`;
-    const modelId = discovered ? 'gpt-6.2-sol' : row.id;
+    const modelId = !discovered ? row.id : api === 'openai-completions' ? 'unlisted-chat-only'
+      : api === 'anthropic-messages' ? 'unlisted-messages-only' : 'gpt-6.2-sol';
+    const endpoint = api === 'openai-completions' ? '/chat/completions'
+      : api === 'anthropic-messages' ? '/v1/messages' : '/responses';
     const requestPath = '/v1/responses';
-    const upstream = transparent ? 'https://api.business.githubcopilot.com' : row.upstream;
+    const upstream = transparent || (discovered && api !== 'openai-responses')
+      ? 'https://api.business.githubcopilot.com' : row.upstream;
     const models = discovered ? mergeDiscoveredRuntimeModels([], parseModelsListResponse(
-      { data: [{ id: modelId, supported_endpoints: ['/responses'] }] }, row.upstream + '/models',
+      { data: [{ id: modelId, supported_endpoints: [endpoint] }] }, upstream + '/models',
     )!) : [{ id: row.id, name: row.name, ...(api === 'openai-completions' ? {} : { api: api as 'anthropic-messages' | 'openai-responses' }) }];
     setCustomProviders([buildUserProvider({ id: 'copilot-account', name: 'Copilot',
       auth: { method: 'oauth', oauth: providerPresetOAuth('github-copilot')! },
       runtimes: { codex: { baseUrl: upstream, catalogPresetId: 'github-copilot',
         ...(transparent ? { requestPath } : {}),
-        wireProtocol: api === 'openai-completions' ? 'anthropic-messages' : api as 'anthropic-messages' | 'openai-responses',
+        wireProtocol: discovered ? 'openai-responses'
+          : api === 'openai-completions' ? 'anthropic-messages' : api as 'anthropic-messages' | 'openai-responses',
         models } },
     })]);
     setOAuthTokenReader(() => token);
@@ -1741,7 +1749,7 @@ describe('chatBridgeCapabilitiesForRoute', () => {
         apiKey: token,
         upstream: `https://api.${account}.githubcopilot.com`,
         copilotOAuth: api === 'openai-responses',
-        row: expect.objectContaining({ id: modelId, upstream: row.upstream }),
+        row: expect.objectContaining({ id: modelId, upstream }),
       }));
       const nativeOptions = (mockState.createPiProviderFetch.mock.calls as unknown as Array<[{ row: typeof row }]>).at(-1)![0];
       expect(providerModelAdapterId(nativeOptions.row)).toBe('github-copilot');
