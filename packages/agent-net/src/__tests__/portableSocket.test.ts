@@ -13,15 +13,19 @@ import { PROTOCOL_VERSION } from '@cindy/device-link-protocol';
 import { DeviceLinkClient, providerShareGuestPeer, SERVER_CAPABILITY_NOTIFY } from '@cindy/device-link';
 import { AgentNetSocket } from '../portableSocket.js';
 import { SessionLanes } from '../session/lanes.js';
-import { AGENT_NET_SESSION_V2, type PeerChannel, type RosterEntry, type TransportOptions } from '../types.js';
+import { AGENT_NET_SESSION_V2, ChannelEvents, type PeerChannel, type RosterEntry, type TransportOptions } from '../types.js';
 
 // A simultaneous dial can replace an admitted channel while its first link-open
 // is still in flight. Exercise real frame admission, routing and reply handling;
 // an already-established-channel test cannot expose this controlled ordering.
-it.each(['before', 'in-flight', 'revoked', 'rotated', 'stale-presence', 'replacement-closed', 'guest-restart', 'preferred-inbound-restart'] as const)(
+// Disabled remote control must return its denial on that same selected route,
+// for link-open and invoke, even when authenticated bytes arrived on a retired channel.
+it.each(['before', 'in-flight', 'preferred-first', 'preferred-inbound-first', 'closed-dial', 'remote-disabled', 'remote-disabled-inbound', 'revoked', 'rotated', 'stale-presence', 'replacement-closed', 'guest-restart', 'preferred-inbound-restart'] as const)(
   'handles %s frames during simultaneous-dial channel replacement', async mode => {
     const sameDirection = mode === 'guest-restart' || mode === 'preferred-inbound-restart';
-    const local = generateIdentity(mode === 'preferred-inbound-restart' ? 'z-host' : 'a-host'), remote = generateIdentity('b-controller');
+    const denied = mode === 'remote-disabled' || mode === 'remote-disabled-inbound';
+    const preferredInboundFirst = mode === 'preferred-inbound-first' || mode === 'remote-disabled-inbound';
+    const local = generateIdentity(mode === 'preferred-inbound-restart' || preferredInboundFirst ? 'z-host' : 'a-host'), remote = generateIdentity('b-controller');
     const { root, bootstrap } = createPrivateNetwork('Channel handover', local);
     const member = (identity: typeof remote): DeviceView => ({
       certificate: issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity, role: 'member' }),
@@ -30,20 +34,19 @@ it.each(['before', 'in-flight', 'revoked', 'rotated', 'stale-presence', 'replace
     const uplink = Object.assign(new EventEmitter(), { kind: 'agent-net' as const, devices: [member(remote)], delegations: [],
       send() {}, presence() {}, onDatagram() {}, close() {} });
     const makeChannel = () => {
-      let receive!: (bytes: Uint8Array) => void;
-      let finish: () => void = () => undefined;
+      const events = new ChannelEvents();
       const sent: Array<{ kind: string; id?: string }> = [];
       const channel: PeerChannel = {
         remoteId: Buffer.from(remote.transportKey, 'base64url').toString('hex'),
         send(bytes) { sent.push(JSON.parse(Buffer.from(bytes).subarray(4).toString())); },
-        onData(handler) { receive = handler; }, onClose(handler) { finish = handler; },
+        onData(handler) { events.onData(handler); }, onClose(handler) { events.onClose(handler); },
         // A graceful core close drains already-written bytes; they may arrive
         // after the replacement is admitted. No artificial delay or retry.
         close() {}, path: () => 'relay',
       };
-      return { channel, sent, finish() { finish(); }, deliver(frame: object) {
+      return { channel, sent, finish() { events.close(); }, deliver(frame: object) {
         const body = Buffer.from(JSON.stringify(frame)), header = Buffer.alloc(4); header.writeUInt32BE(body.length);
-        receive(Buffer.concat([header, body]));
+        events.data(Buffer.concat([header, body]));
       } };
     };
     const old = makeChannel(), preferred = makeChannel();
@@ -54,7 +57,7 @@ it.each(['before', 'in-flight', 'revoked', 'rotated', 'stale-presence', 'replace
       userId: bootstrap.ownerCertificate.subject,
       bindings: { verifyCertificate, createTransport: async options => {
         transport = options;
-        return { id: 'local', dial: {}, connect: async () => preferred.channel, close: async () => undefined };
+        return { id: 'local', dial: {}, connect: async () => preferredInboundFirst ? old.channel : preferred.channel, close: async () => undefined };
       } },
     });
     const received: string[] = [];
@@ -66,12 +69,24 @@ it.each(['before', 'in-flight', 'revoked', 'rotated', 'stale-presence', 'replace
     const request = { v: PROTOCOL_VERSION, kind: 'link-open', id: 'in-flight-open', dst: local.deviceId, payload: {} };
     try {
       socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello', payload: {
-        deviceName: 'Host', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false,
+        deviceName: 'Host', platform: 'test', appVersion: '1', remoteControlEnabled: !denied, busy: false,
       } }));
       // The preferred outgoing handshake is already in progress when the
       // incoming nonpreferred connection is admitted first.
+      if (mode === 'closed-dial') {
+        preferred.deliver({ ...request, id: 'closed-channel-open' });
+        preferred.finish();
+      }
       const preferredDial = sameDirection ? undefined : socket.dial(remote.deviceId);
-      transport.onIncoming(old.channel);
+      // The other handshake can finish first while the remote has already
+      // written its first request on the other channel. CoreChannel keeps
+      // those bytes in ChannelEvents until onData is attached.
+      if (mode === 'preferred-first') {
+        await preferredDial;
+        old.deliver(request);
+      }
+      if (preferredInboundFirst) old.deliver(request);
+      transport.onIncoming(preferredInboundFirst ? preferred.channel : old.channel);
       if (mode === 'before') old.deliver(request);
       if (sameDirection) transport.onIncoming(preferred.channel);
       await preferredDial;
@@ -80,8 +95,17 @@ it.each(['before', 'in-flight', 'revoked', 'rotated', 'stale-presence', 'replace
       if (mode === 'rotated') { uplink.devices = [member(generateIdentity(remote.deviceId))]; uplink.emit('directory'); }
       if (mode === 'replacement-closed') preferred.finish();
       if (mode === 'stale-presence') old.deliver({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { online: true } });
-      else if (mode !== 'before') old.deliver(request);
-      if (sameDirection) {
+      else if (mode !== 'before' && mode !== 'preferred-first' && !preferredInboundFirst) old.deliver(request);
+      if (denied) {
+        expect(preferred.sent).toContainEqual(expect.objectContaining({ kind: 'relay-error', id: request.id,
+          payload: expect.objectContaining({ code: 'REMOTE_DISABLED' }) }));
+        old.deliver({ ...request, kind: 'invoke', id: 'denied-invoke', payload: { channel: 'test:echo', args: [] } });
+        expect(preferred.sent).toContainEqual(expect.objectContaining({ kind: 'relay-error', id: 'denied-invoke',
+          payload: expect.objectContaining({ code: 'REMOTE_DISABLED' }) }));
+        expect(received).not.toContain('link-open');
+        expect(received).not.toContain('invoke');
+      }
+      else if (sameDirection) {
         // A late old close cannot delete the replacement; new RPCs and the
         // already-written old request both get replies on the selected channel.
         old.finish();
@@ -89,8 +113,23 @@ it.each(['before', 'in-flight', 'revoked', 'rotated', 'stale-presence', 'replace
         expect(preferred.sent).toContainEqual(expect.objectContaining({ kind: 'link-accept', id: 'restarted-open' }));
         expect(preferred.sent).toContainEqual(expect.objectContaining({ kind: 'link-accept', id: request.id }));
       }
-      else if (mode === 'before') expect(old.sent).toContainEqual(expect.objectContaining({ kind: 'link-accept', id: request.id }));
-      else if (mode === 'in-flight') expect(preferred.sent).toContainEqual(expect.objectContaining({ kind: 'link-accept', id: request.id }));
+      else if (mode === 'before' || mode === 'closed-dial') {
+        expect(old.sent).toContainEqual(expect.objectContaining({ kind: 'link-accept', id: request.id }));
+        if (mode === 'closed-dial') expect(old.sent).toContainEqual(expect.objectContaining({ kind: 'link-accept', id: 'closed-channel-open' }));
+      }
+      else if (mode === 'in-flight' || mode === 'preferred-first' || preferredInboundFirst) {
+        expect(preferred.sent).toContainEqual(expect.objectContaining({ kind: 'link-accept', id: request.id }));
+        if (mode !== 'in-flight') {
+          // Draining a losing channel cannot revive its presence, or keep
+          // delivering business frames after this identity was revoked.
+          const before = received.length;
+          old.deliver({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { online: true } });
+          expect(received).toHaveLength(before);
+          uplink.devices = []; uplink.emit('directory');
+          old.deliver({ ...request, id: 'after-revocation' });
+          expect(preferred.sent.some(frame => frame.id === 'after-revocation')).toBe(false);
+        }
+      }
       else {
         expect(received).not.toContain(mode === 'stale-presence' ? 'presence-changed' : 'link-open');
         expect(preferred.sent.some(frame => frame.kind === 'link-accept')).toBe(false);
