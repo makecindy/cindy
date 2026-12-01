@@ -10,6 +10,7 @@
  * - 单独运行耗时：2.08s（2026-12-01）。
  */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
 import type { ComponentProps } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ModelGroupsConfig, ModelGroupResolveResult } from '../../../../shared/modelGroups';
@@ -23,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   groupsConfig: {
     routes: [
       { id: 'pr-follow', name: 'PR跟进', strategy: 'order', candidates: [] },
+      { id: 'mr-follow', name: 'MR跟进', strategy: 'order', candidates: [] },
     ],
   } as unknown as ModelGroupsConfig,
 }));
@@ -58,21 +60,26 @@ vi.mock('@/hooks/usePluginModelPickerEngines', () => ({
 vi.mock('@/components/new-chat/ModelSelector', () => ({
   ModelSelectorContent: (
     props: ComponentProps<typeof import('@/components/new-chat/ModelSelector').ModelSelectorContent>,
-  ) => (
-    <div>
-      {props.modelGroups ? (
-        <ModelGroupsPickerSection
-          picker={props.modelGroups}
-          query=""
-          onPicked={() => props.onDismiss?.()}
-          variant="all"
-        />
-      ) : null}
-      <button type="button" onClick={() => props.onDismiss?.()}>
-        Dismiss
-      </button>
-    </div>
-  ),
+  ) => {
+    const [groupsOnly, showGroupsOnly] = useState(false);
+    return (
+      <div>
+        <button type="button" onClick={() => showGroupsOnly(true)}>Model groups</button>
+        {props.modelGroups ? (
+          <ModelGroupsPickerSection
+            key={groupsOnly ? 'groups' : 'all'}
+            picker={props.modelGroups}
+            query=""
+            onPicked={() => props.onDismiss?.()}
+            variant={groupsOnly ? undefined : 'all'}
+          />
+        ) : null}
+        <button type="button" onClick={() => props.onDismiss?.()}>
+          Dismiss
+        </button>
+      </div>
+    );
+  },
 }));
 
 const initial: GhostCardModelSelection = {
@@ -141,6 +148,52 @@ it('waits for model group preview and dispatches the resolved route with modelGr
       modelGroup: 'pr-follow',
     });
   });
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+it('dispatches only the latest model group when the user changes category during preview', async () => {
+  let finishFirst!: (result: ModelGroupResolveResult) => void;
+  let finishSecond!: (result: ModelGroupResolveResult) => void;
+  mocks.previewModelGroup
+    .mockImplementationOnce(() => new Promise((done) => { finishFirst = done; }))
+    .mockImplementationOnce(() => new Promise((done) => { finishSecond = done; }));
+  const onSelect = vi.fn();
+  const onClose = vi.fn();
+  render(
+    <GhostCardModelSelect
+      rect={{ top: 0, left: 0, width: 160, height: 30 }}
+      initial={initial}
+      onSelect={onSelect}
+      onClose={onClose}
+    />,
+  );
+
+  fireEvent.click(screen.getByText('PR跟进'));
+  fireEvent.click(screen.getByText('Model groups'));
+  fireEvent.click(screen.getByText('MR跟进'));
+  const routed: ModelGroupResolveResult = {
+    outcome: 'routed',
+    groupName: 'PR跟进',
+    route: { agentKind: 'codex', providerId: 'openai-a', model: 'first-model' },
+    modelName: 'First model',
+    sourceName: 'OpenAI',
+    why: 'order',
+    quota: null,
+    trace: [],
+  };
+  await act(async () => finishFirst(routed));
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+
+  await act(async () => finishSecond({
+    ...routed,
+    groupName: 'MR跟进',
+    route: { ...routed.route, model: 'second-model' },
+  }));
+  expect(onSelect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    modelGroup: 'mr-follow',
+    model: 'second-model',
+  }));
   expect(onClose).toHaveBeenCalledTimes(1);
 });
 

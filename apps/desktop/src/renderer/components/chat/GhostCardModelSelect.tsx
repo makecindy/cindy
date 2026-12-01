@@ -40,6 +40,7 @@ export function GhostCardModelSelect({
   const [route, setRoute] = useState(initial);
   const draft = useRef(initial);
   const closed = useRef(false);
+  const selectionSequence = useRef(0);
   // A model row was chosen (even the current one): that is a decision to dispatch, unlike an outside click.
   const picked = useRef(false);
   const isAcpRoute = route?.agentKind === 'acp';
@@ -93,13 +94,14 @@ export function GhostCardModelSelect({
     },
   });
   const pickGroup = async (selection: ModelGroupSelection): Promise<boolean> => {
+    const sequence = ++selectionSequence.current;
     let preview: Awaited<ReturnType<typeof previewModelGroup>> | null;
     try {
       preview = await previewModelGroup(selection);
     } catch {
       preview = null;
     }
-    if (closed.current) return false;
+    if (closed.current || sequence !== selectionSequence.current) return false;
     if (preview?.outcome !== 'routed') {
       toast.error(t('chat.ghostCall.modelSelectFailed'));
       return false;

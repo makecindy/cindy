@@ -4,6 +4,7 @@
  * Host dismissal and a remote view. Protects plugin-security §3 and DESIGN §4; tier: unit.
  * Standalone wall time: 2.18s (2026-10-28). */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
 import { PluginModelPickerHost } from '../PluginModelPickerHost';
@@ -17,6 +18,7 @@ const modelGroupMocks = vi.hoisted(() => ({
   config: {
     routes: [
       { id: 'pr-follow', name: 'PR跟进', strategy: 'order', candidates: [] },
+      { id: 'mr-follow', name: 'MR跟进', strategy: 'order', candidates: [] },
     ],
   } as unknown as ModelGroupsConfig,
 }));
@@ -43,7 +45,9 @@ vi.mock('@/components/new-chat/ModelRouteSelector', () => ({
     props: ComponentProps<
       typeof import('@/components/new-chat/ModelSelector').ModelSelectorContent
     >,
-  ) => (
+  ) => {
+    const [groupsOnly, showGroupsOnly] = useState(false);
+    return (
     <>
       <button
         onClick={() =>
@@ -86,11 +90,13 @@ vi.mock('@/components/new-chat/ModelRouteSelector', () => ({
       </button>
       {props.modelGroups ? (
         <>
+          <button type="button" onClick={() => showGroupsOnly(true)}>Model groups</button>
           <ModelGroupsPickerSection
+            key={groupsOnly ? 'groups' : 'all'}
             picker={props.modelGroups}
             query=""
             onPicked={() => props.onDismiss?.()}
-            variant="all"
+            variant={groupsOnly ? undefined : 'all'}
           />
           {props.modelGroups.onPickMerged ? (
             <button
@@ -108,7 +114,8 @@ vi.mock('@/components/new-chat/ModelRouteSelector', () => ({
       ) : null}
       <button onClick={() => props.onDismiss?.()}>Dismiss popover</button>
     </>
-  ),
+    );
+  },
 }));
 let selectedLocation: string | undefined;
 let push: (request: PluginModelPickerPresentation) => void;
@@ -390,6 +397,55 @@ it('waits for model group resolution in popover instead of cancelling on synchro
     effort: 'high',
     fastMode: false,
     modelGroup: 'pr-follow',
+  }));
+});
+
+it.each(['popover', 'dialog'])('uses the latest model group across categories in the %s', async (surface) => {
+  let finishFirst!: (value: ModelGroupResolveResult) => void;
+  let finishSecond!: (value: ModelGroupResolveResult) => void;
+  modelGroupMocks.resolveModelGroup
+    .mockImplementationOnce(() => new Promise((done) => { finishFirst = done; }))
+    .mockImplementationOnce(() => new Promise((done) => { finishSecond = done; }));
+  const routed: ModelGroupResolveResult = {
+    outcome: 'routed',
+    groupName: 'PR跟进',
+    route: { agentKind: 'codex', providerId: 'openai-a', model: 'first-model' },
+    modelName: 'First model',
+    sourceName: 'OpenAI',
+    why: 'order',
+    quota: null,
+    trace: [],
+  };
+  render(<PluginModelPickerHost />);
+  act(() => push({
+    ...request,
+    initial: { agentKind: 'codex', providerId: 'openai-a', model: 'old-model', effort: '', fastMode: false },
+    ...(surface === 'popover' ? { pageAnchor: { guestId: 42, rect: { x: 20, y: 30, width: 160, height: 32 } } } : {}),
+  }));
+
+  fireEvent.click(screen.getByText('PR跟进'));
+  fireEvent.click(screen.getByText('Model groups'));
+  fireEvent.click(screen.getByText('MR跟进'));
+  await act(async () => finishFirst(routed));
+  expect(resolve).not.toHaveBeenCalled();
+  if (surface === 'dialog') {
+    fireEvent.click(screen.getByRole('button', { name: zh.settings.ghosts.modelPicker.useConfiguration }));
+    expect(resolve).not.toHaveBeenCalled();
+  }
+
+  await act(async () => finishSecond({
+    ...routed,
+    groupName: 'MR跟进',
+    route: { ...routed.route, model: 'second-model' },
+  }));
+  if (surface === 'dialog') {
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: zh.settings.ghosts.modelPicker.useConfiguration }));
+    });
+  }
+  expect(resolve).toHaveBeenCalledExactlyOnceWith('request', expect.objectContaining({
+    modelGroup: 'mr-follow',
+    model: 'second-model',
   }));
 });
 

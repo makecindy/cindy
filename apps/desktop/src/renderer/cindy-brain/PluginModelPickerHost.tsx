@@ -53,7 +53,7 @@ export function PluginModelPickerPopover({
     override?: { effort?: string; fastMode?: true | 'ultrafast' },
   ): Promise<boolean> => {
     if (settled.current || lock.current) return false;
-    const sequence = answerSequence.current;
+    const sequence = ++answerSequence.current;
     setError(false);
     let resolved: Awaited<ReturnType<typeof resolveModelGroup>> | null;
     try {
@@ -336,25 +336,37 @@ export function PluginModelPickerDialog({
   );
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(false);
+  const [resolving, setResolving] = useState(false);
+  const selectionSequence = useRef(0);
+  const lock = useRef(false);
+  const selectRoute = (next: PluginModelPickerRoute) => {
+    if (lock.current) return false;
+    ++selectionSequence.current;
+    setResolving(false);
+    setRoute(next);
+    setError(false);
+    return true;
+  };
   const pluginEngines = usePluginModelPickerEngines({
     enabled: true,
     allowRemote: request.allowRemote === true,
     hostDeviceId: deviceId,
     active: route,
-    onSelect: (selection) => {
-      setRoute({
+    onSelect: (selection) =>
+      selectRoute({
         ...(selection.deviceId ? { agentDeviceId: selection.deviceId } : {}),
         agentKind: 'acp',
         providerId: selection.providerId,
         model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
         effort: selection.effort ?? '',
         fastMode: false,
-      });
-      setError(false);
-      return true;
-    },
+      }),
   });
   const pickDialogGroup = async (selection: ModelGroupSelection): Promise<boolean> => {
+    if (lock.current) return false;
+    const sequence = ++selectionSequence.current;
+    setResolving(true);
+    setError(false);
     const location = request.allowRemote ? undefined : { agentDeviceId: null };
     let resolved: Awaited<ReturnType<typeof resolveModelGroup>> | null;
     try {
@@ -364,12 +376,14 @@ export function PluginModelPickerDialog({
     } catch {
       resolved = null;
     }
+    if (sequence !== selectionSequence.current) return false;
     if (resolved?.outcome !== 'routed') {
+      setResolving(false);
       setError(true);
       return false;
     }
     const isAcp = resolved.route.agentKind === 'acp';
-    setRoute({
+    return selectRoute({
       ...(resolved.route.agentDeviceId ? { agentDeviceId: resolved.route.agentDeviceId } : {}),
       providerId: resolved.route.providerId,
       model: isAcp ? (resolved.route.model || PLUGIN_ENGINE_DEFAULT_MODEL) : resolved.route.model,
@@ -378,13 +392,12 @@ export function PluginModelPickerDialog({
       fastMode: isAcp ? false : (resolved.route.fastMode ?? false),
       modelGroup: selection.id,
     });
-    setError(false);
-    return true;
   };
-  const lock = useRef(false);
   const answer = async (value: PluginModelPickerRoute | null) => {
     if (lock.current) return;
     lock.current = true;
+    ++selectionSequence.current;
+    setResolving(false);
     setBusy(true);
     setError(false);
     try {
@@ -403,7 +416,7 @@ export function PluginModelPickerDialog({
       title={t('settings.ghosts.modelPicker.title', { name: request.ghostName })}
       confirmText={t('settings.ghosts.modelPicker.useConfiguration')}
       maxWidth={460}
-      confirmDisabled={!route}
+      confirmDisabled={!route || resolving}
       loading={busy}
       onConfirm={() => {
         void answer(route ?? null);
@@ -449,18 +462,16 @@ export function PluginModelPickerDialog({
             onFastModeChange={(fastMode) => {
               setRoute((r) => (r ? { ...r, fastMode } : r));
             }}
-            onUnifiedSelect={({ providerId, modelId, engine, effort, fast, agentDevice }) => {
-              setRoute({
+            onUnifiedSelect={({ providerId, modelId, engine, effort, fast, agentDevice }) =>
+              selectRoute({
                 ...(agentDevice?.deviceId ? { agentDeviceId: agentDevice.deviceId } : {}),
                 providerId,
                 model: modelId,
                 agentKind: engine,
                 effort: effort ?? '',
                 fastMode: fast,
-              });
-              setError(false);
-              return true;
-            }}
+              })
+            }
           />
           {error && (
             <ErrorNotice className="mt-3" message={t('settings.ghosts.modelPicker.unavailable')} />
