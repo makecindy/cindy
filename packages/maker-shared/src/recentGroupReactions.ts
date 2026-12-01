@@ -6,6 +6,8 @@ interface ReactionUse { emoji: string; usedAt: number }
 interface Storage {
   getItem(key: string): string | null | Promise<string | null>;
   setItem(key: string, value: string): void | Promise<void>;
+  /** Desktop windows share a storage key but have independent in-process queues. */
+  withWriteLock?(key: string, write: () => Promise<void>): Promise<void>;
 }
 
 function decode(raw: string | null): ReactionUse[] {
@@ -29,7 +31,7 @@ export function createRecentGroupReactions(storage: Storage) {
     if (!owner) return;
     const key = 'cindy.group-reactions.recent.v1.' + encodeURIComponent(owner);
     // Serialize read/merge/write on mobile, including a picker opening during a write.
-    pending = pending.then(async () => {
+    const merge = async () => {
       let saved: ReactionUse[] = [];
       let readable = true;
       try { saved = decode(await storage.getItem(key)); } catch { readable = false; }
@@ -45,7 +47,9 @@ export function createRecentGroupReactions(storage: Storage) {
         for (const listener of listeners) listener();
       }
       if (use && readable) await storage.setItem(key, JSON.stringify(recent));
-    }).catch(() => { /* Keep this session's choices if storage is unavailable. */ });
+    };
+    pending = pending.then(() => use && storage.withWriteLock ? storage.withWriteLock(key, merge) : merge())
+      .catch(() => { /* Keep this session's choices if storage is unavailable. */ });
     return pending;
   }
 

@@ -6,7 +6,7 @@ import { Tooltip } from '@/components/ui/tooltip';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '@/lib/toast';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { ChatReactionReads, useChatReactions } from '../useChatReactions';
+import { ChatReactionReads, createDesktopRecentGroupReactions, useChatReactions } from '../useChatReactions';
 import { GroupReactionFixture } from './GroupReactionFixture';
 import type { BotGroupMemberView, BotGroupMessageView, ChatReactor } from '../../../../shared/botGroupChat';
 
@@ -117,6 +117,34 @@ it('orders six quick reactions after a clock rollback, even when writes finish o
   } finally {
     localStorage.removeItem(key);
     act(() => setDataOwnerGeneration(null));
+  }
+});
+
+// Each renderer has its own module instance but shares the origin's storage and lock manager.
+it('restores both concurrent additions from separate group windows in tap order', async () => {
+  const locks = new Map<string, Promise<void>>();
+  vi.stubGlobal('navigator', { locks: { request(key: string, write: () => Promise<void>) {
+    const operation = (locks.get(key) ?? Promise.resolve()).then(write);
+    locks.set(key, operation);
+    return operation;
+  } } });
+  const firstWindow = createDesktopRecentGroupReactions();
+  const secondWindow = createDesktopRecentGroupReactions();
+  const owner = 'quick-reaction-windows';
+  await Promise.all([firstWindow.load(owner), secondWindow.load(owner)]);
+  const time = Date.now();
+  const now = vi.spyOn(Date, 'now');
+  try {
+    now.mockReturnValue(time);
+    const first = firstWindow.addition(owner, '🌱');
+    now.mockReturnValue(time + 100);
+    const second = secondWindow.addition(owner, '🚀');
+    await Promise.all([second(), first()]);
+    const reopened = createDesktopRecentGroupReactions();
+    await reopened.load(owner);
+    expect(reopened.choices(owner).slice(0, 2)).toEqual(['🚀', '🌱']);
+  } finally {
+    now.mockRestore();
   }
 });
 

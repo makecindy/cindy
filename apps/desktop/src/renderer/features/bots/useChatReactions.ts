@@ -3,10 +3,14 @@ import type { BotGroupMessageView } from '../../../shared/botGroupChat';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { createRecentGroupReactions } from '@cindy/maker-shared/recent-group-reactions';
 
-export const recentGroupReactions = createRecentGroupReactions({
-  getItem: key => window.localStorage.getItem(key),
-  setItem: (key, value) => window.localStorage.setItem(key, value),
-});
+export function createDesktopRecentGroupReactions() {
+  return createRecentGroupReactions({
+    getItem: key => window.localStorage.getItem(key),
+    setItem: (key, value) => window.localStorage.setItem(key, value),
+    withWriteLock: async (key, write) => navigator.locks ? navigator.locks.request(key, write) : write(),
+  });
+}
+export const recentGroupReactions = createDesktopRecentGroupReactions();
 
 type Reactions = NonNullable<BotGroupMessageView['reactions']>;
 const empty: Reactions = [];
