@@ -6,6 +6,7 @@ import { download, createDownloadProgressReporter } from '../../../desktop/src/m
 import { atomicWriteFileSync } from '../../../desktop/src/main/utils/atomicWriteFile.js';
 import { withSecurityBoundaryLock } from '../../../desktop/src/main/device-link/crossProcessLock.js';
 import { probeBinaryVersion } from '../../../desktop/src/main/agent-binaries/binary-version-probe.js';
+import { renameWithTransientRetry } from '../../../desktop/src/main/agent-binaries/pi-publish-rename.js';
 import { PiKernelError, VERSION } from '../../../desktop/src/main/agent-binaries/pi-kernel-selection.js';
 import { PiKernelManagerCore, type PiKernelManagerDeps, type PiKernelRelease } from '../../../desktop/src/main/agent-binaries/pi-kernel-manager-core.js';
 import type { PiKernelSource, PiKernelState } from '../../../desktop/src/shared/piKernel.js';
@@ -52,20 +53,75 @@ function parseOfficialRelease(value: unknown, base: string): HostRelease {
 
 async function fetchJson(url: string, signal: AbortSignal): Promise<unknown> { const response = await hostOutbound.outboundFetch(url, { signal, redirect: 'error', headers: { Accept: 'application/json' } }); if (!response.ok) throw new Error(`Pi release lookup failed (${response.status})`); return response.json(); }
 
-async function installHostPiBinaryRelease(root: string, release: HostRelease, signal: AbortSignal, onPhase?: (phase: 'download' | 'verify' | 'activate') => void, onDownloadProgress?: (progress: DownloadProgress) => void) {
-  await fs.mkdir(root, { recursive: true }); const stage = await fs.mkdtemp(path.join(path.dirname(root), '.pi-update-')); const destination = path.join(root, `${release.version}-${randomUUID()}`); let published = false;
-  try { const archive = path.join(stage, `release.${release.format}`); const unpacked = path.join(stage, 'unpacked'); await fs.mkdir(unpacked); onPhase?.('download'); const progress = createDownloadProgressReporter({ total: release.size ?? null, emit: value => onDownloadProgress?.(value) }); const origin = new URL(release.url); const allowDownloadUrl = (value: string) => { try { const next = new URL(value); if (next.username || next.password || next.protocol !== 'https:') return false; if (origin.hostname === 'github.com') return ['github.com', 'objects.githubusercontent.com', 'github-releases.githubusercontent.com', 'release-assets.githubusercontent.com'].includes(next.hostname); return next.origin === origin.origin && next.pathname.startsWith(origin.pathname.slice(0, origin.pathname.lastIndexOf('/') + 1)); } catch { return false; } }; await download({ url: release.url, targetPath: archive, sha256: release.sha256, expectedSize: release.size, maxBytes: MAX_ARCHIVE_BYTES, redirect: 'follow', isUrlAllowed: allowDownloadUrl, resume: false, signal, request: async (url, init) => ({ response: await hostOutbound.outboundFetch(url, { ...init, redirect: 'manual' }) }), ...progress.callbacks }); onPhase?.('verify'); await extractToolArchive(archive, unpacked, release, signal); const nested = path.join(unpacked, 'pi', release.executable); const distribution = await fs.stat(nested).then(stat => stat.isFile()).catch(() => false) ? path.join(unpacked, 'pi') : unpacked; const binary = path.join(distribution, release.executable); if (process.platform !== 'win32') await fs.chmod(binary, 0o755); await fs.rename(distribution, destination); const finalBinary = path.join(destination, release.executable); if (await probeBinaryVersion(finalBinary, signal) !== release.version) throw new Error('Installed Pi version verification failed'); await fs.writeFile(path.join(destination, '.verified'), release.sha256, { mode: 0o600 }); published = true; onPhase?.('activate'); return { binaryPath: finalBinary, version: release.version }; }
-  finally { await fs.rm(stage, { recursive: true, force: true }); if (!published) await fs.rm(destination, { recursive: true, force: true }); }
+async function installHostPiBinaryRelease(
+  root: string, release: HostRelease,
+  { platform, probe }: { platform: NodeJS.Platform; probe: typeof probeBinaryVersion },
+  signal: AbortSignal,
+  onPhase?: (phase: 'download' | 'verify' | 'activate') => void,
+  onDownloadProgress?: (progress: DownloadProgress) => void,
+) {
+  await fs.mkdir(root, { recursive: true });
+  const stage = await fs.mkdtemp(path.join(path.dirname(root), '.pi-update-'));
+  const destination = path.join(root, `${release.version}-${randomUUID()}`);
+  let published = false;
+  try {
+    const archive = path.join(stage, `release.${release.format}`);
+    const unpacked = path.join(stage, 'unpacked');
+    await fs.mkdir(unpacked);
+    onPhase?.('download');
+    const progress = createDownloadProgressReporter({
+      total: release.size ?? null,
+      emit: value => onDownloadProgress?.(value),
+    });
+    const origin = new URL(release.url);
+    const allowDownloadUrl = (value: string) => {
+      try {
+        const next = new URL(value);
+        if (next.username || next.password || next.protocol !== 'https:') return false;
+        if (origin.hostname === 'github.com') {
+          return ['github.com', 'objects.githubusercontent.com', 'github-releases.githubusercontent.com', 'release-assets.githubusercontent.com'].includes(next.hostname);
+        }
+        return next.origin === origin.origin && next.pathname.startsWith(origin.pathname.slice(0, origin.pathname.lastIndexOf('/') + 1));
+      } catch {
+        return false;
+      }
+    };
+    await download({
+      url: release.url, targetPath: archive, sha256: release.sha256, expectedSize: release.size,
+      maxBytes: MAX_ARCHIVE_BYTES, redirect: 'follow', isUrlAllowed: allowDownloadUrl, resume: false, signal,
+      request: async (url, init) => ({ response: await hostOutbound.outboundFetch(url, { ...init, redirect: 'manual' }) }),
+      ...progress.callbacks,
+    });
+    onPhase?.('verify');
+    await extractToolArchive(archive, unpacked, release, signal);
+    const nested = path.join(unpacked, 'pi', release.executable);
+    const distribution = await fs.stat(nested).then(stat => stat.isFile()).catch(() => false)
+      ? path.join(unpacked, 'pi') : unpacked;
+    const binary = path.join(distribution, release.executable);
+    if (platform !== 'win32') await fs.chmod(binary, 0o755);
+    await renameWithTransientRetry(distribution, destination, { platform, signal });
+    const finalBinary = path.join(destination, release.executable);
+    if (await probe(finalBinary, signal) !== release.version) throw new Error('Installed Pi version verification failed');
+    await fs.writeFile(path.join(destination, '.verified'), release.sha256, { mode: 0o600 });
+    published = true;
+    onPhase?.('activate');
+    return { binaryPath: finalBinary, version: release.version };
+  } finally {
+    await fs.rm(stage, { recursive: true, force: true });
+    if (!published) await fs.rm(destination, { recursive: true, force: true });
+  }
 }
 
-export function createHostPiKernelManager(userDataDir: string, overrides?: Partial<HostPiKernelDeps> & { officialBaseUrl?: string }): HostPiKernelManager {
+export function createHostPiKernelManager(userDataDir: string, overrides?: Partial<HostPiKernelDeps> & { officialBaseUrl?: string; platform?: NodeJS.Platform }): HostPiKernelManager {
   const root = path.join(userDataDir, 'pi'); const base = overrides?.officialBaseUrl ?? defaultOfficialBaseUrl();
+  const platform = overrides?.platform ?? process.platform;
+  const probe = overrides?.probe ?? probeBinaryVersion;
   const deps: HostPiKernelDeps = {
-    current: overrides?.current ?? (() => undefined), probe: overrides?.probe ?? probeBinaryVersion,
+    current: overrides?.current ?? (() => undefined), probe,
     lookup: overrides?.lookup ?? (async (source, signal) => source === 'upstream'
       ? parseUpstreamRelease(await fetchJson('https://api.github.com/repos/earendil-works/pi/releases/latest', signal))
       : parseOfficialRelease(await fetchJson(`${base.replace(/\/$/, '')}/manifest-${process.platform}-${process.arch}.json`, signal), base)),
-    install: overrides?.install ?? ((root, release, signal, onPhase, onDownloadProgress) => installHostPiBinaryRelease(root, release as HostRelease, signal, onPhase, onDownloadProgress as (progress: DownloadProgress) => void)),
+    install: overrides?.install ?? ((root, release, signal, onPhase, onDownloadProgress) => installHostPiBinaryRelease(root, release as HostRelease, { platform, probe }, signal, onPhase, onDownloadProgress as (progress: DownloadProgress) => void)),
     writeSelection: overrides?.writeSelection ?? atomicWriteFileSync,
     beforePublish: overrides?.beforePublish,
     lock: overrides?.lock ?? (async operation => { await fs.mkdir(root, { recursive: true }); return withSecurityBoundaryLock(path.join(root, 'install.lock'), { label: 'pi-kernel-install', waitMs: 0 }, async status => { if (!status.held) throw new PiKernelError('busy'); return operation(); }); }),

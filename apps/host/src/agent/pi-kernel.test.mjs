@@ -1,10 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import timers from 'node:timers/promises';
 import { resolveRemoteText } from '@cindy/device-link';
+import { hostOutbound } from '../outbound.mjs';
 import { createHostPiKernelManager, createHostPiKernelProvider } from './pi-kernel.js';
+
+const require = createRequire(new URL('../../../desktop/package.json', import.meta.url));
+const JSZip = require('jszip');
 
 test('Host Pi kernel manager reports and installs an explicitly selected release', async () => {
   const calls = [];
@@ -19,6 +26,49 @@ test('Host Pi kernel manager reports and installs an explicitly selected release
   });
   assert.equal((await manager.install({ source: 'official', version: '1.2.3' })), '1.2.3');
   assert.deepEqual(calls.map(([kind]) => kind), ['beforePublish', 'selection']);
+});
+
+// Unit regression for #14270: Desktop already covered #5204, but the Host
+// manager's real installer failed before writing its selection on the first EPERM.
+// Substitute only the fetch, version probe, Windows rename errors and retry clock.
+test('Host Pi install publishes and selects a version after transient Windows rename failures', async t => {
+  const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'host-pi-publish-'));
+  t.after(() => fs.rm(userDataDir, { recursive: true, force: true }));
+  const root = path.join(userDataDir, 'pi');
+  const version = '1.2.3';
+  const executable = 'pi.exe';
+  const zip = new JSZip();
+  zip.file(`pi/${executable}`, version);
+  const archive = await zip.generateAsync({ type: 'nodebuffer' });
+  const sha256 = createHash('sha256').update(archive).digest('hex');
+  t.mock.method(hostOutbound, 'outboundFetch', async () => new Response(archive));
+
+  const rename = fs.rename.bind(fs);
+  const transientCodes = ['EPERM', 'EBUSY', 'EACCES'];
+  t.mock.method(fs, 'rename', async (from, to) => {
+    if (path.dirname(to) === root && path.basename(from) === 'pi') {
+      const code = transientCodes.shift();
+      if (code) throw Object.assign(new Error(code), { code });
+    }
+    await rename(from, to);
+  });
+  const delays = [];
+  t.mock.method(timers, 'setTimeout', async ms => { delays.push(ms); });
+  const manager = createHostPiKernelManager(userDataDir, {
+    platform: 'win32',
+    officialBaseUrl: 'https://example.test',
+    lookup: async () => ({
+      version, sha256, url: 'https://example.test/pi.zip', format: 'zip', executable,
+    }),
+    probe: binary => fs.readFile(binary, 'utf8'),
+  });
+
+  assert.equal(await manager.install({ source: 'upstream', version }), version);
+  assert.deepEqual(delays, [250, 500, 1000]);
+  const selection = JSON.parse(await fs.readFile(path.join(root, 'selected.json'), 'utf8'));
+  assert.equal(selection.version, version);
+  assert.equal(await fs.readFile(path.join(root, selection.directory, '.verified'), 'utf8'), sha256);
+  assert.deepEqual(await fs.readdir(userDataDir), ['pi']);
 });
 
 test('Host Pi kernel status reports the harness-resolved binary without a saved selection', async () => {
