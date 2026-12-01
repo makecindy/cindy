@@ -124,7 +124,10 @@ export class PiKernelManagerCore {
             directory: path.basename(path.dirname(installed.binaryPath)) };
           this.deps.writeSelection(this.selectionFile(), JSON.stringify(selection));
           activated = true;
-          this.restartRequired = this.deps.restartRequired?.(this.deps.current()) ?? true;
+          // A restart requirement is sticky for the lifetime of this manager. Desktop
+          // may activate a newly installed binary for future work, but the running
+          // Maker graph still uses the process-time registration until restart.
+          this.restartRequired ||= this.deps.restartRequired?.(this.deps.current()) ?? true;
           this.deps.activate?.(installed.binaryPath);
           return installed.version;
         } finally {
