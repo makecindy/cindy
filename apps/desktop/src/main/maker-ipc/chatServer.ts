@@ -416,7 +416,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     attachmentName,
     attachment: (room, mediaId, name) => ensureAttachmentDownload(room, mediaId, name),
   });
-  const { isAssistant, isCompanion, memberName, shownMessages, shownSnapshot, messageView, messageViews } = groupProjection;
+  const { isAssistant, isCompanion, memberName, publicMemberName, shownMessages, shownSnapshot, messageView, messageViews } = groupProjection;
   const groupCapabilities = () => ({
     supportsListRemoval, supportsDissolve, supportsMemberAvatar, supportsMessageReaders, supportsNotificationSettings,
     supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory,
@@ -1819,7 +1819,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const others = remainingBudget > 0 ? summaries.filter(t => !relevantIds.has(t.rootId)).slice(0, remainingBudget) : [];
     return { summaries: [...relevant, ...others].sort(sortSummaries), ready };
   }
-  const quoteSnapshot = createChatGroupQuote(api, messageView);
+  const quoteSnapshot = createChatGroupQuote(api, groupProjection);
   // Attachments are independent of the text projection. A failed object store
   // request never rejects a room/Thread; subsequent reads retry after a bounded backoff.
   // Until the bytes are here the view keeps a named placeholder in its place, so
@@ -2384,7 +2384,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     return projectChatServerPlan({ selfId, localBot, mayStopWork, startedHere }, plan, members, workspace, readOnly);
   }
   const groupSend = createChatGroupSend({
-    endpoint: config.baseUrl, current, self: () => selfId, api, changed, localBot, isCompanion, memberName,
+    endpoint: config.baseUrl, current, self: () => selfId, api, changed, localBot, isCompanion, memberName, publicMemberName,
     resolveGroup, directSnapshot, groupSnapshot: roomId => recentSnapshot(roomId, true),
     async resumeSend(roomId) {
       await ensureRegistered(); await syncPersonalList();
@@ -2722,7 +2722,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const members = await membersRead;
       const author = members.find(member => member.id === source.authorId);
       const card = buildBotGroupThreadShareCard({ messageId: source.id, threadRootId: source.threadRootId!,
-        authorName: author ? memberName(author, members) : source.author.name,
+        authorName: author ? publicMemberName(author, members) : source.author.name,
         text: threadPreviewText(source) || threadPreviewAttachments(source, attachmentName).map(file => file.name).join(', ') });
       try {
         const posted = await api<{ id: string }>(`/conversations/${room}/messages`, 'POST', {

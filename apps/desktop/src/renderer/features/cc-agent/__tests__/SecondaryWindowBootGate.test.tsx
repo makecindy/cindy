@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SecondaryWindowAssignment } from '../../../../shared/secondaryWindow';
 
 const mocks = vi.hoisted(() => ({
   getBootDeviceId: vi.fn<() => string | null>(),
@@ -13,6 +14,10 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   addSessionDetail: vi.fn(),
   resolveSessionRoute: vi.fn(),
+  syncActiveTurnsFromMain: vi.fn(),
+  waitingForAssignment: false,
+  hotAssignment: null as SecondaryWindowAssignment | null,
+  assignmentListeners: new Set<() => void>(),
 }));
 
 vi.mock('@/lib/sessionService', async (original) => ({
@@ -23,10 +28,32 @@ vi.mock('react-router-dom', () => ({
   useNavigate: () => mocks.navigate,
 }));
 
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: {
+    syncActiveTurnsFromMain: mocks.syncActiveTurnsFromMain,
+  },
+}));
+
 vi.mock('@/lib/secondaryWindow', () => ({
   getBootDeviceId: mocks.getBootDeviceId,
   getBootSessionId: mocks.getBootSessionId,
   getBootMessageClientId: mocks.getBootMessageClientId,
+  getSecondaryWindowAssignment: () => mocks.hotAssignment,
+  isSecondaryWindowWaitingForAssignment: () => mocks.waitingForAssignment,
+  subscribeSecondaryWindowAssignment: (listener: () => void) => {
+    mocks.assignmentListeners.add(listener);
+    return () => {
+      mocks.assignmentListeners.delete(listener);
+    };
+  },
+  applySecondaryWindowAssignment: (payload: SecondaryWindowAssignment) => {
+    mocks.hotAssignment = payload;
+    mocks.waitingForAssignment = false;
+    mocks.getBootSessionId.mockReturnValue(payload.sessionId);
+    mocks.getBootDeviceId.mockReturnValue(payload.deviceId ?? null);
+    mocks.getBootMessageClientId.mockReturnValue(payload.messageClientId ?? null);
+    for (const listener of mocks.assignmentListeners) listener();
+  },
 }));
 
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
@@ -68,6 +95,10 @@ describe('SecondaryWindowBootGate', () => {
     mocks.navigate.mockReset();
     mocks.addSessionDetail.mockReset();
     mocks.resolveSessionRoute.mockReset();
+    mocks.syncActiveTurnsFromMain.mockReset();
+    mocks.waitingForAssignment = false;
+    mocks.hotAssignment = null;
+    mocks.assignmentListeners.clear();
     mocks.getBootSessionId.mockReturnValue('worker-remote');
     mocks.getBootDeviceId.mockReturnValue('device-remote');
     mocks.getVisibleMergedRemoteSessions.mockReturnValue([]);
@@ -254,5 +285,71 @@ describe('SecondaryWindowBootGate', () => {
         },
       ),
     );
+  });
+
+  // 测试价值:
+  // - 生产入口与可观察结果: SecondaryWindowBootGate 的预热 spare 待命与热指派握手；验证 spare 在收到
+  //   assign 前停留在 BootGate（不跳回 /cc-agent）、先注册 assign 监听再报 renderer-ready、收到 assign
+  //   后同步活跃 turn、导航到解析路由，并在 BootGate 卸载后仍可靠上报 presentation-ready。
+  // - Bug／规则依据: 会话副窗预热池双阶段握手（renderer-ready / presentation-ready），避免冷启动卡顿
+  //   与导航卸载取消首帧回报。
+  // - 现有覆盖缺口: 此前仅测冷启动 URL 参数，未覆盖 spare 待命与动态指派。
+  // - 最小失败输入: waitingForAssignment=true 挂载 BootGate，随后通过 onSecondaryWindowAssign 推送指派。
+  // - tier: unit（jsdom）。
+  it('waits in spare mode, subscribes before reporting renderer-ready, and emits presentation-ready even after unmount', async () => {
+    mocks.waitingForAssignment = true;
+    mocks.getBootSessionId.mockReturnValue(null);
+    mocks.getBootDeviceId.mockReturnValue(null);
+    mocks.resolveSessionRoute.mockResolvedValue('/cc-agent/hot-task-1');
+
+    let assignHandler: ((payload: SecondaryWindowAssignment) => void) | null = null;
+    const onSecondaryWindowAssign = vi.fn((cb: (payload: SecondaryWindowAssignment) => void) => {
+      assignHandler = cb;
+      return () => {
+        assignHandler = null;
+      };
+    });
+    const notifySecondaryWindowRendererReady = vi.fn();
+    const notifySecondaryWindowPresentationReady = vi.fn();
+    const prevElectronApi = (window as unknown as { electronAPI?: unknown }).electronAPI;
+    (window as unknown as { electronAPI?: unknown }).electronAPI = {
+      maker: {
+        onSecondaryWindowAssign,
+        notifySecondaryWindowRendererReady,
+        notifySecondaryWindowPresentationReady,
+      },
+    };
+
+    try {
+      const view = render(<SecondaryWindowBootGate />);
+      expect(onSecondaryWindowAssign).toHaveBeenCalledOnce();
+      expect(notifySecondaryWindowRendererReady).toHaveBeenCalledOnce();
+      expect(onSecondaryWindowAssign.mock.invocationCallOrder[0]).toBeLessThan(
+        notifySecondaryWindowRendererReady.mock.invocationCallOrder[0]!,
+      );
+      expect(mocks.navigate).not.toHaveBeenCalled();
+
+      act(() => {
+        assignHandler?.({
+          assignmentId: 7,
+          sessionId: 'hot-task-1',
+          deviceId: null,
+          messageClientId: null,
+        });
+      });
+
+      expect(mocks.syncActiveTurnsFromMain).toHaveBeenCalledOnce();
+      await waitFor(() =>
+        expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/hot-task-1', { replace: true }),
+      );
+
+      // 模拟导航到目标会话路由后 BootGate 立即卸载，presentation-ready 仍必须送达 main
+      view.unmount();
+      await waitFor(() =>
+        expect(notifySecondaryWindowPresentationReady).toHaveBeenCalledExactlyOnceWith(7),
+      );
+    } finally {
+      (window as unknown as { electronAPI?: unknown }).electronAPI = prevElectronApi;
+    }
   });
 });

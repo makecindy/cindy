@@ -792,7 +792,8 @@ export class Session {
       currentOrigin: () => this.currentTurnOrigin,
       isActive: (generation) => this.status === 'active' && !this.terminationStarted
         && generation === this.turnGeneration,
-      isLateAnswer: (generation) => generation !== this.turnGeneration || !this.handle.isTurnRunning?.(),
+      isLateAnswer: (generation) => generation !== this.turnGeneration || !this.handle.isTurnRunning?.()
+        || !this.capabilities.sameTurnSteer.supported,
       resolve: (request) => this.interactionListener!(request),
       deliver: async (text, signal, requestId, displayText, origin, attachments) => {
         if (this.asyncQuestionAnswerDispatcher) {
@@ -2791,7 +2792,9 @@ export class Session {
     if (this.agentKind === 'codex') throw new Error('Codex uses native async questions');
     this.ensureActive();
     if (!this.interactionListener) throw new Error('Question UI is unavailable');
-    if (!this.capabilities.sameTurnSteer.supported) {
+    // A host input queue can admit an answer for the next turn even when the
+    // provider cannot steer. Standalone sessions need their direct delivery path.
+    if (!this.asyncQuestionAnswerDispatcher && !this.capabilities.sameTurnSteer.supported) {
       throw new NotSupportedError('sameTurnSteer', this.capabilities.sameTurnSteer);
     }
     return this.asyncUserQuestions.ask(questions, this.turnGeneration);

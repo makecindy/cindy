@@ -54,15 +54,33 @@ const MAX_VAULT_BYTES = 2 * 1024 * 1024;
 /** 活跃访客续租时节流异步回写 vault：单设备距上次落盘超过 1 小时、且全 vault 距上次活跃回写超过 5 分钟才异步落盘。 */
 const GUEST_ACTIVITY_PERSIST_MS = 60 * 60_000;
 const GUEST_TOUCH_SAVE_COOLDOWN_MS = 5 * 60_000;
-/** 分享者暂时不能登记（关着 Agent-Net、临时出错）或尚未升级：30 分钟后再问。 */
-const RETRY_COOLDOWN_MS = 30 * 60_000;
+/** 分享者明确不支持、关着 Agent-Net 或服务端确认拒绝：30 分钟后再问（对端重启重连后可提前清除）。 */
 const UNSUPPORTED_COOLDOWN_MS = 30 * 60_000;
-/** 分享者离线重连（如重启升级完成）时立即清冷却，但两次探测至少间隔 1 分钟防止抖动放大。 */
+/** 分享者离线重连（如重启升级完成）时立即清不支持冷却，但两次探测至少间隔 1 分钟防止抖动放大。 */
 const RECONNECT_CLEAR_FLOOR_MS = 60_000;
+/** 瞬态失败退避阶梯（5s → 10s → 30s → 60s → 2m → 5m 上限，带 0.7x–1.0x 抖动），绝不删盘或轮换密钥。 */
+const TRANSIENT_BACKOFF_LADDER_MS = [5_000, 10_000, 30_000, 60_000, 120_000, 300_000] as const;
+/** 瞬态退避在主机重新上线时允许提前唤醒的防抖下限。 */
+const HOST_RECONNECT_WAKE_FLOOR_MS = 5_000;
+/** 404 需连续两次确认才判定为服务端取消登记/回滚，避免滚动发版或单次状态过期误删密钥。 */
+const CONFIRMED_NOT_FOUND_LIMIT = 2;
+/** 主机确认在线且连续拿不到签名时，用同一把已有密钥幂等补登记（不轮换 seed），每 5 分钟最多一次。 */
+const RELINK_ON_HOST_UNAVAILABLE_STREAK = 3;
+const RELINK_MIN_INTERVAL_MS = 5 * 60_000;
+/** 多条待迁移分享串行收敛间隔，避免等待下一轮 60s 列表轮询。 */
+const LINK_NEXT_SHARE_PACING_MS = 100;
 const EXECUTOR_PROOF_WAIT_MS = 3_000;
 const MAX_NOTED_EXECUTORS = 512;
-/** 连续这么多次拿不到放行证就退回 Device Link，等冷却后再重新登记。 */
-const MAX_LEASE_FAILURES = 3;
+const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 60_000;
+const MAX_SERVER_RETRY_AFTER_MS = 30 * 60_000;
+
+function jitteredTransientBackoffMs(failures: number, serverRetryUntil = 0, now = Date.now()): number {
+  const index = Math.min(Math.max(0, failures - 1), TRANSIENT_BACKOFF_LADDER_MS.length - 1);
+  const base = TRANSIENT_BACKOFF_LADDER_MS[index];
+  const jittered = Math.round(base * (0.7 + Math.random() * 0.3));
+  const serverWait = serverRetryUntil > now ? serverRetryUntil - now : 0;
+  return serverWait > 0 ? serverWait + jittered : jittered;
+}
 
 type ScopedConnectionOptions = Omit<DeviceLinkClientOptions, 'getWsUrl' | 'getToken'>;
 type ShareInvoke = (agentDeviceId: string, channel: string, args: unknown[]) => Promise<InvokeResultPayload>;
@@ -72,19 +90,46 @@ type ShareInvoke = (agentDeviceId: string, channel: string, args: unknown[]) => 
  */
 let controlOnSession: (peer: string) => boolean = () => false;
 export function setLinkedShareControlTransport(check: ((peer: string) => boolean) | null): void { controlOnSession = check ?? (() => false); }
+export interface LinkedShareSocketEvent {
+  kind: 'ready' | 'closed';
+  shareId: string;
+  hostPeer: string;
+}
+const socketStateListeners = new Set<(event: LinkedShareSocketEvent) => void>();
+export function onLinkedProviderShareSocketState(listener: (event: LinkedShareSocketEvent) => void): () => void {
+  socketStateListeners.add(listener);
+  return () => { socketStateListeners.delete(listener); };
+}
+function emitSocketState(event: LinkedShareSocketEvent): void {
+  for (const listener of [...socketStateListeners]) {
+    try { listener(event); } catch { /* An observer failure must not disrupt the link lifecycle. */ }
+  }
+}
+
 type LinkRoute = ProviderShareAgentNetLinkRoute;
 interface HostedGuest { memberId: string; deviceId: string; signingKey: string; transportKey: string; at: number }
 /** `pendingUnlink`: the share is gone here, its service registration not yet confirmed removed (retried, never admits). */
 interface HostedLink { shareId: string; route: LinkRoute; guests: HostedGuest[]; pendingUnlink?: true }
 interface JoinedLink { shareId: string; memberId: string; seed: string; route: LinkRoute }
 interface VaultFile { version: 1; seed: string; hosted: HostedLink[]; joined: JoinedLink[] }
+interface CooldownEntry { until: number; kind: 'unsupported' | 'transient' | 'rate-limited'; failures: number }
 interface Live {
   link: JoinedLink;
   client?: DeviceLinkClient;
   lease: AgentNetSharingTransport;
   api?: AgentNetClient;
   socket?: AgentNetAppSocket;
-  failures: number;
+  transientFailures: number;
+  notFoundFailures: number;
+  hostUnavailableStreak: number;
+  serverRetryUntil: number;
+  lastWakeAt: number;
+  lastRelinkAt: number;
+  relinking: boolean;
+  connecting: boolean;
+  socketWaiters: Set<(socket: AgentNetAppSocket | null) => void>;
+  wakeRenew?: () => void;
+  offIssue?: () => void;
 }
 interface State {
   key: string;
@@ -93,7 +138,7 @@ interface State {
   guard(): void;
   live: Map<string, Live>;
   business: Map<string, AgentNetSharingClient>;
-  cooldown: Map<string, number>;
+  cooldown: Map<string, CooldownEntry>;
   attemptAt: Map<string, number>;
   hostDevices: Map<string, string>;
   hostOnline: Map<string, boolean>;
@@ -102,6 +147,7 @@ interface State {
   lastTouchSaveAt: number;
   lastPoll: Parameters<typeof linkReceivedProviderShares>[0] | null;
   linking: string | null;
+  retryTimer: ReturnType<typeof setTimeout> | null;
 }
 
 let state: State | null = null;
@@ -187,11 +233,37 @@ function save(s: State, vault: VaultFile, preEncrypted?: string): void {
   s.guestPersistedAt.clear();
 }
 
+function resolveSocketWaiters(live: Live, socket: AgentNetAppSocket | null): void {
+  if (live.socketWaiters.size === 0) return;
+  const waiters = [...live.socketWaiters];
+  live.socketWaiters.clear();
+  for (const resolve of waiters) resolve(socket);
+}
+function clearRetryTimer(s: State): void {
+  if (s.retryTimer !== null) {
+    clearTimeout(s.retryTimer);
+    s.retryTimer = null;
+  }
+}
 function stopLive(live: Live): void {
+  const hadSocket = live.socket !== undefined;
+  live.offIssue?.();
+  live.offIssue = undefined;
+  live.connecting = false;
+  live.wakeRenew = undefined;
   live.client?.stop(); live.lease.close();
   live.client = undefined; live.socket = undefined; live.api = undefined;
+  resolveSocketWaiters(live, null);
+  if (hadSocket) {
+    emitSocketState({
+      kind: 'closed',
+      shareId: live.link.shareId,
+      hostPeer: providerShareHostPeer(live.link.shareId, live.link.route.hostDeviceId),
+    });
+  }
 }
 function retire(s: State): void {
+  clearRetryTimer(s);
   for (const live of s.live.values()) stopLive(live);
   for (const client of s.business.values()) client.close();
   s.live.clear(); s.business.clear();
@@ -209,7 +281,7 @@ function owner(): State {
   const file = relayDataPath('agent-net', 'linked-shares-v1.enc');
   state = { key, file, vault: readVault(file), guard, live: new Map(), business: new Map(),
     cooldown: new Map(), attemptAt: new Map(), hostDevices: new Map(), hostOnline: new Map(),
-    notedExecutors: new Map(), guestPersistedAt: new Map(), lastTouchSaveAt: 0, lastPoll: null, linking: null };
+    notedExecutors: new Map(), guestPersistedAt: new Map(), lastTouchSaveAt: 0, lastPoll: null, linking: null, retryTimer: null };
   return state;
 }
 /** 热路径（会话选路、附件）只读已经打开的当前账号记录，不读盘、不抛错。 */
@@ -427,8 +499,21 @@ export async function handleProviderShareAgentNetLink(controller: string, raw: u
   } catch (error) {
     s.guard();
     const status = error instanceof AgentNetSharingError ? error.status : 0;
+    const code = error instanceof AgentNetSharingError ? error.code : '';
     log.warn(`linking share ${short(peer.shareId)} on Agent-Net failed (${status || (error instanceof Error ? error.message : 'error')})`);
-    return { unavailable: status === 404 ? 'relay-unsupported' : 'link-failed' };
+    if (status === 404) return { unavailable: 'relay-unsupported' };
+    if (status === 429) {
+      const retryAfterMs = error instanceof AgentNetSharingError && typeof error.retryAt === 'number' && Number.isFinite(error.retryAt)
+        ? Math.min(MAX_SERVER_RETRY_AFTER_MS, Math.max(0, Math.ceil(error.retryAt - Date.now())))
+        : undefined;
+      return retryAfterMs && retryAfterMs > 0
+        ? { unavailable: 'rate-limited', retryAfterMs }
+        : { unavailable: 'rate-limited' };
+    }
+    if (code === 'LINKED_SHARE_LIMIT' || status === 403 || status === 409) {
+      return { unavailable: 'limit-reached' };
+    }
+    return { unavailable: 'link-failed' };
   }
   s.guard();
   const previous = s.vault.hosted.find(h => h.shareId === peer.shareId);
@@ -718,32 +803,150 @@ function guestEligible(): boolean {
 function forgetJoined(s: State, shareId: string, cooldownMs?: number): void {
   const live = s.live.get(shareId);
   if (live) { stopLive(live); s.live.delete(shareId); }
-  if (cooldownMs) s.cooldown.set(shareId, Date.now() + cooldownMs);
+  if (cooldownMs) {
+    const now = Date.now();
+    s.attemptAt.set(shareId, now);
+    s.cooldown.set(shareId, { until: now + cooldownMs, kind: 'unsupported', failures: 1 });
+  }
   if (!s.vault.joined.some(j => j.shareId === shareId)) return;
   try { save(s, { ...s.vault, joined: s.vault.joined.filter(j => j.shareId !== shareId) }); }
   catch (error) { log.warn(`could not save linked share removal: ${String(error)}`); }
 }
 
+function setTransientCooldown(s: State, shareId: string): void {
+  const prev = s.cooldown.get(shareId);
+  const failures = prev?.kind === 'transient' ? prev.failures + 1 : 1;
+  const delay = jitteredTransientBackoffMs(failures);
+  s.cooldown.set(shareId, { until: Date.now() + delay, kind: 'transient', failures });
+}
+
+function setUnsupportedCooldown(s: State, shareId: string): void {
+  s.cooldown.set(shareId, { until: Date.now() + UNSUPPORTED_COOLDOWN_MS, kind: 'unsupported', failures: 1 });
+}
+
+function setRateLimitedCooldown(s: State, shareId: string, retryAfterMs?: number): void {
+  const wait = retryAfterMs && Number.isFinite(retryAfterMs) && retryAfterMs > 0
+    ? Math.min(MAX_SERVER_RETRY_AFTER_MS, Math.max(TRANSIENT_BACKOFF_LADDER_MS[0], Math.ceil(retryAfterMs)))
+    : DEFAULT_RATE_LIMIT_COOLDOWN_MS;
+  s.cooldown.set(shareId, { until: Date.now() + wait, kind: 'rate-limited', failures: 1 });
+}
+
+/**
+ * 主机确认在线却连续多次不签放行证（如主机重装清盘或受邀钥匙列表淘汰）：
+ * 用同一把已有 seed 幂等补登记（不轮换密钥、不删本地 JoinedLink），每 5 分钟最多一次。
+ * 若主机明确回复不支持/已关 Agent-Net，则干净退回并停止无效续租轮询。
+ */
+function maybeRelinkSameSeed(s: State, live: Live): void {
+  const shareId = live.link.shareId;
+  if (live.relinking || live.hostUnavailableStreak < RELINK_ON_HOST_UNAVAILABLE_STREAK) return;
+  if (s.hostOnline.get(shareId) !== true || !guestEligible()) return;
+  const invoke = s.lastPoll?.invoke;
+  if (!invoke || Date.now() - live.lastRelinkAt < RELINK_MIN_INTERVAL_MS) return;
+  live.relinking = true;
+  live.lastRelinkAt = Date.now();
+  const { link } = live;
+  const identity = transportIdentity(link.shareId, link.seed);
+  void invoke(`share:${shareId}`, PROVIDER_SHARE_AGENT_NET_LINK_CHANNEL,
+    [{ version: 1, signingKey: identity.signingKey, transportKey: identity.transportKey }])
+    .then((result) => {
+      if (state !== s || s.live.get(shareId) !== live) return;
+      try { s.guard(); } catch { return; }
+      if (!result.ok) {
+        if (result.error.code === 'CHANNEL_NOT_ALLOWED' || result.error.code === 'ACCESS_REVOKED') {
+          log.info(`share ${short(shareId)} returns to Device Link after relink refusal (${result.error.code})`);
+          forgetJoined(s, shareId, UNSUPPORTED_COOLDOWN_MS);
+        }
+        return;
+      }
+      const parsed = parseProviderShareAgentNetLinkResponse(result.result);
+      if (!parsed || 'unavailable' in parsed) {
+        const reason = parsed && 'unavailable' in parsed ? parsed.unavailable : 'invalid';
+        if (reason === 'rate-limited') {
+          const wait = parsed && 'unavailable' in parsed && parsed.retryAfterMs ? parsed.retryAfterMs : DEFAULT_RATE_LIMIT_COOLDOWN_MS;
+          live.serverRetryUntil = Math.max(live.serverRetryUntil, Date.now() + Math.min(MAX_SERVER_RETRY_AFTER_MS, wait));
+          return;
+        }
+        if (reason === 'agent-net-off' || reason === 'relay-unsupported' || reason === 'limit-reached' || reason === 'invalid') {
+          log.info(`share ${short(shareId)} returns to Device Link after relink check (${reason})`);
+          forgetJoined(s, shareId, UNSUPPORTED_COOLDOWN_MS);
+        }
+        return;
+      }
+      const route = { ...parsed.route, server: stripSlash(parsed.route.server) };
+      if (!guestEligible() || route.server !== officialAgentNetBase() || route.region !== getActiveAuthRealm()
+        || route.hostDeviceId !== link.route.hostDeviceId || !route.networkId.startsWith('account:') || !routeValid(route)) {
+        forgetJoined(s, shareId, UNSUPPORTED_COOLDOWN_MS);
+        return;
+      }
+      live.hostUnavailableStreak = 0;
+      if (!sameRoute(link.route, route)) {
+        if (!s.vault.joined.some(j => j.shareId === shareId && j.seed === link.seed && j.memberId === link.memberId)) return;
+        const updated: JoinedLink = { ...link, route };
+        try { save(s, { ...s.vault, joined: s.vault.joined.map(j => j.shareId === shareId ? updated : j) }); }
+        catch (error) { log.warn(`could not save updated linked share route: ${String(error)}`); return; }
+        stopLive(live);
+        s.live.delete(shareId);
+        install(s, updated);
+        return;
+      }
+      if (live.serverRetryUntil <= Date.now()) {
+        live.wakeRenew?.();
+        live.client?.connectNow('relinked', { keepInFlightAttempt: true });
+      }
+    })
+    .catch(() => undefined)
+    .finally(() => { live.relinking = false; });
+}
+
 /** 账号、开关或这条记录本身变了（连接马上会被整批重建或停掉）：不是放行证的问题，不计失败。 */
 const ownerChanged = (error: unknown) => ['AGENT_NET_OWNER_CHANGED', 'AGENT_NET_SHARING_CLOSED'].includes((error as Error | null)?.message ?? '');
-function noteLeaseFailure(s: State, live: Live, error: unknown): void {
-  if (ownerChanged(error)) return;
+function noteLeaseFailure(s: State, live: Live, error: unknown): 'terminal' | 'transient' {
+  if (ownerChanged(error)) return 'transient';
   const status = error instanceof AgentNetSharingError ? error.status : 0;
-  // 服务端不认这个分享了（分享者取消登记、服务回滚）或明确拒绝：马上退回 Device Link。
-  const terminal = status === 400 || status === 403 || status === 404;
-  live.failures += 1;
-  if (!terminal && live.failures < MAX_LEASE_FAILURES) return;
-  log.info(`share ${short(live.link.shareId)} returns to Device Link (${terminal ? 'refused ' + status : 'lease unavailable'})`);
-  queueMicrotask(() => {
-    if (s.live.get(live.link.shareId) !== live) return;
-    forgetJoined(s, live.link.shareId, terminal ? UNSUPPORTED_COOLDOWN_MS : RETRY_COOLDOWN_MS);
-  });
+  // 400 / 403 是服务端明确拒绝：立即撤销本地记录并退回 Device Link。
+  if (status === 400 || status === 403) {
+    log.info(`share ${short(live.link.shareId)} returns to Device Link (refused ${status})`);
+    queueMicrotask(() => {
+      if (s.live.get(live.link.shareId) !== live) return;
+      forgetJoined(s, live.link.shareId, UNSUPPORTED_COOLDOWN_MS);
+    });
+    return 'terminal';
+  }
+  // 单次 404 可能发生在滚动发版或待签状态过期，要求连续确认才判定为分享取消登记/服务端回滚。
+  if (status === 404) {
+    live.notFoundFailures += 1;
+    live.transientFailures += 1;
+    if (live.notFoundFailures >= CONFIRMED_NOT_FOUND_LIMIT) {
+      log.info(`share ${short(live.link.shareId)} returns to Device Link (confirmed 404)`);
+      queueMicrotask(() => {
+        if (s.live.get(live.link.shareId) !== live) return;
+        forgetJoined(s, live.link.shareId, UNSUPPORTED_COOLDOWN_MS);
+      });
+      return 'terminal';
+    }
+    log.debug(`share ${short(live.link.shareId)} lease returned unconfirmed 404 (${live.notFoundFailures}/${CONFIRMED_NOT_FOUND_LIMIT}); retaining key for retry`);
+    return 'transient';
+  }
+  // 瞬态失败（网络断、超时、5xx、429、401、主机短暂离线/重启）：绝不删盘 JoinedLink、绝不轮换 seed、绝不罚站 30 分钟。
+  live.notFoundFailures = 0;
+  live.transientFailures += 1;
+  if (error instanceof AgentNetSharingError && typeof error.retryAt === 'number' && Number.isFinite(error.retryAt)) {
+    live.serverRetryUntil = Math.max(live.serverRetryUntil, error.retryAt);
+  }
+  if ((error as Error | null)?.message === 'AGENT_NET_SHARING_HOST_UNAVAILABLE') {
+    live.hostUnavailableStreak += 1;
+    maybeRelinkSameSeed(s, live);
+  } else {
+    live.hostUnavailableStreak = 0;
+  }
+  return 'transient';
 }
 
 function install(s: State, link: JoinedLink): void {
   const target = bound;
   if (!target || s.live.has(link.shareId) || !guestEligible()) return;
   const route = link.route;
+  const hostPeer = providerShareHostPeer(link.shareId, route.hostDeviceId);
   const guard = () => {
     s.guard();
     const current = s.vault.joined.find(j => j.shareId === link.shareId);
@@ -755,65 +958,185 @@ function install(s: State, link: JoinedLink): void {
     verifyCertificate, verifyDelegation, scope: { kind: 'provider-share', resourceId: link.shareId, networkId: route.networkId,
       rootPublicKey: route.rootPublicKey, hostDeviceId: route.hostDeviceId, memberId: link.memberId,
       guestSubject: agentNetSharingSubject(getCurrentUserId()!, getActiveAuthRealm(), route.region) } });
-  const live: Live = { link, lease, failures: 0 };
-  live.client = new DeviceLinkClient({ ...target.options, scopedPeersOnly: true, frameAuth: undefined, directRuntime: undefined,
+  const live: Live = {
+    link, lease, transientFailures: 0, notFoundFailures: 0, hostUnavailableStreak: 0,
+    serverRetryUntil: 0, lastWakeAt: 0, lastRelinkAt: 0, relinking: false, connecting: false,
+    socketWaiters: new Set(),
+  };
+  const client = new DeviceLinkClient({ ...target.options, scopedPeersOnly: true, frameAuth: undefined, directRuntime: undefined,
+    timing: {
+      ...target.options.timing,
+      reconnectBaseMs: TRANSIENT_BACKOFF_LADDER_MS[0],
+      reconnectMaxMs: TRANSIENT_BACKOFF_LADDER_MS[TRANSIENT_BACKOFF_LADDER_MS.length - 1],
+    },
     getWsUrl: () => route.server.replace(/^http/, 'ws') + '/api/agent-net/guest/ws',
     transportAllowed: () => { try { guard(); return true; } catch { return false; } },
     getToken: async () => { guard(); return 'agent-net-scoped-node'; },
     createWebSocket: async () => {
       guard();
+      live.connecting = true;
       let delegation: Delegation;
       try { delegation = await lease.acquire(); }
-      catch (error) { if (s.live.get(link.shareId) === live) noteLeaseFailure(s, live, error); throw error; }
-      guard(); live.failures = 0;
-      const api = new AgentNetClient(route.server, identity, delegation.issuerCertificate, route.rootPublicKey, delegation, { fetch: outboundFetch,
-        createWebSocket: (url, options) => openLinkWebSocket('agent-net', url, options) });
-      const socket = await openScopedAgentNetAppSocket(api, guard); guard();
+      catch (error) {
+        live.connecting = false;
+        resolveSocketWaiters(live, null);
+        if (s.live.get(link.shareId) === live) noteLeaseFailure(s, live, error);
+        throw error;
+      }
+      let api: AgentNetClient;
+      let socket: AgentNetAppSocket;
+      try {
+        guard();
+        live.transientFailures = 0; live.notFoundFailures = 0; live.hostUnavailableStreak = 0; live.serverRetryUntil = 0;
+        api = new AgentNetClient(route.server, identity, delegation.issuerCertificate, route.rootPublicKey, delegation, { fetch: outboundFetch,
+          createWebSocket: (url, options) => openLinkWebSocket('agent-net', url, options) });
+        socket = await openScopedAgentNetAppSocket(api, guard); guard();
+      } catch (error) {
+        live.connecting = false;
+        resolveSocketWaiters(live, null);
+        throw error;
+      }
+      live.connecting = false;
       live.api = api; live.socket = socket;
-      let renewal: ReturnType<typeof setTimeout> | undefined, ended = false;
+      resolveSocketWaiters(live, socket);
+      emitSocketState({ kind: 'ready', shareId: link.shareId, hostPeer });
+      let renewal: ReturnType<typeof setTimeout> | undefined, ended = false, inRetryBackoff = false;
       const schedule = (retry = false) => {
         if (ended || !live.api?.delegation) return;
-        renewal = setTimeout(() => { void renew(); }, retry ? 5000 : Math.max(1000, live.api.delegation.expiresAt - Date.now() - 60_000));
+        if (renewal) clearTimeout(renewal);
+        inRetryBackoff = retry;
+        const delay = retry
+          ? jitteredTransientBackoffMs(live.transientFailures, live.serverRetryUntil)
+          : Math.max(1000, live.api.delegation.expiresAt - Date.now() - 60_000);
+        renewal = setTimeout(() => { renewal = undefined; inRetryBackoff = false; void renew(); }, delay);
         renewal.unref();
       };
       const renew = async () => {
         try {
           guard(); if (ended || live.socket !== socket) return;
           const next = await lease.acquire(); guard(); if (ended || live.socket !== socket) return;
-          const client = new AgentNetClient(route.server, identity, next.issuerCertificate, route.rootPublicKey, next, api.transport);
-          await socket.replaceClient(client); guard(); live.api = client; live.failures = 0; schedule();
+          const nextClient = new AgentNetClient(route.server, identity, next.issuerCertificate, route.rootPublicKey, next, api.transport);
+          await socket.replaceClient(nextClient); guard();
+          live.api = nextClient; live.transientFailures = 0; live.notFoundFailures = 0; live.hostUnavailableStreak = 0; live.serverRetryUntil = 0;
+          schedule(false);
         } catch (error) {
           if (ended || live.socket !== socket || ownerChanged(error)) return;
-          noteLeaseFailure(s, live, error);
-          if (s.live.get(link.shareId) === live) schedule(true);
+          const outcome = noteLeaseFailure(s, live, error);
+          if (outcome === 'transient' && s.live.get(link.shareId) === live) schedule(true);
         }
       };
-      schedule();
+      live.wakeRenew = () => {
+        if (ended || live.socket !== socket || !inRetryBackoff || live.serverRetryUntil > Date.now()) return;
+        if (renewal) clearTimeout(renewal);
+        renewal = undefined;
+        inRetryBackoff = false;
+        void renew();
+      };
+      schedule(false);
       socket.once('close', () => {
         ended = true; if (renewal) clearTimeout(renewal);
-        if (live.socket === socket) { live.socket = undefined; live.api = undefined; }
+        live.wakeRenew = undefined;
+        if (live.socket === socket) {
+          live.socket = undefined; live.api = undefined;
+          emitSocketState({ kind: 'closed', shareId: link.shareId, hostPeer });
+        }
       });
       return socket;
     } });
+  live.client = client;
+  live.offIssue = client.onConnectionIssue((issue) => {
+    if (issue?.kind === 'device-removed') {
+      live.connecting = false;
+      resolveSocketWaiters(live, null);
+    }
+  });
   s.live.set(link.shareId, live);
   live.client.start();
+}
+
+function wakeLiveShare(live: Live, reason: 'host-online' | 'network-changed' | 'system-resume' | 'agent-net-ready'): void {
+  const now = Date.now();
+  if (live.serverRetryUntil > now) return;
+  if (reason === 'host-online' && now - live.lastWakeAt < HOST_RECONNECT_WAKE_FLOOR_MS) return;
+  live.lastWakeAt = now;
+  if (live.socket) {
+    if (reason === 'system-resume') {
+      live.client?.restartConnection(reason);
+      return;
+    }
+    live.wakeRenew?.();
+    return;
+  }
+  if (!live.client || live.client.getConnectionIssue()?.kind === 'device-removed') return;
+  if (reason === 'network-changed') live.client.notifyNetworkChanged();
+  live.client.connectNow(reason, { keepInFlightAttempt: true });
 }
 
 function noteHostPresence(s: State, shareId: string, online: boolean): boolean {
   const wasOnline = s.hostOnline.get(shareId);
   s.hostOnline.set(shareId, online);
-  if (wasOnline === false && online && s.cooldown.has(shareId)
-    && Date.now() - (s.attemptAt.get(shareId) ?? 0) >= RECONNECT_CLEAR_FLOOR_MS) {
-    s.cooldown.delete(shareId);
-    return true;
+  if (wasOnline !== false || !online) return false;
+  const live = s.live.get(shareId);
+  if (live) wakeLiveShare(live, 'host-online');
+  const cd = s.cooldown.get(shareId);
+  if (cd && cd.kind !== 'rate-limited') {
+    const floor = cd.kind === 'transient' ? HOST_RECONNECT_WAKE_FLOOR_MS : RECONNECT_CLEAR_FLOOR_MS;
+    if (Date.now() - (s.attemptAt.get(shareId) ?? 0) >= floor) {
+      s.cooldown.delete(shareId);
+    }
   }
-  return false;
+  // Return true for any offline -> online transition so callers can refresh cached hostOnline
+  // and let drivePendingLinks(s) handle both never-attempted shares and cleared cooldowns.
+  return true;
 }
 
 /** 受邀者这台此刻是否已为该旧分享建起可用的 Agent-Net 连接（供组分配声明支持执行机换线）。 */
 export function hasLinkedProviderShareGuest(shareId: string): boolean {
   const s = currentState();
   return !!s && guestEligible() && !!s.live.get(shareId)?.socket;
+}
+
+/** 该已迁移分享的受邀端 Agent-Net 连接此刻是否正在积极建连中（用于启动/主机重启时短等防老 DL 抢跑，退避中或未迁移时不等待）。 */
+export function isLinkedProviderShareConnecting(peer: string): boolean {
+  const p = parseProviderSharePeer(peer);
+  if (p?.role !== 'host') return false;
+  const s = currentState();
+  if (!s || !guestEligible()) return false;
+  const link = s.vault.joined.find(j => j.shareId === p.shareId);
+  if (!link) return false;
+  if (p.deviceId !== link.route.hostDeviceId) {
+    const notedUntil = s.notedExecutors.get(JSON.stringify([link.shareId, p.deviceId])) ?? 0;
+    if (notedUntil <= Date.now()) return false;
+  }
+  const live = s.live.get(link.shareId);
+  return !!live && !live.socket && live.connecting && live.serverRetryUntil <= Date.now();
+}
+
+/** 事件驱动地短等正在建连的分享 Agent-Net socket 就绪；连接成功或本次尝试失败时立即返回，不轮询。 */
+export function waitLinkedProviderShareSocket(peer: string, maxWaitMs: number): Promise<AgentNetAppSocket | null> {
+  const p = parseProviderSharePeer(peer);
+  if (p?.role !== 'host') return Promise.resolve(null);
+  const s = currentState();
+  if (!s || !guestEligible()) return Promise.resolve(null);
+  const link = s.vault.joined.find(j => j.shareId === p.shareId);
+  if (!link) return Promise.resolve(null);
+  const live = s.live.get(link.shareId);
+  if (!live) return Promise.resolve(null);
+  if (live.socket) return Promise.resolve(live.socket);
+  if (!live.connecting || live.serverRetryUntil > Date.now() || maxWaitMs <= 0) return Promise.resolve(null);
+  return new Promise<AgentNetAppSocket | null>((resolve) => {
+    let settled = false;
+    const finish = (socket: AgentNetAppSocket | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      live.socketWaiters.delete(finish);
+      resolve(socket);
+    };
+    const timer = setTimeout(() => finish(null), Math.ceil(maxWaitMs));
+    timer.unref?.();
+    live.socketWaiters.add(finish);
+  });
 }
 
 /** 组主机刚在 Agent-Net 上签发了某台执行机：在中转目录推送到达前的几十毫秒窗口内先把选路钉到该分享连接上。 */
@@ -825,6 +1148,66 @@ export function noteLinkedProviderShareExecutor(shareId: string, executorDeviceI
   for (const [k, until] of s.notedExecutors) if (until <= now) s.notedExecutors.delete(k);
   if (s.notedExecutors.size >= MAX_NOTED_EXECUTORS) s.notedExecutors.delete(s.notedExecutors.keys().next().value!);
   s.notedExecutors.set(JSON.stringify([shareId, executorDeviceId]), expiresAt);
+}
+
+function scheduleNextLinkDrive(s: State, delayMs: number): void {
+  if (state !== s || !bound) return;
+  clearRetryTimer(s);
+  s.retryTimer = setTimeout(() => {
+    s.retryTimer = null;
+    if (state !== s || !bound) return;
+    drivePendingLinks(s);
+  }, Math.max(0, Math.ceil(delayMs)));
+  s.retryTimer.unref?.();
+}
+
+function drivePendingLinks(s: State): void {
+  if (state !== s || !bound || !guestEligible() || s.linking) return;
+  if (s.vault.joined.length >= MAX_LINKS) {
+    clearRetryTimer(s);
+    return;
+  }
+  const poll = s.lastPoll;
+  if (!poll?.invoke) return;
+  const now = Date.now(), realm = getActiveAuthRealm();
+  let soonestRetryMs: number | null = null;
+  let candidate: ProviderShareReceived | undefined;
+  for (const share of poll.received) {
+    if (share.status !== 'active' || !(share.hostDeviceOnline ?? share.hostOnline)
+      || share.owner.region !== realm || s.vault.joined.some(j => j.shareId === share.shareId)
+      || poll.isAgentNetShare(share.shareId)) continue;
+    const cd = s.cooldown.get(share.shareId);
+    if (!cd || cd.until <= now) {
+      candidate = share;
+      break;
+    }
+    if (cd.kind === 'transient' || cd.kind === 'rate-limited') {
+      const wait = cd.until - now;
+      if (soonestRetryMs === null || wait < soonestRetryMs) soonestRetryMs = wait;
+    }
+  }
+  if (!candidate) {
+    if (soonestRetryMs !== null) scheduleNextLinkDrive(s, soonestRetryMs);
+    else clearRetryTimer(s);
+    return;
+  }
+  clearRetryTimer(s);
+  s.linking = candidate.shareId;
+  const invoke = poll.invoke;
+  void linkOne(s, candidate, invoke)
+    .catch((error: unknown) => {
+      if (!ownerChanged(error)) {
+        if (state === s && !s.vault.joined.some(j => j.shareId === candidate.shareId)) {
+          const cd = s.cooldown.get(candidate.shareId);
+          if (!cd || cd.until <= Date.now()) setTransientCooldown(s, candidate.shareId);
+        }
+        log.warn(`moving share ${short(candidate.shareId)} to Agent-Net failed: ${String(error)}`);
+      }
+    })
+    .finally(() => {
+      if (s.linking === candidate.shareId) s.linking = null;
+      if (state === s && bound && guestEligible()) scheduleNextLinkDrive(s, LINK_NEXT_SHARE_PACING_MS);
+    });
 }
 
 /**
@@ -854,17 +1237,16 @@ export function linkReceivedProviderShares(input: {
     if (stale) forgetJoined(s, link.shareId);
   }
   if (!guestEligible()) return;
-  for (const link of s.vault.joined) install(s, link);
-  if (s.linking || !input.invoke) return;
-  const now = Date.now(), realm = getActiveAuthRealm();
-  const candidate = input.received.find(share => share.status === 'active' && (share.hostDeviceOnline ?? share.hostOnline)
-    && share.owner.region === realm && !s.vault.joined.some(j => j.shareId === share.shareId)
-    && (s.cooldown.get(share.shareId) ?? 0) <= now && !input.isAgentNetShare(share.shareId));
-  if (!candidate) return;
-  s.linking = candidate.shareId;
-  void linkOne(s, candidate, input.invoke)
-    .catch((error: unknown) => { if (!ownerChanged(error)) log.warn(`moving share ${short(candidate.shareId)} to Agent-Net failed: ${String(error)}`); })
-    .finally(() => { if (s.linking === candidate.shareId) s.linking = null; });
+  for (const link of s.vault.joined) {
+    // 4410（device-removed）会让底层客户端停止自重连；若 V1 列表确认分享仍有效（如曾被暂停后恢复或主机换代），重建连接原地恢复。
+    const existing = s.live.get(link.shareId);
+    if (existing?.client?.getConnectionIssue()?.kind === 'device-removed') {
+      stopLive(existing);
+      s.live.delete(link.shareId);
+    }
+    install(s, link);
+  }
+  drivePendingLinks(s);
 }
 
 async function linkOne(s: State, share: ProviderShareReceived, invoke: ShareInvoke): Promise<void> {
@@ -876,22 +1258,33 @@ async function linkOne(s: State, share: ProviderShareReceived, invoke: ShareInvo
     result = await invoke(`share:${share.shareId}`, PROVIDER_SHARE_AGENT_NET_LINK_CHANNEL,
       [{ version: 1, signingKey: identity.signingKey, transportKey: identity.transportKey }]);
   } catch {
-    if (state === s) s.cooldown.set(share.shareId, Date.now() + RETRY_COOLDOWN_MS);
+    if (state === s) setTransientCooldown(s, share.shareId);
     return;
   }
   if (state !== s) return;
   try { s.guard(); } catch { return; }
   if (!result.ok) {
-    // 旧版本的分享者不认识这个通道。
-    const old = result.error.code === 'CHANNEL_NOT_ALLOWED';
-    s.cooldown.set(share.shareId, Date.now() + (old ? UNSUPPORTED_COOLDOWN_MS : RETRY_COOLDOWN_MS));
-    if (old) log.info(`share ${short(share.shareId)} stays on Device Link: the sharer's Cindy is older`);
+    // 旧版本的分享者不认识这个通道或明确撤权：走 30 分钟不支持冷却；超时/繁忙/离线等瞬态错误走短退避。
+    const code = result.error.code;
+    const unsupported = code === 'CHANNEL_NOT_ALLOWED' || code === 'ACCESS_REVOKED';
+    if (unsupported) {
+      setUnsupportedCooldown(s, share.shareId);
+      if (code === 'CHANNEL_NOT_ALLOWED') log.info(`share ${short(share.shareId)} stays on Device Link: the sharer's Cindy is older`);
+    } else {
+      setTransientCooldown(s, share.shareId);
+    }
     return;
   }
   const parsed = parseProviderShareAgentNetLinkResponse(result.result);
   if (!parsed || 'unavailable' in parsed) {
     const reason = parsed && 'unavailable' in parsed ? parsed.unavailable : 'invalid';
-    s.cooldown.set(share.shareId, Date.now() + (reason === 'relay-unsupported' || reason === 'invalid' ? UNSUPPORTED_COOLDOWN_MS : RETRY_COOLDOWN_MS));
+    if (reason === 'rate-limited') {
+      setRateLimitedCooldown(s, share.shareId, parsed && 'unavailable' in parsed ? parsed.retryAfterMs : undefined);
+    } else if (reason === 'link-failed') {
+      setTransientCooldown(s, share.shareId);
+    } else {
+      setUnsupportedCooldown(s, share.shareId);
+    }
     log.info(`share ${short(share.shareId)} stays on Device Link (${reason})`);
     return;
   }
@@ -899,13 +1292,22 @@ async function linkOne(s: State, share: ProviderShareReceived, invoke: ShareInvo
   // 只接受和本机同一个官方 Agent-Net 服务、同一个区域、就是这个分享那台电脑的线路。
   if (!guestEligible() || route.server !== officialAgentNetBase() || route.region !== getActiveAuthRealm()
     || route.hostDeviceId !== share.hostDeviceId || !route.networkId.startsWith('account:') || !routeValid(route)) {
-    s.cooldown.set(share.shareId, Date.now() + UNSUPPORTED_COOLDOWN_MS);
+    setUnsupportedCooldown(s, share.shareId);
     log.warn(`share ${short(share.shareId)} offered an Agent-Net route this computer does not accept`);
     return;
   }
-  if (s.vault.joined.length >= MAX_LINKS) return;
+  if (s.vault.joined.length >= MAX_LINKS) {
+    setUnsupportedCooldown(s, share.shareId);
+    return;
+  }
   const link: JoinedLink = { shareId: share.shareId, memberId: share.memberId, seed, route };
-  save(s, { ...s.vault, joined: [...s.vault.joined.filter(j => j.shareId !== share.shareId), link] });
+  try {
+    save(s, { ...s.vault, joined: [...s.vault.joined.filter(j => j.shareId !== share.shareId), link] });
+  } catch (error) {
+    setTransientCooldown(s, share.shareId);
+    throw error;
+  }
+  s.cooldown.delete(share.shareId);
   log.info(`share ${short(share.shareId)} moves to Agent-Net`);
   install(s, link);
 }
@@ -1031,35 +1433,53 @@ export function bindLinkedProviderShares(client: RoutedDeviceLinkClient, options
     const p = parseProviderSharePeer(snap.deviceId);
     const s = p?.role === 'host' ? currentState() : null;
     if (!s || s.hostDevices.get(p!.shareId) !== p!.deviceId) return;
-    if (!noteHostPresence(s, p!.shareId, snap.online) || !s.lastPoll) return;
-    linkReceivedProviderShares({
+    const becameOnline = noteHostPresence(s, p!.shareId, snap.online);
+    if (!s.lastPoll) return;
+    s.lastPoll = {
       ...s.lastPoll,
       received: s.lastPoll.received.map(share => share.shareId === p!.shareId
-        ? { ...share, hostOnline: true, hostDeviceOnline: true } : share),
-    });
+        ? { ...share, hostOnline: snap.online, hostDeviceOnline: snap.online } : share),
+    };
+    if (becameOnline) drivePendingLinks(s);
   }) : undefined;
   const target = { client, options, offPresence };
   bound = target;
   try {
     const s = owner();
     for (const link of s.vault.joined) install(s, link);
+    drivePendingLinks(s);
   } catch (error) {
     if ((error as Error)?.message !== 'AGENT_NET_OWNER_CHANGED') log.warn(`linked shares unavailable: ${String(error)}`);
   }
   return () => { if (bound === target) stopLinkedProviderShares(); };
 }
-/** 主连接刚连上：已换线路、此前因为 Agent-Net 还没就绪没连的分享现在连。 */
+/** 主连接刚连上：已换线路的立即装配，尚未迁移的 received 分享也立即开始收敛（不等下一轮列表轮询）。 */
 export function ensureLinkedProviderShares(): void {
   if (!bound) return;
   try {
     const s = owner();
     for (const link of s.vault.joined) install(s, link);
+    drivePendingLinks(s);
   } catch { /* 账号切换中：下一次绑定再装。 */ }
+}
+/** 网络恢复、系统唤醒或 Agent-Net 主连接恢复时：立刻唤醒处于本地瞬态退避中的已迁移分享，并驱动待迁移分享收敛（遵守服务端 429 Retry-After）。 */
+export function wakeLinkedProviderShares(reason: 'network-changed' | 'system-resume' | 'agent-net-ready'): void {
+  if (!bound || !guestEligible()) return;
+  try {
+    const s = owner();
+    for (const [shareId, cd] of [...s.cooldown]) {
+      if (cd.kind === 'transient') s.cooldown.delete(shareId);
+    }
+    for (const link of s.vault.joined) install(s, link);
+    for (const live of s.live.values()) wakeLiveShare(live, reason);
+    drivePendingLinks(s);
+  } catch { /* 账号切换中：下一次绑定再处理。 */ }
 }
 export function stopLinkedProviderShares(): void {
   bound?.offPresence?.();
   bound = null;
   if (!state) return;
+  clearRetryTimer(state);
   for (const live of state.live.values()) stopLive(live);
   state.live.clear();
 }
@@ -1068,7 +1488,8 @@ export const __testing = {
   reset(): void {
     bound?.offPresence?.();
     if (state) retire(state);
-    state = null; bound = null; vaultFileWrites.clear(); unlinkRetryAt.clear(); executorWrites.clear(); controlOnSession = () => false;
+    state = null; bound = null; vaultFileWrites.clear(); unlinkRetryAt.clear(); executorWrites.clear();
+    controlOnSession = () => false; socketStateListeners.clear();
   },
   mediaSlot,
   transportIdentity,
