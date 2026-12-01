@@ -46,6 +46,7 @@ import {
   probeOsSourceProfileReadAccess,
   readCopiedLoginsCdpPort,
   resolveSourceBrowserFromOs,
+  resolveSourceBrowserFromOsAsync,
   wrapRuntimeWithRealProfile,
   wrapRuntimeWithProfileLifecycleQueue,
   activeManagedProfileName,
@@ -597,7 +598,11 @@ function getBrowserMcpDeps(): {
  */
 async function getBrowserAvailability(): Promise<BrowserAvailability> {
   const res = await externalBackend.call({ action: 'status' });
-  return resolveBrowserAvailability(res.data);
+  const useRealProfile = readBrowserBackendSettings().useRealProfile === true;
+  return resolveBrowserAvailability(res.data, {
+    useRealProfile,
+    resolveRealProfileSource: () => resolveSourceBrowserFromOsAsync().catch(() => null),
+  });
 }
 
 /**

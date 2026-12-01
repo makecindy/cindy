@@ -225,7 +225,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     'browser detection',
     useCallback(() => window.electronAPI.maker.browser.status(), []),
   );
-  const availability = availabilityRead.value;
+  const { value: availability, retry: retryAvailability } = availabilityRead;
   const [androidStatus, setAndroidStatus] = useState<AndroidStatusSummary | null>(null);
   const [androidConfig, setAndroidConfig] = useState<AndroidAutomationConfigState | null>(null);
   const [androidAdbPathDraft, setAndroidAdbPathDraft] = useState('');
@@ -768,6 +768,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
       try {
         const res = await window.electronAPI.browserBackend.setUseRealProfile(next);
         setUseRealProfile(res.enabled);
+        retryAvailability();
         toast.success(
           res.enabled
             ? t('settings.computerUse.realProfile.toast.enabled')
@@ -787,7 +788,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
         setUseRealProfilePending(false);
       }
     },
-    [confirmDialog, setUseRealProfile, t, useRealProfilePending],
+    [confirmDialog, retryAvailability, setUseRealProfile, t, useRealProfilePending],
   );
 
   const handleRecoverBrowserBackend = useCallback(async () => {
@@ -1656,7 +1657,8 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
                 </Button>
               ) : availability.detected && availability.snapPackaged ? (
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button data-setting-id={computerUseSettings.browserTitle.id}
+                  <Button
+                    data-settings-search-action="Switch browser backend to the built-in sidebar browser when the resolved Linux external browser is Snap-packaged"
                     variant="secondary"
                     size="sm"
                     className="px-3"
@@ -1667,6 +1669,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
                     {t('settings.computerUse.browser.switchToSidebarBrowser')}
                   </Button>
                   <Button
+                    data-settings-search-action="Open Chrome download page to install a native non-Snap external browser on Linux"
                     variant="secondary"
                     size="sm"
                     className="px-3"

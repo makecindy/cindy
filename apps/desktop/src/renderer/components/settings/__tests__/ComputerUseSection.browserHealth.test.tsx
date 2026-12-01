@@ -722,4 +722,39 @@ describe('ComputerUseSection browser backend health loading', () => {
     fireEvent.click(switchBtn);
     await waitFor(() => expect(api.setBackendKind).toHaveBeenCalledWith('rsb-webview'));
   });
+
+  // 依据：Codex P2 (#14385) — 切换「使用我的浏览器登录态」后，实际启动的浏览器可能从 Snap 变为原生浏览器
+  // （例如从 Snap Brave 切到原生 Edge），设置页必须重新拉取主进程算出的 availability 以恢复登录入口。
+  // 覆盖缺口：已有 Snap UI 测试只测静态初始态，未覆盖切换登录态后重新探测。
+  // 最小失败输入：初始 Snap Brave（snapPackaged: true），开启登录态后 status 返回原生 Edge（无 snapPackaged）。
+  // tier: unit/jsdom。
+  it('refreshes browser availability after toggling real-profile mode so native Edge restores the login entry', async () => {
+    api.getBackendState.mockResolvedValue({ active: 'external', useRealProfile: false });
+    api.getBrowserStatus
+      .mockResolvedValueOnce({
+        detected: true,
+        browserKind: 'brave',
+        executablePath: '/snap/bin/brave',
+        snapPackaged: true,
+      })
+      .mockResolvedValueOnce({
+        detected: true,
+        browserKind: 'edge',
+        executablePath: '/usr/bin/microsoft-edge',
+      });
+
+    render(<ComputerUseSection workingDir="/tmp/project" />);
+
+    expect(await screen.findByText('settings.computerUse.browser.snapDetected')).toBeTruthy();
+    expect(screen.queryByText('settings.computerUse.browser.openForLogin')).toBeNull();
+
+    const realProfileSwitch = screen.getByRole('switch', {
+      name: 'settings.computerUse.realProfile.toggleAria',
+    });
+    fireEvent.click(realProfileSwitch);
+
+    expect(await screen.findByText('settings.computerUse.browser.openForLogin')).toBeTruthy();
+    expect(screen.queryByText('settings.computerUse.browser.snapDetected')).toBeNull();
+    expect(api.getBrowserStatus).toHaveBeenCalledTimes(2);
+  });
 });

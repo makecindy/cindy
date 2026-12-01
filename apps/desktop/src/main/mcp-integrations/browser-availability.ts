@@ -126,17 +126,40 @@ export function extractBrowserAvailability(statusData: unknown): BrowserAvailabi
   return { detected: executablePath !== null, browserKind, executablePath };
 }
 
+export interface ResolveBrowserAvailabilityOptions extends SnapBrowserDetectionOptions {
+  /** Whether real-profile ("use my browser logins") mode is currently enabled. */
+  useRealProfile?: boolean;
+  /** Async resolver returning the Chromium browser that real-profile mode will actually launch. */
+  resolveRealProfileSource?: () => Promise<{ kind: string; executablePath: string } | null>;
+}
+
 /**
  * Async variant used by main IPC: enriches `extractBrowserAvailability` with
- * `snapPackaged: true` when the detected Linux browser resolves to a Snap
- * package.
+ * `snapPackaged: true` when the Linux external browser that will actually be
+ * launched resolves to a Snap package. When `useRealProfile` is enabled, this
+ * evaluates the browser chosen by `browser-real-profile/source.ts` + `launch.ts`
+ * rather than `status.detectedExecutablePath`.
  */
 export async function resolveBrowserAvailability(
   statusData: unknown,
-  options: SnapBrowserDetectionOptions = {},
+  options: ResolveBrowserAvailabilityOptions = {},
 ): Promise<BrowserAvailability> {
-  const availability = extractBrowserAvailability(statusData);
+  const platform = options.platform ?? process.platform;
+  let availability = extractBrowserAvailability(statusData);
+  if (platform === 'linux' && options.useRealProfile === true && options.resolveRealProfileSource) {
+    const source = await options.resolveRealProfileSource().catch(() => null);
+    if (source?.executablePath) {
+      availability = {
+        detected: true,
+        browserKind: source.kind,
+        executablePath: source.executablePath,
+      };
+    }
+  }
   if (!availability.detected) return availability;
-  const snapPackaged = await detectSnapBrowserExecutable(availability.executablePath, options);
+  const snapPackaged = await detectSnapBrowserExecutable(availability.executablePath, {
+    ...options,
+    platform,
+  });
   return snapPackaged ? { ...availability, snapPackaged: true } : availability;
 }

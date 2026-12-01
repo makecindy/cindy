@@ -138,4 +138,79 @@ describe('Snap browser detection', () => {
       executablePath: '/usr/bin/google-chrome',
     });
   });
+
+  // 依据：Codex P2 (#14385) — 开启「使用我的浏览器登录态」时，实际启动的可执行文件由
+  // browser-real-profile/source.ts 与 launch.ts 决定，未必等于 status.detectedExecutablePath。
+  // 覆盖缺口：已有单测只检查 status.detectedExecutablePath，未覆盖登录态模式下选中原生浏览器或反向选中 Snap 浏览器。
+  // 最小失败输入：status 探测到 /snap/bin/brave，而登录态模式选中原生 /usr/bin/microsoft-edge。
+  // tier: unit。
+  it('evaluates snapPackaged against the browser real-profile mode will actually launch on Linux', async () => {
+    const elfHead = async () => Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
+    const identityPath = async (p: string) => p;
+
+    // Codex counterexample: status probes Snap Brave, but real-profile mode resolves native Edge.
+    const nativeEdgeInRealProfile = await resolveBrowserAvailability(
+      { detectedBrowser: 'brave', detectedExecutablePath: '/snap/bin/brave' },
+      {
+        platform: 'linux',
+        realpath: identityPath,
+        readHead: elfHead,
+        useRealProfile: true,
+        resolveRealProfileSource: async () => ({
+          kind: 'edge',
+          executablePath: '/usr/bin/microsoft-edge',
+          userDataDir: '/home/user/.config/microsoft-edge',
+        }),
+      },
+    );
+    expect(nativeEdgeInRealProfile).toEqual({
+      detected: true,
+      browserKind: 'edge',
+      executablePath: '/usr/bin/microsoft-edge',
+    });
+
+    // Reverse case: status probes native Chrome, but real-profile default browser resolves Snap Brave.
+    const snapBraveInRealProfile = await resolveBrowserAvailability(
+      { detectedBrowser: 'chrome', detectedExecutablePath: '/usr/bin/google-chrome' },
+      {
+        platform: 'linux',
+        realpath: identityPath,
+        readHead: elfHead,
+        useRealProfile: true,
+        resolveRealProfileSource: async () => ({
+          kind: 'brave',
+          executablePath: '/snap/bin/brave',
+          userDataDir: '/home/user/snap/brave/current/.config/BraveSoftware/Brave-Browser',
+        }),
+      },
+    );
+    expect(snapBraveInRealProfile).toEqual({
+      detected: true,
+      browserKind: 'brave',
+      executablePath: '/snap/bin/brave',
+      snapPackaged: true,
+    });
+
+    // Isolated mode (useRealProfile: false) keeps status.detectedExecutablePath without consulting real-profile source.
+    let called = false;
+    const isolatedSnap = await resolveBrowserAvailability(
+      { detectedBrowser: 'brave', detectedExecutablePath: '/snap/bin/brave' },
+      {
+        platform: 'linux',
+        realpath: identityPath,
+        readHead: elfHead,
+        useRealProfile: false,
+        resolveRealProfileSource: async () => {
+          called = true;
+          return {
+            kind: 'edge',
+            executablePath: '/usr/bin/microsoft-edge',
+            userDataDir: '/home/user/.config/microsoft-edge',
+          };
+        },
+      },
+    );
+    expect(called).toBe(false);
+    expect(isolatedSnap.snapPackaged).toBe(true);
+  });
 });
