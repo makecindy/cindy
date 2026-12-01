@@ -1,6 +1,7 @@
 import { getDbClient } from './localDb/client/current.js';
 import type { DbClient } from './localDb/client/DbClient.js';
 import { botTaskResultKey, readBotCollaborationMeta, readBotTaskResults, taskResultClientIdForInput, type BotCollaborationMeta } from '../shared/botCollaboration.js';
+import { recordBotCompletionWakeSnapshot } from './botCompletionWakeDiagnostics.js';
 
 type ResultInput = { inputClientId: string; receiptId: string };
 
@@ -77,6 +78,13 @@ export async function readTaskResultsForReply(
   const inputs = toResultInputs(snapshot.length
     ? snapshot
     : await recoverCompletionInputIds(sessionId, reply, reply.clearedAt, db));
+  if (!snapshot.length || inputs.length) {
+    recordBotCompletionWakeSnapshot({
+      sessionId,
+      clientIds: inputs.map(input => input.inputClientId),
+      snapshotSize: snapshot.length,
+    });
+  }
   if (!inputs.length) return [];
   let meta: Record<string, unknown>;
   let content: unknown;

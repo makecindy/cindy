@@ -14,6 +14,7 @@ import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { assertSharedTaskQueueMutation } from './sharedTaskInput.js';
 import { acceptTaskActionRecoveryCopy, assertTaskActionCurrent, bindTaskActionInput, combineInputGuards, hasTaskActionAuthorization, taskActionRevocationCode, taskActionInputGuard, TASK_ACTION_INPUT_GUARD } from './taskActionAuthorization.js';
 import { isBotGroupClientId } from '../../shared/botGroupChat.js';
+import { isBotCompletionWakeClientId, recordBotCompletionWakeDelivery } from '../botCompletionWakeDiagnostics.js';
 import { BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON, REMOTE_STARTUP_RESTART_RECOVERY_REASON, isStartupTakeoverReason } from './botCandidateRecovery.js';
 import {
   attachStartupRecoveryRemainingMs,
@@ -6624,6 +6625,13 @@ export class AgentInputCoordinator {
       for (const item of items) this.orcaBatchDispatch.delete(item);
       this.markActiveTurnDispatched(sessionId, active);
       if (journalBatch) this.maybePersistQueueSnapshot(sessionId);
+      if (isBotCompletionWakeClientId(head.clientId)) {
+        recordBotCompletionWakeDelivery({
+          sessionId,
+          clientId: head.clientId,
+          delivery: 'coordinator',
+        });
+      }
       const dispatchedState = this.getState(sessionId);
       this.clearCredentialSwitchWait(dispatchedState);
       this.cancelRemoteStartupLease(dispatchedState);

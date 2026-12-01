@@ -7,6 +7,7 @@ import {
   type NativeToolMedia,
 } from '@cindy/maker-shared/tool-process-media';
 import { readTaskResultsForReply } from './botTaskReplyResults.js';
+import { recordBotCompletionWakeSnapshot } from './botCompletionWakeDiagnostics.js';
 import { taskResultClientIdForInput } from '../shared/botCollaboration.js';
 
 import {
@@ -631,6 +632,13 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     const consumed = inputClientIds.filter(id => taskResultClientIdForInput(id) !== null);
     return enqueueDurableWrite(`completion-round-ended:${sessionId}`, async ownerScope => {
       const targets = consumed.length ? consumed : await findLatestCompletionWakeClientId(sessionId);
+      if (targets.length) {
+        recordBotCompletionWakeSnapshot({
+          sessionId,
+          clientIds: targets,
+          snapshotSize: inputClientIds.length,
+        });
+      }
       for (const clientId of targets) {
         const patched = await patchMessageAgentMetaWithResult(sessionId, clientId, {
           botCompletionRoundEnded: true,

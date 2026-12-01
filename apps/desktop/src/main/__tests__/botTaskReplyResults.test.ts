@@ -1,6 +1,11 @@
 import Database from 'better-sqlite3';
+import { createHash } from 'node:crypto';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 vi.mock('../localDb/client/current.js', () => ({ getDbClient: vi.fn() }));
+const logInfo = vi.hoisted(() => vi.fn());
+vi.mock('../logger.js', () => ({
+  createLogger: () => ({ debug: vi.fn(), info: logInfo, warn: vi.fn(), error: vi.fn() }),
+}));
 import { readTaskResultsForReply } from '../botTaskReplyResults';
 import type { DbClient } from '../localDb/client/DbClient';
 import { BOT_DELEGATION_CLIENT_ID as ids, type BotCollaborationMeta } from '../../shared/botCollaboration';
@@ -224,4 +229,23 @@ it('requires the exact visible input boundary and leaves missing or rewound inpu
   expect(await bind()).toEqual([]);
   sqlite.prepare('DELETE FROM messages WHERE client_id=?').run(ids.completionRun('job', 1));
   expect(await bind()).toEqual([]);
+});
+
+it('records the delivery-branch evidence for the idle wake (hashed id + done-time snapshot size)', async () => {
+  receipt(); row('final', 'assistant', 'Both reports are ready');
+  await readTaskResultsForReply('chat', 'final', [], db);
+  const line = String(logInfo.mock.calls.at(-1)?.[0] ?? '');
+  expect(line).toContain('"kind":"snapshot"');
+  expect(line).toContain('"snapshotSize":0');
+  expect(line).toContain(createHash('sha256').update(ids.completionRun('job', 1)).digest('hex').slice(0, 12));
+  expect(line).not.toContain(ids.completionRun('job', 1));
+  expect(line).not.toContain('Both reports are ready');
+});
+
+it('records the done-time snapshot size when the turn consumed the wake through the coordinator', async () => {
+  receipt(); row('final', 'assistant', 'Both reports are ready');
+  await readTaskResultsForReply('chat', 'final', [ids.completionRun('job', 1)], db);
+  const line = String(logInfo.mock.calls.at(-1)?.[0] ?? '');
+  expect(line).toContain('"kind":"snapshot"');
+  expect(line).toContain('"snapshotSize":1');
 });

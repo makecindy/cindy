@@ -277,3 +277,12 @@ describe('名单自身的卫生', () => {
     }
   });
 });
+
+describe('完成唤醒投递分支诊断 scope', () => {
+  it('allows only the exact scope, not future children or the maker-ipc root', () => {
+    expect(isAllowedScope('bot-completion-wake')).toBe(true);
+    for (const scope of ['bot-completion-wake:detail', 'bot-completion-wake/detail', 'r:bot-completion-wake', 'bot-completion-wake-evil', 'maker-ipc']) {
+      expect(isAllowedScope(scope)).toBe(false);
+    }
+  });
+});

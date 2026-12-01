@@ -1,5 +1,6 @@
 import { materializeToolProcessMedia } from '../cindy-media/toolProcessMedia.js';
 import { taskMediaFromBytes } from '../cindy-media/taskMediaProvenance.js';
+import { createHash } from 'node:crypto';
 const dbQuery = vi.hoisted(() => vi.fn(async () => [] as { clientId: string }[]));
 vi.mock('../cindy-media/toolProcessMedia.js', () => ({ materializeToolProcessMedia: vi.fn(async () => [
   { kind: 'image', url: 'cindy-media://blobs/' + 'a'.repeat(64) + '.png' },
@@ -180,8 +181,9 @@ vi.mock('../localDb/subagentRuns.js', () => ({
   getSubagentRunDetail: vi.fn(async () => null),
 }));
 
+const logInfo = vi.hoisted(() => vi.fn());
 vi.mock('../logger.js', () => ({
-  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+  createLogger: () => ({ debug: vi.fn(), info: logInfo, warn: vi.fn(), error: vi.fn() }),
 }));
 
 vi.mock('../localDb/codexPlanState.js', async (importOriginal) => ({
@@ -4167,6 +4169,16 @@ describe('consumeLastAssistantPersistId(per-turn 费用挂载的目标消息追�
     await markCompletionWakeRoundEnded(SESSION, undefined);
     expect(dbQuery).not.toHaveBeenCalled();
     expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
+  });
+
+  it('没有收尾正文的一轮也记下 done 时刻的快照证据', async () => {
+    logInfo.mockClear();
+    await markCompletionWakeRoundEnded(SESSION, ['bot-delegation-completion:job']);
+    const line = String(logInfo.mock.calls.at(-1)?.[0] ?? '');
+    expect(line).toContain('"kind":"snapshot"');
+    expect(line).toContain('"snapshotSize":1');
+    expect(line).toContain(createHash('sha256').update('bot-delegation-completion:job').digest('hex').slice(0, 12));
+    expect(line).not.toContain('bot-delegation-completion:job');
   });
 });
 

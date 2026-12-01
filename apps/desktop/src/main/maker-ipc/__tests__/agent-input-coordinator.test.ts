@@ -40,6 +40,7 @@ import { BOT_GROUP_CLIENT_ID } from '../../../shared/botGroupChat.js';
 import { authorizeGroupTool, registerGroupToolAuthority } from '../botGroupToolAuthorization.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 import { ScriptTarget, transpileModule } from 'typescript';
 import { AcpConnectionClosedError, AgentStartupCleanupPendingError, AgentStartupStoppedError, ASYNC_QUESTION_ANSWER, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, appendAutoReviewUserIntent } from '@cindy/maker-core';
 import { REPLY_QUOTE_SOURCE_CONTENT } from '../chatReplyQuoteNote';
@@ -24907,5 +24908,30 @@ describe('in-memory auto-resume turn-end hold helpers', () => {
 
     coordinator.onTurnEvent(sessionId, 'done');
     expect(coordinator.hasActiveDispatchedTurn(sessionId)).toBe(false);
+  });
+});
+
+describe('完成唤醒的投递分支诊断', () => {
+  const deliveryLines = () => mocks.logger.info.mock.calls
+    .map(call => String(call[0]))
+    .filter(line => line.includes('"kind":"delivery"'));
+
+  it('协调器派发完成唤醒时记下 coordinator 分支与脱敏 id', async () => {
+    const h = createHarness();
+    h.coordinator.enqueue('s1', makeItem('bot-delegation-completion:job', 'Wake'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    const record = deliveryLines()[0] ?? '';
+    expect(record).toContain('"delivery":"coordinator"');
+    expect(record).toContain(createHash('sha256').update('bot-delegation-completion:job').digest('hex').slice(0, 12));
+    expect(record).not.toContain('bot-delegation-completion:job');
+  });
+
+  it('普通输入不进这条诊断', async () => {
+    const h = createHarness();
+    h.coordinator.enqueue('s1', makeItem('human', 'Hello'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(deliveryLines()).toEqual([]);
   });
 });

@@ -2062,6 +2062,7 @@ import {
   type ProductTurnFailureOwner,
 } from './productTurnFailureOwner.js';
 import { installSessionTurnObserver } from './sessionTurnObserver.js';
+import { isBotCompletionWakeClientId, recordBotCompletionWakeDelivery } from '../botCompletionWakeDiagnostics.js';
 
 const log = createLogger('maker-ipc');
 setForwardedRequestLocaleReader(getResolvedMainLocale);
@@ -15042,6 +15043,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           content: persistedContent ?? message,
           ...(inputAgentMeta ? { agentMeta: inputAgentMeta } : {}),
         });
+        if (isBotCompletionWakeClientId(clientId)) {
+          recordBotCompletionWakeDelivery({
+            sessionId: targetSessionId,
+            clientId,
+            delivery: 'direct',
+          });
+        }
         await runAcceptedCallback(onAccepted, targetSessionId, clientId);
       };
 
