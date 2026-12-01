@@ -52,6 +52,9 @@ import {
   renderHistoryView,
   historyPrefetchThreshold,
   historyViewLeaves,
+  isHistoryViewUnavailable,
+  resolveHistoryReadingTail,
+  type HistoryReadingTail,
   historyWorkSummaries,
 } from '@cindy/maker-shared/message-window';
 import {
@@ -3437,16 +3440,22 @@ export function MessageStream({
   // ── 切会话恢复浏览位置(默认常开) ──
   // 父组件用 key={sessionId} 重挂载本组件,所以这里在 mount 时一次性读取快照即可:
   // 该 session 的快照在第一次 render 时确定,后续不再变。
-  // 离开期间若末尾出现了新消息（tailClientId 变化），直接改落最新消息而非停在旧历史。
-  const messagesRef = useRef(messages);
-  messagesRef.current = messages;
-  const currentTailClientId = messages[messages.length - 1]?.clientId || undefined;
+  // While the outline is loading, the raw mirror may only contain old prose.
+  // Do not discard a valid bookmark before the authoritative endpoint is known.
+  const rawTail = messages.at(-1);
+  const liveTail = !!rawTail && (rawTail.isStreaming || rawTail.isPendingPersist
+    || handoff?.pending.has(rawTail.clientId) || handoff?.tail.has(rawTail.clientId));
+  const currentTail = historyView && !historySnapshot?.ready && !isHistoryViewUnavailable(historySnapshot?.error)
+    ? undefined
+    : resolveHistoryReadingTail(historySnapshot?.ready ? historySnapshot.items : undefined, rawTail, liveTail);
+  const readingTailRef = useRef<HistoryReadingTail | undefined>(undefined);
+  readingTailRef.current = currentTail;
   const initialSavedScrollRef = useRef<SessionScrollSnapshot | undefined>(
     sessionId ? readSessionScroll(sessionId) : undefined,
   );
   const initialRestoreAllowed = shouldRestoreSessionScrollSnapshot(
     initialSavedScrollRef.current,
-    currentTailClientId,
+    currentTail,
   );
   /** 本次 mount 命中的「上次浏览位置」快照(无快照 / 离开时本就在底部 / 已有新消息 → undefined)。 */
   const restoreSnapshotRef = useRef<SessionScrollSnapshot | undefined>(
@@ -4804,14 +4813,14 @@ export function MessageStream({
     if (!restoringRef.current || !historyLoaded || restoreLoadRef.current !== 'idle') return;
     const snap = restoreSnapshotRef.current;
     if (!snap || !sessionId) return;
-    if (shouldRestoreSessionScrollSnapshot(snap, currentTailClientId)) return;
+    if (shouldRestoreSessionScrollSnapshot(snap, readingTailRef.current)) return;
     restoreLoadRef.current = 'settled';
     restoringRef.current = false;
     isNearBottomRef.current = true;
     setIsNearBottom(true);
     setFirstVisibleItemKey(null);
     resetSessionScrollToLatest(sessionId);
-  }, [currentTailClientId, historyLoaded, sessionId]);
+  }, [currentTail?.clientId, currentTail?.storedId, currentTail?.time, historyLoaded, sessionId]);
 
   // An explicit saved reading position is independent of automatic tail fill.
   // Run after intrinsic-size seeding, before paint, so a bounded remount does
@@ -4915,10 +4924,7 @@ export function MessageStream({
       }
       // 渲染窗口覆盖地板:窗口首 item 覆盖的最老原始行(纯数据,无量测)。
       const windowFloorClientId = renderWindowFloorClientId(visible);
-      const tailClientId =
-        !savedIsNearBottom && messagesRef.current.length > 0
-          ? messagesRef.current[messagesRef.current.length - 1]?.clientId || undefined
-          : undefined;
+      const readingTail = savedIsNearBottom ? undefined : readingTailRef.current;
       saveSessionScroll(sessionId, {
         windowAnchorKey: savedIsNearBottom ? null : firstVisibleItemKeyRef.current,
         viewportTopKey: measured.viewportTopKey,
@@ -4933,7 +4939,7 @@ export function MessageStream({
         messageOffset: measured.messageOffset,
         itemHeights,
         isNearBottom: savedIsNearBottom,
-        ...(tailClientId ? { tailClientId } : {}),
+        ...(readingTail ? { readingTail } : {}),
         windowFloorClientId,
         anchoredForwardCount:
           !savedIsNearBottom && firstVisibleItemKeyRef.current !== null

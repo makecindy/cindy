@@ -13,6 +13,8 @@
  *     按条目相对定位才稳。
  */
 
+import { historyReadingTailChanged, type HistoryReadingTail } from '@cindy/maker-shared/message-window';
+
 /** 一个会话的滚动位置快照。 */
 export interface SessionScrollSnapshot {
   /** 渲染窗口起始锚点(MessageStream 的 firstVisibleItemKey)。
@@ -32,8 +34,8 @@ export interface SessionScrollSnapshot {
   itemHeights?: { width: number; byKey: Record<string, number> };
   /** 离开时是否贴在底部。true 时不需要还原,重建后正常 pin 到底即可。 */
   isNearBottom: boolean;
-  /** 离开时会话最末尾消息的 clientId；重进时若末尾已推进（有新回复），不再还原旧阅读位置。 */
-  tailClientId?: string;
+  /** 离开时源历史的尾部，不依赖已加载的详情。 */
+  readingTail?: HistoryReadingTail;
   /** 当前渲染窗口覆盖的最老原始消息 clientId(窗口首 item 的首个源行)。
    *  渲染窗口外的原始行没有 DOM —— store 裁剪活动视图的窗口时只允许裁到它
    *  之下;折叠/隐藏让「贴底」不再等价于「前缀离屏」,必须按窗口覆盖裁。
@@ -120,18 +122,15 @@ export function readSessionScroll(sessionId: string): SessionScrollSnapshot | un
 /**
  * 判断已保存的阅读位置快照在重进会话时是否仍应还原：
  * - 离开时本就在底部 → 不还原，直接落到最新消息；
- * - 离开期间会话末尾出现了新消息（tailClientId 变化）→ 不再停留在旧历史，改落到最新消息；
+ * - 离开期间会话末尾出现了新消息 → 不再停留在旧历史，改落到最新消息；
  * - 主动上翻阅读历史且无新消息 → 保留阅读位置还原。
  */
 export function shouldRestoreSessionScrollSnapshot(
   snapshot: SessionScrollSnapshot | undefined,
-  currentTailClientId: string | undefined,
+  currentTail: HistoryReadingTail | undefined,
 ): boolean {
   if (!snapshot || snapshot.isNearBottom !== false) return false;
-  if (snapshot.tailClientId && currentTailClientId && snapshot.tailClientId !== currentTailClientId) {
-    return false;
-  }
-  return true;
+  return !historyReadingTailChanged(snapshot.readingTail, currentTail);
 }
 
 /** 记录当前缓存消息窗口已经成功推进过一次自动历史补载。 */

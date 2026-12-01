@@ -34,11 +34,11 @@ describe('recent message reading positions', () => {
     expect(messageReadingPosition('a', '7').read()).toEqual({ anchor: null, atEnd: true });
   });
   it('invalidates saved reading bookmarks when newer tail messages arrived', () => {
-    const withTail = { ...position, tailKey: 'message-9' };
-    expect(shouldRestoreMobileReadingPosition(withTail, 'message-9')).toBe(true);
+    const withTail = { ...position, readingTail: { clientId: 'message-9' } };
+    expect(shouldRestoreMobileReadingPosition(withTail, { clientId: 'message-9' })).toBe(true);
     expect(shouldRestoreMobileReadingPosition(withTail, undefined)).toBe(true);
-    expect(shouldRestoreMobileReadingPosition(withTail, 'message-10')).toBe(false);
-    expect(shouldRestoreMobileReadingPosition({ anchor: null, atEnd: true }, 'message-9')).toBe(false);
-    expect(shouldRestoreMobileReadingPosition(position, 'message-10')).toBe(true);
+    expect(shouldRestoreMobileReadingPosition(withTail, { clientId: 'message-10' })).toBe(false);
+    expect(shouldRestoreMobileReadingPosition({ anchor: null, atEnd: true }, { clientId: 'message-9' })).toBe(false);
+    expect(shouldRestoreMobileReadingPosition(position, { clientId: 'message-10' })).toBe(true);
   });
 });

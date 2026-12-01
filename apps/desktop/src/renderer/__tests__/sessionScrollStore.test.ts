@@ -178,12 +178,12 @@ describe('session automatic history load memory', () => {
       viewportTopKey: 'msg-old',
       offset: 40,
       isNearBottom: false,
-      tailClientId: 'msg-10',
+      readingTail: { clientId: 'msg-10' },
     };
-    expect(shouldRestoreSessionScrollSnapshot(historySnapshot, 'msg-10')).toBe(true);
+    expect(shouldRestoreSessionScrollSnapshot(historySnapshot, { clientId: 'msg-10' })).toBe(true);
     expect(shouldRestoreSessionScrollSnapshot(historySnapshot, undefined)).toBe(true);
-    expect(shouldRestoreSessionScrollSnapshot(historySnapshot, 'msg-11')).toBe(false);
-    expect(shouldRestoreSessionScrollSnapshot(bottomSnapshot, 'msg-10')).toBe(false);
-    expect(shouldRestoreSessionScrollSnapshot({ ...historySnapshot, tailClientId: undefined }, 'msg-11')).toBe(true);
+    expect(shouldRestoreSessionScrollSnapshot(historySnapshot, { clientId: 'msg-11' })).toBe(false);
+    expect(shouldRestoreSessionScrollSnapshot(bottomSnapshot, { clientId: 'msg-10' })).toBe(false);
+    expect(shouldRestoreSessionScrollSnapshot({ ...historySnapshot, readingTail: undefined }, { clientId: 'msg-11' })).toBe(true);
   });
 });

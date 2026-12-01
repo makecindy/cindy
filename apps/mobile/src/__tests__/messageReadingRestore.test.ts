@@ -3,8 +3,6 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { shouldRestoreMobileReadingPosition } from '@/session/messageReadingPosition';
-import { mobileMessageTailKey } from '@/session/messageScroll';
-import type { MobileMessageRenderItem } from '@/session/messageRenderModel';
 
 // Execute the production initial-position effect with a deterministic native list boundary.
 const source = ts.createSourceFile('renderer.tsx', readFileSync(resolve(process.cwd(),
@@ -51,10 +49,10 @@ function restore(
     reopeningPosition: {
       atEnd: false,
       anchor: { key, viewportOffset: -37 },
-      ...(options?.tailKey ? { tailKey: options.tailKey } : {}),
+      ...(options?.tailKey ? { readingTail: { clientId: options.tailKey } } : {}),
     },
     shouldRestoreMobileReadingPosition,
-    tailKeyRef: { current: mobileMessageTailKey((options?.listData ?? [{ key: 'message' }]) as MobileMessageRenderItem[]) },
+    readingTailRef: { current: { clientId: options?.listData?.at(-1)?.key ?? 'message' } },
     mobileMessageHistoryRowKeyByIdentity: vi.fn(),
     nearBottomRef: { current: true },
     setIsAwayFromBottom: vi.fn(),
@@ -99,20 +97,7 @@ describe('initial reading position', () => {
     expect(result.nearBottomRef.current).toBe(true);
   });
 
-  // PR #14561: the flat-tail case above cannot detect an append under an unchanged
-  // group key. Unit: run entry positioning with one new tool in a nested tail.
-  it('opens at latest when a tool arrives inside the existing last work group', () => {
-    const history = (tools: { key: string }[]) => [{ key: 'older' }, {
-      type: 'work_group', key: 'work', children: [{ type: 'tool_group', key: 'tools', tools }],
-    }];
-    const before = history([{ key: 'tool-1' }]);
-    const result = restore(null, 'older', {
-      listData: history([{ key: 'tool-1' }, { key: 'tool-2' }]),
-      tailKey: mobileMessageTailKey(before as MobileMessageRenderItem[]),
-    });
-    expect(result.scrollToIndex).not.toHaveBeenCalled();
-    expect(result.scrollToEndProgrammatically).toHaveBeenCalledWith(false);
-  });
+
 });
 
 describe('reading position after real row measurements', () => {

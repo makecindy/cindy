@@ -434,7 +434,6 @@ import {
   MOBILE_ANCHOR_VERIFY_TOLERANCE,
   mobileLoadEarlierPrefetchThreshold,
   mobileMessageListKeysSignature,
-  mobileMessageTailKey,
   mobileMvcpSettleDeadline,
   mobileMessageListTopPadding,
   MOBILE_FOLLOW_UNPIN_DRAG_DEAD_ZONE,
@@ -491,7 +490,7 @@ import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { mobileToolRowWording } from '@/i18n/toolWording';
 import { useStableValue } from '@/utils/useStableValue';
 import { mapContentEqual, sameArrayIdentity } from '@/utils/valueEquality';
-import type { HistoryWorkLine } from '@cindy/maker-shared/message-window';
+import type { HistoryReadingTail, HistoryWorkLine } from '@cindy/maker-shared/message-window';
 
 // The message list is imported by history renderers that never open this sheet.
 const PiSubagentControlSheet = lazy(async () => ({
@@ -778,7 +777,7 @@ export function MessageRenderer({
   followLatestRequestKey,
   items,
   itemsStructureKey,
-  readingTailKey,
+  readingTail,
   onCopyMessageLink,
   onAddMessageToComposer,
   onSideChatMessage,
@@ -870,7 +869,7 @@ export function MessageRenderer({
   /** Stable while streaming only changes row content; structural list derivations key off this. */
   itemsStructureKey?: unknown;
   /** Latest source message or lazy history endpoint, independent of loaded details. */
-  readingTailKey?: string;
+  readingTail?: HistoryReadingTail;
   /** Oldest loaded host cursor; synthetic cards must not mask successful history prepends. */
   loadEarlierProgressKey?: string | null;
   emptyTestID?: string;
@@ -932,9 +931,9 @@ export function MessageRenderer({
   const itemStructureIdentity = itemsStructureKey ?? items;
   const itemsForStructureRef = useRef(items);
   itemsForStructureRef.current = items;
-  const tailKeyRef = useRef<string | undefined>(undefined);
-  tailKeyRef.current = readingTailKey ?? mobileMessageTailKey(items);
-  const shouldRestoreSavedPosition = shouldRestoreMobileReadingPosition(reopeningPosition, tailKeyRef.current);
+  const readingTailRef = useRef(readingTail);
+  readingTailRef.current = readingTail;
+  const shouldRestoreSavedPosition = shouldRestoreMobileReadingPosition(reopeningPosition, readingTailRef.current);
   const firstUserMessageClientId = useMemo(
     () => findFirstUserMessageClientId(itemsForStructureRef.current),
     [itemStructureIdentity],
@@ -2541,8 +2540,8 @@ export function MessageRenderer({
       && isNearMessageListBottom(metrics, DEFAULT_NEAR_BOTTOM_THRESHOLD));
     const anchor = captureCurrentHistoryAnchor(true);
     if (!anchor) return;
-    const tailKey = !atEnd ? tailKeyRef.current : undefined;
-    readingPosition.write({ anchor, atEnd, ...(tailKey ? { tailKey } : {}) });
+    const tail = !atEnd ? readingTailRef.current : undefined;
+    readingPosition.write({ anchor, atEnd, ...(tail ? { readingTail: tail } : {}) });
   }, [captureCurrentHistoryAnchor, readingPosition]);
 
   const refreshReadingPositionAfterResize = useCallback((previous: typeof scrollMetricsRef.current) => {
@@ -2628,8 +2627,8 @@ export function MessageRenderer({
           && !programmaticScrollInFlightRef.current
           && (readingPositionActiveRef.current?.() ?? true)) {
           const anchor = captureCurrentHistoryAnchor(true);
-          const tailKey = tailKeyRef.current;
-          if (anchor) readingPosition?.write({ anchor, atEnd: false, ...(tailKey ? { tailKey } : {}) });
+          const tail = readingTailRef.current;
+          if (anchor) readingPosition?.write({ anchor, atEnd: false, ...(tail ? { readingTail: tail } : {}) });
         }
       }
       // Prepend layout can transiently report an empty/short content range. Never feed those
@@ -3058,7 +3057,7 @@ export function MessageRenderer({
       ? (mobileMessageHistoryRowKeyByIdentity(listData, saved.anchor.identityKey) ?? saved.anchor.key)
       : saved?.anchor?.key;
     const savedIndex = savedKey ? listData.findIndex((item) => item.key === savedKey) : -1;
-    const restoreSaved = shouldRestoreMobileReadingPosition(saved, tailKeyRef.current);
+    const restoreSaved = shouldRestoreMobileReadingPosition(saved, readingTailRef.current);
     if (focusedItemKeyRef.current) {
       // Explicit message navigation owns the first position, even if its row is
       // still being fetched. Do not seek the tail and then jump back to history.
@@ -3097,7 +3096,7 @@ export function MessageRenderer({
     lastAppliedFocusKeyRef.current = null;
     const restoreOnEntry = shouldRestoreMobileReadingPosition(
       reopeningPosition,
-      tailKeyRef.current,
+      readingTailRef.current,
     );
     if (reopeningPosition && !reopeningPosition.atEnd && !restoreOnEntry) {
       readingPosition?.write({ anchor: null, atEnd: true });

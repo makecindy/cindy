@@ -21,7 +21,9 @@ import {
 import { requestFollowLatest } from '../components/chat/autoFollowIntent';
 import { findRenderItemElement, measureRestoredScrollGeometry, viewportAnchorCorrection } from '../components/chat/messageViewportCompensation';
 import { ConfirmDialogProvider } from '../components/ui/confirm-dialog-provider';
-import { makerChatStore, type ChatMessage } from '../lib/makerChatStore';
+import { makerChatStore, type ChatMessage, type HistoryChatMessage } from '../lib/makerChatStore';
+import * as makerChatModule from '../lib/makerChatStore';
+import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { clearSessionScroll, readSessionScroll, resetSessionScrollToLatest, saveSessionScroll } from '../lib/sessionScrollStore';
 
 // Run the actual capture and positioning callbacks with a deterministic layout.
@@ -251,7 +253,9 @@ describe('MessageStream follow-latest lifecycle', () => {
       unobserve() {}
       disconnect() {}
     });
-    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)' }));
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {},
+    }));
     vi.stubGlobal('CSS', { ...globalThis.CSS, escape: (id: string) => id });
     let viewport: HTMLElement | null = null;
     const originalRect = HTMLElement.prototype.getBoundingClientRect;
@@ -378,6 +382,52 @@ describe('MessageStream follow-latest lifecycle', () => {
     }
   });
 
+  // Unit regression #14561: the raw mirror ends in the preceding user row
+  // when lazy details are evicted. Mount the real viewport with an outline
+  // ending in a folded work range, both with and without an appended action.
+  it.each([false, true])('only invalidates a lazy-history bookmark if its source tail advanced (%s)', async (advanced) => {
+    const sessionId = `reopen-after-lazy-work-${advanced}`;
+    const thought: HistoryChatMessage = {
+      id: 'stored-thought', clientId: 'thought', role: 'thinking', content: 'Working',
+      createdAt: '2026-01-01T00:00:01Z',
+    };
+    const next = { ...thought, id: 'stored-next', clientId: 'next', createdAt: '2026-01-01T00:00:02Z' };
+    const view = new HistoryViewController<HistoryChatMessage>({
+      page: async () => ({
+        version: 1, hasMore: false, nextCursor: null,
+        items: projectHistoryView([
+          { ...recent, id: 'stored-recent', createdAt: '2026-01-01T00:00:00Z' },
+          thought, ...(advanced ? [next] : []),
+        ], false, true),
+      }),
+      details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+      expanded: async () => {},
+    });
+    await view.refresh();
+    const lookup = vi.spyOn(makerChatStore, 'loadAroundMessageClientId').mockResolvedValue(null);
+    const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(view);
+    saveSessionScroll(sessionId, {
+      windowAnchorKey: null, viewportTopKey: 'msg-older', restoreClientId: older.clientId,
+      offset: 20, isNearBottom: false,
+      readingTail: { storedId: thought.id, time: Date.parse(thought.createdAt) },
+    });
+    const mounted = mountStream(sessionId);
+    try {
+      if (advanced) {
+        expect(lookup).not.toHaveBeenCalled();
+        expect(readSessionScroll(sessionId)?.isNearBottom).toBe(true);
+      } else {
+        expect(lookup).toHaveBeenCalledExactlyOnceWith(sessionId, older.clientId, { radius: 60 });
+        expect(readSessionScroll(sessionId)?.isNearBottom).toBe(false);
+      }
+    } finally {
+      mounted.dispose();
+      lookup.mockRestore();
+      history.mockRestore();
+      view.setActive(false);
+    }
+  });
+
   it('opens at the latest message instead of a stale reading bookmark when a newer message arrived while away', () => {
     const sessionId = 'reopen-after-new-reply';
     saveSessionScroll(sessionId, {
@@ -386,12 +436,12 @@ describe('MessageStream follow-latest lifecycle', () => {
       restoreClientId: older.clientId,
       offset: 20,
       isNearBottom: false,
-      tailClientId: older.clientId,
+      readingTail: { clientId: older.clientId },
     });
     const lookup = vi.spyOn(makerChatStore, 'loadAroundMessageClientId');
     const view = mountStream(sessionId);
     try {
-      // mountStream renders [recent], whose clientId differs from saved tailClientId (older.clientId).
+      // mountStream renders [recent], whose clientId differs from saved client ID (older.clientId).
       expect(lookup).not.toHaveBeenCalled();
       expect(readSessionScroll(sessionId)).toMatchObject({
         isNearBottom: true,

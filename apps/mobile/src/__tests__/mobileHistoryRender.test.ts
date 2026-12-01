@@ -55,7 +55,7 @@ describe('remote history preserves original folding', () => {
       raw: { cacheKey: 'test', messages, options: { sessionId: 'session' } },
     });
     try {
-      const rawTail = window(view).readingTailKey;
+      const rawTail = window(view).readingTail;
       await view.refresh();
       const summary = historyWorkSummaries(view.getSnapshot().items).at(-1)!;
       detailRead = view.loadDetails(summary, { allowCollapsed: true });
@@ -64,28 +64,55 @@ describe('remote history preserves original folding', () => {
       const warm = window(view);
       const end = warm.items.at(-1);
       expect(end?.type === 'work_group' && end.children.length).toBeGreaterThan(0);
-      expect(warm.readingTailKey).toBe(rawTail);
+      expect(warm.readingTail?.storedId).toBe(rawTail?.storedId);
       const saved = {
         atEnd: false, anchor: { key: 'message-client-0', viewportOffset: 0 },
-        tailKey: warm.readingTailKey,
+        readingTail: warm.readingTail,
       };
 
       await cold.view.refresh();
       const reopened = window(cold.view);
       expect(reopened.items.at(-1)).toMatchObject({ type: 'work_group', children: [] });
-      expect(shouldRestoreMobileReadingPosition(saved, reopened.readingTailKey)).toBe(true);
+      expect(shouldRestoreMobileReadingPosition(saved, reopened.readingTail)).toBe(true);
 
       const newTool = call(4);
       const live = window(cold.view, [...rows, newTool], new Set([newTool.clientId]));
-      expect(shouldRestoreMobileReadingPosition(saved, live.readingTailKey)).toBe(false);
+      expect(shouldRestoreMobileReadingPosition(saved, live.readingTail)).toBe(false);
       rows.push(newTool);
       await cold.view.refresh();
-      expect(window(cold.view).readingTailKey).toBe(live.readingTailKey);
+      expect(window(cold.view).readingTail?.storedId).toBe(live.readingTail?.storedId);
     } finally {
       view.setActive(false);
       cold.view.setActive(false);
       releasePage();
       await detailRead;
+    }
+  });
+
+  // Unit regression #14561: a persistence echo assigns a host ID but must
+  // not invalidate the reading position saved while the same reply was live.
+  it('preserves a bookmark when a live source row gets its stored ID', async () => {
+    const question = row(0, 'user', 'Work');
+    const stored = row(1, 'assistant', 'Answer');
+    const live = { ...stored, id: stored.clientId, agentMeta: { isStreaming: true } };
+    const rows = [question, stored];
+    const { view } = harness(rows);
+    const window = (messages: RemoteMessage[]) => buildMobileSessionRenderWindow({
+      history: { view, snapshot: view.getSnapshot(), messages, streaming: false, sessionId: 'session' },
+      raw: { cacheKey: 'test', messages, options: { sessionId: 'session' } },
+    });
+    try {
+      const saved = {
+        atEnd: false, anchor: { key: 'message-client-0', viewportOffset: 0 },
+        readingTail: window([question, live]).readingTail,
+      };
+      await view.refresh();
+      expect(shouldRestoreMobileReadingPosition(saved, window(rows).readingTail)).toBe(true);
+      rows.push(row(2, 'assistant', 'New answer'));
+      await view.refresh();
+      expect(shouldRestoreMobileReadingPosition(saved, window(rows).readingTail)).toBe(false);
+    } finally {
+      view.setActive(false);
     }
   });
 

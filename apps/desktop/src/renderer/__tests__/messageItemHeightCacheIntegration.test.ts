@@ -47,7 +47,7 @@ function setup(keys: string[], mountedKeys: string[], cached = { before: 100, ca
     itemsRef: { current: items },
     scrollRef: { current: null },
     windowCoversEndRef: { current: false },
-    messagesRef: { current: [] },
+    readingTailRef: { current: undefined },
     restoringRef: { current: true },
     restoreSnapshotRef: { current: { itemHeights: { width: 720, byKey: cached } } },
     visibleRenderItems: keys.map((key) => ({ key })),
