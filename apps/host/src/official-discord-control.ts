@@ -122,7 +122,10 @@ export function createHostOfficialDiscordControl({ manager, assertCurrent, isLis
 
   async function connect() {
     const initialView = snapshot();
-    if (busy || attempt || !getUrl() || initialView.binding?.state === 'confirmed') {
+    if (!getUrl()) {
+      throwIpcError('HOOK_ENDPOINT_UNAVAILABLE', 'Official Discord hook endpoint is not configured for this region');
+    }
+    if (busy || attempt || initialView.binding?.state === 'confirmed') {
       throwIpcError('PRECONDITION_FAILED', 'Official Discord is unavailable, busy or already bound');
     }
     busy = true;
@@ -150,6 +153,10 @@ export function createHostOfficialDiscordControl({ manager, assertCurrent, isLis
       const row = next.binding;
       current.id = row?.attemptId ?? null;
       const link = manager.providerActionUrl(provider, 'connect');
+      if (row?.state === 'awaiting_confirmation') {
+        recordRejection({ stage: 'binding', code: 'DISCORD_BINDING_REJECTED' });
+        throwIpcError('PRECONDITION_FAILED', 'Official Discord authorization was cancelled because it would replace an existing binding');
+      }
       if (!isAuthoritative() || row?.state !== 'pending' || !current.id || !link ||
           !row.bindCode || !/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(row.bindCode) ||
           !row.expiresAt || row.expiresAt <= Date.now()) {
