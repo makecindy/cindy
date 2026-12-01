@@ -2028,7 +2028,15 @@
 +export type * from "./types/provider";
 --- a/src/responses/namespace-tool-compat.ts
 +++ b/src/responses/namespace-tool-compat.ts
-@@ -107,12 +107,22 @@
+@@ -1,6 +1,6 @@
+ import { dottedToolName, namespacedToolName } from "../types";
+ import { collectResponsesToolGroups } from "./tool-groups";
+-import { collectAmbiguousDottedAliases, dottedAliasIsUnambiguous } from "./tool-name-aliases";
++import { collectAmbiguousDottedAliases, dottedAliasIsUnambiguous, wireToolInnerName } from "./tool-name-aliases";
+
+ export interface RoutedNamespaceToolIdentity {
+   namespace: string;
+@@ -107,22 +107,46 @@
  /** Two distinct logical tools would occupy one wire name; the caller maps this to a 400. */
  export class NamespaceToolCollisionError extends Error {}
 
@@ -2045,19 +2053,27 @@
 +  // Reserve every natural spelling before allocating aliases, including declarations in
 +  // later additional_tools groups. An alias must not steal another tool's ordinary name.
 +  for (const group of groups) for (const tool of group) {
-+    if (isPlainObject(tool) && tool.type !== "namespace" && isRepresentableName(tool.name)) reserved.add(tool.name);
++    const name = wireToolInnerName(tool);
++    if (isPlainObject(tool) && tool.type !== "namespace" && isRepresentableName(name)) reserved.add(name);
 +    const parsed = parseNamespaceGroup(tool);
 +    if (parsed) for (const child of parsed.children) reserved.add(loweredWireName(parsed.namespace, child.name as string));
 +  }
 
    for (const group of groups) {
      for (const tool of group) {
-@@ -122,7 +132,19 @@
+-      if (isPlainObject(tool) && tool.type !== "namespace" && isRepresentableName(tool.name)) {
++      const name = wireToolInnerName(tool);
++      if (isPlainObject(tool) && tool.type !== "namespace" && isRepresentableName(name)) {
+         // A bare declaration is the reserved group's flattened form, so it claims that identity:
+         // declaring the same tool both ways is the duplicate the parser already tolerates, not a
          // collision, and `promoteClientLoadedTools` produces exactly that shape.
-         wireOwners.set(tool.name, loweredIdentity(BUILTIN_FUNCTIONS_NAMESPACE, tool.name));
-         bareWireNames.add(tool.name);
-+        canonicalWireNames.add(tool.name);
-         addSelector(selectors, tool.name, tool.name);
+-        wireOwners.set(tool.name, loweredIdentity(BUILTIN_FUNCTIONS_NAMESPACE, tool.name));
+-        bareWireNames.add(tool.name);
+-        addSelector(selectors, tool.name, tool.name);
++        wireOwners.set(name, loweredIdentity(BUILTIN_FUNCTIONS_NAMESPACE, name));
++        bareWireNames.add(name);
++        canonicalWireNames.add(name);
++        addSelector(selectors, name, name);
 +      }
 +      // Codex's reserved group is another representation of bare tools. Claim its
 +      // names before ordinary namespaces, but do not mark its declarations emitted.
@@ -2072,7 +2088,7 @@
        }
      }
    }
-@@ -134,18 +156,29 @@
+@@ -134,18 +158,29 @@
        for (const child of parsed.children) {
          const childName = child.name as string;
          const identity = loweredIdentity(parsed.namespace, childName);
@@ -2107,7 +2123,24 @@
          if (parsed.namespace !== BUILTIN_FUNCTIONS_NAMESPACE) {
            // A child declared `custom` stays custom; everything else lowers to a
            // function, which is how `buildTools` flattens it upstream.
-@@ -344,13 +377,16 @@
+@@ -192,12 +227,13 @@
+       }
+       continue;
+     }
+-    if (isPlainObject(tool) && isRepresentableName(tool.name)) {
+-      if (emitted.has(tool.name)) {
++    const name = wireToolInnerName(tool);
++    if (isRepresentableName(name)) {
++      if (emitted.has(name)) {
+         changed = true;
+         continue;
+       }
+-      emitted.add(tool.name);
++      emitted.add(name);
+     }
+     rewritten.push(tool);
+   }
+@@ -344,13 +380,16 @@
  export function rewriteRoutedNamespaceToolsForUpstream(
    body: unknown,
    convertedCustomToolNames?: ReadonlySet<string>,
@@ -2126,7 +2159,7 @@
 
    // Deliberately not gated on the plan being non-empty: a turn whose catalog is absent can still
    // replay call items carrying a private `namespace`.
-@@ -392,6 +428,7 @@
+@@ -392,6 +431,7 @@
        ...(toolChoice !== body.tool_choice ? { tool_choice: toolChoice } : {}),
      },
      aliases,

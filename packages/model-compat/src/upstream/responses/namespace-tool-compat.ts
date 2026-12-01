@@ -1,6 +1,6 @@
 import { dottedToolName, namespacedToolName } from "../types";
 import { collectResponsesToolGroups } from "./tool-groups";
-import { collectAmbiguousDottedAliases, dottedAliasIsUnambiguous } from "./tool-name-aliases";
+import { collectAmbiguousDottedAliases, dottedAliasIsUnambiguous, wireToolInnerName } from "./tool-name-aliases";
 
 export interface RoutedNamespaceToolIdentity {
   namespace: string;
@@ -119,21 +119,23 @@ function buildRewritePlan(groups: readonly unknown[][], disambiguate: boolean): 
   // Reserve every natural spelling before allocating aliases, including declarations in
   // later additional_tools groups. An alias must not steal another tool's ordinary name.
   for (const group of groups) for (const tool of group) {
-    if (isPlainObject(tool) && tool.type !== "namespace" && isRepresentableName(tool.name)) reserved.add(tool.name);
+    const name = wireToolInnerName(tool);
+    if (isPlainObject(tool) && tool.type !== "namespace" && isRepresentableName(name)) reserved.add(name);
     const parsed = parseNamespaceGroup(tool);
     if (parsed) for (const child of parsed.children) reserved.add(loweredWireName(parsed.namespace, child.name as string));
   }
 
   for (const group of groups) {
     for (const tool of group) {
-      if (isPlainObject(tool) && tool.type !== "namespace" && isRepresentableName(tool.name)) {
+      const name = wireToolInnerName(tool);
+      if (isPlainObject(tool) && tool.type !== "namespace" && isRepresentableName(name)) {
         // A bare declaration is the reserved group's flattened form, so it claims that identity:
         // declaring the same tool both ways is the duplicate the parser already tolerates, not a
         // collision, and `promoteClientLoadedTools` produces exactly that shape.
-        wireOwners.set(tool.name, loweredIdentity(BUILTIN_FUNCTIONS_NAMESPACE, tool.name));
-        bareWireNames.add(tool.name);
-        canonicalWireNames.add(tool.name);
-        addSelector(selectors, tool.name, tool.name);
+        wireOwners.set(name, loweredIdentity(BUILTIN_FUNCTIONS_NAMESPACE, name));
+        bareWireNames.add(name);
+        canonicalWireNames.add(name);
+        addSelector(selectors, name, name);
       }
       // Codex's reserved group is another representation of bare tools. Claim its
       // names before ordinary namespaces, but do not mark its declarations emitted.
@@ -225,12 +227,13 @@ function rewriteToolList(
       }
       continue;
     }
-    if (isPlainObject(tool) && isRepresentableName(tool.name)) {
-      if (emitted.has(tool.name)) {
+    const name = wireToolInnerName(tool);
+    if (isRepresentableName(name)) {
+      if (emitted.has(name)) {
         changed = true;
         continue;
       }
-      emitted.add(tool.name);
+      emitted.add(name);
     }
     rewritten.push(tool);
   }

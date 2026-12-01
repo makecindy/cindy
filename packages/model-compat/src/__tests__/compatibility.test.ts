@@ -87,13 +87,75 @@ describe('request-owned Responses compatibility', () => {
     }
   });
 
-  it('restores incremental custom events after allocating a colliding wire name', async () => {
+  // #14563 review, unit: nested Chat-shaped declarations are accepted by the
+  // production catalog readers, but were missing from namespace alias reservation.
+  it('reserves nested function names across inline catalogs and declaration order', () => {
+    const bare = { type: 'function', function: { name: 'a__b' } };
+    const reserved = { type: 'function', function: { name: 'a__b_2' } };
+    const group = { type: 'namespace', name: 'a', tools: [{ type: 'function', name: 'b' }] };
+    for (const tools of [[bare, group], [group, bare]]) {
+      const prepared = prepareResponsesCompatibility({ tools,
+        input: [{ type: 'additional_tools', tools: [reserved] }],
+        tool_choice: { type: 'allowed_tools', tools: [
+          { type: 'function', name: 'a__b' },
+          { type: 'function', namespace: 'a', name: 'b' },
+        ] },
+      }, { namespaceTools: 'functions' });
+      const body = prepared.body as { tools: Array<{ name?: string; function?: { name: string } }>; input: Array<{ tools: unknown[] }>; tool_choice: unknown };
+      expect(body.tools.map(tool => tool.name ?? tool.function?.name).sort()).toEqual(['a__b', 'a__b_3']);
+      expect(body.input[0]!.tools).toEqual([reserved]);
+      expect(body.tool_choice).toEqual({ type: 'allowed_tools', tools: [
+        { type: 'function', name: 'a__b' }, { type: 'function', name: 'a__b_3' },
+      ] });
+      const response = JSON.parse(prepared.restoreJson(JSON.stringify({ output: [
+        { type: 'function_call', name: 'a__b', arguments: '{}' },
+        { type: 'function_call', name: 'a__b_3', arguments: '{}' },
+      ] })));
+      expect(response.output[0]).toEqual({ type: 'function_call', name: 'a__b', arguments: '{}' });
+      expect(response.output[1]).toMatchObject({ namespace: 'a', name: 'b' });
+    }
+  });
+
+  // #14563 review, unit: the production adapter must accept an authorized dotted
+  // custom alias too; existing tests only return the allocated double-underscore name.
+  it.each(['application/json', 'text/event-stream'])('restores dotted custom aliases without stealing bare names (%s)', async contentType => {
+    for (const bareName of ['mcp__run', 'mcp.run']) {
+      const adapter = createCodexResponsesCompatibilityAdapter();
+      adapter.adaptRequest({ tools: [
+        { type: 'function', name: bareName },
+        { type: 'namespace', name: 'mcp', tools: [{ type: 'custom', name: 'run' }] },
+      ] }, 9, undefined, true);
+      const item = { type: 'function_call', name: 'mcp.run', call_id: 'run', arguments: '{"input":"task"}' };
+      const output = [item];
+      const sse = contentType === 'text/event-stream';
+      const wire = sse ? `data: ${JSON.stringify({ type: 'response.completed', response: { output } })}\n\n` : JSON.stringify({ output });
+      const text = await responseText(adapter.createResponseTransform(9, { contentType, contentEncoding: '' })!, wire);
+      const parsed = JSON.parse(sse ? text.trim().slice(6) : text);
+      const restored = (sse ? parsed.response : parsed).output[0];
+      if (bareName === 'mcp.run') expect(restored).toEqual(item);
+      else {
+        expect(restored).toMatchObject({ type: 'custom_tool_call', namespace: 'mcp', name: 'run', call_id: 'run', input: 'task' });
+        expect(restored).not.toHaveProperty('arguments');
+      }
+    }
+  });
+
+  it('does not authorize dotted custom aliases excluded by the original selector', () => {
+    const prepared = prepareResponsesCompatibility({
+      tools: [{ type: 'namespace', name: 'mcp', tools: [{ type: 'custom', name: 'run' }] }],
+      tool_choice: { type: 'function', namespace: 'mcp', name: 'run' },
+    }, { namespaceTools: 'functions', customTools: 'functions' });
+    const response = { output: [{ type: 'function_call', name: 'mcp.run', arguments: '{"input":"task"}' }] };
+    expect(JSON.parse(prepared.restoreJson(JSON.stringify(response)))).toEqual(response);
+  });
+
+  it.each(['wire', 'dotted'])('restores incremental custom events after allocating a colliding wire name (%s)', async spelling => {
     const adapter = createCodexResponsesCompatibilityAdapter();
     const request = adapter.adaptRequest({ tools: [
       { type: 'function', name: 'tasks__continue' },
       { type: 'namespace', name: 'tasks', tools: [{ type: 'custom', name: 'continue' }] },
     ] }, 7, undefined, true) as { tools: Array<{ name: string }> };
-    const item = { type: 'function_call', id: 'fc_task', call_id: 'task', name: request.tools[1]!.name, arguments: '' };
+    const item = { type: 'function_call', id: 'fc_task', call_id: 'task', name: spelling === 'dotted' ? 'tasks.continue' : request.tools[1]!.name, arguments: '' };
     const args = '{"input":"continue task"}';
     const events = [
       { type: 'response.output_item.added', output_index: 0, item },

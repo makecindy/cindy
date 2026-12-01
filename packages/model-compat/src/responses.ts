@@ -45,6 +45,17 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
   const custom = policy.customTools && policy.customTools !== 'native'
     ? rewriteRoutedCustomToolsForUpstream(namespace.body, policy.customTools === 'functions' ? false : undefined, passthroughNames)
     : { body: namespace.body, names: new Set<string>(), repairNames: new Set<string>() };
+  // Custom restoration runs before namespace restoration, so it must recognize the
+  // same authorized aliases, without treating native passthrough tools as converted.
+  const convertedCustomIdentities = new Set<string>();
+  for (const [wireName, identity] of namespace.declarations) {
+    if (identity.kind === 'custom' && custom.names.has(wireName)) {
+      convertedCustomIdentities.add(JSON.stringify([identity.namespace, identity.name]));
+    }
+  }
+  for (const [alias, identity] of namespace.aliases) {
+    if (identity.kind === 'custom' && convertedCustomIdentities.has(JSON.stringify([identity.namespace, identity.name]))) custom.names.add(alias);
+  }
   const search = policy.toolSearch === 'function'
     ? rewriteRoutedToolSearchForUpstream(custom.body)
     : { body: custom.body, names: new Set<string>() };
