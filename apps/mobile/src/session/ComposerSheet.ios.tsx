@@ -62,6 +62,7 @@ export function ComposerSheet({
   aboveContentTitle,
   footer,
   testID,
+  initialSnap,
   nativeContent,
   contentScrolls,
   nativeList,
@@ -102,7 +103,7 @@ export function ComposerSheet({
       >
         <Group
           modifiers={[
-            presentationDetents(largeOnly ? ["large"] : ["medium", "large"], { selection: largeOnly ? "large" : "medium" }),
+            presentationDetents(largeOnly ? ["large"] : ["medium", "large"], { selection: largeOnly || initialSnap === "full" ? "large" : "medium" }),
             presentationDragIndicator("visible"),
             interactiveDismissDisabled(preventDismiss),
           ]}

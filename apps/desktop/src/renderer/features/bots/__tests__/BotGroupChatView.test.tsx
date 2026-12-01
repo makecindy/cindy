@@ -19,6 +19,7 @@ import { markBotRead, getBotLastReadAt, botGroupReadKey, resetBotReadStateForTes
 import { botGroupAttachmentScope, botGroupDraftDoc, botGroupThreadDraftKey } from '../botGroupAttachments';
 import { getBotGroupListSnapshot, refreshBotGroups, resetBotGroupStoreForTests } from '../botGroupStore';
 import { botGroupSendSignature, enqueueBotGroupSend, getBotGroupOutbox, getBotGroupOutboxPreviews, resetBotGroupOutboxForTests } from '../botGroupOutbox';
+import { resetBotGroupMentionRecencyForTests } from '../botGroupMentionRecency';
 import type { BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult, BotGroupOutboxStoredEntry } from '../../../../shared/botGroupOutboxStorage';
 import { resetCompanionCloudStoreForTests } from '../companionCloudStore';
 import { botGroupWorkPreview, BotGroupProcessNotes } from '../BotGroupLivePreview';
@@ -378,6 +379,7 @@ beforeEach(() => {
   mocks.cacheImageFromPath.mockReset().mockResolvedValue({ url: 'cindy-media://blobs/photo.png', filename: 'photo.png' });
   resetBotReadStateForTests();
   resetBotGroupOutboxForTests();
+  resetBotGroupMentionRecencyForTests();
   mocks.groupId = 'g1';
   mocks.locationState = null;
   mocks.navigationType = 'POP';
@@ -2073,6 +2075,54 @@ describe('BotGroupChatView', () => {
     fireEvent.keyDown(input, { key: 'Enter' });
     await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledTimes(1));
     expect(mocks.sendBotGroupMessage.mock.calls[0][0].text).toBe('keep this draft');
+  });
+
+  // §9, integration: with an empty local history, only a previously loaded main page
+  // mentions 小满. The topic opened from the latest page must keep that member first.
+  it('keeps an older main-page mention ahead of other members in the topic picker', async () => {
+    const root = msg({ id: 'u1', sequence: 50, content: 'Topic root' });
+    const old = msg({ id: 'old', sequence: 1, isSelf: true, content: '@小满 帮忙', mentions: { all: false, botIds: ['xiaoman'] } });
+    const base = detail({ serverBacked: true });
+    mocks.getBotGroup.mockImplementation(async (_id: string, options?: { beforeSequence?: number }) => ({
+      ok: true, group: { ...base, hasMoreBefore: !options?.beforeSequence, messages: options?.beforeSequence ? [old] : [root] },
+    }));
+    renderView();
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.groupChat.timeline.loadEarlier' }));
+    await waitFor(() => expect(document.querySelector('[data-bot-group-message-id="old"]')).toBeTruthy());
+    const rootRow = document.querySelector<HTMLElement>('[data-bot-group-message-id="u1"]')!;
+    fireEvent.click(within(rootRow).getByRole('button', { name: 'bots.groupChat.server.startTopic' }));
+    const panel = within(await screen.findByRole('complementary'));
+    const input = await panel.findByRole('textbox');
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '@', selectionStart: 1, selectionEnd: 1 } });
+    const names = (await panel.findAllByRole('option')).map(option => option.textContent);
+    expect(names.filter(name => name?.includes('咪咪') || name?.includes('小满'))).toEqual(['小满', '咪咪']);
+  });
+
+  // §9, integration: only the old topic contains my cross-device mention. Both open
+  // composers must recover it, whether it was in the topic root or in a reply.
+  it.each(['root', 'reply'])('shares a mention found only in the topic %s with the main picker', async source => {
+    const rootId = `40000000-0000-4000-8000-00000000010${source === 'root' ? 1 : 2}`;
+    const replyId = '40000000-0000-4000-8000-000000000103';
+    const mention = { isSelf: true, content: '@小满 帮忙', mentions: { all: false, botIds: ['xiaoman'] } };
+    mocks.locationSearch = `?messageId=${replyId}&threadRootId=${rootId}`;
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, messages: [] }) });
+    mocks.thread.mockResolvedValue({ ok: true, hasMore: false,
+      root: msg({ id: rootId, content: 'Earlier topic', ...(source === 'root' ? mention : {}) }),
+      replies: [msg({ id: replyId, sequence: 2, threadRootId: rootId, content: 'Later reply', ...(source === 'reply' ? mention : {}) })],
+    });
+    renderView();
+    const panel = await screen.findByRole('complementary');
+    await within(panel).findByText(/帮忙/);
+    const topicInput = within(panel).getByRole('textbox');
+    const mainInput = screen.getAllByRole('textbox').find(input => !panel.contains(input))!;
+    for (const input of [topicInput, mainInput]) {
+      fireEvent.focus(input);
+      fireEvent.change(input, { target: { value: '@', selectionStart: 1, selectionEnd: 1 } });
+      const options = await screen.findAllByRole('option');
+      expect(options.map(option => option.textContent).filter(name => name === '咪咪' || name === '小满')).toEqual(['小满', '咪咪']);
+      fireEvent.keyDown(input, { key: 'Escape' });
+    }
   });
 
   it('uses the configured send shortcut in the topic opened from the group page', async () => {

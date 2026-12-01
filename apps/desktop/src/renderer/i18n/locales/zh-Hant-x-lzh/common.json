@@ -8430,6 +8430,122 @@
         "switch-session-9": {
           "label": "至第 9 差事",
           "description": "躍至側欄第 9 則可見差事"
+        },
+        "command-palette": {
+          "label": "啟令盤",
+          "description": "速尋差事或行諸令，鍵 > 獨列諸令"
+        },
+        "command-palette-commands": {
+          "label": "啟諸令錄",
+          "description": "逕以令式啟令盤"
+        },
+        "search-tasks": {
+          "label": "尋差事",
+          "description": "展並聚焦於側欄尋框"
+        },
+        "toggle-inbox": {
+          "label": "易收件匣式",
+          "description": "於差事收件匣與常錄間互易"
+        },
+        "session-prev": {
+          "label": "錄中前一差事",
+          "description": "循側欄上移一差事"
+        },
+        "session-next": {
+          "label": "錄中後一差事",
+          "description": "循側欄下移一差事"
+        },
+        "session-next-attention": {
+          "label": "赴次一待辦差事",
+          "description": "赴次一有新報或候覆之差事"
+        },
+        "shortcut-cheatsheet": {
+          "label": "捷徑一覽",
+          "description": "顯諸生效捷徑之速覽浮層"
+        },
+        "archive-or-complete-task": {
+          "label": "歸檔或畢當前差事",
+          "description": "收件匣內記為已畢，常錄中則歸檔"
+        },
+        "snooze-task": {
+          "label": "緩期再報",
+          "description": "定緩報之時，暫隱於收件匣外"
+        },
+        "edit-task-tags": {
+          "label": "修差事籤",
+          "description": "啟當前差事之籤錄"
+        },
+        "delete-task": {
+          "label": "刪當前差事",
+          "description": "複核後刪當前差事"
+        },
+        "toggle-task-pin": {
+          "label": "置頂或釋頂",
+          "description": "置當前差事於頂或復之"
+        },
+        "rename-task": {
+          "label": "易當前差事名",
+          "description": "於頂欄行內更其題名"
+        },
+        "toggle-task-mute": {
+          "label": "靜音或復報",
+          "description": "易當前差事之報訊有無"
+        },
+        "fork-task": {
+          "label": "另啟新差事續之",
+          "description": "承當前差事另闢一新差事"
+        },
+        "copy-conversation-markdown": {
+          "label": "錄對答為 Markdown",
+          "description": "錄當前差事之對答為 Markdown"
+        },
+        "open-task-new-window": {
+          "label": "於新窗啟差事",
+          "description": "於獨立視窗啟當前差事"
+        },
+        "focus-composer": {
+          "label": "聚焦書牘框",
+          "description": "歸游標於遣訊之框"
+        },
+        "open-model-picker": {
+          "label": "易模型",
+          "description": "啟或闔書牘框之模型選單"
+        },
+        "toggle-plan-mode": {
+          "label": "易謀劃式",
+          "description": "於當前書牘框啟闔謀劃式"
+        },
+        "toggle-fast-mode": {
+          "label": "易疾行式",
+          "description": "於當前書牘框啟闔疾行式"
+        },
+        "increase-reasoning-effort": {
+          "label": "增推演之力",
+          "description": "升當前書牘框之推演等第"
+        },
+        "decrease-reasoning-effort": {
+          "label": "減推演之力",
+          "description": "降當前書牘框之推演等第"
+        },
+        "toggle-right-sidebar": {
+          "label": "顯隱右側欄",
+          "description": "收或展右側器用之欄"
+        },
+        "toggle-review-tab": {
+          "label": "顯隱審校欄",
+          "description": "於右側欄啟闔 Git 異同審校"
+        },
+        "open-file-browser": {
+          "label": "啟或歸文書覽",
+          "description": "於當前差事與工作區文書覽間互易"
+        },
+        "switch-split-pane": {
+          "label": "易分欄焦點",
+          "description": "同窗並覽諸差事時移焦於次欄"
+        },
+        "open-browser-tab": {
+          "label": "新啟覽器分頁",
+          "description": "於右側欄新開內置覽器分頁"
         }
       },
       "none": "未設",
@@ -8684,6 +8800,62 @@
             "error": "Cindy 暫不能讀手把，方再試。",
             "unavailable": "此機尚不能讀手把。"
           }
+        }
+      },
+      "subtitle": "點任一捷徑鍵帽，即可另錄新鍵。",
+      "subtitleWithCheatSheet": "點任一捷徑鍵帽即可另錄新鍵，隨時按 {{shortcut}} 覽捷徑一覽。",
+      "searchPlaceholder": "循名、說或按鍵尋捷徑…",
+      "clickToSet": "點此設鍵",
+      "clickToEdit": "點此改捷徑",
+      "emptyFilter": "無合所尋或所篩之捷徑。",
+      "badges": {
+        "global": "全域",
+        "systemConvention": "系統舊例"
+      },
+      "filter": {
+        "all": "悉數",
+        "customized": "已自定",
+        "customizedWithCount": "已自定（{{count}}）",
+        "unset": "未設",
+        "aria": "篩選捷徑"
+      },
+      "groups": {
+        "navigation": "導航與令盤",
+        "task": "差事處置",
+        "composer": "書牘與模型",
+        "workspace": "案頭與諸欄",
+        "document": "文書與編修",
+        "browser": "內置覽器"
+      },
+      "conflictBar": {
+        "message": "「{{combo}}」現已繫於「{{name}}」",
+        "shortMessage": "為「{{name}}」所佔",
+        "replace": "代舊繫",
+        "rerecord": "重錄"
+      },
+      "yielded": {
+        "shortcut": "預設之鍵與「{{name}}」相衝而避讓，點右可另定",
+        "voice": "預設之鍵與聲入捷徑相衝而避讓，點右可另定"
+      },
+      "quickSwitchRange": {
+        "label": "速赴第 1–9 可見差事",
+        "description": "長按修飾鍵顯側欄序號，展之可逐項自定或除",
+        "slot": "第 {{index}} 差事"
+      },
+      "compatibility": {
+        "title": "終端相容與他鍵",
+        "goToSettings": "往規制",
+        "terminalPreferCtrl": {
+          "label": "內置終端優先受 Ctrl 捷徑",
+          "description": "焦點在終端時，留 Shell、Vim、Tmux 之 Ctrl+B/C/E/K/N/F/R 等鍵，獨留 Ctrl+` 以出。"
+        },
+        "voiceInput": {
+          "label": "聲入捷徑",
+          "description": "於聲入規制中定按言與轉字捷徑"
+        },
+        "messageSend": {
+          "label": "遣訊捷徑",
+          "description": "於通例規制中擇 Enter 或合鍵遣訊"
         }
       }
     },
@@ -8978,6 +9150,60 @@
         "cancel": "罷"
       },
       "installConsent": {
+        "purposeTitle": "安裝後可為何事",
+        "risksTitle": "高風險權限及後果",
+        "retainedRisks": "更新後仍存之高風險權限",
+        "noPurpose": "作者未說明用途。",
+        "changedSummary": "新增或變更",
+        "removedSummary": "移除",
+        "summaryMore": "{{items}}，另有 {{remaining}} 項",
+        "changedRisks": "此次新增或變更的風險",
+        "riskScopeExpanded": "舊版已有此風險，此次變更了可觸發它的權限。",
+        "runInBackground": "啟用後自動在背景執行",
+        "runTaskCommands": "在任務中執行指令",
+        "runRemoteCommands": "在已連線的裝置上執行指令",
+        "riskOutcomes": {
+          "localProgram": "可修改或刪除你可存取的檔案",
+          "taskControl": "可刪除任務或放寬任務權限",
+          "safetySettings": "可關閉檔案復原快照"
+        },
+        "riskConsequences": {
+          "localProgram": "程式可用你的系統帳號連網或啟動其他程式。",
+          "residentProgram": "啟用法器後，背景程式會自動啟動，即使未開啟法器介面。",
+          "residentProgramAdded": "舊版已可執行本機程式。更新後，背景程式會在啟用時自動啟動，即使未開啟法器介面。",
+          "residentProgramRetained": "舊版的背景程式仍會在啟用時自動啟動，即使未開啟法器介面。",
+          "taskEngine": "選用法器提供的執行引擎後，它可自行執行指令及覆寫專案檔案。",
+          "remoteCommands": "法器得循君已設之 SSH 連線行令。此令可易或刪遠端之檔，亦可啟停服務。",
+          "computerControl": "法器得代君按鍵、輸字，因而可易應用程式之設定、送表單或刪內容。",
+          "browserNativeProgram": "瀏覽器擴充功能可啟動法器附帶的本機程式。",
+          "browserExtensionConnection": "使用此擴充功能時，須先連線並選用「我之瀏覽器」。",
+          "browserControl": "Cindy 使用你的瀏覽器後，可用你已登入的帳號發佈內容、變更網站設定或刪除資料。",
+          "userFiles": "擇目錄後，法器可自行覆寫或刪除其中之檔及子目錄，毋須逐項再問。",
+          "taskControl": "權限放寬後，任務可直接執行原須你同意的操作。",
+          "automationControl": "法器可易或啟自動化，使任務於君不在時運行。任務得循其權易檔、用已連之服務，亦或耗模型限額。",
+          "safetySettings": "任務覆寫檔案後，可能無法用 Cindy 的快照找回舊版本。",
+          "unrestrictedTasks": "法器可自立完全存取之任務。此等任務或不逐項請准，即行令、易檔或刪檔。",
+          "nativeCredentials": "程式還可讀取你所存的憑證（{{names}}），並儲存或傳送這些憑證。"
+        },
+        "permissionGroups": {
+          "deviceAndFiles": "器與檔",
+          "accountsAndNetwork": "帳號與網路",
+          "tasksAndModels": "任務與 AI",
+          "codeAndBackground": "程式與後臺",
+          "interfaceAndNotifications": "介面與通知"
+        },
+        "allEngines": "凡所支援之引擎",
+        "promptFragmentScope": "{{id}} · 次序 {{order}} · {{engines}}",
+        "valueSeparator": "、",
+        "routineEventsLabel": "提供自動化觸發事件",
+        "routineEventsConsentDetail": "選此法器所供之事件，即可觸發自動化。",
+        "connectedAccount": "聯用 {{name}} 帳號（{{host}}）",
+        "taskFilesAccess": "管理法器之檔，呼叫時可存取任務目錄",
+        "taskFilesAccessDetail": "可讀寫、列舉及刪除自身之檔。AI 呼叫之際，亦可讀取、列舉及監聽任務目錄。寫入或刪除尚須任務授權。呼叫終，監聽止。",
+        "runPluginCode": "行法器之碼",
+        "toolWithoutConfirmation": "AI 可不經確認呼叫部分法器工具",
+        "browserRunsLocalProgram": "透過瀏覽器啟動本機程式",
+        "runLocalProgram": "於本機執行程式",
         "installTitle": "納法器「{{name}}」乎？",
         "updateTitle": "更新法器「{{name}}」乎？",
         "installMeta": "版 {{version}} · {{source}}",
@@ -9223,6 +9449,7 @@
         "uiHost": "於 Cindy 提供介面及宿主操作",
         "uiHostAccess": "{{subject}}：{{access}}",
         "hostUi": {
+          "viewScope": "提供法器頁面（{{scope}}）",
           "view": "顯示{{scope}}頁面，使用資源「{{name}}」",
           "resource": "使用{{kind}}資源「{{name}}」",
           "contribution": "在{{position}}顯示{{kind}}",
@@ -12917,6 +13144,8 @@
         "inviteLink": "邀帖",
         "pasteLink": "貼邀請連結…",
         "invitedBy": "{{name}} 邀君入群",
+        "publicGroup": "公群：持此鏈者皆可入",
+        "publicAddressHint": "此乃本群公開之址，眾人所分享者皆同一鏈。",
         "copyLink": "錄邀請連結",
         "copied": "邀請連結已錄",
         "createLink": "生邀請連結",
@@ -13848,6 +14077,13 @@
       "toggle": "啟「{{name}}」",
       "manage": "於自運之頁管理",
       "create": "往自運之頁新建"
+    },
+    "wallpaper": {
+      "title": "桌布",
+      "description": "入此同伴時，全應用易為此桌布；未另設則從應用桌布。",
+      "aria": "同伴桌布之擇",
+      "followApp": "從應用",
+      "followAppHint": "今從應用桌布：{{name}}"
     }
   },
   "common": {
@@ -24595,5 +24831,42 @@
     "review": "$t(macControlPermission.selectApp)\n系統若提供「選擇 App」，可限定控制範圍。完整控制可存取所有 App 和資料。若同意，請逐項閱讀並按「OK」確認，再按視窗底部的允許按鈕。",
     "reviewWholeMac": "$t(macControlPermission.selectApp)\n遠端鍵盤和滑鼠會操作整台 Mac：用「＋」加入時選「Override System Protections」；已在清單中的，在 ⓘ 裡打開「Control Your Entire Mac and All Apps」。只允許部分 App 時，macOS 會攔下所有遠端鍵盤和滑鼠操作。允許前請逐項閱讀系統列出的存取範圍。",
     "chosenAppsOnly": "{{app}} 目前只能控制你選定的 App，macOS 會攔下所有遠端鍵盤和滑鼠操作。如需遠端控制，在「System & App Protection Override」按 {{app}} 右側的 ⓘ，打開「Control Your Entire Mac and All Apps」。"
+  },
+  "shortcuts": {
+    "palette": {
+      "title": "令盤",
+      "placeholder": "尋差事，或鍵 > 行諸令…",
+      "commandsPlaceholder": "鍵令名…",
+      "empty": "無相合之差事或令",
+      "completeTask": "畢當前差事",
+      "archiveTask": "歸檔當前差事",
+      "openShortcutSettings": "自定捷徑",
+      "openAutomations": "往自動差事",
+      "openSkills": "往技藝",
+      "commandPrefixHint": "鍵 > 獨列諸令",
+      "footerNavigate": "擇",
+      "footerRun": "行",
+      "footerClose": "闔",
+      "sections": {
+        "tasks": "差事",
+        "commands": "諸令"
+      }
+    },
+    "cheatsheet": {
+      "title": "捷徑一覽",
+      "customize": "自定捷徑",
+      "searchPlaceholder": "篩捷徑…",
+      "empty": "無相合之捷徑",
+      "hint": "未定之令可尋而見，或往「規制 → 鍵盤捷徑」自設。"
+    },
+    "toast": {
+      "taskCompleted": "已畢當前差事",
+      "taskArchived": "已歸檔當前差事",
+      "taskMarkedDone": "此回已記為既閱",
+      "undo": "撤銷",
+      "noAttentionTasks": "今無待辦差事",
+      "notificationsMuted": "已靜此差事報訊",
+      "notificationsUnmuted": "已復此差事報訊"
+    }
   }
 }

@@ -1,3 +1,4 @@
+import { formatCommandArguments } from './commandDisplay.js';
 import { presentationText, type PresentationLocalizer } from './presentationLocalization.js';
 export { splitQuestionReferences } from './questionReferences.js';
 
@@ -1084,20 +1085,6 @@ function parseMcpToolName(toolName: string): { server: string; tool: string } | 
   return tool ? { server, tool } : null;
 }
 
-function shellQuote(arg: string): string {
-  return /^[A-Za-z0-9_\/.:=@%+,-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`;
-}
-
-function commandText(input: Record<string, unknown>): string | null {
-  const command = input.command ?? input.cmd;
-  if (typeof command === 'string' && command.trim()) return command;
-  // argv arrays: quote each element so "one value with a space" and "two values" stay distinguishable.
-  if (Array.isArray(command) && command.length > 0 && command.every((part) => typeof part === 'string')) {
-    return command.map(shellQuote).join(' ');
-  }
-  return null;
-}
-
 function filePaths(input: Record<string, unknown>, search: boolean): string | null {
   const path = readString(input.file_path) ?? readString(input.path) ?? readString(input.notebook_path);
   // A search reads everything under its path: show the query and where it looks.
@@ -1161,7 +1148,7 @@ export function describePermissionAction(toolName: string, input: Record<string,
     return { kind: 'plugin', subject: readString(input.ghost_id)!, preview: [call, argsPreview(args)].filter(Boolean).join(' ') || previewOf(input) };
   }
   if (COMMAND_TOOLS.has(name)) {
-    const command = commandText(input);
+    const command = formatCommandArguments(input.command ?? input.cmd);
     // The same relative command in two repositories is not the same operation: keep the cwd.
     const cwd = readString(input.cwd) ?? readString(input.workdir);
     if (command) {
