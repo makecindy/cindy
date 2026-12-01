@@ -55,8 +55,16 @@ import {
 
 import { randomUUID } from 'node:crypto';
 
-import { isTerminalAgentErrorEvent, safeTurnContinuationCancellationReason } from '@cindy/maker-core';
+import {
+  isTerminalAgentErrorEvent,
+  safeTurnContinuationCancellationReason,
+  UPSTREAM_OVERLOAD_REASON,
+} from '@cindy/maker-core';
 import { formatSourceRef } from '@cindy/maker-shared/message-source';
+import {
+  formatScheduledUpstreamOverloadError,
+  isScheduleModelOverloaded,
+} from '@cindy/maker-shared/schedule-model';
 import {
   restoreAutoReviewUserIntent,
   type AutoReviewHistory,
@@ -1125,20 +1133,49 @@ export class MakerScheduleRunner implements ScheduleRunner {
     // The fire is finished, but accepted follow-ups still own this runtime.
     // Retain cleanup ownership across preparing, pauses and recoveries; queue
     // removal need not emit a vendor event, so an unref'ed poll also covers it.
+    // When only idle async questions remain, back off polling to 30s after a short
+    // grace period and release after a bounded cap so abandoned cards cannot pin RAM.
+    const ASYNC_ONLY_BACKOFF_AFTER_MS = 5_000;
+    const ASYNC_ONLY_POLL_MS = 30_000;
+    const ASYNC_ONLY_MAX_HOLD_MS = 120 * 60_000;
+    let asyncOnlySinceMs: number | null = null;
     const current = () => {
       const status = session.getStatus();
       return this.deps.maker.getSession(sessionId) === session && status !== 'closed' && status !== 'error';
     };
-    const busy = () => session.getStatus() !== 'active'
+    const coreBusy = () => session.getStatus() !== 'active'
       || this.runtime.isSessionInTurn(sessionId)
       || this.deps.schedulerQueue?.hasPendingInput?.(sessionId)
       || session.listBackgroundTasks().length > 0
-      || session.countPendingWakeContinuations() > 0
-      || (session.manageAsyncUserQuestions({ action: 'list' }).questions?.length ?? 0) > 0;
+      || session.countPendingWakeContinuations() > 0;
+    const asyncQuestionState = (): 'none' | 'pending' | 'in_flight' => {
+      const questions = session.manageAsyncUserQuestions({ action: 'list' }).questions ?? [];
+      if (questions.length === 0) return 'none';
+      return questions.some((q) => q.status === 'answer_in_flight') ? 'in_flight' : 'pending';
+    };
+    const busy = () => {
+      if (coreBusy()) return true;
+      const qState = asyncQuestionState();
+      if (qState === 'none') return false;
+      if (qState === 'in_flight') return true;
+      return asyncOnlySinceMs === null || Date.now() - asyncOnlySinceMs < ASYNC_ONLY_MAX_HOLD_MS;
+    };
     const poll = async (): Promise<void> => {
+      let nextDelayMs = 1_000;
       try {
         holder.assertOwner?.();
         if (!current()) return;
+        const isCoreBusy = coreBusy();
+        const qState = isCoreBusy ? 'none' : asyncQuestionState();
+        if (isCoreBusy || qState !== 'pending') {
+          asyncOnlySinceMs = null;
+        } else {
+          if (asyncOnlySinceMs === null) asyncOnlySinceMs = Date.now();
+          const heldMs = Date.now() - asyncOnlySinceMs;
+          if (heldMs < ASYNC_ONLY_MAX_HOLD_MS) {
+            nextDelayMs = heldMs >= ASYNC_ONLY_BACKOFF_AFTER_MS ? ASYNC_ONLY_POLL_MS : 1_000;
+          }
+        }
         // Aborting is transient: keep the cleanup owner until interrupt settles.
         // Completed turns may still own questions, children, terminals or wakes.
         if (!busy()) {
@@ -1158,10 +1195,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
         try { holder.assertOwner?.(); } catch { return; }
         this.deps.logger.warn?.('[runner] deferred ephemeral close failed', { sessionId, error });
       }
-      arm();
+      arm(nextDelayMs);
     };
-    const arm = () => {
-      const timer = setTimeout(() => { void poll(); }, 1_000);
+    const arm = (delayMs = 1_000) => {
+      const timer = setTimeout(() => { void poll(); }, delayMs);
       timer.unref?.();
     };
     arm();
@@ -5070,7 +5107,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           finish();
         } else if (isTerminalAgentErrorEvent(ev)) {
           if (owner === initialSession && isSharedReconnectPending()) return;
-          let error = this.runtime.terminalErrorText(ev.data);
+          let error = formatScheduledTerminalOverloadError(ev.data) ?? this.runtime.terminalErrorText(ev.data);
           if (owner.agentKind === 'pi' && owner.agentDeviceId && error === '404 status code (no body)') {
             error += '\n' + this.runtime.remotePiNotFoundHint();
           }
@@ -5496,6 +5533,35 @@ function buildSchedulerSendContext(
     `sessionId=${sessionId}`,
     'action=send-user-prompt',
   ].join(' ');
+}
+
+function formatScheduledTerminalOverloadError(data: unknown): string | null {
+  const record = data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
+  const rawMessage =
+    record?.message !== undefined && record.message !== null
+      ? String(record.message)
+      : typeof data === 'string'
+        ? data
+        : '';
+  const errorStatus = typeof record?.errorStatus === 'number' ? record.errorStatus : undefined;
+  const codexErrorInfo = typeof record?.codexErrorInfo === 'string' ? record.codexErrorInfo : undefined;
+  const reason = typeof record?.reason === 'string' ? record.reason : undefined;
+  if (
+    reason === 'output-limit' ||
+    reason === 'silent-stop-exhausted' ||
+    reason === 'tool_use_loop_detected'
+  ) {
+    return null;
+  }
+  const isOverload =
+    reason === UPSTREAM_OVERLOAD_REASON ||
+    reason === 'UPSTREAM_OVERLOADED' ||
+    reason === 'acp-overloaded' ||
+    codexErrorInfo === 'serverOverloaded' ||
+    errorStatus === 529 ||
+    isScheduleModelOverloaded(rawMessage);
+  if (!isOverload) return null;
+  return formatScheduledUpstreamOverloadError(rawMessage, errorStatus);
 }
 
 function formatAutoResumeFailure(detail?: string): string {

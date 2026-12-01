@@ -55,7 +55,7 @@ import { discordUiText } from './discord/uiText';
 import { discordChannelAccessStore } from './discord/channelAccessStore';
 import { discordFinalTextStorage } from './discord/finalTextStorage';
 import { openDiscordWebSocket } from './discord/gatewaySocket';
-import { createOutboundHttpAgent, resolveOutboundDispatcher } from '../maker-host/outbound-fetch.desktop.js';
+import { createOutboundHttpAgent, guardedOutboundFetch, resolveOutboundDispatcher } from '../maker-host/outbound-fetch.desktop.js';
 import { telegramUiText } from './telegram/uiText';
 import {
   patchTelegramBehavior,
@@ -225,6 +225,7 @@ const discordGatewayOptions: DiscordGatewayOptions = {
 
 export const discordIm = createDiscordIM(host, {
   gatewayOptions: discordGatewayOptions,
+  requestAttachment: (url, signal) => guardedOutboundFetch(url, { signal, redirect: 'error' }, () => {}),
   finalTextStorage: () => discordFinalTextStorage('personal', true),
   channelAccess: discordChannelAccessStore,
   ownerOnlyCardNotice: () => t('settings.discordBot.channels.ownerOnlyCardNotice'),
@@ -291,6 +292,7 @@ export function createBotDiscordIM(
 ): DiscordIM {
   return createDiscordIM(host, {
     gatewayOptions: discordGatewayOptions,
+    requestAttachment: (url, signal) => guardedOutboundFetch(url, { signal, redirect: 'error' }, () => {}),
     finalTextStorage: () => discordFinalTextStorage(secretKeyPrefix, false),
     // 服务器频道白名单按连接各一份、由连接记录提供（缺省 = 不开放任何频道）。
     ...(options.channelAccess ? { channelAccess: options.channelAccess } : {}),

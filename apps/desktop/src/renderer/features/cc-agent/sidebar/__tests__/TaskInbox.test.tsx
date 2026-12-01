@@ -5,6 +5,7 @@
  * 最小失败输入：悬停 A/B，完成 A，再恢复 A；unit，替代行内容与外部 store。
  */
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 vi.mock('react-i18next', async (original) => ({
@@ -35,7 +36,7 @@ const patchMeta = vi.hoisted(() => vi.fn(async (_id: string, meta: { snoozedUnti
 vi.mock('@/lib/sessionService', () => ({ patchMeta }));
 import { markSessionStarting, clearSessionStarting } from '@/lib/sessionStartingStore';
 import { resetInboxClearCelebrationForTest } from '../inboxClearCelebration';
-import { useSessionSnooze } from '../SessionSnoozeAction';
+import { SessionSnoozePickerDialog, useSessionSnooze } from '../SessionSnoozeAction';
 import { TaskInbox } from '../TaskInbox';
 import { useEnvironmentHealthAlerts } from '../useEnvironmentHealthAlerts';
 import { useInboxUnread } from '../useInboxUnread';
@@ -545,6 +546,26 @@ describe('clearing Pending', () => {
     expect(screen.getByTestId('confetti').getAttribute('data-origin')).toBe('0,0');
   });
 
+  // DESIGN.md §4, Greptile #4748354109: Enter on the focused close button only
+  // dismisses the picker. Existing snooze tests call the action directly (unit).
+  it('dismisses the keyboard snooze picker without writing a reminder', async () => {
+    const user = userEvent.setup();
+    const snooze = vi.fn(async () => {});
+    const onDismiss = vi.fn();
+    render(<SessionSnoozePickerDialog
+      session={task('a')}
+      action={{ snooze, saving: false }}
+      onCustom={vi.fn()}
+      onDismiss={onDismiss}
+    />);
+    const close = screen.getByRole('button', { name: 'common.dismiss' });
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(close);
+    await user.keyboard('{Enter}');
+    expect(onDismiss).toHaveBeenCalledOnce();
+    expect(snooze).not.toHaveBeenCalled();
+  });
+
   it('celebrates a snooze that empties Pending, but not a device switch', async () => {
     const a = task('a');
     const props = base([a]);
@@ -606,8 +627,9 @@ describe('clearing Pending', () => {
 });
 
 // Unit regression: clicking View on an automation-stalled alert navigates to the automation
-// and immediately dismisses the inbox banner, while ignoring app-restart interruptions.
-it('dismisses the automation alert box after clicking View and skips app-restart interruptions', async () => {
+// and immediately dismisses the inbox banner, while ignoring app-restart interruptions,
+// transient upstream model overloads, and auto-resume failures superseded by a clean turn.
+it('dismisses the automation alert box after clicking View and skips restarts, overloads, and superseded auto-resume failures', async () => {
   mockNavigate.mockReset();
   const prevElectronApi = (window as unknown as { electronAPI?: unknown }).electronAPI;
   (window as unknown as { electronAPI?: unknown }).electronAPI = {
@@ -624,6 +646,29 @@ it('dismisses the automation alert box after clicking View and skips app-restart
               failureKind: 'execution',
               errorMsg: 'app restarted',
               firedAt: 200,
+            },
+            {
+              runId: 'run-overload',
+              scheduleId: 'sched-overload',
+              scheduleName: 'PR #14128',
+              scheduleStatus: 'active',
+              status: 'failed',
+              failureKind: 'execution',
+              errorMsg: 'scheduled task auto-resume failed: Selected model is at capacity. Please try a different model.',
+              firedAt: 210,
+              finishedAt: 220,
+            },
+            {
+              runId: 'run-superseded',
+              scheduleId: 'sched-superseded',
+              scheduleName: 'PR #14139',
+              scheduleStatus: 'active',
+              sessionId: 'sess-superseded',
+              status: 'failed',
+              failureKind: 'execution',
+              errorMsg: 'scheduled task auto-resume failed: upstream 503',
+              firedAt: 210,
+              finishedAt: 220,
             },
             {
               runId: 'run-failed',
@@ -643,8 +688,23 @@ it('dismisses the automation alert box after clicking View and skips app-restart
     },
   };
   try {
+    const supersededSession = {
+      id: 'sess-superseded',
+      title: 'PR #14139',
+      status: 'active',
+      userSendAt: new Date(200).toISOString(),
+      activeTurnStartedAt: 223,
+      lastTurnEndedAt: 290,
+    } as Session;
+    const scheduleSessions = [supersededSession];
+    const errorSessionIds = new Set<string>();
     function Harness() {
-      const health = useEnvironmentHealthAlerts({ enabled: true, localSessions: [] });
+      const health = useEnvironmentHealthAlerts({
+        enabled: true,
+        localSessions: [],
+        scheduleSessions,
+        errorSessionIds,
+      });
       return (
         <TaskInbox
           sessions={[]}

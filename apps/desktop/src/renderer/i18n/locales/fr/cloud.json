@@ -271,6 +271,22 @@
       "CLOUD_SETTINGS_QUOTA_EXCEEDED": "Vous avez atteint votre limite de Cloud Cindy. Demandez à un administrateur de l'augmenter.",
       "CLOUD_SETTINGS_INSTANCE_TRANSFERRED": "Cette Cloud Cindy a été transférée à une autre personne et ne peut plus être réveillée. Contactez un administrateur si vous en avez encore besoin.",
       "CLOUD_SETTINGS_TRANSFER_IN_PROGRESS": "Les fichiers transférés sont en cours de copie. Cloud Cindy sera de nouveau disponible dans quelques minutes."
+    },
+    "piKernel": {
+      "title": "Gestion des versions de Pi",
+      "selectionInvalid": "La version sélectionnée est indisponible. Installez une version pour récupérer.",
+      "current": "Version actuelle : {{version}}",
+      "notInstalled": "Aucune version de Pi n’est installée",
+      "restartRequired": "Redémarrez le service d’arrière-plan Cindy après l’installation.",
+      "refresh": "Actualiser",
+      "source": "Source",
+      "official": "Officielle",
+      "upstream": "Amont",
+      "version": "Version",
+      "versionPlaceholder": "ex. 0.1.2",
+      "install": "Installer",
+      "error": "Impossible de lire la gestion des versions de Pi.",
+      "installFailed": "Échec de l’installation."
     }
   }
 }

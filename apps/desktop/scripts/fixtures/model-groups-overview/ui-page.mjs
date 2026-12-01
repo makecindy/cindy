@@ -141,7 +141,10 @@ export default {
       await flyout.locator('[data-engine-capsule="codex"]').click();
       await candidate.getByText('OpenAI · Codex').waitFor();
       const oldCandidate = detail.locator('[data-model-group-candidate="2"]');
-      await oldCandidate.getByRole('button', { name: new RegExp(await ui.t('modelGroups.settings.editSource')) }).click();
+      // Same provider and model IDs on both computers, with different display names.
+      const remoteField = oldCandidate.locator('[data-model-field]');
+      assert.match(await remoteField.getAttribute('aria-label'), /Shared Opus/);
+      await remoteField.click();
       // A provider on an old host has no selectable models. The same panel
       // still lets the user edit this row in place and choose a local source.
       await page.locator('[data-rail-item="provider:openai"]').click();
@@ -344,6 +347,27 @@ export default {
     assert.match(await tip.textContent(), /60%/);
     assert.equal(await coversRelated(), false);
     await ui.capture('route-tip');
+    // Electron UI regression: a transparent Radix wrapper left above a button
+    // must not intercept it. The existing detach check cannot detect hit testing.
+    const trigger = await cell('route:auto:openai').elementHandle();
+    const hitsTrigger = await tip.evaluate((card, button) => {
+      const wrapper = card.closest('[data-radix-popper-content-wrapper]');
+      const { x, y, width, height } = button.getBoundingClientRect();
+      const centerX = x + width / 2;
+      const centerY = y + height / 2;
+      const originalStyle = wrapper.style.cssText;
+      try {
+        Object.assign(wrapper.style, {
+          position: 'fixed', top: '0', left: '0',
+          transform: `translate(${centerX - 10}px, ${centerY - 10}px)`,
+          opacity: '0',
+        });
+        return button.contains(document.elementFromPoint(centerX, centerY));
+      } finally {
+        wrapper.style.cssText = originalStyle;
+      }
+    }, trigger);
+    assert.equal(hitsTrigger, true, 'a lingering quota tooltip wrapper must let pointer input reach the button underneath');
     await page.mouse.move(4, 4);
     await tip.waitFor({ state: 'detached' });
     // A card with many windows (a route with four sources here; an account whose quota comes in several model groups)

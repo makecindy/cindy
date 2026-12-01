@@ -1043,6 +1043,7 @@ const fanOutWorkerCreationPrefsApply = createIpcFanOut('maker:worker-creation-pr
 const fanOutWorkerRolesApplyRequest = createIpcFanOut('maker:worker-roles:apply-request');
 const fanOutMakerSessionPrefApply = createIpcFanOut('maker:session-pref:apply');
 const fanOutAppearanceSettingsChanged = createIpcFanOut('appearance-settings:changed');
+const fanOutCompanionWallpapersChanged = createIpcFanOut('companion-wallpapers:changed');
 
 // 跨 Agent 迁移项的 wire 形态（同 main/cross-agent-convert/types.ts 的 MigrationItem，
 // 但 preload 是单独编译单元，不便 import；renderer 真正消费在 vite-env.d.ts 重新声明）。
@@ -1226,6 +1227,16 @@ let appearanceSettingsInfo = ipcRenderer.sendSync(
 ipcRenderer.on('appearance-settings:changed', (_event, settings: AppearanceSettings) => {
   appearanceSettingsInfo = settings;
 });
+
+let companionWallpapersInfo = (ipcRenderer.sendSync(
+  'companion-wallpapers:get-sync',
+) as import('../shared/companionWallpapers').CompanionWallpaperMap | null) ?? {};
+ipcRenderer.on(
+  'companion-wallpapers:changed',
+  (_event, map: import('../shared/companionWallpapers').CompanionWallpaperMap) => {
+    companionWallpapersInfo = map ?? {};
+  },
+);
 
 const readMicrophonePermissionSnapshot = createMicrophonePermissionSnapshot();
 const voiceInputDataSnapshot = createVoiceInputDataSnapshot();
@@ -1417,6 +1428,29 @@ contextBridge.exposeInMainWorld('electronAPI', {
     resetFields: (fields: string[]): Promise<AppearanceSettings> => ipcRenderer.invoke('appearance-settings:reset-fields', fields),
     onChanged: fanOutAppearanceSettingsChanged,
   },
+  companionWallpapers: {
+    getSync: (): import('../shared/companionWallpapers').CompanionWallpaperMap => companionWallpapersInfo,
+    get: (): Promise<import('../shared/companionWallpapers').CompanionWallpaperMap> =>
+      ipcRenderer.invoke('companion-wallpapers:get'),
+    setPatch: (
+      key: string,
+      patch: import('../shared/companionWallpapers').CompanionWallpaperPatch,
+    ): Promise<import('../shared/companionWallpapers').CompanionWallpaperMap> =>
+      ipcRenderer.invoke('companion-wallpapers:set-patch', key, patch),
+    reset: (key: string): Promise<import('../shared/companionWallpapers').CompanionWallpaperMap> =>
+      ipcRenderer.invoke('companion-wallpapers:reset', key),
+    importWallpaper: (
+      key: string,
+    ): Promise<import('../shared/companionWallpapers').CompanionWallpaperMap | null> =>
+      ipcRenderer.invoke('companion-wallpapers:import-wallpaper', key),
+    removeWallpaper: (
+      key: string,
+    ): Promise<import('../shared/companionWallpapers').CompanionWallpaperMap> =>
+      ipcRenderer.invoke('companion-wallpapers:remove-wallpaper', key),
+    deleteEntry: (key: string): Promise<void> =>
+      ipcRenderer.invoke('companion-wallpapers:delete-entry', key),
+    onChanged: fanOutCompanionWallpapersChanged,
+  },
   onApplicationMenuCommand: (callback: (command: ApplicationMenuCommand) => void): (() => void) =>
     fanOutApplicationMenuCommand((payload) => {
       if (isApplicationMenuCommand(payload)) {
@@ -1548,13 +1582,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     /** 最近几次新任务从路线或模式里选了谁，最新在前。 */
     decisions: (): Promise<import('../shared/modelGroupDecisions').ModelGroupDecision[]> => ipcRenderer.invoke('model-groups:decisions'),
     /** 记下这个任务是经哪条路线或模式建的、现在用着哪个候选。 */
-    bindSession: (request: {
-      sessionId: string;
-      selection: import('../shared/modelGroups').ModelGroupSelection;
-      route: Pick<import('../shared/modelGroups').ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'agentDeviceId' | 'accountId'>;
-      /** 新建时在底栏给这个任务单独调过推理强度：之后换来源沿用任务的档位。旧版主进程忽略。 */
-      taskEffort?: true;
-    }): Promise<void> => ipcRenderer.invoke('model-groups:bind-session', request),
+    bindSession: (request: import('../shared/modelGroups').ModelGroupBindSessionRequest): Promise<import('../shared/modelGroups').ModelGroupBindSessionResult> => ipcRenderer.invoke('model-groups:bind-session', request),
     /** 解除任务的智能路由持续托管，保留当前具体模型。 */
     unbindSession: (request: { sessionId: string }): Promise<{ ok: boolean; unbound: boolean }> =>
       ipcRenderer.invoke('model-groups:unbind-session', request),
@@ -4559,15 +4587,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // BrowserTabBody 焦点 chrome URL bar。payload 是 null,只用作信号。
   onRsbBrowserFocusUrlBar: (callback: () => void): (() => void) =>
     fanOutRsbBrowserFocusUrlBar(() => callback()),
-  // RSB web-browser plugin:guest webview 内浏览器级快捷键(导航 + ⌘W 关 tab)。
+  // RSB web-browser plugin:guest webview 内浏览器级快捷键(导航 + ⌘W 关 tab + 高频全局键转发)。
   onRsbBrowserCommand: (
     callback: (payload: {
       command:
-        'go-back' | 'go-forward' | 'reload' | 'close-tab' | 'right-tab-prev' | 'right-tab-next';
+        | 'go-back'
+        | 'go-forward'
+        | 'reload'
+        | 'close-tab'
+        | 'right-tab-prev'
+        | 'right-tab-next'
+        | 'app-shortcut';
+      shortcutId?: import('../shared/appShortcuts').AppShortcutId;
     }) => void,
   ): (() => void) =>
     fanOutRsbBrowserCommand((payload) => {
-      const command = (payload as { command?: unknown } | null)?.command;
+      const record = payload as { command?: unknown; shortcutId?: unknown } | null;
+      const command = record?.command;
       if (
         command === 'go-back' ||
         command === 'go-forward' ||
@@ -4577,6 +4613,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
         command === 'right-tab-next'
       ) {
         callback({ command });
+      } else if (command === 'app-shortcut' && typeof record?.shortcutId === 'string') {
+        callback({
+          command: 'app-shortcut',
+          shortcutId: record.shortcutId as import('../shared/appShortcuts').AppShortcutId,
+        });
       }
     }),
 
@@ -4607,6 +4648,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { type: 'provider-share-join'; link: string }
         | { type: 'chat-invite'; token: string }
         | { type: 'chat-invite-malformed' }
+        | { type: 'public-group'; address: string }
         | { type: 'settings-navigation'; target: SettingsNavigationTarget }
         | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; connect?: string; imGroup?: 'cindy' | 'personal' },
     ) => void,
@@ -4626,6 +4668,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         code?: unknown;
         invitation?: unknown;
         token?: unknown;
+        address?: unknown;
         server?: unknown;
         link?: unknown;
         tab?: unknown;
@@ -4691,6 +4734,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         callback({ type: 'chat-invite', token: p.token });
       } else if (p.type === 'chat-invite-malformed') {
         callback({ type: 'chat-invite-malformed' });
+      } else if (p.type === 'public-group' && typeof p.address === 'string' && /^[a-z0-9][a-z0-9-]{1,22}[a-z0-9]$/.test(p.address)) {
+        callback({ type: 'public-group', address: p.address });
       } else if (p.type === 'shared-task-join' && typeof p.invitation === 'string' && /^[A-Za-z0-9_-]{43}$/.test(p.invitation) && typeof p.server === 'string' && p.server.length <= 2048) {
         callback({ type: 'shared-task-join', invitation: p.invitation, server: p.server });
       } else if (
@@ -4745,6 +4790,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     | { type: 'provider-share-join'; link: string }
     | { type: 'chat-invite'; token: string }
     | { type: 'chat-invite-malformed' }
+    | { type: 'public-group'; address: string }
     | { type: 'settings-navigation'; target: SettingsNavigationTarget }
     | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; connect?: string; imGroup?: 'cindy' | 'personal' }
     | null

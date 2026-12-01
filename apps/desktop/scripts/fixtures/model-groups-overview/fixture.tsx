@@ -294,7 +294,11 @@ void mountPage({
       );
     }
     if (ctx.data.harness) {
-      overviewFixture.local = catalog([dualRuntime, local[1]!]);
+      overviewFixture.local = catalog([dualRuntime, local[1]!, local[2]!]);
+      overviewFixture.remote[SHARES[0]!] = catalog([
+        provider('anthropic', 'Anthropic', 'claude-code',
+          [['claude-opus', 'Shared Opus']], { remoteInvocationEnabled: true }),
+      ]);
       overviewFixture.editDevices = [{ deviceId: SHARES[0]!, name: 'Shared by Ada' }];
       return <ConfirmDialogProvider><main className="mx-auto w-full max-w-[920px] p-6"><ModelGroupsSection /></main></ConfirmDialogProvider>;
     }

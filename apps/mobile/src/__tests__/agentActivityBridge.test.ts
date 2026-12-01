@@ -216,6 +216,8 @@ it.each(['connection', 'presence', 'subscription'] as const)(
     remoteSessionStore.applyRemotePush('b', SESSION_ACTIVITY_CHANNEL, {
       sessionId: 'task-b', phase: 'running', attention: false,
     });
+    // Running step pushes reach subscribers within the store's 200ms coalescing window.
+    await act(() => vi.advanceTimersByTime(200));
     expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0]).state.title).toBe('Task B');
 
     // Both hosts now attest to no remaining activity: end immediately.

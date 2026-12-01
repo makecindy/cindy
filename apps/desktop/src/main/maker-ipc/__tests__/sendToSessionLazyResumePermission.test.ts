@@ -48,6 +48,7 @@ import { builtinAgentKindOrNull, hasBuiltinAgentKind, requireBuiltinAgentKind } 
 import { createGhostAgentTurnRunner, type GhostAgentTurnRunnerDeps } from '../ghostAgentTurnRunner.js';
 import { sanitizeSourceName, buildMessageSourceNote, messageSourceSenderFromMeta } from '@cindy/maker-shared/message-source';
 import { buildSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin.js';
+import { toGroupTaskFile } from '../groupTaskFiles.js';
 
 const registerSource = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8').replace(
   /\r\n?/g,
@@ -143,7 +144,6 @@ function botTaskDispatchSlice(): string {
   return ts.transpileModule(
     `${sendWithBaseline}
 ${sendToSessionInternal}
-${slice('const toTaskFile = (attachment:', '  const dispatchBotSessionMessage =')}
 ${dispatchBotSessionMessage}
 ${pluginSource}
 ${sendToSession};
@@ -279,6 +279,7 @@ function botTaskDispatchHarness(
     log: { info: noop, warn: noop, debug: noop, error: noop },
     createId: () => 'generated-client-id',
     permissionModeOrAsk,
+    toTaskFile: toGroupTaskFile,
     readSenderIdentity: async () => ({}),
     sessionQueueOriginForDispatcher: noop,
     extractPlainText: (value: unknown) => String(value ?? ''),
@@ -287,6 +288,7 @@ function botTaskDispatchHarness(
     reconcileBotModelRoute: asyncNoop,
     runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
     scheduledModelScope: { restore: asyncNoop },
+    modelChoiceStore: { read: async () => null },
     refreshBotCapabilityEpochBeforeSend: asyncNoop,
     assertSessionNotRestarting: noop,
     sendToSessionLocks: new Map(),
@@ -1686,6 +1688,28 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
       expect(enqueue).toHaveBeenCalledTimes(3);
       expect(h.bootstrapped).toEqual([]);
     }
+  });
+
+  // #14225: a saved picker choice survives process restart without an in-memory
+  // intent. The task-to-task send must enter the normal queue before applying it.
+  it.each(['manual', 'route'])('queues task-to-task input for a saved %s pick', async (kind) => {
+    const enqueue = vi.fn(async () => undefined);
+    const beforeSend = vi.fn(async () => { throw new Error('entered direct-send routing'); });
+    const h = botTaskDispatchHarness(
+      { canonical: { permissionMode: 'auto', planModeEnabled: false } },
+      {},
+      { modelChoiceStore: { read: async () => ({ choice: { kind } }) },
+        runDesktopModelGroupBeforeSend: beforeSend, enqueueSendToSessionMessage: enqueue },
+    );
+
+    const result = await h.sendToSessionInternal({
+      targetSessionId: 'canonical', message: 'Check status', clientId: 'saved-pick-input',
+    });
+    expect(result).toMatchObject({ ok: true, wakeKind: 'queued' });
+    expect(enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      targetSessionId: 'canonical', message: 'Check status',
+    }));
+    expect(beforeSend).not.toHaveBeenCalled();
   });
 
   it('queues bot voice handoffs cleanly when model-group reconcile defers until idle', async () => {

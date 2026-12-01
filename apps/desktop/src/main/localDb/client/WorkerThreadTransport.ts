@@ -1,4 +1,6 @@
+import { scanWorktreeReferenceFiles } from '../worker/worktreeReferences.js';
 import { installDeletedTaskVectorCleanup } from '../deletedTaskVectors.js';
+import { installHistorySessionWriteCounters } from '../historySessionWrites.js';
 import { PROJECT_ARCHIVE_GUARD_SQL } from '../projectArchiveGuard.js';
 import { deleteDeletedSessionViewStates, saveMcpAppViewState, viewStateCardSql, assertViewStateCard } from '../worker/opHandlers/mcpAppViewState.js';
 import { fastModeToStorage } from '@cindy/maker-shared';
@@ -38,10 +40,12 @@ import { isSqliteCorruption, createCorruptDbUnavailableError } from './sqliteCor
 import { currentReplanRpcLimit, isBackgroundDbRpc, type ReplanRpcLimit } from './rpcAdmission.js';
 
 const WORKER_CODE = `
+const scanWorktreeReferenceFiles = ${scanWorktreeReferenceFiles.toString()};
 const startDbRequest = ${startDbRequest.toString()};
 const registerPluginPage = ${registerPluginPage.toString()};
 const updatePluginPage = ${updatePluginPage.toString()};
 const installDeletedTaskVectorCleanup = ${installDeletedTaskVectorCleanup.toString()};
+const installHistorySessionWriteCounters = ${installHistorySessionWriteCounters.toString()};
 const isSqliteCorruption = ${isSqliteCorruption.toString()};
 const createCorruptDbUnavailableError = ${createCorruptDbUnavailableError.toString()};
 let corruptionError = null;
@@ -346,6 +350,7 @@ function createDatabase(opts) {
     applyPragmas(nextDb);
     registerCjkSeg(nextDb);
     ensureCjkFtsTempTriggersInstalled(nextDb);
+    installHistorySessionWriteCounters(nextDb);
     if (dbPath !== ':memory:') {
       const vec = loadSqliteVec(nextDb, opts.sqliteVecExtPath);
       postLog(vec.loaded ? 'info' : 'warn', 'db-worker', {
@@ -430,13 +435,8 @@ function readLocalWorktreeReferences() {
   if (fs.existsSync(profiles) && fs.readdirSync(profiles).length) {
     throw new Error('profile database catalog requires a compatible reader');
   }
-  const names = fs.readdirSync(root).filter((name) => /^(?:cindy|xdt)-.+\.db$/.test(name));
-  if (!names.includes(path.basename(currentPath))) throw new Error('unknown task database layout');
   const rows = [];
-  for (const name of names) {
-    const file = path.join(root, name);
-    if (!fs.lstatSync(file).isFile()) throw new Error('task database is not a regular file');
-    const isCurrent = file === currentPath;
+  scanWorktreeReferenceFiles(fs, path, currentPath, (file, isCurrent) => {
     let nextDb;
     try {
       nextDb = isCurrent ? db : new Database(file, {
@@ -453,11 +453,7 @@ function readLocalWorktreeReferences() {
     } finally {
       if (!isCurrent && nextDb) nextDb.close();
     }
-  }
-  const after = fs.readdirSync(root).filter((name) => /^(?:cindy|xdt)-.+\.db$/.test(name));
-  if (after.length !== names.length || after.some((name) => !names.includes(name))) {
-    throw new Error('task database catalog changed during scan');
-  }
+  });
   return rows;
 }
 
@@ -1115,6 +1111,9 @@ function messageDelete(readyDb, args) {
             ).all(sessionId, subagentTurnWindow.startedAtInclusive, subagentTurnWindow.startedAtExclusive);
         for (const row of parentlessRows) subagentRunIds.add(row.id);
       }
+      const deleteTranscript = readyDb.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'subagent_transcript_entries'").get()
+        ? readyDb.prepare('DELETE FROM subagent_transcript_entries WHERE run_id = ?')
+        : null;
       const scrubSubagent = readyDb.prepare(
         "UPDATE subagent_runs SET title = NULL, description = NULL, summary = NULL, activity = '[]', updated_at = MAX(updated_at, ?), deleted_at = ? WHERE id = ? AND session_id = ? AND rewind_at IS NULL AND deleted_at IS NULL",
       );
@@ -1125,6 +1124,7 @@ function messageDelete(readyDb, args) {
             code: 'PRECONDITION_FAILED',
           });
         }
+        deleteTranscript?.run(runId);
       }
     }
 

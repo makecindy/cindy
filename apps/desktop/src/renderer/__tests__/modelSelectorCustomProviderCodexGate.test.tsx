@@ -183,7 +183,7 @@ function renderSelector(
   props: Partial<React.ComponentProps<typeof ModelSelector>> = {},
   withConfirmDialog = false,
 ) {
-  const selector = React.createElement(ModelSelector, {
+  const selector = React.createElement(ModelSelector, { purpose: 'chat',
     modelId: 'codex/gpt-5.5',
     effort: 'high',
     onModelChange: vi.fn(),

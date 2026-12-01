@@ -138,15 +138,18 @@ describe('Host main.ts wiring', () => {
   });
 
   // 规则：Host 进程启动时在 macOS 上读静态系统代理设置（放行表第 28 行 28b）：main.ts 在分发命令之前调一次
-  // startHostSystemProxySettings（登录命令也走出口代理），它只在 darwin 上接 scutil 读取，scutil 写死绝对路径。
+  // startHostSystemProxySettings（登录和 Pi 检查／安装命令也走出口代理），它只在 darwin 上接 scutil 读取，
+  // scutil 写死绝对路径。Serve 先提供本地健康检查，再等待预热后继续账号初始化。
   // 单测注入固定的 scutil 输出，走不到这一行。失效后果：Host 不再跟随系统代理，只靠系统代理才能连出去的
   // 用户全部直连；或 scutil 经 PATH 查找、被同名程序顶替。
   it('reads the macOS system proxy settings at startup, with the system scutil', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
     assert.ok(main.includes("import { describeHostOutboundProxy, describeOutboundProxyLine, startHostSystemProxySettings, stopHostSystemProxySettings } from './outbound-proxy.ts';\n"));
     assert.equal(main.split('startHostSystemProxySettings()').length - 1, 1);
-    assert.ok(main.includes("command === undefined || command === 'serve' || command === 'login'\n  ? startHostSystemProxySettings().catch("));
-    assert.ok(main.includes('await proxyWarmup;\n    await runLoginCommand(process.argv.slice(3));'));
+    assert.ok(main.includes("const proxyWarmup = command === undefined || command === 'serve' || command === 'login' || command === 'pi'\n  ? startHostSystemProxySettings().catch("));
+    assert.ok(main.includes("} else if (command === 'login') {\n  try {\n    await proxyWarmup;\n    await runLoginCommand(process.argv.slice(3));"));
+    assert.ok(main.includes("} else if (command === 'pi') {\n  try {\n    await proxyWarmup;\n    const dataDir = resolveHostDataDir();"));
+    assert.match(main, /startup = \(async \(\) => \{\n(?:    \/\/[^\n]*\n)*    await proxyWarmup;\n    if \(shuttingDown\) return;\n    let owner = /);
     const rules = read(path.join(hostSrc, 'macos-system-proxy.ts'));
     assert.ok(rules.includes("const SCUTIL_PATH = '/usr/sbin/scutil';\n"));
     assert.equal(rules.split('execFile(').length - 1, 1);

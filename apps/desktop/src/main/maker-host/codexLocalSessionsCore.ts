@@ -446,6 +446,15 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return archiveStorageForThread(best);
   }
 
+  /** The root has already resolved its own account storage. Child threads deliberately
+   * stay out of the importable top-level session list. */
+  function locateChildRollout(storage: { sqliteHome: string; historyHome: string }, childId: string) {
+    if (!isLikelyThreadId(childId)) return;
+    const dbPath = findLatestStateDb(storage.sqliteHome);
+    const file = dbPath && readThreadRolloutPath(dbPath, childId);
+    if (file && readPrivateRolloutPathState(storage.historyHome, file) === 'non-empty-file') return { rolloutPath: file };
+  }
+
   function archiveStorageForThread(thread: CodexThreadSummary | null): {
     historyHome: string; sqliteHome: string; rolloutPath: string;
   } | undefined {
@@ -5344,6 +5353,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
   return {
     readCodexThreadStorageForArchive,
     readCodexThreadStorageForArchiveAsync,
+    locateChildRollout,
     prepareExternalCodexSessionForResume,
     normalizeCodexWindowsPath,
     prepareCodexRolloutForResume,

@@ -524,6 +524,7 @@ export interface MobileMakerTransport {
   listModelGroups(): Promise<unknown | null>;
   /** 请被控电脑按它的模式选来源；返回那台的选路结果(按不可信数据解析)。 */
   resolveModelGroup(request: {
+    existingSession?: true;
     selection: { type: 'route'; id: string };
     context?: { hasImages?: boolean; effort?: string; fastMode?: boolean | 'ultrafast' };
     location?: { agentDeviceId: string | null; sshHostId?: string };
@@ -532,8 +533,9 @@ export interface MobileMakerTransport {
   bindModelGroupSession(request: {
     sessionId: string;
     selection: { type: 'route'; id: string };
-    route: { agentKind: 'cc' | 'codex' | 'pi' | 'acp'; providerId: string; model: string; agentDeviceId?: string };
-  }): Promise<void>;
+    route?: { agentKind: 'cc' | 'codex' | 'pi' | 'acp'; providerId: string; model: string; agentDeviceId?: string };
+    deferSelection?: { effort?: string; fastMode?: boolean | 'ultrafast'; location?: { agentDeviceId: string | null } };
+  }): Promise<unknown>;
   /** 解除该任务的智能路由持续托管绑定(保留当前模型)；旧电脑没有该 channel 时返回 { unbound: false }。 */
   unbindModelGroupSession(sessionId: string): Promise<{ unbound: boolean }>;
   /** 读取该任务的智能路由绑定投影；旧电脑没有该 channel 时返回 null。 */
@@ -871,7 +873,10 @@ export interface MobileMakerTransport {
   };
   schedule: {
     listSidebarIndexRuns?(): Promise<{ runs?: unknown[] }>;
-    list(filter?: ScheduleListFilter): Promise<RemoteSchedule[]>;
+    list(
+      filter?: ScheduleListFilter,
+      options?: { sessionBindings?: boolean; summaryOnly?: boolean },
+    ): Promise<RemoteSchedule[]>;
     get(id: string): Promise<RemoteSchedule>;
     listTemplates(): Promise<RemoteScheduleTemplate[]>;
     createFromTemplate(
@@ -1305,7 +1310,7 @@ export function createMobileMakerTransport({
         }),
     resolveModelGroup: (request) => call<unknown>("model-groups:resolve", [request]),
     commitModelGroupDecision: async (decisionId) => { await call("model-groups:commit", [decisionId]); },
-    bindModelGroupSession: async (request) => { await call("model-groups:bind-session", [request]); },
+    bindModelGroupSession: (request) => call<unknown>("model-groups:bind-session", [request]),
     unbindModelGroupSession: (sessionId) =>
       call<{ unbound: boolean }>("model-groups:unbind-session", [{ sessionId }])
         .catch((error: unknown) => {
@@ -1616,7 +1621,11 @@ export function createMobileMakerTransport({
     schedule: {
       listSidebarIndexRuns: () =>
         call("maker:schedule:list-sidebar-index-runs"),
-      list: (filter) => call("maker:schedule:list", filter ? [filter] : []),
+      list: (filter, options) =>
+        call(
+          "maker:schedule:list",
+          options ? [filter ?? null, options] : filter ? [filter] : [],
+        ),
       get: (id) => call("maker:schedule:get", [id]),
       listTemplates: () => call("maker:schedule:list-templates"),
       createFromTemplate: (input) =>

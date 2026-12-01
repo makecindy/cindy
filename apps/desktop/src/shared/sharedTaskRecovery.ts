@@ -16,6 +16,15 @@ export function sharedTaskRecoveryReason(message: string): SharedTaskRecoveryRea
     ?? (message.includes('the computer holding this shared task is unavailable') ? 'unknown' : undefined);
 }
 
+/** Shared-task recovery i18n key when an error carries a bounded recovery marker; null for plain single-host errors. */
+export function sharedTaskRecoveryI18nKey(error: unknown): string | null {
+  const message = error instanceof Error ? error.message : typeof error === 'string'
+    ? error : (error as { message?: unknown } | null)?.message;
+  if (typeof message !== 'string') return null;
+  const reason = sharedTaskRecoveryReason(message);
+  return reason ? `sharedTaskRecovery.reason.${reason}` : null;
+}
+
 export function sharedTaskRecoveryFor(message: string, agentDeviceId?: string | null): SharedTaskRecoveryReason | undefined {
   if (isProviderSafetyRefusalError(message)) return undefined;
   const detailed = sharedTaskRecoveryReason(message);
