@@ -844,8 +844,15 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
               }} />
           </div>
         </div>
-        {sharing ? <ShareSelectionBar sessionId={shareScope} barWidth="100%"
-          getContentWidth={() => contentRef.current?.querySelector('article')?.getBoundingClientRect().width ?? 400} /> : <>
+        {sharing ? (
+          <div className="shrink-0 pb-5">
+            <ShareSelectionBar sessionId={shareScope} barWidth="100%"
+              getContentWidth={() => {
+                const article = contentRef.current?.querySelector('article');
+                return article?.parentElement?.getBoundingClientRect().width ?? article?.getBoundingClientRect().width ?? 400;
+              }} />
+          </div>
+        ) : <>
           {error && <div role="alert" className="flex items-center gap-2 px-4 pt-3 text-13 text-[var(--error-fg)]">
             <span className="min-w-0 flex-1">{error}</span>
             <Button variant="secondary" size="sm" compact onClick={() => refreshRef.current()}>{t('commonUi.retry')}</Button>

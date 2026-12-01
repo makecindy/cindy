@@ -58,6 +58,9 @@ export async function prepareConversationShareImages(
         occurrences: (sources.get(source)?.occurrences ?? 0) + 1,
       });
     };
+    if (message.author?.avatarUri) {
+      addSource(message.author.avatarUri, message.author.avatarUri);
+    }
     for (const attachment of message.attachments ?? []) {
       if (attachment.kind === "image" && attachment.uri) {
         addSource(attachment.uri, attachment.uri);

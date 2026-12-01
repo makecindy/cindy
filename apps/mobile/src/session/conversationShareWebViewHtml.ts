@@ -21,9 +21,29 @@ import { buildMobileReadableViewportLayout } from "@/session/responsiveViewportL
 import { collectMobileMarkdownImages } from "@/session/messageMarkdown";
 import { lineHeight, radius, spacing, typeScale } from "@/theme/tokens";
 
-/** 分享图只含消息内容：不带任何消息来源（自动化 / 任务 / 设备 / 插件 / 作者）。 */
+export type ConversationShareAvatarPreset = "cindy" | "dash" | "lizi";
+
+/** Optional group-chat speaker identity rendered beside messages in group share images. */
+export interface ConversationShareAuthor {
+  /** Stable speaker key for grouping adjacent messages from the same author without a gap. */
+  key: string;
+  /** Speaker display name shown above the message. */
+  name: string;
+  isBuddy?: boolean;
+  /** Optional avatar image URI prepared into `message.images`. */
+  avatarUri?: string;
+  /** Bundled preset avatar (`cindy://avatar/preset/*`). */
+  avatarPreset?: ConversationShareAvatarPreset;
+  /** Single emoji or initial grapheme used when no image is available or decoding fails. */
+  avatarText: string;
+  /** Optional circular tint background color for text/emoji fallback. */
+  avatarBackground?: string;
+}
+
+/** 分享图只含消息内容：1:1 会话不带消息来源；群聊可携带发言人头像与名字以区分角色。 */
 export interface ConversationShareMessage {
   attachments?: readonly ConversationShareAttachment[];
+  author?: ConversationShareAuthor;
   clientId: string;
   kind: "user" | "assistant";
   body: string;
@@ -31,7 +51,7 @@ export interface ConversationShareMessage {
   secondaryBody?: string;
   /** 自己发的消息:聊天里按「我的消息气泡颜色」着色,分享图同样着色。 */
   ownUserBubble?: boolean;
-  /** Export-only decoded images, keyed by attachment/Markdown source. */
+  /** Export-only decoded images, keyed by attachment/Markdown/avatar source. */
   images?: ReadonlyMap<string, ConversationShareImage>;
   richStateKey?: string;
   richValues?: Readonly<Record<number, RichValues>>;

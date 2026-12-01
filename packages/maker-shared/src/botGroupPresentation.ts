@@ -86,6 +86,23 @@ export function chatGroupMentionRoster(members: readonly BotGroupMemberView[], c
   });
 }
 
+/** Only the public speaker name and the buddy mark belong in an exported group message. */
+export function groupShareSpeaker(
+  message: Pick<BotGroupMessageView, 'authorKind' | 'authorName' | 'maskAttribution'>,
+  member?: Pick<BotGroupMemberView, 'actorKind' | 'nickname' | 'displayName' | 'name' | 'ownerName' | 'orgName' | 'showOrgName'>,
+  mask: { name: string } | undefined = message.maskAttribution?.self,
+) {
+  const name = member?.name.trim() ?? '';
+  const suffix = member?.actorKind === 'human' && member.showOrgName && member.orgName
+    ? `${BOT_GROUP_ORG_SEPARATOR}${member.orgName}`
+    : member?.ownerName ? ` (${member.ownerName})` : '';
+  const baseName = suffix && name.endsWith(suffix) ? name.slice(0, -suffix.length) : name;
+  return {
+    name: mask?.name.trim() || member?.nickname?.trim() || member?.displayName?.trim() || baseName || message.authorName.trim(),
+    isBuddy: Boolean(mask) || (message.authorKind === 'bot' && (!member?.actorKind || member.actorKind === 'bot')),
+  };
+}
+
 /** The server's member.name already includes that room's nickname override. Display only; never infer ownership from names. */
 export function chatGroupOwnerName(member: ChatGroupNamedMember, members: readonly ChatGroupNamedMember[]): string {
   const owner = member.kind === 'bot' && member.ownerActorId
