@@ -552,6 +552,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   const contextWindowBudgetReconcile = createSessionContextWindowBudgetReconcile(explicitPorts<Parameters<typeof createSessionContextWindowBudgetReconcile>[0]>({
     getMakerIfReady: deps.getMakerIfReady,
     readStoredSessionContextWindowBudget: deps.readStoredSessionContextWindowBudget,
+    // Host 没有伙伴资料库，伙伴默认窗口按未设置处理。
+    readBotContextWindowBudget: undefined,
     contextWindowBudgetChangesEffectiveWindow: deps.contextWindowBudgetChangesEffectiveWindow,
     getPendingCredentialSwitchTarget: sessionId => getPendingCredentialSwitchTargetWith(accessPorts(), sessionId),
     registerPendingCredentialSwitchForSession: (sessionId, target) =>
