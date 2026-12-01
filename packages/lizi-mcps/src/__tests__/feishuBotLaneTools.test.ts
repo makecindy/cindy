@@ -111,7 +111,7 @@ describe('cindy_feishu_bot 轮次内直通工具', () => {
     expect(im.sendText).toHaveBeenCalledWith('g/oc_here', 'hello');
     const reply = await h.call('send_markdown', { markdown: '**ok**', reply_to_message_id: 'om_trigger' });
     expect(reply.payload).toEqual({ ok: true, messageId: 'om_reply_md', replyTo: 'om_trigger' });
-    expect(im.replyMarkdownText).toHaveBeenCalledWith('om_trigger', '**ok**');
+    expect(im.replyMarkdownText).toHaveBeenCalledWith('om_trigger', '**ok**', 'g/oc_here');
     expect(im.getMessage).not.toHaveBeenCalled();
     expect((await h.call('send_text', { text: '   ' })).payload.errorCode).toBe('EMPTY_TEXT');
     await h.close();

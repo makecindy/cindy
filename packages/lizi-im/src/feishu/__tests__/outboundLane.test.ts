@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const larkMocks = vi.hoisted(() => {
-  const request = vi.fn(async () => ({ code: 0 }));
+  const request = vi.fn<() => Promise<{ code: number; data?: unknown }>>(async () => ({ code: 0 }));
   const list = vi.fn<() => Promise<{ code: number; data: { items: Array<{
     message_id: string; thread_id: string; chat_id: string; deleted?: boolean;
     msg_type?: string; body?: { content: string };
@@ -129,6 +129,56 @@ describe('feishu outbound lane routing', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     rebindFresh();
+  });
+
+  // #14318, unit: real transport payloads. Existing routing tests only checked
+  // the destination and could not catch first-page-only name resolution.
+  it('resolves unique aliases across pages and keeps ambiguous or protected text literal', async () => {
+    const member = (member_id: string, name: string) => ({ member_id, name });
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [member('ou_a', 'Alex (小艾)'), member('ou_1', 'Sam')], has_more: true, page_token: 'next' } })
+      .mockResolvedValueOnce({ code: 0, data: { items: [member('ou_2', 'Sam')], has_more: false } });
+    const rest = '@Sam @Nobody `@Alex` ```\n@Alex\n``` x@Alex.com https://example.test/@Alex <at user_id="ou_old">@Alex</at>';
+    await outbound.sendText('g/oc_here', '@小艾 ' + rest);
+    expect(larkMocks.create.mock.calls[0][0].data.content).toBe(JSON.stringify({ text: '<at user_id="ou_a">小艾</at> ' + rest }));
+    expect(larkMocks.request).toHaveBeenLastCalledWith(expect.objectContaining({ url: 'open-apis/im/v1/chats/oc_here/members', params: expect.objectContaining({ page_token: 'next' }) }));
+  });
+
+  it('does not query membership for protected spans or private chats', async () => {
+    await outbound.sendText('g/oc_here', '`@Alex` alex@example.test [link](https://example.test/?q=@Alex)');
+    await outbound.sendText('ou_private', '@Alex');
+    expect(larkMocks.request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { has_more: true }, // missing continuation
+    { has_more: false, member_total: 2 }, // silently truncated roster
+    { has_more: false, trigger_security_conf_limit: true }, // restricted visibility
+  ])('retains the original text when the roster is incomplete: %j', async metadata => {
+    larkMocks.request.mockResolvedValueOnce({
+      code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], ...metadata },
+    });
+    await outbound.sendText('g/oc_here', '@Alex');
+    expect(larkMocks.create.mock.calls[0][0].data.content).toBe(JSON.stringify({ text: '@Alex' }));
+  });
+
+  it('drops partial matches on a failed continuation and preserves the reply body', async () => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: true, page_token: 'next' } })
+      .mockRejectedValueOnce(new Error('page unavailable'));
+    await outbound.replyText('om_here', '@Alex', 'g/oc_here');
+    expect(larkMocks.request).toHaveBeenCalledTimes(2);
+    expect(larkMocks.reply).toHaveBeenLastCalledWith(expect.objectContaining({ data: expect.objectContaining({ content: JSON.stringify({ text: '@Alex' }) }) }));
+  });
+
+  it('writes card mentions on an explicit markdown reply and the personal bot final patch', async () => {
+    const page = { code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } };
+    larkMocks.request.mockResolvedValueOnce(page).mockResolvedValueOnce(page);
+    await outbound.replyMarkdownText('om_here', '@Alex', 'g/oc_here');
+    const data = expect.objectContaining({ content: expect.stringContaining(JSON.stringify('<at id="ou_a"></at>')) });
+    expect(larkMocks.reply).toHaveBeenLastCalledWith(expect.objectContaining({ data }));
+    const handle = await start('g/oc_here');
+    await handle.finalize('@Alex');
+    expect(larkMocks.patch).toHaveBeenLastCalledWith(expect.objectContaining({ data }));
+    expect(larkMocks.request).toHaveBeenCalledTimes(2);
   });
 
   // Regression: companion streaming handles escape FeishuIM's ALS boundary when

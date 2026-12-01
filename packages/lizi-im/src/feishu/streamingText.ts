@@ -31,6 +31,7 @@
  */
 
 import {
+  withLaneMentions,
   sendCardRaw,
   patchCardRaw,
   uploadImage,
@@ -181,6 +182,7 @@ function buildFinalCards(
 export interface FeishuStreamingDeps {
   /** 这份载体是否仍然有效(换账号 / 断线隔离后为 false: 不再出站)。 */
   isCurrent(): boolean;
+  resolveFinalMentions?(text: string): Promise<string>;
   /** 新建这一轮的卡片, 返回消息号。 */
   createCard(card: unknown): Promise<string>;
   /** 原地更新这一轮的卡片(中间帧)。 */
@@ -372,8 +374,12 @@ class FeishuStreamingTextHandle implements StreamingTextHandle {
   private async doFinalize(): Promise<boolean> {
     const { deps } = this;
     const log = deps.log;
-    const text = this.buffer;
     if (!deps.isCurrent()) return false;
+    let text = this.buffer;
+    if (text.includes('@') && deps.resolveFinalMentions) {
+      text = await deps.resolveFinalMentions(text);
+      if (!deps.isCurrent()) return false;
+    }
     if (!text.trim() && this.extraImageAbsPaths.length === 0) {
       // A claimed opener is also the topic's reply anchor. Only its owning
       // account/round may restore that anchor after a successful recall.
@@ -562,6 +568,7 @@ function personalDeps(
   const stay = { ...opts, advanceRound: false };
   return {
     isCurrent,
+    resolveFinalMentions: text => withLaneMentions(openId, text, 'markdown', async resolved => resolved),
     createCard: async (card) => (await sendCardRaw(openId, card, opts)).messageId,
     updateCard: (messageId, card) => patchCardRaw(messageId, card),
     async putFinalHead(messageId, card) {
