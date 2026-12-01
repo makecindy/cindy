@@ -331,7 +331,7 @@ export function buildFeishuAdapterCore(
       return {
         channel: 'feishu',
         im: feishuIm,
-        respondent: imQuestionRespondent(event),
+        respondent: lane ? event.speaker?.id : imQuestionRespondent(event),
         botId: event.contextId,
         laneUserId: event.senderId,
         chatId: lane ? lane.chatId : event.chatId,

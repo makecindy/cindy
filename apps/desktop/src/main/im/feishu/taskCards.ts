@@ -36,6 +36,8 @@ export interface CardRecord extends CardEntity {
 }
 export interface CardCaller {
   route: CardRoute; requestId: string;
+  /** Present only for an active personal group turn triggered by a non-owner. */
+  groupMemberOpenId?: string;
   assertCurrent(): void;
   apply(state: CardRecord, req: FeishuCardRequest, save: () => Promise<void>): Promise<void>;
 }
@@ -104,6 +106,9 @@ export async function operateTaskCard(sessionId: string, caller: CardCaller, inp
     if (!await active(owner, sessionId)) throw new Error('CARD_TARGET_GONE');
     let state = await read(file);
     if (state && (state.sessionId !== sessionId || !sameRoute(state.route, caller.route))) throw new Error('CARD_ROUTE_CHANGED');
+    if (state && caller.groupMemberOpenId !== undefined && state.route.respondent !== caller.groupMemberOpenId) {
+      throw new Error('CARD_SCOPE_UNAVAILABLE');
+    }
     if (state && state.expiresAt <= Date.now()) throw new Error('CARD_EXPIRED');
     const revision = input.op === 'create' ? 1 : input.revision!;
     const req = { ...input, cardId, revision, requestId: state?.requestId ?? caller.requestId, operationId,

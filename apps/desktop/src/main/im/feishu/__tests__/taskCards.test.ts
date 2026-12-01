@@ -7,7 +7,7 @@ import { beginInteractionRoute } from '../../../maker-ipc/interactionRouter';
 import { beginChannelToolScope } from '../../shared/channelToolScope';
 import { attachPersonalCards, runFeishuCard } from '../personalCards';
 import { applyCardKit } from '../cardKit';
-import { bindFeishuCardInput, operateTaskCard, receiveTaskCard, recoverPersonalTaskCards, type CardCaller } from '../taskCards';
+import { bindFeishuCardInput, operateTaskCard, receiveTaskCard, recoverPersonalTaskCards, type CardCaller, type CardInput } from '../taskCards';
 
 // feishu-cards-v1: legacy question tests have no durable routing or native entity mutations.
 // Unit, isolated owner directory. One uncertain close or one duplicated click must never
@@ -123,15 +123,64 @@ it('recovers independent cards after a delivery failure in the same scan', async
   } finally { reconnect(); }
 });
 
+function personalTransport() {
+  const send = vi.fn(async (_req: Parameters<FeishuIM['callApi']>[0]) => ({
+    data: { card_id: 'entity', message_id: 'message', chat_id: 'oc_target' },
+  }));
+  const im = { getStatus: () => ({ kind: 'idle' }), onStatusChange: () => () => {}, onTaskCardAction: () => () => {},
+    cardBindingGeneration: () => 'binding', getOwnerOpenId: () => 'ou_owner', getBotAppId: () => 'app', callApi: send } as unknown as FeishuIM;
+  return { im, send };
+}
+
+// Unit (#14439): two people can share a personal group task. Checking submissions alone
+// missed edits from the second person's turn. Exercise the actual tool and its CardKit writes.
+it('allows only the creator, the owner or the original task to edit a personal group card', async () => {
+  const { im, send } = personalTransport();
+  const ctx = { sessionId: liveSession.id, sessionInstanceId: liveSession.instanceId };
+  const detach = attachPersonalCards(im, undefined);
+  const run = async (speaker: string | null, input: CardInput) => {
+    const release = speaker === null ? undefined : beginChannelToolScope({ ...ctx, scope: { channel: 'feishu', im,
+      chatKind: 'group', chatId: 'oc_target', laneUserId: 'g/oc_target', threadId: '', triggerMessageId: 'message',
+      botId: 'app', respondent: speaker, requesterIsOwner: speaker === im.getOwnerOpenId(), companion: false } });
+    try { return await runFeishuCard(input, ctx); }
+    finally { release?.(); }
+  };
+  try {
+    const { cardId } = await run('alice', { op: 'create', operationId: 'group-card', streaming: true, card: {} });
+    send.mockClear();
+    const stream = { op: 'stream', operationId: 'chunk', cardId, revision: 2, text: 'Draft' } as const;
+    const close = { op: 'close', operationId: 'finish', cardId, revision: 3, text: 'Final' } as const;
+    await expect(run('bob', stream)).rejects.toThrow('CARD_SCOPE_UNAVAILABLE');
+    expect(send).not.toHaveBeenCalled();
+    await expect(run('alice', stream)).resolves.toMatchObject({ revision: 2 });
+    await expect(run('bob', close)).rejects.toThrow('CARD_SCOPE_UNAVAILABLE');
+    await expect(run('ou_owner', close)).resolves.toMatchObject({ revision: 3 });
+    const update = { op: 'update', operationId: 'form', cardId, revision: 4, card } as const;
+    await expect(run('bob', update)).rejects.toThrow('CARD_SCOPE_UNAVAILABLE');
+    await expect(run(null, update)).resolves.toMatchObject({ revision: 4 });
+    const unbind = bindFeishuCardInput(async () => {});
+    try {
+      const event = { cardId, revision: 4, action: 'refresh', submissionId: 'group-click', fields: {} };
+      expect(await receiveTaskCard({ ...event, actorOpenId: 'bob' }, () => true)).toEqual({ status: 'rejected', reason: 'revoked' });
+      expect(await receiveTaskCard({ ...event, actorOpenId: 'alice' }, () => true)).toEqual({ status: 'accepted' });
+    } finally { unbind(); }
+
+    const file = path.join(dir, cardId + '.json');
+    const legacy = JSON.parse(await fs.readFile(file, 'utf8'));
+    delete legacy.route.respondent;
+    await fs.writeFile(file, JSON.stringify(legacy));
+    const next = { ...update, operationId: 'legacy-edit', revision: 5 };
+    await expect(run('alice', next)).rejects.toThrow('CARD_SCOPE_UNAVAILABLE');
+    await expect(run('ou_owner', next)).resolves.toMatchObject({ revision: 5 });
+    await expect(run(null, { ...next, operationId: 'resume', revision: 6 })).resolves.toMatchObject({ revision: 6 });
+  } finally { detach(); }
+});
+
 // Unit, IM turn-flow. Earlier tests start after recipient selection. A personal channel
 // without a tool scope or an adopted task without vendorOptions must never notify the owner.
 it.each(['wecom', 'adopted-telegram', 'desktop', 'feishu'] as const)(
   'checks the actual destination before creating a card from %s', async origin => {
-    const send = vi.fn(async (_req: Parameters<FeishuIM['callApi']>[0]) => ({
-      data: { card_id: 'entity', message_id: 'message', chat_id: 'oc_target' },
-    }));
-    const im = { getStatus: () => ({ kind: 'idle' }), onStatusChange: () => () => {}, onTaskCardAction: () => () => {},
-      cardBindingGeneration: () => 'binding', getOwnerOpenId: () => 'ou_owner', getBotAppId: () => 'app', callApi: send } as unknown as FeishuIM;
+    const { im, send } = personalTransport();
     const ctx = { sessionId: liveSession.id, sessionInstanceId: liveSession.instanceId,
       ...(origin === 'wecom' || origin === 'feishu' ? { vendorOptions: { source: origin } } : {}) };
     const detach = attachPersonalCards(im, undefined);
