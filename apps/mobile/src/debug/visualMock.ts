@@ -872,14 +872,14 @@ function realDataProjection(snapshot: VisualRealDataSnapshot, sessionId: string)
 }
 
 function visualMockSessions(statusFilter?: string): RemoteSession[] {
-  const catalog = getUiMockRows().sessions.map(catalogSession).map(session => ({ ...session, ...taskMetaOverrides.get(session.id) }));
-  if (statusFilter === 'archived') return catalog.filter((session) => session.status === 'archived');
-  const sessions = [
+  const catalogBase = getUiMockRows().sessions.map(catalogSession);
+  const richBase = catalogBase.find(session => session.id === 'ui-mock-rich-answer')!;
+  const allSessions = [
     visualMockSession(AUDIO_ATTACHMENT_FIXTURE),
-    { ...catalog.find(session => session.id === 'ui-mock-rich-answer')!, id: retainedInputSession,
+    { ...richBase, id: retainedInputSession,
       title: '评审记录', preview: '先核对今天的交付时间。', _count: { messages: 2 } },
-    { ...catalog.find(session => session.id === 'ui-mock-rich-answer')!, id: 'visual-teammate-process', source: 'bot' as const, title: 'Cindy', companion: { id: 'cindy-default', role: 'canonical' as const } },
-    ...catalog.filter((session) => statusFilter === 'all' || session.status === 'active'),
+    { ...richBase, id: 'visual-teammate-process', source: 'bot' as const, title: 'Cindy', companion: { id: 'cindy-default', role: 'canonical' as const } },
+    ...catalogBase,
     sessionFromShared(SHARED_REMOTE_CONTROL_FIXTURE.sessions.primary, {
       preview: '请检查手机版远程控制的 shared core 迁移。',
     }),
@@ -889,9 +889,11 @@ function visualMockSessions(statusFilter?: string): RemoteSession[] {
     sessionFromShared(SHARED_REMOTE_CONTROL_FIXTURE.sessions.orcaWorker, {
       preview: 'Worker 正在回传截图证据。',
     }),
-  ];
-  if (statusFilter === 'automation') return sessions.filter((session) => session.source === 'scheduler');
-  return sessions;
+  ].map(session => ({ ...session, ...taskMetaOverrides.get(session.id) }));
+  if (statusFilter === 'archived') return allSessions.filter((session) => session.status === 'archived');
+  if (statusFilter === 'automation') return allSessions.filter((session) => session.source === 'scheduler' && session.status === 'active');
+  if (statusFilter === 'all') return allSessions;
+  return allSessions.filter((session) => session.status === 'active');
 }
 
 /** Shared UI mock catalog (`@cindy/maker-shared/ui-mock`), shown as tasks on the mock Mac. */
