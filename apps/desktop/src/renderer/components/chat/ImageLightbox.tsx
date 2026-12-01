@@ -596,6 +596,11 @@ export function ImageLightbox(props: ImageLightboxProps) {
   requestedSourceRef.current = sourceSnapshotFromProps(props);
   const requestedKey = imageSourceKey(requestedSourceRef.current);
   const [activeSource, setActiveSource] = useState(() => sourceSnapshotFromProps(props));
+  // One accepted source keeps parent draft ownership once a writer has appeared;
+  // a later composer lock must not make committed strokes look viewer-local.
+  const draftOwnedByParentRef = useRef(
+    Boolean(activeSource.annotationEdit?.onDraftChange),
+  );
   const activeSourceRef = useRef(activeSource);
   const ownPendingSourceRef = useRef<ImageSourceSnapshot | null>(null);
   const pendingSourceRef = props.pendingSourceRef ?? ownPendingSourceRef;
@@ -667,6 +672,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
       pendingSourceRef.current = null;
       if (imageSourceKey(next) === imageSourceKey(activeSourceRef.current)) return;
       activeSourceRef.current = next;
+      draftOwnedByParentRef.current = Boolean(next.annotationEdit?.onDraftChange);
       setOpeningCollection(collectionForSource(next, liveCollectionRef.current));
       setActiveSource(next);
       setSourceToken((token) => token + 1);
@@ -731,12 +737,16 @@ export function ImageLightbox(props: ImageLightboxProps) {
   // capability and callbacks. A composer lock may lift while this source is
   // still mounted, so don't freeze a missing annotationEdit into the source.
   const acceptedAnnotationEdit = activeSource.annotationEdit ?? latestAnnotationEdit;
+  if (acceptedAnnotationEdit?.onDraftChange || latestAnnotationEdit?.onDraftChange) {
+    draftOwnedByParentRef.current = true;
+  }
   const contentProps: ImageLightboxContentProps = {
     ...activeSource,
     onClose: props.onClose,
     onLeaveSettled: requestSettleAfterLeave,
     pendingSourceRef,
-    draftOwnedByParent: Boolean(acceptedAnnotationEdit?.onDraftChange),
+    draftOwnedByParent:
+      draftOwnedByParentRef.current || Boolean(acceptedAnnotationEdit?.onDraftChange),
     annotationDisabled,
     initialStrokes: activeSource.initialStrokes ?? acceptedAnnotationEdit?.initialStrokes,
     annotationEdit:
@@ -2093,6 +2103,9 @@ function ImageLightboxContent({
       );
       toast.success(t('chat.media.sentToChat'));
       if (!mountedRef.current) return false;
+      // The sent strokes are now the committed baseline; settling a pending
+      // source must not ask to save/send the same annotation a second time.
+      baselineStrokesRef.current = [...strokesRef.current];
       afterSave();
       return true;
     } catch (err) {
@@ -2113,6 +2126,8 @@ function ImageLightboxContent({
         strokes: strokesRef.current.map((stroke) => ({ points: [...stroke.points] })),
       });
       if (!mountedRef.current) return false;
+      // A successful save commits this exact stroke set before the leave settles.
+      baselineStrokesRef.current = [...strokesRef.current];
       afterSave();
       return true;
     } catch (err) {

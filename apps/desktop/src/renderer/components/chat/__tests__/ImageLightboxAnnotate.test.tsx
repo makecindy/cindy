@@ -19,6 +19,8 @@
  * - 历史标注图原图丢失时退回烧录图,而不是提示丢失并关闭。
  * - 宿主接受新增图片换源后重新选择集合快照；初始集合页在只读锁暂时移除
  *   实时 writer 时仍保留已提交草稿的父级所有权。
+ * - 保存成功后提交笔迹基线再结算待处理换图；锁定挂载后解锁建立的父级所有权
+ *   在再次锁定、writer 消失时仍保留。
  */
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -1084,7 +1086,7 @@ describe('ImageLightbox annotate mode', () => {
   // - 现有覆盖缺口：既有集合测试只覆盖删除无关附件和固定集合换源，未覆盖集合增长后
   //   接受新源时重新选择快照。
   // - 最小失败输入：A/B 集合打开 A -> 追加 C 并请求 C；修复前计数仍为 1/2，上一项不可用。
-  // - tier：unit；复用现有 jsdom 文件，单独运行 7.06s 墙钟。
+  // - tier：unit；复用现有 jsdom 文件，单独运行 6.80s 墙钟。
   it('reselects the collection snapshot after an accepted appended source', async () => {
     function Host() {
       const [source, setSource] = useState(SRC);
@@ -1217,6 +1219,16 @@ describe('ImageLightbox annotate mode', () => {
     expect(committedPaths('stroke')).toHaveLength(0);
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：关闭保存成功后再结算待处理换图，不再次弹出同一份未保存
+  //   标注确认，也不重复执行保存/发送；预览直接切到待处理源。
+  // - Bug／规则依据：#11952 round 33 review PRRT_kwDOTgdRUs69_-07；
+  //   docs/design-rules/attachment-preview.md「宿主把浮窗改指到新图时先走确认」。
+  // - 现有覆盖缺口：独立关闭保存用例此前只验证请求被结算，接受第二次确认后才切图，
+  //   没有守住保存成功后基线应已提交。
+  // - 最小失败输入：画一笔 -> 关闭选择保存并挂起 -> 宿主请求 B -> 保存完成；
+  //   修复前再次出现 alertdialog 并要求放弃/保存。
+  // - tier：unit；复用现有 jsdom 文件，单独运行 6.80s 墙钟。
   it('settles a pending source request after an independent close save completes', async () => {
     let resolveSave: (() => void) | undefined;
     const onSave = vi.fn(
@@ -1266,15 +1278,9 @@ describe('ImageLightbox annotate mode', () => {
     await act(async () => {
       resolveSave?.();
     });
-    const pendingDialog = await screen.findByRole('alertdialog');
-    await act(async () => {
-      fireEvent.click(
-        within(pendingDialog).getByRole('button', {
-          name: label('chat.media.annotateDiscardConfirmAction'),
-        }),
-      );
-    });
     await waitFor(() => expect(lightboxImage().getAttribute('src')).toBe(NEXT_SRC));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(onSave).toHaveBeenCalledTimes(1);
     expect(onClose).not.toHaveBeenCalled();
   });
 
@@ -1354,7 +1360,7 @@ describe('ImageLightbox annotate mode', () => {
   //   在实时集合项存在时覆盖父级所有权标志。
   // - 最小失败输入：A/B 集合初始页画一笔 -> 宿主与集合移除 annotationEdit 并锁只读
   //   -> 点击关闭；修复前 onClose 不调用。
-  // - tier：unit；复用现有 jsdom 文件，单独运行 7.06s 墙钟。
+  // - tier：unit；复用现有 jsdom 文件，单独运行 6.80s 墙钟。
   it('keeps parent draft ownership on the initial collection page through a lock', async () => {
     const onDraftChange = vi.fn();
     const onClose = vi.fn();
@@ -1449,6 +1455,48 @@ describe('ImageLightbox annotate mode', () => {
       strokes: [expect.objectContaining({ points: expect.any(Array) })],
     });
     expect(onSave).not.toHaveBeenCalled();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：锁定首帧没有 writer 的同一已接受源，解锁后建立的父级草稿
+  //   所有权在再次锁定、writer 被移除后仍保留，标题栏关闭能结束查看。
+  // - Bug／规则依据：#11952 round 33 review PRRT_kwDOTgdRUs69_-1E；
+  //   docs/design-rules/attachment-preview.md「笔迹一经提交就写回待发附件草稿」。
+  // - 现有覆盖缺口：既有解锁测试只覆盖绘制与快捷键写回，未覆盖解锁后再锁定的关闭路径。
+  // - 最小失败输入：锁定挂载 -> 解锁并画一笔 -> 再次锁定且移除 writer -> 点击关闭；
+  //   修复前 onClose 不调用。
+  // - tier：unit；复用现有 jsdom 文件，单独运行 6.80s 墙钟。
+  it('keeps parent draft ownership established after a locked mount', async () => {
+    const onDraftChange = vi.fn();
+    const onClose = vi.fn();
+    const view = render(
+      <ConfirmDialogProvider>
+        <ImageLightbox src={SRC} onClose={onClose} annotationDisabled initialStrokes={[]} />
+      </ConfirmDialogProvider>,
+    );
+    loadImage(lightboxImage());
+    view.rerender(
+      <ConfirmDialogProvider>
+        <ImageLightbox
+          src={SRC}
+          onClose={onClose}
+          annotationEdit={{ initialStrokes: [], onDraftChange, onSave: vi.fn() }}
+        />
+      </ConfirmDialogProvider>,
+    );
+    openAnnotate();
+    drawStroke({ x: 10, y: 10 }, { x: 50, y: 50 });
+    expect(onDraftChange).toHaveBeenCalled();
+
+    view.rerender(
+      <ConfirmDialogProvider>
+        <ImageLightbox src={SRC} onClose={onClose} annotationDisabled initialStrokes={[]} />
+      </ConfirmDialogProvider>,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('chat.lightbox.close') }));
+    });
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
 
   it('uses the current draft writer for annotation shortcuts after unlock', () => {
@@ -1612,12 +1660,14 @@ describe('ImageLightbox annotate mode', () => {
 
   // 测试价值
   // - 生产入口与可观察结果：非初始集合页 B 的保存完成后，宿主待处理的 C 请求
-  //   继续结算并显示 C，而不是被 B 的 close 清空。
-  // - Bug／规则依据：#11952 round 28 review PRRT_kwDOTgdRUs6933nz；
+  //   直接结算并显示 C；保存过的笔迹成为新基线，不再重复确认或保存。
+  // - Bug／规则依据：#11952 round 28 review PRRT_kwDOTgdRUs6933nz、
+  //   round 33 review PRRT_kwDOTgdRUs69_-07；
   //   docs/design-rules/attachment-preview.md「宿主把浮窗改指到新图时先走确认」。
   // - 现有覆盖缺口：既有 independent close save 用例只覆盖初始页，没有集合翻页后的内部 ImageLightbox。
-  // - 最小失败输入：A→B 标注保存挂起 -> 宿主请求 C -> B 保存完成；修复前 close 清空请求。
-  // - tier：unit；复用现有 jsdom 文件，定向套件实测低于 10s。
+  // - 最小失败输入：A→B 标注保存挂起 -> 宿主请求 C -> B 保存完成；修复前 close 清空请求，
+  //   或再次对已保存笔迹弹确认。
+  // - tier：unit；复用现有 jsdom 文件，单独运行 6.80s 墙钟。
   it('settles a host source request after a non-initial collection save completes', async () => {
     let resolveSave: (() => void) | undefined;
     const saveB = vi.fn(
@@ -1689,15 +1739,9 @@ describe('ImageLightbox annotate mode', () => {
     await act(async () => {
       resolveSave?.();
     });
-    const pendingDialog = await screen.findByRole('alertdialog');
-    await act(async () => {
-      fireEvent.click(
-        within(pendingDialog).getByRole('button', {
-          name: label('chat.media.annotateDiscardConfirmAction'),
-        }),
-      );
-    });
     await waitFor(() => expect(lightboxImage().getAttribute('src')).toBe(THIRD_SRC));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(saveB).toHaveBeenCalledTimes(1);
     expect(onClose).not.toHaveBeenCalled();
   });
 });
