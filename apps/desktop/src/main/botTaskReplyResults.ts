@@ -25,6 +25,7 @@ async function recoverCompletionInputIds(
         AND b.created_at <= ?
         AND NOT (b.created_at = ? AND b.rowid >= ?)
         AND ((b.role = 'user' AND b.client_id NOT GLOB 'bot-delegation-completion:*')
+          OR b.role = 'error'
           OR (b.role = 'assistant'
             AND json_extract(CASE WHEN json_valid(b.agent_meta) THEN b.agent_meta ELSE '{}' END, '$.turnCompleted') IS NOT NULL
             AND json_extract(CASE WHEN json_valid(b.agent_meta) THEN b.agent_meta ELSE '{}' END, '$.failedSamplingAttempt') IS NULL))
