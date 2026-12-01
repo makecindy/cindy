@@ -1510,6 +1510,7 @@ export class AgentInputCoordinator {
   private readonly states = new Map<string, SessionInputState>();
   /** null waits for a local account snapshot, a device id waits for that executor. */
   private readonly accountWaits = new WeakMap<NonNullable<AgentInputRecovery>, string | null>();
+  private readonly workerSubscriptionRetryUsed = new WeakSet<AgentInputQueuedMessage>();
   private readonly remoteAccountFallbackUsed = new WeakSet<AgentInputQueuedMessage>();
   private readonly botRouteIdleWaits = new WeakMap<AgentInputQueuedMessage, () => boolean>();
   private readonly botCapabilityRefreshWaits = new WeakMap<AgentInputQueuedMessage, {
@@ -7173,6 +7174,17 @@ export class AgentInputCoordinator {
       clearErrorProjectionSignals(latest);
       latest.stickyError = null;
       latest.recovery = { kind: 'queue-head', clientId: item.clientId };
+      if (result.kind === 'host-send' && result.startupAdmission === 'subscription-account-unavailable'
+        && item.origin?.kind === 'orca' && item.durableDelivery && !item.orcaReportDelivery
+        && !latest.queueAbortPending && latest.pendingQueue[0] === item && !this.workerSubscriptionRetryUsed.has(item)) {
+        this.workerSubscriptionRetryUsed.add(item);
+        const recovery = latest.recovery;
+        this.accountWaits.set(recovery, null);
+        const timer = setTimeout(() => this.resumeAccountWait(sessionId, recovery), 10_000);
+        timer.unref?.();
+        this.emit(sessionId);
+        return;
+      }
       if (result.kind === 'host-send' && result.accountReadRetryAt !== undefined && !latest.queueAbortPending
         && latest.pendingQueue[0] === item) {
         const recovery = latest.recovery;

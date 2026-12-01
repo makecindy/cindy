@@ -7418,6 +7418,44 @@ describe('AgentInputCoordinator send transaction', () => {
     },
   );
 
+  // #14549, unit: a stopped remote Worker bootstrap precedes two FIFO assignments.
+  // A timed retry or withdrawal must release the second without duplicating the first.
+  it.each(['recover', 'withdraw', 'manual retry'] as const)('releases the Worker queue after %s', async action => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const sid = 'remote-worker';
+      const failure = {
+        kind: 'host-send', accepted: false, code: 'REHYDRATE_FAILED',
+        message: '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]', startupAdmission: 'subscription-account-unavailable',
+      } as const;
+      h.sendToAgent.mockResolvedValueOnce(failure);
+      if (action === 'manual retry') h.sendToAgent.mockResolvedValueOnce(failure);
+      for (const id of ['first', 'second']) {
+        h.coordinator.enqueue(sid, makeItem(id, id, {
+          origin: { kind: 'orca', senderLabel: 'Lead', displayText: id }, durableDelivery: true,
+        }));
+      }
+      await flush();
+      expect(h.coordinator.getProjection(sid).recovery).toEqual({ kind: 'queue-head', clientId: 'first' });
+      if (action === 'withdraw') h.coordinator.remove(sid, 'first');
+      await vi.advanceTimersByTimeAsync(10_000);
+      if (action === 'manual retry') {
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+        await h.coordinator.retryLastError(sid, 'first');
+        await flush();
+      }
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+      expect(h.onDispatchedUserTurn.mock.calls.map(([, item]) => item.clientId))
+        .toEqual(action === 'withdraw' ? ['second'] : ['first', 'second']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // #13817, unit: an execution host rejects the first of two queued assignments before persistence.
   // A repeated retry must consume the original once and leave the following assignment in order.
   it('retries the failed subscription queue head once before the next assignment', async () => {

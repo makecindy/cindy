@@ -930,11 +930,12 @@ describe('maker SEND transaction', () => {
 
   // #10559: a quota-looking message alone cannot authorize transparent replay.
   // Unit: the real bootstrap boundary must retain proof that startup stopped.
-  it.each(['stopped-quota', 'opaque-quota', 'stopped-other'] as const)(
+  it.each(['stopped-quota', 'opaque-quota', 'stopped-unavailable', 'opaque-unavailable', 'stopped-other'] as const)(
     'preserves the startup admission proof for %s', async mode => {
       const quota = new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=9000000');
-      const cause = mode === 'stopped-other' ? new Error('permission denied') : quota;
-      const error = mode === 'opaque-quota' ? cause : new AgentStartupStoppedError(cause);
+      const cause = mode.endsWith('unavailable') ? new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]')
+        : mode === 'stopped-other' ? new Error('permission denied') : quota;
+      const error = mode.startsWith('opaque-') ? cause : new AgentStartupStoppedError(cause);
       const { deps, session } = createDeps({ getSession: () => undefined,
         bootstrapSession: vi.fn(async opts => {
           expect(opts.preserveStartupStoppedError).toBe(true);
@@ -948,6 +949,7 @@ describe('maker SEND transaction', () => {
         kind: 'host-send', code: 'LAZY_CREATE_FAILED', message: cause.message,
       } });
       if (mode === 'stopped-quota') expect(result.outcome).toHaveProperty('startupAdmission', 'subscription-account-limited');
+      else if (mode === 'stopped-unavailable') expect(result.outcome).toHaveProperty('startupAdmission', 'subscription-account-unavailable');
       else expect(result.outcome).not.toHaveProperty('startupAdmission');
       expect(session.send).not.toHaveBeenCalled();
       expect(deps.createDbMessage).not.toHaveBeenCalled();

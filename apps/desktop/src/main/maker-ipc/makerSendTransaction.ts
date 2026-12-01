@@ -758,6 +758,12 @@ export function containsManagedAttachment(value: unknown): boolean {
  * accepted=false，让调用方按未派发状态回滚。不要新增“先 emit error 再静默
  * return”的路径，除非同步更新 queue / bubble / DB / dispatch 状态协议。
  */
+function stoppedSubscriptionAdmission(error: unknown) {
+  if (!(error instanceof AgentStartupStoppedError) || !(error.cause instanceof Error)) return;
+  if (error.cause.message.startsWith('[SUBSCRIPTION_ACCOUNT_LIMITED]')) return 'subscription-account-limited';
+  if (error.cause.message.startsWith('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]')) return 'subscription-account-unavailable';
+}
+
 export function createMakerSendTransaction(deps: MakerSendTransactionDeps): MakerSendTransaction {
   async function loadExtraDirsIfNeeded(
     sessionId: string,
@@ -1013,10 +1019,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           createHostSendFailure('REHYDRATE_FAILED', err.message, { accountReadRetryAt: err.retryAt }),
         ) };
       }
-      if (startupError instanceof AgentStartupStoppedError && err instanceof Error
-        && err.message.startsWith('[SUBSCRIPTION_ACCOUNT_LIMITED]')) {
+      const admission = stoppedSubscriptionAdmission(startupError);
+      if (admission && err instanceof Error) {
         return { kind: 'failure', result: toCompatibleMakerSendResult(
-          createHostSendFailure('REHYDRATE_FAILED', err.message, { startupAdmission: 'subscription-account-limited' }),
+          createHostSendFailure('REHYDRATE_FAILED', err.message, { startupAdmission: admission }),
         ) };
       }
       // Let the input coordinator own verified group quota waits; generic host
@@ -1151,10 +1157,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           createHostSendFailure('LAZY_CREATE_FAILED', err.message, { accountReadRetryAt: err.retryAt }),
         ) };
       }
-      if (startupError instanceof AgentStartupStoppedError && err instanceof Error
-        && err.message.startsWith('[SUBSCRIPTION_ACCOUNT_LIMITED]')) {
+      const admission = stoppedSubscriptionAdmission(startupError);
+      if (admission && err instanceof Error) {
         return { kind: 'failure', result: toCompatibleMakerSendResult(
-          createHostSendFailure('LAZY_CREATE_FAILED', err.message, { startupAdmission: 'subscription-account-limited' }),
+          createHostSendFailure('LAZY_CREATE_FAILED', err.message, { startupAdmission: admission }),
         ) };
       }
       // Same boundary as rehydrate: preserve the branded error and its reset data.
