@@ -343,6 +343,18 @@ describe('feishu outbound lane routing', () => {
     else expect(body.body.elements[0].content).toBe('<at id="ou_a"></at>,<at id="ou_s"></at>' + protectedText);
   });
 
+  // #14337 (unit): shared-prefix lookups must retain ambiguous and protected text.
+  it('matches repeated escaped names against the current roster by prefix', async () => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [
+      { member_id: 'ou_a', name: 'Alex_A' }, { member_id: 'ou_b', name: 'Alex_B' },
+      { member_id: 'ou_c', name: 'Alex_B' }, { member_id: 'ou_short', name: 'Alex' },
+    ], has_more: false } });
+    const literal = ' @Alex\\_B @Alex_Ax https://example.test/(@Alex_A)';
+    await outbound.replyMarkdownText('om_here', '@Alex\\_A @Alex\\_A' + literal, 'g/oc_here');
+    const data = larkMocks.reply.mock.lastCall![0].data as { content: string };
+    expect(JSON.parse(data.content).body.elements[0].content).toBe('<at id="ou_a"></at> <at id="ou_a"></at>' + literal);
+  });
+
   // #14337 review: a Markdown delimiter may wrap a name or be escaped
   // before a real code span. Verify which SDK payloads can actually ping.
   it('converts emphasized Markdown names while keeping protected spans literal', async () => {

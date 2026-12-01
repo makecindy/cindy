@@ -206,25 +206,28 @@ function markdownEscapes(text: string) {
   return escapes;
 }
 
-function aliasEnd(
-  text: string, start: number, limit: number, alias: string,
-  escapes?: MarkdownEscapes, delimiters?: Map<number, number>,
-): number {
-  if (!escapes?.size && !delimiters) {
-    const end = start + alias.length;
-    return end <= limit && text.startsWith(alias, start) ? end : -1;
+interface AliasNode {
+  children?: Map<string, AliasNode>;
+  alias?: string;
+}
+
+// Shared prefixes are traversed once per candidate, including escaped input.
+function indexAliases(aliases: Iterable<string>): AliasNode {
+  const root: AliasNode = {};
+  for (const alias of aliases) {
+    let node = root;
+    for (let i = 0; i < alias.length; i++) {
+      const children = node.children ??= new Map<string, AliasNode>();
+      let child = children.get(alias[i]);
+      if (!child) {
+        child = {};
+        children.set(alias[i], child);
+      }
+      node = child;
+    }
+    node.alias = alias;
   }
-  let end = start;
-  for (let matched = 0; matched < alias.length;) {
-    end = skipHiddenMarkdown(end, delimiters);
-    if (end >= limit) return -1;
-    const escape = escapes?.get(end);
-    const value = escape?.value ?? text[end];
-    if (!alias.startsWith(value, matched)) return -1;
-    matched += value.length;
-    end = escape?.end ?? end + 1;
-  }
-  return end <= limit ? end : -1;
+  return root;
 }
 
 export async function resolveOutboundMentions(
@@ -276,7 +279,7 @@ export async function resolveOutboundMentions(
     return text;
   }
   if (expectedTotal > ids.size) return text;
-  const names = [...aliases.keys()].sort((a, b) => b.length - a.length);
+  const root = indexAliases(aliases.keys());
   let result = '';
   let previous = 0;
   for (const { start, limit } of candidates) {
@@ -287,19 +290,29 @@ export async function resolveOutboundMentions(
     // Compare longer names across inline formatting before considering a shorter
     // recipient. A match spanning text nodes is left untouched to keep markup.
     const continuation = delimiters?.has(limit) ? delimiters : undefined;
-    for (const alias of names) {
-      const end = aliasEnd(text, start, continuation ? text.length : limit, alias, escapes, continuation);
-      if (end < 0) continue;
-      if (end > limit) break;
+    let node: AliasNode | undefined = root;
+    let end = start;
+    const scanLimit = continuation ? text.length : limit;
+    while (node?.children) {
+      end = skipHiddenMarkdown(end, continuation);
+      if (end >= scanLimit) break;
+      const escape = escapes?.get(end);
+      const value = escape?.value ?? text[end];
+      for (let i = 0; node && i < value.length; i++) node = node.children?.get(value[i]);
+      end = escape?.end ?? end + 1;
+      if (!node?.alias || end > scanLimit) continue;
+      if (end > limit) {
+        name = undefined;
+        break;
+      }
       const after = skipHiddenMarkdown(end, delimiters);
       const next = escapes?.get(after);
       const first = next?.value ?? text.slice(after, after + 1);
       const second = skipHiddenMarkdown(next?.end ?? after + 1, delimiters);
       const suffix = first + (escapes?.get(second)?.value ?? text.slice(second, second + 2));
       if (/^(?:[\p{L}\p{M}\p{N}\p{Emoji_Modifier}_\u200d-]|\.[\p{L}\p{N}])/u.test(suffix)) continue;
-      name = alias;
+      name = node.alias;
       sourceEnd = end;
-      break;
     }
     if (!name) continue;
     const id = aliases.get(name);
