@@ -2461,6 +2461,20 @@ describe('root reference links and images', () => {
       expect(previous.blocks).toEqual(parseMobileMarkdownDocument(source.slice(0,n)).blocks);
     }
   });
+  it('retains list ownership when excessive marker padding is item content', () => {
+    const source = '[site][s]\n\n-     item\n\n  [s]: https://example.com/';
+    expect(parseMobileMarkdown(source)[0]).toMatchObject({inlines:[{type:'text',text:'[site][s]'}]});
+    expect(JSON.stringify(parseMobileMarkdown(source))).toContain('[s]:');
+  });
+  it.each(['<![CDATA[\n<!--\n]]>', '<?pi\n<!--\n?>', '<pre>\n<!--\n</pre>', '<![CDATA[ <!-- ]]>', '<![CDATA[\n> content\n> <!--\n]]>', '<![CDATA[\n| first | second |\n| <!-- | value |\n]]>'])('does not let literal comments in raw markup hide outside definitions: %s', raw => {
+    const source = '[site][s]\n\n'+raw+definitions;
+    expect(parseMobileMarkdown(source)[0]).toMatchObject({inlines:[{type:'link',text:'site',url:'https://example.com/'}]});
+    let previous: ReturnType<typeof parseMobileMarkdownIncremental> | undefined;
+    for (let n=1;n<=source.length;n++) {
+      previous=parseMobileMarkdownIncremental(source.slice(0,n),previous);
+      expect(previous.blocks).toEqual(parseMobileMarkdownDocument(source.slice(0,n)).blocks);
+    }
+  });
   it('retains unsupported multiline syntax, footnotes and ordinary plus-list behavior', () => {
     const source = '[site][s]\n\n[s]:\n  https://example.com/\n\n[^note]: note\n\n+ item';
     expect(parseMobileMarkdown(source)[0]).toMatchObject({inlines:[{type:'text',text:'[site][s]'}]});

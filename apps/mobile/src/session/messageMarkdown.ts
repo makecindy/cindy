@@ -337,6 +337,26 @@ export function parseMobileMarkdownDocument(
   let referenceHtmlEnd: RegExp | undefined;
   let referenceHtmlBlock = false;
 
+  const advanceDocumentCommentState = (line: string, inComment: boolean, initialEnd = referenceHtmlEnd) => {
+    if (!hasReferenceContext) return advanceHtmlCommentState(line, inComment);
+    let commentLine = line;
+    const rawSpans = markdownReferenceLiteralSpans(blankEscapedAngles(blankCodeSpans(line)), inComment, initialEnd, false);
+    for (let span = rawSpans.length - 1; span >= 0; span--) {
+      const [start, end] = rawSpans[span];
+      commentLine = commentLine.slice(0, start) + ' '.repeat(end - start) + commentLine.slice(end);
+    }
+    if (initialEnd?.test(line)) referenceHtmlEnd = undefined;
+    if (!inComment && !initialEnd) {
+      const rawTag = /^ {0,3}<(script|pre|style|textarea)(?=[\s>])/i.exec(line);
+      const end = rawTag ? new RegExp(`</${rawTag[1]}\\s*>`, 'i')
+        : /^ {0,3}<\?/.test(line) ? /\?>/
+        : /^ {0,3}<!\[CDATA\[/.test(line) ? /\]\]>/
+        : /^ {0,3}<![A-Z]/.test(line) ? />/ : undefined;
+      if (end && !end.test(line)) referenceHtmlEnd = end;
+    }
+    return advanceHtmlCommentState(commentLine, inComment);
+  };
+
   const allowLocalHtmlImages = options?.allowLocalHtmlImages === true;
 
   const flushParagraph = (lineIndex: number) => {
@@ -522,7 +542,7 @@ export function parseMobileMarkdownDocument(
       continue;
     }
     const lineStartsInComment = inHtmlComment;
-    inHtmlComment = advanceHtmlCommentState(line, inHtmlComment);
+    inHtmlComment = advanceDocumentCommentState(line, inHtmlComment, referenceLineHtmlEnd);
 
     const heading = line.match(/^(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/);
     if (heading) {
@@ -542,7 +562,7 @@ export function parseMobileMarkdownDocument(
       const quoteStart = index;
       const quoteLines: string[] = [];
       while (index < lines.length && /^\s*>\s?/.test(lines[index])) {
-        if (index > quoteStart) inHtmlComment = advanceHtmlCommentState(lines[index], inHtmlComment);
+        if (index > quoteStart) inHtmlComment = advanceDocumentCommentState(lines[index], inHtmlComment);
         quoteLines.push(lines[index].replace(/^\s*>\s?/, ''));
         index += 1;
       }
@@ -575,7 +595,7 @@ export function parseMobileMarkdownDocument(
       const rowStartsInComment = new Map<number, boolean>();
       for (let consumed = index + 1; consumed <= table.endIndex; consumed += 1) {
         rowStartsInComment.set(consumed, inHtmlComment);
-        inHtmlComment = advanceHtmlCommentState(lines[consumed], inHtmlComment);
+        inHtmlComment = advanceDocumentCommentState(lines[consumed], inHtmlComment);
       }
       const header = parseCellsWithCommentState(table.header, lineStartsInComment);
       const rows = table.rows.map((row, rowIndex): MobileMarkdownTableRow => ({
@@ -603,7 +623,9 @@ export function parseMobileMarkdownDocument(
       if (listIndents.at(-1) !== indent) listIndents.push(indent);
       const depth = listIndents.length - 1;
       const padding = /^(\s*)(?:[-*]|\d+[.)])(\s+)/.exec(line)!;
-      const contentColumn = leadingIndentColumns(padding[0].replace(/\S/g, ' '));
+      const paddedColumn = leadingIndentColumns(padding[0].replace(/\S/g, ' '));
+      const markerColumn = leadingIndentColumns(padding[0].slice(0, -padding[2].length).replace(/\S/g, ' '));
+      const contentColumn = paddedColumn - markerColumn > 4 ? markerColumn + 1 : paddedColumn;
       while (referenceListColumns.length && referenceListColumns.at(-1)! > indent) referenceListColumns.pop();
       referenceListColumns.push(contentColumn);
       const marker = list[2];
@@ -624,14 +646,6 @@ export function parseMobileMarkdownDocument(
     if (hasReferenceContext && !lineStartsInComment && paragraph.length === 0) {
       const tags = line.trim().match(HTML_TAG_SPAN_RE);
       if (tags?.length === 1 && tags[0] === line.trim()) referenceHtmlBlock = true;
-    }
-    if (hasReferenceContext && !lineStartsInComment && !referenceHtmlEnd) {
-      const rawTag = /^ {0,3}<(script|pre|style|textarea)(?=[\s>])/i.exec(line);
-      const end = rawTag ? new RegExp(`</${rawTag[1]}\\s*>`, 'i')
-        : /^ {0,3}<\?/.test(line) ? /\?>/
-        : /^ {0,3}<!\[CDATA\[/.test(line) ? /\]\]>/
-        : /^ {0,3}<![A-Z]/.test(line) ? />/ : undefined;
-      if (end && !end.test(line)) referenceHtmlEnd = end;
     }
     if (paragraph.length === 0) {
       paragraphStartsInComment = lineStartsInComment;

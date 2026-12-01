@@ -2,13 +2,13 @@
 export type MarkdownReferenceDefinitions = ReadonlyMap<string, string>;
 
 /** Literal markup spans, in source order; code/escaped angles are blanked by the caller. */
-export function markdownReferenceLiteralSpans(input: string, inComment: boolean, initialEnd?: RegExp): Array<[number, number]> {
+export function markdownReferenceLiteralSpans(input: string, inComment: boolean, initialEnd?: RegExp, protectComments = true): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
   const opening = /<!--|<!\[CDATA\[|<\?|<![A-Z]|<(script|pre|style|textarea)(?=[\s>])/gi;
   if (initialEnd || inComment) {
     const close = (initialEnd ?? /-->/).exec(input);
     const end = close ? close.index + close[0].length : input.length;
-    spans.push([0, end]);
+    if (initialEnd || protectComments) spans.push([0, end]);
     opening.lastIndex = end;
   }
   let match: RegExpExecArray | null;
@@ -31,7 +31,7 @@ export function markdownReferenceLiteralSpans(input: string, inComment: boolean,
         else if (char === '>' && brackets === 0) { end = at + 1; break; }
       }
     }
-    spans.push([match.index, end]);
+    if (protectComments || match[0] !== '<!--') spans.push([match.index, end]);
     opening.lastIndex = end;
   }
   return spans;
