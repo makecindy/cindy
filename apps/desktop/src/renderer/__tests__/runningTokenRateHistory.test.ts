@@ -559,10 +559,11 @@ describe('finished requests on the speed chart', () => {
 
 // Production recordTokenSpeed, regression #11543: a view opening after several requests
 // must recover the host's whole-turn share and marks. Existing cases observe every request.
-// Minimal input is one snapshot with index 3 and three completed requests. Tier: unit.
+// Replaying a complete trace with a mark at elapsed time zero must also leave three
+// requests on the chart. A later request-only frame can still extend them. Tier: unit.
 it('restores missed requests and the whole-turn reasoning share from a host trace', () => {
   const trace = { durationMs: 3000, requests: 3, speed: [],
-    marks: [[1000, 10, 1], [2000, 20, 1], [3000, 0, 1]] as Array<[number, number, number]>,
+    marks: [[0, 10, 1], [2000, 20, 1], [3000, 0, 1]] as Array<[number, number, number]>,
     reportedOutputTokens: 100 };
   const speed = { rate: 30, average: 30, tokens: 100, elapsedMs: 3000, streaming: false,
     request: { index: 3, atMs: 3000, thinkingTokens: 0, outputTokens: 30 }, trace };
@@ -572,6 +573,25 @@ it('restores missed requests and the whole-turn reasoning share from a host trac
   expect(restored.marks).toHaveLength(3);
   const repeated = recordTokenSpeed(restored, { startedAt: 1, speed });
   expect(repeated.marks).toEqual(restored.marks);
+  const requestOnly = { ...speed, trace: undefined, tokens: 120, elapsedMs: 4000,
+    request: { index: 4, atMs: 4000, thinkingTokens: 5, outputTokens: 20 } };
+  const continued = recordTokenSpeed(repeated, { startedAt: 1, speed: requestOnly });
+  expect(continued.marks).toEqual([
+    { durationMs: 0, thinkingTokens: 10, requests: 1 },
+    { durationMs: 2000, thinkingTokens: 20, requests: 1 },
+    { durationMs: 3000, thinkingTokens: 0, requests: 1 },
+    { durationMs: 4000, thinkingTokens: 5, requests: 1 },
+  ]);
+  const nextTurnSpeed = {
+    ...speed,
+    tokens: 20,
+    elapsedMs: 500,
+    request: { index: 1, atMs: 500, thinkingTokens: 0, outputTokens: 20 },
+    trace: { durationMs: 500, requests: 1, speed: [],
+      marks: [[500, 0, 1]] as Array<[number, number, number]>, reportedOutputTokens: 20 },
+  };
+  const nextTurn = recordTokenSpeed(continued, { startedAt: 2, speed: nextTurnSpeed });
+  expect(nextTurn.marks).toEqual([{ durationMs: 500, thinkingTokens: 0, requests: 1 }]);
   expect(readTokenSpeedSnapshot(speed)?.trace).toEqual(trace);
 });
 

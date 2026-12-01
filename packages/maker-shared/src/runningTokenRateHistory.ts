@@ -371,12 +371,10 @@ export function recordTokenSpeed(
         : sameMarkTurn ? history.turnThinkingOutputTokens : undefined,
     } : {}),
     ...(speed.trace ? {
-      marks: [
-        ...(sameMarkTurn ? previousMarks.filter((mark) => mark.durationMs <= baseOffset) : previousMarks),
-        ...speed.trace.marks.map(([atMs, thinking, requests]) => ({
-          durationMs: offset + atMs, thinkingTokens: thinking < 0 ? null : thinking, requests,
-        })),
-      ].slice(-MAX_RATE_MARKS),
+      // The trace already covers the whole turn, including requests at time zero.
+      marks: speed.trace.marks.map(([atMs, thinking, requests]) => ({
+        durationMs: offset + atMs, thinkingTokens: thinking < 0 ? null : thinking, requests,
+      })).slice(-MAX_RATE_MARKS),
       markStartedAt: startedAt,
       markIndex: speed.trace.requests,
       turnThinkingTokens: speed.trace.reportedOutputTokens > 0
