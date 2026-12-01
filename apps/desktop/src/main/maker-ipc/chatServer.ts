@@ -73,7 +73,7 @@ import { chatGroupManagementActor, chatGroupInvitationActor, botGroupListMessage
 import { createThreadProjection, isShareableThreadReply, threadPreviewAttachments, threadPreviewText } from './chatServerThreads.js';
 import { companionSnapshot, registerCompanionHomes } from '../companion-cloud/homes.js';
 import { publishCompanionActorProfile, readCompanionActorProfile } from '../companion-cloud/actorProfile.js';
-import { startCompanionCloud, type CompanionCloudRuntime } from '../companion-cloud/runtime.js';
+import { startCompanionCloud, type CompanionCloudRuntime, type CompanionRefreshOptions } from '../companion-cloud/runtime.js';
 import { settleBounded, settledValues } from './chatTaskAttachments.js';
 import { createChatHistory, type ChatHistory } from '@cindy/maker-shared/chat-history';
 import { createOthersReadOverlay, isReadByOthers, parseReadReceiptFrame, projectMessageReaders } from '@cindy/maker-shared/chat-read-receipts';
@@ -1047,11 +1047,17 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     return Promise.resolve();
   }
   /** Changes to names, avatars or local companions alter every projection, including reused summaries. */
+  const readOnlyActorFor = (botId: string, options: CompanionRefreshOptions): string | null | undefined => {
+    if (options.readOnlyForBotId === botId) return options.expectedActorId ?? null;
+    return companion?.handOverActorId?.(botId);
+  };
+  const isReadOnlyBot = (botId: string, options: CompanionRefreshOptions): boolean =>
+    readOnlyActorFor(botId, options) !== undefined;
   let registryKey = '';
   async function register(
     mode: 'background' | 'foreground',
     foregroundApi: ChatApi = chatApi,
-    options: { readOnlyForBotId?: string } = {},
+    options: CompanionRefreshOptions = {},
   ): Promise<void> {
     const refreshActors = groupIdentity.pending();
     if (refreshActors) return mode === 'background' ? refreshActors : refreshActors.catch(error => {
@@ -1116,16 +1122,17 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const reread = [...disabledUntilRead];
       actors = await readChatActors(request);
       for (const actorId of reread) disabledUntilRead.delete(actorId);
+      let skippedReadOnly = false;
       for (const profile of profiles.filter(p => p.status === 'active')) {
-        if (options.readOnlyForBotId === profile.id) continue;
+        if (isReadOnlyBot(profile.id, options)) { skippedReadOnly = true; continue; }
         if (actors.some(a => a.kind === 'bot' && a.externalId === profile.id)) continue;
         actors.push(await request<Actor>('/actors', 'POST', { operationId: randomUUID(), kind: 'bot', externalId: profile.id, name: profile.displayName }));
       }
       // Homes first: only the home's own copy may publish the companion's name and avatar.
-      await syncCompanionHomes(request, options.readOnlyForBotId);
+      if (await syncCompanionHomes(request, options)) skippedReadOnly = true;
       const failures = new Map<string, unknown>();
       for (const profile of profiles.filter(p => p.status === 'active')) {
-        if (options.readOnlyForBotId === profile.id) continue;
+        if (isReadOnlyBot(profile.id, options)) { skippedReadOnly = true; continue; }
         const found = actors.find(a => a.kind === 'bot' && !a.disabled && a.externalId === profile.id);
         if (!found) continue;
         try { await publishActorProfile(profile, found, request); } catch (error) {
@@ -1135,6 +1142,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
         }
       }
       profileFailures = failures;
+      if (skippedReadOnly) actorsStale = true;
       registrationFailures = 0; registrationRetryAt = 0;
       const key = JSON.stringify([selfId, assistantActorId, actors.map(a => [a.id, a.kind, a.externalId, a.name, a.avatar ?? null]),
         profiles.map(p => [p.id, p.status, p.displayName, p.avatar, p.avatarColor])]);
@@ -1157,13 +1165,13 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     }), current);
   }
   /** Claim empty homes for this computer and publish where every companion runs. */
-  async function syncCompanionHomes(request: typeof workApi, readOnlyForBotId?: string) {
+  async function syncCompanionHomes(request: typeof workApi, options: CompanionRefreshOptions = {}): Promise<boolean> {
     const host = deps.companionCloud;
-    if (!host || !current()) return;
+    if (!host || !current()) return false;
     if (!companionHome || !selfDeviceId) {
       companion?.dispose(); companion = undefined;
       host.homes.update(companionSnapshot({ enabled: false, selfDeviceId, humanActorId: selfId || null, actors: [] }));
-      return;
+      return false;
     }
     const self = selfDeviceId;
     if (companion && companionSelf !== self) { companion.dispose(); companion = undefined; }
@@ -1195,7 +1203,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       bots: () => actors.filter(a => a.kind === 'bot' && !a.disabled && a.homeDeviceId === self && localBot(a.id)?.status === 'active'
         && !companion?.isShadowed(a.externalId)).map(a => ({ botId: a.externalId, actorId: a.id, name: a.name })),
       paused: botId => profiles.find(p => p.id === botId)?.status === 'paused',
-      actors: () => actors, refresh: () => refreshHomes('background'), refreshForeground: () => refreshHomes('foreground'),
+      actors: () => actors,
+      refresh: refreshOptions => refreshHomes('background', refreshOptions),
+      refreshForeground: refreshOptions => refreshHomes('foreground', refreshOptions),
       publish: publishHomes, syncProfile: syncActorProfiles,
       // A copy that stops or starts being hidden changes who can follow tasks (the built-in follow-up routine).
       onShadowChanged: signalBotProfilesChanged,
@@ -1215,14 +1225,38 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       store: { enabled: () => companionStore, transfer: media.companionTransfer } });
     const runtime = companion;
     await registerCompanionHomes({ api: request, selfDeviceId: self, actors, log: deps.log,
-      botIds: profiles.filter(p => p.status === 'active' && p.id !== readOnlyForBotId).map(p => p.id),
-      isDemoted: botId => runtime.state.isDemoted(botId) });
-    if (!current()) return;
+      botIds: profiles.filter(p => p.status === 'active' && !isReadOnlyBot(p.id, options)).map(p => p.id),
+      isDemoted: botId => runtime.state.isDemoted(botId) || isReadOnlyBot(botId, options) });
+    if (!current()) return false;
+    const skipBotIds = new Set<string>();
+    const onlyActorForBot = new Map<string, string>();
+    const candidateBotIds = new Set<string>([
+      ...profiles.map(p => p.id),
+      ...actors.filter(a => a.kind === 'bot').map(a => a.externalId),
+      ...(options.readOnlyForBotId ? [options.readOnlyForBotId] : []),
+    ]);
+    for (const botId of candidateBotIds) {
+      const expectedActorId = readOnlyActorFor(botId, options);
+      if (expectedActorId === undefined) continue;
+      const fresh = actors.find(a => a.kind === 'bot' && !a.disabled && a.externalId === botId);
+      // During a read-only hand-over refresh, only allow pure local demotion when the exact
+      // original actor confirmed moving to another device; skip replacements, disappearances,
+      // historical disabled actors, and same-device entries so no side effects run.
+      const confirmedMovedAway = expectedActorId !== null && fresh?.id === expectedActorId
+        && !!fresh.homeDeviceId && fresh.homeDeviceId !== self;
+      if (confirmedMovedAway) onlyActorForBot.set(botId, expectedActorId);
+      else skipBotIds.add(botId);
+    }
+    const skippedReadOnly = skipBotIds.size > 0 || onlyActorForBot.size > 0
+      || profiles.some(p => p.status === 'active' && isReadOnlyBot(p.id, options));
     await runtime.reconcile(
       profiles.map(p => ({ id: p.id, status: p.status })),
-      readOnlyForBotId ? { skipBotId: readOnlyForBotId } : undefined,
+      skipBotIds.size || onlyActorForBot.size
+        ? { ...(skipBotIds.size ? { skipBotIds } : {}), ...(onlyActorForBot.size ? { onlyActorForBot } : {}) }
+        : undefined,
     );
     publishHomes();
+    return skippedReadOnly;
   }
   function publishHomes() {
     const host = deps.companionCloud;
@@ -1246,7 +1280,10 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     options?.assertActor?.();
     if (options?.expectedActorId || options?.assertActor) {
       actorsStale = true;
-      await register('foreground', chatApi, { readOnlyForBotId: botId });
+      await register('foreground', chatApi, {
+        readOnlyForBotId: botId,
+        ...(options.expectedActorId ? { expectedActorId: options.expectedActorId } : {}),
+      });
       const profile = profiles.find(p => p.id === botId && p.status === 'active');
       const found = actors.find(a => a.kind === 'bot' && !a.disabled && a.externalId === botId);
       if (!profile || !found || (options.expectedActorId && found.id !== options.expectedActorId)) {
@@ -1269,12 +1306,13 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (failure) throw failure;
   }
   /** Another device moved a companion: re-read actors now instead of after the throttle. */
-  async function refreshHomes(mode: 'background' | 'foreground') {
+  async function refreshHomes(mode: 'background' | 'foreground', options?: CompanionRefreshOptions) {
     actorsStale = true;
     // A refresh already in flight may have read the previous actor list.
     await groupIdentity.pending()?.catch(() => undefined);
+    if (options?.readOnlyForBotId) actorsStale = true;
     if (!actorsStale || !current()) return;
-    await register(mode).then(() => triggerClaim(undefined, 'reconnect')).catch(error => deps.log?.warn('Companion home refresh failed', chatErrorDiagnostic(error)));
+    await register(mode, chatApi, options).then(() => triggerClaim(undefined, 'reconnect')).catch(error => deps.log?.warn('Companion home refresh failed', chatErrorDiagnostic(error)));
   }
   /**
    * Follow a room from a cursor whose state has already been read. A snapshot cursor skips

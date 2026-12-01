@@ -905,4 +905,226 @@ describe('Chat Server cloud companions', () => {
     expect(calls(`/actors/${botActor}/profile`, 'POST')).toHaveLength(1);
     expect(calls(`/actors/${botActor}`, 'PATCH')).toHaveLength(0);
   });
+
+  // #11999 review (zqchris, 2026-12-01T21:00Z P1), unit tier through Desktop withChatServer:
+  // when pre-hand-over checks pass, final ownership PATCH fails, and the recovery refresh reads
+  // an unowned replacement or missing target, the recovery refresh must remain read-only for the
+  // hand-over target (no actor creation, no home claim, no profile publish).
+  it.each(['unowned-replacement', 'target-disappeared'] as const)(
+    'keeps final PATCH failure recovery refresh read-only when /actors returns %s',
+    async serverState => {
+      const replacementActor = '20000000-0000-4000-8000-000000000099';
+      const profileRow = {
+        key: 'companion.profile.v1',
+        value: { name: 'Mia', description: '', soul: '', systemPrompt: '', user: '' },
+        revision: 1,
+      };
+      claimed = true;
+      home = 'desk-1';
+      host.isBotBusy = async () => false;
+      host.stopBotTurns = async () => undefined;
+      host.receiveCompanionVersion = async () => 6;
+      host.readValues = async () => [{ key: profileRow.key, value: profileRow.value }];
+      host.listDevices = async () => [
+        { deviceId: 'desk-1', name: 'Desk', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'laptop', name: 'Laptop', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ];
+      await vi.advanceTimersByTimeAsync(2000);
+      const companion = activeCompanionCloud();
+      expect(companion).not.toBeNull();
+      const createActorCallsBefore = calls('/actors', 'POST').length;
+
+      const readAvatarSpy = vi.spyOn(blobStore, 'readFile').mockResolvedValue({ buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47]), mimeType: 'image/png' });
+      const uploadAvatarSpy = vi.spyOn(ossPublicUpload, 'uploadPublicAsset').mockResolvedValue({ ok: true, publicUrl: 'https://cdn.example/avatar.png', key: 'avatar/1' });
+      let patchFailed = false;
+      let recoveryActorsReads = 0;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/preferences' && method === 'GET') {
+          return { body: [profileRow] };
+        }
+        if (route === `/actors/${botActor}` && method === 'PATCH') {
+          patchFailed = true;
+          fixture.profiles = [{ id: 'local-bot', displayName: 'Mia Renamed', avatar: 'cindy-media://blobs/replacement-avatar.png', status: 'active' }];
+          return { status: 500, body: { error: { code: 'INTERNAL_ERROR' } } };
+        }
+        if (route === '/actors' && method === 'GET' && patchFailed) {
+          recoveryActorsReads++;
+          return {
+            body: serverState === 'unowned-replacement'
+              ? [{ id: replacementActor, kind: 'bot', externalId: 'local-bot', name: 'Replacement', homeDeviceId: null }]
+              : [],
+          };
+        }
+        return respond(route, method, body);
+      });
+
+      const result = await companion!.transfer('local-bot', 'laptop');
+      expect(result).toEqual({ ok: false, code: 'OFFLINE' });
+      expect(calls(`/actors/${botActor}`, 'PATCH')).toHaveLength(1);
+      expect(recoveryActorsReads).toBeGreaterThanOrEqual(1);
+      expect(calls('/actors', 'POST')).toHaveLength(createActorCallsBefore);
+      expect(calls(`/actors/${replacementActor}`, 'PATCH')).toHaveLength(0);
+      expect(calls(`/actors/${botActor}/profile`, 'POST')).toHaveLength(0);
+      expect(calls(`/actors/${replacementActor}/profile`, 'POST')).toHaveLength(0);
+      expect(readAvatarSpy).not.toHaveBeenCalled();
+      expect(uploadAvatarSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  // #11999 review (zqchris, 2026-12-01T21:00Z P1), unit tier through Desktop withChatServer:
+  // when final ownership PATCH fails (lost reply) after committing on the server, the read-only
+  // recovery reread must still confirm the new cloud home and demote the original actor locally.
+  it('still confirms committed cloud home and demotes locally on final PATCH failure recovery reread', async () => {
+    const profileRow = {
+      key: 'companion.profile.v1',
+      value: { name: 'Mia', description: '', soul: '', systemPrompt: '', user: '' },
+      revision: 1,
+    };
+    claimed = true;
+    home = 'desk-1';
+    host.isBotBusy = async () => false;
+    host.stopBotTurns = async () => undefined;
+    host.receiveCompanionVersion = async () => 6;
+    host.readValues = async () => [{ key: profileRow.key, value: profileRow.value }];
+    host.listDevices = async () => [
+      { deviceId: 'desk-1', name: 'Desk', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'laptop', name: 'Laptop', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ];
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud();
+    expect(companion).not.toBeNull();
+    const createActorCallsBefore = calls('/actors', 'POST').length;
+
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/preferences' && method === 'GET') {
+        return { body: [profileRow] };
+      }
+      if (route === `/actors/${botActor}` && method === 'PATCH') {
+        // Server committed the move to laptop, but the HTTP reply failed.
+        home = 'laptop';
+        return { status: 500, body: { error: { code: 'INTERNAL_ERROR' } } };
+      }
+      return respond(route, method, body);
+    });
+
+    const result = await companion!.transfer('local-bot', 'laptop');
+    expect(result).toEqual({ ok: false, code: 'OFFLINE' });
+    expect(calls(`/actors/${botActor}`, 'PATCH')).toHaveLength(1);
+    expect(host.homes.homeOf('local-bot')).toBe('laptop');
+    expect(companion!.isShadowed('local-bot')).toBe(true);
+    expect(calls('/actors', 'POST')).toHaveLength(createActorCallsBefore);
+    expect(calls(`/actors/${botActor}/profile`, 'POST')).toHaveLength(0);
+  });
+
+  // #11999 review audit (handOver -> flush -> uploader 409 -> onLostHome -> refresh):
+  // when uploader hits a 409 conflict during hand-over and confirmHome sees an unowned replacement,
+  // the background refresh triggered by onLostHome must not create, claim, or publish profile.
+  it('keeps uploader onLostHome refresh read-only when /actors returns unowned replacement during hand-over', async () => {
+    const replacementActor = '20000000-0000-4000-8000-000000000099';
+    claimed = true;
+    home = 'desk-1';
+    host.isBotBusy = async () => false;
+    host.stopBotTurns = async () => undefined;
+    host.receiveCompanionVersion = async () => 6;
+    host.listDevices = async () => [
+      { deviceId: 'desk-1', name: 'Desk', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'laptop', name: 'Laptop', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ];
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud();
+    expect(companion).not.toBeNull();
+    const createActorCallsBefore = calls('/actors', 'POST').length;
+
+    host.readValues = async () => [{
+      key: 'companion.profile.v1',
+      value: { name: 'Mia', description: 'updated', soul: '', systemPrompt: '', user: '' },
+    }];
+    let conflictTriggered = false;
+    let actorsReadsAfterConflict = 0;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/preferences' && method === 'POST') {
+        conflictTriggered = true;
+        fixture.profiles = [{ id: 'local-bot', displayName: 'Mia Renamed', avatar: null, status: 'active' }];
+        return { status: 409, body: { error: { code: 'REVISION_CONFLICT', details: { revision: 2 } } } };
+      }
+      if (route === '/actors' && method === 'GET' && conflictTriggered) {
+        actorsReadsAfterConflict++;
+        return { body: [{ id: replacementActor, kind: 'bot', externalId: 'local-bot', name: 'Replacement', homeDeviceId: null }] };
+      }
+      return respond(route, method, body);
+    });
+
+    const result = await companion!.transfer('local-bot', 'laptop');
+    expect(result.ok).toBe(false);
+    // Let the fire-and-forget onLostHome background refresh settle.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(actorsReadsAfterConflict).toBeGreaterThanOrEqual(2);
+    expect(calls('/actors', 'POST')).toHaveLength(createActorCallsBefore);
+    expect(calls(`/actors/${replacementActor}`, 'PATCH')).toHaveLength(0);
+    expect(calls(`/actors/${replacementActor}/profile`, 'POST')).toHaveLength(0);
+  });
+
+  // #11999 review audit (concurrent WS actor.changed while handOver PATCH is in flight):
+  // a background refresh fired by WS actor.changed while handOver is active must also stay
+  // read-only for the hand-over target (no actor creation, no claim, no profile publish).
+  it('keeps concurrent WS actor.changed refresh read-only while hand-over PATCH is in flight', async () => {
+    const replacementActor = '20000000-0000-4000-8000-000000000099';
+    const profileRow = {
+      key: 'companion.profile.v1',
+      value: { name: 'Mia', description: '', soul: '', systemPrompt: '', user: '' },
+      revision: 1,
+    };
+    claimed = true;
+    home = 'desk-1';
+    host.isBotBusy = async () => false;
+    host.stopBotTurns = async () => undefined;
+    host.receiveCompanionVersion = async () => 6;
+    host.readValues = async () => [{ key: profileRow.key, value: profileRow.value }];
+    host.listDevices = async () => [
+      { deviceId: 'desk-1', name: 'Desk', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'laptop', name: 'Laptop', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ];
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud();
+    expect(companion).not.toBeNull();
+    const socket = fixture.sockets[0]!;
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    const createActorCallsBefore = calls('/actors', 'POST').length;
+
+    let patchStarted!: () => void;
+    const onPatchStarted = new Promise<void>(resolve => { patchStarted = resolve; });
+    let releasePatch!: (reply: { status?: number; body: unknown }) => void;
+    let swapped = false;
+    let wsActorsReads = 0;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/preferences' && method === 'GET') return { body: [profileRow] };
+      if (route === `/actors/${botActor}` && method === 'PATCH') {
+        swapped = true;
+        fixture.profiles = [{ id: 'local-bot', displayName: 'Mia Renamed', avatar: null, status: 'active' }];
+        patchStarted();
+        return new Promise(resolve => { releasePatch = resolve; });
+      }
+      if (route === '/actors' && method === 'GET' && swapped) {
+        wsActorsReads++;
+        return { body: [{ id: replacementActor, kind: 'bot', externalId: 'local-bot', name: 'Replacement', homeDeviceId: null }] };
+      }
+      return respond(route, method, body);
+    });
+
+    const pendingTransfer = companion!.transfer('local-bot', 'laptop');
+    await onPatchStarted;
+    socket.emit('message', JSON.stringify({
+      type: 'changes',
+      scope: `actor:${selfId}`,
+      cursor: '2',
+      changes: [{ type: 'actor.changed', entityId: replacementActor, data: { homeDeviceId: null } }],
+    }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(wsActorsReads).toBeGreaterThanOrEqual(1);
+    releasePatch({ status: 500, body: { error: { code: 'INTERNAL_ERROR' } } });
+    expect(await pendingTransfer).toEqual({ ok: false, code: 'OFFLINE' });
+    expect(calls('/actors', 'POST')).toHaveLength(createActorCallsBefore);
+    expect(calls(`/actors/${replacementActor}`, 'PATCH')).toHaveLength(0);
+    expect(calls(`/actors/${replacementActor}/profile`, 'POST')).toHaveLength(0);
+  });
 });

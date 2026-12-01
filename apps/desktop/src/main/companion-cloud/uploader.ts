@@ -102,7 +102,7 @@ export function createCompanionUploader(deps: {
   /** Re-read the server: is this computer still the home? Asked before overwriting a conflicting value. */
   confirmHome?: (botId: string, actorId: string) => Promise<boolean>;
   /** The home moved away while uploading: re-read actors so this copy is demoted. */
-  onLostHome?: () => void;
+  onLostHome?: (botId: string, actorId: string) => void;
   log?: CompanionLog;
   maxValueBytes?: number;
   /** Values too large for the preferences go to the companion store when the server offers it (store.ts). */
@@ -156,7 +156,7 @@ export function createCompanionUploader(deps: {
   ) {
     assertActor?.();
     if (deps.confirmHome && !(await deps.confirmHome(botId, actorId))) {
-      deps.onLostHome?.();
+      deps.onLostHome?.(botId, actorId);
       throw new CompanionLostHomeError();
     }
     assertActor?.();
@@ -239,7 +239,7 @@ export function createCompanionUploader(deps: {
   ) {
     assertActor?.();
     if (deps.confirmHome && !(await deps.confirmHome(botId, actorId))) {
-      deps.onLostHome?.();
+      deps.onLostHome?.(botId, actorId);
       throw new CompanionLostHomeError();
     }
     assertActor?.();

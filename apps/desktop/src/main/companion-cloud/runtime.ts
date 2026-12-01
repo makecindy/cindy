@@ -125,6 +125,13 @@ export interface CompanionRuntimeActor {
   disabled?: boolean;
 }
 
+export interface CompanionRefreshOptions {
+  /** Keep this bot read-only during the actor refresh (no create, home claim, or profile publish). */
+  readOnlyForBotId?: string;
+  /** Original actor id expected for `readOnlyForBotId` (allows local demotion only when it moved away). */
+  expectedActorId?: string;
+}
+
 export interface CompanionCloudRuntime {
   readonly state: CompanionCloudState;
   kickUploads: (botId?: string) => void;
@@ -136,7 +143,12 @@ export interface CompanionCloudRuntime {
   /** One full upload + mirror pass (tests and explicit refresh). */
   syncNow: () => Promise<void>;
   /** Demote local copies homed elsewhere and materialize companions handed to this computer. */
-  reconcile: (localProfiles: Array<{ id: string; status: string }>, options?: { skipBotId?: string }) => Promise<void>;
+  reconcile: (
+    localProfiles: Array<{ id: string; status: string }>,
+    options?: { skipBotId?: string; skipBotIds?: ReadonlySet<string>; onlyActorForBot?: ReadonlyMap<string, string> },
+  ) => Promise<void>;
+  /** Original actor id currently undergoing a hand-over for `botId`, if any. */
+  handOverActorId?: (botId: string) => string | undefined;
   takeOver: (
     botId: string,
     options?: CompanionTakeOverInternalOptions | (ProfileCorrection & { actorId: string; home: string | null }),
@@ -477,9 +489,9 @@ export function startCompanionCloud(input: {
   /** The account's actors as last read by register(). */
   actors?: () => CompanionRuntimeActor[];
   /** Re-read actors for passive reconciliation (forced register). */
-  refresh?: () => Promise<void>;
+  refresh?: (options?: CompanionRefreshOptions) => Promise<void>;
   /** Explicit actions refresh through their own channel, not passive admission. */
-  refreshForeground?: () => Promise<void>;
+  refreshForeground?: (options?: CompanionRefreshOptions) => Promise<void>;
   /** Publish the registry snapshot after a local home change. */
   publish?: () => void;
   /** The set of hidden local copies changed (a copy was demoted or taken over): what depends on it re-reads. */
@@ -555,7 +567,9 @@ export function startCompanionCloud(input: {
       const actors = await input.api<CompanionRuntimeActor[]>('/actors');
       return actors.find(actor => actor.id === actorId)?.homeDeviceId === input.selfDeviceId;
     },
-    onLostHome: () => { void input.refresh?.().catch(() => undefined); },
+    onLostHome: (botId, actorId) => {
+      void input.refresh?.({ readOnlyForBotId: botId, expectedActorId: actorId }).catch(() => undefined);
+    },
   });
   const mirrorDeps = { state, humanActorId: () => input.humanActorId,
     canonicalSession: input.host.canonicalSession, rowsAfter: input.host.rowsAfter, latestRows: input.host.latestRows,
@@ -1300,6 +1314,8 @@ export function startCompanionCloud(input: {
     return runtime.takeOver(botId, { ...(options?.allowMissingProfile ? { allowMissingProfile: true } : {}), expectedHomeDeviceId: decidedHome });
   }
 
+  /** Active hand-overs by local botId -> original actorId so concurrent refreshes stay read-only for the target. */
+  const handingOverActors = new Map<string, string>();
   /** Everything the new home needs reaches the server, then the home moves and this copy is demoted. */
   async function handOver(
     actor: CompanionRuntimeActor,
@@ -1325,58 +1341,65 @@ export function startCompanionCloud(input: {
       ? () => { if (!repairActorMatches()) throw new CompanionProfileRepairError('changed'); }
       : assertCurrentActor(actor.externalId, actor.id);
     if (!repairActorMatches()) return { ok: false, code: 'FAILED', profileRepairError: 'changed' };
-    // A running turn would keep working here (tools, files, replies) after the target took over.
-    const turnActive = async () => !!(await input.host.isBotBusy?.(actor.externalId));
-    const activeBeforeFlush = await turnActive();
-    if (!repairActorMatches()) return { ok: false, code: 'FAILED', profileRepairError: 'changed' };
-    if (activeBeforeFlush) return { ok: false, code: 'BUSY' };
-    // An older target reads only the preferences: what only the store holds would not arrive, so
-    // such a value still refuses the move, as before the store existed.
+    handingOverActors.set(actor.externalId, actor.id);
     try {
-      await flush(actor.externalId, {
-        preferencesOnly: targetVersion < COMPANION_CLOUD_STORE_READ_VERSION,
-        validateValues: targetVersion < COMPANION_CLOUD_SKILL_SOURCE_VERSION ? checkLegacySkillSizes : undefined,
-        expectedActorId: expectedRepairActorId ?? actor.id,
-        assertActor: assertFlushActor,
-      });
+      // A running turn would keep working here (tools, files, replies) after the target took over.
+      const turnActive = async () => !!(await input.host.isBotBusy?.(actor.externalId));
+      const activeBeforeFlush = await turnActive();
       if (!repairActorMatches()) return { ok: false, code: 'FAILED', profileRepairError: 'changed' };
-      await checkProfileSources(actor, profileCorrection);
-    }
-    catch (error) {
-      input.log?.warn('Companion hand-over stopped: sync did not finish', { actorId: actor.id, code: errorCode(error) });
-      if (error instanceof MissingRunnableCopy && actorOf(actor.externalId)?.homeDeviceId === input.selfDeviceId) {
-        return { ok: false, code: 'FAILED', handOverFailure: 'HOME_NOT_READY' };
+      if (activeBeforeFlush) return { ok: false, code: 'BUSY' };
+      // An older target reads only the preferences: what only the store holds would not arrive, so
+      // such a value still refuses the move, as before the store existed.
+      try {
+        await flush(actor.externalId, {
+          preferencesOnly: targetVersion < COMPANION_CLOUD_STORE_READ_VERSION,
+          validateValues: targetVersion < COMPANION_CLOUD_SKILL_SOURCE_VERSION ? checkLegacySkillSizes : undefined,
+          expectedActorId: expectedRepairActorId ?? actor.id,
+          assertActor: assertFlushActor,
+        });
+        if (!repairActorMatches()) return { ok: false, code: 'FAILED', profileRepairError: 'changed' };
+        await checkProfileSources(actor, profileCorrection);
       }
-      if (error instanceof SkillTargetOutdated) return { ok: false, code: 'SKILL_TARGET_OUTDATED', oversizedSkill: error.skill };
-      return error instanceof BotProfileSourceTooLong || error instanceof CompanionProfileRepairError
-        ? actionFailure(error) : syncFailure(error);
+      catch (error) {
+        input.log?.warn('Companion hand-over stopped: sync did not finish', { actorId: actor.id, code: errorCode(error) });
+        if (error instanceof MissingRunnableCopy && actorOf(actor.externalId)?.homeDeviceId === input.selfDeviceId) {
+          return { ok: false, code: 'FAILED', handOverFailure: 'HOME_NOT_READY' };
+        }
+        if (error instanceof SkillTargetOutdated) return { ok: false, code: 'SKILL_TARGET_OUTDATED', oversizedSkill: error.skill };
+        return error instanceof BotProfileSourceTooLong || error instanceof CompanionProfileRepairError
+          ? actionFailure(error) : syncFailure(error);
+      }
+      // Checked again right before the move: a turn may have started during the flush.
+      const activeAfterFlush = await turnActive();
+      if (!repairActorMatches()) return { ok: false, code: 'FAILED', profileRepairError: 'changed' };
+      if (activeAfterFlush) return { ok: false, code: 'BUSY' };
+      try {
+        await input.api(`/actors/${actor.id}`, 'PATCH', { homeDeviceId: targetDeviceId, expectedHomeDeviceId: input.selfDeviceId }, undefined, { assertCurrent: assertFlushActor });
+      } catch (error) {
+        const failure = homeActionFailure('transfer', actor.externalId, error);
+        // The compare-and-set might have committed even when no reply was received.
+        // Keep the recovery reread read-only for this bot so an unowned replacement or missing
+        // target is never created, claimed, or published while confirming cloud ownership.
+        await refreshForeground?.({ readOnlyForBotId: actor.externalId, expectedActorId: actor.id }).catch(() => undefined);
+        return failure;
+      }
+      actor.homeDeviceId = targetDeviceId;
+      // Recheck local actor/state ownership before writing demotion: if reconcile replaced botId with
+      // another actor while PATCH was in flight, preserve the replacement actor's local sync record
+      // and visibility while still reporting the old actor's cloud hand-over success (#11999 review).
+      const currentActorNow = actorOf(actor.externalId);
+      const currentStateNow = state.bot(actor.externalId);
+      const stillOwnsLocalSlot = live()
+        && (!currentActorNow || currentActorNow.id === actor.id)
+        && (!currentStateNow || currentStateNow.actorId === actor.id);
+      if (stillOwnsLocalSlot) {
+        state.update(actor.externalId, actor.id, entry => { entry.demoted = true; });
+      }
+      publish();
+      return { ok: true };
+    } finally {
+      if (handingOverActors.get(actor.externalId) === actor.id) handingOverActors.delete(actor.externalId);
     }
-    // Checked again right before the move: a turn may have started during the flush.
-    const activeAfterFlush = await turnActive();
-    if (!repairActorMatches()) return { ok: false, code: 'FAILED', profileRepairError: 'changed' };
-    if (activeAfterFlush) return { ok: false, code: 'BUSY' };
-    try {
-      await input.api(`/actors/${actor.id}`, 'PATCH', { homeDeviceId: targetDeviceId, expectedHomeDeviceId: input.selfDeviceId }, undefined, { assertCurrent: assertFlushActor });
-    } catch (error) {
-      const failure = homeActionFailure('transfer', actor.externalId, error);
-      // The compare-and-set might have committed even when no reply was received.
-      await refreshForeground?.().catch(() => undefined);
-      return failure;
-    }
-    actor.homeDeviceId = targetDeviceId;
-    // Recheck local actor/state ownership before writing demotion: if reconcile replaced botId with
-    // another actor while PATCH was in flight, preserve the replacement actor's local sync record
-    // and visibility while still reporting the old actor's cloud hand-over success (#11999 review).
-    const currentActorNow = actorOf(actor.externalId);
-    const currentStateNow = state.bot(actor.externalId);
-    const stillOwnsLocalSlot = live()
-      && (!currentActorNow || currentActorNow.id === actor.id)
-      && (!currentStateNow || currentStateNow.actorId === actor.id);
-    if (stillOwnsLocalSlot) {
-      state.update(actor.externalId, actor.id, entry => { entry.demoted = true; });
-    }
-    publish();
-    return { ok: true };
   }
 
   const runtime: CompanionCloudRuntime = {
@@ -1385,13 +1408,16 @@ export function startCompanionCloud(input: {
     kickMirror: botId => mirrors.kick(botId),
     roomIdFor: botId => state.bot(botId)?.roomId ?? null,
     isDirectRoom: roomId => state.botForRoom(roomId) !== null,
+    handOverActorId: botId => handingOverActors.get(botId),
     syncNow: async () => { await uploads.run(); await mirrors.run(); },
 
     async reconcile(localProfiles, options) {
       const self = input.selfDeviceId;
       if (!self || !live()) return;
       for (const actor of input.actors?.() ?? []) {
-        if (actor.kind !== 'bot' || actor.externalId === options?.skipBotId) continue;
+        if (actor.kind !== 'bot' || actor.externalId === options?.skipBotId || options?.skipBotIds?.has(actor.externalId)) continue;
+        const onlyActorId = options?.onlyActorForBot?.get(actor.externalId);
+        if (onlyActorId && (actor.disabled || actor.id !== onlyActorId)) continue;
         const botId = actor.externalId;
         const waitingActor = missingModelActors.get(botId);
         if (waitingActor && (waitingActor !== actor.id || actor.disabled || actor.homeDeviceId !== self)) {
@@ -2198,6 +2224,7 @@ export function startCompanionCloud(input: {
       ...[...installs].flatMap(([botId, value]) => value.owner === 'other' ? [botId] : [])])].sort(),
 
     dispose() {
+      handingOverActors.clear();
       repairDrafts.clear();
       disposed = true;
       aborts.abort();

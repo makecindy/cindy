@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type WebSocket from 'ws';
 import { companionSnapshot } from '../../../desktop/src/main/companion-cloud/homes.js';
-import { hasCompanionDeletionMarker, startCompanionCloud, type CompanionCloudHost, type CompanionCloudRuntime, type CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
+import { hasCompanionDeletionMarker, startCompanionCloud, type CompanionCloudHost, type CompanionCloudRuntime, type CompanionRefreshOptions, type CompanionRuntimeActor } from '../../../desktop/src/main/companion-cloud/runtime.js';
 import {
   companionAutomationRestoreIssues, type CompanionApi, type CompanionAutomationRestoreIssue, type CompanionLog,
 } from '../../../desktop/src/main/companion-cloud/types.js';
@@ -286,7 +286,7 @@ export function startHostCompanionRuntime(ports: {
     return removeRetiredCopy(actor);
   }
 
-  async function refresh(maxAgeMs?: number): Promise<void> {
+  async function refresh(maxAgeMs?: number, options: CompanionRefreshOptions = {}): Promise<void> {
     if (!current() || identityBlocked) return;
     if (refreshFlight) return refreshFlight;
     const version = revision;
@@ -336,10 +336,11 @@ export function startHostCompanionRuntime(ports: {
             profiles = next;
             publish();
           }).catch(() => undefined);
-        }, refresh,
-        refreshForeground: async () => {
+        },
+        refresh: refreshOptions => refresh(undefined, refreshOptions),
+        refreshForeground: async refreshOptions => {
           invalidate();
-          await refresh();
+          await refresh(undefined, refreshOptions);
         },
         syncProfile: ports.syncProfile && (async (botId, options) => {
           const expectedActorId = options?.expectedActorId;
@@ -366,7 +367,30 @@ export function startHostCompanionRuntime(ports: {
         store: { enabled: () => registry?.companionStore === true, transfer: media.companionTransfer },
         log: ports.log,
       });
-      await runtime.reconcile(localProfiles);
+      const skipBotIds = new Set<string>();
+      const onlyActorForBot = new Map<string, string>();
+      const candidateBotIds = new Set<string>([
+        ...localProfiles.map(p => p.id),
+        ...next.registeredActors.filter(a => a.kind === 'bot').map(a => a.externalId),
+        ...(options.readOnlyForBotId ? [options.readOnlyForBotId] : []),
+      ]);
+      for (const botId of candidateBotIds) {
+        const expectedActorId = options.readOnlyForBotId === botId
+          ? (options.expectedActorId ?? null)
+          : runtime.handOverActorId?.(botId);
+        if (expectedActorId === undefined) continue;
+        const fresh = next.registeredActors.find(a => a.kind === 'bot' && !a.disabled && a.externalId === botId);
+        const confirmedMovedAway = expectedActorId !== null && fresh?.id === expectedActorId
+          && !!fresh.homeDeviceId && fresh.homeDeviceId !== ports.selfDeviceId;
+        if (confirmedMovedAway) onlyActorForBot.set(botId, expectedActorId);
+        else skipBotIds.add(botId);
+      }
+      await runtime.reconcile(
+        localProfiles,
+        skipBotIds.size || onlyActorForBot.size
+          ? { ...(skipBotIds.size ? { skipBotIds } : {}), ...(onlyActorForBot.size ? { onlyActorForBot } : {}) }
+          : undefined,
+      );
       if (!current() || version !== revision) return;
       refreshed = true;
       publish();
