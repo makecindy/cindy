@@ -19,6 +19,17 @@ export const DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES = 90;
  * engine task warm between ticks instead of releasing and cold-resuming each cycle.
  */
 export const PLUGIN_ENGINE_KEEP_WARM_SCHEDULE_MAX_INTERVAL_MS = 60 * 60_000;
+/**
+ * Bounded idle-release cap when a session has ONLY unanswered async questions
+ * (no running turn, no background tasks, no in-flight answer). Keeps cards live
+ * during active back-and-forth, then reclaims CLI RAM and lets history follow-up
+ * cold-resume the session later.
+ */
+export const ASYNC_QUESTION_IDLE_RELEASE_MIN_MINUTES = 120;
+
+export function resolveAsyncQuestionIdleReleaseMinutes(baseMinutes: number): number {
+  return Math.max(baseMinutes * 4, ASYNC_QUESTION_IDLE_RELEASE_MIN_MINUTES);
+}
 /** Engines whose ordinary local tasks share this reclamation policy. */
 export type IdleReleaseAgentKind = 'claude-code' | 'codex' | 'acp';
 export interface ClaudeIdleReleaseDeps {
@@ -127,10 +138,17 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
     || !session.sdkSessionId || session.sdkSessionId === '<pending>' || session.isTurnRunning() || session.listBackgroundTasks().length > 0
     || session.countPendingWakeContinuations() > 0 || session.canResumeAfterClose?.() === false
     || deps.isHostBusy(session.id);
-  // Session.close expires these cards. Unlike synchronous questions, async
-  // questions deliberately do not hold a product turn or a host interaction lock.
-  const hasQuestions = (session: IdleClaudeSession) => session.getStatus() === 'active'
-    && (session.manageAsyncUserQuestions({ action: 'list' }).questions?.length ?? 0) > 0;
+  // Session.close expires pending async cards into follow-up-able history. Keep
+  // active answers in flight strictly busy, and allow purely idle pending cards a
+  // bounded grace window instead of pinning CLI memory indefinitely.
+  const inspectAsyncQuestions = (session: IdleClaudeSession) => {
+    if (session.getStatus() !== 'active') return { hasPending: false, hasAnswerInFlight: false };
+    const questions = session.manageAsyncUserQuestions({ action: 'list' }).questions ?? [];
+    return {
+      hasPending: questions.length > 0,
+      hasAnswerInFlight: questions.some((q) => q.status === 'answer_in_flight'),
+    };
+  };
   const scanNow = async () => {
     if (scanning) return;
     scanning = true;
@@ -157,12 +175,16 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
         try {
           await deps.withLock(session.id, async () => {
             if (scanEpoch !== epoch || deps.getSession(session.id) !== session) return;
-            if (busy(session, state.closeFailed) || hasQuestions(session) || state.generation !== session.getTurnGeneration()) {
+            const asyncQ = inspectAsyncQuestions(session);
+            if (busy(session, state.closeFailed) || asyncQ.hasAnswerInFlight || state.generation !== session.getTurnGeneration()) {
               state.since = deps.now();
               state.generation = session.getTurnGeneration();
               return;
             }
-            if (deps.now() - state.since < minutes * 60_000) return;
+            const thresholdMinutes = asyncQ.hasPending
+              ? resolveAsyncQuestionIdleReleaseMinutes(minutes)
+              : minutes;
+            if (deps.now() - state.since < thresholdMinutes * 60_000) return;
             const sdkSessionId = session.sdkSessionId;
             if (!await deps.isOrdinaryTask(session.id, sdkSessionId) || await deps.hasPendingInput(session.id)) {
               state.since = deps.now();
@@ -182,10 +204,15 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
             }
             // SQL/queue restoration can yield to a new turn, setting change, shutdown or replacement.
             const currentMinutes = deps.readMinutes();
-            if (scanEpoch !== epoch || deps.getSession(session.id) !== session || busy(session, state.closeFailed) || hasQuestions(session)
+            const currentAsyncQ = inspectAsyncQuestions(session);
+            const currentThresholdMinutes = currentAsyncQ.hasPending
+              ? resolveAsyncQuestionIdleReleaseMinutes(currentMinutes)
+              : currentMinutes;
+            if (scanEpoch !== epoch || deps.getSession(session.id) !== session
+              || busy(session, state.closeFailed) || currentAsyncQ.hasAnswerInFlight
               || session.getTurnGeneration() !== state.generation || session.sdkSessionId !== sdkSessionId
               || currentMinutes <= 0
-              || !Number.isFinite(currentMinutes) || deps.now() - state.since < currentMinutes * 60_000) return;
+              || !Number.isFinite(currentMinutes) || deps.now() - state.since < currentThresholdMinutes * 60_000) return;
             try {
               if (await deps.close(session, state.closeFailed)) {
                 forget(session);

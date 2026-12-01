@@ -35,7 +35,12 @@ import { readTaskResultsForReply } from './botTaskReplyResults.js';
  * 事件循环。调用方需保证"先 broadcastToAllWindows 再让本模块入队落库"。
  */
 
-import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
+import {
+  normalizeAskQuestionResponder,
+  normalizeAskSkippedKeys,
+  parseOutputLimitDetails,
+  type OutputLimitDetails,
+} from '@cindy/maker-shared';
 
 import { createId } from '@paralleldrive/cuid2';
 import type {
@@ -2468,8 +2473,13 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
 
     if (kind === 'ask_user_question') {
       const answers = (decision.answers as Record<string, string> | undefined) ?? {};
-      const cancelled = decision.dismissed === true;
+      const skippedKeys = normalizeAskSkippedKeys(decision.skippedKeys);
+      const answeredBy = normalizeAskQuestionResponder(decision.answeredBy);
       const rawImages = Array.isArray(decision.attachments) ? decision.attachments : [];
+      const hasExplicitAnswerKeys = Object.keys(answers).length > 0;
+      const cancelled =
+        decision.dismissed === true ||
+        (!hasExplicitAnswerKeys && !skippedKeys?.length && rawImages.length === 0);
       const images = cancelled
         ? []
         : rawImages.flatMap((entry) => {
@@ -2512,6 +2522,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
             status: cancelled ? 'cancelled' : 'answered',
             ...(cancelled && typeof decision.withdrawalReason === 'string' ? { withdrawalReason: decision.withdrawalReason } : {}),
             answers,
+            ...(!cancelled && skippedKeys?.length ? { skippedKeys } : {}),
+            ...(!cancelled && answeredBy ? { answeredBy } : {}),
             ...(images.length ? { images } : {}),
           },
           {
