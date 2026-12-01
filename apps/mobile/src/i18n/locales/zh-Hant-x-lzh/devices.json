@@ -443,7 +443,8 @@
       "view": {
         "card": "卡",
         "text": "文",
-        "list": "列"
+        "list": "列",
+        "avatars": "頭像"
       },
       "taskInfoHeading": "差事資訊",
       "taskInfo": {
@@ -495,6 +496,32 @@
       "taskListMode": {
         "enterInbox": "轉至收件匣",
         "leaveInbox": "轉至任務列"
+      },
+      "sortByHeading": "次第",
+      "groupHint": {
+        "device": "最外之層",
+        "dialogue": "無案之差事",
+        "automation": "自運所行之差事"
+      },
+      "sortByHint": {
+        "priority": "待君者先",
+        "recency": "新動者先",
+        "created": "新立者先"
+      },
+      "projectOrderHint": {
+        "custom": "長按拖案列"
+      },
+      "filterSelectedHarnesses": "已擇 {{count}} 項",
+      "filterVendorPluginHeading": "出自法器",
+      "hideHeading": "隱",
+      "hideOptions": {
+        "automations": "自動之務",
+        "taskCreated": "他差事所立之務",
+        "teammates": "同伴之務"
+      },
+      "taskInfoSection": {
+        "identity": "差事之識",
+        "meta": "右側之訊 · 依勾選之序"
       }
     },
     "search": {

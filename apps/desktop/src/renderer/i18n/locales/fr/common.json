@@ -12237,7 +12237,7 @@
       "pinFailed": "Impossible de modifier l’épinglage de l’ami.",
       "hideFailed": "Impossible de masquer ou d’afficher l’ami.",
       "moreActions": "Plus d'actions pour {{name}}",
-      "viewIcons": "Icônes",
+      "viewIcons": "Avatars",
       "showCollapsedTeammateAvatars": "Afficher les avatars en mode réduit",
       "sectionExpand": "Développer les amis",
       "showLess": "Afficher moins",
