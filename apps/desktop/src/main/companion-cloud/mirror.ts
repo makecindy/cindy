@@ -208,15 +208,20 @@ export function createCompanionMirror(deps: {
     const known = deps.state.bot(botId);
     if (known?.actorId === actorId && known.roomId) return known.roomId;
     const body = { kind: 'direct', name: name.trim().slice(0, 160) || '伙伴', participants: [actorId], sourceId: actorId };
+    const apiOptions = assertActor ? { assertCurrent: assertActor } : undefined;
     let room: { id: string };
     try {
-      room = await deps.api<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}`, ...body });
+      room = await (apiOptions
+        ? deps.api<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}`, ...body }, undefined, apiOptions)
+        : deps.api<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}`, ...body }));
     } catch (error) {
       // An earlier attempt used another name; the room id is still keyed by the companion.
       if (!chatRejection(error, 409, 'OPERATION_CONFLICT')) throw error;
       assertActor?.();
       const suffix = createHash('sha256').update(body.name).digest('hex').slice(0, 12);
-      room = await deps.api<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}:${suffix}`, ...body });
+      room = await (apiOptions
+        ? deps.api<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}:${suffix}`, ...body }, undefined, apiOptions)
+        : deps.api<{ id: string }>('/conversations', 'POST', { operationId: `companion-room:${actorId}:${suffix}`, ...body }));
     }
     assertActor?.();
     deps.state.update(botId, actorId, entry => { entry.roomId = room.id; });
@@ -332,7 +337,9 @@ export function createCompanionMirror(deps: {
       const operationId = `companion-import:${createHash('sha256').update(JSON.stringify(batch)).digest('hex').slice(0, 48)}`;
       assertActor?.();
       try {
-        await deps.api(`/conversations/${roomId}/import`, 'POST', { operationId, messages: batch });
+        await (assertActor
+          ? deps.api(`/conversations/${roomId}/import`, 'POST', { operationId, messages: batch }, undefined, { assertCurrent: assertActor })
+          : deps.api(`/conversations/${roomId}/import`, 'POST', { operationId, messages: batch }));
       } catch (error) {
         // The room went away (e.g. archived on the server): create it again next cycle.
         if (chatRejection(error, 404, 'CONVERSATION_NOT_FOUND')) {

@@ -115,9 +115,11 @@ export function createCompanionUploader(deps: {
   /** Values the store refused for good (`${actorId}\n${key}` → hash): not asked again until they change. */
   const refused = new Map<string, string>();
 
-  async function write(actorId: string, key: string, value: unknown, json: string, expectedRevision: number) {
+  async function write(actorId: string, key: string, value: unknown, json: string, expectedRevision: number, assertActor?: () => void) {
     const operationId = `cpref:${sha256(`${key}\n${expectedRevision}\n${json}`).slice(0, 48)}`;
-    const result = await deps.api<{ revision?: number }>('/preferences', 'POST', { operationId, key, expectedRevision, value }, actorId);
+    const result = await (assertActor
+      ? deps.api<{ revision?: number }>('/preferences', 'POST', { operationId, key, expectedRevision, value }, actorId, { assertCurrent: assertActor })
+      : deps.api<{ revision?: number }>('/preferences', 'POST', { operationId, key, expectedRevision, value }, actorId));
     return typeof result?.revision === 'number' ? result.revision : expectedRevision + 1;
   }
 
@@ -161,7 +163,7 @@ export function createCompanionUploader(deps: {
     const server = (await readRows(actorId)).find(row => row.key === key);
     assertActor?.();
     if (server && valueHash(server.value) === hash) return server.revision;
-    return write(actorId, key, value, json, server?.revision ?? fallbackRevision);
+    return write(actorId, key, value, json, server?.revision ?? fallbackRevision, assertActor);
   }
 
   async function writePreference(
@@ -177,7 +179,7 @@ export function createCompanionUploader(deps: {
     const prior = deps.state.bot(botId)?.prefs[key];
     let revision: number;
     try {
-      revision = await write(actorId, key, value, json, prior?.revision ?? 0);
+      revision = await write(actorId, key, value, json, prior?.revision ?? 0, assertActor);
     } catch (error) {
       const conflict = chatRejection(error, 409, 'REVISION_CONFLICT');
       if (!conflict || typeof conflict.revision !== 'number') throw error;
@@ -257,7 +259,7 @@ export function createCompanionUploader(deps: {
       return null;
     }
     assertActor?.();
-    return store.write(actorId, key, value, server.revision, prefRevision);
+    return store.write(actorId, key, value, server.revision, prefRevision, assertActor);
   }
 
   /**
@@ -395,7 +397,7 @@ export function createCompanionUploader(deps: {
       let revision: number;
       assertActor?.();
       try {
-        revision = await store.write(actorId, key, storeValue, priorStored?.revision ?? 0, prefRevision);
+        revision = await store.write(actorId, key, storeValue, priorStored?.revision ?? 0, prefRevision, assertActor);
       } catch (error) {
         // Switched off meanwhile, or a value the store can never take (no bucket, over its
         // limits): skipped as before, so a hand-over still refuses to leave it behind.

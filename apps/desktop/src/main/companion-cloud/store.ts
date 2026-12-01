@@ -138,23 +138,36 @@ export function createCompanionStore(api: CompanionApi, options: { enabled: () =
      * Write (or delete with null); compare-and-set on the store revision. `prefRevision` is the
      * key's preference revision this value supersedes. Returns the new revision.
      */
-    async write(actorId: string, key: string, raw: unknown, expectedRevision: number, prefRevision = 0): Promise<number> {
+    async write(actorId: string, key: string, raw: unknown, expectedRevision: number, prefRevision = 0, assertCurrent?: () => void): Promise<number> {
+      assertCurrent?.();
+      const apiOptions = assertCurrent ? { assertCurrent } : undefined;
       const value = raw === null ? null : wrap(raw, prefRevision);
       const json = canonicalJson(value);
       const operation = createHash('sha256').update(`${key}\n${expectedRevision}\n${json}`).digest('hex').slice(0, 48);
       if (value === null || Buffer.byteLength(json) <= STORE_INLINE_MAX_BYTES) {
-        const result = await guard(() => api<{ revision: number }>('/companion-store/entry', 'POST',
-          { operationId: `cstore:${operation}`, key, expectedRevision, value }, actorId));
+        const result = await guard(() => (apiOptions
+          ? api<{ revision: number }>('/companion-store/entry', 'POST',
+            { operationId: `cstore:${operation}`, key, expectedRevision, value }, actorId, apiOptions)
+          : api<{ revision: number }>('/companion-store/entry', 'POST',
+            { operationId: `cstore:${operation}`, key, expectedRevision, value }, actorId)));
         return result.revision;
       }
       if (!options.transfer) throw new Error('MEDIA_STORAGE_UNAVAILABLE');
       const bytes = Buffer.from(json, 'utf8');
       const hash = createHash('sha256').update(bytes).digest('hex');
-      const prepared = await guard(() => api<{ uploadId: string; uploadUrl: string }>('/companion-store/blob', 'POST',
-        { operationId: `cblob:${operation}`, key, expectedRevision, hash, size: bytes.length, type: 'application/json' }, actorId));
+      const prepared = await guard(() => (apiOptions
+        ? api<{ uploadId: string; uploadUrl: string }>('/companion-store/blob', 'POST',
+          { operationId: `cblob:${operation}`, key, expectedRevision, hash, size: bytes.length, type: 'application/json' }, actorId, apiOptions)
+        : api<{ uploadId: string; uploadUrl: string }>('/companion-store/blob', 'POST',
+          { operationId: `cblob:${operation}`, key, expectedRevision, hash, size: bytes.length, type: 'application/json' }, actorId)));
+      assertCurrent?.();
       await options.transfer.putBlob(prepared.uploadUrl, 'application/json', bytes);
-      const done = await guard(() => api<{ revision: number }>('/companion-store/blob/complete', 'POST',
-        { operationId: `cseal:${prepared.uploadId}`, uploadId: prepared.uploadId }, actorId));
+      assertCurrent?.();
+      const done = await guard(() => (apiOptions
+        ? api<{ revision: number }>('/companion-store/blob/complete', 'POST',
+          { operationId: `cseal:${prepared.uploadId}`, uploadId: prepared.uploadId }, actorId, apiOptions)
+        : api<{ revision: number }>('/companion-store/blob/complete', 'POST',
+          { operationId: `cseal:${prepared.uploadId}`, uploadId: prepared.uploadId }, actorId)));
       return done.revision;
     },
     /** Hash of a value as this client writes it; compares with the store's `hash` for blobs. */

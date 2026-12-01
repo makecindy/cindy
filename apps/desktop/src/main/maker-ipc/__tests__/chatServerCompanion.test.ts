@@ -2,10 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 const fixture = vi.hoisted(() => ({ handle: vi.fn(), token: 'isolated-test-token', refresh: vi.fn(async () => true),
   profiles: [] as unknown[], savedProfiles: null as unknown[] | null,
-  capabilitiesJson: '{}', sockets: [] as import('ws').WebSocket[] }));
+  capabilitiesJson: '{}', sockets: [] as import('ws').WebSocket[],
+  mediaApi: null as import('../chatServerMigration.js').ChatApi | null }));
 vi.mock('../../authManager.js', () => ({ getAccessToken: () => fixture.token, refresh: fixture.refresh }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://chat.cindy.app' }));
-vi.mock('../chatServerMedia.js', () => ({ createChatMedia: () => ({ upload: vi.fn(async () => []), download: vi.fn(async () => ({ id: sourceId, category: 'image', name: 'a.png', mimeType: 'image/png', size: 12, url: 'cindy-media://image', path: null })) }) }));
+vi.mock('../chatServerMedia.js', () => ({ createChatMedia: (api: import('../chatServerMigration.js').ChatApi) => {
+  fixture.mediaApi = api;
+  return { upload: vi.fn(async () => []), download: vi.fn(async () => ({ id: sourceId, category: 'image', name: 'a.png', mimeType: 'image/png', size: 12, url: 'cindy-media://image', path: null })) };
+} }));
 vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => '/isolated' } }));
@@ -51,11 +55,14 @@ vi.mock('ws', async () => {
   } };
 });
 import { withChatServer } from '../chatServer.js';
+import { createChatMediaCore } from '../chatServerMediaCore.js';
 import { signalBotProfilesChanged } from '../botProfilesChangedSignal.js';
 import { createCompanionHomeRegistry } from '../../companion-cloud/homes.js';
 import { createCompanionCloudState } from '../../companion-cloud/state.js';
 import { activeCompanionCloud, type CompanionCloudHost } from '../../companion-cloud/runtime.js';
 import * as chatRoom from '../../companion-cloud/room.js';
+import * as ossPublicUpload from '../../ossPublicUpload.js';
+import * as blobStore from '../../cindy-media/blobStore.desktop.js';
 import type { ChatHistoryState } from '@cindy/maker-shared/chat-history';
 import type { BotGroupChatService, BotGroupChatServiceDeps } from '../botGroupChatService.js';
 
@@ -672,5 +679,144 @@ describe('Chat Server cloud companions', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(calls('/me').length).toBe(before + 1);
     expect(host.homes.homeOf('local-bot')).toBe('laptop');
+  });
+
+  // #11999 review (zqchris, P1), unit tier through Desktop withChatServer:
+  // when syncActorProfiles refreshes /actors during an old-actor hand-over and receives a
+  // replacement actor for the same botId, it must not publish profile updates to either actor.
+  it('does not publish profile to replacement or old actor when /actors returns replacement during hand-over', async () => {
+    const replacementActor = '20000000-0000-4000-8000-000000000099';
+    claimed = true;
+    home = 'desk-1';
+    host.isBotBusy = async () => false;
+    host.stopBotTurns = async () => undefined;
+    host.receiveCompanionVersion = async () => 6;
+    host.listDevices = async () => [
+      { deviceId: 'desk-1', name: 'Desk', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'laptop', name: 'Laptop', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ];
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud();
+    expect(companion).not.toBeNull();
+    expect(calls(`/actors/${botActor}/profile`, 'POST')).toHaveLength(0);
+
+    // Local displayName & avatar changed and server /actors now returns a replacement actor for local-bot.
+    const readAvatarSpy = vi.spyOn(blobStore, 'readFile').mockResolvedValue({ buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47]), mimeType: 'image/png' });
+    const uploadAvatarSpy = vi.spyOn(ossPublicUpload, 'uploadPublicAsset').mockResolvedValue({ ok: true, publicUrl: 'https://cdn.example/avatar.png', key: 'avatar/1' });
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Mia Renamed', avatar: 'cindy-media://blobs/replacement-avatar.png', status: 'active' }];
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/actors' && method === 'GET') {
+        return { body: [{ id: replacementActor, kind: 'bot', externalId: 'local-bot', name: 'Replacement Old', homeDeviceId: 'desk-1' }] };
+      }
+      return respond(route, method, body);
+    });
+
+    const result = await companion!.transfer('local-bot', 'laptop', {
+      profileCorrection: { actorId: botActor, version: 'v1', values: { identitySource: 'trimmed' } },
+    });
+    expect(result).toEqual({ ok: false, code: 'FAILED', profileRepairError: 'changed' });
+    expect(readAvatarSpy).not.toHaveBeenCalled();
+    expect(uploadAvatarSpy).not.toHaveBeenCalled();
+    expect(calls(`/actors/${botActor}/profile`, 'POST')).toHaveLength(0);
+    expect(calls(`/actors/${replacementActor}/profile`, 'POST')).toHaveLength(0);
+    expect(calls(`/actors/${botActor}`, 'PATCH')).toHaveLength(0);
+    expect(calls(`/actors/${replacementActor}`, 'PATCH')).toHaveLength(0);
+  });
+
+  // #11999 review (zqchris, P1), unit tier through Desktop withChatServer + createChatMediaCore:
+  // when a write receives a refreshable 401 and actor binding changes while token refresh is in
+  // flight, refreshing the token must not replay the write (neither media /complete nor profile POST).
+  it('blocks HTTP 401 refresh replay of media /complete and profile POST when actor rebinds during refresh', async () => {
+    const replacementActor = '20000000-0000-4000-8000-000000000099';
+    claimed = true;
+    home = 'desk-1';
+    host.isBotBusy = async () => false;
+    host.stopBotTurns = async () => undefined;
+    host.receiveCompanionVersion = async () => 6;
+    host.listDevices = async () => [
+      { deviceId: 'desk-1', name: 'Desk', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+      { deviceId: 'laptop', name: 'Laptop', platform: 'darwin', appVersion: '1', lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ];
+    await vi.advanceTimersByTimeAsync(2000);
+    const companion = activeCompanionCloud();
+    expect(companion).not.toBeNull();
+    expect(fixture.mediaApi).not.toBeNull();
+
+    // Part A: media /complete hits 401, actor rebinds while refresh is pending -> no second /complete POST.
+    let stillBound = true;
+    let releaseMediaRefresh!: (ok: boolean) => void;
+    let notifyMediaRefresh!: () => void;
+    const mediaRefreshStarted = new Promise<void>(resolve => { notifyMediaRefresh = resolve; });
+    fixture.refresh.mockImplementationOnce(() => {
+      notifyMediaRefresh();
+      return new Promise<boolean>(resolve => { releaseMediaRefresh = resolve; });
+    });
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === `/conversations/${roomId}/media` && method === 'POST') {
+        return { body: { id: 'media-1', uploadUrl: 'https://upload.example/m1' } };
+      }
+      if (route === `/conversations/${roomId}/media/media-1/complete` && method === 'POST') {
+        if (calls(route, 'POST').length === 1) {
+          return { status: 401, body: { error: { code: 'INVALID_TOKEN' } } };
+        }
+        return { body: { ok: true } };
+      }
+      return respond(route, method, body);
+    });
+    const mediaCore = createChatMediaCore({
+      fetch: async () => new Response(null, { status: 200 }),
+      readMedia: async () => ({ buffer: Buffer.from('hello') }),
+      supportedMime: () => true,
+      cacheGeneration: () => 0,
+      captureCacheValidity: () => () => undefined,
+      isTransientGetTransportReset: () => false,
+      persistentImageCache: () => null,
+    }, fixture.mediaApi!, () => true, 'http://127.0.0.1:3018');
+
+    const pendingUpload = mediaCore.upload(
+      roomId,
+      'skill-file:abc',
+      [{ id: 'f1', name: 'a.txt', category: 'file', mimeType: 'text/plain', size: 5, url: null, path: null, readBytes: async () => Buffer.from('hello') }],
+      selfId,
+      () => { if (!stillBound) throw new Error('NOT_HOME'); },
+    );
+    await mediaRefreshStarted;
+    stillBound = false;
+    fixture.token = 'refreshed-token-1';
+    releaseMediaRefresh(true);
+    await expect(pendingUpload).rejects.toThrow('NOT_HOME');
+    expect(calls(`/conversations/${roomId}/media/media-1/complete`, 'POST')).toHaveLength(1);
+
+    // Part B: profile POST hits 401 during hand-over, bot rebinds while refresh is pending -> no second profile POST.
+    await vi.advanceTimersByTimeAsync(61_000); // clear CHAT_AUTH_RETRY_MS (60s) cooldown
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Mia Renamed', avatar: null, status: 'active' }];
+    let releaseProfileRefresh!: (ok: boolean) => void;
+    let notifyProfileRefresh!: () => void;
+    const profileRefreshStarted = new Promise<void>(resolve => { notifyProfileRefresh = resolve; });
+    fixture.refresh.mockImplementationOnce(() => {
+      notifyProfileRefresh();
+      return new Promise<boolean>(resolve => { releaseProfileRefresh = resolve; });
+    });
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === `/actors/${botActor}/profile` && method === 'POST') {
+        if (calls(route, 'POST').length === 1) {
+          return { status: 401, body: { error: { code: 'INVALID_TOKEN' } } };
+        }
+        return { body: { ok: true } };
+      }
+      return respond(route, method, body);
+    });
+
+    const pendingTransfer = companion!.transfer('local-bot', 'laptop', {
+      profileCorrection: { actorId: botActor, version: 'v1', values: { identitySource: 'trimmed' } },
+    });
+    await profileRefreshStarted;
+    // Rebind local-bot to replacementActor in state while refresh is pending.
+    companion!.state.update('local-bot', replacementActor, entry => { entry.roomId = 'room-replacement'; });
+    fixture.token = 'refreshed-token-2';
+    releaseProfileRefresh(true);
+    expect(await pendingTransfer).toEqual({ ok: false, code: 'FAILED', profileRepairError: 'changed' });
+    expect(calls(`/actors/${botActor}/profile`, 'POST')).toHaveLength(1);
+    expect(calls(`/actors/${botActor}`, 'PATCH')).toHaveLength(0);
   });
 });

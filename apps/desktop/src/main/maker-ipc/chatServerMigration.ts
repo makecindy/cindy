@@ -3,7 +3,10 @@ import { randomUUID } from 'node:crypto';
 import type { BotGroupAttachment, BotGroupMessageView, BotGroupSummary, BotGroupPlanView } from '../../shared/botGroupChat.js';
 import { isBotGroupRuntimeFailureCode, readBotGroupRuntimeFailureDetail } from '../../shared/botGroupChat.js';
 
-export type ChatApi = <T>(route: string, method?: string, data?: unknown, actorId?: string) => Promise<T>;
+export interface ChatApiOptions {
+  assertCurrent?: () => void | Promise<void>;
+}
+export type ChatApi = <T>(route: string, method?: string, data?: unknown, actorId?: string, options?: ChatApiOptions) => Promise<T>;
 export interface ChatContentBlock { type: string; text?: string; mediaId?: string; caption?: string; namespace?: string; schemaRevision?: number; fallback?: string; data?: Record<string, unknown> }
 export interface LocalChatUpgrade {
   api: ChatApi;

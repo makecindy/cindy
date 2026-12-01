@@ -42,7 +42,7 @@ export async function publishCompanionActorProfile(input: {
   }
   input.assertCurrent();
   if (actor.name === profile.displayName && (actor.avatar ?? null) === avatar && (actor.avatarSource ?? null) === source) return;
-  await input.api(`/actors/${actor.id}/profile`, 'POST', { name: profile.displayName, avatar, avatarSource: source });
+  await input.api(`/actors/${actor.id}/profile`, 'POST', { name: profile.displayName, avatar, avatarSource: source }, undefined, { assertCurrent: input.assertCurrent });
   input.assertCurrent();
   Object.assign(actor, { name: profile.displayName, avatar, avatarSource: source });
 }

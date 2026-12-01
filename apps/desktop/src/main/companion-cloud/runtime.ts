@@ -1332,7 +1332,7 @@ export function startCompanionCloud(input: {
     if (!repairActorMatches()) return { ok: false, code: 'FAILED', profileRepairError: 'changed' };
     if (activeAfterFlush) return { ok: false, code: 'BUSY' };
     try {
-      await input.api(`/actors/${actor.id}`, 'PATCH', { homeDeviceId: targetDeviceId, expectedHomeDeviceId: input.selfDeviceId });
+      await input.api(`/actors/${actor.id}`, 'PATCH', { homeDeviceId: targetDeviceId, expectedHomeDeviceId: input.selfDeviceId }, undefined, { assertCurrent: assertFlushActor });
     } catch (error) {
       const failure = homeActionFailure('transfer', actor.externalId, error);
       // The compare-and-set might have committed even when no reply was received.

@@ -29,7 +29,7 @@ import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import { existsSync, readFileSync, promises as fsp } from 'node:fs';
 import { MIRROR_ATTACHMENT_MAX_BYTES } from '../companion-cloud/mirror.js';
 import { isTransientGetTransportReset, performChatHttpRequest } from './chatServerTransport.js';
-import { migrateLocalGroups, type ChatContentBlock } from './chatServerMigration.js';
+import { migrateLocalGroups, type ChatApi, type ChatApiOptions, type ChatContentBlock } from './chatServerMigration.js';
 import { chatErrorDiagnostic, chatGroupFailure, chatRequestCaller, chatRetryDeadline, chatRouteNonIds, contentShapes, detailsDiagnostic, missingGroupCode } from './chatServerErrors.js';
 import { chatInviteShareBase, createChatInviteShare, notifyChatInviteRevoked, resolveChatInviteShare } from './chatInviteShares.js';
 import { createChatMedia } from './chatServerMedia.js';
@@ -841,9 +841,18 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     authRefresh = attempt;
     return attempt.promise;
   }
-  function api<T>(route: string, method = 'GET', data?: unknown, actorId?: string, retried = false, successStatus?: number, gate?: typeof workGate): Promise<T> {
+  function api<T>(
+    route: string,
+    method = 'GET',
+    data?: unknown,
+    actorId?: string,
+    retried = false,
+    successStatus?: number,
+    gate?: typeof workGate,
+    assertCurrent?: () => void | Promise<void>,
+  ): Promise<T> {
     const roomId = method === 'GET' ? /^\/conversations\/([^/]+)\/snapshot$/.exec(route)?.[1] : undefined;
-    if (!roomId) return request(route, method, data, actorId, retried, successStatus, gate);
+    if (!roomId) return request(route, method, data, actorId, retried, successStatus, gate, false, assertCurrent);
     if (!current()) return Promise.reject(new Error('OWNER_CHANGED'));
     try { gate?.check(); } catch (error) { return Promise.reject(error); }
     if (Date.now() < snapshotRetryAt) return Promise.reject(new SnapshotReadDeferred(snapshotRetryAt));
@@ -854,7 +863,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const subscribed = rooms.has(roomId);
     const pending = subscribed ? pendingSnapshots.get(key) : undefined;
     if (pending) return pending as Promise<T>;
-    const read = request<T>(route, method, data, actorId, retried, successStatus, gate).catch(error => {
+    const read = request<T>(route, method, data, actorId, retried, successStatus, gate, false, assertCurrent).catch(error => {
       if (error instanceof ChatResponseError && error.status === 429) {
         const now = Date.now();
         snapshotRetryAt = Math.max(snapshotRetryAt, now + 1_000, error.retryAt ?? now + SNAPSHOT_RATE_LIMIT_FALLBACK_MS);
@@ -864,14 +873,28 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (subscribed) pendingSnapshots.set(key, read);
     return read;
   }
-  function request<T>(route: string, method: string, data?: unknown, actorId?: string, retried = false, successStatus?: number, gate?: typeof workGate, transportRetried = false): Promise<T> {
-    if (!current()) return Promise.reject(new Error('OWNER_CHANGED'));
-    try { gate?.check(); } catch (error) { return Promise.reject(error); }
-    if (!config.baseUrl) return Promise.reject(new Error('CHAT_ENDPOINT_UNAVAILABLE'));
+  const chatApi: ChatApi = <T>(route: string, method = 'GET', data?: unknown, actorId?: string, options?: ChatApiOptions) =>
+    api<T>(route, method, data, actorId, false, undefined, undefined, options?.assertCurrent);
+  async function request<T>(
+    route: string,
+    method: string,
+    data?: unknown,
+    actorId?: string,
+    retried = false,
+    successStatus?: number,
+    gate?: typeof workGate,
+    transportRetried = false,
+    assertCurrent?: () => void | Promise<void>,
+  ): Promise<T> {
+    if (!current()) throw new Error('OWNER_CHANGED');
+    await assertCurrent?.();
+    if (!current()) throw new Error('OWNER_CHANGED');
+    gate?.check();
+    if (!config.baseUrl) throw new Error('CHAT_ENDPOINT_UNAVAILABLE');
     const url = new URL(`${config.baseUrl}/v1${route}`);
-    if (url.protocol !== 'https:' && (app.isPackaged || url.origin !== 'http://127.0.0.1:3018')) return Promise.reject(new Error('INVALID_CHAT_ENDPOINT'));
+    if (url.protocol !== 'https:' && (app.isPackaged || url.origin !== 'http://127.0.0.1:3018')) throw new Error('INVALID_CHAT_ENDPOINT');
     const token = getAccessToken();
-    if (!token) return Promise.reject(new Error('AUTH_REQUIRED'));
+    if (!token) throw new Error('AUTH_REQUIRED');
     const started = Date.now();
     // Read only when the server refuses the request as malformed (see the failure log below).
     const callSite = new Error();
@@ -882,7 +905,9 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       ...(actorId ? { 'X-Chat-Actor': actorId } : {}),
     };
     const body = data === undefined ? undefined : JSON.stringify(data);
-    return performChatHttpRequest({ url, method, headers, body }).then(async res => {
+    let replay: 'auth' | 'transport' | null = null;
+    try {
+      const res = await performChatHttpRequest({ url, method, headers, body });
       if (!current()) throw new Error('OWNER_CHANGED');
       const status = res.status;
       const deadline = (status === 429 || status === 503) ? retryAfterDeadline({ headers: res.headers }) : undefined;
@@ -900,35 +925,42 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       const code = typeof value?.error?.code === 'string' ? value.error.code : 'REQUEST_FAILED';
       if (status === 401 && !retried && CHAT_REFRESHABLE_ERROR_CODES.has(code)) {
         if (await refreshRejectedToken(token, !!gate) && current()) {
-          return request<T>(route, method, data, actorId, true, successStatus, gate, transportRetried);
+          replay = 'auth';
         }
       }
-      if (status >= 400) throw new ChatResponseError(code, status, retryAt, value?.error?.details, serviceRetryAt);
-      if (successStatus && status !== successStatus) throw new Error('CHAT_RESPONSE_INVALID');
-      return value as T;
-    }).catch(error => {
+      if (!replay) {
+        if (status >= 400) throw new ChatResponseError(code, status, retryAt, value?.error?.details, serviceRetryAt);
+        if (successStatus && status !== successStatus) throw new Error('CHAT_RESPONSE_INVALID');
+        return value as T;
+      }
+    } catch (error) {
       // Idempotent GETs recover transparently from one idle/mid-flight socket or HTTP/2 stream reset.
       if (method === 'GET' && !transportRetried && current() && isTransientGetTransportReset(error)) {
-        return request<T>(route, method, data, actorId, retried, successStatus, gate, true);
+        replay = 'transport';
+      } else {
+        gate?.observe(error);
+        if (error instanceof WorkRequestDeferred) throw error;
+        const routeTemplate = route.split('?')[0].split('/').map(part =>
+          CHAT_ROUTE_WORDS.includes(part) || !part ? part : ':id').join('/');
+        const operation = data && typeof data === 'object' && 'operationId' in data ? data.operationId : null;
+        const details = error instanceof ChatResponseError ? detailsDiagnostic(error.details) : undefined;
+        // A malformed request repeats until its caller changes; name the caller and the non-ID slot
+        // so the template alone (`/conversations/:id/messages/:id`) is not all there is to go on.
+        const malformed = error instanceof ChatResponseError && error.status === 400;
+        const nonIds = malformed ? chatRouteNonIds(route) : [];
+        const caller = malformed ? chatRequestCaller(callSite.stack) : undefined;
+        deps.log?.warn('Chat request failed', { route: routeTemplate, method, durationMs: Date.now() - started,
+          ...(typeof operation === 'string' ? { trace: createHash('sha256').update(operation).digest('hex').slice(0, 16) } : {}), ...chatErrorDiagnostic(error),
+          ...(details === undefined ? {} : { details }), ...(caller ? { caller } : {}), ...(nonIds.length ? { nonIds } : {}) });
+        throw error;
       }
-      gate?.observe(error);
-      if (error instanceof WorkRequestDeferred) throw error;
-      const routeTemplate = route.split('?')[0].split('/').map(part =>
-        CHAT_ROUTE_WORDS.includes(part) || !part ? part : ':id').join('/');
-      const operation = data && typeof data === 'object' && 'operationId' in data ? data.operationId : null;
-      const details = error instanceof ChatResponseError ? detailsDiagnostic(error.details) : undefined;
-      // A malformed request repeats until its caller changes; name the caller and the non-ID slot
-      // so the template alone (`/conversations/:id/messages/:id`) is not all there is to go on.
-      const malformed = error instanceof ChatResponseError && error.status === 400;
-      const nonIds = malformed ? chatRouteNonIds(route) : [];
-      const caller = malformed ? chatRequestCaller(callSite.stack) : undefined;
-      deps.log?.warn('Chat request failed', { route: routeTemplate, method, durationMs: Date.now() - started,
-        ...(typeof operation === 'string' ? { trace: createHash('sha256').update(operation).digest('hex').slice(0, 16) } : {}), ...chatErrorDiagnostic(error),
-        ...(details === undefined ? {} : { details }), ...(caller ? { caller } : {}), ...(nonIds.length ? { nonIds } : {}) });
-      throw error;
-    });
+    }
+    if (replay === 'auth') {
+      return request<T>(route, method, data, actorId, true, successStatus, gate, transportRetried, assertCurrent);
+    }
+    return request<T>(route, method, data, actorId, retried, successStatus, gate, true, assertCurrent);
   }
-  const media = createChatMedia(api, current, config.baseUrl, deps.log, { allowLoopback: !app.isPackaged && process.env.XDT_ISOLATED === '1' && config.baseUrl === 'http://127.0.0.1:3018' });
+  const media = createChatMedia(chatApi, current, config.baseUrl, deps.log, { allowLoopback: !app.isPackaged && process.env.XDT_ISOLATED === '1' && config.baseUrl === 'http://127.0.0.1:3018' });
   const threads = createThreadProjection<Message>({
     threadPage: (roomId, rootId, limit, before) => history()?.page<Message>(roomId,
       new URLSearchParams({ threadRootId: rootId, limit: String(limit), ...(before ? { before } : {}) }))
@@ -1186,12 +1218,25 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     return room;
   };
   /** Publish one companion's name and avatar to its actor (home copy only). */
-  async function publishActorProfile(profile: typeof profiles[number], found: Actor, request: typeof workApi) {
+  async function publishActorProfile(
+    profile: typeof profiles[number],
+    found: Actor,
+    request: ChatApi,
+    guard?: { expectedActorId?: string; assertActor?: () => void },
+  ) {
+    if (guard?.expectedActorId && found.id !== guard.expectedActorId) {
+      guard.assertActor?.();
+      throw new Error('NOT_HOME');
+    }
     // Only the confirmed home installation publishes (same predicate as claiming work).
     if (companionHome && (found.homeDeviceId !== selfDeviceId || !!companion?.isShadowed(profile.id)
-      || !companion?.installConfirmed(profile.id))) return;
+      || !companion?.installConfirmed(profile.id))) {
+      guard?.assertActor?.();
+      return;
+    }
     const assertCurrent = () => {
       if (!current()) throw new Error('OWNER_CHANGED');
+      guard?.assertActor?.();
       if (!companionHome) return;
       const liveActor = actors.find(a => a.kind === 'bot' && !a.disabled && a.externalId === profile.id);
       const entry = companion?.state.bot(profile.id);
@@ -1235,12 +1280,16 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   }
   /** Changes to names, avatars or local companions alter every projection, including reused summaries. */
   let registryKey = '';
-  async function register(mode: 'background' | 'foreground', foregroundApi = api): Promise<void> {
+  async function register(
+    mode: 'background' | 'foreground',
+    foregroundApi: ChatApi = chatApi,
+    options: { skipProfilePublishForBotId?: string } = {},
+  ): Promise<void> {
     const refreshActors = groupIdentity.pending();
     if (refreshActors) return mode === 'background' ? refreshActors : refreshActors.catch(error => {
       // A user action may share a passive refresh, but an unsent background
       // request is not a failed user request. Continue in the action's channel.
-      if (error instanceof WorkRequestDeferred) return register('foreground', foregroundApi);
+      if (error instanceof WorkRequestDeferred) return register('foreground', foregroundApi, options);
       throw error;
     });
     if (selfId && groupIdentity.fresh() && !actorsStale) return;
@@ -1306,7 +1355,8 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       await syncCompanionHomes(request);
       const failures = new Map<string, unknown>();
       for (const profile of profiles.filter(p => p.status === 'active')) {
-        const found = actors.find(a => a.kind === 'bot' && a.externalId === profile.id);
+        if (options.skipProfilePublishForBotId === profile.id) continue;
+        const found = actors.find(a => a.kind === 'bot' && !a.disabled && a.externalId === profile.id);
         if (!found) continue;
         try { await publishActorProfile(profile, found, request); } catch (error) {
           if (!current()) throw error;
@@ -1348,7 +1398,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const self = selfDeviceId;
     if (companion && companionSelf !== self) { companion.dispose(); companion = undefined; }
     companionSelf = self;
-    companion ??= startCompanionCloud({ api, backgroundMirror: { api: backgroundApi, check: backgroundGate.check }, backgroundIdentity: { api: workApi, isDeferred: error => error instanceof WorkRequestDeferred },
+    companion ??= startCompanionCloud({ api: chatApi, backgroundMirror: { api: backgroundApi, check: backgroundGate.check }, backgroundIdentity: { api: workApi, isDeferred: error => error instanceof WorkRequestDeferred },
       host, endpoint: config.baseUrl, humanActorId: selfId, selfDeviceId: self, current, log: deps.log,
       transcript: deps.chatHistoryStore ? async (roomId, actorId, refresh) => {
         // Keep message-time ordering for imported history, but reuse covered pages after delta sync.
@@ -1420,8 +1470,21 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     // A pass already in flight may have read the profiles before the latest edit.
     await groupIdentity.pending()?.catch(() => undefined);
     options?.assertActor?.();
+    if (options?.expectedActorId || options?.assertActor) {
+      actorsStale = true;
+      await register('foreground', chatApi, { skipProfilePublishForBotId: botId });
+      options.assertActor?.();
+      const profile = profiles.find(p => p.id === botId && p.status === 'active');
+      const found = actors.find(a => a.kind === 'bot' && !a.disabled && a.externalId === botId);
+      if (!profile || !found || (options.expectedActorId && found.id !== options.expectedActorId)) {
+        options.assertActor?.();
+        throw new Error('NOT_HOME');
+      }
+      await publishActorProfile(profile, found, chatApi, options);
+      options.assertActor?.();
+      return;
+    }
     await register('foreground');
-    options?.assertActor?.();
     const failure = profileFailures.get(botId);
     if (failure) throw failure;
   }
@@ -4079,11 +4142,11 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   let polling = false;
   let registrationRetryAt = 0;
   let registrationFailures = 0;
-  function workApi<T>(route: string, method = 'GET', data?: unknown, actorId?: string): Promise<T> {
-    return api<T>(route, method, data, actorId, false, undefined, workGate);
+  function workApi<T>(route: string, method = 'GET', data?: unknown, actorId?: string, options?: ChatApiOptions): Promise<T> {
+    return api<T>(route, method, data, actorId, false, undefined, workGate, options?.assertCurrent);
   }
-  function backgroundApi<T>(route: string, method = 'GET', data?: unknown, actorId?: string): Promise<T> {
-    return api<T>(route, method, data, actorId, false, undefined, backgroundGate);
+  function backgroundApi<T>(route: string, method = 'GET', data?: unknown, actorId?: string, options?: ChatApiOptions): Promise<T> {
+    return api<T>(route, method, data, actorId, false, undefined, backgroundGate, options?.assertCurrent);
   }
   const ownedActiveBot = (actorId: string) => actors.some(a => a.id === actorId && a.kind === 'bot' && !a.disabled && localBot(a.id)?.status === 'active');
   /** A companion this installation runs: active here, homed on this computer, and not shadowed or unconfirmed. */
