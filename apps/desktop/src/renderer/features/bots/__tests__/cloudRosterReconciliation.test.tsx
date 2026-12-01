@@ -22,7 +22,7 @@ vi.mock('../../../../main/appSessionState', () => ({ getActiveAppSession: () => 
 vi.mock('../../../../main/clientEndpointsService', () => ({ getClientEndpoint: () => 'https://chat.example.test' }));
 import { useRemoteBotSync, useRemoteBots, readRemoteBots } from '../useRemoteBots';
 import { resetCompanionCloudStoreForTests, useCompanionCloud, refreshCompanionCloudSettled } from '../companionCloudStore';
-import { cloudRemoteBots } from '../companionCloudPresentation';
+import { cloudRemoteBots, withoutShadowedBots } from '../companionCloudPresentation';
 import { remoteBotRouteForSession } from '../botSessionOwners';
 import { companionHomes, companionSnapshot } from '../../../../main/companion-cloud/homes';
 import { accessChatDisplayCache } from '../../../../main/maker-ipc/chatDisplayCache';
@@ -134,13 +134,15 @@ it.each([
   await waitFor(() => expect(restarted.result.current.map(bot => bot.id).sort()).toEqual(change === 'revive' ? ['bo', 'mia'] : []));
 });
 // #11303 review, unit tier: a different window advances the retirement revision
-// while Bo's new home is waiting to be saved. The cold mirror must keep the new home.
-it.each(['queued', 'in flight'])('reconfirms a home change %s when another window retires an unrelated companion', async timing => {
+// while Bo's home or demotion is being saved. The cold mirror must keep it.
+it.each(['queued', 'in flight', 'demotion'])('reconfirms a roster change (%s) when another window retires an unrelated companion', async timing => {
   h.cacheRoot = mkdtempSync(path.join(tmpdir(), 'cindy-9760-home-'));
   const request = { owner: h.owner, key: 'cloud-homes' } as const;
   const bo = { ...old.actors[0]!, id: 'actor-bo', externalId: 'bo', name: 'Bo' };
   const initial = { ...old, actors: [bo] };
-  const updated = { ...initial, actors: [{ ...bo, homeDeviceId: 'new-home', name: 'Updated Bo' }] };
+  const updated = timing === 'demotion'
+    ? { ...initial, demotedBotIds: ['bo'] }
+    : { ...initial, actors: [{ ...bo, homeDeviceId: 'new-home', name: 'Updated Bo' }] };
   fresh = timing === 'queued' ? initial : updated;
   const seed = accessChatDisplayCache({ ...request, action: 'read' }) as { retirementRevision: number };
   accessChatDisplayCache({ ...request, action: 'write', value: { ...initial, ...seed } });
@@ -163,13 +165,14 @@ it.each(['queued', 'in flight'])('reconfirms a home change %s when another windo
   accessChatDisplayCache({ ...request, action: 'write', value: { ...initial, ...seed, newlyRetiredBotIds: ['mia'] } });
   await act(async () => finish());
   await waitFor(() => expect(accessChatDisplayCache({ ...request, action: 'read' }))
-    .toMatchObject({ actors: updated.actors, retiredBotIds: ['mia'] }));
+    .toMatchObject({ actors: updated.actors, demotedBotIds: updated.demotedBotIds, retiredBotIds: ['mia'] }));
 
   probe.unmount();
   resetCompanionCloudStoreForTests();
   window.electronAPI.maker.getCompanionCloudState = async () => { throw new Error('offline after restart'); };
   const cold = renderHook(() => useCompanionCloud());
   await waitFor(() => expect(cold.result.current.actors).toEqual(updated.actors));
+  if (timing === 'demotion') expect(withoutShadowedBots([{ id: 'bo' }], cold.result.current)).toEqual([]);
 });
 
 it('removes a deleted offline identity from visible rows, non-hook routing and durable roster', async () => {
@@ -423,9 +426,13 @@ it.each(['before registration', 'before live write', 'after live write'])(
     // earlier deletion must be rejected even if the disk fence has not changed.
     if (order === 'before live write') expect(delayedDeletion).toThrow('PRECONDITION_FAILED');
     await act(async () => finishRead());
-    await waitFor(() => expect(liveWrites).toBe(1));
+    // In the first ordering the stale merge also preserves the disk's old
+    // disabled IDs. One reconfirmation must clear them with the live roster.
+    await waitFor(() => expect(liveWrites).toBe(order === 'before registration' ? 2 : 1));
     if (order === 'after live write') expect(delayedDeletion).toThrow('PRECONDITION_FAILED');
-    expect(accessChatDisplayCache({ ...request, action: 'read' })).toMatchObject({ actors: old.actors, retiredBotIds: [] });
+    const cached = accessChatDisplayCache({ ...request, action: 'read' }) as CompanionCloudSnapshot;
+    expect(cached).toMatchObject({ actors: old.actors, retiredBotIds: [] });
+    expect(cached.disabledBotIds ?? []).toEqual([]);
     expect(probe.result.current.actors).toEqual(old.actors);
     probe.unmount();
     resetCompanionCloudStoreForTests();

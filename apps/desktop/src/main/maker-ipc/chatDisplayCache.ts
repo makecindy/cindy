@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { getActiveAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
@@ -88,9 +89,14 @@ export function accessChatDisplayCache(input: unknown): unknown {
           if (actor && typeof actor.externalId === 'string' && !retired.has(actor.externalId)) actors.set(actor.externalId, actor);
         }
       }
-      rosterFieldsWereOverridden = Array.isArray(incoming.actors) && incoming.actors.some(actor =>
-        actor && actors.has(actor.externalId) && JSON.stringify(actors.get(actor.externalId)) !== JSON.stringify(actor));
-      value = { ...cloudHomes.value, actors: [...actors.values()], retiredBotIds };
+      const cached = cloudHomes.value!;
+      // The merge intentionally preserves disk metadata, including home
+      // demotions. Tell the renderer if it needs to reconfirm any lost field.
+      rosterFieldsWereOverridden = Object.keys({ ...cached, ...incoming }).some(key =>
+        key !== 'actors' && key !== 'retiredBotIds' && !isDeepStrictEqual(cached[key], incoming[key]))
+        || (Array.isArray(incoming.actors) && incoming.actors.some(actor =>
+          actor && actors.has(actor.externalId) && !isDeepStrictEqual(actors.get(actor.externalId), actor)));
+      value = { ...cached, actors: [...actors.values()], retiredBotIds };
     }
   }
   const raw = JSON.stringify(value);
