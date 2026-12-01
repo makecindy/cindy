@@ -83,6 +83,14 @@ export interface PluginEngineDescriptor {
   models: Array<{ id: string; label: string; efforts?: string[] }>;
 }
 
+/** 本机可用的智能路由 / 模型组摘要，供 send_to_session / create_worker / set_worker_runtime 传 model_group。 */
+export interface AvailableModelGroupSummary {
+  id: string;
+  name: string;
+  strategy: string;
+  sources: number;
+}
+
 export interface ListAvailableModelsDeps {
   /** 调用方任务(可选)：它的 Agent 在另一台电脑运行时，按那台的模型目录列出。 */
   getSessionContext?: () => { sessionId?: string };
@@ -107,6 +115,8 @@ export interface ListAvailableModelsDeps {
     pluginEngineCatalogUnavailable?: true;
     /** Plugin engines offered at the queried location; listed when `agent` is omitted or `'acp'`. */
     pluginEngines?: PluginEngineDescriptor[];
+    /** Local model groups (smart routing) available when listing the host's own catalog. */
+    modelGroups?: AvailableModelGroupSummary[];
   }, string>>;
 }
 
@@ -134,6 +144,7 @@ const DESCRIPTION = [
   '- plugin_engine_catalog_unavailable: true 表示未能取得插件目录，不等于没有插件引擎，已返回的内置模型仍有效。',
   '- providers: 当前已连接且实际提供该模型的来源 [{provider_id, provider_name}]。本机新建普通任务可用 send_to_session 的可选 provider_id 指定本机连接；需要指定连接时先确认工具声明该参数。省略时沿用原选路。创建 Worker 可传给 create_worker/create_workers。',
   '- default_provider_id: 未显式选择来源时 host 当前解析出的默认来源；providers 只有一项时直接使用该项。',
+  '- model_groups: 列本机目录时返回本机可用的智能路由 / 模型组 [{id, name, strategy, sources}]；send_to_session(create)、create_worker / create_workers 与 set_worker_runtime 可传 model_group: id 按组选路并持续托管。',
   '',
   'tier 字段 (用于精准选型, 不要靠 label 推断):',
   "- tier='budget': openai-codex/ 或 codex/ 前缀的 gateway 折扣路由 (如 openai-codex/gpt-5.5、codex/gpt-5.5)",
@@ -221,6 +232,7 @@ export function registerListAvailableModelsTool(
               })),
             }
           : {}),
+        ...(result.modelGroups?.length ? { model_groups: result.modelGroups } : {}),
       });
     },
   });

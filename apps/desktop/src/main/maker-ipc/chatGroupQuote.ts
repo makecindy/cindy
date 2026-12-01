@@ -3,7 +3,8 @@ import { quotedAttachments, quotedText } from './chatExecutionCore.js';
 import { ChatResponseError } from './chatServerErrors.js';
 import type { ChatRequest, Member, Message, createChatGroupProjection } from './chatServerGroupCore.js';
 
-export function createChatGroupQuote(api: ChatRequest, messageView: ReturnType<typeof createChatGroupProjection>['messageView']) {
+export function createChatGroupQuote(api: ChatRequest,
+  { messageView, publicMemberName }: Pick<ReturnType<typeof createChatGroupProjection>, 'messageView' | 'publicMemberName'>) {
   /**
    * The quoted message as this member reads it from the server: the room scopes the read,
    * so another group's or an invisible message is a 404. Only a live main-timeline chat
@@ -19,10 +20,13 @@ export function createChatGroupQuote(api: ChatRequest, messageView: ReturnType<t
       throw error;
     }
     const resolvedMembers = await members;
-    const view = messageView(quoted, resolvedMembers, direct ? [] : resolvedMembers);
+    const ownerMembers = direct ? [] : resolvedMembers;
+    const view = messageView(quoted, resolvedMembers, ownerMembers);
+    // The card is posted for everyone, so it names a companion's owner even when the quoter brought it.
+    const author = resolvedMembers.find(member => member.id === quoted.authorId);
     if (quoted.id !== messageId || quoted.deleted || quoted.threadRootId !== null || quoted.origin === 'system'
       || view.kind !== 'message' || view.authorKind === 'system' || readBotGroupThreadShareCard(quoted)) throw new Error('QUOTE_UNAVAILABLE');
-    return { ...botGroupQuoteFromMessage({ ...view, content: quotedText(quoted),
+    return { ...botGroupQuoteFromMessage({ ...view, ...(author ? { authorName: publicMemberName(author, ownerMembers) } : {}), content: quotedText(quoted),
       attachments: quotedAttachments(quoted) }),
       ...(quoted.author.kind === 'bot' ? { recipientActorId: quoted.authorId } : {}) };
   };

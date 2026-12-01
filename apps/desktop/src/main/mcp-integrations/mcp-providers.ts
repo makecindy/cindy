@@ -27,7 +27,7 @@ import { getActiveOwnerPluginSkillProjectionRoot, getGhostFsSlot, getGhostStorag
 import { createStorageToolExecutor } from '../cindy-brain/storageToolAccess.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
 import { getDefaultShellPref } from '../terminal/terminalPrefsStore.js';
-import { findGhostForInstanceId, ghostEventSourceCandidates } from '../cindy-brain/index.js';
+import { findGhostForInstanceId, getPendingGhostCallSessionIds, ghostEventSourceCandidates } from '../cindy-brain/index.js';
 import { searchGhostRuntimeMemories } from '../cindy-brain/index.js';
 import { getPiKernelManager } from '../agent-binaries/index.js';
 import { PiKernelError } from '../agent-binaries/pi-kernel-manager.js';
@@ -48,8 +48,8 @@ import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js'
 import { listMachines, type MachineDirectoryDeps } from '../machines/directory.js';
 import { readLocalMachineStatus } from '../machines/localStatus.js';
 import { SSH_STATUS_COMMAND } from '../machines/sshStatus.js';
-import { readGithub, manageGithubPrs } from '../git-context/githubReadRuntime';
-import type { GithubReadMethod } from '@cindy/maker-shared';
+import { callGithubHelper } from '../git-context/githubToolRouting';
+import { GITHUB_READ_CHANNEL } from '../../shared/githubReadInvoke.js';
 import { getDeviceId } from '../authManager.js';
 import { readLastKnownDeviceNames } from '../device-link/settings-store.desktop.js';
 import { buildHistorySessionDeepLink } from '../deepLink.js';
@@ -61,6 +61,9 @@ import { resolveHelperSurface } from './helperSurface.js';
 import { createProject } from './createProject.js';
 import { createMoveSession } from './moveSession.js';
 import { createTaskWorktreeHost } from './createTaskWorktree.js';
+import { createDedicatedScheduleSessionProvisioner } from '../maker-ipc/dedicatedScheduleSession.js';
+import { resolveExplicitSourceRef, resolveFreshSourceBranch, WorktreeManager } from '../worktree/index.js';
+import { broadcastSessionCreated } from '../im/shared/sessionBroadcast.js';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
 import { sessionImportCallbacks } from '../session-import/agentTools.js';
 import { createDesktopSessionShareCallbacks } from '../session-share/sessionShareTools.desktop.js';
@@ -691,10 +694,47 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     },
     scheduler: {
       getSessionProject: readCurrentSessionProject,
+      provisionDedicatedSession: createDedicatedScheduleSessionProvisioner({
+        captureOwner: () => {
+          const owner = getCurrentDbClientSnapshot();
+          const ownerScope = activeOwnerScopeKey();
+          return () => {
+            if (
+              !owner ||
+              getCurrentDbClientSnapshot() !== owner ||
+              activeOwnerScopeKey() !== ownerScope ||
+              isAppSessionBoundaryPending()
+            ) {
+              throw new Error('Active account changed');
+            }
+          };
+        },
+        assertActionCurrent: () => assertTaskActionCurrent(),
+        worktree: {
+          getForSession: WorktreeManager.getForSession,
+          listAll: WorktreeManager.listAll,
+          detectCwd: WorktreeManager.detectCwd,
+          suggestName: WorktreeManager.suggestName,
+          listBranches: WorktreeManager.listBranches,
+          resolveCommit: WorktreeManager.revParseCommit,
+          createWorktree: (req, opts) => WorktreeManager.createWorktree(req, {
+            ...opts,
+            awaitFullCheckout: true,
+          }),
+          resolveFreshSource: resolveFreshSourceBranch,
+          resolveExplicitSource: resolveExplicitSourceRef,
+        },
+        discardWorktree: async (sessionId) => {
+          await WorktreeManager.removeWorktreeForSession(sessionId);
+        },
+        broadcastCreated: broadcastSessionCreated,
+      }),
       withAccountDataAccess,
       authorizeCall: authorizeTaskToolCall,
       getScheduler: () => getScheduler(),
       getApprovedScheduleGuard: () => getPluginHostToolCaller()?.scheduleGuard,
+      getPluginPendingCallSessionIds: (pluginId) =>
+        getPendingGhostCallSessionIds(pluginId, getPluginHostToolCaller()?.callId),
       // 其它电脑上的定时任务:与历史查询共用设备目录与 owner fence,走既有远程控制通道。
       ...(deps.historyRemote
         ? {
@@ -967,28 +1007,23 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       terminal: createTerminalToolExecutor({ service: getDesktopHostTerminalService(), owner: getActiveDataOwnerPushStamp,
         pending: isAppSessionBoundaryPending, pluginCall: getPluginHostToolCaller, getGhost: findGhostForInstanceId,
         getSession: getTaskActionSession, pluginDirectory: id => ownerScopedUserDataPath('ghost-fs', id), defaultShell: getDefaultShellPref }),
-      github: { call: (caller, method, args) => withAccountDataAccess(caller, async assertCurrent => {
-        const session = typeof args.session_id === 'string' ? args.session_id : caller;
-        const parts = session.split('::');
-        if (parts.length > 2 || parts.some(part => !part)) throw new Error('INVALID_SESSION');
-        const device = typeof args.device === 'string' && args.device !== 'local' ? args.device : parts.length === 2 ? parts[0] : undefined;
-        if (parts.length === 2 && device !== parts[0]) throw new Error('DEVICE_MISMATCH');
-        const localArgs = { ...args, session_id: parts.at(-1) };
-        await assertCurrent();
-        if (device && device !== getDeviceId()) {
-          if (!deps.historyRemote) throw new Error('REMOTE_GITHUB_UNAVAILABLE');
-          const assertAccess = deps.historyRemote.captureAccess();
-          const remote = await deps.invokeRemote(device, 'git-context:github-read', [{ method, args: localArgs }], { preSend: assertAccess });
-          assertAccess();
-          await assertCurrent();
-          if (!remote.ok) return { ok: false, errorCode: remote.error?.message?.startsWith('GITHUB_READ_UNSUPPORTED') ? 'GITHUB_READ_UNSUPPORTED' : 'REMOTE_GITHUB_UNAVAILABLE', error: remote.error };
-          return remote.result as Record<string, unknown>;
-        }
-        const result = method === 'manage_session_prs'
-          ? await manageGithubPrs(parts.at(-1)!, localArgs, `agent:${caller}`)
-          : await readGithub(method as GithubReadMethod, localArgs);
-        await assertCurrent();
-        return result;
+      github: { call: (sessionId, method, args) => withAccountDataAccess(sessionId, async () => {
+        const plugin = !sessionId ? getPluginHostToolCaller() : undefined;
+        const historyRemote = deps.historyRemote;
+        return callGithubHelper(method, args, {
+          sessionId,
+          plugin: plugin && { id: plugin.caller.pluginId, assertCurrent: plugin.assertCurrent },
+        }, {
+          deviceId: getDeviceId(),
+          invokeRemote: historyRemote && (async (device, payload) => {
+            const assertAccess = historyRemote.captureAccess();
+            const reply = await deps.invokeRemote(device, GITHUB_READ_CHANNEL, [payload], {
+              preSend: () => { assertAccess(); plugin?.assertCurrent(); },
+            });
+            assertAccess();
+            return reply;
+          }),
+        });
       }) },
       getSessionProject: readCurrentSessionProject,
       runtimeCapabilities: deps.runtimeCapabilities,
@@ -1568,11 +1603,19 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         agentKind,
         model,
         providerId,
+        modelGroup,
         effort,
         fast,
         agentDeviceId,
       }) => {
         if (!targetSessionId && device && device !== 'local' && device !== getDeviceId()) {
+          if (modelGroup !== undefined) {
+            return {
+              ok: false,
+              errorCode: 'UNSUPPORTED_CAPABILITY',
+              message: 'model_group 仅支持在本机新建任务时使用，暂不支持搭配跨电脑 device。',
+            };
+          }
           // Checked here so a malformed baseline fails without contacting the other computer;
           // the destination checks again.
           const checkedBaseRef = checkWorktreeBaseRefArg(baseRef, useWorktree);
@@ -1663,6 +1706,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
                 }
               : {}),
             ...(agentDeviceId !== undefined ? { agentDeviceId } : {}),
+            ...(modelGroup !== undefined ? { modelGroup } : {}),
           }, true);
           const localCreated = result.ok && (result.wakeKind === 'created' || result.wakeKind === 'provisioning');
           if (localCreated && dispatcherSessionId)
