@@ -47,6 +47,8 @@ import {
   createWindowBackdropMaterialArgument,
   WINDOW_BACKDROP_MATERIAL_CHANGED_CHANNEL,
 } from '../shared/windowBackdrop.js';
+import { HOST_CLIENT_MODE_ARG } from '../shared/hostClientMode.js';
+import { isHostClientMode } from './host-client-mode.js';
 import { isHardwareAccelerationDisabled } from './gpuRenderingPolicy.js';
 import type { WindowsBackdropMaterial } from './vibrancyConfig.js';
 import { installSelectionContextMenu } from './selection-context-menu.js';
@@ -224,6 +226,7 @@ export function openSessionInNewWindow(
       additionalArguments: [
         createWindowBackdropMaterialArgument(winBackdropConfig.backgroundMaterial ?? 'none'),
         ...(gpuFallback ? [createGpuFallbackArgument()] : []),
+        ...(isHostClientMode() ? [HOST_CLIENT_MODE_ARG] : []),
       ],
       spellcheck: false,
       // A task drag that misses a renderer drop target must never navigate the

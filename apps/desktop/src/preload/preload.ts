@@ -83,6 +83,7 @@ import type {
   CustomProviderUpdateResult,
 } from '../shared/customProviderUpdate';
 import { supportsBetaUpdateChannel } from '../shared/updateChannelCapability';
+import { HOST_CLIENT_MODE_ARG } from '../shared/hostClientMode';
 import { macPermissionAppPath } from '../shared/macControlPermission';
 import {
   isWindowsBackdropMaterial,
@@ -1336,6 +1337,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     status: (requestId: string) => ipcRenderer.invoke('companion-import', 'status', requestId),
   } satisfies CompanionImportApi,
   platform: process.platform,
+  isHostClientMode: process.argv.includes(HOST_CLIENT_MODE_ARG),
   accessibilitySupport: createAccessibilitySupportBridge(),
   liveScreenEmbed: createLiveScreenEmbedBridge(),
   liveScreenRelay: createLiveScreenRelayBridge(),
@@ -7156,12 +7158,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
    */
   browserBackend: {
     /** Read current active kind + system default + override flag. */
-    getState: (): Promise<{
-      active: 'external' | 'rsb-webview' | 'user-browser';
-      systemDefault: 'external' | 'rsb-webview' | 'user-browser';
-      isOverride: boolean;
-      useRealProfile: boolean;
-    }> => ipcRenderer.invoke('browser-backend:get-state'),
+    getState: (): ReturnType<ElectronAPI['browserBackend']['getState']> =>
+      ipcRenderer.invoke('browser-backend:get-state'),
+    pickCustomBrowser: (): ReturnType<ElectronAPI['browserBackend']['pickCustomBrowser']> =>
+      ipcRenderer.invoke('browser-backend:pick-custom-browser'),
+    resetCustomBrowser: (): ReturnType<ElectronAPI['browserBackend']['resetCustomBrowser']> =>
+      ipcRenderer.invoke('browser-backend:reset-custom-browser'),
     /** Swap the active backend AND persist as user override. */
     setKind: (kind: 'external' | 'rsb-webview' | 'user-browser'): Promise<unknown> =>
       ipcRenderer.invoke('browser-backend:set-kind', { kind }),

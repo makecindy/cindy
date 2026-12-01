@@ -107,6 +107,17 @@ describe('settings discoverability regressions', () => {
     }
     expect(searchSettings(documents, 'with your existing sign-ins').some(({ entry }) => entry.id === 'computerUse.browserTarget')).toBe(true);
   });
+
+  // #13668, unit: the same Chromium query must not offer the Desktop-only
+  // picker in client mode, even before opening the Automation settings page.
+  it('finds the custom Chromium setting only when Desktop owns automation', () => {
+    for (const isHostClientMode of [false, true]) {
+      const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, isHostClientMode });
+      expect(searchSettings(documents, 'Chromium').some(
+        ({ entry }) => entry.id === 'settings.computerUse.customBrowser.title',
+      )).toBe(!isHostClientMode);
+    }
+  });
   // #4932: backend-description coverage missed the Browser switch's scope hints.
   // Unit tier: search the existing Automation switch by its translated hints.
   it('finds the Browser automation switch by both scope hints', () => {

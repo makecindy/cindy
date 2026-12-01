@@ -1243,6 +1243,8 @@ type ElectronLocalDbSessionListUsageOptions = Omit<
 interface ElectronAPI {
   workerPrefsOwnerScopeKey: (ownerId: string) => string;
   hostConnection?: import('@cindy/maker-shared/host-event-stream').HostConnectionApi;
+  /** The Node Host owns task execution for this Desktop process. */
+  isHostClientMode?: boolean;
   performanceTrace: import('../shared/performanceTrace').PerformanceTraceAPI;
   localAgent: import('../shared/localAgent').LocalAgentSettingsApi;
   botMarket: import('../shared/botMarket').BotMarketApi;
@@ -5991,12 +5993,9 @@ interface ElectronAPI {
    * 默认值口径与两次翻转的 override 语义见 main/browser-backend-settings-store.ts。
    */
   browserBackend: {
-    getState: () => Promise<{
-      active: 'external' | 'rsb-webview' | 'user-browser';
-      systemDefault: 'external' | 'rsb-webview' | 'user-browser';
-      isOverride: boolean;
-      useRealProfile: boolean;
-    }>;
+    getState: () => Promise<import('../shared/browserBackend').BrowserBackendSettingsState>;
+    pickCustomBrowser: () => Promise<import('../shared/browserBackend').BrowserPickResult>;
+    resetCustomBrowser: () => Promise<import('../shared/browserBackend').BrowserBackendSettingsState>;
     setKind: (kind: 'external' | 'rsb-webview' | 'user-browser') => Promise<{
       ok: true;
       active: 'external' | 'rsb-webview' | 'user-browser';
