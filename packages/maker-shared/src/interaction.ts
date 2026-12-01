@@ -1707,10 +1707,32 @@ export function buildAskUserFollowUpIndex(
 }
 
 const CONTEXT_IMAGE_URL_RE = /(?:cindy-media:\/\/blobs\/[^\s"'<>`)\]}]+|xdt-image:\/\/[^\s"'<>`)\]}]+)/gi;
-// Anchored at the destination start. Each run stops at an opening parenthesis,
-// so it cannot scan through the start of another image destination.
-const CONTEXT_PLAIN_IMAGE_DESTINATION_RE = /[^\s()]+(?:\([^\n()]*\)[^\s()]*)?\)/y;
 const CONTEXT_IMAGE_FILENAME_RE = /\b([a-zA-Z0-9._-]{2,120}\.(?:png|jpe?g|webp|gif|bmp|avif|svg))\b/gi;
+
+function skipPlainImageDestinationRun(text: string, start: number): number {
+  let end = start;
+  while (end < text.length && text[end] !== '(' && text[end] !== ')' && !/\s/.test(text[end]!)) {
+    end += 1;
+  }
+  return end;
+}
+
+function plainImageDestinationEnd(text: string, start: number): number {
+  let end = skipPlainImageDestinationRun(text, start);
+  if (end === start) return -1;
+  if (text[end] === '(') {
+    // The plain form accepts a single parenthesized group. Each run stops at
+    // an opening parenthesis, so even failed candidates can overlap only a
+    // bounded number of later candidates.
+    end += 1;
+    while (end < text.length && text[end] !== '(' && text[end] !== ')' && text[end] !== '\n') {
+      end += 1;
+    }
+    if (text[end] !== ')') return -1;
+    end = skipPlainImageDestinationRun(text, end + 1);
+  }
+  return text[end] === ')' ? end : -1;
+}
 
 function* markdownImageDestinations(text: string): Generator<string, void> {
   let from = 0;
@@ -1740,11 +1762,10 @@ function* markdownImageDestinations(text: string): Generator<string, void> {
       }
     }
 
-    CONTEXT_PLAIN_IMAGE_DESTINATION_RE.lastIndex = start;
-    const match = CONTEXT_PLAIN_IMAGE_DESTINATION_RE.exec(text);
-    if (match) {
-      from = CONTEXT_PLAIN_IMAGE_DESTINATION_RE.lastIndex;
-      yield match[0].slice(0, -1);
+    const end = plainImageDestinationEnd(text, start);
+    if (end !== -1) {
+      from = end + 1;
+      yield text.slice(start, end);
     }
   }
 }
