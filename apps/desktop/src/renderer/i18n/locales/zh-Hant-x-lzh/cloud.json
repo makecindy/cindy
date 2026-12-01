@@ -277,7 +277,7 @@
       "selectionInvalid": "所選 Pi 版本不可用，請安裝一版以復原。",
       "current": "今版本：{{version}}",
       "notInstalled": "尚未裝 Pi 版本",
-      "restartRequired": "裝後請重啟 Host。",
+      "restartRequired": "裝後請重啟 Cindy 後臺服務。",
       "refresh": "刷新",
       "source": "來源",
       "official": "官方",

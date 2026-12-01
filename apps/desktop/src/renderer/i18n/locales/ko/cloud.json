@@ -277,7 +277,7 @@
       "selectionInvalid": "선택한 버전을 사용할 수 없습니다. 복구하려면 버전을 설치하세요.",
       "current": "현재 버전: {{version}}",
       "notInstalled": "설치된 Pi 버전이 없습니다",
-      "restartRequired": "설치 후 Host를 다시 시작하세요.",
+      "restartRequired": "설치 후 Cindy 백그라운드 서비스를 다시 시작하세요.",
       "refresh": "새로 고침",
       "source": "소스",
       "official": "공식",

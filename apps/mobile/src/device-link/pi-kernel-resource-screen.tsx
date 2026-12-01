@@ -87,7 +87,7 @@ export function PiKernelResourceScreen() {
               <MainWindowActionButton action={{ label: t('deviceLink.piKernel.upstream'), onPress: () => chooseSource('upstream'), testID: 'piKernel.source.upstream' }} />
             </View>
             <Text style={styles.label}>{t('deviceLink.piKernel.version')}</Text>
-            <TextInput autoCapitalize="none" autoCorrect={false} editable={!busy} keyboardType="numbers-and-punctuation" onChangeText={setVersion} placeholder={t('deviceLink.piKernel.versionPlaceholder')} placeholderTextColor={colors.textTertiary} style={styles.input} value={version} />
+            <TextInput autoCapitalize="none" autoCorrect={false} editable={!busy} keyboardType="numbers-and-punctuation" onChangeText={setVersion} placeholder={t('deviceLink.piKernel.versionPlaceholder')} placeholderTextColor={colors.textPlaceholder} style={styles.input} value={version} />
             <MainWindowActionButton action={{ busy, label: t('deviceLink.piKernel.install'), onPress: () => void install(), testID: 'piKernel.install' }} />
           </View>
         ) : null}

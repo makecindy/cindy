@@ -277,7 +277,7 @@
       "selectionInvalid": "選択したバージョンを利用できません。復旧するにはバージョンをインストールしてください。",
       "current": "現在のバージョン: {{version}}",
       "notInstalled": "Pi バージョンがインストールされていません",
-      "restartRequired": "インストール後に Host を再起動してください。",
+      "restartRequired": "インストール後に Cindy バックグラウンドサービスを再起動してください。",
       "refresh": "更新",
       "source": "ソース",
       "official": "公式",

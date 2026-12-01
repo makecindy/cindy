@@ -277,7 +277,7 @@
       "selectionInvalid": "Die ausgewählte Version ist nicht verfügbar. Installieren Sie eine Version zur Wiederherstellung.",
       "current": "Aktuelle Version: {{version}}",
       "notInstalled": "Keine Pi-Version installiert",
-      "restartRequired": "Nach der Installation muss der Host neu gestartet werden.",
+      "restartRequired": "Starten Sie nach der Installation den Cindy-Hintergrunddienst neu.",
       "refresh": "Aktualisieren",
       "source": "Quelle",
       "official": "Offiziell",

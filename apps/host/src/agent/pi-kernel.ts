@@ -156,7 +156,20 @@ const COPY = {
   current: { en: 'Current version: {version}', 'zh-CN': '当前版本：{version}', 'zh-TW': '目前版本：{version}', ja: '現在のバージョン：{version}', ko: '현재 버전: {version}', es: 'Versión actual: {version}', fr: 'Version actuelle : {version}', de: 'Aktuelle Version: {version}', 'pt-PT': 'Versão atual: {version}', 'pt-BR': 'Versão atual: {version}', 'zh-Hant-x-lzh': '今版本：{version}', 'zh-Hans-x-lzh': '当前版本：{version}' },
   notInstalled: { en: 'Not installed', 'zh-CN': '未安装', 'zh-TW': '未安裝', ja: '未インストール', ko: '설치되지 않음', es: 'No instalada', fr: 'Non installée', de: 'Nicht installiert', 'pt-PT': 'Não instalado', 'pt-BR': 'Não instalado', 'zh-Hant-x-lzh': '未安裝', 'zh-Hans-x-lzh': '未安装' },
   invalid: { en: 'Selected version unavailable. Install a version to recover.', 'zh-CN': '选定的 Pi 版本不可用，请安装一个版本来恢复。', 'zh-TW': '選定的 Pi 版本不可用，請安裝一個版本來恢復。', ja: '選択したバージョンを利用できません。復旧するにはバージョンをインストールしてください。', ko: '선택한 버전을 사용할 수 없습니다. 복구하려면 버전을 설치하세요.', es: 'La versión seleccionada no está disponible. Instala una versión para recuperarla.', fr: 'La version sélectionnée est indisponible. Installez une version pour récupérer.', de: 'Die ausgewählte Version ist nicht verfügbar. Installieren Sie eine Version zur Wiederherstellung.', 'pt-PT': 'A versão selecionada não está disponível. Instale uma versão para recuperar.', 'pt-BR': 'A versão selecionada não está disponível. Instale uma versão para recuperar.', 'zh-Hant-x-lzh': '所選 Pi 版本不可用，請安裝一版以復原。', 'zh-Hans-x-lzh': '所选 Pi 版本不可用，请安装一版以恢复。' },
-  installedRestart: { en: 'Installed. Restart Host to apply.', 'zh-CN': '已安装，重启 Host 后生效', 'zh-TW': '已安裝，重新啟動 Host 後生效', ja: 'インストール済み。Host を再起動すると適用されます', ko: '설치됨. Host를 다시 시작하면 적용됩니다', es: 'Instalada. Reinicia el Host para aplicarla.', fr: 'Installée. Redémarrez le Host pour l’appliquer.', de: 'Installiert. Host neu starten, um sie zu verwenden.', 'pt-PT': 'Instalado. Reinicie o Host para aplicar.', 'pt-BR': 'Instalado. Reinicie o Host para aplicar.', 'zh-Hant-x-lzh': '已安裝，重啟 Host 後生效', 'zh-Hans-x-lzh': '已安装，重启 Host 后生效' },
+  installedRestart: {
+    en: 'Installed. Restart the Cindy background service to apply.',
+    'zh-CN': '已安装，重启 Cindy 后台服务后生效',
+    'zh-TW': '已安裝，重新啟動 Cindy 後台服務後生效',
+    ja: 'インストール済み。Cindy バックグラウンドサービスを再起動すると適用されます',
+    ko: '설치됨. Cindy 백그라운드 서비스를 다시 시작하면 적용됩니다',
+    es: 'Instalada. Reinicia el servicio en segundo plano de Cindy para aplicarla.',
+    fr: 'Installée. Redémarrez le service d’arrière-plan Cindy pour l’appliquer.',
+    de: 'Installiert. Starten Sie den Cindy-Hintergrunddienst neu, um die Version zu verwenden.',
+    'pt-PT': 'Instalado. Reinicia o serviço em segundo plano da Cindy para aplicar.',
+    'pt-BR': 'Instalado. Reinicie o serviço em segundo plano da Cindy para aplicar.',
+    'zh-Hant-x-lzh': '已安裝，重啟 Cindy 後臺服務後生效',
+    'zh-Hans-x-lzh': '已安装，重启 Cindy 后台服务后生效',
+  },
   busy: { en: 'Working', 'zh-CN': '正在处理', 'zh-TW': '正在處理', ja: '処理中', ko: '처리 중', es: 'Procesando', fr: 'Traitement en cours', de: 'Wird verarbeitet', 'pt-PT': 'A processar', 'pt-BR': 'Processando', 'zh-Hant-x-lzh': '方處理', 'zh-Hans-x-lzh': '正在处理' },
   available: { en: 'Available', 'zh-CN': '可用', 'zh-TW': '可用', ja: '利用可能', ko: '사용 가능', es: 'Disponible', fr: 'Disponible', de: 'Verfügbar', 'pt-PT': 'Disponível', 'pt-BR': 'Disponível', 'zh-Hant-x-lzh': '可用', 'zh-Hans-x-lzh': '可用' },
   check: { en: 'Check for updates', 'zh-CN': '检查更新', 'zh-TW': '檢查更新', ja: '更新を確認', ko: '업데이트 확인', es: 'Buscar actualizaciones', fr: 'Rechercher des mises à jour', de: 'Nach Updates suchen', 'pt-PT': 'Procurar atualizações', 'pt-BR': 'Verificar atualizações', 'zh-Hant-x-lzh': '查更新', 'zh-Hans-x-lzh': '查更新' },
@@ -166,7 +179,20 @@ const COPY = {
   official: { en: 'Cindy official', 'zh-CN': 'Cindy 官方', 'zh-TW': 'Cindy 官方', ja: 'Cindy 公式', ko: 'Cindy 공식', es: 'Oficial de Cindy', fr: 'Officiel Cindy', de: 'Cindy offiziell', 'pt-PT': 'Oficial da Cindy', 'pt-BR': 'Oficial da Cindy', 'zh-Hant-x-lzh': 'Cindy 官方', 'zh-Hans-x-lzh': 'Cindy 官方' },
   upstream: { en: 'Pi upstream', 'zh-CN': 'Pi 上游', 'zh-TW': 'Pi 上游', ja: 'Pi upstream', ko: 'Pi 업스트림', es: 'Upstream de Pi', fr: 'Upstream de Pi', de: 'Pi-Upstream', 'pt-PT': 'Upstream do Pi', 'pt-BR': 'Upstream do Pi', 'zh-Hant-x-lzh': 'Pi 上游', 'zh-Hans-x-lzh': 'Pi 上游' },
   status: { en: 'Pi version status', 'zh-CN': 'Pi 版本状态', 'zh-TW': 'Pi 版本狀態', ja: 'Pi バージョンの状態', ko: 'Pi 버전 상태', es: 'Estado de la versión de Pi', fr: 'État de la version de Pi', de: 'Pi-Versionsstatus', 'pt-PT': 'Estado da versão do Pi', 'pt-BR': 'Status da versão do Pi', 'zh-Hant-x-lzh': 'Pi 版本狀態', 'zh-Hans-x-lzh': 'Pi 版本状态' },
-  manage: { en: 'Check and install a Pi version from the remote Host.', 'zh-CN': '从远程 Host 检查并安装 Pi 版本。', 'zh-TW': '從遠端 Host 檢查並安裝 Pi 版本。', ja: 'リモート Host から Pi バージョンを確認してインストールします。', ko: '원격 Host에서 Pi 버전을 확인하고 설치합니다.', es: 'Comprueba e instala una versión de Pi desde el Host remoto.', fr: 'Vérifiez et installez une version de Pi depuis le Host distant.', de: 'Pi-Versionen auf dem entfernten Host prüfen und installieren.', 'pt-PT': 'Verifique e instale uma versão do Pi a partir do Host remoto.', 'pt-BR': 'Verifique e instale uma versão do Pi no Host remoto.', 'zh-Hant-x-lzh': '自遠端 Host 查驗並安裝 Pi 版本。', 'zh-Hans-x-lzh': '从远端 Host 查验并安装 Pi 版本。' },
+  manage: {
+    en: 'Check and install a Pi version on the remote computer.',
+    'zh-CN': '在远程电脑上检查并安装 Pi 版本。',
+    'zh-TW': '在遠端電腦上檢查並安裝 Pi 版本。',
+    ja: 'リモートのコンピューターで Pi のバージョンを確認してインストールします。',
+    ko: '원격 컴퓨터에서 Pi 버전을 확인하고 설치합니다.',
+    es: 'Comprueba e instala una versión de Pi en el ordenador remoto.',
+    fr: 'Vérifiez et installez une version de Pi sur l’ordinateur distant.',
+    de: 'Pi-Versionen auf dem entfernten Computer prüfen und installieren.',
+    'pt-PT': 'Verifica e instala uma versão do Pi no computador remoto.',
+    'pt-BR': 'Verifique e instale uma versão do Pi no computador remoto.',
+    'zh-Hant-x-lzh': '於遠端電腦查驗並安裝 Pi 版本。',
+    'zh-Hans-x-lzh': '于远端电脑查验并安装 Pi 版本。',
+  },
 } satisfies Record<string, Copy>;
 
 function item(state: PiKernelState): RemoteCollectionItem {
@@ -179,7 +205,7 @@ function item(state: PiKernelState): RemoteCollectionItem {
 
 export function createHostPiKernelProvider(options: { manager: Pick<HostPiKernelManager, 'state' | 'check' | 'install'>; assertRead?: () => void; assertWrite?: () => void }): RemoteResourceProvider {
   const read = async () => { options.assertRead?.(); return options.manager.state(); };
-  const resource = async (): Promise<RemoteResource> => { const state = await read(); const base = item(state); return { ...base, blocks: [{ id: 'state', primitive: 'status', title: localized(COPY.status), fallbackMarkdown: state.error ? COPY.invalid.en : `${state.currentVersion ? `Current version: ${state.currentVersion}` : 'Not installed'}\n\n${state.restartRequired ? 'Restart Host to apply.' : COPY.manage.en}`, data: { state } }] }; };
+  const resource = async (): Promise<RemoteResource> => { const state = await read(); const base = item(state); return { ...base, blocks: [{ id: 'state', primitive: 'status', title: localized(COPY.status), fallbackMarkdown: state.error ? COPY.invalid.en : `${state.currentVersion ? `Current version: ${state.currentVersion}` : 'Not installed'}\n\n${state.restartRequired ? 'Restart the Cindy background service to apply.' : COPY.manage.en}`, data: { state } }] }; };
   return { collection: { id: 'pi-kernel', resourceKind: 'pi-kernel', title: localized(COPY.collection), placement: 'home-scope', icon: { name: 'settings', fallbackText: 'Pi' } }, list: async () => { const state = await read(); return { collectionId: 'pi-kernel', revision: item(state).revision, items: [item(state)] }; }, get: async () => resource(), invoke: async (context: RemoteResourceHostContext, request: RemoteActionInvokeRequest): Promise<RemoteActionInvokeResponse> => {
     options.assertWrite?.();
     if (request.actionId === 'check') { await options.manager.check(); return { effects: [{ kind: 'refresh-resource', ref: { collectionId: 'pi-kernel', kind: 'pi-kernel', id: 'host' } }] }; }
