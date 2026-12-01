@@ -167,7 +167,6 @@ impl Udp {
     pub(crate) fn port_v6(&self) -> Option<u16> {
         self.socket_v6.as_ref().and_then(|s| s.local_addr().ok()).map(|a| a.port())
     }
-    pub(crate) fn nat64_in_flight(&self) -> bool { self.nat64.in_flight() }
     pub(crate) fn send_to(&self, bytes: &[u8], to: SocketAddr) -> io::Result<usize> {
         let nat64_prefix = self.nat64.poll();
         match to {
@@ -351,51 +350,80 @@ struct StunServer {
     address: Option<SocketAddr>,
     transaction: Option<[u8; 12]>,
     attempts: u8,
-    sent_at: u64,
+    retry_at: u64,
     mapped: Option<SocketAddr>,
     finished: bool,
 }
 
 pub(crate) struct Stun { servers: Vec<StunServer> }
 
+enum StunSend {
+    Sent,
+    WaitingForNat64,
+    Failed,
+}
+
 impl Stun {
     pub(crate) fn new(servers: &[(String, u16)]) -> Self {
         Self { servers: servers.iter().take(MAX_STUN_SERVERS).map(|(host, port)| StunServer { host: host.clone(), port: *port,
-            lookup: None, address: None, transaction: None, attempts: 0, sent_at: 0, mapped: None, finished: false }).collect() }
+            lookup: None, address: None, transaction: None, attempts: 0, retry_at: 0, mapped: None, finished: false }).collect() }
     }
 
     /// The network changed: ask again (and look the names up again).
     pub(crate) fn restart(&mut self) {
         for server in &mut self.servers {
             *server = StunServer { host: std::mem::take(&mut server.host), port: server.port, lookup: None, address: None,
-                transaction: None, attempts: 0, sent_at: 0, mapped: None, finished: false };
+                transaction: None, attempts: 0, retry_at: 0, mapped: None, finished: false };
         }
     }
 
-    pub(crate) fn tick(&mut self, now: u64, socket: &Udp, mut random: impl FnMut() -> [u8; 12]) {
+    pub(crate) fn tick(&mut self, now: u64, socket: &Udp, random: impl FnMut() -> [u8; 12]) {
+        self.tick_with_send(now, socket.has_v6(), random, |request, address| {
+            match socket.send_to(request, address) {
+                Ok(_) => StunSend::Sent,
+                Err(error)
+                    if socket.nat64.in_flight()
+                        && matches!(address.ip(), IpAddr::V4(ip) if is_public_ipv4(ip))
+                        && is_route_unavailable_error(&error) => StunSend::WaitingForNat64,
+                Err(_) => StunSend::Failed,
+            }
+        });
+    }
+
+    fn tick_with_send(
+        &mut self,
+        now: u64,
+        has_v6: bool,
+        mut random: impl FnMut() -> [u8; 12],
+        mut send: impl FnMut(&[u8], SocketAddr) -> StunSend,
+    ) {
         for server in &mut self.servers {
             if server.finished { continue; }
             if server.address.is_none() {
                 match server.lookup.as_ref().map(Lookup::take) {
-                    None => { server.lookup = Some(Lookup::start(&server.host, server.port, socket.has_v6())); continue; },
+                    None => { server.lookup = Some(Lookup::start(&server.host, server.port, has_v6)); continue; },
                     Some(None) => continue,
                     Some(Some(found)) => { server.lookup = None; server.address = found; if found.is_none() { server.finished = true; continue; } },
                 }
             }
-            if server.transaction.is_some() && now.saturating_sub(server.sent_at) < STUN_ATTEMPT_US { continue; }
+            if now < server.retry_at { continue; }
             if server.attempts >= STUN_ATTEMPTS { server.transaction = None; server.finished = true; continue; }
             let id = random();
             let mut request = [0u8; 20];
             request[..2].copy_from_slice(&BINDING_REQUEST.to_be_bytes());
             request[4..8].copy_from_slice(&MAGIC_COOKIE.to_be_bytes());
             request[8..].copy_from_slice(&id);
-            server.transaction = Some(id);
-            server.attempts += 1;
-            server.sent_at = now;
-            if socket.send_to(&request, server.address.expect("resolved above")).is_err() {
-                server.transaction = None;
-                // Keep retrying while RFC 7050 NAT64 prefix discovery is still in flight on an IPv6-only cellular route.
-                if !socket.nat64_in_flight() { server.finished = true; }
+            server.retry_at = now.saturating_add(STUN_ATTEMPT_US);
+            match send(&request, server.address.expect("resolved above")) {
+                StunSend::Sent => {
+                    server.transaction = Some(id);
+                    server.attempts += 1;
+                },
+                StunSend::WaitingForNat64 => {},
+                StunSend::Failed => {
+                    server.transaction = None;
+                    server.finished = true;
+                },
             }
         }
     }
@@ -1490,6 +1518,32 @@ mod tests {
         let expected: SocketAddr = "161.29.200.234:54520".parse().unwrap();
         assert_eq!(stun.mapped(), vec![expected]);
         assert_eq!(stun.observations(), vec![expected, expected]);
+    }
+
+    #[test]
+    fn stun_preserves_probe_budget_while_nat64_lookup_is_pending() {
+        let address: SocketAddr = "8.8.8.8:3478".parse().unwrap();
+        let mut stun = Stun::new(&[(address.ip().to_string(), address.port())]);
+        stun.servers[0].address = Some(address);
+        let mut sends = 0;
+        for (now, expected_sends) in [(0, 1), (1, 1), (500_000, 2), (1_000_000, 3)] {
+            stun.tick_with_send(now, true, || [1; 12], |_, _| {
+                sends += 1;
+                StunSend::WaitingForNat64
+            });
+            assert_eq!(sends, expected_sends);
+        }
+
+        for (attempt, now) in [1_500_000, 2_000_000, 2_500_000].into_iter().enumerate() {
+            stun.tick_with_send(now, true, || [attempt as u8 + 2; 12], |request, to| {
+                assert_eq!(to, address);
+                assert_eq!(request.len(), 20);
+                sends += 1;
+                StunSend::Sent
+            });
+            assert_eq!(sends, attempt + 4);
+        }
+        stun.tick_with_send(3_000_000, true, || [5; 12], |_, _| panic!("three probes already sent"));
     }
 
     #[test]
