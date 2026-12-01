@@ -120,31 +120,37 @@ it('orders six quick reactions after a clock rollback, even when writes finish o
   }
 });
 
-// Each renderer has its own module instance but shares the origin's storage and lock manager.
-it('restores both concurrent additions from separate group windows in tap order', async () => {
-  const locks = new Map<string, Promise<void>>();
-  vi.stubGlobal('navigator', { locks: { request(key: string, write: () => Promise<void>) {
+// Tier: component. Both windows can have the same future-dated history when the wall clock rolls back.
+it.each(['in order', 'reversed', 'concurrent'])('restores cross-window tap order after a clock rollback with %s receipts', async receipts => {
+  const locks = new Map<string, Promise<unknown>>();
+  vi.stubGlobal('navigator', { locks: { request<T>(key: string, write: () => Promise<T>) {
     const operation = (locks.get(key) ?? Promise.resolve()).then(write);
     locks.set(key, operation);
     return operation;
   } } });
   const firstWindow = createDesktopRecentGroupReactions();
   const secondWindow = createDesktopRecentGroupReactions();
-  const owner = 'quick-reaction-windows';
+  const owner = 'quick-reaction-windows-' + receipts;
+  const key = 'cindy.group-reactions.recent.v1.' + encodeURIComponent(owner);
+  localStorage.setItem(key, JSON.stringify([{ emoji: '💯', usedAt: 2000 }]));
   await Promise.all([firstWindow.load(owner), secondWindow.load(owner)]);
-  const time = Date.now();
   const now = vi.spyOn(Date, 'now');
   try {
-    now.mockReturnValue(time);
+    now.mockReturnValue(1000);
     const first = firstWindow.addition(owner, '🌱');
-    now.mockReturnValue(time + 100);
+    now.mockReturnValue(1100);
     const second = secondWindow.addition(owner, '🚀');
-    await Promise.all([second(), first()]);
+    if (receipts === 'concurrent') await Promise.all([first(), second()]);
+    else {
+      for (const accept of receipts === 'reversed' ? [second, first] : [first, second]) await accept();
+    }
     const reopened = createDesktopRecentGroupReactions();
     await reopened.load(owner);
-    expect(reopened.choices(owner).slice(0, 2)).toEqual(['🚀', '🌱']);
+    expect(reopened.choices(owner).slice(0, 3)).toEqual(['🚀', '🌱', '💯']);
   } finally {
     now.mockRestore();
+    localStorage.removeItem(key);
+    localStorage.removeItem(key + '/order');
   }
 });
 

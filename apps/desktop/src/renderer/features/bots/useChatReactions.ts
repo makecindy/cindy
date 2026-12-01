@@ -7,7 +7,7 @@ export function createDesktopRecentGroupReactions() {
   return createRecentGroupReactions({
     getItem: key => window.localStorage.getItem(key),
     setItem: (key, value) => window.localStorage.setItem(key, value),
-    withWriteLock: async (key, write) => navigator.locks ? navigator.locks.request(key, write) : write(),
+    withWriteLock: globalThis.navigator?.locks ? async (key, write) => await navigator.locks.request(key, write) : undefined,
   });
 }
 export const recentGroupReactions = createDesktopRecentGroupReactions();
