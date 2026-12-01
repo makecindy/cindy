@@ -24,6 +24,7 @@ import type { InstalledGhost } from '../../desktop/src/shared/ghost.js';
 import { GHOST_COMPOSER_LIST_CHANNEL } from '../../desktop/src/shared/ghostComposer.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../desktop/src/shared/pluginEngines.js';
 import {
+  codexResetScope,
   isPluginEngineProviderIdShape,
   isSubscriptionPoolProviderIdShape,
   isSubscriptionProvider,
@@ -54,6 +55,7 @@ import { getSessionUsageSince } from '../../desktop/src/main/localDb/dailySessio
 import { readRemoteBotSessionAccessBatch } from '../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.js';
 import { onClaudeSessionRouteChange, readClaudeSessionRoute } from '../../desktop/src/main/maker-host/claude-session-route-registry.js';
 import { isNativeProviderAuthBound } from '../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
+import { codexAccountDisplayKey } from '../../desktop/src/main/maker-host/codex-auth-identity.js';
 import { readCodexLocalAuthState } from '../../desktop/src/main/maker-host/codex-local-auth-state.js';
 import { copyProviderDisableOverrides } from '../../desktop/src/main/maker-host/model-disable-store.js';
 import { subscriptionImageModelId } from '../../desktop/src/main/cindy-media/sharedSubscriptionImage.js';
@@ -277,6 +279,8 @@ export interface HostUsageAndPluginsRegisterArgs {
   refuseWhileHeld(): void;
   /** Coexistence plan A: true while a desktop holds this profile. */
   isProfileHeld(): boolean;
+  /** Live controller authorization check (false once remote control is off or the controller is revoked). */
+  isControllerAuthorized(controllerDeviceId: string): boolean;
   emitScoped(channel: string, payload: unknown): void;
   defaultCatalogLocations(): Promise<{ status: 'complete' | 'degraded'; locations: ControlledModelLocation[] }>;
   defaultCatalogInvoke(
@@ -441,6 +445,9 @@ async function readDefaultSubscriptionPoolView(
       directory,
       status: authenticated ? 'ready' : 'signed-out',
       running: 0,
+      ...(ref.kind === 'openai'
+        ? { codexResetProviderId: readLegacyCodexProviderId(account.id) ?? codexResetScope(account.id) }
+        : {}),
       ...(usage ? { usage } : {}),
     };
   }));
@@ -932,6 +939,7 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
       },
       consumeResetCredit: async (params) => {
         assertScope();
+        refuseWhileHeld();
         const result = await codexPorts.consumeResetCredit(params, providerId);
         assertScope();
         return result;
@@ -1024,9 +1032,15 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
   });
 
   registry.register(MAKER_INVOKE.USAGE_CODEX_RATE_LIMIT_RESET, async ([idempotencyKey, providerId]) => {
-    assertSameAccountOwner('Codex rate limit reset requires the owner');
-    refuseWhileHeld();
-    assertCurrent();
+    const source = assertSameAccountOwner('Codex rate limit reset requires the owner');
+    const assertResetAuthorized = () => {
+      assertCurrent();
+      if (!args.isControllerAuthorized(source.controllerDeviceId)) {
+        throwIpcError('PERMISSION_DENIED', 'Controller access has been revoked');
+      }
+      refuseWhileHeld();
+    };
+    assertResetAuthorized();
     const key = requireString(idempotencyKey, 'idempotencyKey');
     if (!UUID_RE.test(key)) {
       throwIpcError('INVALID_PARAMS', 'idempotencyKey must be a UUID');
@@ -1034,21 +1048,32 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
     const id = providerId === undefined ? undefined : requireString(providerId, 'providerId');
     try {
       if (usagePorts?.consumeCodexRateLimitResetOverride) {
+        assertResetAuthorized();
         const result = await usagePorts.consumeCodexRateLimitResetOverride(key, id);
         assertCurrent();
         return result;
       }
       const scope = activeOwnerScopeKey();
       const accountKey = await accountKeyFor(id);
-      const result = await getResetService(id).consume(key);
+      assertResetAuthorized();
+      // Pass pre-dispatch guard into service.consume so controller revocation or a profile hold
+      // acquired during the async identity lookup aborts BEFORE offer.attempted=true and BEFORE
+      // dispatching irreversible consumeResetCredit.
+      const result = await getResetService(id).consume(key, () => {
+        if (scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
+          throwIpcError('PRECONDITION_FAILED', 'Account scope changed');
+        }
+        assertResetAuthorized();
+        return true;
+      });
       if (!current() || scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
         throwIpcError('PRECONDITION_FAILED', 'Account scope changed');
       }
       if (accountKey !== await accountKeyFor(id)) {
         throwIpcError('PRECONDITION_FAILED', 'ChatGPT account changed');
       }
-      // Refresh & persist pooled Codex account buckets after reset redemption and emit
-      // resetAccountId so settings cards refresh that account immediately (Desktop parity).
+      // Refresh & persist pooled Codex account buckets after reset redemption with accountFingerprint
+      // matching Desktop's restoreUsage verification, and emit resetAccountId so settings cards refresh.
       if (
         id?.startsWith(CODEX_POOL_RESET_PREFIX)
         && (result.outcome === 'reset' || result.outcome === 'alreadyRedeemed')
@@ -1059,12 +1084,22 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
           const pooled = resolveHostPooledCodexResetAccount(id);
           const codexPorts = usagePorts?.codexRateLimits;
           if (pooled && codexPorts) {
-            const refreshed = await codexPorts.readRateLimits(id);
+            const [refreshed, identityAfter] = await Promise.all([
+              codexPorts.readRateLimits(id),
+              codexPorts.readAccountIdentity(id),
+            ]);
             if (current() && scope === activeOwnerScopeKey() && !isProfileHeld()) {
               const now = Date.now();
               const projected = providerGroupCodexUsageFromReads(null, refreshed, now);
+              const accountFingerprint = identityAfter.email && identityAfter.accountId
+                ? codexAccountDisplayKey(identityAfter.email, identityAfter.accountId)
+                : undefined;
               if (projected) {
-                await writeStoredAccountUsage('openai', pooled.accountId, { ...projected, updatedAt: now });
+                await writeStoredAccountUsage('openai', pooled.accountId, {
+                  ...projected,
+                  ...(accountFingerprint ? { accountFingerprint } : {}),
+                  updatedAt: now,
+                });
               }
               emitScoped(SUBSCRIPTION_ACCOUNTS_CHANGED, {
                 providerId: 'openai',

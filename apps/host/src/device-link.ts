@@ -1434,6 +1434,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent,
     refuseWhileHeld,
     isProfileHeld: () => Boolean(deps.profileHold?.()),
+    isControllerAuthorized: controllerAllowed,
     emitScoped,
     defaultCatalogLocations: async () => {
       if (!deps.canRegister() || !deps.listAccountDeviceViews) return { status: 'complete', locations: [] };

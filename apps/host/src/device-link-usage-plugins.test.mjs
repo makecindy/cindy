@@ -53,6 +53,7 @@ import {
 import { accountOwnerPrefix, readPool, updatePool, writeAccountBindings } from '../../desktop/src/main/subscription-accounts/store.ts';
 import { createSubscriptionProvider } from '../../desktop/src/main/subscription-accounts/placement.ts';
 import { readModelDisableOverrides, setModelsDisabled } from '../../desktop/src/main/maker-host/model-disable-store.ts';
+import { codexAccountDisplayKey } from '../../desktop/src/main/maker-host/codex-auth-identity.ts';
 import { subscriptionImageModelId } from '../../desktop/src/main/cindy-media/sharedSubscriptionImage.ts';
 import { readStoredAccountUsage, writeStoredAccountUsage } from '../../desktop/src/main/usage/accountUsageStorage.ts';
 import { decodeUsageDeviceRowsResponse } from '../../desktop/src/main/usage/usageDeviceRows.ts';
@@ -118,6 +119,7 @@ let held = null;
 let apiKeyPresent = true;
 const codexRateLimitReads = [];
 let onBeforeCodexRateLimitReturn = null;
+let onReadCodexAccountIdentity = null;
 let orgAccount = true;
 let enterpriseEndpoint = 'https://model-access.test';
 let enterpriseQuotaPayload = {
@@ -246,10 +248,13 @@ before(async () => {
           consumedResets.push({ params, providerId });
           return { outcome: 'reset' };
         },
-        readAccountIdentity: async (providerId) => ({
-          email: providerId?.startsWith('openai-account:') ? 'pooled@example.com' : 'owner@example.com',
-          accountId: providerId?.startsWith('openai-account:') ? 'acct-pooled999999' : 'acct-1234567890',
-        }),
+        readAccountIdentity: async (providerId) => {
+          if (onReadCodexAccountIdentity) await onReadCodexAccountIdentity(providerId);
+          return {
+            email: providerId?.startsWith('openai-account:') ? 'pooled@example.com' : 'owner@example.com',
+            accountId: providerId?.startsWith('openai-account:') ? 'acct-pooled999999' : 'acct-1234567890',
+          };
+        },
       },
     },
     modelCatalog: {
@@ -1026,6 +1031,11 @@ test('round-3 regressions: legacy quota & subscriptionSessionId routing, split d
   assert.equal(pooledReset.result.outcome, 'reset');
   const persistedAfterReset = await readStoredAccountUsage('openai', secondaryId);
   assert.equal(persistedAfterReset?.appServerBuckets?.codex?.primary?.usedPercent, 42);
+  assert.equal(
+    persistedAfterReset?.accountFingerprint,
+    codexAccountDisplayKey('pooled@example.com', 'acct-pooled999999'),
+    'post-redemption pooled snapshot must preserve verified accountFingerprint',
+  );
   await waitFor(() => pushes.some(
     p => p.channel === SUBSCRIPTION_ACCOUNTS_CHANGED
       && p.payload?.providerId === 'openai'
@@ -1090,4 +1100,86 @@ test('round-3 regressions: legacy quota & subscriptionSessionId routing, split d
   });
   assert.equal(removedSessionScoped.ok, true, JSON.stringify(removedSessionScoped));
   assert.equal(removedSessionScoped.result, null);
+});
+
+test('round-4 regressions: codexResetProviderId preserves legacy connection IDs, and mid-flight profileHold or controller revocation aborts before consumeResetCredit', async () => {
+  const prefix = accountOwnerPrefix();
+  const legacyAcctId = `cindy-${prefix}-00000000-0000-4000-8000-000000000020`;
+  const nativeAcctId = `cindy-${prefix}-00000000-0000-4000-8000-000000000021`;
+
+  // 1. [P2] codexResetProviderId maps migrated legacy members to their original legacy provider ID.
+  await updatePool('openai', () => ({
+    strategy: 'order',
+    disconnected: false,
+    legacyCodexAccounts: { 'openai-legacy-1': legacyAcctId },
+    accounts: [
+      { id: 'default', paused: false, weight: 1 },
+      { id: legacyAcctId, paused: false, weight: 1 },
+      { id: nativeAcctId, paused: false, weight: 1 },
+    ],
+  }));
+  const openaiView = await controller.invoke('host', {
+    channel: SUBSCRIPTION_ACCOUNTS_CHANNEL,
+    args: [{ action: 'read', providerId: 'openai' }],
+  });
+  assert.equal(openaiView.ok, true, JSON.stringify(openaiView));
+  const resetIds = Object.fromEntries(openaiView.result.accounts.map(a => [a.id, a.codexResetProviderId]));
+  assert.equal(resetIds.default, 'openai');
+  assert.equal(resetIds[legacyAcctId], 'openai-legacy-1');
+  assert.equal(resetIds[nativeAcctId], `openai-account:${nativeAcctId}`);
+
+  // 2. [P1] Mid-flight profileHold during async readAccountIdentity aborts BEFORE consumeResetCredit.
+  const offerForHold = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMITS,
+    args: ['openai-legacy-1'],
+  });
+  assert.equal(offerForHold.ok, true, JSON.stringify(offerForHold));
+  assert.ok(offerForHold.result.resetOffer?.idempotencyKey);
+  const consumesBeforeHold = consumedResets.length;
+  let identityCalls = 0;
+  onReadCodexAccountIdentity = async () => {
+    identityCalls += 1;
+    // Trigger profileHold during the service.consume internal identity read (2nd readAccountIdentity).
+    if (identityCalls === 2) {
+      held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: Desktop holds this profile';
+    }
+  };
+  try {
+    const midHoldReset = await controller.invoke('host', {
+      channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMIT_RESET,
+      args: [offerForHold.result.resetOffer.idempotencyKey, 'openai-legacy-1'],
+    });
+    assert.equal(midHoldReset.ok, false, 'mid-flight profileHold must reject reset');
+    assert.match(midHoldReset.error.message, /Desktop holds this profile/);
+    assert.equal(consumedResets.length, consumesBeforeHold, 'consumeResetCredit must NOT run after mid-flight profileHold');
+  } finally {
+    onReadCodexAccountIdentity = null;
+    held = null;
+  }
+
+  // 3. [P1] Mid-flight controller revocation during async readAccountIdentity aborts BEFORE consumeResetCredit.
+  const offerForRevoke = await controller.invoke('host', {
+    channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMITS,
+    args: ['openai-legacy-1'],
+  });
+  assert.equal(offerForRevoke.ok, true, JSON.stringify(offerForRevoke));
+  assert.ok(offerForRevoke.result.resetOffer?.idempotencyKey);
+  const consumesBeforeRevoke = consumedResets.length;
+  identityCalls = 0;
+  onReadCodexAccountIdentity = async () => {
+    identityCalls += 1;
+    if (identityCalls === 2) {
+      await host.revoke('desktop');
+    }
+  };
+  try {
+    const midRevokeReset = await controller.invoke('host', {
+      channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMIT_RESET,
+      args: [offerForRevoke.result.resetOffer.idempotencyKey, 'openai-legacy-1'],
+    });
+    assert.equal(midRevokeReset.ok, false, 'mid-flight controller revocation must reject reset');
+    assert.equal(consumedResets.length, consumesBeforeRevoke, 'consumeResetCredit must NOT run after mid-flight revocation');
+  } finally {
+    onReadCodexAccountIdentity = null;
+  }
 });
