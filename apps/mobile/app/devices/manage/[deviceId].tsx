@@ -2,7 +2,7 @@ import { ErrorNotice } from '@/components/ErrorNotice';
 import { REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_PROTOCOL_VERSION } from '@cindy/device-link';
 import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import {
@@ -23,6 +23,7 @@ import {
   DeviceLiveStatusSection,
   DevicePeerUpdateBanner,
 } from '@/device-link/DeviceLiveStatusCard';
+import { DeviceInformationNativeList } from '@/device-link/DeviceInformationNativeList';
 import { DeviceManagementDialogs } from '@/device-link/DeviceManagementDialogs';
 import { platformLabel, toDeviceListItem } from '@/device-link/devices';
 import {
@@ -156,6 +157,11 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
     manager.refresh();
     void monitoring.refreshAll().finally(() => setPullRefreshing(false));
   }, [manager, monitoring]);
+  // iOS 原生列表的 refreshable 自己显示转圈,等 Promise 结束后收起。
+  const onNativeRefresh = useCallback(async () => {
+    manager.refresh();
+    await monitoring.refreshAll();
+  }, [manager, monitoring]);
 
   const onRequestUpdate = useCallback(() => {
     if (!device || monitoring.updateEntry?.kind !== 'available') return;
@@ -274,6 +280,28 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
 
   const busy = manager.loading || manager.renameSaving || manager.deleteSaving;
 
+  const heroGlyph = device ? (
+    <View style={styles.glyphTile}>
+      <DevicePlatformGlyph
+        color={colors.textPrimary}
+        deviceId={device.deviceId}
+        modelLabel={device.deviceInfo?.modelLabel}
+        name={device.name}
+        platform={device.platform}
+      />
+      <View style={[styles.glyphStatusDot, { backgroundColor: statusRingColor }]} />
+    </View>
+  ) : null;
+  const openTasks = () => push({ pathname: '/devices/[deviceId]', params: { deviceId, name: device?.name ?? '' } });
+  const openRemoteDesktop = () => push({
+    pathname: '/devices/desktop/[deviceId]',
+    params: { deviceId, deviceName: device?.name ?? '' },
+  });
+  const onCheckUpdateAgain = () => {
+    setUpdateFeedback(null);
+    void monitoring.checkUpdate();
+  };
+
   return (
     <SafeAreaView
       edges={simpleScreenSafeAreaEdges()}
@@ -306,7 +334,56 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
           {t('devices.management.notFound')}
         </Text>
       ) : null}
-      {device ? (
+      {device && heroGlyph && Platform.OS === 'ios' ? (
+        <DeviceInformationNativeList
+          glyph={heroGlyph}
+          title={device.name}
+          subtitle={heroSubtitle}
+          statusText={heroStatusText}
+          power={powerLabel ? { label: powerLabel, onBattery: liveStatus?.onBattery === true } : null}
+          actions={canOpen ? { onOpenTasks: openTasks, onOpenRemoteDesktop: openRemoteDesktop } : null}
+          update={monitoring.updateEligible ? {
+            entry: monitoring.updateEntry,
+            feedback: updateFeedback,
+            submitting: updateSubmitting,
+            onRequestUpdate,
+          } : null}
+          liveStatus={monitoring.statusEligible ? {
+            content: (
+              <DeviceLiveStatusSection
+                cpuModel={device.deviceInfo?.cpuLabel}
+                entry={monitoring.statusEntry}
+                onRefresh={() => void monitoring.refreshStatus()}
+                refreshing={monitoring.refreshingStatus}
+                showHeader={false}
+              />
+            ),
+            canRefresh: monitoring.statusEntry?.kind !== 'update-required',
+            refreshing: monitoring.refreshingStatus,
+            onRefresh: () => void monitoring.refreshStatus(),
+          } : null}
+          appVersion={{
+            value: device.appVersion ?? unknown,
+            eligible: monitoring.updateEligible,
+            entry: monitoring.updateEntry,
+            onCheckAgain: onCheckUpdateAgain,
+            onRequestUpdate,
+          }}
+          fields={specFields.map(([key, value, label]) => ({
+            key,
+            value,
+            label: label ?? t(`devices.management.fields.${key}`),
+          }))}
+          busy={busy}
+          onRename={() => {
+            if (!busy) manager.openRename(device);
+          }}
+          onDelete={() => {
+            if (!busy) manager.openDelete(device);
+          }}
+          onRefresh={onNativeRefresh}
+        />
+      ) : device ? (
         <ScrollView
           contentContainerStyle={styles.content}
           refreshControl={(
@@ -323,21 +400,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
           {/* 1. Hero Device Identity + Primary Thumb-Reach Actions */}
           <View style={styles.heroBlock} testID="deviceInformation.hero">
             <View style={styles.heroTopRow}>
-              <View style={styles.glyphTile}>
-                <DevicePlatformGlyph
-                  color={colors.textPrimary}
-                  deviceId={device.deviceId}
-                  modelLabel={device.deviceInfo?.modelLabel}
-                  name={device.name}
-                  platform={device.platform}
-                />
-                <View
-                  style={[
-                    styles.glyphStatusDot,
-                    { backgroundColor: statusRingColor },
-                  ]}
-                />
-              </View>
+              {heroGlyph}
               <View style={styles.heroCopy}>
                 <Text numberOfLines={2} style={styles.heroTitle}>
                   {device.name}
@@ -378,12 +441,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
                 <Pressable
                   accessibilityLabel={t('devices.list.menu.showDeviceTasks')}
                   accessibilityRole="button"
-                  onPress={() =>
-                    push({
-                      pathname: '/devices/[deviceId]',
-                      params: { deviceId, name: device.name },
-                    })
-                  }
+                  onPress={openTasks}
                   style={({ pressed }) => [
                     styles.heroPrimaryButton,
                     pressed && mobileInteractionStyles.pressed,
@@ -402,12 +460,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
                 <Pressable
                   accessibilityLabel={t('remoteDesktop.title')}
                   accessibilityRole="button"
-                  onPress={() =>
-                    push({
-                      pathname: '/devices/desktop/[deviceId]',
-                      params: { deviceId, deviceName: device.name },
-                    })
-                  }
+                  onPress={openRemoteDesktop}
                   style={({ pressed }) => [
                     styles.heroSecondaryButton,
                     pressed && mobileInteractionStyles.pressed,
@@ -452,10 +505,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
               appVersion={device.appVersion ?? unknown}
               eligible={monitoring.updateEligible}
               entry={monitoring.updateEntry}
-              onCheckAgain={() => {
-                setUpdateFeedback(null);
-                void monitoring.checkUpdate();
-              }}
+              onCheckAgain={onCheckUpdateAgain}
               onRequestUpdate={onRequestUpdate}
             />
             {specFields.map(([key, value, label]) => (

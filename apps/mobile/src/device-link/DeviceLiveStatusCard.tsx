@@ -47,11 +47,14 @@ export function DeviceLiveStatusSection({
   entry,
   refreshing,
   onRefresh,
+  showHeader = true,
 }: {
   cpuModel?: string | null;
   entry: MachineStatusEntry | undefined;
   refreshing: boolean;
   onRefresh(): void;
+  /** iOS 原生分组列表自己画分组标题与刷新按钮时传 false。 */
+  showHeader?: boolean;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -59,7 +62,7 @@ export function DeviceLiveStatusSection({
 
   const canRefresh = entry?.kind !== 'update-required';
 
-  const header = (
+  const header = showHeader ? (
     <View style={styles.sectionHeader}>
       <Text accessibilityRole="header" style={styles.sectionTitle}>
         {t('devices.management.liveStatus.sectionTitle')}
@@ -90,7 +93,7 @@ export function DeviceLiveStatusSection({
         </Pressable>
       ) : null}
     </View>
-  );
+  ) : null;
 
   if (!entry || entry.kind === 'loading') {
     return (

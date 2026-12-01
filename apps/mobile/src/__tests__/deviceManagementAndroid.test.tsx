@@ -91,13 +91,22 @@ vi.mock("@expo/ui", () => ({
 vi.mock("@expo/ui/swift-ui", () => {
   const container = ({ children }: { children?: ReactNode }) => createElement("div", null, children);
   const SwipeActions = Object.assign(container, { Actions: container });
-  return { Button: container, Circle: () => null, HStack: container, VStack: container, List: container, Section: container, SwipeActions, Text: container };
+  // iOS 行主体与更新胶囊都是原生 Button;带 testID 的按钮记录下来供断言点击目标。
+  const Button = (props: Captured & { children?: ReactNode }) => {
+    if (props.testID) captured.listItems.push(props);
+    return createElement("div", null, props.label as ReactNode, props.children);
+  };
+  return { Button, Circle: () => null, HStack: container, Image: () => null, List: container,
+    ProgressView: () => null, RNHostView: container, Section: container, Spacer: () => null, SwipeActions,
+    Text: container, VStack: container };
 });
 vi.mock("@expo/ui/swift-ui/modifiers", () => {
   const modifier = () => ({});
-  return { accessibilityLabel: (label: string) => ({ label }), disabled: modifier, font: modifier,
-    foregroundStyle: modifier, frame: modifier, labelStyle: modifier, listRowBackground: modifier,
-    listStyle: modifier, refreshable: modifier, scrollContentBackground: modifier, tint: modifier };
+  return { accessibilityLabel: (label: string) => ({ label }), background: modifier, buttonStyle: modifier,
+    contentShape: modifier, controlSize: modifier, disabled: modifier, fixedSize: modifier, font: modifier,
+    foregroundStyle: modifier, frame: modifier, labelStyle: modifier, lineLimit: modifier, listRowBackground: modifier,
+    listStyle: modifier, monospacedDigit: modifier, padding: modifier, refreshable: modifier,
+    scrollContentBackground: modifier, shapes: { capsule: modifier, rectangle: modifier }, tint: modifier };
 });
 vi.mock("react-i18next", async (importOriginal) => ({
   ...await importOriginal<typeof import("react-i18next")>(),
@@ -355,6 +364,36 @@ describe("Android device management follows iOS interactions", () => {
       busy: true,
       platform: 'darwin',
     });
+  });
+
+  // Regression: the iOS list rendered the available version as plain text, so iOS users could
+  // not start a remote update from the list. The capsule must request confirmation for its own
+  // row without opening details, and the row must show progress while the request is pending.
+  it('lets iOS rows request a remote update from the version capsule and show pending progress', () => {
+    const onRequestPeerUpdate = vi.fn();
+    const onOpen = vi.fn();
+    const target = { ...device('mac', true), platform: 'darwin', appVersion: '2.3.1' };
+    const available = {
+      kind: 'available' as const, currentVersion: '2.3.1', targetVersion: '2.4.0', busy: false, platform: 'darwin', ready: true,
+    };
+    const props = {
+      busy: false, onDelete: vi.fn(), onOpen, onRename: vi.fn(), onRefresh: vi.fn(async () => undefined),
+      onRequestPeerUpdate, peerUpdates: new Map([['mac', available]]), rows: [row(target, 'Online', 'just now')],
+    };
+    expect(renderToStaticMarkup(createElement(IOSDeviceManagementList, props))).toContain('2.4.0');
+    const capsule = captured.listItems.find((item) => item.testID === 'deviceManagement.updateBadge.mac');
+    (capsule?.onPress as () => void)();
+    expect(onRequestPeerUpdate).toHaveBeenCalledWith({
+      deviceId: 'mac', deviceName: 'Mac mac', currentVersion: '2.3.1', targetVersion: '2.4.0', busy: false, platform: 'darwin',
+    });
+    expect(onOpen).not.toHaveBeenCalled();
+
+    captured.listItems.length = 0;
+    const pending = renderToStaticMarkup(
+      createElement(IOSDeviceManagementList, { ...props, peerUpdateSubmittingDeviceId: 'mac' }),
+    );
+    expect(pending).toContain('devices.management.peerUpdate.updatingShort');
+    expect(captured.listItems.some((item) => item.testID === 'deviceManagement.updateBadge.mac')).toBe(false);
   });
 
   // Regression: passing no roster made two cached ID-as-name devices indistinguishable.

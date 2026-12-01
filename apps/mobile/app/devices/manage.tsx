@@ -251,6 +251,7 @@ function DeviceManagementContent() {
         liveStatuses={monitoring.statuses}
         peerUpdates={monitoring.updates}
         onRequestPeerUpdate={onRequestPeerUpdate}
+        peerUpdateSubmittingDeviceId={updateSubmitting ? updateTarget?.deviceId ?? null : null}
         onOpen={(device) =>
           guardedPush({
             pathname: '/devices/manage/[deviceId]',
