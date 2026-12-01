@@ -340,6 +340,7 @@ export function installRemoteAgentHost(options: {
     });
   };
   const allocations = new Map<string, Promise<void>>();
+  const reservedDirectRoutes = new Set<string>();
   let standbyPreparations = 0;
   const standbyInFlightByExecutor = new Map<string, number>();
   const directTaskContext = (controller: string, sessionId: string) => {
@@ -1325,14 +1326,33 @@ export function installRemoteAgentHost(options: {
         while (allocations.has(routeKey)) await allocations.get(routeKey);
         const countStandbyByExecutor = (at: number) => {
           const counts = new Map<string, number>(standbyInFlightByExecutor);
+          const seenStandbyKeys = new Set<string>();
           let liveTotal = 0;
-          for (const route of directRoutes.values()) {
+          for (const [key, route] of directRoutes) {
             if (route.standbyOnly && route.expiresAt > at) {
+              seenStandbyKeys.add(key);
               liveTotal += 1;
               counts.set(route.executorDeviceId, (counts.get(route.executorDeviceId) ?? 0) + 1);
             }
           }
+          const self = getSelfDeviceId();
+          if (self) {
+            for (const saved of usage.listActiveDirectReceiptRoutes(providerShareOwnerKey())) {
+              if (saved.ownerDeviceId !== self || !saved.standbyOnly || saved.committedAt === undefined || saved.expiresAt <= at) continue;
+              const key = JSON.stringify([providerShareGuestPeer(saved.shareId, saved.memberId, saved.guestDeviceId), saved.sessionId]);
+              if (seenStandbyKeys.has(key)) continue;
+              seenStandbyKeys.add(key);
+              liveTotal += 1;
+              counts.set(saved.executorDeviceId, (counts.get(saved.executorDeviceId) ?? 0) + 1);
+            }
+          }
           return { total: liveTotal + standbyPreparations, liveTotal, counts };
+        };
+        let reservedRouteSlot = false;
+        const releaseDirectRouteReservation = () => {
+          if (!reservedRouteSlot) return;
+          reservedDirectRoutes.delete(routeKey);
+          reservedRouteSlot = false;
         };
         let reservedStandbyExecutor: string | undefined;
         const releaseStandbyReservation = () => {
@@ -1372,28 +1392,33 @@ export function installRemoteAgentHost(options: {
         if (!remoteModelAccess.allowsDelegatedExecution(access.providerId, request.model, access.memberId)) {
           return unavailable(remoteModelAccess.allows(access.providerId, request.model, access.memberId) ? 'policy' : 'model');
         }
-        if (!directRoutes.has(routeKey) && directRoutes.size >= maxDirectRoutes) {
-          const now = Date.now();
-          const expiredPurged = purgeExpiredDirectRoutes(now);
-          if (!directRoutes.has(routeKey) && directRoutes.size >= maxDirectRoutes) {
-            let standbyCount = 0;
-            for (const route of directRoutes.values()) {
-              if (route.standbyOnly && route.expiresAt > now) standbyCount += 1;
+        if (!directRoutes.has(routeKey)) {
+          if (directRoutes.size + reservedDirectRoutes.size >= maxDirectRoutes) {
+            const now = Date.now();
+            const expiredPurged = purgeExpiredDirectRoutes(now);
+            if (!directRoutes.has(routeKey) && directRoutes.size + reservedDirectRoutes.size >= maxDirectRoutes) {
+              let standbyCount = 0;
+              for (const route of directRoutes.values()) {
+                if (route.standbyOnly && route.expiresAt > now) standbyCount += 1;
+              }
+              warnCapacity('direct_routes', 'provider group direct route table is full', {
+                stage: 'allocation',
+                reason: 'capacity',
+                op: request.op,
+                activeCount: directRoutes.size + reservedDirectRoutes.size,
+                expiredPurged,
+                standbyCount,
+                limit: maxDirectRoutes,
+              });
+              return unavailable('capacity');
             }
-            warnCapacity('direct_routes', 'provider group direct route table is full', {
-              stage: 'allocation',
-              reason: 'capacity',
-              op: request.op,
-              activeCount: directRoutes.size,
-              expiredPurged,
-              standbyCount,
-              limit: maxDirectRoutes,
-            });
-            return unavailable('capacity');
           }
+          reservedDirectRoutes.add(routeKey);
+          reservedRouteSlot = true;
         }
         const { identity, location, joinedAt } = directTaskContext(controller, request.sessionId);
         const old = restoreDirectRoute(controller, request.sessionId) ?? undefined;
+        if (directRoutes.has(routeKey)) releaseDirectRouteReservation();
         const group = readProviderGroup(access.providerId);
         const shareRoute = readDeviceLinkSettings().agentNetEnabled
           && (agentNetSharingRoute('provider-share', peer.shareId)
@@ -1598,7 +1623,8 @@ export function installRemoteAgentHost(options: {
               load, standbyLimit, standbyOnly: receiptRoute.standbyOnly,
               ...(granted.linkedShareAgentNet ? { linkedShareAgentNet: true as const } : {}),
               lastStatusAt: effectiveRetained ? effectiveOld!.lastStatusAt : Date.now() });
-            // The committed standby route is now counted in directRoutes; release the in-flight reservation.
+            // The committed route is now counted in directRoutes; release in-flight reservations.
+            releaseDirectRouteReservation();
             releaseStandbyReservation();
             const standbyCurrent = standby && standbyLimit === standbyLimitFor(access.providerId, selected.memberKey,
               selected.agentDeviceId, selected.providerId);
@@ -1693,6 +1719,7 @@ export function installRemoteAgentHost(options: {
           }
           throw error;
         } finally {
+          releaseDirectRouteReservation();
           releaseStandbyReservation();
           if (preparing) standbyPreparations--;
           if (allocations.get(routeKey) === turn) allocations.delete(routeKey);

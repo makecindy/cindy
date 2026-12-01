@@ -15,6 +15,8 @@ import { remoteControlAccessGeneration } from './remoteControlAccess.js';
 
 const LEASE_MS = 30 * 60_000;
 const MAX_LEASES = 512;
+/** Keep at least 75% of executor lease capacity available for primary tasks across owner restarts and multiple issuers. */
+const MAX_STANDBY_ONLY_LEASES = 128;
 /** A completed turn can report its counters just after its execution lease expires. */
 const RECEIPT_GRACE_MS = 5 * 60_000;
 const MAX_RECEIPT_AUTHORITIES = 20_000;
@@ -45,7 +47,7 @@ const leases = new Map<string, Map<string, Lease>>();
 /** Accounting only: never consulted by guest admission, model access, or run lifetime. */
 const receiptOnlyAuthorities = new Map<string, ReceiptAuthority>();
 const pending = new Map<string, { mark: symbol; generation: string; ownerDeviceId: string;
-  cleanupEpoch: number }>();
+  cleanupEpoch: number; standbyOnly?: true }>();
 const blockedPeers = new Map<string, { ownerScope: string; ownerDeviceId: string }>();
 const peerDenialHistory = new Map<string, { ownerScope: string; reason: 'expired' | 'revoked' }>();
 const standbyReservations = new Map<string, { providerId: string; until: number; active?: true }>();
@@ -244,6 +246,21 @@ export function releaseUnusedAgentNetStandby(peer: string, sessionId: string, ge
   return true;
 }
 
+function standbyOnlyLeaseCount(excludeKey?: string): number {
+  const keys = new Set<string>();
+  for (const [peer, tasks] of leases) {
+    for (const [sessionId, lease] of tasks) {
+      if (!lease.standby?.only) continue;
+      const key = receiptKey(peer, sessionId);
+      if (key !== excludeKey) keys.add(key);
+    }
+  }
+  for (const [pendingKey, grant] of pending) {
+    if (grant.standbyOnly && pendingKey !== excludeKey) keys.add(pendingKey);
+  }
+  return keys.size;
+}
+
 /** A grant only comes from a same-account, authenticated device-link peer; runHost checks that before calling. */
 export async function applyProviderShareDelegation(ownerDeviceId: string, request: Delegate,
   check: typeof checkProviderShareDelegation = checkProviderShareDelegation, availability = false): Promise<boolean> {
@@ -291,7 +308,10 @@ export async function applyProviderShareDelegation(ownerDeviceId: string, reques
   if (!request.generation) throw new Error('REMOTE_AGENT_INVALID');
   const count = [...leases.values()].reduce((sum, entries) => sum + entries.size, 0);
   if (!isRemoteProviderInvocationAllowed(request.providerId)
-    || (!tasks?.has(request.sessionId) && count >= MAX_LEASES)) throw new Error('REMOTE_AGENT_UNAVAILABLE');
+    || (!tasks?.has(request.sessionId) && count >= MAX_LEASES)
+    || (request.standby?.only && standbyOnlyLeaseCount(key) >= MAX_STANDBY_ONLY_LEASES)) {
+    throw new Error('REMOTE_AGENT_UNAVAILABLE');
+  }
   if (tasks && [...tasks.values()].some((lease) => lease.ownerDeviceId !== ownerDeviceId)) {
     throw new Error('REMOTE_AGENT_INVALID');
   }
@@ -300,7 +320,8 @@ export async function applyProviderShareDelegation(ownerDeviceId: string, reques
     ? { providerEpoch: remoteProviderAccessEpoch(request.providerId), controlEpoch: remoteControlAccessGeneration() } : undefined;
   const mark = Symbol();
   pending.set(key, { mark, generation: request.generation, ownerDeviceId,
-    cleanupEpoch: request.cleanupEpoch ?? 0 });
+    cleanupEpoch: request.cleanupEpoch ?? 0,
+    ...(request.standby?.only ? { standbyOnly: true as const } : {}) });
   let approved: Awaited<ReturnType<typeof check>>;
   try {
     approved = await check({ shareId: request.shareId, memberId: request.memberId,
@@ -355,7 +376,9 @@ export async function applyProviderShareDelegation(ownerDeviceId: string, reques
       && standbyEpoch.providerEpoch === remoteProviderAccessEpoch(request.providerId)
       && standbyEpoch.controlEpoch === remoteControlAccessGeneration()
       ? { ...request.standby, ...standbyEpoch, proofId: approved.proofId } : undefined;
-    if (request.standby?.only && !standby) throw new Error('REMOTE_AGENT_UNAVAILABLE');
+    if (request.standby?.only && (!standby || standbyOnlyLeaseCount(key) >= MAX_STANDBY_ONLY_LEASES)) {
+      throw new Error('REMOTE_AGENT_UNAVAILABLE');
+    }
     const original = previous?.standby;
     const sameStandby = standby && original && previous.model === request.model && previous.access.providerId === request.providerId
       && original.agentKind === standby.agentKind && original.limit === standby.limit && original.providerEpoch === standby.providerEpoch

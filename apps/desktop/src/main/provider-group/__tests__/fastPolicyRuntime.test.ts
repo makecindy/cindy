@@ -1494,6 +1494,93 @@ describe('directRoutes capacity governance and observability', () => {
     });
     // Primary allocation on the same executor must still succeed.
     expect(await allocate('primary-after-standby-cap')).toMatchObject({ deviceId: 'one' });
+
+    // Simulate O restarting with an empty in-memory directRoutes map while the durable
+    // receipt ledger still holds the unexpired standby grant; standby headroom must stay enforced.
+    const delegateCallsBeforeRestart = state.delegateCalls.length;
+    disposeRemoteAgentHost();
+    installRemoteAgentHost({
+      userDataDir: path.join(temporary, state.owner),
+      getMaker: () => { throw Error('Allocation must not start an agent on O'); },
+      directRouteLimits: { maxRoutes: 10, maxStandbyRoutes: 4, maxStandbyRoutesPerExecutor: 1 },
+    });
+    const restartedDirect = state.hostDeps!.directGuestExecution!;
+    expect(await restartedDirect.allocate(guestPeer, { op: 'standby-prepare', ...task, sessionId: randomUUID() })).toBeNull();
+    expect(state.delegateCalls).toHaveLength(delegateCallsBeforeRestart);
+    expect(await restartedDirect.allocate(guestPeer, {
+      op: 'allocate', ...task, sessionId: 'primary-after-restart',
+    })).toMatchObject({ deviceId: 'one' });
+  });
+
+  // Unit: concurrent distinct allocations arriving when only 1 directRoutes slot
+  // remains must reserve that slot synchronously before the first await so the
+  // second call fails closed without overshooting maxRoutes, and a failed
+  // allocation must release its reservation cleanly.
+  it('reserves direct-route slots before awaiting allocation and releases on failure', async () => {
+    state.direct = true;
+    state.usage = createProviderShareUsageStore(usageFile());
+    await state.usage.reconcileMemberGenerations(state.owner, 'self', ownedShareSnapshot()!);
+    installRemoteAgentHost({
+      userDataDir: path.join(temporary, state.owner),
+      getMaker: () => { throw Error('Allocation must not start an agent on O'); },
+      directRouteLimits: { maxRoutes: 2, maxStandbyRoutes: 1 },
+    });
+    const direct = state.hostDeps!.directGuestExecution!;
+    const task = { agentKind: 'codex' as const, model: 'gpt-5' };
+
+    // Occupy 1 of 2 slots so exactly 1 slot remains free.
+    expect(await allocate('existing-1')).toMatchObject({ deviceId: 'one' });
+
+    // Gate plan() so the first concurrent allocation pauses after reserving the last slot.
+    let releaseFirstPlan!: () => void;
+    const firstPlanGate = new Promise<void>(resolve => { releaseFirstPlan = resolve; });
+    let firstPlanEntered!: () => void;
+    const firstEntered = new Promise<void>(resolve => { firstPlanEntered = resolve; });
+    let planCalls = 0;
+    state.plan.mockImplementation(async () => {
+      planCalls += 1;
+      firstPlanEntered();
+      await firstPlanGate;
+      return { kind: 'member', agentDeviceId: 'one', providerId: 'openai', memberKey: 'device:one:openai', sameAccount: true };
+    });
+
+    // Fail the first allocation during grant to verify the reserved slot is released in finally.
+    state.failGrant = true;
+    const first = direct.allocate(guestPeer, { op: 'allocate', ...task, sessionId: 'race-fail-a' });
+    await firstEntered;
+    await expect(direct.allocate(guestPeer, {
+      op: 'allocate', ...task, sessionId: 'race-overflow-b', preferredExecutorDeviceId: 'one',
+    })).rejects.toThrow(/\[REMOTE_AGENT_BUSY\] \[SHARED_TASK_RECOVERY_capacity\] \[SHARED_TASK_STAGE_allocation\]/);
+    expect(planCalls).toBe(1);
+    const fullWarns = state.warnings.filter(([msg]) => msg === 'provider group direct route table is full');
+    expect(fullWarns).toHaveLength(1);
+    expect(fullWarns[0][1]).toMatchObject({ activeCount: 2, limit: 2, reason: 'capacity' });
+
+    releaseFirstPlan();
+    expect(await first).toBeNull();
+
+    // Reservation was released on failure: now run two concurrent allocations with grants
+    // succeeding and verify only 1 enters plan() and succeeds while the 2nd is refused.
+    state.failGrant = false;
+    let releaseSecondPlan!: () => void;
+    const secondPlanGate = new Promise<void>(resolve => { releaseSecondPlan = resolve; });
+    let secondPlanEntered!: () => void;
+    const secondEntered = new Promise<void>(resolve => { secondPlanEntered = resolve; });
+    planCalls = 0;
+    state.plan.mockImplementation(async () => {
+      planCalls += 1;
+      secondPlanEntered();
+      await secondPlanGate;
+      return { kind: 'member', agentDeviceId: 'one', providerId: 'openai', memberKey: 'device:one:openai', sameAccount: true };
+    });
+
+    const winner = direct.allocate(guestPeer, { op: 'allocate', ...task, sessionId: 'race-win-a' });
+    await secondEntered;
+    const loser = direct.allocate(guestPeer, { op: 'allocate', ...task, sessionId: 'race-lose-b' });
+    expect(await loser).toBeNull();
+    expect(planCalls).toBe(1);
+    releaseSecondPlan();
+    expect(await winner).toMatchObject({ deviceId: 'one' });
   });
 
   // Unit: concurrent standby-prepare calls that pass plan() together must still
