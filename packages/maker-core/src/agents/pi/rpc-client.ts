@@ -16,6 +16,7 @@
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { Logger } from '../../interfaces/logger.js';
 
+import { describeExtensionLoadFailure } from './extension-load-diagnostics.js';
 import type { PiDisconnectReason, PiTransport } from './transport.js';
 
 export { attachJsonlReader } from './transport.js';
@@ -197,9 +198,13 @@ export class PiRpcProcess {
   }
 
   private createExitError(message: string): Error {
-    return new Error(this.startupStderr
-      ? `${message}\nPi startup stderr:\n${this.startupStderr}`
-      : message);
+    if (!this.startupStderr) return new Error(message);
+    // 扩展加载因写盘失败时(Pi 把 .ts 转译进系统临时目录的 jiti 缓存，
+    // 临时卷带用户配额时会 EDQUOT)，补一段现场：临时目录、缓存目录、剩余空间。
+    // 没有这段，用户只能看到「回复未完成」，无从知道写在哪里。
+    const diagnostics = describeExtensionLoadFailure(this.startupStderr);
+    const head = `${message}\nPi startup stderr:\n${this.startupStderr}`;
+    return new Error(diagnostics ? `${head}\n${diagnostics}` : head);
   }
 
   get isClosed(): boolean {
