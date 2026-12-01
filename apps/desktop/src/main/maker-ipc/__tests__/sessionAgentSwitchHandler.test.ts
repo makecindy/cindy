@@ -292,6 +292,32 @@ it('rebuilds a same-engine route when Smart Routing moves the task to another lo
   expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1', expect.stringContaining('你好'), undefined);
 });
 
+// Unit, PR #14279: the local Worker switch uses an async admission guard. The existing
+// successful handoff only covers a caller that stays authorized while reading history.
+it('leaves the old runtime and account binding intact if handoff admission expires during history read', async () => {
+  let authorized = true;
+  const { deps } = makeDeps({
+    getSessionRow: vi.fn(async () => makeRow({ agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai' })),
+    listMessagesForHandoff: vi.fn(async () => {
+      authorized = false;
+      return [{ role: 'user', content: '继续', createdAt: 1 }];
+    }),
+  });
+  const expired = new Error('Worker control expired');
+  const commit = vi.fn(async () => {});
+
+  await expect(performSessionAgentSwitch(deps, {
+    ...validParams, providerId: 'openai', applyNow: true, preserveModelGroupBinding: true,
+    localSubscriptionAccount: { changes: true, commit },
+    beforeMutation: async () => {
+      if (!authorized) throw expired;
+    },
+  })).rejects.toBe(expired);
+  expect(deps.closeSession).not.toHaveBeenCalled();
+  expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+  expect(commit).not.toHaveBeenCalled();
+});
+
 it('rejects an unavailable same-device connection before closing or changing the source', async () => {
   const { deps } = makeDeps({
     getSessionRow: vi.fn(async () => makeRow({ agentKind: 'codex', model: 'gpt-5.5', agentDeviceId: 'mini', providerId: 'openai-sub-aaaaaaaa' })),

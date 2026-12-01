@@ -1649,6 +1649,7 @@ import {
   resolveCompatibleSessionRuntimeEffort,
   resolveSessionRuntimeAxes,
   sessionRuntimeControlOwnerEpochMatches,
+  sessionRuntimeGenerationMatches,
   settlePendingSessionRuntimeMutation,
   startSessionRuntimeFallbackTurn,
   type FallbackRouteProfile,
@@ -20035,6 +20036,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       }
     },
     setWorkerRuntime: async ({ callerLeadSessionId, workerId, expectedGeneration, patch }) => {
+      const generationConflict = new Error('Worker runtime generation changed; read it again before retrying.');
       try {
         const { assertCurrent } = await captureOrcaTaskAuthority();
         const found = await orcaTeamService.resolveWorkerSession({ callerLeadSessionId, workerId });
@@ -20054,6 +20056,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         await assertCurrent();
         // Without a generation the request still fails if the runtime changes during the call.
         const generation = expectedGeneration ?? getSessionRuntimeControlSnapshot(found.sessionId).generation;
+        const assertGenerationCurrent = () => {
+          if (!sessionRuntimeGenerationMatches(found.sessionId, generation)) throw generationConflict;
+        };
+        assertGenerationCurrent();
         const requestedModelGroup = patch.modelGroup?.trim() || undefined;
         if (requestedModelGroup) {
           if (
@@ -20094,57 +20100,128 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const resolvedHarness: AgentKind =
             resolved.route.agentKind === 'cc' ? 'claude-code' : resolved.route.agentKind;
           const resolvedDeviceId = resolved.route.agentDeviceId ?? null;
-          const currentProfiles = await readSessionRuntimeProfiles(found.sessionId);
-          const currentEffective = currentProfiles?.effective;
-          const sameHarness = currentEffective ? currentEffective.agentKind === resolvedHarness : false;
-          const sameDevice = currentEffective
-            ? (currentEffective.agentDeviceId ?? null) === resolvedDeviceId
-            : false;
-          const boundAccountId = resolved.route.accountId
-            ? readSessionBoundSubscriptionAccount(found.sessionId, resolved.route.providerId)
-            : undefined;
-          const accountChanges = Boolean(
-            resolved.route.accountId && boundAccountId && boundAccountId !== resolved.route.accountId,
-          );
-          await assertCurrent();
-          if (accountChanges) {
-            const live = getMaker().getSession(found.sessionId);
-            if (isSessionInTurn(found.sessionId) || live?.isTurnRunning() || (live?.listBackgroundTasks().length ?? 0) > 0) {
+          return await withSendToSessionLock(found.sessionId, async () => {
+            await assertCurrent();
+            assertGenerationCurrent();
+            const currentProfiles = await readSessionRuntimeProfiles(found.sessionId);
+            const currentEffective = currentProfiles?.effective;
+            const sameHarness = currentEffective ? currentEffective.agentKind === resolvedHarness : false;
+            const sameDevice = currentEffective
+              ? (currentEffective.agentDeviceId ?? null) === resolvedDeviceId
+              : false;
+            const boundAccountId = !resolvedDeviceId && resolved.route.accountId
+              ? readSessionBoundSubscriptionAccount(found.sessionId, resolved.route.providerId)
+              : undefined;
+            const accountChanges = Boolean(
+              resolved.route.accountId && boundAccountId && boundAccountId !== resolved.route.accountId,
+            );
+            await assertCurrent();
+            assertGenerationCurrent();
+            if (accountChanges) {
+              const live = getMaker().getSession(found.sessionId);
+              if (isSessionInTurn(found.sessionId) || live?.isTurnRunning() || (live?.listBackgroundTasks().length ?? 0) > 0) {
+                return {
+                  ok: false,
+                  errorCode: 'CONFLICT',
+                  message: 'Worker is busy; retry the account switch when it is idle.',
+                } as const;
+              }
+              const result = await performSessionAgentSwitch(agentSwitchDeps, {
+                sessionId: found.sessionId,
+                targetAgentKind: resolvedHarness,
+                agentDeviceId: resolvedDeviceId,
+                model: resolved.route.model,
+                providerId: resolved.route.providerId,
+                ...(patch.effort !== undefined
+                  ? { effort: patch.effort }
+                  : resolved.route.effort
+                    ? { effort: resolved.route.effort as Effort }
+                    : {}),
+                ...(patch.fastMode !== undefined
+                  ? { fastMode: patch.fastMode }
+                  : resolved.route.fastMode !== undefined
+                    ? { fastMode: resolved.route.fastMode }
+                    : {}),
+                applyNow: true,
+                assertSelectionCurrent: assertGenerationCurrent,
+                beforeMutation: assertCurrent,
+                preserveModelGroupBinding: true,
+                routeChangeAttribution: { by: 'model-group', reason: 'explicit' },
+                localSubscriptionAccount: routedLocalAccountStep(
+                  found.sessionId,
+                  resolved.route.providerId,
+                  resolved.route.accountId,
+                  true,
+                  () => {
+                    if (resolved.decisionId) desktopModelGroupRuntime.resolver.commit(resolved.decisionId);
+                  },
+                ),
+              });
+              if (!result.switched) {
+                return {
+                  ok: false,
+                  errorCode: 'CONFLICT',
+                  message: 'Worker account switch did not land; read its runtime and retry.',
+                } as const;
+              }
+              bindModelGroupSession(
+                found.sessionId,
+                { type: 'route', id: requestedModelGroup },
+                modelGroupCandidateKey(resolved.route),
+                Date.now(),
+                patch.effort !== undefined ? { taskEffort: true } : {},
+              );
               return {
-                ok: false,
-                errorCode: 'CONFLICT',
-                message: 'Worker 正在运行，账号切换会在 Worker 空闲后重试。',
-              };
+                ok: true,
+                status: 'applied',
+                generation: recordUserSessionRuntimeMutation(found.sessionId),
+                effectiveProfile: {
+                  agentKind: resolvedHarness,
+                  agentDeviceId: resolvedDeviceId,
+                  model: resolved.route.model,
+                  providerId: resolved.route.providerId,
+                  effort: (patch.effort ?? resolved.route.effort ?? null) as Effort | null,
+                  fastMode: patch.fastMode ?? resolved.route.fastMode ?? false,
+                },
+                pendingMutation: null,
+                workerId: found.workerId,
+                sessionId: found.sessionId,
+                modelGroup: requestedModelGroup,
+              } as const;
             }
-            const result = await performSessionAgentSwitch(agentSwitchDeps, {
-              sessionId: found.sessionId,
-              targetAgentKind: resolvedHarness,
-              agentDeviceId: resolvedDeviceId,
-              model: resolved.route.model,
-              providerId: resolved.route.providerId,
-              ...(patch.effort !== undefined
-                ? { effort: patch.effort }
-                : resolved.route.effort
-                  ? { effort: resolved.route.effort as Effort }
-                  : {}),
-              ...(patch.fastMode !== undefined
-                ? { fastMode: patch.fastMode }
-                : resolved.route.fastMode !== undefined
-                  ? { fastMode: resolved.route.fastMode }
-                  : {}),
-              applyNow: true,
+            const result = await sessionControlService.setSessionRuntime({
+              targetSessionId: found.sessionId,
+              expectedGeneration: generation,
+              beforeMutation: assertCurrent,
               preserveModelGroupBinding: true,
-              routeChangeAttribution: { by: 'model-group', reason: 'explicit' },
-              localSubscriptionAccount: routedLocalAccountStep(
+              patch: {
+                ...(sameHarness ? {} : { harness: resolvedHarness }),
+                ...(sameDevice ? {} : { agentDeviceId: resolvedDeviceId }),
+                model: resolved.route.model,
+                providerId: resolved.route.providerId,
+                ...(patch.effort !== undefined
+                  ? { effort: patch.effort }
+                  : resolved.route.effort
+                    ? { effort: resolved.route.effort as Effort }
+                    : {}),
+                ...(patch.fastMode !== undefined
+                  ? { fastMode: patch.fastMode }
+                  : resolved.route.fastMode !== undefined
+                    ? { fastMode: resolved.route.fastMode }
+                    : {}),
+              },
+            });
+            if (!result.ok) return result;
+            try {
+              if (resolved.decisionId) desktopModelGroupRuntime.resolver.commit(resolved.decisionId);
+            } catch {}
+            if (!resolved.route.agentDeviceId) {
+              await pinRoutedLocalSource(
                 found.sessionId,
                 resolved.route.providerId,
                 resolved.route.accountId,
-                true,
-                () => {
-                  if (resolved.decisionId) desktopModelGroupRuntime.resolver.commit(resolved.decisionId);
-                },
-              ),
-            });
+              ).catch(() => undefined);
+            }
             bindModelGroupSession(
               found.sessionId,
               { type: 'route', id: requestedModelGroup },
@@ -20152,73 +20229,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               Date.now(),
               patch.effort !== undefined ? { taskEffort: true } : {},
             );
-            if (!result.switched && result.deferred) {
-              return {
-                ok: false,
-                errorCode: 'CONFLICT',
-                message: 'Worker 账号切换尚未落地，请在下一条消息前重试。',
-              };
-            }
-            return {
-              ok: true,
-              status: 'applied',
-              generation: getSessionRuntimeControlSnapshot(found.sessionId).generation,
-              effectiveProfile: {
-                agentKind: resolvedHarness,
-                agentDeviceId: resolvedDeviceId,
-                model: resolved.route.model,
-                providerId: resolved.route.providerId,
-                effort: (patch.effort ?? resolved.route.effort ?? null) as Effort | null,
-                fastMode: patch.fastMode ?? resolved.route.fastMode ?? false,
-              },
-              pendingMutation: null,
-              workerId: found.workerId,
-              sessionId: found.sessionId,
-              modelGroup: requestedModelGroup,
-            };
-          }
-          const result = await sessionControlService.setSessionRuntime({
-            targetSessionId: found.sessionId,
-            expectedGeneration: generation,
-            beforeMutation: assertCurrent,
-            preserveModelGroupBinding: true,
-            patch: {
-              ...(sameHarness ? {} : { harness: resolvedHarness }),
-              ...(sameDevice ? {} : { agentDeviceId: resolvedDeviceId }),
-              model: resolved.route.model,
-              providerId: resolved.route.providerId,
-              ...(patch.effort !== undefined
-                ? { effort: patch.effort }
-                : resolved.route.effort
-                  ? { effort: resolved.route.effort as Effort }
-                  : {}),
-              ...(patch.fastMode !== undefined
-                ? { fastMode: patch.fastMode }
-                : resolved.route.fastMode !== undefined
-                  ? { fastMode: resolved.route.fastMode }
-                  : {}),
-            },
+            return { ...result, workerId: found.workerId, sessionId: found.sessionId, modelGroup: requestedModelGroup };
           });
-          if (!result.ok) return result;
-          try {
-            if (resolved.decisionId) desktopModelGroupRuntime.resolver.commit(resolved.decisionId);
-          } catch {}
-          if (!resolved.route.agentDeviceId) {
-            await pinRoutedLocalSource(
-              found.sessionId,
-              resolved.route.providerId,
-              resolved.route.accountId,
-              true,
-            ).catch(() => undefined);
-          }
-          bindModelGroupSession(
-            found.sessionId,
-            { type: 'route', id: requestedModelGroup },
-            modelGroupCandidateKey(resolved.route),
-            Date.now(),
-            patch.effort !== undefined ? { taskEffort: true } : {},
-          );
-          return { ...result, workerId: found.workerId, sessionId: found.sessionId, modelGroup: requestedModelGroup };
         }
         const { modelGroup: _ignoredModelGroup, ...concretePatch } = patch;
         const result = await sessionControlService.setSessionRuntime({
@@ -20226,6 +20238,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
         return result.ok ? { ...result, workerId: found.workerId, sessionId: found.sessionId } : result;
       } catch (err) {
+        if (err === generationConflict) {
+          return { ok: false, errorCode: 'CONFLICT', message: generationConflict.message };
+        }
         return {
           ok: false,
           errorCode: 'INTERNAL',

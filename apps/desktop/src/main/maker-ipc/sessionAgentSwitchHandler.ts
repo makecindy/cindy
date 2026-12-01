@@ -1535,11 +1535,9 @@ export async function performSessionAgentSwitch(
     && targetAgentDeviceId !== currentAgentDeviceId;
 
   return deps.withCloseSuppressed(sessionId, async () => {
-    // The companion may have been disabled or moved while history was read.
-    // Its host guard is asynchronous; a still-current input lease is not enough.
-    if (params.providerGroupRelocation && row.source === 'bot') {
+    // Account handoff authority or companion configuration can change while history is read.
+    if (subscriptionAccountChanges || (params.providerGroupRelocation && row.source === 'bot')) {
       await params.beforeMutation?.();
-      params.assertSelectionCurrent?.();
     }
     throwIfAgentSwitchAborted(signal);
     params.assertSelectionCurrent?.();
@@ -1691,7 +1689,9 @@ export async function performSessionAgentSwitch(
       }
     }
 
-    if (params.providerGroupRelocation && row.source === 'bot') await params.beforeMutation?.();
+    if (subscriptionAccountChanges || (params.providerGroupRelocation && row.source === 'bot')) {
+      await params.beforeMutation?.();
+    }
     if (rebuildingRoute) assertTransferCurrent();
     params.assertSelectionCurrent?.();
     params.onRelocationMutationStart?.();
