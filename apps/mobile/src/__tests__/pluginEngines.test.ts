@@ -21,7 +21,12 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { ANTIGRAVITY_MARK_DATA_URL } from '@cindy/maker-shared/branding';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
-import { applyPluginEnginePick, buildRemoteCreateSessionOptions, type NewSessionDraft } from '@/session/newSession';
+import {
+  applyPluginEnginePick,
+  applyRemoteAgentPick,
+  buildRemoteCreateSessionOptions,
+  type NewSessionDraft,
+} from '@/session/newSession';
 import {
   buildPluginEngineGroups,
   formatPluginEngineModelQuota,
@@ -283,6 +288,31 @@ describe('creating a task on a plugin engine', () => {
   it('leaves the built-in options untouched when no engine is picked', () => {
     expect(buildRemoteCreateSessionOptions(applyPluginEnginePick(draft, null))).toMatchObject({
       agentKind: 'claude-code', providerId: 'xd', model: 'claude-fable-5', fastMode: true, agentDeviceId: 'mac-mini',
+    });
+  });
+
+  // 2026-12-01 防御性回归：若草稿曾残留 pluginEngine，取消插件引擎或改选远程内置模型后不得继续幽灵发送 acp。
+  // 最小失败输入：带 pluginEngine + agentDeviceId 的草稿经 applyPluginEnginePick(_, null) 或 applyRemoteAgentPick(_, remote)。
+  it('clears a stale pluginEngine when switching back to a local or remote built-in model', () => {
+    const poisoned = applyPluginEnginePick(draft, {
+      providerId: DSH, model: 'deepseek-v4', effort: 'high', permissionMode: 'default', agentDeviceId: 'mac-studio',
+    });
+    const localOpts = buildRemoteCreateSessionOptions(applyPluginEnginePick(poisoned, null));
+    expect(localOpts).toMatchObject({
+      agentKind: 'claude-code', providerId: 'xd', model: 'claude-fable-5', fastMode: true,
+    });
+    expect(localOpts).not.toHaveProperty('agentDeviceId');
+
+    const remoteOpts = buildRemoteCreateSessionOptions(
+      applyPluginEnginePick(
+        applyRemoteAgentPick(poisoned, {
+          deviceId: 'mac-mini', agentKind: 'codex', model: 'gpt-6', providerId: 'openai', effort: 'medium', fastMode: false,
+        }),
+        null,
+      ),
+    );
+    expect(remoteOpts).toMatchObject({
+      agentKind: 'codex', providerId: 'openai', model: 'gpt-6', effort: 'medium', fastMode: false, agentDeviceId: 'mac-mini',
     });
   });
 });
