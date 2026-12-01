@@ -69,7 +69,7 @@ async function until(predicate, label) {
   throw new Error(`Did not observe ${label}`);
 }
 
-async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses } = {}) {
+async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, startupLosses, extraRooms = 0 } = {}) {
   const profile = mkdtempSync(path.join(os.tmpdir(), 'cindy-g2-host-'));
   const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
   delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
@@ -84,6 +84,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   setSessionOpeningModelAdmission(async body => ({ model: 'stored-model', agentKind: 'cc', providerId: 'xd', ...body }));
   const scope = { id: randomUUID(), kind: 'group', name: 'Design review', state: 'joined', response_mode: 'mentioned',
     revision: 1, created_at: new Date(t0).toISOString(), updated_at: new Date(t0).toISOString() };
+  const rooms = [scope, ...Array.from({ length: extraRooms }, (_, index) => ({ ...scope, id: randomUUID(), name: `Review ${index + 1}` }))];
   const [humanId, botActor, assistantId, guestId, peerActor] = Array.from({ length: 5 }, () => randomUUID());
   const botId = 'cloud-buddy', peerId = 'desktop-buddy';
   for (const [id, name] of [[botId, 'Cloud buddy'], [peerId, 'Desktop buddy']]) {
@@ -131,12 +132,12 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   }
   function say(sender, text, extras = {}) {
     const value = { id: randomUUID(), authorId: sender.id, author: sender, seq: String(messages.length + 1),
-      revision: 1, origin: 'user', threadRootId: null, content: [{ type: 'text', text }], created_at: new Date(t0).toISOString(), ...extras };
+      revision: 1, origin: 'user', conversationId: scope.id, threadRootId: null, content: [{ type: 'text', text }], created_at: new Date(t0).toISOString(), ...extras };
     messages.unshift(value);
     return value;
   }
   function enqueue(message, input = {}) {
-    const value = { id: randomUUID(), conversation_id: scope.id, bot_id: botActor, source_message_id: message.id,
+    const value = { id: randomUUID(), conversation_id: message.conversationId, bot_id: botActor, source_message_id: message.id,
       requester_id: message.authorId, context_seq: message.seq, access_mode: message.authorId === humanId ? 'owner' : 'chat',
       access_revision: 1, status: 'queued', epoch: 1, created_at: new Date(t0).toISOString(), ...input };
     executions.set(value.id, value);
@@ -145,13 +146,13 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
   }
   async function request(route, _signal, method = 'GET', body, actorId, beforeHop) {
     beforeHop?.();
-    requests.push({ route, method, body, actorId });
+    requests.push({ route, method, body, actorId, at: Date.now() });
     if (route === '/me') {
       lose('identity');
       return { actor: human, deviceId: hostId, capabilities: legacy ? {} : sendCaps, groupAssistantActorId: assistantId };
     }
     if (route === '/actors') { lose('directory'); return structuredClone(actors); }
-    if (route === '/conversations?limit=100') return [scope];
+    if (route === '/conversations?limit=100') return rooms;
     if (route === '/executions/availability') {
       assert.equal(actorId, undefined, 'availability uses the signed-in account, not a delegated bot');
       lose('availability');
@@ -177,20 +178,23 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       if (value) lose('claim');
       return result;
     }
-    const endpoint = route.replace(`/conversations/${scope.id}`, '');
-    if (endpoint === '/snapshot') return { room: { ...scope }, members: structuredClone(members),
-      messages: structuredClone(messages), assistantComputers: [{ id: hostId, name: 'Cloud' }, { id: deskId, name: 'Desk' }],
+    const room = rooms.find(item => route.startsWith(`/conversations/${item.id}/`));
+    if (!room) throw new Error(`Unexpected fixture route ${method} ${route}`);
+    const endpoint = route.slice(`/conversations/${room.id}`.length);
+    const roomMessages = messages.filter(message => message.conversationId === room.id);
+    if (endpoint === '/snapshot') return { room: { ...room }, members: structuredClone(members),
+      messages: structuredClone(roomMessages), assistantComputers: [{ id: hostId, name: 'Cloud' }, { id: deskId, name: 'Desk' }],
       cursor: String(cursor), reads: [] };
     if (endpoint === '/members') return structuredClone(members);
     if (endpoint.startsWith('/messages?')) {
       const query = new URLSearchParams(endpoint.split('?')[1]);
-      return messages.filter(m => (!query.has('before') || BigInt(m.seq) < BigInt(query.get('before')))
+      return roomMessages.filter(m => (!query.has('before') || BigInt(m.seq) < BigInt(query.get('before')))
         && (!query.has('threadRootId') || m.threadRootId === query.get('threadRootId')));
     }
-    if (endpoint.startsWith('/execution-failures?')) return [...executions.values()].filter(e => e.status === 'failed');
+    if (endpoint.startsWith('/execution-failures?')) return [...executions.values()].filter(e => e.status === 'failed' && e.conversation_id === room.id);
     if (endpoint === '/executions') {
       lose('scan');
-      return [...executions.values()].map(e => ({ ...e }));
+      return [...executions.values()].filter(e => e.conversation_id === room.id).map(e => ({ ...e }));
     }
     if (endpoint === '/plans' && method === 'POST') {
       const plan = { id: randomUUID(), kind: 'work', status: 'proposed', creator_id: humanId, revision: 1,
@@ -210,7 +214,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
         plan.current_step = body.action === 'start' ? 0 : body.action === 'continue' ? plan.current_step + 1 : plan.current_step;
         plan.status = 'running';
         plan.steps[plan.current_step].status = 'running';
-        enqueue(messages.find(m => m.id === plan.source_message_id), {
+        enqueue(roomMessages.find(m => m.id === plan.source_message_id), {
           bot_id: plan.steps[plan.current_step].botId, plan_id: plan.id, plan_step: plan.current_step,
         });
       } else plan.status = 'stopped';
@@ -225,7 +229,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     if (endpoint === '/messages' && method === 'POST') {
       if (receipts.has(body.operationId)) return receipts.get(body.operationId);
       const bot = actors.find(a => a.id === actorId);
-      const source = say(bot ?? human, '', { content: body.content, ...(body.threadRootId ? { threadRootId: body.threadRootId } : {}) });
+      const source = say(bot ?? human, '', { conversationId: room.id, content: body.content, ...(body.threadRootId ? { threadRootId: body.threadRootId } : {}) });
       const receipt = { id: source.id, revision: 1 };
       receipts.set(body.operationId, receipt);
       if (!bot && !body.deferExecution && body.mentions?.includes(botActor)) enqueue(source);
@@ -236,7 +240,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
     }
     if (endpoint.startsWith('/messages/')) {
       const [, , id, action] = endpoint.split('/');
-      const message = messages.find(m => m.id === id);
+      const message = roomMessages.find(m => m.id === id);
       if (action === 'continue') { enqueue(message); return {}; }
       if (action === 'cancel-planning') return {};
       if (!message) throw new ChatResponseError('MESSAGE_NOT_FOUND', 404);
@@ -259,7 +263,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       if (['complete', 'fail', 'cancel'].includes(body.action)) {
         row.status = body.action === 'complete' ? 'succeeded' : body.action === 'fail' ? 'failed' : 'cancelled';
         if (body.detail) row.failure_code = body.detail.code ?? 'RUNTIME_ERROR';
-        if (body.content) say(actors.find(a => a.id === row.bot_id), '', { origin: 'bot', content: body.content });
+        if (body.content) say(actors.find(a => a.id === row.bot_id), '', { conversationId: room.id, origin: 'bot', content: body.content });
         const plan = plans.find(p => p.id === row.plan_id);
         if (plan) {
           plan.steps[row.plan_step].status = body.action === 'complete' ? 'done' : 'failed';
@@ -378,7 +382,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       await advance();
     }
   } else await get();
-  return { scope, human, botActor, actor, assistantId, guest, peerActor, requests, sockets, messages, members, failures, executions, plans, waiting,
+  return { scope, rooms, human, botActor, actor, assistantId, guest, peerActor, requests, sockets, messages, members, failures, executions, plans, waiting,
     get, act, send, say, enqueue, notice, push, advance, tools, launch,
     async sendToSession(sessionId, args) {
       const provider = toolService.providers.find(p => p.name === 'cindy_helper');
@@ -558,6 +562,36 @@ test('wakes work deferred while resolving the active companion lane', async t =>
   assert.match(thread.sent[0], /Continue in another thread/);
   assert.equal(first.status, 'running');
   assert.equal(next.status, 'running');
+});
+
+// Five other rooms exceed the four-read batch. An open first turn must not strand the last reminder (§4.4).
+test('drains every advertised room in bounded batches while the first room stays busy', async t => {
+  const f = await fixture(t, { extraRooms: 5 });
+  const first = f.enqueue(f.say(f.human, 'Keep this first room running'));
+  await f.advance();
+  const main = await until(() => f.maker().listActiveSessions().find(routeActor), 'the original running group');
+  const before = f.requests.length;
+  const work = f.rooms.slice(1).map(room => f.enqueue(f.say(f.human, `Work independently in ${room.name}`, { conversationId: room.id })));
+  for (let i = 0; i < 8; i++) await f.advance();
+  const sessions = await until(() => {
+    const active = f.maker().listActiveSessions().filter(routeActor);
+    return active.length === f.rooms.length && active;
+  }, 'all the announced rooms reaching the vendor');
+  assert.equal(first.status, 'running');
+  assert.equal(main.sent.length, 1);
+  assert.ok(work.every(row => row.status === 'running'));
+  for (const room of f.rooms.slice(1)) {
+    assert.equal(sessions.filter(session => session.sent[0].includes(`Work independently in ${room.name}`)).length, 1);
+  }
+  const scans = f.requests.slice(before).filter(req => /^\/conversations\/[^/]+\/executions$/.test(req.route));
+  assert.ok(Object.values(Object.groupBy(scans, request => request.at)).every(batch => batch.length <= 4));
+  const liveScopes = new Set();
+  for (const event of f.sockets[0].sent) {
+    if (!event.scope?.startsWith('conversation:')) continue;
+    if (event.type === 'subscribe') liveScopes.add(event.scope);
+    if (event.type === 'unsubscribe') liveScopes.delete(event.scope);
+    assert.ok(liveScopes.size <= 4);
+  }
 });
 
 function dbLaneCount(id) {

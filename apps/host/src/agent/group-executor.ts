@@ -10,7 +10,7 @@ const WAKE_COALESCE_MS = 250;
 const LEASE_HEARTBEAT_MS = 15_000;
 const SETTLEMENT_RETRY_MS = 2_000;
 const MAX_PARALLEL_ACTIONS = 4;
-const MAX_HINT_ROOMS = 4;
+const MAX_ROOM_SCANS_PER_PASS = 4;
 const AVAILABILITY_BATCH = 128;
 const ROOM_AUTHORITY_CHANGES = new Set(['execution.changed', 'membership.changed', 'conversation.updated', 'plan.changed']);
 const workHint = z.object({ botId: chatId, conversationId: chatId });
@@ -54,7 +54,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
   const gate = createWorkRequestGate(error => error instanceof ChatResponseError ? error : {});
   const requests = new Map<string, ClaimBody>();
   const actionRetries = new Map<string, ActionRetry>();
-  const pending = new Map<string, Set<string>>();
+  const pending = new Set<string>();
   const waitingForLane = new Set<string>();
   const acting = new Set<string>();
   const runCursors = new Map<string, string>();
@@ -237,21 +237,22 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
         return;
       }
     }
-    const rooms = pending.get(actor) ?? new Set();
-    if (room && rooms.size < MAX_HINT_ROOMS) rooms.add(room);
-    pending.set(actor, rooms);
+    if (room) core.noteRoomWork(actor, room);
+    pending.add(actor);
     schedule();
   }
-  async function takeWork(actor: string, rooms: Set<string>) {
-    for (const room of rooms) core.noteRoomWork(actor, room);
+  async function takeWork(actor: string) {
     const uncertain = requests.get(actor);
     const status = core.workStatus(actor);
     if (uncertain || !status.busy) {
       const execution = await core.claim(actor, uncertain?.executionId);
       if (current() && execution) {
-        if (rooms.size) waitingForLane.add(actor);
+        if (status.hasHints) waitingForLane.add(actor);
         accept(execution, actor);
-      } else core.clearWorkHints(actor);
+      } else if (uncertain?.executionId && status.busy) {
+        // A definitive empty receipt only resolves that execution, not the other announced rooms.
+        noteWork(actor);
+      } else if (!pending.has(actor)) core.clearWorkHints(actor);
       return;
     }
     if (!status.ready) {
@@ -263,7 +264,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
       if (!current() || !claimable(actor)) return false;
       gate.check();
       return true;
-    }, true);
+    }, { roomLimit: MAX_ROOM_SCANS_PER_PASS, more: () => noteWork(actor) });
   }
   function accept(execution: Execution, actor: string) {
     if (execution.bot_id !== actor || !chatId.safeParse(execution.id).success
@@ -334,18 +335,17 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     if (reconciling) return;
     if (needsReconcile && now >= reconcileAfter) { void reconcile(); return; }
     const limit = gate.recoveringFromRateLimit ? 1 : MAX_PARALLEL_ACTIONS;
-    for (const [actor, rooms] of pending) {
+    for (const actor of pending) {
       if (acting.size >= limit) break;
       if (directoryStale || acting.has(actor) || now < (actionRetries.get(actor)?.retryAt ?? 0)) continue;
       pending.delete(actor);
       if (!claimable(actor)) continue;
       acting.add(actor);
-      void takeWork(actor, rooms).then(() => { actionRetries.delete(actor); }, error => {
+      void takeWork(actor).then(() => { actionRetries.delete(actor); }, error => {
         if (current() && canRetry(error)) {
           actionRetries.set(actor, retryAction(actionRetries.get(actor)?.failures ?? 0, error));
           // Both a failed room scan and an unanswered claim leave announced work outstanding.
-          if (!rooms.size) noteWork(actor);
-          else for (const room of rooms) noteWork(actor, room);
+          noteWork(actor);
         } else actionRetries.delete(actor);
         report(error, 'work');
       }).finally(() => {

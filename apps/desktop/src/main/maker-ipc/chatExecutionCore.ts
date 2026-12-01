@@ -1482,29 +1482,45 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
    * one in the main timeline or another Thread, while turns in one conversation stay in order. The
    * server offers the oldest work first, so this names each execution it may take.
    */
-  async function claimBesideRuns(actorId: string, runs: Running[], mayRequest: () => boolean = () => true, retryLaneReads = false) {
+  async function claimBesideRuns(actorId: string, runs: Running[], mayRequest: () => boolean = () => true,
+    batch?: { roomLimit: number; more: () => void }) {
     const assistant = !!ports.assistantActorId && actorId === ports.assistantActorId;
     const lanes = new Set(runs.map(run => run.lane));
     const hints = queuedHints.get(actorId) ?? new Map<string, WorkHint>();
     const rooms = new Set([...hints.values()].map(hint => hint.roomId));
     const swept = new Set<string>();
-    let laneReadError: unknown;
+    let workReadError: unknown;
     if (Date.now() >= (laneSweeps.get(actorId) ?? 0)) {
       laneSweeps.set(actorId, Date.now() + LANE_SWEEP_MS);
-      for (const run of runs) { rooms.add(run.execution.conversation_id); swept.add(run.execution.conversation_id); }
+      for (const run of runs) {
+        const roomId = run.execution.conversation_id;
+        if (batch && !rooms.has(roomId)) {
+          // A sweep deferred to the next batch must survive the current sweep's cooldown.
+          hints.set(`room:${roomId}`, { roomId });
+          queuedHints.set(actorId, hints);
+        }
+        rooms.add(roomId); swept.add(roomId);
+      }
     }
+    let scanned = 0;
     for (const room of [...rooms].sort()) {
       if (!mayRequest()) return;
       const observed = [...hints].filter(([, hint]) => hint.roomId === room);
       // Only notices still waiting out an empty claim: nothing to ask this room yet.
       if (assistant && !swept.has(room) && observed.every(([key]) => Date.now() < (emptyAssistantClaims.get(key)?.retryAt ?? 0))) continue;
+      if (batch && scanned >= batch.roomLimit) { batch.more(); break; }
+      scanned++;
       const retireHint = (key: string, hint: WorkHint) => { if (hints.get(key) === hint) hints.delete(key); };
       let rows: Execution[];
       try {
         rows = await workApi<Execution[]>(`/conversations/${room}/executions`);
       } catch (error) {
         // Left or removed from the room: its notices can never be taken, and the next rooms still are.
-        if (!(error instanceof ChatResponseError) || ![403, 404, 410].includes(error.status)) throw error;
+        if (!(error instanceof ChatResponseError) || ![403, 404, 410].includes(error.status)) {
+          if (!batch || (error instanceof ChatResponseError && !retryableResponse(error))) throw error;
+          workReadError ??= error;
+          continue;
+        }
         for (const [key, hint] of observed) retireHint(key, hint);
         if (assistant) forgetEmptyAssistantClaims(room);
         continue;
@@ -1532,7 +1548,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         let lane: string;
         try { lane = await executionLane(row, true); }
         catch (error) {
-          if (retryLaneReads && (!(error instanceof ChatResponseError) || retryableResponse(error))) laneReadError ??= error;
+          if (batch && (!(error instanceof ChatResponseError) || retryableResponse(error))) workReadError ??= error;
           continue;
         }
         if (lanes.has(lane)) { hints.delete(row.id); continue; }
@@ -1556,7 +1572,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       }
     }
     if (!hints.size && queuedHints.get(actorId) === hints) queuedHints.delete(actorId);
-    if (laneReadError !== undefined) throw laneReadError;
+    if (workReadError !== undefined) throw workReadError;
   }
   const checking = new Set<Running>();
   const recheck = new Set<Running>();
@@ -1708,8 +1724,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       emptyAssistantClaims.delete(execution.id);
       void runExecution(execution);
     },
-    scan(actorId: string, mayRequest: () => boolean, retryLaneReads = false) {
-      return claimBesideRuns(actorId, runsOf(actorId), mayRequest, retryLaneReads);
+    scan(actorId: string, mayRequest: () => boolean, batch?: { roomLimit: number; more: () => void }) {
+      return claimBesideRuns(actorId, runsOf(actorId), mayRequest, batch);
     },
     clearWorkHints(actorId: string) { queuedHints.delete(actorId); },
     noteQueuedExecution, noteRoomWork,
@@ -1718,7 +1734,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       for (const run of runs) resolveLane(run);
       const nextLaneLookup = runs.reduce((next, run) => !run.lane && !run.laneLookup && run.laneLookupAfter !== undefined
         ? Math.min(next, run.laneLookupAfter) : next, Infinity);
-      return { id: actorId, busy: runs.length > 0, ready: runs.every(run => run.lane), nextLaneLookup };
+      return { id: actorId, busy: runs.length > 0, ready: runs.every(run => run.lane), nextLaneLookup,
+        hasHints: Boolean(queuedHints.get(actorId)?.size) };
     },
     runLocation(executionId: string): Readonly<Pick<Running, 'started' | 'sessionId' | 'accepted' | 'clientId' | 'executor'>> | undefined {
       return running.get(executionId);
