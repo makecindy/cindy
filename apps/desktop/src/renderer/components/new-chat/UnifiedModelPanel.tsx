@@ -743,6 +743,7 @@ function UnifiedModelPanelContent({
     },
   });
   const favoriteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const favoriteFeedbackMountedRef = useRef(true);
   // 选中行对齐是程序化滚动,它触发的 scroll 事件不代表用户意图,不该收起浮层。
   const suppressScrollDismissRef = useRef(false);
   const previousSelectionRef = useRef<string | null>(null);
@@ -1302,12 +1303,14 @@ function UnifiedModelPanelContent({
     setFlyAnchor(null);
     setFlyAnchorEl(null);
   }, []);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    favoriteFeedbackMountedRef.current = true;
+    return () => {
+      favoriteFeedbackMountedRef.current = false;
       if (favoriteTimerRef.current !== null) clearTimeout(favoriteTimerRef.current);
-    },
-    [],
-  );
+      favoriteTimerRef.current = null;
+    };
+  }, []);
 
   // 切换事务 in-flight 时面板会 interactionDisabled 置灰,但浮层不能收 —— 收了就是
   // 「改思维闪关菜单」(Chris 2026-08-20):改档走 performAgentSwitch → disabled → 浮层没了。
@@ -1353,6 +1356,8 @@ function UnifiedModelPanelContent({
 
   /** ☆ 点亮 0.7s 后恢复(规格 §1.5:源头行不持有收藏态,只给一次动作反馈)。 */
   const flashFavorite = (key: string) => {
+    // Saving can finish after the picker unmounts, after its timer cleanup ran.
+    if (!favoriteFeedbackMountedRef.current) return;
     setJustFavorited(key);
     if (favoriteTimerRef.current !== null) clearTimeout(favoriteTimerRef.current);
     favoriteTimerRef.current = setTimeout(() => {
