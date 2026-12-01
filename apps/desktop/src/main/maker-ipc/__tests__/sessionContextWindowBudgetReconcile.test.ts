@@ -70,6 +70,16 @@ describe('session context window budget reconciler', () => {
     expect(h.applyRuntimeSetModelChange).toHaveBeenCalledOnce();
   });
 
+  it('rebuilds with the current source without recording an explicit subscription reselection', async () => {
+    h.applyRuntimeSetModelChange.mockImplementation(async () => ({ status: 'applied' }));
+    const { sessionContextWindowBudgetApplier } = reconcileWith({});
+    await sessionContextWindowBudgetApplier('task-1', { previous: null, next: 300_000 });
+    expect(h.applyRuntimeSetModelChange).toHaveBeenCalledOnce();
+    const input = h.applyRuntimeSetModelChange.mock.calls[0]?.[0] as { providerId?: string; forceSessionRebuild?: boolean; explicitSubscriptionSourceSelection?: boolean };
+    expect(input).toMatchObject({ providerId: 'xd', forceSessionRebuild: true });
+    expect(input.explicitSubscriptionSourceSelection).toBeUndefined();
+  });
+
   it.each([
     ['applied', true],
     ['deferred', false],

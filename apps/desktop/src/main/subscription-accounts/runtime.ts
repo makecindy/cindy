@@ -3468,7 +3468,8 @@ export async function acquireSubscriptionAccount(
     && (ref.providerId !== (binding.via ?? provider) || explicitSource === ref.providerId)) {
     if (options.resuming !== false) throw new Error('The task subscription account changed');
     binding = undefined;
-    if (taskKey) clearExplicitSubscriptionSourceSelection(taskKey.slice('task:'.length));
+    // Keep the explicit selection until bind() succeeds. A full remaining account,
+    // failed credential read, or failed start must still hand off on retry (#14486).
   } else if (taskKey && binding && accountProviderId(provider, binding.accountId) === ref.providerId
     && explicitSource === ref.providerId) {
     clearExplicitSubscriptionSourceSelection(taskKey.slice('task:'.length));
@@ -4057,6 +4058,13 @@ export async function acquireSubscriptionAccount(
       assertCurrent();
       await writeAccountBindings(ids, provider, selected, ref.providerId, boundFork ? () => assertCurrent() : undefined);
       assertCurrent();
+      for (const id of ids) {
+        if (!id.startsWith('task:')) continue;
+        const sessionId = id.slice('task:'.length);
+        if (readExplicitSubscriptionSourceSelection(sessionId) === ref.providerId) {
+          clearExplicitSubscriptionSourceSelection(sessionId);
+        }
+      }
     },
     reserveForTask: (taskId) => {
       assertCurrent();
