@@ -32,6 +32,7 @@ import {
   parseDesktopIceReply,
   parseRemoteDesktopRequest,
   isRemoteDesktopChannelRequest,
+  type RemoteDesktopCapabilities,
   type RemoteDesktopIceRequest,
   type RemoteDesktopIceReply,
   type RemoteDesktopDisplay,
@@ -358,6 +359,7 @@ const controlledOverlay = new ControlledOverlay(
 export interface RemoteDesktopControllerDirectory {
   name(peer: string): string | undefined;
   revoke(peer: string): Promise<void>;
+  notifyRemoteDesktopEnabled?(enabled: boolean): void;
 }
 let controllerDirectory: RemoteDesktopControllerDirectory | null = null;
 // The privacy masks replace the overlay for as long as they are requested.
@@ -968,12 +970,29 @@ export async function requestRemoteDesktop(
   source: 'relay' | 'media' = 'relay',
 ): Promise<unknown> {
   const settings = readDeviceLinkSettings();
-  if (
-    !settings.remoteControlEnabled ||
-    !settings.remoteDesktopEnabled ||
-    settings.revokedControllers.includes(peer)
-  )
+  if (!settings.remoteControlEnabled || settings.revokedControllers.includes(peer))
     throw new Error('DESKTOP_UNAVAILABLE');
+  if (!settings.remoteDesktopEnabled) {
+    // Read-only availability probes from authorized, unrevoked peers receive a
+    // structured disabled capability reply instead of an IPC error storm; all
+    // capture/control/credential operations remain strictly rejected.
+    if (
+      source === 'relay' &&
+      value !== null &&
+      typeof value === 'object' &&
+      !Array.isArray(value) &&
+      (value as { op?: unknown }).op === 'capabilities'
+    ) {
+      return {
+        version: 1,
+        enabled: false,
+        canControl: false,
+        platform: process.platform,
+        displays: [],
+      } satisfies RemoteDesktopCapabilities;
+    }
+    throw new Error('DESKTOP_UNAVAILABLE');
+  }
   if (
     (process.platform === 'darwin' || process.platform === 'linux') &&
     value !== null &&
@@ -1729,6 +1748,7 @@ export function registerRemoteDesktopIpc(
     assertTrustedAppRendererEvent(event);
     if (typeof enabled !== 'boolean') throwIpcError('INVALID_PARAMS', 'Invalid desktop setting');
     await writeDeviceLinkSetting('remoteDesktopEnabled', enabled);
+    controllerDirectory?.notifyRemoteDesktopEnabled?.(enabled);
     if (!enabled) {
       remoteDesktop.stop(undefined, undefined, 'disabled');
       permissions.dismiss();

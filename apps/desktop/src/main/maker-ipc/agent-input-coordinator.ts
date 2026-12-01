@@ -4,6 +4,7 @@ import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-s
 import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
 import { TELEGRAM_QUESTION_ORIGIN, telegramQuestionAnswerOrigin, inheritTelegramQuestionRetry } from './telegramQuestionReply.js';
 import type { Session } from '@cindy/maker-core';
+import { ACP_IMAGE_PROMPT_TOO_LARGE, TurnDispatchRejectedError } from '@cindy/maker-core';
 import { ASYNC_QUESTION_ANSWER, SUPERSEDE_ASYNC_QUESTIONS, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT } from '@cindy/maker-core';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { assertSharedTaskQueueMutation } from './sharedTaskInput.js';
@@ -3469,14 +3470,15 @@ export class AgentInputCoordinator {
         error: errorMessage(err),
       });
       if (markerStillPresent) {
-        latest.error = errorMessage(err);
+        const imagePromptRejected = err instanceof TurnDispatchRejectedError && err.diagnostic === 'acp-image-prompt-too-large';
+        latest.error = imagePromptRejected ? `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}` : errorMessage(err);
         clearErrorProjectionSignals(latest);
         latest.recovery = null;
         // 视觉 capability 拒绝发生在 Pi RPC 之前，投递结果确定为“未接收”。把原消息
         // 恢复到队首并留下 typed recovery；用户切换到视觉模型后可原样重试。与 ack
         // 超时不同，这里不暂停队列，因为不存在重复投递风险。marker 已被 Stop/clear
         // 清掉时不会进本分支，因此不会把显式丢弃的消息复活。
-        if (isPiImageInputUnsupportedError(err)) {
+        if (imagePromptRejected || isPiImageInputUnsupportedError(err)) {
           this.movePreparedItemToQueueFront(latest, item, true);
           this.movePendingCompactWaitClientIdToFront(latest, item.clientId);
           latest.recovery = { kind: 'queue-head', clientId: item.clientId };
@@ -5224,10 +5226,10 @@ export class AgentInputCoordinator {
     }
     const active = state.activeTurn;
     let directItem: AgentInputQueuedMessage | undefined;
-    // A direct Lead assignment normally leaves explicit failures to the Lead.
-    // The executing mixed pool may instead immediately hand off a known account
-    // rejection, using the same accepted input and provider-group hold.
-    let directWorkerCanContinue = false;
+    // A direct Lead assignment or direct send_to_session turn can promote
+    // recoverable / switchable failures into active-turn recovery; other
+    // terminal errors keep manual Continue enabled instead of stranding the UI.
+    let directCanContinue = false;
     const runtime = this.deps.getTurnSessionIdentity?.(sessionId);
     if (runtime && meta?.sessionInstanceId && meta.sessionInstanceId === readSessionInstanceId(runtime)) {
       const receipt = this.directInputReceipts.get(runtime);
@@ -5235,12 +5237,19 @@ export class AgentInputCoordinator {
         this.directInputReceipts.delete(runtime);
         if (!active && !receipt.signal.aborted && !state.queuePaused && !state.queueAbortPending &&
             !state.pendingQueue.length && !state.recovery && type === 'error') {
+          const directSignals = { ...signals, message };
           if (receipt.item.directSessionRecovery) {
-            if (isAccountUsageLimitError({ ...signals, message })) directItem = receipt.item;
-          } else if (isUnexpectedWorkerStreamEnd({ ...signals, message })
+            if (isAccountUsageLimitError(directSignals)
+              || this.isResumableTurnErrorCandidate(sessionId, message, signals, receipt.item)
+              || this.getProviderGroupSwitchCandidate(sessionId, receipt.item, message, signals, false) !== null) {
+              directItem = receipt.item;
+            } else {
+              directCanContinue = true;
+            }
+          } else if (isUnexpectedWorkerStreamEnd(directSignals)
             || this.canRecoverDirectWorkerAccountFailure(sessionId, receipt.item, message, signals))
             directItem = receipt.item;
-          else directWorkerCanContinue = true;
+          else directCanContinue = true;
         }
       }
     }
@@ -5273,7 +5282,7 @@ export class AgentInputCoordinator {
       if (
         active &&
         state.recovery?.kind === 'queue-head' &&
-        isPiImageInputUnsupportedError(state.error)
+        (isPiImageInputUnsupportedError(state.error) || state.error === `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}`)
       ) {
         // A Pi capability guard rejected a newer steer before RPC and restored it as the
         // recoverable queue head. The terminal error belongs to the original active turn: close
@@ -5437,7 +5446,7 @@ export class AgentInputCoordinator {
       }
       state.error = message ?? state.error;
       setErrorProjectionSignals(state, signals);
-      state.errorCanContinue = directWorkerCanContinue;
+      state.errorCanContinue = directCanContinue;
       // 外部发起的 turn(scheduler/goal 直调 Session.send, active=null)失败时,
       // codex 与 claude-code 的失败收尾都是 terminal error → 紧随的 done 连发
       // (claude 的 is_error 收尾已对齐 codex 序列)。打上 pending 标记, 让配对的
@@ -8713,6 +8722,22 @@ export class AgentInputCoordinator {
     return Boolean(active?.item?.autoResume && !isActiveTurnDispatched(active));
   }
 
+  /**
+   * An auto-resume item has already entered `sendToAgent` and has not yet
+   * reserved a vendor turn. Planned pre-send runtime refreshes / native-session
+   * rebuilds triggered by that send must preserve its auto-resume bookkeeping,
+   * scheduler claim, and pre-vendor rollback recovery.
+   */
+  hasInFlightPreSendAutoResume(sessionId: string): boolean {
+    const active = this.states.get(sessionId)?.activeTurn;
+    return Boolean(
+      active?.item?.autoResume === true &&
+      active.sendStarted &&
+      !isActiveTurnDispatched(active) &&
+      active.vendorTurnGeneration === null,
+    );
+  }
+
   /** Exact owner for a deferred resumable terminal error, before it is decided. */
   getAutoResumeDeferredOwner(sessionId: string): SuppressedTurnErrorOwner | null {
     const active = this.getState(sessionId).activeTurn;
@@ -8917,8 +8942,9 @@ export class AgentInputCoordinator {
     message?: string,
     signals?: Omit<InterruptedTurnErrorSignals, 'message'>,
   ): boolean {
-    return this.deps.isLocalMixedPoolWorkerInput?.(sessionId, item) === true
-      && this.getProviderGroupSwitchCandidate(sessionId, item, message, signals) === 'usage-limit';
+    if (this.deps.isLocalMixedPoolWorkerInput?.(sessionId, item) !== true) return false;
+    const cause = this.getProviderGroupSwitchCandidate(sessionId, item, message, signals);
+    return cause === 'usage-limit' || cause === 'overload';
   }
 
   /** 只查询可由组接管的输入；判定不可用时保留通用重试与错误呈现。 */

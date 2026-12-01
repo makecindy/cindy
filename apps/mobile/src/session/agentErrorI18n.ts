@@ -14,12 +14,30 @@ import { requiresAgentErrorConfigurationChange as requiresConfigurationChange } 
 import { i18n } from '@/i18n';
 import { describeAgentAuthError, isCodexSharedAuthLinkUnavailableError } from '@/device-link/remoteStatus';
 import {
+  isMobileNetworkError,
   isMobileOverloadError,
   isMobileQuotaExhaustedError,
   isMobileStreamInterruptedError,
   parseMobileUpstreamStatus,
   resolveMobileExternalProviderName,
 } from './chatErrorExplain';
+
+/**
+ * 临时的供应商故障(繁忙、回复中途中断、上游 5xx、网络不可达):用户关掉尾部提示后，历史错误卡
+ * 仍给这类失败留「重试」入口(对齐桌面 ErrorMessageCard)。被安全策略、限流或账号
+ * 引导替换正文的失败不算，重试与正文无关。
+ */
+export function isTransientRetryableAgentError(message: string, reason?: unknown): boolean {
+  const reasonStr = typeof reason === 'string' ? reason : undefined;
+  if (isProviderSafetyRefusalError(message, reasonStr)) return false;
+  if (parseGeminiInputRateLimit(message) !== null) return false;
+  if (localizeSubscriptionAccountError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language)) return false;
+  return reasonStr === 'UPSTREAM_OVERLOADED' || reasonStr === 'acp-overloaded'
+    || isMobileStreamInterruptedError(message, reasonStr)
+    || isMobileOverloadError(message, reasonStr)
+    || parseMobileUpstreamStatus(message) !== null
+    || (!parseAgentErrorCode(message) && isMobileNetworkError(message));
+}
 
 export function requiresAgentErrorConfigurationChange(message: string): boolean {
   return message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]') || requiresConfigurationChange(message);
@@ -95,9 +113,15 @@ export function localizeAgentError(
   message = '',
   outputLimit?: unknown,
   reconnectHandoff?: unknown,
-  providerCtx?: { providerId?: string | null; providerName?: string | null },
+  providerCtx?: {
+    providerId?: string | null;
+    providerName?: string | null;
+    /** 旁边有「重试」按钮(尾部提示、关掉提示后的历史卡)：临时故障改用「可点按『重试』」措辞。 */
+    retry?: boolean;
+  },
 ): string | null {
   const provider = resolveMobileExternalProviderName(providerCtx ?? {});
+  const retry = providerCtx?.retry === true;
   const reasonStr = typeof reason === 'string' ? reason : undefined;
   // 安全策略拦截优先于鉴权 / 过载 / 状态码等宽泛分支，避免被载荷里的状态码误导。
   if (isProviderSafetyRefusalError(message, reasonStr)) {
@@ -128,6 +152,11 @@ export function localizeAgentError(
   if (isAcpAccountVerificationRequiredError(message, reasonStr)) return i18n.t('chat.subscriptionAccountError.verificationRequired');
   if (reason === 'acp-auth-required') return i18n.t('chat.subscriptionAccountError.loginRequired');
   if (reason === 'UPSTREAM_OVERLOADED' || reason === 'acp-overloaded') {
+    if (retry) {
+      return provider
+        ? i18n.t('session.tail.overloadBusyRetryWithProvider', { provider })
+        : i18n.t('session.tail.overloadBusyRetry');
+    }
     return provider
       ? i18n.t('session.tail.overloadBusyWithProvider', { provider })
       : i18n.t('interaction.contextSheet.goalStatus.capacityLimited');
@@ -157,19 +186,23 @@ export function localizeAgentError(
   if (message.startsWith('provider-rejected-before-dispatch:')) return null;
   if (isMobileStreamInterruptedError(message, reason)) {
     return provider
-      ? i18n.t('session.tail.streamInterruptedWithProvider', { provider })
-      : i18n.t('session.tail.streamInterrupted');
+      ? i18n.t(retry ? 'session.tail.streamInterruptedRetryWithProvider' : 'session.tail.streamInterruptedWithProvider', { provider })
+      : i18n.t(retry ? 'session.tail.streamInterruptedRetry' : 'session.tail.streamInterrupted');
   }
   if (isMobileOverloadError(message, reason)) {
     return provider
-      ? i18n.t('session.tail.overloadBusyWithProvider', { provider })
-      : i18n.t('session.tail.overloadBusy');
+      ? i18n.t(retry ? 'session.tail.overloadBusyRetryWithProvider' : 'session.tail.overloadBusyWithProvider', { provider })
+      : i18n.t(retry ? 'session.tail.overloadBusyRetry' : 'session.tail.overloadBusy');
   }
   const upstreamStatus = parseMobileUpstreamStatus(message);
   if (upstreamStatus) {
     return provider
       ? i18n.t('session.tail.upstreamStatusErrorWithProvider', { provider, status: upstreamStatus })
       : i18n.t('session.tail.upstreamStatusError', { status: upstreamStatus });
+  }
+  // 与桌面同一口径：网络类失败说明服务不可达。带稳定错误码的远程失败保留各自引导。
+  if (!parseAgentErrorCode(message) && isMobileNetworkError(message)) {
+    return i18n.t(retry ? 'session.tail.networkUnreachableRetry' : 'session.tail.networkUnreachable');
   }
   if (isAccountUsageLimitReachedText(message) && provider) {
     return i18n.t('session.tail.usageLimitReachedWithProvider', { provider });

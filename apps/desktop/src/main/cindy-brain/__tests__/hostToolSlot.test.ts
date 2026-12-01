@@ -289,7 +289,7 @@ describe('plugin Host tool entry', () => {
       log: { info: noop, warn: noop }, disconnectRoutineSource: noop,
       releasePluginUiRegions: noop, releasePluginAppearance: noop,
       pluginDeviceSync: { invalidate: noop }, pluginLiveScreenViews: { invalidate: noop }, getGhostPipeDispatcher: () => ({ onRuntimeState: noop }),
-      networkSlotSingleton: null, fsSlotSingleton: null, getDesktopHostTerminalService: () => ({ disposePlugin: noop }),
+      networkSlotSingleton: null, fsSlotSingleton: null, liveScreenHostSingleton: null, getDesktopHostTerminalService: () => ({ disposePlugin: noop }),
       getGhostFormDialogBridge: () => null,
       disposePluginHostTools, modelPickerSingleton: null, pluginInvocations: { invalidate: noop },
       invocationRuntimeGenerations: new Map(), broadcastGhostRuntimeStates: noop,
