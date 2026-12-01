@@ -83,6 +83,7 @@ import {
 import { tryGetDbClient } from './localDb/client/current';
 import {
   app,
+  BaseWindow,
   BrowserWindow,
   clipboard,
   dialog,
@@ -1242,6 +1243,7 @@ import {
   hideWindowToWindowsTray,
   popUpWindowsTrayMenu,
   requestWindowsTrayQuit,
+  type WindowsTrayMenuAnchor,
 } from './windowsTrayLifecycle.js';
 import { createLinuxTrayController } from './linuxTrayLifecycle.js';
 import {
@@ -4093,6 +4095,55 @@ function refreshDesktopTrayMenus(): void {
   linuxTray.refreshMenu();
 }
 
+/**
+ * 每次弹托盘菜单临时建一个 1×1 透明、无 renderer 的 BaseWindow 当菜单 owner,并让它
+ * 获得前台;菜单关闭后销毁。Windows 只在 owner 处于前台时才会在点击外部时关掉菜单,
+ * 而不传 owner 的 `Menu.popup()` 会挂到隐藏的主窗口上(#14445)。
+ *
+ * 这是平台约束下的一次性透明浮层,不走辅助窗口的预热/复用基线:它没有 webContents,
+ * 不承载内容,常驻反而会让隐藏窗口残留在窗口列表里。坐标只用于选对显示器,菜单位置
+ * 仍由 Electron 读取原生光标位置决定。
+ */
+function openWindowsTrayMenuAnchor(): WindowsTrayMenuAnchor<BaseWindow> {
+  const cursor = screen.getCursorScreenPoint();
+  const anchor = new BaseWindow({
+    x: cursor.x,
+    y: cursor.y,
+    width: 1,
+    height: 1,
+    show: false,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: false,
+    thickFrame: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+  });
+  try {
+    anchor.setIgnoreMouseEvents(true);
+    // 托盘点击时 Shell 允许本进程抢前台;全屏应用在前台等场景会失败,菜单仍照常弹出。
+    anchor.show();
+    anchor.focus();
+  } catch (error) {
+    anchor.destroy();
+    throw error;
+  }
+  return {
+    window: anchor,
+    dispose: () => {
+      // 菜单关闭回调里 Electron 可能还在收尾这次菜单运行,下一轮事件循环再销毁 owner。
+      setImmediate(() => {
+        if (!anchor.isDestroyed()) anchor.destroy();
+      });
+    },
+  };
+}
+
 function openWindowsTrayMenu(): void {
   // 这条日志是长期诊断留的,不是临时排查: 上游那条弹不出的 bug 是静默失败(不抛错),
   // 所以日志里有没有这一行,是区分 "右键事件没到" 与 "事件到了但菜单没弹" 的唯一依据。
@@ -4101,7 +4152,7 @@ function openWindowsTrayMenu(): void {
   // debug 会被 shouldLog 过滤掉 —— 那样它恰好在唯一需要它的场景(用户手上的正式包)
   // 里不会出现。频率上也不担心刷屏: 只有用户真的右键托盘图标才会走到这里。
   windowsTrayLog.info('tray right-click received, opening tray menu');
-  popUpWindowsTrayMenu<Menu>({
+  popUpWindowsTrayMenu<Menu, BaseWindow>({
     tray: windowsTray,
     menu: windowsTrayMenu,
     buildMenu: buildDesktopTrayMenu,
@@ -4113,6 +4164,12 @@ function openWindowsTrayMenu(): void {
     },
     releaseActiveMenu: (menu) => {
       activeWindowsTrayMenus.delete(menu);
+    },
+    openAnchor: openWindowsTrayMenuAnchor,
+    onAnchorError: (error) => {
+      windowsTrayLog.warn('tray menu anchor unavailable; menu opens without outside-click dismissal', {
+        error: error instanceof Error ? error.message : String(error),
+      });
     },
     onUnavailable: (reason) => {
       windowsTrayLog.warn('tray menu requested without a live tray icon', { reason });
