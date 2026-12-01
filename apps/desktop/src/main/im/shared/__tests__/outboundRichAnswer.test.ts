@@ -75,6 +75,19 @@ describe('outboundRichAnswer capability boundary', () => {
   ] as const)('stripPendingRichAnswerOpening(%j) -> %j', (input, expected) => {
     expect(stripPendingRichAnswerOpening(input)).toBe(expected);
   });
+
+  it('keeps only confirmed Cindy UI fence fragments out of finalized external replies', () => {
+    const options = { final: true, incompleteText: '部分内容无法显示。' };
+    const truncated = '前文\n\n```Cindy-';
+    expect(projectOutboundImText(truncated, options)).toBe('前文');
+    expect(projectOutboundImText('```cindy', options)).toBe(options.incompleteText);
+    expect(projectOutboundImText('```c', options)).toBe('```c');
+    expect(projectOutboundImText('````markdown\n```cindy', options)).toBe('````markdown\n```cindy');
+    expect(projectOutboundImText(truncated, {
+      ...options,
+      capabilities: renderCapabilitiesForSurface('cindy-native'),
+    })).toBe(truncated);
+  });
 });
 
 describe('generateTakeoverSummary cindy-ui projection', () => {

@@ -170,11 +170,12 @@ describe('linear managed-media parser', () => {
   // 既有测试只盖裸目标，漏掉尖括号会导致飞书/Discord 无法抽取 cindy-ui 图片。
   // 最小失败输入：`![pic](<cindy-media://...>)`；tier：unit。
   it('supports CommonMark angle-bracketed destinations from rich answer image projection', () => {
-    const file = 'xdt-file:///tmp/report.pdf';
-    const text = `![chart](<${BLOB}>) [report](<${file}>) ![bad](<cindy-media://oops) ![ok](<${LEGACY}>)`;
+    const file = 'xdt-file:///tmp/report(1).pdf';
+    const chart = 'cindy-media://blobs/chart(1).png';
+    const text = `![chart](<${chart}>) [report](<${file}>) ![bad](<cindy-media://oops) ![ok](<${LEGACY}>)`;
 
-    expect(collectXdtImageUrls(text)).toEqual([BLOB, LEGACY]);
-    expect(collectXdtFileLinks(text)).toEqual([{ alt: 'report', absPath: '/tmp/report.pdf' }]);
+    expect(collectXdtImageUrls(text)).toEqual([chart, LEGACY]);
+    expect(collectXdtFileLinks(text)).toEqual([{ alt: 'report', absPath: '/tmp/report(1).pdf' }]);
     const streamed = stripXdtForStreaming(`看图 ![猫](<${BLOB}>)`);
     expect(streamed).toContain('🖼️ 猫');
     expect(streamed).not.toContain('cindy-media://');

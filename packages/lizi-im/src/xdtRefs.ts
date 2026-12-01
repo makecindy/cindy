@@ -69,11 +69,13 @@ function parseXdtRefs(text: string): ParsedXdtRef[] {
   // 一次。没有它, 形如 '[a](xdt-file://x'.repeat(N) + ')' 的对抗输入会让 N 个
   // 候选各自重扫同一个尾括号, 退化成 Θ(n²)(#1856 review 第三轮: 这条平方
   // 向量是畸形恢复引入的, 收敛前的解析器一次扫到 ')' 就整体跳过)。
-  let cachedParen = -2; // -2 = 尚无缓存
-  const nextParen = (from: number): number => {
-    if (cachedParen >= from) return cachedParen;
-    cachedParen = text.indexOf(')', from);
-    return cachedParen;
+  const cachedEnds = { ')': -2, '>': -2 };
+  const nextEnd = (delimiter: keyof typeof cachedEnds, from: number): number => {
+    const cached = cachedEnds[delimiter];
+    if (cached === -1 || cached >= from) return cached;
+    const end = text.indexOf(delimiter, from);
+    cachedEnds[delimiter] = end;
+    return end;
   };
 
   while (cursor < text.length) {
@@ -117,8 +119,13 @@ function parseXdtRefs(text: string): ParsedXdtRef[] {
       continue;
     }
 
-    const endParen = nextParen(schemeStart + scheme.length);
-    if (endParen === -1) break;
+    const contentStart = schemeStart + scheme.length;
+    const urlEnd = nextEnd(angled ? '>' : ')', contentStart);
+    if (urlEnd === -1) {
+      if (!angled) break;
+      cursor = urlStart;
+      continue;
+    }
     // 畸形恢复(#1856 review P2): 未闭合引用会让本候选一路扫到**下一个**引用
     // 的右括号, 把后续合法引用整段吞进自己的 URL —— 收集丢附件, transform 还会
     // 把整段错误改写。判据是 URL 段里出现**构成引用起点**的 '['(#1856 review
@@ -131,11 +138,11 @@ function parseXdtRefs(text: string): ParsedXdtRef[] {
     // 恢复判定本身是线性(本解析器防 ReDoS/防回扫的前提): refStartsAt 的 alt
     // 扫描天然停在下一个 '[', 一段里相邻 '[' 的间距之和 ≤ 段长; 且恢复点是本段
     // 第一个引用起点, 下一候选的 URL 段从它之后才开始, 各候选扫过的区间互不
-    // 重叠。恢复带来的 ')' 重复定位由上面的 nextParen 单调缓存兜住。
+    // 重叠。结束符的重复定位由上面的 nextEnd 单调缓存兜住。
     let recovery = -1;
     for (
-      let bracket = text.indexOf('[', schemeStart + scheme.length);
-      bracket !== -1 && bracket < endParen;
+      let bracket = text.indexOf('[', contentStart);
+      bracket !== -1 && bracket < urlEnd;
       bracket = text.indexOf('[', bracket + 1)
     ) {
       if (refStartsAt(text, bracket)) {
@@ -147,21 +154,22 @@ function parseXdtRefs(text: string): ParsedXdtRef[] {
       cursor = recovery;
       continue;
     }
-    const urlEnd = angled ? endParen - 1 : endParen;
-    if (angled && (urlEnd <= schemeStart + scheme.length || text.charCodeAt(urlEnd) !== 0x3e /* > */)) {
+    const url = text.slice(schemeStart, urlEnd);
+    if (angled && (text[urlEnd + 1] !== ')' || /[<\r\n]/.test(url))) {
       cursor = urlStart;
       continue;
     }
-    if (urlEnd > schemeStart + scheme.length) {
+    const end = urlEnd + (angled ? 2 : 1);
+    if (urlEnd > contentStart) {
       refs.push({
         kind: image ? 'image' : 'file',
         alt: text.slice(altStart, altEnd),
-        url: text.slice(schemeStart, urlEnd),
+        url,
         start,
-        end: endParen + 1,
+        end,
       });
     }
-    cursor = endParen + 1;
+    cursor = end;
   }
 
   return refs;

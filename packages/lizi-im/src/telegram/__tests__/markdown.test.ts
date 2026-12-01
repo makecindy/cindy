@@ -69,14 +69,14 @@ describe('markdownToTelegramHtml', () => {
   // 漏掉尖括号会导致 Telegram 泄露字面 `![alt](&lt;...&gt;)` 且不抽受管图。
   // 最小失败输入：`![img](<cindy-media://blobs/a.png>)` 与 `![x](<https://a.b/i.png?a=1&b=2>)`；tier：unit。
   it('supports CommonMark angle-bracketed destinations for managed images and web links', () => {
-    const managed = markdownToTelegramHtml('before\n![img](<cindy-media://blobs/abc.png>)\nafter');
-    expect(managed.imageUrls).toEqual(['cindy-media://blobs/abc.png']);
+    const managed = markdownToTelegramHtml('before\n![img](<cindy-media://blobs/abc(1).png>)\nafter');
+    expect(managed.imageUrls).toEqual(['cindy-media://blobs/abc(1).png']);
     expect(managed.html).toBe('before\nafter');
 
-    const web = markdownToTelegramHtml('![chart](<https://a.b/i.png?a=1&b=2>) ![](<https://a.b/2.png>) [doc](<https://a.b/d>)');
+    const web = markdownToTelegramHtml('![chart](<https://a.b/i(1).png?a=1&b=2>) ![](<https://a.b/2.png>) [doc](<https://a.b/d(1)>)');
     expect(web.imageUrls).toEqual([]);
     expect(web.html).toBe(
-      '<a href="https://a.b/i.png?a=1&amp;b=2">chart</a> <a href="https://a.b/2.png">https://a.b/2.png</a> <a href="https://a.b/d">doc</a>',
+      '<a href="https://a.b/i(1).png?a=1&amp;b=2">chart</a> <a href="https://a.b/2.png">https://a.b/2.png</a> <a href="https://a.b/d(1)">doc</a>',
     );
   });
 });

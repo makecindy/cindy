@@ -60,12 +60,13 @@ export function renderCapabilitiesForSurface(
  * Suppress only a genuine top-level pending `cindy-ui` opening, never a quoted
  * example inside an outer fence or an ordinary code block closing fence.
  */
-export function stripPendingRichAnswerOpening(source: string): string {
+export function stripPendingRichAnswerOpening(source: string, final = false): string {
   const tail = source.match(/(^|\n)( {0,3}(?:`+|~+))([^\n]*)$/);
   if (!tail) return source;
   const fenceToken = tail[2].trimStart();
   const langPrefix = tail[3].trim().toLowerCase();
   if (!RICH_ANSWER_LANGUAGE.startsWith(langPrefix)) return source;
+  if (final && !langPrefix.startsWith('cindy')) return source;
   if (langPrefix && fenceToken.length < 3) return source;
   const start = tail.index! + tail[1].length;
   // A bare fence mid-answer may close an earlier snippet; only hide a bare fence
@@ -80,6 +81,10 @@ export function stripPendingRichAnswerOpening(source: string): string {
   return source;
 }
 
+export function hasOutboundRichAnswer(source: string): boolean {
+  return hasRichAnswer(source) || stripPendingRichAnswerOpening(source, true) !== source;
+}
+
 /**
  * Project `cindy-ui` blocks according to the target client's rendering
  * capability. Native Cindy clients receive the original `cindy-ui` protocol
@@ -91,8 +96,7 @@ export function projectRichAnswerForCapabilities(
   options: { final?: boolean } = {},
 ): string {
   if (capabilities.supportsCindyUi) return source;
-  const prepared = options.final === false ? stripPendingRichAnswerOpening(source) : source;
-  return richAnswerText(prepared);
+  return richAnswerText(stripPendingRichAnswerOpening(source, options.final !== false));
 }
 
 export interface OutboundImTextOptions {
@@ -115,7 +119,7 @@ export interface OutboundImTextOptions {
 /**
  * Unified outbound text projection for external IM channels:
  *   1. Degrade `cindy-ui` when `!capabilities.supportsCindyUi` (including
- *      suppressing pending opening fences while streaming).
+ *      suppressing pending opening fences, including truncated final replies).
  *   2. Strip internal web citation markers.
  *   3. Unlink local file links (keeping only their readable label).
  *   4. Optionally hide machine-local image paths during live streaming frames.
@@ -146,7 +150,7 @@ export function projectOutboundImText(
     !capabilities.supportsCindyUi &&
     !body.trim() &&
     options.incompleteText &&
-    hasRichAnswer(source)
+    hasOutboundRichAnswer(source)
   ) {
     return options.incompleteText;
   }

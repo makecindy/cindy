@@ -42,7 +42,6 @@ import { getSessionRowSnapshot, getSessionRowSnapshotStrict } from '../localDb/s
 import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory.js';
 import { isUnsafeLocalTaskImagePath, localTaskImagePath, rewriteTaskImageReferences } from '../cindy-media/taskImageMarkdown';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
-import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { MAIN_OWNED_SEND_CONTEXT } from '@cindy/maker-core';
 
 import type {
@@ -128,6 +127,7 @@ import { resolveSessionErrorContext } from '../im/shared/sessionProviderLabel.js
 import { unlinkLocalFileLinks } from '../im/shared/localFileLinks.js';
 import {
   EXTERNAL_IM_RENDER_CAPABILITIES,
+  hasOutboundRichAnswer,
   projectRichAnswerForCapabilities,
   type ClientRenderCapabilities,
 } from '../im/shared/outboundRichAnswer.js';
@@ -916,7 +916,7 @@ async function collectOutboundForFinalText(
   const publicNeedsIncompleteFallback =
     !renderCapabilities.supportsCindyUi
     && !sourcePublicText.trim()
-    && hasRichAnswer(texts.publicText);
+    && hasOutboundRichAnswer(texts.publicText);
   const relativeImages = canReadLocal
     ? await resolveRelativeImageRefs(sourceScanText, allowedFileRoots)
     : new Map<string, string>();

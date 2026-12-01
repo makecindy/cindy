@@ -1759,17 +1759,13 @@ export function richAnswerText(source: string): string {
         const alt = richString(node, "alt", richString(node, "label")).replace(/[\[\]\\\n\r]/g, "");
         const caption = richString(node, "caption");
         let media = alt;
-        if (safeSrc) {
-          if (node.kind === "image") {
-            media = `![${alt}](<${safeSrc}>)`;
-          } else {
-            const webUrl = richSafeUrl(safeSrc);
-            if (webUrl) {
-              media = `[${alt || webUrl}](${webUrl})`;
-            } else {
-              const dest = /\s|[()]/.test(safeSrc) ? `<${safeSrc}>` : safeSrc;
-              media = `[${alt || safeSrc}](${dest})`;
-            }
+        if (node.kind === "image" && safeSrc) {
+          media = `![${alt}](<${safeSrc}>)`;
+        } else if (/^https?:\/\//i.test(safeSrc)) {
+          const webUrl = richSafeUrl(safeSrc);
+          if (webUrl) {
+            const destination = /[()]/.test(webUrl) ? `<${webUrl}>` : webUrl;
+            media = `[${alt || webUrl}](${destination})`;
           }
         }
         return [media, caption].filter(Boolean).join("\n");

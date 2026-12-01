@@ -9,6 +9,8 @@
  * (xdt-image:// / cindy-media://)交给上层按 sendPhoto 旁路上传。
  */
 
+import { collectXdtImageRefs } from '../xdtRefs.js';
+
 interface Segment {
   kind: 'code' | 'text';
   content: string;
@@ -127,32 +129,12 @@ function renderInline(text: string): string {
         return `<code>${escapeHtml(part.slice(1, -1))}</code>`;
       }
       let out = escapeHtml(part);
-      // 网络图片语法 ![alt](http…) / ![alt](<http…>) 降级为链接(Telegram 文本消息内嵌不了图),
-      // 先于普通链接处理避免残留孤儿 '!'。label/url 用有界量词(CodeQL
-      // polynomial-redos): 超界的病态输入按原文放行, 不构造链接。
       out = out.replace(
-        /!\[([^\]]{0,512})\]\((&lt;)?(https?:\/\/[^)\s]{1,2048})\)/g,
-        (m, label: string, lt: string | undefined, rawUrl: string) => {
-          let url = rawUrl;
-          if (lt) {
-            if (!rawUrl.endsWith('&gt;')) return m;
-            url = rawUrl.slice(0, -4);
-            if (!url || url.includes('&lt;') || url.includes('&gt;')) return m;
-          }
+        /(!?)\[([^\]]{0,512})\]\((?:&lt;(https?:\/\/(?:(?!&[lg]t;)\S){1,2048})&gt;|(https?:\/\/[^)\s]{1,2048}))\)/gi,
+        (match, image: string, label: string, angled?: string, bare?: string) => {
+          const url = angled ?? bare;
+          if (!url || (!image && !label)) return match;
           return `<a href="${url.replace(/"/g, '&quot;')}">${label || url}</a>`;
-        },
-      );
-      // [text](url) / [text](<url>) — 只放行 http(s), 其它 scheme 保留原文(不构造可点链接)。
-      out = out.replace(
-        /\[([^\]]{1,512})\]\((&lt;)?(https?:\/\/[^)\s]{1,2048})\)/g,
-        (m, label: string, lt: string | undefined, rawUrl: string) => {
-          let url = rawUrl;
-          if (lt) {
-            if (!rawUrl.endsWith('&gt;')) return m;
-            url = rawUrl.slice(0, -4);
-            if (!url || url.includes('&lt;') || url.includes('&gt;')) return m;
-          }
-          return `<a href="${url.replace(/"/g, '&quot;')}">${label}</a>`;
         },
       );
       out = out.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
@@ -164,66 +146,18 @@ function renderInline(text: string): string {
     .join('');
 }
 
-/**
- * 受管图片 token 抽取 — 逐字符线性扫描(与 discord/markdown.ts 同实现思路,
- * 规避 `!\[...\]\(...\)` 正则在长行上的多项式回溯)。
- */
 function extractImageTokens(
   line: string,
   onUrl: (url: string) => void,
 ): { text: string; found: boolean } {
-  let out = '';
-  let found = false;
-  let i = 0;
-  let knownAltEnd = -1;
-  let knownClose = -1;
-  while (i < line.length) {
-    const start = line.indexOf('![', i);
-    if (start === -1) {
-      out += line.slice(i);
-      break;
-    }
-    if (knownAltEnd < start + 2) knownAltEnd = line.indexOf(']', start + 2);
-    if (knownAltEnd === -1) {
-      out += line.slice(i);
-      break;
-    }
-    const altEnd = knownAltEnd;
-    const urlStart = altEnd + 2;
-    let angled = false;
-    let schemeStart = urlStart;
-    let schemeLen = 0;
-    if (line.charCodeAt(altEnd + 1) === 0x28 /* ( */) {
-      if (line.charCodeAt(urlStart) === 0x3c /* < */) {
-        angled = true;
-        schemeStart = urlStart + 1;
-      }
-      if (line.startsWith('xdt-image://', schemeStart)) schemeLen = 'xdt-image://'.length;
-      else if (line.startsWith('cindy-media://', schemeStart)) schemeLen = 'cindy-media://'.length;
-    }
-    if (schemeLen === 0) {
-      out += line.slice(i, start + 2);
-      i = start + 2;
-      continue;
-    }
-    if (knownClose < schemeStart + schemeLen) knownClose = line.indexOf(')', schemeStart + schemeLen);
-    if (knownClose === -1) {
-      out += line.slice(i);
-      break;
-    }
-    const urlEnd = angled ? knownClose - 1 : knownClose;
-    if (
-      urlEnd <= schemeStart + schemeLen ||
-      (angled && line.charCodeAt(urlEnd) !== 0x3e /* > */)
-    ) {
-      out += line.slice(i, start + 2);
-      i = start + 2;
-      continue;
-    }
-    out += line.slice(i, start);
-    onUrl(line.slice(schemeStart, urlEnd));
-    found = true;
-    i = knownClose + 1;
+  const images = collectXdtImageRefs(line);
+  if (images.length === 0) return { text: line, found: false };
+  let text = '';
+  let cursor = 0;
+  for (const { start, end, url } of images) {
+    text += line.slice(cursor, start);
+    cursor = end;
+    onUrl(url);
   }
-  return { text: out, found };
+  return { text: text + line.slice(cursor), found: true };
 }

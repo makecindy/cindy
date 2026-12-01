@@ -5660,7 +5660,7 @@ describe('official hook external-IM cindy-ui degradation', () => {
     h.eventCbs.get('sess-limit')!({
       type: 'text',
       data: {
-        text: '```cindy-ui\n{"version":1,"seq":1,"op":"create","id":"t","kind":"text","props":{"text":"已生成前半段"}}\n{"seq":2,"op":"create',
+        text: '```cindy-ui\n{"version":1,"seq":1,"op":"create","id":"t","kind":"text","props":{"text":"已生成前半段"}}\n```\n\n```cindy-',
         isFinal: false,
       },
     } as unknown as AgentEvent);

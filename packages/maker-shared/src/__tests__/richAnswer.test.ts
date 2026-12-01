@@ -1010,10 +1010,12 @@ describe('richAnswerText external IM degradation', () => {
       line(12, { op: 'create', id: 'emptyTabs', kind: 'tabs', props: {} }),
       line(13, { op: 'create', id: 'emptyRepeat', kind: 'repeat', props: { items: [], empty: 'No warnings' } }),
       line(14, { op: 'create', id: 'openBtn', kind: 'button', props: { label: 'Open Dashboard', open: 'https://example.com/dash' } }),
-      line(15, { op: 'create', id: 'clip', kind: 'video', props: { alt: 'Demo Clip', src: 'https://example.com/demo.mp4' } }),
+      line(15, { op: 'create', id: 'clip', kind: 'video', props: { alt: 'Demo Clip', src: 'https://example.com/demo(1).mp4' } }),
       line(16, { op: 'create', id: 'callBtn', kind: 'button', props: { label: 'Run', call: { plugin: 'p', tool: 'run', result: 'res' } } }),
       line(17, { op: 'create', id: 'awaitedStat', kind: 'stat', props: { label: 'Ticket', value: { ref: 'res.id' } } }),
       line(18, { op: 'create', id: 'chart', kind: 'chart', props: { data: [{ label: 'CPU', value: 42 }] } }),
+      line(19, { op: 'create', id: 'localClip', kind: 'video', props: { src: '/tmp/clip.mp4', caption: 'Local clip caption' } }),
+      line(20, { op: 'create', id: 'managedAudio', kind: 'audio', props: { src: 'cindy-media://blobs/audio.mp3', alt: 'Office audio' } }),
     ].join('') + '```\n\nAfter';
 
     const out = richAnswerText(source);
@@ -1032,7 +1034,10 @@ describe('richAnswerText external IM degradation', () => {
     expect(out).not.toContain('Note: ');
     expect(out).toContain('No warnings');
     expect(out).toContain('[Open Dashboard](https://example.com/dash)');
-    expect(out).toContain('[Demo Clip](https://example.com/demo.mp4)');
+    expect(out).toContain('[Demo Clip](<https://example.com/demo(1).mp4>)');
+    expect(out).toContain('\n\nLocal clip caption\n\nOffice audio\n\n');
+    expect(out).not.toContain('/tmp/clip.mp4');
+    expect(out).not.toContain('cindy-media://');
     expect(out).toContain('CPU: 42');
     expect(out).not.toContain('Ticket: —');
     expect(out).not.toContain('### \n');
