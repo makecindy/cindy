@@ -5602,6 +5602,23 @@ describe('makerChatStore text delta batching', () => {
     expect(makerChatStore.getSnapshot(SESSION_ID).pendingQueue).toEqual([]);
   });
 
+  // #14549, unit: controls in the remote Worker view must address its pinned device and actual session.
+  it.each(['retry', 'withdraw'] as const)('routes a Worker queue-head %s to its execution device', async action => {
+    remoteProjectsStore.pinSessionOrigin('windows-worker', SESSION_ID);
+    const head = activeTurnRecoveryItem('A', 'a');
+    const next = activeTurnRecoveryItem('B', 'b');
+    onInputProjection?.(projection(SESSION_ID, {
+      pendingQueue: [head, next], recovery: { kind: 'queue-head', clientId: head.clientId },
+    }));
+    deviceLinkInvoke.mockResolvedValue(projection(SESSION_ID, { pendingQueue: [next] }));
+    if (action === 'retry') await makerChatStore.retryLastError(SESSION_ID);
+    else await makerChatStore.removeFromQueue(SESSION_ID, head.clientId);
+    const channel = action === 'retry' ? 'maker:input:retry-last-error' : 'maker:input:remove';
+    expect(deviceLinkInvoke.mock.calls.filter(([, name]) => name === channel)).toMatchObject([
+      ['windows-worker', channel, expect.arrayContaining(action === 'retry' ? [SESSION_ID] : [SESSION_ID, head.clientId])],
+    ]);
+  });
+
   // Unit regression: remove B captured A before a second device withdrew A.
   it('ignores an older remove response after a newer withdrawal push', async () => {
     remoteProjectsStore.pinSessionOrigin('device-1', SESSION_ID);

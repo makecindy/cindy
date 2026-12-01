@@ -186,6 +186,26 @@ describe('orca remote worker runtime', () => {
     expect(state.enqueued).toHaveLength(1);
   });
 
+  // #14549, unit: A is withdrawn while the proxy still awaits A+B; only B executes.
+  it('settles a withdrawn head with the following assignment after its reply', async () => {
+    const { runtime, deps, state } = setup();
+    for (const clientId of ['a', 'b']) {
+      await runtime.dispatch({ proxySessionId: ref.proxySessionId, rawContent: clientId, clientId, initialTask: clientId === 'a' });
+    }
+    state.receipts.a = 'removed';
+    await runtime.pollNow();
+    expect(runtime.hasPendingReport(ref.proxySessionId)).toBe(true);
+    expect(deps.onTurnEnded).not.toHaveBeenCalled();
+    state.receipts.b = 'accepted';
+    state.assistant = { id: 'reply-b', content: 'B finished' };
+    await runtime.pollNow();
+    await runtime.pollNow();
+    expect(deps.onTurnEnded).toHaveBeenCalledExactlyOnceWith(ref.proxySessionId, { status: 'done', finalText: 'B finished' });
+    expect(runtime.hasPendingReport(ref.proxySessionId)).toBe(false);
+    expect(deps.saveReport).toHaveBeenLastCalledWith(ref.workerId, null, 'reply-b');
+    expect(state.enqueued).toHaveLength(2);
+  });
+
   // #9346 P1, unit: the Lead queue survives but remote retirement fails/crashes.
   // Previous tests only restored pending inputs, never this ownership-transfer gap.
   it.each(['pending', 'accepted', 'removed', 'unknown'] as const)(
