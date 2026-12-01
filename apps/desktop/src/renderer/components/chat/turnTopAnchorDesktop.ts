@@ -1,0 +1,36 @@
+/**
+ * Desktop integration helper for turn-top-anchor reading mode.
+ */
+
+import {
+  findLatestTurnReplyKey,
+  type TurnReplyCandidate,
+  type TurnReplyItemKind,
+} from '@cindy/maker-shared/turn-top-anchor';
+import {
+  type RenderItem,
+  isAssistantAnswerCandidate,
+} from './messageWorkGroups';
+
+/**
+ * Maps desktop RenderItem list into TurnReplyCandidate list and delegates
+ * to the shared findLatestTurnReplyKey state machine.
+ */
+export function selectLatestTurnReplyKeyFromRenderItems(
+  renderItems: readonly RenderItem[],
+): string | null {
+  const candidates: TurnReplyCandidate[] = renderItems.map((item) => {
+    let kind: TurnReplyItemKind = 'other';
+    if (item.type === 'message' && item.message.role === 'user') {
+      kind = 'user';
+    } else if (isAssistantAnswerCandidate(item)) {
+      kind = 'assistant';
+    }
+    return {
+      key: item.key,
+      kind,
+      hasContent: kind === 'assistant',
+    };
+  });
+  return findLatestTurnReplyKey(candidates);
+}

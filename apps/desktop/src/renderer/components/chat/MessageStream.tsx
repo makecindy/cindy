@@ -83,6 +83,11 @@ import {
 } from './messageWorkGroups';
 export { groupWorkRuns } from './messageWorkGroups';
 export type { RenderItem, WorkChildItem } from './messageWorkGroups';
+import {
+  computePinnedScrollTop,
+  shouldResetTurnTopOverride,
+} from '@cindy/maker-shared/turn-top-anchor';
+import { selectLatestTurnReplyKeyFromRenderItems } from './turnTopAnchorDesktop';
 import { useTranslation } from 'react-i18next';
 import { richAnswerMediaSources } from '@cindy/maker-shared/rich-answer';
 import {
@@ -4104,6 +4109,17 @@ export function MessageStream({
   );
   const allRenderItemsRef = useRef(allRenderItems);
   allRenderItemsRef.current = allRenderItems;
+
+  const latestTurnReplyKey = useMemo(
+    () => selectLatestTurnReplyKeyFromRenderItems(allRenderItems),
+    [allRenderItems],
+  );
+  const latestTurnReplyKeyRef = useRef<string | null>(null);
+  const explicitBottomOverrideKeyRef = useRef<string | null>(null);
+  if (shouldResetTurnTopOverride(latestTurnReplyKeyRef.current, latestTurnReplyKey)) {
+    explicitBottomOverrideKeyRef.current = null;
+  }
+  latestTurnReplyKeyRef.current = latestTurnReplyKey;
   // 折叠/展开不改 visibleRenderItems。精确 child 被卸掉且数据仍在时降级重测；
   // 快照没有子锚点但视口顶 item 已露出精确 child 时也重测（折叠→展开）。
   const refreshHiddenChildViewportAnchor = useCallback(() => {
@@ -4729,6 +4745,9 @@ export function MessageStream({
       if (!el) return;
       const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
       if (distanceFromBottom <= REPIN_AT_BOTTOM_PX) {
+        if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
+          explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
+        }
         isNearBottomRef.current = true;
         setIsNearBottom(true);
         setUnreadKeys(NO_UNREAD_KEYS);
@@ -5241,6 +5260,9 @@ export function MessageStream({
     restoringRef.current = false;
     if (!windowCoversEndRef.current) return;
     if (isNearBottomRef.current) return;
+    if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
+      explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
+    }
     if (contentRef.current) contentRef.current.style.minHeight = '';
     isNearBottomRef.current = true;
     setIsNearBottom(true);
@@ -5712,6 +5734,44 @@ export function MessageStream({
     if (!el) return;
     // 滚动条拖拽中不要钉回,否则滑块上移会被下一帧 pin 吃掉。
     if (scrollbarDragStartTopRef.current != null) return;
+
+    const latestReplyKey = latestTurnReplyKeyRef.current;
+    const allowTopAnchor =
+      Boolean(latestReplyKey) &&
+      explicitBottomOverrideKeyRef.current !== latestReplyKey &&
+      el.clientHeight > 0;
+    let anchorTopInContent: number | null = null;
+    if (allowTopAnchor && itemsRef.current) {
+      const targetEl = findRenderItemElement(itemsRef.current, latestReplyKey!);
+      if (targetEl && targetEl.getBoundingClientRect().height > 0) {
+        anchorTopInContent =
+          targetEl.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+      }
+    }
+    const pinned = computePinnedScrollTop({
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      anchorTopInContent,
+      allowTopAnchor,
+    });
+
+    if (pinned.anchoredAtTop) {
+      const generation = beginProgrammaticScroll();
+      suppressScrollbarActivation(el);
+      el.scrollTop = pinned.scrollTop;
+      isNearBottomRef.current = false;
+      setIsNearBottom(false);
+      if (fromLayout) reconcileMessageViewport();
+      else syncMessageViewport();
+      refreshViewportAnchor();
+      requestAnimationFrame(() => {
+        if (finishProgrammaticScroll(generation) === false && !isNearBottomRef.current) {
+          refreshViewportAnchor();
+        }
+      });
+      return;
+    }
+
     const generation = beginProgrammaticScroll();
     suppressScrollbarActivation(el);
     el.scrollTop = el.scrollHeight;
@@ -5738,6 +5798,7 @@ export function MessageStream({
   useLayoutEffect(() => {
     if (prevFollowLatestRequestKeyRef.current === followLatestRequestKey) return;
     prevFollowLatestRequestKeyRef.current = followLatestRequestKey;
+    explicitBottomOverrideKeyRef.current = null;
     cancelFocusJump({ consumeDeferredDelete: true });
     const chipJumpGeneration = chipJumpGenerationRef.current;
     if (chipJumpGeneration !== null) {
@@ -5773,6 +5834,9 @@ export function MessageStream({
   const scrollToBottomSmooth = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
+    if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
+      explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
+    }
     if (contentRef.current) contentRef.current.style.minHeight = '';
     restoringRef.current = false;
     // 显式的新导航取代尚未落定的搜索 focus；自身的底部落点会消费此前延期的删除补偿。
@@ -6595,6 +6659,11 @@ export function MessageStream({
         bumpSendFollowCancelGeneration(sessionId);
       }
       if (effectiveNearBottom !== isNearBottomRef.current) {
+        if (effectiveNearBottom) {
+          if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
+            explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
+          }
+        }
         isNearBottomRef.current = effectiveNearBottom;
         setIsNearBottom(effectiveNearBottom);
         if (effectiveNearBottom) {
