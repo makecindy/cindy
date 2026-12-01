@@ -431,7 +431,10 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
     ...chatMemberIdentity(member, ownerMembers, selfId), actorId: member.id, actorKind: member.kind, isSelf: member.id === selfId,
     isOwned: member.ownerActorId === selfId, role: member.role, ownerActorId: member.ownerActorId,
     ...(member.assistant === true ? { assistant: true } : {}),
-    ...(member.displayName !== undefined ? { displayName: member.displayName } : {}),
+    // Older servers send only the plain group name. Keep it separately from the decorated label
+    // so a literal owner suffix remains part of the old complete @ name.
+    ...(member.displayName !== undefined || member.kind === 'bot'
+      ? { displayName: member.displayName ?? member.name } : {}),
     ...(member.nickname !== undefined ? { nickname: member.nickname } : {}),
     ...(member.orgName ? { orgName: member.orgName } : {}),
     ...(member.department ? { department: member.department } : {}),

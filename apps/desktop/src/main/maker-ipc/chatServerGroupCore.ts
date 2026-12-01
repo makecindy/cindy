@@ -351,7 +351,9 @@ export function createChatGroupProjection(ports: {
           avatar: BOT_GROUP_ASSISTANT_AVATAR, avatarColor: 'violet', status: 'active' as const };
         const p = ports.localBot(m.id);
         return { botId: ports.botId(m.id) ?? m.id, actorId: m.id, actorKind: m.kind, isSelf: m.id === selfId,
-          role: m.role, nickname: m.nickname, groupAvatar: m.groupAvatar ?? null, defaultAvatarUrl: m.defaultAvatarUrl ?? null, displayName: m.displayName,
+          role: m.role, nickname: m.nickname, groupAvatar: m.groupAvatar ?? null, defaultAvatarUrl: m.defaultAvatarUrl ?? null,
+          // Keep the undecorated name for old snapshots without identity metadata.
+          displayName: m.displayName ?? m.name,
           ...(m.orgName ? { orgName: m.orgName } : {}),
           ...(m.department ? { department: m.department } : {}),
           ...(m.departmentPath ? { departmentPath: m.departmentPath } : {}),

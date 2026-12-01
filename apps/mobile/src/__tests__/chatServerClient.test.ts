@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveRemoteText } from '@cindy/device-link';
 import { i18n } from '@/i18n';
-import { botGroupNewMessageCount, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
+import { botGroupNewMessageCount, chatGroupMentionRoster, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
+import { ambiguousBotGroupMentionLabels, resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import { createChatHistory, type ChatHistoryState } from '@cindy/maker-shared/chat-history';
 import { chatGroupView, chatRoomRow, chatReadAt, createChatServerClient, type ChatMessage, type ChatPage, type ChatRoom, type ChatSnapshot } from '@/chat/chatServerClient';
 import type { ChatHistory } from '@cindy/maker-shared/chat-history';
@@ -569,6 +570,26 @@ describe('direct Chat Server client', () => {
     expect(chatGroupView({ snapshot: namesake, messages: [], before: null }, self.id).members.map(m => m.name).slice(-2))
       .toEqual(['青禾 (Other member)', '青禾 (Me)']);
   });
+  // PR #14308, unit: the mobile server projection used to drop the raw name when optional
+  // identity fields were absent. Two literal names with nested owner suffixes could then
+  // retarget an old full @; the modern-metadata and plain-name tests do not exercise this.
+  it('does not retarget legacy complete mentions when the server only sends member names', () => {
+    const self = { ...snapshot().members[0], name: 'Chris' };
+    const first = { ...self, id: id(12), kind: 'bot' as const, name: 'Pico (Chris)' };
+    const second = { ...first, id: id(13), name: 'Pico (Chris) (Chris)' };
+    const view = chatGroupView({ snapshot: { ...snapshot(), members: [self, first, second] }, before: null, messages: [] }, self.id);
+    expect(view.members.slice(1).map(member => member.name)).toEqual([first.name, second.name]);
+    const members = chatGroupMentionRoster(view.members);
+    const text = '@Pico (Chris) (Chris) 请检查';
+    const input = { members, allLabels: [] };
+    expect(resolveBotGroupMentions(text, input).botIds).toEqual([]);
+    expect(ambiguousBotGroupMentionLabels(text, input)).toEqual([second.name]);
+    expect(resolveBotGroupMentions(text, { ...input, members: members.filter(member => member.botId !== second.id) }).botIds)
+      .toEqual([first.id]);
+    expect(resolveBotGroupMentions(text, { ...input, tracked: [{ start: 0, botId: second.id, label: second.name }] }).botIds)
+      .toEqual([second.id]);
+  });
+
   it('preserves thread identity through projection into the history new-message counter', () => {
     const view = chatGroupView({ snapshot: snapshot(), before: null, messages: [message(20),
       { ...message(21), threadRootId: id(20) }, { ...message(22), threadRootId: id(99) }] }, id(11));
