@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { ErrorNotice } from '@/components/ui/error-notice';
@@ -14,6 +15,7 @@ import { useModelPickerAgents } from '@/hooks/useAvailableAgents';
 import { usePluginModelPickerEngines } from '@/hooks/usePluginModelPickerEngines';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
 import { refreshLocalCatalogSnapshot } from '@/lib/localCatalogSnapshot';
+import { cn } from '@/lib/utils';
 import type { Effort } from '@/lib/userPreferences.types';
 import type {
   PluginModelPickerRequest,
@@ -47,7 +49,10 @@ export function PluginModelPickerPopover({
   onAnswer,
 }: {
   request: PluginModelPickerPresentation;
-  onAnswer(route: PluginModelPickerRoute | null): Promise<{ handled: boolean; accepted: boolean }>;
+  onAnswer(
+    route: PluginModelPickerRoute | null,
+    options?: { cleared?: true },
+  ): Promise<{ handled: boolean; accepted: boolean }>;
 }) {
   const { t } = useTranslation();
   const [route, setRoute] = useState(request.initial);
@@ -63,33 +68,33 @@ export function PluginModelPickerPopover({
     route?.agentKind === 'cc' ? 'claude-code' : (route?.agentKind === 'codex' || route?.agentKind === 'pi' ? route.agentKind : 'codex'),
     modelCatalogKey(isAcpRoute ? undefined : route?.agentDeviceId),
   );
-  // A smart route row asks the selector to dismiss right after the click, before the route has
-  // picked a source. Dismissal then waits for this pick, which answers (or reports) by itself.
-  const groupPicks = useRef(0);
-  // Only the latest route pick counts, and only if the draft was not changed while it waited.
-  const routeSequence = useRef(0);
   const draftEdits = useRef(0);
-  const pickPopoverGroup = async (selection: ModelGroupSelection, context?: MergedPickContext) => {
-    groupPicks.current += 1;
-    const sequence = ++routeSequence.current;
+  const pickPopoverGroup = async (
+    selection: ModelGroupSelection,
+    context?: MergedPickContext,
+  ): Promise<boolean> => {
+    if (settled.current || lock.current) return false;
+    const sequence = ++answerSequence.current;
     const edits = draftEdits.current;
+    setError(false);
+    let resolved: Awaited<ReturnType<typeof resolveModelGroup>> | null;
     try {
-      const resolved = await resolveModelGroup(
+      resolved = await resolveModelGroup(
         selection,
         context && Object.keys(context).length > 0 ? context : undefined,
         request.allowRemote ? undefined : { agentDeviceId: null },
       );
-      if (sequence !== routeSequence.current || edits !== draftEdits.current) return false;
-      if (resolved?.outcome !== 'routed') {
-        setError(true);
-        return false;
-      }
-      const next = routeFromModelGroup(resolved, selection.id);
-      update(next);
-      return await answer(next);
-    } finally {
-      groupPicks.current -= 1;
+    } catch {
+      resolved = null;
     }
+    if (settled.current || sequence !== answerSequence.current || edits !== draftEdits.current) return false;
+    if (resolved?.outcome !== 'routed') {
+      setError(true);
+      return false;
+    }
+    const next = routeFromModelGroup(resolved, selection.id);
+    update(next);
+    return answer(next);
   };
   const [anchor, setAnchor] = useState<DOMRect>();
   const answerRef = useRef(onAnswer);
@@ -156,16 +161,17 @@ export function PluginModelPickerPopover({
       window.removeEventListener('scroll', scroll, true);
     };
   }, [request.requestId]);
-  const answer = async (value: PluginModelPickerRoute | null) => {
+  const answer = async (value: PluginModelPickerRoute | null, options?: { cleared?: true }) => {
     if (settled.current) return true;
     // Cancellation must reach Main even while a remote source is being checked.
     // Its reply supersedes the in-flight selection, whose late result cannot change this UI.
-    if (lock.current && (value !== null || lock.current === 'cancel')) return false;
+    const isCancel = value === null && !options?.cleared;
+    if (lock.current && (!isCancel || lock.current === 'cancel')) return false;
     const sequence = ++answerSequence.current;
-    lock.current = value === null ? 'cancel' : 'selection';
+    lock.current = isCancel ? 'cancel' : 'selection';
     setError(false);
     try {
-      const result = await onAnswer(value);
+      const result = options?.cleared ? await onAnswer(null, options) : await onAnswer(value);
       if (sequence !== answerSequence.current) return false;
       const accepted = result.handled && result.accepted;
       settled.current = accepted;
@@ -212,7 +218,6 @@ export function PluginModelPickerPopover({
     },
   });
   const close = () => {
-    if (groupPicks.current > 0) return;
     // Parameter edits apply on dismissal; an untouched picker returns cancellation.
     void answer(
       draft.current && JSON.stringify(draft.current) !== JSON.stringify(request.initial)
@@ -252,6 +257,26 @@ export function PluginModelPickerPopover({
         collisionPadding={8}
         className="flex min-h-0 w-auto max-h-[var(--radix-popover-content-available-height)] flex-col overflow-hidden rounded-xl border-[var(--model-dropdown-border)] bg-[var(--model-dropdown-bg)] p-0"
       >
+        {request.clearOption ? (
+          <div className="border-b border-[var(--border-default)] p-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                void answer(null, { cleared: true });
+              }}
+              className={cn(
+                'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-13 font-medium transition-colors',
+                'hover:bg-[var(--surface-hover-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+                request.clearOption.selected ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]',
+              )}
+            >
+              <span className="truncate">{request.clearOption.label}</span>
+              {request.clearOption.selected ? (
+                <Check className="h-3.5 w-3.5 shrink-0 text-[var(--text-primary)]" aria-hidden="true" />
+              ) : null}
+            </button>
+          </div>
+        ) : null}
         <ModelRouteSelectorContent
           purpose="one-shot"
           sshRemote={!request.allowRemote}
@@ -269,9 +294,7 @@ export function PluginModelPickerPopover({
             active: route?.modelGroup && localGroupsConfig.routes.some((r) => r.id === route.modelGroup)
               ? { type: 'route', id: route.modelGroup }
               : null,
-            onSelect: (selection) => { void pickPopoverGroup(selection); },
-            // A model under a merged provider route: let the route pick the source (with the row's
-            // effort and Fast) and keep the route on the answer. A failed pick keeps the panel open.
+            onSelect: (selection) => pickPopoverGroup(selection),
             onPickMerged: (selection, context) => pickPopoverGroup(selection, context),
           }}
           onModelChange={() => false}
@@ -327,22 +350,23 @@ export function PluginModelPickerDialog({
   );
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(false);
-  // While a smart route is picking its source the draft is not final: confirmation waits, and
-  // only the latest pick lands, and only if the draft was not changed meanwhile.
-  const [picking, setPicking] = useState(false);
-  const groupPicks = useRef(0);
-  const routeSequence = useRef(0);
-  const draftEdits = useRef(0);
-  const edit: typeof setRoute = (value) => {
-    draftEdits.current += 1;
-    setRoute(value);
+  const [resolving, setResolving] = useState(false);
+  const selectionSequence = useRef(0);
+  const lock = useRef(false);
+  const edit = (next: Parameters<typeof setRoute>[0]) => {
+    if (lock.current) return false;
+    ++selectionSequence.current;
+    setResolving(false);
+    setRoute(next);
+    setError(false);
+    return true;
   };
   const pluginEngines = usePluginModelPickerEngines({
     enabled: true,
     allowRemote: request.allowRemote === true,
     hostDeviceId: deviceId,
     active: route,
-    onSelect: (selection) => {
+    onSelect: (selection) =>
       edit({
         ...(selection.deviceId ? { agentDeviceId: selection.deviceId } : {}),
         agentKind: 'acp',
@@ -350,39 +374,36 @@ export function PluginModelPickerDialog({
         model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
         effort: selection.effort ?? '',
         fastMode: false,
-      });
-      setError(false);
-      return true;
-    },
+      }),
   });
-  const pickDialogGroup = async (selection: ModelGroupSelection, context?: MergedPickContext) => {
+  const pickDialogGroup = async (selection: ModelGroupSelection, context?: MergedPickContext): Promise<boolean> => {
+    if (lock.current) return false;
+    const sequence = ++selectionSequence.current;
+    setResolving(true);
+    setError(false);
     const location = request.allowRemote ? undefined : { agentDeviceId: null };
     const routeContext = context && Object.keys(context).length > 0 ? context : undefined;
-    const sequence = ++routeSequence.current;
-    const edits = draftEdits.current;
-    groupPicks.current += 1;
-    setPicking(true);
+    let resolved: Awaited<ReturnType<typeof resolveModelGroup>> | null;
     try {
-      const resolved = deviceId
+      resolved = deviceId
         ? await resolveDeviceModelGroup(deviceId, selection, routeContext, location)
         : await resolveModelGroup(selection, routeContext, location);
-      if (sequence !== routeSequence.current || edits !== draftEdits.current) return false;
-      if (resolved?.outcome !== 'routed') {
-        setError(true);
-        return false;
-      }
-      edit(routeFromModelGroup(resolved, selection.id));
-      setError(false);
-      return true;
-    } finally {
-      groupPicks.current -= 1;
-      setPicking(groupPicks.current > 0);
+    } catch {
+      resolved = null;
     }
+    if (sequence !== selectionSequence.current) return false;
+    if (resolved?.outcome !== 'routed') {
+      setResolving(false);
+      setError(true);
+      return false;
+    }
+    return edit(routeFromModelGroup(resolved, selection.id));
   };
-  const lock = useRef(false);
   const answer = async (value: PluginModelPickerRoute | null) => {
     if (lock.current) return;
     lock.current = true;
+    ++selectionSequence.current;
+    setResolving(false);
     setBusy(true);
     setError(false);
     try {
@@ -401,11 +422,10 @@ export function PluginModelPickerDialog({
       title={t('settings.ghosts.modelPicker.title', { name: request.ghostName })}
       confirmText={t('settings.ghosts.modelPicker.useConfiguration')}
       maxWidth={460}
-      confirmDisabled={!route || picking}
+      confirmDisabled={!route || resolving}
       loading={busy}
       onConfirm={() => {
-        if (groupPicks.current > 0) return;
-        void answer(route ?? null);
+        if (route && !resolving) void answer(route);
       }}
       onCancel={() => {
         void answer(null);
@@ -435,8 +455,7 @@ export function PluginModelPickerDialog({
                 active: route?.modelGroup && dialogGroupsConfig.routes.some((r) => r.id === route.modelGroup)
                   ? { type: 'route' as const, id: route.modelGroup }
                   : null,
-                onSelect: (selection: ModelGroupSelection) => { void pickDialogGroup(selection); },
-                // Same as the popover: the merged provider route picks the source, the draft keeps the route.
+                onSelect: (selection: ModelGroupSelection) => pickDialogGroup(selection),
                 onPickMerged: (selection: ModelGroupSelection, context: MergedPickContext) =>
                   pickDialogGroup(selection, context),
               },
@@ -448,7 +467,7 @@ export function PluginModelPickerDialog({
             onFastModeChange={(fastMode) => {
               edit((r) => (r ? { ...r, fastMode } : r));
             }}
-            onUnifiedSelect={({ providerId, modelId, engine, effort, fast, agentDevice }) => {
+            onUnifiedSelect={({ providerId, modelId, engine, effort, fast, agentDevice }) =>
               edit({
                 ...(agentDevice?.deviceId ? { agentDeviceId: agentDevice.deviceId } : {}),
                 providerId,
@@ -456,10 +475,8 @@ export function PluginModelPickerDialog({
                 agentKind: engine,
                 effort: effort ?? '',
                 fastMode: fast,
-              });
-              setError(false);
-              return true;
-            }}
+              })
+            }
           />
           {error && (
             <ErrorNotice className="mt-3" message={t('settings.ghosts.modelPicker.unavailable')} />
@@ -523,14 +540,16 @@ export function PluginModelPickerHost({
       key={request.requestId}
       request={request}
       deviceId={request.deviceId}
-      onAnswer={(route) =>
+      onAnswer={(route, options) =>
         request.remoteViewId
           ? window.electronAPI.ghosts.answerRemoteModelPicker(
               request.remoteViewId,
               request.requestId,
               route,
             )
-          : window.electronAPI.ghosts.resolveModelPicker(request.requestId, route)
+          : options?.cleared
+            ? window.electronAPI.ghosts.resolveModelPicker(request.requestId, route, options)
+            : window.electronAPI.ghosts.resolveModelPicker(request.requestId, route)
       }
     />
   ) : null;

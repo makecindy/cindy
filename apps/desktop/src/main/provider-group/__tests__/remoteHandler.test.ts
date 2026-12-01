@@ -59,6 +59,7 @@ vi.mock('@cindy/device-link', async () => {
     import('../../../../../../packages/device-link/src/providerShareCatalog.js'),
   ]);
   return {
+    CATALOG_SOURCE_PUSH_CHANNELS: metadata.CATALOG_SOURCE_PUSH_CHANNELS,
     CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2: protocol.CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
     MAX_FRAME_BYTES: protocol.MAX_FRAME_BYTES,
     MAX_TRANSPORT_MESSAGE_BYTES: transport.MAX_TRANSPORT_MESSAGE_BYTES,

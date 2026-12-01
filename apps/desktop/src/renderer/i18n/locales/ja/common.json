@@ -4698,6 +4698,7 @@
         "enableProvider": "このプロバイダーを有効にする",
         "icon": "接続アイコン",
         "appearance": "名前とアイコン",
+        "resetName": "デフォルトの名前に戻す",
         "ownImage": "画像を選ぶ",
         "imageError": "10 MB 以下の PNG、JPG、WebP 画像を選んでください。",
         "connectionIcon": {
@@ -23798,7 +23799,9 @@
         "offline": "オフラインです。そのパソコンで Cindy を開くと移行できます",
         "remote-control-off": "先にそのパソコンで「同一アカウントのデバイスによる操作を許可」をオンにしてください",
         "control-disabled": "このパソコンからの操作がオフになっています。「リモート接続」でオンに戻せます"
-      }
+      },
+      "thisComputer": "このパソコン",
+      "refresh": "更新"
     },
     "reading": "「{{name}}」の設定を読み込んでいます…",
     "errors": {
@@ -23875,7 +23878,9 @@
       "sshDescription": "このパソコンで新しい SSH キーを作成し、「{{name}}」がそれを各サーバーに追加します（そのパソコンでの許可も必要です）。その後、サーバーごとに接続を確認します。秘密鍵はそれぞれのパソコンから出ません。",
       "sshHost": "{{user}}@{{host}}:{{port}}",
       "mcpTokenCopy": "MCP · {{url}} · 認証情報は「キー」と一緒にコピーできます",
-      "checklistDescriptionWithKeys": "ログイン状態とシステムの権限は元のパソコンに残ります。キーは「{{name}}」で許可された後にだけコピーされます。移行後、このチェックリストで残りを完了できます。"
+      "checklistDescriptionWithKeys": "ログイン状態とシステムの権限は元のパソコンに残ります。キーは「{{name}}」で許可された後にだけコピーされます。移行後、このチェックリストで残りを完了できます。",
+      "partialSections": "そのパソコンの一部の内容は今回読み込めませんでした（{{sections}}）。読み込めた内容だけを表示しています。",
+      "skillLocalTransfer": "「{{name}}」から暗号化して転送（相手のパソコンで確認が必要）"
     },
     "permissions": {
       "title": "プラグインの権限を確認",
@@ -23923,7 +23928,16 @@
       "SSH_HOST_NOT_FOUND": "このサーバーはもう一方のパソコンにありません",
       "SSH_AUTH_FAILED": "キーは追加されましたが、サーバーがこのパソコンの接続を拒否しました",
       "SSH_CONNECT_FAILED": "このパソコンからサーバーに接続できません。もう一方のパソコンのネットワークからのみ到達できる可能性があります",
-      "SSH_KEY_FILE_NOT_FOUND": "このパソコンで新しいキーファイルが見つかりません"
+      "SSH_KEY_FILE_NOT_FOUND": "このパソコンで新しいキーファイルが見つかりません",
+      "SKILL_TOO_LARGE": "スキルアーカイブが 10 MB 上限を超えています。手動でコピーしてください",
+      "SKILL_NOT_FOUND": "相手のパソコンにこのスキルが見つかりませんでした",
+      "SKILL_INVALID": "スキルパッケージの形式が無効なため自動インポートできませんでした",
+      "SKILL_INVALID_NAME": "スキル名がインポート形式に合わないため、手動でコピーしてください",
+      "SKILL_INVALID_FRONTMATTER": "SKILL.md のメタデータが不完全なため、手動でコピーしてください",
+      "SKILL_MISSING_SKILL_MD": "スキルパッケージに SKILL.md が含まれていません",
+      "SKILL_CONFLICT_USER_OWNED": "このパソコンには同名のスキルがすでにあります",
+      "SKILL_TRANSFER_FAILED": "相手のパソコンからこのスキルを転送できませんでした。手動でコピーしてください",
+      "SKILL_BUSY": "このスキルは別のインストール処理で使用中です。しばらくしてから再試行してください"
     },
     "checklist": {
       "done": "完了",
@@ -24002,7 +24016,17 @@
         "action": "リモート接続を開く"
       },
       "startAll_one": "順に完了（{{count}} 件）",
-      "startAll_other": "順に完了（{{count}} 件）"
+      "startAll_other": "順に完了（{{count}} 件）",
+      "local-mcp": {
+        "title": "ローカル MCP「{{name}}」をこのパソコンで設定",
+        "detail": "ローカル MCP サーバーは元のパソコン上で動作しています。このパソコンで個別に導入・起動してください",
+        "action": "ツールを開く"
+      },
+      "imChannelNames": {
+        "slack": "Slack",
+        "imessage": "iMessage",
+        "x": "X"
+      }
     },
     "settingsGroups": {
       "appearance": "外観",
@@ -24024,7 +24048,16 @@
       "modelCatalogOverrides": "モデルパラメータの調整",
       "modelPriceOverrides": "モデルの単価",
       "autoUpdate": "アイドル時に更新をインストール",
-      "updateChannel": "Beta チャンネル"
+      "updateChannel": "Beta チャンネル",
+      "displayLanguage": "表示言語",
+      "appShortcuts": "キーボードショートカット",
+      "screenshotTranslation": "スクリーンショット翻訳言語",
+      "browserBackend": "ブラウザエンジン",
+      "lspMode": "LSP コード解析",
+      "sharedGlobalSkills": "Agent 間でグローバルスキルを共有",
+      "pluginEnginePrefs": "プラグインエンジンとモデル",
+      "providerFastPolicy": "高速モード",
+      "pluginConcurrency": "プラグイン同時実行上限"
     },
     "settings": {
       "title": "移行アシスタント",
@@ -24055,8 +24088,21 @@
         "notice": "ご自身で新しいコンピューターを設定していない場合は拒否してください。",
         "more": "ほか {{count}} 件",
         "allow": "許可",
-        "deny": "拒否"
+        "deny": "拒否",
+        "skills": "ローカルスキル（暗号化して相手のパソコンへコピーします。このパソコンのスキルは変わりません）："
       }
+    },
+    "sections": {
+      "settings": "設定",
+      "rendererPrefs": "表示設定",
+      "plugins": "プラグイン",
+      "skills": "スキル",
+      "mcpServers": "MCP",
+      "providers": "モデルプロバイダー",
+      "builtinTools": "組み込みツール",
+      "access": "アクセス設定",
+      "hints": "接続ヒント",
+      "sshHosts": "SSH サーバー"
     }
   },
   "featureIntro": {
