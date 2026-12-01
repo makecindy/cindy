@@ -161,6 +161,16 @@ export function companionConversationItems(items: readonly MobileMessageRenderIt
   return visible;
 }
 
+function itemStart(item: MobileMessageRenderItem): number | null {
+  if (item.type === 'work_group') return item.startedAtMs ?? null;
+  const at = 'message' in item ? Date.parse(item.message.createdAt) : 'createdAt' in item && typeof item.createdAt === 'string' ? Date.parse(item.createdAt) : NaN;
+  return Number.isFinite(at) ? at : null;
+}
+
+function itemEnd(item: MobileMessageRenderItem, start: number | null): number | null {
+  return item.type === 'work_group' && start !== null ? start + (item.durationMs ?? 0) : start;
+}
+
 export function companionProcessItems(items: readonly MobileMessageRenderItem[], isStreaming: boolean): MobileMessageRenderItem[] {
   const visible = companionConversationItems(items);
   const addressed = new Set<MobileMessageRenderItem>();
@@ -174,11 +184,6 @@ export function companionProcessItems(items: readonly MobileMessageRenderItem[],
   }
   const lastUser = visible.findLastIndex(item => item.type === 'message' && item.message.kind === 'user'
     && !item.message.isSyntheticTrigger && !item.message.systemCardType);
-  const time = (item: MobileMessageRenderItem): number | null => {
-    if (item.type === 'work_group') return item.startedAtMs ?? null;
-    const at = 'message' in item ? Date.parse(item.message.createdAt) : 'createdAt' in item && typeof item.createdAt === 'string' ? Date.parse(item.createdAt) : NaN;
-    return Number.isFinite(at) ? at : null;
-  };
   const lastCompleted = visible.findLastIndex(item => item.type === 'message' && item.message.turnCompleted === true);
   const liveItems = new Set(isStreaming ? visible.slice(Math.max(lastUser, lastCompleted) + 1) : []);
   const grouped = groupTeammateProcess(visible, {
@@ -187,9 +192,8 @@ export function companionProcessItems(items: readonly MobileMessageRenderItem[],
       && !addressed.has(item) && (item.message.source.agentMeta?.assistantPhase === 'commentary'
         || (liveItems.has(item))),
     isRecovery: item => item.type === 'message' && ['auto-resume', 'context-rebuild'].includes(item.message.systemCardType ?? ''),
-    start: time,
-    end: item => item.type === 'work_group' && item.startedAtMs !== undefined
-      ? item.startedAtMs + (item.durationMs ?? 0) : time(item),
+    start: itemStart,
+    end: item => itemEnd(item, itemStart(item)),
     streaming: item => item.type === 'work_group' ? item.isStreaming === true : liveItems.has(item),
     create: (children, key, streaming, start, end): MobileMessageRenderItem => ({ type: 'work_group', teammateJournal: true, key,
       children: collapseLegacyIdleGapCards(children as MobileWorkChildItem[], child => child.type === 'message' ? {
@@ -249,6 +253,7 @@ function attachCompanionStartedTasks(items: MobileMessageRenderItem[]): MobileMe
   let output: MobileMessageRenderItem[] | undefined;
   let firstKey: string | undefined;
   let replyIndex = -1;
+  let previousEnd: number | null = null;
 
   // Copy the timeline only when a turn actually contains a task receipt.
   function finishTurn(end: number) {
@@ -269,10 +274,13 @@ function attachCompanionStartedTasks(items: MobileMessageRenderItem[]): MobileMe
 
   for (let index = 0; index < items.length; index++) {
     const item = items[index]!;
-    if (isStartedTaskTurnBoundary(item)) {
+    const start = itemStart(item);
+    if (isStartedTaskTurnBoundary(item) || (start !== null && previousEnd !== null && start - previousEnd > HISTORY_GAP_SPLIT_MS)) {
       finishTurn(index);
       firstKey = item.type === 'message' ? item.message.source.clientId || item.key : item.key;
     }
+    const end = itemEnd(item, start);
+    if (end !== null) previousEnd = Math.max(previousEnd ?? end, end);
     firstKey ??= item.key;
     const position = output?.length ?? index;
     output?.push(item);

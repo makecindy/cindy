@@ -350,3 +350,19 @@ it('attaches send_to_session started tasks to companion replies and keeps standa
     },
   ]);
 });
+
+it.each([HISTORY_GAP_SPLIT_MS, HISTORY_GAP_SPLIT_MS + 1])('places task receipts on the correct side of a %i ms history gap', gap => {
+  const tool = row('t1', 'tool_use', { toolName: 'send_to_session', toolUseId: 'send', input: {} });
+  const receipt = { ...row('r2', 'tool_result', JSON.stringify({ ok: true, target_session_id: 'old-task' })), toolUseId: 'send' };
+  const reply = { ...row('a3', 'assistant', 'Answer', { turnCompleted: true }),
+    createdAt: new Date(Date.parse(receipt.createdAt) + gap).toISOString() };
+  const items = companionProcessItems(buildMobileMessageRenderItems([tool, receipt, reply]), false);
+  const replyIndex = items.findIndex(item => item.type === 'message' && item.message.body === 'Answer');
+  const answer = items[replyIndex];
+  if (gap > HISTORY_GAP_SPLIT_MS) {
+    expect(items[replyIndex - 1]).toMatchObject({ type: 'bot_started_tasks', tasks: [{ sessionId: 'old-task' }] });
+    expect(answer).not.toHaveProperty('message.botStartedTasks');
+  } else {
+    expect(answer).toMatchObject({ message: { botStartedTasks: [{ sessionId: 'old-task' }] } });
+  }
+});
