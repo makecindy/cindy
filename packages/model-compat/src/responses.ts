@@ -47,13 +47,13 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
     : { body: namespace.body, names: new Set<string>(), repairNames: new Set<string>() };
   // Custom restoration runs before namespace restoration, so it must recognize the
   // same authorized aliases, without treating native passthrough tools as converted.
-  const convertedCustomIdentities = new Set<string>();
+  const convertedCustomIdentities = new Map<string, string>();
   const convertedCustomAliases = new Map<string, string>();
   const selectedNamespaceCoordinates = new Set([...namespace.aliases.values()].map(identity =>
     JSON.stringify([identity.namespace, identity.name])));
   for (const [wireName, identity] of namespace.declarations) {
     if (identity.kind === 'custom' && custom.names.has(wireName)) {
-      convertedCustomIdentities.add(JSON.stringify([identity.namespace, identity.name]));
+      convertedCustomIdentities.set(JSON.stringify([identity.namespace, identity.name]), wireName);
     }
   }
   for (const [alias, identity] of namespace.aliases) {
@@ -62,10 +62,10 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
       convertedCustomAliases.set(alias, identity.namespace);
     }
   }
-  // Some providers echo the allocated alias with its original namespace. Remove
-  // only that redundant qualifier before custom conversion; adding concatenated
-  // names to custom.names would also authorize unrelated bare function names.
-  const normalizeCustomAliasNamespace = (text: string): string => {
+  // Resolve original coordinates and matching qualified aliases to the allocated
+  // custom identity before conversion. Do not broaden the bare-name authority:
+  // concatenated qualified spellings can belong to unrelated ordinary functions.
+  const normalizeCustomCallIdentity = (text: string): string => {
     if (convertedCustomAliases.size === 0) return text;
     let changed = false;
     let payload: unknown;
@@ -74,12 +74,16 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
         if (value && typeof value === 'object' && !Array.isArray(value)) {
           const item = value as Record<string, unknown>;
           if (item.type === 'function_call' && typeof item.name === 'string'
-            && typeof item.namespace === 'string'
-            && !selectedNamespaceCoordinates.has(JSON.stringify([item.namespace, item.name]))
-            && convertedCustomAliases.get(item.name) === item.namespace) {
-            const { namespace: _namespace, ...rest } = item;
-            changed = true;
-            return rest;
+            && typeof item.namespace === 'string') {
+            const coordinate = JSON.stringify([item.namespace, item.name]);
+            const wireName = selectedNamespaceCoordinates.has(coordinate)
+              ? convertedCustomIdentities.get(coordinate)
+              : convertedCustomAliases.get(item.name) === item.namespace ? item.name : undefined;
+            if (wireName !== undefined) {
+              const { namespace: _namespace, ...rest } = item;
+              changed = true;
+              return { ...rest, name: wireName };
+            }
           }
         }
         return value;
@@ -126,7 +130,7 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
       }
       if (policy.snapshotRepair) next = repairResponsesSnapshotJson(next, body);
       if (policy.contentChannelReasoning) next = rewriteReasoningSummaryInJsonString(next);
-      next = normalizeCustomAliasNamespace(next);
+      next = normalizeCustomCallIdentity(next);
       next = restoreRoutedCustomCallsInJson(next, custom.names, custom.repairNames, declared);
       next = restoreRoutedToolSearchCallsInJson(next, search.names);
       next = restoreNamespace(next);
@@ -137,7 +141,7 @@ export function prepareResponsesCompatibility(body: unknown, policy: ResponsesCo
       const budget = createTranslatorBudget();
       const stages: SseBlockRewrite[] = [
         payloadRewriteAsBlockRewrite(createSelfNamedToolCallNamespaceScrubRewrite(scrubAuthorization)),
-        payloadRewriteAsBlockRewrite(normalizeCustomAliasNamespace),
+        payloadRewriteAsBlockRewrite(normalizeCustomCallIdentity),
         createRoutedCustomToolRestoreBlockRewrite(custom.names, budget, custom.repairNames, declared),
         createRoutedToolSearchRestoreBlockRewrite(search.names, budget),
         payloadRewriteAsBlockRewrite(restoreNamespace),

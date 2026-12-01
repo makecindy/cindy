@@ -244,7 +244,7 @@ describe('request-owned Responses compatibility', () => {
   // #14563: provider aliases may retain the original namespace. Exercise the real
   // JSON/SSE adapter; dotted-only coverage misses the double qualification (unit).
   it.each(['application/json', 'text/event-stream'])('restores custom aliases retaining their namespace (%s)', async contentType => {
-    for (const name of ['a__b_2', 'a.b']) {
+    for (const name of ['b', 'a__b_2', 'a.b']) {
       const adapter = createCodexResponsesCompatibilityAdapter();
       adapter.adaptRequest({ tools: [
         { type: 'function', name: 'a__b' },
@@ -267,13 +267,13 @@ describe('request-owned Responses compatibility', () => {
     }
   });
 
-  it.each(['wire', 'dotted', 'wire-qualified', 'dotted-qualified'])('restores incremental custom events after allocating a colliding wire name (%s)', async spelling => {
+  it.each(['wire', 'dotted', 'wire-qualified', 'dotted-qualified', 'original-qualified'])('restores incremental custom events after allocating a colliding wire name (%s)', async spelling => {
     const adapter = createCodexResponsesCompatibilityAdapter();
     const request = adapter.adaptRequest({ tools: [
       { type: 'function', name: 'tasks__continue' },
       { type: 'namespace', name: 'tasks', tools: [{ type: 'custom', name: 'continue' }] },
     ] }, 7, undefined, true) as { tools: Array<{ name: string }> };
-    const item = { type: 'function_call', id: 'fc_task', call_id: 'task', name: spelling.startsWith('dotted') ? 'tasks.continue' : request.tools[1]!.name, ...(spelling.endsWith('qualified') ? { namespace: 'tasks' } : {}), arguments: '' };
+    const item = { type: 'function_call', id: 'fc_task', call_id: 'task', name: spelling.startsWith('original') ? 'continue' : spelling.startsWith('dotted') ? 'tasks.continue' : request.tools[1]!.name, ...(spelling.endsWith('qualified') ? { namespace: 'tasks' } : {}), arguments: '' };
     const args = '{"input":"continue task"}';
     const events = [
       { type: 'response.output_item.added', output_index: 0, item },
