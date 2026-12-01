@@ -25,7 +25,9 @@
     "dingtalk-stream": "^2.1.5",
     "@wecom/aibot-node-sdk": "1.0.7",
     "discord.js": "^14.16.0",
-    "mdast-util-from-markdown": "2.0.3"
+    "mdast-util-from-markdown": "2.0.3",
+    "mdast-util-gfm-table": "2.0.0",
+    "micromark-extension-gfm-table": "2.1.1"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",

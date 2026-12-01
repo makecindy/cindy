@@ -251,6 +251,30 @@ describe('feishu outbound lane routing', () => {
     }));
   });
 
+  // #14337: exercise candidate boundaries on the SDK reply payload. A
+  // literal backtick in the previous paragraph must not open an inline span.
+  it('protects actual inline code across soft breaks and respects paragraph boundaries', async () => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    const code = 'The backtick character is `.\n\nExample: `hello @Alex`.\n\nMultiline: `hello\n@Alex`.';
+    await outbound.replyMarkdownText('om_here', code + ' Notify @Alex', 'g/oc_here');
+    const body = larkMocks.reply.mock.calls[0][0].data as { content: string };
+    const markdown: string = JSON.parse(body.content).body.elements[0].content;
+    expect(markdown.match(/@Alex/g)).toHaveLength(2);
+    expect(markdown).toMatch(/Notify <at id="ou_a"><\/at>$/);
+  });
+
+  it.each([
+    ['[docs](https://example.test/foo(bar)/(@Alex)) and ', '@Alex', ''],
+    ['|Name|Task|\n|---|---|\n|https://example.test/(@Alex)|', '@Alex', '|\n\nLiteral|@Alex|'],
+  ])('preserves the surrounding Markdown while mentioning the intended member: %s', async (before, name, after) => {
+    larkMocks.request.mockResolvedValueOnce({ code: 0, data: { items: [{ member_id: 'ou_a', name: 'Alex' }], has_more: false } });
+    await outbound.replyMarkdownText('om_here', before + name + after, 'g/oc_here');
+    const expected = before + '<at id="ou_a"></at>' + after;
+    expect(larkMocks.reply).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ content: expect.stringContaining(JSON.stringify(expected)) }),
+    }));
+  });
+
   // Regression: companion streaming handles escape FeishuIM's ALS boundary when
   // an already-running agent emits events. Existing lane cases stayed in the
   // default scope. Exercise real start/outbound routing, with only the SDK faked

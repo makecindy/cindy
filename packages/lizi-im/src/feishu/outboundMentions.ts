@@ -1,32 +1,60 @@
 import type { FeishuChatMembersPage } from './outbound.js';
 
-// List and quote prefixes affect both fence boundaries and whether indentation
-// means code. Use CommonMark source positions without reserializing the reply.
-async function markdownCodeBlocks(text: string) {
-  const blocks: Array<{ start: number; end: number }> = [];
-  if (!/ {4}|\t|`{3}|~{3}/.test(text)) return blocks;
+// Preserve source offsets: the SDK receives the caller's original Markdown,
+// with replacements only at valid mention positions.
+async function markdownSyntax(text: string) {
+  const protectedSpans: Array<{ start: number; end: number }> = [];
+  const cells: Array<{ start: number; end: number; contentStart?: number }> = [];
+  const syntax = { protectedSpans, cells };
+  if (!/ {4}|\t|[`[|]|~{3}/.test(text)) return syntax;
   const { fromMarkdown } = await import('mdast-util-from-markdown');
-  const pending = fromMarkdown(text).children.slice();
+  let options;
+  if (text.includes('|')) {
+    const [{ gfmTable }, { gfmTableFromMarkdown }] = await Promise.all([
+      import('micromark-extension-gfm-table'), import('mdast-util-gfm-table'),
+    ]);
+    options = { extensions: [gfmTable()], mdastExtensions: [gfmTableFromMarkdown()] };
+  }
+  const pending = fromMarkdown(text, options).children.slice();
   // Visit right-to-left so the next source range is at the end of the stack.
   while (pending.length) {
     const node = pending.pop()!;
-    if (node.type === 'code') {
-      const { start, end } = node.position!;
-      blocks.push({ start: start.offset!, end: end.offset! });
-    } else if ('children' in node) {
+    const start = node.position!.start.offset!;
+    const end = node.position!.end.offset!;
+    if (node.type === 'code' || node.type === 'inlineCode' || node.type === 'definition'
+      || node.type === 'image' || node.type === 'imageReference') {
+      protectedSpans.push({ start, end });
+      continue;
+    }
+    if ('children' in node) {
+      if (node.type === 'link' || node.type === 'linkReference') {
+        // Keep the visible label eligible, and the whole destination (including
+        // balanced parentheses, title or reference identifier) byte-for-byte.
+        const labelEnd = node.children.at(-1)?.position?.end.offset ?? start;
+        protectedSpans.push({ start: labelEnd, end });
+      } else if (node.type === 'tableCell') {
+        const contentStart = node.children[0]?.position?.start.offset;
+        cells.push({ start, end, contentStart });
+      }
       for (const child of node.children) pending.push(child);
     }
   }
-  return blocks;
+  return syntax;
 }
 
 // Consume code, existing tags and link destinations before looking for names.
 async function mentionCandidates(text: string, format: 'text' | 'markdown') {
-  const blocks = format === 'markdown' ? await markdownCodeBlocks(text) : [];
-  const tokens = /^(?: {4}|\t)|(`+|~{3,})|<at\b[^>]*>[\s\S]*?(?:<\/at>|$)|(?:[a-z][\w+.-]{0,31}:\/\/|www\.)[^\s<>]+|\]\([^\s)]*\)|(?<![^\s([{（【，。！？、：；>])(\*{1,3}|_{1,3})?@(?=[\p{L}\p{N}_])/gimu;
+  const syntax = format === 'markdown' ? await markdownSyntax(text) : undefined;
+  const blocks = syntax?.protectedSpans ?? [];
+  const cells = syntax?.cells ?? [];
+  const tokens = /^(?: {4}|\t)|(`+|~{3,})|<at\b[^>]*>[\s\S]*?(?:<\/at>|$)|(?:[a-z][\w+.-]{0,31}:\/\/|www\.)[^\s<>]+|\]\([^\s)]*\)|(?<![^\s([{（【，。！？、：；>|])(\*{1,3}|_{1,3})?@(?=[\p{L}\p{N}_])/gimu;
   const candidates: Array<{ start: number; emphasis: string }> = [];
   let match: RegExpExecArray | null;
   while ((match = tokens.exec(text))) {
+    while (cells.length && cells[cells.length - 1].end <= match.index) cells.pop();
+    const cell = cells.at(-1);
+    // A bare URL in one cell ends at its delimiter, even without whitespace.
+    if (cell && cell.start <= match.index) tokens.lastIndex = Math.min(tokens.lastIndex, cell.end);
     while (blocks.length && blocks[blocks.length - 1].end <= match.index) blocks.pop();
     const block = blocks.at(-1);
     if (block && block.start <= match.index) {
@@ -39,16 +67,9 @@ async function mentionCandidates(text: string, format: 'text' | 'markdown') {
       continue;
     }
     if (match[1]) {
-      // Outside code, a backslash escapes one punctuation character. Consume
-      // only that character so the rest of a delimiter run can still open code.
-      if (format === 'markdown') {
-        let before = match.index;
-        while (before > 0 && text[before - 1] === '\\') before--;
-        if ((match.index - before) % 2 === 1) {
-          tokens.lastIndex = match.index + 1;
-          continue;
-        }
-      }
+      // Parsed Markdown code was skipped above. An unmatched delimiter is
+      // literal text; pairing it here could consume the next block's opener.
+      if (format === 'markdown') continue;
       const delimiter = match[1];
       const prefix = text.slice(Math.max(0, match.index - 4), match.index);
       const fenced = delimiter.length >= 3 && /(?:^|\n) {0,3}$/.test(prefix);
@@ -64,6 +85,7 @@ async function mentionCandidates(text: string, format: 'text' | 'markdown') {
         }
       }
     } else if (match[0] === '@' || (format === 'markdown' && match[2])) {
+      if (text[match.index - 1] === '|' && cell?.contentStart !== match.index) continue;
       candidates.push({ start: tokens.lastIndex, emphasis: match[2] ?? '' });
     }
   }
