@@ -1521,7 +1521,7 @@ function createInlineParseContext(input: string, startsInsideHtmlComment: boolea
       if (!literalSpans) {
         const probe = commentProbe();
         const spans = markdownReferenceLiteralSpans(probe, startsInsideHtmlComment, referenceRawEnd);
-        for (const tag of probe.matchAll(HTML_TAG_SPAN_RE)) spans.push([tag.index!, tag.index! + tag[0].length]);
+        for (const tag of probe.matchAll(new RegExp(HTML_TAG_SPAN_RE.source, HTML_TAG_SPAN_RE.flags))) spans.push([tag.index!, tag.index! + tag[0].length]);
         spans.sort((a, b) => a[0] - b[0]);
         literalSpans = [];
         for (const span of spans) {

@@ -2475,6 +2475,11 @@ describe('root reference links and images', () => {
       expect(previous.blocks).toEqual(parseMobileMarkdownDocument(source.slice(0,n)).blocks);
     }
   });
+  it('does not carry HTML tag regex cursors between deferred paragraphs', () => {
+    const source = '<span title="src/hidden.ts">first</span>\n\n<span title="[site][s]">second</span> [site][s]'+definitions;
+    const links = parseMobileMarkdown(source).flatMap(block => 'inlines' in block ? block.inlines.filter(inline => inline.type === 'link') : []);
+    expect(links).toEqual([{type:'link',text:'site',url:'https://example.com/'}]);
+  });
   it('retains unsupported multiline syntax, footnotes and ordinary plus-list behavior', () => {
     const source = '[site][s]\n\n[s]:\n  https://example.com/\n\n[^note]: note\n\n+ item';
     expect(parseMobileMarkdown(source)[0]).toMatchObject({inlines:[{type:'text',text:'[site][s]'}]});
