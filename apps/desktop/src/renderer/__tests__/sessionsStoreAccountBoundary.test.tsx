@@ -28,6 +28,9 @@ const mocks = vi.hoisted(() => {
   let sessionCreatedListener:
     | ((payload: { sessionId: string }, ownerStamp?: OwnerStamp) => void)
     | undefined;
+  let scheduleEventListener:
+    | ((event: unknown, ownerStamp?: OwnerStamp) => void)
+    | undefined;
   const onUsageSessionSpendChanged = vi.fn(
     (listener: (payload: SpendPayload, ownerStamp?: OwnerStamp) => void) => {
       spendListener = listener;
@@ -55,12 +58,23 @@ const mocks = vi.hoisted(() => {
           }),
         },
       },
+      maker: {
+        schedule: {
+          onEvent: vi.fn((listener: typeof scheduleEventListener) => {
+            scheduleEventListener = listener;
+            return vi.fn();
+          }),
+        },
+      },
     },
   });
   return {
     list: vi.fn(),
     emitSessionCreated(sessionId: string, ownerStamp?: OwnerStamp): void {
       sessionCreatedListener?.({ sessionId }, ownerStamp);
+    },
+    emitScheduleEvent(event: unknown, ownerStamp?: OwnerStamp): void {
+      scheduleEventListener?.(event, ownerStamp);
     },
     emitSessionSpend(payload: SpendPayload, ownerStamp?: OwnerStamp): void {
       spendListener?.(payload, ownerStamp);
@@ -647,5 +661,39 @@ describe('sessionsStore account boundaries', () => {
     expect(sessionsStore.getByFilter('active')).toEqual([
       expect.objectContaining({ id: 'target', totalCostUsd: 3 }),
     ]);
+  });
+
+  // Unit regression: newly created / schedule-bound sessions are never archived, so refetching the
+  // 1000-row 'archived' bucket on every creation caused unnecessary SQLite reads.
+  // Production entries: sessionsPush.onCreated, schedule.onEvent('session-bound'), and emitRefresh().
+  it('skips refetching the archived bucket on session creation and schedule bind while preserving full refresh', async () => {
+    setDataOwnerGeneration('owner-a', 1);
+    const activeRow = session('active-1', { status: 'active' });
+    const archivedRow = session('archived-1', { status: 'archived' });
+    mocks.list.mockImplementation(async (_limit: number, filter: string) => {
+      if (filter === 'archived') return [archivedRow];
+      if (filter === 'all') return [activeRow, archivedRow];
+      return [activeRow];
+    });
+    await sessionsStore.ensureByFilter('active');
+    await sessionsStore.ensureByFilter('all');
+    await sessionsStore.ensureByFilter('archived');
+    mocks.list.mockClear();
+
+    const ownerStamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+    mocks.emitSessionCreated('new-1', ownerStamp);
+    await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(2));
+    expect(mocks.list.mock.calls.map(([, filter]) => filter).sort()).toEqual(['active', 'all']);
+
+    mocks.list.mockClear();
+    mocks.emitScheduleEvent({ type: 'session-bound', scheduleId: 'sch-1', sessionId: 'new-1' }, ownerStamp);
+    await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(2));
+    expect(mocks.list.mock.calls.map(([, filter]) => filter).sort()).toEqual(['active', 'all']);
+
+    // Explicit full refresh (e.g., archive/restore/delete or reconnect) still refreshes archived.
+    mocks.list.mockClear();
+    emitRefresh();
+    await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(3));
+    expect(mocks.list.mock.calls.map(([, filter]) => filter).sort()).toEqual(['active', 'all', 'archived']);
   });
 });
