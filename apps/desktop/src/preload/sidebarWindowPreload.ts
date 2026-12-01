@@ -18,6 +18,12 @@ import { SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL } from '../shared/selectionC
  */
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import {
+  SECONDARY_WINDOW_HANDOFF_RIGHT_SIDEBAR_CHANNEL,
+  SECONDARY_WINDOW_YIELD_RIGHT_SIDEBAR_CHANNEL,
+  type SecondaryWindowRightSidebarHandoffPayload,
+  type SecondaryWindowYieldRightSidebarPayload,
+} from '../shared/secondaryWindow.js';
 import { createRemoteReadBridge } from './remoteReadBridge';
 import { workerPrefsOwnerScopeKey } from './workerPrefsOwnerScope';
 
@@ -428,6 +434,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ): (() => void) => onPayload(RSB_WINDOW_COMMAND_CHANNEL, cb),
     onTabHandoff: (cb: (handoff: RsbWindowTabHandoff) => void): (() => void) =>
       onPayload(RSB_WINDOW_TAB_HANDOFF_CHANNEL, cb),
+    onYieldToSecondaryWindow: (cb: (payload: SecondaryWindowYieldRightSidebarPayload) => void) =>
+      onPayload(SECONDARY_WINDOW_YIELD_RIGHT_SIDEBAR_CHANNEL, cb),
+    handoffToSecondaryWindow: (payload: SecondaryWindowRightSidebarHandoffPayload): Promise<boolean> =>
+      ipcRenderer.invoke(SECONDARY_WINDOW_HANDOFF_RIGHT_SIDEBAR_CHANNEL, payload),
     sendCommand: (request: unknown): Promise<string> =>
       ipcRenderer.invoke('maker:rsb-window:send-command', request),
     /** 闅愯棌/鏄剧ず鏃堕€氱煡瀛愮獥鍙ｅ埛鏂?context + 閲嶇疆鐬椂浜や簰鎬併€?*/
