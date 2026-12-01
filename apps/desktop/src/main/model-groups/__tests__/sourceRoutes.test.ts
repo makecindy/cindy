@@ -752,6 +752,58 @@ describe('provider routes', () => {
     expect(config.sourceRoutes?.find((r) => r.id === 'auto:openai')?.name).toBe('OpenAI');
     expect(config.sourceRoutes?.find((r) => r.id === 'auto:antigravity')?.name).toBe('Antigravity');
   });
+
+  // 2026-12-02 用户反馈（PR #14390）：本机与另一台自己的电脑登着同一个 xAI 账号（即使连接 id 不同、远端是旧版本未发 subscriptionAccountKeys、
+  // 或媒体模型元数据略有差异），不合并成「2 个来源」路由，只优先用本机；本机禁用后也不合并；不同邮箱或好友分享仍正常合并。Tier: unit。
+  it('does not auto-merge same-account local and remote xAI connections across different ids', () => {
+    const xaiLocal = view('xai-local', 'xAI · dashhuang@gmail.com', 'pi', ['grok-4.7'], {
+      logoKind: 'xai',
+      auth: { method: 'oauth', native: 'xai' },
+      subscriptionAccount: { source: 'oauth', identity: 'dashhuang@gmail.com' },
+      subscriptionAccountKeys: ['xai:dashhuang@gmail.com'],
+      imageModels: [{ id: 'xai/grok-imagine', name: 'Grok Imagine' }],
+    });
+    const xaiMiniSame = view('xai-mini', 'xAI · dashhuang@gmail.com', 'pi', ['grok-4.7'], {
+      logoKind: 'xai',
+      auth: { method: 'oauth', native: 'xai' },
+      subscriptionAccount: { source: 'oauth', identity: 'dashhuang@gmail.com' },
+      remoteInvocationEnabled: true,
+    });
+    const sameAccountConfig = effectiveModelGroupsConfig({ routes: [] }, {
+      views: [xaiLocal],
+      remote: new Map([['mac-mini', [xaiMiniSame]]]),
+      agents: AGENTS,
+      available: () => true,
+    });
+    expect(sameAccountConfig.sourceRoutes?.find((r) => r.id === 'auto:xai')).toBeUndefined();
+
+    // 本机禁用后仅剩远端 1 个来源，同样不建合并路由。
+    const localSuspended = effectiveModelGroupsConfig({ routes: [] }, {
+      views: [{ ...xaiLocal, suspended: true }],
+      remote: new Map([['mac-mini', [xaiMiniSame]]]),
+      agents: AGENTS,
+      available: () => true,
+    });
+    expect(localSuspended.sourceRoutes?.find((r) => r.id === 'auto:xai')).toBeUndefined();
+
+    // 另一台电脑是不同邮箱，或好友分享（无 subscriptionAccount），仍自动合并为 2 个来源。
+    const xaiMiniOther = view('xai-work', 'xAI · work@xd.com', 'pi', ['grok-4.7'], {
+      logoKind: 'xai',
+      auth: { method: 'oauth', native: 'xai' },
+      subscriptionAccount: { source: 'oauth', identity: 'work@xd.com' },
+      remoteInvocationEnabled: true,
+    });
+    const diffAccountConfig = effectiveModelGroupsConfig({ routes: [] }, {
+      views: [xaiLocal],
+      remote: new Map([['mac-mini', [xaiMiniOther]]]),
+      agents: AGENTS,
+      available: () => true,
+    });
+    expect(diffAccountConfig.sourceRoutes?.find((r) => r.id === 'auto:xai')).toMatchObject({
+      name: 'xAI',
+      sources: [{ providerId: 'xai-local' }, { providerId: 'xai-work', agentDeviceId: 'mac-mini' }],
+    });
+  });
 });
 
 // Unit: current placement must not add old connection names alongside the

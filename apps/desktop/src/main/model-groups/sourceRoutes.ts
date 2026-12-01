@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { scrubProviderShareLabel } from '@cindy/device-link';
 import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import {
+  effectiveSubscriptionAccountKeys,
   listedSourceFolds,
   recommendedAgentForModel,
   resolveWireModelId,
@@ -166,7 +167,7 @@ function accountKeysFor(
   account: SourceCatalogAccount | undefined,
 ): readonly string[] {
   if (accountId) return account?.accountKey ? [account.accountKey] : [];
-  return view?.subscriptionAccountKeys ?? [];
+  return view ? (effectiveSubscriptionAccountKeys(view) ?? []) : [];
 }
 
 interface RunnableProviderModel {

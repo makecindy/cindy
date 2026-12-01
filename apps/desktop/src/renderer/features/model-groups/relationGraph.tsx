@@ -1120,10 +1120,11 @@ export function useRelationGraphData(
     const only = onlyKey === null ? null : new Set(onlyKey.split('\n'));
     for (const candidate of [...userRoutes, ...providerRoutes.flatMap((item) => item.children)].flatMap((route) => route.candidates)) {
       if (!candidate.agentDeviceId || candidate.agentKind === 'acp' || isProviderShareAgentDeviceId(candidate.agentDeviceId)) continue;
-      // 那台电脑上有账号池的供应商才读：内置的订阅供应商按 id 认，另建的看那里的目录(与额度总览、菜单栏同一个判断)。
+      // 那台电脑上有账号池的供应商才读：内置的订阅供应商按 id 认，另建的看那里的目录(与额度总览、菜单栏同一个判断)；xAI 无账号池不发池读取。
       const view = namesOf(candidate).provider;
-      if (isSubscriptionProvider(candidate.providerId) || view?.subscriptionAccountPool || view?.subscriptionPool
-        || (view?.subscriptionAccountKeys?.length ?? 0) > 0) out.push({ deviceId: candidate.agentDeviceId, providerId: candidate.providerId });
+      const isXai = candidate.providerId === 'xai' || view?.auth?.native === 'xai';
+      if (!isXai && (isSubscriptionProvider(candidate.providerId) || view?.subscriptionAccountPool || view?.subscriptionPool
+        || (view?.subscriptionAccountKeys?.length ?? 0) > 0)) out.push({ deviceId: candidate.agentDeviceId, providerId: candidate.providerId });
     }
     for (const provider of localUsable) {
       // 只关心某几个供应商时，别的供应商组里的电脑不读(路由里用到的组照样读)。
