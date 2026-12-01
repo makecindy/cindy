@@ -290,6 +290,19 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
 
   it('普通隔离 Dev 优先使用同区域 Release 登录态', async () => {
     const { codexHome, localAuth, releaseAuth, systemAuth } = fixture();
+    // CI run 46691514723: NTFS inode Numbers can collide above 2^53 even
+    // for independent files. Reproduce that Number observation deterministically;
+    // bigint stats, filesystem operations and the production snapshot stay real.
+    // Existing byte/owner/write-policy checks below still exercise getState.
+    const statSync = fs.statSync;
+    vi.spyOn(fs, 'statSync').mockImplementation((...args) => {
+      const stat = statSync(...args);
+      if (stat && typeof stat.ino === 'number') {
+        if (String(args[0]) === releaseAuth) stat.ino = Number(2n ** 62n);
+        if (String(args[0]) === localAuth) stat.ino = Number(2n ** 62n + 1n);
+      }
+      return stat;
+    });
     fs.rmSync(systemAuth);
     fs.mkdirSync(path.dirname(releaseAuth), { recursive: true });
     fs.writeFileSync(
@@ -329,7 +342,10 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
       accountId: 'acct-release',
     });
     expect(copySnapshot).toHaveBeenCalledTimes(1);
-    expect(fs.statSync(localAuth, { bigint: true }).ino).not.toBe(fs.statSync(releaseAuth, { bigint: true }).ino);
+    const localSnapshot = fs.lstatSync(localAuth, { bigint: true });
+    expect(localSnapshot.isFile()).toBe(true);
+    expect(localSnapshot.nlink).toBe(1n);
+    expect(localSnapshot.ino).not.toBe(releaseStat.ino);
     // Codex may refresh its local auth.json in place; the Release credential must
     // remain byte-for-byte unchanged because Dev receives a snapshot, not a link.
     fs.writeFileSync(localAuth, JSON.stringify({ tokens: { access_token: 'dev-refresh' } }));
@@ -442,6 +458,8 @@ describe('dev 沙箱凭证隔离(XDT_ISOLATED_AUTH)', () => {
     expect(fs.readFileSync(releaseAuth)).toEqual(releaseBytes);
     expect(fs.statSync(releaseAuth, { bigint: true }).ino).toBe(releaseStat.ino);
     expect(fs.statSync(localAuth, { bigint: true }).ino).not.toBe(releaseStat.ino);
+    expect(fs.statSync(releaseAuth, { bigint: true }).nlink).toBe(releaseStat.nlink);
+    expect(fs.statSync(residualLink, { bigint: true }).ino).toBe(releaseStat.ino);
     fs.rmSync(residualLink);
   });
 

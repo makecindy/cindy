@@ -16230,6 +16230,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "Le moteur a été changé, mais le nouveau moteur n'a pas pu démarrer ; une nouvelle tentative aura lieu à l'envoi d'un message",
+        "waitingForCompaction": "En attente de la fin de la compression du contexte pour changer de modèle…",
         "failed": "Échec du changement de moteur ; non appliqué",
         "deferred": "Changement programmé : passage à {{agent}} · {{model}} à l'envoi de votre prochain message"
       }
@@ -22072,6 +22073,19 @@
     },
     "rolePill": {
       "unread": "Mise à jour non lue",
+      "identifier": "ID du Worker",
+      "copyIdentifier": "Copier l’identifiant du Worker",
+      "identifierCopied": "Identifiant du Worker copié",
+      "identifierCopyFailed": "Impossible de copier l’identifiant du Worker.",
+      "deviceLabel": "Appareil d’exécution",
+      "modelLabel": "Modèle",
+      "statusAwaiting": "Action requise",
+      "status": {
+        "idle": "Inactif",
+        "running": "En cours",
+        "done": "Terminé",
+        "error": "Erreur"
+      },
       "worker": "Worker",
       "workersHeader": "Workers",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} en cours d'exécution",
@@ -22090,9 +22104,8 @@
       "scrollWorkersRight": "Faire défiler vers d'autres Workers",
       "scrollWorkersLeftEdge": "Vous êtes déjà au premier Worker",
       "scrollWorkersRightEdge": "Vous êtes déjà au dernier Worker",
-      "errorBadge": "ERR",
       "errorBadgeAria": "Un Worker a rencontré une erreur",
-      "awaitingBadgeAria": "Un Worker attend votre réponse",
+      "awaitingBadgeAria": "Un Worker nécessite une action",
       "executionDevice": "S'exécute sur {{device}}",
       "deviceUnreachable": "État indisponible",
       "unknownDevice": "Un autre ordinateur",
