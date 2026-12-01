@@ -22,22 +22,29 @@ import { isDeepStrictEqual } from 'node:util';
 import { isLibraryOwnerId, syncDirectory } from './libraryBinding.js';
 
 interface DirectoryIdentity {
+  dev: string;
+  ino: string;
+}
+
+interface LegacyDirectoryIdentity {
   dev: number;
   ino: number;
 }
 
-export interface LegacyLibraryReattachJournal {
-  version: 1;
+interface ReattachJournalFields {
   /** 旧库所在的裸 id。 */
   fromId: string;
   /** 当前实例键。 */
   toId: string;
   oldLocation: 'default' | 'custom';
-  /** 动手前当前实例新库的目录身份；只有身份仍一致的目录才会被移入回收站。 */
-  newLibrary: DirectoryIdentity | null;
-  newStaging: DirectoryIdentity | null;
   trashName: string;
 }
+
+/** 动手前的新库与暂存区身份；只有身份仍一致的目录才会被移入回收站。 */
+export type LegacyLibraryReattachJournal = ReattachJournalFields & (
+  | { version: 1; newLibrary: LegacyDirectoryIdentity | null; newStaging: LegacyDirectoryIdentity | null }
+  | { version: 2; newLibrary: DirectoryIdentity | null; newStaging: DirectoryIdentity | null }
+);
 
 export interface LegacyLibraryReattachDeps {
   journalFile(): string;
@@ -67,30 +74,33 @@ async function syncDirectoryIfPresent(dir: string): Promise<void> {
 
 async function directoryIdentity(dir: string): Promise<DirectoryIdentity | null> {
   try {
-    const stat = await fs.promises.lstat(dir);
+    const stat = await fs.promises.lstat(dir, { bigint: true });
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error(`not a real directory: ${dir}`);
-    return { dev: stat.dev, ino: stat.ino };
+    return { dev: stat.dev.toString(), ino: stat.ino.toString() };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw error;
   }
 }
 
-function isIdentity(value: unknown): value is DirectoryIdentity {
+function isIdentity(value: unknown, version: 1 | 2): boolean {
   if (!value || typeof value !== 'object') return false;
-  const identity = value as Partial<DirectoryIdentity>;
-  return typeof identity.dev === 'number' && typeof identity.ino === 'number';
+  const identity = value as { dev?: unknown; ino?: unknown };
+  const isPart = (part: unknown): boolean => version === 2
+    ? typeof part === 'string' && /^(0|[1-9][0-9]*)$/.test(part)
+    : typeof part === 'number' && Number.isInteger(part) && part >= 0;
+  return isPart(identity.dev) && isPart(identity.ino);
 }
 
 function isJournal(value: unknown): value is LegacyLibraryReattachJournal {
   if (!value || typeof value !== 'object') return false;
   const journal = value as Partial<LegacyLibraryReattachJournal>;
-  return journal.version === 1 &&
+  return (journal.version === 1 || journal.version === 2) &&
     isLibraryOwnerId(journal.fromId) && isLibraryOwnerId(journal.toId) &&
     journal.fromId !== journal.toId &&
     (journal.oldLocation === 'default' || journal.oldLocation === 'custom') &&
-    (journal.newLibrary === null || isIdentity(journal.newLibrary)) &&
-    (journal.newStaging === null || isIdentity(journal.newStaging)) &&
+    (journal.newLibrary === null || isIdentity(journal.newLibrary, journal.version)) &&
+    (journal.newStaging === null || isIdentity(journal.newStaging, journal.version)) &&
     typeof journal.trashName === 'string' && /^[A-Za-z0-9_.-]+$/.test(journal.trashName) &&
     journal.trashName !== '.' && journal.trashName !== '..';
 }
@@ -153,7 +163,7 @@ export async function startLegacyLibraryReattach(
   }
   deps.assertCurrent();
   const journal: LegacyLibraryReattachJournal = {
-    version: 1,
+    version: 2,
     fromId: input.fromId,
     toId: input.toId,
     oldLocation: input.oldLocation,
@@ -170,10 +180,22 @@ export async function startLegacyLibraryReattach(
  * 只把仍是那个新库的目录移入回收站；已移走或换成别的目录都不动。回收站里已有
  * 目标就算这步做完——不提供 inode 的卷上（ino 为 0）目录身份分不出新旧库。
  */
-async function trashIfSame(dir: string, identity: DirectoryIdentity | null, target: string): Promise<void> {
+async function trashIfSame(
+  dir: string,
+  identity: DirectoryIdentity | LegacyDirectoryIdentity | null,
+  target: string,
+): Promise<void> {
   if (identity === null) return;
   if (await directoryIdentity(target) !== null) return;
-  if (!isDeepStrictEqual(await directoryIdentity(dir), identity)) return;
+  const current = await directoryIdentity(dir);
+  if (current === null) return;
+  // v1 numbers may already have lost bits. Never promote a rounded identity to
+  // permission to move a directory. Completed moves above remain replayable.
+  if ((typeof identity.dev === 'number' && !Number.isSafeInteger(identity.dev)) ||
+      (typeof identity.ino === 'number' && !Number.isSafeInteger(identity.ino))) {
+    throw new Error('library reattach directory identity has lost precision');
+  }
+  if (!isDeepStrictEqual(current, { dev: String(identity.dev), ino: String(identity.ino) })) return;
   await fs.promises.mkdir(path.dirname(target), { recursive: true });
   await fs.promises.rename(dir, target);
 }
