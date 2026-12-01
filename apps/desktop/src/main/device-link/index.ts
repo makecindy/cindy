@@ -2947,7 +2947,7 @@ export async function remoteInvoke(
   args: unknown[],
   options?: { preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; liveProviderMetadata?: true },
 ): Promise<InvokeResultPayload> {
-  if (options?.liveProviderMetadata) return remoteInvokeLive(deviceId, channel, args, options);
+  if (options?.liveProviderMetadata) return remoteInvokeLive(deviceId, channel, args, { ...options, noResultCache: true });
   const closeEpoch = getRemoteLinkCloseEpoch(deviceId);
   return invokeProviderMetadataContinuity(deviceId, channel, args,
     () => remoteInvokeLive(deviceId, channel, args, options), () => {
@@ -3184,7 +3184,7 @@ export function providerShareHostInvoke(target: string, channel: string, args: u
 }
 
 async function backgroundInvokeDevice(deviceId: string, channel: string, args: unknown[], options?: { preSend?: () => void; beforeDispatch?: () => void; liveProviderMetadata?: true; ownFreshness?: true }): Promise<InvokeResultPayload> {
-  if (options?.liveProviderMetadata) return backgroundInvokeDeviceLive(deviceId, channel, args, options);
+  if (options?.liveProviderMetadata) return backgroundInvokeDeviceLive(deviceId, channel, args, { ...options, noResultCache: true });
   const epoch = getRemoteLinkCloseEpoch(deviceId);
   return invokeProviderMetadataContinuity(deviceId, channel, args,
     () => backgroundInvokeDeviceLive(deviceId, channel, args, options), () => {
@@ -3194,7 +3194,7 @@ async function backgroundInvokeDevice(deviceId: string, channel: string, args: u
     }, options?.ownFreshness ? { ownFreshness: true } : undefined);
 }
 
-async function backgroundInvokeDeviceLive(deviceId: string, channel: string, args: unknown[], options?: { preSend?: () => void; beforeDispatch?: () => void }): Promise<InvokeResultPayload> {
+async function backgroundInvokeDeviceLive(deviceId: string, channel: string, args: unknown[], options?: { preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean }): Promise<InvokeResultPayload> {
   options?.preSend?.();
   if (!client?.isLinkReady(deviceId) || canUpgradeLinkedShareBackgroundLink(deviceId)) {
     assertBackgroundLinkAccepted(await openRemoteLink(deviceId), {

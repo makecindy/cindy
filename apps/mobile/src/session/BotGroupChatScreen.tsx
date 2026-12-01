@@ -1,7 +1,7 @@
 import { useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
 import type { ResolveChatServerMedia } from '@/chat/chatServerClient';
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
-import { canMentionAllInBotGroup, extractOwnRecentBotGroupMentions, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
+import { canMentionAllInBotGroup, chatGroupOwnedCompanionLabels, extractOwnRecentBotGroupMentions, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import type { BotGroupWorkRow } from './BotGroupWorkArea';
 import { ComposerPullThroughScrollView, useComposerPullThroughBridge } from './composerPullThrough';
 import { DockKeyboardBottomSpacer } from './ComposerDockKeyboardFollow';
@@ -1376,7 +1376,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
     bots: [...LEGACY_BOT_GROUP_ALL_BOTS_LABELS, allBotsLabel, ...SUPPORTED_LOCALES.map(lng => appI18n.t('groupChat.mention.allBots', { lng }))],
   }), [allLabel, allBotsLabel]);
   const mentionLabels = useMemo(() => [...broadcastLabels.all, ...broadcastLabels.bots, ...group.members.flatMap(member =>
-    [member.name, botGroupMentionDisplayName(member), member.nickname || member.displayName || member.name])], [broadcastLabels, group.members]);
+    [member.name, botGroupMentionDisplayName(member), member.nickname || member.displayName || member.name, ...chatGroupOwnedCompanionLabels(member)])], [broadcastLabels, group.members]);
   const [mentioned, setMentioned] = useState<{ groupId: string; botId: string; anchor: BotGroupMentionPoint } | null>(null);
   const onMentionPress = useCallback<BotGroupMentionContext['onPress']>((member, anchor) => {
     if (anchor) setMentioned({ groupId: group.id, botId: member.botId, anchor });
@@ -1414,6 +1414,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
     }
     return findFirstUnreadBotGroupMessageId(messages, unreadBoundary);
   }, [messages, readBefore, threadRootId, unreadBoundary]);
+  const listExtraData = useMemo(() => ({ firstNewId, highlightId, expandedJoinedIds }), [firstNewId, highlightId, expandedJoinedIds]);
   const threadBoundary = <View style={styles.threadBoundary} testID="botGroup.thread.separator">
     <View style={styles.threadMeta}>
       <Text style={styles.threadCaption}>{root?.replyCount !== undefined ? t('groupChat.thread.replyCount', { count: root.replyCount }) : t('groupChat.thread.replies')}</Text>
@@ -1606,7 +1607,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
     return spacing.xl;
   }, [timeline, threadRootId, timeGroups]);
   return <BotGroupProcessCacheProvider active={active} scope={JSON.stringify([deviceId, group.id, threadRootId, group.members.filter(member => member.isOwned).map(member => member.botId)])}>
-    <BotGroupVirtualList data={timeline} extraData={`${firstNewId ?? ''}:${highlightId ?? ''}`} keyExtractor={entry => entry.kind === 'work' ? `work:${entry.value.key}` : rowKey(entry.value.id)} renderItem={renderEntry}
+    <BotGroupVirtualList data={timeline} extraData={listExtraData} keyExtractor={entry => entry.kind === 'work' ? `work:${entry.value.key}` : rowKey(entry.value.id)} renderItem={renderEntry}
       bottomSpacingFor={bottomSpacingFor} header={header} footer={footer} onMessageLayout={onMessageLayout} />
     <BotGroupMentionIdentity member={mentionedMember} anchor={mentioned?.anchor ?? null} deviceId={deviceId} onClose={() => setMentioned(null)} />
     <BotGroupMessageContextOverlay

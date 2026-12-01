@@ -78,11 +78,11 @@ function deferred() {
   return { promise, resolve };
 }
 
-function source(id: string, project = false): string {
+function source(id: string, project = false, archived = false): string {
   const key = `cursor:${id}`;
   h.sources.set(key, {
     source: 'cursor', sourceSessionId: id, title: id, cwd: project ? path.resolve('missing-project') : null,
-    dialogue: !project, createdAt: 1, updatedAt: 2, archived: false, sizeBytes: 10, locator: id,
+    dialogue: !project, createdAt: 1, updatedAt: 2, archived, sizeBytes: 10, locator: id,
   });
   return key;
 }
@@ -164,5 +164,19 @@ describe('import completion notifications without an import page', () => {
       expect(notifications()).toHaveLength(0);
       expect(h.tap).not.toHaveBeenCalled();
     } finally { off(); }
+  });
+
+  // Unit regression (PR #14408): importing a batch containing archived sources must flag
+  // includeArchived so sessionsStore also refreshes its loaded archived bucket.
+  it('sets includeArchived when a completed batch imports any archived source', async () => {
+    const done = deferred(); h.settled = done.resolve;
+    await startImport([source('active-one', false, false), source('archived-one', false, true)]);
+    await done.promise;
+    expect(notifications()).toHaveLength(1);
+    expect(notifications()[0]![1]).toEqual({
+      sessionId: expect.any(String),
+      includeArchived: true,
+    });
+    expect(h.tap.mock.calls).toEqual(notifications());
   });
 });
