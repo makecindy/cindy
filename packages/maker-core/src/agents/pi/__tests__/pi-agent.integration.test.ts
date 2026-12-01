@@ -354,6 +354,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
   }> = [];
   // 权限测试用的脚本化响应队列:非空时按序出队,空了回落默认 pong 文本。
   const scriptedResponses: Array<string | { status: number }> = [];
+  let validateRequest: ((body: any) => string | undefined) | undefined;
 
   beforeAll(async () => {
     agentHome = mkdtempSync(path.join(tmpdir(), 'pi-agent-int-'));
@@ -369,6 +370,12 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           providerId: req.headers['x-cindy-pi-provider-id'] as string | undefined,
           body,
         });
+        const invalid = validateRequest?.(JSON.parse(body));
+        if (invalid) {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: invalid, type: 'invalid_request_error' } }));
+          return;
+        }
         const scripted = scriptedResponses.shift();
         if (scripted && typeof scripted !== 'string') {
           res.writeHead(scripted.status, { 'content-type': 'application/json' });
@@ -1303,6 +1310,120 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       rmSync(workingDir, { recursive: true, force: true });
     }
   });
+
+  // #14523, integration: real PiAgent/official Pi → strict loopback Chat SSE →
+  // native JSONL → resume/send. Existing signed-ID tests did not cover a call
+  // ending without id/name. Keep a normal sibling and late metadata as controls.
+  it.each(['empty identity', 'empty name', 'late identity'])(
+    'continues strict Chat after %s without rewriting history or rerunning tools',
+    { timeout: 60_000 }, async scenario => {
+      const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-incomplete-history-'));
+      const fixture = path.join(workingDir, 'fixture.txt');
+      writeFileSync(fixture, 'INCOMPLETE_HISTORY_FIXTURE');
+      const deps = buildDeps();
+      deps.resolvePiAgentHome = () => path.join(workingDir, 'agent');
+      deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: workingDir, USERPROFILE: workingDir, PI_OFFLINE: '1' } });
+      deps.resolvePiNativeProviders = async () => ({
+        providers: [{ id: 'strict-chat', name: 'Strict Chat', baseUrl: endpoint,
+          api: 'openai-completions', apiKeyEnvVar: 'CINDY_PI_HISTORY_TEST_KEY',
+          models: [{ id: 'history-test', name: 'History test', reasoning: false,
+            contextWindow: 200_000, compat: { supportsStore: false } }],
+        }], env: { CINDY_PI_HISTORY_TEST_KEY: 'test-only-key' },
+      });
+      validateRequest = request => {
+        const calls = new Set<string>();
+        for (const message of request.messages ?? []) {
+          for (const call of message.tool_calls ?? []) {
+            if (!call.id?.trim() || !call.function?.name?.trim()) return 'empty tool call identity';
+            calls.add(call.id);
+          }
+          if (message.role === 'tool' && (!message.tool_call_id?.trim() || !calls.has(message.tool_call_id))) {
+            return 'missing or unmatched tool_call_id';
+          }
+        }
+        return undefined;
+      };
+      const stream = (deltas: any[]) => deltas.map(delta => `data: ${JSON.stringify({
+        id: 'history-stream', object: 'chat.completion.chunk', created: 1, model: 'history-test',
+        choices: [{ index: 0, delta, finish_reason: null }],
+      })}\n\n`).join('') + `data: ${JSON.stringify({
+        id: 'history-stream', object: 'chat.completion.chunk', created: 1, model: 'history-test',
+        choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+      })}\n\ndata: [DONE]\n\n`;
+      const firstId = scenario === 'empty name' ? 'call_name14523' : '';
+      const toolStream = stream([
+        { role: 'assistant', content: 'preserve assistant text', tool_calls: [{ index: 0, id: firstId, type: 'function',
+          function: { name: '', arguments: JSON.stringify({ path: fixture }) } }] },
+        { tool_calls: [
+          ...(scenario === 'late identity' ? [{ index: 0, id: 'call_late14523', function: { name: 'read', arguments: '' } }] : []),
+          { index: 1, id: 'call_valid14523', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: fixture }) } },
+        ] },
+      ]);
+      let handle: AgentSessionHandle | undefined;
+      const offset = seenRequests.length;
+      try {
+        const agent = new PiAgent(deps);
+        const options = { sessionId: 'incomplete-history', workingDir, model: 'history-test',
+          providerId: 'strict-chat', permissionMode: 'bypassPermissions' as const };
+        handle = await agent.startSession(options);
+        const send = async (content: string) => {
+          const events: AgentEvent[] = [];
+          const done = (async () => { for await (const event of handle!.events()) {
+            events.push(event);
+            if (event.type === 'done') return;
+          } })();
+          await handle!.send({ type: 'user', content });
+          await done;
+          expect(events.filter(event => event.type === 'error')).toEqual([]);
+          expect(events.some(event => event.type === 'text')).toBe(true);
+        };
+        scriptedResponses.push(toolStream, chatCompletionsStreamBody('ok', 'history-test'));
+        await send('Read the safe fixture.');
+        await send('Ordinary follow-up, no tools.');
+        const nativeId = handle.id;
+        const original = readFileSync(nativeId, 'utf8');
+        const messages = (text: string) => text.trim().split('\n').map(line => JSON.parse(line))
+          .filter(entry => entry.type === 'message').map(entry => entry.message);
+        const native = messages(original);
+        const nativeCalls = native.flatMap(message => message.role === 'assistant'
+          ? message.content.filter((block: any) => block.type === 'toolCall') : []);
+        expect(nativeCalls).toEqual(expect.arrayContaining([
+          expect.objectContaining({ id: scenario === 'late identity' ? 'call_late14523' : firstId,
+            name: scenario === 'late identity' ? 'read' : '' }),
+          expect.objectContaining({ id: 'call_valid14523', name: 'read' }),
+        ]));
+        expect(native.filter(message => message.role === 'toolResult')).toHaveLength(2);
+        await handle.close();
+        handle = await agent.startSession({ ...options, resumeSessionId: nativeId });
+        await send('Ordinary resumed follow-up, no tools.');
+        expect(readFileSync(nativeId, 'utf8').startsWith(original)).toBe(true);
+        expect(messages(readFileSync(nativeId, 'utf8')).filter(message => message.role === 'toolResult')).toHaveLength(2);
+
+        // New valid calls still execute after recovering the old history.
+        scriptedResponses.push(stream([{ role: 'assistant', tool_calls: [{ index: 0, id: 'call_new14523', type: 'function',
+          function: { name: 'read', arguments: JSON.stringify({ path: fixture }) } }] }]),
+        chatCompletionsStreamBody('new read complete', 'history-test'));
+        await send('Read the safe fixture again as a new call.');
+        const requests = seenRequests.slice(offset).map(request => JSON.parse(request.body));
+        expect(requests).toHaveLength(6);
+        for (const request of requests.slice(1)) {
+          expect(validateRequest(request)).toBeUndefined();
+          const ids = request.messages.flatMap((message: any) => (message.tool_calls ?? []).map((call: any) => call.id));
+          expect(ids).toContain('call_valid14523');
+          expect(ids.includes('call_late14523')).toBe(scenario === 'late identity');
+          expect(request.messages).toContainEqual(expect.objectContaining({ role: 'assistant', content: 'preserve assistant text' }));
+        }
+        expect(requests[5].messages).toContainEqual(expect.objectContaining({ role: 'tool',
+          tool_call_id: 'call_new14523', content: expect.stringContaining('INCOMPLETE_HISTORY_FIXTURE') }));
+        expect(messages(readFileSync(nativeId, 'utf8')).filter(message => message.role === 'toolResult')).toHaveLength(3);
+      } finally {
+        await handle?.close();
+        validateRequest = undefined;
+        scriptedResponses.length = 0;
+        rmSync(workingDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   // #11102: existing subagent routing coverage uses Anthropic, which cannot prove
   // Chat compat survives --no-extensions and the durable resume snapshot.
