@@ -522,23 +522,19 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       return link?.role === 'group' ? authorizeGroupTool(context.sessionId!, link.botId, 'owner-action') : null;
     },
   };
-  const withAccountDataAccess = async <T>(sessionId: string | undefined,
-    operation: (assertCurrent: () => Promise<void>, assertCurrentSync: () => void) => Promise<T>): Promise<T> => {
+  const withAccountDataAccess = async <T>(sessionId: string | undefined, operation: (assertCurrent: () => Promise<void>) => Promise<T>): Promise<T> => {
     const dbClient = tryGetDbClient();
     const plugin = !sessionId ? getPluginHostToolCaller() : undefined;
     if (!dbClient || (!sessionId && !plugin)) throw new Error('Account data caller unavailable');
-    const assertAccessSync = () => {
+    const assertAccess = async () => {
       plugin?.assertCurrent();
       if (isAppSessionBoundaryPending() || dbClient !== tryGetDbClient()) throw new Error('Account changed');
-    };
-    const assertAccess = async () => {
-      assertAccessSync();
       if (sessionId && await resolveHelperSurface(dbClient, sessionId) === 'restricted')
         throw new Error('Account data is unavailable for this task');
-      assertAccessSync();
+      if (isAppSessionBoundaryPending() || dbClient !== tryGetDbClient()) throw new Error('Account changed');
     };
     await assertAccess();
-    const result = await operation(assertAccess, assertAccessSync);
+    const result = await operation(assertAccess);
     await assertAccess();
     return result;
   };
@@ -1065,7 +1061,16 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       },
       ...createProjectToolCallbacks({
         deviceId: () => getDeviceId(),
-        withAccountDataAccess,
+        withAccountDataAccess: (sessionId, operation) => {
+          // Capture the caller before the async account gate so Device Link can
+          // recheck the same access synchronously when it posts the request.
+          const dbClient = tryGetDbClient();
+          const plugin = !sessionId ? getPluginHostToolCaller() : undefined;
+          return withAccountDataAccess(sessionId, assertCurrent => operation(assertCurrent, () => {
+            plugin?.assertCurrent();
+            if (isAppSessionBoundaryPending() || dbClient !== tryGetDbClient()) throw new Error('Account changed');
+          }));
+        },
         invokeRemote: (...args) => deps.invokeRemote(...args),
         local: {
           createProject: (...args) => createProject(...args),
