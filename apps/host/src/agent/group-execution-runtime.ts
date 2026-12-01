@@ -4,6 +4,7 @@ import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import type { Maker } from '@cindy/maker-core';
 import { botGroupLiveTaskStateOfPhase } from '@cindy/maker-shared/botGroupChat';
+import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { listPrRefs } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { ensureDialogueWorkspaceDir } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
@@ -35,8 +36,6 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
     isGroupInputLive(id: string, clientId: string): boolean;
     stopGroupInput(id: string, clientId: string): Promise<void>;
     closeRuntime(id: string): Promise<void>;
-    isTurnRunning(id: string): boolean;
-    isTurnRecovering(id: string): boolean;
   };
   maker: () => Maker | null;
   companionCanClaim(botId: string): boolean;
@@ -45,6 +44,7 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
   sessionCreated(id: string): void;
   sessionPatched(id: string, patch: Record<string, unknown>): void;
   pendingInteraction(id: string): boolean;
+  readLocalActivity(id: string): Promise<SessionActivitySnapshot>;
   worktree: HostWorktreeLifecycle;
   authority: ReturnType<typeof createHostGroupToolAuthority>;
   translate: (key: string) => string;
@@ -147,9 +147,9 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
     async readGroupTaskStatus(id, options) {
       const row = await readTask(id);
       if (!row || row.status === 'deleted' || row.remoteHostId || row.agentDeviceId) return null;
-      const phase = ports.pendingInteraction(id) ? 'waiting' : ports.input.isTurnRunning(id) || ports.input.isTurnRecovering(id) ? 'running' : 'idle';
-      const refs = await listPrRefs(id).catch(() => []);
+      const [activity, refs] = await Promise.all([ports.readLocalActivity(id), listPrRefs(id).catch(() => [])]);
       assertCurrent();
+      const phase = ports.pendingInteraction(id) ? 'needs-interaction' : activity.phase;
       const prUrl = refs.find(ref => /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(ref.url))?.url;
       return { title: row.title, state: botGroupLiveTaskStateOfPhase(phase), ...(prUrl ? { prUrl } : {}), ...(options?.model ? { model: row.model } : {}) };
     },

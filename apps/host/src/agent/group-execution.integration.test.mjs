@@ -14,8 +14,10 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_REMOTE_COLLECTION_ID,
+  readBotGroupLiveTaskCard,
 } from '@cindy/maker-shared/botGroupChat';
 import { REMOTE_RESOURCE_PROTOCOL_VERSION } from '@cindy/device-link';
+import { projectSessionActivity } from '@cindy/maker-shared/session-activity';
 import { CONTEXT_OVERFLOW_REASON } from '@cindy/maker-core';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
@@ -24,6 +26,10 @@ import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } 
 import { botProfiles, botProfileVersions } from '../../../desktop/src/main/localDb/schema.ts';
 import { setSessionOpeningModelAdmission } from '../../../desktop/src/main/localDb/sessionOpening.ts';
 import { saveAgentInputQueueSnapshot, loadAgentInputQueueSnapshotState, getPersistedInputClientIds } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
+import { markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
+import { readPersistedSessionActivityFacts } from '../../../desktop/src/main/localDb/sessionActivityFacts.ts';
+import { readLatestSessionTerminal } from '../../../desktop/src/main/localDb/sessionTerminal.ts';
+import { createSessionActivityReader } from '../../../desktop/src/main/maker-ipc/sessionActivityReader.ts';
 import { ChatResponseError } from '../../../desktop/src/main/maker-ipc/chatServerErrors.ts';
 import { createChatExecutionCore } from '../../../desktop/src/main/maker-ipc/chatExecutionCore.ts';
 import { configureHostOwner } from './claude-auth.mjs';
@@ -38,6 +44,8 @@ import { createHostWorktreeLifecycle } from './worktree-lifecycle.ts';
 import { createInputQueue } from './input-queue.mjs';
 import { createHostGroupTaskTool } from './group-task-tool.ts';
 import { createHostSessionHandoff } from './session-handoff.ts';
+import { createHostToolService } from './host-tools.ts';
+import { createHostConfirmations } from '../host-confirmations.ts';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const t0 = Date.parse('2026-11-30T07:00:00Z');
@@ -99,6 +107,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false } 
   const requests = [];
   const emitted = [];
   const failures = [];
+  const waiting = new Set();
   const sockets = [];
   const sendCaps = { companionHome: true, workAvailabilityVersion: 1, workNotificationsVersion: 1,
     groupAssistant: 1, groupAssistantDevice: 1, executionExecutor: 1, groupSingleSpeaker: 1, groupDiscussionParity: 1 };
@@ -176,7 +185,10 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false } 
         && (!query.has('threadRootId') || m.threadRootId === query.get('threadRootId')));
     }
     if (endpoint.startsWith('/execution-failures?')) return [...executions.values()].filter(e => e.status === 'failed');
-    if (endpoint === '/executions') return [...executions.values()].map(e => ({ ...e }));
+    if (endpoint === '/executions') {
+      lose('scan');
+      return [...executions.values()].map(e => ({ ...e }));
+    }
     if (endpoint === '/plans' && method === 'POST') {
       const plan = { id: randomUUID(), kind: 'work', status: 'proposed', creator_id: humanId, revision: 1,
         organizer_id: body.organizerId, source_message_id: body.sourceMessageId, request_text: body.request, current_step: null,
@@ -204,10 +216,13 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false } 
       if (receipts.has(body.operationId)) return receipts.get(body.operationId);
       const bot = actors.find(a => a.id === actorId);
       const source = say(bot ?? human, '', { content: body.content, ...(body.threadRootId ? { threadRootId: body.threadRootId } : {}) });
-      receipts.set(body.operationId, { id: source.id });
+      const receipt = { id: source.id, revision: 1 };
+      receipts.set(body.operationId, receipt);
       if (!bot && !body.deferExecution && body.mentions?.includes(botActor)) enqueue(source);
       if (!bot && !body.deferExecution && body.mentions?.includes(assistantId)) enqueue(source, { bot_id: assistantId });
-      return { id: source.id, revision: 1 };
+      if (body.operationId?.startsWith('task-reply:')) lose('task-reply');
+      if (body.operationId?.startsWith('task-card:')) lose('task-card');
+      return receipt;
     }
     if (endpoint.startsWith('/messages/')) {
       const [, , id, action] = endpoint.split('/');
@@ -215,7 +230,11 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false } 
       if (action === 'continue') { enqueue(message); return {}; }
       if (action === 'cancel-planning') return {};
       if (!message) throw new ChatResponseError('MESSAGE_NOT_FOUND', 404);
-      if (method === 'PATCH') { message.content = body.content; return { revision: ++message.revision }; }
+      if (method === 'PATCH') {
+        if (body.operationId?.startsWith('task-card:')) lose('task-card-edit');
+        message.content = body.content;
+        return { revision: ++message.revision };
+      }
       return message;
     }
     if (endpoint.startsWith('/executions/')) {
@@ -248,7 +267,8 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false } 
   let bound;
   let queue;
   let maker;
-  let sendToSession;
+  let toolService;
+  let confirmations;
   function launch() {
     maker = createFakeMaker();
     const messageStore = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish: e => emitted.push(e) });
@@ -257,9 +277,16 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false } 
       getOwner: getCurrentDbClientSnapshot, hub: { publish: e => emitted.push(e) },
       persistMessage: messageStore, getPersistedClientIds: getPersistedInputClientIds, persistQueueSnapshot: saveAgentInputQueueSnapshot,
       loadQueueSnapshot: loadAgentInputQueueSnapshotState, admitLocalRoute: async () => {},
+      markStarted: markSessionTurnStartedDurable,
+      markEnded: async (id, at) => { markSessionTurnEnded(id, at); await drainSessionActiveTurnWrites(id); },
       ...(recovery ? { createContextRecoveryRollover: ports => recovery(ports, maker), isContextRecoveryOpen: () => true } : {}),
       groupCardsActive: () => bound?.executionReady() === true,
       onGroupTerminal: terminal => bound?.settleLaneTurn(terminal)?.catch(error => failures.push(error)),
+    });
+    const readLocalActivity = createSessionActivityReader({
+      getLiveSnapshot: id => queue.isTurnRunning(id) || queue.isTurnRecovering(id)
+        ? projectSessionActivity({ sessionId: id, source: 'live', running: true }) : null,
+      getPersistedFacts: readPersistedSessionActivityFacts, getLatestTerminal: readLatestSessionTerminal,
     });
     const toolAuthority = createHostGroupToolAuthority(key => key);
     const worktree = createHostWorktreeLifecycle(profile);
@@ -271,10 +298,18 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false } 
         ] } }],
       hasCindyAiApiKey: () => true, assertProviderExecutionSupported() {}, broadcastCreated() {},
     });
-    sendToSession = createHostGroupTaskTool({
+    const groupTasks = createHostGroupTaskTool({
       handoff: () => handoff, authority: toolAuthority, deviceId: () => hostId,
       activeInput: queue.activeGroupInput, provenance: queue.acceptedInputProvenance,
+      isTaskCardOpener: (id, target) => bound?.isTaskCardOpener(id, target) === true,
       readSource: id => database.queryOne('SELECT title, model, agent_kind AS agentKind FROM sessions WHERE id = ?', [id]),
+    });
+    confirmations = createHostConfirmations({ current: () => true });
+    toolService = createHostToolService({ profileDir: profile, ownerId, deviceId: () => hostId,
+      current: () => getCurrentDbClientSnapshot()?.client === database,
+      owner: () => ({ dataOwnerId: ownerId, ownerGeneration: 1 }), getGhost: () => null,
+      getSession: id => maker.getSession(id), confirmations, t: key => key, groupTasks,
+      taskActions: { input: id => queue.taskActionInput(id) },
     });
     bound = createHostGroupEntry({
       endpoint: () => 'https://chat.test', token: () => 'test-account-token', profileHoldGeneration: () => 0, profileHeld: () => false,
@@ -296,7 +331,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false } 
           companionCanClaim: id => actors.some(a => a.externalId === id && a.homeDeviceId === hostId),
           readPrimaryRoute: async () => ({ harness: 'claude', model: 'stored-model', providerId: 'xd' }),
           openDefaults: async () => ({ agentKind: 'cc', model: 'stored-model', providerId: 'xd' }),
-          sessionCreated: () => {}, sessionPatched: () => {}, pendingInteraction: () => false, translate: key => key,
+          sessionCreated: () => {}, sessionPatched: () => {}, pendingInteraction: id => waiting.has(id), readLocalActivity, translate: key => key,
           decidePlan: async () => ({ needsPlan: true, steps: [
             { botId: botActor, task: 'Draft the proposal' }, { botId: peerActor, task: 'Review the proposal' },
             ...(crossDevicePlan ? [{ botId: botActor, task: 'Apply the review' }] : []),
@@ -308,9 +343,14 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false } 
     return toolAuthority;
   }
   const tools = launch();
-  t.after(async () => {
+  async function closeRuntime() {
     bound.dispose();
+    toolService.close();
+    confirmations.close();
     await queue.dispose();
+  }
+  t.after(async () => {
+    await closeRuntime();
     try { assert.deepEqual(failures.filter(f => f instanceof Error), []); }
     finally { clearCurrentDbClient(); await database.dispose(); rmSync(profile, { recursive: true, force: true }); }
   });
@@ -325,15 +365,22 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false } 
     await until(() => bound.executionReady() && sockets[0]?.sent.length, 'the G2 account subscription');
     await advance();
   } else await get();
-  return { scope, human, botActor, actor, assistantId, guest, peerActor, requests, sockets, messages, members, failures, executions, plans,
+  return { scope, human, botActor, actor, assistantId, guest, peerActor, requests, sockets, messages, members, failures, executions, plans, waiting,
     get, act, send, say, enqueue, notice, push, advance, tools, launch,
-    sendToSession: input => sendToSession(input),
+    async sendToSession(sessionId, args) {
+      const provider = toolService.providers.find(p => p.name === 'cindy_helper');
+      const agent = provider.toHostTools({ sessionId, agentKind: 'claude-code', workingDir: profile });
+      try {
+        const result = await agent.call('send_to_session', args);
+        return JSON.parse(result.content.find(item => item.type === 'text').text);
+      } finally { await agent.close(); }
+    },
     move(id, homeDeviceId) {
       actors.find(actor => actor.id === id).homeDeviceId = homeDeviceId;
       push(sockets.at(-1), null, [{ type: 'actor.changed', entityId: id }]);
     },
     queue: () => queue, maker: () => maker, chat: request, loss: (phase, count = 1) => lostReceipts.set(phase, count),
-    async restart() { bound.dispose(); await queue.dispose(); launch(); await until(() => bound.executionReady(), 'G2 restart'); },
+    async restart() { await closeRuntime(); launch(); await until(() => bound.executionReady(), 'G2 restart'); },
     revoke: () => { authority = false; },
   };
 }
@@ -413,6 +460,30 @@ test('retries the directory and availability after reconnect with no new work no
   assert.equal(reads('/executions/claim'), 1);
 });
 
+// An announced request for another lane must survive a failed scan without a fresh socket event (§4.4).
+test('retries a busy companion scan with the first turn still running', async t => {
+  const f = await fixture(t);
+  const root = f.say(f.human, 'Work in the main timeline');
+  const first = f.enqueue(root);
+  await f.advance();
+  const main = await until(() => f.maker().listActiveSessions().find(routeActor), 'the running main lane');
+  const scans = () => f.requests.filter(request => request.route === `/conversations/${f.scope.id}/executions`).length;
+  const before = scans();
+  f.loss('scan');
+  const second = f.enqueue(f.say(f.human, 'Work independently in the thread', { threadRootId: root.id }));
+  await f.advance();
+  await until(() => scans() === before + 1, 'the failed room scan');
+  await f.advance(1_000);
+  assert.equal(second.status, 'queued');
+  assert.equal(scans(), before + 1, 'a fresh scan waits for the backoff');
+  await f.advance(1_500);
+  const thread = await until(() => f.maker().listActiveSessions().find(candidate => candidate !== main && routeActor(candidate)), 'the other lane after the retried scan');
+  assert.match(thread.sent[0], /Work independently in the thread/);
+  assert.equal(first.status, 'running');
+  assert.equal(second.status, 'running');
+  assert.equal(scans(), before + 2);
+});
+
 function dbLaneCount(id) {
   return getCurrentDbClientSnapshot().client.queryOne(
     'SELECT COUNT(*) AS count FROM bot_session_links WHERE session_id = ? AND role = ?', [id, 'group'],
@@ -480,24 +551,88 @@ test('denies revoked group tools and keeps failures and continue in the same gro
   assert.equal([...f.executions.values()].at(-1).source_message_id, row.source_message_id);
 });
 
-test('runs an authorized group handoff through Host tasks and publishes its task card', async t => {
+// The ordinary task outlives the group run. Its pending POST and PATCH still complete (§10).
+test('runs an authorized group handoff and retries task card updates after the last lease ends', async t => {
   const f = await fixture(t);
   const row = f.enqueue(f.say(f.human, 'Make a separate task for the review'));
   await f.advance();
   const source = await until(() => f.maker().listActiveSessions().find(routeActor), 'asking the model for a task');
-  const result = await f.sendToSession({ dispatcherSessionId: source.id, title: 'Review the proposal', message: 'Review the proposal from the group' });
+  const result = await f.sendToSession(source.id, { title: 'Review the proposal', message: 'Review the proposal from the group' });
   assert.equal(result.ok, true, JSON.stringify(result));
   const target = await until(() => {
-    const live = f.maker().getSession(result.targetSessionId);
+    const live = f.maker().getSession(result.target_session_id);
     return live?.sent.length && live;
   }, 'tool input in the created Host task');
   assert.match(target.sent[0], /Review the proposal from the group/);
   const card = await until(() => f.requests.find(request => request.body?.operationId === `task-card:${row.id}:${target.id}`), 'task card in the group');
   assert.equal(card.actorId, f.botActor);
   assert.deepEqual(card.body.mentions, []);
-  done(target, 'Review complete');
   done(source, 'Created the review task');
   await until(() => row.status === 'succeeded', 'the initiating group reply');
+  assert.equal(f.queue().activeGroupInput(target.id), undefined);
+  const posts = () => f.requests.filter(req => req.body?.operationId?.startsWith('task-reply:'));
+  const edits = () => f.requests.filter(req => req.method === 'PATCH' && req.body?.operationId?.startsWith('task-card:'));
+  f.waiting.add(target.id);
+  await f.advance(15_000);
+  const waiting = await until(() => edits()[0], 'the detached task waiting for input');
+  assert.equal(readBotGroupLiveTaskCard(waiting.body.content[0])?.state, 'waiting');
+  f.waiting.delete(target.id);
+  f.loss('task-reply');
+  f.loss('task-card-edit');
+  done(target, 'Review complete');
+  await until(() => posts().length === 1 && edits().length === 2, 'the failed post receipt and edit');
+  await f.advance();
+  await f.advance(30_000);
+  await until(() => posts().length === 2 && edits().length === 3, 'the detached card retries');
+  assert.deepEqual(posts()[1].body, posts()[0].body);
+  assert.deepEqual(edits()[2].body, edits()[1].body);
+  assert.equal(f.messages.filter(message => message.content.some(block => block.text === 'Review complete')).length, 1);
+  const messageId = posts()[1].body.threadRootId;
+  const cardMessage = f.messages.find(message => message.id === messageId);
+  assert.deepEqual(cardMessage.content, edits()[2].body.content);
+  assert.equal(readBotGroupLiveTaskCard(cardMessage.content[0])?.state, 'idle');
+});
+
+// Group Cindy is an ordinary visible opener. A child may answer it while the task card receipt
+// is pending; the opener's later result still quotes the original group request (§10).
+test('returns a child task result to group Cindy after the group lease ends', async t => {
+  const f = await fixture(t);
+  await f.send('Cindy, ask a task to check the proposal', [f.assistantId]);
+  const row = [...f.executions.values()][0];
+  await f.advance();
+  const opener = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group Cindy opener');
+  f.loss('task-card');
+  const result = await f.sendToSession(opener.id, { title: 'Check the proposal', message: 'Check the proposal and send the result back to me' });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  const child = await until(() => {
+    const live = f.maker().getSession(result.target_session_id);
+    return live?.sent.length && live;
+  }, 'the child task');
+  const cards = () => f.requests.filter(req => req.method === 'POST' && req.body?.operationId === `task-card:${row.id}:${child.id}`);
+  await until(() => cards().length === 1, 'the card write without a receipt');
+  done(opener, 'I opened a review task');
+  await until(() => row.status === 'succeeded', 'the opener settling its original group execution');
+  assert.equal(f.queue().activeGroupInput(opener.id), undefined);
+  assert.equal(f.queue().activeGroupInput(child.id), undefined);
+  const refused = await f.sendToSession(child.id, { target_session_id: randomUUID(), message: 'Redirect the result' });
+  assert.equal(refused.errorCode, 'UNSUPPORTED_CAPABILITY');
+  const returned = await f.sendToSession(child.id, { target_session_id: opener.id, message: 'The proposal is ready' });
+  assert.equal(returned.ok, true, JSON.stringify(returned));
+  await until(() => opener.sent.length === 2, 'the opener accepting the child reply');
+  assert.match(opener.sent[1], /The proposal is ready/);
+  assert.equal(f.queue().acceptedInputProvenance(opener.id)?.delegatedRequest?.delegatedText, undefined);
+  done(opener, 'The review passed');
+  done(child, 'Sent to the opener');
+  await until(() => f.queue().acceptedInputProvenance(opener.id) === null, 'the opener recording the answer');
+  await f.advance(15_000);
+  const answer = await until(() => f.requests.find(req => req.body?.operationId?.startsWith('task-result:')), 'the quoted answer to the group');
+  assert.equal(cards().length, 2);
+  assert.deepEqual(cards()[1].body, cards()[0].body);
+  assert.equal(answer.actorId, f.assistantId);
+  assert.deepEqual(answer.body.mentions, [f.human.id]);
+  assert.equal(answer.body.content[0].namespace, 'cindy.quote');
+  assert.equal(answer.body.content.at(-1).text, '@Owner The review passed');
+  assert.equal(f.messages.filter(message => message.content.some(block => block.text === '@Owner The review passed')).length, 1);
 });
 
 test('keeps a live group receipt and chat-only permissions across a context rebuild', async t => {

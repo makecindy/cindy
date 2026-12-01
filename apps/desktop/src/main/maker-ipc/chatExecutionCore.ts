@@ -1688,6 +1688,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     }
   }
 
+  function renewLeases() {
+    for (const run of running.values()) void checkLease(run);
+  }
+
   return {
     claim, claimable,
     acceptClaim(execution: Execution) {
@@ -1714,8 +1718,12 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     retrySettlements() {
       for (const run of running.values()) if (run.settlement) void deliverSettlement(run);
     },
+    renewLeases,
+    syncTaskCards: taskCards.sync,
+    hasFollowedTaskCards: taskCards.hasFollowedCards,
+    isTaskCardOpener: taskCards.isTaskCardOpener,
     heartbeat() {
-      for (const run of running.values()) void checkLease(run);
+      renewLeases();
       void taskCards.sync();
     },
     checkRoomLeases(roomId: string, mask?: 'own' | 'any') {

@@ -18,10 +18,10 @@ const availability = z.object({ items: z.array(z.object({ botId: chatId, enabled
 
 type ExecutionSupport = Pick<ChatExecutionCorePorts, 'localBot' | 'actors'>;
 type ClaimBody = { operationId: string; executionId?: string };
-type PendingClaim = { body: ClaimBody; failures: number; retryAt: number };
+type ActionRetry = { failures: number; retryAt: number };
 const canRetry = (error: unknown) => !(error instanceof ChatResponseError) || retryableResponse(error);
 
-/** The account feed discovers work. Timers renew live leases, coalesce events or retry a receipt. */
+/** The account feed discovers work. Timers renew leases, follow local task cards and recover outstanding requests. */
 export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<ChatExecutionCorePorts,
   'workRequest' | 'actors' | 'localBot' | 'executorId' | 'subscribe' | 'changed' | 'wakeWork'> & {
   feed: ReturnType<typeof createHostGroupChanges>;
@@ -41,12 +41,14 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
   let reconcileAfter = 0;
   let checking: ReturnType<typeof setInterval> | undefined;
   let retrying: ReturnType<typeof setInterval> | undefined;
+  let followingCards: ReturnType<typeof setInterval> | undefined;
   let restoringPlanWatches = false;
   let planRetry: ReturnType<typeof setTimeout> | undefined;
   let planFailures = 0;
   const current = () => !disposed && ports.current();
   const gate = createWorkRequestGate(error => error instanceof ChatResponseError ? error : {});
-  const requests = new Map<string, PendingClaim>();
+  const requests = new Map<string, ClaimBody>();
+  const actionRetries = new Map<string, ActionRetry>();
   const pending = new Map<string, Set<string>>();
   const waitingForLane = new Set<string>();
   const acting = new Set<string>();
@@ -65,20 +67,15 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     if (route !== '/executions/claim' || !actor) return observedRequest<T>(route, method, data, actor);
     if (!current() || !claimable(actor)) return { execution: null } as T;
     const submitted = data as ClaimBody;
-    const claim = requests.get(actor) ?? { body: submitted, failures: 0, retryAt: 0 };
-    if (claim.body.executionId !== submitted.executionId || Date.now() < claim.retryAt) throw new WorkRequestDeferred(claim.retryAt);
+    const claim = requests.get(actor) ?? submitted;
+    if (claim.executionId !== submitted.executionId) throw new WorkRequestDeferred(Date.now());
     requests.set(actor, claim);
     try {
-      const result = await observedRequest<T>(route, method, claim.body, actor);
+      const result = await observedRequest<T>(route, method, claim, actor);
       requests.delete(actor);
       return result;
     } catch (error) {
       if (!canRetry(error)) requests.delete(actor);
-      else {
-        claim.retryAt = Date.now() + chatWorkBackoffMs(++claim.failures);
-        // Only this unanswered receipt remains pending. A work notice cannot skip its delay.
-        noteWork(actor);
-      }
       throw error;
     }
   };
@@ -87,6 +84,10 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     get supportsTeammateMentions() { return ports.supportsTeammateMentions; },
     get actors() { return support.actors; },
     localBot(id) { return support.localBot(id); },
+    changed(roomId) {
+      ports.changed(roomId);
+      scheduleCardSync();
+    },
     subscribe(roomId, cursor) {
       if (!current()) return;
       runCursors.set(roomId, cursor);
@@ -103,6 +104,21 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
       if (waitingForLane.delete(actor)) noteWork(actor);
     },
   });
+  function scheduleCardSync() {
+    if (!current() || followingCards) return;
+    try {
+      if (!core.hasFollowedTaskCards()) return;
+      followingCards = setInterval(async () => {
+        await core.syncTaskCards();
+        try {
+          if (current() && !core.hasFollowedTaskCards()) {
+            clearInterval(followingCards); followingCards = undefined;
+          }
+        } catch (error) { report(error, 'task cards'); }
+      }, LEASE_HEARTBEAT_MS);
+      followingCards.unref();
+    } catch (error) { report(error, 'task cards'); }
+  }
   function releaseRoom(id: string) {
     roomWatches.get(id)?.();
     roomWatches.delete(id);
@@ -162,7 +178,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
       watchRoom(id, cursor);
     }
     if (current() && rooms.size) {
-      checking ??= setInterval(core.heartbeat, LEASE_HEARTBEAT_MS);
+      checking ??= setInterval(core.renewLeases, LEASE_HEARTBEAT_MS);
       retrying ??= setInterval(core.retrySettlements, SETTLEMENT_RETRY_MS);
       checking.unref(); retrying.unref();
     } else {
@@ -176,7 +192,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     let due = needsReconcile ? reconcileAfter : Infinity;
     const limit = gate.recoveringFromRateLimit ? 1 : MAX_PARALLEL_ACTIONS;
     if (!directoryStale && acting.size < limit) for (const actor of pending.keys()) {
-      if (!acting.has(actor)) due = Math.min(due, requests.get(actor)?.retryAt ?? 0);
+      if (!acting.has(actor)) due = Math.min(due, actionRetries.get(actor)?.retryAt ?? 0);
     }
     if (!Number.isFinite(due)) return;
     const now = Date.now();
@@ -208,7 +224,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     const uncertain = requests.get(actor);
     const status = core.workStatus(actor);
     if (uncertain || !status.busy) {
-      const execution = await core.claim(actor, uncertain?.body.executionId);
+      const execution = await core.claim(actor, uncertain?.executionId);
       if (current() && execution) {
         if (rooms.size) waitingForLane.add(actor);
         accept(execution, actor);
@@ -216,7 +232,11 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
       return;
     }
     if (!status.ready) { waitingForLane.add(actor); return; }
-    await core.scan(actor, () => current() && claimable(actor) && Date.now() >= gate.until);
+    await core.scan(actor, () => {
+      if (!current() || !claimable(actor)) return false;
+      gate.check();
+      return true;
+    });
   }
   function accept(execution: Execution, actor: string) {
     if (execution.bot_id !== actor || !chatId.safeParse(execution.id).success
@@ -241,6 +261,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
       ownership = [...actors].sort().join(',');
       for (const actor of pending.keys()) if (!actors.has(actor)) {
         pending.delete(actor);
+        actionRetries.delete(actor);
         waitingForLane.delete(actor);
         core.clearWorkHints(actor);
       }
@@ -286,13 +307,21 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     const limit = gate.recoveringFromRateLimit ? 1 : MAX_PARALLEL_ACTIONS;
     for (const [actor, rooms] of pending) {
       if (acting.size >= limit) break;
-      if (directoryStale || acting.has(actor) || now < (requests.get(actor)?.retryAt ?? 0)) continue;
+      if (directoryStale || acting.has(actor) || now < (actionRetries.get(actor)?.retryAt ?? 0)) continue;
       pending.delete(actor);
       if (!claimable(actor)) continue;
       acting.add(actor);
-      void takeWork(actor, rooms).catch(error => {
-        if (error instanceof WorkRequestDeferred) noteWork(actor);
-        else report(error, 'claim');
+      void takeWork(actor, rooms).then(() => { actionRetries.delete(actor); }, error => {
+        if (current() && canRetry(error)) {
+          const prior = actionRetries.get(actor)?.failures ?? 0;
+          const failures = error instanceof WorkRequestDeferred ? prior : prior + 1;
+          const retryAt = error instanceof WorkRequestDeferred ? error.retryAt : Date.now() + chatWorkBackoffMs(failures);
+          actionRetries.set(actor, { failures, retryAt });
+          // Both a failed room scan and an unanswered claim leave announced work outstanding.
+          if (!rooms.size) noteWork(actor);
+          else for (const room of rooms) noteWork(actor, room);
+        } else actionRetries.delete(actor);
+        report(error, 'work');
       }).finally(() => {
         acting.delete(actor); schedule();
       });
@@ -344,6 +373,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     },
   };
   const stopListening = ports.feed.watchExecutor(ports.selfId, listener);
+  scheduleCardSync();
   try { for (const id of ports.autoContinueRooms.read()) planRooms.add(id); }
   catch (error) { report(error, 'auto-continue rooms'); }
   void restorePlanWatches();
@@ -359,7 +389,7 @@ export function createHostGroupExecutor(initial: ExecutionSupport, ports: Omit<C
     dispose() {
       disposed = true;
       stopListening();
-      clearTimeout(timer); clearTimeout(planRetry); clearInterval(checking); clearInterval(retrying);
+      clearTimeout(timer); clearTimeout(planRetry); clearInterval(checking); clearInterval(retrying); clearInterval(followingCards);
       for (const id of roomWatches.keys()) releaseRoom(id);
       core.dispose();
     },

@@ -3,7 +3,7 @@ import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import type { createLiziMcpProviders } from '@cindy/mcps';
 import { captureAgentRequest } from '../../../desktop/src/main/maker-ipc/forwardedRequest.js';
-import { captureTaskActionDeliveryGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
+import { assertTaskActionCurrent, captureTaskActionDeliveryGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
 import { buildSessionCreatedBy } from '../../../desktop/src/shared/sessionOrigin.js';
 import { remoteSessionCreationSchema } from '../../../desktop/src/shared/remoteSessionCreation.js';
 import type { createHostGroupToolAuthority } from './group-execution-local.js';
@@ -12,10 +12,11 @@ import type { createHostSessionHandoff } from './session-handoff.js';
 type Helper = NonNullable<Parameters<typeof createLiziMcpProviders>[0]['xdtHelper']>;
 type Send = NonNullable<Helper['sendToSession']>;
 
-/** Group-created tasks use Host's ordinary handoff path and report through the exact lease's card. */
+/** Group-created tasks use Host's ordinary handoff path and report through their card. */
 export function createHostGroupTaskTool(ports: {
   activeInput(sessionId: string): string | undefined;
   provenance(sessionId: string): Parameters<typeof captureAgentRequest>[2];
+  isTaskCardOpener(sessionId: string, targetSessionId: string): boolean;
   handoff(): ReturnType<typeof createHostSessionHandoff> | null;
   authority: ReturnType<typeof createHostGroupToolAuthority>;
   deviceId(): string | null;
@@ -27,11 +28,14 @@ export function createHostGroupTaskTool(ports: {
     if (!dispatcherSessionId || (device && device !== 'local' && device !== ports.deviceId())) return unavailable;
     const input = ports.activeInput(dispatcherSessionId);
     const handoff = ports.handoff();
-    if (!input || !handoff || target === dispatcherSessionId) return unavailable;
+    if (!handoff || target === dispatcherSessionId) return unavailable;
+    const returningResult = !input && Boolean(target && ports.isTaskCardOpener(dispatcherSessionId, target));
+    if (!input && !returningResult) return unavailable;
     const taskAction = captureTaskActionDeliveryGuard();
-    const proof = await ports.authority.authorizeOwnerAction(dispatcherSessionId, input).catch(() => null);
-    if (!proof) return unavailable;
+    const proof = input ? await ports.authority.authorizeOwnerAction(dispatcherSessionId, input).catch(() => null) : null;
+    if (input && !proof) return unavailable;
     const assertGroupCurrent = () => {
+      if (!proof) return;
       if (ports.activeInput(dispatcherSessionId) !== input) throw ports.authority.deny();
       proof.assertCurrent();
     };
@@ -39,15 +43,16 @@ export function createHostGroupTaskTool(ports: {
     const guard = async () => {
       assertGroupCurrent();
       await taskAction?.();
-      if (Date.now() - lastVerified >= 2_000) { await proof.refresh(); lastVerified = Date.now(); }
+      if (proof && Date.now() - lastVerified >= 2_000) { await proof.refresh(); lastVerified = Date.now(); }
       assertGroupCurrent();
     };
     const source = await ports.readSource(dispatcherSessionId);
     if (!source) return { ok: false, errorCode: 'NOT_FOUND', message: 'The group task is no longer available.' };
+    if (returningResult) await assertTaskActionCurrent();
     await guard();
     const id = target ?? randomUUID();
     const forwarded = await captureAgentRequest(dispatcherSessionId, message, ports.provenance(dispatcherSessionId),
-      async () => [], true, false, id);
+      async () => [], !returningResult, false, id);
     let created: Extract<Awaited<ReturnType<typeof handoff.create>>, { ok: true }> | undefined;
     if (!target) {
       const agent = source.agentKind === 'cc' ? 'claude-code' : source.agentKind;
@@ -71,10 +76,10 @@ export function createHostGroupTaskTool(ports: {
       const result = await handoff.send({
         targetSessionId: id, ...forwarded, clientId: randomUUID(),
         origin: { kind: 'session', senderSessionId: dispatcherSessionId, senderSessionTitle: source.title, displayText: message,
-          ...(proof.sourceGroup ? { sourceGroup: proof.sourceGroup } : {}) },
+          ...(proof?.sourceGroup ? { sourceGroup: proof.sourceGroup } : {}) },
         taskActionDeliveryGuard: guard, resumeWithStoredPermissionMode: true,
       });
-      if (result.ok && created) {
+      if (result.ok && created && input) {
         ports.authority.reportTaskCreated(dispatcherSessionId, input,
           { taskId: id, title: created.targetTitle ?? normalizeAutoTitle(message), deviceId: null });
         return { ...created, wakeKind: created.worktreeStatus === 'provisioning' ? 'provisioning' : 'created',

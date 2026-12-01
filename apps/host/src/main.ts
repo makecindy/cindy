@@ -1166,6 +1166,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     sessionControl: hostSessionControl,
     groupTasks: createHostGroupTaskTool({
       activeInput: inputQueue.activeGroupInput, provenance: inputQueue.acceptedInputProvenance,
+      isTaskCardOpener: (id, target) => groupEntry?.isTaskCardOpener(id, target) === true,
       handoff: () => groupTaskHandoff, authority: hostGroupTools, deviceId: () => currentDeviceId,
       readSource: async id => sessionStorage?.get(id),
     }),
@@ -3236,7 +3237,6 @@ function startDeviceLink(): void {
           input: {
             dispatchGroup: inputQueue.dispatchGroup, isGroupInputLive: inputQueue.isGroupInputLive,
             stopGroupInput: inputQueue.stopGroupInput, closeRuntime: inputQueue.closeRuntime,
-            isTurnRunning: inputQueue.isTurnRunning, isTurnRecovering: inputQueue.isTurnRecovering,
           }, maker: () => agentGraph?.maker ?? null, worktree, decidePlan,
           companionCanClaim: botId => companionAssembly?.runtime()?.canRun(botId) === true,
           readPrimaryRoute: modelChain.readEffectiveBotPrimaryRoute,
@@ -3244,6 +3244,7 @@ function startDeviceLink(): void {
           sessionCreated: sessionDraftPorts.emitSessionCreated,
           sessionPatched: (sessionId, patch) => eventHub.publish({ type: 'session_changed', sessionId, patch }),
           pendingInteraction: id => (interactions.pending(id)?.length ?? 0) > 0,
+          readLocalActivity: hostSessionControl.readLocalActivity,
           async openDefaults(fallback) {
             const selected = fallback ? undefined : getSelectedNewMakerRoute(activeOwnerScopeKey());
             if (selected && !selected.agentDeviceId) {

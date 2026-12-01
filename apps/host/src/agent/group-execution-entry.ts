@@ -113,6 +113,7 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
     stopRound: (id: string, scope?: unknown) => action(() => control.stopRound(id, scope)),
     actPlan: (input: unknown, name: string) => action(() => control.actPlan(input, name)),
     settleLaneTurn: executor.core.settleLaneTurn,
+    isTaskCardOpener: executor.core.isTaskCardOpener,
     setAutoContinue(roomId: string, autoContinue: boolean) {
       local.workspaces().save(roomId, { projectDir: null, plans: {}, ...local.workspaces().read(roomId), autoContinue });
       executor.trackAutoContinueRoom(roomId, autoContinue);

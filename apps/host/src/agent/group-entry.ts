@@ -482,5 +482,6 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   return { ...provider, refreshExecution, stopExecution,
     executionReady: () => execution?.current() === true,
     settleLaneTurn: (terminal: BotGroupLaneTerminal) => execution?.settleLaneTurn(terminal),
+    isTaskCardOpener: (taskId: string, openerTaskId: string) => execution?.isTaskCardOpener(taskId, openerTaskId) === true,
     dispose() { disposed = true; stopExecution(); invalidate(); offInvalidated(); offAuth?.(); changes?.dispose(); } };
 }
