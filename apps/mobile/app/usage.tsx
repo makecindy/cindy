@@ -12,6 +12,8 @@ import { useTheme } from '@/theme';
 import { spacing } from '@/theme/tokens';
 import { goBackGuarded } from '@/utils/backGuard';
 
+const emptyStateStyle = { padding: spacing.lg };
+
 export default function UsageScreen() {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -42,9 +44,9 @@ export default function UsageScreen() {
         {state?.kind === 'snapshot'
           ? <UsageDashboard snapshot={state.snapshot} name={state.deviceName} />
           : state?.kind === 'update-desktop'
-            ? <MainWindowEmptyState testID="usage.updateDesktop"
+            ? <MainWindowEmptyState testID="usage.updateDesktop" style={emptyStateStyle}
                 title={t('devices.usageUpdateDesktopTitle')} copy={t('devices.usageUpdateDesktopCopy')} />
-            : <MainWindowEmptyState testID="usage.waiting"
+            : <MainWindowEmptyState testID="usage.waiting" style={emptyStateStyle}
                 title={t('devices.usageWaitingTitle')} copy={t('devices.usageWaitingCopy')} />}
       </ScrollView>
       {canShowWidgetGuide && <UsageWidgetGuide visible={guideVisible} instructions={instructions}
