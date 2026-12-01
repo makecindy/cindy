@@ -4095,6 +4095,28 @@ describe('mobile group threads', () => {
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({ text: 'Keep my draft', alsoSendToMain: true }));
   });
 
+  // PR #14435, unit: the original reply and its forwarder can have opposite identities.
+  // Use the group menu and capture the actual export projection in both directions.
+  it('exports forwarded topic replies with the original speaker and bubble side', async () => {
+    h.chat.server = true;
+    const me = { botId: 'me', name: 'Me', avatar: '', avatarColor: '', isSelf: true, actorKind: 'human' as const, status: 'active' as const };
+    const reply = { messageId: 'source', threadRootId: rootId, status: 'available' as const, authorKind: 'bot' as const,
+      authorBotId: 'mimi', authorName: '咪咪', sharedByAuthor: false, content: 'Buddy reply', attachments: [], edited: false, createdAt: 1 };
+    await render(threadGroup({ members: [...group().members, me], messages: [
+      message('my-forward', 1, { authorKind: 'user', authorBotId: 'me', authorName: 'Me', isSelf: true, threadShare: reply }),
+      message('their-forward', 2, { authorKind: 'bot', authorBotId: 'mimi', authorName: '咪咪', threadShare: {
+        ...reply, messageId: 'my-reply', authorKind: 'user', authorBotId: 'me', authorName: 'Me', content: 'My reply' } }),
+    ] }), 'ready', undefined, '');
+    await openTopicMenu('my-forward');
+    await click('botGroup.thread.context.my-forward.action.image');
+    await click('session.shareImage.selectAll');
+    await click('session.shareImage.share');
+    expect(h.exported.at(-1)).toMatchObject([
+      { body: 'Buddy reply', kind: 'assistant', author: { name: '咪咪', isBuddy: true } },
+      { body: 'My reply', kind: 'user', author: { name: 'Me', isBuddy: false } },
+    ]);
+  });
+
   // Session parity, unit: an opening failure restores the same selection without losing the draft.
   it('restores selection when the system share sheet cannot open', async () => {
     h.chat.server = true;

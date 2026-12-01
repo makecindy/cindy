@@ -1,3 +1,4 @@
+import { conversationShareRows } from "./conversationShareSequence";
 import {
   splitRichAnswer,
   type RichValues,
@@ -131,18 +132,11 @@ export function buildConversationShareHtml({
   logoSrc,
   selectedMessages,
 }: BuildConversationShareHtmlOptions): string {
-  const messageIndex = new Map(allShareableIds.map((id, index) => [id, index]));
   const markdownOptions = buildConversationShareMarkdownOptions(colors);
   const messagesHtml: string[] = [];
-  let previousIndex: number | null = null;
 
-  for (const message of selectedMessages) {
-    const currentIndex = messageIndex.get(message.clientId) ?? null;
-    if (
-      previousIndex !== null &&
-      currentIndex !== null &&
-      currentIndex - previousIndex > 1
-    ) {
+  for (const { message, hadGap } of conversationShareRows(selectedMessages, allShareableIds)) {
+    if (hadGap) {
       messagesHtml.push('<div class="share-gap" aria-hidden="true">⋯</div>');
     }
     messagesHtml.push(
@@ -153,7 +147,6 @@ export function buildConversationShareHtml({
         contentWidth - CONVERSATION_SHARE_PADDING_X * 2,
       ),
     );
-    previousIndex = currentIndex;
   }
 
   const messagesMarkup = messagesHtml.join("");

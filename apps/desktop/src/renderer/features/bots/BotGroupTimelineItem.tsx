@@ -641,7 +641,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
     : null;
   const exportHeader = exportAuthor && (
     <span {...{ [SHARE_IDENTITY_ATTR]: 'show' }} style={{ display: 'none' }}
-      className="flex max-w-full select-none items-center gap-1 text-13 font-medium leading-5 text-[var(--text-primary)]">
+      className="flex max-w-full select-none items-center gap-1 text-13 font-medium leading-[1.54] text-[var(--text-primary)]">
       {exportAuthor.isBuddy && <Bot size={14} role="img" aria-label={t('bots.groupChat.server.settings.teammateTag')}
         className="shrink-0 text-[var(--text-secondary)]" />}
       <span className="min-w-0 truncate">{exportAuthor.name}</span>

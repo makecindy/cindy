@@ -46,14 +46,11 @@ function isPublicHttpsUrl(value: string | null | undefined): value is string {
 }
 
 function resolveGroupShareAuthor(
-  message: BotGroupMessageView,
+  message: Pick<BotGroupMessageView, 'authorKind' | 'authorBotId' | 'authorName' | 'maskAttribution'>,
   isSelf: boolean,
-  members: readonly BotGroupMemberView[],
+  member: BotGroupMemberView | undefined,
   identityFor?: (botId: string, fallbackName?: string, member?: Pick<BotGroupMemberView, 'name' | 'avatar' | 'avatarColor' | 'avatarUrl'>) => BotGroupIdentity,
 ): ConversationShareAuthor {
-  const memberById = new Map(members.map(member => [member.botId, member]));
-  const selfMember = members.find(member => member.isSelf === true);
-  const member = (message.authorBotId ? memberById.get(message.authorBotId) : undefined) ?? (isSelf ? selfMember : undefined);
   const speaker = groupShareSpeaker(message, member);
   if (message.maskAttribution) {
     const maskSelf = message.maskAttribution.self;
@@ -121,6 +118,8 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
       const authorized = new Map<string, BotGroupAttachment>();
       const publicAvatars = new Set<string>();
       const projected: ConversationShareMessage[] = [];
+      const memberById = new Map(members.map(member => [member.botId, member]));
+      const selfMember = members.find(member => member.isSelf);
       for (const message of messages) {
         if (!valid()) return;
         const source = message.threadShare;
@@ -135,9 +134,11 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
           attachments.push({ kind: image ? 'image' as const : 'file' as const, name: media.name,
             ...(image && resolveMedia && media.url ? { uri: media.url } : {}) });
         }
-        const authoredShare = source?.status === 'available' && source.sharedByAuthor ? source : undefined;
-        const isSelf = message.authorKind === 'user' && message.isSelf !== false && (!source || Boolean(authoredShare));
-        const author = resolveGroupShareAuthor(message, isSelf, members, identityFor);
+        const forwarded = source && !source.sharedByAuthor ? source : undefined;
+        const speaker = forwarded ?? message;
+        const member = speaker.authorBotId ? memberById.get(speaker.authorBotId) : undefined;
+        const isSelf = speaker.authorKind === 'user' && (forwarded ? member?.isSelf === true : message.isSelf !== false);
+        const author = resolveGroupShareAuthor(speaker, isSelf, member ?? (isSelf ? selfMember : undefined), identityFor);
         if (author.avatarUri) publicAvatars.add(author.avatarUri);
         projected.push({
           clientId: message.id,
@@ -177,7 +178,7 @@ export function BotGroupTopicImageShare({ messages, allIds, members = [], identi
           }
         }
         return null;
-      }, {}, valid);
+      }, { allShareableIds: allIds }, valid);
       if (valid()) setPrepared(result);
     } catch {
       if (valid()) { stop(); setBusy(false); Alert.alert(t('session.screen.shareFailedTitle'), t('session.screen.shareImageFailed')); }

@@ -1,3 +1,4 @@
+import { conversationShareRows } from "./conversationShareSequence";
 import { hasRichAnswer } from "@cindy/maker-shared/rich-answer";
 import {
   conversationShareReadableBody,
@@ -141,17 +142,9 @@ export function buildConversationShareSvgLayout({
   const bubbles: ConversationShareSvgBubble[] = [];
   const images: ConversationShareSvgLayout["images"] = [];
   const gaps: Array<{ color: string; y: number }> = [];
-  const messageIndex = new Map(allShareableIds.map((id, index) => [id, index]));
-  let previousIndex: number | null = null;
-  let previousAuthorKey: string | null = null;
   let cursorY: number = PADDING_Y;
 
-  for (const message of messages) {
-    const currentIndex = messageIndex.get(message.clientId) ?? null;
-    const hadGap =
-      previousIndex !== null &&
-      currentIndex !== null &&
-      currentIndex - previousIndex > 1;
+  for (const { message, hadGap, showAuthor } of conversationShareRows(messages, allShareableIds)) {
     if (hadGap) {
       gaps.push({ color: colors.textTertiary, y: cursorY + 12 });
       cursorY += 28;
@@ -166,9 +159,6 @@ export function buildConversationShareSvgLayout({
     const bubbleWidth = user ? Math.round(availableWidth * 0.86) : availableWidth;
     const bubbleX = user ? columnRight - bubbleWidth : columnLeft;
     const horizontalPadding = user ? spacing.md : 0;
-    const showAuthor = Boolean(
-      author && (hadGap || previousAuthorKey !== author.key),
-    );
     const messageTopY = cursorY;
     if (showAuthor && author) {
       const decodedAvatar = author.avatarUri
@@ -308,8 +298,6 @@ export function buildConversationShareSvgLayout({
       if (showAuthor) {
         cursorY = Math.max(cursorY, messageTopY + AVATAR_SIZE + MESSAGE_GAP);
       }
-      previousIndex = currentIndex;
-      previousAuthorKey = author?.key ?? null;
     };
     // Preserve the existing whole-message redaction path for secrets spanning
     // formatting, paragraphs or images. Never redact isolated styled runs.

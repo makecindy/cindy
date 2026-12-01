@@ -45,6 +45,7 @@ import {
   type ConversationShareSvgAvatar,
   type ConversationShareSvgBubble,
 } from "@/session/conversationShareSvgLayout";
+import { iconStroke } from "@/theme/tokens";
 import { monoFont, typeScale } from "@/theme";
 
 export interface ConversationShareSvgHandle {
@@ -541,7 +542,7 @@ function SvgBubbleView({
     <>
       {bubble.buddyIcon && (
         <G transform={`translate(${bubble.buddyIcon.x} ${bubble.buddyIcon.y}) scale(${14 / 24})`}
-          fill="none" stroke={bubble.buddyIcon.color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+          fill="none" stroke={bubble.buddyIcon.color} strokeWidth={iconStroke.regular} strokeLinecap="round" strokeLinejoin="round">
           <Rect x={4} y={8} width={16} height={12} rx={2} />
           <Path d="M12 8V4H8 M2 14h2 M20 14h2 M15 13v2 M9 13v2" />
         </G>
