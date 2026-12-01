@@ -44,10 +44,11 @@ function isDirectSkillEntry(value: string): boolean {
 }
 
 function targetIdentity(operationPath: string): string {
-  const entry = fs.lstatSync(operationPath);
+  // NTFS 64-bit file IDs can exceed Number.MAX_SAFE_INTEGER; stringify exact bigint identities.
+  const entry = fs.lstatSync(operationPath, { bigint: true });
   const source = fs.realpathSync.native(operationPath);
-  const physical = fs.statSync(source);
-  return JSON.stringify([source, entry.dev, entry.ino, physical.dev, physical.ino]);
+  const physical = fs.statSync(source, { bigint: true });
+  return JSON.stringify([source, entry.dev.toString(), entry.ino.toString(), physical.dev.toString(), physical.ino.toString()]);
 }
 
 /** Ownership comes from Host-managed roots, never a link name or a directory-name heuristic. */
