@@ -53,7 +53,7 @@
 - P1-1 已修复：飞书 SDK 的 system busy（code=1）、403（pullConnectConfig 的 code=403）、网络错误和重试耗尽会交给共用退避恢复，认证失败和连接冲突停止；这份恢复逻辑由桌面和 Host 共用，桌面遇到 system busy 或 403 的行为因此从停止改为自动重试。
 - P1-2 只完成文档规避：个人飞书／Lark 要求同一应用只在一处启用并按步骤切换，跨端租约仍是后续项。
 - P2-1、P2-4、P2-5、P2-6、P2-7、P2-8 已完成代码修复并有回归。P2-2 已在 Telegram 文档写明单端启用和切换步骤。
-- P2-3 Host 不再向 Telegram、Discord、官方 Telegram hook 和个人飞书／Lark 的群轮次建议 `cindy_group_history` 取图。个人 Telegram、官方 Telegram 和个人飞书的桌面入口仍在适用时提供取图建议。Host 个人 Telegram 和 Discord 也不会提示使用各自的桌面专用渠道工具。
+- P2-3 Host 不再向 Telegram、Discord、官方 Telegram hook 和个人飞书／Lark 的群轮次建议 `cindy_group_history` 取图。个人 Telegram、官方 Telegram 和个人飞书的桌面入口仍在适用时提供取图建议，桌面个人 Discord 也保留当前频道或话题的历史取图工具。Host 个人 Telegram 和 Discord 也不会提示使用各自的桌面专用渠道工具。
 - P2-9 已完成 CLI 的本地参数与类型化错误分类，平台原文仍使用固定安全文字；官方 hook 端点缺失返回 `HOOK_ENDPOINT_UNAVAILABLE`。
 - P2-10、P2-11 已同步到六份验收文档和实测指南，包含前置配置、自动取消替换、区域端点和安全录入步骤。
 
