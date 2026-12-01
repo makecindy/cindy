@@ -68,7 +68,7 @@ import {
   isBotGroupAssistantWaitPrivate, isBotGroupAssistantDeviceWait, type BotGroupAssistantDeviceWait,
 } from '../../shared/botGroupChat.js';
 import type { BotGroupChatService, BotGroupChatServiceDeps, BotGroupPreparedAttachments, BotGroupStepSettledEvent } from './botGroupChatService.js';
-import { chatGroupManagementActor, chatGroupInvitationActor, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
+import { chatGroupManagementActor, chatGroupInvitationActor, botGroupListMessage, extractBotGroupThreadCodeRefsFromMessages, describeBotGroupThreadRootFallback } from '@cindy/maker-shared/botGroupPresentation';
 import { createThreadProjection, isShareableThreadReply, threadPreviewAttachments, threadPreviewText } from './chatServerThreads.js';
 import { companionSnapshot, registerCompanionHomes } from '../companion-cloud/homes.js';
 import { publishCompanionActorProfile, readCompanionActorProfile } from '../companion-cloud/actorProfile.js';
@@ -282,6 +282,23 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const pendingSnapshots = new Map<string, Promise<unknown>>();
   let snapshotRetryAt = 0;
   const incompleteDetails = new Map<string, DetailMetadata>();
+  /**
+   * Newest main-chat page per room, read only when the snapshot (newest 100 messages, topic replies
+   * included) holds nothing said to the group, so a busy topic cannot empty the row. Any later
+   * main-chat message lands in the snapshot itself, so an entry is dropped as soon as the snapshot
+   * has one again; a full group read refreshes it for free (bot-group-chat.md「群里显示什么」第 2 条).
+   */
+  const rowMainChat = new Map<string, Promise<Message[]>>();
+  const mainChatForRow = (roomId: string, s: Snapshot, read: () => Promise<Message[]>): Promise<Message[]> => {
+    if (!s.messages.length || botGroupListMessage(s.messages)) { rowMainChat.delete(roomId); return Promise.resolve([]); }
+    let entry = rowMainChat.get(roomId);
+    if (!entry) {
+      entry = read().catch(() => { rowMainChat.delete(roomId); return [] as Message[]; });
+      rowMainChat.set(roomId, entry);
+      if (rowMainChat.size > 64) rowMainChat.delete(rowMainChat.keys().next().value!);
+    }
+    return entry;
+  };
   const createWaits = new Set<() => void>();
   let actors: Actor[] = [];
   let selfId = '';
@@ -326,7 +343,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   };
   personalList.subscribe(row => {
     if (!current()) return;
-    if (row.hidden) { clearRoomAttachmentTimers(row.conversationId); incompleteDetails.delete(row.conversationId); displayHistory.forget(row.conversationId); forgetRoomThreadIndex(row.conversationId); sendJournal.forgetRoom(row.conversationId); clearGroupAttention(row.conversationId); }
+    if (row.hidden) { clearRoomAttachmentTimers(row.conversationId); incompleteDetails.delete(row.conversationId); rowMainChat.delete(row.conversationId); displayHistory.forget(row.conversationId); forgetRoomThreadIndex(row.conversationId); sendJournal.forgetRoom(row.conversationId); clearGroupAttention(row.conversationId); }
     deps.onChanged?.({ groupId: row.conversationId, change: 'list', listState: row }, scope);
     for (const [source, target] of upgradedGroups) if (target === row.conversationId)
       deps.onChanged?.({ groupId: source, change: 'list', listState: row }, scope);
@@ -2417,7 +2434,17 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     const threadsSyncing = hydrateHistorical && (threadBackfillState.get(roomId)?.status === 'running' || threads.hasPending(roomId));
     const threadsReady = !!threadResult?.ready && !threadsSyncing && !o.beforeSequence;
     messages.sort((a, b) => a.sequence - b.sequence);
-    const projected = groupProjection.summary(s, direct, groupCapabilities());
+    // The newest main-chat page: the one just read for the timeline, else one small background read
+    // only when the snapshot's window holds nothing said to the group.
+    let mainChat: readonly Message[] = [];
+    if (!direct && !summaryOnly && !o.beforeSequence) {
+      mainChat = fullPage;
+      if (rowMainChat.has(roomId)) rowMainChat.set(roomId, Promise.resolve(fullPage));
+    } else if (!direct) {
+      const rowQuery = new URLSearchParams({ limit: '20' });
+      mainChat = await mainChatForRow(roomId, s, () => history()?.page<Message>(roomId, rowQuery) ?? readChatMessages(backgroundApi, roomId, rowQuery));
+    }
+    const projected = groupProjection.summary(s, direct, groupCapabilities(), mainChat);
     // The snapshot's list is server-authoritative, but a server that has the group's Cindy may still
     // omit it (mixed replicas / staged rollout). That group still needs a computer: start from the
     // server's list, or from this one, so the choice never becomes a dead end.

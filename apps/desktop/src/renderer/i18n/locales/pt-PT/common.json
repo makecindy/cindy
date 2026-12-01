@@ -7817,7 +7817,8 @@
           "wechat": "Ligue o seu WeChat pessoal com um código QR",
           "personal": "Use um bot criado por si"
         },
-        "companionDedicated": "Próprio do parceiro: {{names}}"
+        "companionDedicated": "Próprio do parceiro: {{names}}",
+        "companionBot": "Bot de um amigo"
       },
       "apps": {
         "telegram": "Telegram",
@@ -7838,9 +7839,14 @@
         "personalSetupHint": {
           "telegram": "Crie um bot com o BotFather e introduza o token e o seu ID de utilizador.",
           "discord": "Crie um bot no Discord Developer Portal e introduza o token.",
-          "feishu": "Crie uma app na plataforma do Feishu ou Lark e introduza o App ID e o App Secret."
+          "feishu": "Crie uma app na plataforma do Feishu ou Lark e introduza o App ID e o App Secret.",
+          "wechat": "Leia um código QR para ligar o seu WeChat pessoal.",
+          "wecom": "Crie um bot inteligente no console do WeCom e informe o Bot ID e o Secret.",
+          "dingtalk": "Crie um app de bot na DingTalk Open Platform e informe o Client ID e o Client Secret."
         },
-        "officialHint": "Sem criar aplicação própria — liga-se diretamente à sua conta Cindy."
+        "officialHint": "Sem criar aplicação própria — liga-se diretamente à sua conta Cindy.",
+        "added": "Adicionado",
+        "personalOnlyOne": "Por agora, cada app liga apenas um bot seu. Para adicionar mais, adicione-os a um amigo em Plataformas de mensagens."
       },
       "rows": {
         "model": "Modelo",
@@ -7873,7 +7879,14 @@
         "projectModel": "Modelo e permissões",
         "projectModelHint": "Gerido em Projetos e modelos",
         "projectModelFollow": "Segue «{{name}}»",
-        "groupReplyHint": "Escolha se o bot responde em grupos apenas quando mencionado ou a todas as mensagens"
+        "groupReplyHint": "Escolha se o bot responde em grupos apenas quando mencionado ou a todas as mensagens",
+        "permission": "Permissões",
+        "projectDefaultModel": "Padrão do projeto",
+        "followProjectField": "{{field}} · Igual ao projeto",
+        "defaultsProjectHint": "Novas tarefas vão para “{{name}}” e usam o modelo e as permissões dele em Projetos e modelos. Para usar outros em um grupo ou mensagem direta, altere abaixo.",
+        "defaultsDialogueHint": "Novas tarefas vão para a pasta de conversa do bot e usam o modelo e as permissões daqui. Para usar outros em um grupo ou mensagem direta, altere abaixo.",
+        "groupPermission": "Permissões de tarefas em grupo",
+        "groupPermissionHint": "Usadas quando alguém menciona o bot em um grupo ou envia /new"
       },
       "chats": {
         "title": "Conversas de grupo",
@@ -7967,12 +7980,33 @@
         "shownHint": "A mostrar {{shown}} de {{total}}. Escreva um nome para filtrar.",
         "fieldsNote": "As alterações de projeto, modelo e permissões aplicam-se à próxima tarefa criada neste grupo; as tarefas em curso não são movidas.",
         "channelCount_many": "{{count}} canais",
-        "membersCount_many": "{{count}} abertos a membros"
+        "membersCount_many": "{{count}} abertos a membros",
+        "dm": {
+          "name": "Mensagens diretas",
+          "kind": "Todas as mensagens diretas"
+        }
       },
       "companionBots": {
         "title": "Bots exclusivos de parceiros",
         "description": "Configurados individualmente nas definições do parceiro. As configurações existentes continuam a funcionar após atualizar.",
         "manage": "Gerir"
+      },
+      "sections": {
+        "defaults": "Padrões de novas tarefas",
+        "defaultsHint": "Usados quando uma mensagem inicia uma nova tarefa.",
+        "chats": "Grupos e mensagens diretas",
+        "chatsHint": "Abra uma linha para dar a ela projeto, modelo e permissões próprios. O resto segue os padrões acima.",
+        "more": "Mais configurações",
+        "connection": "Ligação"
+      },
+      "bots": {
+        "title": "Bots",
+        "description": "Abra um bot para escolher o que acontece quando chega uma mensagem.",
+        "add": "Adicionar bot",
+        "emptyTitle": "Nenhum bot ainda",
+        "emptyDescription": "Ligue um agora. Pode adicionar mais depois.",
+        "addTitle": "Adicionar bot",
+        "officialBadge": "Oficial"
       }
     },
     "shortcuts": {
@@ -12576,7 +12610,6 @@
       "unavailableTitle": "Esta conversa de grupo já não está disponível",
       "unavailableDescription": "Pode ter sido eliminada. Volte a Amigos para abrir outra conversa de grupo ou outro amigo.",
       "sidebar": {
-        "threadReply": "Resposta no tópico",
         "title": "Conversas de grupo",
         "empty": "Ainda não há mensagens",
         "preview": "{{name}}: {{text}}",
@@ -16433,7 +16466,23 @@
         "choice": "Escolha uma das opções apresentadas.",
         "tooShort": "Introduza pelo menos {{count}} caracteres.",
         "tooLong": "Introduza no máximo {{count}} caracteres."
-      }
+      },
+      "pendingOverviewTitle": "Perguntas pendentes ({{count}})",
+      "questionStepsAria": "Lista de perguntas",
+      "answeredByCollaborator": "Respondido por outro membro",
+      "answeredByCollaboratorNamed": "Respondido por {{name}}",
+      "partiallyAnswered": "Parcialmente respondido ({{answered}}/{{total}})",
+      "answerAsFollowUp": "Responder agora",
+      "cancelFollowUp": "Cancelar",
+      "sendFollowUp": "Enviar resposta",
+      "followUpDisclaimer": "Esta pergunta expirou. A sua resposta será enviada como uma nova mensagem com a pergunta original para que o Agent verifique se ainda se aplica.",
+      "answeredByOwner": "Respondido pelo proprietário",
+      "closeAll": "Fechar tudo",
+      "jumpToSourceImages": "Ver imagens relacionadas",
+      "jumpToSourceContext": "Ir para a pergunta original",
+      "followedUpBelow": "Respondido abaixo",
+      "followUpSending": "A enviar resposta…",
+      "addFollowUp": "Complementar"
     },
     "planReviewBubble": {
       "title": "Revisão do plano",
