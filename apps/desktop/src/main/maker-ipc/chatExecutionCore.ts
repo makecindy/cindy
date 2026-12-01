@@ -56,6 +56,8 @@ export interface ChatExecutionCorePorts {
   current: () => boolean;
   request: ChatRequest;
   workRequest: ChatRequest;
+  /** Periodic polling revisits deferred room hints even after another room was scanned. */
+  pollsBusyActors?: boolean;
   runtime: ExecutionAgentPorts;
   readonly selfId: string;
   readonly selfDeviceId: string | null;
@@ -1550,7 +1552,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         // The oldest request in an idle room cannot overlap an active lane. Claim it by ID,
         // then let runExecution resolve its lane and check its source just like an idle claim.
         // Assistant claims still need a lane to order retries after an empty claim.
-        if (!assistant && !roomRuns.length) {
+        if (ports.pollsBusyActors && !assistant && !roomRuns.length) {
           const execution = await claim(actorId, row.id);
           if (!execution) continue;
           hints.delete(row.id);
@@ -1751,8 +1753,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       const nextLaneLookup = runs.reduce((next, run) => !run.lane && !run.laneLookup && run.laneLookupAfter !== undefined
         ? Math.min(next, run.laneLookupAfter) : next, Infinity);
       const unresolvedRooms = new Set(runs.filter(run => !run.lane).map(run => run.execution.conversation_id));
-      const ready = !unresolvedRooms.size || [...(queuedHints.get(actorId)?.values() ?? [])]
-        .some(hint => !unresolvedRooms.has(hint.roomId));
+      const ready = !unresolvedRooms.size || (ports.pollsBusyActors === true && [...(queuedHints.get(actorId)?.values() ?? [])]
+        .some(hint => !unresolvedRooms.has(hint.roomId)));
       return { id: actorId, busy: runs.length > 0, ready, nextLaneLookup,
         hasHints: Boolean(queuedHints.get(actorId)?.size) };
     },
