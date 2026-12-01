@@ -29,7 +29,6 @@ vi.mock('react-router-dom', () => ({
   useNavigate: () => navigate,
   useLocation: () => ({ pathname: deviceData.pathname, search: '' }),
 }));
-vi.mock('../feature-context', () => ({ useRegisterContentHeader: () => undefined }));
 vi.mock('../BotAvatar', () => ({ BotAvatar: () => <span data-testid="bot-avatar" /> }));
 vi.mock('../BotGlancePopover', () => ({
   BotGlanceButton: ({ cloudHome }: { cloudHome: boolean }) => (
@@ -37,7 +36,8 @@ vi.mock('../BotGlancePopover', () => ({
   ),
 }));
 
-const { BotSessionContentHeader } = await import('../BotSessionContentHeader');
+const { BotSessionContentHeader, BotSessionContentHeaderRegistration } = await import('../BotSessionContentHeader');
+const { FeatureSidebarSlotProvider, useFeatureContentHeader } = await import('../../feature-context');
 const { resetCompanionCloudStoreForTests } = await import('../companionCloudStore');
 
 const bot = { id: 'bot-1', name: '小可' };
@@ -53,6 +53,7 @@ function appRegionOf(element: HTMLElement): string {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   resetCompanionCloudStoreForTests();
   navigate.mockClear();
   deviceData.local = [];
@@ -61,6 +62,27 @@ afterEach(() => {
 });
 
 describe('BotSessionContentHeader', () => {
+  // Unit/jsdom, Windows feedback on #14061: use the actual route registration
+  // instead of rendering the header alone. One teammate is enough to check that
+  // the sole settings action moves to the body only on Windows.
+  it.each(['win32', 'darwin'] as const)('places the settings button in the correct %s region', (platform) => {
+    vi.stubGlobal('electronAPI', { ...window.electronAPI, platform });
+    function HeaderSlot() {
+      return <header data-testid="window-titlebar">{useFeatureContentHeader()}</header>;
+    }
+    render(
+      <FeatureSidebarSlotProvider isCollapsed={false}>
+        <HeaderSlot />
+        <main><BotSessionContentHeaderRegistration bot={bot} /></main>
+      </FeatureSidebarSlotProvider>,
+    );
+    const settings = screen.getByRole('button', { name: 'bots.settings' });
+    expect(screen.getByTestId('window-titlebar').contains(settings)).toBe(platform === 'darwin');
+    expect(screen.getByRole('main').contains(settings)).toBe(platform === 'win32');
+    fireEvent.click(settings);
+    expect(navigate).toHaveBeenCalledWith('/bots/bot-1/session/sess-1?settings=1');
+  });
+
   it('keeps voice startup in the composer and configuration behind settings', () => {
     render(<BotSessionContentHeader bot={bot} />);
     expect(screen.queryByRole('button', { name: 'bots.voiceMode.title' })).toBeNull();

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { checkHeaderIconStates, readHeaderIconStyle } from '../header-icon-states.mjs';
+import { chatActionsInContent, checkChatActionPlacement, checkHeaderIconStates, readHeaderIconStyle } from '../header-icon-states.mjs';
 
 const data = 'window.__uiPage.ctx';
 const now = Date.now();
@@ -47,12 +47,12 @@ export default {
   },
   async check(page, ui) {
     if (ui.case.startsWith('header-')) {
-      const header = page.getByTestId('bot-session-content-header');
+      const header = page.getByTestId(chatActionsInContent(ui) ? 'bot-chat-content-actions' : 'bot-session-content-header');
       // The modal menu aria-hides the surrounding page while open. Measure its
       // same native trigger through that intentional accessibility boundary.
-      const add = header.getByRole('button', { name: await ui.t('bots.groupChat.addFromChat.triggerFor', { name: 'Cindy' }), exact: true, includeHidden: true });
+      const add = page.getByRole('button', { name: await ui.t('bots.groupChat.addFromChat.triggerFor', { name: 'Cindy' }), exact: true, includeHidden: true });
       const glance = page.getByTestId('bot-glance-button');
-      const settings = header.getByRole('button', { name: await ui.t('bots.settings'), exact: true });
+      const settings = page.getByRole('button', { name: await ui.t('bots.settings'), exact: true });
       if (ui.case === 'header-busy') {
         const initial = await readHeaderIconStyle(add);
         await add.click();
@@ -79,6 +79,7 @@ export default {
       ];
       assert.equal(await add.count(), ui.case === 'header-remote' ? 0 : 1);
       assert.equal(await glance.count(), ui.case === 'header-no-session' ? 0 : 1);
+      await checkChatActionPlacement(page, ui, controls);
       const states = await checkHeaderIconStates(page, ui, { controls, header, widths: controls.map(() => 28) });
       if (ui.case !== 'header-remote') {
         await add.click();

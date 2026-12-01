@@ -13,6 +13,29 @@ export function readHeaderIconStyle(button) {
   });
 }
 
+// #14061 Windows feedback: the same production buttons must sit below the
+// window drag bar on Windows and inside it on macOS. DOM-only tests cannot
+// detect geometry; one loaded conversation per entry point suffices (UI tier).
+export function chatActionsInContent(ui) {
+  return ui.platform === 'win32' && ui.role !== 'before';
+}
+
+export async function checkChatActionPlacement(page, ui, controls) {
+  const titlebar = await page.locator('header[data-plugin-ui-element="header"]').boundingBox();
+  assert.ok(titlebar, 'window title bar is visible');
+  for (const control of controls) {
+    const box = await control.boundingBox();
+    assert.ok(box, 'the conversation action is visible');
+    if (chatActionsInContent(ui)) {
+      assert.ok(box.y >= titlebar.y + titlebar.height, 'Windows conversation action is below the window title bar');
+    } else {
+      assert.ok(box.y >= titlebar.y && box.y + box.height <= titlebar.y + titlebar.height,
+        'conversation action remains inside the window title bar');
+    }
+  }
+  if (ui.platform === 'win32') await ui.capture('windows-chat-layout');
+}
+
 export async function checkHeaderIconStates(page, ui, { controls, header, widths }) {
   const titlebarColor = await header.evaluate(element => {
     const probe = document.createElement('span');

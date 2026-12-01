@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { checkHeaderIconStates, readHeaderIconStyle } from '../header-icon-states.mjs';
+import { chatActionsInContent, checkChatActionPlacement, checkHeaderIconStates, readHeaderIconStyle } from '../header-icon-states.mjs';
 import { readFileSync } from 'node:fs';
 // Personal media is provided only by the local test command, never committed.
 const selfAvatar = process.env.CINDY_MASK_PREVIEW_AVATAR
@@ -21,8 +21,10 @@ export default {
       const topics = page.getByTestId('bot-group-threads-button');
       const settings = page.getByRole('button', { name: await ui.t('bots.groupChat.settings.open'), exact: true });
       const invite = page.getByTestId('chat-group-invite');
-      const header = page.getByTestId('bot-group-content-header');
-      const states = await checkHeaderIconStates(page, ui, { controls: [invite, history, topics, settings], header, widths: [32, 28, 28, 28] });
+      const controls = [invite, history, topics, settings];
+      await checkChatActionPlacement(page, ui, controls);
+      const header = page.getByTestId(chatActionsInContent(ui) ? 'bot-chat-content-actions' : 'bot-group-content-header');
+      const states = await checkHeaderIconStates(page, ui, { controls, header, widths: [32, 28, 28, 28] });
       await invite.click();
       await page.getByTestId('chat-group-invite-menu').waitFor();
       await page.mouse.move(0, 0);
@@ -36,7 +38,7 @@ export default {
       assert.equal(await topics.getAttribute('aria-pressed'), 'true');
       await ui.capture('header-topic-selected', { locator: header });
       await topics.click();
-      assert.equal(await topics.getAttribute('aria-pressed'), 'false');
+      await page.locator('[data-testid="bot-group-threads-button"][aria-pressed="false"]').waitFor();
       await settings.click();
       await page.getByRole('dialog').waitFor();
       await page.getByRole('button', { name: await ui.t('bots.close'), exact: true }).click();
@@ -51,6 +53,7 @@ export default {
       assert.equal(await header.getByRole('button').count(), 1, 'human direct chat has only its identity lockup');
       assert.equal(await header.getByRole('button').isDisabled(), true);
       assert.equal(await header.getByRole('button', { name: await ui.t('bots.groupChat.settings.open') }).count(), 0);
+      assert.equal(await page.getByTestId('bot-chat-content-actions').count(), 0);
       await ui.capture('human-direct-header', { locator: header });
       return;
     }
