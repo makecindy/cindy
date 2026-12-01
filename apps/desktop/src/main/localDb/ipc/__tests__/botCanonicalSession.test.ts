@@ -29,6 +29,7 @@ import { existsSync, mkdirSync, promises as fsPromises, readFileSync, rmSync, wr
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BOT_TEMPLATE_PRESET_IDENTITIES } from '../../../../shared/botTemplatePreset';
+import { normalizeWorkingDirForStorage } from '../../../../shared/workingDir';
 import { buildDefaultBotIdentity } from '../../../../shared/botProfileDefaults';
 import { createBotModelRouteReconciler } from '../../../maker-ipc/botModelRouteReconciler';
 import { configureBotModelSelectionCoordinator, createBotModelSelectionCoordinator } from '../../../maker-ipc/botModelSelectionCoordinator';
@@ -903,7 +904,9 @@ describe('Bot canonical Session lifecycle', () => {
       const { session } = await invoke('local-db:bots:create-canonical-session', {
         botId, expectedCanonicalSessionId: null, expectedProfileVersion: 1,
       });
-      expect(session).toMatchObject({ workingDir: workspace, workspaceKind: 'dialogue', projectDir: null });
+      expect(session).toMatchObject({
+        workingDir: normalizeWorkingDirForStorage(workspace), workspaceKind: 'dialogue', projectDir: null,
+      });
       expect(readFileSync(join(session.workingDir, 'AGENTS.md'), 'utf8')).toBe('hand-off rule marker');
 
       const oldDir = join(h.userDataDir, 'dialogues', session.id);
