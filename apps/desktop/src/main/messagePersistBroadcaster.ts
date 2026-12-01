@@ -627,8 +627,8 @@ export function createMessagePersistence(deps: MessagePersistencePorts) {
     sessionId: string,
     inputClientIds: readonly string[] | undefined,
   ): Promise<void> {
-    if (!sessionId) return Promise.resolve();
-    const consumed = (inputClientIds ?? []).filter(id => taskResultClientIdForInput(id) !== null);
+    if (!sessionId || inputClientIds === undefined) return Promise.resolve();
+    const consumed = inputClientIds.filter(id => taskResultClientIdForInput(id) !== null);
     return enqueueDurableWrite(`completion-round-ended:${sessionId}`, async ownerScope => {
       const targets = consumed.length ? consumed : await findLatestCompletionWakeClientId(sessionId);
       for (const clientId of targets) {

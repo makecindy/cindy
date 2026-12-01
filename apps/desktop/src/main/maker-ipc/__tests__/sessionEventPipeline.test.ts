@@ -4923,6 +4923,14 @@ it('marks the consumed completion wake as a round boundary when the turn produce
   await h.dispose();
 });
 
+it('leaves the round boundary untouched when a background turn produces no assistant row', async () => {
+  const h = harness();
+  h.emit(event('done', { status: 'completed' }, { turnScope: 'background', backgroundTurnStartedAt: 1 }));
+  expect(effects.fn('markCompletionWakeRoundEnded')).toHaveBeenCalledWith('task', undefined);
+  expect(effects.fn('markAssistantTurnCompleted')).not.toHaveBeenCalled();
+  await h.dispose();
+});
+
 
 it.each([
   { sessionInstanceId: 'rebuilt', sessionTurnGeneration: 1, nonCache: false },

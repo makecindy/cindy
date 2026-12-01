@@ -4162,6 +4162,12 @@ describe('consumeLastAssistantPersistId(per-turn 费用挂载的目标消息追�
       botCompletionRoundEnded: true,
     });
   });
+
+  it('后台轮次（没有输入快照）不盖任何轮次边界印记', async () => {
+    await markCompletionWakeRoundEnded(SESSION, undefined);
+    expect(dbQuery).not.toHaveBeenCalled();
+    expect(patchMessageAgentMetaWithResult).not.toHaveBeenCalled();
+  });
 });
 
 describe('onTurnErrorEvent — terminal error 持久化', () => {
