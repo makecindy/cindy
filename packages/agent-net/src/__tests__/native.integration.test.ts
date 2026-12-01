@@ -272,7 +272,14 @@ it.skipIf(!library)('derives the Node identity and exchanges Noise-protected UDP
   expect((await native.call({ op: 'poll' })).connections).toHaveLength(0);
 }, 15_000);
 
-it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte result through the shared native socket and private relay', diagnoseRelayRequests(async () => {
+// Investigation tier: the standalone media probe omits live DeviceLink traffic.
+// Exercise the original C ABI/SDK/relay fixture with four response-finalization
+// orderings only in the explicit Windows probe; retain the original immediate
+// case, assertions and 20s budget in the normal native gate. This does not yet
+// reproduce or fix the original empty-upload HTTP timeout (#14593).
+const nativeMediaTurns = process.env.CINDY_NATIVE_MEDIA_MATRIX === '1'
+  ? ['immediate', 'microtask', 'next-turn', 'timer-turn'] as const : ['immediate'] as const;
+it.skipIf(!library).each(nativeMediaTurns)('runs real DeviceLinkClient requests and a multi-megabyte result through the shared native socket and private relay (%s)', mediaTurn => diagnoseRelayRequests(async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'cindy-agent-net-native-'));
   cleanups.push(async () => {
     if (path.dirname(path.resolve(directory)) !== path.resolve(tmpdir())
@@ -495,6 +502,10 @@ it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte re
     } };
   await expect(readNativeMedia(tamperedApi, mediaPort, nodeUpload.id, nodeUpload.headerSha256,
     async () => { throw new Error('UNAUTHENTICATED_PLAINTEXT'); }, { binding })).rejects.toThrow('MEDIA_AUTHENTICATION_FAILED');
+  if (mediaTurn === 'microtask') await Promise.resolve();
+  if (mediaTurn === 'next-turn') await nextTurn();
+  // real-wait: cross one timer turn to vary response cleanup ordering, not the request's deadline.
+  if (mediaTurn === 'timer-turn') await new Promise(resolve => setTimeout(resolve, 1));
   // A renewed native signer replaces the old handle without invalidating API
   const empty = await uploadNativeMedia(controllerApi, mediaPort, owner.deviceId, owner.transportKey, 0,
     async () => { throw new Error('EMPTY_FILE_MUST_NOT_READ_A_CHUNK'); });
@@ -514,7 +525,7 @@ it.skipIf(!library)('runs real DeviceLinkClient requests and a multi-megabyte re
   expect((await controllerApi.directory()).some(view => view.certificate.deviceId === owner.deviceId)).toBe(true);
   await hostApi.request('DELETE', '/devices/' + member.deviceId);
   await until(async () => { await new Promise(resolve => setTimeout(resolve, 10)); return controller.getStatus() !== 'online'; });
-}), 20_000);
+})(), 20_000);
 
 /** 测试价值
  * - 生产入口与可观察结果：手机用的 PortableSocket.useSessions + NativeTransport，真实编译的原生库（C 接口）、真实 V2 中转与

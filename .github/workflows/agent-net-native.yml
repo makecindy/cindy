@@ -33,3 +33,16 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:agent-net-native
+      - name: Probe native media response finalization (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        shell: pwsh
+        env:
+          CINDY_NATIVE_MEDIA_MATRIX: '1'
+        run: |
+          $nativeHostTriple = ((rustc -vV) | Where-Object { $_ -like 'host: *' }) -replace '^host: ', ''
+          if (-not $nativeHostTriple) { throw 'Rust host triple missing' }
+          $env:CINDY_AGENT_NET_NATIVE_LIBRARY = Join-Path $PWD "packages/agent-net-native/target/$nativeHostTriple/debug/cindy_agent_net_native.dll"
+          if (-not (Test-Path -LiteralPath $env:CINDY_AGENT_NET_NATIVE_LIBRARY)) { throw 'Native library missing' }
+          pnpm --filter @cindy/agent-net exec vitest run src/__tests__/native.integration.test.ts -t 'runs real DeviceLinkClient requests' --pool=forks --maxWorkers=1 --reporter=verbose
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
