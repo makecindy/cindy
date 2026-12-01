@@ -212,6 +212,15 @@ const SESSION_LIST_CHANNELS: ReadonlySet<string> = new Set([
   'usage:session-tokens-changed',
 ]);
 
+/** Empty directory invalidation when this device's remote-visible plugin engine list changes. */
+export const PLUGIN_ENGINES_CHANGED_CHANNEL = 'maker:plugin-engines:changed';
+/**
+ * Non-forwardable empty invalidation emitted by a task host when a sibling source's plugin
+ * engines change, preventing invalidation cycles across 3+ connected desktops while keeping
+ * built-in provider/capability caches warm.
+ */
+export const CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL = 'maker:controlled-plugin-engines:changed';
+
 /**
  * 账号 / 全局级 channel:不绑定单个会话,但列表订阅者需要(影响列表展示 / 控制端
  * 全局消费)。低频,并入 `sessions` topic 随列表订阅一起走,避免再开一档 topic。
@@ -223,6 +232,9 @@ const ACCOUNT_CHANNELS: ReadonlySet<string> = new Set([
   'maker:agents:changed',
   'maker:model-catalog:changed',
   PROVIDER_GROUP_CHANGED_CHANNEL,
+  // plugin engine catalogue invalidation (empty `{}` payload; full local views stay off the wire).
+  PLUGIN_ENGINES_CHANGED_CHANNEL,
+  CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   // 模块中立的资源集合失效通知；控制端已有 sessions 常驻订阅可直接接收，
   // 不为每个新模块扩张一档 topic。
   REMOTE_RESOURCE_CHANGED_CHANNEL,

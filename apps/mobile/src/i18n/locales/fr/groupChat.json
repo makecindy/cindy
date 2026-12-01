@@ -35,7 +35,10 @@
   "list": {
     "noMessages": "Aucun message",
     "empty": "Aucune conversation de groupe pour l'instant. Touchez + pour réunir quelques amis.",
-    "running": "Un ami est en train de travailler"
+    "running": "Un ami est en train de travailler",
+    "preview": "{{name}} : {{text}}",
+    "previewYou": "Vous : {{text}}",
+    "task": "[Tâche] {{text}}"
   },
   "create": {
     "cloudBuddyReplyLimit": "Les amis qui s’exécutent sur un ordinateur cloud peuvent rejoindre le groupe, mais ils ne peuvent pas encore y répondre.",
@@ -267,7 +270,16 @@
       "failed": "Échec",
       "cancelled": "Annulé",
       "timed-out": "Délai dépassé"
-    }
+    },
+    "live": {
+      "running": "En cours",
+      "waiting": "En attente de réponse",
+      "idle": "Inactif",
+      "failed": "En erreur"
+    },
+    "askedBy": "Demandée par {{requester}}",
+    "untitled": "Tâche sans titre",
+    "pr": "PR #{{number}}"
   },
   "files": {
     "onComputer": "Ces fichiers se trouvent sur votre ordinateur. Ouvrez-les depuis celui-ci.",
@@ -668,6 +680,7 @@
     "resetAvatar": "Utiliser la photo par défaut",
     "avatarFailed": "Impossible de modifier votre photo dans ce groupe. Réessayez.",
     "inviteLinkNote": "Envoyez le lien à un ami. Il rejoindra le groupe après confirmation.",
+    "publicAddressHint": "Voici le lien public du groupe. Tous les membres partagent le même.",
     "copy": "Copier",
     "close": "Fermer",
     "copied": "Lien d’invitation copié",
@@ -683,6 +696,7 @@
     "inviteLink": "Lien d'invitation",
     "pasteLink": "Coller le lien d'invitation",
     "invitedBy": "Invité par {{name}}",
+    "publicGroup": "Groupe public : toute personne disposant de ce lien peut rejoindre",
     "accept": "Accepter et rejoindre",
     "previewInvite": "Continuer",
     "loadingInvite": "Chargement de l'invitation…",

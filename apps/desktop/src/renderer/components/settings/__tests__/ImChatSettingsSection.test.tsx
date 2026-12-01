@@ -5,8 +5,9 @@
  *
  * 依据: 群里任何成员 @ 机器人都会用这个群的权限档, 所以把一个群改成「完全访问」前必须经 Cindy 的确认框写明
  * 是哪个群, 取消就不保存; 权限第一项「跟随」清掉覆写。跟随的群在控件里显示正在继承的模型与推理强度, 只改
- * 推理强度也要存成这个群的设置。收起时只读概要(群数、单独设置数与头像), 第一次展开才读完整列表。行右边
- * 一句状态写明单独设了什么, 群成员被暂停时用警示色; 勾「群成员也能提问」即保存, 暂停时给「恢复」。
+ * 推理强度也要存成这个群的设置。打开机器人页就是列表(2026-11-30 去掉外层「展开」), 第一行固定是私聊
+ * (所有私聊共用一条设置, 跟随机器人自己的权限档, 没有「群成员也能提问」)。行右边一句状态写明单独设了什么,
+ * 群成员被暂停时用警示色; 勾「群成员也能提问」即保存, 暂停时给「恢复」。
  * 生产入口: ImChatSettingsCard 经 preload 的 imChatSettingsList / Set / ResumeMembers 读写。
  * 缺口: 主进程用例只覆盖存储与建任务读取, 没有界面的确认、继承显示、排序与暂停恢复。
  * 最小失败输入: 展开一个跟随的群, 依次选「完全访问」取消、确认; 只改推理强度; 列出一个单独设置的群与
@@ -156,7 +157,7 @@ afterEach(cleanup);
 
 async function expandCard(channel: 'feishu' | 'telegram' = 'feishu') {
   render(<ImChatSettingsCard channel={channel} />);
-  fireEvent.click(screen.getByRole('button', { name: /settings\.imBot\.chats\.expand/ }));
+  await screen.findByRole('group', { name: 'settings.imBot.rows.chats' });
 }
 
 async function openGroup(channel: 'feishu' | 'telegram' = 'feishu') {
@@ -247,19 +248,26 @@ it('单独设置过的群排在前面; 不搜索时先显示 20 个, 搜索时�
   expect(await screen.findByRole('button', { name: 'settings.imBot.chats.expandAria:跟随群20' })).toBeTruthy();
 });
 
-it('收起时只读概要, 标出群数与单独设置数并露出群头像; 第一次展开才读完整列表', async () => {
-  state.list.mockResolvedValue(listOf([FOLLOWING, { ...FOLLOWING, chatId: 'oc_custom', name: '单独群', permissionMode: 'auto' }]));
+it('打开就读完整列表, 私聊固定第一行: 跟随机器人自己的权限档, 没有群成员选项; 群列表不受影响', async () => {
+  const DM: ImChatSettingsView = { ...FOLLOWING, chatId: '@dm', kind: 'dm', name: null, avatarUrl: null };
+  state.list.mockResolvedValue(listOf([DM, FOLLOWING]));
+  // 飞书的群另有「群里新建任务的权限」; 私聊跟的是机器人自己的那一档。
+  state.defaultsGet.mockResolvedValue({ ...(await state.defaultsGet()), permissionMode: 'ask', groupPermissionMode: 'bypassPermissions' });
   render(<ImChatSettingsCard channel="feishu" />);
-  await waitFor(() => expect(document.querySelectorAll(`img[src="${FOLLOWING.avatarUrl}"]`).length).toBe(2));
-  expect(document.body.textContent).toContain('settings.imBot.chats.groupCount:2');
-  expect(document.body.textContent).toContain('settings.imBot.chats.customCount:1');
-  expect(state.list).toHaveBeenCalledExactlyOnceWith('feishu', { summary: true });
 
-  fireEvent.click(screen.getByRole('button', { name: /settings\.imBot\.chats\.expand/ }));
-  expect(await screen.findByRole('button', { name: 'settings.imBot.chats.expandAria:单独群' })).toBeTruthy();
-  expect(state.list).toHaveBeenLastCalledWith('feishu', { refresh: false });
-  fireEvent.click(await screen.findByRole('button', { name: 'settings.imBot.chats.refresh' }));
-  await waitFor(() => expect(state.list).toHaveBeenLastCalledWith('feishu', { refresh: true }));
+  const dmRow = await screen.findByRole('button', { name: 'settings.imBot.chats.expandAria:settings.imBot.chats.dm.name' });
+  expect(state.list).toHaveBeenCalledExactlyOnceWith('feishu', { refresh: false });
+  expect(screen.getByRole('button', { name: 'settings.imBot.chats.expandAria:项目群' })).toBeTruthy();
+
+  fireEvent.click(dmRow);
+  const permission = await screen.findByRole('combobox', { name: 'settings.imBot.chats.permission.label' });
+  expect(permission.textContent).toContain('settings.imBot.chats.permission.followWith');
+  expect(screen.queryByText('settings.imBot.chats.members.label')).toBeNull();
+  // 跟随的是「默认权限」(机器人自己的), 改成自动审批是放宽, 先确认; 若误跟了群的完全访问就不会问。
+  state.confirm.mockResolvedValueOnce(true);
+  await pick(permission, /permissionSelector\.modes\.codex\.auto/);
+  await waitFor(() => expect(state.set).toHaveBeenCalledWith('feishu', '@dm', { permissionMode: 'auto' }, null));
+  expect(state.confirm).toHaveBeenCalledTimes(1);
 });
 
 const PROJECT_ROUTE = {
