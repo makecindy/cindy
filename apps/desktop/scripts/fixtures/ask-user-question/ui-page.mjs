@@ -40,6 +40,9 @@ export default {
     'option-preview-narrow': { about: 'Option preview remains readable and scrollable at 320 px', viewport: { width: 320, height: 640 }, data: { question: '发出预览这条现状说明，要发吗？', preview: true } },
     'async-image-compose': { about: 'Async question supports single-select option, note, image thumbnails, and removal', viewport: { width: 800, height: 700 }, data: { question: '你希望按哪一版调整？', asyncImages: true } },
     'answered-images': { about: 'Answered bubbles show pure-image answers without Skipped and combined option + note + image', viewport: { width: 800, height: 640 }, data: { question: '' } },
+    'multi-step-unlabeled': { about: 'Multi-question unlabeled step pills share the header row as uniform 28px circles flush with options and input', viewport: { width: 840, height: 560 }, data: { question: '' } },
+    'async-queue-multi': { about: 'Multi-card async queue overview and labeled step pills stay pinned above scroll without duplicate headers', viewport: { width: 820, height: 640 }, data: { question: '' } },
+    'history-followup': { about: 'History cards inline follow-up toggle without an orphan header row and expand clickable options cleanly', viewport: { width: 760, height: 680 }, data: { question: '' } },
   },
   async ready(page) {
     await page.locator('main').waitFor();
@@ -166,6 +169,53 @@ export default {
       await page.getByTestId('mcp-form-receipt').waitFor();
       const parsed = JSON.parse(await page.getByTestId('mcp-form-receipt').textContent());
       assert.deepEqual(parsed.images, ['layout-b.png']);
+      return;
+    }
+    if (ui.case === 'multi-step-unlabeled') {
+      const step0 = await page.getByTestId('ask-user-step-0').boundingBox();
+      const step2 = await page.getByTestId('ask-user-step-2').boundingBox();
+      const step3 = await page.getByTestId('ask-user-step-3').boundingBox();
+      const minimize = await page.getByRole('button', { name: await ui.t('chat.askUserQuestion.minimizeAriaLabel') }).boundingBox();
+      const scrollBox = await page.getByTestId('interaction-prompt-scroll-region').boundingBox();
+      const pinnedBox = await page.getByTestId('interaction-prompt-pinned').boundingBox();
+      const questionBox = await page.getByText('关于「PR 维护及合并」', { exact: false }).boundingBox();
+      // Every unlabeled step pill is a uniform 28x28 circle regardless of check icon vs digit.
+      assert.ok(Math.abs(step0.width - step0.height) <= 0.5, `answered step circle ${step0.width}x${step0.height}`);
+      assert.ok(Math.abs(step2.width - step2.height) <= 0.5, `active step circle ${step2.width}x${step2.height}`);
+      assert.ok(Math.abs(step0.width - step2.width) <= 0.5 && Math.abs(step0.height - step3.height) <= 0.5, 'step pills share identical geometry');
+      // Step pills sit in the top header bar aligned with Minimize and separated from the question below.
+      assert.ok(Math.abs(step0.y - minimize.y) <= 2, `steps share top row with minimize (${step0.y} vs ${minimize.y})`);
+      assert.ok(step0.y + step0.height <= scrollBox.y + 1, 'steps stay pinned outside the scroll region');
+      assert.ok(questionBox.y - (step0.y + step0.height) >= 10, `clear vertical gap above question (${questionBox.y - (step0.y + step0.height)}px)`);
+      // Right edges of Minimize, pinned composer, and option list stay flush.
+      const optRight = await page.getByRole('button', { name: /严格对齐 XDial/ }).evaluate((n) => n.getBoundingClientRect().right);
+      assert.ok(Math.abs(pinnedBox.x + pinnedBox.width - (minimize.x + minimize.width)) <= 1, 'pinned row right edge aligns with minimize');
+      assert.ok(Math.abs(optRight - (minimize.x + minimize.width)) <= 1.5, `option right edge aligns with minimize (${optRight} vs ${minimize.x + minimize.width})`);
+      return;
+    }
+    if (ui.case === 'async-queue-multi') {
+      const overview = await page.getByTestId('ask-user-pending-overview').boundingBox();
+      const steps = await page.getByTestId('ask-user-question-steps').boundingBox();
+      const scrollBox = await page.getByTestId('interaction-prompt-scroll-region').boundingBox();
+      const closeAll = await page.getByTestId('ask-user-close-all').evaluate((node) => {
+        const rect = node.getBoundingClientRect();
+        return { height: rect.height, radius: parseFloat(getComputedStyle(node).borderTopLeftRadius) };
+      });
+      assert.ok(overview.y + overview.height <= steps.y + 1, 'queue overview sits cleanly above step tabs');
+      assert.ok(steps.y + steps.height <= scrollBox.y + 1, 'queue overview and steps stay pinned above scroll region');
+      assert.ok(closeAll.radius >= closeAll.height / 2 - 1, `Close all uses pill radius (${closeAll.radius} vs ${closeAll.height / 2})`);
+      return;
+    }
+    if (ui.case === 'history-followup') {
+      const firstCard = page.getByTestId('ask-user-history-bubble').first();
+      const firstQuestion = await firstCard.getByText('是否保留当前草稿', { exact: false }).boundingBox();
+      const firstToggle = await firstCard.getByTestId('ask-user-followup-toggle').boundingBox();
+      // Without header badges, Follow-up button shares the first question row instead of creating a blank top bar.
+      assert.ok(Math.abs(firstToggle.y - firstQuestion.y) <= 6, `inline toggle shares first row (${firstToggle.y} vs ${firstQuestion.y})`);
+      await firstCard.getByTestId('ask-user-followup-toggle').click();
+      await firstCard.getByTestId('ask-user-followup-editor-0').waitFor();
+      await firstCard.getByRole('button', { name: /继续执行/ }).click();
+      assert.equal(await firstCard.getByRole('button', { name: /继续执行/ }).getAttribute('aria-pressed'), 'true');
       return;
     }
     if (ui.case === 'answered-images') {

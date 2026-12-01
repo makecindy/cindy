@@ -1650,3 +1650,48 @@ it('clears stale answers and confirmation on Mobile when clearing multi-select o
     answers: { q1: JSON.stringify(['Safe']), q2: 'final note' },
   });
 });
+
+// Regression (ask-user layout polish): unlabeled multi-question step pills stay compact (numeric/check)
+// instead of duplicating the full question sentence, and badge-less history cards place the follow-up
+// toggle inline with the first question row rather than an empty header row.
+// Entry: InteractionPanel + AskUserHistoryCard; tier: unit.
+it('renders compact step badges for unlabeled questions and inlines follow-up toggle when history card has no badges', async () => {
+  remoteSessionStore.setPendingInteractions('s1', [
+    {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-compact-steps',
+        delivery: 'async',
+        questions: [
+          { id: 'u1', question: 'First long question without header?', options: [{ label: 'Yes' }] },
+          { id: 'u2', question: 'Second long question without header?', options: [{ label: 'No' }] },
+        ],
+      },
+    },
+  ]);
+  await act(async () => root.render(<Harness />));
+
+  expect(host.querySelector('[data-testid="interaction.ask.step.0"]')?.textContent).toBe('1');
+  expect(host.querySelector('[data-testid="interaction.ask.step.1"]')?.textContent).toBe('2');
+
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.submitButton');
+  expect(host.querySelector('[data-testid="interaction.ask.step.0"]')?.textContent).toBe('✓');
+  expect(host.querySelector('[data-testid="interaction.ask.step.1"]')?.textContent).toBe('2');
+
+  await act(async () =>
+    root.render(
+      <AskUserHistoryCard
+        classification={classifyAskUserCard({
+          status: 'expired',
+          questions: [{ id: 'h1', question: 'Keep draft?' }],
+          answers: {},
+        })}
+        onFollowUp={vi.fn(async () => true)}
+        requestId="ask-inline-toggle"
+      />,
+    ),
+  );
+  const firstItem = host.querySelector('[data-testid="message.askUserCard.item.0"]');
+  expect(firstItem?.querySelector('[data-testid="message.askUserCard.followUpToggle"]')).not.toBeNull();
+});
