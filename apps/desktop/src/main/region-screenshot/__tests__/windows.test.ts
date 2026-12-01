@@ -1214,4 +1214,80 @@ describe('screenshot window lifecycle', () => {
     expect(voice).toHaveBeenCalledTimes(1);
     releaseVoice();
   });
+
+  // Big Item A (PR1): Linux X11 snapshot helper reports physical root pixels;
+  // session.ts must convert window rectangles via screenToDipPoint, convert
+  // query/scroll points via dipToScreenPoint, and pass overlay XIDs in exclude.
+  // Gap: existing session tests only cover Windows screenToDipRect and macOS DIP.
+  // Minimal failing input: Linux 2x display with physical window [200, 100, 600, 500].
+  // Tier: unit.
+  it('converts Linux X11 physical window coordinates and excludes overlays on hit-test and scroll', async () => {
+    vi.stubGlobal('process', Object.defineProperty(Object.create(process), 'platform', { value: 'linux' }));
+    const scaledDisplay = {
+      id: 10,
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+      workArea: { x: 0, y: 0, width: 800, height: 600 },
+      scaleFactor: 2,
+    } as unknown as Electron.Display;
+    const screenToDipPoint = vi.fn(({ x, y }: { x: number; y: number }) => ({ x: x / 2, y: y / 2 }));
+    const dipToScreenPoint = vi.fn(({ x, y }: { x: number; y: number }) => ({ x: x * 2, y: y * 2 }));
+    Object.assign(mocks.screen, { screenToDipPoint, dipToScreenPoint });
+    const capturedWindow = { handle: 500, pid: 1234, rect: [200, 100, 600, 500] as [number, number, number, number] };
+    const helper = {
+      windowAt: vi.fn(async () => capturedWindow),
+      elements: vi.fn(async () => ({ rects: [] })),
+      scrollTarget: vi.fn(async () => capturedWindow),
+      scroll: vi.fn(async () => true),
+      keys: vi.fn(async () => []),
+      dispose: vi.fn(),
+    } as unknown as SnapshotHelper;
+    try {
+      const overlay = pool.ensure(scaledDisplay)!;
+      const contents = overlay.window.webContents;
+      pool.markShellReady(contents, contents.mainFrame);
+      const bigImage = {
+        getSize: () => ({ width: 1600, height: 1200 }),
+        toBitmap: () => Buffer.alloc(1600 * 1200 * 4),
+        crop: () => ({
+          resize: () => ({
+            getSize: () => ({ width: 200, height: 200 }),
+            toBitmap: () => Buffer.alloc(200 * 200 * 4),
+          }),
+        }),
+      } as unknown as NativeImage;
+      const session = new RegionScreenshotSession({
+        pool,
+        captures: [{ display: scaledDisplay, image: bigImage }],
+        helper,
+        windows: [capturedWindow],
+        lastRegions: new Map(),
+        onClosed: vi.fn(),
+        onResult: vi.fn(),
+      });
+      await session.open();
+      const begin = vi.mocked(contents.send).mock.calls.find(([ch]) => ch === 'region-screenshot:begin')![1];
+      expect(begin.windows).toEqual([{ id: 0, rect: { x: 100, y: 50, width: 200, height: 200 } }]);
+
+      const hit = await session.elementsAt(contents, contents.mainFrame, session.token, 0, 150, 100);
+      expect(helper.windowAt).toHaveBeenCalledWith([capturedWindow], 300, 200, [999]);
+      expect(hit?.window).toEqual({ id: 0, rect: { x: 100, y: 50, width: 200, height: 200 } });
+
+      const live = session.startLive(contents, contents.mainFrame, session.token, 'scroll', {
+        x: 100,
+        y: 50,
+        width: 200,
+        height: 200,
+      });
+      expect(live).not.toBeNull();
+      expect(session.autoScroll(contents, contents.mainFrame, session.token, true)).toBe(true);
+      await session.liveFrame(contents, contents.mainFrame, session.token, false);
+      expect(helper.scrollTarget).toHaveBeenCalledWith([capturedWindow], 400, 300, [999]);
+      expect(helper.scroll).toHaveBeenCalledWith(capturedWindow, 400, 300, -40, [999]);
+      session.close();
+    } finally {
+      vi.unstubAllGlobals();
+      delete (mocks.screen as unknown as Record<string, unknown>).screenToDipPoint;
+      mocks.screen.dipToScreenPoint = (point: unknown) => point;
+    }
+  });
 });
