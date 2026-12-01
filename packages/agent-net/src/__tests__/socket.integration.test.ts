@@ -227,7 +227,10 @@ it('runs encrypted RPC in isolated workers while the host retains its outbound n
   // RPC assertions only exercised that path after opening the control link. Integration, real worker and relay.
   const hostSocket = f.sockets.find((socket) => socket.deviceId === 'a-host');
   if (!(hostSocket instanceof AgentNetWorkerSocket)) throw new Error('Expected the host transport in a worker');
-  await vi.waitFor(() => expect(hostSocket.peerRoutes()).toMatchObject([{ deviceId: 'b-controller', path: 'relay' }]));
+  // Local hello can finish before peer authentication and Main's route snapshot.
+  // Allow the transport's 3s dial budget plus the 1s snapshot cadence and scheduling
+  // margin, rather than vi.waitFor's default 1s. This is readiness, not a connection SLA.
+  await vi.waitFor(() => expect(hostSocket.peerRoutes()).toMatchObject([{ deviceId: 'b-controller', path: 'relay' }]), { timeout: 5_000 });
   expect(f.host.getPeerLinkSnapshots()).toEqual([]);
   await f.controller.openLink('a-host', openPayload);
   expect(await f.controller.invoke('a-host', { channel: 'test:echo', args: ['worker-business-value'] })).toMatchObject({ ok: true, result: 'worker-business-value' });
