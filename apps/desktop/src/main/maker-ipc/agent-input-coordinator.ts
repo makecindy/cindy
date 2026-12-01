@@ -10,6 +10,7 @@ import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { assertSharedTaskQueueMutation } from './sharedTaskInput.js';
 import { acceptTaskActionRecoveryCopy, assertTaskActionCurrent, bindTaskActionInput, combineInputGuards, hasTaskActionAuthorization, taskActionRevocationCode, taskActionInputGuard, TASK_ACTION_INPUT_GUARD } from './taskActionAuthorization.js';
 import { isBotGroupClientId } from '../../shared/botGroupChat.js';
+import { isBotCompletionWakeClientId, recordBotCompletionWakeDelivery } from '../botCompletionWakeDiagnostics.js';
 import { BOT_SUBSCRIPTION_STARTUP_ADMISSION_REASON, REMOTE_STARTUP_RESTART_RECOVERY_REASON, isStartupTakeoverReason } from './botCandidateRecovery.js';
 import {
   attachStartupRecoveryRemainingMs,
@@ -7465,6 +7466,14 @@ export class AgentInputCoordinator {
         return;
       }
       this.markActiveTurnDispatched(sessionId, active);
+      // 完成唤醒由协调器派发（排队或冷启动恢复）：记一笔分支证据，这条唤醒不是直发。
+      if (isBotCompletionWakeClientId(head.clientId)) {
+        recordBotCompletionWakeDelivery({
+          sessionId,
+          clientId: head.clientId,
+          delivery: 'coordinator',
+        });
+      }
       // 派发成功 = 凭证切换等待与启动重启恢复租约(若有)统一结束。
       const dispatchedState = this.getState(sessionId);
       this.clearCredentialSwitchWait(dispatchedState);
