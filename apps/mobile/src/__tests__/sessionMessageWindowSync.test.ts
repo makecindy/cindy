@@ -58,28 +58,37 @@ function historyFixture() {
 // Legacy AST callback cases bypassed this import boundary. Empty history plus a
 // failed sibling read, reconnect, or late visit is the smallest missing input.
 describe('history confirmation and empty presentation', () => {
-  // Unit regression #14561: a cached outline may downgrade before listMessages
-  // settles. Only the resulting raw window can settle entry scroll positioning.
-  it('checks the reading tail only after a downgraded raw window is confirmed', async () => {
+  // Unit regression #14561: cached rows give the reader a place to start, not
+  // proof that the latest page still ends there.
+  it.each([
+    ['downgraded outline', true],
+    ['offline raw cache', false],
+  ] as const)('checks the reading tail only after a raw window is confirmed (%s)', async (_entry, stale) => {
     const f = historyFixture();
-    const fallback = { ready: false, stale: true, error: new Error('[UNSUPPORTED_CAPABILITY] history') };
     let source: 'raw' | 'outline' = 'outline';
     const input = { ...f.input, historyConfirmation: { ...f.input.historyConfirmation, source: () => source } };
-    const fresh = (snapshot = fallback) => isSessionReadingTailFresh({
-      snapshot, cacheRestoring: false, remoteHistoryAvailable: true,
+    const rawSnapshot = { ready: false, stale };
+    const fresh = (snapshot = rawSnapshot, cacheRestoring = false) => isSessionReadingTailFresh({
+      snapshot, cacheRestoring,
       historyRead: f.state.historyRead, subscriptionIdentity: input.historyConfirmation.key,
     });
-    expect(fresh({ ...fallback, ready: true })).toBe(false);
+    expect(fresh()).toBe(false);
+    expect(fresh({ ready: true, stale: true })).toBe(false);
     await syncSessionMessageWindow(input);
-    expect(fresh({ ...fallback, ready: true, stale: false })).toBe(true);
-    expect(fresh({ ...fallback, stale: false })).toBe(false);
+    expect(fresh({ ready: true, stale: false })).toBe(true);
     expect(fresh()).toBe(false);
     source = 'raw';
     f.input.readLatest.mockRejectedValueOnce(new Error('[INVOKE_TIMEOUT] raw history'));
     await expect(syncSessionMessageWindow(input)).rejects.toThrow('raw history');
     expect(fresh()).toBe(false);
-    await syncSessionMessageWindow(input);
+    const rawPage = deferred<MessagePageRetryResult>();
+    f.input.readLatest.mockReturnValueOnce(rawPage.promise);
+    const reconnected = syncSessionMessageWindow(input);
+    expect(fresh()).toBe(false);
+    rawPage.resolve(page);
+    await reconnected;
     expect(fresh()).toBe(true);
+    expect(fresh(rawSnapshot, true)).toBe(false);
     input.historyConfirmation.key = JSON.stringify(['d1', 's1', 2]);
     expect(fresh()).toBe(false);
   });
@@ -148,8 +157,14 @@ describe('history confirmation and empty presentation', () => {
     f.input.storedSession = emptySession;
     f.input.readMetadata.mockResolvedValue(emptySession);
     f.input.isWindowSynced.mockReturnValue(true);
-    await syncSessionMessageWindow(f.input);
+    await syncSessionMessageWindow({
+      ...f.input, historyConfirmation: { ...f.input.historyConfirmation, source: () => 'raw' },
+    });
     expect(f.input.readLatest).not.toHaveBeenCalled();
+    expect(isSessionReadingTailFresh({
+      snapshot: { ready: false, stale: false }, cacheRestoring: false,
+      historyRead: f.state.historyRead, subscriptionIdentity: f.input.historyConfirmation.key,
+    })).toBe(true);
     expect(f.presentation({ status: 'stopped' })).toEqual({ syncingWhileEmpty: false, emptyMessage: undefined });
   });
 });

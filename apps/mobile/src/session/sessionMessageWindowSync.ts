@@ -9,17 +9,15 @@ import { readProgressiveMessageWindow } from '@/device-link/sessionSnapshotSingl
 export function isSessionReadingTailFresh(input: {
   snapshot: { ready: boolean; stale?: boolean };
   cacheRestoring: boolean;
-  remoteHistoryAvailable: boolean;
   historyRead: MessageHistoryRead | null;
   subscriptionIdentity: string;
 }): boolean {
-  const { snapshot, cacheRestoring, remoteHistoryAvailable, historyRead, subscriptionIdentity } = input;
+  const { snapshot, cacheRestoring, historyRead, subscriptionIdentity } = input;
   if (cacheRestoring) return false;
   if (snapshot.ready) return !snapshot.stale;
-  // After a downgrade, only a raw window confirmed for this visit is usable.
-  // Its freshness is independent of the discarded outline's stale flag.
-  return (historyRead?.source === 'raw' && historyRead.synced && historyRead.key === subscriptionIdentity)
-    || (!remoteHistoryAvailable && !snapshot.stale);
+  // Without a ready outline, cache can position the list but cannot settle
+  // entry validation. Only a confirmed raw window for the current connection can.
+  return historyRead?.source === 'raw' && historyRead.synced && historyRead.key === subscriptionIdentity;
 }
 
 interface SessionMessageWindowSync {

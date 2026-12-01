@@ -12188,7 +12188,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     readingTail={renderWindow.readingTail}
                     readingTailFresh={isSessionReadingTailFresh({
                       snapshot: historyView.snapshot, cacheRestoring: historyView.cacheRestoring,
-                      remoteHistoryAvailable, historyRead: messageHistoryRead, subscriptionIdentity: sessionSubscriptionIdentity,
+                      historyRead: messageHistoryRead, subscriptionIdentity: sessionSubscriptionIdentity,
                     })}
                     pendingSend={pendingSendActions}
                     pendingSendGroupKeys={pendingSendGroupKeys}
