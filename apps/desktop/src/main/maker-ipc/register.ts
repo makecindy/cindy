@@ -12045,12 +12045,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     ...modelChoiceStore,
     scopeKey: () => !isAppSessionBoundaryPending() && getActiveAppSession().dataOwnerId ? activeOwnerScopeKey() : null,
   });
-  const settleAppliedModelChoice = async (sessionId: string) => {
+  const settleAppliedModelChoice = async (sessionId: string, options: { taskEffort?: boolean } = {}) => {
     const owner = captureSessionRuntimeControlOwnerEpoch();
     await finalizeAppliedSessionModelChoice(modelChoiceStore, sessionId, (binding) => {
       if (!sessionRuntimeControlOwnerEpochMatches(owner)) throwIpcError('PRECONDITION_FAILED', 'Account changed while applying the route');
       if (binding) {
-        if (!bindModelGroupSession(sessionId, binding.selection, binding.pickedKey)) {
+        if (!bindModelGroupSession(sessionId, binding.selection, binding.pickedKey, Date.now(), options)) {
           throwIpcError('PRECONDITION_FAILED', 'The selected route could not be saved');
         }
       } else {
@@ -20126,6 +20126,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   message: 'Worker is busy; retry the account switch when it is idle.',
                 } as const;
               }
+              const pendingChoice = await modelChoiceStore.read(found.sessionId);
+              // Finish any earlier committed choice before replacing the task's binding.
+              if (pendingChoice?.choice.kind === 'applied') await settleAppliedModelChoice(found.sessionId);
+              const binding = {
+                selection: { type: 'route' as const, id: requestedModelGroup },
+                pickedKey: modelGroupCandidateKey(resolved.route),
+              };
+              const modelChoiceCommit = pendingChoice && pendingChoice.choice.kind !== 'applied'
+                ? { expected: pendingChoice.raw, binding }
+                : undefined;
               const result = await performSessionAgentSwitch(agentSwitchDeps, {
                 sessionId: found.sessionId,
                 targetAgentKind: resolvedHarness,
@@ -20143,6 +20153,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                     ? { fastMode: resolved.route.fastMode }
                     : {}),
                 applyNow: true,
+                supersedePendingSelection: true,
+                modelChoiceCommit,
                 assertSelectionCurrent: assertGenerationCurrent,
                 beforeMutation: assertCurrent,
                 preserveModelGroupBinding: true,
@@ -20164,13 +20176,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   message: 'Worker account switch did not land; read its runtime and retry.',
                 } as const;
               }
-              bindModelGroupSession(
-                found.sessionId,
-                { type: 'route', id: requestedModelGroup },
-                modelGroupCandidateKey(resolved.route),
-                Date.now(),
-                patch.effort !== undefined ? { taskEffort: true } : {},
-              );
+              const bindingOptions = patch.effort !== undefined ? { taskEffort: true } : {};
+              if (modelChoiceCommit) {
+                await settleAppliedModelChoice(found.sessionId, bindingOptions);
+              } else {
+                bindModelGroupSession(found.sessionId, binding.selection, binding.pickedKey, Date.now(), bindingOptions);
+              }
               return {
                 ok: true,
                 status: 'applied',

@@ -622,6 +622,7 @@ export interface PendingAgentSwitchRegistry {
   set(sessionId: string, intent: PendingAgentSwitchIntent): void | Promise<void>;
   get(sessionId: string): PendingAgentSwitchIntent | undefined;
   clear(sessionId: string): void | Promise<void>;
+  forget?(sessionId: string): void;
   restore?(sessionId: string): Promise<void>;
   canRememberRemoteSelection?(): boolean;
   revision?(sessionId: string): number;
@@ -1071,6 +1072,8 @@ export async function performSessionAgentSwitch(
     localWindowRequest?: boolean;
     requireLiveRemoteAdmission?: true;
     modelChoiceCommit?: SessionModelChoiceCommit;
+    /** Explicit immediate replacement: evict the old in-memory choice after the route commits. */
+    supersedePendingSelection?: true;
     beforeMutation?: () => Promise<void>;
     /** Internal forced group relocation: admit before an actual close or route commit, never during preparation. */
     onRelocationMutationStart?: () => void;
@@ -1117,7 +1120,8 @@ export async function performSessionAgentSwitch(
   throwIfAgentSwitchAborted(signal);
   const { sessionId, targetAgentKind, model, providerId, confirmedContextWindow, builtinTarget, agentDeviceId } =
     validateAgentSwitchRequest(params);
-  if (!params.applyNow && deps.pendingSwitches?.restore) await deps.pendingSwitches.restore(sessionId);
+  if (!params.applyNow || params.supersedePendingSelection) await deps.pendingSwitches?.restore?.(sessionId);
+  const supersededSelection = params.supersedePendingSelection ? deps.pendingSwitches?.get(sessionId) : undefined;
   let requestedAgentDeviceId = agentDeviceId;
   // Capture after cold hydration, before route admission can await another computer.
   const pendingRevisionAtStart = deps.pendingSwitches?.revision?.(sessionId);
@@ -1728,6 +1732,14 @@ export async function performSessionAgentSwitch(
       // settings write fails, the caller must see the original route, not a half switch.
       if (nativeBootstrapReady) await restoreNativeProbeSource(error);
       throw error;
+    }
+    if (params.supersedePendingSelection && deps.pendingSwitches) {
+      // The route write already replaced the durable choice. Forget only the superseded
+      // in-memory intent, leaving the receipt and any newer choice intact.
+      if (deps.pendingSwitches.get(sessionId) === supersededSelection) {
+        deps.pendingSwitches.forget?.(sessionId);
+      }
+      if (!deps.pendingSwitches.get(sessionId)) deps.onPendingSwitchChanged?.(sessionId, null);
     }
     if (normalizedProviderId !== undefined) {
       deps.setSessionProvider(sessionId, normalizedProviderId);
