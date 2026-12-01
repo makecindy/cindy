@@ -80,6 +80,8 @@ export const TELEGRAM_TOOLS_HINT =
   '本轮可直接用 cindy_telegram_bot 工具操作 Telegram Bot API(发文字 / 媒体 / 投票、表情、置顶、下载对方发来的文件、群信息、call_api 任意方法), 默认目标就是本条所在对话。';
 
 export interface TelegramAdapterOptions {
+  /** Host runs without the Desktop-only Telegram and group-history tools. */
+  supportsChannelTools?: boolean;
   /** 伙伴自有连接: 不注入设置页人格, 私聊按主人 / 外部用户分落点。 */
   /** 交给哪位伙伴: 固定 id(伙伴自有连接), 或每次现读(设置页那份个人机器人的「谁来回复」)。 */
   companionBotId?: string | (() => string | null);
@@ -254,12 +256,13 @@ export function buildTelegramAdapter(
       ...(decodeTelegramLaneUserId(event.senderId)
         ? imChannelNoteSourceFromEvent(event, { omitSender: true })
         : imChannelNoteDirectSourceFromEvent(event)),
-      toolsHint: TELEGRAM_TOOLS_HINT,
+      ...(options.supportsChannelTools === false ? {} : { toolsHint: TELEGRAM_TOOLS_HINT }),
     }),
     replyMediaScopeFor: (laneUserId) => ({ im: telegramIm, laneUserId }),
     // cindy_telegram_bot 的逐轮作用域: 目标 chat 就是触发消息所在的 chat; 触发者是不是主人
     // 由 Main 校验过的 speaker / owner id 决定(不来自模型参数)。transport 就是这条连接自己。
-    channelToolScopeFor: (event): TelegramToolScope => {
+    channelToolScopeFor: (event): TelegramToolScope | undefined => {
+      if (options.supportsChannelTools === false) return undefined;
       const lane = decodeTelegramLaneUserId(event.senderId);
       let triggerMessageId = '';
       try {
@@ -312,6 +315,7 @@ export function buildTelegramAdapter(
         replyMessageId: event.replyContext?.messageId,
         reservedChars: replyBlock.length,
         reservedMessages: event.replyContext ? 1 : 0,
+        historyMediaToolsAvailable: options.supportsChannelTools !== false,
       });
       // 「先发视频/图片、再单独 @bot」: 群上下文里纳入的那些消息带的附件一并补齐,
       // 只进模型消息不落库(contextAttachments 语义, 与飞书群上下文同口径)。
