@@ -1091,13 +1091,10 @@ export function useOrcaWorkerForm(params: {
               }
             : null,
           onSelect: selectPluginEngine,
-          onOpen: () => {
-            localPluginEngines.refresh();
-            if (remoteAllowed) remotePluginEngines.refresh();
-          },
+          onOpen: localPluginEngines.refresh,
         }
       : undefined
-  ), [engines, form.agent, form.model, localPluginEngines.refresh, pluginEnginesAllowed, remoteAllowed, remotePluginEngines.refresh, selectedDeviceId, selectPluginEngine]);
+  ), [engines, form.agent, form.model, localPluginEngines.refresh, pluginEnginesAllowed, selectedDeviceId, selectPluginEngine]);
   const pickerAgents = useMemo<AgentKind[]>(() => [...agents], [agents]);
   const roles = useMemo(
     () => listedOrcaRoles(roleEntries ?? BUILTIN_ORCA_ROLE_ENTRIES, customRoleMode ? null : form.role),
