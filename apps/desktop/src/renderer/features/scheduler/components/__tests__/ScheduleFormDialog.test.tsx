@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import type { PluginEnginesPickerProps } from '@/components/new-chat/PluginEnginesSection';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Schedule, ScheduleTemplate } from '@cindy/maker-scheduler';
@@ -194,7 +194,7 @@ it('creates and reopens an automation with a plugin engine received through a pr
     availability: { state: 'available' }, models: [{ id: 'm1', displayName: 'M1' }],
     permissionModes: [], defaultPermissionMode: 'default', remoteUse: { supported: true, enabled: true },
   }]]]);
-  const submit = vi.fn(async (_input: Partial<Schedule>, _edit: boolean) => {});
+  const submit = vi.fn<ComponentProps<typeof ScheduleFormDialog>['onSubmit']>(async () => {});
   const view = render(<ScheduleFormDialog open initial={null} initialValues={{ name: 'New', prompt: 'Check' }}
     onOpenChange={() => {}} onSubmit={submit} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Engine m1' }));
@@ -205,7 +205,8 @@ it('creates and reopens an automation with a plugin engine received through a pr
   expect(saved).toMatchObject({ agentKind: 'acp', providerId: 'acp-plugin:ghost:engine', model: 'm1',
     agentDeviceId: 'share:s1', modelAgentDeviceId: 'share:s1' });
   view.unmount();
-  const reopened = mount(schedule(saved));
+  const { agentKind, model, providerId, modelAgentKind, modelAgentDeviceId, agentDeviceId } = saved;
+  const reopened = mount(schedule({ agentKind, model, providerId, modelAgentKind, modelAgentDeviceId, agentDeviceId }));
   expect(JSON.parse(screen.getByTestId('model-selection').getAttribute('data-selection')!).pluginEngines.active)
     .toMatchObject({ providerId: saved.providerId, modelId: saved.model, deviceId: 'share:s1' });
   reopened.save();
