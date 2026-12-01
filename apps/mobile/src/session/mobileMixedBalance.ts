@@ -139,9 +139,8 @@ export function buildMobileMixedBalances(input: MixedBalanceInput): Map<string, 
       const modelId = model?.id ?? undefined;
       if (!picked) return input.routeLeftOf(deviceId, providerId, undefined, modelId);
       const values = [...picked].filter(([, off]) => !off).map(([id]) => input.routeLeftOf(deviceId, providerId, id, modelId));
-      const known = values.filter((value): value is number => value !== null);
-      // 同一个成员读到几份时取最紧的一份：有的额度只管某个模型。
-      return known.length > 0 ? Math.min(...known) : null;
+      // 每个账号的试算读数已取最紧窗口；合并不同账号时与账号池路径一样取平均。
+      return averageRemainingPercent(values);
     };
     if (deviceId && input.isShare(deviceId)) return { left: fallback(), expiring: [], accounts: [] };
     const pool = input.poolOf(deviceId, providerId);

@@ -196,6 +196,25 @@ describe('只为读不到账号的成员向被控电脑问选路时的读数', (
     expect(parseRouteQuotaReadings({ outcome: 'missing' }, NOW).size).toBe(0);
   });
 
+  it('读不到账号池时平均各启用账号的试算余额，同一账号仍取最紧读数', () => {
+    const providerId = 'anthropic';
+    const id = 'auto:anthropic';
+    const payload = payloadOf({
+      sourceRoutes: [{ id, name: 'Anthropic', sources: [
+        { providerId, accountId: 'a' }, { providerId, accountId: 'b' },
+        { providerId, accountId: 'off', off: true }, { providerId, accountId: 'unknown' },
+      ] }],
+    });
+    const readings = parseRouteQuotaReadings({ trace: [
+      { providerId, accountId: 'a', quota: { usedPercent: 50 } },
+      { providerId, accountId: 'a', quota: { usedPercent: 80 } },
+      { providerId, accountId: 'b', quota: { usedPercent: 20 } },
+      { providerId, accountId: 'off', quota: { usedPercent: 100 } },
+    ] }, NOW);
+    const balance = build(payload, {}, Object.fromEntries(readings)).get(mixedBalanceKeyOfSourceRoute(id));
+    expect(balance).toMatchObject({ left: 50, members: [{ left: 50 }] });
+  });
+
   it('分别读取路由引用的模型，同一分享的两个模型保留各自的余额', () => {
     const payload = payloadOf({
       sourceRoutes: [{ id: 'auto:anthropic', name: 'Anthropic', sources: [{ providerId: 'anthropic', agentDeviceId: SHARE }] }],
