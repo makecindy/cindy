@@ -12,6 +12,8 @@ import type { readKimiCodingAccountUsage, readOpenCodeGoAccountUsage, readZhipuC
 import { PROVIDER_SHARE_INSIGHTS_CHANNEL } from '../../shared/providerShareInsights.js';
 import { PROVIDER_SHARE_AGENT_NET_LINK_CHANNEL } from '../../shared/providerShareAgentNetLink.js';
 import { sharedTaskRecoveryError } from '../../shared/sharedTaskRecovery.js';
+import { GITHUB_PLUGIN_ORIGIN_CAPABILITY, isGithubPluginWriteInvoke } from '../../shared/githubReadInvoke.js';
+import { providerShareDelegationErrorKind } from './providerShareDelegationChecks.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { hasRichAnswer, compactRichAnswer, richAnswerText } from '@cindy/maker-shared/rich-answer';
 import type { RemoteAgentLimitUsage } from '../../shared/remoteAgentLimits.js';
@@ -1613,6 +1615,7 @@ const acceptedLinkControllers = new Map<string, {
   generation: number;
   background: boolean;
   catalogInvalidations: boolean;
+  githubPluginOrigin: boolean;
   pendingCatalog?: LatestStatePushStage;
   pendingPluginCatalog?: LatestStatePushStage;
 }>();
@@ -1730,13 +1733,15 @@ function markControllerLinkActive(client: PeerLinks, deviceId: string, capabilit
   const previous = acceptedLinkControllers.get(deviceId);
   const background = capabilities.includes(DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1);
   const catalogInvalidations = background && capabilities.includes(CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1);
+  // Learn authority from link-open only. A generic subscribe cannot attest a Host-origin write.
+  const githubPluginOrigin = capabilities.includes(GITHUB_PLUGIN_ORIGIN_CAPABILITY);
   const generation = connection.getPeerLinkGeneration?.(deviceId) ?? 0;
   if (!previous || previous.connection !== connection || previous.epoch !== (epoch ?? 0) ||
       previous.generation !== generation || previous.background !== background ||
-      previous.catalogInvalidations !== catalogInvalidations) {
+      previous.catalogInvalidations !== catalogInvalidations || previous.githubPluginOrigin !== githubPluginOrigin) {
     previous?.pendingCatalog?.dispose();
     previous?.pendingPluginCatalog?.dispose();
-    acceptedLinkControllers.set(deviceId, { connection, epoch: epoch ?? 0, generation, background, catalogInvalidations });
+    acceptedLinkControllers.set(deviceId, { connection, epoch: epoch ?? 0, generation, background, catalogInvalidations, githubPluginOrigin });
   }
 }
 
@@ -6123,7 +6128,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       return { ok: true, result };
     } catch (error) {
       const message = error instanceof Error ? error.message : '';
-      const code = /\bSETUP_[A-Z_]+\b/.exec(message)?.[0] ?? 'SETUP_SOURCE_UNAVAILABLE';
+      const code = /\b(?:SETUP|SKILL)_[A-Z0-9_]+\b/.exec(message)?.[0] ?? 'SETUP_SOURCE_UNAVAILABLE';
       return { ok: false, error: { code: 'IPC_ERROR', message: `[${code}] setup transfer unavailable` } };
     }
   }
@@ -6204,15 +6209,36 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       return { ok: true, result: await timing.measure('handler', () => handler.handle(src, payload.args?.[0])) };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      const bracketed = /^\[REMOTE_AGENT_[A-Z_]+\]/.test(message);
+      const record = error && typeof error === 'object'
+        ? error as { code?: unknown; status?: unknown; statusCode?: unknown; name?: unknown }
+        : null;
+      const failure = providerShareDelegationErrorKind(error);
+      if (!bracketed && message !== 'REMOTE_AGENT_INVALID') {
+        log.warn('remote agent handler failed', {
+          op: diagnosticOperation(payload),
+          from: shortId(src),
+          errorName: typeof record?.name === 'string' ? record.name : typeof error,
+          ...(typeof record?.code === 'string' ? { code: record.code } : {}),
+          ...(typeof record?.status === 'number' ? { status: record.status } : {}),
+          ...(typeof record?.statusCode === 'number' ? { statusCode: record.statusCode } : {}),
+        });
+      }
       return {
         ok: false,
         error: {
           code: 'IPC_ERROR',
-          message: /^\[REMOTE_AGENT_[A-Z_]+\]/.test(message)
-            ? message
-            : message === 'REMOTE_AGENT_INVALID'
+          message: failure === 'denied'
+            ? '[REMOTE_AGENT_ACCESS_DENIED] remote agent request denied'
+            : failure === 'invalid'
               ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
-              : '[REMOTE_AGENT_UNAVAILABLE] remote agent request failed',
+              : failure === 'rate'
+                ? '[REMOTE_AGENT_RATE_LIMITED] remote agent request rate limited'
+                : bracketed
+                  ? message
+                  : message === 'REMOTE_AGENT_INVALID'
+                    ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
+                    : '[REMOTE_AGENT_UNAVAILABLE] remote agent request failed',
         },
       };
     }
@@ -6474,6 +6500,8 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     const invocationOwner = broadcastTap.captureDataOwnerBroadcastScope();
     const workerPreferenceLink = payload.channel === ORCA_WORKER_PERMISSION_PREFERENCE
       ? captureInboundController(src) : undefined;
+    const githubPluginLink = ordinaryPeer && isGithubPluginWriteInvoke(payload.channel, args)
+      && acceptedLinkControllers.get(src)?.githubPluginOrigin ? captureInboundController(src) : undefined;
     const catalogLinkCurrent = payload.channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL && canVerifyCatalog(src)
       ? captureInboundController(src) : undefined;
     // 参数级收敛:新建任务按实际执行端探测目录;worktree 等其它入口仍只接受本地目录。
@@ -6546,6 +6574,11 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
               !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner) ||
               !readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src))
             throw new Error('[PERMISSION_DENIED] Worker permission preference access changed');
+        } } : {}),
+        ...(githubPluginLink ? { assertGithubPluginWriteAccess: () => {
+          if (!githubPluginLink() || !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner)
+            || !readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src))
+            throw new Error('[PERMISSION_DENIED] GitHub plugin association access changed');
         } } : {}),
         // 平台按 server 盖章的 src 查本机 presence 登记表,不采信控制端自报的任何
         // 帧内字段(allowlist 只挡 channel 不挡 args,见下方 dispatchLocalInvoke 前的说明)。

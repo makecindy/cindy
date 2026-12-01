@@ -329,10 +329,12 @@ vi.mock('../store.js', () => ({
   },
 }));
 import {
+  SUBSCRIPTION_ACCOUNTS_FULL_ERROR,
   acquireSubscriptionAccount,
   codexPoolResetAccountGone,
   codexResetProviderIdForAccount,
   hasUnavailableSubscriptionPoolAccount,
+  isSubscriptionPoolAccountCooling,
   isSubscriptionPoolReadUnreachable,
   needsSubscriptionAccountHandoff as probeSubscriptionAccountHandoff,
   readSubscriptionPool,
@@ -869,7 +871,6 @@ it.each(['subscription-to-key', 'subscription-to-key-overload', 'subscription-to
     getAgentKind: () => 'codex', getSdkSessionId: async () => row.sdkSessionId ?? undefined, getTurnGeneration: () => live?.getTurnGeneration() ?? null,
     getTurnSessionIdentity: () => live ?? null, hasAssistantProgressAfter: async () => false, emitProjection() {}, persistTerminalSendError: vi.fn(),
     providerGroupSwitchCandidate: (id, signals) => mixedPoolRecoveryDisposition(signals, delivered, isLocalAccountPoolTurn(id)) && service.mayHandleTurnError(id, signals) ? providerGroupSwitchCause(signals, 'run') : null,
-    isLocalMixedPoolWorkerInput: (id, item) => item.createOpts.orcaRole === 'worker' && isLocalAccountPoolTurn(id),
     onUsageLimitedTurnError: (id, signals, _item, token) => {
       const hold = coordinator.getProviderGroupSwitchHoldId(id);
       void service.onTurnError(id, signals, token, {
@@ -5075,25 +5076,29 @@ describe('native account assignment on the executing computer', () => {
     expect(h.bindings.get('task:existing')?.accountId).toBe('default');
   });
 
-  // 2026-11-24 user report: a pool of two ChatGPT accounts kept assigning and resuming tasks on the
-  // account whose weekly plan showed 0% left (spending credits) while the other had 49% left.
-  // Production entries: acquireSubscriptionAccount (new pick) and the pre-send failover; observable
-  // result: the task lands on / moves to the account with plan quota, keeping credits as the last
-  // resort once that account is full. Existing coverage only proved credits-only accounts stay
-  // admissible. Minimal failing input: 'order' pool, first account at 100%, second at 20%. tier: unit.
+  // 2026-11-24 / 2026-12-01 user report: a pool of two ChatGPT accounts kept assigning and resuming tasks on the
+  // account whose weekly plan showed 0% left (spending credits) while the other had plan quota left.
+  // Production entries: acquireSubscriptionAccount (new pick), pre-send failover, readSubscriptionPoolScheduling;
+  // observable result: new/bound tasks land on the account with plan quota; when that plan-quota account is full,
+  // new picks refuse credits fallback (SUBSCRIPTION_ACCOUNTS_FULL) instead of pinning new tasks onto credits;
+  // credits fallback still activates once every authenticated non-paused sibling is genuinely out of plan quota.
+  // Minimal failing input: 'order' pool, first account at 100%, second at 20%. tier: unit.
   it('prefers ChatGPT accounts with plan quota over credits for new and bound tasks', async () => {
+    let secondUsedPercent = 20;
     h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
     h.usage.mockImplementation(async (_provider: string, dir: string) => ({ codexUsage: { appServerBuckets: { codex: {
       limitId: 'codex', updatedAt: Date.now(),
-      primary: { usedPercent: dir.endsWith('default') ? 100 : 20, windowMinutes: 10080, resetsAt: Date.now() / 1000 + 86400 },
+      primary: { usedPercent: dir.endsWith('default') ? 100 : secondUsedPercent, windowMinutes: 10080, resetsAt: Date.now() / 1000 + 86400 },
       secondary: null,
     } }, webSnapshot: null }, codexCredits: { hasCredits: true, unlimited: false, balance: '32402.89' } }));
     const fresh = await acquireSubscriptionAccount('openai', 'gpt-6', ['task:new']);
     expect(fresh?.accountId).toBe('second');
-    // The account with plan quota is full (limit 1): credits on the exhausted account are the last resort.
-    const fallback = await acquireSubscriptionAccount('openai', 'gpt-6', ['task:other']);
-    expect(fallback?.accountId).toBe('default');
-    fallback!.release();
+    // 2026-12-01: while a sibling with plan quota is merely at its concurrency cap (limit 1),
+    // never fall back to credits on the 100%-exhausted account (which would permanently pin the task to it).
+    await expect(acquireSubscriptionAccount('openai', 'gpt-6', ['task:other'])).rejects.toThrow(SUBSCRIPTION_ACCOUNTS_FULL_ERROR);
+    expect(h.bindings.has('task:other')).toBe(false);
+    expect(await readSubscriptionPoolScheduling('openai', 'gpt-6')).toMatchObject({ accounts: 0, full: true });
+    expect(await readSubscriptionPoolScheduling('openai', 'gpt-6', { excludeCreditsFallback: true })).toMatchObject({ accounts: 0, full: true });
     fresh!.release();
 
     h.bindings.set('task:existing', { providerId: 'openai', accountId: 'default' });
@@ -5105,6 +5110,86 @@ describe('native account assignment on the executing computer', () => {
     })).toBe(true);
     expect(rebuild).toHaveBeenCalledOnce();
     expect(h.bindings.get('task:existing')?.accountId).toBe('second');
+    // Consume the pending start left by prepareSubscriptionAccountFailover and refresh cached usage.
+    const moved = await acquireSubscriptionAccount('openai', 'gpt-6', ['task:existing'], false, { resuming: false });
+    expect(moved?.accountId).toBe('second');
+    moved!.release();
+
+    // Once all accounts' plan quota is exhausted, credits fallback still works as last resort,
+    // while the scheduling preview without Credits fallback reports no accounts to custom model groups.
+    secondUsedPercent = 100;
+    await refreshSubscriptionPool('openai', true);
+    expect(await readSubscriptionPoolScheduling('openai', 'gpt-6')).toMatchObject({ accounts: 2, full: false });
+    expect(await readSubscriptionPoolScheduling('openai', 'gpt-6', { excludeCreditsFallback: true })).toMatchObject({ accounts: 0, full: false });
+    const creditsFallback = await acquireSubscriptionAccount('openai', 'gpt-6', ['task:last-resort']);
+    expect(creditsFallback?.accountId).toBe('default');
+    creditsFallback!.release();
+  });
+
+  // Unit, PR #14279: exercise new-task acquisition and its scheduling preview.
+  // The pure subscription cases above cannot expose a full API key counting as
+  // plan quota. One full key plus one exhausted, idle subscription must allow Credits.
+  it('allows Credits fallback when only a metered API key is at its concurrency limit', async () => {
+    const connection = 'fixture-metered-openai';
+    h.pools.openai = { strategy: 'order', accounts: [account('default')] };
+    h.apiMembers = [{
+      ...account('key-fixture'), limitSet: true, connectionId: connection, providerId: 'openai',
+    }];
+    h.usage.mockImplementation(async () => ({ codexUsage: { appServerBuckets: { codex: {
+      limitId: 'codex', updatedAt: Date.now(),
+      primary: { usedPercent: 100, windowMinutes: 10080, resetsAt: Date.now() / 1000 + 86400 },
+      secondary: null,
+    } }, webSnapshot: null }, codexCredits: { hasCredits: true, unlimited: false, balance: '10' } }));
+    setCustomProviderKeyReader(id => id === connection ? 'synthetic-key' : null);
+    const options = { includeApiKeys: true, resuming: false };
+    try {
+      expect(await readSubscriptionPoolScheduling('openai', 'gpt-6', { excludeCreditsFallback: true }))
+        .toMatchObject({ accounts: 1, full: false });
+      const metered = await acquireSubscriptionAccount('openai', 'gpt-6', ['task:metered'], false, options);
+      try {
+        expect(metered?.apiConnectionId).toBe(connection);
+        expect(await readSubscriptionPoolScheduling('openai', 'gpt-6')).toMatchObject({ accounts: 1, full: false });
+        expect(await readSubscriptionPoolScheduling('openai', 'gpt-6', { excludeCreditsFallback: true }))
+          .toMatchObject({ accounts: 0, full: true });
+        const fallback = await acquireSubscriptionAccount('openai', 'gpt-6', ['task:credits'], false, options);
+        fallback?.release();
+        expect(fallback?.accountId).toBe('default');
+      } finally {
+        metered?.release();
+      }
+    } finally {
+      setCustomProviderKeyReader(() => null);
+    }
+  });
+
+  // 2026-12-01 user report: transient overload cooling on a sibling that still has free plan quota
+  // fell back to credits on a 100%-used account and permanently pinned new tasks there.
+  // Production entries: acquireSubscriptionAccount + observeFailure + isSubscriptionPoolAccountCooling;
+  // observable result: overload cooling protects plan quota (refuses credits fallback), whereas auth
+  // cooling still allows credits fallback as last resort. tier: unit.
+  it('blocks credits fallback while a plan-quota sibling is in transient overload cooling, but allows it on auth cooling', async () => {
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    h.usage.mockImplementation(async (_provider: string, dir: string) => ({ codexUsage: { appServerBuckets: { codex: {
+      limitId: 'codex', updatedAt: Date.now(),
+      primary: { usedPercent: dir.endsWith('default') ? 100 : 15, windowMinutes: 10080, resetsAt: Date.now() / 1000 + 86400 },
+      secondary: null,
+    } }, webSnapshot: null }, codexCredits: { hasCredits: true, unlimited: false, balance: '10000' } }));
+
+    const lease = await acquireSubscriptionAccount('openai', 'gpt-6', ['task:a']);
+    expect(lease?.accountId).toBe('second');
+    expect(lease!.observeFailure(Object.assign(new Error('Currently overloaded'), { codexErrorInfo: 'serverOverloaded' }), 'gpt-6', 'run')).toBe(true);
+    lease!.release();
+    expect(isSubscriptionPoolAccountCooling('openai', 'second', 'gpt-6')).toBe(true);
+
+    // Transient overload cooling on 'second' must NOT spill new tasks onto 'default' (100% used credits).
+    await expect(acquireSubscriptionAccount('openai', 'gpt-6', ['task:b'])).rejects.toThrow();
+    expect(h.bindings.has('task:b')).toBe(false);
+
+    // By contrast, once 'second' hits an auth failure, 'default' (credits) is allowed as last resort.
+    expect(lease!.observeFailure(new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] login expired'), 'gpt-6', 'run')).toBe(true);
+    const fallback = await acquireSubscriptionAccount('openai', 'gpt-6', ['task:c']);
+    expect(fallback?.accountId).toBe('default');
+    fallback!.release();
   });
 
   // Regression (2026-12-01, PR #559 ping-pong): when a plan-quota ChatGPT sibling hits upstream
@@ -5138,9 +5223,9 @@ describe('native account assignment on the executing computer', () => {
         for await (const _event of handle.events()) { /* drive wrapper */ }
       };
 
-      // Task runs on `second` (plan quota) and hits upstream overload -> moves to `default` (credits).
-      const handleB = await agent.startSession({ sessionId: 'task-b', providerId: 'openai', model: 'gpt-6.1-sol' } as StartSessionOptions);
-      expect(h.bindings.get('task:task-b')?.accountId).toBe('second');
+      h.bindings.set('task:task-b', { providerId: 'openai', accountId: 'default' });
+      const overloaded = await agent.startSession({ sessionId: 'overloaded', providerId: 'openai', model: 'gpt-6.1-sol' } as StartSessionOptions);
+      expect(h.bindings.get('task:overloaded')?.accountId).toBe('second');
       eventsToYield = [{
         type: 'error',
         data: { message: 'Selected model is at capacity', reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded', isTerminal: true },
@@ -5148,28 +5233,29 @@ describe('native account assignment on the executing computer', () => {
         type: 'done',
         data: { type: 'codex/event/task_complete' },
       }];
-      await handleB.send({ type: 'user', content: 'go' });
-      await consume(handleB);
-      await handleB.close();
+      await overloaded.send({ type: 'user', content: 'go' });
+      await consume(overloaded);
+      await overloaded.close();
 
-      // Immediately after overload, `second` is unusable -> task moves to `default` (credits).
       const row = { status: 'active', providerId: 'openai', agentKind: 'codex', model: 'gpt-6.1-sol', sdkSessionId: 'thread-1' };
       const rebuild = vi.fn(async () => {});
-      expect(await prepareSubscriptionAccountFailover('task-b', {
+      expect(await prepareSubscriptionAccountFailover('overloaded', {
         readSession: async () => row, isRunning: () => false, rebuild,
-      })).toBe(true);
-      expect(h.bindings.get('task:task-b')?.accountId).toBe('default');
-      expect(rebuild).toHaveBeenCalledTimes(1);
+      })).toBe(false);
+      expect(h.bindings.get('task:overloaded')?.accountId).toBe('second');
+      expect(rebuild).not.toHaveBeenCalled();
 
       // 2 minutes later: hard overload cooldown expires, but proactive `plan-exhausted` migration
       // must NOT bounce `task-b` back onto `second` during its 15-minute probation.
       vi.setSystemTime(t0 + 2 * 60_000 + 1);
+      expect(await readSubscriptionPoolScheduling('openai', 'gpt-6.1-sol', { excludeCreditsFallback: true }))
+        .toMatchObject({ accounts: 1, full: false });
       expect(await readSubscriptionAccountSwitch('task-b', async () => row)).toBeNull();
       expect(await prepareSubscriptionAccountFailover('task-b', {
         readSession: async () => row, isRunning: () => false, rebuild,
       })).toBe(false);
       expect(h.bindings.get('task:task-b')?.accountId).toBe('default');
-      expect(rebuild).toHaveBeenCalledTimes(1);
+      expect(rebuild).not.toHaveBeenCalled();
 
       // A brand-new task CAN still probe `second` after the 2-minute cooldown.
       // A cancelled turn must not clear probation, nor must an error-followed-by-done turn.
@@ -5223,7 +5309,7 @@ describe('native account assignment on the executing computer', () => {
         readSession: async () => row, isRunning: () => false, rebuild,
       })).toBe(true);
       expect(h.bindings.get('task:task-b')?.accountId).toBe('second');
-      expect(rebuild).toHaveBeenCalledTimes(2);
+      expect(rebuild).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
@@ -7140,10 +7226,8 @@ describe('native account assignment on the executing computer', () => {
     const chosen = await acquireSubscriptionAccount('openai', 'chatgpt/gpt-6-astra', []);
     expect(chosen?.account.configDir).toBe('openai/second');
     try {
-      // With the account that has plan quota full, the other one asks upstream to spend credits.
-      const credits = await acquireSubscriptionAccount('openai', 'chatgpt/gpt-6-astra', ['task:new']);
-      expect(credits?.account.configDir).toBe('openai/default');
-      credits?.release();
+      // 2026-12-01: with the account that has plan quota full (limit 1), refuse spilling a new task onto credits.
+      await expect(acquireSubscriptionAccount('openai', 'chatgpt/gpt-6-astra', ['task:new'])).rejects.toThrow(SUBSCRIPTION_ACCOUNTS_FULL_ERROR);
       const quota = (await readSubscriptionPoolUsage('openai'))?.codexUsage?.appServerBuckets;
       expect(quota?.codex.primary?.usedPercent).toBe(15);
       expect(quota?.special.primary?.usedPercent).toBe(5);

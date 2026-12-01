@@ -374,4 +374,25 @@ describe("invoke admission", () => {
       false,
     );
   });
+
+  // Unit: reports queued calls per scoped peer even when sibling shares hold all physical host slots.
+  it("reports hasQueued per scoped peer across shared physical host capacity", async () => {
+    const scheduler = new InvokeScheduler();
+    const shareA = providerShareHostPeer("share-a", "host-1");
+    const shareB = providerShareHostPeer("share-b", "host-1");
+    const slots = Array.from({ length: 12 }, deferred);
+    const runningA = slots.map((d) => scheduler.run(shareA, "foreground", 30_000, () => d.promise));
+    expect(scheduler.hasQueued(shareA)).toBe(false);
+    expect(scheduler.hasQueued(shareB)).toBe(false);
+
+    const queuedB = scheduler.run(shareB, "foreground", 30_000, async () => "ok");
+    expect(scheduler.hasQueued(shareA)).toBe(false);
+    expect(scheduler.hasQueued(shareB)).toBe(true);
+
+    slots[0].resolve();
+    await expect(queuedB).resolves.toBe("ok");
+    expect(scheduler.hasQueued(shareB)).toBe(false);
+    slots.slice(1).forEach((d) => d.resolve());
+    await Promise.all(runningA);
+  });
 });
