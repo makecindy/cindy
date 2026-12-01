@@ -9537,6 +9537,9 @@ export class PiAgent extends BaseAgent {
           'rpc',
           '--no-approve',
           '--no-extensions',
+          // Offline clone/fork only rewrites history; live resume discovers its own resources.
+          '--no-skills',
+          '--no-prompt-templates',
           '--session-dir',
           sessionDir,
           '--session',

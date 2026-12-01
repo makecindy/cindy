@@ -1980,13 +1980,28 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
   );
 
   it(
-    'forkSdkSession clones a live session into a new session file (offline, no gateway)',
+    'forkSdkSession preserves history offline and reloads skills and prompts on live resume',
     { timeout: 60_000 },
     async () => {
       const agent = new PiAgent(buildDeps());
       const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-fork-cwd-'));
       let handle: AgentSessionHandle | null = null;
+      let resumed: AgentSessionHandle | null = null;
       try {
+        // #14457: discovery suppression belongs only to the short-lived fork.
+        // The old clone test did not check history contents or live resource recovery.
+        const skillDir = path.join(workingDir, '.agents', 'skills', 'fork-skill');
+        const promptDir = path.join(workingDir, '.pi', 'prompts');
+        mkdirSync(skillDir, { recursive: true });
+        mkdirSync(promptDir, { recursive: true });
+        writeFileSync(path.join(skillDir, 'SKILL.md'),
+          '---\nname: fork-skill\ndescription: Synthetic fork skill\n---\nKeep this skill available after resume.');
+        writeFileSync(path.join(promptDir, 'fork-prompt.md'),
+          '---\ndescription: Synthetic fork prompt\n---\nKeep this prompt available after resume.');
+        const expectedCommands = expect.arrayContaining([
+          expect.objectContaining({ name: 'skill:fork-skill', source: 'skill' }),
+          expect.objectContaining({ name: 'fork-prompt', source: 'prompt' }),
+        ]);
         handle = await agent.startSession({
           sessionId: 'fork-src-session',
           workingDir,
@@ -2003,6 +2018,13 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
 
         const sourceId = handle.id;
         expect(sourceId.length).toBeGreaterThan(0);
+        await vi.waitFor(() => expect(handle?.getRuntimeCapabilities?.()?.commands).toEqual(expectedCommands));
+        await handle.close();
+        handle = null;
+        const readMessages = (file: string): unknown[] => readFileSync(file, 'utf8').trim()
+          .split('\n').map((line) => JSON.parse(line)).filter((entry) => entry.type === 'message');
+        const sourceMessages = readMessages(sourceId);
+        expect(sourceMessages.length).toBeGreaterThan(0);
 
         // 整条 fork(tailTurnsToDrop 省略 = 0 → clone)。fork 进程 --offline,不打网关。
         const seenBefore = seenRequests.length;
@@ -2010,6 +2032,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           sourceSdkSessionId: sourceId,
           upToMessageId: undefined,
           title: 'forked branch',
+          workingDir,
         });
 
         expect(forked.newSdkSessionId.length).toBeGreaterThan(0);
@@ -2019,8 +2042,17 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         expect(forked.uuidMap.size).toBe(0);
         // fork 是纯本地文件操作,不应产生任何网关请求。
         expect(seenRequests.length).toBe(seenBefore);
+        expect(readMessages(forked.newSdkSessionId)).toEqual(sourceMessages);
+        expect(readMessages(sourceId)).toEqual(sourceMessages);
+
+        resumed = await agent.startSession({
+          sessionId: 'fork-resumed-session', workingDir, model: 'pi-test-model',
+          resumeSessionId: forked.newSdkSessionId,
+        });
+        await vi.waitFor(() => expect(resumed?.getRuntimeCapabilities?.()?.commands).toEqual(expectedCommands));
       } finally {
         await handle?.close();
+        await resumed?.close();
         rmSync(workingDir, { recursive: true, force: true });
       }
     },

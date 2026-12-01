@@ -493,14 +493,19 @@ describe('Pi runtime capability lifecycle', () => {
       hostedGuestHome: home,
     });
     expect(fork.runtimeCapabilities).toBeUndefined();
+    // #14457: the offline clone must not discover resources it will never use.
+    // This is the native process argv contract, not a source-text assertion.
     expect(captured.instances.at(-1)?.args).toEqual(expect.arrayContaining([
-      '--no-approve', '--no-extensions', '--session-dir', path.join(home, 'pi-sessions'),
+      '--no-approve', '--no-extensions', '--no-skills', '--no-prompt-templates',
+      '--session-dir', path.join(home, 'pi-sessions'),
     ]));
     expect(captured.instances.at(-1)?.requests.filter((request) => request.type === 'get_commands')).toHaveLength(0);
 
     const forkedHandle = await new PiAgent(deps()).startSession({
       sessionId: 'forked', workingDir: cwd, model: 'm', resumeSessionId: fork.newSdkSessionId,
     });
+    expect(captured.instances.at(-1)?.args).not.toContain('--no-skills');
+    expect(captured.instances.at(-1)?.args).not.toContain('--no-prompt-templates');
     await vi.waitFor(() => {
       expect(forkedHandle.getRuntimeCapabilities?.()).toMatchObject({ status: 'loaded', commands: [{ name: 'skill:fork' }] });
     });
