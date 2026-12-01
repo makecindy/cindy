@@ -162,6 +162,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   private readonly rememberedCandidates = new Set<string>();
   private readonly peerPathPreferences = new Map<string, PathPreference>();
   private openingRelay: Promise<void> | null = null;
+  private connectingRelay: Promise<void> | null = null;
   private directoryRevision = 0;
   private directoryRefresh: ReturnType<typeof setInterval> | undefined;
   private refreshingDirectory = false;
@@ -312,10 +313,13 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   async connectSession(key: string): Promise<boolean> {
     if (this.closed || !this.sessionConfig) return false;
     if (!this.options.client.delegation && this.roster.has(key) && this.sessionScope(key)
-      && !this.peers.has(key) && !this.dialing.has(key) && !this.lanCandidates.has(key)
-      && this.roster.get(key)!.online !== true && this.openingRelay) {
-      await this.openingRelay;
-      if (this.closed || !this.sessionConfig) return false;
+      && !this.peers.has(key) && !this.dialing.has(key) && !this.lanCandidates.has(key)) {
+      if (!this.uplink && this.reconnect) this.reconnectRelayNow(false);
+      const pendingRelay = this.openingRelay ?? this.connectingRelay;
+      if (pendingRelay && (!this.uplink || this.roster.get(key)!.online !== true)) {
+        await pendingRelay;
+        if (this.closed || !this.sessionConfig) return false;
+      }
     }
     const deviceId = this.sessions.get(key)?.deviceId
       ?? (this.options.client.delegation ? this.scopedPeerTarget(key)?.relayId
@@ -444,10 +448,11 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   supports(deviceId: string): boolean {
     return this.authorized(deviceId) && (this.peers.has(deviceId) || this.roster.get(deviceId)?.online === true);
   }
-  /** True while `connectSession` has an active or pending V2 path to try (connected, online, dialing/LAN candidate, or initial relay handshake opening). */
+  /** True while `connectSession` has an active or pending V2 path to try (connected, online, dialing/LAN candidate, or relay handshake in flight). */
   canConnectSession(deviceId: string): boolean {
     return this.supports(deviceId) || (this.authorized(deviceId)
-      && (this.dialing.has(deviceId) || this.lanCandidates.has(deviceId) || (this.openingRelay !== null && this.roster.has(deviceId))));
+      && (this.dialing.has(deviceId) || this.lanCandidates.has(deviceId)
+        || ((this.openingRelay !== null || this.connectingRelay !== null) && this.roster.has(deviceId))));
   }
   /** A previously certified V2 peer must not silently downgrade when its relay session disappears. */
   knowsPeer(deviceId: string): boolean { return this.knownV2.has(deviceId); }
@@ -842,49 +847,57 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
   }
   private async connectRelay(): Promise<void> {
     const generation = ++this.generation;
+    let finishConnecting!: () => void;
+    const pending = new Promise<void>((resolve) => { finishConnecting = resolve; });
+    this.connectingRelay = pending;
     let uplink: SocketUplink;
-    try { uplink = await this.options.client.connect(); }
-    catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      if (/^AGENT_NET_UPGRADE_(401|403)$/.test(message)) this.closeOnIdentityRefusal(message);
-      throw error;
-    }
-    if (this.closed || generation !== this.generation) { uplink.close(); return; }
-    this.openingRelay = null;
-    this.uplink = uplink;
-    this.replacedReconnectUntil = 0;
-    const connectedAt = Date.now();
-    if (this.resendWhenRelayBack) { this.resendWhenRelayBack = false; this.transport?.networkChanged?.(); }
-    this.updateDirectory(uplink.devices, true, uplink.delegations ?? []);
-    this.options.onDelegationRequests?.(uplink.delegationRequests ?? []);
-    uplink.onDatagram((id, data) => this.receive(id, data));
-    uplink.on('directory', () => {
+    try {
+      try { uplink = await this.options.client.connect(); }
+      catch (error) {
+        const message = error instanceof Error ? error.message : '';
+        if (/^AGENT_NET_UPGRADE_(401|403)$/.test(message)) this.closeOnIdentityRefusal(message);
+        throw error;
+      }
+      if (this.closed || generation !== this.generation) { uplink.close(); return; }
+      this.openingRelay = null;
+      this.uplink = uplink;
+      this.replacedReconnectUntil = 0;
+      const connectedAt = Date.now();
+      if (this.resendWhenRelayBack) { this.resendWhenRelayBack = false; this.transport?.networkChanged?.(); }
       this.updateDirectory(uplink.devices, true, uplink.delegations ?? []);
       this.options.onDelegationRequests?.(uplink.delegationRequests ?? []);
-    });
-    uplink.once('close', (code: number, reason?: string) => {
-      if (this.uplink !== uplink || this.closed) return;
-      this.uplink = null;
-      if (Date.now() - connectedAt >= RELAY_STABLE_MS) this.retryMs = 500;
-      this.options.onRelayClosed?.(code, reason);
-      if ([4410, 4401, 4403].includes(code)) { this.closeOnIdentityRefusal('AGENT_NET_CLOSED_' + code); return; }
-      if (code === 4409) {
-        this.options.onRelayReplaced?.();
-        if (this.duplicateIdentityCooldown) {
-          if (Date.now() - connectedAt >= 5 * 60_000) this.replacementStreak = 0;
-          const floor = computeDuplicateIdentityCooldownMs({ streak: ++this.replacementStreak, baseMs: 5_000, maxMs: 60_000 });
-          this.replacedReconnectUntil = Date.now() + Math.round(floor * (0.7 + Math.random() * 0.3));
+      uplink.onDatagram((id, data) => this.receive(id, data));
+      uplink.on('directory', () => {
+        this.updateDirectory(uplink.devices, true, uplink.delegations ?? []);
+        this.options.onDelegationRequests?.(uplink.delegationRequests ?? []);
+      });
+      uplink.once('close', (code: number, serverReason?: string, localReason?: string) => {
+        if (this.uplink !== uplink || this.closed) return;
+        this.uplink = null;
+        if (Date.now() - connectedAt >= RELAY_STABLE_MS) this.retryMs = 500;
+        this.options.onRelayClosed?.(code, serverReason, localReason);
+        if ([4410, 4401, 4403].includes(code)) { this.closeOnIdentityRefusal('AGENT_NET_CLOSED_' + code); return; }
+        if (code === 4409) {
+          this.options.onRelayReplaced?.();
+          if (this.duplicateIdentityCooldown) {
+            if (Date.now() - connectedAt >= 5 * 60_000) this.replacementStreak = 0;
+            const floor = computeDuplicateIdentityCooldownMs({ streak: ++this.replacementStreak, baseMs: 5_000, maxMs: 60_000 });
+            this.replacedReconnectUntil = Date.now() + Math.round(floor * (0.7 + Math.random() * 0.3));
+          }
         }
-      }
-      // Unexpected 1006 closure (not ended by this side) commonly accompanies a transparent proxy / VPN toggle or route
-      // drop: notify the transport once the relay reconnects so it can rebind a stale UDP socket and re-probe direct/UDP.
-      if (code === 1006 && !reason) this.resendWhenRelayBack = true;
-      this.acknowledgeHello();
-      // Existing direct connections remain alive; loss of one relay does not tear down the app socket.
-      this.scheduleReconnect();
-    });
-    if (this.localHello && !this.options.client.delegation) uplink.presence(this.localHello.remoteControlEnabled, this.localHello.capabilities ?? [], this.localHello);
-    if (this.ready) this.acknowledgeHello();
+        // Unexpected 1006 closure (not ended by this side) commonly accompanies a transparent proxy / VPN toggle or route
+        // drop: notify the transport once the relay reconnects so it can rebind a stale UDP socket and re-probe direct/UDP.
+        if (code === 1006 && !localReason) this.resendWhenRelayBack = true;
+        this.acknowledgeHello();
+        // Existing direct connections remain alive; loss of one relay does not tear down the app socket.
+        this.scheduleReconnect();
+      });
+      if (this.localHello && !this.options.client.delegation) uplink.presence(this.localHello.remoteControlEnabled, this.localHello.capabilities ?? [], this.localHello);
+      if (this.ready) this.acknowledgeHello();
+    } finally {
+      if (this.connectingRelay === pending) this.connectingRelay = null;
+      finishConnecting();
+    }
   }
   /** DeviceLinkClient accepts repeated acknowledgements to update capabilities
    * on the same application socket, without resetting authenticated peers. */
@@ -1146,7 +1159,9 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     if (deviceId === this.deviceId) return;
     const view = this.roster.get(deviceId);
     this.deliver({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload: { deviceId, deviceName: view?.name ?? '', selfName: view?.selfName,
-      online, remoteControlEnabled: online && (view?.remoteControlEnabled ?? false), platform: view?.platform ?? '', app: view?.app,
+      online, remoteControlEnabled: online && (view?.remoteControlEnabled ?? false),
+      ...(online && typeof view?.remoteDesktopEnabled === 'boolean' ? { remoteDesktopEnabled: view.remoteDesktopEnabled } : {}),
+      platform: view?.platform ?? '', app: view?.app,
       appVersion: view?.appVersion ?? '', busy: online && !!view?.busy, lastSeenAt: view?.lastSeenAt ?? Date.now() } });
   }
   private fromPeer(peer: Peer, frame: Envelope): void {
@@ -1196,7 +1211,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     this.notificationAbort.abort(); this.notifyQueue = [];
     for (const timer of this.redials.values()) clearTimeout(timer);
     this.redials.clear();
-    this.lan?.close(); this.lan = null; this.lanCandidates.clear(); this.rememberedCandidates.clear(); this.openingRelay = null;
+    this.lan?.close(); this.lan = null; this.lanCandidates.clear(); this.rememberedCandidates.clear(); this.openingRelay = null; this.connectingRelay = null;
     if (this.directoryRefresh) clearInterval(this.directoryRefresh); this.directoryRefresh = undefined;
     if (this.reconnect) clearTimeout(this.reconnect);
     this.reconnect = null; this.uplink?.close(); this.uplink = null;

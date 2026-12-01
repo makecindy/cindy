@@ -20,6 +20,7 @@ const h = vi.hoisted(() => ({
   sqlite: null as Database.Database | null,
   client: null as any,
   queries: [] as string[],
+  subagentChange: vi.fn(),
   mediaRefCalls: [] as Array<{ sessionId: string; role: string; content: unknown }>,
   nextIds: [] as string[],
 }));
@@ -29,6 +30,7 @@ vi.mock('@paralleldrive/cuid2', async importOriginal => {
   return { ...original, createId: () => h.nextIds.shift() ?? original.createId() };
 });
 
+vi.mock('../subagentRuns.js', () => ({ broadcastSubagentRunsInvalidated: h.subagentChange }));
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
   BrowserWindow: { getAllWindows: () => [] },
@@ -429,6 +431,20 @@ describe('message write paths avoid large-content readback', () => {
         .prepare('SELECT content FROM messages WHERE client_id = ?')
         .get('u1') as { content: string };
       expect(stored.content).toBe('full text output');
+    });
+
+    // DB unit: a terminal child has no local poll, so a late correction needs a
+    // committed invalidation. An ordinary parent result must not wake the panel.
+    it('invalidates child history after backfill only for a Claude child', async () => {
+      for (const [clientId, agentMeta] of [['child', { parentUuid: 'spawn' }], ['root', {}]] as const) {
+        await createMessage('s1', { clientId, role: 'tool_result', agentKind: 'cc', agentMeta, content: 'Summary' });
+      }
+      h.subagentChange.mockClear();
+      await updateMessageContent('s1', 'root', 'Parent result');
+      expect(h.subagentChange).not.toHaveBeenCalled();
+      await updateMessageContent('s1', 'child', 'Child result');
+      expect(h.subagentChange).toHaveBeenCalledTimes(1);
+      expect(h.subagentChange.mock.calls[0][0]).toBe('s1');
     });
 
     it('feeds the media-ref hook with the DB role and the just-written content', async () => {

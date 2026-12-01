@@ -17,11 +17,33 @@ import {
   parseMobileMarkdownIncremental,
   parseMobileMarkdownInlines,
   groupMobileMarkdownSelectableBlocks,
+  cachedMobileMarkdownDocument,
+  clearMobileMarkdownDocumentCache,
+  rememberMobileMarkdownDocument,
 } from '@/session/messageMarkdown';
 
 // 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
+});
+
+// Engineering conventions §8.4: the settled-body parse cache stays bounded by source length,
+// keeps recently read bodies, and skips oversized ones. Minimal failure: an unbounded Map. Tier: unit.
+describe('settled Markdown parse cache', () => {
+  it('evicts least recently read bodies beyond the source budget', () => {
+    clearMobileMarkdownDocumentCache();
+    const body = (label: string) => label.padEnd(100_000, '.');
+    const parsed = parseMobileMarkdownDocument('cached');
+    for (const label of ['a', 'b', 'c', 'd', 'e', 'f']) rememberMobileMarkdownDocument(body(label), parsed);
+    expect(cachedMobileMarkdownDocument(body('a'))).toBe(parsed);
+    rememberMobileMarkdownDocument(body('g'), parsed);
+    expect(cachedMobileMarkdownDocument(body('a'))).toBe(parsed);
+    expect(cachedMobileMarkdownDocument(body('b'))).toBeUndefined();
+    rememberMobileMarkdownDocument('x'.repeat(130_000), parsed);
+    expect(cachedMobileMarkdownDocument('x'.repeat(130_000))).toBeUndefined();
+    clearMobileMarkdownDocumentCache();
+    expect(cachedMobileMarkdownDocument(body('a'))).toBeUndefined();
+  });
 });
 
 describe('incremental mobile Markdown parsing', () => {

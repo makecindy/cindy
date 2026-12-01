@@ -1,6 +1,6 @@
 import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
-import { interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
-import { BotGroupProgressStrip, BotGroupSpeakerInteraction, type BotGroupLiveSpeaker } from './BotGroupLiveStatus';
+import { chatGroupOwnedCompanionLabels, extractOwnRecentBotGroupMentions, interleaveBotGroupWork, mergeBotGroupMentionRecency, type BotGroupMentionRecency } from '@cindy/maker-shared/botGroupPresentation';
+import { BotGroupProgressStrip, BotGroupSpeakerInteraction, botGroupAutoOpenSpeaker, type BotGroupLiveSpeaker } from './BotGroupLiveStatus';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { useProcessDisclosureScroll } from './useProcessDisclosureScroll';
@@ -32,6 +32,7 @@ import { refreshBotGroups } from './botGroupStore';
 import { canMentionAllInBotGroup, mergeBotGroupMessages, projectBotGroupExecutionFailures } from './botGroupPresentation';
 import { BotGroupComposer, type BotGroupOutgoingMessage, type BotGroupSendOutcome } from './BotGroupComposer';
 import { focusBotGroupComposer } from './botGroupTextInput';
+import { recordBotGroupMentionTimes } from './botGroupMentionRecency';
 import { BotGroupTimelineItem, BotGroupUnreadDivider } from './BotGroupTimelineItem';
 import { BOT_GROUP_BOT_BROADCAST_LABELS } from './BotGroupMentionCard';
 import {
@@ -192,11 +193,12 @@ export function animateThreadPanel(panel: HTMLElement, direction: 'open' | 'clos
  * `quoteSources` are the main timeline's verified messages (older pages included), so a
  * 话题 root's quote reads the same as it does in the timeline; without them, the latest page.
  */
-export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus, sharedReplies, onPostPending, onRevealShare, onBack, onClose, resize }: {
+export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping = false, quoteSources = group.messages, mainMentionRecency, focus, sharedReplies, onPostPending, onRevealShare, onBack, onClose, resize }: {
   speakers?: BotGroupLiveSpeaker[];
   onStop?: (scope?: 'all') => void;
   stopping?: boolean;
   group: BotGroupDetail; rootId: string; quoteSources?: readonly BotGroupMessageView[];
+  mainMentionRecency?: BotGroupMentionRecency;
   /** A reply to bring into view; a new nonce repeats the jump. */
   focus?: { messageId: string; nonce: number } | null;
   sharedReplies?: BotGroupSharedReplies;
@@ -241,6 +243,20 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
   const [root, setRoot] = useState<BotGroupMessageView | null>(initial?.root ?? null);
   const [executionFailures, setExecutionFailures] = useState<BotGroupExecutionFailureView[]>(initial?.executionFailures ?? []);
   const [replies, setReplies] = useState<BotGroupMessageView[]>(initial?.replies ?? []);
+  const topicMentionRecency = useMemo(
+    () => extractOwnRecentBotGroupMentions(root ? [root, ...replies] : replies, group.members),
+    [root, replies, group.members],
+  );
+  useEffect(() => {
+    if (isDataOwnerGenerationCurrent(windowOwner.current)) recordBotGroupMentionTimes(group.id, topicMentionRecency);
+  }, [group.id, topicMentionRecency]);
+  const recentMentionedAt = useMemo(
+    () => mergeBotGroupMentionRecency(
+      mainMentionRecency ?? extractOwnRecentBotGroupMentions(group.messages, group.members),
+      topicMentionRecency,
+    ),
+    [mainMentionRecency, group.messages, group.members, topicMentionRecency],
+  );
   const [{ hasMore, pageBefore }, setPaging] = useState({ hasMore: initial?.hasMore ?? false, pageBefore: initial?.pageBefore });
   const [error, setError] = useState('');
   // Off by default: a reply stays in the thread unless the user asks for both.
@@ -545,7 +561,7 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
 
   const members = group.members;
   const mentionLabels = useMemo(
-    () => [t('bots.groupChat.mention.all'), t('bots.groupChat.mention.allBots'), ...BOT_GROUP_BOT_BROADCAST_LABELS, ...members.flatMap((member) => [member.name, botGroupMemberDisplayName(member), member.nickname || member.displayName || member.name])],
+    () => [t('bots.groupChat.mention.all'), t('bots.groupChat.mention.allBots'), ...BOT_GROUP_BOT_BROADCAST_LABELS, ...members.flatMap((member) => [member.name, botGroupMemberDisplayName(member), member.nickname || member.displayName || member.name, ...chatGroupOwnedCompanionLabels(member)])],
     [members, t],
   );
   const memberById = useMemo(() => new Map(members.map((member) => [member.botId, member])), [members]);
@@ -775,6 +791,7 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
   const liveEntries = interleaveBotGroupWork(replyRows, sharing ? [] : speakers);
   const executionSpeakers = liveEntries.flatMap(entry => entry.kind === 'work' && entry.value.activity !== 'planning' ? [entry.value] : []);
   const canStopMine = executionSpeakers.some(speaker => canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId })) && group.round.canStop !== false;
+  const autoOpenSpeaker = botGroupAutoOpenSpeaker(executionSpeakers);
   const stopSpeaker = [...executionSpeakers].reverse().find(speaker => group && canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId }));
   return <ThreadPanel inlineActions={false} panelRef={panelRef} resize={resize} onClose={onClose}
     leading={onBack ? (
@@ -827,6 +844,7 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
                 const speaker = entry.value;
                 return <Fragment key={`work:${speaker.executionId ?? speaker.member.botId}`}>
                   <BotGroupProgressStrip step={null} speakers={[speaker]} onStop={onStop} stopping={stopping}
+                    autoExpand={speaker === autoOpenSpeaker}
                     canStop={canStopMine} showStop={speaker === stopSpeaker}
                     stopPending={stopping || executionSpeakers.filter(item => canStopBotGroupSpeaker(group, { ...item, botId: item.member.botId })).every(item => item.stopping || item.executionStatus === 'stopping')} />
                   <BotGroupSpeakerInteraction speaker={speaker} />
@@ -842,8 +860,15 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
               }} />
           </div>
         </div>
-        {sharing ? <ShareSelectionBar sessionId={shareScope} barWidth="100%"
-          getContentWidth={() => contentRef.current?.querySelector('article')?.getBoundingClientRect().width ?? 400} /> : <>
+        {sharing ? (
+          <div className="shrink-0 pb-5">
+            <ShareSelectionBar sessionId={shareScope} barWidth="100%"
+              getContentWidth={() => {
+                const article = contentRef.current?.querySelector('article');
+                return article?.parentElement?.getBoundingClientRect().width ?? article?.getBoundingClientRect().width ?? 400;
+              }} />
+          </div>
+        ) : <>
           {error && <div role="alert" className="flex items-center gap-2 px-4 pt-3 text-13 text-[var(--error-fg)]">
             <span className="min-w-0 flex-1">{error}</span>
             <Button variant="secondary" size="sm" compact onClick={() => refreshRef.current()}>{t('commonUi.retry')}</Button>
@@ -854,13 +879,14 @@ export function ChatThreadPanel({ group, rootId, speakers = [], onStop, stopping
             <Button variant="secondary" size="sm" compact disabled={readOnly} loading={[...unposted].some(id => posting.has(id))} onClick={() => void retryUnposted()}>
               {t(key('thread.retryPost'))}</Button>
           </div>}
-            <BotGroupComposer allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
+            <BotGroupComposer assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
               mode="thread"
               groupId={group.id}
               draftKey={attachmentScope}
               attachmentScope={attachmentScope}
               attachments={attachmentState}
               members={members}
+              recentMentionedAt={recentMentionedAt}
               running={false}
               disabled={readOnly}
               footerStart={sending => (

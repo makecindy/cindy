@@ -14,7 +14,10 @@ import { parseAttachmentOssRef } from '@/session/attachmentOssRef';
 
 const fake = vi.hoisted(() => ({ target: vi.fn(), open: vi.fn(), identity: vi.fn(), enabled: false, agentNetOnly: false,
   onlyEncrypted: false, createTransport: vi.fn(), rawFetch: vi.fn(), verifyCertificate: vi.fn(), readDirectory: vi.fn(),
-  setPreferences: vi.fn(async (_patch: unknown) => undefined) }));
+  setPreferences: vi.fn(async (_patch: unknown) => undefined),
+  nativeLocalIps: null as null | (() => Promise<string[] | null>),
+  nativeResolveHost: null as null | ((host: string) => Promise<string | null>),
+  modeIdentity: null as null | { seed: string; context: string; deviceId: string } }));
 vi.mock('@cindy/agent-net/portable', async original => ({ ...await original<typeof import('@cindy/agent-net/portable')>(),
   AgentNetSocket: { openWithBindings: fake.open }, NativeTransport: { create: fake.createTransport } }));
 vi.mock('@/api/client', async original => ({
@@ -24,8 +27,19 @@ vi.mock('expo-network', () => ({ getIpAddressAsync: vi.fn() }));
 vi.mock('react-native', () => ({ AppState: { addEventListener: vi.fn(() => ({ remove: vi.fn() })) } }));
 vi.mock('@/config/env', () => ({ DEVICE_LINK_API_BASE_URL: 'https://relay.example.test',
   getOfficialDeviceLinkApiBaseUrl: () => 'https://relay.example.test', getOfficialAgentNetApiBaseUrl: () => 'https://agent-net.example.test' }));
-vi.mock('@/device-link/agentNetNative', () => ({ MobileAgentNetEngine: { available: () => true } }));
-vi.mock('@/device-link/agentNetIdentity', () => ({ ensureMobileAgentNetIdentity: fake.identity, clearMobileAgentNetIdentity: vi.fn(), currentMobileAgentNetIdentity: () => null }));
+vi.mock('@/device-link/agentNetNative', () => ({
+  MobileAgentNetEngine: {
+    available: () => true,
+    supportsLocalIpAddresses: () => fake.nativeLocalIps !== null,
+    localIpAddresses: () => fake.nativeLocalIps ? fake.nativeLocalIps() : Promise.resolve(null),
+    supportsResolveHost: () => fake.nativeResolveHost !== null,
+    resolveHost: (host: string) => fake.nativeResolveHost ? fake.nativeResolveHost(host) : Promise.resolve(null),
+  },
+}));
+vi.mock('@/device-link/agentNetIdentity', () => ({ ensureMobileAgentNetIdentity: fake.identity, clearMobileAgentNetIdentity: vi.fn(), currentMobileAgentNetIdentity: () => null,
+  currentMobileAgentNetModeIdentity: () => fake.modeIdentity }));
+// The real signed statement (agentNetMode.ts) is loaded with vi.importActual below; its signer imports expo-crypto.
+vi.mock('expo-crypto', () => ({ getRandomBytes: (size: number) => new Uint8Array(size) }));
 vi.mock('@/device-link/selfHostedRelayRouting', () => ({ getActiveSelfHostedRelay: () => fake.agentNetOnly ? { signing: { agentNet: { certificate: {} } } } : null,
   getSelfHostedRelayRouteGeneration: () => 0, isAgentNetOnlyRoute: () => fake.agentNetOnly,
   subscribeSelfHostedRelayRoute: () => () => {}, deviceLinkMediaApiBaseUrl: () => 'https://relay.example.test' }));
@@ -48,7 +62,11 @@ import { clearMobileAgentNetIdentityRefusal, openMobileAgentNetSocket, isMobileA
   mobileAgentNetShouldUseLegacyPeer, mobileAgentNetShouldProbeLegacyPeer,
   notifyMobileAgentNetNetworkChanged, stopMobileAgentNetRuntime } from '@/device-link/agentNetRuntime';
 import { uploadMobileAttachment } from '@/session/mobileAttachmentUpload';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 beforeEach(() => {
+  fake.modeIdentity = null;
+  fake.nativeLocalIps = null;
+  fake.nativeResolveHost = null;
   fake.target.mockReset(); fake.open.mockReset(); fake.identity.mockReset(); fake.enabled = false; fake.agentNetOnly = false; fake.onlyEncrypted = false;
   fake.readDirectory.mockReset().mockResolvedValue(null);
   fake.rawFetch.mockReset().mockResolvedValue({ devices: [] });
@@ -191,7 +209,7 @@ it.each([false, true])('keeps forced V2 startup independent of UDP discovery (en
     expect(configureUdpServer).not.toHaveBeenCalled();
     expect(fake.rawFetch).not.toHaveBeenCalled();
     expect(createEngine).toHaveBeenCalledWith(expect.any(Function), enabled);
-    expect(fake.createTransport).toHaveBeenCalledWith(engine, {}, expect.any(Function), enabled);
+    expect(fake.createTransport).toHaveBeenCalledWith(engine, { onLog: expect.any(Function) }, expect.any(Function), enabled);
   } finally {
     finishLookup?.(new Response(null, { status: 503 }));
     socket.close();
@@ -362,14 +380,24 @@ it('starts the official device-list check in parallel with identity setup and sc
  *   手机因 `cachedDirectory` 保持虚活显示「Relay 已连接」，掩盖 `4410` 且重登后仍卡死；对齐桌面端 `agent-net-device-removal.md`。
  * - 现有覆盖缺口：已有离线用例没有 `api.directory` 403 与 0 状态码对照，未覆盖手机身份被拒后的回退。
  * - 最小失败输入：1 次离线（`status: 0`）保持 Agent-Net 开启 + 1 次被拒（`status: 403`）关闭虚活连接并切回 Device Link。
- * - tier：unit，真实 `AgentNetSocket.openWithBindings`，内存传输，无计时器等待；约 15 毫秒。 */
+ * - tier：unit，真实 `AgentNetSocket.openWithBindings`，内存传输，无计时器等待；约 15 毫秒。
+ *
+ * 2026-11-30 补：被拒后手机签给电脑的「开没开 Agent-Net」声明（真实 `mobileAgentNetTransportProof`，Device Link 建链时带上）
+ * 必须说「没开」，并在手机诊断日志里记下服务的回答。现场：开关开着时被拒，手机仍签「开着」，Lizi 与 XDMacS 对它的每个 Device
+ * Link 请求都回 92 字节的「Encrypted transport required」，XDMBP 丢掉它的建链（15 秒超时）；手机日志里没有任何被拒的记录。
+ * 修复前被拒两行的声明为 true、日志里没有原因。 */
 it.each([
-  ['keeps offline cache mode when the directory check fails transiently', 'socket-error-0', false],
-  ['closes the cached socket and falls back to Device Link when the identity is revoked (403)', 'socket-error-403', true],
-  ['shows removal when the encrypted-only phone cold starts with a revoked credential', 'encrypted-revoked', true],
-  ['converts a deferred-relay explicit 403 upgrade rejection into 1006 Device Link fallback instead of terminal 4410', 'deferred-403', true],
-] as const)('verifies a failed initial relay handshake once via directory: %s', async (_label, mode, shouldRefuse) => {
+  ['keeps offline cache mode when the directory check fails transiently', 'socket-error-0', false, null],
+  ['closes the cached socket and falls back to Device Link when the identity is revoked (403)', 'socket-error-403', true, 'DEVICE_REVOKED'],
+  ['shows removal when the encrypted-only phone cold starts with a revoked credential', 'encrypted-revoked', true, null],
+  ['converts a deferred-relay explicit 403 upgrade rejection into 1006 Device Link fallback instead of terminal 4410', 'deferred-403', true, 'AGENT_NET_UPGRADE_403'],
+] as const)('verifies a failed initial relay handshake once via directory: %s', async (_label, mode, shouldRefuse, loggedReason) => {
   fake.enabled = true;
+  const logged: { level: string; args: unknown[] }[] = [];
+  setMobileDebugSink((level, _scope, args) => { logged.push({ level, args }); });
+  fake.modeIdentity = { seed: Buffer.alloc(32, 7).toString('base64url'), context: 'unit-slot', deviceId: 'phone' };
+  const { mobileAgentNetTransportProof } = await vi.importActual<typeof import('@/device-link/agentNetMode')>('@/device-link/agentNetMode');
+  const saysOn = () => (mobileAgentNetTransportProof('desktop-lan', 'unit-request') as { enabled?: unknown } | undefined)?.enabled;
   fake.onlyEncrypted = mode === 'encrypted-revoked';
   const identity = generateIdentity('phone'), desktop = generateIdentity('desktop-lan');
   const { bootstrap } = createPrivateNetwork('Revoked mobile', identity);
@@ -430,7 +458,12 @@ it.each([
       expect(isMobileAgentNetActive()).toBe(true);
       socket?.close();
     }
+    // Running on Device Link after a refusal it says "off"; 「仅使用加密连接」 has no Device Link and keeps "on".
+    expect(saysOn()).toBe(!(shouldRefuse && !fake.onlyEncrypted));
+    const refusals = logged.filter(entry => entry.args[0] === 'agent-net refused this phone; running on Device Link');
+    expect(refusals).toEqual(loggedReason ? [{ level: 'warn', args: [expect.any(String), { reason: loggedReason }] }] : []);
   } finally {
+    setMobileDebugSink(undefined);
     stopMobileAgentNetRuntime();
   }
 });
@@ -488,5 +521,87 @@ it('supplements peer official region STUN on mobile official network without cha
   } finally {
     stopMobileAgentNetRuntime();
     vi.unstubAllGlobals();
+  }
+});
+
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：`openMobileAgentNetSocket` 优先经原生 `localIpAddresses` 采集全网卡 IPv4/IPv6（含蜂窝与 Tailscale），
+ *   旧二进制缺失时无缝回退 `expo-network`；并在原生支持 `resolveHost` 时把 Fake-IP 避让解析器交给 `NativeTransport.create`。
+ * - Bug／规则依据：`expo-network` 在 iOS 上写死只读 `AF_INET && en*`，丢掉蜂窝/VPN/IPv6；移动端原未传 `resolveUdpServer`，
+ *   透明代理 Fake-IP `198.18.0.0/15` 会污染 STUN 与中转 UDP。
+ * - 现有覆盖缺口：既有测试仅验证单 IP 记忆与日志，未验证全网卡候选清洗、OTA 回退及 Fake-IP DoH 避让。
+ * - 最小失败输入：原生返回混合多网卡地址与 Fake-IP 解析结果，随后在无原生能力时回退 `expo-network`。
+ * - tier：unit（内存桩与 mock fetch，无真实网络或等待）。
+ */
+it('enumerates multi-interface local candidates with OTA fallback and wires Fake-IP DoH bypass into NativeTransport', async () => {
+  fake.enabled = true;
+  fake.agentNetOnly = false;
+  const socket = Object.assign(new EventEmitter(), { restrictPeers: vi.fn(), close: vi.fn() });
+  socket.close.mockImplementation(() => socket.emit('close', 1000));
+  let captured: { options?: Record<string, unknown>; readAddresses?: () => Promise<string[]> } = {};
+  fake.createTransport.mockImplementation(async (_engine, options, readAddresses) => {
+    captured = { options, readAddresses };
+    return { supports: () => false };
+  });
+  fake.open.mockImplementation(async options => {
+    await options.bindings.createTransport({});
+    return socket;
+  });
+  fake.rawFetch.mockResolvedValue({ devices: [{ deviceId: 'phone' }] });
+  fake.identity.mockResolvedValue({
+    api: {
+      base: 'https://agent-net.example.test',
+      identity: { deviceId: 'phone' },
+      certificate: { networkId: 'account:mobile', expiresAt: Date.now() + 48 * 60 * 60_000 },
+    },
+    signer: {},
+    newTransportEngine: async () => ({ destroy: vi.fn() }),
+  });
+
+  // 1) Native multi-interface IPv4 + IPv6 + Fake-IP DoH bypass
+  fake.nativeLocalIps = async () => [
+    '192.168.68.59',
+    '100.64.0.12',
+    '2406:e000:1234::5',
+    'fe80::1%en0',
+    '127.0.0.1',
+    '169.254.1.1',
+    '0.0.0.0',
+    '100.64.0.12',
+  ];
+  fake.nativeResolveHost = async (host) => (host === 'fake.example.test' ? '198.18.0.42' : '203.0.113.55');
+  const fetchMock = vi.fn(async (url: string) => {
+    if (url.startsWith('https://1.1.1.1/')) {
+      return new Response(JSON.stringify({ Status: 0, Answer: [{ type: 1, data: '198.51.100.88' }] }), { status: 200 });
+    }
+    return new Response('err', { status: 500 });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  try {
+    await expect(openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'unit-only' })).resolves.toBe(socket);
+    expect(await captured.readAddresses?.()).toEqual(['192.168.68.59', '100.64.0.12', '2406:e000:1234::5']);
+    const resolveUdpServer = captured.options?.resolveUdpServer as ((server: string) => Promise<string>) | undefined;
+    expect(typeof resolveUdpServer).toBe('function');
+    expect(await resolveUdpServer?.('normal.example.test:3478')).toBe('203.0.113.55:3478');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await resolveUdpServer?.('fake.example.test:3478')).toBe('198.51.100.88:3478');
+    expect(fetchMock).toHaveBeenCalled();
+  } finally {
+    stopMobileAgentNetRuntime();
+    vi.unstubAllGlobals();
+  }
+
+  // 2) Older OTA binary without localIpAddresses / resolveHost falls back to expo-network cleanly
+  fake.nativeLocalIps = null;
+  fake.nativeResolveHost = null;
+  vi.mocked(Network.getIpAddressAsync).mockResolvedValue('192.168.1.77');
+  captured = {};
+  try {
+    await expect(openMobileAgentNetSocket({ deviceId: 'phone', deviceName: 'Phone', getAccessToken: async () => 'unit-only' })).resolves.toBe(socket);
+    expect(await captured.readAddresses?.()).toEqual(['192.168.1.77']);
+    expect(captured.options?.resolveUdpServer).toBeUndefined();
+  } finally {
+    stopMobileAgentNetRuntime();
   }
 });

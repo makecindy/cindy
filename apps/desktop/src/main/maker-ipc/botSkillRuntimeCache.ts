@@ -1,5 +1,9 @@
 import { promises as fs, watch, type FSWatcher } from 'node:fs';
 import path from 'node:path';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('maker-ipc:bot-skill-runtime-cache');
+const WATCHER_CLOSE_TIMEOUT_MS = 2_000;
 
 type Projection = {
   pluginRoot: string;
@@ -37,16 +41,31 @@ function discard(root: string, entry: Entry) {
   entry.revision++;
 }
 
+function waitForWatcherClose(watcher: FSWatcher): Promise<boolean> {
+  return new Promise(resolve => {
+    const timeout = setTimeout(() => {
+      watcher.off('close', onClose);
+      resolve(false);
+    }, WATCHER_CLOSE_TIMEOUT_MS);
+    function onClose() {
+      clearTimeout(timeout);
+      resolve(true);
+    }
+    watcher.once('close', onClose);
+  });
+}
+
 /** After the owner runtime has drained, close its watches before releasing the profile. */
 export async function disposeBotSkillRuntimeCache(): Promise<number> {
-  const closures: Promise<void>[] = [];
+  const closures: Promise<boolean>[] = [];
   for (const [root, entry] of entries) {
     for (const watcher of entry.watchers) {
-      closures.push(new Promise<void>(resolve => watcher.once('close', resolve)));
+      closures.push(waitForWatcherClose(watcher));
     }
     discard(root, entry);
   }
-  await Promise.all(closures);
+  const closed = await Promise.all(closures);
+  if (closed.includes(false)) log.warn('Timed out waiting for companion Skill watchers to close');
   return closures.length;
 }
 

@@ -1,4 +1,7 @@
-import { registerVoiceConversationIpc } from '../voice-conversation/index.js';
+import {
+  registerVoiceConversationIpc,
+  type VoiceConversationDictationCoordinator,
+} from '../voice-conversation/index.js';
 import { hasVoiceConversationLease } from '../voice-conversation/lease.js';
 import { VOICE_CONVERSATION_ACTIVE_MESSAGE } from '../../shared/voiceInputErrors.js';
 import { app, ipcMain, shell, systemPreferences, type WebContents } from 'electron';
@@ -313,6 +316,56 @@ export type DictionaryAdviceIpcResult =
   | { ok: false; error: string };
 
 const activeByWebContentsId = new Map<number, ActiveVoiceInput>();
+let voiceConversationDictation: VoiceConversationDictationCoordinator | null = null;
+let pendingDictationStarts = 0;
+
+function hasActiveDictationActivity(): boolean {
+  return (
+    activeByWebContentsId.size > 0 ||
+    pendingDictationStarts > 0 ||
+    systemAudioMuteGuard.hasPendingOrActiveMute
+  );
+}
+
+function canSuspendVoiceConversationForDictation(): boolean {
+  if (!hasVoiceConversationLease()) return true;
+  return voiceConversationDictation?.canSuspendForDictation() === true;
+}
+
+async function ensureVoiceConversationSuspendedForDictation(): Promise<boolean> {
+  if (!hasVoiceConversationLease()) return true;
+  if (!voiceConversationDictation?.canSuspendForDictation()) return false;
+  return voiceConversationDictation.suspendForDictation();
+}
+
+function maybeResumeVoiceConversationAfterDictation(): void {
+  if (hasActiveDictationActivity()) return;
+  void voiceConversationDictation?.resumeFromDictation().catch(() => undefined);
+}
+
+function classifyRefinementRejectionReason(reason: unknown): string {
+  if (typeof reason !== 'string') return 'unknown';
+  const trimmed = reason.trim();
+  if (
+    trimmed === 'no_change' ||
+    trimmed === 'empty_input' ||
+    trimmed === 'empty_output' ||
+    trimmed === 'diverged_too_far' ||
+    trimmed === 'stale_run' ||
+    trimmed === 'cancelled' ||
+    trimmed === 'run_failed' ||
+    trimmed === 'unknown'
+  ) {
+    return trimmed;
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('abort')) {
+    return 'timeout';
+  }
+  if (lower.includes('cancel')) return 'cancelled';
+  if (lower.includes('rate limit') || lower.includes('429')) return 'rate_limited';
+  return 'error';
+}
 // Scope opaque renderer recording IDs to their sender; old callers retain
 // their numeric window lease. Pending recordings own a lease before runId exists.
 const recordingAudioOwners = new Map<number, Map<string, { owner: symbol; muteGeneration: number }>>();
@@ -574,6 +627,7 @@ function registerVoiceInputWebContentsDestroyedCleanup(sender: WebContents): voi
           await restoreSystemAudioForSender(webContentsId, id);
         }
         await restoreSystemAudioForSender(webContentsId);
+        maybeResumeVoiceConversationAfterDictation();
       }
     })().catch(() => log.warn('voice input cleanup failed after window closed', { webContentsId }));
   });
@@ -1402,7 +1456,7 @@ async function prewarmManagedVoiceInputOnPress(options?: {
   if (isVoiceInputByokMode() || !isCindyVoiceServiceReady()) return;
   const offlineMode = resolveOfflineVoiceInputMode();
   if (offlineMode === 'always') return;
-  if (hasVoiceConversationLease() || activeByWebContentsId.size > 0) return;
+  if (!canSuspendVoiceConversationForDictation() || activeByWebContentsId.size > 0) return;
 
   const ownerScopeKey = activeOwnerScopeKey();
   const storedSettings = voiceInputDataStore.getSettings();
@@ -1414,7 +1468,7 @@ async function prewarmManagedVoiceInputOnPress(options?: {
     ? [...cloudAsrChain, LOCAL_ASR_PROVIDER_KIND]
     : cloudAsrChain;
   if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerScopeKey) return;
-  if (hasVoiceConversationLease() || activeByWebContentsId.size > 0) return;
+  if (!canSuspendVoiceConversationForDictation() || activeByWebContentsId.size > 0) return;
 
   const asrChainKey = startableAsrChain.join(',');
   if (
@@ -2369,15 +2423,15 @@ export function registerVoiceInputIpc(): void {
     }
     void refreshVoiceInputReadinessCache('offline-asr-settings-changed');
   });
-  let pendingDictationStarts = 0;
-  registerVoiceConversationIpc({
-    getSettings: () => voiceInputDataStore.getSettings(),
-    // Reuse dictation's opt-in setting, local enrollment and strictness. A new
-    // microphone run (including unmute) reads current settings; ASR rotation
-    // keeps the same gate. No separate companion voiceprint or audio storage.
-    createAudioGate: (onFiltered) => getSpeakerFilterService().createGate(voiceInputDataStore.getSettings(), onFiltered),
-    updateSettings: patch => voiceInputDataStore.updateSettings(patch),
-    hasDictation: () => activeByWebContentsId.size > 0 || pendingDictationStarts > 0 || systemAudioMuteGuard.hasPendingOrActiveMute,
+  voiceConversationDictation =
+    registerVoiceConversationIpc({
+      getSettings: () => voiceInputDataStore.getSettings(),
+      // Reuse dictation's opt-in setting, local enrollment and strictness. A new
+      // microphone run (including unmute) reads current settings; ASR rotation
+      // keeps the same gate. No separate companion voiceprint or audio storage.
+      createAudioGate: (onFiltered) => getSpeakerFilterService().createGate(voiceInputDataStore.getSettings(), onFiltered),
+      updateSettings: patch => voiceInputDataStore.updateSettings(patch),
+      hasDictation: hasActiveDictationActivity,
     createProvider: async () => {
       const owner = activeOwnerScopeKey();
       const snapshot = getEffectiveAuxiliaryModelChainSnapshot();
@@ -2400,7 +2454,7 @@ export function registerVoiceInputIpc(): void {
         },
       })), { hedgeDelayMs: context ? null : undefined, sharedAccountRateLimit: Boolean(context) });
     },
-  });
+  }) ?? null;
   if (!appRestoreRegistered) {
     appRestoreRegistered = true;
     app.once('before-quit', () => {
@@ -2616,7 +2670,10 @@ export function registerVoiceInputIpc(): void {
   );
 
   ipcMain.handle('voice-input:mute-system-audio', async (event, payload?: { recordingId?: string }): Promise<VoiceInputActionResult> => {
-    if (hasVoiceConversationLease()) return { ok: false, error: VOICE_CONVERSATION_ACTIVE_MESSAGE };
+    if (hasVoiceConversationLease() && !(await ensureVoiceConversationSuspendedForDictation())) {
+      return { ok: false, error: VOICE_CONVERSATION_ACTIVE_MESSAGE };
+    }
+    pendingDictationStarts++;
     try {
       if (event.sender.isDestroyed()) throw new Error('Voice input window was closed.');
       registerVoiceInputWebContentsDestroyedCleanup(event.sender);
@@ -2627,6 +2684,9 @@ export function registerVoiceInputIpc(): void {
       log.warn('system audio mute failed', { error: message });
       await restoreSystemAudioForSender(event.sender.id, payload?.recordingId);
       return { ok: false, error: message };
+    } finally {
+      pendingDictationStarts--;
+      maybeResumeVoiceConversationAfterDictation();
     }
   });
 
@@ -2638,6 +2698,8 @@ export function registerVoiceInputIpc(): void {
       const message = error instanceof Error ? error.message : String(error);
       log.warn('system audio restore failed', { error: message });
       return { ok: false, error: message };
+    } finally {
+      maybeResumeVoiceConversationAfterDictation();
     }
   });
 
@@ -2945,6 +3007,15 @@ export function registerVoiceInputIpc(): void {
         log.info('refinement latency summary', {
           runId: timelineEvent.runId,
           outcome: timelineEvent.type === 'refine_accepted' ? 'accepted' : 'rejected',
+          ...(timelineEvent.type === 'refine_rejected'
+            ? { reason: classifyRefinementRejectionReason(timelineEvent.reason) }
+            : {}),
+          ...(typeof timelineEvent.basedOnText === 'string'
+            ? { basedOnChars: timelineEvent.basedOnText.length }
+            : {}),
+          ...(typeof timelineEvent.refinedText === 'string'
+            ? { refinedChars: timelineEvent.refinedText.length }
+            : {}),
           elapsedMs: timelineEvent.elapsedMs === undefined ? undefined : Math.round(timelineEvent.elapsedMs),
           totalMs: start ? Math.max(0, timelineEvent.at - start.at) : undefined,
         });
@@ -3080,9 +3151,11 @@ export function registerVoiceInputIpc(): void {
     }
   };
   ipcMain.handle('voice-input:start', async (event, payload: StartPayload | undefined): Promise<StartResult> => {
-    if (hasVoiceConversationLease()) return { ok: false, error: VOICE_CONVERSATION_ACTIVE_MESSAGE };
     const ownerScopeKey = activeOwnerScopeKey();
     const auxiliaryChainSnapshot = getEffectiveAuxiliaryModelChainSnapshot();
+    if (hasVoiceConversationLease() && !(await ensureVoiceConversationSuspendedForDictation())) {
+      return { ok: false, error: VOICE_CONVERSATION_ACTIVE_MESSAGE };
+    }
     // Reserve before the first await, including readiness/auth and provider connection.
     pendingDictationStarts++;
     // Hold the window's lane through provider connection and registration. A
@@ -3099,8 +3172,10 @@ export function registerVoiceInputIpc(): void {
             throw error;
           }
         });
+    } finally {
+      pendingDictationStarts--;
+      maybeResumeVoiceConversationAfterDictation();
     }
-    finally { pendingDictationStarts--; }
   });
 
   ipcMain.on('voice-input:audio', (event, payload: AudioPayload | undefined) => {
@@ -3115,6 +3190,7 @@ export function registerVoiceInputIpc(): void {
     const active = activeByWebContentsId.get(event.sender.id);
     if (!active) {
       await restoreSystemAudioForSender(event.sender.id);
+      maybeResumeVoiceConversationAfterDictation();
       return { ok: true };
     }
     try {
@@ -3132,6 +3208,7 @@ export function registerVoiceInputIpc(): void {
         refinementEnabled: active.refinementEnabled,
       });
       await restoreSystemAudioForSender(event.sender.id, active.recordingId);
+      maybeResumeVoiceConversationAfterDictation();
     }
   };
   ipcMain.handle('voice-input:stop', (event) =>
@@ -3161,6 +3238,7 @@ export function registerVoiceInputIpc(): void {
         });
       }
       await restoreSystemAudioForSender(event.sender.id, active?.recordingId);
+      maybeResumeVoiceConversationAfterDictation();
     }
     return { ok: true };
   };

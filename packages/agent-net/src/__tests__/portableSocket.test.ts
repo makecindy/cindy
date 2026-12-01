@@ -849,7 +849,7 @@ it('backs off a relay connection that keeps ending as it opens, and restarts a r
   try {
     // Ended as soon as each opened: 0.5 s, then 1 s, then 2 s.
     for (const [index, delay] of [500, 1000, 2000].entries()) {
-      uplinks[index].emit('close', 1006, 'INVALID_CONTROL');
+      uplinks[index].emit('close', 1006, undefined, 'INVALID_CONTROL');
       await vi.advanceTimersByTimeAsync(delay - 1);
       expect(connect).toHaveBeenCalledTimes(index + 1);
       await vi.advanceTimersByTimeAsync(1);
@@ -1119,7 +1119,7 @@ it('notifies transport on unexpected 1006 relay reconnect and syncs discovery po
     expect(networkChanged).toHaveBeenCalledTimes(1);
 
     // Local-reason close (e.g. INVALID_CONTROL) does not spuriously trigger networkChanged.
-    second.emit('close', 1006, 'INVALID_CONTROL');
+    second.emit('close', 1006, undefined, 'INVALID_CONTROL');
     await vi.advanceTimersByTimeAsync(1_000);
     expect(connect).toHaveBeenCalledTimes(3);
     expect(networkChanged).toHaveBeenCalledTimes(1);
@@ -1131,6 +1131,75 @@ it('notifies transport on unexpected 1006 relay reconnect and syncs discovery po
     expect(onUdpRebound).toHaveBeenCalledWith('udp-blackhole');
   } finally {
     vi.useRealTimers();
+    socket.close();
+  }
+});
+
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：手机切换 Wi-Fi ↔ 5G 触发 `replaceRelayConnection()` 或 1006 退避重连期间，
+ *   `canConnectSession` 保持为 true，且 `connectSession` 先等待新中转连接就绪再拨号，不在 `uplink === null` 时空发握手。
+ * - Bug／规则依据：2026-12-01 真机日志显示 Wi-Fi 切 5G 后旧链路未等新中转建好就进入回退，造成旧单流 Device Link 粘滞。
+ * - 现有覆盖缺口：已有测试只覆盖启动期 `openingRelay`（`deferRelay: true`），未覆盖 `replaceRelayConnection` 期间的 `connectingRelay`。
+ * - 最小失败输入：中转首次连接后 peer 离线，调用 `replaceRelayConnection()` 启动新中转握手同时调用 `connectSession`。
+ * - tier：unit，内存传输与中转替身，无真实等待。
+ */
+it('awaits an in-flight relay replacement before dialing in connectSession and keeps canConnectSession true', async () => {
+  const local = generateIdentity('m-phone');
+  const host = generateIdentity('h-mac');
+  const { root, bootstrap } = createPrivateNetwork('Relay replace session wait', local);
+  const makeView = (online: boolean): DeviceView => ({
+    certificate: issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: host, role: 'member' }),
+    name: 'Mac Studio', online, remoteControlEnabled: true, capabilities: [],
+  });
+  const firstUplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const, devices: [makeView(false)], delegations: [],
+    send() {}, presence() {}, onDatagram() {}, close() {},
+  });
+  let resolveSecondRelay!: (uplink: typeof firstUplink) => void;
+  const secondUplink = Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const, devices: [makeView(true)], delegations: [],
+    send() {}, presence() {}, onDatagram() {}, close() {},
+  });
+  let relayAttempt = 0;
+  const dialOrder: string[] = [];
+  const socket = await AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate, identity: local,
+      connect: () => {
+        relayAttempt += 1;
+        if (relayAttempt === 1) return Promise.resolve(firstUplink);
+        return new Promise((resolve) => { resolveSecondRelay = resolve; });
+      },
+    },
+    userId: bootstrap.ownerCertificate.subject,
+    bindings: {
+      verifyCertificate,
+      createTransport: async () => ({
+        id: 'local', dial: {},
+        connect: async (entry) => {
+          dialOrder.push(`dial:${entry.dial && (entry.dial as { relayId?: string }).relayId}:relayAttempt=${relayAttempt}`);
+          return { remoteId: entry.id, send() {}, onData() {}, onClose() {}, close() {}, path: () => 'relay' };
+        },
+        close: async () => undefined,
+      }),
+    },
+  });
+  try {
+    socket.useSessions({ laneFor: () => 'normal', handlers: () => ({}) });
+    expect(socket.canConnectSession('h-mac')).toBe(false);
+    // Simulate Wi-Fi -> 5G route switch: relay replacement starts while peer has not re-dialed yet.
+    socket.replaceRelayConnection();
+    expect(socket.canConnectSession('h-mac')).toBe(true);
+    const connecting = socket.connectSession('h-mac');
+    // Must not dial before the replacement relay finishes connecting.
+    await Promise.resolve();
+    expect(dialOrder).toEqual([]);
+    resolveSecondRelay(secondUplink);
+    await expect(connecting).resolves.toBe(true);
+    expect(dialOrder).toEqual(['dial:h-mac:relayAttempt=2']);
+  } finally {
     socket.close();
   }
 });

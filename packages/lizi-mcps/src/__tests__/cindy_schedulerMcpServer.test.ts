@@ -1751,20 +1751,25 @@ describe('SchedulerToolRegistry — strict args (no silent drop)', () => {
 describe('schedule_delete / schedule_pause — caller-run exemption passthrough', () => {
   interface CapturedCall {
     id: string;
-    opts?: { exemptRunId?: string };
+    opts?: { exemptRunId?: string; exemptRunIds?: readonly string[] };
   }
 
   function setup(opts: {
     sessionId?: string;
-    inflightRunForSession?: string | undefined;
+    inflightRunForSession?: string | Record<string, string | undefined> | undefined;
+    pluginId?: string;
+    pluginPendingSessionIds?: Record<string, readonly string[]>;
   }) {
     const captured: { delete?: CapturedCall; pause?: CapturedCall } = {};
     const fake = {
-      resolveInflightRunForSession: () => opts.inflightRunForSession,
-      delete: async (id: string, o?: { exemptRunId?: string }) => {
+      resolveInflightRunForSession: (sid: string) =>
+        typeof opts.inflightRunForSession === 'object' && opts.inflightRunForSession !== null
+          ? opts.inflightRunForSession[sid]
+          : opts.inflightRunForSession,
+      delete: async (id: string, o?: { exemptRunId?: string; exemptRunIds?: readonly string[] }) => {
         captured.delete = { id, opts: o };
       },
-      pause: async (id: string, o?: { exemptRunId?: string }) => {
+      pause: async (id: string, o?: { exemptRunId?: string; exemptRunIds?: readonly string[] }) => {
         captured.pause = { id, opts: o };
         return { id, status: 'paused' };
       },
@@ -1774,8 +1779,16 @@ describe('schedule_delete / schedule_pause — caller-run exemption passthrough'
       agentKind: 'claude-code',
       workingDir: '/x',
       sessionId: opts.sessionId,
+      ...(opts.pluginId
+        ? { hostCaller: { kind: 'plugin' as const, pluginId: opts.pluginId, dataOwnerId: 'owner-1', ownerGeneration: 1 } }
+        : {}),
     };
-    const deps = { getScheduler: () => fake as never };
+    const deps = {
+      getScheduler: () => fake as never,
+      ...(opts.pluginPendingSessionIds
+        ? { getPluginPendingCallSessionIds: (pluginId: string) => opts.pluginPendingSessionIds?.[pluginId] ?? [] }
+        : {}),
+    };
     registerScheduleDeleteTool(registry, deps, () => sessionCtx);
     registerSchedulePauseTool(registry, deps, () => sessionCtx);
     return { captured, registry };
@@ -1825,6 +1838,48 @@ describe('schedule_delete / schedule_pause — caller-run exemption passthrough'
     const env = await call(registry, 'schedule_pause', { id: 'sch-1' });
     expect(env.ok).toBe(true);
     expect(captured.pause).toEqual({ id: 'sch-1', opts: { exemptRunId: 'run-owned' } });
+  });
+
+  // 回归(飞书/GitHub 跟进卡收尾自杀):插件经 host.call 代调 schedule_delete / schedule_pause
+  // 时 sessionId 恒为 undefined,须按宿主验身的在途插件工具调用 session 反查豁免 run。
+  it.each(['schedule_delete', 'schedule_pause'] as const)(
+    '%s:插件调用 + 单条在途工具调用 session 有 in-flight run → 透传 exemptRunId',
+    async (tool) => {
+      const { captured, registry } = setup({
+        sessionId: undefined,
+        pluginId: 'xd-feishu',
+        pluginPendingSessionIds: { 'xd-feishu': ['sess-1'], 'other-plugin': ['sess-2'] },
+        inflightRunForSession: { 'sess-1': 'run-feishu', 'sess-2': 'run-other' },
+      });
+      const env = await call(registry, tool, { id: 'sch-1' });
+      expect(env.ok).toBe(true);
+      const record = tool === 'schedule_delete' ? captured.delete : captured.pause;
+      expect(record).toEqual({ id: 'sch-1', opts: { exemptRunId: 'run-feishu' } });
+    },
+  );
+
+  it('delete:插件并发服务多条定时任务会话 → 透传 exemptRunIds 集合', async () => {
+    const { captured, registry } = setup({
+      sessionId: undefined,
+      pluginId: 'xd-feishu',
+      pluginPendingSessionIds: { 'xd-feishu': ['sess-1', 'sess-2', 'sess-idle'] },
+      inflightRunForSession: { 'sess-1': 'run-1', 'sess-2': 'run-2', 'sess-idle': undefined },
+    });
+    const env = await call(registry, 'schedule_delete', { id: 'sch-1' });
+    expect(env.ok).toBe(true);
+    expect(captured.delete).toEqual({ id: 'sch-1', opts: { exemptRunIds: ['run-1', 'run-2'] } });
+  });
+
+  it('delete:插件无在途工具调用(如卡片手动点停止) → 不豁免', async () => {
+    const { captured, registry } = setup({
+      sessionId: undefined,
+      pluginId: 'xd-feishu',
+      pluginPendingSessionIds: { 'xd-feishu': [] },
+      inflightRunForSession: { 'sess-1': 'run-1' },
+    });
+    const env = await call(registry, 'schedule_delete', { id: 'sch-1' });
+    expect(env.ok).toBe(true);
+    expect(captured.delete).toEqual({ id: 'sch-1', opts: undefined });
   });
 });
 
@@ -2094,7 +2149,7 @@ describe('multi-PR single-session advisory', () => {
         const created: Schedule = {
           id: 'sch-new',
           name: input.name,
-          prompt: input.prompt,
+          prompt: input.prompt ?? '',
           kind: input.kind,
           cronExpr: input.cronExpr,
           timezone: input.timezone,

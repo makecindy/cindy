@@ -567,6 +567,7 @@ describe("mobile maker transport", () => {
       "maker:collaboration-settings:get",
       "maker:worker-roles:get",
       "maker:worker-roles:apply",
+      "maker:worker-permission-preference",
       "local-db:orca-workflows:list-workers-by-lead",
       "local-db:orca-workflows:get-by-worker-session",
       "maker:schedule:list",
