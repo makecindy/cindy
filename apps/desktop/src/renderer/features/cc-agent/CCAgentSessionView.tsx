@@ -1927,6 +1927,7 @@ function CCAgentSessionContent({
     errorCanContinue,
     errorInstanceId,
     errorPersistId,
+    liveErrorPersistedRow,
     disposedErrorPersistId,
     credentialSwitchWait,
     continuationInFlightClientId,
@@ -6791,7 +6792,9 @@ function CCAgentSessionContent({
   const takeoverPicker = Boolean(takeoverMask && reselectFailedModel && sharedTaskRecovery.modelPickerRequest);
   const showSavedPiInterruptedReplies = isLocalPiExecution(session ?? undefined, rightSidebarDeviceLinkDeviceId);
   const savedInterruptedReply = showSavedPiInterruptedReplies && bannerErrorClientId !== null
-    && hasSavedPiInterruptedReply(messages, messages.find(message => message.clientId === bannerErrorClientId));
+    && (!showLiveErrorBanner || bannerErrorClientId === errorPersistId)
+    && hasSavedPiInterruptedReply(messages, messages.find(message => message.clientId === bannerErrorClientId)
+      ?? (liveErrorPersistedRow?.clientId === bannerErrorClientId ? liveErrorPersistedRow : undefined));
   const queueNotices = <>
             {rejectedByCompanionHome && sessionId && !remoteDeviceId && !botChatIdentity && !readOnly
               ? <RejectedCompanionSessionBanner sessionId={sessionId} /> : null}
