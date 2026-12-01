@@ -22,7 +22,8 @@ async function recoverCompletionInputIds(
       SELECT b.created_at AS createdAt, b.rowid AS rowid
       FROM messages b
       WHERE b.session_id = ? AND b.rewind_at IS NULL
-        AND (b.created_at < ? OR (b.created_at = ? AND b.rowid < ?))
+        AND b.created_at <= ?
+        AND NOT (b.created_at = ? AND b.rowid >= ?)
         AND ((b.role = 'user' AND b.client_id NOT GLOB 'bot-delegation-completion:*')
           OR (b.role = 'assistant'
             AND json_extract(CASE WHEN json_valid(b.agent_meta) THEN b.agent_meta ELSE '{}' END, '$.turnCompleted') IS NOT NULL
@@ -34,10 +35,12 @@ async function recoverCompletionInputIds(
     FROM messages input
     LEFT JOIN boundary ON 1 = 1
     WHERE input.session_id = ? AND input.role = 'user' AND input.rewind_at IS NULL
-      AND input.client_id GLOB 'bot-delegation-completion:*'
-      AND (input.created_at < ? OR (input.created_at = ? AND input.rowid < ?))
+      AND input.created_at >= COALESCE((SELECT createdAt FROM boundary), 0)
+      AND input.created_at <= ?
+      AND NOT (input.created_at = ? AND input.rowid >= ?)
       AND (boundary.rowid IS NULL OR input.created_at > boundary.createdAt
         OR (input.created_at = boundary.createdAt AND input.rowid > boundary.rowid))
+      AND input.client_id GLOB 'bot-delegation-completion:*'
       AND (? IS NULL OR input.created_at > ?)
   `, [
     sessionId,

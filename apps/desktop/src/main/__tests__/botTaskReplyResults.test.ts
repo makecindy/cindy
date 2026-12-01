@@ -6,6 +6,7 @@ import type { DbClient } from '../localDb/client/DbClient';
 import { BOT_DELEGATION_CLIENT_ID as ids, type BotCollaborationMeta } from '../../shared/botCollaboration';
 let sqlite: Database.Database;
 let createdAt: number;
+let recoveryPlan: string[];
 let db: Pick<DbClient, 'queryOne' | 'query'>;
 const card = (id = 'job', runSequence = 1): BotCollaborationMeta => ({ v: 1, role: 'delegation-result',
   delegationId: id, fromBotId: 'bot', fromBotName: 'Cindy', toBotId: null, toBotName: '',
@@ -22,12 +23,21 @@ function receipt(id = 'job', run = 1) {
 const bind = (inputs = [ids.completionRun('job', 1)]) => readTaskResultsForReply('chat', 'final', inputs, db);
 beforeEach(() => {
   createdAt = 1000;
+  recoveryPlan = [];
   sqlite = new Database(':memory:');
   sqlite.exec(`CREATE TABLE sessions(id TEXT,source TEXT,cleared_at INTEGER); CREATE TABLE bot_session_links(session_id TEXT,bot_id TEXT,role TEXT);
     CREATE TABLE messages(session_id TEXT,client_id TEXT,role TEXT,content TEXT,agent_meta TEXT,created_at INTEGER,rewind_at INTEGER);
+    CREATE UNIQUE INDEX uniq_messages_session_client ON messages(session_id,client_id);
+    CREATE INDEX idx_messages_session_created ON messages(session_id,created_at);
     INSERT INTO sessions VALUES ('chat','bot',NULL); INSERT INTO bot_session_links VALUES ('chat','bot','canonical');`);
   db = { queryOne: async <T,>(sql: string, args: unknown[] = []) => sqlite.prepare(sql).get(...args) as T | undefined,
-    query: async <T,>(sql: string, args: unknown[] = []) => sqlite.prepare(sql).all(...args) as T[] };
+    query: async <T,>(sql: string, args: unknown[] = []) => {
+      if (sql.includes('WITH boundary AS')) {
+        recoveryPlan = sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args)
+          .map(row => String((row as { detail?: string }).detail ?? ''));
+      }
+      return sqlite.prepare(sql).all(...args) as T[];
+    } };
 });
 afterEach(() => sqlite.close());
 it('binds multiple exact executions to one reply, independent of receipt order and human interjections', async () => {
@@ -128,6 +138,15 @@ it('does not recover a wake that a sealed reply already consumed', async () => {
   receipt(); row('old-final', 'assistant', 'First answer', { turnCompleted: true });
   row('final', 'assistant', 'Second answer');
   expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([]);
+});
+
+it('reads the latest round through the (session_id, created_at) index', async () => {
+  receipt('a'); row('old-final', 'assistant', 'First answer', { turnCompleted: true });
+  receipt('b'); row('final', 'assistant', 'Second answer');
+  expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([card('b')]);
+  const plan = recoveryPlan.join('\n');
+  expect(plan).toMatch(/SEARCH input USING INDEX idx_messages_session_created/);
+  expect(plan).not.toMatch(/uniq_messages_session_client/);
 });
 
 it('does not recover a wake that a failed turn already consumed', async () => {
