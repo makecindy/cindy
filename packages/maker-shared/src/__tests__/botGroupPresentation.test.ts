@@ -869,7 +869,10 @@ describe('group @ mention candidate sorting and recency', () => {
 
   // §9 (unit): a reply may be delivered to the root author even with no explicit mention.
   it('counts only named recipients of thread replies when seeding the recent picker', () => {
-    const members = [mk({ botId: 'author', name: 'Atlas' }), mk({ botId: 'buddy', name: 'Mimi', nickname: '小米' })];
+    const members = [
+      mk({ botId: 'author', name: 'Atlas', nickname: '小满' }), mk({ botId: 'buddy', name: 'Mimi', nickname: '小米' }),
+      mk({ botId: 'long', name: '小满满' }), mk({ botId: 'twin1', name: '阿青' }), mk({ botId: 'twin2', name: '阿青' }),
+    ];
     const reply = (content: string, createdAt: number, ...botIds: string[]) => ({
       kind: 'message' as const, authorKind: 'user' as const, isSelf: true, threadRootId: 'root',
       content, createdAt, mentions: { all: false, botIds },
@@ -879,7 +882,9 @@ describe('group @ mention candidate sorting and recency', () => {
       reply('a@Atlas.com @AtlasX', 3, 'author'), reply('@小米 看一下', 4, 'buddy'),
       { ...reply('@小米 好', 5, 'author', 'buddy'), threadRootId: null, quote: { messageId: 'quoted',
         authorName: 'Atlas', authorKind: 'bot', excerpt: '@Atlas 原文', attachmentCount: 0, attachmentName: null, sequence: 1 } },
-    ], members)).toEqual({ author: 1, buddy: 5 });
+      reply('@小满满 帮忙', 6, 'author', 'long'), reply('@小满满', 7, 'author'),
+      reply('@阿青', 8, 'twin2'), reply('@阿青', 9, 'twin1', 'twin2'),
+    ], members)).toEqual({ author: 1, buddy: 5, long: 6, twin2: 8 });
   });
 
   it('extracts own recent mentions from loaded messages and bounds persisted recency records', () => {
