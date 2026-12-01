@@ -153,7 +153,6 @@ export function createHostSessionUpdate(deps: {
     }
     // A budget-only update writes no row (the budget is a preference, not a column), as updateSessionInDb.
     if (budgetOnly) {
-      assertWriteAllowed();
       await deps.persistSessionFields(sessionId, { contextWindowBudget: budget });
       const [row] = await db.select().from(sessionTable).where(eq(sessionTable.id, sessionId)).limit(1);
       if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
