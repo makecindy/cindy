@@ -18,27 +18,23 @@ export function hasOpenLightboxLayer(excludeContaining?: Node | null): boolean {
   return !(excludeContaining && foreground.contains(excludeContaining));
 }
 
-let mountedLightboxCount = 0;
+let nextLightboxId = 0;
 
-function reportForegroundLightboxState(open: boolean): void {
+function reportForegroundLightboxState(layerId: number, open: boolean): void {
   try {
-    window.electronAPI?.setForegroundLightboxOpen?.(open);
+    window.electronAPI?.setForegroundLightboxOpen?.(layerId, open);
   } catch {
     // Preload bridge may be absent in unit tests or minimal windows.
   }
 }
 
 /** Reports mounted lightbox presence to main so global voice-input Escape yields to in-app previews. */
-export function useLightboxLayerPresence(): void {
+export function useLightboxLayerPresence(enabled = true): void {
   useEffect(() => {
-    mountedLightboxCount += 1;
-    reportForegroundLightboxState(true);
-    return () => {
-      mountedLightboxCount = Math.max(0, mountedLightboxCount - 1);
-      if (mountedLightboxCount === 0) {
-        reportForegroundLightboxState(false);
-      }
-    };
-  }, []);
+    if (!enabled) return;
+    const layerId = ++nextLightboxId;
+    reportForegroundLightboxState(layerId, true);
+    return () => reportForegroundLightboxState(layerId, false);
+  }, [enabled]);
 }
 

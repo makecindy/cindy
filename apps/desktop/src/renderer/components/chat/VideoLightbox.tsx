@@ -41,6 +41,7 @@ import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
 
 interface VideoLightboxProps {
+  trackPresence?: boolean;
   src: string;
   filename?: string;
   kind?: 'video' | 'audio';
@@ -55,7 +56,7 @@ export function VideoLightbox(props: VideoLightboxProps) {
       items={items}
       source={props.src}
       onClose={props.onClose}
-      initial={<VideoLightboxContent {...props} />}
+      initial={<VideoLightboxContent {...props} trackPresence={false} />}
     />
   ) : (
     <VideoLightboxContent {...props} />
@@ -88,7 +89,7 @@ function VideoLightboxContent({
   src,
   filename,
   kind = 'video',
-  initialTime = 0, onClose }: VideoLightboxProps) {
+  initialTime = 0, onClose, trackPresence }: VideoLightboxProps) {
   const restorePreviewFocus = usePreviewFocusReturn();
   const { t } = useTranslation();
   const Media = kind === 'audio' ? 'audio' : 'video';
@@ -97,7 +98,7 @@ function VideoLightboxContent({
   const isClosingRef = useRef(false);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  useLightboxLayerPresence();
+  useLightboxLayerPresence(trackPresence);
   const { menuPos, setMenuPos, portalContainer, restoreVideoFocus } = useVideoContextMenu(videoRef, src);
   const lastMenuCloseAt = useRef(0);
 

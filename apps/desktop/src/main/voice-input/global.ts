@@ -92,7 +92,8 @@ const activeInlineVoiceInputWebContentsIds = new Set<number>();
 const activeInlineVoiceInputCleanupWebContentsIds = new Set<number>();
 let escapeLayerSeq = 0;
 let overlayEscapePresentedSeq = 0;
-const foregroundLightboxSeqByWebContents = new Map<number, number>();
+const foregroundLightboxSeqByWebContents = new Map<number, Map<number, number>>();
+const MAX_TRACKED_LIGHTBOX_LAYERS = 64;
 const foregroundLightboxCleanupWebContentsIds = new Set<number>();
 
 /**
@@ -740,14 +741,21 @@ export function unregisterActiveInlineVoiceInputWebContents(webContentsId: numbe
   activeInlineVoiceInputWebContentsIds.delete(webContentsId);
 }
 
-function setForegroundLightboxOpenForWebContents(sender: WebContents, open: boolean): void {
+function setForegroundLightboxOpenForWebContents(sender: WebContents, layerId: number, open: boolean): void {
   if (isGlobalVoiceInputOverlaySender(sender)) return;
   const webContentsId = sender.id;
+  const layers = foregroundLightboxSeqByWebContents.get(webContentsId);
   if (!open) {
-    foregroundLightboxSeqByWebContents.delete(webContentsId);
+    layers?.delete(layerId);
+    if (layers?.size === 0) foregroundLightboxSeqByWebContents.delete(webContentsId);
     return;
   }
-  foregroundLightboxSeqByWebContents.set(webContentsId, ++escapeLayerSeq);
+  if (layers) {
+    if (layers.has(layerId) || layers.size >= MAX_TRACKED_LIGHTBOX_LAYERS) return;
+    layers.set(layerId, ++escapeLayerSeq);
+  } else {
+    foregroundLightboxSeqByWebContents.set(webContentsId, new Map([[layerId, ++escapeLayerSeq]]));
+  }
   if (foregroundLightboxCleanupWebContentsIds.has(webContentsId)) return;
   foregroundLightboxCleanupWebContentsIds.add(webContentsId);
   const clear = (): void => {
@@ -755,8 +763,8 @@ function setForegroundLightboxOpenForWebContents(sender: WebContents, open: bool
   };
   sender.on?.(
     'did-start-navigation',
-    (_event, _url, _isInPlace, isMainFrame) => {
-      if (isMainFrame) clear();
+    (_event, _url, isInPlace, isMainFrame) => {
+      if (isMainFrame && !isInPlace) clear();
     },
   );
   sender.on?.('render-process-gone', clear);
@@ -1481,14 +1489,15 @@ export function registerGlobalVoiceInputIpc(deps: GlobalVoiceInputIpcDeps): void
 
   ipcMain.on(
     'voice-input:foreground-lightbox-state',
-    (event, payload: { open?: unknown } | undefined) => {
+    (event, payload: { layerId?: unknown; open?: unknown } | undefined) => {
       try {
         assertTrustedAppRendererEvent(event);
       } catch {
         return;
       }
-      if (typeof payload?.open !== 'boolean') return;
-      setForegroundLightboxOpenForWebContents(event.sender, payload.open);
+      if (typeof payload?.open !== 'boolean' || typeof payload.layerId !== 'number' ||
+          !Number.isSafeInteger(payload.layerId) || payload.layerId <= 0) return;
+      setForegroundLightboxOpenForWebContents(event.sender, payload.layerId, payload.open);
     },
   );
 
@@ -2346,8 +2355,8 @@ function registerOverlayCancelShortcut(): void {
       focusedWindow !== overlay &&
       !focusedWindow.webContents.isDestroyed()
     ) {
-      const lightboxSeq = foregroundLightboxSeqByWebContents.get(focusedWindow.webContents.id);
-      if (lightboxSeq !== undefined && lightboxSeq > overlayEscapePresentedSeq) {
+      const layers = foregroundLightboxSeqByWebContents.get(focusedWindow.webContents.id);
+      if (layers && [...layers.values()].some((seq) => seq > overlayEscapePresentedSeq)) {
         focusedWindow.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
         focusedWindow.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
         return;

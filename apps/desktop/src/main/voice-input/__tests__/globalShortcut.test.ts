@@ -2414,18 +2414,24 @@ describe('voice input global shortcut registration', () => {
   // - 最小失败输入:语音浮层显示注册 Escape → 聚焦 Cindy 窗口上报 lightbox open:true → 触发 Escape。
   // - tier:unit (node)。
   describe('global overlay Escape handoff to Cindy foreground lightboxes', () => {
+    beforeEach(() => {
+      setPlatform('darwin');
+      vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173');
+    });
+
     afterEach(() => {
       vi.unstubAllGlobals();
     });
 
-    it('forwards Escape to a focused Cindy window when a lightbox opened after the voice overlay, then cancels voice once closed', async () => {
-      vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173');
+    it('forwards Escape to a newer nested lightbox, then cancels voice before closing the older lightbox', async () => {
       const { BrowserWindow } = await import('electron');
       const { registerGlobalVoiceInputIpc } = await import('../global.js');
       registerGlobalVoiceInputIpc(mocks.ipcDeps);
 
       // 让全局快捷键在非 Cindy 聚焦态唤起全局语音浮层并就绪，注册系统级 Escape。
       const getFocusedWindowMock = vi.mocked(BrowserWindow.getFocusedWindow);
+      const reportLightbox = mocks.onHandlers.get('voice-input:foreground-lightbox-state');
+      reportLightbox?.(mocks.recordingEvent, { layerId: 1, open: true });
       getFocusedWindowMock.mockReturnValue(null);
       const combo: VoiceInputShortcut = {
         trigger: 'keyboard',
@@ -2449,7 +2455,7 @@ describe('voice input global shortcut registration', () => {
 
       // 切回 Cindy 窗口并在语音浮层之后打开图片预览。
       getFocusedWindowMock.mockReturnValue(mocks.focusedWindow as unknown as BrowserWindow);
-      mocks.onHandlers.get('voice-input:foreground-lightbox-state')?.(mocks.recordingEvent, { open: true });
+      reportLightbox?.(mocks.recordingEvent, { layerId: 2, open: true });
 
       onEscape?.();
       expect(mocks.focusedWindow.webContents.sendInputEvent).toHaveBeenNthCalledWith(1, {
@@ -2466,7 +2472,7 @@ describe('voice input global shortcut registration', () => {
 
       // 图片预览关闭后，再次按 Escape 取消全局语音浮层。
       mocks.focusedWindow.webContents.sendInputEvent.mockClear();
-      mocks.onHandlers.get('voice-input:foreground-lightbox-state')?.(mocks.recordingEvent, { open: false });
+      reportLightbox?.(mocks.recordingEvent, { layerId: 2, open: false });
 
       onEscape?.();
       expect(mocks.focusedWindow.webContents.sendInputEvent).not.toHaveBeenCalled();
@@ -2476,7 +2482,6 @@ describe('voice input global shortcut registration', () => {
     });
 
     it('cancels the voice overlay when the lightbox opened before voice, when another app is focused, or when sender is untrusted', async () => {
-      vi.stubGlobal('MAIN_WINDOW_VITE_DEV_SERVER_URL', 'http://localhost:5173');
       const { BrowserWindow } = await import('electron');
       const { registerGlobalVoiceInputIpc } = await import('../global.js');
       registerGlobalVoiceInputIpc(mocks.ipcDeps);
@@ -2485,7 +2490,7 @@ describe('voice input global shortcut registration', () => {
       getFocusedWindowMock.mockReturnValue(mocks.focusedWindow as unknown as BrowserWindow);
 
       // 场景 1: 图片先于语音浮层打开 → 语音浮层后起，Escape 取消语音浮层。
-      mocks.onHandlers.get('voice-input:foreground-lightbox-state')?.(mocks.recordingEvent, { open: true });
+      mocks.onHandlers.get('voice-input:foreground-lightbox-state')?.(mocks.recordingEvent, { layerId: 1, open: true });
 
       getFocusedWindowMock.mockReturnValue(null);
       const combo: VoiceInputShortcut = {
@@ -2517,7 +2522,8 @@ describe('voice input global shortcut registration', () => {
       mocks.assertTrustedAppRenderer.mockImplementationOnce(() => {
         throw new Error('[PERMISSION_DENIED] untrusted');
       });
-      mocks.onHandlers.get('voice-input:foreground-lightbox-state')?.(mocks.recordingEvent, { open: true });
+      mocks.onHandlers.get('voice-input:foreground-lightbox-state')?.(mocks.recordingEvent, { layerId: 2, open: true });
+      mocks.onHandlers.get('voice-input:foreground-lightbox-state')?.(mocks.recordingEvent, { layerId: -1, open: true });
       onEscape?.();
       expect(mocks.focusedWindow.webContents.sendInputEvent).not.toHaveBeenCalled();
       expect(overlay.webContents.send).toHaveBeenCalledWith('voice-input:global-overlay-command', {
@@ -2526,7 +2532,7 @@ describe('voice input global shortcut registration', () => {
 
       // 场景 3: 即使在语音之后打开了图片，只要焦点切到外部应用，Escape 仍取消语音浮层。
       overlay.webContents.send.mockClear();
-      mocks.onHandlers.get('voice-input:foreground-lightbox-state')?.(mocks.recordingEvent, { open: true });
+      mocks.onHandlers.get('voice-input:foreground-lightbox-state')?.(mocks.recordingEvent, { layerId: 2, open: true });
       getFocusedWindowMock.mockReturnValue(null);
       onEscape?.();
       expect(mocks.focusedWindow.webContents.sendInputEvent).not.toHaveBeenCalled();

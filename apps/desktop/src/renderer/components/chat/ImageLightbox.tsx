@@ -194,6 +194,7 @@ function isMacPlatform(): boolean {
 }
 
 interface ImageLightboxProps {
+  trackPresence?: boolean;
   src: string;
   filename?: string;
   onClose: () => void;
@@ -373,7 +374,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
       items={items}
       source={props.annotationFallbackSrc ?? props.src}
       onClose={props.onClose}
-      initial={<ImageLightboxContent {...props} enableGallery={false} />}
+      initial={<ImageLightboxContent {...props} enableGallery={false} trackPresence={false} />}
     />
   ) : (
     <ImageLightboxContent {...props} />
@@ -393,6 +394,7 @@ function ImageLightboxContent({
   initialStrokes,
   annotationFallbackSrc,
   autoAnnotate = false,
+  trackPresence,
 }: ImageLightboxProps) {
   const { t } = useTranslation();
   // 会话全量图片列表(MessageStream 下发);非聊天场景无 Provider 时为 null。
@@ -484,7 +486,7 @@ function ImageLightboxContent({
   const [isDragging, setIsDragging] = useState(false);
   const [isWheeling, setIsWheeling] = useState(false);
   const overlayRef = useRef<HTMLDivElement>(null);
-  useLightboxLayerPresence();
+  useLightboxLayerPresence(trackPresence);
   // viewportRef 与 React state 同步写(applyViewport 是唯一写入口),让只绑一次的
   // native wheel listener / 拖拽 handler 读到的永远是最新视口,不受闭包过期影响。
   const viewportRef = useRef<LightboxViewport>(FIT_VIEWPORT);

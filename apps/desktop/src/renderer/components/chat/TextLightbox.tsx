@@ -25,6 +25,7 @@ import {
   PreviewFooter,
   PreviewButton,
   PreviewScrim,
+  LoadingPreview,
 } from './PreviewChrome';
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Button } from '@/components/ui/button';
@@ -63,6 +64,7 @@ const FileLightbox = lazy(() =>
 );
 
 interface TextLightboxProps {
+  trackPresence?: boolean;
   /** Absolute path of the file being previewed. */
   filePath: string;
   /** Display name shown in the toolbar. Defaults to the path's basename. */
@@ -131,6 +133,7 @@ type LoadState =
 
 export function TextLightbox(props: TextLightboxProps) {
   const items = useOpeningCollection(props.filePath);
+  useLightboxLayerPresence(!items && props.trackPresence !== false);
   if (items)
     return (
       <AttachmentCollectionPreview
@@ -149,25 +152,9 @@ export function TextLightbox(props: TextLightboxProps) {
     <TextDocumentLightbox {...props} />
   ) : (
     <Suspense
-      fallback={createPortal(
-        <>
-          <PreviewScrim onClose={props.onClose} />
-          <div
-            data-lightbox-layer
-            className={cn('z-fullscreen flex items-center justify-center', PREVIEW_PANEL_CLASS)}
-            style={PREVIEW_PANEL_STYLE}
-          >
-            <PreviewHeader
-              name={props.fileName ?? basename(props.filePath)}
-              onClose={props.onClose}
-            />
-            <Spinner />
-          </div>
-        </>,
-        document.body,
-      )}
+      fallback={<LoadingPreview name={props.fileName ?? basename(props.filePath)} onClose={props.onClose} />}
     >
-      <FileLightbox {...props} />
+      <FileLightbox {...props} trackPresence={false} />
     </Suspense>
   );
 }
@@ -191,7 +178,6 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   const [fetchProgressText, setFetchProgressText] = useState<string | null>(null);
   const isClosingRef = useRef(false);
   const overlayRef = useRef<HTMLDivElement | null>(null);
-  useLightboxLayerPresence();
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<PlaintextEditorHandle>(null);
   const initialLineScrollKeyRef = useRef<string | null>(null);
