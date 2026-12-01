@@ -9537,6 +9537,8 @@ export class PiAgent extends BaseAgent {
           'rpc',
           '--no-approve',
           '--no-extensions',
+          '--no-skills',
+          '--no-prompt-templates',
           '--session-dir',
           sessionDir,
           '--session',
