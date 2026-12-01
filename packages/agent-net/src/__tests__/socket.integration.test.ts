@@ -1286,7 +1286,12 @@ it.each(['normal', 'closed-before-admission'] as const)('rediscovers certified p
     const open = AgentNetSocket.openWithBindings;
     const intercepted = vi.spyOn(AgentNetSocket, 'openWithBindings').mockImplementation(function (options) {
       return open.call(AgentNetSocket, { ...options, bindings: { ...options.bindings,
-        createDiscovery: request => options.bindings.createDiscovery!({ ...request,
+        // This controlled case binds its transport to loopback. Use the real
+        // signed UDP discovery on that same interface; Node's combined factory
+        // also accepts Bonjour addresses from other, unreachable interfaces.
+        createDiscovery: request => new LanDiscovery({ ...request,
+          identity: options.client.identity.deviceId === 'a-host' ? f.a.identity : f.b.identity,
+          interfaceAddress: '127.0.0.1',
           onCandidate(id, address) {
             // Start the guest's first dial before allowing the host to dial.
             // Real LAN discovery need not complete two simultaneous handshakes.
