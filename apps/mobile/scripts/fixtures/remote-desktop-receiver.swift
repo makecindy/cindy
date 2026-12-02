@@ -16,9 +16,10 @@ final class RTCDefaultVideoEncoderFactory {}
 final class RTCDefaultVideoDecoderFactory {}
 final class RTCPeerConnectionFactory {
   static var latest: RTCPeerConnection!
+  static var latestConfig: RTCConfiguration!
   init(encoderFactory: RTCDefaultVideoEncoderFactory, decoderFactory: RTCDefaultVideoDecoderFactory) {}
   func peerConnection(with: RTCConfiguration, constraints: RTCMediaConstraints, delegate: RTCPeerConnectionDelegate) -> RTCPeerConnection? {
-    let peer = RTCPeerConnection(); peer.delegate = delegate; Self.latest = peer; return peer
+    let peer = RTCPeerConnection(); peer.delegate = delegate; Self.latest = peer; Self.latestConfig = with; return peer
   }
 }
 enum RTCSignalingState { case stable }
@@ -34,7 +35,12 @@ final class RTCConfiguration {
   var iceServers: [RTCIceServer] = []
 }
 final class RTCIceServer {
-  init(urlStrings: [String], username: String?, credential: String?) {}
+  let urls: [String]
+  let username: String?
+  let credential: String?
+  init(urlStrings: [String], username: String?, credential: String?) {
+    self.urls = urlStrings; self.username = username; self.credential = credential
+  }
 }
 final class RTCMediaConstraints {
   init(mandatoryConstraints: [String: String]?, optionalConstraints: [String: String]?) {}
@@ -122,6 +128,18 @@ struct ReceiverTests {
       receiver.receive(message(receiver, "iceConfig"))
       return (receiver, RTCPeerConnectionFactory.latest)
     }
+    // The native receiver consumes the selected group through its existing array bridge.
+    // Two selected nodes, including turns TCP, must reach the actual receiver's RTCConfiguration.
+    let bridge = RemoteDesktopReceiver(epoch: "lease", audio: false, trickle: true, net: [:])
+    bridge.receive(message(bridge, "iceConfig", ["iceServers": [
+      ["urls": ["turn:first.test:3478"], "username": "unit", "credential": "placeholder"],
+      ["urls": ["turns:second.test:5349?transport=tcp"], "username": "unit", "credential": "placeholder"],
+    ]]))
+    let applied = RTCPeerConnectionFactory.latestConfig!
+    assert(applied.bundlePolicy == .maxBundle)
+    assert(applied.iceServers.map(\.urls) == [["turn:first.test:3478"], ["turns:second.test:5349?transport=tcp"]])
+    assert(applied.iceServers.allSatisfy { $0.username == "unit" && $0.credential == "placeholder" })
+    bridge.stop()
     // A replacement attempt must reject SDP and ICE from its predecessor.
     let (old, oldPeer) = start()
     old.stop(); old.stop()

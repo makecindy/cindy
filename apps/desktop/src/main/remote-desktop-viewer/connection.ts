@@ -126,10 +126,13 @@ export class RemoteViewerConnection {
     )
       throw new Error('DESKTOP_STOPPED');
   }
-  beginMedia(generation: number, attempt: unknown): void {
+  beginMedia(generation: number, attempt: unknown): string {
     this.check(generation);
-    if (!this.lease || !isDesktopAttemptId(attempt)) throw new Error('DESKTOP_VIDEO_STOPPED');
+    const target = this.target;
+    if (!target || !this.lease || !isDesktopAttemptId(attempt))
+      throw new Error('DESKTOP_VIDEO_STOPPED');
     this.mediaAttempt = attempt;
+    return target.deviceId;
   }
   checkMedia(generation: number, attempt: unknown): void {
     this.check(generation);
@@ -292,6 +295,7 @@ export class RemoteViewerConnection {
                   .catch(() => {});
               throw new Error('DESKTOP_STOPPED');
             }
+            if (this.lease !== lease.lease) this.mediaAttempt = null;
             this.lease = lease.lease;
           }
           this.check(generation);
@@ -309,7 +313,10 @@ export class RemoteViewerConnection {
               result.controlling === true;
             if (wasControlling && !this.controlling) this.safetyState.invalidate();
           }
-          if (request.op === 'stop' && this.lease === request.lease) this.lease = null;
+          if (request.op === 'stop' && this.lease === request.lease) {
+            this.lease = null;
+            this.mediaAttempt = null;
+          }
           return result;
         };
         const result = await (isStart || request.op === 'stop'

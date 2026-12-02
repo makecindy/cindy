@@ -1,10 +1,28 @@
 import { it, expect, vi } from "vitest";
 import {
   RemoteDesktopViewerSession,
+  handoffWindowCapabilities,
+  liveScreenCapabilities,
   remoteDesktopFailureKey,
   type DesktopViewerRequest,
 } from "../remoteDesktopViewerSession";
-import type { RemoteDesktopRequest } from "../remoteDesktop";
+import type { RemoteDesktopCapabilities, RemoteDesktopRequest } from "../remoteDesktop";
+
+// Unit: both restricted-view projections must negotiate compatible
+// media without projecting whole-desktop authority such as clipboard or audio.
+it.each([handoffWindowCapabilities, liveScreenCapabilities])(
+  "keeps regional ICE in the restricted media capability projection %p",
+  project => {
+    const source: RemoteDesktopCapabilities = {
+      version: 1, enabled: true, platform: "darwin", canControl: true, displays: [],
+      iceRegion: true, trickleIce: true, clipboardContent: true, systemAudio: true,
+    };
+    expect(project(source)).toMatchObject({ iceRegion: true, trickleIce: true });
+    expect(project(source)).not.toHaveProperty("clipboardContent");
+    expect(project(source)).not.toHaveProperty("systemAudio");
+    expect(project({ ...source, trickleIce: false })).not.toHaveProperty("iceRegion");
+  },
+);
 
 const caps = {
   version: 1,

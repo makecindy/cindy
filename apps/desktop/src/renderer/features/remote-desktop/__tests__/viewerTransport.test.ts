@@ -40,7 +40,7 @@ beforeEach(async () => {
     onActive: () => () => {},
     onLocale: () => () => {},
     onCloseRequested: () => () => {},
-    ice: async () => [],
+    ice: async () => ({ kind: 'stun' }),
     clipboard: async () => {},
     close: async () => {},
     fullscreen: async () => {},

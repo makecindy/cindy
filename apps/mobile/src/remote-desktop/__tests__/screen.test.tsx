@@ -197,6 +197,7 @@ const fixture = vi.hoisted(() => ({
   keyFeedback: vi.fn(async () => {}),
   keyFeedbackForSkin: vi.fn(async (_skin: string, _code: string) => {}),
   trickleIce: false,
+  iceRegion: false,
   focused: true,
   status: "online",
   appState: null as null | ((state: string) => void),
@@ -533,6 +534,9 @@ let host: HTMLDivElement;
 let mounted: boolean;
 const display = { id: "display", width: 1920, height: 1080 };
 const requests = () => fixture.invoke.mock.calls.map((call) => call[2][0]);
+const viewerMessage = (value: object) => act(async () => {
+  fixture.message!({ nativeEvent: { data: JSON.stringify({ epoch: "lease", ...value }) } });
+});
 const sent = () => fixture.post.mock.calls.map(([data]) => JSON.parse(data));
 const visibleInputHint = () =>
   host.querySelector('[data-testid="remoteDesktop.inputHintSlot"]')
@@ -580,6 +584,7 @@ beforeEach(async () => {
   AppState.currentState = "active";
   fixture.canControl = true;
   fixture.trickleIce = false;
+  fixture.iceRegion = false;
   fixture.size = { width: 390, height: 844 };
   fixture.displaySize = null;
   fixture.openLink.mockResolvedValue({});
@@ -598,6 +603,7 @@ beforeEach(async () => {
           ...(fixture.hostIdle ? { hostIdle: true } : {}),
           ...(fixture.exitProtection ? { exitProtection: fixture.exitProtection } : {}),
           trickleIce: fixture.trickleIce,
+          iceRegion: fixture.iceRegion,
           automaticReconnect: true,
           connectionTakeover: true,
           backgroundViewing: true,
@@ -2050,8 +2056,17 @@ describe("remote desktop controls", () => {
     await act(async () => vi.advanceTimersByTimeAsync(5000));
     expect(requests().filter((r) => r.op === "stop")).toHaveLength(0);
   });
-  it("routes native negotiation and stops the exact old native lease on pause", async () => {
-    fixture.nativeMedia = true;
+  // Unit: the mobile bridge must deliver just the negotiated group, not the full pool.
+  // Four nodes in two groups must produce exactly the selected array in native.
+  it("routes only the chosen ICE group to native and stops the exact old native lease on pause", async () => {
+    fixture.nativeMedia = fixture.trickleIce = fixture.iceRegion = true;
+    const iceServers = [0, 1, 2, 3].map(i => ({
+      urls: [`turns:node${i}.example.test:5349?transport=tcp`], username: "unit", credential: "placeholder",
+    }));
+    fixture.apiFetch.mockResolvedValue({
+      iceServers, expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      iceServerGroups: [{ region: "east", indexes: [0, 1] }, { region: "west", indexes: [2, 3] }],
+    });
     act(() => root.render(<RemoteDesktopScreen />));
     await connect();
     expect(fixture.nativeReceive).toHaveBeenCalledWith(
@@ -2080,13 +2095,15 @@ describe("remote desktop controls", () => {
         type: "iceConfig",
         epoch: "lease",
         attemptId: "native-1",
-        iceServers: expect.any(Array),
+        iceServers: iceServers.slice(0, 2),
       }),
     );
     expect(fixture.apiFetch).toHaveBeenCalledWith(
-      "/api/device-link/ice-servers",
+      "/api/device-link/ice-servers?peerDeviceId=computer",
       expect.objectContaining({ timeoutMs: 8_000 }),
     );
+    expect(fixture.apiFetch).toHaveBeenCalledTimes(1);
+    expect(sent().some(message => message.type === "iceConfig")).toBe(false);
     act(() => {
       AppState.currentState = "background";
       fixture.appState!("background");
@@ -2500,7 +2517,7 @@ describe("remote desktop controls", () => {
       });
     });
     expect(fixture.apiFetch).toHaveBeenCalledWith(
-      "/api/device-link/ice-servers",
+      "/api/device-link/ice-servers?peerDeviceId=computer",
       {
         baseUrl: "https://relay.example.test",
         timeoutMs: 8000,
@@ -2808,6 +2825,7 @@ describe("remote desktop controls", () => {
       return original(...args);
     });
     await connect();
+    await viewerMessage({ type: "iceConfig", attemptId: "1" });
     await act(async () => vi.advanceTimersByTimeAsync(0));
     fixture.apiFetch.mockClear();
     await act(async () =>
@@ -3716,6 +3734,7 @@ describe("remote desktop controls", () => {
       expect(fixture.playback).not.toHaveBeenCalled();
       await message({ type: terminal });
       expect(changes()).toHaveLength(2);
+      await message({ type: "iceConfig", attemptId: "latest" });
       await message({ type: "offer", sdp: "sdp", attemptId: "latest" });
       expect(
         requests()
@@ -3751,6 +3770,7 @@ describe("remote desktop controls", () => {
           })
         : original(...args),
     );
+    await message({ type: "iceConfig", attemptId: "pending" });
     await message({ type: "offer", sdp: "sdp", attemptId: "pending" });
     await message({ type: "streaming" });
     act(() => button("operations").click());
@@ -4582,6 +4602,7 @@ describe("remote desktop controls", () => {
       enabled: true,
     });
     expect(fixture.playback).toHaveBeenLastCalledWith(false);
+    await viewerMessage({ type: "iceConfig", attemptId: "attempt" });
     await act(async () => {
       fixture.message!({
         nativeEvent: {
@@ -5180,18 +5201,11 @@ describe("remote desktop controls", () => {
       host.querySelector('[data-testid="remoteDesktop.connectingStatus"]'),
     ).not.toBeNull();
     expect(host.textContent).not.toContain("remoteDesktop.viewOnly");
-    const offer = () =>
-      fixture.message!({
-        nativeEvent: {
-          data: JSON.stringify({
-            type: "offer",
-            epoch: "lease",
-            attemptId: "1",
-            sdp: "offer",
-          }),
-        },
-      });
-    act(offer);
+    const offer = async (attemptId: string) => {
+      await viewerMessage({ type: "iceConfig", attemptId });
+      await viewerMessage({ type: "offer", attemptId, sdp: "offer" });
+    };
+    await offer("1");
     await act(async () => control({ controlling: true }));
     expect(
       host.querySelector('[data-testid="remoteDesktop.connectingStatus"]'),
@@ -5203,7 +5217,7 @@ describe("remote desktop controls", () => {
       attemptId: "1",
       sdp: "valid-answer",
     });
-    act(offer);
+    await offer("2");
     act(() => root.unmount());
     mounted = false;
     await act(async () => answer({ sdp: "late-answer" }));
@@ -5220,21 +5234,12 @@ describe("remote desktop controls", () => {
         ? new Promise((resolve) => answers.push(resolve))
         : original(...args),
     );
-    const offer = (attemptId: string) =>
-      act(() =>
-        fixture.message!({
-          nativeEvent: {
-            data: JSON.stringify({
-              type: "offer",
-              epoch: "lease",
-              attemptId,
-              sdp: "offer",
-            }),
-          },
-        }),
-      );
-    offer("old");
-    offer("new");
+    const offer = async (attemptId: string) => {
+      await viewerMessage({ type: "iceConfig", attemptId });
+      await viewerMessage({ type: "offer", attemptId, sdp: "offer" });
+    };
+    await offer("old");
+    await offer("new");
     expect(
       requests()
         .filter((m) => m.op === "offer")
@@ -5278,6 +5283,7 @@ describe("remote desktop controls", () => {
           nativeEvent: { data: JSON.stringify({ epoch: "lease", ...data }) },
         }),
       );
+    await message({ type: "iceConfig", attemptId: "a" });
     await message({ type: "offer", attemptId: "a", sdp: "offer" });
     await message({
       type: "ice",
@@ -5332,6 +5338,7 @@ describe("remote desktop controls", () => {
             },
           });
         });
+      await message("iceConfig");
       await message("offer");
       await message("streaming");
       const ownership = () =>

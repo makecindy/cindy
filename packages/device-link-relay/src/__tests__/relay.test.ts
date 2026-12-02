@@ -31,6 +31,9 @@ import {
   issueRelayDeviceCert,
   parseRelayJoinLink,
   RelayJoinError,
+  remoteDesktopVideoIcePath,
+  resolveDesktopVideoIceConfig,
+  selectDesktopAnswerIce,
   submitRelayPairRequest,
   waitForRelayApproval,
   type RelayFetch,
@@ -244,6 +247,19 @@ function rawRequest(port: number, upgrade = false): Promise<string> {
 }
 
 describe('device-link relay wire contract', () => {
+  // Loopback: the peer query is part of the existing authenticated ICE route. The
+  // ungrouped relay has no TURN provisioning or reason to change its wire.
+  it('authenticates the peer-scoped ICE route and retains its deliberate 404 fallback', async () => {
+    const h = await setup();
+    const route = remoteDesktopVideoIcePath('peer+/=');
+    expect((await api(h.base, 'GET', route)).status).toBe(401);
+    const response = await api(h.base, 'GET', route, { credential: h.ownerCredential });
+    expect(response.status).toBe(404);
+    const configured = await resolveDesktopVideoIceConfig(async () => {
+      throw Object.assign(new Error('API response'), { status: response.status });
+    });
+    expect(selectDesktopAnswerIce(configured).kind).toBe('stun');
+  });
   // 上传开始时签名 URL 被消费,但流仍持有声明大小的配额;过期也不能让并发上传绕过总量。
   // 生产 MediaStore 入口 + 真实文件/流,仅响应对象为桩,无网络与真实等待。tier: unit。
   it('keeps in-flight uploads in the storage quota until completion or failure', async () => {

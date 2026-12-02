@@ -15,6 +15,7 @@ import {
   parseRemoteDesktopChannelReply,
   remoteDesktopChannelTimeoutMs,
   type RemoteDesktopCapabilities,
+  type RemoteDesktopLease,
   type RemoteDesktopDisplayMode,
   type RemoteDesktopVideoSettings,
   type RemoteDesktopRequest,
@@ -212,7 +213,7 @@ export class DesktopViewerController {
   private pasteWait = 0;
   private copyTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingSettings = false;
-  private offers = new Set<import('@cindy/device-link').RemoteDesktopLease>();
+  private offers = new Map<RemoteDesktopLease, number>();
   private mediaChanging = false;
   private settingsTimer: ReturnType<typeof setTimeout> | null = null;
   private statsAt = 0;
@@ -270,13 +271,15 @@ export class DesktopViewerController {
           : null,
       onAttempt: () => this.clearVideoQuality(),
       onOfferStart: (lease) => {
-        this.offers.add(lease);
+        this.offers.set(lease, (this.offers.get(lease) ?? 0) + 1);
         this.videoStream++;
         this.videoHidden = false;
       },
       onOfferSettled: (lease) => {
-        this.offers.delete(lease);
-        this.applySettings();
+        const remaining = (this.offers.get(lease) ?? 1) - 1;
+        if (remaining > 0) this.offers.set(lease, remaining);
+        else this.offers.delete(lease);
+        if (this.session.lease === lease) this.applySettings();
       },
     });
     this.runtime = mountRemoteDesktopViewer(root, (message) => this.message(message), {
@@ -1054,7 +1057,7 @@ export class DesktopViewerController {
     // A host that can follow display changes keeps the running stream; only a
     // response without `videoKept` falls back to rebuilding it.
     const keepVideo = caps?.liveDisplaySwitch === true;
-    if (!keepVideo) this.media.reset();
+    if (!keepVideo) this.media.retireAttempt();
     const sourceDisplayId = this.state.displayId;
     try {
       const { videoKept, ...next } = await this.session.fitDisplay(
@@ -1104,7 +1107,7 @@ export class DesktopViewerController {
       this.clearVideoQuality();
       if (videoKept) this.runtime.receive({ type: 'displayGeometry', ...geometry });
       else {
-        if (keepVideo) this.media.reset();
+        if (keepVideo) this.media.retireAttempt();
         this.streaming = false;
         this.lastLoggedRoute = null;
         this.abandonChannelRequests();
@@ -1288,6 +1291,7 @@ export class DesktopViewerController {
           this.publish({ scaleMode: message.mode });
         break;
       case 'streaming':
+        if (!this.media.streaming(message.attemptId)) break;
         this.streaming = true;
         this.lastLoggedRoute = null;
         this.publish({ transport: 'video', latency: null, videoQuality: null });
@@ -1300,6 +1304,7 @@ export class DesktopViewerController {
         this.present('compatibility');
         break;
       case 'fallback':
+        if (!this.media.fallback(message)) break;
         this.mediaChanging = false;
         this.streaming = false;
         this.lastLoggedRoute = null;
