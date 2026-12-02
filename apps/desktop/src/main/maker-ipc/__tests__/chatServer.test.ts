@@ -6684,6 +6684,49 @@ describe('Chat Server result delivery and refresh', () => {
       } else expect(claims).toBe(1);
     });
 
+    // #14471 / unit: a failed single-message lane lookup in A must not block B's work notice.
+    // Exercise the Desktop poll, named claim and dispatch while A remains active.
+    it.each([true, false])('claims another room while the active room has an unresolved lane (source visible: %s)', async visible => {
+      const otherRoom = '10000000-0000-4000-8000-000000000002';
+      const other = { ...execution, conversation_id: otherRoom, id: '40000000-0000-4000-8000-000000000002',
+        source_message_id: '50000000-0000-4000-8000-000000000002', requester_id: selfId, access_mode: 'owner' };
+      const followUp = { ...execution, id: '40000000-0000-4000-8000-000000000003',
+        source_message_id: '50000000-0000-4000-8000-000000000003', status: 'queued' };
+      fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+      vi.mocked(deps.ensureLane).mockImplementation(async ({ groupId }) => ({ ok: true, sessionId: `lane-${groupId}` }));
+      const base = fixture.handle.getMockImplementation()!;
+      let taken = false;
+      fixture.handle.mockImplementation((route, method, body) => {
+        const inOtherRoom = route.startsWith(`/conversations/${otherRoom}/`);
+        if (inOtherRoom && route.endsWith('/snapshot')) return { body: { ...snapshotOf().body, room: room(otherRoom) } };
+        if (inOtherRoom && !visible && route.includes('/messages?')) return { body: [] };
+        if (route.endsWith('/messages/' + other.source_message_id))
+          return { status: visible ? 400 : 404, body: { error: { code: visible ? 'INVALID_INPUT' : 'NOT_FOUND' } } };
+        if (route.endsWith('/messages/' + execution.source_message_id))
+          return { status: 400, body: { error: { code: 'INVALID_INPUT' } } };
+        if (route.includes('/messages?')) return { body: [{ id: inOtherRoom ? other.source_message_id : execution.source_message_id,
+          seq: '1', authorId: peerId, author: { kind: 'human', name: 'Peer' }, origin: 'user',
+          deleted: false, threadRootId: null, content: [{ type: 'text', text: 'A group request' }] }] };
+        if (route === `/conversations/${roomId}/executions`) return { body: [followUp] };
+        if (route === `/conversations/${otherRoom}/executions`) return { body: taken ? [] : [{ ...other, status: 'queued' }] };
+        if (route === '/executions/claim' && body.executionId === other.id) {
+          taken = true;
+          return { body: { execution: other } };
+        }
+        return base(route, method, body);
+      });
+      const socket = await live();
+      expect(deps.dispatch).toHaveBeenCalledOnce();
+      socket.emit('message', JSON.stringify({ type: 'changes', scope: `actor:${selfId}`, cursor: '11',
+        changes: [{ type: 'work.available', data: { work: [{ botId, conversationId: roomId }, { botId, conversationId: otherRoom }] } }] }));
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(fixture.handle.mock.calls.some(([route]) => route === `/conversations/${otherRoom}/executions`)).toBe(true);
+      expect(vi.mocked(deps.dispatch).mock.calls.map(([input]) => [input.targetSessionId, input.autoReviewUserText]))
+        .toEqual([[`lane-${roomId}`, ''], [`lane-${otherRoom}`, '']]);
+      expect(fixture.handle.mock.calls.filter(([route]) => route === '/executions/claim')
+        .map(([, , body]) => body.executionId)).toEqual([undefined, other.id]);
+    });
+
     it.each([true, false])('keeps a newer unopened-room hint across an older busy scan (new hint map: %s)', async newMap => {
       const otherRoom = '10000000-0000-4000-8000-000000000002';
       const otherExecution = { ...execution, id: '40000000-0000-4000-8000-000000000002', conversation_id: otherRoom,

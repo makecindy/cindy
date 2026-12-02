@@ -2400,6 +2400,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   const { sendMessage, namesNobody, withReplyRecipient, resolveMentions, namedBroadcastMentions, retirePlanning, replacePlanIntent, planning, hasPlanning } = groupSend;
   const executionCore = createChatExecutionCore({
     ...desktopChatExecutionPorts(deps, config.baseUrl, () => selfId, current),
+    pollsBusyActors: true,
     current, runtime: deps,
     request: (...args) => api(...args), workRequest: (...args) => workApi(...args),
     get selfId() { return selfId; },

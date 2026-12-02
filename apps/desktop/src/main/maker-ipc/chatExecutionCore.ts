@@ -56,6 +56,8 @@ export interface ChatExecutionCorePorts {
   current: () => boolean;
   request: ChatRequest;
   workRequest: ChatRequest;
+  /** Periodic polling revisits deferred room hints even after another room was scanned. */
+  pollsBusyActors?: boolean;
   runtime: ExecutionAgentPorts;
   readonly selfId: string;
   readonly selfDeviceId: string | null;
@@ -874,7 +876,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     const run: Running = { execution, sessionId: '', clientId: BOT_GROUP_CLIENT_ID.memberTurn(execution.conversation_id, `${execution.id}:${execution.epoch}`, bot.id), accepted: false,
       lifecycle: createChatExecutionLifecycle({ id: execution.id, epoch: execution.epoch }), started: Date.now(), lane };
     running.set(execution.id, run);
-    // Until its conversation is known, this turn holds back the companion's other work.
+    // Until its lane is known, this turn holds back other work in the same room.
     resolveLane(run);
     try {
       const owned = ports.actors.find(actor => actor.id === execution.bot_id);
@@ -1528,6 +1530,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     let scanned = 0;
     for (const room of [...rooms].sort()) {
       if (!mayRequest()) return;
+      const roomRuns = runs.filter(run => run.execution.conversation_id === room);
+      if (roomRuns.some(run => !run.lane)) continue;
       const observed = [...hints].filter(([, hint]) => hint.roomId === room);
       // Only notices still waiting out an empty claim: nothing to ask this room yet.
       if (assistant && !swept.has(room) && observed.every(([key]) => Date.now() < (emptyAssistantClaims.get(key)?.retryAt ?? 0))) continue;
@@ -1549,7 +1553,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         continue;
       }
       // The group's Cindy runs here only for this account's own requests; others' are not ours to claim.
-      const queued = rows.filter(row => row.bot_id === actorId && row.status === 'queued'
+      const queued = rows.filter(row => row.conversation_id === room && row.bot_id === actorId && row.status === 'queued'
         && (actorId !== ports.assistantActorId || row.requester_id === ports.selfId))
         .sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? '') || a.id.localeCompare(b.id));
       if (assistant) forgetEmptyAssistantClaims(room, new Set(queued.map(row => row.id)));
@@ -1568,6 +1572,20 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       for (const row of queued) {
         if (!mayRequest()) return;
         if (assistant && checkedAt < (emptyAssistantClaims.get(row.id)?.retryAt ?? 0)) { waiting.push(row); continue; }
+        // The oldest request in an idle room cannot overlap an active lane. Claim it by ID,
+        // then let runExecution resolve its lane and check its source just like an idle claim.
+        // Assistant claims still need a lane to order retries after an empty claim.
+        if (ports.pollsBusyActors && !assistant && !roomRuns.length) {
+          const execution = await claim(actorId, row.id);
+          if (!execution) continue;
+          hints.delete(row.id);
+          void runExecution(execution);
+          if (row !== queued.at(-1)) {
+            rememberHint(actorId, `room:${room}`, room);
+            batch?.more();
+          }
+          break;
+        }
         let lane: string;
         try { lane = await executionLane(row, true); }
         catch (error) {
@@ -1757,7 +1775,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       for (const run of runs) resolveLane(run);
       const nextLaneLookup = runs.reduce((next, run) => !run.lane && !run.laneLookup && run.laneLookupAfter !== undefined
         ? Math.min(next, run.laneLookupAfter) : next, Infinity);
-      return { id: actorId, busy: runs.length > 0, ready: runs.every(run => run.lane), nextLaneLookup,
+      const unresolvedRooms = new Set(runs.filter(run => !run.lane).map(run => run.execution.conversation_id));
+      const ready = !unresolvedRooms.size || (ports.pollsBusyActors === true && [...(queuedHints.get(actorId)?.values() ?? [])]
+        .some(hint => !unresolvedRooms.has(hint.roomId)));
+      return { id: actorId, busy: runs.length > 0, ready, nextLaneLookup,
         hasHints: Boolean(queuedHints.get(actorId)?.size) };
     },
     runLocation(executionId: string): Readonly<Pick<Running, 'started' | 'sessionId' | 'accepted' | 'clientId' | 'executor'>> | undefined {
