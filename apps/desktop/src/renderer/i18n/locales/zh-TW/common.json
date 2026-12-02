@@ -24405,7 +24405,13 @@
       "deviceLoading": "正在讀取那台電腦的設定…",
       "contextWindow": {
         "title": "上下文上限",
-        "description": "這個夥伴的所有任務預設用這個視窗；單一任務裡仍可個別調整。"
+        "description": "夥伴預設都用這個視窗，單獨設定過的夥伴依自己的；單一任務裡仍可個別調整。",
+        "defaultLabel": "預設上下文上限",
+        "defaultHint": "夥伴預設都用它，新建的和從別的電腦接過來的夥伴也用它；單一任務裡仍可個別調整。",
+        "ownTitle": "單獨設定的夥伴",
+        "ownTitleWithRest_other": "單獨設定的夥伴 · 其餘 {{count}} 位用預設",
+        "addOwn": "為一位夥伴單獨設定",
+        "allFollow": "現在所有夥伴都用預設上下文上限。"
       }
     },
     "turnSwitch": {

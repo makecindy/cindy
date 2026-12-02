@@ -24405,7 +24405,13 @@
       "deviceLoading": "正在读取那台电脑的设置…",
       "contextWindow": {
         "title": "上下文上限",
-        "description": "这个伙伴的所有任务默认用这个窗口；单个任务里仍可单独调整。"
+        "description": "伙伴默认都用这个窗口，单独设置过的伙伴按自己的；单个任务里仍可单独调整。",
+        "defaultLabel": "默认上下文上限",
+        "defaultHint": "伙伴默认都用它，新建的和从别的电脑接过来的伙伴也用它；单个任务里仍可单独调整。",
+        "ownTitle": "单独设置的伙伴",
+        "ownTitleWithRest_other": "单独设置的伙伴 · 其余 {{count}} 位用默认",
+        "addOwn": "为一位伙伴单独设置",
+        "allFollow": "现在所有伙伴都用默认上下文上限。"
       }
     },
     "turnSwitch": {

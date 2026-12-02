@@ -24764,7 +24764,15 @@
       "deviceLoading": "A ler as definições desse computador…",
       "contextWindow": {
         "title": "Limite da janela de contexto",
-        "description": "Janela de contexto predefinida deste buddy. As conversas herdam o valor; uma tarefa específica ainda pode ajustá-lo."
+        "description": "Todos os parceiros usam esta janela por predefinição; quem tem ajuste próprio mantém o seu. Uma tarefa específica ainda pode ajustá-la.",
+        "defaultLabel": "Janela de contexto predefinida",
+        "defaultHint": "Todos os parceiros a usam por predefinição, incluindo novos e os recebidos de outro computador. Uma tarefa específica ainda pode ajustá-la.",
+        "ownTitle": "Parceiros com janela própria",
+        "ownTitleWithRest_many": "Parceiros com janela própria · {{count}} outros usam a predefinida",
+        "ownTitleWithRest_one": "Parceiros com janela própria · {{count}} outro usa a predefinida",
+        "ownTitleWithRest_other": "Parceiros com janela própria · {{count}} outros usam a predefinida",
+        "addOwn": "Dar a um parceiro uma janela própria",
+        "allFollow": "Todos os parceiros usam a janela de contexto predefinida."
       }
     },
     "turnSwitch": {

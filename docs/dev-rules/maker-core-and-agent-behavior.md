@@ -263,16 +263,20 @@ UI、usage 与 digest 投影，不再向 Pi 注入 host 自动 compact RPC。
 新任务继续跟随模型默认而不是快照一个当时的默认值）。远程任务同样由**被控端**读自己的偏好文件并在
 `maker:get-context-window-bounds` 响应里回带（`budget` / `budgetCustomized`）。
 
-**伙伴级默认窗口**。伙伴的对话页没有上下文圆环，伙伴级默认窗口只放在伙伴设置（伙伴 → 模型 →「上下文上限」）。值存在伙伴资料
+**伙伴级默认窗口**。伙伴的对话页没有上下文圆环，伙伴级默认窗口只放在伙伴设置（伙伴 → 智能路由 →「上下文上限」），
+并且分两层：「默认上下文上限」一行管这台电脑所有没单独设置的伙伴，单独设置过的伙伴才逐行列出。伙伴自己的值存在伙伴资料
 `capabilities.contextWindowBudget` 里，随 profile 版本走 —— 不加会话列、不加迁移，旧宿主读到不认识的字段
 照常工作；写入口在 `botProfileWriterCore.ts` 的 `normalizeBotContextWindowBudgetCapability`（非法值丢弃 =
-跟随模型默认，不让一行可疑数字打挂整份资料保存）。
+跟随默认，不让一行可疑数字打挂整份资料保存）。这台电脑的默认值存在 owner 作用域的
+`buddy-context-window-default.json`（`{ contextWindowBudget }`，缺省 = 跟随模型默认）：它在 main 而不是
+renderer，因为会话启动可能根本没有 renderer 窗口（IM / 定时任务 / MCP）。
 
-优先级与任务预算合成一条唯一口径：**显式带值（远程 / IM / 定时任务）> 任务级已保存档位 > 伙伴级默认 >
-模型级上限 / 目录默认**，由 `sessionContextBudgetCore.ts` 的 `applySessionContextWindowBudgetToCreateOpts`
-一处收敛。前两项有值时不查伙伴库；伙伴级与另外两项一样被目录物理上限、以及用户在该路由上设过的模型级
-上限夹紧，不能越界「开满」。伙伴级只覆盖伙伴自己的会话（`bot_session_links` 点查），读不出、不是伙伴会话、
-端口缺席（Node Host 没有伙伴库）一律按未设置处理，会话照常启动。
+优先级与任务预算合成一条唯一口径：**显式带值（远程 / IM / 定时任务）> 任务级已保存档位 > 伙伴自己的值 >
+本机默认上下文上限 > 模型级上限 / 目录默认**，由 `sessionContextBudgetCore.ts` 的
+`applySessionContextWindowBudgetToCreateOpts` 一处收敛。前两项有值时不查伙伴库；伙伴自己的值与另外两项一样被目录
+物理上限、以及用户在该路由上设过的模型级上限夹紧，不能越界「开满」。伙伴级只覆盖伙伴自己的会话
+（`bot_session_links` 点查）；本机默认只在确认是伙伴会话之后才套用（不是伙伴会话时不因机器上设过默认值就换窗口）。
+读不出、端口缺席（Node Host 没有伙伴库）一律按未设置处理，会话照常启动。
 
 Claude Code／Pi 本机占用 ≥ 100%，或 host／bridge 自动 compact 已确定性失败（空摘要、compact 路径上的
 invalid-request 400）时，走

@@ -1,8 +1,10 @@
 /**
- * 伙伴级默认上下文预算（伙伴设置 → 模型 →「上下文上限」）。
+ * 伙伴级默认上下文预算（伙伴设置 → 智能路由 →「上下文上限」）。
  *
- * 伙伴的对话页没有上下文圆环，用户只能在伙伴设置里给这个伙伴定一个默认窗口；它的所有
+ * 伙伴的对话页没有上下文圆环，用户只能在伙伴设置里给伙伴定一个默认窗口；它的所有
  * 会话（主任务 / 频道 / 私聊话题 / delegation）启动时都继承，任务级档位仍可覆盖。
+ * 伙伴资料里没存值时回落到这台电脑的「默认上下文上限」
+ * （`bot-context-window-default-store.ts`）——那一行管所有没单独设置的伙伴。
  * 读取口径与优先级见 `sessionContextBudgetCore.ts`。
  *
  * 值存在 Profile 的 `capabilitiesJson`（`capabilities.contextWindowBudget`）里，不是会话列、
@@ -18,6 +20,7 @@ import { and, eq } from 'drizzle-orm';
 import { normalizeContextWindowBudget } from '../../shared/sessionContextWindowBudget.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { botProfileVersions, botProfiles, botSessionLinks } from '../localDb/schema.js';
+import { readBuddyContextWindowDefault } from './bot-context-window-default-store.js';
 
 function parseCapabilities(capabilitiesJson: string): Record<string, unknown> {
   try {
@@ -32,6 +35,9 @@ function parseCapabilities(capabilitiesJson: string): Record<string, unknown> {
 
 /**
  * 该 Session 所属伙伴的默认预算；不是伙伴会话（join 无结果）返回 null。
+ *
+ * 两处来源，顺序固定：伙伴资料里自己的值 > 这台电脑的「默认上下文上限」。不是伙伴会话时
+ * **不**套用全局默认：那是伙伴专用的一层，别的会话不该因为机器上设过它就换窗口。
  *
  * 任何异常都吞成 null：伙伴资料或数据库出问题不能连带让会话起不来 —— 预算缺席时引擎
  * 回退到模型级上限 / 目录默认，与旧行为一致。
@@ -53,7 +59,8 @@ export async function readBotContextWindowBudget(sessionId: string): Promise<num
       .where(eq(botSessionLinks.sessionId, sessionId))
       .limit(1);
     if (!row) return null;
-    return normalizeContextWindowBudget(parseCapabilities(row.capabilitiesJson).contextWindowBudget);
+    return normalizeContextWindowBudget(parseCapabilities(row.capabilitiesJson).contextWindowBudget)
+      ?? readBuddyContextWindowDefault();
   } catch {
     return null;
   }

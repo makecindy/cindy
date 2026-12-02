@@ -24410,7 +24410,13 @@
       "deviceLoading": "方读彼机之设…",
       "contextWindow": {
         "title": "上下文上限",
-        "description": "此伙伴诸务皆以此窗为准；单务之中仍可别调。"
+        "description": "伙伴皆以此窗为常，单设者从其己；单务之中仍可别调。",
+        "defaultLabel": "默认上下文上限",
+        "defaultHint": "伙伴皆以此为常，新立与自他机接来者亦从之；单务之中仍可别调。",
+        "ownTitle": "单设之伙伴",
+        "ownTitleWithRest_other": "单设之伙伴 · 余 {{count}} 位用默认",
+        "addOwn": "为一伙伴单设",
+        "allFollow": "今伙伴皆从默认上限。"
       }
     },
     "turnSwitch": {

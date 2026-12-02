@@ -24515,7 +24515,14 @@
       "deviceLoading": "Reading that computer’s settings…",
       "contextWindow": {
         "title": "Context window limit",
-        "description": "Default context window for this buddy. Its conversations inherit it; a single task can still override."
+        "description": "All buddies use this window by default; buddies with their own setting keep theirs. A single task can still override.",
+        "defaultLabel": "Default context window",
+        "defaultHint": "All buddies use it by default, including new ones and ones handed over from another computer. A single task can still override.",
+        "ownTitle": "Buddies with their own window",
+        "ownTitleWithRest_one": "Buddies with their own window · {{count}} other uses the default",
+        "ownTitleWithRest_other": "Buddies with their own window · {{count}} others use the default",
+        "addOwn": "Give a buddy its own window",
+        "allFollow": "All buddies use the default context window."
       }
     },
     "turnSwitch": {

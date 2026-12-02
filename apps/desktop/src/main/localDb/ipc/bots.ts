@@ -63,6 +63,10 @@ import {
   readEffectiveBotPrimaryRoute,
   writeBotModelChainSettings,
 } from '../../maker-host/bot-model-chain-settings-store.js';
+import {
+  readBuddyContextWindowDefault,
+  writeBuddyContextWindowDefault,
+} from '../../maker-host/bot-context-window-default-store.js';
 import { extractMessagePreview, sessionToCamel } from '../mapper.js';
 import { normalizeBotToolCapabilities } from '../../../shared/botCapabilitySelection.js';
 import {
@@ -1752,6 +1756,20 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
       raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
     const state = await writeBotModelChainSettings(body.modelChain);
     return { modelChain: state.value.modelChain, isCustomized: state.isCustomized };
+  });
+
+  // 「默认上下文上限」一行管这台电脑所有没单独设置过的伙伴（桌面本地设置，同默认模型）。
+  ipcMain.handle('local-db:bots:context-window-default-get', async (event) => {
+    assertTrustedAppRendererEvent(event);
+    return { contextWindowBudget: readBuddyContextWindowDefault() };
+  });
+
+  ipcMain.handle('local-db:bots:context-window-default-set', async (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const body =
+      raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+    const contextWindowBudget = await writeBuddyContextWindowDefault(body.contextWindowBudget);
+    return { contextWindowBudget };
   });
 
   // Global model preferences are desktop-local settings, like get/set above.

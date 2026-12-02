@@ -28,12 +28,13 @@ vi.mock('../botPronounContext', () => ({
 
 import { BotContextWindowBudgetSetting, botContextWindowBudgetRowVisible } from '../BotContextWindowBudgetSetting';
 
-function renderSetting(value: number | null): string {
+function renderSetting(value: number | null, followedWindow?: number | null): string {
   render(
     <BotContextWindowBudgetSetting
       title="伙伴的上下文上限"
       route={{ harness: 'pi', providerId: 'xd', model: 'test-model', effort: 'medium', fastMode: false }}
       value={value}
+      {...(followedWindow === undefined ? {} : { followedWindow })}
       onChange={() => {}}
     />,
   );
@@ -52,6 +53,15 @@ describe('BotContextWindowBudgetSetting', () => {
 
   it('未存值时显示跟随模型默认', () => {
     expect(renderSetting(null)).toContain('followDefault');
+  });
+
+  // 伙伴行跟的是这台电脑的「默认上下文上限」：设过时必须显示那一档实际会落的窗口，
+  // 否则用户以为清除自己的值后会回到模型默认（Greptile P2 同源问题，2026-12-01）。
+  it('伙伴行跟随默认时显示本机默认上限的窗口，而不是模型默认', () => {
+    const text = renderSetting(null, 120_000);
+    expect(text).toContain('followDefault');
+    expect(text).toContain('120');
+    expect(text).not.toContain('200');
   });
 
   it('解不出当前路由上界时仍显示已存的数字，保留清除入口', () => {
