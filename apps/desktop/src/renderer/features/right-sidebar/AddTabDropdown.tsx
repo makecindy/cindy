@@ -18,7 +18,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuShortcut,
 } from '@/components/ui/dropdown-menu';
-import { useTabCreationShortcuts } from './lib/tabKindShortcuts';
 import type { TabCreationMenu, TabCreationSelectionOptions } from './lib/useTabCreationMenu';
 import type { TabKindId } from './types';
 
@@ -74,7 +73,6 @@ export function AddTabDropdown({
     return () => cancelAnimationFrame(raf);
   }, [open, anchorRef, onClose]);
 
-  const tabShortcuts = useTabCreationShortcuts();
   const enabled = menu.items.filter(item => item.enabled && item.group !== 'plugins');
   const plugins = menu.items.filter(item => item.group === 'plugins');
   const coming = menu.items.filter(item => !item.enabled);
@@ -85,7 +83,7 @@ export function AddTabDropdown({
       label={item.labelText ?? t(item.labelKey)}
       trailing={item.alreadyOpen || (item.singleton && existingKinds?.has(item.kind))
         ? t('rightSidebar.tabs.menu.alreadyOpen') : undefined}
-      shortcut={tabShortcuts[item.kind]}
+      shortcut={item.shortcut}
       disabled={item.disabled}
       onSelect={() => {
         onClose();
