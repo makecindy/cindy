@@ -245,6 +245,8 @@ export async function readLibraryUsageSnapshot(root: string): Promise<UsageCheck
     await handle.close();
   }
 }
+const OVERVIEW_COLD_RETRY_DELAYS_MS = [50, 100, 200] as const;
+
 export async function readLibraryOverviewCold(
   root: string,
   expectedGhostId: string,
@@ -261,9 +263,11 @@ export async function readLibraryOverviewCold(
   let state: LibraryState = 'ready';
   let reason: string | null = null;
   try {
-    const meta = JSON.parse(
-      await fs.promises.readFile(path.join(root, META_DIR, META_FILE), 'utf8'),
-    ) as {
+    const rawMeta = await withWin32TransientRetry(
+      () => fs.promises.readFile(path.join(root, META_DIR, META_FILE), 'utf8'),
+      { assertCurrent: () => true, delaysMs: OVERVIEW_COLD_RETRY_DELAYS_MS },
+    );
+    const meta = JSON.parse(rawMeta) as {
       orphaned?: unknown;
       ghostId?: unknown;
     };
@@ -279,7 +283,8 @@ export async function readLibraryOverviewCold(
     }
   } catch (error) {
     if (process.platform === 'win32' && isWin32TransientFsError(error)) {
-      state = 'unavailable';
+      // 降级为 readonly 而非 unavailable，避免设置页误触发“存储位置已变化”与破坏性“解除位置记录”按钮。
+      state = 'readonly';
       reason = 'temporarily-unavailable';
     } else if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || fs.existsSync(root)) {
       state = 'unavailable';
@@ -1121,10 +1126,10 @@ export class LibraryVault {
     checkpoint: 'clean' | 'dirty',
     durable: boolean,
     opts?: { assertCurrent?: LibraryAssertCurrent; allowInvalidating?: boolean },
-  ): Promise<'ok' | 'io-failed' | 'aborted'> {
+  ): Promise<'ok' | 'io-retryable' | 'io-failed' | 'aborted'> {
     try {
       if (!opts?.allowInvalidating && (this.invalidating || this.invalidated)) return 'aborted';
-      if (!(await this.isUsageDirectoryCurrent())) return 'io-failed';
+      if (!(await this.isUsageDirectoryCurrent())) return 'aborted';
       const ledger = {
         files: this.usage.files, bytes: this.usage.bytes, mutations: this.usage.mutations,
         updatedAt: this.now(), checkpoint,
@@ -1136,9 +1141,10 @@ export class LibraryVault {
         allowInvalidating: opts?.allowInvalidating,
       });
       if (!result.ok) {
-        return result.errorCode === 'LIBRARY_UNAVAILABLE' ? 'aborted' : 'io-failed';
+        if (result.errorCode === 'LIBRARY_UNAVAILABLE') return 'aborted';
+        return result.retryable === true ? 'io-retryable' : 'io-failed';
       }
-      if (!(await this.isUsageDirectoryCurrent())) return 'io-failed';
+      if (!(await this.isUsageDirectoryCurrent())) return 'aborted';
       return !durable || (await this.fsyncAbsDir(this.metaDir)).ok ? 'ok' : 'io-failed';
     } catch {
       return 'io-failed';
@@ -1152,12 +1158,16 @@ export class LibraryVault {
       if (persisted === 'aborted') {
         return fail('LIBRARY_UNAVAILABLE', 'Library 实例已作废或目录已变更，写入已中止');
       }
-      if (persisted !== 'ok') {
+      if (persisted === 'io-retryable') {
         this.usagePrepareFailed = true;
         return fail('LIBRARY_UNAVAILABLE', '无法保存 Library 用量恢复状态，暂不允许写入', {
           retryable: true,
           reason: 'usage-checkpoint-io',
         });
+      }
+      if (persisted !== 'ok') {
+        this.usagePrepareFailed = true;
+        return fail('LIBRARY_UNAVAILABLE', '无法保存 Library 用量恢复状态，暂不允许写入');
       }
       this.usageDirtyOnDisk = true;
     }
@@ -1543,15 +1553,15 @@ export class LibraryVault {
       const guard = this.createMutationCurrentGuard({ extra: req.assertCurrent });
       let published = false;
       try {
-        if ((await req.assertCurrent?.()) === false) throw new TransientRetryAbortedError();
+        if (!(await guard.assertCurrent())) throw new TransientRetryAbortedError();
         await fs.promises.mkdir(path.dirname(resolved.target), { recursive: true });
-        if ((await req.assertCurrent?.()) === false) throw new TransientRetryAbortedError();
+        if (!(await guard.assertCurrent())) throw new TransientRetryAbortedError();
         // Native Windows replacement requires distinct siblings. A cross-volume
         // mount fails this rename before touching the destination; never copy over it.
         await renameWithTransientRetry(stream.tmpAbs, publishing, {
           assertCurrent: guard.assertCurrent,
         });
-        if ((await req.assertCurrent?.()) === false) throw new TransientRetryAbortedError();
+        if (!(await guard.assertCurrent())) throw new TransientRetryAbortedError();
         await withWin32TransientRetry(() => replaceFile(publishing, resolved.target), {
           assertCurrent: guard.assertCurrent,
         });
@@ -1565,7 +1575,9 @@ export class LibraryVault {
       } finally {
         await fs.promises.rm(publishing, { force: true }).catch((err) => {
           if (published) this.usageNeedsRescan = true;
-          throw err;
+          this.deps.log?.warn('library writeCommit publish temp cleanup failed', {
+            error: err instanceof Error ? err.message : String(err),
+          });
         });
       }
       const after = await this.lstatTarget(resolved.target);

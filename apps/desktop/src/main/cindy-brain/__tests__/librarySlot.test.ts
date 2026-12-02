@@ -2654,10 +2654,21 @@ describe('GhostLibrarySlot', () => {
     expect(stores.size).toBe(0);
   });
 
-  // #14943: librarySlot 原样透传 retryable / reason、在重试期间感知切换中止，并提供串行概览读
-  it('LIBRARY_UNAVAILABLE 原样透传 retryable: true 与 reason: usage-checkpoint-io，不影响普通不可用 reason', async () => {
+  // #14943: librarySlot 原样透传 retryable / reason、保留可重试 writeCommit epoch、感知切换中止并提供串行概览读
+  it('LIBRARY_UNAVAILABLE 原样透传 retryable: true 与 reason: usage-checkpoint-io，且 writeCommit 可重试不丢 epoch', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const driveTimers = async <T>(p: Promise<T>): Promise<T> => {
+      let settled = false;
+      const tracked = p.finally(() => { settled = true; });
+      let ticks = 0;
+      while (!settled) {
+        if (++ticks > 1000) throw new Error('driveTimers exceeded tick budget');
+        if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
+        else await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      return tracked;
+    };
     try {
       expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'seed.txt', content: 'ok' }))
         .toMatchObject({ ok: true });
@@ -2666,23 +2677,23 @@ describe('GhostLibrarySlot', () => {
       expect(await slot.handleLibraryRequest(GHOST_ID, { op: 'open' })).toMatchObject({ ok: true, state: 'ready' });
 
       const usageFile = path.join(defaultRootBase, GHOST_ID, '.cindy-library', 'usage.json');
+      const blockedTarget = path.join(defaultRootBase, GHOST_ID, 'always-locked.txt');
       const realRename = fs.promises.rename.bind(fs.promises);
+      let blockUsage = true;
       const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
-        if (String(dst) === usageFile) {
+        if (blockUsage && String(dst) === usageFile) {
           throw Object.assign(new Error('usage locked'), { code: 'EPERM' });
+        }
+        if (String(dst) === blockedTarget) {
+          throw Object.assign(new Error('target locked'), { code: 'EPERM' });
         }
         await realRename(src, dst);
       });
       try {
-        let settled = false;
-        const pending = slot
-          .handleLibraryRequest(GHOST_ID, { op: 'write', path: 'blocked.txt', content: 'x' })
-          .finally(() => { settled = true; });
-        while (!settled) {
-          if (vi.getTimerCount() > 0) await vi.advanceTimersToNextTimerAsync();
-          else await new Promise<void>((resolve) => setImmediate(resolve));
-        }
-        const res = await pending;
+        // 1) write 触发 usage-checkpoint-io 透传
+        const res = await driveTimers(
+          slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'blocked.txt', content: 'x' }),
+        );
         expect(res).toMatchObject({
           ok: false,
           errorCode: 'LIBRARY_UNAVAILABLE',
@@ -2690,6 +2701,39 @@ describe('GhostLibrarySlot', () => {
           reason: 'usage-checkpoint-io',
         });
         expect(fs.existsSync(path.join(defaultRootBase, GHOST_ID, 'blocked.txt'))).toBe(false);
+
+        // 2) writeCommit 触发 usage-checkpoint-io 时保留 writeEpochByStream，解除锁后重试成功
+        const began = await slot.handleLibraryRequest(GHOST_ID, {
+          op: 'writeBegin', path: 'stream-retry.txt', totalBytes: 4,
+        });
+        if (!began.ok || began.op !== 'writeBegin') throw new Error(JSON.stringify(began));
+        expect(await slot.handleLibraryRequest(GHOST_ID, {
+          op: 'writeChunk', streamId: began.streamId, seq: 1, content: 'data',
+        })).toMatchObject({ ok: true, accepted: 4 });
+        const commitFail = await driveTimers(
+          slot.handleLibraryRequest(GHOST_ID, { op: 'writeCommit', streamId: began.streamId }),
+        );
+        expect(commitFail).toMatchObject({
+          ok: false,
+          errorCode: 'LIBRARY_UNAVAILABLE',
+          retryable: true,
+          reason: 'usage-checkpoint-io',
+        });
+        blockUsage = false;
+        const commitRetry = await slot.handleLibraryRequest(GHOST_ID, {
+          op: 'writeCommit', streamId: began.streamId,
+        });
+        expect(commitRetry).toMatchObject({ ok: true, op: 'writeCommit', path: 'stream-retry.txt', bytes: 4 });
+
+        // 3) 目标文件自身重试耗尽（INTERNAL）同样透传 retryable: true
+        const writeExhausted = await driveTimers(
+          slot.handleLibraryRequest(GHOST_ID, { op: 'write', path: 'always-locked.txt', content: 'x' }),
+        );
+        expect(writeExhausted).toMatchObject({
+          ok: false,
+          errorCode: 'INTERNAL',
+          retryable: true,
+        });
       } finally {
         renameSpy.mockRestore();
       }
@@ -2732,11 +2776,15 @@ describe('GhostLibrarySlot', () => {
         await realRename(src, dst);
       });
       try {
+        let settled = false;
         const pending = slot.handleLibraryRequest(GHOST_ID, {
           op: 'write', path: 'stale-retry.txt', content: 'late',
-        });
+        }).finally(() => { settled = true; });
         await hitPromise;
+        let ticks = 0;
         while (vi.getTimerCount() === 0) {
+          if (settled) throw new Error('request settled before scheduling retry timer');
+          if (++ticks > 1000) throw new Error('exceeded tick budget');
           await new Promise<void>((resolve) => setImmediate(resolve));
         }
         slot.setRelocating(GHOST_ID, true);

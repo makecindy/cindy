@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { isStrictBase64Chars } from '@cindy/maker-shared';
+import type { GhostLibraryErrorReason } from '../../shared/ghost.js';
 import { relocateLibraryMetaOwner } from './libraryBinding.js';
 
 import {
@@ -29,7 +30,13 @@ export type LibraryStagingErrorCode =
   | 'LIBRARY_UNAVAILABLE'
   | 'INTERNAL';
 
-export type LibraryStagingFailure = { ok: false; errorCode: LibraryStagingErrorCode; message: string };
+export type LibraryStagingFailure = {
+  ok: false;
+  errorCode: LibraryStagingErrorCode;
+  message: string;
+  retryable?: boolean;
+  reason?: GhostLibraryErrorReason;
+};
 export type LibraryStagingSuccess<T> = { ok: true } & T;
 export type LibraryStagingResult<T> = LibraryStagingSuccess<T> | LibraryStagingFailure;
 
@@ -111,21 +118,37 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const TASK_ID_MAX = 128;
 const MIME_MAX = 256;
 
-const fail = (errorCode: LibraryStagingErrorCode, message: string): LibraryStagingFailure => ({
-  ok: false, errorCode, message,
+const fail = (
+  errorCode: LibraryStagingErrorCode,
+  message: string,
+  extra?: { retryable?: boolean; reason?: GhostLibraryErrorReason },
+): LibraryStagingFailure => ({
+  ok: false,
+  errorCode,
+  message,
+  ...(extra?.retryable !== undefined ? { retryable: extra.retryable } : {}),
+  ...(extra?.reason !== undefined ? { reason: extra.reason } : {}),
 });
 
 export function isGhostLibraryStagingOp(op: string): op is GhostLibraryStagingOp {
   return (GHOST_LIBRARY_STAGING_OPS as readonly string[]).includes(op);
 }
 
-function vaultFail(r: { errorCode: string; message: string }): LibraryStagingFailure {
+function vaultFail(r: {
+  errorCode: string;
+  message: string;
+  retryable?: boolean;
+  reason?: GhostLibraryErrorReason;
+}): LibraryStagingFailure {
   const code = r.errorCode as LibraryStagingErrorCode;
   const allowed: LibraryStagingErrorCode[] = [
     'PATH_INVALID', 'TOO_LARGE', 'DISK_FULL', 'STREAM_INVALID', 'NOT_FOUND',
     'ALREADY_EXISTS', 'LIBRARY_UNAVAILABLE', 'INTERNAL',
   ];
-  return fail(allowed.includes(code) ? code : 'INTERNAL', r.message);
+  return fail(allowed.includes(code) ? code : 'INTERNAL', r.message, {
+    retryable: r.retryable,
+    reason: r.reason,
+  });
 }
 
 function parseBoundedString(value: unknown, field: string, max: number): string | LibraryStagingFailure {

@@ -732,9 +732,17 @@ export class GhostLibrarySlot {
     const root = resolution.kind === 'custom' && resolution.root !== null
       ? resolution.root
       : this.deps.getDefaultRoot(ghostId);
+    let createdSession: GhostLibrarySession | undefined;
     const vault = this.deps.createVault({
       rootDir: () => root,
       onStreamClosed: (streamId) => { this.writeEpochByStream.delete(streamId); },
+      assertCurrent: () => {
+        if (createdSession) {
+          this.assertRequestCurrent(ghostId, createdSession.requestTarget, createdSession);
+        } else {
+          this.assertRequestCurrent(ghostId, requestTarget);
+        }
+      },
       ghostId,
       getDiskFreeBytes: this.deps.getDiskFreeBytes,
       locationKind: resolution.kind,
@@ -743,7 +751,8 @@ export class GhostLibrarySlot {
         : undefined,
       allowCustomInit: resolution.kind === 'custom' && resolution.root !== null
         ? resolution.record.libraryReady === false
-        : undefined,      log: this.deps.log,
+        : undefined,
+      log: this.deps.log,
     });
     const sql = this.deps.createSqlService({
       workerScriptPath: this.deps.workerScriptPath,
@@ -760,7 +769,7 @@ export class GhostLibrarySlot {
       rootDir: root,
       grantedAt: record?.grantedAt ?? 0,
     });
-    return {
+    createdSession = {
       ghostId,
       requestTarget,
       vault,
@@ -771,6 +780,7 @@ export class GhostLibrarySlot {
       generation,
       identity,
     };
+    return createdSession;
   }
 
   private isExtraDirGrantedFor(ghostId: string, root: string | null): boolean {
@@ -874,9 +884,8 @@ export class GhostLibrarySlot {
   }
 
   private stagingFail(r: LibraryStagingFailure): GhostPipeLibraryResult {
-    return r.errorCode === 'LIBRARY_UNAVAILABLE'
-      ? fail(r.errorCode, r.message, 'LIBRARY_UNAVAILABLE')
-      : { ok: false, errorCode: r.errorCode, message: r.message };
+    const reason = r.reason ?? (r.errorCode === 'LIBRARY_UNAVAILABLE' ? 'LIBRARY_UNAVAILABLE' : undefined);
+    return fail(r.errorCode, r.message, reason, r.retryable);
   }
 
   private async verifyLibraryAck(
@@ -1335,7 +1344,9 @@ export class GhostLibrarySlot {
           libraryIdentity: captured.libraryIdentity,
         };
         const r = await vault.writeCommit({ streamId: req.streamId, assertCurrent });
-        this.writeEpochByStream.delete(streamId);
+        // 可重试失败（如 usage-checkpoint-io）不会中止流；仅在成功或非可重试失败时兜底移除 epoch，
+        // 若流已在 vault 侧中止则 onStreamClosed 回调已先移除，避免破坏后续 writeCommit 重试。
+        if (r.ok || r.retryable !== true) this.writeEpochByStream.delete(streamId);
         if (!r.ok) return vaultFail(r);
         return { ok: true, op: 'writeCommit', path: r.path, bytes: r.bytes, sha256: r.sha256, ...epoch };
       }
