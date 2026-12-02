@@ -264,13 +264,15 @@ describe('plugin engine account pool', () => {
     expect(third!.accountId).toBe(second!.accountId);
   });
 
-  // Unit #14837: exercise the actual executor wrapper with two logged in accounts.
-  // A local Gemini lease and its positive terminal receipt may only label the selected account's quota.
-  // A login swap and stale receipt must not label the new login, even if the old handle still exists.
-  it('keeps running and recent quota models on the executing account, not on another login', async () => {
+  async function startQuotaHandle(initialModel = 'claude-sonnet') {
     await writePluginEngineBindings(ENGINE, ['task:quota-task'], A, PROVIDER);
     const queue: AgentEvent[] = [];
-    let effectiveModel = 'claude-sonnet'; // Restoring the saved Gemini model failed in the engine.
+    const capabilityListeners = new Set<() => void>();
+    let effectiveModel = initialModel;
+    const reportModel = (model: string) => {
+      effectiveModel = model;
+      for (const listener of capabilityListeners) listener();
+    };
     const agent = withPluginEngineAccounts({
       kind: 'acp',
       async startSession() {
@@ -278,7 +280,11 @@ describe('plugin engine account pool', () => {
           id: 'quota-native',
           get model() { return effectiveModel; },
           send: async () => undefined,
-          setModel: async (model: string) => { effectiveModel = model === 'default' ? '' : model; },
+          setModel: async (model: string) => { reportModel(model === 'default' ? '' : model); },
+          onCapabilitiesChange(listener: () => void) {
+            capabilityListeners.add(listener);
+            return () => capabilityListeners.delete(listener);
+          },
           events: async function* () { for (const event of queue.splice(0)) yield event; },
           close: async () => undefined,
         } as unknown as AgentSessionHandle;
@@ -286,12 +292,21 @@ describe('plugin engine account pool', () => {
     } as unknown as BaseAgent);
     const handle = await agent.startSession({ providerId: PROVIDER, sessionId: 'quota-task', workingDir: '/w',
       model: 'gemini-neon' } as StartSessionOptions);
-    const models = (id: string, now = Date.now()) => readLocalPluginAccountQuotaModels(ENGINE, id, now);
-    const publish = async (usageModel: string) => {
-      queue.push({ type: 'done', data: { type: 'acp/prompt_end', usageModel, usage: { outputTokens: 12 } } });
+    const models = (id = A, now = Date.now()) => readLocalPluginAccountQuotaModels(ENGINE, id, now);
+    const emit = async (...events: AgentEvent[]) => {
+      queue.push(...events);
       for await (const _ of handle.events()) { /* execute the lease's receipt projection */ }
     };
+    const publish = (usageModel: string) => emit({
+      type: 'done', data: { type: 'acp/prompt_end', usageModel, usage: { outputTokens: 12 } },
+    });
+    return { handle, models, emit, publish, reportModel };
+  }
 
+  // Unit #14837: the actual executor's current model and receipt may only label its own login.
+  it('keeps running and recent quota models on the executing account, not on another login', async () => {
+    // The engine fell back to Claude because the saved Gemini selection could not be restored.
+    const { handle, models, emit, publish } = await startQuotaHandle();
     expect(models(A)).toEqual([]);
     // Subscribe after preflight/lease acquisition, like an overview that already painted.
     const changed = vi.fn();
@@ -301,8 +316,7 @@ describe('plugin engine account pool', () => {
       expect(models(A)).toEqual(['claude-sonnet']);
       expect(models(B)).toEqual([]);
       expect(changed).toHaveBeenCalledTimes(1);
-      queue.push({ type: 'status', data: { isRunning: true } } as AgentEvent);
-      for await (const _ of handle.events()) { /* refresh from the engine */ }
+      await emit({ type: 'status', data: { isRunning: true } } as AgentEvent);
       expect(models(A)).toEqual(['claude-sonnet']);
       expect(changed).toHaveBeenCalledTimes(1);
     } finally {
@@ -321,10 +335,9 @@ describe('plugin engine account pool', () => {
     const stopCompact = onLocalPluginAccountQuotaModelsChanged(compactChanged);
     try {
       for (let i = 0; i < 2; i++) {
-        queue.push({ type: 'account_usage', data: {
+        await emit({ type: 'account_usage', data: {
           type: 'acp/compact_usage', usageModel: 'claude-sonnet', usage: { outputTokens: 12 },
         } });
-        for await (const _ of handle.events()) { /* deliver the receipt */ }
       }
       expect(models(A)).toEqual(['claude-sonnet']);
       expect(compactChanged).toHaveBeenCalledTimes(1);
@@ -345,6 +358,69 @@ describe('plugin engine account pool', () => {
     expect(models(A)).toEqual([]);
     await publish('gemini-neon');
     expect(models(A)).toEqual([]);
+    await handle.close();
+  });
+
+  // Unit #14837: ACP config changes may carry no status event; check what the overview reads
+  // after explicit and engine-initiated switches, and that an idle handle cannot revive its lease.
+  it('follows the effective model of a dispatched lease without a new running status', async () => {
+    const { handle, models, publish, reportModel } = await startQuotaHandle('gemini-neon');
+    const changed = vi.fn();
+    const stop = onLocalPluginAccountQuotaModelsChanged(changed);
+    try {
+      reportModel('claude-sonnet');
+      expect(models()).toEqual([]);
+      expect(changed).not.toHaveBeenCalled();
+      await handle.send({ type: 'user', content: 'start' });
+      expect(models()).toEqual(['claude-sonnet']);
+      changed.mockClear();
+
+      await handle.setModel?.('gemini-neon');
+      expect(models()).toEqual(['gemini-neon']);
+      reportModel('gemini-neon');
+      expect(changed).toHaveBeenCalledTimes(1);
+      reportModel('claude-sonnet');
+      expect(models()).toEqual(['claude-sonnet']);
+      reportModel('');
+      expect(models()).toEqual([]);
+      expect(changed).toHaveBeenCalledTimes(3);
+
+      await publish('claude-sonnet');
+      reportModel('gemini-neon');
+      expect(models()).toEqual(['claude-sonnet']);
+      await handle.close();
+      reportModel('gemini-neon');
+      expect(models()).toEqual(['claude-sonnet']);
+    } finally {
+      stop();
+    }
+  });
+
+  // Unit #14837: unlike an empty receipt, positive usage with any unknown model must supersede
+  // an older account receipt. Cover both ordinary completion and background compaction.
+  it.each([
+    { type: 'done', receipt: 'acp/prompt_end', usageModel: '' },
+    { type: 'done', receipt: 'acp/prompt_end', usageModel: 'default' },
+    { type: 'account_usage', receipt: 'acp/compact_usage', usageModel: 'unknown' },
+  ] as const)('discards the previous group after $receipt reports unassigned tokens ($usageModel)', async ({
+    type, receipt, usageModel,
+  }) => {
+    const { handle, models, emit, publish } = await startQuotaHandle('gemini-neon');
+    await handle.send({ type: 'user', content: 'Gemini' });
+    await publish('gemini-neon');
+    await handle.setModel?.('default');
+    if (type === 'done') await handle.send({ type: 'user', content: 'auto' });
+    await emit({ type, data: { type: receipt, usageModel, usage: { outputTokens: 0 } } });
+    expect(models()).toEqual(['gemini-neon']);
+
+    if (type === 'done') await handle.send({ type: 'user', content: 'auto again' });
+    const unassigned = { usageModel, usage: { cacheReadTokens: 12 } };
+    await emit({ type, data: { type: receipt, ...(usageModel === 'default' ? { usageParts: [
+      { usageModel: 'gemini-neon', usage: { outputTokens: 4 } }, unassigned,
+    ] } : unassigned) } });
+    expect(models()).toEqual([]);
+    await publish('claude-sonnet');
+    expect(models()).toEqual(['claude-sonnet']);
     await handle.close();
   });
 

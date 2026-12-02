@@ -24,6 +24,7 @@ import { parsePluginEngineProviderId } from './ids.js';
 import { readPluginEngineBinding, writePluginEngineBindings } from './store.js';
 import {
   acquirePluginEngineAccount,
+  concretePluginQuotaModel,
   pluginEngineHasAccountPool,
   type PluginEngineAccountLease,
 } from './runtime.js';
@@ -39,36 +40,44 @@ function accountCapability(lease: PluginEngineAccountLease): NativeSubscriptionA
   };
 }
 
-function quotaReceiptModels(event: AgentEvent): string[] {
-  if (event.runtimeRecovery) return [];
+/** No positive usage leaves the last receipt alone. Positive but unassigned usage clears it. */
+function quotaReceiptModels(event: AgentEvent): string[] | undefined {
+  if (event.runtimeRecovery) return;
   const data = event.data as { type?: string; usageModel?: unknown; usage?: unknown; usageParts?: unknown } | undefined;
   if (!data || !((data.type === 'acp/prompt_end' && isTerminalTurnEvent(event) && event.turnScope !== 'background')
-    || (data.type === 'acp/compact_usage' && event.type === 'account_usage'))) return [];
+    || (data.type === 'acp/compact_usage' && event.type === 'account_usage'))) return;
   const models = new Set<string>();
   const parts = Array.isArray(data.usageParts) && data.usageParts.length ? data.usageParts : [data];
   for (const entry of parts as readonly unknown[]) {
     if (!entry || typeof entry !== 'object') continue;
     const { usageModel, usage } = entry as { usageModel?: unknown; usage?: Record<string, unknown> };
-    const model = typeof usageModel === 'string' ? usageModel.trim() : '';
-    if (!model || model === 'default' || model === 'unknown') continue;
-    if (['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreationTokens'].some(key => {
+    const consumed = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreationTokens'].some(key => {
       const count = usage?.[key];
       return typeof count === 'number' && Number.isFinite(count) && count > 0;
-    })) models.add(model);
+    });
+    if (!consumed) continue;
+    const model = concretePluginQuotaModel(usageModel);
+    if (!model) return [];
+    models.add(model);
   }
-  return [...models];
+  return models.size ? [...models] : undefined;
 }
 
 function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease, model: string | undefined): AgentSessionHandle {
   let closing = false;
   let currentModel = model;
+  // ACP publishes capabilities for both selection responses and model updates from the engine,
+  // even when the update does not include a running-status event.
+  const stopModelUpdates = handle.onCapabilitiesChange?.(() => {
+    if (!closing) lease.updateRunningModel(handle.model ?? '');
+  });
   return new Proxy(handle, {
     get(target, property) {
       if (property === 'send')
         return async (...args: Parameters<AgentSessionHandle['send']>) => {
           if (closing) throw new Error('Subscription account runtime is closing');
           lease.assertDispatchable();
-          lease.running(true, target.model?.trim() || 'default');
+          lease.running(true, target.model ?? '');
           try {
             return await target.send(...args);
           } catch (error) {
@@ -88,6 +97,7 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
         return method
           ? async (...args: Parameters<AgentSessionHandle['close']>) => {
               closing = true;
+              stopModelUpdates?.();
               lease.running(true);
               const result = await method.apply(target, args);
               lease.release();
@@ -102,10 +112,12 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
             if (event.type === 'session_id') await lease.bind([`native:${target.id}`]);
             if (!closing) {
               const models = quotaReceiptModels(event);
-              if (models.length) lease.observeQuotaUse(models);
+              if (models) lease.observeQuotaUse(models);
               if (isTerminalTurnEvent(event)) lease.running(false);
+              else if (event.type === 'status' && (event.data as { isRunning?: boolean })?.isRunning) {
+                lease.running(true, target.model ?? '');
+              }
             }
-            if (event.type === 'status' && (event.data as { isRunning?: boolean })?.isRunning && !closing) lease.running(true, target.model?.trim() || 'default');
             yield event;
           }
         };

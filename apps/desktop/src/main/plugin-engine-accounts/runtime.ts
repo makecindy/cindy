@@ -519,6 +519,12 @@ export function readLocalPluginAccountQuotaModels(engineKey: string, accountId: 
   return localQuotaModels(currentRuntime(), accountKey(engineKey, accountId), nowMs);
 }
 
+/** Empty means the engine did not identify a concrete quota model. */
+export function concretePluginQuotaModel(value: unknown): string {
+  const id = typeof value === 'string' ? value.trim() : '';
+  return id === PLUGIN_ENGINE_DEFAULT_MODEL || id === 'unknown' ? '' : id;
+}
+
 function localQuotaModels(state: RuntimeState, key: string, nowMs: number): readonly string[] {
   const recent = state.lastQuotaUse.get(key);
   const identity = quotaAccountIdentity(state.status.get(key));
@@ -526,7 +532,7 @@ function localQuotaModels(state: RuntimeState, key: string, nowMs: number): read
   // Reservations use undefined until dispatch. A dispatched auto-model turn is different:
   // it may draw on an unknown group, so it also prevents falling back to the last receipt.
   const running = [...new Set(state.running.get(key)?.values())].filter(model => model !== undefined);
-  if (running.some(model => !model || model === PLUGIN_ENGINE_DEFAULT_MODEL || model === 'unknown')) return [];
+  if (running.includes('')) return [];
   if (running.length) return running;
   return recent?.identity === identity && nowMs - recent.at < QUOTA_FOCUS_MAX_AGE_MS ? recent.models : [];
 }
@@ -619,6 +625,8 @@ export interface PluginEngineAccountLease {
   bind(keys: string[], via?: string): Promise<void>;
   reserveForTask(taskId: string): void;
   running(active: boolean, model?: string): void;
+  updateRunningModel(model: string): void;
+  /** An empty list is a positive receipt whose quota model was not fully identified. */
   observeQuotaUse(models: readonly string[]): void;
   release(): void;
 }
@@ -831,6 +839,17 @@ export async function acquirePluginEngineAccount(
   };
   const accountDir = dirOf(ref, selected);
   const quotaIdentity = quotaAccountIdentity(state.status.get(key));
+  const setRunning = (value: boolean, currentModel?: string) => {
+    if (released) return;
+    const was = active.has(token);
+    const before = active.get(token);
+    if (value) active.set(token, quotaIdentity && quotaIdentity === quotaAccountIdentity(state.status.get(key))
+      ? (currentModel === undefined ? before : concretePluginQuotaModel(currentModel)) : undefined);
+    else active.delete(token);
+    if (was !== active.has(token)) changed(engineKey, 'load');
+    else if (before !== active.get(token) && runtime === state && !isAppSessionBoundaryPending())
+      quotaModelsChanged();
+  };
   return {
     accountId: selected,
     accountDir,
@@ -885,25 +904,18 @@ export async function acquirePluginEngineAccount(
       state.pendingStarts.set(taskKey, { accountId: selected, token, until: Date.now() + PROVIDER_GROUP_LOCAL_PROVISIONAL_MS });
       handedOff = true;
     },
-    running(value, currentModel) {
-      const was = active.has(token);
-      const before = active.get(token);
-      if (!released) {
-        if (value) active.set(token, quotaIdentity && quotaIdentity === quotaAccountIdentity(state.status.get(key))
-          ? currentModel ?? before : undefined);
-        else active.delete(token);
-      }
-      if (was !== active.has(token)) changed(engineKey, 'load');
-      else if (before !== active.get(token) && runtime === state && !isAppSessionBoundaryPending())
-        quotaModelsChanged();
+    running: setRunning,
+    updateRunningModel(model) {
+      // A capability update cannot turn a reservation or an idle/closed handle into a dispatch.
+      if (active.get(token) !== undefined) setRunning(true, model);
     },
     observeQuotaUse(models) {
-      if (released || !models.length || !quotaIdentity || runtime !== state || isAppSessionBoundaryPending()
+      if (released || !quotaIdentity || runtime !== state || isAppSessionBoundaryPending()
         || quotaIdentity !== quotaAccountIdentity(state.status.get(key))) return;
       const at = Date.now();
       const before = localQuotaModels(state, key, at);
       state.lastQuotaUse.delete(key);
-      state.lastQuotaUse.set(key, { identity: quotaIdentity, models, at });
+      if (models.length) state.lastQuotaUse.set(key, { identity: quotaIdentity, models, at });
       const evicted = state.lastQuotaUse.size > QUOTA_FOCUS_ACCOUNT_CAP;
       if (evicted) state.lastQuotaUse.delete(state.lastQuotaUse.keys().next().value!);
       const after = localQuotaModels(state, key, at);

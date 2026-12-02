@@ -337,7 +337,7 @@ function subscriptionState(source: MenubarSubscriptionInput, nowMs: number): Sub
   return { windows, limit, remaining: limit ? limit.remaining : null, tightest };
 }
 
-/** The windows governing `focusModels`, by the shared per-model rule; all when none match. */
+/** The windows governing `focusModels`, but only when every model maps to a quota group. */
 function focusedPluginLimits(source: MenubarSubscriptionInput, limits: WindowState[], nowMs: number): WindowState[] {
   if (source.family !== 'plugin' || !source.focusModels?.length || limits.length < 2) return limits;
   const stateOf = new Map<PluginQuotaWindow, WindowState>();
@@ -356,7 +356,7 @@ function focusedPluginLimits(source: MenubarSubscriptionInput, limits: WindowSta
   const picked = new Set<WindowState>();
   for (const model of source.focusModels) {
     const selected = selectPluginWindowsForModel(rows, model, nowMs, { strictModelMatch: true });
-    if (!selected.matchedModel) continue;
+    if (!selected.matchedModel) return limits;
     for (const row of selected.windows) {
       const state = stateOf.get(row);
       if (state) picked.add(state);

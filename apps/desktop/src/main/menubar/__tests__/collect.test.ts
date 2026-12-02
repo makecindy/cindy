@@ -1098,7 +1098,7 @@ describe('plugin engine quota collection', () => {
   //   历史无供应商 ID → 不跨账号猜测；同一池只有一个运行账号 → 不更新空闲账号的分组。
   //   本机账本也含借用电脑执行的 ACP 用量 → 只认执行端账号证据，控制端的远端任务
   //   及任务结束后其账本记录均不能把本机 Claude 21% 误报为 Gemini 91%。
-  //   本机明确 Gemini 与自动模型同时运行，或运行任务超出显示上限 → 不能只按已知模型选组。
+  //   同一账号同时报告 Gemini 与无法匹配的模型 → 不能只按已知模型选组。
   // - tier：unit，纯函数投影，无 I/O。
   describe('multi-group plugin account reads the group in use', () => {
     const DAY_MS = 86_400_000;
@@ -1183,6 +1183,10 @@ describe('plugin engine quota collection', () => {
         usage: history([acpRow('2026-10-11', 'gemini-4-neon', 500)]),
         accountModels: { default: ['claude-sonnet-5-5'] },
         pools: { [agy.providerId]: [account('default', 1)] },
+      }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
+      ['a matched model cannot hide the limits of an unmatched model', {
+        accountModels: { default: ['gemini-4-neon', 'unmapped-model'] },
+        pools: { [agy.providerId]: [account('default', 2)] },
       }, '21', NOW + 6 * DAY_MS + 3 * 3_600_000],
       ['a finished remote task in the controller ledger is not account evidence', {
         usage: history([acpRow('2026-10-11', 'gemini-4-neon', 9_000)]),
