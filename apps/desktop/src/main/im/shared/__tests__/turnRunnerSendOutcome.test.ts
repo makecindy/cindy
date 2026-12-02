@@ -7180,5 +7180,91 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       expect(String(handle.finalize.mock.calls[0][0])).toContain('401 抛错切源成功。');
       await localRunner.disposeAllSessions();
     });
+
+    // Basis: im-turn-flow.md & model-groups.md (early-persisted IM input must pass retryClientId into startup fallback and deduplicated handoff peek; zero-output continuation-only terminal failures must send CONTINUE_AFTER_ERROR_PROMPT without replaying original text).
+    // Coverage gap: previously dispatchQueuedSend startup fallback omitted retryClientId and peeked without clientId, and executeOverloadRetryAsync only checked turn.hadOutput.
+    // Minimal failing input: (1) prePersistedUserMessage + startup rejection; (2) acp-agent-exited with hadOutput=false. Tier: unit.
+    it('passes prePersisted retryClientId during startup fallback and forces continuation prompt on zero-output acp-agent-exited', async () => {
+      const handle = {
+        messageId: 'stream-dedup-and-cont',
+        append: vi.fn(),
+        replace: vi.fn(),
+        finalize: vi.fn(),
+        close: vi.fn(),
+      };
+      mocks.feishuIm.startStreamingText.mockResolvedValue(handle);
+      const sentOnSecond: unknown[] = [];
+      const sentOnThird: unknown[] = [];
+      const firstHarness = createSessionHarness(async () => ({
+        accepted: false,
+        reason: 'provider-rejected-before-dispatch',
+        upstreamStatus: 401,
+      }), SESSION_ID);
+      const secondHarness = createSessionHarness(async (msg) => {
+        sentOnSecond.push(msg);
+        return { accepted: true };
+      }, SESSION_ID);
+      const thirdHarness = createSessionHarness(async (msg) => {
+        sentOnThird.push(msg);
+        return { accepted: true };
+      }, SESSION_ID);
+      let activeSession = firstHarness.session;
+      mocks.getMaker.mockReturnValue({
+        getSession: vi.fn(() => activeSession),
+        createSession: vi.fn(async () => activeSession),
+        recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
+        on: vi.fn((listener: (event: MakerEvent) => void) => {
+          makerEventListeners.push(listener);
+          return () => {
+            makerEventListeners = makerEventListeners.filter((c) => c !== listener);
+          };
+        }),
+      });
+      const tryModelGroupOverloadFallback = vi.fn(async (_sid: string, _opts?: object) => {
+        activeSession = activeSession === firstHarness.session ? secondHarness.session : thirdHarness.session;
+        return {
+          outcome: 'switched' as const,
+          sourceSwitch: { from: 'A', to: 'B' },
+        };
+      });
+      const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
+        canSwitchAccount: vi.fn(async () => false),
+        canUseModelGroupOverloadFallback: vi.fn(async () => true),
+        tryModelGroupOverloadFallback,
+      });
+      const onTurnComplete = vi.fn();
+      await localRunner.runAgentTurn({
+        botContextId: BOT_ID,
+        userId: USER_ID,
+        text: '请执行不可逆文件修改',
+        attachments: [],
+        userMessageId: 'msg-early-dedup',
+        prePersistedUserMessage: { sessionId: SESSION_ID, clientId: 'early-client-42' },
+        onTurnComplete,
+      });
+
+      expect(tryModelGroupOverloadFallback).toHaveBeenNthCalledWith(
+        1,
+        SESSION_ID,
+        expect.objectContaining({ retryClientId: 'early-client-42', fallbackReason: 'auth' }),
+      );
+      expect(mocks.peekPendingHandoff).toHaveBeenCalledWith(SESSION_ID, 'early-client-42');
+      expect(sentOnSecond).toHaveLength(1);
+
+      // Accepted turn drops with zero visible output (remote_agent_lost: immediate continuation-only switch): must send continuation prompt, NOT replay original text!
+      secondHarness.emit({
+        type: 'error',
+        data: { reason: 'remote_agent_lost', message: 'remote agent disconnected mid-turn', isTerminal: true },
+      });
+      await vi.waitFor(() => expect(sentOnThird).toHaveLength(1));
+      const secondFallbackOpts = tryModelGroupOverloadFallback.mock.calls[1]?.[1];
+      expect(secondFallbackOpts).not.toHaveProperty('retryClientId');
+      expect(String((sentOnThird[0] as { content: unknown }).content)).not.toContain('请执行不可逆文件修改');
+
+      thirdHarness.emit({ type: 'text', data: { text: '续跑完成。', isFinal: true } });
+      thirdHarness.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(onTurnComplete).toHaveBeenCalledTimes(1));
+      await localRunner.disposeAllSessions();
+    });
   });
 });

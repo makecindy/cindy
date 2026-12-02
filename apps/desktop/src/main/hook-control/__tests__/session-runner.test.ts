@@ -4056,6 +4056,58 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     expect(multiHopOutcome.finalText).toContain('来源 C 接管成功');
   });
 
+  // Basis: interruptedTurnAutoResume.ts & model-groups.md (accepted continuation-only terminal failure such as acp-agent-exited with zero visible output must force CONTINUE_AFTER_ERROR_PROMPT on retry, never replay original prompt).
+  // Coverage gap: previously Hook retry only checked hadAnyOutput, so zero-output acp-agent-exited replayed original sendContent.
+  // Minimal failing input: Hook turn accepted, zero text emitted, error reason='acp-agent-exited'. Tier: unit.
+  it('官方 Hook 零产出命中 acp-agent-exited 等已受理中断时强制发送续跑指令而不重放原文', async () => {
+    setMainLocale('zh-CN');
+    const sentMessages: unknown[] = [];
+    const firstSession = makeManualSession('sess-new');
+    const secondSession = makeManualSession('sess-new');
+    firstSession.send.mockImplementation(async (msg: unknown, opts: { onAccepted?: () => Promise<void> }) => {
+      sentMessages.push(msg);
+      await opts?.onAccepted?.();
+      return { accepted: true };
+    });
+    secondSession.send.mockImplementation(async (msg: unknown, opts: { onAccepted?: () => Promise<void> }) => {
+      sentMessages.push(msg);
+      await opts?.onAccepted?.();
+      return { accepted: true };
+    });
+    fakeMaker.createSession
+      .mockResolvedValueOnce(firstSession)
+      .mockResolvedValueOnce(secondSession);
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+    h.tryChannelModelGroupOverloadFallback.mockResolvedValueOnce({
+      outcome: 'switched',
+      sourceSwitch: { from: 'ACP A', to: 'Codex B' },
+    });
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({
+      status: 'active', agentKind: 'codex', model: 'gpt-5.4', providerId: 'openai-b',
+      agentDeviceId: null, effort: 'medium', fastMode: false, sdkSessionId: null, workingDir: 'D:/repo',
+    } as never);
+
+    const runner = createMakerHookSessionRunner({ log });
+    const runPromise = runner.run(baseReq({ prompt: 'Hook 不可逆操作原文' }));
+    await vi.waitFor(() => expect(firstSession.send).toHaveBeenCalledTimes(1));
+
+    h.eventCbs.get('sess-new')!({
+      type: 'error',
+      data: { reason: 'remote_agent_lost', message: 'remote agent disconnected mid-turn', isTerminal: true },
+    });
+    await vi.waitFor(() => expect(secondSession.send).toHaveBeenCalledTimes(1));
+
+    expect(h.tryChannelModelGroupOverloadFallback.mock.calls[0]?.[1]).not.toHaveProperty('retryClientId');
+    expect(String((sentMessages[1] as { content: unknown }).content)).not.toContain('Hook 不可逆操作原文');
+
+    h.eventCbs.get('sess-new')!({ type: 'text', data: { text: 'Hook 续跑完成', isFinal: true } });
+    h.eventCbs.get('sess-new')!({ type: 'done', data: null });
+    const outcome = await runPromise;
+    expect(outcome.status).toBe('ok');
+    expect(outcome.finalText).toContain('Hook 续跑完成');
+  });
+
   it.each([
     ['output-limit', 'partial answer'],
     ['output-limit', ''],

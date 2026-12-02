@@ -2247,6 +2247,7 @@ export function createMakerHookSessionRunner(
         let sameSourceRetryAttempt = 0;
         let totalOverloadAttempts = 0;
         let hadAnyOutput = false;
+        let forceContinuation = false;
         while (true) {
           let err: unknown;
           let errData: unknown;
@@ -2320,6 +2321,8 @@ export function createMakerHookSessionRunner(
           if (recovery.action === 'stop') {
             return await failTerminally();
           }
+          forceContinuation = forceContinuation || recovery.forceContinuation;
+          const useContinuationPrompt = hadAnyOutput || forceContinuation;
           releaseAttemptResources();
           let sourceSwitch: { from: string; to: string } | undefined;
           let switchCause: ModelGroupSwitchCause = 'overload';
@@ -2335,7 +2338,7 @@ export function createMakerHookSessionRunner(
             const fallbackResult = activeSessionControl.tryChannelModelGroupOverloadFallback
               ? await activeSessionControl.tryChannelModelGroupOverloadFallback(req.sessionId, {
                   hasImages,
-                  ...(!hadAnyOutput && userMessagePersisted ? { retryClientId: turnChangeAnchorClientId } : {}),
+                  ...(!useContinuationPrompt && userMessagePersisted ? { retryClientId: turnChangeAnchorClientId } : {}),
                   ...(recovery.accountUnavailable ? { accountUnavailable: true } : {}),
                   ...(recovery.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
                   ...(recovery.cause !== 'overload' ? { fallbackReason: recovery.cause } : {}),
@@ -2427,7 +2430,7 @@ export function createMakerHookSessionRunner(
               hasImages ? { hasImages: true } : undefined,
             );
               let retryHandoff: string | undefined;
-              const retryOption = !hadAnyOutput
+              const retryOption = !useContinuationPrompt
                 ? {
                     userClientId: turnChangeAnchorClientId,
                     onHandoff: (_full: string, forRetry: string) => { retryHandoff = forRetry; },
@@ -2511,10 +2514,10 @@ export function createMakerHookSessionRunner(
 
               const retryPendingHandoff = await readImRuntimePorts().pendingHandoff.peek(
                 session.id,
-                !hadAnyOutput ? turnChangeAnchorClientId : undefined,
+                !useContinuationPrompt ? turnChangeAnchorClientId : undefined,
               );
               const effectiveHandoff = retryHandoff ?? retryPendingHandoff;
-              const retryBaseContent = hadAnyOutput ? CONTINUE_AFTER_ERROR_PROMPT : sendContent;
+              const retryBaseContent = useContinuationPrompt ? CONTINUE_AFTER_ERROR_PROMPT : sendContent;
               const retryMessage: UserMessage = effectiveHandoff
                 ? (prependHandoffToUserMessage(
                     { type: 'user', content: retryBaseContent },
@@ -2531,7 +2534,7 @@ export function createMakerHookSessionRunner(
                   ? {
                       [MAIN_OWNED_SEND_CONTEXT]: {
                         origin: trustedChannelOrigin,
-                        rawChannelText: hadAnyOutput ? CONTINUE_AFTER_ERROR_PROMPT : userText,
+                        rawChannelText: useContinuationPrompt ? CONTINUE_AFTER_ERROR_PROMPT : userText,
                         ...(autoReviewReferences ? { autoReviewReferences } : {}),
                       },
                     }
@@ -2540,7 +2543,7 @@ export function createMakerHookSessionRunner(
                   ? {
                       resolveAutoReviewUserIntent: async () => {
                         const history = await readHookRetryAutoReviewHistory(session.id).catch(() => []);
-                        if (hadAnyOutput) return restoreAutoReviewUserIntent(history);
+                        if (useContinuationPrompt) return restoreAutoReviewUserIntent(history);
                         return restoreAutoReviewUserIntent(history, {
                           clientId: turnChangeAnchorClientId,
                           content: typeof userMessageContent === 'string' ? { text: userMessageContent } : userMessageContent,
@@ -2562,7 +2565,7 @@ export function createMakerHookSessionRunner(
                     refineHookTaskTitle(req, req.userText?.trim() || req.source?.userText?.trim() || '');
                     await persistHookUserMessage();
                     void ports.touchUserSendInDb(session.id).catch(() => undefined);
-                  } else if (hadAnyOutput) {
+                  } else if (useContinuationPrompt) {
                     await ports.createMessage(session.id, {
                       clientId: retryClientId,
                       role: 'user',
@@ -2590,7 +2593,7 @@ export function createMakerHookSessionRunner(
                   }
                   await readImRuntimePorts().sessionControl.beginTurnChangeSetAtDispatch(
                     session,
-                    hadAnyOutput ? retryClientId : turnChangeAnchorClientId,
+                    useContinuationPrompt ? retryClientId : turnChangeAnchorClientId,
                   );
                   retryTurnChangeSetStarted = true;
                 },

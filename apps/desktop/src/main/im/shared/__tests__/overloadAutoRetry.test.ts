@@ -351,6 +351,43 @@ describe('createChannelModelGroupOverloadFallback', () => {
       modelGroupAutoSwitch: true,
     })).toMatchObject({ action: 'switch-model-group', accountUnavailable: false });
 
+    // Claude rate_limit_event 携带 usageResetAt 时，即使正文只是 "Rate limit reached" 也应归为 connection/usage-limit 立即换源
+    expect(decideChannelFallbackRecovery({
+      errorData: {
+        sdkError: 'rate_limit',
+        errorStatus: 429,
+        usageLimit: true,
+        usageResetAt: 1_800_000_000_000,
+        message: 'Rate limit reached',
+      },
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      accountUnavailable: true,
+      cause: 'usage-limit',
+      forceContinuation: false,
+    });
+
+    // 已受理 continuation-only 中断（即使零可见产出）必须强制 forceContinuation=true，禁止重放原用户消息
+    for (const reason of ['turn_no_event_timeout', 'upstream_response_idle_timeout', 'acp-agent-exited', 'remote_agent_lost']) {
+      const decision = decideChannelFallbackRecovery({
+        errorData: { reason, message: 'stalled after accept' },
+        sameSourceAttempt: 0,
+        hasOutput: false,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: true,
+      });
+      expect(decision.action).not.toBe('stop');
+      if (decision.action !== 'stop') {
+        expect(decision.forceContinuation).toBe(true);
+      }
+    }
+
     // 接受状态未知的 TurnDispatchUnconfirmedError 严禁盲目重放（避免重复副作用）
     const unconfirmedErr = Object.assign(new Error('Pi prompt acceptance timed out'), {
       name: 'TurnDispatchUnconfirmedError',

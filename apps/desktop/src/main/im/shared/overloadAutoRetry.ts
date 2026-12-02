@@ -34,6 +34,7 @@ import { classifyTurnOverload } from '../../goal-host/usageLimit.js';
 import { readImRuntimePorts } from './runtimePorts.js';
 import {
   interruptedTurnResumeDelayMs,
+  isContinuationOnlyAutoResumeReason,
   type InterruptedTurnErrorSignals,
 } from '../../maker-ipc/interruptedTurnAutoResume.js';
 import {
@@ -304,12 +305,16 @@ export function extractChannelTurnErrorSignals(
       ?? extractHttpStatusFromMessage(message);
     const codexErrorInfo = readStringField(record, 'codexErrorInfo');
     const usageLimit = record.usageLimit === true || extracted.usageLimit === true;
+    const usageResetAt = readNumberField(record, 'usageResetAt');
+    const pendingToolCount = readNumberField(record, 'pendingToolCount');
     const providerGroupUsageLimit = readProviderGroupUsageLimit(record.providerGroupUsageLimit, message);
     return {
       ...(reason ? { reason } : {}),
       ...(sdkError ? { sdkError } : {}),
       ...(errorStatus !== undefined ? { errorStatus } : {}),
+      ...(pendingToolCount !== undefined ? { pendingToolCount } : {}),
       ...(usageLimit ? { usageLimit: true } : {}),
+      ...(usageResetAt !== undefined ? { usageResetAt } : {}),
       ...(codexErrorInfo ? { codexErrorInfo } : {}),
       ...(providerGroupUsageLimit ? { providerGroupUsageLimit } : {}),
       message,
@@ -344,6 +349,8 @@ export function extractChannelTurnErrorSignals(
       ?? extractHttpStatusFromMessage(message);
     const codexErrorInfo = readStringField(record, 'codexErrorInfo');
     const usageLimit = record.usageLimit === true || extracted.usageLimit === true;
+    const usageResetAt = readNumberField(record, 'usageResetAt');
+    const pendingToolCount = readNumberField(record, 'pendingToolCount');
     const toolLoop = record.toolLoop && typeof record.toolLoop === 'object'
       ? (record.toolLoop as AgentInputToolLoopDetails)
       : undefined;
@@ -355,7 +362,9 @@ export function extractChannelTurnErrorSignals(
       ...(reason ? { reason } : {}),
       ...(sdkError ? { sdkError } : {}),
       ...(errorStatus !== undefined ? { errorStatus } : {}),
+      ...(pendingToolCount !== undefined ? { pendingToolCount } : {}),
       ...(usageLimit ? { usageLimit: true } : {}),
+      ...(usageResetAt !== undefined ? { usageResetAt } : {}),
       ...(codexErrorInfo ? { codexErrorInfo } : {}),
       ...(toolLoop ? { toolLoop } : {}),
       ...(outputLimit ? { outputLimit } : {}),
@@ -396,6 +405,12 @@ export type ChannelFallbackRecoveryDecision =
       attempt: number;
       maxAttempts: number;
       delayMs: number;
+      /**
+       * 已产出内容，或属于已受理续跑型中断（`turn_no_event_timeout` / `upstream_response_idle_timeout` /
+       * `codex_reconnect_stalled` / `acp-agent-exited` / `remote_agent_closed` / `remote_agent_lost`），
+       * 执行器必须发送 `CONTINUE_AFTER_ERROR_PROMPT`，不得按零产出重放原用户消息。
+       */
+      forceContinuation: boolean;
     }
   | {
       action: 'switch-model-group';
@@ -405,6 +420,7 @@ export type ChannelFallbackRecoveryDecision =
       providerGroupExhausted: boolean;
       cause: ModelGroupSwitchCause;
       allowBotFallback: boolean;
+      forceContinuation: boolean;
     };
 
 /**
@@ -432,6 +448,8 @@ export function decideChannelFallbackRecovery(input: {
   if (isTurnDispatchUnconfirmedError(input.errorData)) return { action: 'stop' };
   const signals = extractChannelTurnErrorSignals(input.errorData, input.errorReason);
   if (signals.reason === 'UPSTREAM_OVERLOADED') return { action: 'stop' };
+  const forceContinuation =
+    input.hasOutput || (!input.fromStartupFailure && isContinuationOnlyAutoResumeReason(signals.reason));
 
   if (!input.fromStartupFailure && isChannelOverloadError(input.errorData, input.errorReason)) {
     const overloadDecision = decideChannelOverloadRecovery(input);
@@ -442,10 +460,11 @@ export function decideChannelFallbackRecovery(input: {
         providerGroupExhausted: false,
         cause: 'overload',
         allowBotFallback: input.botFallback === true,
+        forceContinuation,
       };
     }
     if (overloadDecision.action === 'retry-same-source') {
-      return overloadDecision;
+      return { ...overloadDecision, forceContinuation };
     }
     // 未绑智能路由但为伙伴任务，且过载同源重试不适用/已耗尽时，允许伙伴静态备用链接替。
     if (input.botFallback === true && !input.modelGroupAutoSwitch && isBotCandidateUnavailable(signals)) {
@@ -460,6 +479,7 @@ export function decideChannelFallbackRecovery(input: {
         providerGroupExhausted: false,
         cause: 'overload',
         allowBotFallback: true,
+        forceContinuation,
       };
     }
     return { action: 'stop' };
@@ -480,6 +500,7 @@ export function decideChannelFallbackRecovery(input: {
         attempt,
         maxAttempts: maxSameSource,
         delayMs: interruptedTurnResumeDelayMs(attempt, input.random),
+        forceContinuation,
       };
     }
     const providerGroupExhausted =
@@ -493,6 +514,7 @@ export function decideChannelFallbackRecovery(input: {
       providerGroupExhausted,
       cause: modelGroupSwitchCause(signals, scope),
       allowBotFallback: input.botFallback === true,
+      forceContinuation,
     };
   }
 
@@ -505,6 +527,7 @@ export function decideChannelFallbackRecovery(input: {
       providerGroupExhausted: false,
       cause: modelGroupSwitchCause(signals, null),
       allowBotFallback: true,
+      forceContinuation,
     };
   }
 

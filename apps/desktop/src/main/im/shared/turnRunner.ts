@@ -294,6 +294,8 @@ interface TurnState {
   done: boolean;
   /** 本轮是否已收到模型实质输出（文本 / 工具调用 / 工具结果），决定过载重试走续跑还是重发。 */
   hadOutput: boolean;
+  /** 本轮已受理但命中 continuation-only 中断后锁定为续跑模式，避免零可见产出时重放原文引发重复副作用。 */
+  forceContinuationOnRetry: boolean;
   /** 本轮是否已收到底层引擎发出的非终止过载重试进度事件。 */
   hadInTurnOverloadRetry: boolean;
   /** 本轮在当前来源上已执行的同源过载重试次数（智能路由换源后归 0）。 */
@@ -1548,6 +1550,7 @@ export function createTurnRunner(
       allowedFileRoots,
       done: false,
       hadOutput: false,
+      forceContinuationOnRetry: false,
       hadInTurnOverloadRetry: false,
       sameSourceOverloadRetryCount: 0,
       overloadRetryCount: 0,
@@ -2197,7 +2200,9 @@ export function createTurnRunner(
       // session-agent-switch:本路径直发 session.send(不经 makerSendTransaction),
       // 交接注入自己接——切换后首条消息若来自 IM 渠道,新引擎同样需要交接上下文
       // (2026-07-20 审计)。落库(persistUserMessage)仍是渠道原文。
-      const pendingHandoff = await agentHandoffPending.peek(rowId);
+      const pendingHandoff = item.prePersistedUserMessage?.clientId
+        ? await agentHandoffPending.peek(rowId, item.prePersistedUserMessage.clientId)
+        : await agentHandoffPending.peek(rowId);
       const withHandoff = pendingHandoff
         ? prependHandoffToUserMessage(
             item.userMessage as Parameters<typeof prependHandoffToUserMessage>[0],
@@ -2539,6 +2544,9 @@ export function createTurnRunner(
         try {
           fallbackResult = await deps.tryModelGroupOverloadFallback(rowId, {
             hasImages,
+            ...(item.prePersistedUserMessage?.clientId
+              ? { retryClientId: item.prePersistedUserMessage.clientId }
+              : {}),
             accountUnavailable: decision.accountUnavailable,
             providerGroupExhausted: decision.providerGroupExhausted,
             fallbackReason: decision.cause,
@@ -2715,6 +2723,9 @@ export function createTurnRunner(
           try {
             fallbackResult = await deps.tryModelGroupOverloadFallback(rowId, {
               hasImages,
+              ...(item.prePersistedUserMessage?.clientId
+                ? { retryClientId: item.prePersistedUserMessage.clientId }
+                : {}),
               accountUnavailable: decision.accountUnavailable,
               providerGroupExhausted: decision.providerGroupExhausted,
               fallbackReason: decision.cause,
@@ -4839,6 +4850,9 @@ export function createTurnRunner(
       await handleTurnErrorAsync(state, userId, errData);
       return;
     }
+    if (decision.forceContinuation) {
+      turn.forceContinuationOnRetry = true;
+    }
     // 释放上一 attempt 的交互路由与工具作用域（保留 headlessSetupClosed=false 以便重试轮重新登记）。
     releaseTurnInteractionRoute(turn, 'overload_retry');
     turn.releaseHeadlessSetupTurn?.();
@@ -4911,6 +4925,7 @@ export function createTurnRunner(
     try {
       let retryHandoff: string | undefined;
       let sourceSwitch: { from: string; to: string } | undefined;
+      const useContinuationPrompt = turn.hadOutput || turn.forceContinuationOnRetry;
       if (plan.mode === 'switch-model-group') {
         const hasImages =
           item.attachments.some((att) => att.kind === 'image') ||
@@ -4925,7 +4940,7 @@ export function createTurnRunner(
           fallbackResult = deps.tryModelGroupOverloadFallback
             ? await deps.tryModelGroupOverloadFallback(rowId, {
                 hasImages,
-                ...(!turn.hadOutput && item.prePersistedUserMessage?.clientId
+                ...(!useContinuationPrompt && item.prePersistedUserMessage?.clientId
                   ? { retryClientId: item.prePersistedUserMessage.clientId }
                   : {}),
                 ...(plan.accountUnavailable ? { accountUnavailable: true } : {}),
@@ -4958,7 +4973,7 @@ export function createTurnRunner(
         }
       } else {
         const retryOption =
-          !turn.hadOutput && item.prePersistedUserMessage?.clientId
+          !useContinuationPrompt && item.prePersistedUserMessage?.clientId
             ? {
                 userClientId: item.prePersistedUserMessage.clientId,
                 onHandoff: (_full: string, forRetry: string) => {
@@ -4990,10 +5005,10 @@ export function createTurnRunner(
       if (!isStillCurrent()) return;
       const retryPendingHandoff = await agentHandoffPending.peek(
         rowId,
-        !turn.hadOutput ? item.prePersistedUserMessage?.clientId : undefined,
+        !useContinuationPrompt ? item.prePersistedUserMessage?.clientId : undefined,
       );
       const effectiveHandoff = retryHandoff ?? retryPendingHandoff;
-      const baseMsg = turn.hadOutput
+      const baseMsg = useContinuationPrompt
         ? ({ type: 'user', content: CONTINUE_AFTER_ERROR_PROMPT } as typeof item.userMessage)
         : item.userMessage;
       const retryOutgoing = effectiveHandoff
@@ -5012,7 +5027,7 @@ export function createTurnRunner(
         state.makerSession,
         item,
         runtime.readAutoReviewHistory,
-        { hadOutput: turn.hadOutput },
+        { hadOutput: useContinuationPrompt },
       );
       const sendResult = await sendWithDirectTurn(rowId, prepare => state.makerSession.send(retryOutgoing as typeof item.userMessage, {
         planMode: false,
@@ -5021,7 +5036,7 @@ export function createTurnRunner(
           : { kind: 'user', surface: 'im' },
         [MAIN_OWNED_SEND_CONTEXT]: {
           origin: { kind: 'im', channel, taskId: turn.userMessageId ?? undefined },
-          rawChannelText: turn.hadOutput ? CONTINUE_AFTER_ERROR_PROMPT : item.text,
+          rawChannelText: useContinuationPrompt ? CONTINUE_AFTER_ERROR_PROMPT : item.text,
           ...(item.autoReviewReferences ? { autoReviewReferences: item.autoReviewReferences } : {}),
         },
         ...retryAutoReviewSend.sendOptions,
@@ -5128,7 +5143,7 @@ export function createTurnRunner(
         onAccepted: async () => {
           if (!markAttachedImTurnHeadlessDispatched(turn, rowId, turn.reusesExistingSession === true)) return;
           const replyTargetClientId = item.prePersistedUserMessage?.clientId;
-          if (turn.hadOutput) {
+          if (useContinuationPrompt) {
             const persisted = await persistUserMessage({
               sessionId: rowId,
               text: CONTINUE_AFTER_ERROR_PROMPT,
