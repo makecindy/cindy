@@ -67,7 +67,7 @@ import {
   type RemoteAgentReverseRequest,
   type RemoteAgentTeardownReason,
 } from '@cindy/device-link';
-import { AgentNotAuthenticatedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
+import { ASYNC_QUESTION_ANSWER, AgentNotAuthenticatedError, AgentStartupStoppedError, TurnDispatchRejectedError, type AgentEvent, type AppliedRemoteRuntimeSelection, type AgentSessionHandle, type SendOptions, type DeviceHostedLinkActivity, type InteractionRequest, type ForkSdkSessionOptions, type ForkSdkSessionResult } from '@cindy/maker-core';
 import { isSupportedRuntimeEffort } from '../../maker-ipc/runtimeSelectionAxes.js';
 
 import { EXEC_SERVER_WS_PATH } from '../controller/execServerRelay';
@@ -129,13 +129,14 @@ import { createRunTunnel, type RunTunnel, type TunnelHttpRequest, type TunnelHtt
 import { createProviderToolResultsInterceptor } from './providerToolResults';
 import {
   createHostMemorySampler,
-  memoryDangerThresholds,
+  evaluateMemoryPressure,
   resolveIdleResidentReclaimPolicy,
   type HostMemoryReader,
   type IdleResidentReclaimPolicy,
 } from './idleReclaimPolicy.js';
 export {
   DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY,
+  type HostMemoryPressureLevel,
   type HostMemoryReader,
   type HostMemorySnapshot,
   type IdleResidentReclaimPolicy,
@@ -1609,9 +1610,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (cooldownElapsed && (pressureEligible.length > 0 || memoryPressureActive)) {
           const snapshot = memorySampler.sample(t);
           if (snapshot) {
-            const { enterBytes, exitBytes } = memoryDangerThresholds(snapshot.totalBytes, idleReclaimPolicy);
-            if (snapshot.availableBytes < enterBytes) memoryPressureActive = true;
-            else if (snapshot.availableBytes >= exitBytes) memoryPressureActive = false;
+            const evaluation = evaluateMemoryPressure(snapshot, memoryPressureActive, idleReclaimPolicy);
+            memoryPressureActive = evaluation.active;
             if (memoryPressureActive && pressureEligible.length > 0) {
               let taken = 0;
               for (const run of pressureEligible) {
@@ -1620,8 +1620,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
                 if (!reclaimColdRun(run, 'memory-pressure', idleReclaimPolicy.memoryPressureMinIdleMs, t, {
                   availableMiB: Math.round(snapshot.availableBytes / (1024 * 1024)),
                   totalMiB: Math.round(snapshot.totalBytes / (1024 * 1024)),
-                  enterMiB: Math.round(enterBytes / (1024 * 1024)),
-                  exitMiB: Math.round(exitBytes / (1024 * 1024)),
+                  enterMiB: Math.round(evaluation.enterBytes / (1024 * 1024)),
+                  exitMiB: Math.round(evaluation.exitBytes / (1024 * 1024)),
+                  ...(snapshot.pressureLevel ? { pressureLevel: snapshot.pressureLevel } : {}),
+                  ...(snapshot.compressedBytes !== undefined
+                    ? { compressedMiB: Math.round(snapshot.compressedBytes / (1024 * 1024)) }
+                    : {}),
                 }, (reclaimed) => {
                   memoryReclaimInFlight.delete(run);
                   // 冷却从进程实际关闭完成起算，并作废回收前的低内存缓存，确保下一批依据回收后新鲜样本重估。
@@ -2338,11 +2342,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         );
       }
       handle.setInteractionResolver(async (request: InteractionRequest) => {
-        if (request.kind === 'ask_user_question' && request.delivery === 'async') {
-          run.asyncQuestionsPending = (run.asyncQuestionsPending ?? 0) + Math.max(1, request.questions.length);
-        }
         const reply = await reverse(run, { type: 'interaction', request });
-        if (reply.type === 'interaction') return reply.result as Awaited<ReturnType<Parameters<AgentSessionHandle['setInteractionResolver']>[0]>>;
+        if (reply.type === 'interaction') {
+          if (request.kind === 'ask_user_question' && request.delivery === 'async') {
+            run.asyncQuestionsPending = (run.asyncQuestionsPending ?? 0) + Math.max(1, request.questions.length);
+          }
+          return reply.result as Awaited<ReturnType<Parameters<AgentSessionHandle['setInteractionResolver']>[0]>>;
+        }
         throw new Error(reply.type === 'error' ? reply.error.message : 'interaction failed');
       });
       append(run, { t: 'started', handle: {
@@ -3620,6 +3626,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           }
         }
       }
+      let isAsyncQuestionAnswer = false;
       if (method === 'send' || method === 'steer') {
         const message = await decodeUserMessage(args[0], (data, ext) => writeAttachment(run, data, ext));
         const opts = await decodeSendOptions(args[1], {
@@ -3631,6 +3638,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           },
           writeAttachment: (data, ext) => writeAttachment(run, data, ext),
         });
+        isAsyncQuestionAnswer = opts[ASYNC_QUESTION_ANSWER] === true;
         callArgs = [message, opts];
       }
       if (run.closing) fail('REMOTE_AGENT_EXPIRED', 'task has ended');
@@ -3694,6 +3702,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           value = await (target as (...a: unknown[]) => unknown).apply(handle, callArgs);
         }
         if (method === 'send') run.terminalOwnership?.acceptSend(callId);
+        // 仅在带 ASYNC_QUESTION_ANSWER 标记的回答调用被底层句柄接受后才递减未答卡计数；
+        // 普通用户/定时/协同/自动续跑输入以及被拒绝后回退 send 的 steer 绝不误减。
+        if (isAsyncQuestionAnswer && run.asyncQuestionsPending) {
+          run.asyncQuestionsPending = Math.max(0, run.asyncQuestionsPending - 1);
+        }
       } catch (error) {
         rollbackProvider?.();
         throw error;
@@ -3707,7 +3720,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }
         run.authorizedModel = effectiveModel;
       }
-      if (method === 'commitRewindFiles' && run.kind === 'claude-code') run.rewindPending = true;
+      if (method === 'commitRewindFiles') {
+        if (run.kind === 'claude-code') run.rewindPending = true;
+        run.asyncQuestionsPending = 0;
+      }
       append(run, { t: 'result', callId, ok: true, ...(value !== undefined ? { value: JSON.parse(JSON.stringify(value)) } : {}) });
       if (runtimeSelectionMutated) run.runtimeSelectionPending = false;
     } catch (error) {
@@ -4844,12 +4860,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         if (request.method === 'send' || request.method === 'abort' || request.method === 'compactSession'
           || request.method === 'commitRewindFiles' || request.method === 'setModel') {
           run.nativeHistoryCheckpoint = undefined;
-        }
-        // abort 不清除未答异步提问卡（Session.abort 显式保留提问卡）；多题异步提问按回答逐卡递减，rewind 整体清零。
-        if ((request.method === 'send' || request.method === 'steer') && run.asyncQuestionsPending) {
-          run.asyncQuestionsPending = Math.max(0, run.asyncQuestionsPending - 1);
-        } else if (request.method === 'commitRewindFiles') {
-          run.asyncQuestionsPending = 0;
         }
         run.activeAt = now();
         void call(run, request.callId, request.method, request.payload);

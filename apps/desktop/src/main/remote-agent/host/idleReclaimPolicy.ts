@@ -10,14 +10,19 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import { promisify } from 'node:util';
 
-import { parseVmStatAvailableBytes } from '../../machines/sshStatus.js';
-
 const execFileAsync = promisify(execFile);
 const GIB = 1024 * 1024 * 1024;
+const SMALL_HOST_MEMORY_MAX_BYTES = 16 * GIB;
+
+export type HostMemoryPressureLevel = 'normal' | 'warn' | 'critical';
 
 export interface HostMemorySnapshot {
   totalBytes: number;
   availableBytes: number;
+  /** 操作系统原生内存压力等级（如 macOS `kern.memorystatus_vm_pressure_level`）。 */
+  pressureLevel?: HostMemoryPressureLevel;
+  /** 操作系统压缩器占用的物理内存字节数（如 macOS `vm_stat` 的 `Pages occupied by compressor`）。 */
+  compressedBytes?: number;
 }
 
 export type HostMemoryReader = () => HostMemorySnapshot | null | Promise<HostMemorySnapshot | null>;
@@ -46,6 +51,10 @@ export interface IdleResidentReclaimPolicy {
   memoryDangerExitRatio: number;
   /** 退出内存危险水位的可用内存绝对上限（字节）。 */
   memoryDangerExitMaxBytes: number;
+  /** 进入内存危险水位的压缩器物理占用比例（如 macOS 内存压缩抖动兜底）。 */
+  memoryCompressedEnterRatio: number;
+  /** 退出内存危险水位的压缩器物理占用比例（迟滞恢复水位）。 */
+  memoryCompressedExitRatio: number;
   /** 内存危险水位提前回收的最小空闲门槛（毫秒）。 */
   memoryPressureMinIdleMs: number;
   /** 内存危险水位每轮最多温和回收的冷进程数。 */
@@ -68,12 +77,27 @@ export const DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY: Readonly<IdleResidentReclaimP
   memoryDangerEnterMaxBytes: 4 * GIB,
   memoryDangerExitRatio: 0.16,
   memoryDangerExitMaxBytes: 6 * GIB,
+  memoryCompressedEnterRatio: 0.25,
+  memoryCompressedExitRatio: 0.15,
   memoryPressureMinIdleMs: 5 * 60_000,
   memoryPressureEvictBatch: 2,
   memoryPressureCooldownMs: 15_000,
   memorySampleIntervalMs: 15_000,
   memorySampleMaxAgeMs: 60_000,
 };
+
+/** 16 GiB 及以下宿主机采用更温和的默认空闲驻留水位（12/8），避免大量空闲进程占满物理内存并触发压缩。 */
+export function defaultIdleResidentWatermarks(
+  totalBytes: number = os.totalmem(),
+): { maxIdleResident: number; targetIdleResident: number } {
+  if (Number.isFinite(totalBytes) && totalBytes > 0 && totalBytes <= SMALL_HOST_MEMORY_MAX_BYTES) {
+    return { maxIdleResident: 12, targetIdleResident: 8 };
+  }
+  return {
+    maxIdleResident: DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.maxIdleResident,
+    targetIdleResident: DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.targetIdleResident,
+  };
+}
 
 function clampFinite(value: number, fallback: number, min: number, max = Number.POSITIVE_INFINITY): number {
   if (!Number.isFinite(value)) return fallback;
@@ -82,6 +106,7 @@ function clampFinite(value: number, fallback: number, min: number, max = Number.
 
 export function resolveIdleResidentReclaimPolicy(
   override?: Partial<IdleResidentReclaimPolicy> | false,
+  totalBytes: number = os.totalmem(),
 ): IdleResidentReclaimPolicy {
   if (override === false) {
     return {
@@ -91,8 +116,13 @@ export function resolveIdleResidentReclaimPolicy(
       memoryPressureEnabled: false,
     };
   }
-  const merged = { ...DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY, ...override };
-  const maxIdleResident = Math.floor(clampFinite(merged.maxIdleResident, DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.maxIdleResident, 0));
+  const watermarks = defaultIdleResidentWatermarks(totalBytes);
+  const merged = {
+    ...DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY,
+    ...watermarks,
+    ...override,
+  };
+  const maxIdleResident = Math.floor(clampFinite(merged.maxIdleResident, watermarks.maxIdleResident, 0));
   const defaultTarget = override?.maxIdleResident !== undefined && override.targetIdleResident === undefined
     ? Math.floor(maxIdleResident * 0.75)
     : merged.targetIdleResident;
@@ -112,6 +142,18 @@ export function resolveIdleResidentReclaimPolicy(
     DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.memoryDangerExitMaxBytes,
     memoryDangerEnterMaxBytes,
   );
+  const memoryCompressedEnterRatio = clampFinite(
+    merged.memoryCompressedEnterRatio,
+    DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.memoryCompressedEnterRatio,
+    0,
+    1,
+  );
+  const memoryCompressedExitRatio = clampFinite(
+    merged.memoryCompressedExitRatio,
+    DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.memoryCompressedExitRatio,
+    0,
+    memoryCompressedEnterRatio,
+  );
   return {
     maxIdleResident,
     targetIdleResident,
@@ -122,6 +164,8 @@ export function resolveIdleResidentReclaimPolicy(
     memoryDangerEnterMaxBytes,
     memoryDangerExitRatio,
     memoryDangerExitMaxBytes,
+    memoryCompressedEnterRatio,
+    memoryCompressedExitRatio,
     memoryPressureMinIdleMs: clampFinite(merged.memoryPressureMinIdleMs, DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.memoryPressureMinIdleMs, 0),
     memoryPressureEvictBatch: Math.floor(clampFinite(merged.memoryPressureEvictBatch, DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.memoryPressureEvictBatch, 1)),
     memoryPressureCooldownMs: clampFinite(merged.memoryPressureCooldownMs, DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY.memoryPressureCooldownMs, 0),
@@ -148,12 +192,106 @@ export function memoryDangerThresholds(
   return { enterBytes, exitBytes };
 }
 
+/**
+ * 带迟滞的内存压力状态转移：
+ * - 任一危险信号触发（低可用内存 / OS 原生压力 warn|critical / 压缩器占物理内存过高）即进入压力态；
+ * - 仅当全部信号均恢复至安全退出水位后才退出压力态，防止临界抖动。
+ */
+export function evaluateMemoryPressure(
+  snapshot: HostMemorySnapshot,
+  currentlyActive: boolean,
+  policy: Pick<
+    IdleResidentReclaimPolicy,
+    | 'memoryDangerEnterRatio'
+    | 'memoryDangerEnterMaxBytes'
+    | 'memoryDangerExitRatio'
+    | 'memoryDangerExitMaxBytes'
+    | 'memoryCompressedEnterRatio'
+    | 'memoryCompressedExitRatio'
+  >,
+): { active: boolean; enterBytes: number; exitBytes: number } {
+  const { enterBytes, exitBytes } = memoryDangerThresholds(snapshot.totalBytes, policy);
+  const compressedEnabled = policy.memoryCompressedEnterRatio > 0 && snapshot.compressedBytes !== undefined;
+  const compressedEnterBytes = Math.round(snapshot.totalBytes * policy.memoryCompressedEnterRatio);
+  const compressedExitBytes = Math.round(snapshot.totalBytes * policy.memoryCompressedExitRatio);
+  const entering = snapshot.availableBytes < enterBytes
+    || snapshot.pressureLevel === 'warn'
+    || snapshot.pressureLevel === 'critical'
+    || (compressedEnabled && snapshot.compressedBytes! >= compressedEnterBytes);
+  if (entering) return { active: true, enterBytes, exitBytes };
+  const recovered = snapshot.availableBytes >= exitBytes
+    && (snapshot.pressureLevel === undefined || snapshot.pressureLevel === 'normal')
+    && (!compressedEnabled || snapshot.compressedBytes! <= compressedExitBytes);
+  return { active: recovered ? false : currentlyActive, enterBytes, exitBytes };
+}
+
 export function normalizeMemorySnapshot(sample: HostMemorySnapshot | null | undefined): HostMemorySnapshot | null {
   if (!sample) return null;
-  const { totalBytes, availableBytes } = sample;
+  const { totalBytes, availableBytes, pressureLevel, compressedBytes } = sample;
   if (!Number.isFinite(totalBytes) || totalBytes <= 0) return null;
   if (!Number.isFinite(availableBytes) || availableBytes < 0 || availableBytes > totalBytes) return null;
-  return { totalBytes, availableBytes };
+  const validPressure = pressureLevel === 'normal' || pressureLevel === 'warn' || pressureLevel === 'critical'
+    ? pressureLevel
+    : undefined;
+  const validCompressed = compressedBytes !== undefined
+    && Number.isFinite(compressedBytes)
+    && compressedBytes >= 0
+    && compressedBytes <= totalBytes
+    ? compressedBytes
+    : undefined;
+  return {
+    totalBytes,
+    availableBytes,
+    ...(validPressure !== undefined ? { pressureLevel: validPressure } : {}),
+    ...(validCompressed !== undefined ? { compressedBytes: validCompressed } : {}),
+  };
+}
+
+/** 解析 macOS `sysctl -n kern.memorystatus_vm_pressure_level`（1=normal, 2=warn, 4=critical）。 */
+export function parseDarwinMemoryPressureLevel(output: string): HostMemoryPressureLevel | undefined {
+  const parsed = Number(output.trim());
+  if (!Number.isInteger(parsed)) return undefined;
+  if (parsed === 1) return 'normal';
+  if (parsed === 2) return 'warn';
+  if (parsed >= 4) return 'critical';
+  return undefined;
+}
+
+/**
+ * 解析 macOS `vm_stat` 输出，解决仅用 `free + inactive + speculative` 在内存压缩场景下失真的问题：
+ * - `Pages inactive` 同时包含文件缓存页和脏匿名页；当 `File-backed pages` 存在时，将可立即回收的
+ *   inactive 页限制在 `min(inactive, fileBacked)`，避免把待压缩/换出的匿名页误算为可用内存；
+ * - 同步提取 `Pages occupied by compressor` 作为 `compressedBytes`，兜底重度内存压缩场景。
+ */
+export function parseDarwinVmStatSnapshot(
+  output: string,
+  totalBytes: number,
+  pressureLevel?: HostMemoryPressureLevel,
+): HostMemorySnapshot | null {
+  const pageSize = Number(/page size of (\d+) bytes/.exec(output)?.[1]);
+  if (!Number.isFinite(pageSize) || pageSize <= 0) return null;
+  const readMetric = (label: string): number | null => {
+    const match = new RegExp(`^${label}:\\s+(\\d+)\\.`, 'm').exec(output);
+    return match ? Number(match[1]) : null;
+  };
+  const free = readMetric('Pages free');
+  const inactive = readMetric('Pages inactive');
+  if (free === null || inactive === null) return null;
+  const speculative = readMetric('Pages speculative') ?? 0;
+  const purgeable = readMetric('Pages purgeable') ?? 0;
+  const fileBacked = readMetric('File-backed pages');
+  const compressorOccupied = readMetric('Pages occupied by compressor');
+  const reclaimableInactive = fileBacked !== null ? Math.min(inactive, fileBacked) : inactive;
+  const availableBytes = Math.min(totalBytes, (free + speculative + purgeable + reclaimableInactive) * pageSize);
+  const compressedBytes = compressorOccupied !== null
+    ? Math.min(totalBytes, compressorOccupied * pageSize)
+    : undefined;
+  return normalizeMemorySnapshot({
+    totalBytes,
+    availableBytes,
+    ...(pressureLevel !== undefined ? { pressureLevel } : {}),
+    ...(compressedBytes !== undefined ? { compressedBytes } : {}),
+  });
 }
 
 /** Linux 的 os.freemem() 只看 MemFree，忽略可回收页缓存；优先读 /proc/meminfo 的 MemAvailable。 */
@@ -173,9 +311,10 @@ export function parseLinuxMemInfoAvailableBytes(content: string): number | null 
 }
 
 /**
- * 跨平台读取本机可用物理内存：
+ * 跨平台读取本机可用物理内存与压力状态：
  * - Windows：os.freemem() 底层即 GlobalMemoryStatusEx().ullAvailPhys，同步无开销；
- * - macOS：os.freemem() 忽略可回收文件缓存，走异步 /usr/bin/vm_stat 与 localStatusCore 保持一致；
+ * - macOS：异步读取 /usr/bin/vm_stat（按 File-backed 修正 inactive 并读取压缩器占用）叠加
+ *   /usr/sbin/sysctl -n kern.memorystatus_vm_pressure_level，兼顾内存压缩与原生内核压力；
  * - Linux：优先异步读 /proc/meminfo 的 MemAvailable，读不到再回退 os.freemem()。
  */
 export function readDefaultHostMemory(): HostMemorySnapshot | null | Promise<HostMemorySnapshot | null> {
@@ -185,12 +324,16 @@ export function readDefaultHostMemory(): HostMemorySnapshot | null | Promise<Hos
     return normalizeMemorySnapshot({ totalBytes, availableBytes: os.freemem() });
   }
   if (process.platform === 'darwin') {
-    return execFileAsync('/usr/bin/vm_stat', { timeout: 2_000 })
-      .then(({ stdout }) => {
-        const availableBytes = parseVmStatAvailableBytes(stdout);
-        return availableBytes === null ? null : normalizeMemorySnapshot({ totalBytes, availableBytes });
-      })
-      .catch(() => null);
+    return Promise.allSettled([
+      execFileAsync('/usr/bin/vm_stat', { timeout: 2_000 }),
+      execFileAsync('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_vm_pressure_level'], { timeout: 2_000 }),
+    ]).then(([vmStatResult, pressureResult]) => {
+      if (vmStatResult.status !== 'fulfilled') return null;
+      const pressureLevel = pressureResult.status === 'fulfilled'
+        ? parseDarwinMemoryPressureLevel(pressureResult.value.stdout)
+        : undefined;
+      return parseDarwinVmStatSnapshot(vmStatResult.value.stdout, totalBytes, pressureLevel);
+    });
   }
   if (process.platform === 'linux') {
     return fsp.readFile('/proc/meminfo', 'utf8')

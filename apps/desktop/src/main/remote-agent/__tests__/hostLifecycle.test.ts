@@ -9,16 +9,21 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import type { AgentEvent, AgentSessionHandle } from '@cindy/maker-core';
+import { ASYNC_QUESTION_ANSWER, type AgentEvent, type AgentSessionHandle, type SendOptions } from '@cindy/maker-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RemoteAgentPoller } from '../controller/poller';
 import { RemoteAgentRunClient } from '../controller/runClient';
 import { createRemoteAgentHost, hostSessionIdFor, type HostedStartInput } from '../host/runHost';
+import { encodeSendOptions } from '../wire';
 import {
   DEFAULT_IDLE_RESIDENT_RECLAIM_POLICY,
+  defaultIdleResidentWatermarks,
   memoryDangerThresholds,
+  parseDarwinMemoryPressureLevel,
+  parseDarwinVmStatSnapshot,
   parseLinuxMemInfoAvailableBytes,
+  resolveIdleResidentReclaimPolicy,
   type HostMemoryReader,
   type HostMemorySnapshot,
   type IdleResidentReclaimPolicy,
@@ -997,40 +1002,85 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
       }
       expect(h.host.runCount()).toBe(10);
 
-      // abort 保留未答异步提问卡，且 2 道题只回答第 1 题时仍继续保护，直到 2 道题全部答完并再闲置满 5 分钟才可收回。
+      // abort、普通 send/steer、以及被拒绝后回退 send 的 steer 均不得减少未答异步提问卡保护；
+      // 只有携带 ASYNC_QUESTION_ANSWER（经 wire.cindy.asyncQuestionAnswer 透传）且被底层句柄接受的回答才会逐卡递减。
+      const receivedAsyncAnswerFlags: Array<boolean | undefined> = [];
+      asyncQuestion.controlled.handle.send = async (_msg, sendOpts?: SendOptions) => {
+        receivedAsyncAnswerFlags.push(sendOpts?.[ASYNC_QUESTION_ANSWER]);
+      };
+      asyncQuestion.controlled.handle.steer = async () => {
+        throw new Error('has no active turn to steer');
+      };
+      const answerWire = (await encodeSendOptions(
+        { [ASYNC_QUESTION_ANSWER]: true },
+        async () => Buffer.alloc(0),
+      )).wire;
+
       await h.host.handle('controller-1', {
         op: 'call',
         runId: asyncQuestion.id,
-        callId: runUuid(97),
+        callId: runUuid(94),
         method: 'abort',
         payload: { json: [] },
+      });
+      // 普通用户输入（不带 ASYNC_QUESTION_ANSWER）不减少未答卡计数。
+      await h.host.handle('controller-1', {
+        op: 'call',
+        runId: asyncQuestion.id,
+        callId: runUuid(95),
+        method: 'send',
+        payload: { json: [{ type: 'user', content: 'Ordinary unrelated follow-up' }] },
+      });
+      asyncQuestion.controlled.emit({ type: 'done', source: 'codex', data: {} } as AgentEvent);
+      // 回答第 1 题先尝试 steer 但被拒绝（无活跃回合），绝不误减未答卡计数。
+      await h.host.handle('controller-1', {
+        op: 'call',
+        runId: asyncQuestion.id,
+        callId: runUuid(96),
+        method: 'steer',
+        payload: { json: [{ type: 'user', content: 'Yes, proceed' }, answerWire] },
       });
       await settle();
       await h.advanceAndSweep(6 * 60_000, new Set([held.id]));
       expect(h.closedRowOf(asyncQuestion.id)).toBeUndefined();
 
+      // 回退 send 并被句柄接受后，未答卡从 2 减至 1：第 2 张卡仍未答，继续保护。
+      await h.host.handle('controller-1', {
+        op: 'call',
+        runId: asyncQuestion.id,
+        callId: runUuid(97),
+        method: 'send',
+        payload: { json: [{ type: 'user', content: 'Yes, proceed' }, answerWire] },
+      });
+      asyncQuestion.controlled.emit({ type: 'done', source: 'codex', data: {} } as AgentEvent);
+      await settle();
+      await h.advanceAndSweep(6 * 60_000, new Set([held.id]));
+      expect(h.closedRowOf(asyncQuestion.id)).toBeUndefined();
+
+      // 又来一条普通输入仍不减少剩余的第 2 张卡。
       await h.host.handle('controller-1', {
         op: 'call',
         runId: asyncQuestion.id,
         callId: runUuid(98),
         method: 'send',
-        payload: { json: [{ type: 'user', content: 'Yes, proceed' }] },
+        payload: { json: [{ type: 'user', content: 'Another ordinary note' }] },
       });
       asyncQuestion.controlled.emit({ type: 'done', source: 'codex', data: {} } as AgentEvent);
       await settle();
       await h.advanceAndSweep(6 * 60_000, new Set([held.id]));
       expect(h.closedRowOf(asyncQuestion.id)).toBeUndefined();
 
+      // 第 2 张卡的正式回答被句柄接受后，未答卡归零，推进 6 分钟后按无感通道温和收回。
       await h.host.handle('controller-1', {
         op: 'call',
         runId: asyncQuestion.id,
         callId: runUuid(99),
         method: 'send',
-        payload: { json: [{ type: 'user', content: 'Staging' }] },
+        payload: { json: [{ type: 'user', content: 'Staging' }, answerWire] },
       });
       asyncQuestion.controlled.emit({ type: 'done', source: 'codex', data: {} } as AgentEvent);
       await settle();
-      // 同步释放冷却与推进 6 分钟，确认 2 张卡全部答完后 asyncQuestion 最终被无感收回。
+      expect(receivedAsyncAnswerFlags).toEqual([undefined, true, undefined, true]);
       mem = { totalBytes: 16 * GIB, availableBytes: 1 * GIB };
       await h.advanceAndSweep(6 * 60_000, new Set([held.id]));
       expect(h.closedRowOf(asyncQuestion.id)).toEqual({ t: 'closed', reason: 'ended', idleReclaimed: true });
@@ -1281,6 +1331,134 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
     } finally {
       resolveProbe?.(true);
       releaseClose?.();
+      await h.host.dispose();
+    }
+  });
+
+  // 回归：16 GiB 及以下宿主机默认使用更温和的 12/8 空闲驻留水位，大内存宿主机保持 16/12，显式覆盖优先。
+  it('scales default LRU resident watermarks for <= 16 GiB hosts while honoring overrides', () => {
+    expect(defaultIdleResidentWatermarks(16 * GIB)).toEqual({ maxIdleResident: 12, targetIdleResident: 8 });
+    expect(defaultIdleResidentWatermarks(8 * GIB)).toEqual({ maxIdleResident: 12, targetIdleResident: 8 });
+    expect(defaultIdleResidentWatermarks(64 * GIB)).toEqual({ maxIdleResident: 16, targetIdleResident: 12 });
+
+    const smallDefault = resolveIdleResidentReclaimPolicy(undefined, 16 * GIB);
+    expect(smallDefault.maxIdleResident).toBe(12);
+    expect(smallDefault.targetIdleResident).toBe(8);
+
+    const largeDefault = resolveIdleResidentReclaimPolicy(undefined, 64 * GIB);
+    expect(largeDefault.maxIdleResident).toBe(16);
+    expect(largeDefault.targetIdleResident).toBe(12);
+
+    const overridden = resolveIdleResidentReclaimPolicy({ maxIdleResident: 20, targetIdleResident: 14 }, 16 * GIB);
+    expect(overridden.maxIdleResident).toBe(20);
+    expect(overridden.targetIdleResident).toBe(14);
+  });
+
+  // 回归：macOS 16 GiB 内存压缩场景下 Pages inactive 包含大量脏匿名页，必须按 File-backed pages 封顶并提取压缩器占用与内核压力等级。
+  it('caps darwin vm_stat inactive pages by file-backed pages and parses compressor + pressure level', () => {
+    const total = 16 * GIB;
+    const compressedMacVmStat = [
+      'Mach Virtual Memory Statistics: (page size of 16384 bytes)',
+      'Pages free:                                5000.',
+      'Pages active:                            240000.',
+      'Pages inactive:                          350000.',
+      'Pages speculative:                         2000.',
+      'Pages purgeable:                           1000.',
+      'File-backed pages:                        50000.',
+      'Pages occupied by compressor:            320000.',
+    ].join('\n');
+    const snap = parseDarwinVmStatSnapshot(compressedMacVmStat, total, parseDarwinMemoryPressureLevel('2\n'));
+    expect(snap).toEqual({
+      totalBytes: total,
+      availableBytes: (5000 + 2000 + 1000 + 50000) * 16384,
+      compressedBytes: 320000 * 16384,
+      pressureLevel: 'warn',
+    });
+
+    const minimalVmStat = [
+      'Mach Virtual Memory Statistics: (page size of 4096 bytes)',
+      'Pages free: 1000.',
+      'Pages inactive: 2000.',
+    ].join('\n');
+    expect(parseDarwinVmStatSnapshot(minimalVmStat, 8 * GIB)).toEqual({
+      totalBytes: 8 * GIB,
+      availableBytes: 3000 * 4096,
+    });
+    expect(parseDarwinVmStatSnapshot('invalid output', total)).toBeNull();
+    expect(parseDarwinMemoryPressureLevel('1\n')).toBe('normal');
+    expect(parseDarwinMemoryPressureLevel('4')).toBe('critical');
+    expect(parseDarwinMemoryPressureLevel('')).toBeUndefined();
+    expect(parseDarwinMemoryPressureLevel('oops')).toBeUndefined();
+  });
+
+  // 回归：16 GiB macOS 压缩抖动时即使表面可用内存仍为 34%，高压缩器占比或内核 warn/critical 也能触发温和回收，
+  // 且仅当可用内存、压缩占比与内核压力全部回到安全水位后才退出迟滞，不误伤活跃或近期会话。
+  it('reclaims cold runs on darwin compressor/pressure signals with full hysteresis while sparing active runs', async () => {
+    let snapshot: HostMemorySnapshot = {
+      totalBytes: 16 * GIB,
+      availableBytes: Math.round(16 * GIB * 0.34),
+      compressedBytes: Math.round(16 * GIB * 0.28),
+      pressureLevel: 'normal',
+    };
+    const h = await createHarness({
+      idleMinutes: 30,
+      readMemory: () => snapshot,
+      policy: {
+        maxIdleResident: 0,
+        memoryPressureEnabled: true,
+        memoryPressureMinIdleMs: 5 * 60_000,
+        memoryPressureEvictBatch: 1,
+        memoryPressureCooldownMs: 15_000,
+      },
+    });
+    try {
+      const r1 = await h.openRun(1); clock += 1_000;
+      const r2 = await h.openRun(2); clock += 1_000;
+      const r3 = await h.openRun(3); clock += 1_000;
+      const busy = await h.openRun(4);
+      busy.controlled.setBusy({ turn: true });
+
+      // 压缩器占 28%（>= 25%）触发进入内存压力态：温和收回最冷的 r1，保留活跃 busy。
+      await h.advanceAndSweep(6 * 60_000);
+      expect(h.closedRowOf(r1.id)).toEqual({ t: 'closed', reason: 'ended', idleReclaimed: true });
+      expect(h.closedRowOf(r2.id)).toBeUndefined();
+      expect(h.closedRowOf(busy.id)).toBeUndefined();
+
+      // 压缩器回落到 20%（仍在 15% 退出水位之上），迟滞保持激活，满 15 秒冷却后温和收回 r2。
+      snapshot = {
+        totalBytes: 16 * GIB,
+        availableBytes: Math.round(16 * GIB * 0.34),
+        compressedBytes: Math.round(16 * GIB * 0.20),
+        pressureLevel: 'normal',
+      };
+      await h.advanceAndSweep(15_000);
+      expect(h.closedRowOf(r2.id)).toEqual({ t: 'closed', reason: 'ended', idleReclaimed: true });
+      expect(h.closedRowOf(r3.id)).toBeUndefined();
+
+      // 压缩器已降到 10%（<= 15%），但 OS 内核仍报 warn，迟滞继续生效；再过 15 秒收回 r3，仍绝不碰 busy。
+      snapshot = {
+        totalBytes: 16 * GIB,
+        availableBytes: Math.round(16 * GIB * 0.34),
+        compressedBytes: Math.round(16 * GIB * 0.10),
+        pressureLevel: 'warn',
+      };
+      await h.advanceAndSweep(15_000);
+      expect(h.closedRowOf(r3.id)).toEqual({ t: 'closed', reason: 'ended', idleReclaimed: true });
+      expect(h.closedRowOf(busy.id)).toBeUndefined();
+      expect(h.host.runCount()).toBe(1);
+
+      // 全部信号恢复安全水位（available 34%、compressed 10%、pressure normal）后退出压力态：新冷会话不再被提前收回。
+      const r5 = await h.openRun(5);
+      snapshot = {
+        totalBytes: 16 * GIB,
+        availableBytes: Math.round(16 * GIB * 0.34),
+        compressedBytes: Math.round(16 * GIB * 0.10),
+        pressureLevel: 'normal',
+      };
+      await h.advanceAndSweep(6 * 60_000);
+      expect(h.closedRowOf(r5.id)).toBeUndefined();
+      expect(h.host.runCount()).toBe(2);
+    } finally {
       await h.host.dispose();
     }
   });
