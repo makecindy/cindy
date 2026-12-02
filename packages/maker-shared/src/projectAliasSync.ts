@@ -19,6 +19,8 @@ import { validProjectIcon } from './projectIcons.js';
 export * from './projectIcons.js';
 export const PROJECT_ALIASES_GET_CHANNEL = 'sidebar-settings:get-project-aliases';
 export const PROJECT_ALIASES_CHANGED_CHANNEL = 'local-db:project-aliases:changed';
+/** Current desktop/host project settings protocol version shared with UI mocks. */
+export const HOST_PROJECT_SETTINGS_VERSION = 7 as const;
 
 export interface HostProjectAliasesSnapshot {
   /** Host identities only: a controller's device: overrides stay on that controller. */
@@ -384,4 +386,42 @@ export function resolveProjectDirectories(
     ([candidate]) =>
       projectAliasComparisonKey(candidate, snapshot.platform) === key,
   )?.[1];
+}
+
+export interface ProjectSettingsNamePatchInput {
+  create: boolean;
+  directory: string;
+  name: string;
+  initialName: string;
+  defaultName: string;
+  nameEdited: boolean;
+}
+
+/**
+ * Resolves `value.name` for `sidebar-settings:set-project-info`.
+ *
+ * Preserves an explicit name equal to `defaultName` (the folder basename) so
+ * renaming a disambiguated project (e.g. `ubuntu/source/smg` -> `smg`) or an
+ * aliased colliding project (`smg-host` -> `smg`) saves the alias instead of
+ * silently clearing it. Clearing the field still returns `''` to delete the
+ * alias, while untouched auto-filled names during creation on an existing
+ * directory omit `name` to avoid writing a redundant alias.
+ */
+export function resolveProjectSettingsNamePatch(
+  input: ProjectSettingsNamePatchInput,
+): string | undefined {
+  const trimmed = input.name.trim();
+  if (input.create && !input.directory) {
+    return trimmed || undefined;
+  }
+  if (trimmed === input.initialName) return undefined;
+  if (
+    input.create &&
+    !input.nameEdited &&
+    !input.initialName &&
+    trimmed === input.defaultName
+  ) {
+    return undefined;
+  }
+  return trimmed;
 }

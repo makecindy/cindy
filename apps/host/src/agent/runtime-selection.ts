@@ -934,6 +934,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   const imSessionControl = {
     startSessionRuntimeFallbackTurn,
     canUseModelGroupOverloadFallback,
+    canUseBotRuntimeFallback: async () => false,
     tryChannelModelGroupOverloadFallback,
     registerSwitchedSessionVendorOptionsResolver(resolve) {
       imVendorOptions.add(resolve);

@@ -779,9 +779,10 @@ describe('PluginMarketService 自定义市场聚合', () => {
     expect(h.ledger.installationForGhost('alpha')).toMatchObject({ version: '1.0.0' });
   });
 
-  // Unit regression: the same snapshot auto-update path must preserve custom
-  // installations when a source rolls back; the adjacent test only covered upgrades.
-  it('does not automatically downgrade a tracked custom plugin', async () => {
+  // Unit regression: when a custom source rolls back to an older SemVer (1.0.0 -> 0.9.0),
+  // snapshot/detail must project `installed` (no update prompt / Update All) and reject
+  // same-route downgrade installs rather than overwriting the newer installation.
+  it('hides and blocks same-route downgrade of a tracked custom plugin', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-custom-fixture-'));
     roots.push(root);
     const dir = writeLocalMarket(root, 'team-lib', [
@@ -803,8 +804,9 @@ describe('PluginMarketService 自定义市场聚合', () => {
         enabled: true,
       },
     ];
+    const pluginId = customMarketPluginId('team-lib', 'alpha');
     h.ledger.upsertInstallation({
-      pluginId: customMarketPluginId('team-lib', 'alpha'),
+      pluginId,
       ghostId: 'alpha',
       releaseId: customMarketReleaseId('team-lib', 'alpha', '1.0.0'),
       version: '1.0.0',
@@ -818,7 +820,17 @@ describe('PluginMarketService 自定义市场聚合', () => {
       sourceKey: marketSourceKey({ type: 'local', path: dir }),
       manifestDigest: ghostManifestDigest(ghostManifest('alpha', '1.0.0')),
     });
-    await h.service.snapshot();
+    const snapshot = await h.service.snapshot();
+    const detail = await h.service.detail(pluginId);
+    expect(snapshot.items[0]?.installState).toBe('installed');
+    expect(detail.installState).toBe('installed');
+    await expect(
+      h.service.install(pluginId, {
+        expectedReleaseId: detail.releaseId,
+        expectedManifest: detail.manifest,
+        expectedInstalledApproval: APPROVED_INSTALL_TOKEN,
+      }, TEST_INSTALL_CONTEXT),
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
     expect(runtime.install).not.toHaveBeenCalled();
     expect(runtime.ghosts[0]?.manifest.version).toBe('1.0.0');
     expect(h.ledger.installationForGhost('alpha')?.version).toBe('1.0.0');

@@ -13,18 +13,25 @@ import { createComposerDraftSource } from '@/session/composerDraftSource';
 // Execute the page's real cancellation/persistence callbacks with the mounted
 // editor below, without importing the unrelated native/network page UI.
 const pageSource = ts.createSourceFile('session.tsx', readFileSync('app/sessions/[sessionId].tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const newSessionSource = ts.createSourceFile('new.tsx', readFileSync('app/sessions/new.tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const pageCallbacks = new Map<string, string>();
-function collectPageCallbacks(node: ts.Node) {
-  if (ts.isVariableDeclaration(node) && ['restoreDraftAfterFailure', 'composerImagePasteHandlers', 'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'applyComposerDocument', 'applyRichComposerChange'].includes(node.name.getText(pageSource))
-    && node.initializer && (ts.isCallExpression(node.initializer) || ts.isArrowFunction(node.initializer))) {
-    const callback = ts.isCallExpression(node.initializer) ? node.initializer.arguments[0] : node.initializer;
-    pageCallbacks.set(node.name.getText(pageSource), ts.transpileModule(`(${callback.getText(pageSource)})`, {
+function collectPageCallbacks(node: ts.Node, sourceFile: ts.SourceFile = pageSource) {
+  if (ts.isFunctionDeclaration(node) && node.name?.text === 'send' && sourceFile === pageSource) {
+    pageCallbacks.set('send', ts.transpileModule(`(${node.getText(sourceFile)})`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText);
   }
-  ts.forEachChild(node, collectPageCallbacks);
+  if (ts.isVariableDeclaration(node) && ['restoreDraftAfterFailure', 'composerImagePasteHandlers', 'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'applyComposerDocument', 'applyRichComposerChange', 'createMessageSession'].includes(node.name.getText(sourceFile))
+    && node.initializer && (ts.isCallExpression(node.initializer) || ts.isArrowFunction(node.initializer))) {
+    const callback = ts.isCallExpression(node.initializer) ? node.initializer.arguments[0] : node.initializer;
+    pageCallbacks.set(node.name.getText(sourceFile), ts.transpileModule(`(${callback.getText(sourceFile)})`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText);
+  }
+  ts.forEachChild(node, (child) => collectPageCallbacks(child, sourceFile));
 }
-collectPageCallbacks(pageSource);
+collectPageCallbacks(pageSource, pageSource);
+collectPageCallbacks(newSessionSource, newSessionSource);
 function pageCallback(name: string, bindings: Record<string, unknown>) {
   const compiled = pageCallbacks.get(name);
   if (!compiled) throw new Error(`Missing page callback: ${name}`);
@@ -114,6 +121,7 @@ function mount(hidden = false, pasteHandlers: Pick<ComposerRichInputProps, 'onPa
     }),
     setConfig: vi.fn(),
     focus: vi.fn(),
+    blur: vi.fn(),
     snapshot: vi.fn((requestId: number) => bridge.onMessage({ nativeEvent: { data: JSON.stringify({
       type: 'snapshot', requestId, documentId: page.id, document: page.document, pendingPaste: false,
     }) } })),
@@ -689,4 +697,186 @@ it.each(['empty', 'follow-up', 'not-cleared', 'cancelled'] as const)('preserves 
       expect(onChangeDocument).not.toHaveBeenCalled();
     }
   }
+});
+
+// 2026-12-01 mobile send keyboard dismissal, unit: tapping Send on the new-task
+// screen while attachment/paste preparation is still in flight must blur and
+// dismiss the keyboard immediately, before async awaits settle. Previous code
+// only blurred right before navigation handoff.
+it('dismisses the new-task keyboard on Send before async preparation finishes', async () => {
+  const blur = vi.fn();
+  const dismiss = vi.fn();
+  const setComposerVoiceHoldArmed = vi.fn();
+  let finishPreparation!: () => void;
+  const preparationPromise = new Promise<void>((resolve) => {
+    finishPreparation = resolve;
+  });
+  const createMessageSession = pageCallback('createMessageSession', {
+    leaveForeignOutboxRecovery: () => false,
+    creatingRef: { current: false },
+    voicePermissionRequestInFlightRef: { current: false },
+    voiceStartupInFlightRef: { current: false },
+    voiceStopInFlightRef: { current: false },
+    voiceIsProcessing: false,
+    selectedDeviceId: 'd1',
+    selectedDeviceRef: { current: 'd1' },
+    runtimePendingRef: { current: false },
+    pluginEnginePick: null,
+    remoteAgentPick: null,
+    activeHostModelGroup: null,
+    activeDraftSourceRouteId: null,
+    planModeCapability: true,
+    deviceProvidersRef: { current: { ready: false } },
+    draft: { agentKind: 'claude', model: 'm1', providerId: 'p1', permissionMode: 'ask', firstMessage: '看图' },
+    prepareWorktreeCreateIntent: () => ({ applicable: false, enabled: false, eligibility: { status: 'ineligible' } }),
+    setCreateStartedAt: vi.fn(),
+    setCreatePhase: vi.fn(),
+    setCreating: vi.fn(),
+    setError: vi.fn(),
+    setComposerVoiceHoldArmed,
+    firstMessageInputRef: { current: { blur } },
+    Keyboard: { dismiss },
+    auth: { user: { id: 'u1' } },
+    getMobileAuthOwner: () => ({ accountKey: 'a1' }),
+    captureNewSessionOwner: () => ({ isCurrentOwner: () => true, worktreeAccountId: 'u1' }),
+    applyPluginEnginePick: (value: unknown) => value,
+    applyRemoteAgentPick: (value: unknown) => value,
+    getSelfHostedRelayRouteGeneration: () => 1,
+    createMobileMakerTransport: () => ({}),
+    invoke: vi.fn(),
+    flushRecoveredDraft: () => Promise.resolve(),
+    voiceRecordingActiveRef: { current: false },
+    voiceState: 'idle',
+    waitForPastePlaceholdersSettled: () => preparationPromise,
+    navigation: { isFocused: () => false },
+    retractSubmittedDialogueCreation: vi.fn(),
+    outboxRecoveryRef: { current: null },
+  });
+  const running = createMessageSession();
+  await Promise.resolve();
+  expect(setComposerVoiceHoldArmed).toHaveBeenCalledWith(false);
+  expect(blur).toHaveBeenCalledOnce();
+  expect(dismiss).toHaveBeenCalledOnce();
+  finishPreparation();
+  await running;
+});
+
+// 2026-12-01 mobile send keyboard dismissal, unit: tapping Send on the task
+// screen must dismiss the keyboard before attachment handoff/outbox awaits, while
+// still waiting for Android WebView flushDocument so IME composition is captured
+// before blur. Previous code blurred only after mobileDurableOutbox.add.
+it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only dismisses the task keyboard on the original Send before outbox handoff (%s)', async (editorKind) => {
+  const dismiss = vi.fn();
+  const nativeBlur = vi.fn();
+  const setComposerVoiceHoldArmed = vi.fn();
+  const doc = textComposerDocument('发送测试');
+  let composerInputRef: { current: { blur(): void; flushDocument?: (isCurrent?: () => boolean) => Promise<ComposerDocument> } | null };
+  let webPage: ReturnType<typeof mount>['page'] | null = null;
+  let webSend: ReturnType<typeof mount>['send'] | null = null;
+  if (editorKind === 'android-webview') {
+    Platform.OS = 'android';
+    const mounted = mount();
+    mounted.send({ type: 'ready' });
+    mounted.page.document = doc;
+    mounted.page.snapshot.mockImplementation(() => {});
+    composerInputRef = mounted.ref;
+    webPage = mounted.page;
+    webSend = mounted.send;
+  } else {
+    composerInputRef = { current: { blur: nativeBlur } };
+  }
+  let finishHandoff!: () => void;
+  const handoffPromise = new Promise<never>((_resolve, reject) => {
+    finishHandoff = () => reject(new Error('abort-after-check'));
+  });
+  const currentSession = { id: 's1', workingDir: '/repo', permissionMode: 'ask', planModeEnabled: false };
+  const sendFn = pageCallback('send', {
+    messageEditSubmittingRef: { current: editorKind === 'message-edit-resend' },
+    composerDraftHydrated: true,
+    voiceState: 'idle',
+    messageEditingRef: { current: null },
+    sendInFlightRef: { current: false },
+    sending: false,
+    setSending: vi.fn(),
+    remoteSessionStore: { acquireSessionMessageWork: () => ({ release: () => {} }) },
+    sessionId: 's1',
+    deviceId: 'd1',
+    deviceIdRef: { current: 'd1' },
+    outboxSessionAliveRef: { current: 's1' },
+    getMobileAuthOwner: () => ({ accountKey: 'a1' }),
+    isMobileAuthOwnerCurrent: () => true,
+    beginSendHandoff: () => () => false,
+    Alert: { alert: vi.fn() },
+    t: (key: string) => key,
+    composerInputRef,
+    queueEditingRef: { current: null },
+    slashCommandsRef: { current: [] },
+    composerDocumentRef: { current: editorKind === 'message-edit-resend' ? textComposerDocument('等待回退时的新输入') : doc },
+    composerDocumentProjectedText,
+    serializeComposerDocument: (value: ComposerDocument) => ({
+      text: composerDocumentProjectedText(value), quotesEncoded: false, agentReferences: [], pastedTextRanges: [], slashCommandRanges: [],
+    }),
+    canUseComposer: true,
+    attachments: [],
+    attachmentsRef: { current: [] },
+    pendingUploads: [{ localId: 'u1' }],
+    getPendingUploadCount: () => 1,
+    currentSession,
+    readSessionRowNow: () => currentSession,
+    outboxConnectionBlockedNow: () => false,
+    outboxDispatchBlockedNow: () => false,
+    invalidateHistoryRecoveryNavigation: vi.fn(),
+    setError: vi.fn(),
+    setComposerVoiceHoldArmed,
+    Keyboard: { dismiss },
+    getPendingCompanionReplyQuote: () => null,
+    pendingReplyScope: 's1',
+    parseMobileLocalSystemCommand: () => null,
+    parseMobileDesktopCommand: () => null,
+    pendingSkillSelectionRef: { current: null },
+    hasPastePlaceholders: () => false,
+    blockedSessionModelAtSend: () => null,
+    composerDeviceProviders: { retainedCatalog: null, pendingCatalog: null },
+    remoteRetainedCatalog: null,
+    remotePendingCatalog: null,
+    commandNeedsRemoteSession: () => false,
+    extractMobileSessionReferences: () => [],
+    runtimeOptions: { planModeSupported: true },
+    permissionModeOrAsk: () => 'ask',
+    createOutboxClientId: () => 'cid-1',
+    outboxRef: { current: [] },
+    remoteSessionRunning: true,
+    currentTurnStreaming: false,
+    dismissPromptRecommendation: vi.fn(),
+    emptyComposerDocument: () => textComposerDocument(''),
+    composerDocumentsEqual,
+    hydrateComposerMessageReferenceBodies: async (value: ComposerDocument) => value,
+    resolvePastedSessionLinkLabel: vi.fn(),
+    requestMessageListFollowLatest: vi.fn(),
+    beginOutboxAttachmentHandoff: () => handoffPromise,
+    formatRemoteError: (err: unknown) => String(err),
+  });
+  const running = editorKind === 'message-edit-resend'
+    ? sendFn({ documentOverride: doc, messageEditResend: true })
+    : sendFn();
+  if (editorKind === 'android-webview') {
+    // Must not blur before WebView returns the IME composition snapshot.
+    expect(webPage!.blur).not.toHaveBeenCalled();
+    expect(dismiss).not.toHaveBeenCalled();
+    const requestId = webPage!.snapshot.mock.lastCall![0];
+    webSend!({ type: 'snapshot', requestId, documentId: webPage!.id, document: doc, pendingPaste: false });
+  }
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  if (editorKind === 'message-edit-resend') {
+    expect(setComposerVoiceHoldArmed).not.toHaveBeenCalled();
+    expect(nativeBlur).not.toHaveBeenCalled();
+    expect(dismiss).not.toHaveBeenCalled();
+  } else {
+    expect(setComposerVoiceHoldArmed).toHaveBeenCalledWith(false);
+    if (editorKind === 'android-webview') expect(webPage!.blur).toHaveBeenCalledOnce();
+    else expect(nativeBlur).toHaveBeenCalledOnce();
+    expect(dismiss).toHaveBeenCalledOnce();
+  }
+  finishHandoff();
+  await running;
 });
