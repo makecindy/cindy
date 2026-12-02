@@ -151,7 +151,7 @@ export function BuddySetGroups<T extends BuddySetChatEntry>({
                 aria-expanded={!collapsed}
                 aria-label={`${set.name}, ${collapsed ? copy.expand : copy.collapse}`}
                 onClick={() => onChange((current) => setBuddySetCollapsed(current, set.buddySetId, !collapsed))}
-                className="flex min-w-0 flex-1 items-center gap-1 text-left text-11 font-medium text-[var(--sidebar-list-muted)] transition-colors hover:text-[var(--sidebar-nav-text)]"
+                className="flex min-w-0 flex-1 items-center gap-1 rounded-lg text-left text-11 font-medium text-[var(--sidebar-list-muted)] transition-colors hover:text-[var(--sidebar-nav-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
               >
                 <Chevron size={12} strokeWidth={2} />
                 <span className="min-w-0 truncate">{set.name}</span>
@@ -163,7 +163,7 @@ export function BuddySetGroups<T extends BuddySetChatEntry>({
                     <button
                       type="button"
                       aria-label={actionsLabel}
-                      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-lg text-[var(--sidebar-list-muted)] opacity-0 transition-colors hover:text-[var(--sidebar-nav-text)] focus:opacity-100 group-hover/buddy-set:opacity-100 data-[state=open]:opacity-100"
+                      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-lg text-[var(--sidebar-list-muted)] opacity-0 transition-colors hover:text-[var(--sidebar-nav-text)] focus:opacity-100 group-hover/buddy-set:opacity-100 data-[state=open]:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
                     >
                       <Pencil size={12} strokeWidth={2} />
                     </button>

@@ -197,6 +197,31 @@ describe('伙伴集菜单的键盘检索文本', () => {
   });
 });
 
+/**
+ * 测试价值(集头键盘焦点可见性 guard)
+ * - 生产入口与可观察结果:BuddySetGroups 的两个原生集头按钮在 Tab 聚焦时显示
+ *   `--focus-ring` 焦点圈,键盘用户能辨认即将折叠/操作哪个伙伴集。
+ * - Bug／规则依据:PR #11701 的 P2 review thread r4766204664;DESIGN.md §14.2
+ *   「Controls use ... focus-visible ring」;globals.css 用 !important 禁用 outline。
+ * - 现有覆盖缺口:invisibleFocus guard 只拦截写错的 outline,不能发现完全没写焦点圈的按钮;
+ *   jsdom 也无法量出 Tailwind `focus-visible` 的 box-shadow,因此保留为 guard tier 静态契约。
+ * - 最小失败输入:集头任一原生 `<button>` 的 className 不含焦点圈;失效后果是键盘焦点不可见。
+ * - tier:guard,本文件已在 scripts/test-workspaces.config.mjs 的 guard allowlist。
+ * - 实测耗时:沿用本文件既有静态 guard,不另开文件。
+ */
+describe('伙伴集集头的键盘焦点', () => {
+  const buddySetGroupsSource = readFileSync(resolve(__dirname, '..', 'BuddySetGroups.tsx'), 'utf8').replace(/\r\n/g, '\n');
+  const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]';
+
+  it('折叠按钮与动作入口都使用可见的 focus-visible 焦点圈', () => {
+    const buttonClasses = [...buddySetGroupsSource.matchAll(/<button\b[\s\S]*?className="([^"]+)"/g)]
+      .map((match) => match[1]!);
+    expect(buttonClasses).toHaveLength(2);
+    for (const className of buttonClasses) expect(className).toContain(FOCUS_RING);
+    expect(buddySetGroupsSource).toContain('rounded-lg');
+  });
+});
+
 describe('群聊与伙伴行同一套几何', () => {
   const groupRow = readFileSync(
     resolve(__dirname, '..', 'BotGroupSidebarRow.tsx'),
