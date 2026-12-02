@@ -1505,6 +1505,35 @@ it.each(['identity', 'list', 'post', 'enqueue', 'history'])('drains the mounted 
   }
 });
 
+// Integration: the existing restart tests do not race receipt settlement against
+// a rate-limited POST. Settling room B must not trigger another POST in room A.
+it('does not retry a rate-limited POST when a later room settles during delivery', async () => {
+  const store = mobileDurableOutbox;
+  const account = store.getAccountId();
+  const otherRoom = '00000000-0000-4000-8000-000000000003';
+  const enqueue = (roomId: string, clientId: string) => enqueueChatMessage(store, account, roomId,
+    { clientId, text: clientId, mentions: { all: false, botIds: [] } }, 0);
+  await enqueue(id, 'rate-limited');
+  await enqueue(otherRoom, 'already-posted');
+  const saved = store.getSnapshot().find(row => row.item.clientId === 'already-posted')!;
+  const confirmed = await store.update(saved, { state: 'confirming', chat: { ...saved.chat!, messageId: self } });
+  let attempts = 0;
+  const client = createChatServerClient(async <T,>(path: string, method?: string): Promise<T> => {
+    if (path === '/me') return { actor: { id: self, kind: 'human' } } as T;
+    if (method === 'POST') {
+      if (++attempts === 1) await store.remove(confirmed);
+      throw Object.assign(new Error('rate limited'), { status: 429 });
+    }
+    throw new Error('Unexpected request');
+  });
+  const runner = createChatOutboxDelivery({ store, client, current: () => true, canRun: () => true, accessLost: async () => {} });
+  await runner.send(false);
+  expect(attempts).toBe(1);
+  expect(store.getSnapshot()[0]).toMatchObject({ state: 'queued', enqueueStarted: true });
+  await runner.send(false);
+  expect(attempts).toBe(2);
+});
+
 // Review regression (integration): a definitive first-POST rejection is safe to cancel,
 // but a rejection after an unknown earlier outcome cannot revoke its dedup identity.
 it.each([400, 403])('can cancel a definitely refused %s send after reload and unblock the next message', async status => {

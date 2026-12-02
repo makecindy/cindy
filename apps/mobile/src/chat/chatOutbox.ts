@@ -78,17 +78,18 @@ export function createChatOutboxDelivery(deps: {
     && store.getSnapshot().includes(row);
   const revoking = new Set<string>();
   const newlyShared = new WeakSet<DurableOutboxRecord>();
-  const pass = async (history: boolean) => {
+  const pass = async (history: boolean, retryableFailures: Set<string>) => {
     const blocked = new Set<string>();
     for (let row of store.getSnapshot()) {
       if (!deps.canRun() || !deps.current()) return;
       if (!row.chat || store.getAccountId() !== row.accountId) continue;
-      // A disk write begun before suspension may publish after this snapshot.
-      // Re-read the head before attempting a later message from the same room.
-      if (!current(row)) return true;
       const confirming = !!row.chat.messageId && row.chat.shareToMain?.state !== 'pending';
       if (confirming !== history) continue;
       const room = row.chat.roomId;
+      if (retryableFailures.has(room)) continue;
+      // A disk write begun before suspension may publish after this snapshot.
+      // Re-read the head before attempting a later message from the same room.
+      if (!current(row)) return true;
       // A cross-device duplicate is already sent; retain its posted marker without polling for an unknown ID.
       if (row.chat.shareToMain?.state === 'sent' && row.chat.shareToMain.messageId === null && !newlyShared.delete(row)) continue;
       // A later rejection cannot disprove a previous POST whose outcome was lost.
@@ -181,6 +182,7 @@ export function createChatOutboxDelivery(deps: {
         const refused = (status !== undefined && status >= 400 && status < 500 && ![401, 408, 429].includes(status))
           || ['MENTION_UNAVAILABLE', 'QUOTE_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN'].includes(message);
         blocked.add(room);
+        if (!refused) retryableFailures.add(room);
         try {
           await store.update(row, { state: refused ? 'failed' : 'queued', error: message,
             // Only a definitive refusal with no earlier uncertain attempt releases the
@@ -209,11 +211,14 @@ export function createChatOutboxDelivery(deps: {
         again ||= wake;
         return running;
       }
+      // A rescan handles new or stale rows within this drain. Retry a failed
+      // room only on a subsequent drain, as with an ordinary timer wake.
+      const retryableFailures = new Set<string>();
       running = (async () => {
         try {
           do {
             again = false;
-            if (await pass(history)) again = true;
+            if (await pass(history, retryableFailures)) again = true;
           } while (again && deps.current() && deps.canRun());
         } finally { running = undefined; }
       })();
