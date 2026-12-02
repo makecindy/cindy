@@ -669,9 +669,14 @@ export function parseMobileMarkdownDocument(
       continue;
     }
     const lineStartsInComment = inHtmlComment;
+    // The existing renderer keeps plain indented code in a paragraph. Work
+    // out its reference scope before a literal "<!--" can open a comment.
+    const isRootIndentedCodeLine = hasReferenceContext && paragraphIndentedCodeLines === paragraph.length
+      && referenceListColumns.length === 0 && index !== containerParagraphEnd
+      && !lineStartsInComment && !insideReferenceHtml && !referenceHtmlBlock && leadingIndentColumns(line) >= 4;
     let htmlLine = line;
     let rawHtmlEnd = referenceLineHtmlEnd;
-    if (hasReferenceContext && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock && /^[\t ]*</.test(line)) {
+    if (!isRootIndentedCodeLine && hasReferenceContext && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock && /^[\t ]*</.test(line)) {
       const indent = leadingIndentColumns(line);
       const owner = referenceListColumns.filter(column => column <= indent).at(-1);
       if (owner !== undefined) {
@@ -686,7 +691,7 @@ export function parseMobileMarkdownDocument(
       if (rawHtmlEnd || referenceHtmlBlock || referenceBlockComment) listHtmlIndent = owner;
     }
     const wasBlockComment = referenceBlockComment;
-    inHtmlComment = advanceDocumentCommentState(line, inHtmlComment, referenceLineHtmlEnd, htmlLine);
+    if (!isRootIndentedCodeLine) inHtmlComment = advanceDocumentCommentState(line, inHtmlComment, referenceLineHtmlEnd, htmlLine);
     const closesLiteralHtml = (wasBlockComment && !inHtmlComment) || rawHtmlEnd?.test(line) === true;
     const htmlLimit = referenceHtmlBlock ? 0 : Infinity;
     // Keep the existing rendering of separators; only end reference collection
@@ -878,11 +883,7 @@ export function parseMobileMarkdownDocument(
     if (referenceHtmlBlock) paragraphHtmlLine ??= paragraph.length;
     // Preserve the literal prefix before paragraph trimming discards indent.
     // Indented lines cannot start a code block in an open prose paragraph.
-    if (hasReferenceContext && paragraphIndentedCodeLines === paragraph.length
-      && referenceListColumns.length === 0 && index !== containerParagraphEnd
-      && !lineStartsInComment && !insideReferenceHtml && !referenceHtmlBlock && leadingIndentColumns(line) >= 4) {
-      paragraphIndentedCodeLines++;
-    }
+    if (isRootIndentedCodeLine) paragraphIndentedCodeLines++;
     paragraph.push(line);
     // Delimited blocks end on the closing line. Inline comments and HTML
     // blocks that extend to the next blank line keep their current scope.
@@ -2512,7 +2513,7 @@ function collectQuoteReferenceLiteralSpans(lines: readonly string[], skipUntil: 
     }
     if (literal) {
       const closes = literal.kind === 'raw' ? literal.end.test(content)
-        : literal.kind === 'code' ? isClosingCodeFence(content, literal.fence)
+        : literal.kind === 'code' ? leadingIndentColumns(content) <= 3 && isClosingCodeFence(content, literal.fence)
         : literal.kind === 'math' && content.trim() === '$$';
       if (closes) {
         addRange(literal.start, offset);

@@ -2470,6 +2470,36 @@ describe('root reference links and images', () => {
     expect(after.blocks).toEqual(fullAfterDeindent.blocks);
     expect(after.ranges).toEqual(fullAfterDeindent.ranges);
   });
+
+  it('does not carry an indented code comment opener into root definition collection', () => {
+    const prefix = '[site][s]\n\n';
+    const suffix = '\n[s]: https://example.com/';
+    const before = prefix + '    <!-- note';
+    const source = before + suffix;
+    const full = parseMobileMarkdownDocument(source);
+    expect(full.blocks).toMatchObject([
+      { inlines: [{ type: 'link', text: 'site', url: 'https://example.com/' }] },
+      { inlines: [{ type: 'text', text: '<!-- note' }] },
+    ]);
+    const next = parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(before));
+    expect(next.blocks).toEqual(full.blocks);
+    expect(next.ranges).toEqual(full.ranges);
+    expect(parseMobileMarkdown(prefix + 'ordinary <!-- note' + suffix)[0]).toMatchObject({
+      inlines: [{ type: 'text', text: '[site][s]' }],
+    });
+  });
+
+  it('keeps quote-local fence references literal past an over-indented closer', () => {
+    const before = '[s]: https://example.com/\n\n> ~~~\n> code\n>     ~~~\n> [hidden][s]';
+    const source = before + '\n>    ~~~\n> [visible][s]\n\n[outside][s]';
+    const parsed = parseMobileMarkdownDocument(source);
+    const links = parsed.blocks.flatMap(block => 'inlines' in block ? block.inlines.filter(inline => inline.type === 'link') : []);
+    expect(links.map(link => link.text)).toEqual(['visible', 'outside']);
+    expect(JSON.stringify(parsed.blocks)).toContain('[hidden][s]');
+    const next = parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(before));
+    expect(next.blocks).toEqual(parsed.blocks);
+    expect(next.ranges).toEqual(parsed.ranges);
+  });
   it.each([
     '```md\n[s]: https://example.com/\n```',
     '<div>\n~~~md\n\n[s]: https://example.com/\n~~~\n</div>',
