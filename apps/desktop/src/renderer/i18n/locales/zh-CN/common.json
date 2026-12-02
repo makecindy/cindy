@@ -2622,6 +2622,7 @@
         "de": "Deutsch",
         "pt-PT": "Português (Portugal)",
         "pt-BR": "Português (Brasil)",
+        "id": "Bahasa Indonesia",
         "classical": "文言"
       },
       "classical": {
@@ -5747,7 +5748,45 @@
       "title": "回复动效",
       "label": "文字渐显",
       "hint": "回复中的新文字逐渐显示。关闭后直接显示；系统开启减少动效时不启用。",
-      "toggleAria": "切换回复文字渐显效果"
+      "toggleAria": "切换回复文字渐显效果",
+      "runningIndicator": {
+        "label": "状态动画",
+        "hint": "回复过程中，输入框上方状态旁的动画，会随当前步骤换动作；系统开启减少动效时显示静态画面。",
+        "aria": "选择状态动画",
+        "options": {
+          "sparkle": "闪光",
+          "orb": "光球",
+          "cat": "像素猫"
+        }
+      },
+      "sparkleColor": {
+        "label": "闪光颜色",
+        "presets": {
+          "orange": "暖橙",
+          "crimson": "绯红",
+          "ocean": "海洋",
+          "aurora": "极光",
+          "violet": "紫罗兰",
+          "silver": "银白"
+        }
+      },
+      "orbColor": {
+        "label": "光球颜色",
+        "presets": {
+          "crimson": "绯红",
+          "aurora": "极光",
+          "ocean": "海洋",
+          "sunset": "日落",
+          "mint": "薄荷",
+          "silver": "银白"
+        }
+      },
+      "colorPicker": {
+        "hue": "色相",
+        "hex": "色值",
+        "custom": "自定义颜色",
+        "customSelected": "自定义颜色：{{color}}"
+      }
     },
     "personalization": {
       "title": "个性化",
@@ -9240,7 +9279,9 @@
         "originLocalFolder": "本地文件夹",
         "originSourceChanged": "这次更新的来源与已安装的版本不同。旧账号和数据会隔离保存，需要重新连接账号。请确认你信任上面显示的仓库后再继续。",
         "sourceChangedIsolated": "这次更新的来源与已安装的版本不同。旧账号和数据会隔离保存，需要重新连接账号。",
-        "marketSourceChanged": "这次更新会改为插件市场里的版本。旧账号和数据会隔离保存，需要重新连接账号。"
+        "marketSourceChanged": "这次更新会改为插件市场里的版本。旧账号和数据会隔离保存，需要重新连接账号。",
+        "runningEngineTasksWarning": "当前有 {{count}} 个任务正在使用此插件的引擎。更新会重启引擎并中断这些任务。",
+        "confirmUpdateRunningEngine": "中断任务并更新"
       },
       "trust": {
         "official": "Cindy 官方插件",
@@ -9804,12 +9845,12 @@
         "cancel": "取消"
       },
       "library": {
-        "title": "持久作品库",
+        "title": "插件存储",
         "loading": "正在读取库信息…",
         "loadFailed": "库信息读取失败",
         "refresh": "刷新",
         "locationLabel": "存储位置",
-        "locationDefault": "Cindy 管理的位置（系统数据目录）",
+        "locationDefault": "Cindy 默认位置",
         "locationCustomPrefix": "自定义：",
         "usageLabel": "占用",
         "filesUnit": "个文件",
@@ -9836,7 +9877,7 @@
         "cloudWarningTitle": "云同步目录提醒",
         "cloudWarningProceed": "仍使用该位置",
         "cloudWarningToast": "已使用云同步目录；数据库文件可能因同步而损坏，建议尽快更换位置",
-        "deleteData": "删除作品数据…",
+        "deleteData": "删除存储数据…",
         "deleteBusy": "正在删除…",
         "deleteConfirmTitle": "删除该插件的全部作品数据？",
         "deleteConfirmDescription": "这与卸载插件是两个独立操作。删除后数据移入回收站保留 30 天，期满后彻底清除；卸载或重装插件都不会影响这些数据。",
@@ -12457,7 +12498,7 @@
       "pinFailed": "未能更改伙伴的置顶状态",
       "hideFailed": "未能更改伙伴的隐藏状态",
       "moreActions": "{{name}} 的更多操作",
-      "viewIcons": "图标",
+      "viewIcons": "头像",
       "showCollapsedTeammateAvatars": "收起时显示头像",
       "sectionExpand": "展开伙伴",
       "showLess": "收起",
@@ -12830,6 +12871,7 @@
         "allHint": "仅真人",
         "label": "点名伙伴",
         "allBots": "所有伙伴",
+        "groupBuddyTag": "群伙伴",
         "allBotsHint": "仅伙伴"
       },
       "composer": {
@@ -15820,7 +15862,11 @@
     "worktreeCreatingOverlay": {
       "heading": "正在创建 worktree · 输入已禁用",
       "subtitle": "目标分支 {{branch}} · 完成后自动解锁",
-      "elapsed": "已等待 {{duration}}"
+      "elapsed": "已等待 {{duration}}",
+      "progressCloningFiles": "正在克隆 {{count}} 个文件",
+      "progressCloning": "正在克隆文件",
+      "progressCheckout": "正在检出文件",
+      "progressRefreshingIndex": "正在刷新索引"
     },
     "worktree": {
       "detecting": "检测环境中…",
@@ -22643,7 +22689,9 @@
       "bytedance": "字节跳动",
       "alibaba": "阿里巴巴",
       "elevenlabs": "ElevenLabs",
-      "voyage": "Voyage"
+      "voyage": "Voyage",
+      "xiaomi": "小米",
+      "stepfun": "阶跃星辰"
     },
     "families": {
       "qwen": "千问",
@@ -24584,8 +24632,8 @@
         "hint": "剩得多又快重置的订阅配额先用，不浪费；读不到配额的来源排在后面。"
       },
       "order": {
-        "title": "按顺序",
-        "hint": "排在前面的用不了，才用下一个。"
+        "title": "按顺序用",
+        "hint": "总先用排在最前面的；它用不了才换下一个，恢复后会换回来。"
       },
       "rotate": {
         "title": "轮流",
@@ -24596,16 +24644,16 @@
         "hint": "还有配额的订阅先用，不另外花钱；其余按标价从低到高，没有标价的排在后面。"
       },
       "drain": {
-        "title": "用完再换",
+        "title": "用完一个再换",
         "hint": "一直用上一次的来源，它配额用完或用不了才换下一个；前面的恢复了也不换回去。"
       },
       "headroom": {
-        "title": "余量最多的先用",
+        "title": "剩得最多的先用",
         "hint": "剩余配额占比最高的先用（有周配额看周配额）；读不到配额的来源排在后面。"
       },
       "weighted": {
-        "title": "按权重",
-        "hint": "新任务按各来源的权重比例交错分配；用不了的来源这次不参与。"
+        "title": "按比例分配",
+        "hint": "新任务按各来源设定的比例交错分配；用不了的来源这次不参与。"
       }
     },
     "picker": {
@@ -24614,13 +24662,18 @@
       "deviceTitle": "智能路由 · {{device}}",
       "switched": "「{{name}}」把这个任务换成了 {{model}}",
       "switchUnavailable": "「{{name}}」里现在没有能给这个任务用的来源，模型没换。",
+      "selectedRouteUnavailable": "所选路由暂时没有可用来源，消息未发送。",
       "chooseUnavailable": "「{{name}}」里现在没有能用的来源，没有选它。",
       "mergedLabel_other": "{{name}} · 路由（{{count}} 个来源）",
       "routeDecides": "这次用哪个来源由路由「{{name}}」决定",
       "quotaOf": "配额：{{name}}",
       "managedBy": "当前由「{{name}}」持续托管",
       "detach": "解除托管",
-      "detached": "已解除智能路由托管，保留当前模型"
+      "detached": "已解除智能路由托管，保留当前模型",
+      "autoTab": "自动",
+      "routeDefault": "路由默认",
+      "taskEffortHint": "只对当前任务生效，路由「{{name}}」默认不变",
+      "draftEffortHint": "只对这个新任务生效，路由「{{name}}」默认不变"
     },
     "why": {
       "expiringQuota": "还剩 {{left}}% 配额，{{reset}} 重置，先用它",
@@ -24643,7 +24696,7 @@
       "drainNext": "上一个来源用完或用不了，换到它",
       "headroom": "剩余配额最多",
       "headroomQuota": "还剩 {{left}}% 配额，比其他来源都多",
-      "weighted": "按权重这次分到它",
+      "weighted": "按比例这次分到它",
       "noVision": "消息里有图片，它看不了图",
       "exceptionImage": "消息里有图片，只在能看图的来源里选",
       "exceptionImageFallback": "消息里有图片，但没有能看图的来源，照常选",
@@ -24685,7 +24738,7 @@
       "effortHint": "选中的模型不支持这一档时，按它的默认档运行。",
       "weight": "权重",
       "weightAria": "「{{name}}」的权重",
-      "weightHint": "按权重分配时，权重越大分到的新任务越多，1–1000。",
+      "weightHint": "按比例分配时，比例数值越大分到的新任务越多，1–1000。",
       "sources": "可以用的来源",
       "sourcesEmpty": "可以放不同的模型 · 实际调用了哪个会显示在任务里 · 从下面添加已经连接的模型",
       "sourcesEmptyMerged": "还没有来源。从下面添加已经连接的供应商。",
@@ -24832,9 +24885,9 @@
     "balance": {
       "current": "正在用",
       "sources": "全部来源",
-      "expiringShort": "快到期",
-      "expiringTitle_one": "{{count}} 份配额快到期，还没用完",
-      "expiringTitle_other": "{{count}} 份配额快到期，还没用完",
+      "expiringShort": "快过期",
+      "expiringTitle_one": "{{count}} 份配额快过期，还没用完",
+      "expiringTitle_other": "{{count}} 份配额快过期，还没用完",
       "expiringMore_one": "另有 {{count}} 份",
       "expiringMore_other": "另有 {{count}} 份",
       "expiringHint": "重置后不保留，趁现在多用。"

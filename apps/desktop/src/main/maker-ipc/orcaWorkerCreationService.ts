@@ -1901,7 +1901,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
           const bootstrapped = await deps.bootstrapSession(workerOpts);
           workerSession = bootstrapped.session;
           if (callerExplicitModelGroupEffort && groupRoute) {
-            markModelGroupSessionTaskEffort(workerSession.id);
+            markModelGroupSessionTaskEffort(workerSession.id, workingParams.effort);
           }
         } catch (err) {
           if (createdWorktreeSessionId) await cleanupBootstrappedWorkerSession(createdWorktreeSessionId);

@@ -891,7 +891,7 @@ function InteractionItem({
     return (
       <UnsupportedCard
         message={t('interaction.panel.desktopConfirmUnsupported')}
-        request={item.request}
+        request={kind === 'ghost_grant_confirm' ? { kind, requestId } : item.request}
         touchLayout={touchLayout}
       />
     );

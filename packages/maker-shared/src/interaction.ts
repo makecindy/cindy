@@ -659,6 +659,7 @@ export function remoteInteractionHandling(item: PendingInteractionLike): RemoteI
   const kind = interactionKind(item);
   if (REMOTE_RESOLVABLE_KINDS.has(kind)) return 'resolvable';
   if (kind === 'issue_confirm' && item.request.remoteConfirmSupported === true) return 'resolvable';
+  if (kind === 'ghost_grant_confirm' && item.request.remoteConfirmSupported === true) return 'resolvable';
   // 代输入: the controller fills each step through the signed per-step channel
   // and sends value-less decisions (done / cancel / stay / refresh) through resolve.
   if (kind === 'input_handoff') return item.request.terminal === true ? 'desktop-only' : 'resolvable';
@@ -681,9 +682,9 @@ export function remoteInteractionHandling(item: PendingInteractionLike): RemoteI
  * 死锁:任何被控端新增的 interaction kind 默认都落进「不阻塞」这一侧。
  */
 export function interactionBlocksRemoteComposer(item: PendingInteractionLike | null | undefined): boolean {
-  // Host-owned input and feedback review keep normal conversation available.
-  // Sending a message does not resolve either confirmation.
-  if (item && ['input_handoff', 'issue_confirm'].includes(interactionKind(item))) return false;
+  // Host-owned input, feedback review, and file-grant confirmations keep normal conversation available.
+  // Sending a message does not resolve them, and older remote clients without a file-grant card stay unlocked.
+  if (item && ['input_handoff', 'issue_confirm', 'ghost_grant_confirm'].includes(interactionKind(item))) return false;
   return !!item && remoteInteractionHandling(item) === 'resolvable';
 }
 

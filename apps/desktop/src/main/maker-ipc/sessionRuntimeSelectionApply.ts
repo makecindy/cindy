@@ -67,7 +67,7 @@ import type { IpcErrorCode } from '../../shared/ipc-errors.js';
 import type { Logger } from '../logger.js';
 import type { createColdPiRehydrationForWindowVerification } from './coldPiRehydration.js';
 import type { createBotModelRouteReconciler } from './botModelRouteReconciler.js';
-import { unbindModelGroupSession } from '../model-groups/sessionBindings.js';
+import { markModelGroupSessionTaskEffort, unbindModelGroupSession } from '../model-groups/sessionBindings.js';
 import type { ScheduledModelSelection } from './scheduledModelSelection.js';
 
 /** Moved from register.ts (registerMakerIpc). */
@@ -324,7 +324,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       );
     }
     let atomicSelection = selection as
-      { effort: SessionRuntimeProfile['effort']; fastMode: boolean | 'ultrafast'; thinking?: boolean } | undefined;
+      { effort: SessionRuntimeProfile['effort']; fastMode: boolean | 'ultrafast'; thinking?: boolean; taskChoice?: true } | undefined;
     const credentialSelectionAxes = internalOptions.credentialSelectionAxes ?? {
       effort: atomicSelection !== undefined && internalOptions.configStaged !== true,
       fastMode: atomicSelection !== undefined && internalOptions.configStaged !== true,
@@ -450,9 +450,15 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           assertSharedTaskCurrent.admit();
         }
         await persistSessionFields(sessionId, { model: target.model, effort: effort ?? '' }, { allowEmptyEffort: true });
+        const sameAcpModelOnly =
+          atomicSelection?.taskChoice === true
+          && target.model === runtimeStatus.model
+          && (providerId == null || providerId === runtimeStatus.providerId);
         if (internalOptions.source === 'user' && internalOptions.configStaged !== true) {
           await updateScheduledPreference(sessionId, null);
-          if (!internalOptions.preserveModelGroupBinding) {
+          if (sameAcpModelOnly) {
+            if (effort) markModelGroupSessionTaskEffort(sessionId, effort);
+          } else if (!internalOptions.preserveModelGroupBinding) {
             unbindModelGroupSession(sessionId);
           }
         }
