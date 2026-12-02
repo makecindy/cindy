@@ -167,4 +167,55 @@ describe('useAutomationNotificationSettings', () => {
     second.unmount();
     expect(unsubscribeMock).toHaveBeenCalledTimes(1);
   });
+
+  it('reconciles with main-process truth when an external broadcast diverges while a local write is in flight', async () => {
+    let broadcastHandler: ((payload: { enabled: boolean }) => void) | null = null;
+    let resolveWrite!: (val: { ok: boolean; enabled: boolean }) => void;
+    const setMock = vi.fn(
+      () =>
+        new Promise<{ ok: boolean; enabled: boolean }>((resolve) => {
+          resolveWrite = resolve;
+        }),
+    );
+    const getMock = vi
+      .fn()
+      .mockResolvedValueOnce({ enabled: true })
+      .mockResolvedValueOnce({ enabled: true });
+
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      notificationGetAutomationCompletionEnabled: getMock,
+      notificationSetAutomationCompletionEnabled: setMock,
+      onNotificationAutomationCompletionEnabledChanged: vi.fn(
+        (cb: (payload: { enabled: boolean }) => void) => {
+          broadcastHandler = cb;
+          return () => {};
+        },
+      ),
+    };
+
+    render(<Harness id="c" />);
+    await waitFor(() => expect(getMock).toHaveBeenCalledTimes(1));
+
+    // Local window starts disabling notifications.
+    await act(async () => {
+      screen.getByTestId('off-c').click();
+    });
+    expect(screen.getByTestId('val-c').textContent).toBe('false');
+
+    // While the local disable IPC reply is still in flight, another window / cindy_helper enables it,
+    // followed by a local echo of false (e.g. web shim emitting before resolving).
+    await act(async () => {
+      broadcastHandler?.({ enabled: true });
+      broadcastHandler?.({ enabled: false });
+    });
+    expect(screen.getByTestId('val-c').textContent).toBe('false');
+
+    // Once the local write resolves with its stale false response, the hook re-hydrates from main truth (true).
+    await act(async () => {
+      resolveWrite({ ok: true, enabled: false });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.getByTestId('val-c').textContent).toBe('true'));
+    expect(getMock).toHaveBeenCalledTimes(2);
+  });
 });

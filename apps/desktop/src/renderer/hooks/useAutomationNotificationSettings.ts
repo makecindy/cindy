@@ -16,6 +16,7 @@ let hasHydrated = false;
 let stateVersion = 0;
 let writeSeq = 0;
 let pendingWrites = 0;
+let sawDivergentBroadcastDuringWrite = false;
 let inflightRead: Promise<boolean> | null = null;
 let ipcUnsubscribe: (() => void) | null = null;
 const listeners = new Set<(enabled: boolean) => void>();
@@ -33,10 +34,18 @@ function ensureIpcSubscription(): void {
   const subscribe = window.electronAPI?.onNotificationAutomationCompletionEnabledChanged;
   if (!subscribe) return;
   ipcUnsubscribe = subscribe((payload) => {
-    if (typeof payload?.enabled === 'boolean' && pendingWrites === 0) {
-      stateVersion += 1;
-      notifyListeners(payload.enabled);
+    if (typeof payload?.enabled !== 'boolean') return;
+    if (pendingWrites > 0) {
+      // Do not overwrite optimistic local state mid-write, but remember if any broadcast
+      // diverged (e.g. another window or cindy_helper toggled concurrently) so we reconcile
+      // with main-process truth as soon as in-flight writes settle.
+      if (payload.enabled !== cachedEnabled) {
+        sawDivergentBroadcastDuringWrite = true;
+      }
+      return;
     }
+    stateVersion += 1;
+    notifyListeners(payload.enabled);
   });
 }
 
@@ -110,17 +119,36 @@ export function useAutomationNotificationSettings(): {
     void setter(next)
       .then((res) => {
         pendingWrites = Math.max(0, pendingWrites - 1);
-        if (seq === writeSeq && typeof res?.enabled === 'boolean' && res.enabled !== cachedEnabled) {
+        const allWritesSettled = pendingWrites === 0;
+        const shouldReconcile = allWritesSettled && sawDivergentBroadcastDuringWrite;
+        if (allWritesSettled) {
+          sawDivergentBroadcastDuringWrite = false;
+        }
+        if (shouldReconcile) {
+          void hydrateFromMain({ force: true });
+        } else if (
+          seq === writeSeq &&
+          typeof res?.enabled === 'boolean' &&
+          res.enabled !== cachedEnabled
+        ) {
           stateVersion += 1;
           notifyListeners(res.enabled);
         }
       })
       .catch(() => {
         pendingWrites = Math.max(0, pendingWrites - 1);
-        if (seq !== writeSeq) return;
-        stateVersion += 1;
-        notifyListeners(previous);
-        void hydrateFromMain({ force: true });
+        const allWritesSettled = pendingWrites === 0;
+        const shouldReconcile = allWritesSettled && sawDivergentBroadcastDuringWrite;
+        if (allWritesSettled) {
+          sawDivergentBroadcastDuringWrite = false;
+        }
+        if (seq === writeSeq) {
+          stateVersion += 1;
+          notifyListeners(previous);
+          void hydrateFromMain({ force: true });
+        } else if (shouldReconcile) {
+          void hydrateFromMain({ force: true });
+        }
       });
   }, []);
 
@@ -135,6 +163,7 @@ export function __resetAutomationNotificationSettingsCacheForTest(): void {
   stateVersion = 0;
   writeSeq = 0;
   pendingWrites = 0;
+  sawDivergentBroadcastDuringWrite = false;
   inflightRead = null;
   listeners.clear();
 }
