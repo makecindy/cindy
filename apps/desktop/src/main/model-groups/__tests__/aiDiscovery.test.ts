@@ -66,7 +66,7 @@ describe('buildAiModelGroupDiscovery', () => {
         id: 'auto:anthropic',
         name: 'Anthropic',
         strategy: 'expiring',
-        sources: [{ agentKind: 'cc', providerId: 'anthropic~acct_secret_email@corp.com' }],
+        sources: [{ providerId: 'anthropic~acct_secret_email@corp.com' }],
       },
     ],
   };
