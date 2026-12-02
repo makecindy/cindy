@@ -132,8 +132,7 @@ describe('acquireConcurrencySlot', () => {
 
   it('reclaims a stale lock left behind by a dead PID', () => {
     const lockDir = makeTempDir();
-    const staleSlot = path.join(lockDir, 'slot-0.lock');
-    fs.writeFileSync(staleSlot, JSON.stringify({ pid: 999999, token: 'dead', startedAt: 1 }), 'utf8');
+    const dead = acquireConcurrencySlot({ maxSlots: 1, lockDir, pid: 201 });
 
     const acquired = acquireConcurrencySlot({
       maxSlots: 1,
@@ -141,9 +140,55 @@ describe('acquireConcurrencySlot', () => {
       pid: 202,
       isPidAlive: (pid) => pid === 202,
     });
-    assert.equal(acquired.slotPath, staleSlot);
-    assert.equal(JSON.parse(fs.readFileSync(staleSlot, 'utf8')).pid, 202);
+    assert.equal(acquired.slotPath, dead.slotPath);
+    assert.match(fs.readdirSync(acquired.slotPath)[0], /^202-/);
     acquired.release();
+  });
+
+  it('does not remove a replacement owner while reclaiming a dead owner', () => {
+    const lockDir = makeTempDir();
+    const dead = acquireConcurrencySlot({ maxSlots: 1, lockDir, pid: 201 });
+    let replacement;
+    let waited = false;
+    const waiter = acquireConcurrencySlot({
+      maxSlots: 1,
+      lockDir,
+      pid: 203,
+      isPidAlive: (pid) => {
+        if (pid !== 201) return true;
+        replacement = acquireConcurrencySlot({ maxSlots: 1, lockDir, pid: 202, isPidAlive: () => false });
+        return false;
+      },
+      sleep: () => {
+        assert.equal(waited, false);
+        waited = true;
+        assert.match(fs.readdirSync(dead.slotPath)[0], /^202-/);
+        replacement.release();
+      },
+    });
+    assert.equal(waited, true);
+    waiter.release();
+  });
+
+  it('waits for a live owner even when its slot is more than 30 minutes old', () => {
+    const lockDir = makeTempDir();
+    const holder = acquireConcurrencySlot({ maxSlots: 1, lockDir, pid: 301 });
+    const old = new Date(Date.now() - 60 * 60 * 1000);
+    fs.utimesSync(holder.slotPath, old, old);
+    let waited = false;
+    const waiter = acquireConcurrencySlot({
+      maxSlots: 1,
+      lockDir,
+      pid: 302,
+      isPidAlive: () => true,
+      sleep: () => {
+        assert.equal(waited, false);
+        waited = true;
+        holder.release();
+      },
+    });
+    assert.equal(waited, true);
+    waiter.release();
   });
 
   it('waits until an occupied slot is freed and emits a single wait notice after 1s', () => {

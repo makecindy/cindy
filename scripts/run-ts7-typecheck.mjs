@@ -13,15 +13,13 @@
 // CLI 用法：
 //   node scripts/run-ts7-typecheck.mjs [--mem-limit-mb <MB>] [--label <名称>] [-- <tsc 参数...>]
 import { spawnSync } from 'node:child_process';
-import crypto from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const DEFAULT_STALE_MS = 30 * 60 * 1000;
-const CORRUPT_GRACE_MS = 5000;
 const DEFAULT_POLL_MS = 250;
 const HIGH_MEM_THRESHOLD_BYTES = 48 * 1024 ** 3;
 const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
@@ -96,25 +94,35 @@ function sleepSync(ms) {
   if (ms > 0) Atomics.wait(SLEEP_BUFFER, 0, 0, ms);
 }
 
-function isLockStale(slotPath, { isPidAlive, now, staleMs }) {
+function removeEmptySlot(slotPath) {
   try {
-    const raw = fs.readFileSync(slotPath, 'utf8');
-    const stat = fs.statSync(slotPath);
-    const ageMs = now() - stat.mtimeMs;
-    if (ageMs > staleMs) return true;
-    try {
-      const data = JSON.parse(raw);
-      if (typeof data?.pid === 'number') {
-        return !isPidAlive(data.pid);
-      }
-    } catch {
-      // 写入方刚创建文件但尚未写完内容时短暂宽限，避免误删活锁。
-      return ageMs > CORRUPT_GRACE_MS;
-    }
-    return ageMs > CORRUPT_GRACE_MS;
+    fs.rmdirSync(slotPath);
   } catch (err) {
-    // ENOENT 表示刚被释放，可直接重试抢占。
-    return err?.code === 'ENOENT';
+    if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(err?.code)) throw err;
+  }
+}
+
+function releaseSlotOwner(slotPath, owner) {
+  fs.rmSync(path.join(slotPath, owner), { force: true });
+  removeEmptySlot(slotPath);
+}
+
+function reclaimSlot(slotPath, isPidAlive) {
+  let owners;
+  try {
+    owners = fs.readdirSync(slotPath);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return;
+    throw err;
+  }
+  if (owners.length === 0) {
+    removeEmptySlot(slotPath);
+    return;
+  }
+  const [owner] = owners;
+  const ownerPid = Number(/^([0-9]+)-/.exec(owner)?.[1]);
+  if (owners.length === 1 && Number.isSafeInteger(ownerPid) && !isPidAlive(ownerPid)) {
+    releaseSlotOwner(slotPath, owner);
   }
 }
 
@@ -125,7 +133,6 @@ export function acquireConcurrencySlot({
   pid = process.pid,
   isPidAlive = defaultIsPidAlive,
   now = Date.now,
-  staleMs = DEFAULT_STALE_MS,
   pollMs = DEFAULT_POLL_MS,
   sleep = sleepSync,
   onWait = (msg) => console.error(msg),
@@ -135,59 +142,40 @@ export function acquireConcurrencySlot({
   }
 
   fs.mkdirSync(lockDir, { recursive: true });
-  const token = `${pid}-${now()}-${crypto.randomBytes(4).toString('hex')}`;
-  const payload = JSON.stringify({ pid, token, label, startedAt: now() });
+  const prepared = fs.mkdtempSync(path.join(lockDir, 'claim-'));
+  const owner = `${pid}-${randomUUID()}`;
   const waitStart = now();
   let loggedWait = false;
+  let acquired = false;
 
-  while (true) {
-    const reclaimedThisRound = new Set();
-    for (let i = 0; i < maxSlots; i++) {
-      const slotPath = path.join(lockDir, `slot-${i}.lock`);
-      try {
-        const fd = fs.openSync(slotPath, 'wx');
+  try {
+    fs.writeFileSync(path.join(prepared, owner), '');
+    while (true) {
+      for (let index = 0; index < maxSlots; index++) {
+        const slotPath = path.join(lockDir, `slot-${index}.lockdir`);
+        reclaimSlot(slotPath, isPidAlive);
         try {
-          fs.writeFileSync(fd, payload, 'utf8');
-        } finally {
-          fs.closeSync(fd);
+          fs.renameSync(prepared, slotPath);
+        } catch (err) {
+          if (['ENOTEMPTY', 'EEXIST'].includes(err?.code)) continue;
+          if (process.platform === 'win32' && ['EACCES', 'EPERM'].includes(err?.code)) continue;
+          throw err;
         }
-        let released = false;
-        const release = () => {
-          if (released) return;
-          released = true;
-          try {
-            const current = fs.readFileSync(slotPath, 'utf8');
-            if (JSON.parse(current)?.token !== token) return;
-          } catch {
-            return;
-          }
-          fs.rmSync(slotPath, { force: true });
-        };
-        return { slotPath, release };
-      } catch (err) {
-        if (err?.code !== 'EEXIST') throw err;
-        if (!reclaimedThisRound.has(i) && isLockStale(slotPath, { isPidAlive, now, staleMs })) {
-          reclaimedThisRound.add(i);
-          try {
-            fs.rmSync(slotPath, { force: true });
-          } catch {
-            // 权限/文件占用导致删不掉时跳过本槽，避免死循环。
-            continue;
-          }
-          // 清理掉僵尸锁后立刻再尝试同一槽位（每轮每槽最多重试一次）。
-          i--;
-        }
+        acquired = true;
+        return { slotPath, release: () => releaseSlotOwner(slotPath, owner) };
       }
-    }
 
-    if (!loggedWait && now() - waitStart >= 1000) {
-      loggedWait = true;
-      onWait(
-        `[typecheck-lock] ${label}: 本机已有 ${maxSlots} 个 typecheck 在运行，排队等待槽位释放` +
-          '（可用 CINDY_TYPECHECK_CONCURRENCY 调整并发上限）…',
-      );
+      if (!loggedWait && now() - waitStart >= 1000) {
+        loggedWait = true;
+        onWait(
+          `[typecheck-lock] ${label}: 本机已有 ${maxSlots} 个 typecheck 在运行，排队等待槽位释放` +
+            '（可用 CINDY_TYPECHECK_CONCURRENCY 调整并发上限）…',
+        );
+      }
+      sleep(pollMs);
     }
-    sleep(pollMs);
+  } finally {
+    if (!acquired) fs.rmSync(prepared, { recursive: true, force: true });
   }
 }
 
