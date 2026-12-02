@@ -16,6 +16,7 @@ import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import type { ModelGroupsConfig } from '../../shared/modelGroups';
+import { ToastContainer } from '../components/ui/toast/ToastContainer';
 import { followedAccountSourceProvider } from '../components/new-chat/sourceSwitch';
 
 // The shared-quota rail observes auth; this component fixture has no auth host.
@@ -322,6 +323,59 @@ async function openDropdown(): Promise<void> {
     fireEvent.click(screen.getByRole('button', { name: /Select model/ }));
   });
 }
+
+// #9840: a native compaction can keep the switch request pending. Exercise the
+// real model row and picker lifetime, including a rejected switch after it closed.
+it('closes the picker while an in-flight model switch waits for compaction', async () => {
+  let finishSwitch!: (applied: boolean) => void;
+  const pending = new Promise<boolean>((resolve) => { finishSwitch = resolve; });
+  const switchModel = vi.fn<(selection: unknown) => Promise<boolean>>(() => pending);
+
+  function Picker() {
+    const [switching, setSwitching] = React.useState(false);
+    return (
+      <ModelSelector
+        purpose="chat"
+        remoteAgent={undefined}
+        modelId="gpt-6"
+        vendorKey="codex"
+        effort="high"
+        onModelChange={vi.fn()}
+        onEffortChange={vi.fn()}
+        disabled={switching}
+        switchWaitingForCompaction={switching}
+        sessionEngineFilter={{
+          currentAgent: 'codex',
+          onCrossEngineSelect: async (selection) => {
+            setSwitching(true);
+            try {
+              return await switchModel(selection);
+            } finally {
+              setSwitching(false);
+            }
+          },
+        }}
+      />
+    );
+  }
+
+  render(<><Picker /><ToastContainer /></>);
+  await openDropdown();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('option', { name: /Opus 4.8/ }));
+  });
+
+  expect(switchModel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    targetAgent: 'claude-code', modelId: 'claude-opus-4-8',
+  }));
+  expect(screen.queryByRole('listbox')).toBeNull();
+  expect(screen.getByText('newChat.chatInput.agentSwitch.waitingForCompaction')).toBeTruthy();
+
+  await act(async () => { finishSwitch(false); });
+  expect(screen.queryByRole('listbox')).toBeNull();
+  await openDropdown();
+  expect(screen.getByRole('listbox')).toBeTruthy();
+});
 
 // Unit: the terminal recovery dialog uses this same picker rather than a
 // second route editor. An open request must expose actual selectable models.
