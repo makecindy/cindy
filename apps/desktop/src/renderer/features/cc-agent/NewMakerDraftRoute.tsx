@@ -1602,11 +1602,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       .map((device) => device.deviceId).sort().join('\n')
     : '';
   const modelGroupDeviceIds = useMemo(() => (modelGroupDeviceIdsKey ? modelGroupDeviceIdsKey.split('\n') : []), [modelGroupDeviceIdsKey]);
-  const { groups: devicesModelGroups, read: readDevicesModelGroups } = useDevicesModelGroups(modelGroupDeviceIds);
-  // 草稿记住了另一台电脑的模式：进来就读一次，免得发送时还不知道那台的模式在不在。
+  const { groups: devicesModelGroups, read: readDevicesModelGroups, readDeviceOnce: readDeviceModelGroupsOnce } = useDevicesModelGroups(modelGroupDeviceIds);
+  const hasRememberedModelGroupDevice = Boolean(
+    rememberedModelGroupDeviceId && modelGroupDeviceIds.includes(rememberedModelGroupDeviceId),
+  );
+  // 草稿记住了另一台电脑的模式：进来只按记住的那台单次读取，免得选择器未打开就激活所有在线设备的后台推送补读。
   useEffect(() => {
-    if (rememberedModelGroupDeviceId) readDevicesModelGroups();
-  }, [rememberedModelGroupDeviceId, readDevicesModelGroups]);
+    if (rememberedModelGroupDeviceId && hasRememberedModelGroupDevice) {
+      readDeviceModelGroupsOnce(rememberedModelGroupDeviceId);
+    }
+  }, [rememberedModelGroupDeviceId, hasRememberedModelGroupDevice, readDeviceModelGroupsOnce]);
   const modelGroupDevices = useMemo(
     () => modelGroupDeviceIds.flatMap((deviceId) => {
       const routes = userDefinedModelGroupRoutes(devicesModelGroups.get(deviceId)?.config);

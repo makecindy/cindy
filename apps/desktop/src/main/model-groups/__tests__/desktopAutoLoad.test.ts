@@ -33,6 +33,7 @@ const host = vi.hoisted(() => ({
     .mockResolvedValue(null),
   engines: [] as PluginEngineView[],
   pluginPoolSources: new Map<string, { id: string; label: string; paused: boolean; usable: boolean; running: number; supportedModelIds?: ReadonlySet<string> }[] | null>(),
+  pluginProbeOverride: null as ((providerId: string, model?: string, accountId?: string, options?: { mode?: 'cached' | 'budget' | 'wait' }) => Promise<{ available: boolean; pending: boolean }>) | null,
   pluginPoolReads: 0,
   quotaSources: [] as ReturnType<typeof pluginEngineSource>[],
 }));
@@ -74,13 +75,28 @@ vi.mock('../../quota-overview/service.js', () => ({
 }));
 vi.mock('../../scheduler-host/billingHolds.js', () => ({}));
 vi.mock('../../plugin-engine-accounts/runtime.js', () => ({
-  listPluginEnginePoolSources: (providerId: string, model?: string) => {
-    if (model !== undefined) host.pluginPoolReads += 1;
-    return host.pluginPoolSources.has(providerId) ? (host.pluginPoolSources.get(providerId) ?? null) : null;
+  probeLocalPluginEngineCandidateAvailable: async (
+    providerId: string,
+    model?: string,
+    accountId?: string,
+    options?: { mode?: 'cached' | 'budget' | 'wait' },
+  ) => {
+    if (host.pluginProbeOverride) {
+      return host.pluginProbeOverride(providerId, model, accountId, options);
+    }
+    host.pluginPoolReads += 1;
+    const list = host.pluginPoolSources.has(providerId) ? (host.pluginPoolSources.get(providerId) ?? null) : null;
+    if (!list) return { available: !accountId, pending: false };
+    const available = accountId !== undefined
+      ? list.some((item) => item.id === accountId && item.usable)
+      : list.some((item) => item.usable);
+    return { available, pending: false };
   },
+  listPluginEnginePoolSources: (providerId: string) =>
+    host.pluginPoolSources.has(providerId) ? (host.pluginPoolSources.get(providerId) ?? null) : null,
   onPluginEngineAccountsChanged: () => () => {},
-  readPluginEnginePoolView: async () => null,
   readSessionBoundPluginEngineAccount: () => undefined,
+  warmPluginEnginePoolAccounts: async () => undefined,
 }));
 vi.mock('../../subscription-accounts/runtime.js', () => ({
   isSubscriptionPoolAccountCooling: (providerId: string, accountId: string) =>
@@ -96,6 +112,9 @@ vi.mock('../../usage/ledgerCurrency.js', () => ({}));
 vi.mock('../autoUsageProfile.js', async importOriginal => ({
   ...await importOriginal<typeof import('../autoUsageProfile.js')>(),
   readLocalAutoUsageSamples: async () => [],
+}));
+vi.mock('../decisionLog.js', () => ({
+  recordModelGroupDecision: () => {},
 }));
 vi.mock('../store.js', () => ({
   readModelGroupsConfigForSelected: () => ({ routes: [host.route ?? route] }),
@@ -330,4 +349,163 @@ it('skips unflattened local plugin engines whose account pool has no usable acco
     outcome: 'routed',
     route: { agentKind: 'acp', providerId: pooledEngine.providerId, model: 'gemini-4-neon' },
   });
+});
+
+it('does not let a slow tail cold ACP candidate block a ready primary, while still waiting when only slow cold ACP candidates can serve the route', async () => {
+  const slowEngine: PluginEngineView = {
+    key: 'slow:acp',
+    providerId: 'acp-plugin:slow:acp',
+    ghostId: 'slow',
+    harnessId: 'acp',
+    name: 'Slow ACP',
+    availability: { state: 'available' },
+    models: [{ id: 'slow-model', displayName: 'Slow Model' }],
+    accounts: { methods: [{ id: 'oauth', label: 'OAuth', kind: 'browser' }] },
+    permissionModes: [],
+    defaultPermissionMode: 'ask',
+  };
+  host.engines = [slowEngine];
+  const probeCalls: Array<{ mode?: string; accountId?: string }> = [];
+  let finishSlowWait!: (res: { available: boolean; pending: boolean }) => void;
+  host.pluginProbeOverride = async (_providerId, _model, accountId, options) => {
+    probeCalls.push({ mode: options?.mode, accountId });
+    if (accountId === 'cooling-slot') return { available: false, pending: false };
+    if (options?.mode === 'cached') return { available: false, pending: true };
+    if (options?.mode === 'budget') return { available: false, pending: true };
+    return new Promise((resolve) => { finishSlowWait = resolve; });
+  };
+  try {
+    // 1) 快首选 + 慢末尾（order 策略）：首选已可用时直接命中首选，完全不触发末尾慢 ACP 的 budget/wait 等待。
+    host.route = {
+      ...route,
+      id: 'fast-first-slow-tail',
+      strategy: 'order',
+      candidates: [
+        { agentKind: 'codex', providerId: sources[0], model: 'gpt-6' },
+        { agentKind: 'acp', providerId: slowEngine.providerId, model: 'slow-model' },
+      ],
+    };
+    const fastPicked = await resolver.resolve({ selection: { type: 'route', id: 'fast-first-slow-tail' } });
+    expect(fastPicked).toMatchObject({
+      outcome: 'routed',
+      route: { agentKind: 'codex', providerId: sources[0], model: 'gpt-6' },
+    });
+    expect(probeCalls).toEqual([{ mode: 'cached', accountId: undefined }]);
+
+    // 2) 指定冷却账号排第一 + 备用源排第二：跳过冷却指定账号落到备用源。
+    probeCalls.length = 0;
+    host.route = {
+      ...route,
+      id: 'pinned-cooling-fallback',
+      strategy: 'order',
+      candidates: [
+        { agentKind: 'acp', providerId: slowEngine.providerId, model: 'slow-model', accountId: 'cooling-slot' },
+        { agentKind: 'codex', providerId: sources[0], model: 'gpt-6' },
+      ],
+    };
+    const coolingFallback = await resolver.resolve({ selection: { type: 'route', id: 'pinned-cooling-fallback' } });
+    expect(coolingFallback).toMatchObject({
+      outcome: 'routed',
+      route: { agentKind: 'codex', providerId: sources[0], model: 'gpt-6' },
+    });
+
+    // 3) 全组只有慢冷账号：budget 超时仍 pending 时进入 wait（且复用 budget 阶段的 wait 闭包，不二次发起 probe），慢探测返回后正常命中该账号。
+    probeCalls.length = 0;
+    host.pluginProbeOverride = async (_providerId, _model, accountId, options) => {
+      probeCalls.push({ mode: options?.mode, accountId });
+      if (options?.mode === 'cached') return { available: false, pending: true };
+      if (options?.mode === 'budget') {
+        return {
+          available: false,
+          pending: true,
+          wait: () => new Promise<boolean>((resolve) => {
+            finishSlowWait = (res) => resolve(res.available);
+          }),
+        };
+      }
+      return { available: false, pending: false };
+    };
+    host.route = {
+      ...route,
+      id: 'only-slow-acp',
+      strategy: 'order',
+      candidates: [
+        { agentKind: 'acp', providerId: slowEngine.providerId, model: 'slow-model' },
+      ],
+    };
+    const pendingResolve = resolver.resolve({ selection: { type: 'route', id: 'only-slow-acp' } });
+    await vi.waitFor(() => expect(typeof finishSlowWait).toBe('function'));
+    finishSlowWait({ available: true, pending: false });
+    await expect(pendingResolve).resolves.toMatchObject({
+      outcome: 'routed',
+      route: { agentKind: 'acp', providerId: slowEngine.providerId, model: 'slow-model' },
+    });
+    expect(probeCalls.map((c) => c.mode)).toEqual(['cached', 'budget']);
+
+    // 4) weighted 3:1 策略：热首选 A(权重 3) + 冷独立插件 B(权重 1) 首轮不能走零 RPC 捷径跳过 B，
+    //    连续 4 次 resolve + commit 必须推进 B 的平滑权重并在周期内实际选中 B。
+    let bWarm = false;
+    probeCalls.length = 0;
+    host.pluginProbeOverride = async (_providerId, _model, accountId, options) => {
+      probeCalls.push({ mode: options?.mode, accountId });
+      if (bWarm) return { available: true, pending: false };
+      if (options?.mode === 'cached') return { available: false, pending: true };
+      bWarm = true;
+      return { available: true, pending: false };
+    };
+    host.route = {
+      ...route,
+      id: 'weighted-cold-acp-not-starved',
+      strategy: 'weighted',
+      candidates: [
+        { agentKind: 'codex', providerId: sources[0], model: 'gpt-6', weight: 3 },
+        { agentKind: 'acp', providerId: slowEngine.providerId, model: 'slow-model', weight: 1 },
+      ],
+    };
+    const pickedProviders: string[] = [];
+    for (let turn = 0; turn < 4; turn += 1) {
+      const res = await resolver.resolve({
+        selection: { type: 'route', id: 'weighted-cold-acp-not-starved' },
+      });
+      expect(res.outcome).toBe('routed');
+      if (res.outcome === 'routed') {
+        pickedProviders.push(res.route.providerId);
+        if (res.decisionId) resolver.commit(res.decisionId);
+      }
+    }
+    expect(pickedProviders.filter((id) => id === sources[0])).toHaveLength(3);
+    expect(pickedProviders.filter((id) => id === slowEngine.providerId)).toHaveLength(1);
+
+    // 5) candidateFacts（发送前轮次选路）：排在前面的慢冷 ACP 仍在 pending、但组内已有健康候选时，
+    //    在 2s budget 结束后立即返回而不再进入 26s wait，不拖慢保留当前健康来源的已有任务。
+    let waitCalled = false;
+    host.pluginProbeOverride = async (_providerId, _model, _accountId, options) => {
+      if (options?.mode === 'cached') return { available: false, pending: true };
+      if (options?.mode === 'budget') {
+        return {
+          available: false,
+          pending: true,
+          wait: async () => {
+            waitCalled = true;
+            return true;
+          },
+        };
+      }
+      waitCalled = true;
+      return { available: true, pending: false };
+    };
+    const factsResult = await resolver.candidateFacts({
+      ...route,
+      id: 'candidate-facts-bounded',
+      strategy: 'order',
+      candidates: [
+        { agentKind: 'acp', providerId: slowEngine.providerId, model: 'slow-model' },
+        { agentKind: 'codex', providerId: sources[0], model: 'gpt-6' },
+      ],
+    });
+    expect(waitCalled).toBe(false);
+    expect(factsResult.map((f) => f.available)).toEqual([false, true]);
+  } finally {
+    host.pluginProbeOverride = null;
+  }
 });

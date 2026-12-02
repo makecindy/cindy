@@ -280,7 +280,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     localCandidateAvailable: ports.localCandidateAvailable ? (view, agent) => ports.localCandidateAvailable!(view, agent) : undefined,
     localAccount: ports.localAccount ? (providerId, accountId, model, agent) => ports.localAccount!(providerId, accountId, model, agent) : undefined,
     localPluginEngineAvailable: ports.localPluginEngineAvailable
-      ? (providerId, model) => ports.localPluginEngineAvailable!(providerId, model)
+      ? (providerId, model, accountId, options) => ports.localPluginEngineAvailable!(providerId, model, accountId, options)
       : undefined,
     innerQuota: ports.innerQuota ? (source) => ports.innerQuota!(source) : undefined,
     usageProfile: ports.usageProfile ? (options) => ports.usageProfile!(options) : undefined,

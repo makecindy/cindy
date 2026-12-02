@@ -92,14 +92,18 @@ vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
 
 const {
   acquirePluginEngineAccount,
+  checkLocalPluginEngineCandidateAvailable,
   listPluginEnginePoolSources,
+  probeLocalPluginEngineCandidateAvailable,
   readPluginEnginePoolAccountUsages,
   readPluginEngineTaskUsage,
   readPluginEngineSessionAccount,
   runPluginEngineAccountCommand,
   resetPluginEngineAccountsRuntimeForTests,
   onPluginEngineAccountsChanged,
+  warmPluginEnginePoolAccounts,
 } = await import('../runtime.js');
+const pluginHarnesses = await import('../../cindy-brain/pluginHarnesses.js');
 const { parseSubscriptionAccountCommand } = await import('../../subscription-accounts/commands.js');
 const { withPluginEngineAccounts } = await import('../agent.js');
 const { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } = await import('../failover.js');
@@ -894,6 +898,114 @@ describe('plugin engine account pool', () => {
       expect(listPluginEnginePoolSources(PROVIDER, 'gemini-4-neon')?.find(item => item.id === A)?.usable).toBe(true);
     } finally {
       off();
+    }
+  });
+
+  // PR #14927 Greptile P1 (discussion_r4772396117) + reviewer 对称核查：
+  // 1) 独立拿出的单账号非 default 连接重启后缓存为空(含插件响应慢于 2s 读预算)、以及唯一活跃账号带冷却记录时，
+  //    checkLocalPluginEngineCandidateAvailable 必须按需读取并等到在途状态返回，不误跳过已登录连接、也不因单账号冷却自锁；
+  // 2) 曾缓存 signed-out 的单账号在 60s TTL 过期后于外部恢复登录时，拒绝前重验状态并恢复可用；
+  // 3) warmPluginEnginePoolAccounts 只探测未暂停且过期的槽位，不唤醒已暂停或新鲜兄弟槽位；已移除后缀 fail-closed 返回 false。
+  it('probes cold/expired non-default plugin accounts on demand (including slow >2s reads and sole-account cooling) without waking paused siblings', async () => {
+    vi.useFakeTimers();
+    try {
+      const readStatusSpy = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+      readStatusSpy.mockClear();
+
+      // 独立连接 ~ab12cd34 只含单个非 default 账号 A；根连接 default 已暂停，B 在根连接未暂停。
+      const extractedProvider = `${PROVIDER}~ab12cd34`;
+      await updatePluginEnginePool(ENGINE, pool => ({
+        ...pool,
+        accounts: pool.accounts.map(account => account.id === 'default' ? { ...account, paused: true } : account),
+        providers: { ab12cd34: { strategy: 'order' } },
+        placement: { [A]: 'ab12cd34' },
+      }));
+      resetPluginEngineAccountsRuntimeForTests();
+
+      // 单活跃账号带冷却记录时：整池调用(accountId undefined)与 acquire 无 routedAccountId 一致，豁免冷却并等待 >2s 冷读取；
+      // 显式指定 accountId 时与 acquire({ routedAccountId }) 一致，严格遵守冷却门禁返回 false，以便外层路由切到备用来源。
+      h.cooling = { [ENGINE]: { [A]: { '': Date.now() + 60_000 } } };
+      let resolveSlowA!: (value: { state: 'signed-in'; identity: { email: string }; models: string[] }) => void;
+      readStatusSpy.mockImplementationOnce(
+        () => new Promise(resolve => { resolveSlowA = resolve; }),
+      );
+
+      await expect(probeLocalPluginEngineCandidateAvailable(extractedProvider, 'gemini-4-neon', undefined, { mode: 'cached' }))
+        .resolves.toEqual({ available: false, pending: true });
+      const pendingAvailable = checkLocalPluginEngineCandidateAvailable(extractedProvider, 'gemini-4-neon');
+      await vi.advanceTimersByTimeAsync(2_100);
+      resolveSlowA({ state: 'signed-in', identity: { email: 'a@example.com' }, models: ['gemini-4-neon'] });
+      await expect(pendingAvailable).resolves.toBe(true);
+      expect(readStatusSpy).toHaveBeenCalledTimes(1);
+      // 紧接着同一分钟内再次检查整池：缓存新鲜，0 次额外插件状态读取，整池继续豁免冷却；
+      // 但显式指定 accountId=A 时与 acquirePluginEngineAccount({ routedAccountId: A }) 对齐（拒绝冷却账号）。
+      await expect(checkLocalPluginEngineCandidateAvailable(extractedProvider, 'gemini-4-neon')).resolves.toBe(true);
+      expect(listPluginEnginePoolSources(extractedProvider, 'gemini-4-neon')?.[0]?.usable).toBe(false);
+      await expect(checkLocalPluginEngineCandidateAvailable(extractedProvider, 'gemini-4-neon', A)).resolves.toBe(false);
+      await expect(acquirePluginEngineAccount(extractedProvider, 'gemini-4-neon', ['task:pinned-cool'], {
+        routedAccountId: A,
+        dryRun: true,
+      })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+      await expect(acquirePluginEngineAccount(extractedProvider, 'gemini-4-neon', ['task:pool-cool'], {
+        dryRun: true,
+      })).resolves.toBeNull();
+      expect(readStatusSpy).toHaveBeenCalledTimes(1);
+      h.cooling = {};
+
+      // 显式查已暂停槽位 default 或不存在的独立后缀：0 次插件调用，立即返回 false。
+      await expect(checkLocalPluginEngineCandidateAvailable(PROVIDER, 'gemini-4-neon', 'default')).resolves.toBe(false);
+      await expect(checkLocalPluginEngineCandidateAvailable(`${PROVIDER}~deadbeef`, 'gemini-4-neon')).resolves.toBe(false);
+      expect(readStatusSpy).toHaveBeenCalledTimes(1);
+
+      // warmPluginEnginePoolAccounts 在根连接上只探测未暂停且冷的 B，不探测已暂停的 default。
+      h.status.set(B, { state: 'signed-out' });
+      await warmPluginEnginePoolAccounts(PROVIDER);
+      expect(readStatusSpy).toHaveBeenCalledTimes(2);
+      await expect(checkLocalPluginEngineCandidateAvailable(PROVIDER, 'gemini-4-neon', B)).resolves.toBe(false);
+      // 60s 内负缓存仍新鲜：不重复探测。
+      expect(readStatusSpy).toHaveBeenCalledTimes(2);
+
+      // 跨过 60s TTL 后：只读目录不再把过期 models 当确定集合裁剪候选，且外部恢复登录后按过期重验恢复可用。
+      expect(listPluginEnginePoolSources(extractedProvider)?.[0]?.supportedModelIds).toEqual(new Set(['gemini-4-neon']));
+      h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' }, models: ['gemini-4-neon'] });
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(listPluginEnginePoolSources(extractedProvider)?.[0]?.supportedModelIds).toBeUndefined();
+      await expect(checkLocalPluginEngineCandidateAvailable(PROVIDER, 'gemini-4-neon', B)).resolves.toBe(true);
+      expect(readStatusSpy).toHaveBeenCalledTimes(3);
+
+      // 已有已确认登录正快照的非 default 账号（B）跨过 60s TTL 后若新一轮状态刷新慢于 2s 预算，
+      // 也在 2s 到期即沿用已有 signed-in 快照放行（pending: false），与 acquirePluginEngineAccount 一致，不进 26s 长等。
+      await vi.advanceTimersByTimeAsync(61_000);
+      let resolveSlowStalePositiveB!: (value: { state: 'signed-in'; identity: { email: string }; models: string[] }) => void;
+      readStatusSpy.mockImplementationOnce(
+        () => new Promise(resolve => { resolveSlowStalePositiveB = resolve; }),
+      );
+      const slowStalePositiveProbe = probeLocalPluginEngineCandidateAvailable(PROVIDER, 'gemini-4-neon', B, { mode: 'budget' });
+      await vi.advanceTimersByTimeAsync(2_050);
+      await expect(slowStalePositiveProbe).resolves.toEqual({ available: true, pending: false });
+      resolveSlowStalePositiveB({ state: 'signed-in', identity: { email: 'b@example.com' }, models: ['gemini-4-neon'] });
+      await Promise.resolve();
+
+      // 默认原始登录 default 冷启动且插件状态响应超过 2s 预算时：2s 到期即按 admissibleFor provisional 放行（pending: false），
+      // 与 acquirePluginEngineAccount 保持一致，不进入 26s 长等；后台状态返回后正常写入缓存。
+      await updatePluginEnginePool(ENGINE, pool => ({
+        ...pool,
+        accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }],
+        providers: undefined,
+        placement: undefined,
+      }));
+      resetPluginEngineAccountsRuntimeForTests();
+      let resolveSlowDefault!: (value: { state: 'signed-in'; identity: { email: string } }) => void;
+      readStatusSpy.mockImplementationOnce(
+        () => new Promise(resolve => { resolveSlowDefault = resolve; }),
+      );
+      const slowDefaultProbe = probeLocalPluginEngineCandidateAvailable(PROVIDER, 'gemini-4-neon', undefined, { mode: 'budget' });
+      await vi.advanceTimersByTimeAsync(2_050);
+      await expect(slowDefaultProbe).resolves.toEqual({ available: true, pending: false });
+      resolveSlowDefault({ state: 'signed-in', identity: { email: 'default@example.com' } });
+      await Promise.resolve();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

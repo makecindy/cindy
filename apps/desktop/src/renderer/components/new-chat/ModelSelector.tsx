@@ -1181,7 +1181,7 @@ export interface ModelSelectorContentBaseProps {
   /** 新任务的模型组(用户建的模式与路线)；只有草稿传。 */
   modelGroups?: ModelGroupsPickerProps;
   /** 打开面板时读取远程模型组，包括首次读取失败、还没有配置时。 */
-  readModelGroupDevices?(): void;
+  readModelGroupDevices?(): void | (() => void);
   providersOverride?: ProviderView[];
   providersOverrideState?: ModelSelectorProps['providersOverrideState'];
   taskSourceProvider?: ModelSelectorProps['taskSourceProvider'];
@@ -1763,9 +1763,11 @@ function ModelSelectorContentView({
     return { ...rawHomeSourceRouteConfig, autoModelPriorities: frozenAutoPriorities };
   }, [rawHomeSourceRouteConfig, frozenAutoPriorities]);
   const homeBaseProviders = homeDeviceId ? homeDeviceProviders.providers : localProviders.providers;
-  useEffect(() => {
-    readModelGroupDevices?.();
-  }, [readModelGroupDevices]);
+  useLayoutEffect(() => {
+    if (!pickerOpen) return undefined;
+    const stop = readModelGroupDevices?.();
+    return typeof stop === 'function' ? stop : undefined;
+  }, [pickerOpen, readModelGroupDevices]);
   const smartRouting = useModelSelectorSmartRouting({
     modelGroupsProp,
     routingMode: homeSourceRouteConfig === rawHomeSourceRouteConfig
