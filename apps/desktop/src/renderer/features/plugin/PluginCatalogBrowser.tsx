@@ -8,7 +8,7 @@ import { extractIpcError } from '@/utils/ipcError';
 import { DEFAULT_PLUGIN_MARKET_SORT, type PluginMarketCounts, type PluginMarketItem, type PluginMarketMetric, type PluginMarketPage, type PluginMarketQuery } from '../../../shared/pluginMarket';
 import type { InstalledGhost } from '../../../shared/ghost';
 import { marketItemMatchesInstalledGhost, publicPublisherFilter, simulatorMigrationCounterpart, type PluginCatalogFilter } from './lib/pluginMarketPresentation';
-import { CatalogSectionHeader } from './PluginManagementLayout';
+import { CatalogSectionHeader, CatalogSourceTabs } from './PluginManagementLayout';
 import { PluginVirtualGrid } from './PluginVirtualGrid';
 import { pluginMarketOrganizationAccessErrorKey } from './lib/pluginMarketErrorKey';
 import { emptyPluginBrowserCache, mergePluginItems, pluginBrowserKey, pluginCatalogPageLimit, pluginPageSize, samePluginValue,
@@ -781,30 +781,16 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
     ? { ...selectedMetric, icon: 'download' }
     : selectedMetric;
   const filterMenuClass = 'w-max min-w-[var(--radix-select-trigger-width)] max-w-[var(--radix-select-content-available-width)] [&_[role=option]]:justify-between';
-  const filterMetaClass = 'text-right text-12 font-normal tabular-nums text-[var(--text-tertiary)]';
-  const sourceCount = filterCount(filter);
-  const sourceLabel = t('settings.ghosts.page.filtersAria');
+  // Every source stays in view as a flat text choice. Browsing, they stand in for the section
+  // title; search keeps the title and puts them beside the sort.
+  const searching = Boolean(query.trim());
+  const sourceTabs = (
+    <CatalogSourceTabs label={t('settings.ghosts.page.filtersAria')} value={filter} compact={searching}
+      options={filters.map(value => ({ value, label: filterLabel(value), count: filterCount(value) }))}
+      onValueChange={onScope} />
+  );
   const filtersView = <>
-    <Select
-      label={sourceCount === undefined ? sourceLabel : `${sourceLabel} · ${filterLabel(filter)} ${sourceCount}`}
-      size="compact"
-      className="plugin-catalog-borderless-control"
-      value={filter}
-      triggerAdornment={sourceCount === undefined ? undefined : (
-        <span className="-ml-0.5 font-normal tabular-nums text-[var(--text-tertiary)]">{sourceCount}</span>
-      )}
-      contentClassName={filterMenuClass}
-      options={filters.map(value => {
-        const count = filterCount(value);
-        return {
-          value,
-          label: filterLabel(value),
-          title: count?.toString(),
-          endAdornment: count === undefined ? undefined : <span className={filterMetaClass}>{count}</span>,
-        };
-      })}
-      onValueChange={value => onScope(value as PluginCatalogFilter)}
-    />
+    {searching ? sourceTabs : null}
     {activeSort && sortOptions ? (
       <Select
         label={t('settings.ghosts.page.marketSort.label')}
@@ -824,8 +810,9 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
   </>;
   const catalogView = <section hidden={!visible} className="mt-6 min-w-0">
     <CatalogSectionHeader region="market"
-      title={t(query.trim() ? 'settings.ghosts.page.marketSection' : 'settings.ghosts.page.allPlugins')}
-      controls={!query.trim() && filterHost?.current ? visible ? createPortal(filtersView, filterHost.current) : null : filtersView} />
+      title={t(searching ? 'settings.ghosts.page.marketSection' : 'settings.ghosts.page.allPlugins')}
+      titleControl={searching ? undefined : sourceTabs}
+      controls={!searching && filterHost?.current ? visible ? createPortal(filtersView, filterHost.current) : null : filtersView} />
     {cache.metadata?.unavailableReason ? <p className="mb-4 text-13 text-[var(--text-secondary)]">{t('settings.ghosts.market.unavailable')}</p> : null}
     {cache.metadata?.organizationAccessError ? <p className="mb-4 text-13 text-[var(--text-secondary)]">{t(pluginMarketOrganizationAccessErrorKey(cache.metadata.organizationAccessError)!)}</p> : null}
     {cache.metadata?.unavailableCustomSourceNames.length ? <p className="mb-4 text-13 text-[var(--text-secondary)]">

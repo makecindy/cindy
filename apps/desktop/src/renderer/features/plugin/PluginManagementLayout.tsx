@@ -441,28 +441,78 @@ function CatalogTabLabel({ title, count }: { title: string; count: number | null
   );
 }
 
+/**
+ * Flat catalog source filter: every source stays visible as a text choice, with no track,
+ * plate or underline. It can stand in for the section heading.
+ */
+export function CatalogSourceTabs<T extends string>({ value, options, onValueChange, label, compact = false }: {
+  value: T;
+  options: ReadonlyArray<{ value: T; label: string; count?: number }>;
+  onValueChange(value: T): void;
+  label: string;
+  /** Beside a visible section title, the filter steps down a size so it does not read as a second title. */
+  compact?: boolean;
+}) {
+  return (
+    <SegmentedControl
+      aria-label={label}
+      className={cn('plugin-catalog-source-tabs', compact && 'plugin-catalog-source-tabs-compact')}
+      optionClassName={cn(
+        // globals.css removes outlines from focused elements, so keyboard focus is a ring (DESIGN.md §14.2).
+        'focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+        compact ? 'text-14' : 'text-16',
+      )}
+      value={value}
+      onValueChange={onValueChange}
+      options={options.map(option => ({
+        value: option.value,
+        label: (
+          <span className="inline-flex items-baseline gap-1.5">
+            <span>{option.label}</span>
+            {option.count === undefined ? null : (
+              <span className={cn('plugin-catalog-source-count font-normal tabular-nums', compact ? 'text-12' : 'text-13')}>
+                {option.count}
+              </span>
+            )}
+          </span>
+        ),
+      }))}
+    />
+  );
+}
+
 export function CatalogSectionHeader({
   region,
   title,
   count,
   controls,
+  titleControl,
 }: {
   region: 'installed' | 'market';
   title: string;
   count?: number;
   controls?: ReactNode;
+  /** Shown in place of the title, which stays the accessible heading. */
+  titleControl?: ReactNode;
 }) {
   return (
     <header
       className="mb-4 flex min-h-8 flex-wrap items-center justify-between gap-3"
       data-catalog-region={region}
     >
-      <div className="flex items-baseline gap-2">
-        <h2 className="text-16 font-medium leading-tight text-[var(--text-primary)]">{title}</h2>
-        {count !== undefined ? (
-          <span className="text-13 tabular-nums text-[var(--text-tertiary)]">{count}</span>
-        ) : null}
-      </div>
+      {titleControl ? (
+        <div className="flex min-w-0 max-w-full items-center" style={WINDOW_NO_DRAG_STYLE}>
+          <h2 className="sr-only">{title}</h2>
+          {titleControl}
+        </div>
+      ) : (
+        <div className="flex items-baseline gap-2">
+          <h2 className="text-16 font-medium leading-tight text-[var(--text-primary)]">{title}</h2>
+          {count !== undefined ? (
+            <span className="text-13 tabular-nums text-[var(--text-tertiary)]">{count}</span>
+          ) : null}
+        </div>
+      )}
       {controls ? (
         <div
           className="plugin-catalog-filters ms-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2"

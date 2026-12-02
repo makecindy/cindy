@@ -394,6 +394,67 @@
   }
 }
 
+/*
+ * Flat source filter: text choices only, no track, plate or underline. Narrow widths wrap
+ * instead of hiding choices in a scroller, which also keeps the focus ring unclipped.
+ * Each choice pads its hit area and focus ring by --space-1_5; the track's negative margin
+ * keeps the text on the content edge, and the gaps are the visible spacing minus that padding.
+ */
+.plugin-catalog-source-tabs.cindy-segmented {
+  flex-wrap: wrap;
+  min-inline-size: 0;
+  max-inline-size: calc(100% + 2 * var(--space-1_5));
+  margin-inline: calc(-1 * var(--space-1_5));
+  overflow: visible;
+  padding: 0;
+  gap: var(--space-1) var(--space-3);
+  border-radius: 0;
+  background: transparent;
+}
+
+.plugin-catalog-source-tabs-compact.cindy-segmented {
+  gap: var(--space-1);
+}
+
+/* Beside the sort menu, the wider gap keeps the two groups apart. */
+.plugin-catalog-filters > .plugin-catalog-source-tabs {
+  margin-inline-end: var(--space-1_5);
+}
+
+.plugin-catalog-source-tabs > .cindy-segmented-plate {
+  display: none;
+}
+
+.plugin-catalog-source-tabs > .cindy-segmented-option {
+  padding-inline: var(--space-1_5);
+  border: 0;
+  color: var(--text-tertiary);
+  transition: color var(--motion-fast);
+}
+
+.plugin-catalog-source-tabs.cindy-segmented > .cindy-segmented-option[data-selected='false']:enabled:hover {
+  background-color: transparent;
+  color: var(--text-secondary);
+}
+
+.plugin-catalog-source-tabs > .cindy-segmented-option[data-selected='true'] {
+  color: var(--text-primary);
+}
+
+.plugin-catalog-source-tabs > .cindy-segmented-option .plugin-catalog-source-count {
+  color: var(--text-tertiary);
+}
+
+.plugin-catalog-source-tabs > .cindy-segmented-option:enabled:active {
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plugin-catalog-source-tabs > .cindy-segmented-option {
+    transition: none;
+  }
+}
+
 .plugin-management-tabs > .cindy-segmented-option:focus-visible {
   outline-offset: 0;
 }
