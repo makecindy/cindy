@@ -2106,6 +2106,7 @@ function CCAgentSessionContent({
     lastExpandedPlanViewerState,
     updatePlanContent,
     historyLoaded,
+    historyReadSource,
     fastMode,
     setFastMode,
     resetFastMode,
@@ -6799,6 +6800,7 @@ function CCAgentSessionContent({
       cindyMakeSessionId={session?.source === 'cindy-make' ? sessionId : undefined}
       cindyMakeCompletionInComposer={session?.source === 'cindy-make' && (remoteMakeCards.supported || (!remoteDeviceId && !readOnly && typeof window.electronAPI.cindyMakeTest === 'function'))}
       historyLoaded={historyLoaded || !!firstMessagePreview || awaitingSessionCreation || creationFailed}
+      historyReadSource={historyReadSource}
       historyCleared={Boolean(session?.clearedAt)}
       taskUpdates={taskUpdates}
       subagentRunStatuses={subagentRunStatuses}
