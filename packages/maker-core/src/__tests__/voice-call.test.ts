@@ -695,4 +695,65 @@ describe("realtime voice AI harness helpers", () => {
       summary: "正在执行类型检查和构建",
     });
   });
+
+  it("renders liveSessionState in nativeVoiceCallInstructions and supports steer delivery, cancelHandoff, and silent result settling", async () => {
+    const zh = nativeVoiceCallInstructions({
+      companionName: "Cindy",
+      locale: "zh-CN",
+      identity: "你是 Cindy",
+      liveSessionState: {
+        phase: "running",
+        activeTurnRunning: true,
+        currentActionSummary: "正在运行单测",
+        canSteer: true,
+        canStop: true,
+        queue: [
+          { id: "q-1", position: 0, consuming: false, source: "user", text: "改一下移动端卡片" },
+        ],
+      },
+    });
+    expect(zh).toContain("## 当前对话实时状态");
+    expect(zh).toContain("正在运行单测");
+    expect(zh).toContain("id=q-1");
+    expect(zh).toContain("get_chat_state");
+    expect(zh).toContain("manage_queue");
+
+    const handoffCalls: Array<{ id: string; delivery?: string }> = [];
+    const results: Array<{ id: string; text: string }> = [];
+    const ctx = new VoiceCallContext({
+      callId: "c-live",
+      identity: "Cindy",
+      reference: "",
+      generate: vi.fn(async () => '{"say":"ok"}'),
+      handoff: vi.fn(async (input) => {
+        handoffCalls.push({ id: input.id, delivery: input.delivery });
+        return true;
+      }),
+      changed: () => {},
+      result: (id, text) => results.push({ id, text }),
+    });
+
+    ctx.recordNativeTurn("u1", "user", "第一件事", true);
+    ctx.recordNativeTurn("u2", "user", "中途插话", true);
+    ctx.recordNativeTurn("u3", "user", "排队待取消", true);
+    expect(await ctx.handoffNativeTurn("u1", "", "第一件事")).toBe(true);
+    expect(await ctx.handoffNativeTurn("u2", "", "中途插话", "steer")).toBe(true);
+    expect(await ctx.handoffNativeTurn("u3", "", "排队待取消", "queue")).toBe(true);
+    expect(handoffCalls).toEqual([
+      { id: "voice-task:c-live:u1", delivery: undefined },
+      { id: "voice-task:c-live:u2", delivery: "steer" },
+      { id: "voice-task:c-live:u3", delivery: "queue" },
+    ]);
+
+    expect(ctx.cancelHandoff("voice-task:c-live:u3")).toBe(true);
+    expect(ctx.record.handoffs.map((h) => h.id)).toEqual([
+      "voice-task:c-live:u1",
+      "voice-task:c-live:u2",
+    ]);
+
+    ctx.deliverResult("voice-task:c-live:u1", "合并结果", true);
+    ctx.deliverResult("voice-task:c-live:u2", "合并结果", false);
+    expect(results).toEqual([{ id: "voice-task:c-live:u2", text: "合并结果" }]);
+    expect(ctx.record.handoffs.every((h) => h.state === "completed")).toBe(true);
+  });
 });

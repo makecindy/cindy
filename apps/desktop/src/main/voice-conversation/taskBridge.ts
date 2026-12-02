@@ -1,22 +1,88 @@
+import type {
+  VoiceCallHandoffDelivery,
+  VoiceCallLiveSessionState,
+} from '@cindy/maker-core';
 import type { AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 
-type Dispatch = (input: {
+export type VoiceTaskAuthorizationGuard = {
+  validate(): Promise<void>;
+  assertCurrent(): void;
+};
+
+export type VoiceTaskDispatchInput = {
   targetSessionId: string;
   clientId: string;
   message: string;
   persistedContent: string;
   autoReviewUserText: AgentRequestReceipt;
   resumeWithStoredPermissionMode: true;
-  authorizationGuard: { validate(): Promise<void>; assertCurrent(): void };
-}) => Promise<{ ok: boolean }>;
+  authorizationGuard: VoiceTaskAuthorizationGuard;
+  delivery?: VoiceCallHandoffDelivery;
+};
+
+export type VoiceTaskDispatchResult = {
+  ok: boolean;
+  delivery?: 'started' | 'queued' | 'steered' | 'already-active';
+  queuedMessageId?: string;
+  queuePosition?: number;
+  activeTurnRunning?: boolean;
+  canSteer?: boolean;
+  activeTurnClientId?: string;
+  reason?: string;
+};
+
+export type VoiceSessionStopResult = {
+  ok: boolean;
+  status: 'stopped' | 'no_active_turn' | 'unsupported' | 'failed';
+  reason?: string;
+};
+
+export type VoiceSessionQueueAction = 'steer' | 'move' | 'update' | 'cancel';
+
+export type VoiceSessionQueueManageInput = {
+  targetSessionId: string;
+  action: VoiceSessionQueueAction;
+  queuedMessageId: string;
+  message?: string;
+  position?: number;
+  authorizationGuard: VoiceTaskAuthorizationGuard;
+};
+
+export type VoiceSessionQueueManageResult = {
+  ok: boolean;
+  action: VoiceSessionQueueAction;
+  queuedMessageId: string;
+  delivery?: 'steered' | 'queued';
+  position?: number;
+  activeTurnClientId?: string;
+  reason?: string;
+};
+
+export type VoiceSessionController = {
+  getState(targetSessionId: string): Promise<VoiceCallLiveSessionState | null>;
+  dispatch(input: VoiceTaskDispatchInput): Promise<VoiceTaskDispatchResult>;
+  stopTurn(input: {
+    targetSessionId: string;
+    authorizationGuard: VoiceTaskAuthorizationGuard;
+  }): Promise<VoiceSessionStopResult>;
+  manageQueue(input: VoiceSessionQueueManageInput): Promise<VoiceSessionQueueManageResult>;
+};
+
+type Dispatch = (input: Omit<VoiceTaskDispatchInput, 'delivery'>) => Promise<{ ok: boolean }>;
 
 let dispatch: Dispatch | undefined;
+let sessionController: VoiceSessionController | undefined;
 let readMemory: ((botId: string) => Promise<string>) | undefined;
 let readUserMemory: (() => Promise<string>) | undefined;
 let readUserName: (() => string) | undefined;
+
 /** Reverse dependency: use the canonical task queue, never create another executor. */
 export function setVoiceTaskDispatch(value: Dispatch): void {
   dispatch = value;
+}
+/** Reverse dependency: canonical session inspection, steering, stop, and queue control. */
+export function setVoiceSessionController(value: VoiceSessionController | undefined): void {
+  sessionController = value;
 }
 export function setVoiceCallMemoryReader(value: (botId: string) => Promise<string>): void {
   readMemory = value;
@@ -39,4 +105,41 @@ export function readVoiceCallUserName(): string {
 export async function dispatchVoiceTask(input: Parameters<Dispatch>[0]): Promise<boolean> {
   if (!dispatch) return false;
   return (await dispatch(input)).ok;
+}
+export async function dispatchVoiceTaskWithReceipt(
+  input: VoiceTaskDispatchInput,
+): Promise<VoiceTaskDispatchResult> {
+  if (sessionController) {
+    return sessionController.dispatch(input);
+  }
+  const ok = await dispatchVoiceTask(input);
+  return { ok };
+}
+export async function readVoiceSessionState(
+  targetSessionId: string,
+): Promise<VoiceCallLiveSessionState | null> {
+  if (!sessionController) return null;
+  return sessionController.getState(targetSessionId);
+}
+export async function stopVoiceSessionTurn(input: {
+  targetSessionId: string;
+  authorizationGuard: VoiceTaskAuthorizationGuard;
+}): Promise<VoiceSessionStopResult> {
+  if (!sessionController) {
+    return { ok: false, status: 'failed', reason: 'SESSION_CONTROL_UNAVAILABLE' };
+  }
+  return sessionController.stopTurn(input);
+}
+export async function manageVoiceSessionQueue(
+  input: VoiceSessionQueueManageInput,
+): Promise<VoiceSessionQueueManageResult> {
+  if (!sessionController) {
+    return {
+      ok: false,
+      action: input.action,
+      queuedMessageId: input.queuedMessageId,
+      reason: 'SESSION_CONTROL_UNAVAILABLE',
+    };
+  }
+  return sessionController.manageQueue(input);
 }

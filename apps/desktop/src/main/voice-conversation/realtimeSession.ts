@@ -8,8 +8,21 @@ import {
   nativeVoiceCallInstructions,
   sanitizeVoiceCallResultForSpeech,
   type NativeVoiceCallReference,
+  type VoiceCallHandoffDelivery,
+  type VoiceCallLiveSessionState,
   type VoiceCallTaskProgress,
 } from '@cindy/maker-core';
+import type {
+  VoiceChatMessageSnapshot,
+  VoiceChatStateSnapshot,
+  VoiceChatSyncUpdate,
+  VoiceNativeHandoffReceipt,
+} from './dialogue.js';
+import type {
+  VoiceSessionQueueAction,
+  VoiceSessionQueueManageResult,
+  VoiceSessionStopResult,
+} from './taskBridge.js';
 import WebSocket from 'ws';
 import type { AudioGate, AudioTrace } from '@cindy/voice-input-core';
 import {
@@ -34,15 +47,26 @@ type Output = {
   text: string;
   wake?: () => void;
 };
+export type RealtimeHandoffResult = boolean | VoiceNativeHandoffReceipt;
+
+type ToolName = 'handoff_task' | 'get_chat_state' | 'stop_chat' | 'manage_queue';
 type Tool = {
   wireId?: string;
   responseId: string;
   inputId: string | null;
+  name: ToolName | 'invalid';
   request: string;
   supplement: string;
+  delivery?: VoiceCallHandoffDelivery;
+  limit?: number;
+  queueAction?: VoiceSessionQueueAction;
+  queueMessageId?: string;
+  queueMessage?: string;
+  queuePosition?: number;
   handled?: boolean;
   timer?: ReturnType<typeof setTimeout>;
 };
+const MAX_TOOL_CHAIN_DEPTH = 2;
 const MAX_BUFFER = 8 * 1024 * 1024;
 /**
  * When server-side VAD (`create_response: true`) finishes a user turn, wait briefly
@@ -133,11 +157,18 @@ export class RealtimeVoiceSession {
   private response: string | null = null;
   private responseSequence = 0;
   private readonly responseSequences = new Map<string, number>();
-  private readonly responseKinds = new Map<string, 'progress' | 'result' | 'tool' | 'user'>();
+  private readonly responseKinds = new Map<string, 'progress' | 'result' | 'tool' | 'tool-read' | 'user'>();
   private explicitResponse = false;
   private awaitingResponse = false;
-  private awaitingExplicitKind: 'progress' | 'result' | 'tool' | null = null;
-  private pendingExplicitKind: 'progress' | 'result' | 'tool' | null = null;
+  private awaitingExplicitKind: 'progress' | 'result' | 'tool' | 'tool-read' | null = null;
+  private pendingExplicitKind: 'progress' | 'result' | 'tool' | 'tool-read' | null = null;
+  private pendingToolChainInputId: string | null = null;
+  private awaitingToolChainInputId: string | null = null;
+  private toolChainDepth = 0;
+  private pendingChatSync: {
+    messages: VoiceChatMessageSnapshot[];
+    state: VoiceCallLiveSessionState | null;
+  } | null = null;
   private supersedePendingProgress = false;
   private playbackBusyUntilMs = 0;
   private activePlaybackKind: 'progress' | 'other' | null = null;
@@ -178,7 +209,20 @@ export class RealtimeVoiceSession {
       emit(event: Event): void;
       beginTurn(id: string, role?: 'user' | 'assistant'): void;
       turn(id: string, role: 'user' | 'assistant', text: string, complete?: boolean): boolean;
-      handoff(inputId: string, supplement: string, request?: string): Promise<boolean>;
+      handoff(
+        inputId: string,
+        supplement: string,
+        request?: string,
+        delivery?: VoiceCallHandoffDelivery,
+      ): Promise<RealtimeHandoffResult>;
+      getChatState?(limit?: number): Promise<VoiceChatStateSnapshot>;
+      stopChat?(): Promise<VoiceSessionStopResult>;
+      manageQueue?(input: {
+        action: VoiceSessionQueueAction;
+        queuedMessageId: string;
+        message?: string;
+        position?: number;
+      }): Promise<VoiceSessionQueueManageResult>;
       interrupted(itemId: string): void;
       createAudioGate?(): AudioGate | undefined;
       connect?(connection: RealtimeConnection): Promise<WebSocket>;
@@ -450,6 +494,9 @@ export class RealtimeVoiceSession {
       if (!suppressed) this.deps.beginTurn(id, 'user');
       if (this.adapter.untaggedToolResults && this.latestInput !== id) this.latestInput = null;
       this.speakingInput = id;
+      this.toolChainDepth = 0;
+      this.pendingToolChainInputId = null;
+      this.awaitingToolChainInputId = null;
       this.deps.emit({ type: 'realtime-interrupt', throughResponse: this.responseSequence });
       this.deps.emit({ type: 'realtime-input-start', itemId: id });
     } else if (type === 'input_audio_buffer.speech_stopped') {
@@ -478,6 +525,8 @@ export class RealtimeVoiceSession {
       if (input.committed) return;
       input.committed = true;
       this.latestInput = id;
+      this.toolChainDepth = 0;
+      this.pendingToolChainInputId = null;
       if (this.adapter.requestsUserResponses && !input.suppressed) {
         this.queuedReply = { inputId: this.queuedReply ? null : id };
         this.continueResponse();
@@ -549,8 +598,21 @@ export class RealtimeVoiceSession {
       const responseKind = this.explicitResponse ? (this.awaitingExplicitKind ?? 'tool') : 'user';
       this.awaitingExplicitKind = null;
       this.responseKinds.set(this.response!, responseKind);
-      const input = this.adapter.requestsUserResponses ? this.requestedInput
-        : this.explicitResponse ? null : this.latestInput;
+      const chainedInput =
+        responseKind === 'tool-read' &&
+        this.awaitingToolChainInputId &&
+        this.awaitingToolChainInputId === this.latestInput &&
+        !this.inputs.get(this.awaitingToolChainInputId)?.suppressed
+          ? this.awaitingToolChainInputId
+          : null;
+      this.awaitingToolChainInputId = null;
+      const input = this.adapter.requestsUserResponses
+        ? this.requestedInput
+        : responseKind === 'tool-read'
+          ? chainedInput
+          : this.explicitResponse
+            ? null
+            : this.latestInput;
       this.requestedInput = null;
       this.explicitResponse = false;
       this.responseInputs.set(this.response!, input);
@@ -643,6 +705,7 @@ export class RealtimeVoiceSession {
           errorCode: safeDiagToken(e.response?.status_details?.error?.code),
           errorType: safeDiagToken(e.response?.status_details?.error?.type),
         });
+      this.flushPendingChatSync();
       this.continueResponse();
     }
   }
@@ -655,27 +718,92 @@ export class RealtimeVoiceSession {
       wireId: request.wireId,
       responseId: request.responseId,
       inputId: this.rejectedResponses.has(request.responseId) ? null : this.responseInputs.get(request.responseId) ?? null,
+      name: 'invalid',
       request: '',
       supplement: '',
     };
     this.tools.set(key, tool);
     try {
-      if (typeof request.arguments !== 'string') throw new Error('invalid_tool');
-      const args = JSON.parse(request.arguments);
-      const req = typeof args.request === 'string' ? args.request.trim() : '';
-      const sup = typeof args.supplement === 'string' ? args.supplement.trim() : '';
-      if (
-        request.name !== 'handoff_task' ||
-        req.length > 8_000 ||
-        sup.length > 8_000 ||
-        (args.request !== undefined && typeof args.request !== 'string') ||
-        (args.supplement !== undefined && typeof args.supplement !== 'string') ||
-        (!req && args.supplement === undefined)
-      )
+      const rawArgs =
+        typeof request.arguments === 'string' && request.arguments.trim()
+          ? JSON.parse(request.arguments)
+          : request.name === 'get_chat_state' || request.name === 'stop_chat'
+            ? {}
+            : null;
+      if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
         throw new Error('invalid_tool');
-      tool.request = req;
-      tool.supplement = sup;
+      }
+      const args = rawArgs as Record<string, unknown>;
+      if (request.name === 'handoff_task') {
+        const req = typeof args.request === 'string' ? args.request.trim() : '';
+        const sup = typeof args.supplement === 'string' ? args.supplement.trim() : '';
+        const delivery =
+          args.delivery === undefined
+            ? undefined
+            : args.delivery === 'queue' || args.delivery === 'steer'
+              ? args.delivery
+              : null;
+        if (
+          req.length > 8_000 ||
+          sup.length > 8_000 ||
+          delivery === null ||
+          (args.request !== undefined && typeof args.request !== 'string') ||
+          (args.supplement !== undefined && typeof args.supplement !== 'string') ||
+          (!req && args.supplement === undefined)
+        ) {
+          throw new Error('invalid_tool');
+        }
+        tool.name = 'handoff_task';
+        tool.request = req;
+        tool.supplement = sup;
+        tool.delivery = delivery;
+      } else if (request.name === 'get_chat_state') {
+        if (
+          args.limit !== undefined &&
+          (typeof args.limit !== 'number' || !Number.isFinite(args.limit))
+        ) {
+          throw new Error('invalid_tool');
+        }
+        tool.name = 'get_chat_state';
+        tool.limit =
+          typeof args.limit === 'number'
+            ? Math.max(1, Math.min(20, Math.floor(args.limit)))
+            : 8;
+      } else if (request.name === 'stop_chat') {
+        tool.name = 'stop_chat';
+      } else if (request.name === 'manage_queue') {
+        const action = args.action;
+        const messageId = typeof args.message_id === 'string' ? args.message_id.trim() : '';
+        if (
+          (action !== 'steer' && action !== 'move' && action !== 'update' && action !== 'cancel') ||
+          !messageId ||
+          messageId.length > 256
+        ) {
+          throw new Error('invalid_tool');
+        }
+        if (action === 'update') {
+          const msg = typeof args.message === 'string' ? args.message.trim() : '';
+          if (!msg || msg.length > 8_000) throw new Error('invalid_tool');
+          tool.queueMessage = msg;
+        }
+        if (action === 'move') {
+          if (
+            typeof args.position !== 'number' ||
+            !Number.isInteger(args.position) ||
+            args.position < 0
+          ) {
+            throw new Error('invalid_tool');
+          }
+          tool.queuePosition = args.position;
+        }
+        tool.name = 'manage_queue';
+        tool.queueAction = action;
+        tool.queueMessageId = messageId;
+      } else {
+        throw new Error('invalid_tool');
+      }
     } catch {
+      tool.name = 'invalid';
       tool.inputId = null;
     }
     void this.executeTool(tool);
@@ -757,7 +885,7 @@ export class RealtimeVoiceSession {
     // When the realtime model supplies an explicit `request`, dispatch immediately
     // without waiting for auxiliary input transcription. Legacy supplement-only
     // callers (e.g. Qwen/GLM) still wait for native input transcription.
-    if (!tool.request && input && input.text === undefined) {
+    if (tool.name === 'handoff_task' && !tool.request && input && input.text === undefined) {
       tool.timer ??= setTimeout(() => {
         tool.inputId = null;
         void this.executeTool(tool);
@@ -767,29 +895,169 @@ export class RealtimeVoiceSession {
     clearTimeout(tool.timer);
     const id = tool.inputId;
     tool.handled = true;
+    const responseKind = this.responseKinds.get(tool.responseId);
+    const isBackgroundNarration = responseKind === 'result' || responseKind === 'progress';
+    const alreadySpoke = this.spokenResponses.has(tool.responseId);
     try {
       this.deps.assertCurrent();
-      const hasContent = Boolean(tool.request || input?.text?.trim());
-      const accepted =
+      const canMutate =
         !this.rejectedResponses.has(tool.responseId) &&
         !!id &&
-        hasContent &&
         !input?.suppressed &&
         !this.question &&
-        (await (tool.request
-          ? this.deps.handoff(id, tool.supplement, tool.request)
-          : this.deps.handoff(id, tool.supplement)));
+        !isBackgroundNarration;
+
+      if (tool.name === 'get_chat_state') {
+        const allowed =
+          !this.rejectedResponses.has(tool.responseId) &&
+          !this.question &&
+          !input?.suppressed &&
+          !isBackgroundNarration &&
+          Boolean(this.deps.getChatState);
+        const snapshot = allowed ? await this.deps.getChatState!(tool.limit ?? 8) : null;
+        if (this.pendingUntaggedTool === tool) this.pendingUntaggedTool = undefined;
+        this.deps.log?.info('realtime get_chat_state settled', {
+          responseId: tool.responseId,
+          ok: Boolean(snapshot),
+          messages: snapshot?.recentMessages.length ?? 0,
+          queue: snapshot?.session?.queue?.length ?? 0,
+        });
+        if (!this.stopped && this.canAnswerTool(tool)) {
+          this.functionResult(
+            tool.wireId,
+            snapshot
+              ? {
+                  status: 'ok',
+                  session: snapshot.session,
+                  recentMessages: snapshot.recentMessages,
+                }
+              : { status: 'not_accepted', reason: 'UNAVAILABLE' },
+            {
+              triggerResponse: true,
+              allowToolsOnContinue: Boolean(snapshot && id && this.toolChainDepth < MAX_TOOL_CHAIN_DEPTH),
+              chainInputId: snapshot ? id : null,
+            },
+          );
+        }
+        return;
+      }
+
+      if (tool.name === 'stop_chat') {
+        const res =
+          canMutate && this.deps.stopChat
+            ? await this.deps.stopChat()
+            : { ok: false, status: 'failed' as const, reason: 'NOT_ALLOWED' };
+        if (this.pendingUntaggedTool === tool) this.pendingUntaggedTool = undefined;
+        this.deps.log?.info('realtime stop_chat settled', {
+          responseId: tool.responseId,
+          ok: res.ok,
+          status: res.status,
+          alreadySpoke,
+        });
+        if (!this.stopped && this.canAnswerTool(tool)) {
+          this.functionResult(
+            tool.wireId,
+            {
+              status: res.status,
+              ok: res.ok,
+              ...(res.reason ? { reason: res.reason } : {}),
+            },
+            { triggerResponse: !res.ok || !alreadySpoke },
+          );
+        }
+        return;
+      }
+
+      if (tool.name === 'manage_queue') {
+        const res =
+          canMutate && this.deps.manageQueue && tool.queueAction && tool.queueMessageId
+            ? await this.deps.manageQueue({
+                action: tool.queueAction,
+                queuedMessageId: tool.queueMessageId,
+                ...(tool.queueMessage !== undefined ? { message: tool.queueMessage } : {}),
+                ...(tool.queuePosition !== undefined ? { position: tool.queuePosition } : {}),
+              })
+            : {
+                ok: false,
+                action: tool.queueAction ?? ('cancel' as const),
+                queuedMessageId: tool.queueMessageId ?? '',
+                reason: 'NOT_ALLOWED',
+              };
+        if (this.pendingUntaggedTool === tool) this.pendingUntaggedTool = undefined;
+        this.deps.log?.info('realtime manage_queue settled', {
+          responseId: tool.responseId,
+          action: res.action,
+          ok: res.ok,
+          ...(res.delivery ? { delivery: res.delivery } : {}),
+          alreadySpoke,
+        });
+        if (!this.stopped && this.canAnswerTool(tool)) {
+          this.functionResult(
+            tool.wireId,
+            {
+              status: res.ok ? (res.delivery ?? 'ok') : 'not_accepted',
+              ok: res.ok,
+              action: res.action,
+              message_id: res.queuedMessageId,
+              ...(res.position !== undefined ? { position: res.position } : {}),
+              ...(res.reason ? { reason: res.reason } : {}),
+            },
+            { triggerResponse: !res.ok || !alreadySpoke },
+          );
+        }
+        return;
+      }
+
+      if (tool.name !== 'handoff_task') {
+        if (this.pendingUntaggedTool === tool) this.pendingUntaggedTool = undefined;
+        if (!this.stopped && this.canAnswerTool(tool)) {
+          this.functionResult(tool.wireId, false, { triggerResponse: true });
+        }
+        return;
+      }
+
+      const hasContent = Boolean(tool.request || input?.text?.trim());
+      const rawResult: RealtimeHandoffResult =
+        canMutate && hasContent
+          ? await (tool.delivery !== undefined
+              ? this.deps.handoff(id!, tool.supplement, tool.request || undefined, tool.delivery)
+              : tool.request
+                ? this.deps.handoff(id!, tool.supplement, tool.request)
+                : this.deps.handoff(id!, tool.supplement))
+          : false;
+      const accepted = typeof rawResult === 'boolean' ? rawResult : rawResult.accepted;
+      const outputPayload: boolean | Record<string, unknown> =
+        typeof rawResult === 'boolean'
+          ? rawResult
+          : {
+              status: rawResult.accepted ? 'accepted' : 'not_accepted',
+              ...(rawResult.delivery ? { delivery: rawResult.delivery } : {}),
+              ...(rawResult.taskId ? { taskId: rawResult.taskId } : {}),
+              ...(rawResult.queuedMessageId ? { queuedMessageId: rawResult.queuedMessageId } : {}),
+              ...(rawResult.queuePosition !== undefined
+                ? { queuePosition: rawResult.queuePosition }
+                : {}),
+              ...(rawResult.activeTurnRunning !== undefined
+                ? { activeTurnRunning: rawResult.activeTurnRunning }
+                : {}),
+              ...(rawResult.canSteer !== undefined ? { canSteer: rawResult.canSteer } : {}),
+              ...(rawResult.reason ? { reason: rawResult.reason } : {}),
+            };
       if (this.pendingUntaggedTool === tool) this.pendingUntaggedTool = undefined;
-      const alreadySpoke = this.spokenResponses.has(tool.responseId);
       this.deps.log?.info('realtime handoff tool settled', {
         responseId: tool.responseId,
         accepted,
+        ...(typeof rawResult !== 'boolean' && rawResult.delivery
+          ? { delivery: rawResult.delivery }
+          : {}),
         alreadySpoke,
         hasRequest: !!tool.request,
         hasTranscript: !!input?.text?.trim(),
       });
       if (!this.stopped && this.canAnswerTool(tool))
-        this.functionResult(tool.wireId, accepted, alreadySpoke);
+        this.functionResult(tool.wireId, outputPayload, {
+          triggerResponse: !accepted || !alreadySpoke,
+        });
     } catch (error) {
       if (!this.stopped) this.failFromError('handoff_error', error);
     }
@@ -802,16 +1070,87 @@ export class RealtimeVoiceSession {
       this.responseSequences.get(tool.responseId) === this.responseSequence && !this.awaitingResponse;
   }
 
-  private functionResult(callId: string | undefined, accepted: boolean, alreadySpoke = false): void {
-    this.send(this.adapter.functionResult(callId, accepted));
+  private functionResult(
+    callId: string | undefined,
+    result: boolean | Record<string, unknown>,
+    options: {
+      triggerResponse: boolean;
+      allowToolsOnContinue?: boolean;
+      chainInputId?: string | null;
+    },
+  ): void {
+    this.send(this.adapter.functionResult(callId, result));
     // If the model already spoke a confirmation/filler in the same response
-    // that called handoff_task, do not trigger a second "please wait" reply
-    // when the tool is accepted. Always trigger a reply on rejection so the
-    // model informs the user.
-    if (!accepted || !alreadySpoke) {
+    // that called a mutating tool, do not trigger a second reply on success.
+    if (options.triggerResponse) {
       this.pendingContinuation = true;
-      this.pendingExplicitKind = 'tool';
+      this.pendingExplicitKind = options.allowToolsOnContinue ? 'tool-read' : 'tool';
+      this.pendingToolChainInputId = options.allowToolsOnContinue
+        ? (options.chainInputId ?? null)
+        : null;
       this.continueResponse();
+    }
+  }
+
+  /**
+   * Passively sync live chat updates (new non-voice messages or state changes)
+   * into the realtime conversation context via `conversation.item.create`
+   * WITHOUT triggering `response.create` (zero unsolicited speech).
+   */
+  syncChatContext(update: VoiceChatSyncUpdate): boolean {
+    if (this.stopped || !this.ready || this.socket?.readyState !== WebSocket.OPEN) return false;
+    if (!update.messages.length && !update.state) return false;
+    const mergedMessages = [
+      ...(this.pendingChatSync?.messages ?? []),
+      ...update.messages,
+    ].slice(-8);
+    this.pendingChatSync = {
+      messages: mergedMessages,
+      state: update.state ?? this.pendingChatSync?.state ?? null,
+    };
+    this.flushPendingChatSync();
+    return true;
+  }
+
+  private flushPendingChatSync(): void {
+    if (
+      !this.pendingChatSync ||
+      this.stopped ||
+      !this.ready ||
+      this.socket?.readyState !== WebSocket.OPEN ||
+      (this.pendingUntaggedTool && this.canAnswerTool(this.pendingUntaggedTool)) ||
+      this.response ||
+      this.awaitingResponse ||
+      this.awaitingServerUserResponse ||
+      this.speakingInput ||
+      this.question
+    ) {
+      return;
+    }
+    const batch = this.pendingChatSync;
+    this.pendingChatSync = null;
+    try {
+      this.send({
+        type: 'conversation.item.create',
+        item: {
+          type: 'message',
+          role: 'system',
+          content: [
+            {
+              type: 'input_text',
+              text: JSON.stringify({
+                liveChatUpdate: {
+                  ...(batch.messages.length ? { messages: batch.messages } : {}),
+                  ...(batch.state ? { state: batch.state } : {}),
+                },
+                note: 'Passive live chat context update — background state only; do not speak unless asked.',
+              }),
+            },
+          ],
+        },
+      });
+    } catch {
+      this.pendingChatSync = batch;
     }
   }
   private armServerUserResponseWait(): void {
@@ -944,8 +1283,11 @@ export class RealtimeVoiceSession {
       this.speakingInput ||
       this.question ||
       this.stopped
-    )
+    ) {
+      this.flushPendingChatSync();
       return;
+    }
+    this.flushPendingChatSync();
     const resultsToFlush = this.pendingResults.splice(0);
     try {
       for (const item of resultsToFlush) {
@@ -975,6 +1317,18 @@ export class RealtimeVoiceSession {
       const explicitKind = resultsToFlush.length > 0
         ? 'result'
         : this.pendingExplicitKind ?? 'tool';
+      const isToolReadChain =
+        !isUserReply &&
+        resultsToFlush.length === 0 &&
+        explicitKind === 'tool-read' &&
+        this.toolChainDepth < MAX_TOOL_CHAIN_DEPTH;
+      if (isToolReadChain) {
+        this.toolChainDepth += 1;
+        this.awaitingToolChainInputId = this.pendingToolChainInputId;
+      } else {
+        this.awaitingToolChainInputId = null;
+      }
+      this.pendingToolChainInputId = null;
       this.requestedInput = this.queuedReply?.inputId ?? null;
       this.pendingContinuation = false;
       this.pendingExplicitKind = null;
@@ -982,7 +1336,7 @@ export class RealtimeVoiceSession {
       this.explicitResponse = true;
       this.awaitingExplicitKind = isUserReply ? null : explicitKind;
       this.awaitingResponse = true;
-      this.send(this.adapter.createResponse({ disableTools: !isUserReply }));
+      this.send(this.adapter.createResponse({ disableTools: !isUserReply && !isToolReadChain }));
     } catch (error) {
       if (resultsToFlush.length) {
         this.pendingResults.unshift(...resultsToFlush);
@@ -1043,6 +1397,10 @@ export class RealtimeVoiceSession {
     this.activePlaybackKind = null;
     this.awaitingExplicitKind = null;
     this.pendingExplicitKind = null;
+    this.pendingToolChainInputId = null;
+    this.awaitingToolChainInputId = null;
+    this.toolChainDepth = 0;
+    this.pendingChatSync = null;
     this.supersedePendingProgress = false;
     this.totalBuffered = 0;
     this.socket?.terminate();

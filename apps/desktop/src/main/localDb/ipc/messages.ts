@@ -768,7 +768,12 @@ export function broadcastMessageRow(
     if (hasTaskChangeListener('message')) publishTaskChange({ kind: 'message', sessionId, message }, ownerStampForBroadcast(ownerScope));
     scheduleBotRemoteResourceChangedForSession(sessionId, ownerScope?.ownerScopeKey);
   }
-  if (msg.role === 'assistant' || msg.role === 'error' || msg.role === 'tool_use') {
+  if (
+    msg.role === 'user' ||
+    msg.role === 'assistant' ||
+    msg.role === 'error' ||
+    msg.role === 'tool_use'
+  ) {
     const listeners = sessionBroadcastListeners.get(sessionId);
     if (listeners) {
       for (const listener of [...listeners]) {

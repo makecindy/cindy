@@ -1,4 +1,4 @@
-import type { CompanionCallDialogue } from './dialogue.js';
+import type { CompanionCallDialogue, VoiceChatSyncUpdate } from './dialogue.js';
 import { RealtimeVoicePreview } from './realtimePreview.js';
 import { RealtimeVoiceSession, type RealtimeDisconnectInfo } from './realtimeSession.js';
 import type { RealtimeConnection } from './realtimeModels.js';
@@ -114,6 +114,7 @@ export class VoiceConversationService {
           progress: import('@cindy/maker-core').VoiceCallTaskProgress,
         ) => boolean | void,
         locale?: string,
+        nativeChatSync?: (update: VoiceChatSyncUpdate) => void,
       ): CompanionCallDialogue;
       realtimeConnection?(selection: RealtimeVoiceSelection): RealtimeConnection;
       realtimeReconnectDelaysMs?: readonly number[];
@@ -341,6 +342,18 @@ export class VoiceConversationService {
             ? (call.realtime?.deliverProgress(taskId, progress) ?? false)
             : false,
         options?.locale,
+        (update) => {
+          if (
+            this.call === call &&
+            this.deps.owner() === owner &&
+            call.realtime &&
+            !call.realtimeReconnecting &&
+            !call.realtimeStandby &&
+            !call.suspendedForDictation
+          ) {
+            call.realtime.syncChatContext(update);
+          }
+        },
       );
       if (!call.dialogue) throw new Error('call_context_unavailable');
       const dialogueStartedAt = Date.now();
@@ -396,8 +409,19 @@ export class VoiceConversationService {
       log: this.deps.log,
       beginTurn: (itemId, role) => call.dialogue!.beginNativeTurn(itemId, role),
       turn: (itemId, role, text, complete) => call.dialogue!.nativeTurn(itemId, role, text, complete),
-      handoff: (inputId, supplement, request) =>
-        call.dialogue!.nativeHandoff(inputId, supplement, request),
+      handoff: (inputId, supplement, request, delivery) =>
+        typeof call.dialogue!.nativeHandoffWithReceipt === 'function'
+          ? call.dialogue!.nativeHandoffWithReceipt(inputId, supplement, request, delivery)
+          : call.dialogue!.nativeHandoff(inputId, supplement, request, delivery),
+      ...(typeof call.dialogue!.getChatState === 'function'
+        ? { getChatState: (limit?: number) => call.dialogue!.getChatState(limit) }
+        : {}),
+      ...(typeof call.dialogue!.stopCurrentTurn === 'function'
+        ? { stopChat: () => call.dialogue!.stopCurrentTurn() }
+        : {}),
+      ...(typeof call.dialogue!.manageQueue === 'function'
+        ? { manageQueue: (input) => call.dialogue!.manageQueue(input) }
+        : {}),
       interrupted: (itemId) => call.dialogue!.nativeInterrupt(itemId),
       createAudioGate: call.skipLocalAudioGate
         ? undefined

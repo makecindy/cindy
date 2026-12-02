@@ -27,6 +27,28 @@ export interface VoiceCallTaskProgressEvent {
   turnCompleted?: boolean;
 }
 
+export type VoiceCallHandoffDelivery = 'queue' | 'steer';
+
+export interface VoiceCallLiveQueueItem {
+  id: string;
+  position: number;
+  consuming?: boolean;
+  source?: string;
+  text: string;
+  editable?: boolean;
+}
+
+export interface VoiceCallLiveSessionState {
+  phase: string;
+  activeTurnRunning: boolean;
+  currentActionSummary?: string | null;
+  pendingInteractionCount?: number;
+  canSteer?: boolean;
+  canStop?: boolean;
+  queuePaused?: boolean;
+  queue?: readonly VoiceCallLiveQueueItem[];
+}
+
 export interface NativeVoiceCallReference {
   companionName: string;
   identity: string;
@@ -45,6 +67,8 @@ export interface NativeVoiceCallReference {
   userMemory?: string;
   botMemory?: string;
   activeTasks?: readonly VoiceCallActiveTaskSummary[];
+  /** Live execution state and pending queue of the current chat at snapshot time. */
+  liveSessionState?: VoiceCallLiveSessionState;
   mainChat?: readonly VoiceCallMainChatTurn[];
   /** Recent turns from the current live call when auto-reconnecting a dropped realtime socket. */
   callResumeTurns?: readonly VoiceCallMainChatTurn[];
@@ -105,6 +129,55 @@ function formatActiveTasksBlock(
     if (total + line.length + 1 > MAX_ACTIVE_TASKS_CHARS) break;
     lines.push(line);
     total += line.length + 1;
+  }
+  return lines.join('\n');
+}
+
+function formatLiveSessionStateBlock(
+  state: VoiceCallLiveSessionState | undefined,
+  zh: boolean,
+): string {
+  if (!state) return '';
+  const lines: string[] = [];
+  const statusLabel = state.activeTurnRunning
+    ? zh
+      ? '执行中 (running)'
+      : 'running'
+    : state.pendingInteractionCount && state.pendingInteractionCount > 0
+      ? zh
+        ? '等待用户交互 (waiting_interaction)'
+        : 'waiting_interaction'
+      : zh
+        ? `空闲 (${state.phase || 'idle'})`
+        : state.phase || 'idle';
+  lines.push(zh ? `- 当前状态：${statusLabel}` : `- Status: ${statusLabel}`);
+  const action = singleLine(state.currentActionSummary ?? undefined, 160);
+  if (action) {
+    lines.push(zh ? `- 当前动作：${action}` : `- Current action: ${action}`);
+  }
+  const caps: string[] = [];
+  if (state.canSteer) caps.push(zh ? '支持中途插话 (steer)' : 'mid-turn steer supported');
+  if (state.canStop) caps.push(zh ? '支持停止当前回合 (stop_chat)' : 'graceful stop supported');
+  if (caps.length > 0) {
+    lines.push(zh ? `- 实时控制能力：${caps.join('、')}` : `- Live controls: ${caps.join(', ')}`);
+  }
+  if (state.queuePaused) {
+    lines.push(zh ? '- 排队状态：队列已暂停' : '- Queue state: paused');
+  }
+  const queue = state.queue ?? [];
+  if (queue.length > 0) {
+    lines.push(zh ? `- 待处理队列（${queue.length} 条）：` : `- Pending queue (${queue.length}):`);
+    for (const item of queue.slice(0, 8)) {
+      const text = singleLine(item.text, 140) || '(empty)';
+      const flags = [
+        `#${item.position}`,
+        `id=${singleLine(item.id, 80)}`,
+        ...(item.consuming ? [zh ? '投递中' : 'consuming'] : []),
+      ].join(', ');
+      lines.push(`  - [${flags}] ${text}`);
+    }
+  } else {
+    lines.push(zh ? '- 待处理队列：空' : '- Pending queue: empty');
   }
   return lines.join('\n');
 }
@@ -421,7 +494,11 @@ function buildChineseNativeRules(companionName: string): string {
     '- 如果识别到的片段明显是环境杂音、无意义外语误识别或零碎噪音（与当前话题毫无关系），不要强行作答或背自我介绍，直接忽略或简短说一句“刚才没听清”。',
     '',
     '## 双脑分工与工具能力',
-    '- 你是实时语音前端，背后直接连着本机上同一个伙伴的主任务引擎。调用 `handoff_task` 后，你可以完成所有实际操作：查看本机和跨电脑的活跃任务、任务进展、聊天记录与运行日志，读写文件、跑命令、查 GitHub PR / Slack / 飞书 / 邮件等已连接插件、联网搜索实时信息，以及**直接向其他 Cindy 任务发消息派活或同步进展**。',
+    '- 你是实时语音前端，背后直接连着本机上同一个伙伴的主任务引擎，并可实时观察和编排当前对话：',
+    '  - `get_chat_state`：随时读取当前对话实时运行状态、当前动作、待处理队列（含 `id` 与顺序）和最新聊天消息；',
+    '  - `handoff_task`：向当前对话派发执行任务（查任务/日志/文件/插件/联网、直接向其他 Cindy 任务发消息派活等）；运行中可传 `delivery: "steer"` 直接插话，或 `delivery: "queue"` 排队；',
+    '  - `stop_chat`：停止当前正在运行的回合；',
+    '  - `manage_queue`：对排队中的消息执行插话（`steer`）、调序（`move`）、改写（`update`）或撤回（`cancel`）。',
     '- 绝对不要声称“我无法知道你/这台电脑在做什么”“我没有权限查任务或日志”或让用户自己去找人看日志。',
     '- 如果用户问你底层是否支持某项特定系统/产品能力（例如并行处理、侧边追问、特定插件或具体配置），不要凭空拍胸脯编造或前后矛盾；不确定就坦诚说明需要核实，或直接调 `handoff_task` 去查。',
     '',
@@ -459,7 +536,11 @@ function buildEnglishNativeRules(companionName: string): string {
     '- If an utterance looks like garbled background noise or accidental foreign-language ASR hallucination unrelated to the conversation, do not invent an answer or self-introduction; ignore it or briefly say you did not catch that.',
     '',
     '## Two-Brain Capabilities',
-    '- You are the live voice front-end backed by the companion\'s main task runtime on this computer. Calling `handoff_task` lets you inspect local and cross-device tasks, projects, chat history, and logs; read/edit files and run commands; use installed plugins (GitHub, Slack, Feishu, Gmail, etc.); search the web; and **directly send messages to or coordinate other Cindy tasks**.',
+    '- You are the live voice front-end connected directly to this companion\'s main task runtime, with live visibility and control over the current chat:',
+    '  - `get_chat_state`: inspect live running state, current action, pending queue (with IDs/positions), and latest chat messages at any time;',
+    '  - `handoff_task`: dispatch work to this chat (tasks, logs, files, plugins, web lookup, cross-task coordination); pass `delivery: "steer"` to inject into an active turn or `"queue"` to enqueue;',
+    '  - `stop_chat`: gracefully stop the currently running turn;',
+    '  - `manage_queue`: `steer`, `move`, `update`, or `cancel` pending queued messages.',
     '- Never claim "I cannot know what this computer or your tasks are doing" or tell the user to manually ask someone to check logs.',
     '- If asked whether the system supports a specific capability (e.g., parallel execution, side-chat, a plugin, or internal config) and you are not certain from the context below, never bluff or contradict yourself — either call `handoff_task` to verify or say honestly that you need to check.',
     '',
@@ -496,7 +577,11 @@ function buildChineseSessionNativeRules(taskTitle: string, projectName?: string)
     '- 如果识别到的片段明显是环境杂音、无意义外语误识别或零碎噪音（与当前话题毫无关系），不要强行作答，直接忽略或简短说一句“刚才没听清”。',
     '',
     '## 任务执行与工具能力',
-    '- 你是当前任务里的实时语音前端，背后直接连着这个任务的 Agent 执行引擎。调用 `handoff_task` 后，你可以在当前任务工作区里读代码、改文件、跑命令与测试、查日志、查 Git/PR、联网搜索或继续推进当前任务。',
+    '- 你是当前任务里的实时语音前端，直接连着这个任务的 Agent 执行引擎，并可实时观察和编排当前对话：',
+    '  - `get_chat_state`：读取当前任务实时运行状态、当前动作、待处理队列（含 `id` 与顺序）和最新聊天消息；',
+    '  - `handoff_task`：向当前任务派发执行指令（读/改代码、跑命令与测试、查日志、查 Git/PR、联网等）；运行中可传 `delivery: "steer"` 直接插话，或 `delivery: "queue"` 排队；',
+    '  - `stop_chat`：停止当前正在运行的回合；',
+    '  - `manage_queue`：对排队中的消息执行插话（`steer`）、调序（`move`）、改写（`update`）或撤回（`cancel`）。',
     '- 绝对不要声称“我看不到你的文件/代码”或“我没有权限操作项目”。',
     '',
     '## 何时直接回答 vs 立刻调用 `handoff_task`',
@@ -532,7 +617,11 @@ function buildEnglishSessionNativeRules(taskTitle: string, projectName?: string)
     '- If an utterance looks like garbled background noise unrelated to the conversation, ignore it or briefly say you did not catch that.',
     '',
     '## Task Capabilities',
-    '- You are the live voice front-end backed by this task\'s agent runtime. Calling `handoff_task` lets you read/edit files in this workspace, run commands and tests, inspect logs or Git/PR history, search the web, and continue the task.',
+    '- You are the live voice front-end connected directly to this task\'s agent runtime, with live visibility and control over the current chat:',
+    '  - `get_chat_state`: inspect live running state, current action, pending queue (with IDs/positions), and latest chat messages;',
+    '  - `handoff_task`: dispatch work in this workspace (read/edit files, run commands/tests, inspect logs/Git/PRs, search web); pass `delivery: "steer"` to inject mid-turn or `"queue"` to enqueue;',
+    '  - `stop_chat`: gracefully stop the currently running turn;',
+    '  - `manage_queue`: `steer`, `move`, `update`, or `cancel` pending queued messages.',
     '- Never claim "I cannot inspect files or run commands in this workspace".',
     '',
     '## Direct Answer vs Immediate `handoff_task`',
@@ -636,6 +725,13 @@ export function nativeVoiceCallInstructions(
   if (activeTasksBlock) {
     sections.push(
       `${zh ? '## 当前电脑活跃任务快照（接通时刻）' : '## Active Tasks Snapshot (at call start)'}\n${activeTasksBlock}`,
+    );
+  }
+
+  const liveSessionBlock = formatLiveSessionStateBlock(reference.liveSessionState, zh);
+  if (liveSessionBlock) {
+    sections.push(
+      `${zh ? '## 当前对话实时状态' : '## Live Chat State'}\n${liveSessionBlock}`,
     );
   }
 
@@ -751,6 +847,7 @@ export class VoiceCallContext {
         inputId: string;
         original: string;
         supplement: string;
+        delivery?: VoiceCallHandoffDelivery;
       }): Promise<boolean>;
       changed(record: VoiceCallRecord, persist: boolean): void;
       /** A native speech dialogue owns generation; task/record ownership stays here. */
@@ -802,12 +899,30 @@ export class VoiceCallContext {
     return true;
   }
 
-  handoffNativeTurn(id: string, supplement: string, requestText?: string): Promise<boolean> {
+  handoffNativeTurn(
+    id: string,
+    supplement: string,
+    requestText?: string,
+    delivery?: VoiceCallHandoffDelivery,
+  ): Promise<boolean> {
     const turn = this.record.turns.find(t => t.id === id && t.role === 'user' && t.complete);
     const override = requestText?.trim();
     if (override && override.length > 8_000) return Promise.resolve(false);
     return turn && !this.stopped && supplement.length <= 8_000
-      ? this.dispatch(turn, supplement, override || undefined) : Promise.resolve(false);
+      ? this.dispatch(turn, supplement, override || undefined, delivery) : Promise.resolve(false);
+  }
+
+  /** Remove a queued handoff that was explicitly cancelled before execution. */
+  cancelHandoff(id: string): boolean {
+    if (this.stopped) return false;
+    const idx = this.record.handoffs.findIndex(
+      (item) => item.id === id && item.state === 'accepted',
+    );
+    if (idx < 0) return false;
+    const [removed] = this.record.handoffs.splice(idx, 1);
+    if (removed) this.dispatches.delete(removed.inputId);
+    this.publish();
+    return true;
   }
 
   interruptNativeTurn(id: string): void {
@@ -887,10 +1002,11 @@ export class VoiceCallContext {
     turn: VoiceCallTurn,
     supplement: string,
     overrideOriginal?: string,
+    delivery?: VoiceCallHandoffDelivery,
   ): Promise<boolean> {
     const pending = this.dispatches.get(turn.id);
     if (pending) return pending;
-    const promise = this.dispatchOnce(turn, supplement, overrideOriginal);
+    const promise = this.dispatchOnce(turn, supplement, overrideOriginal, delivery);
     this.dispatches.set(turn.id, promise);
     void promise.then(
       (ok) => {
@@ -905,6 +1021,7 @@ export class VoiceCallContext {
     turn: VoiceCallTurn,
     supplement: string,
     overrideOriginal?: string,
+    delivery?: VoiceCallHandoffDelivery,
   ): Promise<boolean> {
     if (this.stopped) return false;
     const id = `voice-task:${this.record.callId}:${turn.id}`;
@@ -923,7 +1040,13 @@ export class VoiceCallContext {
     this.publish();
     // Closing the call does not abort a dispatch already accepted by the host.
     const accepted = await this.deps
-      .handoff({ id, inputId: turn.id, original, supplement })
+      .handoff({
+        id,
+        inputId: turn.id,
+        original,
+        supplement,
+        ...(delivery ? { delivery } : {}),
+      })
       .catch(() => false);
     handoff.state = accepted ? "accepted" : "failed";
     if (!accepted) turn.failed = true;
@@ -1049,7 +1172,7 @@ export class VoiceCallContext {
     }
   }
 
-  deliverResult(id: string, text: string): void {
+  deliverResult(id: string, text: string, silent = false): void {
     const task = this.record.handoffs.find(
       (item) => item.id === id && item.state === "accepted",
     );
@@ -1057,7 +1180,7 @@ export class VoiceCallContext {
     task.state = "completed";
     task.result = text;
     this.publish();
-    if (this.stopped) return;
+    if (this.stopped || silent) return;
     if (this.deps.result) {
       this.deps.result(id, text);
       return;

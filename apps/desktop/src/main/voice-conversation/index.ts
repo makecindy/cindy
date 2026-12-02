@@ -199,12 +199,13 @@ export function registerVoiceConversationIpc(deps: {
   };
   let remoteBridge: RemoteVoiceCallBridge | null = null;
   const service = new VoiceConversationService({
-    createDialogue: (selection, emit, nativeResult, nativeProgress, locale) =>
+    createDialogue: (selection, emit, nativeResult, nativeProgress, locale, nativeChatSync) =>
       new CompanionCallDialogue({
         ...selection,
         emit,
         nativeResult,
         nativeProgress,
+        nativeChatSync,
         getLocale: () => locale || getResolvedMainLocale(),
         getVoiceInputSettings: () => deps.getSettings(),
       }),

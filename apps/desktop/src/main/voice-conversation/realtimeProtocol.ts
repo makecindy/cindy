@@ -68,7 +68,7 @@ export function realtimeHeaders(key: string, overrides?: Record<string, string>,
 const handoff = {
   name: 'handoff_task',
   description:
-    'Ask the companion\'s main task on this computer to run work requiring tools, deeper inspection (devices, tasks, logs, files, installed plugins, web lookup), or sending instructions/messages to another Cindy task. Put the user\'s faithful request in `request` (preserving exact entity names, projects, task names, PR numbers, and time ranges), and optional extra clues in `supplement`. Do not call again for an identical in-flight request that was already accepted.',
+    'Send an instruction or task to this conversation\'s execution engine (inspect devices/tasks/logs/files/plugins/web, edit code, run commands, or coordinate other Cindy tasks). When a turn is already running, pass delivery="steer" to inject directly into the active turn, or delivery="queue" (default) to enqueue behind it. Put the user\'s faithful request in `request` and optional clues in `supplement`.',
   parameters: {
     type: 'object',
     properties: {
@@ -82,11 +82,76 @@ const handoff = {
         description:
           'Optional concrete background clues for the main task (e.g. matched task title/id, project name, what to inspect or send).',
       },
+      delivery: {
+        type: 'string',
+        enum: ['queue', 'steer'],
+        description:
+          'Delivery mode when a turn is active: "steer" injects directly into the running turn; "queue" (default) starts immediately if idle or queues behind active work.',
+      },
     },
     required: ['request'],
     additionalProperties: false,
   },
 };
+
+const getChatStateTool = {
+  name: 'get_chat_state',
+  description:
+    'Read the current chat\'s live execution status (idle/running/waiting_interaction), current action summary, steer/stop capability, pending queue items (with exact message IDs and 0-based positions), and latest chat messages including in-progress replies.',
+  parameters: {
+    type: 'object',
+    properties: {
+      limit: {
+        type: 'integer',
+        description: 'Number of recent chat messages to return (1-20, default 8).',
+      },
+    },
+    additionalProperties: false,
+  },
+};
+
+const stopChatTool = {
+  name: 'stop_chat',
+  description:
+    'Gracefully stop or interrupt the currently running turn in this conversation.',
+  parameters: {
+    type: 'object',
+    properties: {},
+    additionalProperties: false,
+  },
+};
+
+const manageQueueTool = {
+  name: 'manage_queue',
+  description:
+    'Manage pending messages waiting in this conversation\'s queue: "steer" injects a queued message into the running turn now; "move" reorders it to a 0-based position; "update" rewrites its text; "cancel" withdraws it. Call get_chat_state first if you need exact message IDs.',
+  parameters: {
+    type: 'object',
+    properties: {
+      action: {
+        type: 'string',
+        enum: ['steer', 'move', 'update', 'cancel'],
+        description: 'Queue action to perform.',
+      },
+      message_id: {
+        type: 'string',
+        description: 'Exact queued message ID from get_chat_state or a prior handoff_task receipt.',
+      },
+      message: {
+        type: 'string',
+        description: 'New message text (required when action is "update").',
+      },
+      position: {
+        type: 'integer',
+        description: 'Target 0-based waiting queue index (required when action is "move").',
+      },
+    },
+    required: ['action', 'message_id'],
+    additionalProperties: false,
+  },
+};
+
+const callTools = [handoff, getChatStateTool, stopChatTool, manageQueueTool] as const;
 
 /** Stateful 16 → 24 kHz linear conversion. Fractional positions carry across capture frames. */
 export class RealtimePcmResampler {
@@ -151,7 +216,7 @@ function sessionUpdate(protocol: RealtimeProtocol, options: SessionOptions) {
           : undefined;
       session = {
         type: 'realtime', ...instructions, output_modalities: ['audio'],
-        ...(call && { tools: [{ type: 'function', ...handoff }] }),
+        ...(call && { tools: callTools.map((tool) => ({ type: 'function', ...tool })) }),
         audio: {
           input: call ? {
             format: { type: 'audio/pcm', rate: 24000 },
@@ -179,7 +244,10 @@ function sessionUpdate(protocol: RealtimeProtocol, options: SessionOptions) {
     case 'qwen-audio-realtime':
       session = {
         ...instructions, modalities: ['text', 'audio'], voice, output_audio_format: 'pcm',
-        ...(call && { input_audio_format: 'pcm', tools: [{ type: 'function', function: handoff }] }),
+        ...(call && {
+          input_audio_format: 'pcm',
+          tools: callTools.map((tool) => ({ type: 'function', function: tool })),
+        }),
         turn_detection: call ? { ...vad, threshold: 0.5 } : null,
       };
       break;
@@ -190,7 +258,7 @@ function sessionUpdate(protocol: RealtimeProtocol, options: SessionOptions) {
         beta_fields: { chat_mode: 'audio', auto_search: false, greeting_config: { enable: false } },
         turn_detection: call ? { type: 'server_vad', create_response: false, interrupt_response: true }
           : { type: 'client_vad' },
-        ...(call && { tools: [{ type: 'function', ...handoff }] }),
+        ...(call && { tools: callTools.map((tool) => ({ type: 'function', ...tool })) }),
       };
       break;
   }
@@ -302,11 +370,13 @@ export class RealtimeProtocolAdapter {
       return toolRequest(tool.event, JSON.stringify([tool.responseId, tool.index]));
   }
 
-  functionResult(wireId: string | undefined, accepted: boolean) {
+  functionResult(wireId: string | undefined, result: boolean | Record<string, unknown>) {
+    const payload =
+      typeof result === 'boolean' ? { status: result ? 'accepted' : 'not_accepted' } : result;
     return { type: 'conversation.item.create', item: {
       type: 'function_call_output',
       ...(wireId !== undefined && { call_id: wireId }),
-      output: JSON.stringify({ status: accepted ? 'accepted' : 'not_accepted' }),
+      output: JSON.stringify(payload),
     } };
   }
 
