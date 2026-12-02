@@ -807,7 +807,9 @@ class Builder {
     const pools = new Map<string, { source: MenubarSubscriptionInput; members: MenubarSourceCell[] }>();
     for (const source of this.visibleSubscriptions()) {
       const cell = byId.get(source.id);
-      if (!cell || cell.fill === null) continue;
+      // An unreachable computer's reading keeps its own row, where its age shows: a short bar
+      // in the pooled row would pass an old level off as quota available now.
+      if (!cell || cell.fill === null || cell.stale) continue;
       const id = `pool:${source.family}:${source.brand}`;
       const entry = pools.get(id) ?? { source, members: [] };
       entry.members.push(cell);
@@ -849,8 +851,10 @@ class Builder {
     const roomy = this.visible.length <= ROOMY_CELL_LIMIT;
     return this.visible.map((source) => {
       const cell = this.cell(source, source === recommended, roomy);
-      // Low: colored, read from a computer that is reachable, and not kept working by credits.
-      if (cell.fill !== null && cell.level !== 'normal' && !cell.reserve && !cell.stale) cell.low = true;
+      // An empty window whose account still has a balance keeps working, as `recommended()` reads it.
+      const backed = source.kind === 'subscription' && cell.fill === 0 && (this.primaryBalance(source)?.amount ?? 0) > 0;
+      // Low: colored, read from a computer that is reachable, and not kept working by credits or a balance.
+      if (cell.fill !== null && cell.level !== 'normal' && !cell.reserve && !cell.stale && !backed) cell.low = true;
       return cell;
     });
   }

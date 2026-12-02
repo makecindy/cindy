@@ -414,7 +414,8 @@ describe('buildMenubarView', () => {
   // cover the recommendation sentence only, which the macOS panel no longer shows. Minimal
   // failing inputs: one low account among two (named, counted), one empty (says when it is
   // back, or "used up" when no reset time is known, not "running low"), an unreachable
-  // computer's reading (not counted as having room), a used-up account that credits
+  // computer's reading (not counted as having room), an empty window whose account still has
+  // a balance (recommended, so not "used up"; PR #97 review), a used-up account that credits
   // keep working (not low), and used-up subscriptions beside a Cindy balance. Tier: unit.
   it.each([
     { name: 'one low', sources: () => [codex('alpha', 80), codex('beta', 20)], verdict: { text: 'alpha is running low', level: 'warn', detail: null, count: '2 accounts' } },
@@ -427,6 +428,7 @@ describe('buildMenubarView', () => {
     { name: 'only account on credits', sources: () => [codex('alpha', 100, { credits: 500 })], verdict: { text: 'alpha has room', level: 'normal', detail: null, count: null } },
     { name: 'credits beside a balance', sources: () => [codex('alpha', 100, { credits: 500 }), cindyBalance()], verdict: { text: 'Both accounts have room', level: 'normal', detail: null, count: null } },
     { name: 'offline reading', sources: () => [codex('alpha', 20), codex('beta', 100, { lastSeenAtMs: NOW - HOUR })], verdict: { text: 'alpha has room', level: 'normal', detail: null, count: null } },
+    { name: 'empty window backed by a balance', sources: () => [codex('alpha', 100, { windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: null, windowMinutes: 10_080 }], balances: [{ currency: 'USD', amount: 5 }] })], verdict: { text: 'alpha has room', level: 'normal', detail: null, count: null } },
     { name: 'balance only', sources: () => [codex('alpha', 100), cindyBalance()], verdict: { text: 'Subscriptions are used up', level: 'error', detail: 'Your Cindy balance still works.', count: '2 accounts' } },
     { name: 'nothing left', sources: () => [codex('alpha', 100)], verdict: { text: 'Everything is used up', level: 'error', detail: 'alpha resets in 3 days.', count: null } },
     { name: 'not read yet', sources: () => [codex('alpha', 0, { windows: [] })], verdict: { text: 'Quota not read yet', level: 'normal', detail: null, count: null } },
@@ -438,8 +440,9 @@ describe('buildMenubarView', () => {
   // or more shares one row; its low accounts stay listed, or one line sums them up past two).
   // Real entry: buildMenubarView, whose `groupId` and `sourceGroups` the Swift panel only
   // arranges. Gap: no test built more than three sources. Minimal failing inputs: six accounts
-  // (flat), seven with a two-account provider (stays flat) and three low of four (summed up
-  // with the first reset). Tier: unit.
+  // (flat), seven with a two-account provider (stays flat), three low of four (summed up
+  // with the first reset) and one member read from an unreachable computer (keeps its own
+  // row). Tier: unit.
   it('pools a provider into one row only once the list is long', () => {
     const claude = (id: string, usedPercent: number) =>
       codex(id, usedPercent, { family: 'claude', brand: 'Claude', providerId: `claude-${id}`, logoSvg: familyLogo('claude') });
@@ -462,6 +465,12 @@ describe('buildMenubarView', () => {
 
     const two = buildMenubarView(input([cindyBalance(), codex('a', 10), codex('b', 10), codex('c', 80), codex('d', 95, soon), claude('e', 10), claude('f', 10)]));
     expect(two.sourceGroups).toEqual([expect.objectContaining({ id: 'pool:codex:Codex', summary: null })]);
+
+    // PR #97 review: an offline reading inside the pooled row looked like quota available now.
+    const offline = buildMenubarView(input([cindyBalance(), codex('a', 10), codex('b', 10), codex('c', 10), codex('d', 10, { lastSeenAtMs: NOW - HOUR }), claude('e', 10), claude('f', 10)]));
+    expect(offline.sources.map((cell) => [cell.id, cell.groupId ?? null])).toEqual([
+      ['cindy', null], ['a', 'pool:codex:Codex'], ['b', 'pool:codex:Codex'], ['c', 'pool:codex:Codex'], ['d', null], ['e', null], ['f', null],
+    ]);
 
     const used = buildMenubarView(input([cindyBalance(), codex('a', 100), codex('b', 100), codex('c', 100), codex('d', 100), claude('e', 10), claude('f', 10)]));
     expect(used.sourceGroups?.[0]?.summary).toEqual({ text: 'All used up · first reset', when: '3d', level: 'error' });

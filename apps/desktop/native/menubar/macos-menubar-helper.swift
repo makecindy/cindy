@@ -2484,6 +2484,8 @@ struct AccountRow: View {
     .onHover { hovering in withAnimation(.easeOut(duration: 0.15)) { self.hovering = hovering } }
     .help(cell.name)
     .accessibilityLabel(cell.accessibilityLabel)
+    // The time column is the reset countdown, or the age of an unreachable computer's reading.
+    .accessibilityValue(cell.when)
   }
 
   @ViewBuilder
@@ -2744,22 +2746,23 @@ struct TaskZone: View {
 /// A turning arc: this task is still running. Still when Reduce Motion is on.
 struct RunningGlyph: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var turning = false
+  private static let period: TimeInterval = 1.1
 
   var body: some View {
-    ZStack {
-      Circle().strokeBorder(Palette.ink4, lineWidth: 1.5)
-      Circle()
-        .inset(by: 0.75)
-        .trim(from: 0, to: 0.28)
-        .stroke(Palette.ink2, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
-        .rotationEffect(.degrees(turning ? 360 : 0))
+    // The angle comes from the clock, not from a started animation, so the arc stops and
+    // resumes the moment Reduce Motion changes while the panel is open.
+    TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { context in
+      let turn = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Self.period) / Self.period
+      ZStack {
+        Circle().strokeBorder(Palette.ink4, lineWidth: 1.5)
+        Circle()
+          .inset(by: 0.75)
+          .trim(from: 0, to: 0.28)
+          .stroke(Palette.ink2, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+          .rotationEffect(.degrees(turn * 360))
+      }
     }
     .frame(width: 9, height: 9)
-    .onAppear {
-      guard !reduceMotion else { return }
-      withAnimation(.linear(duration: 1.1).repeatForever(autoreverses: false)) { turning = true }
-    }
   }
 }
 
@@ -2808,6 +2811,8 @@ struct TaskLine: View {
     }
     .buttonStyle(.plain)
     .onHover { hovering = $0 }
+    // A one-line row shows its state only as a glyph; VoiceOver reads it instead.
+    .accessibilityValue(glyph == .waiting || glyph == .failed ? "" : activity.status)
   }
 
   @ViewBuilder
