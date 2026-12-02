@@ -7228,7 +7228,7 @@
         "confirm": "Révoquer l'accès"
       },
       "v2": {
-        "sectionTitle": "Réseau d’agents",
+        "sectionTitle": "Réseau Agent",
         "switch": {
           "title": "Protocole de connexion",
           "hint": "Utilise Agent-Net par défaut. S’applique uniquement à cet ordinateur ; les appareils utilisant un autre protocole restent compatibles."
