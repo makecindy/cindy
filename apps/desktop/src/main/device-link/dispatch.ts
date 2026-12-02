@@ -13,6 +13,7 @@ import { PROVIDER_SHARE_INSIGHTS_CHANNEL } from '../../shared/providerShareInsig
 import { PROVIDER_SHARE_AGENT_NET_LINK_CHANNEL } from '../../shared/providerShareAgentNetLink.js';
 import { sharedTaskRecoveryError } from '../../shared/sharedTaskRecovery.js';
 import { GITHUB_PLUGIN_ORIGIN_CAPABILITY, isGithubPluginWriteInvoke } from '../../shared/githubReadInvoke.js';
+import { providerShareDelegationErrorKind } from './providerShareDelegationChecks.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { hasRichAnswer, compactRichAnswer, richAnswerText } from '@cindy/maker-shared/rich-answer';
 import type { RemoteAgentLimitUsage } from '../../shared/remoteAgentLimits.js';
@@ -6208,15 +6209,36 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       return { ok: true, result: await timing.measure('handler', () => handler.handle(src, payload.args?.[0])) };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      const bracketed = /^\[REMOTE_AGENT_[A-Z_]+\]/.test(message);
+      const record = error && typeof error === 'object'
+        ? error as { code?: unknown; status?: unknown; statusCode?: unknown; name?: unknown }
+        : null;
+      const failure = providerShareDelegationErrorKind(error);
+      if (!bracketed && message !== 'REMOTE_AGENT_INVALID') {
+        log.warn('remote agent handler failed', {
+          op: diagnosticOperation(payload),
+          from: shortId(src),
+          errorName: typeof record?.name === 'string' ? record.name : typeof error,
+          ...(typeof record?.code === 'string' ? { code: record.code } : {}),
+          ...(typeof record?.status === 'number' ? { status: record.status } : {}),
+          ...(typeof record?.statusCode === 'number' ? { statusCode: record.statusCode } : {}),
+        });
+      }
       return {
         ok: false,
         error: {
           code: 'IPC_ERROR',
-          message: /^\[REMOTE_AGENT_[A-Z_]+\]/.test(message)
-            ? message
-            : message === 'REMOTE_AGENT_INVALID'
+          message: failure === 'denied'
+            ? '[REMOTE_AGENT_ACCESS_DENIED] remote agent request denied'
+            : failure === 'invalid'
               ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
-              : '[REMOTE_AGENT_UNAVAILABLE] remote agent request failed',
+              : failure === 'rate'
+                ? '[REMOTE_AGENT_RATE_LIMITED] remote agent request rate limited'
+                : bracketed
+                  ? message
+                  : message === 'REMOTE_AGENT_INVALID'
+                    ? '[REMOTE_AGENT_INVALID] invalid remote agent request'
+                    : '[REMOTE_AGENT_UNAVAILABLE] remote agent request failed',
         },
       };
     }

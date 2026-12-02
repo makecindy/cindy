@@ -9277,7 +9277,13 @@
         "localOidcUnavailable": "Diese Entwicklungskopie kann die Organisationsidentität nicht verwenden. Installiere sie zum Testen über Forge ausdrücklich in deiner aktuellen Organisation.",
         "personalTarget": "Persönlich",
         "sourceChanged": "Dieses Update wechselt zu einer lokalen Quelle. Bestehende Konten und Daten werden separat archiviert. Verbinde deine Konten nach dem Update erneut.",
-        "otherCopies": "Es gibt {{count}} weitere Kopien dieses Plugins. Sie bleiben installiert und behalten ihren aktuellen Aktivierungsstatus. Eine separate Kopie benötigt eigene Kontoverbindungen."
+        "otherCopies": "Es gibt {{count}} weitere Kopien dieses Plugins. Sie bleiben installiert und behalten ihren aktuellen Aktivierungsstatus. Eine separate Kopie benötigt eigene Kontoverbindungen.",
+        "originRepository": "Repository {{repository}}",
+        "originRepositoryRef": "Repository {{repository}} ({{ref}})",
+        "originLocalFolder": "Lokaler Ordner",
+        "originSourceChanged": "Dieses Update stammt aus einer anderen Quelle als die installierte Version. Bestehende Konten und Daten werden separat archiviert; verbinde deine Konten nach dem Update erneut. Fahre nur fort, wenn du dem oben angezeigten Repository vertraust.",
+        "sourceChangedIsolated": "Dieses Update stammt aus einer anderen Quelle als die installierte Version. Bestehende Konten und Daten werden separat archiviert; verbinde deine Konten nach dem Update erneut.",
+        "marketSourceChanged": "Dieses Update wechselt zur Version aus dem Plugin-Marktplatz. Bestehende Konten und Daten werden separat archiviert. Verbinde deine Konten nach dem Update erneut."
       },
       "trust": {
         "official": "Offizielles Cindy-Plugin",
@@ -16117,6 +16123,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "Engine gewechselt, aber die neue Engine konnte nicht starten; beim Senden einer Nachricht wird es erneut versucht",
+        "waitingForCompaction": "Kontext wird komprimiert. Danach wird der Modellwechsel vorgemerkt…",
         "failed": "Engine-Wechsel fehlgeschlagen; nicht angewendet",
         "deferred": "Wechsel vorgemerkt: Beim Senden deiner nächsten Nachricht wird zu {{agent}} · {{model}} gewechselt"
       }
@@ -19205,6 +19212,7 @@
           }
         },
         "unresolved": "Ungelöste Review-Threads: {{count}}",
+        "checksFailed": "Fehlgeschlagene Prüfungen: {{count}}",
         "summaryAria": "Zusammenfassung von PR #{{number}} anzeigen",
         "unresolvedLabel": "Ungelöste Review-Threads",
         "checks": "Prüfungen",
@@ -21873,6 +21881,19 @@
     },
     "rolePill": {
       "unread": "Ungelesenes Update",
+      "identifier": "Worker-ID",
+      "copyIdentifier": "Worker-ID kopieren",
+      "identifierCopied": "Worker-ID kopiert",
+      "identifierCopyFailed": "Worker-ID konnte nicht kopiert werden.",
+      "deviceLabel": "Ausführungsgerät",
+      "modelLabel": "Modell",
+      "statusAwaiting": "Handlungsbedarf",
+      "status": {
+        "idle": "Inaktiv",
+        "running": "Läuft",
+        "done": "Abgeschlossen",
+        "error": "Fehler"
+      },
       "worker": "Worker",
       "workersHeader": "Worker",
       "workerCountSummary_one": "{{totalCount}} Worker · {{activeCount}} aktiv",
@@ -21891,9 +21912,8 @@
       "scrollWorkersRight": "Zu weiteren Workern scrollen",
       "scrollWorkersLeftEdge": "Bereits beim ersten Worker",
       "scrollWorkersRightEdge": "Bereits beim letzten Worker",
-      "errorBadge": "ERR",
       "errorBadgeAria": "Bei einem Worker ist ein Fehler aufgetreten",
-      "awaitingBadgeAria": "Ein Worker wartet auf deine Antwort",
+      "awaitingBadgeAria": "Bei einem Worker besteht Handlungsbedarf",
       "executionDevice": "Läuft auf {{device}}",
       "deviceUnreachable": "Status nicht verfügbar",
       "unknownDevice": "Anderer Computer",
