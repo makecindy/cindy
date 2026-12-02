@@ -2265,7 +2265,7 @@ describe('new session worktree wiring (source locks)', () => {
       recovery,
     );
     const sessionId = newSource.indexOf(
-      'const sessionId = recoveryIdentity?.sessionId ?? createNewSessionId();',
+      'const sessionId = recoveryIdentity?.sessionId ?? input.attachmentEntry?.sessionId ?? createNewSessionId();',
       pendingGuard,
     );
     const worktreeCreate = newSource.indexOf(
@@ -2284,7 +2284,7 @@ describe('new session worktree wiring (source locks)', () => {
       'recovery.retained > 0',
     );
     expect(newSource.slice(pendingGuard, sessionId)).toContain(
-      "setError(t('session.new.worktreeCleanupPending'))",
+      "reportError(t('session.new.worktreeCleanupPending'))",
     );
   });
 
@@ -2504,7 +2504,8 @@ describe('submit guard catalog wiring (source locks)', () => {
     // create:apply 后零 await 直至 handoff(同一 turn)。Standards P1:endpoint 必须
     // 在 apply 之后(endpoint 前移会让空 slice 假通过零 await)。
     const createApply = createSlice.indexOf('applyGuard(guardResult);');
-    const createHandoff = createSlice.indexOf('startNewSessionCreation({');
+    const createHandoff = createSlice.indexOf('return commitCreation({');
+    expect(createSlice).toContain('prepareHostCreation(sendAttachments, startNewSessionCreation)');
     expect(createApply).toBeGreaterThan(-1);
     expect(createHandoff).toBeGreaterThan(createApply);
     const createBetween = createSlice

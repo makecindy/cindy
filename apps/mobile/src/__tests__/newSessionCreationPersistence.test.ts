@@ -1,5 +1,5 @@
 import type { Dispatch, SetStateAction } from 'react';
-import { prepareNewSessionCreation, newSessionCreationPreparationServices } from '@/session/prepareNewSessionCreation';
+import { reserveNewSessionCreation, prepareNewSessionCreation, newSessionCreationPreparationServices } from '@/session/prepareNewSessionCreation';
 import type { NewSessionDraft } from '@/session/newSession';
 import type { WorktreeCreateRequest } from '@/session/newSessionWorktree';
 import { newSessionAttachment, newSessionDraft } from './fixtures/newSession';
@@ -1143,3 +1143,47 @@ it.each(['copy-fails', 'save-fails', 'source-edited', 'deleted', 'account-change
     }
   },
 );
+
+// P1-3 (unit). Two local images, interrupted second PUT. Exercise the real draft
+// reservation, slot replacement and editor writes before any host worktree exists.
+it('restores both images for editing and retries only the missing slot', async () => {
+  const { completeCreationAttachments, creationEditorAttachments } = await import('../session/newSessionAttachmentUploads');
+  const { bindings } = harness();
+  const input = {
+    ...bindings, sendAttachments: [], attachmentEntry: { sessionId: 'local-task', clientId: 'first', startedAt: 100 },
+    pendingSources: ['one', 'two'].map(name => ({ localId: name, source: {
+      kind: 'image' as const, uri: `file:///${name}.png`, name: `${name}.png`, size: 3,
+    } })),
+    onHoldDurableCreation: (release: () => void) => { releases.push(release); },
+    onHoldPrecreatedRegistration: vi.fn(),
+  };
+  const releases: Array<() => void> = [];
+  try {
+    const reserved = await reserveNewSessionCreation(input, { ...newSessionCreationPreparationServices, ...bindings });
+    expect(reserved).toMatchObject({ sessionId: 'local-task', firstMessageClientId: 'first' });
+    const first = () => getCurrentMobileOutboxRecords()[0]!;
+    const uploaded: string[] = [];
+    let fail = true;
+    const deps = {
+      current: (r: DurableOutboxRecord) => first() === r,
+      update: mobileDurableOutbox.update,
+      upload: async (_r: DurableOutboxRecord, source: DurableOutboxRecord['uploads'][number]) => {
+        uploaded.push(source.name);
+        if (source.slot === 1 && fail) throw new Error('connection lost');
+        return newSessionAttachment({ id: source.name, name: source.name, path: `oss://${source.name}` });
+      },
+    };
+    expect(first().item.attachmentSlots).toEqual([null, null]);
+    await expect(completeCreationAttachments(first(), deps)).rejects.toThrow();
+    expect(first().failedUploadSlot).toBe(1);
+    expect(creationEditorAttachments(first()).map(a => a.name)).toEqual(['one.png', 'two.png']);
+    await persistNewSessionDraftEdit(first(), { firstMessage: 'edited' });
+    expect(creationEditorAttachments(first())[1]!.path).toContain('file:///outbox/');
+    fail = false;
+    expect((await completeCreationAttachments(first(), deps)).map(a => a.name)).toEqual(['one.png', 'two.png']);
+    expect(uploaded).toEqual(['one.png', 'two.png', 'two.png']);
+    expect(bindings.maker.worktree.create).not.toHaveBeenCalled();
+  } finally {
+    for (const release of releases) release();
+  }
+});
