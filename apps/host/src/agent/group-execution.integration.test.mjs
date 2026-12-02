@@ -703,7 +703,7 @@ test('denies revoked group tools and keeps failures and continue in the same gro
   assert.equal([...f.executions.values()].at(-1).source_message_id, row.source_message_id);
 });
 
-async function startDetachedReview(f) {
+async function startDetachedReview(t, f) {
   const row = f.enqueue(f.say(f.human, 'Make a separate task for the review'));
   await f.advance();
   const source = await until(() => f.maker().listActiveSessions().find(routeActor), 'asking the model for a task');
@@ -754,7 +754,7 @@ test('runs an authorized group handoff and retries task card updates after the l
   const emptyProfileReads = f.profileGenerationReads();
   await f.advance(15_000);
   assert.equal(f.profileGenerationReads(), emptyProfileReads, 'a confirmed empty card store does not start a timer');
-  const target = await startDetachedReview(f);
+  const target = await startDetachedReview(t, f);
   const posts = () => f.requests.filter(req => req.body?.operationId?.startsWith('task-reply:'));
   const edits = () => f.requests.filter(req => req.method === 'PATCH' && req.body?.operationId?.startsWith('task-card:'));
   await f.advance(1_000);
@@ -803,7 +803,7 @@ test('runs an authorized group handoff and retries task card updates after the l
 // activity. One failing owner check in each pass must leave the reply available for the next tick.
 test('recovers the queued task card refresh after a terminal overlaps the Host timer', async t => {
   const f = await fixture(t);
-  const target = await startDetachedReview(f);
+  const target = await startDetachedReview(t, f);
   await f.advance(1_000);
   const gate = f.pauseCardActivity(target.id);
   await f.advance(15_000);
@@ -870,6 +870,58 @@ test('reports a stopped group handoff as undelivered when the child has not reco
   assert.equal(result.data.target_session_id, childId);
   assert.equal((await f.database.queryOne("SELECT count(*) AS count FROM messages WHERE session_id = ? AND role = 'user'", [childId])).count, 0);
   assert.equal(f.requests.some(req => req.body?.operationId?.startsWith('task-card:')), false);
+});
+
+// §10, #14831: the real Host handoff must report a definitive vendor refusal after
+// SQLite acceptance. The cold-start success and pre-persistence stop cases cannot
+// distinguish this outcome. Only the child Session's native send result is substituted.
+test('reports the recorded first group input when the provider refuses dispatch', async t => {
+  const f = await fixture(t);
+  const row = f.enqueue(f.say(f.human, 'Open a review task'));
+  await f.advance();
+  const opener = await until(() => f.maker().listActiveSessions().find(routeActor), 'the group opener');
+  const maker = f.maker();
+  const createSession = maker.createSession.bind(maker);
+  let child;
+  let attempts = 0;
+  const childIds = [];
+  t.mock.method(maker, 'createSession', async options => {
+    child = await createSession(options);
+    childIds.push(child.id);
+    t.mock.method(child, 'send', async (_message, hooks = {}) => {
+      attempts++;
+      hooks.onTurnReserved?.(++child.generation);
+      await hooks.beforeProviderStart?.();
+      await hooks.onAccepted?.(hooks.signal);
+      await hooks.resolveAutoReviewUserIntent?.();
+      hooks.onDispatching?.();
+      return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+    });
+    return child;
+  });
+  f.loss('task-card');
+  let receipt;
+  const pending = f.sendToSession(opener.id, { title: 'Review', message: 'Check the change' })
+    .then(value => { receipt = value; return value; });
+  await until(() => receipt, 'a definitive handoff result without advancing delivery timers');
+  const result = await pending;
+  assert.equal(result.ok, false, JSON.stringify(result));
+  assert.equal(result.errorCode, 'CREATED_NOT_DELIVERED');
+  assert.match(result.data.hint, /input was recorded.*model did not receive/i);
+  assert.equal(result.data.target_session_id, child.id);
+  const writes = () => f.requests.filter(req => req.method === 'POST' &&
+    req.body?.operationId === 'task-card:' + row.id + ':' + child.id);
+  await until(() => writes().length === 1, 'the first card request with a lost receipt');
+  done(opener, 'The review input was recorded');
+  await until(() => row.status === 'succeeded', 'the opener settling');
+  await f.advance(15_000);
+  await until(() => writes().length === 2, 'the replay with the original card operation');
+  assert.deepEqual(writes()[1].body, writes()[0].body);
+  assert.equal(f.messages.filter(message => readBotGroupLiveTaskCard(message.content[0])?.taskId === child.id).length, 1);
+  assert.deepEqual(childIds, [child.id]);
+  assert.equal(attempts, 1);
+  assert.equal(child.sent.length, 0);
+  assert.equal((await f.database.queryOne("SELECT count(*) AS count FROM messages WHERE session_id = ? AND role = 'user'", [child.id])).count, 1);
 });
 
 // Group Cindy is an ordinary visible opener. A child may answer it while the task card receipt

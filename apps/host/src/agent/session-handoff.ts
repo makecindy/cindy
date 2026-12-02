@@ -156,7 +156,7 @@ export function createHostSessionHandoff(ports: {
           await guard();
           assertOwner();
           companion?.assertCurrent();
-        }, { onSettled: guard.onSettled }),
+        }, { onSettled: guard.onSettled, onRecordedDispatchRejected: guard.onRecordedDispatchRejected }),
         onQueueAcceptanceStarted: () => { queueAcceptanceStarted = true; },
       });
     } catch (error) {
@@ -181,7 +181,7 @@ export function createHostSessionHandoff(ports: {
     const guard = params.taskActionDeliveryGuard;
     if (!params.clientId || !guard) return send(params);
     let accepted = false;
-    const settled = Promise.withResolvers<'settled' | 'timed-out'>();
+    const settled = Promise.withResolvers<'settled' | 'recorded-not-dispatched' | 'timed-out'>();
     const result = await send({
       ...params,
       taskActionDeliveryGuard: Object.assign(() => guard(), {
@@ -189,6 +189,7 @@ export function createHostSessionHandoff(ports: {
           try { await guard.onSettled?.(); }
           finally { settled.resolve('settled'); }
         },
+        onRecordedDispatchRejected() { settled.resolve('recorded-not-dispatched'); },
       }),
     }, () => {
       accepted = true;
@@ -200,9 +201,14 @@ export function createHostSessionHandoff(ports: {
     const timeout = setTimeout(() => settled.resolve('timed-out'), FIRST_GROUP_TASK_DELIVERY_TIMEOUT_MS);
     timeout.unref();
     try {
-      if (await settled.promise === 'timed-out') {
+      const outcome = await settled.promise;
+      if (outcome === 'timed-out') {
         return { ok: false, errorCode: 'DELIVERY_UNKNOWN',
           message: 'Delivery could not be confirmed. Check the target history and queue before trying again.' };
+      }
+      if (outcome === 'recorded-not-dispatched') {
+        return { ok: false, errorCode: 'CREATED_NOT_DELIVERED',
+          message: 'The task was created and its first input was recorded, but the model did not receive it. Check the existing task before retrying.' };
       }
       return accepted ? result : { ok: false, errorCode: 'CREATED_NOT_DELIVERED',
         message: 'The task was created, but its first input was discarded before it was recorded.' };
