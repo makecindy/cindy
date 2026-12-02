@@ -743,6 +743,49 @@ describe('clearing Pending', () => {
     searching.rerender(<TaskInbox {...base([{ ...a, status: 'archived' }])} searchActive />);
     expect(screen.queryByTestId('confetti')).toBeNull();
   });
+
+  it('celebrates from the pinned Send button origin when a keyboard or mouse reply empties Pending', async () => {
+    const a = task('a');
+    const rowKey = sessionRowKey(a);
+    const props = base([a]);
+    const view = render(<TaskInbox {...props} />);
+
+    // User submits with Enter: window keydown clears lastInputOrigin, but pinned sendOrigin survives.
+    fireEvent.keyDown(document.body, { key: 'Enter' });
+    const attempt = markInboxDisposition(rowKey, { origin: { x: 812, y: 694 } });
+    // Optimistic running moves the task from Pending -> Working before IPC resolves.
+    view.rerender(
+      <TaskInbox
+        {...props}
+        priorityContext={{ runningSessionIds: new Set(['a']), attentionSessionIds: new Set() }}
+        runningSessionIds={new Set(['a'])}
+      />,
+    );
+    expect(screen.queryByTestId('confetti')).toBeNull();
+
+    // Even if user moves pointer or presses another key before sendMessage resolves, origin stays on Send button.
+    fireEvent.pointerDown(document.body, { clientX: 50, clientY: 60 });
+    await act(async () => {
+      settleInboxDisposition(rowKey, attempt, true);
+    });
+    expect(screen.getByTestId('confetti').getAttribute('data-origin')).toBe('812,694');
+    view.unmount();
+
+    // Failed reply does not celebrate when the task later leaves in the background.
+    const failedView = render(<TaskInbox {...props} />);
+    const failed = markInboxDisposition(rowKey, { origin: { x: 812, y: 694 } });
+    await act(async () => {
+      settleInboxDisposition(rowKey, failed, false);
+    });
+    failedView.rerender(
+      <TaskInbox
+        {...props}
+        priorityContext={{ runningSessionIds: new Set(['a']), attentionSessionIds: new Set() }}
+        runningSessionIds={new Set(['a'])}
+      />,
+    );
+    expect(screen.queryByTestId('confetti')).toBeNull();
+  });
 });
 
 // Unit regression: clicking View on an automation-stalled alert navigates to the automation

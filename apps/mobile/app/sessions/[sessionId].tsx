@@ -220,6 +220,22 @@ import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { useForkRecovery } from '@/session/useForkRecovery';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
 import { InteractionPanel, type MobilePlanViewerState } from '@/session/InteractionPanel';
+import { ConfettiBurst } from '@/components/ConfettiBurst';
+import {
+  getMobileInboxCelebrationContext,
+  INBOX_DISPOSITION_TTL_MS,
+  inboxCelebrationRowKey,
+  markInboxDisposition,
+  observeInboxClear,
+  settleInboxDisposition,
+  settleMobileOutboxReplyDisposition,
+  subscribeInboxDispositions,
+  subscribeMobileSessionReplyStarts,
+  trackMobileOutboxReplyDisposition,
+  updateMobileOutboxReplyOrigin,
+  type InboxClearOrigin,
+  type InboxDisposition,
+} from '@/session/inboxClearCelebration';
 import {
   toMobileAskQuestionContextMessages,
   type AskUserFollowUpSubmission,
@@ -3542,6 +3558,103 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       sendButtonFrameRef.current = { x, y, width, height };
     });
   }, []);
+  const [replyInboxCelebration, setReplyInboxCelebration] = useState<{
+    nonce: number;
+    origin: InboxClearOrigin;
+  } | null>(null);
+  const replyCelebrationWatchStopRef = useRef<(() => void) | null>(null);
+  const liveScreensFocusedRef = useRef(liveScreensFocused);
+  liveScreensFocusedRef.current = liveScreensFocused;
+  const accountGenerationRef = useRef(auth.accountGeneration);
+  accountGenerationRef.current = auth.accountGeneration;
+  const adaptiveWindowRef = useRef(adaptiveWindow);
+  adaptiveWindowRef.current = adaptiveWindow;
+  const readSendButtonOrigin = useCallback((): InboxClearOrigin | null => {
+    const frame = sendButtonFrameRef.current;
+    if (!frame || frame.width <= 0 || frame.height <= 0) return null;
+    return { x: frame.x + frame.width / 2, y: frame.y + frame.height / 2 };
+  }, []);
+  const armReplyInboxClearWatch = useCallback((
+    rowKey: string,
+    fallbackOrigin: InboxClearOrigin | null,
+  ) => {
+    replyCelebrationWatchStopRef.current?.();
+    replyCelebrationWatchStopRef.current = null;
+    const context = getMobileInboxCelebrationContext(accountGenerationRef.current);
+    if (!context || !context.eligible || context.homeObserving || !liveScreensFocusedRef.current) {
+      return;
+    }
+    let previousKeys = context.readLivePendingKeys();
+    if (!previousKeys.includes(rowKey)) return;
+    const departures = new Map<string, InboxDisposition | null>();
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let unsubStore: (() => void) | undefined;
+    let unsubDispositions: (() => void) | undefined;
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      if (timer !== undefined) clearTimeout(timer);
+      unsubStore?.();
+      unsubDispositions?.();
+      if (replyCelebrationWatchStopRef.current === stop) {
+        replyCelebrationWatchStopRef.current = null;
+      }
+    };
+    const evaluate = () => {
+      if (stopped) return;
+      const current = getMobileInboxCelebrationContext(accountGenerationRef.current);
+      if (!current || !current.eligible || current.homeObserving || !liveScreensFocusedRef.current) {
+        stop();
+        return;
+      }
+      const nextKeys = current.readLivePendingKeys();
+      const clear = observeInboxClear(departures, previousKeys, nextKeys);
+      previousKeys = nextKeys;
+      if (clear?.status === 'success') {
+        stop();
+        const win = adaptiveWindowRef.current;
+        const resolvedOrigin = clear.origin
+          ?? fallbackOrigin
+          ?? readSendButtonOrigin()
+          ?? { x: win.width - 36, y: win.height - Math.max(48, win.insets.bottom + 28) };
+        playHaptic('commit');
+        setReplyInboxCelebration((previous) => ({
+          nonce: (previous?.nonce ?? 0) + 1,
+          origin: resolvedOrigin,
+        }));
+        return;
+      }
+      if (clear?.status === 'invalid' || (departures.size === 0 && !nextKeys.includes(rowKey))) {
+        stop();
+      }
+    };
+    unsubStore = remoteSessionStore.subscribe(evaluate);
+    unsubDispositions = subscribeInboxDispositions(evaluate);
+    timer = setTimeout(stop, INBOX_DISPOSITION_TTL_MS + 5_000);
+    replyCelebrationWatchStopRef.current = stop;
+  }, [readSendButtonOrigin]);
+  useEffect(() => {
+    if (!liveScreensFocused) {
+      replyCelebrationWatchStopRef.current?.();
+      replyCelebrationWatchStopRef.current = null;
+      setReplyInboxCelebration(null);
+      return;
+    }
+    const expectedKey = deviceId
+      ? inboxCelebrationRowKey({ id: sessionId, deviceLinkDeviceId: deviceId })
+      : null;
+    const unsub = subscribeMobileSessionReplyStarts((rowKey, origin) => {
+      if (expectedKey && rowKey === expectedKey) {
+        armReplyInboxClearWatch(rowKey, origin);
+      }
+    });
+    return () => {
+      unsub();
+      replyCelebrationWatchStopRef.current?.();
+      replyCelebrationWatchStopRef.current = null;
+    };
+  }, [armReplyInboxClearWatch, deviceId, liveScreensFocused, sessionId]);
   const isPointInsideSendButton = useCallback((event: GestureResponderEvent) => {
     const frame = sendButtonFrameRef.current;
     if (!composerSendTargetEnabledRef.current || !frame || !canUseComposer) return false;
@@ -7196,6 +7309,19 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const clickedAt = Date.now();
     const independent = options.independentText !== undefined;
     let messageAccepted = false;
+    let replySendOrigin: InboxClearOrigin | null = readSendButtonOrigin();
+    let composerCollapsedForSend = false;
+    let activeOutboxReplyClientId: string | null = null;
+    sendButtonRef.current?.measureInWindow((x, y, width, height) => {
+      if (width <= 0 || height <= 0) return;
+      sendButtonFrameRef.current = { x, y, width, height };
+      if (composerCollapsedForSend) return;
+      const measured = { x: x + width / 2, y: y + height / 2 };
+      replySendOrigin = measured;
+      if (activeOutboxReplyClientId) {
+        updateMobileOutboxReplyOrigin(activeOutboxReplyClientId, measured);
+      }
+    });
     // 编辑提交进行中(回退 → 重发 → 恢复),拒绝其它发送,避免重复发送。
     if (messageEditSubmittingRef.current && !options.messageEditResend) return;
     // A committed outbox item may still own the draft shown during hydration.
@@ -7563,6 +7689,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     // 只在输入框已因本次发送清空时调用:等待期间用户又打了字就不打断输入;
     // 发送失败不收起,附件托盘与恢复的草稿留在原处供重试。
     const collapseComposerAfterSend = () => {
+      composerCollapsedForSend = true;
       setComposerVoiceHoldArmed(false);
       composerInputRef.current?.blur();
     };
@@ -7680,10 +7807,21 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           const finishBackgroundSend = status === 'online' && holdBackgroundConnection
             && isPendingPlainText(record)
             ? beginOutboxBackgroundSend(record, holdBackgroundConnection, beginBackgroundWork) : undefined;
+          if (!dispatchBlockedAtSend && currentSession.status !== 'archived' && outboxClientId) {
+            const replyRowKey = inboxCelebrationRowKey({ id: sessionId, deviceLinkDeviceId: deviceId });
+            const replyAttempt = markInboxDisposition(replyRowKey, replySendOrigin);
+            trackMobileOutboxReplyDisposition(outboxClientId, replyRowKey, replyAttempt, replySendOrigin);
+            activeOutboxReplyClientId = outboxClientId;
+            armReplyInboxClearWatch(replyRowKey, replySendOrigin);
+          }
           try {
             await mobileDurableOutbox.add(record);
           } catch (error) {
             finishBackgroundSend?.();
+            if (activeOutboxReplyClientId) {
+              settleMobileOutboxReplyDisposition(activeOutboxReplyClientId, false);
+              activeOutboxReplyClientId = null;
+            }
             throw error;
           }
           committed = true;
@@ -7744,6 +7882,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         if (!independent) voiceDictionaryLearningTrackerRef.current?.flush();
         requestMessageListFollowLatest();
         } finally {
+          if (!committed && activeOutboxReplyClientId) {
+            settleMobileOutboxReplyDisposition(activeOutboxReplyClientId, false);
+            activeOutboxReplyClientId = null;
+          }
           handoff?.release(committed);
           if (!committed && record) await removeOutboxFiles(record).catch(() => undefined);
         }
@@ -8068,6 +8210,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       const projectionEpochAtRequestStart =
         remoteSessionStore.captureInputProjectionAuthorityEpoch(sessionId);
       let enqueueAccepted = false;
+      const directReplyRowKey = sessionAtSend.status !== 'archived'
+        ? inboxCelebrationRowKey({ id: sessionId, deviceLinkDeviceId: deviceId })
+        : null;
+      const directReplyAttempt = directReplyRowKey
+        ? markInboxDisposition(directReplyRowKey, replySendOrigin)
+        : null;
+      if (directReplyRowKey) armReplyInboxClearWatch(directReplyRowKey, replySendOrigin);
       try {
         // 弱网重试:切基站 / 短暂断连时自动补发,不让用户为一次抖动手动重发。
         // 写序边界(codex review P1 + auto-review P1):只有「保证未发出」的
@@ -8126,6 +8275,9 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           throw err;
         }
       } finally {
+        if (directReplyRowKey && directReplyAttempt) {
+          settleInboxDisposition(directReplyRowKey, directReplyAttempt, enqueueAccepted, replySendOrigin);
+        }
         // 成功、对账认定已入队、回滚 throw 三条路径都算「不再在途」:转圈必须收掉,
         // 否则回滚后集合残留、同 clientId 重发时首帧仍是转圈。
         clearQueueItemSending(queued, enqueueAccepted, projectionBeforeSend);
@@ -13166,6 +13318,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         />
         ) : null}
       </MessageHistoryOverlay>
+      {replyInboxCelebration ? (
+        <ConfettiBurst
+          key={replyInboxCelebration.nonce}
+          origin={replyInboxCelebration.origin}
+          onDone={() => setReplyInboxCelebration((current) => (current === replyInboxCelebration ? null : current))}
+        />
+      ) : null}
     </View>
     </GestureDetector>
   );

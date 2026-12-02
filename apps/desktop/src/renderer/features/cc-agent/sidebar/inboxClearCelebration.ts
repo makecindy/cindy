@@ -18,7 +18,14 @@ export {
 };
 
 const tracker = createInboxClearTracker();
+const pinnedOriginAttempts = new WeakSet<InboxDisposition>();
 let lastInputOrigin: InboxClearOrigin | null = null;
+
+export interface DesktopInboxDispositionOptions {
+  /** Explicit viewport origin (e.g. composer Send button center); preserved across keyboard submits. */
+  origin?: InboxClearOrigin | null;
+  now?: number;
+}
 
 export function recordInboxPointer(x: number, y: number): void {
   lastInputOrigin = { x, y };
@@ -30,8 +37,16 @@ export function recordInboxKeyboard(): void {
 }
 
 /** Start before optimistic row movement. A pending disposition never permits celebration. */
-export function markInboxDisposition(rowKey: string, now = Date.now()): InboxDisposition {
-  return tracker.mark(rowKey, lastInputOrigin, now);
+export function markInboxDisposition(
+  rowKey: string,
+  nowOrOptions?: number | DesktopInboxDispositionOptions,
+): InboxDisposition {
+  const options = typeof nowOrOptions === 'number' ? { now: nowOrOptions } : nowOrOptions;
+  const hasExplicitOrigin = options !== undefined && options.origin !== undefined;
+  const origin = hasExplicitOrigin ? options.origin! : lastInputOrigin;
+  const attempt = tracker.mark(rowKey, origin, options?.now ?? Date.now());
+  if (hasExplicitOrigin) pinnedOriginAttempts.add(attempt);
+  return attempt;
 }
 
 /** Called for both success and every cancel, block and failure path. */
@@ -39,9 +54,19 @@ export function settleInboxDisposition(
   rowKey: string,
   attempt: InboxDisposition,
   succeeded: boolean,
-  now = Date.now(),
+  nowOrOptions?: number | DesktopInboxDispositionOptions,
 ): void {
-  tracker.settle(rowKey, attempt, succeeded, { origin: lastInputOrigin, now });
+  const options = typeof nowOrOptions === 'number' ? { now: nowOrOptions } : nowOrOptions;
+  const hasExplicitOrigin = options !== undefined && options.origin !== undefined;
+  const origin = hasExplicitOrigin
+    ? options.origin
+    : pinnedOriginAttempts.has(attempt)
+      ? undefined
+      : lastInputOrigin;
+  tracker.settle(rowKey, attempt, succeeded, {
+    ...(origin !== undefined ? { origin } : {}),
+    now: options?.now ?? Date.now(),
+  });
 }
 
 export function subscribeInboxDispositions(listener: () => void): () => void {

@@ -4,6 +4,7 @@
  */
 import {
   INBOX_DISPOSITION_TTL_MS,
+  INBOX_PENDING_DISPOSITION_TTL_MS,
   createInboxClearTracker,
   type InboxClearOrigin,
   type InboxClearResult,
@@ -20,6 +21,21 @@ export {
 const tracker = createInboxClearTracker();
 let nextTouchOrigin: InboxClearOrigin | null = null;
 
+export interface MobileInboxCelebrationContext {
+  accountGeneration: number;
+  eligible: boolean;
+  /** True while a visible HomeSurface is observing clears on screen (Home or persistent split pane). */
+  homeObserving: boolean;
+  readLivePendingKeys: () => readonly string[];
+}
+
+const inboxSurfaceContexts = new Map<symbol, MobileInboxCelebrationContext>();
+const outboxReplyDispositions = new Map<
+  string,
+  { rowKey: string; attempt: InboxDisposition; origin: InboxClearOrigin | null }
+>();
+const sessionReplyStartListeners = new Set<(rowKey: string, origin: InboxClearOrigin | null) => void>();
+
 export function inboxCelebrationRowKey(session: {
   id: string;
   deviceLinkDeviceId?: string | null;
@@ -30,6 +46,93 @@ export function inboxCelebrationRowKey(session: {
 /** Records the touch/row window point for the immediately following swipe completion. */
 export function recordInboxOrigin(origin: InboxClearOrigin | null): void {
   nextTouchOrigin = origin;
+}
+
+export function publishMobileInboxCelebrationContext(
+  token: symbol,
+  context: MobileInboxCelebrationContext,
+): void {
+  // Re-insert so the most recently updated surface stays last.
+  inboxSurfaceContexts.delete(token);
+  inboxSurfaceContexts.set(token, context);
+}
+
+export function clearMobileInboxCelebrationContext(token: symbol): void {
+  inboxSurfaceContexts.delete(token);
+}
+
+/**
+ * Returns the active inbox surface context for the current account.
+ * Prefers any visibly observing HomeSurface (Home / persistent iPad split view)
+ * so session screens never double-fire alongside a visible sidebar.
+ */
+export function getMobileInboxCelebrationContext(
+  accountGeneration: number,
+): MobileInboxCelebrationContext | null {
+  let fallbackEligible: MobileInboxCelebrationContext | null = null;
+  for (const context of inboxSurfaceContexts.values()) {
+    if (context.accountGeneration !== accountGeneration) continue;
+    if (context.homeObserving) return context;
+    if (context.eligible) fallbackEligible = context;
+  }
+  return fallbackEligible;
+}
+
+export function subscribeMobileSessionReplyStarts(
+  listener: (rowKey: string, origin: InboxClearOrigin | null) => void,
+): () => void {
+  sessionReplyStartListeners.add(listener);
+  return () => {
+    sessionReplyStartListeners.delete(listener);
+  };
+}
+
+export function notifyMobileSessionReplyStarted(
+  rowKey: string,
+  origin: InboxClearOrigin | null,
+): void {
+  for (const listener of sessionReplyStartListeners) listener(rowKey, origin);
+}
+
+export function trackMobileOutboxReplyDisposition(
+  clientId: string,
+  rowKey: string,
+  attempt: InboxDisposition,
+  origin: InboxClearOrigin | null,
+  now = Date.now(),
+): void {
+  for (const [id, entry] of outboxReplyDispositions) {
+    if (now - entry.attempt.at > INBOX_PENDING_DISPOSITION_TTL_MS) {
+      outboxReplyDispositions.delete(id);
+    }
+  }
+  outboxReplyDispositions.set(clientId, { rowKey, attempt, origin });
+}
+
+export function updateMobileOutboxReplyOrigin(
+  clientId: string,
+  origin: InboxClearOrigin | null,
+): void {
+  const entry = outboxReplyDispositions.get(clientId);
+  if (entry) entry.origin = origin;
+}
+
+export function settleMobileOutboxReplyDisposition(
+  clientId: string,
+  succeeded: boolean,
+  origin?: InboxClearOrigin | null,
+  now = Date.now(),
+): void {
+  const entry = outboxReplyDispositions.get(clientId);
+  if (!entry) return;
+  outboxReplyDispositions.delete(clientId);
+  settleInboxDisposition(
+    entry.rowKey,
+    entry.attempt,
+    succeeded,
+    origin !== undefined ? origin : entry.origin,
+    now,
+  );
 }
 
 /** Start before optimistic row movement. A pending disposition never permits celebration. */
@@ -86,4 +189,7 @@ export function observeInboxClear(
 export function resetInboxClearCelebrationForTest(): void {
   tracker.reset();
   nextTouchOrigin = null;
+  inboxSurfaceContexts.clear();
+  outboxReplyDispositions.clear();
+  sessionReplyStartListeners.clear();
 }

@@ -2,7 +2,7 @@ import { getColdStartScope, putColdStartValue } from './mobileColdStartCache';
 import { buildRecentWorkspaceOptions } from './newSession';
 import { WallpaperBackdrop } from '@/theme/WallpaperBackdrop';
 import { useWallpaper, wallpaperRaisedFill } from '@/theme/wallpaper';
-import { useOrcaQuestionRows } from './orcaQuestionRows';
+import { projectOrcaQuestionRows, useOrcaQuestionRows } from './orcaQuestionRows';
 import { sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
 import { ProjectPickerIcon } from './ProjectPickerIcon';
 import { ProjectSettingsSheet } from './ProjectSettingsSheet';
@@ -13,7 +13,9 @@ import { ConfettiBurst } from '@/components/ConfettiBurst';
 import { TaskSnoozeSheet } from './TaskSnoozeSheet';
 import { TaskInboxClearedState, randomClearedMood } from './TaskInboxClearedState';
 import {
+  clearMobileInboxCelebrationContext,
   observeInboxClear,
+  publishMobileInboxCelebrationContext,
   subscribeInboxDispositions,
   type InboxClearOrigin,
   type InboxDisposition,
@@ -4056,8 +4058,94 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       + Math.max(HOME_HEADER_MIN_HEIGHT, navigationChrome.target + spacing.md));
   const inboxPendingHeaderRef = useRef<ViewInstance>(null);
   const inboxNarrowFiltered = activeNarrowFilterCount(contentFilters) > 0 || Boolean(searchQuery.trim());
-  const inboxCelebrationEligible = taskListMode === 'inbox' && initialHomeSettled && !inboxNarrowFiltered
-    && screenFocused && active && homeAppActive;
+  const inboxBaseEligible = taskListMode === 'inbox' && initialHomeSettled && !inboxNarrowFiltered;
+  const inboxCelebrationEligible = inboxBaseEligible && screenFocused && active && homeAppActive;
+  const liveInboxPendingInputsRef = useRef({
+    deviceModels,
+    selectedDeviceId,
+    projectAliases,
+    scheduleIndex,
+    ownedSharedTasks,
+    contentFilters,
+    orcaLeadFollowingKeys,
+    unnamedLabel: t('session.menu.unnamedTitle'),
+  });
+  liveInboxPendingInputsRef.current = {
+    deviceModels,
+    selectedDeviceId,
+    projectAliases,
+    scheduleIndex,
+    ownedSharedTasks,
+    contentFilters,
+    orcaLeadFollowingKeys,
+    unnamedLabel: t('session.menu.unnamedTitle'),
+  };
+  const readLiveInboxPendingKeys = useCallback((): readonly string[] => {
+    const inputs = liveInboxPendingInputsRef.current;
+    const now = Date.now();
+    const liveSessions = remoteSessionStore.getSessions();
+    const { pendingCounts, visibleWorkers } = projectOrcaQuestionRows(liveSessions, remoteSessionStore);
+    const liveHomeSessions = excludeOrcaWorkerSessions(liveSessions, visibleWorkers);
+    const liveActivities = new Map<string, RemoteSessionLiveActivity>();
+    const liveRunningIds = new Set<string>();
+    for (const session of liveHomeSessions) {
+      const activity = remoteSessionStore.getSessionLiveActivity(session.id);
+      if (activity) liveActivities.set(session.id, activity);
+      if (remoteSessionStore.isSessionRunning(session.id)
+        || activity?.phase === 'running'
+        || inputs.scheduleIndex.get(session.id)?.running) {
+        liveRunningIds.add(session.id);
+      }
+    }
+    const presentation = buildMobileHomePresentation({
+      inboxMode: true,
+      projectAliases: inputs.projectAliases,
+      devices: inputs.deviceModels,
+      liveActivityIndex: liveActivities,
+      messagePreviewIndex: new Map<string, string>(),
+      pendingInteractionIndex: pendingCounts,
+      scheduleIndex: inputs.scheduleIndex,
+      searchQuery: '',
+      selectedDeviceId: inputs.selectedDeviceId,
+      sessions: liveHomeSessions,
+      statusFilter: 'all',
+      unnamedLabel: inputs.unnamedLabel,
+    });
+    const livePriorityItems = mobileHomeSessionItems(presentation);
+    const livePriorityContext = collectInboxHomePriorityContext(
+      livePriorityItems,
+      liveRunningIds,
+      homeViewedPriorityHold,
+    );
+    const liveSharedGroup = splitSharedHomeGroup(presentation, inputs.ownedSharedTasks, {
+      sessions: liveHomeSessions,
+      searchQuery: '',
+      statusFilter: 'all',
+    });
+    const liveFilteredHome = applyHomeContentFilters(liveSharedGroup.home, inputs.contentFilters, now);
+    const sections = buildInboxHomeSections(
+      liveFilteredHome,
+      EMPTY_INBOX_COLLAPSED,
+      livePriorityContext,
+      now,
+      inputs.orcaLeadFollowingKeys,
+    );
+    return sections.find(section => section.key === 'inbox-inbox')?.data.map(row => row.key) ?? EMPTY_INBOX_PENDING_KEYS;
+  }, []);
+  const inboxCelebrationTokenRef = useRef<symbol | null>(null);
+  if (!inboxCelebrationTokenRef.current) inboxCelebrationTokenRef.current = Symbol('HomeSurface');
+  useLayoutEffect(() => {
+    publishMobileInboxCelebrationContext(inboxCelebrationTokenRef.current!, {
+      accountGeneration,
+      eligible: inboxBaseEligible,
+      homeObserving: inboxCelebrationEligible,
+      readLivePendingKeys: readLiveInboxPendingKeys,
+    });
+  }, [accountGeneration, inboxBaseEligible, inboxCelebrationEligible, readLiveInboxPendingKeys]);
+  useEffect(() => {
+    const token = inboxCelebrationTokenRef.current!;
+    return () => clearMobileInboxCelebrationContext(token);
+  }, []);
   const inboxCelebrationScope = JSON.stringify([
     selectedDeviceId,
     preferenceOwner,

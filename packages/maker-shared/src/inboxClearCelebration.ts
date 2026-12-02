@@ -2,12 +2,13 @@
  * Shared inbox clear celebration state machine for Desktop and Mobile.
  *
  * Rules (docs/product-rules/task-inbox.md):
- * - Fire only when explicit Done / archive / Snooze actions settle as succeeded
+ * - Fire only when explicit user actions — Done / archive, Snooze, or replying
+ *   (sending a message or responding to a pending prompt) — settle as succeeded
  *   and account for the transition that empties Pending (plus any rapid-fire
  *   in-flight explicit dispositions carried into that transition).
  * - Earlier departures while Pending remained non-empty — whether background
- *   moves (e.g. replying to a task so it enters Working) or already-confirmed
- *   explicit dispositions from >30s earlier — must not block a subsequent clear.
+ *   moves or already-confirmed explicit dispositions from >30s earlier — must
+ *   not block a subsequent clear.
  * - While a disposition is still in flight (e.g. an open archive confirmation
  *   dialog), it does not expire at the 30s post-settle TTL; the 30s TTL begins
  *   once the write settles as succeeded.

@@ -4,15 +4,23 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   INBOX_DISPOSITION_TTL_MS,
+  clearMobileInboxCelebrationContext,
   forgetInboxDisposition,
+  getMobileInboxCelebrationContext,
   inboxCelebrationRowKey,
   markInboxDisposition,
+  notifyMobileSessionReplyStarted,
   observeInboxClear,
+  publishMobileInboxCelebrationContext,
   recordInboxOrigin,
   resetInboxClearCelebrationForTest,
   settleInboxDisposition,
+  settleMobileOutboxReplyDisposition,
   subscribeInboxDispositions,
+  subscribeMobileSessionReplyStarts,
   takeInboxClear,
+  trackMobileOutboxReplyDisposition,
+  updateMobileOutboxReplyOrigin,
 } from '@/session/inboxClearCelebration';
 import { ConfettiBurst, createConfettiParticles } from '@/components/ConfettiBurst';
 import { INBOX_CLEARED_MOODS, TaskInboxClearedState, randomClearedMood } from '@/session/TaskInboxClearedState';
@@ -196,6 +204,63 @@ describe('inboxClearCelebration state machine', () => {
     settleInboxDisposition('inbox:d:1', attempt, true);
     forgetInboxDisposition('inbox:d:1');
     expect(takeInboxClear(['inbox:d:1'], 1_100)).toEqual({ status: 'invalid' });
+  });
+
+  it('tracks durable outbox reply dispositions, refines Send button origin, and settles once', () => {
+    const rowKey = inboxCelebrationRowKey({ id: 'task-reply', deviceLinkDeviceId: 'mac-1' });
+    const departures = new Map();
+    const attempt = markInboxDisposition(rowKey, { x: 350, y: 780 }, 1_000);
+    trackMobileOutboxReplyDisposition('client-1', rowKey, attempt, { x: 350, y: 780 });
+    // Live measureInWindow refines the Send button coordinates before enqueue confirms.
+    updateMobileOutboxReplyOrigin('client-1', { x: 360, y: 520 });
+
+    expect(observeInboxClear(departures, [rowKey], [], 1_050)).toEqual({ status: 'waiting' });
+    settleMobileOutboxReplyDisposition('client-1', true, undefined, 1_100);
+    // Duplicate confirmation from accepted fallback is a no-op.
+    settleMobileOutboxReplyDisposition('client-1', true, undefined, 1_150);
+    expect(observeInboxClear(departures, [], [], 1_100)).toEqual({
+      status: 'success',
+      origin: { x: 360, y: 520 },
+    });
+
+    // Cancelled / failed outbox delivery invalidates celebration.
+    const failed = markInboxDisposition(rowKey, { x: 360, y: 520 }, 2_000);
+    trackMobileOutboxReplyDisposition('client-2', rowKey, failed, { x: 360, y: 520 });
+    settleMobileOutboxReplyDisposition('client-2', false, undefined, 2_050);
+    expect(observeInboxClear(departures, [rowKey], [], 2_100)).toEqual({ status: 'invalid' });
+  });
+
+  it('prefers visibly observing HomeSurface context over blurred background Home and scopes by account', () => {
+    const bgHome = Symbol('home');
+    const splitSidebar = Symbol('sidebar');
+    const pendingReader = () => ['inbox:mac-1:task-1'];
+
+    publishMobileInboxCelebrationContext(bgHome, {
+      accountGeneration: 2,
+      eligible: true,
+      homeObserving: false,
+      readLivePendingKeys: pendingReader,
+    });
+    expect(getMobileInboxCelebrationContext(1)).toBeNull();
+    expect(getMobileInboxCelebrationContext(2)?.homeObserving).toBe(false);
+
+    // When persistent split view is observing on screen, session screen defers to HomeSurface.
+    publishMobileInboxCelebrationContext(splitSidebar, {
+      accountGeneration: 2,
+      eligible: true,
+      homeObserving: true,
+      readLivePendingKeys: pendingReader,
+    });
+    expect(getMobileInboxCelebrationContext(2)?.homeObserving).toBe(true);
+
+    clearMobileInboxCelebrationContext(splitSidebar);
+    expect(getMobileInboxCelebrationContext(2)?.homeObserving).toBe(false);
+
+    const started = vi.fn();
+    const unsub = subscribeMobileSessionReplyStarts(started);
+    notifyMobileSessionReplyStarted('inbox:mac-1:task-1', { x: 320, y: 600 });
+    expect(started).toHaveBeenCalledWith('inbox:mac-1:task-1', { x: 320, y: 600 });
+    unsub();
   });
 });
 

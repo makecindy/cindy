@@ -53,6 +53,23 @@ import { PaperPlaneIcon } from '@/components/PaperPlaneIcon';
 import { Text, TextInput } from '@/components/AppText';
 import { ChatFilePathContext, type ChatFilePathContextValue } from '@/session/chatFilePathContext';
 import { QuestionReferenceText } from '@/session/QuestionReferenceText';
+import {
+  inboxCelebrationRowKey,
+  markInboxDisposition,
+  notifyMobileSessionReplyStarted,
+  settleInboxDisposition,
+  type InboxClearOrigin,
+} from './inboxClearCelebration';
+
+const INTERACTION_PRESS_ORIGIN_TTL_MS = 1_000;
+let lastInteractionPressOrigin: { origin: InboxClearOrigin; at: number } | null = null;
+
+function consumeInteractionPressOrigin(now = Date.now()): InboxClearOrigin | null {
+  const recorded = lastInteractionPressOrigin;
+  lastInteractionPressOrigin = null;
+  if (!recorded || now - recorded.at > INTERACTION_PRESS_ORIGIN_TTL_MS) return null;
+  return recorded.origin;
+}
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { asyncQuestionNeedsSupplement, formatAsyncQuestionReplyDisplay, formatAsyncQuestionSupplement, withdrawnQuestionDraftText } from '@cindy/maker-shared/interaction';
@@ -742,7 +759,14 @@ function InteractionItem({
       remoteSessionStore.getVisiblePendingInteractions(sessionId).includes(item) &&
       (inputProjection.queuePaused || !remoteSessionStore.getInputProjection(sessionId).queuePaused)
     );
+    const replyOrigin = consumeInteractionPressOrigin();
+    const replyRowKey = decision.dismissed === true
+      ? null
+      : inboxCelebrationRowKey({ id: sessionId, deviceLinkDeviceId: deviceId });
+    const replyAttempt = replyRowKey ? markInboxDisposition(replyRowKey, replyOrigin) : null;
+    if (replyRowKey) notifyMobileSessionReplyStarted(replyRowKey, replyOrigin);
     if (optimisticDismiss) remoteSessionStore.beginOptimisticInteractionDismiss(sessionId, currentRequestId);
+    let replyAccepted = false;
     try {
       if (item.retainedDraft) {
         const needsSupplement = await asyncQuestionNeedsSupplement(
@@ -786,6 +810,7 @@ function InteractionItem({
       } else {
         await resolveInteractionResilient(maker, sessionId, currentRequestId, decision);
       }
+      replyAccepted = true;
       if (item.retainedDraft) {
         remoteSessionStore.confirmProtectedQuestion(sessionId, currentRequestId);
       }
@@ -818,6 +843,9 @@ function InteractionItem({
       }
       onError(item.retainedDraft ? t('interaction.panel.decisionNotAccepted') : formatRemoteError(err));
     } finally {
+      if (replyRowKey && replyAttempt) {
+        settleInboxDisposition(replyRowKey, replyAttempt, replyAccepted);
+      }
       if (submittingRequestIdRef.current === currentRequestId) {
         submittingRequestIdRef.current = null;
       }
@@ -2744,7 +2772,14 @@ function InteractionTouchButton({
       }}
       disabled={interactionDisabled}
       hitSlop={hitSlop}
-      onPress={interactionDisabled ? undefined : onPress}
+      onPress={interactionDisabled ? undefined : (event) => {
+        const pageX = event?.nativeEvent?.pageX;
+        const pageY = event?.nativeEvent?.pageY;
+        if (typeof pageX === 'number' && typeof pageY === 'number' && Number.isFinite(pageX) && Number.isFinite(pageY)) {
+          lastInteractionPressOrigin = { origin: { x: pageX, y: pageY }, at: Date.now() };
+        }
+        onPress();
+      }}
       style={({ pressed }) => [
         style,
         pressed && styles.pressed,
