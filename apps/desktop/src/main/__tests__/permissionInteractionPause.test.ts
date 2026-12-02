@@ -236,8 +236,7 @@ it('times out an untouched optional question but keeps an active editor pending'
 it.each(['ask_user_question', 'permission'] as const)('rejects a colliding %s requestId without clobbering or cancelling the earlier session', async (kind) => {
   const h = harness();
   const first = h.request('shared-id', 'session-a', kind);
-  const abortSecond = new AbortController();
-  const second = h.request('shared-id', 'session-b', kind, undefined, abortSecond.signal);
+  const second = h.request('shared-id', 'session-b', kind);
 
   const expectedReject: InteractionDecision = kind === 'ask_user_question'
     ? { kind: 'ask_user_question', answers: {}, dismissed: true }
@@ -246,9 +245,12 @@ it.each(['ask_user_question', 'permission'] as const)('rejects a colliding %s re
   expect(h.entries.get('shared-id')?.sessionId).toBe('session-a');
   expect(first.settled).not.toHaveBeenCalled();
 
-  // Aborting the colliding second session must never cancel the first session's pending entry.
-  abortSecond.abort();
-  await Promise.resolve();
+  // Trigger abort synchronously before dispatch settles so interactionRouter invokes onCancel
+  // for session-c; the session ownership check must prevent it from cancelling session-a.
+  const abortThird = new AbortController();
+  const third = h.request('shared-id', 'session-c', kind, undefined, abortThird.signal);
+  abortThird.abort();
+  await third.promise;
   expect(h.entries.get('shared-id')?.sessionId).toBe('session-a');
   expect(first.settled).not.toHaveBeenCalled();
 
