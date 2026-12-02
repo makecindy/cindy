@@ -648,6 +648,9 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
 
     const resolvedCalls: Array<{ requestId: string; decision: any }> = [];
     let voiceSelection: any = null;
+    let dictated = false;
+    let answered = false;
+    let holdHistory: Promise<void> | undefined;
     h.invoke.mockImplementation(async (_deviceId, channel, args) => {
       if (channel === 'maker:get-pending-interactions') return livePending;
       if (channel === 'maker:resolve-interaction') {
@@ -680,16 +683,21 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
           throw new Error('Host rejected incomplete queue payload');
         }
         if (item.clientId === 'watch-init-cr-rejected') throw new Error('Host refused the input');
+        if (item.clientId === 'msg-1') dictated = true;
         return { ok: true };
       }
       if (channel === 'local-db:messages:list') {
-        return Array.from({ length: 8 }, (_, index) => ({
+        const history = Array.from({ length: 8 }, (_, index) => ({
           id: 'msg-history-' + (8 - index),
           role: index % 2 ? 'user' : 'assistant',
           content: 'Message ' + (8 - index),
           createdAt: '2026-12-02T06:00:00.000Z',
           rowid: 8 - index,
         }));
+        if (dictated) history.unshift({ id: 'dictated', role: 'user', content: 'Ship it', createdAt: '2026-12-02T06:00:01.000Z', rowid: 9 });
+        if (answered) history.unshift({ id: 'answer', role: 'assistant', content: 'Shipped', createdAt: '2026-12-02T06:00:02.000Z', rowid: 10 });
+        await holdHistory;
+        return history.slice(0, 8);
       }
       if (channel === DL_VOICE_CALL_CHANNEL) {
         const req = args?.[0] as any;
@@ -797,13 +805,39 @@ describe('Apple Watch <-> iPhone WatchVoiceBridge end-to-end realtime loop', () 
     // Create new session + open session detail + send dictated message (with clientId dedupe).
     await act(async () => {
       watch.createSession({ clientRequestId: 'cr-1', title: 'Quick Note', initialMessage: 'Hello from wrist' });
-      watch.openSession('pc', 'sess-task-1');
+      bus.sendCommandFromWatch({ type: 'open_session', deviceId: 'pc', sessionId: 'sess-task-1', focusId: 'watch-detail' });
+    });
+    await vi.waitFor(() => expect(watch.getState().activeSessionDetail?.messages.slice(-4).map((message) => message.id))
+      .toEqual(['msg-history-5', 'msg-history-6', 'msg-history-7', 'msg-history-8']));
+    await act(async () => {
       watch.sendSessionMessage({ deviceId: 'pc', sessionId: 'sess-task-1', text: 'Ship it', clientId: 'msg-1' });
       watch.sendSessionMessage({ deviceId: 'pc', sessionId: 'sess-task-1', text: 'Ship it', clientId: 'msg-1' });
       await Promise.resolve();
     });
-    await vi.waitFor(() => expect(watch.getState().activeSessionDetail?.messages.slice(-4).map((message) => message.id))
-      .toEqual(['msg-history-5', 'msg-history-6', 'msg-history-7', 'msg-history-8']));
+    await vi.waitFor(() => expect(watch.getState().activeSessionDetail?.messages.at(-1)?.id).toBe('dictated'));
+    await act(async () => {
+      answered = true;
+      remoteSessionStore.applySessionPatch('pc', 'sess-task-1', { lastTurnEndedAt: 1000 });
+    });
+    await vi.waitFor(() => expect(watch.getState().activeSessionDetail?.messages.at(-1)?.id).toBe('answer'));
+    const historyReads = () => h.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:messages:list').length;
+    const readsBeforeSlowRefresh = historyReads();
+    const slowHistory = Promise.withResolvers<void>();
+    holdHistory = slowHistory.promise;
+    await act(async () => {
+      answered = false;
+      remoteSessionStore.applySessionPatch('pc', 'sess-task-1', { lastTurnEndedAt: 2000 });
+      remoteSessionStore.applySessionPatch('pc', 'sess-task-1', { lastTurnEndedAt: 3000 });
+    });
+    expect(historyReads()).toBe(readsBeforeSlowRefresh + 1);
+    await act(async () => {
+      bus.sendCommandFromWatch({ type: 'close_session', focusId: 'watch-detail' });
+      remoteSessionStore.applySessionPatch('pc', 'sess-task-1', { lastTurnEndedAt: 4000 });
+      holdHistory = undefined;
+      slowHistory.resolve();
+    });
+    expect(historyReads()).toBe(readsBeforeSlowRefresh + 1);
+    expect(watch.getState().activeSessionDetail?.messages.at(-1)?.id).toBe('answer');
     await vi.waitFor(() => expect(watch.getState().sessions).toContainEqual(expect.objectContaining({
       title: 'Quick Note', preview: 'Hello from wrist', status: 'running',
     })));

@@ -300,6 +300,8 @@ struct WatchSessionDetailView: View {
       .padding(.horizontal, 4)
     }
     .navigationTitle("Session")
+    .onAppear { controller.beginSessionDetail(session) }
+    .onDisappear { controller.endSessionDetail(session) }
   }
 }
 

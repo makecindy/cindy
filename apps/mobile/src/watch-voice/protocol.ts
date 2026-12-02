@@ -336,7 +336,9 @@ export type WatchToPhoneCommand =
       type: 'open_session';
       deviceId: string;
       sessionId: string;
+      focusId?: string;
     }
+  | { type: 'close_session'; focusId: string }
   | {
       type: 'send_session_message';
       deviceId: string;
@@ -420,6 +422,7 @@ export type PhoneToWatchEvent =
   | {
       type: 'session_detail';
       detail: WatchSessionDetail;
+      focusId?: string;
     }
   | {
       type: 'session_created';
@@ -1021,7 +1024,12 @@ export function parseWatchToPhoneCommand(raw: unknown): WatchToPhoneCommand | nu
       const deviceId = boundedString(raw.deviceId, 128);
       const sessionId = boundedString(raw.sessionId, 128);
       if (!deviceId || !sessionId) return null;
-      return { type: 'open_session', deviceId, sessionId };
+      const focusId = optionalBoundedString(raw.focusId, 128);
+      return { type: 'open_session', deviceId, sessionId, ...(focusId ? { focusId } : {}) };
+    }
+    case 'close_session': {
+      const focusId = boundedString(raw.focusId, 128);
+      return focusId ? { type: 'close_session', focusId } : null;
     }
     case 'send_session_message': {
       const deviceId = boundedString(raw.deviceId, 128);
@@ -1340,8 +1348,10 @@ export function parsePhoneToWatchEvent(raw: unknown): PhoneToWatchEvent | null {
       }
       const hostName = optionalBoundedString(d.hostName, 128);
       const companionId = optionalBoundedString(d.companionId, 128);
+      const focusId = optionalBoundedString(raw.focusId, 128);
       return {
         type: 'session_detail',
+        ...(focusId ? { focusId } : {}),
         detail: {
           sessionId,
           deviceId,

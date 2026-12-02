@@ -75,6 +75,7 @@ type RemoteBotProfile = {
 } | null;
 
 type HostMeta = { name?: string; online?: boolean | null };
+type FocusedWatchDetail = { deviceId: string; sessionId: string; focusId: string; pending: boolean; initial: boolean };
 type HostTaskAgent = 'claude-code' | 'codex' | 'pi';
 type HostTaskDefaults = {
   selectedAgentKind?: HostTaskAgent;
@@ -332,6 +333,8 @@ export function WatchVoiceBridge({
     let resolveTimer: ReturnType<typeof setTimeout> | undefined;
     let unreachableTimer: ReturnType<typeof setTimeout> | undefined;
     let storePushTimer: ReturnType<typeof setTimeout> | undefined;
+    let focusedDetail: FocusedWatchDetail | undefined;
+    let readingFocusedDetail = false;
     const watchUnreachableGraceMs = unreachableGraceMs ?? 12_000;
 
     const clearUnreachableTimer = () => {
@@ -957,6 +960,7 @@ export function WatchVoiceBridge({
       }
 
       const currentCall = mobileVoiceCallStore.getState();
+      focusedDetail = undefined;
       const hasLiveWatchAudioCall =
         resolving ||
         (currentCall.target?.origin === 'watch' &&
@@ -1103,28 +1107,32 @@ export function WatchVoiceBridge({
       }
     };
 
-    const handleOpenSessionFromWatch = async (deviceId: string, sessionId: string) => {
+    const handleOpenSessionFromWatch = async (deviceId: string, sessionId: string, focus?: FocusedWatchDetail, initial = true) => {
       if (!ownerCurrent() || !reachable) return;
       const releaseConn = latestLink.current.holdBackgroundConnection?.();
       try {
+        const getCachedPending = () => remoteSessionStore.getPendingInteractions(sessionId, deviceId);
         const [rawMessages, rawPending] = await Promise.all([
           latestLink.current
             .invoke<RemoteMessage[]>(deviceId, 'local-db:messages:list', [sessionId, { limit: 8 }], {
               background: true,
+              noResultCache: true,
             })
             .then((messages) => Array.isArray(messages) ? messages.slice().reverse() : [])
-            .catch(() => remoteSessionStore.getMessages(sessionId)),
-          latestLink.current
+            .catch(() => initial ? (remoteSessionStore.getSessionDeviceId(sessionId) === deviceId
+              ? remoteSessionStore.getMessages(sessionId) : []) : null),
+          initial ? latestLink.current
             .invoke<PendingInteraction[]>(deviceId, 'maker:get-pending-interactions', [sessionId], {
               background: true,
               noResultCache: true,
             })
-            .catch(() => remoteSessionStore.getPendingInteractions(sessionId, deviceId)),
+            .catch(getCachedPending) : getCachedPending(),
         ]);
-        if (!ownerCurrent()) return;
+        if (!ownerCurrent() || !reachable || !rawMessages
+          || (focus && (focusedDetail !== focus || watchWristState !== 'raised'))) return;
         const existingSession = remoteSessionStore
           .getSessions()
-          .find((s) => s.id === sessionId);
+          .find((s) => s.id === sessionId && (s.canonicalDeviceId || s.deviceLinkDeviceId) === deviceId);
         const hostName = hostMetaForDevice(deviceId)?.name || existingSession?.deviceLinkDeviceName || undefined;
         const title = (existingSession?.title || 'Session').slice(0, 160);
         const pendingApprovals = (Array.isArray(rawPending) ? rawPending : [])
@@ -1152,6 +1160,7 @@ export function WatchVoiceBridge({
           : undefined;
         void sendEvent({
           type: 'session_detail',
+          ...(focus ? { focusId: focus.focusId } : {}),
           detail: {
             sessionId,
             deviceId,
@@ -1166,6 +1175,28 @@ export function WatchVoiceBridge({
       } finally {
         releaseConn?.();
       }
+    };
+
+    const refreshFocusedDetail = async () => {
+      if (readingFocusedDetail) return;
+      readingFocusedDetail = true;
+      try {
+        while (ownerCurrent() && reachable && watchWristState === 'raised' && focusedDetail?.pending) {
+          const focus = focusedDetail;
+          const initial = focus.initial;
+          focus.initial = false;
+          focus.pending = false;
+          await handleOpenSessionFromWatch(focus.deviceId, focus.sessionId, focus, initial);
+        }
+      } finally {
+        readingFocusedDetail = false;
+      }
+    };
+
+    const invalidateFocusedDetail = (deviceId: string, sessionId: string) => {
+      if (focusedDetail?.deviceId !== deviceId || focusedDetail.sessionId !== sessionId) return;
+      focusedDetail.pending = true;
+      void refreshFocusedDetail();
     };
 
     const handleSendSessionMessageFromWatch = async (cmd: {
@@ -1187,6 +1218,7 @@ export function WatchVoiceBridge({
           sessionId: cmd.sessionId,
           ok: true,
         });
+        invalidateFocusedDetail(cmd.deviceId, cmd.sessionId);
       } catch (err) {
         submittedMessageClientIds.delete(cmd.clientId);
         if (!ownerCurrent()) return;
@@ -1373,6 +1405,12 @@ export function WatchVoiceBridge({
     };
 
     const reachabilitySub = watchNative.addListener('reachability', handleReachability);
+    const unsubHistoryRefresh = remoteSessionStore.onSessionHistoryPrefetchRequested((deviceId, sessionId) => {
+      if (sessionId) invalidateFocusedDetail(deviceId, sessionId);
+    });
+    const unsubSessionRemoval = remoteSessionStore.onSessionRemoved((deviceId, sessionId) => {
+      if (focusedDetail?.deviceId === deviceId && focusedDetail.sessionId === sessionId) focusedDetail = undefined;
+    });
     const unsubRemoteSessions = remoteSessionStore.subscribe(() => {
       if (!mounted || !reachable) return;
       if (storePushTimer) return;
@@ -1467,13 +1505,16 @@ export function WatchVoiceBridge({
           }
           return;
         }
-        case 'wrist_state':
+        case 'wrist_state': {
+          const becameVisible = watchWristState !== 'raised' && cmd.state === 'raised';
           watchWristState = cmd.state;
           if (cmd.state === 'raised') {
             publishCallAndTranscript(true);
             publishSessionsAndApprovals(false);
+            if (becameVisible && focusedDetail) invalidateFocusedDetail(focusedDetail.deviceId, focusedDetail.sessionId);
           }
           return;
+        }
         case 'playback_progress': {
           const current = mobileVoiceCallStore.getState();
           if (current.snapshot.callId && current.snapshot.callId !== cmd.callId) return;
@@ -1500,7 +1541,16 @@ export function WatchVoiceBridge({
           void handleCreateSessionFromWatch(cmd);
           return;
         case 'open_session':
-          void handleOpenSessionFromWatch(cmd.deviceId, cmd.sessionId);
+          if (cmd.focusId) {
+            if (!ownerCurrent() || !reachable || focusedDetail?.focusId === cmd.focusId) return;
+            focusedDetail = { deviceId: cmd.deviceId, sessionId: cmd.sessionId, focusId: cmd.focusId, pending: true, initial: true };
+            void refreshFocusedDetail();
+          } else {
+            void handleOpenSessionFromWatch(cmd.deviceId, cmd.sessionId);
+          }
+          return;
+        case 'close_session':
+          if (focusedDetail?.focusId === cmd.focusId) focusedDetail = undefined;
           return;
         case 'send_session_message':
           void handleSendSessionMessageFromWatch(cmd);
@@ -1545,6 +1595,8 @@ export function WatchVoiceBridge({
       authSyncRef.current = null;
       unsubStore();
       unsubRemoteSessions();
+      unsubHistoryRefresh();
+      unsubSessionRemoval();
       reachabilitySub.remove();
       commandSub.remove();
       audioSub.remove();

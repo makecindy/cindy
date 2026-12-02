@@ -128,6 +128,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   @Published private(set) var isLoadingSettings: Bool = false
   @Published var preferredAudioMode: CindyWatchAudioMode = .watchAudio
   @Published var selectedSession: WatchSessionItem?
+  private var focusedSession: (session: WatchSessionItem, id: String)?
   @Published var showCallScreen: Bool = false
   @Published var showApprovalSheet: Bool = false
 
@@ -321,6 +322,9 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
       standaloneRelay.disconnect()
       syncState(core.setStandaloneReady(false))
       sendHello()
+      if let focus = focusedSession {
+        openSession(deviceId: focus.session.deviceId, sessionId: focus.session.id, focusId: focus.id)
+      }
       let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
       if let cred = standaloneAuth.currentCredential(), cred.needsProximityRefresh(nowMs: nowMs) {
         sendCommand(["type": "request_standalone_auth_sync"])
@@ -397,7 +401,20 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
   func showSession(_ session: WatchSessionItem) {
     pendingSessionDeepLinkId = nil
     selectedSession = session
-    openSession(deviceId: session.deviceId, sessionId: session.id)
+  }
+
+  func beginSessionDetail(_ session: WatchSessionItem) {
+    let focusId = UUID().uuidString
+    focusedSession = (session, focusId)
+    activeSessionDetail = nil
+    openSession(deviceId: session.deviceId, sessionId: session.id, focusId: focusId)
+  }
+
+  func endSessionDetail(_ session: WatchSessionItem) {
+    guard let focus = focusedSession, focus.session.id == session.id,
+          focus.session.deviceId == session.deviceId else { return }
+    focusedSession = nil
+    sendCommand(["type": "close_session", "focusId": focus.id])
   }
 
   private func openPendingSessionDeepLink() {
@@ -583,17 +600,19 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     sendCommand(payload)
   }
 
-  func openSession(deviceId: String, sessionId: String) {
+  func openSession(deviceId: String, sessionId: String, focusId: String? = nil) {
     guard core.canSendCommands else { return }
     if core.state.transportMode == .standaloneDirect {
-      Task { await self.loadStandaloneSessionDetail(deviceId: deviceId, sessionId: sessionId) }
+      Task { await self.loadStandaloneSessionDetail(deviceId: deviceId, sessionId: sessionId, focusId: focusId) }
       return
     }
-    sendCommand([
+    var command: [String: Any] = [
       "type": "open_session",
       "deviceId": deviceId,
       "sessionId": sessionId,
-    ])
+    ]
+    if let focusId { command["focusId"] = focusId }
+    sendCommand(command)
   }
 
   func sendSessionMessage(deviceId: String, sessionId: String, text: String) {
@@ -601,6 +620,7 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     guard core.canSendCommands, !trimmed.isEmpty else { return }
     let clientId = "wmsg-\(UUID().uuidString.prefix(16))"
     if core.state.transportMode == .standaloneDirect {
+      let focusId = focusedSession?.id
       Task {
         let queued: [String: Any] = [
           "clientId": clientId,
@@ -608,12 +628,18 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
           "createdAt": ISO8601DateFormatter().string(from: Date()),
           "attachments": [],
         ]
-        _ = await standaloneRelay.invoke(
+        let result = await standaloneRelay.invoke(
           deviceId: deviceId,
           channel: "maker:input:enqueue",
           args: [sessionId, queued]
         )
-        await self.loadStandaloneSessionDetail(deviceId: deviceId, sessionId: sessionId)
+        guard result?["ok"] as? Bool == true else {
+          WKInterfaceDevice.current().play(.failure)
+          return
+        }
+        if let focusId, self.focusedSession?.id == focusId {
+          await self.loadStandaloneSessionDetail(deviceId: deviceId, sessionId: sessionId, focusId: focusId)
+        }
       }
       return
     }
@@ -749,13 +775,15 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
     publishComplicationSnapshot()
   }
 
-  private func loadStandaloneSessionDetail(deviceId: String, sessionId: String) async {
+  private func loadStandaloneSessionDetail(deviceId: String, sessionId: String, focusId: String? = nil) async {
     let msgRes = await standaloneRelay.invoke(
       deviceId: deviceId,
       channel: "local-db:messages:list",
       args: [sessionId, ["limit": 8]]
     )
-    let rawMessages = (msgRes?["result"] as? [[String: Any]]) ?? []
+    guard core.state.transportMode == .standaloneDirect,
+          focusId == nil || focusedSession?.id == focusId,
+          let rawMessages = msgRes?["result"] as? [[String: Any]] else { return }
     let items: [WatchSessionMessageItem] = rawMessages.reversed().compactMap { row in
       guard let id = row["id"] as? String, let role = row["role"] as? String,
             ["user", "assistant", "system", "error"].contains(role) else { return nil }
@@ -1232,7 +1260,10 @@ final class WatchVoiceController: NSObject, ObservableObject, WCSessionDelegate 
       if let d = payload["detail"] as? [String: Any],
          let sessionId = d["sessionId"] as? String,
          let deviceId = d["deviceId"] as? String,
-         let title = d["title"] as? String {
+         let title = d["title"] as? String,
+         core.state.transportMode == .phoneCompanion,
+         let focus = focusedSession, focus.session.id == sessionId, focus.session.deviceId == deviceId,
+         (payload["focusId"] as? String).map({ $0 == focus.id }) ?? true {
         let rawMsgs = (d["messages"] as? [[String: Any]]) ?? []
         let msgs: [WatchSessionMessageItem] = rawMsgs.compactMap { row in
           guard let id = row["id"] as? String, let role = row["role"] as? String, let text = row["text"] as? String else { return nil }
