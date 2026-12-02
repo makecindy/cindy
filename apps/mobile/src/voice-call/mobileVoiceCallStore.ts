@@ -14,8 +14,10 @@ export type ActiveMobileVoiceCallTarget = {
   /** Absent / 'companion' = Companion chat; 'session' = ordinary task session. */
   kind?: 'companion' | 'session';
   sessionId: string;
-  /** Call initiation surface; CarPlay calls stay alive across phone screen lock. */
-  origin?: 'phone' | 'carplay';
+  /** Call initiation surface; CarPlay and Apple Watch calls stay alive across phone screen lock. */
+  origin?: 'phone' | 'carplay' | 'watch';
+  /** Audio I/O routing when initiated from Apple Watch (`watch_audio` streams PCM/ADPCM over WCSession). */
+  watchAudioMode?: 'watch_audio' | 'phone_audio';
 };
 
 export type MobileVoiceCallStoreState = {
@@ -28,6 +30,7 @@ export type MobileVoiceCallStoreState = {
   floatingDockTopInset: number;
   startedAtMs: number | null;
   carPlayConnected: boolean;
+  watchConnected: boolean;
 };
 
 type HostHandlers = {
@@ -65,6 +68,7 @@ let state: MobileVoiceCallStoreState = {
   floatingDockTopInset: 0,
   startedAtMs: null,
   carPlayConnected: false,
+  watchConnected: false,
 };
 
 let pendingSettingsAfterTranscript = false;
@@ -129,6 +133,11 @@ export const mobileVoiceCallStore = {
   setCarPlayConnected(connected: boolean): void {
     if (state.carPlayConnected === connected) return;
     setState({ carPlayConnected: connected });
+  },
+
+  setWatchConnected(connected: boolean): void {
+    if (state.watchConnected === connected) return;
+    setState({ watchConnected: connected });
   },
 
   setTargetAndSnapshot(
@@ -299,6 +308,7 @@ export const mobileVoiceCallStore = {
       floatingDockTopInset: 0,
       startedAtMs: null,
       carPlayConnected: false,
+      watchConnected: false,
     };
     emit();
   },

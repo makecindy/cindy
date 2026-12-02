@@ -217,7 +217,9 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
             { type: 'route', id: requestedModelGroup },
             modelGroupCandidateKey(resolved.route),
             Date.now(),
-            patch.effort !== undefined ? { taskEffort: true } : {},
+            patch.effort !== undefined
+              ? { taskEffort: true, ...(typeof patch.effort === 'string' ? { taskEffortLevel: patch.effort } : {}) }
+              : {},
           );
           return { ...result, workerId: found.workerId, sessionId: found.sessionId, modelGroup: requestedModelGroup };
         }
