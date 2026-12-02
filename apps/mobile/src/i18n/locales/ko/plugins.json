@@ -194,6 +194,8 @@
     "uninstallBody": "{{device}}에서 플러그인, 인증 정보 및 전용 설정을 제거합니다. 라이브러리와 기존 작업 내용은 유지됩니다.",
     "reject": "취소",
     "allow": "허용하고 계속",
+    "confirmUpdateRunningEngine": "작업 중단 후 업데이트",
+    "runningEngineTasksWarning": "이 플러그인의 엔진을 사용 중인 작업이 {{count}}개 있습니다. 업데이트하면 엔진이 다시 시작되며 이 작업들이 중단됩니다.",
     "review": "출처와 권한 확인",
     "versionChange": "{{previous}} → {{next}}",
     "switchVersion": "설치할 버전: {{version}}",

@@ -2,11 +2,12 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import ts from 'typescript';
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { afterEach, expect, it, vi } from 'vitest';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
+import { useInViewport } from '@/hooks/useInViewport';
 import { RunningTokenCount } from '@/features/cc-agent/RunningTokenCount';
 import {
   RunningTokenRatePopover,
@@ -54,6 +55,14 @@ const deps = {
   useState,
   useTranslation: () => ({ t: (key: string) => key }),
   useReducedMotion: vi.fn(() => true),
+  useInViewport,
+  // 默认闪光样式:这里的用例只关心文案、计数与隐藏时序,与可选动画无关。
+  useRunningIndicatorPreference: () => ({ style: 'sparkle', setStyle: () => {} }),
+  RunningIndicator: ({ reducedMotion }: { reducedMotion: boolean }) => <i data-indicator-still={String(reducedMotion)} />,
+  useSparkleAccent: () => undefined,
+  runningTextClass: () => undefined,
+  RunningText: ({ text }: { text: string }) => text,
+  resolveRunningIndicatorPhase: () => 'thinking',
   RunningTokenCount,
   localizeAgentStatus: (status: string) => status,
   cn: (...classes: unknown[]) => classes.filter(Boolean).join(' '),
@@ -80,6 +89,7 @@ const RunningStatusBar = new Function(
 )(deps) as React.ComponentType<{
   visible: boolean;
   suppressContent?: boolean;
+  viewVisible?: boolean;
   preparing?: boolean;
   queuedWaiting?: boolean;
   backgroundTasksRunning?: boolean;
@@ -99,6 +109,49 @@ const RunningStatusBar = new Function(
 
 afterEach(cleanup);
 
+// 文件页收起聊天 rail 时组件仍挂载、任务仍在跑:图标要停在静态帧、文字动画也要摘掉,不能继续逐帧绘制。
+it('keeps the running icon still while the session view is not visible', () => {
+  deps.useReducedMotion.mockReturnValue(false);
+  const props = {
+    visible: true, status: 'Thinking', startedAt: 1, tokenUsage: 1,
+    outputTokens: 0, generationDurationMs: 0,
+  };
+  const { container, rerender } = render(<RunningStatusBar {...props} />);
+  const still = () => container.querySelector('[data-indicator-still]')!.getAttribute('data-indicator-still');
+  const textClass = () => container.querySelector('[data-running-status-text]')!.className;
+  expect(still()).toBe('false');
+  expect(textClass()).toContain('status-bar-shimmer');
+  rerender(<RunningStatusBar {...props} viewVisible={false} />);
+  expect(still()).toBe('true');
+  expect(textClass()).not.toContain('status-bar-shimmer');
+});
+
+// 面板撑满等入口没有上报 viewVisible:状态栏自己落在视口外(IntersectionObserver)时也要停。
+it('keeps the running icon still when the status row leaves the viewport', () => {
+  deps.useReducedMotion.mockReturnValue(false);
+  let report: (entries: Array<{ isIntersecting: boolean }>) => void = () => {};
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(cb: typeof report) { report = cb; }
+    observe() {}
+    disconnect() {}
+  });
+  try {
+    const props = {
+      visible: true, status: 'Thinking', startedAt: 1, tokenUsage: 1,
+      outputTokens: 0, generationDurationMs: 0,
+    };
+    const { container } = render(<RunningStatusBar {...props} />);
+    const still = () => container.querySelector('[data-indicator-still]')!.getAttribute('data-indicator-still');
+    expect(still()).toBe('false');
+    act(() => report([{ isIntersecting: false }]));
+    expect(still()).toBe('true');
+    act(() => report([{ isIntersecting: true }]));
+    expect(still()).toBe('false');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 // Unit, DESIGN.md §14.4 and #11299: interrupt an active shimmer with another
 // cycle pending. The old source check missed the rendered restart and replay.
 it.each(['reduced motion', 'reconnect', 'queued input'] as const)(
@@ -111,7 +164,8 @@ it.each(['reduced motion', 'reconnect', 'queued input'] as const)(
         outputTokens: 0, generationDurationMs: 0,
       };
       const { container, rerender } = render(<RunningStatusBar {...props} />);
-      const statusLabel = () => container.querySelector('[data-running-status-label]')!;
+      // 呼吸的重挂载在状态文字上(图标自己在动,不跟着重挂载),所以看文字元素是否被替换。
+      const statusLabel = () => container.querySelector('[data-running-status-text]')!;
       const playing = statusLabel();
       const updated = { ...props, tokenUsage: 2 };
       rerender(<RunningStatusBar {...updated} />);

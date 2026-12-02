@@ -1,5 +1,9 @@
 {
   "picker": {
+    "adjust": "조정",
+    "chooseToAdjust": "조정할 모델 선택",
+    "useModel": "모델 사용",
+    "otherModels": "기타 모델 ({{count}})",
     "title": "모델",
     "permissionTitle": "권한",
     "searchAccessibility": "모델 검색",
@@ -142,6 +146,11 @@
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "이 라우트에서 꺼짐",
+      "unavailable": "연결되지 않았거나 지금 이 모델을 선택할 수 없음",
+      "limited": "할당량을 다 씀",
+      "tight": "5시간 할당량이 거의 차서 지금은 쓰지 않음",
+      "noVision": "메시지에 이미지가 있는데 이 소스는 이미지를 볼 수 없음",
       "expiringQuota": "할당량이 {{left}}% 남았고 {{reset}}에 초기화되어 먼저 사용",
       "expiring": "할당량 기준 첫 번째",
       "order": "사용 가능한 첫 번째 소스",
@@ -170,6 +179,7 @@
     "picker": {
       "switched": "'{{name}}'에서 이 작업을 {{model}}(으)로 바꿨습니다",
       "switchUnavailable": "'{{name}}'에 지금 이 작업에서 쓸 수 있는 소스가 없습니다. 모델을 바꾸지 않았습니다.",
+      "selectedRouteUnavailable": "선택한 경로에 지금 사용할 수 있는 소스가 없어 메시지를 보내지 않았습니다.",
       "chooseUnavailable": "'{{name}}'에 지금 쓸 수 있는 소스가 없어 선택하지 않았습니다.",
       "managedBy": "“{{name}}”에서 계속 관리 중",
       "detach": "관리 해제",

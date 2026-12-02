@@ -117,6 +117,37 @@ describe('useAppShortcut terminal priority, CodeMirror yield, and webview forwar
     expect(onCheatSheet).toHaveBeenCalledTimes(1);
   });
 
+  it('yields toggle-review-tab (Mod+D) inside .cm-editor when yieldToCodeMirror is set', () => {
+    platformState.platform = 'darwin';
+    const onToggleReview = vi.fn(() => true);
+
+    function Harness() {
+      useAppShortcut('toggle-review-tab', onToggleReview, { yieldToCodeMirror: true });
+      return (
+        <div>
+          <div className="cm-editor">
+            <div data-testid="cm-content" tabIndex={0} />
+          </div>
+          <button type="button" data-testid="outside">
+            outside
+          </button>
+        </div>
+      );
+    }
+
+    const { getByTestId } = render(<Harness />);
+    const cm = getByTestId('cm-content');
+    const outside = getByTestId('outside');
+
+    cm.focus();
+    fireKey(cm, { code: 'KeyD', key: 'd', metaKey: true });
+    expect(onToggleReview).not.toHaveBeenCalled();
+
+    outside.focus();
+    fireKey(outside, { code: 'KeyD', key: 'd', metaKey: true });
+    expect(onToggleReview).toHaveBeenCalledTimes(1);
+  });
+
   it('executes handler when a matching shortcut is forwarded from a guest webview', () => {
     const onPalette = vi.fn(() => true);
 

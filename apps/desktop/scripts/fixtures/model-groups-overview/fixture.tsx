@@ -155,6 +155,11 @@ const dualRuntime = {
   models: { ...local[0]!.models, pi: local[0]!.models.codex },
 } as ProviderView;
 let saved: ModelGroupsConfig = { routes: [config.routes[0]!] };
+const quotaRoute: ModelGroupsConfig = { routes: [{
+  id: 'quota', name: 'OpenAI', strategy: 'order', candidates: [
+    gpt('openai', 'gpt-6-astra'), { ...gpt('openai', 'gpt-6-astra'), agentDeviceId: 'mini' },
+  ],
+}] };
 // The `merged-source` case (2026-12-01 user decision): a route by model can take a model of a combined provider as one
 // source. It stores a reference to the combined provider (plus one real member for versions that do not know the field),
 // not the accounts it expands into. The route starts with one such source and one plain one; the picker adds more.
@@ -226,7 +231,7 @@ function MixedElsewhere() {
 }
 
 void mountPage({
-  host: (ctx) => (ctx.data.mergedSource ? (saved = ctx.data.busy ? busyConfig : mergedConfig) : null, {
+  host: (ctx) => (ctx.data.quotaHistory ? (saved = quotaRoute) : ctx.data.mergedSource ? (saved = ctx.data.busy ? busyConfig : mergedConfig) : null, {
     maker: {
       getModelContextLimit: async () => ({ limit: 400000, isCustomized: false }),
       onProvidersChanged: subscription('providersChanged'),
@@ -235,6 +240,7 @@ void mountPage({
     subscriptionAccounts: {
       command: async ({ providerId }: { providerId: string }) => {
         calls.accountReads.push(providerId);
+        if (ctx.data.quotaHistory) return null;
         return POOLS[providerId] ?? Promise.reject(new Error('no pool'));
       },
       onChanged: () => () => {},
@@ -278,13 +284,20 @@ void mountPage({
     resolve: async ({ selection, cachedQuota }: { selection: ModelGroupSelection; cachedQuota?: boolean }) => {
       // The map asks twice: readings on hand first, then the usual read. Only the first round is counted.
       if (cachedQuota) calls.resolved.push(selection.id);
+      if (ctx.data.quotaHistory) {
+        const [local, remote] = quotaRoute.routes[0]!.candidates;
+        return { outcome: 'routed', trace: [local, ...(cachedQuota ? [remote] : [])].map((candidate) => ({
+          ...candidate, state: 'standby', why: 'order', sourceName: 'OpenAI', modelName: 'GPT-6-Astra',
+          quota: { usedPercent: candidate?.agentDeviceId ? 80 : 20, resetAtMs: Date.now() + 3600000, windowMs: 18000000 },
+        })) };
+      }
       const route = (ctx.data.harness || ctx.data.mergedSource ? saved : config).routes.find((item) => item.id === selection.id)!;
       return { outcome: 'routed', trace: route.candidates.map((candidate) => ({ ...candidate, modelName: candidate.model, sourceName: candidate.providerId,
         state: 'standby', why: 'expiring', quota: quotaOf(candidate) })) };
     },
   } }),
   render: (ctx) => {
-    if (ctx.data.mergedSource) {
+    if (ctx.data.mergedSource || ctx.data.quotaHistory) {
       overviewFixture.editDevices = [{ deviceId: SHARES[0]!, name: 'Shared by Ada' }];
       return (
         <ConfirmDialogProvider>
