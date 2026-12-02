@@ -132,6 +132,15 @@ export function createUsagePricingObserver(
   record: (value: unknown) => void,
   contentEncoding = '',
 ): ResponseObserverSink {
+  return createResponseJsonObserver(contentType, record, contentEncoding, value => value.includes('"usage"'));
+}
+
+export function createResponseJsonObserver(
+  contentType: string,
+  record: (value: unknown) => void,
+  contentEncoding: string,
+  shouldParse: (value: string) => boolean,
+): ResponseObserverSink {
   const encoding = parseContentEncoding(contentEncoding);
   if (encoding === 'unsupported') return { onData: () => {}, onEnd: () => {} };
   const mime = contentType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
@@ -140,7 +149,7 @@ export function createUsagePricingObserver(
   let pending = '';
   let overflow = false;
   const parse = (value: string): void => {
-    if (!value.includes('"usage"')) return;
+    if (!shouldParse(value)) return;
     try { record(JSON.parse(value)); } catch { /* Malformed frames remain the harness's responsibility. */ }
   };
   const ingest = (text: string): void => {

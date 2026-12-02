@@ -11582,15 +11582,16 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
     expect(host.getObservedCodexUpstreamCapacity('cap-session', 'cap-root')).toBeUndefined();
 
     // HTTP 503 response with Retry-After also records capacity signal and pushes to subscriber.
+    const startRequest = async (reqId: number) => {
+      const requestHeaders = { 'thread-id': 'cap-root' };
+      const ctx = { method: 'POST', url: '/v1/responses', reqId };
+      await proxy.routingTransform({}, { ...ctx, headers: requestHeaders });
+      return { ...ctx, requestHeaders, requestBody: Buffer.from('{}'), upstreamBase: 'https://chatgpt.com/backend-api/codex' };
+    };
     const httpObs = proxy.responseObserver({
+      ...await startRequest(99),
       status: 503,
-      reqId: 99,
-      method: 'POST',
-      url: '/v1/responses',
-      requestHeaders: { 'thread-id': 'cap-root' },
       responseHeaders: { 'content-type': 'application/json', 'retry-after': '320' },
-      requestBody: Buffer.from('{}'),
-      upstreamBase: 'https://chatgpt.com/backend-api/codex',
     });
     httpObs?.onData?.(Buffer.from(JSON.stringify({ error: { code: 'slow_down', message: 'Selected model is at capacity.' } })));
     httpObs?.onEnd?.();
@@ -11601,11 +11602,74 @@ it('captures upstream capacity signals on WebSocket inbound frames and HTTP 503 
     });
     expect(pushed).toHaveLength(2);
 
+    // A stale response arriving after a new request must not overwrite the new turn.
+    const stale = await startRequest(100);
+    // Two proxy handles may assign the same numeric request ID.
+    const current = await startRequest(100);
+    const response = { status: 200, responseHeaders: {
+      'content-type': 'text/event-stream', 'content-encoding': 'gzip', 'retry-after': '368',
+    } };
+    const frame = gzipSync('data: {"type":"error","code":"server_overloaded"}\n\n');
+    for (const request of [stale, current]) {
+      const observer = proxy.responseObserver({ ...request, ...response });
+      observer?.onData?.(frame);
+      observer?.onEnd?.();
+    }
+    await vi.waitFor(() => expect(pushed).toHaveLength(3));
+    expect(pushed[2]).toEqual({ threadId: 'cap-root', signal: {
+      code: 'server_is_overloaded', retryAfterMs: 368_000, observedAt: expect.any(Number),
+    } });
+
     // Unregister clears stored signal for the session.
     host.unregister('cap-session');
     expect(host.getObservedCodexUpstreamCapacity('cap-session', 'cap-root')).toBeUndefined();
   } finally {
     unsubscribe();
     await host.disposeCodexProxy();
+  }
+});
+
+// Loopback integration: a proxy callback fixture cannot catch transport paths that skip
+// observers or transparently decode bodies. One request per turn, including unrelated errors.
+it('observes a compressed 200 SSE capacity error through the listening Codex proxy', async () => {
+  const host = await freshCodexProxyHost(true);
+  const actual = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+  let requests = 0;
+  const upstream = createServer((_req, res) => {
+    requests++;
+    const code = requests === 1 ? 'server_overloaded' : 'invalid_model';
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'content-encoding': 'gzip', 'retry-after': '368' });
+    res.end(gzipSync(`data: ${JSON.stringify({ type: 'error', code })}\n\n`));
+  });
+  await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+  mockState.createAnthropicCompatProxy.mockImplementation((opts: Parameters<typeof actual.createAnthropicCompatProxy>[0]) =>
+    actual.createAnthropicCompatProxy({
+      ...opts, upstream: upstreamUrl, resolveOutboundProxy: () => null,
+      routingTransform: async (body, ctx) => ({ ...await opts.routingTransform?.(body, ctx), upstreamOverride: upstreamUrl }),
+    }));
+  try {
+    await host.ensureCodexProxyReady();
+    host.registerComposed('session-14917', 'thread-14917', '');
+    for (const code of ['server_overloaded', 'invalid_model']) {
+      const result = await fetch(host.getCodexProxyEndpoint() + '/v1/responses', {
+        method: 'POST', headers: { 'content-type': 'application/json', 'thread-id': 'thread-14917' },
+        body: JSON.stringify({ model: 'test', input: [] }),
+      });
+      expect(result.status).toBe(200);
+      expect(await result.text()).toContain(code);
+      if (code === 'server_overloaded') {
+        await vi.waitFor(() => expect(host.getObservedCodexUpstreamCapacity('session-14917', 'thread-14917'))
+          .toMatchObject({ code: 'server_is_overloaded', retryAfterMs: 368_000 }));
+      }
+    }
+    expect(requests).toBe(2);
+    expect(host.getObservedCodexUpstreamCapacity('session-14917', 'thread-14917')).toBeUndefined();
+  } finally {
+    host.unregister('session-14917');
+    await host.disposeCodexProxy();
+    upstream.closeAllConnections();
+    await new Promise<void>(resolve => upstream.close(() => resolve()));
+    mockState.realStripTransforms = false;
   }
 });

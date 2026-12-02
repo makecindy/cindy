@@ -1,7 +1,7 @@
 import { createInlineImagePreprocessor } from './inlineImagePreprocessor.js';
 import { withCopilotForwardHeaders } from './copilot-account-url.js';
 
-import { captureUsagePricing, createUsagePricingObserver } from './model-usage-pricing.js';
+import { captureUsagePricing, createResponseJsonObserver, createUsagePricingObserver } from './model-usage-pricing.js';
 import { rewriteFastModel } from './model-fast-mode.js';
 import { clearCodexTextOnlyPolicies, codexTextOnlyRequestGuard, codexTextOnlyWebSocketTransforms, isCodexTextOnly } from './codex-text-only-policy.js';
 import {
@@ -367,6 +367,10 @@ export function extractCodexUpstreamCapacitySignal(
   for (const candidate of candidates) {
     const code = typeof candidate.code === 'string' ? candidate.code
       : typeof candidate.type === 'string' ? candidate.type : '';
+    if (code === 'server_overloaded') {
+      matchedCode = 'server_is_overloaded';
+      break;
+    }
     if (code === 'server_is_overloaded' || code === 'slow_down') {
       matchedCode = code;
       break;
@@ -431,6 +435,8 @@ const observedSubagentIdentityByThread = new Map<string, CodexObservedSubagentId
 type DownshiftRequest = { turnId: string; model: string; transport?: CodexDownshiftModelRejection['transport'] };
 const downshiftByThread = new Map<string, DownshiftRequest>();
 const downshiftByRequestHeaders = new WeakMap<RequestTransformCtx['headers'], DownshiftRequest>();
+// Reject delayed callbacks after another request, unregister or proxy teardown.
+const capacityRequestByThread = new Map<string, WeakRef<object>>();
 const upstreamCapacityByThread = new Map<string, CodexUpstreamCapacitySignal>();
 const upstreamCapacityListenersBySession = new Map<
   string,
@@ -526,8 +532,11 @@ function createCodexCapacityResponseObserver(): ResponseObserver {
     if (!reqPath.endsWith('/responses') && reqPath !== '/responses') return null;
     const threadId = selectedThreadIdFromObserver(ctx);
     if (!threadId) return null;
-    // Any fresh HTTP /responses attempt supersedes a prior turn's capacity signal.
-    upstreamCapacityByThread.delete(threadId);
+    const request = ctx.requestHeaders;
+    if (capacityRequestByThread.get(threadId)?.deref() !== request) return null;
+    const record = (signal: CodexUpstreamCapacitySignal) => {
+      if (capacityRequestByThread.get(threadId)?.deref() === request) recordObservedUpstreamCapacity(threadId, signal);
+    };
 
     const contentType = (ctx.responseHeaders['content-type'] ?? '').toLowerCase();
     const isSse = contentType.includes('text/event-stream');
@@ -565,57 +574,20 @@ function createCodexCapacityResponseObserver(): ResponseObserver {
                 observedAt: Date.now(),
               }
               : null;
-          if (signal) recordObservedUpstreamCapacity(threadId, signal);
+          if (signal) record(signal);
         },
       };
     }
 
     if (ctx.status < 200 || ctx.status >= 300 || !isSse) return null;
-    let done = false;
-    let pending = '';
-    const processFrame = (frame: string) => {
-      if (done) return;
-      if (
-        !frame.includes('error')
-        && !frame.includes('response.failed')
-        && !frame.includes('server_is_overloaded')
-        && !frame.includes('slow_down')
-      ) {
-        return;
-      }
-      const evt = tryReadSseEvent(frame);
-      if (!evt?.data) return;
-      const signal = extractCodexUpstreamCapacitySignal(evt.data);
+    let observed = false;
+    return createResponseJsonObserver(contentType, (payload) => {
+      const signal = extractCodexUpstreamCapacitySignal(payload, { retryAfterHeader: ctx.responseHeaders['retry-after'] });
       if (signal) {
-        done = true;
-        recordObservedUpstreamCapacity(threadId, signal);
+        observed = true;
+        record(signal);
       }
-    };
-    const drain = (flush: boolean) => {
-      const frames = pending.split(/\r?\n\r?\n/);
-      pending = frames.pop() ?? '';
-      for (const frame of frames) {
-        processFrame(frame);
-        if (done) break;
-      }
-      if (!done && flush && pending.trim()) {
-        processFrame(pending);
-        pending = '';
-      }
-      if (pending.length > CODEX_CAPACITY_WS_INSPECT_MAX_BYTES) {
-        pending = pending.slice(-CODEX_CAPACITY_HTTP_INSPECT_MAX_BYTES);
-      }
-    };
-    return {
-      onData: (chunk: Buffer) => {
-        if (done) return;
-        pending += chunk.toString('utf8');
-        drain(false);
-      },
-      onEnd: () => {
-        if (!done) drain(true);
-      },
-    };
+    }, ctx.responseHeaders['content-encoding'] ?? '', value => !observed && (value.includes('"error"') || value.includes('"response.failed"')));
   };
 }
 
@@ -3075,12 +3047,6 @@ function readSseFrame(line: string): ParsedSseFrame | null {
   return { event, data: parseJsonObject(dataText), dataBytes, isDoneSentinel: false };
 }
 
-function tryReadSseEvent(line: string): { event: string | null; data: Record<string, unknown> | null } | null {
-  const frame = readSseFrame(line);
-  if (!frame || frame.isDoneSentinel) return null;
-  return { event: frame.event, data: frame.data };
-}
-
 function createCodexResponseObserver(): ResponseObserver {
   return (ctx) => {
     try { maybeRecordXaiRateLimit(ctx); } catch { /* Display-only; preserve successful responses. */ }
@@ -4261,6 +4227,13 @@ async function createCodexProxyHandle(
   // can race a session provider change or follow a namespaced child route.
   const localCustomResponses = new WeakSet<Readonly<Record<string, string>>>();
   const routeWithUsageEncoding: RoutingTransform = (body, ctx) => {
+    if (ctx.method === 'POST' && ctx.url.split('?', 1)[0]?.endsWith('/responses')) {
+      const threadId = selectedThreadIdFromHeaders(ctx.headers);
+      if (threadId && threadToSession.has(threadId)) {
+        capacityRequestByThread.set(threadId, new WeakRef(ctx.headers));
+        upstreamCapacityByThread.delete(threadId);
+      }
+    }
     observeDownshiftRequest(body, ctx);
     const prepareForward = (decision: RoutingDecision | null): RoutingDecision | null => {
       const model = isPlainObject(body) && typeof body.model === 'string' ? body.model : '';
@@ -4465,6 +4438,7 @@ async function createCodexProxyHandle(
           // A subsequent WebSocket sample also supersedes any HTTP compaction denial
           // and any earlier upstream capacity observation for this thread.
           downshiftByThread.delete(wsThreadId);
+          capacityRequestByThread.delete(wsThreadId);
           upstreamCapacityByThread.delete(wsThreadId);
           const context = providerContextForRequest(ctx.headers, isPlainObject(body) && typeof body.model === 'string' ? body.model : '');
           const restricted = restrictSubscriptionRequest(body, context.sessionId ?? guestSessionId, context.providerId ?? guestProviderId ?? 'openai');
@@ -4977,6 +4951,7 @@ function clearSessionThreads(sessionId: string): string[] {
       }
       threadToSession.delete(threadId);
       downshiftByThread.delete(threadId);
+      capacityRequestByThread.delete(threadId);
       upstreamCapacityByThread.delete(threadId);
       registry.delete(threadId);
       subagentRouteByParentThread.delete(threadId);
@@ -5016,6 +4991,7 @@ function clearSessionThreads(sessionId: string): string[] {
   sessionToThreads.clear();
   threadToSession.clear();
   downshiftByThread.clear();
+  capacityRequestByThread.clear();
   upstreamCapacityByThread.clear();
   upstreamCapacityListenersBySession.clear();
   subagentRouteByParentThread.clear();
