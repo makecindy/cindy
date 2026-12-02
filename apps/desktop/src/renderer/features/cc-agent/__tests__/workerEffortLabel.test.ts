@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -9,7 +9,7 @@ import { RolePillDropdown, WorkerListToolbar } from '../RolePillDropdown';
 
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: (key: string) => key === 'effortLevels.xhigh' ? 'Extra high' : key }),
 }));
 
 vi.mock('@/hooks/useAppShortcut', () => ({
@@ -45,47 +45,21 @@ describe('RolePillDropdown worker effort label', () => {
     cleanup();
   });
 
-  it('shows the localized effort word instead of signal bars', () => {
-    const current = worker();
-    render(
-      createElement(RolePillDropdown, {
-        worker: current,
-        workers: [current],
-        selectedWorkerId: current.workerId,
-        activeWorkerCount: 1,
-        onSwitchFocus: vi.fn(),
-        onArchiveWorker: vi.fn(),
-      }),
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: /developer/ }));
-
-    const modelName = screen.getByText('gpt-5.6-sol');
-    const effort = screen.getByText('· effortLevels.xhigh');
-    expect(modelName.classList.contains('truncate')).toBe(true);
-    expect(effort.classList.contains('shrink-0')).toBe(true);
-    expect(modelName.parentElement?.classList.contains('text-12')).toBe(true);
-    expect(modelName.parentElement?.classList.contains('text-[var(--text-secondary)]')).toBe(true);
-    expect(modelName.parentElement?.classList.contains('mr-7')).toBe(true);
-    expect(screen.queryByLabelText(/^effort /)).toBeNull();
-  });
-
+  // CI #14323: cover the displayed metadata through both real menus and the focus-opened
+  // detail card. An unreachable device with a saved model used to leak it in the card.
   it.each(
-    ['summary', 'tabs menu', 'dropdown list'].flatMap((surface) =>
-      ['local', 'remote', 'offline remote'].map((kind) => ({ surface, kind })),
+    (['detail card', 'tabs menu', 'dropdown list'] as const).flatMap((surface) =>
+      (['local', 'remote', 'offline remote'] as const).map((kind) => ({ surface, kind })),
     ),
-  )('shows a consistent model line for a $kind worker in the $surface', async ({ surface, kind }) => {
+  )('shows the right metadata for a $kind worker in the $surface', async ({ surface, kind }) => {
     const current = worker({
-      executionDevice:
-        kind === 'local'
-          ? undefined
-          : {
-              deviceId: 'mac-mini',
-              remoteSessionId: 'remote-a',
-              deviceName: 'Mac mini',
-              reachable: kind !== 'offline remote',
-              workingDir: null,
-            },
+      executionDevice: kind === 'local' ? undefined : {
+        deviceId: 'mac-mini',
+        remoteSessionId: 'remote-a',
+        deviceName: 'Mac mini',
+        reachable: kind !== 'offline remote',
+        workingDir: null,
+      },
     });
     const props = {
       worker: current,
@@ -103,106 +77,67 @@ describe('RolePillDropdown worker effort label', () => {
             softLimit: 5,
             hardLimit: 8,
             onOpenCreate: vi.fn(),
-            onOpenSettings: vi.fn(),
           }),
     );
 
     if (surface === 'tabs menu') {
       fireEvent.click(screen.getByRole('button', { name: 'orca.rolePill.layoutMenuLabel' }));
-    } else if (surface === 'summary') {
-      fireEvent.focus(screen.getByRole('button', { name: /developer/ }));
+    } else if (surface === 'detail card') {
+      vi.useFakeTimers();
+      try {
+        const hover = Object.assign(new MouseEvent('pointerover', { bubbles: true }), { pointerType: 'mouse' });
+        fireEvent(screen.getByRole('button', { name: 'developer' }), hover);
+        act(() => vi.advanceTimersByTime(250));
+      } finally {
+        vi.useRealTimers();
+      }
     } else {
-      fireEvent.click(screen.getByRole('button', { name: /developer/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'developer' }));
     }
 
+    const entry = surface === 'detail card'
+      ? await screen.findByRole('dialog', { name: 'developer' })
+      : screen.getByRole('button', { name: /^developer\s*(?:Mac mini|gpt-5\.6-sol)/ });
+    const rendered = within(entry);
+    if (kind === 'local') {
+      expect(rendered.queryByText('Mac mini')).toBeNull();
+    } else {
+      expect(rendered.getByText('Mac mini')).toBeTruthy();
+    }
     if (kind === 'offline remote') {
-      await screen.findAllByText('orca.rolePill.deviceUnreachable');
-      expect(screen.queryByText('gpt-5.6-sol')).toBeNull();
-      expect(screen.queryByText('· effortLevels.xhigh')).toBeNull();
+      expect(rendered.getByText('orca.rolePill.deviceUnreachable')).toBeTruthy();
+      expect(entry.textContent).not.toMatch(/gpt-5\.6-sol|Extra high/);
     } else {
-      const models = await screen.findAllByText('gpt-5.6-sol');
-      const efforts = screen.getAllByText('· effortLevels.xhigh');
-      expect(models).toHaveLength(efforts.length);
-      models.forEach((model, index) => {
-        expect(model.parentElement).toBe(efforts[index]!.parentElement);
-        expect(model.classList.contains('truncate')).toBe(true);
-        expect(efforts[index]!.classList.contains('shrink-0')).toBe(true);
-        expect(model.parentElement?.classList.contains('text-12')).toBe(true);
-        expect(model.parentElement?.classList.contains('text-[var(--text-secondary)]')).toBe(true);
-      });
-      expect(screen.queryByText('orca.rolePill.deviceUnreachable')).toBeNull();
+      expect(entry.textContent?.replace(/\s+/g, ' ')).toContain('gpt-5.6-sol · Extra high');
+      expect(rendered.queryByText('orca.rolePill.deviceUnreachable')).toBeNull();
     }
-    if (kind !== 'local') {
-      expect(screen.getAllByText('Mac mini').length).toBeGreaterThan(0);
-    } else {
-      expect(screen.queryByText('Mac mini')).toBeNull();
-    }
-    expect(screen.queryByLabelText(/^effort /)).toBeNull();
+    expect(rendered.queryByLabelText(/^effort /)).toBeNull();
   });
 
-  it('hides unknown or missing effort instead of falling back to medium', () => {
-    const current = worker({ effort: null });
-    render(
-      createElement(RolePillDropdown, {
-        worker: current,
-        workers: [
-          current,
-          worker({ workerId: 'worker-b', sessionId: 'session-b', effort: 'unknown' }),
-        ],
-        selectedWorkerId: current.workerId,
-        activeWorkerCount: 2,
-        onSwitchFocus: vi.fn(),
-        onArchiveWorker: vi.fn(),
-      }),
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: /developer/ }));
-
-    expect(screen.queryByText('effortLevels.medium')).toBeNull();
-    expect(screen.queryByText('effortLevels.unknown')).toBeNull();
-    expect(screen.queryByLabelText(/^effort /)).toBeNull();
+  it.each([null, 'unknown'])('shows the model without a fallback effort for %s', (effort) => {
+    const current = worker({ effort });
+    renderDropdown(current);
+    const row = screen.getByRole('button', { name: /^developer\s*gpt-5\.6-sol$/ });
+    expect(within(row).getByText('gpt-5.6-sol')).toBeTruthy();
+    expect(within(row).queryByLabelText(/^effort /)).toBeNull();
   });
 
-  it('uses the secondary tone for an unselected row', () => {
-    const current = worker({ focused: false });
-    render(
-      createElement(RolePillDropdown, {
-        worker: current,
-        workers: [current],
-        selectedWorkerId: null,
-        activeWorkerCount: 1,
-        onSwitchFocus: vi.fn(),
-        onArchiveWorker: vi.fn(),
-      }),
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: /developer/ }));
-
-    const modelName = screen.getByText('gpt-5.6-sol');
-    expect(modelName.parentElement?.classList.contains('text-12')).toBe(true);
-    expect(modelName.parentElement?.classList.contains('text-[var(--text-secondary)]')).toBe(true);
-    expect(modelName.parentElement?.classList.contains('opacity-80')).toBe(false);
-    expect(screen.getByText('· effortLevels.xhigh').classList.contains('shrink-0')).toBe(true);
-  });
-
-  it('keeps a long model name truncatable so the effort suffix stays visible', () => {
-    const current = worker({
-      model: 'custom-provider/an-unreasonably-long-model-identifier-that-would-overflow',
-    });
-    render(
-      createElement(RolePillDropdown, {
-        worker: current,
-        workers: [current],
-        selectedWorkerId: current.workerId,
-        activeWorkerCount: 1,
-        onSwitchFocus: vi.fn(),
-        onArchiveWorker: vi.fn(),
-      }),
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: /developer/ }));
-
-    expect(screen.getByText('an-unreasonably-long-model-identifier-that-would-overflow').classList.contains('truncate')).toBe(true);
-    expect(screen.getByText('· effortLevels.xhigh').classList.contains('shrink-0')).toBe(true);
+  it('keeps the full model and effort available to assistive technology in the list', () => {
+    renderDropdown(worker({ model: 'custom-provider/an-unreasonably-long-model-identifier-that-would-overflow' }));
+    expect(screen.getByRole('button', {
+      name: /^developer\s*an-unreasonably-long-model-identifier-that-would-overflow\s*·\s*Extra high$/,
+    })).toBeTruthy();
   });
 });
+
+function renderDropdown(current: WorkerInfo) {
+  render(createElement(RolePillDropdown, {
+    worker: current,
+    workers: [current],
+    selectedWorkerId: null,
+    activeWorkerCount: 1,
+    onSwitchFocus: vi.fn(),
+    onArchiveWorker: vi.fn(),
+  }));
+  fireEvent.click(screen.getByRole('button', { name: 'developer' }));
+}

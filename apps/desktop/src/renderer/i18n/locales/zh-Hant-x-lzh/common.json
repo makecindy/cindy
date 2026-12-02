@@ -16044,6 +16044,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "引擎已切換，然新引擎啟動未成；遣訊時將自再試",
+        "waitingForCompaction": "俟上下文壓縮畢，再登記切換模型…",
         "failed": "引擎切換未成，未生效",
         "deferred": "已登記切換：下則訊遣出時，將切換至 {{agent}} · {{model}}"
       }
@@ -21771,6 +21772,19 @@
     },
     "rolePill": {
       "unread": "新報未讀",
+      "identifier": "Worker 識別碼",
+      "copyIdentifier": "錄 Worker 識別碼",
+      "identifierCopied": "已錄 Worker 識別碼",
+      "identifierCopyFailed": "未能錄 Worker 識別碼。",
+      "deviceLabel": "執行之裝置",
+      "modelLabel": "模型",
+      "statusAwaiting": "待處置",
+      "status": {
+        "idle": "閒",
+        "running": "方行",
+        "done": "已畢",
+        "error": "有誤"
+      },
       "worker": "Worker",
       "workersHeader": "Workers",
       "workerCountSummary_other": "{{totalCount}} 個 Worker · {{activeCount}} 方行",
@@ -21788,9 +21802,8 @@
       "scrollWorkersRight": "右觀更多 Worker",
       "scrollWorkersLeftEdge": "已至最左之 Worker",
       "scrollWorkersRightEdge": "已至最右之 Worker",
-      "errorBadge": "謬",
       "errorBadgeAria": "有 Worker 出謬",
-      "awaitingBadgeAria": "有 Worker 待君回覆",
+      "awaitingBadgeAria": "有 Worker 待處置",
       "executionDevice": "行於 {{device}}",
       "deviceUnreachable": "暫不得其狀",
       "unknownDevice": "他機",

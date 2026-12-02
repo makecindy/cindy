@@ -396,7 +396,12 @@ describe('managed Skills in the agent project Skill directory (#13718)', () => {
     context.workspace.setVirtualRoot('/agent/runs/task-1');
     const reply = async (id: number, line: Record<string, unknown>) => {
       spawned.outputs[0].write(JSON.stringify({ id, ...line }) + '\n');
-      await vi.waitFor(() => expect(context.replies.some((item) => item.id === id)).toBe(true));
+      // 回包经过真实的异步路径投影；Windows 还要解析长路径和 8.3 短名。
+      // CI 的 1s 查询期限会先于文件系统返回；只为 Windows 留出 5s，仍要求对应 id 到达。
+      await vi.waitFor(() => expect(
+        context.replies.some((item) => item.id === id),
+        `waiting for relay reply ${id}; received ids: ${context.replies.map((item) => item.id).join(', ')}`,
+      ).toBe(true), { timeout: process.platform === 'win32' ? 5_000 : 1_000 });
       return context.replies.find((item) => item.id === id)!;
     };
     return { ...context, shadow, project, reply, uri: (agentPath: string) => `file://${agentPath}` };
