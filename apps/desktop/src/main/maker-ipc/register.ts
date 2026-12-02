@@ -471,7 +471,7 @@ import {
   type GhostSetupInteractionSnapshot,
 } from '../cindy-brain/ghostSetupInteractionBridge.js';
 import { getGhostSetupCoordinator, initGhostSetupCoordinator } from '../cindy-brain/ghostSetupCoordinator.js';
-import { classifyGhostVisibility } from '../cindy-brain/ghostVisibility.desktop.js';
+import { classifyGhostTargetVisibility } from '../cindy-brain/ghostVisibility.desktop.js';
 import { resolveSafe as resolveCindyMediaUrl, supportedMime as isCindyMediaMime } from '../cindy-media/blobStore.desktop.js';
 import { companionAvatarCache } from '../companion-cloud/avatarCacheHost.js';
 import { ingestMedia } from '../cindy-media/ingest.js';
@@ -495,7 +495,6 @@ import {
   isGhostAvailableForActiveSession,
 } from '../cindy-brain/index.js';
 import {
-  hasDeliveryNamespace,
   installedGhostStoragePart,
 } from '../../shared/pluginIdentity.js';
 import {
@@ -3987,15 +3986,16 @@ initGhostSetupCoordinator({
     // Coordinator 的 UI 只消费 TARGET_UNAVAILABLE 状态；这里的 message 会随
     // ensureReady 结果回到模型，因此与 ghost_info / ghost_call 共用同一口径。
     const instance = findGhostForInstanceId(ghostId);
-    const visibility = classifyGhostVisibility(
-      instance?.manifest.id ?? ghostId,
+    const visibility = classifyGhostTargetVisibility(
+      ghostId,
+      instance,
       workingDir ?? null,
       {
         listGhosts: () => getGhostManager().list(),
+        findInstalledInstance: (id: string) => getGhostManager().findInstalledInstance(id),
         isAvailableForActiveSession: isGhostAvailableForActiveSession,
         isDisabledForWorkdir: isGhostDisabledForWorkdir,
       },
-      instance && hasDeliveryNamespace(instance) ? instance.namespace : undefined,
     );
     if (!visibility.ok) return visibility;
     const ghost = visibility.ghost;
