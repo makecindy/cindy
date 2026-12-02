@@ -125,6 +125,11 @@ import {
   sanitizeGuestVendorOptions,
   type RemoteAgentControllerTrust,
 } from './guestIsolation';
+import {
+  isExecMcpHandshakeIncomplete,
+  isRemoteExecMcpUnreadyError,
+  REMOTE_EXEC_MCP_UNREADY_MESSAGE,
+} from '../execMcpHandshake';
 import { createRunTunnel, type RunTunnel, type TunnelHttpRequest, type TunnelHttpResponse } from './tunnel';
 import { createProviderToolResultsInterceptor } from './providerToolResults';
 import { hostSessionIdFor } from './sessionIdentity.js';
@@ -2106,6 +2111,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         return;
       }
       if (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
+        const execMcp = tunnel.execMcpHandshake?.();
+        if (execMcp && isExecMcpHandshakeIncomplete(execMcp)) {
+          deps.log?.warn('remote agent: plugin engine started with incomplete cindy_exec MCP handshake; rejecting run', {
+            runId: run.id,
+            ...execMcp,
+          });
+          await handle.close({ reason: 'navigation' }).catch(() => undefined);
+          throw new Error(REMOTE_EXEC_MCP_UNREADY_MESSAGE);
+        }
         // 握手后以引擎实际选中的模型复核权限，防止请求获准模型失败后静默留在未授权的默认模型上运行。
         const activeModel = currentPluginEngineModel(run, handle) ?? PLUGIN_ENGINE_DEFAULT_MODEL;
         if (!run.providerId || !deps.pluginEngines?.isOffered(run.providerId, run.controller, activeModel)) {
@@ -2150,9 +2164,11 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       void pumpEvents(run, handle);
       status = 'ok';
     } catch (error) {
-      if (await relayAfterLocalStartFailure(run, payload, error)) return;
-      if ((run.groupResumed || (run.pluginAccountSwitch && !!run.resumeSessionId)) && run.providerId) {
-        await offerSwitchAfterResumeFailure(run, localGroupMember(run.providerId), error, payload.options.model);
+      if (!isRemoteExecMcpUnreadyError(error)) {
+        if (await relayAfterLocalStartFailure(run, payload, error)) return;
+        if ((run.groupResumed || (run.pluginAccountSwitch && !!run.resumeSessionId)) && run.providerId) {
+          await offerSwitchAfterResumeFailure(run, localGroupMember(run.providerId), error, payload.options.model);
+        }
       }
       append(run, { t: 'start-failed', error: remoteAgentErrorInfo(error) });
       await finishRun(run, 'start-failed', 'navigation', payload.requireRuntimeSelection === true);
