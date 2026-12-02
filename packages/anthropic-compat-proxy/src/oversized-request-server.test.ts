@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
 import { gzipSync } from 'node:zlib';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createAnthropicCompatProxy } from './server.js';
+import { createAnthropicCompatProxy, ReplaySourceStore } from './server.js';
 import type { LocalRequestHandler, ProxyOptions } from './types.js';
 import { controlRequestSize, type InlineImagePreprocessor } from './request-size-control.js';
 import { recoverInlineAttachments as recover, type RecoveredAttachment } from './oversized-attachments.js';
@@ -873,4 +873,53 @@ it('spools oversized replaySource to disk for 413 retry and releases spool on 2x
   const streamResp = await streamPromise;
   expect(streamResp.status).toBe(200);
   await streamResp.text();
+});
+
+// Regression: ReplaySourceStore.release() invoked while a replay spool read is
+// in flight must wait for the read to finish and the temp dir to be removed
+// before resolving (prevents dispose() from exiting with orphaned cindy-replay-* dirs).
+it('awaits in-flight replay spool reads and directory deletion before ReplaySourceStore.release resolves', async () => {
+  const listReplayDirs = async () => new Set((await readdir(tmpdir())).filter(name => name.startsWith('cindy-replay-')));
+  const baselineDirs = await listReplayDirs();
+
+  let readEntered!: () => void;
+  const readStarted = new Promise<void>(resolve => { readEntered = resolve; });
+  let finishRead!: () => void;
+  const allowReadFinish = new Promise<void>(resolve => { finishRead = resolve; });
+
+  const registry = new Set<ReplaySourceStore>();
+  const store = new ReplaySourceStore(registry, async (filePath, options) => {
+    readEntered();
+    await allowReadFinish;
+    return readFile(filePath, options);
+  });
+  cleanup.push(() => store.release());
+
+  const big = Buffer.alloc(9 * 1024 * 1024, 0x61);
+  const out = Buffer.from('{"ok":true}');
+  store.setMemory(big);
+  await store.spillIfLarge(out);
+
+  const createdDirs = [...(await listReplayDirs())].filter(name => !baselineDirs.has(name));
+  expect(createdDirs).toHaveLength(1);
+  expect(registry.has(store)).toBe(true);
+
+  const readPromise = store.read();
+  await readStarted;
+
+  let releaseSettled = false;
+  const releasePromise = store.release().then(() => { releaseSettled = true; });
+  // Flush microtasks — release() must remain pending until the active read finishes.
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(releaseSettled).toBe(false);
+  expect((await listReplayDirs()).has(createdDirs[0]!)).toBe(true);
+
+  finishRead();
+  const readBytes = await readPromise;
+  expect(readBytes?.length).toBe(big.length);
+  await releasePromise;
+  expect(releaseSettled).toBe(true);
+  expect(registry.has(store)).toBe(false);
+  expect((await listReplayDirs()).has(createdDirs[0]!)).toBe(false);
 });

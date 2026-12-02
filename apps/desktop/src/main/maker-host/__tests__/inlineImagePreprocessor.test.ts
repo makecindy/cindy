@@ -178,7 +178,7 @@ it('hits the raw-base64 cache on repeat controlRequestSize calls without re-enco
   // Second call hits base64Cache directly; Buffer.from(..., 'base64') is skipped.
   const bufferFromSpy = vi.spyOn(Buffer, 'from');
   const second = await controlRequestSize(raw, 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
-  const base64DecodeCalls = bufferFromSpy.mock.calls.filter(args => args[1] === 'base64');
+  const base64DecodeCalls = bufferFromSpy.mock.calls.filter((args: readonly unknown[]) => args[1] === 'base64');
   bufferFromSpy.mockRestore();
   expect(base64DecodeCalls).toHaveLength(0);
   expect(second!.body.equals(first!.body)).toBe(true);
@@ -198,4 +198,52 @@ it('hits the raw-base64 cache on repeat controlRequestSize calls without re-enco
   }, preserve);
   expect(denied?.body.toString()).toContain('"media_type":"image/png"');
   expect(encode).toHaveBeenCalledTimes(2);
+});
+
+// Unit regression: base64Cache must not retain or serve PreparedImage entries
+// after the primary 64 MiB byte budget evicts them, nor alias >64 MiB outputs.
+it('cascades primary 64 MiB cache evictions to base64Cache without retaining evicted buffers', async () => {
+  const mkBody = (bytes: Buffer) => Buffer.from(JSON.stringify({
+    messages: [{ role: 'user', content: [
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: bytes.toString('base64') } },
+    ] }],
+  }));
+  const pngA = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#112233' } }).png().toBuffer();
+  const pngB = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#445566' } }).png().toBuffer();
+  const pngTooLarge = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#778899' } }).png().toBuffer();
+
+  let seq = 0;
+  const encode = vi.fn(async ({ bytes }: Parameters<typeof compressImageBuffer>[0]) => {
+    seq++;
+    const size = bytes.equals(pngTooLarge) ? 65 * 1024 * 1024 : 33 * 1024 * 1024;
+    return {
+      bytes: Buffer.alloc(size, seq),
+      mimeType: 'image/webp' as const,
+      width: 8,
+      height: 8,
+      changed: true,
+      cacheKey: `evict-${seq}`,
+    };
+  });
+  const processor = createInlineImagePreprocessor(() => true, encode);
+  const route = { providerId: 'openai', modelId: 'gpt-6-astra' };
+  const preserve = async () => '/tmp/unused-evict.png';
+
+  // Populate A (33 MiB), then verify repeat hits base64Cache without re-encoding.
+  await controlRequestSize(mkBody(pngA), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
+  await controlRequestSize(mkBody(pngA), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
+  expect(encode).toHaveBeenCalledTimes(1);
+
+  // Inserting B (33 MiB) exceeds the 64 MiB cap and must evict A from both primary and base64 caches.
+  await controlRequestSize(mkBody(pngB), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
+  expect(encode).toHaveBeenCalledTimes(2);
+
+  // Re-submitting A must miss base64Cache and re-invoke encode.
+  await controlRequestSize(mkBody(pngA), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
+  expect(encode).toHaveBeenCalledTimes(3);
+
+  // Outputs larger than 64 MiB are not cached in primary or base64Cache.
+  await controlRequestSize(mkBody(pngTooLarge), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
+  await controlRequestSize(mkBody(pngTooLarge), 'anthropic', { allowRemoval: false, preprocessor: processor, route }, preserve);
+  expect(encode).toHaveBeenCalledTimes(5);
 });

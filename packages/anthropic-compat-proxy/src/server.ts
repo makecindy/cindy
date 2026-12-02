@@ -15,7 +15,7 @@
 
 import { installResponseGuard } from './response-guard.js';
 import { collectRecoverableBody, reserveAttachmentTransferDisk } from './oversized-attachments.js';
-import { clearParsedBodyHint, countInlineRequestImages, mergeRequestSizeBudgets, requestSizeBudgetAfterRejection, requestSizeModelFamily, setParsedBodyHint, type ImageRouteInfo, type RequestSizeBudget, type WireFormat } from './request-size-control.js';
+import { countInlineRequestImages, mergeRequestSizeBudgets, requestSizeBudgetAfterRejection, requestSizeModelFamily, withParsedBodyHint, type ImageRouteInfo, type RequestSizeBudget, type WireFormat } from './request-size-control.js';
 import { classifyRequestSizeError, type RequestSizeError } from './request-size-errors.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -641,16 +641,29 @@ function collectRequestBody(req: IncomingMessage, maxBytes: number): Promise<Buf
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
-    const onEnd = () => resolve(Buffer.concat(chunks));
-    const onError = (e: Error) => reject(e);
+    const detach = () => {
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('error', onError);
+    };
+    const onEnd = () => {
+      detach();
+      const body = Buffer.concat(chunks, total);
+      chunks.length = 0;
+      resolve(body);
+    };
+    const onError = (e: Error) => {
+      detach();
+      chunks.length = 0;
+      reject(e);
+    };
     const onData = (chunk: Buffer) => {
       total += chunk.length;
       if (total > maxBytes) {
         // 三个监听器一起摘干净 —— 调用方随后 resume drain 剩余 body,end/error
         // 留着虽因 Promise 已 settled 只是 no-op,但没必要挂到 GC。
-        req.off('data', onData);
-        req.off('end', onEnd);
-        req.off('error', onError);
+        detach();
+        chunks.length = 0;
         req.pause();
         const err = new Error('REQUEST_TOO_LARGE') as Error & { receivedBytes?: number };
         err.receivedBytes = total;
@@ -2192,14 +2205,19 @@ function requestModelHint(body: Buffer): { model?: string } {
  */
 const REPLAY_SOURCE_SPOOL_THRESHOLD_BYTES = 8 * 1024 * 1024;
 
-class ReplaySourceStore {
+export class ReplaySourceStore {
   private memoryBuf: Buffer | undefined;
   private spool: { dir: string; filePath: string; releaseDisk: () => void } | undefined;
   private released = false;
-  private activeReads = 0;
+  private activeOps = 0;
   private cleanupPromise: Promise<void> | undefined;
+  private drainPromise: Promise<void> | undefined;
+  private resolveDrain: (() => void) | undefined;
 
-  constructor(private readonly registry: Set<ReplaySourceStore>) {}
+  constructor(
+    private readonly registry: Set<ReplaySourceStore>,
+    private readonly readSpoolFile: (filePath: string, options?: { signal?: AbortSignal }) => Promise<Buffer> = readFile,
+  ) {}
 
   setMemory(buf: Buffer): void {
     if (this.released || this.spool || this.memoryBuf) return;
@@ -2212,6 +2230,8 @@ class ReplaySourceStore {
    */
   async adoptSpoolFile(sourceFilePath: string, bytes: number, fallbackBuf: Buffer): Promise<void> {
     if (this.released || this.spool) return;
+    this.activeOps++;
+    this.registry.add(this);
     let releaseDisk: (() => void) | undefined;
     let dir: string | undefined;
     try {
@@ -2227,11 +2247,13 @@ class ReplaySourceStore {
       }
       this.memoryBuf = undefined;
       this.spool = { dir, filePath, releaseDisk };
-      this.registry.add(this);
     } catch {
       if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
       releaseDisk?.();
       this.setMemory(fallbackBuf);
+    } finally {
+      if (!this.spool) this.registry.delete(this);
+      this.finishOp();
     }
   }
 
@@ -2247,6 +2269,8 @@ class ReplaySourceStore {
     }
     if (this.memoryBuf.length <= REPLAY_SOURCE_SPOOL_THRESHOLD_BYTES) return;
     const buf = this.memoryBuf;
+    this.activeOps++;
+    this.registry.add(this);
     let releaseDisk: (() => void) | undefined;
     let dir: string | undefined;
     try {
@@ -2262,11 +2286,13 @@ class ReplaySourceStore {
       }
       this.memoryBuf = undefined;
       this.spool = { dir, filePath, releaseDisk };
-      this.registry.add(this);
     } catch {
       if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
       releaseDisk?.();
       // Fail-open: retain in memory so 413/400 retry semantics are preserved.
+    } finally {
+      if (!this.spool) this.registry.delete(this);
+      this.finishOp();
     }
   }
 
@@ -2275,26 +2301,43 @@ class ReplaySourceStore {
     if (this.memoryBuf) return this.memoryBuf;
     const currentSpool = this.spool;
     if (!currentSpool) return undefined;
-    this.activeReads++;
+    this.activeOps++;
     try {
-      return await readFile(currentSpool.filePath, { signal });
+      return await this.readSpoolFile(currentSpool.filePath, { signal });
     } finally {
-      this.activeReads--;
-      if (this.released && this.activeReads === 0) void this.cleanupSpool();
+      this.finishOp();
     }
   }
 
   release(): Promise<void> {
     this.released = true;
     this.memoryBuf = undefined;
-    if (this.activeReads > 0) return Promise.resolve();
-    return this.cleanupSpool();
+    if (this.activeOps === 0) return this.cleanupSpool();
+    if (!this.drainPromise) {
+      this.drainPromise = new Promise<void>(resolve => { this.resolveDrain = resolve; });
+    }
+    return this.drainPromise;
+  }
+
+  private finishOp(): void {
+    this.activeOps--;
+    if (this.released && this.activeOps === 0) {
+      const cleanup = this.cleanupSpool();
+      if (this.resolveDrain) {
+        const done = this.resolveDrain;
+        this.resolveDrain = undefined;
+        void cleanup.finally(done);
+      }
+    }
   }
 
   private cleanupSpool(): Promise<void> {
     if (this.cleanupPromise) return this.cleanupPromise;
     const currentSpool = this.spool;
-    if (!currentSpool) return Promise.resolve();
+    if (!currentSpool) {
+      this.registry.delete(this);
+      return Promise.resolve();
+    }
     this.spool = undefined;
     this.registry.delete(this);
     this.cleanupPromise = rm(currentSpool.dir, { recursive: true, force: true })
@@ -2302,6 +2345,25 @@ class ReplaySourceStore {
       .finally(() => { currentSpool.releaseDisk(); });
     return this.cleanupPromise;
   }
+}
+
+type RequestGuardInstance = ReturnType<NonNullable<ProxyOptions['requestGuard']>>;
+
+function attachResponseGuard(
+  res: ServerResponse,
+  guard: NonNullable<RequestGuardInstance>,
+  logger: ProxyLogger,
+  reqId: number,
+): void {
+  installResponseGuard(
+    res,
+    () => (res.statusCode >= 400
+      ? new PassThrough() // Native clients treat HTTP failures as errors, never executable output.
+      : guard.response(res.getHeaders())),
+    error => {
+      logger.warn?.('response guard rejected upstream payload', { reqId, err: String(error) });
+    },
+  );
 }
 
 interface TransformSettlement {
@@ -2582,7 +2644,6 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
   let reqIdSeq = 0;
 
   type ResolvedRoute = NonNullable<ReturnType<typeof resolveForwardRoute>>;
-  type RequestGuardInstance = ReturnType<NonNullable<ProxyOptions['requestGuard']>>;
   type OversizedRecoveryFn = ReturnType<NonNullable<ProxyOptions['oversizedRequestRecovery']>>;
 
   interface PreparedForward {
@@ -2674,15 +2735,10 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         }
       }
       const learned = sizeControlEnabled ? learnedRequestSizeRoutes.get(sizeIdentity.key) : undefined;
-      if (options?.parsedBody !== undefined) setParsedBodyHint(body, options.parsedBody);
-      try {
-        return await requestSizeController.control(body, format, {
-          route, signal, context: requestCtx, allowRemoval: sizeControlEnabled,
-          ...learned, ...(learned ? { reason: 'learned' } : {}),
-        });
-      } finally {
-        if (options?.parsedBody !== undefined) clearParsedBodyHint(body);
-      }
+      return withParsedBodyHint(body, options?.parsedBody, () => requestSizeController.control(body, format, {
+        route, signal, context: requestCtx, allowRemoval: sizeControlEnabled,
+        ...learned, ...(learned ? { reason: 'learned' } : {}),
+      }));
     };
     let sizeControlledAtIngress = false;
     let ingressParsedBody: unknown;
@@ -2724,12 +2780,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       requestGuard = opts.requestGuard?.(requestCtx) ?? null;
       if (requestGuard) {
         headers['accept-encoding'] = 'identity';
-        const activeGuard = requestGuard;
-        installResponseGuard(res, () => res.statusCode >= 400
-          ? new PassThrough() // Native clients treat HTTP failures as errors, never executable output.
-          : activeGuard.response(res.getHeaders()), error => {
-          logger.warn?.('response guard rejected upstream payload', { reqId, err: String(error) });
-        });
+        attachResponseGuard(res, requestGuard, logger, reqId);
       }
     } catch {
       res.writeHead(403); res.end(); req.resume(); return null;

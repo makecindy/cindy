@@ -16,15 +16,27 @@ export function createInlineImagePreprocessor(
   enabled: () => boolean = () => process.env.XDT_IMAGE_COMPRESSION_DISABLE !== '1',
   encode: typeof compressImageBuffer = compressImageBuffer,
 ): InlineImagePreprocessor {
+  type Base64CacheEntry =
+    | { kind: 'primary'; cacheKey: string }
+    | { kind: 'passthrough' };
   const cache = new Map<string, PreparedImage | null>();
-  // Secondary index mapping (blake2b512(rawBase64) + normalized route) -> same cached
-  // PreparedImage | null reference. Bounded to 512 entries and stores zero duplicate
-  // image bytes; lets repeat turns skip base64 decoding and redundant input SHA-256.
-  const base64Cache = new Map<string, { prepared: PreparedImage | null; cacheKey?: string }>();
+  // Secondary index mapping (blake2b512(rawBase64) + normalized route) -> primary cache key
+  // or passthrough marker. Never holds strong PreparedImage references independently of
+  // `cache`, so primary 64 MiB / 512-entry evictions immediately release image buffers.
+  const base64Cache = new Map<string, Base64CacheEntry>();
+  const primaryToRawKeys = new Map<string, Set<string>>();
   const pending = new Map<string, Promise<PreparedImage | null>>();
   let cachedBytes = 0;
   let active = 0;
   const waiters: Array<() => void> = [];
+
+  const unlinkRawKey = (rawKey: string, entry: Base64CacheEntry | undefined): void => {
+    if (!entry || entry.kind !== 'primary') return;
+    const rawKeys = primaryToRawKeys.get(entry.cacheKey);
+    if (!rawKeys) return;
+    rawKeys.delete(rawKey);
+    if (rawKeys.size === 0) primaryToRawKeys.delete(entry.cacheKey);
+  };
 
   const routeSignature = (mimeType: string, route: ImageRouteInfo) => {
     const denied = route.deniedMimeTypes ?? [];
@@ -69,6 +81,9 @@ export function createInlineImagePreprocessor(
           // An aborted caller never publishes a late result into the cache.
           if (input.signal.aborted || !enabled()) return null;
           if (!accepted || accepted.bytes.length <= 64 * 1024 * 1024) {
+            const prev = cache.get(key);
+            if (prev) cachedBytes -= prev.bytes.length;
+            cache.delete(key);
             cache.set(key, accepted);
             cachedBytes += accepted?.bytes.length ?? 0;
             if (accepted) rememberCompressedImage(accepted.bytes);
@@ -76,6 +91,11 @@ export function createInlineImagePreprocessor(
               const oldest = cache.keys().next().value!;
               cachedBytes -= cache.get(oldest)?.bytes.length ?? 0;
               cache.delete(oldest);
+              const rawKeys = primaryToRawKeys.get(oldest);
+              if (rawKeys) {
+                for (const rk of rawKeys) base64Cache.delete(rk);
+                primaryToRawKeys.delete(oldest);
+              }
             }
           }
           return accepted;
@@ -106,26 +126,50 @@ export function createInlineImagePreprocessor(
     if (hint) {
       const { acceptsWebp, rejectsWebp, deniedKey, mimeLower } = routeSignature(input.mimeType, input.route);
       const rawKey = `${hash('blake2b512', hint.base64, 'hex')}:${mimeLower}:${acceptsWebp ? 1 : 0}:${rejectsWebp ? 1 : 0}:${deniedKey}`;
-      if (base64Cache.has(rawKey)) {
-        hint.markValidated();
-        const entry = base64Cache.get(rawKey)!;
-        base64Cache.delete(rawKey);
-        base64Cache.set(rawKey, entry);
-        if (entry.cacheKey && cache.has(entry.cacheKey)) {
-          const hit = cache.get(entry.cacheKey)!;
-          cache.delete(entry.cacheKey);
-          cache.set(entry.cacheKey, hit);
+      const existing = base64Cache.get(rawKey);
+      if (existing) {
+        if (existing.kind === 'passthrough') {
+          hint.markValidated();
+          base64Cache.delete(rawKey);
+          base64Cache.set(rawKey, existing);
+          return null;
         }
-        if (entry.prepared) rememberCompressedImage(entry.prepared.bytes);
-        return entry.prepared;
+        if (cache.has(existing.cacheKey)) {
+          hint.markValidated();
+          base64Cache.delete(rawKey);
+          base64Cache.set(rawKey, existing);
+          const hit = cache.get(existing.cacheKey)!;
+          cache.delete(existing.cacheKey);
+          cache.set(existing.cacheKey, hit);
+          if (hit) rememberCompressedImage(hit.bytes);
+          return hit;
+        }
+        // Primary cache evicted this entry; drop the stale alias and recompute.
+        base64Cache.delete(rawKey);
+        unlinkRawKey(rawKey, existing);
       }
       const out = await runInternal(input);
       if (out.cacheable && !input.signal.aborted && enabled()) {
-        base64Cache.delete(rawKey);
-        base64Cache.set(rawKey, { prepared: out.result, cacheKey: out.cacheKey });
-        while (base64Cache.size > 512) {
-          const oldest = base64Cache.keys().next().value!;
-          base64Cache.delete(oldest);
+        const nextEntry: Base64CacheEntry | null = out.cacheKey !== undefined
+          ? (cache.has(out.cacheKey) ? { kind: 'primary', cacheKey: out.cacheKey } : null)
+          : { kind: 'passthrough' };
+        if (nextEntry) {
+          unlinkRawKey(rawKey, base64Cache.get(rawKey));
+          base64Cache.delete(rawKey);
+          base64Cache.set(rawKey, nextEntry);
+          if (nextEntry.kind === 'primary') {
+            let rawKeys = primaryToRawKeys.get(nextEntry.cacheKey);
+            if (!rawKeys) {
+              rawKeys = new Set();
+              primaryToRawKeys.set(nextEntry.cacheKey, rawKeys);
+            }
+            rawKeys.add(rawKey);
+          }
+          while (base64Cache.size > 512) {
+            const oldest = base64Cache.keys().next().value!;
+            unlinkRawKey(oldest, base64Cache.get(oldest));
+            base64Cache.delete(oldest);
+          }
         }
       }
       return out.result;

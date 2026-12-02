@@ -1006,11 +1006,14 @@ function applyCowParsedBody(
 // so server.ts can pass parsedBody to controlRequestSize across host wrapper spreads
 // without changing the enumerable policy object shape or retaining parsedBody after return.
 const parsedBodyHints = new WeakMap<Buffer, unknown>();
-export function setParsedBodyHint(body: Buffer, parsed: unknown): void {
+export async function withParsedBodyHint<T>(body: Buffer, parsed: unknown, run: () => Promise<T>): Promise<T> {
+  if (parsed === undefined) return run();
   parsedBodyHints.set(body, parsed);
-}
-export function clearParsedBodyHint(body: Buffer): void {
-  parsedBodyHints.delete(body);
+  try {
+    return await run();
+  } finally {
+    parsedBodyHints.delete(body);
+  }
 }
 
 const INVALID_BASE64_CANDIDATE = Symbol('INVALID_BASE64_CANDIDATE');
