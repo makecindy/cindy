@@ -49,6 +49,7 @@ describe('logger current.log stable pointer', () => {
     for (let i = 0; i < 40; i += 1) {
       const stat = await fs.stat(activePath).catch(() => null);
       if (stat && stat.size > 0) break;
+      // real-wait: polls a real fs WriteStream open + sentinel flush; fake timers cannot advance disk I/O.
       await new Promise((r) => setTimeout(r, 25));
     }
 
