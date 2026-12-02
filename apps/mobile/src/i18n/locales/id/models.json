@@ -146,6 +146,11 @@
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "Dimatikan di rute ini",
+      "unavailable": "Tidak terhubung, atau model ini tidak bisa dipilih sekarang",
+      "limited": "Kuota habis",
+      "tight": "Kuota 5 jamnya hampir penuh, jadi untuk sementara dilewati",
+      "noVision": "Pesan berisi gambar dan model ini tidak bisa melihat gambar",
       "expiringQuota": "Sisa kuota {{left}}%, direset {{reset}}; pakai ini dulu",
       "expiring": "Diurutkan paling atas berdasarkan kuota",
       "order": "Sumber tersedia yang paling atas",
@@ -174,6 +179,7 @@
     "picker": {
       "switched": "“{{name}}” mengganti tugas ini ke {{model}}",
       "switchUnavailable": "“{{name}}” saat ini tidak punya sumber yang bisa dipakai tugas ini; model tidak diganti.",
+      "selectedRouteUnavailable": "Rute yang dipilih sekarang tidak punya sumber yang bisa dipakai, pesan tidak dikirim.",
       "chooseUnavailable": "“{{name}}” saat ini tidak punya sumber yang bisa dipakai; tidak dipilih.",
       "managedBy": "Dikelola oleh “{{name}}”",
       "detach": "Lepaskan",
