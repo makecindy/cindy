@@ -10924,7 +10924,7 @@
     "localModeDescription": "Non è richiesto un account Cindy. I dati restano su questo dispositivo; i modelli cloud, l'accesso da altri dispositivi e i servizi del marketplace non sono disponibili.",
     "consentStatement": "Accetto i <terms>Termini di servizio</terms> e l'<privacy>Informativa sulla privacy</privacy>",
     "consentDialog": {
-      "title": "Termini di servizio e informativa sulla privacy",
+      "title": "Termini e informativa sulla privacy",
       "body": "Leggi e accetta i <terms>Termini di servizio</terms> e l'<privacy>Informativa sulla privacy</privacy> di Cindy per continuare.",
       "agree": "Accetta",
       "disagree": "Non ora"
