@@ -1243,6 +1243,75 @@ describe('TerminalTabBody remote ownership', () => {
     expect(window.electronAPI.terminal.describeRemote).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { active: false, shellVisible: true, editing: false },
+    { active: true, shellVisible: false, editing: true },
+  ])('waits for visibility to prepare a hidden SSH tab (editing=$editing)', async ({ active, shellVisible, editing }) => {
+    const api = window.electronAPI.terminal;
+    const ctx = makeContext({ deviceLinkDeviceId: 'device-1' });
+    const state = { created: true, exited: null, title: '', shellId: '', shellDisplayName: '' };
+    entry.ptyAttached = false;
+    if (editing) {
+      entry.remoteDraft = {
+        contextKey: JSON.stringify([ctx.sessionId, ctx.deviceLinkDeviceId, ctx.remoteHostId]),
+        connection: { host: 'edited-host' },
+        submitted: false,
+      };
+    } else {
+      vi.mocked(api.describeRemote).mockResolvedValueOnce({
+        context: { sessionId: ctx.sessionId }, target: { key: 'target', label: 'Host', cwd: '/remote' },
+        connection: { host: 'saved-host' }, candidates: [], ticket: 'saved-ticket',
+      });
+    }
+    const view = render(<TerminalTabBody state={state} ctx={ctx} active={active} shellVisible={shellVisible} />);
+    await act(async () => {});
+    expect(api.describeRemote).not.toHaveBeenCalled();
+    expect(api.create).toHaveBeenCalledTimes(editing ? 0 : 1);
+
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active shellVisible />);
+    if (editing) {
+      expect(await screen.findByDisplayValue('edited-host')).toBeTruthy();
+      expect(api.create).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(api.create).toHaveBeenLastCalledWith(expect.objectContaining({
+        remote: expect.objectContaining({ ticket: 'saved-ticket' }),
+      })));
+    }
+    expect(api.describeRemote).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('handles a preparation reply after hiding (user submitted=%s)', async (userInitiated) => {
+    const api = window.electronAPI.terminal;
+    const ctx = makeContext({ deviceLinkDeviceId: 'device-1' });
+    const state = { created: false, exited: null, title: '', shellId: '', shellDisplayName: '' };
+    const description = {
+      context: { sessionId: ctx.sessionId }, target: { key: 'target', label: 'Host', cwd: '/remote' },
+      connection: { host: 'chosen-host' }, candidates: [], ticket: 'prepared-ticket',
+    };
+    let resolvePreparation!: (result: typeof description) => void;
+    const describeRemote = vi.mocked(api.describeRemote);
+    if (userInitiated) describeRemote.mockResolvedValueOnce({ ...description, ticket: undefined });
+    describeRemote.mockReturnValueOnce(new Promise(resolve => { resolvePreparation = resolve; }));
+
+    const view = render(<TerminalTabBody state={state} ctx={ctx} active />);
+    if (userInitiated) fireEvent.click(await screen.findByText('rightSidebar.terminal.remote.connect'));
+    const preparations = userInitiated ? 2 : 1;
+    await waitFor(() => expect(describeRemote).toHaveBeenCalledTimes(preparations));
+    view.rerender(<TerminalTabBody state={state} ctx={ctx} active={false} />);
+    await act(async () => resolvePreparation(description));
+
+    expect(describeRemote).toHaveBeenCalledTimes(preparations);
+    if (userInitiated) {
+      expect(api.create).toHaveBeenLastCalledWith(expect.objectContaining({
+        remote: expect.objectContaining({ ticket: 'prepared-ticket' }),
+      }));
+    } else {
+      expect(api.create).toHaveBeenCalledTimes(1);
+      view.rerender(<TerminalTabBody state={state} ctx={ctx} active />);
+      await waitFor(() => expect(describeRemote).toHaveBeenCalledTimes(2));
+    }
+  });
+
   it.each([80, 120])('syncs a hidden attached terminal on visibility even when the width is %i', async (cols) => {
     entry.ptyAttached = false;
     vi.mocked(window.electronAPI.terminal.create).mockResolvedValueOnce({

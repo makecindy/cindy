@@ -32,17 +32,19 @@ export function RemoteTerminalSetup(props: TabKindBodyProps<TerminalState>) {
     ...(ctx.deviceLinkDeviceId ? { deviceId: ctx.deviceLinkDeviceId } : {}),
   }), [ctx.sessionId, ctx.deviceLinkDeviceId]);
   const [setup, setSetup] = useState<
-    | { phase: 'terminal'; ticket?: string }
-    | { phase: 'prepare'; connection?: RemoteTerminalConnection; editing?: boolean }
+    | { phase: 'terminal'; ticket?: string; userInitiated?: boolean }
+    | { phase: 'prepare'; connection?: RemoteTerminalConnection; editing?: boolean; userInitiated?: boolean }
     | { phase: 'form'; description: RemoteTerminalDescription }
-    | { phase: 'error'; connection?: RemoteTerminalConnection; editing?: boolean }
+    | { phase: 'error'; connection?: RemoteTerminalConnection; editing?: boolean; userInitiated?: boolean }
   >(() => {
     const preparation = prepareState();
     return preparation.editing ? preparation : { phase: 'terminal' };
   });
 
+  const visible = props.active !== false && props.shellVisible !== false;
+  const canPrepare = visible || (setup.phase === 'prepare' && setup.userInitiated === true);
   useEffect(() => {
-    if (setup.phase !== 'prepare' || !getXterm(ctx.tabId)) return;
+    if (setup.phase !== 'prepare' || !canPrepare || !getXterm(ctx.tabId)) return;
     // Child cleanup precedes this effect: restore an already serialized entry
     // or cancel its pending suspension before registering close cancellation.
     const preparingEntry = getOrCreateXterm(ctx.tabId);
@@ -58,7 +60,7 @@ export function RemoteTerminalSetup(props: TabKindBodyProps<TerminalState>) {
       if (cancelled || preparingEntry.closing || getXterm(ctx.tabId) !== preparingEntry) return;
       // Release may confirm editing while this description is in flight.
       if (result.ticket && !setup.editing && !prepareState().editing) {
-        setSetup({ phase: 'terminal', ticket: result.ticket });
+        setSetup({ phase: 'terminal', ticket: result.ticket, userInitiated: setup.userInitiated });
       } else {
         setSetup({ phase: 'form', description: result });
       }
@@ -67,7 +69,7 @@ export function RemoteTerminalSetup(props: TabKindBodyProps<TerminalState>) {
       cancelled = true;
       preparingEntry.closeCancelledListeners.delete(retryAfterClose);
     };
-  }, [context, ctx.tabId, setup, prepareState]);
+  }, [canPrepare, context, ctx.tabId, setup, prepareState]);
 
   const ticket = setup.phase === 'terminal' ? setup.ticket : undefined;
   const remote = useMemo(() => ({ ...context, ...(ticket ? { ticket } : {}) }), [context, ticket]);
@@ -82,7 +84,7 @@ export function RemoteTerminalSetup(props: TabKindBodyProps<TerminalState>) {
     setSetup({ phase: 'prepare', editing: true });
   }, []);
   if (setup.phase === 'terminal') {
-    return <TerminalSessionBody {...props} remote={remote} onPrepare={prepare} onConnectionDisposed={connectionDisposed} onEditConnection={editConnection} />;
+    return <TerminalSessionBody {...props} remote={remote} allowHiddenLaunch={setup.userInitiated} onPrepare={prepare} onConnectionDisposed={connectionDisposed} onEditConnection={editConnection} />;
   }
 
   return (
@@ -107,7 +109,7 @@ export function RemoteTerminalSetup(props: TabKindBodyProps<TerminalState>) {
       </div>}
       {setup.phase === 'form' && <ConnectionForm description={setup.description} initialConnection={entry.remoteDraft?.contextKey === draftKey ? entry.remoteDraft.connection : undefined} entry={entry} draftKey={draftKey} onConnect={(connection) => {
         entry.remoteDraft = { contextKey: draftKey, connection, submitted: true };
-        setSetup({ phase: 'prepare', connection });
+        setSetup({ phase: 'prepare', connection, userInitiated: true });
       }} />}
     </div>
   );

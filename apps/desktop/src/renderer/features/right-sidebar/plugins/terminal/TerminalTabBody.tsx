@@ -80,8 +80,9 @@ function RemoteTerminalUnavailable() {
 }
 
 /** Local and SSH shells share the same xterm pool, IPC and tab lifecycle. */
-export function TerminalSessionBody({ state, ctx, active, shellVisible = true, remote, onConnectionDisposed, onEditConnection, onPrepare }: Props & {
+export function TerminalSessionBody({ state, ctx, active, shellVisible = true, remote, allowHiddenLaunch = false, onConnectionDisposed, onEditConnection, onPrepare }: Props & {
   remote?: RemoteTerminalContext & { ticket?: string };
+  allowHiddenLaunch?: boolean;
   onConnectionDisposed?: () => void;
   onEditConnection?: () => void;
   onPrepare?: () => void;
@@ -226,7 +227,7 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
       if (cancelled || entry.closing || restartingRef.current) return;
       const revision = entry.ptyAttachmentRevision;
       const hidden = activeRef.current === false || !shellVisibleRef.current;
-      if (hidden && (!isRemote || revision !== undefined)) return;
+      if (hidden && (!isRemote || revision !== undefined || (remote?.ticket && !allowHiddenLaunch))) return;
       if ((pending && pending.revision === revision) || (settled && settled.revision === revision)) return;
       if (entry.ptyAttached && attachedEntryRef.current === entry) {
         setAttachmentPending(false);
@@ -311,7 +312,7 @@ export function TerminalSessionBody({ state, ctx, active, shellVisible = true, r
       attachWhenVisibleRef.current = null;
       entry.closeCancelledListeners.delete(attach);
     };
-  }, [state.created, suspended, tabId, workdir, patchState, remote, isRemote, onPrepare]);
+  }, [state.created, suspended, tabId, workdir, patchState, remote, isRemote, allowHiddenLaunch, onPrepare]);
 
   useEffect(() => {
     if (visible && !restarting) attachWhenVisibleRef.current?.();
