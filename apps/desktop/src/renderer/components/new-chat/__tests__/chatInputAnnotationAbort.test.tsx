@@ -1268,6 +1268,40 @@ it('inserts queued folders into the mounted editor when the real attachment hook
   ]);
 });
 
+// #14926, unit: the real clipboard event above the chip limit used to insert
+// ordinary paragraphs. Verify the bounded composer and the exact send payload.
+it('folds oversized plain clipboard text and sends the original with its display range', async () => {
+  supplyRangeGeometry();
+  h.localProviders = [sshProvider('paste-provider', [sshModel('paste-model')], 'claude-code')];
+  const onSend = vi.fn().mockResolvedValue(true);
+  const view = renderComposer({ sessionId: 'composer-regression', runtimeAgentKind: 'claude-code',
+    vendorKey: 'cc', initialWorkingDir: '/synthetic-workspace', initialModel: 'paste-model',
+    initialProviderId: 'paste-provider', onSend });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  const original = `start\r\n${'x'.repeat(2_000_000)}\r\n\r\nend`;
+  fireEvent.paste(h.editor!.view.dom, {
+    clipboardData: { items: [], getData: (type: string) => type === 'text/plain' ? original : '' },
+  });
+  await waitFor(() => expect(view.container.querySelector('[data-pasted-text-chip]')).not.toBeNull());
+  const chips = view.container.querySelectorAll('[data-pasted-text-chip]');
+  expect(chips).toHaveLength(1);
+  expect(chips[0].getAttribute('data-pasted-text')).toBeNull();
+  expect(h.editor!.view.dom.querySelectorAll('p')).toHaveLength(1);
+  const editorView = h.editor!.view;
+  const copied = editorView.serializeForClipboard(editorView.state.doc.slice(0, editorView.state.doc.content.size));
+  expect(copied.text).toBe(original);
+  expect(copied.dom.querySelector('[data-pasted-text-chip]')?.getAttribute('data-pasted-text')).toBe(original);
+  const send = screen.getByRole<HTMLButtonElement>('button', { name: 'newChat.sendButton.send' });
+  await waitFor(() => expect(send.disabled).toBe(false));
+  await act(async () => fireEvent.click(send));
+  await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+  const [sentText, , , , , , options] = onSend.mock.calls[0];
+  expect(sentText).toBe(original);
+  expect(options.pastedTextRanges).toEqual([
+    { start: 0, end: original.length, display: 'newChat.pastedText.chipLabel' },
+  ]);
+});
+
 // Remote-folder regression: the real editor and send pipeline must never
 // send the source folder as a path reference. The ordinary file payload must
 // carry the prepared archive, and failed preparation must preserve the draft.

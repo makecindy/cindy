@@ -275,13 +275,13 @@ import {
 import {
   applyPastedTextChipEdit,
   PastedTextChipNode,
-  replacePastedTextChipWithPlainText,
   type PastedTextChipAttrs,
 } from './PastedTextChipNode';
 import { QuickStartPillMark } from './QuickStartPillMark';
 import { ToolPayloadLightbox } from '@/components/chat/ToolPayloadLightbox';
 import { Fragment, Slice, type Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { Selection, TextSelection } from '@tiptap/pm/state';
+import type { EditorView } from '@tiptap/pm/view';
 import * as sessionService from '@/lib/sessionService';
 import { classifyCindyMakeCommand, tryStartCindyMakeCommand } from '@/lib/cindyMakeCommand';
 import {
@@ -2485,6 +2485,14 @@ export function ChatInput({
     },
     [],
   );
+  const insertPastedTextChip = (view: EditorView, text: string) => {
+    const display = tRef.current('newChat.pastedText.chipLabel', {
+      lines: countPasteLines(text),
+    });
+    const node = view.state.schema.nodes.pastedTextChip.create({ text, display });
+    view.dispatch(view.state.tr.replaceSelectionWith(node).scrollIntoView());
+  };
+
   const editor = useEditor({
     // React receives only the narrow snapshots above; Tiptap keeps ordinary
     // transactions inside its editor view instead of rerendering ChatInput.
@@ -2567,6 +2575,24 @@ export function ChatInput({
         ),
       },
       handleDOMEvents: {
+        paste: (view, event) => {
+          const clipboard = event.clipboardData;
+          if (!clipboard || view.composing || !view.editable) return false;
+          const text = clipboard.getData('text/plain');
+          if (
+            text.length <= LONG_PASTE_MAX_CHARS ||
+            clipboard.getData('text/html') ||
+            Array.from(clipboard.items).some((item) => item.kind === 'file')
+          ) return false;
+
+          // ProseMirror builds a paragraph per line before calling handlePaste.
+          // Fold oversized plain text before it reaches that parser.
+          event.preventDefault();
+          if (composerMutationLockedRef.current) return true;
+          onComposerTypingRef.current?.();
+          insertPastedTextChip(view, text);
+          return true;
+        },
         dragstart: (_view, event) => {
           const target = event.target;
           if (!(target instanceof HTMLElement)) return false;
@@ -2679,11 +2705,7 @@ export function ChatInput({
         // 1. 长文本 → 折叠为 PastedTextChip(点击预览,发送时原文内联)。
         if (text && isLongPasteText(text)) {
           event.preventDefault();
-          const display = tRef.current('newChat.pastedText.chipLabel', {
-            lines: countPasteLines(text),
-          });
-          const node = view.state.schema.nodes.pastedTextChip.create({ text, display });
-          view.dispatch(view.state.tr.replaceSelectionWith(node).scrollIntoView());
+          insertPastedTextChip(view, text);
           return true;
         }
 
@@ -3351,18 +3373,6 @@ export function ChatInput({
     (text: string) => {
       const currentEditor = editorRef.current;
       if (!currentEditor || !pastedTextEditTarget) return;
-
-      // PastedTextChip 把原文写进 data-pasted-text 以支持复制回环；编辑后
-      // 超过同一硬上限时降级为普通文本，避免超大 DOM attribute 重新引入卡顿。
-      if (text.length > LONG_PASTE_MAX_CHARS) {
-        replacePastedTextChipWithPlainText(
-          currentEditor,
-          pastedTextEditTarget.nodePos,
-          pastedTextEditTarget.originalText,
-          text,
-        );
-        return;
-      }
 
       const nextAttrs =
         text.length === 0

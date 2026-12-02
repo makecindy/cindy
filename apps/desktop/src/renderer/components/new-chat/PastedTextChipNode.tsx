@@ -9,6 +9,7 @@ import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from '@tip
 import { FileText } from 'lucide-react';
 
 import { InlineReferenceChip } from '@/components/chat/InlineReferenceChip';
+import { LONG_PASTE_MAX_CHARS } from './longPasteText';
 
 export interface PastedTextChipAttrs {
   /** Full original text, inlined unchanged when the message is sent. */
@@ -78,12 +79,13 @@ export function replacePastedTextChipWithPlainText(
 
 function PastedTextChipNodeView({ node, selected }: NodeViewProps) {
   const attrs = node.attrs as PastedTextChipAttrs;
+  const oversized = attrs.text.length > LONG_PASTE_MAX_CHARS;
 
   return (
     <NodeViewWrapper
       as="span"
       data-pasted-text-chip=""
-      data-pasted-text={attrs.text}
+      data-pasted-text={oversized ? undefined : attrs.text}
       data-display={attrs.display}
       data-drag-handle=""
       draggable={true}
@@ -94,7 +96,7 @@ function PastedTextChipNodeView({ node, selected }: NodeViewProps) {
       <InlineReferenceChip
         label={attrs.display}
         icon={<FileText aria-hidden />}
-        tooltip={attrs.text}
+        tooltip={oversized ? attrs.display : attrs.text}
         tooltipMono
         tooltipContentClassName="max-h-64 w-80 max-w-[70vw] overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]"
         ariaLabel={attrs.display}
@@ -119,8 +121,8 @@ export const PastedTextChipNode = Node.create<Record<string, never>, Record<stri
     return {
       text: {
         default: '',
-        // Clipboard serialization must carry the full bounded payload so
-        // copying and pasting this atom does not silently drop text.
+        // ProseMirror serializes from the document when copying. Keep the
+        // payload in that HTML even when the live NodeView omits it.
         parseHTML: (element) => element.getAttribute('data-pasted-text') ?? '',
         renderHTML: (attrs) => ({ 'data-pasted-text': attrs.text }),
       },
