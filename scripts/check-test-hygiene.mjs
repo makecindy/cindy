@@ -923,9 +923,53 @@ function countNonBigintInodes(sourceCode) {
     if (/^(?:node:)?fs\/promises$/.test(spec)) return 'fs-promises';
     return null;
   }
+  function isCreateRequireCallee(node, seen = new Set()) {
+    node = unwrap(node);
+    if (!node || seen.has(node)) return false;
+    seen = new Set(seen).add(node);
+    if (ts.isPropertyAccessExpression(node) && node.name.text === 'createRequire') {
+      const owner = unwrap(node.expression);
+      if (!ts.isIdentifier(owner)) return false;
+      const bound = binding(owner);
+      if (!bound || reassignedBindings.has(bound)) return false;
+      if (ts.isNamespaceImport(bound) || ts.isImportClause(bound)) {
+        let decl = bound;
+        while (decl && !ts.isImportDeclaration(decl)) decl = decl.parent;
+        return Boolean(decl && !decl.importClause?.isTypeOnly && ts.isStringLiteral(decl.moduleSpecifier)
+          && /^(?:node:)?module$/.test(decl.moduleSpecifier.text));
+      }
+      return false;
+    }
+    if (!ts.isIdentifier(node)) return false;
+    const bound = binding(node);
+    if (!bound || reassignedBindings.has(bound)) return false;
+    if (ts.isImportSpecifier(bound)) {
+      const imported = bound.propertyName?.text ?? bound.name.text;
+      let decl = bound;
+      while (decl && !ts.isImportDeclaration(decl)) decl = decl.parent;
+      return imported === 'createRequire' && Boolean(decl && !decl.importClause?.isTypeOnly && !bound.isTypeOnly
+        && ts.isStringLiteral(decl.moduleSpecifier) && /^(?:node:)?module$/.test(decl.moduleSpecifier.text));
+    }
+    if (ts.isVariableDeclaration(bound) && bound.initializer) return isCreateRequireCallee(bound.initializer, seen);
+    return false;
+  }
+  function isRealRequireFunction(node, seen = new Set()) {
+    node = unwrap(node);
+    if (!node || !ts.isIdentifier(node) || seen.has(node)) return false;
+    seen = new Set(seen).add(node);
+    const bound = binding(node);
+    if (!bound) return node.text === 'require';
+    if (reassignedBindings.has(bound)) return false;
+    if (ts.isVariableDeclaration(bound) && bound.initializer) {
+      const init = unwrap(bound.initializer);
+      if (init && ts.isCallExpression(init) && isCreateRequireCallee(init.expression)) return true;
+      return isRealRequireFunction(init, seen);
+    }
+    return false;
+  }
   function requireModuleKind(node) {
     node = unwrap(node);
-    if (!node || !ts.isCallExpression(node) || !ts.isIdentifier(node.expression) || node.expression.text !== 'require') return null;
+    if (!node || !ts.isCallExpression(node) || !isRealRequireFunction(node.expression)) return null;
     const arg = node.arguments[0];
     if (!arg || !ts.isStringLiteralLike(arg)) return null;
     if (/^(?:node:)?fs$/.test(arg.text)) return 'fs';
@@ -1662,15 +1706,16 @@ function readsFileUrlPathname(ts, node) {
     || (base && ts.isStringLiteralLike(base) && /^file:/i.test(base.text));
 }
 
-function hostTestAndScriptViolations() {
+function hostTestAndScriptViolations(root = ROOT, env = process.env) {
+  if (!existsSync(path.join(root, 'apps', 'host'))) return [];
   const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
-    'apps/host/'], { cwd: ROOT, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }).split('\0');
+    'apps/host/'], { cwd: root, env, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }).split('\0');
   const violations = [];
   for (const file of files) {
     if (!/\.(?:[cm]?[jt]sx?|sh|bash|zsh|py|ps1|bat|cmd)$/i.test(file)) continue;
     if (!/(?:^|\/)(?:scripts|__tests__|__fixtures__|fixtures?|tests?|test-support|e2e)\//.test(file)
         && !/(?:\.(?:test|spec|selftest|e2e)\.|[.-]fixture\.|(?:^|\/)(?:break(?:s|-it)?|mutation)[.-])/.test(file)) continue;
-    const fullPath = path.join(ROOT, file);
+    const fullPath = path.join(root, file);
     if (!existsSync(fullPath)) continue;
     const source = readFileSync(fullPath, 'utf8');
     if (!/\b(?:pathname|pkill|killall|pgrep|pidof|taskkill(?:\.exe)?|Stop-Process|Get-Process)\b/i.test(source)) continue;
@@ -1785,22 +1830,23 @@ function parseBaseline(text, label) {
   return { files: body.files, rules };
 }
 
-function readBaseline() {
-  if (!existsSync(BASELINE_PATH)) return { files: {}, rules: [] };
-  return parseBaseline(readFileSync(BASELINE_PATH, 'utf8'), BASELINE_REL);
+function readBaseline(root = ROOT) {
+  const baselinePath = path.join(root, BASELINE_REL);
+  if (!existsSync(baselinePath)) return { files: {}, rules: [] };
+  return parseBaseline(readFileSync(baselinePath, 'utf8'), BASELINE_REL);
 }
 
-function readTrustedBaseline() {
-  const event = process.env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')) : {};
-  const remoteBase = process.env.GITHUB_BASE_REF ? 'refs/remotes/origin/' + process.env.GITHUB_BASE_REF : null;
-  const eventName = process.env.GITHUB_EVENT_NAME;
+function readTrustedBaseline(root = ROOT, env = process.env) {
+  const event = env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8')) : {};
+  const remoteBase = env.GITHUB_BASE_REF ? 'refs/remotes/origin/' + env.GITHUB_BASE_REF : null;
+  const eventName = env.GITHUB_EVENT_NAME;
   let ref;
   if (eventName === 'pull_request') ref = event.pull_request?.base?.sha ?? remoteBase;
   else if (eventName === 'merge_group') ref = event.merge_group?.base_sha;
   else if (eventName === 'push') ref = event.before;
   else ref = remoteBase ?? 'refs/remotes/origin/main';
   if (!ref || /^0+$/.test(ref)) throw new Error('trusted Git base is unavailable for ' + (eventName || 'local check'));
-  const git = args => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const git = args => execFileSync('git', args, { cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   let commit;
   let entry;
   try {
@@ -1819,27 +1865,32 @@ function readTrustedBaseline() {
   return { files: parsed.files, rules: parsed.rules, commit };
 }
 
-function writeBaseline(files) {
+function writeBaseline(files, root = ROOT) {
+  const baselinePath = path.join(root, BASELINE_REL);
   const sorted = Object.fromEntries(Object.entries(files).sort(([a], [b]) => a.localeCompare(b)));
   const body = {
     description: 'Ratchet baseline for scripts/check-test-hygiene.mjs. Counts may only go down; see engineering-conventions.md §3.2.',
     rules: [...RULES],
     files: sorted,
   };
-  writeFileSync(BASELINE_PATH, `${JSON.stringify(body, null, 2)}\n`);
+  writeFileSync(baselinePath, `${JSON.stringify(body, null, 2)}\n`);
 }
 
-export async function main(args = process.argv.slice(2)) {
-  const trusted = readTrustedBaseline();
-  const hasBaseline = existsSync(BASELINE_PATH);
-  const baselineData = readBaseline();
+export async function main(
+  args = process.argv.slice(2),
+  { root = ROOT, env = process.env, log = console.log, error = console.error } = {},
+) {
+  const baselinePath = path.join(root, BASELINE_REL);
+  const trusted = readTrustedBaseline(root, env);
+  const hasBaseline = existsSync(baselinePath);
+  const baselineData = readBaseline(root);
   const baseline = baselineData.files;
   if (!hasBaseline && (trusted.files !== null || !args.includes('--update'))) throw new Error('baseline is missing: ' + BASELINE_REL);
-  if (trusted.files === null) console.log('[test-hygiene] bootstrap: trusted base ' + trusted.commit + ' has no baseline yet');
+  if (trusted.files === null) log('[test-hygiene] bootstrap: trusted base ' + trusted.commit + ' has no baseline yet');
   else if (!args.includes('--update')) {
     const raised = compareWithBaseline(baseline, trusted.files, trusted.rules).violations;
     if (raised.length > 0) {
-      for (const item of raised) console.error('[test-hygiene] baseline cannot increase ' + item.file + ' ' + item.rule + ': ' + item.limit + ' -> ' + item.current);
+      for (const item of raised) error('[test-hygiene] baseline cannot increase ' + item.file + ' ' + item.rule + ': ' + item.limit + ' -> ' + item.current);
       return 1;
     }
     const localRuleSet = new Set(baselineData.rules);
@@ -1847,12 +1898,12 @@ export async function main(args = process.argv.slice(2)) {
       throw new Error('invalid baseline rules: missing tracked rule(s) from trusted base');
     }
   }
-  const hostViolations = hostTestAndScriptViolations();
+  const hostViolations = hostTestAndScriptViolations(root, env);
   if (hostViolations.length) {
-    for (const violation of hostViolations) console.error('[test-hygiene] ' + violation);
+    for (const violation of hostViolations) error('[test-hygiene] ' + violation);
     return 1;
   }
-  const counts = await scanRepository();
+  const counts = await scanRepository(root);
   const { violations, tightenable } = compareWithBaseline(counts, baseline);
   if (args.includes('--update')) {
     const trustedRuleSet = new Set(trusted.rules);
@@ -1863,8 +1914,8 @@ export async function main(args = process.argv.slice(2)) {
     const lockedRules = RULES.filter(rule => trustedRuleSet.has(rule) || localRuleSet.has(rule));
     const lockedViolations = hasBaseline ? compareWithBaseline(counts, baseline, lockedRules).violations : [];
     if (lockedViolations.length > 0) {
-      for (const v of lockedViolations) console.error(`refusing to raise ${v.rule} for ${v.file}: ${v.limit} -> ${v.current}`);
-      console.error('[test-hygiene] --update only tightens the baseline; fix the new hits instead.');
+      for (const v of lockedViolations) error(`refusing to raise ${v.rule} for ${v.file}: ${v.limit} -> ${v.current}`);
+      error('[test-hygiene] --update only tightens the baseline; fix the new hits instead.');
       return 1;
     }
     const next = {};
@@ -1877,27 +1928,27 @@ export async function main(args = process.argv.slice(2)) {
     if (trusted.files !== null) {
       const raised = compareWithBaseline(next, trusted.files, trusted.rules).violations;
       if (raised.length > 0) {
-        for (const item of raised) console.error('[test-hygiene] baseline cannot increase ' + item.file + ' ' + item.rule + ': ' + item.limit + ' -> ' + item.current);
+        for (const item of raised) error('[test-hygiene] baseline cannot increase ' + item.file + ' ' + item.rule + ': ' + item.limit + ' -> ' + item.current);
         return 1;
       }
     }
-    writeBaseline(next);
-    console.log(`[test-hygiene] baseline updated: ${Object.keys(next).length} files`);
+    writeBaseline(next, root);
+    log(`[test-hygiene] baseline updated: ${Object.keys(next).length} files`);
     return 0;
   }
   if (violations.length === 0) {
     if (tightenable.length > 0) {
-      console.error(`[test-hygiene] FAIL — ${tightenable.length} baseline entries can be tightened; run node scripts/check-test-hygiene.mjs --update`);
+      error(`[test-hygiene] FAIL — ${tightenable.length} baseline entries can be tightened; run node scripts/check-test-hygiene.mjs --update`);
       return 1;
     }
-    console.log(`[test-hygiene] PASS (${Object.keys(counts).length} files within baseline)`);
+    log(`[test-hygiene] PASS (${Object.keys(counts).length} files within baseline)`);
     return 0;
   }
   for (const v of violations) {
-    console.error(`❌ [${v.rule}] ${v.file}: ${v.current} unjustified hit(s), baseline allows ${v.limit}`);
-    console.error(`   ${HINTS[v.rule]}`);
+    error(`❌ [${v.rule}] ${v.file}: ${v.current} unjustified hit(s), baseline allows ${v.limit}`);
+    error(`   ${HINTS[v.rule]}`);
   }
-  console.error('[test-hygiene] FAIL — see docs/dev-rules/engineering-conventions.md §3.2');
+  error('[test-hygiene] FAIL — see docs/dev-rules/engineering-conventions.md §3.2');
   return 1;
 }
 
