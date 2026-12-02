@@ -331,13 +331,19 @@ describe('plugin harness registry', () => {
 
     // After idle TTL, a transient null keeps the previous snapshot and retries after 5m backoff.
     now += 30 * 60_000;
-    expect(await registry.readUsage(key, undefined, { reportWorkerFailure: true })).toEqual(good);
+    const onProbeResult = vi.fn();
+    const options = { reportWorkerFailure: true, onProbeResult };
+    const probes = await Promise.all([registry.readUsage(key, undefined, options), registry.readUsage(key, undefined, options)]);
+    expect(probes).toEqual([good, good]);
+    expect(onProbeResult.mock.calls).toEqual([[null], [null]]);
     expect(read).toHaveBeenCalledTimes(3);
     now += 4 * 60_000;
-    expect(await registry.readUsage(key)).toEqual(good);
+    expect(await registry.readUsage(key, undefined, options)).toEqual(good);
+    expect(onProbeResult).toHaveBeenCalledTimes(2);
     expect(read).toHaveBeenCalledTimes(3);
     now += 60_000;
-    expect(await registry.readUsage(key)).toEqual(recovered);
+    expect(await registry.readUsage(key, undefined, options)).toEqual(recovered);
+    expect(onProbeResult).toHaveBeenLastCalledWith(recovered);
     expect(read).toHaveBeenCalledTimes(4);
   });
 

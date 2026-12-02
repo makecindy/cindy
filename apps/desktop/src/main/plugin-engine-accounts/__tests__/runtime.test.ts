@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -39,7 +40,8 @@ const h = vi.hoisted(() => ({
   files: new Map<string, unknown>(),
   cooling: {} as Record<string, Record<string, unknown>>,
   status: new Map<string, { state: 'signed-in' | 'signed-out'; identity?: { email?: string }; fingerprint?: string; models?: string[]; verification?: { url: string } }>(),
-  usage: new Map<string, { updatedAt: number; windows?: Array<{ label: string; remainingPercent: number; resetsAt?: number; windowMinutes?: number; models?: string[] }> } | null>(),
+  usage: new Map<string, GhostHarnessUsage | null>(),
+  usageFallback: new Map<string, GhostHarnessUsage>(),
   login: vi.fn(),
   invalidateUsage: vi.fn(),
   clearCooling: vi.fn(async () => undefined),
@@ -85,7 +87,12 @@ vi.mock('../../provider-group/coolingStore.js', () => ({
 vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
   getPluginHarnessRegistry: () => ({ list: () => h.harnesses }),
   readPluginHarnessAccountStatus: vi.fn(async (_key: string, dir?: string) => h.status.get(dir ? path.basename(dir) : 'default') ?? null),
-  readPluginHarnessUsage: async (_key: string, dir?: string) => h.usage.get(dir ? path.basename(dir) : 'default') ?? null,
+  readPluginHarnessUsage: async (_key: string, dir?: string, options?: { onProbeResult?(usage: GhostHarnessUsage | null): void }) => {
+    const id = dir ? path.basename(dir) : 'default';
+    const usage = h.usage.get(id) ?? null;
+    options?.onProbeResult?.(usage);
+    return usage ?? h.usageFallback.get(id) ?? null;
+  },
   invalidatePluginHarnessUsage: h.invalidateUsage,
   loginPluginHarnessAccount: h.login,
   cancelPluginHarnessAccountLogin: async () => undefined,
@@ -125,6 +132,8 @@ beforeEach(async () => {
   h.files.clear();
   h.cooling = {};
   h.status.clear();
+  h.usage.clear();
+  h.usageFallback.clear();
   h.login.mockReset();
   h.invalidateUsage.mockReset();
   h.clearCooling.mockReset();
@@ -883,7 +892,7 @@ describe('plugin engine account pool', () => {
   // 2026-12-02 (unit): when pluginHarnesses preserves the last valid quota across transient null
   // probes, signing out or hitting a verification challenge must invalidate that preserved quota
   // immediately on status read.
-  it('invalidates cached quota when a signed-in account signs out or requires verification', async () => {
+  it('invalidates cached quota on sign-out without resetting backoff on repeated signed-out reads', async () => {
     h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
     h.usage.set(A, { updatedAt: Date.now(), windows: [{ label: 'Quota', remainingPercent: 80 }] });
     const before = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER });
@@ -897,6 +906,38 @@ describe('plugin engine account pool', () => {
     expect(h.invalidateUsage).toHaveBeenCalledWith(ENGINE, expect.stringContaining(A));
     expect(after.accounts.find(account => account.id === A)).toMatchObject({ status: 'signed-out' });
     expect(after.accounts.find(account => account.id === A)?.usage).toBeUndefined();
+
+    h.usage.set(A, null);
+    h.invalidateUsage.mockClear();
+    const repeated = await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(repeated.accounts.find(account => account.id === A)?.usage).toBeUndefined();
+    expect(h.invalidateUsage).not.toHaveBeenCalled();
+  });
+
+  it('shows a newly discovered verification challenge even if the quota probe returns cached usage', async () => {
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    const quota = { updatedAt: Date.now(), windows: [{ label: 'Quota', remainingPercent: 80 }] };
+    h.usage.set(A, quota);
+    h.usageFallback.set(A, quota);
+    const before = await readPluginEnginePoolView(PROVIDER);
+    expect(before.accounts.find(account => account.id === A)).toMatchObject({ usage: { plugin: quota } });
+
+    const url = 'https://example.com/verify';
+    const readQuota = h.usage.get.bind(h.usage);
+    const usageProbe = vi.spyOn(h.usage, 'get').mockImplementation(id => {
+      if (id !== A) return readQuota(id);
+      h.status.set(A, { state: 'signed-in', verification: { url } });
+      return null;
+    });
+    try {
+      const after = await readPluginEnginePoolView(PROVIDER, undefined, true);
+      const account = after.accounts.find(entry => entry.id === A);
+      expect(account).toMatchObject({ status: 'unavailable', authIssue: 'verification-required', verificationUrl: url });
+      expect(account?.usage).toBeUndefined();
+      expect(listPluginEnginePoolSources(PROVIDER, 'gemini-4-neon').find(source => source.id === A)?.usable).toBe(false);
+    } finally {
+      usageProbe.mockRestore();
+    }
   });
 });
 

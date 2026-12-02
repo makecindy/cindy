@@ -360,11 +360,10 @@ async function readStatus(
     if (previous && (previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed
       || needsVerification(previous) !== needsVerification(snapshot)))
       changed(ref.engineKey);
-    // Signing out or hitting a verification challenge invalidates any preserved quota snapshot.
-    const lostAccess = !snapshot.failed && (snapshot.status?.state === 'signed-out' || needsVerification(snapshot));
-    if (lostAccess && (snapshot.status?.state === 'signed-out' || state.usage.get(key)?.usage)) {
+    const hadUsage = !!state.usage.get(key)?.usage;
+    if (blocksUsage(snapshot) && (hadUsage || (previous?.status?.state === 'signed-in' && !blocksUsage(previous)))) {
       invalidatePluginHarnessUsage(ref.engineKey, dirOf(ref, accountId));
-      if (state.usage.get(key)?.usage) {
+      if (hadUsage) {
         state.usage.set(key, { usage: null, at: Date.now() });
         changed(ref.engineKey, 'usage');
       }
@@ -375,7 +374,8 @@ async function readStatus(
         // A quota read may still be finishing when status changes. Let it finish before invalidating
         // both caches, so its stale null cannot win and the registry's manual cooldown is cleared.
         await state.usageFlights.get(key)?.catch(() => {});
-        if (runtime !== state) return;
+        const current = state.status.get(key);
+        if (runtime !== state || current?.status?.state !== 'signed-in' || blocksUsage(current)) return;
         invalidatePluginHarnessUsage(ref.engineKey, dirOf(ref, accountId));
         await readUsage(state, ref, accountId, true);
       })().catch(() => {});
@@ -426,33 +426,31 @@ async function readUsage(
   if (flight) return flight;
   const read = (async () => {
     let usage: GhostHarnessUsage | null = null;
+    let probeResult: GhostHarnessUsage | null | undefined;
     try {
-      const dir = dirOf(ref, accountId);
-      usage = await (force
-        ? readPluginHarnessUsage(ref.engineKey, dir, { force: true })
-        : dir === undefined
-          ? readPluginHarnessUsage(ref.engineKey)
-          : readPluginHarnessUsage(ref.engineKey, dir));
+      usage = await readPluginHarnessUsage(ref.engineKey, dirOf(ref, accountId), {
+        force,
+        onProbeResult: result => { probeResult = result; },
+      });
     } catch {
       usage = cached?.usage ?? null;
     }
-    if (runtime === state) {
-      const readAt = Date.now();
-      state.usage.set(key, { usage, at: readAt });
-      if (JSON.stringify(cached?.usage ?? null) !== JSON.stringify(usage)) changed(ref.engineKey, 'usage');
-      if (usage?.windows?.length) reconcileCoolingWithUsage(state, ref.engineKey, accountId, usage, readAt);
-      // The plugin learns that an account needs verification (or no longer does) from reading its
-      // quota. A status asked before this read ended cannot know: when the quota first appears or
-      // goes away and the status disagrees, ask again, so a new account shows its verification step
-      // right after sign-in instead of an empty quota. A quota that stays empty asks nothing more.
-      if (!cached || (cached.usage === null) !== (usage === null)) void (async () => {
-        await state.statusFlights.get(key)?.catch(() => {});
-        const snapshot = state.status.get(key);
-        if (runtime === state && snapshot && !snapshot.failed && snapshot.requestedAt <= readAt
-          && snapshot.status?.state === 'signed-in' && (usage === null) !== needsVerification(snapshot))
-          await readStatus(state, ref, accountId, true);
-      })().catch(() => {});
+    const probedAt = Date.now();
+    if (probeResult !== undefined && runtime === state) {
+      await state.statusFlights.get(key);
+      const snapshot = state.status.get(key);
+      if (runtime === state && snapshot?.status?.state === 'signed-in' && snapshot.requestedAt <= probedAt
+        && (probeResult === null) !== needsVerification(snapshot)) {
+        await readStatus(state, ref, accountId, true);
+      }
     }
+    if (runtime !== state) return null;
+    if (blocksUsage(state.status.get(key))) usage = null;
+    const readAt = Date.now();
+    const previousUsage = state.usage.get(key)?.usage ?? null;
+    state.usage.set(key, { usage, at: readAt });
+    if (JSON.stringify(previousUsage) !== JSON.stringify(usage)) changed(ref.engineKey, 'usage');
+    if (usage?.windows?.length) reconcileCoolingWithUsage(state, ref.engineKey, accountId, usage, readAt);
     return usage;
   })();
   state.usageFlights.set(key, read);
@@ -549,6 +547,10 @@ function reconcileCoolingWithUsage(
 /** Signed in, but the provider wants the account verified in a browser before it can be used. */
 function needsVerification(snapshot: StatusSnapshot | undefined): boolean {
   return snapshot?.status?.state === 'signed-in' && !!snapshot.status.verification;
+}
+
+function blocksUsage(snapshot: StatusSnapshot | undefined): boolean {
+  return snapshot?.status?.state === 'signed-out' || needsVerification(snapshot);
 }
 
 function signedInFor(snapshot: StatusSnapshot | undefined, account: PluginEngineAccountConfig): boolean {
