@@ -13819,6 +13819,19 @@
       "busyDescription": "Bisa menunggu giliran ini selesai lalu pindah ke “{{device}}”, atau hentikan giliran ini dan pindah sekarang.",
       "busyWait": "Pindah Setelah Selesai",
       "busyStop": "Hentikan dan Pindahkan",
+      "homeUnresponsive": "Status komputer utama “{{device}}” belum dapat dikonfirmasi saat ini, jadi belum bisa diminta menyerahkan {{name}}. Coba lagi nanti, atau paksa {{name}} untuk lanjut di komputer ini.",
+      "homeUnresponsive_unnamed": "Status komputer utama belum dapat dikonfirmasi saat ini, jadi belum bisa diminta menyerahkan {{name}}. Coba lagi nanti, atau paksa {{name}} untuk lanjut di komputer ini.",
+      "checkingHome": "Memeriksa status komputer utama “{{device}}”…",
+      "checkingHome_unnamed": "Memeriksa status komputer utama…",
+      "checkingHomeWait": "Memeriksa status komputer utama. Proses ini bisa memakan waktu sekitar setengah menit.",
+      "checkingHomeForced": "Memeriksa status komputer utama untuk terakhir kalinya. Proses ini bisa memakan waktu beberapa detik.",
+      "forceHere": "Paksa Lanjut di Komputer Ini…",
+      "forceTitle": "Tidak Dapat Mengonfirmasi Status Komputer Utama “{{device}}”",
+      "forceTitle_unnamed": "Tidak Dapat Mengonfirmasi Status Komputer Utama",
+      "forceDescription": "“{{device}}” tidak merespons, jadi statusnya tidak dapat dikonfirmasi dan tidak bisa menyerahkan {{name}}. Disarankan mencoba lagi nanti. Jika kamu memaksa {{name}} lanjut di komputer ini, obrolan dan detail yang belum tersinkron dari komputer itu mungkin hilang, dan balasan yang sedang berjalan di sana tidak akan ditunggu.",
+      "forceDescription_unnamed": "Komputer utama tidak merespons, jadi statusnya tidak dapat dikonfirmasi dan tidak bisa menyerahkan {{name}}. Disarankan mencoba lagi nanti. Jika kamu memaksa {{name}} lanjut di komputer ini, obrolan dan detail yang belum tersinkron dari komputer itu mungkin hilang, dan balasan yang sedang berjalan di sana tidak akan ditunggu.",
+      "forceAction": "Paksa Lanjut di Sini",
+      "forceLater": "Coba Lagi Nanti",
       "waitingForTurn": "Menunggu {{name}} selesai membalas, lalu memindahkannya ke “{{device}}”…",
       "mergeLabel": "Gabungkan Cindy Duplikat",
       "mergeHint": "Kamu punya {{count}} Cindy: {{devices}}",
@@ -13854,7 +13867,10 @@
         "loadFailed": "Profil belum dapat dibaca. Coba lagi.",
         "backupFailed": "Pencadangan profil asli gagal, jadi koreksimu belum diterapkan. Periksa ruang disk yang tersedia lalu coba lagi.",
         "saveFailed": "Rekan belum dipulihkan. Isianmu tetap tersimpan di sini. Coba lagi nanti.",
-        "reload": "Muat Ulang Profil"
+        "reload": "Muat Ulang Profil",
+        "repairOnHome": "Komputer utama “{{device}}” sudah kembali online, tetapi versi Cindy di sana belum mendukung penerapan koreksi profil ini saat penyerahan. Ubah profil di “{{device}}” atau perbarui Cindy di sana terlebih dahulu; isianmu tetap tersimpan di sini.",
+        "repairOnHome_unnamed": "Komputer utama sudah kembali online, tetapi versi Cindy di sana belum mendukung penerapan koreksi profil ini saat penyerahan. Ubah profil atau perbarui Cindy di komputer itu terlebih dahulu; isianmu tetap tersimpan di sini.",
+        "localBusy": "Komputer ini sedang memproses pemulihan atau penyuntingan profil untuk Rekan ini. Isianmu tetap tersimpan di sini; coba lagi sebentar lagi."
       }
     },
     "market": {
