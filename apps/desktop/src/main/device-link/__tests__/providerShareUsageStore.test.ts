@@ -1223,4 +1223,75 @@ describe('provider share usage store', () => {
     expect(afterClockCorrection.listActiveDirectReceiptRoutes(baseUnrevokedRoute.ownerScope)
       .some((r) => r.sessionId === 'revoked-session')).toBe(false);
   });
+
+  // Unit, production ledger entry (Codex PR #14833 P1 + symmetric load-discard audit):
+  // Previous test only covered overlay routes expiring after an in-process write. Base-only
+  // routes discarded as expired during load() and base-only locations discarded due to a
+  // cleaned target must also emit delta tombstones (surviving a failed delta retry) so neither
+  // can resurrect on restart after a backward clock correction or a later cleanup-epoch reset.
+  it('tombstones base-only routes and cleanup-cleared locations discarded during load across delta writes and retries', async () => {
+    const baseTime = new Date('2026-11-08T12:00:00Z').getTime();
+    const file = path.join(dir, 'load-discard-tombstones.json');
+    const deltaFile = `${file}.delta.json`;
+    const baseExpiredRoute = {
+      ...directRoute(baseTime),
+      sessionId: 'base-expired-on-load',
+      generation: '66666666-6666-4666-8666-666666666666',
+      committedAt: baseTime,
+    };
+    const cleanedGuestRoute = {
+      ...directRoute(baseTime),
+      memberId: 'cleaned-member',
+      guestDeviceId: 'cleaned-guest',
+      sessionId: 'stale-cleaned-location',
+      generation: '77777777-7777-4777-8777-777777777777',
+      committedAt: baseTime,
+    };
+    const seedLocations = Array.from({ length: 70 }, (_, i) => ({
+      ...directRoute(baseTime),
+      sessionId: `load-seed-${i}`,
+      committedAt: baseTime - 60_000,
+    }));
+    fs.writeFileSync(file, JSON.stringify({
+      version: 1,
+      snapshotId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4',
+      rows: [],
+      directReceiptRoutes: [baseExpiredRoute],
+      directTaskLocations: [...seedLocations, cleanedGuestRoute],
+      directCleanupTargets: [
+        { ...baseExpiredRoute, cleanupEpoch: 1 },
+        { ...cleanedGuestRoute, cleanupEpoch: 1, cleaned: true },
+      ],
+    }));
+
+    // Load under a forward clock jump past baseExpiredRoute's lease + grace so load() discards
+    // both the base-only expired route and the cleaned guest's stale base location.
+    let jumpedNow = baseExpiredRoute.expiresAt + 31 * 60_000;
+    const store = createProviderShareUsageStore(file, { now: () => jumpedNow });
+    expect(store.listActiveDirectReceiptRoutes(baseExpiredRoute.ownerScope)).toEqual([]);
+    expect(store.findDirectTaskLocation(cleanedGuestRoute)).toBeNull();
+
+    // Register a new route for the previously cleaned guest (which clears `cleaned` on its
+    // cleanup target via delta): fail the first rename once to verify load-time tombstones
+    // survive write rollback and are still emitted on the retry.
+    const nextRouteForCleanedGuest = {
+      ...directRoute(jumpedNow),
+      memberId: cleanedGuestRoute.memberId,
+      guestDeviceId: cleanedGuestRoute.guestDeviceId,
+      sessionId: 'fresh-task-after-cleanup',
+      generation: '88888888-8888-4888-8888-888888888888',
+    };
+    vi.spyOn(fsp, 'rename').mockRejectedValueOnce(new Error('load tombstone delta failed'));
+    await expect(store.registerDirectReceiptRoute(nextRouteForCleanedGuest)).rejects.toThrow('load tombstone delta failed');
+    await store.registerDirectReceiptRoute(nextRouteForCleanedGuest);
+    expect(fs.existsSync(deltaFile)).toBe(true);
+
+    // Process restarts after wall clock is corrected backward before baseExpiredRoute.expiresAt:
+    // neither the load-discarded base route nor the pre-cleanup base location may resurrect.
+    const correctedNow = baseExpiredRoute.expiresAt - 10 * 60_000;
+    const restarted = createProviderShareUsageStore(file, { now: () => correctedNow });
+    expect(restarted.listActiveDirectReceiptRoutes(baseExpiredRoute.ownerScope)
+      .some((r) => r.sessionId === 'base-expired-on-load')).toBe(false);
+    expect(restarted.findDirectTaskLocation(cleanedGuestRoute)).toBeNull();
+  });
 });

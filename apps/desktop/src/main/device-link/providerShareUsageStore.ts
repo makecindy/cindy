@@ -555,8 +555,10 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
   const dirtyRowKeys = new Set<string>();
   const dirtyStandbyKeys = new Set<string>();
   const dirtyRouteDelKeys = new Set<string>();
+  const dirtyLocationDelKeys = new Set<string>();
   const dirtyUsageIds = new Map<string, number>();
   let dirtyIncomplete = false;
+  let migrationNeedsBaseCompaction = false;
   // Base snapshot anchor + incremental atomic delta overlay avoid re-serializing multi-MB
   // historical rows & task locations on every direct route grant/commit/revoke.
   let baseSnapshotId: string | null = null;
@@ -569,6 +571,21 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
 
   const keyOf = (row: Pick<ProviderShareUsageRow, 'day' | 'shareId' | 'memberId' | 'kind' | 'providerId' | 'model'>) =>
     JSON.stringify([row.day, row.shareId, row.memberId, row.kind, row.providerId, row.model]);
+
+  const isDirectReceiptRouteExpired = (route: ProviderShareDirectReceiptRoute, at: number): boolean =>
+    route.expiresAt + DIRECT_RECEIPT_GRACE_MS <= at;
+
+  function pruneExpiredDirectReceiptRoutes(at: number): boolean {
+    let pruned = false;
+    for (const [key, route] of directReceiptRoutes) {
+      if (isDirectReceiptRouteExpired(route, at)) {
+        directReceiptRoutes.delete(key);
+        dirtyRouteDelKeys.add(key);
+        pruned = true;
+      }
+    }
+    return pruned;
+  }
 
   function ensureStaleTmpCleaned(): Promise<number> {
     staleTmpCleanupPromise ??= cleanupStaleTmpFiles(filePath, { activeTmpFiles }).catch(() => 0);
@@ -658,13 +675,17 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
       if (!loadedTargets.has(key)) loadedTargets.set(key, target);
     }
     const migrateLocations = parsed.directTaskLocations === undefined;
+    let migratedLegacyLocations = false;
     if (migrateLocations) {
       for (const route of legacyRoutes) {
         if (route.committedAt === undefined || route.revokedAt !== undefined) continue;
         const location = parseDirectTaskLocation(route)!;
         const key = directTaskLocationKey(location);
         const previous = loadedLocations.get(key);
-        if (!previous || previous.committedAt <= location.committedAt) loadedLocations.set(key, location);
+        if (!previous || previous.committedAt <= location.committedAt) {
+          loadedLocations.set(key, location);
+          migratedLegacyLocations = true;
+        }
       }
     }
     let loadedIncompleteThroughDay: string | null = null;
@@ -787,17 +808,26 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
       }
     }
 
+    const loadedLocationDelKeys: string[] = [];
     for (const [key, location] of loadedLocations) {
       const cleanup = loadedTargets.get(directCleanupKey({ ...location, cleanupEpoch: 0 }));
-      if (cleanup?.pendingId || cleanup?.cleaned) loadedLocations.delete(key);
+      if (cleanup?.pendingId || cleanup?.cleaned) {
+        loadedLocations.delete(key);
+        loadedLocationDelKeys.push(key);
+      }
     }
+    const loadNow = now();
+    const loadedRouteDelKeys: string[] = [];
     // All parsing/migration succeeded; publish the complete snapshot together.
     for (const [key, row] of loadedStandby) standbyTotals.set(key, row);
     for (const [key, member] of loadedMembers) memberGenerations.set(key, member);
     for (const [key, entry] of loadedUsageIds) recentUsageIds.set(key, entry[1]);
     for (const [key, route] of loadedRoutes) {
-      if (route.expiresAt + DIRECT_RECEIPT_GRACE_MS > now()) directReceiptRoutes.set(key, route);
+      if (isDirectReceiptRouteExpired(route, loadNow)) loadedRouteDelKeys.push(key);
+      else directReceiptRoutes.set(key, route);
     }
+    for (const key of loadedRouteDelKeys) dirtyRouteDelKeys.add(key);
+    for (const key of loadedLocationDelKeys) dirtyLocationDelKeys.add(key);
     for (const [key, target] of loadedTargets) directCleanupTargets.set(key, target);
     for (const [key, location] of loadedLocations) directTaskLocations.set(key, location);
     incompleteThroughDay = loadedIncompleteThroughDay;
@@ -805,6 +835,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     deltaState = loadedDelta;
     hadDeltaOnDisk = loadedHasDelta;
     staleDeltaOnDisk = loadedStaleDelta;
+    migrationNeedsBaseCompaction = migratedLegacyLocations;
     rows = loadedRows;
     // Explicit emptiness prevents a cleared location from being remigrated.
     if (migrateLocations || shouldPersistIncomplete) {
@@ -848,6 +879,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     flushedRowKeys: ReadonlySet<string>,
     flushedStandbyKeys: ReadonlySet<string>,
     flushedRouteDelKeys: ReadonlySet<string>,
+    flushedLocationDelKeys: ReadonlySet<string>,
     flushedUsageIds: ReadonlyMap<string, number>,
     incompleteChanged: boolean,
   ): void {
@@ -871,6 +903,9 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     }
     for (const key of flushedRouteDelKeys) {
       if (!directReceiptRoutes.has(key)) delEntry(target.routesSet, target.routesDel, key);
+    }
+    for (const key of flushedLocationDelKeys) {
+      if (!directTaskLocations.has(key)) delEntry(target.locationsSet, target.locationsDel, key);
     }
     for (const [id, at] of flushedUsageIds) target.recentUsageIdsSet.set(id, at);
     if (patch.rowsDel) for (const key of patch.rowsDel) delEntry(target.rowsSet, target.rowsDel, key);
@@ -913,7 +948,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     // unrevoked copy in the base snapshot can never be resurrected if the clock moves back.
     const currentNow = now();
     for (const [key, route] of [...target.routesSet]) {
-      if (route.expiresAt + DIRECT_RECEIPT_GRACE_MS <= currentNow) {
+      if (isDirectReceiptRouteExpired(route, currentNow)) {
         delEntry(target.routesSet, target.routesDel, key);
       }
     }
@@ -939,14 +974,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
       incompleteCleared = true;
     }
     for (const [id, at] of recentUsageIds) if (at < currentNow - USAGE_RETRY_DEDUP_MS) recentUsageIds.delete(id);
-    let prunedRoutes = false;
-    for (const [key, route] of directReceiptRoutes) {
-      if (route.expiresAt + DIRECT_RECEIPT_GRACE_MS <= currentNow) {
-        directReceiptRoutes.delete(key);
-        dirtyRouteDelKeys.add(key);
-        prunedRoutes = true;
-      }
-    }
+    const prunedRoutes = pruneExpiredDirectReceiptRoutes(currentNow);
     const { deletedRows, deletedStandby } = (writeOptions.forceBase || lastPrunedDay !== today || map.size > MAX_ROWS)
       ? prune(map)
       : { deletedRows: [] as string[], deletedStandby: [] as string[] };
@@ -960,12 +988,14 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     const flushedRowKeys = new Set(dirtyRowKeys);
     const flushedStandbyKeys = new Set(dirtyStandbyKeys);
     const flushedRouteDelKeys = new Set(dirtyRouteDelKeys);
+    const flushedLocationDelKeys = new Set(dirtyLocationDelKeys);
     const flushedUsageIds = new Map(dirtyUsageIds);
     const flushedIncomplete = dirtyIncomplete;
     dirty = false;
     dirtyRowKeys.clear();
     dirtyStandbyKeys.clear();
     dirtyRouteDelKeys.clear();
+    dirtyLocationDelKeys.clear();
     dirtyUsageIds.clear();
     dirtyIncomplete = false;
 
@@ -975,6 +1005,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
     let deltaBody: string | null = null;
     const canTryDelta = !writeOptions.forceBase
       && !cleanupPersistenceFailed
+      && !migrationNeedsBaseCompaction
       && baseSnapshotId !== null
       && baseScale >= deltaMinBaseEntries;
     if (canTryDelta) {
@@ -986,6 +1017,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
         flushedRowKeys,
         flushedStandbyKeys,
         flushedRouteDelKeys,
+        flushedLocationDelKeys,
         flushedUsageIds,
         flushedIncomplete || incompleteCleared,
       );
@@ -1034,6 +1066,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
       baseSnapshotId = nextSnapshotId;
       deltaState = emptyDeltaState();
       cleanupPersistenceFailed = false;
+      migrationNeedsBaseCompaction = false;
       if (hadDeltaOnDisk || staleDeltaOnDisk) {
         await fsp.rm(deltaPath, { force: true }).catch(() => undefined);
         hadDeltaOnDisk = false;
@@ -1046,6 +1079,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
       for (const key of flushedRowKeys) dirtyRowKeys.add(key);
       for (const key of flushedStandbyKeys) dirtyStandbyKeys.add(key);
       for (const key of flushedRouteDelKeys) dirtyRouteDelKeys.add(key);
+      for (const key of flushedLocationDelKeys) dirtyLocationDelKeys.add(key);
       for (const [id, at] of flushedUsageIds) if (!dirtyUsageIds.has(id)) dirtyUsageIds.set(id, at);
       if (flushedIncomplete || incompleteCleared) dirtyIncomplete = true;
       if (hadDirty || hadPruned || incompleteCleared || dirty) scheduleFlush();
@@ -1345,12 +1379,7 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
         if (!route.standbyOnly && !directTaskLocations.has(directTaskLocationKey(route)) && directTaskLocations.size >= MAX_DIRECT_TASK_LOCATIONS) {
           throw new Error('Direct task location ledger is full');
         }
-        for (const [key, saved] of directReceiptRoutes) {
-          if (saved.expiresAt + DIRECT_RECEIPT_GRACE_MS <= now()) {
-            directReceiptRoutes.delete(key);
-            dirtyRouteDelKeys.add(key);
-          }
-        }
+        pruneExpiredDirectReceiptRoutes(now());
         const key = directReceiptRouteKey(route);
         if (directReceiptRoutes.get(key)?.revokedAt !== undefined) {
           throw new Error('Direct receipt route was revoked');
@@ -1620,7 +1649,8 @@ export function createProviderShareUsageStore(filePath: string, options: Provide
       load();
       // The returned operation rejects on disk failure; the queue remains usable for retry.
       await serializeMutation(async () => {
-        if (dirty || hasDelta() || cleanupPersistenceFailed || staleDeltaOnDisk) {
+        if (dirty || hasDelta() || cleanupPersistenceFailed || staleDeltaOnDisk
+          || migrationNeedsBaseCompaction || dirtyRouteDelKeys.size > 0 || dirtyLocationDelKeys.size > 0) {
           await writeChanges({}, { forceBase: true });
         }
       });
