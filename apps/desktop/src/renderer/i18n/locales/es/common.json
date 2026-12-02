@@ -4490,7 +4490,8 @@
           },
           "codexContextUnknown": "Configuración CLI no disponible",
           "codexContextValues": "Total {{total}} · Utilizable {{usable}} · Compactación automática {{compact}} tokens",
-          "contextLimitGptHint": "GPT tiene como valor predeterminado como máximo 272K; puedes configurarlo en 1M aquí. Codex aplica la ventana y el umbral de compactación automática juntos, conservando un 5 % de espacio libre. La capacidad real depende del servicio del modelo."
+          "contextLimitGptHint": "GPT tiene como valor predeterminado como máximo 272K; puedes configurarlo en 1M aquí. Codex aplica la ventana y el umbral de compactación automática juntos, conservando un 5 % de espacio libre. La capacidad real depende del servicio del modelo.",
+          "contextLimitClaudeHint": "Los modelos Claude de 1M usan como máximo 400K de contexto por defecto para ahorrar consumo; aquí puedes ampliarlo hasta 1M. Se aplica a todos los motores disponibles para este modelo en ejecuciones posteriores. La capacidad real depende del servicio del modelo."
         },
         "kindFilter": {
           "all": "Todo",

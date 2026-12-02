@@ -4394,7 +4394,8 @@
           },
           "codexContextUnknown": "未讀得 CLI 之設",
           "codexContextValues": "全窗 {{total}} · 可用 {{usable}} · 自縮於 {{compact}} tokens",
-          "contextLimitGptHint": "GPT 預設至多用 272K；可於此自訂為 1M。Codex 將同套視窗與自動壓縮門檻，留 5% 餘量；實際容量受模型服務所限。"
+          "contextLimitGptHint": "GPT 預設至多用 272K；可於此自訂為 1M。Codex 將同套視窗與自動壓縮門檻，留 5% 餘量；實際容量受模型服務所限。",
+          "contextLimitClaudeHint": "Claude 1M 模型預設至多用 400K 上下文以省耗用；可於此自訂至 1M。施於此模型諸可用引擎，後續執行生效。實際可用長度仍受模型服務所限。"
         },
         "kindFilter": {
           "all": "全",

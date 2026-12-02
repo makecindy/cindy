@@ -4436,7 +4436,8 @@
           },
           "codexContextUnknown": "CLI-Konfiguration nicht verfügbar",
           "codexContextValues": "Gesamt {{total}} · Nutzbar {{usable}} · Automatische Komprimierung {{compact}} Tokens",
-          "contextLimitGptHint": "GPT verwendet standardmäßig höchstens 272K; hier kannst du 1M einstellen. Codex wendet das Kontextfenster und den Schwellenwert für die automatische Komprimierung gemeinsam an und hält dabei 5 % Reserve frei. Die tatsächliche Kapazität hängt vom Modelldienst ab."
+          "contextLimitGptHint": "GPT verwendet standardmäßig höchstens 272K; hier kannst du 1M einstellen. Codex wendet das Kontextfenster und den Schwellenwert für die automatische Komprimierung gemeinsam an und hält dabei 5 % Reserve frei. Die tatsächliche Kapazität hängt vom Modelldienst ab.",
+          "contextLimitClaudeHint": "Claude-1M-Modelle verwenden standardmäßig höchstens 400K Kontext, um den Verbrauch zu senken; hier kannst du bis zu 1M einstellen. Gilt bei nachfolgenden Ausführungen für alle verfügbaren Engines dieses Modells. Die tatsächliche Kapazität hängt vom Modelldienst ab."
         },
         "kindFilter": {
           "all": "Alle",
