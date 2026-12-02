@@ -113,6 +113,48 @@ it('treats a false clear as released only when a newer share replaced the bytes'
   expect(native.clearSnapshot).toHaveBeenCalledExactlyOnceWith(bytes);
 });
 
+// 测试价值：真实 getSharedPayloads／clearSharedPayloads；可观察结果是较旧批次在较新分享被
+// 持久清空、槽位为空后仍能完成确认。依据：单槽被较新分享覆盖并领取后，旧批次确认时 clear
+// 返回 false、回读为空，会被永久当成 ACK_FAILED，旧分享在本次运行中再也无法领取。
+// 缺口：既有用例只覆盖「较新快照仍可回读」的替换路径。最小失败输入：A 捕获 → B 覆盖并清空 → 确认 A。tier：unit。
+it('releases an earlier capture once a newer share was durably cleared', () => {
+  const first = '[{"type":"url","value":"https://example.invalid/a"}]';
+  const second = '[{"type":"url","value":"https://example.invalid/b"}]';
+  let slot: string | null = first;
+  native.readSnapshot.mockImplementation(() => slot);
+  native.clearSnapshot.mockImplementation((expected: string) => {
+    if (slot !== expected) return false;
+    slot = null;
+    return true;
+  });
+  const older = getSharedPayloads();
+  slot = second;
+  const newer = getSharedPayloads();
+  clearSharedPayloads(newer);
+  expect(slot).toBeNull();
+  native.clearSnapshot.mockClear();
+  expect(() => clearSharedPayloads(older)).not.toThrow();
+  // The slot is already empty; the released fact, not a blind clear, proves it.
+  expect(native.clearSnapshot).not.toHaveBeenCalled();
+});
+
+// Merely reading a newer share must not release an earlier capture: if that
+// newer snapshot is then dropped by a failed write, the older bytes are still
+// unproven and must keep failing instead of being handed off silently.
+it('does not release an earlier capture when a newer one was only read', () => {
+  const first = '[{"type":"url","value":"https://example.invalid/read-a"}]';
+  const second = '[{"type":"url","value":"https://example.invalid/read-b"}]';
+  let slot: string | null = first;
+  native.readSnapshot.mockImplementation(() => slot);
+  const older = getSharedPayloads();
+  slot = second;
+  getSharedPayloads();
+  // A failed write leaves the slot empty in memory; nothing was durably released.
+  slot = null;
+  native.clearSnapshot.mockReturnValue(false);
+  expect(() => clearSharedPayloads(older)).toThrow('INCOMING_SHARE_ACK_FAILED');
+});
+
 // A failed tombstone flush keeps in-process rejection state, so a filtered read
 // returning null proves nothing; the failure must survive an unprovable clear.
 it('keeps the failure when neither the tombstone nor the slot clear succeeds', () => {

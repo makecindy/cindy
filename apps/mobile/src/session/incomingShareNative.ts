@@ -13,6 +13,25 @@ const native = requireOptionalNativeModule<{
 }>('CindyIncomingShare');
 const snapshots = new WeakMap<SharePayload[], string>();
 const shareIds = new WeakMap<SharePayload[], string>();
+// The slot stores exactly one snapshot. Captures are numbered in read order;
+// once a capture's bytes are durably released, every earlier capture must be
+// gone too: the slot either replaced it or was already empty by then. Tracking
+// that fact keeps an older batch claimable after a newer share was consumed
+// from the (now empty) slot, without treating an unexplained empty read as a
+// release. A capture is never released by a *later* capture merely being read.
+const captureSeqs = new WeakMap<SharePayload[], number>();
+let nextCaptureSeq = 0;
+let lastReleasedSeq = 0;
+
+function markReleased(expected: SharePayload[]): void {
+  const seq = captureSeqs.get(expected);
+  if (seq !== undefined) lastReleasedSeq = Math.max(lastReleasedSeq, seq);
+}
+
+function isProvenReleased(expected: SharePayload[]): boolean {
+  const seq = captureSeqs.get(expected);
+  return seq !== undefined && seq <= lastReleasedSeq;
+}
 
 export function getShareContainerUri(): string | null {
   try {
@@ -41,6 +60,7 @@ export function discardSharedPayloads(expected: SharePayload[]): void {
   if (native?.discardSnapshot) {
     try {
       native.discardSnapshot(snapshot);
+      markReleased(expected);
     } catch (error) {
       // A tombstone-filtered read cannot prove release: the rejection already
       // set in this process hides the bytes even when its flush failed, so a
@@ -55,6 +75,7 @@ export function discardSharedPayloads(expected: SharePayload[]): void {
           (native.readSnapshot() ?? snapshot) !== snapshot;
       } catch { released = false; }
       if (!released) throw error;
+      markReleased(expected);
     }
     rejectedSnapshot = null;
     return;
@@ -115,6 +136,7 @@ function parseSnapshot(snapshot: string | null | undefined): SharePayload[] {
   }));
   const payloads = raw.filter((payload) => payload.shareType === 'text' || payload.shareType === 'url' || !isMissingShareCopy(payload.value));
   snapshots.set(payloads, snapshot);
+  captureSeqs.set(payloads, ++nextCaptureSeq);
   if (!legacy) shareIds.set(payloads, decoded.id);
   if (raw.length > 0 && payloads.length === 0) {
     // Do not navigate to an empty draft, even when native acknowledgement fails.
@@ -131,14 +153,16 @@ export function clearSharedPayloads(expected: SharePayload[]): void {
     // Never report a share as acknowledged unless its captured bytes are gone.
     throw new Error('INCOMING_SHARE_ACK_FAILED');
   }
+  // A newer capture already proved this one absent from the single-slot store.
+  if (isProvenReleased(expected)) return;
   try {
-    if (native?.clearSnapshot(snapshot)) return;
+    if (native?.clearSnapshot(snapshot)) { markReleased(expected); return; }
     // False normally means a newer share replaced this one. Never clear it.
     // A missing read-back is not proof of release: Android drops the key from
     // memory even when its commit fails, so the bytes can still be on disk.
     // Only a different, present snapshot proves these exact bytes are gone.
     const current = native?.readSnapshot();
-    if (current != null && current !== snapshot) return;
+    if (current != null && current !== snapshot) { markReleased(expected); return; }
   } catch {
     mobileDebugLog('warn', 'files', 'Incoming share acknowledgement failed');
   }
