@@ -111,28 +111,37 @@ async function realPathOrNull(value: string): Promise<string | null> {
   }
 }
 
-async function isDirectory(value: string): Promise<boolean> {
+function reportScanFailure(error: unknown, warnings: string[], reason: string): void {
+  if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '') && !warnings.includes(reason)) {
+    warnings.push(reason);
+  }
+}
+
+async function isDirectory(value: string, warnings: string[]): Promise<boolean> {
   try {
     return (await fsp.stat(value)).isDirectory();
-  } catch {
+  } catch (error) {
+    reportScanFailure(error, warnings, 'could not inspect Skill source directory');
     return false;
   }
 }
 
-function isSymlinkDirectory(target: string): boolean {
+function isSymlinkDirectory(target: string, warnings: string[]): boolean {
   try {
     return fs.lstatSync(target).isSymbolicLink();
-  } catch {
+  } catch (error) {
+    reportScanFailure(error, warnings, 'could not inspect Skill source entry');
     return false;
   }
 }
 
-async function hasSkillFile(dirPath: string): Promise<boolean> {
+async function hasSkillFile(dirPath: string, warnings: string[]): Promise<boolean> {
   const candidates = ['SKILL.md', 'skill.md'];
   for (const name of candidates) {
     try {
       if ((await fsp.stat(path.join(dirPath, name))).isFile()) return true;
-    } catch {
+    } catch (error) {
+      reportScanFailure(error, warnings, 'could not inspect Skill source file');
       // continue
     }
   }
@@ -170,8 +179,9 @@ export function projectWorkingDirFromSkillPath(skillPath: string): string | null
 async function listSkillEntries(
   root: SkillRootName,
   rootPath: string,
+  warnings: string[],
 ): Promise<SkillEntry[]> {
-  if (!(await isDirectory(rootPath))) return [];
+  if (!(await isDirectory(rootPath, warnings))) return [];
   const skills: SkillEntry[] = [];
 
   const addSkill = async (skillPath: string, isSymlink: boolean): Promise<void> => {
@@ -180,7 +190,8 @@ async function listSkillEntries(
     try {
       realPath = normalizeForCompare(fs.realpathSync.native(skillPath));
       identity = sourceIdentity(skillPath);
-    } catch {
+    } catch (error) {
+      reportScanFailure(error, warnings, 'could not verify Skill source identity');
       return;
     }
     if (!identity) return;
@@ -197,7 +208,8 @@ async function listSkillEntries(
   let entries;
   try {
     entries = await fsp.readdir(rootPath, { withFileTypes: true });
-  } catch {
+  } catch (error) {
+    reportScanFailure(error, warnings, 'could not list Skill sources');
     return skills;
   }
 
@@ -210,8 +222,8 @@ async function listSkillEntries(
     const skillPath = path.join(rootPath, ent.name);
     // Dirent can report a Windows junction as a directory; lstat keeps the
     // no-recursive-symlink guarantee consistent across platforms.
-    const isSymlink = ent.isSymbolicLink() || (ent.isDirectory() && isSymlinkDirectory(skillPath));
-    if (await hasSkillFile(skillPath)) {
+    const isSymlink = ent.isSymbolicLink() || (ent.isDirectory() && isSymlinkDirectory(skillPath, warnings));
+    if (await hasSkillFile(skillPath, warnings)) {
       await addSkill(skillPath, isSymlink);
       continue;
     }
@@ -225,7 +237,8 @@ async function listSkillEntries(
     let namespaceEntries;
     try {
       namespaceEntries = await fsp.readdir(namespacePath, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      reportScanFailure(error, warnings, 'could not list Skill sources');
       continue;
     }
     for (const nested of namespaceEntries.sort((a, b) => a.name.localeCompare(b.name))) {
@@ -233,9 +246,9 @@ async function listSkillEntries(
       if (/\.bak\.\d+$/.test(nested.name)) continue;
       if (skills.some((skill) => skill.name === nested.name)) continue;
       const nestedPath = path.join(namespacePath, nested.name);
-      if (!(await hasSkillFile(nestedPath))) continue;
+      if (!(await hasSkillFile(nestedPath, warnings))) continue;
       const nestedIsSymlink = nested.isSymbolicLink()
-        || (nested.isDirectory() && isSymlinkDirectory(nestedPath));
+        || (nested.isDirectory() && isSymlinkDirectory(nestedPath, warnings));
       await addSkill(nestedPath, nestedIsSymlink);
     }
   }
@@ -274,12 +287,16 @@ async function cleanupBrokenManagedLinks(
   managedRoots: string[],
   staleManagedDiscoveryRoots: string[] = [],
   assertMutationAllowed?: () => void,
-): Promise<boolean> {
+): Promise<{ changed: boolean; warnings: string[] }> {
+  const warnings: string[] = [];
   let entries;
   try {
     entries = await fsp.readdir(rootPath, { withFileTypes: true });
-  } catch {
-    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      warnings.push('could not inspect Skill projection directory for cleanup');
+    }
+    return { changed: false, warnings };
   }
 
   let changed = false;
@@ -288,14 +305,22 @@ async function cleanupBrokenManagedLinks(
 
     const linkPath = path.join(rootPath, ent.name);
     let identity: string;
-    try { identity = linkIdentity(linkPath); } catch { continue; }
+    try { identity = linkIdentity(linkPath); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        warnings.push('could not verify Skill projection identity for cleanup');
+      }
+      continue;
+    }
     if (await realPathOrNull(linkPath)) continue;
 
     let targetPath: string;
     try {
       const rawTarget = await fsp.readlink(linkPath);
       targetPath = path.isAbsolute(rawTarget) ? rawTarget : path.resolve(rootPath, rawTarget);
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        warnings.push('could not read Skill projection target for cleanup');
+      }
       continue;
     }
 
@@ -316,11 +341,18 @@ async function cleanupBrokenManagedLinks(
         return true;
       });
       changed = removed === true || changed;
+      if (removed !== true) {
+        warnings.push(removed === undefined
+          ? 'could not clean Skill projection because its mutation lease is unavailable'
+          : 'Skill projection changed during cleanup');
+      }
     } catch {
       // Replaced entries and inaccessible paths are not proof of a broken link.
+      // They are not proof of a complete scan either: allow the next call to retry.
+      warnings.push('could not verify or remove Skill projection during cleanup');
     }
   }
-  return changed;
+  return { changed, warnings: [...new Set(warnings)] };
 }
 
 async function inspectDirectoryLink(
@@ -406,12 +438,14 @@ async function linkEntriesIntoRoot(
     // Missing targets are inspected again inside the lease before any mutation.
     const existing = await inspectDirectoryLink(entry, targetPath);
     const result = existing ?? await withLinkMutation([entry.name, path.basename(entry.realPath)], async () => {
-      if (sourceIdentity(entry.path) !== entry.identity) return { status: 'skipped' as const, changed: false };
+      if (sourceIdentity(entry.path) !== entry.identity) {
+        return { status: 'error' as const, changed: false, reason: 'Skill source changed before projection' };
+      }
       return ensureDirectoryLink(entry, targetPath, useRelativeTarget, () => {
         assertMutationAllowed?.();
         if (sourceIdentity(entry.path) !== entry.identity) throw new Error('Skill source changed during link projection');
       });
-    }) ?? { status: 'skipped' as const, changed: false };
+    }) ?? { status: 'error' as const, changed: false, reason: 'Skill mutation lease is unavailable' };
     changed = changed || result.changed;
     const action: LinkAction = {
       name: entry.name,
@@ -516,25 +550,29 @@ export async function prepareSharedGlobalSkillLinks(
     normalizeForCompare(paths.codexSkillsDir),
   ]));
 
-  changed = (await cleanupBrokenManagedLinks(
+  const sharedCleanup = await cleanupBrokenManagedLinks(
     paths.sharedSkillsDir,
     managedRoots,
     [],
     opts.assertOwnerStable,
-  )) || changed;
+  );
+  changed = sharedCleanup.changed || changed;
+  warnings.push(...sharedCleanup.warnings);
   if (claudeProjectionEnabled) {
-    changed = (await cleanupBrokenManagedLinks(
+    const claudeCleanup = await cleanupBrokenManagedLinks(
       paths.claudeSkillsDir,
       managedRoots,
       [],
       opts.assertOwnerStable,
-    )) || changed;
+    );
+    changed = claudeCleanup.changed || changed;
+    warnings.push(...claudeCleanup.warnings);
   }
 
   // 其它 Agent 根里、且不是「指向受管根」投影的用户技能，才是跨 Agent 拉入的对象。
-  const claudeEntries = (await listSkillEntries('claude', paths.claudeSkillsDir))
+  const claudeEntries = (await listSkillEntries('claude', paths.claudeSkillsDir, warnings))
     .filter((entry) => !(entry.isSymlink && pointsInto(entry, [sharedRootCompare, codexRootCompare])));
-  const codexEntries = (await listSkillEntries('codex', paths.codexSkillsDir))
+  const codexEntries = (await listSkillEntries('codex', paths.codexSkillsDir, warnings))
     .filter((entry) => !(entry.isSymlink && pointsInto(entry, [sharedRootCompare, claudeRootCompare])));
 
   if (crossAgentSyncEnabled) {
@@ -577,7 +615,7 @@ export async function prepareSharedGlobalSkillLinks(
   }
 
   if (claudeProjectionEnabled) {
-    const sharedEntries = await listSkillEntries('shared', paths.sharedSkillsDir);
+    const sharedEntries = await listSkillEntries('shared', paths.sharedSkillsDir, warnings);
     const sharedToClaude = await linkEntriesIntoRoot(
       sharedEntries,
       paths.claudeSkillsDir,
@@ -670,29 +708,33 @@ async function prepareProjectSkillLinks(
     normalizeForCompare(paths.claudeSkillsDir),
   ]));
   let changed = false;
+  const warnings: string[] = [];
   // Windows junctions use absolute targets. After a checkout moves, repair only broken links
   // whose target still has the exact opposite discovery-root + skill-name shape we create.
-  changed = (await cleanupBrokenManagedLinks(
+  const sharedCleanup = await cleanupBrokenManagedLinks(
     paths.sharedSkillsDir,
     managedRoots,
     ['.claude'],
-  )) || changed;
-  changed = (await cleanupBrokenManagedLinks(
+  );
+  changed = sharedCleanup.changed || changed;
+  warnings.push(...sharedCleanup.warnings);
+  const claudeCleanup = await cleanupBrokenManagedLinks(
     paths.claudeSkillsDir,
     managedRoots,
     ['.agents'],
-  )) || changed;
+  );
+  changed = claudeCleanup.changed || changed;
+  warnings.push(...claudeCleanup.warnings);
 
-  const initialClaudeEntries = (await listSkillEntries('claude', paths.claudeSkillsDir))
+  const initialClaudeEntries = (await listSkillEntries('claude', paths.claudeSkillsDir, warnings))
     .filter((entry) => !(entry.isSymlink && pointsInto(entry, [sharedRootCompare])));
-  const initialSharedEntries = (await listSkillEntries('shared', paths.sharedSkillsDir))
+  const initialSharedEntries = (await listSkillEntries('shared', paths.sharedSkillsDir, warnings))
     .filter((entry) => !(entry.isSymlink && pointsInto(entry, [claudeRootCompare])));
   if (initialClaudeEntries.length === 0 && initialSharedEntries.length === 0) {
-    return { ...paths, changed, actions: [], warnings: [], persistentWarnings: [] };
+    return { ...paths, changed, actions: [], warnings, persistentWarnings: [] };
   }
 
   const actions: LinkAction[] = [];
-  const warnings: string[] = [];
 
   const claudeToShared = await linkEntriesIntoRoot(
     initialClaudeEntries,
