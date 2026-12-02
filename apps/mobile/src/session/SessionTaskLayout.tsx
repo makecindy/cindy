@@ -4,8 +4,8 @@ import { forwardNavigationLock } from '@/utils/navigationLock';
 import type { Href } from 'expo-router';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { useCallback, useEffect, useRef, type ReactNode, type RefObject } from 'react';
-import { Alert, Platform, StyleSheet, View } from 'react-native';
-import { useLocalSearchParams, useNavigation } from 'expo-router';
+import { Alert, Keyboard, Platform, StyleSheet, View } from 'react-native';
+import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useIsFocused } from 'expo-router/react-navigation';
 import { useTranslation } from 'react-i18next';
 import { useAdaptiveWindow, useAdaptiveWindowDimensions } from '@/platform/AdaptiveWindowContext';
@@ -32,6 +32,7 @@ import type { RemoteSessionListItem } from './sessionList';
 import { SideChatTaskBoundary } from './SideChatTaskBoundary';
 import type { RemoteSession } from './types';
 import { resolveSessionLinkDeviceId } from './sessionLinks';
+import { goBackGuarded } from '@/utils/backGuard';
 
 export interface SessionTaskChrome {
   beforeSessionSwitchRef: RefObject<(() => void) | null>;
@@ -63,6 +64,7 @@ export function SessionTaskLayout({ children }: {
   })) ?? '';
   const session = useRemoteSessionDetail(deviceId, sessionId);
   const navigation = useNavigation<SessionRouteParamsNavigation>();
+  const router = useRouter();
   const legacyHistory = readRouteParam(params.resourceHistorySessionId) === sessionId && !!sessionId;
   useEffect(() => {
     if (legacyHistory && deviceId) switchDrawerSessionInPlace(navigation, {
@@ -158,27 +160,33 @@ export function SessionTaskLayout({ children }: {
           ...options,
           canSelect: (item) => taskListSessionTarget(item, id => remoteSessionStore.getSessionDeviceId(id)) !== null,
         });
-        if (!nextItem) {
-          options?.onNoNext?.();
-          return false;
-        }
-        const preparedItem = sessionRemovalBridgeRef.current.prepareNextSelection?.(nextItem) ?? nextItem;
-        const destination = taskListSessionTarget(preparedItem, id => remoteSessionStore.getSessionDeviceId(id))
-          ?? taskListSessionTarget(nextItem, id => remoteSessionStore.getSessionDeviceId(id));
-        if (!destination) {
-          options?.onNoNext?.();
-          return false;
-        }
-        const performSwitch = () => {
+        const preparedItem = nextItem && (sessionRemovalBridgeRef.current.prepareNextSelection?.(nextItem) ?? nextItem);
+        const destination = preparedItem && nextItem && (
+          taskListSessionTarget(preparedItem, id => remoteSessionStore.getSessionDeviceId(id))
+          ?? taskListSessionTarget(nextItem, id => remoteSessionStore.getSessionDeviceId(id))
+        );
+        if (!destination && !options?.onNoNext) return false;
+        const performNavigation = () => {
+          if (!isCurrent()) return;
+          if (!destination) {
+            options?.onNoNext?.();
+            return;
+          }
           beforeSessionSwitchRef.current?.();
           switchDrawerSessionInPlace(navigation, destination);
         };
-        if (!deferSendNavigationRef.current?.(performSwitch)) performSwitch();
-        return true;
+        if (!deferSendNavigationRef.current?.(performNavigation)) performNavigation();
+        return !!destination;
       },
     };
   }, [navigation]);
-  sessionRemovalBridgeRef.current.prepareAdvance = prepareSessionRemovalAdvance;
+  const dismissRemovedSidebarTask = useCallback(() => {
+    Keyboard.dismiss();
+    goBackGuarded(router);
+  }, [router]);
+  sessionRemovalBridgeRef.current.prepareAdvance = useCallback((target, options) =>
+    prepareSessionRemovalAdvance(target, { onNoNext: dismissRemovedSidebarTask, ...options }),
+  [dismissRemovedSidebarTask, prepareSessionRemovalAdvance]);
   const handleExternalSideChatRemoved = useCallback((): boolean => {
     const advance = prepareSessionRemovalAdvance(currentSessionIdentityRef.current);
     return advance ? advance.commit() : false;

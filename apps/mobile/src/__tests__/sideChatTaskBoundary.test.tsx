@@ -589,6 +589,45 @@ describe('side chat task lifecycle', () => {
     expect(state.back).toHaveBeenCalledTimes(1);
   });
 
+  it.each([true, false])('only dismisses the last sidebar task if still focused after send handoff (%s)', (focused) => {
+    state.source = 'side-chat';
+    const pendingLeaves: (() => void)[] = [];
+    const renderLayout = () => act(() => root.render(
+      <SessionTaskLayout>{chrome => {
+        chrome.deferSendNavigationRef.current = (leave) => {
+          pendingLeaves.push(leave);
+          return true;
+        };
+        return <textarea aria-label="Side chat body" />;
+      }}</SessionTaskLayout>,
+    ));
+    renderLayout();
+    const bridge = state.sidebar!.sessionRemovalBridgeRef!.current;
+    bridge.readSnapshot = () => ({ inboxPendingItems: [], visibleItems: [] });
+    const target = { sessionId: 'child', deviceId: 'host', source: 'side-chat' };
+
+    const cancelled = bridge.prepareAdvance!(target)!;
+    remove();
+    cancelled.cancel();
+    expect(pendingLeaves).toHaveLength(0);
+    expect(host.querySelector('textarea')).not.toBeNull();
+
+    const committed = bridge.prepareAdvance!(target)!;
+    remove();
+    expect(state.back).not.toHaveBeenCalled();
+    committed.commit();
+    committed.commit();
+    expect(state.back).not.toHaveBeenCalled();
+    expect(pendingLeaves).toHaveLength(1);
+
+    state.focused = focused;
+    renderLayout();
+    act(() => pendingLeaves[0]!());
+    expect(state.back).toHaveBeenCalledTimes(focused ? 1 : 0);
+    expect(state.dismissKeyboard).toHaveBeenCalledTimes(focused ? 1 : 0);
+    expect(state.replaceParams).not.toHaveBeenCalled();
+  });
+
   it('resets SideChatTaskBoundary removed state when switching tasks in place without remounting', () => {
     const onRemoved = vi.fn(() => true);
     const renderWithoutKey = (sessionId: string, deviceId = 'host', enabled = true) => act(() => root.render(
