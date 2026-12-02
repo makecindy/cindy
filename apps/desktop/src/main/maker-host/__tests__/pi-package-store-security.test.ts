@@ -763,7 +763,8 @@ describe('Pi package executable-code boundary', () => {
       // A runtime read keeps what it finds — a Bot hydration persists the Skill
       // list it resolved — so it must re-inspect instead of inheriting the warm
       // preview entry and reporting a just-installed package as unavailable.
-      clock.mockReturnValue(now + 6_000);
+      // 40s is past the shared 30s window yet inside the palette's 60s one.
+      clock.mockReturnValue(now + 40_000);
       await expect(store.resolveManagedPiPackageResources()).resolves.toMatchObject({
         packageRoots: [canonicalRoot],
       });
@@ -787,7 +788,9 @@ describe('Pi package executable-code boundary', () => {
       expect(listSpawns()).toBe(1);
       // Startup metadata is frozen into the task capability manifest, so it must
       // not inherit that reuse and hide a package installed after the palette read.
-      clock.mockReturnValue(now + 5_000);
+      // 40s sits past the shared 30s inspection window but inside the palette's
+      // 60s one, so a second spawn proves startup did not inherit the warm entry.
+      clock.mockReturnValue(now + 40_000);
       await store.resolveManagedPiPackageResources({ startupTraceId: '0123456789abcdef' });
       expect(listSpawns()).toBe(2);
     } finally {
@@ -847,13 +850,12 @@ describe('Pi package executable-code boundary', () => {
     });
     const first = store.resolveManagedPiPackageResources({ startupTraceId: '0123456789abcdef' });
     let second: ReturnType<typeof store.resolveManagedPiPackageResources> | undefined;
-    let clock: ReturnType<typeof vi.spyOn> | undefined;
     try {
       await vi.waitFor(() => expect(entered).toBe(true));
-      const now = Date.now();
-      clock = vi.spyOn(Date, 'now').mockReturnValue(now);
       second = store.resolveManagedPiPackageResources({ startupTraceId: 'fedcba9876543210' });
-      clock.mockReturnValue(now + 125);
+      // A real hold (not a fake clock): the join path re-reads token identity
+      // before it starts measuring, so fake-clock attribution is order-bound.
+      await new Promise((resolve) => setTimeout(resolve, 15));
       release();
       const results = await Promise.all([first, second]);
       expect(results[1]).toEqual(results[0]);
@@ -863,9 +865,12 @@ describe('Pi package executable-code boundary', () => {
         .map(([, fields]) => fields as Record<string, unknown>);
       const waitingEvents = eventsFor('fedcba9876543210');
       expect(waitingEvents).toHaveLength(5);
+      // Joining the in-flight inspection must record that wait on this startup's
+      // own stage event, so slow joins surface in the startup trace.
       expect(waitingEvents.find((event) => event.stage === 'package-inspection')).toMatchObject({
-        status: 'ok', durationMs: 125,
+        status: 'ok',
       });
+      expect((waitingEvents.find((event) => event.stage === 'package-inspection')?.durationMs as number) > 0).toBe(true);
       for (const event of waitingEvents.filter((event) => event.stage !== 'package-inspection')) {
         expect(event).toMatchObject({ status: 'skipped', durationMs: 0 });
       }
@@ -877,7 +882,6 @@ describe('Pi package executable-code boundary', () => {
     } finally {
       release();
       await Promise.allSettled([first, ...(second ? [second] : [])]);
-      clock?.mockRestore();
       openSpy.mockRestore();
     }
   });
