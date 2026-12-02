@@ -555,8 +555,18 @@ describe('RemoteVoiceCallBridge', () => {
     );
     expect(started).toMatchObject({ callId: 'call-speech-1', mode: 'speech', modelName: 'GPT-4o Mini TTS' });
 
-    // Trigger utterance -> pushes realtime-thinking and submits turn.
     const sender = start.mock.calls[0]![0];
+    // The bridge forwards local voice controls for the mobile UI to handle.
+    for (const [id, text] of [['farewell', '再见。'], ['exit', '结束语音']]) {
+      bridge.handleServiceEvent(sender, {
+        callId: 'call-speech-1',
+        event: { type: 'utterance', id, text },
+      });
+      expect(pushed.at(-1)?.payload.event).toEqual({ type: 'utterance', id, text });
+    }
+    expect(submitTurn).not.toHaveBeenCalled();
+
+    // Trigger utterance -> pushes realtime-thinking and submits turn.
     await bridge.handleInvoke('mobile-1', { op: 'set-question', callId: 'call-speech-1', pending: true }, sendPush);
     bridge.handleServiceEvent(sender, {
       callId: 'call-speech-1',
@@ -567,9 +577,9 @@ describe('RemoteVoiceCallBridge', () => {
     await bridge.handleInvoke('mobile-1', { op: 'set-question', callId: 'call-speech-1', pending: false }, sendPush);
     bridge.handleServiceEvent(sender, {
       callId: 'call-speech-1',
-      event: { type: 'utterance', id: 'u1', text: '帮我查日志' },
+      event: { type: 'utterance', id: 'u1', text: '帮我查日志，再见' },
     });
-    expect(submitTurn).toHaveBeenCalledWith(sender, 'call-speech-1', 'u1', '帮我查日志', false);
+    expect(submitTurn).toHaveBeenCalledWith(sender, 'call-speech-1', 'u1', '帮我查日志，再见', false);
     expect(pushed.some((p) => p.payload.event.type === 'realtime-thinking')).toBe(true);
 
     const partial = {
@@ -626,5 +636,47 @@ describe('RemoteVoiceCallBridge', () => {
     });
     expect(pushed.some((p) => p.payload.event.type === 'realtime-interrupt')).toBe(true);
     expect(interrupt).toHaveBeenCalled();
+
+    // Stopping playback suppresses the rest of the interrupted reply and result,
+    // while the bridge continues forwarding records, including their final text.
+    bridge.handleServiceEvent(sender, {
+      callId: partial.callId,
+      event: { type: 'utterance', id: 'u2', text: '再检查一次' },
+    });
+    const streaming = {
+      ...partial,
+      turns: [
+        { ...partial.turns[0]!, id: 'u2:reply' },
+        { ...partial.turns[0]!, id: 'earlier:reply:result', text: '任务结果。' },
+      ],
+    };
+    bridge.handleServiceEvent(sender, { callId: partial.callId, event: { type: 'call-record', record: streaming } });
+    await vi.waitFor(() => expect(speak).toHaveBeenCalledTimes(4));
+    await bridge.handleInvoke('mobile-1', { op: 'interrupt', callId: partial.callId }, sendPush);
+    const completed = {
+      ...streaming,
+      turns: streaming.turns.map((turn) => ({ ...turn, text: turn.text + '补充内容。', complete: true })),
+    };
+    bridge.handleServiceEvent(sender, { callId: partial.callId, event: { type: 'call-record', record: completed } });
+    expect(pushed.at(-1)?.payload.event).toEqual({ type: 'call-record', record: completed });
+
+    bridge.handleServiceEvent(sender, {
+      callId: partial.callId,
+      event: { type: 'utterance', id: 'u3', text: '继续' },
+    });
+    bridge.handleServiceEvent(sender, {
+      callId: partial.callId,
+      event: {
+        type: 'call-record',
+        record: {
+          ...completed,
+          turns: [...completed.turns, { ...completed.turns[0]!, id: 'u3:reply', text: '新的回复。' }],
+        },
+      },
+    });
+    await vi.waitFor(() => expect(speak).toHaveBeenLastCalledWith(
+      sender, partial.callId, expect.any(String), '新的回复。', false,
+    ));
+    expect(speak.mock.calls.slice(4).map((args) => args[3])).toEqual(['新的回复。']);
   });
 });

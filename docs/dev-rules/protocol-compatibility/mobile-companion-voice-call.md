@@ -20,6 +20,7 @@
      - `finish-utterance`: `{ op: 'finish-utterance', callId }` (append-only v2 op; flushes the current ASR utterance immediately in remote `speech` mode)
      - `set-muted`: `{ op: 'set-muted', callId, muted }`
      - `interrupt`: `{ op: 'interrupt', callId, position?: { itemId, playedMs }, throughResponse?: number }` (mobile returns the native playback position and the interrupted response boundary)
+       - In speech/TTS mode, interruption stops playback for the active reply and any task result already streaming. Subsequent record updates still reach the phone.
      - `set-question`: `{ op: 'set-question', callId, pending }`
      - `ping`: `{ op: 'ping', callId }`
      - `end`: `{ op: 'end', callId }`
@@ -33,6 +34,8 @@
    - Payload shape (`RemoteVoiceCallPushPayload`): `{ callId, event }`, carrying `call-record`, `draft`, `utterance`, `realtime-input-start`, `realtime-utterance`, `realtime-thinking`, `realtime-interrupt`, `realtime-audio-chunk` (coalesced 24 kHz mono PCM16, ~100 ms chunks), `realtime-reconnecting`, `realtime-reconnected`, `speaker-filtered`, `error`, and `ended`.
    - `encodePushTransfer` skips synchronous raw-DEFLATE compression for `realtime-audio-chunk` frames so streaming PCM stays low-latency and low-CPU on both Device-Link and Agent-Net.
    - Mobile `routeFrame` restricts `DL_VOICE_CALL_EVENT_CHANNEL` to same-account peers (`!isScopedPeer`) and dispatches before diagnostic push recording so raw audio and transcripts never enter push logs.
+
+In speech/TTS mode, the phone and bridge use the same whole-utterance matcher for hang-up commands and farewells. The bridge forwards the recognized utterance for the phone to handle and skips model submission for voice controls.
 
 ## Compatibility & Degradation Matrix
 

@@ -3,6 +3,7 @@ import {
   parseRemoteVoiceCallRequest,
   REMOTE_VOICE_CALL_AUDIO_MAX_BYTES,
   REMOTE_VOICE_CALL_IDLE_TIMEOUT_MS,
+  remoteVoiceExitIntent,
   type RemoteVoiceCallCompanionOverride,
   type RemoteVoiceCallMode,
   type RemoteVoiceCallModelOption,
@@ -361,6 +362,14 @@ export class RemoteVoiceCallBridge {
     speech.epoch += 1;
     speech.queue.length = 0;
     speech.deferredOffsets.clear();
+    speech.activeInputId = null;
+    // Results can arrive independently of the current input. Suppress those
+    // already streaming, while allowing future results to be announced.
+    for (const turn of speech.latestRecord?.turns ?? []) {
+      if (turn.role === 'assistant' && turn.id.endsWith(':result') && turn.complete === false) {
+        speech.completedTurns.add(turn.id);
+      }
+    }
     speech.latestRecord = null;
     const shouldNotifyMobile = speech.speaking || speech.hasDispatchedAudio;
     speech.speaking = false;
@@ -562,6 +571,7 @@ export class RemoteVoiceCallBridge {
       const text = inner.text.trim();
       if (!text || speech.questionPending) return;
       this.interruptSpeech(call, true);
+      if (remoteVoiceExitIntent(text)) return;
       speech.activeInputId = inner.id;
       this.pushWireEvent(call, { type: 'realtime-thinking' }, event.inputGeneration);
       void this.deps.service

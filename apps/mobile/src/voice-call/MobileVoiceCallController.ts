@@ -1,6 +1,7 @@
 import {
   DL_VOICE_CALL_CHANNEL,
   REMOTE_VOICE_CALL_PING_INTERVAL_MS,
+  remoteVoiceExitIntent,
   type RemoteVoiceCallProbeResult,
   type RemoteVoiceCallPushPayload,
   type RemoteVoiceCallRecord,
@@ -16,7 +17,6 @@ import type {
   MobileVoiceCallAudioHandle,
 } from '@/session/mobileRealtimeAudio';
 import { classifyMobileVoiceFailure, logMobileVoice } from '@/session/mobileVoiceDiagnostics';
-import { mobileVoiceExitIntent } from './voiceExitIntent';
 
 export type MobileVoiceCallPhase =
   | 'idle'
@@ -625,7 +625,7 @@ export class MobileVoiceCallController {
         const text = ev.text.trim();
         this.patch({ transcript: '' });
         if (!text) return;
-        const intent = mobileVoiceExitIntent(text);
+        const intent = remoteVoiceExitIntent(text);
         if (intent === 'command') {
           void this.end();
           this.deps.onAutoEnd?.();
@@ -648,7 +648,7 @@ export class MobileVoiceCallController {
       case 'realtime-utterance': {
         const text = ev.text.trim();
         if (!text) return;
-        const intent = mobileVoiceExitIntent(text);
+        const intent = remoteVoiceExitIntent(text);
         if (intent === 'command') {
           void this.end();
           this.deps.onAutoEnd?.();
