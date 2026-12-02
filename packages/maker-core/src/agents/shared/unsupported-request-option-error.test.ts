@@ -168,6 +168,8 @@ describe('unsupported request option error', () => {
 it.each([
   '401: Unsupported parameter(s): prompt_cache_key',
   '429: prompt_cache_key is not supported',
+  'opencode-go API error (500): {"type":"invalid_request_error","message":"prompt_cache_retention: requires a native Responses target"}',
+  'opencode-go API error (429): {"type":"invalid_request_error","message":"Unsupported parameter(s): prompt_cache_key"}',
   '400: {"error":{"param":"temperature","message":"Unsupported parameter(s): prompt_cache_key"}}',
   '400: {"type":"authentication_error","message":"Unsupported parameter(s): prompt_cache_key"}',
   'temperature is unsupported; prompt_cache_key was forwarded',

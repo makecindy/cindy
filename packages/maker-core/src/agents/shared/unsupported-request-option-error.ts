@@ -38,7 +38,8 @@ const REJECTED_FIELD_RE = /(?:unsupported\s+(?:request\s+)?parameters?(?:\(s\))?
 
 export function isUnsupportedRequestOptionErrorMessage(message: string): boolean {
   if (typeof message !== 'string' || message.length === 0 || message.length > 64 * 1024) return false;
-  const status = /^\s*(\d{3})\s*:/.exec(message);
+  const status = /^\s*(\d{3})\s*:/.exec(message)
+    ?? /^\s*[^\r\n{]*?\bAPI error\s*\((\d{3})\)\s*:/.exec(message);
   if (status && status[1] !== '400') return false;
   let text = message;
   const jsonStart = message.indexOf('{');
