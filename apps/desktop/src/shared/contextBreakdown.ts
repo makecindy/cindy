@@ -5,7 +5,7 @@
  * (user, assistant, tools, media, system) and the highest-consumption items.
  */
 
-export type ContextBreakdownCategoryKey = 'user' | 'assistant' | 'tools' | 'media' | 'system';
+export type ContextBreakdownCategoryKey = 'user' | 'assistant' | 'tools' | 'media' | 'unattributed';
 
 export interface ContextBreakdownCategory {
   key: ContextBreakdownCategoryKey;
@@ -16,7 +16,7 @@ export interface ContextBreakdownCategory {
 
 export interface ContextBreakdownTopItem {
   clientId: string;
-  category: Exclude<ContextBreakdownCategoryKey, 'system'>;
+  category: Exclude<ContextBreakdownCategoryKey, 'unattributed'>;
   role: string;
   label: string;
   preview: string;
@@ -24,6 +24,7 @@ export interface ContextBreakdownTopItem {
   share: number;
   createdAt: number;
   mediaCount?: number;
+  truncated?: boolean;
 }
 
 export interface ContextBreakdownResult {
@@ -35,5 +36,7 @@ export interface ContextBreakdownResult {
   messageCount: number;
   categories: ContextBreakdownCategory[];
   topItems: ContextBreakdownTopItem[];
+  hasTruncatedToolResults: boolean;
+  hasContextRebuild: boolean;
   computedAt: number;
 }

@@ -48,10 +48,10 @@ export async function readSessionContextBreakdown(
     let sql: string;
     let params: unknown[];
     if (sessionRow.clearedAt != null) {
-      sql = `SELECT id, client_id AS clientId, role, content, tool_use_id AS toolUseId, created_at AS createdAt FROM messages WHERE session_id = ? AND rewind_at IS NULL AND role != 'context_rebuild' AND created_at > ? ORDER BY created_at ASC, id ASC`;
+      sql = `SELECT id, client_id AS clientId, role, content, agent_meta AS agentMeta, tool_use_id AS toolUseId, created_at AS createdAt FROM messages WHERE session_id = ? AND (rewind_at IS NULL OR role = 'context_rebuild') AND created_at > ? ORDER BY created_at ASC, id ASC`;
       params = [sessionId, sessionRow.clearedAt];
     } else {
-      sql = `SELECT id, client_id AS clientId, role, content, tool_use_id AS toolUseId, created_at AS createdAt FROM messages WHERE session_id = ? AND rewind_at IS NULL AND role != 'context_rebuild' ORDER BY created_at ASC, id ASC`;
+      sql = `SELECT id, client_id AS clientId, role, content, agent_meta AS agentMeta, tool_use_id AS toolUseId, created_at AS createdAt FROM messages WHERE session_id = ? AND (rewind_at IS NULL OR role = 'context_rebuild') ORDER BY created_at ASC, id ASC`;
       params = [sessionId];
     }
 

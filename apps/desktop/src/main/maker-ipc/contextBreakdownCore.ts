@@ -6,6 +6,8 @@
  * extracts top context-consuming items.
  */
 
+import { readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
+import { TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX } from '../../shared/toolResultPersistCap.js';
 import type {
   ContextBreakdownCategory,
   ContextBreakdownCategoryKey,
@@ -18,6 +20,7 @@ export interface ContextBreakdownMessageRow {
   clientId?: string | null;
   role: string;
   content: unknown;
+  agentMeta?: unknown;
   toolUseId?: string | null;
   createdAt?: number | null;
 }
@@ -81,7 +84,8 @@ export function estimateTextTokens(text: string): number {
  */
 export function cleanSingleLinePreview(text: string, maxChars = 72): string {
   if (!text || typeof text !== 'string') return '';
-  const lines = text.split('\n').filter((line) => !line.includes('<!-- cindy-composer-quote -->'));
+  const noSuffix = text.replace(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX, '');
+  const lines = noSuffix.split('\n').filter((line) => !line.includes('<!-- cindy-composer-quote -->'));
   const stripped = lines.join(' ');
   const noDataUris = stripped.replace(DATA_IMAGE_REGEX, '[Image]');
   const collapsed = noDataUris.replace(/\s+/g, ' ').trim();
@@ -213,10 +217,44 @@ function extractToolUseMeta(row: ContextBreakdownMessageRow, parsed: unknown): E
   return { toolUseId };
 }
 
+function isToolResultTruncated(rawContent: unknown, parsed: unknown): boolean {
+  if (typeof rawContent === 'string' && rawContent.includes(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX)) {
+    return true;
+  }
+  if (parsed && typeof parsed === 'object') {
+    if (!Array.isArray(parsed)) {
+      const obj = parsed as Record<string, unknown>;
+      if (obj.truncated === true) return true;
+      if (obj.type === 'tool_result_compacted') {
+        const hasOriginalBytes =
+          typeof obj.originalBytes === 'number' &&
+          Number.isFinite(obj.originalBytes) &&
+          obj.originalBytes > 0;
+        if (!hasOriginalBytes) return true;
+      }
+      for (const field of ['output', 'content', 'text']) {
+        const val = obj[field];
+        if (typeof val === 'string' && val.includes(TOOL_RESULT_PERSIST_TRUNCATION_SUFFIX)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 function extractToolResultMeta(
   row: ContextBreakdownMessageRow,
   parsed: unknown,
-): { toolUseId?: string; isCompacted: boolean; originalBytes?: number; text: string; imageCount: number } {
+): {
+  toolUseId?: string;
+  isCompacted: boolean;
+  isTruncated: boolean;
+  originalBytes?: number;
+  text: string;
+  imageCount: number;
+} {
+  const isTruncated = isToolResultTruncated(row.content, parsed);
   const toolUseId =
     typeof row.toolUseId === 'string' && row.toolUseId
       ? row.toolUseId
@@ -236,7 +274,7 @@ function extractToolResultMeta(
           typeof obj.originalBytes === 'number' && Number.isFinite(obj.originalBytes)
             ? obj.originalBytes
             : undefined;
-        return { toolUseId, isCompacted: true, originalBytes, text: '', imageCount: 0 };
+        return { toolUseId, isCompacted: true, isTruncated, originalBytes, text: '', imageCount: 0 };
       }
       const rawText =
         typeof obj.output === 'string'
@@ -246,7 +284,7 @@ function extractToolResultMeta(
             : typeof obj.text === 'string'
               ? obj.text
               : safeStringify(obj);
-      return { toolUseId, isCompacted: false, text: rawText, imageCount: 0 };
+      return { toolUseId, isCompacted: false, isTruncated, text: rawText, imageCount: 0 };
     }
 
     // Array of blocks
@@ -262,12 +300,13 @@ function extractToolResultMeta(
         }
       }
     }
-    return { toolUseId, isCompacted: false, text: textParts.join('\n'), imageCount };
+    return { toolUseId, isCompacted: false, isTruncated, text: textParts.join('\n'), imageCount };
   }
 
   return {
     toolUseId,
     isCompacted: false,
+    isTruncated,
     text: typeof parsed === 'string' ? parsed : String(parsed ?? ''),
     imageCount: 0,
   };
@@ -279,11 +318,41 @@ function extractToolResultMeta(
 export function computeContextBreakdown(input: ComputeContextBreakdownInput): ContextBreakdownResult {
   const { sessionId, reportedContextTokens, reportedContextWindow, messages } = input;
 
+  // Boundary check: find the latest context_rebuild marker
+  let lastRebuildIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === 'context_rebuild') {
+      lastRebuildIndex = i;
+      break;
+    }
+  }
+
+  const hasContextRebuild = lastRebuildIndex >= 0;
+  let handoffTokens = 0;
+  if (hasContextRebuild) {
+    const rebuildMsg = messages[lastRebuildIndex];
+    const parsedRebuild = safeParseJson(rebuildMsg.content);
+    let handoffText = '';
+    if (parsedRebuild && typeof parsedRebuild === 'object' && !Array.isArray(parsedRebuild)) {
+      const obj = parsedRebuild as Record<string, unknown>;
+      if (typeof obj.handoff === 'string') {
+        handoffText = obj.handoff;
+      }
+    } else if (typeof rebuildMsg.content === 'string') {
+      handoffText = rebuildMsg.content;
+    }
+    if (handoffText) {
+      handoffTokens = estimateTextTokens(handoffText);
+    }
+  }
+
+  const activeMessages = hasContextRebuild ? messages.slice(lastRebuildIndex + 1) : messages;
+
   // Pass 1: Map toolUseId -> { toolName, clientId } from tool_use messages for accurate pairing.
   // MessageStream renders tool_result merged into its paired tool_use card (data-message-client-id
   // uses the tool_use clientId), so pairing lets click-to-jump land on the rendered tool card.
   const toolUseByToolUseId = new Map<string, { toolName?: string; clientId?: string }>();
-  for (const msg of messages) {
+  for (const msg of activeMessages) {
     if (msg.role === 'tool_use') {
       const parsed = safeParseJson(msg.content);
       const meta = extractToolUseMeta(msg, parsed);
@@ -308,22 +377,24 @@ export function computeContextBreakdown(input: ComputeContextBreakdownInput): Co
   let mediaItemCount = 0;
 
   let visibleMessageCount = 0;
+  let hasTruncatedToolResults = false;
 
   type CandidateTopItem = {
     clientId: string;
-    category: Exclude<ContextBreakdownCategoryKey, 'system'>;
+    category: Exclude<ContextBreakdownCategoryKey, 'unattributed'>;
     role: string;
     label: string;
     preview: string;
     estimatedTokens: number;
     createdAt: number;
     mediaCount?: number;
+    truncated?: boolean;
   };
 
   const topCandidates: CandidateTopItem[] = [];
 
-  // Pass 2: Attribute tokens per visible message
-  for (const msg of messages) {
+  // Pass 2: Attribute tokens per visible message in the active timeline
+  for (const msg of activeMessages) {
     const role = msg.role;
 
     // Ignore tombstone, context_rebuild, agent_switch, error from visible context attribution
@@ -470,9 +541,20 @@ export function computeContextBreakdown(input: ComputeContextBreakdownInput): Co
       }
     } else if (role === 'tool_result') {
       const meta = extractToolResultMeta(msg, parsed);
+      if (meta.isTruncated) {
+        hasTruncatedToolResults = true;
+      }
       const pairedToolUse = meta.toolUseId ? toolUseByToolUseId.get(meta.toolUseId) : undefined;
       const label = pairedToolUse?.toolName ? formatToolLabel(pairedToolUse.toolName) : 'Tool Result';
       const jumpClientId = pairedToolUse?.clientId || clientId;
+
+      const contentStr = typeof msg.content === 'string' ? msg.content : safeStringify(msg.content);
+      const agentMetaStr = typeof msg.agentMeta === 'string' ? msg.agentMeta : undefined;
+      const processMediaRefs = [
+        ...readToolProcessMedia(contentStr),
+        ...(agentMetaStr ? readToolProcessMedia(agentMetaStr) : []),
+      ];
+      const processImageCount = processMediaRefs.filter((ref) => ref.kind === 'image').length;
 
       let thisToolTokens = 0;
       let thisMediaTokens = 0;
@@ -484,11 +566,14 @@ export function computeContextBreakdown(input: ComputeContextBreakdownInput): Co
         } else {
           thisToolTokens = estimateTextTokens(safeStringify(parsed));
         }
+        thisMediaTokens = processImageCount * TOKENS_PER_IMAGE;
+        thisMediaCount = processImageCount;
       } else {
-        const inlineMatches = meta.text.match(DATA_IMAGE_REGEX);
+        const cleanedText = readToolProcessText(meta.text) ?? meta.text;
+        const inlineMatches = cleanedText.match(DATA_IMAGE_REGEX);
         const inlineCount = inlineMatches ? inlineMatches.length : 0;
-        const totalImages = meta.imageCount + inlineCount;
-        const sanitizedText = inlineCount > 0 ? meta.text.replace(DATA_IMAGE_REGEX, ' ') : meta.text;
+        const totalImages = meta.imageCount + inlineCount + processImageCount;
+        const sanitizedText = inlineCount > 0 ? cleanedText.replace(DATA_IMAGE_REGEX, ' ') : cleanedText;
 
         thisToolTokens = estimateTextTokens(sanitizedText);
         thisMediaTokens = totalImages * TOKENS_PER_IMAGE;
@@ -508,7 +593,8 @@ export function computeContextBreakdown(input: ComputeContextBreakdownInput): Co
         if (meta.isCompacted) {
           preview = '[Compacted result]';
         } else {
-          preview = cleanSingleLinePreview(meta.text) || `${label} result`;
+          const cleanedText = readToolProcessText(meta.text) ?? meta.text;
+          preview = cleanSingleLinePreview(cleanedText) || `${label} result`;
         }
 
         const isMediaPrimary = thisMediaTokens >= thisToolTokens && thisMediaTokens > 0;
@@ -521,6 +607,7 @@ export function computeContextBreakdown(input: ComputeContextBreakdownInput): Co
           estimatedTokens: totalMsgTokens,
           createdAt,
           mediaCount: thisMediaCount > 0 ? thisMediaCount : undefined,
+          truncated: meta.isTruncated ? true : undefined,
         });
       }
     } else {
@@ -546,14 +633,15 @@ export function computeContextBreakdown(input: ComputeContextBreakdownInput): Co
 
   const estimatedVisibleTokens = userTokens + assistantTokens + toolsTokens + mediaTokens;
 
-  // System & runtime overhead calculation
-  const systemTokens =
+  // Unattributed & runtime overhead calculation (system prompt, truncation delta, handoff)
+  const runtimeDelta =
     reportedContextTokens > 0 ? Math.max(0, reportedContextTokens - estimatedVisibleTokens) : 0;
+  const unattributedTokens = Math.max(handoffTokens, runtimeDelta);
 
   const totalBasisTokens =
     reportedContextTokens > 0
-      ? Math.max(reportedContextTokens, estimatedVisibleTokens)
-      : estimatedVisibleTokens;
+      ? Math.max(reportedContextTokens, estimatedVisibleTokens + unattributedTokens)
+      : estimatedVisibleTokens + unattributedTokens;
 
   const categoryShare = (tokens: number): number =>
     totalBasisTokens > 0 ? Math.min(1, tokens / totalBasisTokens) : 0;
@@ -584,10 +672,10 @@ export function computeContextBreakdown(input: ComputeContextBreakdownInput): Co
       itemCount: mediaItemCount,
     },
     {
-      key: 'system',
-      estimatedTokens: systemTokens,
-      share: categoryShare(systemTokens),
-      itemCount: systemTokens > 0 ? 1 : 0,
+      key: 'unattributed',
+      estimatedTokens: unattributedTokens,
+      share: categoryShare(unattributedTokens),
+      itemCount: unattributedTokens > 0 ? 1 : 0,
     },
   ];
 
@@ -610,6 +698,7 @@ export function computeContextBreakdown(input: ComputeContextBreakdownInput): Co
     share: categoryShare(c.estimatedTokens),
     createdAt: c.createdAt,
     ...(c.mediaCount !== undefined && c.mediaCount > 0 ? { mediaCount: c.mediaCount } : {}),
+    ...(c.truncated ? { truncated: true } : {}),
   }));
 
   return {
@@ -621,6 +710,8 @@ export function computeContextBreakdown(input: ComputeContextBreakdownInput): Co
     messageCount: visibleMessageCount,
     categories,
     topItems,
+    hasTruncatedToolResults,
+    hasContextRebuild,
     computedAt: input.now ?? Date.now(),
   };
 }
