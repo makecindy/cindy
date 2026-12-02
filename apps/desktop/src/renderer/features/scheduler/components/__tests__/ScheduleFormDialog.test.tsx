@@ -35,6 +35,7 @@ const state = vi.hoisted(() => ({
     { id: 'remote-only', efforts: ['ultra'], supportsFastMode: true },
   ],
   modelGroupIds: [] as string[],
+  sessions: [] as { id: string; title: string; agentKind: 'codex'; orcaLeadSessionId?: string }[],
   pluginEngineShares: [] as { deviceId: string; name: string }[],
   pluginEngineCatalogues: new Map<string, unknown[] | null>(),
 }));
@@ -48,6 +49,8 @@ vi.mock('@/hooks/usePluginEngines', async (importOriginal) => ({
   ...await importOriginal<object>(),
   useDevicesPluginEngines: () => ({ catalogues: state.pluginEngineCatalogues, read: () => {} }),
 }));
+vi.mock('@/lib/sessionService', () => ({ list: async () => state.sessions }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { exists: () => true } }) }));
 vi.mock('@/lib/toast', () => ({ toast: { warning: state.warning, success: vi.fn(), error: state.error } }));
@@ -99,8 +102,9 @@ vi.mock('@/features/model-groups/modelGroupsClient', async (importOriginal) => (
   ...await importOriginal<object>(),
   useModelGroups: () => ({ config: { routes: state.modelGroupIds.map((id) => ({ id, name: id, strategy: 'order', sources: [] })) } }),
 }));
-vi.mock('../ScheduleChips', () => ({
-  ProjectChip: () => null, ScheduleChip: () => null, ScheduleSettingsButton: () => null, ThreadPickerInline: () => null,
+vi.mock('../ScheduleChips', async (importOriginal) => ({
+  ...await importOriginal<object>(),
+  ProjectChip: () => null, ScheduleChip: () => null, ScheduleSettingsButton: () => null,
   ModelEffortChip: ({ onSelect, followModel, ...selection }: { onSelect: (choice: unknown) => void; pluginEngines?: PluginEnginesPickerProps; followModel?: { label: string; active: boolean; onFollow: () => void } }) => (
     <>
     {followModel && <button data-active={String(followModel.active)} onClick={followModel.onFollow}>{followModel.label}</button>}
@@ -167,6 +171,7 @@ beforeEach(() => {
   state.pendingCapabilities.clear();
   state.vendors = new Set(['cc', 'codex', 'pi']);
   state.modelGroupIds = [];
+  state.sessions = [];
   state.pluginEngineShares = [];
   state.pluginEngineCatalogues = new Map();
   localStorage.clear();
@@ -181,6 +186,31 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 afterEach(() => vi.unstubAllGlobals());
+
+// Issue 2769, unit/jsdom: the real picker and edit form must preserve the chosen
+// Worker ID through submission. Picker-only tests stop at onSelect; two same-name
+// Workers with different Leads expose ambiguity and incorrect binding together.
+// Standalone Vitest: 9.54 s.
+it('saves the selected Worker ID from the owning-task picker', async () => {
+  state.sessions = [
+    { id: 'worker-a', title: 'Analyst', agentKind: 'codex', orcaLeadSessionId: 'lead-a' },
+    { id: 'worker-b', title: 'Analyst', agentKind: 'codex', orcaLeadSessionId: 'lead-b' },
+    { id: 'lead-a', title: 'Lead Atlas', agentKind: 'codex' },
+    { id: 'lead-b', title: 'Lead Beacon', agentKind: 'codex' },
+  ];
+  for (const id of ['worker-a', 'worker-b']) {
+    state.references.set(id, { sessionId: id, state: 'available', status: 'active', agentKind: 'codex' });
+  }
+  const h = mount(schedule({ targetSessionId: 'worker-a' }));
+  const picker = await screen.findByRole('combobox', { name: 'scheduler.editor.thread.label' });
+  expect(screen.getByRole('option', { name: 'Analyst · Codex · Lead Atlas' })).toBeTruthy();
+  expect(screen.getByRole('option', { name: 'Analyst · Codex · Lead Beacon' })).toBeTruthy();
+  fireEvent.change(picker, { target: { value: 'worker-b' } });
+  h.save();
+  await waitFor(() => expect(h.onSubmit).toHaveBeenCalledWith(
+    expect.objectContaining({ targetSessionId: 'worker-b' }), true,
+  ));
+});
 
 // User-reported: a plugin engine received through a provider share (`share:<id>`) could be used
 // for new tasks but never appeared in the automation model picker, because the dialog only read
