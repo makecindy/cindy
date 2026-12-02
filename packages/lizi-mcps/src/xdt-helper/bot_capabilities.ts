@@ -54,7 +54,8 @@ export interface BotCapabilityCallbacks {
   voice?(input: { callerSessionId: string; request: TeammateVoiceRequest }): Promise<ControlResult<{ result: unknown }, string>>;
   iMessageGroup?(input: { callerSessionId: string; request: TeammateGroupRequest | { action: "applyFromProject"; revision: string } }): Promise<
     ControlResult<{ groups: TeammateGroupBinding[] }, string>>;
-  models?(params: { callerSessionId: string; agentDeviceId?: string | null }): Promise<ControlResult<{
+  /** Plugins omit callerSessionId; the Host then applies the ordinary-task default. */
+  models?(params: { callerSessionId?: string; agentDeviceId?: string | null }): Promise<ControlResult<{
     current: AppDefaultModelRoute | null;
     location?: string | null;
     locations?: { agentDeviceId: string; name: string }[];
@@ -62,7 +63,7 @@ export interface BotCapabilityCallbacks {
       engine?: string; displayName?: string }[];
     pluginEngineCatalogUnavailable?: true;
   }, string>>;
-  setDefaultModel?(params: { callerSessionId: string; id: string; effort?: string; fastMode?: boolean | 'ultrafast' }): Promise<ControlResult<{
+  setDefaultModel?(params: { callerSessionId?: string; id: string; effort?: string; fastMode?: boolean | 'ultrafast' }): Promise<ControlResult<{
     current: AppDefaultModelRoute;
   }, string>>;
   /** Host resolves the caller; tools never accept another Bot's id or raw config. */
@@ -307,8 +308,9 @@ export function registerAppDefaultModelTools(
         .describe('provider_device_id 的兼容旧名；同时提供时须一致。'),
     },
     handler: async (input) => {
-      const callerSessionId = deps.getSessionContext().sessionId;
-      if (!callerSessionId) return errorPayload('NO_SESSION_CONTEXT', '当前调用未绑定任务');
+      const context = deps.getSessionContext();
+      const callerSessionId = context.sessionId;
+      if (!callerSessionId && context.hostCaller?.kind !== 'plugin') return errorPayload('NO_SESSION_CONTEXT', '当前调用未绑定任务');
       if (input.provider_device_id !== undefined && input.agent_device_id !== undefined
         && input.provider_device_id !== input.agent_device_id) {
         return errorPayload('INVALID_ARGS', 'provider_device_id 与 agent_device_id 同时提供时必须一致。');
@@ -340,8 +342,9 @@ export function registerAppDefaultModelTools(
     inputShape: { id: z.string().min(1).max(2048), effort: z.string().max(64).optional(),
       fastMode: z.union([z.boolean(), z.literal('ultrafast')]).optional().describe('只有所选型号声明支持时可开启（ACP 插件引擎不支持 Fast）；省略保留该型号偏好。') },
     handler: async (input) => {
-      const callerSessionId = deps.getSessionContext().sessionId;
-      if (!callerSessionId) return errorPayload('NO_SESSION_CONTEXT', '当前调用未绑定任务');
+      const context = deps.getSessionContext();
+      const callerSessionId = context.sessionId;
+      if (!callerSessionId && context.hostCaller?.kind !== 'plugin') return errorPayload('NO_SESSION_CONTEXT', '当前调用未绑定任务');
       const result = await deps.callbacks.setDefaultModel!({ ...input, callerSessionId });
       return result.ok ? okPayload({ current: result.current, effective: 'new-tasks-and-following-bots', overridesPreserved: true }) : errorPayload(result.errorCode, result.message);
     },
