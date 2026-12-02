@@ -253,6 +253,15 @@ export function getProviderOAuthResultCopy(
         invalidStateBody: `Validasi otorisasi gagal. Kembali ke ${brandName} lalu mulai koneksi lagi.`,
         exchangeFailedBody: `Terjadi kesalahan saat menghubungkan ${providerName}. Kembali ke ${brandName} lalu coba lagi.`,
       };
+    case 'it':
+      return {
+        successTitle: `Autorizzazione completata`,
+        successBody: `${providerName} è ora collegato a ${brandName}. Puoi tornare all'app per continuare.`,
+        errorTitle: `Autorizzazione non completata`,
+        missingCodeBody: `Nessun codice di autorizzazione ricevuto da ${providerName}. Torna a ${brandName} e riprova.`,
+        invalidStateBody: `La verifica dell'autorizzazione non è riuscita. Torna a ${brandName} e avvia di nuovo il collegamento.`,
+        exchangeFailedBody: `Si è verificato un errore durante il collegamento di ${providerName}. Torna a ${brandName} e riprova.`,
+      };
     case 'zh':
       return {
         successTitle: '授权成功',
@@ -519,6 +528,8 @@ export function getOAuthNeutralResultCopy(
       return { title: "Ação necessária", body: `Volte para ${brandName} e conclua a instalação no espaço de trabalho atual.` };
     case 'id':
       return { title: "Perlu tindakan", body: `Kembali ke ${brandName} dan selesaikan pemasangan di ruang kerja saat ini.` };
+    case 'it':
+      return { title: "Azione richiesta", body: `Torna a ${brandName} e completa l'installazione nello spazio di lavoro corrente.` };
     case 'zh':
       return {
         title: '需要继续操作',
