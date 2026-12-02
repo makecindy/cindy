@@ -2652,6 +2652,7 @@
         "de": "Deutsch",
         "pt-PT": "Português (Portugal)",
         "pt-BR": "Português (Brasil)",
+        "id": "Bahasa Indonesia",
         "classical": "文言"
       },
       "classical": {
@@ -24720,6 +24721,7 @@
       "deviceTitle": "Smartes Routing · {{device}}",
       "switched": "„{{name}}“ hat diese Aufgabe auf {{model}} umgestellt",
       "switchUnavailable": "„{{name}}“ hat gerade keine Quelle, die diese Aufgabe nutzen kann. Das Modell wurde nicht geändert.",
+      "selectedRouteUnavailable": "Die ausgewählte Route hat derzeit keine verfügbaren Quellen. Die Nachricht wurde nicht gesendet.",
       "chooseUnavailable": "„{{name}}“ hat gerade keine nutzbare Quelle und wurde nicht ausgewählt.",
       "mergedLabel_one": "{{name}} · Route ({{count}} Quelle)",
       "mergedLabel_other": "{{name}} · Route ({{count}} Quellen)",

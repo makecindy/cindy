@@ -1792,6 +1792,48 @@ describe('BotGroupChatView', () => {
     expect(scroller.scrollTop).toBe(pinned ? 1000 : 180);
   });
 
+  it('keeps initial bottom follow when content expands before the first scroll event arrives', async () => {
+    let resizeCallback: (() => void) | null = null;
+    const originalRO = globalThis.ResizeObserver;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resizeCallback = callback; }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    try {
+      mocks.getBotGroup.mockImplementation(async () => ({
+        ok: true,
+        group: detail({ id: mocks.groupId, messages: [msg({ id: 'm1', sequence: 1, content: 'Initial' })] }),
+      }));
+      renderView();
+      await screen.findByText('Initial');
+      const scroller = screen.getByTestId('bot-group-timeline') as HTMLDivElement;
+      let scrollHeight = 1200;
+      let top = 0;
+      Object.defineProperties(scroller, {
+        scrollHeight: { configurable: true, get: () => scrollHeight },
+        clientHeight: { configurable: true, get: () => 600 },
+        scrollTop: {
+          configurable: true,
+          get: () => top,
+          set: (value: number) => { top = Math.min(value, scrollHeight - 600); },
+        },
+      });
+      // Simulate initial layout pin once real dimensions exist (e.g. via ResizeObserver on first paint).
+      act(() => resizeCallback?.());
+      expect(scroller.scrollTop).toBe(600);
+      // Async image/markdown expansion grows content before the queued first scroll event fires.
+      scrollHeight = 1800;
+      fireEvent.scroll(scroller);
+      // Reader did not move up, so ResizeObserver must keep pinning to the new tail.
+      act(() => resizeCallback?.());
+      expect(scroller.scrollTop).toBe(1200);
+    } finally {
+      vi.stubGlobal('ResizeObserver', originalRO);
+    }
+  });
+
   it('reuses the composer close and restore controls with independent group state', async () => {
     mocks.getBotGroup.mockImplementation(async () => ({ ok: true, group: detail({ id: mocks.groupId }) }));
     mocks.getControlledState.mockResolvedValue({

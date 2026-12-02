@@ -14,6 +14,10 @@ import {
   isMobileVoiceCallAudioSupported,
   startMobileVoiceCallAudio,
 } from '@/session/mobileRealtimeAudio';
+import {
+  isWatchVoiceAudioBridgeReady,
+  startWatchVoiceCallAudio,
+} from '@/watch-voice/watchAudioHandle';
 import { createMobileSpeakerGate } from '@/session/mobileSpeakerFilter';
 import {
   resolveMobileVoiceRecordingPermission,
@@ -147,7 +151,10 @@ export function MobileVoiceCallHost() {
       disposeController(true);
       activeTargetRef.current = target;
       const isCarPlay = target.origin === 'carplay';
-      const keepAliveAtStart = isCarPlay || mobileVoiceCallStore.getState().carPlayConnected;
+      const isWatch = target.origin === 'watch';
+      const isWatchAudio = isWatch && (target.watchAudioMode ?? 'watch_audio') === 'watch_audio';
+      const keepAliveAtStart =
+        isCarPlay || isWatch || mobileVoiceCallStore.getState().carPlayConnected;
       if (keepAliveAtStart) {
         backgroundHoldRef.current = holdBackgroundRef.current?.() ?? null;
       }
@@ -156,21 +163,26 @@ export function MobileVoiceCallHost() {
         botId: target.botId,
         sessionId: target.sessionId,
         locale: localeRef.current,
-        isAudioSupported: isMobileVoiceCallAudioSupported,
+        isAudioSupported: isWatchAudio
+          ? isWatchVoiceAudioBridgeReady
+          : isMobileVoiceCallAudioSupported,
         requestMicPermission: (): Promise<'granted' | 'denied' | 'cancelled'> =>
-          isCarPlay
-            ? (carPlayNative
-                ? carPlayNative.microphoneGranted().then(
-                    (granted) => (granted ? 'granted' : 'denied'),
-                    () => 'denied',
-                  )
-                : Promise.resolve('denied'))
-            : requestMobileVoiceCallMicPermission(
-                () => controllerRef.current === controller,
-              ),
+          isWatchAudio
+            ? Promise.resolve('granted')
+            : isCarPlay
+              ? (carPlayNative
+                  ? carPlayNative.microphoneGranted().then(
+                      (granted) => (granted ? 'granted' : 'denied'),
+                      () => 'denied',
+                    )
+                  : Promise.resolve('denied'))
+              : requestMobileVoiceCallMicPermission(
+                  () => controllerRef.current === controller,
+                ),
         invoke: (deviceId, channel, args, opts) => {
           const op = (args?.[0] as { op?: unknown } | undefined)?.op;
-          const keepAlive = isCarPlay || mobileVoiceCallStore.getState().carPlayConnected;
+          const keepAlive =
+            isCarPlay || isWatch || mobileVoiceCallStore.getState().carPlayConnected;
           const preSend =
             keepAlive && op !== 'end'
               ? () => {
@@ -187,14 +199,18 @@ export function MobileVoiceCallHost() {
         },
         subscribePush: subscribeRemoteVoiceCallEvent,
         startAudio: (audioOpts) => {
-          const allowBackground = isCarPlay || mobileVoiceCallStore.getState().carPlayConnected;
+          if (isWatchAudio) {
+            return startWatchVoiceCallAudio(audioOpts);
+          }
+          const allowBackground =
+            isCarPlay || isWatch || mobileVoiceCallStore.getState().carPlayConnected;
           return startMobileVoiceCallAudio({
             ...audioOpts,
             ...(allowBackground ? { allowBackground: true } : {}),
           });
         },
         createSpeakerGate: (onFiltered) => createMobileSpeakerGate(onFiltered),
-        shouldEmitLevel: () => AppState.currentState === 'active',
+        shouldEmitLevel: () => isWatchAudio || AppState.currentState === 'active',
         isQuestionPending: () =>
           mobileVoiceCallStore.isQuestionPending(target.deviceId, target.sessionId),
         getQuestionTarget: () =>
@@ -202,7 +218,7 @@ export function MobileVoiceCallHost() {
       });
       const waitPreviousEnd = pendingEndRef.current;
       controllerRef.current = controller;
-      if (!isCarPlay && keepAliveAtStart) {
+      if (!isCarPlay && !isWatch && keepAliveAtStart) {
         carPlayRetentionControllerRef.current = controller;
       }
       unsubSnapshotRef.current = controller.subscribe(() => {
@@ -313,13 +329,14 @@ export function MobileVoiceCallHost() {
 
   // Pause & release hardware mic/speaker when app moves to the background.
   // Calls remain active across phone screen lock whenever initiated from CarPlay
-  // or while CarPlay is actively connected.
+  // or Apple Watch, or while CarPlay is actively connected.
   useEffect(() => {
     const sub = AppState.addEventListener('change', (next) => {
       setAppActive(next === 'active');
       if (
         next === 'background' &&
         activeTargetRef.current?.origin !== 'carplay' &&
+        activeTargetRef.current?.origin !== 'watch' &&
         !mobileVoiceCallStore.getState().carPlayConnected
       ) {
         void controllerRef.current?.pauseForBackground();
@@ -333,7 +350,7 @@ export function MobileVoiceCallHost() {
   useEffect(() => {
     const controller = controllerRef.current;
     const target = activeTargetRef.current;
-    if (!controller || !target || target.origin === 'carplay') return;
+    if (!controller || !target || target.origin === 'carplay' || target.origin === 'watch') return;
     const phase = callState.snapshot.phase;
     const isLive = phase !== 'idle' && phase !== 'paused' && phase !== 'error';
     if (!isLive) return;
@@ -377,7 +394,10 @@ export function MobileVoiceCallHost() {
   const showFloating =
     appActive &&
     mobileVoiceCallStore.isActiveOrVisible(callState) &&
-    !(callState.target?.origin === 'carplay' && callState.snapshot.phase === 'error') &&
+    !(
+      (callState.target?.origin === 'carplay' || callState.target?.origin === 'watch') &&
+      callState.snapshot.phase === 'error'
+    ) &&
     !(
       callState.inlineOwner &&
       callState.target &&

@@ -1,5 +1,6 @@
 import * as groupChatContract from '@cindy/maker-shared/botGroupChat';
 import { createGroupAssistantTasks } from '../groupAssistantTask.js';
+import { createChatExecutionCore, type ChatExecutionCorePorts } from '../chatExecutionCore.js';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -135,6 +136,30 @@ describe('splitChatMessageText', () => {
     const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
     expect(pieces.some(piece => loneSurrogate.test(piece))).toBe(false);
     expect(pieces.join('')).toBe(`${'a'.repeat(7999)}😀${'b'.repeat(10)}`);
+  });
+});
+
+// #14349 / unit: the shared execution reader is the last boundary before both HTTP
+// request ports. Existing source/quote tests only supplied valid rooms. A malformed
+// room with a valid message must reject locally, including work-queue reads.
+describe('execution message room boundary', () => {
+  const roomId = '10000000-0000-4000-8000-000000000001';
+  const messageId = '50000000-0000-4000-8000-000000000001';
+  it.each([false, true])('validates the room before requesting a message (work=%s)', async work => {
+    const message = { id: messageId, content: [] };
+    const request = vi.fn(async () => message);
+    const workRequest = vi.fn(async () => message);
+    const core = createChatExecutionCore({ request, workRequest, runtime: {}, projection: {} } as unknown as ChatExecutionCorePorts);
+    try {
+      for (const invalid of [undefined, null, '', 'undefined', 'not-a-room-id', `${roomId}/messages`]) {
+        await expect(core.readMessage(invalid as string, messageId, work)).rejects.toMatchObject({ name: 'ZodError' });
+      }
+      expect(request).not.toHaveBeenCalled();
+      expect(workRequest).not.toHaveBeenCalled();
+      await expect(core.readMessage(roomId, messageId, work)).resolves.toBe(message);
+      expect(work ? workRequest : request).toHaveBeenCalledExactlyOnceWith(`/conversations/${roomId}/messages/${messageId}`);
+      expect(work ? request : workRequest).not.toHaveBeenCalled();
+    } finally { core.dispose(); }
   });
 });
 
@@ -4717,6 +4742,22 @@ describe('Chat Server result delivery and refresh', () => {
     expect(result.ok && result.group.round.canContinue).toBe(false);
     expect((await service.continueRound(roomId)).ok).toBe(false);
     expect(fixture.handle.mock.calls.some(([route]) => route.endsWith('/continue'))).toBe(false);
+  });
+
+  // #14349 / unit: a synthetic malformed claim reaches the real lane/source callers.
+  // Prior tests exercised HTTP refusals only, not an invalid conversation field.
+  it.each(['undefined', 'not-a-room-id'])('does not request a source from a malformed claimed room: %s', async invalidRoom => {
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', status: 'active' }];
+    fixture.handle.mockImplementation(route => {
+      const result = response(route);
+      if (route === '/executions/claim' && 'execution' in result.body && result.body.execution) {
+        return { body: { execution: { ...execution, conversation_id: invalidRoom } } };
+      }
+      return result;
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(fixture.handle.mock.calls.some(([route]) => /\/messages\/[^/?]+$/.test(route))).toBe(false);
+    expect(deps.dispatch).not.toHaveBeenCalled();
   });
 
   it('does not run a system source returned without the typed event context', async () => {
