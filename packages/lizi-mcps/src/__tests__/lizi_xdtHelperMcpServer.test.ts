@@ -237,6 +237,33 @@ it('discovers Host services through the common validated registry', async () => 
     expect(list).toHaveBeenCalledOnce();
   } finally { await server.close(); }
 });
+
+// Unit: read-only host diagnostics tools stay under category 'cindy' (not in plugin hostTool groups)
+// and support local and remote device queries with strict date/lines validation.
+it('registers read-only host diagnostics tools under cindy category and forwards arguments', async () => {
+  const getPluginRuntimeStatus = vi.fn(async () => ({ ok: true, scope: 'local', plugins: [] }));
+  const readHostLogs = vi.fn(async () => ({ ok: true, scope: 'remote', deviceId: 'mac-mini', entries: [], redacted: true }));
+  const server = createXdtHelperMcpServer(
+    { hostDiagnostics: { getPluginRuntimeStatus, readHostLogs } },
+    { agentKind: 'codex', workingDir: '', sessionId: 's-diag' },
+  );
+  try {
+    expect(server.hostTools.describe('get_plugin_runtime_status')).toMatchObject({ category: 'cindy' });
+    expect(server.hostTools.describe('read_host_logs')).toMatchObject({ category: 'cindy' });
+    expect(parsePayload(await server.hostTools.call('get_plugin_runtime_status', { plugin_id: 'cindy-github' })))
+      .toMatchObject({ ok: true, scope: 'local', plugins: [] });
+    expect(getPluginRuntimeStatus).toHaveBeenCalledWith(
+      { pluginId: 'cindy-github' },
+      expect.objectContaining({ sessionId: 's-diag' }),
+    );
+    expect(parsePayload(await server.hostTools.call('read_host_logs', { device: 'mac-mini', date: '2026-12-01', lines: 50, scope: 'cindy-brain', level: 'warn' })))
+      .toMatchObject({ ok: true, scope: 'remote', deviceId: 'mac-mini', redacted: true });
+    expect(parsePayload(await server.hostTools.call('read_host_logs', { date: '../bad' })))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    expect(parsePayload(await server.hostTools.call('read_host_logs', { lines: 999 })))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+  } finally { await server.close(); }
+});
 // Unit: plugin callers have no Session; the new usage entry must use their attested
 // context and reject arbitrary owner/path/refresh parameters before touching host data.
 it('exposes read-only subscription usage to the common validated tool registry', async () => {
