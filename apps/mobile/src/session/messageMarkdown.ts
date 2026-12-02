@@ -1002,6 +1002,9 @@ export function parseMobileMarkdownDocument(
       const opensListHtml = canOpenListMarkup && !listRawEnd && startsReferenceHtmlBlock(literalContent, true);
       const itemFence = canOpenListMarkup && !listRawEnd && !opensListHtml ? parseOpeningCodeFence(literalContent) : null;
       const itemMath = canOpenListMarkup && !listRawEnd && !opensListHtml && parseReferenceMathFence(literalContent);
+      if (itemMath === 'single') {
+        closedListChild = { nextLine: index + 1, column: literalColumn };
+      }
       if (itemMath === 'open' || (itemFence && itemFence.markerLength >= 3)) {
         listReferenceFence = { column: literalColumn, fence: itemMath === 'open' ? '$$' : itemFence! };
       }
@@ -1978,6 +1981,21 @@ function createInlineParseContext(input: string, startsInsideHtmlComment: boolea
       }
       return false;
     },
+    referenceCrossesQuoteLiteral: (start: number, end: number) => {
+      if (!quoteHtmlSpans?.length) return false;
+      // Quote spans cover block boundaries. Inline code and inline links use
+      // start-only checks so a valid reference can retain those label forms.
+      let left = 0;
+      let right = quoteHtmlSpans.length - 1;
+      while (left <= right) {
+        const middle = (left + right) >>> 1;
+        const [literalStart, literalEnd] = quoteHtmlSpans[middle];
+        if (end <= literalStart) right = middle - 1;
+        else if (start >= literalEnd) left = middle + 1;
+        else return true;
+      }
+      return false;
+    },
     nextReference: (from: number) => {
       from = Math.max(from, referenceStart);
       if (reference === undefined || (reference !== null && reference.index < from)) {
@@ -2035,7 +2053,8 @@ function matchMarkdownReference(input: string, from: number, context: InlinePars
     if (!reference || reference.index >= context.referenceLimit) return null;
     cursor = reference.end;
     if (isBackslashEscaped(input, reference.index)) { cursor = reference.index + 1; continue; }
-    if (reference.end > context.referenceLimit || context.referenceIsLiteral(reference.index)) continue;
+    if (reference.end > context.referenceLimit || context.referenceIsLiteral(reference.index)
+      || context.referenceCrossesQuoteLiteral(reference.index, reference.end)) continue;
     const url = reference.url;
     if (/[\x00-\x1f\x7f]/.test(url)) continue;
     if (reference.image) {
