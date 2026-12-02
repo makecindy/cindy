@@ -40,10 +40,43 @@ describe('turnTopAnchor', () => {
     it('finds the assistant reply after the user turn', () => {
       const items: TurnReplyCandidate[] = [
         { key: 'u1', kind: 'user' },
-        { key: 'wg1', kind: 'other' },
+        { key: 'wg1', kind: 'work' },
         { key: 'a1', kind: 'assistant' },
       ];
       expect(findLatestTurnReplyKey(items)).toBe('a1');
+    });
+
+    it('skips progress assistant before work and picks final assistant', () => {
+      // user -> assistant(progress) -> work -> assistant(final)
+      const items: TurnReplyCandidate[] = [
+        { key: 'u1', kind: 'user' },
+        { key: 'a-progress', kind: 'assistant' },
+        { key: 'w1', kind: 'work' },
+        { key: 'a-final', kind: 'assistant' },
+      ];
+      expect(findLatestTurnReplyKey(items)).toBe('a-final');
+    });
+
+    it('returns null when work is still running after progress assistant', () => {
+      // user -> assistant(progress) -> work (still running)
+      const items: TurnReplyCandidate[] = [
+        { key: 'u1', kind: 'user' },
+        { key: 'a-progress', kind: 'assistant' },
+        { key: 'w1', kind: 'work' },
+      ];
+      expect(findLatestTurnReplyKey(items)).toBeNull();
+    });
+
+    it('picks first assistant after work and ignores trailing other metadata', () => {
+      // user -> work -> assistant(final1) -> assistant(final2) -> other(meta)
+      const items: TurnReplyCandidate[] = [
+        { key: 'u1', kind: 'user' },
+        { key: 'w1', kind: 'work' },
+        { key: 'a-final1', kind: 'assistant' },
+        { key: 'a-final2', kind: 'assistant' },
+        { key: 'meta1', kind: 'other' },
+      ];
+      expect(findLatestTurnReplyKey(items)).toBe('a-final1');
     });
 
     it('returns the first assistant reply in the latest turn when multiple assistant blocks exist', () => {

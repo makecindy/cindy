@@ -5,7 +5,7 @@
 
 export const DEFAULT_TURN_TOP_PADDING_PX = 16;
 
-export type TurnReplyItemKind = 'user' | 'assistant' | 'other';
+export type TurnReplyItemKind = 'user' | 'assistant' | 'work' | 'other';
 
 export interface TurnReplyCandidate {
   key: string;
@@ -16,8 +16,10 @@ export interface TurnReplyCandidate {
 /**
  * Finds the latest turn reply key to anchor to:
  * - Walks from the end to find the latest `kind === 'user'` item index.
- * - Searches forward from that index + 1 (or 0 if no user item exists) for
- *   the first item with `kind === 'assistant' && item.hasContent !== false`.
+ * - Finds the latest `kind === 'work'` item after the latest user item.
+ * - Searches forward from after the latest work item (or user item if no work item)
+ *   for the first item with `kind === 'assistant' && item.hasContent !== false`.
+ * - Trailing 'other' metadata items after the assistant do not displace it.
  * - Returns its key, or `null` if none exists.
  */
 export function findLatestTurnReplyKey(items: readonly TurnReplyCandidate[]): string | null {
@@ -29,7 +31,16 @@ export function findLatestTurnReplyKey(items: readonly TurnReplyCandidate[]): st
     }
   }
 
-  const startIndex = lastUserIndex >= 0 ? lastUserIndex + 1 : 0;
+  const afterUserStart = lastUserIndex >= 0 ? lastUserIndex + 1 : 0;
+  let lastWorkIndex = -1;
+  for (let i = items.length - 1; i >= afterUserStart; i -= 1) {
+    if (items[i].kind === 'work') {
+      lastWorkIndex = i;
+      break;
+    }
+  }
+
+  const startIndex = Math.max(lastUserIndex, lastWorkIndex) + 1;
   for (let i = startIndex; i < items.length; i += 1) {
     const item = items[i];
     if (item.kind === 'assistant' && item.hasContent !== false) {

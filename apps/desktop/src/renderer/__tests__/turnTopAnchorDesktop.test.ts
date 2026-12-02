@@ -61,6 +61,57 @@ describe('turnTopAnchorDesktop', () => {
       expect(key).toBe('assistant-msg-1');
     });
 
+    it('skips progress assistant before tool_segment and picks final assistant', () => {
+      const items: RenderItem[] = [
+        createMessageItem('user-msg-1', { role: 'user', content: 'Can you fix this bug?' }),
+        createMessageItem('assistant-progress', {
+          role: 'assistant',
+          content: 'Let me inspect the files first...',
+        }),
+        createToolSegmentItem('tool-seg-1'),
+        createMessageItem('assistant-final', {
+          role: 'assistant',
+          content: 'I fixed the bug in turnTopAnchor.ts.',
+        }),
+      ];
+
+      const key = selectLatestTurnReplyKeyFromRenderItems(items);
+      expect(key).toBe('assistant-final');
+    });
+
+    it('returns null when tool_segment is still running after progress assistant', () => {
+      const items: RenderItem[] = [
+        createMessageItem('user-msg-1', { role: 'user', content: 'Can you fix this bug?' }),
+        createMessageItem('assistant-progress', {
+          role: 'assistant',
+          content: 'Let me inspect the files first...',
+        }),
+        createToolSegmentItem('tool-seg-1'),
+      ];
+
+      const key = selectLatestTurnReplyKeyFromRenderItems(items);
+      expect(key).toBeNull();
+    });
+
+    it('picks final assistant and ignores trailing metadata items', () => {
+      const items: RenderItem[] = [
+        createMessageItem('user-msg-1', { role: 'user', content: 'Can you fix this bug?' }),
+        createToolSegmentItem('tool-seg-1'),
+        createMessageItem('assistant-final', {
+          role: 'assistant',
+          content: 'Here is the fix.',
+        }),
+        {
+          type: 'turn_changes',
+          key: 'turn-changes-1',
+          changeSet: { fileCount: 1, additions: 10, deletions: 2 } as any,
+        },
+      ];
+
+      const key = selectLatestTurnReplyKeyFromRenderItems(items);
+      expect(key).toBe('assistant-final');
+    });
+
     it('returns null for tool-only turns without an assistant reply', () => {
       const items: RenderItem[] = [
         createMessageItem('user-msg-1', { role: 'user', content: 'Run test suite' }),

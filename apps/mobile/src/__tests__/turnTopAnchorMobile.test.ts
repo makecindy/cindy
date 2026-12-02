@@ -7,6 +7,88 @@ import {
   shouldResetTurnTopOverride,
   type MobileTurnReplyLike,
 } from '@/session/messageScroll';
+import type { MobileMessageRenderItem } from '@/session/messageRenderModel';
+import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
+
+function makeMessageItem(
+  key: string,
+  role: 'user' | 'assistant' | 'tool_use' | 'thinking',
+  body: string,
+  extraMessage: Partial<NormalizedRemoteMessage> = {},
+): MobileMessageRenderItem {
+  return {
+    type: 'message',
+    key,
+    message: {
+      key,
+      role,
+      kind: role === 'tool_use' ? 'tool' : role === 'thinking' ? 'thinking' : role,
+      label: role,
+      body,
+      align: role === 'user' ? 'user' : 'agent',
+      createdAt: '2026-03-30T00:00:00Z',
+      source: {
+        id: `id-${key}`,
+        clientId: `cid-${key}`,
+        role,
+        content: body,
+        createdAt: '2026-03-30T00:00:00Z',
+      } as any,
+      ...extraMessage,
+    },
+  };
+}
+
+function makeWorkGroupItem(key: string): MobileMessageRenderItem {
+  return {
+    type: 'work_group',
+    key,
+    children: [],
+  };
+}
+
+function makeToolGroupItem(key: string): MobileMessageRenderItem {
+  return {
+    type: 'tool_group',
+    key,
+    tools: [],
+  };
+}
+
+function makeSubagentGroupItem(key: string): MobileMessageRenderItem {
+  return {
+    type: 'subagent_group',
+    key,
+    header: { description: null, subagentType: null },
+    childItems: [],
+    summary: null,
+    status: 'completed',
+  };
+}
+
+function makeThinkingItem(key: string, body: string): MobileMessageRenderItem {
+  return {
+    type: 'thinking',
+    key,
+    redacted: false,
+    message: {
+      key,
+      role: 'thinking',
+      kind: 'thinking',
+      label: 'thinking',
+      body,
+      align: 'agent',
+      createdAt: '2026-03-30T00:00:00Z',
+      source: {
+        id: `id-${key}`,
+        clientId: `cid-${key}`,
+        role: 'thinking',
+        content: body,
+        createdAt: '2026-03-30T00:00:00Z',
+      } as any,
+    },
+  };
+}
 
 describe('turnTopAnchorMobile', () => {
   describe('findMobileLatestTurnReply', () => {
@@ -15,63 +97,91 @@ describe('turnTopAnchorMobile', () => {
     });
 
     it('returns null when there are only user messages', () => {
-      const items: MobileTurnReplyLike[] = [
-        { key: 'u1', type: 'message', message: { role: 'user', content: 'hello' } },
+      const items: MobileMessageRenderItem[] = [
+        makeMessageItem('u1', 'user', 'hello'),
       ];
       expect(findMobileLatestTurnReply(items)).toBeNull();
     });
 
     it('returns null if assistant content is empty or whitespace only', () => {
-      const items: MobileTurnReplyLike[] = [
-        { key: 'u1', type: 'message', message: { role: 'user', content: 'hello' } },
-        { key: 'a1', type: 'message', message: { role: 'assistant', content: '   \n  ' } },
+      const items: MobileMessageRenderItem[] = [
+        makeMessageItem('u1', 'user', 'hello'),
+        makeMessageItem('a1', 'assistant', '   \n  '),
       ];
       expect(findMobileLatestTurnReply(items)).toBeNull();
     });
 
     it('finds the assistant reply after the latest user message with accurate textLength and lineCount', () => {
-      const content = 'First line\nSecond line\nThird line';
-      const items: MobileTurnReplyLike[] = [
-        { key: 'u1', type: 'message', message: { role: 'user', content: 'hello' } },
-        { key: 'a1', type: 'message', message: { role: 'assistant', content } },
+      const body = 'First line\nSecond line\nThird line';
+      const items: MobileMessageRenderItem[] = [
+        makeMessageItem('u1', 'user', 'hello'),
+        makeMessageItem('a1', 'assistant', body),
       ];
       const result = findMobileLatestTurnReply(items);
       expect(result).toEqual({
         key: 'a1',
         index: 1,
-        textLength: content.length,
+        textLength: body.length,
         lineCount: 3,
       });
     });
 
     it('skips tool groups, work groups, subagent groups and thinking items to locate the substantive reply', () => {
-      const content = 'Here is the result after tool processing.';
-      const items: MobileTurnReplyLike[] = [
-        { key: 'u1', type: 'message', message: { role: 'user', content: 'run tool' } },
-        { key: 'th1', type: 'thinking', message: { role: 'assistant', content: 'thinking...' } },
-        { key: 'wg1', type: 'work_group' },
-        { key: 'tg1', type: 'tool_group' },
-        { key: 'sg1', type: 'subagent_group' },
-        { key: 'syn1', type: 'synthetic_trigger' },
-        { key: 'a1', type: 'message', message: { role: 'assistant', content } },
+      const body = 'Here is the result after tool processing.';
+      const items: MobileMessageRenderItem[] = [
+        makeMessageItem('u1', 'user', 'run tool'),
+        makeThinkingItem('th1', 'thinking...'),
+        makeWorkGroupItem('wg1'),
+        makeToolGroupItem('tg1'),
+        makeSubagentGroupItem('sg1'),
+        makeMessageItem('a1', 'assistant', body),
       ];
       const result = findMobileLatestTurnReply(items);
       expect(result).toEqual({
         key: 'a1',
-        index: 6,
-        textLength: content.length,
+        index: 5,
+        textLength: body.length,
         lineCount: 1,
       });
     });
 
+    it('skips progress assistant before work_group and picks final assistant', () => {
+      const progressBody = 'Let me check the files...';
+      const finalBody = 'Here is the final answer after tool completion.';
+      const items: MobileMessageRenderItem[] = [
+        makeMessageItem('u1', 'user', 'investigate issue'),
+        makeMessageItem('a-progress', 'assistant', progressBody),
+        makeWorkGroupItem('wg1'),
+        makeMessageItem('a-final', 'assistant', finalBody),
+      ];
+      const result = findMobileLatestTurnReply(items);
+      expect(result).toEqual({
+        key: 'a-final',
+        index: 3,
+        textLength: finalBody.length,
+        lineCount: 1,
+      });
+    });
+
+    it('returns null when work_group is still running after progress assistant', () => {
+      const progressBody = 'Let me check the files...';
+      const items: MobileMessageRenderItem[] = [
+        makeMessageItem('u1', 'user', 'investigate issue'),
+        makeMessageItem('a-progress', 'assistant', progressBody),
+        makeWorkGroupItem('wg1'),
+      ];
+      const result = findMobileLatestTurnReply(items);
+      expect(result).toBeNull();
+    });
+
     it('selects the first substantive assistant reply after the LATEST user message across multiple turns', () => {
-      const items: MobileTurnReplyLike[] = [
-        { key: 'u1', type: 'message', message: { role: 'user', content: 'turn 1' } },
-        { key: 'a1', type: 'message', message: { role: 'assistant', content: 'reply 1' } },
-        { key: 'u2', type: 'message', message: { role: 'user', content: 'turn 2' } },
-        { key: 'tg2', type: 'tool_group' },
-        { key: 'a2', type: 'message', message: { role: 'assistant', content: 'reply 2 part 1' } },
-        { key: 'a3', type: 'message', message: { role: 'assistant', content: 'reply 2 part 2' } },
+      const items: MobileMessageRenderItem[] = [
+        makeMessageItem('u1', 'user', 'turn 1'),
+        makeMessageItem('a1', 'assistant', 'reply 1'),
+        makeMessageItem('u2', 'user', 'turn 2'),
+        makeToolGroupItem('tg2'),
+        makeMessageItem('a2', 'assistant', 'reply 2 part 1'),
+        makeMessageItem('a3', 'assistant', 'reply 2 part 2'),
       ];
       const result = findMobileLatestTurnReply(items);
       expect(result).toEqual({
@@ -83,15 +193,15 @@ describe('turnTopAnchorMobile', () => {
     });
 
     it('finds initial greeting assistant reply when no user message exists', () => {
-      const content = 'Hello, how can I help you?';
-      const items: MobileTurnReplyLike[] = [
-        { key: 'a0', type: 'message', message: { role: 'assistant', content } },
+      const body = 'Hello, how can I help you?';
+      const items: MobileMessageRenderItem[] = [
+        makeMessageItem('a0', 'assistant', body),
       ];
       const result = findMobileLatestTurnReply(items);
       expect(result).toEqual({
         key: 'a0',
         index: 0,
-        textLength: content.length,
+        textLength: body.length,
         lineCount: 1,
       });
     });
@@ -115,7 +225,6 @@ describe('turnTopAnchorMobile', () => {
     });
 
     it('returns false for a short 2-line reply at the bottom of long conversation', () => {
-      // Content height is large (long history), but reply itself is very short
       const result = doesMobileReplyOverflowViewport({
         textLength: 40,
         lineCount: 2,
@@ -126,7 +235,6 @@ describe('turnTopAnchorMobile', () => {
     });
 
     it('returns true when reply streaming growth delta exceeds Math.max(240, viewportHeight - 80)', () => {
-      // viewportHeight = 800 -> threshold = Math.max(240, 720) = 720
       expect(doesMobileReplyOverflowViewport({
         textLength: 100,
         lineCount: 5,
@@ -135,7 +243,6 @@ describe('turnTopAnchorMobile', () => {
         replyGrowthDeltaPx: 750,
       })).toBe(true);
 
-      // replyGrowthDeltaPx = 500 (< 720) and short reply -> false
       expect(doesMobileReplyOverflowViewport({
         textLength: 100,
         lineCount: 5,
@@ -146,7 +253,6 @@ describe('turnTopAnchorMobile', () => {
     });
 
     it('returns true when estimated reply height exceeds viewportHeight - 80', () => {
-      // 40 lines of text -> estimatedLines = 40 -> estimatedHeight = 40 * 22 = 880 > 720
       const result = doesMobileReplyOverflowViewport({
         textLength: 800,
         lineCount: 40,
@@ -157,7 +263,6 @@ describe('turnTopAnchorMobile', () => {
     });
 
     it('handles small viewport heights respecting the 240px minimum threshold', () => {
-      // viewportHeight = 300 -> Math.max(240, 300 - 80) = 240
       expect(doesMobileReplyOverflowViewport({
         textLength: 20,
         lineCount: 1,
@@ -220,7 +325,7 @@ describe('turnTopAnchorMobile', () => {
       const decision = evaluateMobileTurnTopAnchor({
         replyKey: 'reply-1',
         replyIndex: 3,
-        contentHeight: contentHeight + 200, // content grows further
+        contentHeight: contentHeight + 200,
         viewportHeight,
         anchoredReplyKey: 'reply-1',
         explicitBottomOverrideKey: null,
@@ -259,14 +364,13 @@ describe('turnTopAnchorMobile', () => {
       expect(shouldResetTurnTopOverride(previousKey, nextKey)).toBe(true);
       expect(shouldResetTurnTopOverride(previousKey, previousKey)).toBe(false);
 
-      // New reply after reset
       const decision = evaluateMobileTurnTopAnchor({
         replyKey: nextKey,
         replyIndex: 7,
         contentHeight: 3500,
         viewportHeight,
         anchoredReplyKey: null,
-        explicitBottomOverrideKey: null, // reset
+        explicitBottomOverrideKey: null,
         isOverflowingViewport: true,
       });
 
@@ -279,6 +383,120 @@ describe('turnTopAnchorMobile', () => {
 
     it('retains DEFAULT_TURN_TOP_PADDING_PX constant value of 16', () => {
       expect(DEFAULT_TURN_TOP_PADDING_PX).toBe(16);
+    });
+  });
+
+  describe('stale closure guards in MessageRenderer integration', () => {
+    it('streaming growth via stable content-size callback reads latest reply through ref', () => {
+      // 1. Initial render state before assistant reply arrives:
+      let listData: MobileMessageRenderItem[] = [
+        makeMessageItem('u1', 'user', 'Please write a comprehensive guide.'),
+      ];
+      const listDataRef = { current: listData };
+      const anchoredTurnTopKeyRef = { current: null as string | null };
+      const explicitBottomOverrideKeyRef = { current: null as string | null };
+      const replyBaselineContentHeightRef = { current: null as { key: string; height: number } | null };
+      const scrollMetricsRef = { current: { viewportHeight: 800, contentHeight: 900, offsetY: 100 } };
+      let lastScrolledIndex: number | null = null;
+
+      const createCheckTurnTopAnchor = () => (contentHeight: number) => {
+        const currentItems = typeof listDataRef !== 'undefined' ? listDataRef.current : listData;
+        const reply = findMobileLatestTurnReply(currentItems);
+        if (!reply) return 'follow-bottom';
+
+        if (shouldResetTurnTopOverride(explicitBottomOverrideKeyRef.current, reply.key)) {
+          explicitBottomOverrideKeyRef.current = null;
+        }
+
+        if (!replyBaselineContentHeightRef.current || replyBaselineContentHeightRef.current.key !== reply.key) {
+          replyBaselineContentHeightRef.current = { key: reply.key, height: contentHeight };
+        }
+        const replyGrowthDeltaPx = Math.max(0, contentHeight - replyBaselineContentHeightRef.current.height);
+        const isOverflowingViewport = doesMobileReplyOverflowViewport({
+          textLength: reply.textLength,
+          lineCount: reply.lineCount,
+          viewportHeight: scrollMetricsRef.current.viewportHeight,
+          contentHeight,
+          replyGrowthDeltaPx,
+        });
+        const decision = evaluateMobileTurnTopAnchor({
+          replyKey: reply.key,
+          replyIndex: reply.index,
+          contentHeight,
+          viewportHeight: scrollMetricsRef.current.viewportHeight,
+          anchoredReplyKey: anchoredTurnTopKeyRef.current,
+          explicitBottomOverrideKey: explicitBottomOverrideKeyRef.current,
+          isOverflowingViewport,
+        });
+
+        if (decision.action === 'anchor-reply-top') {
+          anchoredTurnTopKeyRef.current = decision.nextAnchoredReplyKey;
+          lastScrolledIndex = decision.targetIndex;
+          return 'anchor-reply-top';
+        }
+        return decision.action;
+      };
+
+      let checkTurnTopAnchor = createCheckTurnTopAnchor();
+      const checkTurnTopAnchorRef = { current: checkTurnTopAnchor };
+
+      // Stable handleContentSize callback created during initial render (captures checkTurnTopAnchorRef, not old listData)
+      const handleContentSize = (height: number) => {
+        const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined' ? checkTurnTopAnchorRef.current : checkTurnTopAnchor;
+        return anchorChecker(height);
+      };
+
+      // 2. Stream arrives: listData updates to include long assistant reply
+      const longBody = Array.from({ length: 45 }, (_, i) => `Paragraph ${i + 1} with detailed explanation`).join('\n');
+      listData = [
+        makeMessageItem('u1', 'user', 'Please write a comprehensive guide.'),
+        makeMessageItem('a1', 'assistant', longBody),
+      ];
+      listDataRef.current = listData;
+      checkTurnTopAnchor = createCheckTurnTopAnchor();
+      checkTurnTopAnchorRef.current = checkTurnTopAnchor;
+
+      // 3. Content grows as reply streams (stable handleContentSize callback called from layout event)
+      const action = handleContentSize(2800);
+
+      // Successfully anchored to reply top without reading stale empty/initial state
+      expect(action).toBe('anchor-reply-top');
+      expect(anchoredTurnTopKeyRef.current).toBe('a1');
+      expect(lastScrolledIndex).toBe(1);
+    });
+
+    it('manual scroll-to-bottom repin reads latest reply through ref', () => {
+      // 1. Initial state with turn 1
+      let listData: MobileMessageRenderItem[] = [
+        makeMessageItem('u1', 'user', 'First question'),
+        makeMessageItem('a1', 'assistant', 'First answer'),
+      ];
+      const listDataRef = { current: listData };
+      const explicitBottomOverrideKeyRef = { current: null as string | null };
+      const anchoredTurnTopKeyRef = { current: 'a1' as string | null };
+
+      // 2. Turn 2 arrives with new reply
+      listData = [
+        makeMessageItem('u1', 'user', 'First question'),
+        makeMessageItem('a1', 'assistant', 'First answer'),
+        makeMessageItem('u2', 'user', 'Second question'),
+        makeMessageItem('a2', 'assistant', 'Second answer'),
+      ];
+      listDataRef.current = listData;
+
+      // 3. User manually scrolls back to bottom (handleScroll downward repin logic)
+      const onScrollRepin = () => {
+        const currentItems = typeof listDataRef !== 'undefined' ? listDataRef.current : listData;
+        const currentReply = findMobileLatestTurnReply(currentItems);
+        explicitBottomOverrideKeyRef.current = currentReply?.key ?? null;
+        anchoredTurnTopKeyRef.current = null;
+      };
+
+      onScrollRepin();
+
+      // Read latest reply a2, not stale reply a1
+      expect(explicitBottomOverrideKeyRef.current).toBe('a2');
+      expect(anchoredTurnTopKeyRef.current).toBeNull();
     });
   });
 });

@@ -3456,6 +3456,7 @@ export function MessageStream({
   );
   const latestTurnReplyKeyRef = useRef<string | null>(null);
   const explicitBottomOverrideKeyRef = useRef<string | null>(null);
+  const [isTurnTopAnchored, setIsTurnTopAnchored] = useState(false);
   if (shouldResetTurnTopOverride(latestTurnReplyKeyRef.current, latestTurnReplyKey)) {
     explicitBottomOverrideKeyRef.current = null;
   }
@@ -4851,6 +4852,7 @@ export function MessageStream({
       el.scrollTop = pinned.scrollTop;
       isNearBottomRef.current = false;
       setIsNearBottom(false);
+      setIsTurnTopAnchored(true);
       if (fromLayout) reconcileMessageViewport();
       else syncMessageViewport();
       refreshViewportAnchor();
@@ -4862,6 +4864,7 @@ export function MessageStream({
       return;
     }
 
+    setIsTurnTopAnchored(false);
     const generation = beginProgrammaticScroll();
     suppressScrollbarActivation(el);
     if (messageViewportRef.current) {
@@ -4882,7 +4885,8 @@ export function MessageStream({
   useLayoutEffect(() => {
     if (prevFollowLatestRequestKeyRef.current === followLatestRequestKey) return;
     prevFollowLatestRequestKeyRef.current = followLatestRequestKey;
-    explicitBottomOverrideKeyRef.current = null;
+    explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
+    setIsTurnTopAnchored(false);
     cancelFocusJump({ consumeDeferredDelete: true });
     const chipJumpGeneration = chipJumpGenerationRef.current;
     if (chipJumpGeneration !== null) {
@@ -4916,6 +4920,7 @@ export function MessageStream({
     if (typeof explicitBottomOverrideKeyRef !== 'undefined' && typeof latestTurnReplyKeyRef !== 'undefined') {
       explicitBottomOverrideKeyRef.current = latestTurnReplyKeyRef.current;
     }
+    setIsTurnTopAnchored(false);
     if (contentRef.current) contentRef.current.style.minHeight = '';
     restoringRef.current = false;
     cancelFocusJump({ consumeDeferredDelete: true });
@@ -6354,7 +6359,7 @@ export function MessageStream({
             />
 
             <JumpToBottomChip
-              visible={showJumpDown && unreadCount === 0 && !isNearBottom}
+              visible={(showJumpDown || isTurnTopAnchored) && unreadCount === 0 && !isNearBottom}
               onClick={scrollToBottomSmooth}
               bottomOffset={indicatorBottomOffset}
             />

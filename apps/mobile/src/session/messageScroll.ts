@@ -368,17 +368,10 @@ function mobileMessageClientId(message: NormalizedRemoteMessage): string {
   return message.source.clientId || message.source.id || message.key;
 }
 
-export interface MobileTurnReplyLike {
-  key?: string;
-  type?: string;
-  message?: {
-    role?: string;
-    content?: unknown;
-  } | null;
-}
+export type MobileTurnReplyLike = MobileMessageRenderItem;
 
 export function findMobileLatestTurnReply(
-  items: readonly MobileTurnReplyLike[],
+  items: readonly MobileMessageRenderItem[],
 ): { key: string; index: number; textLength: number; lineCount: number } | null {
   const candidates: TurnReplyCandidate[] = [];
   for (let i = 0; i < items.length; i += 1) {
@@ -386,16 +379,45 @@ export function findMobileLatestTurnReply(
     const key = typeof item.key === 'string' && item.key.length > 0 ? item.key : String(i);
     let kind: TurnReplyItemKind = 'other';
     let hasContent = false;
-    if (item.type === 'message' && item.message?.role === 'user') {
+    if (item.type === 'pending_send') {
       kind = 'user';
     } else if (
-      item.type === 'message'
-      && item.message?.role === 'assistant'
-      && typeof item.message.content === 'string'
-      && item.message.content.trim().length > 0
+      item.type === 'work_group'
+      || item.type === 'tool_group'
+      || item.type === 'subagent_group'
+      || item.type === 'agent_task'
+      || item.type === 'tool_media'
+      || item.type === 'thinking'
     ) {
-      kind = 'assistant';
-      hasContent = true;
+      kind = 'work';
+    } else if (item.type === 'message') {
+      const role = item.message?.role;
+      const messageKind = item.message?.kind;
+      if (role === 'user' || messageKind === 'user') {
+        kind = 'user';
+      } else if (
+        role === 'tool_use'
+        || role === 'tool_result'
+        || role === 'thinking'
+        || messageKind === 'tool'
+        || messageKind === 'thinking'
+      ) {
+        kind = 'work';
+      } else if (
+        (role === 'assistant' || messageKind === 'assistant')
+        && !item.message?.systemCardType
+      ) {
+        const body =
+          typeof item.message?.body === 'string'
+            ? item.message.body
+            : typeof (item.message as unknown as { content?: unknown })?.content === 'string'
+              ? ((item.message as unknown as { content: string }).content)
+              : '';
+        if (body.trim().length > 0) {
+          kind = 'assistant';
+          hasContent = true;
+        }
+      }
     }
     candidates.push({ key, kind, hasContent });
   }
@@ -407,9 +429,16 @@ export function findMobileLatestTurnReply(
   if (index < 0) return null;
 
   const item = items[index];
-  const content = typeof item.message?.content === 'string' ? item.message.content : '';
-  const textLength = content.length;
-  const lineCount = content ? content.split('\n').length : 0;
+  const body =
+    item.type === 'message'
+      ? typeof item.message?.body === 'string'
+        ? item.message.body
+        : typeof (item.message as unknown as { content?: unknown })?.content === 'string'
+          ? ((item.message as unknown as { content: string }).content)
+          : ''
+      : '';
+  const textLength = body.length;
+  const lineCount = body ? body.split('\n').length : 0;
 
   return {
     key: replyKey,

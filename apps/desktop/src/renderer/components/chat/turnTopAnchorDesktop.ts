@@ -21,10 +21,22 @@ export function selectLatestTurnReplyKeyFromRenderItems(
 ): string | null {
   const candidates: TurnReplyCandidate[] = renderItems.map((item) => {
     let kind: TurnReplyItemKind = 'other';
-    if (item.type === 'message' && item.message.role === 'user') {
-      kind = 'user';
-    } else if (isAssistantAnswerCandidate(item)) {
-      kind = 'assistant';
+    if (item.type === 'message') {
+      if (item.message.role === 'user') {
+        kind = 'user';
+      } else if (item.message.role === 'thinking' || item.message.failedSamplingAttempt === true) {
+        kind = 'work';
+      } else if (isAssistantAnswerCandidate(item)) {
+        kind = 'assistant';
+      }
+    } else if (
+      item.type === 'work_group' ||
+      item.type === 'tool_segment' ||
+      item.type === 'agent_task' ||
+      item.type === 'tool_media' ||
+      item.type === 'ghost_card'
+    ) {
+      kind = 'work';
     }
     return {
       key: item.key,
