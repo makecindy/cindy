@@ -29,6 +29,27 @@ describe('official model discovery cache', () => {
   });
   afterEach(() => { cleanup(); setDataOwnerGeneration(null); vi.useRealTimers(); });
 
+  // Regression: cloud AddProviderWizard disables this feature and forbids local bridges.
+  // The existing cloud setup test catches the crash; this unit case also proves a disabled
+  // consumer cannot replace the active local catalog or cancel its pending request.
+  it('does not touch the local bridge or active catalog when disabled', async () => {
+    let finish!: (value: OfficialModelPluginPage) => void;
+    read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const local = renderHook(() => useOfficialModelPlugins(true, 'en'));
+    const api = window.electronAPI;
+    const forbidden = vi.fn(() => { throw new Error('LOCAL_API_FORBIDDEN pluginMarket'); });
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: new Proxy(api, {
+      get(target, key) { return key === 'pluginMarket' ? forbidden() : Reflect.get(target, key); },
+    }) });
+    const cloud = renderHook(() => useOfficialModelPlugins(false, 'zh-CN'));
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: api });
+    await act(async () => finish(page(['local'])));
+    expect(cloud.result.current.items).toEqual([]);
+    expect(local.result.current.items).toEqual([item('local')]);
+    expect(forbidden).not.toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
   it('shares a pending read and retains its completed page across closing and reopening', async () => {
     let resolve!: (value: OfficialModelPluginPage) => void;
     read.mockImplementationOnce(() => new Promise(done => { resolve = done; }));

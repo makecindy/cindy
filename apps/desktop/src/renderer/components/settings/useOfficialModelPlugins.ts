@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration,
   type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -137,14 +137,19 @@ export function invalidateOfficialModelPlugin(owner: DataOwnerGeneration, plugin
 
 export function useOfficialModelPlugins(enabled: boolean, locale: string) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
-  const cache = cacheFor(owner, locale);
+  const idleRefreshAt = useRef(0);
+  const cache = enabled ? cacheFor(owner, locale) : undefined;
   const snapshot = useSyncExternalStore(
-    listener => { cache.listeners.add(listener); return () => { cache.listeners.delete(listener); }; },
-    () => enabled && isDataOwnerGenerationCurrent(owner) ? cache.snapshot : EMPTY,
+    listener => {
+      if (!cache) return () => undefined;
+      cache.listeners.add(listener);
+      return () => { cache.listeners.delete(listener); };
+    },
+    () => cache && isDataOwnerGenerationCurrent(owner) ? cache.snapshot : EMPTY,
   );
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!cache) return;
     cache.users++;
     if (cache.releaseTimer) clearTimeout(cache.releaseTimer);
     void read(cache, 'open');
@@ -163,14 +168,14 @@ export function useOfficialModelPlugins(enabled: boolean, locale: string) {
     };
   }, [enabled, cache]);
 
-  usePluginMarketForegroundRefresh(() => enabled ? read(cache, 'open') : undefined, cache.lastRefreshAt);
+  usePluginMarketForegroundRefresh(() => cache ? read(cache, 'open') : undefined, cache?.lastRefreshAt ?? idleRefreshAt);
 
   return {
     items: snapshot.items,
     loading: snapshot.loading,
     failed: snapshot.failed,
     hasMore: !!snapshot.next && !snapshot.failed && !snapshot.loading,
-    retry: () => { void read(cache, 'retry'); },
-    loadMore: () => { if (cache.snapshot.next) void read(cache, 'more'); },
+    retry: () => { if (cache) void read(cache, 'retry'); },
+    loadMore: () => { if (cache?.snapshot.next) void read(cache, 'more'); },
   };
 }
