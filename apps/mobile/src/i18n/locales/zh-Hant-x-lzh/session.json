@@ -303,6 +303,7 @@
     }
   },
   "screen": {
+    "backgroundTasksRunning": "背景諸務執行中（{{taskCount}} 項）…",
     "thinking": "容吾思之…",
     "replyStreaming": "方生成…",
     "tokenCount": "{{tokens}} tok",

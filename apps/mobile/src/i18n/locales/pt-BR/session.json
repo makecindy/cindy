@@ -303,6 +303,7 @@
     }
   },
   "screen": {
+    "backgroundTasksRunning": "Executando em segundo plano ({{taskCount}})…",
     "thinking": "Raciocinando…",
     "replyStreaming": "Gerando…",
     "tokenCount": "{{tokens}} tok",
