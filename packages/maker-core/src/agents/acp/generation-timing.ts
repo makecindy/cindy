@@ -418,32 +418,18 @@ export class AcpGenerationTiming {
     }
 
     const finalOutput = usage?.outputTokens;
-    if (finalOutput !== undefined) {
-      if (finalOutput > this.settledRequestOutput) {
-        if (!hadUnpaired) {
-          const stepThought = this.resolveFinalThoughtTokens(thoughtTokens);
-          const requestWallMs = this.unsettledActiveWallMs
-            + (this.isPaused() ? 0 : Math.max(0, now - this.requestStartedAt));
-          this.meter.settle(finalOutput, now, stepThought, requestWallMs);
-          this.unsettledActiveWallMs = 0;
-          this.settledRequestOutput = finalOutput;
-          this.reportedOutputTokens = finalOutput;
-          this.meter.stop(finalOutput, now);
-        } else {
-          // Mixed unstreamed tool calls without per-request usage: keep streamed readings
-          // rather than inflating speed by dividing all turn output by partial stream time.
-          // Flush any streamed tail so an existing trace's duration covers its last speed point.
-          if (this.settledRequestCount > 0 && this.stepStreamed) {
-            this.meter.finishUnreportedRequest(now);
-          }
-          this.meter.stop(undefined, now);
-        }
-      } else {
-        this.meter.stop(finalOutput, now);
-      }
-    } else {
-      this.meter.stop(undefined, now);
+    if (finalOutput !== undefined && finalOutput > this.settledRequestOutput && !hadUnpaired) {
+      const stepThought = this.resolveFinalThoughtTokens(thoughtTokens);
+      const requestWallMs = this.unsettledActiveWallMs
+        + (this.isPaused() ? 0 : Math.max(0, now - this.requestStartedAt));
+      this.meter.settle(finalOutput, now, stepThought, requestWallMs);
+      this.unsettledActiveWallMs = 0;
+      this.settledRequestOutput = finalOutput;
+      this.reportedOutputTokens = finalOutput;
+    } else if (this.settledRequestCount > 0 && this.stepStreamed) {
+      this.meter.finishUnreportedRequest(now);
     }
+    this.meter.stop(hadUnpaired ? undefined : finalOutput, now);
 
     const finalSnapshot = this.meter.snapshot(now);
     const trace = this.meter.trace();

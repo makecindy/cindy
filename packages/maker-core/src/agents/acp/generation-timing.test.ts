@@ -440,10 +440,7 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
     }
   });
 
-  // Verifies same-step continuation survives a human permission approval between two sequential
-  // tool calls, late-arriving requestUsage clears unpaired tracking, and a genuinely unpaired
-  // turn still fails closed on durationMs while keeping an existing trace's x-axis unclipped.
-  it('handles approval between sequential tools, late requestUsage, and unclipped unpaired traces', () => {
+  it('handles approval between sequential tools and late requestUsage', () => {
     const chunk = 'alpha beta gamma delta epsilon zeta eta theta iota kappa ';
 
     // Case 1: permission approval separates two sequential tool calls from the same step.
@@ -518,42 +515,61 @@ describe('ACP live and post-turn token speed (AcpSession production path)', () =
       expect(result.generationTrace?.requests).toBe(2);
       timing.dispose();
     }
-
-    // Case 3: genuinely unpaired silent tool step after a settled step fails closed on durationMs
-    // while keeping trace.durationMs >= last streamed speed point.
-    {
-      let clock = 1_000;
-      const timing = new AcpGenerationTiming('gemini-4-neon', () => clock);
-      timing.beginTurn(clock);
-      clock = 4_000;
-      timing.observeRequestUsage({ outputTokens: 200 }, clock);
-      timing.observeToolCall('t1', 'in_progress', clock);
-      clock = 5_000;
-      timing.observeToolCall('t1', 'completed', clock);
-      // 2s later: a distinct silent LLM request with no requestUsage (not a continuation).
-      clock = 7_000;
-      timing.observeToolCall('t2', 'in_progress', clock);
-      clock = 8_000;
-      timing.observeToolCall('t2', 'completed', clock);
-      // Final visible reply streams for 3s.
-      clock = 9_000;
-      for (let i = 0; i < 15; i += 1) {
-        timing.observeChunk('visible', chunk, clock);
-        clock += 200;
-      }
-      const { timing: result } = timing.finishTurn(
-        { inputTokens: 1_000, outputTokens: 900, cacheReadTokens: 0, cacheCreationTokens: 0 },
-        undefined,
-        clock,
-      );
-      expect(result.durationMs).toBeUndefined();
-      expect(result.generationTrace).toBeDefined();
-      const lastSpeedAt = result.generationTrace!.speed.at(-1)?.[0] ?? 0;
-      expect(lastSpeedAt).toBeGreaterThan(0);
-      expect(result.generationTrace!.durationMs).toBeGreaterThanOrEqual(lastSpeedAt);
-      timing.dispose();
-    }
   });
+
+  it.each([900, 200, undefined])(
+    'preserves the streamed trace after an unpaired tool step (final output: %s)',
+    async (outputTokens) => {
+      let clock = 1_000;
+      const fake = createFakeAcpSessionTransport();
+      const session = await openAcpSession({
+        transport: fake.transport,
+        cwd: '/tmp',
+        clientInfo: { name: 'cindy-test', version: '0.0.1' },
+        now: () => clock,
+      });
+      const events = collectEvents(session);
+
+      try {
+        await session.send({ type: 'user', content: 'inspect two files' });
+        await vi.waitFor(() => expect(fake.prompts).toHaveLength(1));
+
+        clock = 4_000;
+        fake.update({ sessionUpdate: 'usage_update', _meta: { cindy: { requestUsage: { outputTokens: 200 } } } });
+        fake.update({ sessionUpdate: 'tool_call', toolCallId: 'settled', status: 'in_progress' });
+        clock = 5_000;
+        fake.update({ sessionUpdate: 'tool_call_update', toolCallId: 'settled', status: 'completed' });
+        clock = 7_000;
+        fake.update({ sessionUpdate: 'tool_call', toolCallId: 'unpaired', status: 'in_progress' });
+        clock = 8_000;
+        fake.update({ sessionUpdate: 'tool_call_update', toolCallId: 'unpaired', status: 'completed' });
+
+        clock = 9_000;
+        const chunk = 'alpha beta gamma delta epsilon zeta eta theta iota kappa ';
+        for (let index = 0; index < 15; index += 1) {
+          fake.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: chunk } });
+          clock += 200;
+        }
+        fake.prompts[0]!.settle({
+          stopReason: 'end_turn',
+          ...(outputTokens !== undefined && {
+            usage: { inputTokens: 1_000, outputTokens, cachedReadTokens: 0, cachedWriteTokens: 0, totalTokens: 1_000 + outputTokens },
+          }),
+        });
+        await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+
+        const doneData = events.at(-1)!.data as AcpRecord;
+        expect(doneData.durationMs).toBeUndefined();
+        const trace = doneData.generationTrace as { durationMs: number; requests: number; speed: Array<[number, number]> };
+        expect(trace.requests).toBe(1);
+        const lastSpeedAt = trace.speed.at(-1)?.[0] ?? 0;
+        expect(lastSpeedAt).toBeGreaterThan(3_000);
+        expect(trace.durationMs).toBeGreaterThanOrEqual(lastSpeedAt);
+      } finally {
+        await session.close();
+      }
+    },
+  );
 
   // Excludes human permission approval wait from generation time and invalidates on host suspend gap.
   it('excludes permission waits and invalidates speed after a suspend clock gap', () => {
