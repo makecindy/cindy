@@ -476,7 +476,7 @@
     "enterModel": "請書模型。",
     "modelLoading": "方讀模型…",
     "pluginEngineUnavailable": "原引擎不堪用",
-    "pluginEngineUnavailableHint": "原引擎不堪用，點此改選模型",
+    "pluginEngineUnavailableHint": "原引擎不堪用，請自模型按鈕改選",
     "pluginEngineUnavailableGoal": "原引擎不堪用，請閉此面板後改選模型",
     "enterFirstMessageOrAttachment": "請書首訊或增附件。",
     "noSessionIdReturned": "未能確認遠方之機已立新差事，請重新同步後察之。",
