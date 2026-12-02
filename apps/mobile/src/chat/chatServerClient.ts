@@ -732,6 +732,8 @@ export function chatGroupView(serverPage: ChatPage, selfId: string, actors: read
     plans, messages: projectBotGroupExecutionFailures(messages, failures),
     ...(page.historyRevision ? { historyRevision: page.historyRevision } : {}),
     ...(groupThreads ? { threads: groupThreads } : {}),
+    ...(page.before !== null && /^\d+$/.test(page.before) && Number.isSafeInteger(Number(page.before))
+      ? { pageOldestSequence: Number(page.before) } : {}),
     hasMoreBefore: page.before !== null, round: { canStop: (page.plans ?? []).some(p => canStopBotGroupPlan(p, selfId, (bot, requester) => mayStopWork(members, selfId, bot, requester)) && ['proposed', 'running', 'waiting'].includes(p.status)) || executions.some(e => ['queued', 'running', 'needs_input'].includes(e.status)
         && mayStopWork(members, selfId, e.bot_id, e.requester_id)), status: executions.length ? 'running' : 'idle', speakers, canContinue: false,
       othersActive: executions.some(execution => ['queued', 'running', 'needs_input'].includes(execution.status)

@@ -335,10 +335,11 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
   }, [chat.state, threadRootId]);
   const reading = useMemo(() => new BotGroupUnreadWindow(), [accountGeneration, deviceId, groupId, threadRootId, latestGroup?.historyRevision]);
   const page = useSyncExternalStore(reading.subscribe, reading.getSnapshot);
+  const tailFloor = latestGroup?.hasMoreBefore ? latestGroup.pageOldestSequence : (latestGroup ? null : undefined);
   const start = chat.loadReadingPage && !threadRootId && !messageId && latestGroup?.conversationKind !== 'direct'
-    ? reading.start(latestGroup, chat.threadMeta?.readSeq ?? latestGroup?.readSequence, chat.verified !== false) : null;
+    ? reading.start(latestGroup, chat.threadMeta?.readSeq ?? latestGroup?.readSequence, chat.verified !== false, tailFloor) : null;
   readingModeRef.current = start !== null;
-  const separate = start !== null && !reading.reachesTail(latestGroup?.messages ?? []);
+  const separate = start !== null && !reading.reachesTail(latestGroup?.messages ?? [], tailFloor);
   const loadForward = useCallback(() => {
     if (start === null || !chat.loadReadingPage) return;
     if (chat.verified === false) reading.prefetch(start, chat.loadReadingPage);

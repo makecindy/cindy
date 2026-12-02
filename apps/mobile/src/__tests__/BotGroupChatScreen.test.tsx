@@ -4715,6 +4715,41 @@ describe('main group timeline unread divider', () => {
     }
   });
 
+  // Unit, PR #14844 Greptile P1 #2: existing paging tests keep latestGroup fixed at 1101..1200.
+  // Minimal input: edit msg201 prepended to latestGroup while reading 201..250; must stay in separate mode and page 251..300.
+  it('keeps paging unread history when an older message edit is prepended to the latest group', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn()
+      .mockResolvedValueOnce({ messages: rows(201, 50), plans: [], next: '250' })
+      .mockResolvedValueOnce({ messages: rows(251, 50), plans: [], next: '300' });
+    const threadMeta = { shares: {}, readSeq: '200' };
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta });
+    const tail = rows(1101, 100);
+    await render(group({ serverBacked: true, messages: tail, hasMoreBefore: true }), 'ready', undefined, '');
+    expect(byId('botGroup.row.msg201')).not.toBeNull();
+    expect(byId('botGroup.row.msg1101')).toBeNull();
+
+    // Simulate an out-of-window edit to msg201 arriving in latestGroup.messages.
+    const edited201 = message('msg201', 201, { content: 'Edited 201', serverSequence: '201' });
+    await render(group({ serverBacked: true, messages: [edited201, ...tail], hasMoreBefore: true }), 'ready', undefined, '');
+    // Separate reading window must NOT collapse into 1101..1200 (skipping 251..1100).
+    expect(byId('botGroup.row.msg1101')).toBeNull();
+    expect(byId('botGroup.jumpToLatest')).not.toBeNull();
+
+    // Reaching the bottom of 201..250 continues forward paging from cursor 250.
+    await act(async () => h.scroll.onScroll({
+      nativeEvent: {
+        contentOffset: { y: 1800 },
+        contentSize: { height: 2400 },
+        layoutMeasurement: { height: 600 },
+      },
+    }));
+    expect(loadForward).toHaveBeenLastCalledWith('250');
+    expect(byId('botGroup.row.msg251')).not.toBeNull();
+    expect(byId('botGroup.row.msg1101')).toBeNull();
+  });
+
   it('shows the unread divider before the first unread main message on server groups and suppresses it for live arrivals after an already-read entry', async () => {
     const messages = [
       message('m1', 1, { serverSequence: '1', authorBotId: 'mimi', authorName: '咪咪', content: 'Already read', createdAt: 1_000 }),

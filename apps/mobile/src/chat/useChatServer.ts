@@ -404,15 +404,18 @@ function mergeTimelineMessages(
   existing: readonly ChatMessage[] | undefined,
   incoming: readonly ChatMessage[],
   threadRootId?: string,
+  minSequence?: string | null,
 ): ChatMessage[] {
   const byId = new Map<string, ChatMessage>();
   for (const message of existing ?? []) byId.set(message.id, message);
+  const floor = minSequence && /^\d+$/.test(minSequence) ? BigInt(minSequence) : null;
   for (const message of incoming) {
     const matches = threadRootId
       ? message.threadRootId === threadRootId || message.id === threadRootId
       : !message.threadRootId;
     if (!matches) continue;
     const prev = byId.get(message.id);
+    if (!prev && floor !== null && BigInt(message.seq) < floor) continue;
     if (!prev || (message.revision ?? 0) >= (prev.revision ?? 0)) {
       byId.set(message.id, prev ? { ...prev, ...message } : message);
     }
@@ -465,7 +468,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     if (liveSnap && liveSnap.room.id === groupId && selfId) {
       const liveNewer = !saved || BigInt(liveSnap.cursor) > BigInt(saved.page.snapshot.cursor);
       if (liveNewer) {
-        const merged = mergeTimelineMessages(saved?.page.messages, liveSnap.messages, threadRootId);
+        const merged = mergeTimelineMessages(saved?.page.messages, liveSnap.messages, threadRootId, saved?.page.before);
         if (merged.length > 0 || saved) {
           return {
             version: 1 as const,
@@ -632,6 +635,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
             candidate.messages,
             [...(currentNewer?.messages ?? []), ...(liveNewer?.messages ?? [])],
             threadRootId,
+            candidate.before,
           ),
         };
       };
@@ -866,6 +870,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
                   currentEntry.page.messages,
                   [...liveSnap.messages, ...deltaMessages],
                   threadRootId,
+                  currentEntry.page.before,
                 );
                 const nextPage: ChatPage = {
                   ...currentEntry.page,

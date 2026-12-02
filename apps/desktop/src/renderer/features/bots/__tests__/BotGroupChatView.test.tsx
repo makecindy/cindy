@@ -7567,4 +7567,95 @@ describe('sidebar topic reply navigation', () => {
     await screen.findByTestId('bot-group-thread-list-panel');
     expect(mocks.getBotGroup).not.toHaveBeenCalled();
   });
+
+  // Unit, PR #14844 Greptile P1 #1/#2: existing attachment tests only cover latest/older pages, not the separate
+  // unread reading window. Minimal input: 1 forward page with a loading attachment + 1 in-flight edit + 1 live push.
+  it('updates attachments and edited messages in the separate reading window without pulling the tail floor backward', async () => {
+    const rev = 'rev-reading-updates';
+    const loadingInFlight = {
+      id: 'att-inflight', name: 'inflight.png', category: 'file' as const,
+      mimeType: '', size: 0, url: null, path: null, state: 'loading' as const,
+    };
+    const readyInFlight = {
+      id: 'att-inflight', name: 'inflight.png', category: 'image' as const,
+      mimeType: 'image/png', size: 12, url: 'cindy-media://blobs/inflight.png', path: null,
+    };
+    const loadingLive = {
+      id: 'att-live', name: 'live.png', category: 'file' as const,
+      mimeType: '', size: 0, url: null, path: null, state: 'loading' as const,
+    };
+    const readyLive = {
+      id: 'att-live', name: 'live.png', category: 'image' as const,
+      mimeType: 'image/png', size: 12, url: 'cindy-media://blobs/live.png', path: null,
+    };
+    const latestGroup = detail({
+      serverBacked: true,
+      historyRevision: rev,
+      readSequence: '200',
+      hasMoreBefore: true,
+      pageOldestSequence: 1101,
+      messages: [msg({ id: 'm1101', sequence: 1101, content: 'Latest 1101' }), msg({ id: 'm1200', sequence: 1200, content: 'Latest 1200' })],
+    });
+    let resolveForward!: (value: { ok: true; group: BotGroupDetail }) => void;
+    mocks.getBotGroup.mockImplementation((_groupId: string, options?: { cacheOnly?: boolean; afterSequence?: string }) => {
+      if (options?.cacheOnly) return Promise.resolve({ ok: false, errorCode: 'NOT_FOUND' });
+      if (options?.afterSequence === '200') {
+        return new Promise(resolve => { resolveForward = resolve; });
+      }
+      return Promise.resolve({ ok: true, group: latestGroup });
+    });
+
+    renderView();
+    await waitFor(() => expect(resolveForward).toBeTypeOf('function'));
+
+    // Both an attachment settlement and a message edit arrive while the forward page IPC is still in flight.
+    await act(async () => {
+      for (const push of mocks.pushes) {
+        push({ groupId: 'g1', change: 'attachments', attachments: [readyInFlight] });
+        push({
+          groupId: 'g1',
+          change: 'messages',
+          historyRevision: rev,
+          messages: [msg({ id: 'm202', sequence: 202, content: 'Edited in flight' })],
+        });
+      }
+    });
+
+    await act(async () => {
+      resolveForward({
+        ok: true,
+        group: detail({
+          serverBacked: true,
+          historyRevision: rev,
+          hasMoreBefore: true,
+          forwardCursor: '250',
+          messages: [
+            msg({ id: 'm201', sequence: 201, content: 'Original 201', attachments: [loadingInFlight, loadingLive] }),
+            msg({ id: 'm202', sequence: 202, content: 'Stale 202' }),
+          ],
+        }),
+      });
+    });
+
+    await waitFor(() => expect(document.querySelector('img[src="cindy-media://blobs/inflight.png"]')).toBeTruthy());
+    expect(screen.getByText('Edited in flight')).toBeTruthy();
+    expect(screen.queryByText('Latest 1101')).toBeNull();
+
+    // Live attachment settlement + live edit on m201 must update the reading window and must NOT collapse the 251..1100 gap.
+    await act(async () => {
+      for (const push of mocks.pushes) {
+        push({ groupId: 'g1', change: 'attachments', attachments: [readyLive] });
+        push({
+          groupId: 'g1',
+          change: 'messages',
+          historyRevision: rev,
+          messages: [msg({ id: 'm201', sequence: 201, content: 'Edited live 201', attachments: [readyInFlight, readyLive] })],
+        });
+      }
+    });
+
+    await waitFor(() => expect(document.querySelector('img[src="cindy-media://blobs/live.png"]')).toBeTruthy());
+    expect(screen.getByText('Edited live 201')).toBeTruthy();
+    expect(screen.queryByText('Latest 1101')).toBeNull();
+  });
 });

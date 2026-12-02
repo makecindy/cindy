@@ -11,10 +11,30 @@ export interface GroupReadingPage {
 type WindowState = GroupReadingPage & { failed: boolean; loaded: boolean; before?: string | null; loadingBefore?: boolean };
 const empty: WindowState = { messages: [], plans: [], next: null, failed: false, loaded: false };
 
-export function unreadWindowStart(group: BotGroupDetail | null, read: string | undefined) {
+function parseSequence(value: string | number | bigint | null | undefined): bigint | null {
+  if (typeof value === 'bigint') return value;
+  if (typeof value === 'number') return Number.isSafeInteger(value) ? BigInt(value) : null;
+  if (typeof value === 'string' && /^\d+$/.test(value)) return BigInt(value);
+  return null;
+}
+
+function continuousTailFloor(
+  group: Pick<BotGroupDetail, 'messages' | 'pageOldestSequence'> | null,
+  explicitFloor?: string | number | bigint | null,
+): bigint | null {
+  return parseSequence(explicitFloor)
+    ?? parseSequence(group?.pageOldestSequence)
+    ?? (group?.messages[0] ? parseSequence(group.messages[0].serverSequence ?? group.messages[0].sequence) : null);
+}
+
+export function unreadWindowStart(
+  group: BotGroupDetail | null,
+  read: string | undefined,
+  tailFloor?: string | number | bigint | null,
+) {
   if (!group?.serverBacked || !group.hasMoreBefore || group.serverUnread?.count === 0 || read === undefined || !/^\d+$/.test(read)) return null;
-  const oldest = group.messages[0];
-  if (!oldest || BigInt(oldest.serverSequence ?? oldest.sequence) <= BigInt(read)) return null;
+  const oldest = continuousTailFloor(group, tailFloor);
+  if (oldest === null || oldest <= BigInt(read)) return null;
   return read;
 }
 
@@ -30,10 +50,17 @@ export function mergeReadingMessages(older: BotGroupMessageView[], newer: BotGro
 /** A visit owns its forward pages. The normal room subscription continues to own the latest page. */
 export class BotGroupUnreadWindow {
   private entry: string | null | undefined;
-  start(group: BotGroupDetail | null, read: string | undefined, verified: boolean) {
+  private tailFloor: bigint | null = null;
+  start(
+    group: BotGroupDetail | null,
+    read: string | undefined,
+    verified: boolean,
+    tailFloor?: string | number | bigint | null,
+  ) {
     if (this.closed || !group) return null;
     if (this.entry !== undefined) return this.entry;
-    const cursor = unreadWindowStart(group, read);
+    const cursor = unreadWindowStart(group, read, tailFloor);
+    this.tailFloor = cursor !== null ? continuousTailFloor(group, tailFloor) : null;
     if (verified) this.entry = cursor;
     return cursor;
   }
@@ -99,9 +126,22 @@ export class BotGroupUnreadWindow {
       if (!this.closed) this.publish({ ...this.state, loadingBefore: false });
     }
   }
-  reachesTail(tail: readonly BotGroupMessageView[]) {
+  patchMessages(update: (messages: BotGroupMessageView[]) => BotGroupMessageView[]) {
+    if (this.closed || !this.state.messages.length) return;
+    const next = update(this.state.messages);
+    if (next === this.state.messages) return;
+    this.publish({ ...this.state, messages: next });
+  }
+  reachesTail(tail: readonly BotGroupMessageView[], tailFloor?: string | number | bigint | null) {
     if (!this.state.loaded) return false;
-    const first = tail[0];
-    return this.state.next === null || !!first && BigInt(this.state.next) >= BigInt(first.serverSequence ?? first.sequence);
+    if (this.state.next === null) return true;
+    const explicit = tailFloor !== undefined ? parseSequence(tailFloor) : undefined;
+    const first = tail[0] ? parseSequence(tail[0].serverSequence ?? tail[0].sequence) : null;
+    const floor = explicit !== undefined
+      ? (explicit ?? first)
+      : this.tailFloor !== null
+        ? (first !== null && first > this.tailFloor ? first : this.tailFloor)
+        : first;
+    return floor !== null && BigInt(this.state.next) >= floor;
   }
 }
