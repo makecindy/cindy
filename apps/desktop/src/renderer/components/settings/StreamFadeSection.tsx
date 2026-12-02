@@ -28,6 +28,7 @@ import { SettingsCard, SettingsField, SettingsRow, SettingsSection } from '@/com
 import { useStreamFadePreference } from '@/hooks/useStreamFadePreference';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useInViewport } from '@/hooks/useInViewport';
+import { useHueDrag } from './useHueDrag';
 import {
   useOrbColorPreference,
   useRunningIndicatorPreference,
@@ -116,11 +117,12 @@ const SWATCH_FOCUS = 'focus-visible:outline-none focus-visible:ring-2 focus-visi
  * (想要灰、浅、深等特定颜色时直接输入 #rrggbb,输入合法即生效)。都是 Cindy 现有的 Slider / Input,
  * 不用 Chromium 原生取色器(负责人:那个不像 Cindy)。
  */
-function ColorPickerPanel({ value, onPick }: { value: string; onPick: (hex: string) => void }) {
+function ColorPickerPanel({ value, choice, onPick }: { value: string; choice: string; onPick: (next: string) => void }) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState(value.toUpperCase());
   // 外部值变了(拖滑条)就同步输入框;离开输入框时丢掉没输完的半截色值。
   useEffect(() => setDraft(value.toUpperCase()), [value]);
+  const hueDrag = useHueDrag(choice, onPick, hueToHex);
   return (
     <div className="flex flex-col gap-2">
       <Slider
@@ -131,7 +133,7 @@ function ColorPickerPanel({ value, onPick }: { value: string; onPick: (hex: stri
         max={359}
         step={1}
         value={[hexHue(value)]}
-        onValueChange={([hue]) => onPick(hueToHex(hue))}
+        {...hueDrag}
       />
       <div className="flex items-center gap-2">
         <span className={cn(SWATCH_DOT, 'h-6 w-6 shrink-0')} style={{ background: value }} />
@@ -218,7 +220,7 @@ function IndicatorColorSwatches({ style }: { style: 'sparkle' | 'orb' }) {
           </button>
         </PopoverTrigger>
         <PopoverContent align="end" className="w-60 p-3">
-          <ColorPickerPanel value={custom ?? (style === 'orb' ? '#df0c27' : '#ea6b17')} onPick={setColor} />
+          <ColorPickerPanel value={custom ?? (style === 'orb' ? '#df0c27' : '#ea6b17')} choice={color} onPick={setColor} />
         </PopoverContent>
       </Popover>
     </div>
