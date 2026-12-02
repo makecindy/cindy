@@ -186,17 +186,19 @@ function GhostFormModelFieldControl({
   value,
   modelGroupsConfig,
   onChange,
-  onResolvingChange,
+  onResolveGroup,
 }: {
   control: FormFieldControlProps;
   field: GhostFormModelField;
   value: PluginModelPickerRoute | null;
   modelGroupsConfig: ModelGroupsConfig;
   onChange: (value: PluginModelPickerRoute | null) => void;
-  /** 异步解析智能路由期间通知表单阻止保存，避免选路未完成就提交旧值。 */
-  onResolvingChange: (delta: 1 | -1) => void;
+  /** 由表单弹窗承载智能路由解析生命周期，列表条目收起或切换时不会丢弃待完成的选择。 */
+  onResolveGroup: (
+    selection: ModelGroupSelection,
+    context?: { effort?: string; fastMode?: true | 'ultrafast' },
+  ) => Promise<boolean>;
 }) {
-  const { t } = useTranslation();
   const route = value && (field.allowRemote || !value.agentDeviceId) ? value : null;
   const isAcpRoute = route?.agentKind === 'acp';
   const builtinVendor = route && route.agentKind !== 'acp' ? route.agentKind : undefined;
@@ -214,32 +216,6 @@ function GhostFormModelFieldControl({
   const agentDeviceName = agentDeviceId
     ? (routeDevices.devices?.find((device) => device.deviceId === agentDeviceId)?.name ?? null)
     : null;
-  const pickSeq = useRef(0);
-  const mounted = useRef(true);
-  const activeResolves = useRef(new Set<number>());
-  const onResolvingChangeRef = useRef(onResolvingChange);
-  onResolvingChangeRef.current = onResolvingChange;
-
-  const finishResolve = (seq: number) => {
-    if (activeResolves.current.delete(seq)) onResolvingChangeRef.current(-1);
-  };
-  const clearPendingResolves = () => {
-    for (const seq of [...activeResolves.current]) finishResolve(seq);
-  };
-
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      clearPendingResolves();
-    };
-  }, []);
-
-  const apply = (next: PluginModelPickerRoute | null) => {
-    pickSeq.current += 1;
-    clearPendingResolves();
-    onChange(next);
-  };
 
   const toPluginEngineRoute = (selection: {
     providerId: string;
@@ -260,54 +236,14 @@ function GhostFormModelFieldControl({
     allowRemote: field.allowRemote,
     active: route,
     onSelect: (selection) => {
-      apply(toPluginEngineRoute(selection));
+      onChange(toPluginEngineRoute(selection));
       return true;
     },
     onSelectEffort: (selection) => {
-      apply(toPluginEngineRoute(selection));
+      onChange(toPluginEngineRoute(selection));
       return true;
     },
   });
-
-  const pickGroup = async (
-    selection: ModelGroupSelection,
-    context?: { effort?: string; fastMode?: true | 'ultrafast' },
-  ): Promise<boolean> => {
-    const seq = ++pickSeq.current;
-    clearPendingResolves();
-    activeResolves.current.add(seq);
-    onResolvingChangeRef.current(1);
-    let resolved: Awaited<ReturnType<typeof resolveModelGroup>> | null;
-    try {
-      resolved = await resolveModelGroup(
-        selection,
-        context && Object.keys(context).length > 0 ? context : undefined,
-        field.allowRemote ? undefined : { agentDeviceId: null },
-      );
-    } catch {
-      resolved = null;
-    } finally {
-      finishResolve(seq);
-    }
-    if (!mounted.current || seq !== pickSeq.current) return false;
-    if (resolved?.outcome !== 'routed' || (!field.allowRemote && resolved.route.agentDeviceId)) {
-      toast.error(t('settings.ghosts.modelPicker.unavailable'));
-      return false;
-    }
-    const isAcp = resolved.route.agentKind === 'acp';
-    onChange({
-      ...(field.allowRemote && resolved.route.agentDeviceId
-        ? { agentDeviceId: resolved.route.agentDeviceId }
-        : {}),
-      agentKind: resolved.route.agentKind,
-      providerId: resolved.route.providerId,
-      model: isAcp ? (resolved.route.model || PLUGIN_ENGINE_DEFAULT_MODEL) : resolved.route.model,
-      effort: resolved.route.effort ?? '',
-      fastMode: isAcp ? false : (resolved.route.fastMode ?? false),
-      modelGroup: selection.id,
-    });
-    return true;
-  };
 
   return (
     <div className="min-w-0">
@@ -339,8 +275,8 @@ function GhostFormModelFieldControl({
             route?.modelGroup && modelGroupsConfig.routes.some((r) => r.id === route.modelGroup)
               ? { type: 'route' as const, id: route.modelGroup }
               : null,
-          onSelect: (selection) => pickGroup(selection),
-          onPickMerged: (selection, context) => pickGroup(selection, context),
+          onSelect: (selection) => onResolveGroup(selection),
+          onPickMerged: (selection, context) => onResolveGroup(selection, context),
         }}
         {...(field.clearLabel
           ? {
@@ -348,7 +284,7 @@ function GhostFormModelFieldControl({
                 active: !route,
                 label: field.clearLabel,
                 onSelect: () => {
-                  apply(null);
+                  onChange(null);
                   return true;
                 },
               },
@@ -356,22 +292,22 @@ function GhostFormModelFieldControl({
           : {})}
         onModelChange={(modelId) => {
           if (!route || route.agentKind === 'acp') return false;
-          apply({ ...route, model: modelId, modelGroup: undefined });
+          onChange({ ...route, model: modelId, modelGroup: undefined });
           return true;
         }}
         onEffortChange={(effort) => {
           if (!route || route.agentKind === 'acp') return false;
-          apply({ ...route, effort });
+          onChange({ ...route, effort });
           return true;
         }}
         onFastModeChange={(fastMode) => {
           if (!route || route.agentKind === 'acp') return false;
-          apply({ ...route, fastMode });
+          onChange({ ...route, fastMode });
           return true;
         }}
         onProviderChange={(providerId, modelId, reconciledEffort, reconciledFast) => {
           if (!route || route.agentKind === 'acp' || !providerId) return false;
-          apply({
+          onChange({
             ...route,
             providerId,
             model: modelId ?? route.model,
@@ -382,7 +318,7 @@ function GhostFormModelFieldControl({
           return true;
         }}
         onUnifiedSelect={({ engine, providerId, modelId, effort, fast, agentDevice }) => {
-          apply({
+          onChange({
             ...(field.allowRemote && agentDevice?.deviceId
               ? { agentDeviceId: agentDevice.deviceId }
               : {}),
@@ -425,6 +361,8 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
     }
     return keys;
   });
+  const rowKeysRef = useRef(rowKeys);
+  rowKeysRef.current = rowKeys;
   // 每个列表同时只展开一条;只有一条时直接展开。
   const [expanded, setExpanded] = useState<Record<string, number | null>>(() => {
     const open: Record<string, number | null> = {};
@@ -433,10 +371,12 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
   });
   const [showErrors, setShowErrors] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  // 表单级模型组选路生命周期:按字段槽位记序号与在途集合,列表条目收起/切换不会卸载中断选路,
+  // 删除条目或用户改选其他模型时立即取消旧选路并释放保存按钮。
+  const resolveSeq = useRef(new Map<string, number>());
+  const activeResolves = useRef(new Set<string>());
   const [pendingResolves, setPendingResolves] = useState(0);
   const resolving = pendingResolves > 0;
-  const onModelResolvingChange = (delta: 1 | -1) =>
-    setPendingResolves((count) => Math.max(0, count + delta));
   // 表单卸载(保存、取消、被 main 撤销)时取消还开着的二次确认,并拦住它的旧回调。
   const lifetime = useRef(new AbortController());
   useEffect(() => {
@@ -449,24 +389,95 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
   const itemId = (listKey: string, rowKey: number, key: string) => `${baseId}-${listKey}-${rowKey}-${key}`;
   const focusLater = (id: string) => requestAnimationFrame(() => document.getElementById(id)?.focus());
 
-  const setLeaf = (key: string, value: GhostFormLeafValue) => setValues((prev) => ({ ...prev, [key]: value }));
-  const setItemLeaf = (listKey: string, index: number, key: string, value: GhostFormLeafValue) =>
+  const cancelSlotResolve = (slotId: string) => {
+    resolveSeq.current.set(slotId, (resolveSeq.current.get(slotId) ?? 0) + 1);
+    if (activeResolves.current.delete(slotId)) setPendingResolves(activeResolves.current.size);
+  };
+
+  const writeLeaf = (key: string, value: GhostFormLeafValue) =>
+    setValues((prev) => ({ ...prev, [key]: value }));
+  const writeItemLeafByRowKey = (listKey: string, rowKey: number, key: string, value: GhostFormLeafValue) =>
     setValues((prev) => {
+      const currentIndex = rowKeysRef.current[listKey]?.indexOf(rowKey) ?? -1;
+      if (currentIndex < 0) return prev;
       const items = [...((prev[listKey] as GhostFormListItem[]) ?? [])];
-      items[index] = { ...items[index], [key]: value };
+      if (!items[currentIndex]) return prev;
+      items[currentIndex] = { ...items[currentIndex], [key]: value };
       return { ...prev, [listKey]: items };
     });
 
+  const setLeaf = (key: string, value: GhostFormLeafValue) => {
+    cancelSlotResolve(leafId(key));
+    writeLeaf(key, value);
+  };
+  const setItemLeaf = (listKey: string, rowKey: number, key: string, value: GhostFormLeafValue) => {
+    cancelSlotResolve(itemId(listKey, rowKey, key));
+    writeItemLeafByRowKey(listKey, rowKey, key, value);
+  };
+
+  const resolveGroupForSlot = async (
+    slotId: string,
+    allowRemote: boolean,
+    selection: ModelGroupSelection,
+    context: { effort?: string; fastMode?: true | 'ultrafast' } | undefined,
+    applyResolved: (route: PluginModelPickerRoute) => void,
+  ): Promise<boolean> => {
+    const seq = (resolveSeq.current.get(slotId) ?? 0) + 1;
+    resolveSeq.current.set(slotId, seq);
+    activeResolves.current.add(slotId);
+    setPendingResolves(activeResolves.current.size);
+    let resolved: Awaited<ReturnType<typeof resolveModelGroup>> | null;
+    try {
+      resolved = await resolveModelGroup(
+        selection,
+        context && Object.keys(context).length > 0 ? context : undefined,
+        allowRemote ? undefined : { agentDeviceId: null },
+      );
+    } catch {
+      resolved = null;
+    } finally {
+      if (resolveSeq.current.get(slotId) === seq && activeResolves.current.delete(slotId) && !lifetime.current.signal.aborted) {
+        setPendingResolves(activeResolves.current.size);
+      }
+    }
+    if (lifetime.current.signal.aborted || resolveSeq.current.get(slotId) !== seq) return false;
+    if (resolved?.outcome !== 'routed' || (!allowRemote && resolved.route.agentDeviceId)) {
+      toast.error(t('settings.ghosts.modelPicker.unavailable'));
+      return false;
+    }
+    const isAcp = resolved.route.agentKind === 'acp';
+    applyResolved({
+      ...(allowRemote && resolved.route.agentDeviceId ? { agentDeviceId: resolved.route.agentDeviceId } : {}),
+      agentKind: resolved.route.agentKind,
+      providerId: resolved.route.providerId,
+      model: isAcp ? (resolved.route.model || PLUGIN_ENGINE_DEFAULT_MODEL) : resolved.route.model,
+      effort: resolved.route.effort ?? '',
+      fastMode: isAcp ? false : (resolved.route.fastMode ?? false),
+      modelGroup: selection.id,
+    });
+    return true;
+  };
+
   const addItem = (field: GhostFormListField) => {
     const rowKey = nextRowKey.current++;
+    const nextKeys = [...(rowKeysRef.current[field.key] ?? []), rowKey];
+    rowKeysRef.current = { ...rowKeysRef.current, [field.key]: nextKeys };
     setValues((prev) => ({ ...prev, [field.key]: [...((prev[field.key] as GhostFormListItem[]) ?? []), emptyItem(field)] }));
-    setRowKeys((prev) => ({ ...prev, [field.key]: [...(prev[field.key] ?? []), rowKey] }));
+    setRowKeys(rowKeysRef.current);
     setExpanded((prev) => ({ ...prev, [field.key]: rowKey }));
     focusLater(itemId(field.key, rowKey, field.fields[0].key));
   };
   const removeItem = (field: GhostFormListField, index: number) => {
+    const removedRowKey = rowKeysRef.current[field.key]?.[index];
+    if (removedRowKey !== undefined) {
+      for (const inner of field.fields) {
+        if (inner.type === 'model') cancelSlotResolve(itemId(field.key, removedRowKey, inner.key));
+      }
+    }
+    const nextKeys = (rowKeysRef.current[field.key] ?? []).filter((_, i) => i !== index);
+    rowKeysRef.current = { ...rowKeysRef.current, [field.key]: nextKeys };
     setValues((prev) => ({ ...prev, [field.key]: ((prev[field.key] as GhostFormListItem[]) ?? []).filter((_, i) => i !== index) }));
-    setRowKeys((prev) => ({ ...prev, [field.key]: (prev[field.key] ?? []).filter((_, i) => i !== index) }));
+    setRowKeys(rowKeysRef.current);
     setExpanded((prev) => ({ ...prev, [field.key]: null }));
     focusLater(`${baseId}-${field.key}-add`);
   };
@@ -516,7 +527,14 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
     </div>
   );
 
-  const renderLeaf = (field: GhostFormLeafField, value: GhostFormLeafValue | undefined, id: string, invalid: boolean, onChange: (value: GhostFormLeafValue) => void) => {
+  const renderLeaf = (
+    field: GhostFormLeafField,
+    value: GhostFormLeafValue | undefined,
+    id: string,
+    invalid: boolean,
+    onChange: (value: GhostFormLeafValue) => void,
+    applyResolvedModel?: (route: PluginModelPickerRoute) => void,
+  ) => {
     const error = invalid ? t('settings.ghosts.form.required') : undefined;
     switch (field.type) {
       case 'text':
@@ -567,7 +585,8 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
                 value={isPluginModelPickerRoute(value) ? value : null}
                 modelGroupsConfig={modelGroupsConfig}
                 onChange={onChange}
-                onResolvingChange={onModelResolvingChange}
+                onResolveGroup={(selection, context) =>
+                  resolveGroupForSlot(id, field.allowRemote, selection, context, applyResolvedModel ?? onChange)}
               />
             )}
           </FormField>
@@ -635,8 +654,14 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
               {open && (
                 <div className="flex flex-col gap-3 border-t border-[var(--settings-theme-card-border)] p-3">
                   {field.fields.map((inner) =>
-                    renderLeaf(inner, item[inner.key], itemId(field.key, rowKey, inner.key), missing.has(`${field.key}.${index}.${inner.key}`),
-                      (value) => setItemLeaf(field.key, index, inner.key, value)))}
+                    renderLeaf(
+                      inner,
+                      item[inner.key],
+                      itemId(field.key, rowKey, inner.key),
+                      missing.has(`${field.key}.${index}.${inner.key}`),
+                      (value) => setItemLeaf(field.key, rowKey, inner.key, value),
+                      (route) => writeItemLeafByRowKey(field.key, rowKey, inner.key, route),
+                    ))}
                 </div>
               )}
             </div>
@@ -702,8 +727,14 @@ function GhostFormDialog({ request, onDone }: { request: FormRequest; onDone: (a
             {spec.fields.map((field) =>
               field.type === 'list'
                 ? renderList(field)
-                : renderLeaf(field, values[field.key] as GhostFormLeafValue | undefined, leafId(field.key), missing.has(field.key),
-                    (value) => setLeaf(field.key, value)))}
+                : renderLeaf(
+                    field,
+                    values[field.key] as GhostFormLeafValue | undefined,
+                    leafId(field.key),
+                    missing.has(field.key),
+                    (value) => setLeaf(field.key, value),
+                    (route) => writeLeaf(field.key, route),
+                  ))}
           </div>
           {/* 额外操作(如「删除关注」)不是提交表单:单独放在底部左侧,取消与保存留在右侧(DESIGN.md §4 Dialog & Modal) */}
           <div className="flex shrink-0 flex-wrap items-center gap-2.5 p-4">

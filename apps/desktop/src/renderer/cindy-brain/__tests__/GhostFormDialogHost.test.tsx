@@ -456,4 +456,93 @@ describe('GhostFormDialogHost', () => {
       },
     });
   });
+
+  it('列表内智能路由选路在途时收起或新增条目仍保留待完成结果并阻止提前保存，删除该条目则立即取消并释放保存', async () => {
+    const listSpec: GhostFormSpec = {
+      title: '列表选路',
+      description: null,
+      fields: [
+        {
+          type: 'list',
+          key: 'topics',
+          label: '要处理的事',
+          hint: null,
+          itemLabel: '事情',
+          addText: '再加一件事',
+          maxItems: 3,
+          fields: [
+            { type: 'text', key: 'what', label: '什么样的消息', hint: null, placeholder: null, required: true, maxLength: 60 },
+            { type: 'model', key: 'route', label: '覆盖模型', hint: null, placeholder: null, clearLabel: '跟随项目设置', allowRemote: false, required: false },
+          ],
+        },
+      ],
+      values: {
+        topics: [{ id: 't1', what: '提交 iOS 审核', route: null }],
+      },
+      submitText: null,
+      cancelText: null,
+      action: null,
+    };
+
+    let finishFirst!: (result: ModelGroupResolveResult | null) => void;
+    mocks.resolveModelGroup.mockImplementationOnce(
+      () => new Promise<ModelGroupResolveResult | null>((resolve) => { finishFirst = resolve; }),
+    );
+    open('r-list-resolving', listSpec);
+
+    const saveBtn = screen.getByRole('button', { name: 'settings.ghosts.form.save' }) as HTMLButtonElement;
+    // 在第一条启动慢选路后，立即收起该条目（卸载 GhostFormModelFieldControl）
+    fireEvent.click(screen.getByRole('button', { name: 'pick-group-覆盖模型' }));
+    expect(saveBtn.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '提交 iOS 审核', expanded: true }));
+    expect(saveBtn.disabled).toBe(true);
+
+    // 选路完成后，已收起的条目摘要立即显示新路由，保存恢复
+    await act(async () => {
+      finishFirst({
+        outcome: 'routed',
+        route: { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4', effort: 'high', fastMode: false },
+      } as unknown as ModelGroupResolveResult);
+    });
+    expect(saveBtn.disabled).toBe(false);
+    expect(screen.getByRole('button', { name: /提交 iOS 审核/, expanded: false }).textContent).toContain('PR跟进');
+
+    // 新增第二条并启动慢选路，随后直接删除第二条：应立即释放保存，迟到的解析不覆盖第一条
+    let finishRemoved!: (result: ModelGroupResolveResult | null) => void;
+    mocks.resolveModelGroup.mockImplementationOnce(
+      () => new Promise<ModelGroupResolveResult | null>((resolve) => { finishRemoved = resolve; }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: '再加一件事' }));
+    fireEvent.click(screen.getByRole('button', { name: 'pick-group-覆盖模型' }));
+    expect(saveBtn.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: /settings\.ghosts\.form\.removeNamed/ }));
+    expect(saveBtn.disabled).toBe(false);
+    await act(async () => {
+      finishRemoved({
+        outcome: 'routed',
+        route: { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-4-7', effort: 'max', fastMode: false },
+      } as unknown as ModelGroupResolveResult);
+    });
+
+    fireEvent.click(saveBtn);
+    expect(resolveForm).toHaveBeenCalledWith('r-list-resolving', {
+      outcome: 'submit',
+      values: {
+        topics: [
+          {
+            id: 't1',
+            what: '提交 iOS 审核',
+            route: {
+              agentKind: 'codex',
+              providerId: 'openai',
+              model: 'gpt-5.4',
+              effort: 'high',
+              fastMode: false,
+              modelGroup: 'pr-follow',
+            },
+          },
+        ],
+      },
+    });
+  });
 });
