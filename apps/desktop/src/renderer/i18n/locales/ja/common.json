@@ -9234,7 +9234,13 @@
         "localOidcUnavailable": "この開発用コピーでは組織の認証を利用できません。テストする場合は、Forge で現在の組織を明示してインストールしてください。",
         "personalTarget": "個人",
         "sourceChanged": "この更新でローカルソースに切り替わります。既存のアカウントとデータは別に保管されます。更新後にアカウントを接続し直してください。",
-        "otherCopies": "同名のプラグインがほかに {{count}} 個あります。上書きや無効化はされません。別のコピーには個別のアカウント接続が必要です。"
+        "otherCopies": "同名のプラグインがほかに {{count}} 個あります。上書きや無効化はされません。別のコピーには個別のアカウント接続が必要です。",
+        "originRepository": "リポジトリ {{repository}}",
+        "originRepositoryRef": "リポジトリ {{repository}}（{{ref}}）",
+        "originLocalFolder": "ローカルフォルダー",
+        "originSourceChanged": "この更新はインストール済みのバージョンとは別のソースから取得されています。既存のアカウントとデータは別に保管されるため、更新後にアカウントを接続し直してください。上に表示されたリポジトリを信頼できる場合のみ続けてください。",
+        "sourceChangedIsolated": "この更新はインストール済みのバージョンとは別のソースから取得されています。既存のアカウントとデータは別に保管されるため、更新後にアカウントを接続し直してください。",
+        "marketSourceChanged": "この更新でプラグインマーケットのバージョンに切り替わります。既存のアカウントとデータは別に保管されます。更新後にアカウントを接続し直してください。"
       },
       "trust": {
         "official": "Cindy 公式プラグイン",
@@ -16038,6 +16044,7 @@
       },
       "agentSwitch": {
         "engineNotReady": "エンジンは切り替わりましたが、新しいエンジンの起動に失敗しました。メッセージ送信時に自動的に再試行されます",
+        "waitingForCompaction": "コンテキストの圧縮が終わり次第、モデルの切り替えを予約します…",
         "failed": "エンジンの切り替えに失敗しました(未適用)",
         "deferred": "切り替えを予約しました:次のメッセージ送信時に {{agent}} · {{model}} に切り替わります"
       }
@@ -21765,6 +21772,19 @@
     },
     "rolePill": {
       "unread": "未読の更新",
+      "identifier": "Worker ID",
+      "copyIdentifier": "Worker ID をコピー",
+      "identifierCopied": "Worker ID をコピーしました",
+      "identifierCopyFailed": "Worker ID をコピーできませんでした。",
+      "deviceLabel": "実行デバイス",
+      "modelLabel": "モデル",
+      "statusAwaiting": "要対応",
+      "status": {
+        "idle": "待機中",
+        "running": "実行中",
+        "done": "完了",
+        "error": "エラー"
+      },
       "worker": "Worker",
       "workersHeader": "Workers",
       "workerCountSummary_other": "Worker 合計 {{totalCount}} · 稼働中 {{activeCount}}",
@@ -21782,9 +21802,8 @@
       "scrollWorkersRight": "次の Worker を表示",
       "scrollWorkersLeftEdge": "すでに先頭の Worker を表示しています",
       "scrollWorkersRightEdge": "すでに末尾の Worker を表示しています",
-      "errorBadge": "エラー",
       "errorBadgeAria": "エラーが発生した Worker があります",
-      "awaitingBadgeAria": "返信を待っている Worker があります",
+      "awaitingBadgeAria": "対応が必要な Worker があります",
       "executionDevice": "{{device}} で実行",
       "deviceUnreachable": "状態を取得できません",
       "unknownDevice": "別のコンピューター",
