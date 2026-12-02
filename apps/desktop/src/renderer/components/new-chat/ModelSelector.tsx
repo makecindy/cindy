@@ -57,6 +57,7 @@ import { cn } from '@/lib/utils';
 import { flashScrollbar } from '@/lib/scrollbarAutoHide';
 import { toast } from '@/lib/toast';
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Tip, TooltipShortcutKbd } from '@/components/ui/tooltip';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { MorphPopover } from '@/components/ui/morph-popover';
 import { EffortQuickMenu, EFFORT_QUICK_MENU_SURFACE_CLASS, type EffortQuickMenuSpeed } from './EffortQuickMenu';
@@ -913,6 +914,8 @@ export interface ModelSelectorBaseProps {
   switchWaitingForCompaction?: boolean;
   /** Nonzero request from a keyboard shortcut to toggle the picker open/closed. */
   toggleRequest?: number;
+  /** 可选快捷键提示（来自 useAppShortcutDisplay('open-model-picker')，仅在快捷键生效的输入框传入）。 */
+  shortcut?: string;
   draftModelPending?: boolean;
   onOpenRequestConsumed?: (nonce: number) => void;
   'data-setting-id'?: string;
@@ -4864,6 +4867,7 @@ export function ModelSelector({
   switchWaitingForCompaction = false,
   openRequest = 0,
   toggleRequest = 0,
+  shortcut,
   onOpenRequestConsumed,
   pluginModels,
   modelGroups,
@@ -5991,7 +5995,18 @@ export function ModelSelector({
     warmRemoteModelCatalogs(triggerWarmKeys);
   }, [disabled, switching, triggerWarmKeys]);
 
-  const trigger = (
+  const triggerSummaryLine = draftModelWarning
+    ? draftModelWarning
+    : followResolved
+      ? `${triggerTitle} · ${fallbackOption?.badge}`
+      : triggerTitle;
+  const triggerNativeTitle = draftModelWarning ?? [
+    followResolved ? `${triggerTitle} · ${fallbackOption?.badge}` : triggerTitle,
+    modelDescription,
+  ].filter(Boolean).join('\n');
+  const useShortcutTip = Boolean(shortcut && morphEnabled);
+
+  const triggerButton = (
     <button
       data-setting-id={settingId}
       // 界面检查(scripts/ui-page/audit.mjs)按它核对字段最窄宽度(MODEL_FIELD_MIN_WIDTH_PX)。
@@ -6006,10 +6021,7 @@ export function ModelSelector({
       onClick={morphEnabled ? () => handleOpenChange(!openRef.current) : undefined}
       aria-expanded={open && !disabled}
       aria-haspopup="listbox"
-      title={draftModelWarning ?? [
-        followResolved ? `${triggerTitle} · ${fallbackOption?.badge}` : triggerTitle,
-        modelDescription,
-      ].filter(Boolean).join('\n')}
+      title={useShortcutTip ? undefined : triggerNativeTitle}
       className={cn(
         'flex min-w-0 max-w-full items-center gap-1 transition-colors',
         isFieldTrigger
@@ -6432,6 +6444,34 @@ export function ModelSelector({
         )}
       />
     </button>
+  );
+
+  const trigger = useShortcutTip ? (
+    <Tip
+      text={
+        !draftModelWarning && modelDescription ? (
+          <span className="flex flex-col gap-0.5">
+            <span className="inline-flex items-center justify-between gap-2 font-medium">
+              <span>{triggerSummaryLine}</span>
+              <TooltipShortcutKbd shortcut={shortcut} />
+            </span>
+            <span className="text-[color-mix(in_srgb,var(--tooltip-text)_82%,transparent)]">
+              {modelDescription}
+            </span>
+          </span>
+        ) : (
+          triggerSummaryLine
+        )
+      }
+      shortcut={!draftModelWarning && modelDescription ? undefined : shortcut}
+      side="top"
+      controlledOpen={open || keepOpenForAgentSwitch ? false : undefined}
+      contentClassName="max-w-[320px] whitespace-normal break-words text-left"
+    >
+      {triggerButton}
+    </Tip>
+  ) : (
+    triggerButton
   );
 
   const content = pluginEngineSession && pluginEngineSessionActive ? (

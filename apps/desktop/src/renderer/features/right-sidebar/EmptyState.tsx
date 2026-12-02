@@ -6,11 +6,13 @@ import { ChevronRight, LoaderCircle } from 'lucide-react';
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Tip } from '@/components/ui/tooltip';
+import { useTabCreationShortcuts } from './lib/tabKindShortcuts';
 import type { TabCreationMenu, TabCreationSelectionOptions } from './lib/useTabCreationMenu';
 
 export function EmptyState({ menu, selectionOptions }: { menu: TabCreationMenu; selectionOptions?: TabCreationSelectionOptions }) {
   const { t } = useTranslation();
   const descriptionId = useId();
+  const tabShortcuts = useTabCreationShortcuts();
   return (
     <div className="[container-type:inline-size] min-h-0 flex-1 overflow-y-auto">
       <div className="flex w-full min-w-0 flex-col items-start gap-6 px-3 pb-4 pt-6 [@container(min-width:280px)]:gap-8 [@container(min-width:280px)]:px-10 [@container(min-width:280px)]:pb-8 [@container(min-width:280px)]:pt-16">
@@ -29,8 +31,9 @@ export function EmptyState({ menu, selectionOptions }: { menu: TabCreationMenu; 
           {menu.items.map(item => {
             const Icon = item.icon;
             const label = item.labelText ?? t(item.labelKey);
+            const shortcut = item.disabled ? undefined : tabShortcuts[item.kind];
             return (
-              <Tip key={item.kind} text={label} side="left">
+              <Tip key={item.kind} text={label} shortcut={shortcut} side="left">
                 <button
                   type="button"
                   onClick={() => selectionOptions ? menu.select(item.kind, selectionOptions) : menu.select(item.kind)}
@@ -49,6 +52,14 @@ export function EmptyState({ menu, selectionOptions }: { menu: TabCreationMenu; 
                       </span>
                     )}
                   </span>
+                  {shortcut && !item.busy ? (
+                    <span
+                      aria-hidden="true"
+                      className="hidden shrink-0 font-mono text-11 font-normal tracking-wider text-[var(--cmd-palette-item-meta)] [@container(min-width:280px)]:inline"
+                    >
+                      {shortcut}
+                    </span>
+                  ) : null}
                   {item.busy ? <LoaderCircle size={14} className="shrink-0 animate-spin text-[var(--text-tertiary)]" />
                     : <ChevronRight size={14} className="hidden shrink-0 text-[var(--text-tertiary)] transition-transform group-hover:translate-x-0.5 [@container(min-width:280px)]:block" />}
                 </button>

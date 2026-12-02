@@ -35,8 +35,23 @@ vi.mock('@/components/ui/dropdown-menu', () => ({
   DropdownMenuContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   DropdownMenuLabel: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   DropdownMenuSeparator: () => <hr />,
-  DropdownMenuItem: ({ children, onSelect, disabled }: { children: ReactNode; onSelect?: () => void; disabled?: boolean }) => (
-    <button type="button" disabled={disabled} onClick={onSelect}>
+  DropdownMenuShortcut: ({ children }: { children: ReactNode }) => (
+    <span aria-hidden="true" data-menu-shortcut="">
+      {children}
+    </span>
+  ),
+  DropdownMenuItem: ({
+    children,
+    onSelect,
+    disabled,
+    'aria-label': ariaLabel,
+  }: {
+    children: ReactNode;
+    onSelect?: () => void;
+    disabled?: boolean;
+    'aria-label'?: string;
+  }) => (
+    <button type="button" aria-label={ariaLabel} disabled={disabled} onClick={onSelect}>
       {children}
     </button>
   ),
