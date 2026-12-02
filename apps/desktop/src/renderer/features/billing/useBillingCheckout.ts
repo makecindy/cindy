@@ -8,6 +8,7 @@ import type {
   CreateBillingTopupRequest,
 } from '../../../shared/billing';
 import { extractIpcError } from '@/utils/ipcError';
+import { registerTapdbChargeAliasForCheckout } from '@/analytics/tapdbClient';
 import { billingApi } from './api';
 import { clearLegacyBillingIntentStorage, newBillingIdempotencyKey } from './checkoutIntent';
 
@@ -170,6 +171,7 @@ export function useBillingCheckout(accountId: string | null) {
         error: false,
         failure: null,
       });
+      registerTapdbChargeAliasForCheckout();
       await withRequestLock(session, async () => {
         try {
           applyOrder(await billingApi.createTopup(request, intent.idempotencyKey), intent, session);
@@ -201,6 +203,7 @@ export function useBillingCheckout(accountId: string | null) {
         error: false,
         failure: null,
       });
+      registerTapdbChargeAliasForCheckout();
       await withRequestLock(session, async () => {
         try {
           applyOrder(
@@ -235,6 +238,7 @@ export function useBillingCheckout(accountId: string | null) {
         error: false,
         failure: null,
       });
+      registerTapdbChargeAliasForCheckout();
       await withRequestLock(session, async () => {
         try {
           applySubscription(
@@ -299,6 +303,7 @@ export function useBillingCheckout(accountId: string | null) {
       const intent = current.intent;
       const session = sessionRef.current;
       setState((value) => ({ ...value, phase: 'CREATING', error: false, failure: null }));
+      registerTapdbChargeAliasForCheckout();
       await withRequestLock(session, async () => {
         try {
           applyOrder(
@@ -316,6 +321,7 @@ export function useBillingCheckout(accountId: string | null) {
       const intent = current.intent;
       const session = sessionRef.current;
       setState((value) => ({ ...value, phase: 'CREATING', error: false, failure: null }));
+      registerTapdbChargeAliasForCheckout();
       await withRequestLock(session, async () => {
         try {
           applyOrder(
@@ -333,6 +339,7 @@ export function useBillingCheckout(accountId: string | null) {
       const intent = current.intent;
       const session = sessionRef.current;
       setState((value) => ({ ...value, phase: 'CREATING', error: false, failure: null }));
+      registerTapdbChargeAliasForCheckout();
       await withRequestLock(session, async () => {
         try {
           applySubscription(

@@ -40,8 +40,14 @@
  *   - Cindy 会话确实处于 makerChatStore 的 running 状态。
  *   两类信号共用 30 分钟节流。running 期间保留一条只在工作时存在的滚动 timer,
  *   避免长工具调用没有 renderer 事件时整小时缺数;工作停止或统计关闭即取消。
- *   TapDB 的活跃指标按天与小时去重,活跃事件使用设备口径。为满足充值对账，
- *   每次登录后登记一次区域签发的充值假名，随后立即解绑。
+ *   TapDB 的活跃指标按天与小时去重,活跃事件使用设备口径。
+ *
+ * 充值假名(pay1_)登记(2026-12-02 起):
+ *   TapDB 只要求 charge 的 user_id 在本项目「登录过一次」,不要求当天登录;服务端在
+ *   登记确认前保留订单并自动补报。但每次 user_login 都会让 pay1_ 进入当天活跃人数,
+ *   此前随启动/登录登记,导致每个活跃账号被多算一人(pay1_ + 当日 use1_)。因此只在
+ *   用户发起结算时登记一次(registerTapdbChargeAliasForCheckout,本机持久化去重),
+ *   随后立即解绑;启动、登录和跨日活跃都不再登记。
  *
  *   刻意不做的事:
  *   - 不监听 mousemove(高频)与 wheel(高频且涉及滚动合成路径);纯滚动阅读
@@ -125,6 +131,9 @@ let currentUsageAlias: string | null = null;
 let lastUsageLoginDate: string | null = null;
 let currentChargeAlias: string | null = null;
 let registeredChargeAlias: string | null = null;
+/** 本机已登记过的充值假名(最近几个账号),跨重启去重,避免重复 user_login。 */
+const BILLING_REGISTERED_ALIASES_KEY = 'cindy_tapdb_billing_registered_v1';
+const BILLING_REGISTERED_ALIASES_MAX = 8;
 
 // ── Engagement throttle ─────────────────────────────────────────────────────
 
@@ -289,8 +298,8 @@ export function initTapdb(auth: AuthStateObserver): void {
   currentChargeAlias = seed?.isAuthenticated ? validChargeAlias(seed.user?.tapdbChargeAlias) : null;
 
   // 登录态订阅必须先于 SDK 初始化:冷启动若已登录,auth:state-change 只广播一次,
-  // SDK 可能尚未初始化。仅在内存中暂存区域签发的充值假名，
-  // 等 SDK 真正 init 时再补一次 setUser,避免漏绑。
+  // SDK 可能尚未初始化。仅在内存中暂存区域签发的假名，供 SDK init 后的回访登记
+  // 和发起结算时的充值登记使用。
   try {
     auth.onAuthStateChange((state, source) => {
       try {
@@ -314,10 +323,8 @@ export function initTapdb(auth: AuthStateObserver): void {
           TapDBAPI.logout();
           log.info('logout');
           registeredChargeAlias = null;
-        } else if (nextAlias !== previousAlias) {
-          // 登记充值假名；定时刷新和跨日活跃都不需要重复登记。
-          reportSetUser(nextAlias, 'auth_state');
         }
+        // 充值假名不随登录登记,只在发起结算时登记(见文件头)。
       } catch (err) {
         log.error('auth state binding failed (non-fatal)', err);
       }
@@ -573,9 +580,6 @@ function reportActive(tag: 'app_start' | 'app_engaged'): void {
   log.info(`active ${tag}`);
 
   if (tag === 'app_start' && document.visibilityState === 'visible') reportUsageLogin();
-  if (currentChargeAlias !== null && registeredChargeAlias !== currentChargeAlias) {
-    reportSetUser(currentChargeAlias, tag);
-  }
 }
 
 function reportUsageLogin(): void {
@@ -596,7 +600,49 @@ function reportUsageLogin(): void {
 type RegistrationSdk = Pick<typeof TapDBAPI, 'setUser' | 'logout' | 'setSuperProperties'>;
 const sdkInstances = TapDBAPI as typeof TapDBAPI & { billingRegistration?: RegistrationSdk };
 
-function reportSetUser(chargeAlias: string, reason: 'auth_state' | 'app_engaged' | 'app_start'): void {
+function readRegisteredChargeAliases(): string[] {
+  try {
+    const value: unknown = JSON.parse(window.localStorage.getItem(BILLING_REGISTERED_ALIASES_KEY) ?? '[]');
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberRegisteredChargeAlias(alias: string): void {
+  try {
+    const aliases = [alias, ...readRegisteredChargeAliases().filter((item) => item !== alias)];
+    window.localStorage.setItem(
+      BILLING_REGISTERED_ALIASES_KEY,
+      JSON.stringify(aliases.slice(0, BILLING_REGISTERED_ALIASES_MAX)),
+    );
+  } catch {
+    // localStorage 不可用:退化为本进程内去重,下次重启发起结算时最多再登记一次。
+  }
+}
+
+/**
+ * 用户发起结算(充值、礼品卡、订阅首购)时调用:为当前账号登记一次充值假名,让服务端
+ * 随后上报的 charge 能计入 TapDB 收入。本机登记过就不再重复;未同意统计、未登录或
+ * 服务端未签发假名时不做任何事(订单仍留在区域账本,由服务端对账)。
+ */
+export function registerTapdbChargeAliasForCheckout(): void {
+  try {
+    if (!sdkInitialized || !reportingAllowed) return;
+    const alias = currentChargeAlias;
+    if (alias === null || registeredChargeAlias === alias) return;
+    if (readRegisteredChargeAliases().includes(alias)) {
+      registeredChargeAlias = alias;
+      return;
+    }
+    reportSetUser(alias);
+    rememberRegisteredChargeAlias(alias);
+  } catch (err) {
+    log.error('billing alias registration failed (non-fatal)', err);
+  }
+}
+
+function reportSetUser(chargeAlias: string): void {
   if (!sdkInstances.billingRegistration) {
     TapDBAPI.initInstance('billingRegistration', {
       uuid: crypto.randomUUID(),
@@ -615,7 +661,7 @@ function reportSetUser(chargeAlias: string, reason: 'auth_state' | 'app_engaged'
     billing.logout();
   }
   registeredChargeAlias = chargeAlias;
-  log.info(`registered billing alias (${reason})`);
+  log.info('registered billing alias (checkout)');
 }
 
 function getLocalDateKey(date = new Date()): string {
@@ -653,6 +699,7 @@ export const __testing = {
     unsubscribeWorkingState = null;
     try {
       window.localStorage.removeItem(ENGAGED_SHARED_LAST_REPORT_KEY);
+      window.localStorage.removeItem(BILLING_REGISTERED_ALIASES_KEY);
     } catch {
       // 测试环境无 localStorage 时忽略。
     }

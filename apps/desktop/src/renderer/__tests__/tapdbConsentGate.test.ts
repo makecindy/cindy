@@ -202,6 +202,8 @@ const ALLOWED: SettingsPayload = {
 
 beforeEach(() => {
   originalNavigatorLocksDescriptor = Object.getOwnPropertyDescriptor(window.navigator, 'locks');
+  // 充值假名的本机登记记录与共享节流都存 localStorage,不随 resetModules 清空。
+  window.localStorage.clear();
   settingsListener = null;
   authListener = null;
   visibilityHandlers.length = 0;
@@ -266,24 +268,27 @@ describe('TapDB consent gate', () => {
     client.initTapdb(authObserver);
     await flush();
     authListener?.({ isAuthenticated: true, user: { id: 'user-1', tapdbChargeAlias: 'pay1_' + '1'.repeat(48) } });
+    client.registerTapdbChargeAliasForCheckout();
 
     expect(tapdb.init).not.toHaveBeenCalled();
     expect(billingSdk.setUser).not.toHaveBeenCalled();
   });
 
-  it('initializes as soon as the user consents, and binds the already-known user id', async () => {
+  it('initializes as soon as the user consents without registering the payment alias', async () => {
     installElectronApi(DENIED);
     const client = await importClient();
 
     client.initTapdb(authObserver);
     await flush();
-    // 冷启动已登录:auth 事件早于同意到达,userId 必须被记住而不是丢掉。
+    // 冷启动已登录:auth 事件早于同意到达,假名必须被记住而不是丢掉。
     authListener?.({ isAuthenticated: true, user: { id: 'user-1', tapdbChargeAlias: 'pay1_' + '1'.repeat(48) } });
     expect(tapdb.init).not.toHaveBeenCalled();
 
     settingsListener?.(ALLOWED);
 
     expect(tapdb.init).toHaveBeenCalledTimes(1);
+    expect(billingSdk.setUser).not.toHaveBeenCalled();
+    client.registerTapdbChargeAliasForCheckout();
     expect(billingSdk.setUser).toHaveBeenCalledWith('pay1_' + '1'.repeat(48));
   });
 
@@ -300,20 +305,36 @@ describe('TapDB consent gate', () => {
     expect(billingSdk.setUser).not.toHaveBeenCalled();
   });
 
-  it('reports returning accounts with a usage alias independently of payment registration', async () => {
+  // unit · 2026-12-02 回归:登录/启动即用 pay1_ 登录,TapDB 每日活跃把每个账号多算一人。
+  // TapDB 只要求 charge 的 user_id 曾登录过一次,所以只在发起结算时登记,并跨重启去重。
+  it('registers the payment alias once at checkout, never on login, and remembers it across restarts', async () => {
     installElectronApi(ALLOWED);
-    const client = await importClient();
+    let client = await importClient();
     client.initTapdb(authObserver);
     await flush();
     const usage = 'use1_' + 'a'.repeat(48);
     const payment = 'pay1_' + 'b'.repeat(48);
-    authListener?.({ isAuthenticated: true, user: { id: 'original', tapdbUsageAlias: usage, tapdbChargeAlias: payment } });
+    const user = { id: 'original', tapdbUsageAlias: usage, tapdbChargeAlias: payment };
+    authListener?.({ isAuthenticated: true, user });
+    fireWindowEvent('focus');
     expect(tapdb.setUser.mock.calls).toEqual([[usage]]);
+    expect(billingSdk.setUser).not.toHaveBeenCalled();
+
+    client.registerTapdbChargeAliasForCheckout();
+    client.registerTapdbChargeAliasForCheckout();
     expect(billingSdk.setUser.mock.calls).toEqual([[payment]]);
     expect(tapdb.initInstance).toHaveBeenCalledWith('billingRegistration', expect.objectContaining({
       persistenceEnabled: true, persistencePrefix: 'cindy_tapdb_billing_v1_', isInitDeviceLogin: false,
     }));
     expect(billingSdk.logout.mock.invocationCallOrder.at(-1)).toBeGreaterThan(billingSdk.setUser.mock.invocationCallOrder.at(-1)!);
+
+    // 重启后再次结算:本机已登记过,不再产生 user_login。
+    authSeed = { isAuthenticated: true, user } as AuthState;
+    client = await importClient();
+    client.initTapdb(authObserver);
+    await flush();
+    client.registerTapdbChargeAliasForCheckout();
+    expect(billingSdk.setUser.mock.calls).toEqual([[payment]]);
   });
 
   it('opts out of tracking when the user turns the toggle off', async () => {
@@ -715,23 +736,16 @@ describe('engagement-driven activity reporting', () => {
     expect(billingSdk.setUser).not.toHaveBeenCalled();
   });
 
-  it('daily activity uses the device without registering the billing alias again', async () => {
+  it('daily activity uses the device without registering the billing alias', async () => {
     await initAllowed();
     authListener?.({ isAuthenticated: true, user: { id: 'user-1', tapdbChargeAlias: 'pay1_' + '1'.repeat(48) } });
-    expect(billingSdk.setUser).toHaveBeenCalledTimes(1); // 当天登录时绑定
 
     // 次日 09:00 用户回来:按设备记录首条交互。
     vi.setSystemTime(new Date(2026, 6, 29, 9, 0, 0));
     fireWindowEvent('pointerdown');
 
     expect(tapdb.trackEvent).toHaveBeenLastCalledWith('cindy_desktop_page_view_v1', { cindy_activity_trigger: 'app_engaged' });
-    expect(billingSdk.setUser).toHaveBeenCalledTimes(1);
-
-    // 同日后续窗口只发 page_view,不重复 setUser。
-    vi.advanceTimersByTime(30 * 60 * 1000);
-    fireWindowEvent('keydown');
-
-    expect(billingSdk.setUser).toHaveBeenCalledTimes(1);
+    expect(billingSdk.setUser).not.toHaveBeenCalled();
   });
 
   it('reads an existing identity without initializing auth or misreading a later refresh as login', async () => {
@@ -772,25 +786,11 @@ describe('engagement-driven activity reporting', () => {
       expect(billingSdk.setUser).not.toHaveBeenCalled();
       vi.advanceTimersByTime(30 * 60 * 1_000);
       fireWindowEvent('pointerdown');
-      expect(billingSdk.setUser).toHaveBeenLastCalledWith('pay1_' + '1'.repeat(48));
       authListener?.({ isAuthenticated: true, user: { id: 'user-2', tapdbChargeAlias: 'pay1_' + '2'.repeat(48) }, mode: 'cloud' });
-      expect(billingSdk.setUser).toHaveBeenLastCalledWith('pay1_' + '2'.repeat(48));
+      expect(billingSdk.setUser).not.toHaveBeenCalled();
     } finally {
       service.dispose();
     }
-  });
-
-  it('a token-refresh auth broadcast on a new day does not emit setUser (no interaction)', async () => {
-    // auth:state-change 也由定时 token 刷新广播:挂机过夜的机器不得凭空产生
-    // 当日账号活跃。
-    await initAllowed();
-    authListener?.({ isAuthenticated: true, user: { id: 'user-1', tapdbChargeAlias: 'pay1_' + '1'.repeat(48) } });
-    expect(billingSdk.setUser).toHaveBeenCalledTimes(1);
-
-    vi.setSystemTime(new Date(2026, 6, 29, 3, 0, 0));
-    authListener?.({ isAuthenticated: true, user: { id: 'user-1', tapdbChargeAlias: 'pay1_' + '1'.repeat(48) } });
-
-    expect(billingSdk.setUser).toHaveBeenCalledTimes(1);
   });
 
   it('a window opened before midnight does not swallow the next day’s first interaction', async () => {
