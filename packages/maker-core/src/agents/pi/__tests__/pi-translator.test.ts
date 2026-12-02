@@ -579,6 +579,9 @@ describe('pi translator', () => {
       + '"prompt_cache_retention is not supported by this endpoint; use prompt_cache_options"}'],
     ['Chinese (#6649)', '400: {"code":"UNKNOWN_FIELD","message":"未知请求字段：prompt_cache_retention",'
       + '"data":{"field":"prompt_cache_retention"}}'],
+    ['OpenCode Go portable routing', 'opencode-go API error (400): {"type":"invalid_request_error",'
+      + '"message":"prompt_cache_retention: requires a native Responses target; '
+      + 'portable routing requires the full conversation in input"}'],
   ])('classifies a %s prompt_cache_retention rejection for provider compat self-heal', (_label, errorMessage) => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
