@@ -5786,7 +5786,6 @@ describe('Pi package executable-code boundary', () => {
     const store = await import('../pi-package-store.js');
 
     const allocSpy = vi.spyOn(Buffer, 'allocUnsafe');
-    let statSpy: ReturnType<typeof vi.spyOn> | undefined;
     try {
       // Hold the first `pi list` child open until the concurrent caller has
       // finished its pre-list token stats and attached to inFlightPackageList,
@@ -5808,7 +5807,8 @@ describe('Pi package executable-code boundary', () => {
         onTokensChecked = resolve;
       });
       const origStat = fs.stat.bind(fs);
-      statSpy = vi.spyOn(fs, 'stat').mockImplementation(((...args: Parameters<typeof fs.stat>) => {
+      let nativePathsPromise: ReturnType<typeof store.resolveManagedPiNativePackagePaths>;
+      const statSpy = vi.spyOn(fs, 'stat').mockImplementation(((...args: Parameters<typeof fs.stat>) => {
         const result = origStat(...args);
         if (String(args[0]).includes('change-token')) {
           void result.catch(() => undefined).finally(() => {
@@ -5818,11 +5818,12 @@ describe('Pi package executable-code boundary', () => {
         }
         return result;
       }) as typeof fs.stat);
-
-      const nativePathsPromise = store.resolveManagedPiNativePackagePaths();
-      await tokensChecked;
-      statSpy.mockRestore();
-      statSpy = undefined;
+      try {
+        nativePathsPromise = store.resolveManagedPiNativePackagePaths();
+        await tokensChecked;
+      } finally {
+        statSpy.mockRestore();
+      }
       // Drain microtasks so resolveManagedPiNativePackagePaths joins inFlightPackageList.
       await new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -5837,7 +5838,6 @@ describe('Pi package executable-code boundary', () => {
       expect(allocSpy.mock.calls.some(([size]) => size >= 256 * 1024)).toBe(false);
     } finally {
       runtime.holdListCommand = false;
-      statSpy?.mockRestore();
       allocSpy.mockRestore();
     }
   });

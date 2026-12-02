@@ -141,11 +141,10 @@ export async function mayBeInsideLinkedWorktree(workdir: string): Promise<boolea
         return true;
       },
     );
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException | undefined)?.code;
-    if (code === 'WORKDIR_PROBE_TIMEOUT' || code === 'WORKDIR_PROBE_UNAVAILABLE') {
-      return false;
-    }
+  } catch {
+    // 超时、探测池不可用或其他非确定性错误均不能证明“不是 linked worktree”,
+    // 保守返回 true 交由权威 detectCwd 判定(detectCwd 同样走受控 workdir-probe-host,
+    // 不会在卡死网络盘上绕过边界去 spawn git)。
     return true;
   }
 }

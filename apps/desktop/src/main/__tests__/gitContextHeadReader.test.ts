@@ -6,7 +6,7 @@
  *   - 子目录向上查找、非 git 目录、异常 HEAD 内容
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,6 +17,8 @@ import {
   readGitHead,
   resolveHeadLocation,
 } from '../git-context/headReader';
+import { MainProcessWorkdirProbeError } from '../workdir-probe-host/MainProcessWorkdirProbeClient';
+import { workdirProbeHostClient } from '../workdir-probe-host/index';
 
 let tmpRoot: string;
 
@@ -154,6 +156,22 @@ describe('resolveHeadLocation / readGitHead', () => {
     } finally {
       if (prevGitDir === undefined) delete process.env.GIT_DIR;
       else process.env.GIT_DIR = prevGitDir;
+    }
+
+    // Probe timeout / pool unavailable -> conservatively true (preserve unknown for detectCwd)
+    const runBoundedSpy = vi.spyOn(workdirProbeHostClient, 'runBounded');
+    try {
+      runBoundedSpy.mockRejectedValueOnce(
+        new MainProcessWorkdirProbeError('WORKDIR_PROBE_TIMEOUT', 'timed out'),
+      );
+      expect(await mayBeInsideLinkedWorktree(mainRepo)).toBe(true);
+
+      runBoundedSpy.mockRejectedValueOnce(
+        new MainProcessWorkdirProbeError('WORKDIR_PROBE_UNAVAILABLE', 'queue full'),
+      );
+      expect(await mayBeInsideLinkedWorktree(mainRepo)).toBe(true);
+    } finally {
+      runBoundedSpy.mockRestore();
     }
   });
 });
