@@ -919,8 +919,8 @@ const messages = {
     ssoRequired: "La tua organizzazione richiede l'SSO aziendale.",
     ssoEntry: "Accedi con SSO aziendale",
     consentStatement:
-      "Accetto i <terms>Termini di servizio</terms> e l'<privacy>Informativa sulla privacy</privacy>",
-    consentDialogTitle: "Termini di servizio e Informativa sulla privacy",
+      "Accetto i <terms>Termini</terms> e l'<privacy>Informativa sulla privacy</privacy>",
+    consentDialogTitle: "Termini e privacy",
     consentDialogBody:
       "Leggi e accetta i <terms>Termini di servizio</terms> e l'<privacy>Informativa sulla privacy</privacy> di Cindy per continuare.",
     consentAgree: "Accetta",
