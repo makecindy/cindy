@@ -2410,6 +2410,41 @@ describe('root reference links and images', () => {
       {type:'link',text:'label',url:'https://example.com/'}
     ] });
   });
+  it('keeps nonbreaking spaces distinct while folding ordinary reference-label whitespace', () => {
+    const source = '[ordinary][ A\t B ] [nonbreaking][a\u00a0b] [edge][\u00a0]\n\n'
+      + '[a b]: https://space.example/\n[a\u00a0b]: https://nbsp.example/\n[\u00a0]: https://edge.example/';
+    expect(parseMobileMarkdown(source)[0]).toMatchObject({ inlines: [
+      { type: 'link', text: 'ordinary', url: 'https://space.example/' }, { type: 'text', text: ' ' },
+      { type: 'link', text: 'nonbreaking', url: 'https://nbsp.example/' }, { type: 'text', text: ' ' },
+      { type: 'link', text: 'edge', url: 'https://edge.example/' },
+    ] });
+  });
+
+  it('only masks reference labels inside syntactically valid inline tags', () => {
+    const source = 'before <span [site][s]> <span title="[site][s]"> after' + definitions;
+    expect(parseMobileMarkdown(source)[0]).toMatchObject({ inlines: [
+      { type: 'text', text: 'before <span ' },
+      { type: 'link', text: 'site', url: 'https://example.com/' },
+      { type: 'text', text: '> <span title="[site][s]"> after' },
+    ] });
+  });
+
+  it.each(['    ', '\t'])('collects a root definition immediately after indented code (%j)', indent => {
+    const beforeDefinition = '[site][s]\n\n' + indent + '[literal][s]\n';
+    const source = beforeDefinition + '[s]: https://example.com/\n\n# after';
+    const full = parseMobileMarkdownDocument(source, { srcLines: true });
+    expect(full.blocks).toMatchObject([
+      { srcLine: 0, inlines: [{ type: 'link', text: 'site', url: 'https://example.com/' }] },
+      { srcLine: 2, inlines: [{ type: 'text', text: '[literal][s]' }] },
+      { type: 'heading', srcLine: 5 },
+    ]);
+    const previous = parseMobileMarkdownIncremental(beforeDefinition);
+    const next = parseMobileMarkdownIncremental(source, previous);
+    expect(next.blocks).toEqual(parseMobileMarkdownDocument(source).blocks);
+    expect(next.ranges).toEqual(full.ranges);
+    const ordinaryParagraph = '[site][s]\n\nordinary\n' + indent + 'continued\n[s]: https://example.com/';
+    expect(parseMobileMarkdown(ordinaryParagraph)[0]).toMatchObject({ inlines: [{ type: 'text', text: '[site][s]' }] });
+  });
   it.each([
     '```md\n[s]: https://example.com/\n```',
     '<div>\n~~~md\n\n[s]: https://example.com/\n~~~\n</div>',

@@ -1,9 +1,13 @@
 /** Reference syntax only; native targets still pass through the inline allowlists. */
 export type MarkdownReferenceDefinitions = ReadonlyMap<string, string>;
 
-/** Complete, quote-aware HTML tags. Angle-bracket URLs are not tags. */
+/** Legacy markup guard for non-reference inline features. */
 export const HTML_TAG_SPAN_RE =
   /<\/?[A-Za-z][\w.-]*(?::[A-Za-z][\w.-]*)*(?:\s(?:"[^"]*"|'[^']*'|[^<>"'])*)?\/?>/g;
+
+// Reference masking follows the inline tag grammar, not the legacy loose guard.
+const REFERENCE_HTML_TAG_RE =
+  /(?:<[A-Za-z][A-Za-z0-9-]*(?:(?:[ \t]+|[ \t]*\r?\n[ \t]*)[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t]*(?:\r?\n[ \t]*)?=[ \t]*(?:\r?\n[ \t]*)?(?:"[^"]*"|'[^']*'|[^ \t\r\n"'=<>\x60]+))?)*[ \t]*(?:\r?\n[ \t]*)?\/?>|<\/[A-Za-z][A-Za-z0-9-]*[ \t]*(?:\r?\n[ \t]*)?>)/;
 
 const RAW_MARKUP_OPENER = /<!--|<!\[CDATA\[|<\?|<![A-Za-z]|<(script|pre|style|textarea)(?=[\s>]|$)/;
 // Any of the four exact end tags terminates a CommonMark type-1 HTML block.
@@ -15,7 +19,7 @@ export function markdownReferenceLiteralSpans(input: string, inComment: boolean,
   if (!initialEnd && !inComment && !input.includes('<')) return spans;
   // Scan raw openers and complete tags in source order. A tag consumes its
   // attributes together, so markup-looking text in a value never opens raw data.
-  const opening = new RegExp(`${RAW_MARKUP_OPENER.source}|(${HTML_TAG_SPAN_RE.source})`, 'gi');
+  const opening = new RegExp(`${RAW_MARKUP_OPENER.source}|(${REFERENCE_HTML_TAG_RE.source})`, 'gi');
   if (initialEnd || inComment) {
     const close = (initialEnd ?? /-->/).exec(input);
     const end = close ? close.index + close[0].length : input.length;
@@ -35,7 +39,7 @@ export function markdownReferenceLiteralSpans(input: string, inComment: boolean,
       && /(?:^|\n) {0,3}$/.test(input.slice(Math.max(0, match.index - 4), match.index));
     if (match[1] && !rawBlock) {
       // An inline raw-element name is just a complete tag or literal text.
-      inlineTag ??= new RegExp(HTML_TAG_SPAN_RE.source, 'iy');
+      inlineTag ??= new RegExp(REFERENCE_HTML_TAG_RE.source, 'iy');
       inlineTag.lastIndex = match.index;
       if (inlineTag.test(input)) {
         spans.push([match.index, inlineTag.lastIndex]);
@@ -68,7 +72,7 @@ export function markdownReferenceLiteralSpans(input: string, inComment: boolean,
 }
 
 export function normalizeMarkdownReference(label: string): string {
-  return label.trim().replace(/\s+/gu, ' ').toLowerCase().toUpperCase();
+  return label.replace(/[ \t\r\n]+/g, ' ').replace(/^ | $/g, '').toLowerCase().toUpperCase();
 }
 
 /** Match equal-length backtick runs once per inline body, for both link syntaxes. */
@@ -154,7 +158,9 @@ export function readMarkdownReferenceDefinition(line: string): { label: string; 
   const indent = /^ {0,3}(?=\[)/.exec(line)?.[0].length;
   if (indent === undefined) return null;
   const label = bracket(line, indent);
-  if (!label || line[label.end] !== ':' || !label.text.trim() || label.text.startsWith('^')) return null;
+  if (!label || line[label.end] !== ':' || label.text.startsWith('^')) return null;
+  const normalizedLabel = normalizeMarkdownReference(label.text);
+  if (!normalizedLabel) return null;
   const rest = line.slice(label.end + 1).trim();
   let at = 0;
   let destination = '';
@@ -181,7 +187,7 @@ export function readMarkdownReferenceDefinition(line: string): { label: string; 
   const tail = rest.slice(at);
   if (tail && !/^[ \t]+(?:"[^"\\]*"|'[^'\\]*'|\([^()\\]*\))?[ \t]*$/.test(tail)) return null;
   if (!destination) return null;
-  return { label: normalizeMarkdownReference(label.text), url: unescapeDestination(destination) };
+  return { label: normalizedLabel, url: unescapeDestination(destination) };
 }
 
 export function nextMarkdownReference(

@@ -648,17 +648,22 @@ export function parseMobileMarkdownDocument(
     const referenceLineHtmlEnd = referenceHtmlEnd;
     const insideReferenceHtml = Boolean(referenceHtmlEnd);
     if (referenceHtmlEnd?.test(line)) referenceHtmlEnd = undefined;
-    const candidate = paragraph.length === 0 && index !== containerParagraphEnd && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock
+    const candidate = index !== containerParagraphEnd && !inHtmlComment && !insideReferenceHtml && !referenceHtmlBlock
       ? readMarkdownReferenceDefinition(line) : null;
-    if (candidate) {
+    if (candidate && paragraph.length === 0) {
       while (referenceListColumns.length && referenceListColumns.at(-1)! > leadingIndentColumns(line)) referenceListColumns.pop();
     }
-    const definition = referenceListColumns.length === 0 ? candidate : null;
-    if (definition) {
+    if (candidate && referenceListColumns.length === 0 && (paragraph.length === 0 || paragraph.every(row => leadingIndentColumns(row) >= 4))) {
+      // The definition is deindented. End a root indented-code paragraph for
+      // reference parsing without adding a new rendered block type.
+      if (paragraph.length > 0) {
+        paragraphHtmlLine = 0;
+        flushParagraph(index);
+      }
       listIndents.length = 0;
-      if (!definitions.has(definition.label)) {
-        definitions.set(definition.label, definition.url);
-        referenceEntries.push({ ...definition, line: lineNumber(index) });
+      if (!definitions.has(candidate.label)) {
+        definitions.set(candidate.label, candidate.url);
+        referenceEntries.push({ ...candidate, line: lineNumber(index) });
       }
       continue;
     }
