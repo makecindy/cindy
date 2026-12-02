@@ -27,9 +27,9 @@ import {
   newSessionVoiceComposerProps,
 } from '@/session/newSessionVoiceInput';
 import { durableOutboxUploadUri } from '@/session/durableOutboxFiles';
-import { completeCreationAttachments, creationEditorAttachment, creationEditorAttachments, uploadRetainedAttachment } from '@/session/newSessionAttachmentUploads';
+import { completeCreationAttachments, handoffNewSessionAttachments, creationEditorAttachment, creationEditorAttachments, uploadRetainedAttachment } from '@/session/newSessionAttachmentUploads';
 import { getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
-import { buildOutboxItem, createOutboxClientId } from '@/session/sessionOutbox';
+import { buildOutboxItem, createOutboxClientId, outboxItemRetrying, outboxItemWithUpload, outboxItemWithUploadFailure } from '@/session/sessionOutbox';
 import { incomingShareSlotOrder } from '@/session/mobileLocalAttachmentUpload';
 import { outboxCreationRetryIdentity } from '@/session/cancelledCreationDraft';
 import { prepareNewSessionCreation, reserveNewSessionCreation, type NewSessionCreationPreparationInput } from '@/session/prepareNewSessionCreation';
@@ -64,6 +64,7 @@ import { completePrecreatedWorktreeRecovery } from '@/session/completePrecreated
 
 import {
   mobileDurableOutbox,
+  discardOutboxUploads,
   getCurrentMobileOutboxRecords,
   retractSubmittedDialogueCreation,
   type SubmittedDialogueTarget,
@@ -4657,7 +4658,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       const sendAttachments = [...attachmentsRef.current];
       const uploadPreview = getUploadPreview();
       const legacyPlan = effectiveDraft.permissionMode === 'plan';
-      const validation = validateNewSessionDraft(effectiveDraft, { attachmentCount: sendAttachments.length + uploadPreview.length });
+      const validation = validateNewSessionDraft(effectiveDraft, {
+        attachmentCount: sendAttachments.length + uploadPreview.length,
+        failedAttachmentName: uploadPreview.find(upload => upload.failed)?.name,
+      });
       if (validation) {
         setError(validation);
         return;
@@ -5012,7 +5016,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           ...sendAttachments.map(a => getUploadedSource(a.id)?.incomingShareOrder),
           ...uploadPreview.map(u => u.incomingShareOrder),
         ]);
-        const preview = buildOutboxItem({ sessionId, clientId: firstMessageClientId, text: effectiveDraft.firstMessage,
+        let pickerAttempt = 0;
+        let preview = buildOutboxItem({ sessionId, clientId: firstMessageClientId, text: effectiveDraft.firstMessage,
           permissionModeAtSend: effectiveDraft.permissionMode, readyAttachments: sendAttachments, attachmentOrder: initialOrder,
           readyPreviews: sendAttachments.map(a => attachmentPreviews[a.id] ?? null), claimedUploads: uploadPreview });
         const originState = navigation.getState();
@@ -5049,48 +5054,66 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           transport: { maker: submissionMaker, openLink, subscribe },
           attachmentEntry: {
             preview, createRequest, releaseEditor: resetEditor,
-            prepare: async (active, signal) => {
+            prepare: async (active, signal, updatePreview) => {
               isAttemptActive = active;
               if (!reservation) {
-                // Keep the picker mounted under the conversation until the durable copy commits.
-                // Legacy Plan retains its direct first enqueue and permission restoration.
-                if (legacyPlan) {
+                // Older hosts use the session permission for Plan and accept its first input directly.
+                // Keep those original uploads with the mounted editor, including partial success on retry.
+                const attempt = legacyPlan ? ++pickerAttempt : 0;
+                if (attempt > 1) {
+                  preview = outboxItemRetrying(preview);
+                  updatePreview(preview);
                   for (const upload of getUploadPreview()) if (upload.failed) retryPendingUpload(upload.localId);
-                  const outcome = await waitForPendingUploads();
-                  if (!active() || outcome.abandoned) throw new Error('OUTBOX_OWNER_CHANGED');
-                  if (outcome.failedCount) throw new Error(latestUploadError.current ?? t('session.row.attachmentUploadFailed'));
                 }
-                const handoff = legacyPlan ? undefined : await beginOutboxAttachmentHandoff();
-                let committed = false;
-                try {
-                  input.pendingSources = handoff ? await handoff.prepare() : [];
-                  if (!active() || !ensureDeviceAlive()) throw new Error('OUTBOX_OWNER_CHANGED');
-                  input.sendAttachments = [...attachmentsRef.current];
-                  // A fast second upload can enter the ready list while the first is still local.
-                  // Keep the visible selection order when ready and pending arrays are joined.
-                  const ids = [...input.sendAttachments.map(a => a.id), ...input.pendingSources.map(u => u.localId)];
-                  const ordered = [...sendAttachments.map(a => a.id),
-                    ...uploadPreview.map(u => getUploadedAttachmentId(u.localId) ?? u.localId)];
-                  const order = initialOrder.map(i => ids.indexOf(ordered[i]!));
-                  if (order.length === ids.length && order.every(i => i >= 0) && new Set(order).size === ids.length) {
-                    input.attachmentOrder = order;
-                    if (legacyPlan) input.sendAttachments = order.map(i => input.sendAttachments[i]!);
+                const finishPickerUpload = (localId: string, outcome: 'uploaded' | 'failed' | 'discarded') => {
+                  if (attempt !== pickerAttempt) return;
+                  if (!active() || outcome === 'discarded') throw new Error('OUTBOX_OWNER_CHANGED');
+                  if (outcome === 'failed') {
+                    preview = outboxItemWithUploadFailure(preview, localId);
+                    updatePreview(preview);
+                    throw new Error(latestUploadError.current ?? t('session.row.attachmentUploadFailed'));
                   }
-                  reservation = await reserveNewSessionCreation(input);
-                  if (!reservation || !active() || !ensureDeviceAlive()) throw new Error(t('session.screen.createFailedDefault'));
-                  committed = true;
+                  const attachmentId = getUploadedAttachmentId(localId);
+                  const attachment = attachmentsRef.current.find(file => file.id === attachmentId);
+                  if (attachment) {
+                    preview = outboxItemWithUpload(preview, localId, attachment);
+                    updatePreview(preview);
+                  }
+                };
+                try {
+                  reservation = await handoffNewSessionAttachments(beginOutboxAttachmentHandoff, signal, async sources => {
+                    input.pendingSources = sources;
+                    if (!active() || !ensureDeviceAlive()) throw new Error('OUTBOX_OWNER_CHANGED');
+                    input.sendAttachments = [...attachmentsRef.current];
+                    // A fast second upload can enter the ready list while the first is still local.
+                    // Keep the visible selection order when ready and pending arrays are joined.
+                    const ids = [...input.sendAttachments.map(a => a.id), ...input.pendingSources.map(u => u.localId)];
+                    const ordered = [...sendAttachments.map(a => a.id),
+                      ...uploadPreview.map(u => getUploadedAttachmentId(u.localId) ?? u.localId)];
+                    const order = initialOrder.map(i => ids.indexOf(ordered[i]!));
+                    if (order.length === ids.length && order.every(i => i >= 0) && new Set(order).size === ids.length) {
+                      input.attachmentOrder = order;
+                      if (legacyPlan) input.sendAttachments = order.map(i => input.sendAttachments[i]!);
+                    }
+                    const reserved = await reserveNewSessionCreation(input);
+                    if (!reserved || !active() || !ensureDeviceAlive()) throw new Error(t('session.screen.createFailedDefault'));
+                    return reserved;
+                  }, legacyPlan ? finishPickerUpload : undefined);
                 } finally {
-                  handoff?.release(committed);
                   creationLeases.durable?.();
                 }
                 if (!legacyPlan) { composerAnnotationsRef.current?.forgetAllAttachments(); releaseEditor(); }
               }
               if (legacyPlan) {
-                const prepared = await prepareHostCreation(input.sendAttachments);
-                creationLeases.precreated?.();
-                if (!prepared || !active()) throw new Error(t('session.screen.createFailedDefault'));
-                releaseEditor();
-                return prepared;
+                try {
+                  const prepared = await prepareHostCreation(input.sendAttachments);
+                  if (!prepared || !active()) throw new Error(t('session.screen.createFailedDefault'));
+                  composerAnnotationsRef.current?.forgetAllAttachments();
+                  releaseEditor();
+                  return prepared;
+                } finally {
+                  creationLeases.precreated?.();
+                }
               }
               const current = (r: DurableOutboxRecord) => active() && isCurrentOwner() && ensureDeviceAlive()
                 && !r.cancelRequested && !r.creation?.cancelled && getCurrentMobileOutboxRecords().includes(r);
@@ -5099,6 +5122,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               if (!first || !current(first)) throw new Error('OUTBOX_STALE_WRITE');
               const ready = await completeCreationAttachments(first, {
                 current,
+                discard: (r, files) => discardOutboxUploads(r, authOwnerAtCreate, auth.getAccessToken, files),
                 upload: (r, source) => uploadRetainedAttachment(r, source, auth.getAccessToken, () => current(r), signal),
                 update: async (r, patch) => {
                   const updated = await mobileDurableOutbox.update(r, patch);
@@ -5215,7 +5239,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     t,
     voiceIsProcessing,
     voiceState,
-    waitForPendingUploads,
     worktreeEligibility,
     worktreeCreateBlocked,
     worktreeApplicable,

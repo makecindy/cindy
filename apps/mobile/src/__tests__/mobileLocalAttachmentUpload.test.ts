@@ -990,6 +990,37 @@ describe('in-flight 取消(abort 传递)', () => {
     expect(cleaned).toEqual([]);
     handoff.release(true);
   });
+  // P1-3 / unit. A legacy Plan task needs per-image results and the retained failed source for
+  // its direct enqueue. Ordinary durable commit/rollback tests never let the original PUTs finish.
+  it('hands the finished picker slots to a legacy Plan send and retries only its failed photo', async () => {
+    const gate = gatedUpload();
+    const { deps, uploaded } = makeDeps({ upload: gate.upload });
+    const picker = createMobileLocalAttachmentUploadController(deps);
+    picker.enqueue([candidate('one.jpg'), candidate('two.jpg')], { token: 'current' });
+    const [one, two] = picker.claimableTasks();
+    const completion = vi.fn();
+    try {
+      const handoff = picker.beginHandoff();
+      await handoff.prepare();
+      const done = handoff.finishPickerUploads(completion);
+      await flush();
+      gate.release('one.jpg');
+      await flush();
+      expect(completion.mock.calls).toEqual([[one!.localId, 'uploaded']]);
+      gate.fail('two.jpg');
+      await done;
+      expect(completion).toHaveBeenCalledWith(two!.localId, 'failed');
+      expect(picker.claimableTasks()).toMatchObject([{ name: 'two.jpg', failed: true }]);
+      picker.retry(two!.localId, { token: 'fresh' });
+      const retry = picker.beginHandoff();
+      await retry.prepare();
+      const retried = retry.finishPickerUploads(completion);
+      await flush();
+      gate.release('two.jpg');
+      await retried;
+      expect(uploaded.map(item => item.attachment.name)).toEqual(['one.jpg', 'two.jpg']);
+    } finally { picker.dispose(); }
+  });
   it('rolls back a handoff when persistence fails and lets the original upload reach the composer', async () => {
     const gate = gatedUpload();
     const { deps, uploaded } = makeDeps({ upload: gate.upload });

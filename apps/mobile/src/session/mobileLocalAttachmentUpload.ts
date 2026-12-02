@@ -152,6 +152,8 @@ export interface PreparedOutboxAttachment {
 }
 export interface MobileAttachmentHandoff {
   prepare(): Promise<PreparedOutboxAttachment[]>;
+  /** Legacy Plan enqueues online. Keep its original PUTs and report exactly the captured slots. */
+  finishPickerUploads(onSettled: (localId: string, outcome: TaskOutcome) => void): Promise<void>;
   /** Commit cancels the old PUT; its late result is discarded by this controller. */
   release(commit: boolean): void;
 }
@@ -537,26 +539,32 @@ export function createMobileLocalAttachmentUploadController(
         task.handoff = { promise, resolve };
       }
       let released = false;
-      return {
-        prepare: () => Promise.all(captured.map(async (task) => ({ localId: task.localId, source: await prepareTaskSource(task) }))),
-        release(commit) {
-          if (released) return;
-          released = true;
-          for (const task of captured) {
-            const handoff = task.handoff;
-            if (commit) {
-              task.discarded = true;
-              task.abort.abort();
-              if (task.state !== 'running') {
-                tasks.delete(task.localId);
-                task.resolveOutcome('discarded');
-              }
+      const release = (commit: boolean) => {
+        if (released) return;
+        released = true;
+        for (const task of captured) {
+          const handoff = task.handoff;
+          if (commit) {
+            task.discarded = true;
+            task.abort.abort();
+            if (task.state !== 'running') {
+              tasks.delete(task.localId);
+              task.resolveOutcome('discarded');
             }
-            task.handoff = undefined;
-            handoff?.resolve();
-            if (commit) cleanupTaskLocalUris(task, false);
           }
-          notifyPending();
+          task.handoff = undefined;
+          handoff?.resolve();
+          if (commit) cleanupTaskLocalUris(task, false);
+        }
+        notifyPending();
+      };
+      return {
+        release,
+        prepare: () => Promise.all(captured.map(async (task) => ({ localId: task.localId, source: await prepareTaskSource(task) }))),
+        async finishPickerUploads(onSettled) {
+          // Keep the original onUploaded and its editable local preview on an online-only host.
+          release(false);
+          await Promise.all(captured.map(async (task) => onSettled(task.localId, await task.outcome)));
         },
       };
     },

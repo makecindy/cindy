@@ -13,6 +13,7 @@ import type { RemoteSerializedAttachment } from '@/session/types';
 import { createDurableOutbox, type DurableOutboxRecord } from '@/session/durableOutbox';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { createOutboxMessageLeases, outboxNeedsReconciliation, outboxSessionIsHidden } from '@/session/mobileOutboxSessionAdapter';
+import { newSessionAttachment } from './fixtures/newSession';
 
 const recoveryStorage = vi.hoisted(() => new Map<string, string>());
 const persistCancelledDraft = vi.hoisted(() => vi.fn(async () => {}));
@@ -196,11 +197,12 @@ describe('newSessionCreation pipeline', () => {
       const preview = buildOutboxItem({ sessionId, clientId: 'first-photo', text: DRAFT.firstMessage,
         readyAttachments: [], permissionModeAtSend: 'ask',
         claimedUploads: [{ localId: 'photo', kind: 'image', previewUri: 'file:///picker.jpg', failed: false }] });
+      const photo = newSessionAttachment({ name: 'picker.jpg', path: 'cindy-peer-attach://retained-photo', mimeType: 'image/jpeg' });
       let attempts = 0;
       const entry = { preview, createRequest: { written: false, cancelled: false }, releaseEditor: vi.fn(), prepare: async () => {
         await gate;
         if (++attempts === 1 && outcome === 'retry') throw new Error('upload interrupted');
-        return params;
+        return { ...params, attachments: [photo] };
       } };
       startNewSessionCreation({ ...params, attachmentEntry: entry });
       expect(getNewSessionCreationTask(sessionId)).toMatchObject({ status: 'running',
@@ -220,7 +222,11 @@ describe('newSessionCreation pipeline', () => {
       const delivered = outcome === 'complete' || outcome === 'retry';
       expect(maker.createSession).toHaveBeenCalledTimes(delivered ? 1 : 0);
       expect(maker.input.enqueue).toHaveBeenCalledTimes(delivered ? 1 : 0);
-      if (delivered) expect(maker.input.enqueue.mock.calls[0]?.[1]).toMatchObject({ clientId: 'first-photo' });
+      if (delivered) {
+        const message = maker.input.enqueue.mock.calls[0]![1];
+        expect(message).toMatchObject({ clientId: 'first-photo', files: [photo] });
+        expect(JSON.parse(message.persistedContent)).toMatchObject({ images: [{ url: photo.path, originalName: photo.name }] });
+      }
     });
 
   // P1-3 / unit: uploading-only cancellation misses a create waiting on the wire, and a lost

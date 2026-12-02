@@ -104,7 +104,8 @@ export interface NewSessionCreationParams {
     /** Device Link records the first write. Leaving only permits reconciliation of that request. */
     createRequest: { written: boolean; cancelled: boolean };
     releaseEditor: () => void;
-    prepare: (isActive: () => boolean, signal: AbortSignal) => Promise<NewSessionCreationParams>;
+    prepare: (isActive: () => boolean, signal: AbortSignal,
+      updatePreview: (item: MobileOutboxItem) => void) => Promise<NewSessionCreationParams>;
   };
   /** 从按下发送起计时，跨页面交接不重置慢发送提示。 */
   startedAt?: number;
@@ -1402,6 +1403,11 @@ async function runPipelineSteps(task: InternalTask, timer: NewSessionCreationTim
       phase('uploading');
       const prepared = await params.attachmentEntry.prepare(
         () => tasks.get(sessionId) === task && isTaskOwnerCurrent(task), task.attachmentAbort!.signal,
+        (item) => {
+          if (tasks.get(sessionId) !== task || !isTaskOwnerCurrent(task)) return;
+          task.attachmentPreview = item;
+          emit('progress');
+        },
       );
       assertTaskOwnerCurrent(task);
       if (tasks.get(sessionId) !== task) return;

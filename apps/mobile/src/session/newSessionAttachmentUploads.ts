@@ -8,6 +8,39 @@ import { durableOutboxUploadUri } from './durableOutboxFiles';
 import { discardMobileUploadedAttachment, uploadMobileAttachmentFromFile } from './mobileAttachmentUpload';
 import { categorizeMobileAttachment, extractRemoteFileExt, mimeTypeForMobileAttachment } from './attachments';
 import type { RemoteSerializedAttachment } from './types';
+import type { MobileAttachmentHandoff, PreparedOutboxAttachment } from './mobileLocalAttachmentUpload';
+
+/** The picker owns its source until retention commits. Cancellation can interrupt local preparation,
+ * while a native copy that already started keeps its lease until it finishes or rolls back. */
+export async function handoffNewSessionAttachments<T>(
+  begin: () => Promise<MobileAttachmentHandoff>,
+  signal: AbortSignal,
+  save: (sources: PreparedOutboxAttachment[]) => Promise<T>,
+  finishPickerUpload?: Parameters<MobileAttachmentHandoff['finishPickerUploads']>[0],
+): Promise<T> {
+  const handoff = await begin();
+  let committed = false;
+  let cancelPreparation: (() => void) | undefined;
+  try {
+    if (signal.aborted) throw new Error('OUTBOX_OWNER_CHANGED');
+    const cancelled = new Promise<never>((_, reject) => {
+      cancelPreparation = () => reject(new Error('OUTBOX_OWNER_CHANGED'));
+      signal.addEventListener('abort', cancelPreparation);
+    });
+    // The online-only Plan path keeps its original PUTs, including individual preparation failures.
+    const preparing = finishPickerUpload
+      ? handoff.finishPickerUploads(finishPickerUpload).then(() => [])
+      : handoff.prepare();
+    const sources = await Promise.race([preparing, cancelled]);
+    if (signal.aborted) throw new Error('OUTBOX_OWNER_CHANGED');
+    const saved = await save(sources);
+    committed = true;
+    return saved;
+  } finally {
+    if (cancelPreparation) signal.removeEventListener('abort', cancelPreparation);
+    handoff.release(committed);
+  }
+}
 
 /** A local-only reference is for the editor. Delivery must replace it before host creation. */
 export function creationEditorAttachments(record: DurableOutboxRecord): RemoteSerializedAttachment[] {
@@ -50,12 +83,16 @@ export async function completeCreationAttachments(record: DurableOutboxRecord, d
   current: (record: DurableOutboxRecord) => boolean;
   upload: (record: DurableOutboxRecord, source: DurableUpload) => Promise<RemoteSerializedAttachment>;
   update: (record: DurableOutboxRecord, patch: Partial<DurableOutboxRecord>) => Promise<DurableOutboxRecord>;
+  discard: (record: DurableOutboxRecord, attachments: RemoteSerializedAttachment[]) => void;
 }): Promise<RemoteSerializedAttachment[]> {
   if (record.refreshUploads) {
     if (!deps.current(record)) throw new Error('OUTBOX_OWNER_CHANGED');
     const slots = new Set(record.uploads.map(u => u.slot));
+    const superseded = record.item.attachmentSlots.filter((attachment, slot): attachment is RemoteSerializedAttachment =>
+      attachment !== null && !attachment.path.startsWith('file://') && slots.has(slot));
     record = await deps.update(record, { refreshUploads: false, item: { ...record.item,
       attachmentSlots: record.item.attachmentSlots.map((attachment, slot) => slots.has(slot) ? null : attachment) } });
+    deps.discard(record, superseded);
   }
   for (const source of record.uploads) {
     if (!deps.current(record)) throw new Error('OUTBOX_OWNER_CHANGED');
@@ -71,8 +108,13 @@ export async function completeCreationAttachments(record: DurableOutboxRecord, d
         name: source.name, reason: key ? i18n.t(key) : formatRemoteError(error),
       }));
     }
-    if (!deps.current(record)) throw new Error('OUTBOX_OWNER_CHANGED');
-    record = await deps.update(record, { item: withDurableUpload(record, source.slot, attachment), failedUploadSlot: undefined });
+    try {
+      if (!deps.current(record)) throw new Error('OUTBOX_OWNER_CHANGED');
+      record = await deps.update(record, { item: withDurableUpload(record, source.slot, attachment), failedUploadSlot: undefined });
+    } catch (error) {
+      deps.discard(record, [attachment]);
+      throw error;
+    }
   }
   if (!deps.current(record)) throw new Error('OUTBOX_OWNER_CHANGED');
   return record.item.attachmentSlots.map(attachment => {

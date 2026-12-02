@@ -1603,6 +1603,9 @@ describe('new session model', () => {
       workingDir: '/repo',
       firstMessage: '',
     }, { attachmentCount: 1 })).toBeNull();
+    // P1-3 / unit. A failed second attachment must keep even a valid text submission in its editor.
+    expect(validateNewSessionDraft({ ...DRAFT_WITH_MODEL, workingDir: '/repo', firstMessage: 'run tests' },
+      { attachmentCount: 2, failedAttachmentName: 'two.jpg' })).toBe('重试上传 two.jpg');
   });
 
   // Standard regression for PR #11549: a computer can offer only plugin engines.
