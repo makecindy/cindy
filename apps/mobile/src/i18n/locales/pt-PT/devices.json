@@ -514,7 +514,8 @@
       "view": {
         "card": "Cartões",
         "text": "Texto",
-        "list": "Lista"
+        "list": "Lista",
+        "avatars": "Avatares"
       },
       "taskInfoHeading": "Informações da tarefa",
       "taskInfo": {
@@ -593,6 +594,32 @@
       "taskListMode": {
         "enterInbox": "Caixa de entrada",
         "leaveInbox": "Lista de tarefas"
+      },
+      "sortByHeading": "Ordenar por",
+      "groupHint": {
+        "device": "Nível exterior",
+        "dialogue": "Sessões sem projeto",
+        "automation": "Execuções de automatizações"
+      },
+      "sortByHint": {
+        "priority": "Primeiro as que aguardam por si",
+        "recency": "Atividade mais recente primeiro",
+        "created": "Criadas mais recentemente primeiro"
+      },
+      "projectOrderHint": {
+        "custom": "Prima e arraste as linhas"
+      },
+      "filterSelectedHarnesses": "{{count}} selecionados",
+      "filterVendorPluginHeading": "De plugins",
+      "hideHeading": "Ocultar",
+      "hideOptions": {
+        "automations": "Tarefas automatizadas",
+        "taskCreated": "Tarefas criadas por outras tarefas",
+        "teammates": "Tarefas de amigos"
+      },
+      "taskInfoSection": {
+        "identity": "Identificadores da sessão",
+        "meta": "Detalhes à direita · pela ordem de seleção"
       }
     },
     "search": {

@@ -1,4 +1,14 @@
 import { DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL, type MobileUsageWidgetSnapshotResult } from '@cindy/maker-shared/device-link-contract';
+import {
+  visualPickerAccountPool,
+  visualPickerClaudeUsage,
+  visualPickerModelGroups,
+  visualPickerPluginEngines,
+  visualPickerPluginEngineUsage,
+  visualPickerProviders,
+  visualPickerRouteResolve,
+  visualPickerSessionOverlay,
+} from './modelPickerVisualFixture';
 import { findRemoteHistoryView } from '@/session/remoteHistoryViews';
 import { pluginPreviewFixture } from './pluginPreviewFixture';
 import { groupExecutionVisualFixture } from './groupExecutionVisualFixture';
@@ -863,12 +873,27 @@ async function visualMockInvoke<T = unknown>(
         { sessionId: 'visual-running', agentKind: 'cc', isTurnRunning: true },
         { sessionId: 'visual-automation-running', agentKind: 'cc', isTurnRunning: true },
       ] as T;
-    case 'maker:list-available-agents':
-      return ['claude-code', 'codex'] as T;
     case 'maker:get-capabilities':
       return visualMockCapabilities() as T;
+    // 示例电脑上三种引擎都装着：选择器里列出各家供应商的模型(否则只看得到 Claude Code 那几家)。
+    case 'maker:list-available-agents':
+      return ['claude-code', 'codex', 'pi'] as T;
     case 'maker:provider:list':
-      return realDataSnapshot ? { providers: [] } as T : visualPickerCatalog() as T;
+      return { providers: realDataSnapshot ? [] : visualPickerProviders() } as T;
+    case 'model-groups:get':
+      return visualPickerModelGroups() as T;
+    case 'model-groups:resolve':
+      return visualPickerRouteResolve() as T;
+    case 'maker:list-plugin-engines':
+      return visualPickerPluginEngines() as T;
+    case 'maker:get-plugin-engine-usage':
+      return visualPickerPluginEngineUsage() as T;
+    case 'maker:subscription-accounts': {
+      const command = args[0] as { action?: string; providerId?: string } | undefined;
+      return (command?.action === 'read' && command.providerId ? visualPickerAccountPool(command.providerId) : {}) as T;
+    }
+    case 'maker:usage:claude-subscription':
+      return visualPickerClaudeUsage() as T;
     case 'maker:api-key:present':
       return { present: true } as T;
     case 'maker:usage:model-pricing':
@@ -1217,6 +1242,7 @@ function catalogSession(row: UiMockSessionRow): RemoteSession {
     updatedAt: iso(row.updatedAt),
     preview: row.preview,
     _count: { messages: row.messageCount },
+    ...visualPickerSessionOverlay(row.id),
     ...(row.id === 'visual-prompt-recommendation' ? { lastTurnEndedAt: row.updatedAt } : {}),
   };
 }
@@ -1559,26 +1585,6 @@ function visualMockProjection(sessionId: string): InputProjection {
     error: null,
     errorRetryText: null,
     credentialSwitchWait: null,
-  };
-}
-
-function visualPickerCatalog() {
-  const model = (id: string, name: string, fast = false) => ({
-    id, name, contextWindow: 200_000, efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'medium', supportsFastMode: fast,
-  });
-  const source = { source: 'builtin', auth: { method: 'oauth' }, connected: true };
-  return {
-    providers: [
-      { ...source, id: 'anthropic', name: 'Anthropic', agents: ['claude-code'], routing: { 'claude-code': {} }, models: { 'claude-code': [
-        model('claude-sonnet-4-6', 'Claude Sonnet 4.6', true), model('claude-haiku-4-5', 'Claude Haiku 4.5'),
-      ] } },
-      { ...source, id: 'openai', name: 'OpenAI', agents: ['codex'], routing: { codex: {} }, models: { codex: [
-        model('gpt-5.5', 'GPT-5.5', true),
-      ] } },
-      { ...source, id: 'visual-studio', name: 'Studio', logoKind: 'openai', hidden: true, agents: ['codex'], routing: { codex: {} },
-        models: { codex: [model('studio-reasoning', 'Studio Reasoning', true), model('studio-code', 'Studio Code')] } },
-    ],
-    modelVisibilityOverrides: {},
   };
 }
 

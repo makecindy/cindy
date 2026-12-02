@@ -6,6 +6,13 @@ import { act, useState } from 'react';
 import { BotGroupPaneLayout } from '@/session/BotGroupPaneLayout';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { setMobileDebugSink, type MobileDebugLevel, type MobileDebugScope } from '@/debug/mobileDebugLog';
+import {
+  NATIVE_SHEET_DISMISS_FALLBACK_MS,
+  hasActiveNativeModal,
+  useNativeSheetPresentation,
+  type NativeSheetPresentationHandle,
+} from '@/session/nativeModalPresentation';
 import { useConversationTaskDrawer } from '@/session/useConversationTaskDrawer';
 const state = vi.hoisted(() => ({ focused: true, gesture: null as any, pane: null as any, persistent: false, instances: 0 }));
 vi.mock('react-native', () => ({ View: ({ children }: any) => <div>{children}</div>, StyleSheet: { create: (s: any) => s }, Platform: { OS: 'ios' }, BackHandler: { addEventListener: () => ({ remove() {} }) } }));
@@ -152,4 +159,146 @@ it('keeps disabled and persistent layouts silent', () => {
   act(() => root.render(<Probe persistent />));
   act(() => drawer.openSessionListDrawer());
   expect(haptic).not.toHaveBeenCalled();
+});
+
+// Unit regression (iOS UIKit presentation collision): pulling or tapping to open
+// the floating task drawer while a native sheet is presented or running its iOS
+// dismiss animation caused overlapping modal presentations. Existing tests only
+// exercised drawer state in isolation with no native sheet present.
+it('blocks floating drawer open and pull while a native sheet is active or dismissing, then resumes on dismiss', () => {
+  const logs: Array<{ level: MobileDebugLevel; scope: MobileDebugScope; args: unknown[] }> = [];
+  setMobileDebugSink((level, scope, args) => { logs.push({ level, scope, args }); });
+  let sheetHandle!: NativeSheetPresentationHandle;
+  function Scene({ sheetVisible, sheetName = 'session.modelSheet' }: { sheetVisible: boolean; sheetName?: string }) {
+    sheetHandle = useNativeSheetPresentation({
+      kind: 'composer-sheet',
+      name: sheetName,
+      visible: sheetVisible,
+      awaitDismiss: true,
+    });
+    return <Probe />;
+  }
+  try {
+    act(() => root.render(<Scene sheetVisible={false} />));
+    expect(hasActiveNativeModal()).toBe(false);
+    expect(state.gesture.enabled).toBe(true);
+
+    // Presenting a native sheet disables the pull gesture and blocks button/pull opens.
+    act(() => root.render(<Scene sheetVisible />));
+    expect(hasActiveNativeModal()).toBe(true);
+    expect(state.gesture.enabled).toBe(false);
+    act(() => {
+      drawer.openSessionListDrawer();
+      state.gesture.onOpen();
+    });
+    expect(drawer.sessionListDrawerOpen).toBe(false);
+    expect(drawer.sessionListDrawerOverlayMounted).toBe(false);
+    expect(haptic).not.toHaveBeenCalled();
+
+    // Closing requests (`visible=false`) keep blocking until native `onDismiss` completes.
+    act(() => sheetHandle.markCloseRequested());
+    act(() => root.render(<Scene sheetVisible={false} />));
+    expect(hasActiveNativeModal()).toBe(true);
+    expect(state.gesture.enabled).toBe(false);
+    act(() => drawer.openSessionListDrawer());
+    expect(drawer.sessionListDrawerOverlayMounted).toBe(false);
+
+    // Once UIKit finishes dismissal, the drawer gesture and button resume normally.
+    act(() => sheetHandle.markDismissed());
+    expect(hasActiveNativeModal()).toBe(false);
+    expect(state.gesture.enabled).toBe(true);
+    act(() => drawer.openSessionListDrawer());
+    expect(drawer.sessionListDrawerOpen).toBe(true);
+    expect(drawer.sessionListDrawerOverlayMounted).toBe(true);
+    expect(haptic).toHaveBeenCalledTimes(1);
+
+    // Opening a sheet from inside an already-open drawer must not force-close the drawer.
+    act(() => root.render(<Scene sheetVisible sheetName="home.sessionOptions" />));
+    expect(drawer.sessionListDrawerOpen).toBe(true);
+    expect(drawer.sessionListDrawerOverlayMounted).toBe(true);
+
+    expect(logs.some(entry => entry.scope === 'lifecycle' && entry.args[0] === 'task drawer open blocked')).toBe(true);
+    expect(logs.some(entry =>
+      entry.scope === 'lifecycle'
+      && entry.args[0] === 'native sheet presentation'
+      && (entry.args[1] as { phase?: string; name?: string })?.phase === 'dismissed'
+      && (entry.args[1] as { name?: string })?.name === 'session.modelSheet',
+    )).toBe(true);
+  } finally {
+    setMobileDebugSink(undefined);
+  }
+});
+
+// Unit regression: if SwiftUI/UIKit never delivers `onDismiss` (e.g. an aborted
+// presentation), the drawer must self-heal after the bounded fallback window,
+// rapid reopen must cancel that timer, and unsafe names must never reach debug logs.
+it.each(['reopened', 'dismissing again'] as const)('ignores stale sheet dismissals while %s and falls back safely', (phase) => {
+  vi.useFakeTimers();
+  let sheetHandle!: NativeSheetPresentationHandle;
+  const logs: Array<{ level: MobileDebugLevel; scope: MobileDebugScope; args: unknown[] }> = [];
+  setMobileDebugSink((level, scope, args) => { logs.push({ level, scope, args }); });
+  function Scene({ sheetVisible, mounted = true }: { sheetVisible: boolean; mounted?: boolean }) {
+    return <>
+      {mounted ? <SheetProbe visible={sheetVisible} /> : null}
+      <Probe />
+    </>;
+  }
+  function SheetProbe({ visible }: { visible: boolean }) {
+    sheetHandle = useNativeSheetPresentation({
+      kind: 'composer-sheet',
+      name: 'secret title https://example.com/private',
+      visible,
+      awaitDismiss: true,
+    });
+    return null;
+  }
+  try {
+    act(() => root.render(<Scene sheetVisible />));
+    expect(state.gesture.enabled).toBe(false);
+    // Unsafe name must fall back to fixed kind enum in local diagnostics.
+    const presentLog = logs.find(entry =>
+      entry.args[0] === 'native sheet presentation' && (entry.args[1] as { phase?: string })?.phase === 'present',
+    );
+    expect((presentLog?.args[1] as { name?: string })?.name).toBe('composer-sheet');
+
+    // Start dismissing, then reopen before the fallback elapses: timer must be cancelled.
+    act(() => root.render(<Scene sheetVisible={false} />));
+    act(() => vi.advanceTimersByTime(NATIVE_SHEET_DISMISS_FALLBACK_MS - 100));
+    expect(hasActiveNativeModal()).toBe(true);
+    act(() => root.render(<Scene sheetVisible />));
+    if (phase === 'reopened') {
+      act(() => sheetHandle.markDismissed());
+      expect(state.gesture.enabled).toBe(false);
+      act(() => {
+        drawer.openSessionListDrawer();
+        state.gesture.onOpen();
+      });
+      expect(drawer.sessionListDrawerOverlayMounted).toBe(false);
+      act(() => vi.advanceTimersByTime(NATIVE_SHEET_DISMISS_FALLBACK_MS));
+      expect(hasActiveNativeModal()).toBe(true);
+    }
+
+    act(() => root.render(<Scene sheetVisible={false} />));
+    if (phase === 'dismissing again') act(() => sheetHandle.markDismissed());
+    act(() => vi.advanceTimersByTime(NATIVE_SHEET_DISMISS_FALLBACK_MS - 1));
+    expect(hasActiveNativeModal()).toBe(true);
+    act(() => vi.advanceTimersByTime(1));
+    expect(hasActiveNativeModal()).toBe(false);
+    expect(state.gesture.enabled).toBe(true);
+    expect(logs.some(entry =>
+      entry.level === 'warn'
+      && entry.args[0] === 'native sheet presentation'
+      && (entry.args[1] as { phase?: string })?.phase === 'dismiss-timeout',
+    )).toBe(true);
+
+    // Unmounting an active sheet releases immediately without waiting for timeout.
+    act(() => root.render(<Scene sheetVisible />));
+    expect(hasActiveNativeModal()).toBe(true);
+    act(() => root.render(<Scene sheetVisible mounted={false} />));
+    expect(hasActiveNativeModal()).toBe(false);
+    expect(state.gesture.enabled).toBe(true);
+  } finally {
+    setMobileDebugSink(undefined);
+    vi.useRealTimers();
+  }
 });

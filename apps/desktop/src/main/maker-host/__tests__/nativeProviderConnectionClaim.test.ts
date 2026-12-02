@@ -276,12 +276,17 @@ describe('native provider connection claim on read', () => {
     expect(after.find((p) => p.id === 'xai')?.subscriptionAccount).toEqual({
       source: 'oauth', identity: 'grok@example.test',
     });
+    expect(after.find((p) => p.id === 'xai')?.subscriptionAccountKeys).toEqual(['xai:grok@example.test']);
+    // Snapshot reads used by model-groups resolver still project bound xAI account keys without probing CLI.
+    const snap = await getDesktopProviderService({ allowSideEffects: false }).listProviders({ allowSideEffects: false, snapshotOnly: true });
+    expect(snap.find((p) => p.id === 'xai')?.subscriptionAccountKeys).toEqual(['xai:grok@example.test']);
     h.dataOwnerId = 'owner-b';
     h.generation += 1;
     const switched = await listProviders(false);
     for (const id of ['anthropic', 'xai']) {
       expect(switched.find((p) => p.id === id)?.subscriptionAccount?.identity).toBeUndefined();
     }
+    expect(switched.find((p) => p.id === 'xai')?.subscriptionAccountKeys).toBeUndefined();
   });
   it('认领本机 anthropic 登录并补载一次磁盘清单(修「已连接 + 零模型」)', async () => {
     expect(isNativeProviderAuthBound('anthropic')).toBe(false);
