@@ -8610,6 +8610,35 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
   });
 
+  // 后台命令完成唤醒（BackgroundWakeDeferral）只在 canDispatchImmediately 为真时入队，靠它保证续跑不在排队区
+  // 停成一行「系统指令」（2026-12-02 用户反馈）。判定与 enqueue 的同步派发分支不一致时，续跑又会露出来。
+  it.each([
+    { name: 'idle with an empty queue', setup: () => undefined, expected: true },
+    { name: 'turn running', setup: (h: ReturnType<typeof createHarness>) => h.setRunning(true), expected: false },
+    { name: 'interaction pending', setup: (h: ReturnType<typeof createHarness>) => h.setPendingInteraction(true), expected: false },
+    {
+      name: 'another input already queued',
+      setup: (h: ReturnType<typeof createHarness>, sid: string) => {
+        h.setRunning(true);
+        h.coordinator.enqueue(sid, makeItem('q-user', 'queued by the user'));
+        h.setRunning(false);
+      },
+      expected: false,
+    },
+  ])('canDispatchImmediately matches whether enqueue skips the queue row: $name', async ({ setup, expected }) => {
+    const h = createHarness();
+    const sid = 'can-dispatch-immediately';
+    setup(h, sid);
+    await flush();
+
+    expect(h.coordinator.canDispatchImmediately(sid)).toBe(expected);
+    const before = h.projections.length;
+    h.coordinator.enqueue(sid, makeItem('q-wake', 'hidden wake'));
+    await flush();
+    const surfaced = h.projections.slice(before).some((p) => p.pendingQueue.some((q) => q.clientId === 'q-wake'));
+    expect(surfaced).toBe(!expected);
+  });
+
   it('still surfaces a queued projection while the agent is busy', async () => {
     const h = createHarness();
     const sid = 'busy-enqueue';

@@ -822,6 +822,14 @@ sessionRunningRetry 就停。每次因 replacement 关闭而重新入队都计�
   任务内状态栏写「正在后台继续工作」，「全部停止」关闭任务进程，执行器随之结束这些命令。命令在本机运行，
   终态来自本机进程事件，与对方电脑断线、让出名额、连回无关；长驻服务不算；用户停止回合后，停止前启动的命令
   不再唤醒会话，也不再算作在工作。
+- **续跑不进排队区（2026-12-02）**：续跑是给模型的隐藏信号，不是用户输入。命令在 Agent 这一轮还在跑时
+  先结束，续跑原先照常入队，在对话的排队区停成一行「系统指令」，带着取消、上移、下移，用户只能手动删掉，
+  删掉后模型又收不到提醒。现在宿主的 `BackgroundWakeDeferral` 只在输入协调器 `canDispatchImmediately`
+  为真（空闲、队列为空、没有暂停／中止／恢复／插话等阻塞）时投递，此时入队同步派发、排队区不出现这一行；
+  否则先暂存，回合收尾与每次队列状态广播时复核。暂存期间模型已用 `BashOutput`／`KillShell` 读到结果、用户
+  停止或任务关闭，暂存项直接丢弃。用户自己排队的消息先发，续跑等它们处理完仍未读到结果才来。回归见
+  `backgroundJobWakeup.test.ts` 的 `BackgroundWakeDeferral` 与 `agent-input-coordinator.test.ts` 的
+  `canDispatchImmediately`。
 - 实现与回归：`maker-host/claude-session-background-activity.ts`、
   `maker-ipc/sessionEventDelivery.ts`（均在 `apps/desktop/src/main/`）；测试见 `rewind.test.ts`、
   `background-command-kind.test.ts`、`abort-stops-background-tasks.test.ts`、

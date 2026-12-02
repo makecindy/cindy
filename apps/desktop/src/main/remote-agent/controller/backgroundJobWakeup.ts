@@ -11,6 +11,8 @@
  *  - 用户点击停止（`abort`）后递增代次，停止前启动的作业后续退出不再唤醒，停止后新启动的作业照常生效；
  *  - 会话关闭（`dispose`）立即撤销防抖定时器、撤回排队续跑，并通过同步栅栏阻止在途入队；
  *  - 续跑正文只携带 `bash_id` 与退出码（不含未信任的 stdout/stderr 或本机路径），由模型再调 `BashOutput` 读取。
+ *  - 会话这一轮还在跑、或已有别的输入在排队时，宿主侧的 `BackgroundWakeDeferral` 先暂存续跑，等能立刻开始
+ *    新一轮时再投递：续跑是给模型的隐藏信号，不在排队区停成一行用户能取消、移动的「系统指令」。
  */
 
 export interface BackgroundJobExitEvent {
@@ -19,16 +21,21 @@ export interface BackgroundJobExitEvent {
   errored: boolean;
 }
 
+export interface RemoteExecBackgroundDispatchInput {
+  sessionId: string;
+  clientId: string;
+  message: string;
+  /** 入队前同步复核：若已被读取、用户停止或会话关闭则抛错中止入队。 */
+  assertDispatchCurrent?: () => void;
+}
+
 export interface RemoteExecBackgroundContinuation {
-  /** 通过会话输入队列派发一条隐藏续跑消息（空闲时自动拉起下一轮，忙时排队）。 */
-  dispatch(input: {
-    sessionId: string;
-    clientId: string;
-    message: string;
-    /** 入队前同步复核：若已被读取、用户停止或会话关闭则抛错中止入队。 */
-    assertDispatchCurrent?: () => void;
-  }): Promise<{ ok: boolean; queuedMessageId?: string }>;
-  /** 撤回仍在队列中尚未派发的续跑消息；成功撤回返回 true。 */
+  /**
+   * 派发一条隐藏续跑消息：会话能立刻开始新一轮时直接拉起，否则由宿主暂存到这一轮结束
+   * （见 `BackgroundWakeDeferral`）。返回的 `queuedMessageId` 用于之后撤回。
+   */
+  dispatch(input: RemoteExecBackgroundDispatchInput): Promise<{ ok: boolean; queuedMessageId?: string }>;
+  /** 撤回尚未派发（暂存中或仍在队列里）的续跑消息；成功撤回返回 true。 */
   cancelQueued?(sessionId: string, clientId: string): boolean;
 }
 
@@ -260,5 +267,149 @@ export class RemoteExecBackgroundNotifier {
           error: error instanceof Error ? error.message : String(error),
         });
       });
+  }
+}
+
+/** 宿主侧会话端口：判断能否立刻开始新一轮，并经会话输入队列真正投递。 */
+export interface BackgroundWakeSessionPort {
+  /**
+   * 现在入队会不会被立刻派发：会话空闲、队列为空，且没有暂停、中止、恢复、插话、凭证切换等阻塞。
+   * 只有这时投递，协调器才会同步派发，不在排队区留下一行。
+   */
+  canStartNow(sessionId: string): boolean;
+  /** 经会话输入队列投递；`assertDispatchCurrent` 在真正入队前同步调用，抛错即不入队。 */
+  send(input: RemoteExecBackgroundDispatchInput): Promise<{ ok: boolean; queuedMessageId?: string }>;
+  /** 撤回已交给队列、尚未派发的续跑。 */
+  cancelQueued?(sessionId: string, clientId: string): boolean;
+}
+
+export interface BackgroundWakeDeferralOptions {
+  port: BackgroundWakeSessionPort;
+  /** 收到「可能空闲」信号后等多久再复核：轮次收尾时空闲标记与队列状态不在同一刻落定。 */
+  settleMs?: number;
+  log?: RemoteExecBackgroundNotifierOptions['log'];
+}
+
+export const DEFAULT_BACKGROUND_WAKE_SETTLE_MS = 150;
+
+class BackgroundWakeNotReadyError extends Error {
+  constructor() {
+    super('Session cannot start a new turn yet');
+    this.name = 'BackgroundWakeNotReadyError';
+  }
+}
+
+/**
+ * 后台命令完成唤醒的宿主侧暂存：只在会话能立刻开始新一轮时才投递。
+ *
+ * 续跑是给模型的隐藏信号，不是用户输入。2026-12-02 用户反馈：智能体还在跑时命令先跑完，续跑照常入队，
+ * 在对话的排队区停成一行「系统指令」，还带着取消、上移、下移；用户只能手动删掉，删掉后模型又收不到提醒。
+ * 现在这种时候先暂存，等这一轮收尾（`onSessionMaybeIdle`）、队列也空了再投递；此时协调器同步派发，
+ * 排队区不出现这一行。在此之前模型已用 `BashOutput`／`KillShell` 读到结果，或用户点了停止、会话关闭，
+ * 通知器会撤回（`cancelQueued`），暂存项直接丢弃，什么都不发。每个会话一次只投递一条，其余等下一次空闲。
+ */
+export class BackgroundWakeDeferral implements RemoteExecBackgroundContinuation {
+  private readonly settleMs: number;
+  private readonly held = new Map<string, Map<string, RemoteExecBackgroundDispatchInput>>();
+  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly delivering = new Set<string>();
+
+  constructor(private readonly opts: BackgroundWakeDeferralOptions) {
+    this.settleMs = Math.max(0, Math.floor(opts.settleMs ?? DEFAULT_BACKGROUND_WAKE_SETTLE_MS));
+  }
+
+  async dispatch(input: RemoteExecBackgroundDispatchInput): Promise<{ ok: boolean; queuedMessageId?: string }> {
+    if (this.delivering.has(input.sessionId) || !this.opts.port.canStartNow(input.sessionId)) {
+      return this.hold(input);
+    }
+    return this.deliver(input);
+  }
+
+  cancelQueued(sessionId: string, clientId: string): boolean {
+    const bucket = this.held.get(sessionId);
+    if (bucket?.delete(clientId)) {
+      if (bucket.size === 0) this.forgetSession(sessionId);
+      return true;
+    }
+    return this.opts.port.cancelQueued?.(sessionId, clientId) === true;
+  }
+
+  /** 会话可能刚变成空闲时调用（队列状态广播、轮次收尾）；该会话没有暂存项时为空操作。 */
+  onSessionMaybeIdle(sessionId: string): void {
+    if (!this.held.has(sessionId) || this.timers.has(sessionId)) return;
+    const timer = setTimeout(() => {
+      this.timers.delete(sessionId);
+      void this.flush(sessionId).catch((error) => {
+        this.opts.log?.warn('remote-exec background wake flush failed', {
+          sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }, this.settleMs);
+    timer.unref?.();
+    this.timers.set(sessionId, timer);
+  }
+
+  private hold(input: RemoteExecBackgroundDispatchInput): { ok: true; queuedMessageId: string } {
+    let bucket = this.held.get(input.sessionId);
+    if (!bucket) {
+      bucket = new Map();
+      this.held.set(input.sessionId, bucket);
+    }
+    bucket.set(input.clientId, input);
+    return { ok: true, queuedMessageId: input.clientId };
+  }
+
+  private forgetSession(sessionId: string): void {
+    this.held.delete(sessionId);
+    const timer = this.timers.get(sessionId);
+    if (timer) clearTimeout(timer);
+    this.timers.delete(sessionId);
+  }
+
+  private async flush(sessionId: string): Promise<void> {
+    if (this.delivering.has(sessionId) || !this.opts.port.canStartNow(sessionId)) return;
+    const bucket = this.held.get(sessionId);
+    const next = bucket?.values().next().value;
+    if (!bucket || !next) return;
+    bucket.delete(next.clientId);
+    if (bucket.size === 0) this.forgetSession(sessionId);
+    try {
+      const result = await this.deliver(next);
+      if (!result.ok) {
+        this.opts.log?.debug?.('remote-exec background wake not accepted', { sessionId, clientId: next.clientId });
+      }
+    } catch (error) {
+      // 通知器的栅栏抛错：已被读取、用户停止或会话关闭，丢弃即可。
+      this.opts.log?.debug?.('remote-exec background wake dropped before delivery', {
+        sessionId,
+        clientId: next.clientId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  private async deliver(input: RemoteExecBackgroundDispatchInput): Promise<{ ok: boolean; queuedMessageId?: string }> {
+    const { sessionId } = input;
+    let notReady = false;
+    this.delivering.add(sessionId);
+    try {
+      return await this.opts.port.send({
+        ...input,
+        // 入队前最后一刻再确认一次：期间用户发了消息或新一轮已开始，就放回暂存，不进排队区。
+        assertDispatchCurrent: () => {
+          input.assertDispatchCurrent?.();
+          if (!this.opts.port.canStartNow(sessionId)) {
+            notReady = true;
+            throw new BackgroundWakeNotReadyError();
+          }
+        },
+      });
+    } catch (error) {
+      if (!notReady) throw error;
+      return this.hold(input);
+    } finally {
+      this.delivering.delete(sessionId);
+    }
   }
 }

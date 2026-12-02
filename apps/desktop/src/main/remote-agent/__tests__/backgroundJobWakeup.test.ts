@@ -18,6 +18,15 @@
  * - Bug／规则依据：Antigravity 插件引擎用 cindy_exec 后台跑测试、回合先结束，唤醒前界面一直显示空闲。
  * - 现有覆盖缺口：上面只验证退出唤醒，没有「命令还在跑」的信号。
  * - 最小失败输入：启动一条 work 命令后读上报（修复前没有任何上报）；长驻服务、KillShell、停止代次变化、关闭各一格。
+ *
+ * 续跑等这一轮结束再投递（BackgroundWakeDeferral，2026-12-02）：
+ * - 生产入口与可观察结果：真实 `RemoteExecBackgroundNotifier` 接 `BackgroundWakeDeferral`，看续跑何时交给会话输入队列（port.send）；
+ *   交得早，用户就会在对话的排队区看到一行能取消、移动的「系统指令」。
+ * - Bug／规则依据：2026-12-02 用户反馈，智能体还在跑时后台命令先跑完，续跑在排队区挂了 1～2 分钟，用户四次手动删掉；
+ *   之后模型都自己调了 BashOutput，续跑本是多余的。
+ * - 现有覆盖缺口：上面的通知器用例用「总是立刻入队」的 continuation，不区分会话忙闲。
+ * - 最小失败输入：作业在会话忙时退出（canStartNow=false）——修复前防抖结束即入队；以及忙时模型已读到结果、用户停止、
+ *   入队前一刻用户发来消息各一格。
  */
 import { ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -27,6 +36,8 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  BackgroundWakeDeferral,
+  DEFAULT_BACKGROUND_WAKE_SETTLE_MS,
   DEFAULT_BACKGROUND_WAKEUP_COALESCE_MS,
   formatBackgroundJobContinuationMessage,
   RemoteExecBackgroundNotifier,
@@ -293,6 +304,104 @@ describe('RemoteExecBackgroundNotifier', () => {
     const [freshMessage] = [...queued.values()];
     expect(freshMessage).toContain('bash_fresh');
     expect(freshMessage).not.toContain('bash_consumed');
+  });
+});
+
+describe('BackgroundWakeDeferral', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** 真实通知器接暂存；`ready` 模拟会话能否立刻开新一轮，`sent` 是真正交给会话输入队列的续跑。 */
+  function setup(opts?: { beforeEnqueue?: (state: { ready: boolean }) => void }) {
+    vi.useFakeTimers();
+    const state = { ready: false };
+    const sent: string[] = [];
+    const deferral = new BackgroundWakeDeferral({
+      port: {
+        canStartNow: () => state.ready,
+        send: async (input) => {
+          opts?.beforeEnqueue?.(state);
+          input.assertDispatchCurrent?.();
+          sent.push(input.message);
+          return { ok: true, queuedMessageId: input.clientId };
+        },
+      },
+    });
+    let seq = 0;
+    const notifier = new RemoteExecBackgroundNotifier({
+      sessionId: 'sess-wake',
+      continuation: deferral,
+      newId: () => `w-${++seq}`,
+    });
+    const exit = async (id: string) => {
+      notifier.onJobExited({ id, exitCode: 0, errored: false }, notifier.currentEpoch());
+      await vi.advanceTimersByTimeAsync(DEFAULT_BACKGROUND_WAKEUP_COALESCE_MS);
+    };
+    const signal = async () => {
+      deferral.onSessionMaybeIdle('sess-wake');
+      await vi.advanceTimersByTimeAsync(DEFAULT_BACKGROUND_WAKE_SETTLE_MS);
+    };
+    return { state, sent, notifier, exit, signal };
+  }
+
+  it('holds the wake while the turn runs and delivers it once when the session can start a new turn', async () => {
+    const t = setup();
+    await t.exit('bash_install');
+    // 修复前防抖一结束就入队，排队区出现「系统指令」。
+    expect(t.sent).toEqual([]);
+
+    // 收尾信号到了，但还不能开新一轮（比如用户的消息还在排队）：继续暂存。
+    await t.signal();
+    expect(t.sent).toEqual([]);
+
+    t.state.ready = true;
+    await t.signal();
+    expect(t.sent).toHaveLength(1);
+    expect(t.sent[0]).toContain('bash_install');
+
+    await t.signal();
+    expect(t.sent).toHaveLength(1);
+  });
+
+  it('delivers right away when the session is already idle', async () => {
+    const t = setup();
+    t.state.ready = true;
+    await t.exit('bash_ci');
+    expect(t.sent).toHaveLength(1);
+  });
+
+  it.each([
+    { name: 'the model already read the result', drop: (n: RemoteExecBackgroundNotifier) => n.onJobObserved('bash_tests') },
+    { name: 'the user stopped the turn', drop: (n: RemoteExecBackgroundNotifier) => n.onAbort() },
+    { name: 'the task was closed', drop: (n: RemoteExecBackgroundNotifier) => n.dispose() },
+  ])('sends nothing later when $name while the wake was held', async ({ drop }) => {
+    const t = setup();
+    await t.exit('bash_tests');
+    drop(t.notifier);
+    t.state.ready = true;
+    await t.signal();
+    expect(t.sent).toEqual([]);
+  });
+
+  it('keeps holding when a new turn starts between the readiness check and the enqueue', async () => {
+    let flipped = false;
+    const t = setup({
+      beforeEnqueue: (state) => {
+        if (flipped) return;
+        // 恢复队列的这一小段里用户发来了消息。
+        flipped = true;
+        state.ready = false;
+      },
+    });
+    t.state.ready = true;
+    await t.exit('bash_build');
+    expect(t.sent).toEqual([]);
+
+    t.state.ready = true;
+    await t.signal();
+    expect(t.sent).toHaveLength(1);
+    expect(t.sent[0]).toContain('bash_build');
   });
 });
 
