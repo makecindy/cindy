@@ -117,6 +117,11 @@ vi.mock('../BotChannelsPage', () => ({
     <div data-testid="bot-channels-page">{bot.id}</div>
   ),
 }));
+vi.mock('../BotWallpaperSettings', () => ({
+  BotWallpaperSettings: ({ companionKey }: { companionKey: string }) => (
+    <div data-testid="bot-wallpaper-settings">{companionKey}</div>
+  ),
+}));
 vi.mock('@/hooks/useModelRouteDevices', () => ({
   useModelRouteDevices: () => ({ devices: [], leadAgentDeviceId: null }),
 }));
@@ -292,6 +297,27 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   cleanup();
+});
+
+// #11966 merge regression: the real settings list must preserve both independently
+// added entries. Existing tests cover the wallpaper page separately but not the
+// two entries together. Minimal input: a local project teammate; tier: unit.
+it('opens work rules and retains the wallpaper settings entry for a project teammate', () => {
+  const openWorkRules = vi.fn(async () => {});
+  render(
+    <BotSettings
+      bot={bot({ capabilities: capabilities({ projectMode: true }) })}
+      onBack={vi.fn()}
+      onOpenSession={vi.fn()}
+      onOpenWorkRules={openWorkRules}
+    />,
+    { wrapper: ConfirmDialogProvider },
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: /bots\.profile\.workRules/ }));
+  expect(openWorkRules).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button', { name: 'bots.wallpaper.title' }));
+  expect(screen.getByTestId('bot-wallpaper-settings').textContent).toBe('bot-1');
 });
 
 // #10985 unit: real settings input/leave guard. Existing transient-error cases

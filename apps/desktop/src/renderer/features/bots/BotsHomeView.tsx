@@ -6,7 +6,7 @@ import { BOT_PROFILE_SOURCE_MAX_LENGTH } from '../../../shared/botProfileSources
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { ConnectProviderCard } from '@/components/onboarding/ConnectProviderCard';
 import { useProviderOnboarding } from '@/hooks/useProviderOnboarding';
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { MainViewHistoryContext } from '@/contexts/MainViewHistoryContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
 import { BotPortraitPicker } from './BotPortraitPicker';
@@ -112,6 +112,8 @@ export function BotSettings({
   bot,
   onBack,
   onOpenSession,
+  onOpenWorkRules,
+  onRetryWorkRules,
   beforeCloseRef,
   onWallpaperPageChange,
   initialPage = 'home',
@@ -122,6 +124,8 @@ export function BotSettings({
   onWallpaperPageChange?: (active: boolean) => void;
   onBack: () => void;
   onOpenSession: (sessionId: string, searchJump?: ConversationSearchJump) => void;
+  onOpenWorkRules?: () => Promise<void>;
+  onRetryWorkRules?: () => void;
 }) {
   const { t } = useBotTranslation();
   const { confirm } = useConfirmDialog();
@@ -469,6 +473,7 @@ export function BotSettings({
   const settingsRows = ([
     ['profile', botSettingsIcons.profile, t('bots.profile.title')],
     ['personality', botSettingsIcons.personality, t('bots.profile.personality')],
+    ['workRules', botSettingsIcons.workRules, t('bots.profile.workRules')],
     ['wallpaper', botSettingsIcons.wallpaper, t('bots.wallpaper.title')],
     ['memory', botSettingsIcons.memory, t('bots.memory.title')],
     ['projects', botSettingsIcons.projects, t('bots.projects.title')],
@@ -483,7 +488,9 @@ export function BotSettings({
     ['advanced', botSettingsIcons.advanced, t('bots.homeFolder.title')],
   ] as const).filter(
     ([id]) =>
-      (id === 'wallpaper' ? wallpaperKey !== null : target.pages.has(id)) &&
+      (id === 'workRules'
+        ? !isRemote && bot.capabilities.projectMode === true
+        : id === 'wallpaper' ? wallpaperKey !== null : target.pages.has(id)) &&
       (id !== 'automations' || capabilities.projectMode === true),
   );
   return (
@@ -545,25 +552,41 @@ export function BotSettings({
             ) : null}
             <div className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]">
               {settingsRows.map(([next, Icon, title]) => (
-                <button
-                  key={next}
-                  ref={(node) => {
-                    if (node) settingsRowRefs.current.set(next, node);
-                    else settingsRowRefs.current.delete(next);
-                  }}
-                  type="button"
-                  onClick={() => void go(next)}
-                  className="flex min-h-12 w-full items-center gap-3 border-b border-[var(--border-default)] px-4 py-3 text-left text-14 text-[var(--text-primary)] outline-none last:border-b-0 hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
-                >
-                  <Icon size={18} className="shrink-0 text-[var(--text-secondary)]" />
-                  <span className="min-w-0 flex-1">{title}</span>
-                  {next === 'wallpaper' && wallpaperSummary.customized && wallpaperSummary.wallpaperId ? (
-                    <span className="max-w-[45%] shrink-0 truncate text-12 text-[var(--text-tertiary)]">
-                      {t(`settings.appearance.wallpaper.options.${wallpaperSummary.wallpaperId}`)}
+                <Fragment key={next}>
+                  <button
+                    ref={(node) => {
+                      if (node) settingsRowRefs.current.set(next, node);
+                      else settingsRowRefs.current.delete(next);
+                    }}
+                    type="button"
+                    disabled={next === 'workRules' && !onOpenWorkRules}
+                    onClick={() => next === 'workRules' ? void onOpenWorkRules?.() : go(next)}
+                    className="flex min-h-12 w-full items-center gap-3 border-b border-[var(--border-default)] px-4 py-3 text-left text-14 text-[var(--text-primary)] outline-none last:border-b-0 enabled:hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)] disabled:opacity-50"
+                  >
+                    <Icon size={18} className="shrink-0 text-[var(--text-secondary)]" />
+                    <span className="min-w-0 flex-1">
+                      {title}
+                      {next === 'workRules' || (next === 'personality' && !isRemote && bot.capabilities.projectMode) ? (
+                        <span className="mt-0.5 block text-12 leading-[1.667] text-[var(--text-secondary)]">
+                          {t(next === 'workRules' ? 'bots.profile.workRulesHint' : 'bots.profile.personalityHint')}
+                        </span>
+                      ) : null}
                     </span>
+                    {next === 'wallpaper' && wallpaperSummary.customized && wallpaperSummary.wallpaperId ? (
+                      <span className="max-w-[45%] shrink-0 truncate text-12 text-[var(--text-tertiary)]">
+                        {t(`settings.appearance.wallpaper.options.${wallpaperSummary.wallpaperId}`)}
+                      </span>
+                    ) : null}
+                    <ChevronRight size={14} className="shrink-0 text-[var(--text-tertiary)]" />
+                  </button>
+                  {next === 'workRules' && onRetryWorkRules ? (
+                    <div className="flex justify-end border-b border-[var(--border-default)] px-4 py-2">
+                      <Button variant="secondary" size="sm" compact onClick={onRetryWorkRules}>
+                        {t('commonUi.retry')}
+                      </Button>
+                    </div>
                   ) : null}
-                  <ChevronRight size={14} className="shrink-0 text-[var(--text-tertiary)]" />
-                </button>
+                </Fragment>
               ))}
             </div>
             {!isRemote ? (
