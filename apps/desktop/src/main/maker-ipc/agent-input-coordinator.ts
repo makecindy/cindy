@@ -5032,6 +5032,21 @@ export class AgentInputCoordinator {
     if (state.steeringQueueClientIds.includes(clientId)) return this.getProjection(sessionId);
     const fromIndex = state.pendingQueue.findIndex((q) => q.clientId === clientId);
     if (fromIndex < 0) return this.getProjection(sessionId);
+    // 停点边界在这里判,不信发起侧的投影:renderer 缓存、device-link 控制端与
+    // 插件都有可能拿着旧队列算目标位置,而停点可能刚被另一处改动过。停点之前的
+    // 条目一旦被挪到停点之后,原本承诺先发的消息就不再自动发送;停点之后的条目
+    // 被提刍到停点之前则会提前发送。两种穿越都拒绝,停点之前的越界目标钳到停点
+    // 前(与桌面 drag 入口同一口径)。停点行本身的移动就是边界移动,不受此限。
+    const stopIndex = state.pendingQueue.findIndex((q) => q.held === true);
+    if (stopIndex >= 0) {
+      if (fromIndex < stopIndex) {
+        targetIndex = Math.min(targetIndex, stopIndex);
+      } else if (fromIndex > stopIndex) {
+        let probe = Math.max(0, Math.min(targetIndex, state.pendingQueue.length));
+        if (fromIndex < probe) probe -= 1;
+        if (probe <= stopIndex) return this.getProjection(sessionId);
+      }
+    }
     const next = [...state.pendingQueue];
     const [entry] = next.splice(fromIndex, 1);
     if (!entry) return this.getProjection(sessionId);

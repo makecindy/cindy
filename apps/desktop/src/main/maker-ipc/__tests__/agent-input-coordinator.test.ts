@@ -21325,6 +21325,23 @@ describe('queue message hold (stop point)', () => {
     expect(queuedIds(h, sid)).toEqual(['a', 'b', 'c']);
   });
 
+  // 停点边界由宿主队列裁决：renderer 缓存、device-link 控制端或插件都可能拿着
+  // 过期投影发起重排。停点前的条目不许越过停点，停点后的条目不许提到停点前。
+  it('clamps or rejects a reorder that would cross the stop point', async () => {
+    const { h, sid } = await withQueued(['a', 'b', 'held', 'after']);
+    h.coordinator.hold(sid, 'held');
+
+    // a 想挪到末尾（跳过停点）：只能落到停点之前。
+    h.coordinator.move(sid, 'a', 4);
+    expect(queuedIds(h, sid)).toEqual(['b', 'a', 'held', 'after']);
+    expect(heldIds(h, sid)).toEqual(['held']);
+
+    // 停点后的条目被提到停点前会提前发送：拒绝。
+    h.coordinator.move(sid, 'after', 0);
+    expect(queuedIds(h, sid)).toEqual(['b', 'a', 'held', 'after']);
+    expect(heldIds(h, sid)).toEqual(['held']);
+  });
+
   // 停点不是正文编辑：自动回报经过挂起再恢复仍要能自动发送，凭证与
   // 只挂在对象上的恢复标记都不能因为一次 hold 而作废。
   it('keeps an automatic report delivery credential across hold and release', async () => {
