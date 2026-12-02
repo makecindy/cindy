@@ -2582,6 +2582,43 @@ describe('root reference links and images', () => {
       { type: 'list_item', inlines: [{ type: 'link', text: 'in list' }] },
     ]);
   });
+  // #11411 follow-up: exercise collection and exclusion through the production
+  // parser, gallery and incremental path rather than checking helper internals.
+  it.each([
+    ['- item\n\n      [hidden][s] ![hidden][p]\n\n[outside][s]', ['outside']],
+    ['- [item][s] > no quote\n      [prose][s]\n\n[outside][s]', ['item', 'prose', 'outside']],
+    ['- > [seed][s]\n  >     [inside][s]\n  > [outside][s]', ['seed', 'inside', 'outside']],
+    ['> a | b\n> --- | ---\n> x | y\n> <span>\n> [hidden][s] ![hidden][p]\n>\n> [outside][s]', ['outside']],
+    ['> a | b\n> <span>\n> [prose][s]\n>\n> [outside][s]', ['prose', 'outside']],
+  ] as const)('uses the actual container paragraph boundary for references: %s', (body, expected) => {
+    const source = definitions.trimStart() + '\n\n' + body;
+    const full = parseMobileMarkdownDocument(source);
+    const links = full.blocks.flatMap(block => 'inlines' in block ? block.inlines.filter(inline => inline.type === 'link').map(inline => inline.text) : []);
+    expect(links).toEqual(expected);
+    expect(collectMobileMarkdownImages(source)).toEqual([]);
+    const prior = parseMobileMarkdownIncremental(source.slice(0, -1));
+    const streamed = parseMobileMarkdownIncremental(source, prior);
+    expect(streamed.blocks).toEqual(full.blocks);
+    expect(streamed.ranges).toEqual(full.ranges);
+  });
+
+  it.each(['-', '*', '1.'])('collects a root definition after an empty supported list marker (%s)', marker => {
+    const before = '[site][s]\n\n' + marker + '\n';
+    const source = before + '[s]: https://example.com/';
+    const full = parseMobileMarkdownDocument(source);
+    expect(full.blocks).toMatchObject([
+      { inlines: [{ type: 'link', text: 'site', url: 'https://example.com/' }] },
+      { inlines: [{ type: 'text', text: marker }] },
+    ]);
+    expect(parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(before)).ranges).toEqual(full.ranges);
+  });
+
+  it.each(['[s]:\u00a0https://example.com/', '[s]: https://example.com/\u00a0'])('does not use nonbreaking space as definition padding (%j)', line => {
+    const source = '[site][s]\n\n' + line;
+    const full = parseMobileMarkdownDocument(source);
+    expect(full.blocks[0]).toMatchObject({ inlines: [{ type: 'text', text: '[site][s]' }] });
+    expect(full.ranges.at(-1)).toEqual({ startLine: 2, endLineExclusive: 3 });
+  });
   it.each(['>    ', '-     '])('does not treat an indented container code comment as document markup (%j)', prefix => {
     const source = prefix + ' <!-- literal [hidden][s]\n\n[after][s]' + definitions;
     const full = parseMobileMarkdownDocument(source);

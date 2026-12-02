@@ -163,7 +163,7 @@ export function readMarkdownReferenceDefinition(line: string): { label: string; 
   if (!label || line[label.end] !== ':' || label.text.startsWith('^')) return null;
   const normalizedLabel = normalizeMarkdownReference(label.text);
   if (!normalizedLabel) return null;
-  const rest = line.slice(label.end + 1).trim();
+  const rest = line.slice(label.end + 1).replace(/^[ \t]+|[ \t]+$/g, '');
   let at = 0;
   let destination = '';
   if (rest[0] === '<') {
