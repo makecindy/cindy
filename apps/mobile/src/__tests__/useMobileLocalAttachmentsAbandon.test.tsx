@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteSerializedAttachment } from '@/session/types';
+import { i18n } from '@/i18n';
 import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
 import type { MobileLocalAttachmentUploadCandidate } from '@/session/mobileLocalAttachmentUpload';
 import { useBotGroupComposerAttachments } from '@/session/useBotGroupComposerAttachments';
@@ -21,6 +22,7 @@ const runtime = vi.hoisted(() => ({
   pickCamera: vi.fn(),
   pickLibrary: vi.fn(),
   pickDocument: vi.fn(),
+  deleteFile: vi.fn(async () => undefined),
   durablePreviewUri: null as string | null,
 }));
 
@@ -48,7 +50,7 @@ vi.mock('@/session/useContextSheetMediaAssets', () => ({
 }));
 vi.mock('expo-file-system/legacy', () => ({
   documentDirectory: 'file:///docs/',
-  deleteAsync: async () => undefined,
+  deleteAsync: runtime.deleteFile,
 }));
 vi.mock('@/session/durableOutboxFiles', () => ({
   retainComposerAttachmentFile: async (_owner: string, id: string) => `file:///stage/${id}`,
@@ -86,6 +88,8 @@ beforeEach(() => {
   runtime.pickCamera.mockReset();
   runtime.pickLibrary.mockReset();
   runtime.pickDocument.mockReset();
+  runtime.deleteFile.mockReset();
+  runtime.deleteFile.mockResolvedValue(undefined);
   runtime.durablePreviewUri = null;
   root = createRoot(document.createElement('div'));
 });
@@ -477,4 +481,84 @@ it('cleans a shared file only after staging takes ownership, retaining failed or
   await act(async () => { await flush(); });
   await act(async () => { runtime.uploads[0].resolve(); await harness.latest().waitForPendingUploads(); });
   expect(cleanup).toHaveBeenCalledExactlyOnceWith(['file:///share/report.pdf']);
+});
+
+// 锁屏 / 切走 App / 离开任务会让直连上传以 FILE_PEER_* 内部码失败。界面必须拿到可操作
+// 的一句话,而不是下划线常量;文案 key 由 i18n 目录提供(此文件按惯例把 t mock 成 key)。
+it('reports an interrupted peer upload with user-facing copy instead of the internal code', async () => {
+  const harness = mount('session-a', async () => {
+    throw new Error('FILE_PEER_CANCELLED');
+  });
+  act(() => harness.latest().enqueueUploads([{
+    kind: 'file', uri: 'file:///share/report.pdf', name: 'report.pdf', size: 1000,
+  }], { token: 'token' }));
+  await act(async () => { await harness.latest().waitForPendingUploads(); });
+  // 文案来自 locale 目录(t 在本文件 mock 成 key,但 hook 走 i18n 实例取真值)。
+  expect(harness.options.onError).toHaveBeenCalledWith(
+    i18n.t('composer.upload.interrupted'), { uploadLocalId: expect.any(String) },
+  );
+  expect(i18n.t('composer.upload.interrupted')).not.toContain('FILE_PEER');
+  // 失败卡仍留在托盘,重试 / 删除入口不因换文案而消失。
+  expect(harness.latest().pendingUploads).toHaveLength(1);
+  expect(harness.latest().pendingUploads[0].failed).toBe(true);
+});
+
+// 取不到 token 时上传管线自己已经抛了「登录已过期,请重新登录后再上传附件」。这条文案
+// 必须原样到界面:换成通用的「操作没完成」会让用户以为等等再试就好,而实际需要重新登录。
+it('keeps the pipeline sign-in prompt instead of collapsing it to generic copy', async () => {
+  const harness = mount('session-a');
+  act(() => harness.latest().enqueueUploads([{
+    kind: 'file', uri: 'file:///share/report.pdf', name: 'report.pdf', size: 1000,
+  }], { token: Promise.resolve(null) }));
+  await act(async () => { await harness.latest().waitForPendingUploads(); });
+  const signInPrompt = i18n.t('composer.upload.sessionExpiredFile');
+  expect(signInPrompt).not.toBe(i18n.t('deviceLink.remoteError.unclassified'));
+  expect(harness.options.onError).toHaveBeenCalledWith(
+    signInPrompt, { uploadLocalId: expect.any(String) },
+  );
+});
+
+it('releases deferred candidate.cleanupLocalUris when preview is dropped or on unmount without deleting unowned URIs directly', async () => {
+  const harness = mount('session-a');
+  const cleanupReleased = vi.fn(async () => undefined);
+  const cleanupUnmounted = vi.fn(async () => undefined);
+  act(() => harness.first.enqueueUploads([
+    {
+      kind: 'image',
+      uri: 'file:///photos/dropped.png',
+      name: 'dropped.png',
+      size: 1000,
+      mimeType: 'image/png',
+      cleanupLocalUris: cleanupReleased,
+    },
+    {
+      kind: 'image',
+      uri: 'file:///photos/original.png',
+      name: 'original.png',
+      size: 1000,
+      mimeType: 'image/png',
+      cleanupLocalUris: cleanupUnmounted,
+    },
+  ], { token: 'token' }));
+  await act(async () => { await flush(); });
+  await act(async () => {
+    runtime.uploads[0].resolve();
+    runtime.uploads[1].resolve();
+    await harness.latest().waitForPendingUploads();
+  });
+  // Without a durable preview replacement, cleanup waits until releaseUploadedSources or unmount.
+  expect(cleanupReleased).not.toHaveBeenCalled();
+  expect(cleanupUnmounted).not.toHaveBeenCalled();
+
+  // BotGroup forget / composer remove or send releases the uploaded source before unmount.
+  act(() => harness.latest().releaseUploadedSources(['att-dropped.png']));
+  expect(cleanupReleased).toHaveBeenCalledExactlyOnceWith(['file:///photos/dropped.png']);
+  expect(cleanupUnmounted).not.toHaveBeenCalled();
+
+  act(() => root.unmount());
+  expect(cleanupReleased).toHaveBeenCalledOnce();
+  expect(cleanupUnmounted).toHaveBeenCalledExactlyOnceWith(['file:///photos/original.png']);
+  // Candidate's unowned photo URIs must never be deleted directly via FileSystem.deleteAsync.
+  expect(runtime.deleteFile).not.toHaveBeenCalledWith('file:///photos/dropped.png', expect.anything());
+  expect(runtime.deleteFile).not.toHaveBeenCalledWith('file:///photos/original.png', expect.anything());
 });

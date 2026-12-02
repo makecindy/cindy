@@ -13,6 +13,7 @@ import type { AgentEvent } from '../../../../../../packages/maker-core/src/types
 import {
   decideProviderGroupFailure,
   describeProviderGroupFailure,
+  mixedPoolRecoveryDisposition,
   PROVIDER_GROUP_SUPERSEDED_ERROR,
   PROVIDER_GROUP_UNAVAILABLE_ERROR,
   providerGroupFailureSignals,
@@ -72,6 +73,7 @@ describe('decideProviderGroupFailure — the account on that computer', () => {
   it.each<[string, InterruptedTurnErrorSignals, ReturnType<typeof switchTo>]>([
     ['usage limit (Claude tag)', { sdkError: 'rate_limit' }, switchTo('usage-limit')],
     ['usage limit (Codex tag)', { codexErrorInfo: 'usageLimitExceeded' }, switchTo('usage-limit')],
+    ['rate limit (Codex 0.156 tag)', { codexErrorInfo: 'rateLimitExceeded' }, switchTo('usage-limit')],
     ['billing depleted', { sdkError: 'billing_error' }, switchTo('usage-limit')],
     ['xAI billing rejection', { errorStatus: 403, message: 'You have run out of credits or need a Grok subscription.' }, switchTo('usage-limit')],
     ['HTTP 429', { errorStatus: 429, message: 'rate limited' }, switchTo('usage-limit')],
@@ -80,6 +82,12 @@ describe('decideProviderGroupFailure — the account on that computer', () => {
     // #11484 unit: the new explicit account rejection uses the existing account
     // fallback/cooling policy, never generic transport failure or same-source retry.
     ['upstream account denied', { reason: 'account_access_denied', message: 'Access denied' }, switchTo('auth')],
+    // 2026-11-27: a Claude account on hold fell through to `failed` (cool: false), so the group kept
+    // handing tasks back to that computer. It is an account denial like the row above.
+    ['Claude account on hold', {
+      sdkError: 'account_on_hold',
+      message: "Your account is on hold and can't use Claude Code. View details or appeal: https://claude.ai/restricted",
+    }, switchTo('auth')],
     ['signed out (Codex)', { codexErrorInfo: 'unauthorized' }, switchTo('auth')],
     ['invalid API key text', { message: 'Invalid API key provided' }, switchTo('auth')],
     ['agent not authenticated at start', { message: 'Claude Code is not authenticated' }, switchTo('auth')],
@@ -208,6 +216,13 @@ describe('decideProviderGroupFailure — any computer would fail the same way (s
     ['HTTP 413', { errorStatus: 413, message: 'too large' }, 'invalid-request'],
     ['Codex bad request', { codexErrorInfo: 'badRequest', message: 'x' }, 'invalid-request'],
     ['content policy', { codexErrorInfo: 'cyberPolicy', message: 'x' }, 'policy'],
+    // 测试价值：依据供应商安全拦截不换号换电脑绕过（provider-groups.md §6.1 及本次审计要求）；此前缺少 Codex 0.156
+    // misalignmentPolicyViolation、provider-safety-refusal reason 及 403 安全拦截文本的覆盖，403/无状态拦截会落入 switchTo('failed') 换号重试；
+    // 生产入口 decideProviderGroupFailure；最小失败输入为带 403 的安全拦截信号；tier: unit。
+    ['Codex misalignment policy', { codexErrorInfo: 'misalignmentPolicyViolation', errorStatus: 403, message: 'Policy violation' }, 'policy'],
+    ['translator safety refusal reason', { reason: 'provider-safety-refusal', errorStatus: 403, message: 'Blocked' }, 'policy'],
+    ['Anthropic content filtering policy text', { errorStatus: 403, message: 'Output blocked by content filtering policy' }, 'policy'],
+    ['OpenAI safety_violation JSON', { message: '{"error":{"code":"safety_violation","message":"Blocked"}}' }, 'policy'],
     // Unit, provider-groups §6.1: relocating cannot repair the shared proxy's
     // explicit scope refusal. Existing stay inputs did not cover this message.
     ['shared provider scope', { message: 'unexpected status 403 Forbidden: [SHARED_PROVIDER_SCOPE_DENIED] This request is outside the provider shared with you.' }, 'policy'],
@@ -289,5 +304,28 @@ describe('describeProviderGroupFailure', () => {
       code: 'REMOTE_AGENT_BUSY', reason: 'remote_agent_closed', errorStatus: 503,
     });
     expect(JSON.stringify(described)).not.toContain('secret');
+  });
+});
+
+describe('mixedPoolRecoveryDisposition', () => {
+  // 测试价值：验证混合 OpenAI 账号池在容量过载（upstream-overload / serverOverloaded / 529）时允许立即换号恢复：
+  // 零产出时返回 retry，Orca Worker 有产出时返回 continue（避免重放原任务），普通任务有产出或无证据时返回 null；
+  // 依据 subscription-account-pools.md；此前仅放行 401/402/429/billing/usageLimitExceeded；
+  // 生产入口 mixedPoolRecoveryDisposition；最小失败输入为 upstream-overload；tier: unit。
+  it.each([
+    ['upstream-overload', { reason: 'upstream-overload', message: 'Selected model is at capacity.' }],
+    ['serverOverloaded', { codexErrorInfo: 'serverOverloaded', message: 'capacity' }],
+    ['HTTP 529', { errorStatus: 529, message: 'Overloaded' }],
+  ] as const)('allows immediate mixed-pool failover for %s', (_label, signals) => {
+    expect(mixedPoolRecoveryDisposition(signals, false, false)).toBe('retry');
+    expect(mixedPoolRecoveryDisposition(signals, false, true)).toBe('retry');
+    expect(mixedPoolRecoveryDisposition(signals, true, true)).toBe('continue');
+    expect(mixedPoolRecoveryDisposition(signals, true, false)).toBeNull();
+    expect(mixedPoolRecoveryDisposition(signals, undefined, true)).toBeNull();
+  });
+
+  it('keeps non-overload, non-rejection failures out of mixed-pool immediate retry', () => {
+    expect(mixedPoolRecoveryDisposition({ errorStatus: 503, message: 'Service Unavailable' }, false, false)).toBeNull();
+    expect(mixedPoolRecoveryDisposition({ errorStatus: 400, sdkError: 'invalid_request', message: 'bad' }, false, true)).toBeNull();
   });
 });

@@ -9,6 +9,10 @@ import java.util.concurrent.Executors
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONObject
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.NetworkInterface
 import java.util.UUID
 
 class CindyAgentNetModule : Module() {
@@ -132,6 +136,12 @@ class CindyAgentNetModule : Module() {
     }.runOnQueue(Queues.MAIN)
     AsyncFunction("updateLan") { id: String, raw: String -> lan[id]?.update(lanText(raw)); Unit }.runOnQueue(Queues.MAIN)
     AsyncFunction("stopLan") { id: String -> lan.remove(id)?.close(); Unit }.runOnQueue(Queues.MAIN)
+    AsyncFunction("localIpAddresses") { promise: Promise ->
+      waitThreads.execute { promise.resolve(enumerateLocalIpAddresses()) }
+    }
+    AsyncFunction("resolveHost") { host: String, promise: Promise ->
+      waitThreads.execute { promise.resolve(resolveIpv4Host(host)) }
+    }
     AsyncFunction("create") { options: String ->
       synchronized(lock) {
         if (destroyed || handles.size >= 16) failure("AGENT_NET_ENGINE_LIMIT")
@@ -187,6 +197,47 @@ class CindyAgentNetModule : Module() {
       val value = json.get(key)
       if (key.length > 8 || value !is String || value.length > 200 || value.any { it.code > 127 }) failure("AGENT_NET_INVALID_DISCOVERY_RECORD")
       value
+    }
+  }
+  private fun enumerateLocalIpAddresses(): List<String> {
+    val results = ArrayList<String>()
+    val seen = HashSet<String>()
+    try {
+      val interfaces = NetworkInterface.getNetworkInterfaces() ?: return results
+      while (interfaces.hasMoreElements()) {
+        val iface = interfaces.nextElement()
+        val usable = try { iface.isUp && !iface.isLoopback } catch (_: Throwable) { false }
+        if (!usable) continue
+        val addrs = iface.inetAddresses
+        while (addrs.hasMoreElements()) {
+          val addr = addrs.nextElement()
+          if (addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isLinkLocalAddress || addr.isMulticastAddress) continue
+          val raw = addr.hostAddress ?: continue
+          val ip = raw.substringBefore('%')
+          val ok = when (addr) {
+            is Inet4Address -> ip != "0.0.0.0" && !ip.startsWith("127.") && !ip.startsWith("169.254.")
+            is Inet6Address -> {
+              val lower = ip.lowercase()
+              lower != "::" && lower != "::1" && !lower.startsWith("::ffff:") && !lower.startsWith("ff")
+                && !lower.startsWith("fe8") && !lower.startsWith("fe9") && !lower.startsWith("fea") && !lower.startsWith("feb")
+            }
+            else -> false
+          }
+          if (ok && seen.add(ip)) {
+            results.add(ip)
+            if (results.size >= 16) return results
+          }
+        }
+      }
+    } catch (_: Throwable) { /* Relay remains available without a local candidate. */ }
+    return results
+  }
+  private fun resolveIpv4Host(host: String): String? {
+    if (host.isEmpty() || host.length > 253) return null
+    return try {
+      InetAddress.getAllByName(host).firstOrNull { it is Inet4Address }?.hostAddress
+    } catch (_: Throwable) {
+      null
     }
   }
 }

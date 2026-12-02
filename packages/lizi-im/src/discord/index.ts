@@ -19,6 +19,7 @@ import {
   mapDiscordLoginErrorToStatus,
   type DiscordGateway,
   type DiscordGatewayEvents,
+  type DiscordGatewayOptions,
 } from './gateway.js';
 import { isBotMentioned, normalizeInboundMessage, stripBotMention } from './inbound.js';
 import type { GuildMessageLike, MessageLike } from './inbound.js';
@@ -107,9 +108,13 @@ export interface DiscordIMOptions {
   ipc?: boolean;
   resolveImageUrl?: (url: string) => string;
   gatewayFactory?: (ev: DiscordGatewayEvents) => DiscordGateway;
+  gatewayOptions?: DiscordGatewayOptions;
+  requestAttachment?(url: string, signal: AbortSignal): Promise<{ response: Response; release(): Promise<void> }>;
   /** Expired-card notice; a function is read at send time so it follows the current UI language. */
   expiredCardNotice?: string | (() => string);
   ownerNoticeText?: Partial<Record<OwnerNoticePhase, string>> | ((phase: OwnerNoticePhase) => string);
+  /** Host runtimes default to silent lifecycle transitions to avoid restart spam. */
+  lifecycleAnnouncement?: boolean;
   /**
    * 服务器频道白名单的存取（宿主持久化）。缺省 = 不开放任何服务器频道，只有主人私聊。
    * 读是实时的：白名单一改，下一条消息 / 下一次出站 / 下一次点击就按新配置判定。
@@ -117,6 +122,11 @@ export interface DiscordIMOptions {
   channelAccess?: DiscordChannelAccessStore;
   /** 非主人点审批 / 提问卡片时的私密提示。 */
   ownerOnlyCardNotice?: string | (() => string);
+  /**
+   * 个人 bot 的「群成员也能提问」（宿主按频道现读）：白名单里的频道再经它放行成员。白名单自己的
+   * allowMembers（伙伴连接）照旧生效；缺省 = 只认白名单。
+   */
+  admitMember?: (lane: DiscordLane) => boolean;
 }
 
 interface FetchedMessage {
@@ -176,7 +186,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       prepare: lane => this.captureTools(lane).prepareSend(lane),
       warn: code => this.log.warn(code),
     });
-    this.gateway = (opts.gatewayFactory ?? createDiscordGateway)({
+    const events: DiscordGatewayEvents = {
       onStatus: (s) => this.setStatus(s),
       onDmMessage: (m) => {
         void this.handleDmMessage(m as unknown as MessageLike);
@@ -187,7 +197,8 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       onButtonInteraction: (i) => {
         void this.handleButtonInteraction(i as unknown as ButtonInteractionLike);
       },
-    });
+    };
+    this.gateway = opts.gatewayFactory?.(events) ?? createDiscordGateway(events, opts.gatewayOptions);
   }
 
   async init(): Promise<void> {
@@ -197,7 +208,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     this.runtimeOnlineNotice = null;
     this.runtimeOnlineAnnounced = false;
     this.lifecycleNoticeVersion += 1;
-    this.lifecycleAnnouncementEnabled = this.readLifecycleAnnouncement();
+    this.lifecycleAnnouncementEnabled = this.opts.lifecycleAnnouncement ?? this.readLifecycleAnnouncement();
     const token = this.host.secrets.read(this.key(TOKEN_SECRET_KEY))?.trim() ?? '';
     this.ownerUserId = this.host.secrets.read(this.key(OWNER_USER_ID_SECRET_KEY))?.trim() ?? '';
     void this.finalTextOutbox.drain();
@@ -280,7 +291,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       ownerId,
       boundLane,
       ...(this.opts.finalTextStorage ? { authorizationStamp: (lane: string) => this.opts.finalTextStorage!().authorizationStamp(lane) } : {}),
-      laneEnabled: lane => isDiscordLaneAdmitted(this.readChannelAccess(), lane, requesterIsOwner),
+      laneEnabled: lane => this.laneAdmits(lane, requesterIsOwner),
       assertCurrent: () => {
         assertAccess();
         if (this.disposing || this.ownerUserId !== ownerId || (this.botContextId || this.deliveryBotId) !== appId || generation !== this.deliveryBindingGeneration ||
@@ -304,7 +315,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
         attachments: message.attachments,
       }, {
         contextId: this.botContextId,
-        download: async url => { tools.assertCurrent(); const bytes = await downloadUrl(url); tools.assertCurrent(); return bytes; },
+        download: async url => { tools.assertCurrent(); const bytes = await downloadUrl(url, this.opts.requestAttachment); tools.assertCurrent(); return bytes; },
         media: this.host.media, files: this.host.files, stagedDiscards,
       });
       tools.assertCurrent();
@@ -385,6 +396,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       this.questionRespondents.clear();
       wasConnectedBeforeReconnect = this.status.kind === 'connected';
       await this.destroyGateway();
+      store?.assertCurrent();
       this.ownerUserId = nextOwnerUserId;
       this.suppressNextOnlineNotice = true;
       try {
@@ -498,19 +510,35 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       status: this.status,
       guilds: this.listGuilds(),
     }));
-    this.host.ipc.handle('discordBot:get-channel-access', () => this.readChannelAccess());
-    this.host.ipc.handle('discordBot:set-channel-access', (payload) => {
-      const write = this.opts.channelAccess?.write;
-      if (!write) {
-        return this.host.ipc.throwIpcError('INVALID_PARAMS', 'channel access is not available');
-      }
-      return write.call(this.opts.channelAccess, normalizeDiscordChannelAccess(payload));
-    });
+    this.host.ipc.handle('discordBot:get-channel-access', () => this.getChannelAccess());
+    this.host.ipc.handle('discordBot:set-channel-access', payload => this.setChannelAccess(payload));
   }
 
   /** 机器人当前连接缓存里的服务器与文字频道（含机器人在各频道的权限）；没连上返回空。 */
   listGuilds(): DiscordGuildInfo[] {
     return listBotGuilds(this.gateway.client as unknown as DirectoryClientLike | null);
+  }
+
+  getChannelAccess(): DiscordChannelAccessConfig {
+    return this.readChannelAccess();
+  }
+
+  setChannelAccess(payload: unknown): DiscordChannelAccessConfig {
+    const write = this.opts.channelAccess?.write;
+    if (!write) return this.host.ipc.throwIpcError('INVALID_PARAMS', 'channel access is not available');
+    return write.call(this.opts.channelAccess, normalizeDiscordChannelAccess(payload));
+  }
+
+  /** 这条 lane 现在是否允许该身份使用：白名单判定，非主人再看宿主的「群成员也能提问」。 */
+  private laneAdmits(lane: DiscordLane, isOwner: boolean): boolean {
+    const access = this.readChannelAccess();
+    if (isDiscordLaneAdmitted(access, lane, isOwner)) return true;
+    if (isOwner || !isDiscordLaneEnabled(access, lane)) return false;
+    try {
+      return this.opts.admitMember?.(lane) === true;
+    } catch {
+      return false;
+    }
   }
 
   /** 当前服务器频道白名单；未配置 / 读失败按「全部不开放」处理（fail-closed）。 */
@@ -782,7 +810,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
 
   private async reconnectPreviousGateway(previousToken: string | null): Promise<void> {
     const token = previousToken?.trim() ?? '';
-    if (!token) return;
+    if (!token || !this.host.secrets.isAvailable()) return;
     const version = this.configVersion;
     try {
       await this.gateway.connect(token);
@@ -1135,7 +1163,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     const lane = discordLaneOfChannel(m.guildId, m.channelId ?? m.channel?.id ?? '', m.channel);
     if (!lane) return;
     const isOwner = m.author.id === ownerUserId;
-    if (!isDiscordLaneAdmitted(this.readChannelAccess(), lane, isOwner)) return;
+    if (!this.laneAdmits(lane, isOwner)) return;
     if (!isBotMentioned(m, botUserId)) return;
 
     const acceptedContext = this.acceptedContext(ownerUserId);
@@ -1197,7 +1225,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       this.finalTextAnchors.set(`${event.senderId}:${event.messageId}`, { assertCurrent: () => {
         store.assertCurrent();
         if (this.disposing || generation !== this.deliveryBindingGeneration || identity !== `${this.deliveryBotId}:${this.ownerUserId}` ||
-            authorization !== store.authorizationStamp(event.senderId) || (lane && !isDiscordLaneAdmitted(this.readChannelAccess(), lane, requesterIsOwner))) {
+            authorization !== store.authorizationStamp(event.senderId) || (lane && !this.laneAdmits(lane, requesterIsOwner))) {
           throw new DiscordOperationError('DISCORD_REPLY_ANCHOR_CHANGED');
         }
       }, restoreCredentialStamp: (previous, current) => {
@@ -1224,7 +1252,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     try {
       const event = await normalizeInboundMessage(m, {
         contextId: acceptedContext.appId,
-        download: downloadUrl,
+        download: url => downloadUrl(url, this.opts.requestAttachment),
         stagedDiscards,
         ...(this.host.media ? { media: this.host.media } : {}),
         ...(this.host.files ? { files: this.host.files } : {}),
@@ -1260,7 +1288,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
         m,
         {
           contextId: acceptedContext.appId,
-          download: downloadUrl,
+          download: url => downloadUrl(url, this.opts.requestAttachment),
           stagedDiscards,
           ...(this.host.media ? { media: this.host.media } : {}),
           ...(this.host.files ? { files: this.host.files } : {}),
@@ -1288,7 +1316,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       // 附件下载可达数秒：配置换代、白名单被撤销或成员准入被收回，都丢弃这条并回滚暂存。
       if (
         !this.isAcceptedContextCurrent(acceptedContext) ||
-        !isDiscordLaneAdmitted(this.readChannelAccess(), lane, isOwner)
+        !this.laneAdmits(lane, isOwner)
       ) {
         for (const discard of stagedDiscards) await discard().catch(() => undefined);
         return;
@@ -1319,7 +1347,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
       // 频道已被移出白名单：旧卡不再生效，不能借历史卡片继续驱动该频道的任务。
       const lane = decodeDiscordLaneUserId(event.senderId);
       if (!lane || !isDiscordLaneEnabled(this.readChannelAccess(), lane)
-        || (isQuestion && !isDiscordLaneAdmitted(this.readChannelAccess(), lane, i.user.id === this.ownerUserId))) {
+        || (isQuestion && !this.laneAdmits(lane, i.user.id === this.ownerUserId))) {
         await this.notifyExpiredInteraction(i);
         return;
       }
@@ -1625,14 +1653,16 @@ export function createDiscordIM(host: IMHost, opts?: DiscordIMOptions): DiscordI
   return new DiscordIM(host, opts);
 }
 
-async function downloadUrl(url: string): Promise<Uint8Array> {
+async function downloadUrl(url: string, requestAttachment?: DiscordIMOptions['requestAttachment']): Promise<Uint8Array> {
   const controller = new AbortController();
   const timeout = setTimeout(() => {
     controller.abort();
   }, DISCORD_ATTACHMENT_DOWNLOAD_TIMEOUT_MS);
 
+  let guarded: Awaited<ReturnType<NonNullable<DiscordIMOptions['requestAttachment']>>> | undefined;
   try {
-    const response = await fetch(url, { signal: controller.signal });
+    guarded = await requestAttachment?.(url, controller.signal);
+    const response = guarded?.response ?? await fetch(url, { signal: controller.signal });
     if (!response.ok) {
       throw new Error(`download failed: ${response.status}`);
     }
@@ -1644,6 +1674,7 @@ async function downloadUrl(url: string): Promise<Uint8Array> {
     throw err;
   } finally {
     clearTimeout(timeout);
+    await guarded?.release();
   }
 }
 

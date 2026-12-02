@@ -50,16 +50,20 @@ cindy.onHostMessage(async function (msg) {
   收集文字(textarea,回车发送/Esc 取消),card-action 事件多带 `prompt` 字段
   (≤2000 字)——输入交互由主机代管;
 - **App 图标**:`span` / `div` 加 `data-ghost-icon="settings"`,主机换成 App 里同一个设置图标(Lucide,
-  颜色跟随 `currentColor`,尺寸跟随你给这个位置的宽高)。目前登记了 `settings` 和 `copy`;位置里写一个兜底图形,
+  颜色跟随 `currentColor`,尺寸跟随你给这个位置的宽高)。目前登记了 `settings`、`copy` 和 `rotate-ccw`;位置里写一个兜底图形,
   旧版客户端会照常显示它;
 - **模型下拉框**(如「用哪个模型跟进」):按钮上再加 `data-ghost-model-select="当前模型 JSON"`
   (`{agentKind,providerId,model,effort,fastMode}`,与 `cindy.pickModel` 返回的 route 同形,经 HTML
   属性转义;没有当前值写空串)。新版电脑端点击时在按钮正下方弹出 Cindy 的模型列表,也列出同账号
   其他电脑和分享来的供应商;选中后 card-action 多带 `modelSelection`(主机已核对它当前可用)。
+  可选配对 `data-ghost-model-clear-action="<动作id>"` 与 `data-ghost-model-clear-label="跟随当前任务"`(≤64 字),
+  新版电脑端会在下拉框顶部加一项恢复默认选项,点选后派发 `clearAction`(不带 `modelSelection`),新版手机端也同步透出;旧版忽略这两条属性。
   选的是远程模型时它多一个 `agentDeviceId`(运行位置),请原样存下并放回下拉框的值;要显示名字可用
   `GET /agent-models?agent_device_id=…` 读那个位置的模型目录。`cindy.pickModel` 只认本机模型,
   兜底时别把带 `agentDeviceId` 的值当 `initial` 传给它。手机和旧版客户端照常派发不带
   `modelSelection` 的动作,这时请自己调用 `cindy.pickModel({ initial, mobilePageId })` 兜底;
+- **分段/设置区呈现提示**:按钮可加空值属性 `data-ghost-selected` 声明当前选中态(供手机端原生地渲染分段控件选中项);
+  PR/MR 设置面板容器 `div` 可加 `data-ghost-pr-settings="PR 设置"`(≤64 字或空串),标题栏弹窗与手机端据此定位设置区并取标题,旧版自动忽略;
 - **可编辑文本表单**:一张卡至多声明一个 div，其 `data-ghost-form` 属性为经 HTML 属性转义的
   JSON 字段数组，每项 `{name,label,value,multiline?,row?,collapsed?,kind?}`；1–16 项、字段名唯一、label ≤128 字、value ≤16000 字。
   div 内保留纯文本预览供旧客户端使用。宿主在卡片顶部用标准控件渲染；卡内仍零脚本，禁止用它收集凭证。
@@ -125,6 +129,20 @@ cindy.onHostMessage(async function (msg) {
   同一份状态把这些部分藏起来,手机上也不再显示;状态查不到时原样显示,旧版主机忽略这个属性。
   手机只在卡片含 PR 状态位或指向该 PR 的链接时定时重读,所以带这个标记的卡片要同时保留其中之一
   (例如标题链接到 PR),否则手机上的卡片要等重新进入页面才会更新。
+- **PR 可合并时的实时合并按钮**:在合并 `button` 上加 `data-ghost-pr-merge-ready="owner/repo#123"`
+  (仅限带动作的 `button`)。主机按标题栏同一份 PR 状态实时控制它的显隐:状态为 `open` 且 `mergeState === 'CLEAN'`
+  时在桌面端以 `inline-flex` 露出并在手机投影中保留,明确非 `CLEAN` 或已合并/关闭时隐藏;查不到状态或旧版
+  主机缺 `mergeState` 时回退到插件写入的初始 `display` 快照。当账号与分支规则已核实允许、仅在等 CI/评审变
+  `CLEAN` 时,可写成休眠按钮(`style="display:none"` + `data-ghost-pr-merge-ready` + `data-ghost-pr-merge-action="pr:merge"`,
+  **不要同时写 `data-ghost-action`**):旧版主机与旧手机会丢弃未知属性、按钮始终隐藏;新版主机净化器会把它提升为
+  `data-ghost-action="pr:merge"`,状态变 `CLEAN` 后即可点击。点击后仍由插件重新向平台核实提交、分支与权限再弹出确认。
+  最小示例:
+  ```html
+  <!-- 已可合并:直接可见,状态变脏/失败时由主机自动隐藏 -->
+  <button data-ghost-action="pr:merge" data-ghost-pr-merge-ready="owner/repo#123" data-ghost-primary aria-label="合并" style="display:inline-flex"></button>
+  <!-- 等待 CI/评审:默认隐藏,状态变 CLEAN 后由新版主机实时露出并激活 -->
+  <button data-ghost-pr-merge-ready="owner/repo#123" data-ghost-pr-merge-action="pr:merge" data-ghost-primary aria-label="合并" style="display:none"></button>
+  ```
 - **PR 结束后的归档任务按钮**:`button` 加 `data-ghost-task-archive="owner/repo#123"`,不要再加
   `data-ghost-action` / `data-ghost-link`(加了主机就不认这个标记)。写成 `display:none`,按钮名放在
   `aria-label`,用你自己的样式(如 `::before{content:attr(aria-label)}`)画出文字。主机按标题栏同一份状态在

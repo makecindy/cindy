@@ -52,12 +52,16 @@ import {
   renderHistoryView,
   historyPrefetchThreshold,
   historyViewLeaves,
+  isHistoryViewUnavailable,
+  resolveHistoryReadingTail,
+  type HistoryReadingTail,
   historyWorkSummaries,
 } from '@cindy/maker-shared/message-window';
 import {
   getRemoteHistoryView,
   makerChatStore,
   type HistoryChatMessage,
+  type HistoryReadSource,
 } from '@/lib/makerChatStore';
 import { isCindyMakeCompletionMessage, isCindyMakePreparationMessage } from '@/lib/cindyMakeComposer';
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -140,7 +144,9 @@ import { stopAllMedia } from '@/lib/mediaPlaybackBus';
 import { basename, cn } from '@/lib/utils';
 import {
   readSessionScroll,
+  resetSessionScrollToLatest,
   saveSessionScroll,
+  shouldRestoreSessionScrollSnapshot,
   updateRenderWindowFloor,
   clearRenderWindowFloor,
   type SessionScrollSnapshot,
@@ -337,11 +343,17 @@ function hasNestedScrollableAncestorThatCanScrollDown(
 }
 
 import { UserMessage } from './UserMessage';
-import { AssistantMessage } from './AssistantMessage';
+import { AssistantMessage, assistantDisplayContent } from './AssistantMessage';
 import { MessageSourceLabels } from './MessageSourceLabels';
 import { attachBotStartedTasks, BotStartedTasks, collectBotStartedTasks } from './BotStartedTasks';
 import { BotMessageTimelineHeader } from './BotMessageTimelineHeader';
-import { AskUserQuestionBubble } from './AskUserQuestionBubble';
+import { AskUserQuestionBubble, toAskQuestionContextMessages } from './AskUserQuestionBubble';
+import {
+  buildAskUserFollowUpIndex,
+  findAskQuestionContextTarget,
+  type AskQuestionContextTarget,
+  type AskUserFollowUpEntry,
+} from '@cindy/maker-shared/interaction';
 import type { ErrorDiagnosisSource } from '@/lib/errorDiagnosisPrompt';
 import { ErrorMessageCard } from './ErrorMessageCard';
 import { APP_EXIT_INTERRUPTED_REASON } from '../../../shared/interruptedTurn';
@@ -378,10 +390,19 @@ import {
   collectGhostCardGalleryImages,
   createGhostCardSpawnIndex,
 } from '@/cindy-brain/ghostCardGallery';
-import { ChatImageView } from './ChatImageView';
-import { galleryImagePreviewItem, ImageGalleryContext, type GalleryImage } from './ImageGalleryContext';
+import { ChatImageView, opensModelViewer } from './ChatImageView';
+import {
+  galleryImagePreviewItem,
+  ImageGalleryContext,
+  ImageGalleryScopeContext,
+  repeatIndexes,
+  structuredImageOccurrence,
+  type GalleryImage,
+} from './ImageGalleryContext';
+import { replyGalleryImages, type ReplyGalleryOptions, type ReplyImageCache } from './replyGalleryImages';
 import { GhostFulfillmentContext, type GhostCallSummary } from './GhostSummonCard';
 import { ChatSessionFileProvider, useChatSessionFileValue } from './ChatSessionFileContext';
+import { FilePreviewLightboxProvider } from './FilePreviewLightboxHost';
 import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
 import { rewriteToRemoteMediaOrigin, type RemoteMediaOrigin } from '@/../shared/remoteMediaUrl';
 import { isGhostCallToolName, isGhostStartupToolCallName, isTurnEndGhostCardHtml } from '@/../shared/ghost';
@@ -462,6 +483,8 @@ interface MessageStreamProps {
   onAskInSideChat?: (quote: string) => Promise<boolean>;
   /** Active session id — used to reset scroll state on session switch. */
   sessionId?: string;
+  /** Optional draft key when the session composer is still using its preview draft. */
+  quoteDraftKey?: string;
   /** Active session title, forwarded to handoff cards for return navigation. */
   sessionTitle?: string | null;
   /** Owning agent kind — propagated to UserMessage so capability gates
@@ -476,9 +499,11 @@ interface MessageStreamProps {
    *  the caller). Local-only capabilities that read this machine's file system
    *  with the session working dir wait for null. */
   ownerDeviceId?: string | null;
+  errorProviderDirectory?: readonly { id: string; name?: string | null; auth?: { native?: string } }[];
   /** Task origin. Personal WeChat must not be told to switch to Full access. */
   sessionSource?: string | null;
   canConfigureAutoReview?: boolean;
+  readOnly?: boolean;
   onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
   /** Session working directory; passed down so MarkdownRenderer / UserMessage
    *  can resolve relative paths in markdown links and inline @-chips
@@ -504,12 +529,16 @@ interface MessageStreamProps {
   messages: ChatMessage[];
   /** Exact row owned by a rendered replacement error banner; otherwise keep its history card. */
   activeErrorClientId?: string | null;
+  /** Dismissed failure that still ends the idle task; only its history card may offer retry. */
+  retryErrorClientId?: string | null;
+  onRetryError?: () => Promise<void>;
   /** The ongoing call appears only in its transcript popover, including history replays. */
   activeVoiceCallId?: string | null;
   /** This task's preparation card is shown in the composer, including after history reload. */
   cindyMakeSessionId?: string;
   cindyMakeCompletionInComposer?: boolean;
   historyLoaded: boolean;
+  historyReadSource?: HistoryReadSource;
   /** The task shell remains, but all prior message content was intentionally cleared. */
   historyCleared?: boolean;
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>;
@@ -544,6 +573,10 @@ interface MessageStreamProps {
   focusMessageClientId?: string | null;
   /** Incremented by the parent for each search navigation, including repeated hits. */
   focusMessageRequestId?: number;
+  /** Jump to another message within this stream (used by ask_user source & follow-up links). */
+  onJumpToMessage?: (clientId: string) => void;
+  /** ClientIds currently queued in pendingQueue (for read-time follow-up sending status). */
+  pendingQueueClientIds?: readonly string[];
   /** Source marker shown for sessions forked from another conversation. */
   forkOrigin?: {
     parentSessionId: string;
@@ -856,7 +889,7 @@ export function collectGhostCallsByUserTurn(
     if (
       owner &&
       (m.role === 'tool_use' || m.role === 'assistant') &&
-      isGhostCallToolName(m.toolName) &&
+      isGhostCallToolName(m.mcpToolName ?? m.toolName) &&
       m.toolInput &&
       typeof (m.toolInput as Record<string, unknown>).ghost_id === 'string'
     ) {
@@ -1430,9 +1463,8 @@ export function resolveRestoredRenderWindow(snapshot: SessionScrollSnapshot | un
  *   - 用户上传图 → user message 的 images(url 或 data:base64,与 UserMessage 同款拼法)
  *   - 插件生成图 → ghost card 及其衍生卡中会打开 ImageLightbox 的图片
  *
- * 不收正文 Markdown 内嵌图:用正则扫文本会误抓代码块里当作文本展示的 ![]() 语法,
- * 虚增计数 / 让翻页跳到无效图(codex review);要准确得复刻 MarkdownRenderer 的
- * AST 渲染规则,成本高且易漂移。Markdown 内嵌图点开仍是单图预览,不进会话画廊。
+ * 回复正文里的 Markdown / 组件图由 `collectReplyGalleryImages` 另行收集(与
+ * MarkdownRenderer 同一套 AST 解析,不用正则扫文本,代码块里的 ![]() 不计入)。
  * 顺序与 DOM 渲染一致(用户消息里上传图在正文之前),便于 lightbox 做位置映射。
  */
 export function collectSessionImageSrcs(
@@ -1452,7 +1484,7 @@ export function collectSessionImageSrcs(
       continue;
     } else if (item.type === 'tool_media') {
       for (const m of item.items) {
-        if (m.kind === 'image' && m.url) push(m.url);
+        if (m.kind === 'image' && m.url && !opensModelViewer(m.modelFile)) push(m.url);
       }
     } else if (item.type === 'ghost_card') {
       if (ghostCards) {
@@ -1467,7 +1499,7 @@ export function collectSessionImageSrcs(
       }
       // 回锚媒体渲染在卡片及其衍生卡之后，画廊顺序必须与 DOM 一致。
       for (const media of item.media ?? []) {
-        if (media.kind === 'image' && media.url) push(media.url);
+        if (media.kind === 'image' && media.url && !opensModelViewer(media.modelFile)) push(media.url);
       }
     } else if (item.type === 'message') {
       const msg = item.message;
@@ -1484,9 +1516,30 @@ export function collectSessionImageSrcs(
                     annotationStrokes: img.annotationStrokes,
                   }
                 : undefined;
-            push(img.url, meta);
+            push(img.url, img.originalName ? { ...meta, name: img.originalName } : meta);
           } else {
-            push(`data:${img.mimeType};base64,${img.base64}`);
+            push(
+              `data:${img.mimeType};base64,${img.base64}`,
+              img.originalName ? { name: img.originalName } : undefined,
+            );
+          }
+        }
+      } else if (msg.role === 'ask_user' && msg.askUserStatus === 'answered' && msg.askUserImages?.length) {
+        for (const img of msg.askUserImages) {
+          if ('url' in img) {
+            const meta =
+              !mediaOrigin && img.annotationSourceUrl && img.annotationStrokes?.length
+                ? {
+                    annotationSourceUrl: img.annotationSourceUrl,
+                    annotationStrokes: img.annotationStrokes,
+                  }
+                : undefined;
+            push(img.url, img.originalName ? { ...meta, name: img.originalName } : meta);
+          } else {
+            push(
+              `data:${img.mimeType};base64,${img.base64}`,
+              img.originalName ? { name: img.originalName } : undefined,
+            );
           }
         }
       } else if (msg.role === 'assistant' && ghostCards) {
@@ -1503,6 +1556,79 @@ export function collectSessionImageSrcs(
     }
   }
   return out;
+}
+
+/**
+ * Images embedded in completed assistant replies of one render item, including
+ * replies folded into a finished work timeline. A reply still streaming joins
+ * once it completes; an open viewer keeps the list it opened with. A reply that
+ * a plugin card replaced is hidden, so only the card's images count.
+ */
+export function collectReplyGalleryImages(
+  item: RenderItem | WorkGroupChildItem,
+  scope: string,
+  options: ReplyGalleryOptions,
+  ghostCards?: GhostCardSnapshot,
+): GalleryImage[] {
+  if (item.type === 'work_group')
+    return item.children.flatMap((child) => collectReplyGalleryImages(child, scope, options, ghostCards));
+  if (item.type !== 'message') return [];
+  const message = item.message;
+  if (message.role !== 'assistant' || message.isStreaming || message.systemCardType) return [];
+  if (ghostCards?.byCallId.get(message.clientId)?.status === 'ready') return [];
+  const content = message.content;
+  if (!content.includes('![') && !/<img/i.test(content) && !content.includes('cindy-ui')) return [];
+  // Only what the reply shows: the same text AssistantMessage renders, so stripped
+  // blocks add no images and section offsets match the renderer.
+  return replyGalleryImages(
+    assistantDisplayContent(content, message.botStarterOptions),
+    message.clientId,
+    scope,
+    options,
+  );
+}
+
+/**
+ * The task image gallery: every image in the loaded history, across turns, in
+ * render order. Each entry records the render item showing it, so a URL shown
+ * twice opens where it was clicked. `structuredImages` lists one item's uploads,
+ * tool media and plugin-card images (collectSessionImageSrcs).
+ */
+export function collectTaskImageGallery(
+  items: readonly RenderItem[],
+  structuredImages: (item: RenderItem | WorkGroupChildItem) => readonly GalleryImage[],
+  replyOptions: ReplyGalleryOptions,
+  ghostCards?: GhostCardSnapshot,
+): GalleryImage[] {
+  const gallery: GalleryImage[] = [];
+  for (const item of items) {
+    // A finished work timeline renders its children in order (replies and the
+    // cards replacing them), so the row lists them in that order too.
+    const row: GalleryImage[] = [];
+    const visit = (node: RenderItem | WorkGroupChildItem) => {
+      if (node.type === 'work_group') {
+        for (const child of node.children) visit(child);
+        return;
+      }
+      row.push(...structuredImages(node));
+      row.push(...collectReplyGalleryImages(node, item.key, replyOptions, ghostCards));
+    };
+    visit(item);
+    // Uploads and tool media: repeats of one address in a row are told apart by
+    // order, as their renderers count them (reply images carry their own
+    // occurrence; plugin-card images carry galleryId).
+    const structured = row.filter((image) => !image.galleryId && image.target === undefined);
+    const repeats = repeatIndexes(structured.map((image) => image.src));
+    for (const image of row) {
+      const at = structured.indexOf(image);
+      gallery.push({
+        ...image,
+        scope: item.key,
+        ...(at >= 0 ? { occurrence: structuredImageOccurrence(repeats[at]!) } : {}),
+      });
+    }
+  }
+  return gallery;
 }
 
 // Workflow 工具(Claude Code SDK 多 agent 编排)在父会话事件流里 = 单个 local_workflow
@@ -1630,6 +1756,17 @@ function ghostSummonInstanceId(ghostId: string, namespace: unknown): string | nu
   return explicitRoot
     ? pluginInstallStoragePart(pluginNewInstallRelId({ namespace: null, ghostId: id }))
     : id;
+}
+
+function artifactTimeLowerBound(times: readonly number[], value: number): number {
+  let low = 0;
+  let high = times.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (times[mid] < value) low = mid + 1;
+    else high = mid;
+  }
+  return low;
 }
 
 export function buildRenderItems(
@@ -1993,6 +2130,19 @@ export function buildRenderItems(
     pendingSegmentGhostCards = [];
   };
 
+  const historyArtifacts = opts?.historyArtifacts ?? [];
+  type TimedArtifact = { artifact: (typeof historyArtifacts)[number]; index: number; time: number };
+  const datedArtifacts: TimedArtifact[] = [];
+  const undatedArtifacts: TimedArtifact[] = [];
+  historyArtifacts.forEach((artifact, index) => {
+    const time = Date.parse(artifact.createdAt);
+    const entry = { artifact, index, time };
+    if (Number.isFinite(time)) datedArtifacts.push(entry);
+    else undatedArtifacts.push(entry);
+  });
+  datedArtifacts.sort((a, b) => a.time - b.time);
+  const artifactTimes = datedArtifacts.map((entry) => entry.time);
+
   let turnStartIdx = 0;
   const flushTurnEnd = (lo: number, hi: number): void => {
     flushTurnChanges(lo, hi);
@@ -2087,10 +2237,11 @@ export function buildRenderItems(
     if (workingDir) {
       const start = Date.parse(messages[lo]?.createdAt ?? '');
       const end = Date.parse(messages[hi]?.createdAt ?? '');
-      const artifacts = (opts?.historyArtifacts ?? []).filter((artifact) => {
-        const time = Date.parse(artifact.createdAt);
-        return !((Number.isFinite(start) && time < start) || (Number.isFinite(end) && time >= end));
-      });
+      const lower = Number.isFinite(start) ? artifactTimeLowerBound(artifactTimes, start) : 0;
+      const upper = Number.isFinite(end) ? artifactTimeLowerBound(artifactTimes, end) : datedArtifacts.length;
+      const artifacts = [...datedArtifacts.slice(lower, upper), ...undatedArtifacts]
+        .sort((a, b) => a.index - b.index)
+        .map((entry) => entry.artifact);
       const editedPaths = new Set(artifacts.filter((file) => file.exclude && file.ready)
         .map((file) => pathKey(resolveToolFilePath(file.path, workingDir))));
       for (const artifact of artifacts) {
@@ -2256,9 +2407,10 @@ export function buildRenderItems(
       // 最早未认领活卡启发式锚(codex);settle 后 xdt_card_id 自校正。
       let suppressMediaForCard = false;
       let hideRowForCard = false;
+      const cardToolName = msg.mcpToolName ?? toolName;
       const maybeQueueGhostCard = (result: string | undefined): void => {
-        const namedPluginTool = isGhostStartupToolCallName(toolName);
-        if (!ghostCards || (!isGhostCallToolName(toolName) && !namedPluginTool)) return;
+        const namedPluginTool = isGhostStartupToolCallName(cardToolName);
+        if (!ghostCards || (!isGhostCallToolName(cardToolName) && !namedPluginTool)) return;
         const inp = (msg.toolInput ?? null) as Record<string, unknown> | null;
         const ghostIdFromInput = typeof inp?.ghost_id === 'string' ? inp.ghost_id : '';
         const candidateGhostId = ghostCardInstanceId(ghostIdFromInput, inp?.namespace);
@@ -2307,7 +2459,7 @@ export function buildRenderItems(
                   !settledCardIds.has(lc.callId) &&
                   lc.toolUseId === null &&
                   (lc.startupToolName
-                    ? toolName === `mcp__cindy__${lc.startupToolName}` || toolName === `mcp:cindy:${lc.startupToolName}`
+                    ? cardToolName === `mcp__cindy__${lc.startupToolName}` || cardToolName === `mcp:cindy:${lc.startupToolName}`
                     : !namedPluginTool && ((lc.logicalGhostId ?? lc.ghostId) === candidateGhostId ||
                       (lc.logicalGhostId === undefined && inp?.namespace === undefined &&
                         lc.ghostId === candidateGhostId))),
@@ -2342,7 +2494,7 @@ export function buildRenderItems(
           media = media.filter((item) => !inlineMediaUrls.has(item.url));
         }
         if (media.length === 0) return;
-        if (isGhostCallToolName(toolName)) {
+        if (isGhostCallToolName(cardToolName)) {
           const anchor = extractAnchorCardId(result);
           const inp = (msg.toolInput ?? null) as Record<string, unknown> | null;
           const ghostIdFromInput = typeof inp?.ghost_id === 'string' ? inp.ghost_id : '';
@@ -2560,7 +2712,7 @@ export function buildRenderItems(
   return { items, singleResultMap };
 }
 
-type RenderProjection = ReturnType<typeof buildRenderItems>;
+type RenderProjection = ReturnType<typeof buildRenderItems> & { readingTail?: HistoryReadingTail };
 const recentRenderProjections: {
   dependencies: readonly unknown[];
   projection: RenderProjection;
@@ -2627,6 +2779,8 @@ export function buildCachedRenderItems(
   return projection;
 }
 
+const isEphemeralHistoryRow = (row: ChatMessage) => row.isLocalSystemCard === true;
+
 /** Build the displayed remote history without evaluating the raw transcript fallback. */
 export function buildMessageStreamRenderProjection({
   historyView,
@@ -2658,6 +2812,7 @@ export function buildMessageStreamRenderProjection({
     const buildHistory = (): RenderProjection => {
       // Build only the displayed projection; the raw fallback is lazy below.
       const results = new Map<string, string>();
+      let orderedOverlayTail: HistoryChatMessage | undefined;
       const items = renderHistoryView<HistoryChatMessage, RenderItem>({
         view: historyView,
         snapshot: historySnapshot,
@@ -2665,8 +2820,10 @@ export function buildMessageStreamRenderProjection({
         streaming: isSessionStreaming,
         isLive: (row) => row.isStreaming === true,
         pendingHandoff: handoff?.pending,
+        onOrderedOverlayTail: row => { orderedOverlayTail = row; },
+        precedingAssistantIds: row => row.awaitingPrecedingAssistantIds ?? row.localSendPrecedingClientIds,
         staleTail: handoff?.tail,
-        isLocalMessage: (row) => row.isLocalSystemCard === true,
+        isLocalMessage: isEphemeralHistoryRow,
         isLocalUser: (row) =>
           row.role === 'user' &&
           (row.isPendingPersist === true ||
@@ -2717,6 +2874,8 @@ export function buildMessageStreamRenderProjection({
       return {
         items: reuseGeneratedFilesRenderItems(unique, generatedFilesItemCache),
         singleResultMap: results,
+        readingTail: resolveHistoryReadingTail(historySnapshot.items, historyLiveMessages,
+          orderedOverlayTail, isEphemeralHistoryRow),
       };
     };
     if (!historyProjection) return buildHistory();
@@ -2865,8 +3024,14 @@ function renderItemKeyForClientId(items: readonly RenderItem[], clientId: string
  * 'tool_media' item(工具段外的产物流)与 'ghost_card' item 的回锚媒体
  * (卡正下方)。加新 kind 只需改 extractToolResultMedia + 这里加分支。
  */
-function ToolMediaList({ items, sessionId }: { items: ToolMediaItem[]; sessionId?: string }) {
+export function ToolMediaList({ items, sessionId }: { items: ToolMediaItem[]; sessionId?: string }) {
   const mediaKeyCounts = new Map<string, number>();
+  // Repeats are counted over the images that enter the task gallery only (as
+  // collectSessionImageSrcs lists them), so 3D model posters don't shift the count.
+  const galleryItems = items.filter(
+    (m) => m.kind === 'image' && m.url && !opensModelViewer(m.modelFile),
+  );
+  const galleryRepeats = repeatIndexes(galleryItems.map((m) => m.url));
   return (
     <>
       {items.map((m, i) => {
@@ -2876,6 +3041,7 @@ function ToolMediaList({ items, sessionId }: { items: ToolMediaItem[]; sessionId
         const mediaKey =
           mediaKeyOccurrence === 0 ? mediaKeyBase : `${mediaKeyBase}-${mediaKeyOccurrence}`;
         if (m.kind === 'image') {
+          const galleryAt = galleryItems.indexOf(m);
           return (
             <div key={mediaKey} className="flex flex-col gap-1.5">
               <ChatImageView
@@ -2884,6 +3050,10 @@ function ToolMediaList({ items, sessionId }: { items: ToolMediaItem[]; sessionId
                 variant="tool-output"
                 modelFile={m.modelFile}
                 sessionId={sessionId}
+                // Same count the task gallery uses for this row's media (repeatIndexes).
+                galleryOccurrence={
+                  galleryAt >= 0 ? structuredImageOccurrence(galleryRepeats[galleryAt]!) : undefined
+                }
               />
             </div>
           );
@@ -2977,8 +3147,10 @@ function renderWorkGroupChild(
     sessionTitle?: string | null;
     agentKind?: 'cc' | 'codex' | 'pi';
     remoteHostId?: string | null;
+    errorProviderDirectory?: readonly { id: string; name?: string | null; auth?: { native?: string } }[];
     sessionSource?: string | null;
     canConfigureAutoReview?: boolean;
+    readOnly?: boolean;
     onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
     isSessionStreaming: boolean;
     firstUserMessageClientId: string | null;
@@ -3029,8 +3201,10 @@ function renderWorkGroupChild(
         sessionTitle={props.sessionTitle}
         agentKind={props.agentKind}
         remoteHostId={props.remoteHostId}
+        errorProviderDirectory={props.errorProviderDirectory}
         sessionSource={props.sessionSource}
         canConfigureAutoReview={props.canConfigureAutoReview}
+        readOnly={props.readOnly}
         onDiagnoseError={props.onDiagnoseError}
         sessionRunning={props.isSessionStreaming}
         assistantForkBlocked={shouldBlockAssistantFork(
@@ -3158,12 +3332,15 @@ export function MessageStream({
   onAskInSideChat,
   historyVisibleAfter,
   sessionId,
+  quoteDraftKey,
   sessionTitle,
   agentKind,
   remoteHostId,
   ownerDeviceId,
+  errorProviderDirectory,
   sessionSource,
   canConfigureAutoReview,
+  readOnly = false,
   onDiagnoseError,
   workingDir,
   assistantAvatar,
@@ -3172,10 +3349,13 @@ export function MessageStream({
   onBotReadThrough,
   messages,
   activeErrorClientId = null,
+  retryErrorClientId = null,
+  onRetryError,
   activeVoiceCallId = null,
   cindyMakeSessionId,
   cindyMakeCompletionInComposer,
   historyLoaded,
+  historyReadSource,
   historyCleared = false,
   taskUpdates,
   subagentRunStatuses,
@@ -3192,6 +3372,8 @@ export function MessageStream({
   getContentWidth,
   focusMessageClientId,
   focusMessageRequestId,
+  onJumpToMessage,
+  pendingQueueClientIds,
   forkOrigin,
   onOpenForkOrigin,
   isLocalUserSend,
@@ -3267,14 +3449,36 @@ export function MessageStream({
   // ── 切会话恢复浏览位置(默认常开) ──
   // 父组件用 key={sessionId} 重挂载本组件,所以这里在 mount 时一次性读取快照即可:
   // 该 session 的快照在第一次 render 时确定,后续不再变。
-  /** 本次 mount 命中的「上次浏览位置」快照(无快照 / 离开时本就在底部 → undefined)。 */
-  const restoreSnapshotRef = useRef<SessionScrollSnapshot | undefined>(
+  // While the outline is loading, the raw mirror may only contain old prose.
+  // Do not discard a valid bookmark before the authoritative endpoint is known.
+  const hasOutline = historySnapshot?.ready === true;
+  const canUseRawTail = historyReadSource !== 'outline'
+    && (!historyView || isHistoryViewUnavailable(historySnapshot?.error));
+  const currentTail = !hasOutline && canUseRawTail
+    ? resolveHistoryReadingTail(undefined, messages, undefined, isEphemeralHistoryRow)
+    : undefined;
+  const readingTailRef = useRef<HistoryReadingTail | undefined>(undefined);
+  if (!hasOutline && canUseRawTail) readingTailRef.current = currentTail;
+  const initialSavedScrollRef = useRef<SessionScrollSnapshot | undefined>(
     sessionId ? readSessionScroll(sessionId) : undefined,
   );
-  /** 是否正处于「还原中」:有快照且离开时不在底部。还原中关闭 auto-follow,
+  const entryTailReady = historyLoaded && (hasOutline ? !historySnapshot.stale : canUseRawTail
+    && (historyReadSource === 'raw' || (!ownerDeviceId && historyReadSource === undefined)));
+  const rawEntryReady = entryTailReady && !hasOutline;
+  const entryTailCheckedRef = useRef(rawEntryReady);
+  const initialRestoreAllowed = shouldRestoreSessionScrollSnapshot(
+    initialSavedScrollRef.current,
+    rawEntryReady ? currentTail : undefined,
+  );
+  /** 本次 mount 命中的「上次浏览位置」快照(无快照 / 离开时本就在底部 / 已有新消息 → undefined)。 */
+  const restoreSnapshotRef = useRef<SessionScrollSnapshot | undefined>(
+    initialRestoreAllowed ? initialSavedScrollRef.current : undefined,
+  );
+  /** 是否正处于「还原中」:有快照且离开时不在底部、且末尾未推进。还原中关闭 auto-follow,
    *  并在内容异步settle期间持续按锚点重定位,直到用户第一次手动滚动接管。 */
-  const restoringRef = useRef<boolean>(
-    restoreSnapshotRef.current ? restoreSnapshotRef.current.isNearBottom === false : false,
+  const restoringRef = useRef<boolean>(initialRestoreAllowed);
+  const droppedStaleRestoreOnMountRef = useRef<boolean>(
+    Boolean(initialSavedScrollRef.current?.isNearBottom === false && !initialRestoreAllowed),
   );
   const restoreLoadRef = useRef<'idle' | 'pending' | 'loaded' | 'failed' | 'settled'>('idle');
   const restoredScrollGeometryRef = useRef<RestoredScrollGeometry | null>(null);
@@ -3437,6 +3641,18 @@ export function MessageStream({
   // findLastUserMessageClientId 注释)。按子代理归属反查的派生(buildSubagentModelMap)
   // 仍吃原始 messages —— 它要的正是这些被隐藏的行。
   const visibleMessages = useMemo(() => selectVisibleMessages(displayMessages), [displayMessages]);
+  const askUserFollowUpIndex = useMemo(
+    () => buildAskUserFollowUpIndex(displayMessages, pendingQueueClientIds),
+    [displayMessages, pendingQueueClientIds],
+  );
+  const hasAskUserContext = useMemo(
+    () => displayMessages.some((message) => message.role === 'ask_user'),
+    [displayMessages],
+  );
+  const askUserContextMessages = useMemo(
+    () => hasAskUserContext ? toAskQuestionContextMessages(displayMessages) : [],
+    [displayMessages, hasAskUserContext],
+  );
   // Text keeps flowing through visibleMessages. Only metadata consumers reuse this snapshot.
   const metadataProjection = useMemo(createMessageMetadataProjection, [sessionId]);
   const metadataMessages = metadataProjection(displayMessages);
@@ -3463,7 +3679,7 @@ export function MessageStream({
   // MessageStream scope so history pagination and live deltas can share the
   // parsed image targets without retaining state beyond the session mount.
   const markdownImageTargetCacheRef = useRef<MarkdownImageTargetCache>(new Map());
-  const { items: ungroupedRenderItems, singleResultMap } = useMemo(() => buildMessageStreamRenderProjection({
+  const { items: ungroupedRenderItems, singleResultMap, readingTail: outlineReadingTail } = useMemo(() => buildMessageStreamRenderProjection({
     historyView, historySnapshot, historyLiveMessages, isSessionStreaming, handoff,
     taskUpdates, ghostCardSnapshot,
     historyProjection,
@@ -3534,6 +3750,7 @@ export function MessageStream({
     streamProjection,
     historyProjection,
   ]);
+  if (hasOutline) readingTailRef.current = outlineReadingTail;
   const assistantsWithFollowingUserBoundary = useMemo(
     () => collectAssistantsWithFollowingUserBoundary(visibleMetadataMessages),
     [visibleMetadataMessages],
@@ -4306,6 +4523,45 @@ export function MessageStream({
     [renderMetadataItems, galleryMediaOrigin, ghostCardSnapshot, isSessionStreaming],
   );
 
+  // Task image gallery: every image in the loaded history, across turns, in render
+  // order. Reply images use the renderer's own parse and address derivation; the
+  // per-message cache keeps rebuilds to messages whose content changed.
+  const replyGalleryTargetCacheRef = useRef<ReplyImageCache>(new Map());
+  const sessionImageGallery = useMemo(() => {
+    // Desktop tasks only: companion chats keep each message's own collection
+    // (docs/product-rules/attachment-preview.md).
+    if (simplifiedBotConversation) return null;
+    const localConfirmed = sessionFileValue.localConfirmed === true;
+    const replyOptions: ReplyGalleryOptions = {
+      cache: replyGalleryTargetCacheRef.current,
+      workingDir,
+      allowPrivilegedLinks: true,
+      remoteMediaOrigin: sessionId ? galleryMediaOrigin : undefined,
+      ownershipPending: Boolean(sessionId) && !localConfirmed,
+      resolveInWorkspace: Boolean(sessionId) && localConfirmed,
+    };
+    // Rows reuse their memoized list; children of a work timeline are listed here.
+    const rows = new Set<RenderItem | WorkGroupChildItem>(renderMetadataItems);
+    return collectTaskImageGallery(
+      renderMetadataItems,
+      (node) =>
+        (rows.has(node) ? messageImageCollections.get(node.key) : undefined) ??
+        collectSessionImageSrcs([node as RenderItem], galleryMediaOrigin, ghostCardSnapshot, isSessionStreaming),
+      replyOptions,
+      ghostCardSnapshot,
+    );
+  }, [
+    renderMetadataItems,
+    messageImageCollections,
+    isSessionStreaming,
+    sessionFileValue,
+    galleryMediaOrigin,
+    workingDir,
+    sessionId,
+    ghostCardSnapshot,
+    simplifiedBotConversation,
+  ]);
+
   const messageAttachmentCollections = useMemo(
     () =>
       new Map(
@@ -4560,6 +4816,31 @@ export function MessageStream({
   // 流式每 token(visibleRenderItems 变)都 disconnect/reconnect。
   const applyRestoreRef = useRef(applyRestore);
   applyRestoreRef.current = applyRestore;
+  const pinToBottomRef = useRef<(fromLayout?: boolean) => void>(() => {});
+
+  // A cached outline can already settle the DOM anchor. Check the first fresh
+  // entry tail independently, but never move the viewport after user takeover.
+  useLayoutEffect(() => {
+    if (droppedStaleRestoreOnMountRef.current && sessionId) {
+      droppedStaleRestoreOnMountRef.current = false;
+      resetSessionScrollToLatest(sessionId);
+    }
+    if (!entryTailReady || entryTailCheckedRef.current) return;
+    entryTailCheckedRef.current = true;
+    if (!restoringRef.current || restoreCancelledRef.current) return;
+    const snap = restoreSnapshotRef.current;
+    if (!snap || !sessionId) return;
+    if (shouldRestoreSessionScrollSnapshot(snap, readingTailRef.current)) return;
+    restoreLoadRef.current = 'settled';
+    restoringRef.current = false;
+    isNearBottomRef.current = true;
+    setIsNearBottom(true);
+    setFirstVisibleItemKey(null);
+    resetSessionScrollToLatest(sessionId);
+    // A provenance-only update can leave the default tail window unchanged.
+    // An anchored window will pin when the reset above commits the tail window.
+    if (firstVisibleItemKeyRef.current === null) pinToBottomRef.current(true);
+  }, [entryTailReady, sessionId]);
 
   // An explicit saved reading position is independent of automatic tail fill.
   // Run after intrinsic-size seeding, before paint, so a bounded remount does
@@ -4627,11 +4908,21 @@ export function MessageStream({
       const measured = refreshViewportAnchor(true);
       if (!sessionId || !measured) return;
       const items = itemsRef.current;
+      const container = scrollRef.current;
+      // 离开时若仍在真实尾部的近底容差内（例如只点开过底部折叠卡或轻碰滚轮），
+      // 不应把这次离开记成「历史书签」；仅真正上翻浏览历史时才记为非贴底。
+      const withinBottomToleranceOnLeave =
+        includeHeights &&
+        windowCoversEndRef.current &&
+        container !== null &&
+        container.clientHeight > 0 &&
+        container.scrollHeight - container.scrollTop - container.clientHeight <= 100;
+      const savedIsNearBottom = isNearBottomRef.current || withinBottomToleranceOnLeave;
       let itemHeights: SessionScrollSnapshot['itemHeights'];
       const visible = visibleRenderItemsRef.current;
       // Only capture sizes on leave, bounded to the last mounted window. Match
       // keys because async cards can disappear without occupying a DOM row.
-      if (includeHeights && !isNearBottomRef.current && items) {
+      if (includeHeights && !savedIsNearBottom && items) {
         const byKey: Record<string, number> = {};
         for (
           let index = Math.max(0, visible.length - RENDER_WINDOW_INITIAL_ITEMS);
@@ -4653,8 +4944,9 @@ export function MessageStream({
       }
       // 渲染窗口覆盖地板:窗口首 item 覆盖的最老原始行(纯数据,无量测)。
       const windowFloorClientId = renderWindowFloorClientId(visible);
+      const readingTail = savedIsNearBottom ? undefined : readingTailRef.current;
       saveSessionScroll(sessionId, {
-        windowAnchorKey: firstVisibleItemKeyRef.current,
+        windowAnchorKey: savedIsNearBottom ? null : firstVisibleItemKeyRef.current,
         viewportTopKey: measured.viewportTopKey,
         offset: measured.offset,
         messageClientId: measured.messageClientId,
@@ -4666,10 +4958,13 @@ export function MessageStream({
           })(),
         messageOffset: measured.messageOffset,
         itemHeights,
-        isNearBottom: isNearBottomRef.current,
+        isNearBottom: savedIsNearBottom,
+        ...(readingTail ? { readingTail } : {}),
         windowFloorClientId,
         anchoredForwardCount:
-          firstVisibleItemKeyRef.current !== null ? anchoredForwardItemsRef.current : undefined,
+          !savedIsNearBottom && firstVisibleItemKeyRef.current !== null
+            ? anchoredForwardItemsRef.current
+            : undefined,
       });
     },
     [sessionId, refreshViewportAnchor],
@@ -4712,11 +5007,14 @@ export function MessageStream({
         cancelAnimationFrame(saveRafRef.current);
         saveRafRef.current = null;
       }
+      if (readFollowLatestRequestKey(sessionId) !== prevFollowLatestRequestKeyRef.current) {
+        return;
+      }
       saveScrollSnapshot(true);
     };
     // sessionId 在本组件生命周期内不变(parent 用 key 重挂载);saveScrollSnapshot
     // 通过 ref 镜像在 cleanup 时读到最新的位置 / 锚点 / nearBottom。
-  }, [saveScrollSnapshot]);
+  }, [saveScrollSnapshot, sessionId]);
   useLayoutEffect(() => {
     if (!import.meta.env.DEV) return;
     if (!perfFirstPaintLoggedRef.current && visibleRenderItems.length > 0) {
@@ -4911,7 +5209,6 @@ export function MessageStream({
   // 滚动条拖拽:只记按下时的 scrollTop。单纯 mousedown 不解除;上移过死区才 unpin。
   // 按下期间停掉流式 pin,避免 programmatic 窗口把拖拽 scroll 吞掉后再钉回。
   const scrollbarDragStartTopRef = useRef<number | null>(null);
-  const pinToBottomRef = useRef<() => void>(() => {});
   // 拖拽态必须有界结束:mouseup / blur / pointercancel / 页签隐藏都走这里。
   // Alt-Tab 后在别处松手收不到 mouseup,不清理则 pinToBottom 会永久提前返回。
   const endScrollbarDrag = useCallback(() => {
@@ -5385,6 +5682,12 @@ export function MessageStream({
     if (chipJumpGeneration !== null) {
       finishChipJump(chipJumpGeneration, { consumeDeferredDelete: true });
     }
+    setHighlightMessageClientId(null);
+    lastAppliedFocusRef.current = focusMessageClientId
+      ? `${focusMessageRequestId ?? 0}:${focusMessageClientId}`
+      : null;
+    lastMissingFocusRef.current = null;
+    restoreCancelledRef.current = true;
     setFirstVisibleItemKey(null);
     restoringRef.current = false;
     isNearBottomRef.current = true;
@@ -5392,7 +5695,14 @@ export function MessageStream({
     setUnreadKeys(NO_UNREAD_KEYS);
     if (contentRef.current) contentRef.current.style.minHeight = '';
     pinToBottom(true);
-  }, [cancelFocusJump, finishChipJump, followLatestRequestKey, pinToBottom]);
+  }, [
+    cancelFocusJump,
+    finishChipJump,
+    focusMessageClientId,
+    focusMessageRequestId,
+    followLatestRequestKey,
+    pinToBottom,
+  ]);
 
   // F3: 平滑滚到底的按钮回调。
   //   - 乐观更新 unreadCount / isNearBottom / isNearBottomRef → 按钮同一 tick fade-out
@@ -6599,8 +6909,10 @@ export function MessageStream({
       sessionTitle,
       agentKind,
       remoteHostId,
+      errorProviderDirectory,
       sessionSource,
       canConfigureAutoReview,
+      readOnly,
       onDiagnoseError,
       isSessionStreaming,
       firstUserMessageClientId,
@@ -6622,8 +6934,10 @@ export function MessageStream({
       sessionTitle,
       agentKind,
       remoteHostId,
+      errorProviderDirectory,
       sessionSource,
       canConfigureAutoReview,
+      readOnly,
       onDiagnoseError,
       isSessionStreaming,
       firstUserMessageClientId,
@@ -6734,13 +7048,16 @@ export function MessageStream({
 
   return (
     <ChatSessionFileProvider value={sessionFileValue}>
+      {/* 文件预览浮层的会话级宿主(issue #12851):预览属于「用户正在看这个文件」,
+        不属于任何一行工具 —— 工具行被重建时浮层必须留着。 */}
+      <FilePreviewLightboxProvider key={sessionId}>
       <GhostFulfillmentContext.Provider value={ghostCallsByUserTurn}>
         <>
           <div className="relative h-full w-full">
             {/* chat-text-quote:选中消息文字 → 浮出"添加到对话"按钮(portal 到 body)。
           绑定本流的滚动容器:协同模式多流并存时,选区归属按各自容器判定。 */}
             {sessionId ? (
-              <SelectionQuoteButton sessionId={sessionId} containerRef={scrollRef} onAskInSideChat={onAskInSideChat} />
+              <SelectionQuoteButton sessionId={sessionId} draftKey={quoteDraftKey} containerRef={scrollRef} onAskInSideChat={onAskInSideChat} />
             ) : null}
             {/*
         原生滚动容器:overflow-y-auto + overflow-x-hidden。
@@ -6788,8 +7105,8 @@ export function MessageStream({
               态丢失 / 滚动锚点漂走。 */}
                 <MessageViewport apiRef={messageViewportRef} options={{
                   entries: viewportEntries, scrollRef, itemsRef, followRef: isNearBottomRef,
-                  initialAnchor: restoreSnapshotRef.current?.viewportTopKey,
-                  initialHeights: restoreSnapshotRef.current?.itemHeights?.byKey,
+                  initialAnchor: restoringRef.current ? restoreSnapshotRef.current?.viewportTopKey : undefined,
+                  initialHeights: restoringRef.current ? restoreSnapshotRef.current?.itemHeights?.byKey : undefined,
                   disabled: shareSelectionActive,
                   // Refresh ownership before virtualization mutates the DOM.
                   onProgrammaticScroll: () => handleScroll(),
@@ -6815,9 +7132,8 @@ export function MessageStream({
                           key={item.key}
                           value={messageAttachmentCollections.get(item.key) ?? null}
                         >
-                          <ImageGalleryContext.Provider
-                            value={messageImageCollections.get(item.key) ?? null}
-                          >
+                          <ImageGalleryContext.Provider value={sessionImageGallery}>
+                          <ImageGalleryScopeContext.Provider value={item.key}>
                             {(() => {
                     if (!messageViewport.shouldMount(viewportEntries[itemIndex])) {
                       return (
@@ -7053,6 +7369,7 @@ export function MessageStream({
                         sessionTitle={sessionTitle}
                         agentKind={agentKind}
                         remoteHostId={remoteHostId}
+                        errorProviderDirectory={errorProviderDirectory}
                         sessionRunning={isSessionStreaming}
                         assistantForkBlocked={shouldBlockAssistantFork(
                           isSessionStreaming,
@@ -7069,13 +7386,34 @@ export function MessageStream({
                           continuationInFlightProjectionCapability
                         }
                         isActiveError={msg.role === 'error' && msg.clientId === activeErrorClientId}
+                        onRetryError={
+                          msg.role === 'error' && msg.clientId === retryErrorClientId ? onRetryError : undefined
+                        }
                         localFileRefs={localFileRefs}
                         assistantAvatar={botContinuationKeys.has(item.key) ? botReplyColumnSpacer : assistantAvatar}
                         simplifiedBotConversation={simplifiedBotConversation}
                         starterOptionsLocked={Boolean(lastUserMessageClientId)}
                         sessionSource={sessionSource}
                         canConfigureAutoReview={canConfigureAutoReview}
+                        readOnly={readOnly}
                         onDiagnoseError={onDiagnoseError}
+                        askUserFollowUpEntry={
+                          msg.role === 'ask_user' && msg.askUserRequestId
+                            ? askUserFollowUpIndex.get(msg.askUserRequestId) ?? null
+                            : null
+                        }
+                        askUserSourceTarget={
+                          msg.role === 'ask_user'
+                            ? findAskQuestionContextTarget(askUserContextMessages, {
+                                messageClientId: msg.clientId,
+                                persistId: msg.id,
+                                requestId: msg.askUserRequestId,
+                                questions: msg.askUserQuestions,
+                                isPending: false,
+                              })
+                            : null
+                        }
+                        onJumpToMessage={onJumpToMessage}
                       />
                     );
                     const highlightClass =
@@ -7137,6 +7475,7 @@ export function MessageStream({
                       </div>
                     );
                   })()}
+                          </ImageGalleryScopeContext.Provider>
                           </ImageGalleryContext.Provider>
                         </AttachmentCollectionContext.Provider>
                       ))}
@@ -7181,6 +7520,7 @@ export function MessageStream({
                 bottomOffset={resolvedBottomPadding}
                 onJump={handleNavRailJump}
                 onNavCoverageChange={setNavRailCoversNav}
+                sessionId={sessionId}
                 resetKey={sessionId}
               />
             )}
@@ -7202,6 +7542,7 @@ export function MessageStream({
           </div>
         </>
       </GhostFulfillmentContext.Provider>
+      </FilePreviewLightboxProvider>
     </ChatSessionFileProvider>
   );
 }
@@ -7250,6 +7591,7 @@ const MessageItem = memo(function MessageItem({
   sessionTitle,
   agentKind,
   remoteHostId,
+  errorProviderDirectory,
   sessionRunning,
   assistantForkBlocked,
   assistantIsTurnFinal,
@@ -7260,13 +7602,18 @@ const MessageItem = memo(function MessageItem({
   isContinuationTurnOwner,
   continuationInFlightProjectionCapability,
   isActiveError,
+  onRetryError,
   localFileRefs,
   assistantAvatar,
   simplifiedBotConversation,
   starterOptionsLocked,
   sessionSource,
   canConfigureAutoReview,
+  readOnly = false,
   onDiagnoseError,
+  askUserFollowUpEntry,
+  askUserSourceTarget,
+  onJumpToMessage,
 }: {
   pluginUi: PluginUiMessageCandidates;
   message: ChatMessage;
@@ -7279,6 +7626,7 @@ const MessageItem = memo(function MessageItem({
   /** Owning session's remote SSH host id; forwarded to User/AssistantMessage
    *  to gate Fork/Rewind (unsupported on remote cc daemon sessions). */
   remoteHostId?: string | null;
+  errorProviderDirectory?: readonly { id: string; name?: string | null; auth?: { native?: string } }[];
   /** Forwarded to User/AssistantMessage so they can read this agent's
    *  capabilities (gates Fork/Rewind icon visibility). */
   agentKind?: 'cc' | 'codex' | 'pi';
@@ -7312,6 +7660,8 @@ const MessageItem = memo(function MessageItem({
   continuationInFlightProjectionCapability?: ContinuationInFlightProjectionCapability;
   /** The parent actually renders this exact error in a replacement banner. */
   isActiveError?: boolean;
+  /** Retry entry for this exact error's history card; see MessageStream.retryErrorClientId. */
+  onRetryError?: () => Promise<void>;
   localFileRefs: readonly KnownLocalFileRef[];
   /** Bot 对话:assistant 气泡左侧的伙伴头像。普通任务不传。 */
   assistantAvatar?: ReactNode;
@@ -7321,7 +7671,11 @@ const MessageItem = memo(function MessageItem({
   starterOptionsLocked?: boolean;
   sessionSource?: string | null;
   canConfigureAutoReview?: boolean;
+  readOnly?: boolean;
   onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
+  askUserFollowUpEntry?: AskUserFollowUpEntry | null;
+  askUserSourceTarget?: AskQuestionContextTarget | null;
+  onJumpToMessage?: (clientId: string) => void;
 }) {
   // silent-stop 自动续跑行(isSyntheticTrigger + systemCardType):渲染成
   // 「已自动继续」分隔线,必须在 synthetic early-return 之前检查,否则分隔线被吞。
@@ -7377,6 +7731,7 @@ const MessageItem = memo(function MessageItem({
             automationOrigin={message.automationOrigin}
             hookSource={message.hookSource}
             sourceDevice={message.sourceDevice}
+            dispatchRoute={message.dispatchRoute}
             sourcePlugin={message.sourcePlugin}
             delivery={message.delivery}
             goalBadge={message.goalBadge}
@@ -7483,7 +7838,16 @@ const MessageItem = memo(function MessageItem({
       // (consumed by tool_use card or group), but render as fallback
       return null;
     case 'ask_user':
-      return <AskUserQuestionBubble message={message} />;
+      return (
+        <AskUserQuestionBubble
+          message={message}
+          sessionId={sessionId}
+          readOnly={readOnly}
+          followUpEntry={askUserFollowUpEntry}
+          sourceContextTarget={askUserSourceTarget}
+          onJumpToMessage={onJumpToMessage}
+        />
+      );
     case 'plan_review':
       // 计划正文是会话消息内容,解析上下文与 AssistantMessage 保持一致
       // (currentSessionId 缺失会让远程会话里计划内的媒体链接绕过
@@ -7511,11 +7875,14 @@ const MessageItem = memo(function MessageItem({
           message={message.content}
           reason={message.errorReason}
           providerId={message.errorProviderId}
+          providers={errorProviderDirectory}
+          reconnectHandoff={message.reconnectHandoff}
           toolLoop={message.toolLoop}
           outputLimit={message.outputLimit}
           sessionSource={sessionSource}
           canConfigureAutoReview={canConfigureAutoReview}
           onDiagnose={onDiagnoseError}
+          onRetry={onRetryError}
         />
       );
     case 'thinking':

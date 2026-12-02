@@ -18,7 +18,14 @@ import { SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL } from '../shared/selectionC
  */
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import {
+  SECONDARY_WINDOW_HANDOFF_RIGHT_SIDEBAR_CHANNEL,
+  SECONDARY_WINDOW_YIELD_RIGHT_SIDEBAR_CHANNEL,
+  type SecondaryWindowRightSidebarHandoffPayload,
+  type SecondaryWindowYieldRightSidebarPayload,
+} from '../shared/secondaryWindow.js';
 import { createRemoteReadBridge } from './remoteReadBridge';
+import { workerPrefsOwnerScopeKey } from './workerPrefsOwnerScope';
 
 import { createAppearanceSnapshotBridge } from './appearanceSnapshot';
 import { PROVIDER_SHARE_IPC, type ProviderShareCommand } from '../shared/providerShare';
@@ -118,6 +125,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return off;
   },
   preferredSystemLocale: readPreferredSystemLocale(),
+  workerPrefsOwnerScopeKey: (ownerId: string): string => workerPrefsOwnerScopeKey(ownerId),
+  setForegroundLightboxOpen: (layerId: number, open: boolean): void =>
+    ipcRenderer.send('voice-input:foreground-lightbox-state', { layerId, open }),
   windowMinimize: (): void => ipcRenderer.send('window-minimize'),
   windowMaximize: (): void => ipcRenderer.send('window-maximize'),
   windowClose: (): void => ipcRenderer.send('window-close'),
@@ -242,6 +252,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
       clear: (deviceId: string): Promise<{ ok: true }> =>
         ipcRenderer.invoke(DEVICE_LINK_INVOKE.MIRROR_CACHE_CLEAR, { deviceId }),
     },
+    offlineInboxIntents: {
+      list: (): Promise<unknown> =>
+        ipcRenderer.invoke(DEVICE_LINK_INVOKE.OFFLINE_INBOX_INTENTS_LIST),
+      upsert: (intent: unknown): Promise<unknown> =>
+        ipcRenderer.invoke(DEVICE_LINK_INVOKE.OFFLINE_INBOX_INTENTS_UPSERT, { intent }),
+      remove: (deviceId: string, sessionId: string): Promise<unknown> =>
+        ipcRenderer.invoke(DEVICE_LINK_INVOKE.OFFLINE_INBOX_INTENTS_REMOVE, { deviceId, sessionId }),
+      clearDevice: (deviceId: string): Promise<unknown> =>
+        ipcRenderer.invoke(DEVICE_LINK_INVOKE.OFFLINE_INBOX_INTENTS_CLEAR_DEVICE, { deviceId }),
+      onChanged: (cb: (payload: unknown) => void): (() => void) =>
+        onPayload(DEVICE_LINK_PUSH.OFFLINE_INBOX_INTENTS_CHANGED, cb),
+    },
   },
 
   // Right-sidebar plugin capabilities. These are intentionally limited to the
@@ -336,8 +358,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
       onPayload('ghosts:model-picker:request', cb),
     onModelPickerDismissed: (cb: (payload: { requestId: string }) => void) =>
       onPayload('ghosts:model-picker:dismissed', cb),
-    resolveModelPicker: (requestId: string, route: import('../shared/pluginModelPicker').PluginModelPickerRoute | null) =>
-      ipcRenderer.invoke('ghosts:model-picker:resolve', { requestId, route }),
+    resolveModelPicker: (
+      requestId: string,
+      route: import('../shared/pluginModelPicker').PluginModelPickerRoute | null,
+      options?: { cleared?: true },
+    ) =>
+      ipcRenderer.invoke('ghosts:model-picker:resolve', {
+        requestId,
+        route,
+        ...(options?.cleared ? { cleared: true } : {}),
+      }),
     listSync: (): { ghosts: unknown[] } => ipcRenderer.sendSync('ghosts:list'),
     reload: (id: string): Promise<{ state: string }> => ipcRenderer.invoke('ghosts:reload', id),
     openRetirement: (id: string): Promise<{ ok: true }> =>
@@ -412,6 +442,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ): (() => void) => onPayload(RSB_WINDOW_COMMAND_CHANNEL, cb),
     onTabHandoff: (cb: (handoff: RsbWindowTabHandoff) => void): (() => void) =>
       onPayload(RSB_WINDOW_TAB_HANDOFF_CHANNEL, cb),
+    onYieldToSecondaryWindow: (cb: (payload: SecondaryWindowYieldRightSidebarPayload) => void) =>
+      onPayload(SECONDARY_WINDOW_YIELD_RIGHT_SIDEBAR_CHANNEL, cb),
+    handoffToSecondaryWindow: (payload: SecondaryWindowRightSidebarHandoffPayload): Promise<boolean> =>
+      ipcRenderer.invoke(SECONDARY_WINDOW_HANDOFF_RIGHT_SIDEBAR_CHANNEL, payload),
     sendCommand: (request: unknown): Promise<string> =>
       ipcRenderer.invoke('maker:rsb-window:send-command', request),
     /** 闅愯棌/鏄剧ず鏃堕€氱煡瀛愮獥鍙ｅ埛鏂?context + 閲嶇疆鐬椂浜や簰鎬併€?*/

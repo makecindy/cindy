@@ -1,13 +1,36 @@
 import { Activity, ArrowDownToLine } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Tip } from '@/components/ui/tooltip';
-import type { PluginMarketItem } from '../../../shared/pluginMarket';
+import { parsePluginMarketSortValue, type PluginMarketItem, type PluginMarketMetric } from '../../../shared/pluginMarket';
 
-function formatDownloadCount(count: bigint): string {
+function formatCompactCount(count: bigint): string {
   const unit = count >= 1_000_000n ? 1_000_000n : count >= 1_000n ? 1_000n : 1n;
   if (unit === 1n) return count.toString();
   const decimal = ((count % unit) * 10n) / unit;
   return `${count / unit}${decimal ? `.${decimal}` : ''}${unit === 1_000n ? 'k' : 'M'}`;
+}
+
+function calendarDay(date: Date): number {
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+}
+
+export function formatPluginMarketMetric(metric: PluginMarketMetric, value: PluginMarketItem['sortValue'], locale: string) {
+  const sortValue = parsePluginMarketSortValue(value, metric.kind);
+  if (typeof sortValue === 'number') {
+    return {
+      text: formatCompactCount(BigInt(sortValue)),
+      label: `${metric.label} ${sortValue.toLocaleString(locale, { useGrouping: true })}`,
+    };
+  }
+  if (typeof sortValue !== 'string') return null;
+  const date = new Date(sortValue);
+  const days = Math.min(0, (calendarDay(date) - calendarDay(new Date())) / 86_400_000);
+  return {
+    text: days >= -29
+      ? new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(days, 'day')
+      : new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }).format(date),
+    label: `${metric.label} ${new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format(date)}`,
+  };
 }
 
 /** Shared counters from the authorized server catalog; personal/custom sources never grant access. */
@@ -23,24 +46,53 @@ export function PluginSharedUsage({
   onClick?: () => void;
   leadingSeparator?: boolean;
 }) {
-  const { t, i18n } = useTranslation();
   if (detail.sourceType !== 'server' || detail.scope === 'personal') return null;
+  return (
+    <PluginUsageCounters
+      downloadCount={detail.downloadStatistics?.requestCount}
+      usageCount={detail.usageStatistics?.usageCount}
+      variant={variant}
+      onClick={onClick}
+      leadingSeparator={leadingSeparator}
+    />
+  );
+}
+
+/**
+ * Download / use counters with their shared explanations. Counts are decimal strings from the
+ * server; a missing count is unavailable and is not shown as zero.
+ */
+export function PluginUsageCounters({
+  downloadCount,
+  usageCount,
+  variant = 'detail',
+  onClick,
+  leadingSeparator = true,
+}: {
+  downloadCount?: string;
+  usageCount?: string;
+  variant?: 'detail' | 'list';
+  onClick?: () => void;
+  /** False when the counters start a line: no dot before the first one. */
+  leadingSeparator?: boolean;
+}) {
+  const { t, i18n } = useTranslation();
   const metrics = [
-    ...(detail.downloadStatistics
+    ...(downloadCount !== undefined
       ? [
           {
             key: 'downloadsValue',
-            count: detail.downloadStatistics.requestCount,
+            count: downloadCount,
             explanation: 'downloadExplanation',
             Icon: ArrowDownToLine,
           },
         ]
       : []),
-    ...(variant === 'detail' && detail.usageStatistics?.usageCount !== undefined
+    ...(variant === 'detail' && usageCount !== undefined
       ? [
           {
             key: 'usesValue',
-            count: detail.usageStatistics.usageCount,
+            count: usageCount,
             explanation: 'usesExplanation',
             Icon: Activity,
           },
@@ -66,7 +118,7 @@ export function PluginSharedUsage({
             className={`inline-flex min-w-0 items-center gap-1 rounded-full tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${variant === 'detail' ? '-mx-1 min-h-7 px-1' : 'pointer-events-auto relative z-[1]'}`}
           >
             <Icon size={12} className="shrink-0" aria-hidden="true" />
-            <span className="break-words [overflow-wrap:anywhere]">{variant === 'list' ? formatDownloadCount(numericCount) : label}</span>
+            <span className="break-words [overflow-wrap:anywhere]">{variant === 'list' ? formatCompactCount(numericCount) : label}</span>
           </span>
         </Tip>
       </span>

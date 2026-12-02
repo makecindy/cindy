@@ -1,5 +1,8 @@
 /** Electron process wiring for the shared plugin Node broker. */
+import { hasProxyEnvConfig } from '@cindy/anthropic-compat-proxy';
 import { utilityProcess } from 'electron';
+import { ensureCliProxyBridge } from '../maker-host/cli-proxy-bridge.js';
+import { resolveDesktopOutboundProxy } from '../maker-host/outbound-proxy-resolver.js';
 import os from 'node:os';
 import { adaptPluginNodeProcess, pluginNodeEnvironment } from './nodeRuntimeProcessAdapter.js';
 import path from 'node:path';
@@ -14,6 +17,47 @@ export type GhostNodeRuntimeBrokerDeps = Omit<SharedBrokerDeps, 'spawnProcess' |
   Partial<Pick<SharedBrokerDeps, 'spawnProcess' | 'spawnChildProcess'>>;
 type UtilityFork = typeof utilityProcess.fork;
 
+/** Only Desktop plugin processes inherit the CLI's existing HTTP proxy route. */
+function desktopPluginEnvironment(ghostId: string, inheritEnv: boolean, harnessProxy?: string): NodeJS.ProcessEnv {
+  const env = pluginNodeEnvironment(ghostId, process.env, inheritEnv);
+  if (inheritEnv && (!harnessProxy || hasProxyEnvConfig())) return env;
+  const endpoints: NodeJS.ProcessEnv = {};
+  const exclusions: NodeJS.ProcessEnv = {};
+  const loopback = ['localhost', '127.0.0.1', '::1'];
+  for (const key of ['no_proxy', 'NO_PROXY']) {
+    const value = process.env[key];
+    if (!value) continue;
+    // A malformed bypass list must never silently redirect private traffic.
+    const entries = value.split(/[,\t ]+/).filter(Boolean);
+    if (!entries.every(entry => /^[a-z0-9_.*:[\]-]+(?:\/\d{1,3})?$/i.test(entry))) return env;
+    exclusions[key] = [...new Set([...entries, ...loopback])].join(',');
+  }
+  for (const name of ['http_proxy', 'https_proxy']) {
+    const keys = [name, name.toUpperCase()];
+    // Validate the raw authority too: URL parsing alone normalizes paths and whitespace.
+    // Keep both spellings or neither so filtering cannot activate a fallback.
+    if (keys.every(key => {
+      const value = process.env[key];
+      return !value || (/^https?:\/\/(?:[a-z0-9.-]+|\[[a-f0-9:.]+\])(?::\d+)?\/?$/i.test(value)
+        && URL.canParse(value));
+    })) {
+      for (const key of keys) if (process.env[key]) endpoints[key] = process.env[key];
+    }
+  }
+  if (harnessProxy && !hasProxyEnvConfig()) {
+    endpoints.HTTPS_PROXY = harnessProxy;
+    endpoints.https_proxy = harnessProxy;
+  }
+  if (!Object.keys(endpoints).length) return env;
+  // CLIs differ in which spelling they read. Preserve each configured route
+  // and mirror a single configured list for clients using the other spelling.
+  const fallback = exclusions.no_proxy ?? exclusions.NO_PROXY ?? loopback.join(',');
+  return Object.assign(env, endpoints, {
+    no_proxy: exclusions.no_proxy ?? fallback,
+    NO_PROXY: exclusions.NO_PROXY ?? fallback,
+  });
+}
+
 /**
  * 用 Electron 官方 utilityProcess 承载第三方 Node 代码。
  *
@@ -27,9 +71,11 @@ export function createUtilityNodeWorkerProcess(
   fork: UtilityFork = utilityProcess.fork,
   /** 提供即为"原样 stdio 子进程"模式(childSpawn 代启):透传启动参数,不参与协议。 */
   childArgs?: string[],
+  inheritEnv = false,
+  harnessProxy?: string,
 ): NodeWorkerProcess {
   const isChild = childArgs !== undefined;
-  const env = pluginNodeEnvironment(ghostId);
+  const env = desktopPluginEnvironment(ghostId, inheritEnv, harnessProxy);
   const workerEntry = path.join(__dirname, 'nodeRuntimeWorkerProcess.desktop.js');
   const forkArgs = isChild
     ? [entryPath, GHOST_NODE_CHILD_MODE_FLAG, ...childArgs]
@@ -46,7 +92,8 @@ export function createUtilityNodeWorkerProcess(
   return adaptPluginNodeProcess(child, isChild);
 }
 
-const defaultSpawnProcess = createUtilityNodeWorkerProcess;
+const defaultSpawnProcess = (entryPath: string, cwd: string, ghostId: string, inheritEnv = false): NodeWorkerProcess =>
+  createUtilityNodeWorkerProcess(entryPath, cwd, ghostId, utilityProcess.fork, undefined, inheritEnv);
 
 /** 代启子进程缺省实现:同一 utilityProcess 通道,原样 stdio 模式。 */
 const defaultSpawnChildProcess = (
@@ -54,12 +101,26 @@ const defaultSpawnChildProcess = (
   cwd: string,
   ghostId: string,
   args: string[],
+  inheritEnv = false,
+  harnessProxy?: string,
 ): NodeWorkerProcess =>
-  createUtilityNodeWorkerProcess(entryPath, cwd, ghostId, utilityProcess.fork, args);
+  createUtilityNodeWorkerProcess(entryPath, cwd, ghostId, utilityProcess.fork, args, inheritEnv, harnessProxy);
+
+// A harness may contact any destination. PAC selection belongs to each CONNECT,
+// and every explicit proxy stays under the existing plugin environment policy.
+function prepareLocalHarnessProxy(): Promise<string | undefined> | undefined {
+  if (hasProxyEnvConfig()) return undefined;
+  // The bridge logs listener errors. Keep offline/local engines usable on failure.
+  return ensureCliProxyBridge(resolveDesktopOutboundProxy).catch(() => undefined);
+}
 
 export class GhostNodeRuntimeBroker extends SharedGhostNodeRuntimeBroker {
   constructor(deps: GhostNodeRuntimeBrokerDeps) {
-    super({ ...deps, spawnProcess: deps.spawnProcess ?? defaultSpawnProcess,
-      spawnChildProcess: deps.spawnChildProcess ?? defaultSpawnChildProcess });
+    super({
+      ...deps,
+      spawnProcess: deps.spawnProcess ?? defaultSpawnProcess,
+      spawnChildProcess: deps.spawnChildProcess ?? defaultSpawnChildProcess,
+      prepareLocalHarnessProxy: deps.prepareLocalHarnessProxy ?? (deps.spawnChildProcess ? undefined : prepareLocalHarnessProxy),
+    });
   }
 }

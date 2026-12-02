@@ -22,6 +22,8 @@ import {
   extractNonSecretErrorSignals,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isCindyGatewayProxyTokenInvalidError,
+  isProviderSafetyRefusalError,
+  PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
 import {
@@ -1568,6 +1570,76 @@ function handleAssistant(
   const assistantModel = typeof assistantMeta.model === 'string' && assistantMeta.model
     ? assistantMeta.model
     : undefined;
+  // Complete assistant messages carry per-request usage even when the SDK did not
+  // emit partial stream_event frames (notably child subagents, which also matter on
+  // resumed sessions where cumulative modelUsage cannot be trusted for the first turn,
+  // and on mid-turn abnormal exits where no terminal ResultMessage arrives).
+  // Reusing the same parentStreamKey:requestId segment merges with message_start /
+  // message_delta via field-wise Math.max without double-counting streamed requests.
+  const rawAssistantUsage = (
+    msg.message as {
+      usage?: {
+        input_tokens?: number;
+        output_tokens?: number;
+        cache_read_input_tokens?: number;
+        cache_creation_input_tokens?: number;
+        cache_creation?: { ephemeral_1h_input_tokens?: number };
+      };
+    } | undefined
+  )?.usage;
+  if (rawAssistantUsage && typeof rawAssistantUsage === 'object') {
+    const dIn = rawAssistantUsage.input_tokens ?? 0;
+    const dOut = rawAssistantUsage.output_tokens ?? 0;
+    const dCacheRead = rawAssistantUsage.cache_read_input_tokens ?? 0;
+    const dCacheCreate = rawAssistantUsage.cache_creation_input_tokens ?? 0;
+    const dCacheCreate1h = cacheCreate1hTokensFromUsage(rawAssistantUsage);
+    if (dIn > 0 || dOut > 0 || dCacheRead > 0 || dCacheCreate > 0) {
+      const requestKey = assistantRequestId
+        ? `${parentStreamKey}:${assistantRequestId}`
+        : undefined;
+      const reused = requestKey
+        ? ctx.rt.usageSegmentIdByRequest.get(requestKey)
+        : undefined;
+      const reusedSegmentId =
+        reused?.generation === ctx.turn.generation ? reused.segmentId : undefined;
+      const segmentId =
+        reusedSegmentId ??
+        (!parentToolUseId ? ctx.rt.activeUsageSegmentByParent.get(parentStreamKey) : undefined) ??
+        `claude:${++ctx.rt.usageSegmentSeq}:${parentStreamKey}`;
+      if (requestKey && !reusedSegmentId) {
+        ctx.rt.usageSegmentIdByRequest.set(requestKey, {
+          segmentId,
+          generation: ctx.turn.generation,
+        });
+      }
+      const streamModel = ctx.rt.streamModelByParentToolUseId.get(parentStreamKey);
+      const priceVariant =
+        ctx.rt.activeUsagePriceVariantByParent.get(parentStreamKey) ??
+        ctx.rt.pendingUsagePriceVariantByParent.get(parentStreamKey) ??
+        ctx.turn.nextRequestPriceVariant ??
+        (ctx.getFastMode?.() ? 'priority' : 'standard');
+      const hasCompleteUsageSnapshot = [
+        'input_tokens',
+        'output_tokens',
+        'cache_read_input_tokens',
+      ].every((field) => Object.prototype.hasOwnProperty.call(rawAssistantUsage, field));
+      ctx.tracker.upsertApiCallUsage(
+        segmentId,
+        {
+          id: segmentId,
+          model: assistantModel ?? streamModel ?? ctx.getModel(),
+          priceVariant,
+          inputTokens: dIn,
+          outputTokens: dOut,
+          cacheReadTokens: dCacheRead,
+          cacheCreateTokens: dCacheCreate,
+          ...(dCacheCreate1h !== undefined ? { cacheCreate1hTokens: dCacheCreate1h } : {}),
+          complete: hasCompleteUsageSnapshot,
+        },
+        { updateContext: !parentToolUseId },
+      );
+    }
+  }
   if (parentToolUseId && assistantModel) {
     ctx.rt.streamModelByParentToolUseId.set(parentToolUseId, assistantModel);
     const actualModel = ctx.rt.resolvedSubagentModelByParentToolUseId.get(parentToolUseId)
@@ -2240,8 +2312,10 @@ function handleResult(
       trackerTurn.cacheRead === 0 &&
       trackerTurn.cacheCreate === 0;
   }
+  const isRefusalStop = msg.stop_reason === 'refusal';
   const isEmptyResponseTurn =
     !msg.is_error &&
+    !isRefusalStop &&
     !ctx.turn.sawCompactBoundary &&
     emitted.length === 0 &&
     full.length === 0 &&
@@ -2445,6 +2519,7 @@ function handleResult(
   // silentStop 标记交给 host 的自动续跑守卫决策; WARN 日志保留作 dev 排查。
   const isSilentStopTurn =
     !msg.is_error &&
+    !isRefusalStop &&
     !ctx.turn.interruptRequested &&
     !ctx.turn.sawCompactBoundary &&
     !isEmptyResponseTurn &&
@@ -2515,17 +2590,35 @@ function handleResult(
   // 后 drain 出的 error_during_execution result 不是上游失败, 补 error 会把"用户点
   // 停止"误报成"执行失败"、并让 watchdog 场景双发 banner(见 TurnState 字段注释)。
   let modelAccessMessage: string | undefined;
+  if (!msg.is_error && !ctx.turn.interruptRequested && isRefusalStop
+    && ctx.turn.uiEmittedText.length === 0 && fallbackTail.length === 0) {
+    queue.push({
+      type: 'error',
+      data: {
+        message: 'The model provider blocked this response under its safety policy.',
+        isTerminal: true,
+        reason: PROVIDER_SAFETY_REFUSAL_REASON,
+      },
+      source: 'claude-code',
+    });
+  }
   if (msg.is_error && !ctx.turn.interruptRequested) {
     const pendingApiError = ctx.turn.pendingApiError;
     const rawResult = typeof msg.result === 'string' ? msg.result.trim() : '';
     const resultSignals = extractNonSecretErrorSignals(rawResult);
     const errDetail = redactSensitiveText(rawResult);
     const errorStatus = resultSignals.errorStatus ?? pendingApiError?.errorStatus;
-    const usageLimit = pendingApiError?.usageLimit === true || resultSignals.usageLimit;
+    const isSafetyRefusal =
+      isRefusalStop ||
+      [rawResult, errDetail, pendingApiError?.message].some((candidate) =>
+        Boolean(candidate && isProviderSafetyRefusalError(candidate)),
+      );
+    const usageLimit =
+      !isSafetyRefusal && (pendingApiError?.usageLimit === true || resultSignals.usageLimit);
     // 多个窗口同时被拒时取最晚的重置,早醒只会再撞一次限额。已过点也照带:
     // 下游按零延迟立即续跑,丢掉反而只能等手动恢复。但过点的只用一次——到点后
     // 仍被本地短路拒绝时不会有新事件,反复带同一个过期时刻会让下游无限立即重试。
-    const rejectedResets = [...ctx.rt.rateLimitRejectedResetAtMs.values()];
+    const rejectedResets = isSafetyRefusal ? [] : [...ctx.rt.rateLimitRejectedResetAtMs.values()];
     const usageReset = rejectedResets.length > 0
       ? { usageResetAt: Math.max(...rejectedResets) }
       : {};
@@ -2536,8 +2629,10 @@ function handleResult(
     const errorMessage = pendingApiError?.agentMeta
       ? pendingApiError.message
       : errDetail || pendingApiError?.message;
-    const modelAccessDenied = pendingApiError?.modelAccessDenied === true
-      || isModelAccessDenied(rawResult, errorStatus ?? undefined);
+    const modelAccessDenied = !isSafetyRefusal && (
+      pendingApiError?.modelAccessDenied === true ||
+      isModelAccessDenied(rawResult, errorStatus ?? undefined)
+    );
     // Keep the terminal/usage event order, but omit the SDK's misleading
     // authentication advice and the upstream model list from terminal events.
     const modelAccessError = modelAccessDenied ? {
@@ -2550,14 +2645,16 @@ function handleResult(
     // 上下文超限带稳定 reason key(判定在上方 endTurn 前已算好): renderer 靠它
     // 隐藏必败的 Retry(原样重发必然再撞同一个 4xx)并给出压缩 / 新开会话入口;
     // 文案匹配仅作历史持久化错误行的兜底(overload reason 同款分层)。
-    const classifiedReason = isContextOverflowTurn
-      ? { reason: CONTEXT_OVERFLOW_REASON }
-      : isCindyGatewayProxyTokenInvalidError({
-            providerId: ctx.getProviderId?.() ?? null,
-            message: [errorMessage, errDetail, pendingApiError?.message].filter(Boolean).join('\n'),
-          })
-        ? { reason: GATEWAY_PROXY_TOKEN_INVALID_REASON }
-        : {};
+    const classifiedReason = isSafetyRefusal
+      ? { reason: PROVIDER_SAFETY_REFUSAL_REASON }
+      : isContextOverflowTurn
+        ? { reason: CONTEXT_OVERFLOW_REASON }
+        : isCindyGatewayProxyTokenInvalidError({
+              providerId: ctx.getProviderId?.() ?? null,
+              message: [errorMessage, errDetail, pendingApiError?.message].filter(Boolean).join('\n'),
+            })
+          ? { reason: GATEWAY_PROXY_TOKEN_INVALID_REASON }
+          : {};
     queue.push({
       type: 'error',
       data: pendingApiError
@@ -2589,6 +2686,12 @@ function handleResult(
           }
         // reason 是稳定 key, renderer 按它走 i18n(规则 18); message 仅作非
         // renderer 消费方(IM/orca)的兜底文案。
+        : isSafetyRefusal
+        ? {
+            message: 'The model provider blocked this response under its safety policy.',
+            isTerminal: true,
+            reason: PROVIDER_SAFETY_REFUSAL_REASON,
+          }
         : { message: '任务执行失败（模型未返回错误详情）。', isTerminal: true, reason: 'turn-failed' },
       source: 'claude-code',
       // ResultMessage terminates the whole query. A child API envelope can

@@ -106,6 +106,12 @@ interface ActionContext {
   rewindTarget?: TaskActionScope['rewindTarget'];
 }
 const actionContext = new AsyncLocalStorage<ActionContext>();
+/** Stable admitted caller for write receipts; never accepts a caller-supplied identity. */
+export function taskActionCallerKey(): string | undefined {
+  const current = actionContext.getStore();
+  return current?.caller ? `plugin:${current.caller.pluginId}`
+    : current?.sessionId ? `task:${current.sessionId}` : undefined;
+}
 export const TASK_ACTION_INPUT_GUARD = Symbol('task-action-input-guard');
 export type TaskActionDeliveryGuard = (() => Promise<void>) & {
   onSettled?: () => Promise<void>;
@@ -157,7 +163,9 @@ export function createTaskActionAuthorizer(deps: {
       call.server === 'cindy_helper'
         ? TASK_ACTION_TOOLS.has(call.tool) ||
           isProjectAccessAction(call.tool, call.args) ||
-          HELPER_AUTOMATION_ACTION_TOOLS.has(call.tool)
+          HELPER_AUTOMATION_ACTION_TOOLS.has(call.tool) ||
+          (call.tool === 'teammate_workspace_migration' &&
+            !['preview', 'status'].includes(String((call.args as Record<string, unknown>)?.action)))
         : call.server === 'cindy_scheduler'
           ? SCHEDULER_TASK_ACTION_TOOLS.has(call.tool)
           : call.server === 'cindy_orca' && ORCA_TASK_ACTION_TOOLS.has(call.tool);

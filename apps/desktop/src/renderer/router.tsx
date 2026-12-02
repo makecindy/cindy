@@ -1,12 +1,8 @@
-import { SettingsView } from '@/components/settings/SettingsView';
 import { createHashRouter, Navigate } from 'react-router-dom';
 
 import { MainLayout } from '@/components/layout/MainLayout';
 import { MainEntryRedirect } from '@/components/layout/MainEntryRedirect';
 import { RouteErrorFallback } from '@/components/error/RouteErrorFallback';
-import { SidebarWindowLayout } from '@/components/layout/SidebarWindowLayout';
-import { LoginPage } from '@/components/login/LoginPage';
-import { AddAccountLoginPage } from '@/components/login/AddAccountLoginPage';
 import { ProtectedRoute } from '@/components/auth/ProtectedRoute';
 import { GuestRoute } from '@/components/auth/GuestRoute';
 import { LocalDbGate } from '@/components/auth/LocalDbGate';
@@ -17,17 +13,18 @@ import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { NewMakerDraftRoute } from '@/features/cc-agent/NewMakerDraftRoute';
 import { OrcaWorkflowRoute } from '@/features/cc-agent/OrcaWorkflowRoute';
 import { LegacySkillDetailRedirect } from '@/features/skillhub/LegacySkillDetailRedirect';
+import { loadPluginPage } from '@/features/plugin/GhostPluginRoute';
 
 function EmptyRouteFallback() {
   return null;
 }
 
 /*
- * 除默认落地的任务页（新建 / 任务 / Orca）外，各功能页都用 route lazy 首次进入时才加载，
+ * 除默认落地的任务页（新建 / 任务 / Orca）外，功能页分包按需加载，
  * 主窗口首屏不再连带伙伴、Skill、插件、定时任务、文件浏览（含 CodeMirror）等页面。
  * 导航在 startTransition 里等分包就绪，期间保留当前页面；窗口直接以这些地址加载时由空的
  * HydrateFallback 占住内容区，MainLayout 导航照常显示。
- * 设计台账按 lazy 返回的 `Component: X` 识别页面组件，保持这个写法。
+ * lazy 路由保留设计台账识别的 `Component: X` 写法。
  */
 
 /**
@@ -52,7 +49,13 @@ export const router = createHashRouter([
     element: <GuestRoute />,
     // 登录线渲染崩溃时的全屏兜底(没有它 react-router 会渲染开发者默认错误页)。
     errorElement: <RouteErrorFallback />,
-    children: [{ index: true, element: <LoginPage /> }],
+    children: [
+      {
+        index: true,
+        lazy: () => import('@/components/login/LoginPage').then(({ LoginPage }) => ({ Component: LoginPage })),
+        HydrateFallback: EmptyRouteFallback,
+      },
+    ],
   },
   {
     path: '/',
@@ -63,7 +66,8 @@ export const router = createHashRouter([
     children: [
       {
         path: 'add-account',
-        element: <AddAccountLoginPage />,
+        lazy: () => import('@/components/login/AddAccountLoginPage').then(({ AddAccountLoginPage }) => ({ Component: AddAccountLoginPage })),
+        HydrateFallback: EmptyRouteFallback,
       },
       {
         // 主功能区入口 —— 经过 LocalDbGate（localDb 就绪）才能进
@@ -73,7 +77,8 @@ export const router = createHashRouter([
           // 只挂 SidebarWindowLayout(50px chrome + RightSidebarShell),不挂完整壳。
           {
             path: 'sidebar-window',
-            element: <SidebarWindowLayout />,
+            lazy: () => import('@/components/layout/SidebarWindowLayout').then(({ SidebarWindowLayout }) => ({ Component: SidebarWindowLayout })),
+            HydrateFallback: EmptyRouteFallback,
             errorElement: <RouteErrorFallback variant="section" />,
           },
           {
@@ -268,7 +273,11 @@ export const router = createHashRouter([
                       },
                     ],
                   },
-                  { path: 'settings', element: <SettingsView /> },
+                  {
+                    path: 'settings',
+                    lazy: () => import('@/components/settings/SettingsView').then(({ SettingsView }) => ({ Component: SettingsView })),
+                    HydrateFallback: EmptyRouteFallback,
+                  },
                   {
                     path: 'cloud-settings',
                     lazy: () =>
@@ -278,7 +287,9 @@ export const router = createHashRouter([
                   },
                   {
                     path: 'plugins',
-                    lazy: () => import('@/features/plugin/GhostPluginPage').then(({ GhostPluginPage }) => ({ Component: GhostPluginPage })),
+                    lazy: () => loadPluginPage().then(({ GhostPluginPage }) => ({
+                      Component: GhostPluginPage,
+                    })),
                     HydrateFallback: EmptyRouteFallback,
                   },
                   {

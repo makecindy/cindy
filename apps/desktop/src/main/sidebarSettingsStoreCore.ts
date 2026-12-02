@@ -529,8 +529,9 @@ export async function savePinnedOrder(rawRequest: unknown): Promise<string[]> {
 export async function restoreLocalProjectVisibility(
   workingDir: string,
   ownerStamp: DataOwnerPushStamp,
+  assertCurrent?: () => void,
 ): Promise<boolean> {
-  return setLocalProjectHidden(workingDir, false, ownerStamp);
+  return setLocalProjectHidden(workingDir, false, ownerStamp, assertCurrent);
 }
 
 /** Host project tools share the sidebar's owner-scoped visibility mutation. */
@@ -538,11 +539,12 @@ export async function setLocalProjectHidden(
   workingDir: string,
   hidden: boolean,
   ownerStamp: DataOwnerPushStamp,
+  assertCurrent?: () => void,
 ): Promise<boolean> {
-  return setProjectHidden({ ...ownerStamp, projectKey: normalizeProjectKey(workingDir), hidden });
+  return setProjectHidden({ ...ownerStamp, projectKey: normalizeProjectKey(workingDir), hidden }, assertCurrent);
 }
 
-export async function setProjectHidden(rawRequest: unknown): Promise<boolean> {
+export async function setProjectHidden(rawRequest: unknown, assertCurrent?: () => void): Promise<boolean> {
   const request = requireWriteRequest(rawRequest);
   const projectKey = requireProjectKey(request.projectKey);
   if (typeof request.hidden !== 'boolean') {
@@ -562,6 +564,7 @@ export async function setProjectHidden(rawRequest: unknown): Promise<boolean> {
   try {
     nextSettings = await enqueueWrite(scopeKey, () =>
       store.updateAtomic((current) => {
+        assertCurrent?.();
         requireSidebarStoreAccess({ rejectSnapshotChange: true });
         const currentKeys = current.value.hiddenProjectKeys;
         const comparisonKey = projectKeyComparisonKey(projectKey, process.platform) ?? projectKey;

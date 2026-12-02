@@ -308,11 +308,16 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   }
 
   override connectAllNow(reason?: string, opts?: Parameters<DeviceLinkClient['connectNow']>[1]): void {
+    const crossAccountWasRunning = this.crossAccountRunning;
+    const legacyWasRunning = this.legacyRunning;
+    const wasStarted = this.started;
     this.connectNow(reason, opts);
     this.syncCrossAccount();
-    if (this.crossAccountRunning) this.crossAccount?.connectNow(reason, opts);
-    if (this.legacyRunning) this.legacy?.connectNow(reason, opts);
-    for (const connection of this.extraScopedConnections()) connection.connectNow(reason, opts);
+    if (crossAccountWasRunning && this.crossAccountRunning) this.crossAccount?.connectNow(reason, opts);
+    if (legacyWasRunning && this.legacyRunning) this.legacy?.connectNow(reason, opts);
+    if (wasStarted) {
+      for (const connection of this.extraScopedConnections()) connection.connectNow(reason, opts);
+    }
   }
 
   // ─── 汇总事件 ───────────────────────────────────────────────────────────────
@@ -385,7 +390,12 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
   private routePresence(peer: string, lost?: PresenceSnapshot): void {
     const carrier = this.connectionFor(peer);
     const current = this.presenceByConnection.get(carrier)?.get(peer);
-    const offline = lost?.online ? { ...lost, online: false, busy: false, remoteControlEnabled: false } : undefined;
+    const offline = lost?.online
+      ? (() => {
+          const { remoteDesktopEnabled: _stale, ...rest } = lost;
+          return { ...rest, online: false, busy: false, remoteControlEnabled: false };
+        })()
+      : undefined;
     for (const subscriber of this.presenceSubscribers) {
       const delivered = subscriber.delivered.get(peer);
       const snap = current ?? (delivered === lost ? offline : undefined);
@@ -458,6 +468,11 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
       connection => connection.onInboundPeerReleased(peer => { if (this.acceptsScopedEvent(connection, peer)) cb(peer); }));
   }
 
+  override onPeerSendProgress(cb: (peer: string) => void): () => void {
+    return this.both(super.onPeerSendProgress(peer => { if (this.acceptsScopedEvent(this, peer)) cb(peer); }),
+      connection => connection.onPeerSendProgress(peer => { if (this.acceptsScopedEvent(connection, peer)) cb(peer); }));
+  }
+
   override onReliableFrameBeforeLink(cb: (deviceId: string) => unknown): () => void {
     return this.both(super.onReliableFrameBeforeLink(peer => this.acceptsScopedEvent(this, peer) ? cb(peer) : undefined),
       connection => connection.onReliableFrameBeforeLink(peer => this.acceptsScopedEvent(connection, peer) ? cb(peer) : undefined));
@@ -501,6 +516,10 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     return this.routed(dst)?.getReliableSendQueueDepth(dst) ?? super.getReliableSendQueueDepth(dst);
   }
 
+  override hasReliableSendProgress(dst: string): boolean {
+    return this.routed(dst)?.hasReliableSendProgress(dst) ?? super.hasReliableSendProgress(dst);
+  }
+
   /** 两条连接上的链路合在一起；跨账号 peer 只在专用连接上。relay 往返不覆盖：它是主连接的。 */
   override getPeerLinkSnapshots(): DeviceLinkPeerLinkSnapshot[] {
     const own = super.getPeerLinkSnapshots().filter((s) => this.routed(s.deviceId) === null);
@@ -518,6 +537,9 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
         if (this.legacyOptions?.prefersPrimary?.(accepted) ?? (this.legacyOptions?.primaryCapability && accepted.capabilities?.includes(this.legacyOptions.primaryCapability))) {
           this.legacyRoutes.delete(dst); this.legacyPrefersPrimary.add(dst);
           this.routePresence(dst);
+          // Close the temporary probe link on the legacy connection so its direct-link
+          // negotiator does not stay active retrying WebRTC against an Agent-Net peer.
+          this.legacy?.closeLink(dst, 'user');
           const primary = () => super.openLink(dst, payload, timeoutMs);
           return this.legacyOptions?.openOnPrimary ? this.legacyOptions.openOnPrimary(dst, payload, timeoutMs, primary) : primary();
         }
@@ -550,10 +572,9 @@ export class RoutedDeviceLinkClient extends DeviceLinkClient {
     else super.sendInvokeResult(dst, requestId, payload);
   }
 
-  override sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): void {
+  override sendLinkAccept(dst: string, requestId: string, payload: LinkAcceptPayload): boolean {
     const connection = this.legacyReplies.delete(dst + '\0' + requestId) ? this.legacy : this.routed(dst);
-    if (connection) connection.sendLinkAccept(dst, requestId, payload);
-    else super.sendLinkAccept(dst, requestId, payload);
+    return connection ? connection.sendLinkAccept(dst, requestId, payload) : super.sendLinkAccept(dst, requestId, payload);
   }
 
   override sendPush(dst: string, channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): void {
