@@ -3911,7 +3911,9 @@ describe('OrcaTeamService', () => {
  *   补发资格与派单身份脱钩（派单回滚后资格丢失、新回合的回答被算到旧派单头上）、补报被拒收
  *   不留痕、同一派单的欠账不结清，这四条边界同样没有覆盖；补报送达后删掉派单身份会让 terminal
  *   收口被当成过期（Worker 卡在 running）、补发与在途的主动回报并发会让 Lead 收到两份、
- *   派单回滚恢复已主动回报过的资格、被抑制的终态仍留着资格，这四条同样没有覆盖。
+ *   派单回滚恢复已主动回报过的资格、被抑制的终态仍留着资格，这四条同样没有覆盖；派单收口后
+ *   主动回报的在途标记仍要挂在原派单上、B 接管期间送达仍算 A 的回报、被压住的终态 surface
+ *   时资格要恢复，这三条同样没有覆盖。
  * - 最小失败输入：派单 → 回合终止（轮末回报已发）→ 一段回合外定稿文字。
  * - tier：unit（内存 fake 的 auto-bridge 通道）。
  */
@@ -4295,6 +4297,163 @@ describe('OrcaTeamService out-of-turn worker report', () => {
     expect(leadMessages).toEqual([]);
     // 欠账留着：这一轮还没结束，Lead 仍然欠着这次派活的回报。
     expect(service.hasPendingWorkerReports('lead-1')).toBe(true);
+  });
+
+  it('waits for an in-flight manual report after the assignment was settled out of autoBridge', async () => {
+    const { leadMessages, sendAutoBridgeToLead } = createLeadMessages();
+    const { service } = createDeps({ sendAutoBridgeToLead });
+
+    await service.sendToWorker({
+      callerLeadSessionId: 'lead-1',
+      targetSessionId: 'worker-session-1',
+      message: '派子代理跑这件事',
+    });
+    service.captureWorkerTerminalTurn('worker-session-1');
+    // 轮末回报被接受：派单从 autoBridge 里移除，回合外窗口还开着。
+    await service.handleWorkerTerminalTurn({
+      sessionId: 'worker-session-1',
+      status: 'done',
+      finalText: '已启动子代理，正在等待其返回结果',
+    });
+    // 子代理此时发起 send_to_lead：autoBridge 已经没有条目，但在途标记要挂在原派单上。
+    const settle = service.captureLocalWorkerReport('worker-session-1');
+    const relay = service.reportOutOfTurnWorkerText('worker-session-1', '子代理的最终回答');
+    await settle(true);
+    await relay;
+
+    // 主动回报被接受 ⇒ Lead 只收一份，不再补发。
+    expect(leadMessages).toEqual([
+      '[Auto-bridged: worker 已完成，系统自动回传结果]\n\n已启动子代理，正在等待其返回结果',
+    ]);
+  });
+
+  it('relays after the assignment left autoBridge when the in-flight manual report was rejected', async () => {
+    const { leadMessages, sendAutoBridgeToLead } = createLeadMessages();
+    const { service } = createDeps({ sendAutoBridgeToLead });
+
+    await service.sendToWorker({
+      callerLeadSessionId: 'lead-1',
+      targetSessionId: 'worker-session-1',
+      message: '派子代理跑这件事',
+    });
+    await service.handleWorkerTerminalTurn({
+      sessionId: 'worker-session-1',
+      status: 'done',
+      finalText: '已启动子代理，正在等待其返回结果',
+    });
+    const settle = service.captureLocalWorkerReport('worker-session-1');
+    const relay = service.reportOutOfTurnWorkerText('worker-session-1', '子代理的最终回答');
+    await settle(false);
+    await relay;
+
+    // 主动回报被拒 ⇒ 资格还在，最终回答照补。
+    expect(leadMessages).toEqual([
+      '[Auto-bridged: worker 已完成，系统自动回传结果]\n\n已启动子代理，正在等待其返回结果',
+      '[Auto-bridged: worker 补充结果]\n\n子代理的最终回答',
+    ]);
+  });
+
+  it('settles the previous assignment when the supplement lands while the next dispatch is provisional', async () => {
+    const leadMessages: string[] = [];
+    let releaseSupplement!: () => void;
+    const supplementSent = new Promise<void>(resolve => { releaseSupplement = resolve; });
+    let acceptSupplement = false;
+    const sendAutoBridgeToLead = vi.fn(async (_leadSessionId: string, message: string) => {
+      leadMessages.push(message);
+      if (message.startsWith('[Auto-bridged: worker 补充结果]')) {
+        // 补发的投递在途：B 正好在这时接管成 provisional。
+        await supplementSent;
+        return { accepted: acceptSupplement };
+      }
+      return { accepted: false };
+    });
+    const { deps, service } = createDeps({ sendAutoBridgeToLead });
+
+    await service.sendToWorker({
+      callerLeadSessionId: 'lead-1',
+      targetSessionId: 'worker-session-1',
+      message: '第一次派单',
+    });
+    // 轮末那条中途回报被拒收：A 还欠着 Lead 的账。
+    await service.handleWorkerTerminalTurn({
+      sessionId: 'worker-session-1',
+      status: 'done',
+      finalText: '已启动子代理，正在等待其返回结果',
+    });
+    expect(service.hasPendingWorkerReports('lead-1')).toBe(true);
+
+    // 补发开始投递（此刻 A 仍是现役派单），随后 B 接管、最终失败回滚。
+    const relay = service.reportOutOfTurnWorkerText('worker-session-1', '子代理的最终回答');
+    let settleB!: () => void;
+    let failB!: () => void;
+    const bAccepted = new Promise<void>(resolve => { settleB = resolve; });
+    const bFailing = new Promise<void>(resolve => { failB = resolve; });
+    deps.dispatchWorkerMessage = vi.fn(async (params) => {
+      await params.onAccepted?.();
+      settleB();
+      // 先停在 provisional 窗口里，等补发的送达结果回来再失败。
+      await bFailing;
+      throw new Error('dispatch failed after accept');
+    });
+    const b = service.sendToWorker({
+      callerLeadSessionId: 'lead-1',
+      targetSessionId: 'worker-session-1',
+      message: '第二次派单',
+    });
+    await bAccepted;
+    // 送达结果此时才回来：B 已经是 provisional，A 退成 previousPendingIdentity。
+    acceptSupplement = true;
+    releaseSupplement();
+    await relay;
+    failB();
+    await expect(b).resolves.toMatchObject({ ok: false });
+
+    // B 回滚把 A 恢复成现役派单：账已经在 B 接管期间结清，Lead 不该再被压住。
+    expect(leadMessages.at(-1)).toBe('[Auto-bridged: worker 补充结果]\n\n子代理的最终回答');
+    expect(service.hasPendingWorkerReports('lead-1')).toBe(false);
+  });
+
+  it('restores the out-of-turn eligibility when a suppressed terminal becomes the product terminal', async () => {
+    const { leadMessages, sendAutoBridgeToLead } = createLeadMessages();
+    const { service } = createDeps({ sendAutoBridgeToLead });
+
+    await service.sendToWorker({
+      callerLeadSessionId: 'lead-1',
+      targetSessionId: 'worker-session-1',
+      message: '派子代理跑这件事',
+    });
+    // 终态先被抑制（auto-resume 拥有这次失败），随后放弃、终态 surface 成产品终态。
+    const capture = service.captureWorkerTerminalTurn('worker-session-1');
+    service.revokeOutOfTurnWorkerTarget('worker-session-1', capture);
+    service.restoreOutOfTurnWorkerTarget(capture);
+    await service.reportOutOfTurnWorkerText('worker-session-1', '子代理的最终回答');
+
+    expect(leadMessages).toEqual([
+      '[Auto-bridged: worker 补充结果]\n\n子代理的最终回答',
+    ]);
+  });
+
+  it('does not restore the eligibility when the worker reported or the user stopped before surfacing', async () => {
+    const { leadMessages, sendAutoBridgeToLead } = createLeadMessages();
+    const { service, setManualInterrupt } = createDeps({ sendAutoBridgeToLead });
+
+    await service.sendToWorker({
+      callerLeadSessionId: 'lead-1',
+      targetSessionId: 'worker-session-1',
+      message: '派子代理跑这件事',
+    });
+    const reported = service.captureWorkerTerminalTurn('worker-session-1');
+    service.revokeOutOfTurnWorkerTarget('worker-session-1', reported);
+    const settle = service.captureLocalWorkerReport('worker-session-1');
+    await settle(true);
+    // Worker 已主动回报：放弃时不该把资格放回来。
+    service.restoreOutOfTurnWorkerTarget(reported);
+    await service.reportOutOfTurnWorkerText('worker-session-1', 'Worker 自己的回报');
+
+    setManualInterrupt('input_stop');
+    await service.reportOutOfTurnWorkerText('worker-session-1', '用户已经停了');
+
+    expect(leadMessages).toEqual([]);
   });
 });
 
