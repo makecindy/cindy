@@ -355,6 +355,7 @@ export function parseMobileMarkdownDocument(
   let listQuoteSeed: { content: string; column: number; ownsBlockComment: boolean; hasLiteral: boolean } | undefined;
   let listReferenceFence: { column: number; fence: ParsedOpeningCodeFence | '$$' } | undefined;
   let listReferenceCodeColumn: number | undefined;
+  let closedListChild: { nextLine: number; column: number } | undefined;
 
   const rememberContainerParagraph = (content: string, endLine: number, startedInHtmlBlock: boolean, contentIndent?: number) => {
     // Lazy paragraph continuation still belongs to the Markdown container,
@@ -686,13 +687,15 @@ export function parseMobileMarkdownDocument(
     if (!isIndentedReferenceCodeLine && hasReferenceContext && paragraphIndentedCodeLines === paragraph.length
       && index !== containerParagraphEnd && !lineStartsInComment && !insideReferenceHtml && !referenceHtmlBlock) {
       const indent = leadingIndentColumns(line);
-      const owner = referenceListColumns.filter(column => column <= indent).at(-1);
+      const afterClosedChild = closedListChild?.nextLine === index ? closedListChild : undefined;
+      const owner = afterClosedChild && indent >= afterClosedChild.column
+        ? afterClosedChild.column : referenceListColumns.filter(column => column <= indent).at(-1);
       // Less indentation than a wide marker's content column can still
       // lazily continue its prose unless a blank line separated the blocks.
       const startsNewBlock = index === 0 || !lines[index - 1].trim();
       if (owner === undefined) {
         isIndentedReferenceCodeLine = indent >= 4 && (referenceListColumns.length === 0 || startsNewBlock);
-      } else if (startsNewBlock && indent - owner >= 4) {
+      } else if ((startsNewBlock || afterClosedChild?.column === owner) && indent - owner >= 4) {
         listReferenceCodeColumn = owner + 4;
         isIndentedReferenceCodeLine = true;
       }
@@ -895,6 +898,11 @@ export function parseMobileMarkdownDocument(
       }
       if (opensListCode) listReferenceCodeColumn = literalColumn + 4;
       const canOpenListMarkup = canOpenListLiteral && !opensListCode;
+      // A marker-line heading or separator cannot have a lazy paragraph
+      // continuation. Remember its content column for the next physical line.
+      if (canOpenListMarkup && !listQuoteSeed && isReferenceBlockBoundary(literalContent, false)) {
+        closedListChild = { nextLine: index + 1, column: literalColumn };
+      }
       const opensListComment = canOpenListMarkup && /^ {0,3}<!--/.test(literalContent);
       const listRawEnd = opensListComment ? /-->/ : canOpenListMarkup ? referenceRawHtmlEnd(literalContent) : undefined;
       // Container-owned comments must not also live in the document's inline
