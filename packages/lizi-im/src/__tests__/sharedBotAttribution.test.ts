@@ -102,6 +102,16 @@ describe('Telegram 群聊署名拼装与防双署名', () => {
     expect(appendTelegramGroupHtmlSignature(alreadySigned, 'Dash', 'zh-CN')).toBe(alreadySigned);
   });
 
+  it('代码块中的署名样例不阻止外部署名，也不会被历史上下文删掉', () => {
+    const example = '```text\n— Example 的 Cindy';
+    expect(hasTrailingSharedBotSignature(example)).toBe(false);
+    const signed = appendTelegramGroupMarkdownSignature(example, 'Dash');
+    expect(signed).toBe(example + '\n```\n\n*— Dash 的 Cindy*');
+    expect(appendTelegramGroupMarkdownSignature(signed, 'Dash')).toBe(signed);
+    expect(stripTrailingSharedBotSignature(example)).toBe(example);
+    expect(formatSharedBotGroupAuthor('Cindy(bot)', { isBot: true, fallbackText: example })).toBe('Cindy(bot)');
+  });
+
   it('空正文、NO_REPLY 或无可读主人名时原样返回', () => {
     expect(appendTelegramGroupMarkdownSignature('', 'Dash')).toBe('');
     expect(appendTelegramGroupMarkdownSignature('  ', 'Dash')).toBe('  ');
@@ -112,6 +122,23 @@ describe('Telegram 群聊署名拼装与防双署名', () => {
 });
 
 describe('群上下文身份标注与末尾署名降噪', () => {
+  it.each(['Alice·Smith', 'Alice • other', 'yours', '你的'])('旧服务端的显示名 %j 不被解释为归属标记', (ownerName) => {
+    const author = `Cindy(bot · ${ownerName})`;
+    const stored = normalizeSharedBotStoredAuthor({ name: author, isBot: true }, '101');
+    expect(formatSharedBotGroupAuthor(stored, { isBot: true, currentOwnerName: 'Dash' })).toBe(author);
+    expect(formatSharedBotGroupAuthor(stored, { isBot: true, currentOwnerName: ownerName })).toBe(
+      `Cindy(bot · ${ownerName} · 你的)`,
+    );
+  });
+
+  it('只有结构化归属能在入窗时写入自己的 Cindy 标记', () => {
+    const stored = normalizeSharedBotStoredAuthor(
+      { name: 'Cindy(bot · Fico) · 你的', isBot: true },
+      '101',
+    );
+    expect(formatSharedBotGroupAuthor(stored, { isBot: true, currentOwnerName: 'Dash' })).toBe('Cindy(bot · Fico)');
+  });
+
   it('区分自己的 Cindy 与其他成员的 Cindy，并兼容结构化 ownerPrincipalId 防重名冲突', () => {
     expect(
       formatSharedBotGroupAuthor('Cindy(bot · Dash)', { isBot: true, currentOwnerName: '@Dash' }),

@@ -20,6 +20,7 @@ const OWNER_NAME_MAX_CHARS = 40;
 const SIGNATURE_LINE_MAX_CHARS = 120;
 
 const CINDY_BOT_AUTHOR_PREFIX = /^cindy\s*\(\s*bot(?:\s*[·•]\s*(.*))?\s*\)$/i;
+const STORED_OWNERSHIP_SUFFIX = /\) · (你的|其他成员)$/;
 const BARE_NUMERIC_ID = /^-?\d+$/;
 const RAW_FEISHU_ID = /^(?:ou|on)_[0-9a-f]{16,}$/i;
 
@@ -131,11 +132,7 @@ function parseSignatureLineOwner(line: string): string | null {
 
 /** 判断文本末尾最后一行是否已经带有同类 Cindy 主人署名（幂等防双署名）。 */
 export function hasTrailingSharedBotSignature(text: string): boolean {
-  const trimmed = text.trimEnd();
-  if (!trimmed) return false;
-  const lastNewline = trimmed.lastIndexOf('\n');
-  const lastLine = trimmed.slice(lastNewline + 1);
-  return parseSignatureLineOwner(lastLine) !== null;
+  return extractOwnerFromTrailingSignature(text) !== null;
 }
 
 /** 从正文末尾的系统署名提取主人显示名（仅用于 bot 消息兜底识别）。 */
@@ -144,7 +141,8 @@ export function extractOwnerFromTrailingSignature(text: string): string | null {
   if (!trimmed) return null;
   const lastNewline = trimmed.lastIndexOf('\n');
   const lastLine = trimmed.slice(lastNewline + 1);
-  return parseSignatureLineOwner(lastLine);
+  const owner = parseSignatureLineOwner(lastLine);
+  return owner && !findUnclosedCodeFence(trimmed) ? owner : null;
 }
 
 /**
@@ -155,18 +153,12 @@ export function stripTrailingSharedBotSignature(text: string): string {
   const trimmed = text.trimEnd();
   if (!trimmed) return text;
   const lastNewline = trimmed.lastIndexOf('\n');
-  const lastLine = trimmed.slice(lastNewline + 1);
-  if (parseSignatureLineOwner(lastLine) === null) return text;
-  if (lastNewline === -1) return text;
+  if (lastNewline === -1 || !hasTrailingSharedBotSignature(trimmed)) return text;
   const body = trimmed.slice(0, lastNewline).trimEnd();
   return body.length > 0 ? body : text;
 }
 
-/**
- * 若 Markdown 正文末尾存在未闭合的代码块围栏（常见于流式输出中途），先补上闭合围栏，
- * 确保后续拼接的署名始终落在代码块之外、不破坏排版。
- */
-export function closeUnclosedCodeFence(markdown: string): string {
+function findUnclosedCodeFence(markdown: string): string | null {
   const lines = markdown.split('\n');
   let openChar: '`' | '~' | null = null;
   let openLen = 0;
@@ -194,8 +186,13 @@ export function closeUnclosedCodeFence(markdown: string): string {
       }
     }
   }
-  if (openChar === null) return markdown;
-  return `${markdown}\n${openChar.repeat(openLen)}`;
+  return openChar?.repeat(openLen) ?? null;
+}
+
+/** 补上未闭合的代码块围栏，确保署名落在代码块之外。 */
+export function closeUnclosedCodeFence(markdown: string): string {
+  const fence = findUnclosedCodeFence(markdown);
+  return fence ? `${markdown}\n${fence}` : markdown;
 }
 
 /**
@@ -262,38 +259,24 @@ export function isBareCindyBotAuthor(authorName: string): boolean {
 }
 
 /**
- * 解析 `Cindy(bot)` / `Cindy(bot · <主人名>)` / `Cindy(bot · <主人名> · 你的)` /
- * `Cindy(bot · <主人名> · 其他成员)` 形态；非 Cindy bot 返回 null。
+ * 解析官方群历史的作者名。只有括号外的本地标记表示已验证的归属。
  */
 export function parseCindyBotAuthor(authorName: string): ParsedCindyBotAuthor | null {
-  const match = authorName.trim().match(CINDY_BOT_AUTHOR_PREFIX);
+  const label = authorName.trim();
+  const suffix = label.match(STORED_OWNERSHIP_SUFFIX);
+  const name = suffix ? label.slice(0, suffix.index! + 1) : label;
+  const match = name.match(CINDY_BOT_AUTHOR_PREFIX);
   if (!match) return null;
-  const detail = (match[1] ?? '').trim();
-  if (!detail) return { ownerName: null, ownership: 'unknown' };
-  const parts = detail
-    .split(/[·•]/)
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0);
-  if (parts.length === 0) return { ownerName: null, ownership: 'unknown' };
-
-  let ownership: 'self' | 'other' | 'unknown' = 'unknown';
-  const last = parts[parts.length - 1]!;
-  if (last === '你的' || last.toLowerCase() === 'yours') {
-    ownership = 'self';
-    parts.pop();
-  } else if (last === '其他成员' || last.toLowerCase() === 'other') {
-    ownership = 'other';
-    parts.pop();
-  }
-  const rawOwner = parts.join(' ').trim();
-  const ownerName = rawOwner ? sanitizeSharedBotOwnerName(rawOwner) : null;
-  return { ownerName, ownership };
+  return {
+    ownerName: sanitizeSharedBotOwnerName(match[1]),
+    ownership: suffix ? (suffix[1] === '你的' ? 'self' : 'other') : 'unknown',
+  };
 }
 
 /**
  * 官方共享 Bot 的 `group.message` 入窗时规范化 `author` 字符串（无需改 SQLite schema）：
  *   - 若协议携带了结构化 `ownerPrincipalId`，按与当前绑定 `principalId` 精确比对结果写入
- *     `Cindy(bot · <主人名> · 你的)` 或 `Cindy(bot · <主人名> · 其他成员)`（同名不混淆）；
+ *     括号外的本地归属标记（同名不混淆，不从入站名称继承标记）；
  *   - 若未携带 `ownerPrincipalId`，兼容保留服务端传入的 `Cindy(bot · <主人名>)`，并在裸
  *     `Cindy(bot)` 时优先补齐结构化 `ownerName` 或正文末尾署名中的主人名；
  *   - 非 bot 消息原样保留。
@@ -315,24 +298,13 @@ export function normalizeSharedBotStoredAuthor(
     parsed?.ownerName ??
     (parsed && text ? extractOwnerFromTrailingSignature(text) : null);
 
+  const label = resolvedOwner ? `Cindy(bot · ${resolvedOwner})` : 'Cindy(bot)';
   if (author.ownerPrincipalId) {
-    if (author.ownerPrincipalId === currentPrincipalId) {
-      return resolvedOwner ? `Cindy(bot · ${resolvedOwner} · 你的)` : 'Cindy(bot · 你的)';
-    }
-    return resolvedOwner ? `Cindy(bot · ${resolvedOwner} · 其他成员)` : 'Cindy(bot · 其他成员)';
+    const ownership = author.ownerPrincipalId === currentPrincipalId ? '你的' : '其他成员';
+    return `${label} · ${ownership}`;
   }
 
-  if (parsed) {
-    if (parsed.ownership === 'self') {
-      return resolvedOwner ? `Cindy(bot · ${resolvedOwner} · 你的)` : 'Cindy(bot · 你的)';
-    }
-    if (parsed.ownership === 'other') {
-      return resolvedOwner ? `Cindy(bot · ${resolvedOwner} · 其他成员)` : 'Cindy(bot · 其他成员)';
-    }
-    if (resolvedOwner) {
-      return `Cindy(bot · ${resolvedOwner})`;
-    }
-  }
+  if (parsed && (resolvedOwner || parsed.ownership !== 'unknown')) return label;
   return author.name;
 }
 
