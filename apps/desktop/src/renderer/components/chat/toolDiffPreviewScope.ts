@@ -41,6 +41,6 @@ export function useVerifiedToolDiffPreviewScope(
       return null;
     }
     // The scope still changes if the mirror is removed and restored before React commits.
-    return JSON.stringify([scope, remoteProjectsStore.getDeviceLifecycleEpoch(ownerDeviceId)]);
+    return JSON.stringify([scope, remoteProjectsStore.getDeviceAccessEpoch(ownerDeviceId)]);
   });
 }

@@ -400,9 +400,19 @@ class BuildGraphTest(unittest.TestCase):
     def test_only_https_mirrors_of_known_downloads_can_be_overridden(self):
         self.assertEqual(build.source_args(['DEBIAN_SNAPSHOT_URL=https://mirror.example.com/a?b=c']),
                          {'DEBIAN_SNAPSHOT_URL': 'https://mirror.example.com/a?b=c'})
-        declared = {line.split()[1].split('=')[0] for name in ('Dockerfile', 'runtime-base/Dockerfile')
-                    for line in (HERE / name).read_text().splitlines() if line.startswith('ARG ')}
+        recipes = [(HERE / name).read_text() for name in ('Dockerfile', 'runtime-base/Dockerfile')]
+        declared = {line.split()[1].split('=')[0] for text in recipes
+                    for line in text.splitlines() if line.startswith('ARG ')}
         self.assertLessEqual(set(build.SOURCE_ARGS), declared)
+        # Conversely, every download is checksum-pinned and its URL can name a mirror.
+        downloads = [line for text in recipes for line in text.replace('\\\n', ' ').splitlines()
+                     if line.startswith('ADD ')]
+        self.assertGreaterEqual(len(downloads), 11)
+        for line in downloads:
+            with self.subTest(download=line):
+                match = re.fullmatch(r'ADD --checksum=sha256:[0-9a-f]{64} +\$\{([A-Z_]+)\} \S+', line)
+                self.assertIsNotNone(match)
+                self.assertIn(match.group(1), build.SOURCE_ARGS)
         for bad in ['DEBIAN_SNAPSHOT_URL', 'DEBIAN_SNAPSHOT_URL=http://mirror.example.com',
                     'NODE_IMAGE=https://mirror.example.com', 'CHROME_DEB_URL=https://a b']:
             with self.subTest(value=bad), self.assertRaisesRegex(ValueError, 'INVALID_SOURCE_ARG'):
@@ -455,10 +465,22 @@ class RuntimeLayerTest(unittest.TestCase):
                          (HERE / 'runtime-support/chromium-compat').read_bytes())
         self.assertEqual((self.layer / 'etc/xdg/xfce4/helpers.rc').read_bytes(),
                          (HERE / 'runtime-desktop-xfce/helpers.rc').read_bytes())
+        self.assertEqual((self.layer / 'etc/profile.d/cindy-user-tools.sh').read_bytes(),
+                         (HERE / 'runtime-desktop-xfce/cindy-user-tools.sh').read_bytes())
         self.assertIn(b'X-XFCE-Binaries=cindy-dock-chrome;',
                       (self.layer / 'usr/share/xfce4/helpers/cindy-cloud-chrome.desktop').read_bytes())
         self.assertEqual((self.layer / 'usr/local/bin/codex').readlink(),
                          Path('/opt/cindy/resources/cloud-runtimes/codex/bin/codex'))
+        # The installed Skill writer finds the Skills installed beside it.
+        home = self.root / 'home'
+        home.mkdir()
+        subprocess.run([sys.executable, '-I', str(self.layer / 'usr/local/share/cindy/agent-skills/apply-agent-skills.py')],
+                       check=True, env={'HOME': str(home)})
+        skills = sorted((HERE / 'runtime-skills').glob('*/SKILL.md'))
+        self.assertTrue(skills)
+        for skill in skills:
+            copy = home / '.agents/skills' / skill.parent.name / 'SKILL.md'
+            self.assertEqual(copy.read_bytes(), skill.read_bytes())
 
     def test_installed_programs(self):
         installed = {p.relative_to(self.layer / 'usr/local').as_posix()
@@ -468,14 +490,46 @@ class RuntimeLayerTest(unittest.TestCase):
             'bin/cindy-dock-terminal', 'bin/cindy-dock-chrome', 'bin/claude', 'bin/codex',
             'lib/cindy/xfce-session', 'lib/cindy/keyring-check.mjs', 'lib/cindy/seccomp.json',
             'lib/cindy/github-device-login.py'})
-        # Everything the wrapper starts from this layer is installed.
+        # Everything the wrapper starts from this layer is installed; node is the base's.
         wrapper = (self.layer / 'usr/local/bin/cindy-linux-desktop').read_text()
-        for name in re.findall(r'/usr/local/(lib/cindy/[a-z.-]+|bin/[a-z.-]+)', wrapper):
+        for name in set(re.findall(r'/usr/local/(lib/cindy/[a-z.-]+|bin/[a-z.-]+)', wrapper)) - {'bin/node'}:
             self.assertIn(name, installed)
+        # So is every helper the session runs. Its Skill step may fail without stopping
+        # the desktop, which would hide a wrong path.
+        session = (self.layer / 'usr/local/lib/cindy/xfce-session').read_text()
+        helpers = re.findall(r'/usr/local/share/cindy/[\w./-]+', session)
+        self.assertIn('/usr/local/share/cindy/agent-skills/apply-agent-skills.py', helpers)
+        for helper in helpers:
+            self.assertTrue((self.layer / helper.lstrip('/')).is_file(), helper)
+
+    def test_startup_ignores_interpreters_installed_by_the_user(self):
+        # PATH starts with directories in the home. A node or python3 that a user or a
+        # tool manager puts there must not run the PID 1 wrapper, the desktop session or
+        # the health probe; a broken one would otherwise stop the instance from starting.
+        for name in ['usr/local/bin/cindy-linux-desktop', 'usr/local/lib/cindy/xfce-session']:
+            with self.subTest(script=name):
+                script = (self.layer / name).read_text()
+                self.assertNotRegex(script, r'(?m)(^|[\s;&|(])(node|python3?)\s')
+                self.assertRegex(script, r'(/usr/local/bin/node|/usr/bin/python3) ')
+        probe = (self.layer / 'usr/local/bin/cindy-cloud-healthcheck.mjs').read_text()
+        self.assertEqual(probe.splitlines()[0], '#!/usr/local/bin/node')
+
+    def test_login_shells_keep_the_home_tool_directories_first(self):
+        # /etc/profile resets PATH for login shells, and agents run commands in login shells.
+        profile = self.layer / 'etc/profile.d/cindy-user-tools.sh'
+        tools, system = '/home/u/.local/bin:/home/u/.local/share/mise/shims', '/usr/local/bin:/usr/bin:/bin'
+        def login_path(path, times=1):
+            command = '. "$0"; ' * times + 'printf %s "$PATH"'
+            return subprocess.run(['/bin/sh', '-c', command, str(profile)], env={'HOME': '/home/u', 'PATH': path},
+                                  capture_output=True, text=True, check=True).stdout
+        self.assertEqual(login_path(system), f'{tools}:{system}')
+        self.assertEqual(login_path(system, times=2), f'{tools}:{system}')
+        self.assertEqual(login_path(f'{tools}:{system}'), f'{tools}:{system}')
 
     def test_shell_scripts_parse(self):
         desktop = HERE / 'runtime-desktop-xfce'
-        for script in [desktop / 'cindy-linux-desktop', desktop / 'xfce-session', desktop / 'plank/build.sh',
+        for script in [desktop / 'cindy-linux-desktop', desktop / 'xfce-session', desktop / 'cindy-user-tools.sh',
+                       desktop / 'plank/build.sh',
                        HERE / 'build-runtime.sh', HERE / 'prepare-linux.sh']:
             subprocess.run(['bash', '-n', str(script)], check=True)
 

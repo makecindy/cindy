@@ -4,6 +4,13 @@ import type { ClaudeSubscriptionUsageSnapshot } from './claudeSubscriptionUsage.
 import type { OpenAiGroupAccount } from './openAiAccountGroup.js';
 
 export const SUBSCRIPTION_ACCOUNTS_CHANNEL = 'maker:subscription-accounts';
+/** Fixed reasons carried by SUBSCRIPTION_ACCOUNT_FAILED for local plugin sign-ins. */
+export const pluginLoginErrorKeys = new Map([
+  ['timeout', 'subscriptionAccounts.pluginLoginTimeout'],
+  ['login_in_progress', 'subscriptionAccounts.pluginLoginBusy'],
+  ['login_unsupported', 'subscriptionAccounts.pluginLoginUnsupported'],
+  ['login_invalid_secret', 'subscriptionAccounts.pluginLoginInvalidSecret'],
+]);
 export const SUBSCRIPTION_ACCOUNTS_CHANGED = 'subscription-accounts:changed';
 /** Appended to legacy remote quota queries when the caller needs the CLI default account itself. */
 export const DEFAULT_ACCOUNT_USAGE_SCOPE = 'default-subscription-account';
@@ -156,6 +163,8 @@ export interface SubscriptionAccountView extends Omit<SubscriptionAccountConfig,
   apiKey?: { connectionId: string; checks: NonNullable<OpenAiGroupAccount['checks']> };
   /** Owner-only verified account/workspace digest, for duplicate quota presentation. */
   accountKey?: string;
+  /** Optional owner-chosen display label for this account; never replaces `identity`. */
+  label?: string;
   legacy?: boolean;
   identity?: string;
   plan?: string;
@@ -177,7 +186,19 @@ export interface SubscriptionAccountView extends Omit<SubscriptionAccountConfig,
   /** Advisory diagnosis only; absent on older hosts. Never includes CLI output. */
   authIssue?: 'codex-provider-managed-auth' | 'claude-account-mismatch' | 'account-mismatch'
     /** 2026-11-24: the long-lived token appears to belong to another account than this one. */
-    | 'claude-token-account-mismatch';
+    | 'claude-token-account-mismatch'
+    /**
+     * 2026-11-29: a plugin engine account is signed in, but its provider wants it verified in a
+     * browser first (status `unavailable` for older views). `verificationUrl` is the page to open.
+     */
+    | 'verification-required';
+  /** https page that finishes `verification-required`; opened only by an explicit click. */
+  verificationUrl?: string;
+  /**
+   * 2026-11-29, plugin engines: with `account-mismatch`, the account the CLI is signed in as now;
+   * `identity` then stays the account this row stands for. Older hosts omit it.
+   */
+  signedInIdentity?: string;
   running: number;
   usage?: SubscriptionAccountUsage;
 }
@@ -214,7 +235,7 @@ export interface PluginEnginePoolInfo {
   separate?: true;
 }
 export type SubscriptionAccountCommand =
-  | { action: 'read'; providerId: string; taskId?: string }
+  | { action: 'read'; providerId: string; taskId?: string; retryStatus?: true | string }
   /** Advisory login presentation only; never binds detected system credentials. */
   | { action: 'preview'; providerId: SubscriptionProvider }
   /**
@@ -260,6 +281,8 @@ export type SubscriptionAccountCommand =
       /** null clears the setting: unlimited concurrency. */
       limit?: number | null;
       weight?: number;
+      /** null clears the custom display label and restores the default account identity. */
+      label?: string | null;
     };
 
 /**

@@ -38,6 +38,11 @@ export interface PersonalChannelState {
   companionBotId: string | null;
   /** 可选的侧栏本机项目(名字与「项目与模型」一致)。 */
   projects: Array<{ dir: string; name: string }>;
+  /**
+   * 选了项目时, 这个项目在「项目与模型」里此刻解析出的模型(含智能路由), 供设置页「跟随项目」显示;
+   * 没选项目或解析不出时缺省 / null。
+   */
+  projectModel?: string | null;
 }
 
 /**
@@ -289,3 +294,20 @@ export const BOT_IM_CONNECT_TIMEOUT_REASON = 'timeout';
 /** Local-only settings: passwords are write-only and an empty value retains the saved password. */
 export type BotIMessageConfig = Omit<Extract<BotImConnectionAddInput, { channel: 'imessage' }>, 'botId' | 'channel' | 'password'>;
 export type BotIMessageUpdateInput = BotIMessageConfig & { password?: string };
+
+/** 伙伴自有飞书连接的扫码授权: main 只回验证信息与轮次, 凭证不经过 renderer。 */
+export interface BotImFeishuRegistrationBeginResult {
+  ok: boolean;
+  userCode?: string;
+  verificationUrl?: string;
+  expiresIn?: number;
+  runId?: number;
+  error?: string;
+}
+
+export interface BotImFeishuRegistrationStatus {
+  status: 'pending' | 'success' | 'expired' | 'cancelled' | 'error';
+  /** 产生该结果的授权轮次; renderer 据此丢弃旧轮次。 */
+  runId?: number;
+  error?: string;
+}

@@ -38,7 +38,7 @@
  * - tier:unit(jsdom + testing-library,走真实组件入口;CodeMirror / Markdown 渲染引擎
  *   按仓库既有做法换成桩)。另开一个文件而不是并入 agentActionRowRendering.test.ts,
  *   是因为那个文件把预览整族 mock 掉了,合进去就再也测不到真实浮层。
- * - 实测耗时:单文件 vitest run 用时 612ms(用例 526ms + 126ms)。
+ * - 实测耗时:单文件 vitest run（最多 2 worker）约 4.18s，其中用例约 695ms。
  */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -346,7 +346,14 @@ it('clears the diff and blocks reopening when the mirror is revoked with its rou
   const view = render(<MirroredHarness />);
   try {
     fireEvent.click(screen.getByRole('button'));
-    expect(diffOverlay()).toBeTruthy();
+    const opened = diffOverlay();
+    expect(opened).toBeTruthy();
+    // A transient disconnect retains the authorized task mirror. It must not
+    // close the diff the user is reading; the revocation below must close it.
+    act(() => remoteProjectsStore.markDeviceConnecting(deviceId));
+    expect(diffOverlay()).toBe(opened);
+    act(() => remoteProjectsStore.markDeviceDisconnected(deviceId));
+    expect(diffOverlay()).toBe(opened);
     act(() => remoteProjectsStore.removeDevice(deviceId));
     expect(remoteProjectsStore.getSessionDeviceId(SESSION_ID)).toBe(deviceId);
     expect(diffOverlay()).toBeNull();
@@ -359,6 +366,14 @@ it('clears the diff and blocks reopening when the mirror is revoked with its rou
     expect(diffOverlay()).toBeTruthy();
     act(() => {
       remoteProjectsStore.removeDevice(deviceId);
+      restoreAccess();
+    });
+    expect(diffOverlay()).toBeNull();
+
+    fireEvent.click(screen.getByRole('button'));
+    expect(diffOverlay()).toBeTruthy();
+    act(() => {
+      remoteProjectsStore.clear();
       restoreAccess();
     });
     expect(diffOverlay()).toBeNull();

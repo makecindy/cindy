@@ -37,30 +37,37 @@ function createHarness() {
   const abandons: Array<{ sessionId: string; message?: string }> = [];
   const surfaced: Array<{ sessionId: string; detail: SuppressedTurnError }> = [];
   const orcaFinalized: Array<{ sessionId: string; payload: OrcaSuppressedTerminal }> = [];
+  const orcaFinalizedRestored: boolean[] = [];
   const autoResumeFailed: Array<{ sessionId: string; attemptToken?: number }> = [];
   const groupFinalized: BotGroupLaneTerminal[] = [];
+  const logs: Array<{ message: string; fields?: Record<string, unknown> }> = [];
   const deps: AutoResumeBookkeepingDeps = {
     persistSuppressedError: (sessionId, detail) => persisted.push({ sessionId, detail }),
     surfaceSuppressedError: (sessionId, detail) => surfaced.push({ sessionId, detail }),
-    finalizeOrcaSuppressedTerminal: (sessionId, payload) =>
-      orcaFinalized.push({ sessionId, payload }),
+    finalizeOrcaSuppressedTerminal: (sessionId, payload, restoredRecovery) => {
+      orcaFinalized.push({ sessionId, payload });
+      orcaFinalizedRestored.push(restoredRecovery === true);
+    },
     finalizeBotGroupSuppressedTerminal: terminal => groupFinalized.push(terminal),
     markOutcome: (sessionId, clientId, outcome) => outcomes.push({ sessionId, clientId, outcome }),
     rollbackGuardPendingResume: (sessionId) => guardRollbacks.push(sessionId),
     abandonTakeover: (sessionId, message) =>
       abandons.push({ sessionId, ...(message !== undefined ? { message } : {}) }),
     onAutoResumeFailed: (sessionId, attemptToken) => autoResumeFailed.push({ sessionId, attemptToken }),
+    log: (message, fields) => logs.push({ message, fields }),
   };
   return {
     book: new AutoResumeBookkeeping(deps),
     persisted,
     surfaced,
     orcaFinalized,
+    orcaFinalizedRestored,
     groupFinalized,
     outcomes,
     guardRollbacks,
     abandons,
     autoResumeFailed,
+    logs,
   };
 }
 
@@ -796,6 +803,29 @@ describe('Orca L2 terminal 与 suppressed error 共用 owner', () => {
     expect(stopped.book.flushSuppressedErrorForRetry('s1', 'retry-1')).toBe(true);
     expect(stopped.orcaFinalized).toEqual([]);
   });
+  it('finalize 与 claimed retry 回滚透传 restoredRecovery，便于替身运行时重绑状态边界', () => {
+    const plain = createHarness();
+    const payload = createOrcaTerminal({ diagnostic: 'eof' });
+    plain.book.beginAttempt('s1', 1);
+    plain.book.stashSuppressedError('s1', { message: 'eof' }, 1);
+    plain.book.stashOrcaSuppressedTerminal('s1', payload);
+    plain.book.finalizeSuppressedError('s1', 1, { surfaceBanner: true });
+    expect(plain.orcaFinalizedRestored).toEqual([false]);
+
+    const restored = createHarness();
+    restored.book.beginAttempt('s1', 2);
+    restored.book.stashSuppressedError('s1', { message: 'eof' }, 2);
+    restored.book.stashOrcaSuppressedTerminal('s1', payload);
+    restored.book.finalizeSuppressedError('s1', 2, { surfaceBanner: true, restoredRecovery: true });
+    expect(restored.orcaFinalizedRestored).toEqual([true]);
+
+    const claimed = createHarness();
+    claimed.book.stashSuppressedError('s1', { message: 'eof' });
+    claimed.book.stashOrcaSuppressedTerminal('s1', payload);
+    claimed.book.claimSuppressedErrorForRetry('s1', 'retry-1', 'manual');
+    expect(claimed.book.surfaceSuppressedErrorForRetry('s1', 'retry-1')).toBe(true);
+    expect(claimed.orcaFinalizedRestored).toEqual([true]);
+  });
 });
 
 describe('shouldSkipOrcaWorkerTerminal', () => {
@@ -931,5 +961,79 @@ describe('shouldSkipOrcaWorkerTerminal', () => {
     h.book.teardown('s1');
     expect(h.book.hasFailedTurnCompletionTail('s1')).toBe(false);
     expect(h.book.consumeFailedTurnCompletionTail('s1', 5)).toBe(false);
+  });
+});
+
+describe('AutoResumeBookkeeping.rescheduleWaitingDelay & failure diagnostics', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('shortens a waiting timer for the exact attempt without lengthening or touching fired/mismatched timers', () => {
+    const h = createHarness();
+    const fired = vi.fn();
+    h.book.beginAttempt('s1', 3);
+    h.book.schedule('s1', 3, 6_000, fired);
+
+    expect(h.book.rescheduleWaitingDelay('s1', 99, 500)).toBe(false);
+    expect(h.book.rescheduleWaitingDelay('s1', 3, 8_000)).toBe(false);
+    expect(h.book.rescheduleWaitingDelay('s1', 3, 500)).toBe(true);
+
+    vi.advanceTimersByTime(499);
+    expect(fired).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(fired).toHaveBeenCalledTimes(1);
+    expect(h.book.rescheduleWaitingDelay('s1', 3, 100)).toBe(false);
+  });
+
+  // An account probe can resolve just before the backoff expires. Its result
+  // may advance that attempt's timer, but must never move it past the original deadline.
+  it.each([
+    { probeAtMs: 2_000, rescheduled: true, firesAtMs: 2_500 },
+    { probeAtMs: 2_500, rescheduled: false, firesAtMs: 3_000 },
+    { probeAtMs: 2_800, rescheduled: false, firesAtMs: 3_000 },
+  ])('fires at $firesAtMs ms when account availability is confirmed at $probeAtMs ms', ({
+    probeAtMs,
+    rescheduled,
+    firesAtMs,
+  }) => {
+    const h = createHarness();
+    const fired = vi.fn();
+    h.book.beginAttempt('s1', 3);
+    h.book.schedule('s1', 3, 3_000, fired);
+
+    vi.advanceTimersByTime(probeAtMs);
+    expect(h.book.rescheduleWaitingDelay('s1', 3, 500)).toBe(rescheduled);
+
+    vi.advanceTimersByTime(firesAtMs - probeAtMs - 1);
+    expect(fired).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(fired).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(3_000);
+    expect(fired).toHaveBeenCalledTimes(1);
+  });
+
+  it('records structured cause in bookkeeping failure logs for finalized, unconfirmed, and teardown', () => {
+    const h = createHarness();
+    h.book.beginAttempt('s1', 1);
+    h.book.stashSuppressedError('s1', { message: 'at capacity' }, 1);
+    h.book.finalizeSuppressedError('s1', 1, { surfaceBanner: true });
+
+    h.book.beginAttempt('s2', 2);
+    h.book.registerPendingOutcome('s2', 2, 'c2');
+    h.book.abandonUnconfirmedPersistedResume('s2', 2, 'c2');
+
+    h.book.beginAttempt('s3', 3);
+    h.book.schedule('s3', 3, 3_000, vi.fn());
+    h.book.teardown('s3');
+
+    const failureLogs = h.logs.filter((entry) => entry.message === 'auto-resume bookkeeping failed');
+    expect(failureLogs.map((entry) => ({
+      sessionId: entry.fields?.sessionId,
+      cause: entry.fields?.cause,
+    }))).toEqual([
+      { sessionId: 's1', cause: 'finalized' },
+      { sessionId: 's2', cause: 'unconfirmed' },
+      { sessionId: 's3', cause: 'teardown' },
+    ]);
   });
 });

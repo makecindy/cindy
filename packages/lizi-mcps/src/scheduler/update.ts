@@ -130,10 +130,18 @@ export function registerScheduleUpdateTool(
             .optional()
             .describe('只响应这些事件，每项为 event 或 event.action，例 "check_suite"、"pull_request.closed"；省略 = 全部'),
           source: webhookSourceSchema,
+          maxRuns: z
+            .number()
+            .int()
+            .min(1)
+            .max(1_000)
+            .nullable()
+            .optional()
+            .describe('事件触发次数熔断上限（1–1000）。传 null = 清除上限，省略 = 保留原值；修改上限后会重新计数'),
         })
         .nullable()
         .optional()
-        .describe('Webhook 触发，语义见 schedule_create 同名字段。传 null = 关闭（接收地址和密钥一并作废）；省略 = 不修改；修改筛选时地址和密钥不变。支持已登录且有接收服务的目标电脑。'),
+        .describe('Webhook / 事件触发，语义见 schedule_create 同名字段。传 null = 关闭（接收地址和密钥一并作废）；省略 = 不修改；修改筛选时地址和密钥不变。支持已登录且有接收服务的目标电脑。'),
       preRunHook: z
         .object({
           command: z.string().min(1),

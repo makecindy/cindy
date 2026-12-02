@@ -48,6 +48,7 @@ import { useSyncExternalStore } from 'react';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import type { DeviceLinkConnectionStatus, Session } from '@/lib/ccAgent.types';
+import { sessionRowKey } from '@/features/cc-agent/sidebar/sessionRowKey';
 import type { ListStatusFilter } from '@/lib/sessionService';
 import type { AutomationScheduleSessionInfo } from '../cc-agent/lib/automationSidebarGrouping';
 import { buildBindingMap, type ScheduleBinding } from '../scheduler/lib/scheduleBindingIndex';
@@ -82,10 +83,26 @@ const shards = new Map<string, DeviceShard>();
 // A read only needs timing pushes that arrive before it settles.
 const pendingScheduleIndexTimings = new Map<string, Map<string, number>>();
 let mergedScheduleIndex: ReadonlyMap<string, AutomationScheduleSessionInfo> = new Map();
+let unreadScheduleRows: ReadonlySet<string> = new Set();
+let failedScheduleRows: ReadonlySet<string> = new Set();
 function recomputeScheduleIndex(): void {
-  const next = new Map([...shards.values()].flatMap((shard) => [...(shard.scheduleIndex ?? [])]));
+  const next = new Map<string, AutomationScheduleSessionInfo>();
+  const nextUnreadRows = new Set<string>();
+  const nextFailedRows = new Set<string>();
+  for (const shard of shards.values()) {
+    for (const [id, info] of shard.scheduleIndex ?? []) {
+      next.set(id, info);
+      const row = sessionRowKey({ id, deviceLinkDeviceId: shard.deviceId });
+      if (info.hasUnreadRun) nextUnreadRows.add(row);
+      if (info.hasUnreadFailedRun) nextFailedRows.add(row);
+    }
+  }
   if (JSON.stringify([...next]) !== JSON.stringify([...mergedScheduleIndex]))
     mergedScheduleIndex = next;
+  if (nextUnreadRows.size !== unreadScheduleRows.size || [...nextUnreadRows].some(key => !unreadScheduleRows.has(key)))
+    unreadScheduleRows = nextUnreadRows;
+  if (nextFailedRows.size !== failedScheduleRows.size || [...nextFailedRows].some(key => !failedScheduleRows.has(key)))
+    failedScheduleRows = nextFailedRows;
 }
 function applyScheduleTimings(
   index: ReadonlyMap<string, AutomationScheduleSessionInfo>,
@@ -176,6 +193,9 @@ const snapshotEpoch = new Map<string, number>();
 // epochs alone cannot cancel a rerun that has not acquired its next epoch yet.
 const detailDeviceEpoch = new Map<string, number>();
 const detailPatchEpoch = new Map<string, number>();
+// Unlike detail-read epochs, access epochs do not change on transient disconnects.
+// They still distinguish removal followed by restoration before React commits.
+const deviceAccessEpoch = new Map<string, number>();
 // Origin/connection restamps retain content identity. Authoritative snapshots
 // and route/content patches produce a new identity, even when values are equal.
 const sessionContentOrigins = new WeakMap<Session, Session>();
@@ -216,7 +236,7 @@ function invalidateDeviceSnapshotEpochs(deviceId: string): void {
 /** Includes reads/loading that have not produced a shard yet. */
 function knownDeviceIds(): Set<string> {
   return new Set([
-    ...shards.keys(), ...detailDeviceEpoch.keys(),
+    ...shards.keys(), ...detailDeviceEpoch.keys(), ...deviceAccessEpoch.keys(),
     ...[...snapshotEpoch.keys()].map((key) => key.slice(0, key.indexOf('\u0000'))),
     ...bootstrapLoadingDeviceIds, ...bootstrapFailedDeviceIds,
     ...archivedLoadingDeviceIds, ...archivedFailedDeviceIds,
@@ -867,8 +887,8 @@ const actions = {
     }
     return true;
   },
-  getSessionScheduleInfo(sessionId: string): AutomationScheduleSessionInfo | undefined {
-    const deviceId = sessionDeviceIndex.get(sessionId);
+  getSessionScheduleInfo(sessionId: string, origin?: string | null): AutomationScheduleSessionInfo | undefined {
+    const deviceId = origin === undefined ? sessionDeviceIndex.get(sessionId) : origin;
     return deviceId ? shards.get(deviceId)?.scheduleIndex?.get(sessionId) : undefined;
   },
   /**
@@ -1243,6 +1263,9 @@ const actions = {
       creationPreviews.delete(preview.row.id);
       removedPreview = true;
     }
+    if (deviceAccessEpoch.has(deviceId)) {
+      deviceAccessEpoch.set(deviceId, deviceAccessEpoch.get(deviceId)! + 1);
+    }
     invalidateDeviceSnapshotEpochs(deviceId);
     // 标题叠加层随分片一起丢弃:撤销授权 / 关闭控制后该设备的会话已不在视图里,
     // 留着会在下次重新接入时把边界前的旧预览顶回一个仍是系统占位的会话上。
@@ -1288,6 +1311,7 @@ const actions = {
     pendingScheduleIndexTimings.clear();
     for (const [k, v] of snapshotEpoch) snapshotEpoch.set(k, v + 1);
     for (const [k, v] of detailDeviceEpoch) detailDeviceEpoch.set(k, v + 1);
+    for (const [k, v] of deviceAccessEpoch) deviceAccessEpoch.set(k, v + 1);
     // 登出 / device-link stopped 是明确的生命周期边界:叠加层是本次会话期的临时
     // 显示态,跨过边界后不该复活(也避免长期留存用户输入的文本)。
     const previewsChanged = creationPreviews.size > 0;
@@ -1513,6 +1537,13 @@ const actions = {
   getDeviceLifecycleEpoch(deviceId: string): number {
     const epoch = detailDeviceEpoch.get(deviceId) ?? 0;
     detailDeviceEpoch.set(deviceId, epoch);
+    return epoch;
+  },
+
+  /** Changes only when the device's access is removed, not when it goes offline. */
+  getDeviceAccessEpoch(deviceId: string): number {
+    const epoch = deviceAccessEpoch.get(deviceId) ?? 0;
+    deviceAccessEpoch.set(deviceId, epoch);
     return epoch;
   },
 
@@ -1838,10 +1869,11 @@ export function isRemoteDeviceMarkedDisconnected(deviceId: string): boolean {
 
 export function useRemoteSessionScheduleInfo(
   sessionId: string,
+  deviceId?: string | null,
 ): AutomationScheduleSessionInfo | undefined {
   return useSyncExternalStore(
     subscribe,
-    () => actions.getSessionScheduleInfo(sessionId),
+    () => actions.getSessionScheduleInfo(sessionId, deviceId),
     () => undefined,
   );
 }
@@ -1852,6 +1884,14 @@ export function useRemoteScheduleIndex(): ReadonlyMap<string, AutomationSchedule
     () => mergedScheduleIndex,
     () => mergedScheduleIndex,
   );
+}
+
+export function useRemoteUnreadScheduleRows(): ReadonlySet<string> {
+  return useSyncExternalStore(subscribe, () => unreadScheduleRows, () => unreadScheduleRows);
+}
+
+export function useRemoteFailedScheduleRows(): ReadonlySet<string> {
+  return useSyncExternalStore(subscribe, () => failedScheduleRows, () => failedScheduleRows);
 }
 
 export function useRemoteSessionScheduleBindings(

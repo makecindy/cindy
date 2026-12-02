@@ -129,7 +129,9 @@ describe('ScriptScheduleRunner', () => {
 
   // PR #9059 / unit: hook outcomes were covered, but a deadline becoming invalid
   // during preparation was not. The real fire entry must start no host process.
-  it.each(['before-hook', 'after-hook'])('defers an invalidated script dispatch (%s)', async (boundary) => {
+  it.each([
+    ['before-hook', false], ['after-hook', false], ['before-hook', true], ['after-hook', true],
+  ] as const)('settles an invalidated script dispatch (%s, manual project %s)', async (boundary, manual) => {
     let allowed = boundary === 'after-hook';
     executePreRunHookMock.mockImplementation(async () => {
       allowed = false;
@@ -137,10 +139,12 @@ describe('ScriptScheduleRunner', () => {
     });
     spawnMock.mockImplementation(() => { throw new Error('script must not start'); });
     const runner = new ScriptScheduleRunner({ broker: { call: vi.fn() }, logger: {} });
-    await expect(runner.fire({ ...schedule(), preRunHook: { command: 'check' } }, {
+    await expect(runner.fire({ ...schedule(), ...(manual ? { manual, source: 'project' } as const : {}),
+      preRunHook: { command: 'check' } }, {
       runId: 'run-deadline', firedAt: 1, signal: new AbortController().signal,
       canDispatch: () => allowed,
-    })).resolves.toMatchObject({ sessionId: '', deferred: true });
+      ...(manual ? { confirmDispatch: async () => allowed } : {}),
+    })).resolves.toMatchObject(manual ? { sessionId: '', skipped: true } : { sessionId: '', deferred: true });
     expect(executePreRunHookMock).toHaveBeenCalledTimes(boundary === 'after-hook' ? 1 : 0);
     expect(spawnMock).not.toHaveBeenCalled();
   });

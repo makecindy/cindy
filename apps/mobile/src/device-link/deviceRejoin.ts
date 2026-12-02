@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { Alert } from 'react-native';
 import type { DeviceLinkConnectionIssue } from '@cindy/device-link';
 import { ApiError } from '@/api/client';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { i18n } from '@/i18n';
 import { getActiveSelfHostedRelay } from './selfHostedRelayRouting';
 
@@ -44,8 +45,11 @@ export interface MobileDeviceRejoinPorts {
   rejoinAgentNet(): Promise<void>;
   /** Forget that Agent-Net refused this identity, so the rebuilt connection tries it again. */
   clearAgentNetRefusal(): void;
-  /** Rebuild this phone's own connection: the shared client stays stopped after 4410 and ignores connectNow. */
-  restartConnection(): void;
+  /**
+   * Rebuild this phone's own connection: the shared client stays stopped after 4410 and ignores connectNow.
+   * `agentNetRejoined`: Agent-Net took this phone back and its refusal is cleared (restartMobileConnectionAfterRejoin).
+   */
+  restartConnection(agentNetRejoined: boolean): void;
 }
 
 const keepsRevocation = (error: unknown): boolean =>
@@ -60,6 +64,7 @@ export async function rejoinRemovedMobileDevice(ports: MobileDeviceRejoinPorts):
     throw error;
   }
   // Device Link has this phone back. Whatever Agent-Net answers, its own connection is rebuilt exactly once.
+  let agentNetRejoined = false;
   try {
     if (!(await ports.agentNetInvolved())) return { agentNet: 'not-used' };
     try {
@@ -71,16 +76,38 @@ export async function rejoinRemovedMobileDevice(ports: MobileDeviceRejoinPorts):
       return { agentNet: 'unavailable' };
     }
     ports.clearAgentNetRefusal();
+    agentNetRejoined = true;
     return { agentNet: 'rejoined' };
   } finally {
-    ports.restartConnection();
+    ports.restartConnection(agentNetRejoined);
   }
+}
+
+/** The main connection 「重新加入」 rebuilds (DeviceLinkProvider's RoutedDeviceLinkClient). */
+export interface MobileRejoinConnection {
+  getStatus(): string;
+  start(): void;
+  restartConnection(reason?: string): void;
+}
+
+/**
+ * After 「重新加入」: a connection stopped by 4410 starts again (start() does nothing on a running one). `reconnect` — the retry
+ * under the Agent-Net switch, once Agent-Net took this phone back — also rebuilds a running one: refused, it is up on Device
+ * Link, and only its next attempt opens Agent-Net (2026-11-30: without this the refusal cleared but the phone stayed on Device
+ * Link). Turning the switch on does not ask for it: the new switch value rebuilds the whole connection anyway.
+ */
+export function restartMobileConnectionAfterRejoin(connection: MobileRejoinConnection, reconnect: boolean): void {
+  if (connection.getStatus() === 'stopped') connection.start();
+  else if (reconnect) connection.restartConnection('agent-net-rejoin');
 }
 
 // ─── The action the banners show, registered by DeviceLinkProvider ─────────────────────────────────────────────────
 
-/** `agentNet`: rejoin Agent-Net too even though the switch is still off (the switch is being turned on). */
-type RejoinHandler = (options?: { agentNet?: boolean }) => Promise<MobileDeviceRejoinResult>;
+/**
+ * `agentNet`: rejoin Agent-Net too even though the switch is still off (the switch is being turned on).
+ * `reconnect`: move the running connection back onto Agent-Net once it took this phone back (retryMobileAgentNetAfterRefusal).
+ */
+type RejoinHandler = (options?: { agentNet?: boolean; reconnect?: boolean }) => Promise<MobileDeviceRejoinResult>;
 let handler: RejoinHandler | null = null;
 let busy = false;
 let snapshot = { registered: false, busy: false };
@@ -148,19 +175,48 @@ export function isMobileAgentNetRevocation(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === 'DEVICE_REVOKED';
 }
 
-/** 「重新加入」 run by the switch: same handler and one-at-a-time rule as the banner, its failure reported by the caller. */
-export async function rejoinMobileDeviceForAgentNet(): Promise<MobileDeviceRejoinResult> {
+async function runForAgentNet(reconnect: boolean): Promise<MobileDeviceRejoinResult> {
   const run = handler;
   if (!run) throw new Error('DEVICE_REJOIN_UNAVAILABLE');
   if (busy) throw new Error('DEVICE_REJOIN_BUSY');
   busy = true;
   publish();
   try {
-    return await run({ agentNet: true });
+    return await run({ agentNet: true, reconnect });
   } finally {
     busy = false;
     publish();
   }
+}
+
+/** 「重新加入」 run by the switch: same handler and one-at-a-time rule as the banner, its failure reported by the caller. */
+export function rejoinMobileDeviceForAgentNet(): Promise<MobileDeviceRejoinResult> {
+  return runForAgentNet(false);
+}
+
+/**
+ * 「重新加入 Agent-Net」 under the switch while Agent-Net refuses this phone (2026-11-30 用户定：被拒要显示出来，能重试，重试要能成功).
+ * A refusal is the service not accepting this phone's certificate — revoked on removal, or not on the account's list — so a
+ * plain reconnect would present the same one again: this runs 「重新加入」 (the Device Link record and an Agent-Net enrollment
+ * with `rejoin`, whatever the stored certificate's age) and then moves the running connection onto Agent-Net. One tap, one
+ * attempt, the same requests as the banner's 「重新加入」; no automatic retry. Its outcome goes to the phone's diagnostic log.
+ */
+export async function retryMobileAgentNetAfterRefusal(): Promise<MobileDeviceRejoinResult> {
+  try {
+    const result = await runForAgentNet(true);
+    mobileDebugLog('info', 'device-link', 'agent-net rejoin after refusal', { agentNet: result.agentNet });
+    return result;
+  } catch (error) {
+    const code = error instanceof MobileDeviceRejoinError ? error.code
+      : error instanceof ApiError ? 'HTTP_' + error.status : error instanceof Error && /^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : 'FAILED';
+    mobileDebugLog('warn', 'device-link', 'agent-net rejoin after refusal failed', { code });
+    throw error;
+  }
+}
+
+/** The message key the switch shows when 「重新加入 Agent-Net」 failed. */
+export function mobileAgentNetRejoinFailureKey(error: unknown): string {
+  return error instanceof MobileDeviceRejoinError ? REJOIN_MESSAGES[error.code] : 'relay.agentNet.rejoinFailed';
 }
 
 export interface MobileAgentNetEnablePorts<Identity> {

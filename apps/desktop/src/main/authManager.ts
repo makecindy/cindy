@@ -32,7 +32,15 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { machineIdSync } from 'node-machine-id';
 import { writeDeviceLinkSetting } from './device-link/settings-store.desktop';
-import {readCloudGuest,cloudGuestSaved,cloudGuestAuthorization,cloudGuestFailureReason,markCloudGuestSaved,confirmCloudGuestWhenOnline} from '@cindy/auth-client/linux-cloud';
+import {
+  cloudGuestAuthorization,
+  cloudGuestFailureReason,
+  cloudGuestSaved,
+  confirmCloudGuestWhenOnline,
+  markCloudGuestSaved,
+  readCloudGuest,
+  watchCloudGuestReconnect,
+} from '@cindy/auth-client/linux-cloud';
 import { enrollTestCloudDesktop } from './cloudDesktopTestEnrollment';
 import {
   AuthApiError,
@@ -1844,26 +1852,50 @@ async function commitDesktopRefreshCredentials(
     validateBeforeWrite?: () => void;
   } = {},
 ): Promise<ActiveRefreshCredentialCommit> {
+  const key = accountVaultKey(realm, pair.membership.id);
+  let lostToSameAccount = false;
   return transactAuthAccountVault(
     (vault) => {
       options.validateBeforeWrite?.();
-      const key = accountVaultKey(realm, pair.membership.id);
+      const stored = vault.resources[key]?.refreshToken;
+      const parked = unsavedSameAccountRotations.get(realm);
+      // This pair renewed a parked rotation after the saved token it lost to was
+      // rejected. It replaces that dead token exactly as a rotation of it would.
+      const effectiveRequestedToken =
+        parked?.accountKey === key &&
+        parked.refreshToken === requestedRefreshToken &&
+        stored !== undefined &&
+        parked.rejectedSavedToken === stored
+          ? stored
+          : requestedRefreshToken;
+      const sameAccountStillActive =
+        vault.activeAccountKey === key &&
+        typeof vault.signedOutAt !== 'number' &&
+        !isLoggedOutVaultAccount(vault, key);
+      let commit: ActiveRefreshCredentialCommit;
       if (
         options.expectedVaultRefreshToken !== undefined &&
-        ((vault.resources[key]?.refreshToken ?? null) !== options.expectedVaultRefreshToken ||
+        ((stored ?? null) !== options.expectedVaultRefreshToken ||
           typeof vault.signedOutAt === 'number' ||
           isLoggedOutVaultAccount(vault, key))
-      )
-        return 'discarded';
-      return applyRefreshedCredentialsToVault(vault, {
-        pair,
-        realm,
-        requestedRefreshToken,
-        allowUnclaimedVault: options.allowUnclaimedVault,
-        buildRegion: AUTH_REGION,
-        readStoredSession: readPersistedAuthSession,
-        readLegacyResourceRefreshToken: () => readSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY),
-      });
+      ) {
+        commit = 'discarded';
+      } else {
+        commit = applyRefreshedCredentialsToVault(vault, {
+          pair,
+          realm,
+          requestedRefreshToken: effectiveRequestedToken,
+          allowUnclaimedVault: options.allowUnclaimedVault,
+          buildRegion: AUTH_REGION,
+          readStoredSession: readPersistedAuthSession,
+          readLegacyResourceRefreshToken: () => readSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY),
+        });
+      }
+      lostToSameAccount =
+        commit !== 'active' &&
+        sameAccountStillActive &&
+        vault.resources[key]?.refreshToken !== pair.refreshToken;
+      return commit;
     },
     (commit) => {
       if (commit === 'active') {
@@ -1872,6 +1904,13 @@ async function commitDesktopRefreshCredentials(
     },
     { waitWhileBusyAfterRotation: true },
   ).then((commit) => {
+    if (commit === 'active') {
+      if (unsavedSameAccountRotations.get(realm)?.accountKey === key) {
+        unsavedSameAccountRotations.delete(realm);
+      }
+    } else if (lostToSameAccount) {
+      unsavedSameAccountRotations.set(realm, { accountKey: key, refreshToken: pair.refreshToken });
+    }
     const pending = pendingResourcePassportRecoveries.get(realm);
     if (pending) {
       if (commit === 'active' && pending.accountKey === accountVaultKey(realm, pair.membership.id)) {
@@ -3704,6 +3743,19 @@ const pendingResourcePassportRecoveries = new Map<AuthRegion, {
   rejectedTokens: readonly string[];
   completedTokens: readonly string[];
 }>();
+/**
+ * A successful rotation that could not be saved because the saved token for the same
+ * active account changed while the request was in flight (another refresh consumed the
+ * same generation). Kept in memory only. The server's grace replay makes exactly one of
+ * the two replacements live; this one is tried only after the saved competitor has been
+ * rejected with INVALID_REFRESH_TOKEN, so a lost race no longer clears a live login.
+ */
+const unsavedSameAccountRotations = new Map<AuthRegion, {
+  accountKey: string;
+  refreshToken: string;
+  /** The saved token this rotation lost to, once the server rejected it. Kept across rounds. */
+  rejectedSavedToken?: string;
+}>();
 
 /** Recover only the still-active, same-account Resource using its saved Passport. */
 async function recoverActiveResourceSession(
@@ -3840,6 +3892,14 @@ async function runAuthRefreshWithReplacementRetry(
       if (code === 'INVALID_REFRESH_TOKEN') {
         invalidRefreshTokens.add(refreshToken);
         opts.rejectedRefreshTokens?.add(refreshToken);
+        const parked = unsavedSameAccountRotations.get(opts.realm);
+        if (parked?.refreshToken === refreshToken) {
+          unsavedSameAccountRotations.delete(opts.realm);
+        } else if (parked && vault.resources[parked.accountKey]?.refreshToken === refreshToken) {
+          // Remember the rejection beyond this run: a transient failure of the parked
+          // rotation's own request must not make a later success forget it.
+          parked.rejectedSavedToken = refreshToken;
+        }
       } else if (terminal) {
         invalidRefreshTokens.delete(refreshToken);
         opts.rejectedRefreshTokens?.delete(refreshToken);
@@ -3888,7 +3948,10 @@ async function runAuthRefreshWithReplacementRetry(
       }
       // Keep every source: a rollback build may rotate only its compatibility
       // record. Reject known stale generations, not the source that held them.
-      return readStoredRefreshTokenCandidates(opts.realm).filter(
+      const parked = unsavedSameAccountRotations.get(opts.realm);
+      const parkedCandidate = parked && readAuthAccountVault().activeAccountKey === parked.accountKey
+        ? parked.refreshToken : null;
+      return [...readStoredRefreshTokenCandidates(opts.realm), parkedCandidate].filter(
         (token) => !token || (!opts.rejectedRefreshTokens?.has(token) &&
           !pendingRecovery?.rejectedTokens.includes(token) &&
           !pendingRecovery?.completedTokens.includes(token)),
@@ -4309,6 +4372,7 @@ function clearAuth(
     if (!opts.preserveResourceRefreshUncertainty) {
       uncertainResourceRefreshTokens.clear();
       pendingResourcePassportRecoveries.clear();
+      unsavedSameAccountRotations.clear();
     }
   }
   refreshBackoff.clear();
@@ -5359,7 +5423,84 @@ export async function reloadCurrentMembershipProfile(): Promise<void> {
 }
 
 let enterpriseGuestSignIn: Promise<AuthState> | null = null;
+let cloudGuestReconnectStarted = false;
 let cloudDesktopTestEnrollment: Promise<void> | null = null;
+
+/** Where a Linux cloud guest keeps its PKCE verifier between attempts: the encrypted credential store. */
+function cloudGuestStore() {
+  return {
+    read(key: string) {
+      const value = readAtomicSafe(key);
+      if (value === null && !isAtomicPersistedSecretAbsent(key))
+        throw new Error('Cloud guest credential storage is unavailable');
+      return value;
+    },
+    write(key: string, value: string) {
+      if (!writeAtomicSafe(key, value)) throw new Error('Cloud guest credential storage is unavailable');
+    },
+    remove: removeSafe,
+    withLock<T>(task: () => Promise<T>) {
+      return withCrossProcessLock(authAccountVaultLockPath(), { label: 'cloud-guest-pkce', waitMs: 5_000 }, async (lock) => {
+        if (!lock.held) throw accountVaultLockError(lock.reason);
+        return task();
+      });
+    },
+  };
+}
+
+/**
+ * Signed out with nothing that could still sign this desktop in: no account in memory, no saved session, no
+ * startup recovery, guest enrollment or sign-in under way, and not a deliberate account-free session.
+ */
+function cloudGuestSignedOut(): boolean {
+  // A saved session still waiting for a startup retry keeps its credential on disk (checked below). The retry state
+  // itself is left behind when a revoked session ends the startup signed out, so it must not count here.
+  return !currentUser && !accessToken && !pendingAuthRealm && !enterpriseGuestSignIn && !coldStartAuthInFlight &&
+    !isAuthFlowBusy() && !isOwnerChangeShellPending() && !credentialStoreHealth.unavailable &&
+    getActiveAppSession().mode !== 'local' &&
+    isPersistedSecretAbsent(AUTH_SESSION_KEY) && isPersistedSecretAbsent(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
+}
+
+/**
+ * A cloud desktop that signed in once may lose every sign-in later (a revoked session), and then nobody can reach
+ * it: remote access depends on this Cindy. Its owner can then reopen enrollment from the console for a few minutes,
+ * and this asks, about every five minutes while signed out, whether it may sign the same device in again. Refusals
+ * are the normal answer and stay silent; a signed-in desktop sends nothing. Started once per process.
+ */
+function startCloudGuestReconnect(): void {
+  if (process.platform !== 'linux' || cloudGuestReconnectStarted || isPassiveSharedUserDataInstance()) return;
+  cloudGuestReconnectStarted = true;
+  void (async () => {
+    const guest = await readCloudGuest();
+    if (!guest) return;
+    const store = cloudGuestStore();
+    await watchCloudGuestReconnect(guest, deviceId, authServerUrl(AUTH_REGION), store, desktopAuthFetch, {
+      prepare: () => {
+        if (!cloudGuestSignedOut()) return null;
+        const epoch = loginFlowEpoch;
+        const authEpoch = authStateEpoch;
+        const superseded = () => epoch !== loginFlowEpoch || authEpoch !== authStateEpoch || !cloudGuestSignedOut();
+        return async (grant) => {
+          if (superseded()) return;
+          const client = createAuthClient(AUTH_REGION);
+          const pair = await client.exchangeAuthorizationCode(grant.code, grant.verifier);
+          if (pair.status !== 'ok') throw new Error('Cloud guest reconnect did not complete');
+          if (pair.membership.kind !== 'org' || pair.membership.id !== guest.membershipId ||
+            pair.membership.orgId !== guest.organizationId || superseded()) {
+            await client.logout(pair.accessToken);
+            throw new Error('Cloud guest owner changed');
+          }
+          await completeLogin(pair, epoch);
+          await markCloudGuestSaved(guest, store);
+          log.info('Cloud guest reconnected its device');
+        };
+      },
+      onRetrying: (reason) => log.warn('Cloud guest reconnect did not complete', reason),
+    });
+  })().catch((error: unknown) => {
+    log.warn('Cloud guest reconnect stopped', cloudGuestFailureReason(error));
+  });
+}
 let managedAuthFlight: Promise<void> | null = null;
 
 /** Only the Pod-local CIS control calls this; never exposed through account IPC. */
@@ -5469,6 +5610,7 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
     return snapshotAuthState();
   }
 
+  startCloudGuestReconnect();
   // passive 实例在本进程登出过:磁盘上的 token 是 primary 的,不能拿它把自己登回去
   // （副窗 mount / renderer reload 都会走到这里）。直到显式登录或进程重启为止。
   if (passiveLocalSignOut) {
@@ -5583,24 +5725,7 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
           const authEpoch = authStateEpoch;
           const superseded = () => coldStartRecoveryStopped || epoch !== loginFlowEpoch ||
             authEpoch !== authStateEpoch || pendingAuthRealm || currentUser;
-          const store = {
-            read(key: string) {
-              const value = readAtomicSafe(key);
-              if (value === null && !isAtomicPersistedSecretAbsent(key))
-                throw new Error('Cloud guest credential storage is unavailable');
-              return value;
-            },
-            write(key: string, value: string) {
-              if (!writeAtomicSafe(key, value)) throw new Error('Cloud guest credential storage is unavailable');
-            },
-            remove: removeSafe,
-            withLock<T>(task: () => Promise<T>) {
-              return withCrossProcessLock(authAccountVaultLockPath(), { label: 'cloud-guest-pkce', waitMs: 5_000 }, async (lock) => {
-                if (!lock.held) throw accountVaultLockError(lock.reason);
-                return task();
-              });
-            },
-          };
+          const store = cloudGuestStore();
           // Keep trying while this guest stays signed out: after the first-boot window only a restart used to retry.
           const grant = await cloudGuestAuthorization(guest, deviceId, authServerUrl(AUTH_REGION), store, desktopAuthFetch,
             {
@@ -5764,8 +5889,19 @@ async function runColdStartRefreshFlow(
    * 再次推进代际,继续正确作废这些任务。
    */
   let flowAuthEpoch = epochAtStart;
+  /** Set once this flow itself publishes the refreshed identity (see commit below). */
+  let publishedByThisFlow = false;
   const epochChanged = (point: string): boolean => {
     if (coldStartRecoveryStopped) return true;
+    if (!publishedByThisFlow && accessToken !== null && currentUser !== null) {
+      // Another path in this process (a runtime refresh started by a startup caller)
+      // already published a live session. This flow's late result, and above all its
+      // failure for an older token, must never replace or clear that newer session.
+      log.warn(
+        `cold-start refresh flow superseded by a session published elsewhere (${point}) — discarding late result`,
+      );
+      return true;
+    }
     const resolution = commitColdStartRefreshIfCurrent({
       registry: coldStartTimeoutFallbacks,
       flowEpoch: flowAuthEpoch,
@@ -5830,6 +5966,19 @@ async function runColdStartRefreshFlow(
         continue;
       }
       if (epochChanged('before-refresh')) return snapshotAuthState();
+      if (refreshPromise !== null) {
+        // A startup caller (webhooks, IM, device-link token getters) may have asked
+        // refresh() for a token before the renderer called initialize(). That request
+        // is consuming the same saved refresh token right now. Sending it a second
+        // time makes the server's grace replay rotate the first replacement away; the
+        // two results then race and the loser clears the only live session
+        // (2026-11-28 cloud desktop sign-out). Let the in-flight rotation finish,
+        // adopt its published session, or re-read the saved session and continue.
+        log.info('cold-start refresh waiting for the in-flight runtime refresh of the saved session');
+        await refreshPromise.catch(() => false);
+        if (epochChanged('after-runtime-refresh')) return snapshotAuthState();
+        continue;
+      }
       run = await runAuthRefreshWithReplacementRetry(storedToken, {
         phase: 'cold-start',
         realm: storedRealm,
@@ -6039,6 +6188,7 @@ async function runColdStartRefreshFlow(
         }
         accessToken = refreshData.accessToken;
         currentUser = mapMembershipToAuthUser(refreshData.membership);
+        publishedByThisFlow = true;
         loginFlowState = { step: 'completed', membership: refreshData.membership };
         commitCloudAppSession(currentUser.id, authRealmChanged);
         persistedRefreshTokenNeedsIdentityCheck = false;
