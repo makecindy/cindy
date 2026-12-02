@@ -1,0 +1,173 @@
+---
+import config from 'virtual:starlight/user-config';
+import LanguageSelect from 'virtual:starlight/components/LanguageSelect';
+import Search from 'virtual:starlight/components/Search';
+import SiteTitle from 'virtual:starlight/components/SiteTitle';
+import ThemeSelect from 'virtual:starlight/components/ThemeSelect';
+import { resolveMarket } from '../lib/market.mjs';
+
+const { lang } = Astro.locals.starlightRoute;
+const isZh = lang.toLowerCase().startsWith('zh');
+const market = resolveMarket(process.env.CINDY_DOCS_MARKET);
+const hasMultipleLocales = market.locales.length > 1;
+const shouldRenderSearch =
+  config.pagefind || config.components.Search !== '@astrojs/starlight/components/Search.astro';
+---
+
+<div class="cindy-header">
+  <div class="cindy-header-left">
+    <SiteTitle />
+    <nav class="cindy-site-links" aria-label={isZh ? '官网导航' : 'Cindy website'}>
+      <a href="/">{isZh ? '官网' : 'Home'}</a>
+      <a href="/pricing">{isZh ? '定价' : 'Pricing'}</a>
+      <a href="/download">{isZh ? '下载' : 'Download'}</a>
+    </nav>
+  </div>
+
+  <div class="cindy-header-search print:hidden">
+    {shouldRenderSearch && <Search />}
+  </div>
+
+  <div class="cindy-header-right print:hidden">
+    <a
+      class="cindy-github-link"
+      href="https://github.com/makecindy/cindy"
+      rel="noreferrer"
+      target="_blank"
+      aria-label="GitHub"
+      title="GitHub"
+    >
+      <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+        <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z" />
+      </svg>
+    </a>
+    <ThemeSelect />
+    {hasMultipleLocales && (
+      <div class="cindy-lang-wrap">
+        <LanguageSelect />
+      </div>
+    )}
+  </div>
+</div>
+
+<style>
+  .cindy-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    height: 100%;
+    max-width: 100%;
+  }
+
+  .cindy-header-left {
+    display: flex;
+    align-items: center;
+    gap: 1.4rem;
+    min-width: 0;
+  }
+
+  .cindy-site-links {
+    display: none;
+    align-items: center;
+    gap: 0.25rem;
+  }
+
+  .cindy-site-links a {
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--cindy-fg-muted);
+    text-decoration: none;
+    padding: 0.35rem 0.65rem;
+    border-radius: 2px;
+    transition: color 0.15s ease, background-color 0.15s ease;
+    white-space: nowrap;
+  }
+
+  .cindy-site-links a:hover {
+    color: var(--cindy-fg-strong);
+    background: var(--cindy-surface-hover);
+  }
+
+  .cindy-header-search {
+    display: flex;
+    align-items: center;
+    flex: 1;
+    justify-content: flex-end;
+    min-width: 0;
+  }
+
+  .cindy-header-right {
+    display: none;
+    align-items: center;
+    gap: 0.5rem;
+    flex-shrink: 0;
+  }
+
+  .cindy-github-link {
+    display: grid;
+    place-items: center;
+    width: 2.125rem;
+    height: 2.125rem;
+    border: 1px solid var(--cindy-line);
+    border-radius: 2px;
+    color: var(--cindy-fg-muted);
+    text-decoration: none;
+    transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+  }
+
+  .cindy-github-link:hover {
+    color: var(--cindy-fg-strong);
+    border-color: var(--cindy-line-strong);
+    background: var(--cindy-surface-hover);
+  }
+
+  .cindy-lang-wrap :global(label) {
+    --sl-select-width: 7.4rem;
+    color: var(--cindy-fg-muted);
+  }
+
+  .cindy-lang-wrap :global(select) {
+    font-family: var(--cindy-font-mono);
+    font-size: 0.75rem;
+    line-height: 1.25;
+    height: 2.125rem;
+    padding-block: 0 !important;
+    padding-inline: 1.85rem 1.75rem !important;
+    border: 1px solid var(--cindy-line);
+    border-radius: 2px;
+    background: transparent;
+    color: var(--cindy-fg-muted);
+    width: auto !important;
+    min-width: 7.2rem;
+  }
+
+  .cindy-lang-wrap :global(select:hover) {
+    color: var(--cindy-fg-strong);
+    border-color: var(--cindy-line-strong);
+  }
+
+  @media (min-width: 50rem) {
+    .cindy-header {
+      display: grid;
+      grid-template-columns: auto minmax(14rem, 23rem) auto;
+      align-items: center;
+      gap: 1.5rem;
+    }
+
+    .cindy-header-search {
+      justify-content: center;
+      width: 100%;
+    }
+
+    .cindy-header-right {
+      display: flex;
+    }
+  }
+
+  @media (min-width: 68rem) {
+    .cindy-site-links {
+      display: flex;
+    }
+  }
+</style>

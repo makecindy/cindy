@@ -7,7 +7,7 @@ const COMPARE_API_FILE_CAP = 300;
 const SHA40 = /^[a-f0-9]{40}$/i;
 
 function isStaticOnlyPath(file) {
-  return /^docs\/.+\.md$/.test(file)
+  return file.startsWith('apps/docs/') || /^docs\/.+\.md$/.test(file)
     || /^(?:README|CONTRIBUTING|CHANGELOG)(?:\.[^/]+)?\.md$/.test(file)
     || /^(?:AGENTS|CONTRIBUTORS|REVIEW|SECURITY)\.md$/.test(file)
     || (file !== '.github/workflows/ci.yml' && /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file));

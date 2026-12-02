@@ -1,0 +1,23 @@
+---
+title: "Find help by error message"
+description: "Search an error code, check the model or device and gather diagnostics."
+sidebar:
+  order: 1
+sources:
+  - "apps/desktop/src/renderer/components/settings/AboutSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
+  - "apps/desktop/src/main/remote-ssh/connect-failure.ts"
+verified: 2026-12-02
+verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
+---
+
+Copy the code from the message and search this site, or open the [error code reference](/docs/en/reference/errors/). The reference follows the desktop messages in the repository.
+
+- **Model returned HTTP 400** — Note the model and provider used in the task. Check the endpoint, protocol and model ID in the connection settings. Try a short text-only message in a new task. The provider's response may identify an unsupported input or invalid parameter.
+- **Phone cannot find computer** — Check the account, edition, computer status and same-account control permission. [Connect a phone](/docs/en/devices/mobile/)
+- **SSH key agent unavailable** — Open the remote machine's key manager and check the agent holding the selected key. [Connect an SSH host](/docs/en/devices/ssh/)
+- **`LAZY_CREATE_FAILED`** — Cindy could not start the task's session. Read the message after the code. If it names an account limit, check that account's allowance or select another available connection, then retry.
+
+## Report a problem
+
+Open **Settings → About** for the version and log directory. Reproduce the issue and note the time. In a [bug report](https://github.com/makecindy/cindy/issues/new/choose), include the OS, version, steps, expected result, exact error and relevant log lines around that time. Remove tokens, account information and private file content first.
