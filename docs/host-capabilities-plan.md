@@ -24,7 +24,7 @@
 1. **「当次任务调用」与「全账号自主能力」之间断层**：`hostTools`（`cindy.host.call`）将插件一律视为无当前任务的全账号调用方（`sessionId` 恒为空，`set_current_session_title` 等当前任务工具直接拒插件），导致权限两极分化——为了查/改当前这一个任务，插件要么申请全账号 `history`/`control`，要么往 `args.session_context` 塞单点布尔值，或返回 `todo` 逼着 LLM 充当传话筒调 `cindy_helper` 再二次回调插件。
 2. **平行通道膨胀与利用率失衡**：任务/会话编排存在 8 套重叠通道（`cindy.agent.*`、`cindy.tasks.*`、`cindy.targets.*`、`cindy.observe.*`、`cindy.companions.*`、`cindy.workspace`、`cindy.sessionStates`、`cindy.host.call`）；模型选择有 6 套入口；能力词汇表分裂为 3 套（Manifest v3 顶层字段 + 27 个 `*Slot.ts`、`agent.hostTools` 15 组 [真实 51 个插件仅用 `scheduler` 与 `storage` 2 组]、`SCRIPT_CAPABILITIES` 7 个写死域名串）；授权模型在整包安装确认与 6 个旧 `agent.*` 运行期二次弹窗间分裂。
 3. **领域特化污染通用宿主层，通用不变量却缺失**：通用 `cardSanitizer.ts` 积累了 24 个 `data-ghost-*` 属性（含 6 个 PR 专属），`cardActionDispatch.ts` 硬编码 `mail:` 状态机，`cindy-brain` 含 1,356 行硬编码 `cindy-github` 的 `prPublishFallback.ts`；反过来，任务自动改名保护（持久化 `title_source` + 已打标签跳过）、定时任务插件归属元数据、附件 MIME/扩展名描述、文件原子写/CAS 等通用不变量却长期缺位。
-4. **缺少统一能力协商与基础设施短板**：插件被迫混用 7 种探测方式（`minCindyVersion`、`typeof cindy.*`、`cindy.tasks.capabilities()`、`control-points`、`/agent-models`、需声明 `discovery` 的 `host_services`、甚至正则匹配英文 Zod 报错字符串）；`contextBridge` 吞掉 Error `.code`、每次 `cindy.host.call` 触发 27–34 次磁盘重读 receipt 等基础短板迫使插件写大量绕路代码。
+4. **缺少统一能力协商与基础设施短板**：插件被迫混用 7 种探测方式（`minCindyVersion`、`typeof cindy.*`、`cindy.tasks.capabilities()`、`control-points`、`/agent-models`、需声明 `discovery` 的 `host_services`、甚至正则匹配英文 Zod 报错字符串）；`contextBridge` 吞掉 Error `.code`、单次 `cindy.host.call` 仍需多文件新鲜 open 验签（尽管 #14865 已消除全量扫描与重复 JSON 解析）等基础短板迫使插件写大量绕路代码。
 5. **协议与文档漂移**：`packages/plugin-protocol/src/manifest.ts` 与 `apps/desktop/src/shared/ghost.ts` 双份维护出现漂移（如 `GHOST_SUBSCRIBE_TOPICS` 漏 `'activity'`）；`cindy-plugin-creator/references/` 膨胀到 51 份文件且存在多处与代码矛盾的陈旧表述。
 
 ---
@@ -82,7 +82,7 @@
    - 返回 `protocolVersion`、`hostVersion`、`hostKind`（`'desktop' | 'headless'`）、`surfaces`、`features`（具名布尔特性位，如 `task.autoRenameGuard`、`task.contextSnapshot`、`scheduler.dedicatedSession`、`scheduler.modelGroup`、`scheduler.prTrigger`、`models.remoteRoutes`、`tasks.hiddenTasks`、`card.liveSlots` 等）以及**本插件已声明**的 `hostTools` 服务可用性与工具清单（避免向未声明插件暴露用户本机启用的其他宿主服务指纹）。
 2. **统一返回信封与底座修复**：
    - 新原语统一结构化返回 `{ ok: true, ... } | { ok: false, errorCode, message }`（或统一错误结构），避免 Electron `contextBridge` 剥离 Error `.code`。
-   - 优化 `cindy.host.call` receipt 校验的磁盘重读开销（从 27–34 次收敛到受控失效），保持热路径性能与实时授权语义。
+   - 在保持逐字节新鲜校验安全语义前提下，进一步收敛 `cindy.host.call` 单次调用中对同一回执的重复校验路径（#14865 已消除全量扫描与 JSON 重复解析），保持热路径性能与实时授权语义。
    - 持续把 Desktop 侧散落的 pipe handler 收进共享的 `executionPipe.ts`，消除 Desktop 与 Node Host 的行为分叉。
 
 ---
@@ -116,5 +116,5 @@
 |---|---|---|
 | **Phase 0 · 规范落仓与止血清理** | ① 落正式整体规划与北极星方向（本文 + 核心产品原则 + 安全 Review 五问准入闸）<br>② 修复 12 处协议／文档漂移（含 `plugin-protocol` 补齐 `activity` 订阅主题、`protocol-compatibility.md` 补全 `usage`/`github` 等）<br>③ 新增 `@cindy/plugin-protocol` ↔ `desktop/shared/ghost.ts` 枚举 SSOT 一致性单测 | **已完成（2026-12-03）** |
 | **Phase 1 · 三件核心底座** | ① `sessions.title_source` 持久化 + `set_current_session_title(mode: 'auto' \| 'explicit')` 宿主原子守门（已打标签 / 用户改名 / 非活跃自动跳过）<br>② Desktop + Node Host 共用统一 `buildTaskContextSnapshot`（一次性补齐低敏感只读任务元信息，终结 `session_context` 打补丁）<br>③ 上线 Tier 0 零权 `cindy.host.capabilities()`（Desktop + Node Host 同构） | **已完成（2026-12-03）** |
-| **Phase 2 · Tier 1 窄作用域与高频不变量** | ① `hostToolSlot` / `hostToolCaller` 绑定在途 `callId` 与 `card-action` 会话票据，开放当前任务窄动作（改名、归档、worktree、共享邀请、任务交接），消灭 LLM `todo` 传话筒<br>② `cindy_scheduler` 补 `ownerPlugin` / `externalKey` / `metadata` / `expectedRevision`<br>③ 补齐附件 `mime/ext`、`cindy.fs` 原子写、修复 `contextBridge` Error `.code` 与 receipt 27–34 次磁盘重读瓶颈 | 规划中 |
+| **Phase 2 · Tier 1 窄作用域与高频不变量** | ① `hostToolSlot` / `hostToolCaller` 绑定在途 `callId` 与 `card-action` 会话票据，开放当前任务窄动作（改名、归档、worktree、共享邀请、任务交接），消灭 LLM `todo` 传话筒<br>② `cindy_scheduler` 补 `ownerPlugin` / `externalKey` / `metadata` / `expectedRevision`<br>③ 补齐附件 `mime/ext`、`cindy.fs` 原子写、修复 `contextBridge` Error `.code` 并继续收敛热路径单次调用重复回执校验 | 规划中 |
 | **Phase 3 · 界面全扩展推进、通道整合与手册重组** | ① 沿「所有界面皆可插件修改」扩展 `mcpApps.host` 原生扩展点与 Mobile 同构覆盖；卡片抽离通用实时槽 `data-ghost-live-slot` 与通用任务动作<br>② 将 6 个遗留 `agent.*` 运行期二次弹窗无感并轨到整包安装确认；`storage` / `files` 从 `agent.hostTools` 逻辑解耦<br>③ 对齐 `SCRIPT_CAPABILITIES` 与 `hostTools` 后端；将 51 份作者参考手册重组为主干道导航 + 兼容附录 | 规划中 |

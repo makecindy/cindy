@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   GHOST_CONNECTION_SOURCES as PROTOCOL_CONNECTION_SOURCES,
+  GHOST_RUNTIME_DEFAULT_ON_HOOKS as PROTOCOL_RUNTIME_DEFAULT_ON_HOOKS,
   GHOST_SECRET_SOURCES as PROTOCOL_SECRET_SOURCES,
   GHOST_SUBSCRIBE_TOPICS as PROTOCOL_SUBSCRIBE_TOPICS,
   validateGhostManifest as validateProtocolManifest,
@@ -100,6 +101,7 @@ import {
   GHOST_CONNECTION_SOURCES,
   GHOST_MANIFEST_SUMMARY_MAX_CHARS,
   GHOST_MAIN_VIEW_ICONS,
+  GHOST_RUNTIME_DEFAULT_ON_HOOKS,
   GHOST_SECRET_SOURCES,
   GHOST_SUBSCRIBE_TOPICS,
   changedBuiltinOauthClientSecretKeys,
@@ -4566,6 +4568,7 @@ describe('ghost · 2026-07-23 通用能力四件套(session-context / pick / pre
 
   it('keeps Desktop manifest enums strictly aligned with @cindy/plugin-protocol SSOT and routes host.capabilities()', async () => {
     expect([...GHOST_SUBSCRIBE_TOPICS]).toEqual([...PROTOCOL_SUBSCRIBE_TOPICS]);
+    expect([...GHOST_RUNTIME_DEFAULT_ON_HOOKS]).toEqual([...PROTOCOL_RUNTIME_DEFAULT_ON_HOOKS]);
     // Historical exemption: `login-feishu-token` was retired on Desktop (2026-07-17) while retained in
     // plugin-protocol for legacy catalog compatibility; every active secret source must stay in sync.
     expect(new Set(GHOST_SECRET_SOURCES)).toEqual(

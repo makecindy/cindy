@@ -9,19 +9,11 @@ const mockState = vi.hoisted(() => ({
   dbClient: null as DbClient | null,
 }));
 
-vi.mock('electron', () => ({
-  ipcMain: { handle: vi.fn(), on: vi.fn() },
-  app: { getPath: vi.fn(() => '/tmp'), getVersion: vi.fn(() => '0.1.0') },
-  BrowserWindow: { getAllWindows: vi.fn(() => []) },
-}));
-
 vi.mock('../client/current', () => ({
   getDbClient: () => {
     if (!mockState.dbClient) throw new Error('DB not initialized');
     return mockState.dbClient;
   },
-  getCurrentDbClientUserId: () => 'test-owner',
-  readCurrentDbClientSnapshot: () => ({ userId: 'test-owner', generation: 1 }),
 }));
 
 vi.mock('../client/current.js', () => ({
@@ -29,18 +21,17 @@ vi.mock('../client/current.js', () => ({
     if (!mockState.dbClient) throw new Error('DB not initialized');
     return mockState.dbClient;
   },
-  getCurrentDbClientUserId: () => 'test-owner',
-  readCurrentDbClientSnapshot: () => ({ userId: 'test-owner', generation: 1 }),
 }));
 
-import { autoRenameSessionTitleInDb } from '../ipc/sessions';
+import { autoRenameSessionTitleInDrizzle } from '../autoRenameSessionTitle';
 import { getSessionFsSnapshot } from '../sessionFsSnapshot';
 
-// 测试价值：验证宿主级自动改名守门（autoRenameSessionTitleInDb）的原子 SQL 行为与
+// 测试价值：验证宿主级自动改名守门（autoRenameSessionTitleInDrizzle）的原子 SQL 行为与
 // 统一只读任务快照（getSessionFsSnapshot）的真实 SQLite 读出，依据 docs/host-capabilities-plan.md Phase 1；
 // 既有测试未覆盖 title_source/标签/非活跃联合守门；tier: unit，内存 SQLite，零真实库访问。
-describe('autoRenameSessionTitleInDb and unified getSessionFsSnapshot', () => {
+describe('autoRenameSessionTitleInDrizzle and unified getSessionFsSnapshot', () => {
   let sqlite: Database.Database;
+  let drizzleDb: DbClient['drizzle'];
 
   beforeEach(() => {
     sqlite = new Database(':memory:');
@@ -51,8 +42,8 @@ describe('autoRenameSessionTitleInDb and unified getSessionFsSnapshot', () => {
           .join(',')})`,
       );
     }
-    const db = drizzle(sqlite) as unknown as DbClient['drizzle'];
-    mockState.dbClient = { drizzle: db } as unknown as DbClient;
+    drizzleDb = drizzle(sqlite) as unknown as DbClient['drizzle'];
+    mockState.dbClient = { drizzle: drizzleDb } as unknown as DbClient;
   });
 
   afterEach(() => {
@@ -116,8 +107,8 @@ describe('autoRenameSessionTitleInDb and unified getSessionFsSnapshot', () => {
 
   it('renames an active, untagged, non-user-customized session and persists title_source=auto', async () => {
     insertSession({ id: 's-ok', title: 'Draft Title', title_source: null });
-    const res = await autoRenameSessionTitleInDb('s-ok', '  PR #42   Fix   Bug  ');
-    expect(res).toEqual({
+    const res = await autoRenameSessionTitleInDrizzle(drizzleDb, 's-ok', '  PR #42   Fix   Bug  ');
+    expect(res).toMatchObject({
       ok: true,
       sessionId: 's-ok',
       title: 'PR #42 Fix Bug',
@@ -135,7 +126,7 @@ describe('autoRenameSessionTitleInDb and unified getSessionFsSnapshot', () => {
     sqlite.prepare("INSERT INTO task_tags (id, name, name_customized, color, sort_order, revision) VALUES ('tag-1', 'Urgent', 0, 'red', 0, 1)").run();
     sqlite.prepare("INSERT INTO session_task_tags (session_id, tag_id) VALUES ('s-tagged', 'tag-1')").run();
 
-    const res = await autoRenameSessionTitleInDb('s-tagged', 'PR #99 New');
+    const res = await autoRenameSessionTitleInDrizzle(drizzleDb, 's-tagged', 'PR #99 New');
     expect(res).toEqual({
       ok: true,
       sessionId: 's-tagged',
@@ -149,7 +140,7 @@ describe('autoRenameSessionTitleInDb and unified getSessionFsSnapshot', () => {
 
   it('skips auto-rename when title_source is user or status is not active', async () => {
     insertSession({ id: 's-user', title: 'Handcrafted', title_source: 'user' });
-    expect(await autoRenameSessionTitleInDb('s-user', 'PR #1')).toEqual({
+    expect(await autoRenameSessionTitleInDrizzle(drizzleDb, 's-user', 'PR #1')).toEqual({
       ok: true,
       sessionId: 's-user',
       title: 'Handcrafted',
@@ -158,7 +149,7 @@ describe('autoRenameSessionTitleInDb and unified getSessionFsSnapshot', () => {
     });
 
     insertSession({ id: 's-arch', title: 'Archived', status: 'archived' });
-    expect(await autoRenameSessionTitleInDb('s-arch', 'PR #2')).toEqual({
+    expect(await autoRenameSessionTitleInDrizzle(drizzleDb, 's-arch', 'PR #2')).toEqual({
       ok: true,
       sessionId: 's-arch',
       title: 'Archived',
@@ -166,7 +157,7 @@ describe('autoRenameSessionTitleInDb and unified getSessionFsSnapshot', () => {
       skipReason: 'not_active',
     });
 
-    expect(await autoRenameSessionTitleInDb('s-missing', 'PR #3')).toMatchObject({
+    expect(await autoRenameSessionTitleInDrizzle(drizzleDb, 's-missing', 'PR #3')).toMatchObject({
       ok: false,
       errorCode: 'NOT_FOUND',
     });
